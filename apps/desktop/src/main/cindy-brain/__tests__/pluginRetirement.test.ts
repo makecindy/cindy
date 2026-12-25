@@ -17,7 +17,7 @@ function deferred() { let resolve!: () => void; const promise = new Promise<void
 function setup(revoke = async (_id: string) => {}) {
   let owner = 'account-A', revision = 'r1';
   const invalidate = vi.fn();
-  const gate = new PluginRetirement({ identity: () => ({ owner, revision }), revoke, invalidate, timeoutMs: 100 });
+  const gate = new PluginRetirement({ log: { warn() {} }, identity: () => ({ owner, revision }), revoke, invalidate, timeoutMs: 100 });
   return { gate, invalidate, owner: (value: string) => { owner = value; }, revision: (value: string) => { revision = value; } };
 }
 afterEach(() => vi.useRealTimers());
@@ -122,7 +122,7 @@ describe('instance retirement', () => {
       expect(warn).toHaveBeenCalledWith('paused plugin cleanup failed', expect.objectContaining({ id: 'anonymous', kind: 'node' }));
       expect(warn).not.toHaveBeenCalledWith('paused plugin cleanup failed', expect.objectContaining({ kind: 'sandbox' }));
     } else {
-      expect(warn).not.toHaveBeenCalled();
+      expect(warn.mock.calls.filter(([message]) => message !== 'plugin lifecycle admission rejected')).toEqual([]);
     }
     if (scenario === 'updated') {
       const next = fixture.retirement.begin('anonymous');
@@ -226,6 +226,7 @@ describe('instance retirement', () => {
       browserExtensions: { reconcile() {} }, reconcilePluginHarnesses() {},
       library: { disposeGhost: async () => {} }, sandbox, pluginPipe, deviceSync,
       cardDelivery: hostCardDelivery(), agentRequests: hostAgentRequests(), pipeQueries: { cancelMediaPreferences },
+      log: { warn() {} },
     });
     const old = fixture.retirement.begin('anonymous'); old.release();
     let stopSettled = false;
@@ -294,7 +295,7 @@ describe('instance retirement', () => {
 
   it('rejects missing identity and stale callers after retirement and preserves the new generation', async () => {
     let identity: { owner: string; revision: string } | null = { owner: 'A', revision: 'r1' };
-    const gate = new PluginRetirement({ identity: () => identity, invalidate() {}, revoke: async () => {} });
+    const gate = new PluginRetirement({ log: { warn() {} }, identity: () => identity, invalidate() {}, revoke: async () => {} });
     const old = gate.begin('A'); old.release();
     await gate.retire('A');
     identity = null;
@@ -332,7 +333,7 @@ describe('instance retirement', () => {
     const exit = deferred();
     let owner: string | null = 'old';
     const invalidate = vi.fn();
-    const gate = new PluginRetirement({ identity: () => owner ? { owner, revision: 'r1' } : null,
+    const gate = new PluginRetirement({ log: { warn() {} }, identity: () => owner ? { owner, revision: 'r1' } : null,
       scopeOwner: () => owner, invalidate, revoke: () => exit.promise });
     gate.admit('A'); const old = gate.begin('A');
     owner = null;
@@ -351,7 +352,7 @@ describe('instance retirement', () => {
     let owner: string | null = 'old';
     const exit = deferred();
     let revision = 'r1';
-    const gate = new PluginRetirement({ identity: () => owner ? { owner, revision } : null,
+    const gate = new PluginRetirement({ log: { warn() {} }, identity: () => owner ? { owner, revision } : null,
       scopeOwner: () => owner, invalidate() {}, revoke: () => exit.promise });
     gate.admit('A');
     revision = 'r2';
@@ -368,7 +369,7 @@ describe('instance retirement', () => {
 
   it('account teardown waits for every run even when one revoke fails', async () => {
     const writeDone = deferred();
-    const gate = new PluginRetirement({ identity: () => ({ owner: 'A', revision: 'r1' }), invalidate() {},
+    const gate = new PluginRetirement({ log: { warn() {} }, identity: () => ({ owner: 'A', revision: 'r1' }), invalidate() {},
       revoke: async id => { if (id === 'A') throw Error('exit failed'); await writeDone.promise; } });
     gate.admit('A'); gate.admit('B');
     let settled = false;
@@ -420,7 +421,7 @@ describe('instance retirement', () => {
 
   it('seals a generation before a failing installation read and never resumes it when the store recovers', async () => {
     let unreadable = false;
-    const gate = new PluginRetirement({ identity: () => {
+    const gate = new PluginRetirement({ log: { warn() {} }, identity: () => {
       if (unreadable) throw Error('receipt unreadable');
       return { owner: 'A', revision: 'r1' };
     }, invalidate() {}, revoke: async () => {} });
@@ -455,7 +456,7 @@ describe('instance retirement', () => {
     } });
     const destroy = vi.fn();
     const runtime = new GhostRuntime({ adapter: { create: () => ({ load: async () => {}, destroy, crashForTest() {}, onGone() {} }) } });
-    const gate = new PluginRetirement({ identity: () => ({ owner: 'A', revision: 'r1' }),
+    const gate = new PluginRetirement({ log: { warn() {} }, identity: () => ({ owner: 'A', revision: 'r1' }),
       invalidate: id => bridge.invalidate(id), revoke: async id => { runtime.stop(id); } });
     gate.admit('anonymous'); await runtime.spawn(ghost);
     const slot = new GhostConfirmSlot({ getGhost: () => ghost, beginOperation: id => gate.begin(id),

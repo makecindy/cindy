@@ -504,6 +504,21 @@ describe('db worker tx handlers', () => {
       await expect(archive()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
       expect(await client.queryOne("SELECT status FROM sessions WHERE id = 'idle'")).toEqual({ status: 'active' });
       await client.exec("UPDATE sessions SET pinned_at = NULL WHERE id = 'idle'");
+      const indefiniteSnooze = Date.parse('9999-12-31T23:59:59.999Z');
+      await client.exec(`UPDATE sessions SET snoozed_until = ${indefiniteSnooze}, snoozed_at = 90, user_send_at = 50 WHERE id = 'idle'`);
+      await expect(archive()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(await client.queryOne("SELECT status, snoozed_until AS snoozedUntil, snoozed_at AS snoozedAt FROM sessions WHERE id = 'idle'"))
+        .toEqual({ status: 'active', snoozedUntil: indefiniteSnooze, snoozedAt: 90 });
+      const futureSnooze = Date.now() + 60_000;
+      await client.exec(`UPDATE sessions SET snoozed_until = ${futureSnooze}, snoozed_at = 90, user_send_at = NULL WHERE id = 'idle'`);
+      await expect(archive()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(await client.queryOne("SELECT status, snoozed_until AS snoozedUntil, snoozed_at AS snoozedAt FROM sessions WHERE id = 'idle'"))
+        .toEqual({ status: 'active', snoozedUntil: futureSnooze, snoozedAt: 90 });
+      await seedSession(client, 'idle-snooze-interrupted', { status: 'active' });
+      await client.exec(`UPDATE sessions SET updated_at = 123, last_activity_at = 100, snoozed_until = ${futureSnooze}, snoozed_at = 90, user_send_at = 100 WHERE id = 'idle-snooze-interrupted'`);
+      await expect(client.tx('sessions.setTerminalStatus', { sessionId: 'idle-snooze-interrupted', status: 'archived', idleArchiveCutoff: 200 }))
+        .resolves.toMatchObject({ sessionId: 'idle-snooze-interrupted', status: 'archived', archivedAt: null });
+      await client.exec("UPDATE sessions SET snoozed_until = 1000, snoozed_at = 90, user_send_at = NULL WHERE id = 'idle'");
       await expect(archive()).resolves.toMatchObject({ sessionId: 'idle', status: 'archived', archivedAt: null });
       expect(await client.queryOne("SELECT updated_at AS updatedAt, archived_at AS archivedAt, snoozed_until AS snoozedUntil, snoozed_at AS snoozedAt FROM sessions WHERE id = 'idle'"))
         .toEqual({ updatedAt: 123, archivedAt: null, snoozedUntil: null, snoozedAt: null });

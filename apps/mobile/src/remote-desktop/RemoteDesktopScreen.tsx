@@ -131,6 +131,7 @@ import { mobileDebugEnabled, mobileDebugLog } from "@/debug/mobileDebugLog";
 import {
   recordRemoteDesktopMediaFallbackDiagnostic,
   recordTurnConfigDiagnostic,
+  remoteDesktopFallbackReason,
 } from "@/debug/structuredDiagnosticEvents";
 import {
   RTC_DIAGNOSTIC_REVISION,
@@ -2797,18 +2798,7 @@ export function RemoteDesktopSession({
           pipActive: actualPresentation.current,
           appState: getSceneAppState(),
           retry: message.retry !== false,
-          reason: [
-            "background",
-            "host",
-            "disconnected",
-            "failed",
-            "closed",
-            "connect-timeout",
-            "answer",
-            "offer",
-          ].includes(String(message.reason))
-            ? String(message.reason)
-            : "other",
+          reason: remoteDesktopFallbackReason(message.reason),
         });
         if (NativeRemoteDesktopView)
           webview.current?.postMessage(
