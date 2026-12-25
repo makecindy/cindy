@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
+import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import WebSocket from 'ws';
 import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as pause } from 'node:timers/promises';
@@ -35,7 +41,7 @@ const bundled = await build({
           ? 'export default { getUptime:()=>performance.now(), TimeType:{ACTIVE:1} }'
           : args.path === '@ohos.util'
           ? 'export default {generateRandomUUID:()=>crypto.randomUUID(),TextEncoder:class { encodeInto(s){return Buffer.from(s)} },Base64Helper:class {encodeToStringSync(b){return b.toString("base64")} decodeSync(s){return Buffer.from(s,"base64url")}}, TextDecoder:{create:()=>({decodeWithStream:b=>b.toString()})}}'
-          : 'export const {accountUrl,directoryUrl,relayUrl,request,patchSelfName,downloadAvatarBytes,deviceIdentity,homeDisplayPreferences,readSession,saveSession,createSocket}=globalThis.harmonyPorts'
+          : 'export const {accountUrl,directoryUrl,relayUrl,relayFetch,request,patchSelfName,downloadAvatarBytes,deviceIdentity,homeDisplayPreferences,readSession,saveSession,createSocket}=globalThis.harmonyPorts'
       }));
     }
   }]
@@ -1329,7 +1335,7 @@ test('restore companion display choices independently per account on the task ho
   let owner = 'first';
   globalThis.harmonyPorts = {
     deviceIdentity: async () => 'phone',
-    readSession: async () => ({ id: owner, name: 'Identical name' }),
+    readSession: async key => key ? null : { id: owner, name: 'Identical name' },
     homeDisplayPreferences: () => ({
       getSync: (key, fallback) => saved.get(key) ?? fallback,
       putSync: (key, value) => saved.set(key, value),
@@ -5403,14 +5409,14 @@ test('an online companion call honors microphone permission, mute, owner scope a
   const app=await roomFixture('companion-call-parity',async()=>assert.fail());
   app.show({device:'computer',task:'session',taskCompanion:{id:'bot'},linked:true});
   app.ready=true;
-  let perm='denied', opened=0, stopped=0;const muted=[],operations=[];
+  let perm='denied', opened=0, stopped=0;const muted=[],operations=[],cues=[];
   app.native={callPermission:async()=>perm,callAudio:async options=>{
     opened++;assert.equal(options.sampleRate,16000);assert.ok(options.canStart());
-    return {stop:async()=>{stopped++;},setCaptureMuted:async value=>{muted.push(value);},stopPlayback:async()=>({itemId:null,playedMs:0}),playCue:async()=>{}};
+    return {stop:async()=>{stopped++;},setCaptureMuted:async value=>{muted.push(value);},stopPlayback:async()=>({itemId:null,playedMs:0}),playCue:async kind=>{cues.push(kind);}};
   }};
   app.client={async invoke(peer,{args:[op]},_timeout,opts){
     opts.beforeDispatch();assert.equal(opts.noResultCache,true);assert.equal(peer,'computer');operations.push(op);
-    return {ok:true,result:op.op==='start'?{callId:op.callId,sessionId:'session',inputGeneration:1,modelName:'fixture',voice:'fixture'}:{}};
+    return {ok:true,result:op.op==='start'?{callId:op.callId,sessionId:'session',inputGeneration:1,modelName:'fixture',voice:'fixture',playInteractionSound:opened===0}:{}};
   }};
   await app.beginCompanionCall();assert.equal(app.state.callError,'permission');assert.equal(operations.length,0);
   await app.endCompanionCall();perm='granted';await app.beginCompanionCall();
@@ -5418,6 +5424,11 @@ test('an online companion call honors microphone permission, mute, owner scope a
   assert.equal(operations[0].botId,'bot');assert.equal(operations[0].sessionId,'session');
   await app.muteCompanionCall();assert.ok(muted.includes(true));
   await app.endCompanionCall();assert.equal(stopped,1);assert.equal(operations.at(-1).op,'end');
+  assert.deepEqual(cues,['connected']);
+  await app.beginCompanionCall();
+  assert.equal(app.state.callPhase, 'listening');
+  await app.endCompanionCall();
+  assert.deepEqual(cues,['connected']);
   app.ready=false;await assert.rejects(app.beginCompanionCall());
 });
 
@@ -6158,6 +6169,329 @@ test('provider shares name each computer that failed to load and keep the health
     ['Headless Host', [], false, '当前电脑或任务无法使用此操作'],
   ]);
   assert.deepEqual(calls, Object.keys(replies));
+});
+
+const relayRequire = createRequire(new URL('../../../packages/device-link-relay/package.json', import.meta.url));
+const { tsImport } = relayRequire('tsx/esm/api');
+
+async function connectionFixture(t, ports = {}) {
+  globalThis.harmonyPorts = ports;
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const helpers = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#' + t.name);
+  const app = new helpers.Workspace(() => {}, true);
+  app.id = 'phone';
+  app.cache = { read: async () => null, write: async () => {} };
+  app.session = { id: 'account' };
+  app.available = id => id === 'a' || id === 'b';
+  app.show({ devices: [{ id: 'a', title: 'A' }, { id: 'b', title: 'B' }, { id: 'offline', offline: true }] });
+  app.client = { isLinkReady: () => true };
+  const { nodeRelayAuthCrypto: relayCrypto } = await tsImport('../../../packages/device-link/src/nodeRelayCrypto.ts', import.meta.url);
+  const auth = await tsImport('../../../packages/device-link/src/selfHostedRelayAuth.ts', import.meta.url);
+  const { buildRelayJoinLink } = await tsImport('../../../packages/device-link/src/selfHostedRelay.ts', import.meta.url);
+  return { app, relayCrypto, buildRelayJoinLink, ...auth };
+}
+
+test('Harmony MCP uses host actions, validates credential changes and confirms a lost reply without replay', async t => {
+  const { app } = await connectionFixture(t);
+  const calls = [];
+  const field = (name, value) => ({ name, value, label: name, kind: 'text', required: true, maxLength: 128 });
+  const action = (id, label, fields = []) => ({ id, label: 'management.' + label, fields, intent: 'edit', expiresAt: Date.now() + 60000 });
+  const server = { id: 'mcp:docs', label: 'Docs', actions: [
+    action('edit', 'actions.edit', [field('url', 'https://docs.example.com/mcp'), field('name', 'Docs'), field('transport', 'http')]),
+    action('token', 'setToken', [field('bearerToken')]), action('remove', 'removeToken'),
+    action('header', 'setHeader', [field('headerName'),field('headerValue')]), action('delete', 'actions.delete'),
+    action('clear', 'removeHeader', [{ ...field('headerName'), options: [{ label: 'X-Project', value: 'X-Project' }] }])
+  ] };
+  const create = { id: 'mcp:create', label: 'Add', actions: [action('new', 'actions.create')] };
+  app.client.invoke = async (host, { channel, args }, unused, opts) => {
+    assert.equal(host, 'a');
+    assert.equal(channel, 'device-link:remote-settings:v1');
+    assert.equal(opts.noResultCache, true);
+    opts.preSend();
+    opts.beforeDispatch();
+    if (args[0].op === 'open') return { ok: true, result: {
+      version: 1, runtimeId: 'rt', ownerGeneration: 2, domains: ['general'], managementV1: true, runtimeKind: 'desktop'
+    } };
+    const command = args[0].command.command;
+    if (command.operation === 'list') return { ok: true, result: { ok: true, management: {
+      kind: 'page', section: 'mcp', offset: command.offset, items: command.offset ? [server] : [create],
+      ...(command.offset ? {} : { nextOffset: 1 })
+    } } };
+    calls.push(command);
+    if (command.actionId === 'token') { opts.onRequestWritten(); throw new Error('timeout'); }
+    return { ok: true, result: { ok: true, management: { kind: 'operation', operationId: command.operationId, phase: 'succeeded' } } };
+  };
+  const page = app.settings.computerSettings();
+  const view = await page.loadMcp('a');
+  assert.equal(view.error, '');
+  assert.equal(view.create, true);
+  assert.deepEqual(view.servers[0].headerNames, ['X-Project']);
+  assert.equal(page.infer('https://docs.example.com/sse').suggestedTransport, 'sse');
+  const id = 'mcp:docs';
+  const input = { name: 'New', url: 'https://new.example.com/mcp', transport: 'http' };
+  assert.equal(await page.changeMcp('edit', id, input), 'mcp.errors.clearCredentialsFirst');
+  assert.equal(await page.changeMcp('create', '', { ...input, url: 'ftp://bad' }), 'mcp.errors.invalidUrl');
+  assert.equal(await page.changeMcp('setHeader', id, { header: 'bad name' }), 'mcp.errors.invalidHeaderName');
+  assert.equal(calls.length, 0);
+  assert.equal(await page.changeMcp('setToken', id, { secret: '  test  ' }), '');
+  assert.deepEqual(calls.map(c => c.operation), ['run', 'status']);
+  assert.equal(calls[0].operationId, calls[1].operationId);
+  assert.deepEqual(calls[0].values, { bearerToken: 'test' });
+  assert.equal(await page.changeMcp('delete', id, {}), 'mcp.errors.changed');
+  for (const [kind, values] of [['create', input], ['setHeader', { headerName: 'X-Project', headerValue: 'Demo' }],
+    ['removeHeader', { headerName: 'X-Project' }], ['removeToken', {}], ['delete', {}]]) {
+    await page.loadMcp('a');
+    assert.equal(await page.changeMcp(kind, id, { ...input, header: 'X-Project', secret: 'Demo' }), '');
+    assert.deepEqual(calls.at(-1).values, values);
+  }
+  await page.loadMcp('a');
+  app.authEpoch++;
+  await assert.rejects(page.changeMcp('delete', id, {}));
+  assert.deepEqual(page.hosts(), []);
+});
+
+test('Harmony global voice applies only confirmed global fields, resolves tier and custom voices, and drops stale hosts', async t => {
+  const { app } = await connectionFixture(t);
+  let late, failed = false;
+  const writes = [];
+  const base = {
+    globalMode: 'realtime', globalRealtimeTier: 'standard', sentencePlayback: true, openingGreeting: true,
+    models: [{ providerId: 'xd', id: 'voice', recommendedTier: 'standard', protocol: 'openai-realtime', protocolLocked: true }],
+    resolvedDefault: { providerId: 'xd', modelId: 'voice', mode: 'realtime', protocol: 'openai-realtime', voice: 'marin' },
+    speechModels: [{ id: 'byok', providerId: 'custom' }]
+  };
+  app.client.invoke = async (host, { channel, args }) => {
+    assert.equal(channel, 'device-link:voice:call');
+    const req = args[0];
+    if (host === 'b') return new Promise(resolve => { late = resolve; });
+    if (req.op === 'get-settings') return { ok: true, result: base };
+    if (req.op === 'get-voices') return { ok: true, result: { voices: [{ id: 'nova', name: 'Nova' }] } };
+    writes.push(req);
+    return { ok: !failed, result: { ...base, ...req } };
+  };
+  const page = app.settings.computerSettings();
+  const old = page.loadVoice('b');
+  const view = await page.loadVoice('a');
+  late({ ok: true, result: { ...base, globalMode: 'speech' } });
+  assert.ok((await old).error);
+  assert.deepEqual(view.switches.map(s => s.key), ['sentencePlayback','openingGreeting']);
+  await page.changeVoice('realtimeSpeed', '1.25');
+  assert.deepEqual(writes.at(-1), { op: 'set-settings', scope: 'global', realtimeTier: 'standard', realtimeTierVoice: { speed: 1.25 } });
+  const speech = view.rows.find(r => r.key === 'speechModel').options.at(-1);
+  assert.equal((await page.changeVoice('speechModel', speech.id)).draft, true);
+  const draft = await page.changeVoice('speechProtocol', 'openai');
+  assert.equal(draft.rows.find(r => r.key === 'speechVoice').options[0].id, 'nova');
+  assert.equal(writes.length, 1);
+  await page.changeVoice('speechVoice', 'nova');
+  assert.deepEqual(writes.at(-1).speechSelection, { mode: 'speech', providerId: 'custom', modelId: 'byok', protocol: 'openai', voice: 'nova' });
+  failed = true;
+  await assert.rejects(page.changeVoice('openingGreeting', 'false'));
+  assert.equal(view.switches[1].enabled, true);
+  failed = false;
+  assert.equal((await page.changeVoice('openingGreeting', 'false')).switches[1].enabled, false);
+  await page.changeVoice('reset', '');
+  assert.equal(writes.at(-1).openingGreeting, null);
+  assert.ok(writes.every(w => w.scope === 'global' && !('botId' in w)));
+  app.client.invoke = async () => ({ ok: true, result: { models: [] } });
+  assert.equal((await page.loadVoice('a')).error, 'callSettings.hostUpgrade');
+});
+
+test('Harmony self-hosted relay pairs against a local server, verifies certificates and isolates routes on cancellation, restore and leave', { timeout: 5000 }, async t => {
+  const stored = new Map();
+  let rejectStorage = false;
+  const { app, relayCrypto, createRelaySigningKey, issueRelayDeviceCert, buildRelayJoinLink, createRelayPairSecret,
+    verifyRelayPairProof } = await connectionFixture(t, {
+    readSession: async key => stored.get(key),
+    saveSession: async (value, key) => {
+      if (rejectStorage) throw new Error('storage');
+      if (value) stored.set(key, value);
+      else stored.delete(key);
+    },
+    relayFetch: (url, init) => fetch(url, { ...init, signal: undefined, redirect: 'error' })
+  });
+  const owner = createRelaySigningKey(relayCrypto);
+  const relayId = crypto.randomUUID();
+  const pairSecret = createRelayPairSecret(relayCrypto);
+  const left = Promise.withResolvers();
+  let cert, unauthorized = 0, deleted = 0, proofValid = false, malformed = true, attempt = 0;
+  const server = createServer(async (req, res) => {
+    const path = req.url.slice('/api/device-link/'.length);
+    const send = value => { res.setHeader('Content-Type','application/json'); res.end(JSON.stringify(value)); };
+    if (req.headers.authorization && req.headers.authorization !== 'CindyRelay fixture') unauthorized++;
+    if (path === 'relay/info') return send({ name: 'Studio', relayId, protocolVersion: 1, features: ['pairing-v1','device-signatures-v1'] });
+    if (path === 'relay/pair') {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      const { publicKey, proof, deviceId, accountUserId } = JSON.parse(body);
+      proofValid = accountUserId === 'account' && verifyRelayPairProof(relayCrypto, pairSecret, { relayId, deviceId, publicKey, proof });
+      cert = issueRelayDeviceCert(relayCrypto, owner.seed, { relayId, deviceId: malformed ? 'other' : deviceId, publicKey, role: 'member', issuedAt: Date.now() });
+      return send({ requestId: 'id', pollToken: 'poll', verifyCode: '4821' });
+    }
+    if (path.startsWith('relay/pair/id?') && req.headers['x-cindy-relay-poll-token'] === 'poll') {
+      return send({ status: 'approved', credential: 'fixture', cert, deviceId: 'phone' });
+    }
+    if (req.headers.authorization !== 'CindyRelay fixture') unauthorized++;
+    if (path === 'relay/certs') return send({ certs: [cert] });
+    if (path === 'devices') return send({ devices: [] });
+    if (path === 'devices/phone' && req.method === 'DELETE') { deleted++; left.resolve(); return send({ deleted: true }); }
+    res.statusCode = 404;
+    send({});
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const baseUrl = 'http://127.0.0.1:' + server.address().port;
+  const link = buildRelayJoinLink({ app: 'cindycn', baseUrl, code: 'a'.repeat(32), ownerPublicKey: owner.publicKey, pairSecret });
+  const relay = app.settings.relays;
+  app.restartForRelay = () => { attempt++; };
+  const join = (progress = () => {}) => relay.switchTo(link, undefined, progress);
+  assert.equal(relay.preview('bad').error, 'relay.join.invalidLink');
+  assert.equal(relay.preview(link + '&g=' + 'a'.repeat(32) + '&h=' + 'b'.repeat(22)).error, 'relay.join.openOnComputer');
+  assert.equal(await join(), 'relay.errors.ownerMismatch');
+  assert.ok(proofValid);
+  malformed = false;
+  assert.equal(await join(() => relay.cancel()), 'relay.join.cancelled');
+  rejectStorage = true;
+  assert.equal(await join(), 'relay.errors.saveFailed');
+  assert.equal(stored.size + attempt, 0);
+  rejectStorage = false;
+  let code;
+  assert.equal(await join(value => { code = value; }), '');
+  assert.equal(code, '4821');
+  assert.equal(attempt, 1);
+  const config = relay.connection();
+  assert.equal(config.authorizationScheme, 'CindyRelay');
+  assert.equal(await config.getToken(), 'fixture');
+  assert.equal(config.getWsUrl(), baseUrl.replace('http:', 'ws:') + '/api/device-link/ws');
+  assert.equal(config.frameAuth().verify({ src: 'mac', kind: 'push' }), false);
+  assert.deepEqual(await relay.directory(), { devices: [] });
+  assert.equal(JSON.stringify(app.state).includes('fixture'), false);
+  const cache = new Map();
+  const local = { read: k => cache.get(JSON.stringify(k)), write: (k,v) => cache.set(JSON.stringify(k),v) };
+  const k = ['account','a','task','draft'];
+  local.write(k, 'official');
+  const scoped = relay.scopeCache(local);
+  scoped.write(k, 'self-hosted');
+  assert.equal(scoped.read(k), 'self-hosted');
+  assert.equal(local.read(k), 'official');
+  relay.reset('account', true);
+  await assert.rejects(config.getToken());
+  app.session = { id: 'other' };
+  await relay.restore();
+  assert.equal(relay.name(), '');
+  app.session = { id: 'account' };
+  await relay.restore();
+  assert.equal(relay.name(), 'Studio');
+  assert.equal(await relay.switchTo('', undefined, () => {}), '');
+  assert.equal(stored.size, 0);
+  assert.deepEqual(relay.connection(), {});
+  await left.promise;
+  assert.equal(deleted, 1);
+  assert.equal(unauthorized, 0);
+  stored.set('cn.relay.account', { owner: 'account', deviceId: 'other' });
+  await relay.restore();
+  assert.equal(relay.connection().transportAllowed(), false);
+  assert.equal(await relay.connection().getToken(), null);
+  assert.equal(await relay.switchTo('', undefined, () => {}), '');
+  assert.equal(stored.size, 0);
+});
+
+test('Harmony relay account invite opens the repository relay over WebSocket and keeps device media on that relay', { timeout: 15000 }, async t => {
+  const { initializeRelay, startRelayServer, createDeviceCredential } =
+    await tsImport('../../../packages/device-link-relay/src/index.ts', import.meta.url);
+  const dataDir = await mkdtemp(join(tmpdir(), 'harmony-relay-'));
+  const saved = new Map();
+  const connected = Promise.withResolvers();
+  const { app, relayCrypto, createRelaySigningKey, createRelayPairSecret, issueRelayDeviceCert, buildRelayJoinLink, verifyRelayPairProof } =
+    await connectionFixture(t, {
+      saveSession: async (value, key) => saved.set(key, value),
+      readSession: async key => saved.get(key),
+      relayFetch: (url, init) => fetch(url, { ...init, signal: undefined, redirect: 'error' }),
+      createSocket: (url, headers) => {
+        if (!url.startsWith(base) || !headers.authorization.startsWith('CindyRelay ')) throw new Error('Wrong relay');
+        return new WebSocket(url, { headers });
+      }
+    });
+  const owner = createDeviceCredential();
+  const ownerKey = createRelaySigningKey(relayCrypto);
+  const relayId = crypto.randomUUID();
+  const ownerDeviceId = 'desktop';
+  const certFor = (deviceId, publicKey, role) => issueRelayDeviceCert(relayCrypto, ownerKey.seed,
+    { relayId, deviceId, publicKey, role, issuedAt: Date.now() });
+  let relay;
+  t.after(async () => {
+    app.client?.stop();
+    await relay?.close();
+    await rm(dataDir, { recursive: true, force: true });
+  });
+  await initializeRelay({
+    dataDir, relayId, name: 'Local', ownerDeviceId, ownerUserId: app.session.id, ownerDeviceName: 'Desktop',
+    ownerCredentialHash: owner.credentialHash, ownerPublicKey: ownerKey.publicKey,
+    ownerCert: certFor(ownerDeviceId, ownerKey.publicKey, 'owner')
+  });
+  relay = await startRelayServer({ dataDir, port: 0 });
+  const base = relay.localUrl.replace(/^http/, 'ws');
+  const admin = async (path, method, payload) => {
+    const response = await fetch(relay.localUrl + '/api/device-link/relay/admin/' + path, {
+      method, headers: { authorization: 'CindyRelay ' + owner.credential, 'Content-Type': 'application/json' },
+      body: payload && JSON.stringify(payload)
+    });
+    assert.ok(response.ok);
+    return response.json();
+  };
+  const { code } = await admin('join-codes', 'POST');
+  const pairSecret = createRelayPairSecret(relayCrypto);
+  const link = buildRelayJoinLink({ app: 'cindycn', baseUrl: relay.localUrl, code, ownerPublicKey: ownerKey.publicKey, pairSecret });
+  const offer = { name: 'Local', baseUrl: relay.localUrl, relayId, ownerPublicKey: ownerKey.publicKey, ownerDeviceName: 'Desktop',
+    kind: 'server', updatedAt: Date.now() };
+  let board, revision = 0, conflicts = 0;
+  app.companions = { api: async (path, body, method) => {
+    if (method === 'POST') {
+      if (!conflicts++) throw Object.assign(new Error('revision'), { httpStatus: 409, code: 'REVISION_CONFLICT' });
+      assert.equal(body.expectedRevision, revision++);
+      board = structuredClone(body.value);
+      if (board.requests.phone) {
+        board.invites.phone = { link, requestId: board.requests.phone.requestId, relayId, expiresAt: Date.now() + 30000 };
+      }
+      return {};
+    }
+    if (path.endsWith('relay.offers.v1')) return [{ key: 'relay.offers.v1', value: { v: 1, offers: { desktop: offer } } }];
+    return [{ key: 'relay.join.v1', value: board, revision }];
+  } };
+  app.taskHome = false;
+  app.home = null;
+  app.token = async () => null;
+  app.client.stop = () => {};
+  app.changed = state => { if (state.relay === 'online') connected.resolve(); };
+  const api = app.settings.relays;
+  const offers = await api.offers();
+  assert.equal(offers[0].name, 'Local');
+  const waiting = Promise.withResolvers();
+  const joining = api.switchTo('', offers[0], waiting.resolve);
+  const displayed = await Promise.race([waiting.promise, joining.then(error => { throw new Error(error || 'No approval'); })]);
+  const pending = (await admin('pair-requests', 'GET')).requests[0];
+  assert.equal(displayed, pending.verifyCode);
+  assert.equal(pending.platform, 'harmonyos');
+  assert.ok(verifyRelayPairProof(relayCrypto, pairSecret, { ...pending, relayId }));
+  await admin('pair-requests/' + pending.requestId + '/approve', 'POST',
+    { cert: certFor(app.id, pending.publicKey, 'member') });
+  assert.equal(await joining, '');
+  await connected.promise;
+  assert.equal(app.state.relay, 'online');
+  assert.notEqual(app.client.crossAccountConnection(), app.client);
+  assert.equal(board.requests.phone, undefined);
+  assert.equal(board.invites.phone, undefined);
+  assert.equal(revision, 2);
+  assert.equal((await api.directory()).devices.length, 2);
+  assert.equal((await api.directory('PATCH', app.id, 'Harmony')).name, 'Harmony');
+  const media = api.media();
+  const content = 'harmony';
+  const put = await media('put', { size: content.length, ext: 'txt', contentType: 'text/plain' });
+  const upload = await fetch(put.putUrl, { method: 'PUT', body: content, headers: { 'Content-Type': 'text/plain' } });
+  assert.ok(upload.ok);
+  const get = await media('get', { key: put.key });
+  assert.equal(await (await fetch(get.getUrl)).text(), content);
+  api.reset(app.session.id, true);
+  await assert.rejects(media('get', { key: put.key }));
 });
 
 test('settings service handles voice dictionary CRUD, provider shares, gift cards and account deletion', async t => {

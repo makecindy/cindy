@@ -43,6 +43,10 @@ export function launch(want, owner) {
   ability = owner;
   receiveWant(want.uri || '');
   const generation = ++sequence;
+  if (want.uri?.startsWith('cindycn://relay/join?') && want.uri.length <= 8192) {
+    deliver({ relayInvitation: want.uri });
+    return;
+  }
   const invitation = want.uri?.startsWith('cindycn:') && parseSharedTaskInvitationIntent(want.uri);
   if (invitation) { deliver({ invitation }); return; }
   if (want.uri?.startsWith('cindycn:') && parseAgentNetSharingInvitation(want.uri, 'shared-task')) {
@@ -101,7 +105,11 @@ function readAppVersion() {
 
 export function installInputs(workspace) {
   workspace.native = {
-    cleanStaging, cleanExpiredShares, pickFile, uploadFile, uploadPublicAvatar: uploadPublicAvatarFile, stageFilePreview, readPreviewBytes, downloadFilePreview, dictation, callAudio, callPermission, readAppVersion,
+    cleanStaging, cleanExpiredShares, pickFile, uploadPublicAvatar: uploadPublicAvatarFile, stageFilePreview, readPreviewBytes, downloadFilePreview, dictation, callAudio, callPermission, readAppVersion,
+    uploadFile(ctx, uri, token, transfer, existing, chatApi, name, sharedTaskId) {
+      const media = chatApi || sharedTaskId ? undefined : workspace.settings?.relays?.media();
+      return uploadFile(ctx, uri, token, transfer, existing, chatApi, name, sharedTaskId, media);
+    },
     invalidateExternal() { sequence++; queued = null; },
     listen(fn) { listener = fn; if (queued) { const e = queued; queued = null; fn(e); } },
     async notificationSettings(context) {
@@ -140,12 +148,16 @@ export function installInputs(workspace) {
       const registration = active ? { ...previous, token: pushToken } : { enabled: false, confirmed: false, token: pushToken };
       await saveSession(registration, setting(owner));
       if (ws.session?.id !== owner) return;
-      const replies = await Promise.allSettled(pushUrls.map(url => request(url, body, access, 'PUT')));
+      const custom = !!ws.settings?.relays?.route;
+      const replies = await Promise.allSettled(pushUrls.map((url, index) => custom && index === 0
+        ? request(url, { token: pushToken }, access, 'DELETE')
+        : request(url, body, access, 'PUT')));
       const [tasks, chat] = replies.map(reply => reply.status === 'fulfilled' &&
         reply.value?.registered === true && reply.value.deliveryConfigured === true);
       if (ws.session?.id !== owner) return;
       if (active && previous.preview !== false && !body.preview &&
-        replies.some(reply => reply.status !== 'fulfilled' || reply.value?.registered !== true)) {
+        replies.some((reply, index) => reply.status !== 'fulfilled' ||
+          (custom && index === 0 ? reply.value?.deleted !== true : reply.value?.registered !== true))) {
         await this.disablePush(owner, access);
         throw feedbackError('push_unavailable');
       }

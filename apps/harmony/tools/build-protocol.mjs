@@ -14,6 +14,8 @@ const root = fileURLToPath(new URL('../../../', import.meta.url));
 const managementMessages = {};
 for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','de','es','fr','ja','ko','pt-BR','pt-PT']) {
   const directory = resolve(root, 'apps/mobile/src/i18n/locales', locale);
+  const connectionSettings = JSON.parse(readFileSync(resolve(directory, 'settings.json'), 'utf8'));
+  const relay = JSON.parse(readFileSync(resolve(directory, 'relay.json'), 'utf8'));
   const devices = JSON.parse(readFileSync(resolve(directory, 'devices.json'), 'utf8'));
   const { status, detail, lastSeen, emptyTitle, emptyCopy } = devices.presentation.deviceList;
   const { details, fields, currentlyOnline, availableSection, offlineSection, showAllOffline, showFewerOffline, unknown } = devices.management;
@@ -45,6 +47,7 @@ for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','de','es','fr','ja','
   managementMessages[locale] = { status, detail, lastSeen, emptyTitle, emptyCopy, details, fields, currentlyOnline,
     availableSection, offlineSection, showAllOffline, showFewerOffline, unknown, other: devices.usageOther,
     unnamed: devices.cloudCompanion.unknownDevice, tasks: devices.list.menu.showDeviceTasks, current: devices.glance.current,
+    mcp: connectionSettings.mcp, voice: connectionSettings.voice, callSettings: message.voiceCall.settings, relay,
     installed: plugins.installed, joinedEmpty: shared.joinedEmptyTitle, filters: automations.filters,
     searchSchedules: automations.searchPlaceholder, searchPlugins: plugins.search, plans: devices.usagePlans, connection, connectionNotice,
     models: {
@@ -224,6 +227,20 @@ const bundle = await build({
       export { getSessionArchivedActivityAt, getSessionInboxActivityAt, hasPendingSessionInterruption } from './packages/maker-shared/src/sessionActivity.ts';
       export { resolveLoginStage } from './apps/mobile/src/auth/loginSkinLayout.ts';
       export { buildLegacyAttachmentOssRef, parseAttachmentOssRef, isSharedTaskMediaKey } from './packages/device-link/src/attachmentOssRef.ts';
+      export { listRemoteMcpForDevice, runRemoteMcpAction, inferMcpDefaultsFromUrl, isValidMcpHeaderName } from './apps/mobile/src/settings/remoteMcpManagement.ts';
+      export { COMPATIBLE_REMOTE_REALTIME_PROTOCOLS, COMPATIBLE_REMOTE_SPEECH_PROTOCOLS, classifyRemoteVoiceSettingsError,
+        parseRemoteVoiceSettingsResult, isRemoteVoiceSettingsV2, isRemoteVoiceSettingsV3, supportsRealtimeSpeed,
+        visibleRemoteVoiceModels, visibleRemoteSpeechModels, remoteSpeechModelKey, remoteVoiceModelKey,
+        findRemoteVoiceModel, findRemoteSpeechModel, buildSelectionForModel, buildSpeechSelectionForModel,
+        resolveRemoteVoiceOptions, findRecommendedRemoteTierModel, VOICE_SPEED_PRESETS, parseRemoteVoiceVoicesResult }
+        from './apps/mobile/src/voice-call/mobileVoiceSettingsModel.ts';
+      export { mobileRelayAuthCrypto } from './apps/mobile/src/device-link/relayAuthCrypto.ts';
+      export { createRelaySigningKey, isRelayPublicKey, relayPublicKeyOf, RelayFrameAuthenticator } from './packages/device-link/src/selfHostedRelayAuth.ts';
+      export { createRelayJoinIdentity, normalizeRelayBaseUrl, fetchRelayCertificates, acceptRelayDeviceCert, parseRelayJoinLink,
+        isRelayLinkForOtherAccount, fetchRelayInfo, submitRelayPairRequest, waitForRelayApproval } from './packages/device-link/src/selfHostedRelay.ts';
+      export { parseRelayAccountOffers, parseRelayAccountJoinBoard, serializeRelayAccountJoinBoard, RELAY_ACCOUNT_INVITE_WAIT_MS,
+        RELAY_ACCOUNT_ACK_WAIT_MS, RELAY_JOIN_PREFERENCE, RELAY_OFFERS_PREFERENCE } from './packages/device-link/src/relayAccountDirectory.ts';
+      export { RoutedDeviceLinkClient } from './packages/device-link/src/routedClient.ts';
       export { DeviceLinkClient } from './packages/device-link/src/client.ts';
       export { permissionModeOrAsk } from './packages/maker-shared/src/permissionMode.ts';
       export { questionToolImageRefs } from './packages/maker-shared/src/payloadSummary.ts';
@@ -296,7 +313,15 @@ const bundle = await build({
         {path:'plugin-channels',namespace:'harmony'}:undefined);
       b.onLoad({filter:/^plugin-channels$/,namespace:'harmony'},()=>({resolveDir:root,contents:
         "export {isSharedTaskPeer} from './packages/device-link/src/sharedTaskPeer'; export {isProviderSharePeer} from './packages/device-link/src/providerSharePeer'; export {REMOTE_RESOURCE_INVOKE_CHANNEL,REMOTE_RESOURCE_MANIFEST_CHANNEL} from './packages/device-link/src/remoteResources';"}));
-      b.onResolve({filter:/^@cindy\/device-link$/}, ({importer})=>matchesImporter(importer, '/MobileVoiceCallController.ts') ?
+      b.onResolve({filter:/^expo-crypto$/}, ({importer}) => matchesImporter(importer, '/relayAuthCrypto.ts')
+        ? {path:'relay-random',namespace:'harmony'} : undefined);
+      b.onLoad({filter:/^relay-random$/,namespace:'harmony'}, () => ({contents:
+        "import crypto from '@ohos.security.cryptoFramework';export const getRandomBytes=size=>crypto.createRandom().generateRandomSync(size).data;"}));
+      b.onResolve({ filter: /^@ohos\.security\.cryptoFramework$/ }, ({path}) => ({ path, external: true }));
+      b.onResolve({filter:/^@cindy\/device-link$/}, ({importer}) => matchesImporter(importer, '/remoteMcpManagement.ts')
+        ? {path:resolve(root,'packages/device-link/src/deviceRemoteSettings.ts')} : undefined);
+      b.onResolve({filter:/^@cindy\/device-link$/}, ({importer})=>matchesImporter(importer, '/MobileVoiceCallController.ts') ||
+        matchesImporter(importer, '/mobileVoiceSettingsModel.ts') ?
         {path:'voice-call-link',namespace:'harmony'}:undefined);
       b.onLoad({filter:/^voice-call-link$/,namespace:'harmony'},()=>({resolveDir:root,contents:
         "export * from './packages/device-link/src/voiceCall'; export { remoteVoiceExitIntent } from './packages/device-link/src/voiceExitIntent';"}));
@@ -341,8 +366,15 @@ for (const pkg of inventory.packages) {
 for (const [input, usage] of Object.entries(Object.values(bundle.metafile.outputs)[0].inputs)) {
   if (!usage.bytesInOutput || !input.includes('node_modules/')) continue;
   let dir = dirname(resolve(root, input));
-  while (!existsSync(resolve(dir, 'package.json')) && dirname(dir) !== dir) dir = dirname(dir);
-  const pkg = JSON.parse(readFileSync(resolve(dir, 'package.json'), 'utf8'));
+  let pkg;
+  while (dirname(dir) !== dir && dir !== root) {
+    if (existsSync(resolve(dir, 'package.json'))) {
+      const manifest = JSON.parse(readFileSync(resolve(dir, 'package.json'), 'utf8'));
+      if (manifest.name && manifest.version) { pkg = manifest; break; }
+    }
+    dir = dirname(dir);
+  }
+  if (!pkg) throw new Error('Missing package identity for ' + input);
   if (!packages.has(pkg.name + '@' + pkg.version)) throw new Error('Missing Harmony HAP notice for ' + input);
 }
 const legalDir = resolve(rawDir, 'legal');

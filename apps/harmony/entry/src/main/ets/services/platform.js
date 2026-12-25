@@ -41,6 +41,30 @@ export async function request(url, body, token, method, chatActor) {
   }
 }
 
+export async function relayFetch(url, init) {
+  const client = http.createHttp();
+  const signal = init.signal;
+  let destroyed = false;
+  const destroy = () => {
+    if (destroyed) return;
+    destroyed = true;
+    client.destroy();
+  };
+  if (signal) signal.abort = destroy;
+  try {
+    if (signal?.aborted) throw feedbackError('relay_failed');
+    const response = await client.request(url, {
+      method: init.method, header: init.headers || {}, extraData: init.body,
+      connectTimeout: 10000, readTimeout: 25000, maxRedirects: 0, usingCache: false, maxLimit: 2 * 1024 * 1024
+    });
+    const status = response.responseCode;
+    return { status, ok: status >= 200 && status < 300, json: async () => response.result ? JSON.parse(response.result) : {} };
+  } finally {
+    if (signal) signal.abort = undefined;
+    destroy();
+  }
+}
+
 export async function downloadAvatarBytes(address) {
   const client = http.createHttp();
   try {

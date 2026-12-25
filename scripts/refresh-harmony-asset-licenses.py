@@ -109,7 +109,8 @@ def font_licenses():
 
 def main():
     packages = diagram_packages()
-    packages.add(('pinyin-pro', manifest('pinyin-pro')['version']))
+    for name in ['pinyin-pro', '@noble/curves', '@noble/hashes']:
+        packages.add((name, manifest(name)['version']))
     icons = [('lucide-react-native', '0.468.0'), ('simple-icons', '16.27.0')]
     with ThreadPoolExecutor(max_workers=6) as pool:
         runtime = list(pool.map(package_notice, sorted(packages)))

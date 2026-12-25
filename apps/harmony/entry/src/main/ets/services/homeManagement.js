@@ -102,9 +102,10 @@ class ManagementView {
   }
   async readDirectory() {
     this.guard();
-    const token = await this.app.token();
+    const relays = this.app.settings.relays;
+    const token = relays.route ? null : await this.app.token();
     this.guard();
-    const raw = await request(directoryUrl, null, token);
+    const raw = relays.route ? await relays.directory() : await request(directoryUrl, null, token);
     this.guard();
     if (!Array.isArray(raw?.devices)) fail();
     this.rows = new Map(raw.devices.filter((d) => typeof d?.deviceId === 'string' && d.deviceId)
@@ -112,7 +113,7 @@ class ManagementView {
     return [...this.rows.values()];
   }
   deviceActions(device) {
-    return device ? device.isSelf ? ['rename'] : ['rename', 'remove'] : [];
+    return device ? device.isSelf || this.app.settings.relays.route ? ['rename'] : ['rename', 'remove'] : [];
   }
   async directory() {
     const roster = await this.readDirectory();
@@ -148,7 +149,8 @@ class ManagementView {
   async device(action, id, value) {
     await this.readDirectory();
     if (!this.deviceActions(this.rows.get(id)).includes(action)) fail();
-    const token = await this.app.token();
+    const relays = this.app.settings.relays;
+    const token = relays.route ? null : await this.app.token();
     this.guard();
     let receipt;
     if (action === 'rename') {
@@ -158,7 +160,7 @@ class ManagementView {
         await this.app.renameSelf(value);
         return;
       }
-      receipt = await patchSelfName(id, value, token);
+      receipt = relays.route ? await relays.directory('PATCH', id, value) : await patchSelfName(id, value, token);
       this.guard();
       if (receipt?.deviceId !== id || !receipt?.name) fail();
     } else {
