@@ -307,7 +307,7 @@ async function fixture(t: TestContext, mixed = false, withGuest = false, sources
       await state.share.onHandoff();
       if (state.share.fail) throw new Error('[REMOTE_AGENT_UNAVAILABLE] the shared computer did not start');
       state.share.grants.set(sessionId + target.memberKey, { shareId: target.shareId, sessionId, memberKey: target.memberKey, executorDeviceId: 'exec-1',
-        phase: 'granted', assertCurrent() {} });
+        phase: 'granted', expiresAt: Date.now() + 30 * 60_000, assertCurrent() {} });
     },
     async release(sessionId, target) {
       state.share.releases.push(`${sessionId} ${target.agentDeviceId}`);
@@ -316,7 +316,7 @@ async function fixture(t: TestContext, mixed = false, withGuest = false, sources
   };
   const readTask = (sessionId: string) => db.select().from(sessions).where(eq(sessions.id, sessionId)).get() ?? null;
   const realShare = peers && sys ? createHostProviderGroupShare({
-    writable: () => peers.share.writable, executor: () => sys.executor, shareDirectory: () => peers.deps.shareDirectory(), readTask,
+    writable: () => peers.share.writable, executor: () => sys.executor, shareDirectory: () => peers.deps.shareDirectory(), readTask, now: peers.deps.now,
     ...sources.routeReady === false ? {} : { routeReady: sources.routeReady ?? (() => true) },
   }) : null;
   const dispatch = realShare ? createHostProviderGroupDeviceDispatch({
@@ -2182,8 +2182,8 @@ test('a turn that already ran on the shared computer keeps its lease when the tu
 });
 
 test('a later turn that cannot be sent leaves the standing lease alone, and moving the task off the shared computer gives it back once', async t => {
-  const open = async () => {
-    const f = await sharedGroup(t, [SHARE, LOCAL], undefined, { shareExecutor: 'reachable' });
+  const open = async (members: readonly object[] = [SHARE, LOCAL]) => {
+    const f = await sharedGroup(t, members, undefined, { shareExecutor: 'reachable' });
     assert.equal((await f.run(f.turn)).error, null);
     const again = async (first?: () => unknown, phase: 'continue' | 'retry' = 'continue') => {
       const attempts: string[] = [];
@@ -2204,6 +2204,16 @@ test('a later turn that cannot be sent leaves the standing lease alone, and movi
 
   const limitedThere = await open();
   assert.deepEqual(await limitedThere.again(() => limited), { error: null, attempts: [SHARE.key, 'local'], binding: 'local', calls: 1, releases: 1 });
+
+  const denial = new Error('[REMOTE_AGENT_INVALID] this shared task is not authorized on this computer');
+  const unsent = () => ({ kind: 'not-started', error: denial });
+  const moved = await open();
+  assert.deepEqual(await moved.again(unsent), { error: null, attempts: [SHARE.key, 'local'], binding: 'local', calls: 1, releases: 1 });
+  for (const [members, answer] of [[[SHARE, LOCAL], () => { throw denial; }], [[SHARE], unsent]] as const) {
+    const denied = await open(members);
+    assert.deepEqual(await denied.again(answer), { error: denial.message, attempts: [SHARE.key], binding: SHARE.key, calls: 1, releases: 1 });
+    assert.deepEqual(await denied.again(), { error: null, attempts: [SHARE.key], binding: SHARE.key, calls: 2, releases: 1 });
+  }
 
   const retried = await open();
   assert.deepEqual(await retried.again(() => limited, 'retry'), { error: null, attempts: [SHARE.key, 'local'], binding: 'local', calls: 1, releases: 1 });

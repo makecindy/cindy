@@ -18,6 +18,7 @@ export interface HostProviderGroupShareDeps {
   shareDirectory(): Pick<HostShareDirectoryAccess, 'captureShareGuestAccess'> | null;
   readTask(sessionId: string): ProviderGroupShareTaskRead | null;
   routeReady?(target: ProviderGroupShareTarget, sessionId: string, executorDeviceId: string | null): boolean;
+  now?(): number;
 }
 
 function unavailable(): never {
@@ -41,6 +42,7 @@ export function createHostProviderGroupShare(deps: HostProviderGroupShareDeps) {
     executor: () => (deps.writable() ? deps.executor() : null),
     readTask: deps.readTask,
     routable,
+    ...(deps.now ? { now: deps.now } : {}),
   });
   const shareAccess = (shareId: string): GroupDeviceAccess | null => {
     try {

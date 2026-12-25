@@ -70,7 +70,8 @@ async function sharedFixture(t: TestContext, members: readonly object[]) {
       await state.beforeWrite();
       check();
       state.written.push(`${sessionId} ${target.agentDeviceId}`);
-      state.grants.set(sessionId, { shareId: target.shareId, sessionId, memberKey: target.memberKey, executorDeviceId: 'exec-1', phase: 'granted', assertCurrent() {} });
+      state.grants.set(sessionId, { shareId: target.shareId, sessionId, memberKey: target.memberKey, executorDeviceId: 'exec-1', phase: 'granted',
+        expiresAt: Date.now() + 30 * 60_000, assertCurrent() {} });
       await state.afterWrite();
       if (state.fail) throw new Error('[REMOTE_AGENT_UNAVAILABLE] the shared computer did not start');
     },
@@ -370,6 +371,13 @@ test('a standing lease is continued without asking the owner again until the tas
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual([state.released, state.grants.size], [[`${SESSION} share:a`], 0]);
   assert.deepEqual([await hand(), state.calls.length], [true, 4]);
+  const standing = state.grants.get(SESSION)!;
+  state.grants.delete(SESSION);
+  await core.handoff('s-other', shared(core.admit(member(await pick()), ctx(new Set(), { sessionId: 's-other', model: state.task.model }))), check, signal);
+  state.grants.set(SESSION, standing);
+  core.leave(SESSION);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual([state.released.length, [...state.grants.keys()]], [2, ['s-other']]);
 });
 
 test('a lease on a computer that is not proven to hold this task history is released and refused, and a proof lost after the handoff voids the authorization', async t => {

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import type { ProviderGroupPickResult } from '../../../desktop/src/main/provider-group/router.js';
 import type { ProviderGroupConfig } from '../../../desktop/src/shared/providerGroup.js';
 import type { ProviderGroupShareAdmission } from '../agent/wave4/providerGroup/shareHandoffCore.js';
-import { CROSS_SHARE, SHARE, sharePeers } from '../test-support/share-executor-peers.js';
+import { CROSS_SHARE, LEASE_MS, SHARE, sharePeers } from '../test-support/share-executor-peers.js';
 import { LOCAL } from '../test-support/provider-group-fixture.js';
 import { createHostProviderGroupShare, HOST_PROVIDER_GROUP_SHARE_HANDOFF_NOTES, type HostProviderGroupShareDeps } from './provider-group-share-handoff.js';
 import { createHostShareExecutorOutbound } from './provider-share-executor-outbound.js';
@@ -22,7 +22,7 @@ function setup(t: TestContext, routeReady?: HostProviderGroupShareDeps['routeRea
   const task = { current: TASK as typeof TASK | null };
   const share = createHostProviderGroupShare({
     writable: () => peers.share.writable, executor: () => sys.executor, shareDirectory: () => peers.deps.shareDirectory(),
-    readTask: () => task.current, ...routeReady ? { routeReady } : {},
+    readTask: () => task.current, now: peers.deps.now, ...routeReady ? { routeReady } : {},
   });
   const admit = (sessionId = 's1', shareId = SHARE) => share.handoff.admit(
     { kind: 'member', member: memberOf(shareId), resolved: [] } as unknown as Extract<ProviderGroupPickResult, { kind: 'member' }>,
@@ -105,6 +105,18 @@ test('losing the writer, the share or the connection after the handoff voids the
   closed.peers.share.writable = false;
   assert.equal(closed.share.shareAccess(SHARE), null);
   assert.deepEqual(closed.left(SHARE), [memberOf(SHARE).key]);
+});
+
+test('a standing lease is continued only while enough of it is left for the renewal to take over, otherwise the owner is asked again for the same computer', async t => {
+  const f = setup(t, () => true);
+  assert.equal(await f.hand(f.admitted()), true);
+  await f.peers.advance(LEASE_MS - 121_000);
+  assert.equal(await f.hand(f.admitted()), false);
+  await f.peers.advance(1_000);
+  assert.equal(await f.hand(f.admitted()), true);
+  assert.deepEqual(f.peers.ledger.allocations.map(row => row.preferredExecutorDeviceId ?? null), [null, 'exec-1']);
+  await f.peers.advance(121_000);
+  assert.equal(f.sys.executor.authorization('s1', memberOf(SHARE).key)?.phase, 'granted');
 });
 
 test('two handoffs of one session reach the owner once, another session is independent, and a task change while the owner answers gives the slot back', async t => {

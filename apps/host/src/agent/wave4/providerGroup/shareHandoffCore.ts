@@ -3,6 +3,9 @@ import type { ProviderGroupPickResult } from '../../../../../desktop/src/main/pr
 import { throwIpcError } from '../../../../../desktop/src/main/utils/ipcValidate.js';
 import type { ProviderGroupConfig, ProviderGroupMember } from '../../../../../desktop/src/shared/providerGroup.js';
 import { providerShareIdOfAgentDeviceId } from '../../../../../desktop/src/shared/providerShare.js';
+import { PROVIDER_SHARE_TASK_EXECUTOR_LIMITS } from '../providerShareTaskExecutorCore.js';
+
+const CONTINUE_MIN_LEFT_MS = PROVIDER_SHARE_TASK_EXECUTOR_LIMITS.renewIdleCheckMs * 2;
 
 export const PROVIDER_GROUP_SHARE_HANDOFF_NOTES = {
   role: '分组自有任务（本机任务、同账号设备远控的 Host 任务）把路由器选中的共享电脑接成合法交接，对照桌面 service.ts 的 localSource.pick 加 switchAgentLocation(share:<id>)。休眠，无生产导入者。executionCore 的首轮、首轮换员和已在共享电脑上的续接经 admit 与 handoff 交接；带历史的任务换员（continuityCore）和配额再平衡（rebalanceMoveCore）仍不搬进共享电脑。',
@@ -12,7 +15,7 @@ export const PROVIDER_GROUP_SHARE_HANDOFF_NOTES = {
   access: '授权复用 HostShareDirectory.captureShareGuestAccess（账号、hold 代次、分享 active、memberId 与主机、accessEpoch、拒绝计数、撤销证据）。交接前后和 executor 每次写之前都复核，executor 换了也拒绝。',
   proof: '拿到租约不等于交接成功：executor.handoff 返回后必须读到同一分享、同一会话、同一成员、阶段为 granted 且仍有效的 authorization，否则撤回并拒绝；执行层在分派前用 authorized 再核一次。routable(target, sessionId, executorDeviceId) 由接线方证明这条会话的真实路由与历史已就绪：选择前 executorDeviceId 为 null，拿到授权后传属主实际分到的电脑，历史不在那台上就撤回并拒绝。缺省按不可达处理。',
   reshare: '来宾经属主分组转到共享成员属于转分享，只走分组转发核心的 reshareAllows 与 reshareKey，这里一律拒绝。',
-  handoff: '同一会话同一时间只交一次，executor 只调一次、不重试；上一轮的租约仍有效、成员与引擎模型都没变时直接沿用（返回 false），不重新申请，免得关掉还开着的对话；换到别的电脑由 leave 释放旧租约。执行侧检查与分享访问合成一个 check 交给 executor，任何一项变了都不写。executor 开始后任何失败（executor 自己抛错，或写完后复核不过）都先调 executor.release 撤回这次授权再报错，对照桌面 authorizeSharedTaskExecutor 失败时的 releaseSharedTaskAuthorization；撤回期间会话仍算在交接中。',
+  handoff: '同一会话同一时间只交一次，executor 只调一次、不重试；上一轮的租约仍有效、剩余时间够续租接上、成员与引擎模型都没变时直接沿用（返回 false），不重新申请，免得关掉还开着的对话；换到别的电脑由 leave 释放旧租约。执行侧检查与分享访问合成一个 check 交给 executor，任何一项变了都不写。executor 开始后任何失败（executor 自己抛错，或写完后复核不过）都先调 executor.release 撤回这次授权再报错，对照桌面 authorizeSharedTaskExecutor 失败时的 releaseSharedTaskAuthorization；撤回期间会话仍算在交接中。',
   ports: 'executor 用分享出站装配暴露的同一个实例，由分组共享交接装配接入；release 须幂等、尽力而为，失败时靠属主侧租约到期兜底。区域由 executor 判断，这里不分同区跨区。captureAccess 接 Host 已有的共享目录。',
 } as const;
 
@@ -43,6 +46,7 @@ export interface ProviderGroupShareGrant {
   readonly memberKey: string;
   readonly executorDeviceId: string;
   readonly phase: string;
+  readonly expiresAt: number;
   assertCurrent(): void;
 }
 
@@ -58,6 +62,7 @@ export interface ProviderGroupShareHandoffPorts {
   executor(): ProviderGroupShareExecutor | null;
   readTask(sessionId: string): ProviderGroupShareTaskRead | null;
   routable?(target: ProviderGroupShareTarget, sessionId: string, executorDeviceId: string | null): boolean;
+  now?(): number;
 }
 
 export type ProviderGroupShareRefusal = 'rebalance' | 'excluded' | 'stale' | 'guest' | 'invalid' | 'unreachable' | 'access';
@@ -130,8 +135,7 @@ export function createProviderGroupShareHandoff(ports: ProviderGroupShareHandoff
     if (!previous || !sameLease(previous, admission) || previous.task.agentKind !== admission.task.agentKind
       || previous.task.model !== admission.task.model) return false;
     try {
-      authorized(sessionId, admission);
-      return true;
+      return authorized(sessionId, admission).expiresAt - (ports.now?.() ?? Date.now()) > CONTINUE_MIN_LEFT_MS;
     } catch {
       return false;
     }
@@ -145,11 +149,11 @@ export function createProviderGroupShareHandoff(ports: ProviderGroupShareHandoff
   }
 
   function remember(sessionId: string, admission: Shared) {
-    for (const [id, entry] of held) if (!entry.executor.authorization(id, entry.target.memberKey)) held.delete(id);
+    for (const [id, entry] of held) if (entry.executor !== admission.executor) held.delete(id);
     held.set(sessionId, admission);
   }
 
-  function authorized(sessionId: string, admission: Shared) {
+  function authorized(sessionId: string, admission: Shared): ProviderGroupShareGrant {
     const { target, access, executor, task } = admission;
     assertTask(sessionId, task);
     const grant = ports.executor() === executor ? executor.authorization(sessionId, target.memberKey) : null;
@@ -162,6 +166,7 @@ export function createProviderGroupShareHandoff(ports: ProviderGroupShareHandoff
     }
     access.assertCurrent();
     grant.assertCurrent();
+    return grant;
   }
 
   return {

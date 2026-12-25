@@ -33,6 +33,7 @@ import { isMixedOpenAiPoolRoute } from '../../send-preflight.js';
 import { reserveMixedAccount, type AcquireMixedAccount } from './mixedPoolCore.js';
 import { createProviderGroupContinuity, type ProviderGroupSleep } from './continuityCore.js';
 import type { ProviderGroupShareAdmission, ProviderGroupShareHandoff } from './shareHandoffCore.js';
+import { isSharedTaskAuthorizationDenied } from '../../../../../desktop/src/main/remote-agent/controller/poller.js';
 import type { ProviderGroupHostEligibilityContext } from './ownerLoadCore.js';
 import type { ProviderGroupHostRebalance } from './rebalanceCore.js';
 import { moveForRebalance, moveToMember, type ProviderGroupMemberMove, type ProviderGroupRebalanceMove, type ProviderGroupRelocation } from './rebalanceMoveCore.js';
@@ -483,6 +484,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
         const target = await ports.reserveTarget(input, Object.freeze({ ...route }), current, confirmed) ?? refused();
         let account: Awaited<ReturnType<typeof reserveMixedAccount>> | undefined;
         let live = true, failed = false, leased = false, kept = false;
+        const denied = (error: unknown) => !!admission && isSharedTaskAuthorizationDenied(error);
         function selected() {
           if (!live || (!route.agentDeviceId && needsAccount !== isMixedOpenAiPoolRoute(id, route.providerId, nativeId))) refused();
           current();
@@ -555,6 +557,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
             return result.result;
           }
           if (result.kind !== 'not-started') refused();
+          leased ||= denied(result.error);
           if (sent) {
             try { account?.failure(result.error); } catch {}
             throw result.error;
@@ -591,6 +594,7 @@ export function createProviderExecutionCore(ports: ProviderExecutionPorts): Prov
           runtime.directory.invalidate(route.agentDeviceId ?? '', { providerIds: [route.providerId] });
         } catch (error) {
           failed = true;
+          leased ||= denied(error);
           throw error;
         } finally {
           live = false;
