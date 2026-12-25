@@ -7442,6 +7442,29 @@ describe('会话被其他来源占用时 hook 任务等待空闲而不报失败'
 });
 
 describe('on-demand official project dispatch', () => {
+  it('keeps a Feishu group in its non-Git P4 workspace without a read-only query', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'hook-p4-'));
+    writeFileSync(path.join(root, '.p4config'), 'P4CLIENT=test');
+    const { dep } = dialogueDep();
+    const { d, fr } = makeDispatcher({
+      config: { ...CONFIG, workspaces: { xdmaker: root } },
+      dialogue: dep, onDemandWorktree: true,
+      prepareWorktree: async () => ({ ok: false, message: 'not a git repo' }),
+    });
+    try {
+      await d.handleDispatch('conn-1', dispatch({
+        externalKey: 'feishu:topic:cli_app:oc_chat:om_root:ou_user:g1', source: { im: 'feishu' },
+      }), collector().send);
+      await vi.waitFor(() => expect(fr.calls).toHaveLength(1));
+      expect(fr.calls[0]).toMatchObject({ laneKind: 'group', workingDir: root });
+      expect(fr.calls[0].projectAccess).toBeUndefined();
+    } finally {
+      if (fr.pendingCount()) fr.finish();
+      await d.deactivateAccount();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('hands a queued follow-up to the isolated checkout and never retries the writable project root', async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'hook-project-'));
     const checkout = path.join(root, '.cindy-worktrees', 'change');

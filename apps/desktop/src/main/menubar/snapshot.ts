@@ -1,5 +1,6 @@
 import type { AgentKind } from '@cindy/model-providers';
 import type { PROVIDER_QUOTA_REF } from '../../shared/providerAccountUsage.js';
+import { isClaudeQuotaShare } from '../../shared/providerShareInsights.js';
 import { usageEngineKey } from '../../shared/usagePluginEngine.js';
 
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
@@ -1313,7 +1314,8 @@ class Builder {
     source: MenubarSubscriptionInput,
     state: Pick<SubscriptionState, 'counted' | 'sharedPool'>,
   ): { shortFill: number; weekFill: number } | null {
-    if (source.family !== 'claude' || source.shared || source.sharedAccounts || state.sharedPool) return null;
+    const claude = source.family === 'claude' || (source.family === 'shared' && isClaudeQuotaShare(source.providerId));
+    if (!claude || source.sharedAccounts || state.sharedPool) return null;
     const short = state.counted.find((item) => item.window.kind === 'session');
     const week = state.counted.find((item) => item.window.kind === 'week');
     if (!short || !week) return null;

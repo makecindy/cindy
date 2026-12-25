@@ -3339,6 +3339,42 @@ it.each([
   }
 });
 
+it('marks a running Antigravity task active after its account login is reported later', async () => {
+  const engine = 'antigravity:agy';
+  const provider = `acp-plugin:${engine}`;
+  h.harnesses = [{ ...h.harnesses[0], key: engine, ghostId: 'antigravity', harnessId: 'agy', reportsUsage: true }];
+  await updatePluginEnginePool(engine, pool => ({
+    ...pool,
+    accounts: pool.accounts.filter(account => account.id === 'default'),
+  }));
+  h.status.delete('default');
+  resetPluginEngineAccountsRuntimeForTests();
+  let lease: Awaited<ReturnType<typeof acquirePluginEngineAccount>> = null;
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    lease = await acquirePluginEngineAccount(provider, 'gemini-4-neon', ['task:delayed-login']);
+    expect(lease?.accountId).toBe('default');
+    await writePluginEngineBindings(engine, ['task:delayed-login'], 'default', provider);
+    lease!.prepareQuotaDispatch();
+    lease!.running(true, 'gemini-4-neon');
+
+    h.status.set('default', { state: 'signed-in', identity: { email: 'default@example.com' } });
+    await readPluginEnginePoolView(provider, undefined, true);
+    const reads = vi.spyOn(pluginHarnesses, 'readPluginHarnessUsage');
+    try {
+      vi.setSystemTime(Date.now() + 60_001);
+      await readPluginEngineTaskUsage(engine, 'delayed-login');
+      expect(reads).toHaveBeenCalledOnce();
+      expect(reads.mock.calls[0]?.[2]?.treatAsActive).toBe(true);
+    } finally {
+      reads.mockRestore();
+    }
+  } finally {
+    lease?.release();
+    vi.useRealTimers();
+  }
+});
+
 describe('Antigravity shared Gemini cooldowns', () => {
   const engine = 'antigravity:agy';
   const first = 'gemini-4-hydrogen';
@@ -3587,5 +3623,47 @@ describe('legacy Antigravity quota pools named only by label', () => {
     await expect(acquirePluginEngineAccount(AGY_PROVIDER, OPAQUE, ['task:agy-opaque-resume'], { resuming: true, stayOnProvider: true }))
       .rejects.toThrow(`[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset\nresetAtMs=${weeklyReset}`);
     expect(start).not.toHaveBeenCalled();
+  });
+});
+
+describe('plugin engine account model snapshots', () => {
+  it('keeps previously cached defaultEffort and efforts when account status resolves after a session report was buffered', async () => {
+    h.status.set('default', { state: 'signed-in', identity: { email: 'default@example.com' } });
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: pool.accounts.filter(account => account.id === 'default'),
+    }));
+    const models = [
+      { id: 'flash', displayName: 'Flash', efforts: ['low', 'medium', 'high'], defaultEffort: 'high' },
+      { id: 'pro', displayName: 'Pro', efforts: ['low', 'high'], defaultEffort: 'low' },
+    ];
+    const first = await acquirePluginEngineAccount(PROVIDER, 'flash', [], {});
+    first!.observeModels(models);
+    first!.release();
+    expect(readPluginEnginePoolModels(PROVIDER)).toEqual(models);
+
+    resetPluginEngineAccountsRuntimeForTests();
+    let resolveStatus!: (value: unknown) => void;
+    vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus).mockImplementationOnce(
+      () => new Promise(resolve => { resolveStatus = resolve; }) as never,
+    );
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    const acquiring = acquirePluginEngineAccount(PROVIDER, 'flash', [], {});
+    await vi.advanceTimersByTimeAsync(2_001);
+    const lease = await acquiring;
+    vi.useRealTimers();
+    expect(lease).not.toBeNull();
+    lease!.observeModels([
+      { id: 'flash', displayName: 'Flash', efforts: ['low', 'medium', 'high'], defaultEffort: null, defaultEffortUnknown: true },
+      { id: 'pro', displayName: 'Pro', efforts: [], defaultEffort: null, effortsUnknown: true },
+    ]);
+    lease!.release();
+    const { getCachedPluginHarnessModels } = await import('../../maker-host/pluginEngineModelCache.js');
+    expect(getCachedPluginHarnessModels(ENGINE)).not.toEqual([]);
+    resolveStatus(h.status.get('default'));
+    await vi.waitFor(() => {
+      expect(getCachedPluginHarnessModels(ENGINE)).toEqual([]);
+    });
+    expect(readPluginEnginePoolModels(PROVIDER)).toEqual(models);
   });
 });

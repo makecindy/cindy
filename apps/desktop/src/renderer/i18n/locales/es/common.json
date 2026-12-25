@@ -1740,7 +1740,7 @@
     "INVALID_PARAMS": "Entrada no válida. Revísala e inténtalo de nuevo.",
     "PRECONDITION_FAILED": "Esta acción no está disponible en el estado actual. Inténtalo de nuevo.",
     "PROVIDER_GROUP_CHANGED": "El grupo de equipos cambió en otro lugar, por lo que esta acción no se aplicó. Revisa la configuración más reciente y vuelve a intentarlo.",
-    "MODEL_CONTEXT_USAGE_UNKNOWN": "Modelo no cambiado: Cindy no puede verificar cuánto contexto usa esta tarea. Mantén el modelo actual o inicia una nueva tarea.",
+    "MODEL_CONTEXT_USAGE_UNKNOWN": "No se cambió el modelo. Cindy no puede medir el contexto utilizado ni confirmar si cabe en el modelo de destino. Mantén el modelo actual o inicia una nueva tarea.",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "Modelo no cambiado: Cindy no puede verificar la ventana de contexto del modelo actual. Si es un modelo personalizado, revisa su configuración de ventana. Si no se puede cambiar, mantén el modelo actual o inicia una nueva tarea.",
     "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Modelo no cambiado: Cindy no puede verificar la ventana de contexto del modelo de destino. Si es un modelo personalizado, en la computadora donde está configurada la conexión, ve a “Configuración → Proveedores”, selecciona su conexión, abre “Configuración avanzada” del modelo e introduce su ventana real en “Límite de contexto”. Después, vuelve a seleccionar el modelo. Si no se puede cambiar, elige otro modelo o inicia una nueva tarea.",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "Modelo no cambiado: esta tarea remota no puede preparar de forma segura su contexto para la ventana más pequeña. Mantén el modelo actual o elige el modelo de destino en una nueva tarea.",
@@ -6661,6 +6661,27 @@
           "idle": "No hizo falta limpiar nada",
           "skipped": "No hay amigos pendientes de limpieza",
           "failed": "Error al limpiar la memoria"
+        },
+        "history": {
+          "title": "Ejecuciones recientes",
+          "empty": "Aún no hay ejecuciones",
+          "period": "Inicio: {{start}}; fin: {{end}}",
+          "triggers": {
+            "manual": "Manual",
+            "scheduled": "Programada"
+          },
+          "outcomes": {
+            "idle": "Sin cambios necesarios",
+            "updated": "Actualizado",
+            "error": "Error"
+          },
+          "reasons": {
+            "usageLimited": "Se alcanzó el límite de uso del modelo. Inténtalo más tarde o elige otro modelo.",
+            "timeout": "La ejecución tardó demasiado y se detuvo. Inténtalo más tarde.",
+            "notReady": "Cindy aún no estaba lista. Inténtalo de nuevo en un momento.",
+            "noModel": "No había ningún modelo disponible. Revisa los ajustes de modelos e inténtalo de nuevo.",
+            "failed": "La limpieza no se completó. Inténtalo más tarde."
+          }
         }
       }
     },
@@ -20013,6 +20034,8 @@
       "subtitle_many": "{{count}} mensajes seleccionados"
     },
     "errorBanner": {
+      "currentModelLabel": "Modelo actual: {{model}}",
+      "targetModelLabel": "Modelo de destino: {{model}}",
       "companionModelRequired": "Elige un modelo disponible para esta conversación o configura el modelo del amigo en Ajustes → Proveedores de modelos → Enrutamiento inteligente, en su ordenador principal. Después, reintenta el mensaje original.",
       "companionDefaultModelHint": "{{message}} Si acabas de cambiar el modelo predeterminado de los amigos, puedes volver al anterior en Proveedores → Enrutamiento inteligente. Si el cambio sigue fallando, abre los ajustes de Amigos y elige «Reiniciar amigo» para reconstruir el contexto (se conservan el historial de conversaciones y los mensajes pendientes, y se borra la selección de modelo pendiente fallida); después elige un modelo disponible o con una ventana de contexto más pequeña y vuelve a enviar.",
       "companionRequestTooLarge": "Esta conversación con tu amigo superó el límite de tamaño del proxy local. Compáctala o reconstrúyela para conservar el progreso en texto y la cola pendiente.",

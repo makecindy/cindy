@@ -425,11 +425,14 @@ export const ImageLightbox = memo(function ImageLightbox({
   }, [isAnnotating, prewarmAnnotation]);
 
   const imageErrorRetryUsedRef = useRef<Set<string>>(new Set());
-  const resolvingImagesRef = useRef(new Map<string, AbortController>());
+  const resolvingImagesRef = useRef(new Map<string, {
+    request: AbortController;
+    kind: MobileMessageGalleryImage['payload']['media']['kind'];
+  }>());
   useEffect(() => {
     const requests = resolvingImagesRef.current;
     return () => {
-      for (const request of requests.values()) request.abort();
+      for (const { request } of requests.values()) request.abort();
       requests.clear();
     };
   }, []);
@@ -476,7 +479,7 @@ export const ImageLightbox = memo(function ImageLightbox({
     const timing = front && key === initialUrl ? imageOpen : undefined;
     timing?.request();
     const request = new AbortController();
-    resolvingImagesRef.current.set(key, request);
+    resolvingImagesRef.current.set(key, { request, kind: media.kind });
     setResolveMap((prev) => {
       return { ...prev, [key]: { status: 'loading', media: leavingSmallerVideo ? undefined : prev[key]?.media,
         sourceUnavailable: prev[key]?.sourceUnavailable } };
@@ -502,7 +505,7 @@ export const ImageLightbox = memo(function ImageLightbox({
           sourceUnavailable: prev[key]?.sourceUnavailable } }));
       })
       .finally(() => {
-        if (resolvingImagesRef.current.get(key) === request) resolvingImagesRef.current.delete(key);
+        if (resolvingImagesRef.current.get(key)?.request === request) resolvingImagesRef.current.delete(key);
       });
     if (!forceRefresh && !resolveOpaqueSource) {
       void onResolveRemoteMedia(
@@ -594,10 +597,10 @@ export const ImageLightbox = memo(function ImageLightbox({
   useEffect(() => {
     const active = visual(images[activeIndex]);
     if (!resolveOpaqueSource) {
-      for (const [url, request] of resolvingImagesRef.current) {
+      for (const [url, { request, kind }] of resolvingImagesRef.current) {
         if (url === active?.url) continue;
         if (url === images[activeIndex - 1]?.url || url === images[activeIndex + 1]?.url) continue;
-        if (images.find(item => item.url === url)?.payload?.media.kind !== 'image') continue;
+        if ((images.find(item => item.url === url)?.payload?.media.kind ?? kind) !== 'image') continue;
         request.abort();
         resolvingImagesRef.current.delete(url);
       }

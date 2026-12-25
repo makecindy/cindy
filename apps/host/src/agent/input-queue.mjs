@@ -642,6 +642,7 @@ export function createInputQueue(deps) {
       groupCardsActive: deps.groupCardsActive,
       handTerminal: (id, type, error, signals, meta) => coordinator.onTurnEvent(id, type, error, signals, meta),
       onImReservationReleased: id => coordinator.wakeSession(id, 'im-reservation-released'),
+      onContinuationBoundary: id => coordinator.wakeSession(id, 'turn-continuation-boundary'),
       isSessionErrorSuppressed: (id, event) => isSessionErrorSuppressed(coordinator, id, event),
       onPluginTerminal: (id, execution, event, error, outputId) =>
         pluginTaskLifecycle?.onSettled(id, execution, pluginTaskOutcome(event, error), outputId),
@@ -654,6 +655,12 @@ export function createInputQueue(deps) {
     });
     const mayStartQueuedDispatch = id => !closing && !ownerStopping && !profileHold
       && !states.get(id)?.removalHolds && !deps.isLearnRevisionIsolated?.(id) && deps.mayStartCompanionDispatch?.(id) !== false;
+    const assertQueuedDispatchAllowed = id => {
+      assertCurrent();
+      refuseWhileHeld();
+      if (closing || ownerStopping) throwIpcError('PRECONDITION_FAILED', 'The service is stopping');
+      if (!mayStartQueuedDispatch(id)) throw new Error('The service is not accepting new input');
+    };
     const remoteStartupRecovery = deps.supportsScheduledDeviceAgent === true
       ? {
           isEligible: async (id, signal) => {
@@ -696,6 +703,7 @@ export function createInputQueue(deps) {
           resultText: '', failureCode: 'RUNTIME_ERROR', undispatched: true });
       },
       mayStartQueuedDispatch,
+      assertQueuedDispatchAllowed,
       noteAborting: (id, aborting) => { stateFor(id).aborting = aborting; },
       publish,
       publishAuthStateChanged: payload => {
@@ -1424,6 +1432,11 @@ export function createInputQueue(deps) {
               if (state.admission !== admission) throwIpcError('PRECONDITION_FAILED', 'Host input admission changed');
               if (profileHoldGeneration !== holdGeneration) throwIpcError('PRECONDITION_FAILED', 'Host profile ownership changed');
             };
+            const isFailedRuntimeRefresh = session => {
+              const maker = deps.getMaker();
+              return !!maker && session.hasStartedClosing?.() && session.getStatus() === 'error'
+                && maker.getSessionCloseReason?.(session) === 'runtime-refresh';
+            };
             return compactHostAcpSession(id, instructions, {
               assertWrite, assertReply, pendingHandoff: deps.pendingHandoff,
               drain: sessionId => executor.autoResumeHistory(sessionId).drain(),
@@ -1432,8 +1445,9 @@ export function createInputQueue(deps) {
                 session: () => deps.getMaker()?.getSession(id),
                 binding: () => executor.sessionBinding(id),
                 hasPending: () => (deps.interactions?.pending(id)?.length ?? 0) > 0,
+                isFailedRuntimeRefresh,
                 restore: observer => executor.restoreSession(id, storedSessionOptions(row), guarded, observer),
-                close: session => executor.closeRuntime(id, session),
+                close: session => executor.closeRuntime(id, session, { retryFailedClose: isFailedRuntimeRefresh(session) }),
                 beforeMutation: guarded,
                 beforeDispatch: deliverTo() ?? guarded,
                 log,
@@ -1903,7 +1917,7 @@ export function createInputQueue(deps) {
             if (item.clientId.length > 256) throwIpcError('INVALID_PARAMS', 'Invalid clientId');
             queued.durableDelivery = true;
           }
-          if (handoff) bindTaskActionInput(id, queued, handoff.taskActionDeliveryGuard);
+          if (handoff && handoff.revalidatesOnAccept !== true) bindTaskActionInput(id, queued, handoff.taskActionDeliveryGuard);
           if (ssh) queued.createOpts.remoteHostId = ssh.authority.remoteHostId;
           const prepared = await prepareAttachments(id, queued, admission, undefined, handoff?.assertTaskPending);
           if (schedulerContinuation) {
@@ -1946,6 +1960,7 @@ export function createInputQueue(deps) {
             if (!authorizedQuietHandoff && !workerReport) noteQuietArchiveUserAction(id);
             let handoffSteerFallbackReason;
             if (handoff?.delivery === 'steer') {
+              let steerTurn = null;
               const steerOutcome = await attemptHandoffSteer({
                 delivery: handoff.delivery,
                 silent: handoff.silent === true,
@@ -1958,11 +1973,14 @@ export function createInputQueue(deps) {
                   await handoff.taskActionDeliveryGuard();
                   check();
                 },
-                steerControlInput: (steerItem, expectedTurn) =>
-                  coordinator.steerControlInput(id, { item: steerItem }, expectedTurn),
+                steerControlInput: (steerItem, expectedTurn) => {
+                  steerTurn = expectedTurn;
+                  return coordinator.steerControlInput(id, { item: steerItem }, expectedTurn);
+                },
               });
               if (steerOutcome.kind === 'steered') {
                 accepted = true;
+                handoff.onSteerAccepted?.(steerTurn);
                 handoff.onQueueAcceptanceStarted?.();
                 if (prepared.ownerId) attachmentOwnership.activateCurrentOwner(id, item.clientId, prepared.ownerId);
                 await flushed(id);
@@ -1972,6 +1990,7 @@ export function createInputQueue(deps) {
               }
               if (steerOutcome.kind === 'queued') {
                 accepted = true;
+                handoff.onSteerAccepted?.(null);
                 handoff.onQueueAcceptanceStarted?.();
                 if (prepared.ownerId) attachmentOwnership.activateCurrentOwner(id, item.clientId, prepared.ownerId);
                 await flushed(id);

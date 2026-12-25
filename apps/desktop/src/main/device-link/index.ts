@@ -1272,7 +1272,7 @@ export interface DeviceLinkServiceOptions {
     getLocalTaskOverview(): AgentIslandSessionSnapshot[];
     getNotificationRequestIds?(sessionId: string): string[];
     subscribeTaskOverview(listener: () => void): () => void;
-    setStartupInterruptedTasks?(tasks: StartupInterruptedActivity['tasks']): void;
+    setStartupInterruptedTasks?(tasks: StartupInterruptedActivity['tasks'], awaitingAnswer?: StartupInterruptedActivity['tasks']): void;
   };
   readStartupInterruptedActivity?: () => Promise<StartupInterruptedActivity>;
   isDesktopFocused?: () => boolean;
@@ -1721,7 +1721,9 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
         const account = noticeAccount();
         if (!account || client?.getStatus() !== 'online') return;
         const enabled = readDeviceLinkSettings().remoteControlEnabled;
-        if (activity.unresolved !== null) options.taskActivity?.setStartupInterruptedTasks?.(enabled ? activity.tasks : []);
+        if (activity.unresolved !== null) {
+          options.taskActivity?.setStartupInterruptedTasks?.(enabled ? activity.tasks : [], enabled ? activity.awaitingAnswer : []);
+        }
         try {
           startupNotice?.update(activity, canNotifyStartupTask, account);
         } catch {
@@ -1759,8 +1761,10 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     if (signal.aborted || userId !== authManager.getCurrentUserId() || isAppSessionBoundaryPending()
       || activityEndpointUnsupportedScope === scope || activityRejectedAuthToken === token) return;
     const remoteControlEnabled = readDeviceLinkSettings().remoteControlEnabled;
-    const interrupted = remoteControlEnabled ? startupReader?.cached()?.tasks : undefined;
-    const body = projectHostTaskActivity(remoteControlEnabled ? island.getLocalTaskOverview() : [], { interrupted });
+    const startup = remoteControlEnabled ? startupReader?.cached() : undefined;
+    const body = projectHostTaskActivity(remoteControlEnabled ? island.getLocalTaskOverview() : [], {
+      interrupted: startup?.tasks, awaitingAnswer: startup?.awaitingAnswer,
+    });
     const key = JSON.stringify([baseUrl, userId, body]);
     if (lastActivityUpload?.key === key && Date.now() - lastActivityUpload.at < 55_000) return;
     try {
@@ -2001,6 +2005,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   routedClient.onPeerSendProgress((peer) => {
     linkedShareUpgrade?.notePeerDrained(peer);
   });
+  routedClient.onPeerAckAdvanced((peer) => responsivenessTracker?.notePeerSendProgress(peer));
   routedClient.onPeerStreamAccepted((peer) => {
     if (parseProviderSharePeer(peer)?.role === 'host' && !sessionLinks.ownsOutbound(peer)
       && linkedProviderShareSessionSocket(peer) != null) {
