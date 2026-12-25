@@ -947,6 +947,117 @@ describe('local application authorization and lifecycle', () => {
     expect((await changed.pair()).response.result.token).toBeUndefined();
     expect(changed.server().connections()).toEqual([]);
   });
+  it('advertises and serves pairing methods before authorization', async () => {
+    const f = await fixture({
+      approve: (signal) =>
+        new Promise<boolean>((resolve) =>
+          signal.addEventListener('abort', () => resolve(false), { once: true }),
+        ),
+    });
+    const methods = (await f.rpc('capabilities')).result.methods as string[];
+    for (const name of ['connect/start', 'connect/poll', 'connect/cancel'])
+      expect(methods.filter((method) => method === name)).toHaveLength(1);
+    for (const name of [
+      'models',
+      'session/open',
+      'send',
+      'steer',
+      'interrupt',
+      'instructions',
+      'events',
+      'tool/reply',
+      'session/close',
+      'connect/revoke',
+    ])
+      expect(methods).toContain(name);
+    const pair = (await f.rpc('connect/start', { client: 'HHH' })).result;
+    expect(pair.id).toEqual(expect.any(String));
+    expect((await f.rpc('connect/poll', { id: pair.id, claim: pair.claim })).result).toEqual({
+      state: 'waiting',
+    });
+    expect(await f.rpc('connect/cancel', { id: pair.id, claim: pair.claim })).toEqual({ result: {} });
+    expect((await f.rpc('connect/poll', { id: pair.id, claim: pair.claim })).error.code).toBe(
+      'PAIR_EXPIRED',
+    );
+  });
+  it('clears denied pairing slots on poll and counts only waiting pairings toward BUSY', async () => {
+    const denied = await fixture({ approve: async () => false });
+    for (let i = 0; i < 10; i++) {
+      const started = await denied.rpc('connect/start', { client: `Denied-${i}` });
+      expect(started.error).toBeUndefined();
+      await fetch(started.result.url);
+      const firstPoll = await denied.rpc('connect/poll', {
+        id: started.result.id,
+        claim: started.result.claim,
+      });
+      expect(firstPoll.result).toEqual({ state: 'denied' });
+      const secondPoll = await denied.rpc('connect/poll', {
+        id: started.result.id,
+        claim: started.result.claim,
+      });
+      expect(secondPoll.error.code).toBe('PAIR_EXPIRED');
+    }
+    const pendingResolvers: Array<() => void> = [];
+    const busy = await fixture({
+      approve: async (signal) =>
+        new Promise<boolean>((resolve) => {
+          const done = () => resolve(false);
+          pendingResolvers.push(done);
+          signal.addEventListener('abort', done, { once: true });
+        }),
+    });
+    for (let i = 0; i < 8; i++) {
+      const started = await busy.rpc('connect/start', { client: `Waiting-${i}` });
+      expect(started.error).toBeUndefined();
+    }
+    expect((await busy.rpc('connect/start', { client: 'Waiting-overflow' })).error.code).toBe(
+      'BUSY',
+    );
+    for (const done of pendingResolvers) done();
+  });
+  it('expires unpolled denied pairings after the short denied TTL', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const denied = await fixture({ approve: async () => false });
+      const started = await denied.rpc('connect/start', { client: 'Unpolled' });
+      await fetch(started.result.url);
+      vi.setSystemTime(Date.now() + 10_001);
+      const latePoll = await denied.rpc('connect/poll', {
+        id: started.result.id,
+        claim: started.result.claim,
+      });
+      expect(latePoll.error.code).toBe('PAIR_EXPIRED');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('evicts denied pairings before an unpolled approved pairing when tracked pairs hit capacity', async () => {
+    let allowFirst = true;
+    const f = await fixture({
+      approve: async (_signal, _client, register) => {
+        register?.(() => true);
+        if (allowFirst) {
+          allowFirst = false;
+          return true;
+        }
+        return false;
+      },
+    });
+    const approvedStart = await f.rpc('connect/start', { client: 'Approved-Unpolled' });
+    await fetch(approvedStart.result.url);
+    for (let i = 0; i < 66; i++) {
+      const deniedStart = await f.rpc('connect/start', { client: `Denied-${i}` });
+      expect(deniedStart.error).toBeUndefined();
+      await fetch(deniedStart.result.url);
+    }
+    const approvedPoll = await f.rpc('connect/poll', {
+      id: approvedStart.result.id,
+      claim: approvedStart.result.claim,
+    });
+    expect(approvedPoll.error).toBeUndefined();
+    expect(approvedPoll.result.state).toBe('approved');
+    expect(typeof approvedPoll.result.token).toBe('string');
+  });
   it('cancels the native consent when HHH abandons pairing without creating a grant', async () => {
     let signal: AbortSignal | undefined;
     const f = await fixture({

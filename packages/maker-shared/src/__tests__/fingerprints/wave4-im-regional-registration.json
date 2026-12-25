@@ -1,0 +1,14 @@
+{
+  "botImConnection:wecom-registration-begin": "afacf31ca8365464",
+  "botImConnection:wecom-registration-cancel": "1c746f281631bea7",
+  "wechatBot:authorize": "c2323c3419be15d2",
+  "wechatBot:cancel-authorization": "b11376b210025456",
+  "wechatBot:set-working-directory": "4cecce8ed421b39b",
+  "wecomBot:disconnect": "9a49263516c24784",
+  "wecomBot:get-status": "e907463ba3bd3863",
+  "wecomBot:reconnect": "91c81a7441b7d84d",
+  "wecomBot:registration-begin": "f6a274304a6f1711",
+  "wecomBot:registration-cancel": "af47e28cf2fad9e2",
+  "wecomBot:set-config": "b71ec457fe070284",
+  "wecomBot:set-lifecycle-announcement": "0b6d6d560c9cb74c"
+}

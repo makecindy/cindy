@@ -296,6 +296,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         : undefined}
       companionFooter={botBubble}
       replyAction={dmThread && botBubble ? {
+        inline: true,
         onClick: dmThread.open,
         label: dmThread.thread
           ? t('bots.groupChat.server.openTopic', { count: dmThread.thread.replyCount })

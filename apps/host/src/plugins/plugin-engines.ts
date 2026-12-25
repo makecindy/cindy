@@ -15,6 +15,7 @@ import { createRemoteProviderAccessStore } from '../../../desktop/src/main/maker
 import { registerPluginEnginesIpc } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import {
   listPluginEngineSeparateProviders,
+  readPluginEnginePoolModels,
   onPluginEngineAccountsChanged,
   readPluginEngineTaskUsage,
 } from '../../../desktop/src/main/plugin-engine-accounts/runtime.js';
@@ -24,7 +25,7 @@ import type { DataOwnerPushStamp } from '../../../desktop/src/shared/dataOwnerPu
 export interface HostPluginEnginesDeps {
   availabilityPolicy: Pick<ReturnType<typeof createAvailabilityPolicy>, 'withAvailabilityPolicyMutation'>;
   remoteAccessStore?: ReturnType<typeof createRemoteProviderAccessStore>;
-  publish(channel: string, payload: unknown): void;
+  publish(channel: string, payload: unknown, ownerStamp?: DataOwnerPushStamp): void;
   isCurrentOwner?(stamp: DataOwnerPushStamp): boolean;
   isDeviceLinkInvoke?(): boolean;
 }
@@ -56,7 +57,7 @@ export function createHostPluginEngines(deps: HostPluginEnginesDeps) {
       handlers.set(channel, listener as PluginEnginesIpcHandler);
     },
     assertTrusted: () => {},
-    broadcast: (channel, payload) => deps.publish(channel, payload),
+    broadcast: (channel, payload) => deps.publish(channel, payload, getActiveDataOwnerPushStamp()),
     notifyRemoteChanged: () => deps.publish(PLUGIN_ENGINES_CHANGED_CHANNEL, {}),
     isDeviceLinkInvoke: deps.isDeviceLinkInvoke ?? isDeviceLinkInvoke,
     remoteUse: {
@@ -72,6 +73,7 @@ export function createHostPluginEngines(deps: HostPluginEnginesDeps) {
     readTaskUsage: readPluginEngineTaskUsage,
     accountProviders: {
       list: listPluginEngineSeparateProviders,
+      models: readPluginEnginePoolModels,
       onChange: (listener) => onPluginEngineAccountsChanged((_providerId, change) => { if (!change) listener(); }),
     },
     isCurrentOwner,

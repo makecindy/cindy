@@ -4,6 +4,7 @@ import {
   sourcePathCandidatesFromDescriptor,
 } from '@cindy/maker-shared';
 
+import { extractTurnFiles } from '@cindy/maker-shared/payload-summary';
 import type { AcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import { extractCommandOutputPathCandidates } from '../../shared/commandOutputPaths';
 import { toWorkdirRel } from '../../shared/workdirPath';
@@ -19,6 +20,8 @@ export interface GeneratedFileRef {
   ready?: boolean;
   artifact?: DocumentArtifactMetadata;
   artifactConfirmed?: boolean;
+  delivered?: boolean;
+  displayTitle?: string;
   packageToolUseId?: string;
 }
 
@@ -58,6 +61,7 @@ interface ToolUseLike {
   mcpToolName?: string;
   toolUseId?: string;
   content?: string;
+  toolResultIsError?: boolean;
 }
 
 function documentToolName(toolName: string): string | null {
@@ -260,6 +264,7 @@ export function collectGeneratedFiles(
     return descriptor;
   };
   const resultByToolUseId = new Map<string, string>();
+  const resultIsErrorByToolUseId = new Map<string, boolean>();
   for (const message of messages) {
     if (
       message.role === 'tool_result' &&
@@ -267,14 +272,23 @@ export function collectGeneratedFiles(
       typeof message.content === 'string'
     ) {
       resultByToolUseId.set(message.toolUseId, message.content);
+      if (typeof message.toolResultIsError === 'boolean') {
+        resultIsErrorByToolUseId.set(message.toolUseId, message.toolResultIsError);
+      } else {
+        resultIsErrorByToolUseId.delete(message.toolUseId);
+      }
     }
   }
+  const resultFailed = (content: string | undefined, toolUseId: string | undefined): boolean => {
+    const explicit = toolUseId ? resultIsErrorByToolUseId.get(toolUseId) : undefined;
+    return explicit !== undefined ? explicit : isExplicitFailedToolResult(content);
+  };
   const editedKeys = new Set<string>();
   for (const msg of messages) {
     if (msg.role !== 'tool_use' || !msg.toolName) continue;
     const resultContent = msg.toolUseId ? resultByToolUseId.get(msg.toolUseId) : undefined;
     if (msg.toolUseId && resultContent === undefined) continue;
-    if (isExplicitFailedToolResult(resultContent)) continue;
+    if (resultFailed(resultContent, msg.toolUseId)) continue;
     const d = descriptorFor(msg);
     if (d.kind === 'file' && d.action === 'edit' && d.filePath) {
       editedKeys.add(dedupeKeyForPath(resolveToolFilePath(d.filePath, workingDir)));
@@ -294,7 +308,7 @@ export function collectGeneratedFiles(
     if (!toolName) continue;
 
     const resultContent = msg.toolUseId ? resultByToolUseId.get(msg.toolUseId) : undefined;
-    const toolFailed = isExplicitFailedToolResult(resultContent);
+    const toolFailed = resultFailed(resultContent, msg.toolUseId);
     const toolReady = !msg.toolUseId || resultByToolUseId.has(msg.toolUseId);
     const addPath = (rawPath: string, source: GeneratedFileRef['source']): void => {
       if (toolFailed) return;
@@ -383,5 +397,19 @@ export function collectGeneratedFiles(
       byKey.delete(dedupeKeyForPath(canonicalizeWindowsShape(resolveToolFilePath(raw, workingDir))));
     }
   }
-  return [...byKey.values()];
+  const delivered = new Map<string, GeneratedFileRef>();
+  for (const msg of messages) {
+    if (msg.role !== 'tool_use' || !msg.toolUseId) continue;
+    const result = resultByToolUseId.get(msg.toolUseId);
+    if (!result) continue;
+    for (const file of extractTurnFiles(msg.mcpToolName ?? msg.toolName ?? '', result)) {
+      const key = dedupeKeyForPath(file.path);
+      const ref: GeneratedFileRef = { ...byKey.get(key), path: file.path, source: 'tool', name: file.name, ready: true };
+      if (file.delivery === 'explicit') {
+        delivered.set(key, { ...ref, delivered: true, displayTitle: file.title });
+        byKey.delete(key);
+      } else if (!delivered.has(key)) byKey.set(key, ref);
+    }
+  }
+  return [...delivered.values(), ...byKey.values()];
 }

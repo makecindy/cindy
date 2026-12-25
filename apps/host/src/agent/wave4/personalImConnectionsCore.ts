@@ -46,7 +46,7 @@ import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
 import { hostOutbound } from '../../outbound.mjs';
 import type { createHostTelegramRuntime } from '../../telegram-runtime.js';
 import { captureImOwnerDatabase, createHostPersonalChannelSource } from '../im-personal-sources.js';
-import { serializeTeammateChange } from '../im-teammate-sources.js';
+import { commitGroupActivation, readGroupActivationInput, serializeTeammateChange } from '../im-teammate-sources.js';
 import {
   isRegionalImHandoffActive,
   prepareLocalImActivation,
@@ -58,7 +58,7 @@ export const PERSONAL_IM_CONNECTION_CHANNELS = [
   'botImConnection:add', 'botImConnection:adopt', 'botImConnection:feishu-registration-begin',
   'botImConnection:feishu-registration-cancel', 'botImConnection:list', 'botImConnection:list-discord-channels',
   'botImConnection:list-groups', 'botImConnection:remove', 'botImConnection:set-discord-channel-access',
-  'botImConnection:update-imessage-config', 'discordBot:check-session-auth', 'imPersonalChannel:get',
+  'botImConnection:set-group-activation', 'botImConnection:update-imessage-config', 'discordBot:check-session-auth', 'imPersonalChannel:get',
   'imPersonalChannel:set-companion', 'imPersonalChannel:set-project', 'telegramBot:check-session-auth',
 ] as const;
 
@@ -937,6 +937,27 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
           broadcastConnections(session, delivery);
           delivery();
           return receipt;
+        }
+
+        if (channel === 'botImConnection:set-group-activation') {
+          const input = readGroupActivationInput(payload);
+          const original = readBotImConnection(input.id);
+          if (!original) throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
+          const live = session.instances.get(input.id);
+          if (!live || live.transport.kind !== original.channel) unavailable('IM_CONNECTION_NOT_LIVE');
+          const transport = live.transport;
+          const row = await commitGroupActivation(input, transport, () => {
+            write();
+            if (live.retired || session.instances.get(input.id) !== live || live.transport !== transport
+              || !isDeepStrictEqual(readBotImConnection(input.id), original)) unavailable('IM_CONNECTION_CHANGED');
+          });
+          delivery();
+          if (session.instances.get(input.id) === live) live.record = row;
+          broadcastConnections(session, delivery);
+          const core = createConnectionAddCore(session, delivery, delivery, () => false, () => undefined, () => undefined);
+          const result = await core.listGroups(input.id, delivery);
+          delivery();
+          return result;
         }
 
         if (channel === 'botImConnection:update-imessage-config') {

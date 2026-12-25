@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -9,11 +9,14 @@ import { utilityProcess } from 'electron';
 import { decodeDashedPath } from '../importDirectoryProcess';
 import Database from 'better-sqlite3';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { codexImportUserContentForDisplay } from '@cindy/maker-shared/interaction';
 import { installImportRuntime } from '../sessionImportOwnership';
 import * as desktopRuntime from '../sessionImportRuntime.desktop';
 
 installImportRuntime(desktopRuntime);
 
+import * as dbClient from '../../localDb/client/current';
+import { runSessionImportTransaction } from '../../localDb/worker/opHandlers/sessionImportTx';
 import * as codexSessions from '../../maker-host/codex-local-sessions';
 import { defaultClassifyEnv, groupFor } from '../classify';
 import { peerEditionUserDataDirs } from '../peerEditions';
@@ -40,6 +43,7 @@ import { t3Adapter } from '../sources/t3';
 import { workbuddyAdapter } from '../sources/workbuddy';
 import { repairImportedSessionTitles } from '../titleRepair';
 import type { NormalizedMessage, SourceAdapter, SourceSession } from '../types';
+import { createMessageSink } from '../writer';
 
 let home: string;
 const project = () => path.join(home, 'work', 'my-app');
@@ -85,6 +89,48 @@ afterAll(async () => {
 });
 
 describe('foreign source adapters', () => {
+  it('reads native question replies through the Codex importer and formats them when read from history', async () => {
+    const threadId = '019dcd5a-6e54-7960-95e0-000000000099';
+    const reply = '<send_user_message_question_reply>\n[{"questionItemId":"synthetic-id","question":"继续吗？","answer":"继续"}]\n</send_user_message_question_reply>';
+    const ordinary = '请检查当前进度。';
+    const rollout = await put(`codex-questions/sessions/rollout-2026-11-12T10-00-00-${threadId}.jsonl`, [
+      { type: 'session_meta', payload: { id: threadId, cwd: project(), source: 'vscode' } },
+      { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: ordinary }] } },
+      { type: 'response_item', payload: { type: 'function_call', name: 'request_user_input_async', call_id: 'synthetic-call',
+        arguments: JSON.stringify({ questions: [{ title: '继续吗？', options: ['继续', '暂停'] }] }) } },
+      { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: reply }] } },
+    ]);
+    const db = new Database(':memory:');
+    db.exec(`
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, list_preview TEXT, list_preview_role TEXT, list_message_count INTEGER);
+      CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT, session_id TEXT, role TEXT, content TEXT,
+        tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, created_at INTEGER, rewind_at INTEGER, UNIQUE(session_id, client_id));
+    `);
+    const client = vi.spyOn(dbClient, 'getDbClient').mockReturnValue({
+      tx: async (_name: string, args: unknown) => runSessionImportTransaction(db, args),
+    } as ReturnType<typeof dbClient.getDbClient>);
+    const discovery = vi.spyOn(codexSessions, 'discoverExternalCodexHomesSync').mockReturnValue([path.dirname(path.dirname(rollout))]);
+    try {
+      const { sessions } = await codexAdapter.list({ homeDir: home, cindyUserDataDir: null });
+      const sessionId = 'imp-codex-0123456789abcdef01234567';
+      const sink = createMessageSink({ sessionId, agentKind: 'codex' });
+      for await (const m of codexAdapter.read(sessions.find((s) => s.sourceSessionId === threadId)!, { cindySessionId: sessionId })) {
+        await sink.push(m);
+      }
+      await sink.flush();
+
+      const rows = db.prepare("SELECT client_id AS clientId, content FROM messages WHERE role = 'user' ORDER BY created_at").all() as
+        Array<{ clientId: string; content: string }>;
+      expect(rows.map(({ content }) => JSON.parse(content))).toEqual([ordinary, reply]);
+      expect(rows.map(({ content, clientId }) => codexImportUserContentForDisplay(clientId, JSON.parse(content))))
+        .toEqual([{ text: ordinary }, { text: '> 继续吗？\n\n继续' }]);
+    } finally {
+      discovery.mockRestore();
+      client.mockRestore();
+      db.close();
+    }
+  });
+
   it('Codex fills missing state metadata from rollouts without inventing a home directory or listing subagents', async () => {
     const codexHome = path.join(home, '.codex');
     await mkdir(codexHome, { recursive: true });
@@ -475,6 +521,7 @@ describe('foreign source adapters', () => {
     addSession('wb-3', '2026-11-22-23-52-07', 'workbuddy', '<user_query>导出发票</user_query>');
     addSession('wb-4', '用户改过的名字', 'workbuddy', raw);
     addSession('native-1', broken, null, raw);
+    addSession('shared-1', broken, 'shared', raw);
     addSession('wb-5', broken, 'workbuddy', raw.replace(/<user_query>[\s\S]*$/, ''));
 
     expect(repairImportedSessionTitles(db)).toBe(3);
@@ -486,6 +533,7 @@ describe('foreign source adapters', () => {
       'wb-3': '导出发票@5',
       'wb-4': '用户改过的名字@5',
       'native-1': `${broken}@5`,
+      'shared-1': `${broken}@5`,
       'wb-5': `${broken}@5`,
     });
     expect(repairImportedSessionTitles(db)).toBe(0);
@@ -561,6 +609,8 @@ describe('foreign source adapters', () => {
     db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?)').run('s-switched', 'codex', 'codex-cur-1', 'active');
     db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?)').run('m1', 's-switched', 'cc', JSON.stringify({ sdkSessionId: 'claude-old-1' }));
     db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?)').run('s-deleted-native', 'claude-code', 'claude-del-native', 'deleted');
+    db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?)').run('s-deleted-share', 'codex', 'rebuilt', 'deleted');
+    db.prepare('INSERT INTO session_imports VALUES (?, ?, ?)').run('s-deleted-share', 'shared', 'codex:original');
     db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?)').run('s-deleted-import', 'claude-code', 'claude-del-imp', 'deleted');
     db.prepare('INSERT INTO session_imports VALUES (?, ?, ?)').run('s-deleted-import', 'claude', 'claude-del-imp');
     try {
@@ -572,6 +622,7 @@ describe('foreign source adapters', () => {
       expect(existing.imported.has('codex:codex-cur-1')).toBe(true);
       expect(existing.imported.has('claude:claude-old-1')).toBe(true);
       expect(existing.nativeDeleted.has('claude:claude-del-native')).toBe(true);
+      expect(existing.nativeDeleted.has('codex:rebuilt')).toBe(true);
       expect(existing.imported.has('claude:claude-del-imp')).toBe(false);
       expect(existing.nativeDeleted.has('claude:claude-del-imp')).toBe(false);
       expect(sdkKeysFor('acp', 'agy-conv-1')).toEqual(['antigravity:agy-conv-1', 'deepseek:agy-conv-1']);
@@ -864,6 +915,47 @@ describe('tasks run by the other Cindy edition on this computer', () => {
     expect(merged.result.hiddenCounts.cindy).toBe(3);
   });
 
+  it.each(['\n', '\r\n'])('keeps handwritten Pi Markdown across editions and native reopen with %j line endings', async (newline) => {
+    const heading = '# AGENTS.md instructions';
+    const markdown = [heading, '', '项目笔记：保留原文。'].join(newline);
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    const entry = (id: string, parentId: string, role: string, content: unknown) => ({
+      type: 'message', id, parentId, timestamp: '2026-12-01T10:00:03Z', message: { role, content },
+    });
+    const source = await put('Library/Application Support/CindyGlobal/pi-agent-home/sessions/notes.jsonl', [
+      ...piTask('peer-notes', project(), '第一段'),
+      entry('heading', 'a', 'user', heading),
+      entry('context', 'heading', 'user', heading + ' for C:\\project\n\n<INSTRUCTIONS>context</INSTRUCTIONS>'),
+      entry('instructions', 'context', 'user', heading + '\n\n<INSTRUCTIONS>context</INSTRUCTIONS>'),
+      entry('env', 'instructions', 'user', '<environment_context>context</environment_context>'),
+      entry('notes', 'env', 'user', newline === '\n' ? markdown : [{ type: 'text', text: injected(markdown) }]),
+      entry('reply', 'notes', 'assistant', [{ type: 'text', text: '已记录' }]),
+      entry('photo', 'reply', 'user', [
+        { type: 'text', text: '附图\n\n[客户端说明] 测试环境' },
+        { type: 'image', mimeType: 'image/png', data: png },
+      ]),
+      entry('end', 'photo', 'assistant', [{ type: 'text', text: '已收到' }]),
+    ]);
+    onTestFinished(() => rm(source));
+    const original = await readFile(source, 'utf8');
+    const listed = await piAdapter.list(scanContext());
+    const task = listed.sessions.find((session) => session.peerEdition && session.sourceSessionId === 'peer-notes')!;
+    const copy = path.join(home, 'imported-notes.jsonl');
+    onTestFinished(() => rm(copy, { force: true }));
+    const ctx = { cindySessionId: 'imported-notes', pathFor: () => copy };
+    const native = await piAdapter.materialize!(task, ctx);
+    expect(native).not.toBeNull();
+    expect(await piAdapter.verify!({ sdkSessionId: copy }, task)).toEqual({ ok: true });
+    for (const session of [task, { ...task, locator: JSON.stringify({ file: copy }) }]) {
+      const messages: NormalizedMessage[] = [];
+      for await (const message of piAdapter.read(session, ctx)) messages.push(message);
+      expect(brief(messages)).toEqual(['user:第一段', 'assistant:done', 'user:' + markdown, 'assistant:已记录', 'user:附图', 'assistant:已收到']);
+      expect(messages[4].images).toEqual([{ mimeType: 'image/png', base64Data: png }]);
+    }
+    expect((await readFile(copy, 'utf8')).split('\n').slice(1)).toEqual(original.split('\n').slice(1));
+    expect(await readFile(source, 'utf8')).toBe(original);
+  });
+
   it('lists Codex tasks from the other edition and replaces its provider tag on import', async () => {
     const threadId = '019dcd5a-6e54-7960-95e0-0000000000aa';
     const peerHome = path.join(peerUserData(), 'codex-home');
@@ -1008,6 +1100,56 @@ describe('tasks another identity ran in this Cindy edition', () => {
     } finally {
       for (const spy of spies) spy.mockRestore();
       ownDb.close();
+    }
+  });
+
+  it('expands Pi settings.json backslash tilde sessionDir on win32 without altering ~name or POSIX behavior', async () => {
+    const makeSession = (id: string, prompt: string) => [
+      { type: 'session', id, version: 3, cwd: project(), timestamp: '2026-12-01T10:00:00Z' },
+      { type: 'message', id: 'm1', parentId: null, timestamp: '2026-12-01T10:00:01Z', message: { role: 'user', content: prompt } },
+    ];
+    await put('custom-pi-sessions/s1.jsonl', makeSession('pi-tilde-custom', 'from custom'));
+    const backslashDir = path.resolve(`${home}\\custom-pi-sessions`);
+    await mkdir(backslashDir, { recursive: true });
+    onTestFinished(() => rm(backslashDir, { recursive: true, force: true }));
+    await writeFile(path.join(backslashDir, 's1.jsonl'), makeSession('pi-tilde-custom', 'from custom').map((l) => JSON.stringify(l)).join('\n') + '\n');
+    await put('root-tilde-session.jsonl', makeSession('pi-tilde-root', 'from home root'));
+    await put('.pi/agent/~other/s2.jsonl', makeSession('pi-tilde-named', 'from named'));
+
+    const winSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    try {
+      await put('.pi/agent/settings.json', JSON.stringify({ sessionDir: '~\\custom-pi-sessions' }));
+      const winBackslash = await piAdapter.list({ homeDir: home, cindyUserDataDir: null });
+      expect(winBackslash.sessions.map((s) => s.sourceSessionId)).toContain('pi-tilde-custom');
+
+      await put('.pi/agent/settings.json', JSON.stringify({ sessionDir: '~/custom-pi-sessions' }));
+      const winForward = await piAdapter.list({ homeDir: home, cindyUserDataDir: null });
+      expect(winForward.sessions.map((s) => s.sourceSessionId)).toContain('pi-tilde-custom');
+
+      await put('.pi/agent/settings.json', JSON.stringify({ sessionDir: '~' }));
+      const winBare = await piAdapter.list({ homeDir: home, cindyUserDataDir: null });
+      expect(winBare.sessions.map((s) => s.sourceSessionId)).toContain('pi-tilde-root');
+
+      await put('.pi/agent/settings.json', JSON.stringify({ sessionDir: '~other' }));
+      const winNamed = await piAdapter.list({ homeDir: home, cindyUserDataDir: null });
+      expect(winNamed.sessions.map((s) => s.sourceSessionId)).toContain('pi-tilde-named');
+    } finally {
+      winSpy.mockRestore();
+    }
+
+    for (const platform of ['darwin', 'linux'] as const) {
+      const posixSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue(platform);
+      try {
+        await put('.pi/agent/settings.json', JSON.stringify({ sessionDir: '~\\custom-pi-sessions' }));
+        const posixBackslash = await piAdapter.list({ homeDir: home, cindyUserDataDir: null });
+        expect(posixBackslash.sessions.map((s) => s.sourceSessionId)).not.toContain('pi-tilde-custom');
+
+        await put('.pi/agent/settings.json', JSON.stringify({ sessionDir: '~/custom-pi-sessions' }));
+        const posixForward = await piAdapter.list({ homeDir: home, cindyUserDataDir: null });
+        expect(posixForward.sessions.map((s) => s.sourceSessionId)).toContain('pi-tilde-custom');
+      } finally {
+        posixSpy.mockRestore();
+      }
     }
   });
 });

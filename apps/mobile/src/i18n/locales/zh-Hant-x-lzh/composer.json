@@ -15,6 +15,10 @@
     "removeFailed": "除未成之附件 {{name}}",
     "cancelUpload": "罷上傳 {{name}}",
     "uploadFailed": "{{name}} · 上傳未成",
+    "preparing": "正備…",
+    "uploadingPercent": "方上傳 {{percent}}%",
+    "uploadPercent": "{{percent}}%",
+    "processing": "方理…",
     "collapsedBadge": "{{count}} 個附件，點之展開",
     "imageNotAnnotatable": "此圖暫不支援標註或轉發。",
     "downloadOriginalFailed": "原圖取下未成，請稍後再試（HTTP {{status}}）。",
@@ -44,6 +48,9 @@
   },
   "upload": {
     "shareReceiveFailed": "未能收畢所分享之物，請重開此頁再試。",
+    "shareReceiveBusy": "所分享之物暫為佔用，請稍候片刻，重開此頁再試。",
+    "shareReceiveDataLost": "所分享之物已損或失，請自來處應用重分享。",
+    "shareReceiveSystemCancelled": "系統已罷此次分享之收，請重開此頁再試。",
     "emptyFile": "此卷為空，不可作附件遣之。",
     "fileTooLarge": "卷逾 {{limit}}，唯與電腦直連時可遣，今未能直連。請確認電腦端 Cindy 已更至最新版本，並令 App 留於前景後再試。",
     "cancelled": "附件上傳已罷。",
@@ -71,7 +78,8 @@
     "simulatorNoCamera": "模擬器無相機。請由「照片與影片」擇取。",
     "cameraPermission": "相機權限未開，請於系統設定中允許 {{appName}} 使用相機。",
     "photoPermission": "照片權限未開，請於系統設定中允許 {{appName}} 存取照片。",
-    "noFileRead": "未讀得可上傳之卷。"
+    "noFileRead": "未讀得可上傳之卷。",
+    "copyFailed": "附件複製未成，請重選檔案後再試。"
   },
   "voice": {
     "cancelled": "聲之輸入已罷。",
@@ -125,18 +133,18 @@
     "retry": "部分內容未能讀取，點此再試。",
     "noMatches": "無相合之去向",
     "clearSearch": "清除尋文",
-    "loadingDevices": "方讀機錄…"
+    "loadingDevices": "方讀機錄…",
+    "openFailedTitle": "無法接收分享",
+    "openFailedMessage": "請從原應用程式重新分享。"
   },
   "holdToTalk": {
     "releaseToSend": "釋指 則發",
     "releaseToCancel": "釋指 則棄",
     "releaseToEdit": "釋指 則修",
-    "secondsLeft": "尚可言 {{seconds}} 秒",
     "tapToSend": "言畢，點「發」",
     "minimize": "收",
     "expand": "展",
     "listeningInComposer": "聽錄中…",
-    "tapLimitReached": "已滿 {{seconds}} 秒，點「發」",
     "cancel": "棄",
     "edit": "修",
     "send": "發",
@@ -144,7 +152,6 @@
     "preparing": "正備語音之辨…",
     "accessibilityAction": "按住而言",
     "notice": {
-      "notHeard": "未聞其詳，請復言之",
       "micDenied": "須先許用麥克風",
       "unsupported": "此器暫不能於本機辨語音",
       "failed": "未能始聽，請復按住"

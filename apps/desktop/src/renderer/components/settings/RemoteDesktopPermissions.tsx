@@ -17,6 +17,7 @@ export function RemoteDesktopPermissions() {
   const { t } = useTranslation();
   const [status, setStatus] = useState<LocalDesktopPermissions | null>(null);
   const [pending, setPending] = useState<DesktopPermission | null>(null);
+  const [opened, setOpened] = useState<DesktopPermission | null>(null);
   const [error, setError] = useState<'check' | 'action' | null>(null);
   const mounted = useRef(false);
   const reading = useRef(false);
@@ -44,7 +45,10 @@ export function RemoteDesktopPermissions() {
     const onFocus = () => {
       if (isWindowShown()) void refresh();
     };
-    const stopPolling = startVisibleInterval(refresh, 1500, { immediate: true, triggerOnResume: true });
+    const stopPolling = startVisibleInterval(refresh, 1500, {
+      immediate: true,
+      triggerOnResume: true,
+    });
     window.addEventListener('focus', onFocus);
     return () => {
       mounted.current = false;
@@ -61,7 +65,10 @@ export function RemoteDesktopPermissions() {
     setError(null);
     try {
       await window.electronAPI.remoteDesktop.openPermission(permission);
-      if (mounted.current) await refresh();
+      if (mounted.current) {
+        setOpened(permission);
+        await refresh();
+      }
     } catch {
       if (mounted.current) setError('action');
     } finally {
@@ -71,7 +78,7 @@ export function RemoteDesktopPermissions() {
 
   const modern = usesMacProtectionOverride(
     window.electronAPI.platform,
-    window.electronAPI.osRelease,
+    status?.macSystemVersion ?? window.electronAPI.osRelease,
   );
   const bundle = status?.appBundlePath;
   const service = status?.permissionAppName;
@@ -80,6 +87,7 @@ export function RemoteDesktopPermissions() {
     status?.permissionAppIcon ??
     (service && service !== 'CindyRemoteDaemon' ? remoteDesktopIcon : undefined);
   const missing = permissions.filter((key) => status && !desktopPermissionReady(status[key]));
+  const active = opened && missing.includes(opened) ? opened : missing[0];
   const ready = status && !missing.length;
   const help = (key: DesktopPermission) => {
     if (key === 'screenRecording') return t('remoteDesktop.screenRecordingHelp', { app });
@@ -166,8 +174,8 @@ export function RemoteDesktopPermissions() {
                     </span>
                   ) : (
                     <Button
-                      variant={key === missing[0] ? 'primary' : 'secondary'}
-                      palette={key === missing[0] ? 'confirmation' : 'default'}
+                      variant={key === active ? 'primary' : 'secondary'}
+                      palette={key === active ? 'confirmation' : 'default'}
                       compact
                       disabled={pending !== null}
                       loading={pending === key}
@@ -190,7 +198,18 @@ export function RemoteDesktopPermissions() {
         <div className="flex items-start gap-2 rounded-xl bg-[var(--surface-chip)] p-3">
           <MousePointer2 size={16} className="mt-0.5 shrink-0" aria-hidden />
           <div className="min-w-0">
-            {bundle && <p>{t('remoteDesktop.standbyDragHint', { app })}</p>}
+            {bundle && (
+              <p>
+                {t(
+                  !modern
+                    ? 'remoteDesktop.standbyDragHint'
+                    : active === 'screenRecording'
+                      ? 'remoteDesktop.standbyPickerHint'
+                      : 'remoteDesktop.standbyControlHint',
+                  { app },
+                )}
+              </p>
+            )}
             <details
               className="group mt-1"
               onToggle={({ currentTarget }) => {
