@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { promises as fsp } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 import JSZip from 'jszip';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -13,6 +14,9 @@ const workingDir = path.join(tmpRoot, 'proj');
 
 const sessionRowRef: { row: Record<string, unknown> | null } = { row: null };
 const messagesRef: { rows: Array<Record<string, unknown>> } = { rows: [] };
+const messageQueryRef: {
+  handler: ((sql: string, params: unknown[]) => Array<Record<string, unknown>>) | null;
+} = { handler: null };
 const activeTeamRef: { row: Record<string, unknown> | null } = { row: null };
 const getActiveTeamByLeadMock = vi.fn(async () => activeTeamRef.row);
 const workerRowsRef: { rows: Array<Record<string, unknown>> } = { rows: [] };
@@ -33,6 +37,7 @@ vi.mock('../../localDb/client/current.js', () => ({
     },
     query: async (sql: string, params: unknown[]) => {
       if (typeof sql === 'string' && sql.includes('FROM orca_workers')) return workerRowsRef.rows;
+      if (messageQueryRef.handler) return messageQueryRef.handler(sql, params);
       const sessionId = params?.[0];
       if (typeof sessionId === 'string' && workerMessagesBySession.has(sessionId)) {
         return workerMessagesBySession.get(sessionId);
@@ -195,6 +200,52 @@ describe('exportSessionShare', () => {
 
   afterAll(() => {
     rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+  it('orders same-millisecond messages by rowid and preserves session and clear boundaries', async () => {
+    const db = new DatabaseSync(':memory:');
+    const sentinel = new Error('stop after message query');
+    let actual: string[] = [];
+    let actualParams: unknown[] = [];
+    try {
+      db.exec(`CREATE TABLE messages (
+        id TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        client_id TEXT,
+        role TEXT,
+        content TEXT,
+        tool_use_id TEXT,
+        agent_meta TEXT,
+        agent_kind TEXT,
+        created_at INTEGER NOT NULL,
+        rewind_at INTEGER
+      )`);
+      const insert = db.prepare('INSERT INTO messages (id, session_id, created_at) VALUES (?, ?, ?)');
+      insert.run('before-clear', 'xdt-session-1', 999);
+      insert.run('at-clear', 'xdt-session-1', 1000);
+      insert.run('z-first', 'xdt-session-1', 1001);
+      insert.run('a-second', 'xdt-session-1', 1001);
+      insert.run('later', 'xdt-session-1', 1002);
+      insert.run('other-session', 'other-session', 1001);
+
+      sessionRowRef.row = { ...baseSession(), clearedAt: 1000 };
+      messageQueryRef.handler = (sql, params) => {
+        actualParams = params;
+        actual = (db.prepare(sql).all(...(params as Array<string | number | null>)) as Array<{ id: string }>)
+          .map((row) => row.id);
+        throw sentinel;
+      };
+
+      await expect(exportSessionShare({
+        sessionId: 'xdt-session-1',
+        targetPath: path.join(tmpRoot, 'must-not-be-written.xdtshare'),
+      })).rejects.toBe(sentinel);
+      expect(actualParams).toEqual(['xdt-session-1', 1000]);
+      expect(actual).toEqual(['z-first', 'a-second', 'later']);
+    } finally {
+      messageQueryRef.handler = null;
+      db.close();
+    }
   });
 
   it.each([false, true])('cc full export: transcripts + media + manifest roundtrip (encrypted, secondary=%s)', async (secondary) => {

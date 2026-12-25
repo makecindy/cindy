@@ -139,6 +139,8 @@ import {
   setGhostMediaModelsProvider,
 } from '../electronSandboxAdapter';
 import { createGhostAgentModelsCache } from '../../ghostAgentModels.js';
+import { resolveHashRef } from '../../../cindy-media/blobStore.desktop';
+import { ghostCanRead } from '../../../cindy-media/ledger';
 import { createGhostModelPreferencesProvider } from '../../ghostModelPreferences.js';
 import { agentDeviceFavoriteSource, providerShareFavoriteSource } from '@cindy/device-link';
 import type { ProviderView } from '@cindy/model-providers';
@@ -213,6 +215,21 @@ describe('electronSandboxAdapter owner partition', () => {
     await expect(invokeGhostMobileRelay(installed, { op: 'poll', pageId: 'phone', after: 0 })).rejects.toThrow('PLUGIN_PAGE_UNAVAILABLE');
     expect(contents.executeJavaScript).toHaveBeenCalledOnce();
   });
+  it('hands an SVG original to a plugin page without scripts or network access', async () => {
+    const installed = ghost('svg-reader');
+    ensureGhostProtocolRegistered(installed);
+    const handler = harness.sessions.get(ownerScopedGhostPartitionForInstalledGhost(installed, harness.activeOwner)!)!.protocolHandler!;
+    const read = (ext: string, mimeType: string) => {
+      vi.mocked(resolveHashRef).mockReturnValueOnce({ absPath: `/media/original${ext}`, mimeType, hash: 'b'.repeat(64) });
+      vi.mocked(ghostCanRead).mockResolvedValueOnce(true);
+      return handler(new Request(`cindy-ghost://${installed.manifest.id}/media/${'b'.repeat(64)}${ext}`));
+    };
+    const svg = await read('.svg', 'image/svg+xml');
+    expect(svg.status).toBe(200);
+    expect(svg.headers.get('Content-Security-Policy')).toMatch(/^sandbox; default-src 'none';/);
+    expect((await read('.png', 'image/png')).headers.has('Content-Security-Policy')).toBe(false);
+  });
+
   it('rejects stale registration before reading the request URL or body', async () => {
     let target = 'original';
     setGhostKvStore({ read: () => ({}), write: vi.fn(), captureTarget: () => target, isTargetCurrent: (_id, expected) => expected === target });
