@@ -6,7 +6,7 @@ import { botGroupExecutionFailureBatches, chatGroupHumanDisplayName, chatGroupOw
 import {
   BOT_GROUP_ASSISTANT_NAME, BOT_GROUP_ATTACHMENTS_MAX, BOT_GROUP_CLIENT_ID, BOT_GROUP_QUOTE_EXCERPT_MAX, botGroupAssistantClientId, botGroupCardTaskClientId,
   botGroupMessageSummaryText, botGroupQuoteAttachmentName, botGroupQuoteExcerpt, botGroupQuoteFromMessage,
-  buildBotGroupCapabilityNotice, type buildBotGroupQuoteCard, normalizeBotGroupTopicTitle, readBotGroupExecutionFailure,
+  buildBotGroupCapabilityNotice, type buildBotGroupQuoteCard, isBotGroupNoReplyText, normalizeBotGroupTopicTitle, readBotGroupExecutionFailure,
   readBotGroupLiveTaskCard, readBotGroupProcessCard, readBotGroupQuote, readBotGroupThreadShareCard, readImportedBotGroupRuntimeFailureCode,
   isBotGroupQuoteSource, resolveBotGroupEffectiveThreadRootId, stripBotGroupAttachmentLinks,
   type BotGroupAttachment, type BotGroupCapabilityNoticeCode, type BotGroupExecutionFailureView, type BotGroupLiveTaskView, type BotGroupLocalFailureDiagnostic,
@@ -175,7 +175,7 @@ export interface ChatExecutionRun {
   attachmentAfter?: string;
   historyImageBatch?: { sourceSeq: string; media: string[] };
   modelNotice?: string;
-  noReplyReason?: 'guest-policy-trusted-requester' | 'guest-policy-idle-limit';
+  noReplyReason?: 'guest-policy-trusted-requester' | 'guest-policy-idle-limit' | 'model-no-reply';
   textProgress?: { scope: string; after: string; seen: Map<string, string>; background: string; hadPeerFailures: boolean };
   startedTasks?: ChatExecutionStartedTask[];
   attachedTasks?: {
@@ -1963,6 +1963,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       .catch(error => deps.log?.warn('Group task card turn could not be noted', chatErrorDiagnostic(error)));
     if (!run) return fallback?.(terminal) ?? false;
     if (!terminal.activeInputClientId && !run.accepted) return false;
+    if (terminal.outcome === 'done' && isBotGroupNoReplyText(terminal.resultText)) run.noReplyReason = 'model-no-reply';
     await settleExecution(run, terminal, terminal.undispatched);
     return true;
   }

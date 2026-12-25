@@ -478,9 +478,9 @@ export function createChatExecutionSettlement(ports: SettlementPorts, state: Set
         if (!pending.settled) {
           const response = await settleRun(run, action, pending);
           pending.settled = { response };
-          if (action === 'complete' && pending.payload && !('content' in pending.payload)) {
+          if (action === 'complete' && pending.payload && !('content' in pending.payload) && run.noReplyReason) {
             deps.log?.info?.('Group execution completed without a reply', {
-              stage: 'settlement', reason: run.noReplyReason ?? 'model-no-reply',
+              stage: 'settlement', reason: run.noReplyReason,
             });
           }
           if (action === 'complete' && run.attachedTasks) run.attachedTasks.completeReceipt = pending.settled;
