@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// Native integration tier: compile the production receiver with fake Android storage/launcher.
-// Regression: old/foreign/partial background pushes must not replace a complete count.
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';

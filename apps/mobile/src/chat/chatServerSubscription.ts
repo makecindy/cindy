@@ -9,8 +9,6 @@ export interface ChatSocket {
   close(): void;
   readonly readyState: number;
 }
-// Owner work hints only wake companions on a computer; the phone runs none. Refreshing
-// for them would re-download every visible room, so acknowledge without a reload.
 const onlyWorkHints = (changes: unknown) => Array.isArray(changes) && changes.length > 0
   && changes.every(change => (change as { type?: unknown } | null)?.type === 'work.available');
 export interface ChatChangesFrame {
@@ -20,13 +18,11 @@ export interface ChatChangesFrame {
   changes: Array<{ type: string; entityId?: string; data: unknown }>;
 }
 
-/** One focused view owns one socket. Reconnect re-reads state, never replays a write. */
 export function subscribeChatServer(options: {
   baseUrl: string; token(): Promise<string | null>; current(): boolean;
   socket(url: string): ChatSocket;
   ready(actorId: string): Promise<{ scope: string; cursor: string } | Array<{ scope: string; cursor: string }>>;
   changed(changes?: Array<{ type: string; entityId?: string; data: unknown }>): void | Promise<void>;
-  /** Frame-aware variant used to apply authorized conversation deltas directly without an extra HTTP round-trip. */
   receive?(frame: ChatChangesFrame): void | Promise<void>;
   unavailable(): void; available?(): void;
   reset?(): Promise<void>;
@@ -94,25 +90,33 @@ export function subscribeChatServer(options: {
             cursors.set(value.scope, cursor);
             if (current(ws) && ws.readyState === 1) ws.send(JSON.stringify({ type: 'ack', scope: value.scope, cursor }));
           } else if (value.type === 'scope_error' && scopes.has(value.scope)) {
-            // A full authenticated reload clears removed membership and resets expired cursors.
             if (value.error?.code === 'RESET_REQUIRED' && value.error?.details?.head) {
               await options.changed(value.changes);
+              if (!current(ws)) return;
               const head = chatCursor(value.error.details.head);
               await options.reset?.();
               cursors.set(value.scope, head);
               if (current(ws) && ws.readyState === 1) ws.send(JSON.stringify({ type: 'subscribe', scope: value.scope, after: head }));
             } else {
               try { await options.changed(value.changes); }
-              finally { stopped = true; options.unavailable(); ws.close(); }
+              finally {
+                if (current(ws)) { stopped = true; options.unavailable(); ws.close(); }
+              }
             }
           } else if (value.type === 'error') ws.close();
         }).catch(error => {
+          if (!current(ws)) return;
           noteRetryAt(error);
-          if (current(ws)) ws.close();
+          ws.close();
         });
       };
       ws.onerror = () => { if (current(ws)) ws.close(); };
-      ws.onclose = () => { if (current(ws)) { clearTimeout(deadline); schedule(); } };
+      ws.onclose = () => {
+        if (!current(ws)) return;
+        socket = undefined;
+        clearTimeout(deadline);
+        schedule();
+      };
     } catch (error) {
       noteRetryAt(error);
       if (!stopped && options.current()) schedule();

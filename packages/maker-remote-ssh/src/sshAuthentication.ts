@@ -1,20 +1,19 @@
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { utils } from 'ssh2';
 
-import { sshFingerprint } from './filteredAgent.js';
+import { loadSsh2 } from './loadSsh2.js';
 import type { HostConfig } from './types.js';
 
 const MAX_PUBLIC_KEY_BYTES = 64 * 1024;
+const OPENSSH_PUBLIC_KEY_PATTERN = /^(?:ssh-|ecdsa-|sk-)[^\s]+\s+[A-Za-z0-9+/=]+(?:\s|$)/;
+const RFC4716_BEGIN = '---- BEGIN SSH2 PUBLIC KEY ----';
+const RFC4716_END = '---- END SSH2 PUBLIC KEY ----';
 
-/** The configured/default SSH Agent endpoint is not currently reachable. */
 export const SSH_AGENT_UNAVAILABLE_CODE = 'SSH_AGENT_UNAVAILABLE';
 
-/** Local configuration diagnoses; never contains endpoint paths or env values. */
 export type AgentUnavailableReason = 'environment-unset' | 'endpoint-empty' | 'endpoint-unavailable';
 
-/** Cindy's deliberately bounded default identity subset, not all OpenSSH versions. */
 export const CINDY_DEFAULT_IDENTITY_NAMES = [
   'id_rsa',
   'id_ecdsa',
@@ -29,7 +28,41 @@ export interface IdentityFingerprintResolution {
   invalid: boolean;
 }
 
-/** Read only public-key-shaped text; never parse/decrypt a private-key body. */
+function normalizeRfc4716PublicKey(text: string): string | null {
+  const lines = text.split(/\r?\n/);
+  if (lines[0]?.trim() !== RFC4716_BEGIN) return null;
+  const endIndex = lines.findIndex((line, index) => index > 0 && line.trim() === RFC4716_END);
+  if (endIndex < 0) return null;
+  const encoded: string[] = [];
+  let headerContinuation = false;
+  for (const rawLine of lines.slice(1, endIndex)) {
+    const line = rawLine.trim();
+    if (headerContinuation) {
+      headerContinuation = line.endsWith('\\');
+      continue;
+    }
+    if (/^[^:\s]{1,64}:(?:\s|$)/.test(line)) {
+      headerContinuation = line.endsWith('\\');
+      continue;
+    }
+    if (line) encoded.push(line);
+  }
+  const base64 = encoded.join('');
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(base64)) return null;
+  const blob = Buffer.from(base64, 'base64');
+  if (blob.length < 4) return null;
+  const typeLength = blob.readUInt32BE(0);
+  if (typeLength < 3 || typeLength > blob.length - 4) return null;
+  const keyType = blob.subarray(4, 4 + typeLength).toString('latin1');
+  if (!/^(?:ssh-|ecdsa-|sk-)[^\s]+$/.test(keyType)) return null;
+  return `${keyType} ${base64}`;
+}
+
+function parsablePublicKeyText(text: string): string | null {
+  if (OPENSSH_PUBLIC_KEY_PATTERN.test(text)) return text;
+  return normalizeRfc4716PublicKey(text);
+}
+
 async function fingerprintPublicKeyFile(filePath: string): Promise<{
   fingerprint?: string;
   missing: boolean;
@@ -52,16 +85,16 @@ async function fingerprintPublicKeyFile(filePath: string): Promise<{
     const buffer = Buffer.alloc(stat.size);
     const { bytesRead } = await handle.read(buffer, 0, stat.size, 0);
     const text = buffer.subarray(0, bytesRead).toString('utf8').trim();
-    // utils.parseKey also accepts private keys. Admit only the one-line
-    // OpenSSH public-key form so discovery never decrypts or interprets any
-    // private-key serialization (OpenSSH, PEM, PuTTY, or otherwise).
-    if (!/^(?:ssh-|ecdsa-|sk-)[^\s]+\s+[A-Za-z0-9+/=]+(?:\s|$)/.test(text)) {
+    const keyText = parsablePublicKeyText(text);
+    if (keyText === null) {
       return { missing: false, invalid: true };
     }
-    const parsed = utils.parseKey(text);
+    const { default: ssh2 } = await loadSsh2();
+    const parsed = ssh2.utils.parseKey(keyText);
     if (parsed instanceof Error) return { missing: false, invalid: true };
     const key = Array.isArray(parsed) ? parsed[0] : parsed;
     if (!key) return { missing: false, invalid: true };
+    const { sshFingerprint } = await import('./filteredAgent.js');
     return { fingerprint: sshFingerprint(key), missing: false, invalid: false };
   } catch {
     return { missing: false, invalid: true };
@@ -70,12 +103,6 @@ async function fingerprintPublicKeyFile(filePath: string): Promise<{
   }
 }
 
-/**
- * Resolve one OpenSSH IdentityFile entry using only the path itself or its
- * conventional `${path}.pub` sibling. An already-public `.pub` path is never
- * extended again, and Cindy intentionally does not guess custom names such as
- * `lab.key -> lab.pub`.
- */
 export async function resolveIdentityFingerprints(
   identityPath: string,
 ): Promise<IdentityFingerprintResolution> {
@@ -198,7 +225,6 @@ export async function resolveAgentEndpoint(identityAgent?: string): Promise<stri
   return preview.endpoint;
 }
 
-/** Stable comparison key shared by main connections and Agent Proxy tunnels. */
 export function effectiveAuthenticationFingerprint(host: HostConfig): string {
   if (host.authMethod === 'key') {
     return JSON.stringify({

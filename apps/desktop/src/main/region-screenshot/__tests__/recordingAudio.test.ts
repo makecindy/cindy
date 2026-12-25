@@ -19,11 +19,6 @@ vi.mock('../../remote-desktop/captureWindow', () => ({ DesktopCaptureWindow: cla
 } }));
 import { RecordingAudioHost, registerRecordingAudioIpc, pwRecordRawArgs, resetPwRecordRawArgsForTesting } from '../recordingAudio';
 
-// Unit: real host/IPC lifecycle protects the isolated-media boundary described in
-// electron-security-and-process-boundaries.md. Existing window tests cover media
-// grants, not PCM ownership, bounded buffering or late display enumeration.
-// Minimal failures: forged sender, >100 ms backlog, stop before getSources resolves.
-// Measured standalone wall time on Windows: 1.87 s (Vitest 381 ms).
 registerRecordingAudioIpc();
 const active: RecordingAudioHost[] = [];
 beforeEach(() => {
@@ -138,10 +133,6 @@ function readF32(bytes: Uint8Array): number[] {
   return out;
 }
 
-// Regression (Linux parity): Electron's setDisplayMediaRequestHandler loopback
-// fails on Linux. System-only recording must capture PipeWire default sink PCM
-// directly without opening a capture window; system+mic must mix PipeWire PCM
-// with microphone-only captureWindow PCM cleanly. Tier: unit (fake pw-record).
 it('captures Linux system audio via PipeWire without opening a capture window and fails closed when unavailable', async () => {
   const unavailable = new RecordingAudioHost(
     { system: true, microphone: false },
@@ -184,7 +175,6 @@ it('mixes Linux PipeWire system audio with microphone-only capture window and li
   expect(mocks.windows).toBe(1);
   const owner = host.window!.contents!;
   const event = { sender: owner, senderFrame: owner.mainFrame };
-  // Capture window must NOT be granted system loopback on Linux — microphone only.
   expect(mocks.handlers.get(RECORDING_AUDIO.REGISTER)!(event)).toEqual({ system: false, microphone: true });
   expect(owner.session.setDisplayMediaRequestHandler).not.toHaveBeenCalled();
 
@@ -214,17 +204,6 @@ function constantStereoChunk(ms: number, value: number): Uint8Array {
   return new Uint8Array(buf);
 }
 
-// Production entry: RecordingAudioHost.read() when Linux PipeWire system audio and
-// microphone capture window run together.
-// Basis: Windows/macOS mix both streams inside one 48 kHz WebAudio AudioContext on a shared
-// real-time timeline; Linux mixes two independent sources in main and must align them by
-// shared capture time so startup lag or stalls never leave fixed skew/echo or mix late audio
-// into already-emitted solo spans.
-// Gap: Previous head-of-queue mixing paired queue heads regardless of capture time, locking in
-// permanent skew whenever one stream started late or flushed solo during a stall.
-// Minimal failing input: PipeWire streaming 20 ms chunks from t=20..100ms while microphone
-// starts at t=100ms (or stalls past the 25 ms holdback and delivers a late chunk).
-// Tier: unit (< 100ms, fake timers + fake pw-record).
 describe('Linux dual-stream shared capture-timeline alignment', () => {
   async function startLinuxDualHost() {
     const child = fakePipewireChild();
@@ -246,27 +225,25 @@ describe('Linux dual-stream shared capture-timeline alignment', () => {
     const { child, host, starting, event } = await startLinuxDualHost();
     const sendMic = mocks.handlers.get(RECORDING_AUDIO.DATA)!;
 
-    // PipeWire starts immediately at t=20ms..100ms with distinct marker levels per 20ms window.
     vi.advanceTimersByTime(20);
-    child.stdout.write(Buffer.from(constantStereoChunk(20, 0.1))); // [0, 20ms)
+    child.stdout.write(Buffer.from(constantStereoChunk(20, 0.1)));
     await starting;
-    expect(host.read()).toHaveLength(0); // Held within 25ms jitter window waiting for mic.
+    expect(host.read()).toHaveLength(0);
 
-    vi.advanceTimersByTime(20); // t=40ms
-    child.stdout.write(Buffer.from(constantStereoChunk(20, 0.2))); // [20, 40ms)
-    const flush1 = readF32(host.read()); // Emits [0, 15ms) solo PipeWire
+    vi.advanceTimersByTime(20);
+    child.stdout.write(Buffer.from(constantStereoChunk(20, 0.2)));
+    const flush1 = readF32(host.read());
     expect(flush1).toHaveLength(15 * 48 * 2);
     expect(flush1[0]).toBeCloseTo(0.1, 4);
 
-    vi.advanceTimersByTime(20); // t=60ms
-    child.stdout.write(Buffer.from(constantStereoChunk(20, 0.3))); // [40, 60ms)
-    expect(readF32(host.read())).toHaveLength(20 * 48 * 2); // Emits [15, 35ms) solo
+    vi.advanceTimersByTime(20);
+    child.stdout.write(Buffer.from(constantStereoChunk(20, 0.3)));
+    expect(readF32(host.read())).toHaveLength(20 * 48 * 2);
 
-    vi.advanceTimersByTime(20); // t=80ms
-    child.stdout.write(Buffer.from(constantStereoChunk(20, 0.4))); // [60, 80ms)
-    expect(readF32(host.read())).toHaveLength(20 * 48 * 2); // Emits [35, 55ms) solo; retains [55, 80ms)
+    vi.advanceTimersByTime(20);
+    child.stdout.write(Buffer.from(constantStereoChunk(20, 0.4)));
+    expect(readF32(host.read())).toHaveLength(20 * 48 * 2);
 
-    // At t=100ms, PipeWire emits [80, 100ms)=0.5 and mic finally emits its first 20ms chunk=0.25.
     vi.advanceTimersByTime(20);
     child.stdout.write(Buffer.from(constantStereoChunk(20, 0.5)));
     sendMic(event, constantStereoChunk(20, 0.25));
@@ -274,14 +251,12 @@ describe('Linux dual-stream shared capture-timeline alignment', () => {
     expect(alignedBytes.byteLength).toBeLessThanOrEqual(38400);
     expect(alignedBytes.byteLength % 8).toBe(0);
     const aligned = readF32(alignedBytes);
-    // [55, 60ms) solo 0.3, [60, 80ms) solo 0.4, [80, 100ms) mixed 0.5 + 0.25 = 0.75.
     expect(aligned).toHaveLength(45 * 48 * 2);
     expect(aligned[0]).toBeCloseTo(0.3, 4);
     expect(aligned[5 * 48 * 2]).toBeCloseTo(0.4, 4);
     expect(aligned[25 * 48 * 2]).toBeCloseTo(0.75, 4);
     expect(aligned[aligned.length - 1]).toBeCloseTo(0.75, 4);
 
-    // Next aligned window [100, 120ms) stays in lockstep with zero skew.
     vi.advanceTimersByTime(20);
     child.stdout.write(Buffer.from(constantStereoChunk(20, 0.6)));
     sendMic(event, constantStereoChunk(20, 0.25));
@@ -295,7 +270,6 @@ describe('Linux dual-stream shared capture-timeline alignment', () => {
     const { child, host, starting, event } = await startLinuxDualHost();
     const sendMic = mocks.handlers.get(RECORDING_AUDIO.DATA)!;
 
-    // Initial aligned window [0, 20ms) emitted together.
     vi.advanceTimersByTime(20);
     child.stdout.write(Buffer.from(constantStereoChunk(20, 0.1)));
     sendMic(event, constantStereoChunk(20, 0.05));
@@ -304,32 +278,28 @@ describe('Linux dual-stream shared capture-timeline alignment', () => {
     expect(init).toHaveLength(20 * 48 * 2);
     expect(init[0]).toBeCloseTo(0.15, 4);
 
-    // PipeWire advances [20, 60ms) while mic stalls; [20, 35ms) is emitted solo at t=60ms.
-    vi.advanceTimersByTime(20); // t=40ms
-    child.stdout.write(Buffer.from(constantStereoChunk(20, 0.2))); // [20, 40ms)
+    vi.advanceTimersByTime(20);
+    child.stdout.write(Buffer.from(constantStereoChunk(20, 0.2)));
     expect(host.read()).toHaveLength(0);
 
-    vi.advanceTimersByTime(20); // t=60ms
-    child.stdout.write(Buffer.from(constantStereoChunk(20, 0.3))); // [40, 60ms)
+    vi.advanceTimersByTime(20);
+    child.stdout.write(Buffer.from(constantStereoChunk(20, 0.3)));
     const solo = readF32(host.read());
-    expect(solo).toHaveLength(15 * 48 * 2); // [20, 35ms) emitted solo -> emittedUntil=35ms
+    expect(solo).toHaveLength(15 * 48 * 2);
     expect(solo[0]).toBeCloseTo(0.2, 4);
 
-    // At t=61ms, mic's delayed [20, 40ms) chunk (within 25ms drift of nextFrame=20ms) arrives.
-    // Its [20, 35ms) prefix was already emitted solo and must be dropped, leaving only [35, 40ms).
     vi.advanceTimersByTime(1);
     sendMic(event, constantStereoChunk(20, 0.1));
     const tailOverlap = readF32(host.read());
-    expect(tailOverlap).toHaveLength(5 * 48 * 2); // ONLY [35, 40ms), NOT 20ms!
-    expect(tailOverlap[0]).toBeCloseTo(0.3, 4); // 0.2 + 0.1
+    expect(tailOverlap).toHaveLength(5 * 48 * 2);
+    expect(tailOverlap[0]).toBeCloseTo(0.3, 4);
     expect(tailOverlap[tailOverlap.length - 1]).toBeCloseTo(0.3, 4);
 
-    // Mic's following [40, 60ms) chunk mixes cleanly with PipeWire's [40, 60ms)=0.3.
     vi.advanceTimersByTime(1);
     sendMic(event, constantStereoChunk(20, 0.15));
     const resumed = readF32(host.read());
     expect(resumed).toHaveLength(20 * 48 * 2);
-    expect(resumed[0]).toBeCloseTo(0.45, 4); // 0.3 + 0.15
+    expect(resumed[0]).toBeCloseTo(0.45, 4);
     expect(resumed[resumed.length - 1]).toBeCloseTo(0.45, 4);
   });
 
@@ -337,14 +307,12 @@ describe('Linux dual-stream shared capture-timeline alignment', () => {
     const { child, host, starting, event } = await startLinuxDualHost();
     const sendMic = mocks.handlers.get(RECORDING_AUDIO.DATA)!;
 
-    // Initial aligned [0, 20ms).
     vi.advanceTimersByTime(20);
     child.stdout.write(Buffer.from(constantStereoChunk(20, 0.1)));
     sendMic(event, constantStereoChunk(20, 0.1));
     await starting;
     expect(readF32(host.read())).toHaveLength(20 * 48 * 2);
 
-    // Mic stalls for 80ms while PipeWire keeps running [20, 100ms).
     for (const level of [0.2, 0.3, 0.4, 0.5]) {
       vi.advanceTimersByTime(20);
       child.stdout.write(Buffer.from(constantStereoChunk(20, level)));
@@ -353,14 +321,12 @@ describe('Linux dual-stream shared capture-timeline alignment', () => {
       expect(out.byteLength % 8).toBe(0);
     }
 
-    // At t=120ms, both streams deliver live [100, 120ms).
     vi.advanceTimersByTime(20);
     child.stdout.write(Buffer.from(constantStereoChunk(20, 0.6)));
     sendMic(event, constantStereoChunk(20, 0.15));
     const recoveredBytes = host.read();
     expect(recoveredBytes.byteLength).toBeLessThanOrEqual(38400);
     const recovered = readF32(recoveredBytes);
-    // [75, 80ms)=0.4 solo, [80, 100ms)=0.5 solo, [100, 120ms)=0.6+0.15=0.75 mixed.
     expect(recovered).toHaveLength(45 * 48 * 2);
     expect(recovered[0]).toBeCloseTo(0.4, 4);
     expect(recovered[5 * 48 * 2]).toBeCloseTo(0.5, 4);
@@ -372,45 +338,38 @@ describe('Linux dual-stream shared capture-timeline alignment', () => {
     const { child, host, starting, event } = await startLinuxDualHost();
     const sendMic = mocks.handlers.get(RECORDING_AUDIO.DATA)!;
 
-    // PipeWire delivers [0, 20ms)=0.1 at t=20ms; mic delivers [5, 25ms)=0.2 at t=25ms.
     vi.advanceTimersByTime(20);
     child.stdout.write(Buffer.from(constantStereoChunk(20, 0.1)));
     await starting;
     expect(host.read()).toHaveLength(0);
 
-    vi.advanceTimersByTime(5); // t=25ms
+    vi.advanceTimersByTime(5);
     sendMic(event, constantStereoChunk(20, 0.2));
     const first = readF32(host.read());
-    // Emits [0, 20ms): [0, 5ms)=0.1 solo, [5, 20ms)=0.3 mixed; mic retains [20, 25ms)=0.2.
     expect(first).toHaveLength(20 * 48 * 2);
     expect(first[0]).toBeCloseTo(0.1, 4);
     expect(first[5 * 48 * 2]).toBeCloseTo(0.3, 4);
 
-    // PipeWire delivers [20, 40ms)=0.4 at t=40ms -> mixes [20, 25ms) as 0.4 + 0.2 = 0.6.
-    vi.advanceTimersByTime(15); // t=40ms
+    vi.advanceTimersByTime(15);
     child.stdout.write(Buffer.from(constantStereoChunk(20, 0.4)));
     const overlap = readF32(host.read());
     expect(overlap).toHaveLength(5 * 48 * 2);
     expect(overlap[0]).toBeCloseTo(0.6, 4);
 
-    // PipeWire advances [40, 60ms)=0.5 at t=60ms while mic stalls; [25, 35ms) flushes solo -> emittedUntil=35ms.
-    vi.advanceTimersByTime(20); // t=60ms
+    vi.advanceTimersByTime(20);
     child.stdout.write(Buffer.from(constantStereoChunk(20, 0.5)));
     const flushed = readF32(host.read());
-    expect(flushed).toHaveLength(10 * 48 * 2); // [25, 35ms)=0.4 solo
+    expect(flushed).toHaveLength(10 * 48 * 2);
     expect(flushed[0]).toBeCloseTo(0.4, 4);
 
-    // At t=59..60ms, a stale 10ms mic chunk for [25, 35ms) (within 25ms drift of nextFrame=25ms)
-    // lands completely <= emittedUntil=35ms and must be discarded without touching [35, 60ms).
     sendMic(event, constantStereoChunk(10, 0.7));
     expect(host.read()).toHaveLength(0);
 
-    // Mic's following 25ms chunk [35, 60ms)=0.1 mixes cleanly onto [35, 40ms)=0.4 and [40, 60ms)=0.5.
     sendMic(event, constantStereoChunk(25, 0.1));
     const afterDrop = readF32(host.read());
     expect(afterDrop).toHaveLength(25 * 48 * 2);
-    expect(afterDrop[0]).toBeCloseTo(0.5, 4); // 0.4 + 0.1 on [35, 40ms)
-    expect(afterDrop[5 * 48 * 2]).toBeCloseTo(0.6, 4); // 0.5 + 0.1 on [40, 60ms)
+    expect(afterDrop[0]).toBeCloseTo(0.5, 4);
+    expect(afterDrop[5 * 48 * 2]).toBeCloseTo(0.6, 4);
   });
 });
 

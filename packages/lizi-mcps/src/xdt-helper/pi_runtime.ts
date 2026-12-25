@@ -7,7 +7,6 @@ export interface PiRuntimeCallbacks {
   call(callerSessionId: string, input: { check?: boolean; install?: { source: 'official' | 'upstream'; version: string } }): Promise<Record<string, unknown>>;
 }
 
-/** Native managed runtime, never a PATH install or a replacement Cindy app. */
 export function registerPiRuntimeTools(registry: XdtHelperToolRegistry, callbacks: PiRuntimeCallbacks,
   context: () => LiziMcpSessionContext): void {
   const invoke = async (input: Parameters<PiRuntimeCallbacks['call']>[1]) => {

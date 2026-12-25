@@ -1,19 +1,4 @@
-/**
- * Claude Code customization scanner —— 扫描 Claude Code 的本地 customization。
- *
- * 三种 kind:
- *   ~/.claude/skills/{name}/SKILL.md          → kind=skill,   scope=global
- *   ~/.claude/commands/{name}.md              → kind=command, scope=global
- *   ~/.claude/agents/{name}.md                → kind=agent,   scope=global
- *   {workingDir}/.claude/skills/{name}/...    → kind=skill,   scope=project
- *   {workingDir}/.claude/commands/{name}.md   → kind=command, scope=project
- *   {workingDir}/.claude/agents/{name}.md     → kind=agent,   scope=project
- *
- * 扫盘逻辑委托给 shared/customization-scanner，本模块只负责
- * 构建 Claude 特定的目录列表和排序规则。
- */
-
-import fs from 'node:fs';
+import { promises as fsp } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -21,10 +6,49 @@ import type {
   ListCustomizationsOptions,
   ListCustomizationsResult,
 } from '../../types/customizations.js';
-import { scanCustomizationSources, type SourceDef } from '../shared/customization-scanner.js';
+import {
+  scanCustomizationSources,
+  scanCustomizationSourcesAsync,
+  type SourceDef,
+} from '../shared/customization-scanner.js';
 
 type Kind = 'skill' | 'command' | 'agent';
 type Scope = 'global' | 'project';
+
+export interface ScanClaudeRuntimeSkillsOptions {
+  bypassCache?: boolean;
+}
+
+const runtimeSkillsInFlight = new Map<string, Promise<ListCustomizationsResult>>();
+
+function normalizeCachePath(p: string): string {
+  const resolved = path.resolve(p);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function cloneCustomizationsResult(result: ListCustomizationsResult): ListCustomizationsResult {
+  return {
+    items: result.items.map((item) => ({
+      ...item,
+      ...(item.files ? { files: item.files.map((file) => ({ ...file })) } : {}),
+      ...(item.frontmatter ? { frontmatter: { ...item.frontmatter } } : {}),
+    })),
+    errors: result.errors.map((err) => ({ ...err })),
+  };
+}
+
+async function pathAccessible(target: string): Promise<boolean> {
+  try {
+    await fsp.access(target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function __clearClaudeRuntimeSkillsCacheForTests(): void {
+  runtimeSkillsInFlight.clear();
+}
 
 function buildClaudeSources(
   workingDirs: string[],
@@ -49,15 +73,19 @@ function buildClaudeSources(
 const SCOPE_ORDER: Record<Scope, number> = { global: 0, project: 1 };
 const KIND_ORDER: Record<Kind, number> = { skill: 0, command: 1, agent: 2 };
 
-/**
- * Claude Code customization scanner 入口。
- *
- * - workingDirs 空数组 / 不填 → 仅 global
- * - kinds 不填 → 三类全返回
- * - 单 source 失败收进 errors, 不抛
- *
- * 排序: scope (global 先) → kind (skill, command, agent) → name 字母序。
- */
+function sortCustomizations(result: ListCustomizationsResult): ListCustomizationsResult {
+  result.items.sort((a, b) => {
+    const sa = SCOPE_ORDER[a.scope as Scope] ?? 99;
+    const sb = SCOPE_ORDER[b.scope as Scope] ?? 99;
+    if (sa !== sb) return sa - sb;
+    const ka = KIND_ORDER[a.kind as Kind] ?? 99;
+    const kb = KIND_ORDER[b.kind as Kind] ?? 99;
+    if (ka !== kb) return ka - kb;
+    return a.name.localeCompare(b.name);
+  });
+  return result;
+}
+
 export async function scanClaudeCustomizations(
   opts: ListCustomizationsOptions,
 ): Promise<ListCustomizationsResult> {
@@ -72,42 +100,52 @@ function scanClaudeCustomizationsAtConfig(
   const kindFilter = opts.kinds && opts.kinds.length > 0 ? new Set(opts.kinds) : null;
 
   const sources = buildClaudeSources(workingDirs, configDir);
-  const result = scanCustomizationSources(sources, kindFilter);
-
-  result.items.sort((a, b) => {
-    const sa = SCOPE_ORDER[a.scope as Scope] ?? 99;
-    const sb = SCOPE_ORDER[b.scope as Scope] ?? 99;
-    if (sa !== sb) return sa - sb;
-    const ka = KIND_ORDER[a.kind as Kind] ?? 99;
-    const kb = KIND_ORDER[b.kind as Kind] ?? 99;
-    if (ka !== kb) return ka - kb;
-    return a.name.localeCompare(b.name);
-  });
-
-  return result;
+  return sortCustomizations(scanCustomizationSources(sources, kindFilter));
 }
 
-/** Native slash-command discovery walks to the nearest Git root (or filesystem root).
- * Keep this runtime view separate from SkillHub's explicitly owned project list.
- * Legacy commands and Skills share Claude's slash-command namespace, so callers
- * making authorization decisions must see both kinds.
- * Ancestors precede descendants so same-name winner selection keeps the closest source.
- */
-export async function scanClaudeRuntimeSkills(
+async function scanClaudeRuntimeSkillsUncached(
   workingDir: string,
-  configDir = path.join(os.homedir(), '.claude'),
+  configDir: string,
 ): Promise<ListCustomizationsResult> {
-  let current = fs.realpathSync(workingDir);
+  let current = await fsp.realpath(workingDir);
   const workingDirs: string[] = [];
   while (true) {
     workingDirs.unshift(current);
-    if (fs.existsSync(path.join(current, '.git'))) break;
+    if (await pathAccessible(path.join(current, '.git'))) {
+      break;
+    }
     const parent = path.dirname(current);
     if (parent === current) break;
     current = parent;
   }
-  return scanClaudeCustomizationsAtConfig(
-    { workingDirs, kinds: ['skill', 'command'] },
-    configDir,
+  const sources = buildClaudeSources(workingDirs, configDir);
+  return sortCustomizations(
+    await scanCustomizationSourcesAsync(sources, new Set(['skill', 'command']), {
+      includeFiles: false,
+    }),
   );
+}
+
+export async function scanClaudeRuntimeSkills(
+  workingDir: string,
+  configDir = path.join(os.homedir(), '.claude'),
+  options?: ScanClaudeRuntimeSkillsOptions,
+): Promise<ListCustomizationsResult> {
+  if (options?.bypassCache) {
+    return cloneCustomizationsResult(await scanClaudeRuntimeSkillsUncached(workingDir, configDir));
+  }
+  const cacheKey = `${normalizeCachePath(workingDir)}\0${normalizeCachePath(configDir)}`;
+  const pending = runtimeSkillsInFlight.get(cacheKey);
+  if (pending) {
+    return cloneCustomizationsResult(await pending);
+  }
+  const run = scanClaudeRuntimeSkillsUncached(workingDir, configDir);
+  runtimeSkillsInFlight.set(cacheKey, run);
+  try {
+    return cloneCustomizationsResult(await run);
+  } finally {
+    if (runtimeSkillsInFlight.get(cacheKey) === run) {
+      runtimeSkillsInFlight.delete(cacheKey);
+    }
+  }
 }

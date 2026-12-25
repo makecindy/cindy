@@ -1,8 +1,7 @@
-/** Lightweight boundary for V1 attachment callers. Native implementation loads
- * only for an authenticated V2 destination; old binaries keep their adapter. */
 interface MediaUpload {
   deviceId?: string; size: number; contentType: string;
   read(offset: number, length: number): Promise<Uint8Array>;
+  onProgress?(loaded: number, total: number): void;
   signal?: AbortSignal; assertCurrent?(): void;
 }
 export type MobileMediaPreparation = Pick<MediaUpload, 'deviceId' | 'signal' | 'assertCurrent'>;

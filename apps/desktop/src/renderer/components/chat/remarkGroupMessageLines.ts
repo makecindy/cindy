@@ -1,7 +1,6 @@
 import type { PhrasingContent, Root } from 'mdast';
 import { visit } from 'unist-util-visit';
 
-/** Preserve authored breaks while paragraph text is still distinct from list layout. */
 export function remarkGroupMessageLines() {
   return (tree: Root) => {
     let precedingParagraphEnd: number | undefined;

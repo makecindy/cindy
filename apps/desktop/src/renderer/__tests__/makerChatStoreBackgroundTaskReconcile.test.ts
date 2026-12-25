@@ -1,15 +1,3 @@
-/**
- * makerChatStoreBackgroundTaskReconcile.test.ts
- * ---------------------------------------------------------------------------
- * 后台任务 stale running 对账自愈(终态 agent_task_update 丢失后的收口):
- *   - seedBackgroundTaskSnapshots + staleRunningCandidates:候选集内、仍
- *     running、不在快照中的 claude-code 条目收口为 stopped;快照命中 / 非候选 /
- *     非 claude-code / 已终态条目一律不动;收口后迟到的真实事件仍能覆盖。
- *   - captureRunningClaudeTaskIds:候选集捕获口径。
- *   - initGlobalListeners 的活动熄灭触发:active:false → 延迟拉快照对账;
- *     active:true 取消;远程会话豁免;无 running 条目不发 IPC。
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
@@ -72,8 +60,6 @@ vi.mock('@/lib/composerDraftStore', () => ({
   }),
 }));
 
-// 远程判定按 id 前缀 + 可动态标记的集合,便于测「远程会话豁免对账」以及
-// 「调度后、触发前才识别为远程」的粘滞复查分支。
 const transportMocks = vi.hoisted(() => ({ dynamicRemoteIds: new Set<string>() }));
 const isMockRemote = (sessionId: string): boolean =>
   sessionId.startsWith('remote-') || transportMocks.dynamicRemoteIds.has(sessionId);
@@ -95,6 +81,8 @@ vi.mock('@/lib/makerTransport', () => ({
 }));
 
 import { makerChatStore } from '@/lib/makerChatStore';
+import { listRunningClaudeBashTasks } from '@/hooks/useBackgroundBashTasks';
+import { listSessionTasks } from '@/features/right-sidebar/plugins/background-tasks/listSessionTasks';
 
 const applyTask = (sessionId: string, data: Record<string, unknown>): void => {
   makerChatStore.__applyStreamEventForTest(sessionId, {
@@ -125,7 +113,6 @@ describe('seedBackgroundTaskSnapshots stale running 对账', () => {
       const tasks = makerChatStore.getSnapshot(sid).taskUpdates;
       expect(tasks?.get('t-stale')?.status).toBe('stopped');
       expect(tasks?.get('tu-stale')?.status).toBe('stopped');
-      // 别名键共享同一新对象(isSameAgentTaskAlias 语义不被破坏)
       expect(tasks?.get('t-stale')).toBe(tasks?.get('tu-stale'));
     } finally {
       makerChatStore.purgeSession(sid);
@@ -148,7 +135,6 @@ describe('seedBackgroundTaskSnapshots stale running 对账', () => {
         sid,
         [
           { taskId: 't-alive' },
-          // main 侧快照以 toolUseId 报同一任务(别名命中同样算存活)
           { taskId: 't-alias-renamed', toolUseId: 'tu-alias' },
         ],
         { staleRunningCandidates: candidates },
@@ -167,11 +153,8 @@ describe('seedBackgroundTaskSnapshots stale running 对账', () => {
     try {
       applyTask(sid, { taskId: 't-old', status: 'running', taskType: 'local_agent' });
       const candidates = makerChatStore.captureRunningClaudeTaskIds(sid);
-      // 候选捕获之后才启动的任务(模拟请求在飞窗口)
       applyTask(sid, { taskId: 't-fresh', status: 'running', taskType: 'local_agent' });
-      // 已终态条目
       applyTask(sid, { taskId: 't-done', status: 'completed', taskType: 'local_agent' });
-      // codex 任务:快照通道只覆盖 claude-code,空快照对它没有含义
       makerChatStore.__applyStreamEventForTest(sid, {
         sessionId: sid,
         type: 'agent_task_update',
@@ -204,9 +187,7 @@ describe('seedBackgroundTaskSnapshots stale running 对账', () => {
       });
       expect(makerChatStore.getSnapshot(sid).taskUpdates?.get('t-late')?.status).toBe('stopped');
 
-      // 迟到的 task_notification 终态:stopped → completed(真实结局胜出)
       applyTask(sid, { taskId: 't-late', status: 'completed' });
-      // 迟到的 task_progress:任务实际存活,翻回 running(自愈,不误杀)
       applyTask(sid, { taskId: 't-back', status: 'running' });
 
       const tasks = makerChatStore.getSnapshot(sid).taskUpdates;
@@ -262,8 +243,6 @@ describe('seedBackgroundTaskSnapshots stale running 对账', () => {
   });
 });
 
-// ── 活动熄灭触发的延迟自动对账(initGlobalListeners)─────────────────────────
-
 type FanOutCb = (data: unknown, ownerStamp?: unknown) => void;
 
 function makeElectronApiStub(listTasks: ReturnType<typeof vi.fn>) {
@@ -316,9 +295,6 @@ function makeElectronApiStub(listTasks: ReturnType<typeof vi.fn>) {
   };
 }
 
-// #4655: unit coverage through the real listener lifecycle. The previous stub
-// omitted optional APIs but never asserted diagnostics. An absent capability
-// must be silent; a broken return must warn; supported events must still flow.
 const optionalSubscriptions = [
   ['usage', 'onUsageMessageTurnCost', 'usage-message-turn-cost'],
   ['usage', 'onUsageMessageModelMismatch', 'usage-message-model-mismatch'],
@@ -493,7 +469,6 @@ describe('活动熄灭触发的 stale running 对账', () => {
       expect(listTasks).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(3000);
       expect(listTasks).toHaveBeenCalledWith(sid);
-      // list promise → seed 的微任务落地
       await vi.advanceTimersByTimeAsync(0);
 
       expect(makerChatStore.getSnapshot(sid).taskUpdates?.get('t1')?.status).toBe('stopped');
@@ -519,8 +494,6 @@ describe('活动熄灭触发的 stale running 对账', () => {
         'running',
       );
 
-      // The bounded retry covers the window in which Bash exits after the first
-      // snapshot but its terminal event is lost.
       await vi.advanceTimersByTimeAsync(3000);
       await vi.advanceTimersByTimeAsync(0);
 
@@ -529,7 +502,6 @@ describe('活动熄灭触发的 stale running 对账', () => {
         'stopped',
       );
 
-      // A task that remains alive after the retry is not polled forever.
       await vi.advanceTimersByTimeAsync(3000);
       expect(listTasks).toHaveBeenCalledTimes(2);
     } finally {
@@ -604,7 +576,6 @@ describe('活动熄灭触发的 stale running 对账', () => {
       expect(listTasks).not.toHaveBeenCalled();
       expect(makerChatStore.getSnapshot(sid).taskUpdates?.get('t1')?.status).toBe('running');
 
-      // 再次熄灭:这次快照证明任务仍在(main 表有它)→ 保持 running
       listTasks.mockResolvedValueOnce({ tasks: [{ taskId: 't1' }] });
       emitActivity({ sessionId: sid, active: false });
       await vi.advanceTimersByTimeAsync(3000);
@@ -620,13 +591,10 @@ describe('活动熄灭触发的 stale running 对账', () => {
     try {
       applyTask(sid, { taskId: 't1', status: 'running', taskType: 'local_agent' });
 
-      // 调度沿:此刻远程注册表尚未水合,会话被当成本机 → 定时器挂上
       emitActivity({ sessionId: sid, active: false });
-      // 触发前:注册表水合,会话被识别为远程
       transportMocks.dynamicRemoteIds.add(sid);
       await vi.advanceTimersByTimeAsync(3000);
 
-      // 触发沿粘滞复查必须拦下:不发本机 IPC,镜像里的 running 不被空快照错误收口
       expect(listTasks).not.toHaveBeenCalled();
       expect(makerChatStore.getSnapshot(sid).taskUpdates?.get('t1')?.status).toBe('running');
     } finally {
@@ -646,11 +614,9 @@ describe('活动熄灭触发的 stale running 对账', () => {
       );
 
       emitActivity({ sessionId: sid, active: false });
-      // timer 到点:粘滞复查通过(此刻仍判本机)、候选捕获、请求发出
       await vi.advanceTimersByTimeAsync(3000);
       expect(listTasks).toHaveBeenCalledWith(sid);
 
-      // 请求在飞期间远程注册表完成会话水合,随后本机空表才落地
       transportMocks.dynamicRemoteIds.add(sid);
       resolveList({ tasks: [] });
       await vi.advanceTimersByTimeAsync(0);
@@ -673,16 +639,11 @@ describe('活动熄灭触发的 stale running 对账', () => {
         'running',
       );
 
-      // 本机会话但没有 running 条目、也没有唤醒桥接(非 wake 型终态不置位):
-      // 调度前粗筛直接跳过。
       applyTask(idleSid, { taskId: 't2', status: 'completed', taskType: 'local_bash' });
       emitActivity({ sessionId: idleSid, active: false });
       await vi.advanceTimersByTimeAsync(3000);
       expect(listTasks).not.toHaveBeenCalled();
 
-      // wake 型终态会置位唤醒桥接(pendingTaskWake):即便没有 running 条目,
-      // 粗筛也要放行对账 —— 迟到 / 误投终态泄漏的桥接正是靠这次权威对账收口
-      // (收口条件与代际语义见 lib/__tests__/pendingTaskWakeBridgeReconcile.test.ts)。
       applyTask(idleSid, { taskId: 't3', status: 'completed', taskType: 'local_agent' });
       emitActivity({ sessionId: idleSid, active: false });
       await vi.advanceTimersByTimeAsync(3000);
@@ -692,5 +653,148 @@ describe('活动熄灭触发的 stale running 对账', () => {
       makerChatStore.purgeSession(remoteSid);
       makerChatStore.purgeSession(idleSid);
     }
+  });
+});
+
+describe('background task reads across a clear from another window', () => {
+  const sid = 'assigned-window';
+  const task = { taskId: 'new', toolUseId: 'tool-new', taskType: 'local_bash' };
+  const list = vi.fn(async (_sessionId: string) => ({ tasks: [task] }));
+  let patch: FanOutCb;
+  let status: FanOutCb;
+  let leave: () => void;
+  const clear = () => patch({ sessionId: sid, patch: { clearedAt: '2026-09-28T00:00:01.000Z' } });
+  const running = () => listRunningClaudeBashTasks(makerChatStore.getSnapshot(sid).taskUpdates);
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    setDataOwnerGeneration('window-owner', 1);
+    const { stub } = makeElectronApiStub(list);
+    const api = {
+      ...stub,
+      maker: { ...stub.maker, onStatusChanged: (cb: FanOutCb) => { status = cb; return () => {}; } },
+      localDb: {
+        sessionsPush: { onPatched: (cb: FanOutCb) => { patch = cb; return () => {}; } },
+        messages: {
+          ...stub.localDb.messages,
+          historyView: async () => ({ version: 1, items: [], hasMore: false, nextCursor: null }),
+        },
+      },
+    };
+    (globalThis as { window?: unknown }).window = { electronAPI: api };
+    makerChatStore.initGlobalListeners();
+    leave = makerChatStore.enterView(sid);
+    makerChatStore.ensureInitialMessages(sid);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  afterEach(() => {
+    leave();
+    makerChatStore.purgeSession(sid);
+    makerChatStore.__teardownGlobalListeners();
+    delete (globalThis as { window?: unknown }).window;
+    setDataOwnerGeneration(null, 0);
+    list.mockReset();
+    vi.useRealTimers();
+  });
+
+  it('recovers only the still-live task once when two reads cross the patch without a running candidate', async () => {
+    const first = makerChatStore.captureRunningClaudeTaskIds(sid);
+    const second = makerChatStore.captureRunningClaudeTaskIds(sid);
+    expect(first.size).toBe(0);
+    const delayed = Promise.withResolvers<Awaited<ReturnType<typeof list>>>();
+    list.mockReturnValueOnce(delayed.promise);
+    const earlier = list(sid).then(({ tasks }) =>
+      makerChatStore.seedBackgroundTaskSnapshots(sid, tasks, { staleRunningCandidates: first }));
+    const sample = Promise.withResolvers<void>();
+    list.mockImplementationOnce(async () => {
+      await sample.promise;
+      return { tasks: [task, { ...task, taskId: 'short', toolUseId: 'tool-short' }] };
+    });
+    const pending = list(sid).then(({ tasks }) =>
+      makerChatStore.seedBackgroundTaskSnapshots(sid, tasks, { staleRunningCandidates: second }));
+    clear();
+    sample.resolve();
+    await pending;
+    expect(makerChatStore.getSnapshot(sid).historyLoaded).toBe(true);
+    expect(running()).toEqual([]);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(running()).toEqual([{ taskId: 'new', toolUseId: 'tool-new' }]);
+    const { taskUpdates } = makerChatStore.getSnapshot(sid);
+    expect(listSessionTasks({ messages: [], taskUpdates, isSessionStreaming: false }).running.map(row => row.taskId))
+      .toEqual(['new']);
+    delayed.resolve({ tasks: [{ ...task, taskId: 'late', toolUseId: 'tool-late' }] });
+    await earlier;
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(list.mock.calls).toEqual([[sid], [sid], [sid]]);
+    expect(running()).toHaveLength(1);
+  });
+
+  it('uses a fresh view snapshot that arrives before the scheduled read', async () => {
+    const staleRunningCandidates = makerChatStore.captureRunningClaudeTaskIds(sid);
+    clear();
+    makerChatStore.seedBackgroundTaskSnapshots(sid, [task], { staleRunningCandidates });
+    makerChatStore.seedBackgroundTaskSnapshots(sid, [task], {
+      staleRunningCandidates: makerChatStore.captureRunningClaudeTaskIds(sid),
+    });
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(list).not.toHaveBeenCalled();
+    expect(running().map(row => row.taskId)).toEqual(['new']);
+  });
+
+  it.each(['local_bash', 'local_agent'])('rechecks known %s tasks when a clear overtakes an empty sidebar read', async taskType => {
+    const old = { taskId: 'old', toolUseId: 'tool-old', taskType };
+    for (const entry of [old, { ...task, taskType }]) {
+      makerChatStore.__applyStreamEventForTest(sid, {
+        sessionId: sid, type: 'agent_task_update', source: 'claude-code',
+        data: { ...entry, parentToolUseId: entry.toolUseId, provider: 'claude-code',
+          status: 'running', createdAt: '2026-09-28T00:00:00.500Z' },
+      });
+    }
+    expect(makerChatStore.captureRunningClaudeTaskIds(sid)).toEqual(new Set(['old', 'new']));
+    const staleRunningCandidates = makerChatStore.captureRunningClaudeTaskIds(sid);
+    clear();
+    makerChatStore.seedBackgroundTaskSnapshots(sid, [], { staleRunningCandidates });
+    expect(makerChatStore.captureRunningClaudeTaskIds(sid)).toEqual(new Set(['old', 'new']));
+    list.mockResolvedValueOnce({ tasks: [{ ...task, taskType }] });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(list.mock.calls).toEqual([[sid]]);
+    const { taskUpdates } = makerChatStore.getSnapshot(sid);
+    const rows = listSessionTasks({ messages: [], taskUpdates, isSessionStreaming: false });
+    expect(rows.running.map(row => row.taskId)).toEqual(['new']);
+    expect(rows.completed).toEqual([]);
+    expect(taskUpdates?.has('old')).toBe(false);
+    expect(taskUpdates?.has('tool-old')).toBe(false);
+  });
+
+  it.each(['closed', 'owner'])('ignores an in-flight refresh and late replies after %s', async change => {
+    const staleRunningCandidates = makerChatStore.captureRunningClaudeTaskIds(sid);
+    const response = Promise.withResolvers<Awaited<ReturnType<typeof list>>>();
+    list.mockReturnValueOnce(response.promise);
+    clear();
+    makerChatStore.seedBackgroundTaskSnapshots(sid, [task], { staleRunningCandidates });
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(list).toHaveBeenCalledTimes(1);
+    if (change === 'closed') status({ sessionId: sid, status: 'closed' });
+    else setDataOwnerGeneration('other-owner', 2);
+    response.resolve({ tasks: [task] });
+    makerChatStore.seedBackgroundTaskSnapshots(sid, [task], { staleRunningCandidates });
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(list).toHaveBeenCalledTimes(1);
+    expect(running()).toEqual([]);
+  });
+
+  it.each(['closed', 'owner', 'leave', 'purge'])('cancels a pending refresh on %s', async change => {
+    const staleRunningCandidates = makerChatStore.captureRunningClaudeTaskIds(sid);
+    clear();
+    makerChatStore.seedBackgroundTaskSnapshots(sid, [task], { staleRunningCandidates });
+    if (change === 'closed') status({ sessionId: sid, status: 'closed' });
+    if (change === 'owner') setDataOwnerGeneration('other-owner', 2);
+    if (change === 'leave') leave();
+    if (change === 'purge') makerChatStore.purgeSession(sid);
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(list).not.toHaveBeenCalled();
+    if (change === 'purge') expect(makerChatStore.__hasSessionForTest(sid)).toBe(false);
+    else expect(running()).toEqual([]);
   });
 });

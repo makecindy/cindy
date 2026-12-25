@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
 
-// NZWG-9FC9：M1 用户装了 darwin-x64 包，全程经 Rosetta 转译，启动慢约 10 倍且无任何提示。
-
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -36,7 +34,6 @@ describe('NativeBuildBanner', () => {
     expect(screen.queryByRole('status')).toBeNull();
     cleanup();
 
-    // Windows ARM 仿真同样算转译，但没有 win32-arm64 包可换，不能提示下载。
     const windowsCheck = installApi('win32', true);
     render(<NativeBuildBanner isCollapsed={false} />);
     expect(windowsCheck).not.toHaveBeenCalled();

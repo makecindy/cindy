@@ -35,13 +35,11 @@ describe('plugin Worker directory authorization', () => {
     await mkdir(selected); await mkdir(other); await mkdir(path.join(selected, 'child'));
     await symlink(selected, alias, 'junction');
     const input = {requested: alias, isPickedDirectory: (dir: string) => dir === selected || dir === alias, assertCurrent: () => {}};
-    // An unregistered alias cannot be probed merely to discover a picked target.
     await expect(resolvePluginWorkerDirectory({...input, isPickedDirectory: dir => dir === selected})).rejects.toMatchObject({code: 'PERMISSION_DENIED'});
     expect(await resolvePluginWorkerDirectory(input)).toBe(selected);
     await expect(resolvePluginWorkerDirectory({...input, requested: path.join(selected, 'child')})).rejects.toMatchObject({code: 'PERMISSION_DENIED'});
     await rm(alias); await symlink(other, alias, 'junction');
     await expect(resolvePluginWorkerDirectory(input)).rejects.toMatchObject({code: 'PERMISSION_DENIED'});
-    // Legacy alias-only records cannot prove the originally selected target.
     await expect(resolvePluginWorkerDirectory({...input, isPickedDirectory: dir => dir === alias})).rejects.toMatchObject({code: 'PERMISSION_DENIED'});
   });
   it('allows the task and its real children, configured or picked roots, without granting Library', async () => {
@@ -75,7 +73,6 @@ it.each(['configuredDirectory', 'leadDirectory'] as const)('does not retarget a 
   await rename(selected,path.join(root,'old'));await symlink(other,selected,'junction');
   await expect(resolvePluginWorkerDirectory(input)).rejects.toMatchObject({code:'PERMISSION_DENIED'});
   await expect(resolvePluginWorkerDirectory({...input,requested:other})).rejects.toMatchObject({code:'PERMISSION_DENIED'});
-  // An independent exact pick can still authorize that real target.
   expect(await resolvePluginWorkerDirectory({...input,isPickedDirectory:dir=>dir===other})).toBe(other);
  } finally {await rm(root,{recursive:true,force:true});}
 });

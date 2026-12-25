@@ -19,7 +19,6 @@ interface State {
   retryKey: number;
 }
 
-/** Isolate one sidebar plugin from the rest of the detached window. */
 export class TabBodyErrorBoundary extends Component<Props, State> {
   state: State = { error: null, retryKey: 0 };
 

@@ -1,17 +1,34 @@
 import { useEffect, useState } from 'react';
 
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import { isProviderManagementOutdated, providerShareManagementCommand } from '@/features/provider-group/providerManagement';
 import type { ProviderShareCommandResult } from '../../../shared/providerShare';
 
 type SharedProviders = ReadonlyMap<string | null, ReadonlySet<string>>;
 const EMPTY: SharedProviders = new Map();
+const ownedProviderSharesCache = createOwnerScopedLruCache<string | null, ReadonlySet<string>>(32);
 
-/** Settings-only classification; null identifies this computer, other keys identify my other computers. */
+function readCachedOwnedShares(
+  owner: ReturnType<typeof getDataOwnerGeneration>,
+  hosts: readonly (string | null)[],
+): SharedProviders {
+  const out = new Map<string | null, ReadonlySet<string>>();
+  for (const host of hosts) {
+    const cached = ownedProviderSharesCache.get(host, owner);
+    if (cached) out.set(host, cached);
+  }
+  return out.size > 0 ? out : EMPTY;
+}
+
 export function useOwnedProviderShares(deviceIds: readonly string[]): SharedProviders {
   const owner = getDataOwnerGeneration();
   const devicesKey = JSON.stringify([...new Set(deviceIds)].sort());
-  const [snapshot, setSnapshot] = useState<{ owner: typeof owner; providers: SharedProviders } | null>(null);
+  const [snapshot, setSnapshot] = useState<{ owner: typeof owner; providers: SharedProviders } | null>(() => {
+    const hosts: (string | null)[] = [null, ...JSON.parse(devicesKey)];
+    const cached = readCachedOwnedShares(owner, hosts);
+    return cached.size > 0 ? { owner, providers: cached } : null;
+  });
 
   useEffect(() => {
     let disposed = false;
@@ -22,8 +39,6 @@ export function useOwnedProviderShares(deviceIds: readonly string[]): SharedProv
     const refreshAgain = new Set<string | null>();
     const legacyRefreshAfter = new Map<string, number>();
     const readLegacy = async (deviceId: string) => {
-      // Old computers only support owned, which enables fast polling for 60 seconds.
-      // Leave a quiet period between reads rather than continually extending that window.
       legacyRefreshAfter.set(deviceId, Date.now() + 90_000);
       const state = await providerShareManagementCommand({ action: 'owned', range: 'month' }, deviceId);
       return { ready: state.ready, providerIds: state.shares.filter(share => share.members.length > 0).map(share => share.providerId) };
@@ -51,14 +66,14 @@ export function useOwnedProviderShares(deviceIds: readonly string[]): SharedProv
         }
         if (!current() || !state.ready) return;
         const ids = new Set(state.providerIds);
+        ownedProviderSharesCache.set(deviceId, ids, owner);
         setSnapshot(previous => {
           const providers = new Map(previous && previous.owner.dataOwnerId === owner.dataOwnerId
-            && previous.owner.generation === owner.generation ? previous.providers : EMPTY);
+            && previous.owner.generation === owner.generation ? previous.providers : readCachedOwnedShares(owner, hosts));
           providers.set(deviceId, ids);
           return { owner, providers };
         });
       } catch {
-        // Keep the last display classification on temporary failures.
       } finally {
         inFlight.delete(deviceId);
         if (refreshAgain.delete(deviceId) && current()) void load(deviceId);
@@ -69,7 +84,6 @@ export function useOwnedProviderShares(deviceIds: readonly string[]): SharedProv
     };
     refresh();
     const off = window.electronAPI?.providerShare?.onOwnedChanged?.(() => { void load(null); });
-    // Other computers do not push their sharing changes to this settings page.
     const timer = window.setInterval(refresh, 30_000);
     document.addEventListener('visibilitychange', refresh);
     return () => {
@@ -81,5 +95,7 @@ export function useOwnedProviderShares(deviceIds: readonly string[]): SharedProv
   }, [owner, devicesKey]);
 
   return snapshot && snapshot.owner.dataOwnerId === owner.dataOwnerId
-    && snapshot.owner.generation === owner.generation ? snapshot.providers : EMPTY;
+    && snapshot.owner.generation === owner.generation
+    ? snapshot.providers
+    : readCachedOwnedShares(owner, [null, ...JSON.parse(devicesKey)]);
 }

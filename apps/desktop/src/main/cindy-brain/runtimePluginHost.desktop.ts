@@ -4,7 +4,6 @@ import { createRuntimePluginHost, type RuntimePluginHostPorts } from './runtimeP
 
 type RouteSources = ReturnType<RuntimePluginHostPorts['modelRouteSources']>;
 
-/** The remote route readers can be installed or removed after startup. */
 export function createDesktopRuntimePluginHost(ports: Omit<RuntimePluginHostPorts, 'modelRouteSources'> & {
   remoteSources(): Pick<RouteSources, 'locations' | 'remoteViews' | 'remotePluginEngines'>;
 }) {

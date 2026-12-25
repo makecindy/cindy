@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Modal,
   Platform,
@@ -88,6 +88,15 @@ function MobileVoiceCallTranscriptSheetContent({
   const handoffsList = snapshot.callRecord?.handoffs ?? [];
   const liveDraft = snapshot.transcript.trim();
 
+  const { handoffsByTurnId, leftoverHandoffs } = useMemo(() => {
+    const byTurnId = new Map(handoffsList.map((handoff) => [handoff.inputId, handoff]));
+    const attachedIds = new Set(turns.map((turn) => turn.id));
+    return {
+      handoffsByTurnId: byTurnId,
+      leftoverHandoffs: handoffsList.filter((handoff) => !attachedIds.has(handoff.inputId)),
+    };
+  }, [turns, handoffsList]);
+
   useEffect(() => {
     if (!transcriptOpen) return;
     const timer = setTimeout(() => {
@@ -98,7 +107,6 @@ function MobileVoiceCallTranscriptSheetContent({
 
   if (!target) return null;
 
-  const handoffs = new Map(handoffsList.map((handoff) => [handoff.inputId, handoff]));
   const canInterrupt = snapshot.phase === 'speaking' || snapshot.phase === 'preparing';
   const canReconnect =
     snapshot.phase === 'paused' ||
@@ -110,6 +118,14 @@ function MobileVoiceCallTranscriptSheetContent({
       : snapshot.modelName === 'Cindy Realtime Pro'
         ? t('message.voiceCall.settings.cindyPro')
         : snapshot.modelName;
+
+  const isOrdinarySession = target.kind === 'session' || !target.botId;
+  const headerTitle = isOrdinarySession
+    ? target.botName
+    : t('message.voiceCall.inCallWith', { name: target.botName });
+  const assistantSpeakerLabel = isOrdinarySession
+    ? 'Cindy'
+    : target.botName;
 
   const openVoiceSettings = () => {
     mobileVoiceCallStore.openSettings(Platform.OS === 'ios');
@@ -135,24 +151,18 @@ function MobileVoiceCallTranscriptSheetContent({
         <View style={styles.header}>
           <View style={styles.headerTitleGroup}>
             <Text style={styles.headerTitle} numberOfLines={1}>
-              {t('message.voiceCall.inCallWith', { name: target.botName })}
+              {headerTitle}
             </Text>
             <View style={styles.metaRow}>
               {startedAtMs ? (
                 <Text style={styles.metaText}>{formatVoiceRecordingTime(elapsedSeconds)}</Text>
               ) : null}
               {modelLabel ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={t('message.voiceCall.settings.open')}
-                  onPress={openVoiceSettings}
-                  style={({ pressed }) => [styles.modelPill, pressed && styles.pressed]}
-                  testID="voiceCall.modelPill"
-                >
+                <View style={styles.modelPill} testID="voiceCall.modelPill">
                   <Text style={styles.modelPillText} numberOfLines={1}>
                     {modelLabel}
                   </Text>
-                </Pressable>
+                </View>
               ) : null}
             </View>
           </View>
@@ -161,14 +171,17 @@ function MobileVoiceCallTranscriptSheetContent({
             accessibilityLabel={t('message.voiceCall.settings.open')}
             hitSlop={spacing.sm}
             onPress={openVoiceSettings}
-            style={({ pressed }) => [styles.closeButton, pressed && styles.pressed]}
+            style={({ pressed }) => [styles.settingsButton, pressed && styles.pressed]}
             testID="voiceCall.openSettings"
           >
             <SlidersHorizontal
               size={iconSize.sm}
               strokeWidth={iconStroke.regular}
-              color={colors.textSecondary}
+              color={colors.textPrimary}
             />
+            <Text style={styles.settingsButtonLabel} numberOfLines={1}>
+              {t('settings.title')}
+            </Text>
           </Pressable>
           <Pressable
             accessibilityRole="button"
@@ -208,47 +221,36 @@ function MobileVoiceCallTranscriptSheetContent({
           ) : (
             <>
               {turns.map((turn) => {
-                const handoff = handoffs.get(turn.id);
-                handoffs.delete(turn.id);
+                const handoff = handoffsByTurnId.get(turn.id);
                 const text = turn.text.trim() ? turn.text : handoff?.text;
                 if (!text?.trim() && !handoff) return null;
                 return (
-                  <View key={turn.id} style={styles.turnBlock}>
-                    <Text style={styles.speakerLabel}>
-                      {turn.role === 'user' ? t('message.voiceCall.you') : target.botName}
-                    </Text>
-                    {text ? (
-                      <Text selectable style={styles.turnBody}>
-                        {text}
-                      </Text>
-                    ) : null}
-                    {handoff ? (
-                      <View style={styles.handoffPill}>
-                        <Text style={styles.handoffLabel}>
-                          {t(`message.voiceCall.handoff.${handoff.state}`)}
-                        </Text>
-                      </View>
-                    ) : turn.failed && turn.role === 'user' ? (
-                      <Text style={styles.handoffLabel}>
-                        {t('message.voiceCall.sendFailed')}
-                      </Text>
-                    ) : null}
-                  </View>
+                  <TranscriptTurnRow
+                    key={turn.id}
+                    styles={styles}
+                    speakerLabel={
+                      turn.role === 'user' ? t('message.voiceCall.you') : assistantSpeakerLabel
+                    }
+                    text={text ?? null}
+                    handoffLabel={
+                      handoff ? t(`message.voiceCall.handoff.${handoff.state}`) : null
+                    }
+                    failedLabel={
+                      turn.failed && turn.role === 'user' ? t('message.voiceCall.sendFailed') : null
+                    }
+                  />
                 );
               })}
 
-              {Array.from(handoffs.values()).map((handoff) => (
-                <View key={handoff.id} style={styles.turnBlock}>
-                  <Text style={styles.speakerLabel}>{t('message.voiceCall.you')}</Text>
-                  <Text selectable style={styles.turnBody}>
-                    {handoff.text}
-                  </Text>
-                  <View style={styles.handoffPill}>
-                    <Text style={styles.handoffLabel}>
-                      {t(`message.voiceCall.handoff.${handoff.state}`)}
-                    </Text>
-                  </View>
-                </View>
+              {leftoverHandoffs.map((handoff) => (
+                <TranscriptTurnRow
+                  key={handoff.id}
+                  styles={styles}
+                  speakerLabel={t('message.voiceCall.you')}
+                  text={handoff.text}
+                  handoffLabel={t(`message.voiceCall.handoff.${handoff.state}`)}
+                  failedLabel={null}
+                />
               ))}
 
               {liveDraft ? (
@@ -353,6 +355,40 @@ function MobileVoiceCallTranscriptSheetContent({
   );
 }
 
+type TranscriptTurnRowStyles = ReturnType<typeof makeStyles>;
+
+const TranscriptTurnRow = memo(function TranscriptTurnRow({
+  styles,
+  speakerLabel,
+  text,
+  handoffLabel,
+  failedLabel,
+}: {
+  styles: TranscriptTurnRowStyles;
+  speakerLabel: string;
+  text: string | null;
+  handoffLabel: string | null;
+  failedLabel: string | null;
+}) {
+  return (
+    <View style={styles.turnBlock}>
+      <Text style={styles.speakerLabel}>{speakerLabel}</Text>
+      {text ? (
+        <Text selectable style={styles.turnBody}>
+          {text}
+        </Text>
+      ) : null}
+      {handoffLabel ? (
+        <View style={styles.handoffPill}>
+          <Text style={styles.handoffLabel}>{handoffLabel}</Text>
+        </View>
+      ) : failedLabel ? (
+        <Text style={styles.handoffLabel}>{failedLabel}</Text>
+      ) : null}
+    </View>
+  );
+});
+
 const makeStyles = (colors: ThemeColors) =>
   StyleSheet.create({
     root: {
@@ -406,6 +442,20 @@ const makeStyles = (colors: ThemeColors) =>
     modelPillText: {
       ...textStyles.caption,
       color: colors.textSecondary,
+    },
+    settingsButton: {
+      alignItems: 'center',
+      backgroundColor: colors.surfaceChip,
+      borderRadius: radius.pill,
+      flexDirection: 'row',
+      gap: spacing.xs,
+      height: 36,
+      paddingHorizontal: spacing.md,
+    },
+    settingsButtonLabel: {
+      ...textStyles.footnote,
+      color: colors.textPrimary,
+      fontWeight: fontWeight.medium,
     },
     closeButton: {
       alignItems: 'center',

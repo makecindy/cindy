@@ -1,22 +1,15 @@
-/**
- * worktree-parallel-sessions: 把 git/fs 错误映射到 6 类已知 + unknown。
- *
- * 规则按顺序匹配, 先 match 先返回(顺序就是优先级)。unknown 是最终兜底。
- *
- * 与 tech_spec M2 表对齐:
- *   git-not-installed | not-a-git-repo | dubious-ownership | permission-denied
- *   | git-crypt-locked | lfs-error | unknown
- */
-
+import path from 'node:path';
+import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
+import { ReservationConflictError, WORKTREE_RESERVATION_CONFLICT_MESSAGE } from '@cindy/maker-shared/worktree-paths';
+import { MANAGED_WORKTREE_DIR_NAME } from '../../shared/managedWorktreePaths';
 import type { WorktreeError, WorktreeErrorKind } from './types';
 
 export interface ClassifyInput {
-  /** 失败命令的 stderr 文本(可能为空)。 */
+  gitArgs?: readonly string[];
   stderr?: string;
-  /** 子进程 exit code, spawn 失败为 null。 */
   exitCode?: number | null;
-  /** 原始 Error 对象, ENOENT/EACCES 等 errno 用得上。 */
   cause?: unknown;
+  timedOut?: boolean;
 }
 
 interface NodeErrno {
@@ -33,20 +26,69 @@ function getErrno(cause: unknown): NodeErrno | null {
   return c;
 }
 
-/**
- * 从 stderr 里抠出来的路径 / 文件名 / token(用于 message 拼接)。
- * 当前不在 message 里展示具体路径, 保持简洁; 调试用 raw stderr 看完整。
- */
+const NON_FILE_URL_RE = /\b(?:git\+https?|git\+ssh|https?|ssh|ftps?|sftp|git):\/\/(?:[^\s'"`<>|)\]]|\[REDACTED\])+/gi;
+const QUOTED_LOCAL_PATH_RE = /(['"`])(?:file:\/\/|[A-Za-z]:[\\/]|\\\\[^\s'"`<>|\\]+\\|~[\\/]|\/(?=[^\s'"`<>|/]))[^\r\n]*?\1/g;
+const UNQUOTED_LOCAL_PATH_RE = /(?<=^|[\s'"`(<[=:])(?:file:\/\/|[A-Za-z]:[\\/]|\\\\[^\s'"`<>|\\]+\\|~[\\/]|\/(?=[^\s'"`<>|/]))(?:(?!:\s|:$)[^\r\n'"`<>|);\]}])*/g;
+
+function redactLocalPathLine(line: string): string {
+  const urls: string[] = [];
+  const masked = line.replace(/\0/g, '').replace(NON_FILE_URL_RE, (match) => {
+    urls.push(match);
+    return `\u0000URL${urls.length - 1}\u0000`;
+  });
+  return masked
+    .replace(QUOTED_LOCAL_PATH_RE, '$1<path>$1')
+    .replace(UNQUOTED_LOCAL_PATH_RE, '<path>')
+    .replace(/\u0000URL(\d+)\u0000/g, (_, index: string) => urls[Number(index)] ?? '<path>');
+}
+
+function redactLocalPathText(text: string): string {
+  return text
+    .split(/\r?\n/)
+    .map((line) => redactLocalPathLine(line.trim()))
+    .filter(Boolean)
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function sanitizeWorktreeErrorSummary(raw: string, max = 200): string {
+  const withoutUserinfo = redactSensitiveText(raw).replace(/([a-z][a-z0-9+.-]*:\/\/)[^/\s?#]+@/gi, '$1[REDACTED]@');
+  return redactLocalPathText(withoutUserinfo).replace(/\s+/gu, ' ').trim().slice(0, max);
+}
+
 function summarize(stderr: string, max = 200): string {
-  return stderr.trim().slice(0, max);
+  return sanitizeWorktreeErrorSummary(stderr, max);
+}
+
+function fallbackSummary(input: ClassifyInput, stderr: string): string {
+  return summarize(stderr) || (input.cause instanceof Error ? summarize(input.cause.message) : '');
 }
 
 export function classifyError(input: ClassifyInput): WorktreeError {
+  if (input.cause instanceof ReservationConflictError) {
+    return { kind: 'unknown', message: WORKTREE_RESERVATION_CONFLICT_MESSAGE };
+  }
   const stderr = input.stderr ?? '';
   const errno = getErrno(input.cause);
 
-  // 1. git-not-installed: spawn ENOENT (errno.code === 'ENOENT' 且原命令是 git)
-  //    我们的 gitExec 包装层会把 spawn 失败的 errno 透传到 cause; classifier 仅靠 errno 判断
+  const hookAt = input.gitArgs?.indexOf('hook') ?? -1;
+  if (hookAt >= 0 && input.gitArgs?.slice(hookAt, hookAt + 4).join(' ') === 'hook run --ignore-missing post-checkout'
+    && typeof input.exitCode === 'number' && input.exitCode > 0) {
+    return {
+      kind: 'unknown',
+      message: `Git post-checkout 钩子执行失败（退出码 ${input.exitCode}）`,
+      hint: '请检查执行电脑上的仓库钩子后重试',
+    };
+  }
+
+  if (typeof errno?.path === 'string' && (
+    (errno.code === 'EEXIST' && errno.syscall === 'mkdir' && path.basename(errno.path) === MANAGED_WORKTREE_DIR_NAME)
+    || (errno.code === 'ENOTDIR' && errno.syscall === 'realpath' && path.basename(path.dirname(errno.path)) === MANAGED_WORKTREE_DIR_NAME)
+  )) {
+    return { kind: 'unknown', message: `项目中的 ${MANAGED_WORKTREE_DIR_NAME} 已被占用，无法创建工作树目录` };
+  }
+
   if (errno?.code === 'ENOENT' && (errno.syscall === 'spawn git' || stderr === '')) {
     return {
       kind: 'git-not-installed',
@@ -55,7 +97,6 @@ export function classifyError(input: ClassifyInput): WorktreeError {
     };
   }
 
-  // 2. not-a-git-repo
   if (/not a git repository/i.test(stderr)) {
     return {
       kind: 'not-a-git-repo',
@@ -64,7 +105,6 @@ export function classifyError(input: ClassifyInput): WorktreeError {
     };
   }
 
-  // 3. dubious-ownership(gitExec 已经自动重试过仍失败 → 抛到这层)
   if (/dubious ownership|safe\.directory/i.test(stderr)) {
     return {
       kind: 'dubious-ownership',
@@ -73,7 +113,6 @@ export function classifyError(input: ClassifyInput): WorktreeError {
     };
   }
 
-  // 4. git-crypt-locked: 必须在 lfs 之前, 关键词组合保证不误伤
   if (/git-crypt|encrypted/i.test(stderr) && /unable to|locked|cannot/i.test(stderr)) {
     return {
       kind: 'git-crypt-locked',
@@ -82,7 +121,6 @@ export function classifyError(input: ClassifyInput): WorktreeError {
     };
   }
 
-  // 5. lfs-error
   if (/git-lfs|smudge error|lfs:/i.test(stderr)) {
     return {
       kind: 'lfs-error',
@@ -91,7 +129,30 @@ export function classifyError(input: ClassifyInput): WorktreeError {
     };
   }
 
-  // 6. permission-denied: errno 优先, 其次 stderr 关键词
+  if (
+    input.timedOut === true ||
+    errno?.code === 'ETIMEDOUT' ||
+    (input.cause instanceof Error && 'timedOut' in input.cause && (input.cause as { timedOut?: unknown }).timedOut === true) ||
+    /\btimed out after \d+ms\b|\bGit operation deadline exceeded\b|\bno Git progress for \d+ms\b/i.test(stderr)
+  ) {
+    const summary = fallbackSummary(input, stderr);
+    return {
+      kind: 'unknown',
+      message: 'Git 操作超时',
+      hint: '请检查仓库大小、网络或磁盘状态后重试',
+      ...(summary ? { rawStderr: summary } : {}),
+    };
+  }
+
+  if (/(?:unable to read sha1 file|unable to read tree|fatal:\s*bad object|missing blob|object\s+[0-9a-f]+\s+is\s+(?:missing|corrupt)|did not return object|failed to read object)/i.test(stderr)) {
+    return {
+      kind: 'unknown',
+      message: 'Git 对象读取失败或缺失',
+      hint: '请检查仓库完整性或部分克隆远端连接后重试',
+      rawStderr: summarize(stderr),
+    };
+  }
+
   if (
     errno?.code === 'EACCES' ||
     errno?.code === 'EPERM' ||
@@ -105,15 +166,13 @@ export function classifyError(input: ClassifyInput): WorktreeError {
     };
   }
 
-  // 兜底: unknown — UI 直接展示原始 stderr
   return {
     kind: 'unknown',
     message: '操作失败',
-    rawStderr: summarize(stderr) || (input.cause instanceof Error ? input.cause.message : ''),
+    rawStderr: fallbackSummary(input, stderr),
   };
 }
 
-/** 仅供测试 / 调试: 返回当前已知的 kind 全集。 */
 export const ALL_ERROR_KINDS: readonly WorktreeErrorKind[] = [
   'git-not-installed',
   'not-a-git-repo',

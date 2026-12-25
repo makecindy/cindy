@@ -1,59 +1,39 @@
-/**
- * bootstrap-script — the bash script we pipe over SSH stdin to set up
- * an agent CLI on the remote machine.
- *
- * Inlined as a TS string instead of a separate .sh file so the package
- * stays bundler-friendly (no fs.readFile of a sibling file at runtime —
- * Vite / Electron Forge bundling rules vary on that).
- *
- * Design: we DO NOT trust system Node. The remote could have no Node,
- * a broken Node, an ancient Node, or a Node hidden behind a shell init
- * file `bash -l` won't source. Instead we download a known-good Node
- * tarball into `~/.xdt-server/<ver>/node/` and use it for everything.
- * Mirrors the VSCode Remote-SSH approach (they bundle Node in their
- * server tarball). Costs ~30 MB per remote per schema version, paid once.
- *
- * Protocol (every line is one line of stdout, line-prefixed for parsing):
- *
- *   PROBE_START
- *   INSTALL_DIR <abs path>
- *   NODE_CACHED <version>       (bundled node already cached; skip download)
- *   NODE_INSTALL_START <ver>    (about to download)
- *   NODE_DOWNLOAD <url>         (downloading from this URL)
- *   NODE_EXTRACT <basename>     (extracting tarball)
- *   NODE_INSTALL_DONE <version> (bundled node ready, runnable)
- *   ALREADY_INSTALLED <version> (agent sentinel valid; skip install)
- *   INSTALL_START <package-or-installer>
- *                               (claude-code: npm package name;
- *                                codex: 'codex-package' — official curl install.sh)
- *   INSTALL_LOG <line>          (relayed npm / curl / install.sh line, may repeat)
- *   INSTALL_DONE
- *   READY <version>             (final terminal-success; binary verified)
- *   ERROR <message>             (terminal-failure; non-zero exit follows)
- *
- * Exit codes:
- *   0  = READY
- *   4  = AGENT_INSTALL_FAILED
- *          (claude-code: npm install failed;
- *           codex: awk preflight (mawk 不支持 {n} ERE) / curl install.sh fetch /
- *                  install.sh 内 SHA256 校验 / 解压等任一阶段失败)
- *   5  = AGENT_BINARY_NOT_RUNNABLE
- *   6  = UNSUPPORTED_PLATFORM_OR_ARCH
- *   7  = NODE_DOWNLOAD_FAILED
- *   10 = UNKNOWN_AGENT_KIND
- */
-
 export const REMOTE_SERVER_SCHEMA_VERSION = 'v1';
 export const REMOTE_INSTALL_ROOT = '$HOME/.xdt-server';
 
-/**
- * 独立 bundled node 安装脚本 —— 供不需要完整 agent 安装链的组件复用
- * (pi-manager 需要 node 跑 TS daemon, 轮 22:pi 独立化 —— node 不再依赖
- * CC/CX 安装链先装)。与 bootstrap-script 的 ensure_node() 同源语义:
- * 幂等(已装且可跑 → NODE_CACHED), 下载 nodejs.org 官方 tarball 到
- * ~/.xdt-server/<ver>/node/, 与 CC/CX 共享同一目录不重复下载。
- * stdout 每行带前缀(INSTALL_LOG 等), 失败退出码 6/7(与 bootstrap 对齐)。
- */
+export const SELECT_DOWNLOADER_SH = String.raw`if command -v curl >/dev/null 2>&1; then
+  DL=curl
+else
+  if [ "${'$'}{CINDY_INSTALL_SOCKS:-}" = 1 ]; then
+    # Wget can still serve this HTTPS URL directly when no_proxy covers
+    # its host. Leave the actual request (including redirects) to wget.
+    authority="${'$'}{URL#*://}"
+    authority="${'$'}{authority%%/*}"
+    case "$authority" in
+      \[*\]*) host="${'$'}{authority#\[}"; host="${'$'}{host%%\]*}" ;;
+      *) host="${'$'}{authority%%:*}" ;;
+    esac
+    if ! awk -v host="$host" -v bypass="${'$'}{no_proxy:-}" 'BEGIN {
+      host = tolower(host)
+      n = split(tolower(bypass), domains, ",")
+      for (i = 1; i <= n; i++) {
+        domain = domains[i]
+        gsub(/^[[:space:]]+|[[:space:]]+$/, "", domain)
+        sub(/^\./, "", domain)
+        if (domain != "" && (host == domain ||
+            substr(host, length(host) - length(domain)) == "." domain)) exit 0
+      }
+      exit 1
+    }'; then
+      printf 'ERROR install curl on the remote host to download through a SOCKS proxy\n'; exit 7
+    fi
+  fi
+  if ! command -v wget >/dev/null 2>&1; then
+    printf 'ERROR neither curl nor wget found\n'; exit 7
+  fi
+  DL=wget
+fi`;
+
 export const BUNDLED_NODE_INSTALL_SH = String.raw`#!/usr/bin/env bash
 set -u
 SERVER_VER="${'$'}{1:-v1}"
@@ -83,11 +63,7 @@ BASE="node-v${'$'}{NODE_VER}-${'$'}{OS_TAG}-${'$'}{ARCH_TAG}"
 URL="https://nodejs.org/dist/v${'$'}{NODE_VER}/${'$'}{BASE}.tar.gz"
 TMP="$INSTALL_DIR/.node-dl-$$.tar.gz"
 mkdir -p "$INSTALL_DIR"
-DL=""
-if command -v curl >/dev/null 2>&1; then DL="curl"
-elif command -v wget >/dev/null 2>&1; then DL="wget"
-else emit "ERROR neither curl nor wget found; cannot download Node"; exit 7
-fi
+${SELECT_DOWNLOADER_SH}
 emit "NODE_DOWNLOAD $URL"
 if [ "$DL" = "curl" ]; then
   curl -fSL --connect-timeout 15 -o "$TMP" "$URL" 2>/dev/null || { rm -f "$TMP"; emit "ERROR download failed ($DL)"; exit 7; }
@@ -104,7 +80,6 @@ V="$("$NODE_BIN" -p 'process.versions.node' 2>/dev/null || echo '?')"
 emit "NODE_INSTALL_DONE $V"
 `;
 
-/** Bash snippet (read-only) used by probe script — reports bundled state. */
 export const PROBE_BUNDLED_NODE_SH = String.raw`if [ -x "$NODE_BIN" ]; then
   V="$("$NODE_BIN" -p 'process.versions.node' 2>/dev/null || echo '')"
   if [ -n "$V" ]; then printf 'NODE_CACHED %s\n' "$V"; fi
@@ -113,27 +88,14 @@ else
 fi
 `;
 
-/**
- * Pinned Node version downloaded into `~/.xdt-server/<ver>/node/`.
- * Bump when LTS rolls. The tarball must exist at
- * https://nodejs.org/dist/v<VER>/node-v<VER>-{darwin,linux}-{arm64,x64}.tar.gz
- * for all four matrix entries (verify before bumping).
- */
 export const BUNDLED_NODE_VERSION = '22.13.0';
+export const NPM_RENAME_CONFLICT = 'ENOTEMPTY (rename): check for files in use in the remote runtime directory, then retry installation.';
 
-/** Override via env var on the host side if user is behind a firewall / mirror. */
 export const NODE_DIST_BASE_URL_DEFAULT = 'https://nodejs.org/dist';
 
-/**
- * codex 官方安装器来源(TS 常量插值进下方 bash 模板,避免 URL 深埋脚本内):
- * pinned 版本用该 release 自带的 install.sh(GitHub Release);latest 用官方入口。
- */
 export const CODEX_RELEASE_INSTALLER_URL_BASE = 'https://github.com/openai/codex/releases/download';
 export const CODEX_LATEST_INSTALLER_URL = 'https://chatgpt.com/codex/install.sh';
 
-/** Shared by probe and bootstrap. Legacy standalone and incomplete packages
- * need an upgrade, even when --version runs. The official installer preserves
- * current/codex -> bin/codex for existing callers. */
 export const VERIFY_CODEX_LAYOUT_SH = String.raw`verify_codex_layout() {
   local root
   root="$(dirname "$BIN_PATH")"
@@ -148,18 +110,19 @@ export const VERIFY_CODEX_LAYOUT_SH = String.raw`verify_codex_layout() {
 }
 `;
 
-/**
- * Bash script. Args:
- *   $1 = agentKind (claude-code | codex)
- *   $2 = serverVersion (matches REMOTE_SERVER_SCHEMA_VERSION; reserved for future bumps)
- *   $3 = bundled node version (BUNDLED_NODE_VERSION)
- *   $4 = node dist base URL (NODE_DIST_BASE_URL_DEFAULT)
- *   $5 = codex release version (tools/codex-package/latest.json pin; codex only)
- *   $6 = Claude Code version (tools/claude/latest.json pin; claude-code only)
- *
- * The version + URL are passed as args (not hardcoded) so a host-side
- * config knob can later override them without changing this file.
- */
+export const CHECK_EXISTING_CODEX_SH = String.raw`if [ -e "$SENTINEL" ] || [ -L "$SENTINEL" ] ||
+   [ -e "$CODEX_HOME_DIR/packages/standalone" ] || [ -L "$CODEX_HOME_DIR/packages/standalone" ]; then
+  if [ -f "$SENTINEL" ] && [ -x "$BIN_PATH" ] && verify_codex_layout; then
+    V="$("$BIN_PATH" --version 2>/dev/null | head -1 || true)"
+    if [ "${'$'}{V##* }" = "$CODEX_RELEASE" ]; then
+      emit "READY $CODEX_RELEASE"
+      exit 0
+    fi
+  fi
+  emit "CODEX_INSTALL_INCOMPATIBLE"
+  exit 11
+fi`;
+
 export const BOOTSTRAP_SH = String.raw`#!/usr/bin/env bash
 set -u
 set -o pipefail
@@ -170,6 +133,8 @@ NODE_VER="${'$'}{3:-22.13.0}"
 NODE_BASE_URL="${'$'}{4:-https://nodejs.org/dist}"
 CODEX_RELEASE="${'$'}{5:-}"
 CLAUDE_RELEASE="${'$'}{6:-}"
+COPY_CODEX_LOGIN="${'$'}{7:-1}"
+MISSING_CODEX_ONLY="${'$'}{8:-0}"
 
 emit() { printf '%s\n' "$*"; }
 
@@ -211,7 +176,21 @@ if [ "$AGENT_KIND" = "codex" ]; then
 else
   BIN_PATH="$INSTALL_DIR/node_modules/.bin/$BIN_NAME"
 fi
-mkdir -p "$INSTALL_DIR"
+${VERIFY_CODEX_LAYOUT_SH}
+if [ "$AGENT_KIND" = "codex" ] && [ "$MISSING_CODEX_ONLY" = "1" ]; then
+  ${CHECK_EXISTING_CODEX_SH}
+  mkdir -p "$INSTALL_DIR" || { emit "ERROR cannot prepare install directory"; exit 4; }
+  INSTALL_LOCK="$INSTALL_DIR/.codex-install-lock"
+  if ! mkdir "$INSTALL_LOCK" 2>/dev/null; then
+    emit "CODEX_INSTALL_BUSY"
+    exit 12
+  fi
+  trap 'rmdir "$INSTALL_LOCK" 2>/dev/null || true' EXIT
+  # Another installer may have completed while this caller acquired the lock.
+  ${CHECK_EXISTING_CODEX_SH}
+else
+  mkdir -p "$INSTALL_DIR"
+fi
 emit "INSTALL_DIR $INSTALL_DIR"
 
 # ── ensure bundled Node ────────────────────────────────────────────────────
@@ -253,11 +232,7 @@ ensure_node() {
 
   # Need a downloader. curl ships with every macOS & most Linux; wget is
   # the common fallback. Bail clearly if neither is present.
-  DL=""
-  if command -v curl >/dev/null 2>&1; then DL="curl"
-  elif command -v wget >/dev/null 2>&1; then DL="wget"
-  else emit "ERROR neither curl nor wget found; cannot download Node"; exit 7
-  fi
+  ${SELECT_DOWNLOADER_SH}
 
   emit "NODE_DOWNLOAD $URL"
   if [ "$DL" = "curl" ]; then
@@ -317,7 +292,6 @@ ensure_node() {
 # chmod +x real target 兜底 — npm 装 native binary 偶尔丢 +x mode。
 # 失败时把 stderr + ls / file / head 几行 emit 到 INSTALL_LOG (silent install
 # pipeline 透传到 desktop main log), 不用 ssh 进远端调试。
-${VERIFY_CODEX_LAYOUT_SH}
 verify_binary() {
   if [ ! -L "$BIN_PATH" ] && [ ! -x "$BIN_PATH" ] && [ ! -f "$BIN_PATH" ]; then return 1; fi
   if [ "$AGENT_KIND" = "codex" ] && ! verify_codex_layout; then
@@ -347,7 +321,6 @@ verify_binary() {
   if [ -n "$V" ] &&
      { [ "$AGENT_KIND" != "claude-code" ] || [ "${'$'}{V%% *}" = "$CLAUDE_RELEASE" ]; } &&
      { [ "$AGENT_KIND" != "codex" ] || [ "${'$'}{V##* }" = "$CODEX_RELEASE" ]; }; then
-    emit "READY $V"
     rm -f "$_STDERR_LOG"
     return 0
   fi
@@ -389,7 +362,7 @@ verify_binary() {
 }
 
 if [ -f "$SENTINEL" ]; then
-  if verify_binary; then exit 0; fi
+  if verify_binary; then emit "READY $V"; exit 0; fi
   # sentinel present but binary unrunnable → fall through to reinstall
 fi
 
@@ -408,7 +381,62 @@ if [ "$AGENT_KIND" = "claude-code" ]; then
     printf '%s\n' '{"name":"xdt-server","private":true}' > package.json
   fi
 
-  # Detect & nuke stale "claude.exe placeholder" state. Background: when a
+  QUARANTINE_ROOT=""
+  QUARANTINE_COUNT=0
+  QUARANTINE_HAS_NFS=0
+  quarantine_anthropic_tree() {
+    local force="${'$'}{1:-0}"
+    local package_root="node_modules/@anthropic-ai"
+    local stale_temp=""
+    local stale_nfs=""
+    local candidate=""
+    local suffix=0
+    if [ ! -d "$package_root" ]; then return 1; fi
+    for candidate in node_modules/@anthropic-ai/.claude-code-*; do
+      if [ -e "$candidate" ] || [ -L "$candidate" ]; then stale_temp="$candidate"; break; fi
+    done
+    stale_nfs="$(find "$package_root" -name '.nfs*' -print 2>/dev/null | awk 'NR == 1 { first = $0 } END { if (first != "") print first }')"
+    if [ "$force" != "1" ] && [ -z "$stale_temp" ] && [ -z "$stale_nfs" ]; then return 1; fi
+    if [ -n "$stale_nfs" ]; then
+      if [ "$QUARANTINE_HAS_NFS" != "1" ]; then
+        emit "INSTALL_LOG stale .nfs files detected in the remote runtime directory: on an NFS home directory, an old process still holding binaries can leave .nfs files and cause directory rename conflicts during upgrade; when possible, deploy the runtime directory on a local disk"
+      fi
+      QUARANTINE_HAS_NFS=1
+    fi
+    if [ -z "$QUARANTINE_ROOT" ]; then
+      candidate="$INSTALL_DIR/.anthropic-ai-retired-$$"
+      while [ -e "$candidate" ]; do
+        suffix=$((suffix + 1))
+        candidate="$INSTALL_DIR/.anthropic-ai-retired-$$-$suffix"
+      done
+      if ! mkdir "$candidate" 2>/dev/null; then return 1; fi
+      QUARANTINE_ROOT="$candidate"
+    fi
+    QUARANTINE_COUNT=$((QUARANTINE_COUNT + 1))
+    if ! mv "$package_root" "$QUARANTINE_ROOT/tree-$QUARANTINE_COUNT" 2>/dev/null; then return 1; fi
+    emit "INSTALL_LOG stale @anthropic-ai tree quarantined"
+    return 0
+  }
+  cleanup_anthropic_quarantine() {
+    if [ -n "$QUARANTINE_ROOT" ]; then
+      if [ "$QUARANTINE_HAS_NFS" = "1" ]; then
+        emit "INSTALL_LOG stale @anthropic-ai tree retained because files are still in use"
+        return 0
+      fi
+      if ! rm -rf "$QUARANTINE_ROOT" 2>/dev/null; then
+        emit "INSTALL_LOG stale @anthropic-ai tree retained because files are still in use"
+      fi
+    fi
+  }
+  is_npm_rename_conflict() {
+    awk '
+      /^npm (error|ERR!) code / { conflict = ($0 ~ /^npm (error|ERR!) code ENOTEMPTY$/) }
+      /^npm (error|ERR!) syscall / { rename = ($0 ~ /^npm (error|ERR!) syscall rename$/) }
+      END { exit !(conflict && rename) }
+    ' "$1"
+  }
+
+  # Detect & quarantine stale "claude.exe placeholder" state. Background: when a
   # previous install ran without --include=optional (or with a host npmrc
   # that suppressed optional deps), @anthropic-ai/claude-code's
   # @anthropic-ai/claude-cli-<plat>-<arch> native CLI optional dep didn't
@@ -416,17 +444,23 @@ if [ "$AGENT_KIND" = "claude-code" ]; then
   # bin/claude.exe (a sh script that just prints "Error: claude native binary
   # not installed"). npm's idempotent install sees node_modules "satisfying"
   # package.json and won't re-resolve the optional even when --include=optional
-  # is now passed. Solution: wipe @anthropic-ai/ to force a fresh resolve.
-  # Keeps bundled node + npm metadata, only clears ~80MB under @anthropic-ai/.
+  # is now passed. Solution: quarantine @anthropic-ai/ to force a fresh resolve.
   if [ -L "node_modules/.bin/claude" ]; then
     _LINK_TARGET="$(readlink "node_modules/.bin/claude" 2>/dev/null || echo '')"
     case "$_LINK_TARGET" in
       *.exe)
-        emit "INSTALL_LOG previous install left placeholder native CLI ($_LINK_TARGET); wiping node_modules/@anthropic-ai for fresh install"
-        rm -rf "node_modules/@anthropic-ai"
+        if dd if="node_modules/.bin/claude" bs=512 count=1 2>/dev/null | grep -q "claude native binary not installed"; then
+          emit "INSTALL_LOG previous install left placeholder native CLI ($_LINK_TARGET); quarantining node_modules/@anthropic-ai for fresh install"
+          if ! quarantine_anthropic_tree 1; then
+            emit "ERROR cannot quarantine placeholder @anthropic-ai tree"
+            exit 4
+          fi
+        fi
         ;;
     esac
   fi
+
+  quarantine_anthropic_tree || true
 
   emit "INSTALL_START $NPM_PKG"
   # Absolute path to bundled npm — don't rely on PATH inside npm's child
@@ -448,13 +482,32 @@ if [ "$AGENT_KIND" = "claude-code" ]; then
   # masking the actual install failure for ~6 months on macOS hosts.
   # Capture npm's exit status before capping log output. A direct pipe to head
   # reports the pipe status, which can hide npm failures on repair paths.
-  NPM_LOG="$INSTALL_DIR/.npm-install-$$.log"
-  "$NPM_BIN" install --no-audit --no-fund --include=optional --foreground-scripts "$NPM_PKG" >"$NPM_LOG" 2>&1
-  NPM_EXIT=$?
+  NPM_ATTEMPT=1
+  NPM_LOG="$INSTALL_DIR/.npm-install-$$-$NPM_ATTEMPT.log"
+  while :; do
+    "$NPM_BIN" install --no-audit --no-fund --include=optional --foreground-scripts "$NPM_PKG" >"$NPM_LOG" 2>&1
+    NPM_EXIT=$?
+    if [ "$NPM_EXIT" -eq 0 ] || [ "$NPM_ATTEMPT" -ge 2 ] || ! is_npm_rename_conflict "$NPM_LOG"; then
+      break
+    fi
+    if ! quarantine_anthropic_tree; then
+      break
+    fi
+    emit "INSTALL_LOG npm rename conflict recovered; retrying once"
+    rm -f "$NPM_LOG"
+    NPM_ATTEMPT=$((NPM_ATTEMPT + 1))
+    NPM_LOG="$INSTALL_DIR/.npm-install-$$-$NPM_ATTEMPT.log"
+  done
+  if [ "$NPM_EXIT" -ne 0 ] && is_npm_rename_conflict "$NPM_LOG"; then
+    rm -f "$NPM_LOG"
+    emit "ERROR npm install failed (exit $NPM_EXIT): ${NPM_RENAME_CONFLICT}"
+    exit 4
+  fi
   head -200 "$NPM_LOG" | while IFS= read -r line; do
     emit "INSTALL_LOG $line"
   done
   rm -f "$NPM_LOG"
+  cleanup_anthropic_quarantine
   if [ "$NPM_EXIT" -ne 0 ]; then
     emit "ERROR npm install failed (exit $NPM_EXIT)"
     exit 4
@@ -480,7 +533,7 @@ elif [ "$AGENT_KIND" = "codex" ]; then
   # One-time auth mirror: if user already has ~/.codex/auth.json, copy it
   # into our isolated CODEX_HOME (cp -n = never clobber). We never touch
   # user's ~/.codex/. Subsequent re-installs skip (file exists).
-  if [ -f "$HOME/.codex/auth.json" ] && [ ! -f "$CODEX_HOME_DIR/auth.json" ]; then
+  if [ "$COPY_CODEX_LOGIN" = "1" ] && [ -f "$HOME/.codex/auth.json" ] && [ ! -f "$CODEX_HOME_DIR/auth.json" ]; then
     cp -n "$HOME/.codex/auth.json" "$CODEX_HOME_DIR/auth.json" 2>/dev/null \
       && emit "INSTALL_LOG mirrored existing $HOME/.codex/auth.json -> $CODEX_HOME_DIR/auth.json"
   fi
@@ -520,20 +573,27 @@ elif [ "$AGENT_KIND" = "codex" ]; then
   fi
   emit "INSTALL_LOG downloaded install.sh ($(wc -c < "$INSTALLER_TMP") bytes)"
 
-  # Stage 2: run install.sh; capture combined output line-by-line so we can pinpoint
-  # which step inside install.sh failed.
+  # The upstream installer may append PATH blocks even in non-interactive mode.
+  # Give those edits a disposable home. CODEX_HOME and CODEX_INSTALL_DIR above
+  # already point to the managed installation, and no user dotfile is opened.
+  if ! INSTALLER_HOME="$(mktemp -d "$INSTALL_DIR/.codex-installer-home.XXXXXX")"; then
+    emit "ERROR cannot prepare temporary Codex installer home"
+    exit 4
+  fi
   if [ -n "$CODEX_RELEASE" ]; then
     emit "INSTALL_LOG using pinned Codex release $CODEX_RELEASE"
-    sh "$INSTALLER_TMP" --release "$CODEX_RELEASE" 2>&1 | while IFS= read -r line; do
+    HOME="$INSTALLER_HOME" ZDOTDIR="$INSTALLER_HOME" XDG_CONFIG_HOME="$INSTALLER_HOME" \
+      sh "$INSTALLER_TMP" --release "$CODEX_RELEASE" 2>&1 | while IFS= read -r line; do
       emit "INSTALL_LOG [install.sh] $line"
     done
-    SH_EXIT=${'$'}{PIPESTATUS[0]:-1}
   else
-    sh "$INSTALLER_TMP" 2>&1 | while IFS= read -r line; do
+    HOME="$INSTALLER_HOME" ZDOTDIR="$INSTALLER_HOME" XDG_CONFIG_HOME="$INSTALLER_HOME" \
+      sh "$INSTALLER_TMP" 2>&1 | while IFS= read -r line; do
       emit "INSTALL_LOG [install.sh] $line"
     done
-    SH_EXIT=${'$'}{PIPESTATUS[0]:-1}
   fi
+  SH_EXIT=${'$'}{PIPESTATUS[0]:-1}
+  rm -rf "$INSTALLER_HOME"
   rm -f "$INSTALLER_TMP" 2>/dev/null || true
   if [ "$SH_EXIT" -ne 0 ]; then
     emit "ERROR install.sh exit=$SH_EXIT"
@@ -545,24 +605,6 @@ elif [ "$AGENT_KIND" = "codex" ]; then
     emit "ERROR install.sh did not produce a complete Codex package"
     exit 5
   fi
-
-  # install.sh's add_to_path() unconditionally writes a "# >>> Codex installer >>>"
-  # block to user's ~/.bashrc / ~/.zshrc / etc. We don't want to touch user
-  # shell config — our daemon uses absolute paths everywhere. Strip only the
-  # block that points to OUR isolated CODEX_INSTALL_DIR (any user-managed
-  # Codex installer block stays untouched).
-  for profile in "$HOME/.zprofile" "$HOME/.bash_profile" "$HOME/.zshrc" "$HOME/.bashrc" "$HOME/.profile"; do
-    [ -f "$profile" ] || continue
-    grep -F "$CODEX_INSTALL_BIN" "$profile" >/dev/null 2>&1 || continue
-    grep -F "# >>> Codex installer >>>" "$profile" >/dev/null 2>&1 || continue
-    TMP_PROFILE="$profile.xdt-strip-$$"
-    awk 'BEGIN{inside=0}
-         /# >>> Codex installer >>>/ {inside=1; next}
-         inside && /# <<< Codex installer <<</ {inside=0; next}
-         !inside {print}' \
-      "$profile" > "$TMP_PROFILE" && mv "$TMP_PROFILE" "$profile"
-    emit "INSTALL_LOG stripped Codex installer block from $profile (isolated install — no PATH export needed)"
-  done
 
   if [ ! -x "$BIN_PATH" ]; then
     emit "ERROR install.sh succeeded but $BIN_PATH not executable"
@@ -576,6 +618,12 @@ if ! verify_binary; then
   exit 5
 fi
 
-touch "$SENTINEL"
+if ! touch "$SENTINEL"; then
+  if [ "$AGENT_KIND" = "codex" ]; then
+    emit "ERROR Codex package installed but completion marker could not be saved"
+    exit 13
+  fi
+fi
+emit "READY $V"
 exit 0
 `;

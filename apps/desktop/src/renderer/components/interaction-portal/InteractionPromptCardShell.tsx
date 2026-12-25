@@ -8,40 +8,21 @@ export type InteractionPromptViewerState = 'expanded' | 'minimized';
 interface InteractionPromptCardShellProps {
   viewerState: InteractionPromptViewerState;
   onViewerStateChange: (next: InteractionPromptViewerState) => void;
-  /** Setup-style prompts can opt out when collapse/restore adds no value. */
   collapsible?: boolean;
   minimizedTitle: ReactNode;
   minimizedMeta?: ReactNode;
   restoreAriaLabel: string;
   minimizeAriaLabel: string;
   headerLeading?: ReactNode;
-  /**
-   * Optional non-scrolling sub-header rendered between the top header row and
-   * the scrollable body (e.g. queued async question switcher / step tabs).
-   */
   headerSubContent?: ReactNode;
   minimizeDisabled?: boolean;
   children: ReactNode;
-  /**
-   * Rendered between the scroll region and the footer, outside the scrollport
-   * so it stays visible while long content scrolls. Used for permanent entries
-   * that must always remain reachable (see DESIGN.md §4 catalog dialogs).
-   */
   pinnedContent?: ReactNode;
   footer?: ReactNode;
   className?: string;
-  /** Receives the card's outer element (restore button or expanded card) so a
-   * feature can tell its own controls apart from the rest of the page. */
   rootRef?: (node: HTMLElement | null) => void;
 }
 
-/**
- * Shared visual shell for composer-replacing interaction prompts.
- *
- * It intentionally owns only the Ask card chrome and fold/restore behavior.
- * Question navigation, setup state, commands, and persistence stay in their
- * feature components.
- */
 export function InteractionPromptCardShell({
   viewerState,
   onViewerStateChange,
@@ -129,8 +110,6 @@ export function InteractionPromptCardShell({
 
         {headerSubContent}
 
-        {/* Compensate the global 12px ::-webkit-scrollbar gutter (-mr-3) so the
-            scrolled body stays flush with the header, pinned entry, and footer. */}
         <div
           data-testid="interaction-prompt-scroll-region"
           className="-mr-3 min-h-0 max-h-[min(320px,42vh)] overflow-y-auto overscroll-contain [scrollbar-gutter:stable]"

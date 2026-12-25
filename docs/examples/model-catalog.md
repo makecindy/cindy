@@ -1,13 +1,13 @@
 # 模型配置最小示例
 
-> 参考示例，不是生产目录。架构和修改位置见 [模型配置与下发](../dev-rules/model-catalog-maintenance.md)。
+> 参考示例，不是生产目录。模型目录解析与校验逻辑见 `packages/model-providers/`。
 > 每个 JSON 块都是独立、完整的 Registry，供真实 parseModelRegistry 校验；放入完整 Catalog 时使用 modelRegistry 字段。
 > 示例名称、日期、窗口、标签和内存均为演示数据，不说明真实服务可用或当前推荐；发布仍需版本与媒体兼容检查。
 
 从仓库根目录、依赖已准备好的环境执行：
 
 ```sh
-pnpm --filter @cindy/model-providers test -- src/__tests__/documentedModelCatalog.test.ts
+pnpm --filter @cindy/model-providers test src/__tests__/documentedModelCatalog.test.ts
 ```
 
 校验直接提取本文 JSON 块，已纳入 model-providers 标准单测与 CI，不另维护重复 fixture。
@@ -164,4 +164,4 @@ perAgent 和 routes 同级，无实报时 Codex 窗口为 32000；实报仍优�
 }
 ```
 
-图片、视频、音频与向量示例及额外下发条件见 [V4 全类型规范](../model-registry-v4-media.md)。
+图片、视频、音频与向量示例及额外下发条件见 `packages/model-providers/` 的类型定义与测试。

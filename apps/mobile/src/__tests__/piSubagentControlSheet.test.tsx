@@ -1,10 +1,4 @@
 // @vitest-environment jsdom
-/**
- * Test value: a failed remote stop keeps the host's running state and its exact
- * stop target; an absent old channel asks for an update, while an active-run
- * UNSUPPORTED_CAPABILITY does not. The wire adapter test does not exercise the
- * user's actual sheet. Minimal failure: reject one stop after the tap; unit UI tier.
- */
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -17,6 +11,7 @@ const state = vi.hoisted(() => ({
 }));
 vi.mock('lucide-react-native', () => ({ Check: () => null, ChevronDown: () => null, ChevronRight: () => null, CircleAlert: () => null, LoaderCircle: () => null }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('@/platform/haptics', () => ({ playHaptic: vi.fn() }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ invoke: state.invoke }) }));
 vi.mock('@/components/AppText', async () => {
@@ -32,6 +27,10 @@ vi.mock('@/components/AppText', async () => {
 vi.mock('react-native', async () => {
   const React = await import('react');
   return {
+    AccessibilityInfo: {
+      isReduceMotionEnabled: async () => true,
+      addEventListener: () => ({ remove() {} }),
+    },
     AppState: {
       get currentState() { return state.appState; },
       addEventListener: (_event: string, listener: (next: string) => void) => {
@@ -77,7 +76,8 @@ vi.mock('@/theme', () => {
   };
 });
 
-import { PiSubagentControlSheet } from '@/session/PiSubagentControlSheet';
+import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { clearPiSubagentSheetCache, PiSubagentControlSheet } from '@/session/PiSubagentControlSheet';
 
 const run = {
   id: 'run-1', provider: 'pi', parentSessionId: 'parent', logicalAgentId: 'task-1',
@@ -100,10 +100,8 @@ beforeEach(() => {
   state.invoke.mockImplementation(async (_device, channel) => channel === 'local-db:subagent-runs:detail'
     ? { supported: true, run } : { ok: true, controlled: 1 });
 });
-afterEach(() => { act(() => root.unmount()); vi.restoreAllMocks(); });
+afterEach(() => { act(() => root.unmount()); vi.restoreAllMocks(); clearPiSubagentSheetCache(); setMobileAuthOwner(null); });
 
-// Unit: a Codex spawn previously had no detail view. Its activity must be readable
-// even while running, and it must never acquire the Pi command composer.
 it('shows Codex tool progress as read-only activity', async () => {
   state.invoke.mockResolvedValue({ supported: true, run: {
     ...run, provider: 'codex', children: [], activity: [
@@ -117,7 +115,6 @@ it('shows Codex tool progress as read-only activity', async () => {
   expect(host.querySelector('[data-testid="piSubagent.stop"]')).toBeNull();
 });
 
-// Unit — a mobile user opens a completed tool before requesting the next page.
 it('expands command output and reads the next page of child dialogue', async () => {
   state.invoke.mockImplementation(async (_device, channel, args) => {
     if (channel === 'local-db:subagent-runs:detail') return { supported: true, run: { ...run, provider: 'codex', status: 'completed', children: [] } };
@@ -139,8 +136,26 @@ it('expands command output and reads the next page of child dialogue', async () 
   expect(host.textContent).toContain('Verified 42');
 });
 
-// UI unit: a late edit keeps the same id and terminal time. Retry must expose it
-// even when the detail read succeeded and the transcript request timed out.
+it('reopens with the transcript page it already read, without waiting for another read', async () => {
+  setMobileAuthOwner('owner');
+  clearPiSubagentSheetCache();
+  const completed = { ...run, provider: 'codex', status: 'completed', children: [] };
+  state.invoke.mockImplementation(async (_device, channel) => channel === 'local-db:subagent-runs:detail'
+    ? { supported: true, run: completed }
+    : { supported: true, tailCursor: '1', entries: [{ id: 'a', sequence: 1, role: 'subagent', content: 'Cached page text' }] });
+  const codexTarget = { ...target, provider: 'codex' as const, runIdOrAlias: 'cache-reopen' };
+  await act(async () => root.render(<PiSubagentControlSheet target={codexTarget}
+    visible parentIsPi={false} onClose={() => {}} onClosed={() => {}} />));
+  expect(host.textContent).toContain('Cached page text');
+  act(() => root.unmount());
+
+  state.invoke.mockImplementation(() => new Promise(() => {}));
+  root = createRoot(host);
+  await act(async () => root.render(<PiSubagentControlSheet target={codexTarget}
+    visible parentIsPi={false} onClose={() => {}} onClosed={() => {}} />));
+  expect(host.textContent).toContain('Cached page text');
+});
+
 it('keeps visible Claude history on a read failure and retries the revised transcript', async () => {
   let revision = 'before';
   let fail = false;
@@ -214,7 +229,6 @@ it('reports only an absent channel as an update, keeping the stop entry availabl
   expect(host.textContent).toContain('message.renderer.statusRunning');
 });
 
-// UI unit regression: a raw mobile timeout must show the connection hint and preserve the running child.
 it.each(['DEVICE_OFFLINE', 'INVOKE_TIMEOUT'])('reports %s separately and leaves the run running', async (code) => {
   await mount();
   state.invoke.mockImplementation(async (_device, channel) => channel === 'local-db:subagent-runs:detail'
@@ -321,4 +335,85 @@ it('coalesces retries while a detail read is still in flight', async () => {
   await act(async () => { releaseSlowRead?.({ supported: true, run }); });
   await vi.waitFor(() => expect(detailReads()).toBe(3));
   expect(host.textContent).toContain('message.renderer.statusRunning');
+});
+
+function mockModelDetail(detail: unknown) {
+  state.invoke.mockImplementation(async (_device, channel) => {
+    if (channel === 'local-db:subagent-runs:detail') return { supported: true, run: detail };
+    if (channel === 'local-db:subagent-runs:transcript') return { supported: true, entries: [] };
+    throw new Error('Unexpected request in model display fixture');
+  });
+}
+const detailModelText = () => host.querySelector('[data-testid="piSubagent.model"]')?.textContent;
+const unknownDetailModel = 'message.systemCard.modelLabel: message.usageCost.unknownModel';
+
+it('subagent detail model uses only the single Pi child recorded model without another request', async () => {
+  mockModelDetail({
+    ...run, model: 'parent-model-not-the-child',
+    children: [{ ...run.children![0], model: '  fixture-child-model  ' }],
+  });
+  await mount();
+  expect(detailModelText()).toBe('message.systemCard.modelLabel: fixture-child-model');
+  expect(host.textContent).not.toContain('parent-model-not-the-child');
+  expect(detailReads()).toBe(1);
+  expect(state.invoke.mock.calls.every(call =>
+    call[1] === 'local-db:subagent-runs:detail' || call[1] === 'local-db:subagent-runs:transcript',
+  )).toBe(true);
+});
+
+it('subagent detail model follows only the locally selected Pi child and keeps the overview unknown', async () => {
+  mockModelDetail({
+    ...run, model: 'aggregate-model-not-a-child',
+    children: [
+      { ...run.children![0], id: 'first', title: 'First fixture child', model: 'fixture-model-a' },
+      { ...run.children![0], id: 'second', title: 'Second fixture child', model: 'fixture-model-b' },
+      { ...run.children![0], id: 'third', title: 'Unrecorded fixture child' },
+    ],
+  });
+  await mount();
+  const requests = state.invoke.mock.calls.length;
+  expect(detailModelText()).toBe(unknownDetailModel);
+  const choose = async (label: string) => {
+    const item = [...host.querySelectorAll<HTMLButtonElement>('[data-testid="piSubagent.child"]')]
+      .find(option => option.textContent === label);
+    expect(item).toBeTruthy();
+    await act(async () => item!.click());
+  };
+  await choose('First fixture child');
+  expect(detailModelText()).toBe('message.systemCard.modelLabel: fixture-model-a');
+  await choose('Second fixture child');
+  expect(detailModelText()).toBe('message.systemCard.modelLabel: fixture-model-b');
+  await choose('Unrecorded fixture child');
+  expect(detailModelText()).toBe(unknownDetailModel);
+  await choose('message.piSubagentControl.overview');
+  expect(detailModelText()).toBe(unknownDetailModel);
+  expect(host.textContent).not.toContain('aggregate-model-not-a-child');
+  expect(state.invoke.mock.calls).toHaveLength(requests);
+});
+
+it.each([
+  ['missing', undefined],
+  ['null', null],
+  ['blank', '   '],
+])('subagent detail model leaves an %s Pi model unrecorded', async (_label, model) => {
+  mockModelDetail({
+    ...run, model: 'parent-model-not-a-fallback',
+    children: [{ ...run.children![0], model }],
+  });
+  await mount();
+  expect(detailModelText()).toBe(unknownDetailModel);
+  expect(host.textContent).not.toContain('parent-model-not-a-fallback');
+});
+
+it('subagent detail model does not infer a non-Pi model from run or child metadata', async () => {
+  mockModelDetail({
+    ...run, provider: 'codex', model: 'unproven-run-model',
+    children: [{ ...run.children![0], model: 'unproven-child-model' }],
+  });
+  await act(async () => root.render(<PiSubagentControlSheet target={{ ...target, provider: 'codex' }}
+    visible parentIsPi={false} onClose={() => {}} onClosed={() => {}} />));
+  expect(detailModelText()).toBe(unknownDetailModel);
+  expect(host.textContent).not.toContain('unproven-run-model');
+  expect(host.textContent).not.toContain('unproven-child-model');
+  expect(host.querySelector('[data-testid="piSubagent.stop"]')).toBeNull();
 });

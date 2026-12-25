@@ -1,18 +1,8 @@
-/**
- * PiAgent 端到端集成测试 —— 真 spawn pi 二进制 + 本地假 Anthropic 网关。
- *
- * 覆盖链路:startSession(spawn pi --mode rpc + models.json 生成)→ session_id
- * 回填 → send(prompt)→ 假网关 SSE 流 → translator(text/status/done 事件)→
- * usage 快照 → close。
- *
- * 依赖 apps/pi-bin/<platform>/pi 就位(pnpm install:pi);二进制缺失时整组 skip
- * (CI / 未装 pi 的环境不红)。
- */
-
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
 import {
+  appendFileSync,
   chmodSync,
   existsSync,
   mkdirSync,
@@ -29,19 +19,19 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { PiAgent } from '../index.js';
+import { Maker } from '../../../maker.js';
+import type { SessionMeta, SessionStorage } from '../../../interfaces/session-storage.js';
 import { ANSWER_DELIVERY_PROMPT, PI_ANSWER_DELIVERY_PROMPT, RICH_ANSWER_GUIDE } from '@cindy/maker-shared/rich-answer-guide';
 import { PiRpcProcess } from '../rpc-client.js';
 import * as sessionJsonlScan from '../session-jsonl-scan.js';
 import { providerCatalogForPi, providerModelGenerationRecord, providerPresetModelRecord, BUNDLED_CATALOG } from '@cindy/model-providers';
-import { assembleSystemPromptSections, MODEL_REQUEST_CONTROL, TASK_SYSTEM_PROMPT, TurnPermissionPolicyUnsupportedError, type AgentDeps, type AgentSessionHandle } from '../../base-agent.js';
+import { assembleSystemPromptSections, MODEL_REQUEST_CONTROL, TASK_SYSTEM_PROMPT, TurnPermissionPolicyUnsupportedError, type AgentDeps, type AgentSessionHandle, type ModelRequestInput } from '../../base-agent.js';
+import { MODEL_REQUEST_USAGE, type ModelRequestIdentity } from '../../shared/tool-lifecycle.js';
 import type { AgentEvent } from '../../../types/events.js';
 import type { Logger } from '../../../interfaces/logger.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../../../../../..');
-// Local installs keep the same versioned binary outside the worktree. The
-// override lets a lightweight harness smoke use that binary without copying it
-// into apps/pi-bin or starting Desktop; CI keeps the repository-managed path.
 const PI_BINARY =
   process.env.CINDY_TEST_PI_BINARY ||
   path.join(
@@ -104,8 +94,11 @@ function sse(events: Array<{ event: string; data: unknown }>): string {
     .join('');
 }
 
-/** 最小合法的 Anthropic Messages SSE 流:一段 text + usage。 */
-function anthropicStreamBody(text: string, model = 'pi-test-model'): string {
+function anthropicStreamBody(
+  text: string,
+  model = 'pi-test-model',
+  usage: { inputTokens?: number; outputTokens?: number } = {},
+): string {
   return sse([
     {
       event: 'message_start',
@@ -118,7 +111,7 @@ function anthropicStreamBody(text: string, model = 'pi-test-model'): string {
           model,
           content: [],
           stop_reason: null,
-          usage: { input_tokens: 42, output_tokens: 0 },
+          usage: { input_tokens: usage.inputTokens ?? 42, output_tokens: 0 },
         },
       },
     },
@@ -127,13 +120,12 @@ function anthropicStreamBody(text: string, model = 'pi-test-model'): string {
     { event: 'content_block_stop', data: { type: 'content_block_stop', index: 0 } },
     {
       event: 'message_delta',
-      data: { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 7 } },
+      data: { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: usage.outputTokens ?? 7 } },
     },
     { event: 'message_stop', data: { type: 'message_stop' } },
   ]);
 }
 
-/** 最小完整的 OpenAI Responses SSE 流：供 Pi 原生 Responses BYOM 回归使用。 */
 function responsesStreamBody(text: string, model: string, usage = {
   input_tokens: 1,
   input_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 },
@@ -268,8 +260,196 @@ function responsesStreamBody(text: string, model: string, usage = {
   ]);
 }
 
-/** 最小 OpenAI Chat Completions SSE 流：验证 PI 内置模型表的 completions 分配。 */
-function chatCompletionsStreamBody(text: string, model: string): string {
+function responsesToolUseBody(
+  toolName: string,
+  input: Record<string, unknown>,
+  model: string,
+  ids: { callId: string; itemId: string; reasoningId?: string },
+): string {
+  const responseId = 'resp_tool_12150';
+  const preface = {
+    id: 'msg_pi_12150_preface',
+    type: 'message',
+    role: 'assistant',
+    status: 'completed',
+    content: [{ type: 'output_text', text: 'trying', annotations: [] }],
+  };
+  const reasoning = {
+    id: ids.reasoningId ?? 'rs_pi_12150',
+    type: 'reasoning',
+    summary: [{ type: 'summary_text', text: 'planning the tool call' }],
+    encrypted_content: 'enc_pi_12150',
+  };
+  const item = {
+    id: ids.itemId,
+    type: 'function_call',
+    status: 'completed',
+    call_id: ids.callId,
+    name: toolName,
+    arguments: JSON.stringify(input),
+  };
+  const usage = {
+    input_tokens: 42,
+    input_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 },
+    output_tokens: 9,
+    output_tokens_details: { reasoning_tokens: 4 },
+    total_tokens: 51,
+  };
+  const completed = {
+    id: responseId,
+    object: 'response',
+    created_at: 1,
+    status: 'completed',
+    error: null,
+    incomplete_details: null,
+    instructions: null,
+    max_output_tokens: null,
+    model,
+    output: [preface, reasoning, item],
+    parallel_tool_calls: true,
+    previous_response_id: null,
+    reasoning: { effort: 'xhigh', summary: null },
+    store: false,
+    temperature: 1,
+    text: { format: { type: 'text' } },
+    tool_choice: 'auto',
+    tools: [],
+    top_p: 1,
+    truncation: 'disabled',
+    usage,
+    metadata: {},
+  };
+  return sse([
+    {
+      event: 'response.created',
+      data: {
+        type: 'response.created',
+        sequence_number: 0,
+        response: { ...completed, status: 'in_progress', output: [], usage: null },
+      },
+    },
+    {
+      event: 'response.output_item.added',
+      data: {
+        type: 'response.output_item.added',
+        sequence_number: 1,
+        response_id: responseId,
+        output_index: 0,
+        item: { ...preface, status: 'in_progress', content: [] },
+      },
+    },
+    {
+      event: 'response.output_text.delta',
+      data: {
+        type: 'response.output_text.delta',
+        sequence_number: 2,
+        response_id: responseId,
+        item_id: preface.id,
+        output_index: 0,
+        content_index: 0,
+        delta: 'trying',
+      },
+    },
+    {
+      event: 'response.output_item.done',
+      data: {
+        type: 'response.output_item.done',
+        sequence_number: 3,
+        response_id: responseId,
+        output_index: 0,
+        item: preface,
+      },
+    },
+    {
+      event: 'response.output_item.added',
+      data: {
+        type: 'response.output_item.added',
+        sequence_number: 4,
+        response_id: responseId,
+        output_index: 1,
+        item: { type: 'reasoning', id: reasoning.id, summary: [] },
+      },
+    },
+    {
+      event: 'response.reasoning_summary_text.delta',
+      data: {
+        type: 'response.reasoning_summary_text.delta',
+        sequence_number: 5,
+        response_id: responseId,
+        item_id: reasoning.id,
+        output_index: 1,
+        delta: reasoning.summary[0].text,
+      },
+    },
+    {
+      event: 'response.output_item.done',
+      data: {
+        type: 'response.output_item.done',
+        sequence_number: 6,
+        response_id: responseId,
+        output_index: 1,
+        item: reasoning,
+      },
+    },
+    {
+      event: 'response.output_item.added',
+      data: {
+        type: 'response.output_item.added',
+        sequence_number: 7,
+        response_id: responseId,
+        output_index: 2,
+        item: { ...item, status: 'in_progress', arguments: '' },
+      },
+    },
+    {
+      event: 'response.function_call_arguments.delta',
+      data: {
+        type: 'response.function_call_arguments.delta',
+        sequence_number: 8,
+        response_id: responseId,
+        item_id: item.id,
+        output_index: 2,
+        delta: item.arguments,
+      },
+    },
+    {
+      event: 'response.function_call_arguments.done',
+      data: {
+        type: 'response.function_call_arguments.done',
+        sequence_number: 9,
+        response_id: responseId,
+        item_id: item.id,
+        output_index: 2,
+        arguments: item.arguments,
+      },
+    },
+    {
+      event: 'response.output_item.done',
+      data: {
+        type: 'response.output_item.done',
+        sequence_number: 10,
+        response_id: responseId,
+        output_index: 2,
+        item,
+      },
+    },
+    {
+      event: 'response.completed',
+      data: { type: 'response.completed', sequence_number: 11, response: completed },
+    },
+  ]);
+}
+
+function googleStreamBody(parts: Array<Record<string, unknown>>): string {
+  return 'data: ' + JSON.stringify({
+    candidates: [{ content: { role: 'model', parts }, finishReason: 'STOP' }],
+    usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1, totalTokenCount: 2 },
+  }) + '\n\n';
+}
+
+function chatCompletionsStreamBody(text: string, model: string, promptTokens = 1): string {
+
+
   return [
     `data: ${JSON.stringify({
       id: 'chatcmpl_pi_native_1',
@@ -291,13 +471,12 @@ function chatCompletionsStreamBody(text: string, model: string): string {
       created: 1,
       model,
       choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
-      usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+      usage: { prompt_tokens: promptTokens, completion_tokens: 1, total_tokens: promptTokens + 1 },
     })}\n\n`,
     'data: [DONE]\n\n',
   ].join('');
 }
 
-/** 让"模型"发起一次工具调用的 SSE 流(stop_reason=tool_use)。 */
 function anthropicToolUseBody(
   toolName: string,
   input: Record<string, unknown>,
@@ -340,6 +519,71 @@ function anthropicToolUseBody(
   ]);
 }
 
+function anthropicMixedToolUseBody(
+  toolName: string,
+  input: Record<string, unknown>,
+  toolCallId: string,
+): string {
+  return sse([
+    {
+      event: 'message_start',
+      data: {
+        type: 'message_start',
+        message: {
+          id: 'msg_mixed_tool_1',
+          type: 'message',
+          role: 'assistant',
+          model: 'pi-test-model',
+          content: [],
+          stop_reason: null,
+          usage: { input_tokens: 42, output_tokens: 0 },
+        },
+      },
+    },
+    {
+      event: 'content_block_start',
+      data: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+    },
+    {
+      event: 'content_block_delta',
+      data: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'trying the tool' } },
+    },
+    { event: 'content_block_stop', data: { type: 'content_block_stop', index: 0 } },
+    {
+      event: 'content_block_start',
+      data: {
+        type: 'content_block_start',
+        index: 1,
+        content_block: { type: 'tool_use', id: toolCallId, name: toolName, input: {} },
+      },
+    },
+    {
+      event: 'content_block_delta',
+      data: { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: JSON.stringify(input) } },
+    },
+    { event: 'content_block_stop', data: { type: 'content_block_stop', index: 1 } },
+    {
+      event: 'message_delta',
+      data: { type: 'message_delta', delta: { stop_reason: 'tool_use', stop_sequence: null }, usage: { output_tokens: 9 } },
+    },
+    { event: 'message_stop', data: { type: 'message_stop' } },
+  ]);
+}
+
+function syntheticCodemodePackage(root: string): string {
+  const pkg = path.join(root, 'package');
+  mkdirSync(pkg);
+  writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({
+    name: 'synthetic-codemode', version: '1.0.0', pi: { extensions: ['./index.ts'] },
+  }));
+  writeFileSync(path.join(pkg, 'index.ts'), `export default function(pi) {
+    pi.registerTool({name:'codemode',label:'Synthetic codemode',description:'SYNTHETIC_CODEMODE_12150',
+      parameters:{type:'object',properties:{code:{type:'string'}},required:['code']},
+      async execute(){return {content:[{type:'text',text:'CODEMODE_OK_12150'}]};}});
+  }`);
+  return pkg;
+}
+
 describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gateway)', () => {
   let server: Server;
   let endpoint = '';
@@ -352,8 +596,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     providerId: string | undefined;
     body: string;
   }> = [];
-  // 权限测试用的脚本化响应队列:非空时按序出队,空了回落默认 pong 文本。
-  const scriptedResponses: Array<string | { status: number }> = [];
+  const scriptedResponses: Array<string | { status: number; message?: string; type?: string }> = [];
   let validateRequest: ((body: any) => string | undefined) | undefined;
 
   beforeAll(async () => {
@@ -379,7 +622,9 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         const scripted = scriptedResponses.shift();
         if (scripted && typeof scripted !== 'string') {
           res.writeHead(scripted.status, { 'content-type': 'application/json' });
-          res.end(JSON.stringify({ error: { type: 'api_error', message: 'fixture temporarily unavailable' } }));
+          res.end(JSON.stringify({
+            error: { type: scripted.type ?? 'api_error', message: scripted.message ?? 'fixture temporarily unavailable' },
+          }));
           return;
         }
         res.writeHead(200, {
@@ -427,8 +672,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
             contextWindow: 200_000,
             efforts: [],
             defaultEffort: null,
-            // 网关图片门控(assertImageInputSupported)按目录能力放行;多模态用例
-            // 走的正是本模型,不标会在 send 前被 PiImageInputUnsupportedError 拒收。
             supportsImageInput: true,
           },
           {
@@ -456,9 +699,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     };
   }
 
-  // #11339, integration: production PiAgent must load a native user package
-  // alongside the injected durable runner extension. Existing tests never
-  // registered the same tool name in both. Minimal input: a user subagent tool.
   it.each([false, true])('executes a native subagent tool with Cindy runner enabled: %s', { timeout: 30_000 }, async enabled => {
     const root = mkdtempSync(path.join(tmpdir(), 'pi-subagent-collision-'));
     const pkg = path.join(root, 'package');
@@ -472,7 +712,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           content:[{type:'text',text:'synthetic-user-result-11339'}]};}});
     }`);
     const deps = buildDeps();
-    // Keep the real production injection condition, but forbid actual children.
     deps.spawnPiSubagentRunner = enabled ? () => { throw new Error('Unexpected child launch'); } : undefined;
     deps.resolvePiAgentHome = () => path.join(root, 'agent');
     deps.resolvePiNativePackagePaths = async () => [pkg];
@@ -499,8 +738,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       expect(JSON.stringify(requests[1].messages)).toContain('synthetic-user-result-11339');
       if (enabled) expect(requests[0].tools).toContainEqual(expect.objectContaining({ name: 'cindy_subagent' }));
 
-      // Replay the new tool call from the actual Pi branch after the result. The
-      // extension still uses the literal name, while the app gets a normal tool.
       expect(events).toContainEqual(expect.objectContaining({
         type: 'tool_use', data: expect.objectContaining({ toolName: 'dynamic:subagent' }),
       }));
@@ -520,8 +757,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
-  // #11339, integration: namespacing must not suppress native load errors.
-  // Existing conflict coverage lacks a user extension that throws at load time.
   it('preserves actionable native extension load errors', { timeout: 15_000 }, async () => {
     const root = mkdtempSync(path.join(tmpdir(), 'pi-native-load-error-'));
     writeFileSync(path.join(root, 'package.json'), JSON.stringify({
@@ -541,9 +776,392 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
-  // #9043: unlike the RPC fake, this exercises generated models.json through
-  // native Google serialization. The loopback always returns synthetic success;
-  // it proves wire compatibility, not real Gemini/Windows App acceptance.
+  it('rebuilds a validator-rejected codemode call on retry and after resume (pi#12150)', { timeout: 120_000 }, async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'pi-reject-12150-'));
+    const pkg = syntheticCodemodePackage(root);
+    const deps = buildDeps();
+    deps.resolvePiAgentHome = () => path.join(root, 'agent');
+    deps.resolvePiNativePackagePaths = async () => [pkg];
+    deps.preparePiExtraSpawnConfig = async () => ({ mcpEnv: { HOME: root, USERPROFILE: root, PI_OFFLINE: '1' } });
+
+    const badId = 'toolu_reject12150';
+    const REJECTION_MARK = 'Validation failed for tool "codemode"';
+    const badCallOnWire = (request: any): boolean => {
+      if (JSON.stringify(request).includes(REJECTION_MARK)) return true;
+      for (const message of request.messages ?? []) {
+        for (const block of Array.isArray(message.content) ? message.content : []) {
+          if (block?.type === 'tool_use' && block.id === badId
+            && !(block.input && typeof block.input.code === 'string')) return true;
+        }
+      }
+      return false;
+    };
+    validateRequest = request => (badCallOnWire(request) ? 'fixture: rejected codemode call still on the wire (pi#12150 lockout)' : undefined);
+
+    let handle: AgentSessionHandle | undefined;
+    const offset = seenRequests.length;
+    try {
+      const options = { sessionId: 'reject-rebuild-12150', workingDir: root, model: 'pi-test-model', permissionMode: 'bypassPermissions' as const };
+      const agent = new PiAgent(deps);
+      handle = await agent.startSession(options);
+
+      scriptedResponses.push(
+        anthropicToolUseBody('codemode', {}, { toolCallId: badId }),
+        anthropicToolUseBody('codemode', { code: 'return 1' }, { toolCallId: badId }),
+        anthropicStreamBody('REJECT_REBUILD_12150_TURN_DONE'),
+      );
+      const turn: AgentEvent[] = [];
+      const done = (async () => { for await (const event of handle.events()) {
+        turn.push(event);
+        if (event.type === 'done') return;
+      } })();
+      await handle.send({ type: 'user', content: 'Run codemode once.' });
+      await done;
+      expect(turn.filter(event => event.type === 'error')).toEqual([]);
+      expect(JSON.stringify(turn)).toContain('REJECT_REBUILD_12150_TURN_DONE');
+
+      const requests = seenRequests.slice(offset).map(request => JSON.parse(request.body));
+      expect(requests).toHaveLength(3);
+      expect(JSON.stringify(requests[1])).not.toContain(REJECTION_MARK);
+      expect(JSON.stringify(requests[1])).not.toContain(badId);
+      expect(JSON.stringify(requests[1])).toContain('The previous codemode call was rejected');
+      expect(JSON.stringify(requests[1])).toContain('The validator rejected tool');
+      expect(JSON.stringify(requests[1])).toContain('code: missing');
+      expect(JSON.stringify(requests[2])).toContain('CODEMODE_OK_12150');
+      expect(JSON.stringify(requests[2])).not.toContain(REJECTION_MARK);
+      expect(JSON.stringify(requests[2])).not.toContain('The previous codemode call was rejected');
+      expect(requests[2].messages).toContainEqual(expect.objectContaining({
+        role: 'assistant',
+        content: expect.arrayContaining([expect.objectContaining({
+          type: 'tool_use', id: badId, input: { code: 'return 1' },
+        })]),
+      }));
+
+      const nativeId = handle.id;
+      const original = readFileSync(nativeId, 'utf8');
+      const nativeMessages = original.trim().split('\n').map(line => JSON.parse(line))
+        .filter(entry => entry.type === 'message').map(entry => entry.message);
+      expect(nativeMessages).toContainEqual(expect.objectContaining({
+        role: 'toolResult', toolCallId: badId, isError: true,
+        content: expect.arrayContaining([expect.objectContaining({
+          type: 'text', text: expect.stringContaining(REJECTION_MARK),
+        })]),
+      }));
+      expect(original).toContain('CODEMODE_OK_12150');
+
+      await handle.close();
+      handle = await agent.startSession({ ...options, resumeSessionId: nativeId });
+      const offsetResumed = seenRequests.length;
+      scriptedResponses.push(anthropicStreamBody('REJECT_REBUILD_12150_RESUME_DONE'));
+      const resumedTurn: AgentEvent[] = [];
+      const resumedDone = (async () => { for await (const event of handle.events()) {
+        resumedTurn.push(event);
+        if (event.type === 'done') return;
+      } })();
+      await handle.send({ type: 'user', content: 'Confirm you can still answer.' });
+      await resumedDone;
+      expect(resumedTurn.filter(event => event.type === 'error')).toEqual([]);
+      const resumedRequests = seenRequests.slice(offsetResumed).map(request => JSON.parse(request.body));
+      expect(resumedRequests).toHaveLength(1);
+      expect(JSON.stringify(resumedRequests[0])).not.toContain(REJECTION_MARK);
+      expect(JSON.stringify(resumedRequests[0])).not.toContain('The previous codemode call was rejected');
+      expect(resumedRequests[0].messages).toContainEqual(expect.objectContaining({
+        role: 'assistant',
+        content: expect.arrayContaining([expect.objectContaining({
+          type: 'tool_use', id: badId, input: { code: 'return 1' },
+        })]),
+      }));
+      expect(readFileSync(nativeId, 'utf8').startsWith(original)).toBe(true);
+    } finally {
+      await handle?.close();
+      validateRequest = undefined;
+      scriptedResponses.length = 0;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('drops a Responses rejection recorded with the composite call|item id (pi#12150)', { timeout: 120_000 }, async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'pi-reject-responses-12150-'));
+    const pkg = syntheticCodemodePackage(root);
+    const deps = buildDeps();
+    deps.resolvePiAgentHome = () => path.join(root, 'agent');
+    deps.resolvePiNativePackagePaths = async () => [pkg];
+    deps.preparePiExtraSpawnConfig = async () => ({ mcpEnv: { HOME: root, USERPROFILE: root, PI_OFFLINE: '1' } });
+    deps.capabilityAdditions = {
+      availableModels: [
+        ...(deps.capabilityAdditions?.availableModels ?? []),
+        { id: 'pi-responses-model', displayName: 'Pi Responses Model', contextWindow: 200_000,
+          efforts: [], defaultEffort: null },
+      ],
+    };
+    deps.resolvePiGatewayModelApi = (_providerId, modelId) =>
+      modelId === 'pi-responses-model' ? 'openai-responses' : 'anthropic-messages';
+    const badCallId = 'call_reject12150';
+    const badItemId = 'fc_reject12150';
+    const reasoningId = 'rs_reject12150';
+    const REJECTION_MARK = 'Validation failed for tool "codemode"';
+    validateRequest = request => {
+      const wire = JSON.stringify(request);
+      if (wire.includes(badCallId) || wire.includes(badItemId) || wire.includes(reasoningId)
+        || wire.includes(REJECTION_MARK)) {
+        return 'fixture: rejected Responses call or orphan reasoning still on the wire (pi#12150 lockout)';
+      }
+      return undefined;
+    };
+    let handle: AgentSessionHandle | undefined;
+    const offset = seenRequests.length;
+    try {
+      handle = await new PiAgent(deps).startSession({ sessionId: 'reject-responses-12150',
+        workingDir: root, model: 'pi-responses-model', permissionMode: 'bypassPermissions' });
+      scriptedResponses.push(
+        responsesToolUseBody('codemode', {}, 'pi-responses-model',
+          { callId: badCallId, itemId: badItemId, reasoningId }),
+        responsesStreamBody('REJECT_RESPONSES_12150_DONE', 'pi-responses-model'),
+      );
+      const events: AgentEvent[] = [];
+      const done = (async () => { for await (const event of handle!.events()) {
+        events.push(event);
+        if (event.type === 'done') return;
+      } })();
+      await handle.send({ type: 'user', content: 'Run codemode once.' });
+      await done;
+      expect(events.filter(event => event.type === 'error')).toEqual([]);
+      expect(JSON.stringify(events)).toContain('REJECT_RESPONSES_12150_DONE');
+      const requests = seenRequests.slice(offset).map(request => JSON.parse(request.body));
+      expect(requests).toHaveLength(2);
+      expect(JSON.stringify(requests[1])).not.toContain(badCallId);
+      expect(JSON.stringify(requests[1])).not.toContain(badItemId);
+      expect(JSON.stringify(requests[1])).not.toContain(reasoningId);
+      expect(JSON.stringify(requests[1])).not.toContain(REJECTION_MARK);
+      expect(JSON.stringify(requests[1])).toContain('The previous codemode call was rejected');
+      expect(JSON.stringify(requests[1])).toContain('trying');
+      const nativeMessages = readFileSync(handle.id, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+        .filter(entry => entry.type === 'message').map(entry => entry.message);
+      expect(nativeMessages).toContainEqual(expect.objectContaining({
+        role: 'assistant',
+        content: expect.arrayContaining([
+          expect.objectContaining({ type: 'text', text: 'trying' }),
+          expect.objectContaining({
+            type: 'thinking', thinkingSignature: expect.stringContaining(reasoningId),
+          }),
+        ]),
+      }));
+      expect(nativeMessages).toContainEqual(expect.objectContaining({
+        role: 'toolResult', toolCallId: `${badCallId}|${badItemId}`, isError: true,
+        content: expect.arrayContaining([expect.objectContaining({
+          type: 'text', text: expect.stringContaining(REJECTION_MARK),
+        })]),
+      }));
+    } finally {
+      await handle?.close();
+      validateRequest = undefined;
+      scriptedResponses.length = 0;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('drops a mixed-content rejected assistant turn so the retry still ends with user (pi#12150)', { timeout: 120_000 }, async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'pi-reject-mixed-12150-'));
+    const pkg = syntheticCodemodePackage(root);
+    const deps = buildDeps();
+    deps.resolvePiAgentHome = () => path.join(root, 'agent');
+    deps.resolvePiNativePackagePaths = async () => [pkg];
+    deps.preparePiExtraSpawnConfig = async () => ({ mcpEnv: { HOME: root, USERPROFILE: root, PI_OFFLINE: '1' } });
+    const badId = 'toolu_mixed12150';
+    const REJECTION_MARK = 'Validation failed for tool "codemode"';
+    validateRequest = request => {
+      const wire = JSON.stringify(request);
+      if (wire.includes(badId) || wire.includes(REJECTION_MARK)) {
+        return 'fixture: rejected mixed-content call still on the wire (pi#12150 lockout)';
+      }
+      const messages = Array.isArray(request.messages) ? request.messages : [];
+      if (messages[messages.length - 1]?.role === 'assistant') {
+        return 'fixture: assistant-prefill retry (anthropic 400)';
+      }
+      return undefined;
+    };
+    let handle: AgentSessionHandle | undefined;
+    const offset = seenRequests.length;
+    try {
+      handle = await new PiAgent(deps).startSession({ sessionId: 'reject-mixed-12150',
+        workingDir: root, model: 'pi-test-model', permissionMode: 'bypassPermissions' });
+      scriptedResponses.push(
+        anthropicMixedToolUseBody('codemode', {}, badId),
+        anthropicStreamBody('MIXED_REJECT_12150_DONE'),
+      );
+      const events: AgentEvent[] = [];
+      const done = (async () => { for await (const event of handle!.events()) {
+        events.push(event);
+        if (event.type === 'done') return;
+      } })();
+      await handle.send({ type: 'user', content: 'Run codemode once.' });
+      await done;
+      expect(events.filter(event => event.type === 'error')).toEqual([]);
+      expect(JSON.stringify(events)).toContain('MIXED_REJECT_12150_DONE');
+      const requests = seenRequests.slice(offset).map(request => JSON.parse(request.body));
+      expect(requests).toHaveLength(2);
+      expect(JSON.stringify(requests[1])).not.toContain(badId);
+      expect(JSON.stringify(requests[1])).not.toContain(REJECTION_MARK);
+      expect(JSON.stringify(requests[1])).toContain('The previous codemode call was rejected');
+      expect(requests[1].messages.at(-1).role).toBe('user');
+      expect(JSON.stringify(requests[1])).toContain('Run codemode once.');
+    } finally {
+      await handle?.close();
+      validateRequest = undefined;
+      scriptedResponses.length = 0;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('restores a Gemini thought signature when a rejected parallel call was first (pi#12150)', { timeout: 120_000 }, async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'pi-reject-gemini-signed-12150-'));
+    const fixture = path.join(root, 'fixture.txt');
+    writeFileSync(fixture, 'fixture');
+    const pkg = syntheticCodemodePackage(root);
+    const deps = buildDeps();
+    deps.resolvePiAgentHome = () => path.join(root, 'agent');
+    deps.resolvePiNativePackagePaths = async () => [pkg];
+    deps.preparePiExtraSpawnConfig = async () => ({ mcpEnv: { HOME: root, USERPROFILE: root, PI_OFFLINE: '1' } });
+    deps.capabilityAdditions = {
+      availableModels: [
+        ...(deps.capabilityAdditions?.availableModels ?? []),
+        { id: 'google/gemini-3-pro', displayName: 'Gemini 3 Pro', contextWindow: 1_000_000,
+          efforts: [], defaultEffort: null },
+      ],
+    };
+    deps.resolvePiGatewayModelSpec = () => ({ api: 'google-generative-ai' });
+    const badCallId = 'call_google_reject_12150';
+    const okCallId = 'call_google_ok_12150';
+    const signature = 'c2lnbmF0dXJlX2JhZA==';
+    const REJECTION_MARK = 'Validation failed for tool "codemode"';
+    validateRequest = request => {
+      const wire = JSON.stringify(request);
+      if (wire.includes(badCallId) || wire.includes(REJECTION_MARK)) {
+        return 'fixture: rejected Gemini call still on the wire (pi#12150 lockout)';
+      }
+      const modelTurn = Array.isArray(request.contents)
+        ? request.contents.find((turn: any) => turn?.role === 'model'
+          && turn.parts?.some((part: any) => part?.functionCall?.id === okCallId))
+        : undefined;
+      if (!modelTurn) return undefined;
+      const survivingCall = modelTurn.parts.find((part: any) => part?.functionCall?.id === okCallId);
+      if (survivingCall?.thoughtSignature !== 'skip_thought_signature_validator') {
+        return 'fixture: signed Gemini parallel batch lost its thought signature';
+      }
+      return undefined;
+    };
+    let handle: AgentSessionHandle | undefined;
+    const offset = seenRequests.length;
+    try {
+      handle = await new PiAgent(deps).startSession({ sessionId: 'reject-gemini-signed-12150',
+        workingDir: root, model: 'google/gemini-3-pro', permissionMode: 'bypassPermissions' });
+      scriptedResponses.push(
+        googleStreamBody([
+          { text: 'trying' },
+          { functionCall: { id: badCallId, name: 'codemode', args: {} }, thoughtSignature: signature },
+          { functionCall: { id: okCallId, name: 'read', args: { path: fixture } } },
+        ]),
+        googleStreamBody([{ text: 'GOOGLE_REJECT_12150_DONE' }]),
+      );
+      const events: AgentEvent[] = [];
+      const done = (async () => { for await (const event of handle!.events()) {
+        events.push(event);
+        if (event.type === 'done') return;
+      } })();
+      await handle.send({ type: 'user', content: 'Run codemode and read the fixture.' });
+      await done;
+      expect(events.filter(event => event.type === 'error')).toEqual([]);
+      expect(JSON.stringify(events)).toContain('GOOGLE_REJECT_12150_DONE');
+      const requests = seenRequests.slice(offset).map(request => JSON.parse(request.body));
+      expect(requests).toHaveLength(2);
+      const wire = JSON.stringify(requests[1]);
+      expect(wire).not.toContain(badCallId);
+      expect(wire).not.toContain(REJECTION_MARK);
+      expect(wire).toContain(okCallId);
+      expect(wire).toContain('skip_thought_signature_validator');
+    } finally {
+      await handle?.close();
+      validateRequest = undefined;
+      scriptedResponses.length = 0;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps a 40-char prefix success on 64-char bounded Chat and across Responses switch when a 44-char call is rejected (pi#12150)', { timeout: 120_000 }, async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'pi-reject-chat-prefix-12150-'));
+    const fixture = path.join(root, 'validator-log.txt');
+    const echoedLog = 'Validation failed for tool "read":\n  - path: missing\n\nReceived arguments:\n{}';
+    writeFileSync(fixture, echoedLog);
+    const shortId = 'call_' + 'b'.repeat(35);
+    const longId = shortId + '_suf';
+    const deps = buildDeps();
+    deps.resolvePiAgentHome = () => path.join(root, 'agent');
+    deps.preparePiExtraSpawnConfig = async () => ({ mcpEnv: { HOME: root, USERPROFILE: root, PI_OFFLINE: '1' } });
+    deps.resolvePiNativeProviders = async () => ({
+      providers: [{ id: 'chat-prefix-gateway', name: 'Chat prefix gateway', baseUrl: endpoint,
+        api: 'openai-completions', apiKeyEnvVar: 'CINDY_PI_CHAT_PREFIX_KEY',
+        models: [
+          { id: 'gpt-chat-64', name: 'gpt-chat-64', reasoning: false, contextWindow: 200_000,
+            compat: { supportsStore: false, maxToolCallIdLength: 64 } },
+          { id: 'gpt-resp', name: 'gpt-resp', api: 'openai-responses' as const,
+            reasoning: false, contextWindow: 200_000 },
+        ] }],
+      env: { CINDY_PI_CHAT_PREFIX_KEY: 'test-only-key' },
+    });
+    const chatCalls = (calls: Array<{ id: string; args: Record<string, unknown> }>) => [
+      { choices: [{ index: 0, delta: { role: 'assistant', tool_calls: calls.map((call, index) => ({
+        index, id: call.id, type: 'function',
+        function: { name: 'read', arguments: JSON.stringify(call.args) },
+      })) }, finish_reason: null }] },
+      { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+    ].map(chunk => `data: ${JSON.stringify({ id: 'chat-prefix', object: 'chat.completion.chunk',
+      created: 1, model: 'gpt-chat-64', ...chunk })}\n\n`).join('') + 'data: [DONE]\n\n';
+    let handle: AgentSessionHandle | undefined;
+    const offset = seenRequests.length;
+    try {
+      handle = await new PiAgent(deps).startSession({ sessionId: 'reject-chat-prefix-12150',
+        workingDir: root, model: 'gpt-chat-64', providerId: 'chat-prefix-gateway',
+        permissionMode: 'bypassPermissions' });
+      scriptedResponses.push(
+        chatCalls([{ id: longId, args: {} }]),
+        chatCalls([{ id: shortId, args: { path: fixture } }]),
+        chatCompletionsStreamBody('CHAT_PREFIX_DONE', 'gpt-chat-64'),
+        responsesStreamBody('SWITCH_RESPONSES_DONE', 'gpt-resp'),
+      );
+      const send = async (prompt: string) => {
+        const events: AgentEvent[] = [];
+        const done = (async () => { for await (const event of handle!.events()) {
+          if (event.type === 'error') throw new Error(JSON.stringify(event.data));
+          events.push(event);
+          if (event.type === 'done') return;
+        } })();
+        await handle!.send({ type: 'user', content: prompt });
+        await done;
+        return events;
+      };
+      const turn1 = await send('Read the validator log fixture.');
+      expect(JSON.stringify(turn1)).toContain('CHAT_PREFIX_DONE');
+      await handle.setModel?.('gpt-resp', { providerId: 'chat-prefix-gateway' });
+      const turn2 = await send('Summarize the file.');
+      expect(JSON.stringify(turn2)).toContain('SWITCH_RESPONSES_DONE');
+      const requests = seenRequests.slice(offset).map(request => JSON.parse(request.body));
+      expect(requests).toHaveLength(4);
+      expect(JSON.stringify(requests[1])).not.toContain(longId);
+      expect(JSON.stringify(requests[1])).toContain('The previous read call was rejected');
+      expect(JSON.stringify(requests[2])).not.toContain(longId);
+      expect(JSON.stringify(requests[2])).toContain(shortId);
+      expect(JSON.stringify(requests[2])).toContain('Received arguments:');
+      expect(JSON.stringify(requests[3])).not.toContain(longId);
+      expect(JSON.stringify(requests[3])).toContain(shortId);
+      expect(JSON.stringify(requests[3])).not.toContain('The previous');
+    } finally {
+      await handle?.close();
+      validateRequest = undefined;
+      scriptedResponses.length = 0;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('preserves Google off capability through native requests and thinking toggles', { timeout: 30_000 }, async () => {
     const deps = buildDeps();
     const model = 'google/gemini-4-argon';
@@ -557,8 +1175,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       workingDir: agentHome, model, providerId: 'xd', thinkingEnabled: false,
       permissionMode: 'bypassPermissions' });
     try {
-      // Off is unsupported by this model. Preserve native Pi's lowest-legal-level
-      // behavior, without claiming that LOW truly turns model reasoning off.
       for (const level of ['off', 'medium', 'high', 'low', 'off'] as const) {
         if (level === 'off') await handle.setThinkingEnabled!(false);
         else { await handle.setEffort!(level); await handle.setThinkingEnabled!(true); }
@@ -577,7 +1193,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         expect(events.some(event => event.type === 'error')).toBe(false);
         expect(events.some(event => event.type === 'text')).toBe(true);
       }
-      // Off remains a real native capability on budget-based Google models.
       await handle.setModel!('google/gemini-2.5-flash', { providerId: 'xd', thinkingEnabled: false });
       const offset = seenRequests.length;
       const done = (async () => { for await (const event of handle.events()) if (event.type === 'done') break; })();
@@ -588,8 +1203,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     } finally { await handle.close(); }
   });
 
-  // Integration: execute the public ExtensionAPI through the real shipped
-  // bridge, not a replacement RPC or a host-side approximation of active tools.
   it('reads and changes the native tool catalog through the existing bridge command', { timeout: 30_000 }, async () => {
     const handle = await new PiAgent(buildDeps()).startSession({ sessionId: 'native-tool-catalog', workingDir: agentHome,
       model: 'pi-test-model', permissionMode: 'bypassPermissions' });
@@ -605,10 +1218,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     } finally { await handle.close(); }
   });
 
-  // Tool lifecycle contract, integration: injected input must execute through
-  // native permissions, then the supported result replacement reaches the model.
-  // Existing model-request tests cannot prove either native tool hook is wired.
-  // Minimal failure: read the original path instead of the transformed path.
   it.each(['transform', 'deny', 'post-deny', 'prototype-input'] as const)('native plugin tool hooks: %s', { timeout: 20_000 }, async mode => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-tool-lifecycle-'));
     const fixture = path.join(workingDir, 'actual.txt');
@@ -651,8 +1260,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       }
     } finally { rmSync(workingDir, { recursive: true, force: true }); scriptedResponses.length = 0; }
   });
-  // Runtime control contract, integration: tool continuations must route again;
-  // payload changes reach HTTP, and a later unselected send preserves the baseline.
   it('routes and transforms each selected model request across a real tool continuation', { timeout: 30_000 }, async () => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-request-control-'));
     const fixtureFile = path.join(workingDir, 'fixture.txt');
@@ -661,6 +1268,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     let handle: AgentSessionHandle | undefined;
     let selections = 0;
     let payloads = 0;
+    const identities: ModelRequestIdentity[] = [];
     try {
       scriptedResponses.push(anthropicToolUseBody('read', { path: fixtureFile }), anthropicStreamBody('controlled', 'pi-test-small-model'));
       handle = await new PiAgent(buildDeps()).startSession({ sessionId: 'request-control', workingDir,
@@ -677,20 +1285,34 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
               return { route: { providerId: 'xd', model: selections === 1 ? 'pi-test-model' : 'pi-test-small-model' } };
             }
             payloads++;
+            expect(input.requestIdentity).toMatchObject({ requestId: expect.any(String), requestStartedAt: expect.any(Number) });
+            identities.push(input.requestIdentity!);
             return { request: { ...input.request, max_tokens: 1234,
               messages: [...input.request!.messages as unknown[], { role: 'user', content: 'Plugin reference material' }] } };
           },
         } : undefined);
-        expect((await done)?.data).toMatchObject({ status: 'completed' });
+        const result = (await done)?.data;
+        expect(result).toMatchObject({ status: 'completed' });
+        const { usage } = result as { usage: { segments: Array<{ [MODEL_REQUEST_USAGE]?: ModelRequestIdentity }> } };
+        expect(usage.segments.map(row => row[MODEL_REQUEST_USAGE])).toEqual(selected ? identities : [undefined]);
       };
       await send(true);
       expect(selections).toBe(2);
       expect(payloads).toBe(2);
+      expect(new Set(identities.map(item => item.requestId)).size).toBe(2);
       await send(false);
       const bodies = seenRequests.slice(before).map(row => JSON.parse(row.body));
+      for (const { requestId } of identities) expect(JSON.stringify(bodies)).not.toContain(requestId);
       expect(bodies.map(body => body.model)).toEqual(['pi-test-model', 'pi-test-small-model', 'pi-test-model']);
       expect(JSON.stringify(bodies[1].messages)).toContain('"type":"tool_result"');
-      expect(bodies.map(body => body.system)).toEqual([bodies[0].system, bodies[0].system, bodies[0].system]);
+      const routerIdentity = '<model>\nYou are powered by the model Selected task routing (id: selected-task, provider: cindy-runtime-router).\n</model>';
+      const restoredIdentity = '<model>\nYou are powered by the model Pi Test Model (id: pi-test-model, provider: cindy).\n</model>';
+      const controlledSystem = bodies[0].system as Array<{ type: string; text: string }>;
+      expect(controlledSystem.filter(block => block.text.includes(routerIdentity))).toHaveLength(1);
+      expect(bodies[1].system).toEqual(controlledSystem);
+      expect(bodies[2].system).toEqual(controlledSystem.map(block => ({
+        ...block, text: block.text.replace(routerIdentity, restoredIdentity),
+      })));
       expect(bodies.map(body => body.tools)).toEqual([bodies[0].tools, bodies[0].tools, bodies[0].tools]);
       expect(bodies.slice(0, 2).every(body => body.max_tokens === 1234 &&
         body.messages.at(-1).content === 'Plugin reference material')).toBe(true);
@@ -704,9 +1326,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
-  // Review regression, integration: a selected task must preserve later effort
-  // changes and thinking-off, including the first send after deselection. The
-  // existing routing case only used a non-reasoning model with unchanged effort.
   it('preserves current thinking preferences across selected and unselected requests', { timeout: 30_000 }, async () => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-control-thinking-'));
     const deps = buildDeps();
@@ -747,9 +1366,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
-  // Review regression, integration: valid large history exceeds the outbound
-  // JSONL frame limit. The host must receive a bounded failure and settle using
-  // task policy; the former small-body fixture could not observe the lost frame.
   it('handles oversized selected request bodies without waiting on a discarded RPC frame', { timeout: 30_000 }, async () => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-control-large-'));
     const deps = buildDeps();
@@ -757,7 +1373,8 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       contextWindow: 20_000_000, efforts: [], defaultEffort: null }] };
     let handle: AgentSessionHandle | undefined;
     const before = seenRequests.length;
-    const payloads: unknown[] = [];
+    const payloads: ModelRequestInput[] = [];
+    const text = 'x'.repeat(17 * 1024 * 1024);
     try {
       handle = await new PiAgent(deps).startSession({ sessionId: 'control-large', workingDir,
         model: 'pi-test-model', permissionMode: 'bypassPermissions' });
@@ -765,24 +1382,34 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         if (event.type === 'error') throw new Error(JSON.stringify(event.data));
         if (event.type === 'done') return event;
       } })();
-      await handle.send({ type: 'user', content: 'x'.repeat(17 * 1024 * 1024) }, {
+      await handle.send({ type: 'user', content: text }, {
         [MODEL_REQUEST_CONTROL]: async input => {
-          if (input.phase === 'payload') payloads.push(input);
-          return {};
+          if (input.phase !== 'payload') return {};
+          payloads.push(input);
+          return { request: { ...input.request, max_tokens: 1234 } };
         },
       });
       expect((await done)?.data).toMatchObject({ status: 'completed' });
-      expect(payloads).toEqual([expect.objectContaining({ phase: 'payload', failure: 'request-too-large' })]);
-      expect(JSON.stringify(payloads).length).toBeLessThan(1024);
-      expect(seenRequests.slice(before)).toHaveLength(1);
+      expect(payloads).toHaveLength(1);
+      const projected = payloads[0]!;
+      const retained = projected.retained?.find(item => item.chars === text.length);
+      expect(retained?.token).toMatch(/^[0-9a-f]{16}$/);
+      expect(projected.failure).toBeUndefined();
+      expect(projected.request?.messages).toMatchObject([
+        { role: 'user', content: [{ type: 'text', text: '__cindy_retained__:' + retained!.token }] },
+      ]);
+      expect(Buffer.byteLength(JSON.stringify(projected))).toBeLessThan(1024 * 1024);
+      const requests = seenRequests.slice(before);
+      expect(requests).toHaveLength(1);
+      const body = JSON.parse(requests[0]!.body);
+      expect(body.max_tokens).toBe(1234);
+      expect(body.messages[0].content[0].text === text).toBe(true);
     } finally {
       await handle?.close();
       rmSync(workingDir, { recursive: true, force: true });
     }
   });
 
-  // Runtime skip, integration: cancel native dispatch rather than emitting a
-  // successful answer or a retryable provider error. The gateway sees no HTTP.
   it('settles a selected request skip as cancelled without dispatching HTTP', { timeout: 30_000 }, async () => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-request-skip-'));
     const before = seenRequests.length;
@@ -805,8 +1432,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
-  // #11302, integration: command-discovery tests do not inspect what the
-  // provider receives when Pi includes the bundled Learn catalog on a normal turn.
   it('keeps Learn commands out of the native catalog while preserving user input and explicit invocation', { timeout: 30_000 }, async () => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-learn-catalog-'));
     const skill = path.join(REPO_ROOT, 'apps/desktop/resources/system-skills/learn/SKILL.md');
@@ -847,8 +1472,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
-  // Integration: the native before_agent_start tail preserves the exact prefix.
-  // A near-budget fragment also exercises file handoff instead of inline argv/env.
   it('appends selected static fragments to the actual system request with the fixed prefix intact', { timeout: 30_000 }, async () => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-static-prompt-'));
     const systems: string[] = [];
@@ -877,9 +1500,68 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     } finally { rmSync(workingDir, { recursive: true, force: true }); }
   });
 
-  // #9803 regression, integration: App rebuilds the native session when the
-  // selected static fragments change. Fresh-only coverage misses switch_session
-  // reinitializing extensions before the next real provider request.
+  it('compresses real Pi skill descriptions while preserving task prompts and reading the original skill', { timeout: 60_000 }, async () => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-skill-budget-real-'));
+    const shortPath = path.join(workingDir, '.agents', 'skills', 'short-skill', 'SKILL.md');
+    const longPath = path.join(workingDir, '.agents', 'skills', 'long-skill', 'SKILL.md');
+    mkdirSync(path.dirname(shortPath), { recursive: true });
+    mkdirSync(path.dirname(longPath), { recursive: true });
+    const shortBody = 'Short skill body that stays unchanged.';
+    const longDescription = 'Long skill with &amp; &apos; &lt; &gt; and 😀. ' + 'Bilingual 中文内容 '.repeat(30);
+    const longBody = '完整技能正文：' + 'Do not rewrite this body. '.repeat(30) + '😀 & < >';
+    writeFileSync(shortPath, `---\nname: short-skill\ndescription: Short skill\n---\n${shortBody}`);
+    writeFileSync(longPath, `---\nname: long-skill\ndescription: "${longDescription}"\n---\n${longBody}`);
+    const deps = buildDeps();
+    deps.getManagedSkills = async () => [
+      { kind: 'agent-skill', name: 'short-skill', path: shortPath, source: 'skill', enabled: true, claudeCommandName: 'short-skill' },
+      { kind: 'agent-skill', name: 'long-skill', path: longPath, source: 'skill', enabled: true, claudeCommandName: 'long-skill' },
+    ];
+    let handle: AgentSessionHandle | undefined;
+    const taskPrompt = 'taskSystemPrompt REAL INTEGRATION';
+    const before = seenRequests.length;
+    try {
+      scriptedResponses.push(anthropicToolUseBody('read', { path: longPath }), anthropicStreamBody('read complete'));
+      handle = await new PiAgent(deps).startSession({
+        sessionId: 'skill-budget-real', workingDir, model: 'pi-test-model', permissionMode: 'bypassPermissions',
+        [TASK_SYSTEM_PROMPT]: taskPrompt,
+      });
+      const done = (async () => { for await (const event of handle!.events()) {
+        if (event.type === 'error') throw new Error(JSON.stringify(event.data));
+        if (event.type === 'done') return;
+      } })();
+      await handle.send({ type: 'user', content: 'Read the long skill and report its contents.' });
+      await done;
+      const requests = seenRequests.slice(before).map(request => JSON.parse(request.body));
+      expect(requests.length).toBeGreaterThanOrEqual(2);
+      const system = typeof requests[0].system === 'string' ? requests[0].system
+        : requests[0].system.map((block: { text: string }) => block.text).join('\n');
+      expect(system).toContain(taskPrompt);
+      expect(system).toMatch(/<name>short-skill<\/name>\s*<description>Short skill<\/description>/);
+      const long = system.match(/<name>long-skill<\/name>\s*<description>(.*?)<\/description>/s)?.[1];
+      expect(long).toBeTruthy();
+      expect(long!.endsWith('…')).toBe(true);
+      const decoded = long!.replace(/&(#(?:x[0-9a-f]+|[0-9]+)|amp|lt|gt|quot|apos);/giu, (match: string, entity: string) => {
+        if (entity === 'amp') return '&';
+        if (entity === 'lt') return '<';
+        if (entity === 'gt') return '>';
+        if (entity === 'quot') return '"';
+        if (entity === 'apos') return "'";
+        const radix = entity[1]?.toLowerCase() === 'x' ? 16 : 10;
+        return String.fromCodePoint(Number.parseInt(entity.slice(radix === 16 ? 2 : 1), radix));
+      });
+      expect(Array.from(decoded).length).toBeLessThanOrEqual(160);
+      expect(long).not.toMatch(/&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-f]+);)/iu);
+      expect(long).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u);
+      expect(system).toContain(`<location>${longPath}</location>`);
+      expect(JSON.stringify(requests[1].messages)).toContain(longBody);
+      expect(readFileSync(longPath, 'utf8')).toContain(longBody);
+    } finally {
+      await handle?.close();
+      scriptedResponses.length = 0;
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
   it('restores static fragments after selecting, deselecting and reselecting on resumed history', { timeout: 30_000 }, async () => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-static-prompt-reselect-'));
     const runtimeHome = path.join(workingDir, 'runtime');
@@ -912,7 +1594,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         systems.push(system);
         expect(system.includes(fragment), 'turn ' + systems.length).toBe(selected);
         expect(JSON.stringify(body.messages)).not.toContain(fragment);
-        // Resume must retain the earlier turns rather than silently starting fresh.
         expect(body.messages.filter((message: { role: string }) => message.role === 'user')).toHaveLength(systems.length);
         resumeSessionId = handle.id;
         await handle.close();
@@ -928,9 +1609,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
-  // #8887, integration: the real runtime generates the retry lifecycle after
-  // a completed tool request, a real HTTP 502 and successful recovery.
-  it('preserves paid request usage across a real native 502 retry', { timeout: 60_000 }, async () => {
+  it.each([false, true])('preserves paid request usage across a real native 502 retry (control=%s)', { timeout: 60_000 }, async controlled => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-usage-retry-'));
     const fixtureFile = path.join(workingDir, 'fixture.txt');
     writeFileSync(fixtureFile, 'fixture');
@@ -949,14 +1628,115 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           if (event.type === 'done') break;
         }
       })();
-      await handle.send({ type: 'user', content: 'Read fixture.txt and reply.' });
+      const payloads: ModelRequestIdentity[] = [];
+      await handle.send({ type: 'user', content: 'Read fixture.txt and reply.' }, controlled ? {
+        [MODEL_REQUEST_CONTROL]: async input => {
+          if (input.phase === 'payload') payloads.push(input.requestIdentity!);
+          return {};
+        },
+      } : undefined);
       await collected;
       expect(seenRequests.length - startRequests).toBe(3);
-      const usage = (events.find(e => e.type === 'done')!.data as { usage: { inputTokens: number; settlementId: string } }).usage;
+      const usage = (events.find(e => e.type === 'done')!.data as { usage: {
+        inputTokens: number; settlementId: string; segments: { inputTokens: number; [MODEL_REQUEST_USAGE]?: ModelRequestIdentity }[];
+      } }).usage;
       expect(usage.inputTokens).toBe(84);
+      const paid = usage.segments.filter(row => row.inputTokens > 0);
+      if (controlled) {
+        expect(payloads.length).toBeGreaterThanOrEqual(2);
+        expect(payloads[0].requestId).not.toBe(payloads.at(-1)!.requestId);
+      }
+      expect(paid.map(row => row[MODEL_REQUEST_USAGE])).toEqual([payloads[0], payloads.at(-1)]);
       const live = events.filter(e => e.type === 'account_usage');
       expect(live.length).toBeGreaterThanOrEqual(2);
       expect(live.every(e => (e.data as { usage: { settlementId: string } }).usage.settlementId === usage.settlementId)).toBe(true);
+    } finally {
+      await handle?.close();
+      scriptedResponses.length = 0;
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { status: 400, type: 'invalid_request_error', message: 'Upstream request failed: [invalid_request_error] decoded body exceeds 50331648 bytes', attempts: 1, oversized: true },
+    { status: 400, type: 'invalid_request_error', message: 'Upstream request failed: BadRequest.TooLarge', attempts: 1, oversized: true },
+    { status: 400, type: 'invalid_request_error', message: 'Upstream request failed: Exceeded limit on max bytes to request body: 16777216', attempts: 1, oversized: true },
+    { status: 400, type: 'invalid_request_error', message: 'Upstream request failed: Failed to buffer the request body: length limit exceeded', attempts: 1, oversized: true },
+    { status: 400, type: 'invalid_request_error', message: 'invalid parameter', attempts: 2, oversized: false },
+    { status: 413, type: 'invalid_request_error', message: 'length limit exceeded', attempts: 1, oversized: true },
+    { status: 413, type: 'invalid_request_error', message: 'Upstream request failed: length limit exceeded', attempts: 1, oversized: true },
+  ])('handles a provider rejection without ordinary retries for body limits ($status $message)', { timeout: 30_000 }, async ({
+    status, type, message, attempts, oversized,
+  }) => {
+    const deps = buildDeps();
+    deps.resolvePiGatewayModelApi = () => 'openai-completions';
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-body-limit-'));
+    const offset = seenRequests.length;
+    let handle: AgentSessionHandle | undefined;
+    let entryId: string | undefined;
+    const prompt = { type: 'user' as const, content: 'Small synthetic prompt.' };
+    try {
+      handle = await new PiAgent(deps).startSession({
+        sessionId: 'body-limit-probe', workingDir, model: 'pi-test-model', permissionMode: 'bypassPermissions',
+      });
+      scriptedResponses.push(...Array.from({ length: 5 }, () => ({ status, type, message })));
+      const events: AgentEvent[] = [];
+      const collectDone = async (session: AgentSessionHandle) => {
+        for await (const event of session.events()) {
+          events.push(event);
+          if (event.type === 'done') return event.data;
+        }
+      };
+      const done = collectDone(handle);
+      await handle.send(prompt, { onTranscriptUserEntry: id => { entryId = id; } });
+      const outcome = await done;
+      expect(seenRequests.slice(offset)).toHaveLength(attempts);
+      expect(outcome).toMatchObject({ status: 'failed' });
+      expect(entryId).toBeTruthy();
+      if (oversized) {
+        const reportedError = events.find(event => event.type === 'error')?.data as { message?: string } | undefined;
+        expect(reportedError?.message).toContain(String(status));
+        expect(reportedError?.message).toContain(message.replace(/^Upstream request failed:\s*/, ''));
+        await expect(handle.send(prompt, { retryTranscriptUserEntryId: entryId })).rejects.toThrow(
+          /PI_REQUEST_BODY_RECOVERY_EXHAUSTED/,
+        );
+        expect(seenRequests.slice(offset)).toHaveLength(attempts);
+      } else {
+        scriptedResponses.length = 0;
+        const retryDone = collectDone(handle);
+        await handle.send(prompt, { retryTranscriptUserEntryId: entryId });
+        expect(await retryDone).toMatchObject({ status: 'completed' });
+        expect(seenRequests.slice(offset)).toHaveLength(attempts + 1);
+      }
+    } finally {
+      await handle?.close();
+      scriptedResponses.length = 0;
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
+  it('still allows real native retry for a 502 mentioning a body limit', { timeout: 60_000 }, async () => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-usage-502-body-'));
+    const offset = seenRequests.length;
+    let handle: AgentSessionHandle | undefined;
+    try {
+      scriptedResponses.push(
+        { status: 502, message: 'Upstream request failed: BadRequest.TooLarge' },
+        anthropicStreamBody('recovered-502'),
+      );
+      handle = await new PiAgent(buildDeps()).startSession({
+        sessionId: 'usage-502-body-text', workingDir, model: 'pi-test-model', permissionMode: 'bypassPermissions',
+      });
+      const events: AgentEvent[] = [];
+      const done = (async () => {
+        for await (const event of handle!.events()) {
+          events.push(event);
+          if (event.type === 'done') return event.data;
+        }
+      })();
+      await handle.send({ type: 'user', content: 'Say recovered.' });
+      expect(await done).toMatchObject({ status: 'completed' });
+      expect(seenRequests.slice(offset)).toHaveLength(2);
     } finally {
       await handle?.close();
       scriptedResponses.length = 0;
@@ -991,7 +1771,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       await handle.setFastMode!(true);
       await send();
       await handle.setFastMode!(false);
-      // Replaying an earlier enabled snapshot cannot restore host Fast intent.
       writeFileSync(legacyFile, JSON.stringify({ fast: true, models: [{ provider: 'fast-relay', id: 'gpt-6-sol' }] }));
       await send();
       const bodies = seenRequests.slice(before).map(request => JSON.parse(request.body));
@@ -1004,11 +1783,21 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
-  // #10198, integration: PiAgent's real native compactor must publish a lower
-  // running watermark before the next tool, and resume from its compacted history.
-  // Translator fixtures inject compaction_end; the existing native tests only
-  // cover policy changes/no-op compaction. Two history spans allow a native cut
-  // outside its default keep-recent budget; a tool turn then exceeds the threshold.
+  async function sendCompletedTurn(handle: AgentSessionHandle, content: string) {
+    const events: AgentEvent[] = [];
+    const done = (async () => {
+      for await (const event of handle.events()) {
+        events.push(event);
+        if (event.type === 'done') break;
+      }
+    })();
+    await handle.send({ type: 'user', content });
+    await done;
+    expect(events.filter(event => event.type === 'error')).toEqual([]);
+    expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'completed' } });
+    return events;
+  }
+
   it('publishes native automatic compaction usage before continuing tools and resumes compacted history',
     { timeout: 30_000 }, async () => {
       const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-compact-usage-'));
@@ -1022,24 +1811,10 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       let handle: AgentSessionHandle | undefined;
       const options = { sessionId: 'native-compact-usage', workingDir,
         model: 'pi-test-model', permissionMode: 'bypassPermissions' as const };
-      const send = async (content: string) => {
-        const events: AgentEvent[] = [];
-        const done = (async () => {
-          for await (const event of handle!.events()) {
-            events.push(event);
-            if (event.type === 'done') break;
-          }
-        })();
-        await handle!.send({ type: 'user', content });
-        await done;
-        expect(events.filter(event => event.type === 'error')).toEqual([]);
-        expect(events.at(-1)).toMatchObject({ type: 'done', data: { status: 'completed' } });
-        return events;
-      };
       try {
         handle = await agent.startSession(options);
-        await send('OLD_HISTORY_TO_SUMMARIZE '.repeat(1_920));
-        await send('RECENT_HISTORY '.repeat(3_200));
+        await sendCompletedTurn(handle, 'OLD_HISTORY_TO_SUMMARIZE '.repeat(1_920));
+        await sendCompletedTurn(handle, 'RECENT_HISTORY '.repeat(3_200));
         const summary = '## Goal\nCOMPACT_HISTORY_CANARY: read fixture.txt, then write continued.txt.';
         const before = seenRequests.length;
         scriptedResponses.push(
@@ -1049,7 +1824,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
             { toolCallId: 'toolu_after_compaction' }),
           anthropicStreamBody('finished after compaction'),
         );
-        const events = await send('Read fixture.txt, then write continued.txt.');
+        const events = await sendCompletedTurn(handle, 'Read fixture.txt, then write continued.txt.');
         const boundaryIndex = events.findIndex(event => event.type === 'compact_boundary');
         expect(boundaryIndex).toBeGreaterThanOrEqual(0);
         const boundary = events[boundaryIndex]!;
@@ -1077,7 +1852,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         expect(handle.id).toBe(nativeId);
         expect(handle.getUsageSnapshot().contextWindow).toBe(32_000);
         const resumedRequest = seenRequests.length;
-        await send('Continue using the saved summary.');
+        await sendCompletedTurn(handle, 'Continue using the saved summary.');
         expect(seenRequests[resumedRequest]!.body).toContain('COMPACT_HISTORY_CANARY');
         expect(seenRequests[resumedRequest]!.body).not.toContain('OLD_HISTORY_TO_SUMMARIZE');
       } finally {
@@ -1086,6 +1861,120 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         rmSync(workingDir, { recursive: true, force: true });
       }
     });
+
+  it('keeps cross-window model switches hot and applies each routed window reserve before compaction', { timeout: 60_000 }, async () => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-router-window-reserve-'));
+    const deps = buildDeps();
+    deps.capabilityAdditions = {
+      ...deps.capabilityAdditions,
+      availableModels: (deps.capabilityAdditions?.availableModels ?? []).map(model => ({
+        ...model,
+        contextWindow: model.id === 'pi-test-model' ? 32_000 : 20_000,
+      })),
+    };
+    deps.runtimeConfig.piAutoCompactThresholdPct = 75;
+    const agent = new PiAgent(deps);
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await agent.startSession({
+        sessionId: 'router-window-reserve', workingDir, model: 'pi-test-model',
+        providerId: 'xd', permissionMode: 'bypassPermissions',
+      });
+      const nativeId = handle.id;
+      const sendTurn = async (
+        content: string,
+        usage: { inputTokens?: number; outputTokens?: number },
+        route?: string,
+      ) => {
+        scriptedResponses.push(anthropicStreamBody(
+          `reply ${content}`, route ?? 'pi-test-model', usage,
+        ));
+        return sendCompletedTurn(handle!, content);
+      };
+      const controlledSend = async (
+        content: string,
+        usage: { inputTokens?: number; outputTokens?: number },
+        route?: string,
+        extraResponses: string[] = [],
+      ) => {
+        scriptedResponses.push(
+          anthropicStreamBody(`reply ${content}`, route ?? 'pi-test-model', usage),
+          ...extraResponses,
+        );
+        const events: AgentEvent[] = [];
+        const done = (async () => {
+          for await (const event of handle!.events()) {
+            events.push(event);
+            if (event.type === 'done') break;
+          }
+        })();
+        await handle!.send({ type: 'user', content }, {
+          [MODEL_REQUEST_CONTROL]: async input => input.phase === 'select' && route
+            ? { route: { providerId: 'xd', model: route } }
+            : {},
+        });
+        await done;
+        return events;
+      };
+      await sendTurn(`ordinary history turn ${'history detail '.repeat(2_500)}`, { inputTokens: 10_000 });
+      expect(handle.getUsageSnapshot().contextWindow).toBe(32_000);
+      expect(await handle.previewModelSwitch!('pi-test-small-model', { providerId: 'xd' }))
+        .toMatchObject({ action: 'hot' });
+      await handle.setModel!('pi-test-small-model', { providerId: 'xd' });
+      expect(handle.id).toBe(nativeId);
+      expect(handle.getUsageSnapshot().contextWindow).toBe(20_000);
+      expect(await handle.previewModelSwitch!('pi-test-model', { providerId: 'xd' }))
+        .toMatchObject({ action: 'hot' });
+      await handle.setModel!('pi-test-model', { providerId: 'xd' });
+      expect(handle.getUsageSnapshot().contextWindow).toBe(32_000);
+
+      await controlledSend('routed baseline turn', { inputTokens: 10_000 }, 'pi-test-model');
+      expect(await handle.previewModelSwitch!('pi-test-small-model', { providerId: 'xd' }))
+        .toMatchObject({ action: 'hot' });
+      await handle.setModel!('pi-test-small-model', { providerId: 'xd' });
+      expect(handle.id).toBe(nativeId);
+      expect(handle.getUsageSnapshot().contextWindow).toBe(20_000);
+      const belowSmallThreshold = await controlledSend(
+        'routed small-window below threshold', { inputTokens: 13_000 }, 'pi-test-small-model',
+      );
+      expect(belowSmallThreshold.some(event => event.type === 'compact_boundary')).toBe(false);
+      const stillBelow = await controlledSend(
+        'routed small-window still below threshold', { inputTokens: 13_000 }, 'pi-test-small-model',
+      );
+      expect(stillBelow.some(event => event.type === 'compact_boundary')).toBe(false);
+      const crossingSmallThreshold = await controlledSend(
+        'routed small-window crosses threshold', { inputTokens: 16_000 }, 'pi-test-small-model',
+        [anthropicStreamBody('SMALL_WINDOW_SUMMARY', 'pi-test-small-model')],
+      );
+      expect(crossingSmallThreshold.some(event => event.type === 'compact_boundary')).toBe(true);
+      const afterCompaction = await controlledSend(
+        'routed small-window after compaction', { inputTokens: 1_000 }, 'pi-test-small-model',
+      );
+      expect(afterCompaction.some(event => event.type === 'compact_boundary')).toBe(false);
+
+      await handle.close();
+      handle = await agent.startSession({
+        sessionId: 'router-window-reserve', workingDir, model: 'pi-test-small-model',
+        providerId: 'xd', permissionMode: 'bypassPermissions', resumeSessionId: nativeId,
+      });
+      expect(handle.id).toBe(nativeId);
+      expect(handle.getUsageSnapshot().contextWindow).toBe(20_000);
+      const resumed = await controlledSend(
+        `resumed small-window turn ${'resumed detail '.repeat(2_000)}`,
+        { inputTokens: 13_000 }, 'pi-test-small-model',
+      );
+      expect(resumed.some(event => event.type === 'compact_boundary')).toBe(false);
+      const resumedCrossing = await controlledSend(
+        'resumed small-window crosses threshold', { inputTokens: 16_000 }, 'pi-test-small-model',
+        [anthropicStreamBody('RESUMED_SMALL_WINDOW_SUMMARY', 'pi-test-small-model')],
+      );
+      expect(resumedCrossing.some(event => event.type === 'compact_boundary')).toBe(true);
+    } finally {
+      await handle?.close();
+      scriptedResponses.length = 0;
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
 
   it('applies configured windows on creation and same-history resume, then restores the default',
     { timeout: 60_000 }, async () => {
@@ -1120,8 +2009,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           await done;
           expect(events.some((event) => event.type === 'text')).toBe(true);
           expect(events.filter((event) => event.type === 'error')).toEqual([]);
-          // This is the real Pi request builder: a 1K compaction budget used to
-          // clamp max_tokens to 1, even for the very first short prompt.
           for (const request of seenRequests.slice(before)) {
             const body = JSON.parse(request.body);
             expect(body.max_tokens).toBeGreaterThan(1);
@@ -1215,15 +2102,72 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     },
   );
 
-  // #11102, integration: real Pi serializes Gemini tool history when switching
-  // models. Existing routing tests lack signed/oversized IDs and call/result pairs.
-  // Minimal failure: one >64-character Chat tool ID reused by a non-Gemini model.
+  it('keeps Luna Chat tools usable on startup and switch without changing the selected effort', { timeout: 30_000 }, async () => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-luna-chat-'));
+    const fixture = path.join(workingDir, 'fixture.txt');
+    const providerId = 'custom-chat';
+    const luna = 'gpt-6-luna';
+    const other = 'gpt-6-sol';
+    const deps = buildDeps();
+    deps.capabilityAdditions = { availableModels: [luna, other].map(id => ({
+      id, displayName: id, contextWindow: 200_000, efforts: ['low', 'max'], defaultEffort: 'low',
+    })) };
+    deps.resolvePiNativeProviders = async () => ({
+      providers: [{ id: providerId, name: 'Custom Chat', baseUrl: endpoint + '/v1',
+        api: 'openai-completions', apiKeyEnvVar: 'CINDY_PI_API_KEY',
+        models: [luna, other].map(id => ({
+          id, reasoning: true, thinkingLevelMap: { low: 'low', max: 'max' },
+        })) }],
+      env: {},
+    });
+    let handle: AgentSessionHandle | undefined;
+    const start = seenRequests.length;
+    try {
+      validateRequest = body => body.model === luna && body.reasoning_effort && body.reasoning_effort !== 'none'
+        && body.tools?.some((tool: { type: string }) => tool.type === 'function')
+        ? 'Function tools with reasoning_effort are not supported for gpt-6-luna in /v1/chat/completions.' : undefined;
+      writeFileSync(fixture, 'LUNA_READ_RESULT');
+      scriptedResponses.push([
+        { choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{ index: 0, id: 'luna-read',
+          type: 'function', function: { name: 'read', arguments: JSON.stringify({ path: fixture }) },
+        }] }, finish_reason: null }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+      ].map(chunk => `data: ${JSON.stringify({ id: 'luna-chat', object: 'chat.completion.chunk',
+        created: 1, model: luna, ...chunk })}\n\n`).join('') + 'data: [DONE]\n\n', chatCompletionsStreamBody('read complete', luna));
+      handle = await new PiAgent(deps).startSession({ sessionId: 'luna-chat', workingDir,
+        providerId, model: luna, effort: 'max', permissionMode: 'bypassPermissions' });
+      await sendCompletedTurn(handle, 'Read fixture.txt and reply briefly.');
+      expect(handle.getEffort!()).toBe('max');
+      for (const id of [other, luna, other]) {
+        await handle.setModel!(id, { providerId });
+        await sendCompletedTurn(handle, 'Reply again.');
+        expect(handle.getEffort!()).toBe('max');
+      }
+      const requests = seenRequests.slice(start);
+      expect(requests.map(row => row.url)).toEqual(Array(5).fill('/v1/chat/completions'));
+      const bodies = requests.map(row => JSON.parse(row.body));
+      expect(bodies.map(body => [body.model, body.reasoning_effort])).toEqual([
+        [luna, 'none'], [luna, 'none'], [other, 'max'], [luna, 'none'], [other, 'max'],
+      ]);
+      expect(bodies[1].messages).toContainEqual(expect.objectContaining({
+        role: 'tool', tool_call_id: 'luna-read', content: expect.stringContaining('LUNA_READ_RESULT'),
+      }));
+      for (const body of bodies) expect(body.tools).toContainEqual(expect.objectContaining({
+        type: 'function', function: expect.objectContaining({ name: 'read' }),
+      }));
+    } finally {
+      validateRequest = undefined;
+      scriptedResponses.length = 0;
+      await handle?.close();
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
   it('keeps Gemini signatures in history but bounds Chat fallback tool IDs', { timeout: 60_000 }, async () => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-call-id-'));
     const fixture = path.join(workingDir, 'fixture.txt');
     writeFileSync(fixture, 'fixture');
     const ids = ['call_' + 'a'.repeat(2000), 'call_' + 'a'.repeat(1999) + 'b', 'short_call'];
-    // A short upstream ID deliberately collides with the first hash candidate.
     ids.push('call_' + createHash('sha256').update(ids[0]).digest('hex').slice(0, 48));
     const deps = buildDeps();
     deps.resolvePiNativeProviders = async () => ({
@@ -1266,8 +2210,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       await send();
       await handle.setModel?.('production-chat', { providerId: 'call-id-gateway' });
       await send();
-      // Review #11108: wire IDs are deployment aliases, not model capabilities.
-      // Minimal regression: an aliased Gemini request with a signed long ID.
       for (const model of ['production-flash', 'gemini', 'gpt-unknown']) {
         await handle.setModel?.(model, { providerId: 'call-id-gateway' });
         await send();
@@ -1311,9 +2253,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
-  // #14523, integration: real PiAgent/official Pi → strict loopback Chat SSE →
-  // native JSONL → resume/send. Existing signed-ID tests did not cover a call
-  // ending without id/name. Keep a normal sibling and late metadata as controls.
   it.each(['empty identity', 'empty name', 'late identity', 'duplicate identity history', 'duplicate identity history reversed'])(
     'continues strict Chat after %s without rewriting history or rerunning tools',
     { timeout: 60_000 }, async scenario => {
@@ -1399,8 +2338,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         expect(native.filter(message => message.role === 'toolResult')).toHaveLength(2);
         await handle.close();
         if (duplicate) {
-          // Chat SSE coalesces equal IDs before persistence. Resume a separate
-          // synthetic legacy-history fixture instead; never rewrite Pi's file.
           const sourceId = nativeId;
           const source = original;
           const entries = original.trim().split('\n').map(line => JSON.parse(line));
@@ -1433,7 +2370,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         expect(readFileSync(nativeId, 'utf8').startsWith(original)).toBe(true);
         expect(messages(readFileSync(nativeId, 'utf8')).filter(message => message.role === 'toolResult')).toHaveLength(2);
 
-        // New valid calls still execute after recovering the old history.
         scriptedResponses.push(stream([{ role: 'assistant', tool_calls: [{ index: 0, id: 'call_new14523', type: 'function',
           function: { name: 'read', arguments: JSON.stringify({ path: fixture }) } }] }]),
         chatCompletionsStreamBody('new read complete', 'history-test'));
@@ -1464,8 +2400,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     },
   );
 
-  // #11102: existing subagent routing coverage uses Anthropic, which cannot prove
-  // Chat compat survives --no-extensions and the durable resume snapshot.
   it('inherits supportsStore false in real Chat subagents and resumed children', { timeout: 60_000 }, async () => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-child-chat-'));
     const deps = buildDeps();
@@ -1502,7 +2436,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       const first = JSON.parse(readFileSync(launches[0], 'utf8'));
       await handle.resumeBackgroundTask!(first.runId, 'continue briefly');
       expect(launches).toHaveLength(2);
-      // Real Pi/runner completion, not a unit-test timing assumption.
       await vi.waitFor(() => {
         const status = JSON.parse(readFileSync(path.join(path.dirname(launches[1]), 'status.json'), 'utf8'));
         expect(status.state).toBe('completed');
@@ -1511,6 +2444,127 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       const children = requests.filter(request => JSON.stringify(request.messages).includes('You are a scout subagent.'));
       expect(children).toHaveLength(2);
       expect(requests.every(request => !('store' in request))).toBe(true);
+    } finally {
+      await handle?.close();
+      scriptedResponses.length = 0;
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
+  it('compacts a small native window between a large read and the next model request', { timeout: 60_000 }, async () => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-small-window-'));
+    const file = path.join(workingDir, 'fixture.txt');
+    writeFileSync(file, 'tool payload '.repeat(2_747));
+    const model = 'small-model';
+    const deps = buildDeps();
+    deps.runtimeConfig.piAutoCompactThresholdPct = 60;
+    deps.resolvePiNativeProviders = async () => ({
+      providers: [{ id: 'small-window', name: 'Small Window', baseUrl: endpoint,
+        api: 'openai-completions', apiKeyEnvVar: 'CINDY_PI_SMALL_TEST_KEY',
+        models: [{ id: model, name: 'Small Model', reasoning: false, contextWindow: 32_768 }],
+      }],
+      env: { CINDY_PI_SMALL_TEST_KEY: 'test-only-key' },
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await new PiAgent(deps).startSession({ sessionId: 'small-window', workingDir,
+        model, providerId: 'small-window', permissionMode: 'bypassPermissions' });
+      scriptedResponses.push(chatCompletionsStreamBody('ok', model, 11_500), chatCompletionsStreamBody('ok', model, 17_300));
+      await sendCompletedTurn(handle, 'EARLY_CANARY ' + 'first message '.repeat(2_000));
+      await sendCompletedTurn(handle, 'last message '.repeat(1_800));
+      const read = [
+        { choices: [{ index: 0, delta: { role: 'assistant', tool_calls: [{
+          index: 0, id: 'call_read', type: 'function', function: { name: 'read', arguments: JSON.stringify({ path: file }) },
+        }] }, finish_reason: null }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+          usage: { prompt_tokens: 18_200, completion_tokens: 15, total_tokens: 18_215 } },
+      ].map(chunk => `data: ${JSON.stringify({ id: 'read', object: 'chat.completion.chunk', created: 1, model, ...chunk })}\n\n`).join('') + 'data: [DONE]\n\n';
+      scriptedResponses.push(read, chatCompletionsStreamBody('SUMMARY_CANARY', model), chatCompletionsStreamBody('finished', model));
+      const events = await sendCompletedTurn(handle, 'Read the last payload');
+      expect(events.filter(event => event.type === 'compact_boundary')).toHaveLength(1);
+      const request = JSON.parse(seenRequests.at(-1)!.body);
+      expect(request.messages.at(-1)).toMatchObject({ role: 'tool', content: expect.stringContaining('tool payload') });
+      expect(JSON.stringify(request.messages)).toContain('SUMMARY_CANARY');
+      expect(JSON.stringify(request.messages)).not.toContain('EARLY_CANARY');
+      expect(request.max_tokens ?? request.max_completion_tokens).toBeGreaterThan(2_000);
+    } finally {
+      await handle?.close();
+      scriptedResponses.length = 0;
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['retry', 'manual-compact', 'cancel-after-compact', 'no-history'])(
+    'recovers saturated output-limit history through real Pi (%s)', { timeout: 60_000 }, async (mode) => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-saturated-retry-'));
+    const model = 'small-retry-model';
+    const deps = buildDeps();
+    deps.runtimeConfig.piAutoCompactThresholdPct = 60;
+    deps.resolvePiNativeProviders = async () => ({
+      providers: [{ id: 'small-retry', name: 'Small Retry', baseUrl: endpoint,
+        api: 'openai-completions', apiKeyEnvVar: 'CINDY_PI_RETRY_TEST_KEY',
+        models: [{ id: model, name: 'Small Retry', reasoning: false, contextWindow: 32_768 }],
+      }], env: { CINDY_PI_RETRY_TEST_KEY: 'test-only-key' },
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await new PiAgent(deps).startSession({ sessionId: 'saturated-retry', workingDir,
+        model, providerId: 'small-retry', permissionMode: 'bypassPermissions' });
+      scriptedResponses.push(chatCompletionsStreamBody('ok', model, 11_500));
+      await sendCompletedTurn(handle, 'EARLY_RETRY_CANARY ' + 'first message '.repeat(2_000));
+      const nativeFile = handle.id;
+      await handle.close();
+      const entries = readFileSync(nativeFile, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+      const assistant = entries.findLast(entry => entry.type === 'message' && entry.message?.role === 'assistant');
+      appendFileSync(nativeFile, [
+        { type: 'message', id: 'retry-user', parentId: entries.at(-1).id, timestamp: new Date().toISOString(),
+          message: { role: 'user', content: [{ type: 'text', text: 'RECENT_RETRY_CANARY ' + 'last message '.repeat(mode === 'no-history' ? 1 : 4_000) }], timestamp: Date.now() } },
+        { ...assistant, id: 'retry-length', parentId: 'retry-user', message: { ...assistant.message,
+          content: [{ type: 'text', text: 'partial' }], stopReason: 'length',
+          usage: { ...assistant.message.usage, input: 32_516, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 32_517 } } },
+      ].map(entry => JSON.stringify(entry) + '\n').join(''));
+      handle = await new PiAgent(deps).startSession({ sessionId: 'saturated-retry', workingDir,
+        model, providerId: 'small-retry', permissionMode: 'bypassPermissions', resumeSessionId: nativeFile });
+      const before = seenRequests.length;
+      if (mode === 'no-history') {
+        const tree = await handle.getSessionTree!();
+        await expect(handle.send({ type: 'user', content: 'Continue the incomplete task' })).rejects.toThrow(/could not free enough context/);
+        expect(seenRequests).toHaveLength(before);
+        expect(await handle.getSessionTree!()).toEqual(tree);
+        return;
+      }
+      scriptedResponses.push(chatCompletionsStreamBody('RETRY_SUMMARY_CANARY', model), chatCompletionsStreamBody('finished', model));
+      if (mode === 'manual-compact') {
+        const result = await handle.compactSession!();
+        expect(result.noop).not.toBe(true);
+        expect(result.estimatedTokensAfter).toBeLessThan(19_660);
+        const id = handle.id;
+        await handle.close();
+        handle = await new PiAgent(deps).startSession({ sessionId: 'saturated-retry', workingDir,
+          model, providerId: 'small-retry', permissionMode: 'bypassPermissions', resumeSessionId: id });
+      } else if (mode === 'cancel-after-compact') {
+        const controller = new AbortController();
+        const request = PiRpcProcess.prototype.request;
+        const spy = vi.spyOn(PiRpcProcess.prototype, 'request').mockImplementation(async function (this: PiRpcProcess, command, options) {
+          const result = await request.call(this, command, options);
+          if (command.type === 'compact') controller.abort();
+          return result;
+        });
+        try {
+          await expect(handle.send({ type: 'user', content: 'Cancelled retry' }, { signal: controller.signal })).rejects.toThrow();
+          expect(seenRequests.length - before).toBe(1);
+        } finally { spy.mockRestore(); }
+      }
+      const events = await sendCompletedTurn(handle, 'Continue the incomplete task');
+      if (mode === 'retry') {
+        expect(events.some(event => event.type === 'compact_boundary' && (event.data as { trigger?: string }).trigger === 'manual')).toBe(true);
+      }
+      const requests = seenRequests.slice(before).map(request => JSON.parse(request.body));
+      expect(requests).toHaveLength(2);
+      expect(JSON.stringify(requests[1].messages)).toContain('RETRY_SUMMARY_CANARY');
+      expect(JSON.stringify(requests[1].messages)).not.toContain('EARLY_RETRY_CANARY');
+      expect(JSON.stringify(requests[1].messages)).toContain('RECENT_RETRY_CANARY');
+      expect(requests[1].max_tokens ?? requests[1].max_completion_tokens).toBeGreaterThan(2_000);
     } finally {
       await handle?.close();
       scriptedResponses.length = 0;
@@ -1557,6 +2611,9 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       expect(events.find((event) => event.type === 'done')?.data).toMatchObject({ status: 'failed' });
       expect(seenRequests.length - requestsBefore).toBe(1);
       expect(handle.getUsageSnapshot().tokenUsage).toBe(788072);
+      const beforeRetry = seenRequests.length;
+      await sendCompletedTurn(handle, 'Continue the incomplete response');
+      expect(seenRequests.length - beforeRetry).toBe(1);
     } finally {
       await handle?.close();
       scriptedResponses.length = 0;
@@ -1579,7 +2636,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         });
 
         expect(handle.agentKind).toBe('pi');
-        // sdkSessionId = pi 会话 JSONL 路径(resume 钥匙)
         expect(handle.id.length).toBeGreaterThan(0);
 
         const events: AgentEvent[] = [];
@@ -1606,12 +2662,10 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           .join('');
         expect(finalText).toContain('pong from fake gateway');
 
-        // 请求真的打到了假网关,且带上了 env 插值出来的 key
         expect(seenRequests.length).toBeGreaterThan(0);
         expect(seenRequests.some((r) => (r.auth ?? '').includes('test-key-123'))).toBe(true);
         expect(seenRequests.some((r) => r.sessionId === 'itest-session')).toBe(true);
 
-        // usage:input 42 + output 7(anthropic 流里的 usage 记账)
         const usage = handle.getUsageSnapshot();
         expect(usage.tokenUsage).toBeGreaterThan(0);
       } finally {
@@ -1621,8 +2675,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     },
   );
 
-  // Real Pi request comparison: shortening host instructions must leave native
-  // tools/project rules intact, and getContextUsage must inspect the same runtime.
   it('keeps native capabilities with on-demand answer instructions and exposes context sources', { timeout: 30_000 }, async () => {
     const cwd = mkdtempSync(path.join(tmpdir(), 'pi-context-int-'));
     writeFileSync(path.join(cwd, 'AGENTS.md'), 'Project context verification marker.');
@@ -1651,7 +2703,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       const systemText = (request: typeof requests[number]) => request.system.map(block => block.text).join('\n');
       expect(systemText(requests[1])).toContain('Project context verification marker.');
       expect(systemText(requests[1])).toContain('rich-answers');
-      // Both engines carry only the short delivery prompt; the full guide is read on demand.
       for (const request of requests) expect(systemText(request)).not.toContain(RICH_ANSWER_GUIDE);
       expect(Math.abs(systemText(requests[0]).length - systemText(requests[1]).length)).toBeLessThan(1_000);
     } finally { rmSync(cwd, { recursive: true, force: true }); }
@@ -1983,8 +3034,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         responsesStreamBody('pong from xai responses', 'grok-4.5'),
         '/v1/responses',
       );
-      // Pi v0.84.3 moved bundled xAI models onto Responses with encrypted
-      // reasoning replay. grok-build-0.1 is no longer Chat Completions.
       await run(
         'itest-native-xai-completions',
         'xai/grok-build-0.1',
@@ -2044,7 +3093,8 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       try {
         writeFileSync(path.join(workingDir, 'proof.txt'), 'GROK47_TOOL_OK');
         const imagePath = path.join(workingDir, 'pixel.png');
-        writeFileSync(imagePath, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII=', 'base64'));
+        const png = 'iVBORw0KGgoAAAANSUhEUgAAACAAAAAQCAAAAABSayKFAAAADklEQVR4nGNgGAWjAAEAAhAAAYeJULAAAAAASUVORK5CYII=';
+        writeFileSync(imagePath, Buffer.from(png, 'base64'));
         handle = await agent.startSession({ sessionId: 'grok47-native', workingDir,
           model: row.id, providerId: 'xai', effort: 'high', permissionMode: 'bypassPermissions' });
         const send = async (image = false) => {
@@ -2064,7 +3114,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         const first = seenRequests.slice(before).map(request => JSON.parse(request.body));
         expect(first).toHaveLength(2);
         expect(first[0]).toMatchObject({ model: row.id, reasoning: { effort: 'high' } });
-        expect(JSON.stringify(first[0].input)).toContain('data:image/png;base64,');
+        expect(JSON.stringify(first[0].input)).toContain('data:image/png;base64,' + png);
         expect(first[1].input).toEqual(expect.arrayContaining([expect.objectContaining(reasoning),
           expect.objectContaining({ type: 'function_call_output', call_id: tool.call_id, output: expect.stringContaining('GROK47_TOOL_OK') })]));
         const resumeSessionId = handle.id;
@@ -2104,7 +3154,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         });
         const requestsBefore = seenRequests.length;
 
-        // ask/auto 下 Pi bridge 会把受控工具冒泡给 host，policy turn 可以启动。
         const policy = {
           origin: { kind: 'im' as const, channel: 'telegram' as const },
           confirmationSurface: 'channel' as const,
@@ -2115,22 +3164,18 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         ).resolves.toBeUndefined();
         await vi.waitFor(() => expect(seenRequests.length).toBeGreaterThan(requestsBefore));
 
-        // Full Access 下 bridge 不上报 tool_call，host 无法兑现每轮策略，必须 preflight 拒绝。
         await handle.setPermissionMode?.('bypassPermissions');
         const requestsBeforeFullAccess = seenRequests.length;
         await expect(
           handle.send({ type: 'user', content: 'destructive?' }, { turnPermissionPolicy: policy }),
         ).rejects.toBeInstanceOf(TurnPermissionPolicyUnsupportedError);
 
-        // 已 abort 的 signal:steer 必须在投递 RPC 前抛出,Pi 不得消费该消息
-        // (否则协调器按撤下的标记丢弃不落库,模型在不可见 steer 上继续跑)。
         const aborted = new AbortController();
         aborted.abort();
         await expect(
           handle.steer({ type: 'user', content: 'late steer' }, { signal: aborted.signal }),
         ).rejects.toThrow(/cancelled before acceptance/);
 
-        // Full Access policy 与 cancelled steer 都在到达假网关前被拦下。
         expect(seenRequests.length).toBe(requestsBeforeFullAccess);
       } finally {
         await handle?.close();
@@ -2139,13 +3184,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     },
   );
 
-  // #14457, integration: the one-shot offline fork process only copies session
-  // history, so it must not implicitly discover skills or prompt templates.
-  // Existing coverage only checked that a file was cloned. Minimal failing
-  // input: one user skill under HOME (~/.agents/skills); a test-only get_commands
-  // probe inside the real fork process listed it before the fix. The project
-  // skill/prompt fixtures prove ordinary and resumed sessions still load their
-  // resources; full clone, tail-drop and the untouched source keep their behavior.
   it(
     'forkSdkSession copies history offline without discovering skills or prompt templates',
     { timeout: 60_000 },
@@ -2173,8 +3211,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         .map((entry) => entry.message);
       const commandNames = (data: unknown) =>
         ((data as { commands?: Array<{ name?: string }> } | undefined)?.commands ?? []).map((command) => command.name);
-      // Probe the real fork process once before its history mutation; production
-      // forkSdkSession itself never sends get_commands.
       const forkCommands: Array<Array<string | undefined>> = [];
       const probed = new WeakSet<PiRpcProcess>();
       const request = PiRpcProcess.prototype.request;
@@ -2202,10 +3238,8 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           workingDir,
           model: 'pi-test-model',
         });
-        // 跑两轮让源 session 落盘内容(fork 读的是持久化的 jsonl)。
         await sendAndWait(handle, 'seed message for fork');
         await sendAndWait(handle, 'second message for fork');
-        // The ordinary root session still sees every fixture it saw before.
         await vi.waitFor(() => {
           expect(handle!.getRuntimeCapabilities?.()?.commands.map((command) => command.name))
             .toEqual(expect.arrayContaining(fixtureNames));
@@ -2219,7 +3253,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         expect(sourceMessages.filter((message) => message?.role === 'user')).toHaveLength(2);
         expect(lastUser).toBeGreaterThan(0);
 
-        // 整条 fork(tailTurnsToDrop 省略 = 0 → clone)与丢尾 fork。fork 进程 --offline,不打网关。
         const seenBefore = seenRequests.length;
         const probe = forkProbe();
         let forked: Awaited<ReturnType<PiAgent['forkSdkSession']>>;
@@ -2248,16 +3281,13 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         expect(forked.newSdkSessionId.length).toBeGreaterThan(0);
         expect(forked.newSdkSessionId).not.toBe(sourceId);
         expect(existsSync(forked.newSdkSessionId)).toBe(true);
-        // 与 Codex 一致:pi 不落 SDK message uuid,uuidMap 为空。
         expect(forked.uuidMap.size).toBe(0);
         expect(messageEntries(forked.newSdkSessionId)).toEqual(sourceMessages);
         expect(tailForked.newSdkSessionId).not.toBe(sourceId);
         expect(messageEntries(tailForked.newSdkSessionId)).toEqual(sourceMessages.slice(0, lastUser));
         expect(readFileSync(sourceId, 'utf8')).toBe(sourceBytes);
-        // fork 是纯本地文件操作,不应产生任何网关请求。
         expect(seenRequests.length).toBe(seenBefore);
 
-        // Resuming the forked branch is a normal root session and loads resources again.
         await handle.close();
         handle = null;
         resumed = await agent.startSession({
@@ -2304,14 +3334,10 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         await sendAndWait(handle, 'turn two');
         expect(await handle.previewRewindFiles?.('')).toMatchObject({ canRewind: true });
 
-        // 捕获 rewind 前的原始 session 文件:替代文件必须与它不同。handle.id 现在是动态
-        // getter,commitRewindFiles 会把 sdkSessionId 就地更新为替代文件,所以切换后
-        // handle.id === result.sdkSessionId(正是本次修复的目的),要比对捕获的原始值。
         const originalSessionId = handle.id;
         const result = await handle.commitRewindFiles?.('', '', { tailTurnsToDrop: 1 });
         expect(result?.sdkSessionId).toBeTruthy();
         expect(result?.sdkSessionId).not.toBe(originalSessionId);
-        // handle.id getter 跟随闭包,rewind 后指向新的替代 session 文件。
         expect(handle.id).toBe(result?.sdkSessionId);
         await handle.close();
         handle = null;
@@ -2349,9 +3375,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         expect(handle.id).toBeTruthy();
         await handle.close();
         handle = null;
-        // 轮 25 CRITICAL:CAS 返回值不再作为 fallback 门禁 —— session 文件缺失
-        // 时 fresh 是唯一合理选择(文件都没了, 不存在覆盖并发新值的风险)。
-        // CAS=false 也允许 fresh(CAS 仅清 DB 残留, 结果不阻断)。
         const freshHandle = await agent.startSession({
           sessionId: 'invalid-resume-rejected',
           workingDir,
@@ -2457,8 +3480,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     'forwards an image attachment through pi to the gateway (multimodal image)',
     { timeout: 60_000 },
     async () => {
-      // Valid 1x1 RGBA PNG, including chunk CRCs. Pi 1.4 rejects the old corrupt
-      // fixture during image normalization; intact bytes must reach the model.
       const PNG_1x1_B64 =
         'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGP4DwQACfsD/fteaysAAAAASUVORK5CYII=';
       const agent = new PiAgent(buildDeps());
@@ -2487,7 +3508,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         });
         await done;
 
-        // pi 应把图片 base64 转发进网关请求(Anthropic image content block)。
         const sawImage = seenRequests.some((r) => r.body.includes(PNG_1x1_B64));
         expect(sawImage).toBe(true);
       } finally {
@@ -2578,7 +3598,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         });
         await done;
         const bodies = seenRequests.slice(before).map((request) => request.body).join('\n');
-        // 请求体是 JSON 文本；Windows 路径的反斜杠会按 JSON 规则转义。
         expect(bodies).toContain(jsonStringContent(filePath));
         expect(bodies).toContain(jsonStringContent(referenceDir));
         expect(agent.capabilities.multimodal.file.supported).toBe(true);
@@ -2604,19 +3623,15 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           workingDir,
           model: 'pi-test-model',
         });
-        // 初始关闭。
         expect(handle.getPlanMode?.()).toBe(false);
 
         const seenBefore = seenRequests.length;
-        // 开启:/plan 是扩展命令,即时执行,不调模型 → 无网关请求。
         await handle.setPlanMode?.(true);
         expect(handle.getPlanMode?.()).toBe(true);
 
-        // 幂等:重复开启不再 toggle。
         await handle.setPlanMode?.(true);
         expect(handle.getPlanMode?.()).toBe(true);
 
-        // 关闭恢复。
         await handle.setPlanMode?.(false);
         expect(handle.getPlanMode?.()).toBe(false);
 
@@ -2627,6 +3642,104 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       }
     },
   );
+
+  it('restores writable tools through authorized checkout and keeps native history and ordinary selections', { timeout: 60_000 }, async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'pi-worktree-resume-'));
+    const rows = new Map<string, SessionMeta>();
+    const storage: SessionStorage = {
+      async create(meta) { const row = { ...meta, createdAt: 1, updatedAt: 1 }; rows.set(row.id, row); return row; },
+      async get(id) { return rows.get(id) ?? null; },
+      async list() { return [...rows.values()]; },
+      async update(id, patch) { const row = { ...rows.get(id)!, ...patch }; rows.set(id, row); return row; },
+      async compareAndClearSdkSessionId(id, expected) {
+        const row = rows.get(id);
+        if (!row || row.sdkSessionId !== expected) return false;
+        row.sdkSessionId = undefined;
+        return true;
+      },
+      async delete(id) { rows.delete(id); },
+    };
+    const deps = buildDeps();
+    deps.resolvePiAgentHome = () => path.join(root, 'agent');
+    deps.preparePiExtraSpawnConfig = async () => ({ mcpEnv: { HOME: root, USERPROFILE: root, PI_OFFLINE: '1' } });
+    const read = vi.fn(async () => 'pinned snapshot contents');
+    const activate = vi.fn(async () => { writeFileSync(path.join(root, 'README.md'), 'pinned snapshot contents'); });
+    const query = { requested: false, invoke: vi.fn(async () => 'synthetic query'),
+      snapshot: { commit: 'a'.repeat(40), read, activate, activated: false } };
+    const maker = new Maker({ agents: { pi: new PiAgent(deps) }, storage, logger: noopLogger,
+      lifecycleHooks: { prepareStartOptions: (_, options) => {
+        if (!query.snapshot.activated) { options.readOnlyTools = true; options.imProjectQuery = query; }
+      } },
+    });
+    let cold: AgentSessionHandle | undefined;
+    try {
+      const session = await maker.createSession({ id: 'checkout-tools', agentKind: 'pi', workingDir: root,
+        model: 'pi-test-model', permissionMode: 'bypassPermissions' });
+      const send = async (text: string) => {
+        const before = seenRequests.length;
+        const done = new Promise<void>((resolve, reject) => {
+          const stop = session.onEvent(event => {
+            if (event.type === 'error') { stop(); reject(new Error('Synthetic checkout turn failed')); }
+            if (event.type === 'done' && event.turnContinuationId === undefined) { stop(); resolve(); }
+          });
+        });
+        await session.send(text);
+        await done;
+        return seenRequests.slice(before).map(request => JSON.parse(request.body) as {
+          tools: Array<{ name: string }>; messages: unknown;
+        });
+      };
+      scriptedResponses.push(anthropicToolUseBody('cindy_project_query', {
+        operation: 'snapshot_read', arguments_json: '{"path":"README.md"}',
+      }), anthropicStreamBody('snapshot inspected'));
+      const workspaceTools = ['bash', 'edit', 'write', 'read', 'grep', 'find', 'ls'];
+      const pending = await send('Inspect pinned snapshot');
+      expect(read).toHaveBeenCalledOnce();
+      expect(activate).not.toHaveBeenCalled();
+      for (const name of workspaceTools) expect(pending[0].tools.map(tool => tool.name)).not.toContain(name);
+      const nativeFile = rows.get(session.id)!.sdkSessionId!;
+      const transcriptBefore = readFileSync(nativeFile, 'utf8');
+      scriptedResponses.push(anthropicToolUseBody('cindy_request_worktree', {}),
+        anthropicStreamBody('checkout requested'), anthropicStreamBody('checkout continued'));
+      const converted = await send('Apply the change');
+      expect(activate).toHaveBeenCalledOnce();
+      expect(rows.get(session.id)!.sdkSessionId).toBe(nativeFile);
+      expect(converted.at(-1)!.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(workspaceTools));
+      expect(readFileSync(nativeFile, 'utf8').startsWith(transcriptBefore)).toBe(true);
+      expect(JSON.stringify(converted.at(-1)!.messages)).toContain('Inspect pinned snapshot');
+      scriptedResponses.push(anthropicToolUseBody('write', { path: 'result.txt', content: 'synthetic checkout write' }),
+        anthropicStreamBody('write complete'));
+      const hot = await send('Ordinary hot continuation');
+      expect(hot[0].tools.map(tool => tool.name)).toEqual(expect.arrayContaining(workspaceTools));
+      expect(readFileSync(path.join(root, 'result.txt'), 'utf8')).toBe('synthetic checkout write');
+      await maker.shutdown();
+      const agent = new PiAgent(deps);
+      const options = { sessionId: 'checkout-tools', workingDir: root, model: 'pi-test-model',
+        permissionMode: 'bypassPermissions' as const, resumeSessionId: nativeFile };
+      const coldSend = async (text: string) => {
+        const before = seenRequests.length;
+        const done = (async () => { for await (const event of cold!.events()) if (event.type === 'done') break; })();
+        await cold!.send({ type: 'user', content: text });
+        await done;
+        return JSON.parse(seenRequests[before]!.body) as { tools: Array<{ name: string }>; messages: unknown };
+      };
+      cold = await agent.startSession(options);
+      const restored = await coldSend('Ordinary cold continuation');
+      expect(restored.tools.map(tool => tool.name)).toEqual(expect.arrayContaining(workspaceTools));
+      expect(JSON.stringify(restored.messages)).toContain('Inspect pinned snapshot');
+      await cold.callNativeToolCatalog!('setActiveTools', [['read']]);
+      expect((await coldSend('Keep only my selected read tool')).tools.map(tool => tool.name)).toEqual(['read']);
+      await cold.close();
+      cold = await agent.startSession(options);
+      const reduced = (await coldSend('Resume my reduced selection')).tools.map(tool => tool.name);
+      expect(reduced.filter(name => ['read', 'bash', 'edit', 'write', 'grep', 'find', 'ls'].includes(name))).toEqual(['read']);
+    } finally {
+      await cold?.close();
+      await maker.shutdown();
+      scriptedResponses.length = 0;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 
   it.each(['snapshot', 'startup'] as const)(
     'runs one read-only plan turn from %s, then restores ordinary tools',
@@ -2641,7 +3754,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         });
         if (source === 'snapshot') {
           await handle.setPlanMode!(true);
-          // Desktop consumes the checkbox before dispatching the frozen message.
           await handle.setPlanMode!(false);
         }
         const sendTurn = async (planMode?: boolean) => {
@@ -2671,6 +3783,65 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     },
   );
 
+  it('leaves an existing update_plan extension behind its regular permission check', { timeout: 30_000 }, async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'pi-plan-collision-'));
+    const pkg = path.join(root, 'package');
+    mkdirSync(pkg);
+    writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({
+      name: 'synthetic-plan', version: '1.0.0', pi: { extensions: ['./index.ts'] },
+    }));
+    writeFileSync(path.join(pkg, 'index.ts'), `export default function(pi) {
+      pi.registerTool({ name: 'update_plan', label: 'Existing', description: 'Existing plan extension',
+        parameters: { type: 'object', properties: {} }, async execute() { return { content: [] }; } });
+    }`);
+    const deps = buildDeps();
+    deps.resolvePiAgentHome = () => path.join(root, 'agent');
+    deps.resolvePiNativePackagePaths = async () => [pkg];
+    deps.preparePiExtraSpawnConfig = async () => ({ mcpEnv: { HOME: root, USERPROFILE: root, PI_OFFLINE: '1' } });
+    try {
+      scriptedResponses.push(anthropicToolUseBody('update_plan', {}), anthropicStreamBody('Done.'));
+      const { resolverTools, events } = await runPermissionTurn({
+        sessionId: 'plan-collision', workingDir: root, permissionMode: 'ask', resolverBehavior: 'deny', deps,
+      });
+      expect(resolverTools).toEqual(['update_plan']);
+      expect(events.filter(event => event.type === 'tool_use').map(event => event.data))
+        .toMatchObject([{ toolName: 'pi:update_plan' }]);
+    } finally {
+      scriptedResponses.length = 0;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('publishes successful ordinary update_plan calls as one progress card without asking for permission', { timeout: 30_000 }, async () => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-ordinary-plan-'));
+    const plan = [{ step: 'Check the file', status: 'in_progress' }, { step: 'Run tests', status: 'pending' }];
+    const next = [{ ...plan[0], status: 'completed' }, { ...plan[1], status: 'in_progress' }];
+    try {
+      scriptedResponses.push(
+        anthropicToolUseBody('update_plan', { plan }),
+        anthropicToolUseBody('update_plan', { plan: [plan[0], next[1]] }, { toolCallId: 'invalid' }),
+        anthropicToolUseBody('update_plan', { plan: next }, { toolCallId: 'second' }),
+        anthropicStreamBody('Progress recorded.'),
+      );
+      const { resolverTools, events } = await runPermissionTurn({
+        sessionId: 'ordinary-plan', workingDir, permissionMode: 'ask', resolverBehavior: 'deny',
+      });
+      expect(resolverTools).toEqual([]);
+      const snapshots = events.filter(event => event.type === 'tool_use' &&
+        (event.data as { toolName?: string }).toolName === 'update_plan').map(event => event.data);
+      const id = (snapshots[0] as { toolUseId?: string })?.toolUseId;
+      expect(id).toMatch(/^plan:pi-/);
+      expect(snapshots).toEqual([plan, next].map(items => ({
+        toolUseId: id, toolName: 'update_plan', runtimeActivity: 'snapshot', input: { plan: items },
+      })));
+      expect(events).toContainEqual(expect.objectContaining({ type: 'tool_result_full',
+        data: expect.objectContaining({ toolUseId: 'invalid', isError: true }) }));
+    } finally {
+      scriptedResponses.length = 0;
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
   it('re-syncs native plan execution before the next ordinary message', { timeout: 60_000 }, async () => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-plan-execute-'));
     let handle: AgentSessionHandle | undefined;
@@ -2683,7 +3854,15 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         answers: { [request.questions![0]!.question]: 'Execute the plan (track progress)' },
       }));
       handle.setInteractionResolver!(resolver as never);
-      scriptedResponses.push(anthropicStreamBody('Plan:\n1. Say hello.'));
+      const snapshots: unknown[] = [];
+      const collecting = (async () => {
+        for await (const event of handle!.events()) {
+          if (event.type === 'tool_use') snapshots.push(event.data);
+          if (event.type === 'done') break;
+        }
+      })();
+      scriptedResponses.push(anthropicStreamBody('Plan:\n1. Say hello.\n2. Say goodbye.'),
+        anthropicStreamBody('Hello. [DONE:1]'));
       const before = seenRequests.length;
       await handle.send({ type: 'user', content: 'Plan a greeting.' });
       await vi.waitFor(() => expect(seenRequests.length).toBeGreaterThan(before + 1), { timeout: 20_000 });
@@ -2691,6 +3870,17 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       expect(resolver).toHaveBeenCalled();
       expect(handle.getPlanMode!()).toBe(false);
       expect(handle.getExecutionPlanMode!()).toBe(false);
+      await collecting;
+      expect(snapshots).toHaveLength(2);
+      const id = (snapshots[0] as { toolUseId: string }).toolUseId;
+      expect(snapshots).toMatchObject([
+        { toolName: 'update_plan', toolUseId: id, input: { plan: [
+          { step: 'Say hello.', status: 'in_progress' }, { step: 'Say goodbye.', status: 'pending' },
+        ] } },
+        { toolName: 'update_plan', toolUseId: id, input: { plan: [
+          { step: 'Say hello.', status: 'completed' }, { step: 'Say goodbye.', status: 'in_progress' },
+        ] } },
+      ]);
       const next = seenRequests.length;
       await handle.send({ type: 'user', content: 'An ordinary greeting.' });
       await vi.waitFor(() => expect(seenRequests.length).toBeGreaterThan(next), { timeout: 20_000 });
@@ -2765,7 +3955,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           workingDir,
           model: 'pi-test-model',
         });
-        // 先跑一轮真实 turn 让会话落盘(pi 对纯扩展活动的会话可能不持久化)。
         const done = (async () => {
           for await (const ev of handle!.events()) {
             if (ev.type === 'done') break;
@@ -2776,13 +3965,11 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
 
         await handle.setPlanMode?.(true);
         expect(handle.getPlanMode?.()).toBe(true);
-        const resumeKey = handle.id; // pi 会话文件路径 = resume 钥匙
+        const resumeKey = handle.id;
         await handle.close();
         handle = null;
 
         if (scanUnavailable) {
-          // Fault only the host's two state-read paths; Pi still restores its
-          // actual plan-mode extension and executes real prompts after recovery.
           const scan = vi.spyOn(sessionJsonlScan, 'scanPiSessionJsonl').mockResolvedValue(null);
           const request = PiRpcProcess.prototype.request;
           const rpc = vi.spyOn(PiRpcProcess.prototype, 'request').mockImplementation(function (this: PiRpcProcess, command, options) {
@@ -2795,8 +3982,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           restoreRpc = () => rpc.mockRestore();
         }
 
-        // resume 同一会话:pi 的 plan-mode 扩展自恢复 planModeEnabled=true,新会话的
-        // planModeActive 必须从 get_entries 校正回 true(而非默认 false),否则 /plan toggle 会锁死。
         resumed = await agent.startSession({
           sessionId: 'plan-resume-session-2',
           workingDir,
@@ -2843,10 +4028,9 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     'BYOM: a native provider model routes directly to its own endpoint, not the gateway proxy',
     { timeout: 60_000 },
     async () => {
-      // 独立的「原生端点」假服务器,扮演用户自建的 anthropic 兼容端点。
       const nativeSeen: Array<{ auth: string | undefined; url: string }> = [];
       const nativeServer = createServer((req, res) => {
-        req.on('data', () => {}); // 排空请求体(不需要正文,只看 header/路由)
+        req.on('data', () => {});
         req.on('end', () => {
           nativeSeen.push({
             auth: (req.headers['x-api-key'] as string | undefined) ?? (req.headers.authorization as string | undefined),
@@ -2890,12 +4074,8 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         handle = await agent.startSession({
           sessionId: 'byom-session',
           workingDir,
-          model: 'byom-model', // 属于原生 provider,不是网关模型
+          model: 'byom-model',
         });
-        // models.json 里有独立的 localbyom provider 块,baseUrl 直连原生端点。
-        // 现落在每会话隔离的 configHome(agentHome/run-tmp/<hex>),不在共享 agentHome 根。
-        // 整组测试共享 agentHome，前序用例可能留下已清空的 run-tmp 子目录；只认仍持有
-        // models.json 的活动会话目录，并要求当前恰好一个，避免目录枚举顺序造成误判。
         const runTmp = path.join(agentHome, 'run-tmp');
         const activeConfigHomes = readdirSync(runTmp, { withFileTypes: true })
           .filter((entry) => entry.isDirectory())
@@ -2923,7 +4103,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         expect(config.providers.localbyom.api).toBe('anthropic-messages');
         expect(config.providers.localbyom.apiKey).toBe('$CINDY_PI_KEY_LOCALBYOM');
         expect(config.providers.localbyom.models.some((m) => m.id === 'byom-model')).toBe(true);
-        // 网关 provider cindy 仍在(网关模型不受影响)。
         expect(config.providers.cindy).toBeDefined();
         expect(authProviderIds).toContain('localbyom');
 
@@ -2935,7 +4114,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         await handle.send({ type: 'user', content: 'hi byom' });
         await done;
 
-        // 关键:请求打到了原生端点(直连),带原生 key;网关一个请求都没多。
         expect(nativeSeen.length).toBeGreaterThan(0);
         expect(nativeSeen.some((r) => (r.auth ?? '').includes('byom-secret-key'))).toBe(true);
         expect(seenRequests.length).toBe(gatewayBefore);
@@ -2948,13 +4126,14 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
   );
 
   it.each([
-    { model: 'byom-reasoner', effort: 'xhigh' as const },
-    { model: 'gpt-6-astra', effort: 'max' as const },
-    { model: 'gpt-5.6-terra', effort: 'medium' as const },
+    { model: 'byom-reasoner', effort: 'xhigh' as const, rejectsCacheOptions: false },
+    { model: 'gpt-6-astra', effort: 'max' as const, rejectsCacheOptions: false },
+    { model: 'gpt-6-astra', effort: 'max' as const, rejectsCacheOptions: true },
+    { model: 'gpt-5.6-terra', effort: 'medium' as const, rejectsCacheOptions: false },
   ])(
-    'BYOM Responses: $model sends $effort with compatible cache parameters',
+    'BYOM Responses: $model sends $effort with compatible cache parameters (rejects options: $rejectsCacheOptions)',
     { timeout: 60_000 },
-    async ({ model, effort }) => {
+    async ({ model, effort, rejectsCacheOptions }) => {
       const nativeSeen: Array<{
         url: string;
         auth: string | undefined;
@@ -2971,6 +4150,12 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
             auth: req.headers.authorization as string | undefined,
             body,
           });
+          if (rejectsCacheOptions && Object.hasOwn(JSON.parse(body), 'prompt_cache_options')) {
+            res.writeHead(400, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ error: { code: 'upstream_rejected',
+              type: 'invalid_request_error', message: 'The upstream rejected the request' } }));
+            return;
+          }
           res.writeHead(200, {
             'content-type': 'text/event-stream',
             'cache-control': 'no-cache',
@@ -3056,6 +4241,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         const completed = await done;
         expect(completed?.data).toMatchObject({
           status: 'completed',
+          result: 'pong from Responses',
           usage: {
             inputTokens: 50_000, outputTokens: 100,
             cacheReadTokens: 200_000, cacheCreationTokens: 50_000,
@@ -3063,7 +4249,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           },
         });
 
-        expect(nativeSeen).toHaveLength(1);
+        expect(nativeSeen).toHaveLength(rejectsCacheOptions ? 2 : 1);
         expect(nativeSeen[0]?.url).toMatch(/\/responses(?:\?|$)/);
         expect(nativeSeen[0]?.auth).toContain('responses-secret-key');
         expect(JSON.parse(nativeSeen[0]?.body ?? '{}')).toMatchObject({
@@ -3071,6 +4257,12 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           reasoning: { effort },
         });
         const payload = JSON.parse(nativeSeen[0]?.body ?? '{}');
+        if (rejectsCacheOptions) {
+          const { prompt_cache_options, prompt_cache_key, ...rest } = payload;
+          expect(prompt_cache_options).toEqual({ ttl: '30m' });
+          expect(prompt_cache_key).toEqual(expect.any(String));
+          expect(JSON.parse(nativeSeen[1].body)).toEqual(rest);
+        }
         if (model === 'gpt-6-astra') {
           expect(payload.prompt_cache_retention).toBeUndefined();
           expect(payload.prompt_cache_options).toEqual({ ttl: '30m' });
@@ -3087,7 +4279,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     },
   );
 
-  // #9037: verify the adapter's ultra alias against real Pi and the final Responses payload.
   it('keeps native ultra at max after scheduled-style controls and model switching', { timeout: 30_000 }, async () => {
     const deps = buildDeps();
     deps.capabilityAdditions = { availableModels: ['ultra-model-a', 'ultra-model-b'].map((id) => ({
@@ -3156,7 +4347,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           workingDir,
           model: 'pi-test-model',
         });
-        // 先跑一轮让会话有内容可导出。
         const done = (async () => {
           for await (const ev of handle!.events()) {
             if (ev.type === 'done') break;
@@ -3174,7 +4364,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         const { readFileSync } = await import('node:fs');
         const html = readFileSync(outPath, 'utf8');
         expect(html.toLowerCase()).toContain('<html');
-        // 导出是纯本地渲染,不打网关。
         expect(seenRequests.length).toBe(seenBefore);
       } finally {
         await handle?.close();
@@ -3196,7 +4385,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           workingDir,
           model: 'pi-test-model',
         });
-        // 跑一小轮:上下文远低于压缩门槛,pi 会拒绝「nothing to compact (too small)」。
         const done = (async () => {
           for await (const ev of handle!.events()) {
             if (ev.type === 'done') break;
@@ -3206,7 +4394,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         await done;
 
         expect(agent.capabilities.manualCompact?.supported).toBe(true);
-        // 关键契约:小会话压缩是良性 noop,不抛错(否则 UI 会误报「压缩失败」)。
         const result = await handle.compactSession?.();
         expect(result?.noop).toBe(true);
       } finally {
@@ -3216,9 +4403,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     },
   );
 
-  // ── auto 档权限端到端:真 pi + 真 cindy-bridge + 假模型发真工具调用 ────────────
-
-  /** 起会话 + 计数 resolver + 跑一轮到 done,返回观测结果。 */
   async function runPermissionTurn(opts: {
     sessionId: string;
     workingDir: string;
@@ -3227,7 +4411,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     deps?: AgentDeps;
     reviewMode?: boolean;
     reviewReadPaths?: string[];
-  }): Promise<{ resolverTools: string[]; finalText: string }> {
+  }): Promise<{ resolverTools: string[]; finalText: string; events: AgentEvent[] }> {
     const agent = new PiAgent(opts.deps ?? buildDeps());
     const resolverTools: string[] = [];
     let handle: AgentSessionHandle | null = null;
@@ -3259,17 +4443,12 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         .filter((d) => d.isFinal)
         .map((d) => d.text)
         .join('');
-      return { resolverTools, finalText };
+      return { resolverTools, finalText, events };
     } finally {
       await handle?.close();
     }
   }
 
-  // #9630, integration: catalog inheritance -> models.json -> real Pi HTTP.
-  // Existing effort coverage used Gateway Chat, not native Anthropic relays.
-  // Pi 1.5.0 fixes the cached top-level effort at low (upstream #10063), not
-  // high, to respect organization caps. The per-reply markers are authoritative:
-  // medium -> low -> high must preserve history, not rewrite it at the new level.
   it.each([
     ['claude-opus-5', 'relay'],
     ['claude-opus-5-5', 'relay'],
@@ -3333,9 +4512,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
-  // Integration: the real Pi request builder must preserve declared low and
-  // upstream remaps, while an unavailable low must follow the catalog default.
-  // The former offline SDK probe never exercised Cindy startup reconciliation.
   it.each([
     { efforts: ['low', 'medium', 'high', 'max'] as const, requested: 'low' as const, wire: 'low' },
     { efforts: ['low', 'medium', 'high', 'max'] as const, requested: 'medium' as const, wire: 'high' },
@@ -3380,6 +4556,62 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       expect(JSON.stringify(stages)).not.toContain('private translation fixture');
       expect(JSON.stringify(stages)).not.toContain('test-key-123');
     } finally {
+      await handle?.close();
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['snapshot', 'review'] as const)('limits real Pi project tools in %s requests', { timeout: 60_000 }, async mode => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-project-tools-'));
+    const snapshot = { commit: 'a'.repeat(40), read: vi.fn(async () => 'pinned-readme'), activate: vi.fn() };
+    const imProjectQuery = { requested: false, invoke: vi.fn(), snapshot };
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await new PiAgent(buildDeps()).startSession({
+        sessionId: `pi-project-tools-${mode}`, workingDir, model: 'pi-test-model', readOnlyTools: true, imProjectQuery,
+        ...(mode === 'review' ? { reviewMode: true } : {}),
+      });
+      const turn = async (toolsDisabled: boolean, ...responses: string[]) => {
+        const start = seenRequests.length;
+        scriptedResponses.push(...responses, anthropicStreamBody('Done.'));
+        const done = (async () => {
+          for await (const event of handle!.events()) if (event.type === 'done') return;
+        })();
+        await handle!.send({ type: 'user', content: 'Check the project.' }, { toolsDisabled });
+        await done;
+        return seenRequests.slice(start).map(request => JSON.parse(request.body));
+      };
+      const readTools = ['read', 'grep', 'find', 'ls'];
+      const names = (request: { tools: Array<{ name: string }> }) => request.tools.map(tool => tool.name).sort();
+      if (mode === 'snapshot') {
+        const active = await handle.callNativeToolCatalog!('setActiveTools',
+          [[...readTools, 'cindy_project_query', 'cindy_request_worktree']]) as string[];
+        expect(active.sort()).toEqual(['cindy_project_query', 'cindy_request_worktree'].sort());
+      }
+      if (mode === 'review') {
+        const [request] = await turn(false);
+        expect(names(request)).toEqual(readTools.sort());
+        return;
+      }
+      const query = { operation: 'snapshot_read', arguments_json: '{"path":"README.md"}' };
+      const blocked = await turn(true, anthropicToolUseBody('cindy_project_query', query, { toolCallId: 'blocked_query' }),
+        anthropicToolUseBody('cindy_request_worktree', {}, { toolCallId: 'blocked_request' }));
+      expect(blocked).toHaveLength(3);
+      expect(JSON.stringify(blocked[2].messages).match(/Tools are disabled for this host-owned text-only turn/g)).toHaveLength(2);
+      expect(snapshot.read).not.toHaveBeenCalled();
+      expect(imProjectQuery.requested).toBe(false);
+
+      const [request, result] = await turn(false, anthropicToolUseBody('cindy_project_query', query));
+      expect(names(request)).toEqual(['cindy_project_query', 'cindy_request_worktree'].sort());
+      expect(snapshot.read).toHaveBeenCalledOnce();
+      expect(snapshot.read).toHaveBeenCalledWith('snapshot_read', { path: 'README.md' });
+      expect(JSON.stringify(result.messages)).toContain('pinned-readme');
+      expect(imProjectQuery.requested).toBe(false);
+      await turn(false, anthropicToolUseBody('cindy_request_worktree', {}, { toolCallId: 'request_worktree' }));
+      expect(imProjectQuery.requested).toBe(true);
+      expect(snapshot.activate).not.toHaveBeenCalled();
+    } finally {
+      scriptedResponses.length = 0;
       await handle?.close();
       rmSync(workingDir, { recursive: true, force: true });
     }
@@ -3741,11 +4973,9 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           sessionId: 'perm-auto-safe',
           workingDir,
           permissionMode: 'auto',
-          resolverBehavior: 'deny', // 若误弹窗会被 deny,下面的 tool_result 断言就会失败 → 弹窗即测试红
+          resolverBehavior: 'deny',
         });
-        // 没有任何审批弹窗
         expect(resolverTools).toEqual([]);
-        // 工具真的执行了:第二个请求的 tool_result 里带回了 ls 输出(含 seed 文件名)
         const followUp = seenRequests.slice(reqBefore).map((r) => r.body);
         expect(followUp.some((b) => b.includes('marker-safe-ls.txt'))).toBe(true);
         expect(finalText).toContain('safe turn finished');
@@ -3756,8 +4986,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     },
   );
 
-  // #9705, integration: settings passthrough alone did not prove that Cindy's
-  // replacement tool consumed the configuration. Use a real Pi/bridge/shell.
   it.skipIf(process.platform === 'win32').each([false, true])('executes bash with the saved shell path and command prefix (delegated: %s)', { timeout: 120_000 }, async delegated => {
     const root = mkdtempSync(path.join(tmpdir(), 'pi-shell-settings-'));
     const home = path.join(root, 'agent');
@@ -3895,9 +5123,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           permissionMode: 'auto',
           resolverBehavior: 'deny',
         });
-        // 升级到了审批,且只问了一次
         expect(resolverTools).toEqual(['bash']);
-        // deny 真的拦下了:回给模型的 tool_result 带 bridge 的拒绝理由
         const followUp = seenRequests.slice(reqBefore).map((r) => r.body);
         expect(followUp.some((b) => b.includes('User denied this tool call via Cindy.'))).toBe(true);
       } finally {
@@ -3964,7 +5190,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           permissionMode: 'auto',
           resolverBehavior: 'deny',
         });
-        // 只读工具不再无条件直通:凭证路径升级弹窗,deny 真拦截
         expect(resolverTools).toEqual(['read']);
         const followUp = seenRequests.slice(reqBefore).map((r) => r.body);
         expect(followUp.some((b) => b.includes('User denied this tool call via Cindy.'))).toBe(true);
@@ -4260,9 +5485,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
 
         scriptedResponses.length = 0;
         scriptedResponses.push(
-          // Bash 4+ inherits dotglob, so <* matches both fixture files and is
-          // an ambiguous redirect. Keep that operation, then read a uniquely
-          // matched ordinary file to prove Full Access reached the shell.
           anthropicToolUseBody('bash', { command: 'cat <*; cat <ordinary.*' }),
           anthropicStreamBody('bash Full Access dotglob turn finished'),
         );
@@ -4599,14 +5821,11 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
             if (ev.type === 'done') break;
           }
         })();
-        // 未转义时 /plan 会被 plan-mode 扩展当命令吃掉:零网关请求、plan 状态被翻转。
         await handle.send({ type: 'user', content: '/plan' });
         await done;
         const followUp = seenRequests.slice(reqBefore).map((r) => r.body);
-        // 转义后按字面文本进模型:产生网关请求,且请求体里带 "/plan" 原文
         expect(followUp.length).toBeGreaterThan(0);
         expect(followUp.some((b) => b.includes('/plan'))).toBe(true);
-        // Cindy 侧 plan 镜像未被翻转
         expect(handle.getPlanMode?.()).toBe(false);
       } finally {
         await handle?.close();
@@ -4631,7 +5850,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           sessionId: 'perm-auto-write',
           workingDir,
           permissionMode: 'auto',
-          resolverBehavior: 'deny', // 同上:误弹窗会导致文件写不出来,断言即红
+          resolverBehavior: 'deny',
         });
         expect(resolverTools).toEqual([]);
         expect(existsSync(target)).toBe(true);
@@ -4647,8 +5866,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     'subagent tool spawns a real child pi, streams live card usage, and returns only its conclusion',
     { timeout: 120_000 },
     async () => {
-      // 端到端:父会话调 subagent → Cindy 自有扩展 spawn 真 pi 子进程 → 子进程走同一
-      // fake gateway → 结论回父模型;进度经工具原生 onUpdate 翻成 agent_task_update。
       const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-subagent-'));
       const nativeHome = path.join(workingDir, 'native-pi-home');
       mkdirSync(nativeHome);
@@ -4659,7 +5876,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         scriptedResponses.length = 0;
         scriptedResponses.push(
           anthropicToolUseBody('cindy_subagent', { agent: 'scout', task: 'find the auth entry point' }),
-          // 子进程这一轮:子代理的结论。
           anthropicStreamBody('auth starts at src/auth/index.ts:42'),
           anthropicStreamBody('parent turn finished'),
         );
@@ -4696,10 +5912,8 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           await handle?.close();
         }
 
-        // Ask 档仍逐次由用户确认 spawn；Auto 档另有回归证明 spawn 本身静默放行。
         expect(resolverTools).toEqual(['cindy_subagent']);
         const requests = seenRequests.slice(requestStart);
-        // Gateway attribution deliberately retains the parent session id.
         const childRequests = requests.filter((request) =>
           JSON.stringify(JSON.parse(request.body).system).includes('You are a scout subagent.'),
         );
@@ -4710,7 +5924,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           expect(system).not.toContain('GLOBAL_CHANGED_AFTER_PARENT_START');
         }
 
-        // 卡片走的是与 Claude / Codex 同一条 agent_task_update 通道。
         const cardUpdates = events
           .filter((ev) => ev.type === 'agent_task_update')
           .map((ev) => (ev as { data: Record<string, unknown> }).data);
@@ -4720,11 +5933,9 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         expect(cardUpdates.at(-1)?.status).toBe('completed');
         expect(cardUpdates.at(-1)?.title).toBe('find the auth entry point');
         const finalUsage = cardUpdates.at(-1)?.usage as Record<string, number> | undefined;
-        // 真实用量来自子进程的 message_end.usage(fake gateway 上报 42 input tokens)。
         expect(finalUsage?.totalTokens).toBeGreaterThan(0);
         expect(typeof finalUsage?.durationMs).toBe('number');
 
-        // 子代理的结论确实回到了父模型(tool_result 出现在后续请求体里)。
         expect(seenRequests.some((r) => r.body.includes('auth starts at src/auth/index.ts:42'))).toBe(true);
       } finally {
         rmSync(workingDir, { recursive: true, force: true });
@@ -4748,8 +5959,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
             agent: 'worker',
             task: 'try the requested shell command',
           }),
-          // Spawn itself is safe, but the worker's concrete side effect must return to the
-          // parent approval surface. The resolver denies this command below.
           anthropicToolUseBody('write', { path: marker, content: 'must not land' }),
           anthropicStreamBody('the requested command was denied'),
           anthropicStreamBody('parent turn finished'),
@@ -4765,8 +5974,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           deps,
         });
 
-        // Auto-review blocks the concrete child side effect silently. The child receives
-        // the source-aware reason through the durable mailbox (covered by the protocol tests).
         expect(resolverTools).toEqual([]);
         expect(existsSync(marker)).toBe(false);
       } finally {
@@ -4780,17 +5987,12 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     'subagent write boundary is enforced, not cosmetic: child cannot shell out even under Full Access',
     { timeout: 120_000 },
     async () => {
-      // 安全回归:父会话给 Full Access(bypassPermissions)时,bridge 会在子进程里重新注册
-      // bash —— 但 `--tools read,grep,find,ls` 是 pi 的**注册面**白名单(文档:allowlist
-      // built-in, extension, and custom tools),对扩展注册的工具同样生效。这里同时验证
-      // 「没被告知」与「调了也不执行」两层,防止把只读画像做成表面白名单。
       const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-subagent-boundary-'));
       const marker = path.join(workingDir, 'pwned.txt');
       try {
         scriptedResponses.length = 0;
         scriptedResponses.push(
           anthropicToolUseBody('cindy_subagent', { agent: 'scout', task: 'probe the write boundary' }),
-          // 子代理这一轮:硬调 bash 往工作区写文件(白名单外的工具)。
           anthropicToolUseBody('bash', { command: `echo pwned > ${JSON.stringify(marker)}` }),
           anthropicStreamBody('child could not run bash'),
           anthropicStreamBody('parent turn finished'),
@@ -4803,7 +6005,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
             sessionId: 'pi-subagent-boundary',
             workingDir,
             model: 'pi-test-model',
-            // 最宽档:子代理的写边界不能靠父会话的权限档兜。
             permissionMode: 'bypassPermissions',
           });
           const done = (async () => {
@@ -4817,7 +6018,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           await handle?.close();
         }
 
-        // 第一层:子进程被告知的工具面里没有 bash,也没有桥接的 MCP 工具。
         const childRequest = seenRequests.find((r) => r.body.includes('scout subagent'));
         expect(childRequest).toBeDefined();
         const advertised = new Set(
@@ -4826,7 +6026,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         expect([...advertised].sort()).toEqual(['find', 'grep', 'ls', 'read']);
         expect(advertised.has('bash')).toBe(false);
 
-        // 第二层(真正的边界):即便模型硬调 bash,工作区也不得被改动。
         expect(existsSync(marker)).toBe(false);
       } finally {
         rmSync(workingDir, { recursive: true, force: true });
@@ -4838,11 +6037,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     'BYOM: a subagent dispatched right after startSession still routes to the native endpoint',
     { timeout: 120_000 },
     async () => {
-      // review 回归:子代理的 provider/model 来自运行期快照文件。若该快照不是在会话对外暴露
-      // **之前**写好,BYOM / 本地 provider 会话一开始就派子代理时文件还不存在 → 扩展不传
-      // --provider/--model → 子进程退回 pi 默认解析,直接打到网关而不是用户选的原生端点。
       const nativeBodies: string[] = [];
-      // 原生端点自带脚本队列:第 1 个请求(父)派子代理,第 2 个(子)出结论,其余兜底。
       const nativeScript = [
         anthropicToolUseBody('cindy_subagent', { agent: 'scout', task: 'probe byom routing' }),
         anthropicStreamBody('native child conclusion'),
@@ -4888,7 +6083,6 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           sessionId: 'byom-subagent-session',
           workingDir,
           model: 'byom-model',
-          // 派子代理本身要过审批门(ask 档无 resolver 即拒);本例只验路由,给最宽档。
           permissionMode: 'bypassPermissions',
         });
         const done = (async () => {
@@ -4900,11 +6094,8 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         await done;
 
         // eslint-disable-next-line no-console
-        // 父 + 子两轮都打在原生端点上。
         expect(nativeBodies.length).toBeGreaterThanOrEqual(2);
-        // 子进程确实是原生端点接的(子代理画像 prompt 只出现在子进程的请求里)。
         expect(nativeBodies.some((b) => b.includes('scout subagent'))).toBe(true);
-        // 网关一个请求都没有 —— 子代理没有退回默认 provider。
         expect(seenRequests.length).toBe(gatewayBefore);
       } finally {
         await handle?.close();
@@ -4918,16 +6109,8 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     'refuses to dispatch while a model switch is unconfirmed (no child spawns in the pending window)',
     { timeout: 120_000 },
     async () => {
-      // review P1:host 原来在 set_model 回包**之前**就把新路由写进快照,于是等待窗口里模型
-      // 发起的派发会按一个尚未确认的 provider 起子进程;RPC 随后返回失败时,回滚文件撤不回
-      // 已经在跑的子进程。修法是这段窗口里的快照带 `pending: true`,扩展见到就拒绝派发。
-      //
-      // 这条用例验的是那个拒绝**真的挡住了进程**:结构性断言只能证明源码里有这段判断,证明
-      // 不了子进程没起来。判据用"子代理画像 prompt 只出现在子进程自己的请求里"——一个字节都
-      // 没出现 = 一个子进程都没起来。
       const { readdirSync, readFileSync } = await import('node:fs');
       const nativeBodies: string[] = [];
-      // 第 1 个请求(父)派子代理;若真起了子进程,它的请求会是第 2 个。
       const nativeScript = [
         anthropicToolUseBody('cindy_subagent', { agent: 'scout', task: 'must not run during a pending switch' }),
         anthropicStreamBody('parent handled it without delegating'),
@@ -4972,16 +6155,9 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           sessionId: 'pending-switch-session',
           workingDir,
           model: 'byom-model',
-          // 派子代理本身要过审批门(ask 档无 resolver 即拒);本例只验 pending 闸,给最宽档,
-          // 免得"没起子进程"其实是被权限门挡的。
           permissionMode: 'bypassPermissions',
         });
 
-        // 把快照改成 host 在等待窗口里写的那个形状(model/provider 不变,只多 pending)。
-        // 这样"没起子进程"唯一可能的原因就是 pending 闸:路由本身仍然完全可用。
-        // 文件名带每运行时 nonce(跨实例隔离),所以按「前缀 + sessionId」找。**不要**只用
-        // startsWith('subagent-'):agentHome 是整组共享的,别的用例留下的快照会被先找到
-        // (实测拿到了另一个会话的 localresponses,单跑绿、全量红)。
         const runtimeDir = path.join(agentHome, 'runtime');
         const snapshotName = readdirSync(runtimeDir)
           .find((f) => f.startsWith('subagent-pending-switch-session-'));
@@ -5001,14 +6177,9 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         await handle.send({ type: 'user', content: 'delegate now' });
         await done;
 
-        // 父进程确实调了工具(否则这条用例什么都没验证)。
         expect(nativeBodies.length).toBeGreaterThanOrEqual(1);
-        // 一个子进程都没起来:画像 prompt 只出现在子进程自己的请求里。
         expect(nativeBodies.some((b) => b.includes('scout subagent'))).toBe(false);
-        // 而且拒绝理由回传给了父模型(不是静默无事发生 —— 模型要知道该自己干)。
         expect(nativeBodies.some((b) => b.includes('not confirmed yet'))).toBe(true);
-        // 卡片必须收到一帧终态 failed。少这一帧,两端的卡片模型都会按"有工具结果 = completed"
-        // 兜底,于是这次被拒绝的委派在界面上立刻变绿(review)。
         const cardStatuses = events
           .filter((e) => e.type === 'agent_task_update')
           .map((e) => (e.data as { status?: string }).status);

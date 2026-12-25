@@ -1,15 +1,11 @@
-/**
- * The Skills a plugin-engine task is told about before its first message (docs/plans/acp-plugin-bridge.md
- * 「插件与 Skill 告知」): the same scope as the built-in Pi engine — Cindy-managed and approved plugin
- * Skills, Pi's discovery directories for the task folder, and the user's enable switches.
- *
- * Directory discovery runs in the isolated, time-limited scan process (`scanLocalCustomizations`), never
- * as a synchronous scan on Main, so a large or slow Skill folder cannot block other tasks while a plugin
- * engine starts.
- */
-
 import path from 'node:path';
-import { filterDisabledSkillEntries, type ListCustomizationsOptions, type ListCustomizationsResult, type PluginEngineBriefingSkill } from '@cindy/maker-core';
+import {
+  canonicalSkillPathAsync,
+  filterDisabledSkillEntries,
+  type ListCustomizationsOptions,
+  type ListCustomizationsResult,
+  type PluginEngineBriefingSkill,
+} from '@cindy/maker-core';
 import { DESKTOP_DRIVER_SKILL_NAME } from './capability-routing.js';
 
 export interface PluginEngineSkillPorts {
@@ -18,17 +14,18 @@ export interface PluginEngineSkillPorts {
   readDisabledSkillPaths(): readonly string[] | Promise<readonly string[]>;
 }
 
-/**
- * Also the list a plugin-engine task's `/` menu shows (`AcpAgent.listAgentSkills`), so the menu offers what
- * the engine expands. Without a folder (a new task with no project yet) only the shared Skills are listed.
- */
+function pluginEngineSkillPriority(skill: { managed?: boolean; scope?: 'user' | 'repo' }): number {
+  if (skill.managed) return 2;
+  if (skill.scope === 'repo') return 1;
+  return 0;
+}
+
 export function createPluginEngineSkillLister(ports: PluginEngineSkillPorts) {
   return async ({ workingDir }: { workingDir?: string }): Promise<PluginEngineBriefingSkill[]> => {
     const [managed, scanned] = await Promise.all([
       ports.listManagedSkills(),
       ports.scanCustomizations('pi', { workingDirs: workingDir ? [workingDir] : [], kinds: ['skill'] }),
     ]);
-    // Project copies need not share the physical identity of the driver's global Skill.
     const discovered = scanned.items
       .filter((item) => item.kind === 'skill' && item.enabled !== false
         && item.name !== DESKTOP_DRIVER_SKILL_NAME && path.basename(item.absolutePath) !== DESKTOP_DRIVER_SKILL_NAME)
@@ -43,8 +40,40 @@ export function createPluginEngineSkillLister(ports: PluginEngineSkillPorts) {
       [...managed.map((skill) => ({ ...skill, scope: 'user' as const, managed: true })), ...discovered],
       await ports.readDisabledSkillPaths(),
     );
-    return skills.map((skill) => ({
+    const identities = await Promise.all(
+      skills.map((skill) => {
+        const rawPath = skill.path?.trim();
+        return rawPath ? canonicalSkillPathAsync(rawPath) : Promise.resolve(null);
+      }),
+    );
+    const deduped: Array<typeof skills[number] & { aliases?: string[] }> = [];
+    const slotByIdentity = new Map<string, number>();
+    for (let i = 0; i < skills.length; i += 1) {
+      const skill = skills[i]!;
+      const identity = identities[i];
+      if (!identity) {
+        deduped.push(skill);
+        continue;
+      }
+      const existingIndex = slotByIdentity.get(identity);
+      if (existingIndex === undefined) {
+        slotByIdentity.set(identity, deduped.length);
+        deduped.push(skill);
+        continue;
+      }
+      const existing = deduped[existingIndex]!;
+      const replace = pluginEngineSkillPriority(skill) > pluginEngineSkillPriority(existing);
+      const winner = replace ? skill : existing;
+      const loser = replace ? existing : skill;
+      const aliases = [...(existing.aliases ?? []), loser.name]
+        .filter((name, index, all) => name.toLowerCase() !== winner.name.toLowerCase()
+          && all.findIndex((other) => other.toLowerCase() === name.toLowerCase()) === index);
+      deduped[existingIndex] = { ...winner, ...(aliases.length ? { aliases } : { aliases: undefined }) };
+
+    }
+    return deduped.map((skill) => ({
       name: skill.name,
+      ...(skill.aliases?.length ? { aliases: skill.aliases } : {}),
       ...(skill.description ? { description: skill.description } : {}),
       ...(skill.path ? { path: skill.path } : {}),
       scope: skill.scope,

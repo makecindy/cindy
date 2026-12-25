@@ -2,18 +2,19 @@ import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import test, { afterEach } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { dataOwnerStorageKey } from '../../desktop/src/main/dataOwnerPath.ts';
+import {
+  readLocalWorkerCreationSelection,
+  readWorkerCreationPrefs,
+  readWorkerRolePrefs,
+  rememberWorkerRoleSubmission,
+  workerModelSelectionScope,
+  writeWorkerCreationPrefs,
+} from '../../desktop/src/renderer/state/workerCreationPrefs.ts';
 import { buildWebShim } from './web-client-build.mjs';
 import { createHostServer } from './server.mjs';
 import { createHostService } from './service.mjs';
 
-// Production entry: evaluate the browser shim and invoke its public preload API.
-// Regression: auth aliases doubled /api, local entry spread a Promise and
-// invented access, and listActive wrapped options in an array. Server tests do
-// not exercise this adapter. Tier: unit, no sockets or real account state.
-// Measured standalone: node --test apps/host/src/web-shim.test.mjs, < 250 ms.
-// Exercise the actual browser bundle (including the shared contract), once per
-// file. Regressions: shadowed pricing routes, incompatible approval/steer shapes,
-// and success-shaped placeholders. Minimal inputs below hit public API methods.
 const source = await buildWebShim(fileURLToPath(new URL('../../web/shim.js', import.meta.url)));
 const cleanups = [];
 afterEach(() => { for (const close of cleanups.splice(0)) close(); });
@@ -28,9 +29,8 @@ function browser(respond = () => ({}), script = source, openEvents = (_url, { si
   const context = vm.createContext({
     window, navigator: { language: 'en', platform: 'test', clipboard: { writeText() {} } },
     document: { createElement: () => ({ dataset: {} }), head: { appendChild() {} } },
-    location: { href: 'http://127.0.0.1:1234/#/cc-agent/old', replace(url) { redirects.push(url); } }, console, TextDecoder, AbortController, URL, URLSearchParams, setTimeout, clearTimeout,
+    location: { href: 'http://127.0.0.1:1234/#/cc-agent/old', replace(url) { redirects.push(url); } }, console, TextDecoder, TextEncoder, AbortController, URL, URLSearchParams, setTimeout, clearTimeout,
     fetch: async (url, options) => {
-      // Keep the background event subscription pending, without timers/handles.
       if (url.startsWith('/events')) return openEvents(url, options);
       const body = JSON.parse(options.body);
       calls.push({ url, body, credentials: options.credentials });
@@ -40,14 +40,12 @@ function browser(respond = () => ({}), script = source, openEvents = (_url, { si
     },
   });
   vm.runInContext(script, context);
-  calls.length = 0; // Ignore the independent plugin-list boot read.
+  calls.length = 0;
   const close = () => listeners.get('pagehide')?.({ persisted: false });
   cleanups.push(close);
   return { api: window.electronAPI, window, calls, redirects, opened, focus: () => listeners.get('focus')?.(), close };
 }
 
-// Browser Files have no local filesystem authority, and opening a task must
-// stay on this Host origin. These public preload paths were missing entirely.
 test('browser-only task actions preserve synchronous paths and same-origin navigation', async () => {
   const b = browser();
   assert.equal(b.api.getFilePath({ name: 'test.txt' }), '');
@@ -57,9 +55,71 @@ test('browser-only task actions preserve synchronous paths and same-origin navig
   assert.equal(b.opened.length, 1);
 });
 
-// Regression: a release built with `--harnesses pi-bin` has no Claude Code or
-// Codex, and the startup check required both, so the web client stayed on its
-// startup failure screen. Minimal inputs: Pi only passes; no ready agent fails.
+function observeScopeCall(derive, ownerId) {
+  const result = derive(ownerId);
+  result?.catch?.(() => {});
+  return result;
+}
+
+test('browser worker preference scope matches Desktop synchronously without SubtleCrypto or RPC', () => {
+  const b = browser();
+  const derive = b.api.workerPrefsOwnerScopeKey;
+  for (const ownerId of ['浏览器 👩🏻‍💻', 'a'.repeat(256)]) {
+    assert.equal(observeScopeCall(derive, ownerId), dataOwnerStorageKey(ownerId));
+  }
+  for (const ownerId of [null, '', 'a'.repeat(257), { toJSON: () => 'a'.repeat(256) }]) {
+    assert.throws(() => observeScopeCall(derive, ownerId), { message: 'Invalid owner id' });
+  }
+  assert.equal(b.calls.length, 0);
+});
+
+test('browser worker preferences migrate old keys and maintain separation on an account switch', () => {
+  const b = browser();
+  const ownerA = 'fixture-account-a';
+  const ownerB = 'fixture-account-b';
+  const route = { agent: 'codex', agentDeviceId: null, model: 'fixture-model', effort: 'high', fast: false, providerId: null };
+  const legacyModelKey = JSON.stringify([ownerA, 'local']);
+  const storage = new Map([['workerCreationPrefs', JSON.stringify({
+    modelSelectionByHost: { [legacyModelKey]: route },
+    rolesByOwner: {
+      [JSON.stringify([ownerA])]: {
+        recentRoles: ['Tester'],
+        memory: { Tester: { task: 'Old task', modelSelectionByHost: { [legacyModelKey]: route } } },
+      },
+      [JSON.stringify(['v2', dataOwnerStorageKey(ownerB)])]: {
+        recentRoles: ['Reviewer'],
+        memory: { Reviewer: { task: 'Other account task' } },
+      },
+    },
+  })]]);
+  const previousWindow = globalThis.window;
+  globalThis.window = {
+    electronAPI: { workerPrefsOwnerScopeKey: ownerId => observeScopeCall(b.api.workerPrefsOwnerScopeKey, ownerId) },
+    localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
+    dispatchEvent() {},
+  };
+  try {
+    const migrated = readWorkerCreationPrefs();
+    const role = readWorkerRolePrefs(migrated, ownerA).memory.Tester;
+    assert.equal(role?.task, 'Old task');
+    assert.deepEqual(role.modelSelectionByHost[workerModelSelectionScope(ownerA, 'local')], route);
+    assert.deepEqual(readLocalWorkerCreationSelection(ownerA), route);
+    assert.equal(readLocalWorkerCreationSelection(ownerB), null);
+    assert.deepEqual(readWorkerRolePrefs(migrated, ownerB).recentRoles, ['Reviewer']);
+    assert.ok(!storage.get('workerCreationPrefs').includes(ownerA));
+
+    writeWorkerCreationPrefs(rememberWorkerRoleSubmission(migrated, ownerB, { role: 'Reviewer', task: 'New task' }));
+    const saved = readWorkerCreationPrefs();
+    assert.equal(readWorkerRolePrefs(saved, ownerB).memory.Reviewer?.task, 'New task');
+    assert.deepEqual(readWorkerRolePrefs(saved, ownerA).recentRoles, ['Tester']);
+    assert.equal(readWorkerRolePrefs(saved, ownerA).memory.Tester.task, 'Old task');
+    assert.equal(b.calls.length, 0);
+  } finally {
+    if (previousWindow === undefined) delete globalThis.window;
+    else globalThis.window = previousWindow;
+  }
+});
+
 test('the startup check passes when any bundled agent is ready', async () => {
   const b = browser();
   for (const [harness, passed] of [
@@ -94,13 +154,22 @@ test('installation and business confirmations use the authenticated Host routes'
   ]);
 });
 
-// #10601: a state query silently accepted local entry. Unit: public shim API;
-// no Host identity exists, so entry must reject without querying signed-out auth.
 test('browser local entry is unavailable without querying Host auth', async () => {
   const b = browser();
   assert.equal(b.api.hostConnection.client, 'browser');
   await assert.rejects(b.api.authEnterLocal(), /HOST_CHANNEL_UNSUPPORTED/);
   assert.equal(b.calls.length, 0);
+});
+
+test('browser splash skips the optional Host migration observer and can clean up startup progress', async () => {
+  const { api, calls, window } = browser();
+  const migration = api.localDb.migration;
+  assert.equal(migration.observeHost, undefined);
+  const unsubscribe = migration.onStartupProgress(() => {});
+  assert.equal(await migration.getStartupProgress(), null);
+  unsubscribe();
+  assert.equal(calls.length, 0);
+  assert.equal(window.__cindyRpcFailures?.length ?? 0, 0);
 });
 
 test('initializing auth preserves the actual Host auth verdict', async () => {
@@ -120,8 +189,6 @@ test('active task queries retain their options object', async () => {
   assert.equal(result.format, 'active-sessions-v2');
 });
 
-// Event delivery is part of the same preload contract as IPC. Retractions,
-// persisted errors and subagent changes must update a connected browser too.
 test('history events reach the browser preload subscribers exactly once', async () => {
   const frames = [
     { seq: 1, type: 'message_deleted', sessionId: 'task', clientId: 'draft', clientIds: ['draft'] },
@@ -146,17 +213,77 @@ test('history events reach the browser preload subscribers exactly once', async 
     frames[0], { sessionId: 'task', persistId: 'err' }, frames[2],
     { payload: frames[3].payload, ownerStamp: frames[3].ownerStamp },
   ]);
-  // Host stop receipts belong to /chat, not the Agent timeline. A real text
-  // event must still reach the renderer exactly once after that receipt.
   assert.equal(agentEvents.length, 1);
   assert.equal(agentEvents[0].event.type, 'text');
   assert.equal(agentEvents[0].event.data.text, 'next reply');
   b.close();
 });
 
-// Real preload -> Host service contract. The task menu failed on execute(),
-// while search silently returned null. Plain boot/list tests missed both routes.
-// Minimal unit input: one tag request and one keyword query; no network or DB.
+async function receiveSessionPushes(frames) {
+  const b = browser(route => route === '/api/auth/state' ? { dataOwnerId: 'owner', ownerGeneration: 1 } : {}, source, () => new Response(new ReadableStream({ start(controller) {
+    controller.enqueue(new TextEncoder().encode(frames.map((frame, index) => `data: ${JSON.stringify({ seq: index + 1, type: 'session_changed', ...frame })}\n\n`).join('')));
+  } })));
+  const received = [];
+  const agentEvents = [];
+  b.api.maker.onEvent(event => agentEvents.push(event));
+  b.api.localDb.sessionsPush.onCreated((...args) => received.push(['created', ...args]));
+  b.api.localDb.sessionsPush.onPatched((...args) => received.push(['patched', ...args]));
+  for (let n = 0; n < 40; n++) await Promise.resolve();
+  b.close();
+  assert.deepEqual(agentEvents, []);
+  return received;
+}
+
+test('created tasks reach the preload subscribers with the desktop payload', async () => {
+  const session = { id: 'with-row', status: 'archived' };
+  const received = await receiveSessionPushes([
+    { action: 'create', sessionId: 'id-only' },
+    { action: 'create', sessionId: 'with-row', session, includeArchived: true },
+    { action: 'create', session },
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(received)), [
+    ['created', { sessionId: 'id-only' }],
+    ['created', { sessionId: 'with-row', session, includeArchived: true }],
+    ['created', { sessionId: 'with-row', session }],
+  ]);
+  assert.deepEqual(Object.keys(received[0][1]), ['sessionId']);
+});
+
+test('task updates and deletions reach the preload subscribers with a usable patch', async () => {
+  const received = await receiveSessionPushes([
+    { action: 'update', sessionId: 'renamed', patch: { title: 'New title' } },
+    { sessionId: 'patch-only', patch: { status: 'archived' }, status: 'archived' },
+    { action: 'update', sessionId: 'no-patch' },
+    { action: 'update', sessionId: 'status-only', status: 'archived' },
+    { sessionId: 'no-change' },
+    { action: 'delete', sessionId: 'deleted' },
+    { action: 'discard_provisional', sessionId: 'discarded' },
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(received)), [
+    ['patched', { sessionId: 'renamed', patch: { title: 'New title' } }],
+    ['patched', { sessionId: 'patch-only', patch: { status: 'archived' } }],
+    ['patched', { sessionId: 'no-patch', patch: {} }],
+    ['patched', { sessionId: 'status-only', patch: { status: 'archived' } }],
+    ['patched', { sessionId: 'deleted', patch: { status: 'deleted' } }],
+    ['patched', { sessionId: 'discarded', patch: { status: 'deleted' } }],
+  ]);
+});
+
+test('task changes stamped for another account never reach the current task list', async () => {
+  const ownerStamp = { dataOwnerId: 'owner', ownerGeneration: 1 };
+  const previous = { dataOwnerId: 'previous-owner', ownerGeneration: 1 };
+  const received = await receiveSessionPushes([
+    { action: 'create', sessionId: 'previous-created', ownerStamp: previous },
+    { action: 'update', sessionId: 'previous-updated', patch: { title: 'Old account' }, ownerStamp: previous },
+    { action: 'delete', sessionId: 'previous-deleted', ownerStamp: previous },
+    { action: 'create', sessionId: 'current-created', ownerStamp },
+    { type: 'auth_changed', user: null, dataOwnerId: 'next-owner', ownerGeneration: 2 },
+    { action: 'create', sessionId: 'late-created', ownerStamp },
+  ]);
+  assert.deepEqual(JSON.parse(JSON.stringify(received)), [['created', { sessionId: 'current-created' }]]);
+  assert.equal(received[0].length, 2);
+});
+
 test('task tags and conversation search reach the Host business service', async () => {
   const requests = [];
   const tags = { tags: [{ id: 'tag', name: 'Review', color: 'blue' }], sessions: [] };
@@ -173,8 +300,6 @@ test('task tags and conversation search reach the Host business service', async 
   assert.deepEqual(requests, [tagRequest, searchRequest]);
 });
 
-// An unsupported write used to resolve successfully even though nothing was
-// saved. Exercise both the generic fallback and explicit placeholder routes.
 test('unsupported web actions cannot report a successful save or execution', async () => {
   const b = browser();
   for (const action of [
@@ -201,8 +326,17 @@ test('unsupported web actions cannot report a successful save or execution', asy
   assert.equal(b.calls.length, 0);
 });
 
-// Smart Routing (model-groups) is backed by the Host contract channels; reading the
-// config hits /api/model-groups/get rather than returning a null fallback.
+test('buddy list and profile reads route through the Host buddy endpoints', async () => {
+  const b = browser((url, body) => (url === '/api/bots/list' ? [{ id: 'bot-1', name: 'Mochi' }] : { id: body.botId, name: 'Mochi' }));
+  const query = { lastReadAtByBotId: { 'bot-1': 5 }, locale: 'zh-CN' };
+  assert.deepEqual(JSON.parse(JSON.stringify(await b.api.localDb.bots.list(query))), [{ id: 'bot-1', name: 'Mochi' }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(await b.api.localDb.bots.get('bot-1'))), { id: 'bot-1', name: 'Mochi' });
+  assert.deepEqual(JSON.parse(JSON.stringify(b.calls.map(({ url, body }) => ({ url, body })))), [
+    { url: '/api/bots/list', body: query },
+    { url: '/api/bots/get', body: { botId: 'bot-1' } },
+  ]);
+});
+
 test('the model groups API routes through the Host contract endpoints', async () => {
   const b = browser((url) => (url === '/api/model-groups/get' ? { version: 3, routes: [] } : { ok: true, unbound: true }));
   const config = await b.api.modelGroups.get({ includeSourceRoutes: true });
@@ -214,10 +348,6 @@ test('the model groups API routes through the Host contract endpoints', async ()
   assert.equal(b.calls[1].url, '/api/model-groups/unbind-session');
 });
 
-// Real-browser regression: opening a task and finishing a reply invoked these
-// desktop presentation hooks without awaiting them, causing unhandled rejections.
-// No native window or notification surface exists in this client; settings writes
-// above must still reject. Tier: unit, actual bundled shim, no Host side effects.
 test('desktop presentation hooks do not reject during the web task lifecycle', async () => {
   const b = browser();
   await assert.doesNotReject(async () => {
@@ -233,7 +363,7 @@ test('interaction and steer results preserve rejection, matching the preload con
     const b = browser(url => url.endsWith('/respond') ? { accepted, ok: true } : { ok: accepted });
     const decision = { behavior: 'allow' };
     const answer = await b.api.maker.resolveInteraction('req-1', decision);
-    assert.equal(answer.accepted, accepted); // ok is not a permission verdict
+    assert.equal(answer.accepted, accepted);
     assert.deepEqual(b.calls[0].body, { requestId: 'req-1', decision });
     assert.equal(await b.api.maker.input.steer('task-1', { text: 'next' }), accepted);
   }
@@ -251,7 +381,6 @@ test('pricing and history use the Host instead of placeholders or losing paginat
   ]);
   await b.api.localDb.messages.list('task-1', { before: 'm-2', limit: 20 });
   assert.deepEqual(b.calls.at(-1).body, { sessionId: 'task-1', before: 'm-2', limit: 20 });
-  // The preload name is listTurnChangeSets, not turnChangeSets.list.
   assert.equal((await b.api.maker.listTurnChangeSets('task-1')).source, 'host');
   assert.deepEqual(b.calls.at(-1), {
     url: '/api/turn-change-sets/list', body: { sessionId: 'task-1' }, credentials: 'same-origin',
@@ -279,8 +408,6 @@ test('a failed capabilities request can recover without reloading the page', asy
   assert.equal(attempt, 2);
 });
 
-// The served script must execute before the renderer without a module loader.
-// This exercises HTTP delivery and the actual bundle, not source text patterns.
 test('the Host serves an executable browser bundle with shared RPC routes', async (t) => {
   const server = createHostServer({
     token: 'test-token',
@@ -298,8 +425,6 @@ test('the Host serves an executable browser bundle with shared RPC routes', asyn
   assert.equal(b.calls[0].url, '/api/interactions/respond');
 });
 
-// Local setters must invalidate synchronous reads without waiting for SSE:
-// otherwise the next drag or appearance edit starts from the old snapshot.
 test('local setting writes and resets invalidate their synchronous snapshots', async () => {
   const b = browser(url => url.includes('/reset') ? { value: 'reset' } : { value: 'saved' });
   for (const [get, write, reset, unwrap] of [
@@ -311,8 +436,6 @@ test('local setting writes and resets invalidate their synchronous snapshots', a
   }
 });
 
-// The browser stays mounted through both SSE and RPC 401. Pairing uses the
-// existing short-lived cookie; returning to this tab resumes reads, not inputs.
 test('an expired browser pairing keeps the page and can reconnect after pairing again', async t => {
   let authorized = false;
   const b = browser(url => {
@@ -348,18 +471,6 @@ test('an expired browser pairing keeps the page and can reconnect after pairing 
   assert.deepEqual(b.redirects, []);
 });
 
-/*
- * 甲-1 (release table): the Host web page runs a prebuilt renderer whose TapDB collector was fixed
- * when it was built; the Host must not add a cross-region upload of the signed-in account's usage.
- * Production entry: the real shim bundle plus the real vendored TapDB SDK, initialized the way the
- * renderer's tapdbClient does (ajax, device_login). The fake collector is the page's own
- * XMLHttpRequest, navigator.sendBeacon and image pixel, recording what would leave the browser.
- * Gap: the shim tests above stub no network primitives, and the renderer's TapDB tests run in
- * Electron where the build region and the account region are checked by the Desktop.
- * Minimal failure: account realm cn, renderer collector global: any recorded request is a leak.
- * Tier: unit (vm, no sockets).
- */
-// Bundled once, only by the test that needs it (the other shim tests do not pay for it).
 let tapdbSdk;
 async function loadTapdbSdk() {
   const { build: bundle } = await import('esbuild');
@@ -395,14 +506,11 @@ function analyticsPage(auth, frames = [], authState = { authenticated: Boolean(a
     sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     setTimeout: (fn) => { timers.push(fn); return timers.length; }, clearTimeout() {}, setInterval: () => 0, clearInterval() {},
     TextEncoder, ReadableStream, Response,
-    // The stream's opening /api/auth/state read answers authState; the event stream carries the
-    // frames (auth_changed); every other request stays pending.
     fetch: (url) => {
       if (String(url).startsWith('/api/auth/state')) {
         return Promise.resolve({ ok: true, text: async () => JSON.stringify({ ...authState, user: null, dataOwnerId: null }) });
       }
       if (String(url).startsWith('/events')) {
-        // Open (never closed), so the stream reaches its opening auth read for every case.
         return Promise.resolve(new Response(new ReadableStream({ start(controller) {
           if (frames.length) controller.enqueue(new TextEncoder().encode(frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join('')));
         } })));
@@ -425,7 +533,6 @@ test('Host web usage statistics leave only for the signed-in account region', as
     ['account cn, renderer global', { realm: 'cn' }, 'global', false],
     ['account global, renderer cn', { realm: 'global' }, 'cn', false],
     ['no signed-in account', undefined, 'global', false],
-    // auth_changed keeps the stored realm when signed out; the shim must not keep reporting.
     ['signed out after boot', { realm: 'global' }, 'global', false, [signedOut]],
   ]) {
     const page = analyticsPage(auth, frames);
@@ -444,15 +551,11 @@ test('Host web usage statistics leave only for the signed-in account region', as
     } else {
       assert.deepEqual(toCollector, [], `${label}: nothing reaches the other region's collector`);
     }
-    // Other origins are untouched by the guard.
     page.beacon('https://example.invalid/collect');
     assert.deepEqual(page.sent.at(-1), ['beacon', 'https://example.invalid/collect'], label);
   }
 });
 
-// 并存方案 A 的 W（审核方 2026-11-17 定）：网页端把 Host 的 typed 错误体还原成 `[CODE] message`（带 code），
-// 让 renderer 共用的解码（公共映射、发送失败横幅）按窗口那样认出“桌面版占用数据”的拒绝；之前用户看到的是
-// 一段 JSON。启动被拒的 409 带原因码时与窗口的 host-ipc-proxy 同样加标记。其余错误体与之前完全相同。
 test('typed Host errors reach the renderer as [CODE] message; other failures as before', async () => {
   let reply;
   const b = browser(() => reply());
@@ -471,4 +574,470 @@ test('typed Host errors reach the renderer as [CODE] message; other failures as 
     const text = typeof body === 'string' ? body : JSON.stringify(body);
     await assert.rejects(b.api.localDb.sessions.list(), { code: `HTTP_${status}`, message: text });
   }
+});
+
+test('shortcut changes reach the Host as single operations, never as the page mirror', async () => {
+  const combo = { code: 'KeyJ', meta: true, ctrl: false, alt: false, shift: false };
+  const boot = { appShortcuts: { overrides: { 'rename-task': { ...combo, alt: true } }, platform: 'darwin' } };
+  const b = browser(() => ({ overrides: {}, platform: 'darwin' }), `window.__cindyBoot = ${JSON.stringify(boot)};\n${source}`);
+  await b.api.appShortcuts.setOverride('toggle-sidebar', combo);
+  await b.api.appShortcuts.clearOverride('toggle-sidebar');
+  await b.api.appShortcuts.resetAll();
+  assert.deepEqual(b.calls.map(call => [call.url, call.body]), [
+    ['/api/settings/shortcuts/set', { op: 'set', id: 'toggle-sidebar', combo }],
+    ['/api/settings/shortcuts/set', { op: 'clear', id: 'toggle-sidebar' }],
+    ['/api/settings/shortcuts/set', { op: 'reset' }],
+  ]);
+});
+
+test('sidebar changes reach the Host as single operations, never as the page mirror', async () => {
+  const saved = { pinnedOrder: ['local:/p'], hiddenProjectKeys: ['local:/a'], hiddenMainViewGhostIds: ['g'] };
+  const boot = { auth: { ownerId: 'owner-1' }, sidebar: { pinnedOrder: ['local:/stale'], hiddenProjectKeys: [], hiddenMainViewGhostIds: [] } };
+  const b = browser(() => saved, `window.__cindyBoot = ${JSON.stringify(boot)};\n${source}`);
+  const stamp = b.api.sidebarSettings.loadSnapshot();
+  const mutation = { kind: 'reorder', baseOrder: ['local:/stale'], order: ['local:/p'] };
+  assert.deepEqual(Array.from(await b.api.sidebarSettings.mutatePinnedOrder(mutation, stamp)), saved.pinnedOrder);
+  assert.equal(await b.api.sidebarSettings.setProjectHidden('/a', true, stamp), true);
+  assert.deepEqual(Array.from(await b.api.sidebarSettings.setMainViewHidden('g', true, stamp)), saved.hiddenMainViewGhostIds);
+  assert.deepEqual(b.calls.map(call => [call.url, call.body.value]), [
+    ['/api/settings/sidebar/set', { op: 'pinnedOrder', mutation, dataOwnerId: 'owner-1' }],
+    ['/api/settings/sidebar/set', { op: 'projectHidden', projectKey: '/a', hidden: true, dataOwnerId: 'owner-1' }],
+    ['/api/settings/sidebar/set', { op: 'mainViewHidden', ghostId: 'g', hidden: true, dataOwnerId: 'owner-1' }],
+  ]);
+  assert.deepEqual(Array.from(b.api.sidebarSettings.loadSnapshot().hiddenProjectKeys), saved.hiddenProjectKeys);
+});
+
+test('synchronous preload reads stay synchronous when the Host has no value for them', () => {
+  const b = browser();
+  for (const read of [b.api.voiceInput.getHistory, b.api.voiceInput.getHistoryForRefinement]) {
+    assert.deepEqual(Array.from(read().slice(0, 1)), []);
+  }
+  assert.equal(b.api.authGetOrgSplashSync(), null);
+  assert.equal(b.window.__cindyRpcFailures?.length ?? 0, 0);
+});
+
+function accountPage(respond, { ownerId = 'owner-a', generation = 1, bootVoice, onAuthState, legacyStream = false } = {}) {
+  const signedIn = (id, ownerGeneration) => ({ authenticated: true, isAuthenticated: true, user: { id }, dataOwnerId: id, ownerGeneration, realm: 'global' });
+  const boot = { auth: { user: { id: ownerId }, ownerId, realm: 'global' }, sidebar: { pinnedOrder: ['pin-a'], hiddenProjectKeys: ['hidden-a'], hiddenMainViewGhostIds: ['view-a'] }, voiceInput: bootVoice };
+  let stream;
+  let seq = 0;
+  let recovery = 'initial';
+  let state = signedIn(ownerId, generation);
+  const push = frame => stream.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(frame)}\n\n`));
+  const b = browser((url, body) => {
+    if (url === '/api/ghosts') return [];
+    if (url === '/api/auth/state') return onAuthState?.() ?? state;
+    return respond(url, body);
+  }, `window.__cindyBoot = ${JSON.stringify(boot)};\n${source}`, () => new Response(new ReadableStream({ start(controller) {
+    stream = controller;
+    if (legacyStream) return;
+    for (const phase of ['start', 'ready']) push({ type: 'host_stream', phase, runtime: 'fixture', seq, reason: recovery });
+  } }), { headers: legacyStream ? {} : { 'x-cindy-event-protocol': '2' } }));
+  cleanups.push(() => { try { stream?.close(); } catch {} });
+  const settle = async () => { for (let n = 0; n < 80; n++) await Promise.resolve(); };
+  return { ...b, settle,
+    sidebar: () => JSON.parse(JSON.stringify(b.api.sidebarSettings.loadSnapshot())),
+    commit: (id, ownerGeneration) => {
+      state = id ? signedIn(id, ownerGeneration)
+        : { authenticated: false, isAuthenticated: false, user: null, dataOwnerId: null, ownerGeneration, realm: 'global' };
+    },
+    announce: () => push({ seq: ++seq, type: 'auth_changed', ...state }),
+    sidebarEvent: value => push({ seq: ++seq, type: 'settings_changed', domain: 'sidebar', value }),
+    reconnect: async (reason = 'initial') => {
+      recovery = reason;
+      if (reason !== null) seq = 0;
+      b.api.hostConnection.retry();
+      for (let n = 0; n < 5; n++) { await new Promise(resolve => setTimeout(resolve, 0)); await settle(); }
+    },
+    async switchTo(id, ownerGeneration) {
+      this.commit(id, ownerGeneration);
+      this.announce();
+      await settle();
+    } };
+}
+const sidebarOf = name => ({ pinnedOrder: [`pin-${name}`], hiddenProjectKeys: [`hidden-${name}`], hiddenMainViewGhostIds: [`view-${name}`] });
+const snapshotOf = (dataOwnerId, ownerGeneration, value) => ({ dataOwnerId, ownerGeneration, pinnedOrderIsAuthoritative: true, ...value });
+const noSidebar = { pinnedOrder: [], hiddenProjectKeys: [], hiddenMainViewGhostIds: [] };
+
+test('the page stamps account data with the generation reported by the Host', async () => {
+  const page = accountPage(() => null, { generation: 4 });
+  const pushed = [];
+  page.api.sidebarSettings.onHiddenProjectKeysChanged((keys, stamp) => pushed.push([Array.from(keys), { ...stamp }]));
+  page.sidebar();
+  await page.settle();
+  assert.deepEqual(page.sidebar(), snapshotOf('owner-a', 4, sidebarOf('a')));
+  assert.deepEqual(pushed, [[['hidden-a'], { dataOwnerId: 'owner-a', ownerGeneration: 4 }]]);
+  assert.equal(page.api.maker.claimLegacyModelVisibilityOwner().ownerGeneration, 4);
+});
+
+test('an account switch drops the previous sidebar and loads the new account', async () => {
+  const page = accountPage(url => url === '/api/profile' ? { sidebar: sidebarOf('b') } : null);
+  await page.settle();
+  assert.deepEqual(page.sidebar(), snapshotOf('owner-a', 1, sidebarOf('a')));
+  assert.equal(page.api.maker.claimLegacyModelVisibilityOwner().dataOwnerId, 'owner-a');
+  const pushed = [];
+  page.api.sidebarSettings.onPinnedOrderChanged((order, stamp) => pushed.push([Array.from(order), { ...stamp }]));
+  await page.switchTo('owner-b', 2);
+  assert.deepEqual(page.sidebar(), snapshotOf('owner-b', 2, sidebarOf('b')));
+  assert.deepEqual(pushed.at(-1), [['pin-b'], { dataOwnerId: 'owner-b', ownerGeneration: 2 }]);
+  assert.ok(pushed.every(([order]) => !order.includes('pin-a')));
+  const { dataOwnerId, ownerGeneration } = page.api.maker.claimLegacyModelVisibilityOwner();
+  assert.deepEqual([dataOwnerId, ownerGeneration], ['owner-b', 2]);
+  await page.switchTo(null, 3);
+  assert.deepEqual(page.sidebar(), snapshotOf(null, 3, noSidebar));
+});
+
+test('an older Host answer without sidebar settings leaves the new account empty', async () => {
+  for (const answer of [() => null, () => ({}), () => ({ sidebar: null }), () => new Response('', { status: 404 })]) {
+    const page = accountPage(url => url === '/api/profile' ? answer() : null);
+    await page.settle();
+    await page.switchTo('owner-b', 2);
+    assert.deepEqual(page.sidebar(), snapshotOf('owner-b', 2, noSidebar));
+  }
+});
+
+test('late answers for a previous account never reach the current one', async () => {
+  const profiles = [];
+  const save = Promise.withResolvers();
+  const page = accountPage(url => {
+    if (url === '/api/settings/sidebar/set') return save.promise;
+    if (url !== '/api/profile') return null;
+    const read = Promise.withResolvers();
+    profiles.push(read);
+    return read.promise;
+  });
+  await page.settle();
+  const pending = page.api.sidebarSettings.setProjectHidden('hidden-a', true);
+  const rejected = assert.rejects(pending, /another account/);
+  await page.switchTo('owner-b', 2);
+  await page.switchTo('owner-c', 3);
+  assert.equal(profiles.length, 2);
+  profiles[1].resolve({ sidebar: sidebarOf('c') });
+  await page.settle();
+  profiles[0].resolve({ sidebar: sidebarOf('b') });
+  save.resolve(sidebarOf('a'));
+  await rejected;
+  await page.settle();
+  assert.deepEqual(page.sidebar(), snapshotOf('owner-c', 3, sidebarOf('c')));
+});
+
+const voiceOf = name => ({ settings: { dictionaryEntries: [{ id: name, text: `term-${name}` }] }, history: [{ id: name, text: `said-${name}` }] });
+const termsOf = page => Array.from(page.api.voiceInput.getDataSnapshot().settings.dictionaryEntries, entry => entry.text);
+
+test('a sidebar event queued before an account switch never reaches the new account', async () => {
+  let raced = false;
+  const page = accountPage(url => url === '/api/profile' ? { sidebar: sidebarOf('b') } : null, { onAuthState: () => {
+    if (raced) return;
+    raced = true;
+    page.sidebarEvent(sidebarOf('a'));
+    page.commit('owner-b', 2);
+    page.announce();
+  } });
+  const pushed = [];
+  page.api.sidebarSettings.onHiddenProjectKeysChanged((keys, stamp) => pushed.push([Array.from(keys), stamp.dataOwnerId]));
+  await page.settle();
+  await page.settle();
+  assert.equal(raced, true);
+  assert.deepEqual(page.sidebar(), snapshotOf('owner-b', 2, sidebarOf('b')));
+  assert.ok(pushed.length > 0);
+  assert.ok(pushed.every(([keys, owner]) => owner !== 'owner-b' || !keys.includes('hidden-a')));
+});
+
+test('sidebar changes for the same account all arrive through a fresh read', async () => {
+  let stored = sidebarOf('one');
+  const reads = [];
+  const page = accountPage(url => {
+    if (url !== '/api/profile') return null;
+    const read = Promise.withResolvers();
+    reads.push({ finish: () => read.resolve({ sidebar: answer }) });
+    const answer = stored;
+    return read.promise;
+  });
+  await page.settle();
+  const views = [];
+  page.api.sidebarSettings.onHiddenMainViewGhostIdsChanged(ids => views.push(Array.from(ids)));
+  page.sidebarEvent(sidebarOf('untrusted'));
+  await page.settle();
+  assert.deepEqual(page.sidebar(), snapshotOf('owner-a', 1, sidebarOf('a')));
+  stored = sidebarOf('two');
+  page.sidebarEvent(sidebarOf('untrusted'));
+  await page.settle();
+  assert.equal(reads.length, 1);
+  reads[0].finish();
+  await page.settle();
+  assert.equal(reads.length, 2);
+  reads[1].finish();
+  await page.settle();
+  assert.deepEqual(page.sidebar(), snapshotOf('owner-a', 1, sidebarOf('two')));
+  assert.deepEqual(views, [['view-two']]);
+});
+
+test('a local save is not overwritten by a sidebar read that started before it', async () => {
+  const reads = [];
+  const page = accountPage(url => {
+    if (url === '/api/settings/sidebar/set') return sidebarOf('saved');
+    if (url !== '/api/profile') return null;
+    const read = Promise.withResolvers();
+    reads.push(read);
+    return read.promise;
+  });
+  await page.settle();
+  page.sidebarEvent(sidebarOf('untrusted'));
+  await page.settle();
+  await page.api.sidebarSettings.setProjectHidden('hidden-saved', true);
+  reads[0].resolve({ sidebar: sidebarOf('old') });
+  await page.settle();
+  assert.deepEqual(page.sidebar(), snapshotOf('owner-a', 1, sidebarOf('saved')));
+  reads[1].resolve({ sidebar: sidebarOf('saved') });
+  await page.settle();
+  assert.deepEqual(page.sidebar(), snapshotOf('owner-a', 1, sidebarOf('saved')));
+});
+
+test('account data is adopted only while the Host still reports the same generation', async () => {
+  let next = null;
+  const page = accountPage(url => {
+    if (url !== '/api/profile') return null;
+    if (next) page.commit(...next);
+    return { sidebar: sidebarOf('later'), voiceInput: voiceOf('later') };
+  });
+  await page.settle();
+  for (const later of [['owner-b', 2], ['owner-a', 3]]) {
+    next = later;
+    page.sidebarEvent(sidebarOf('untrusted'));
+    await page.settle();
+    assert.deepEqual(page.sidebar(), snapshotOf('owner-a', 1, sidebarOf('a')));
+  }
+  next = null;
+  page.announce();
+  await page.settle();
+  assert.deepEqual(page.sidebar(), snapshotOf('owner-a', 3, sidebarOf('later')));
+});
+
+test('an account switch clears the voice dictionary at once and loads the new one', async () => {
+  const read = Promise.withResolvers();
+  const page = accountPage(url => url === '/api/profile' ? read.promise : null, { bootVoice: voiceOf('a') });
+  await page.settle();
+  assert.deepEqual(termsOf(page), ['term-a']);
+  const seen = [];
+  const pushed = [];
+  page.api.onAuthStateChange(state => {
+    if (state.dataOwnerId === 'owner-b') assert.throws(() => termsOf(page), /not loaded/);
+    seen.push(state.dataOwnerId);
+  });
+  page.api.voiceInput.onDataChanged(value => pushed.push(JSON.parse(JSON.stringify(value))));
+  await page.switchTo('owner-b', 2);
+  assert.deepEqual(seen, ['owner-b']);
+  assert.throws(() => termsOf(page), /not loaded/);
+  read.resolve({ sidebar: sidebarOf('b'), voiceInput: voiceOf('b') });
+  await page.settle();
+  assert.deepEqual(termsOf(page), ['term-b']);
+  assert.deepEqual(pushed, [{ settings: voiceOf('b').settings, history: [] }]);
+  await page.switchTo(null, 3);
+  assert.throws(() => termsOf(page), /not loaded/);
+});
+
+test('a failed or stuck account read recovers on the next connection', async () => {
+  for (const broken of [() => new Response('{"error":"owner_runtime_unavailable"}', { status: 409 }), () => new Promise(() => {})]) {
+    let failing = true;
+    const page = accountPage(url => {
+      if (url !== '/api/profile') return null;
+      return failing ? broken() : { sidebar: sidebarOf('b'), voiceInput: voiceOf('b') };
+    }, { bootVoice: voiceOf('a') });
+    await page.settle();
+    await page.switchTo('owner-b', 2);
+    assert.deepEqual(page.sidebar(), snapshotOf('owner-b', 2, noSidebar));
+    failing = false;
+    await page.reconnect();
+    assert.deepEqual(page.sidebar(), snapshotOf('owner-b', 2, sidebarOf('b')));
+    assert.deepEqual(termsOf(page), ['term-b']);
+  }
+});
+
+const failuresOf = page => JSON.parse(JSON.stringify(page.window.__cindyRpcFailures ?? []));
+
+test('a failed account read is registered with a fixed stage and an allowlisted code only', async () => {
+  const secret = 'private-detail';
+  const broken = [
+    [() => new Response(`${secret} /fixtures/${secret} http://${secret}.test`, { status: 500 }), 'HTTP_500'],
+    [() => new Response(`{"error":"owner_runtime_unavailable","message":"${secret}"}`, { status: 409 }), 'HTTP_409'],
+    [() => new Response(`{"error":"owner_runtime_unavailable","reason":"HOST_PROFILE_IN_USE_BY_DESKTOP","message":"${secret}"}`, { status: 409 }), 'PRECONDITION_FAILED'],
+    [() => new Response(`{"error":"PRIVATE_DETAIL","message":"${secret}"}`, { status: 500 }), 'REQUEST_FAILED'],
+    [() => new Response(secret), 'INVALID_JSON'],
+    [() => { throw new TypeError(`fetch ${secret} failed`); }, 'REQUEST_FAILED'],
+    [() => { throw Object.assign(new Error(secret), { name: secret, code: `HTTP_500 ${secret}` }); }, 'REQUEST_FAILED'],
+    [() => { throw Object.assign(new Error(secret), { code: ['HTTP_500'] }); }, 'REQUEST_FAILED'],
+    [() => { throw Object.assign(new Error(secret), { code: { detail: secret, toString: () => 'HTTP_500' } }); }, 'REQUEST_FAILED'],
+  ];
+  for (const stage of ['profile', 'confirm']) {
+    for (const [answer, code] of broken) {
+      let failing = false;
+      const page = accountPage(url => {
+        if (url !== '/api/profile') return null;
+        return failing && stage === 'profile' ? answer() : { sidebar: sidebarOf('b') };
+      }, { onAuthState: () => failing && stage === 'confirm' ? answer() : undefined });
+      await page.settle();
+      failing = true;
+      await page.switchTo('owner-b', 2);
+      assert.deepEqual(failuresOf(page), [{ path: `ownerData.${stage}`, error: code }]);
+      assert.deepEqual(page.sidebar(), snapshotOf('owner-b', 2, noSidebar));
+      assert.equal(page.window.__cindyErrors.length, 0);
+      assert.equal(page.window.__cindyBoot.auth.ownerId, 'owner-b');
+      failing = false;
+      page.sidebarEvent(null);
+      await page.settle();
+      assert.deepEqual(page.sidebar(), snapshotOf('owner-b', 2, sidebarOf('b')));
+    }
+  }
+});
+
+test('repeated account read failures are registered once until the read recovers or the account changes', async () => {
+  let status = 500;
+  let reads = 0;
+  const page = accountPage(url => {
+    if (url !== '/api/profile') return null;
+    reads++;
+    return status === 200 ? { sidebar: sidebarOf('b') } : new Response('', { status });
+  });
+  await page.settle();
+  const failWith = async (next, times) => {
+    status = next;
+    for (let n = 0; n < times; n++) { page.sidebarEvent(null); await page.settle(); }
+  };
+  const codes = () => failuresOf(page).map(entry => entry.error);
+  await page.switchTo('owner-b', 2);
+  await failWith(500, 5);
+  assert.equal(reads, 6);
+  assert.deepEqual(codes(), ['HTTP_500']);
+  await failWith(503, 3);
+  await failWith(500, 3);
+  assert.deepEqual(codes(), ['HTTP_500', 'HTTP_503']);
+  await failWith(200, 1);
+  await failWith(500, 2);
+  assert.deepEqual(codes(), ['HTTP_500', 'HTTP_503', 'HTTP_500']);
+  await page.switchTo('owner-c', 3);
+  await failWith(500, 2);
+  assert.deepEqual(codes(), ['HTTP_500', 'HTTP_503', 'HTTP_500', 'HTTP_500']);
+});
+
+test('a late failure for a previous account is dropped without touching the current one', async () => {
+  for (const stage of ['profile', 'confirm']) {
+    const late = Promise.withResolvers();
+    let held = false;
+    let switched = false;
+    const hold = () => { held = true; return late.promise; };
+    const page = accountPage(url => {
+      if (url !== '/api/profile') return null;
+      return stage === 'profile' && !held ? hold() : { sidebar: sidebarOf('c') };
+    }, { onAuthState: () => switched && stage === 'confirm' && !held ? hold() : undefined });
+    await page.settle();
+    switched = true;
+    await page.switchTo('owner-b', 2);
+    assert.equal(held, true);
+    await page.switchTo('owner-c', 3);
+    late.resolve(new Response('private-detail', { status: 500 }));
+    await page.settle();
+    assert.deepEqual(failuresOf(page), []);
+    assert.deepEqual(page.sidebar(), snapshotOf('owner-c', 3, sidebarOf('c')));
+  }
+});
+
+test('repeated failures to apply account data are registered once until one is applied', async () => {
+  const unusable = { ...sidebarOf('b'), pinnedOrder: { length: Number.MAX_SAFE_INTEGER } };
+  let sidebar = unusable;
+  let reads = 0;
+  const page = accountPage(url => {
+    if (url !== '/api/profile') return null;
+    reads++;
+    return { sidebar };
+  });
+  await page.settle();
+  const readAgain = async (next, times) => {
+    sidebar = next;
+    for (let n = 0; n < times; n++) { page.sidebarEvent(null); await page.settle(); }
+  };
+  const applyFailure = { path: 'ownerData.apply', error: 'REQUEST_FAILED' };
+  await page.switchTo('owner-b', 2);
+  assert.deepEqual(page.sidebar(), snapshotOf('owner-b', 2, noSidebar));
+  await readAgain(unusable, 4);
+  assert.equal(reads, 5);
+  assert.deepEqual(failuresOf(page), [applyFailure]);
+  sidebar = sidebarOf('b');
+  page.announce();
+  await page.settle();
+  assert.equal(reads, 6);
+  assert.deepEqual(page.sidebar(), snapshotOf('owner-b', 2, sidebarOf('b')));
+  await readAgain({ ...sidebarOf('malformed'), hiddenMainViewGhostIds: 'not-an-array' }, 2);
+  assert.deepEqual(failuresOf(page), [applyFailure, applyFailure]);
+  assert.deepEqual(page.sidebar(), snapshotOf('owner-b', 2, sidebarOf('b')));
+});
+
+test('a reconnect that lost Host events reads the same account again', async () => {
+  for (const reason of ['history-lost', 'restarted', 'invalid-cursor', 'initial']) {
+    let reads = 0;
+    const page = accountPage(url => {
+      if (url !== '/api/profile') return null;
+      reads++;
+      return { sidebar: sidebarOf('new') };
+    });
+    await page.settle();
+    assert.equal(reads, 0);
+    await page.reconnect(reason);
+    assert.equal(reads, 1, reason);
+    assert.deepEqual(page.sidebar(), snapshotOf('owner-a', 1, sidebarOf('new')));
+    await page.reconnect(null);
+    assert.equal(reads, 1, reason);
+  }
+});
+
+test('reconnects without a known loss or a confirmed account read nothing', async () => {
+  for (const [options, prepare, reason] of [
+    [{}, () => {}, null],
+    [{ legacyStream: true }, () => {}, 'initial'],
+    [{}, page => page.commit(null, 1), 'restarted'],
+    [{ generation: undefined, onAuthState: () => ({ authenticated: true, user: { id: 'owner-a' }, dataOwnerId: 'owner-a', realm: 'global' }) }, () => {}, 'restarted'],
+  ]) {
+    let reads = 0;
+    const page = accountPage(url => {
+      if (url === '/api/profile') reads++;
+      return url === '/api/profile' ? { sidebar: sidebarOf('new') } : null;
+    }, options);
+    await page.settle();
+    prepare(page);
+    for (let n = 0; n < 3; n++) await page.reconnect(reason);
+    assert.equal(page.window.__cindyBoot.auth.ownerId === null, reason === 'restarted' && !options.onAuthState);
+    assert.equal(reads, 0);
+  }
+});
+
+test('a recovery read yields to a newer account and to newer events', async () => {
+  const reads = [];
+  const page = accountPage(url => {
+    if (url !== '/api/profile') return null;
+    const read = Promise.withResolvers();
+    reads.push(read);
+    return read.promise;
+  });
+  await page.settle();
+  await page.reconnect('restarted');
+  assert.equal(reads.length, 1);
+  page.sidebarEvent(null);
+  await page.settle();
+  reads[0].resolve({ sidebar: sidebarOf('early') });
+  await page.settle();
+  assert.deepEqual(page.sidebar(), snapshotOf('owner-a', 1, sidebarOf('a')));
+  assert.equal(reads.length, 2);
+  reads[1].resolve({ sidebar: sidebarOf('current') });
+  await page.settle();
+  assert.deepEqual(page.sidebar(), snapshotOf('owner-a', 1, sidebarOf('current')));
+  await page.reconnect('history-lost');
+  assert.equal(reads.length, 3);
+  page.commit('owner-b', 2);
+  await page.reconnect('history-lost');
+  assert.equal(reads.length, 4);
+  reads[3].resolve({ sidebar: sidebarOf('b') });
+  await page.settle();
+  reads[2].resolve({ sidebar: sidebarOf('late') });
+  await page.settle();
+  assert.deepEqual(page.sidebar(), snapshotOf('owner-b', 2, sidebarOf('b')));
+  assert.equal(reads.length, 4);
 });

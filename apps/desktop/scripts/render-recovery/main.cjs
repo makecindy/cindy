@@ -1,4 +1,3 @@
-// Run only in a disposable Electron process; never loads Cindy or its user data.
 const { app, BrowserWindow, WebContentsView } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -82,19 +81,12 @@ const nativeState = () => ({
 async function sample(label) {
   const result = { label, at: Date.now(), native: nativeState() };
   report.samples.push(result);
-  // Read without changing pixels first. capturePage/input may themselves wake a
-  // stalled surface; record each observation separately, not just a final verdict.
   result.before = await bounded(contents.executeJavaScript('window.readProbe()'), 'snapshot');
-  // A capture/conversion/write exception reaches finish('inconclusive'). Only
-  // successfully collected pixels may establish a color mismatch.
   const image = await bounded(contents.capturePage(), 'capture');
   fs.writeFileSync(path.join(outputDir, `${label}.png`), image.toPNG());
   const bitmap = image.resize({ width: 640, height: 480 }).toBitmap({ scaleFactor: 1 });
   Object.assign(result, inspectPixels(bitmap));
-  // Preserve pixels before requesting a new frame, which may wake the compositor.
   result.frame = await bounded(contents.executeJavaScript('window.probeFrame()'), 'frame probe');
-  // sendInputEvent requires a focused host window. Do not focus it here: that
-  // could wake the surface being observed. Missing focus is not failed input.
   result.inputFocused = win.isFocused();
   if (result.inputFocused) {
     contents.sendInputEvent({ type: 'mouseDown', x: 140, y: 140, button: 'left', clickCount: 1 });
@@ -114,8 +106,6 @@ app
   .whenReady()
   .then(async () => {
     report.gpuFeatures = app.getGPUFeatureStatus();
-    // Fixed synthetic page, no network, no preload, no credentials. This fixture
-    // intentionally tests native show/minimize rather than production UI readiness.
     const webPreferences = {
       sandbox: true,
       contextIsolation: true,
@@ -180,7 +170,6 @@ app
     if (scenario === 'minimize') win.restore();
     else win.show();
     record('restored-start-idle', nativeState());
-    // No captures, rAF probes, input, resize or focus changes during this wait.
     await delay(idleSeconds * 1000);
     const recovered = await sample('after-idle');
     if (!recovered.native.visible || recovered.native.minimized) {
@@ -189,7 +178,6 @@ app
         new Error('Native window was not visible at final observation'),
       );
     }
-    // An rAF timeout alone does not mean black pixels or unresponsive input.
     finish(
       !recovered.pixelsMatch || recovered.inputResponded === false
         ? 'failed'

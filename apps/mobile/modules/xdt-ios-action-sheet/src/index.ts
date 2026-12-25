@@ -19,7 +19,6 @@ const nativeModule = requireOptionalNativeModule<IosActionSheetNativeModule>(
 
 export const iosBottomActionSheetAvailable = typeof nativeModule?.show === 'function';
 
-/** iPhone 上走系统可拖底部 Sheet;模块未编进当前包时返回 null。 */
 export function showIosBottomActionSheet(
   options: IosBottomActionSheetOptions,
 ): Promise<number> | null {

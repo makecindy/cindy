@@ -3,7 +3,7 @@ import { createInlineImagePreprocessor } from '../inlineImagePreprocessor.js';
 import { mkdtemp, writeFile, readFile, rm, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
-import { createHash } from 'node:crypto';
+import { createHash, Hash } from 'node:crypto';
 import { createAnthropicCompatProxy } from '@cindy/anthropic-compat-proxy';
 import path from 'node:path';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
@@ -38,6 +38,7 @@ import { ExecutorWorkspace } from '../../remote-agent/executor/workspace.js';
 import type { RemoteExecutor } from '../../remote-agent/executor/executor.js';
 import { sessions } from '../../localDb/schema.js';
 import { createAttachmentRecoveryService } from '../oversizedAttachmentRecoveryCore.js';
+import { createBlobStore } from '../../cindy-media/blobStore.js';
 import * as blobs from '../../cindy-media/blobStore.desktop.js';
 import * as ingest from '../../cindy-media/ingest.js';
 import * as journal from '../../cindy-media/refCompensationJournal.desktop.js';
@@ -80,9 +81,6 @@ function preservedLocalPath(text: string): string {
 }
 const factory = () => createAttachmentRecovery(() => state.resolved)({ reqId: 1, method: 'POST', url: '/v1/responses/compact', headers: {} });
 
-// Unit regression for hosted 413: the provider has no task DB row. Existing
-// local recovery cases cannot exercise reverse transport, path projection or
-// publication after remote preparation. Three 3 KiB images cross an 8 KiB budget.
 async function hostedRecovery() {
   const batch = attachmentPreservation('test-session');
   let onController = false;
@@ -107,9 +105,6 @@ async function hostedRecovery() {
   return { actions, remote, workspace, close: async () => { unbind(); await receiver.dispose(); } };
 }
 
-// Unit regression for #10966 review: declared MIME can disagree with the bytes.
-// Existing budget cases only used correctly labelled PNGs. A second preservation
-// of the same bytes must reuse the first readable file without another chunk.
 it.each([
   { name: 'PDF declared as binary', bytes: Buffer.from('%PDF-1.7\nexample'), declared: 'application/octet-stream', ext: '.pdf' },
   { name: 'PNG declared as binary', bytes: Buffer.from('89504e470d0a1a0a00000000', 'hex'), declared: 'application/octet-stream', ext: '.png' },
@@ -154,7 +149,6 @@ it.each(['responses', 'anthropic', 'chat'] as const)('budgets a hosted request w
     expect(hosted.actions).not.toContain('chunk');
     expect(state.addRef).toHaveBeenCalledOnce();
   } finally { await hosted.close(); }
-  // An older peer without the capability retains compression-only behavior.
   expect(await controller.control(raw, format, policy)).toBeNull();
 });
 
@@ -187,7 +181,6 @@ it('persists a PDF under the existing session attachment lifecycle and keeps a u
   expect(local.endsWith('.pdf')).toBe(true);
   expect(await readFile(local)).toEqual(bytes);
   expect(state.ingest).not.toHaveBeenCalled();
-  // Retries deduplicate by content without overwriting the file.
   expect(await factory()!(input, 1000)).toEqual(result);
 });
 
@@ -238,10 +231,6 @@ async function multiBody(blocks: unknown[], text = '') {
 const pdfBlock = (byte: number) => ({ type: 'input_file', file_data: `data:application/pdf;base64,${Buffer.concat([Buffer.from('%PDF-1.7'), Buffer.alloc(3000, byte)]).toString('base64')}` });
 const pngBlock = () => ({ type: 'input_image', image_url: `data:image/png;base64,${Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.alloc(3000)]).toString('base64')}` });
 
-// PR #10663: the new controller sent PDFs to media ingestion, unlike legacy recovery.
-// Unit tier: a PDF + PNG exceeding a 4 KiB ingress window exercises the actual proxy,
-// controller and file persistence; existing PDF coverage used only legacy recovery.
-// Image preparation/tightening must never receive the PDF, even under a single-image cap.
 it('recovers a spooled PDF to hook-attachments while preserving images in the media store', async () => {
   const input = await multiBody([pdfBlock(1), pngBlock()]);
   const raw = await readFile(input.filePath);
@@ -291,11 +280,6 @@ it('recovers a spooled PDF to hook-attachments while preserving images in the me
   }
 });
 
-// PR2 unit regression: PDFs reached prepare before PR1's image-only fix.
-// PR1's spy callbacks return null, so they cannot detect saving the original PNG
-// after real compression. A PDF plus a 64x48 PNG exercises the actual adapter/
-// controller; only storage/account ports are fakes.
-// Half noise keeps the compressed PNG above the small injected removal budget.
 it('prepares only the PNG and preserves its compressed bytes separately from the PDF', async () => {
   const pixels = Buffer.alloc(64 * 48 * 3);
   let seed = 1;
@@ -341,8 +325,6 @@ it('prepares only the PNG and preserves its compressed bytes separately from the
   );
 });
 
-// PR #10699, unit: a real adapter's WebP must become PNG in the rejected request,
-// not only in future requests. Existing denial tests used a fake prepare callback.
 it('retries its own rejected WebP as PNG and remembers the denial for later PNG inputs', async () => {
   const png = await sharp({ create: { width: 64, height: 48, channels: 4, background: { r: 40, g: 80, b: 120, alpha: 0.5 } } })
     .png({ compressionLevel: 0 }).toBuffer();
@@ -379,8 +361,6 @@ it('retries its own rejected WebP as PNG and remembers the denial for later PNG 
   expect(state.addRef).not.toHaveBeenCalled();
 });
 
-// PR #10699, unit: real loopback proxy -> classifier -> controller retry ->
-// real encoder. Direct retry tests cannot detect a dropped or repeated resend.
 it('retries a WebP format 400 once as PNG and sends PNG directly on the next request', async () => {
   const png = await sharp({ create: { width: 64, height: 48, channels: 4, background: { r: 40, g: 80, b: 120, alpha: 0.5 } } })
     .png({ compressionLevel: 0 }).toBuffer();
@@ -422,9 +402,6 @@ it('retries a WebP format 400 once as PNG and sends PNG directly on the next req
   }
 });
 
-// PR #10663: batch persistence could leave the first new reference on later failure.
-// Unit tier: two different images, with failure/cancellation/owner change during commit.
-// Existing compensation tests covered only the legacy recovery factory.
 it.each(['second-ingest', 'lost-ack', 'abort', 'owner'] as const)('compensates controller references on %s during batch commit', async failure => {
   const mediaPath = (url: string) => path.join(state.root, path.basename(new URL(url).pathname));
   const service = createAttachmentRecoveryService({ getUserDataDir: () => state.root, media: {
@@ -484,8 +461,6 @@ it('compensates a media reference when a later write fails', async () => {
   expect(state.removeRef.mock.calls[0][0]).toBe(state.addRef.mock.calls[0][0].id);
 });
 
-// Production controller contract: native Codex/CC headers contain no provider ID.
-// The host resolver must reach prepare and keep denied-format records separate.
 it.each(['thread-id', 'x-claude-code-session-id'])('uses host provider resolution for %s and isolates format memory', async header => {
   state.resolved = `provider-test-${header}`;
   let provider = 'provider-a';
@@ -500,7 +475,6 @@ it.each(['thread-id', 'x-claude-code-session-id'])('uses host provider resolutio
   await controller.retry!(raw, { kind: 'unsupported-image-format' }, ctx, signal);
   expect(controller.route!(ctx, input).deniedMimeTypes).toContain('image/webp');
   const extended = Buffer.from(JSON.stringify({ ...input, trailingText: 'more history' }));
-  // A format rejection can deny a MIME, but must not teach a byte budget.
   expect(await controller.control(extended, 'responses', { context: ctx, signal, route: controller.route!(ctx, input) })).toBeNull();
   provider = 'provider-b';
   expect(controller.route!(ctx, input)).toMatchObject({ providerId: 'provider-b', deniedMimeTypes: [] });
@@ -508,8 +482,6 @@ it.each(['thread-id', 'x-claude-code-session-id'])('uses host provider resolutio
   expect(prepare.mock.calls.at(-1)?.[0]).toMatchObject({ route: { providerId: 'provider-b', deniedMimeTypes: [] } });
 });
 
-// A missing local owner must disable persistence, not preprocessing. Production
-// shared controller, 8 KiB request / 1 KiB budget, unit tier; no real account data.
 it.each(['no-db', 'no-session', 'invalid-session', 'session-missing', 'session-deleted', 'remote-session'] as const)(
   'compresses without persistence and logs the skip reason for %s', async reason => {
     if (reason === 'no-db') state.snapshot = null;
@@ -526,7 +498,7 @@ it.each(['no-db', 'no-session', 'invalid-session', 'session-missing', 'session-d
       context: { reqId: 73, method: 'POST', url: '/v1/responses', headers: {} }, route: { modelId: 'gpt-test' } });
     expect(prepare).toHaveBeenCalledOnce();
     expect(result?.removedImages).toBe(0);
-    expect(result!.body.length).toBeGreaterThan(1024); // No new hard cap without a local owner.
+    expect(result!.body.length).toBeGreaterThan(1024);
     expect(result!.body.toString()).toContain(`data:image/webp;base64,${bytes.toString('base64')}`);
     expect(state.ingest).not.toHaveBeenCalled();
     expect(state.addRef).not.toHaveBeenCalled();
@@ -538,7 +510,7 @@ it.each(['no-db', 'no-session', 'invalid-session', 'session-missing', 'session-d
   },
 );
 
-it('preserves the original request on controller errors and logs only the error type', async () => {
+it('preserves the original request on controller errors and logs only diagnostic fields', async () => {
   state.ingest.mockRejectedValue(new TypeError('private content /secret/path bearer-secret'));
   const prepare = vi.fn(async () => null);
   const controller = createRequestSizeController(() => state.resolved, { prepare });
@@ -547,12 +519,59 @@ it('preserves the original request on controller errors and logs only the error 
     context: { reqId: 74, method: 'POST', url: '/v1/responses', headers: {} } })).toBeNull();
   expect(prepare).toHaveBeenCalledOnce();
   expect(state.info).toHaveBeenCalledExactlyOnceWith('request size control skipped', {
-    reqId: 74, reason: 'error', originalBytes: raw.length, imageCount: 1, errorType: 'TypeError',
+    reqId: 74, reason: 'error', originalBytes: raw.length, originalSha256: createHash('sha256').update(raw).digest('hex'),
+    imageCount: 1, errorType: 'TypeError', stage: 'rewrite', firstFailureStage: 'rewrite', rawJsonParseable: true,
+    processedBytes: expect.any(Number), processedSha256: expect.stringMatching(/^[0-9a-f]{64}$/), bytes: expect.any(Number),
   });
+  const logged = state.info.mock.calls[0][1] as Record<string, unknown>;
+  expect(logged.processedBytes).toBe(logged.bytes);
+  expect(logged.processedBytes).toBeGreaterThan(0);
+  expect(JSON.stringify(state.info.mock.calls)).not.toContain('private content');
+  expect(JSON.stringify(state.info.mock.calls)).not.toContain('bearer-secret');
 });
 
-// Unit regression: retry generation persists omitted media but cannot learn a
-// rule before an upstream success. Sixty small images reproduce the 50/22 rule.
+it('logs the failing control stage and unparseable JSON without content', async () => {
+  const prepare = vi.fn(async () => null);
+  const controller = createRequestSizeController(() => state.resolved, { prepare });
+  const raw = Buffer.from('{"input":[{"type":"input_image","image_url":"data:image/png;base64,AAAA","padding":"'
+    + 'private-body-marker-'.repeat(100) + '"');
+  expect(await controller.control(raw, 'responses', { triggerBytes: 1024, targetBytes: 512, signal: new AbortController().signal, route: {},
+    context: { reqId: 75, method: 'POST', url: '/v1/responses', headers: {} } })).toBeNull();
+  expect(state.info).toHaveBeenCalledExactlyOnceWith('request size control skipped', expect.objectContaining({
+    reqId: 75, reason: 'error', originalBytes: raw.length,
+    originalSha256: createHash('sha256').update(raw).digest('hex'),
+    errorType: 'Error', stage: 'media_scan', firstFailureStage: 'media_scan', rawJsonParseable: false,
+    processedBytes: null, processedSha256: null, bytes: null,
+  }));
+  expect(JSON.stringify(state.info.mock.calls)).not.toContain('private-body-marker');
+});
+
+it('bounds single hash update size when logging the original request digest on failure', async () => {
+  const prepare = vi.fn(async () => null);
+  const controller = createRequestSizeController(() => state.resolved, { prepare });
+  const raw = Buffer.from('{"input":[{"type":"input_image","image_url":"data:image/png;base64,AAAA","padding":"'
+    + 'private-body-marker-'.repeat(20_000) + '"');
+  const originalUpdate = Hash.prototype.update;
+  const sizes: number[] = [];
+  Hash.prototype.update = function (this: Hash, data: any, ...rest: any[]) {
+    sizes.push(typeof data === 'string' ? Buffer.byteLength(data) : data.byteLength);
+    return (originalUpdate as (...args: any[]) => Hash).apply(this, [data, ...rest]);
+  } as typeof Hash.prototype.update;
+  try {
+    expect(await controller.control(raw, 'responses', { triggerBytes: 1024, targetBytes: 512, signal: new AbortController().signal, route: {},
+      context: { reqId: 76, method: 'POST', url: '/v1/responses', headers: {} } })).toBeNull();
+  } finally {
+    Hash.prototype.update = originalUpdate;
+  }
+  expect(state.info).toHaveBeenCalledExactlyOnceWith('request size control skipped', expect.objectContaining({
+    reqId: 76, reason: 'error', originalBytes: raw.length, originalSha256: createHash('sha256').update(raw).digest('hex'),
+    errorType: 'Error', stage: 'media_scan', firstFailureStage: 'media_scan', rawJsonParseable: false,
+    processedBytes: null, processedSha256: null, bytes: null,
+  }));
+  expect(Math.max(...sizes)).toBeLessThanOrEqual(64 * 1024);
+  expect(JSON.stringify(state.info.mock.calls)).not.toContain('private-body-marker');
+});
+
 it('persists count recovery media without learning a rule during body generation', async () => {
   const controller = createRequestSizeController(() => state.resolved);
   const parsed = { model: 'grok-test', input: Array.from({ length: 60 }, () => ({ role: 'user', content: [pngBlock()] })) };
@@ -572,9 +591,6 @@ it('persists count recovery media without learning a rule during body generation
   expect(await controller.control(raw, 'responses', { context: ctx, signal, route: controller.route!(ctx, parsed) })).toBeNull();
 });
 
-// Production host controller and actual HTTP forwarding: ordinary text must
-// bypass session DB, media scratch directories, preprocessing and INFO logs.
-// Unit tier; the three reported request sizes, with byte equality on the wire.
 it.each([100 * 1024, 1024 * 1024, 5 * 1024 * 1024])('forwards %i bytes of text without touching media resources', async bytes => {
   let received: Buffer | undefined;
   const upstream = createServer(async (req, res) => {
@@ -606,8 +622,6 @@ it.each([100 * 1024, 1024 * 1024, 5 * 1024 * 1024])('forwards %i bytes of text w
   }
 });
 
-// PR2 integration: use the actual adapter, including JPEG passthrough, to
-// protect PR1's lazy persistence contract after the compressor is wired in.
 it.each([false, true])('does not stage media with the real adapter: changed=%s', async changed => {
   const preprocessor = createInlineImagePreprocessor(() => true);
   const prepare = vi.spyOn(preprocessor, 'prepare');
@@ -627,7 +641,7 @@ it.each([false, true])('does not stage media with the real adapter: changed=%s',
     const encoded = Buffer.from(uri.split(',')[1], 'base64');
     expect(await sharp(encoded).raw().toBuffer()).toEqual(await sharp(bytes).raw().toBuffer());
   } else {
-    expect(result).toBeNull(); // The caller keeps the original JPEG request.
+    expect(result).toBeNull();
   }
   expect(mkdtemp).not.toHaveBeenCalled();
   expect(rm).not.toHaveBeenCalled();
@@ -653,8 +667,76 @@ it('creates one scratch directory only after preprocessing and persists removed 
   expect(state.addRef).toHaveBeenCalled();
 });
 
-// Real HTTP + shared host controller. Scale only the injected route budget so
-// equality/+1 tests stay small; Codex assembly separately covers production MiB.
+it('leaves audio at the byte limit untouched without opening session storage', async () => {
+  const raw = Buffer.from(JSON.stringify({ input: [{ type: 'function_call_output', output: [
+    { type: 'input_audio', audio_url: 'data:audio/mpeg;base64,SUQz' },
+  ] }] }));
+  const controller = createRequestSizeController(() => state.resolved);
+  const policy = { route: {}, signal: new AbortController().signal, triggerBytes: raw.length };
+  expect(await controller.control(raw, 'responses', policy)).toBeNull();
+  expect(state.getSnapshot).not.toHaveBeenCalled();
+  expect(mkdtemp).not.toHaveBeenCalled();
+});
+
+it.each(['memory', 'spool', 'owner-changed', 'save-failed'] as const)('recovers Responses tool audio through HTTP: %s', async mode => {
+  const getUserDataDir = () => state.root;
+  const store = createBlobStore({ getUserDataDir });
+  const service = createAttachmentRecoveryService({ getUserDataDir, media: { ...store, ...ingest, ...journal } });
+  state.ingest.mockImplementation(async (params: Parameters<typeof store.writeBlob>[0]) => {
+    if (mode === 'save-failed') throw new Error('disk full');
+    if (mode === 'owner-changed') state.snapshot = { ...state.snapshot };
+    return store.writeBlob(params);
+  });
+  const received: Buffer[] = [];
+  const upstream = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk);
+    received.push(Buffer.concat(chunks));
+    res.end('ok');
+  });
+  await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+  const address = upstream.address();
+  if (!address || typeof address === 'string') throw new Error('test server address unavailable');
+  const controller = service.createRequestSizeController(() => state.resolved);
+  const proxy = await createAnthropicCompatProxy({
+    upstream: `http://127.0.0.1:${address.port}`, transformRequest: [], maxRequestBodyBytes: mode === 'memory' ? 12000 : 7000,
+    requestSizeController: { ...controller, control: (body, wire, policy) => controller.control(body, wire,
+      { ...policy, triggerBytes: 6000, targetBytes: 5200 }) },
+  });
+  const clip = Buffer.concat([Buffer.from('OggS'), Buffer.alloc(2996, 3)]);
+  const audio = (bytes: Buffer) => ({ type: 'input_audio', audio_url: `data:audio/ogg;base64,${bytes.toString('base64')}` });
+  const recent = audio(Buffer.concat([clip, Buffer.from('new')]));
+  const call = { type: 'custom_tool_call', call_id: 'c1', name: 'listen', input: 'takes' };
+  const note = { type: 'input_text', text: 'Two takes' };
+  const output = { type: 'custom_tool_call_output', call_id: 'c1', output: [note, audio(clip), recent] };
+  const tail = [{ role: 'assistant', content: 'Take two is clearer.' }, { role: 'user', content: 'Continue.' }];
+  try {
+    const response = await fetch(`${proxy.url}/v1/responses`, { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ input: [call, output, ...tail] }) });
+    await response.text();
+    expect(state.ingest).toHaveBeenCalledOnce();
+    if (mode === 'owner-changed' || mode === 'save-failed') {
+      expect(response.status).toBe(413);
+      expect(received).toHaveLength(0);
+      expect(state.addRef).not.toHaveBeenCalled();
+      return;
+    }
+    expect(response.status).toBe(200);
+    expect(received).toHaveLength(1);
+    expect(received[0].length).toBeLessThanOrEqual(5200);
+    const { input } = JSON.parse(received[0].toString());
+    expect(input).toEqual([call, { ...output, output: [note, { type: 'input_text', text: expect.stringContaining('Audio omitted') }, recent] }, ...tail]);
+    const file = preservedLocalPath(input[1].output[1].text);
+    expect(path.extname(file)).toBe('.ogg');
+    expect((await readFile(file)).equals(clip)).toBe(true);
+    expect(state.addRef).toHaveBeenCalledWith(expect.objectContaining({ refKind: 'session-attachment', refId: state.resolved }), expect.anything());
+  } finally {
+    await proxy.dispose();
+    upstream.closeAllConnections();
+    await new Promise<void>(resolve => upstream.close(() => resolve()));
+  }
+});
+
 it.each(['responses', 'anthropic', 'chat'] as const)('enforces the text-only trigger without media side effects for %s', async format => {
   const received: Buffer[] = [];
   const upstream = createServer(async (req, res) => {
@@ -734,9 +816,6 @@ it('uses a learned byte trigger for later text-only requests without DB or disk 
     await proxy.dispose(); upstream.closeAllConnections(); await new Promise<void>(resolve => upstream.close(() => resolve()));
   }
 });
-// Unit, PR 2: existing ownership tests replace prepare with a fake encoder.
-// Real Desktop controller + real adapter + sharp must compress a valid PNG at
-// default request thresholds without allocating staging files or media refs.
 it.each(['no-db', 'no-session', 'session-missing', 'remote-session'] as const)(
   'uses the real image adapter without disk writes for %s', async reason => {
     if (reason === 'no-db') state.snapshot = null;
@@ -767,3 +846,27 @@ it.each(['no-db', 'no-session', 'session-missing', 'remote-session'] as const)(
     expect(state.info).toHaveBeenCalledWith('request size control skipped', expect.objectContaining({ reason, imageCount: 1 }));
   },
 );
+
+it('reports the desktop scan failure in the proxy 413 diagnostics', async () => {
+  const controller = createRequestSizeController(() => state.resolved, { prepare: async () => null });
+  const warn = vi.fn();
+  const proxy = await createAnthropicCompatProxy({
+    upstream: 'http://127.0.0.1', transformRequest: [], maxRequestBodyBytes: 4096, logger: { warn },
+    requestSizeController: { ...controller, control: (body, format, policy) =>
+      controller.control(body, format, { ...policy, triggerBytes: 3500, targetBytes: 1600 }) },
+  });
+  try {
+    const body = '{"model":"fixture","input":[{"type":"input_image","image_url":"data:image/png;base64,' + 'A'.repeat(5000) + '"';
+    const response = await fetch(proxy.url + '/v1/responses', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body,
+    });
+    expect(response.status).toBe(413);
+    const failure = expect.objectContaining({
+      reqId: 1, stage: 'media_scan', firstFailureStage: 'media_scan', rawJsonParseable: false, processedBytes: null,
+    });
+    expect(state.info).toHaveBeenCalledWith('request size control skipped', failure);
+    expect(warn).toHaveBeenCalledWith('✖ request body exceeds proxy limit → 413', failure);
+  } finally {
+    await proxy.dispose();
+  }
+});

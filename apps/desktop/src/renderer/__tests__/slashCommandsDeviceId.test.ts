@@ -1,11 +1,5 @@
-/**
- * loadAllCommands 的 deviceId 透传单测(device-link「以被控端为准」)。
- * 远程会话:agent-builtin / agent-skill 走隧道从被控端读;desktop 命令列表始终本地
- * (控制端 UI,见 D2),且**全量可用** —— /goal /learn /cmd 的业务体由 main 按
- * ctx.deviceId 隧道路由到被控端,不再有静态黑名单剔除。
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { loadAllCommands } from '@/lib/slashCommands';
+import { loadAllCommands, type UnifiedCommand } from '@/lib/slashCommands';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 beforeEach(() => {
@@ -17,7 +11,6 @@ function c(name: string, kind: string) {
 }
 
 function stubElectron() {
-  // desktop 含 goal / learn；正常会话由 agent-skill 覆盖/替代 learn，SSH 才保留兼容入口。
   const listDesktopCommands = vi.fn(async () => ({
     success: true,
     commands: [c('help', 'desktop'), c('goal', 'desktop'), c('learn', 'desktop')],
@@ -59,8 +52,6 @@ function stubElectron() {
 }
 
 describe('loadAllCommands deviceId', () => {
-  // Unit regression: a mounted task has an ID before its engine/folder hydrate.
-  // Existing tests start with resolved context and missed speculative global scans.
   it('does not read commands until task context is ready, then loads the real scope', async () => {
     const s = stubElectron();
     expect(await loadAllCommands('claude-code', null, {
@@ -80,9 +71,6 @@ describe('loadAllCommands deviceId', () => {
     });
   });
 
-  // Unit: task view and composer can ask for the same roster before either
-  // request finishes. Existing routing tests only make sequential calls.
-  // A refresh must still return a fresh roster, and a later read must see edits.
   it.each([undefined, 'shared-read'])('shares a trailing refresh during a slow scan (session %s)', async (sessionId) => {
     const s = stubElectron();
     let finishOld!: (value: Awaited<ReturnType<typeof s.listAgentSkills>>) => void;
@@ -126,7 +114,6 @@ describe('loadAllCommands deviceId', () => {
     expect(results.slice(4).every((commands) => commands.some((x) => x.name === 'host-skill'))).toBe(true);
   });
 
-  // Unit: changing accounts before a queued draft refresh must not scan under the new owner.
   it('drops a queued refresh when the data owner changes', async () => {
     const s = stubElectron();
     let finish!: (value: Awaited<ReturnType<typeof s.listAgentSkills>>) => void;
@@ -146,7 +133,6 @@ describe('loadAllCommands deviceId', () => {
     }
   });
 
-  // Unit: a rejected shared IPC must not poison subsequent reads after recovery.
   it('retries after a shared skill read fails', async () => {
     const s = stubElectron();
     s.listAgentSkills.mockRejectedValueOnce(new Error('temporarily disconnected'));
@@ -171,7 +157,6 @@ describe('loadAllCommands deviceId', () => {
       workingDir: '/w',
       sessionId: 'local-session',
     });
-    // 本地会话:goal 命令保留，learn 由可用的 Agent Skill 提供。
     expect(cmds.map((x) => x.name).sort()).toEqual([
       'compact', 'goal', 'help', 'learn', 'localskill',
     ]);
@@ -245,9 +230,7 @@ describe('loadAllCommands deviceId', () => {
       { sessionId: 'remote-session' },
       'dev-1',
     );
-    // desktop 始终本地
     expect(s.listDesktopCommands).toHaveBeenCalledWith({ deviceId: 'dev-1' });
-    // agent-builtin / agent-skill 不走本地、走隧道
     expect(s.listAgentCommands).not.toHaveBeenCalled();
     expect(s.listAgentSkills).not.toHaveBeenCalled();
     expect(s.invoke).toHaveBeenCalledWith('dev-1', 'maker:list-agent-commands', [
@@ -258,11 +241,9 @@ describe('loadAllCommands deviceId', () => {
       'claude-code',
       { workingDir: '/host/path', sessionId: 'remote-session' },
     ]);
-    // 结果 = 本地 desktop(help + goal)+ 被控端 builtin(host-cmd)+ 被控端 skills(learn + host-skill)
     expect(cmds.map((x) => x.name).sort()).toEqual([
       'goal', 'help', 'host-cmd', 'host-skill', 'learn',
     ]);
-    // device-link 下 /goal 保留:业务体经隧道到被控端 goal-host,palette 正常展示。
     expect(cmds.some((x) => x.name === 'goal')).toBe(true);
   });
 
@@ -288,7 +269,6 @@ describe('loadAllCommands deviceId', () => {
       'dev-1',
     );
 
-    // 控制端不扫描自己的 Pi 扩展目录；整份命令目录由被控主机的 Cindy 返回。
     expect(s.listAgentCommands).not.toHaveBeenCalled();
     expect(s.invoke).toHaveBeenCalledWith('dev-1', 'maker:list-agent-commands', [
       'pi',
@@ -298,4 +278,75 @@ describe('loadAllCommands deviceId', () => {
     expect(cmds.some((x) => x.name === 'compact')).toBe(false);
     expect(onPiRuntimeStatus).toHaveBeenCalledWith('loaded');
   });
+
+  it('reuses a warm remote slash command cache and bypasses it on forceReload', async () => {
+    const s = stubElectron();
+    const first = await loadAllCommands(
+      'claude-code',
+      '/host/path',
+      { sessionId: 'remote-cache-session' },
+      'dev-1',
+    );
+    const second = await loadAllCommands(
+      'claude-code',
+      '/host/path',
+      { sessionId: 'remote-cache-session' },
+      'dev-1',
+    );
+    expect(first.map((x) => x.name)).toEqual(second.map((x) => x.name));
+    expect(s.invoke.mock.calls.filter((call) => call[1] === 'maker:list-agent-commands')).toHaveLength(1);
+    expect(s.invoke.mock.calls.filter((call) => call[1] === 'maker:list-agent-skills')).toHaveLength(1);
+
+    await loadAllCommands(
+      'claude-code',
+      '/host/path',
+      { sessionId: 'remote-cache-session', forceReload: true },
+      'dev-1',
+    );
+    expect(s.invoke.mock.calls.filter((call) => call[1] === 'maker:list-agent-commands')).toHaveLength(2);
+    expect(s.invoke.mock.calls.filter((call) => call[1] === 'maker:list-agent-skills')).toHaveLength(2);
+  });
+
+  it('deduplicates concurrent desktop, agent-builtin, and skill IPCs for the same task switch while keeping review checks uncached', async () => {
+    const s = stubElectron();
+    let releaseDesktop!: (value: { success: boolean; commands: UnifiedCommand[] }) => void;
+    let releaseBuiltin!: (value: { success: boolean; commands: UnifiedCommand[] }) => void;
+    let releaseSkills!: (value: { success: boolean; skills: UnifiedCommand[] }) => void;
+    s.listDesktopCommands.mockImplementationOnce(() => new Promise((resolve) => { releaseDesktop = resolve; }));
+    s.listAgentCommands.mockImplementationOnce(() => new Promise((resolve) => { releaseBuiltin = resolve; }));
+    s.listAgentSkills.mockImplementationOnce(() => new Promise((resolve) => { releaseSkills = resolve; }));
+
+    const opts = { sessionId: 'dedup-all-three', allowManagedPiPackagePreview: true };
+    const fromSessionView = loadAllCommands('claude-code', '/w', opts);
+    const fromChatInput = loadAllCommands('claude-code', '/w', opts);
+    expect(s.listDesktopCommands).toHaveBeenCalledTimes(1);
+    expect(s.listAgentCommands).toHaveBeenCalledTimes(1);
+    expect(s.listAgentSkills).toHaveBeenCalledTimes(1);
+
+    const reviewCheck = loadAllCommands('claude-code', '/w', {
+      sessionId: 'dedup-all-three',
+      requireReviewAvailability: true,
+    });
+    expect(s.listDesktopCommands).toHaveBeenCalledTimes(2);
+
+    releaseDesktop({ success: true, commands: [c('help', 'desktop')] });
+    releaseBuiltin({ success: true, commands: [c('compact', 'agent-builtin')] });
+    releaseSkills({ success: true, skills: [c('localskill', 'agent-skill')] });
+
+    const [r1, r2, r3] = await Promise.all([fromSessionView, fromChatInput, reviewCheck]);
+    expect(r1.map((x) => x.name)).toEqual(r2.map((x) => x.name));
+    expect(r3.some((x) => x.name === 'help')).toBe(true);
+  });
+});
+
+it('lists the official Learn Skill only when the connected Host serves its runtime', async () => {
+  const { listAgentSkills } = stubElectron();
+  window.electronAPI.hostClientMode = true;
+  const skills = [{ ...c('learn', 'agent-skill'), builtIn: true }];
+  listAgentSkills.mockResolvedValueOnce({ success: true, skills });
+  const oldHost = await loadAllCommands('claude-code', '/fixture/learn-old');
+  expect(oldHost.some(item => item.name === 'learn' && item.kind === 'agent-skill')).toBe(false);
+  listAgentSkills.mockImplementationOnce(async () => ({ success: true, skills, learnRuntime: true }));
+  const newHost = await loadAllCommands('claude-code', '/fixture/learn-new');
+  expect(newHost.some(item => item.name === 'learn' && item.kind === 'agent-skill')).toBe(true);
 });

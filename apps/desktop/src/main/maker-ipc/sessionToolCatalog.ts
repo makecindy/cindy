@@ -1,6 +1,5 @@
 import { assertTaskActionCurrent } from './taskActionAuthorization.js';
 
-/** On-demand native calls, with the existing plugin identity and owner checks. */
 export function createSessionToolCatalogExecutor(ports: {
   getSession(id: string): Promise<{ agentKind: string; remoteHostId: string | null;
     readMcpServerTools(server: string): Promise<unknown | null>;

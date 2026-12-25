@@ -1,11 +1,9 @@
-/** OS browser launch has a shorter budget than the user's authorization flow. */
 export const AUTH_BROWSER_LAUNCH_TIMEOUT_MS = 15_000;
 
 export type AuthBrowserLaunchResult =
   | { opened: true }
   | { opened: false; error: 'USER_CANCELLED' | 'BROWSER_OPEN_FAILED' | 'BROWSER_OPEN_TIMEOUT' };
 
-/** Bound a non-cancellable OS call, consuming late rejections after cancellation/timeout. */
 export function launchAuthBrowser(
   open: () => Promise<void>,
   signal: AbortSignal,

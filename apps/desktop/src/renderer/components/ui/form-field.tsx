@@ -16,18 +16,14 @@ export interface FormFieldProps {
   hint?: ReactNode;
   error?: ReactNode;
   required?: boolean;
-  /** Existing descriptions outside this field remain associated. */
   describedBy?: string;
   labelAction?: ReactNode;
   className?: string;
-  /** Dense dynamic rows can retain a label for assistive technology. */
   hideLabel?: boolean;
-  /** Reserve feedback space only for fields that can fail validation. */
   reserveFeedback?: boolean;
   children: (control: FormFieldControlProps) => ReactNode;
 }
 
-/** Label/description/error relationships only; values and validation belong to the form. */
 export function FormField({
   id,
   label,

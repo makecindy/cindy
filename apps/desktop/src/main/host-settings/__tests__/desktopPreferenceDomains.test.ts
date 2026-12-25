@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import path from 'node:path';
 
-// The app window keeps these preferences; the app preference broker is the only boundary replaced here.
 const window = vi.hoisted(() => ({
   prefs: {} as Record<string, unknown>,
   updates: [] as Array<Record<string, unknown>>,

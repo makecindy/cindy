@@ -15,8 +15,6 @@ vi.mock('expo-router', () => ({
 vi.mock('react-native', () => ({ AppState: { addEventListener: () => ({ remove() {} }) } }));
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-// 依据 P1-4：只有设备目录确认移除才退出自动打开的任务。既有设备列表测试没有覆盖详情导航。
-// 最小失败输入为同一设备先返回 stale 空目录，再返回权威空目录。tier: unit，真实详情 Hook。
 it('keeps the restored task through offline/stale rosters and dismisses once for a confirmed device removal', async () => {
   setMobileAuthOwner('member');
   const { accountKey } = getMobileAuthOwner();

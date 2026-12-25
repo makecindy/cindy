@@ -1,10 +1,11 @@
-import { inheritTaskListEntry } from '@/session/taskListNavigationPolicy';
+import { sessionReturnsToTaskList } from '@/session/sessionDrawerNavigation';
+import { inheritSessionEntry } from '@/session/taskListNavigationPolicy';
 import { deviceDisplayName } from '@/device-link/deviceName';
 import { randomUUID } from 'expo-crypto';
 import { useAuth } from '@/auth/AuthContext';
-import { Redirect, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import { Redirect, Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, AppState, BackHandler, Platform, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { resolveRemoteText, type RemoteResource, type RemoteSessionLinkTarget } from '@cindy/device-link';
@@ -16,7 +17,7 @@ import { MainWindowActionButton, MainWindowEmptyState } from '@/components/Mobil
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { getRemoteResource, invokeRemoteResourceAction, isMobileRemoteCollectionSupported, type RemoteResourceHostTarget } from '@/device-link/remoteResources';
 import { createRemoteReadRecovery } from '@/device-link/remoteReadRecovery';
-import { useTaskListBack } from '@/utils/useTaskListBack';
+import { useTaskListBack, useTaskListNativeBackMatchesHome } from '@/utils/useTaskListBack';
 import { humanizeRemoteError } from '@/device-link/remoteStatus';
 import { SimpleStackHeader, simpleScreenSafeAreaEdges } from '@/platform/chrome';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
@@ -47,21 +48,34 @@ function RemoteResourceResolverScreenContent() {
   const returnToList = useTaskListBack();
   const { invoke, openLink, connectionEpoch, status, onRemoteResourceChanged, subscribe, unsubscribe } = useDeviceLink();
   const { accountGeneration } = useAuth();
-  const binding = `${accountGeneration}:${connectionEpoch}`;
-  const currentBinding = useRef(binding); currentBinding.current = binding;
-  const params = useLocalSearchParams<{
+  const { sessionEntry, taskListEntry, ...params } = useLocalSearchParams<{
     collectionId?: string;
     resourceId?: string;
     resourceKind?: string;
     deviceId?: string;
     deviceName?: string;
     title?: string;
+    sessionEntry?: string;
     taskListEntry?: string;
   }>();
   const collectionId = firstParam(params.collectionId);
   const resourceId = firstParam(params.resourceId);
   const resourceKind = firstParam(params.resourceKind);
+  const returnsToTaskList = sessionReturnsToTaskList({ sessionEntry, taskListEntry }, resourceKind === 'bot', false);
+  const nativeBackMatchesHome = useTaskListNativeBackMatchesHome(returnsToTaskList);
+  const handleBack = useCallback(() => {
+    if (returnsToTaskList) returnToList();
+    else goBackGuarded(router);
+  }, [returnsToTaskList, returnToList, router]);
+  useFocusEffect(useCallback(() => {
+    if (Platform?.OS !== 'android' || !returnsToTaskList) return;
+    const sub = BackHandler?.addEventListener?.('hardwareBackPress', () => { returnToList(); return true; });
+    return () => sub?.remove?.();
+  }, [returnsToTaskList, returnToList]));
   const deviceId = firstParam(params.deviceId);
+  const binding = useMemo(() => ({ accountGeneration, connectionEpoch, deviceId, collectionId, resourceKind, resourceId }),
+    [accountGeneration, connectionEpoch, deviceId, collectionId, resourceKind, resourceId]);
+  const currentBinding = useRef(binding); currentBinding.current = binding;
   const deviceName = deviceDisplayName(deviceId, firstParam(params.deviceName));
   const title = firstParam(params.title) || t('devices.resources.titleFallback');
   const host = useMemo<RemoteResourceHostTarget>(
@@ -69,8 +83,8 @@ function RemoteResourceResolverScreenContent() {
     [deviceId, deviceName],
   );
   const [error, setError] = useState<string | null>(null);
-  const [preparation, setPreparation] = useState<{ binding: string; resource: RemoteResource; stage: string } | null>(null);
-  const [retrying, setRetrying] = useState(false);
+  const [preparation, setPreparation] = useState<{ binding: typeof binding; resource: RemoteResource; stage: string } | null>(null);
+  const [retryingFor, setRetryingFor] = useState<typeof binding | null>(null);
   const [profileOpen, setProfileOpen] = useState(false);
   const profileOpenRef = useRef(false);
   const pendingHistory = useRef<string | null>(null);
@@ -79,9 +93,9 @@ function RemoteResourceResolverScreenContent() {
     pendingHistory.current = null;
     setProfileOpen(false);
   }, [binding, deviceId, resourceId]);
-  // Scoped to the resource binding so another teammate never inherits this notice.
-  const [retryFailed, setRetryFailed] = useState<string | null>(null);
-  const retryLock = useRef(false);
+  const [retryFailed, setRetryFailed] = useState<typeof binding | null>(null);
+  const retryLock = useRef<{ binding: typeof binding; reportFailure: boolean } | null>(null);
+  useEffect(() => () => { if (retryLock.current?.binding === binding) retryLock.current = null; }, [binding]);
   const visiblePreparation = preparation?.binding === binding ? preparation : null;
   const historyTarget = visiblePreparation?.resource.links.find(link => link.rel === 'conversation')?.target as RemoteSessionLinkTarget | undefined;
   const historySessionId = historyTarget?.kind === 'session' && typeof historyTarget.sessionId === 'string' ? historyTarget.sessionId : null;
@@ -99,8 +113,6 @@ function RemoteResourceResolverScreenContent() {
     }
     try {
       if (status !== 'online') { setError(t('devices.resources.hostOffline')); return; }
-      // Resolve the opaque resource again on every open. A desktop module may
-      // roll its canonical Session without invalidating the permanent route.
       await openLink(deviceId);
       if (resolveGenerationRef.current !== generation || currentBinding.current !== binding) return;
       const response = await getRemoteResource(invoke, host, {
@@ -109,10 +121,13 @@ function RemoteResourceResolverScreenContent() {
         kind: resourceKind,
       }, i18n.language);
       if (resolveGenerationRef.current !== generation || currentBinding.current !== binding) return;
-      // Do not navigate away from an in-progress model edit when preparation recovers.
       if (profileOpenRef.current) return true;
       const invitation = response.blocks?.find(block => block.id === 'invitation' && block.primitive === 'status');
       const stage = (invitation?.data as { stage?: string } | undefined)?.stage;
+      if (resourceKind === 'bot' && stage && stage !== 'failed') {
+        if (retryLock.current?.binding === binding) retryLock.current.reportFailure = false;
+        setRetryFailed(null);
+      }
       if (resourceKind === 'bot' && stage && stage !== 'ready') {
         setPreparation({ binding, resource: response, stage });
         return stage !== 'failed';
@@ -128,11 +143,16 @@ function RemoteResourceResolverScreenContent() {
       if (profileOpenRef.current) return true;
       if (!session || session.id !== target.sessionId || (resourceKind === 'bot' && session.source !== 'bot')) throw new Error(t('devices.resources.noConversation'));
       const existingOrigin = remoteSessionStore.getSessionDeviceId(session.id);
-      if (existingOrigin && existingOrigin !== deviceId) throw new Error(t('devices.resources.noConversation'));
+      if (existingOrigin && existingOrigin !== deviceId) {
+        const rebound = resourceKind === 'bot' && session.source === 'bot'
+          && remoteSessionStore.rebindCompanionSessionDevice?.(deviceId, deviceName, session) === true;
+        if (!rebound) throw new Error(t('devices.resources.noConversation'));
+      } else {
+        remoteSessionStore.upsertDeviceSession(deviceId, deviceName, session);
+      }
       recovery.current?.succeeded();
       setPreparation(null);
-      remoteSessionStore.upsertDeviceSession(deviceId, deviceName, session);
-      router.replace(inheritTaskListEntry({
+      router.replace(inheritSessionEntry({
         pathname: '/sessions/[sessionId]',
         params: {
           deviceId,
@@ -142,14 +162,14 @@ function RemoteResourceResolverScreenContent() {
           resourceId,
           resourceKind,
         },
-      }, params));
+      }, { sessionEntry, taskListEntry }));
     } catch (cause) {
       if (profileOpenRef.current) return true;
       if (resolveGenerationRef.current === generation && currentBinding.current === binding) {
         setError(humanizeRemoteError(cause)); recovery.current?.failed(cause);
       }
     }
-  }, [binding, collectionId, deviceId, deviceName, host, i18n.language, invoke, openLink, resourceId, resourceKind, params.taskListEntry, router, status, t]);
+  }, [binding, collectionId, deviceId, deviceName, host, i18n.language, invoke, openLink, resourceId, resourceKind, router, sessionEntry, status, t, taskListEntry]);
 
   useFocusEffect(useCallback(() => {
     let disposed = false;
@@ -183,22 +203,25 @@ function RemoteResourceResolverScreenContent() {
 
   const retryInvitation = async () => {
     const action = visiblePreparation?.resource.actions?.find(item => !item.disabled);
-    if (!action || retryLock.current) return;
-    retryLock.current = true; setRetrying(true); setRetryFailed(null);
+    if (!action || currentBinding.current !== binding || retryLock.current?.binding === binding) return;
+    const operation = { binding, reportFailure: true };
+    retryLock.current = operation; setRetryingFor(binding); setRetryFailed(null);
     try {
       await invokeRemoteResourceAction(invoke, host, { collectionId, resourceRef: visiblePreparation!.resource.ref, actionId: action.id }, i18n.language);
-      if (currentBinding.current === binding) setAttempt(value => value + 1);
+      if (currentBinding.current === binding && retryLock.current === operation) setAttempt(value => value + 1);
     } catch {
-      // Keep the preparation (and its completed work) visible; only this retry failed.
-      if (currentBinding.current === binding) setRetryFailed(binding);
-    } finally { retryLock.current = false; setRetrying(false); }
+      if (currentBinding.current === binding && retryLock.current === operation && operation.reportFailure) setRetryFailed(binding);
+    } finally {
+      if (retryLock.current === operation) { retryLock.current = null; setRetryingFor(null); }
+    }
   };
 
   return (
     <SafeAreaView edges={simpleScreenSafeAreaEdges()} style={styles.safeArea} testID="remoteResourceResolver.screen">
+      {returnsToTaskList ? <Stack.Screen options={{ gestureEnabled: nativeBackMatchesHome }} /> : null}
       <SimpleStackHeader
         backTestID="remoteResourceResolver.backButton"
-        onBack={() => goBackGuarded(router)}
+        onBack={handleBack}
         subtitle={deviceName}
         title={title}
         titleTestID="remoteResourceResolver.title"
@@ -222,7 +245,6 @@ function RemoteResourceResolverScreenContent() {
         <View style={styles.center} testID="remoteResourceResolver.preparation">
           <RemoteCompanionAvatar avatar={visiblePreparation.resource.display.avatar} deviceId={deviceId} name={resolveRemoteText(visiblePreparation.resource.display.title, i18n.language)} online={status === 'online'} size={iconSize.glyph} />
           <Text style={styles.preparationTitle}>{t('devices.companions.invitation.waiting', { name: resolveRemoteText(visiblePreparation.resource.display.title, i18n.language) })}</Text>
-          {/* Desktop BotInvitationWelcome: reassurance (or the failure) first, then the live stage. */}
           <Text style={styles.muted}>{t(visiblePreparation.stage === 'failed' ? 'devices.companions.invitation.failed' : 'devices.companions.invitation.background')}</Text>
           {visiblePreparation.stage !== 'failed' ? (
             <View accessibilityLiveRegion="polite" style={styles.preparationStage} testID="remoteResourceResolver.preparationStage">
@@ -230,7 +252,7 @@ function RemoteResourceResolverScreenContent() {
               <Text style={styles.preparationStageText}>{t(`devices.companions.invitation.${visiblePreparation.stage === 'ready' ? 'welcome' : visiblePreparation.stage}`, { name: resolveRemoteText(visiblePreparation.resource.display.title, i18n.language) })}</Text>
             </View>
           ) : visiblePreparation.resource.actions?.some(action => !action.disabled) ? (
-            <MainWindowActionButton action={{ label: retrying ? t('devices.resources.resolving') : t('devices.resources.retry'), onPress: () => { void retryInvitation(); }, testID: 'remoteResourceResolver.retryInvitation' }} />
+            <MainWindowActionButton action={{ label: retryingFor === binding ? t('devices.resources.resolving') : t('devices.resources.retry'), onPress: () => { void retryInvitation(); }, testID: 'remoteResourceResolver.retryInvitation' }} />
           ) : null}
           {retryFailed === binding ? <Text accessibilityRole="alert" style={styles.muted} testID="remoteResourceResolver.retryInvitationFailed">{t('devices.companions.invitation.retryFailed')}</Text> : null}
           <MainWindowActionButton action={{
@@ -257,7 +279,7 @@ function RemoteResourceResolverScreenContent() {
         onOpenSearch={historySessionId ? () => { pendingHistory.current = historySessionId; setProfileOpen(false); } : undefined}
         resource={visiblePreparation.resource}
         collectionId={collectionId} deviceId={deviceId} deviceName={deviceName} online={status === 'online'}
-        onDeleted={returnToList}
+        onDeleted={handleBack}
       /> : null}
     </SafeAreaView>
   );

@@ -1,8 +1,25 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { nextHistoryCacheReceipt } from '@cindy/maker-shared/message-window';
 import type { RemoteMessage, RemoteSession } from '@/session/types';
+import { remoteSessionStore } from '@/session/remoteSessionStore';
 
-// 内存版 AsyncStorage:覆盖 getItem/setItem/removeItem/getAllKeys/multiRemove,贴近真实 RN API。
+const LEGACY_SWEEP_MARKER = 'cindy.mobile.session-message-cache.legacy-swept.v1';
+
 const store = vi.hoisted(() => new Map<string, string>());
+const getAllKeys = vi.hoisted(() => vi.fn(async () => [...store.keys()]));
+const asyncStore = vi.hoisted(() => new Map<string, string>());
+const asyncStorage = vi.hoisted(() => ({
+  getItem: vi.fn(async (key: string) => asyncStore.get(key) ?? null),
+  setItem: vi.fn(async (key: string, value: string) => { asyncStore.set(key, value); }),
+  getAllKeys: async () => [...asyncStore.keys()],
+  removeItem: async (key: string) => { asyncStore.delete(key); },
+  multiGet: async (keys: string[]) => keys.map(key => [key, asyncStore.get(key) ?? null]),
+  multiRemove: async (keys: string[]) => { keys.forEach(key => asyncStore.delete(key)); },
+  multiSet: async (entries: Array<[string, string]>) => { entries.forEach(([key, value]) => asyncStore.set(key, value)); },
+  clear: async () => { asyncStore.clear(); },
+}));
+
+vi.mock('@react-native-async-storage/async-storage', () => ({ default: asyncStorage }));
 
 vi.mock('@/session/messageCacheStorage', () => ({
   messageCacheStorage: {
@@ -17,7 +34,7 @@ vi.mock('@/session/messageCacheStorage', () => ({
       for (const key of store.keys()) if (key.startsWith(`${prefix}.`)) store.delete(key);
     }),
     migrateLegacy: vi.fn(async () => {}),
-    legacyKeys: vi.fn(async (prefix: string) => [...store.keys()].filter((key) => key.startsWith(`${prefix}.`))),
+    legacyKeys: vi.fn(async (prefix: string) => (await getAllKeys()).filter((key) => key.startsWith(`${prefix}.`))),
     multiRemove: vi.fn(async (keys: readonly string[]) => {
       for (const key of keys) store.delete(key);
     }),
@@ -34,6 +51,7 @@ function makeMessage(overrides: Partial<RemoteMessage> & { createdAt: string }):
     toolUseId: overrides.toolUseId ?? null,
     agentMeta: overrides.agentMeta ?? null,
     createdAt: overrides.createdAt,
+    ...(overrides.rowid !== undefined ? { rowid: overrides.rowid } : {}),
     ...(overrides.systemCardType ? { systemCardType: overrides.systemCardType } : {}),
     ...(overrides.systemCardData ? { systemCardData: overrides.systemCardData } : {}),
   };
@@ -97,6 +115,98 @@ describe('mobileSessionMessageCache', () => {
     expect(store.has('xdt.mobileSessionMessageCache.v1.a')).toBe(false);
   });
 
+  it('lists the whole key space once per install and afterwards reads only its marker', async () => {
+    const storage = (await import('@/session/messageCacheStorage')).messageCacheStorage;
+    const { migrateLegacySessionMessageCache, __testing } = await import('@/session/mobileSessionMessageCache');
+    expect(LEGACY_SWEEP_MARKER.startsWith(`${__testing.storageKeyPrefix}.`)).toBe(false);
+    for (let index = 0; index < 2000; index += 1) store.set(`cindy.mobile.reading-position.${index}`, '{}');
+    getAllKeys.mockClear();
+    asyncStorage.getItem.mockClear();
+    asyncStorage.setItem.mockClear();
+    vi.mocked(storage.migrateLegacy).mockClear();
+    await migrateLegacySessionMessageCache();
+    await migrateLegacySessionMessageCache();
+    expect(getAllKeys).toHaveBeenCalledTimes(1);
+    expect(storage.migrateLegacy).not.toHaveBeenCalled();
+    expect(asyncStorage.getItem).toHaveBeenCalledTimes(2);
+    expect(asyncStorage.getItem).toHaveBeenLastCalledWith(LEGACY_SWEEP_MARKER);
+    expect(asyncStorage.setItem).toHaveBeenCalledExactlyOnceWith(LEGACY_SWEEP_MARKER, '1');
+  });
+
+  it('migrates every leftover legacy entry once, and later launches never list the key space again', async () => {
+    const storage = (await import('@/session/messageCacheStorage')).messageCacheStorage;
+    const { migrateLegacySessionMessageCache } = await import('@/session/mobileSessionMessageCache');
+    for (let index = 0; index < 2000; index += 1) store.set(`cindy.mobile.reading-position.${index}`, '{}');
+    const legacy = ['xdt.mobileSessionMessageCache.v1.a', 'xdt.mobileSessionMessageCache.v1.b'];
+    legacy.forEach(key => store.set(key, '[]'));
+    vi.mocked(storage.migrateLegacy).mockClear();
+    legacy.forEach(() => vi.mocked(storage.migrateLegacy).mockImplementationOnce(async key => { store.delete(key); }));
+    await migrateLegacySessionMessageCache();
+    expect(vi.mocked(storage.migrateLegacy).mock.calls.map(([key]) => key)).toEqual(legacy);
+    expect(store.size).toBe(2000);
+    getAllKeys.mockClear();
+    asyncStorage.getItem.mockClear();
+    await migrateLegacySessionMessageCache();
+    expect(getAllKeys).not.toHaveBeenCalled();
+    expect(asyncStorage.getItem).toHaveBeenCalledExactlyOnceWith(LEGACY_SWEEP_MARKER);
+    expect(storage.migrateLegacy).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not remember a sweep that failed, so the next launch scans again', async () => {
+    const storage = (await import('@/session/messageCacheStorage')).messageCacheStorage;
+    const { migrateLegacySessionMessageCache } = await import('@/session/mobileSessionMessageCache');
+    store.set('xdt.mobileSessionMessageCache.v1.a', '[]');
+    vi.mocked(storage.migrateLegacy).mockClear();
+    asyncStorage.setItem.mockClear();
+    vi.mocked(storage.legacyKeys).mockRejectedValueOnce(new Error('storage unavailable'));
+    await expect(migrateLegacySessionMessageCache()).rejects.toThrow('storage unavailable');
+    expect(storage.migrateLegacy).not.toHaveBeenCalled();
+    expect(asyncStorage.setItem).not.toHaveBeenCalled();
+    vi.mocked(storage.migrateLegacy).mockImplementationOnce(async key => { store.delete(key); });
+    await migrateLegacySessionMessageCache();
+    expect(storage.migrateLegacy).toHaveBeenCalledExactlyOnceWith('xdt.mobileSessionMessageCache.v1.a');
+    expect(asyncStorage.setItem).toHaveBeenCalledExactlyOnceWith(LEGACY_SWEEP_MARKER, '1');
+  });
+
+  it('does not remember a sweep that left a legacy entry behind, so the stale copy is retried', async () => {
+    const storage = (await import('@/session/messageCacheStorage')).messageCacheStorage;
+    const { migrateLegacySessionMessageCache } = await import('@/session/mobileSessionMessageCache');
+    const stale = 'xdt.mobileSessionMessageCache.v1.a';
+    store.set(stale, '[]');
+    vi.mocked(storage.migrateLegacy).mockClear();
+    asyncStorage.setItem.mockClear();
+    await migrateLegacySessionMessageCache();
+    expect(storage.migrateLegacy).toHaveBeenCalledExactlyOnceWith(stale);
+    expect(store.has(stale)).toBe(true);
+    expect(asyncStorage.setItem).not.toHaveBeenCalled();
+    vi.mocked(storage.migrateLegacy).mockImplementationOnce(async key => { store.delete(key); });
+    await migrateLegacySessionMessageCache();
+    expect(storage.migrateLegacy).toHaveBeenCalledTimes(2);
+    expect(store.has(stale)).toBe(false);
+    expect(asyncStorage.setItem).toHaveBeenCalledExactlyOnceWith(LEGACY_SWEEP_MARKER, '1');
+  });
+
+  it('does not remember a sweep that a logout clear cut short', async () => {
+    const storage = (await import('@/session/messageCacheStorage')).messageCacheStorage;
+    const { migrateLegacySessionMessageCache, clearCachedSessionMessages } = await import('@/session/mobileSessionMessageCache');
+    store.set('xdt.mobileSessionMessageCache.v1.a', '[]');
+    let finish!: () => void;
+    vi.mocked(storage.clear).mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+    vi.mocked(storage.migrateLegacy).mockClear();
+    asyncStorage.setItem.mockClear();
+    const clearing = clearCachedSessionMessages();
+    for (let index = 0; index < 5 && !finish; index += 1) await Promise.resolve();
+    expect(finish).toBeTypeOf('function');
+    try {
+      await migrateLegacySessionMessageCache();
+      expect(storage.migrateLegacy).not.toHaveBeenCalled();
+      expect(asyncStorage.setItem).not.toHaveBeenCalled();
+    } finally {
+      finish();
+      await clearing;
+    }
+  });
+
   it('logout waits for a migrating read and removes its late write', async () => {
     const storage = (await import('@/session/messageCacheStorage')).messageCacheStorage;
     const { getCachedSessionMessages, clearCachedSessionMessages } = await import('@/session/mobileSessionMessageCache');
@@ -137,6 +247,7 @@ describe('mobileSessionMessageCache', () => {
 
   beforeEach(async () => {
     store.clear();
+    asyncStore.clear();
     const { setMobileAuthOwner } = await import('@/auth/authOwnerGeneration');
     setMobileAuthOwner('account-a');
   });
@@ -190,7 +301,6 @@ describe('mobileSessionMessageCache', () => {
     const rows = await getCachedSessionMessages('host-a', 'session-1');
     expect(rows.map(row => row.id)).toEqual(['old', 'new']);
     expect(rows[1].content).toBe(content);
-    // Burst pushes share one durable snapshot instead of rewriting the window per row.
     expect(storage.setItem).toHaveBeenCalledTimes(1);
   });
 
@@ -214,7 +324,6 @@ describe('mobileSessionMessageCache', () => {
     expect((await getCachedSessionMessages('host-a', 'disk-boundary')).map(row => row.id)).toEqual(['first', 'second']);
   });
 
-  // Unit: batching must not cross an intervening read, replacement, or account generation.
   it('keeps a queued read between two list pushes at its original position', async () => {
     const { cacheSessionListMessage, getCachedSessionMessages } = await import('@/session/mobileSessionMessageCache');
     const first = cacheSessionListMessage('host-a', 'read-boundary', makeMessage({ id: 'first', createdAt: isoAt(1) }));
@@ -241,8 +350,6 @@ describe('mobileSessionMessageCache', () => {
     expect((await getCachedSessionMessages('host-a', 'owner-boundary')).map(row => row.id)).toEqual(['new-owner']);
   });
 
-  // Unit regression: a blurred page's deferred write must not erase list pushes
-  // received after that write was captured; explicit replacement still wins.
   it('preserves a later list receipt through a delayed page flush', async () => {
     const { cacheSessionMessages, cacheSessionListMessage, getCachedSessionMessages,
       captureSessionMessageCacheWriteAuthority, cacheSessionMessagesIfCurrent,
@@ -264,7 +371,6 @@ describe('mobileSessionMessageCache', () => {
 
     await expect(getCachedSessionMessages('host-a', 'session-x')).resolves.toEqual([]);
     await expect(getCachedSessionMessages('', 'session-1')).resolves.toEqual([]);
-    // 空 deviceId/sessionId 不应写入任何 key。
     await cacheSessionMessages('', 'session-1', [makeMessage({ id: 'a', createdAt: isoAt(1) })]);
     expect(store.size).toBe(0);
   });
@@ -272,8 +378,6 @@ describe('mobileSessionMessageCache', () => {
   it('preserves every original field (incl. non-typed) so cached deep-equals fresh', async () => {
     const { cacheSessionMessages, getCachedSessionMessages } = await import('@/session/mobileSessionMessageCache');
 
-    // fresh listMessages 可能带 interface 之外的字段(updatedAt/userId 等);缓存必须原样保留,
-    // 否则 store 的逐 key 比较永远不等、每次开会话都重渲染(闪一下)。
     const fresh = {
       ...makeMessage({ id: 'a', createdAt: isoAt(1), content: 'body text' }),
       updatedAt: isoAt(1),
@@ -285,14 +389,32 @@ describe('mobileSessionMessageCache', () => {
     const cached = await getCachedSessionMessages('host-a', 'session-1');
 
     expect(cached).toHaveLength(1);
-    // 内容字段未被改动,缓存消息与 fresh 逐字段一致(JSON 判等)。
     expect(JSON.stringify(cached[0])).toBe(JSON.stringify(fresh));
   });
 
+  it('keeps local system cards and newer pushes after retiring covered raw history', async () => {
+    const { cacheSessionMessages, cacheSessionListMessage, captureSessionMessageCacheWriteAuthority,
+      getCachedSessionMessages, retireCoveredSessionMessages } = await import('@/session/mobileSessionMessageCache');
+    const host = 'host-a';
+    const session = 'card-history-handoff';
+    const old = makeMessage({ id: 'old', sessionId: session, createdAt: isoAt(1) });
+    await cacheSessionMessages(host, session, [old]);
+    const card = remoteSessionStore.appendLocalSystemCard(session, 'learn', { content: 'local' }, new Date(isoAt(2)), host);
+    const read = nextHistoryCacheReceipt();
+    const newPush = { ...makeMessage({ id: 'new-push', sessionId: session, createdAt: isoAt(3) }), cacheReceipt: nextHistoryCacheReceipt() };
+    await cacheSessionListMessage(host, session, newPush);
+    expect((await getCachedSessionMessages(host, session)).map(row => row.id)).toEqual(['old', card, 'new-push']);
+    await retireCoveredSessionMessages(captureSessionMessageCacheWriteAuthority(host, session), read);
+    const cached = await getCachedSessionMessages(host, session);
+    expect(cached.map(row => row.id)).toEqual([card, 'new-push']);
+
+    remoteSessionStore.clear();
+    remoteSessionStore.setMessages(session, [old]);
+    remoteSessionStore.hydrateMessagesIfEmpty(session, cached);
+    expect(remoteSessionStore.getMessages(session).map(row => row.id)).toEqual(['old', card]);
+  });
+
   it('cached messages stay store-equal to fresh so no cached→fresh re-render fires', async () => {
-    // 端到端复现"开会话不再闪":hydrate 缓存 → fresh 窗口回来 → store 经 remoteMessageListsEqual
-    // 判等 → 不 bump messageVersion → 不 emit → 不重渲染。覆盖典型「会话」(纯文本 + 结构化 content +
-    // JSON 字符串用户消息 + interface 之外的 wire 字段 + null/对象字段),不含 base64。
     const { cacheSessionMessages, getCachedSessionMessages } = await import('@/session/mobileSessionMessageCache');
     const { remoteSessionStore } = await import('@/session/remoteSessionStore');
 
@@ -323,11 +445,9 @@ describe('mobileSessionMessageCache', () => {
     remoteSessionStore.hydrateMessagesIfEmpty('session-eq', cached);
     const versionAfterHydrate = remoteSessionStore.getMessageVersion();
 
-    // fresh listMessages 窗口回来(同一批消息)。若缓存对 fresh 保真,这一步应短路、不 bump。
     remoteSessionStore.setLatestMessageWindow('session-eq', fresh);
     expect(remoteSessionStore.getMessageVersion()).toBe(versionAfterHydrate);
 
-    // setMessages(replaceMessages 路径)同样应判等短路。
     remoteSessionStore.setMessages('session-eq', fresh);
     expect(remoteSessionStore.getMessageVersion()).toBe(versionAfterHydrate);
   });
@@ -341,7 +461,6 @@ describe('mobileSessionMessageCache', () => {
       files: [{ name: 'doc.txt', path: '/tmp/doc.txt' }],
     };
     const sanitized = __testing.sanitizeContentForCache(content);
-    // 无 base64 → 原样保留,与原 content JSON 完全一致(保 cached==fresh 短路)。
     expect(JSON.stringify(sanitized)).toBe(JSON.stringify(content));
   });
 
@@ -367,7 +486,6 @@ describe('mobileSessionMessageCache', () => {
     expect(cachedContent.images[0].url).toBe('https://cdn.example.com/big.png');
     expect(cachedContent.images[0].name).toBe('big.png');
     expect(cachedContent.images[0].base64).toBeUndefined();
-    // 缓存条目体积应远小于内联 base64 的原始体积。
     const raw = store.get([...store.keys()][0]!)!;
     expect(raw.includes('AAAA')).toBe(false);
   });
@@ -677,8 +795,6 @@ describe('mobileSessionMessageCache', () => {
     for (let index = 0; index < 5 && !finishGetAllKeys; index += 1) await Promise.resolve();
     expect(finishGetAllKeys).toBeTypeOf('function');
 
-    // 模拟页面在登出 clear 已开始后才执行卸载 flush。旧实现会在 getAllKeys 的
-    // 快照之外创建新 key，导致 multiRemove 完成后正文仍残留。
     const lateAuthority = captureSessionMessageCacheWriteAuthority('host-a', 'session-late');
     const lateWrite = cacheSessionMessagesIfCurrent(lateAuthority, [
       makeMessage({ id: 'stale-after-logout', createdAt: isoAt(1) }),
@@ -735,5 +851,25 @@ describe('mobileSessionMessageCache', () => {
     remoteSessionStore.removeMessages('s0', ['deleted-row'], 'host-a');
 
     await expect(getCachedSessionMessages('host-a', 's0')).resolves.toEqual([]);
+  });
+
+  it('orders same-millisecond cached messages by host rowid rather than arrival order', async () => {
+    const { cacheSessionListMessage, getCachedSessionMessages } =
+      await import('@/session/mobileSessionMessageCache');
+    const sameMs = isoAt(10);
+    await cacheSessionListMessage(
+      'host-a',
+      'same-ms-order',
+      makeMessage({ id: 'reply', clientId: 'reply', role: 'assistant', createdAt: sameMs, rowid: 2 }),
+    );
+    await cacheSessionListMessage(
+      'host-a',
+      'same-ms-order',
+      makeMessage({ id: 'user', clientId: 'user', role: 'user', createdAt: sameMs, rowid: 1 }),
+    );
+    expect((await getCachedSessionMessages('host-a', 'same-ms-order')).map((row) => row.id)).toEqual([
+      'user',
+      'reply',
+    ]);
   });
 });

@@ -11,13 +11,6 @@ export interface CindyMakeStartOptions {
   vendorOptions?: Record<string, unknown>;
 }
 
-/**
- * The Cindy Make purpose is persisted by `sessions.source`, never trusted from
- * whichever renderer reconstructs CreateOpts. Every local create/resume funnel
- * passes bootstrapSession, so hydrating the marker there makes the three
- * harness gates (Claude registration, Pi server list, Codex thread config) and
- * the tool's own call-time check all read the same fact.
- */
 export async function applyPersistedCindyMakeMarker(
   o: CindyMakeStartOptions,
   readSource: (sessionId: string) => Promise<string | null>,

@@ -46,7 +46,6 @@ function parseRequest(raw: unknown): PluginOauthDeviceCodeRequest {
   return v as unknown as PluginOauthDeviceCodeRequest;
 }
 
-/** Bounded, in-memory display leases belonging to the exact initiating owner and renderer frame. */
 export class LocalDeviceCodeSessions {
   private readonly entries = new Map<string, Entry>();
   constructor(private readonly now: () => number = Date.now) {}
@@ -98,7 +97,6 @@ export class LocalDeviceCodeSessions {
     );
   }
 
-  /** The controller supplies a closure over an already validated URL; no URL reaches Renderer. */
   presentBrowser(
     scope: string,
     target: PluginOauthDeviceCodeTarget,
@@ -147,7 +145,6 @@ export class LocalDeviceCodeSessions {
       if (!isActive(entry.view)) return;
       clearTimeout(expiry);
       clearClipboard();
-      // Remove all closures that capture authorization material, retaining only a brief status.
       entry.view = { phase };
       entry.copy = () => {
         throw fail();

@@ -6,23 +6,32 @@ import { imText } from './imText';
 
 export const IM_QUESTION_TIMEOUT_MS = 30 * 60_000;
 
-// One registry per transport instance; it only matches explicit question references.
-// Plain conversation never implicitly answers an asynchronous question.
 type Reply = Pick<IMMessageEvent, 'senderId' | 'text'> & Partial<IMMessageEvent>;
+export function imQuestionRespondent(event: Pick<Reply, 'speaker' | 'senderId'>) {
+  return event.speaker?.id ?? event.senderId;
+}
+export function imQuestionRespondentIsOwner(event: Pick<Reply, 'speaker' | 'senderId' | 'verifiedOwnerRespondentId'>,
+  authority?: 'owner' | 'guest' | 'unknown'): boolean | undefined {
+  if (event.speaker?.isOwner === false || authority === 'guest') return false;
+  if (event.speaker?.isOwner === true || authority === 'owner'
+    || (event.verifiedOwnerRespondentId && event.verifiedOwnerRespondentId === imQuestionRespondent(event))) return true;
+  return undefined;
+}
 type Pending = { code: string; lane: string; respondent: string; scope?: string;
-  messages: Set<string>; current(): boolean; answer(text: string): Promise<boolean> };
+  messages: Set<string>; current(): boolean; answer(text: string, isOwner?: boolean): Promise<boolean> };
 const pending = new WeakMap<TextChannelIM, Set<Pending>>();
-export function findImQuestionReply(im: TextChannelIM, event: Reply): (() => Promise<boolean>) | undefined {
+export function findImQuestionReply(im: TextChannelIM, event: Reply,
+  authority?: () => 'owner' | 'guest' | 'unknown' | undefined): (() => Promise<boolean>) | undefined {
   if (/^\s*[!/]/.test(event.text)) return;
   for (const entry of pending.get(im) ?? []) {
     const coded = event.text.trim().match(/^\[?(Q[0-9a-f]{8})\]?\s+([\s\S]+)$/i);
     const quoted = event.replyContext?.messageId && entry.messages.has(event.replyContext.messageId);
     if (!quoted && coded?.[1].toLowerCase() !== entry.code.toLowerCase()) continue;
-    if (event.senderId !== entry.lane || (event.speaker?.id ?? event.senderId) !== entry.respondent
+    if (event.senderId !== entry.lane || imQuestionRespondent(event) !== entry.respondent
       || (entry.scope !== undefined && event.scopeKey !== entry.scope) || !entry.current()) {
-      return async () => false; // Matched another person's question: never enqueue as a model turn.
+      return async () => false;
     }
-    return () => entry.answer(coded ? coded[2] : event.text);
+    return () => entry.answer(coded ? coded[2] : event.text, imQuestionRespondentIsOwner(event, authority?.()));
   }
 }
 
@@ -63,14 +72,14 @@ export async function presentImQuestion(args: {
     }
   }, imText(output.kind === 'rich-card' ? 'imBot.text.questions.replyHint' : 'imBot.text.questions.textHint', { code }));
   const entry: Pending = { code, lane: args.lane, respondent: args.respondent, scope: args.scope,
-    messages, current, answer: text => card.replyText(text) };
+    messages, current, answer: (text, isOwner) => card.replyText(text, isOwner) };
   entries.add(entry);
   const unsubscribe = output.kind === 'rich-card' ? output.im.onCardAction(event => {
     if (event.messageId !== messageId || event.senderId !== args.lane || !current()) return;
-    // The transport verifies the real platform actor; never trust callback payload identity.
     if ((event.actorId ?? event.senderId) !== args.respondent) return;
     void (event.buttonId === 'question:reply' && typeof event.payload?.answerText === 'string'
-      ? card.replyText(event.payload.answerText) : card.click(event.buttonId)).catch(args.warn);
+      ? card.replyText(event.payload.answerText, event.actorIsOwner)
+      : card.click(event.buttonId, event.actorIsOwner)).catch(args.warn);
   }) : () => {};
   const unsubscribeStatus = im.onStatusChange?.(status => {
     if (['idle', 'offline', 'conflict', 'error'].includes(status.kind)

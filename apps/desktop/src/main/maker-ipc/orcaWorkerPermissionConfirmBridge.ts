@@ -9,13 +9,12 @@ export type OrcaWorkerPermissionConfirmDecision =
   | { confirmed: true }
   | {
       confirmed: false;
-      reason: 'cancelled' | 'timeout' | 'session_closed' | 'session_aborted';
+      reason: 'cancelled' | 'timeout' | 'session_closed' | 'session_aborted' | 'team_ended';
     };
 
 export interface OrcaWorkerPermissionConfirmCopy {
   title: string;
   description: string;
-  /** Optional Host-owned action. These fields are never accepted from an Agent decision. */
   action?: { toolName: string; input: Record<string, unknown>; confirmation: string };
 }
 
@@ -25,20 +24,23 @@ export interface OrcaWorkerPermissionConfirmBridgeDeps {
   logger?: { warn: (...args: unknown[]) => void };
 }
 
+interface BatchConfirmation {
+  batchId: string;
+  teamId?: string;
+  signal?: AbortSignal;
+}
+
 interface PendingConfirmEntry {
+  batch?: BatchConfirmation;
+  removeAbortListener?: () => void;
   sessionId: string;
+  isCurrentOwner?: () => boolean;
   request: Extract<InteractionRequest, { kind: 'permission' }>;
   promise: Promise<OrcaWorkerPermissionConfirmDecision>;
   resolve: (decision: OrcaWorkerPermissionConfirmDecision) => void;
   timeoutId: ReturnType<typeof setTimeout>;
 }
 
-/**
- * start_team 把 Worker 默认权限从 Auto 提升到 Full access 前的宿主确认桥。
- *
- * 这条确认由 Main 主动发起，不依赖 MCP / Agent 自己的审批回调，因此即使 Lead
- * 当前已是 Full access、底层 SDK 跳过 canUseTool，模型也不能自行越过它。
- */
 export class OrcaWorkerPermissionConfirmBridge {
   private readonly pending = new Map<string, PendingConfirmEntry>();
   private readonly pendingRequestIdBySession = new Map<string, string>();
@@ -48,10 +50,12 @@ export class OrcaWorkerPermissionConfirmBridge {
   request(
     sessionId: string,
     copy: OrcaWorkerPermissionConfirmCopy,
+    isCurrentOwner?: () => boolean,
+    batch?: BatchConfirmation,
   ): Promise<OrcaWorkerPermissionConfirmDecision> {
+    if (batch?.signal?.aborted) return Promise.resolve({ confirmed: false, reason: 'session_aborted' });
     const existingRequestId = this.pendingRequestIdBySession.get(sessionId);
     const existing = existingRequestId ? this.pending.get(existingRequestId) : undefined;
-    // A confirmation for one action must never approve another concurrent call.
     if (existing) return copy.action
       ? Promise.resolve({ confirmed: false, reason: 'cancelled' })
       : existing.promise;
@@ -73,8 +77,14 @@ export class OrcaWorkerPermissionConfirmBridge {
     const timeoutId = setTimeout(() => {
       this.settle(requestId, { confirmed: false, reason: 'timeout' }, 'timeout');
     }, this.deps.timeoutMs ?? HOST_CONFIRM_TIMEOUT_MS);
+    const signal = batch?.signal;
+    const abort = () => this.settle(requestId, { confirmed: false, reason: 'session_aborted' }, 'session_aborted');
+    signal?.addEventListener('abort', abort, { once: true });
     this.pending.set(requestId, {
+      batch,
+      removeAbortListener: signal ? () => signal.removeEventListener('abort', abort) : undefined,
       sessionId,
+      isCurrentOwner,
       request,
       promise,
       resolve: settlePromise,
@@ -92,6 +102,11 @@ export class OrcaWorkerPermissionConfirmBridge {
     return Array.from(this.pending.values())
       .filter((entry) => sessionId === undefined || entry.sessionId === sessionId)
       .map((entry) => ({ sessionId: entry.sessionId, request: entry.request }));
+  }
+
+  hasPendingForSession(sessionId: string): boolean {
+    const requestId = this.pendingRequestIdBySession.get(sessionId);
+    return requestId !== undefined && this.pending.get(requestId)?.isCurrentOwner?.() === true;
   }
 
   hasPending(requestId: string): boolean {
@@ -128,11 +143,35 @@ export class OrcaWorkerPermissionConfirmBridge {
     return this.resolve(requestId, rawDecision);
   }
 
-  cleanupForSession(sessionId: string, reason: 'session_closed' | 'session_aborted'): void {
-    for (const [requestId, entry] of Array.from(this.pending.entries())) {
-      if (entry.sessionId !== sessionId) continue;
-      this.settle(requestId, { confirmed: false, reason }, reason);
+  cleanupForTeam(teamId: string): void {
+    for (const [requestId, entry] of this.pending) {
+      if (entry.batch?.teamId === teamId)
+        this.settle(requestId, { confirmed: false, reason: 'team_ended' }, 'session_closed');
     }
+  }
+
+  captureCleanupForReplacedTeam(sessionId: string): (activeTeamId: string) => void {
+    const requestId = this.pendingRequestIdBySession.get(sessionId);
+    const entry = requestId ? this.pending.get(requestId) : undefined;
+    return activeTeamId => {
+      if (requestId && entry?.batch && entry.batch.teamId !== activeTeamId)
+        this.settle(requestId, { confirmed: false, reason: 'team_ended' }, 'session_closed');
+    };
+  }
+
+  cleanupForSession(sessionId: string, reason: 'session_closed' | 'session_aborted', preserveTeamBatches = false): void {
+    this.captureCleanupForSession(sessionId, reason, preserveTeamBatches)();
+  }
+
+  captureCleanupForSession(sessionId: string, reason: 'session_closed' | 'session_aborted', preserveTeamBatches = false): () => void {
+    const entries = Array.from(this.pending.entries()).filter(([, entry]) =>
+      entry.sessionId === sessionId && !(preserveTeamBatches && entry.batch?.teamId));
+    return () => {
+      for (const [requestId, entry] of entries) {
+        if (this.pending.get(requestId) !== entry) continue;
+        this.settle(requestId, { confirmed: false, reason }, reason);
+      }
+    };
   }
 
   private settle(
@@ -161,6 +200,7 @@ export class OrcaWorkerPermissionConfirmBridge {
       this.pendingRequestIdBySession.delete(entry.sessionId);
     }
     clearTimeout(entry.timeoutId);
+    entry.removeAbortListener?.();
     entry.resolve(decision);
   }
 }

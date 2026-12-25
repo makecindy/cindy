@@ -5,17 +5,16 @@ import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import { count, eq } from 'drizzle-orm';
 
 import { createDbClient } from '../DbClient.js';
+import { patchMessageAgentMetaWithResultRow } from '../../messageMutations.js';
 import { messages, sessions } from '../../schema.js';
 import * as schema from '../../schema.js';
 
-// drizzle proxy 只验证 Drizzle builder → worker op 的映射语义。这里用最小表结构
-// 覆盖当前 schema.ts 中被 select(sessions/messages) 展开的列，避免为 proxy 单测
-// 回放整条 migration 链，也避免 sqlite-vec 虚表缺失时留下依赖它的 trigger。
 const DRIZZLE_PROXY_SCHEMA = [
   `
     CREATE TABLE sessions (
       id TEXT PRIMARY KEY,
       title TEXT NOT NULL DEFAULT 'New Maker',
+      title_source TEXT,
       summary TEXT,
       provider_id TEXT,
       working_dir TEXT,
@@ -40,7 +39,7 @@ const DRIZZLE_PROXY_SCHEMA = [
       fast_mode INTEGER NOT NULL DEFAULT 0,
       plan_mode_enabled INTEGER NOT NULL DEFAULT 0,
       cleared_at INTEGER,
-      pinned_at INTEGER, snoozed_until INTEGER, snoozed_at INTEGER, archived_at INTEGER,
+      pinned_at INTEGER, snoozed_until INTEGER, snoozed_at INTEGER, archived_at INTEGER, inbox_handled_at INTEGER,
       hidden_at INTEGER,
       notifications_muted INTEGER NOT NULL DEFAULT 0,
       user_send_at INTEGER,
@@ -51,6 +50,7 @@ const DRIZZLE_PROXY_SCHEMA = [
       forked_at_message_id TEXT,
       worktree_path TEXT,
       source TEXT NOT NULL DEFAULT 'desktop',
+      im_channel TEXT,
       side_chat_promoted INTEGER NOT NULL DEFAULT 0,
       side_chat_close_pending INTEGER NOT NULL DEFAULT 0,
       feishu_open_id TEXT,
@@ -69,6 +69,7 @@ const DRIZZLE_PROXY_SCHEMA = [
       active_turn_started_at INTEGER,
       active_turn_pid INTEGER,
       last_turn_ended_at INTEGER,
+      last_turn_inbox_policy TEXT,
       one_m INTEGER NOT NULL DEFAULT 0,
       codex_plan_json TEXT,
       list_preview TEXT,
@@ -95,8 +96,25 @@ const DRIZZLE_PROXY_SCHEMA = [
 ];
 
 describe('drizzle proxy', () => {
-  // Storage integration: the eval worker must own its codec, including legacy numeric fork inputs.
-  // Existing Drizzle round trips do not execute the inline fork transaction.
+  it('merges simultaneous completion and cost updates through the worker', async () => {
+    const client = await createDbClient({ useInlineWorker: true });
+    try {
+      await applyDrizzleProxySchema(client);
+      await client.exec(`INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at)
+        VALUES ('msg', 'c1', 's1', 'assistant', 'reply', '{"model":"m1"}', 1)`);
+      const changes = await Promise.all([
+        patchMessageAgentMetaWithResultRow(client, 's1', 'c1', { turnCompleted: true }),
+        patchMessageAgentMetaWithResultRow(client, 's1', 'c1', { turnCostUsd: 0.25 }),
+      ]);
+
+      const row = await client.queryOne<{ agent_meta: string }>('SELECT agent_meta FROM messages WHERE id = ?', ['msg']);
+      expect(JSON.parse(row!.agent_meta)).toEqual({ model: 'm1', turnCompleted: true, turnCostUsd: 0.25 });
+      expect(changes.map(change => Object.keys(change!.previous).length).sort()).toEqual([1, 2]);
+    } finally {
+      await client.dispose();
+    }
+  });
+
   it('preserves speed when the inline worker forks a session', async () => {
     const client = await createDbClient({ useInlineWorker: true });
     try {
@@ -123,7 +141,6 @@ describe('drizzle proxy', () => {
     } finally { await client.dispose(); }
   });
 
-  // Storage tier: retain old integer values while new session rows round-trip Ultrafast.
   it('round-trips all three speeds through the real Drizzle worker mapping', async () => {
     const client = await createDbClient({ useInlineWorker: true });
     try {
@@ -183,29 +200,21 @@ describe('drizzle proxy', () => {
   });
 
   it('routes INSERT/UPDATE/DELETE through run op (not query) so .all() does not throw', async () => {
-    // 回归测试 — 防退化:bootstrap-electron startup 后 IPC 'local-db:sessions:create'
-    // 报 "TypeError: This statement does not return data. Use run() instead"。
-    // 根因:drizzleProxy.executeAll 对非 select builder fallthrough 到 worker 'query'
-    // op(stmt.all),better-sqlite3 对 INSERT/UPDATE/DELETE 走 .all() 抛错。
     const client = await createDbClient({ useInlineWorker: true });
     try {
       await applyDrizzleProxySchema(client);
 
-      // INSERT — await db.insert(...).values(...) 触发隐式 terminal
       await client.drizzle
         .insert(sessions as never)
         .values({ id: 's1', title: 'a', createdAt: 1, updatedAt: 1 } as never)
         .onConflictDoNothing()
         .run();
-      // 也测一遍纯 await(不显式 .run())触发 then → executeAll 路径
       await client.drizzle
         .insert(sessions as never)
         .values({ id: 's2', title: 'b', createdAt: 2, updatedAt: 2 } as never);
 
-      // UPDATE
       await client.drizzle.update(sessions).set({ title: 'updated' }).where(eq(sessions.id, 's1'));
 
-      // DELETE
       await client.drizzle.delete(sessions).where(eq(sessions.id, 's2'));
 
       const remaining = await client.drizzle.select().from(sessions);
@@ -218,10 +227,6 @@ describe('drizzle proxy', () => {
   });
 
   it('explicit .run() 透传 worker 的 { changes };隐式 await 会丢弃写结果', async () => {
-    // 回归测试 — 防退化:scheduler claimDueFire 的 CAS 认领依赖 UPDATE 的 changes
-    // 判胜负。executeAll(隐式 await)对非 SELECT 固定返回 [],changes 只能从
-    // executeRun(显式 .run())拿到;这条契约破了,所有靠 changes 的写路径
-    // (认领互斥、未读计数)会静默失效或按新 throw 语义死循环。
     const client = await createDbClient({ useInlineWorker: true });
     try {
       await applyDrizzleProxySchema(client);
@@ -229,7 +234,6 @@ describe('drizzle proxy', () => {
         .insert(sessions as never)
         .values({ id: 's1', title: 'a', createdAt: 1, updatedAt: 1 } as never);
 
-      // 命中 1 行
       const hit = await client.drizzle
         .update(sessions)
         .set({ title: 'claimed' })
@@ -237,7 +241,6 @@ describe('drizzle proxy', () => {
         .run();
       expect(hit.changes).toBe(1);
 
-      // 条件不匹配 → changes=0(CAS 判负路径)
       const miss = await client.drizzle
         .update(sessions)
         .set({ title: 'nope' })
@@ -245,7 +248,6 @@ describe('drizzle proxy', () => {
         .run();
       expect(miss.changes).toBe(0);
 
-      // DELETE 同样透传
       const del = await client.drizzle.delete(sessions).where(eq(sessions.id, 's1')).run();
       expect(del.changes).toBe(1);
     } finally {
@@ -254,11 +256,6 @@ describe('drizzle proxy', () => {
   });
 
   it('UPDATE ... RETURNING 回传命中行,不再固定返回 [](#3496 CAS 自愈误拦)', async () => {
-    // 回归测试 — 防退化:compareAndClearSdkSessionId 用
-    // .returning({ id }) 的行数判断条件 UPDATE 是否命中。此前 executeAll 对
-    // 非 select builder 固定返回 [],磁盘上成功的 CAS 清除被判失败,
-    // invalid-resume 的一次性 fresh fallback 被「refusing to overwrite
-    // concurrent ...」拦成 UI 终态错误(No conversation found)。
     const client = await createDbClient({ useInlineWorker: true });
     try {
       await applyDrizzleProxySchema(client);
@@ -266,7 +263,6 @@ describe('drizzle proxy', () => {
         .insert(sessions as never)
         .values({ id: 's1', sdkSessionId: 'sdk-old', title: 'a', createdAt: 1, updatedAt: 1 } as never);
 
-      // 命中:返回被更新行(CAS 判胜)
       const hit = await client.drizzle
         .update(sessions)
         .set({ sdkSessionId: null })
@@ -274,7 +270,6 @@ describe('drizzle proxy', () => {
         .returning({ id: sessions.id });
       expect(hit).toEqual([{ id: 's1' }]);
 
-      // 未命中:返回 [](CAS 判负),且与「查询失败」可区分地正常 resolve
       const miss = await client.drizzle
         .update(sessions)
         .set({ sdkSessionId: null })
@@ -282,7 +277,6 @@ describe('drizzle proxy', () => {
         .returning({ id: sessions.id });
       expect(miss).toEqual([]);
 
-      // 字段别名映射:key 用调用方命名,不透传裸列名
       const aliased = await client.drizzle
         .update(sessions)
         .set({ title: 'renamed' })
@@ -290,7 +284,6 @@ describe('drizzle proxy', () => {
         .returning({ sessionId: sessions.id, newTitle: sessions.title });
       expect(aliased).toEqual([{ sessionId: 's1', newTitle: 'renamed' }]);
 
-      // .returning().get() 走 executeGet 分支,同样按别名映射
       const got = await client.drizzle
         .update(sessions)
         .set({ title: 'got' })

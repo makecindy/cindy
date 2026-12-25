@@ -10,7 +10,6 @@ const categories = [
   { slug: 'productivity', name: 'Productivity', count: 3, myCount: 0, source: 'platform' as const },
 ];
 
-// Radix menus open on pointerdown (or Enter / Space / ArrowDown), not on click.
 const openTags = () =>
   fireEvent.pointerDown(screen.getByRole('button', { name: 'Tags' }), { button: 0, ctrlKey: false });
 const tag = (name: string) => screen.getByRole('menuitemcheckbox', { name });
@@ -33,7 +32,6 @@ describe('PlatformTagSelector', () => {
     expect(tag('Productivity').getAttribute('aria-checked')).toBe('false');
     fireEvent.click(tag('Productivity'));
     expect(onChange).toHaveBeenCalledWith(['automation', 'productivity']);
-    // Multi-select: the menu stays open after a tick.
     expect(screen.getByRole('menu')).toBeTruthy();
 
     rerender(

@@ -21,16 +21,13 @@ export interface PluginDirectoryViewProps {
   onOpen(row: HostedRemoteCollectionItem): void;
   onDetail(row: HostedRemoteCollectionItem): void;
   onConnectComputer(): void;
-  /** Installed / market switch; hidden while searching, when both sections are listed. */
   segment: PluginDirectorySegment;
   onSegmentChange(value: PluginDirectorySegment): void;
   market: PluginMarketModel;
-  /** iOS: the page's notice of unfinished plugin operations, as this native list's first row (see PluginDetailView). */
   pageNotice?: PluginNoticeProps;
 }
 export type PluginDirectorySegment = "installed" | "market";
 
-/** iOS renders the system list; other platforms keep the directory in PluginsScreen. */
 export function PluginDirectoryView(_props: PluginDirectoryViewProps) {
   return null;
 }

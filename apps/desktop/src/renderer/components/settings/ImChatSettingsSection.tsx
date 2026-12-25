@@ -1,17 +1,4 @@
 import { imBotSettings } from './ImBotSection.settings-search';
-/**
- * 个人 IM 机器人页的「群聊和私聊」（设置 → IM 机器人 → 某平台；Discord 是频道）：版式照微信插件的
- * 「会话设置」（2026-11-24 主人裁决：要和微信插件一样；2026-11-30 去掉外层「展开」，私聊也能单独设置）。
- * 飞书、Telegram、Discord、钉钉、企业微信同一份。
- *
- * - 打开机器人页就是一张列表：第一行固定是「私聊」（机器人所有私聊共用一条设置），其后一行一个群：头像、
- *   群名、「群聊」，右边一句状态（「demo-shop · 已单独设置 · 群成员可提问」；群成员被暂停时用警示色）。
- *   单独设置过的群排在前面（按打开或换群时的状态排，编辑中的群不跳动），不搜索时先显示 20 个；群多时出搜索。
- *   同一时间只展开一行。
- * - 展开一个群：项目、模型、权限三格并排（窄时竖排），跟随时直接显示继承的值；模型单独设过时下面有「模型改回
- *   跟随」，权限第一项是「跟随 · 继承的档位」。下面是「群成员也能提问」与暂停时的「恢复」，最后一句生效说明。
- * - 放宽权限（含换项目带来的放宽、改成完全访问）先用 Cindy 的确认框写明是哪个群、从哪档变成哪档。
- */
 
 import { ChevronDown, Hash, RefreshCw, User } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
@@ -37,6 +24,9 @@ import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import {
   IM_CHAT_MEMBER_BREAKER_LIMIT,
+  IM_CHAT_MEMBER_LIMITS,
+  IM_CHAT_MEMBER_UNLIMITED,
+  isImChatMemberLimit,
   isWiderPermissionMode,
   type ImChatRoute,
   type ImChatSettingsChannel,
@@ -62,7 +52,6 @@ import { useSettingsPluginEngines } from './useSettingsPluginEngines';
 
 const FOLLOW = '__follow__';
 const MISSING = '__missing__';
-/** 不搜索时先显示的群数。 */
 const LIST_LIMIT = 20;
 const K = 'settings.imBot.chats';
 
@@ -74,7 +63,6 @@ function agentKindOfVendor(vendor: string): ImDefaultBuiltinAgentKind {
   return vendor === 'cc' ? 'claude-code' : vendor === 'pi' ? 'pi' : 'codex';
 }
 
-/** 各引擎在 IM 里可选的权限档（与新对话的权限选择同一套文案）。 */
 function permissionModesFor(
   agentKind: ImDefaultAgentKind,
   pluginEngine?: PluginEngineChoice | null,
@@ -91,14 +79,13 @@ function permissionModesFor(
 }
 
 function hasOverrides(chat: ImChatSettingsView): boolean {
-  return Boolean(chat.project || chat.route || chat.permissionMode || chat.members);
+  return Boolean(chat.project || chat.route || chat.permissionMode || chat.members || chat.receiveTopicVideos);
 }
 
 function overriddenIds(chats: readonly ImChatSettingsView[]): ReadonlySet<string> {
   return new Set(chats.filter(hasOverrides).map((chat) => chat.chatId));
 }
 
-/** 渠道「新对话配置」此刻给出的路由（自动选择时是解析后的模型），群跟随时显示与继承的就是它。 */
 function channelRoute(defaults: ImDefaultSettingsState): ImChatRoute {
   const agent = activeImDefaultAgentSettings(defaults);
   return {
@@ -111,18 +98,20 @@ function channelRoute(defaults: ImDefaultSettingsState): ImChatRoute {
   };
 }
 
-/** 群没单独设权限、也不在项目里时的档位：飞书有「群聊新建任务权限档」，其他平台跟随机器人自己的。 */
 function channelPermission(channel: ImChatSettingsChannel, defaults: ImDefaultSettingsState): ImDefaultPermissionMode {
   return channel === 'feishu' ? defaults.groupPermissionMode : defaults.permissionMode;
 }
 
-/** 名字的第一个字（头像占位）。 */
 function initialOf(name: string): string {
   return Array.from(name.trim())[0]?.toLocaleUpperCase() ?? '#';
 }
 
-export function ImChatSettingsCard({ channel }: { channel: ImChatSettingsChannel }) {
+export function ImChatSettingsCard({ channel, companionId }: {
+  channel: ImChatSettingsChannel;
+  companionId?: string | null;
+}) {
   const { t } = useTranslation();
+  const permissionOnly = Boolean(companionId);
   const channels = channel === 'discord';
   const [list, setList] = useState<ImChatSettingsList | null>(null);
   const [defaults, setDefaults] = useState<ImDefaultSettingsState | null>(null);
@@ -159,13 +148,14 @@ export function ImChatSettingsCard({ channel }: { channel: ImChatSettingsChannel
       });
   }, [channel]);
 
-  // 打开机器人页就读名单(私聊那一行总在, 群名单可能要问平台)。
   useEffect(() => {
+    setList(null);
+    setExpanded(null);
     load();
     return () => {
       requestVersion.current++;
     };
-  }, [load]);
+  }, [load, companionId]);
 
   const applyView = (next: ImChatSettingsView) =>
     setList((current) =>
@@ -182,10 +172,12 @@ export function ImChatSettingsCard({ channel }: { channel: ImChatSettingsChannel
   const run = useCallback(
     async (chat: ImChatSettingsView, action: () => Promise<ImChatSettingsView>, failure: string): Promise<boolean> => {
       if (pendingRef.current) return false;
+      const version = requestVersion.current;
       pendingRef.current = chat.chatId;
       setPending(chat.chatId);
       try {
-        applyView(await action());
+        const next = await action();
+        if (version === requestVersion.current) applyView(next);
         return true;
       } catch {
         toast.error(t(failure));
@@ -206,9 +198,7 @@ export function ImChatSettingsCard({ channel }: { channel: ImChatSettingsChannel
   const toggleChat = (chatId: string) => {
     const opening = expanded !== chatId;
     setExpanded(opening ? chatId : null);
-    // 关上或换一个群时才按最新设置重新排，编辑中的群留在原位。
     if (list) setGrouped(overriddenIds(list.chats));
-    // 跟随时显示的是机器人此刻的值：展开时重读一次，刚在「新任务默认」里改过也能对上。
     if (opening) {
       const version = requestVersion.current;
       void window.electronAPI.maker
@@ -217,15 +207,19 @@ export function ImChatSettingsCard({ channel }: { channel: ImChatSettingsChannel
           if (version === requestVersion.current) setDefaults(next);
         })
         .catch(() => {
-          // 读不到就沿用上次的值；保存时 Main 按实时设置解析。
         });
     }
   };
 
-  const chatName = (chat: ImChatSettingsView) =>
-    chat.kind === 'dm'
-      ? t(`${K}.dm.name`)
-      : chat.name ?? t(chat.kind === 'channel' ? `${K}.unnamedChannel` : `${K}.unnamed`, { id: chat.chatId.slice(-6) });
+  const chatName = (chat: ImChatSettingsView) => {
+    if (chat.kind === 'dm') return t(`${K}.dm.name`);
+    if (chat.name) return chat.name;
+    const id = chat.chatId.slice(-6);
+    if (channel === 'wecom') {
+      return t('chat.userMessage.sourceIds.group', { id: chat.chatId.length > 6 ? `…${id}` : id });
+    }
+    return t(chat.kind === 'channel' ? `${K}.unnamedChannel` : `${K}.unnamed`, { id });
+  };
 
   const all = list?.chats ?? [];
   const dm = all.find((chat) => chat.kind === 'dm') ?? null;
@@ -234,7 +228,7 @@ export function ImChatSettingsCard({ channel }: { channel: ImChatSettingsChannel
   const searching = needle.length > 0;
   const ordered = [...groups].sort((a, b) => Number(grouped.has(b.chatId)) - Number(grouped.has(a.chatId)));
   const matched = ordered.filter((chat) => !searching || chatName(chat).toLocaleLowerCase().includes(needle));
-  const shown = [...(dm && !searching ? [dm] : []), ...(searching ? matched : matched.slice(0, LIST_LIMIT))];
+  const shown = [...(dm && !searching && !permissionOnly ? [dm] : []), ...(searching ? matched : matched.slice(0, LIST_LIMIT))];
   const title = t(channels ? 'settings.imBot.rows.channels' : 'settings.imBot.rows.chats');
   const remoteList = channel === 'feishu' || channels;
   const showSearch = groups.length > LIST_LIMIT / 2;
@@ -262,14 +256,12 @@ export function ImChatSettingsCard({ channel }: { channel: ImChatSettingsChannel
 
   return (
     <div className="flex min-w-0 flex-col gap-3" data-im-chat-card={channel}>
-      {/* 只有飞书 / Discord 的名单要连上平台才读得到; 其他平台的名单本来就来自本机记录。 */}
       {!list.connected && remoteList && <SettingsNotice>{t(`${K}.notConnected`)}</SettingsNotice>}
       {list.listError && (
         <SettingsNotice>
           {t(list.listError === 'permission' && channel === 'feishu' ? `${K}.listPermission` : `${K}.listUnavailable`)}
         </SettingsNotice>
       )}
-      {/* 名单短时不放搜索框; 要连平台拉取的名单始终留着刷新, 拉取失败后能就地重试。 */}
       {(showSearch || remoteList) && (
         <div className="flex items-center gap-2">
           <div className="min-w-0 flex-1">
@@ -300,6 +292,7 @@ export function ImChatSettingsCard({ channel }: { channel: ImChatSettingsChannel
               name={chatName(chat)}
               open={expanded === chat.chatId}
               list={list}
+              permissionOnly={permissionOnly}
               defaults={defaults}
               disabled={pending !== null}
               onToggle={() => toggleChat(chat.chatId)}
@@ -315,7 +308,7 @@ export function ImChatSettingsCard({ channel }: { channel: ImChatSettingsChannel
       {searching && matched.length === 0 && (
         <p className="text-12 text-[var(--text-secondary)]">{t(`${K}.noMatch`, { query: query.trim() })}</p>
       )}
-      {groups.length === 0 && (list.connected || !remoteList) && (
+      {groups.length === 0 && !list.listError && (list.connected || !remoteList) && (
         <p className="text-12 leading-[1.5] text-[var(--text-secondary)]">
           {t(channels ? `${K}.emptyChannels` : channel === 'feishu' ? `${K}.empty` : `${K}.emptyLocal`)}
         </p>
@@ -324,7 +317,6 @@ export function ImChatSettingsCard({ channel }: { channel: ImChatSettingsChannel
   );
 }
 
-/** 平台给的群头像（飞书）；没有时用群名第一个字。 */
 function ChatAvatar({ chat, name }: { chat: ImChatSettingsView; name: string }) {
   const [failed, setFailed] = useState(false);
   const shape = cn(
@@ -344,11 +336,10 @@ function ChatAvatar({ chat, name }: { chat: ImChatSettingsView; name: string }) 
   );
 }
 
-/** 行右边那句状态：项目 · 已单独设置 · 群成员可提问；什么都没设就是「跟随机器人」。 */
 function statusOf(t: (key: string, vars?: Record<string, unknown>) => string, chat: ImChatSettingsView): { text: string; warning: boolean } {
   const parts = [
     chat.project ? (chat.project.available ? chat.project.name : t(`${K}.project.missing`, { name: chat.project.name })) : null,
-    chat.route || chat.permissionMode ? t(`${K}.statusCustom`) : null,
+    chat.route || chat.permissionMode || chat.receiveTopicVideos ? t(`${K}.statusCustom`) : null,
     chat.members ? t(chat.membersPaused ? `${K}.members.pausedChip` : `${K}.members.chip`) : null,
   ].filter((part): part is string => Boolean(part));
   return {
@@ -363,6 +354,7 @@ function ChatRow({
   name,
   open,
   list,
+  permissionOnly,
   defaults,
   disabled,
   onToggle,
@@ -374,6 +366,7 @@ function ChatRow({
   name: string;
   open: boolean;
   list: ImChatSettingsList;
+  permissionOnly: boolean;
   defaults: ImDefaultSettingsState | null;
   disabled: boolean;
   onToggle: () => void;
@@ -381,7 +374,10 @@ function ChatRow({
   onResume: () => void;
 }) {
   const { t } = useTranslation();
-  const status = statusOf(t, chat);
+  const status = statusOf(t, permissionOnly ? { ...chat, project: null, route: null } : chat);
+  const statusText = permissionOnly && !chat.members
+    ? [t(`${K}.companion.ownerOnly`), chat.permissionMode && status.text].filter(Boolean).join(' · ')
+    : status.text;
   return (
     <div className="border-t border-[var(--settings-theme-card-border)] first:border-t-0" data-im-chat={chat.chatId}>
       <button
@@ -391,7 +387,6 @@ function ChatRow({
         aria-label={t(`${K}.expandAria`, { name })}
         onClick={onToggle}
         className={cn(
-          // 窄时状态换到群名下面, 不把群名挤成一列一个字。
           'grid min-h-12 w-full grid-cols-[minmax(0,1fr)_14px] items-center gap-x-2.5 gap-y-0.5 px-4 py-2.5 text-left min-[520px]:grid-cols-[minmax(0,1fr)_minmax(0,auto)_14px] outline-none transition-colors duration-[var(--motion-fast)] hover:bg-[var(--surface-hover-soft)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]',
           open && 'bg-[var(--surface-hover-soft)]',
         )}
@@ -409,15 +404,42 @@ function ChatRow({
           'col-start-1 row-start-2 pl-8 text-left text-12 leading-[1.5] [overflow-wrap:anywhere] min-[520px]:col-start-2 min-[520px]:row-start-1 min-[520px]:max-w-[220px] min-[520px]:pl-0 min-[520px]:text-right',
           status.warning ? 'text-[var(--warning-fg)]' : 'text-[var(--text-secondary)]',
         )}>
-          {status.text}
+          {statusText}
         </span>
         <ChevronDown size={14} aria-hidden
           className={cn('col-start-2 row-start-1 text-[var(--text-secondary)] transition-transform duration-[var(--motion-fast)] min-[520px]:col-start-3', open && 'rotate-180')} />
       </button>
       <Collapse open={open}>
-        {open && defaults && (
-          <ChatEditor channel={channel} chat={chat} name={name} list={list} defaults={defaults} disabled={disabled}
-            onSave={onSave} onResume={onResume} />
+        {open && (permissionOnly || defaults) && (
+          <div data-im-chat-editor={chat.chatId}
+            className="border-t border-[var(--settings-theme-card-border)] px-4 pb-3.5 pt-3 [container-type:inline-size]">
+            <div className="grid grid-cols-1 gap-x-3 gap-y-2.5 [@container(min-width:504px)]:grid-cols-[minmax(0,1fr)_minmax(0,1.55fr)_minmax(0,1.15fr)]">
+              {permissionOnly ? (
+                <CompanionGroupPermissionField channel={channel} chat={chat} disabled={disabled} onSave={onSave} />
+              ) : defaults && (
+                <ChatEditor channel={channel} chat={chat} name={name} list={list} defaults={defaults}
+                  disabled={disabled} onSave={onSave} />
+              )}
+              {chat.kind !== 'dm' && (
+                <ChatMembersField channel={channel} chat={chat} name={name} disabled={disabled} permissionOnly={permissionOnly}
+                  onSave={onSave} onResume={onResume} />
+              )}
+              {!permissionOnly && channel === 'feishu' && chat.kind === 'group' && typeof chat.receiveTopicVideos === 'boolean' && (
+                <label className="col-span-full grid cursor-pointer grid-cols-[auto_minmax(0,1fr)] items-start gap-2 py-0.5">
+                  <Checkbox data-setting-id={imBotSettings.feishuGroups.id} className="mt-0.5"
+                    checked={chat.receiveTopicVideos === true} disabled={disabled}
+                    onChange={(event) => void onSave({ receiveTopicVideos: event.currentTarget.checked })} />
+                  <span className="flex min-w-0 flex-col gap-0.5">
+                    <span className="text-13 leading-[1.5] text-[var(--text-primary)]">{t(`${K}.topicVideos.label`)}</span>
+                    <span className="text-12 leading-[1.5] text-[var(--text-secondary)]">{t(`${K}.topicVideos.hint`)}</span>
+                  </span>
+                </label>
+              )}
+              {!permissionOnly && chat.kind !== 'dm' && (
+                <p className="col-span-full text-12 leading-[1.5] text-[var(--text-secondary)]">{t(`${K}.fieldsNote`)}</p>
+              )}
+            </div>
+          </div>
         )}
       </Collapse>
     </div>
@@ -441,7 +463,6 @@ function ChatEditor({
   defaults,
   disabled,
   onSave,
-  onResume,
 }: {
   channel: ImChatSettingsChannel;
   chat: ImChatSettingsView;
@@ -450,13 +471,10 @@ function ChatEditor({
   defaults: ImDefaultSettingsState;
   disabled: boolean;
   onSave: (patch: ImChatSettingsPatch) => Promise<boolean>;
-  onResume: () => void;
 }) {
   const { t, i18n } = useTranslation();
   const { confirm } = useConfirmDialog();
   const projects = list.projects;
-  // 跟随的来源：群选了项目（或跟随机器人自己的项目）、且「项目与模型」里对得上那一行时跟随项目，
-  // 否则跟随渠道设置。
   const channelProject = list.channelProject?.available ? list.channelProject : null;
   const followedProject = chat.project
     ? chat.project.available && chat.project.config ? { name: chat.project.name, ...chat.project.config } : null
@@ -500,7 +518,6 @@ function ChatEditor({
   ];
   const projectValue = chat.project ? (chat.project.available ? chat.project.token : MISSING) : FOLLOW;
 
-  // 渠道是「自动选择」却暂时没有可用模型时，继承来的模型是空的，不能拿它存成群设置。
   const saveRoute = (next: ImChatRoute) => (next.model.trim() ? onSave({ route: next }) : false);
   const selectChatModelGroup = async (selection: ModelGroupSelection) => {
     const item = modelGroupsConfig.routes.find((r) => r.id === selection.id);
@@ -523,7 +540,6 @@ function ChatEditor({
     });
   };
 
-  // 私聊跟随机器人自己的权限档；飞书的群另有「群里新建任务的权限」。
   const fallbackPermission = chat.kind === 'dm' ? defaults.permissionMode : channelPermission(channel, defaults);
   const inheritedPermission = followedProject?.permissionMode ?? fallbackPermission;
   const effectivePermission = chat.permissionMode ?? inheritedPermission;
@@ -542,7 +558,7 @@ function ChatEditor({
     !isWiderPermissionMode(next, effectivePermission) ||
     confirm({
       title: t(`${K}.widerConfirm.title`, { name }),
-      description: t(`${K}.widerConfirm.description`, {
+      description: t(chat.kind === 'dm' ? `${K}.widerConfirm.dmDescription` : `${K}.widerConfirm.description`, {
         current: permissionLabel(effectivePermission),
         next: permissionLabel(next),
       }),
@@ -572,7 +588,7 @@ function ChatEditor({
     if (value === 'bypassPermissions') {
       const confirmed = await confirm({
         title: t(`${K}.fullAccessConfirm.title`, { name }),
-        description: t(`${K}.fullAccessConfirm.description`),
+        description: t(chat.kind === 'dm' ? `${K}.fullAccessConfirm.dmDescription` : `${K}.fullAccessConfirm.description`),
         confirmText: t(`${K}.fullAccessConfirm.confirm`),
         cancelText: t(`${K}.fullAccessConfirm.cancel`),
         confirmVariant: 'destructive',
@@ -582,16 +598,9 @@ function ChatEditor({
     await onSave({ permissionMode: value });
   };
 
-  const vars = { limit: IM_CHAT_MEMBER_BREAKER_LIMIT };
   const setting = channel === 'feishu' ? imBotSettings.feishuGroups : imBotSettings[channel];
   return (
-    <div
-      data-im-chat-editor={chat.chatId}
-      className="border-t border-[var(--settings-theme-card-border)] px-4 pb-3.5 pt-3 [container-type:inline-size]"
-    >
-      {/* 按这一块自己的宽度分三列(不是窗口宽度)：模型那一列分到 1.55 / 3.7，504px 起才不窄于
-          MODEL_FIELD_MIN_WIDTH_PX(200px)，更窄时三项上下排。 */}
-      <div className="grid grid-cols-1 gap-x-3 gap-y-2.5 [@container(min-width:504px)]:grid-cols-[minmax(0,1fr)_minmax(0,1.55fr)_minmax(0,1.15fr)]">
+    <>
       <Field label={t(`${K}.project.label`)}>
         <Select data-setting-id={setting.id} label={t(`${K}.project.label`)} value={projectValue} options={projectOptions} width="full"
           disabled={disabled} onValueChange={(value) => void changeProject(value)} />
@@ -631,7 +640,6 @@ function ChatEditor({
               });
             },
           } : undefined}
-          // 列表首行「跟随…」:选中 = 这个群不单独设模型(model-selector-unified §1.2)。
           fallbackOption={{
             active: !customizedRoute,
             label: followedProject
@@ -640,7 +648,6 @@ function ChatEditor({
             badge: t('newChat.modelSelector.follow.badgeDefault'),
             onSelect: () => onSave({ route: null }),
           }}
-          // 跟随时显示的是继承来的模型；点它也要落成这个群的设置（同 IM 工作区偏好）。
           reselectEmitsChange
           modelGroups={{
             config: modelGroupsConfig,
@@ -695,16 +702,84 @@ function ChatEditor({
         <Select data-setting-id={setting.id} label={t(`${K}.permission.label`)} value={chat.permissionMode ?? FOLLOW} options={permissionOptions}
           width="full" disabled={disabled} onValueChange={(value) => void changePermission(value)} />
       </Field>
-      {chat.kind === 'dm' ? null : (
+    </>
+  );
+}
+
+function CompanionGroupPermissionField({
+  channel, chat, disabled, onSave,
+}: Pick<Parameters<typeof ChatEditor>[0], 'channel' | 'chat' | 'disabled' | 'onSave'>) {
+  const { t } = useTranslation();
+  const setting = channel === 'feishu' ? imBotSettings.feishuGroups : imBotSettings[channel];
+  const mode = chat.permissionMode === 'ask' || chat.permissionMode === 'auto' ? chat.permissionMode : FOLLOW;
+  return (
+    <div className="col-span-full grid min-w-0 gap-1.5 [@container(min-width:504px)]:grid-cols-2">
+      <Field label={t(`${K}.permission.label`)}>
+        <Select data-setting-id={setting.id} label={t(`${K}.permission.label`)} value={mode} width="full"
+          disabled={disabled}
+          options={[
+            { value: FOLLOW, label: t(`${K}.companion.follow`) },
+            { value: 'ask', label: t('newChat.permissionSelector.modes.codex.ask.label') },
+            { value: 'auto', label: t('newChat.permissionSelector.modes.codex.auto.label') },
+          ]}
+          onValueChange={(value) => {
+            if (value === 'ask' || value === 'auto' || value === FOLLOW) {
+              void onSave({ permissionMode: value === FOLLOW ? null : value });
+            }
+          }} />
+      </Field>
+      <p className="self-end text-12 leading-[1.5] text-[var(--text-secondary)]">{t(`${K}.companion.permissionHint`)}</p>
+    </div>
+  );
+}
+
+function ChatMembersField({
+  channel, chat, name, disabled, permissionOnly, onSave, onResume,
+}: Pick<Parameters<typeof ChatRow>[0], 'channel' | 'chat' | 'name' | 'disabled' | 'permissionOnly' | 'onSave' | 'onResume'>) {
+  const { t } = useTranslation();
+  const setting = channel === 'feishu' ? imBotSettings.feishuGroups : imBotSettings[channel];
+  const { confirm } = useConfirmDialog();
+  const limit = chat.memberLimit ?? IM_CHAT_MEMBER_BREAKER_LIMIT;
+  const unlimited = limit === IM_CHAT_MEMBER_UNLIMITED;
+  const vars = { limit };
+  const limitOptions: SelectOption[] = IM_CHAT_MEMBER_LIMITS.map((value) => ({
+    value: String(value),
+    label: value === IM_CHAT_MEMBER_UNLIMITED
+      ? t(`${K}.members.limit.unlimited`)
+      : t(value === IM_CHAT_MEMBER_BREAKER_LIMIT ? `${K}.members.limit.default` : `${K}.members.limit.times`, { limit: value }),
+  }));
+  const changeLimit = async (value: string) => {
+    const next = Number(value);
+    if (!isImChatMemberLimit(next) || next === limit) return;
+    if (next === IM_CHAT_MEMBER_UNLIMITED && !(await confirm({
+      title: t(`${K}.members.unlimitedConfirm.title`, { name }),
+      description: t(`${K}.members.unlimitedConfirm.description`),
+      confirmText: t(`${K}.members.unlimitedConfirm.confirm`),
+      cancelText: t(`${K}.members.unlimitedConfirm.cancel`),
+      confirmVariant: 'destructive',
+    }))) return;
+    await onSave({ memberLimit: next });
+  };
+  return (
+    <>
       <label className="col-span-full grid cursor-pointer grid-cols-[auto_minmax(0,1fr)] items-start gap-2 py-0.5">
         <Checkbox data-setting-id={setting.id} className="mt-0.5" checked={chat.members} disabled={disabled}
           onChange={(event) => void onSave({ members: event.currentTarget.checked })} />
         <span className="flex min-w-0 flex-col gap-0.5">
           <span className="text-13 leading-[1.5] text-[var(--text-primary)]">{t(`${K}.members.label`)}</span>
-          <span className="text-12 leading-[1.5] text-[var(--text-secondary)]">{t(`${K}.members.hint`)}</span>
-          <span className="text-12 leading-[1.5] text-[var(--text-secondary)]">{t(`${K}.members.guard`, vars)}</span>
+          <span className="text-12 leading-[1.5] text-[var(--text-secondary)]">{t(permissionOnly ? `${K}.companion.membersHint` : `${K}.members.hint`)}</span>
+          {(!permissionOnly || chat.members) && (
+            <span className="text-12 leading-[1.5] text-[var(--text-secondary)]">{t(unlimited ? `${K}.members.guardUnlimited` : `${K}.members.guard`, vars)}</span>
+          )}
         </span>
       </label>
+      {chat.members && (
+        <div className="col-span-full max-w-[280px] pl-6">
+          <Field label={t(`${K}.members.limit.label`)}>
+            <Select data-setting-id={setting.id} label={t(`${K}.members.limit.label`)} value={String(limit)} options={limitOptions}
+              width="full" disabled={disabled} onValueChange={(value) => void changeLimit(value)} />
+          </Field>
+        </div>
       )}
       {chat.members && chat.membersPaused && (
         <div className="col-span-full flex flex-wrap items-center gap-x-3 gap-y-2 pl-6">
@@ -714,9 +789,6 @@ function ChatEditor({
           <Button data-settings-search-action="Resume member questions in this chat" size="sm" variant="secondary" disabled={disabled} onClick={onResume}>{t(`${K}.members.resume`)}</Button>
         </div>
       )}
-      {/* 这句讲的是群里下一次新建任务, 私聊不放。 */}
-      {chat.kind === 'dm' ? null : <p className="col-span-full text-12 leading-[1.5] text-[var(--text-secondary)]">{t(`${K}.fieldsNote`)}</p>}
-      </div>
-    </div>
+    </>
   );
 }

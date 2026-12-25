@@ -4,14 +4,13 @@ import { AccessibilityInfo, Alert, findNodeHandle, Modal, Platform, ScrollView, 
 import { Text } from '@/components/AppText';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
 import { showConfirm } from '@/platform/chrome/showActionMenu';
+import { presentNativeActionMenu } from '@/session/nativeModalPresentation';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { ScrollFade, ScrollThumb, useScrollOverflow } from '@/components/ScrollOverflow';
 import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 
-/** A confirmation, or (no `cancelLabel`) a notice with one button that only closes it. */
 type Confirmation = Omit<Parameters<typeof showConfirm>[0], 'cancelLabel'> & { cancelLabel?: string };
 
-/** iOS owns native material; Android follows the shared-task dialog design tokens. */
 export function useSharedTaskConfirmation() {
   const [request, setRequest] = useState<Confirmation | null>(null);
   const resolver = useRef<((accepted: boolean) => void) | null>(null);
@@ -25,8 +24,19 @@ export function useSharedTaskConfirmation() {
   const confirm = useCallback((next: Confirmation): Promise<boolean> => {
     if (Platform.OS === 'ios') {
       if (next.cancelLabel !== undefined) return showConfirm({ ...next, cancelLabel: next.cancelLabel });
-      return new Promise((resolve) => Alert.alert(next.title, next.message, [{ text: next.confirmLabel, onPress: () => { next.onConfirm?.(); resolve(true); } }],
-        { cancelable: true, onDismiss: () => resolve(false) }));
+      return new Promise((resolve) => {
+        let settled = false;
+        presentNativeActionMenu((dismiss) => {
+          const finish = (accepted: boolean) => {
+            if (settled) return;
+            settled = true;
+            dismiss();
+            resolve(accepted);
+          };
+          Alert.alert(next.title, next.message, [{ text: next.confirmLabel, onPress: () => { next.onConfirm?.(); finish(true); } }],
+            { cancelable: true, onDismiss: () => finish(false) });
+        });
+      });
     }
     if (resolver.current) return Promise.resolve(false);
     return new Promise((resolve) => { resolver.current = resolve; setRequest(next); });
@@ -49,11 +59,6 @@ export function useSharedTaskConfirmation() {
   return { confirm, dialog };
 }
 
-/**
- * The title and message, scrolling above the buttons. When they do not fit, a fade over the lower edge and a scroll thumb
- * that stays visible say there is more, in light and dark mode (dispatcher Q-4: a German notice at the largest text size
- * on a short screen showed only half a last line).
- */
 function ConfirmationCopy({ title, message, styles, surface }: { title: string; message?: string; styles: ReturnType<typeof makeStyles>; surface: string }) {
   const copy = useScrollOverflow();
   return (

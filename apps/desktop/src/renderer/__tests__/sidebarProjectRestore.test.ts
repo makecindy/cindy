@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 import {
   collectRestorableProjectKeys,
@@ -42,8 +43,6 @@ function projectSession(overrides: Partial<Session> = {}): Session {
 }
 
 describe('collectRestorableProjectKeys', () => {
-  // PR #6956: project restore must use the same provisional identity as the
-  // sidebar, even when its only row has not been sent yet (unit).
   it('includes the current draft project without including unrelated empty drafts', () => {
     const keys = collectRestorableProjectKeys({
       sessions: [
@@ -340,8 +339,6 @@ describe('restoreHiddenProjectIfPresent', () => {
   });
 
   it('reads the latest project catalogue after awaiting the main-process update', async () => {
-    // #7469, unit: lazy restore must not evaluate an old catalogue before IPC
-    // finishes. Exercise actual grouping as the task moves during the await.
     let sessions = [projectSession()];
     const getCurrentProjectKeys = vi.fn(() => collectRestorableProjectKeys({
       sessions, lastActivityCutoff: null, pinnedProjectKeys: new Set(), vendorPredicate: null,
@@ -371,6 +368,26 @@ describe('restoreHiddenProjectIfPresent', () => {
 });
 
 describe('restoreSelectedHiddenProject', () => {
+  it('does not change the new owner’s filter when an earlier unhide finishes', async () => {
+    const owner = getDataOwnerGeneration();
+    const ensureProjectIncluded = vi.fn();
+    try {
+      const pending = restoreSelectedHiddenProject({
+        projectKey: PROJECT_KEY,
+        hiddenProjectKeys: new Set([PROJECT_KEY]),
+        setProjectHidden: async () => true,
+        getCurrentProjectKeys: () => new Set([PROJECT_KEY]),
+        ensureProjectIncluded,
+        localPlatform: 'win32',
+      });
+      setDataOwnerGeneration('other');
+      await expect(pending).resolves.toBe(false);
+      expect(ensureProjectIncluded).not.toHaveBeenCalled();
+    } finally {
+      setDataOwnerGeneration(owner.dataOwnerId, owner.generation);
+    }
+  });
+
   it('unhides a selected project and admits it to an explicit Project filter', async () => {
     const setProjectHidden = vi.fn().mockResolvedValue(true);
     const ensureProjectIncluded = vi.fn();

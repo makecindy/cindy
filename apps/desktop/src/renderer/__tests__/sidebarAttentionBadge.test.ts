@@ -1,21 +1,12 @@
 // @vitest-environment jsdom
 
-/**
- * sidebarAttentionBadge.test.ts
- * ---------------------------------------------------------------------------
- * 回归覆盖：
- * - 右侧状态槽优先级必须是 error > awaiting > running > 完成未读(done)。
- *   error 与 awaiting 拆成两档(红 / TapTap 蓝),同为"需要处理"压过 spinner。
- * - plan / ask-user / permission prompt 可能在会话仍标记 running 时到达，
- *   左侧状态图标的关注状态点在这种状态下仍必须可见。
- */
-
 import { createElement } from 'react';
 import { cleanup, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { Session } from '@/lib/ccAgent.types';
 import {
+  isSidebarRightStatusUnreadOrBusy,
   projectSidebarSessionActivity,
   resolveSessionRowRightStatus,
   resolveSidebarRightStatus,
@@ -65,7 +56,6 @@ const session = {
 } as Session;
 
 function attentionDot(container: HTMLElement): Element | undefined {
-  // SessionStatusIcon 的角标现在是 AttentionDot(全端统一色表:card-status-* token)。
   return Array.from(container.querySelectorAll('span')).find((node) => {
     const className = node.getAttribute('class') ?? '';
     return className.includes('bg-[var(--card-status-');
@@ -76,7 +66,6 @@ describe('sidebar right status priority', () => {
   it('keeps error/awaiting above running and running above unread-done', () => {
     const resolve = (input: Parameters<typeof projectSidebarSessionActivity>[0]) =>
       resolveSidebarRightStatus(projectSidebarSessionActivity(input));
-    // error(chat 侧错误终止)压过 running 与其它一切
     expect(resolve({
       sessionId: 'session-1',
       attentionKind: 'error',
@@ -97,8 +86,6 @@ describe('sidebar right status priority', () => {
       currentTurnActive: true,
     });
     expect(resolveSidebarRightStatus(runningWithStaleError)).toBe('error');
-    // device-link 镜像可以同时保留 stale error 与新一轮运行 facet；本地
-    // isRunning 对远程会话恒 false，仍须让左侧 vendor mark 保持呼吸。
     const remoteRunningWithStaleError = projectSidebarSessionActivity({
       sessionId: 'remote-session',
       liveActivity: {
@@ -117,7 +104,6 @@ describe('sidebar right status priority', () => {
       currentTurnActive: true,
     });
     expect(resolveSidebarRightStatus(remoteRunningWithStaleError)).toBe('error');
-    // 定时任务失败未读(attentionKind 缺失,由 urgency context 注入)同样是 error 档
     expect(resolve({
       sessionId: 'session-1',
       attentionKind: undefined,
@@ -137,8 +123,6 @@ describe('sidebar right status priority', () => {
       attention: true,
       currentTurnActive: true,
     });
-    // automation failure urgency is durable outside the notification store:
-    // after restart, unread expiry or acknowledgement it must still stay red.
     expect(resolve({
       sessionId: 'session-1',
       attentionKind: undefined,
@@ -153,7 +137,6 @@ describe('sidebar right status priority', () => {
       isRunning: false,
       hasAttentionNotification: false,
     })).toBe('error');
-    // awaiting(ask-user / 权限 / 计划审阅)压过 running,但低于 error
     expect(resolve({
       sessionId: 'session-1',
       attentionKind: 'awaiting',
@@ -161,7 +144,6 @@ describe('sidebar right status priority', () => {
       isRunning: true,
       hasAttentionNotification: true,
     })).toBe('awaiting');
-    // running 压过完成未读
     expect(resolve({
       sessionId: 'session-1',
       attentionKind: 'done',
@@ -169,7 +151,6 @@ describe('sidebar right status priority', () => {
       isRunning: true,
       hasAttentionNotification: true,
     })).toBe('running');
-    // 完成未读(含 attentionKind 缺失的定时任务未读)→ done
     expect(resolve({
       sessionId: 'session-1',
       attentionKind: 'done',
@@ -184,7 +165,6 @@ describe('sidebar right status priority', () => {
       isRunning: false,
       hasAttentionNotification: true,
     })).toBe('done');
-    // 没有任何 attention → time
     expect(resolve({
       sessionId: 'session-1',
       attentionKind: undefined,
@@ -192,7 +172,6 @@ describe('sidebar right status priority', () => {
       isRunning: false,
       hasAttentionNotification: false,
     })).toBe('time');
-    // attention 已被查看清零(hasAttentionNotification=false)时,残留 kind 不生效
     expect(resolve({
       sessionId: 'session-1',
       attentionKind: 'error',
@@ -203,8 +182,6 @@ describe('sidebar right status priority', () => {
   });
 });
 
-// #11299:气泡上标了「排队中」,会话行不能同时按空闲渲染(只显示闲置时间戳),
-// 否则两边矛盾,用户无法判断这条排队消息还会不会执行。
 describe('sidebar queued status', () => {
   it('shows a queued session as waiting instead of idle, without overriding live states', () => {
     const idle = projectSidebarSessionActivity({
@@ -218,7 +195,6 @@ describe('sidebar queued status', () => {
     expect(resolveSessionRowRightStatus(idle, true)).toBe('queued');
     expect(resolveSessionRowRightStatus(idle, false)).toBe('time');
 
-    // 出错 / 待处理 / 运行中 各自已有的信号压过排队提示。
     expect(resolveSessionRowRightStatus(projectSidebarSessionActivity({
       sessionId: 'session-1',
       attentionKind: 'error',
@@ -246,9 +222,17 @@ describe('sidebar queued status', () => {
     const { getByRole } = render(
       createElement(SidebarRightStatusIndicator, { kind: 'queued', isActive: false }),
     );
-    // 气泡上的标签是 newChat.pendingQueue.queued,两处用同一个词,用户不用在
-    // 「排队中」和别的说法之间对号(#11299)。
     expect(getByRole('img').getAttribute('aria-label')).toBe('newChat.pendingQueue.queued');
+  });
+
+  it('marks running, done, awaiting, and error as emphasized row states while idle and queued stay normal', () => {
+    expect(isSidebarRightStatusUnreadOrBusy('running')).toBe(true);
+    expect(isSidebarRightStatusUnreadOrBusy('done')).toBe(true);
+    expect(isSidebarRightStatusUnreadOrBusy('awaiting')).toBe(true);
+    expect(isSidebarRightStatusUnreadOrBusy('error')).toBe(true);
+    expect(isSidebarRightStatusUnreadOrBusy('time')).toBe(false);
+    expect(isSidebarRightStatusUnreadOrBusy('queued')).toBe(false);
+    expect(isSidebarRightStatusUnreadOrBusy('auto-continue')).toBe(false);
   });
 });
 

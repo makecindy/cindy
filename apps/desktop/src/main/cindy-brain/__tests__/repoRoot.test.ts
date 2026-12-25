@@ -1,8 +1,3 @@
-/**
- * repoRoot.test.ts — 意识仓库根解析 + brain → cindy-brain 迁移单测(纯 DI)。
- * 覆盖:全新安装、旧目录迁移、迁移失败回退旧目录、两目录并存走新目录。
- */
-
 import { describe, it, expect, vi } from 'vitest';
 import path from 'node:path';
 

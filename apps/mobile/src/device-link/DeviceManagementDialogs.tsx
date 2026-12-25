@@ -51,7 +51,6 @@ export function DeviceManagementDialogs({
     onDeleted,
     t,
   ]);
-  // 重命名在 iOS / Android 统一走自绘对话框(与任务重命名同一形态),不再用 iOS Alert.prompt。
   return (
     <RenameDeviceModal
       draft={manager.renameDraft}

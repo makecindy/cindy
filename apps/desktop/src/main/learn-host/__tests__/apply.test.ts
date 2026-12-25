@@ -36,8 +36,6 @@ vi.mock('../../maker-host/shared-global-skills.js', () => ({
 import { applyProposal } from '../apply';
 import { registryService } from '../../skillhub/registry';
 
-// apply.ts 里 globalSkillsDir 基于 os.homedir() —— 测试里改写 HOME 不可靠,
-// 直接 mock os.homedir 到测试根。
 vi.mock('node:os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:os')>();
   return {
@@ -76,7 +74,6 @@ describe('applyProposal', () => {
     const proposalDir = await makeProposal('new-skill');
     const result = await applyProposal({ proposalDir, skillName: 'new-skill', provenance });
 
-    // folderHash 基于剥除后的 finalDir 计算(Greptile 修正:先算后剥会失真)
     const { computeFolderHash } = await import('../../skillhub/folderHash');
     expect(vi.mocked(computeFolderHash)).toHaveBeenCalledWith(path.join(SKILLS_DIR, 'new-skill'));
 
@@ -119,9 +116,6 @@ describe('applyProposal', () => {
   });
 
   it('Claude 侧真实 skill 目录:先挪备份再落 symlink(不让 Claude 继续加载旧版)', async () => {
-    // 场景:被改进的原 skill 本体住在 ~/.claude/skills/<name>,共享链接流程把它
-    // symlink 进 ~/.agents。ensureSymlinkToShared 对真实目录静默跳过 —— apply
-    // 必须先把真实目录挪去备份,否则 Claude 继续加载旧版而 apply 报成功。
     const claudeDir = path.join(HOME, '.claude', 'skills', 'linked-skill');
     await fs.promises.mkdir(claudeDir, { recursive: true });
     await fs.promises.writeFile(path.join(claudeDir, 'SKILL.md'), 'old claude content', 'utf8');
@@ -129,12 +123,10 @@ describe('applyProposal', () => {
 
     const sharedLink = path.join(SKILLS_DIR, 'linked-skill');
     await fs.promises.mkdir(path.dirname(sharedLink), { recursive: true });
-    // 'junction':Windows 无特权也能建目录链接(POSIX 下该参数被忽略,行为不变)。
     await fs.promises.symlink(claudeDir, sharedLink, 'junction');
 
     const result = await applyProposal({ proposalDir, skillName: 'linked-skill', provenance });
 
-    // 真实目录已被挪走(备份在 owner-scoped learn/backups/),symlink helper 被调用
     expect(fs.existsSync(claudeDir)).toBe(false);
     const backupsRoot = path.join('/tmp', 'xdt-learn-apply-test', 'userData', 'owners', 'test-owner', 'learn', 'backups');
     const backups = fs.readdirSync(backupsRoot).filter((n) => n.startsWith('linked-skill-claude-'));
@@ -164,9 +156,6 @@ describe('applyProposal', () => {
   });
 
   it('Codex 侧真实 skill 目录:先挪备份再落 symlink(不留双副本让 Codex 加载旧版)', async () => {
-    // 场景:被改进的原 skill 本体住在 ~/.codex/skills/<name>(scanner 认可的
-    // legacy 根)。不处理的话 apply 后 .agents 新版与 Codex 旧版并存,Codex
-    // 继续加载旧版 —— 与 Claude 侧真实目录同责:挪备份 + 换 symlink。
     const codexDir = path.join(HOME, '.codex', 'skills', 'codex-skill');
     await fs.promises.mkdir(codexDir, { recursive: true });
     await fs.promises.writeFile(path.join(codexDir, 'SKILL.md'), 'old codex content', 'utf8');
@@ -174,7 +163,6 @@ describe('applyProposal', () => {
 
     const result = await applyProposal({ proposalDir, skillName: 'codex-skill', provenance });
 
-    // 真实目录已被挪走(备份在 owner-scoped learn/backups/),symlink helper 被调用
     expect(fs.existsSync(codexDir)).toBe(false);
     const backupsRoot = path.join('/tmp', 'xdt-learn-apply-test', 'userData', 'owners', 'test-owner', 'learn', 'backups');
     const backups = fs.readdirSync(backupsRoot).filter((n) => n.startsWith('codex-skill-codex-'));
@@ -214,7 +202,6 @@ describe('applyProposal', () => {
     await expect(applyProposal({ proposalDir, skillName: 'roll-skill', provenance })).rejects.toThrow(
       'registry io failed',
     );
-    // 旧目录恢复原位,提案回到 staging 原位(可重试)
     expect(fs.readFileSync(path.join(SKILLS_DIR, 'roll-skill', 'SKILL.md'), 'utf8')).toBe('original');
     expect(fs.existsSync(path.join(proposalDir, 'SKILL.md'))).toBe(true);
   });
@@ -272,14 +259,10 @@ describe('EXDEV 回退路径(规则 14 回归)', () => {
     await expect(
       applyProposal({ proposalDir, skillName: 'exdev-skill', provenance }),
     ).rejects.toThrow('disk full');
-    // 旧目录复位,无部分复制的残渣
     expect(fs.readFileSync(path.join(SKILLS_DIR, 'exdev-skill', 'SKILL.md'), 'utf8')).toBe('original');
   });
 
   it('提案 move 的源删除失败 = move 失败:原状复位(staging 完整,finalDir 不产生)', async () => {
-    // 此前的"容忍 rm(src) 失败保留 dst"给 rollback 埋雷:src 未删时后续 fatal
-    // 步骤触发回滚,finalDir 移不回已存在的 proposalDir(#484 合并后 Codex
-    // follow-up)。现在 moveDir 自含原子性:失败即原状,可重试。
     const proposalDir = await makeProposal('tolerant-skill');
     const realRename = fs.promises.rename;
     vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
@@ -301,14 +284,11 @@ describe('EXDEV 回退路径(规则 14 回归)', () => {
     await expect(
       applyProposal({ proposalDir, skillName: 'tolerant-skill', provenance }),
     ).rejects.toThrow('EBUSY');
-    // 原状:staging 提案完整可重试,安装目录没有半成品
     expect(fs.existsSync(path.join(proposalDir, 'SKILL.md'))).toBe(true);
     expect(fs.existsSync(path.join(SKILLS_DIR, 'tolerant-skill'))).toBe(false);
   });
 
   it('rm(src) 失败触发后续回滚时,被替换的旧目录仍能完整复位(rollback 不被残留 src 卡死)', async () => {
-    // 完整回滚链:EXDEV + rm(src) 失败 → moveDir 失败(finalDir 已清)→
-    // rollback 复位 replaceDir → 旧 skill 原样恢复。
     const existing = path.join(SKILLS_DIR, 'rollback-skill');
     await fs.promises.mkdir(existing, { recursive: true });
     await fs.promises.writeFile(path.join(existing, 'SKILL.md'), 'original content', 'utf8');
@@ -339,10 +319,6 @@ describe('EXDEV 回退路径(规则 14 回归)', () => {
   });
 
   it('回滚回拷后 rm(finalDir) 被锁:保留刚复制回来的提案,不亲手销毁(#585 Codex P1)', async () => {
-    // 链路:registry 写入失败 → rollback 把 finalDir 移回 staging → EXDEV 回拷
-    // 成功但 rm(finalDir) 被 Windows 文件锁挡住。默认"失败清 dst"会把完整的
-    // 提案副本再删掉(提案丢失且不可重试);preserveDstOnSrcRemovalFailure 模式
-    // 下 dst 保留,finalDir 只作残渣。
     vi.mocked(registryService.addInstall).mockRejectedValueOnce(new Error('registry io failed'));
     const existing = path.join(SKILLS_DIR, 'preserve-skill');
     await fs.promises.mkdir(existing, { recursive: true });
@@ -350,7 +326,6 @@ describe('EXDEV 回退路径(规则 14 回归)', () => {
     const proposalDir = await makeProposal('preserve-skill');
     const finalDir = path.join(SKILLS_DIR, 'preserve-skill');
 
-    // 只让"回滚方向"(dst 在 staging)走 EXDEV;正向 rename 正常成功。
     const realRename = fs.promises.rename;
     vi.spyOn(fs.promises, 'rename').mockImplementation(async (src, dst) => {
       if (String(dst).includes('staging')) {
@@ -369,9 +344,7 @@ describe('EXDEV 回退路径(规则 14 回归)', () => {
     await expect(
       applyProposal({ proposalDir, skillName: 'preserve-skill', provenance }),
     ).rejects.toThrow('registry io failed');
-    // 关键资产:回拷出的提案完整保留(可重试),没有被"失败清 dst"销毁
     expect(fs.readFileSync(path.join(proposalDir, 'SKILL.md'), 'utf8')).toContain('name: preserve-skill');
-    // 旧版本仍可找回:finalDir 被锁占位挡住复位,但内容完好地留在 .xdt-replacing- 侧
     const stranded = fs.readdirSync(SKILLS_DIR).filter((n) => n.startsWith('.xdt-replacing-learn-preserve-skill-'));
     expect(stranded).toHaveLength(1);
     expect(fs.readFileSync(path.join(SKILLS_DIR, stranded[0], 'SKILL.md'), 'utf8')).toBe('original');
@@ -401,7 +374,6 @@ describe('EXDEV 回退路径(规则 14 回归)', () => {
     await expect(
       applyProposal({ proposalDir, skillName: 'locked-skill', provenance }),
     ).rejects.toThrow();
-    // 原 Claude 目录原封不动;半拷贝备份已被清理
     expect(fs.readFileSync(path.join(claudeDir, 'SKILL.md'), 'utf8')).toBe('old claude content');
     const backupsRoot = path.join('/tmp', 'xdt-learn-apply-test', 'userData', 'owners', 'test-owner', 'learn', 'backups');
     const leftovers = fs.existsSync(backupsRoot)

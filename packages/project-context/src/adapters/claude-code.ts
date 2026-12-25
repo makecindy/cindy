@@ -2,26 +2,12 @@ import { spawn, execSync } from 'node:child_process';
 import type { AgentAdapter, RefreshInput, RewriteInput } from './types.js';
 
 export interface ClaudeCodeAdapterOptions {
-  command?: string; // override binary, defaults to "claude"
-  /** Rewrite path timeout in SECONDS. Default 120. */
+  command?: string;
   timeoutSeconds?: number;
   model?: string;
-  /**
-   * Refresh path timeout in SECONDS. Default 600.
-   * Refresh can take much longer than rewrite (agent has to explore source).
-   */
   refreshTimeoutSeconds?: number;
 }
 
-/**
- * Adapter that shells out to the local `claude` CLI in headless mode (`-p`).
- * Reads the user's existing Claude Code auth — no API key required at this layer.
- *
- * Failure modes:
- *   - `claude` not in PATH: rethrown with actionable hint
- *   - non-zero exit: rethrown with stderr captured
- *   - timeout: process killed, error thrown
- */
 export function createClaudeCodeAdapter(opts: ClaudeCodeAdapterOptions = {}): AgentAdapter {
   const command = opts.command ?? 'claude';
   const rewriteTimeoutMs = (opts.timeoutSeconds ?? 120) * 1000;
@@ -42,8 +28,6 @@ export function createClaudeCodeAdapter(opts: ClaudeCodeAdapterOptions = {}): Ag
 
     async refreshKnowledge(input: RefreshInput): Promise<string> {
       const prompt = buildRefreshPrompt(input);
-      // Refresh deliberately keeps tool access enabled so the agent can Read / Glob
-      // / Grep the source. Spawn cwd is set to the repo root so relative globs work.
       const args = ['-p', '--output-format', 'text'];
       if (opts.model) {
         args.push('--model', opts.model);
@@ -104,15 +88,8 @@ function buildRefreshPrompt(input: RefreshInput): string {
   ].join('\n');
 }
 
-/**
- * Defense-in-depth: even with the strict OUTPUT FORMAT instruction, agents
- * sometimes leak preamble like "Now I have all the info..." or trailing
- * meta-commentary. Trim to the [first H1, last H2-section content end] window.
- */
 function stripPreambleAndTrailing(raw: string): string {
   const trimmed = raw.trim();
-  // Find first line that looks like a top-level markdown heading (`# ` or `## `).
-  // We accept H2 too in case the agent skipped H1.
   const lines = trimmed.split(/\r?\n/);
   let startIdx = 0;
   for (let i = 0; i < lines.length; i++) {
@@ -132,11 +109,6 @@ function runClaude(
   cwd?: string,
 ): Promise<string> {
   return new Promise((resolve, reject) => {
-    // On Windows, npm-installed CLIs ship as `.cmd` / `.ps1` shims and bare
-    // `spawn(name)` with shell:false will NOT extension-resolve via PATHEXT.
-    // Going through cmd.exe (shell:true) lets Windows find the shim. On
-    // POSIX we keep shell:false to avoid quoting pitfalls — `claude` there is
-    // a normal binary or symlink and resolves directly.
     const useShell = process.platform === 'win32';
     const child = spawn(command, args, {
       stdio: ['pipe', 'pipe', 'pipe'],
@@ -150,15 +122,10 @@ function runClaude(
 
     const timer = setTimeout(() => {
       killed = true;
-      // Windows quirk: with shell:true, child.kill('SIGTERM') only terminates
-      // the cmd.exe wrapper, leaving the real `claude` (and its node spawner)
-      // running as orphans that keep eating CPU/memory/LLM tokens and never
-      // free the worker lane. Use taskkill /T /F to terminate the whole tree.
       if (process.platform === 'win32' && child.pid != null) {
         try {
           execSync(`taskkill /pid ${child.pid} /T /F`, { stdio: 'ignore' });
         } catch {
-          /* process may already be gone */
         }
       } else {
         child.kill('SIGTERM');

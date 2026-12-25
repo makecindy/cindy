@@ -1,10 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * 统一模型面板改深度 / Fast 的即时反馈:写入在途时行上先显示目标值(松手不回弹),
- * 在途时仍可继续调(每一维只保留最新一笔,落定后提交);失败后回到真实值。
- */
-
 import { act, renderHook } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -171,7 +166,6 @@ describe('useUnifiedRowActions 深度 / Fast 即时反馈', () => {
     const onEffortChangeLive = vi.fn(() => first.promise);
     const { result } = renderActions({
       onEffortChangeLive,
-      // 选中的是一条收藏、改的是同模型的普通行:成功后才清锚点的那条路径。
       selectedFavoriteUid: 'fav-1',
       onSelectedFavoriteAnchorClear: vi.fn(),
     });
@@ -286,7 +280,6 @@ describe('useUnifiedRowActions 深度 / Fast 即时反馈', () => {
         onSelect: vi.fn(),
         onFavoriteFlash: vi.fn(),
         onBeforeRemoveFavorite: vi.fn(),
-        // 与 ChatInput 一致:写入成功时先更新调用方状态(新闭包要到下一次渲染才生效),再返回。
         onEffortChangeLive: () =>
           Promise.resolve().then(() => {
             setFastHandler(() => freshFast);
@@ -352,8 +345,6 @@ describe('withOptimisticConfig', () => {
   });
 });
 
-// #8485: the storage namespace must survive favorites/recents while requests
-// still carry the full opaque model ID. Older exact-first favorites are unsafe.
 it.each(['foo', 'chatgpt/foo'])('stores an exact gateway shortcut but selects wire ID %s', async modelId => {
   const { resolveUnifiedRowConfig, resolveFavoriteRowConfig, buildUnifiedListSections } = await import('../components/new-chat/unifiedModelSelection');
   const { parseRemoteModelFavorite } = await import('@cindy/device-link');
@@ -385,8 +376,6 @@ it.each(['foo', 'chatgpt/foo'])('stores an exact gateway shortcut but selects wi
   } finally { recent.setRecentModelsOwner(previousOwner); }
 });
 
-// 2026-11-27 回归：在合并供应商路由(sroute:)行上收藏或选中时，经 resolveStoredIdentity 落盘为真实本机成员，
-// 不把虚拟 sroute: 前缀泄漏到跨设备收藏或最近使用里。
 it('persists resolved real member identity instead of virtual sroute: prefix on favorite and recent', async () => {
   const recent = await import('../state/recentModels');
   const previousOwner = recent.getRecentModelsOwner();

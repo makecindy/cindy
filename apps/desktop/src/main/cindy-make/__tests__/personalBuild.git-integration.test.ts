@@ -52,7 +52,6 @@ async function fixture() {
     await writeFile(path.join(source, '.gitignore'), 'apps/desktop/release/\n');
     await git(['add', '.']);
     await git(['commit', '-s', '-m', 'base']);
-    // A tag checkout has origin/main but no local main branch.
     await git(['update-ref', 'refs/remotes/origin/main', 'HEAD']);
     await createCindyMakeWorktree(userData, 'run', signal, { processEnvironment: env });
     await writeFile(path.join(workingDir, 'feature.txt'), 'task change');
@@ -72,7 +71,6 @@ async function fixture() {
     const pnpm = vi.fn<typeof runSourcePnpm>(async (_env, _args, cwd) => {
       expect(cwd).toBe(source);
       expect(await git(['rev-parse', '--abbrev-ref', 'HEAD'], cwd)).toBe('cindy-personal');
-      // The task commit is merged into personal before the first build command.
       expect(await readFile(path.join(cwd, 'feature.txt'), 'utf8')).toBe('task change');
       expect(await readFile(path.join(cwd, 'personal.txt'), 'utf8')).toBe(
         'existing personal change',
@@ -152,7 +150,6 @@ it('rolls back failed generations, preserves concurrent edits and keeps successf
     h.pnpm.mockRejectedValueOnce(new Error('checks failed'));
     await expect(h.run()).rejects.toMatchObject({ code: 'checksFailed' });
     const personalCommit = await h.git(['rev-parse', 'HEAD']);
-    // Existing uncommitted personal edits are saved before integrating the task.
     expect(personalCommit).not.toBe(baseline);
     expect(await h.git(['show', 'HEAD:personal.txt'])).toBe('existing personal change');
     await expect(
@@ -202,9 +199,7 @@ it('rolls back failed generations, preserves concurrent edits and keeps successf
       manageCindyMakeWorkspace(h.userData, 'run', 'archive', h.env, h.signal),
     ).resolves.toBe(false);
     await expect(access(h.workingDir)).resolves.toBeUndefined();
-    // A second generation is idempotent, and future tasks inherit committed personal features.
     await h.run();
-    // A crash after applying files but before writing the receipt is also recoverable.
     await h.git(['update-ref', '-d', 'refs/cindy-make/tasks/run/integrated']);
     await h.run();
     const next = await createCindyMakeWorktree(h.userData, 'next', h.signal, {
@@ -215,7 +210,6 @@ it('rolls back failed generations, preserves concurrent edits and keeps successf
       'existing personal change',
     );
     expect(await h.git(['rev-list', '--all', '--count'])).toBe(adoptedHistory);
-    // Continuing the same task integrates only its new file changes.
     await writeFile(path.join(h.workingDir, 'feature.txt'), 'task change continued');
     await expect(
       manageCindyMakeWorkspace(h.userData, 'run', 'inspect', h.env, h.signal),
@@ -271,7 +265,6 @@ it('builds the latest cindy-personal HEAD after acquiring the project lock, even
       async () => {},
       () => {},
       async (run) => {
-        // Another completed modification can arrive while this build waits for the source lock.
         await writeFile(path.join(h.source, 'latest.txt'), 'newer personal change');
         await h.git(['add', 'latest.txt']);
         await h.git(['commit', '-s', '-m', 'another personal change']);
@@ -362,7 +355,6 @@ it('replaces the single personal application only after a successful build and r
 it('converts a retained file-only completion into committed personal history and keeps retries idempotent', async () => {
   const h = await fixture();
   try {
-    // Recreate an old completion: the recorded HEAD precedes the retained file snapshot.
     await h.git(['reset', '--mixed', 'HEAD^'], h.workingDir);
     h.task.commit = await h.git(['rev-parse', 'HEAD'], h.workingDir);
     expect(await h.git(['status', '--porcelain'], h.workingDir)).toContain('feature.txt');

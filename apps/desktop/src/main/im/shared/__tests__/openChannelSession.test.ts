@@ -1,7 +1,3 @@
-/**
- * IM 渠道新建任务经公共入口 openSession: 准入前的路由原样送进 openSession, 回调拿到
- * 准入后的路由; 渠道没给过的字段(effort / fastMode)不把准入默认值回写给调用方。
- */
 import { describe, expect, it, vi } from 'vitest';
 
 const openSession = vi.hoisted(() => vi.fn());
@@ -67,7 +63,6 @@ describe('openChannelSession', () => {
         workingDir: '/w',
       },
     });
-    // 渠道给过 effort → 回写准入后的值; 没给过 fastMode → 不回写准入默认值。
     expect(commit.mock.calls[0][0]).toEqual({
       model: 'm-admitted',
       providerId: 'p-admitted',

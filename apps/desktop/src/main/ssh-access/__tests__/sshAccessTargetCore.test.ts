@@ -9,29 +9,16 @@ import { SSH_ACCESS_MAX_MANUAL_KEYS } from '../sshAccessRecord.js';
 import { handleSshAccessRequest } from '../ipc.desktop.js';
 
 vi.mock('../../logger', () => ({ createLogger: () => ({ info() {}, warn() {}, error() {}, debug() {} }) }));
-// The settings IPC body (ipc.desktop.ts) is exercised below without Electron or the desktop assembly.
 vi.mock('electron', () => ({ ipcMain: { handle() {} }, BrowserWindow: { getAllWindows: () => [] } }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent() {}, isTrustedAppRendererWindow: () => true }));
 vi.mock('../sshAccessTarget.desktop.js', () => ({ currentSshAccessTarget: () => null }));
 
-// 测试价值
-// - 生产入口与可观察结果：createSshAccessTarget 的 activate / handleRemote / settingsChanged / noteDeviceList / readLocal /
-//   setEnabled / removeDevice，平台事实经端口注入，home 与 profile 用真实临时目录；断言磁盘上的授权文件、远端回包、
-//   结束会话的指纹与发出的 announce。
-// - Bug／规则依据：spec 决定 2–4、9、11、12 与 2026-11-26 补充（云电脑文件首行标记、手工文件先导入为 manual 再接管）；
-//   protocol 记录 device-link-ssh-access.md 的 announce 规则与 server-channel-review.md（关着时不发）。
-// - 现有覆盖缺口：新模块；文件写入与会话结束各自有单测，这里验证它们在什么时候被触发。
-// - 最小失败输入：恢复默认后仍保留 true；撤销后 authorized_keys 里还有那一行；换账号后旧账号的 key 还在；
-//   另一台设备用同一把 key 登记；关着时对没有 key 的电脑发 announce；启动时把已移除设备的 key 写回云电脑文件；
-//   不能按设备断开会话时（以 root 运行）readLocal 仍说能断开；添加公钥到上限时设置页只拿到「稍后重试」。
-// - tier：unit（真实 fs 只在 mkdtemp 目录，平台与网络全部注入，announce 去抖用假计时器，单文件约 1s）。
 const KEY_A = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJfYPtO9L0UmsOJcs+BJ3iMNHFGtQIONiQHLRdZfuvr7';
 const FP_A = 'SHA256:djvBZ5K68oGMBtD5pFWRAPELgttcdadkztqINg63Joc';
 const KEY_B = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMaGP9ZBWsUOAER5H5Zf4eYmzMBURk1Zj2heBDSMKSOi';
 const FP_B = 'SHA256:mPr78KSflLHkRNgS3SpYoVqLKVcOT11nnMVTK+2G96Q';
 const KEY_C = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJKEt0idaTeuNCEMu+wXT8G+Y6mBJ+zDXpCTg20sfDgC';
 
-/** A distinct well-formed ssh-ed25519 key line per index (the 32 key bytes repeat index + 1). */
 function ed25519Key(index: number): string {
   const field = (bytes: Buffer) => Buffer.concat([Buffer.from([0, 0, 0, bytes.length]), bytes]);
   return `ssh-ed25519 ${Buffer.concat([field(Buffer.from('ssh-ed25519')), field(Buffer.alloc(32, index + 1))]).toString('base64')}`;
@@ -44,13 +31,14 @@ interface Harness {
   settings: SshAccessSettings;
   cloudGuest: boolean;
   sshdReachable: boolean;
+  lanAddresses: Array<{ kind: 'lan'; host: string }>;
+  publicIpv4: string | null;
   peers: string[];
   directory: string[] | null;
   directoryReads: number;
   announces: Array<[string, SshAccessAnnounce]>;
   terminated: string[][];
   revoked: string[];
-  /** What the fake terminator says it can do: end particular keys' sessions (Linux, not as root). */
   endsKeySessions: boolean;
 }
 
@@ -62,7 +50,8 @@ beforeEach(async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-ssh-target-'));
   h = {
     home: path.join(root, 'home'), userData: path.join(root, 'profile'), owner: 'owner-a',
-    settings: { remoteControlEnabled: true, revokedControllers: [] }, cloudGuest: false, sshdReachable: true, peers: ['laptop', 'studio'],
+    settings: { remoteControlEnabled: true, revokedControllers: [] }, cloudGuest: false, sshdReachable: true,
+    lanAddresses: [{ kind: 'lan', host: '10.0.0.5' }], publicIpv4: '203.0.113.7', peers: ['laptop', 'studio'],
     directory: ['laptop', 'studio', 'phone'], directoryReads: 0, announces: [], terminated: [], revoked: [], endsKeySessions: true,
   };
 });
@@ -95,8 +84,8 @@ function makeTarget(platform = 'linux'): SshAccessTarget {
     },
     readDeviceDirectory: async () => { h.directoryReads += 1; return h.directory; },
     probeSshd: async () => h.sshdReachable,
-    readEndpointFacts: async () => ({ user: 'ubuntu', port: 22, lanAddresses: [{ kind: 'lan', host: '10.0.0.5' }], mdnsName: null, hostKeys: [KEY_C] }),
-    readPublicIpv4: async () => '203.0.113.7',
+    readEndpointFacts: async () => ({ user: 'ubuntu', port: 22, lanAddresses: h.lanAddresses, mdnsName: null, hostKeys: [KEY_C] }),
+    readPublicIpv4: async () => h.publicIpv4,
     terminator: {
       endsKeySessions: h.endsKeySessions,
       terminateFingerprints: async (fingerprints) => { h.terminated.push([...fingerprints].sort()); return { supported: true, terminated: fingerprints.size, unmapped: 0 }; },
@@ -114,8 +103,39 @@ const readText = (file: string) => fs.readFile(file, 'utf8').catch(() => null);
 const recordFile = (owner = 'owner-a') => path.join(h.userData, 'owners', owner, 'ssh-access.json');
 const enroll = (target: SshAccessTarget, deviceId: string, publicKey: string) =>
   target.handleRemote(deviceId, { action: 'enroll', requestId: `req-${deviceId}-0001`, publicKey });
-/** Every queued reconcile has run once these reads (queued behind them) return. */
 async function settle(target: SshAccessTarget) { for (let i = 0; i < 3; i += 1) await target.readLocal(); }
+
+it.each(['window', 'retry', 'owner', 'lease', 'retry-lease'])('settles a committed key revocation across %s', async boundary => {
+  const target = makeTarget();
+  await target.activate();
+  await target.setEnabled(true);
+  await target.addManualKey(KEY_A);
+  await target.addManualKey(KEY_B);
+  let committed = false, lease = true, failOnce = boundary.startsWith('retry');
+  const rename = fs.rename.bind(fs);
+  const spy = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+    if (to === userFile() && failOnce) { failOnce = false; throw Error('temporary publication failure'); }
+    await rename(from, to);
+    if (to === recordFile()) { committed = true; if (boundary === 'owner') h.owner = 'owner-b'; }
+  });
+  try {
+    const document = () => { if (committed) throw Error('window closed'); };
+    const scope = () => { if (!lease || (committed && boundary === 'lease')) throw Error('lease retired'); };
+    await expect(handleSshAccessRequest(target, { operation: 'remove-key', fingerprint: FP_A }, document, scope)).rejects.toThrow('window closed');
+    expect(JSON.parse((await fs.readFile(recordFile(), 'utf8'))).manualKeys.map((k: { fingerprint: string }) => k.fingerprint)).toEqual([FP_B]);
+    if (boundary.startsWith('retry')) {
+      lease = boundary !== 'retry-lease';
+      await vi.advanceTimersByTimeAsync(30_000);
+      await settle(target);
+    }
+    const active = boundary === 'window' || boundary === 'retry';
+    const content = await readText(userFile());
+    expect(content?.includes(KEY_A)).toBe(!active);
+    expect(content).toContain(KEY_B);
+    expect(await readText(recordFile('owner-b'))).toBeNull();
+    expect(h.terminated).toEqual(active ? [[FP_A]] : []);
+  } finally { spy.mockRestore(); }
+});
 
 describe('SSH access target: effective setting', () => {
   it('stores only the person\'s choice, follows the default after "restore default", and empties the file while off', async () => {
@@ -130,7 +150,6 @@ describe('SSH access target: effective setting', () => {
     expect((await enroll(target, 'laptop', KEY_A)).authorized).toBe(true);
     expect(await readText(userFile())).toContain(`${KEY_A} cindy-device:laptop`);
 
-    // Restoring the default deletes the stored choice (default off here): the line leaves, the record keeps the key.
     const restored = await target.setEnabled(null);
     expect('sshAccessEnabled' in h.settings).toBe(false);
     expect(restored).toMatchObject({ setting: false, customized: false, enabled: false });
@@ -138,7 +157,6 @@ describe('SSH access target: effective setting', () => {
     expect(await readText(userFile())).toBe('');
     expect(h.terminated).toEqual([[FP_A]]);
 
-    // Master switch off ⇒ off even with an explicit choice; back on ⇒ the kept key returns.
     await target.setEnabled(true);
     expect(await readText(userFile())).toContain(KEY_A);
     h.settings = { ...h.settings, remoteControlEnabled: false };
@@ -173,6 +191,77 @@ describe('SSH access target: effective setting', () => {
     expect(status).toMatchObject({ enabled: false, blocked: 'PLATFORM_UNSUPPORTED', authorized: false, endpoint: null });
     await expect(enroll(target, 'laptop', KEY_A)).rejects.toThrow('[SSH_ACCESS_DISABLED]');
     expect(await readText(userFile())).toBeNull();
+  });
+});
+
+describe('SSH access target: fake-IP filtering before the address cap', () => {
+  it('filters fake IPv4, IPv4-mapped IPv6, and RFC 5180 IPv6 before applying the 8-address limit', async () => {
+    h.cloudGuest = true;
+    h.publicIpv4 = '198.18.0.1';
+    h.lanAddresses = [
+      { kind: 'lan', host: '198.18.0.2' },
+      { kind: 'lan', host: '198.19.255.1' },
+      { kind: 'lan', host: '192.168.1.1' },
+      { kind: 'lan', host: '192.168.1.2' },
+      { kind: 'lan', host: '192.168.1.3' },
+      { kind: 'lan', host: '192.168.1.4' },
+      { kind: 'lan', host: '192.168.1.5' },
+      { kind: 'lan', host: '192.168.1.6' },
+      { kind: 'lan', host: '::ffff:c612:1' },
+      { kind: 'lan', host: '2001:2::1' },
+      { kind: 'lan', host: '2001:2:1::1' },
+      { kind: 'lan', host: '2001:db8::9' },
+      { kind: 'lan', host: '2001:db8::10' },
+    ];
+    const target = makeTarget();
+    await target.activate();
+    expect((await target.readLocal()).endpoint?.addresses).toEqual([
+      { kind: 'lan', host: '192.168.1.1' },
+      { kind: 'lan', host: '192.168.1.2' },
+      { kind: 'lan', host: '192.168.1.3' },
+      { kind: 'lan', host: '192.168.1.4' },
+      { kind: 'lan', host: '192.168.1.5' },
+      { kind: 'lan', host: '192.168.1.6' },
+      { kind: 'lan', host: '2001:2:1::1' },
+      { kind: 'lan', host: '2001:db8::9' },
+    ]);
+  });
+});
+
+describe('SSH access target: the device-link tunnel', () => {
+  it('offers the tunnel only with a reachable sshd, and lets only an enrolled, allowed device reach this machine\'s sshd port', async () => {
+    const target = makeTarget();
+    await target.activate();
+    expect(await target.handleRemote('laptop', { action: 'status' })).not.toHaveProperty('transports');
+    expect(await target.tunnelPort('laptop')).toBeNull();
+    await target.setEnabled(true);
+    expect(await target.handleRemote('laptop', { action: 'status' })).toMatchObject({ authorized: false, transports: ['tunnel'] });
+    expect(await target.tunnelPort('laptop')).toBeNull();
+    let notified = 0;
+    const stop = target.subscribe(() => { notified += 1; });
+    await enroll(target, 'laptop', KEY_A);
+    expect(notified).toBeGreaterThan(0);
+    expect(await target.tunnelPort('laptop')).toBe(22);
+    expect([target.tunnelAllowed('laptop'), target.tunnelAllowed('studio')]).toEqual([true, false]);
+
+    h.settings = { ...h.settings, revokedControllers: ['laptop'] };
+    expect(target.tunnelAllowed('laptop')).toBe(false);
+    expect(await target.tunnelPort('laptop')).toBeNull();
+    h.settings = { ...h.settings, revokedControllers: [] };
+    expect(target.tunnelAllowed('laptop')).toBe(true);
+
+    h.sshdReachable = false;
+    target.networkChanged();
+    await settle(target);
+    expect(await target.handleRemote('laptop', { action: 'status' })).not.toHaveProperty('transports');
+    expect(target.tunnelAllowed('laptop')).toBe(false);
+    stop();
+    notified = 0;
+    h.sshdReachable = true;
+    target.networkChanged();
+    await settle(target);
+    expect(notified).toBe(0);
+    expect(target.tunnelAllowed('laptop')).toBe(true);
   });
 });
 
@@ -211,7 +300,6 @@ describe('SSH access target: keys', () => {
     await enroll(target, 'studio', KEY_B);
     await target.addManualKey(KEY_C, 'work');
 
-    // Revoked in 「它可以：控制本机」 (settings change from anywhere).
     h.settings = { ...h.settings, revokedControllers: ['laptop'] };
     target.settingsChanged();
     await settle(target);
@@ -219,13 +307,11 @@ describe('SSH access target: keys', () => {
     expect(h.terminated).toEqual([[FP_A]]);
     expect(JSON.parse((await readText(recordFile()))!).devices).not.toHaveProperty('laptop');
 
-    // Removed from the account: a complete device list without it.
     target.noteDeviceList(['laptop', 'phone'], Date.now());
     await settle(target);
     expect(await readText(userFile())).not.toContain(KEY_B);
     expect(h.terminated).toEqual([[FP_A], [FP_B]]);
 
-    // Another account signs in on this computer: the previous owner's keys leave, its record stays.
     h.owner = 'owner-b';
     await target.activate();
     expect(await readText(userFile())).toBe('');
@@ -247,7 +333,6 @@ describe('SSH access target: keys', () => {
   });
 
   it('tells the settings UI before a revocation whether the device\'s sessions can be ended here', async () => {
-    // Linux with Cindy running as root: the terminator cannot end particular keys' sessions, whatever the platform.
     h.endsKeySessions = false;
     const target = makeTarget('linux');
     await target.activate();
@@ -323,6 +408,30 @@ describe('SSH access target: cloud guest boot', () => {
   });
 });
 
+describe('SSH access target: a device that signed in after the last list read', () => {
+  it('is checked against the list at once, within the list\'s minimum interval, not at the next periodic read', async () => {
+    h.cloudGuest = true;
+    h.directory = ['laptop'];
+    const target = makeTarget();
+    await target.activate();
+    await enroll(target, 'laptop', KEY_A);
+    await vi.advanceTimersByTimeAsync(10_000);
+    await settle(target);
+    const reads = h.directoryReads;
+    expect(reads).toBeGreaterThanOrEqual(1);
+    h.directory = ['laptop', 'studio'];
+    expect(await enroll(target, 'studio', KEY_B)).toMatchObject({ enabled: true, authorized: false });
+    await enroll(target, 'phone', ed25519Key(5));
+    await vi.advanceTimersByTimeAsync(10_000);
+    await settle(target);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.directoryReads).toBe(reads + 1);
+    expect(await readText(cloudFile())).toContain(`${KEY_B} cindy-device:studio`);
+    expect(await readText(cloudFile())).not.toContain(ed25519Key(5));
+    expect(h.announces.filter(([deviceId]) => deviceId === 'studio').at(-1)?.[1]).toMatchObject({ enabled: true, authorized: true });
+  });
+});
+
 describe('SSH access target: announce', () => {
   it('announces when local sshd becomes reachable without a settings or network change', async () => {
     h.settings.sshAccessEnabled = true;
@@ -355,7 +464,7 @@ describe('SSH access target: announce', () => {
     h.announces = [];
     await enroll(target, 'laptop', KEY_A);
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(h.announces).toEqual([]); // the reply already told the caller
+    expect(h.announces).toEqual([]);
     target.peerOnline('laptop');
     await vi.advanceTimersByTimeAsync(1_000);
     expect(h.announces).toEqual([['laptop', { version: 1, enabled: true, revision, authorized: true }]]);
@@ -368,13 +477,10 @@ describe('SSH access target: announce', () => {
     target.peerOnline('studio');
     target.peerOnline('laptop');
     await vi.advanceTimersByTimeAsync(1_000);
-    // Off: only the peer that still has a key here hears it again.
     expect(h.announces.map(([id]) => id)).toEqual(['laptop']);
   });
 });
 
-// 设置 IPC 的业务体：结构校验在调用被控端之前，被控端错误映射成 IPC 错误码且不带内部细节
-// (engineering-conventions §2、electron-security §5)。真实被控端驱动一条完整的添加 / 移除，其余用替身计数。
 describe('SSH access settings IPC body', () => {
   it('runs the operations on the real target and maps its errors', async () => {
     h.settings.sshAccessEnabled = true;
@@ -390,8 +496,6 @@ describe('SSH access settings IPC body', () => {
     expect(h.terminated).toEqual([['SHA256:XySgr8Xym3UBX0xPo8AkyHRPb4jhTA2wFX9VQNbhHCU']]);
   });
 
-  // At the limit of added keys the dialog must say so (its own IPC code), not "try again later"; the Host command line
-  // keeps the wire code.
   it('refuses a key past the limit of added keys with a code of its own', async () => {
     h.settings.sshAccessEnabled = true;
     const target = makeTarget();

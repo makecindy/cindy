@@ -1,13 +1,19 @@
 {
-  "assistant": {
-    "actingFor": "{{name}} · für {{person}}"
+  "hiddenGroups": {
+    "title": "Ausgeblendete Gruppenchats",
+    "empty": "Keine ausgeblendeten Gruppenchats",
+    "restore": "Einblenden",
+    "loading": "Wird geladen…",
+    "conflict": "Die Sichtbarkeit der Gruppe hat sich geändert. Versuche es erneut."
   },
   "progress": {
     "stop": "Stoppen",
     "stopMine": "Meine stoppen",
     "stopAll": "Alle stoppen",
     "stopAllHint": "Schließt Anfragen anderer Personen ein",
-    "step": "Schritt {{step}}/{{total}}"
+    "step": "Schritt {{step}}/{{total}}",
+    "replyTo": "Antwort an {{person}}",
+    "replyingTo": "Antwortet {{person}}"
   },
   "newMessagesBoundary": "NEU",
   "title": "Gruppenchats",
@@ -61,9 +67,15 @@
     "all": "Alle",
     "allHint": "Nur Personen",
     "label": "Freund erwähnen",
-    "avatarHint": "Erwähnt diesen Freund am Ende des Entwurfs.",
+    "memberAction": "@ {{name}}",
+    "copyName": "Namen kopieren",
+    "avatarHint": "Öffnet das Mitgliedermenü. Gedrückt halten, um das Mitglied zu erwähnen.",
     "allBots": "Alle Freunde",
-    "allBotsHint": "Nur Freunde"
+    "groupBuddyTag": "Gruppenfreund",
+    "allBotsHint": "Nur Freunde",
+    "myBuddyTag": "Mein Freund",
+    "inThreadHint": "Dieser Thread",
+    "recentHint": "Zuletzt"
   },
   "composer": {
     "label": "Gruppenchat-Nachricht",
@@ -83,11 +95,24 @@
     "placeholderPlanProposed": "Sag einfach, wenn du die Aufgabenverteilung ändern möchtest…",
     "placeholderPlanWaiting": "Soll {{name}} etwas ändern? Sag es einfach…",
     "placeholderPlanRunning": "{{name}} arbeitet gerade daran und erhält deine Nachricht…",
-    "send": "Senden"
+    "send": "Senden",
+    "topicPlaceholder": "Neues Thema starten…",
+    "titlePlaceholder": "Titel hinzufügen (optional)",
+    "addTitle": "Titel hinzufügen",
+    "removeTitle": "Titel entfernen",
+    "managersOnlyTopicNotice": "Nur der Gruppeninhaber und Admins können neue Themen starten. Öffne ein bestehendes Thema, um zu antworten.",
+    "newTopic": "Neues Thema",
+    "closeNewTopic": "Eingabefeld schließen",
+    "slowmodeActive": "Langsammodus: 1 Nachricht alle {{duration}}",
+    "slowmodeTopicActive": "Langsammodus: 1 neues Thema alle {{duration}}",
+    "slowmodeCooldown": "Langsammodus · noch {{duration}} bis zum Senden",
+    "slowmodeTopicCooldown": "Langsammodus · noch {{duration}} bis zum nächsten Thema"
   },
   "timeline": {
     "newMessages_one": "{{count}} neue Nachricht",
     "newMessages_other": "{{count}} neue Nachrichten",
+    "today": "Heute",
+    "yesterday": "Gestern",
     "emptyTitle": "Noch keine Nachrichten in dieser Gruppe",
     "emptyDescription": "Sag etwas zum Einstieg, dann beteiligen sich deine Freunde. Erwähne einen Freund mit @, damit nur dieser antwortet.",
     "roundEnded": "Freunde sind fertig",
@@ -132,16 +157,26 @@
         "details": "Sobald Cindy und das Netzwerk wieder funktionieren, sende die Nachricht erneut."
       }
     },
+    "modelUnavailableRecovery": {
+      "assistant": {
+        "advice": "Prüfe den Ausführungscomputer des Gruppenassistenten in den Gruppeneinstellungen.",
+        "details": "Wenn du die Anfrage gesendet hast, prüfe deinen Ausführungscomputer in den Gruppeneinstellungen. Wähle dort unter Neue Aufgabe ein verfügbares Modell oder eine intelligente Route und versuche es in einem neuen Thema erneut."
+      },
+      "unknown": {
+        "advice": "Prüfe, welches Mitglied antworten wollte.",
+        "details": "Prüfe, welches Mitglied antworten wollte und ob dessen Modell verfügbar ist. Sende die Nachricht dann erneut."
+      }
+    },
     "runtimeFailure": {
       "REMOTE_DEVICE_LIMIT": {
-        "summary": "{{name}} kann nicht antworten: Das Gerät des Freundes hat sein Limit für Remote-Sitzungen erreicht.",
-        "advice": "Bitte den Besitzer des Freundes, ungenutzte Sitzungen zu archivieren.",
-        "details": "Bitte den Besitzer des Freundes, ungenutzte Sitzungen zu archivieren, oder den Besitzer des Remote-Computers, das Limit unter „Remote & Freigabe“ zu erhöhen."
+        "summary": "{{name}} kann nicht antworten: Das Gerät des Freundes hat sein Limit für Remote-Aufgaben erreicht.",
+        "advice": "Bitte den Besitzer des Freundes, ungenutzte Aufgaben zu archivieren.",
+        "details": "Bitte den Besitzer des Freundes, ungenutzte Aufgaben zu archivieren, oder den Besitzer des Remote-Computers, das Limit unter „Remote & Freigabe“ zu erhöhen."
       },
       "REMOTE_TOTAL_LIMIT": {
-        "summary": "{{name}} kann nicht antworten: Der Remote-Computer hat sein Gesamtlimit für Remote-Sitzungen erreicht.",
-        "advice": "Bitte den Besitzer des Remote-Computers, ungenutzte Sitzungen freizugeben oder das Limit zu erhöhen.",
-        "details": "Bitte den Besitzer dieses Computers, ungenutzte Sitzungen freizugeben oder das Limit unter „Remote & Freigabe“ zu erhöhen."
+        "summary": "{{name}} kann nicht antworten: Der Remote-Computer hat sein Gesamtlimit für Remote-Aufgaben erreicht.",
+        "advice": "Bitte den Besitzer des Remote-Computers, ungenutzte Aufgaben freizugeben oder das Limit zu erhöhen.",
+        "details": "Bitte den Besitzer dieses Computers, ungenutzte Aufgaben freizugeben oder das Limit unter „Remote & Freigabe“ zu erhöhen."
       },
       "IMAGE_INPUT_UNSUPPORTED": {
         "summary": "{{name}} konnte nicht antworten: Das aktuelle Modell unterstützt keine Bilder.",
@@ -191,15 +226,16 @@
     },
     "runtimeFailureSetupHint": "Ändere das Modell oder die Einstellungen auf dem Computer, auf dem dieser Freund läuft.",
     "capability": {
-      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} konnte dieses Werkzeug nicht ausführen: Die Gruppenberechtigung ist abgelaufen oder erlaubt diese Aktion nicht. Der Besitzer des Freundes kann die Anfrage in dieser Gruppe erneut stellen.",
-      "GROUP_AUTHORIZATION_UNAVAILABLE": "Die Gruppenberechtigung für {{name}} konnte nicht überprüft werden. Dieses Werkzeug wurde daher nicht ausgeführt. Versuche es erneut, sobald die Verbindung wiederhergestellt ist.",
-      "ATTACHMENTS_UNAVAILABLE": "Einige Anhänge wurden {{name}} wegen eines Downloadfehlers oder der maximalen Anzahl an Anhängen nicht übermittelt. Sende die für diese Anfrage benötigten Anhänge erneut.",
-      "ATTACHMENTS_DOWNLOAD_FAILED": "Einige Anhänge wurden {{name}} wegen eines Downloadfehlers nicht übermittelt. Sende die für diese Anfrage benötigten Anhänge erneut.",
-      "ATTACHMENTS_LIMIT_REACHED": "Einige Anhänge wurden {{name}} wegen der maximalen Anzahl an Anhängen nicht übermittelt. Sende die für diese Anfrage benötigten Anhänge erneut.",
-      "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Einige Anhänge wurden {{name}} wegen eines Downloadfehlers und der maximalen Anzahl an Anhängen nicht übermittelt. Sende die für diese Anfrage benötigten Anhänge erneut.",
-      "GROUP_ASSISTANT_UNAVAILABLE": "{{name}}, verbinde dein Cindy, damit Cindy für dich arbeiten kann (gerade ist kein Cindy von dir online).",
-      "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}}, wähle einen Computer für diese Gruppe, um die Anfrage fortzusetzen.",
-      "GROUP_ASSISTANT_DEVICE_OFFLINE": "Der von {{name}} für diese Gruppe gewählte Computer ist offline."
+      "GROUP_AUTHORIZATION_REQUIRED": "{{name}} konnte diese Aktion nicht ausführen, da die Gruppenberechtigung abgelaufen oder nicht erlaubt ist.\nDie zugehörige Person kann die Anfrage in dieser Gruppe erneut starten.",
+      "GROUP_AUTHORIZATION_UNAVAILABLE": "Die Gruppenberechtigung für {{name}} konnte nicht geprüft werden, daher wurde die Aktion nicht ausgeführt.\nVersuche es erneut, sobald die Verbindung wiedersteht.",
+      "ATTACHMENTS_UNAVAILABLE": "Einige Anhänge konnten {{name}} wegen eines Downloadfehlers oder des Anhangslimits nicht übergeben werden.\nSende die benötigten Anhänge erneut.",
+      "ATTACHMENTS_DOWNLOAD_FAILED": "Einige Anhänge konnten nicht heruntergeladen und {{name}} nicht übergeben werden.\nSende die benötigten Anhänge erneut.",
+      "ATTACHMENTS_LIMIT_REACHED": "Das Anhangslimit für diese Runde wurde erreicht, sodass einige Dateien {{name}} nicht übergeben wurden.\nSende die übrigen Anhänge aufgeteilt erneut.",
+      "ATTACHMENTS_DOWNLOAD_FAILED_AND_LIMIT_REACHED": "Einige Anhänge konnten nicht heruntergeladen werden und andere überschritten das Limit für {{name}}.\nSende die benötigten Anhänge in kleineren Paketen erneut.",
+      "GROUP_ASSISTANT_UNAVAILABLE": "Für {{name}} ist gerade kein Cindy auf einem Computer online.\nÖffne und verbinde Cindy auf deinem Computer und versuche es erneut.",
+      "GROUP_ASSISTANT_DEVICE_REQUIRED": "{{name}} hat für diese Gruppe noch keinen Computer ausgewählt.\nWähle einen Computer aus, dann läuft diese Anfrage automatisch weiter.",
+      "GROUP_ASSISTANT_DEVICE_OFFLINE": "Der von {{name}} für diese Gruppe gewählte Computer ist offline.\nBringe Cindy dort online oder wähle einen anderen Computer.",
+      "READ_ONLY_ENGINE_UNSUPPORTED": "{{name}} kann hier nicht antworten: Das aktuelle Modell unterstützt keinen schreibgeschützten Projektzugriff. Der Besitzer des Freundes kann es für diese Gruppe auf ein Codex-, Claude-Code- oder Pi-Modell auf seinem Computer umstellen."
     }
   },
   "plan": {
@@ -347,7 +383,30 @@
       "noneHint": "Deaktiviere alle Systembenachrichtigungen für diese Gruppe. Ungelesene Nachrichten bleiben erhalten.",
       "saving": "Wird gespeichert…",
       "saveFailed": "Benachrichtigungseinstellungen konnten nicht gespeichert werden. Versuche es erneut."
-    }
+    },
+    "botReplyInThread": "Bot-Antworten in Threads",
+    "botReplyInThreadHint": "Gruppen-Cindy und Freunde antworten im Thread der ursprünglichen Nachricht. Bestehende Threads bleiben unverändert.",
+    "topicModeSection": "Themenmodus",
+    "topicMode": "Themenmodus",
+    "topicModeHint": "Ordnet den Gruppen-Feed in Themen. Antworten bleiben im jeweiligen Thema und können nicht zurück in den Haupt-Feed geteilt werden.",
+    "topicModeSwitchTitle": "Themenmodus aktivieren?",
+    "topicModeSwitchMessage": "Die automatische Antwort steht auf „Alle Freunde antworten“. Beim Aktivieren des Themenmodus wird zugleich auf „Nur mit @ Erwähnte antworten“ umgestellt.",
+    "topicModeSwitchConfirm": "Themenmodus aktivieren",
+    "topicPostPermission": "Wer darf neue Themen starten",
+    "topicPostPermissionAll": "Alle Mitglieder",
+    "topicPostPermissionManagers": "Nur Gruppeninhaber und Admins",
+    "replyModeTopicAllNote": "Im Themenmodus gilt die automatische Antwort nur für neue Themen im Haupt-Feed. Antworten im Thema erfordern weiterhin eine @Erwähnung oder ein Zitat.",
+    "slowmodeSection": "Langsammodus",
+    "slowmodeOff": "Aus",
+    "slowmodeSeconds": "{{count}} s",
+    "slowmodeMinutes": "{{count}} Min.",
+    "slowmodeHours": "{{count}} Std.",
+    "messageSlowmode": "Nachrichtenintervall",
+    "messageSlowmodeHint": "Mindestwartezeit zwischen Nachrichten für Mitglieder. Gruppeninhaber, Admins und Freunde sind ausgenommen.",
+    "topicPostSlowmode": "Intervall für neue Themen",
+    "topicPostSlowmodeHint": "Mindestwartezeit für neue Themen und Antworten. Gruppeninhaber, Admins und Freunde sind ausgenommen.",
+    "topicReplySlowmode": "Intervall für Themenantworten",
+    "topicReplySlowmodeHint": "Mindestwartezeit zwischen Antworten in Themen. Gruppeninhaber, Admins und Freunde sind ausgenommen."
   },
   "errors": {
     "memberLimit": "Ein Gruppenchat braucht 2–6 Freunde",
@@ -377,7 +436,19 @@
     "allHumansMentionForbidden": "Nur der Gruppeninhaber und Admins können @Alle verwenden.",
     "turnAlreadyStarted": "Dieser Freund hat bereits begonnen und kann nicht übersprungen werden",
     "stopOwnershipUnknown": "Ein Teil der Arbeit konnte nicht gestoppt werden, da nicht überprüft werden konnte, wer sie angefordert hat.",
-    "nothingToStop": "Es gibt keine laufende Arbeit zum Stoppen."
+    "nothingToStop": "Es gibt keine laufende Arbeit zum Stoppen.",
+    "topicPostForbidden": "Nur der Gruppeninhaber und Admins können neue Themen starten.",
+    "threadShareForbidden": "Das Teilen von Antworten in den Haupt-Feed ist im Themenmodus nicht verfügbar.",
+    "topicRootDeleted": "Dieses Thema wurde gelöscht und akzeptiert keine Antworten mehr.",
+    "messageDeleteForbidden": "Du hast keine Berechtigung, diese Nachricht zu löschen.",
+    "slowmodeLimited": "Der Langsammodus ist aktiv. Warte die Abkühlzeit ab, bevor du erneut sendest.",
+    "topicLocked": "Dieses Thema ist gesperrt und nimmt keine Antworten mehr an.",
+    "topicLockForbidden": "Nur Gruppeninhaber oder Admins können Themen sperren oder entsperren.",
+    "botInviteForbidden": "Sie sind nicht berechtigt, dieser Gruppe Teamkollegen hinzuzufügen.",
+    "externalInviteForbidden": "Externe Mitglieder können keine neuen Mitglieder einladen.",
+    "orgPolicyLocked": "Diese Einstellung ist durch Ihre Organisationsrichtlinie gesperrt.",
+    "publicAddressConflict": "Deaktivieren Sie den öffentlichen Gruppenlink, bevor Sie auf Nur-Organisation umstellen.",
+    "joinRequestAlreadyDecided": "Diese Beitrittsanfrage wurde bereits von einem anderen Admin bearbeitet."
   },
   "followUp": {
     "next": "Plan · Nächster Schritt",
@@ -392,7 +463,7 @@
     "attachmentFailed": "Der Anhang konnte nicht geöffnet werden. Versuch es erneut.",
     "attachmentPreviewLoading": "Anhang wird geladen…",
     "attachmentPreviewFailed": "Die Vorschau dieses Anhangs konnte nicht geladen werden. Versuch es erneut.",
-    "attachmentPreviewTooLarge": "Diese Datei ist größer als 10 MB und kann hier nicht als Vorschau angezeigt werden.",
+    "attachmentPreviewNoSpace": "Auf deinem Gerät ist nicht genug Speicherplatz für die Vorschau frei.",
     "attachmentPreviewBinary": "Dieser Anhang enthält keinen lesbaren Text und kann hier nicht als Vorschau angezeigt werden.",
     "attachmentPreviewTruncated": "Die Vorschau ist auf 10.000 Zeilen und 100.000 Zeichen begrenzt.",
     "attachmentPreviewEmpty": "Diese Datei ist leer.",
@@ -404,7 +475,7 @@
   },
   "lifecycle": {
     "dissolve": "Gruppe auflösen",
-    "dissolveNote": "Dies kann nicht rückgängig gemacht werden. Nachrichten und laufende Arbeiten werden für alle gestoppt, und Einladungen laufen ab. Mitglieder behalten Zugriff auf den Verlauf, den sie bereits lesen können.",
+    "dissolveNote": "Dies kann nicht rückgängig gemacht werden. Nachrichten und laufende Aufgaben werden für alle beendet, Einladungen verfallen und die Gruppe wird automatisch aus deiner Liste entfernt. Der Verlauf bleibt über ausgeblendete Gruppen oder die Suche erreichbar.",
     "hide": "Aus meiner Liste entfernen",
     "hideNote": "Entferne diesen Chat auf allen deinen Geräten aus deiner Liste. Dies ändert weder die Mitgliedschaft noch löscht es den Verlauf, stoppt laufende Arbeiten oder wirkt sich auf andere Mitglieder aus.",
     "leave": "Gruppe verlassen",
@@ -412,7 +483,9 @@
     "unavailable": "Der aktuelle Server oder Computer unterstützt diese Aktion noch nicht.",
     "dissolved": "Diese Gruppe wurde aufgelöst. Du kannst den verfügbaren Verlauf weiterhin lesen.",
     "failed": "Diese Aktion konnte nicht abgeschlossen werden. Versuche es erneut.",
-    "lastOwner": "Übertrage die Inhaberschaft oder löse diese Gruppe auf, bevor du sie verlässt."
+    "lastOwner": "Übertrage die Inhaberschaft oder löse diese Gruppe auf, bevor du sie verlässt.",
+    "leaveAndDissolve": "Verlassen und Gruppe auflösen",
+    "leaveAndDissolveNote": "Es gibt keine weiteren Mitglieder. Beim Verlassen wird die Gruppe aufgelöst und aus deiner Liste entfernt. Der Verlauf bleibt über ausgeblendete Gruppen oder die Suche erreichbar."
   },
   "thread": {
     "openFailed": "Dieser Thread konnte nicht geöffnet werden. Versuch es erneut.",
@@ -486,6 +559,9 @@
     "hintMany_one": "Neue Antworten in {{count}} Thread",
     "hintMany_other": "Neue Antworten in {{count}} Threads",
     "syncingHistory": "Ältere Threads werden geladen…",
+    "loadMore": "Mehr Threads laden",
+    "loadingMore": "Weitere Threads werden geladen…",
+    "loadFailed": "Laden fehlgeschlagen, erneut versuchen",
     "rootKind": {
       "task": "Aufgabe",
       "image": "Bild",
@@ -496,11 +572,27 @@
       "card": "Karte"
     },
     "selectText": "Text auswählen",
-    "repliedToTopic": "Auf Thema geantwortet"
+    "repliedToTopic": "Auf Thema geantwortet",
+    "rootDeletedReadOnly": "Das ursprüngliche Thema wurde gelöscht. Vorhandene Antworten bleiben schreibgeschützt.",
+    "deleteMessage": "Nachricht löschen",
+    "deleteMessageTitle": "Diese Nachricht löschen?",
+    "deleteMessageBody": "Diese Nachricht wird für alle Gruppenmitglieder dauerhaft entfernt.",
+    "deleteTopicTitle": "Dieses Thema löschen?",
+    "deleteTopicMessage": "Das ursprüngliche Thema wird dauerhaft entfernt. Vorhandene Antworten bleiben schreibgeschützt.",
+    "deleteMessageConfirm": "Löschen",
+    "lockTopic": "Thema sperren",
+    "unlockTopic": "Thema entsperren",
+    "lockTopicFailed": "Sperrstatus des Themas konnte nicht aktualisiert werden.",
+    "chatModeSwitchedToTopic": "Themenmodus beginnt hier",
+    "chatModeSwitchedToStandard": "Standardchat wird hier fortgesetzt",
+    "chatModeSwitchedToTopicBy": "{{name}} hat den Themenmodus aktiviert · neue Nachrichten erscheinen als Themen",
+    "chatModeSwitchedToStandardBy": "{{name}} hat zum Standardchat gewechselt",
+    "openOriginalSession": "Ursprüngliche Unterhaltung ansehen"
   },
   "mask": {
     "toolAccess": "Tool-Zugriff",
     "catchup": {
+      "mentionedYou": "Du wurdest erwähnt",
       "title": "Erwähnungen von mir",
       "me": "Ich",
       "markAll": "Alle als gelesen markieren",
@@ -573,6 +665,7 @@
   "groupSettings": {
     "assistantComputer": "Ausführender Computer",
     "chooseComputer": "Computer auswählen",
+    "thisComputer": "Dieser Computer",
     "tabSettings": "Einstellungen",
     "youAreOwner": "Du bist Gruppeninhaber",
     "youAreAdmin": "Du bist Admin",
@@ -591,6 +684,9 @@
     "edit": "Bearbeiten",
     "add": "Hinzufügen",
     "aboutEmpty": "Füge ein Thema und eine Beschreibung hinzu, damit neue Mitglieder wissen, wofür diese Gruppe gedacht ist.",
+    "info": "Gruppeninfos",
+    "infoEmpty": "Du kannst den Gruppennamen, das Thema und die Beschreibung bearbeiten.",
+    "infoTopicHint": "Wird im Abschnitt „Gruppeninfos“ zuerst angezeigt",
     "me": "Du in dieser Gruppe",
     "myProfile": "Mein Profil in dieser Gruppe",
     "maskHint": "Dein Freund antwortet, wenn dich jemand mit @ erwähnt",
@@ -640,6 +736,8 @@
     "nickname": "Mein Name in dieser Gruppe",
     "nicknameHint": "Nur hier sichtbar. Lass das Feld leer, um deinen Profilnamen zu verwenden.",
     "groupAvatarHint": "Nur in dieser Gruppe sichtbar. Dein Konto und andere Gruppen bleiben unverändert. Setze das Bild zurück, um dein Kontoprofilbild zu verwenden.",
+    "changeGroupPicture": "Gruppenbild ändern",
+    "resetGroupPicture": "Mitgliederbilder anzeigen",
     "companionTitle": "{{name}} in dieser Gruppe",
     "accessQuestion": "Wie dürfen andere Mitglieder {{name}} nutzen?",
     "accessNoneTitle": "Nur du",
@@ -648,6 +746,11 @@
     "accessChatHint": "Antwortet nur auf Grundlage der Gruppennachrichten. Kein Zugriff auf deine Erinnerungen oder privaten Informationen und keine Tools.",
     "accessToolsTitle": "Tools und Informationen",
     "accessToolsHint": "Kann die vorhandenen Tools von {{name}} und deine privaten Informationen nutzen. Ergebnisse sind für alle sichtbar. Bisherige Freigaberegeln gelten weiter; ein Widerruf des Zugriffs macht bereits ausgeführte Aktionen nicht rückgängig.",
+    "ownedMemberAccessChatHint": "Bei Anfragen anderer Mitglieder: Antwortet nur auf Grundlage der Gruppennachrichten. Kein Zugriff auf deine Erinnerungen oder privaten Informationen und keine Tools.",
+    "ownedMemberAccessToolsHint": "Bei Anfragen anderer Mitglieder: Kann die vorhandenen Tools von {{name}} und deine privaten Informationen nutzen. Ergebnisse sind für alle sichtbar. Bisherige Freigaberegeln gelten weiter; ein Widerruf des Zugriffs macht bereits ausgeführte Aktionen nicht rückgängig.",
+    "memberAccessNoneHint": "Nur der Inhaber kann hier eine Antwort anfordern.",
+    "memberAccessChatHint": "Bei Anfragen anderer Mitglieder: Antwortet nur auf Grundlage der Gruppennachrichten. Kein Zugriff auf Erinnerungen oder private Informationen des Inhabers und keine Tools.",
+    "memberAccessToolsHint": "Bei Anfragen anderer Mitglieder: Kann vorhandene Tools und private Informationen des Inhabers nutzen. Ergebnisse sind für alle sichtbar. Bestehende Genehmigungsregeln gelten weiterhin.",
     "capabilitiesRow": "Tools und Zugriffsrechte von {{name}}",
     "capabilityScope": "Dies sind die eigenen Tools und Zugriffsrechte von {{name}}, keine nur für diese Gruppe geltenden Einstellungen.",
     "accessMenu": "Berechtigungen in dieser Gruppe",
@@ -669,6 +772,7 @@
     "changeAvatar": "Mein Profilbild in der Gruppe ändern",
     "resetAvatar": "Standardfoto verwenden",
     "avatarFailed": "Dein Profilbild in dieser Gruppe konnte nicht geändert werden. Versuche es erneut.",
+    "groupPictureFailed": "Das Gruppenbild konnte nicht geändert werden. Versuche es erneut.",
     "inviteLinkNote": "Sende den Link an einen Freund. Nach der Bestätigung tritt er der Gruppe bei.",
     "publicAddressHint": "Das ist der öffentliche Link der Gruppe. Alle Mitglieder teilen denselben.",
     "copy": "Kopieren",
@@ -678,7 +782,44 @@
     "saveFailed": "Speichern fehlgeschlagen. Versuche es erneut.",
     "authorizeTitle": "Dieser Gruppe Zugriff auf die Tools und Informationen von {{name}} erlauben?",
     "toolsHint": "Mitglieder dürfen die vorhandenen Tools und privaten Informationen dieses Freundes nutzen. Ergebnisse sind für alle sichtbar. Bestehende Genehmigungsregeln gelten weiterhin. Ein Widerruf stoppt aktive Anfragen, kann aber abgeschlossene Aktionen nicht rückgängig machen.",
-    "yourTeammate": "Dein Freund"
+    "yourTeammate": "Dein Freund",
+    "leaveAndDissolveHint": "Keine weiteren Mitglieder; löst die Gruppe auf und entfernt sie aus der Liste",
+    "transferLeaveTitle": "Inhaberschaft übertragen und verlassen",
+    "transferLeaveDescription": "Wähle eine neue Gruppenleitung aus, bevor du gehst. Deine Freunde verlassen diese Gruppe ebenfalls.",
+    "transferLeaveLabel": "Neue Gruppenleitung",
+    "transferLeaveConfirm": "Übertragen und verlassen",
+    "transferLeaveRowHint": "Inhaberschaft in einem Schritt übertragen und verlassen",
+    "hideQuiet": "Nur aus meiner Liste ausblenden",
+    "inviteBotsLocked": "Nur Gruppenleitung und Admins können Teamkollegen hinzufügen.",
+    "inviteBotsLockedExternal": "Externe Mitglieder können dieser Gruppe keine Teamkollegen hinzufügen.",
+    "joinControlSection": "Beitritts- & Einladungsrechte",
+    "joinRequestsTitle": "Beitrittsanfragen",
+    "joinRequestsHint": "Offene Beitrittsanfragen für diese Gruppe prüfen.",
+    "joinRequestsEmpty": "Keine offenen Beitrittsanfragen.",
+    "joinRequestApprove": "Genehmigen",
+    "joinRequestReject": "Ablehnen",
+    "joinRequestRejectAndBan": "Ablehnen & sperren",
+    "joinScope": "Wer beitreten darf",
+    "joinScopeAny": "Alle",
+    "joinScopeOrgOnly": "Nur Organisationsmitglieder",
+    "orgPolicyLockedHint": "Durch Ihre Organisationsrichtlinie vorgegeben.",
+    "joinScopeOrgOnlyConfirmTitle": "Neue Beitritte auf Organisationsmitglieder beschränken?",
+    "joinScopeOrgOnlyExistingExternal": "Derzeit sind {{count}} externe Mitglieder in dieser Gruppe. Es werden nur neue externe Konten blockiert; bestehende Mitglieder bleiben erhalten.",
+    "joinScopeOrgOnlyDisablePublicAddress": "Der öffentliche Gruppenlink wird bei dieser Umstellung deaktiviert.",
+    "joinVerification": "Beitrittsprüfung",
+    "joinVerificationOpen": "Direkt beitreten",
+    "joinVerificationExternalApproval": "Externe benötigen Genehmigung",
+    "joinVerificationApprovalRequired": "Alle benötigen Genehmigung",
+    "joinVerificationClosed": "Pausiert (Links deaktiviert)",
+    "joinVerificationOpenHint": "Berechtigte Personen mit gültigem Link können direkt beitreten.",
+    "joinVerificationExternalApprovalHint": "Organisationsmitglieder treten direkt bei; externe Konten benötigen Admin-Genehmigung.",
+    "joinVerificationApprovalRequiredHint": "Jeder Beitritt per Link erfordert die Genehmigung durch Leitung oder Admins.",
+    "joinVerificationClosedHint": "Einladungs- und öffentliche Links sind pausiert, bis sie wieder geöffnet werden.",
+    "memberInvitePermission": "Wer Mitglieder einladen darf",
+    "botInvitePermission": "Wer Teamkollegen hinzufügen darf",
+    "invitePermissionManagers": "Leitung & Admins",
+    "invitePermissionOrgMembers": "Organisationsmitglieder",
+    "invitePermissionAllMembers": "Alle Mitglieder"
   },
   "invitation": {
     "join": "Gruppe beitreten",
@@ -706,7 +847,11 @@
       "forbidden": "Kontaktiere die einladende Person, um deine Beitrittsberechtigung zu bestätigen.",
       "auth": "Melde dich an und lade diese Einladung erneut.",
       "network": "Prüfe deine Verbindung und versuche es erneut. Diese Einladung bleibt erhalten.",
-      "uncertain": "Wir konnten deinen Beitritt noch nicht bestätigen. Ein erneuter Versuch prüft dieselbe Beitrittsanfrage."
+      "uncertain": "Wir konnten deinen Beitritt noch nicht bestätigen. Ein erneuter Versuch prüft dieselbe Beitrittsanfrage.",
+      "org_required": "Diese Gruppe ist auf Organisationsmitglieder beschränkt. Wechseln Sie zum passenden Organisationskonto und versuchen Sie es erneut.",
+      "banned": "Sie können dieser Gruppe nicht beitreten.",
+      "join_disabled": "Der Beitritt über Einladungslinks ist für diese Gruppe pausiert.",
+      "approval_required": "Für den Beitritt zu dieser Gruppe ist die Genehmigung durch Gruppenleitung oder Admins erforderlich."
     },
     "joining": "Beitritt läuft…",
     "close": "Schließen",
@@ -717,9 +862,21 @@
       "forbidden": "Dieses Konto kann nicht beitreten",
       "auth": "Zuerst anmelden",
       "network": "Einladung kann nicht geladen werden",
-      "uncertain": "Beitrittsergebnis nicht bestätigt"
+      "uncertain": "Beitrittsergebnis nicht bestätigt",
+      "org_required": "Organisationskonto erforderlich",
+      "banned": "Beitritt nicht möglich",
+      "join_disabled": "Beitritt pausiert",
+      "approval_required": "Genehmigung erforderlich"
     },
-    "externalFormatError": "Öffne den vollständigen Link aus der ursprünglichen Nachricht erneut."
+    "externalFormatError": "Öffne den vollständigen Link aus der ursprünglichen Nachricht erneut.",
+    "requestJoin": "Beitritt anfragen",
+    "withdrawRequest": "Anfrage zurückziehen",
+    "submitting": "Anfrage wird gesendet…",
+    "withdrawing": "Anfrage wird zurückgezogen…",
+    "pendingHint": "Wartet auf Prüfung durch die Gruppenleitung oder Admins.",
+    "approvalRequiredHint": "Ihre Anfrage wird vor dem Beitritt von der Gruppenleitung oder Admins geprüft.",
+    "noteLabel": "Hinweis zur Anfrage (optional)",
+    "notePlaceholder": "Kurze Nachricht an die Admins hinzufügen (optional)"
   },
   "waitingForOwner": "Wartet auf Bestätigung",
   "externalBadge": "Extern",
@@ -739,6 +896,21 @@
     "loadReactorsFailed": "Reaktionen konnten nicht geladen werden",
     "unknownMember": "Mitglied",
     "you": "Du",
-    "formerMember": "Ehemaliges Mitglied"
+    "formerMember": "Ehemaliges Mitglied",
+    "remaining_one": "und {{count}} weitere Person",
+    "remaining_other": "und {{count}} weitere Personen"
+  },
+  "failureHint": {
+    "title": "Fehlgeschlagene Antworten",
+    "one": "{{name}} konnte nicht antworten",
+    "oneAnonymous": "1 fehlgeschlagene Antwort",
+    "inlineMany": "{{names}} und {{count}} Freunde konnten nicht antworten"
+  },
+  "topicCard": {
+    "replyTopic": "Auf Thema antworten",
+    "expand": "Erweitern",
+    "collapse": "Einklappen",
+    "lockedBadge": "Gesperrt",
+    "viewTopic": "Thema ansehen"
   }
 }

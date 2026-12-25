@@ -1,17 +1,3 @@
-/**
- * workflowCardStreamPlacement.test.ts
- * ---------------------------------------------------------------------------
- * 守住两条 workflow 消息流语义(产品拍板 2026-07-27,对齐官方行为):
- *
- * 1. workflow 卡永远平铺 —— 完成后也不折进「已工作 Xs」工作组。它是后台任务
- *    面板的常驻入口,折叠掉等于把入口藏起来;原版完成的 workflow 行也留在对话里。
- * 2. 孤儿 local_bash update(只有任务事件、消息里无对应 toolCall,即 workflow /
- *    子 agent 内部启动的后台命令)不进聊天流刷屏 —— 只进后台任务面板。父会话
- *    自己的后台 Bash 有 toolCall,走配对卡,不受过滤影响。
- *
- * Node 环境(buildRenderItems / groupWorkRuns 均为纯函数)。
- */
-
 import { describe, it, expect } from 'vitest';
 import { buildRenderItems, groupWorkRuns } from '../components/chat/MessageStream';
 import type { AgentTaskUpdate, ChatMessage } from '@/lib/makerChatStore';
@@ -130,8 +116,6 @@ describe('孤儿 local_bash 不进聊天流', () => {
   });
 
   it('父会话自己的后台 Bash(parentToolUseId 命中消息里的 Bash 调用)必须出「后台命令」卡', () => {
-    // #247 存量功能:该卡的唯一渲染来源是孤儿循环(Bash toolCall 走 tool_segment,
-    // 不进 agent_task 配对),过滤收窄必须放行它 —— 严格断言 agent_task 卡存在。
     const bashCall: ChatMessage = {
       clientId: 'b1',
       role: 'tool_use',
@@ -161,10 +145,6 @@ describe('孤儿 local_bash 不进聊天流', () => {
   });
 
   it('历史窗口未加载完时不丢弃孤儿 local_bash(父 Bash 调用可能只是还没翻到)', () => {
-    // 归属判定只能靠「父 Bash 调用在不在 messages 里」,而 messages 是分页窗口
-    // (首屏 50 行)。重开长会话时,用户自己还在跑的后台命令,其 Bash 调用可能在
-    // 更老的页里 —— 此时丢弃会连带把聊天流里的停止按钮一起抹掉。窗口不完整就放行,
-    // 宁可临时多显示 workflow 内部的卡(本 PR 前的形态)。
     const messages: ChatMessage[] = [mkUser('u1'), mkAssistant('a1', '在跑了。')];
     const taskUpdates = new Map<string, AgentTaskUpdate>([
       ['bash-old', { ...mkBashUpdate('bash-old', 'running'), parentToolUseId: 'tu-in-older-page' }],
@@ -175,7 +155,6 @@ describe('孤儿 local_bash 不进聊天流', () => {
     expect(
       items.some((it) => it.type === 'agent_task' && it.update?.taskId === 'bash-old'),
     ).toBe(true);
-    // 窗口加载完后过滤恢复(同一输入,仅 flag 变化)。
     const { items: complete } = buildRenderItems(messages, taskUpdates, undefined, {
       historyWindowIncomplete: false,
     });
@@ -183,8 +162,6 @@ describe('孤儿 local_bash 不进聊天流', () => {
   });
 
   it('无最终正文的 turn(legacy 分组路径)里,stopped workflow 卡同样平铺', () => {
-    // 场景:workflow 被用户 Stop,turn 没有 sealed 正文 → groupAnsweredTurnItems
-    // handled:false 回落 groupLegacyWorkRuns —— 三条分组路径必须同语义。
     const messages: ChatMessage[] = [
       mkUser('u1'),
       mkWorkflowCall('wf1'),

@@ -74,7 +74,6 @@ describe('auth loopback callback page', () => {
     });
     expect(html).toContain('class="detail"');
     expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
-    // 新品牌卡带合法的 U-10 内联缩放脚本,断言收敛为「注入载荷绝不以原文出现」
     expect(html).not.toContain('<script>alert(1)</script>');
   });
 });
@@ -124,8 +123,6 @@ describe('auth browser authorization cancellation slot', () => {
   });
 });
 
-// ── PR3:desktop-login 品牌卡接线 + dev-only loopback bridge seam(v6.13)──────
-
 describe('auth loopback page brand wiring (PR3)', () => {
   it('routes the login callback page to the wave4 brand card with acceptance labels', () => {
     const html = renderAuthLoopbackPage({
@@ -171,7 +168,6 @@ describe('auth loopback dev bridge seam (v6.13)', () => {
     trigger!({ error: 'SOCIAL_EXCHANGE_FAILED' });
     expect(finished).toEqual([{ error: 'SOCIAL_EXCHANGE_FAILED' }]);
     expect(htmls).toHaveLength(1);
-    // ①真实 error 页壳(非 mock 字符串):品牌卡 + error variant + 原始错误码 detail
     expect(htmls[0]).toContain('data-cindy-oauth-result="error"');
     expect(htmls[0]).toContain('data-cindy-oauth-visual="failure"');
     expect(htmls[0]).toContain('SOCIAL_EXCHANGE_FAILED');
@@ -188,11 +184,9 @@ describe('auth loopback dev bridge seam (v6.13)', () => {
       },
       onCallbackHtml: (html) => fixtureSeen.push(html),
     });
-    // renderError 闭包持有 state(模拟 authManager 业务段),但渲染输入不含 state,
-    // bridge 面上只有 result 与 HTML——state 仅进程内内存传递,不经 fixture 落盘。
     slot.attach(
       () => {
-        expect(secretState).toBeTruthy(); // state 停留在宿主闭包
+        expect(secretState).toBeTruthy();
       },
       (result) => renderError(result),
     );

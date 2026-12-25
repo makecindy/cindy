@@ -15,18 +15,6 @@ import { commitVolatileAppSession } from '../../desktop/src/main/appSessionState
 import { configureHostOwner } from '../src/agent/claude-auth.mjs';
 import { createHostWorktreeLifecycle } from '../src/agent/worktree-lifecycle.ts';
 
-/*
- * Test value (engineering-conventions §3.2)
- * - Production entry: createHostWorktreeLifecycle, the Node Host's real Worktree
- *   lifecycle, including its shared registry and DB backfill.
- * - Bug/rule basis: remote precreated Worktrees must survive the create → claim
- *   transition and remain recoverable when the controller abandons creation.
- * - Existing coverage gap: the default Device Link transport fixture covers
- *   channel registration, not the real Git lifecycle or compensation behavior.
- * - Minimal failing input: create a precreated Worktree, claim it, then discard
- *   it by its recovery key after the claim is abandoned.
- * - Tier: git-integration; this creates a real temporary repository and runs Git.
- */
 test('Host Worktree lifecycle creates, claims and discards a precreated Worktree', async t => {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-worktree-git-'));
   configureAppDataDir(profile);

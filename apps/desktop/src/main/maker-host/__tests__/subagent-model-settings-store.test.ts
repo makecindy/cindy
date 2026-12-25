@@ -142,21 +142,16 @@ describe('subagent model settings store', () => {
   });
 
   it('drops an orphan on-disk providerId whose model is unspecified', () => {
-    // 外部手改文件留下的孤儿来源:磁盘直读同样执行配对不变量,不让 isCustomized 误报。
     expect(__testing.normalize({ claudeCodeProviderId: 'anthropic' })).toEqual(withDefaults());
   });
 
   it('self-heals an orphan on-disk providerId key on the settings-state read path', () => {
-    // raw override key 直接决定 isCustomized/customizedKeys(override store 语义):
-    // 手改文件留下的孤儿 providerId 必须在 State 读入口被清掉,不能报「已自定义」
-    // 却显示「不指定」(codex review)。
     fs.writeFileSync(settingsFile, JSON.stringify({ claudeCodeProviderId: 'anthropic' }), 'utf-8');
 
     const state = readSubagentModelSettingsState();
     expect(state.value.claudeCodeProviderId).toBeNull();
     expect(state.customizedKeys).toEqual([]);
     expect(state.isCustomized).toBe(false);
-    // 孤儿是唯一 override:清掉后整个文件按「全默认」删除。
     expect(fs.existsSync(settingsFile)).toBe(false);
   });
 
@@ -180,12 +175,10 @@ describe('subagent model settings store', () => {
       claudeCode: 'claude-opus-5',
       claudeCodeProviderId: 'anthropic',
     });
-    // 来源依附模型:显式清模型的 patch 未带 providerId 时,不得留下孤儿来源落盘。
     expect(reconcileSubagentModelSettingsPatch({ claudeCode: null }, current)).toEqual({
       claudeCode: null,
       claudeCodeProviderId: null,
     });
-    // 存储已有模型时,provider-only patch 原样通过。
     expect(
       reconcileSubagentModelSettingsPatch({ claudeCodeProviderId: 'anthropic' }, current),
     ).toEqual({
@@ -194,8 +187,6 @@ describe('subagent model settings store', () => {
   });
 
   it('rejects a provider-only patch while the effective model is unspecified', () => {
-    // 模型本就未指定时来源无所依附:provider-only patch 不得写出「显示不指定却
-    // isCustomized」的孤儿 override(codex review)。
     const current = withDefaults();
     expect(
       reconcileSubagentModelSettingsPatch({ claudeCodeProviderId: 'anthropic' }, current),

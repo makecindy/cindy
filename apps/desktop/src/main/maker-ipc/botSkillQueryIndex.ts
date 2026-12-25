@@ -9,14 +9,11 @@ import { BOT_SKILL_RUNTIME_INDEX_BYTES, botSkillRuntimeSummary } from './botSkil
 const SORT_BYTES = 256 * 1024;
 const IO_BYTES = 64 * 1024;
 
-// Match the full-list API's stable name sort: active shelf first, then each
-// shelf's lexical slug order. The original full metadata remains searchable.
 function compare(a: BotSkillSummary, b: BotSkillSummary): number {
   return a.name.localeCompare(b.name) || Number(a.enabled === false) - Number(b.enabled === false)
     || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0);
 }
 
-/** One JSONL record at a time, including metadata larger than the read buffer. */
 async function* records(file: string): AsyncGenerator<BotSkillSummary> {
   const handle = await fs.open(file, 'r');
   const buffer = Buffer.alloc(IO_BYTES);
@@ -43,7 +40,6 @@ async function* records(file: string): AsyncGenerator<BotSkillSummary> {
   } finally { await handle.close(); }
 }
 
-/** Batch small rows; a large row is written directly, never buffered with a shelf. */
 function bufferedWriter(handle: FileHandle) {
   let pending: string[] = [];
   let bytes = 0;
@@ -63,7 +59,6 @@ function bufferedWriter(handle: FileHandle) {
   };
 }
 
-/** Byte-bounded external sort: at most one chunk or two merge records in memory. */
 export async function buildBotSkillQueryIndex(root: string, source: AsyncIterable<BotSkillSummary>): Promise<string> {
   const directory = path.join(root, '.runtime-skills');
   await fs.mkdir(directory, { recursive: true });
@@ -118,7 +113,6 @@ export async function buildBotSkillQueryIndex(root: string, source: AsyncIterabl
       }
       runs = merged;
     }
-    // Keep a previous complete catalog usable if enumeration or sorting fails.
     await fs.rename(runs[0], catalog);
     return catalog;
   } finally { await fs.rm(staging, { recursive: true, force: true }); }
@@ -136,7 +130,6 @@ export async function queryBotSkillIndex(
   return searchBotSkillQueryIndex(catalog, params);
 }
 
-/** Search a stable catalog stream, retaining only the requested bounded page. */
 export async function searchBotSkillQueryIndex(catalog: string, params: { query?: string; offset?: number; limit?: number }) {
   const terms = (params.query ?? '').toLocaleLowerCase().split(/\s+/).filter(Boolean);
   const offset = Math.max(0, Math.floor(params.offset ?? 0));

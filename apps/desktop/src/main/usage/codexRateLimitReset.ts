@@ -19,13 +19,11 @@ import type {
 const RESET_OFFER_TTL_MS = 10 * 60 * 1000;
 const MAX_RESET_OFFERS = 64;
 
-/** Raw account identity used only to bind one reset offer to the active workspace. */
 export interface CodexRateLimitAccountIdentity {
   email: string | null;
   accountId: string | null;
 }
 
-/** Host callbacks required by the Codex reset-credit control-plane service. */
 export interface CodexRateLimitResetServiceDeps {
   readRateLimits(): Promise<AccountRateLimitsResponse>;
   readAccountAndRateLimits?(): Promise<{
@@ -42,7 +40,6 @@ export interface CodexRateLimitResetServiceDeps {
   createIdempotencyKey?: () => string;
 }
 
-/** Read/consume façade exposed to IPC; one instance owns the bounded offer registry. */
 export interface CodexRateLimitResetService {
   read(automatic?: boolean): Promise<MobileCodexRateLimitsResult>;
   consume(idempotencyKey: string, stillAuthorized?: () => boolean): Promise<MobileCodexRateLimitResetResult>;
@@ -50,7 +47,6 @@ export interface CodexRateLimitResetService {
 
 export type CodexRateLimitResetRejection = 'OFFER_EXPIRED' | 'ACCOUNT_CHANGED' | 'RESET_IN_PROGRESS';
 
-/** Expected reset rejection that the IPC boundary must expose as a stable precondition error. */
 export class CodexRateLimitResetRejectedError extends Error {
   constructor(
     readonly reason: CodexRateLimitResetRejection,
@@ -61,22 +57,18 @@ export class CodexRateLimitResetRejectedError extends Error {
   }
 }
 
-/** In-memory state for one retryable reset attempt. */
 interface ResetOfferEntry {
-  /** An explicit row offer must not replace the default earliest-expiry offer. */
   forCredit?: boolean;
   account: CodexRateLimitAccountIdentity;
   creditId: string | null;
   creditExpiresAt: number | null;
   validUntil: number;
-  /** True once a backend consume may have happened; freezes retry parameters for idempotency. */
   attempted: boolean;
   settled: boolean;
   pending: Promise<MobileCodexRateLimitResetResult> | null;
   result: MobileCodexRateLimitResetResult | null;
 }
 
-/** Keep only the minimum account identity needed for a user-verifiable mobile label. */
 function displayAccount(
   identity: CodexRateLimitAccountIdentity,
   planType: string | null,
@@ -103,7 +95,6 @@ function maskAccountId(accountId: string | null): string | null {
 }
 
 function canBindResetOffer(identity: CodexRateLimitAccountIdentity): boolean {
-  // Both labels are required: the same email can belong to multiple ChatGPT workspaces.
   return Boolean(identity.email && identity.accountId);
 }
 
@@ -194,12 +185,6 @@ function selectEarliestExpiringCredit(
     })[0] ?? null;
 }
 
-/**
- * Build the desktop-owned reset control plane.
- *
- * Backend credit ids stay on desktop. A read creates short-lived, account-bound UUIDs;
- * retries reuse that UUID, and completed outcomes stay cached until the offer expires.
- */
 export function createCodexRateLimitResetService(
   deps: CodexRateLimitResetServiceDeps,
 ): CodexRateLimitResetService {
@@ -214,9 +199,6 @@ export function createCodexRateLimitResetService(
     }
     for (const [key, offer] of offers) {
       if (offers.size < MAX_RESET_OFFERS) break;
-      // Keep both an in-flight redemption and its cached terminal result addressable
-      // for the full TTL. The registry may temporarily exceed the soft limit when every
-      // retained offer is still required for an idempotent retry.
       if (offer.pending || offer.attempted || offer.result) continue;
       offers.delete(key);
     }
@@ -224,8 +206,6 @@ export function createCodexRateLimitResetService(
 
   const read = async (automatic = false): Promise<MobileCodexRateLimitsResult> => {
     pruneOffers();
-    // Auth may be replaced while app-server is answering. Bracket the RPC with identity
-    // reads so an old-account snapshot can never be labelled or offered as the new account.
     const combined = automatic ? await deps.readAccountAndRateLimits?.() : undefined;
     const identityBeforeRead = combined ? combined.identity : await deps.readAccountIdentity();
     const response = combined ? combined.response : await deps.readRateLimits();
@@ -239,8 +219,6 @@ export function createCodexRateLimitResetService(
     const accountId = identity.accountId;
     const normalizedRateLimits = normalizeAccountRateLimitSnapshot(response.rateLimits);
     const mobileRateLimits = displayRateLimitSnapshot(normalizedRateLimits);
-    // The persisted broadcaster merges absent fields with the previous snapshot. Never feed
-    // it an unbound app-server read, or a workspace switch can inherit the old account id.
     if (accountId) {
       await deps.recordRateLimitSnapshot({
         ...normalizedRateLimits,
@@ -256,8 +234,6 @@ export function createCodexRateLimitResetService(
     const credits = availableResetCredits(response);
     const selectedCredit = selectEarliestExpiringCredit(credits);
     let resetOffer: MobileCodexRateLimitsResult['resetOffer'] = null;
-    // Detailed rows must contain an eligible Codex credit. Count-only responses may still
-    // mint an offer because app-server officially supports backend credit selection.
     const hasEligibleCredit = credits === null || selectedCredit !== null;
     for (const [key, offer] of offers) {
       if (offer.forCredit && !offer.pending && !offer.attempted && sameAccount(offer.account, identity)
@@ -271,8 +247,6 @@ export function createCodexRateLimitResetService(
     let existing = accountOffers.find(([, offer]) => offer.pending || offer.attempted)
       ?? accountOffers.find(([, offer]) => !offer.forCredit);
     if (existing && (existing[1].pending || existing[1].attempted)) {
-      // A backend consume may already have happened. Return the frozen offer even when the
-      // refreshed count/credit rows changed, so Mobile can safely recover an ambiguous result.
       resetOffer = {
         idempotencyKey: existing[0],
         retryOnly: true,
@@ -282,15 +256,11 @@ export function createCodexRateLimitResetService(
     } else if (availableCount > 0 && hasEligibleCredit && canBindResetOffer(identity)) {
       const selectedCreditId = selectedCredit?.id ?? null;
       const selectedCreditExpiresAt = selectedCredit?.expiresAt ?? null;
-      // Before any consume starts, a fresh authoritative read may replace a stale detailed
-      // credit (expired/redeemed elsewhere). Once a consume is pending or ambiguous, freeze
-      // both the backend idempotency key and credit parameters until the offer TTL ends.
       if (existing && (existing[1].creditId !== selectedCreditId
         || existing[1].creditExpiresAt !== selectedCreditExpiresAt)) {
         offers.delete(existing[0]);
         existing = undefined;
       }
-      // Reuse a promoted row's key; do not give one credit two redeemable offers.
       existing ??= [...offers.entries()].find(([, offer]) => !offer.settled
         && sameAccount(offer.account, identity) && offer.creditId === selectedCreditId
         && offer.creditExpiresAt === selectedCreditExpiresAt);
@@ -313,7 +283,6 @@ export function createCodexRateLimitResetService(
         validUntil: entry.validUntil,
       };
     } else if (existing) {
-      // No consume started and the authoritative read no longer offers this credit.
       offers.delete(existing[0]);
     }
 
@@ -378,8 +347,6 @@ export function createCodexRateLimitResetService(
     }
 
     const run = (async (): Promise<MobileCodexRateLimitResetResult> => {
-      // Identity verification belongs inside the shared promise. Otherwise two clicks can
-      // both pass the preflight await before offer.pending is installed and redeem twice.
       const currentAccount = await deps.readAccountIdentity();
       if (!sameAccount(offer.account, currentAccount)) {
         throw new CodexRateLimitResetRejectedError(
@@ -387,8 +354,6 @@ export function createCodexRateLimitResetService(
           'Codex account changed; refresh usage before resetting',
         );
       }
-      // From this point a transport failure is ambiguous: the backend may have consumed the
-      // credit. Every later read/retry must keep this exact key + credit selection.
       if (stillAuthorized && !stillAuthorized()) {
         throw new CodexRateLimitResetRejectedError('OFFER_EXPIRED', 'Automatic reset settings changed');
       }
@@ -397,9 +362,6 @@ export function createCodexRateLimitResetService(
         idempotencyKey,
         ...(offer.creditId ? { creditId: offer.creditId } : {}),
       }, currentAccount);
-      // Mark the attempt settled before refreshing. That refresh may expose another
-      // available credit and must receive a fresh idempotency key, while concurrent
-      // retries of this attempt still join offer.pending until the final result is ready.
       offer.settled = true;
       let accountAfterConsume: CodexRateLimitAccountIdentity;
       try {
@@ -412,8 +374,6 @@ export function createCodexRateLimitResetService(
         );
       }
       if (!sameAccount(offer.account, accountAfterConsume)) {
-        // Never let this key run again after a terminal backend response under an account
-        // transition. Mobile must refresh and obtain an offer bound to the current workspace.
         offers.delete(idempotencyKey);
         throw new CodexRateLimitResetRejectedError(
           'ACCOUNT_CHANGED',
@@ -424,8 +384,6 @@ export function createCodexRateLimitResetService(
       try {
         rateLimits = await read();
       } catch {
-        // The reset outcome is authoritative. A failed refresh must not turn a completed
-        // redemption into an ambiguous retry with a different idempotency key.
       }
       const result = { outcome: response.outcome, rateLimits };
       offer.result = result;

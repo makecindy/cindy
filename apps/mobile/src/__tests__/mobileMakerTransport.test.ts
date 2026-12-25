@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2,
   CONTROLLER_CAPABILITY_PROVIDER_PICKER_V1,
+  MOBILE_BOUND_BYOK_PICKER_CAPABILITY,
   FILE_INLINE_MAX_BYTES,
   REMOTE_INVOKE_ALLOWLIST,
   sharedTaskHostPeer,
@@ -11,12 +12,15 @@ import {
   MOBILE_MAKER_CHANNELS,
 } from "@/device-link/mobileMakerTransport";
 import type { RemoteInvoke } from "@/device-link/mobileMakerTransport";
-import { installPeerFileDownload } from "@/device-link/peerFileRegistry";
-const fileCache = vi.hoisted(() => ({ readLatest: vi.fn(), readInline: vi.fn(), storeInline: vi.fn(), invalidate: vi.fn(), download: vi.fn() }));
-vi.mock('@/device-link/peerMediaStream', () => ({ openPeerMediaStream: async () => null }));
+import { openPeerMediaStream } from '@/device-link/peerMediaStream';
+import { setMobileDebugSink } from '@/debug/mobileDebugLog';
+import { installPeerFileDownload, installPeerStreamTransport, peerMediaPlayback, recordPeerMediaPlayback } from "@/device-link/peerFileRegistry";
+const fileCache = vi.hoisted(() => ({ lookupVideo: vi.fn(), lookupVideoStart: vi.fn(), videoRanges: vi.fn(async () => undefined), readLatest: vi.fn(), readInline: vi.fn(), storeInline: vi.fn(), invalidate: vi.fn(), download: vi.fn() }));
+vi.mock('@/device-link/peerMediaStream', () => ({ openPeerMediaStream: vi.fn(async () => null) }));
 vi.mock('@/device-link/peerFileCache', () => ({ createPeerFileCache: async () => fileCache }));
 import { isDirectPreviewableMediaUrl, resolveMobileRemoteMedia } from "@/session/remoteMedia";
-import { fetchRemoteAbsFileOnce } from '@/session/remoteAbsFileFetch';
+import { resolveMobileInvokeTimeoutMs } from '@/device-link/invokeTimeouts';
+import { fetchRemoteAbsFileToUrl, fetchRemoteAbsFileOnce } from '@/session/remoteAbsFileFetch';
 import {
   setMobileAuthOwner,
   __testing as authOwnerTesting,
@@ -40,11 +44,140 @@ function harness() {
   };
 }
 
+describe('complete absolute file downloads', () => {
+  const version = 'a'.repeat(64);
+  const path = 'C:/work/video.mp4';
+  const bytes = Buffer.alloc(FILE_INLINE_MAX_BYTES + 1, 17);
+  const metadata = { size: bytes.length, version, mimeType: 'video/mp4', ossKey: '', transferRequired: true, supportsFileExport: true };
+
+  it.each(['offline', 'cancel', 'switch', 'changed', 'stalled', 'presign', 'lateSwitch', 'accept'] as const)(
+    'does not replay or deliver an interrupted transfer on %s', async mode => {
+      vi.useFakeTimers();
+      const uninstall = installPeerFileDownload(async () => null);
+      let cancelled = false;
+      const remove = vi.fn();
+      const actions: string[] = [];
+      const presignGet = vi.fn(async () => {
+        if (mode === 'presign') throw new Error('NETWORK_UNAVAILABLE');
+        if (mode === 'lateSwitch') setMobileAuthOwner('other');
+        return { getUrl: 'https://example.com/video', expiresAt: '2099-01-01T00:00:00Z' };
+      });
+      let started!: () => void;
+      const ready = new Promise<void>(resolve => { started = resolve; });
+      const invoke = vi.fn(async (_device, _channel, [request]) => {
+        if (request.prepareOnly) return metadata;
+        const action = request.fileExport.action;
+        actions.push(action);
+        if (action === 'start') {
+          started();
+          return { transferId: 'transfer', uploaded: 0 };
+        }
+        if (action === 'accept' && mode === 'accept') throw new Error('INVOKE_TIMEOUT');
+        if (action !== 'status') return {};
+        if (mode === 'offline') throw new Error('NOT_CONNECTED');
+        if (mode === 'switch') setMobileAuthOwner('other');
+        if (mode === 'cancel') cancelled = true;
+        if (mode === 'stalled' || mode === 'cancel') {
+          await new Promise(resolve => setTimeout(resolve, 5000));
+          return { transferId: 'transfer', uploaded: 0 };
+        }
+        return { size: mode === 'changed' ? bytes.length - 1 : bytes.length, version, mimeType: metadata.mimeType, ossKey: 'video' };
+      });
+      try {
+        const maker = createMobileMakerTransport({ deviceId: 'd', invoke: invoke as RemoteInvoke });
+        const done = fetchRemoteAbsFileToUrl({
+          maker, deviceId: 'd', stream: false, openLink: async () => {}, presignGet,
+          isCancelled: () => cancelled, deleteOssObject: remove,
+        }, path);
+        const check = expect(done).rejects.toThrow();
+        await ready;
+        await vi.advanceTimersByTimeAsync(100_000);
+        await check;
+        expect(actions.filter(action => action === 'start')).toHaveLength(1);
+        expect(actions.filter(action => action === 'status').length).toBeLessThanOrEqual(18);
+        if (mode === 'switch' || mode === 'lateSwitch') expect(actions).not.toContain('cancel');
+        else if (mode !== 'presign') expect(actions).toContain('cancel');
+        if (mode === 'presign' || mode === 'accept') expect(remove).toHaveBeenCalledExactlyOnceWith('video');
+        else expect(remove).not.toHaveBeenCalled();
+        expect(presignGet).toHaveBeenCalledTimes(mode === 'presign' || mode === 'lateSwitch' ? 1 : 0);
+      } finally { uninstall(); vi.useRealTimers(); authOwnerTesting.reset(); }
+    },
+  );
+
+  it('keeps an old Host on its existing single full fetch after a direct miss', async () => {
+    const uninstall = installPeerFileDownload(async () => null);
+    const invoke = vi.fn(async (_device, _channel, [request]) => {
+      expect(request).not.toHaveProperty('fileExport');
+      return request.prepareOnly ? { ...metadata, supportsFileExport: undefined }
+        : { size: bytes.length, version, mimeType: metadata.mimeType, ossKey: 'legacy' };
+    });
+    try {
+      const maker = createMobileMakerTransport({ deviceId: 'd', invoke: invoke as RemoteInvoke });
+      const presignGet = async () => ({ getUrl: 'https://example.com/legacy', expiresAt: '2099-01-01T00:00:00Z' });
+      expect(await fetchRemoteAbsFileToUrl({ maker, deviceId: 'd', stream: false, openLink: async () => {}, presignGet }, path))
+        .toBe('https://example.com/legacy');
+      expect(invoke).toHaveBeenCalledTimes(2);
+    } finally { uninstall(); }
+  });
+
+  it.each([23_820, 31_000, 91_000, 135_000])('delivers one intact upload after %i ms without extending an invoke', async delay => {
+    vi.useFakeTimers();
+    const uninstall = installPeerFileDownload(async () => null);
+    const uploaded = Buffer.alloc(bytes.length);
+    const start = vi.fn();
+    let prepared!: () => void;
+    const ready = new Promise<void>(resolve => { prepared = resolve; });
+    const began = Date.now();
+    const invoke = vi.fn(async (_device, channel, [request]) => {
+      const budget = resolveMobileInvokeTimeoutMs(channel, [request])!;
+      expect(budget).toBe(30_000);
+      if (request.prepareOnly) { prepared(); return metadata; }
+      const action = request.fileExport?.action;
+      if (action === 'accept') return { ok: true };
+      if (action !== 'status') start();
+      if (action === 'start') {
+        expect(request.fileExport.version).toBe(version);
+        return { transferId: 'transfer', uploaded: 0 };
+      }
+      const wait = Math.min(action === 'status' ? 5000 : budget, delay - (Date.now() - began));
+      await new Promise(resolve => setTimeout(resolve, wait));
+      if (wait >= budget) throw new Error('INVOKE_TIMEOUT');
+      const sent = Math.floor(bytes.length * (Date.now() - began) / delay);
+      bytes.copy(uploaded, 0, 0, sent);
+      return sent < bytes.length ? { transferId: 'transfer', uploaded: sent }
+        : { size: sent, version, mimeType: metadata.mimeType, ossKey: 'video' };
+    });
+    try {
+      const maker = createMobileMakerTransport({ deviceId: 'd', invoke: invoke as RemoteInvoke });
+      const presignGet = vi.fn(async () => ({ getUrl: 'https://example.com/video', expiresAt: '2099-01-01T00:00:00Z' }));
+      const done = fetchRemoteAbsFileToUrl({ maker, deviceId: 'd', stream: false, openLink: async () => {}, presignGet }, path);
+      const check = expect(done).resolves.toBe('https://example.com/video');
+      await ready;
+      await vi.advanceTimersByTimeAsync(delay + 1000);
+      await check;
+      expect(start).toHaveBeenCalledOnce();
+      expect(presignGet).toHaveBeenCalledExactlyOnceWith('video');
+      expect(uploaded.equals(bytes)).toBe(true);
+    } finally { uninstall(); vi.useRealTimers(); }
+  });
+});
+
 describe("mobile maker transport", () => {
-  // #8332, unit: readBytes must return shared workdir content across the inline
-  // boundary. Existing shared tests only cover direct three-byte media reads;
-  // 65,537 bytes with readBytes' owner export fallback reproduced the rejection.
-  // Standalone file: 2.60s Vitest / 3.68s command wall time on Windows.
+  it("confirms the Host's ambiguous creation precheck against the same task's deletion status", async () => {
+    const invoke = vi.fn(async (_device: string, _channel: string, [id]: unknown[]) =>
+      id === 'absent' ? null : { id, status: 'deleted' });
+    const maker = createMobileMakerTransport({ deviceId: 'host', invoke: invoke as RemoteInvoke });
+    const missing = new Error('session not found');
+    expect(await maker.confirmMissingCreationSession('absent', missing)).toBe(true);
+    expect(await maker.confirmMissingCreationSession('deleted', missing)).toBe(false);
+    expect(await maker.confirmMissingCreationSession('denied', Object.assign(new Error('session not found'), { code: 'PERMISSION_DENIED' }))).toBe(false);
+    expect(await maker.confirmMissingCreationSession('other', new Error('read failed'))).toBe(false);
+    expect(invoke.mock.calls).toEqual([
+      ['host', 'local-db:sessions:delete-status:v1', ['absent']],
+      ['host', 'local-db:sessions:delete-status:v1', ['deleted']],
+    ]);
+  });
+
   it.each([
     { size: 65_536, fileRead: true },
     { size: 65_537, fileRead: true },
@@ -93,8 +226,6 @@ describe("mobile maker transport", () => {
     } finally { uninstall(); }
   });
 
-  // Unit: validate the real transport's versioned Host protocol, including an
-  // older Host rejection. Creating a side chat is never retried as a new task.
   it('uses versioned side-chat channels and surfaces unsupported hosts without fallback', async () => {
     const calls: string[] = [];
     const maker = createMobileMakerTransport({ deviceId: 'side-host', invoke: (async (_device, channel, args) => {
@@ -120,8 +251,6 @@ describe("mobile maker transport", () => {
     await expect(maker.setCodexResetAutoUse({ enabled: true }, 'bound-account', 'openai-b')).rejects.toThrow('Account scope changed');
   });
 
-  // Unit: a visible text snapshot is already cached by the reader. Its refresh
-  // must await the Host, while retaining the existing confirmed-version cache.
   it('revalidates text without returning stale bytes or invalidating a confirmed version', async () => {
     setMobileAuthOwner('text-revalidation');
     const stale = { ossKey: '', size: 3, mimeType: 'text/plain', version: 'a'.repeat(64), inlineBase64: 'b2xk' };
@@ -167,8 +296,6 @@ describe("mobile maker transport", () => {
       await vi.waitFor(() => expect(invoke).toHaveBeenCalledOnce());
     } finally { authOwnerTesting.reset(); vi.clearAllMocks(); }
   });
-  // #6292 + #6299, unit: HTML owns its visible cache. Its background fetch must
-  // return fresh bytes, not re-store the transport's stale snapshot indefinitely.
   it('refreshes HTML from the host even when the transfer cache contains an older copy', async () => {
     setMobileAuthOwner('html-refresh-owner');
     const cached = { ossKey: '', size: 3, mimeType: 'text/html', version: 'a'.repeat(64), inlineBase64: 'b2xk' };
@@ -202,6 +329,25 @@ describe("mobile maker transport", () => {
       expect(fileCache.invalidate).toHaveBeenCalledWith('d', 'xdt-file://open?path=/a.html');
       expect(invoke).toHaveBeenCalledTimes(5);
     } finally { authOwnerTesting.reset(); vi.clearAllMocks(); }
+  });
+  it('attributes playback to a peer stream only when the result has a playback receipt', async () => {
+    const metadata = { size: 1_000_000, mimeType: 'video/mp4', transferRequired: true, ossKey: '' };
+    const direct = { ...metadata };
+    recordPeerMediaPlayback(direct, { url: 'http://127.0.0.1:1234/token', isOpen: () => true, close: async () => {} });
+    vi.mocked(openPeerMediaStream).mockResolvedValueOnce(direct);
+    const invoke = vi.fn(async (_device, _channel, args) => args[0].prepareOnly ? metadata : { ...metadata, ossKey: 'server/key' });
+    const maker = createMobileMakerTransport({ deviceId: 'd', invoke: invoke as RemoteInvoke });
+    const events: unknown[] = [];
+    setMobileDebugSink((_level, _scope, [event, data]) => {
+      if (event === 'remote read result') events.push(data);
+    });
+    try {
+      await maker.fetchRemoteMedia('xdt-video://cache/a.mp4', { playback: true });
+      await maker.fetchRemoteMedia('xdt-video://cache/b.mp4', { playback: true });
+      expect(events).toEqual([expect.objectContaining({ route: 'peer-stream' }), expect.objectContaining({ route: 'upload' })]);
+    } finally {
+      setMobileDebugSink(undefined);
+    }
   });
   describe.each([
     ["video", "video/mp4", "mp4"],
@@ -389,8 +535,6 @@ describe("mobile maker transport", () => {
       uninstall();
     }
   });
-  // Unit: exercise the complete HTML fetch adapter chain. A failed partial direct
-  // download must clear its percentage while the existing OSS fallback prepares.
   it('forwards receiver progress through HTML fetching and resets it on upload fallback', async () => {
     const progress = vi.fn();
     const metadata = { ossKey: '', size: 100, mimeType: 'text/html' };
@@ -488,6 +632,7 @@ describe("mobile maker transport", () => {
     expect(MOBILE_MAKER_CHANNELS).toEqual([
       "ghosts:composer-list",
       "maker:create-session",
+      "maker:session:create-and-enqueue",
       "maker:get-capabilities",
       "maker:provider:list",
       "local-db:sessions:get",
@@ -503,6 +648,7 @@ describe("mobile maker transport", () => {
       "local-db:messages:view-intent",
       "local-db:messages:around",
       "local-db:messages:around-client-id",
+      "local-db:messages:nav-index",
       "maker:send",
       "maker:list-active",
       "maker:set-model",
@@ -516,6 +662,9 @@ describe("mobile maker transport", () => {
       "maker:set-session-model-pref",
       "maker:apply-new-maker-draft-pref",
       "maker:get-new-maker-defaults",
+      "maker:composer-draft:get",
+      "maker:composer-draft:list",
+      "maker:composer-draft:mutate",
       "maker:apply-new-maker-worktree-pref",
       "maker:get-new-maker-worktree-branch-pref",
       "maker:apply-new-maker-worktree-branch-pref",
@@ -560,10 +709,13 @@ describe("mobile maker transport", () => {
       "maker:session:enable-orca",
       "maker:session:disable-orca",
       "maker:worker:create",
+      "maker:worker:dispatch-ui-assignment",
       "maker:orca:execution-devices",
       "maker:worker:switch-focus",
+      "maker:worker:idle",
       "maker:worker:acknowledge-done",
       "maker:worker:archive",
+      "maker:worker:update",
       "maker:collaboration-settings:get",
       "maker:worker-roles:get",
       "maker:worker-roles:apply",
@@ -586,6 +738,7 @@ describe("mobile maker transport", () => {
       "maker:schedule:mark-schedule-runs-read",
       "maker:schedule:delete-run",
       "notification:clear-session-attention",
+      "notification:mark-session-unread",
       "maker:project-automation:remove-schedule",
       "maker:input:get-projection",
       "maker:input:enqueue",
@@ -604,12 +757,14 @@ describe("mobile maker transport", () => {
       "maker:input:set-expanded",
       "maker:input:set-interaction-lock",
       "maker:input:set-edit-lock",
+      "maker:input:set-hold",
       "maker:input:clear-session",
       "fs:list-dir",
       "fs:stat-path",
       "fs:mkdir-p",
       "worktree:detect-cwd",
       "worktree:list-branches",
+      "worktree:list-sparse-profiles",
       "worktree:suggest-name",
       "worktree:create",
       "worktree:discard-precreated",
@@ -655,11 +810,14 @@ describe("mobile maker transport", () => {
     await maker.orca.getCollabPolicy("/repo", "project");
     await maker.orca.enable("lead-1", options);
     await maker.orca.createWorker({ leadSessionId: "lead-1", role: "reviewer", label: "reviewer", agent: "pi", workerPermissionMode: "auto" });
+    await maker.orca.dispatchUiAssignment("lead-1", "worker-1", "Run tests", 1234, false);
     await maker.orca.listWorkers("lead-1");
     await maker.orca.getTeamByWorkerSession("worker-1");
     await maker.orca.switchFocus("lead-1", "w-1");
+    await maker.orca.idleWorker("lead-1", "w-1");
     await maker.orca.acknowledgeDone("lead-1", "w-1");
     await maker.orca.archiveWorker("lead-1", "w-1");
+    await maker.orca.updateWorker({ leadSessionId: "lead-1", workerId: "w-1", role: "tester", label: "win-e2e" });
     await maker.orca.getCollaborationSettings();
     await maker.orca.getWorkerRoles();
     await maker.orca.applyWorkerRoles({ kind: "forget", role: "tester" });
@@ -670,16 +828,34 @@ describe("mobile maker transport", () => {
       { channel: "maker:plugins:get-state", args: ["collab", "/repo", "project"] },
       { channel: "maker:session:enable-orca", args: ["lead-1", options] },
       { channel: "maker:worker:create", args: [{ leadSessionId: "lead-1", role: "reviewer", label: "reviewer", agent: "pi", workerPermissionMode: "auto" }] },
+      { channel: "maker:worker:dispatch-ui-assignment", args: ["lead-1", "worker-1", "Run tests", 1234, false] },
       { channel: "local-db:orca-workflows:list-workers-by-lead", args: ["lead-1"] },
       { channel: "local-db:orca-workflows:get-by-worker-session", args: ["worker-1"] },
       { channel: "maker:worker:switch-focus", args: [{ leadSessionId: "lead-1", workerIdOrLabel: "w-1" }] },
+      { channel: "maker:worker:idle", args: [{ leadSessionId: "lead-1", workerId: "w-1" }] },
       { channel: "maker:worker:acknowledge-done", args: [{ leadSessionId: "lead-1", workerId: "w-1" }] },
       { channel: "maker:worker:archive", args: [{ leadSessionId: "lead-1", workerId: "w-1" }] },
+      { channel: "maker:worker:update", args: [{ leadSessionId: "lead-1", workerId: "w-1", role: "tester", label: "win-e2e" }] },
       { channel: "maker:collaboration-settings:get", args: [] },
       { channel: "maker:worker-roles:get", args: [] },
       { channel: "maker:worker-roles:apply", args: [{ kind: "forget", role: "tester" }] },
       { channel: "maker:session:disable-orca", args: ["lead-1"] },
     ]);
+  });
+
+  it("skips collaboration settings RPC for shared-task scoped peers", async () => {
+    const calls: Array<{ deviceId: string; channel: string; args?: unknown[] }> = [];
+    const invoke: RemoteInvoke = async (deviceId, channel, args) => {
+      calls.push({ deviceId, channel, args });
+      return { ok: true } as never;
+    };
+    const sharedMaker = createMobileMakerTransport({
+      deviceId: sharedTaskHostPeer("shared-task", "host-device"),
+      invoke,
+    });
+
+    await expect(sharedMaker.orca.getCollaborationSettings()).resolves.toBeNull();
+    expect(calls).toEqual([]);
   });
 
   it("routes message reads and sends with desktop preload argument order", async () => {
@@ -778,6 +954,25 @@ describe("mobile maker transport", () => {
     ]);
   });
 
+  it("shares overlapping model picker reads per computer and releases the request after completion", async () => {
+    const { calls, invoke, maker } = harness();
+    const selection = createMobileMakerTransport({ deviceId: "dev-1", invoke });
+    const other = createMobileMakerTransport({ deviceId: "dev-2", invoke });
+
+    await expect(Promise.all([
+      maker.getCapabilities("codex"),
+      selection.getCapabilities("codex"),
+      other.getCapabilities("codex"),
+    ])).resolves.toEqual([{ ok: true }, { ok: true }, { ok: true }]);
+    await selection.getCapabilities("codex");
+
+    expect(calls).toEqual([
+      { deviceId: "dev-1", channel: "maker:get-capabilities", args: ["codex"] },
+      { deviceId: "dev-2", channel: "maker:get-capabilities", args: ["codex"] },
+      { deviceId: "dev-1", channel: "maker:get-capabilities", args: ["codex"] },
+    ]);
+  });
+
   it("mirrors the controlled desktop provider structure via maker:provider:list", async () => {
     const { calls, maker } = harness();
 
@@ -789,11 +984,26 @@ describe("mobile maker transport", () => {
         channel: "maker:provider:list",
         args: [
           {
-            capabilities: [CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2, CONTROLLER_CAPABILITY_PROVIDER_PICKER_V1],
+            capabilities: [
+              CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2,
+              CONTROLLER_CAPABILITY_PROVIDER_PICKER_V1,
+              MOBILE_BOUND_BYOK_PICKER_CAPABILITY,
+            ],
           },
         ],
       },
     ]);
+  });
+
+  it("does not advertise the bound enterprise picker to a shared task", async () => {
+    const { calls, invoke } = harness();
+    const maker = createMobileMakerTransport({ deviceId: sharedTaskHostPeer('fixture', 'computer'), invoke });
+
+    await maker.listProviders();
+
+    expect(calls[0]?.args).toEqual([{ capabilities: [
+      CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2, CONTROLLER_CAPABILITY_PROVIDER_PICKER_V1,
+    ] }]);
   });
 
   it("sends the current model only for a task that needs its suspended source", async () => {
@@ -899,7 +1109,6 @@ describe("mobile maker transport", () => {
     expect(calls.map((call) => call.args)).toEqual([
       ["s1", "claude-code", "claude-sonnet-4-6", "anthropic", "high", false, { agentDeviceId: null }],
       ["s1", "codex", "gpt-5.5", null, null, null, { agentDeviceId: null }],
-      // 未给位置 = 位置不变:与旧 6 参 wire 完全一致,旧被控端无感。
       ["s1", "codex", "gpt-5.5", "openai", "high", true],
       ["s1", "codex", "gpt-5.5", "openai", "high", true],
     ]);
@@ -969,7 +1178,17 @@ describe("mobile maker transport", () => {
     await maker.compactSession("s1", "");
     await maker.compactSession("s1", "focus on API design");
     await maker.input.retryLastError("s1");
+    await maker.input.retryLastError("s1", { ownerConfirmed: true });
+    await maker.input.retryLastError("s1", {
+      ownerConfirmed: true,
+      confirmedRecoveryClientId: { nativeEvent: {} } as unknown as string,
+    });
+    await maker.input.retryLastError("s1", { ownerConfirmed: true, confirmedRecoveryClientId: "r-1" });
+    await maker.input.retryLastError("s1", { ownerConfirmed: true, confirmedRecoveryClientId: "r-1", expectedTailRecoveryId: "t-1" });
+    await maker.input.retryLastError("s1", { expectedTailRecoveryId: "t-1" });
     await maker.input.clearError("s1");
+    await maker.input.clearError("s1", { expectedTailRecoveryId: "t-1" });
+    await maker.input.clearError("s1", { expectedTailRecoveryId: "" });
     await maker.input.cancelUsageLimitWait("s1");
     await maker.input.updateText("s1", "queued-1", "updated");
     await maker.input.updateContent("s1", "queued-1", {
@@ -977,6 +1196,11 @@ describe("mobile maker transport", () => {
     } as never);
     await maker.input.setEditLock("s1", "queued-1", true);
     await maker.input.setEditLock("s1", "queued-1", false);
+    await maker.input.move("s1", "queued-2", 0);
+    await maker.input.move("s1", "queued-2", 0, { beforeClientId: "queued-1" });
+    await maker.input.setHold("s1", "queued-2");
+    await maker.input.setHold("s1", null, { releaseClientId: "queued-2" });
+    await maker.input.setHold("s1", null);
     await maker.fs.readTextFilePreview("/repo/spec.md");
     await maker.getModelPricing();
     await maker.getCodexRateLimits();
@@ -1047,7 +1271,14 @@ describe("mobile maker transport", () => {
       ["maker:compact-session", ["s1", ""]],
       ["maker:compact-session", ["s1", "focus on API design"]],
       ["maker:input:retry-last-error", ["s1"]],
+      ["maker:input:retry-last-error", ["s1"]],
+      ["maker:input:retry-last-error", ["s1"]],
+      ["maker:input:retry-last-error", ["s1", { ownerConfirmed: true, confirmedRecoveryClientId: "r-1" }]],
+      ["maker:input:retry-last-error", ["s1", { ownerConfirmed: true, confirmedRecoveryClientId: "r-1", expectedTailRecoveryId: "t-1" }]],
+      ["maker:input:retry-last-error", ["s1", { expectedTailRecoveryId: "t-1" }]],
       ["maker:input:clear-error", ["s1"]],
+      ["maker:input:clear-error", ["s1", { expectedTailRecoveryId: "t-1" }]],
+      ["maker:input:clear-error", ["s1", { expectedTailRecoveryId: "" }]],
       ["maker:input:cancel-usage-limit-wait", ["s1"]],
       ["maker:input:update-text", ["s1", "queued-1", "updated"]],
       [
@@ -1056,6 +1287,11 @@ describe("mobile maker transport", () => {
       ],
       ["maker:input:set-edit-lock", ["s1", "queued-1", true]],
       ["maker:input:set-edit-lock", ["s1", "queued-1", false]],
+      ["maker:input:move", ["s1", "queued-2", 0]],
+      ["maker:input:move", ["s1", "queued-2", 0, { beforeClientId: "queued-1" }]],
+      ["maker:input:set-hold", ["s1", "queued-2"]],
+      ["maker:input:set-hold", ["s1", null, { releaseClientId: "queued-2" }]],
+      ["maker:input:set-hold", ["s1", null]],
       ["text-file:read-preview", [{ filePath: "/repo/spec.md" }]],
       ["maker:usage:model-pricing", []],
       ["maker:usage:codex-rate-limits", []],
@@ -1251,13 +1487,29 @@ describe("mobile maker transport", () => {
     ]);
   });
 
+  it("passes the existing device map option for legacy text edits, including an explicit empty map", async () => {
+    const { calls, maker } = harness();
+    const text = "cindy://session/source";
+    await maker.input.updateText("target", "queued-1", text, undefined, undefined, undefined, { source: "dev-source" });
+    await maker.input.updateText("target", "queued-1", text, undefined, undefined, undefined, {});
+
+    expect(calls.map((call) => [call.channel, call.args])).toEqual([
+      ["maker:input:update-text", ["target", "queued-1", text, [], [], { sessionRefDevices: { source: "dev-source" } }]],
+      ["maker:input:update-text", ["target", "queued-1", text, [], [], { sessionRefDevices: {} }]],
+    ]);
+  });
+
   it("routes the session read receipt with desktop preload argument order", async () => {
     const { calls, maker } = harness();
 
     await maker.clearSessionAttention("s1", "explicit");
+    await maker.clearSessionAttention("s1", "explicit", "manual:tok-1");
+    await maker.markSessionUnread("s1");
 
     expect(calls.map((call) => [call.channel, call.args])).toEqual([
       ["notification:clear-session-attention", ["s1", "explicit"]],
+      ["notification:clear-session-attention", ["s1", "explicit", "manual:tok-1"]],
+      ["notification:mark-session-unread", ["s1"]],
     ]);
   });
 
@@ -1436,4 +1688,207 @@ it('retries an existing image artifact on the task Host without sending a new pr
   const { calls, maker } = harness();
   await maker.input.retryImageDelivery('task', 'a'.repeat(64));
   expect(calls).toEqual([{ deviceId: 'dev-1', channel: 'maker:images:retry', args: ['task', 'a'.repeat(64)] }]);
+});
+
+describe('mobile same-account media transport', () => {
+  const version = 'a'.repeat(64);
+  const url = 'xdt-image://local/a.png';
+
+  it('uses one response for an original photo at the supported relay limit', async () => {
+    const uninstall = installPeerStreamTransport(() => true, () => 'relay');
+    const size = 768 * 1024;
+    const invoke = vi.fn(async (_device, _channel, [arg], options?: unknown) => {
+      expect(options).toMatchObject({ background: true });
+      expect(arg).toMatchObject({ mediaStart: 'image', inlineOriginal: true });
+      return { size, version, ossKey: '', mimeType: 'image/png', inlineBase64: Buffer.alloc(size, 17).toString('base64') };
+    });
+    try {
+      const maker = createMobileMakerTransport({ deviceId: 'mac', invoke: invoke as RemoteInvoke });
+      const media = await resolveMobileRemoteMedia({ kind: 'image', url }, {
+        findLocalImage: async () => null, fetchRemoteMedia: maker.fetchRemoteMedia,
+        retainLocalImage: async image => image, presignGet: vi.fn(),
+      });
+      expect(media.url.startsWith('data:image/png;base64,')).toBe(true);
+      expect(invoke).toHaveBeenCalledOnce();
+    } finally { uninstall(); }
+  });
+
+  it.each([152225, 386181, 508321])('resolves a %i-byte image on the first round trip without using the peer queue', async size => {
+    const uninstall = installPeerStreamTransport(() => true);
+    const peer = vi.fn(async () => { throw new Error('must not wait behind the peer queue'); });
+    const remove = installPeerFileDownload(peer);
+    const original = { size, version, ossKey: '', mimeType: 'image/png' };
+    const invoke = vi.fn(async (_device, _channel, [args]) => {
+      expect(args).toEqual({ url, prepareOnly: true, metadataOnly: true, mediaStart: 'image' });
+      return { ...original, inlineBase64: Buffer.alloc(original.size, 17).toString('base64') };
+    });
+    try {
+      const maker = createMobileMakerTransport({ deviceId: 'mac', invoke: invoke as RemoteInvoke });
+      const media = await resolveMobileRemoteMedia({ kind: 'image', url }, {
+        findLocalImage: async () => null, fetchRemoteMedia: maker.fetchRemoteMedia,
+        retainLocalImage: async image => image, presignGet: vi.fn(),
+      });
+      expect(media.url.startsWith('data:image/png;base64,')).toBe(true);
+      expect(invoke).toHaveBeenCalledTimes(1);
+      expect(peer).not.toHaveBeenCalled();
+    } finally { uninstall(); remove(); }
+  });
+
+  it('validates cached originals without downloading another inline copy and updates changed versions via the cache writer', async () => {
+    setMobileAuthOwner('image-owner');
+    const uninstall = installPeerStreamTransport(() => true);
+    const original = { size: 152225, version, ossKey: '', mimeType: 'image/png' };
+    const changed = { ...original, version: 'b'.repeat(64) };
+    fileCache.readLatest.mockResolvedValueOnce(original);
+    const invoke = vi.fn(async () => ({ ...changed, transferRequired: true }));
+    const peer = vi.fn(async () => changed);
+    const remove = installPeerFileDownload(peer);
+    try {
+      const maker = createMobileMakerTransport({ deviceId: 'mac', invoke: invoke as RemoteInvoke });
+      const retained = vi.fn();
+      expect(await maker.fetchRemoteMedia(url, { stream: false, originalImage: true, retainBackground: retained })).toEqual(original);
+      await vi.waitFor(() => expect(retained).toHaveBeenCalledWith(changed, expect.any(Function)));
+      expect(invoke).toHaveBeenCalledWith('mac', 'device-link:media:fetch', [{ url, prepareOnly: true, metadataOnly: true }]);
+      expect(peer).toHaveBeenCalledTimes(1);
+    } finally { uninstall(); remove(); authOwnerTesting.reset(); }
+  });
+
+  it('requests optional mobile video only on opt-in and pins returned quality on subsequent ranges', async () => {
+    const remove = installPeerStreamTransport(() => true, () => 'relay', () => 380);
+    setMobileAuthOwner('video-owner');
+    fileCache.videoRanges.mockClear();
+    const video = 'xdt-video://cache/auto.mp4';
+    const invoke = vi.fn(async (_device, _channel, [request], _options?) => {
+      const { start, end } = request.playbackRange ?? { start: 0, end: 131071 };
+      return { size: 3 << 20, version, mimeType: 'video/mp4', transferRequired: true, ossKey: '',
+        playbackPreview: request.playbackPreview, playbackOffset: start, playbackBase64: Buffer.alloc(end - start + 1).toString('base64') };
+    });
+    vi.mocked(openPeerMediaStream).mockImplementationOnce(async (_device, _url, metadata, _guard, _signal, _compat, reader) => {
+      expect(metadata.playbackPreview).toBe('mobile');
+      try { expect(await reader!(131072, 393215)).toHaveLength(262144); }
+      finally { reader!.close(); }
+      return metadata;
+    });
+    try {
+      const maker = createMobileMakerTransport({ deviceId: 'slow-host', invoke: invoke as RemoteInvoke });
+      await maker.fetchRemoteMedia(video, { playback: true, adaptivePlayback: true });
+      expect(invoke.mock.calls.map(call => call[2][0].playbackPreview)).toEqual(['mobile', 'mobile', 'mobile']);
+      expect(invoke.mock.calls[1][3]).toMatchObject({ background: false, noResultCache: true });
+      expect(invoke.mock.calls[2][3].background).toBeUndefined();
+      expect(fileCache.videoRanges).not.toHaveBeenCalled();
+    } finally { remove(); authOwnerTesting.reset(); }
+  });
+
+  it('asks for a smaller video on a stalled direct line even while the original is partly saved', async () => {
+    const remove = installPeerStreamTransport(() => true, () => 'direct', () => 40);
+    setMobileAuthOwner('video-owner');
+    fileCache.lookupVideoStart.mockResolvedValue({ size: 24 << 20, version, mimeType: 'video/mp4', prefix: new Uint8Array(131072) });
+    const invoke = vi.fn(async (_device, _channel, [request]) => ({ size: 2 << 20, version, mimeType: 'video/mp4', transferRequired: true,
+      ossKey: '', playbackPreview: request.playbackPreview, playbackOffset: 0, playbackBase64: Buffer.alloc(131072).toString('base64') }));
+    vi.mocked(openPeerMediaStream).mockImplementationOnce(async (_device, _url, metadata) => metadata);
+    try {
+      const maker = createMobileMakerTransport({ deviceId: 'mac', invoke: invoke as RemoteInvoke });
+      const video = await maker.fetchRemoteMedia('xdt-video://cache/stalled.mp4', { playback: true, adaptivePlayback: 'stalled' });
+      expect(invoke.mock.calls.map(call => call[2][0].playbackPreview)).toEqual(['mobile']);
+      expect(video.playbackPreview).toBe('mobile');
+    } finally { fileCache.lookupVideoStart.mockReset(); remove(); authOwnerTesting.reset(); }
+  });
+
+  it.each(['same', 'changed', 'refresh'])('checks a complete video before starting more playback traffic (%s)', async mode => {
+    setMobileAuthOwner('video-owner');
+    const uninstall = installPeerStreamTransport(() => true);
+    const hit = { url: 'file:///cache/movie.mp4', size: 900000, version, isOpen: () => true, close: vi.fn() };
+    fileCache.lookupVideo.mockResolvedValue(hit);
+    const metadata = { size: hit.size, version: mode === 'changed' ? 'b'.repeat(64) : version,
+      mimeType: 'video/mp4', transferRequired: true, ossKey: '' };
+    const invoke = vi.fn(async (_device, _channel, _args) => metadata);
+    const maker = createMobileMakerTransport({ deviceId: 'mac', invoke: invoke as RemoteInvoke });
+    vi.mocked(openPeerMediaStream).mockClear();
+    if (mode !== 'same') vi.mocked(openPeerMediaStream).mockResolvedValueOnce(metadata);
+    try {
+      const video = await maker.fetchRemoteMedia('xdt-video://cache/a.mp4', { playback: true, skipCache: mode === 'refresh' });
+      if (mode === 'same') {
+        expect(invoke).toHaveBeenCalledOnce();
+        expect(invoke.mock.calls[0][2][0]).not.toHaveProperty('mediaStart');
+        expect(peerMediaPlayback(video)).toBe(hit);
+        expect(openPeerMediaStream).not.toHaveBeenCalled();
+      } else {
+        expect(invoke.mock.calls.at(-1)![2][0].mediaStart).toBe('video');
+        expect(peerMediaPlayback(video)).toBeUndefined();
+        expect(openPeerMediaStream).toHaveBeenCalledOnce();
+      }
+    } finally {
+      fileCache.lookupVideo.mockReset();
+      uninstall();
+      authOwnerTesting.reset();
+    }
+  });
+
+  it.each([true, false])('reads the local video prefix only after matching remote metadata (same version %s)', async same => {
+    setMobileAuthOwner('partial-owner');
+    const uninstall = installPeerStreamTransport(() => true);
+    const size = 2 ** 20;
+    const metadata = { version, size, mimeType: 'video/mp4', transferRequired: true, ossKey: '' };
+    const local = new Uint8Array(131072).fill(6);
+    fileCache.lookupVideoStart.mockResolvedValueOnce({ size, version: same ? version : 'd'.repeat(64), prefix: local });
+    const invoke = vi.fn(async (_device, _channel, [request]) => request.mediaStart
+      ? { ...metadata, playbackOffset: 0, playbackBase64: Buffer.alloc(131072, 9).toString('base64') }
+      : metadata);
+    const maker = createMobileMakerTransport({ deviceId: 'mac', invoke: invoke as RemoteInvoke });
+    let opened = false;
+    vi.mocked(openPeerMediaStream).mockImplementationOnce(async (_device, _url, file, _guard, _signal, _compat, reader) => {
+      expect(await reader!(0, 1)).toEqual(new Uint8Array(same ? [6, 6] : [9, 9]));
+      reader!.close();
+      opened = true;
+      return file;
+    });
+    try {
+      await maker.fetchRemoteMedia('xdt-video://cache/partial.mp4', { playback: true });
+      expect(opened).toBe(true);
+      expect(invoke.mock.calls.map(call => call[2][0].mediaStart)).toEqual(same ? [undefined] : [undefined, 'video']);
+    } finally { uninstall(); authOwnerTesting.reset(); }
+  });
+
+  it('opens the player from metadata plus prefix, then requests only versioned blocks and cancels read-ahead on close', async () => {
+    const uninstall = installPeerStreamTransport(() => true, () => 'relay');
+    const size = 2 * 1024 * 1024;
+    const file = { size, version, mimeType: 'video/mp4', transferRequired: true, ossKey: '' };
+    const video = 'xdt-video://cache/a.mp4';
+    const invoke = vi.fn(async (_device, _channel, [request], _options?) => {
+      const { start, end } = request.playbackRange ?? { start: 0, end: 131071 };
+      return { ...file, playbackBase64: Buffer.alloc(end - start + 1, 7).toString('base64'), playbackOffset: start };
+    });
+    vi.mocked(openPeerMediaStream).mockImplementationOnce(async (_device, _url, metadata, _guard, _signal, _compat, reader) => {
+      expect(metadata).toEqual(file);
+      expect(await reader!(0, 131071)).toHaveLength(131072);
+      expect(invoke).toHaveBeenCalledTimes(1);
+      expect(await reader!(131072, 393215)).toHaveLength(262144);
+      reader!.close();
+      return metadata;
+    });
+    try {
+      const maker = createMobileMakerTransport({ deviceId: 'mac', invoke: invoke as RemoteInvoke });
+      await maker.fetchRemoteMedia(video, { playback: true });
+      expect(invoke.mock.calls[0][2][0]).toMatchObject({ mediaStart: 'video', prepareOnly: true });
+      expect(invoke.mock.calls.slice(1).map(c => c[2][0].playbackRange)).toEqual([
+        { start: 131072, end: 393215, version }, { start: 393216, end: 655359, version },
+      ]);
+      expect(invoke.mock.calls[2][3].cancelWhileQueued.aborted).toBe(true);
+    } finally { uninstall(); }
+  });
+});
+
+it('sends only meaningful navigation index options and forwards queued cancellation', async () => {
+  const invoke = vi.fn(async () => ({}));
+  const maker = createMobileMakerTransport({ deviceId: 'nav-host', invoke: invoke as RemoteInvoke });
+  const controller = new AbortController();
+  const opts = { before: { createdAt: 25, rowid: 4 }, clearedAtMs: null };
+  await maker.readNavIndex('task');
+  await maker.readNavIndex('task', {});
+  await maker.readNavIndex('task', opts, controller.signal);
+  expect(invoke.mock.calls).toEqual([
+    ['nav-host', 'local-db:messages:nav-index', ['task']],
+    ['nav-host', 'local-db:messages:nav-index', ['task']],
+    ['nav-host', 'local-db:messages:nav-index', ['task', opts], { cancelWhileQueued: controller.signal }],
+  ]);
 });

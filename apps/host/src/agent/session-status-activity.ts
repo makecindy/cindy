@@ -2,7 +2,7 @@ import type { AgentEvent } from '@cindy/maker-core';
 import type { SchedulerEvent } from '@cindy/maker-scheduler';
 import type { ForegroundHostTaskActivity, SessionActivityPayload } from '@cindy/device-link';
 import { DeferredSessionCompletions } from '../../../desktop/src/main/agent-island/deferredSessionCompletions.js';
-import { toSessionActivity } from '../../../desktop/src/main/agent-island/sessionActivitySnapshot.js';
+import { safeSessionActionSummary, toSessionActivity } from '../../../desktop/src/main/agent-island/sessionActivitySnapshot.js';
 import {
   SilencedRelayHoldRegistry,
   createSilencedHoldRunningActivity,
@@ -23,21 +23,34 @@ import {
   createAgentIslandState,
   getNextAgentIslandTimerAt,
   hasAgentIslandSessionAttention,
+  hydrateAgentIslandManualUnread,
+  markAgentIslandSessionManualUnread,
   patchAgentIslandMetadata,
   pruneAgentIslandSessions,
+  readSessionActivityFlags,
   removeAgentIslandSession,
   resetAgentIslandState,
+  resumeAgentIslandBackgroundWork,
+  setAgentIslandSessionBackgroundWork,
   setAgentIslandSessionDisplaySuppressed,
   type AgentIslandInteractionRequest,
 } from '../../../desktop/src/main/agent-island/state.js';
 import { SessionActivityRelay } from '../../../desktop/src/main/agent-island/sessionActivityRelay.js';
 import { projectHostTaskActivity } from '../../../desktop/src/main/device-link/taskActivity.js';
 import {
+  isPersistedOrcaWorkerSessionSync,
   isSessionNotificationsMutedSync,
   noteSessionNotificationsMuted,
 } from '../../../desktop/src/main/localDb/sessionFlagRegistry.js';
 import { isKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.js';
 import { isSilencedSchedulerTurn } from '../../../desktop/src/main/scheduler-host/silent-output.js';
+import { isEventMarkedSilentCompletion } from '../../../desktop/src/main/maker-ipc/turnNotificationState.js';
+import {
+  readManualUnreadStore,
+  writeManualUnreadStore,
+  type PersistedManualUnreadEntry,
+} from '../../../desktop/src/main/agent-island/manualUnreadStore.js';
+import type { MarkSessionUnreadResult } from '../../../desktop/src/shared/sessionAttention.js';
 
 type AgentIslandSessionMeta = Parameters<typeof applyAgentIslandEvent>[1];
 
@@ -52,12 +65,21 @@ const MAX_SILENT_STOP_PENDING = 256;
 export interface HostSessionActivitySummary {
   phase: AgentIslandSessionPhase;
   attention: boolean;
+  completionToken?: string;
+  lastActivityAtMs?: number;
+  currentActionSummary?: string;
 }
 
 export interface HostSessionActivityTrackerPorts {
   emit: (payload: SessionActivityPayload) => void;
   onForegroundActivityChanged?: () => void;
   sessionExists?: (sessionId: string) => Promise<boolean>;
+  readSessionForManualUnread?: (sessionId: string) => Promise<{
+    status?: string | null;
+    archivedAt?: number | null;
+    source?: string | null;
+  } | null>;
+  manualUnreadStorageScope?: () => { userDataDir: string; ownerId: string } | null;
   readSessionMeta?: (sessionId: string) => Promise<{
     title?: string | null;
     workingDir?: string | null;
@@ -138,10 +160,12 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
   const clearTimer = ports.clearTimer ?? ((timer) => clearTimeout(timer));
   const streamCoalesceMs = Math.max(0, ports.streamCoalesceMs ?? STREAM_PUBLISH_COALESCE_MS);
   const isSessionMuted = ports.isSessionMuted ?? isSessionNotificationsMutedSync;
-  const isOrcaWorker = ports.isOrcaWorker ?? isKnownOrcaWorkerSession;
+  const isOrcaWorker = ports.isOrcaWorker ?? ((id: string) =>
+    isKnownOrcaWorkerSession(id) || isPersistedOrcaWorkerSessionSync(id));
   const state = createAgentIslandState();
   const relay = new SessionActivityRelay(ports.emit, {
     ...(ports.minIntervalMs !== undefined ? { minIntervalMs: ports.minIntervalMs } : {}),
+    isOrcaWorker,
     now,
     setTimer,
     clearTimer,
@@ -151,6 +175,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
   const hydratingSessions = new Set<string>();
   const stoppingSessions = new Set<string>();
   const stoppedSessions = new Map<string, number>();
+  const archivedSessions = new Set<string>();
   const silentStopPending = new Map<string, AgentEvent>();
   const deferredCompletions = new DeferredSessionCompletions(id => ports.hasPendingQueuedWork?.(id) === true, MAX_SILENT_STOP_PENDING);
   const standaloneInteractionSessions = new Set<string>();
@@ -160,7 +185,57 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
   const silencedRunHadAttention = new Map<string, boolean>();
   const silencedRunClearTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const sessionHadAttentionAtRunStart = new Map<string, boolean>();
+  const unreadAttentionGenerationBySession = new Map<string, number>();
+  const manualUnreadEntries = new Map<string, PersistedManualUnreadEntry>();
+  let manualUnreadOpSeq = 0;
+  const manualUnreadOpSeqBySession = new Map<string, number>();
+  const bumpManualUnreadOpSeq = (sessionId: string): number => {
+    const next = ++manualUnreadOpSeq;
+    manualUnreadOpSeqBySession.set(sessionId, next);
+    return next;
+  };
+  let hydratedManualUnreadScopeKey: string | null = null;
   let foregroundSummaryKey = '';
+
+  const bumpUnreadAttentionGeneration = (sessionId: string) => {
+    unreadAttentionGenerationBySession.set(
+      sessionId,
+      (unreadAttentionGenerationBySession.get(sessionId) ?? 0) + 1,
+    );
+  };
+
+  const ensureManualUnreadHydrated = () => {
+    const scope = ports.manualUnreadStorageScope?.();
+    if (!scope || !scope.userDataDir || !scope.ownerId) return;
+    const scopeKey = `${scope.userDataDir}\u0000${scope.ownerId}`;
+    if (hydratedManualUnreadScopeKey === scopeKey) return;
+    hydratedManualUnreadScopeKey = scopeKey;
+    const currentNow = now();
+    const loaded = readManualUnreadStore(scope.userDataDir, scope.ownerId, currentNow);
+    manualUnreadEntries.clear();
+    for (const [sessionId, entry] of loaded) {
+      if (archivedSessions.has(sessionId)) continue;
+      manualUnreadEntries.set(sessionId, entry);
+    }
+    hydrateAgentIslandManualUnread(state, manualUnreadEntries.entries(), currentNow);
+  };
+
+  const persistManualUnreadStore = () => {
+    const scope = ports.manualUnreadStorageScope?.();
+    if (!scope || !scope.userDataDir || !scope.ownerId) return;
+    try {
+      writeManualUnreadStore(scope.userDataDir, scope.ownerId, manualUnreadEntries, now());
+    } catch {
+    }
+  };
+
+  const forgetPersistedManualUnread = (sessionId: string) => {
+    ensureManualUnreadHydrated();
+    if (!manualUnreadEntries.delete(sessionId)) return;
+    persistManualUnreadStore();
+  };
+
+  ensureManualUnreadHydrated();
   let foregroundRevision = 0;
   let lastPublishedForegroundRevision = -1;
   let foregroundTimer: ReturnType<typeof setTimeout> | null = null;
@@ -238,12 +313,14 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
     }
   };
 
-  const getSessionActivitySnapshots = () => buildAllSessionActivitySnapshots(state).map(toSessionActivity);
+  const getSessionActivitySnapshots = () => {
+    ensureManualUnreadHydrated();
+    return buildAllSessionActivitySnapshots(state, now()).map(toSessionActivity);
+  };
 
-  const buildNotificationActivityList = (): AgentIslandSessionActivity[] =>
+  const buildRelayActivityList = (): AgentIslandSessionActivity[] =>
     silencedRelayHolds
-      .apply(getSessionActivitySnapshots())
-      .filter(item => shouldNotifyAgentIslandForSession(AGENT_ISLAND_DISPLAY_CONFIG, isOrcaWorker(item.sessionId)));
+      .apply(getSessionActivitySnapshots());
 
   const clearSilencedRunTimer = (runId: string) => {
     const timer = silencedRunClearTimers.get(runId);
@@ -311,7 +388,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
       || event.agentMeta?.botGroupLane === true
       || event.turnOrigin?.surface === 'im'
       || silencedSessionRunIds.has(sessionId)
-      || isSilencedSchedulerTurn(event.turnOrigin);
+      || isEventMarkedSilentCompletion(event);
   };
 
   const getInflightSilencedRunId = (sessionId: string, event?: AgentEvent): string | null => {
@@ -319,6 +396,9 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
     if (tracked && !silencedRunClearTimers.has(tracked)) return tracked;
     if (event && isSilencedSchedulerTurn(event.turnOrigin) && event.turnOrigin?.kind === 'scheduler' && event.turnOrigin.runId) {
       return event.turnOrigin.runId;
+    }
+    if (event?.agentMeta?.quietArchivePending === true) {
+      return `silent-turn:${sessionId}`;
     }
     return null;
   };
@@ -378,13 +458,18 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
     foregroundTimer.unref?.();
   };
 
-  const publishNow = () => {
-    if (disposed) return;
+  const publishStateNow = () => {
     clearStreamPublishTimer();
     syncDisplaySuppression();
-    relay.publish(buildNotificationActivityList());
+    relay.publish(buildRelayActivityList());
     scheduleForegroundPublish();
     schedulePruneTimer();
+  };
+
+  const publishNow = () => {
+    if (disposed) return;
+    publishStateNow();
+    if (resumeAgentIslandBackgroundWork(state, now())) publishStateNow();
   };
 
   const scheduleCoalescedPublish = () => {
@@ -419,15 +504,17 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
   };
 
   const applyCompletion = (sessionId: string, doneEvent: AgentEvent, forceSuppressAttention = false) => {
-    const suppressCompletionAttention = forceSuppressAttention || isCompletionEventSilenced(sessionId, doneEvent);
-    const preserveCompletionAttention = suppressCompletionAttention
+    const isWorker = isOrcaWorker(sessionId);
+    const completionSilenced = forceSuppressAttention || isCompletionEventSilenced(sessionId, doneEvent);
+    const suppressCompletionAttention = isWorker || completionSilenced;
+    const preserveCompletionAttention = !isWorker && completionSilenced
       && doneEvent.agentMeta?.botGroupLane !== true
       && (
         doneEvent.turnOrigin?.surface === 'im'
           ? hasAgentIslandSessionAttention(state, sessionId)
           : hadAttentionBeforeSilencedCompletion(sessionId)
       );
-    const inflightSilencedRunId = suppressCompletionAttention && !preserveCompletionAttention
+    const inflightSilencedRunId = completionSilenced && !preserveCompletionAttention
       ? getInflightSilencedRunId(sessionId, doneEvent)
       : null;
     const preDoneRunningActivity = inflightSilencedRunId ? findRunningActivitySnapshot(sessionId) : null;
@@ -437,8 +524,11 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
     const changed = applyAgentIslandEvent(state, hydrateMeta(sessionId), doneEvent, now(), {
       suppressCompletionAttention,
       preserveCompletionAttention,
+      retainQuietCompletion: isWorker && !completionSilenced,
     });
     if (changed) {
+      if (!preserveCompletionAttention) forgetPersistedManualUnread(sessionId);
+      if (state.remoteUnreadTerminals.has(sessionId)) bumpUnreadAttentionGeneration(sessionId);
       ensureSessionMetaHydrated(sessionId);
       publishNow();
     }
@@ -455,9 +545,17 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
   const buildActivityMap = (): Map<string, HostSessionActivitySummary> => {
     const map = new Map<string, HostSessionActivitySummary>();
     if (disposed) return map;
+    ensureManualUnreadHydrated();
     pruneAgentIslandSessions(state, now());
     for (const snapshot of buildAllSessionActivitySnapshots(state)) {
-      map.set(snapshot.sessionId, { phase: snapshot.phase, attention: snapshot.attention });
+      map.set(snapshot.sessionId, {
+        phase: snapshot.phase,
+        attention: snapshot.attention,
+        ...(snapshot.completionToken ? { completionToken: snapshot.completionToken } : {}),
+        currentActionSummary: safeSessionActionSummary(snapshot),
+        ...(snapshot.phase === 'error' && snapshot.attention && snapshot.errorOccurredAt !== undefined
+          ? { lastActivityAtMs: snapshot.errorOccurredAt } : {}),
+      });
     }
     return map;
   };
@@ -492,7 +590,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
         if (scheduleEvent.type === 'completed' && scheduleEvent.silenced) {
           const sid = scheduleEvent.sessionId;
           const released = silencedRelayHolds.releaseByRun(scheduleEvent.runId, sid);
-          const hadPreviousAttention = sid ? hadAttentionBeforeSilencedCompletion(sid) : false;
+          const hadPreviousAttention = sid && !isOrcaWorker(sid) ? hadAttentionBeforeSilencedCompletion(sid) : false;
           if (sid) markSilencedScheduleRun(scheduleEvent.runId, sid, hadPreviousAttention);
           const changed = sid
             ? completeAgentIslandSessionWithoutAttention(state, sid, now(), {
@@ -526,6 +624,8 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
 
       const id = typeof event.sessionId === 'string' && event.sessionId ? event.sessionId : null;
       if (!id) return;
+      const isSessionChange = event.type === 'session_created' || event.type === 'session_changed';
+      if (!isSessionChange && archivedSessions.has(id)) return;
 
       if (event.type === 'turn_stop_requested') {
         lruAdd(stoppingSessions, id, MAX_STOPPED_SESSIONS);
@@ -597,7 +697,14 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
         if (standaloneInteractionSessions.has(id) && remaining === 0) {
           standaloneInteractionSessions.delete(id);
           if (state.sessions.has(id)) {
-            closeAgentIslandSessionPreservingUnread(state, id, now());
+            if (isOrcaWorker(id)) {
+              completeAgentIslandSessionWithoutAttention(state, id, now(), {
+                preserveAttention: false,
+                retainQuietCompletion: true,
+              });
+            } else {
+              closeAgentIslandSessionPreservingUnread(state, id, now());
+            }
             publishNow();
             return;
           }
@@ -625,12 +732,24 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
         return;
       }
 
-      if (event.type === 'session_created' || event.type === 'session_changed') {
+      if (event.type === 'session_background_work') {
+        const active = event.active === true;
+        const turnStarting = event.turnStarting === true;
+        if (setAgentIslandSessionBackgroundWork(state, hydrateMeta(id), active, now(), { turnStarting })) {
+          ensureSessionMetaHydrated(id);
+          publishNow();
+        }
+        return;
+      }
+
+      if (isSessionChange) {
         const session = event.session && typeof event.session === 'object' ? event.session as Record<string, unknown> : null;
         const patch = event.patch && typeof event.patch === 'object' ? event.patch as Record<string, unknown> : null;
         const status = typeof patch?.status === 'string' ? patch.status : typeof event.status === 'string' ? event.status : null;
+        const created = (event.type === 'session_created' || event.action === 'create') && event.includeArchived !== true;
         const removed = event.action === 'delete' || event.action === 'discard_provisional' || status === 'deleted' || status === 'archived';
         if (removed) {
+          lruAdd(archivedSessions, id, MAX_META_CACHE);
           stoppingSessions.delete(id);
           stoppedSessions.delete(id);
           silentStopPending.delete(id);
@@ -643,12 +762,16 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
           clearSilencedRunForSession(id);
           sessionHadAttentionAtRunStart.delete(id);
           const hadState = state.sessions.has(id) || state.remoteUnreadTerminals.has(id);
+          unreadAttentionGenerationBySession.delete(id);
+          bumpManualUnreadOpSeq(id);
+          forgetPersistedManualUnread(id);
           removeAgentIslandSession(state, id);
-          if (hadState || hadHold) {
-            relay.ensureSessionTerminalClear(id);
-            publishNow();
-          }
+          relay.ensureSessionTerminalClear(id, { sessionRemoved: true });
+          if (hadState || hadHold) publishNow();
           return;
+        }
+        if (status === 'active' || created) {
+          archivedSessions.delete(id);
         }
         const source = session ?? patch;
         if (source) {
@@ -661,7 +784,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
             if (metaChanged || typeof source.notificationsMuted === 'boolean') publishNow();
           }
         }
-        if (event.type === 'session_created' || event.action === 'create') {
+        if (created) {
           const inflightRunId = getInflightSilencedRunId(id);
           if (inflightRunId && !state.sessions.get(id)?.running && !silencedRelayHolds.has(id)) {
             silencedRelayHolds.hold(
@@ -762,6 +885,10 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
       ensureSessionMetaHydrated(id);
 
       const nextSession = state.sessions.get(id);
+      if (nextSession?.running || nextSession?.phase === 'error') {
+        forgetPersistedManualUnread(id);
+      }
+      if (state.remoteUnreadTerminals.has(id)) bumpUnreadAttentionGeneration(id);
       const urgent = prevPhase !== nextSession?.phase
         || prevAttention !== (nextSession?.unread ?? false)
         || isTerminalErrorEvent(agentEvent)
@@ -770,18 +897,41 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
       else scheduleCoalescedPublish();
     },
 
-    async acknowledgeRead(sessionId: string, intent: 'explicit' | 'passive' = 'passive'): Promise<void> {
+    async acknowledgeRead(
+      sessionId: string,
+      intent: 'explicit' | 'passive' = 'passive',
+      expectedCompletionToken?: string,
+      options?: { allowUnversionedManualUnread?: boolean; fromRemote?: boolean },
+    ): Promise<void> {
       if (disposed || !sessionId) return;
-      const ack = acknowledgeAgentIslandSessionRead(state, sessionId, now(), { source: intent });
-      if (ack === 'error-immune') return;
+      ensureManualUnreadHydrated();
+      const ack = acknowledgeAgentIslandSessionRead(state, sessionId, now(), {
+        source: intent,
+        expectedCompletionToken,
+        allowUnversionedManualUnread: options?.allowUnversionedManualUnread,
+      });
+      if (ack === 'stale-token' || ack === 'error-immune') return;
+      const isVersionedOrRemoteReceipt =
+        options?.fromRemote === true ||
+        options?.allowUnversionedManualUnread !== true ||
+        expectedCompletionToken !== undefined;
+      if (!isVersionedOrRemoteReceipt) {
+        bumpManualUnreadOpSeq(sessionId);
+      }
       if (ack === 'not-found') {
+        const generation = unreadAttentionGenerationBySession.get(sessionId) ?? 0;
         if (ports.sessionExists) {
           const exists = await ports.sessionExists(sessionId).catch(() => false);
           if (!exists || disposed) return;
         }
+        if ((unreadAttentionGenerationBySession.get(sessionId) ?? 0) !== generation) return;
+        if (state.sessions.has(sessionId) || state.remoteUnreadTerminals.has(sessionId)) return;
+        forgetPersistedManualUnread(sessionId);
         relay.ensureSessionTerminalClear(sessionId);
         return;
       }
+      forgetPersistedManualUnread(sessionId);
+      unreadAttentionGenerationBySession.delete(sessionId);
       if (sessionHadAttentionAtRunStart.has(sessionId)) {
         sessionHadAttentionAtRunStart.set(sessionId, false);
       }
@@ -793,21 +943,90 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
       if (ack === 'cleared') publishNow();
     },
 
+    async markManualUnread(sessionId: string): Promise<MarkSessionUnreadResult> {
+      if (disposed || !sessionId || archivedSessions.has(sessionId)) return { marked: false };
+      ensureManualUnreadHydrated();
+      const opSeq = bumpManualUnreadOpSeq(sessionId);
+      if (ports.readSessionForManualUnread) {
+        const row = await ports.readSessionForManualUnread(sessionId).catch(() => null);
+        if (disposed || archivedSessions.has(sessionId) || manualUnreadOpSeqBySession.get(sessionId) !== opSeq) {
+          return { marked: false };
+        }
+        if (row) {
+          if (
+            (row.status && row.status !== 'active') ||
+            row.archivedAt != null ||
+            row.source === 'plugin-page'
+          ) {
+            return { marked: false };
+          }
+        } else if (!state.sessions.has(sessionId)) {
+          return { marked: false };
+        }
+      } else if (ports.sessionExists && !state.sessions.has(sessionId)) {
+        const exists = await ports.sessionExists(sessionId).catch(() => false);
+        if (!exists || disposed || archivedSessions.has(sessionId) || manualUnreadOpSeqBySession.get(sessionId) !== opSeq) {
+          return { marked: false };
+        }
+      }
+      const currentNow = now();
+      const result = markAgentIslandSessionManualUnread(state, sessionId, currentNow);
+      if (!result.marked || !result.completionToken) return { marked: false };
+      bumpUnreadAttentionGeneration(sessionId);
+      manualUnreadEntries.set(sessionId, {
+        markedAt: currentNow,
+        completionToken: result.completionToken,
+      });
+      persistManualUnreadStore();
+      publishNow();
+      return result;
+    },
+
+    listManualUnreadSessionIds(): string[] {
+      if (disposed) return [];
+      ensureManualUnreadHydrated();
+      const result: string[] = [];
+      for (const sessionId of manualUnreadEntries.keys()) {
+        const live = state.sessions.get(sessionId);
+        if (live && live.sourceDeviceId === null) {
+          if (live.phase === 'completed' && live.unread) result.push(sessionId);
+          continue;
+        }
+        if (state.remoteUnreadTerminals.get(sessionId)?.phase === 'completed') {
+          result.push(sessionId);
+        }
+      }
+      return result;
+    },
+
     replay(emitFn: (payload: SessionActivityPayload) => void, sessionId?: string): void {
       if (disposed) return;
+      ensureManualUnreadHydrated();
       syncDisplaySuppression();
-      relay.replay(buildNotificationActivityList(), emitFn, sessionId);
+      relay.replay(buildRelayActivityList(), emitFn, sessionId);
     },
 
     getSessionActivitySnapshots,
+
+    isInboxTurnSilenced(sessionId: string): boolean {
+      return !disposed && (silencedRelayHolds.has(sessionId) || getInflightSilencedRunId(sessionId) !== null);
+    },
 
     getSessionActivity(sessionId: string): HostSessionActivitySummary | null {
       if (disposed || !sessionId) return null;
       return buildActivityMap().get(sessionId) ?? null;
     },
 
-    getSessionActivityMap(): Map<string, HostSessionActivitySummary> {
-      return buildActivityMap();
+    getSessionActivityMap(ids?: Iterable<string>): Map<string, HostSessionActivitySummary> {
+      ensureManualUnreadHydrated();
+      return ids ? readSessionActivityFlags(state, ids, now()) : buildActivityMap();
+    },
+
+    releaseSilentTurnHold(sessionId: string): void {
+      if (disposed || !sessionId) return;
+      if (silencedRelayHolds.release(sessionId)) {
+        publishNow();
+      }
     },
 
     getForegroundTaskActivity(onlyIfChanged = false): ForegroundHostTaskActivity | null {
@@ -837,6 +1056,10 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
       clearAllSilencedRuns();
       stoppingSessions.clear();
       stoppedSessions.clear();
+      archivedSessions.clear();
+      unreadAttentionGenerationBySession.clear();
+      manualUnreadEntries.clear();
+      hydratedManualUnreadScopeKey = null;
       silentStopPending.clear();
       deferredCompletions.clear();
       standaloneInteractionSessions.clear();
@@ -860,6 +1083,10 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
       clearAllSilencedRuns();
       stoppingSessions.clear();
       stoppedSessions.clear();
+      archivedSessions.clear();
+      unreadAttentionGenerationBySession.clear();
+      manualUnreadEntries.clear();
+      hydratedManualUnreadScopeKey = null;
       silentStopPending.clear();
       deferredCompletions.clear();
       standaloneInteractionSessions.clear();

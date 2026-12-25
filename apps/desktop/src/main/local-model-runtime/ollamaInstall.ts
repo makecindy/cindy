@@ -1,5 +1,7 @@
+import { windowsTarBin } from './windowsTarBin.js';
+export { windowsTarBin };
 import { createReadStream, constants as fsConstants } from 'node:fs';
-import { access, chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, mkdtemp, lstat, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { execFile, spawn } from 'node:child_process';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -10,7 +12,7 @@ import {
   cleanup as cleanupDownload,
   createDownloadProgressReporter,
   type DownloadOptions,
-} from '../downloader/index.js';
+} from '../downloader/service.js';
 
 import {
   downloadPhaseOfInstall,
@@ -32,22 +34,14 @@ const WINDOWS_EXTRACT_TIMEOUT_MS = 15 * 60_000;
 const LINUX_EXTRACT_TIMEOUT_MS = 15 * 60_000;
 const MAX_TAR_STDERR_BYTES = 2048;
 
-export function windowsTarBin(env: NodeJS.ProcessEnv = process.env): string {
-  const root = env.SystemRoot || env.windir || 'C:\\Windows';
-  return `${root}\\System32\\tar.exe`;
-}
-
 export async function resolveLinuxTarBin(): Promise<string> {
   for (const candidate of LINUX_TAR_CANDIDATES) {
     try {
       await access(candidate, fsConstants.X_OK);
       return candidate;
     } catch {
-      /* try next candidate */
     }
   }
-  // Never fall back to a PATH lookup: extraction must not run whatever "tar"
-  // an untrusted PATH entry provides (macOS uses a fixed path too).
   throw new Error('system tar not found');
 }
 
@@ -111,9 +105,11 @@ export async function downloadOfficialAsset(
   opts: {
     signal?: AbortSignal;
     onProgress?: (completed: number, total: number, speedBps?: number) => void;
-  } & Pick<DownloadOptions, 'onRetry' | 'onVerifying'> = {},
+  } & Pick<DownloadOptions, 'onRetry' | 'onVerifying' | 'assertBeforeWrite' | 'request'> = {},
 ): Promise<void> {
   await downloadFile({
+    request: opts.request,
+    assertBeforeWrite: opts.assertBeforeWrite,
     url: asset.url,
     targetPath: destPath,
     sha256: asset.sha256,
@@ -135,13 +131,14 @@ function runTar(
   signal?: AbortSignal,
 ): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = execFile(tarBin, args, { timeout: timeoutMs }, (error) => {
-      if (error) reject(error);
+    const child = execFile(tarBin, args, { timeout: timeoutMs, windowsHide: true }, (error) => {
+      signal?.removeEventListener('abort', abort);
+      if (signal?.aborted) reject(new Error('aborted'));
+      else if (error) reject(error);
       else resolve();
     });
     const abort = () => {
       child.kill();
-      reject(new Error('aborted'));
     };
     if (signal?.aborted) {
       abort();
@@ -285,14 +282,15 @@ export async function installOfficialSidecar(
     download?: typeof downloadOfficialAsset;
     extract?: typeof extractOfficialArchive;
     resolve?: typeof resolveOfficialSidecarAsset;
+    check?: () => void;
+    request?: DownloadOptions['request'];
   } = {},
 ): Promise<{ version: string; binary: string }> {
   const platform = opts.platform ?? process.platform;
   const arch = opts.arch ?? process.arch;
   const emit = (progress: LocalRuntimeInstallProgress) => opts.onProgress?.(progress);
-  // Byte-level updates (retries, speed, time left) go out as the standard `download` shape.
   let installPhase: LocalRuntimeInstallPhase = 'resolving';
-  let version: string | undefined = undefined; // set once the release is resolved
+  let version: string | undefined = undefined;
   const reporter = createDownloadProgressReporter({
     initialPhase: downloadPhaseOfInstall(installPhase),
     emit: (download) => {
@@ -323,13 +321,30 @@ export async function installOfficialSidecar(
   if (opts.signal?.aborted) throw new Error('aborted');
   version = asset.version;
   const root = ollamaRuntimeRoot(userDataDir);
-  const archivePath = path.join(root, 'downloads', asset.assetName);
-  const destDir = path.join(root, `v${asset.version}`);
+  opts.check?.();
+  await mkdir(root, { recursive: true });
+  const attempt = await mkdtemp(path.join(root, 'install-'));
+  const original = await lstat(attempt, { bigint: true });
+  const archivePath = path.join(attempt, path.basename(asset.assetName));
+  const destDir = path.join(attempt, 'runtime');
+  const ownsAttempt = async () => {
+    const now = await lstat(attempt, { bigint: true }).catch(() => null);
+    return now?.isDirectory() && now.dev === original.dev && now.ino === original.ino && now.birthtimeNs === original.birthtimeNs;
+  };
+  const check = async () => {
+    if (!await ownsAttempt()) throw new Error('Ollama installation directory changed');
+    if (opts.signal?.aborted) throw new Error('aborted');
+    opts.check?.();
+  };
   try {
+    await check();
     installPhase = 'downloading';
     reporter.reset('downloading', asset.sizeBytes);
     const download = opts.download ?? downloadOfficialAsset;
+    await check();
     await download(asset, archivePath, {
+      request: opts.request,
+      assertBeforeWrite: opts.check,
       signal: opts.signal,
       onProgress: (completed, total, bytesPerSecond) =>
         reporter.setBytes(completed, total, bytesPerSecond ?? 0),
@@ -338,6 +353,7 @@ export async function installOfficialSidecar(
     });
     step('verifying');
     if (opts.signal?.aborted) throw new Error('aborted');
+    await check();
     step('extracting');
     const extract = opts.extract ?? extractOfficialArchive;
     const binary = await extract(archivePath, destDir, platform, opts.signal);
@@ -347,17 +363,19 @@ export async function installOfficialSidecar(
       binary,
       sha256: asset.sha256,
     };
-    const manifestPath = sidecarManifestPath(userDataDir);
-    await mkdir(path.dirname(manifestPath), { recursive: true });
-    await writeFile(`${manifestPath}.tmp`, `${JSON.stringify(manifest)}\n`, 'utf8');
-    await rename(`${manifestPath}.tmp`, manifestPath);
+    await check();
+    const next = path.join(attempt, 'current.json');
+    await writeFile(next, `${JSON.stringify(manifest)}\n`, 'utf8');
+    await check();
     await rm(archivePath, { force: true });
+    await check();
+    await rename(next, sidecarManifestPath(userDataDir));
     return { version: asset.version, binary };
   } catch (error) {
-    await cleanupDownload(archivePath);
-    await rm(`${archivePath}.tmp`, { force: true });
-    await rm(archivePath, { force: true });
-    await rm(destDir, { recursive: true, force: true });
+    if (await ownsAttempt()) {
+      await cleanupDownload(archivePath);
+      if (await ownsAttempt()) await rm(attempt, { recursive: true, force: true });
+    }
     throw error;
   }
 }

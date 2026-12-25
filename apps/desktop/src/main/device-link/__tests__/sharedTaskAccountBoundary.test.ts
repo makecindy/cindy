@@ -41,7 +41,6 @@ describe('shared-task account boundary cleanup', () => {
     expect(h.options.onReleaseFailure.mock.calls).toEqual(releaseFails ? [[releaseError]] : []);
     expect(h.disposeDatabase).not.toHaveBeenCalled();
     expect(h.commitOwner).not.toHaveBeenCalled();
-    // The retained outgoing profile can make the closure durable on retry.
     await h.handover();
     expect(h.options.closeSharedTasks).toHaveBeenCalledTimes(2);
     expect(h.disposeDatabase).toHaveBeenCalledOnce();

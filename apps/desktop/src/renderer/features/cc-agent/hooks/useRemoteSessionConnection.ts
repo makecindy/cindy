@@ -1,22 +1,15 @@
-/**
- * useRemoteSessionConnection —— 打开的 device-link 远程会话的连接健康(控制端可见状态)。
- * ---------------------------------------------------------------------------
- * 让"连接有问题"不再静默:用本机到 relay 的链路状态(linkStatus)× 被控端在线态(presence)
- * 派生出会话级连接状态,供 banner 提示用户(重连中 / 被控设备离线),而不是界面不动 + 丢消息。
- *
- *  - linkStatus(deviceLink.getState + onStatusChanged):本机 WS 到 relay 的连接。非 online =
- *    本机断链重连中 —— 此时所有远程会话都收不到 push / 发不出 invoke,是最常见的"连接问题"。
- *  - hostOnline:复用 remoteProjectsStore 的在线设备索引 —— 被控端在线 + 允许被控时才算在线;
- *    presence-offline / relay connecting 会保留快照但从在线索引移除。
- *
- * 本机会话(deviceId 为空)→ 'local',不显示 banner。
- */
-
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useMemo, useSyncExternalStore } from 'react';
 import { isSharedTaskPeer } from '@cindy/device-link';
 
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+  type DataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
+import { untrustedTransportDevicesStore } from '@/features/device-link/untrustedTransportDevicesStore';
 
 type LinkStatus = 'stopped' | 'connecting' | 'online';
 
@@ -25,121 +18,326 @@ export type RemoteConnectionStatus =
   | 'connected'
   | 'reconnecting'
   | 'host-offline'
-  | 'degraded';
+  | 'degraded'
+  | 'identity-untrusted';
 
-/**
- * 纯派生:本机链路非 online → reconnecting(本机断链,优先级最高);本机在线但被控端不在线
- * → host-offline;两端都「在线」但被控端被熔断判定无响应(连续 invoke 超时,弱网 / 对端
- * 卡死)→ degraded;否则 connected。便于单测。
- */
 export function deriveRemoteConnectionStatus(
   linkStatus: LinkStatus,
   hostOnline: boolean,
   hostUnresponsive = false,
+  hostIdentityUntrusted = false,
 ): Exclude<RemoteConnectionStatus, 'local'> {
   if (linkStatus !== 'online') return 'reconnecting';
+  if (hostIdentityUntrusted) return 'identity-untrusted';
   if (!hostOnline) return 'host-offline';
   if (hostUnresponsive) return 'degraded';
   return 'connected';
 }
 
-/**
- * 本机到 relay 的连接问题(鉴权失效/被顶号/超限/版本不符;null = 无异常)。
- * 与三态 linkStatus 互补:非 online 的「一直重连」若有明确原因,banner / 设置页
- * 用它把原因说清楚,而不是笼统的「重连中」。enabled=false 时不订阅(本机会话免开销)。
- */
+interface DeviceLinkConnectionSnapshot {
+  linkStatus: LinkStatus;
+  directDataDeviceIds: ReadonlySet<string>;
+  connectionIssue: DeviceLinkConnectionIssuePayload | null;
+}
+
+interface DeviceLinkConnectionApi {
+  getState?: () => Promise<{
+    linkStatus: LinkStatus;
+    directDataDeviceIds?: readonly string[];
+    connectionIssue: DeviceLinkConnectionIssuePayload | null;
+  }>;
+  onStatusChanged?: (
+    cb: (payload: { status: LinkStatus; directDataDeviceIds?: readonly string[] }) => void,
+  ) => () => void;
+  onConnectionIssue?: (
+    cb: (payload: { issue: DeviceLinkConnectionIssuePayload | null }) => void,
+  ) => () => void;
+}
+
+const EMPTY_DIRECT_DEVICES: ReadonlySet<string> = new Set();
+const INITIAL_SNAPSHOT: DeviceLinkConnectionSnapshot = Object.freeze({
+  linkStatus: 'online',
+  directDataDeviceIds: EMPTY_DIRECT_DEVICES,
+  connectionIssue: null,
+});
+
+function sameStringSet(a: ReadonlySet<string>, b: readonly string[] | undefined): boolean {
+  const size = b?.length ?? 0;
+  if (a.size !== size) return false;
+  if (!b) return true;
+  for (const id of b) {
+    if (!a.has(id)) return false;
+  }
+  return true;
+}
+
+function sameConnectionIssue(
+  a: DeviceLinkConnectionIssuePayload | null,
+  b: DeviceLinkConnectionIssuePayload | null,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+interface DeviceLinkConnectionStore {
+  subscribe(listener: () => void): () => void;
+  retain(options?: { hydrate?: boolean }): () => void;
+  applyStateSnapshot(state: {
+    linkStatus: LinkStatus;
+    directDataDeviceIds?: readonly string[];
+    connectionIssue: DeviceLinkConnectionIssuePayload | null;
+  }): void;
+  getSnapshot(): DeviceLinkConnectionSnapshot;
+}
+
+const storesByOwner = new WeakMap<
+  DataOwnerGeneration,
+  WeakMap<object, DeviceLinkConnectionStore>
+>();
+
+function createConnectionStore(
+  owner: DataOwnerGeneration,
+  api: DeviceLinkConnectionApi,
+): DeviceLinkConnectionStore {
+  let snapshot: DeviceLinkConnectionSnapshot = INITIAL_SNAPSHOT;
+  let attached = false;
+  let hydrated = false;
+  let hydrationInFlight = false;
+  let hydrationSeq = 0;
+  let statusPushSeen = false;
+  let issuePushSeen = false;
+  let retainers = 0;
+  let offStatus: (() => void) | undefined;
+  let offIssue: (() => void) | undefined;
+  const subscribers = new Set<() => void>();
+
+  const notify = (): void => {
+    for (const listener of subscribers) listener();
+  };
+
+  const updateStatus = (
+    linkStatus: LinkStatus,
+    directDataDeviceIds: readonly string[] | undefined,
+  ): void => {
+    if (
+      snapshot.linkStatus === linkStatus &&
+      sameStringSet(snapshot.directDataDeviceIds, directDataDeviceIds)
+    ) {
+      return;
+    }
+    snapshot = {
+      ...snapshot,
+      linkStatus,
+      directDataDeviceIds:
+        directDataDeviceIds && directDataDeviceIds.length > 0
+          ? new Set(directDataDeviceIds)
+          : EMPTY_DIRECT_DEVICES,
+    };
+    notify();
+  };
+
+  const updateIssue = (connectionIssue: DeviceLinkConnectionIssuePayload | null): void => {
+    if (sameConnectionIssue(snapshot.connectionIssue, connectionIssue)) return;
+    snapshot = { ...snapshot, connectionIssue };
+    notify();
+  };
+
+  const applyStateSnapshot = (state: {
+    linkStatus: LinkStatus;
+    directDataDeviceIds?: readonly string[];
+    connectionIssue: DeviceLinkConnectionIssuePayload | null;
+  }): void => {
+    if (!isDataOwnerGenerationCurrent(owner)) return;
+    hydrated = true;
+    const nextStatus = statusPushSeen ? snapshot.linkStatus : state.linkStatus;
+    const nextDirectChanged =
+      !statusPushSeen && !sameStringSet(snapshot.directDataDeviceIds, state.directDataDeviceIds);
+    const nextStatusChanged = nextStatus !== snapshot.linkStatus;
+    const nextIssue = issuePushSeen ? snapshot.connectionIssue : state.connectionIssue;
+    const nextIssueChanged = !sameConnectionIssue(snapshot.connectionIssue, nextIssue);
+    if (!nextStatusChanged && !nextDirectChanged && !nextIssueChanged) return;
+    snapshot = {
+      linkStatus: nextStatus,
+      directDataDeviceIds: statusPushSeen
+        ? snapshot.directDataDeviceIds
+        : state.directDataDeviceIds && state.directDataDeviceIds.length > 0
+          ? new Set(state.directDataDeviceIds)
+          : EMPTY_DIRECT_DEVICES,
+      connectionIssue: nextIssue,
+    };
+    notify();
+  };
+
+  const ensureAttached = (hydrate: boolean): void => {
+    if (!attached) {
+      attached = true;
+      offStatus = api.onStatusChanged?.((payload) => {
+        if (!attached || !isDataOwnerGenerationCurrent(owner)) return;
+        statusPushSeen = true;
+        updateStatus(payload.status, payload.directDataDeviceIds);
+      });
+      offIssue = api.onConnectionIssue?.((payload) => {
+        if (!attached || !isDataOwnerGenerationCurrent(owner)) return;
+        issuePushSeen = true;
+        updateIssue(payload.issue);
+      });
+    }
+    if (hydrate && !hydrated && !hydrationInFlight && api.getState) {
+      hydrationInFlight = true;
+      const seq = ++hydrationSeq;
+      void api
+        .getState()
+        .then((state) => {
+          if (!attached || seq !== hydrationSeq || !isDataOwnerGenerationCurrent(owner)) return;
+          hydrationInFlight = false;
+          applyStateSnapshot(state);
+        })
+        .catch(() => {
+          if (seq === hydrationSeq) hydrationInFlight = false;
+        });
+    }
+  };
+
+  const detachIfIdle = (): void => {
+    if (subscribers.size > 0 || retainers > 0 || !attached) return;
+    attached = false;
+    hydrationSeq += 1;
+    hydrationInFlight = false;
+    hydrated = false;
+    statusPushSeen = false;
+    issuePushSeen = false;
+    offStatus?.();
+    offIssue?.();
+    offStatus = undefined;
+    offIssue = undefined;
+    snapshot = INITIAL_SNAPSHOT;
+  };
+
+  return {
+    subscribe(listener) {
+      subscribers.add(listener);
+      ensureAttached(true);
+      return () => {
+        subscribers.delete(listener);
+        detachIfIdle();
+      };
+    },
+    retain(options) {
+      retainers += 1;
+      ensureAttached(options?.hydrate !== false);
+      let active = true;
+      return () => {
+        if (!active) return;
+        active = false;
+        retainers = Math.max(0, retainers - 1);
+        detachIfIdle();
+      };
+    },
+    applyStateSnapshot,
+    getSnapshot() {
+      if (!isDataOwnerGenerationCurrent(owner)) return INITIAL_SNAPSHOT;
+      return snapshot;
+    },
+  };
+}
+
+function getConnectionStore(
+  api: DeviceLinkConnectionApi | undefined,
+): DeviceLinkConnectionStore | null {
+  if (!api || typeof api !== 'object') return null;
+  const owner = getDataOwnerGeneration();
+  let byApi = storesByOwner.get(owner);
+  if (!byApi) {
+    byApi = new WeakMap();
+    storesByOwner.set(owner, byApi);
+  }
+  let store = byApi.get(api);
+  if (!store) {
+    store = createConnectionStore(owner, api);
+    byApi.set(api, store);
+  }
+  return store;
+}
+
+function getCurrentDeviceLinkApi(): DeviceLinkConnectionApi | undefined {
+  return typeof window !== 'undefined' ? window.electronAPI?.deviceLink : undefined;
+}
+
+function subscribeInert(): () => void {
+  return () => {};
+}
+
+function getInertSnapshot(): DeviceLinkConnectionSnapshot {
+  return INITIAL_SNAPSHOT;
+}
+
+export function retainDeviceLinkConnectionState(
+  options?: { hydrate?: boolean },
+): () => void {
+  const store = getConnectionStore(getCurrentDeviceLinkApi());
+  return store ? store.retain(options) : () => {};
+}
+
+export function applyDeviceLinkStateSnapshot(state: {
+  linkStatus: LinkStatus;
+  directDataDeviceIds?: readonly string[];
+  connectionIssue: DeviceLinkConnectionIssuePayload | null;
+}): void {
+  getConnectionStore(getCurrentDeviceLinkApi())?.applyStateSnapshot(state);
+}
+
+function useDeviceLinkConnectionSnapshot(enabled: boolean): DeviceLinkConnectionSnapshot {
+  const owner = useSyncExternalStore(
+    subscribeDataOwnerGeneration,
+    getDataOwnerGeneration,
+    getDataOwnerGeneration,
+  );
+  const api = getCurrentDeviceLinkApi();
+  const store = useMemo(
+    () => (enabled ? getConnectionStore(api) : null),
+    [enabled, owner, api],
+  );
+  return useSyncExternalStore(
+    store?.subscribe ?? subscribeInert,
+    store?.getSnapshot ?? getInertSnapshot,
+    getInertSnapshot,
+  );
+}
+
 export function useDeviceLinkConnectionIssue(
   enabled: boolean,
   deviceId?: string,
 ): DeviceLinkConnectionIssuePayload | null {
-  const [issue, setIssue] = useState<DeviceLinkConnectionIssuePayload | null>(null);
-
-  useEffect(() => {
-    if (!enabled || (deviceId && isSharedTaskPeer(deviceId))) {
-      setIssue(null);
-      return;
-    }
-    let cancelled = false;
-    // push 一旦到达即权威:迟到的 getState 快照不得覆盖更新的 push 值(同 linkStatus)。
-    let pushSeen = false;
-
-    void window.electronAPI.deviceLink
-      .getState()
-      .then((s) => {
-        if (!cancelled && !pushSeen) setIssue(s.connectionIssue);
-      })
-      .catch(() => {
-        /* 取不到状态 → 按无 issue,避免误报 */
-      });
-    const offIssue = window.electronAPI.deviceLink.onConnectionIssue((p) => {
-      if (cancelled) return;
-      pushSeen = true;
-      setIssue(p.issue);
-    });
-
-    return () => {
-      cancelled = true;
-      offIssue();
-    };
-  }, [enabled, deviceId]);
-
-  return enabled && !(deviceId && isSharedTaskPeer(deviceId)) ? issue : null;
+  const active = enabled && !(deviceId && isSharedTaskPeer(deviceId));
+  const snapshot = useDeviceLinkConnectionSnapshot(active);
+  return active ? snapshot.connectionIssue : null;
 }
 
 export function useRemoteSessionConnection(deviceId: string | undefined): RemoteConnectionStatus {
-  const [linkStatus, setLinkStatus] = useState<LinkStatus>('online');
-  const [directReadyFor, setDirectReadyFor] = useState<string | undefined>();
+  const sharedPeer = !!deviceId && isSharedTaskPeer(deviceId);
+  const snapshot = useDeviceLinkConnectionSnapshot(!!deviceId && !sharedPeer);
 
-  useEffect(() => {
-    if (!deviceId) return;
-    // Shared tasks follow their own peer mirror and recovery. Primary relay
-    // status/issue belongs to same-account devices, including in getState.
-    if (isSharedTaskPeer(deviceId)) return;
-    let cancelled = false;
-    // push 一旦到达即权威:迟到的 getState 快照不得覆盖更新的 onStatusChanged 值。
-    let pushSeen = false;
-
-    void window.electronAPI.deviceLink
-      .getState()
-      .then((s) => {
-        if (!cancelled && !pushSeen) {
-          setLinkStatus(s.linkStatus);
-          setDirectReadyFor(s.directDataDeviceIds?.includes(deviceId) ? deviceId : undefined);
-        }
-      })
-      .catch(() => {
-        /* 取不到状态 → 保守按 online,避免误报 banner */
-      });
-    const offStatus = window.electronAPI.deviceLink.onStatusChanged((p) => {
-      if (cancelled) return;
-      pushSeen = true;
-      setLinkStatus(p.status);
-      setDirectReadyFor(p.directDataDeviceIds?.includes(deviceId) ? deviceId : undefined);
-    });
-
-    return () => {
-      cancelled = true;
-      offStatus();
-    };
-  }, [deviceId]);
-
-  // hostOnline:直接从 remoteProjectsStore 派生(断线缓存仍显示,但 getDeviceIds 只返回在线设备)。
-  // 用 useSyncExternalStore 让首帧就是真值 —— 旧实现 hostOnline 初值 false,打开一个在线远程
-  // 会话会先渲染一帧 host-offline 再被 effect 纠正(banner 闪一下)。
   const hostOnline = useSyncExternalStore(
     remoteProjectsStore.subscribe,
     () => (deviceId ? remoteProjectsStore.getDeviceIds().includes(deviceId) : false),
   );
 
-  // 「无响应」熔断镜像(main 权威,useDeviceLinkRemoteProjects 接线):presence 在线但
-  // 连续 invoke 超时 → degraded,让弱网不再表现为「界面不动 + 每次操作干等超时」。
   const hostUnresponsive = useSyncExternalStore(
     unresponsiveDevicesStore.subscribe,
     () => (deviceId ? unresponsiveDevicesStore.getSnapshot().has(deviceId) : false),
   );
+  const hostIdentityUntrusted = useSyncExternalStore(
+    untrustedTransportDevicesStore.subscribe,
+    () => (deviceId ? untrustedTransportDevicesStore.getSnapshot().has(deviceId) : false),
+  );
 
   if (!deviceId) return 'local';
-  const directReady = directReadyFor === deviceId;
-  return deriveRemoteConnectionStatus(isSharedTaskPeer(deviceId) || directReady ? 'online' : linkStatus,
-    hostOnline || directReady, hostUnresponsive);
+  const directReady = !sharedPeer && snapshot.directDataDeviceIds.has(deviceId);
+  return deriveRemoteConnectionStatus(
+    sharedPeer || directReady ? 'online' : snapshot.linkStatus,
+    hostOnline || directReady,
+    hostUnresponsive,
+    hostIdentityUntrusted,
+  );
 }

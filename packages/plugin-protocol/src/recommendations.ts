@@ -1,6 +1,5 @@
 import { GHOST_LOCALES, type GhostLocale } from './locales.js';
 
-/** Optional author content, never a capability grant or a model system instruction. */
 export interface GhostRecommendation {
   id: string;
   label: string;

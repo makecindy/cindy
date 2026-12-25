@@ -124,7 +124,6 @@ export function LocalAgentSection() {
       title={t(localAgentSettings.connections.titleKey)}
       aria-busy={loading || Boolean(revoking) || Boolean(saving)}
     >
-      {/* 每个连接一张卡片：撤销和它下面的开关属于同一个应用。 */}
       {developer && (
         <SettingsCard>
           <SettingsRow

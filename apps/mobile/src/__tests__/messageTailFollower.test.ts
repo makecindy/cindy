@@ -46,7 +46,7 @@ describe('one mobile tail follower', () => {
     const h = harness();
     h.snapshot.metrics.offsetY = 1800;
     h.follower.requestEnd(false);
-    h.follower.reconcile(); // The entry animation and layout share the same pending check.
+    h.follower.reconcile();
     vi.advanceTimersByTime(200);
     expect(h.seekEnd).toHaveBeenCalledExactlyOnceWith(false);
     expect(h.correctOffset).toHaveBeenCalledExactlyOnceWith(1200);
@@ -99,7 +99,6 @@ describe('one mobile tail follower', () => {
     let pending = true;
     let cancelled = false;
     h.seekEnd.mockReturnValue(seek.promise);
-    // Like LegendList, an offset command cancels a queued last-index command.
     h.correctOffset.mockImplementation((offset) => {
       if (pending) cancelled = true;
       h.snapshot.metrics.offsetY = offset;
@@ -111,7 +110,6 @@ describe('one mobile tail follower', () => {
     await vi.advanceTimersByTimeAsync(1000);
     expect(h.correctOffset).not.toHaveBeenCalled();
     expect(cancelled).toBe(false);
-    // Completing the seek exposes the real tail, but its estimated landing still overshoots.
     pending = false;
     h.snapshot.metrics = { contentHeight: 3000, viewportHeight: 800, offsetY: 2800 };
     seek.resolve();

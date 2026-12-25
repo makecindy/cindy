@@ -19,7 +19,6 @@ import { buildLocalSkillRoute, findLocalSkillRouteEntry } from './lib/localRoute
 import { buildMarketSkillRoute, skillDetailCatalog, skillDetailLocalParams, skillDetailReturnRoute, withSkillDetailReturn } from './lib/detailRoutes';
 import { marketLocalCopies } from './lib/marketLocalCopies';
 
-/** Both list entry points resolve identity here; content readers retain their own authority. */
 export function SkillhubDetailRoute() {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -56,7 +55,6 @@ export function SkillhubDetailRoute() {
     return () => { cancelled = true; };
   }, [remoteName, catalogScope, targetKey, owner, revision, showingMarket]);
 
-  // A same-name market record is not an association for an unregistered local author folder.
   const info = remote?.key === targetKey && remote.info
     && (search.has('remote') || explicitLocal?.registryEntry || remote.info.isCreator === true)
     ? remote.info : null;

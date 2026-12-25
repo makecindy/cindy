@@ -4,9 +4,7 @@ import { outboxItemAttachments, type MobileOutboxItem } from '@/session/sessionO
 export interface SentMessageImagePreview {
   attachmentId: string;
   name: string;
-  /** Reference used to find the retained local thumbnail. */
   sourceRef: string;
-  /** Latest reference observed under this attachment ID, including host materialization. */
   currentSourceRef?: string;
   sha256?: string;
   uri: string | null;
@@ -20,18 +18,14 @@ export type GetSentMessageImagePreview = (
 
 const messageKey = (sessionId: string, clientId: string) => JSON.stringify([sessionId, clientId]);
 
-/** Known attachments keep their identity when a queue edit changes their position. */
 export const sentImageGalleryKey = (clientId: string, attachmentId: string): string => `${clientId}-attachment:${attachmentId}`;
 
-/** Live sends retain their identity; only departed messages count toward the history budget. */
 export function pruneSentMessageImagePreviews(
   previews: SentMessageImagePreviews,
   sessionId: string,
   liveClientIds: ReadonlySet<string> = new Set(),
   previousLiveClientIds: ReadonlySet<string> = liveClientIds,
 ): void {
-  // A freshly handed-off message is recent history, even if it waited in the queue
-  // longer than 64 completed sends. Preserve its bridge while formal history mounts.
   for (const clientId of previousLiveClientIds) {
     if (liveClientIds.has(clientId)) continue;
     const key = messageKey(sessionId, clientId);
@@ -51,7 +45,6 @@ export function pruneSentMessageImagePreviews(
   }
 }
 
-/** Presentation-only attachment identities, with optional local pixels for immediate previews. */
 export function rememberSentMessageImagePreviews(
   previews: SentMessageImagePreviews,
   sessionId: string,
@@ -66,7 +59,6 @@ export function rememberSentMessageImagePreviews(
   const images = attachments.filter((attachment) => attachment.category === 'image').map((attachment) => {
     const uri = previewOf(attachment);
     const prior = previous?.find((entry) => entry?.attachmentId === attachment.id);
-    // Preserve the outbox identity through URL materialization; a replaced file ID cannot inherit it.
     const galleryImageKey = galleryKeyOf?.(attachment) ?? prior?.galleryImageKey;
     const currentSourceRef = attachment.url ?? attachment.path;
     return { attachmentId: attachment.id, name: attachment.originalName ?? attachment.name,
@@ -75,14 +67,12 @@ export function rememberSentMessageImagePreviews(
       sha256: attachment.sha256, uri: uri || prior?.uri || null,
       ...(galleryImageKey ? { galleryImageKey } : {}) };
   });
-  // Replace the complete snapshot on edit, including removed images and missing previews.
   previews.delete(key);
   if (images.length === 0) return;
   previews.set(key, images);
   pruneSentMessageImagePreviews(previews, sessionId, liveClientIds);
 }
 
-/** Restored rows need the same slot-to-attachment bridge as newly dispatched sends. */
 export function rememberOutboxImagePreviews(
   previews: SentMessageImagePreviews,
   sessionId: string,
@@ -109,8 +99,6 @@ export function getSentMessageImagePreview(
 ): SentMessageImagePreview | undefined {
   const entries = previews.get(messageKey(sessionId, clientId));
   if (attachmentId) return entries?.find((entry) => entry?.attachmentId === attachmentId) ?? undefined;
-  // Formal content omits file IDs. Prove the pixels still match before reusing a local image;
-  // a same-name queue edit on another device must never resurrect the old preview.
   const matches = (entry: SentMessageImagePreview | null | undefined): entry is SentMessageImagePreview => (
     !!entry && entry.name === name && (
       !!sha256 && entry.sha256 === sha256 || (entry.currentSourceRef ?? entry.sourceRef) === sourceRef
@@ -118,8 +106,6 @@ export function getSentMessageImagePreview(
   );
   const indexed = entries?.[imageIndex];
   if (matches(indexed)) return indexed;
-  // Remote queue edits can move an image without updating this local snapshot. Only a unique,
-  // proven content match may reconnect it; ambiguous same-name images cannot share identity.
   const candidates = entries?.filter(matches);
   return candidates?.length === 1 ? candidates[0] : undefined;
 }

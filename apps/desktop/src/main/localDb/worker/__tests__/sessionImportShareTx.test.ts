@@ -5,7 +5,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { tx } from '../opHandlers/tx.js';
 
-/** 覆盖 session.importShare 用到的最小表结构(列名与真实 schema 对齐)。 */
 function createTables(db: Database.Database): void {
   db.exec(`
     CREATE TABLE sessions (
@@ -200,9 +199,27 @@ describe('tx session.importShare', () => {
     expect(messages[2].rewind_at).toBe(1700000000400);
   });
 
+  it('rolls back a peer import and the first attachment grant if the second blob changed', () => {
+    db.exec(`
+      CREATE TABLE media_blobs(hash TEXT PRIMARY KEY, ext TEXT, mime_type TEXT, bytes INTEGER, is_cache INTEGER);
+      CREATE TABLE media_refs(id TEXT PRIMARY KEY, hash TEXT, ref_kind TEXT, ref_id TEXT, origin_session_id TEXT, origin_kind TEXT, created_at INTEGER);
+      INSERT INTO media_blobs VALUES('first', '.png', 'image/png', 80, 0), ('other', '.png', 'image/png', 81, 0);
+      INSERT INTO media_refs VALUES('prior', 'first', 'session-attachment', 'local', 'local', 'user', 1);
+    `);
+    const input = validArgs();
+    const taskImages = ['first', 'other'].map(hash => ({ hash, id: 'ref-' + hash, ext: '.png', mimeType: 'image/png', bytes: 80 }));
+    Object.assign(input.args, { taskImages });
+    expect(() => tx(db, input)).toThrow('MIGRATION_ID_CONFLICT');
+    expect(db.prepare('SELECT id FROM sessions').all()).toEqual([]);
+    expect(db.prepare('SELECT id FROM messages').all()).toEqual([]);
+    expect(db.prepare('SELECT id FROM media_refs').pluck().all()).toEqual(['prior']);
+    taskImages[1].bytes = 81;
+    expect(tx(db, input)).toEqual({ messageCount: 3 });
+    expect(db.prepare('SELECT id FROM media_refs ORDER BY id').pluck().all()).toEqual(['prior', 'ref-first', 'ref-other']);
+  });
+
   it('mid-batch invalid row → zero writes (transaction rollback)', () => {
     const args = validArgs();
-    // 第二条消息缺 content(类型错) → 事务体校验抛错
     (args.args.messages[1] as Record<string, unknown>).content = 42;
     expect(() => tx(db, args)).toThrow();
     expect(db.prepare('SELECT COUNT(*) AS n FROM sessions').get()).toEqual({ n: 0 });
@@ -445,5 +462,64 @@ describe('tx session.importShare', () => {
       .get('new-session-1') as Record<string, unknown>;
     expect(lead.orca_role).toBeNull();
     expect(db.prepare('SELECT COUNT(*) AS n FROM orca_teams').get()).toEqual({ n: 0 });
+  });
+
+  it('imports multi-batch messages atomically in batched SQL statements and rolls back on tail-batch failure', () => {
+    const args = validArgs();
+    args.args.messages = Array.from({ length: 425 }, (_, i) => ({
+      id: `mb-${i}`,
+      clientId: `mb-c-${i}`,
+      role: i % 2 === 0 ? 'user' : 'assistant',
+      content: JSON.stringify(`body-${i}`),
+      toolUseId: null,
+      agentMeta: null,
+      agentKind: 'cc',
+      createdAt: 1700000000000 + i,
+      rewindAt: null,
+    }));
+    const insertRunCounts: number[] = [];
+    const origPrepare = db.prepare.bind(db);
+    const prepareSpy = ((sql: string) => {
+      const stmt = origPrepare(sql);
+      if (/^\s*INSERT\s+INTO\s+messages\b/i.test(sql)) {
+        const origRun = stmt.run.bind(stmt);
+        stmt.run = ((...params: unknown[]) => {
+          insertRunCounts.push(params.length);
+          return origRun(...params);
+        }) as typeof stmt.run;
+      }
+      return stmt;
+    }) as typeof db.prepare;
+    db.prepare = prepareSpy;
+    try {
+      expect(tx(db, args)).toEqual({ messageCount: 425 });
+    } finally {
+      db.prepare = origPrepare;
+    }
+    expect(insertRunCounts).toHaveLength(3);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM messages WHERE session_id = ?').get('new-session-1')).toEqual({
+      n: 425,
+    });
+
+    const failing = validArgs();
+    failing.args.session.id = 'new-session-rollback';
+    failing.args.messages = Array.from({ length: 425 }, (_, i) => ({
+      id: `rb-${i}`,
+      clientId: `rb-c-${i}`,
+      role: 'assistant',
+      content: i === 410 ? (42 as unknown as string) : JSON.stringify(`body-${i}`),
+      toolUseId: null,
+      agentMeta: null,
+      agentKind: 'cc',
+      createdAt: 1700000000000 + i,
+      rewindAt: null,
+    }));
+    expect(() => tx(db, failing)).toThrow();
+    expect(db.prepare('SELECT COUNT(*) AS n FROM sessions WHERE id = ?').get('new-session-rollback')).toEqual({
+      n: 0,
+    });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM messages WHERE session_id = ?').get('new-session-rollback')).toEqual({
+      n: 0,
+    });
   });
 });

@@ -74,7 +74,6 @@ describe('Bot Profile versioning', () => {
       model: 'stale',
       harness: 'claude',
     });
-    // 2026-11-26 单模型决定：旧端的多条路由只保留第一条。
     expect(next.modelChain).toHaveLength(1);
     expect(next.modelChainOverride).toHaveLength(1);
     expect(next).toMatchObject({
@@ -95,11 +94,6 @@ describe('Bot Profile versioning', () => {
   });
 });
 
-/**
- * 性别与 userContextSource 同款,住在档案 JSON 里而不是自己一列。它必须能穿过
- * 每一次能力更新活下来 —— 否则用户在设置里动一下工具开关,阵容里那个「她」就
- * 悄悄变回按名字称呼(2026-08-21 实机发现渲染层传了性别、主进程根本没接)。
- */
 describe('角色性别随档案存活', () => {
   it('更新能力时保留已有性别', () => {
     const next = mergeBotProfileCapabilities({
@@ -131,8 +125,6 @@ it('distinguishes model selections from identity and capability-only refreshes',
 });
 
 
-// 2026-11-09: the teammate task model setting is retired. A profile that still carries one (even a
-// damaged one) loads and saves; the value stays as it is for an older computer (cloud carry-over).
 describe('retired task model', () => {
   it('keeps a stored value opaque without validating it or changing the model selection', () => {
     const before = { modelChainOverride: null, model: 'primary' };

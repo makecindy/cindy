@@ -30,22 +30,22 @@ describe('capture background activity is isolated from the chat window', () => {
 });
 
 describe('remote desktop state polling', () => {
-  // Regression: plugin live screens reused the desktop lease and showed a false
-  // desktop-control warning. The notice is now only the desktop overlay, decided
-  // by syncControlledOverlay; the in-app banner and its `active` state are gone.
-  // Unit: run the production decision with the same active lease, with and
-  // without a plugin session; real desktop viewing/control must remain visible.
   it.each([false, true])(
     'excludes plugin screens from the desktop notice (controlling=%s)',
     (controlling) => {
       const active = { peer: 'other-computer', controlling };
       for (const liveSession of [null, {}]) {
         const update = vi.fn();
+        const standbyPrivacyOwner = {};
+        const setLocalPrivacyScreenActive = vi.fn();
         compile(
           between(source, 'function syncControlledOverlay', 'let displayAwake') +
             'syncControlledOverlay();',
           {
             remoteDesktop: { state: active, displayId: '1' },
+            getActiveRemoteDaemonBridge: () => null,
+            standbyPrivacyOwner,
+            setLocalPrivacyScreenActive,
             x11LocalCapture: false,
             supportsNativePrivacyScreen: () => true,
             liveSession,
@@ -54,13 +54,13 @@ describe('remote desktop state polling', () => {
             controlledOverlay: { update },
           },
         );
+        expect(setLocalPrivacyScreenActive).toHaveBeenCalledExactlyOnceWith(standbyPrivacyOwner, false);
         expect(update).toHaveBeenCalledWith(
           liveSession ? null : { displayId: '1', ...active, name: 'Mac' },
         );
       }
     },
   );
-  // Unit: the mounted settings page requests service status even while its row is hidden.
   it('checks fresh Windows status only when explicitly requested for an enabled desktop', async () => {
     let enabled = true;
     const readWindowsDesktopSupport = vi.fn(async () => 'ready');
@@ -75,6 +75,7 @@ describe('remote desktop state polling', () => {
       DESKTOP_LOCAL: { STATE: 'state' },
       assertTrustedAppRendererEvent,
       readDeviceLinkSettings: () => ({ remoteDesktopEnabled: enabled }),
+      getActiveRemoteDaemonBridge: () => null,
       remoteDesktop: { state: null },
       liveSession: null,
       controlledOverlay: { visible: false },

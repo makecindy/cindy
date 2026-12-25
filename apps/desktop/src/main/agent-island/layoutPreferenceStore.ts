@@ -1,6 +1,7 @@
 import { app } from 'electron';
 import fs from 'node:fs';
 import path from 'node:path';
+import { readAttachedFallbackJson } from '../attachedClientDataCore.js';
 
 import { createLogger } from '../logger.js';
 import type { AgentIslandLayoutPreference, AgentIslandDisplayIdentity } from './geometry.js';
@@ -25,10 +26,6 @@ const DEFAULTS: AgentIslandLayoutSettings = {
 
 let cached: AgentIslandLayoutSettings | null = null;
 
-/**
- * Stores per-display Agent Island placement and sizing outside the renderer so
- * the native helper can restore the same compact/expanded geometry after restart.
- */
 function settingsFilePath(): string {
   return path.join(app.getPath('userData'), 'agent-island-layout-settings.json');
 }
@@ -122,6 +119,11 @@ function readSettings(): AgentIslandLayoutSettings {
       cached = normalize(parsed);
       return cached;
     }
+    const fallback = readAttachedFallbackJson(file, 'agent-island-layout-settings.json', 256 * 1024);
+    if (fallback !== undefined) {
+      cached = normalize(fallback);
+      return cached;
+    }
   } catch (error) {
     log.warn('agent island layout settings read failed; falling back to defaults', {
       error: error instanceof Error ? error.message : String(error),
@@ -130,7 +132,6 @@ function readSettings(): AgentIslandLayoutSettings {
     try {
       fs.unlinkSync(file);
     } catch {
-      // no-op
     }
   }
   cached = { ...DEFAULTS };
@@ -176,14 +177,6 @@ export function writeAgentIslandLayoutPreference(
   writeAgentIslandLayoutPreferences(next, detachedPreferences);
 }
 
-/**
- * Replaces the complete per-display snapshot in one atomic file write.
- *
- * Display ids can be exchanged when macOS re-enumerates monitors. Updating
- * those entries one by one would overwrite the destination key before the
- * source preference is moved, so migrations must publish the final map as a
- * single snapshot.
- */
 export function writeAgentIslandLayoutPreferences(
   preferences: Map<number, AgentIslandLayoutPreference>,
   detachedPreferences: readonly AgentIslandLayoutPreference[] = readAgentIslandDetachedLayoutPreferences(),

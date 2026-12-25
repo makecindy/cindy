@@ -1,8 +1,3 @@
-/**
- * SSH 部署专用的 Nginx 适配器，只由 root CLI 调用；中转进程本身不加载它。
- * 配置通过 Nginx 自己的 -T 发现，不假定发行版、安装目录或 sites-enabled 布局。
- * 只接管 /api/device-link/ 与自己的 ACME 验证，网站其余配置保留。
- */
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -16,6 +11,8 @@ const HTTP = `${ROOT}/http.conf`;
 const DATA = '/var/lib/cindy-relay';
 const API = '/api/device-link/';
 const CHALLENGE = '/.well-known/acme-challenge/';
+const CHALLENGE_PATTERN = '^/[.]well-known/acme-challenge/';
+const API_PATTERN = '^/api/(?:device-link|agent-net)/';
 const BEGIN = '# BEGIN Cindy relay';
 const END = '# END Cindy relay';
 
@@ -37,18 +34,13 @@ export interface NginxPatch {
 export interface NginxPlan {
   patches: NginxPatch[];
   activatePatches: NginxPatch[];
-  /** 没有 HTTP 站点时，申请证书之前就需要启用验证入口。 */
   httpServer: string | null;
-  /** 新增的 HTTPS 虚拟站点；沿用目标原来的站点内容，仅替换监听地址与证书。 */
   tlsServer: string | null;
   existingCertificate: boolean;
 }
 
-/** 解析语法与位置，不用正则改写任意 Nginx 配置；引号、注释、变量与嵌套块分别处理。 */
 function parse(file: string, source: string): Directive[] {
   const tokens: Array<{ kind: 'word' | '{' | '}' | ';'; value: string; start: number; end: number }> = [];
-  // Diagnostics contain coordinates and a plain directive name, never arguments
-  // (which may contain authorization headers or other private configuration).
   const fail = (reason: string, offset: number, directive?: string): never => {
     const prefix = source.slice(0, offset);
     const line = prefix.split('\n').length;
@@ -144,13 +136,17 @@ function escapeRegex(value: string): string {
 
 function included(pattern: string, files: Map<string, string>, main: string): string[] {
   const absolute = path.posix.resolve(path.posix.dirname(main), pattern);
+  if (absolute.includes('[')) {
+    if (!path.posix.matchesGlob) throw new Error('Cannot safely expand the Nginx include pattern');
+    return [...files.keys()].filter((file) => path.posix.matchesGlob(path.posix.normalize(file), absolute));
+  }
   const match = new RegExp(
     `^${absolute
       .split('*')
-      .map((part) => part.split('?').map(escapeRegex).join('.'))
-      .join('.*')}$`,
+      .map((part) => part.split('?').map(escapeRegex).join('[^/]'))
+      .join('[^/]*')}$`,
   );
-  return [...files.keys()].filter((file) => match.test(file));
+  return [...files.keys()].filter((file) => match.test(path.posix.normalize(file)));
 }
 
 function children(nodes: Directive[], files: Map<string, string>, main: string, seen: string[] = []): Directive[] {
@@ -169,7 +165,6 @@ function listens(node: Directive, port: number, files: Map<string, string>, main
 
 function serverListeners(node: Directive, files: Map<string, string>, main: string): Directive[] {
   const declared = children(node.children ?? [], files, main).filter((d) => d.name === 'listen');
-  // 本适配器管理 root Nginx；没有 listen 的 server 原本就隐式监听 *:80。
   return declared.length ? declared : [{ ...node, name: 'listen', args: ['80'] }];
 }
 
@@ -208,9 +203,6 @@ function destinations(servers: Directive[], port: number, addresses: string[], f
     const v6 = isIP(address) === 6;
     const specific = v6 ? `[${address}]:${port}` : `${address}:${port}`;
     const wildcard = v6 ? `[::]:${port}` : `0.0.0.0:${port}`;
-    // 具体地址优先于通配监听；其他 IP 的站点和默认归属不能参与本次修改。
-    // 公网地址可能经 NAT 映射；该端口尚无同族 socket 时用通配监听，不绑定公网 IP。
-    // 已有其他具体地址时保留隔离，避免热重载新增通配 socket 与现有绑定冲突。
     const hasFamily = [...groups.keys()].some((socket) => socket.startsWith('[') === v6);
     const group = groups.get(specific) ?? groups.get(wildcard) ?? { endpoint: hasFamily ? specific : wildcard, entries: [] };
     targets.set(group.endpoint, group);
@@ -242,7 +234,6 @@ function selected(
     ),
   );
   if (wildcard.length) {
-    // Nginx 在通配符中选最长名字；不擅自猜测 PCRE 的匹配结果。
     const score = (s: Directive) => Math.max(...names(s).map((n) => n.length));
     const longest = Math.max(...wildcard.map(score));
     return wildcard.filter((s) => score(s) === longest);
@@ -259,6 +250,106 @@ function selected(
 
 function marked(text: string): string {
   return `${BEGIN}\n${text}\n${END}`;
+}
+
+function redirectsPlainHttp(node: Directive, files: Map<string, string>, main: string): boolean {
+  if (node.name !== 'if') return false;
+  const condition = /^\(\s*\$(scheme|https|http_x_forwarded_proto)\s+(!?=)\s+([^\s$()]*)\s*\)$/.exec(node.args.join(' '));
+  if (!condition) return false;
+  const [, variable, operator, value] = condition;
+  const actual = variable === 'scheme' ? 'http' : '';
+  if (operator === '=' ? actual !== value : actual === value) return false;
+  return children(node.children ?? [], files, main).some(
+    (d) => d.name === 'return' && /^(?:30[12378]$|https?:\/\/|\$scheme)/.test(d.args[0]),
+  );
+}
+
+function usesOwnCaptures(node: Directive): boolean {
+  const direct = (args: string[]) => args.every((arg) => !/\$(?![1-9])/.test(arg));
+  if (node.name === 'rewrite') return direct(node.args.slice(1));
+  if (node.children?.length !== 1) return false;
+  const [handler] = node.children;
+  if (handler.children || !direct(handler.args)) return false;
+  if (node.name === 'if') {
+    return handler.name === 'return' && /^\(\s*\$\w+\s+~\*?\s+/.test(node.args.join(' '));
+  }
+  if (node.name !== 'location' || !['return', 'alias'].includes(handler.name)) return false;
+  const [modifier] = node.args;
+  return node.args.length === 1 ? modifier.startsWith('~') : node.args.length === 2 && ['~', '~*'].includes(modifier);
+}
+
+function readsPriorCaptures(
+  directives: Directive[],
+  redirect: Directive,
+  http: Directive[],
+  files: Map<string, string>,
+  main: string,
+): boolean {
+  const references = new Set<string>();
+  const reads = (arg: string): boolean => {
+    for (const [, name] of arg.matchAll(/\$\{?(\w+)/g)) {
+      if (/^[1-9]/.test(name)) return true;
+      references.add(name.toLowerCase());
+    }
+    return false;
+  };
+  const limitKeys = new Map<string, string>();
+  const logFormats = new Map<string, string[]>();
+  const producers = new Map<string, Directive>();
+  for (const node of http) {
+    if (node.name === 'log_format' && node.args.length > 1) {
+      logFormats.set(node.args[0].toLowerCase(), node.args.slice(1));
+    }
+    if (node.name === 'limit_req_zone' || node.name === 'limit_conn_zone') {
+      const zone = node.args.slice(1).find((arg) => arg.startsWith('zone='))?.match(/^zone=(.+):[^:]+$/)?.[1];
+      if (zone) limitKeys.set(zone, node.args[0]);
+    }
+    if ((node.name === 'map' || node.name === 'split_clients') && node.args.length === 2) {
+      producers.set(node.args[1].replace(/^\$\{?|\}$/g, '').toLowerCase(), node);
+    }
+  }
+  const scan = (node: Directive, seen: string[] = []): boolean => {
+    const scoped = !seen.length && usesOwnCaptures(node);
+    if (scoped && node.name === 'rewrite') return false;
+    if (node.name === 'limit_req' || node.name === 'limit_conn') {
+      const zone = node.name === 'limit_conn' ? node.args[0] : node.args.find((arg) => arg.startsWith('zone='))?.slice(5);
+      if (zone && reads(limitKeys.get(zone) ?? '')) return true;
+    }
+    if (node.name === 'access_log' && node.args[0] !== 'off') {
+      const format = node.args[1]?.toLowerCase();
+      if (format && logFormats.get(format)?.some(reads)) return true;
+    }
+    if (node.args.some(reads)) return true;
+    if (scoped || !node.children) return false;
+    const ancestors = [...seen, node.file];
+    return children(node.children, files, main, ancestors).some((child) => scan(child, ancestors));
+  };
+  for (const node of directives) {
+    if (node.start < redirect.start && ['if', 'set', 'rewrite', 'return', 'break'].includes(node.name)) continue;
+    if (scan(node)) return true;
+  }
+  const headerMode = directives.find((node) => node.name === 'add_header_inherit')?.args[0]
+    ?? http.find((node) => node.name === 'add_header_inherit')?.args[0];
+  const inheritHeaders = headerMode === 'merge' || (headerMode !== 'off' && !directives.some((node) => node.name === 'add_header'));
+  const local = new Set(directives.map((node) => node.name));
+  for (const node of http) {
+    if (node.children || ['log_format', 'limit_req_zone', 'limit_conn_zone'].includes(node.name)) continue;
+    if (node.name === 'add_header' && !inheritHeaders) continue;
+    if (['root', 'limit_req', 'limit_conn', 'access_log', 'proxy_set_header'].includes(node.name) && local.has(node.name)) continue;
+    if (scan(node)) return true;
+  }
+  for (const name of references) {
+    const source = producers.get(name);
+    if (!source?.children) continue;
+    if (reads(source.args[0])) return true;
+    if (source.name !== 'map') continue;
+    for (const entry of children(source.children, files, main)) {
+      const prefix = files.get(entry.file)?.slice(entry.start, entry.start + 2) ?? '';
+      if (entry.name.startsWith('~') && !/^["']?\\/.test(prefix)) continue;
+      if (entry.args.some(reads)) return true;
+    }
+  }
+  return false;
 }
 
 function location(port: number, tls: boolean): string {
@@ -292,7 +383,6 @@ function location(port: number, tls: boolean): string {
 }`;
 }
 
-/** 从实际启用的文件生成最小补丁。before/after 也是卸载时的逆补丁，不还原整份旧文件覆盖用户后续修改。 */
 export function planNginx(options: {
   main: string;
   files: Map<string, string>;
@@ -300,7 +390,6 @@ export function planNginx(options: {
   port: number;
   challengePort: number;
   ipv6: boolean;
-  /** 现有 HTTPS 已由宿主验证信任、地址和有效期时，直接沿用其证书管理。 */
   existingCertificate: boolean;
   certificateNames: (files: string[]) => string[];
   resolvedAddresses?: string[];
@@ -309,7 +398,8 @@ export function planNginx(options: {
   if (!/^[a-zA-Z0-9.:-]+$/.test(address)) throw new Error('Invalid relay address');
   const http = parse(main, files.get(main) ?? '').find((d) => d.name === 'http' && d.children);
   if (!http) throw new Error('Nginx HTTP configuration not found');
-  const servers = children(http.children!, files, main).filter((d) => d.name === 'server' && d.children);
+  const httpDirectives = children(http.children!, files, main);
+  const servers = httpDirectives.filter((d) => d.name === 'server' && d.children);
   const addresses = options.resolvedAddresses ?? (isIP(address) ? [address] : ['0.0.0.0']);
   if (!addresses.length || addresses.some((ip) => !isIP(ip))) throw new Error('Relay address did not resolve to an IP');
   const httpSockets = destinations(servers, 80, addresses, files, main);
@@ -331,8 +421,6 @@ export function planNginx(options: {
   };
   insert(http, `include ${HTTP};`);
 
-  // 用整个目标 server 作定位锚点，不能只替换常见的 “server {” 或相同的 return 语句。
-  // 展开其直接 include 后仅修改该站点，避免改到多站点共用的片段。
   const versions = new Map<string, string>();
   const patchServer = (server: Directive, transform: (body: string) => string, deferred = false) => {
     const key = `${server.file}:${server.start}`;
@@ -356,16 +444,29 @@ export function planNginx(options: {
       after,
     });
   };
+  const exemptRedirect = (body: string, directives: Directive[], d: Directive, pattern: string): string => {
+    const replace = (rule: string) => body.slice(0, d.start) + rule + body.slice(d.end);
+    if (d.name === 'return') return replace(`if ($uri !~ "${pattern}") { ${body.slice(d.start, d.end)} }`);
+    if (d.name !== 'if' || !/^\( ?\$http_x_forwarded_proto != https ?\)$/.test(d.args.join(' '))) return body;
+    const redirect = d.children?.find((child) => child.name === 'return' && child.args[0] === '301');
+    if (!redirect) return body;
+    const proto = '$cindy_relay_forwarded_proto';
+    const captureAtRisk = readsPriorCaptures(directives, d, httpDirectives, files, main);
+    const variableConflict = [...files.values()].some((text) => /\$\{?cindy_relay_forwarded_proto\b/i.test(text));
+    if (d.children?.length !== 1 || captureAtRisk || variableConflict) {
+      throw new Error('Cannot safely preserve the Nginx conditional redirect');
+    }
+    return replace(`set ${proto} $http_x_forwarded_proto;
+if ($uri ~ "${pattern}") { set ${proto} https; }
+if (${proto} != https) { ${body.slice(redirect.start, redirect.end)} }`);
+  };
   const routeApi = (body: string, tls: boolean): string => {
     body = body.replaceAll(`if ($uri !~ "^${CHALLENGE}")`, 'if ($uri !~ "^/(?:api/(?:device-link|agent-net)/|[.]well-known/acme-challenge/)")');
     const directives = parse('body', body);
     if (directives.some((d) => d.name === 'location' && d.args.some((a) => a.startsWith(API) || a === '/api/device-link' || a.startsWith('/api/agent-net')))) {
       throw new Error('The existing site already serves the Cindy relay API path');
     }
-    for (const d of [...directives].reverse()) {
-      if (d.name === 'return')
-        body = body.slice(0, d.start) + `if ($uri !~ "^/api/(?:device-link|agent-net)/") { ${body.slice(d.start, d.end)} }` + body.slice(d.end);
-    }
+    for (const d of directives.reverse()) body = exemptRedirect(body, directives, d, API_PATTERN);
     return `${body}\n${marked(location(port, tls))}\n`;
   };
   let httpServer: string | null = null;
@@ -387,18 +488,24 @@ export function planNginx(options: {
         let fallback = 'try_files $uri =404;';
         const old = oldChallenges[0];
         if (old) {
-          // 常见 Certbot / 宝塔 webroot 保留为 404 fallback，Cindy 不抢走其他客户端的验证文件。
           if (old.children?.some((d) => !['root', 'try_files', 'default_type', 'allow', 'deny', 'add_header'].includes(d.name))) {
             throw new Error('The existing ACME handler cannot be preserved automatically');
           }
           fallback = body.slice(old.open, old.end - 1);
           body = body.slice(0, old.start) + body.slice(old.end);
         }
-        for (const d of [...parse('body', body)].reverse()) {
-          if (d.name === 'return')
-            body = body.slice(0, d.start) + `if ($uri !~ "^${CHALLENGE}") { ${body.slice(d.start, d.end)} }` + body.slice(d.end);
+        body += `\n${marked(`${challenge}\nlocation @cindy_relay_existing_acme { ${fallback} }`)}\n`;
+        const staged = parse('body', body);
+        for (const directive of staged.reverse()) {
+          const rewritten = exemptRedirect(body, staged, directive, CHALLENGE_PATTERN);
+          if (rewritten === body && redirectsPlainHttp(directive, files, main)) {
+            throw new Error(
+              'A server-level Nginx if redirect may block HTTP-01. Move the redirect into a location that excludes /.well-known/acme-challenge/ and retry.',
+            );
+          }
+          body = rewritten;
         }
-        return `${body}\n${marked(`${challenge}\nlocation @cindy_relay_existing_acme { ${fallback} }`)}\n`;
+        return body;
       });
     }
     httpServer =
@@ -417,13 +524,14 @@ export function planNginx(options: {
         body = children(source.children, files, main)
           .map((d) => files.get(d.file)!.slice(d.start, d.end))
           .join('\n');
-      for (const d of [...parse('clone', body)].reverse()) {
+      const directives = parse('clone', body);
+      for (const d of directives.reverse()) {
         if (
           ['listen', 'server_name', ...(relay ? ['ssl_certificate', 'ssl_certificate_key', 'ssl_reject_handshake'] : [])].includes(d.name)
         ) {
           body = body.slice(0, d.start) + body.slice(d.end);
-        } else if (relay && d.name === 'return') {
-          body = body.slice(0, d.start) + `if ($uri !~ "^/api/(?:device-link|agent-net)/") { ${body.slice(d.start, d.end)} }` + body.slice(d.end);
+        } else if (relay && (d.name === 'return' || d.name === 'if')) {
+          body = exemptRedirect(body, directives, d, API_PATTERN);
         } else if (relay && d.name === 'location' && d.args.some((a) => a.startsWith(API) || a.startsWith('/api/agent-net')))
           throw new Error('The default site already serves the relay API path');
       }
@@ -431,19 +539,15 @@ export function planNginx(options: {
     };
     const certificateNames = (server: Directive) => {
       let certificates = children(server.children ?? [], files, main).filter((d) => d.name === 'ssl_certificate');
-      if (!certificates.length) certificates = children(http.children!, files, main).filter((d) => d.name === 'ssl_certificate');
+      if (!certificates.length) certificates = httpDirectives.filter((d) => d.name === 'ssl_certificate');
       return options.certificateNames(certificates.map((d) => path.posix.resolve(path.posix.dirname(main), d.args[0])));
     };
 
-    // 使用独立虚拟站点承载新证书，不能替换多域名网站原有的证书。
-    // 直接访问 IP 的 TLS 客户端常常不发 SNI。IP 证书必须用于默认握手，域名站点仍由 SNI 选择。
-    // 原默认站点若只写 server_name _，从证书补出域名，保留已有 SNI 访问。
     const defaults = new Map(httpsSockets.filter((g) => g.defaultServer).map((g) => [g.endpoint, g.defaultServer!]));
     for (const server of new Set(defaults.values())) {
       patchServer(
         server,
         (body) => {
-          // 托管 include 先登记目标 TLS 名字。保留原块的名字，保护它同时承载的其他 socket 和 HTTP。
           for (const d of [...parse('body', body)].reverse()) {
             const socket = endpoint(d, 443);
             if (!socket || defaults.get(socket) !== server) continue;
@@ -457,7 +561,6 @@ export function planNginx(options: {
       );
     }
     for (const group of httpsSockets) {
-      // 从地址原来会落到的默认站点继承正文，避免把原来通过 IP 打开的网站换成空页。
       const source = selectSocket(group, 443)[0] ?? httpServers[0];
       const body = cloneBody(source, true);
       const defaultFlag = isIP(address) ? ' default_server' : '';
@@ -471,7 +574,6 @@ export function planNginx(options: {
         const names = certificateNames(original).filter(
           (name) => name !== address && !declared.includes(name) && selectSocket(group, 443, name).includes(original),
         );
-        // 只在本次目标 socket 上补出原默认网站的 SNI 名字，不改它在其他 IP 上的名字。
         if (names.length)
           tlsServer =
             (tlsServer ?? '') +
@@ -556,14 +658,12 @@ function write(file: string, text: string | null, mode = 0o600): void {
     const after = fingerprint(text);
     backup.accepted[file] = [...new Set([...backup.accepted[file], after])];
     backup.expected[file] = after;
-    // 恢复凭证必须先于配置落盘；进程在任意一次 rename 前后退出均可识别自己的写入。
     if (transaction?.persistent) atomicWrite(PENDING, JSON.stringify(backup));
   }
   atomicWrite(file, text, mode);
 }
 
 function run(binary: string, args: string[]): string {
-  // Nginx -T 包含用户配置，只在远端内存中处理，错误输出不上传到客户端或日志。
   try {
     return execFileSync(binary, args, {
       encoding: 'utf8',
@@ -588,7 +688,6 @@ function discover(): NginxInstance {
     if (!title.startsWith('nginx: master process ')) continue;
     const binary = fs.readlinkSync(`/proc/${entry}/exe`);
     const args: string[] = [];
-    // -c/-p are paths; flags injected with -g are deliberately not executed as shell text.
     for (const flag of ['-c', '-p']) {
       const match = new RegExp(`(?:^|\\s)${flag}\\s+(?:"([^"]+)"|'([^']+)'|(\\S+))`).exec(title);
       if (match) args.push(flag, match[1] ?? match[2] ?? match[3]);
@@ -600,7 +699,6 @@ function discover(): NginxInstance {
 }
 
 function reload(nginx: NginxInstance): void {
-  // 重启后 PID 会变化；每次重新定位同一安装，不能把旧 PID 当作 Nginx 的身份。
   const current = discover();
   if (current.binary !== nginx.binary || JSON.stringify(current.args) !== JSON.stringify(nginx.args))
     throw new Error('Nginx installation changed; previous configuration retained');
@@ -628,7 +726,6 @@ function snapshot(files: string[], previous: Saved | null): Snapshot {
 }
 
 function restore(saved: Snapshot): void {
-  // 申请证书可能持续数分钟。若期间管理员改过站点，保留备份并停止，不能覆盖这些新修改。
   for (const f of saved.files) {
     const accepted = transaction?.backup.accepted[f.file] ?? saved.accepted[f.file];
     if (!accepted?.includes(fingerprint(read(f.file)))) throw new Error('Nginx configuration changed during deployment; backup retained');
@@ -665,7 +762,6 @@ function httpConfig(state: Saved, certDir?: string): string {
   return map + (state.httpServer ?? '') + (certDir ? (state.tlsServer ?? '').replaceAll('__CINDY_CERT__', certDir) : '');
 }
 
-/** root-only CLI 生命周期。客户端不传配置文件路径、命令或证书内容。 */
 export function manageNginx(
   action: string,
   options: {
@@ -715,7 +811,6 @@ function manageLocked(
   port?: number;
   challengePort?: number;
 } {
-  // SSH 中断留下的事务在下一次部署自动恢复，不要求用户手动清理配置。
   if ((action === 'prepare' || action === 'remove') && read(PENDING)) manageLocked('rollback', {});
   if (action === 'renew' && read(PENDING)) return {};
   const saved = JSON.parse(read(STATE) ?? 'null') as Saved | null;
@@ -727,7 +822,6 @@ function manageLocked(
     const main = names[0];
     if (!main) throw new Error('Nginx active configuration not found');
     const files = new Map(names.filter((f) => f !== HTTP).map((f) => [f, read(f)!]));
-    // 升级时先在内存撤销上次补丁，再按当前站点重新生成；用户对其他配置的修改继续保留。
     if (saved)
       for (const p of [...saved.patches].reverse()) {
         const text = files.get(p.file);
@@ -771,7 +865,6 @@ function manageLocked(
           return names.length ? names : cn ? [cn] : [];
         }),
     });
-    // 尚无证书时不能提前改动现有 HTTPS 站点的证书引用；activate 才提交这些补丁。
     const snapshotFiles = [
       ...plan.patches.map((p) => p.file),
       ...plan.activatePatches.map((p) => p.file),
@@ -844,7 +937,6 @@ function manageLocked(
       reload(saved.nginx);
       throw error;
     }
-    // ROOT 是此适配器创建的固定私有目录，绝不递归清理 Nginx 的站点或证书目录。
     fs.rmSync(ROOT, { recursive: true, force: true });
     return {};
   }
@@ -868,7 +960,6 @@ function manageLocked(
   try {
     write(`${certDir}/fullchain.pem`, material.cert);
     write(`${certDir}/key.pem`, material.key);
-    // 一代证书放在同一私有目录；配置一次性指向新一代，不能出现新 key 配旧 cert。
     if (!saved.certDir) {
       for (const patch of saved.activatePatches) {
         replacePatches([patch], false);

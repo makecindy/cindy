@@ -59,8 +59,6 @@ describe('useCompactionSettings', () => {
     vi.useRealTimers();
   });
 
-  // Unit: the real deferred write also reports refusal when settings unmount
-  // before its debounce ends. The old unmount branch discarded the error.
   it('reports a refused compaction write when settings close', async () => {
     const errorToast = vi.spyOn(toast, 'error').mockImplementation(() => undefined as never);
     vi.stubGlobal('electronAPI', {

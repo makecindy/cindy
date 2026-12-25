@@ -1,4 +1,3 @@
-/** Local picker failures; directory paths never travel in the error payload. */
 export const WRITABLE_DIRECTORY_GRANT_ERROR_CODES = [
   'WRITABLE_DIRECTORY_AUTHORIZATION_REQUIRED',
   'WRITABLE_DIRECTORY_TARGET_CHANGED',

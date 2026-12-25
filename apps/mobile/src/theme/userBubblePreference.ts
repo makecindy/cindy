@@ -8,7 +8,6 @@ import {
 import { useTheme } from "./ThemeProvider";
 import type { ThemeColors, ThemeMode } from "./tokens";
 
-/** 气泡里实际会画出的文字色(正文、次要、弱提示、行内代码);底色按它们收敛到可读。 */
 export function resolveMobileUserBubbleColors(
   preference: UserBubblePreference,
   mode: ThemeMode,

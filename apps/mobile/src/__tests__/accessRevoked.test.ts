@@ -151,7 +151,6 @@ describe('撤权与「设备无响应」熔断的竞态(review P1)', () => {
     const dev = 'revoke-race-dev';
     clearDeviceAccessRevoked(dev);
     markDeviceAccessRevoked(dev);
-    // link-close(revoked) 后,撤权前发出的在途请求陆续超时——不应计入熔断
     for (let i = 0; i < 5; i++) {
       const probe = acquireDeviceSendSlot(dev);
       settleDeviceSend(dev, probe, 'timeout');

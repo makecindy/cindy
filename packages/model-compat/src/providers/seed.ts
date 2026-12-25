@@ -1,4 +1,3 @@
-/** Cindy provider policies, consolidated from codex-proxy-host. Route selection stays in the host. */
 import { isPlainObject } from "../object";
 
 export function seedToolChoiceReferencesRemovedTool(
@@ -29,8 +28,6 @@ export function sanitizeByteDanceSeedTools(body: Record<string, unknown>): Recor
       continue;
     }
     if (tool.type === 'web_search') {
-      // Seed cannot represent Codex's cache-only search policy. Dropping the
-      // tool preserves the caller's explicit prohibition on live web access.
       if (tool.external_web_access === false) {
         changed = true;
         continue;
@@ -58,13 +55,14 @@ export function sanitizeByteDanceSeedTools(body: Record<string, unknown>): Recor
 
 export function stripEmptyResponseMessage(item: unknown): { item: unknown; changed: boolean } | null {
   if (!isPlainObject(item) || item.type !== 'message') return { item, changed: false };
-  if (item.content === '') return null;
+  if (typeof item.content === 'string' && item.content.trim().length === 0) return null;
   if (!Array.isArray(item.content)) return { item, changed: false };
 
   const content = item.content.filter((part) => !(
     isPlainObject(part) &&
     (part.type === 'input_text' || part.type === 'output_text') &&
-    part.text === ''
+    typeof part.text === 'string' &&
+    part.text.trim().length === 0
   ));
   if (content.length === 0) return null;
   return content.length === item.content.length

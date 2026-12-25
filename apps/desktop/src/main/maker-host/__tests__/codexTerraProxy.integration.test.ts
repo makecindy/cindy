@@ -1,11 +1,3 @@
-/**
- * Regression: Codex may report Ultra/Fast while the Desktop proxy changes or
- * drops the outgoing effort or priority tier. The smallest failing input is a
- * Terra request on the official API route with both options selected.
- * E2E tier: native Codex, the real Desktop proxy and a loopback API;
- * no account or paid inference. The maker-core test bypasses the Desktop proxy,
- * while the existing proxy unit suite does not start a real Codex process.
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -47,14 +39,9 @@ describe.skipIf(!binary)('native Terra Ultra and Fast through the Cindy proxy', 
   it.each([
     { model: 'gpt-5.6-terra', effort: 'max', declareFastMode: false, mode: 'task', ultrafast: false },
     { model: 'gpt-6.1-terra', effort: 'xhigh', declareFastMode: false, mode: 'task', ultrafast: false },
-    // #12423 integration: exact model missing from native discovery, one Fast
-    // request and one Standard control through the real Desktop proxy.
     { model: 'gpt-6.2-sol', effort: 'medium', declareFastMode: true, mode: 'task', ultrafast: false },
     { model: 'gpt-6.2-astra', effort: 'medium', declareFastMode: true, mode: 'task', ultrafast: false },
-    // Review has a dedicated host without a context-window override.
     { model: 'gpt-6.2-sol', effort: 'medium', declareFastMode: true, mode: 'review', ultrafast: false },
-    // #12423: each official Ultrafast model must reach the proxy after the
-    // production catalog builder fills the missing native tier.
     ...['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-astra', 'gpt-6.1-sol'].map(model => ({
       model, effort: 'medium', declareFastMode: true, mode: 'task', ultrafast: true,
     })),
@@ -137,8 +124,6 @@ describe.skipIf(!binary)('native Terra Ultra and Fast through the Cindy proxy', 
         HTTP_PROXY: 'http://127.0.0.1:9', HTTPS_PROXY: 'http://127.0.0.1:9', ALL_PROXY: 'http://127.0.0.1:9',
         NO_PROXY: '127.0.0.1,localhost' };
       const review = mode === 'review';
-      // Keep all network traffic on loopback. Resolve capabilities separately
-      // against an official route before redirecting the test's transport.
       const capabilityProvider = buildUserProvider({
         id: provider.id, name: provider.name, runtimes: { codex: {
           baseUrl: 'https://api.openai.com/v1', models: [{ id: model, name: model }],

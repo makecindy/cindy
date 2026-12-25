@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { SsrFBlockedError } from '@cindy/browser-control-runtime/ssrf-runtime';
@@ -145,6 +146,44 @@ describe('media download approval and network recovery', () => {
     },
   );
 
+  it('asks again only when URL credentials change within a turn', async () => {
+    const ctx = context();
+    await download(ctx, 'https://user:secret@known.example.com/video');
+    await download(ctx, 'https://user:secret@known.example.com/other');
+    expect(ctx.confirm).toHaveBeenCalledTimes(1);
+    expect(ctx.confirm).toHaveBeenLastCalledWith({ source: 'https://known.example.com', reasons: ['credentials'] });
+    await download(ctx, 'https://user:rotated@known.example.com/video');
+    await download(ctx, 'https://other:secret@known.example.com/video');
+    expect(ctx.confirm).toHaveBeenCalledTimes(3);
+    await download(ctx, 'https://user:rotated@known.example.com/video');
+    expect(ctx.confirm).toHaveBeenCalledTimes(3);
+  });
+
+  it('approval keys carry no value derived from URL credentials', async () => {
+    const first = context();
+    const second = context();
+    const raw = 'http://user:test-password@127.0.0.1:8080/video';
+    mocks.fetch.mockReset()
+      .mockRejectedValueOnce(new SsrFBlockedError('private network'))
+      .mockImplementation(async (_url, _init, gate) => { await gate(); return response(); });
+    await download(first, raw);
+    mocks.fetch.mockReset()
+      .mockRejectedValueOnce(new SsrFBlockedError('private network'))
+      .mockImplementation(async (_url, _init, gate) => { await gate(); return response(); });
+    await download(second, raw);
+    const keys = [...first.approvals!, ...second.approvals!];
+    expect(keys.some((key) => key.startsWith('network:'))).toBe(true);
+    expect(keys.some((key) => key.includes(':credentials:'))).toBe(true);
+    const derived = ['test-password', 'user:test-password', raw, new URL(raw).href].flatMap((value) =>
+      ['md5', 'sha1', 'sha256', 'sha512'].map((algorithm) => createHash(algorithm).update(value).digest('hex')));
+    for (const key of keys) {
+      expect(key).not.toContain('test-password');
+      for (const digest of derived) expect(key).not.toContain(digest);
+    }
+    expect([...first.approvals!].filter((key) => key.includes(':credentials:')))
+      .not.toEqual([...second.approvals!].filter((key) => key.includes(':credentials:')));
+  });
+
   it('does not forward URL credentials on a redirect', async () => {
     const ctx = context();
     mocks.fetch.mockResolvedValueOnce(response(null, { status: 302, headers: { location: '/next' } }));
@@ -232,9 +271,6 @@ describe('media download approval and network recovery', () => {
     expect(mocks.release).toHaveBeenCalledOnce();
   });
 
-  // 2026-10-30 线上回归：X 任务的 Seedance 成片连续四次在正好 120 秒失败，字节当时还在以 40 KB/s 到达。
-  // 入口 downloadMediaResult，unit；相邻用例的响应体都瞬时结束，没有覆盖慢速传输。
-  // 最小失败输入：每 20 秒一个分块，持续 5 分钟。
   describe('slow transfers', () => {
     let chunks = 0;
     let end: 'close' | 'stall' = 'close';
@@ -258,7 +294,6 @@ describe('media download approval and network recovery', () => {
       chunks = count;
       end = completion;
     }
-    /** 文件操作全换成内存实现，时序只由假时钟决定；真实磁盘 I/O 跟不上时钟推进，负载高时会拉偏耗时。 */
     async function settle(ctx: MediaDownloadContext) {
       const written: Uint8Array[] = [];
       vi.spyOn(fs, 'mkdtemp').mockResolvedValue('/nonexistent/cindy-media-download');

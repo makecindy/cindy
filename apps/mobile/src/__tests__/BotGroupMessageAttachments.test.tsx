@@ -4,8 +4,16 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ResolveRemoteMediaFn } from '@/session/remoteMedia';
 import { openBrowserAsync } from 'expo-web-browser';
+import { shareAsync } from 'expo-sharing';
+import { downloadRemoteMediaShareTemp } from '@/session/remoteMediaDiskCacheExpo';
+import { chatMessageAttachments, type ChatMessage } from '@/chat/chatServerClient';
+import { Alert, Platform } from 'react-native';
+import { motionDuration } from '@/theme/tokens';
 
-// The shared renderer imports site-video; replace only its native surface.
+vi.mock('react-native-reanimated', async () => ({
+  default: { View: (await import('react-native')).View },
+}));
+
 vi.mock('@/platform/gestureHandler', () => {
   const chain = (): any => new Proxy({}, { get: (_target, key) => key === 'then' ? undefined : () => chain() });
   return { GestureDetector: ({ children }: { children: unknown }) => children, Gesture: { LongPress: chain } };
@@ -16,8 +24,6 @@ vi.mock('expo-modules-core', () => ({
   requireNativeViewManager: () => () => null,
 }));
 vi.mock('@/session/NativeVideoPlayer', () => ({ NativeVideoPlayer: () => null }));
-// Assertions read English copy. Keep the real i18n initializer and English catalog
-// without collecting the eleven unused locale catalogs (most of this file's import time).
 vi.mock('@/i18n/locales/es', () => ({ default: {} }));
 vi.mock('@/i18n/locales/fr', () => ({ default: {} }));
 vi.mock('@/i18n/locales/de', () => ({ default: {} }));
@@ -30,10 +36,7 @@ vi.mock('@/i18n/locales/zh-TW', () => ({ default: {} }));
 vi.mock('@/i18n/locales/ja', () => ({ default: {} }));
 vi.mock('@/i18n/locales/ko', () => ({ default: {} }));
 
-// Keep the real group attachment, AttachmentStrip, MediaPreview and LegendList hooks.
-// Only native surfaces and unrelated viewers are replaced for Node rendering.
 const imageEvents = vi.hoisted(() => new Map<string, { onLoad: (event: unknown) => void; onError: () => void; onDisplay: () => void; transition: number }>());
-// expo-image disk cache contents by cacheKey (what an earlier launch left behind).
 const cachedImagePaths = vi.hoisted(() => new Map<string, string>());
 const nativeTextRoots = vi.hoisted(() => new Map<string, {
   selectable: boolean;
@@ -41,10 +44,18 @@ const nativeTextRoots = vi.hoisted(() => new Map<string, {
   onMenuAction?: (event: { nativeEvent: { target: number; start: number; end: number } }) => void;
   onSideChatMenuAction?: (event: { nativeEvent: { target: number; start: number; end: number } }) => void;
 }>());
+const horizontalScroll = vi.hoisted(() => ({ current: undefined as any }));
 vi.mock('expo-web-browser', () => ({ openBrowserAsync: vi.fn(async () => ({})) }));
 vi.mock('react-native', async () => {
   const React = await import('react');
-  const view = ({ children, testID, accessibilityLabel, onPress, onContextMenu, style, paragraphIndent, paragraphFirstLineIndent }: any) => React.createElement('div', { 'data-testid': testID, 'data-paragraph-indent': paragraphIndent, 'data-first-line-indent': paragraphFirstLineIndent, 'aria-label': accessibilityLabel, onClick: onPress, onContextMenu, style: Object.assign({}, ...[style].flat(Infinity).filter(Boolean)) }, children);
+  const view = ({ children, testID, accessibilityLabel, onPress, onContextMenu, style, paragraphIndent, paragraphFirstLineIndent }: any) => {
+    const flat = Object.assign({}, ...[style].flat(Infinity).filter(Boolean));
+    return React.createElement('div', {
+      'data-testid': testID, 'data-transition-duration': flat.transitionDuration,
+      'data-paragraph-indent': paragraphIndent, 'data-first-line-indent': paragraphFirstLineIndent,
+      'aria-label': accessibilityLabel, onClick: onPress, onContextMenu, style: flat,
+    }, children);
+  };
   const pressable = ({ onLongPress, disabled, ...props }: any) => view({
     ...props,
     onPress: disabled ? undefined : props.onPress,
@@ -56,14 +67,17 @@ vi.mock('react-native', async () => {
   });
   class Value { constructor(public value: number) {} interpolate() { return 0; } setValue() {} stopAnimation() {} }
   return {
-    View: view, Text: view, Pressable: pressable, ScrollView: view, Modal: () => null,
+    View: view, Text: view, Pressable: pressable, ScrollView: (props: any) => {
+      if (props.horizontal) horizontalScroll.current = props;
+      return view(props);
+    }, Modal: () => null,
     Image: Object.assign(view, { getSize() {} }), ActivityIndicator: view,
     Animated: { Value, View: view, Text: view, createAnimatedComponent: (c: any) => c,
       timing: () => ({ start() {}, stop() {} }), loop: () => ({ start() {}, stop() {} }), sequence: () => ({ start() {}, stop() {} }) },
     Platform: { OS: 'ios', select: (s: any) => s.ios ?? s.default },
     StyleSheet: { create: (s: any) => s, flatten: (s: any) => s, hairlineWidth: 1 },
     Easing: { linear: (n: number) => n, bezier: () => (n: number) => n },
-    AccessibilityInfo: {}, Alert: {}, Linking: {}, StatusBar: {}, AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
+    AccessibilityInfo: {}, Alert: { alert: vi.fn() }, Linking: {}, StatusBar: {}, AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
     Dimensions: { get: () => ({ width: 402, height: 874, scale: 3, fontScale: 1 }), addEventListener: () => ({ remove() {} }) },
     useWindowDimensions: () => ({ width: 402, height: 874, scale: 3, fontScale: 1 }),
   };
@@ -99,7 +113,10 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
     invoke: vi.fn(), openLink: vi.fn() }),
   subscribeRemoteBotChanges: () => () => {},
 }));
-vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }));
+vi.mock('react-native-safe-area-context', () => ({ SafeAreaProvider: ({ children }: { children: unknown }) => children, useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }));
+vi.mock('@/session/NativePreviewModal', () => ({ NativePreviewModal: ({ children }: { children: unknown }) => children }));
+vi.mock('@/session/usePreviewChromeFrame', () => ({ usePreviewChromeFrame: () => ({ documentContentTop: 0 }) }));
+vi.mock('@/session/PreviewChrome', () => ({ PreviewFooter: () => null, PreviewHeader: () => null }));
 vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
   const colors = new Proxy({}, { get: () => '#777777' });
@@ -110,20 +127,25 @@ const auth = vi.hoisted(() => ({ accountGeneration: 1, user: undefined as { id: 
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => auth }));
 vi.mock('@/session/usePluginResultCard', () => ({ usePluginResultCard: () => ({}), useSessionPluginResource: () => ({ title: 'Art' }) }));
 vi.mock('@/session/remoteMediaDiskCacheExpo', () => ({ downloadRemoteMediaShareTemp: vi.fn() }));
-vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => true }));
+const motion = vi.hoisted(() => ({ reduced: true }));
+vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => motion.reduced }));
 vi.mock('@/session/expandedBlockMemory', () => ({ useFoldableExpandedState: () => [false, vi.fn()] }));
 vi.mock('@/platform/chrome', () => ({ NativePullDownMenu: () => null, showActionMenu: vi.fn(), usesNativePullDownMenu: () => false, usesSystemActionMenu: () => false }));
 vi.mock('@/session/MobileComposerInputRow', () => ({ MobileComposerInputRow: () => null, MOBILE_COMPOSER_VOICE_ANCHOR_RIGHT: 0, MOBILE_COMPOSER_CONTROL_SIZE: 44 }));
 vi.mock('@/session/ImageLightbox', async () => {
   const { createElement, useEffect, useState } = await import('react');
-  return { ImageLightbox: ({ initialUrl, resolveOpaqueSource, onResolveRemoteMedia }: any) => {
+  return { ImageLightbox: ({ images, initialImageKey, initialUrl, resolveOpaqueSource, onResolveRemoteMedia }: any) => {
+    const entry = images.find((item: any) => item.key === initialImageKey);
     const [url, setUrl] = useState(resolveOpaqueSource ? '' : initialUrl);
     useEffect(() => {
-      if (resolveOpaqueSource) void onResolveRemoteMedia({ url: initialUrl }, {}).then((value: any) => setUrl(value.url));
+      if (resolveOpaqueSource && !entry?.renderDocument) void onResolveRemoteMedia({ url: initialUrl }, {}).then((value: any) => setUrl(value.url));
     }, []);
-    return createElement('div', { 'data-testid': 'lightbox', 'data-url': url });
+    if (entry?.renderDocument) return entry.renderDocument();
+    return createElement('div', { 'data-testid': 'lightbox', 'data-url': url, 'data-image-key': initialImageKey });
   } };
 });
+const savedGroupFile = vi.hoisted(() => vi.fn(async (): Promise<unknown> => null));
+vi.mock('@/chat/chatServerFileCache', () => ({ readChatServerFile: savedGroupFile }));
 vi.mock('@/session/McpAppCard', () => ({ McpAppCard: () => null }));
 vi.mock('@/session/mermaidWebView', () => ({ MermaidDiagram: () => null }));
 vi.mock('@/session/mathWebView', () => ({ MathFormulaWebView: () => null }));
@@ -148,33 +170,36 @@ vi.mock('@/session/AuthorizationMessageCard', () => ({ AuthorizationMessageCard:
 vi.mock('@/session/CompanionMessageActions', () => ({ CompanionMessageActions: () => null }));
 vi.mock('@/session/CompanionMessageCard', () => ({ CompanionMessageCard: () => null }));
 vi.mock('@/session/PendingSendBubble', () => ({ PendingSendBubble: () => null }));
-// Stores and cards these attachment/Markdown bodies never reach; real imports dominate collection.
 vi.mock('@/session/remoteSessionStore', () => ({
   useRemoteDeviceIdentity: () => null, useRemoteSessionMessages: () => [], useRemoteSessionTitles: () => undefined,
 }));
 vi.mock('@/device-link/remoteStatus', () => ({ describeAgentAuthError: () => null }));
 vi.mock('@/plugins/PluginCardActions', () => ({ PluginCardActions: () => null }));
 vi.mock('@/session/sessionOutbox', () => ({ outboxItemAttachments: () => [] }));
-// The package barrel re-exports ~70 transport modules. Keep the production helpers these
-// attachment and Markdown paths call, loaded from their dependency-light source files.
 vi.mock('@cindy/device-link', async () => ({
   ...await import('../../../../packages/device-link/src/attachmentOssRef'),
   ...await import('../../../../packages/device-link/src/peerAttachment'),
   ...await import('../../../../packages/device-link/src/sharedTaskPeer'),
   ...await import('../../../../packages/device-link/src/filePeer'),
   ...await import('../../../../packages/device-link/src/fileTransferPolicy'),
+  ...await import('../../../../packages/device-link/src/remoteResources'),
 }));
 vi.mock('@/session/messageActions', async (original) => ({ ...await original<object>(), copyMessageText: vi.fn(), writeClipboardText: vi.fn() }));
 
 import { BotGroupMessageAttachments, botGroupAttachmentRuns } from '@/session/BotGroupMessageAttachments';
-import { AttachmentStrip, MarkdownBody } from '@/session/MessageRenderer';
+import { AttachmentStrip, MarkdownBody, messageAttachmentPages } from '@/session/MessageRenderer';
+import { buildFilePayload, buildMediaPayload } from '@/session/messagePayload';
 import { ChatFilePathContext } from '@/session/chatFilePathContext';
 import { MessageLoadingImage } from '@/session/MessageLoadingImage';
 import { buildMessageContentLayout } from '@/session/messageContentLayout';
 import { MessageContentLongPressContext } from '@/session/messageContentLongPress';
+import { HorizontalSwipeClaimContext } from '@/session/horizontalSwipeClaim';
 import { SelectionQuoteContext } from '@/session/selectionQuote';
 import { __testing as mediaCacheTesting } from '@/chat/chatServerMediaCache';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { getActiveNativeModalCount, hasActiveNativeModal } from '@/session/nativeModalPresentation';
+import { presentNativeInformationalAlert } from '@/session/nativeInformationalAlert';
+import { collectGarbage, countAlive } from './fixtures/collectGarbage';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
@@ -188,7 +213,7 @@ const resolveMedia = vi.fn<ResolveRemoteMediaFn>(async (_media, options) => ({
   ossKey: 'thumbnail', size: 10, expiresAt: '',
 }));
 
-beforeEach(() => { resolveMedia.mockClear(); imageEvents.clear(); cachedImagePaths.clear(); nativeTextRoots.clear(); vi.mocked(openBrowserAsync).mockClear(); });
+beforeEach(() => { resolveMedia.mockClear(); imageEvents.clear(); cachedImagePaths.clear(); nativeTextRoots.clear(); vi.mocked(openBrowserAsync).mockClear(); vi.mocked(Alert.alert).mockReset(); });
 
 async function renderAttachment(messageId: string) {
   host = document.createElement('div');
@@ -202,6 +227,24 @@ async function renderAttachment(messageId: string) {
   })));
   return host;
 }
+
+it('pages same-name photos, documents and video in order without fetching on open', () => {
+  const photo = buildMediaPayload({ kind: 'image', url: imageUrl, previewable: false }, 'same.png');
+  const video = buildMediaPayload({ kind: 'video', url: 'https://example.invalid/clip.mp4', previewable: true }, 'clip.mp4');
+  const pages = messageAttachmentPages([
+    photo, buildFilePayload('notes.pdf', '/docs/notes.pdf'),
+    buildFilePayload('same.png', '/docs/same.png'), video,
+  ], [], resolveMedia, vi.fn());
+  expect(pages.map(page => page.title)).toEqual(['same.png', 'notes.pdf', 'same.png', 'clip.mp4']);
+  expect(new Set(pages.map(page => page.key)).size).toBe(4);
+  expect(pages[0]).toMatchObject({ url: imageUrl });
+  expect(pages[1]).toMatchObject({ ownsHorizontalPan: true });
+  expect(pages[2]).toMatchObject({ payload: { media: {
+    kind: 'image', url: 'xdt-file://open?path=%2Fdocs%2Fsame.png', previewable: false,
+  } } });
+  expect(pages[3]).toMatchObject({ payload: video });
+  expect(resolveMedia).not.toHaveBeenCalled();
+});
 
 describe('group image attachments outside LegendList (#5278)', () => {
   it.each(['image', 'file'] as const)('opens the message menu from the %s attachment responder while preserving preview taps', async (kind) => {
@@ -223,6 +266,48 @@ describe('group image attachments outside LegendList (#5278)', () => {
     act(() => attachment.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true })));
     expect(openMenu).toHaveBeenCalledTimes(1);
     expect(openPreview).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['none', false, true],
+    ['disk', false, true],
+    ['memory', false, false],
+    ['none', true, false],
+  ] as const)('uses a single Android fade over the displayed image (cache=%s, reduced=%s)', (cacheType, reduced, fades) => {
+    const previous = Platform.OS;
+    Platform.OS = 'android';
+    motion.reduced = reduced;
+    host = document.createElement('div');
+    root = createRoot(host);
+    const uri = 'https://example.invalid/animated.png';
+    try {
+      act(() => root!.render(createElement(MessageLoadingImage, {
+        source: { uri }, recyclingKey: uri, style: { width: 280, height: 180 },
+      })));
+      const image = imageEvents.get(uri)!;
+      const cover = () => host!.querySelector<HTMLElement>('[data-testid="message.mediaThumbCover"]');
+      const loading = () => host!.querySelector('[data-testid="message.mediaThumbLoading"]');
+      expect(image.transition).toBe(0);
+      expect(loading()).not.toBeNull();
+      const initial = cover();
+      if (fades) expect(initial?.style.opacity).toBe('1');
+      act(() => image.onLoad({ cacheType, source: { width: 280, height: 180 } }));
+      expect(loading()).not.toBeNull();
+      act(() => image.onDisplay());
+      expect(loading()).toBeNull();
+      if (fades) {
+        expect(cover()).toBe(initial);
+        expect(host.querySelector('img')!.nextElementSibling).toBe(initial);
+        expect(initial?.style.opacity).toBe('0');
+        expect(initial?.style.transitionProperty).toBe('opacity');
+        expect(initial?.dataset.transitionDuration).toBe(String(motionDuration.fast));
+      } else {
+        expect(cover()).toBeNull();
+      }
+    } finally {
+      motion.reduced = true;
+      Platform.OS = previous;
+    }
   });
 
   it.each(['displayed', 'error'] as const)('resets the real loading image after %s and ignores late events from the previous image', async (previousState) => {
@@ -318,15 +403,10 @@ describe('group image attachments outside LegendList (#5278)', () => {
   });
 });
 
-// #9650: group and cloud-companion rich answers render MarkdownBody in a plain ScrollView.
-// Before the fix, LegendList row state read a null list store and Android crashed on entry.
-// Direct-server group images: the timeline used to download each multi-MB original after a
-// per-image authorization, on every visit and launch.
 describe('direct-server group image previews', () => {
   const photo = { id: 'photo', name: 'photo.jpg', category: 'image' as const, mimeType: 'image/jpeg', size: 4_000_000, url: null, path: null };
   const original = { ...photo, url: 'https://example.invalid/signed/original' };
   const thumbnail = { ...photo, mimeType: 'image/webp', url: 'https://example.invalid/signed/thumbnail', thumbnail: true as const };
-  // Each case uses its own room: the in-memory authorized-URL cache is per room and module-wide.
   const renderServer = async (resolveServerMedia: any, roomId: string, historyRevision?: string) => {
     host = document.createElement('div');
     document.body.append(host);
@@ -347,9 +427,6 @@ describe('direct-server group image previews', () => {
     expect(view.querySelector('img')?.getAttribute('src')).toBe(original.url);
   });
 
-  // Unit regression for PR #13705: the mocked decoder records the actual write key.
-  // Reopen with the same persisted history and the cold-start auth generation;
-  // the old test used the same process generation for both sides of the cache hit.
   it('uses the image from the prior launch, but never from a previous history revision', async () => {
     auth.user = { id: 'group-test-user' };
     setMobileAuthOwner(auth.user.id);
@@ -375,7 +452,6 @@ describe('direct-server group image previews', () => {
       expect(resolveServerMedia).toHaveBeenCalledExactlyOnceWith('photo', expect.any(AbortSignal));
       expect(view.querySelector('[data-testid="lightbox"]')?.getAttribute('data-url')).toBe(original.url);
 
-      // Also leave a freshly authorized thumbnail in memory before the history changes.
       act(() => root!.unmount());
       host!.remove();
       cachedImagePaths.delete(diskKey);
@@ -394,8 +470,6 @@ describe('direct-server group image previews', () => {
     }
   });
 
-  // Unit regression for PR #13705: a local decode error used to consume the one
-  // attempt reserved for a failed server thumbnail, even with the original accessible.
   it('tries the original when a stale local thumbnail and its remote replacement both fail', async () => {
     auth.user = { id: 'group-test-user' };
     setMobileAuthOwner(auth.user.id);
@@ -457,6 +531,29 @@ describe('group attachments the computer has not fetched yet', () => {
   const summary = (runs: ReturnType<typeof botGroupAttachmentRuns>) =>
     runs.map((run) => run.kind === 'pending' ? `${run.attachment.id}:${run.attachment.state}` : run.attachments.map((item) => item.id).join('+'));
 
+  it.each(['device', 'server'] as const)('opens the tapped group image by ID when preview URLs match (%s)', async (source) => {
+    host = document.createElement('div');
+    root = createRoot(host);
+    const shared = 'https://example.invalid/shared-preview.png';
+    const attachments = ['first', 'second'].map(id => ({ ...picture(id, 'same.png'), url: shared }));
+    const resolveServerMedia = vi.fn(async (id: string, _signal?: AbortSignal, options?: { thumbnail?: boolean }) => ({
+      ...attachments.find(item => item.id === id)!, url: options?.thumbnail ? shared : `https://example.invalid/full/${id}`,
+    }));
+    await act(async () => root!.render(createElement(BotGroupMessageAttachments, {
+      messageId: 'same-preview', align: 'left', attachments, onResolveRemoteMedia: resolveMedia,
+      ...(source === 'server' ? { resolveServerMedia } : {}),
+    })));
+    const buttons = host.querySelectorAll<HTMLElement>('[data-testid="message.mediaPreviewButton"]');
+    expect(buttons.length).toBe(2);
+    if (source === 'server') resolveServerMedia.mockClear();
+    await act(async () => buttons[1]!.click());
+    expect(host.querySelector('[data-testid="lightbox"]')?.getAttribute('data-image-key')).toBe('second');
+    if (source === 'server') {
+      expect(resolveServerMedia).toHaveBeenCalledTimes(1);
+      expect(resolveServerMedia).toHaveBeenCalledWith('second', expect.any(AbortSignal));
+    }
+  });
+
   it.each(['left', 'right'] as const)('groups direct-server files while opening each same-named attachment by ID (%s)', async (align) => {
     host = document.createElement('div');
     document.body.append(host);
@@ -486,6 +583,59 @@ describe('group attachments the computer has not fetched yet', () => {
     expect(resolveServerMedia).toHaveBeenLastCalledWith('photo', expect.any(AbortSignal));
     expect(host.querySelector('[data-testid="lightbox"]')?.getAttribute('data-url')).toBe('https://example.invalid/signed/photo');
     expect(openBrowserAsync).not.toHaveBeenCalled();
+  });
+
+  it('exports an unpreviewable group file once by its current media ID after access and download retries', async () => {
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    const message: ChatMessage = {
+      id: 'reply', seq: '1', authorId: 'bot', author: { kind: 'bot', name: 'Writer' },
+      createdAt: '2026-12-16T00:00:00Z', deleted: false, threadRootId: null,
+      content: [{ type: 'text', text: '[Report](sample.xlsx) [Other](../other.xlsx)' }],
+    };
+    expect(chatMessageAttachments(message)).toEqual([]);
+    message.content.push({ type: 'media', mediaId: 'report', caption: 'sample.xlsx' });
+    const attachments = chatMessageAttachments(message);
+    const mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    const media = { ...attachments[0]!, mimeType, url: 'https://example.invalid/renewed' };
+    const resolveServerMedia = vi.fn(async (_id: string) => media);
+    const download = vi.mocked(downloadRemoteMediaShareTemp).mockReset();
+    vi.mocked(shareAsync).mockReset();
+    vi.mocked(Alert.alert).mockImplementation((_title, _message, _buttons, options) => options?.onDismiss?.());
+    const render = () => root!.render(createElement(BotGroupMessageAttachments, {
+      messageId: message.id, roomId: 'room', align: 'left', onResolveRemoteMedia: resolveMedia, resolveServerMedia, attachments,
+    }));
+    await act(async () => render());
+    await act(async () => render());
+    const chips = host.querySelectorAll<HTMLElement>('[data-testid^="message.filePreviewButton"]');
+    expect(chips).toHaveLength(1);
+    resolveServerMedia.mockResolvedValueOnce({ ...media, url: 'https://example.invalid/expired' });
+    await act(async () => chips[0]!.click());
+    const action = host.querySelector<HTMLElement>('[data-testid="message.attachmentPreviewShare"]');
+    expect(action).toBeTruthy();
+    resolveServerMedia.mockRejectedValueOnce(new Error('FORBIDDEN'))
+      .mockResolvedValueOnce({ ...media, url: 'file:///other.xlsx' })
+      .mockResolvedValueOnce({ ...media, id: 'other' });
+    await act(async () => action!.click());
+    await act(async () => action!.click());
+    await act(async () => action!.click());
+    expect(download).not.toHaveBeenCalled();
+    download.mockResolvedValueOnce(null).mockResolvedValueOnce('file:///synthetic/sample.xlsx');
+    await act(async () => action!.click());
+    expect(shareAsync).not.toHaveBeenCalled();
+    await act(async () => { action!.click(); action!.click(); });
+    expect(download).toHaveBeenCalledTimes(2);
+    expect(download).toHaveBeenLastCalledWith(media.url, mimeType, 'sample.xlsx', expect.any(AbortSignal));
+    expect(resolveServerMedia.mock.calls.every(([id]) => id === 'report')).toBe(true);
+    expect(shareAsync).toHaveBeenCalledExactlyOnceWith('file:///synthetic/sample.xlsx', { mimeType });
+    expect(Alert.alert).toHaveBeenCalledTimes(4);
+    download.mockResolvedValueOnce('file:///synthetic/second.xlsx');
+    vi.mocked(shareAsync).mockRejectedValueOnce(new Error('unavailable'));
+    await act(async () => action!.click());
+    expect(Alert.alert).toHaveBeenCalledTimes(5);
+    expect(vi.mocked(Alert.alert).mock.calls[4]?.[0]).not.toBe(vi.mocked(Alert.alert).mock.calls[3]?.[0]);
+    expect(resolveMedia).not.toHaveBeenCalled();
   });
 
   it('opens HTML, Markdown and JSON server files in the in-app preview instead of the browser', async () => {
@@ -518,13 +668,37 @@ describe('group attachments the computer has not fetched yet', () => {
     expect(openBrowserAsync).not.toHaveBeenCalled();
   });
 
+  it('opens a saved group file only after the server allows it', async () => {
+    auth.user = { id: 'group-test-user' };
+    setMobileAuthOwner(auth.user.id);
+    try {
+      host = document.createElement('div');
+      document.body.append(host);
+      root = createRoot(host);
+      savedGroupFile.mockResolvedValue({ url: 'file:///saved/notes.md', mimeType: 'text/markdown', size: 10 });
+      const resolveServerMedia = vi.fn(async (id: string) => ({ ...ready(id, 'notes.md'), url: 'https://example.invalid/signed/' + id }));
+      await act(async () => root!.render(createElement(BotGroupMessageAttachments, {
+        messageId: 'saved', roomId: 'room-saved', historyRevision: 'joined', align: 'left',
+        onResolveRemoteMedia: resolveMedia, resolveServerMedia, attachments: [ready('notes', 'notes.md')],
+      })));
+      const open = () => act(async () => host!.querySelector<HTMLElement>('[data-testid^="message.filePreviewButton"]')!.click());
+      const shown = () => host!.querySelector('[data-testid="groupChat.server.textAttachmentPreview"]')?.getAttribute('data-url');
+      await open();
+      await vi.waitFor(async () => { await act(async () => undefined); expect(shown()).toBe('file:///saved/notes.md'); });
+      expect(resolveServerMedia).toHaveBeenLastCalledWith('notes', expect.any(AbortSignal));
+    } finally {
+      savedGroupFile.mockReset().mockResolvedValue(null);
+      auth.user = undefined;
+      act(() => setMobileAuthOwner(null));
+    }
+  });
+
   it('keeps the sent order: neighbours of one kind share a strip, each pending one stands alone', () => {
     const runs = botGroupAttachmentRuns([ready('a', 'a.txt'), pending('b', 'b.png', 'loading'), ready('c', 'c.txt'), ready('d', 'd.txt'), pending('e', 'e.md', 'unavailable')]);
     expect(summary(runs)).toEqual(['a', 'b:loading', 'c+d', 'e:unavailable']);
   });
 
   it('never hands a strip both a picture and a file, since a strip draws pictures first', () => {
-    // [report.pdf, photo.png] must not become [photo.png, report.pdf].
     expect(summary(botGroupAttachmentRuns([ready('r', 'report.pdf'), picture('p', 'photo.png')]))).toEqual(['r', 'p']);
     expect(summary(botGroupAttachmentRuns([picture('p', 'a.png'), picture('q', 'b.png'), ready('r', 'r.pdf'), ready('s', 's.md'), picture('t', 't.png')])))
       .toEqual(['p+q', 'r+s', 't']);
@@ -538,12 +712,55 @@ describe('group attachments the computer has not fetched yet', () => {
       messageId: 'm', align: 'left', onResolveRemoteMedia: resolveMedia,
       attachments: [pending('late', 'late.png', 'loading'), pending('gone', 'gone.md', 'unavailable')],
     })));
-    // The real English copy: a status word under each name, never the "open it on your computer" file.
     expect(host.querySelector('[aria-label="late.png, Loading…"]')).not.toBeNull();
     expect(host.querySelector('[aria-label="gone.md, Unavailable right now"]')).not.toBeNull();
     expect(host.textContent).toContain('Loading…');
     expect(host.textContent).toContain('Unavailable right now');
     expect(resolveMedia).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['device file without URL or path', 'ios', ready('local', 'local.txt'), 'button'],
+    ['loading attachment', 'android', pending('late', 'late.png', 'loading'), 'dismiss'],
+    ['unavailable attachment', 'android', pending('gone', 'gone.md', 'unavailable'), 'button'],
+  ] as const)('covers the timeline from the native %s alert until dismissal', async (_, os, attachment, close) => {
+    const originalOS = Platform.OS;
+    Platform.OS = os;
+    host = document.createElement('div');
+    root = createRoot(host);
+    vi.mocked(Alert.alert).mockImplementationOnce(() => expect(hasActiveNativeModal()).toBe(true));
+    try {
+      await act(async () => root!.render(createElement(BotGroupMessageAttachments, {
+        messageId: 'm', align: 'left', onResolveRemoteMedia: resolveMedia,
+        attachments: [attachment],
+      })));
+      const chip = host.querySelector<HTMLElement>('[data-testid^="message.filePreviewButton"]')!;
+      expect(chip).not.toBeNull();
+
+      act(() => chip.click());
+      const [title, , buttons, options] = vi.mocked(Alert.alert).mock.calls[0]!;
+      expect(title).toBe(attachment.name);
+      expect(hasActiveNativeModal()).toBe(true);
+
+      if (close === 'button') buttons?.[0]?.onPress?.();
+      else options?.onDismiss?.();
+      expect(hasActiveNativeModal()).toBe(false);
+    } finally {
+      Platform.OS = originalOS;
+    }
+  });
+
+  it('a late dismissal of one informational alert cannot uncover another', () => {
+    presentNativeInformationalAlert('first');
+    presentNativeInformationalAlert('second');
+    const [, , firstButtons, firstOptions] = vi.mocked(Alert.alert).mock.calls[0]!;
+    const [, , secondButtons] = vi.mocked(Alert.alert).mock.calls[1]!;
+    expect(getActiveNativeModalCount()).toBe(2);
+    firstButtons?.[0]?.onPress?.();
+    firstOptions?.onDismiss?.();
+    expect(getActiveNativeModalCount()).toBe(1);
+    secondButtons?.[0]?.onPress?.();
+    expect(hasActiveNativeModal()).toBe(false);
   });
 });
 
@@ -553,8 +770,6 @@ vi.mock('@/session/SheetModal', () => ({ SheetModal: () => null }));
 vi.mock('@/session/PdfDocumentPreview', () => ({ PdfDocumentPreview: () => null }));
 vi.mock('@/session/ModelDocumentPreview', () => ({ ModelDocumentPreview: () => null }));
 
-// #8603 / unit: mount the real MarkdownBody on native host substitutes. The
-// parser-only tests cannot catch a renderer that still emits identical bullets.
 it('renders nested reply levels inside one selectable text run', async () => {
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
   await act(async () => root!.render(createElement(MarkdownBody, {
@@ -565,9 +780,41 @@ it('renders nested reply levels inside one selectable text run', async () => {
   expect(host.querySelectorAll('[data-testid="message.markdownTextRun"]')).toHaveLength(1);
 });
 
-// #10103 / unit: existing rendering tests never dispatch a selection after
-// streaming completes. UITextView does not re-emit layout when only selectable
-// changes: unchanged text/frame keeps its cached layout and native text tree.
+it('gives standalone list markers a minimum width instead of a fixed one', async () => {
+  host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+  await act(async () => root!.render(createElement(MarkdownBody, {
+    layout: buildMessageContentLayout({ screenWidth: 360 }), selectable: false,
+    text: '100. ![shot](https://example.com/shot.png)\n\n- [x] ![done](https://example.com/done.png)',
+  })));
+  const markerStyle = (text: string) => [...host!.querySelectorAll<HTMLElement>('div')]
+    .find(element => element.childElementCount === 0 && element.textContent === text)!.style;
+  expect(markerStyle('100.').minWidth).toBe('20px');
+  expect(markerStyle('100.').width).toBe('');
+  expect(markerStyle('100.').flexShrink).toBe('0');
+  expect(markerStyle('✓').width).toBe('16px');
+  expect(markerStyle('✓').minWidth).toBe('');
+});
+
+it('keeps an Android paragraph, multiline quote and list in one selectable text root', async () => {
+  const originalOS = Platform.OS;
+  Platform.OS = 'android';
+  host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+  try {
+    const body = (selectable: boolean) => createElement(MarkdownBody, {
+      layout: buildMessageContentLayout({ screenWidth: 390 }), selectable,
+      text: '前段\n换行\n\n> 引用\n> **第二行**\n\n- 尾项',
+    });
+    await act(async () => root!.render(body(false)));
+    expect(host.querySelector('[data-testid="message.markdownQuote"]')).not.toBeNull();
+    await act(async () => root!.render(body(true)));
+    const runs = host.querySelectorAll('[data-testid="message.markdownTextRun"]');
+    expect(runs).toHaveLength(1);
+    expect(runs[0]!.textContent).toBe('前段\n换行\n\n> 引用\n第二行\n\n• 尾项');
+  } finally {
+    Platform.OS = originalOS;
+  }
+});
+
 it('quotes across nested items after streaming completes without another native layout', async () => {
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
   const commitQuote = vi.fn();
@@ -608,8 +855,6 @@ it('retains nesting when an inline image puts a reply item on the single-block p
   expect(marker!.parentElement!.textContent).toContain('B');
 });
 
-// #10103: real text-run output must carry native paragraph layout, including
-// continuation chunks. DOM substitutes verify the native contract, not wrapping.
 it.each([true, false])('keeps paragraph indentation on long nested text and its bounded continuation (selectable=%s)', async (selectable) => {
   host = document.createElement('div'); document.body.append(host); root = createRoot(host);
   const child = 'child 😀 **bold** '.repeat(200);
@@ -625,8 +870,6 @@ it.each([true, false])('keeps paragraph indentation on long nested text and its 
   expect(paragraphs.at(-1)!.textContent).toBe('\u2003◦ sibling');
 });
 
-// Native span families must match their root even when nested list text runs
-// use UIKit but streaming/fallback quote and highlighted-code blocks do not.
 it.each([
   { selectable: false, allowIosUITextView: true },
   { selectable: true, allowIosUITextView: false },
@@ -643,4 +886,100 @@ it.each([
   const orphanedSpans = [...host.querySelectorAll('[data-uitextview="span"]')]
     .filter(span => !span.closest('[data-uitextview="root"]'));
   expect(orphanedSpans).toHaveLength(0);
+});
+
+it('lets earlier renders of a message go while the page around it keeps changing', async () => {
+  host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+  const pages: WeakRef<object>[] = [];
+  const layouts: WeakRef<object>[] = [];
+  const props = { layout: buildMessageContentLayout({ screenWidth: 390 }), selectable: true, markdownImageCacheKey: '',
+    text: 'Look: ![shot](https://example.com/shot.png)\n\n```js\nconst answer = 1;\n```' } as Parameters<typeof MarkdownBody>[0];
+  const refreshOneInput = [
+    (turn: number) => { props.markdownImageCacheKey = `files-${turn}`; },
+    (turn: number) => {
+      const page = { turn };
+      pages.push(new WeakRef(page));
+      props.onOpenPayload = () => { page.turn = -1; };
+    },
+    () => { props.layout = { ...props.layout }; layouts.push(new WeakRef(props.layout)); },
+  ];
+  for (let turn = 0; turn < 36; turn += 1) {
+    refreshOneInput[turn % refreshOneInput.length]!(turn);
+    await act(async () => root!.render(createElement(MarkdownBody, { ...props })));
+  }
+  await collectGarbage();
+  expect(countAlive(pages)).toBeLessThanOrEqual(4);
+  expect(countAlive(layouts)).toBeLessThanOrEqual(4);
+});
+
+describe('rich answer tables inside a swipeable group message', () => {
+  const GROUP_ROW_INSET = 70;
+  const TABLE_BORDERS = 2;
+  const shortTable = '| A | B |\n| --- | --- |\n| 1 | 2 |';
+  const wideTable = `| ${'long heading '.repeat(3)} | ${'long heading '.repeat(3)} |\n| --- | --- |\n| 1 | 2 |`;
+  const ClaimProbe = ({ claims, children }: any) => createElement('div', { 'data-claims': String(claims) }, children);
+  const claims = () => host!.querySelector('[data-claims]')!.getAttribute('data-claims');
+  const tableWidth = () => {
+    const header = host!.querySelector('[data-testid="message.markdownTable"]')!.firstElementChild!.firstElementChild!;
+    return [...header.children].reduce((total, cell) => {
+      const sized = [cell, ...cell.querySelectorAll('*')].find((element) => (element as HTMLElement).style?.width) as HTMLElement;
+      return total + parseFloat(sized.style.width);
+    }, 0);
+  };
+  const renderTable = async (screenWidth: number, table: string, swipeable = true) => {
+    if (!root) { host = document.createElement('div'); root = createRoot(host); }
+    const content = '```cindy-ui\n' + JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'table', kind: 'markdown', props: { text: table } }) + '\n```';
+    await act(async () => root!.render(createElement(HorizontalSwipeClaimContext.Provider, { value: swipeable ? ClaimProbe : null },
+      createElement(MarkdownBody, { renderRichAnswers: true, text: content, layout: buildMessageContentLayout({ screenWidth }), selectable: false }))));
+  };
+  const settle = async (available: number, hugsContent = false) => {
+    const widths: number[] = [];
+    for (let pass = 0; pass < 6; pass++) {
+      const content = tableWidth() + TABLE_BORDERS;
+      const viewport = hugsContent ? Math.min(available, content) : available;
+      await act(async () => {
+        horizontalScroll.current.onLayout?.({ nativeEvent: { layout: { width: viewport, height: 80 } } });
+        horizontalScroll.current.onContentSizeChange?.(content, 80);
+      });
+      widths.push(tableWidth());
+    }
+    expect(widths.at(-1)).toBe(widths.at(-2));
+    return widths.at(-1)!;
+  };
+
+  it.each([320, 360, 361, 393, 411])('leaves the left swipe to quoting when a short table fits a %idp screen', async (screenWidth) => {
+    await renderTable(screenWidth, shortTable);
+    const width = await settle(screenWidth - GROUP_ROW_INSET);
+    expect(claims()).toBe('false');
+    expect(width + TABLE_BORDERS).toBe(screenWidth - GROUP_ROW_INSET);
+  });
+
+  it('keeps a genuinely wide table at its natural width and scrollable', async () => {
+    await renderTable(411, wideTable);
+    const natural = tableWidth();
+    expect(natural).toBeGreaterThan(411);
+    expect(await settle(411 - GROUP_ROW_INSET)).toBe(natural);
+    expect(claims()).toBe('true');
+  });
+
+  it('refits a short table across rotation in both directions', async () => {
+    for (const screenWidth of [411, 891, 411]) {
+      await renderTable(screenWidth, shortTable);
+      const width = await settle(screenWidth - GROUP_ROW_INSET);
+      expect(claims()).toBe('false');
+      expect(width + TABLE_BORDERS).toBe(screenWidth - GROUP_ROW_INSET);
+    }
+  });
+
+  it('settles instead of shrinking repeatedly when its container hugs the table', async () => {
+    await renderTable(411, shortTable);
+    expect(await settle(341.4, true)).toBe(339);
+    expect(claims()).toBe('false');
+  });
+
+  it('keeps the estimated table width outside swipeable messages', async () => {
+    await renderTable(411, shortTable, false);
+    expect(tableWidth()).toBe(347);
+    expect(horizontalScroll.current.onLayout).toBeUndefined();
+  });
 });

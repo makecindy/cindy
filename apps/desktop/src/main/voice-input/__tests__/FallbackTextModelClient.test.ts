@@ -117,13 +117,10 @@ describe('FallbackTextModelClient', () => {
     const second = makeAttempt('litellm-gpt-5.4-mini', async () => ({ text: 'backup' }));
     const client = new FallbackTextModelClient([first, second]);
 
-    // First request: bad generation on the primary → rescued by the backup.
     await expect(client.requestJson<{ text: string }>({ ...baseInput })).resolves.toEqual({ text: 'backup' });
     expect(first.requestJson).toHaveBeenCalledTimes(1);
     expect(second.requestJson).toHaveBeenCalledTimes(1);
 
-    // Second request: NO cooldown was recorded, so the primary stays first
-    // (unlike a transport failure, which would demote it behind the backup).
     firstBroken = false;
     await expect(client.requestJson<{ text: string }>({ ...baseInput })).resolves.toEqual({ text: 'primary ok' });
     expect(first.requestJson).toHaveBeenCalledTimes(2);
@@ -143,8 +140,6 @@ describe('FallbackTextModelClient', () => {
     expect(first.requestJson).toHaveBeenCalledTimes(1);
     expect(second.requestJson).toHaveBeenCalledTimes(1);
 
-    // Second dictation: the cooled-down primary must not cost another
-    // idle-timeout wait — the healthy backup goes first.
     firstHealthy = true;
     const result = await client.requestJson<{ text: string }>({ ...baseInput });
     expect(result).toEqual({ text: 'backup' });

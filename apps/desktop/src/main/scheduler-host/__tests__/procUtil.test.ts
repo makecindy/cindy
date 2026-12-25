@@ -17,7 +17,6 @@ describe('killProcessTree', () => {
     async () => {
       const kill = vi.fn();
       const fakeChild = { pid: 4_294_000_111, kill } as unknown as ChildProcess;
-      // 极大且不存在的 pid:taskkill 必然非 0 退出 → 必须触发 child.kill 兜底
       killProcessTree(4_294_000_111, fakeChild);
       await vi.waitFor(() => expect(kill).toHaveBeenCalledWith('SIGKILL'), { timeout: 10_000 });
     },

@@ -1,12 +1,3 @@
-/**
- * External links in chat messages, described from the URL alone.
- *
- * Desktop and Mobile group chats share this so a pasted link reads the same on both:
- * a bare `https://github.com/o/r/pull/1` shows as `o/r#1`, a long web address as its
- * site and a shortened path. Nothing here fetches; a PR title and state come from the
- * desktop's existing status cache when it has one.
- */
-
 export type GithubLinkType =
   | 'pull'
   | 'issue'
@@ -24,22 +15,16 @@ export type ExternalLinkInfo =
       url: string;
       owner: string;
       repo: string;
-      /** PR, issue or discussion number. */
       number?: number;
-      /** Full commit SHA as written in the URL. */
       sha?: string;
-      /** Path inside the repository for files and folders, without the branch. */
       path?: string;
-      /** `L12` or `L12-L20` from a file permalink. */
       lines?: { start: number; end?: number };
-      /** Release tag. */
       tag?: string;
     }
   | { kind: 'web'; url: string; host: string; path: string };
 
 const NAME = /^[A-Za-z0-9_.-]+$/;
 const LABEL_MAX = 48;
-/** GitHub top-level paths that are product pages, not users or organizations. */
 const GITHUB_RESERVED = new Set([
   'about', 'apps', 'collections', 'contact', 'customer-stories', 'enterprise', 'events', 'explore',
   'features', 'login', 'logout', 'marketplace', 'new', 'notifications', 'orgs', 'organizations',
@@ -82,7 +67,6 @@ function describeGithub(url: URL): ExternalLinkInfo | null {
     return { ...base, type: 'commit', sha: rest[0].toLowerCase() };
   }
   if ((section === 'blob' || section === 'tree') && rest.length >= 1) {
-    // The branch may contain slashes; without the API the first segment is the best guess.
     const path = rest.slice(1).join('/');
     if (section === 'tree' && !path) return { ...base, type: 'repo' };
     if (!path) return null;
@@ -95,7 +79,6 @@ function describeGithub(url: URL): ExternalLinkInfo | null {
   return null;
 }
 
-/** Only http(s) URLs are described; anything else returns null and keeps its existing rendering. */
 export function describeExternalLink(href: string): ExternalLinkInfo | null {
   if (!href || href.length > 4096) return null;
   let url: URL;
@@ -128,7 +111,6 @@ function lastSegment(path: string): string {
   return parts[parts.length - 1] || path;
 }
 
-/** Keeps the start and the end of a long label, which is where people look. */
 function shortenMiddle(text: string, max = LABEL_MAX): string {
   const chars = Array.from(text);
   if (chars.length <= max) return text;
@@ -143,7 +125,6 @@ function webLabel(host: string, path: string): string {
   if (Array.from(full).length <= LABEL_MAX) return full;
   const parts = path.split('/');
   const last = parts[parts.length - 1];
-  // site/first/…/last keeps both where the page lives and what it is.
   if (parts.length > 2) {
     const kept = `${host}/${parts[0]}/…/${last}`;
     if (Array.from(kept).length <= LABEL_MAX) return kept;
@@ -155,10 +136,6 @@ function webLabel(host: string, path: string): string {
   return shortenMiddle(full);
 }
 
-/**
- * The text shown in place of a bare URL. GitHub follows GitHub's own short references
- * (`owner/repo#12`, `owner/repo@abc1234`); other sites show the site and a shortened path.
- */
 export function externalLinkLabel(info: ExternalLinkInfo): string {
   if (info.kind === 'web') return webLabel(info.host, info.path);
   const repo = `${info.owner}/${info.repo}`;

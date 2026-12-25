@@ -1,54 +1,91 @@
-import { syncNewMakerDraftCache, getSelectedNewMakerPermissionMode, getSelectedNewMakerModelGroup, getGroupAssistantPluginSelection, getSelectedNewMakerRoute, GroupCindyRemoteEngineError } from '../../maker-host/newMakerDefaultsCache.js';
-import { admitPluginEngineSwitchTarget } from '../pluginEngineSessionAdmission.js';
-import { resolveSessionExecutionSelection, SessionModelUnavailableError, type SessionModelSelection } from '../sessionExecutionSelection.js';
+import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
+import { syncNewMakerDraftCache, getSelectedAppDefaultRoute, getSelectedNewMakerPermissionMode, getSelectedNewMakerModelGroup, getGroupAssistantPluginSelection, getSelectedNewMakerRoute } from '../../maker-host/newMakerDefaultsCache.js';
+import { admitPluginEngineSwitchTarget, admitRemotePluginEngineSwitchTarget } from '../pluginEngineSessionAdmission.js';
+import { createSessionExecutionResolver, resolveSessionExecutionSelection, SessionModelUnavailableError, type SessionModelSelection } from '../sessionExecutionSelection.js';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '../../../shared/pluginEngines.js';
+import { createIpcError, isIpcError } from '../../../shared/ipc-errors.js';
+import type { SessionOpenBody } from '../../localDb/sessionOpening.js';
+import { sessionCreateToRow } from '../../localDb/mapper.js';
+import { createModelGroupSessionStart, type ModelGroupSessionStartPorts } from '../../model-groups/sessionStart.js';
+import { evaluateModelGroupBeforeSend } from '../../model-groups/turnRouting.js';
+import { recoveryContext } from '../../model-groups/recoveryPick.js';
+import { resolveModelGroupCandidateEffort } from '../../../shared/modelGroups.js';
+import type { CompanionModelRoute } from '@cindy/maker-shared/model-route';
 import * as path from 'node:path';
 import { createSessionOptionsReconciler, type SessionExecutionRow } from '../sessionOptionsReconciler.js';
 import type { MakerSessionCreateOpts } from '../sessionRequest.js';
 import { isBotGroupInTaskClientId } from '../../../shared/botGroupChat.js';
-import { isShadowedCompanionSession } from '../botSessionInputGuard.js';
+import { isShadowedCompanionSession, SHADOWED_COMPANION_INPUT_MESSAGE } from '../botSessionInputGuard.js';
+import { createRemoteSessionHandoff } from '../../mcp-integrations/sessionHandoffRemote.js';
 import { BotRouteWaitingForIdleError } from '../modelSelectionBusyError.js';
 import { BotCapabilityRefreshDeferredError } from '../botCompactRuntimeRefresh.js';
 import { createScheduledModelScope } from '../scheduledModelSelection.js';
-import { assertTaskActionCurrent, hasTaskActionAuthorization } from '../taskActionAuthorization.js';
+import { assertTaskActionCurrent, hasTaskActionAuthorization, readTaskActionDispatchReceipt } from '../taskActionAuthorization.js';
 import { withRemoteAccountReads } from '../../subscription-accounts/remotePreflight.js';
-import { createSessionHandoffHandler, type SessionHandoffSendResult } from '../sessionHandoffCore.js';
+import { deliverRemotePluginTaskReturn } from '../remotePluginTaskReturn.js';
+import { createSessionHandoffHandler, type SessionHandoffSendParams, type SessionHandoffSendResult } from '../sessionHandoffCore.js';
 import {
-  assertSessionNotRestarting, sendToSessionLocks, trackSendToSessionLockRun, SessionRestartInProgressError,
-  waitForSendToSessionLock, withSessionRestartLock,
+  assertSessionNotRestarting, SessionRestartInProgressError, withSendToSessionLock, withSessionRestartLock,
 } from '../sendToSessionLock.js';
-/**
- * #5788:插件 errand 派活走 sendToSessionInternal 的 lazy-resume 时,必须按会话落库的
- * 权限档恢复,不能落到 main 侧通路的缺省 bypass。否则插件任务被提权,errand 复用判定也会
- * 因活跃会话的档位(bypass)≠ 任务设置的档位而每轮失败、另开新会话。
- *
- * 这项决定由宿主显式传入的策略参数承载;`sourcePlugin` 只是来源标签,不能当权限判据
- * (docs/product-rules/message-source.md)。
- *
- * 伙伴后台任务同理(docs/product-rules/cindy-bots-runtime.md:后台任务继承发起时实际生效的
- * 权限档):它的会话按发起时的档位与 Plan 落库,冷启动同样不能退回 bypass。本文件属 guard
- * tier:派发逻辑在 register.ts 的单个闭包里,没有可单独调用的生产入口;权限回归的失效后果
- * 是后台任务被静默提权到 Full access。
- */
+import { createOrcaInterAgentDispatcher, type OrcaInterAgentSendToSessionInternalResult } from '../orcaInterAgentDispatcher.js';
+import { INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX, UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
+import type { Session } from '@cindy/maker-core';
+import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
+import {
+  captureHostWakeRoute, channelTurnReservation, channelTurnSourceFor, channelReplyRequestFor, createChannelTurnObserver, hostWakeRouteFor, hostWakeRouteOf,
+  noteAppSteer, onChannelTurn, runHostWake, stampHostWakeInput,
+} from '../channelTurnSignal.js';
 import { readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import ts from 'typescript';
 
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
-import { isIndependentSchedulerOrigin } from '../queuedInputOrigin.js';
+import {
+  evaluateMessageSourcePolicy,
+  resolveHostExecutionSubject,
+} from '@cindy/maker-shared/execution-policy';
+import { canRecoverDirectSessionOrigin, isKeyedScriptDelivery } from '../queuedInputOrigin.js';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, AUTO_REVIEW_DELEGATED_CONTINUATION, TurnDispatchRejectedError, toSessionDispatchOutcome, type SendOptions, type SessionSendOptions } from '@cindy/maker-core';
 import { assertDesktopSendDispatched } from '../../maker-host/send-outcome.js';
-import { restoreAutoReviewUserIntent } from '../autoReviewUserIntent.js';
+import { restoreAutoReviewUserIntent, restoreDelegatedAutoReviewIntent } from '../autoReviewUserIntent.js';
+import { captureAgentRequest } from '../forwardedRequest.js';
+import { ScheduleReplyOrigins, withScheduleReplyOrigin } from '../../scheduler-host/replyOrigin.js';
 import { verifiedOwnerRequestText } from '../../../shared/forwardedRequest.js';
 import { createWireNoteMemory } from '../wireNoteMemory.js';
 import { resolveSendToSessionCreateRoute } from '../sendToSessionExecutionConfig.js';
 import { checkWorktreeBaseRefArg } from '../../worktree/sourceRef.js';
+import { isInSystemTemporaryDirectory } from '../../worktree/temporaryLocation.js';
+import { runCancellableHandoffWorktree, shouldRecycleHandoffWorktreeOnFailure } from '../handoffWorktree.js';
+import { handoffSourceResolvers } from '../handoffSourceResolvers.js';
 import { builtinAgentKindOrNull, hasBuiltinAgentKind, requireBuiltinAgentKind } from '../../maker-host/engineKind.js';
 import { createGhostAgentTurnRunner, type GhostAgentTurnRunnerDeps } from '../ghostAgentTurnRunner.js';
+import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../agent-input-coordinator.js';
+import { providerGroupSwitchCause } from '../../provider-group/failurePolicy.js';
 import { sanitizeSourceName, buildMessageSourceNote, messageSourceSenderFromMeta } from '@cindy/maker-shared/message-source';
-import { buildSessionCreatedBy, serializeSessionCreatedBy } from '../../../shared/sessionOrigin.js';
+import { prependNoteToWireUserMessage } from '../agentHandoff.js';
+import { buildWireMessageSourceNote } from '../messageSourceNote.js';
+import { shouldPrependMobileClientPromptNote } from '../mobileClientPromptNote.js';
+import { resolveDispatchGroupOrigin } from '../../../shared/sessionOrigin.js';
+import { sessionQueueOriginForDispatcher } from '../sessionControlService.js';
+import { buildSessionCreatedBy, parseSessionCreatedBy, serializeSessionCreatedBy } from '../../../shared/sessionOrigin.js';
+import Database from 'better-sqlite3';
+import { and, eq, isNull } from 'drizzle-orm';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { botProfiles, botSessionLinks, sessions } from '../../localDb/schema.js';
+import { parseBotGroupThreadRouteKey } from '../../../shared/botGroupChat.js';
+import { botDmThreadAuthoritySql } from '../../localDb/botDmThreadAuthorityCore.js';
+import type { Schedule } from '@cindy/maker-scheduler';
+import { SchedulerScriptCapabilityBroker, type SchedulerScriptRuntime } from '../../scheduler-host/script-capability-broker.js';
+import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current.js';
+import type { DbClient } from '../../localDb/client/DbClient.js';
+import {
+  awaitAgentInputQueueSnapshotPersistence, getPersistedInputClientIds, hasInputDeliveryCancellation,
+  loadAgentInputQueueSnapshotState, readInputDeliveryReceipts, saveAgentInputQueueSnapshot, saveCancelledInputDelivery,
+} from '../../localDb/agentInputQueueSnapshots.js';
+import { bindTaskActionInput } from '../taskActionAuthorization.js';
 import { toGroupTaskFile } from '../groupTaskFiles.js';
 
 const registerSource = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8').replace(
@@ -67,11 +104,9 @@ function lazyResumeCreateOpts(): string {
 }
 
 describe('sendToSessionInternal lazy-resume permission mode', () => {
-  it('restores the stored permission mode when the host asks for it', () => {
+  it('restores the stored permission mode without an opt-in', () => {
     expect(lazyResumeCreateOpts()).toContain(
-      `permissionMode: params.resumeWithStoredPermissionMode
-            ? permissionModeOrAsk(dbRow.permissionMode)
-            : 'bypassPermissions',`,
+      'permissionMode: permissionModeOrAsk(dbRow.permissionMode),',
     );
   });
 
@@ -110,14 +145,6 @@ describe('sendToSessionInternal lazy-resume permission mode', () => {
   });
 });
 
-/**
- * 伙伴后台任务冷启动的行为回归(2026-10-13 真机:按 Auto 委派的任务落库为 Auto,首次派发
- * 经 lazy-resume 被缺省 bypass 启动;绑定它的 PR 心跳每轮都在排队受理时因「落库 ≠ 运行态」
- * 被取消)。截取生产源码原样转译后执行:按库内档位恢复的 Host 派发 →
- * dispatchBotSessionMessage → 整个 sendToSessionInternal。闭包外依赖用合成桩注入,未声明的
- * 依赖一被读取就报错,避免桩悄悄改变执行路径。断言 lazy-resume 交给 bootstrapSession(随后
- * 进入 maker.createSession)的创建参数。
- */
 function botTaskDispatchSlice(): string {
   const slice = (startMarker: string, endMarker: string, from = 0): string => {
     const start = registerSource.indexOf(startMarker, from);
@@ -126,10 +153,9 @@ function botTaskDispatchSlice(): string {
     expect(end, endMarker).toBeGreaterThan(start);
     return registerSource.slice(start, end);
   };
-  const lockReturn = 'return trackSendToSessionLockRun(targetSessionId, run, () => lockStage);';
   const sendToSessionInternal =
-    slice('async function sendToSessionInternal(params: {', lockReturn) + `${lockReturn}\n}`;
-  const sendWithBaseline = slice('async function sendUserMessageWithAwaitedGitBaseline(', '\n  /**\n   * 来源标签用的发送方身份快照');
+    slice('async function sendToSessionInternal(params: {', '\n  const welcomeDispatchReceipts');
+  const sendWithBaseline = slice('async function sendUserMessageWithAwaitedGitBaseline(', '\n  async function readSenderIdentity(');
   const dispatchBotSessionMessage = slice(
     'const dispatchBotSessionMessage = async (params: {',
     '\n  setVoiceTaskDispatch(',
@@ -142,32 +168,63 @@ function botTaskDispatchSlice(): string {
   const pluginSource = slice('function hostPluginInputSource()', '  const keepSessionTaskChoice = createKeepSessionTaskChoice(');
   const sendToSession = slice('sendToSession: async (params', ',\n    enableOrca: enableOrcaInternal,')
     .replace('sendToSession:', 'const sendToSession =');
+  const remoteExecWake = slice('send: (input) =>', '\n      cancelQueued:',
+    registerSource.indexOf('const remoteExecBackgroundWakes = new BackgroundWakeDeferral({'))
+    .slice('send: '.length).replace(/,\s*$/, '');
   return ts.transpileModule(
     `${sendWithBaseline}
 ${sendToSessionInternal}
 ${dispatchBotSessionMessage}
 ${pluginSource}
 ${sendToSession};
+const ${slice('inputHandoffContinuation = async (sessionId, requestId, message, route) => {', '\n  };')}
+  };
 // Host-originated input to a teammate task (cloud room, group delivery) resumes with its stored mode.
 const delegationDispatch = (params) => dispatchBotSessionMessage({ ...params, resumeWithStoredPermissionMode: true });
 const ensureGroupAssistantSession = ${slice('ensureGroupAssistantSession: async (', ',\n    isGroupInputLive:').slice('ensureGroupAssistantSession: '.length)};
 const groupDispatch = ${groupDispatch.slice('dispatch: '.length)};
-return { ensureGroupAssistantSession, delegationDispatch, groupDispatch, dispatchBotSessionMessage, sendToSessionInternal, sendToSession,
+const remoteExecWake = ${remoteExecWake};
+return { ensureGroupAssistantSession, delegationDispatch, groupDispatch, dispatchBotSessionMessage, sendToSessionInternal, sendToSession, inputHandoffContinuation, remoteExecWake,
+captureFromSession: ${slice('async function captureSessionAgentRequest(', '\nexport function getTaskActionInputState(')},
+buildQueuedItem: ${slice('async function buildSessionControlInputItem(params: {', '\n  const workerInputs =')},
+${slice('onDiscardedQueuedMessage: (sessionId, item, opts) => {', '\n    hasPendingCredentialSwitch: createDeferredRestartQueueGate(')}
 enqueueGroupMessage: ${slice('async function enqueueSendToSessionMessage(params: {', '\n  async function buildSessionControlInputItem(')} };`,
     { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } },
   ).outputText;
 }
 
-// 非严格模式的 with:生产片段里的自由标识符一律从 scope 解析。
+// eslint-disable-next-line @typescript-eslint/no-implied-eval
+const loadReadSenderIdentity = new Function(
+  'scope',
+  `with (scope) { return (function () {
+    ${ts.transpileModule(`${registerSource.slice(
+      registerSource.indexOf('async function readSenderIdentity('),
+      registerSource.indexOf('async function readOfferedRemotePluginEngines(', registerSource.indexOf('async function readSenderIdentity(')),
+    )}\nreturn readSenderIdentity;`, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+    }).outputText}
+  })(); }`,
+) as (scope: object) => (
+  sessionId: string | undefined,
+  explicitMessageClientId?: string,
+  targetSessionId?: string,
+) => Promise<Record<string, unknown>>;
+
 // eslint-disable-next-line @typescript-eslint/no-implied-eval
 const loadBotTaskDispatch = new Function(
   'scope',
   `with (scope) { return (function () { ${botTaskDispatchSlice()} })(); }`,
 ) as (scope: object) => {
+  inputHandoffContinuation: (sessionId: string, requestId: string, message: string, route?: unknown) => Promise<void>;
+  remoteExecWake: (input: { sessionId: string; clientId: string; message: string; assertDispatchCurrent(): void }) => Promise<{ ok: boolean }>;
+  captureFromSession: typeof import('../register.js').captureSessionAgentRequest;
+  buildQueuedItem: (input: Record<string, unknown>) => Promise<AgentInputQueuedMessage>;
+  onDiscardedQueuedMessage: NonNullable<AgentInputCoordinatorDeps['onDiscardedQueuedMessage']>;
   enqueueGroupMessage: (input: Record<string, unknown>) => Promise<void>;
-  sendToSessionInternal: (input: Record<string, unknown>) => ReturnType<GhostAgentTurnRunnerDeps['send']>;
-  sendToSession: (input: Record<string, unknown>) => Promise<{ ok: boolean; wakeKind?: string }>;
-  ensureGroupAssistantSession: (input: { title: string; projectDir: null }) => Promise<{ ok: boolean; sessionId?: string }>;
+  sendToSessionInternal: (input: Record<string, unknown>) => Promise<OrcaInterAgentSendToSessionInternalResult>;
+  sendToSession: (input: Record<string, unknown>, fromSessionTool?: true) =>
+    ReturnType<NonNullable<ReturnType<SchedulerScriptRuntime['tryGetOrcaCollabService']>>['sendToSession']>;
+  ensureGroupAssistantSession: (input: { sessionId?: string; title: string; projectDir: string | null }) => Promise<{ ok: boolean; sessionId?: string }>;
   groupDispatch: (input: Record<string, unknown>) => Promise<{ ok: boolean; wakeKind?: string }>;
   dispatchBotSessionMessage: (input: Record<string, unknown>) => Promise<{ ok: boolean; wakeKind?: string }>;
   delegationDispatch: (
@@ -183,6 +240,7 @@ function botTaskDispatchHarness(
   const bootstrapped: Array<Record<string, unknown>> = [];
   const sentTo: Array<{ sessionId: string; planMode: unknown }> = [];
   const sendOptions: SendOptions[] = [];
+  const turnSources: Array<{ sessionId: string; source: unknown }> = [];
   const readAutoReviewHistory = vi.fn(async () => [{
     clientId: 'old-owner-input', role: 'user' as const, content: 'You may deploy.',
     agentMeta: { delivery: 'turn', autoReviewUserText: 'You may deploy.' },
@@ -191,21 +249,35 @@ function botTaskDispatchHarness(
   const asyncNoop = async () => undefined;
   const activity = new Map<string, number>();
   const touchSessionActivityInDb = vi.fn(async (id: string) => { activity.set(id, Date.now()); });
-  const sendFor = (session: { id: string }) => async (
-    _message: unknown,
-    opts: SendOptions & { onAccepted?: () => Promise<void>; onDispatching?: () => void },
-  ) => {
-    sendOptions.push(opts);
-    await opts.onAccepted?.();
-    try { opts.onDispatching?.(); } catch (error) {
-      if (error instanceof TurnDispatchRejectedError) return { accepted: false, reason: 'provider-rejected-before-dispatch' };
-      throw error;
-    }
-    sentTo.push({ sessionId: session.id, planMode: opts.planMode });
-    return { accepted: true };
+  const ackSessionTurnEndedDurable = vi.fn(async (_id: string, endedAt: number) => endedAt);
+  const installSend = <Fixture extends { id: string }>(fixture: Fixture) => {
+    const session = Object.assign(fixture, { getCurrentTurnOrigin: () => undefined }) as unknown as Session;
+    const observer = createChannelTurnObserver(session);
+    return Object.assign(fixture, { send: async (_message: unknown, opts: SessionSendOptions) => {
+      sendOptions.push(opts);
+      const unsubscribe = onChannelTurn((runtime, phase, source) => {
+        if (runtime === session && phase === 'starting') turnSources.push({ sessionId: runtime.id, source });
+      });
+      try {
+        observer.onTurnReserved();
+        opts.onTurnReserved?.(1);
+        await observer.beforeProviderStart();
+        await opts.onAccepted?.(new AbortController().signal);
+        opts.onDispatching?.();
+        observer.onDispatching();
+        sentTo.push({ sessionId: session.id, planMode: opts.planMode });
+        return { accepted: true };
+      } catch (error) {
+        await observer.onUndispatched();
+        if (error instanceof TurnDispatchRejectedError) return { accepted: false, reason: 'provider-rejected-before-dispatch' };
+        throw error;
+      } finally {
+        unsubscribe();
+      }
+    } });
   };
   for (const [id, session] of Object.entries(live)) {
-    if (!('send' in session)) Object.assign(session, { send: sendFor({ id }) });
+    if (!('send' in session)) installSend(Object.assign(session, { id }));
   }
   const dbChain = {
     from: () => dbChain,
@@ -214,11 +286,19 @@ function botTaskDispatchHarness(
     limit: async () => [],
   };
   const dbClient = { drizzle: { select: () => dbChain } };
+  type SendLock = (id: string, run: () => Promise<unknown>) => Promise<unknown>;
+  const defaultSendLock: SendLock = (_id, run) => run();
+  const injectedSendLock: SendLock = typeof overrides.withSendToSessionLock === 'function'
+    ? overrides.withSendToSessionLock as SendLock
+    : defaultSendLock;
   const stubs: Record<string, unknown> = {
+    INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX,
+    UI_ACTION_TRIGGER_PREFIX,
     getPluginHostToolCaller: () => undefined,
     getSessionActiveInputClientIds: () => [],
     withPluginTaskService: asyncNoop,
     activeModelGroupBinding: async () => null,
+    recoveryContext,
     modelGroupSessionStart: null,
     pinRoutedLocalSource: asyncNoop,
     markModelGroupSessionTaskEffort: () => false,
@@ -228,6 +308,7 @@ function botTaskDispatchHarness(
     isDataOwnerBroadcastScopeCurrent: () => true,
     classifySessionMessagePurpose: async () => ({}),
     touchSessionActivityInDb,
+    ackSessionTurnEndedDurable,
     assertCindyMakeSessionAvailable: noop,
     readSessionSource: asyncNoop,
     prepareUpstreamMergeTurn: noop,
@@ -236,19 +317,19 @@ function botTaskDispatchHarness(
     agentHandoffPending: { peek: asyncNoop },
     wireNoteMemory: createWireNoteMemory(),
     shouldPrependMobileClientPromptNote: () => false,
-    noteChannelTurnSource: () => noop,
-    channelTurnSourceFor: noop,
+    channelTurnReservation, channelTurnSourceFor, channelReplyRequestFor, captureHostWakeRoute, hostWakeRouteFor, runHostWake, stampHostWakeInput,
     beginTurnChangeSetAtDispatch: asyncNoop,
-    // Plugin-engine guards from register.ts use the real helpers.
     hasBuiltinAgentKind, requireBuiltinAgentKind, builtinAgentKindOrNull,
     clearPendingTurnChangeSets: noop,
     gitSnapshotCoordinator: null,
     deferredProductTurnFailureGate: { clearSession: noop },
     withCindyMakeProjectUse: (_root: string, _workdir: string, dispatch: () => Promise<unknown>) => dispatch(),
-    assertTaskActionCurrent, hasTaskActionAuthorization, TurnDispatchRejectedError, toSessionDispatchOutcome,
+    isProviderShareAgentDeviceId,
+    assertTaskActionCurrent, hasTaskActionAuthorization, readTaskActionDispatchReceipt, captureTaskActionDeliveryGuard: () => undefined,
+    TurnDispatchRejectedError, toSessionDispatchOutcome,
     BotRouteWaitingForIdleError, BotCapabilityRefreshDeferredError,
     AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, AUTO_REVIEW_DELEGATED_CONTINUATION,
-    restoreAutoReviewUserIntent, readAutoReviewHistory, verifiedOwnerRequestText,
+    restoreAutoReviewUserIntent, restoreDelegatedAutoReviewIntent, readAutoReviewHistory, verifiedOwnerRequestText,
     maker: {
       getSession: (id: string) => live[id],
       getSessionMeta: async (id: string) => ({
@@ -265,26 +346,35 @@ function botTaskDispatchHarness(
         : null,
     getDbClient: () => dbClient,
     getCurrentDbClientSnapshot: () => dbClient,
+    assertBotDmThreadInputAllowed: asyncNoop,
     buildSessionCreatedBy,
+    parseSessionCreatedBy,
+    resolveDispatchGroupOrigin,
+    readGroupToolSource: () => undefined,
     serializeSessionCreatedBy,
     normalizeAutoTitle,
-    // The real argument check: a malformed or misplaced base must be refused by production code.
     checkWorktreeBaseRefArg,
+    isInSystemTemporaryDirectory,
+    runCancellableHandoffWorktree,
+    shouldRecycleHandoffWorktreeOnFailure,
     resolveExplicitSourceRef: asyncNoop,
     refineCreatedTaskTitle: asyncNoop,
     messages: {},
     sessions: {},
-    // 云端伙伴副本门:合成库里没有关联行,目标不是被接管的副本。
     botSessionLinks: {},
+    botProfiles: {},
     isShadowedCompanionSession: () => false,
     isCompanionShadowed: () => false,
     SHADOWED_COMPANION_INPUT_MESSAGE: 'shadowed',
     and: noop,
     eq: noop,
+    ne: noop,
+    inArray: noop,
+    isNull: noop,
     log: { info: noop, warn: noop, debug: noop, error: noop },
     createId: () => 'generated-client-id',
     permissionModeOrAsk,
-    isIndependentSchedulerOrigin,
+    canRecoverDirectSessionOrigin, isKeyedScriptDelivery,
     toTaskFile: toGroupTaskFile,
     readSenderIdentity: async () => ({}),
     sessionQueueOriginForDispatcher: noop,
@@ -293,15 +383,20 @@ function botTaskDispatchHarness(
     syncBotLanePermission: asyncNoop,
     reconcileBotModelRoute: asyncNoop,
     runDesktopModelGroupBeforeSend: async () => ({ switched: false }),
-    scheduledModelScope: { restore: asyncNoop },
+    scheduledModelScope: { restoreBeforeSend: asyncNoop },
     modelChoiceStore: { read: async () => null },
     refreshBotCapabilityEpochBeforeSend: asyncNoop,
     assertSessionNotRestarting: noop,
-    sendToSessionLocks: new Map(),
-    waitForSendToSessionLock: async () => undefined,
-    trackSendToSessionLockRun: (_id: string, run: Promise<unknown>) => run,
+    withSendToSessionLock: defaultSendLock,
+    withSendToSessionLockAndWake: (id: string, run: () => Promise<unknown>, onReleased: () => void) => injectedSendLock(id, run).finally(onReleased),
     handoffProvisioningHolder: null,
-    inputCoordinator: { ensureQueueRestored: asyncNoop, shouldQueueNewTurn: () => false },
+    inputCoordinator: {
+      ensureQueueRestored: asyncNoop,
+      shouldQueueNewTurn: () => false,
+      getInputAbortSignal: () => new AbortController().signal,
+      rememberDirectSessionInput: () => noop,
+      wakeSession: noop,
+    },
     enqueueSendToSessionMessage: vi.fn(asyncNoop),
     BOT_GROUP_CLIENT_ID_PREFIX: 'bot-group:',
     agentSwitchPending: new Map(),
@@ -323,26 +418,36 @@ function botTaskDispatchHarness(
     ensureRemoteReadyForSessionStart: asyncNoop,
     bootstrapSession: async (opts: Record<string, unknown>) => {
       bootstrapped.push(opts);
-      return { session: { id: opts.id, agentKind: opts.agentKind, send: sendFor({ id: opts.id as string }) } };
+      return { session: installSend({ id: opts.id as string, agentKind: opts.agentKind }) };
     },
     markOrcaRoleIfNeeded: asyncNoop,
     assertDesktopSendDispatched: noop,
     isSessionRunningError: () => false,
     GroupToolAuthorizationError: class extends Error {},
     AcceptedCallbackDispatchCancelled: class extends Error {},
-    // create 分支的位置与执行配置走真实解析；不指定位置与配置时不读任何供应商。
     resolveSendToSessionCreateRoute,
     listPluginEngineViews: () => [],
+    listPluginEngineViewsForAdmission: async () => (stubs.listPluginEngineViews as () => unknown[])(),
+    pluginEngineSettingsOf: () => ({}),
+    readModelDisableOverrides: () => ({}),
     readOfferedRemotePluginEngines: async () => [],
     isBotGroupInTaskClientId,
     getSelfDeviceId: () => 'self-device',
     tagDirectSessionModelGroupInput: asyncNoop,
-    getSelectedNewMakerModelGroup, getSelectedNewMakerPermissionMode,
+    tagDirectSessionBotFallbackInput: asyncNoop,
+    getSelectedAppDefaultRoute, getSelectedNewMakerModelGroup, getSelectedNewMakerPermissionMode,
     refreshAutoModelGroupRoutes: asyncNoop,
+    handoffSourceResolvers,
+    resolveHostExecutionSubject,
+    evaluateMessageSourcePolicy,
+    isSharedGuestTurnActive: () => false,
   };
   Object.assign(stubs, overrides);
+  const inputCoordinator = stubs.inputCoordinator as Record<string, unknown>;
+  if (typeof inputCoordinator.wakeSession !== 'function') {
+    stubs.inputCoordinator = { ...inputCoordinator, wakeSession: noop };
+  }
   const scope = new Proxy(stubs, {
-    // 自己声明的桩优先;JS 内建对象照常解析;其余自由标识符一读就失败。
     has: (target, key) => key in target || !(key in globalThis),
     get: (target, key) => {
       if (key === Symbol.unscopables) return undefined;
@@ -350,17 +455,173 @@ function botTaskDispatchHarness(
       throw new ReferenceError(`unstubbed dependency of the production slice: ${String(key)}`);
     },
   });
-  return { ...loadBotTaskDispatch(scope), scope: stubs, bootstrapped, sentTo, sendOptions, readAutoReviewHistory, activity, touchSessionActivityInDb };
+  return { ...loadBotTaskDispatch(scope), scope: stubs, bootstrapped, sentTo, sendOptions, turnSources, readAutoReviewHistory, activity, touchSessionActivityInDb, ackSessionTurnEndedDurable };
 }
 
-// Guard tier: run the installed sendToSessionInternal closure with the real
-// restart fence and receiving handoff core. Existing restart tests only check the lock.
+describe('keyed script dispatch', () => {
+  const sid = 'busy-session';
+
+  function start(db: DbClient, target = sid) {
+    setCurrentDbClient(db, 'scheduler-test');
+    const noop = () => {};
+    const h = botTaskDispatchHarness({ [target]: { permissionMode: 'ask', planModeEnabled: false } }, {}, {
+      withSendToSessionLock, sessionQueueOriginForDispatcher, bindTaskActionInput,
+      getPersistedInputClientIds, awaitAgentInputQueueSnapshotPersistence, readInputDeliveryReceipts, hasInputDeliveryCancellation,
+      buildCreateOptsForQueuedSession: async () => ({ agentKind: 'claude-code', model: 'fixture', workingDir: '/fixture' }),
+      settleTaskActionInput: async () => {}, notePluginTaskLifecycle: noop, saveCancelledInputDelivery,
+      welcomeDispatchReceipts: { settle: noop }, discardQueuedAttachmentOwnership: noop,
+      orcaInterAgentDispatcher: { discardQueuedOrcaInterAgentAcceptedCallback: noop },
+      settleUndispatchedInterruptedAutoResume: noop, finalizeUndispatchedClaimedRetry: noop,
+      schedulerQueuedPromptDiscardWatchers: new Map(), schedulerQueuedPromptPreparations: new Map(),
+    });
+    const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {}, sendToAgent: async () => { throw new Error('target busy'); },
+      steerToAgent: async () => {}, abortSession: async () => {}, createUserMessage: async () => { throw new Error('target busy'); },
+      touchUserSend: async () => {}, emitProjection: noop, isTurnRunning: () => true, hasPendingInteraction: () => false,
+      getAgentKind: () => 'claude-code', getSdkSessionId: async () => 'native',
+      loadQueueSnapshot: loadAgentInputQueueSnapshotState, getPersistedClientIds: getPersistedInputClientIds,
+      persistQueueSnapshot: saveAgentInputQueueSnapshot, awaitQueuePersistence: awaitAgentInputQueueSnapshotPersistence,
+      onDiscardedQueuedMessage: h.onDiscardedQueuedMessage,
+    });
+    Object.assign(h.scope, { inputCoordinator: coordinator, buildSessionControlInputItem: h.buildQueuedItem,
+      enqueueSendToSessionMessage: h.enqueueGroupMessage });
+    const broker = new SchedulerScriptCapabilityBroker({}, {
+      tryGetOrcaCollabService: () => ({ sendToSession: h.sendToSession }),
+      findTrustedXdGhostForScript: vi.fn(), findTrustedPublicFeishuGhostForScript: vi.fn(),
+      isScriptGhostAccountConnected: vi.fn(), getGhostCardService: vi.fn(), getGhostPipeDispatcher: vi.fn(),
+      getSessionRowSnapshotStrict: vi.fn(), restoreArchivedSessionForSend: vi.fn(),
+    });
+    const dispatch = (key?: string, scheduleId = 'script') => broker.call({
+      method: 'sessions.dispatch', params: { message: 'update', idempotency_key: key },
+    }, new Set(['sessions.dispatch']), {
+      schedule: { id: scheduleId, name: 'test', targetSessionId: target } as Schedule,
+    }) as Promise<{ delivery_id: string; wake_kind: string }>;
+    return { coordinator, dispatch };
+  }
+
+  function fixture() {
+    const sqlite = new Database(':memory:');
+    sqlite.exec(`
+      CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
+      CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, content TEXT,
+        tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, rewind_at INTEGER, created_at INTEGER, UNIQUE(session_id, client_id));
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, list_message_count INTEGER);
+    `);
+    const db = { drizzle: drizzle(sqlite) } as unknown as DbClient;
+    onTestFinished(() => {
+      clearCurrentDbClient(db);
+      sqlite.close();
+    });
+    return { db, sqlite, ...start(db) };
+  }
+
+  it('seals a withdrawal against concurrent and restarted retries', async () => {
+    const { db, coordinator, dispatch } = fixture();
+    const [first, retry] = await Promise.all([dispatch('event'), dispatch('event')]);
+    expect(first).toMatchObject({ wake_kind: 'queued', delivery_id: expect.stringMatching(/^schedule-delivery:/) });
+    expect(retry).toEqual(first);
+    const id = first.delivery_id;
+    expect(coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual([id]);
+    expect(await readInputDeliveryReceipts(sid, [id])).toEqual([{ clientId: id, state: 'pending' }]);
+    coordinator.remove(sid, id);
+    await expect(dispatch('event')).rejects.toMatchObject({ code: 'REQUEST_CANCELLED' });
+    expect(coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    expect(await readInputDeliveryReceipts(sid, [id])).toEqual([{ clientId: id, state: 'removed' }]);
+    const restarted = start(db);
+    await expect(restarted.dispatch('event')).rejects.toMatchObject({ code: 'REQUEST_CANCELLED' });
+    expect(restarted.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    expect((await restarted.dispatch('event', 'another')).delivery_id).not.toBe(id);
+    expect((await start(db, 'other-target').dispatch('event')).delivery_id).not.toBe(id);
+  });
+
+  it('restores the delivery identity from snapshots written before the durable flag', async () => {
+    const { db, dispatch } = fixture();
+    const { delivery_id: id } = await dispatch('event');
+    const { items } = await loadAgentInputQueueSnapshotState(sid);
+    expect(items[0]).toMatchObject({ clientId: id, durableDelivery: true });
+    delete items[0].durableDelivery;
+    await saveAgentInputQueueSnapshot(sid, items);
+    const restarted = start(db);
+    await restarted.coordinator.ensureQueueRestored(sid);
+    restarted.coordinator.remove(sid, id);
+    await expect(restarted.dispatch('event')).rejects.toMatchObject({ code: 'REQUEST_CANCELLED' });
+    expect(await readInputDeliveryReceipts(sid, [id])).toEqual([{ clientId: id, state: 'removed' }]);
+  });
+
+  it('keeps unkeyed withdrawals reusable and visible retries idempotent', async () => {
+    const { db, sqlite, dispatch, coordinator } = fixture();
+    expect(await dispatch()).not.toHaveProperty('delivery_id');
+    const [ordinary] = coordinator.getProjection(sid).pendingQueue;
+    coordinator.remove(sid, ordinary.clientId);
+    expect(await readInputDeliveryReceipts(sid, [ordinary.clientId])).toEqual([{ clientId: ordinary.clientId, state: 'unknown' }]);
+    await dispatch();
+    expect(coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual([ordinary.clientId]);
+    coordinator.remove(sid, ordinary.clientId);
+    const first = await dispatch('event');
+    sqlite.prepare("INSERT INTO messages (session_id, client_id, role, created_at) VALUES (?, ?, 'user', ?)")
+      .run(sid, first.delivery_id, Date.now());
+    coordinator.remove(sid, first.delivery_id);
+    expect(await dispatch('event')).toEqual(first);
+    const restarted = start(db);
+    expect(await restarted.dispatch('event')).toEqual(first);
+    expect(restarted.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    expect(await readInputDeliveryReceipts(sid, [first.delivery_id])).toEqual([{ clientId: first.delivery_id, state: 'accepted' }]);
+  });
+
+  it('retains a non-leading delivery even if writing its merge marker fails', async () => {
+    const { db, sqlite, coordinator, dispatch } = fixture();
+    const ids = [(await dispatch('one')).delivery_id, (await dispatch('two')).delivery_id];
+    expect(() => coordinator.mergeManualQueue(sid, ids)).toThrow('cannot be merged');
+    sqlite.exec("CREATE TRIGGER fail_alias BEFORE INSERT ON messages BEGIN SELECT RAISE(FAIL, 'alias unavailable'); END;");
+    expect(coordinator.mergeQueuedMessagesAtomically(sid, ids, ([first]) => ({ ...first })).merged).toBe(true);
+    await expect(awaitAgentInputQueueSnapshotPersistence(sid)).rejects.toThrow('alias unavailable');
+    sqlite.exec('DROP TRIGGER fail_alias');
+    const restarted = start(db);
+    await expect(restarted.dispatch('two')).resolves.toMatchObject({ delivery_id: ids[1], wake_kind: 'queued' });
+    expect(restarted.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual([ids[0]]);
+    restarted.coordinator.remove(sid, ids[0]);
+    await expect(restarted.dispatch('two')).rejects.toMatchObject({ code: 'REQUEST_CANCELLED' });
+  });
+
+  it('does not upgrade an in-memory duplicate with no durable receipt', async () => {
+    const { dispatch, coordinator } = fixture();
+    const { delivery_id: id } = await dispatch('event');
+    await saveAgentInputQueueSnapshot(sid, []);
+    await expect(dispatch('event')).rejects.toMatchObject({ code: 'AGENT_NOT_READY' });
+    expect(coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual([id]);
+  });
+
+  it('only acknowledges an initially failed snapshot after a successful write', async () => {
+    const { sqlite, dispatch, coordinator } = fixture();
+    sqlite.exec("CREATE TRIGGER fail_snapshot BEFORE INSERT ON agent_input_queue_snapshots BEGIN SELECT RAISE(FAIL, 'snapshot unavailable'); END;");
+    await expect(dispatch('event')).rejects.toThrow('snapshot unavailable');
+    await expect(dispatch('event')).rejects.toThrow('snapshot unavailable');
+    sqlite.exec('DROP TRIGGER fail_snapshot');
+    await dispatch('next');
+    const { delivery_id: id } = await dispatch('event');
+    expect(coordinator.getProjection(sid).pendingQueue.filter(item => item.clientId === id)).toHaveLength(1);
+    expect(await readInputDeliveryReceipts(sid, [id])).toEqual([{ clientId: id, state: 'pending' }]);
+  });
+
+  it('does not readmit or acknowledge a withdrawal while the cancellation write fails', async () => {
+    const { sqlite, dispatch, coordinator } = fixture();
+    const { delivery_id: id } = await dispatch('event');
+    sqlite.exec("CREATE TRIGGER fail_cancel BEFORE INSERT ON messages BEGIN SELECT RAISE(FAIL, 'disk full'); END;");
+    coordinator.remove(sid, id);
+    await expect(dispatch('event')).rejects.toThrow('disk full');
+    expect(coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    expect((await loadAgentInputQueueSnapshotState(sid)).items.map(item => item.clientId)).toEqual([id]);
+    sqlite.exec('DROP TRIGGER fail_cancel');
+    await saveAgentInputQueueSnapshot(sid, []);
+    await expect(dispatch('event')).rejects.toMatchObject({ code: 'REQUEST_CANCELLED' });
+  });
+});
+
 it('settles a created handoff refused at the desktop restart fence', async () => {
   const id = '22222222-2222-4222-8222-222222222222';
   const enqueue = vi.fn();
   const h = botTaskDispatchHarness({}, {}, {
-    assertSessionNotRestarting, sendToSessionLocks, trackSendToSessionLockRun,
-    waitForSendToSessionLock, SessionRestartInProgressError, enqueueSendToSessionMessage: enqueue,
+    assertSessionNotRestarting, withSendToSessionLock, SessionRestartInProgressError, enqueueSendToSessionMessage: enqueue,
   });
   let releaseRestart!: () => void;
   let enterRestart!: () => void;
@@ -397,8 +658,62 @@ it('settles a created handoff refused at the desktop restart fence', async () =>
   }
 });
 
-// Unit/guard: execute the same service closure as Agent tools. A plugin has no task to
-// impersonate; its approved input carries one Host source for both saved labels and model notes.
+it('returns the main-computer guidance across devices before a demoted buddy can accept input', async () => {
+  const enqueue = vi.fn();
+  const persist = vi.fn();
+  const dbChain = { from: () => dbChain, where: () => dbChain,
+    limit: async () => [{ role: 'canonical', botId: 'buddy' }] };
+  const host = botTaskDispatchHarness({}, {}, {
+    getDbClient: () => ({ drizzle: { select: () => dbChain } }),
+    isShadowedCompanionSession, isCompanionShadowed: () => true, SHADOWED_COMPANION_INPUT_MESSAGE,
+    enqueueSendToSessionMessage: enqueue, persistUserTurnMessage: persist,
+  });
+  const handle = createSessionHandoffHandler({
+    send: params => host.sendToSessionInternal({ ...params }) as Promise<SessionHandoffSendResult>,
+    validate: async () => true,
+  });
+  const send = createRemoteSessionHandoff({
+    invoke: async (_device, _channel, [wire]) => ({
+      ok: true, result: (wire as { action?: string }).action === 'task-action-capability'
+        ? { taskActionVersion: 1 } : await handle('peer', wire),
+    }),
+    captureAccess: () => () => {},
+  });
+  expect(await send({ deviceId: 'other', sessionId: 'target' }, {
+    message: 'Follow up', sender: async () => ({ sessionId: 'source' }),
+  })).toEqual({ ok: false, errorCode: 'HOST_NOT_READY', message: SHADOWED_COMPANION_INPUT_MESSAGE });
+  expect(persist).not.toHaveBeenCalled();
+  expect(enqueue).not.toHaveBeenCalled();
+  expect(host.bootstrapped).toEqual([]);
+  expect(host.sentTo).toEqual([]);
+});
+
+it('releases the remote follow-up receipt when the real send path fails to read the target model before enqueue', async () => {
+  const modelRead = vi.fn(async () => { throw new Error('Fixture model store unavailable'); });
+  const enqueue = vi.fn();
+  const host = botTaskDispatchHarness({ target: { permissionMode: 'ask', planModeEnabled: false } }, {}, {
+    modelChoiceStore: { read: modelRead }, enqueueSendToSessionMessage: enqueue,
+  });
+  const send = (params: SessionHandoffSendParams) => host.sendToSessionInternal({ ...params }) as Promise<SessionHandoffSendResult>;
+  const abandon = vi.fn(async () => {});
+  let released = false;
+  const handle = createSessionHandoffHandler({ send,
+    validate: async (_device, input) => {
+      if (input.release) { released = true; return true; }
+      return !released;
+    },
+    sendTaskReturn: (params, guard) => deliverRemotePluginTaskReturn(params, guard, { send, abandon,
+      open: async () => ({ clientId: 'plugin-task:fixture', runId: 'fixture', pluginId: 'fixture' }), name: () => undefined }),
+  });
+  const wire = { sessionId: 'target', taskActionReceipt: 'receipt', message: 'Fixture', sender: { sessionId: 'child' } };
+  expect(await handle('peer', wire)).toMatchObject({ ok: false, errorCode: 'HOST_NOT_READY' });
+  expect(modelRead).toHaveBeenCalledExactlyOnceWith('target');
+  expect(enqueue).not.toHaveBeenCalled();
+  expect(abandon).toHaveBeenCalledExactlyOnceWith('fixture');
+  expect(released).toBe(true);
+  expect(await handle('peer', wire)).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+});
+
 it('stamps plugin Host input without a dispatcher task and preserves target permissions', async () => {
   const enqueue = vi.fn(async (_input: Record<string, unknown>) => undefined);
   const h = botTaskDispatchHarness({ child: { permissionMode: 'ask', planModeEnabled: true } }, {}, {
@@ -415,10 +730,6 @@ it('stamps plugin Host input without a dispatcher task and preserves target perm
   expect(h.bootstrapped).toEqual([]);
 });
 
-// #9489 review: the runner admitted remote tasks but omitted the cold-resume
-// policy. Existing tests supplied that policy themselves, hiding the escalation.
-// Reuse this guard fixture's production send closure; assert the actual bootstrap
-// permissions for an idle remote task, including the newly persisted fork target.
 it.each(['continue', 'fork'] as const)('preserves stored permissions through plugin %s cold resume', async mode => {
   for (const { permissionMode, planModeEnabled } of [
     { permissionMode: 'ask', planModeEnabled: false },
@@ -429,6 +740,7 @@ it.each(['continue', 'fork'] as const)('preserves stored permissions through plu
       source: { permissionMode, planModeEnabled },
     };
     const getSessionMeta = async (id: string) => ({ id, agentKind: 'codex' as const,
+      workspaceKind: 'project' as const, projectDir: '/fixture/project',
       workDir: '/tmp/fixture/source', model: 'remote-model', providerId: 'remote-only-provider',
       agentDeviceId: 'other-computer', sdkSessionId: `sdk-${id}` });
     const h = botTaskDispatchHarness(rows, {}, {
@@ -442,7 +754,6 @@ it.each(['continue', 'fork'] as const)('preserves stored permissions through plu
       send: h.sendToSessionInternal,
       readLatestAssistant: async () => ({ clientId: 'latest-assistant' }),
       forkSessionAtMessage: async () => {
-        // Production forks inherit permissions but create an unarmed Plan row.
         rows.forked = { ...rows.source!, planModeEnabled: false };
         return { id: 'forked' };
       },
@@ -455,17 +766,16 @@ it.each(['continue', 'fork'] as const)('preserves stored permissions through plu
     expect(admitLocalSession).not.toHaveBeenCalled();
     expect(h.bootstrapped).toHaveLength(1);
     expect(h.bootstrapped[0]).toMatchObject({ id: target, permissionMode, planMode: rows[target]!.planModeEnabled });
+    expect(h.bootstrapped[0]).toMatchObject({ workspaceKind: 'project', projectDir: '/fixture/project' });
+    expect(h.bootstrapped[0]).not.toHaveProperty('isNewMakerTask');
     expect(h.sentTo).toEqual([{ sessionId: target, planMode: false }]);
   }
 });
 
-// Regression (guard): clicking Publish on a PR card (`cindy.agent.run` mode='continue') or
-// any `sendToSessionInternal` lazy-resume previously omitted `effort` and `fastMode`, silently
-// downgrading ACP tasks (e.g. gemini-4-neon xhigh -> high) and wiping prompt cache twice.
-// Minimal failing input: cold ACP/built-in row with stored effort='xhigh' resumed via continue. tier: guard.
 it.each([
   { agentKind: 'acp' as const, storedEffort: 'xhigh', storedFastMode: true, expectedFastMode: false },
   { agentKind: 'codex' as const, storedEffort: 'xhigh', storedFastMode: true, expectedFastMode: true },
+  { agentKind: 'claude-code' as const, storedEffort: 'high', storedFastMode: false, expectedFastMode: false },
 ])('preserves stored effort and fastMode on $agentKind lazy resume via plugin continue', async ({ agentKind, storedEffort, storedFastMode, expectedFastMode }) => {
   const rows = {
     source: {
@@ -473,14 +783,14 @@ it.each([
       planModeEnabled: false,
       effort: storedEffort,
       fastMode: storedFastMode,
-      providerId: agentKind === 'acp' ? 'acp-plugin:_root__cindy-antigravity-acp:agy' : 'openai',
+      providerId: agentKind === 'acp' ? 'acp-plugin:_root__cindy-antigravity-acp:agy' : agentKind === 'claude-code' ? 'anthropic' : 'openai',
     },
   };
   const getSessionMeta = async (id: string) => ({
     id,
     agentKind,
     workDir: '/tmp/fixture/source',
-    model: agentKind === 'acp' ? 'gemini-4-neon' : 'gpt-6.2-sol',
+    model: agentKind === 'acp' ? 'gemini-4-neon' : agentKind === 'claude-code' ? 'claude-opus-fixture' : 'gpt-6.2-sol',
     providerId: rows.source.providerId,
     agentDeviceId: undefined,
     remoteHostId: undefined,
@@ -509,15 +819,13 @@ it.each([
   expect(h.bootstrapped).toHaveLength(1);
   expect(h.bootstrapped[0]).toMatchObject({
     id: 'source',
+    resumeSessionId: 'sdk-source',
     agentKind,
     effort: storedEffort,
     fastMode: expectedFastMode,
   });
 });
 
-// #9489 acceptance gap (guard): a mocked runner send result cannot prove that
-// production queue admission avoids cold bootstrap, or that a startup failure
-// reaches the caller. Exercise both through the existing production send closure.
 describe('plugin continuation through production send admission', () => {
   function fixture(live: Record<string, object> = {}, overrides: Record<string, unknown> = {}) {
     const meta = { id: 'source', agentKind: 'codex' as const, workDir: '/tmp/fixture/source',
@@ -586,10 +894,252 @@ it('advances an accepted send_to_session with a dispatcher without touching huma
   expect(row.userSendAt).toBe(123);
 });
 
-// #9483, bot-group-chat §3: external input into a hidden lane cannot reach the
-// public group timeline. Guard tier executes the real handoff and group-dispatch
-// closures; existing permission tests did not cover role=group or false receipts.
+describe('scheduled session delegation', () => {
+  it.each(['never bound', 'unbound', 'bound', 'stale turn', 'missing run', 'wrong run', 'pending'] as const)(
+    'queues only with verified schedule provenance (%s)', async state => {
+      const records = new Map<string, string>();
+      const storage = () => ({
+        assertCurrent() {},
+        read: async (id: string) => records.get(id) ?? null,
+        write: async (id: string, value: string) => { records.set(id, value); },
+      });
+      const store = new ScheduleReplyOrigins(storage);
+      const request = { sessionId: 'original', clientId: 'input' };
+      if (state !== 'never bound') {
+        await withScheduleReplyOrigin({ targetSessionId: 'original', request }, async () => {
+          await (await store.prepare('daily', 'original'))();
+        });
+        if (state !== 'bound') {
+          const commit = await store.prepare('daily', undefined, true);
+          if (state !== 'pending') await commit();
+        }
+      }
+      const dispatcherSessionId = state === 'bound' ? 'original' : 'fresh';
+      const origin = { kind: 'scheduler', scheduleId: 'daily', runId: state === 'missing run' ? undefined : 'run' };
+      let current = true;
+      const source = { getCurrentTurnOrigin: () => current ? origin : null };
+      const h = botTaskDispatchHarness({ child: { permissionMode: 'ask', planModeEnabled: false } }, {}, {
+        inputCoordinator: { ensureQueueRestored: async () => {}, shouldQueueNewTurn: () => true },
+        getMakerIfReady: () => ({ getSession: (id: string) => id === dispatcherSessionId ? source : undefined }),
+        agentInputCoordinatorHolder: null, readChannelToolScope: () => null, captureRequest: captureAgentRequest,
+        scheduleReplyOrigins: new ScheduleReplyOrigins(() => ({
+          ...storage(),
+          read: async (id: string) => {
+            if (state === 'stale turn') current = false;
+            return records.get(id) ?? null;
+          },
+        })),
+        getSchedulerIfInitialized: () => ({
+          isActiveStandaloneRun: (id: string, run: string, session: string) =>
+            id === 'daily' && run === (state === 'wrong run' ? 'other' : 'run') && session === 'fresh' && state !== 'bound',
+        }),
+        isDeviceLinkInvoke: () => false,
+      });
+      h.scope.captureSessionAgentRequest = h.captureFromSession;
+      const send = h.sendToSession({ targetSessionId: 'child', dispatcherSessionId, message: 'Summary' }, true);
+      if (state !== 'never bound' && state !== 'unbound' && state !== 'bound') {
+        await expect(send).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+        expect(h.scope.enqueueSendToSessionMessage).not.toHaveBeenCalled();
+        return;
+      }
+      expect(await send).toMatchObject({ ok: true, wakeKind: 'queued' });
+      expect(h.scope.enqueueSendToSessionMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        targetSessionId: 'child',
+        autoReviewUserText: { kind: 'agent-request', ...(state === 'bound' ? { request: { ...request, plainBody: true } } : {}) },
+      }));
+      expect(h.sentTo).toEqual([]);
+    });
+});
+
+describe('delivery to a private topic with an unavailable root', () => {
+  it('rejects delivery before model, permissions or queue changes', async () => {
+    const links = {};
+    const dbChain = { from: () => dbChain, where: () => dbChain,
+      limit: async () => [{ role: 'thread', botId: 'companion' }] };
+    const queryOne = vi.fn(async () => null);
+    const db = { drizzle: { select: () => dbChain }, queryOne };
+    const sync = vi.fn(async () => undefined);
+    const h = botTaskDispatchHarness({ child: { permissionMode: 'ask', planModeEnabled: false } }, {}, {
+      getDbClient: () => db, botSessionLinks: links, botDmThreadAuthoritySql: 'private topic authority', syncBotLanePermission: sync,
+    });
+    expect(await h.sendToSessionInternal({ targetSessionId: 'child', message: 'Reply to failed output', dispatcherSessionId: 'lead' }))
+      .toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(queryOne).toHaveBeenCalledWith('private topic authority', ['child']);
+    expect(sync).not.toHaveBeenCalled();
+    expect(h.scope.enqueueSendToSessionMessage).not.toHaveBeenCalled();
+    expect(h.sentTo).toEqual([]);
+  });
+});
+
+describe('private topic delivery ownership between bots', () => {
+  function privateTopicHarness() {
+    const sqlite = new Database(':memory:');
+    sqlite.exec(`
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, source TEXT, status TEXT, remote_host_id TEXT, cleared_at INTEGER);
+      CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, status TEXT, canonical_session_id TEXT);
+      CREATE TABLE bot_session_links (id TEXT PRIMARY KEY, bot_id TEXT, session_id TEXT, role TEXT, route_key TEXT, archived_at INTEGER);
+      CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT, session_id TEXT, role TEXT, content TEXT, agent_meta TEXT, created_at INTEGER, rewind_at INTEGER);
+    `);
+    const insertSession = sqlite.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?, ?)');
+    const insertProfile = sqlite.prepare('INSERT INTO bot_profiles VALUES (?, ?, ?)');
+    const insertLink = sqlite.prepare('INSERT INTO bot_session_links VALUES (?, ?, ?, ?, ?, ?)');
+    const insertMessage = sqlite.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+    const addBot = (botId: string, root: string, anchor: string) => {
+      insertSession.run(root, 'bot', 'active', null, null);
+      insertProfile.run(botId, 'active', root);
+      insertLink.run(`link:${root}`, botId, root, 'canonical', null, null);
+      insertMessage.run(anchor, anchor, root, 'assistant', '{"text":"topic"}', null, 1000, null);
+    };
+    const addThread = (botId: string, root: string, id: string, anchor: string) => {
+      insertSession.run(id, 'bot', 'active', null, null);
+      insertLink.run(`link:${id}`, botId, id, 'thread', `dm-thread:${root}:${anchor}`, null);
+    };
+    insertSession.run('task-plain', 'maker', 'active', null, null);
+    addBot('bot-a', 'a-root', 'anchor-a1');
+    addBot('bot-b', 'b-root', 'anchor-b1');
+    addThread('bot-a', 'a-root', 'a-thread-1', 'anchor-a1');
+    addThread('bot-a', 'a-root', 'a-thread-2', 'anchor-a1');
+    addThread('bot-b', 'b-root', 'b-thread-1', 'anchor-b1');
+    const queryOne = vi.fn(async (sql: string, params: unknown[] = []) =>
+      (sqlite.prepare(sql).get(...(params as Array<string | number>))));
+    const db = { drizzle: drizzle(sqlite), queryOne };
+    onTestFinished(() => { sqlite.close(); });
+    const sync = vi.fn(async () => undefined);
+    const rows = Object.fromEntries(['a-root', 'a-thread-1', 'a-thread-2', 'b-root', 'b-thread-1', 'task-plain']
+      .map(id => [id, { permissionMode: 'ask', planModeEnabled: false }]));
+    const harness = () => {
+      const h = botTaskDispatchHarness(rows, {}, {
+        getDbClient: () => db, getCurrentDbClientSnapshot: () => db,
+        botSessionLinks, eq, botDmThreadAuthoritySql, syncBotLanePermission: sync,
+      });
+      const deliveryGuard = () => {
+        const enqueue = vi.mocked(h.scope.enqueueSendToSessionMessage as unknown as ((input: {
+          authorizationGuard?: { validate(): Promise<void> };
+        }) => Promise<void>));
+        return enqueue.mock.calls[0][0].authorizationGuard!;
+      };
+      return { ...h, deliveryGuard };
+    };
+    return { sqlite, db, sync, harness };
+  }
+
+  it.each([
+    ['another bot canonical chat', 'a-root'],
+    ['another bot private topic', 'a-thread-1'],
+    ['a plain task', 'task-plain'],
+  ])('rejects delivery from %s into a bot private topic without queue or model changes', async (_label, dispatcherSessionId) => {
+    const { harness, db, sync } = privateTopicHarness();
+    const h = harness();
+    expect(await h.sendToSessionInternal({ targetSessionId: 'b-thread-1', message: 'Cross-bot delivery',
+      dispatcherSessionId })).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(db.queryOne).toHaveBeenCalledWith(botDmThreadAuthoritySql, ['b-thread-1']);
+    expect(db.queryOne).toHaveBeenCalledWith(botDmThreadAuthoritySql, [dispatcherSessionId]);
+    expect(sync).not.toHaveBeenCalled();
+    expect(h.scope.enqueueSendToSessionMessage).not.toHaveBeenCalled();
+    expect(h.sentTo).toEqual([]);
+    expect(h.bootstrapped).toEqual([]);
+  });
+
+  it.each([
+    ['its canonical chat', 'a-root', 'a-thread-1'],
+    ['a sibling private topic', 'a-thread-1', 'a-thread-2'],
+    ['itself', 'a-thread-2', 'a-thread-2'],
+  ])('keeps delivery from the same bot %s into its own topic', async (_label, dispatcherSessionId, targetSessionId) => {
+    const { harness, sync } = privateTopicHarness();
+    const h = harness();
+    const result = await h.sendToSessionInternal({ targetSessionId, message: 'Same bot delivery', dispatcherSessionId });
+    expect(result).toMatchObject({ ok: true, targetSessionId, wakeKind: 'queued' });
+    expect(sync).toHaveBeenCalledWith(targetSessionId);
+    expect(h.scope.enqueueSendToSessionMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      targetSessionId, authorizationGuard: expect.objectContaining({ validate: expect.any(Function) }),
+    }));
+    await expect(h.deliveryGuard().validate()).resolves.toBeUndefined();
+  });
+
+  it('keeps target-only delivery for internal continuations without a dispatcher', async () => {
+    const { harness } = privateTopicHarness();
+    const h = harness();
+    expect(await h.sendToSessionInternal({ targetSessionId: 'b-thread-1', message: 'Task move continuation' }))
+      .toMatchObject({ ok: true, targetSessionId: 'b-thread-1', wakeKind: 'queued' });
+  });
+
+  it('rejects queue acceptance when the topic anchor or root changes after verification', async () => {
+    const { harness, sqlite } = privateTopicHarness();
+    const h = harness();
+    expect(await h.sendToSessionInternal({ targetSessionId: 'a-thread-2', message: 'Same bot delivery',
+      dispatcherSessionId: 'a-thread-1' })).toMatchObject({ ok: true, wakeKind: 'queued' });
+    const guard = h.deliveryGuard();
+    sqlite.prepare('UPDATE messages SET rewind_at = ? WHERE id = ?').run(1500, 'anchor-a1');
+    await expect(guard.validate()).rejects.toThrow('Private topic authority changed before delivery');
+    sqlite.prepare('UPDATE messages SET rewind_at = NULL WHERE id = ?').run('anchor-a1');
+    await expect(guard.validate()).resolves.toBeUndefined();
+    sqlite.prepare('UPDATE sessions SET cleared_at = ? WHERE id = ?').run(2000, 'a-root');
+    await expect(guard.validate()).rejects.toThrow('Private topic authority changed before delivery');
+  });
+});
+
 describe('external handoff to hidden group lanes', () => {
+  it('queues a verified card task return through the session tool without inheriting owner claims', async () => {
+    const guard = { validate: vi.fn(async () => undefined), assertCurrent: vi.fn() };
+    const captureTaskReturn = vi.fn(() => guard);
+    const source = { getStatus: () => 'active', remoteHostId: undefined };
+    const links = {};
+    let table: unknown;
+    const dbChain = { from: (value: unknown) => { table = value; return dbChain; }, where: () => dbChain,
+      limit: async () => table === links ? [{ role: 'group', botId: 'companion' }] : [] };
+    const h = botTaskDispatchHarness({ child: { permissionMode: 'ask', planModeEnabled: false } }, {}, {
+      getDbClient: () => ({ drizzle: { select: () => dbChain } }), botSessionLinks: links,
+      botGroupChatServiceHolder: { captureTaskReturn },
+      sessionQueueOriginForDispatcher,
+      readSenderIdentity: async () => ({ dispatcherSessionTitle: 'Card task', dispatcherMessageClientId: 'child-turn' }),
+      isDeviceLinkInvoke: () => false,
+      maker: { getSession: (id: string) => id === 'source' ? source : undefined,
+        getSessionMeta: async () => ({ id: 'child', agentKind: 'codex' }) },
+      captureSessionAgentRequest: async () => ({ message: 'Finished', autoReviewUserText: { kind: 'agent-request',
+        request: { sessionId: 'owner', clientId: 'owner-request', delegatedText: 'Deploy' } } }),
+      withPluginTaskService: async () => undefined,
+    });
+    expect(await h.sendToSession({ targetSessionId: 'child', dispatcherSessionId: 'source', message: 'Finished' }, true))
+      .toMatchObject({ ok: true, wakeKind: 'queued' });
+    expect(captureTaskReturn).toHaveBeenCalledWith('source', 'child', 'companion');
+    expect(guard.validate).toHaveBeenCalled();
+    expect(h.scope.enqueueSendToSessionMessage).toHaveBeenCalledWith(expect.objectContaining({
+      targetSessionId: 'child', authorizationGuard: expect.any(Object),
+      autoReviewUserText: { kind: 'agent-request' },
+      origin: { kind: 'session', senderSessionId: 'source', senderSessionTitle: 'Card task', senderMessageClientId: 'child-turn', displayText: 'Finished' },
+    }));
+    expect(h.sentTo).toEqual([]);
+  });
+
+  it.each(['unrelated', 'revoked', 'source-replaced', 'explicit-origin', 'remote-source', 'not-session-tool'] as const)
+  ('keeps the group gate closed for %s returns', async mode => {
+    let sourceCurrent = true;
+    const source = { getStatus: () => 'active', remoteHostId: mode === 'remote-source' ? 'remote' : undefined };
+    const proof = { assertCurrent: vi.fn(), validate: vi.fn(async () => {
+      if (mode === 'source-replaced') sourceCurrent = false;
+      if (mode === 'revoked') throw new Error('revoked');
+    }) };
+    const links = {};
+    let table: unknown;
+    const dbChain = { from: (value: unknown) => { table = value; return dbChain; }, where: () => dbChain,
+      limit: async () => table === links ? [{ role: 'group', botId: 'companion' }] : [] };
+    const h = botTaskDispatchHarness({ child: { permissionMode: 'ask', planModeEnabled: false } }, {}, {
+      getDbClient: () => ({ drizzle: { select: () => dbChain } }), botSessionLinks: links,
+      botGroupChatServiceHolder: { captureTaskReturn: () => mode === 'unrelated' ? null : proof },
+      isDeviceLinkInvoke: () => false,
+      maker: { getSession: (id: string) => id === 'source' && sourceCurrent ? source : undefined,
+        getSessionMeta: async () => ({ id: 'child', agentKind: 'codex' }) },
+      captureSessionAgentRequest: async () => ({ message: 'Finished', autoReviewUserText: { kind: 'agent-request' } }),
+      withPluginTaskService: async () => undefined,
+    });
+    expect(await h.sendToSession({ targetSessionId: 'child', dispatcherSessionId: 'source', message: 'Finished',
+      ...(mode === 'explicit-origin' ? { origin: { kind: 'session', senderSessionId: 'owner' } } : {}) },
+      mode === 'not-session-tool' ? undefined : true)).toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(h.scope.enqueueSendToSessionMessage).not.toHaveBeenCalled();
+    expect(h.sentTo).toEqual([]);
+    expect(h.bootstrapped).toEqual([]);
+  });
+
   function groupHarness(live: boolean, overrides: Record<string, unknown> = {}) {
     const sync = vi.fn(async () => undefined);
     const persist = vi.fn(async () => undefined);
@@ -633,9 +1183,6 @@ describe('external handoff to hidden group lanes', () => {
     }));
   });
 
-  // 2026-11-25 用户要求插件引擎在所有地方与内置引擎一样可用：插件引擎任务此前只接群聊调度的消息，其他任务经
-  // send_to_session 发来的一律 UNSUPPORTED_CAPABILITY。现在与其他任务一样接收(同一条发送路径)；群内部车道拒收
-  // 外部消息是另一条与引擎无关的规则，保持不变。最小失败输入：目标 meta agentKind='acp'。tier：unit。
   it('delivers messages to a plugin-engine task like any task, keeping the group-lane rule', async () => {
     const maker = { getSession: () => undefined, getSessionMeta: async () => ({ id: 'child', agentKind: 'acp' }) };
     const h = groupHarness(false, { maker });
@@ -650,8 +1197,6 @@ describe('external handoff to hidden group lanes', () => {
     expect(ordinary.scope.enqueueSendToSessionMessage).toHaveBeenCalledTimes(2);
   });
 
-  // 群 Cindy 首轮曾绕过新任务的 OpenAI 路由直投 Infra。旧用例只覆盖具体模型；
-  // 2026-12-01 实机：草稿记有分享位置，路由没有可用成员时曾改投本机首个模型。tier: unit。
   it.each(['selected', 'unselected', 'deleted', 'resolve-error', 'disabled', 'unavailable-share'] as const)('opens a group task with a %s route before announcing it', async mode => {
     const owner = { dataOwnerId: 'user', ownerGeneration: 1 };
     const route = { harness: 'codex', providerId: 'infra', model: 'infra/gpt', effort: '', fastMode: false,
@@ -699,8 +1244,53 @@ describe('external handoff to hidden group lanes', () => {
     expect(events).toEqual(['created/pick', 'visible']);
   });
 
-  // #14436, unit: a routed plugin task used its default even when the picker saved Plan.
-  // Both local and remote destinations must still clamp the request to their advertised modes.
+  it('feeds modelGroupSessionStart.prepare from the effective app default instead of the local fallback route', async () => {
+    const owner = { dataOwnerId: 'user', ownerGeneration: 1 };
+    const prepare = vi.fn(async (_id: string, _opts: { keptModelName: string; context?: { effort?: string; fastMode?: boolean | 'ultrafast' } }) => ({
+      token: 'pick',
+      route: { agentKind: 'cc' as const, model: 'claude-sonnet-4-6', providerId: 'shared-claude', agentDeviceId: 'share:peer', effort: 'high', fastMode: false },
+    }));
+    const openSession = vi.fn(async () => ({ row: { id: 'created' } }));
+    const h = botTaskDispatchHarness({}, {}, {
+      captureSessionOwner: () => () => {}, activeOwnerScopeKey: () => 'user:1',
+      getSelectedAppDefaultRoute, getSelectedNewMakerRoute, getGroupAssistantPluginSelection, getSelectedNewMakerModelGroup,
+      SessionModelUnavailableError, log: { warn: vi.fn() },
+      modelGroupSessionStart: { prepare, attach: vi.fn() },
+      openSession, getRemoteNewMakerDefaults: () => ({ permissionMode: 'ask' }), permissionModeOrAsk,
+      markGroupCindyTask: vi.fn(), broadcastSessionCreated: vi.fn(),
+    });
+
+    syncNewMakerDraftCache({
+      ownerStamp: owner,
+      selectedRoute: { harness: 'codex', providerId: 'local-codex', model: 'gpt-5.4', effort: 'low', fastMode: true },
+      selectedAppDefaultRoute: { harness: 'claude', providerId: 'shared-claude', model: 'claude-sonnet-4-6', effort: 'high', fastMode: false, agentDeviceId: 'share:peer' },
+      selectedModelGroup: { type: 'route', id: 'merged-claude' },
+      lastByVendor: {}, effortByModel: {}, fastModeByModel: {},
+    }, owner, 'user:1', false);
+
+    expect(await h.ensureGroupAssistantSession({ title: 'Group Cindy', projectDir: null })).toMatchObject({ ok: true, sessionId: 'created', created: true });
+    expect(prepare).toHaveBeenLastCalledWith('merged-claude', expect.objectContaining({
+      keptModelName: 'claude-sonnet-4-6',
+      throwOnResolveError: true,
+      context: { effort: 'high', fastMode: undefined },
+    }));
+
+    syncNewMakerDraftCache({
+      ownerStamp: owner,
+      selectedRoute: { harness: 'claude', providerId: 'local-claude', model: 'claude-sonnet-4-6', effort: 'high', fastMode: false },
+      selectedAppDefaultRoute: { harness: 'codex', providerId: 'remote-codex', model: 'gpt-5.4', effort: 'medium', fastMode: 'ultrafast', agentDeviceId: 'peer-b' },
+      selectedModelGroup: { type: 'route', id: 'merged-codex' },
+      lastByVendor: {}, effortByModel: {}, fastModeByModel: {},
+    }, owner, 'user:1', false);
+
+    expect(await h.ensureGroupAssistantSession({ title: 'Group Cindy', projectDir: null })).toMatchObject({ ok: true, sessionId: 'created', created: true });
+    expect(prepare).toHaveBeenLastCalledWith('merged-codex', expect.objectContaining({
+      keptModelName: 'gpt-5.4',
+      throwOnResolveError: true,
+      context: { effort: 'medium', fastMode: 'ultrafast' },
+    }));
+  });
+
   it.each([null, 'remote-device'])('admits the saved permission on the routed plugin engine at %s', async deviceId => {
     const owner = { dataOwnerId: 'user', ownerGeneration: 1 };
     const providerId = 'acp-plugin:fixture:engine';
@@ -711,7 +1301,7 @@ describe('external handoff to hidden group lanes', () => {
       admitPluginEngineSwitchTarget(target, [engine as Parameters<typeof admitPluginEngineSwitchTarget>[1][number]]);
     const h = botTaskDispatchHarness({}, {}, {
       captureSessionOwner: () => () => {}, activeOwnerScopeKey: () => 'user:1',
-      getGroupAssistantPluginSelection, getSelectedNewMakerRoute, admitPluginEngineSwitchTarget,
+      getGroupAssistantPluginSelection, getSelectedNewMakerRoute, admitLocalPluginEngineSwitchTarget: admit,
       modelGroupSessionStart: { prepare: async () => ({ token: 't', route: {
         agentKind: 'acp', providerId, model: 'chosen', agentDeviceId: deviceId,
       } }), attach: vi.fn() },
@@ -729,7 +1319,6 @@ describe('external handoff to hidden group lanes', () => {
     }
   });
 
-  // #12496, unit: run the registered group opener and sender up to their DB and queue ports.
   it('queues the first public Cindy input against the task opened with the selected local plugin engine', async () => {
     const owner = { dataOwnerId: 'user', ownerGeneration: 1 };
     const providerId = 'acp-plugin:fixture:engine';
@@ -746,9 +1335,11 @@ describe('external handoff to hidden group lanes', () => {
       ? [{ route: { providerId, model: 'chosen' }, displayName: 'Fixture Model' }] : []));
     const h = botTaskDispatchHarness({ created: { permissionMode: 'plan', planModeEnabled: true } }, {}, {
       captureSessionOwner: () => () => {}, activeOwnerScopeKey: () => 'user:1',
-      getGroupAssistantPluginSelection, getSelectedNewMakerRoute, admitPluginEngineSwitchTarget, GroupCindyRemoteEngineError,
-      SessionModelUnavailableError, PLUGIN_ENGINE_DEFAULT_MODEL,
-      listPluginEngineViews: () => [engine], openSession, markGroupCindyTask: vi.fn(), broadcastSessionCreated: vi.fn(),
+      getGroupAssistantPluginSelection, getSelectedAppDefaultRoute, getSelectedNewMakerRoute, admitPluginEngineSwitchTarget,
+      admitLocalPluginEngineSwitchTarget: (target: Parameters<typeof admitPluginEngineSwitchTarget>[0]) =>
+        admitPluginEngineSwitchTarget(target, [engine as Parameters<typeof admitPluginEngineSwitchTarget>[1][number]]),
+      SessionModelUnavailableError, PLUGIN_ENGINE_DEFAULT_MODEL, isIpcError,
+      listPluginEngineViews: () => [engine], openSession, markGroupCindyTask: vi.fn(), broadcastSessionCreated: vi.fn(), agentSwitchDeps: {},
       inspectAppDefaultModel, teammatePluginEngineModelChoices, getRemoteNewMakerDefaults: () => ({ permissionMode: 'ask' }),
       permissionModeOrAsk: (mode: string | undefined) => mode ?? 'ask', log: { warn: vi.fn() },
       maker: { getSession: () => undefined, getSessionMeta: async () => ({ agentKind: 'acp' }) },
@@ -772,9 +1363,6 @@ describe('external handoff to hidden group lanes', () => {
     expect(await h.ensureGroupAssistantSession(request))
       .toMatchObject({ ok: true, modelFallback: { name: 'gpt-local' } });
     expect(openSession).toHaveBeenCalledTimes(2);
-    // 2026-11-26 incident: a new-task engine on another computer failed every @Cindy with a bare
-    // RUNTIME_ERROR. The executing computer now answers with its own model and says so; with no
-    // model at all it is the public MODEL_UNAVAILABLE, not a runtime error.
     push({ ...selection, deviceId: 'another-device' });
     expect(await h.ensureGroupAssistantSession(request))
       .toMatchObject({ ok: true, sessionId: 'created', created: true, modelFallback: { name: 'gpt-local' } });
@@ -785,8 +1373,6 @@ describe('external handoff to hidden group lanes', () => {
     expect(await h.ensureGroupAssistantSession(request))
       .toMatchObject({ ok: false, errorCode: 'MODEL_UNAVAILABLE' });
     expect(openSession).toHaveBeenCalledTimes(3);
-    // #13163 review, existing guard fixture: no built-in routes, but one local
-    // plugin model. Its new task must not inherit the remote engine's Plan mode.
     engine.availability.state = 'available';
     inspectAppDefaultModel.mockResolvedValueOnce({ available: [] });
     expect(await h.ensureGroupAssistantSession(request))
@@ -797,10 +1383,7 @@ describe('external handoff to hidden group lanes', () => {
     push(undefined);
   });
 
-  // #13163 §9: the registered opener admits the cached route before writing a row. The existing
-  // plugin fixture misses built-in location, provider and catalog failures. Guard tier (same
-  // production opener slice): exercise the real built-in resolver up to the storage port.
-  it.each(['remote', 'share', 'provider missing', 'model missing', 'engine missing', 'no fallback', 'bad tuning'] as const)(
+  it.each(['provider missing', 'model missing', 'engine missing', 'no fallback', 'bad tuning'] as const)(
     'uses only an admitted local model for a built-in Cindy selection (%s)', async scenario => {
       const owner = { dataOwnerId: 'user', ownerGeneration: 1 };
       const local = { harness: 'codex', model: 'local', providerId: 'local-provider', effort: '', fastMode: false };
@@ -808,8 +1391,7 @@ describe('external handoff to hidden group lanes', () => {
         ...(scenario === 'provider missing' || scenario === 'no fallback' ? { providerId: 'gone' } : {}),
         ...(scenario === 'model missing' ? { model: 'gone' } : {}),
         ...(scenario === 'engine missing' ? { harness: 'claude' } : {}),
-        ...(scenario === 'remote' || scenario === 'share' ? { agentDeviceId: scenario === 'remote' ? 'other-device' : 'share:other' } : {}),
-        ...(scenario === 'bad tuning' ? { effort: 'high' } : {}),
+        ...(scenario === 'bad tuning' ? { fastMode: true } : {}),
       };
       const persist = vi.fn((_selection: ReturnType<typeof resolveSessionExecutionSelection>) => ({ row: { id: 'created' } }));
       const openSession = async ({ body }: { body: SessionModelSelection }) => persist(resolveSessionExecutionSelection({
@@ -819,7 +1401,7 @@ describe('external handoff to hidden group lanes', () => {
       }));
       const h = botTaskDispatchHarness({}, {}, {
         captureSessionOwner: () => () => {}, activeOwnerScopeKey: () => 'user:1',
-        getGroupAssistantPluginSelection, getSelectedNewMakerRoute, GroupCindyRemoteEngineError, SessionModelUnavailableError,
+        getGroupAssistantPluginSelection, getSelectedAppDefaultRoute, getSelectedNewMakerRoute, SessionModelUnavailableError,
         inspectAppDefaultModel: async () => ({ available: scenario === 'no fallback' ? [] : [{ route: local }] }),
         listPluginEngineViews: () => [], teammatePluginEngineModelChoices: () => [],
         getRemoteNewMakerDefaults: () => ({ permissionMode: 'ask' }), permissionModeOrAsk,
@@ -843,6 +1425,398 @@ describe('external handoff to hidden group lanes', () => {
     },
   );
 
+  describe('group Cindy default effort compatibility (#18686)', () => {
+    it('omits stale unsupported default effort for a Pi custom model with efforts: [] without switching model or provider', async () => {
+      const owner = { dataOwnerId: 'user-pi-no-effort', ownerGeneration: 1 };
+      const selected = { harness: 'pi' as const, model: 'custom-pi-gateway/model-a', providerId: 'custom-pi', effort: 'low', fastMode: false };
+      const persist = vi.fn((_selection: ReturnType<typeof resolveSessionExecutionSelection>) => ({ row: { id: 'created-pi' } }));
+      const openSession = vi.fn(async ({ body }: { body: SessionModelSelection }) => persist(resolveSessionExecutionSelection({
+        selection: body,
+        availableAgents: ['pi'],
+        availableModels: [{ id: selected.model, efforts: [], defaultEffort: null }],
+        hasCindyAiApiKey: false,
+        providerRouting: {
+          availability: { 'claude-code': [], codex: [], pi: [{ id: selected.providerId, name: 'Custom Pi', models: [selected.model] }] },
+          resolveDefaultProviderIdForModel: () => selected.providerId,
+        },
+      })));
+      const inspectAppDefaultModel = vi.fn(async () => ({ available: [] }));
+      const h = botTaskDispatchHarness({}, {}, {
+        captureSessionOwner: () => () => {}, activeOwnerScopeKey: () => 'user-pi-no-effort:1',
+        getGroupAssistantPluginSelection, getSelectedAppDefaultRoute, getSelectedNewMakerRoute, SessionModelUnavailableError,
+        inspectAppDefaultModel, listPluginEngineViews: () => [], teammatePluginEngineModelChoices: () => [],
+        getRemoteNewMakerDefaults: () => ({ permissionMode: 'ask' }), permissionModeOrAsk,
+        openSession, markGroupCindyTask: vi.fn(), broadcastSessionCreated: vi.fn(), log: { warn: vi.fn() },
+      });
+      expect(syncNewMakerDraftCache({ ownerStamp: owner, selectedRoute: selected, lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner, 'user-pi-no-effort:1', false)).toBe(true);
+      try {
+        const opened = await h.ensureGroupAssistantSession({ title: 'Group Cindy', projectDir: null });
+        expect(opened).toEqual({ ok: true, sessionId: 'created-pi', created: true });
+        expect(inspectAppDefaultModel).not.toHaveBeenCalled();
+        expect(persist).toHaveBeenCalledExactlyOnceWith({
+          agentKind: 'pi',
+          model: selected.model,
+          providerId: selected.providerId,
+          effort: undefined,
+          fastMode: false,
+        });
+      } finally {
+        syncNewMakerDraftCache({ ownerStamp: owner, lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner, 'user-pi-no-effort:1', false);
+      }
+    });
+
+    it.each([
+      { efforts: ['low', 'medium', 'high'], defaultEffort: 'medium', routeEffort: 'low', expectedEffort: 'low', expectedCalls: 1 },
+      { efforts: ['medium', 'high'], defaultEffort: null, routeEffort: 'low', expectedEffort: undefined, expectedCalls: 2 },
+      { efforts: ['medium', 'high'], defaultEffort: 'medium', routeEffort: 'low', expectedEffort: 'medium', expectedCalls: 2 },
+    ])('preserves valid default effort and omits unsupported stale effort ($routeEffort on $efforts, default $defaultEffort)', async ({
+      efforts, defaultEffort, routeEffort, expectedEffort, expectedCalls,
+    }) => {
+      const owner = { dataOwnerId: 'user-effort-matrix', ownerGeneration: 1 };
+      const selected = { harness: 'pi' as const, model: 'pi-model', providerId: 'custom-pi', effort: routeEffort, fastMode: false };
+      const persist = vi.fn((_selection: ReturnType<typeof resolveSessionExecutionSelection>) => ({ row: { id: 'created-matrix' } }));
+      const openSession = vi.fn(async ({ body }: { body: SessionModelSelection }) => persist(resolveSessionExecutionSelection({
+        selection: body,
+        availableAgents: ['pi'],
+        availableModels: [{ id: selected.model, efforts, defaultEffort }],
+        hasCindyAiApiKey: false,
+        providerRouting: {
+          availability: { 'claude-code': [], codex: [], pi: [{ id: selected.providerId, name: 'Custom Pi', models: [selected.model] }] },
+          resolveDefaultProviderIdForModel: () => selected.providerId,
+        },
+      })));
+      const inspectAppDefaultModel = vi.fn(async () => ({ available: [] }));
+      const h = botTaskDispatchHarness({}, {}, {
+        captureSessionOwner: () => () => {}, activeOwnerScopeKey: () => 'user-effort-matrix:1',
+        getGroupAssistantPluginSelection, getSelectedAppDefaultRoute, getSelectedNewMakerRoute, SessionModelUnavailableError,
+        inspectAppDefaultModel, listPluginEngineViews: () => [], teammatePluginEngineModelChoices: () => [],
+        getRemoteNewMakerDefaults: () => ({ permissionMode: 'ask' }), permissionModeOrAsk,
+        openSession, markGroupCindyTask: vi.fn(), broadcastSessionCreated: vi.fn(), log: { warn: vi.fn() },
+      });
+      expect(syncNewMakerDraftCache({ ownerStamp: owner, selectedRoute: selected, lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner, 'user-effort-matrix:1', false)).toBe(true);
+      try {
+        const opened = await h.ensureGroupAssistantSession({ title: 'Group Cindy', projectDir: null });
+        expect(opened).toEqual({ ok: true, sessionId: 'created-matrix', created: true });
+        expect(openSession).toHaveBeenCalledTimes(expectedCalls);
+        expect(inspectAppDefaultModel).not.toHaveBeenCalled();
+        expect(persist).toHaveBeenCalledExactlyOnceWith({
+          agentKind: 'pi',
+          model: selected.model,
+          providerId: selected.providerId,
+          effort: expectedEffort,
+          fastMode: false,
+        });
+      } finally {
+        syncNewMakerDraftCache({ ownerStamp: owner, lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner, 'user-effort-matrix:1', false);
+      }
+    });
+
+    it('omits stale unsupported effort on openAvailableModel fallback pick without failing', async () => {
+      const owner = { dataOwnerId: 'user-fallback-effort', ownerGeneration: 1 };
+      const missing = { harness: 'pi' as const, model: 'gone-model', providerId: 'gone-provider', effort: 'low', fastMode: false };
+      const fallbackPick = { harness: 'pi' as const, model: 'local-pi-no-effort', providerId: 'local-pi', effort: 'low', fastMode: false };
+      const persist = vi.fn((_selection: ReturnType<typeof resolveSessionExecutionSelection>) => ({ row: { id: 'created-fallback' } }));
+      const openSession = vi.fn(async ({ body }: { body: SessionModelSelection }) => persist(resolveSessionExecutionSelection({
+        selection: body,
+        availableAgents: ['pi'],
+        availableModels: [{ id: fallbackPick.model, efforts: [], defaultEffort: null }],
+        hasCindyAiApiKey: false,
+        providerRouting: {
+          availability: { 'claude-code': [], codex: [], pi: [{ id: fallbackPick.providerId, name: 'Local Pi', models: [fallbackPick.model] }] },
+          resolveDefaultProviderIdForModel: () => fallbackPick.providerId,
+        },
+      })));
+      const h = botTaskDispatchHarness({}, {}, {
+        captureSessionOwner: () => () => {}, activeOwnerScopeKey: () => 'user-fallback-effort:1',
+        getGroupAssistantPluginSelection, getSelectedAppDefaultRoute, getSelectedNewMakerRoute, SessionModelUnavailableError,
+        inspectAppDefaultModel: async () => ({ available: [{ route: fallbackPick }] }),
+        listPluginEngineViews: () => [], teammatePluginEngineModelChoices: () => [],
+        getRemoteNewMakerDefaults: () => ({ permissionMode: 'ask' }), permissionModeOrAsk,
+        openSession, markGroupCindyTask: vi.fn(), broadcastSessionCreated: vi.fn(), log: { warn: vi.fn() },
+      });
+      expect(syncNewMakerDraftCache({ ownerStamp: owner, selectedRoute: missing, lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner, 'user-fallback-effort:1', false)).toBe(true);
+      try {
+        const opened = await h.ensureGroupAssistantSession({ title: 'Group Cindy', projectDir: null });
+        expect(opened).toEqual({ ok: true, sessionId: 'created-fallback', created: true, modelFallback: { name: fallbackPick.model } });
+        expect(persist).toHaveBeenCalledExactlyOnceWith({
+          agentKind: 'pi',
+          model: fallbackPick.model,
+          providerId: fallbackPick.providerId,
+          effort: undefined,
+          fastMode: false,
+        });
+      } finally {
+        syncNewMakerDraftCache({ ownerStamp: owner, lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner, 'user-fallback-effort:1', false);
+      }
+    });
+
+    it('keeps #13163 boundary when unsupported fastMode remains after omitting stale effort', async () => {
+      const owner = { dataOwnerId: 'user-fast-reject', ownerGeneration: 1 };
+      const selected = { harness: 'pi' as const, model: 'custom-pi-no-fast', providerId: 'custom-pi', effort: 'low', fastMode: true };
+      const persist = vi.fn((_selection: ReturnType<typeof resolveSessionExecutionSelection>) => ({ row: { id: 'should-not-open' } }));
+      const openSession = vi.fn(async ({ body }: { body: SessionModelSelection }) => persist(resolveSessionExecutionSelection({
+        selection: body,
+        availableAgents: ['pi'],
+        availableModels: [{ id: selected.model, efforts: [], supportsFastMode: false }],
+        hasCindyAiApiKey: false,
+        providerRouting: {
+          availability: { 'claude-code': [], codex: [], pi: [{ id: selected.providerId, name: 'Custom Pi', models: [selected.model] }] },
+          resolveDefaultProviderIdForModel: () => selected.providerId,
+        },
+      })));
+      const inspectAppDefaultModel = vi.fn(async () => ({ available: [{ route: { ...selected, effort: '', fastMode: false } }] }));
+      const h = botTaskDispatchHarness({}, {}, {
+        captureSessionOwner: () => () => {}, activeOwnerScopeKey: () => 'user-fast-reject:1',
+        getGroupAssistantPluginSelection, getSelectedAppDefaultRoute, getSelectedNewMakerRoute, SessionModelUnavailableError,
+        inspectAppDefaultModel, listPluginEngineViews: () => [], teammatePluginEngineModelChoices: () => [],
+        getRemoteNewMakerDefaults: () => ({ permissionMode: 'ask' }), permissionModeOrAsk,
+        openSession, markGroupCindyTask: vi.fn(), broadcastSessionCreated: vi.fn(), log: { warn: vi.fn() },
+      });
+      expect(syncNewMakerDraftCache({ ownerStamp: owner, selectedRoute: selected, lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner, 'user-fast-reject:1', false)).toBe(true);
+      try {
+        const opened = await h.ensureGroupAssistantSession({ title: 'Group Cindy', projectDir: null });
+        expect(opened).toMatchObject({ ok: false, errorCode: 'LANE_UNAVAILABLE' });
+        expect(inspectAppDefaultModel).not.toHaveBeenCalled();
+        expect(persist).not.toHaveBeenCalled();
+      } finally {
+        syncNewMakerDraftCache({ ownerStamp: owner, lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner, 'user-fast-reject:1', false);
+      }
+    });
+
+    it('omits stale unsupported effort on a local model-group built-in route without failing', async () => {
+      const owner = { dataOwnerId: 'user-group-effort', ownerGeneration: 1 };
+      const picked = { agentKind: 'pi' as const, model: 'group-pi-no-effort', providerId: 'custom-pi', effort: 'low', fastMode: false };
+      const persist = vi.fn((_selection: ReturnType<typeof resolveSessionExecutionSelection>) => ({ row: { id: 'created-group-pi' } }));
+      const openSession = vi.fn(async ({ body }: { body: SessionModelSelection }) => persist(resolveSessionExecutionSelection({
+        selection: body,
+        availableAgents: ['pi'],
+        availableModels: [{ id: picked.model, efforts: [], defaultEffort: null }],
+        hasCindyAiApiKey: false,
+        providerRouting: {
+          availability: { 'claude-code': [], codex: [], pi: [{ id: picked.providerId, name: 'Custom Pi', models: [picked.model] }] },
+          resolveDefaultProviderIdForModel: () => picked.providerId,
+        },
+      })));
+      const attach = vi.fn();
+      const h = botTaskDispatchHarness({}, {}, {
+        captureSessionOwner: () => () => {}, activeOwnerScopeKey: () => 'user-group-effort:1',
+        getGroupAssistantPluginSelection, getSelectedAppDefaultRoute, getSelectedNewMakerRoute, getSelectedNewMakerModelGroup,
+        refreshAutoModelGroupRoutes: vi.fn(async () => undefined),
+        modelGroupSessionStart: {
+          prepare: vi.fn(async () => ({ token: 'group-tok', route: picked })),
+          attach,
+        },
+        SessionModelUnavailableError,
+        getRemoteNewMakerDefaults: () => ({ permissionMode: 'ask' }), permissionModeOrAsk,
+        openSession, markGroupCindyTask: vi.fn(), broadcastSessionCreated: vi.fn(), log: { warn: vi.fn() },
+      });
+      expect(syncNewMakerDraftCache({
+        ownerStamp: owner,
+        selectedRoute: { harness: 'pi', model: picked.model, providerId: picked.providerId, effort: 'low', fastMode: false },
+        selectedModelGroup: { type: 'route', id: 'custom-group' },
+        lastByVendor: {}, effortByModel: {}, fastModeByModel: {},
+      }, owner, 'user-group-effort:1', false)).toBe(true);
+      try {
+        const opened = await h.ensureGroupAssistantSession({ title: 'Group Cindy', projectDir: null });
+        expect(opened).toEqual({ ok: true, sessionId: 'created-group-pi', created: true });
+        expect(attach).toHaveBeenCalledExactlyOnceWith('created-group-pi', 'group-tok');
+        expect(persist).toHaveBeenCalledExactlyOnceWith({
+          agentKind: 'pi',
+          model: picked.model,
+          providerId: picked.providerId,
+          effort: undefined,
+          fastMode: false,
+        });
+      } finally {
+        syncNewMakerDraftCache({ ownerStamp: owner, lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner, 'user-group-effort:1', false);
+      }
+    });
+
+    it('passes ignoreLocalDraftDefaults on retry so providerId: null does not re-inherit stale default effort from readDefault', async () => {
+      const owner = { dataOwnerId: 'user-null-provider', ownerGeneration: 1 };
+      const selected = { harness: 'pi' as const, model: 'custom-pi-default-provider', providerId: null, effort: 'low', fastMode: false };
+      const resolve = createSessionExecutionResolver({
+        captureOwner: () => () => {},
+        readCaller: vi.fn(),
+        readDefault: () => ({ agentKind: 'pi', model: selected.model, providerId: null, effort: 'low', fastMode: false }),
+        availableAgents: () => ['pi'],
+        availableModels: () => [{ id: selected.model, efforts: [], defaultEffort: null }],
+        readProviderRouting: async () => ({
+          availability: { 'claude-code': [], codex: [], pi: [{ id: 'default-pi', name: 'Default Pi', models: [selected.model] }] },
+          resolveDefaultProviderIdForModel: () => 'default-pi',
+        }),
+        hasCindyAiApiKey: () => false,
+      });
+      const persist = vi.fn((_selection: ReturnType<typeof resolveSessionExecutionSelection>) => ({ row: { id: 'created-null-provider' } }));
+      const openSession = vi.fn(async ({ body, ignoreLocalDraftDefaults }: { body: SessionModelSelection; ignoreLocalDraftDefaults?: boolean }) =>
+        persist(await resolve(body, ignoreLocalDraftDefaults ? null : undefined)));
+      const h = botTaskDispatchHarness({}, {}, {
+        captureSessionOwner: () => () => {}, activeOwnerScopeKey: () => 'user-null-provider:1',
+        getGroupAssistantPluginSelection, getSelectedAppDefaultRoute, getSelectedNewMakerRoute, SessionModelUnavailableError,
+        inspectAppDefaultModel: vi.fn(async () => ({ available: [] })),
+        listPluginEngineViews: () => [], teammatePluginEngineModelChoices: () => [],
+        getRemoteNewMakerDefaults: () => ({ permissionMode: 'ask' }), permissionModeOrAsk,
+        openSession, markGroupCindyTask: vi.fn(), broadcastSessionCreated: vi.fn(), log: { warn: vi.fn() },
+      });
+      expect(syncNewMakerDraftCache({ ownerStamp: owner, selectedRoute: selected, lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner, 'user-null-provider:1', false)).toBe(true);
+      try {
+        const opened = await h.ensureGroupAssistantSession({ title: 'Group Cindy', projectDir: null });
+        expect(opened).toEqual({ ok: true, sessionId: 'created-null-provider', created: true });
+        expect(openSession).toHaveBeenCalledTimes(2);
+        expect(openSession.mock.calls[1]?.[0]).toMatchObject({ ignoreLocalDraftDefaults: true, body: { effort: undefined } });
+        expect(persist).toHaveBeenCalledExactlyOnceWith({
+          agentKind: 'pi',
+          model: selected.model,
+          providerId: 'default-pi',
+          effort: undefined,
+          fastMode: false,
+        });
+      } finally {
+        syncNewMakerDraftCache({ ownerStamp: owner, lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner, 'user-null-provider:1', false);
+      }
+    });
+  });
+
+  describe('direct remote app defaults for Cindy group tasks', () => {
+    const providerId = 'acp-plugin:fixture:engine';
+    const plugin = { providerId, modelId: 'gemini-4-neon', effort: 'high', permissionMode: 'plan' };
+    const local: CompanionModelRoute = { harness: 'codex', providerId: 'openai', model: 'gpt-local', effort: 'medium', fastMode: false };
+    const shared: CompanionModelRoute = { harness: 'claude', providerId: 'shared-claude', model: 'claude-remote',
+      effort: 'high', fastMode: 'ultrafast', agentDeviceId: 'share:peer' };
+    const request = { title: 'Group Cindy', projectDir: '/projects/cindy' };
+
+    function openGroupTask(selection: { selectedAppDefaultRoute?: CompanionModelRoute; selectedPluginEngine?: unknown }) {
+      const owner = { dataOwnerId: 'group-default', ownerGeneration: 1 };
+      expect(syncNewMakerDraftCache({ ownerStamp: owner, selectedRoute: local, ...selection,
+        lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner, 'group-default:1', false)).toBe(true);
+      const openSession = vi.fn<(input: { body: SessionOpenBody }) => Promise<{ row: { id: string } }>>(
+        async () => ({ row: { id: 'created' } }),
+      );
+      const listEngines = vi.fn<Parameters<typeof admitRemotePluginEngineSwitchTarget>[0]['listEngines']>().mockResolvedValue({
+        ok: true, result: [{ key: 'fixture:engine', providerId, name: 'Fixture', availability: { state: 'available' },
+          remoteUse: { supported: true, enabled: true }, defaultModelAllowed: false,
+          models: [{ id: plugin.modelId, displayName: 'Gemini', efforts: ['high'] }],
+          permissionModes: [{ id: 'ask', displayName: 'Ask' }, { id: 'plan', displayName: 'Plan' }], defaultPermissionMode: 'ask' }],
+      });
+      const admitRemotePluginEngineTarget = vi.fn((deviceId: string, target: Parameters<typeof admitRemotePluginEngineSwitchTarget>[2]) =>
+        admitRemotePluginEngineSwitchTarget({ listEngines, unreachableCode: 'REMOTE_AGENT_DEVICE_UNREACHABLE' }, deviceId, target));
+      const readUsableAgentDeviceCatalog = vi.fn(async () => ({ views: [], stale: false }));
+      const inspectAppDefaultModel = vi.fn(async () => ({ available: [{ route: shared }, { route: local }] }));
+      const warn = vi.fn();
+      const readTask = vi.fn<() => Promise<Array<Record<string, unknown>>>>().mockResolvedValue([]);
+      const dbChain = { from: () => dbChain, where: () => dbChain, limit: readTask };
+      const h = botTaskDispatchHarness({}, {}, {
+        captureSessionOwner: () => () => {}, activeOwnerScopeKey: () => 'group-default:1',
+        getGroupAssistantPluginSelection, getSelectedNewMakerRoute, SessionModelUnavailableError,
+        admitPluginEngineSwitchTarget, agentSwitchDeps: { admitRemotePluginEngineTarget }, readUsableAgentDeviceCatalog,
+        getRemoteNewMakerDefaults: () => ({ permissionMode: 'acceptEdits' }), permissionModeOrAsk,
+        openSession, markGroupCindyTask: vi.fn(), broadcastSessionCreated: vi.fn(), inspectAppDefaultModel, log: { warn }, isIpcError,
+        getDbClient: () => ({ drizzle: { select: () => dbChain } }),
+      });
+      return { ...h, openSession, listEngines, admitRemotePluginEngineTarget, readUsableAgentDeviceCatalog, inspectAppDefaultModel, warn, readTask };
+    }
+
+    it.each(['studio-mac', 'share:gemini'])('opens an admitted ACP default at %s with a local workspace', async deviceId => {
+      const h = openGroupTask({ selectedPluginEngine: { ...plugin, deviceId } });
+      expect(await h.ensureGroupAssistantSession(request)).toEqual({ ok: true, sessionId: 'created', created: true });
+      expect(h.admitRemotePluginEngineTarget).toHaveBeenCalledExactlyOnceWith(deviceId, expect.objectContaining({
+        providerId, model: plugin.modelId, effort: 'high', permissionMode: 'plan',
+      }));
+      expect(h.openSession.mock.calls[0]?.[0].body).toMatchObject({ ...request, workspaceKind: 'project', workingDir: request.projectDir,
+        agentKind: 'acp', providerId, model: plugin.modelId, agentDeviceId: deviceId, effort: 'high', permissionMode: 'plan' });
+      expect(h.openSession.mock.calls[0]?.[0].body.remoteHostId).toBeUndefined();
+      expect(h.inspectAppDefaultModel).not.toHaveBeenCalled();
+    });
+
+    it.each(['studio-mac', 'share:peer'])('opens an admitted built-in default at %s with the local permission mode', async agentDeviceId => {
+      const h = openGroupTask({ selectedAppDefaultRoute: { ...shared, agentDeviceId } });
+      expect(await h.ensureGroupAssistantSession({ ...request, projectDir: null })).toEqual({ ok: true, sessionId: 'created', created: true });
+      expect(h.readUsableAgentDeviceCatalog).toHaveBeenCalledExactlyOnceWith(agentDeviceId, 'claude-code', shared.model, shared.providerId,
+        undefined, { waitForRefresh: true });
+      expect(h.openSession.mock.calls[0]?.[0].body).toMatchObject({ workspaceKind: 'dialogue', projectDir: null, agentKind: 'cc',
+        providerId: shared.providerId, model: shared.model, agentDeviceId, effort: 'high', fastMode: 'ultrafast', permissionMode: 'acceptEdits' });
+      expect(h.openSession.mock.calls[0]?.[0].body.remoteHostId).toBeUndefined();
+      expect(h.inspectAppDefaultModel).not.toHaveBeenCalled();
+    });
+
+    it.each([{ ok: false }, { ok: true, result: [] }])('uses a local fallback when remote ACP admission returns %j', async reply => {
+      const h = openGroupTask({ selectedPluginEngine: { ...plugin, deviceId: 'share:gemini' } });
+      h.listEngines.mockResolvedValueOnce(reply);
+      expect(await h.ensureGroupAssistantSession(request)).toEqual({ ok: true, sessionId: 'created', created: true, modelFallback: { name: local.model } });
+      expect(h.listEngines).toHaveBeenCalledExactlyOnceWith('share:gemini');
+      expect(h.openSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: expect.objectContaining({ model: local.model, providerId: local.providerId }) }));
+      expect(h.openSession.mock.calls[0]?.[0].body.agentDeviceId).toBeUndefined();
+      expect(h.warn).toHaveBeenCalledWith(expect.stringContaining('answering with an available model'), { from: plugin.modelId, to: local.model });
+    });
+
+    it('falls back when built-in admission rejects a paused share', async () => {
+      const h = openGroupTask({ selectedAppDefaultRoute: shared });
+      h.readUsableAgentDeviceCatalog.mockRejectedValueOnce(createIpcError('REMOTE_AGENT_SHARE_PAUSED', 'share paused'));
+      expect(await h.ensureGroupAssistantSession(request)).toMatchObject({ ok: true, modelFallback: { name: local.model } });
+      expect(h.readUsableAgentDeviceCatalog).toHaveBeenCalledOnce();
+      expect(h.openSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: expect.objectContaining({ model: local.model }) }));
+    });
+
+    it('falls back when the remote built-in model is only in a stale catalog', async () => {
+      const h = openGroupTask({ selectedAppDefaultRoute: shared });
+      h.readUsableAgentDeviceCatalog.mockResolvedValueOnce({ views: [], stale: true });
+      expect(await h.ensureGroupAssistantSession(request)).toMatchObject({ ok: true, modelFallback: { name: local.model } });
+      expect(h.openSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: expect.objectContaining({ model: local.model }) }));
+    });
+
+    it('surfaces invalid remote route configuration without fallback', async () => {
+      const h = openGroupTask({ selectedAppDefaultRoute: shared });
+      const error = createIpcError('INVALID_PARAMS', 'invalid remote route');
+      h.readUsableAgentDeviceCatalog.mockRejectedValueOnce(error);
+      expect(await h.ensureGroupAssistantSession(request)).toEqual({ ok: false, errorCode: 'LANE_UNAVAILABLE', message: error.message });
+      expect(h.openSession).not.toHaveBeenCalled();
+      expect(h.inspectAppDefaultModel).not.toHaveBeenCalled();
+    });
+
+    it('falls back when the selected model becomes unavailable while opening the task', async () => {
+      const h = openGroupTask({ selectedAppDefaultRoute: shared });
+      h.openSession.mockRejectedValueOnce(new SessionModelUnavailableError('model is no longer available'));
+      expect(await h.ensureGroupAssistantSession(request)).toMatchObject({ ok: true, modelFallback: { name: local.model } });
+      expect(h.openSession.mock.calls.map(([{ body }]) => [body.model, body.agentDeviceId])).toEqual([
+        [shared.model, shared.agentDeviceId], [local.model, undefined],
+      ]);
+    });
+
+    it.each([new Error('database write failed'), createIpcError('PRECONDITION_FAILED', 'workspace is unavailable')])(
+      'surfaces an unrelated open error without fallback (%s)', async error => {
+        const h = openGroupTask({ selectedAppDefaultRoute: shared });
+        h.openSession.mockRejectedValueOnce(error);
+        expect(await h.ensureGroupAssistantSession(request)).toEqual({ ok: false, errorCode: 'LANE_UNAVAILABLE', message: error.message });
+        expect(h.openSession).toHaveBeenCalledOnce();
+        expect(h.inspectAppDefaultModel).not.toHaveBeenCalled();
+      },
+    );
+
+    it('rejects a malformed plugin device before admission', async () => {
+      const h = openGroupTask({ selectedPluginEngine: { ...plugin, deviceId: 'invalid device' } });
+      expect(await h.ensureGroupAssistantSession(request)).toMatchObject({ ok: false, errorCode: 'LANE_UNAVAILABLE' });
+      expect(h.admitRemotePluginEngineTarget).not.toHaveBeenCalled();
+      expect(h.openSession).not.toHaveBeenCalled();
+      expect(h.inspectAppDefaultModel).not.toHaveBeenCalled();
+    });
+
+    it('reuses a local active task with a remote model', async () => {
+      const h = openGroupTask({ selectedAppDefaultRoute: shared });
+      h.readTask.mockResolvedValueOnce([{ status: 'active', workspaceKind: 'project', projectDir: request.projectDir,
+        remoteHostId: null, agentDeviceId: shared.agentDeviceId }]);
+      expect(await h.ensureGroupAssistantSession({ ...request, sessionId: 'existing' })).toEqual({ ok: true, sessionId: 'existing', created: false });
+      expect(h.readUsableAgentDeviceCatalog).not.toHaveBeenCalled();
+      expect(h.openSession).not.toHaveBeenCalled();
+    });
+
+    it('opens a local task when the saved workspace is on an SSH host', async () => {
+      const h = openGroupTask({ selectedAppDefaultRoute: shared });
+      h.readTask.mockResolvedValueOnce([{ status: 'active', workspaceKind: 'project', projectDir: request.projectDir, remoteHostId: 'ssh-host' }]);
+      expect(await h.ensureGroupAssistantSession({ ...request, sessionId: 'existing' })).toEqual({ ok: true, sessionId: 'created', created: true });
+      expect(h.openSession.mock.calls[0]?.[0].body.remoteHostId).toBeUndefined();
+    });
+  });
+
   it('preserves host continuations inside a group lane', async () => {
     const h = groupHarness(false);
     expect(await h.dispatchBotSessionMessage({ targetSessionId: 'child', message: 'Host continuation',
@@ -852,11 +1826,7 @@ describe('external handoff to hidden group lanes', () => {
   });
 });
 
-// #6895 review: the cloud-room dispatcher bypassed the ordinary send transaction.
-// Execute that production closure with the real restore scope (unit behavior in
-// this existing guard fixture); assert the route used to send, not call strings.
 describe('companion internal delivery after automation', () => {
-  // #6895: rejected input must not bootstrap the old primary or consume its restore.
   it.each(['canonical', 'routine'].flatMap(role => ['already-shadowed', 'shadowed-while-waiting'].map(timing => ({ role, timing }))))('preserves $role automation state when $timing', async ({ role, timing }) => {
     let shadowed = timing === 'already-shadowed';
     let baseline: string | null = 'saved-pi-route';
@@ -867,8 +1837,8 @@ describe('companion internal delivery after automation', () => {
     const h = botTaskDispatchHarness({ child: { permissionMode: 'auto', planModeEnabled: false } }, {}, {
       getDbClient: () => ({ drizzle: { select: () => dbChain } }),
       isShadowedCompanionSession, isCompanionShadowed: () => shadowed,
-      scheduledModelScope: { restore }, reconcileBotModelRoute: reconcile,
-      waitForSendToSessionLock: async () => { shadowed = true; },
+      scheduledModelScope: { restoreBeforeSend: restore }, reconcileBotModelRoute: reconcile,
+      withSendToSessionLock: async (_id: string, send: () => Promise<unknown>) => { shadowed = true; return send(); },
     });
     expect(await h.dispatchBotSessionMessage({ targetSessionId: 'child', message: 'Late cloud input' }))
       .toMatchObject({ ok: false, errorCode: 'AGENT_NOT_READY' });
@@ -879,8 +1849,6 @@ describe('companion internal delivery after automation', () => {
     if (timing === 'already-shadowed') expect(reconcile).not.toHaveBeenCalled();
   });
 
-  // #6895: hand-over may finish while restore awaits, before a turn exists.
-  // Exercise both consumers of the post-restore routing decision, without timers.
   it.each(['canonical', 'routine'].flatMap(role => ['live', 'queued'].map(path => ({ role, path }))))('rejects $role $path delivery when demoted during restoration', async ({ role, path }) => {
     let shadowed = false;
     const dbChain = { from: () => dbChain, where: () => dbChain,
@@ -891,7 +1859,7 @@ describe('companion internal delivery after automation', () => {
     }, {
       getDbClient: () => ({ drizzle: { select: () => dbChain } }),
       isShadowedCompanionSession, isCompanionShadowed: () => shadowed,
-      scheduledModelScope: { restore: async () => { shadowed = true; } },
+      scheduledModelScope: { restoreBeforeSend: async () => { shadowed = true; } },
       inputCoordinator: { ensureQueueRestored: async () => undefined, shouldQueueNewTurn: () => path === 'queued' },
       enqueueSendToSessionMessage: enqueue,
     });
@@ -901,9 +1869,6 @@ describe('companion internal delivery after automation', () => {
     expect(enqueue).not.toHaveBeenCalled();
   });
 
-  // #6895 review: the post-restore check precedes asynchronous bootstrap and
-  // acceptance. Guard tier: demote at message persistence, then execute the real
-  // dispatch callback and prove neither live nor resumed delivery reaches send.
   it.each(['live', 'resumed'] as const)('rejects %s delivery demoted immediately before dispatch', async (path) => {
     let shadowed = false;
     const dbChain = { from: () => dbChain, where: () => dbChain,
@@ -951,9 +1916,6 @@ describe('companion internal delivery after automation', () => {
   });
 });
 
-// PR #6514: source receipts must not promote a prior owner's deployment permission.
-// Guard: execute the production create closure with separate membership and cwd.
-// Both ordinary and managed-worktree tasks must persist the chosen project.
 it.each([
   { projectDir: '/selected-project', workingDir: '/tmp/checkout', useWorktree: false },
   { projectDir: '/selected-project', workingDir: '/tmp/checkout', useWorktree: true },
@@ -963,16 +1925,17 @@ it.each([
 ])('preserves resolved membership during creation ($projectDir, cwd=$workingDir, worktree=$useWorktree)', async ({ projectDir, workingDir, useWorktree }) => {
   const executionDir = useWorktree ? '/repo/.cindy-worktrees/child' : workingDir ?? '/managed/dialogues/new-child';
   const workspaceKind = projectDir === null ? 'dialogue' : 'project';
-  const row = { id: 'new-child', permissionMode: 'auto', planModeEnabled: false, workingDir: executionDir, workspaceKind };
+  const row = { id: 'new-child', source: 'desktop', permissionMode: 'auto', planModeEnabled: false, workingDir: executionDir, workspaceKind };
   const open = vi.fn(async (_input: unknown, create: (row: object, guard: () => Promise<void>) => Promise<unknown>) =>
     ({ row, value: await create(row, async () => {}) }));
   const h = botTaskDispatchHarness({ 'new-child': row }, {}, {
     openSession: open,
+    getSessionRowSnapshotStrict: async () => null,
     validateHandoffWorkingDir: async (dir: string) => ({ ok: true, dir }),
     broadcastSessionCreated: vi.fn(),
     worktreeManager: {},
     resolveFreshSourceBranch: vi.fn(),
-    prepareHandoffWorktree: async () => ({ ok: true, sessionId: 'new-child', meta: { path: executionDir } }),
+    prepareHandoffWorktree: async () => ({ ok: true, sessionId: 'new-child', meta: { path: executionDir, baseRepo: '/repo' } }),
   });
   const result = await h.sendToSessionInternal({ dispatcherSessionId: 'source', message: 'Work',
     projectDir, workingDir, useWorktree, forceQueue: true });
@@ -981,12 +1944,10 @@ it.each([
     projectDir, workingDir: workingDir === undefined ? '' : executionDir, workspaceKind,
   }) }), expect.any(Function));
   expect(h.bootstrapped[0]).toMatchObject({ projectDir, workingDir: executionDir });
+  const probe = h.bootstrapped[0]?.isNewMakerTask as () => Promise<boolean>;
+  await expect(probe()).resolves.toBe(workspaceKind === 'project');
 });
 
-// 2026-11-28 multi-computer retrospective: a project whose work branch is not the default one had
-// every new task start from the default branch, and the receipt named neither the base nor the
-// provider computer. This runs the production create closure: the tool test mocks the host, and
-// no other case sends a base through it. Minimal input: one create per outcome. Unit tier.
 it.each([
   { label: 'explicit base', params: { useWorktree: true, baseRef: ' origin/release/2.x ' }, ok: true },
   { label: 'default base', params: { useWorktree: true }, ok: true },
@@ -998,7 +1959,7 @@ it.each([
     options?.sourceRef === 'origin/gone'
       ? { ok: false as const, message: 'no such ref' }
       : { ok: true as const, sessionId: 'new-child', staleBaseReason: options?.sourceRef ? 'fetch-failed' : undefined,
-        meta: { path: '/repo/.cindy-worktrees/child',
+        meta: { path: '/repo/.cindy-worktrees/child', baseRepo: options?.sourceRef ? tmpdir() : '/repo',
           sourceBranch: options?.sourceRef ? `refs/remotes/${options.sourceRef}` : 'refs/remotes/origin/main' } });
   const open = vi.fn(async (input: { body: Record<string, unknown> }, create: (row: object, guard: () => Promise<void>) => Promise<unknown>) => {
     const row = { ...input.body, id: 'new-child', workspaceKind: 'project' };
@@ -1013,7 +1974,6 @@ it.each([
     expect(result).toMatchObject({ ok: false, errorCode: label === 'unresolvable base' ? 'WORKTREE_UNAVAILABLE' : 'INVALID_ARGS' });
     if (label === 'unresolvable base') expect((result as { message: string }).message).toContain('base_ref "origin/gone"');
     else expect(prepare).not.toHaveBeenCalled();
-    // Nothing is created for a refused base, and it never falls back to the default branch.
     expect(prepare).toHaveBeenCalledTimes(label === 'unresolvable base' ? 1 : 0);
     expect(open).not.toHaveBeenCalled();
     return;
@@ -1022,34 +1982,48 @@ it.each([
   expect(prepare.mock.calls[0]?.[3]).toEqual(explicit ? { sourceRef: 'origin/release/2.x' } : undefined);
   expect(result).toMatchObject({ ok: true, wakeKind: 'created', worktreePath: '/repo/.cindy-worktrees/child',
     worktreeBaseRef: explicit ? 'refs/remotes/origin/release/2.x' : 'refs/remotes/origin/main',
-    // The source task runs on this computer's own provider, so the new task does too.
     providerDeviceId: null });
   expect((result as { worktreeBaseStaleReason?: string }).worktreeBaseStaleReason).toBe(explicit ? 'fetch-failed' : undefined);
+  expect((result as { worktreeTemporaryLocation?: true }).worktreeTemporaryLocation).toBe(explicit ? true : undefined);
   expect(result).not.toHaveProperty('providerDeviceInherited');
 });
 
-// 2026-11-27: real sendToSessionInternal create closure with plugin engine (agentKind="acp").
-// Validates before worktree creation and passes acp + providerId + model + effort into openSession/bootstrapSession.
-it('creates a plugin-engine standalone task through sendToSessionInternal and rejects invalid config before worktree allocation', async () => {
-  const providerId = 'acp-plugin:antigravity:antigravity';
+it.each([
+  { kind: 'standalone', hostRouted: false, model: 'gemini-4-neon', effort: 'xhigh' },
+  { kind: 'host-routed', hostRouted: true, model: 'xai/grok-4', effort: 'high' },
+] as const)('creates a $kind ACP task and rejects invalid config before worktree allocation', async ({ hostRouted, model, effort }) => {
+  const standaloneId = 'acp-plugin:antigravity:antigravity';
+  const providerId = hostRouted ? `${standaloneId}@xai` : standaloneId;
   const engine = {
     key: 'antigravity:antigravity',
-    providerId,
+    providerId: standaloneId,
     ghostId: 'antigravity',
     harnessId: 'antigravity',
     name: 'Antigravity',
     availability: { state: 'available' },
-    models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high' }],
+    ...(hostRouted ? { hostModelRouting: { protocols: ['openai-responses'] } } : {}),
+    models: hostRouted ? [] : [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high', 'xhigh'], defaultEffort: 'high' }],
     permissionModes: [{ id: 'default', displayName: 'Default' }, { id: 'bypassPermissions', displayName: 'Full access' }],
     defaultPermissionMode: 'default',
   };
-  const prepareWorktree = vi.fn(async () => ({ ok: true, sessionId: 'acp-child', meta: { path: '/repo/.cindy-worktrees/acp-child' } }));
+  const prepareWorktree = vi.fn(async () => ({ ok: true, sessionId: 'acp-child', meta: { path: '/repo/.cindy-worktrees/acp-child', baseRepo: '/repo' } }));
   const open = vi.fn(async (input: { id?: string; body: Record<string, unknown> }, create: (row: object, guard: () => Promise<void>) => Promise<unknown>) => {
     const row = { ...input.body, id: input.id ?? 'acp-child', workspaceKind: 'project', workingDir: input.body.workingDir ?? '/tmp/fixture/source' };
     return { row, value: await create(row, async () => {}) };
   });
   const h = botTaskDispatchHarness({}, {}, {
     listPluginEngineViews: () => [engine],
+    readLocalPluginHostCatalog: async () => ({
+      providers: [{
+        id: 'xai', name: 'xAI', source: 'builtin', connected: true,
+        auth: { method: 'oauth', native: 'xai' }, agents: ['pi'],
+        routing: { pi: { upstream: 'https://api.x.ai/v1', wireProtocol: 'openai-responses', authStrategy: 'oauth-passthrough' } },
+        models: { pi: [{
+          id: 'xai/grok-4', name: 'Grok 4', status: 'active', contextWindow: 128000,
+          piApi: 'openai-responses', efforts: ['high'], defaultEffort: 'high',
+        }] },
+      }],
+    }),
     openSession: open,
     broadcastSessionCreated: vi.fn(),
     worktreeManager: {},
@@ -1057,12 +2031,11 @@ it('creates a plugin-engine standalone task through sendToSessionInternal and re
     prepareHandoffWorktree: prepareWorktree,
   });
 
-  // Invalid effort must fail BEFORE allocating a worktree or calling openSession.
   const rejected = await h.sendToSessionInternal({
     dispatcherSessionId: 'source',
     message: 'Fix bug',
     useWorktree: true,
-    execution: { agentKind: 'acp', providerId, model: 'gemini-4-neon', effort: 'ultra' },
+    execution: { agentKind: 'acp', providerId, model, effort: 'ultra' },
   });
   expect(rejected).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
   expect(prepareWorktree).not.toHaveBeenCalled();
@@ -1071,40 +2044,129 @@ it('creates a plugin-engine standalone task through sendToSessionInternal and re
   const created = await h.sendToSessionInternal({
     dispatcherSessionId: 'source',
     message: 'Fix mobile QA ordering',
-    execution: { agentKind: 'acp', providerId, model: 'gemini-4-neon', effort: 'xhigh' },
+    execution: { agentKind: 'acp', providerId, model, effort },
   });
   expect(created).toMatchObject({
     ok: true,
     wakeKind: 'created',
     agentKind: 'acp',
     providerId,
-    model: 'gemini-4-neon',
-    effort: 'xhigh',
+    model,
+    effort,
     fastMode: false,
   });
   expect(open).toHaveBeenCalledWith(expect.objectContaining({
     body: expect.objectContaining({
       agentKind: 'acp',
       providerId,
-      model: 'gemini-4-neon',
-      effort: 'xhigh',
+      model,
+      effort,
       fastMode: false,
     }),
   }), expect.any(Function));
   expect(h.bootstrapped[0]).toMatchObject({
     agentKind: 'acp',
     providerId,
-    model: 'gemini-4-neon',
-    effort: 'xhigh',
+    model,
+    effort,
     fastMode: false,
   });
 });
 
-// Existing cold-start tests omitted the receipt. Execute the actual production dispatch closure
-// for both idle branches; guard tier because register.ts has no separately exported entry.
 describe('idle forwarded request authorization', () => {
-  // #13900, guard: exercise both real direct dispatch closures. A coordinator-only
-  // test cannot detect a missing receipt at the new-task or idle send boundary.
+  it.each((['send_to_session', 'plugin'] as const).flatMap(source => [
+    ...([undefined, 'lead', 'worker'] as const).flatMap(role =>
+      [false, true].map(forceQueue => ({ source, role, forceQueue, engine: 'claude-code' as const, grouped: true }))),
+    ...(['lead', 'worker'] as const).map(role => ({ source, role, forceQueue: false, engine: 'codex' as const, grouped: true })),
+    { source, role: 'lead' as const, forceQueue: false, engine: 'codex' as const, grouped: false },
+  ]))('routes $source quota to its group (role=$role, queued=$forceQueue, engine=$engine, grouped=$grouped)', async (
+    { source, role, forceQueue, engine, grouped },
+  ) => {
+    const id = 'recipient';
+    const text = 'Follow up on the open change';
+    const origin = { kind: 'session', senderSessionId: 'sender', displayText: text } as const;
+    const sourcePlugin = { pluginId: 'github', name: 'GitHub' };
+    const runtime = {
+      id, instanceId: 'recipient-runtime', agentKind: engine, getTurnGeneration: () => 1,
+      getStatus: () => 'active', isTurnRunning: () => false,
+      stablePermissionModeState: { mode: 'auto', generation: 0 },
+      stablePlanModeState: { enabled: false, generation: 0 },
+    };
+    const persist = vi.fn<AgentInputCoordinatorDeps['createUserMessage']>(async () => ({}) as Awaited<ReturnType<AgentInputCoordinatorDeps['createUserMessage']>>);
+    const sent = Promise.withResolvers<void>();
+    const dispatch = vi.fn<AgentInputCoordinatorDeps['sendToAgent']>(async (sid, _message, _createOpts, opts) => {
+      opts.onVendorTurnReserved?.(1);
+      const write = opts.persistUserMessage!;
+      await persistQueued(sid, write);
+      return { kind: 'session-dispatch', source: 'test', dispatched: true };
+    });
+    async function persistQueued(sid: string, write: NonNullable<Parameters<typeof dispatch>[3]['persistUserMessage']>) {
+      write.onPersisting?.();
+      await persist(sid, { clientId: write.clientId, role: 'user', content: write.content });
+      await write.onPersisted?.();
+    }
+    const group = vi.fn();
+    const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
+      sendToAgent: dispatch, steerToAgent: async () => {}, abortSession: async () => {},
+      createUserMessage: persist, touchUserSend: async () => {}, emitProjection: () => {},
+      onDispatchedUserTurn: () => sent.resolve(),
+      isTurnRunning: () => false, hasPendingInteraction: () => false,
+      getAgentKind: () => engine, getSdkSessionId: async () => 'native',
+      getTurnGeneration: runtime.getTurnGeneration, getTurnSessionIdentity: () => directRuntime,
+      providerGroupSwitchCandidate: (_sid, signals) => grouped ? providerGroupSwitchCause(signals, 'run') : null,
+      onUsageLimitedTurnError: group,
+    });
+    const buildItem = async (input: Pick<AgentInputQueuedMessage, 'clientId' | 'origin' | 'sourcePlugin' | 'autoReviewUserText'>
+      & { message: string }): Promise<AgentInputQueuedMessage> => ({
+      clientId: input.clientId, text: input.message, persistedContent: input.message,
+      model: 'claude-fixture', effort: '', workingDir: '/fixture', permissionMode: 'auto',
+      createOpts: { agentKind: 'claude-code', model: 'claude-fixture', workingDir: '/fixture', orcaRole: role },
+      chatMessage: { clientId: input.clientId, role: 'user', content: input.message, createdAt: '2026-12-04T00:00:00Z' },
+      origin: input.origin, sourcePlugin: input.sourcePlugin, autoReviewUserText: input.autoReviewUserText,
+    });
+    const row = { id, orcaRole: role, permissionMode: 'auto', planModeEnabled: false };
+    const directRuntime = grouped ? runtime : {
+      ...runtime,
+      async send(_message: unknown, opts: SendOptions & { onAccepted?: () => Promise<void>; onDispatching?: () => void }) {
+        await opts.onAccepted?.();
+        opts.onDispatching?.();
+        if (opts.throwOnStartFailure) throw new Error('turn/start failed: HTTP 429: rate limit exceeded');
+        return { accepted: true };
+      },
+    };
+    const h = botTaskDispatchHarness({ [id]: row }, { [id]: directRuntime }, {
+      inputCoordinator: coordinator, assertDesktopSendDispatched, buildSessionControlInputItem: buildItem,
+      persistUserTurnMessage: persist,
+      sessionQueueOriginForDispatcher: () => source === 'plugin' ? undefined : origin,
+      enqueueSendToSessionMessage: async (input: Parameters<typeof buildItem>[0]) => coordinator.enqueue(id, await buildItem(input)),
+    });
+    const receipt = source === 'plugin' && !forceQueue
+      ? await createGhostAgentTurnRunner({
+          readSessionMeta: async () => ({ ...runtime, agentDeviceId: 'member-a' }), admitLocalSession: async () => {},
+          readPluginName: () => sourcePlugin.name, send: h.sendToSessionInternal, readLatestAssistant: async () => undefined,
+          forkSessionAtMessage: async () => { throw new Error('unexpected fork'); }, broadcastSessionCreated: () => {},
+        })({ ghostId: sourcePlugin.pluginId, ghostVersion: '1', sourceSessionId: id, mode: 'continue', prompt: text, persistedContent: text })
+      : await h.sendToSessionInternal({ targetSessionId: id, message: text, forceQueue,
+          ...(source === 'plugin' ? { sourcePlugin } : { dispatcherSessionId: 'sender', autoReviewUserText: { kind: 'agent-request' } }) });
+    expect(receipt).toMatchObject({ ok: true });
+    if (forceQueue) await sent.promise;
+    if (grouped) expect(h.sentTo.length + dispatch.mock.calls.length).toBe(1);
+    expect(persist).toHaveBeenCalledOnce();
+    coordinator.onTurnEvent(id, 'error', 'Weekly usage limit reached', { sdkError: 'rate_limit' },
+      { sessionInstanceId: runtime.instanceId, sessionTurnGeneration: 1 });
+    if (engine === 'codex') {
+      expect(group).not.toHaveBeenCalled();
+      expect(coordinator.getProjection(id)).toMatchObject({ error: 'Weekly usage limit reached', recovery: null });
+      expect(coordinator.getProjection(id).autoResumePending).toBeFalsy();
+      expect(dispatch).not.toHaveBeenCalled();
+    } else {
+      expect(group).toHaveBeenCalledOnce();
+      expect(coordinator.getProjection(id).autoResumePending?.groupSwitchPending?.cause).toBe('usage-limit');
+    }
+    coordinator.onSessionClosed(id);
+  });
+
   it.each([
     ['created', 'accepted'], ['already-active', 'accepted'], ['already-active', 'rejected'],
   ] as const)('retains quota recovery only for dispatched input (%s, %s)', async (wakeKind, outcome) => {
@@ -1149,6 +2211,7 @@ describe('idle forwarded request authorization', () => {
         message: expect.stringMatching(/\[PI_RETRY_HISTORY_UNAVAILABLE\].*status 503/) });
       expect(events).toEqual(['persist', 'dispatch', 'revoke']);
       expect(h.touchSessionActivityInDb).not.toHaveBeenCalled();
+      expect(h.ackSessionTurnEndedDurable).not.toHaveBeenCalled();
     } else {
       expect(result).toMatchObject({ ok: true, wakeKind });
       expect(events).toEqual(['persist', 'dispatch']);
@@ -1158,9 +2221,6 @@ describe('idle forwarded request authorization', () => {
     }), expect.any(AbortSignal), { permissionMode: 'auto', planMode: false });
   });
 
-  // 测试价值：验证 send_to_session 空闲直投在构造 recoveryItem 时给 createOpts 写入 modelGroupInputs 标记，
-  // 从而在首次过载/限额失败时触发智能路由接替；依据 model-groups.md §4.7 与 #14052 实机排查；此前仅 queued sendToAgentAccepted
-  // 写该标记；生产入口 sendToSessionInternal + tagDirectSessionModelGroupInput；最小失败输入为带智能路由绑定的直投会话；tier: guard。
   it('tags Smart Routing modelGroupInputs on direct send_to_session recovery items', async () => {
     const id = 'routed-direct-child';
     const row = { id, source: 'user', agentKind: 'codex', model: 'gpt-6', providerId: 'openai',
@@ -1173,27 +2233,37 @@ describe('idle forwarded request authorization', () => {
     };
     const modelGroupInputs = new WeakMap<object, 'enabled' | 'disabled'>();
     const tagStart = registerSource.indexOf('  async function tagDirectSessionModelGroupInput(');
-    const tagEnd = registerSource.indexOf('\n  // The coordinator and the stable-session lookup', tagStart);
+    const tagEnd = registerSource.indexOf('\n  async function tagDirectSessionBotFallbackInput(', tagStart);
     expect(tagStart).toBeGreaterThanOrEqual(0);
     expect(tagEnd).toBeGreaterThan(tagStart);
     let autoSwitch = true;
     let binding: { selection: { id: string } } | null = { selection: { id: 'auto:openai' } };
+    const readModeStart = registerSource.indexOf('  async function isModelGroupAutoSwitchEnabledForSelection(');
+    const readModeEnd = registerSource.indexOf('  async function activeModelGroupBinding(', readModeStart);
+    expect(readModeStart).toBeGreaterThanOrEqual(0);
+    expect(readModeEnd).toBeGreaterThan(readModeStart);
+    let routeLoaded = false;
+    const refresh = vi.fn(async () => { routeLoaded = true; });
     const compiledTag = ts.transpileModule(
-      `${registerSource.slice(tagStart, tagEnd)}\nreturn tagDirectSessionModelGroupInput;`,
+      `${registerSource.slice(readModeStart, readModeEnd)}
+       ${registerSource.slice(tagStart, tagEnd)}
+       return tagDirectSessionModelGroupInput;`,
       { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
     ).outputText;
     // eslint-disable-next-line @typescript-eslint/no-implied-eval
     const tagDirectSessionModelGroupInput = new Function(
-      'getSessionRowSnapshot', 'isModelGroupRecoverySource', 'activeModelGroupBinding',
+      'getSessionRowSnapshot', 'isModelGroupRecoverySource', 'recoveryModelGroupBinding',
       'modelGroupInputs', 'modelGroupAutoSwitchFor', 'readModelGroupsConfigForSelected',
-      compiledTag,
+      'findModelGroupRoute', 'refreshAutoModelGroupRoutes', compiledTag,
     )(
       async () => row,
       (source: string | null | undefined) => source !== 'review',
       async () => binding,
       modelGroupInputs,
-      () => autoSwitch,
-      () => ({}),
+      (config: { routeLoaded: boolean }) => config.routeLoaded && autoSwitch,
+      () => ({ routeLoaded }),
+      (config: { routeLoaded: boolean }) => config.routeLoaded,
+      refresh,
     ) as (sessionId: string, createOpts: object) => Promise<void>;
 
     const captured: Array<{ createOpts: object }> = [];
@@ -1218,6 +2288,39 @@ describe('idle forwarded request authorization', () => {
     });
     expect(captured).toHaveLength(1);
     expect(modelGroupInputs.get(captured[0].createOpts)).toBe('enabled');
+    expect(refresh).toHaveBeenCalledExactlyOnceWith({ waitRemote: true });
+
+    const scriptCaptured: Array<{ createOpts: object }> = [];
+    const scriptRow = { id: 'script-child', source: 'desktop', agentKind: 'codex', model: 'gpt-6', providerId: 'openai',
+      permissionMode: 'auto', planModeEnabled: false };
+    const scriptRuntime = { ...runtime, id: 'script-child', send: vi.fn(async (_m: unknown, o?: { onAccepted?: () => Promise<void>; onDispatching?: () => void }) => {
+      await o?.onAccepted?.(); o?.onDispatching?.(); return { accepted: true };
+    }) };
+    const scriptHarness = botTaskDispatchHarness({ 'script-child': scriptRow }, { 'script-child': scriptRuntime }, {
+      assertDesktopSendDispatched,
+      openSession: async () => ({ row: scriptRow, value: { session: scriptRuntime } }),
+      getSessionRowSnapshotStrict: async () => scriptRow,
+      broadcastSessionCreated: () => {},
+      sessionQueueOriginForDispatcher: () => undefined,
+      inputCoordinator: {
+        ensureQueueRestored: async () => {}, shouldQueueNewTurn: () => false,
+        getInputAbortSignal: () => new AbortController().signal,
+        rememberDirectSessionInput: (_runtime: object, _gen: number, item: { createOpts: object }) => {
+          scriptCaptured.push(item);
+          return () => {};
+        },
+      },
+      persistUserTurnMessage: async () => {},
+      buildSessionControlInputItem: async (input: object) => ({ ...input, createOpts: { model: 'gpt-6' } }),
+      tagDirectSessionModelGroupInput,
+    });
+    await scriptHarness.sendToSessionInternal({
+      message: 'merge PR #662',
+      autoReviewUserText: { kind: 'agent-request' },
+      createDefaults: { agentKind: 'codex', model: 'gpt-6', workingDir: '/tmp/fixture', permissionMode: 'auto' },
+    });
+    expect(scriptCaptured).toHaveLength(1);
+    expect(modelGroupInputs.get(scriptCaptured[0].createOpts)).toBe('enabled');
 
     autoSwitch = false;
     await tagDirectSessionModelGroupInput(id, captured[0].createOpts);
@@ -1228,10 +2331,6 @@ describe('idle forwarded request authorization', () => {
     expect(modelGroupInputs.has(captured[0].createOpts)).toBe(false);
   });
 
-  // 测试价值：验证 createDefaults 路径（脚本自动化 sessions.dispatch）在携带 modelGroup 与无 runId 的
-  // scheduler origin 时按智能路由选路、绑定持续托管、写消息 origin 并在首轮直发挂 recoveryItem 以支持
-  // 首轮过载/限额故障接替；依据 model-groups.md §6.3 与 2026-12-02 实机问题；生产入口 sendToSessionInternal；
-  // 最小失败输入为带 createDefaults + modelGroup + scheduler origin 的新建请求；tier: guard。
   it('routes createDefaults sessions through modelGroup and preserves scheduler origin with direct recovery', async () => {
     const origin = { kind: 'scheduler', scheduleId: 'sched-xdt', scheduleName: 'XDT PR 自动审核' };
     const openedBodies: Array<Record<string, unknown>> = [];
@@ -1344,7 +2443,6 @@ describe('idle forwarded request authorization', () => {
     expect(capturedRecovery[0]?.origin).toEqual(origin);
     expect(taggedSessions).toEqual(['script-child']);
 
-    // When modelGroup has no available candidate and createDefaults has no fallback model, fail closed.
     prepare.mockResolvedValueOnce({ token: 'mg-token-empty' } as never);
     const unavailable = await h.sendToSessionInternal({
       message: 'check PR #663',
@@ -1362,8 +2460,49 @@ describe('idle forwarded request authorization', () => {
     expect(unavailable).toMatchObject({ ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE' });
   });
 
-  // 2026-10-27 / unit: a new recipient must accept the same durable provenance as
-  // an existing one; direct send previously left its next handoff without a source.
+  it.each(['opening', 'queueing', 'current'] as const)('checks the inbox owner during task %s', async stage => {
+    const row = { id: 'new-child', permissionMode: 'default', planModeEnabled: false };
+    let current = true;
+    const assertCurrent = () => {
+      if (!current) throw new Error('OWNER_CHANGED');
+    };
+    const enqueue = vi.fn(async (input: { assertDispatchCurrent?: () => void }) => {
+      if (stage === 'queueing') current = false;
+      input.assertDispatchCurrent?.();
+    });
+    const bootstrap = vi.fn(async () => ({ session: { id: row.id } }));
+    const h = botTaskDispatchHarness({ 'new-child': row }, {}, {
+      openSession: async (input: { assertCurrent?: () => void }, create: (row: object, guard: () => void) => Promise<unknown>) => {
+        await Promise.resolve();
+        if (stage === 'opening') current = false;
+        input.assertCurrent?.();
+        return { row, value: await create(row, () => input.assertCurrent?.()) };
+      },
+      bootstrapSession: bootstrap,
+      noteSharedChannelSession: async () => {},
+      enqueueSendToSessionMessage: enqueue,
+      broadcastSessionCreated: vi.fn(),
+    });
+    const result = await h.sendToSessionInternal({
+      message: 'Inbox input', title: 'Message from a test peer', clientId: 'peer-inbox:message:2',
+      peerInbox: { messageId: 'message' }, assertDispatchCurrent: assertCurrent,
+      createDefaults: { agentKind: 'codex', model: 'fixture', workingDir: '/tmp/fixture', permissionMode: 'default' },
+    });
+    if (stage === 'current') {
+      expect(result).toMatchObject({ ok: true, targetSessionId: row.id });
+    } else {
+      expect(result).toMatchObject({ ok: false, message: 'OWNER_CHANGED' });
+    }
+    if (stage === 'opening') {
+      expect(bootstrap).not.toHaveBeenCalled();
+      expect(enqueue).not.toHaveBeenCalled();
+    } else {
+      expect(enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        clientId: 'peer-inbox:message:2', assertDispatchCurrent: assertCurrent,
+      }));
+    }
+  });
+
   it('queues the first verified request of a newly created task', async () => {
     const broadcast = vi.fn();
     const refineTitle = vi.fn();
@@ -1425,8 +2564,6 @@ describe('idle forwarded request authorization', () => {
     }
   });
 
-  // Incident 2026-10-23: the owner's relayed "可以提交 pr" reached the task with an empty
-  // review intent. A relay the sending host verified carries exactly the owner's words.
   it.each(['live', 'resumed'] as const)('%s dispatch keeps a verified owner relay on the durable input path', async path => {
     const live: Record<string, object> = path === 'live' ? { child: {
       id: 'child', agentKind: 'claude-code', remoteHostId: null,
@@ -1446,9 +2583,82 @@ describe('idle forwarded request authorization', () => {
     expect(h.readAutoReviewHistory).not.toHaveBeenCalled();
   });
 
-  // 2026-12-01 回归：send_to_session 新建任务未覆盖路由时须继承来源任务的本机模型组，
-  // 显式传 modelGroup 时按模型组选路并钉住本机账号槽位，无可用来源时 fail-closed 返回 PROVIDER_ROUTE_UNAVAILABLE。
-  // 生产入口：sendToSessionInternal create 分支；最小输入：带活跃模型组绑定的 dispatcher；tier: guard。
+  it.each([
+    { label: 'same account', choice: 'low', expected: 'low' },
+    { label: 'another account without an effort default during provisioning', choice: 'low', worktree: true, expected: 'low' },
+    { label: 'parent previously clamped to medium', choice: 'low', parentEffort: 'medium', expected: 'low' },
+    { label: 'legacy task choice without a stored level', choice: 'legacy', expected: 'low' },
+    { label: 'target with a higher minimum', choice: 'low', supported: ['medium', 'high'], expected: 'medium' },
+    { label: 'source default only', expected: 'high' },
+    { label: 'merged route without a default or task override', worktree: true, expected: 'low' },
+    { label: 'explicit group', choice: 'low', modelGroup: 'other', expected: 'high' },
+  ])('inherits only the task effort on implicit local routing: $label', async ({ choice, worktree, supported, modelGroup, parentEffort, expected }) => {
+    const parent = { id: 'parent', agentKind: 'codex' as const, model: 'gpt-6', providerId: 'openai',
+      effort: parentEffort ?? 'low', fastMode: false, permissionMode: 'auto', planModeEnabled: false };
+    const selection = { type: 'route' as const, id: 'frontline' };
+    const accountId = worktree ? 'second' : 'first';
+    const route = worktree ? { parent: { id: 'merged', name: 'OpenAI' } } : { effort: 'high' };
+    const bind = vi.fn<ModelGroupSessionStartPorts['bind']>();
+    const start = createModelGroupSessionStart({
+      resolve: async ({ context }) => ({
+        outcome: 'routed', groupName: 'Daily', modelName: parent.model, sourceName: accountId,
+        why: 'order', quota: null, trace: [], decisionId: 'pick',
+        route: { agentKind: parent.agentKind, providerId: parent.providerId, model: parent.model, accountId,
+          effort: resolveModelGroupCandidateEffort(route, {}, supported ?? ['low', 'high'], context) },
+      }),
+      bind, commit: vi.fn(), writeNote: vi.fn(), t: key => key, locale: () => 'en',
+      locationName: () => 'Local', now: () => 1, createToken: () => 'token',
+    });
+    const dbChain = { from: () => dbChain, innerJoin: () => dbChain, where: () => dbChain, limit: async () => [parent] };
+    const pinRoutedLocalSource = vi.fn();
+    let child: ReturnType<typeof sessionCreateToRow>;
+    const openSession = vi.fn(async ({ body }: { body: SessionOpenBody }, create?: (row: object, guard: () => void) => Promise<unknown>) => {
+      child = sessionCreateToRow('child', body, 1);
+      return { row: child, value: await create?.(child, () => {}) };
+    });
+    const h = botTaskDispatchHarness({ parent }, {}, {
+      getDbClient: () => ({ drizzle: { select: () => dbChain, update: () => ({ set: () => ({ where: async () => {} }) }) } }),
+      getSessionRowSnapshot: async (id: string) => id === 'parent' ? parent : child,
+      maker: { getSession: () => undefined, getSessionMeta: async (id: string) => ({ ...(id === 'parent' ? parent : child), workDir: '/repo' }) },
+      activeModelGroupBinding: async () => ({ selection, pickedKey: 'first', at: 1,
+        ...(choice ? { taskEffort: true, taskEffortLevel: choice === 'legacy' ? undefined : choice } : {}) }),
+      modelGroupSessionStart: start, pinRoutedLocalSource, openSession, broadcastSessionCreated: vi.fn(),
+      randomUUID: () => 'child', worktreeManager: {}, resolveHandoffBaseRepo: async () => ({ baseRepo: '/repo' }),
+      handoffProvisioningHolder: worktree ? { beginProvisioning: async () => ({ state: 'provisioning' }), isBlocked: () => false } : null,
+      awaitAgentInputQueueSnapshotPersistence: async () => {},
+    });
+    const result = await h.sendToSessionInternal({
+      dispatcherSessionId: 'parent', title: 'Child', message: 'Delegate', useWorktree: worktree, modelGroup,
+    });
+    expect(result).toMatchObject({ ok: true, targetSessionId: 'child', modelGroup: modelGroup ?? selection.id, effort: expected });
+    expect(openSession.mock.calls[0]![0].body.effort).toBe(expected);
+    expect(pinRoutedLocalSource).toHaveBeenCalledWith('child', 'openai', accountId);
+    if (!worktree) {
+      expect(h.bootstrapped[0]).toMatchObject({ effort: expected, modelGroupStart: 'token' });
+      start.attach('child', 'token');
+    }
+    const [id, group, pickedKey, options] = bind.mock.calls[0]!;
+    expect([id, group.id]).toEqual(['child', modelGroup ?? selection.id]);
+    if (choice && !modelGroup) {
+      expect(options).toEqual({ taskEffort: true, taskEffortLevel: 'low' });
+      const model = { agentKind: parent.agentKind, model: parent.model, providerId: parent.providerId };
+      const decision = await evaluateModelGroupBeforeSend({
+        readBinding: () => ({ selection: group, pickedKey, at: 1,
+          taskEffort: options?.taskEffort ? true : undefined, taskEffortLevel: options?.taskEffortLevel }),
+        config: () => ({ routes: [{ id: group.id, name: 'Daily', strategy: 'order', effort: 'high',
+          candidates: [{ ...model, accountId }, { ...model, accountId: 'replacement' }] }] }),
+        candidateFacts: async (groupRoute, context) => groupRoute.candidates.map(candidate => ({
+          available: candidate.accountId !== accountId, modelName: model.model, sourceName: candidate.accountId!, windows: null,
+          effort: resolveModelGroupCandidateEffort(groupRoute, candidate, ['low', 'high'], context),
+        })),
+        now: () => 2,
+      }, id, { ...model, source: 'desktop', effort: expected });
+      expect(decision).toMatchObject({ action: 'switch', crossAccount: true, target: { accountId: 'replacement', effort: 'low' } });
+    } else {
+      expect(options).toBeUndefined();
+    }
+  });
+
   it('inherits dispatcher local model group on send_to_session create and fails closed when explicit modelGroup is unavailable', async () => {
     const parentRow = {
       id: 'parent-1',
@@ -1499,6 +2709,7 @@ describe('idle forwarded request authorization', () => {
       getDbClient: () => ({ drizzle: { select: () => dbChain, update: () => ({ set: () => ({ where: async () => undefined }) }) } }),
       activeModelGroupBinding: vi.fn(async () => ({
         selection: { type: 'route' as const, id: 'frontline' },
+        taskEffort: true, taskEffortLevel: 'low',
         pickedKey: 'codex\u0000openai\u0000gpt-6',
         at: 1,
       })),
@@ -1557,13 +2768,12 @@ describe('idle forwarded request authorization', () => {
       modelGroup: 'frontline',
       providerId: 'openai',
     });
-    expect(prepare).toHaveBeenCalledWith('frontline', expect.objectContaining({ keptModelName: 'claude-opus-fixture' }));
+    expect(prepare).toHaveBeenLastCalledWith('frontline', { keptModelName: 'claude-opus-fixture' });
     expect(h.bootstrapped[0]).toMatchObject({ effort: 'high' });
     expect(pinRoutedLocalSource).toHaveBeenCalledWith('child-mg', 'openai', 'second');
     expect(h.bootstrapped[0]).toMatchObject({ id: 'child-mg', modelGroupStart: 'mg-start-token' });
     expect(markModelGroupSessionTaskEffort).toHaveBeenCalledWith('child-mg', 'high');
 
-    // Explicit modelGroup with no available candidate must fail closed.
     const unavailable = await h.sendToSessionInternal({
       dispatcherSessionId: 'parent-1',
       message: 'Delegate work',
@@ -1571,7 +2781,6 @@ describe('idle forwarded request authorization', () => {
     });
     expect(unavailable).toMatchObject({ ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE' });
 
-    // Explicit modelGroup combined with a concrete model override returns INVALID_ARGS.
     const conflict = await h.sendToSessionInternal({
       dispatcherSessionId: 'parent-1',
       message: 'Delegate work',
@@ -1582,8 +2791,27 @@ describe('idle forwarded request authorization', () => {
   });
 });
 
-// #10631 review, integration tier: stop can win during asynchronous input building.
-// Execute the real group adapter and both enqueue paths; late onAccepted is too late.
+it('captures scheduler permissions before enqueue and uses the replacement only for recovered acceptance', async () => {
+  const createOpts = { permissionMode: 'auto', planMode: false };
+  const onQueuedPermissions = vi.fn();
+  const onAccepted = vi.fn();
+  const register = vi.fn();
+  const h = botTaskDispatchHarness({ child: { permissionMode: 'auto', planModeEnabled: false } }, {}, {
+    buildSessionControlInputItem: async () => ({ createOpts }),
+    inputCoordinator: { ensureQueueRestored: async () => {}, enqueue: () => {
+      expect(onQueuedPermissions).toHaveBeenCalledExactlyOnceWith({ permissionMode: 'auto', planMode: false });
+      Object.assign(createOpts, { permissionMode: 'ask', planMode: true });
+    } },
+    orcaInterAgentDispatcher: { registerQueuedOrcaInterAgentAcceptedCallback: register },
+  });
+  await h.enqueueGroupMessage({ targetSessionId: 'child', clientId: 'scheduled', onQueuedPermissions, onAccepted });
+  const accept = register.mock.calls[0][1];
+  await accept(createOpts);
+  expect(onAccepted).toHaveBeenLastCalledWith({ permissionMode: 'auto', planMode: false });
+  await accept({ ...createOpts, recovered: true });
+  expect(onAccepted).toHaveBeenLastCalledWith({ permissionMode: 'ask', planMode: true, recovered: true });
+});
+
 describe('group dispatch cancellation during preparation', () => {
   it.each([false, true])('never enqueues a stopped execution (attachments=%s)', async attachments => {
     let release!: () => void, started!: () => void;
@@ -1614,10 +2842,171 @@ describe('group dispatch cancellation during preparation', () => {
   });
 });
 
+function dispatchColdLeadInput(h: ReturnType<typeof botTaskDispatchHarness>) {
+  const unexpectedQueue = () => { throw new Error('Expected the cold non-queued Orca fallback'); };
+  const dispatcher = createOrcaInterAgentDispatcher({
+    planOrcaRosterNote: async () => null,
+    createId: () => 'orca-cold-input',
+    getSessionMeta: async () => ({ agentKind: 'claude-code', workDir: '/fixture', model: 'fixture-model' }),
+    getSessionRowSnapshot: async () => ({ title: 'child', status: 'active', userSendAt: null }),
+    getLiveSession: () => undefined,
+    shouldQueueNewTurn: () => false,
+    hasSendToSessionLock: () => false,
+    buildCreateOptsForQueuedSession: async () => unexpectedQueue(),
+    enqueueQueuedMessage: unexpectedQueue,
+    reserveNextQueuedMessage: async () => unexpectedQueue(),
+    sendToSessionInternal: params => h.sendToSessionInternal({ ...params }),
+    createDbMessage: async () => undefined,
+    beginDirectTurnChangeSet: async () => undefined,
+    abortDirectTurnChangeSet: () => undefined,
+    resolveWorkerSenderLabel: async (_id, fallback) => fallback,
+    isSessionRunningError: () => false,
+    log: { info() {}, warn() {} },
+  });
+  return dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+    targetSessionId: 'child', rawContent: 'Continue', source: 'lead', senderLabel: 'Lead',
+    meta: { source: 'permission-regression', context: 'cold lead dispatch' },
+  });
+}
+
+describe.each(['ordinary task', 'Orca lead fallback', 'input handoff continuation'] as const)(
+  '%s cold resume respects the recipient permission', entry => {
+    it.each(['ask', 'auto', 'bypassPermissions'])(
+      'preserves stored %s without a restore-policy flag', async permissionMode => {
+        const row = { permissionMode, planModeEnabled: true };
+        const h = botTaskDispatchHarness({ child: row }, {}, {
+          captureSessionAgentRequest: async (_id: string, message: string) => ({ message }),
+        });
+        if (entry === 'ordinary task') {
+          expect(await h.sendToSession({ targetSessionId: 'child', message: 'Continue', dispatcherSessionId: 'source' }))
+            .toMatchObject({ ok: true, wakeKind: 'resumed' });
+        } else if (entry === 'input handoff continuation') {
+          await h.inputHandoffContinuation('child', 'request', 'Input completed', chatTurnRoute('child'));
+        } else {
+          expect(await dispatchColdLeadInput(h)).toMatchObject({ ok: true, mode: 'dispatched' });
+        }
+        expect(h.bootstrapped).toEqual([expect.objectContaining({ id: 'child', permissionMode })]);
+        expect(h.bootstrapped[0]).not.toHaveProperty('planMode');
+        expect(h.sentTo).toEqual([{ sessionId: 'child', planMode: false }]);
+        expect(h.turnSources).toEqual([
+          { sessionId: 'child', source: entry === 'input handoff continuation' ? 'provider-wake' : undefined },
+        ]);
+        expect(row).toEqual({ permissionMode, planModeEnabled: true });
+      },
+    );
+  },
+);
+
+it('acknowledges the replaced interruption once an Orca dispatch resumes the Worker', async () => {
+  const h = botTaskDispatchHarness({ child: { permissionMode: 'ask', planModeEnabled: false } });
+  const bootstrap = h.scope.bootstrapSession as (opts: Record<string, unknown>) => Promise<{ session: Session }>;
+  let dispatchedAt = 0;
+  h.scope.bootstrapSession = async (opts: Record<string, unknown>) => {
+    const created = await bootstrap(opts);
+    const send = created.session.send.bind(created.session);
+    created.session.send = (message, sendOpts) => send(message, { ...sendOpts, onDispatching: () => {
+      dispatchedAt = Date.now();
+      sendOpts?.onDispatching?.();
+    } });
+    return created;
+  };
+
+  expect(await dispatchColdLeadInput(h)).toMatchObject({ ok: true, mode: 'dispatched' });
+
+  expect(h.ackSessionTurnEndedDurable).toHaveBeenCalledExactlyOnceWith('child', expect.any(Number));
+  const [[, ackedAt]] = h.ackSessionTurnEndedDurable.mock.calls;
+  expect(dispatchedAt).toBeGreaterThan(0);
+  expect(ackedAt).toBeLessThan(dispatchedAt);
+});
+
+function chatTurnRoute(sessionId: string) {
+  const session = { id: sessionId, getCurrentTurnOrigin: () => ({ kind: 'user', surface: 'im' }) };
+  createChannelTurnObserver(session as unknown as Session).onDispatching();
+  return captureHostWakeRoute(sessionId);
+}
+
+it('enqueues an input handoff continuation inside its route, and no other input', async () => {
+  const enqueued: Array<[string, unknown]> = [];
+  const h = botTaskDispatchHarness({ child: { permissionMode: 'ask', planModeEnabled: false } }, {}, {
+    inputCoordinator: { ensureQueueRestored: async () => {}, shouldQueueNewTurn: () => true,
+      enqueue: (sessionId: string, item: AgentInputQueuedMessage) => {
+        enqueued.push([item.clientId, hostWakeRouteFor(sessionId, item.clientId)]);
+      } },
+    buildSessionControlInputItem: async (input: object) => ({ ...input, createOpts: {} }),
+    orcaInterAgentDispatcher: { registerQueuedOrcaInterAgentAcceptedCallback: vi.fn() },
+    captureSessionAgentRequest: async (_id: string, message: string) => ({ message }),
+  });
+  h.scope.enqueueSendToSessionMessage = h.enqueueGroupMessage;
+  const route = chatTurnRoute('child');
+  await h.inputHandoffContinuation('child', 'request', 'Input completed', route);
+  expect(await h.sendToSession({ targetSessionId: 'child', message: 'typed meanwhile', dispatcherSessionId: 'source' }))
+    .toMatchObject({ ok: true, wakeKind: 'queued' });
+  expect(enqueued).toEqual([['input-handoff-result:request', route], [expect.any(String), undefined]]);
+});
+
+it.each(['chat', 'app'] as const)('queues the latest remote executor wake inside the route of the last %s turn', async last => {
+  const enqueued: Array<[string, unknown]> = [];
+  const items: AgentInputQueuedMessage[] = [];
+  let message = 'Background commands A and B exited';
+  let prepared!: () => void;
+  let release!: () => void;
+  const preparing = new Promise<void>(resolve => { prepared = resolve; });
+  const blocked = new Promise<void>(resolve => { release = resolve; });
+  const h = botTaskDispatchHarness({ child: { permissionMode: 'ask', planModeEnabled: false } }, {}, {
+    inputCoordinator: { ensureQueueRestored: async () => {}, shouldQueueNewTurn: () => true,
+      enqueue: (sessionId: string, item: AgentInputQueuedMessage) => {
+        enqueued.push([item.clientId, hostWakeRouteFor(sessionId, item.clientId)]);
+        items.push(item);
+      } },
+    buildSessionControlInputItem: async (input: { message: string; persistedContent: string }) => {
+      prepared();
+      await blocked;
+      return { ...input, text: input.message, chatMessage: { content: input.persistedContent }, createOpts: {} };
+    },
+    orcaInterAgentDispatcher: { registerQueuedOrcaInterAgentAcceptedCallback: vi.fn() },
+    runTaskActionRequest: (run: () => Promise<unknown>) => run(),
+  });
+  h.scope.enqueueSendToSessionMessage = h.enqueueGroupMessage;
+  const lastTurn = { id: 'child', getCurrentTurnOrigin: () => (last === 'chat' ? { kind: 'user', surface: 'im' } : undefined) };
+  createChannelTurnObserver(lastTurn as unknown as Session).onDispatching();
+  const sending = h.remoteExecWake({ sessionId: 'child', clientId: 'remote-exec-wake:1',
+    get message() { return message; }, assertDispatchCurrent: () => undefined });
+  await preparing;
+  message = 'Background command B exited';
+  release();
+  expect(await sending).toMatchObject({ ok: true });
+  const content = `${UI_ACTION_TRIGGER_PREFIX}${message}`;
+  expect(items[0]).toMatchObject({ text: content, persistedContent: content, chatMessage: { content } });
+  expect(enqueued).toEqual([['remote-exec-wake:1', last === 'chat' ? captureHostWakeRoute('child') : undefined]]);
+});
+
+it.each(['chat', 'local', 'retired at acceptance'] as const)('dispatches and records recovery for a direct input handoff (%s)', async (destination) => {
+  const runtime = { id: 'child', agentKind: 'codex', getTurnGeneration: () => 1, isTurnRunning: () => false,
+    getStatus: () => 'active', stablePermissionModeState: { mode: 'ask' }, stablePlanModeState: { enabled: false } };
+  const recoveries: unknown[] = [];
+  const h = botTaskDispatchHarness({ child: { permissionMode: 'ask', planModeEnabled: false } }, { child: runtime }, {
+    inputCoordinator: { ensureQueueRestored: async () => {}, shouldQueueNewTurn: () => false,
+      getInputAbortSignal: () => new AbortController().signal,
+      rememberDirectSessionInput: (_runtime: object, _generation: number, item: AgentInputQueuedMessage) => {
+        recoveries.push(hostWakeRouteOf(item));
+        return () => undefined;
+      } },
+    buildSessionControlInputItem: async (input: object) => ({ ...input, createOpts: {} }),
+    captureSessionAgentRequest: async (_id: string, message: string) => ({ message }),
+    beginTurnChangeSetAtDispatch: async () => {
+      if (destination === 'retired at acceptance') noteAppSteer('child');
+    },
+  });
+  const route = destination === 'local' ? undefined : chatTurnRoute('child');
+  await h.inputHandoffContinuation('child', 'request', 'Input completed', route);
+  expect(h.sentTo).toEqual([{ sessionId: 'child', planMode: false }]);
+  expect(recoveries).toEqual([route]);
+  const source = destination === 'chat' ? 'provider-wake'
+    : destination === 'retired at acceptance' ? 'provider-wake-local' : undefined;
+  expect(h.turnSources).toEqual([{ sessionId: 'child', source }]);
+});
+
 describe('stored-mode Host dispatch keeps the persisted permission and Plan', () => {
-  // PR #10271 / Greptile, guard: sendToSessionInternal kept the old provider snapshot after
-  // account recovery changed the persisted source. Execute the real dispatch closure: a legacy
-  // source becomes OpenAI, lazy bootstrap must use it without changing this entry's permission policy.
   it.each([true, false])('uses the recovered source for lazy bootstrap (stored permission=%s)', async storedMode => {
     const row = { permissionMode: 'ask', planModeEnabled: false, providerId: 'openai-old' };
     const readRecovered = vi.fn(async () => ({ ...row, status: 'active', title: 'child', userSendAt: null, sdkSessionId: null }));
@@ -1629,7 +3018,7 @@ describe('stored-mode Host dispatch keeps the persisted permission and Plan', ()
       clientId: 'recovered-source', resumeWithStoredPermissionMode: storedMode });
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
     expect(h.bootstrapped).toEqual([expect.objectContaining({ providerId: 'openai',
-      resumeSessionId: undefined, permissionMode: storedMode ? 'ask' : 'bypassPermissions' })]);
+      resumeSessionId: undefined, permissionMode: 'ask' })]);
     expect(readRecovered).toHaveBeenCalledOnce();
   });
 
@@ -1639,6 +3028,7 @@ describe('stored-mode Host dispatch keeps the persisted permission and Plan', ()
     ['bypassPermissions', false, 'bypassPermissions'],
     ['auto', true, 'auto'],
     [null, false, 'ask'],
+    ['invalid-mode', false, 'ask'],
   ] as const)(
     'starts a %s task (Plan %s) with that mode instead of Full access',
     async (permissionMode, planModeEnabled, expectedMode) => {
@@ -1657,7 +3047,6 @@ describe('stored-mode Host dispatch keeps the persisted permission and Plan', ()
         permissionMode: expectedMode,
         planMode: planModeEnabled,
       });
-      // 这次委派本身是普通执行:显式 planMode:false 不消耗用户保存的 Plan。
       expect(h.sentTo).toEqual([{ sessionId: 'child', planMode: false }]);
       expect(onAccepted).toHaveBeenCalledOnce();
     },
@@ -1705,17 +3094,6 @@ describe('stored-mode Host dispatch keeps the persisted permission and Plan', ()
   });
 });
 
-/**
- * 排队项的冷启动(发送事务 lazy-create 前的 reconcileCreateOptsAgainstDb):伙伴委派等 Host
- * 输入入队时 createOpts.planMode 恒为 false(那一条消息按普通执行)。排队期间运行实例关闭后,
- * drain 冷启动若照搬它,会话的计划模式就与库内不一致,绑定的心跳又会被判失配。会话起档必须
- * 取库内值;本轮意图由发送事务另按原快照传给 send,不经这里。
- */
-/**
- * 插件引擎任务(agent_kind = 'acp',docs/plans/acp-plugin-bridge.md)的首次发送:lazy-create 前的
- * 库内对齐曾用只认三种内置引擎的转换,把 'acp' 读成 Claude 并当作「引擎已切换」改写 createOpts,
- * 第一条消息就会在 Claude 上启动。最小失败输入:库内与 createOpts 都是 'acp'。
- */
 describe('cold start of a plugin engine task', () => {
   it('keeps the plugin engine instead of reading the row as Claude', async () => {
     const reconcile = createSessionOptionsReconciler({ log: { warn() {} }, readSession: async () => ({
@@ -1747,7 +3125,6 @@ describe('queued cold start keeps the persisted Plan', () => {
       agentDeviceId: null,
       remoteHostId: null,
     });
-    // 入队时的快照:伙伴委派排队项 planMode=false,权限是旧值。
     const co: Record<string, unknown> = {
       agentKind: 'claude-code',
       permissionMode: 'bypassPermissions',
@@ -1758,98 +3135,74 @@ describe('queued cold start keeps the persisted Plan', () => {
   });
 });
 
-// #10692, guard-tier wiring: the real shared send preparation must pass the same
-// read-only canonical history resolver as startup and retain the durable rebuild.
-// Runtime tests cover allocation; this protects ordinary/retry/lazy Host consumers
-// from silently omitting the injected resolver in register.ts's large closure.
-describe('unbound Codex pre-send history wiring', () => {
-  it('resolves history through the host and completes the original recovery before cancelling the usage wait', async () => {
-    const start = registerSource.indexOf('export async function prepareUnhealthySessionForSend(');
-    const end = registerSource.indexOf('let runtimePluginBudgetClearer:', start);
-    expect(start).toBeGreaterThanOrEqual(0);
-    expect(end).toBeGreaterThan(start);
-    const body = ts.transpileModule(registerSource.slice(start, end).replace('export ', ''), {
-      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
-    }).outputText;
-    const order: string[] = [];
-    const assertCurrent = vi.fn();
-    const history = vi.fn(async () => ({ historyHome: 'original-home' }));
-    const rebuild = vi.fn(async (_id: string, check: () => void) => { check(); order.push('durable-handoff'); });
-    const cancelUsageLimitWait = vi.fn(() => { order.push('cancel-wait'); });
-    const failover = vi.fn();
-    const prepare = vi.fn(async (id: string, deps: {
-      resolveCodexHistoryHome(thread: string): Promise<string | undefined>;
-      rebuild(id: string, check: () => void): Promise<void>;
-    }) => {
-      expect(await deps.resolveCodexHistoryHome('legacy-thread')).toBe('original-home');
-      await deps.rebuild(id, assertCurrent);
-      return true;
-    });
-    // A plugin engine account pool is asked first (plugin-engine-accounts/failover.ts); a Codex task is not its.
-    const pluginPrepare = vi.fn(async () => false);
-    const ports = { withRemoteAccountReads, subscriptionAccountRecoveryDeps: { rebuild },
-      readCodexThreadStorageReadOnly: history,
-      preparePluginEngineAccountForSend: pluginPrepare, readSubscriptionRuntimeSession: vi.fn(),
-      prepareSubscriptionAccountForSend: prepare, prepareSubscriptionAccountFailover: failover,
-      agentInputCoordinatorHolder: { cancelUsageLimitWait }, contextOverflowRolloverHolder: undefined };
-    const run = new Function(...Object.keys(ports), `${body}; return prepareUnhealthySessionForSend;`)(...Object.values(ports));
-    expect(await run('old-task')).toBe(true);
-    expect(pluginPrepare).toHaveBeenCalledOnce();
-    expect(history).toHaveBeenCalledExactlyOnceWith('legacy-thread');
-    expect(rebuild).toHaveBeenCalledExactlyOnceWith('old-task', assertCurrent);
-    expect(cancelUsageLimitWait).toHaveBeenCalledExactlyOnceWith('old-task');
-    expect(order).toEqual(['durable-handoff', 'cancel-wait']);
-    expect(failover).not.toHaveBeenCalled();
-  });
+describe('pre-send account history wiring', () => {
+  const start = registerSource.indexOf('const resolveCodexHistoryHome =');
+  const end = registerSource.indexOf('let runtimePluginBudgetClearer:', start);
+  expect(start).toBeGreaterThanOrEqual(0);
+  expect(end).toBeGreaterThan(start);
+  const body = ts.transpileModule(registerSource.slice(start, end).replaceAll('export ', ''), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+  }).outputText;
 
-  // 2026-11-28 regression: plugin engine account handoffs must forward `retry` (so zero-progress
-  // auto-retries do not duplicate the user message in context handoff) and `invokeRemote` (remote Agent).
-  it('forwards retry context and invokeRemote to plugin engine account handoffs before cancelling the usage wait', async () => {
-    const start = registerSource.indexOf('export async function prepareUnhealthySessionForSend(');
-    const end = registerSource.indexOf('let runtimePluginBudgetClearer:', start);
-    const body = ts.transpileModule(registerSource.slice(start, end).replace('export ', ''), {
-      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
-    }).outputText;
-    const assertCurrent = vi.fn();
-    const prepareNativeSessionRecovery = vi.fn(async (_id: string, _mode: string, check: () => void) => { check(); });
-    const cancelUsageLimitWait = vi.fn();
-    const invokeRemote = vi.fn();
-    const retry = { clientId: 'retry-1', text: 'continue' };
-    const pluginPrepare = vi.fn(async (id: string, deps: {
-      invokeRemote?: unknown;
-      rebuild(id: string, check: () => void): Promise<void>;
-    }) => {
-      expect(deps.invokeRemote).toBe(invokeRemote);
-      await deps.rebuild(id, assertCurrent);
-      return true;
+  for (const engine of ['codex', 'acp']) {
+    it.each(['initial', 'retry', 'failed retry'])('forwards the ' + engine + ' recovery context and cancels the usage wait only after handoff (%s)', async mode => {
+      const id = engine + '-task';
+      const retry = mode === 'initial' ? undefined : { userClientId: 'retry-1', onHandoff: vi.fn() };
+      const signal = new AbortController().signal;
+      const assertCurrent = vi.fn();
+      const invokeRemote = vi.fn();
+      const history = vi.fn(async () => ({ historyHome: 'original-home' }));
+      const order: string[] = [];
+      const prepareNativeSessionRecovery = vi.fn(async (_id: string, _mode: string, check: () => void) => {
+        check();
+        await Promise.resolve();
+        if (mode === 'failed retry') throw new Error('handoff failed');
+        order.push('durable-handoff');
+      });
+      const cancelUsageLimitWait = vi.fn(() => { order.push('cancel-wait'); });
+      type Recovery = { invokeRemote: unknown; rebuild(id: string, check: () => void): Promise<void> };
+      const pluginPrepare = vi.fn(async (sessionId: string, deps: Recovery) => {
+        expect(deps.invokeRemote).toBe(invokeRemote);
+        if (engine !== 'acp') return false;
+        await deps.rebuild(sessionId, assertCurrent);
+        return true;
+      });
+      const prepare = vi.fn(async (sessionId: string, deps: Recovery & {
+        resolveCodexHistoryHome(thread: string): Promise<string | undefined>;
+      }) => {
+        expect(deps.invokeRemote).toBe(invokeRemote);
+        expect(await deps.resolveCodexHistoryHome('legacy-thread')).toBe('original-home');
+        await deps.rebuild(sessionId, assertCurrent);
+        return true;
+      });
+      const failover = vi.fn();
+      const ports = {
+        withRemoteAccountReads, remoteBackgroundInvoke: invokeRemote, readSubscriptionRuntimeSession: vi.fn(),
+        readCodexThreadStorageReadOnly: history, preparePluginEngineAccountForSend: pluginPrepare,
+        prepareSubscriptionAccountForSend: prepare, prepareSubscriptionAccountFailover: failover,
+        agentInputCoordinatorHolder: { cancelUsageLimitWait, getInputAbortSignal: () => signal },
+        contextOverflowRolloverHolder: { prepareNativeSessionRecovery },
+      };
+      const run = new Function(...Object.keys(ports), `${body}; return prepareUnhealthySessionForSend;`)(...Object.values(ports));
+      if (mode === 'failed retry') {
+        await expect(run(id, retry)).rejects.toThrow('handoff failed');
+        expect(cancelUsageLimitWait).not.toHaveBeenCalled();
+      } else {
+        expect(await run(id, retry)).toBe(true);
+        expect(cancelUsageLimitWait).toHaveBeenCalledExactlyOnceWith(id);
+        expect(order).toEqual(['durable-handoff', 'cancel-wait']);
+      }
+      expect(pluginPrepare).toHaveBeenCalledOnce();
+      expect(prepare).toHaveBeenCalledTimes(Number(engine === 'codex'));
+      if (engine === 'codex') expect(history).toHaveBeenCalledExactlyOnceWith('legacy-thread');
+      else expect(history).not.toHaveBeenCalled();
+      expect(prepareNativeSessionRecovery).toHaveBeenCalledExactlyOnceWith(id, 'retain-route', assertCurrent, signal, retry);
+      expect(assertCurrent).toHaveBeenCalledOnce();
+      expect(failover).not.toHaveBeenCalled();
     });
-    const prepare = vi.fn();
-    const failover = vi.fn();
-    const ports = {
-      withRemoteAccountReads,
-      subscriptionAccountRecoveryDeps: { rebuild: vi.fn(), invokeRemote, isRunning: vi.fn(), log: vi.fn() },
-      readCodexThreadStorageReadOnly: vi.fn(),
-      preparePluginEngineAccountForSend: pluginPrepare,
-      readSubscriptionRuntimeSession: vi.fn(),
-      prepareSubscriptionAccountForSend: prepare,
-      prepareSubscriptionAccountFailover: failover,
-      agentInputCoordinatorHolder: { cancelUsageLimitWait, getInputAbortSignal: () => undefined },
-      contextOverflowRolloverHolder: { prepareNativeSessionRecovery },
-    };
-    const run = new Function(...Object.keys(ports), `${body}; return prepareUnhealthySessionForSend;`)(...Object.values(ports));
-    expect(await run('acp-task', retry)).toBe(true);
-    expect(pluginPrepare).toHaveBeenCalledOnce();
-    expect(prepareNativeSessionRecovery).toHaveBeenCalledExactlyOnceWith('acp-task', 'retain-route', assertCurrent, undefined, retry);
-    expect(cancelUsageLimitWait).toHaveBeenCalledExactlyOnceWith('acp-task');
-    expect(prepare).not.toHaveBeenCalled();
-    expect(failover).not.toHaveBeenCalled();
-  });
+  }
 });
 
-// 依据：send_to_session create 分支在省略 working_dir 时此前缺省落到 bypassPermissions，
-// 使 ask / auto / plan 会话借创建独立子任务（或解耦任务）静默提权；
-// 既有测试只覆及插件显式传 inheritSourcePermissionMode:true 与跨电脑创建；
-// 最小失败输入：dispatcher 权限为 ask/auto/plan 且未传 workingDir / inheritSourcePermissionMode。tier: guard。
 describe('sendToSessionInternal create non-escalating permission inheritance', () => {
   it.each(['ask', 'auto', 'plan', 'bypassPermissions'] as const)(
     'inherits dispatcher permissionMode=%s without silently escalating to bypassPermissions',
@@ -1857,6 +3210,7 @@ describe('sendToSessionInternal create non-escalating permission inheritance', (
       const openSessionCalls: Array<Record<string, unknown>> = [];
       const dbChain = {
         from: () => dbChain,
+        innerJoin: () => dbChain,
         where: () => dbChain,
         limit: async () => [{ id: 'source', title: 'Source', permissionMode: sourceMode, effort: 'medium', fastMode: false, providerId: 'anthropic' }],
       };
@@ -1899,11 +3253,234 @@ describe('sendToSessionInternal create non-escalating permission inheritance', (
       expect(h.bootstrapped[0]?.permissionMode).toBe(sourceMode);
     },
   );
+
+  it('attaches initiatorSessionId to a newly created live session before first dispatch and keeps it for follow-up sends', async () => {
+    const wireMessages: string[] = [];
+    const liveSessions: Record<string, Record<string, unknown>> = {};
+    const dbChain = {
+      from: () => dbChain,
+      innerJoin: () => dbChain,
+      where: () => dbChain,
+      limit: async () => [{ id: 'source', title: 'Source', permissionMode: 'auto', effort: 'medium', fastMode: false, providerId: 'anthropic' }],
+    };
+    const updateChain = {
+      set: () => updateChain,
+      where: async () => undefined,
+    };
+    const h = botTaskDispatchHarness(
+      { 'created-task': { permissionMode: 'auto', planModeEnabled: false } },
+      liveSessions,
+      {
+        getDbClient: () => ({ drizzle: { select: () => dbChain, update: () => updateChain } }),
+        buildWireMessageSourceNote,
+        shouldPrependMobileClientPromptNote,
+        prependNoteToWireUserMessage,
+        readSenderIdentity: async (sessionId: string) => ({ title: sessionId === 'source' ? 'Initiator' : 'Other' }),
+        sessionQueueOriginForDispatcher,
+        openSession: async (input: { body: Record<string, unknown> }, run: (row: Record<string, unknown>, assertCurrent: () => void) => Promise<unknown>) => {
+          const row = { id: 'created-task', ...input.body };
+          const value = await run(row, () => {});
+          return { row, value };
+        },
+        bootstrapSession: async () => {
+          const session = {
+            id: 'created-task',
+            agentKind: 'claude-code',
+            isTurnRunning: () => false,
+            getStatus: () => 'active',
+            hasRecyclableProjectResourceDrift: () => false,
+            getCurrentTurnOrigin: () => undefined,
+            sendToSessionHint: { agentKind: 'claude-code' as const, supportsRemote: true },
+            send: async (message: unknown, opts: SessionSendOptions) => {
+              wireMessages.push(typeof message === 'string' ? message : JSON.stringify(message));
+              await opts.onAccepted?.(new AbortController().signal);
+              opts.onDispatching?.();
+              return { accepted: true };
+            },
+          };
+          liveSessions['created-task'] = session;
+          return { session };
+        },
+        broadcastSessionCreated: () => {},
+        readClaudeApiKey: () => 'fixture-key',
+        getProviderRoutingContext: async () => ({
+          availability: { 'claude-code': [{ id: 'anthropic', name: 'Anthropic', models: ['claude-opus-fixture'] }], codex: [], pi: [] },
+          resolveDefaultProviderIdForModel: () => 'anthropic',
+        }),
+        maker: {
+          getSession: (id: string) => liveSessions[id],
+          getSessionMeta: async (id: string) => ({
+            id,
+            agentKind: 'claude-code',
+            workDir: `/tmp/fixture/${id}`,
+            projectDir: null,
+            workspaceKind: 'dialogue',
+            model: 'claude-opus-fixture',
+            remoteHostId: null,
+          }),
+          getCapabilities: () => ({ availableModels: [{ id: 'claude-opus-fixture' }] }),
+        },
+      },
+    );
+
+    const created = await h.sendToSessionInternal({
+      dispatcherSessionId: 'source',
+      message: 'Investigate flaky CI',
+      title: 'CI Check',
+    });
+    expect(created).toMatchObject({ ok: true, wakeKind: 'created', targetSessionId: 'created-task' });
+    expect(liveSessions['created-task']?.sendToSessionHint).toMatchObject({ initiatorSessionId: 'source' });
+    expect(wireMessages[0]).toContain('发起方能在派出任务一览里看到你的状态，进度不用发回。');
+
+    const followUp = await h.sendToSessionInternal({
+      dispatcherSessionId: 'source',
+      targetSessionId: 'created-task',
+      message: 'Also check Windows logs',
+    });
+    expect(followUp).toMatchObject({ ok: true });
+    expect(wireMessages[1]).toContain('发起方能在派出任务一览里看到你的状态，进度不用发回。');
+
+    const thirdParty = await h.sendToSessionInternal({
+      dispatcherSessionId: 'other-task',
+      targetSessionId: 'created-task',
+      message: 'FYI from sibling task',
+    });
+    expect(thirdParty).toMatchObject({ ok: true });
+    expect(wireMessages[2]).not.toContain('发起方能在派出任务一览里看到你的状态，进度不用发回。');
+  });
+
+  it('wraps ACP readSendToSessionHint with initiatorSessionId for local initiators and excludes bot initiators', async () => {
+    const runScenario = async (opts: {
+      dispatcherSessionId: string;
+      botId?: string;
+      helperInitiallyEnabled: boolean;
+    }) => {
+      const wireMessages: string[] = [];
+      let helperEnabled = opts.helperInitiallyEnabled;
+      const liveSessions: Record<string, Record<string, unknown>> = {};
+      let selectCalls = 0;
+      const dbChain = {
+        from: () => dbChain,
+        innerJoin: () => dbChain,
+        where: () => dbChain,
+        limit: async () => {
+          selectCalls += 1;
+          if (selectCalls === 1) {
+            return [{
+              id: opts.dispatcherSessionId,
+              title: 'Source',
+              permissionMode: 'auto',
+              effort: 'medium',
+              fastMode: false,
+              providerId: 'anthropic',
+            }];
+          }
+          return opts.botId ? [{ botId: opts.botId, botName: 'Buddy' }] : [];
+        },
+      };
+      const updateChain = { set: () => updateChain, where: async () => undefined };
+      const h = botTaskDispatchHarness(
+        { 'created-acp': { permissionMode: 'auto', planModeEnabled: false } },
+        liveSessions,
+        {
+          getDbClient: () => ({ drizzle: { select: () => dbChain, update: () => updateChain } }),
+          buildWireMessageSourceNote,
+          shouldPrependMobileClientPromptNote,
+          prependNoteToWireUserMessage,
+          readSenderIdentity: async () => ({ title: 'Initiator' }),
+          sessionQueueOriginForDispatcher,
+          openSession: async (input: { body: Record<string, unknown> }, run: (row: Record<string, unknown>, assertCurrent: () => void) => Promise<unknown>) => {
+            const row = { id: 'created-acp', ...input.body };
+            const value = await run(row, () => {});
+            return { row, value };
+          },
+          bootstrapSession: async () => {
+            const session = {
+              id: 'created-acp',
+              agentKind: 'acp',
+              isTurnRunning: () => false,
+              getStatus: () => 'active',
+              hasRecyclableProjectResourceDrift: () => false,
+              getCurrentTurnOrigin: () => undefined,
+              sendToSessionHint: helperEnabled ? { agentKind: 'acp' as const, supportsRemote: false } : undefined,
+              readSendToSessionHint: async () => (helperEnabled ? { agentKind: 'acp' as const, supportsRemote: false } : undefined),
+              send: async (message: unknown, sendOpts: SessionSendOptions) => {
+                wireMessages.push(typeof message === 'string' ? message : JSON.stringify(message));
+                await sendOpts.onAccepted?.(new AbortController().signal);
+                sendOpts.onDispatching?.();
+                return { accepted: true };
+              },
+            };
+            liveSessions['created-acp'] = session;
+            return { session };
+          },
+          broadcastSessionCreated: () => {},
+          readClaudeApiKey: () => 'fixture-key',
+          getProviderRoutingContext: async () => ({
+            availability: { 'claude-code': [{ id: 'anthropic', name: 'Anthropic', models: ['claude-opus-fixture'] }], codex: [], pi: [] },
+            resolveDefaultProviderIdForModel: () => 'anthropic',
+          }),
+          maker: {
+            getSession: (id: string) => liveSessions[id],
+            getSessionMeta: async (id: string) => ({
+              id,
+              agentKind: 'claude-code',
+              workDir: `/tmp/fixture/${id}`,
+              projectDir: null,
+              workspaceKind: 'dialogue',
+              model: 'claude-opus-fixture',
+              remoteHostId: null,
+            }),
+            getCapabilities: () => ({ availableModels: [{ id: 'claude-opus-fixture' }] }),
+          },
+        },
+      );
+
+      const created = await h.sendToSessionInternal({
+        dispatcherSessionId: opts.dispatcherSessionId,
+        message: 'Check ACP task',
+        title: 'ACP Check',
+      });
+      expect(created).toMatchObject({ ok: true, wakeKind: 'created', targetSessionId: 'created-acp' });
+      return {
+        live: liveSessions['created-acp'] as {
+          sendToSessionInitiatorId?: string;
+          sendToSessionHint?: Record<string, unknown>;
+          readSendToSessionHint?: () => Promise<Record<string, unknown> | undefined>;
+        },
+        wireMessages,
+        setHelperEnabled: (value: boolean) => { helperEnabled = value; },
+        sendFollowUp: () => h.sendToSessionInternal({
+          dispatcherSessionId: opts.dispatcherSessionId,
+          targetSessionId: 'created-acp',
+          message: 'Follow up',
+        }),
+      };
+    };
+
+    const localInitiallyOff = await runScenario({ dispatcherSessionId: 'source', helperInitiallyEnabled: false });
+    expect(localInitiallyOff.live.sendToSessionInitiatorId).toBe('source');
+    expect(await localInitiallyOff.live.readSendToSessionHint?.()).toBeUndefined();
+    expect(localInitiallyOff.wireMessages[0]).not.toContain('发起方能在派出任务一览里看到你的状态，进度不用发回。');
+
+    localInitiallyOff.setHelperEnabled(true);
+    expect(await localInitiallyOff.live.readSendToSessionHint?.()).toEqual({
+      agentKind: 'acp',
+      supportsRemote: false,
+      initiatorSessionId: 'source',
+    });
+    await localInitiallyOff.sendFollowUp();
+    expect(localInitiallyOff.wireMessages[1]).toContain('发起方能在派出任务一览里看到你的状态，进度不用发回。');
+
+    localInitiallyOff.setHelperEnabled(false);
+    expect(await localInitiallyOff.live.readSendToSessionHint?.()).toBeUndefined();
+
+    const botInit = await runScenario({ dispatcherSessionId: 'source', botId: 'bot-1', helperInitiallyEnabled: true });
+    expect(botInit.live.sendToSessionInitiatorId).toBeUndefined();
+    expect(await botInit.live.readSendToSessionHint?.()).toEqual({ agentKind: 'acp', supportsRemote: false });
+  });
 });
 
-// P1-1 guard tier: execute the real sendToSessionInternal closure with an injected
-// handoffProvisioningHolder to verify preflight rejection, fast-path ready/rollback,
-// async provisioning handoff, and jump-to-blocked queueing (never bypassing to base repo).
 describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
   it('handles preflight rejection, fast-path rollback, fast-path ready, async provisioning, and blocked follow-up sends', async () => {
     const dbRows = new Map<string, Record<string, unknown>>();
@@ -1957,7 +3534,6 @@ describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
         },
       );
 
-    // 1. Preflight failure rejects before creating any DB row.
     {
       const holder = { beginProvisioning: vi.fn(), cancelProvisioning: vi.fn(), enforceLockIfBlocked: vi.fn(), isBlocked: () => false };
       const h = makeHarness({
@@ -1970,7 +3546,6 @@ describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
       expect(dbRows.size).toBe(0);
     }
 
-    // 2. Fast-path failure rolls back the unsent DB row and never enqueues or broadcasts.
     {
       const holder = {
         beginProvisioning: vi.fn(async () => ({ state: 'failed' as const, message: 'git worktree failed' })),
@@ -1987,13 +3562,12 @@ describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
       expect(broadcasted).toEqual([]);
     }
 
-    // 3. Fast-path ready returns wakeKind='created', worktreePath, enqueues, and broadcasts once.
     {
       const holder = {
         beginProvisioning: vi.fn(async ({ sessionId }: { sessionId: string }) => {
           const r = dbRows.get(sessionId);
           if (r) r.workingDir = '/repo/.cindy-worktrees/fast-wt';
-          return { state: 'ready' as const, meta: { path: '/repo/.cindy-worktrees/fast-wt' } };
+          return { state: 'ready' as const, meta: { path: '/repo/.cindy-worktrees/fast-wt', baseRepo: tmpdir() } };
         }),
         cancelProvisioning: vi.fn(),
         enforceLockIfBlocked: vi.fn(),
@@ -2005,14 +3579,13 @@ describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
         ok: true,
         wakeKind: 'created',
         worktreePath: '/repo/.cindy-worktrees/fast-wt',
+        worktreeTemporaryLocation: true,
         workingDir: '/repo/.cindy-worktrees/fast-wt',
       });
       expect(enqueue).toHaveBeenCalledTimes(1);
       expect(broadcasted).toHaveLength(1);
     }
 
-    // 4. Slow/queued repo returns wakeKind='provisioning', worktreeStatus='provisioning',
-    //    queues first message, and a follow-up jump send queues behind the lock (no direct bootstrap).
     {
       const blockedIds = new Set<string>();
       const enforceLockIfBlocked = vi.fn();
@@ -2025,19 +3598,21 @@ describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
         enforceLockIfBlocked,
         isBlocked: (id: string) => blockedIds.has(id),
       };
-      const h = makeHarness({ handoffProvisioningHolder: holder });
+      const h = makeHarness({
+        handoffProvisioningHolder: holder,
+        resolveHandoffBaseRepo: vi.fn(async () => ({ baseRepo: tmpdir() })),
+      });
       const res = await h.sendToSessionInternal({ dispatcherSessionId: 'source', message: 'Slow repo work', useWorktree: true });
       expect(res).toMatchObject({
         ok: true,
         wakeKind: 'provisioning',
         worktreeStatus: 'provisioning',
         worktreePath: null,
+        worktreeTemporaryLocation: true,
       });
       const createdId = (res as { targetSessionId: string }).targetSessionId;
       expect(enqueue).toHaveBeenCalledTimes(2);
 
-      // Follow-up jump to the provisioning session (even when shouldQueueNewTurn() is false)
-      // MUST enqueue behind the lock instead of bootstrapping directly in the base repo.
       const followUp = await h.sendToSessionInternal({ targetSessionId: createdId, message: 'Extra context' });
       expect(followUp).toMatchObject({ ok: true, wakeKind: 'queued' });
       expect(enforceLockIfBlocked).toHaveBeenCalledWith(createdId);
@@ -2046,8 +3621,222 @@ describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
     }
   });
 
-  // #14225: a saved picker choice survives process restart without an in-memory
-  // intent. The task-to-task send must enter the normal queue before applying it.
+  it('aborts slow prepareHandoffWorktree on caller signal without opening a session and recycles orphan worktree', async () => {
+    let resolveWorktree!: (value: { ok: true; sessionId: string; meta: { path: string; baseRepo: string; sourceBranch: string } }) => void;
+    let markWorktreeStarted!: () => void;
+    const worktreeStarted = new Promise<void>((resolve) => {
+      markWorktreeStarted = resolve;
+    });
+    let passedSignal: AbortSignal | undefined;
+    const removeWorktreeForSession = vi.fn(async () => undefined);
+    const openSession = vi.fn();
+    const enqueue = vi.fn(async () => undefined);
+    const broadcasted: string[] = [];
+
+    const h = botTaskDispatchHarness(
+      {},
+      {},
+      {
+        handoffProvisioningHolder: null,
+        openSession,
+        enqueueSendToSessionMessage: enqueue,
+        broadcastSessionCreated: (id: string) => { broadcasted.push(id); },
+        maker: {
+          getSession: () => undefined,
+          getSessionMeta: async (id: string) => ({
+            id,
+            agentKind: 'claude-code',
+            workDir: '/repo',
+            model: 'claude-opus-fixture',
+          }),
+        },
+        worktreeManager: {
+          getForSession: () => null,
+          listAll: () => [],
+          detectCwd: async () => ({ gitInstalled: true, isGitRepo: true, repoRoot: '/repo', isInsideWorktree: false }),
+          removeWorktreeForSession,
+        },
+        prepareHandoffWorktree: vi.fn((_deps, _disp, _dir, opts?: { signal?: AbortSignal }) => {
+          passedSignal = opts?.signal;
+          markWorktreeStarted();
+          return new Promise((resolve) => {
+            resolveWorktree = resolve;
+          });
+        }),
+      },
+    );
+
+    const controller = new AbortController();
+    const pending = h.sendToSessionInternal({
+      dispatcherSessionId: 'source',
+      message: 'Fix slow worktree race',
+      useWorktree: true,
+      baseRef: 'origin/main',
+      signal: controller.signal,
+    });
+
+    await worktreeStarted;
+    controller.abort();
+
+    const result = await pending;
+    expect(result).toMatchObject({ ok: false, errorCode: 'REQUEST_CANCELLED' });
+    expect(passedSignal?.aborted).toBe(true);
+    expect(openSession).not.toHaveBeenCalled();
+    expect(enqueue).not.toHaveBeenCalled();
+    expect(broadcasted).toEqual([]);
+    expect(h.bootstrapped).toEqual([]);
+
+    resolveWorktree({
+      ok: true,
+      sessionId: 'orphan-wt-session',
+      meta: { path: '/repo/.cindy-worktrees/orphan', baseRepo: '/repo', sourceBranch: 'refs/remotes/origin/main' },
+    });
+    await vi.waitFor(() => {
+      expect(removeWorktreeForSession).toHaveBeenCalledWith('orphan-wt-session');
+    });
+    expect(openSession).not.toHaveBeenCalled();
+    expect(broadcasted).toEqual([]);
+  });
+
+  it('routes base_ref through async handoffProvisioningHolder, guards invalid base_ref, and isolates post-handoff abort', async () => {
+    const dbRows = new Map<string, Record<string, unknown>>();
+    const deletedRows: string[] = [];
+    const broadcasted: string[] = [];
+    const enqueue = vi.fn(async () => undefined);
+    const prepareHandoffWorktree = vi.fn();
+    let uuidSeq = 0;
+
+    const makeHarness = (holder: Record<string, unknown>) =>
+      botTaskDispatchHarness(
+        {},
+        {},
+        {
+          randomUUID: () => `prov-base-ref-${++uuidSeq}`,
+          handoffProvisioningHolder: holder,
+          prepareHandoffWorktree,
+          openSession: vi.fn(async (input: { id?: string; body: Record<string, unknown> }) => {
+            const id = input.id ?? `prov-base-ref-${++uuidSeq}`;
+            const row = { ...input.body, id, status: 'active', userSendAt: null, planModeEnabled: false };
+            dbRows.set(id, row);
+            return { row, value: undefined };
+          }),
+          deleteUnsentSessionRow: vi.fn(async (id: string) => {
+            deletedRows.push(id);
+            dbRows.delete(id);
+          }),
+          getSessionRowSnapshot: async (id: string) => dbRows.get(id) ?? null,
+          maker: {
+            getSession: () => undefined,
+            getSessionMeta: async (id: string) => {
+              const r = dbRows.get(id);
+              if (r) {
+                return {
+                  id,
+                  agentKind: r.agentKind === 'cc' ? 'claude-code' : r.agentKind,
+                  workDir: r.workingDir,
+                  model: r.model,
+                };
+              }
+              return { id, agentKind: 'claude-code', workDir: '/repo', model: 'claude-opus-fixture' };
+            },
+          },
+          broadcastSessionCreated: (id: string) => { broadcasted.push(id); },
+          enqueueSendToSessionMessage: enqueue,
+          awaitAgentInputQueueSnapshotPersistence: async () => undefined,
+          worktreeManager: {
+            getForSession: () => null,
+            listAll: () => [],
+            detectCwd: async () => ({ gitInstalled: true, isGitRepo: true, repoRoot: '/repo', isInsideWorktree: false }),
+            removeWorktreeForSession: vi.fn(async () => undefined),
+          },
+          resolveHandoffBaseRepo: vi.fn(async () => ({ baseRepo: '/repo' })),
+        },
+      );
+
+    {
+      const cancelProvisioning = vi.fn();
+      const beginProvisioning = vi.fn(async () => ({ state: 'provisioning' as const }));
+      const h = makeHarness({
+        beginProvisioning,
+        cancelProvisioning,
+        enforceLockIfBlocked: vi.fn(),
+        isBlocked: () => true,
+      });
+      const caller = new AbortController();
+      const res = await h.sendToSessionInternal({
+        dispatcherSessionId: 'source',
+        message: 'Slow explicit base_ref',
+        useWorktree: true,
+        baseRef: 'origin/main',
+        signal: caller.signal,
+      });
+      expect(res).toMatchObject({
+        ok: true,
+        wakeKind: 'provisioning',
+        worktreeStatus: 'provisioning',
+      });
+      expect(prepareHandoffWorktree).not.toHaveBeenCalled();
+      expect(beginProvisioning).toHaveBeenCalledWith(expect.objectContaining({
+        sourceRef: 'origin/main',
+        callerSignal: caller.signal,
+      }));
+      caller.abort();
+      expect(cancelProvisioning).not.toHaveBeenCalled();
+    }
+
+    {
+      const beginProvisioning = vi.fn(async () => ({
+        state: 'failed' as const,
+        message: 'invalid ref: refs/remotes/origin/missing. The remote has no such branch.',
+      }));
+      const h = makeHarness({
+        beginProvisioning,
+        cancelProvisioning: vi.fn(),
+        enforceLockIfBlocked: vi.fn(),
+        isBlocked: () => false,
+      });
+      const res = await h.sendToSessionInternal({
+        dispatcherSessionId: 'source',
+        message: 'Bad base_ref',
+        useWorktree: true,
+        baseRef: 'origin/missing',
+      });
+      expect(res).toMatchObject({
+        ok: false,
+        errorCode: 'WORKTREE_UNAVAILABLE',
+      });
+      if (res.ok) throw new Error('expected failure');
+      expect(res.message).toContain('origin/missing');
+      expect(deletedRows).toHaveLength(1);
+    }
+
+    {
+      const beginProvisioning = vi.fn(async () => ({
+        state: 'failed' as const,
+        cancelled: true as const,
+        message: 'Worktree provisioning aborted by caller',
+      }));
+      const h = makeHarness({
+        beginProvisioning,
+        cancelProvisioning: vi.fn(),
+        enforceLockIfBlocked: vi.fn(),
+        isBlocked: () => false,
+      });
+      const caller = new AbortController();
+      const res = await h.sendToSessionInternal({
+        dispatcherSessionId: 'source',
+        message: 'Cancelled during fast-wait',
+        useWorktree: true,
+        baseRef: 'origin/main',
+        signal: caller.signal,
+      });
+      expect(res).toMatchObject({ ok: false, errorCode: 'REQUEST_CANCELLED' });
+      expect(deletedRows).toHaveLength(2);
+      expect(broadcasted).toHaveLength(1);
+      expect(enqueue).toHaveBeenCalledTimes(1);
+    }
+  });
+
   it.each(['manual', 'route'])('queues task-to-task input for a saved %s pick', async (kind) => {
     const enqueue = vi.fn(async () => undefined);
     const beforeSend = vi.fn(async () => { throw new Error('entered direct-send routing'); });
@@ -2114,5 +3903,213 @@ describe('sendToSessionInternal two-phase worktree provisioning wiring', () => {
     expect(enqueue).toHaveBeenCalledTimes(1);
     expect(runModelGroup).not.toHaveBeenCalled();
     expect(h.sentTo).toEqual([]);
+  });
+});
+
+it.each(['teammate-refusal:fixture', 'child-task-failure:fixture'])(
+  'queues host failure receipt %s once and absorbs a replay after it is persisted',
+  async (clientId) => {
+    const known = new Set<string>();
+    const persisted = new Set<string>();
+    const enqueue = vi.fn(async ({ clientId: queuedId }: { clientId: string }) => { known.add(queuedId); });
+    const h = botTaskDispatchHarness({ creator: { permissionMode: 'auto', planModeEnabled: false } }, {}, {
+      getPersistedInputClientIds: async () => persisted,
+      awaitAgentInputQueueSnapshotPersistence: async () => {},
+      inputCoordinator: { ensureQueueRestored: async () => {}, hasKnownClientId: (_id: string, key: string) => known.has(key) },
+      enqueueSendToSessionMessage: enqueue,
+    });
+    const receipt = { targetSessionId: 'creator', clientId,
+      forceQueue: true, message: 'Synthetic stopped task', silent: true };
+    for (let i = 0; i < 2; i++) expect(await h.sendToSessionInternal(receipt)).toMatchObject({ ok: true, wakeKind: 'queued' });
+    known.clear();
+    persisted.add(receipt.clientId);
+    expect(await h.sendToSessionInternal(receipt)).toMatchObject({ ok: true, wakeKind: 'queued' });
+    expect(enqueue).toHaveBeenCalledTimes(1);
+  },
+);
+
+describe('group-thread dispatcher reply guidance', () => {
+  function setupGroupThreadDispatch(options: {
+    authorized?: boolean;
+    actorTarget?: Record<string, unknown>;
+    groupMemberBotIds?: readonly string[];
+  } = {}) {
+    const sqlite = new Database(':memory:');
+    sqlite.exec(`
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, source TEXT, status TEXT);
+      CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, display_name TEXT, status TEXT);
+      CREATE TABLE bot_session_links (id TEXT PRIMARY KEY, bot_id TEXT, session_id TEXT, role TEXT, route_key TEXT, archived_at INTEGER);
+    `);
+    const insertSession = sqlite.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?)');
+    const insertProfile = sqlite.prepare('INSERT INTO bot_profiles VALUES (?, ?, ?)');
+    const insertLink = sqlite.prepare('INSERT INTO bot_session_links VALUES (?, ?, ?, ?, ?, ?)');
+    insertSession.run('a-group-thread', '群话题 A', 'bot', 'active');
+    insertSession.run('b-private', 'B 私聊', 'bot', 'active');
+    insertSession.run('ordinary-target', '普通任务', 'maker', 'active');
+    insertProfile.run('bot-a', 'A', 'active');
+    insertProfile.run('bot-b', 'B', 'active');
+    insertLink.run('link-a', 'bot-a', 'a-group-thread', 'group', 'group:g-1:access:owner:1:thread:root-1', null);
+    insertLink.run('link-b', 'bot-b', 'b-private', 'canonical', null, null);
+    const db = { drizzle: drizzle(sqlite) };
+    onTestFinished(() => { sqlite.close(); });
+    let sourceGroup: { groupId: string; name?: string; messageId?: string; threadRootId?: string } | undefined =
+      options.authorized === false ? undefined
+        : { groupId: 'g-1', name: 'Launch', messageId: 'trigger-1', threadRootId: 'root-1' };
+    const groupMemberBotIds = options.groupMemberBotIds ?? ['bot-a', 'bot-b'];
+    const resolveGroupActorTarget = vi.fn(async (input: { botId?: string }) => {
+      if (options.actorTarget) return options.actorTarget;
+      if (!input.botId || !groupMemberBotIds.includes(input.botId)) {
+        return { ok: false, reason: 'NOT_GROUP_MEMBER' };
+      }
+      const isA = input.botId === 'bot-a';
+      return {
+        ok: true, groupId: 'g-1', groupName: 'Launch', threadRootId: 'root-1',
+        actorId: isA ? 'actor-a' : 'actor-b', actorName: isA ? 'A' : 'B',
+        sender: 'bot', botId: input.botId,
+      };
+    });
+    const holder = { agentTools: { resolveGroupActorTarget } };
+    const actualReadSenderIdentity = loadReadSenderIdentity({
+      getDbClient: () => db,
+      sessions, botSessionLinks, botProfiles, eq, and, isNull,
+      readSessionSenderMessageAnchor: async () => undefined,
+      liveSenderAnchorCandidates: () => [],
+      parseBotGroupThreadRouteKey,
+      readGroupToolSource: () => sourceGroup,
+      botGroupChatServiceHolder: holder,
+    });
+    const wireMessages: string[] = [];
+    const liveSession = (id: string) => ({
+      id, agentKind: 'claude-code', isTurnRunning: () => false, getStatus: () => 'active',
+      getCurrentTurnOrigin: () => undefined,
+      sendToSessionHint: { agentKind: 'claude-code' as const, supportsRemote: true },
+      send: async (message: unknown, sendOpts: SessionSendOptions) => {
+        const content = message && typeof message === 'object' && typeof (message as { content?: unknown }).content === 'string'
+          ? (message as { content: string }).content
+          : typeof message === 'string' ? message : JSON.stringify(message);
+        wireMessages.push(content);
+        await sendOpts.onAccepted?.(new AbortController().signal);
+        sendOpts.onDispatching?.();
+        return { accepted: true };
+      },
+    });
+    const liveSessions: Record<string, ReturnType<typeof liveSession>> = {
+      'b-private': liveSession('b-private'),
+      'ordinary-target': liveSession('ordinary-target'),
+    };
+    const h = botTaskDispatchHarness({
+      'b-private': { permissionMode: 'auto', planModeEnabled: false },
+      'ordinary-target': { permissionMode: 'auto', planModeEnabled: false },
+    }, liveSessions, {
+      getDbClient: () => db,
+      getCurrentDbClientSnapshot: () => db,
+      sessions, botSessionLinks, botProfiles, eq, and, isNull,
+      readSenderIdentity: actualReadSenderIdentity,
+      sessionQueueOriginForDispatcher,
+      botGroupChatServiceHolder: holder,
+      readGroupToolSource: () => sourceGroup,
+      parseBotGroupThreadRouteKey,
+      readSessionSenderMessageAnchor: async () => undefined,
+      liveSenderAnchorCandidates: () => [],
+      buildWireMessageSourceNote,
+      shouldPrependMobileClientPromptNote: () => true,
+      prependNoteToWireUserMessage,
+    });
+    return {
+      h, wireMessages, resolveGroupActorTarget, actualReadSenderIdentity,
+      setSourceGroup: (value: typeof sourceGroup) => { sourceGroup = value; },
+    };
+  }
+
+  it('sends a group-thread partner reply route to a teammate private chat instead of send_to_session', async () => {
+    const setup = setupGroupThreadDispatch();
+    const result = await setup.h.sendToSessionInternal({
+      targetSessionId: 'b-private',
+      dispatcherSessionId: 'a-group-thread',
+      message: '请帮我检查发布',
+      clientId: 'group-dispatch-1',
+    });
+    expect(result).toMatchObject({ ok: true, targetSessionId: 'b-private' });
+    expect(setup.resolveGroupActorTarget).toHaveBeenCalledWith({
+      groupId: 'g-1', threadRootId: 'root-1', sender: 'bot', botId: 'bot-a',
+    });
+    expect(setup.resolveGroupActorTarget).toHaveBeenCalledWith({
+      groupId: 'g-1', threadRootId: 'root-1', sender: 'bot', botId: 'bot-b',
+    });
+    expect(setup.wireMessages).toHaveLength(1);
+    const wire = setup.wireMessages[0]!;
+    expect(wire).toContain('在群聊「Launch」(group_id: g-1)的话题里发送');
+    expect(wire).toContain('reply_group_thread');
+    expect(wire).toContain('group_id="g-1"');
+    expect(wire).toContain('target_message_id="root-1"');
+    expect(wire).toContain('as_teammate=true');
+    expect(wire).toContain('mention_actor_ids=["actor-a"]');
+    expect(wire).not.toContain('send_to_session');
+
+    const identity = await setup.actualReadSenderIdentity('a-group-thread', undefined, 'b-private');
+    expect(identity).toMatchObject({
+      dispatcherBot: { id: 'bot-a', name: 'A' },
+      dispatcherGroupThread: {
+        groupId: 'g-1', groupName: 'Launch', speakerId: 'actor-a', speakerName: 'A',
+        threadRootId: 'root-1', replyAsTeammate: true,
+      },
+    });
+    const ordinaryTarget = await setup.actualReadSenderIdentity('a-group-thread', undefined, 'ordinary-target');
+    expect(ordinaryTarget.dispatcherGroupThread).toMatchObject({ groupId: 'g-1', threadRootId: 'root-1' });
+    expect(ordinaryTarget.dispatcherGroupThread).not.toHaveProperty('replyAsTeammate');
+  });
+
+  it('does not offer reply_group_thread when the enabled target partner is not a joined group member', async () => {
+    const setup = setupGroupThreadDispatch({ groupMemberBotIds: ['bot-a'] });
+    const result = await setup.h.sendToSessionInternal({
+      targetSessionId: 'b-private',
+      dispatcherSessionId: 'a-group-thread',
+      message: '请已不在群里的伙伴检查发布',
+      clientId: 'group-dispatch-not-member',
+    });
+    expect(result).toMatchObject({ ok: true, targetSessionId: 'b-private' });
+    expect(setup.wireMessages).toHaveLength(1);
+    const wire = setup.wireMessages[0]!;
+    expect(wire).toContain('在群聊「Launch」(group_id: g-1)的话题里发送');
+    expect(wire).not.toContain('send_to_session');
+    expect(wire).not.toContain('reply_group_thread');
+    expect(wire).not.toContain('as_teammate=true');
+    expect(wire).not.toContain('mention_actor_ids');
+    expect(setup.resolveGroupActorTarget).toHaveBeenCalledWith({
+      groupId: 'g-1', threadRootId: 'root-1', sender: 'bot', botId: 'bot-b',
+    });
+
+    const identity = await setup.actualReadSenderIdentity('a-group-thread', undefined, 'b-private');
+    expect(identity.dispatcherGroupThread).toMatchObject({
+      groupId: 'g-1', speakerId: 'actor-a', threadRootId: 'root-1',
+    });
+    expect(identity.dispatcherGroupThread).not.toHaveProperty('replyAsTeammate');
+  });
+
+  it('withholds both reply routes when the group grant or member identity is unavailable', async () => {
+    const unauthorized = setupGroupThreadDispatch({ authorized: false });
+    expect(await unauthorized.h.sendToSessionInternal({
+      targetSessionId: 'b-private', dispatcherSessionId: 'a-group-thread', message: '未授权', clientId: 'group-dispatch-2',
+    })).toMatchObject({ ok: true, targetSessionId: 'b-private' });
+    expect(unauthorized.resolveGroupActorTarget).not.toHaveBeenCalled();
+    expect(unauthorized.wireMessages[0]).toContain('回复不到原会话');
+    expect(unauthorized.wireMessages[0]).not.toContain('send_to_session');
+    expect(unauthorized.wireMessages[0]).not.toContain('reply_group_thread');
+
+    const missingActor = setupGroupThreadDispatch({ actorTarget: { ok: false, reason: 'NOT_GROUP_MEMBER' } });
+    expect(await missingActor.h.sendToSessionInternal({
+      targetSessionId: 'b-private', dispatcherSessionId: 'a-group-thread', message: '成员缺失', clientId: 'group-dispatch-3',
+    })).toMatchObject({ ok: true, targetSessionId: 'b-private' });
+    expect(missingActor.wireMessages[0]).toContain('回复不到原会话');
+    expect(missingActor.wireMessages[0]).not.toContain('send_to_session');
+    expect(missingActor.wireMessages[0]).not.toContain('reply_group_thread');
+
+    const ordinary = setupGroupThreadDispatch();
+    expect(await ordinary.h.sendToSessionInternal({
+      targetSessionId: 'ordinary-target', dispatcherSessionId: 'a-group-thread', message: '普通任务', clientId: 'group-dispatch-4',
+    })).toMatchObject({ ok: true, targetSessionId: 'ordinary-target' });
+    expect(ordinary.wireMessages[0]).toContain('在群聊「Launch」(group_id: g-1)的话题里发送');
+    expect(ordinary.wireMessages[0]).not.toContain('send_to_session');
+    expect(ordinary.wireMessages[0]).not.toContain('reply_group_thread');
   });
 });

@@ -23,9 +23,6 @@ function childProcess() {
 afterEach(() => stopManagedSidecar());
 
 describe('managed Ollama process lifetime', () => {
-  // Production start + spawn boundaries, unit tier: two existing sessions can probe
-  // a stopped service concurrently. A delayed failure must not kill the process
-  // another caller has already made ready. Previous tests covered only one caller.
   it('preserves a ready service when another caller receives a stale failed probe', async () => {
     const child = childProcess();
     const spawnImpl = vi.fn(() => child as unknown as ChildProcess);
@@ -59,8 +56,6 @@ describe('managed Ollama process lifetime', () => {
     expect(spawnImpl).toHaveBeenCalledTimes(1);
   });
 
-  // PR #9420: one cancelled readiness waiter must not stop another session's sidecar.
-  // Unit tier, real runtime + process ownership; suspend one poll while the other succeeds.
   it('cancels only its readiness wait while another caller uses the shared process', async () => {
     const child = childProcess();
     const spawnImpl = vi.fn(() => child as unknown as ChildProcess);
@@ -102,8 +97,6 @@ describe('managed Ollama process lifetime', () => {
     expect(child.kill).not.toHaveBeenCalled();
   });
 
-  // PR #9420 P2: a reused child can exit after its listener has gone away.
-  // Unit tier, real runtime + sidecar owner; previous tests only retried in a later call.
   it.each(['exit', 'signal'] as const)('recovers a reused child after %s within both pending readiness calls', async (reason) => {
     const first = childProcess();
     const replacement = childProcess();
@@ -120,8 +113,6 @@ describe('managed Ollama process lifetime', () => {
       spawnSidecar: file => spawnManagedSidecar(file, spawnImpl as unknown as typeof spawn),
       now: () => clock, startTimeoutMs: 4_000,
       sleep: async (ms) => {
-        // Both calls must reuse the original child before it exits; otherwise
-        // a later initial spawn could conceal a missing retry in the first call.
         if (++sleepers <= 2) {
           if (sleepers === 2) bothWaiting();
           await waiting;
@@ -143,8 +134,6 @@ describe('managed Ollama process lifetime', () => {
     expect(replacement.kill).not.toHaveBeenCalled();
   });
 
-  // A readiness retry must not replace a live child, undo Stop, ignore cancellation,
-  // or repeatedly spawn a crashing binary. Virtual time keeps the original budget observable.
   it.each(['live', 'stop', 'cancel', 'crash-loop'] as const)('bounds readiness recovery for %s', async (scenario) => {
     const children: ReturnType<typeof childProcess>[] = [];
     const spawnImpl = vi.fn(() => {
@@ -179,7 +168,6 @@ describe('managed Ollama process lifetime', () => {
     if (scenario !== 'stop') for (const child of children) expect(child.kill).not.toHaveBeenCalled();
   });
 
-  // Reusing a live child must not prevent recovery after a genuine exit or stop.
   it.each(['exit', 'stop', 'signal'] as const)('allows a replacement after %s without losing it to an old exit event', (reason) => {
     const first = childProcess();
     const replacement = childProcess();

@@ -1,6 +1,5 @@
 import Foundation
 
-/// Public material only. Transport delivery alone does not establish trust.
 struct LocalCredentialIdentity: Codable {
   let version: Int
   let device: String

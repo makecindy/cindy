@@ -23,7 +23,6 @@ type ComposerAction = {
 };
 const composerActions = new Map<string, ComposerAction>();
 let revision = 0;
-// Same-owner projection repairs do not remount the existing composer editor.
 const key = (sessionId: string) => JSON.stringify([getDataOwnerGeneration().dataOwnerId, sessionId]);
 
 function changed(source: Source) {
@@ -38,7 +37,6 @@ function observeSelection(id: string, source: Source) {
   let previous = editor.state.selection;
   const listener = () => {
     const next = editor.state.selection;
-    // Empty selections all project to null; moving a caret changes no public state.
     const same = previous.empty && next.empty || previous.eq(next);
     previous = next;
     if (!same) changed(source);
@@ -47,7 +45,6 @@ function observeSelection(id: string, source: Source) {
   source.stopSelection = () => editor.off('selectionUpdate', listener);
 }
 
-/** Register the existing editor without observing it until a draft View is open. */
 export function registerPluginUiDraftEditor(sessionId: string, editor: Editor, locked: () => boolean): () => void {
   const id = key(sessionId), entry = { editor, locked };
   editors.set(id, entry);
@@ -75,7 +72,6 @@ export function replacePluginUiDraftSelection(sessionId: string, text: string, i
   dispatchComposerEdit(entry.editor, entry.editor.state.tr.insertText(text, from, to), isolated);
 }
 
-/** A click belongs to this renderer and this exact mounted editor. */
 export function registerPluginUiComposerAction(sessionId: string, editor: Editor,
   source: Pick<ComposerAction, 'instanceId' | 'contributionId'>, finish: ComposerAction['finish']) {
   const entry = editors.get(key(sessionId));
@@ -118,7 +114,6 @@ export function finishPluginUiComposerAction(sessionId: string, binding: unknown
 }
 
 export type PluginUiDraftWriteMode = 'append' | 'replace' | 'replace-selection';
-/** Write through the editor's own schema, save pipeline and undo history. */
 export function editPluginUiDraft(editor: Editor, content: JSONContent, mode: PluginUiDraftWriteMode): void {
   let incoming;
   try {
@@ -138,14 +133,12 @@ export function editPluginUiDraft(editor: Editor, content: JSONContent, mode: Pl
   dispatchComposerEdit(editor, tr, true);
 }
 
-/** No mounted editor means a stored draft; a live editor owns its existing lock. */
 export function assertPluginUiDraftWritable(sessionId: string): Editor | undefined {
   const entry = editors.get(key(sessionId));
   if (entry && (entry.editor.isDestroyed || !entry.editor.isEditable || entry.locked())) throw new Error('MCP_APP_DRAFT_UNAVAILABLE');
   return entry?.editor;
 }
 
-/** The existing draft store is authoritative; only active Views connect to it. */
 export function subscribePluginUiDraft(sessionId: string, listener: Listener): () => void {
   const id = key(sessionId);
   let source = sources.get(id);
@@ -173,7 +166,6 @@ export function pluginUiDraftSnapshot(sessionId: string) {
       text: editor!.state.doc.textBetween(range.from, range.to, '\n').slice(0, 128000) } : null };
 }
 
-/** Full fidelity JSON is read only on demand; each standard tool reply stays bounded. */
 export function readPluginUiDraftDocument(sessionId: string, offset = 0, expectedRevision?: string) {
   if (!Number.isSafeInteger(offset) || offset < 0 || offset > 0 && !expectedRevision) throw new Error('MCP_APP_INVALID_REQUEST');
   const snapshot = pluginUiDraftSnapshot(sessionId);

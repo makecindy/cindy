@@ -3,15 +3,10 @@ import { isTrustedAppRendererWindow, isTrustedCindyRendererWindow } from '../sec
 
 const playbackFullscreenWindows = new WeakSet<BrowserWindow>();
 
-/** Playback-only windows may enter HTML fullscreen without becoming app-content
- * windows or acquiring microphone, camera, clipboard or screen capture access. */
 export function markPlaybackFullscreenWindow(window: BrowserWindow): void {
   playbackFullscreenWindows.add(window);
 }
 
-/** Remove desktop capture from the app session, including Chromium's legacy
- * chromeMediaSource path (reported as media with no physical mediaTypes).
- * Keep physical media and clipboard writes confined to trusted top-level pages. */
 export function denyAppDesktopCapture(
   ses: Session,
   isVoiceInputOwner: (owner: WebContents) => boolean = () => false,
@@ -31,8 +26,6 @@ export function denyAppDesktopCapture(
     if (!trusted(owner, details, permission)) return false;
     if (permission === 'media')
       return details.mediaType === 'audio' || details.mediaType === 'video';
-    // Native video controls use Fullscreen API permission, not display capture.
-    // Keep Chromium's user-gesture requirement (automatic-fullscreen stays denied).
     return permission === 'clipboard-sanitized-write' || permission === 'fullscreen';
   });
   ses.setPermissionRequestHandler((owner, permission, callback, details) => {

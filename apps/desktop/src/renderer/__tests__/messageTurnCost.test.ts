@@ -1,12 +1,3 @@
-/**
- * messageTurnCost.test.ts
- * ---------------------------------------------------------------------------
- * per-turn 费用展示(MessageActionBar"本轮消耗")的 renderer 侧:
- *   - formatTurnCostUsd:用户可见费用统一保留两位小数。
- *   - makerChatStore:历史 USD 会投影为区域金额;本机 IPC 与 device-link
- *     remote push 都按 clientId 命中消息补字段;clientId 不存在 → state 引用不变(no-op)。
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/lib/messageService', () => ({
@@ -74,8 +65,6 @@ describe('formatTurnCostUsd', () => {
   });
 });
 
-// ── store 集成:历史映射 + 实时推送 ──────────────────────────────────────────
-
 type FanOutCb = (data: unknown) => void;
 const TEST_OWNER_STAMP = { dataOwnerId: 'test-owner', ownerGeneration: 0 } as const;
 
@@ -91,7 +80,6 @@ function makeElectronApiStub() {
       onInteractionRequest: fanOut(),
       onInteractionDismissed: fanOut(),
       input: {
-        // reject → store 只 warn,不影响消息装载路径。
         getProjection: vi.fn(async () => Promise.reject(new Error('n/a in test'))),
       },
     },
@@ -136,6 +124,7 @@ function serverMessage(over: Partial<Message>): Message {
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 const legacyMoney = (amountUsd: number) => legacyUsdMoney(amountUsd);
+const legacyEstimate = (amount: number) => ({ ...legacyMoney(amount), approximate: true, kind: 'value-estimate' as const });
 const DETAILS = buildTurnUsageDetails({
   inputTokens: 1200,
   outputTokens: 300,
@@ -240,17 +229,17 @@ describe('makerChatStore per-turn 费用', () => {
     const livePricingPreserved = snap.messages.find((m) => m.clientId === 'a-live-pricing-preserved');
     const noCost = snap.messages.find((m) => m.clientId === 'a-no-cost');
     const usageOnly = snap.messages.find((m) => m.clientId === 'a-usage-only');
-    expect(withCost?.turnMoney).toEqual(legacyMoney(0.05));
+    expect(withCost?.turnMoney).toEqual(legacyEstimate(0.05));
     expect(withCost?.turnCostIsEstimate).toBe(true);
     expect(withCost?.userTurnMoney).toEqual(legacyMoney(12.34));
     expect(withCost?.userTurnCostUsd).toBe(12.34);
     expect(withCost?.userTurnCostIsEstimate).toBe(true);
     expect(withCost?.turnUsageDetails).toEqual(DETAILS);
-    expect(staleEstimate?.turnMoney).toEqual(legacyMoney(2.011));
+    expect(staleEstimate?.turnMoney).toEqual(legacyEstimate(2.011));
     expect(staleEstimate?.turnCostIsEstimate).toBe(true);
     expect(staleEstimate?.turnUsageDetails).toEqual(GPT_DETAILS);
-    expect(staleEstimateMetaModel?.turnMoney).toEqual(legacyMoney(2.011));
-    expect(livePricingPreserved?.turnMoney).toEqual(legacyMoney(3.14));
+    expect(staleEstimateMetaModel?.turnMoney).toEqual(legacyEstimate(2.011));
+    expect(livePricingPreserved?.turnMoney).toEqual(legacyEstimate(3.14));
     expect(noCost?.turnMoney).toBeUndefined();
     expect(usageOnly?.turnMoney).toBeUndefined();
     expect(usageOnly?.turnUsageDetails).toEqual(GPT_DETAILS);
@@ -346,15 +335,39 @@ describe('makerChatStore per-turn 费用', () => {
     expect(msg?.userTurnCostIsEstimate).toBe(false);
     expect(msg?.turnUsageDetails).toEqual(DETAILS);
 
-    // 未知 clientId / 非法金额 → no-op(state 引用不变)。
     cb!({ sessionId: SID, clientId: 'ghost', turnCostUsd: 0.01, turnCostIsEstimate: false });
     cb!({ sessionId: SID, clientId: 'a-live', turnCostUsd: 0, turnCostIsEstimate: false });
     expect(makerChatStore.getSnapshot(SID)).toBe(snap);
   });
 
-  // 自动续跑的收尾 segment 缺报价时,payload / agent_meta 只有「整轮累计 + token 明细」,
-  // 没有当前 segment 金额。三个字段互不蕴含(见 shared/turnCostPayload.ts 的不变量),
-  // 累计金额的读取一旦嵌进 turnMoney 分支,这一轮已经花掉的钱就会被 token 顶掉。
+  it('企业媒体价值：历史加载从用户消息读取，实时推送只更新同一 clientId 的用户消息', async () => {
+    const cny = (amount: number) => ({ amount, currency: 'CNY', approximate: true, kind: 'value-estimate' });
+    const mediaMeta = (estimates: unknown[]) => ({ mediaValueEstimates: estimates }) as unknown as Message['agentMeta'];
+    vi.mocked(messageService.list).mockResolvedValueOnce([
+      serverMessage({ clientId: 'u-media', role: 'user', content: '画一只猫', agentMeta: mediaMeta([cny(0.26), { amount: 1 }]) }),
+      serverMessage({ clientId: 'u-plain', role: 'user', content: '再来一张' }),
+      serverMessage({ clientId: 'a-media', agentMeta: mediaMeta([cny(9)]) }),
+    ]);
+    makerChatStore.ensureInitialMessages(SID);
+    await flush();
+    await flush();
+    const loaded = makerChatStore.getSnapshot(SID).messages;
+    expect(loaded.find((m) => m.clientId === 'u-media')?.mediaValueEstimates).toEqual([cny(0.26)]);
+    expect(loaded.find((m) => m.clientId === 'u-plain')).not.toHaveProperty('mediaValueEstimates');
+
+    const cb = getTurnCostCb()!;
+    cb({ sessionId: SID, clientId: 'u-plain', mediaValueEstimates: [cny(3.18)] });
+    const pushed = makerChatStore.getSnapshot(SID);
+    expect(pushed.messages.find((m) => m.clientId === 'u-plain')?.mediaValueEstimates).toEqual([cny(3.18)]);
+    expect(pushed.messages.find((m) => m.clientId === 'a-media')).not.toHaveProperty('turnMoney');
+
+    cb({ sessionId: SID, clientId: 'a-media', mediaValueEstimates: [cny(5)] });
+    cb({ sessionId: SID, clientId: 'ghost', mediaValueEstimates: [cny(5)] });
+    expect(makerChatStore.getSnapshot(SID)).toBe(pushed);
+    cb({ sessionId: SID, clientId: 'u-plain', mediaValueEstimates: [] });
+    expect(makerChatStore.getSnapshot(SID).messages.find((m) => m.clientId === 'u-plain')).not.toHaveProperty('mediaValueEstimates');
+  });
+
   it('实时推送:无当前分段金额但有用户轮累计时,累计金额照样写入', async () => {
     vi.mocked(messageService.list).mockResolvedValueOnce([
       serverMessage({ clientId: 'a-usage-only' }),
@@ -406,7 +419,6 @@ describe('makerChatStore per-turn 费用', () => {
     expect(msg?.userTurnMoney).toEqual(legacyMoney(3.5));
     expect(msg?.userTurnCostUsd).toBe(3.5);
     expect(msg?.userTurnCostIsEstimate).toBe(false);
-    // 明细落库即等价 turn 收尾,action bar 才挂得出来。
     expect(msg?.turnCompleted).toBe(true);
   });
 
@@ -428,7 +440,7 @@ describe('makerChatStore per-turn 费用', () => {
     });
 
     const msg = makerChatStore.getSnapshot(SID).messages.find((m) => m.clientId === 'a-live-estimate');
-    expect(msg?.turnMoney).toEqual(legacyMoney(2.011));
+    expect(msg?.turnMoney).toEqual(legacyEstimate(2.011));
     expect(msg?.turnCostIsEstimate).toBe(true);
   });
 
@@ -469,7 +481,7 @@ describe('makerChatStore per-turn 费用', () => {
     });
 
     const msg = makerChatStore.getSnapshot(SID).messages.find((m) => m.clientId === 'a-live-pricing-preserved');
-    expect(msg?.turnMoney).toEqual(legacyMoney(3.14));
+    expect(msg?.turnMoney).toEqual(legacyEstimate(3.14));
     expect(msg?.turnCostIsEstimate).toBe(true);
   });
 
@@ -497,7 +509,7 @@ describe('makerChatStore per-turn 费用', () => {
     });
 
     const msg = makerChatStore.getSnapshot(SID).messages.find((m) => m.clientId === 'a-remote');
-    expect(msg?.turnMoney).toEqual(legacyMoney(0.08));
+    expect(msg?.turnMoney).toEqual(legacyEstimate(0.08));
     expect(msg?.turnCostIsEstimate).toBe(true);
     expect(msg?.userTurnMoney).toEqual(legacyMoney(2.08));
     expect(msg?.userTurnCostUsd).toBe(2.08);

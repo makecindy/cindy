@@ -7,7 +7,6 @@ import {
 } from '../selectionAliasGroups.js';
 import type { AgentKind, CatalogModel, Provider } from '../types.js';
 
-// Protocol evidence here is synthetic. It must not admit the real DeepSeek or Kimi channels.
 const oldId = 'flash-legacy';
 const newId = 'flash';
 const proof: SelectionAliasEvidence = {

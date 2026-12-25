@@ -22,12 +22,6 @@ function localeFromI18n(lang: string): HelpLocale {
   return resolveSystemLocale(lang);
 }
 
-/**
- * Truncate the question for use in the prefilled feedback-draft title so it
- * stays scannable in any future issue queue. The localized title shell
- * (e.g. "文档缺失:" / "doc gap:") comes from i18n key
- * `settings.help.qnaFeedbackTitleDefault` via t({question}).
- */
 function shortenForTitle(question: string): string {
   const trimmed = question.trim().replace(/\s+/g, ' ');
   const cap = 80;
@@ -55,8 +49,6 @@ export function HelpThreadView() {
   const canSend = voice.displayText.trim().length > 0 && !pending && !stoppingVoice;
   const locale = localeFromI18n(i18n.language);
 
-  // Keep the newest message in view (data-then-render: store is hydrated on
-  // module load, so opening the panel renders the full thread already scrolled).
   useEffect(() => {
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
@@ -99,11 +91,6 @@ export function HelpThreadView() {
             {messages.map((message, index) => {
               const prior = index > 0 ? messages[index - 1] : undefined;
               const priorUserQuestion = prior && prior.role === 'user' ? prior.content : '';
-              // Stable id-based key avoids React reusing the same form
-              // instance across messages when the array shifts (e.g.
-              // truncation dropping older turns shifts every subsequent
-              // index by one, which with an index key would carry feedback
-              // edit state into the wrong message).
               return (
                 <HelpMessageRow
                   key={message.id ?? `idx-${index}`}
@@ -184,11 +171,8 @@ function HelpMessageRow({
     );
   }
 
-  // Empty assistant content is the persisted representation of a no-answer turn.
   const isNoAnswer = message.content.trim().length === 0;
   const action = message.action;
-  // The feedback affordance only makes sense when there's a paired user
-  // question to put on the draft — guard against a stray assistant-first row.
   const canReport = priorUserQuestion.trim().length > 0;
 
   return (
@@ -199,10 +183,6 @@ function HelpMessageRow({
             {t('settings.help.qnaNoAnswer')}
           </div>
         ) : (
-          // Help-assistant answers may contain markdown (bold / lists / code spans).
-          // Reuse the chat-side renderer so **bold** etc. actually render, instead of
-          // showing as literal text. workingDir="" because help replies don't carry
-          // session paths; relative-link normalization is a no-op for typical answers.
           <div className="help-md-bubble text-13 leading-[1.6] text-[var(--settings-section-title)]">
             <MarkdownRenderer content={message.content} workingDir="" />
           </div>
@@ -246,16 +226,6 @@ function HelpMessageRow({
   );
 }
 
-/**
- * Feedback affordance for an assistant message. Three states, all rendered in
- * the same inline slot (no modal / portal):
- *   - `idle`     : a 👎 "report this answer" button.
- *   - `editing`  : an inline form (title + body + save / cancel).
- *   - `recorded` : a "feedback recorded" chip, terminal state.
- * Once a message has `feedbackDraftId` it stays in `recorded` forever — Phase 1
- * doesn't let users re-flag the same message (the draft lives in main's JSON;
- * the user can edit / submit it later when the GitHub path lands).
- */
 function FeedbackSection(props: {
   messageId: string;
   question: string;
@@ -289,9 +259,6 @@ function FeedbackSection(props: {
         compact
         type="button"
         onClick={() => {
-          // Prefill from i18n so the user sees a draft in their own language.
-          // The body template's `{{answer}}` slot gets the actual answer text,
-          // or a localized placeholder when the assistant returned no-answer.
           const answerForTemplate =
             answer.trim().length > 0
               ? answer
@@ -343,8 +310,6 @@ function FeedbackSection(props: {
     try {
       const draft = await window.electronAPI.maker.helpFeedbackCreate(input);
       markMessageFeedbackSubmitted(messageId, draft.id);
-      // editing → false is implicit: the row re-renders into the recorded state
-      // because the store update flows back through useHelpThread → existingDraftId.
     } catch (err) {
       log.warn('helpFeedbackCreate failed', {
         error: err instanceof Error ? err.message : String(err),

@@ -10,7 +10,6 @@ import {
 } from '@cindy/maker-shared/usage-format';
 import { cn } from '@/lib/utils';
 
-/** Strokes a turn of any length is drawn with: its requests are grouped into this many time slices. */
 const THINKING_COLUMNS = 28;
 const PAD_LEFT = 4;
 const PAD_RIGHT = 8;
@@ -19,7 +18,6 @@ const STROKE_GAP = 3;
 const STROKE_FLOOR = 1.5;
 
 export interface TraceChartPoint {
-  /** Position on the generation-time axis, in ms. */
   at: number;
   rate: number;
   settled?: boolean;
@@ -30,19 +28,6 @@ function formatClock(ms: number): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 }
 
-/**
- * Generation speed over a time axis, with the reasoning each model request
- * spent drawn beneath the baseline at the moment the request finished. The
- * running-status popover draws it live; the usage details draw the same picture
- * for a finished turn.
- *
- * The halves carry no labels. Moving the pointer over the chart (or pressing on
- * a touch screen) picks a moment and says what is there: the speed at it, and
- * the reasoning of the requests that finished in its slice when there was any.
- *
- * Without any reported reasoning the lower half is left out, and the chart is
- * the plain speed sparkline it was before.
- */
 export function GenerationTraceChart({
   points,
   marks,
@@ -60,20 +45,15 @@ export function GenerationTraceChart({
   marks: readonly RateMark[];
   fromMs: number;
   toMs: number;
-  /** viewBox units; the element scales to its CSS size. */
   width: number;
   speedHeight: number;
   strokeHeight: number;
-  /** Reserve room for the live trace before its first sample arrives. */
   keepSpeedHeight?: boolean;
-  /** Render at exactly the viewBox size instead of scaling to the CSS box. */
   fixedSize?: boolean;
   label: string;
   className?: string;
 }) {
   const { t } = useTranslation();
-  // The picked slice, and where its readout goes on screen. The live chart redraws
-  // under a resting pointer, so what is shown is read from the data on every render.
   const [pick, setPick] = useState<{ column: number } | null>(null);
   const chartRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -96,8 +76,6 @@ export function GenerationTraceChart({
   const columns = binThinkingMarks(marks, fromMs, toMs, THINKING_COLUMNS);
   const maxThinking = Math.max(0, ...columns.map((column) => column.thinkingTokens ?? 0));
   const showThinking = columns.some((column) => column.thinkingTokens !== null);
-  // A finished turn too short for a curve keeps only its strokes, not an empty band above them.
-  // The live chart holds its height: its curve is still to come.
   const speedHeight = keepSpeedHeight || points.some(point => point.settled) || points.length > 1 || !showThinking ? fullSpeedHeight : STROKE_GAP;
   const height = speedHeight + (showThinking ? STROKE_GAP + strokeHeight + 1 : 4);
   const ceiling = Math.max(1, ...points.map((point) => point.rate));
@@ -114,12 +92,9 @@ export function GenerationTraceChart({
   const strokeEnd = (tokens: number) =>
     strokeTop + thinkingStrokeLength(tokens, maxThinking, strokeHeight, STROKE_FLOOR);
 
-  // There is a moment to pick once the curve exists.
   const pickable = xy.length > 0;
   const picked = pickable && pick ? pick.column : null;
   const cursorTime = picked === null ? 0 : fromMs + ((picked + 0.5) / THINKING_COLUMNS) * span;
-  // Pick a reading that was actually measured. A line between two settled requests
-  // is only a visual guide; intermediate times have no measured speed.
   const sample = picked === null ? undefined : points.reduce((nearest, point) =>
     Math.abs(point.at - cursorTime) < Math.abs(nearest.at - cursorTime) ? point : nearest);
   const pickedAt = sample?.at ?? 0;
@@ -161,7 +136,6 @@ export function GenerationTraceChart({
     <div
       ref={chartRef}
       className={cn('relative', pickable && 'cursor-crosshair touch-none', className)}
-      // Down as well as move: on a touch screen a press picks the moment.
       onPointerMove={pickable ? onPick : undefined}
       onPointerDown={pickable ? onPick : undefined}
       onPointerLeave={pickable ? () => setPick(null) : undefined}
@@ -211,8 +185,6 @@ export function GenerationTraceChart({
         )}
       </svg>
       {picked !== null && pick && createPortal(
-        // A portal with fixed position: the usage details scroll and would clip it. Above the
-        // chart, so it covers neither the strokes nor the figures under them.
         <div
           ref={refs.setFloating}
           aria-hidden="true"
@@ -226,8 +198,6 @@ export function GenerationTraceChart({
               : t('usageDetails.performanceRateLine', { rate: Math.round(pickedRate * 10) / 10 })}</span>
             <span className="opacity-60">{formatClock(span > 0 ? pickedAt - fromMs : pickedAt)}</span>
           </div>
-          {/* Only a real amount is worth a line: nothing finished in the slice, nothing reported,
-              or no reasoning at all says nothing more than the missing line does. */}
           {pickedThinking !== null && pickedThinking > 0 && (
             <div>{t('usageDetails.traceThinkingTokens', { thinking: formatCompactTokens(pickedThinking) })}</div>
           )}

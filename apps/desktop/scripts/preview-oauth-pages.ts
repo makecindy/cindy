@@ -30,7 +30,6 @@ const PAGE_KINDS = [
 
 type PageKind = (typeof PAGE_KINDS)[number];
 
-/** Human-readable labels for the preview toolbar; callback copy lives below. */
 const PAGE_LABELS: Record<PageKind, string> = {
   'login-success': 'Cindy 登录 · 成功',
   'login-error': 'Cindy 登录 · 失败',
@@ -44,9 +43,6 @@ const PAGE_LABELS: Record<PageKind, string> = {
   warning: '需要继续操作 · 警告',
 };
 
-// 登录回调文案与 locale 映射见 ./lib/loginCallbackCopy.ts —— 那里是 preview 与
-// 托管回调模板导出共用的读取单点,文案正本仍是 renderer 的 locale JSON。
-
 function isPageKind(value: string | null): value is PageKind {
   return PAGE_KINDS.includes(value as PageKind);
 }
@@ -59,7 +55,6 @@ function isTheme(value: string | null): value is OAuthResultPageTheme {
   return value === 'light' || value === 'dark';
 }
 
-/** Builds one preview from the same renderer used by production callbacks. */
 function renderPreviewPage(
   kind: PageKind,
   lang: OAuthResultPageLang,
@@ -92,8 +87,6 @@ function renderPreviewPage(
   if (kind === 'login-success' || kind === 'login-error') {
     const login = loadLoginCallbackCopy(lang);
     const success = kind === 'login-success';
-    // 显式传 login pageKind(implementation-plan Step 4 WHAT1):preview 与生产
-    // (authManager → renderAuthLoopbackPage)同走 wave4 新品牌卡。
     return renderOAuthResultPage({
       ...base,
       pageKind: 'desktop-login',
@@ -123,8 +116,6 @@ function renderPreviewPage(
     });
   }
 
-  // 中性/warning 卡属登录卡族(demo CALLBACK.neutral 即三变体之一),preview 走
-  // 新品牌卡以覆盖成功/失败/中性三变体 × 深浅色对照;生产暂无中性态调用方。
   const neutral = getOAuthNeutralResultCopy(lang, BRAND_NAME);
   return renderOAuthResultPage({
     ...base,

@@ -1,7 +1,3 @@
-/**
- * 首页任务搜索条。对齐桌面 SidebarInlineSearch 展开态:
- * 圆角 pill、左侧放大镜、占位「搜索标题或内容…」、有字时清空、右侧筛选钮。
- */
 import { LoaderCircle, Search, SlidersHorizontal, X } from "lucide-react-native";
 import { ActivityIndicator, Pressable, StyleSheet, View } from "react-native";
 import { useTranslation } from "react-i18next";
@@ -192,7 +188,6 @@ const makeStyles = (colors: ThemeColors) =>
       paddingLeft: spacing.lg,
       paddingRight: spacing.xs,
     },
-    // §3「次级正文 · 搜索框」15;单行输入框不设行高(iOS 占位字 / 光标偏位)。
     input: {
       color: colors.textPrimary,
       flex: 1,

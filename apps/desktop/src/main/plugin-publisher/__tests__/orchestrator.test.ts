@@ -147,7 +147,6 @@ describe('PluginPublisherOrchestrator', () => {
       (progress) => progress.transferId === rejected.transferId && progress.stage === 'failed',
     );
 
-    // Excludes both an unbounded confirmation map and a quota placed after open().
     expect(failed.errorCode).toBe('SERVER_BUSY');
     expect(openFile).toHaveBeenCalledTimes(2);
     expect(confirmations).toHaveLength(2);
@@ -177,7 +176,6 @@ describe('PluginPublisherOrchestrator', () => {
     owner = { ...owner, dataOwnerId: 'member-b' };
     const otherOwner = orch.start(filePath);
 
-    // Excludes a global cap that lets one owner exhaust another owner's allowance.
     await vi.waitFor(() => expect(confirmations).toHaveLength(3));
     expect(orch.snapshot(otherOwner.transferId)?.stage).toBe('confirming');
     orch.abortAll();
@@ -211,9 +209,6 @@ describe('PluginPublisherOrchestrator', () => {
       await vi.waitFor(() => expect(confirmations).toHaveLength(2));
       if (outcome === 'accepted') {
         confirmations[0].resolve(true);
-        // Acceptance continues through hashing and prepare in the background. The
-        // quota under test is released as soon as the transfer leaves confirmation,
-        // so do not couple this assertion to the duration of those later stages.
         await vi.waitFor(() =>
           expect(orch.snapshot(first.transferId)?.stage).not.toBe('confirming'),
         );
@@ -228,7 +223,6 @@ describe('PluginPublisherOrchestrator', () => {
       }
 
       const next = orch.start(filePath);
-      // Excludes a leaked counter on the accept, reject, and abort exits respectively.
       await vi.waitFor(() => expect(confirmations).toHaveLength(3));
       expect(orch.snapshot(next.transferId)?.stage).toBe('confirming');
 
@@ -255,7 +249,6 @@ describe('PluginPublisherOrchestrator', () => {
     const started = orch.start(filePath);
     const differentOwner = { ...owner, generation: owner.generation + 1 };
 
-    // Excludes leaking whether a transferId exists after an owner switch.
     expect(orch.snapshotForOwner(started.transferId, differentOwner)).toBeNull();
     expect(orch.cancelForOwner(started.transferId, differentOwner)).toEqual({
       cancelled: false,
@@ -326,8 +319,6 @@ describe('PluginPublisherOrchestrator', () => {
     expect(statusCalls).toBeGreaterThanOrEqual(3);
   });
 
-  // #1541: the field is sent only when it changes the plugin, and a rejection never falls back to
-  // publishing without it (that would publish a different audience than the user chose).
   it('sends the chosen audience only when it changes and never retries a rejected one without it', async () => {
     const editable = {
       kind: 'editable' as const, isNew: false,
@@ -369,8 +360,6 @@ describe('PluginPublisherOrchestrator', () => {
       });
     }
 
-    // An explicit audience that cannot be applied stops the publish whether the window confirms or
-    // the user dismisses the alert; the Agent must see the reason, not a plain cancellation (#1541 review).
     for (const [confirmed, reason, text] of [[true, 'legacyRoles', '旧的角色'], [false, 'locked', '不能修改']] as const) {
       const blockedPath = await packagePath();
       const blockedSnapshots: PluginPublisherProgress[] = [];
@@ -391,8 +380,6 @@ describe('PluginPublisherOrchestrator', () => {
       expect(blockedPrepare).not.toHaveBeenCalled();
     }
 
-    // #1593: an upload the server rejects for anyone ends with the server's code and reason,
-    // whatever the window answered, and never reaches prepare.
     for (const [confirmed, reason, code] of [
       [true, 'forbidden', 'FORBIDDEN'], [false, 'archived', 'PLUGIN_ARCHIVED'],
       [false, 'commonManaged', 'COMMON_PLUGIN_MANAGED'], [false, 'repositoryManaged', 'PLUGIN_REPOSITORY_MANAGED'],
@@ -412,7 +399,6 @@ describe('PluginPublisherOrchestrator', () => {
       const stopped = await waitFor(deniedSnapshots, (progress) => progress.stage === 'failed');
       expect(stopped.errorCode).toBe(code);
       expect(stopped.message).toContain('无法发布');
-      // Product round 2 (#12495): the Agent reads the same words as the confirmation screen.
       if (reason === 'commonManaged') expect(stopped.message).toBe('无法发布：这个插件由管理员统一管理，不能在这里发布或修改。');
       expect(deniedPrepare).not.toHaveBeenCalled();
     }
@@ -433,8 +419,6 @@ describe('PluginPublisherOrchestrator', () => {
       onProgress: (progress) => snapshots.push({ ...progress }),
     });
     orch.start(filePath);
-    // A rejected audience is never retried without the field (that would publish a different
-    // audience than the user chose).
     const failed = await waitFor(snapshots, (progress) => progress.stage === 'failed');
     expect(failed.errorCode).not.toBe('AUDIENCE_UNSUPPORTED');
     expect(prepare).toHaveBeenCalledOnce();
@@ -607,7 +591,6 @@ describe('PluginPublisherOrchestrator', () => {
 
     orch.start(filePath);
     await waitFor(snapshots, (progress) => progress.stage === 'succeeded');
-    // Excludes restarting the original five-second relative timeout on retry.
     expect(budgets).toEqual([5_000, 2_000]);
   });
 
@@ -714,6 +697,45 @@ describe('PluginPublisherOrchestrator', () => {
     const refreshed = await orch.refreshReviewStatus(started.transferId);
     expect(refreshed?.reviewStatus).toBe('approved');
     expect(statusCalls).toBe(2);
+  });
+
+  it('sends a bound transfer progress only to its own sink from the first stage to terminal, leaving unbound transfers on the shared channel', async () => {
+    const filePath = await packagePath();
+    const shared: PluginPublisherProgress[] = [];
+    const bound: PluginPublisherProgress[] = [];
+    const orch = createPluginPublisherOrchestrator({
+      api: {
+        prepare: vi.fn(async () => prepared),
+        commit: vi.fn(async () => ({ uploadId: 'upload-1', status: 'validating' })),
+        status: vi.fn(async () => ({
+          uploadId: 'upload-1', status: 'succeeded', pluginId: `c${'a'.repeat(24)}`, releaseId: 'rel-1',
+          ghostId: 'demo', version: '1.0.0', reviewStatus: 'pending', failure: null,
+        })),
+      } as unknown as PluginPublisherApi,
+      inspectPackage: async () => ({ ghostId: 'demo', name: 'Demo', version: '1.0.0' }),
+      confirm: async () => true,
+      identity: () => ({ membershipId: 'm1', orgSlug: 'acme', orgName: 'Acme' }),
+      putFile: async () => ({ bytesSent: 24 }),
+      sleep: async () => undefined,
+      onProgress: (progress) => shared.push({ ...progress }),
+    });
+
+    const started = orch.start(filePath, {
+      sourceBinding: {
+        manifestId: 'demo',
+        packageSha256: await fileSha256(filePath),
+        onProgress: (progress) => bound.push({ ...progress }),
+      },
+    });
+    expect(bound[0]).toMatchObject({ transferId: started.transferId, stage: 'confirming' });
+    await waitFor(bound, (progress) => progress.stage === 'succeeded');
+    expect(bound.every((progress) => progress.transferId === started.transferId)).toBe(true);
+    expect(shared).toEqual([]);
+
+    const plain = orch.start(filePath);
+    await waitFor(shared, (progress) => progress.stage === 'succeeded');
+    expect(shared.every((progress) => progress.transferId === plain.transferId)).toBe(true);
+    expect(bound.some((progress) => progress.transferId === plain.transferId)).toBe(false);
   });
 
   it('rejects an inspected manifest id that differs from the consumed pack ticket', async () => {

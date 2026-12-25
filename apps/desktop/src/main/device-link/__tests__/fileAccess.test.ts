@@ -21,10 +21,6 @@ beforeEach(() => {
   peer.mockResolvedValue(null);
 });
 describe('desktop shared file access', () => {
-  // #8332, unit: exercise readRemoteDeviceFile with the workdir export fallback
-  // supplied by file previews. Existing guest coverage only reads three inline
-  // bytes; 65,537 bytes previously entered the forbidden same-account export.
-  // Standalone file: 2.34s Vitest / 3.87s command wall time on Windows.
   it.each([
     { size: 65_536, fileRead: true },
     { size: 65_537, fileRead: true },
@@ -301,8 +297,6 @@ describe('desktop shared file access', () => {
   });
 });
 
-// Unit: protocol requests independently call fileAccess for each seek. Previously
-// each call transferred the first MiB again. Metadata must still be revalidated.
 it('reuses a versioned playback reader for seeks but replaces changed or revoked sources', async () => {
   invalidateFilePeerScopes();
   let version = 'a'.repeat(64);
@@ -317,7 +311,7 @@ it('reuses a versioned playback reader for seeks but replaces changed or revoked
     expect('kind' in first && first.kind).toBe('peer-stream');
     const second = await open();
     expect(second).toBe(first);
-    expect(invoke).toHaveBeenCalledTimes(2); // freshness/auth metadata remains checked
+    expect(invoke).toHaveBeenCalledTimes(2);
     expect(rangePeer).toHaveBeenCalledTimes(1);
     if (!('serve' in second)) throw new Error('expected peer stream');
     const response = await second.serve('bytes=-9');
@@ -335,8 +329,6 @@ it('reuses a versioned playback reader for seeks but replaces changed or revoked
   } finally { read.mockRestore(); invalidateFilePeerScopes(); }
 });
 
-// Unit: a cached reader used to survive a failed later range and permanently
-// bypass the still-working OSS fallback. Exercise reopen via the production entry.
 it('reprobes and falls back after a cached playback range fails', async () => {
   invalidateFilePeerScopes();
   const metadata = { ossKey: '', size: 2 * 1024 * 1024, mimeType: 'video/mp4', version: 'c'.repeat(64), transferRequired: true };
@@ -344,7 +336,7 @@ it('reprobes and falls back after a cached playback range fails', async () => {
   const invoke = vi.fn(async (_device, _channel, [request]) => ({ ok: true as const,
     result: request.prepareOnly ? metadata : uploaded }));
   rangePeer.mockResolvedValue(null).mockResolvedValueOnce({ path: '/first-block', dispose: async () => {} });
-  const read = vi.spyOn(fs, 'readFile').mockResolvedValue(Buffer.alloc(1024 * 1024));
+  const read = vi.spyOn(fs, 'readFile').mockResolvedValue(Buffer.alloc(256 * 1024));
   const open = () => readRemoteDeviceFile('failed-range-device', 'xdt-video://session/failure.mp4', invoke, { stream: true, playback: true });
   try {
     const first = await open();
@@ -353,7 +345,48 @@ it('reprobes and falls back after a cached playback range fails', async () => {
     await expect(response.arrayBuffer()).rejects.toThrow('FILE_PEER_UNAVAILABLE');
     expect(first.isAvailable()).toBe(false);
     expect(await open()).toEqual(uploaded);
-    expect(rangePeer).toHaveBeenCalledTimes(3); // probe, failed range, reopen probe
+    expect(rangePeer).toHaveBeenCalledTimes(3);
     expect(invoke.mock.calls.filter(([, , [request]]) => !request.prepareOnly)).toHaveLength(1);
   } finally { read.mockRestore(); invalidateFilePeerScopes(); }
+});
+
+it('passes preview to peer reads and falls back to inline thumbnail without revalidating original size', async () => {
+  invalidateFilePeerScopes();
+  const metadata = {
+    ossKey: '',
+    size: 2 * 1024 * 1024,
+    mimeType: 'image/png',
+    version: 'e'.repeat(64),
+    transferRequired: true,
+  };
+  const thumb = {
+    ossKey: '',
+    size: 4096,
+    mimeType: 'image/webp',
+    inlineBase64: Buffer.alloc(16, 1).toString('base64'),
+  };
+  const invoke = vi.fn(async (_device, _channel, [request]) => ({
+    ok: true as const,
+    result: request.prepareOnly ? metadata : thumb,
+  }));
+  peer.mockResolvedValueOnce(null);
+  const result = await readRemoteDeviceFile('preview-dev', 'xdt-image://sess/big.png', invoke, {
+    preview: { maxWidth: 1024, format: 'webp' },
+  });
+  expect(result).toEqual(thumb);
+  expect(peer).toHaveBeenCalledWith(
+    'preview-dev',
+    'xdt-image://sess/big.png',
+    expect.any(Function),
+    undefined,
+    undefined,
+    expect.objectContaining({ version: metadata.version }),
+    { maxWidth: 1024, format: 'webp' },
+  );
+  expect(invoke).toHaveBeenCalledTimes(2);
+  expect(invoke.mock.calls[1][2][0]).toMatchObject({
+    url: 'xdt-image://sess/big.png',
+    prepareOnly: false,
+    thumbnail: true,
+  });
 });

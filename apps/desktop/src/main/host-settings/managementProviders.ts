@@ -35,7 +35,6 @@ async function invoke(
 }
 const keyField = managementTextField('apiKey', 'password');
 
-/** Provider connection management calls the native handlers and their shared queues. */
 export async function listProviderManagement(caller: ManagementCaller): Promise<ManagementEntry[]> {
   const read = managementReadExecution(caller);
   const snapshot = managementRecord(await callCloudManagement('maker:provider:list', [], read));
@@ -52,7 +51,6 @@ export async function listProviderManagement(caller: ManagementCaller): Promise<
       actions: ManagementAction[] = [];
     const builtinSubscription =
       provider.source === 'builtin' && ['anthropic', 'openai', 'xai'].includes(provider.id);
-    // Only the official CLI owns a Claude login.
     const standaloneClaude = provider.source === 'user' && provider.auth.native === 'claude';
     if (provider.id === 'anthropic' && builtinSubscription && provider.auth.method === 'oauth')
       actions.push({ resource, label: 'management.actions.authorize', intent: 'authorize',
@@ -178,8 +176,6 @@ export async function listProviderManagement(caller: ManagementCaller): Promise<
                     },
             };
             await invoke('maker:provider:custom:create', [config, {}, options], execution);
-            // A failed/cancelled login leaves a disconnected connection which can be
-            // retried or explicitly deleted. Never call global logout as compensation.
             await invoke('maker:provider:oauth:login', [id], execution);
           },
         },
@@ -390,7 +386,6 @@ export async function listProviderManagement(caller: ManagementCaller): Promise<
       },
     ],
   });
-  // Cloud providers page: applies a staged wizard or connection-form step with its secrets.
   const setup = providerSetup();
   if (setup)
     entries.push({

@@ -1,7 +1,7 @@
-import { sealNotification, type AgentNetClient } from '@cindy/agent-net-relay/client';
+import { sealNotification, AgentNetClient, AgentNetUplink } from '@cindy/agent-net-relay/client';
 import { verifyCertificate, verifyDelegation } from '@cindy/agent-net-relay';
 import { AgentNetSocket as PortableSocket } from './portableSocket.js';
-import type { PortableSocketOptions } from './socketPorts.js';
+import type { PortableSocketOptions, SocketClient, SocketUplink } from './socketPorts.js';
 import { isUsableIpv6Candidate, type TransportOptions } from './types.js';
 import { createCoreTransport } from './transport.js';
 import { LanDiscovery } from './lan.js';
@@ -10,7 +10,7 @@ import os from 'node:os';
 import type { KeyObject } from 'node:crypto';
 import { NativeTransport } from './nativeTransport.js';
 import { NodeNativeEngine, loadNodeNativeBinding, type NodeNativeBinding } from './nodeNativeEngine.js';
-import { resolveUdpHost, splitHostPort } from './stun.js';
+import { resolveUdpHost, resolveUdpHosts, splitHostPort } from './stun.js';
 import { createPortMapSession } from './portMap.js';
 
 export interface AgentNetSocketOptions extends Omit<PortableSocketOptions, 'client' | 'bindings'> {
@@ -20,27 +20,66 @@ export interface AgentNetSocketOptions extends Omit<PortableSocketOptions, 'clie
   bindAddress?: string;
   bindPort?: number;
   stunServers?: string[];
-  /** The relay's UDP address for relayed datagrams; see TransportOptions.relayUdpServer. */
   relayUdpServer?: string;
-  /** Offer and accept only public direct-path candidates (tests and benchmarks force the relay path with it). */
   publicCandidatesOnly?: boolean;
   tap?: TransportOptions['tap'];
   udpTraffic?: TransportOptions['udpTraffic'];
-  /**
-   * The native engine (packages/agent-net-native/node): its module, given as the path to load it from. The engine gets the
-   * client identity's own keys. Without it, or when it fails, the transport is the WASM core as before; `onFallback` says why.
-   * Tests and benchmarks that tap datagrams or bind an address/port keep the WASM core, which has those.
-   */
   native?: { binding: NodeNativeBinding | string; onFallback?(code: string): void };
   portMapping?: boolean;
   onLog?: TransportOptions['onLog'];
   webrtcRuntime?: TransportOptions['webrtcRuntime'];
   webrtcRole?: TransportOptions['webrtcRole'];
 }
-/** Node bindings; device-link routing and framing are shared with mobile. */
+const relayOnlyBindings = new WeakSet<PortableSocketOptions['bindings']>();
+
 export class AgentNetSocket extends PortableSocket {
+  readonly executorClosed?: Promise<void>;
+  private confirmClosed?: () => void;
+  private rejectClose?: (reason: unknown) => void;
+  private readonly relayCloses = new Set<Promise<void>>();
+
+  protected constructor(options: PortableSocketOptions) {
+    super(options);
+    if (relayOnlyBindings.has(options.bindings)) {
+      this.executorClosed = new Promise<void>((resolve, reject) => {
+        this.confirmClosed = resolve;
+        this.rejectClose = reject;
+      });
+      void this.executorClosed.catch(() => {});
+    }
+  }
+
+  protected override connectUplink(client: SocketClient): Promise<SocketUplink> {
+    if (!this.executorClosed) return client.connect();
+    if (!(client instanceof AgentNetClient) || client.connect !== AgentNetClient.prototype.connect) {
+      this.rejectClose!(new Error('AGENT_NET_CLOSE_UNVERIFIED'));
+      return client.connect();
+    }
+    let connected!: (opening: Promise<AgentNetUplink>) => void;
+    const attempt = new Promise<AgentNetUplink>(resolve => { connected = resolve; });
+    const receipt = attempt.then(uplink => {
+      if (!(uplink instanceof AgentNetUplink) || !uplink.executorClosed) throw new Error('AGENT_NET_CLOSE_UNVERIFIED');
+      return uplink.executorClosed;
+    });
+    this.relayCloses.add(receipt);
+    void receipt.then(() => this.relayCloses.delete(receipt), error => {
+      this.relayCloses.delete(receipt);
+      this.rejectClose!(error);
+    });
+    const opening = client.connect();
+    connected(opening);
+    return opening;
+  }
+
+  protected override observeShutdown(transport: Promise<void>, dials: Iterable<Promise<void>>): void {
+    if (this.executorClosed) {
+      void Promise.all([transport, Promise.allSettled(dials), ...this.relayCloses]).then(this.confirmClosed, this.rejectClose);
+    }
+  }
+
   static async open(options: AgentNetSocketOptions): Promise<AgentNetSocket> {
-    return this.openWithBindings({ ...options, bindings: {
+    options = { ...options };
+    const bindings: PortableSocketOptions['bindings'] = {
       verifyCertificate,
       verifyDelegation,
       async notify(recipient, input, signal, activeClient) {
@@ -48,12 +87,21 @@ export class AgentNetSocket extends PortableSocket {
         options.assertCurrent?.();
         let ciphertext = '';
         const payload = { ...input, title: Array.from(input.title).slice(0, 128).join('') };
-        for (const length of [640, 320, 160, 0]) {
-          payload.body = Array.from(input.body ?? '').slice(0, length).join('');
-          try { ciphertext = sealNotification(client.rootPublicKey, client.certificate.networkId, client.identity, recipient, payload); break; }
-          catch (error) {
-            if (!(error instanceof Error) || error.message !== 'NOTIFICATION_TOO_LARGE') throw error;
-            if (payload.sender?.avatar) { payload.sender = { id: payload.sender.id }; }
+        const attempts: Array<{ lengths: readonly number[]; keepAvatar: boolean }> = payload.sender?.avatar
+          ? [{ lengths: [640, 240, 140, 80], keepAvatar: true }, { lengths: [640, 320, 160, 0], keepAvatar: false }]
+          : [{ lengths: [640, 320, 160, 0], keepAvatar: false }];
+        outer: for (const attempt of attempts) {
+          if (!attempt.keepAvatar && payload.sender?.avatar) {
+            payload.sender = { id: payload.sender.id };
+          }
+          for (const length of attempt.lengths) {
+            payload.body = Array.from(input.body ?? '').slice(0, length).join('');
+            try {
+              ciphertext = sealNotification(client.rootPublicKey, client.certificate.networkId, client.identity, recipient, payload);
+              break outer;
+            } catch (error) {
+              if (!(error instanceof Error) || error.message !== 'NOTIFICATION_TOO_LARGE') throw error;
+            }
           }
         }
         if (!ciphertext) throw new Error('NOTIFICATION_TOO_LARGE');
@@ -84,32 +132,30 @@ export class AgentNetSocket extends PortableSocket {
           close() { lan.close(); bonjour.close(); },
         };
       },
-    } }) as Promise<AgentNetSocket>;
+    };
+    if (options.scoped === true && options.udp === false && options.lanDiscovery === false && !options.native && !options.webrtcRuntime) {
+      relayOnlyBindings.add(bindings);
+    }
+    return this.openWithBindings({ ...options, bindings }) as Promise<AgentNetSocket>;
   }
 }
 
-/** This computer's IPv4 and usable IPv6 addresses; read again on network changes. */
-async function interfaceAddresses(): Promise<string[]> {
-  const found: string[] = [];
-  for (const entries of Object.values(os.networkInterfaces())) {
+async function interfaceAddresses() {
+  const found: { address: string; interfaceName: string }[] = [];
+  for (const [interfaceName, entries] of Object.entries(os.networkInterfaces())) {
     for (const entry of entries ?? []) {
       if (entry.internal) continue;
-      if (entry.family === 'IPv4') found.push(entry.address);
-      else if (entry.family === 'IPv6' && isUsableIpv6Candidate(entry.address)) found.push(entry.address);
+      if (entry.family === 'IPv4' || (entry.family === 'IPv6' && isUsableIpv6Candidate(entry.address))) {
+        found.push({ address: entry.address, interfaceName });
+      }
     }
   }
-  return [...new Set(found)];
+  return found;
 }
-/**
- * STUN and relay UDP servers for the native engine, resolved as the WASM transport resolves them (stun.ts `resolveUdpHost`):
- * behind a transparent proxy whose DNS answers with Fake-IPs (198.18.0.0/15), the real address from DoH. A name that does not
- * resolve now goes to the engine as it is, and the engine looks it up again itself.
- */
 async function resolveUdpServer(server: string): Promise<string> {
   const [host, port] = splitHostPort(server);
   if (!host || !Number.isInteger(port) || port < 1 || port > 65_535) return server;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  // The system lookup has no timeout of its own; past this the engine gets the name and looks it up itself.
   const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), UDP_SERVER_RESOLVE_TIMEOUT_MS); });
   try {
     const address = await Promise.race([resolveUdpHost(host), late]);
@@ -117,18 +163,23 @@ async function resolveUdpServer(server: string): Promise<string> {
     return address.includes(':') ? `[${address}]:${port}` : `${address}:${port}`;
   } finally { clearTimeout(timer); }
 }
+async function resolveUdpServerCandidates(server: string): Promise<string[]> {
+  const [host, port] = splitHostPort(server);
+  if (!host || !Number.isInteger(port) || port < 1 || port > 65_535) return [server];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), UDP_SERVER_RESOLVE_TIMEOUT_MS); });
+  try {
+    const addresses = await Promise.race([resolveUdpHosts(host), late]);
+    if (!addresses || addresses.length === 0) return [server];
+    return addresses.map((address) => (address.includes(':') ? `[${address}]:${port}` : `${address}:${port}`));
+  } finally { clearTimeout(timer); }
+}
 const UDP_SERVER_RESOLVE_TIMEOUT_MS = 3_000;
-/** A private key's raw bytes as base64url: the JWK `d` of an X25519 key is its secret, of an Ed25519 key its seed. */
 const rawPrivateKey = (key: KeyObject): string => {
   const raw = key.export({ format: 'jwk' }).d;
   if (!raw) throw new Error('AGENT_NET_NATIVE_KEY_UNAVAILABLE');
   return raw;
 };
-/**
- * The transport on the native engine, with the client identity's own keys. Peers know this device by its transport key; one
- * that came out different would make every peer refuse the handshake, so the engine's is checked here and the WASM core is
- * used instead.
- */
 async function createNativeTransport(options: AgentNetSocketOptions, native: NonNullable<AgentNetSocketOptions['native']>,
   request: TransportOptions): Promise<NativeTransport> {
   const binding = typeof native.binding === 'string' ? loadNodeNativeBinding(native.binding) : native.binding;
@@ -141,7 +192,7 @@ async function createNativeTransport(options: AgentNetSocketOptions, native: Non
   } catch (error) { await engine.destroy(); throw error; }
   const enablePortMap = options.udp !== false && !options.publicCandidatesOnly && options.portMapping !== false;
   return NativeTransport.create(engine, { ...request, stunServers: options.stunServers, relayUdpServer: options.relayUdpServer,
-    udpTraffic: options.udpTraffic, publicCandidatesOnly: options.publicCandidatesOnly, resolveUdpServer, onLog: options.onLog,
+    udpTraffic: options.udpTraffic, publicCandidatesOnly: options.publicCandidatesOnly, resolveUdpServer, resolveUdpServerCandidates, onLog: options.onLog,
     webrtcRuntime: options.webrtcRuntime, webrtcRole: options.webrtcRole,
     ...(enablePortMap ? { createPortMap: createPortMapSession } : {}) },
     interfaceAddresses, true);

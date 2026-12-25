@@ -12,8 +12,6 @@ describe('resolvePathInsideRoot', () => {
   let root: string;
 
   beforeEach(async () => {
-    // realpath the temp root so assertions compare against the canonical path
-    // (macOS /var and /tmp are symlinks to /private/...).
     root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'assert-inside-')));
   });
 
@@ -34,7 +32,6 @@ describe('resolvePathInsideRoot', () => {
 
     it('accepts a deep not-yet-existing target (parent dirs absent)', async () => {
       const abs = path.join(root, 'a', 'b', 'c', 'deep.txt');
-      // No ancestor below root exists yet — must still be allowed (write target).
       expect(await resolvePathInsideRoot(root, 'a/b/c/deep.txt')).toBe(abs);
     });
 
@@ -59,7 +56,6 @@ describe('resolvePathInsideRoot', () => {
     });
 
     it('rejects an absolute path outside root', async () => {
-      // 注意盘符冒号:'C\\Windows'(无冒号)不是绝对路径,会被当相对路径解析进 root。
       const outside = isWindows ? 'C:\\Windows\\System32\\x' : '/etc/passwd';
       await expect(resolvePathInsideRoot(root, outside)).rejects.toBeInstanceOf(
         PathBoundaryError,
@@ -69,7 +65,6 @@ describe('resolvePathInsideRoot', () => {
     it.skipIf(isWindows)(
       'rejects a target under a symlink that points outside root (existing target)',
       async () => {
-        // root/evil -> /etc ; target root/evil/passwd resolves (realpath) to /etc/passwd.
         await fs.symlink('/etc', path.join(root, 'evil'));
         await expect(
           resolvePathInsideRoot(root, 'evil/passwd'),
@@ -80,8 +75,6 @@ describe('resolvePathInsideRoot', () => {
     it.skipIf(isWindows)(
       'rejects a not-yet-existing target whose existing ancestor is a symlink out of root',
       async () => {
-        // root/evil -> /etc ; target root/evil/new.txt does not exist, but the
-        // nearest existing ancestor (root/evil) realpaths to /etc → escape.
         await fs.symlink('/etc', path.join(root, 'evil'));
         await expect(
           resolvePathInsideRoot(root, 'evil/new.txt'),

@@ -1,11 +1,4 @@
 // @vitest-environment jsdom
-/**
- * PR #10019: exercise the production diffLineHighlight extension through an
- * EditorView. Existing markdown tests do not cover diff-file row backgrounds.
- * Minimal regression: a hunk containing +++counter; and ---- must paint both
- * changed rows, while file headers remain plain. Tier: unit (in-memory DOM).
- * Kept separate from fence tests because those need no EditorView/DOM lifecycle.
- */
 import { afterEach, describe, expect, it } from 'vitest';
 import { EditorView } from '@codemirror/view';
 import { diffLineHighlight } from '../codemirrorDiffLines';

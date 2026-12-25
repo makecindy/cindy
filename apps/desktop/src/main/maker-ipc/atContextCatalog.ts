@@ -1,4 +1,5 @@
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
+import { matchesSearchText, normalizeSearchText } from '@cindy/maker-shared/search-text';
 
 import { atContextVisibleSessionIdsFromRendererUrl } from '../../shared/atContextRouteScope.js';
 import type { TabRegistry } from '../rsb-browser-bridge/registry.js';
@@ -16,12 +17,6 @@ export interface AtDesktopWindowCandidate {
   title: string;
 }
 
-/**
- * Browser-tab metadata is task-scoped. Main reads the sender WebContents URL
- * and derives the currently visible task from its HashRouter location; the
- * renderer payload is only an assertion. Missing, stale or mismatched values
- * fail closed instead of exposing another task's tabs.
- */
 export function resolveAtBrowserTabSessionId(
   requestedSessionId: string | undefined,
   rendererUrl: string,
@@ -60,17 +55,14 @@ function isCindyWindow(appName: string, title: string): boolean {
 }
 
 function searchable(values: string[], query: string): boolean {
-  const needle = query.trim().toLowerCase();
-  return !needle || values.some((value) => value.toLowerCase().includes(needle));
+  const needle = normalizeSearchText(query.trim());
+  return !needle || values.some((value) => matchesSearchText(value, needle));
 }
 
 function publicReferenceUrl(value: string): string | null {
   try {
     const url = new URL(value);
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
-    // A tab id is sufficient for browser automation. Keep the readable page
-    // location but never persist credentials, query tokens or fragments into
-    // Composer drafts/messages.
     url.username = '';
     url.password = '';
     url.search = '';
@@ -97,12 +89,10 @@ export function listAtBrowserTabs(
     try {
       rawUrl = contents.getURL?.() ?? '';
     } catch {
-      // Guest disappeared between registry lookup and metadata read.
     }
     try {
       rawTitle = contents.getTitle?.() ?? '';
     } catch {
-      // Same race as URL above; an empty title has a safe URL fallback.
     }
     const url = publicReferenceUrl(oneLine(rawUrl, 4_096));
     if (!url) continue;

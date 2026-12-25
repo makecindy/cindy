@@ -1,5 +1,6 @@
 import type { AgentKind } from '@cindy/model-providers';
 
+import type { ModelTimeOfUseSchedule } from './deepseekTimeOfUse.js';
 import type { ModelPriceQuote, MoneyCurrency } from './regionalMoney.js';
 
 export interface ModelPriceOverrideTarget {
@@ -8,13 +9,23 @@ export interface ModelPriceOverrideTarget {
   modelId: string;
 }
 
-/** Sparse local patch. Missing fields continue to follow the current remote reference price. */
+export interface ModelPriceTimeOfUseOverride {
+  schedule: ModelTimeOfUseSchedule;
+  offPeak: {
+    inputPerMtok: number;
+    outputPerMtok: number;
+    cacheReadPerMtok?: number | null;
+    cacheCreatePerMtok?: number | null;
+  };
+}
+
 export interface ModelPriceOverrideValues {
   currency?: MoneyCurrency;
   inputPerMtok?: number;
   outputPerMtok?: number;
   cacheReadPerMtok?: number | null;
   cacheCreatePerMtok?: number | null;
+  timeOfUse?: ModelPriceTimeOfUseOverride;
 }
 
 export interface ModelPriceOverrideDesiredQuote {
@@ -23,6 +34,7 @@ export interface ModelPriceOverrideDesiredQuote {
   outputPerMtok: number;
   cacheReadPerMtok?: number | null;
   cacheCreatePerMtok?: number | null;
+  timeOfUse?: ModelPriceTimeOfUseOverride | null;
 }
 
 export interface ModelPriceOverrideView {
@@ -33,6 +45,6 @@ export interface ModelPriceOverrideView {
   override: ModelPriceOverrideValues | null;
   conflict: boolean;
   registryUpdatedAt: string | null;
-  /** Currencies that can be projected into the active account ledger without guessing FX. */
   allowedCurrencies: MoneyCurrency[];
+  timeOfUseSchedule?: ModelTimeOfUseSchedule;
 }

@@ -6,6 +6,7 @@ import {
   normalizeKimiToolHistory,
   normalizeStrictGatewayHistory,
 } from '../../providers/history';
+import { normalizeByteDanceSeedInput, stripEmptyResponseMessage } from '../../providers/seed';
 import type { CompatibilityRoute } from '../../profiles';
 
 describe('Kimi route-scoped tool history', () => {
@@ -13,8 +14,6 @@ describe('Kimi route-scoped tool history', () => {
   const call = { type: 'function_call', call_id: 'exec:83', name: 'read', arguments: '{}' };
   const assistant = { type: 'message', role: 'assistant', content: 'Checking.' };
   const output = { type: 'function_call_output', call_id: 'exec:83', output: 'value' };
-  // #10024, unit: production normalizer must preserve the complete payload while
-  // repairing adjacency. Existing DeepSeek cases only allow developer messages.
   it('preserves parallel batches, reasoning, media and wire model without mutating input', () => {
     const reasoning = { type: 'reasoning', summary: [{ type: 'summary_text', text: 'synthetic' }] };
     const patch = { type: 'custom_tool_call', call_id: 'patch:1', name: 'apply_patch', input: 'patch' };
@@ -63,7 +62,6 @@ describe('Kimi route-scoped tool history', () => {
 });
 
 describe('Responses tool history normalization', () => {
-  // #7906: strict Responses providers reject repeated call IDs and duplicate outputs with a 400.
   it('rewrites repeated calls together with their ordered outputs', () => {
     const body = {
       model: 'amazon/nova-pro-v1',
@@ -107,8 +105,6 @@ describe('Responses tool history normalization', () => {
     expect(normalizeRepeatedResponseToolCallIds(valid)).toBeNull();
   });
 
-  // #10176, unit: notify and the final exec result share a call ID. The old
-  // single-output fixture only checked removal, so it missed lost final results.
   it.each([false, true])('preserves progress and final media output in wire order (progress first: %s)', progressFirst => {
     const call = { type: 'custom_tool_call', call_id: 'call_exec', name: 'exec', input: 'script' };
     const progress = { type: 'custom_tool_call_output', call_id: call.call_id, output: 'Still working' };
@@ -186,6 +182,50 @@ describe('Responses tool history normalization', () => {
     ]);
   });
 
+  it.each([false, true])('declines a cross-kind repair without relabeling either receipt (custom first: %s)', customFirst => {
+    const fn = { type: 'function_call', call_id: 'reused', name: 'lookup', arguments: '{}' };
+    const custom = { type: 'custom_tool_call', call_id: 'reused', name: 'format', input: 'example' };
+    const fnResult = { type: 'function_call_output', call_id: 'reused', output: 'lookup-result' };
+    const customResult = { type: 'custom_tool_call_output', call_id: 'reused', output: 'format-result' };
+    const calls = customFirst ? [custom, fn] : [fn, custom];
+    const results = customFirst ? [customResult, fnResult] : [fnResult, customResult];
+    const wrong = Buffer.from(JSON.stringify({ input: [...calls, results[1], results[0]] }));
+    const snapshot = Buffer.from(wrong);
+    expect(normalizeRepeatedResponseToolCallIdsFromBody(wrong)).toBeNull();
+    expect(wrong).toEqual(snapshot);
+
+    const valid = normalizeRepeatedResponseToolCallIdsFromBody(Buffer.from(JSON.stringify({ input: [...calls, ...results] })));
+    expect(valid && JSON.parse(valid.toString('utf8')).input).toEqual([
+      calls[0], { ...calls[1], call_id: 'reused__cindy_dup_2' },
+      results[0], { ...results[1], call_id: 'reused__cindy_dup_2' },
+    ]);
+  });
+
+  it('keeps ambiguous mixed histories untouched rather than dropping or guessing a receipt', () => {
+    const f = { type: 'function_call', call_id: 'shared', name: 'read', arguments: '{}' };
+    const c = { type: 'custom_tool_call', call_id: 'shared', name: 'format', input: 'example' };
+    const fo = { type: 'function_call_output', call_id: 'shared', output: 'read-result' };
+    const co = { type: 'custom_tool_call_output', call_id: 'shared', output: 'format-result' };
+    for (const input of [
+      [f, fo, c, co, { ...fo, output: 'extra' }], [co, f, fo, c, co], [f, fo, c],
+      [f, { ...f, name: 'second' }, c, fo, { ...fo, output: 'second' }, co],
+      [f, fo, f, fo, co], [fo, co],
+      [fo, co, ...[f, fo, f, fo].map(item => ({ ...item, call_id: 'other' }))],
+    ]) {
+      const raw = Buffer.from(JSON.stringify({ input }));
+      const snapshot = Buffer.from(raw);
+      expect(normalizeRepeatedResponseToolCallIdsFromBody(raw)).toBeNull();
+      expect(raw).toEqual(snapshot);
+    }
+
+    const serial = { input: [f, fo, f, { ...fo, output: 'second' }, c, co] };
+    const repaired = normalizeRepeatedResponseToolCallIds(serial);
+    expect(repaired?.input).toEqual([
+      f, fo, { ...f, call_id: 'shared__cindy_dup_2' }, { ...fo, output: 'second', call_id: 'shared__cindy_dup_2' },
+      { ...c, call_id: 'shared__cindy_dup_3' }, { ...co, call_id: 'shared__cindy_dup_3' },
+    ]);
+  });
+
   it('provides a byte-body repair for the exact 400 recovery path', () => {
     const repaired = normalizeRepeatedResponseToolCallIdsFromBody(Buffer.from(JSON.stringify({
       input: [
@@ -205,9 +245,6 @@ describe('DeepSeek V4.1 interleaved tool results', () => {
   const output = { type: 'function_call_output', call_id: 'call_1', output: 'one' };
   const developer = { type: 'message', role: 'developer', content: 'Keep the result.' };
 
-  // The real XD Responses endpoint rejects an otherwise complete result separated
-  // from its call by developer context. Preserve every item and only move results
-  // across developer messages within the same complete batch.
   it('preserves reasoning, multiple results and image output while completing the batch', () => {
     const reasoning = { type: 'reasoning', content: [{ type: 'reasoning_text', text: 'synthetic' }] };
     const patch = { type: 'custom_tool_call', call_id: 'call_2', name: 'apply_patch', input: 'patch' };
@@ -248,5 +285,50 @@ describe('DeepSeek V4.1 interleaved tool results', () => {
     [call, developer, { ...output, call_id: 'other' }],
   ])('rejects an incomplete or ambiguous developer-interleaved batch', (...input) => {
     expect(normalizeDeepSeekV41ToolHistory({ input })).toEqual({ kind: 'invalid' });
+  });
+});
+
+describe('stripEmptyResponseMessage whitespace handling', () => {
+  it('drops whitespace-only string and output_text response messages while preserving non-empty siblings', () => {
+    expect(stripEmptyResponseMessage({ type: 'message', role: 'assistant', content: '\n  ' })).toBeNull();
+    expect(
+      stripEmptyResponseMessage({
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: '\n' }],
+      }),
+    ).toBeNull();
+    expect(
+      stripEmptyResponseMessage({
+        type: 'message',
+        role: 'assistant',
+        content: [
+          { type: 'output_text', text: '\n' },
+          { type: 'output_text', text: 'kept' },
+        ],
+      }),
+    ).toEqual({
+      item: {
+        type: 'message',
+        role: 'assistant',
+        content: [{ type: 'output_text', text: 'kept' }],
+      },
+      changed: true,
+    });
+  });
+
+  it('normalizes ByteDance Seed input containing whitespace-only assistant replies', () => {
+    const normalized = normalizeByteDanceSeedInput({
+      model: 'doubao-seed-2.0',
+      input: [
+        { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'go' }] },
+        { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '\n' }] },
+        { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'next' }] },
+      ],
+    });
+    expect(normalized?.input).toEqual([
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'go' }] },
+      { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'next' }] },
+    ]);
   });
 });

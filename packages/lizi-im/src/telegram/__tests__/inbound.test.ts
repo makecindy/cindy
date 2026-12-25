@@ -115,8 +115,6 @@ describe('detectGroupTrigger', () => {
   });
 
   it('纯 @bot 保留触发结果，正文保持为空', () => {
-    // 2026-10-03 群内实测: 只发一句 "@bot" 让它看上文, 剥完为空后被业务层当空消息
-    // 静默丢弃, 表现为「@ 了没反应」。
     const m = msg({
       text: `@${BOT_USERNAME}`,
       entities: [{ type: 'mention', offset: 0, length: BOT_USERNAME.length + 1 }],
@@ -178,8 +176,6 @@ describe('detectGroupTrigger', () => {
 });
 
 describe('replyContextOf', () => {
-  // Regression: rich bot replies have no text/caption. Exercise the production
-  // reply/window projections; prior tests only used ordinary messages (unit).
   it('preserves canonical rich blocks in references and history', () => {
     const rich = msg({
       text: undefined,
@@ -256,9 +252,6 @@ describe('replyContextOf', () => {
     expect(replyContextOf(m)?.text).toBe(expected);
   });
 
-  // Media-only blocks used to disappear even though their type/name is visible.
-  // Exercise the same unit entry points as text, including nested containers;
-  // these markers describe references and do not assert attachment delivery.
   it('keeps non-text block labels and safe filenames in references and nested history', () => {
     const rich = msg({
       text: undefined,
@@ -469,21 +462,17 @@ describe('replyContextOf', () => {
   });
 
   it('受保护群的被引消息不进 prompt(原文不外传)', () => {
-    // 「禁止保存内容」的群里, 引用块会把原文原样带进模型上下文 —— 那和把它
-    // 写进本地池是同一次外传。与官方 bot 服务端同一条边界。
     const protectedReplied = msg({
       reply_to_message: msg({ message_id: 3, text: '机密讨论', has_protected_content: true }),
     });
     expect(replyContextOf(protectedReplied)).toBeNull();
 
-    // 触发消息自身受保护(整个群开了保护)时同样不带引用原文。
     const protectedTrigger = msg({
       has_protected_content: true,
       reply_to_message: msg({ message_id: 4, text: '机密讨论' }),
     });
     expect(replyContextOf(protectedTrigger)).toBeNull();
 
-    // 未保护的群逐字节不变。
     expect(
       replyContextOf(msg({ reply_to_message: msg({ message_id: 5, text: '普通讨论' }) })),
     ).toMatchObject({ text: '普通讨论' });
@@ -524,7 +513,6 @@ describe('groupWindowEntryOf / laneThreadIdOf', () => {
   });
 });
 
-// Durable history locators must select the largest photo, without preserving protected content.
 describe('history image references', () => {
   it('records only the largest photo and drops protected message references', () => {
     const input = {
@@ -574,7 +562,6 @@ describe('history image references', () => {
     });
     const crossReply = replyContextOf(crossChatExternal);
     expect(crossReply).toMatchObject({ author: 'Anon', text: '关键一句' });
-    // Cross-chat external_reply must omit messageId to prevent same-chat cursor/ID collisions.
     expect(crossReply?.messageId).toBeUndefined();
     const extEntry = groupWindowEntryOf(crossChatExternal);
     expect(extEntry.imageRefs).toEqual([
@@ -582,7 +569,6 @@ describe('history image references', () => {
     ]);
     expect(extEntry.fileNames).toEqual(['photo']);
 
-    // Same-chat external_reply preserves messageId.
     const sameChatExternal = msg({
       message_id: 52,
       text: '看这个',
@@ -599,7 +585,6 @@ describe('history image references', () => {
       text: '[文件: spec.pdf]',
     });
 
-    // Protected external_reply leaks neither quote nor image refs.
     const protectedExternal = msg({
       message_id: 53,
       text: '看这个',

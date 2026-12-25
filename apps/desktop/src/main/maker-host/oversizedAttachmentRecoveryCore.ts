@@ -5,7 +5,7 @@ import { copyFile, lstat, mkdir, mkdtemp, open, realpath, rm, writeFile } from '
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { and, eq } from 'drizzle-orm';
-import { requestSizeBudgetAfterRejection, requestSizeModelFamily, countInlineRequestImages, hasRequestMediaMarkers, DEFAULT_REQUEST_SIZE_TRIGGER, controlRequestSize, recoverInlineAttachments, type ImageRouteInfo, type InlineImagePreprocessor, type OversizedRequestRecovery, type RequestSizeController } from '@cindy/anthropic-compat-proxy';
+import { requestSizeBudgetAfterRejection, requestSizeModelFamily, countInlineRequestImages, hasRequestMediaMarkers, DEFAULT_REQUEST_SIZE_TRIGGER, controlRequestSize, readRequestSizeControlDiagnostics, recoverInlineAttachments, sha256HexChunked, type ImageRouteInfo, type InlineImagePreprocessor, type OversizedRequestRecovery, type RequestSizeController, type RequestSizeControlDiagnostics, type RequestSizeControlObserver } from '@cindy/anthropic-compat-proxy';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { sessions, mediaRefs } from '../localDb/schema.js';
 import { addRef, removeRefById } from '../cindy-media/ledger.js';
@@ -30,8 +30,6 @@ async function hashFile(file: string): Promise<string> {
   return hash.digest('hex');
 }
 
-// Non-media attachments retain the legacy hook-attachments path, validation and
-// no-overwrite semantics. Only files created by this recovery may be rolled back.
 async function persistNonMediaAttachment(
   item: { source: string; file: string; hash: string },
   createdFiles: string[],
@@ -54,7 +52,7 @@ async function persistNonMediaAttachment(
   }
 }
 
-// A retry must not reuse another recovery's uncommitted file or reference.
+const MAX_DENIED_ROUTE_MIMES = 512;
 const recoveryLocks = new Map<string, Promise<unknown>>();
 const deniedRouteMimes = new Map<string, Set<string>>();
 async function serializeRecovery<T>(key: string, run: () => Promise<T>): Promise<T> {
@@ -85,7 +83,6 @@ async function serializeRecovery<T>(key: string, run: () => Promise<T>): Promise
       const session = await db.select({ status: sessions.status, remoteHostId: sessions.remoteHostId })
         .from(sessions).where(eq(sessions.id, sessionId)).get();
       assertCurrent();
-      // A Desktop path must never be presented as a path on an SSH host.
       if (!session || session.status === 'deleted' || session.remoteHostId) return null;
       const staged = new Map<string, { source: string; file: string; hash: string; mimeType: string | null; refId?: string }>();
       return recoverInlineAttachments(body, targetBytes, { prepare: async attachment => {
@@ -146,7 +143,6 @@ async function serializeRecovery<T>(key: string, run: () => Promise<T>): Promise
               compensate: id => removeRefById(id, db) });
           } else await persist();
         } catch (error) {
-          // Only this serialized recovery's new files; never pre-existing/shared blobs.
           await Promise.all(createdFiles.map(file => rm(file, { force: true })));
           throw error;
         }
@@ -189,7 +185,13 @@ function createRequestSizeController(
       if (error.kind === 'unsupported-image-format') {
         const denied = deniedRouteMimes.get(routeKey) ?? new Set<string>();
         denied.add('image/webp');
+        deniedRouteMimes.delete(routeKey);
         deniedRouteMimes.set(routeKey, denied);
+        while (deniedRouteMimes.size > MAX_DENIED_ROUTE_MIMES) {
+          const oldest = deniedRouteMimes.keys().next().value;
+          if (oldest === undefined) break;
+          deniedRouteMimes.delete(oldest);
+        }
       }
       route.deniedMimeTypes = [...(deniedRouteMimes.get(routeKey) ?? [])];
       const budget = requestSizeBudgetAfterRejection(undefined, error,
@@ -202,53 +204,69 @@ function createRequestSizeController(
         reason: `retry:${error.kind}`,
         allowRemoval: error.kind !== 'unsupported-image-format',
       });
-      // Only the proxy sees the retried response. It commits size rules after
-      // success; generating a body here must never teach a route a new budget.
       return result?.body ?? null;
     },
     control: async (body, format, policy) => {
-      // Ordinary text traffic must not touch session storage, scratch directories
-      // or INFO logging. Do this before resolving any attachment ownership.
-      if (!hasRequestMediaMarkers(body)) {
-        // Text cannot be offloaded. Retain the route's byte ceiling without
-        // consulting ownership or storage; the kill switch keeps legacy limits.
-        if (controller.enabled?.() !== false && policy.allowRemoval !== false
-          && body.length > (policy.triggerBytes ?? DEFAULT_REQUEST_SIZE_TRIGGER)) {
-          throw new Error('REQUEST_TEXT_TOO_LARGE');
-        }
+      let controlDiagnostics: RequestSizeControlDiagnostics | undefined;
+      const observer: RequestSizeControlObserver = value => { controlDiagnostics = value; };
+      const overBudget = body.length > (policy.triggerBytes ?? DEFAULT_REQUEST_SIZE_TRIGGER)
+        && policy.allowRemoval !== false && controller.enabled?.() !== false;
+      if (!hasRequestMediaMarkers(body, format === 'responses' && overBudget)) {
+        if (overBudget) throw new Error('REQUEST_TEXT_TOO_LARGE');
         return null;
       }
       let imageCount = 0;
       const countingPreprocessor: InlineImagePreprocessor = {
-        prepare: input => {
+        prepare: async input => {
+          const result = await preprocessor.prepare(input);
           if (input.mimeType.startsWith('image/')) imageCount++;
-          return preprocessor.prepare(input);
+          return result;
         },
         tighten: preprocessor.tighten?.bind(preprocessor),
       };
-      const skipped = (reason: string, error?: unknown) => log.info('request size control skipped', {
-        reqId: policy.context?.reqId,
-        reason,
-        originalBytes: body.length,
-        imageCount: error === undefined ? imageCount : countInlineRequestImages(body, format),
-        ...(error === undefined ? {} : { errorType: error instanceof TypeError ? 'TypeError'
-          : error instanceof SyntaxError ? 'SyntaxError' : error instanceof RangeError ? 'RangeError'
-          : error instanceof Error ? 'Error' : typeof error }),
-      });
+      const skipped = async (reason: string, error?: unknown) => {
+        if (error === undefined) {
+          log.info('request size control skipped', {
+            reqId: policy.context?.reqId,
+            reason,
+            originalBytes: body.length,
+            imageCount,
+          });
+          return;
+        }
+        const control = readRequestSizeControlDiagnostics(error) ?? controlDiagnostics;
+        const firstFailureStage = control?.firstFailureStage ?? 'rewrite';
+        const stage = firstFailureStage;
+        const processedBytes = control?.processedBytes ?? null;
+        log.info('request size control skipped', {
+          reqId: policy.context?.reqId,
+          reason,
+          originalBytes: body.length,
+          originalSha256: await sha256HexChunked(body),
+          imageCount: countInlineRequestImages(body, format),
+          errorType: error instanceof TypeError ? 'TypeError'
+            : error instanceof SyntaxError ? 'SyntaxError' : error instanceof RangeError ? 'RangeError'
+            : error instanceof Error ? 'Error' : typeof error,
+          stage,
+          firstFailureStage,
+          rawJsonParseable: control?.rawJsonParseable ?? false,
+          processedBytes,
+          processedSha256: control?.processedSha256 ?? null,
+          bytes: processedBytes,
+        });
+      };
       const compressOnly = async (reason: string) => {
         const result = await controlRequestSize(body, format,
           { ...policy, preprocessor: countingPreprocessor, allowRemoval: false },
-          async () => { throw new Error('Image preservation unavailable'); });
-        skipped(reason);
+          async () => { throw new Error('Image preservation unavailable'); }, observer);
+        await skipped(reason);
         return result;
       };
       try {
-        // Session resolution is performed by the existing recovery callback. The size controller
-        // keeps persistence scoped to the current DB owner and never exposes a path to the model.
         const hostedId = resolveSession(policy.context?.headers ?? {});
         const hosted = hostedId ? hostedAttachmentPreservation(hostedId) : undefined;
         if (hosted) return await hosted(policy.signal, preserve => controlRequestSize(
-          body, format, { ...policy, modelFamily: requestSizeModelFamily(policy.route.modelId), preprocessor: countingPreprocessor }, preserve,
+          body, format, { ...policy, modelFamily: requestSizeModelFamily(policy.route.modelId), preprocessor: countingPreprocessor }, preserve, observer,
         ));
         const snapshot = getCurrentDbClientSnapshot();
         if (!snapshot) return await compressOnly('no-db');
@@ -268,11 +286,12 @@ function createRequestSizeController(
           }
         };
         return await attachmentPreservation(sessionId, assertCurrent)(policy.signal, preserve => controlRequestSize(
-          body, format, { ...policy, modelFamily: requestSizeModelFamily(policy.route.modelId), preprocessor: countingPreprocessor }, preserve,
+          body, format, { ...policy, modelFamily: requestSizeModelFamily(policy.route.modelId), preprocessor: countingPreprocessor }, preserve, observer,
         ));
       } catch (error) {
         if (error instanceof Error && error.message === 'REQUEST_TEXT_TOO_LARGE') throw error;
-        skipped('error', error);
+        await skipped('error', error);
+        if (policy.context?.propagateControlErrors) throw error;
         return null;
       }
     },
@@ -281,7 +300,6 @@ function createRequestSizeController(
 }
 
 function attachmentPreservation(sessionId: string, bindingCurrent: () => void = () => {}): PreserveAttachmentBatch {
-  // Capture the owner before any transport wait; a later account must never adopt this batch.
   const snapshot = getCurrentDbClientSnapshot();
   const scope = snapshot ? captureMediaRefCompensationScope() : undefined;
   return async (signal, operation) => {

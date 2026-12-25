@@ -3,8 +3,6 @@ import PhotosUI
 import UniformTypeIdentifiers
 import ImageIO
 
-/// PHPicker's selection callback precedes iCloud loading. Keep the item providers
-/// until the existing attachment queue consumes or abandons each selection.
 public final class CindyPhotoPickerModule: Module {
   private var picker: PHPickerViewController?
   private var pickerDelegate: PhotoPickerDelegate?
@@ -70,8 +68,6 @@ public final class CindyPhotoPickerModule: Module {
           "previewUri": "",
           "mediaType": isVideo ? "video" : "image"
         ]
-        // Read only a small LOCAL thumbnail. Never wait for an original or ask
-        // for broader library permission just to preview a selected photo.
         let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         if !isVideo, (status == .authorized || status == .limited), let assetID = result.assetIdentifier,
            let asset = PHAsset.fetchAssets(withLocalIdentifiers: [assetID], options: nil).firstObject {
@@ -93,8 +89,6 @@ public final class CindyPhotoPickerModule: Module {
         }
         return value
       }
-      // Resolve before dismissal so the composer already has the selection on
-      // its first visible frame. No file representation is requested here.
       self.pickerPromise?.resolve(selected)
       self.pickerPromise = nil
       self.picker = nil
@@ -110,7 +104,6 @@ public final class CindyPhotoPickerModule: Module {
     picker.presentationController?.delegate = delegate
   }
 
-  // Live Photos may advertise both types; keep their existing still-image path.
   private func representationType(_ provider: NSItemProvider) -> UTType {
     if provider.hasItemConformingToTypeIdentifier(UTType.image.identifier) { return .image }
     return .movie
@@ -127,8 +120,6 @@ public final class CindyPhotoPickerModule: Module {
     }
     let load = PhotoLoad(promise: promise)
     loads[id] = load
-    // NSItemProvider preserves the picker grant even for a photo outside the
-    // limited library. This also keeps edits, GIFs and the current representation.
     let representation = representationType(provider)
     load.progress = provider.loadFileRepresentation(forTypeIdentifier: representation.identifier) { [weak self] url, error in
       var copy: URL?
@@ -140,7 +131,6 @@ public final class CindyPhotoPickerModule: Module {
           try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
           let target = directory.appendingPathComponent("cindy-photo-\(UUID().uuidString)")
             .appendingPathExtension(url.pathExtension)
-          // The provider's URL is valid only inside this callback.
           do {
             try FileManager.default.copyItem(at: url, to: target)
           } catch {
@@ -172,8 +162,6 @@ public final class CindyPhotoPickerModule: Module {
           "mimeType": type?.preferredMIMEType ?? "application/octet-stream",
           "fileSize": size
         ]
-        // Read dimensions without decoding full pixels. Limited-library photos
-        // have no PHAsset metadata, and edits can change the original dimensions.
         if representation == .image, let source = CGImageSourceCreateWithURL(copied as CFURL, nil),
            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
            let width = properties[kCGImagePropertyPixelWidth] as? Int,
@@ -192,8 +180,6 @@ public final class CindyPhotoPickerModule: Module {
     guard let load = loads.removeValue(forKey: id) else { return }
     load.progress?.cancel()
     load.promise.reject("ERR_PHOTO_CANCELLED", "Photo loading was cancelled.")
-    // Keep the provider for the existing failed-card retry. Late callbacks are
-    // identified by PhotoLoad identity and dispose only their own file copy.
   }
 }
 

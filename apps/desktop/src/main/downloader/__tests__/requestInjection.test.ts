@@ -6,8 +6,6 @@ import { createHash } from 'node:crypto';
 import { PassThrough, addAbortSignal } from 'node:stream';
 import { afterEach, expect, it, vi } from 'vitest';
 
-// Callers that inject `request` (plugin downloads use the SSRF-guarded fetch) must never
-// fall back to Electron net.
 const electron = vi.hoisted(() => ({ requestResponse: vi.fn() }));
 vi.mock('../http', () => electron);
 
@@ -83,7 +81,6 @@ it('routes every hop through the injected request, validating and releasing each
   await expect(execute(opts)).resolves.toMatchObject({ size: BODY.length });
   expect(send.mock.calls.map(([url]) => url)).toEqual([opts.url, 'https://cdn.invalid/file']);
   for (const [, init] of send.mock.calls) expect(init).toMatchObject({ redirect: 'manual' });
-  // The entry URL is checked before the attempt and again at the first hop.
   expect(urls).toEqual([opts.url, opts.url, 'https://cdn.invalid/file']);
   expect(release).toHaveBeenCalledTimes(2);
   expect(fs.readFileSync(opts.targetPath, 'utf8')).toBe(BODY);
@@ -174,8 +171,6 @@ it.each([
   ['cancel', 'ABORTED'],
   ['timeout', 'TIMEOUT'],
 ] as const)('keeps the written prefix after a mid-body %s and resumes from it', async (failure, code) => {
-  // Exercise the deadline only once the prefix has been written and the next read stalls;
-  // real filesystem latency must not decide which failure this test observes.
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   const abort = new AbortController();
   const opts = options({ signal: abort.signal, timeout: { idleMs: 20 } });
@@ -204,7 +199,6 @@ it.each([
   expect(fs.readFileSync(`${opts.targetPath}.part`, 'utf8')).toBe('abc');
   expect(readMeta(opts.targetPath)?.downloadedBytes).toBe(3);
   send.mockResolvedValueOnce(resumed('def'));
-  // The short deadline injected for the failed attempt is not a resume performance budget.
   await expect(execute({ ...opts, signal: undefined, timeout: undefined })).resolves.toMatchObject({
     size: 6,
   });

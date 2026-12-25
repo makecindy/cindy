@@ -3,10 +3,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { findUnenforcedCapabilityRoutes } from '@cindy/maker-core';
+import { findUnenforcedCapabilityRoutes, type CapabilityRoutingPolicy } from '@cindy/maker-core';
 
 import {
   buildDesktopCapabilityRoutingPolicy,
+  DESKTOP_CAPABILITY_ROUTING_POLICY,
+  desktopCapabilityRoutingPolicyFor,
   resolveHostSuppressedSkillPaths,
   withHostSuppressedSkillPaths,
 } from '../capability-routing.js';
@@ -67,10 +69,6 @@ describe('buildDesktopCapabilityRoutingPolicy', () => {
   });
 
   it('keeps the node_repl disable when the provisioned companion fails its readiness probe', () => {
-    // Spawn supplied a full node_repl transport (provisioned), then the
-    // session-time Chrome readiness probe failed. The per-thread disable
-    // merges onto the real transport and is required — dropping it would
-    // leave the privileged node_repl surface enabled.
     const policy = buildDesktopCapabilityRoutingPolicy({
       cindyBrowserEnabled: false,
       codexBrowserUseAvailable: false,
@@ -102,10 +100,6 @@ describe('buildDesktopCapabilityRoutingPolicy', () => {
       'chrome@openai-bundled',
     ]);
     expect(routes.every((route) => route.replacement === undefined)).toBe(true);
-    // The unprovisioned spawn config has no node_repl entry; a per-thread
-    // `mcp_servers.node_repl.enabled=false` on codex 0.145.0 would synthesize
-    // a transport-less entry and fail every thread/start with "invalid
-    // transport" (-32600). The route must be absent, not merely unreplaced.
     expect(policy.overrides.some(
       (route) => route.source.surface === 'mcp' && route.source.id === 'node_repl',
     )).toBe(false);
@@ -121,8 +115,6 @@ describe('buildDesktopCapabilityRoutingPolicy', () => {
     expect(policy.overrides.some(
       (route) => route.source.surface === 'mcp' && route.source.id === 'node_repl',
     )).toBe(false);
-    // The plugin-wide disable does not synthesize an mcp_servers entry and
-    // must stay in force.
     expect(policy.overrides).toContainEqual(expect.objectContaining({
       invocation: 'disabled',
       source: expect.objectContaining({ surface: 'plugin', id: 'chrome@openai-bundled' }),
@@ -196,10 +188,58 @@ describe('desktop capability routing stays enforceable', () => {
   });
 });
 
-// Regression: upstream `cua-driver connect` / `cua-driver skills install` links
-// ~/.cua-driver/skills/cua-driver into ~/.agents/skills and ~/.claude/skills,
-// prompting harnesses (especially ACP without a Bash guard) to run the raw
-// cua-driver CLI in foreground mode instead of cindy_computer.
+describe('Feishu replacement in desktop capability routing', () => {
+  const feishuReplacements = (plugins: Parameters<typeof desktopCapabilityRoutingPolicyFor>[0]) =>
+    desktopCapabilityRoutingPolicyFor(plugins).overrides
+      .filter((route) => route.capabilityId === 'feishu')
+      .map((route) => route.replacement);
+  const fourPluginReplacements = (id: string) => Array.from({ length: 4 }, () => ({ kind: 'cindy-plugin', id }));
+  const withoutReplacements = (policy: CapabilityRoutingPolicy) =>
+    policy.overrides.map((route) => ({ ...route, replacement: undefined }));
+
+  it('keeps the existing policy when only xd-feishu is installed', () => {
+    const plugins = [{ id: 'cindy-github', enabled: true }, { id: 'xd-feishu', enabled: true }];
+
+    expect(desktopCapabilityRoutingPolicyFor(plugins)).toBe(DESKTOP_CAPABILITY_ROUTING_POLICY);
+    expect(feishuReplacements(plugins)).toEqual(fourPluginReplacements('xd-feishu'));
+  });
+
+  it('points the agent at feishu when only the public plugin is installed', () => {
+    expect(feishuReplacements([{ id: 'feishu', enabled: true }])).toEqual(fourPluginReplacements('feishu'));
+  });
+
+  it('prefers feishu when both plugins are installed and enabled', () => {
+    expect(feishuReplacements([
+      { id: 'xd-feishu', enabled: true },
+      { id: 'feishu', enabled: true },
+    ])).toEqual(fourPluginReplacements('feishu'));
+  });
+
+  it('follows the enabled plugin when the public one is switched off', () => {
+    expect(feishuReplacements([
+      { id: 'feishu', enabled: false },
+      { id: 'xd-feishu', enabled: true },
+    ])).toEqual(fourPluginReplacements('xd-feishu'));
+  });
+
+  it('keeps the existing policy when neither plugin is installed', () => {
+    expect(desktopCapabilityRoutingPolicyFor([])).toBe(DESKTOP_CAPABILITY_ROUTING_POLICY);
+    expect(desktopCapabilityRoutingPolicyFor([{ id: 'cindy-github', enabled: true }]))
+      .toBe(DESKTOP_CAPABILITY_ROUTING_POLICY);
+  });
+
+  it('changes nothing but the Feishu replacement and stays enforceable', () => {
+    const withPublicPlugin = desktopCapabilityRoutingPolicyFor([{ id: 'feishu', enabled: true }]);
+
+    expect(withPublicPlugin).toBe(desktopCapabilityRoutingPolicyFor([{ id: 'feishu', enabled: true }]));
+    expect(withoutReplacements(withPublicPlugin))
+      .toEqual(withoutReplacements(DESKTOP_CAPABILITY_ROUTING_POLICY));
+    expect(withPublicPlugin.overrides.filter((route) => route.capabilityId !== 'feishu'))
+      .toEqual(DESKTOP_CAPABILITY_ROUTING_POLICY.overrides.filter((route) => route.capabilityId !== 'feishu'));
+    expect(findUnenforcedCapabilityRoutes(withPublicPlugin)).toEqual([]);
+  });
+});
+
 describe('host-suppressed desktop-driver Skill paths', () => {
   const tempDirs: string[] = [];
   afterEach(() => {

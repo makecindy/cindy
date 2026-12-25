@@ -8,6 +8,7 @@ import { createLiziMcpProviders } from '@cindy/mcps';
 import { refreshBrowserRuntimeConfigDir } from '@cindy/browser-control-runtime';
 import { createBrowserRuntime, type BrowserRuntimePorts } from '../../../desktop/src/main/mcp-integrations/browser.js';
 import { createComputerRuntime } from '../../../desktop/src/main/mcp-integrations/computer.js';
+import { decodeComputerRpcError } from '../../../desktop/src/main/mcp-integrations/computer-contract.js';
 import { createBrowserBackendSettingsStore } from '../../../desktop/src/main/browser-backend-settings-store.js';
 import { createUserRecipeLoader } from '../../../desktop/src/main/browser-recipes/loader.js';
 import { createUserRecipeWriter } from '../../../desktop/src/main/browser-recipes/writer.js';
@@ -16,8 +17,8 @@ import { gateBuiltinMcpProviders } from '../../../desktop/src/main/mcp-integrati
 import type { GhostBrowserExtensionSlot } from '../../../desktop/src/main/cindy-brain/browserExtensionSlot.js';
 import { hostOutbound, resolveHostOutboundProxy } from '../outbound.mjs';
 import { createHostPowerMonitor } from './power.mjs';
+import { readHostDeviceName } from './machine-status.js';
 
-/** One instance per execution owner. Closing a client never reaches close(). */
 export function createHostPlatformTools(options: {
   profileDir: string;
   client?: ReturnType<typeof createPlatformClientBridge>;
@@ -31,9 +32,6 @@ export function createHostPlatformTools(options: {
 }) {
   let closed = false;
   const check = () => { if (closed) throw new Error('PLATFORM_RUNTIME_CLOSED'); options.assertCurrent(); };
-  // Preserve synchronous ports (credentials/settings), and recheck asynchronous
-  // results before returning them to the old account. Only plain service objects
-  // are wrapped; this is not a recursive proxy over arbitrary plugin payloads.
   function guardMethods<T extends object>(service: T): T {
     return Object.fromEntries(Object.entries(service).map(([name, value]) => [name,
       typeof value !== 'function' ? value : (...args: unknown[]) => {
@@ -44,16 +42,14 @@ export function createHostPlatformTools(options: {
       },
     ])) as T;
   }
-  // The Host owns one profile; the library has an eager process-wide cache.
   process.env.XDT_BROWSER_RUNTIME_DIR = path.join(options.profileDir, 'browser-runtime');
   refreshBrowserRuntimeConfigDir();
   const settings = createBrowserBackendSettingsStore(() => options.profileDir);
   const loader = createUserRecipeLoader(() => { check(); return options.profileDir; });
   const writer = createUserRecipeWriter({ userRecipesDir: loader.userRecipesDir,
     openPath: async () => { throw new Error('UNSUPPORTED_CAPABILITY: Host has no folder window'); } });
-  const browser = createBrowserRuntime({ tempDir: () => os.tmpdir(), settings, managedLaunch: options.managedLaunch, recipes: { ...loader, ...writer },
+  const browser = createBrowserRuntime({ tempDir: () => os.tmpdir(), deviceName: () => readHostDeviceName(), settings, managedLaunch: options.managedLaunch, recipes: { ...loader, ...writer },
     secretIo: options.secretIo,
-    // Never silently substitute a different browser or reconstruct lost tabs.
     createEmbeddedBackend: options.createEmbeddedBackend ?? (options.client ? (() => {
       const executorKey = randomUUID();
       const lifetime = new AbortController();
@@ -94,16 +90,12 @@ export function createHostPlatformTools(options: {
   }
   const computer = createComputerRuntime({ downloadEdition: resolveHostRegion(), getPath: name => name === 'home' ? os.homedir() : os.tmpdir(),
     beforeCall, assertAvailable: () => power().assertAvailable(),
-    // Input ownership still lives in Desktop. Never expose a second independent
-    // writer while that shared coordinator and signed input helper are absent.
     assertInputAvailable: () => { check(); throw new Error('HOST_INPUT_COORDINATOR_UNAVAILABLE'); },
     powerMonitor: {
       getSystemIdleTime: () => power().getSystemIdleTime(), getSystemIdleState: () => power().getSystemIdleState(),
       on: (event, listener) => events.on(event, listener), removeListener: (event, listener) => events.removeListener(event, listener),
     },
     outboundFetch: hostOutbound.outboundFetch, resolveOutboundProxy: resolveHostOutboundProxy,
-    // Input handoff requires the persistent signed native-input component. A
-    // missing probe must not classify a password field as ordinary text.
     isSecureTarget: async () => { throw new Error('HOST_SECURE_INPUT_PROBE_UNAVAILABLE'); },
   });
   const registry = createPluginRegistry();
@@ -123,8 +115,14 @@ export function createHostPlatformTools(options: {
       getStatus: async () => options.client!.call({ method: 'computer.status' }) as Promise<any>,
       callTool: async (name: string, args: Record<string, unknown>, context?: any) => {
         if (context?.agentKind !== 'codex' && !registry.isEnabled('computer')) throw Error('COMPUTER_USE_DISABLED');
-        const { signal, ...metadata } = context ?? {};
-        return options.client!.call({ method: 'computer.call', name, args, context: metadata }, { signal, sessionId: metadata.sessionId });
+        const { signal, onManagedScreenshot, ...metadata } = context ?? {};
+        const result = await options.client!.call({
+          method: 'computer.call', name, args, context: metadata, ...(onManagedScreenshot ? { includeManagedPng: true } : {}),
+        }, { signal, sessionId: metadata.sessionId }).catch(decodeComputerRpcError);
+        if (!onManagedScreenshot || !result || typeof result !== 'object' || !('managedPng' in result)) return result;
+        const { managedPng, ...data } = result;
+        if (typeof managedPng === 'string') onManagedScreenshot(managedPng);
+        return data;
       },
       isSecureTarget: async (target: any) => options.client!.call({ method: 'computer.secureTarget', target }) as Promise<boolean>,
       describeDesktop: async () => options.client!.call({ method: 'computer.describe' }) as Promise<any>,
@@ -134,7 +132,19 @@ export function createHostPlatformTools(options: {
   }), () => registry);
   let closing: Promise<void> | undefined;
   return {
-    providers, browser, computer,
+    providers,
+    browser: {
+      ...browser,
+      getHostBrowserBackendStore: settings.getHostBrowserBackendStore,
+      openBrowserForLogin: (openOptions?: { assertBeforeStart?: () => void }) =>
+        browser.openBrowserForLogin({
+          assertBeforeStart: () => {
+            check();
+            openOptions?.assertBeforeStart?.();
+          },
+        }),
+    },
+    computer,
     browserSettings: guardMethods(browser.createBrowserSettingsHandlers(check)),
     async closeSession(id: string) {
       browser.clearUserBrowserMarksForSession(id);
@@ -143,7 +153,6 @@ export function createHostPlatformTools(options: {
         await options.client.cleanupSession(id, { method: 'computer.closeSession', sessionId: id });
       } else await computer.cleanupComputerDriverSession(id);
     },
-    // Platform transport alone is not full-client migration readiness.
     clientHandoffReady: false,
     close() {
       return closing ??= (async () => {

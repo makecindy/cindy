@@ -1,6 +1,7 @@
 import type { Delegation, DeviceCertificate, GrantKind } from '@cindy/agent-net-protocol';
+import { SERVER_RETRY_MAX_WAIT_MS } from '@cindy/device-link';
 import type { AgentNetSigner } from './portableClient.js';
-import { AgentNetSharingClient } from './sharingClient.js';
+import { AgentNetSharingError, type AgentNetSharingClient } from './sharingClient.js';
 
 export interface SharingTransportScope {
   kind: GrantKind;
@@ -19,12 +20,23 @@ export interface SharingTransportOptions {
   verifyCertificate(root: string, value: unknown): value is DeviceCertificate;
   verifyDelegation(root: string, value: unknown): value is Delegation;
 }
-/** One resource's possession-proved, host-signed lease. A relay never grants a
- * full device certificate to a visitor; its response must match every pin. */
+export function isAgentNetGuestAuthRejection(error: unknown): boolean {
+  const code = typeof (error as { code?: unknown } | null)?.code === 'string'
+    ? (error as { code: string }).code
+    : error instanceof Error ? error.message : '';
+  return /^AGENT_NET_(?:UPGRADE_(?:401|403)|CLOSED_(?:4401|4403|4410))$/.test(code) || code === 'GRANT_INVALID';
+}
+export function isAgentNetDelegationExpired(error: unknown): boolean {
+  const code = typeof (error as { code?: unknown } | null)?.code === 'string'
+    ? (error as { code: string }).code
+    : error instanceof Error ? error.message : '';
+  return code === 'AGENT_NET_DELEGATION_EXPIRED' || code === 'AGENT_NET_CLOSED_4408';
+}
 export class AgentNetSharingTransport {
   private closed = false;
   private pending: Promise<Delegation> | null = null;
   private cached: Delegation | null = null;
+  private rateLimit: { error: AgentNetSharingError; wallUntil: number; monotonicUntil: number } | null = null;
   private controller: AbortController | null = null;
   constructor(private readonly options: SharingTransportOptions) {
     if (options.client.options.networkId !== options.scope.networkId || options.client.options.rootPublicKey !== options.scope.rootPublicKey)
@@ -54,17 +66,31 @@ export class AgentNetSharingTransport {
       || d.issuerCertificate.signature !== r.certificate.signature || d.guestDeviceId !== applicant.identity.deviceId
       || d.guestSigningKey !== applicant.identity.signingKey || d.guestTransportKey !== applicant.identity.transportKey
       || d.scope?.memberId !== scope.memberId || d.scope.guestSubject !== scope.guestSubject) throw new Error('UNTRUSTED_AGENT_NET_SHARING_TRANSPORT');
-    // A ready old lease is not a successful renewal. Wait for the host's fresh
-    // signature without causing a one-second reconnect loop near expiration.
     return d.expiresAt - Date.now() > 60_000 ? { id: r.id, delegation: d } : { id: r.id };
   }
   acquire(): Promise<Delegation> {
     this.current();
     if (this.cached && this.cached.expiresAt - Date.now() > 60_000) return Promise.resolve(this.cached);
     if (this.pending) return this.pending;
+    const rateLimit = this.rateLimit;
+    if (rateLimit && Date.now() < rateLimit.wallUntil && performance.now() < rateLimit.monotonicUntil) {
+      return Promise.reject(rateLimit.error);
+    }
+    this.rateLimit = null;
     const controller = new AbortController(); this.controller = controller;
     const timer = setTimeout(() => controller.abort(), 15_000);
     this.pending = this.acquireNow(controller.signal).then(d => { this.current(); this.cached = d; return d; })
+      .catch((error: unknown) => {
+        if (error instanceof AgentNetSharingError && error.status === 429 && error.retryAt !== undefined
+          && Number.isFinite(error.retryAt) && !controller.signal.aborted) {
+          const now = Date.now();
+          const waitMs = Math.min(error.retryAt - now, SERVER_RETRY_MAX_WAIT_MS);
+          if (waitMs > 0) {
+            this.rateLimit = { error, wallUntil: now + waitMs, monotonicUntil: performance.now() + waitMs };
+          }
+        }
+        throw error;
+      })
       .finally(() => { clearTimeout(timer); this.pending = null; if (this.controller === controller) this.controller = null; });
     return this.pending;
   }
@@ -77,8 +103,6 @@ export class AgentNetSharingTransport {
       signingKey: applicant.identity.signingKey, transportKey: applicant.identity.transportKey,
     }));
     const id = response.id;
-    // Only an active connection attempt polls. Bounded exponential delays are
-    // independent of UI renders, and close/account changes abort both I/O/wait.
     for (const delay of [250, 500, 1000, 2000, 4000]) {
       if (response.delegation) return response.delegation;
       await this.wait(delay, signal); this.current();
@@ -97,5 +121,16 @@ export class AgentNetSharingTransport {
       if (signal.aborted) abort(); else signal.addEventListener('abort', abort, { once: true });
     });
   }
-  close(): void { this.closed = true; this.cached = null; this.controller?.abort(); }
+  invalidate(grant?: Pick<Delegation, 'id'> & { signature?: string; expiresAt?: number }): boolean {
+    const current = this.cached;
+    if (!current) return false;
+    if (grant) {
+      if (current.id !== grant.id) return false;
+      if (grant.signature !== undefined && current.signature !== grant.signature) return false;
+      if (grant.expiresAt !== undefined && current.expiresAt !== grant.expiresAt) return false;
+    }
+    this.cached = null;
+    return true;
+  }
+  close(): void { this.closed = true; this.cached = null; this.rateLimit = null; this.controller?.abort(); }
 }

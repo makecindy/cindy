@@ -1,17 +1,6 @@
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-/**
- * Android stall regression (v0.1.150): history page revisions carried `total_changes()`, a
- * connection-wide write counter, so any write anywhere (another task, usage accounting) made an
- * unchanged history look changed — phones re-projected pages and re-fetched expanded details on
- * every read, and the settled page cache missed while busy.
- *
- * Production entry: installHistorySessionWriteCounters (as connection setup calls it, after the
- * temp_store pragma) and readHistorySessionRevision over a real SQLite connection.
- * Minimal failure: write to task B, read task A's revision -> it changed.
- * Tier: unit (in-memory SQLite, same as cjkTempTriggersSurvival).
- */
 const h = vi.hoisted(() => ({ db: null as Database.Database | null }));
 vi.mock('../client/current', () => ({
   getCurrentDbClientSnapshot: () => ({
@@ -22,7 +11,7 @@ vi.mock('../client/current', () => ({
 }));
 
 import { installHistorySessionWriteCounters } from '../historySessionWrites';
-import { readHistorySessionRevision } from '../ipc/localHistoryViewReader';
+import { historyHiddenEditRevision, readHistorySessionRevision } from '../ipc/localHistoryViewReader';
 
 beforeEach(() => {
   const db = new Database(':memory:');
@@ -68,9 +57,30 @@ it('moves a task revision only for writes to that task, and falls back without t
     previous = next;
   }
 
-  // Changing temp_store drops TEMP objects (#3841): the revision must not freeze.
   db.exec('PRAGMA temp_store = FILE');
   const dropped = await readHistorySessionRevision('a');
   db.exec("INSERT INTO messages VALUES ('b3', 'b', 'other task')");
   expect(await readHistorySessionRevision('a')).not.toBe(dropped);
+});
+
+it('separates edits the outline cannot see from ordinary writes in the same task', async () => {
+  const db = h.db!;
+  const hidden = async () => historyHiddenEditRevision(await readHistorySessionRevision('a'));
+  expect(await hidden()).toBeUndefined();
+  installHistorySessionWriteCounters(db);
+  const tail = 'x'.repeat(96);
+  db.prepare("INSERT INTO messages VALUES ('long', 'a', ?)").run(`old ${tail}`);
+  const initial = await hidden();
+  expect(initial).toBeDefined();
+  const edit = (id: string, content: string) => db.prepare('UPDATE messages SET content = ? WHERE id = ?').run(content, id);
+  edit('long', `old ${tail}`);
+  edit('long', `older ${tail}`);
+  edit('a1', 'KEPT');
+  db.exec("INSERT INTO messages VALUES ('a2', 'a', 'new'); DELETE FROM messages WHERE id = 'a2'");
+  expect(await hidden()).toBe(initial);
+  edit('long', `newer ${tail}`);
+  const edited = await hidden();
+  expect(edited).not.toBe(initial);
+  edit('long', `改过的内容。${tail}`);
+  expect(await hidden()).not.toBe(edited);
 });

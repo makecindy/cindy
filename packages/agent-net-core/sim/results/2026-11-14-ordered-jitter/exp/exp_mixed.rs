@@ -1,14 +1,3 @@
-//! 大数据在传时夹着小请求，核心慢多少、小请求等多久（2026-11-14，会话层压测里跨地区一档比原来的 Device Link 慢）。
-//!
-//! 和会话层的用法一样：两端一直有零星小消息（每 500 毫秒各发 200 字节，走默认流）。B 回 A 一条大消息（普通流），
-//! 传的期间 A 每 100 毫秒发一个 64 字节的小请求，B 读到就回 64 字节。三种情况：
-//! - 单独：没有小请求；
-//! - 普通：小请求和回复走另开的普通优先级流（核心不进低排队模式）；
-//! - 交互：走交互优先级流（会话层的控制与交互通道，核心进低排队模式）。
-//! 大消息用时从 B 写入到 A 读完，小请求往返从 A 写入到 A 读完回复。
-//!
-//! 运行：`AGENT_NET_BULK_MIB=1 cargo test --profile sim -p agent-net-sim --test exp_mixed -- --nocapture`；
-//! `AGENT_NET_SEEDS=12` 跑种子 1–12（默认 4 个）。p99 是所有种子的小请求往返合在一起排的。
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
 
@@ -32,10 +21,8 @@ struct Net {
     order: u64,
     now: u64,
     next_tap: u64,
-    /// 每一端每条流还没写进连接的字节数：默认流、大消息流、小请求流。
     pending: [[u64; 3]; 2],
     streams: [[u32; 3]; 2],
-    /// 每一端从对端每条流读到的字节数。
     read: [[u64; 3]; 2],
 }
 
@@ -71,7 +58,6 @@ impl Net {
         }
         let chunk = [7u8; 4096];
         for side in 0..2 {
-            // 小请求先写：会话层也是先写控制通道。
             for lane in [2, 0, 1] {
                 while self.pending[side][lane] > 0 {
                     let n = self.peers[side].send_stream(now, self.streams[side][lane], &chunk[..4096.min(self.pending[side][lane] as usize)]) as u64;
@@ -134,7 +120,6 @@ impl Net {
         }
     }
 
-    /// B 回 A 一条 `bytes` 的大消息，期间 A 按 `mode` 发小请求。返回大消息用时和小请求往返（微秒）。
     fn transfer(&mut self, bytes: u64, mode: Mode) -> (u64, Vec<u64>) {
         let start = self.now;
         let target = self.read[0][1] + bytes;
@@ -154,7 +139,6 @@ impl Net {
             if done == 0 && self.read[0][1] >= target {
                 done = self.now - start;
             }
-            // B 读到一个请求就回一个。
             let requests = self.read[1][2] / REQUEST;
             self.pending[1][2] += (requests - requests_seen) * REQUEST;
             requests_seen = requests;

@@ -19,7 +19,6 @@ export function parseIssueHarness(value: unknown): IssueHarness | undefined {
   return value === 'Claude Code' || value === 'Codex' || value === 'Pi' || value === 'ACP' ? value : undefined;
 }
 
-/** Keep a custom model ID safe for a single Markdown environment line and the confirmation UI. */
 export function normalizeIssueModelId(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
   const normalized = value.trim().replace(/\s+/g, ' ').slice(0, ISSUE_MODEL_ID_MAX).trim();

@@ -1,4 +1,3 @@
-/** Cindy provider policies, consolidated from codex-proxy-host. Route selection stays in the host. */
 import { isPlainObject } from "../object";
 import { stripEmptyResponseMessage } from "./seed";
 import { resolveProviderCompatibilityProfile, type CompatibilityRoute } from '../profiles';
@@ -19,19 +18,12 @@ export type DeepSeekToolHistoryResult =
   | { kind: 'invalid' }
   | { kind: 'normalized'; body: Record<string, unknown> };
 
-/**
- * Complete an interleaved tool batch before developer messages for the verified
- * DeepSeek V4.1 Responses route. The host owns route selection and error delivery.
- * No item, field, reasoning content or media is altered; conversation boundaries
- * and incomplete or ambiguous batches are never crossed or guessed.
- */
 export function normalizeDeepSeekV41ToolHistory(
   body: Record<string, unknown>,
 ): DeepSeekToolHistoryResult {
   return normalizeInterleavedToolHistory(body, 'developer');
 }
 
-/** Kimi's bare model IDs are eligible only on its actual Chat endpoint. */
 export function normalizeKimiToolHistory(
   body: Record<string, unknown>,
   route: CompatibilityRoute,
@@ -41,8 +33,6 @@ export function normalizeKimiToolHistory(
   const profile = resolveProviderCompatibilityProfile(route);
   if (profile?.id !== 'kimi' && profile?.id !== 'kimi-code') return null;
   const result = normalizeInterleavedToolHistory(body, 'assistant');
-  // Incomplete/ambiguous histories remain intact for the upstream to validate.
-  // Never synthesize a result or borrow one across a user/reasoning boundary.
   return result.kind === 'normalized' ? result.body : null;
 }
 
@@ -139,13 +129,25 @@ export function responseToolCallId(item: unknown, output: boolean): string | nul
   return typeof item.call_id === 'string' && item.call_id.length > 0 ? item.call_id : null;
 }
 
-/**
- * Repair repeated Responses call IDs without changing valid histories. Calls and outputs are
- * paired by their order in `input`. When one call has several outputs (e.g. exec notify),
- * combine their contents in wire order rather than guessing which one is the final result.
- * Reused call IDs keep their ordered pairing. This is activated after a provider rejects the
- * history, then reused for subsequent requests in that thread.
- */
+function hasUnambiguousRepeatedToolKinds(input: unknown[], calls: number[], outputs: number[]): boolean {
+  const isCustom = (index: number) => {
+    const type = (input[index] as Record<string, unknown>).type;
+    return type === 'custom_tool_call' || type === 'custom_tool_call_output';
+  };
+  const firstCustom = isCustom(calls[0] ?? outputs[0]!);
+  if (!calls.some(index => isCustom(index) !== firstCustom)
+    && !outputs.some(index => isCustom(index) !== firstCustom)) return true;
+  if (calls.length !== outputs.length) return false;
+  const previousOutput = new Map<boolean, number>();
+  for (const [ordinal, call] of calls.entries()) {
+    const output = outputs[ordinal]!;
+    const custom = isCustom(call);
+    if (output <= call || isCustom(output) !== custom || call <= (previousOutput.get(custom) ?? -1)) return false;
+    previousOutput.set(custom, output);
+  }
+  return true;
+}
+
 export function normalizeRepeatedResponseToolCallIds(
   body: Record<string, unknown>,
 ): Record<string, unknown> | null {
@@ -167,17 +169,20 @@ export function normalizeRepeatedResponseToolCallIds(
   const removedOutputs = new Set<number>();
   const mergedOutputByIndex = new Map<number, string | unknown[]>();
 
+  for (const [callId, outputs] of outputsById) {
+    if (!callsById.has(callId) && outputs.length > 1 && !hasUnambiguousRepeatedToolKinds(input, [], outputs)) return null;
+  }
+
   for (const [callId, callIndexes] of callsById) {
     const outputIndexes = outputsById.get(callId) ?? [];
     if (callIndexes.length < 2 && outputIndexes.length < 2) continue;
+    if (!hasUnambiguousRepeatedToolKinds(input, callIndexes, outputIndexes)) return null;
 
     if (callIndexes.length === 1 && outputIndexes.length > 1) {
       const callIndex = callIndexes[0]!;
       const call = input[callIndex] as Record<string, unknown>;
       const expectedType = call.type === 'function_call' ? 'function_call_output' : 'custom_tool_call_output';
       const outputs = outputIndexes.map(index => input[index] as Record<string, unknown>);
-      // Only merge a proven single exchange. Malformed or pre-call results must
-      // not be silently discarded or attached to another invocation.
       if (outputIndexes.some(index => index <= callIndex) || outputs.some(item =>
         item.type !== expectedType || (typeof item.output !== 'string' && !Array.isArray(item.output)),
       )) return null;

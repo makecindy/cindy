@@ -1,8 +1,6 @@
 import { usePreventRemove } from 'expo-router/react-navigation';
 import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 
-/** Keep the originating editor mounted until the send owns its local snapshot.
- * Only the first departure is replayed, even when Back and a drawer tap race. */
 export function useSessionSendNavigation(scope: string) {
   const pending = useRef<{ leave?: () => void } | null>(null);
   const [activeScope, setActiveScope] = useState<string | null>(null);
@@ -12,7 +10,7 @@ export function useSessionSendNavigation(scope: string) {
   }, [scope]);
 
   const beginSendHandoff = useCallback(() => {
-    const handoff: { leave?: () => void } = {};
+    const handoff: { leave?: () => void } = { leave: pending.current?.leave };
     pending.current = handoff;
     setActiveScope(scope);
     return (replay = true) => {
@@ -30,7 +28,6 @@ export function useSessionSendNavigation(scope: string) {
     return true;
   }, []);
   usePreventRemove(activeScope === scope, ({ data, repeat }) => {
-    // Account resets must still invalidate the original send.
     if (data.action.type === 'RESET') {
       pending.current = null;
       setActiveScope(null);
@@ -40,4 +37,20 @@ export function useSessionSendNavigation(scope: string) {
     }
   });
   return { beginSendHandoff, deferSendNavigation };
+}
+
+export function useVoiceSendHandoff(
+  waiting: boolean,
+  beginSendHandoff: ReturnType<typeof useSessionSendNavigation>['beginSendHandoff'],
+) {
+  const finish = useRef<(() => void) | null>(null);
+  const end = useCallback(() => {
+    finish.current?.();
+    finish.current = null;
+  }, []);
+  useLayoutEffect(() => {
+    if (waiting) finish.current = beginSendHandoff();
+    else end();
+  }, [beginSendHandoff, end, waiting]);
+  useLayoutEffect(() => end, [end]);
 }

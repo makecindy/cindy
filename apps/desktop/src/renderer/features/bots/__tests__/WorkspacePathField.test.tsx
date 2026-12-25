@@ -1,8 +1,4 @@
 // @vitest-environment jsdom
-/**
- * Test value (#10568): verifies WorkspacePathField drive badge extraction, compact path display,
- * inline copy/open actions, and full/linked path popover presentation. Unit tier; jsdom.
- */
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {

@@ -1,16 +1,9 @@
-/**
- * rightSidebarTabs IPC handler unit tests —— 验证 list / ensure-singleton / upsert / close /
- * setActive / reorder 的正路径 + 关键错误码(RIGHT_SIDEBAR_TOO_MANY_TABS /
- * RIGHT_SIDEBAR_STATE_TOO_LARGE / NOT_FOUND / INVALID_PARAMS)。规则 14:main 业务必带测。
- *
- * 用 in-memory better-sqlite3 + drizzle 驱动真 SQL,避免 mock 整套 drizzle 链路。
- */
-
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { rightSidebarTabs, sessions } from '../../schema.js';
+import type { getDbClient } from '../../client/current.js';
 
 const h = vi.hoisted(() => ({
   db: null as ReturnType<typeof drizzle> | null,
@@ -36,11 +29,11 @@ vi.mock('../../client/current.js', () => ({
 }));
 
 import { registerRightSidebarTabsIpc } from '../rightSidebarTabs.desktop.js';
+import { createRightSidebarTabsService } from '../rightSidebarTabs.js';
 import { assertTrustedAppRendererEvent } from '../../../security/trustedAppRenderer.js';
 
 function createDb(): Database.Database {
   const sqlite = new Database(':memory:');
-  // 与 schema.ts 对齐(测试只需 sessions PK + right_sidebar_tabs 全列)
   sqlite.exec(`
     CREATE TABLE sessions (id TEXT PRIMARY KEY);
     CREATE TABLE right_sidebar_tabs (
@@ -91,6 +84,32 @@ describe('rightSidebarTabs IPC', () => {
     h.handlers.clear();
     createDb();
     registerRightSidebarTabsIpc();
+  });
+
+  it('requires trusted native context to close an active terminal tab', async () => {
+    const service = createRightSidebarTabsService({
+      getDb: () => h.db as unknown as ReturnType<typeof getDbClient>['drizzle'],
+      changed: () => {},
+    });
+    await service.upsert({ id: 'terminal-tab', sessionId: 's1', kind: 'terminal', position: 0,
+      state: { created: true, exited: null } });
+    await expect(service.close({ id: 'terminal-tab' }, { trustedNativeClient: false })).rejects.toThrow(/PERMISSION_DENIED/);
+    expect((await service.list({ sessionId: 's1' })).tabs).toHaveLength(1);
+    await expect(service.close({ id: 'terminal-tab' }, { trustedNativeClient: true })).resolves.toEqual({ ok: true });
+    expect((await service.list({ sessionId: 's1' })).tabs).toHaveLength(0);
+  });
+
+  it('rejects terminal close without trust regardless of legacy or renderer-supplied state', async () => {
+    const service = createRightSidebarTabsService({
+      getDb: () => h.db as unknown as ReturnType<typeof getDbClient>['drizzle'],
+      changed: () => {},
+    });
+    for (const [index, state] of [{ created: true }, { created: false }, { exited: {} }, 'not-json'].entries()) {
+      const id = 'terminal-' + index;
+      await service.upsert({ id, sessionId: 's1', kind: 'terminal', position: index, state });
+      await expect(service.close({ id }, { trustedNativeClient: false })).rejects.toThrow(/PERMISSION_DENIED/);
+      await expect(service.close({ id })).rejects.toThrow(/PERMISSION_DENIED/);
+    }
   });
 
   it('rejects every read and write handler before parsing untrusted payloads', async () => {
@@ -386,7 +405,6 @@ describe('rightSidebarTabs IPC', () => {
       await invoke('local-db:right-sidebar-tabs:setActive', { sessionId: 's1', id: 't2' });
       const r2 = await invoke<ListResp>('local-db:right-sidebar-tabs:list', { sessionId: 's1' });
       expect(r2.activeTabId).toBe('t2');
-      // 同 session 最多 1 行 is_active=true
       expect(r2.tabs.filter((t) => t.isActive)).toHaveLength(1);
     });
 

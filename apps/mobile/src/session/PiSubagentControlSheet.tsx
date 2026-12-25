@@ -7,7 +7,18 @@ import { Text, TextInput } from '@/components/AppText';
 import { ErrorNotice } from '@/components/ErrorNotice';
 import { MainWindowActionButton, MainWindowOptionButton } from '@/components/MobilePrimitives';
 import { useAuth } from '@/auth/AuthContext';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import {
+  getMobileAuthOwner,
+  isMobileAuthOwnerCurrent,
+  subscribeMobileAuthOwner,
+  type MobileAuthOwnerGeneration,
+} from '@/auth/authOwnerGeneration';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
+import {
+  getActiveSelfHostedRelay,
+  getSelfHostedRelayRouteGeneration,
+  subscribeSelfHostedRelayRoute,
+} from '@/device-link/selfHostedRelayRouting';
 import {
   controlPiSubagent,
   piSubagentAvailableActions,
@@ -17,10 +28,120 @@ import {
   type SubagentDetailTarget,
 } from '@/device-link/piSubagentControl';
 import { fontWeight, lineHeight, radius, spacing, typeScale, useThemedStyles, type ThemeColors } from '@/theme';
+import { coldStartRelayKey } from './mobileColdStartCache';
 import { SubagentConversation } from './SubagentConversation';
 import { CompanionSheet } from './CompanionSheet';
 
 const POLL_MS = 1_000;
+const MAX_SUBAGENT_SHEET_CACHE = 32;
+const TERMINAL_RUN_STATUSES = new Set(['completed', 'failed', 'stopped']);
+
+interface SubagentPosition {
+  run: string;
+  cursor?: string;
+  revision?: string;
+  finished?: number | string;
+}
+
+interface CachedSubagentSheetEntry {
+  run: SubagentRunDetail;
+  entries: SubagentTranscriptEntry[];
+  hasMore: boolean;
+  position: SubagentPosition | null;
+}
+
+interface SubagentSheetCacheScope {
+  owner: MobileAuthOwnerGeneration;
+  relayKey: string;
+  relayGeneration: number;
+}
+
+const subagentSheetCache = new Map<string, CachedSubagentSheetEntry>();
+
+export function clearPiSubagentSheetCache(): void {
+  subagentSheetCache.clear();
+}
+
+function captureSubagentCacheScope(): SubagentSheetCacheScope | null {
+  const owner = getMobileAuthOwner();
+  if (owner.switching || !owner.accountKey.trim()) return null;
+  return {
+    owner,
+    relayKey: coldStartRelayKey(getActiveSelfHostedRelay()),
+    relayGeneration: getSelfHostedRelayRouteGeneration(),
+  };
+}
+
+function isSubagentCacheScopeCurrent(scope: SubagentSheetCacheScope | null): scope is SubagentSheetCacheScope {
+  if (!scope) return false;
+  return (
+    isMobileAuthOwnerCurrent(scope.owner)
+    && coldStartRelayKey(getActiveSelfHostedRelay()) === scope.relayKey
+    && getSelfHostedRelayRouteGeneration() === scope.relayGeneration
+  );
+}
+
+function subagentCacheKey(
+  scope: SubagentSheetCacheScope,
+  accountGeneration: number,
+  target: SubagentDetailTarget,
+): string {
+  return JSON.stringify([
+    scope.owner.accountKey,
+    scope.owner.generation,
+    scope.relayKey,
+    scope.relayGeneration,
+    accountGeneration,
+    target.deviceId,
+    target.sessionId,
+    target.provider,
+    target.runIdOrAlias,
+  ]);
+}
+
+function getCachedSubagentEntry(
+  accountGeneration: number,
+  target: SubagentDetailTarget,
+): CachedSubagentSheetEntry | null {
+  const scope = captureSubagentCacheScope();
+  if (!scope) return null;
+  const key = subagentCacheKey(scope, accountGeneration, target);
+  const entry = subagentSheetCache.get(key);
+  if (!entry) return null;
+  subagentSheetCache.delete(key);
+  subagentSheetCache.set(key, entry);
+  return entry;
+}
+
+function putCachedSubagentEntry(
+  scope: SubagentSheetCacheScope | null,
+  accountGeneration: number,
+  target: SubagentDetailTarget,
+  entry: CachedSubagentSheetEntry,
+): void {
+  if (!isSubagentCacheScopeCurrent(scope)) return;
+  const key = subagentCacheKey(scope, accountGeneration, target);
+  subagentSheetCache.delete(key);
+  subagentSheetCache.set(key, {
+    run: entry.run,
+    entries: [...entry.entries],
+    hasMore: entry.hasMore,
+    position: entry.position ? { ...entry.position } : null,
+  });
+  while (subagentSheetCache.size > MAX_SUBAGENT_SHEET_CACHE) {
+    const oldest = subagentSheetCache.keys().next().value;
+    if (oldest === undefined) return;
+    subagentSheetCache.delete(oldest);
+  }
+}
+
+subscribeMobileAuthOwner(() => {
+  clearPiSubagentSheetCache();
+});
+
+subscribeSelfHostedRelayRoute(() => {
+  clearPiSubagentSheetCache();
+});
 
 function currentChild(run: SubagentRunDetail, selectedChildId: string | null): SubagentChildRun | undefined {
   const children = run.children ?? [];
@@ -38,19 +159,24 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
 }) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
-  const { invoke } = useDeviceLink(target.deviceId);
+  const { invoke } = useDeviceLinkActions();
   const { accountGeneration } = useAuth();
-  const [run, setRun] = useState<SubagentRunDetail | null>(null);
-  const [loading, setLoading] = useState(true);
+  const initialCached = getCachedSubagentEntry(accountGeneration, target);
+  const [run, setRun] = useState<SubagentRunDetail | null>(() => initialCached?.run ?? null);
+  const [loading, setLoading] = useState(() => !initialCached);
   const [loadError, setLoadError] = useState<'upgrade' | 'failed' | null>(null);
   const [error, setError] = useState<'upgrade' | 'failed' | 'stopUnsupported' | 'stopUnreachable' | null>(null);
   const [busy, setBusy] = useState(false);
   const [foreground, setForeground] = useState(AppState.currentState === 'active');
   const [selectedChildId, setSelectedChildId] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const [entries, setEntries] = useState<SubagentTranscriptEntry[]>([]);
-  const [hasMore, setHasMore] = useState(false);
-  const position = useRef<{ run: string; cursor?: string; revision?: string; finished?: number | string } | null>(null);
+  const [entries, setEntries] = useState<SubagentTranscriptEntry[]>(() => initialCached?.entries ?? []);
+  const [hasMore, setHasMore] = useState(() => initialCached?.hasMore ?? false);
+  const entriesRef = useRef<SubagentTranscriptEntry[]>(entries);
+  entriesRef.current = entries;
+  const hasMoreRef = useRef(hasMore);
+  hasMoreRef.current = hasMore;
+  const position = useRef<SubagentPosition | null>(initialCached?.position ? { ...initialCached.position } : null);
   const scope = useRef(0);
   const alive = useRef(false);
   const busyRef = useRef(false);
@@ -71,6 +197,7 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
       return afterCurrent ? active.promise.then(() => isCurrent() ? read(false) : undefined) : active.promise;
     }
     const epoch = readEpoch.current;
+    const cacheScope = captureSubagentCacheScope();
     const promise = (async () => {
       try {
         const detail = await readSubagentDetail(invoke, target, () => {
@@ -83,16 +210,34 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
           position.current = null;
           setEntries([]);
           setHasMore(false);
+          if (detail) {
+            putCachedSubagentEntry(cacheScope, accountGeneration, target, {
+              run: detail,
+              entries: [],
+              hasMore: false,
+              position: null,
+            });
+          }
           return;
         }
         const previous = position.current?.run === detail.id ? position.current : null;
         const revision = detail.transcriptRevision;
+        const isTerminal = TERMINAL_RUN_STATUSES.has(detail.status);
         const settled = revision ?? (detail.status !== 'running' ? detail.updatedAt : undefined);
-        if (previous?.finished !== undefined && previous.finished === settled) {
+        if (
+          previous?.finished !== undefined
+          && previous.finished === settled
+          && (!isTerminal || revision === undefined || previous.revision === revision || previous.finished === revision)
+        ) {
           setLoadError(null);
+          putCachedSubagentEntry(cacheScope, accountGeneration, target, {
+            run: detail,
+            entries: entriesRef.current,
+            hasMore: hasMoreRef.current,
+            position: previous,
+          });
           return;
         }
-        // Finish paging the current snapshot before starting one for an in-place edit.
         const restart = revision !== undefined && previous?.finished !== undefined;
         const cursor = restart ? undefined : previous?.cursor;
         const pageRevision = cursor ? previous?.revision : revision;
@@ -104,26 +249,46 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
         if (!isCurrent() || epoch !== readEpoch.current) return;
         setLoadError(null);
         if (page.supported && Array.isArray(page.entries)) {
-          setEntries(current => {
-            if (detail.provider === 'acp' || detail.provider === 'codex') {
-              const byId = new Map((cursor ? current : []).map(entry => [entry.id, entry]));
-              for (const entry of page.entries) byId.set(entry.id, entry);
-              return Array.from(byId.values()).sort((a, b) => a.sequence - b.sequence);
-            }
-            if (!cursor) return page.entries;
+          const current = entriesRef.current;
+          let nextEntries: SubagentTranscriptEntry[];
+          if (detail.provider === 'acp' || detail.provider === 'codex') {
+            const byId = new Map((cursor ? current : []).map(entry => [entry.id, entry]));
+            for (const entry of page.entries) byId.set(entry.id, entry);
+            nextEntries = Array.from(byId.values()).sort((a, b) => a.sequence - b.sequence);
+          } else if (!cursor) {
+            nextEntries = page.entries;
+          } else {
             const seen = new Set(current.map(entry => entry.id));
             const added = page.entries.filter(entry => !seen.has(entry.id));
-            return added.length ? [...current, ...added] : current;
-          });
-          setHasMore(Boolean(page.nextCursor));
-          position.current = {
-            run: detail.id, cursor: page.nextCursor ?? page.tailCursor, revision: pageRevision,
+            nextEntries = added.length ? [...current, ...added] : current;
+          }
+          entriesRef.current = nextEntries;
+          setEntries(nextEntries);
+          const nextHasMore = Boolean(page.nextCursor);
+          setHasMore(nextHasMore);
+          const nextPosition: SubagentPosition = {
+            run: detail.id,
+            cursor: page.nextCursor ?? page.tailCursor,
+            revision: pageRevision,
             finished: page.nextCursor ? undefined : pageRevision ?? settled,
           };
+          position.current = nextPosition;
+          putCachedSubagentEntry(cacheScope, accountGeneration, target, {
+            run: detail,
+            entries: nextEntries,
+            hasMore: nextHasMore,
+            position: nextPosition,
+          });
         } else if (page.supported === false) {
           position.current = null;
           setEntries([]);
           setHasMore(false);
+          putCachedSubagentEntry(cacheScope, accountGeneration, target, {
+            run: detail,
+            entries: [],
+            hasMore: false,
+            position: null,
+          });
         }
       } catch (cause) {
         if (isCurrent() && readEpoch.current === epoch) {
@@ -141,14 +306,23 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
       if (inFlightRead.current?.promise === promise) inFlightRead.current = null;
     });
     return promise;
-  }, [invoke, target]);
+  }, [accountGeneration, invoke, target]);
 
   useEffect(() => {
-    position.current = null;
-    setEntries([]);
-    setHasMore(false);
-    setRun(null);
-    setLoading(true);
+    const cached = getCachedSubagentEntry(accountGeneration, target);
+    if (cached) {
+      position.current = cached.position ? { ...cached.position } : null;
+      setEntries(cached.entries);
+      setHasMore(cached.hasMore);
+      setRun(cached.run);
+      setLoading(false);
+    } else {
+      position.current = null;
+      setEntries([]);
+      setHasMore(false);
+      setRun(null);
+      setLoading(true);
+    }
     setLoadError(null);
     setError(null);
     setSelectedChildId(null);
@@ -158,8 +332,9 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
     scope.current++;
     alive.current = visible && foreground;
     if (!visible || !foreground) return () => { alive.current = false; scope.current++; };
-    setLoading(true);
-    // Chained reads keep one request in flight and stop when the sheet closes.
+    if (!getCachedSubagentEntry(accountGeneration, target)) {
+      setLoading(true);
+    }
     let timer: ReturnType<typeof setTimeout> | undefined;
     let cancelled = false;
     const poll = async () => {
@@ -177,6 +352,8 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
   }, [visible, foreground, target.provider, target.deviceId, target.sessionId, target.runIdOrAlias, accountGeneration, read]);
 
   const child = run ? currentChild(run, selectedChildId) : undefined;
+  const recordedModel = run?.provider === 'pi' ? child?.model : undefined;
+  const childModel = typeof recordedModel === 'string' ? recordedModel.trim() : '';
   const actions = run?.provider === 'pi' ? piSubagentAvailableActions(run, child, parentIsPi) : null;
   const draftKey = child?.id ?? 'all';
   const draft = drafts[draftKey] ?? '';
@@ -204,7 +381,6 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
       }
       readEpoch.current++;
       if (action !== 'stop') setDrafts(current => ({ ...current, [draftKey]: '' }));
-      // No optimistic stopped status: the data-owning device supplies the next state.
       await read(true);
     } catch (cause) {
       if (isCurrent()) {
@@ -250,6 +426,9 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
             onPress={() => setSelectedChildId(option.id)} testID="piSubagent.child" />)}
         </View> : null}
         {child ? <Text style={styles.note}>{t(child.status === 'unknown' ? 'settings.updateInfo.unknown' : `message.piSubagentControl.status.${child.status}`)}</Text> : null}
+        <Text selectable style={styles.note} testID="piSubagent.model">
+          {`${t('message.systemCard.modelLabel')}: ${childModel || t('message.usageCost.unknownModel')}`}
+        </Text>
         <SubagentConversation entries={visibleEntries} assignment={child?.task || run.description} result={result ?? undefined} renderMessage={renderMessage} />
         {hasMore ? <MainWindowActionButton action={{ label: t('devices.glance.showMore'), onPress: () => void read(true) }} /> : null}
         {actions?.followUp || actions?.resume ? <>

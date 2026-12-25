@@ -83,6 +83,48 @@ describe('host settings CAS and pure inspection', () => {
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
+  it('leaves a preexisting temporary symlink and its target untouched', async () => {
+    const { dir, file, store } = createTempStore();
+    try {
+      const target = path.join(dir, 'target');
+      fs.mkdirSync(target);
+      const sentinel = path.join(target, 'sentinel');
+      fs.writeFileSync(sentinel, 'keep');
+      fs.symlinkSync(target, file + '.tmp', 'junction');
+      await store.updateAtomic(() => ({ limit: 9 }));
+      expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ limit: 9 });
+      expect(fs.readFileSync(sentinel, 'utf8')).toBe('keep');
+      expect(fs.lstatSync(file + '.tmp').isSymbolicLink()).toBe(true);
+      expect(fs.realpathSync(file + '.tmp')).toBe(fs.realpathSync(target));
+      expect(fs.readdirSync(dir).sort()).toEqual(['settings.json', 'settings.json.tmp', 'target']);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it.each(['commitAtomic', 'updateAtomic'] as const)('%s rolls back its reservation and leaves the previous file when replacement fails', async (entry) => {
+    const { dir, file, store } = createTempStore();
+    fs.writeFileSync(file, '{"limit":7}');
+    const undo = vi.fn();
+    const prepareWrite = vi.fn(() => undo);
+    const rename = fs.renameSync;
+    const fault = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+      if (to === file) {
+        expect(prepareWrite).toHaveBeenCalledOnce();
+        throw Object.assign(new Error('replacement failed'), { code: 'EIO' });
+      }
+      return rename(from, to);
+    });
+    try {
+      const publish = async (write: () => void) => { write(); };
+      const pending = entry === 'commitAtomic'
+        ? store.commitAtomic(() => ({ set: { limit: 9 }, prepareWrite }), { coordinatePublish: publish })
+        : store.updateAtomic(() => ({ limit: 9 }), { publishLocked: publish, prepareWrite });
+      await expect(pending).rejects.toThrow('replacement failed');
+      expect(undo).toHaveBeenCalledOnce();
+      expect(fs.readFileSync(file, 'utf8')).toBe('{"limit":7}');
+      expect(fs.readdirSync(dir)).toEqual(['settings.json']);
+    } finally { fault.mockRestore(); fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
   it('keeps explicit default values and clears individual keys with same-lock CAS', async () => {
     const first = createTempStore();
     const second = createTempStore(first);
@@ -354,6 +396,26 @@ describe('createOverrideSettingsFile', () => {
     }
   });
 
+  it('compacts an oversized atomic commit only when explicitly requested', async () => {
+    const original = JSON.stringify({ enabled: false });
+    const nested = { a: 1, b: 2 };
+    const compact = JSON.stringify({ enabled: false, nested });
+    const { dir, file, store } = createTempStore(undefined, { maxBytes: Buffer.byteLength(compact) });
+    try {
+      fs.writeFileSync(file, original);
+      await expect(store.commitAtomic({ set: { nested } })).rejects.toThrow(/byte limit/);
+      expect(fs.readFileSync(file, 'utf8')).toBe(original);
+
+      await store.commitAtomic({ set: { nested } }, { compactIfOversized: true });
+      expect(fs.readFileSync(file, 'utf8')).toBe(compact);
+
+      await store.commitAtomic({ clear: ['nested'] }, { compactIfOversized: true });
+      expect(fs.readFileSync(file, 'utf8')).toBe(JSON.stringify({ enabled: false }, null, 2));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('reuses the initial stat snapshot when caching a readable file', () => {
     const { dir, file, store } = createTempStore();
     const statSync = vi.spyOn(fs, 'statSync');
@@ -439,26 +501,21 @@ describe('createOverrideSettingsFile', () => {
   it('invalidateIfChanged reloads after external file edits and is a no-op otherwise', () => {
     const { dir, file, store } = createTempStore();
     try {
-      // 初始:文件不存在,缓存默认态。
       expect(store.read().limit).toBe(5);
 
-      // 外部写入(模拟用户手改文件)→ 失效 → 现读到新值。
       fs.writeFileSync(file, JSON.stringify({ limit: 9 }), 'utf-8');
       store.invalidateIfChanged();
       expect(store.read().limit).toBe(9);
 
-      // 文件没变 → no-op(仍读到同一份,不炸不重置)。
       store.invalidateIfChanged();
       expect(store.read().limit).toBe(9);
 
-      // 外部再改,mtime 强制前移(防同毫秒粒度误判"没变")。
       fs.writeFileSync(file, JSON.stringify({ limit: 3 }), 'utf-8');
       const future = new Date(Date.now() + 5_000);
       fs.utimesSync(file, future, future);
       store.invalidateIfChanged();
       expect(store.read().limit).toBe(3);
 
-      // 外部删除文件 → 失效 → 回到默认态。
       fs.rmSync(file);
       store.invalidateIfChanged();
       expect(store.read().limit).toBe(5);
@@ -468,8 +525,6 @@ describe('createOverrideSettingsFile', () => {
     }
   });
 
-  // Unit: real settings reads/writes. Repeated ordinary reads used to stat on every call.
-  // Minimal input: one file, an external replacement, then a local write and same-path owner change.
   it('bounds opted-in file checks without delaying strict reads, local writes or owner changes', () => {
     let owner = 'owner:1';
     let now = 1_000_000;
@@ -493,7 +548,7 @@ describe('createOverrideSettingsFile', () => {
       store.invalidateIfChanged(60_000);
       expect(store.read().limit).toBe(9);
       replace(11);
-      store.invalidateIfChanged(); // Uncached callers explicitly bypass the window.
+      store.invalidateIfChanged();
       expect(store.read().limit).toBe(11);
       store.writePatch({ limit: 13 });
       store.invalidateIfChanged(60_000);
@@ -502,7 +557,7 @@ describe('createOverrideSettingsFile', () => {
       owner = 'owner:2';
       store.invalidateIfChanged(60_000);
       expect(store.read().limit).toBe(17);
-      now -= 120_000; // A backwards wall-clock jump cannot extend the cache.
+      now -= 120_000;
       replace(19);
       store.invalidateIfChanged(60_000);
       expect(store.read().limit).toBe(19);
@@ -531,7 +586,6 @@ describe('createOverrideSettingsFile', () => {
     const first = createTempStore();
     const second = createTempStore({ dir: first.dir, file: first.file });
     try {
-      // 两个实例都先缓存同一份旧状态，复现共享 userData 的并发读改写窗口。
       expect(first.store.read()).toEqual(DEFAULTS);
       expect(second.store.read()).toEqual(DEFAULTS);
 
@@ -550,9 +604,6 @@ describe('createOverrideSettingsFile', () => {
     }
   });
 
-  // Unit: real atomic writers. Previously updateAtomic/writePatchAtomic invalidated
-  // unconditionally inside the lock (forcing readFileSync + "settings loaded" on every
-  // call) and writePatch rewrote unchanged/empty overrides to disk.
   it('reuses unchanged cache inside atomic locks, skips no-op writes, and still reloads external updates', async () => {
     const first = createTempStore();
     const second = createTempStore({ dir: first.dir, file: first.file });
@@ -568,7 +619,6 @@ describe('createOverrideSettingsFile', () => {
       readFile.mockClear();
       writeFile.mockClear();
 
-      // Returning null or an unchanged/empty patch with unchanged disk identity must not reload or rewrite.
       expect(await first.store.updateAtomic(() => null)).toMatchObject({ limit: 8 });
       expect(await first.store.updateAtomic(() => ({}))).toMatchObject({ limit: 8 });
       expect(await first.store.updateAtomic(() => ({ limit: 8 }))).toMatchObject({ limit: 8 });
@@ -578,7 +628,6 @@ describe('createOverrideSettingsFile', () => {
       expect(first.log.info).not.toHaveBeenCalled();
       expect(listener).not.toHaveBeenCalled();
 
-      // Another instance's atomic replacement changes file identity and must still be observed under lock.
       await second.store.writePatchAtomic({ enabled: false });
       const updated = await first.store.updateAtomic(({ value }) => ({ limit: value.limit + 1 }));
       expect(updated).toMatchObject({ enabled: false, limit: 9 });
@@ -596,8 +645,6 @@ describe('createOverrideSettingsFile', () => {
     }
   });
 
-  // Review P1: revoking read permission on an already-cached file must invalidate
-  // the cache inside atomic locks so preserveUnreadableFile refuses to overwrite it.
   it('invalidates cached state and refuses atomic writes when read permission is revoked', async () => {
     const { dir, file, store } = createTempStore(undefined, { preserveUnreadableFile: true });
     let chmodApplied = false;
@@ -605,7 +652,6 @@ describe('createOverrideSettingsFile', () => {
       await store.writePatchAtomic({ limit: 8 });
       const before = fs.readFileSync(file, 'utf-8');
 
-      // Capability probe: on non-root POSIX, chmod 000 genuinely blocks reads without changing mtime/size.
       let realChmodBlocksRead = false;
       if (process.platform !== 'win32') {
         try {
@@ -632,7 +678,6 @@ describe('createOverrideSettingsFile', () => {
           fs.chmodSync(file, 0o600);
           chmodApplied = false;
         }
-        // Cross-platform fallback (Windows / root): simulate revoked read permission via accessSync + readFileSync EACCES.
         const origAccess = fs.accessSync.bind(fs);
         const origRead = fs.readFileSync.bind(fs);
         const eacces = () => Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
@@ -655,14 +700,12 @@ describe('createOverrideSettingsFile', () => {
       }
     } finally {
       if (chmodApplied) {
-        try { fs.chmodSync(file, 0o600); } catch { /* ignore */ }
+        try { fs.chmodSync(file, 0o600); } catch { }
       }
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 
-  // Regression: sortObjectKeys used `{}` so adding/modifying an own '__proto__' key
-  // was invisible to isEqual() and writePatch() skipped persisting it.
   it('persists changes to own __proto__ keys instead of treating them as no-op writes', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-override-proto-'));
     const file = path.join(dir, 'proto.json');
@@ -691,10 +734,6 @@ describe('createOverrideSettingsFile', () => {
   });
 });
 
-/**
- * The process-wide default (setPreserveUnreadableSettingsFilesByDefault): the desktop never sets
- * it; the Host sets it at boot. Stores without their own preserveUnreadableFile follow it.
- */
 describe('the process-wide default for unreadable settings files', () => {
   afterEach(() => setPreserveUnreadableSettingsFilesByDefault(false));
   const malformed = '{"limit":private-settings-sentinel}';
@@ -764,5 +803,70 @@ describe('the process-wide default for unreadable settings files', () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('locked settings publication', () => {
+  it.each(['commitAtomic', 'updateAtomic'] as const)('%s reserves only inside publication and keeps the reservation once the file is published', async (entry) => {
+    const { dir, file, store } = createTempStore();
+    const undo = vi.fn();
+    const prepareWrite = vi.fn(() => undo);
+    const save = (patch: Partial<TestSettings>, publish: (write: () => void) => Promise<void>) =>
+      entry === 'commitAtomic'
+        ? store.commitAtomic(() => ({ set: patch, prepareWrite }), { coordinatePublish: publish })
+        : store.updateAtomic(() => patch, { prepareWrite, publishLocked: publish });
+    try {
+      await save({}, async write => { write(); });
+      expect(prepareWrite).not.toHaveBeenCalled();
+      let late!: () => void;
+      await expect(save({ limit: 9 }, async write => { late = write; })).rejects.toThrow();
+      expect(late).toThrow();
+      expect(prepareWrite).not.toHaveBeenCalled();
+      expect(fs.existsSync(file)).toBe(false);
+      await expect(save({ limit: 9 }, async write => {
+        expect(prepareWrite).not.toHaveBeenCalled();
+        write();
+        throw new Error('coordinator failed after publication');
+      })).rejects.toThrow('coordinator failed after publication');
+      expect(prepareWrite).toHaveBeenCalledOnce();
+      expect(undo).not.toHaveBeenCalled();
+      expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ limit: 9 });
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('cannot run a missing, late or replayed publication outside the original lock', async () => {
+    const { dir, file, store } = createTempStore();
+    const edit = vi.fn(() => ({ limit: 9 }));
+    try {
+      let late!: () => void;
+      await expect(store.updateAtomic(edit, {
+        publishLocked: async write => { late = write; },
+      })).rejects.toThrow('Missing settings publication');
+      expect(late).toThrow('Expired settings publication');
+      expect(edit).not.toHaveBeenCalled();
+      expect(fs.existsSync(file)).toBe(false);
+      await store.updateAtomic(edit, {
+        publishLocked: async write => {
+          expect(fs.existsSync(file + '.lock')).toBe(true);
+          write();
+          expect(write).toThrow('Expired settings publication');
+        },
+      });
+      expect(edit).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ limit: 9 });
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('rejects a settings scope replacement during authorization before invoking the updater', async () => {
+    let scope = 'a';
+    const { dir, file, store } = createTempStore(undefined, { scopeKey: () => scope });
+    const edit = vi.fn(() => ({ limit: 9 }));
+    try {
+      await expect(store.updateAtomic(edit, {
+        publishLocked: async write => { scope = 'b'; write(); },
+      })).rejects.toThrow('scope changed');
+      expect(edit).not.toHaveBeenCalled();
+      expect(fs.existsSync(file)).toBe(false);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 });

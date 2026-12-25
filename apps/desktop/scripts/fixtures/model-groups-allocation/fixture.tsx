@@ -4,9 +4,6 @@ import { ProviderAllocationRows } from '../../../src/renderer/components/setting
 import { ProviderOpenerContext } from '../../../src/renderer/components/settings/ProviderLink';
 import type { ProviderView } from '@cindy/model-providers';
 
-// One built-in provider whose account pool holds two accounts, one of them not verified right now (so the provider
-// reports fewer verified logins than accounts), one grouped across three computers, and a plugin engine with two
-// accounts of its own.
 const local = [{
   id: 'anthropic', name: 'Anthropic', source: 'builtin', agents: ['claude-code'], auth: { method: 'oauth' }, connected: true,
   routing: { 'claude-code': {} }, models: { 'claude-code': [] }, subscriptionAccountPool: 'anthropic', subscriptionAccountKeys: undefined,
@@ -48,7 +45,6 @@ void mountPage({
   },
   render: () => (
     <main className="mx-auto w-full max-w-[760px] p-6">
-      {/* The provider page hands down how to open a provider; here it only records the call. */}
       <ProviderOpenerContext.Provider value={(source) => () => { calls.opened.push(source.providerId); }}>
         <SettingsCard><ProviderAllocationRows config={{ routes: [] }} /></SettingsCard>
       </ProviderOpenerContext.Provider>

@@ -93,7 +93,6 @@ vi.mock('../sourceContent.js', async (importOriginal) => ({
   snapshotContent: async () => h.tree,
 }));
 vi.mock('../versionStore.js', () => ({ hasPublishedPersonalVersionCommit: () => false }));
-// No installed original is known here: Sync follows the latest version as before.
 vi.mock('../versionStartup.js', () => ({
   describeOriginalVersion: () => {
     throw new Error('unknown original');
@@ -280,7 +279,6 @@ beforeEach(() => {
     }
     if (args[0] === 'status') return h.dirty ? ' M preserve-user-edit.txt' : '';
     if (args[0] === 'merge-base') return '';
-    // The sync target is fetched before it is compared or used.
     if (args[0] === 'fetch') return '';
     if (args[0] === 'update-ref') {
       if (args[1] === '-d') h.refs.delete(args[2]);
@@ -313,7 +311,6 @@ it.each(['dev', 'beta', 'release'] as const)(
       ref,
       upstreamCommit: 'f'.repeat(40),
     });
-    // Settings now names the official version the personal version is on.
     expect(h.recordRef).toHaveBeenCalledWith(expect.any(String), ref);
     const api = 'https://api.github.com/repos/makecindy/cindy';
     expect(h.fetch.mock.calls.map(([url]) => url)).toEqual([
@@ -326,7 +323,6 @@ it.each(['dev', 'beta', 'release'] as const)(
 );
 it('keeps an operation with its account across a new sign-in of the same account', async () => {
   const id = '12345678-1234-1234-1234-123456789abc';
-  // Written by an older client with the session generation in the owner.
   h.saved = JSON.stringify({
     state: {
       id,
@@ -348,7 +344,6 @@ it('keeps an operation with its account across a new sign-in of the same account
   h.current = 'cloud:user-2:3';
   configureUpstreamMerge(() => false);
   expect(h.projected).toMatchObject({ id, ownedByAnotherAccount: true });
-  // A stable owner is read back as it is, also when the account id is a number.
   h.saved = JSON.stringify({ ...JSON.parse(h.saved!), sessionOwner: 'cloud:12345' });
   h.current = 'cloud:12345:7';
   configureUpstreamMerge(() => false);

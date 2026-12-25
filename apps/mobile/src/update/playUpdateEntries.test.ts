@@ -11,7 +11,6 @@ const mocks = vi.hoisted(() => ({
   cleanup: null as (() => void) | null,
 }));
 
-// Exercise the update hooks' real effects and callbacks without rendering the full app.
 vi.mock('react', () => ({
   useCallback: (callback: unknown) => callback,
   useRef: (value: unknown) => ({ current: value }),
@@ -87,8 +86,6 @@ afterEach(() => {
 });
 
 describe('Google Play update entry points', () => {
-  // PR #6977: root channel cleanup must also own transfers started by resume.
-  // Existing checks only blocked late manifests, not an already-started download.
   it('cancels a resume download on channel change even when the next channel has no update', async () => {
     mocks.playInstall.mockReturnValue(false);
     useBundleUpdatePrompt({ auto: true, channel: 'canary' });

@@ -3,7 +3,6 @@ import type {
   DbMigrationStartupProgress,
 } from '../../shared/localDbMigration';
 
-/** Minimum interval between backup byte updates when integer progress has not advanced. */
 const PROGRESS_EMIT_THROTTLE_MS = 150;
 
 type ProgressListener = (progress: DbMigrationStartupProgress | null) => void;
@@ -11,6 +10,7 @@ type ProgressListener = (progress: DbMigrationStartupProgress | null) => void;
 export interface BeginDbMigrationStartupProgressOptions {
   totalBytes: number;
   totalMigrations: number;
+  initialPhase?: DbMigrationStartupPhase;
   now?: () => number;
 }
 
@@ -47,7 +47,6 @@ function emit(progress: DbMigrationStartupProgress | null): void {
     try {
       listener(progress ? { ...progress } : null);
     } catch {
-      // Presentation listeners must never interfere with database migration.
     }
   }
 }
@@ -59,10 +58,11 @@ export function beginDbMigrationStartupProgress(
   const startedAt = now();
   const totalBytes = Math.max(0, Math.round(options.totalBytes));
   const totalMigrations = Math.max(1, Math.round(options.totalMigrations));
+  const initialPhase = options.initialPhase ?? 'backing-up';
 
   const job: ActiveMigrationJob = {
     state: {
-      phase: 'backing-up',
+      phase: initialPhase,
       progress: 0,
       copiedBytes: 0,
       totalBytes,
@@ -73,7 +73,7 @@ export function beginDbMigrationStartupProgress(
     },
     lastEmittedAt: startedAt,
     lastEmittedProgress: 0,
-    lastEmittedPhase: 'backing-up',
+    lastEmittedPhase: initialPhase,
     lastEmittedCompletedMigrations: 0,
   };
   activeJob = job;
@@ -86,8 +86,6 @@ export function beginDbMigrationStartupProgress(
     emit(job.state);
   };
 
-  // Always emit immediately from Main; small-DB anti-flicker delay lives in the
-  // renderer process so synchronous SQLite migrations on Main cannot starve it.
   publishCurrent(startedAt);
 
   let finished = false;
@@ -140,6 +138,11 @@ export function beginDbMigrationStartupProgress(
 
 export function getDbMigrationStartupProgress(): DbMigrationStartupProgress | null {
   return activeJob ? { ...activeJob.state } : null;
+}
+
+export function captureDbMigrationStartupReader(): typeof getDbMigrationStartupProgress {
+  const captured = activeJob;
+  return () => captured === activeJob ? getDbMigrationStartupProgress() : null;
 }
 
 export function hasDbMigrationStartupProgressListeners(): boolean {

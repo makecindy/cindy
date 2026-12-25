@@ -1,10 +1,3 @@
-/**
- * Consume a forge-pack ticket for Agent-initiated publishing.
- *
- * The order is deliberate: an account boundary must not burn a valid ticket;
- * after the one-shot consume, the captured owner must still match the current
- * session. Package id and bytes stay bound by the publisher pipeline itself.
- */
 import type { ActiveAppSession } from '../appSessionState.js';
 import type { ForgePackIntegrityTicket, ForgePackStagingController } from './forgePackStaging.js';
 

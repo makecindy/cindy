@@ -1,24 +1,3 @@
-/**
- * Browser capability benchmark — quantifies the token proxy (tool-result payload
- * size) for the "blind probing" baseline vs the new efficient primitives, on
- * public demo sites. NOT a unit test — launches a real headless Chrome (like
- * scripts/smoke.mjs) and hits the network.
- *
- * Run:  node --import tsx scripts/browser-capability-benchmark.mjs
- *   (or pnpm benchmark:browser)
- *
- * For each task it compares:
- *   baseline  = a full-page `snapshot` (what blind probing feeds the model)
- *   enhanced  = a targeted `extract` (just the fields the task needs)
- * and reports the character count (≈ tokens/4) reduction. A report JSON is
- * written under os.tmpdir()/xdt-browser-capability-benchmark/.
- *
- * The recipe/network paths additionally collapse round-trips; this harness
- * focuses on the payload-size axis because it is the dominant, deterministic
- * token driver and is measurable without a live agent session. Full
- * agent-session cache-hit-rate comparison is a manual run in the app
- * (see upstream/MAINTAINING.md).
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -26,7 +5,6 @@ import path from 'node:path';
 import { createBrowserControlRuntime } from '../packages/browser-control-runtime/src/runtime.ts';
 import { buildExtractFnSource } from '../packages/lizi-mcps/src/browser/extract.ts';
 
-/** Tasks: a demo URL + the targeted extract spec the task actually needs. */
 const TASKS = [
   {
     name: 'books.toscrape.com — list books',

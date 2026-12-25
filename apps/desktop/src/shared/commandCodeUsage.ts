@@ -10,10 +10,11 @@ export const COMMAND_CODE_SUBSCRIPTIONS_ENDPOINT = `${COMMAND_CODE_API_ORIGIN}/a
 export interface CommandCodeUsageSnapshot {
   kind: 'command-code-quota';
   planId: string | null;
+  monthlyCredits: number;
+  monthlyCreditsGranted: number | null;
   windows: Array<{
     id: CommandCodeUsageWindowId;
     usedPercent: number;
-    /** Epoch milliseconds; null when the upstream omitted or returned an invalid reset. */
     resetsAt: number | null;
   }>;
   fetchedAt: number;
@@ -24,7 +25,6 @@ export interface CommandCodeSubscriptionInfo {
   currentPeriodEnd: number | null;
 }
 
-/** Resolve only Command Code's official provider route, never a user proxy. */
 export function commandCodeUsageEndpoint(upstream: string): string | null {
   try {
     const url = new URL(upstream);
@@ -106,10 +106,6 @@ function parseRateWindow(
   };
 }
 
-/**
- * Parse Command Code `/alpha/billing/subscriptions` response.
- * Returns null for an explicit free-tier `{ success: true, data: null }`.
- */
 export function parseCommandCodeSubscription(value: unknown): CommandCodeSubscriptionInfo | null {
   if (!isRecord(value) || value.success !== true || !('data' in value)) {
     throw new Error('invalid Command Code subscriptions response');
@@ -128,10 +124,6 @@ export function parseCommandCodeSubscription(value: unknown): CommandCodeSubscri
   };
 }
 
-/**
- * Parse Command Code `/alpha/billing/credits` response (optionally enriched by subscription period end).
- * Monthly quota uses only `monthlyCredits` / `monthlyCreditsGranted` and never mixes purchased credits.
- */
 export function parseCommandCodeUsage(
   creditsValue: unknown,
   fetchedAt: number,
@@ -170,6 +162,8 @@ export function parseCommandCodeUsage(
   return {
     kind: 'command-code-quota',
     planId: subscription?.planId ?? null,
+    monthlyCredits: monthlyRemaining,
+    monthlyCreditsGranted: monthlyGranted,
     windows,
     fetchedAt,
   };

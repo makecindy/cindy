@@ -5,6 +5,7 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
 }));
 vi.mock('@/lib/toast', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
+import { toast } from '@/lib/toast';
 import { LlamaCppProviderDetail } from '../LlamaCppProviderDetail';
 
 const variant = {
@@ -184,7 +185,6 @@ describe('llama.cpp uses the Ollama detail flow', () => {
       within(card).getByRole('button', { name: 'settings.providers.local.downloadAdd' }),
     );
     const activeCard = screen.getByText('Test model').closest('article')!;
-    // Old running main/preload can still coexist with HMR renderer; never send pause to its cancel handler.
     expect(
       screen.queryByRole('button', { name: 'settings.providers.local.pauseDownload' }),
     ).toBeNull();
@@ -255,5 +255,93 @@ describe('llama.cpp uses the Ollama detail flow', () => {
       expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe('50'),
     );
     expect(screen.getByRole('progressbar').closest('article')?.textContent).toContain('Test model');
+  });
+  const retryName = { name: 'settings.providers.local.retryDownload' };
+  const addName = { name: 'settings.providers.local.downloadAdd' };
+  const failedKey = 'settings.providers.llamacpp.failed';
+  it.each([
+    ['[PRECONDITION_FAILED] DISK_SPACE', 'bots.import.diskFull'],
+    ['[PRECONDITION_FAILED] MODEL_INCOMPLETE', 'settings.providers.llamacpp.downloadError.incomplete'],
+    ['[PRECONDITION_FAILED] DOWNLOAD_CHECKSUM', 'settings.providers.llamacpp.downloadError.checksum'],
+    ['[PRECONDITION_FAILED] MODEL_NOT_FOUND', 'settings.providers.llamacpp.downloadError.unavailable'],
+    ['[PRECONDITION_FAILED] RUNTIME_OWNED_ELSEWHERE', 'settings.providers.llamacpp.ownedElsewhere'],
+    ['[INVALID_PARAMS] INVALID_MODEL', 'settings.providers.llamacpp.invalid'],
+    ['[PRECONDITION_FAILED] LLAMACPP_OPERATION_FAILED', failedKey],
+    ['[PRECONDITION_FAILED] constructor', failedKey],
+    ['[PRECONDITION_FAILED] DISK_SPACE at /synthetic/path https://example.invalid/x', failedKey],
+    ['DISK_SPACE /synthetic/path', failedKey],
+  ])('shows the same controlled reason on the card and in the toast for %s', async (message, key) => {
+    vi.mocked(toast.error).mockClear();
+    const maker = api(true);
+    maker.llamaCppDownload.mockRejectedValueOnce(new Error(message));
+    const { container } = render(<LlamaCppProviderDetail onChanged={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', addName));
+    const card = (await screen.findByRole('button', retryName)).closest('article')!;
+    expect(within(card).getByText(key)).toBeTruthy();
+    expect(vi.mocked(toast.error).mock.calls).toEqual([[key]]);
+    expect(container.textContent).not.toMatch(/synthetic|example\.invalid|DISK_SPACE/);
+  });
+  it('clears the old reason on retry and shows only the latest one', async () => {
+    const maker = api(true);
+    let reject!: (cause: Error) => void;
+    maker.llamaCppDownload
+      .mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] DISK_SPACE'))
+      .mockImplementationOnce(() => new Promise<void>((_, fail) => { reject = fail; }));
+    render(<LlamaCppProviderDetail onChanged={() => {}} />);
+    fireEvent.click(await screen.findByRole('button', addName));
+    await screen.findByText('bots.import.diskFull');
+    fireEvent.click(await screen.findByRole('button', retryName));
+    expect(screen.queryByText('bots.import.diskFull')).toBeNull();
+    await act(async () => reject(new Error('[PRECONDITION_FAILED] DOWNLOAD_CHECKSUM')));
+    expect(await screen.findByText('settings.providers.llamacpp.downloadError.checksum')).toBeTruthy();
+    expect(screen.queryByText('bots.import.diskFull')).toBeNull();
+  });
+  it('keeps each reason on the download it belongs to and stays quiet on cancel', async () => {
+    const maker = api(true);
+    const second = { ...variant, repo: 'owner/other', file: 'other.gguf' };
+    maker.llamaCppStatus.mockResolvedValue({
+      installed: true, supported: true, running: true, models: [],
+      catalog: [...catalog, { ...catalog[0], id: 'other', name: 'Other model', variants: [second] }],
+    });
+    maker.llamaCppDownload
+      .mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] DISK_SPACE'))
+      .mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] MODEL_INCOMPLETE'))
+      .mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] OPERATION_CANCELLED'));
+    render(<LlamaCppProviderDetail onChanged={() => {}} />);
+    fireEvent.change(
+      await screen.findByRole('textbox', { name: 'settings.providers.local.searchPlaceholder' }),
+      { target: { value: 'model' } },
+    );
+    const card = (name: string) => screen.getByText(name).closest('article')!;
+    await screen.findByText('Other model');
+    fireEvent.click(within(card('Test model')).getByRole('button', addName));
+    await within(card('Test model')).findByText('bots.import.diskFull');
+    fireEvent.click(within(card('Other model')).getByRole('button', addName));
+    await within(card('Other model')).findByText('settings.providers.llamacpp.downloadError.incomplete');
+    expect(screen.queryByText('bots.import.diskFull')).toBeNull();
+    expect(within(card('Test model')).getByRole('button', addName)).toBeTruthy();
+    vi.mocked(toast.error).mockClear();
+    fireEvent.click(within(card('Other model')).getByRole('button', retryName));
+    await waitFor(() => expect(within(card('Other model')).getByRole('button', addName)).toBeTruthy());
+    expect(screen.queryByText('settings.providers.llamacpp.downloadError.incomplete')).toBeNull();
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+  it('shows the reason on a manually chosen file as well', async () => {
+    const maker = api(true);
+    maker.llamaCppStatus.mockResolvedValue({
+      installed: true, supported: true, running: true, models: [], catalog: [],
+    });
+    maker.llamaCppDownload.mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] MODEL_NOT_FOUND'));
+    render(<LlamaCppProviderDetail onChanged={() => {}} />);
+    fireEvent.change(await screen.findByPlaceholderText('owner/model-GGUF'), {
+      target: { value: 'owner/model' },
+    });
+    const find = screen.getByRole('button', { name: 'settings.providers.llamacpp.findFiles' });
+    await waitFor(() => expect((find as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(find);
+    const add = await screen.findByRole('button', addName);
+    await waitFor(() => expect((add as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(add);
+    expect(await screen.findByText('settings.providers.llamacpp.downloadError.unavailable')).toBeTruthy();
   });
 });

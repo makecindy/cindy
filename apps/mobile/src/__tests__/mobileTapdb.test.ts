@@ -30,7 +30,6 @@ beforeEach(() => {
   initializeTapdb.mockResolvedValue(true);
   setTapdbUserId.mockResolvedValue(undefined);
   clearNativeTapdbUser.mockResolvedValue(undefined);
-  // 默认置为「已同意 + 开关开启」,让既有的配置解析用例保持原本的关注点。
   asyncStore.set(CONSENT_KEY, JSON.stringify({ consent: true, enabled: true }));
 });
 
@@ -94,8 +93,6 @@ describe('mobile TapDB analytics', () => {
     expect(tapdb.resolveTapdbChannel(' AndroidBeta ', 'android')).toBe('AndroidBeta');
   });
 
-  // unit · 2026-12-02 回归:手机每次前台回访都先用 pay1_ 登录,TapDB 每日活跃把账号多算一人。
-  // 手机没有结算入口,只登记回访假名;充值假名由桌面端在发起结算时登记。
   it('binds only the retention alias and clears it on logout', async () => {
     vi.stubEnv('EXPO_PUBLIC_TAPTAP_CLIENT_ID', 'client-id');
     vi.stubEnv('EXPO_PUBLIC_TAPTAP_CLIENT_TOKEN', 'client-token');
@@ -111,8 +108,6 @@ describe('mobile TapDB analytics', () => {
       .toBeGreaterThan(setTapdbUserId.mock.invocationCallOrder.at(-1)!);
   });
 
-  // Standard tier: a delayed native write can overlap an account switch.
-  // A login tested in isolation cannot detect binding the old retention alias after the switch.
   it('only binds the current retention alias when switching accounts during a pending bind', async () => {
     vi.stubEnv('EXPO_PUBLIC_TAPTAP_CLIENT_ID', 'client-id');
     vi.stubEnv('EXPO_PUBLIC_TAPTAP_CLIENT_TOKEN', 'client-token');
@@ -122,7 +117,6 @@ describe('mobile TapDB analytics', () => {
     let started!: () => void;
     let finish!: () => void;
     const clearing = new Promise<void>(resolve => { started = resolve; });
-    // initMobileTapdb 自身会先清一次;第二次是首个绑定前的解绑,在这里挂起。
     clearNativeTapdbUser.mockResolvedValueOnce(undefined).mockImplementationOnce(() => new Promise<void>(resolve => {
       finish = resolve;
       started();
@@ -140,8 +134,6 @@ describe('mobile TapDB analytics', () => {
     expect(clearNativeTapdbUser.mock.invocationCallOrder.at(-1))
       .toBeGreaterThan(setTapdbUserId.mock.invocationCallOrder.at(-1)!);
   });
-
-  // ── 同意闸(2026-07-25) ──────────────────────────────────────────────────
 
   it('does not touch the native SDK before the user consents', async () => {
     asyncStore.clear();
@@ -184,9 +176,6 @@ describe('mobile TapDB analytics', () => {
   });
 
   it('refuses to bind a user once consent has been revoked, even after a successful init', async () => {
-    // 账号 A 同意 → SDK 已 init(initPromise 永久 resolved)→ 登出撤销同意 →
-    // 账号 B 走企业 SSO 登录(SSO 被协议门豁免,B 从没同意过)。直接复用缓存的
-    // { ok: true } 会给一个从未同意的用户绑定账号标识。
     vi.stubEnv('EXPO_PUBLIC_TAPTAP_CLIENT_ID', 'client-id');
     vi.stubEnv('EXPO_PUBLIC_TAPTAP_CLIENT_TOKEN', 'client-token');
     const tapdb = await importMobileTapdb();
@@ -225,13 +214,11 @@ describe('mobile TapDB analytics', () => {
     const tapdb = await importMobileTapdb();
     const consentStore = await import('@/analytics/analyticsConsentStore');
 
-    // 冷启动那次被同意闸挡住
     await expect(tapdb.initMobileTapdb()).resolves.toEqual({
       ok: false,
       reason: 'not_consented',
     });
 
-    // 用户在登录页点了「同意」
     await consentStore.acceptPrivacyConsent();
 
     await expect(tapdb.initMobileTapdb()).resolves.toEqual({ ok: true });

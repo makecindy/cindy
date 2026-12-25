@@ -8,7 +8,8 @@ Voice input lets you dictate instead of typing. The recognized text goes into th
 
 **Starting and stopping:**
 
-- **Global shortcut** — default **Option+Space** (shown as Alt+Space) on macOS and **Ctrl+Shift+Space** on Windows. **Hold** it, speak, and release to finish. Or **tap** it once to keep recording hands-free, then press it again to finish. It works even when Cindy isn't the active app. On Linux the global shortcut isn't supported yet; use the in-app voice input button.
+- **Desktop keyboard** — press **Option+Space** on macOS or **Ctrl+Shift+Space** on Windows or Linux X11. Speak while holding the shortcut for at least 450 ms. Release any key in the combination to finish dictation. To dictate hands-free, tap the shortcut once and tap it again to finish. You can change the shortcut in **Settings > Voice Input**. On Wayland, set a shortcut there and focus a Cindy input field to use it.
+- **External keyboard on a phone or tablet** — focus the message field in a new or existing task and use **Ctrl+Shift+Space**. Release after a hold to insert the transcript, or tap twice for hands-free dictation. Review the text and send it when ready.
 - **Composer mic button** — click **Start voice input** in the message composer; click again to stop.
 - **Hold the composer** — press and hold the left mouse button inside the composer for a moment to start; release to stop and insert the text.
 - Recording starts right away when you trigger it. Audio captured while the recognition service is still connecting is kept (about 60 seconds is buffered) and sent once it connects, so the beginning of your speech isn't lost.

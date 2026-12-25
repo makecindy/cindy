@@ -55,9 +55,6 @@ function makeHost(extra: Partial<RemoteAgentHostDeps> = {}, onStarted = () => {}
   return host;
 }
 
-// open acknowledges receipt before the shadow workspace and tunnel are ready.
-// Wait for handle installation rather than vi.waitFor's 1s disk-speed budget;
-// the suite's normal test timeout still catches startup that never completes.
 function whenStarted(count: number) {
   let resolve!: () => void;
   const promise = new Promise<void>(done => { resolve = done; });
@@ -90,8 +87,6 @@ describe('provider computer session limits', () => {
     })) };
     const router = createProviderGroupRouter({ readGroup: () => config, listBindings: () => ({}),
       isTurnRunning: () => false, now: () => 1_000,
-      // Only catalog transport is faked: both real production scheduler and
-      // real executor capacity handling are used. Idle handles report zero load.
       directory: { resolveMembers: async () => config.members.map(member => ({ member, label: member.key,
         state: 'ok' as const, reportedRunning: 0, view: { id: 'provider', connected: true,
           agents: ['claude-code'], models: { 'claude-code': [{ id: 'm' }] } } })) } as never,
@@ -107,9 +102,6 @@ describe('provider computer session limits', () => {
     await host.handle('group-computer', { op: 'close', runId: first.runId, mode: 'close', reason: 'navigation' });
     expect(await relay.plan(plan)).toMatchObject({ agentDeviceId: 'executor' });
   });
-  // Unit: real host open → replacement of an idle logical session. Previously
-  // only same-runId retries were tested; a reconnect uses a NEW runId, and at
-  // capacity could never reach startRun's superseded-instance cleanup.
   it.each([undefined, 'aaaaaaaaaaaaaaaa'])('replaces its own idle session at capacity (relay=%s)', async relay => {
     limits = { perDevice: 1, total: 1, idleMinutes: 30 };
     const started = whenStarted(1);
@@ -117,7 +109,6 @@ describe('provider computer session limits', () => {
     const first = request(undefined, { sessionId: 'logical-session', ...(relay ? { relay } : {}) });
     await host.handle('a', first);
     await started.promise;
-    // setInteractionResolver runs at the end of startup; let its finally settle.
     await new Promise(resolve => setImmediate(resolve));
     await expect(host.handle('a', request(undefined, { sessionId: 'logical-session', ...(relay ? { relay } : {}) })))
       .resolves.toEqual({});
@@ -190,7 +181,6 @@ describe('provider computer session limits', () => {
       return new Promise<void>(resolve => { release = resolve; });
     });
     const replacing = host.handle('a', request(undefined, { sessionId: 'same-session' }));
-    // Attach the rejection assertion before settling the deferred close.
     const result = expect(replacing).rejects.toThrow('PROVIDER_NOT_ALLOWED');
     try {
       await closing.promise;
@@ -211,7 +201,60 @@ describe('provider computer session limits', () => {
     await host.handle('device-b', request());
     await expect(host.handle('device-c', request())).rejects.toThrow('[REMOTE_AGENT_BUSY] [TOTAL_LIMIT]');
   });
+  it('keeps the shared slot available when direct owner runs fill their override', async () => {
+    limits = { perDevice: 1, total: 1, ownerPerDevice: 2, ownerTotal: 2, idleMinutes: 0 };
+    const started = whenStarted(3);
+    const host = makeHost({}, started.onStarted);
+    const guest = providerShareGuestPeer('share-a', 'member-a', 'device-a');
+    const other = providerShareGuestPeer('share-b', 'member-b', 'device-b');
+    const first = request();
+    await host.handle('owner-a', request());
+    await host.handle('owner-a', request());
+    await host.handle(guest, first);
+    await started.promise;
+    expect(host.limitUsage()).toEqual({ total: 1, devices: 1, largestDevice: 1 });
+    await expect(host.handle('owner-a', request())).rejects.toThrow('[DEVICE_LIMIT]');
+    await expect(host.handle('owner-b', request())).rejects.toThrow('[TOTAL_LIMIT]');
+    await expect(host.handle(guest, request())).rejects.toThrow('[DEVICE_LIMIT]');
+    await expect(host.handle(other, request())).rejects.toThrow('[TOTAL_LIMIT]');
+    await host.handle(guest, { op: 'close', runId: first.runId, mode: 'close', reason: 'navigation' });
+    expect(host.limitUsage()).toEqual({ total: 0, devices: 0, largestDevice: 0 });
+    expect(await host.handle(other, { op: 'caps' })).toMatchObject({ runCapacityAvailable: true });
+    expect(await host.handle('owner-b', { op: 'caps' })).toMatchObject({ runCapacityAvailable: false });
+    const contenders = await Promise.allSettled([host.handle(guest, request()), host.handle(other, request())]);
+    expect(contenders.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+    expect(contenders.find(result => result.status === 'rejected')?.reason).toMatchObject({
+      message: expect.stringContaining('[TOTAL_LIMIT]'),
+    });
+    expect(host.limitUsage().total).toBe(1);
+  });
+  it('shares guest and relay slots across authenticated devices when only the owner total is set', async () => {
+    limits = { perDevice: 1, total: 2, ownerTotal: 1, idleMinutes: 0 };
+    const host = makeHost();
+    const guest = providerShareGuestPeer('share-a', 'member-a', 'device-a');
+    await host.handle(guest, request());
+    await host.handle('device-a', request());
+    await expect(host.handle('device-a', request(undefined, { relay: 'aaaaaaaaaaaaaaaa' }))).rejects.toThrow('[DEVICE_LIMIT]');
+    await host.handle('device-b', request(undefined, { relay: 'bbbbbbbbbbbbbbbb' }));
+    await expect(host.handle(providerShareGuestPeer('share-c', 'member-c', 'device-c'), request())).rejects.toThrow('[TOTAL_LIMIT]');
+    expect(host.limitUsage()).toEqual({ total: 2, devices: 2, largestDevice: 1 });
+  });
+  it('recounts live runs when enabling and clearing a per-device owner override', async () => {
+    limits = { perDevice: 1, total: 1, idleMinutes: 0 };
+    const host = makeHost();
+    const guest = providerShareGuestPeer('share-a', 'member-a', 'device-a');
+    await host.handle('owner', request());
+    await expect(host.handle(guest, request())).rejects.toThrow('[TOTAL_LIMIT]');
+    limits = { ...limits, ownerPerDevice: 1 };
+    expect(await host.handle(guest, { op: 'caps' })).toMatchObject({ runCapacityAvailable: true });
+    await host.handle(guest, request());
+    await expect(host.handle('other-owner', request())).rejects.toThrow('[TOTAL_LIMIT]');
+    limits = { perDevice: 1, total: 1, idleMinutes: 0 };
+    expect(host.limitUsage()).toEqual({ total: 2, devices: 2, largestDevice: 1 });
+    await expect(host.handle('other-owner', request())).rejects.toThrow('[TOTAL_LIMIT]');
+  });
   it('does not multiply capacity with different relay identifiers', async () => {
+    limits = { perDevice: 2, total: 3, ownerPerDevice: 100, ownerTotal: 100 };
     const host = makeHost();
     await host.handle('group-device', request(undefined, { relay: 'aaaaaaaaaaaaaaaa' }));
     await host.handle('group-device', request(undefined, { relay: 'bbbbbbbbbbbbbbbb' }));
@@ -272,9 +315,6 @@ describe('provider computer session limits', () => {
     await host.handle('a', request());
     expect(host.limitUsage().total).toBe(1);
   });
-  // Unit regression: open ACKs before startHosted completes. Closing during
-  // startup must not free capacity while that native process is still starting
-  // or closing; the existing close test only covers an installed handle.
   it('retains capacity through cancelled startup and the late native close', async () => {
     limits = { perDevice: 1, total: 1 };
     const entered = whenStarted(1);
@@ -318,8 +358,6 @@ describe('provider computer session limits', () => {
       throw new Error('startup failed');
     } });
     await host.handle('a', request());
-    // Preparation performs real IO; measure slot cleanup after the failing
-    // startup is actually reached, retaining waitFor's original 1s budget.
     await entered.promise;
     await vi.waitFor(() => expect(host.limitUsage().total).toBe(0));
     await expect(host.handle('a', request())).resolves.toEqual({});

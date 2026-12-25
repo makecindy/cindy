@@ -1,59 +1,41 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import os from 'node:os';
+import { customMcpSecretStorageKey } from '../../shared/providerSecrets.js';
+import { createCredentialFiles } from '../stage5CredentialsCore.js';
 import fs from 'node:fs';
 import path from 'node:path';
 
 describe('safe storage Codex restart invariants', () => {
   const source = () => fs.readFileSync(path.resolve(__dirname, '../bootstrap-electron.ts'), 'utf-8');
 
-  it('prepares api_key store before mutating storage and finalizes after', () => {
-    const src = source();
-    const start = src.indexOf("'safe-storage-store'");
-    const end = src.indexOf("'safe-storage-read'", start);
-    expect(start).toBeGreaterThan(-1);
-    expect(end).toBeGreaterThan(start);
-    const body = src.slice(start, end);
-
-    const prepare = body.indexOf('await prepareApiKeyChangeMaybeRestartCodex(key);');
-    const write = body.indexOf('fs.writeFileSync(');
-    const finalize = body.indexOf('await finalizeApiKeyChangeMaybeRestartCodex(key);');
-    expect(prepare).toBeGreaterThan(-1);
-    expect(write).toBeGreaterThan(-1);
-    expect(finalize).toBeGreaterThan(-1);
-    expect(prepare).toBeLessThan(write);
-    expect(write).toBeLessThan(finalize);
+  it.each(['store', 'remove'] as const)('prepares before %s and finalizes after publication in the shared writer', async operation => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'credential-order-')));
+    try {
+      const key = operation === 'store' ? customMcpSecretStorageKey('fixture') : 'api_key';
+      const file = path.join(root, 'safe-storage', key + '.enc');
+      fs.mkdirSync(path.dirname(file));
+      fs.writeFileSync(file, 'original');
+      const read = () => fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+      const order: Array<string | null> = [];
+      const files = createCredentialFiles({ root, storageKey: value => value, encrypt: () => Buffer.from('encrypted'),
+        withWriter: async (_path, run) => run(), cancel: vi.fn(), readPreviousXd: () => null, notifyXd: vi.fn(),
+        prepare: async () => { order.push(read()); return { ok: true }; },
+        finalize: async () => { order.push(read()); return { ok: true }; },
+      });
+      const lease = { document: {}, caller: 'window' as const, signal: new AbortController().signal, assertCurrent: vi.fn() };
+      if (operation === 'store') expect(await files.store(lease, key, 'fixture')).toBe(true);
+      else expect(await files.remove(lease, key)).toEqual({ success: true });
+      expect(order).toEqual(['original', operation === 'store' ? Buffer.from('encrypted').toString('base64') : null]);
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
 
-  it('prepares api_key remove before mutating storage and finalizes after', () => {
+  it('delegates both writes to the guarded writer and retains the read allowlist', () => {
     const src = source();
-    const start = src.indexOf("'safe-storage-remove'");
-    const end = src.indexOf('// ── Auth IPC handlers', start);
-    expect(start).toBeGreaterThan(-1);
-    expect(end).toBeGreaterThan(start);
-    const body = src.slice(start, end);
-
-    const prepare = body.indexOf('await prepareApiKeyChangeMaybeRestartCodex(key);');
-    const unlink = body.indexOf('fs.unlinkSync(filepath);');
-    const finalize = body.indexOf('await finalizeApiKeyChangeMaybeRestartCodex(key);');
-    expect(prepare).toBeGreaterThan(-1);
-    expect(unlink).toBeGreaterThan(-1);
-    expect(finalize).toBeGreaterThan(-1);
-    expect(prepare).toBeLessThan(unlink);
-    expect(unlink).toBeLessThan(finalize);
-  });
-
-  it('gates generic store, read, and remove through the Renderer key allowlist', () => {
-    const src = source();
-    for (const [channel, nextChannel, operation] of [
-      ["'safe-storage-store'", "'safe-storage-read'", 'store'],
-      ["'safe-storage-read'", "'safe-storage-remove'", 'read'],
-      ["'safe-storage-remove'", '// ── Auth IPC handlers', 'remove'],
-    ] as const) {
-      const start = src.indexOf(channel);
-      const end = src.indexOf(nextChannel, start + channel.length);
-      expect(start).toBeGreaterThan(-1);
-      expect(end).toBeGreaterThan(start);
-      expect(src.slice(start, end)).toContain(`isValidRendererKey(key, '${operation}')`);
-    }
+    expect(src).toContain('prepare: prepareApiKeyChangeMaybeRestartCodex');
+    expect(src).toContain('finalize: finalizeApiKeyChangeMaybeRestartCodex');
+    expect(src).toContain('credentialFiles.store(captureWindowAction(event), key, value)');
+    expect(src).toContain('credentialFiles.remove(captureWindowAction(event), key as string)');
+    expect(src.slice(src.indexOf("'safe-storage-read'"), src.indexOf("'safe-storage-remove'"))).toContain("isValidRendererKey(key, 'read')");
   });
 
   it('keeps safe-storage-read fail-closed and downgrades expected permission denials', () => {

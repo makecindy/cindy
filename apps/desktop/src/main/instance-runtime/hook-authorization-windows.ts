@@ -7,7 +7,6 @@ interface Lease {
   timer: NodeJS.Timeout;
 }
 
-/** Cloud-only adapter; uses authoritative hook state, never page text or callback navigation. */
 export class HookAuthorizationWindows {
   private view: SlackHookView | null = null;
   private readonly leases = new Map<Provider, Lease>();
@@ -67,13 +66,9 @@ export class HookAuthorizationWindows {
     if (!lease) return;
     this.leases.delete(provider);
     clearTimeout(lease.timer);
-    // Completion can precede browser startup. The late window is still reclaimed.
     const cleanup = lease.close
       .then(
         async (close) => {
-          // Retain this generation's cleanup handle while retrying transient CDP
-          // failures. Backoff is outside the browser queue so a new login or a
-          // different provider is not blocked by a failed close.
           for (let attempt = 0; ; attempt++) {
             try { await close(); return; }
             catch (error) {

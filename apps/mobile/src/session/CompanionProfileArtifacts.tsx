@@ -14,7 +14,6 @@ import {
   type ThemeColors,
 } from "@/theme";
 
-/** Existing task-output references only: no workspace scan, copied files or guessed media URLs. */
 export function CompanionProfileArtifacts({
   deviceId,
   botId,

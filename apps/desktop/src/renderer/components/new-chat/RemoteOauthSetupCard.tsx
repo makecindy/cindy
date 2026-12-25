@@ -14,7 +14,6 @@ interface Props {
   onCommand: (requestId: string, action: 'run_action' | 'cancel', actionId?: string) => void;
 }
 
-/** One remote account action, shared by the composer and Bot transcript. */
 export function RemoteOauthSetupCard(props: Props) {
   const { pending, remoteDeviceId, commandInFlight } = props;
   const step = pending.steps[0];

@@ -5,6 +5,7 @@ import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { tx } from '../tx.js';
+import { WECHAT_OUTBOX_AGE_LIMIT_MS, WECHAT_OUTBOX_ATTEMPT_LIMIT } from '../../../client/tx/types.js';
 
 const HASH = 'a'.repeat(64);
 const CONTEXT = {
@@ -20,6 +21,66 @@ afterEach(() => {
 });
 
 describe('WeChat reliable worker transactions', () => {
+  it.each(['delivery pump', 'restart'])('records a queued image expiry once during %s', (sweep) => {
+    const db = createDb();
+    const bindingEpoch = 'epoch-1';
+    activate(db, bindingEpoch, null);
+    const queued = message('queued', 'platform-image', 'session-1');
+    commitBatch(db, {
+      messages: [message('first', 'platform-first', 'session-1'), queued],
+      mediaBlobs: [{ hash: HASH, ext: '.png', mimeType: 'image/png', bytes: 4,
+        isCache: true, createdAt: 100, lastAccessAt: 100 }],
+      mediaRefs: [{ id: 'queued-image', hash: HASH, taskId: 'queued', label: 'image', createdAt: 100 }],
+    });
+    expect(lease(db, bindingEpoch, 200)).toMatchObject({ id: 'first' });
+    runTx(db, 'wechatMarkAccepted', { bindingEpoch, taskId: 'first' });
+    db.prepare("UPDATE sessions SET list_preview = 'cached', list_preview_role = 'user', list_message_count = 1").run();
+    const now = queued.expiresAt;
+    expect(lease(db, bindingEpoch, now - 1)).toBeNull();
+    expect(count(db, 'media_refs')).toBe(1);
+    const restart = { bindingEpoch, now, errorCode: 'PROCESS_RESTARTED', expiryNotice: 'Please resend.' };
+    if (sweep === 'restart') runTx(db, 'wechatStopAll', restart);
+    else expect(runTx(db, 'wechatExpirePendingTasks', restart)).toMatchObject({ nextExpiryAt: null });
+    expect(lease(db, bindingEpoch, now)).toBeNull();
+    expect(readTaskStatus(db, 'queued')).toBe('expired');
+    expect(count(db, 'media_refs')).toBe(0);
+    const receipt = db.prepare('SELECT id, client_id, task_id, text FROM wechat_outbox').get() as
+      { id: string; client_id: string; task_id: string; text: string };
+    expect(receipt.task_id).toBe('queued');
+    expect(db.prepare('SELECT list_preview, list_preview_role, list_message_count FROM sessions ORDER BY id').raw().all())
+      .toEqual([[null, null, null], ['cached', 'user', 1]]);
+    expect(db.prepare('SELECT session_id, content FROM messages').all()).toEqual([
+      { session_id: 'session-1', content: JSON.stringify(receipt.text) },
+    ]);
+    if (sweep === 'delivery pump') {
+      expect(readTaskStatus(db, 'first')).toBe('accepted_running');
+      runTx(db, 'wechatCommitTerminal', { bindingEpoch, taskId: 'first', now,
+        outbox: [{ ...outbox('first-error', 'first-client', 0, 'First turn failed'), kind: 'error' }] });
+      runTx(db, 'wechatMarkOutboxDelivered', { bindingEpoch, outboxId: 'first-error', deliveredAt: now });
+      expect(readTaskStatus(db, 'first')).toBe('completed');
+    }
+    db.prepare("UPDATE wechat_outbox SET status = 'sending' WHERE id = ?").run(receipt.id);
+    runTx(db, 'wechatStopAll', restart);
+    expect(db.prepare("SELECT client_id, status FROM wechat_outbox WHERE task_id = 'queued'").all())
+      .toEqual([{ client_id: receipt.client_id, status: 'pending' }]);
+    runTx(db, 'wechatMarkOutboxDelivered', { bindingEpoch, outboxId: receipt.id, deliveredAt: now });
+    expect(lease(db, bindingEpoch, now + 1)).toBeNull();
+    expect(readTaskStatus(db, 'queued')).toBe('expired');
+    expect(count(db, 'messages')).toBe(1);
+  });
+
+  it('does not create expiry notices during stale binding recovery', () => {
+    const db = createDb();
+    activate(db, 'old', null);
+    commitBatch(db, { bindingEpoch: 'old', messages: [message('old-image', 'platform', 'session-1')] });
+    activate(db, 'new', 'old');
+    runTx(db, 'wechatStopAll', { bindingEpoch: 'old', now: 2_000_000,
+      errorCode: 'PROCESS_RESTARTED', expiryNotice: 'Please resend.' });
+    expect(lease(db, 'new', 2_000_000)).toBeNull();
+    expect(count(db, 'messages')).toBe(0);
+    expect(count(db, 'wechat_outbox')).toBe(0);
+  });
+
   it('settles an empty final outbox item without replaying the accepted task', () => {
     const db = createDb();
     activate(db, 'epoch-1', null);
@@ -392,9 +453,6 @@ describe('WeChat reliable worker transactions', () => {
     );
   });
 
-  // #6492 unit regression through the real worker transaction: deleting a
-  // companion cancels pending/dispatching input and releases staged attachments.
-  // Restart recovery is covered separately and must continue requeuing input.
   it('cancels deleted companion work without closing authorization or removing final replies', () => {
     const db = createDb();
     activate(db, 'epoch-1', null);
@@ -533,9 +591,6 @@ describe('WeChat reliable worker transactions', () => {
     expect(readTaskStatus(db, 'task-1')).toBe('accepted_running');
   });
 
-  // Regression: beforeProviderStart marks accepted before Pi rejects image input.
-  // Exercise the real worker transaction (db tier); the old dispatching-only CAS
-  // silently left accepted_running blocking all later messages in this session.
   it.each(['dispatching', 'accepted_running', 'waiting_desktop'] as const)(
     'settles a rejected send from %s exactly once and releases the session queue', (status) => {
       const db = createDb();
@@ -820,6 +875,51 @@ describe('WeChat reliable worker transactions', () => {
     expect(readTaskStatus(db, 'task-1')).toBe('failed_terminal');
   });
 
+  it('enforces cumulative attempt and age limits for pending and sending outbox rows', () => {
+    const db = createDb();
+    activate(db, 'epoch-1', null);
+    commitBatch(db, {
+      bindingEpoch: 'epoch-1', expectedCursor: '', nextCursor: 'cursor-1',
+      messages: [message('task-1', 'platform-1', 'session-1')],
+    });
+    lease(db, 'epoch-1', 200);
+    runTx(db, 'wechatMarkAccepted', { bindingEpoch: 'epoch-1', taskId: 'task-1' });
+    runTx(db, 'wechatCommitTerminal', {
+      bindingEpoch: 'epoch-1', taskId: 'task-1', now: 300,
+      outbox: [outbox('outbox-1', 'client-1', 0, 'result')],
+    });
+    db.prepare("UPDATE wechat_outbox SET status = 'sending', attempts = ? WHERE id = 'outbox-1'")
+      .run(WECHAT_OUTBOX_ATTEMPT_LIMIT);
+    expect(runTx(db, 'wechatRecordOutboxFailure', {
+      bindingEpoch: 'epoch-1', outboxId: 'outbox-1', nextRetryAt: 400, terminal: false,
+      errorCode: 'NETWORK_TIMEOUT', now: 310,
+    })).toEqual({ changed: true, taskId: 'task-1', taskFailed: true });
+    expect(db.prepare("SELECT status, attempts FROM wechat_outbox WHERE id = 'outbox-1'").get())
+      .toEqual({ status: 'failed_terminal', attempts: WECHAT_OUTBOX_ATTEMPT_LIMIT });
+    expect(db.prepare("SELECT status, last_error_code FROM wechat_inbox WHERE id = 'task-1'").get())
+      .toEqual({ status: 'failed_terminal', last_error_code: 'NETWORK_TIMEOUT' });
+
+    commitBatch(db, {
+      bindingEpoch: 'epoch-1', expectedCursor: 'cursor-1', nextCursor: 'cursor-2',
+      messages: [message('task-2', 'platform-2', 'session-2')],
+    });
+    lease(db, 'epoch-1', 500);
+    runTx(db, 'wechatMarkAccepted', { bindingEpoch: 'epoch-1', taskId: 'task-2' });
+    runTx(db, 'wechatCommitTerminal', {
+      bindingEpoch: 'epoch-1', taskId: 'task-2', now: 600,
+      outbox: [outbox('outbox-2', 'client-2', 0, 'aged result')],
+    });
+    const expiredAt = 600 + WECHAT_OUTBOX_AGE_LIMIT_MS;
+    expect(runTx(db, 'wechatRecordOutboxFailure', {
+      bindingEpoch: 'epoch-1', outboxId: 'outbox-2', nextRetryAt: expiredAt, terminal: true,
+      fromPending: true, errorCode: 'WECHAT_OUTBOX_EXPIRED', now: expiredAt,
+    })).toEqual({ changed: true, taskId: 'task-2', taskFailed: true });
+    expect(db.prepare("SELECT status, attempts FROM wechat_outbox WHERE id = 'outbox-2'").get())
+      .toEqual({ status: 'failed_terminal', attempts: 0 });
+    expect(db.prepare("SELECT status, last_error_code FROM wechat_inbox WHERE id = 'task-2'").get())
+      .toEqual({ status: 'failed_terminal', last_error_code: 'WECHAT_OUTBOX_EXPIRED' });
+  });
+
   it('closes an epoch before cleanup and cascades durable rows', () => {
     const db = createDb();
     activate(db, 'epoch-1', null);
@@ -855,7 +955,9 @@ function createDb(): Database.Database {
   databases.push(db);
   db.pragma('foreign_keys = ON');
   db.exec(`
-    CREATE TABLE sessions (id TEXT PRIMARY KEY NOT NULL);
+    CREATE TABLE sessions (id TEXT PRIMARY KEY NOT NULL, status TEXT DEFAULT 'active', cleared_at INTEGER,
+      list_preview TEXT, list_preview_role TEXT, list_message_count INTEGER);
+    CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT, session_id TEXT, role TEXT, content TEXT, created_at INTEGER);
     CREATE TABLE media_blobs (
       hash TEXT PRIMARY KEY NOT NULL,
       ext TEXT NOT NULL,
@@ -927,6 +1029,7 @@ function lease(db: Database.Database, bindingEpoch: string, now: number) {
     bindingEpoch,
     now,
     leaseUntil: now + 60_000,
+    expiryNotice: 'This queued WeChat message expired. Please resend it.',
   });
 }
 

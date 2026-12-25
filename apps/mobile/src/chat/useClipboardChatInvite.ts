@@ -3,9 +3,16 @@ import { AppState, Platform } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { remotePresentation } from '../../modules/cindy-remote-presentation/src';
 import { isMobileAuthOwnerCurrent, type MobileAuthOwnerGeneration } from '@/auth/authOwnerGeneration';
+import { BUILD_AUTH_REGION, getActiveMobileSessionRealm, getMobileEndpointForRealm } from '@/config/env';
 import { getChatInviteIntent, getChatInviteSequence, parseChatInviteLink, receiveChatInviteLink, subscribeChatInviteIntent } from './chatInviteIntent';
 
-/** Foreground-only discovery; clipboard contents never leave memory unless they are a valid invitation. */
+function isCindyShareLink(text: string): boolean {
+  if (!/^https?:\/\//i.test(text)) return true;
+  return [getActiveMobileSessionRealm(), BUILD_AUTH_REGION].some(realm => {
+    try { return new URL(text).origin === new URL(getMobileEndpointForRealm(realm, 'shareBaseUrl')).origin; } catch { return false; }
+  });
+}
+
 export function useClipboardChatInvite(enabled: boolean, owner: MobileAuthOwnerGeneration): void {
   const lastVersion = useRef<string | undefined>(undefined);
   const handledLinks = useRef(new Set<string>());
@@ -48,7 +55,6 @@ export function useClipboardChatInvite(enabled: boolean, owner: MobileAuthOwnerG
         if (!await Clipboard.hasStringAsync()) return;
         if (!current() || started !== background || sequence !== getChatInviteSequence()
           || AppState.currentState !== 'active') return;
-        // The change count avoids another iOS permission prompt for the same clipboard, including denial.
         lastVersion.current = before;
         const text = await Clipboard.getStringAsync();
         if (!current()) return;
@@ -57,11 +63,11 @@ export function useClipboardChatInvite(enabled: boolean, owner: MobileAuthOwnerG
         if (!current()) return;
         if (started !== background) { lastVersion.current = undefined; return; }
         if (before !== undefined && after !== undefined && before !== after) return;
-        const link = text.length <= 8192 ? parseChatInviteLink(text.trim()) : null;
+        const copied = text.length <= 8192 ? text.trim() : '';
+        const link = isCindyShareLink(copied) ? parseChatInviteLink(copied) : null;
         if (link) pending = { link, sequence, background: started };
         present();
       } catch {
-        // Permission denial or unavailable clipboard leaves the existing manual entry usable.
       } finally {
         busy = false;
         if (current() && started !== background && AppState.currentState === 'active') void check();

@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// Exercise Cindy's production PiAgent with an official binary and local fixture
-// servers. No account, extension installation, or Desktop restart is needed.
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';

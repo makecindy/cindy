@@ -47,8 +47,6 @@ export function useComposerSendFocusRestore(
   const pendingRestoreRef = useRef<PendingComposerFocusRestore | null>(null);
 
   useEffect(() => {
-    // Retained sidebar panels can reconnect effects after their editor view
-    // has been unmounted. Tiptap's view.dom getter throws in that state.
     if (!editor || editor.isDestroyed) return;
     const editorDom = editor.view.dom;
     const ownerDocument = editorDom.ownerDocument;
@@ -82,8 +80,6 @@ export function useComposerSendFocusRestore(
         pendingRestoreRef.current = null;
         return;
       }
-      // A second lock can begin before this frame runs. Keep the pending intent
-      // so the next unlocked effect can try again instead of dropping it.
       if (!editor.isEditable) return;
       if (editor.isFocused) {
         pendingRestoreRef.current = null;
@@ -105,11 +101,6 @@ export function useComposerSendFocusRestore(
   }, [composerTypingLocked, editor]);
 
   return useCallback(() => {
-    // dispatchSend 会在本地路径与远端路径各捕获一次焦点（第二处在 effort settle 后触发）。
-    // 旧实现 restoreFocusAfterDispatchRef 用 || 合并防止互相覆盖；此捕获函数是直接赋值，
-    // 本地路径第一处捕获后 setEditable(false) 已打掉焦点，第二处捕获时 editor.isFocused 为 false，
-    // 会把第一处记住的 intent 覆盖成 null，解锁后不再恢复光标。
-    // 因此同一 editor 已有待恢复 intent 时，后续捕获直接跳过。
     if (pendingRestoreRef.current && pendingRestoreRef.current.editor === editor) {
       return;
     }

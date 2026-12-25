@@ -1,17 +1,3 @@
-/**
- * localFileProtocolRange.test.ts
- * ---------------------------------------------------------------------------
- * Locks in the xdt-file:// handler's video-extension whitelist and the
- * streaming Range pipeline added for remote-file-cache 大文件预览(2GB 视频
- * 副本不能整文件进内存,body 一律 createReadStream 流式;<video> 拖进度条
- * 依赖 206 Range)。
- *
- * Parser 语义(对齐 audioFileProtocol 的三态):
- *   null → 无 / 非法 Range → 200 全量;unsatisfiable → 416;range → 206。
- *   end 越界按 RFC 7233 收窄而非判非法(与 audio 有意不同,大文件下探针
- *   range 常写超)。
- */
-
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Readable } from 'node:stream';
 
@@ -25,22 +11,15 @@ vi.mock('electron', () => ({
 
 vi.mock('node:fs/promises', () => ({
   stat: vi.fn(),
-  // Sandbox realpath (identity): /tmp targets aren't inside any sensitive
-  // root, so confinement is a no-op and the streaming behavior under test is
-  // unchanged.
   realpath: vi.fn(async (p: string) => p),
 }));
 
-// streamBody 走 node:fs createReadStream;测试里用固定 10 字节内容按
-// start/end 切片喂回,断言 206 的 body 字节正确。
 const FILE_BYTES = Buffer.from('0123456789');
 vi.mock('node:fs', () => ({
   createReadStream: vi.fn((_p: string, opts?: { start: number; end: number }) => {
     const slice = opts ? FILE_BYTES.subarray(opts.start, opts.end + 1) : FILE_BYTES;
     return Readable.from([Buffer.from(slice)]);
   }),
-  // buildSensitiveMediaBlocklist realpath's existing roots; identity keeps the
-  // roots verbatim without touching a real filesystem.
   realpathSync: { native: (p: string) => p },
 }));
 
@@ -87,11 +66,6 @@ describe('localFileProtocol parseRangeHeader', () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// Handler tests — capture the fn passed to protocol.handle and invoke with
-// synthetic Requests; fs.stat / createReadStream mocked.
-// ---------------------------------------------------------------------------
-
 function getHandler(): (req: Request) => Promise<Response> {
   const handle = electron.protocol.handle as unknown as ReturnType<typeof vi.fn>;
   registerLocalFileProtocolHandler();
@@ -99,8 +73,6 @@ function getHandler(): (req: Request) => Promise<Response> {
   return lastCall[1] as (req: Request) => Promise<Response>;
 }
 
-// path.resolve / path.normalize agree only on platform-native absolute paths,
-// and the handler enforces that equality (same trick as the double-decode test).
 const ABS_DIR = process.platform === 'win32' ? 'C:\\tmp\\' : '/tmp/';
 function urlFor(filename: string): string {
   return `xdt-file://local/?path=${encodeURIComponent(ABS_DIR + filename)}`;

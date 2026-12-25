@@ -139,7 +139,6 @@ describe('shared session composer action model', () => {
       voiceState: 'idle',
     });
     expect(quoteOnly.primaryAction).toBe('send');
-    // 引用胶囊渲染在 composer 上方,compact 态会挤压布局 → 有引用即 expanded。
     expect(quoteOnly.density).toBe('expanded');
     expect(quoteOnly.send).toEqual({
       disabled: false,
@@ -151,8 +150,6 @@ describe('shared session composer action model', () => {
   });
 
   it('keeps send disabled while attachments are still uploading', () => {
-    // 粘贴图片上传中(无系统 picker 遮挡、UI 完全可交互)抢发会发出不含该附件的
-    // 消息并把图滞留托盘,attachmentBusy 必须挡发送。
     const uploading = buildSessionComposerLayout({
       attachmentBusy: true,
       attachmentCount: 0,
@@ -169,7 +166,6 @@ describe('shared session composer action model', () => {
       label: '发送',
       visible: true,
     });
-    // 输入不受影响:上传期间仍可继续编辑草稿。
     expect(uploading.input.disabled).toBe(false);
   });
 
@@ -286,8 +282,6 @@ describe('shared session composer action model', () => {
   });
 
   it('keeps the send slot present and usable through the whole voice lifecycle', () => {
-    // 语音生命周期内发送槽常驻(对齐桌面主槽永远占位):转写落地前后布局不变,
-    // 否则首段转写让发送键冒出来的瞬间,语音按钮整格左移、原位变成停止任务。
     const listening = buildSessionComposerLayout({
       attachmentBusy: false,
       attachmentCount: 0,
@@ -299,7 +293,6 @@ describe('shared session composer action model', () => {
       voiceState: 'listening',
     });
 
-    // listening + 空草稿:发送可见且可按,语义是「结束录音并发送」(finish-and-send)。
     expect(listening.send).toEqual({
       disabled: false,
       disabledReason: null,
@@ -314,7 +307,6 @@ describe('shared session composer action model', () => {
     expect(listening.guidanceText).toBe('正在听；点发送会结束语音并发送识别的文字，点输入框可结束语音并弹出键盘。');
     expect(listening.statusText).toBe('正在听');
 
-    // submitting/refining + 空草稿:转写还没落地,发送保持可见但禁用,布局不塌。
     for (const voiceState of ['submitting', 'refining'] as const) {
       const processing = buildSessionComposerLayout({
         attachmentBusy: false,
@@ -333,7 +325,6 @@ describe('shared session composer action model', () => {
       });
     }
 
-    // 语音结束(done)且草稿仍空:发送槽随语音生命周期一起收场。
     const doneEmpty = buildSessionComposerLayout({
       attachmentBusy: false,
       attachmentCount: 0,
@@ -369,8 +360,6 @@ describe('shared session composer action model', () => {
       },
     });
     expect(layout.input).toMatchObject({
-      // Sending used to disable UITextView, dismissing the keyboard on every send.
-      // This existing unit case covers the input and duplicate-send lock together.
       disabled: false,
       disabledReason: null,
       placeholder: '正在转写语音',

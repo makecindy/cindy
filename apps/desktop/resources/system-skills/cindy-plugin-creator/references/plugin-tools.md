@@ -1,4 +1,11 @@
-## 3. tools:给 AI 看的说明书(最重要的一节)
+## 3. tools 工具说明与调用影响
+
+`tools[].description` 帮助模型选择工具，也会展示给用户判断是否允许操作。首句说清动作和结果，
+紧接着写必要前提和实际影响。涉及命令、联网或文件操作时，按 [§4.2](plugin-agent-call-context.md)
+写明命令类别、联网目标及用途、发送的数据和写入位置。发布、覆盖、删除等影响不能藏在手册里。
+
+例如，把「处理报表」改为「将所选订单上传到 reports.example.com 生成报表，下载到当前工作目录的
+`orders.csv`，会覆盖同名文件。」按真实实现写，不能承诺代码里没有的确认步骤。
 
 ```json
 "tools": [{
@@ -7,7 +14,7 @@
   "parameters": {
     "type": "object",
     "properties": {
-      "prompt": { "type": "string", "description": "图片内容的文字描述(用户原话透传,不要扩写)" }
+      "prompt": { "type": "string", "title": "海报要求", "description": "图片内容的文字描述(用户原话透传,不要扩写)" }
     },
     "required": ["prompt"]
   }
@@ -21,13 +28,12 @@
 字符串长度估算。已发布市场 release 的读取、安装／更新及已装快照保留旧 UTF-16 长度上限，
 避免升级后既有插件不可用；此兼容不适用于新包创作、Forge 或自定义来源校验。
 
-措辞套路(实测有效):description 写清"干什么 + 返回什么";参数 description 里直接
-写该工具自己的行为规则(如"用户原话透传,不要扩写"、"仅当用户显式说 X 才传 Y")——
-AI 会照做。直接声明工具时,工具/参数 description 是单工具局部契约的落点;两段式目录中,
+参数的格式、来源和传入条件写在对应参数的 `description`，例如「仅当用户明确指定日期时才传」。
+直接声明工具时,工具/参数 description 是单工具局部契约的落点;两段式目录中,
 当前类别内、随实时工具集合与参数变化的规则走 §3.5 的类目 RULES。多工具或跨类别的完整
 工作流与长期稳定共同原则走 §3.6 的 Manual。都不要塞进 `whenToUse`,也不要重复维护。
 
-交互页面工具结果的接收方由调用方决定：AI 经 `ghost_call` 调用时，`content` / `structuredContent`
+插件交互视图关联的工具结果会按调用方分发。AI 经 `ghost_call` 调用时，`content` / `structuredContent`
 进入模型，根 `_meta` 只给页面；页面经 `app.callServerTool` 调用时，整个结果只回页面。
 页面要告知 AI，用 `updateModelContext` 更新精简上下文（不触发回复），或在用户明确点击时用
 `sendMessage` 让 AI 继续。双向可见工具仍把只供页面的数据放根 `_meta`；凭证不交给页面。

@@ -1,19 +1,8 @@
-/**
- * ccAgentSessionViewThemeContract.test.ts
- * ---------------------------------------------------------------------------
- * 源契约守卫（DESIGN.md §10 双模式交付门槛 / design-governance.md §6 Level 1）：
- * CCAgentSessionView 的 handoff pill 与 context 环不再裸写颜色——
- *  1. handoff pill 文字走 text-muted-foreground；
- *  2. context 环颜色现由 contextWindowBudgetChip.test.tsx 渲染真实组件验证；
- *  3. 消费的 token 槽位同时具备 light / dark 双模式值。
- */
-
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { colorRegistry } from '../themes/color-registry';
-// 触发整表 registerColor 注册（与 tokenRegistry.test.ts 同款做法）。
 import '../themes/colors';
 
 const viewSource = readFileSync(
@@ -21,7 +10,6 @@ const viewSource = readFileSync(
   'utf8',
 ).replace(/\r\n?/g, '\n');
 
-/** 动态拼 hex 字面量，避免测试源自身被 hardcoded-color-audit 命中。 */
 const hex = (digits: string) => '#' + digits;
 
 describe('CCAgentSessionView 主题契约（语义 token，双模式）', () => {

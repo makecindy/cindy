@@ -15,8 +15,6 @@ import { TEAMMATE_CORE_TOPICS } from '@cindy/mcps';
 import { TEAMMATE_CORE_MAX_CHARS } from '../teammateGuide';
 import { buildBotMcpCatalog } from '../../maker-host/botMcpCatalog';
 
-// Unit regression: default inheritance must retain engine connectors while an
-// explicit allowlist can exclude them. Previously Apps was absent from the catalog.
 it('resolves native Apps through the same Bot inheritance and selection rules', () => {
   const catalog = buildBotMcpCatalog({ agentKind: 'codex', providers: [], builtinNames: [], customServers: [] });
   expect(resolveBotMcpReferences({ configured: [], mode: 'inherit', catalog })).toEqual({ resolved: ['codex_apps'], unavailable: [] });
@@ -73,8 +71,6 @@ describe('Bot Profile runtime prompt', () => {
     expect(context).toContain('Do not present terminal-only slash commands');
   });
 
-  // Rule (cindy-bots-runtime.md §6「伙伴技能分层」, 2026-11-01): the core keeps orchestration and points to
-  // details instead of preloading them; every detail it names must be one read away.
   it('keeps orchestration in a capped core and the details one read away', () => {
     const prompt = buildBotCapabilityContextPrompt();
     expect(prompt.length).toBeLessThanOrEqual(TEAMMATE_CORE_MAX_CHARS);
@@ -82,21 +78,41 @@ describe('Bot Profile runtime prompt', () => {
       '`get_teammate_state`', '`update_teammate_profile`', '`ghost_list`', '`connect_account`'])
       expect(prompt).toContain(tool);
     for (const topic of Object.keys(TEAMMATE_CORE_TOPICS)) expect(prompt).toContain(`\`${topic}\``);
-    // Moved, not dropped: the task and teammate boundaries live in their topics.
     expect(TEAMMATE_CORE_TOPICS.tasks.body).not.toContain('notify_when_done');
     expect(TEAMMATE_CORE_TOPICS.tasks.body).toContain('the user asks for an independent task');
     expect(TEAMMATE_CORE_TOPICS.tasks.body).not.toContain('session_task');
     expect(TEAMMATE_CORE_TOPICS.teammates.body).toContain('not work you track');
-    // MCP (Chris 2026-11-01): config files are not a connection and a new task is never the fix;
-    // registering uses Cindy's own form and an already-joined server is left alone.
     expect(prompt).toContain('writing config files such as `.mcp.json` connects nothing');
     expect(prompt).toContain('never tell the user to start a new task');
     expect(TEAMMATE_CORE_TOPICS.mcp.body).toContain('`request_mcp_setup`');
     expect(TEAMMATE_CORE_TOPICS.mcp.body).toContain('If it is already joined, change nothing');
-    // Tools of removed teammate features stay out of the core.
     expect(prompt).not.toContain('list_teammate_todos');
     expect(prompt).not.toContain('schedule_set_pre_run_hook');
     expect(prompt).not.toContain('delegate_to_bot');
+  });
+
+  it('resolves an ambiguous task continuation instead of opening a new task', () => {
+    const prompt = buildBotCapabilityContextPrompt();
+    expect(prompt).toContain('Before opening a task for a continuation or follow-up, if the target is unclear, first look up visible candidates (`list_tasks`, `list_sessions`) and, if still unsure, confirm with the user which task; never create a new task on your own.');
+  });
+
+  it('continues an explicitly identified existing task without extra confirmation', () => {
+    const prompt = buildBotCapabilityContextPrompt();
+    expect(prompt).toContain('Continue an explicitly identified existing task with `target_session_id`');
+    expect(prompt).toContain('neither explicit case needs extra confirmation');
+  });
+
+  it('opens a new task only for an explicit new-task request without extra confirmation', () => {
+    const prompt = buildBotCapabilityContextPrompt();
+    expect(prompt).toContain('omit it only for an explicit new-task request');
+    expect(prompt).toContain('neither explicit case needs extra confirmation');
+  });
+
+  it('describes creation results from the receipt and never promises a missing link or unconfirmed return', () => {
+    const prompt = buildBotCapabilityContextPrompt();
+    expect(prompt).toContain('After creating a task, describe it from the actual receipt: an independent task (it does not report back on its own), its returned project membership, any link it returns (`sessionUrl` or `task_link`), and where results go');
+    expect(prompt).toContain('never mention a link that was not returned');
+    expect(prompt).toContain('do not promise results back to this chat unless the task has confirmed it will send them');
   });
 
   it('does not advertise helper discovery or delegation when the target cannot mount it', () => {
@@ -125,7 +141,6 @@ describe('Bot Profile runtime prompt', () => {
     expect(memory).toContain('Use a `learned-` name only for a stable reusable working habit');
     expect(memory).toContain('without waiting for a request to remember');
     expect(memory).toContain('only when the user explicitly asks you to keep a method as a Skill');
-    // 回复后复盘已于 2026-10-23 停用，提示词不得再承诺宿主会事后补漏。
     expect(memory).not.toContain('the host also reviews the completed reply for missed learning');
     expect(memory).toContain('Do not launch a separate review task yourself');
     expect(memory).toContain('only after the workflow has succeeded');

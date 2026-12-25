@@ -4,9 +4,6 @@ import { Text } from '@/components/AppText';
 import { iconSize, iconStroke, lineHeight, spacing, typeScale, useTheme } from '@/theme';
 import { FileTypeIcon } from './FileTypeIcon';
 
-/** Large fallback only; real image/document previews remain owned by their callers.
- *  The glyph matches the file-browser folder glyph: thin absolute stroke (it must not
- *  scale with the 64pt size) on the same light border tone. */
 export function FileTypeTile({ name, mimeType }: FileVisualInput) {
   const { colors } = useTheme();
   const label = FILE_VISUAL_LABELS[getFileVisualKind({ name, mimeType })];

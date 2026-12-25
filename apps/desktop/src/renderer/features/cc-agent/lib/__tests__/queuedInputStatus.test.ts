@@ -1,29 +1,60 @@
-/**
- * queuedInputStatus.test.ts
- * ---------------------------------------------------------------------------
- * 会话「还在等队列里的消息」这条判定的输入矩阵(#11299)。
- *
- * 队列里的消息在派发前只存在于主进程内存态，气泡上标「排队中」；会话级状态
- * (侧栏行、底部状态栏)必须用同一份事实，否则「气泡说排队、会话说空闲」两边
- * 矛盾，用户无法判断这条排队消息还会不会执行。
- *
- * 这里锁住三条边界：队列为空 → 不等；用户 Stop 暂停的队列 → 有意搁置，不算等；
- * 回合正在跑 → 队列会在这轮结束后自动接续，会话有别的状态可以解释。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import {
   hasUnpausedQueuedInput,
+  resolveComposerBackgroundWork,
   resolveComposerRuntimeStatus,
+  resolveWorkdirBlockedQueueHeadClientId,
 } from '@/features/cc-agent/lib/queuedInputStatus';
 
+describe('resolveWorkdirBlockedQueueHeadClientId', () => {
+  const workdirError = 'WORKDIR_MISSING: working directory is missing for session s1';
+
+  it('returns the queue head clientId only when WORKDIR_MISSING blocks the active front row', () => {
+    expect(resolveWorkdirBlockedQueueHeadClientId({
+      inputRecovery: { kind: 'queue-head', clientId: 'msg-1' },
+      queueHeadClientId: 'msg-1',
+      error: workdirError,
+      recoverableError: null,
+    })).toBe('msg-1');
+
+    expect(resolveWorkdirBlockedQueueHeadClientId({
+      inputRecovery: { kind: 'queue-head', clientId: 'msg-1' },
+      queueHeadClientId: 'msg-2',
+      error: workdirError,
+      recoverableError: null,
+    })).toBeNull();
+
+    expect(resolveWorkdirBlockedQueueHeadClientId({
+      inputRecovery: { kind: 'queue-head', clientId: 'msg-1' },
+      queueHeadClientId: 'msg-1',
+      error: 'LAZY_CREATE_FAILED: transient startup error',
+      recoverableError: null,
+    })).toBeNull();
+
+    expect(resolveWorkdirBlockedQueueHeadClientId({
+      inputRecovery: { kind: 'queue-head', clientId: 'msg-1' },
+      queueHeadClientId: 'msg-1',
+      error: workdirError,
+      recoverableError: 'reconnecting',
+    })).toBeNull();
+
+    expect(resolveWorkdirBlockedQueueHeadClientId({
+      inputRecovery: { kind: 'active-turn', clientId: 'msg-1' },
+      queueHeadClientId: 'msg-1',
+      error: workdirError,
+      recoverableError: null,
+    })).toBeNull();
+  });
+});
+
 describe('hasUnpausedQueuedInput', () => {
-  it('treats an execution pause like a paused queue and ignores temporary interaction locks', () => {
+  it('treats an execution pause or blocked queue head like a non-draining queue and ignores temporary interaction locks', () => {
     const queued = { queuedCount: 1, queuePaused: false, queueInteractionLocks: [] };
     expect(hasUnpausedQueuedInput(queued)).toBe(true);
     expect(hasUnpausedQueuedInput({ ...queued, queuedCount: 0 })).toBe(false);
     expect(hasUnpausedQueuedInput({ ...queued, queuePaused: true })).toBe(false);
+    expect(hasUnpausedQueuedInput({ ...queued, queueHeadBlocked: true })).toBe(false);
     expect(hasUnpausedQueuedInput({ ...queued, queueInteractionLocks: ['execution-pause'] })).toBe(false);
     expect(hasUnpausedQueuedInput({ ...queued, queueInteractionLocks: ['drag'] })).toBe(true);
   });
@@ -47,14 +78,47 @@ describe('resolveComposerRuntimeStatus', () => {
     expect(resolveComposerRuntimeStatus({ ...idle, waitingRemoteStart: true }).visible).toBe(true);
     expect(resolveComposerRuntimeStatus({ ...idle, backgroundTasksActive: true }).visible).toBe(true);
     expect(resolveComposerRuntimeStatus({ ...idle, hasRunningWorkflow: true }).visible).toBe(true);
-    // 计划审阅有自己的接管界面，状态栏整体让位。
     expect(resolveComposerRuntimeStatus({ ...idle, pendingPlanReview: true, hasQueuedInput: true }).visible).toBe(false);
   });
 
-  // #11299, unit: an active recovery alongside a second queued message must
-  // keep the recovery presentation, including its elapsed clock.
   it('keeps the recovery status when another input is queued', () => {
     expect(resolveComposerRuntimeStatus({ ...idle, reconnecting: true, hasQueuedInput: true }))
       .toEqual({ visible: true, queuedWaiting: false });
+  });
+});
+
+describe('resolveComposerBackgroundWork', () => {
+  const ended = {
+    hasSession: true,
+    foregroundRunning: false,
+    modelActive: false,
+    bashTaskCount: 0,
+    pluginEngine: false,
+    agentOnAnotherComputer: false,
+    commandWorkActive: false,
+  };
+
+  it.each([
+    ['nothing in the background', ended, { active: false, pluginEngineWork: false, executorWork: false, continuingWork: false }],
+    ['a plugin engine on another computer still running a cindy_exec command',
+      { ...ended, pluginEngine: true, agentOnAnotherComputer: true, commandWorkActive: true },
+      { active: true, pluginEngineWork: false, executorWork: true, continuingWork: true }],
+    ['Claude Code on another computer still running a cindy_exec command',
+      { ...ended, agentOnAnotherComputer: true, commandWorkActive: true },
+      { active: true, pluginEngineWork: false, executorWork: true, continuingWork: true }],
+    ['a local task whose only signal is the command-work broadcast',
+      { ...ended, commandWorkActive: true },
+      { active: false, pluginEngineWork: false, executorWork: false, continuingWork: false }],
+    ['a local Claude Code background Bash task',
+      { ...ended, bashTaskCount: 1, commandWorkActive: true },
+      { active: true, pluginEngineWork: false, executorWork: false, continuingWork: false }],
+    ['a plugin engine still working after its answer',
+      { ...ended, modelActive: true, pluginEngine: true },
+      { active: true, pluginEngineWork: true, executorWork: false, continuingWork: true }],
+    ['a running turn (the wake-up turn has started)',
+      { ...ended, foregroundRunning: true, agentOnAnotherComputer: true, commandWorkActive: true },
+      { active: false, pluginEngineWork: false, executorWork: false, continuingWork: false }],
+  ] as const)('%s', (_label, input, expected) => {
+    expect(resolveComposerBackgroundWork(input)).toEqual(expected);
   });
 });

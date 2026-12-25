@@ -18,12 +18,6 @@ export function emptyUserInputResponse(questions: readonly Pick<ToolRequestUserI
   return { answers };
 }
 
-/**
- * Explicit system rejection for native `item/tool/requestUserInput`.
- * Codex app-server turns JSON-RPC errors on this method into `{"answers":{}}`,
- * so returning a clearly-labeled system notice per question id is the only
- * protocol-level way for the calling thread to observe the rejection reason.
- */
 export function rejectedUserInputResponse(
   questions: readonly Pick<ToolRequestUserInputQuestion, 'id'>[],
   message: string,
@@ -64,7 +58,6 @@ export function normalizeDynamicAskUserQuestions(args: unknown): ToolRequestUser
       header: typeof q.header === 'string' ? q.header : '',
       question: typeof q.question === 'string' ? q.question : '',
       isOther: q.isOther === true,
-      // Dynamic fallback is a business-choice tool. It must not collect secrets.
       isSecret: false,
       options: rawOptions
         ? rawOptions.map((rawOption) => {
@@ -113,7 +106,6 @@ export function responseFromAskUserAnswers(
         continue;
       }
     } catch {
-      // Single-select answers are plain labels, not JSON.
     }
     out[q.id] = { answers: [raw] };
   }

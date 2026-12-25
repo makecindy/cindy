@@ -8,6 +8,7 @@ import {
 } from 'react';
 
 import { cn } from '@/lib/utils';
+import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import {
   MENU_OWN_HIGHLIGHT_ATTR,
   MENU_ROW_ATTR,
@@ -51,13 +52,11 @@ const Trigger = forwardRef<
         onKeyDownCapture?.(event);
       }}
       onBlur={(event) => {
-        // Keep the source while focus visits the portal; clear it when leaving the closed field.
         if (event.currentTarget.dataset.state !== 'open') focus.setPointer(false);
         onBlur?.(event);
       }}
       className={cn(
         'cindy-select-trigger',
-        // An asChild Button already owns its focus/error ring; do not override it.
         !asChild && 'outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]',
         className,
       )}
@@ -73,6 +72,7 @@ const Content = forwardRef<
   (
     {
       className,
+      style,
       onPointerDownCapture,
       onKeyDownCapture,
       onPointerDownOutside,
@@ -88,6 +88,7 @@ const Content = forwardRef<
         sideOffset={4}
         collisionPadding={8}
         {...props}
+        style={{ ...WINDOW_NO_DRAG_STYLE, ...style }}
         ref={ref}
         onPointerDownCapture={(event) => {
           focus.setPointer(true);
@@ -116,11 +117,9 @@ const Content = forwardRef<
 );
 Content.displayName = 'SelectContent';
 
-// Radix highlights the focused option, including the saved one when the menu opens.
 const highlightedOption = (rows: readonly HTMLElement[]) =>
   rows.find((row) => row.hasAttribute('data-highlighted'));
 
-/** The scrolling viewport hosts the shared menu glide highlight (menu-row.tsx). */
 const Viewport = forwardRef<
   HTMLDivElement,
   ComponentPropsWithoutRef<typeof SelectPrimitive.Viewport>
@@ -156,10 +155,6 @@ const Item = forwardRef<HTMLDivElement, ComponentPropsWithoutRef<typeof SelectPr
 );
 Item.displayName = 'SelectItem';
 
-/** Compound form of the same Select for grouped/rich legacy options.
- * Keep local theme aliases and business handlers; share focus, elevation, motion and the
- * menu glide highlight.
- */
 export const SelectParts = {
   Root,
   Trigger,

@@ -13,9 +13,9 @@ export interface SpeechModelChoice {
   reference?: boolean;
   saved?: boolean;
   manual?: boolean;
+  notice?: string;
 }
 
-/** Shared by new connections and additions to one existing API-key connection. */
 export function SpeechModelChoices({
   choices,
   onToggle,
@@ -87,6 +87,11 @@ export function SpeechModelChoices({
                 >
                   {choice.id}
                 </span>
+                {choice.notice && (
+                  <span className="mt-0.5 block whitespace-normal text-11 leading-relaxed text-[var(--text-secondary)]">
+                    {choice.notice}
+                  </span>
+                )}
               </span>
               <span className="shrink-0 text-11 text-[var(--text-secondary)]">
                 {choice.saved

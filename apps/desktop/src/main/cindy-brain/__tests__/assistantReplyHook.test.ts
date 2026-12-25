@@ -1,13 +1,8 @@
-/**
- * assistantReplyHook.test.ts — 出口钩子应用编排单测(纯 DI,无 Electron)。
- * 覆盖:no-hook / 不合格 / 空文本快路径不动;allow 不改;rewrite 落库+广播;
- * render 落卡;pending 开→关恒成对;screen 抛错吞掉仍关 pending。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import {
   isSuccessfulAssistantReplyDoneData,
+  observeAssistantReply,
   runAssistantReplyHook,
   type AssistantReplyHookDeps,
 } from '../assistantReplyHook';
@@ -21,6 +16,7 @@ function makeDeps(overrides: Partial<AssistantReplyHookDeps> = {}) {
     setPending: vi.fn(),
   };
   const deps: AssistantReplyHookDeps = {
+    ownerScope: () => 'owner',
     hasHook: () => true,
     isEligible: async () => true,
     screen: async (): Promise<GhostAssistantScreenResult> => ({ action: 'allow' }),
@@ -134,4 +130,26 @@ describe('runAssistantReplyHook', () => {
       ['s1', 'c1', false],
     ]);
   });
+});
+
+it('isolates hook activity by owner, session and message and cleans up on error', async () => {
+  const eligible = Promise.withResolvers<boolean>();
+  const { deps } = makeDeps({ isEligible: () => eligible.promise });
+  const running = runAssistantReplyHook(deps, 's1', 'c1', 'Draft');
+  const read = observeAssistantReply('owner', 's1', 'c1');
+  const others = [
+    observeAssistantReply('other', 's1', 'c1'),
+    observeAssistantReply('owner', 's2', 'c1'),
+    observeAssistantReply('owner', 's1', 'c2'),
+  ];
+  eligible.reject(new Error('session closed'));
+  await running;
+  const fresh = observeAssistantReply('owner', 's1', 'c1');
+  try {
+    expect(read.isSettled()).toBe(false);
+    expect(others.every(other => other.isSettled())).toBe(true);
+    expect(fresh.isSettled()).toBe(true);
+  } finally {
+    for (const observation of [read, ...others, fresh]) observation.release();
+  }
 });

@@ -1,11 +1,5 @@
 // @vitest-environment jsdom
 
-/**
- * sessionsStore 费用 override 竞态:CN 构建的 usage:session-spend-changed 推送
- * 只带结构化 totalMoney(无 totalCostUsd)。列表请求启动后到达的推送必须进
- * override 重放,否则先发后至的 sessions:list 会用旧值覆盖新费用。
- */
-
 import type { Session } from '@/lib/ccAgent.types';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -83,7 +77,6 @@ describe('sessionsStore spend override race', () => {
     await firstLoad;
 
     const reload = sessionsStore.forceRefresh('active');
-    // 列表请求已发出、尚未返回:CN 推送只带 totalMoney。
     mocks.emitSessionSpend({ sessionId: 's1', totalMoney: cny(2) });
     refresh.resolve([session('s1', { totalCostUsd: 0, totalMoney: cny(1) })]);
     await reload;

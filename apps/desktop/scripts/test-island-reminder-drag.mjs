@@ -1,6 +1,4 @@
 #!/usr/bin/env node
-// Native integration regression; requires a logged-in macOS desktop and Xcode.
-// Run: node apps/desktop/scripts/test-island-reminder-drag.mjs
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -18,8 +16,6 @@ if (!env.DEVELOPER_DIR && existsSync('/Applications/Xcode.app/Contents/Developer
   env.DEVELOPER_DIR = '/Applications/Xcode.app/Contents/Developer';
 }
 try {
-  // A single compilation unit lets the fixture exercise the private event handlers
-  // without exporting test-only runtime APIs or copying their implementation.
   const source = ['macos-agent-island-helper.swift', 'reminder-drag.test.swift']
     .map(file => readFileSync(path.join(nativeDir, file), 'utf8')).join('\n');
   const main = path.join(directory, 'main.swift');

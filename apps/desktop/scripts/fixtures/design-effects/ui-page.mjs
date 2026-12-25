@@ -10,7 +10,6 @@ export default {
   notCovered: 'Other floating layers changed by the same class rewrite (find bar, terminal notices, schedule panels); non-Cindy themes',
   cases: { default: { about: 'Floating shadow, field panel shadow, title-bar icon colour and the HSL colours that used to be invalid; create-agent states are token samples' } },
   async check(page, ui) {
-    // shadow-none computes to transparent layers rather than `none`; --shadow-menu has a 16px blur.
     const hasMenuShadow = (locator) => locator.evaluate((el) => getComputedStyle(el).boxShadow.includes('16px'));
     const resolve = (color) => page.evaluate((value) => {
       const probe = document.createElement('i');
@@ -53,13 +52,15 @@ export default {
     await settle(page);
 
     await page.locator('[data-tool-input] button[aria-expanded]').first().click();
-    await page.locator('[data-orca-message] button[aria-expanded]').first().click();
+    const orcaMessage = page.locator('[data-orca-message]');
+    await orcaMessage.getByRole('button', { expanded: false }).click();
     const toolInputColor = await page.locator('[data-tool-input] pre').first().evaluate((el) => getComputedStyle(el).color);
-    const orcaColor = await page.locator('[data-orca-message] pre').first().evaluate((el) => getComputedStyle(el).color);
+    const orcaBody = orcaMessage.getByText('Lead 发给 Worker 的消息正文', { exact: true });
+    await orcaBody.waitFor({ state: 'visible' });
+    const orcaColor = await orcaBody.evaluate((el) => getComputedStyle(el).color);
     await settle(page);
     await ui.capture('expanded-text');
 
-    // Assert after every capture so the --compare "before" side still photographs each state.
     assert.deepEqual(chipShadows, [true, true, true], 'Jump and new-message chips carry --shadow-menu');
     assert.ok(tooltipShadow, 'Tooltip carries --shadow-menu');
     assert.ok(panelShadow, 'Field panel carries --shadow-menu');

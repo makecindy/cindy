@@ -62,7 +62,6 @@ describe('gunzipBase64Worklet', () => {
   });
 
   it('rejects altered bytes that keep the same length, as pako does', () => {
-    // A stored block copies bytes verbatim, so flipping one keeps the stream and ISIZE valid.
     const stream = gzipSync(Buffer.from('{"balance":1000,"owner":"alice"}', 'utf8'), { level: 0 });
     const at = stream.indexOf(Buffer.from('1000'));
     expect(at).toBeGreaterThan(0);

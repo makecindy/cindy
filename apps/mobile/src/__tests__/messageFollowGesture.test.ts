@@ -11,9 +11,8 @@ import { createMobileTailFollower } from '@/session/messageTailFollower';
 import { RichContentRuntime } from '@/session/richContentRuntime';
 import { mobileDebugEnabled, mobileDebugLog, setMobileDebugSink } from '@/debug/mobileDebugLog';
 import { createScrollDebugSampler } from '@/debug/scrollDebugSampler';
+import { spacing } from '@/theme/tokens';
 
-// Execute the production callbacks without mounting Markdown/media/native views. Unlike source
-// assertions, this harness interleaves touch, native scroll, content-size, timers and frame delivery.
 const source = ts.createSourceFile('MessageRenderer.tsx', readFileSync(
   resolve(process.cwd(), 'src/session/MessageRenderer.tsx'), 'utf8',
 ), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
@@ -23,7 +22,7 @@ const renderer = source.statements.find((node): node is ts.FunctionDeclaration =
 const callbackNames = [
   'markProgrammaticScroll', 'clearProgrammaticScroll', 'markMobileMvcpSettle',
   'isUserControllingScroll', 'revealPositionedHistory', 'getTailFollower', 'scrollToEndProgrammatically', 'runStickToLatestVerify',
-  'repinAfterViewportExpand',
+  'repinAfterViewportExpand', 'checkTurnTopAnchor', 'reconcileDisclosureViewportShrink', 'normalizeMessageScrollMetrics', 'releaseDisclosureForNewTail',
   'scrollToOffsetProgrammatically', 'scrollToIndexProgrammatically',
   'saveCurrentReadingPosition', 'refreshReadingPositionAfterResize', 'takeOverEntryPosition',
   'scrollToBottom', 'handleScroll', 'handleHistoryTouchStart', 'maybeTriggerHistoryTouch',
@@ -34,12 +33,14 @@ const callbackNames = [
 type CallbackName = typeof callbackNames[number];
 const declarations = renderer!.body!.statements.filter((node) => (
   ts.isVariableStatement(node) && node.declarationList.declarations.some((declaration) => (
-    ts.isIdentifier(declaration.name) && callbackNames.includes(declaration.name.text as CallbackName)
+    ts.isIdentifier(declaration.name) && (declaration.name.text === 'checkTurnTopAnchorRef'
+      || callbackNames.includes(declaration.name.text as CallbackName))
   ))
 ));
 const constants = source.statements.filter((node) => (
   ts.isVariableStatement(node) && node.declarationList.declarations.some((declaration) => (
-    ts.isIdentifier(declaration.name) && /^MOBILE_PROGRAMMATIC_.*_MS$/.test(declaration.name.text)
+    ts.isIdentifier(declaration.name) && (/^MOBILE_PROGRAMMATIC_.*_MS$/.test(declaration.name.text)
+      || declaration.name.text === 'WAITING_FOR_ENTRY_BOOKMARK')
   ))
 ));
 const compiled = ts.transpileModule([
@@ -58,10 +59,16 @@ const visibilityCompiled = ts.transpileModule(`return (${visibilityCallback})();
 function harness(richContent: RichContentRuntime | null = new RichContentRuntime(), inspection?: ReturnType<typeof useProcessDisclosureViewport>) {
   const ref = <T>(current: T) => ({ current });
   const listContentLength = ref<number | undefined>(undefined);
+  const listData = [{ key: 'saved', type: 'message', message: { role: 'user', content: 'Question' } }];
   const state = {
+    onUserScrollBeginRef: ref<(() => void) | undefined>(undefined),
     historyActiveRef: ref(true),
     historyPositioningRef: ref(true),
     nearBottomRef: ref(true), readingOlderRef: ref(false),
+    focusedItemKeyRef: ref<string | null>(null),
+    disclosureResizePendingRef: ref(new Map<string, boolean>()),
+    disclosureFollowSuspendedRef: ref(false),
+    disclosureViewportRef: ref<scrollModel.MessageScrollMetrics | null>(null),
     inlineEditorCountRef: ref(0),
     isDraggingRef: ref(false), isMomentumScrollingRef: ref(false),
     pendingViewportExpandPreviousHeightRef: ref(0),
@@ -71,6 +78,8 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
     programmaticScrollGenerationRef: ref(0), programmaticScrollTimerRef: ref<unknown>(null),
     programmaticScrollInFlightRef: ref(false), programmaticAnimatedScrollInFlightRef: ref(false),
     programmaticScrollSettleAtRef: ref(0), mvcpSettleAtRef: ref(0),
+    legendListScrollPendingRef: ref(false),
+    historyPrependNativeMvcpDisabledRef: ref(false),
     tailFollowerRef: ref(null),
     initialAnchorDoneRef: ref(true),
     reopeningAnchorRef: ref<{ anchor: { key: string; viewportOffset: number }; expires: number; corrections: number } | null>(null),
@@ -79,12 +88,11 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
     initialRevealAnimationRef: ref<{ stop: () => void } | null>({ stop: vi.fn() }),
     historyPrependTransactionRef: ref(null), nativeScrollEventSequenceRef: ref(0),
     historyAnchorVerifyFrameRef: ref<number | null>(null), queuedLoadEarlierRef: ref(false),
-    // Companion receipt behavior is covered by the mounted MessageRenderer tests.
     acknowledgeCompanionReadRef: ref(vi.fn()),
     messageListVisibility: { viewportChanged() {} },
     shareSelectionActiveRef: ref(false),
     itemsForStructureRef: ref([]),
-    entryBookmarkRef: ref(null),
+    entryBookmarkRef: ref(null), companionEntryReleasedRef: ref(false),
     readingTailRef: ref<{ clientId: string } | undefined>(undefined),
     scrollMetricsRef: ref({ contentHeight: 2000, offsetY: 1200, viewportHeight: 800 }),
   };
@@ -107,10 +115,12 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
     getCurrentHistoryTopOffsetAdjustment: vi.fn(() => 0),
     resolveMobileMessageHistoryAnchorOffset: vi.fn(() => 600),
     ...scrollModel, ...state, createMobileTailFollower, mobileDebugEnabled, mobileDebugLog,
+    Platform: { OS: 'android' }, spacing,
+    CANCEL_LEGEND_LIST_SCROLL_SENTINEL: {},
     sampleScrollDebug: createScrollDebugSampler(),
     initialRevealProgress: { setValue: vi.fn() }, setListRevealed: vi.fn(),
     listRef: ref({
-      getState: () => ({ scrollLength: 800, scroll: state.scrollMetricsRef.current.offsetY,
+      getState: () => ({ scrollLength: state.scrollMetricsRef.current.viewportHeight, scroll: state.scrollMetricsRef.current.offsetY,
         ...(listContentLength.current !== undefined ? { contentLength: listContentLength.current } : {}),
         data: [{ key: 'saved' }], sizeAtIndex: () => 1000 }),
       scrollToEnd: tailScroll,
@@ -120,20 +130,24 @@ function harness(richContent: RichContentRuntime | null = new RichContentRuntime
         state.scrollMetricsRef.current.offsetY = offset;
       },
     }), bottomOverlayHeight: undefined,
-    useCallback: (callback: unknown) => callback,
+    useRef: ref, useCallback: (callback: unknown) => callback,
+    listData, listDataRef: ref(listData), previousItemKeysRef: ref(listData.map(item => item.key)),
     attemptAutoLoadEarlier: vi.fn(), handoffHistoryPrependToUser: vi.fn(),
     scheduleHistoryPrependUserHandoffSettle: vi.fn(), scheduleQueuedLoadEarlierFlush: vi.fn(),
+    scheduleAndroidHistoryPrependCommitCheck: vi.fn(), noteAndroidNativeMvcpActivity: vi.fn(),
     refreshPreviousUserTarget: vi.fn(), scheduleStickyShareCheck: vi.fn(),
-    scheduleHistoryAnchorRestore: vi.fn(), restoreHistoryAnchorOnce: vi.fn(),
+    scheduleHistoryAnchorRestore: vi.fn(),
     cancelHistoryPrependTransaction: vi.fn(),
     setIsAwayFromBottom: vi.fn(), setHasNewMessages: vi.fn(), setPreviousUserTarget: vi.fn(),
   };
   const callbacks = new Function(...Object.keys(environment), compiled)(
     ...Object.values(environment),
   ) as Record<CallbackName, (...args: unknown[]) => void>;
-  const scrollEvent = (offsetY: number) => ({ nativeEvent: {
-    contentSize: { height: state.scrollMetricsRef.current.contentHeight },
-    contentOffset: { y: offsetY }, layoutMeasurement: { height: 800 },
+  const scrollEvent = (
+    offsetY: number, contentHeight = state.scrollMetricsRef.current.contentHeight, viewportHeight = 800,
+  ) => ({ nativeEvent: {
+    contentSize: { height: contentHeight },
+    contentOffset: { y: offsetY }, layoutMeasurement: { height: viewportHeight },
   } });
   return {
     ...callbacks, state, listContentLength, tailScroll, scrollEvent, processViewport,
@@ -161,6 +175,17 @@ beforeEach(() => {
 });
 afterEach(() => { setMobileDebugSink(undefined); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
+it('notifies the session when the user drags the message list without history positioning', () => {
+  const h = harness();
+  const onUserScrollBegin = vi.fn();
+  h.state.onUserScrollBeginRef.current = onUserScrollBegin;
+  h.state.historyPositioningRef.current = false;
+
+  h.handleScrollBeginDrag(h.scrollEvent(1200));
+
+  expect(onUserScrollBegin).toHaveBeenCalledTimes(1);
+});
+
 describe('late native positioning after task reentry', () => {
   it.each(['touch', 'drag', 'momentum'] as const)('releases an interrupted %s when the task hides', (kind) => {
     const h = harness();
@@ -168,7 +193,6 @@ describe('late native positioning after task reentry', () => {
     if (kind === 'drag') h.handleScrollBeginDrag(h.scrollEvent(1200));
     if (kind === 'momentum') h.handleMomentumScrollBegin();
     h.setPositioning(false);
-    // Late native begin callbacks from the detached surface cannot reacquire it.
     h.handleMomentumScrollBegin();
     h.handleScrollBeginDrag(h.scrollEvent(1200));
     h.handleHistoryTouchStart(touch());
@@ -201,15 +225,12 @@ describe('late native positioning after task reentry', () => {
     h.handleContentSize(382, 111130);
     settle();
     h.tailScroll.mockClear();
-    // The native size anchor lands after onContentSizeChange and its verifier.
-    // No more content-size/layout event follows this scroll sample.
     h.handleScroll({ nativeEvent: { contentSize: { height: 111130 },
       contentOffset: { y: 73197.6667 }, layoutMeasurement: { height: 678 } } });
     settle();
     expect(h.state.nearBottomRef.current).toBe(true);
     expect(h.state.scrollMetricsRef.current.offsetY).toBe(110452);
     expect(h.tailScroll).toHaveBeenCalledTimes(1);
-    // The correction acknowledgement must not start another scroll cycle.
     h.handleScroll({ nativeEvent: { contentSize: { height: 111130 },
       contentOffset: { y: 110452 }, layoutMeasurement: { height: 678 } } });
     settle();
@@ -228,10 +249,6 @@ describe('late native positioning after task reentry', () => {
 });
 
 describe('streaming follow yields to the reader', () => {
-  // Unit / #9249 r4500877064: actual hook + production handleScroll. The old
-  // harness only mocked inspection and never reached the tail with sub-1pt steps.
-  // 2000/800 range, inspect at1100, then1160->1198.5->1199->1200 must restore
-  // follow so later2500pt content remains visible, without an explicit jump.
   it('restores process follow when the final downward samples are smaller than 1pt', () => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     let viewport!: ReturnType<typeof useProcessDisclosureViewport>;
@@ -265,8 +282,6 @@ describe('streaming follow yields to the reader', () => {
     } finally { act(() => root.unmount()); }
   });
 
-  // A layout-only tail sample cannot relinquish an existing browse intent. This executes
-  // the production callback instead of asserting its historyBrowseIntent source expression.
   it.each(['history', 'process'] as const)('preserves %s browsing through a layout-only tail sample', (owner) => {
     const h = harness();
     h.state.nearBottomRef.current = false;
@@ -343,7 +358,7 @@ describe('streaming follow yields to the reader', () => {
       anchor: { key: 'long', viewportOffset: -650 }, atEnd: false,
     });
     h.readingPosition.write.mockClear();
-    h.handleScroll(h.scrollEvent(900)); // Layout-only event during prepend.
+    h.handleScroll(h.scrollEvent(900));
     expect(h.readingPosition.write).not.toHaveBeenCalled();
   });
   it.each([true, false])('ends bookmark correction after native acknowledgment (focused=%s)', (focused) => {
@@ -353,19 +368,16 @@ describe('streaming follow yields to the reader', () => {
     h.state.reopeningAnchorRef.current = {
       anchor: { key: 'saved', viewportOffset: -20 }, expires: Date.now() + 1500, corrections: 0,
     };
-    // Reveal timeout is not proof of positioning, and must not block later acknowledgment.
     h.state.initialRevealAnimationRef.current = null;
     h.handleScroll(h.scrollEvent(500));
     expect(h.state.reopeningAnchorRef.current).not.toBeNull();
-    h.reconcileReopeningAnchor(); // A correction is already queued before native acknowledgment.
+    h.reconcileReopeningAnchor();
     h.handleScroll(h.scrollEvent(600));
     expect(h.state.reopeningAnchorRef.current).toBeNull();
     h.handleContentSize(400, 2600);
     settle();
     expect(h.tailScroll).not.toHaveBeenCalled();
   });
-  // Native visibility is exercised by the mounted renderer regression in
-  // messageSourceLabelsRender; a scalar opacity expression cannot prove it.
   it('keeps reveal state settled after a delayed native stop value and keyboard rerenders', () => {
     const h = harness();
     const progress = { value: 0 };
@@ -380,7 +392,7 @@ describe('streaming follow yields to the reader', () => {
     expect(progress.value).toBe(1);
     expect(revealed).toBe(true);
     vi.advanceTimersByTime(1);
-    expect(progress.value).toBe(0); // Native completion delivers its old hidden value.
+    expect(progress.value).toBe(0);
     for (const viewportHeight of [500, 912]) {
       h.state.scrollMetricsRef.current.viewportHeight = viewportHeight;
       h.handleContentSize(400, 2000);
@@ -427,7 +439,6 @@ describe('streaming follow yields to the reader', () => {
     const h = harness();
     h.state.readingTailRef.current = { clientId: 'latest' };
     h.captureCurrentHistoryAnchor.mockReturnValue({ key: 'older', viewportOffset: -12 });
-    // Small upward drag (40px from bottom) unpins live streaming, but stays within bottom bookmark tolerance.
     h.handleScrollBeginDrag(h.scrollEvent(1200));
     h.handleScroll(h.scrollEvent(1160));
     h.handleScrollEndDrag();
@@ -436,7 +447,6 @@ describe('streaming follow yields to the reader', () => {
       anchor: { key: 'older', viewportOffset: -12 },
       atEnd: true,
     });
-    // Scrolling genuinely up into history (800px from bottom) records a bookmark with a source tail.
     h.handleScrollBeginDrag(h.scrollEvent(1160));
     h.handleScroll(h.scrollEvent(400));
     h.handleScrollEndDrag();
@@ -446,8 +456,6 @@ describe('streaming follow yields to the reader', () => {
       readingTail: { clientId: 'latest' },
     });
   });
-  // PR #14561: the scroll-only cases miss an image resize with no native scroll.
-  // Unit: size growth alone must turn the provisional near-bottom save into a bookmark.
   it('saves the reading anchor when content grows after a near-bottom drag without another scroll', () => {
     const h = harness();
     h.state.readingTailRef.current = { clientId: 'latest' };
@@ -600,7 +608,6 @@ describe('streaming follow yields to the reader', () => {
     const h = harness();
     h.state.nearBottomRef.current = false;
     h.state.scrollMetricsRef.current.offsetY = 300;
-    // Native animation has not landed yet; command dispatch does not acknowledge its offset.
     h.tailScroll.mockImplementation(() => {});
     h.handleHistoryTouchStart(touch());
     if (releaseFirst) h.handleHistoryTouchEnd(touch());
@@ -610,7 +617,6 @@ describe('streaming follow yields to the reader', () => {
     h.handleContentSize(400, 2200);
     const remaining = h.state.programmaticScrollSettleAtRef.current - Date.now();
     vi.advanceTimersByTime(remaining - 1);
-    // Releasing the button and receiving new content must not truncate the animation.
     expect(h.tailScroll).toHaveBeenCalledExactlyOnceWith({ animated: true });
     h.handleScroll(h.scrollEvent(1400));
     settle();
@@ -672,7 +678,6 @@ describe('streaming follow yields to the reader', () => {
     h.handleScroll(h.scrollEvent(1196));
     h.handleContentSize(400, 2500);
     h.handleScrollEndDrag(h.scrollEvent(trailingOffset));
-    // End-drag carries the final offset even when the matching onScroll is delivered later.
     h.handleScroll(h.scrollEvent(trailingOffset));
     expect(h.state.nearBottomRef.current).toBe(trailingOffset >= 1192);
     settle();
@@ -724,7 +729,6 @@ describe('streaming follow yields to the reader', () => {
     h.handleScroll(h.scrollEvent(1196));
     h.handleContentSize(400, 2500);
     h.handleScrollEndDrag(h.scrollEvent(1196));
-    // MVCP may correct the visible anchor before the release verifier runs.
     h.handleScroll(h.scrollEvent(offset));
     expect(h.state.nearBottomRef.current).toBe(true);
     settle();
@@ -837,13 +841,20 @@ describe('streaming follow yields to the reader', () => {
     expect(h.tailScroll).not.toHaveBeenCalled();
   });
 
-  // 测试价值：复现日志中滞后短列表 onScroll(ch=18618, oy=17662) 覆写 scrollMetricsRef 后
-  // LegendList 已恢复真实高度(141834)的场景，确认 tailFollower 不假收敛并补滚到底，tier unit/jsdom。
+  it('reveals an Android history at the native end when the virtual height includes the last row gap', () => {
+    const h = harness();
+    h.state.scrollMetricsRef.current = { contentHeight: 1702.48, offsetY: 788.19, viewportHeight: 914.29 };
+    h.listContentLength.current = 1718.375;
+    h.runStickToLatestVerify();
+    vi.advanceTimersByTime(64);
+    expect(h.tailScroll).not.toHaveBeenCalled();
+    expect(h.setListRevealed).toHaveBeenCalledExactlyOnceWith(true);
+  });
+
   it('recovers when a delayed short-layout onScroll arrives after LegendList has already expanded', () => {
     const h = harness();
     h.state.scrollMetricsRef.current = { contentHeight: 141834, offsetY: 140878, viewportHeight: 956 };
-    h.listContentLength.current = 141834;
-    // Delayed native scroll sample from a transient short-list frame clamps offsetY to 17662.
+    h.listContentLength.current = 141834 + spacing.lg;
     h.handleScroll({ nativeEvent: { contentSize: { height: 18618 },
       contentOffset: { y: 17662 }, layoutMeasurement: { height: 956 } } });
     settle();
@@ -852,8 +863,94 @@ describe('streaming follow yields to the reader', () => {
     expect(h.state.scrollMetricsRef.current.offsetY).toBe(140878);
   });
 
-  // 测试价值：复现日志中键盘弹起(vh=608)微滑收键盘解除 nearBottom，随后视口扩大到 956 把列表贴回
-  // 底端(dist=0)的场景；确认贴底时自动恢复 nearBottom 且后续新消息正常跟底，而真正翻看旧消息时仍保持解除，tier unit/jsdom。
+  function readHistory(contentHeight: number, viewportHeight: number, offsetY: number) {
+    const h = harness();
+    const end = contentHeight - viewportHeight;
+    h.state.scrollMetricsRef.current = { contentHeight, offsetY: end, viewportHeight };
+    h.handleScrollBeginDrag(h.scrollEvent(end, contentHeight, viewportHeight));
+    h.handleScrollEndDrag(h.scrollEvent(offsetY, contentHeight, viewportHeight));
+    expect(h.state.nearBottomRef.current).toBe(false);
+    return h;
+  }
+
+  it.each([
+    { order: ['layout', 'scroll', 'content'], listHeight: 3400 },
+    { order: ['scroll', 'layout', 'content'], listHeight: 3400 },
+    { order: ['content', 'layout', 'scroll'], listHeight: 3400 },
+    { order: ['layout', 'content'], listHeight: 2400 },
+    { order: ['layout', 'stale', 'scroll', 'content'], listHeight: 3400 },
+    { order: ['layout', 'content', 'stale', 'scroll'], listHeight: 2400 },
+  ] as const)('keeps history reading through reflow ($order)', ({ order, listHeight }) => {
+    const h = readHistory(2400, 420, 1680);
+    h.listContentLength.current = listHeight;
+    const events = {
+      layout: () => h.handleListLayout({ nativeEvent: { layout: { height: 800 } } }),
+      scroll: () => h.handleScroll(h.scrollEvent(1680, 3400)),
+      stale: () => h.handleScroll(h.scrollEvent(1600, 2400)),
+      content: () => h.handleContentSize(390, 3400),
+    };
+    for (const event of order) events[event]();
+    settle();
+    expect(h.tailScroll).not.toHaveBeenCalled();
+    expect(h.state.scrollMetricsRef.current.offsetY).toBe(1680);
+    expect(h.state.userScrollForOlderRef.current).toBe(true);
+  });
+
+  it.each([
+    { gap: scrollModel.MOBILE_FOLLOW_REPIN_END_TOLERANCE, repin: true },
+    { gap: scrollModel.MOBILE_FOLLOW_REPIN_END_TOLERANCE + 1, repin: false },
+  ])('excludes the Android last row spacing from a $gap pt gap after viewport expansion', ({ gap, repin }) => {
+    const h = readHistory(2400, 420, 1680);
+    h.listContentLength.current = 2400 + spacing.lg + gap;
+    h.handleListLayout({ nativeEvent: { layout: { height: 800 } } });
+    h.handleScroll(h.scrollEvent(1600, 2400));
+    expect(h.state.nearBottomRef.current).toBe(repin);
+    expect(h.state.userScrollForOlderRef.current).toBe(!repin);
+  });
+
+  it('accepts a real clamp after a delayed short list sample', () => {
+    const h = readHistory(2400, 420, 1680);
+    h.listContentLength.current = 2400;
+    h.handleListLayout({ nativeEvent: { layout: { height: 800 } } });
+    h.handleScroll(h.scrollEvent(1200, 2000));
+    expect(h.state.nearBottomRef.current).toBe(false);
+    h.handleScroll(h.scrollEvent(1600, 2400));
+    h.handleContentSize(390, 2500);
+    settle();
+    expect(h.state.scrollMetricsRef.current.offsetY).toBe(1700);
+    expect(h.state.userScrollForOlderRef.current).toBe(false);
+  });
+
+  it.each(['layout-first', 'content-first'])('keeps a 300pt tail gap when content and viewport grow equally (%s)', (order) => {
+    const h = readHistory(1800, 500, 1000);
+    if (order === 'content-first') h.handleContentSize(390, 2100);
+    h.handleListLayout({ nativeEvent: { layout: { height: 800 } } });
+    expect(h.state.nearBottomRef.current).toBe(false);
+    if (order === 'layout-first') h.handleContentSize(390, 2100);
+    h.handleContentSize(390, 2200);
+    settle();
+    expect(h.tailScroll).not.toHaveBeenCalled();
+    expect(h.state.scrollMetricsRef.current.offsetY).toBe(1000);
+  });
+
+  it.each(['button', 'drag'])('waits for a return to the end by %s when layout alone matches the tail', (action) => {
+    const h = readHistory(1800, 500, 1000);
+    h.handleListLayout({ nativeEvent: { layout: { height: 800 } } });
+    settle();
+    expect(h.state.nearBottomRef.current).toBe(false);
+    h.handleContentSize(390, 1900);
+    expect(h.tailScroll).not.toHaveBeenCalled();
+    if (action === 'button') h.scrollToBottom(false);
+    else {
+      h.handleScrollBeginDrag(h.scrollEvent(1000));
+      h.handleScrollEndDrag(h.scrollEvent(1100));
+    }
+    h.handleContentSize(390, 2000);
+    settle();
+    expect(h.state.scrollMetricsRef.current.offsetY).toBe(1200);
+    expect(h.state.userScrollForOlderRef.current).toBe(false);
+  });
+
   it.each(['layout-first', 'scroll-first'] as const)('re-pins follow when keyboard dismissal clamps back to the end (%s)', (order) => {
     const h = harness();
     h.state.scrollMetricsRef.current = { contentHeight: 142106, offsetY: 141498, viewportHeight: 608 };
@@ -877,9 +974,6 @@ describe('streaming follow yields to the reader', () => {
     expect(h.state.scrollMetricsRef.current.offsetY).toBe(141844);
   });
 
-  // Unit regression for PR #12757: native layout and scroll can report keyboard
-  // dismissal in either order while a drag owns the list. The release sample
-  // must restore follow only when the reader actually ends at the new tail.
   it.each([
     { order: 'layout-first', finalOffset: 141150, follows: true },
     { order: 'scroll-first', finalOffset: 141150, follows: true },
@@ -890,8 +984,6 @@ describe('streaming follow yields to the reader', () => {
     h.handleScrollBeginDrag({ nativeEvent: { contentSize: { height: 142106 }, contentOffset: { y: 141498 }, layoutMeasurement: { height: 608 } } });
     h.handleScroll({ nativeEvent: { contentSize: { height: 142106 }, contentOffset: { y: 141456 }, layoutMeasurement: { height: 608 } } });
     expect(h.state.nearBottomRef.current).toBe(false);
-    // The keyboard dismissal arrives before endDrag. The final sample is already clamped to
-    // the expanded viewport's tail, but the active drag must defer repinning until release.
     const tailSample = { nativeEvent: { contentSize: { height: 142106 }, contentOffset: { y: 141150 }, layoutMeasurement: { height: 956 } } };
     if (order === 'layout-first') h.handleListLayout({ nativeEvent: { layout: { height: 956 } } });
     h.handleScroll(tailSample);
@@ -919,7 +1011,6 @@ describe('streaming follow yields to the reader', () => {
     expect(h.tailScroll).not.toHaveBeenCalled();
   });
 
-  // 测试价值：复现日志中底部过滚区(offsetY > endOffset)拖动回弹到 dist=0 时误解除跟随的问题，tier unit/jsdom。
   it('stays pinned through a bottom overscroll drag bounce back to the tail edge', () => {
     const h = harness();
     h.handleScrollBeginDrag(h.scrollEvent(1240));

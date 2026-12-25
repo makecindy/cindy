@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Path-gated real SQLite regressions; ordinary unit tests deliberately exclude these tiers.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,8 +13,6 @@ import {
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const DESKTOP = manifest.workspaces.find(workspace => workspace.name === 'desktop');
 const REPLAY = 'src/main/localDb/__tests__/migrationReplay.test.ts';
-// Upgrade/connection invariants always run. Other DB behavior is selected by
-// Vitest's import graph for changed DB sources, not by a list of known failures.
 const CORE_DB_INCLUDE = [
   'src/main/localDb/__tests__/*Migration*.test.ts',
   'src/main/localDb/__tests__/migration*.test.ts',
@@ -34,9 +31,6 @@ const INFRASTRUCTURE = new Set([
   'scripts/shared/node-webstorage.mjs',
 ]);
 
-// Source modules that the DB tier imports directly (including vi.mock targets),
-// e.g. git-context/prRefsStore.ts reached from localDb/__tests__. A transitive
-// closure covers nearly the whole app, so only the direct edge gates the step.
 export function databaseEntrypoints(allFiles, root = ROOT) {
   const known = new Set(allFiles);
   const entrypoints = new Set();
@@ -64,13 +58,10 @@ export function detectDatabaseChanges({ eventName, event = {}, head, root = ROOT
   const base = eventName === 'pull_request' ? event.pull_request?.base?.sha
     : eventName === 'merge_group' ? event.merge_group?.base_sha
       : eventName === 'push' ? event.before : undefined;
-  // Manual runs and new branches have no trustworthy comparison; never skip their DB gate.
   if (!base || /^0+$/.test(base)) return { required: true, reason: 'No event base; run all database regressions' };
   if (!/^[a-f0-9]{40}$/i.test(base) || !/^[a-f0-9]{40}$/i.test(head ?? '')) {
     throw new Error('Database CI requires complete event base/head commit SHAs');
   }
-  // No rename detection: a move out of localDb must still report the deleted DB path.
-  // NUL separators also preserve spaces/newlines instead of silently splitting filenames.
   const output = git('git', ['diff', '--name-only', '--no-renames', '-z', base, head, '--'], {
     cwd: root, encoding: 'utf8', maxBuffer: 20 * 1024 * 1024,
   });
@@ -93,8 +84,6 @@ export function databaseTestRuns(root, allFiles, reportDir, changedFiles) {
   const relatedFiles = (changedFiles ?? []).filter(file =>
     file.startsWith(`${DESKTOP.cwd}/src/`) && /\.[cm]?[jt]sx?$/.test(file)
     && needsDatabaseTests([file], entrypoints));
-  // Deleted/moved-out source cannot be followed by an import graph. Unknown
-  // event ranges likewise keep the complete DB tier instead of guessing.
   const fullDb = !changedFiles || relatedFiles.some(file => !allFiles.includes(file))
     || changedFiles.some(file => file.startsWith(`${DESKTOP.cwd}/src/`)
       && needsDatabaseTests([file], entrypoints)

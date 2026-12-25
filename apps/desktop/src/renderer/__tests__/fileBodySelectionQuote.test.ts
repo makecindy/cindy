@@ -9,6 +9,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { FileBodyView } from '@/features/cc-agent/workdir-browse/FileBodyView';
 import { useFileContent } from '@/features/cc-agent/workdir-browse/hooks/useFileContent';
+import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
+import {
+  makeProjectDraftRightSidebarSessionId,
+  setDraftRightSidebarComposerKey,
+} from '@/features/cc-agent/newMakerDraftRightSidebar';
 import { clearDraft, getDraft } from '@/lib/composerDraftStore';
 import { SELECTION_CONTEXT_MENU_ADD_TO_CHAT_CHANNEL } from '../../shared/selectionContextMenu';
 import '../../preload/sidebarWindowPreload';
@@ -44,7 +49,6 @@ vi.mock('react-i18next', () => {
   return { useTranslation: () => ({ t, i18n: { language: 'en' } }) };
 });
 vi.mock('@/i18n', () => ({ i18n: { t: (key: string) => key } }));
-// These media/host branches do not participate in text selection or quoting.
 vi.mock('@/components/markdown/MermaidLightboxHost', () => ({ MermaidLightboxHost: () => null }));
 vi.mock('@/components/markdown/MermaidSourceEditor', () => ({ MermaidSourceEditorHost: () => null }));
 vi.mock('@/components/markdown/MarkdownImageLightboxHost', () => ({ MarkdownImageLightboxHost: () => null }));
@@ -60,7 +64,10 @@ vi.mock('@/lib/fileBrowserTransport', () => ({
 }));
 
 const sessionId = 'file-body-selection-quote';
+const recoveredKey = 'remote-create-draft-f34d8b9e-74d4-46fc-8ee0-cade6cc07135';
 const workdir = resolve(tmpdir(), 'cindy-file-body-selection-quote');
+const projectSidebarId = makeProjectDraftRightSidebarSessionId(workdir);
+const draftKeys = [sessionId, NEW_MAKER_DRAFT_KEY, recoveredKey, projectSidebarId];
 const rect = new DOMRect(120, 100, 160, 20);
 const rangeDescriptors = {
   getClientRects: Object.getOwnPropertyDescriptor(Range.prototype, 'getClientRects'),
@@ -69,10 +76,7 @@ const rangeDescriptors = {
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame', 'setTimeout', 'clearTimeout'] });
-  // Use the real detached-window bridge: a hand-written stub hid Issue #6655.
   vi.stubGlobal('electronAPI', preloadMocks.expose.mock.calls.find(([name]) => name === 'electronAPI')![1]);
-  // jsdom has real ranges/selections but no layout. Supply geometry only;
-  // neither CodeMirror's selection state nor DOM selection text is mocked.
   Object.defineProperty(Range.prototype, 'getClientRects', {
     configurable: true, value: () => [rect],
   });
@@ -83,7 +87,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  clearDraft(sessionId);
+  draftKeys.forEach((key) => clearDraft(key));
+  setDraftRightSidebarComposerKey(null);
   window.getSelection()?.removeAllRanges();
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -93,24 +98,21 @@ afterEach(() => {
   }
 });
 
-// PR #6196 discussion_r4293711863 / engineering-conventions §3.2: the former
-// source scan could not detect DOM text replacing the selected document slice.
-// chatQuotes and selectionQuoteUserMessage cover formatting/message ownership,
-// not FileBodyView -> real CodeMirror -> quote action -> composer draft. Restore
-// this module's original unit file because it owns an editor/DOM lifecycle absent
-// from those helper tests. Minimal input: one rendered Markdown table whose DOM
-// text differs from its selected source, followed by one Add to chat click.
 describe('FileBodyView selection quotes', () => {
-  // Issue #6655: the sidebar preload lacked the subscription required at mount.
-  // Unit tier, no Electron process: exercise its exposed bridge and FileBodyView
-  // together. Existing button-only coverage supplied the missing API in a mock.
-  // Minimal failure: mount one text document with the actual sidebar bridge.
-  it.each(['button', 'native menu'])('adds the source slice, path and lines through the %s', (action) => {
+  it.each([
+    { action: 'button', place: 'a task', viewSessionId: sessionId, composerKey: sessionId },
+    { action: 'native menu', place: 'a task', viewSessionId: sessionId, composerKey: sessionId },
+    { action: 'button', place: 'the new-task project sidebar', viewSessionId: projectSidebarId, composerKey: NEW_MAKER_DRAFT_KEY },
+    { action: 'native menu', place: 'the new-task project sidebar', viewSessionId: projectSidebarId, composerKey: NEW_MAKER_DRAFT_KEY },
+    { action: 'button', place: 'the project sidebar of a recovered draft', viewSessionId: projectSidebarId, composerKey: recoveredKey },
+    { action: 'button', place: 'a project sidebar in its own window', viewSessionId: projectSidebarId, composerKey: projectSidebarId },
+  ])('adds the source slice, path and lines through the $action in $place', ({ action, viewSessionId, composerKey }) => {
+    if (viewSessionId !== composerKey) setDraftRightSidebarComposerKey(composerKey);
     const tableSource = '| Name | Value |\n| --- | --- |\n| Ada | 1 |';
     const source = '# Notes\n\n' + tableSource + '\n\nAfter';
     const { container, unmount } = render(createElement(FileBodyView, {
       workdir,
-      sessionId,
+      sessionId: viewSessionId,
       relPath: 'notes.md',
       content: {
         kind: 'text', relPath: 'notes.md', content: source,
@@ -124,7 +126,6 @@ describe('FileBodyView selection quotes', () => {
     act(() => {
       view.focus();
       view.dispatch({ selection: { anchor: from, head: from + tableSource.length } });
-      // Settle CodeMirror's own DOM selection write before selecting its widget.
       vi.advanceTimersByTime(32);
     });
 
@@ -152,7 +153,8 @@ describe('FileBodyView selection quotes', () => {
       act(emitAddToChat);
     }
 
-    expect(getDraft(sessionId)?.text?.content?.[0]?.content).toEqual([
+    expect(draftKeys.filter((key) => getDraft(key))).toEqual([composerKey]);
+    expect(getDraft(composerKey)?.text?.content?.[0]?.content).toEqual([
       {
         type: 'composerQuote',
         attrs: { text: tableSource, sourcePath: 'notes.md', startLine: 3, endLine: 5 },
@@ -182,9 +184,6 @@ describe('FileBodyView selection quotes', () => {
   });
 });
 
-// SVG file clicks previously exposed only XML. Unit tier: use the real file body
-// and editor to cover default presentation and retaining unsaved source edits;
-// existing selection tests exercise Markdown only.
 it('previews SVG by default and retains source edits across preview toggles', () => {
   const source = '<svg xmlns="http://www.w3.org/2000/svg"><text>before</text></svg>';
   const props = {
@@ -202,20 +201,12 @@ it('previews SVG by default and retains source edits across preview toggles', ()
   expect(decodeURIComponent(screen.getByRole('img').getAttribute('src')!)).toContain(updated);
   fireEvent.click(screen.getByRole('button', { name: 'attachmentPreview.source' }));
   expect(view.state.doc.toString()).toBe(updated);
-  // Search navigation still opens the source, but its consumed parameters must
-  // not permanently prevent returning to the rendered image.
   rerender(createElement(FileBodyView, { ...props, jumpQuery: 'text', jumpLine: 1 }));
   expect(screen.queryByRole('img')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'attachmentPreview.rendered' }));
   expect(screen.getByRole('img')).toBeTruthy();
 });
 
-// #10882 review: core rejects a retargeted save, but the editor must retain
-// the target of its dirty baseline rather than adopt a watcher reload's target.
-// Unit through real FileBodyView/CodeMirror/save handle; no existing quote test
-// covered writes. Minimal input: dirty A draft followed by a B content prop.
-// Windows acceptance also found that the error advised an impossible overwrite.
-// Cover the visible reason for manual saves and autosave's earlier conflict guard.
 it.each([
   { mode: 'manual', target: 'b/note.md', reason: 'targetChanged' },
   { mode: 'autosave', target: 'b/note.md', reason: 'targetChanged' },
@@ -250,10 +241,39 @@ it.each([
   expect(screen.getByRole('alert').textContent).toContain(`ccAgent.workdirBrowse.fileBody.${reason}`);
 });
 
-// #10882 discussion_r4599374914: a truncated watcher reload unmounted the dirty
-// editor to fetch the large file. Existing prop-only tests miss the hook's
-// loading transition. Unit through useFileContent + real FileBodyView/CodeMirror:
-// edit small A, receive an alias event pointing to large B, then save and reopen.
+it.each([
+  { result: 'succeeds', receipt: { ok: true, size: 8, mtimeMs: 2, resolvedPath: 'a.txt' } },
+  { result: 'fails', receipt: { ok: false, message: 'disk full' } },
+])('leaves the next file alone when the save of the previous one $result late', async ({ receipt }) => {
+  const pending = Promise.withResolvers<unknown>();
+  preloadMocks.writeFile.mockReset().mockReturnValueOnce(pending.promise)
+    .mockResolvedValue({ ok: true, size: 8, mtimeMs: 3 });
+  const ref = createRef<import('@/features/cc-agent/workdir-browse/FileBodyView').FileBodyHandle>();
+  const onSaved = vi.fn();
+  const props = (relPath: string, text: string) => ({
+    workdir, relPath, ref, onSaved,
+    content: { kind: 'text' as const, relPath, content: text, size: 1, mtimeMs: 1, truncated: false, resolvedPath: relPath },
+  });
+  const { container, rerender } = render(createElement(FileBodyView, props('a.txt', 'A')));
+  const editorOf = () => EditorView.findFromDOM(container.querySelector<HTMLElement>('.cm-editor')!)!;
+  act(() => { editorOf().dispatch({ changes: { from: 1, insert: ' edited' } }); });
+  let saved!: Promise<boolean>;
+  act(() => { saved = ref.current!.save(); });
+  rerender(createElement(FileBodyView, props('b.txt', 'B')));
+  act(() => { editorOf().dispatch({ changes: { from: 1, insert: ' draft' } }); });
+  await act(async () => { pending.resolve(receipt); });
+  expect(await saved).toBe(false);
+  expect(onSaved).not.toHaveBeenCalled();
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(editorOf().state.doc.toString()).toBe('B draft');
+  expect(ref.current!.isDirty()).toBe(true);
+  await act(async () => { expect(await ref.current!.save()).toBe(true); });
+  expect(preloadMocks.writeFile).toHaveBeenLastCalledWith(expect.objectContaining({
+    relPath: 'b.txt', content: 'B draft', expectedResolvedPath: 'b.txt',
+  }));
+  expect(ref.current!.isDirty()).toBe(false);
+});
+
 it.each(['ssh', 'device'])('preserves the dirty editor when %s retargets to a large file', async (transport) => {
   const remoteHostId = transport === 'ssh' ? 'test-host' : null;
   const deviceId = transport === 'device' ? 'test-device' : null;
@@ -301,8 +321,6 @@ it.each(['ssh', 'device'])('preserves the dirty editor when %s retargets to a la
   expect(fetchRemote).toHaveBeenCalledWith(expect.objectContaining({ relPath, size: large.size, remoteHostId, deviceId }));
 });
 
-// #11392, unit: the on-disk file changes while the sidebar is hidden. A fresh
-// read must reach clean editors without remounting an editor with a draft.
 it.each([false, true])('rechecks a hidden document and keeps its editor (dirty=%s)', async dirty => {
   const relPath = 'resume.txt';
   const response = (content: string) => ({ ok: true, data: { relPath, content, size: content.length, mtimeMs: 1, truncated: false } });
@@ -333,8 +351,6 @@ it.each([false, true])('rechecks a hidden document and keeps its editor (dirty=%
   expect(preloadMocks.writeFile).not.toHaveBeenCalled();
 });
 
-// #11392, unit: a Markdown debounce can expire while reads are paused or the
-// resume read is still pending. Use the real editor, file hook and timer.
 it.each(['changed', 'unchanged', 'unreadable'])('resumes Markdown autosave only after checking the disk (%s)', async outcome => {
   const relPath = 'draft.md';
   const response = (text: string) => ({ ok: true, data: { relPath, content: text, size: text.length, mtimeMs: 1, truncated: false } });

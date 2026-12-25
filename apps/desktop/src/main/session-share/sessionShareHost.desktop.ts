@@ -4,15 +4,16 @@ import { clearSessionAttention } from '../appBadgeService.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { notifyGhostSessionEvent } from '../cindy-brain/index.js';
 import { captureMediaRefCompensationScope } from '../cindy-media/refCompensationJournal.desktop.js';
+import { drizzleForWrite } from '../localDb/client/drizzleProxy.js';
 import { getDbClient, tryGetDbClient } from '../localDb/client/current.js';
 import { compactSessionToolResultsBestEffort } from '../localDb/toolResultCompaction.js';
 import { broadcastSessionPatched, captureSessionRecycleScope, requestSessionWorktreeRecycle,
   recycleSessionWorktreeForStatusChange } from '../localDb/ipc/sessions.js';
-import { cleanupReplacedSessionMediaRefs, commitShareImport, type CommitShareImportOptions,
-  type CommitShareImportResult } from './sessionShareImport.js';
+import { cleanupReplacedSessionMediaRefs, commitShareImport, createShareImportExecutors,
+  type CommitShareImportInternalResult, type CommitShareImportOptions, type CommitShareImportResult,
+  type CommitShareImportSubmission } from './sessionShareImport.js';
 import { SHARE_FILE_EXT } from './xdtshareFormat.pure.js';
 
-/** Package file name from the task title, shared by the save dialog and the Settings export folder. */
 export async function sessionShareExportFileName(sessionId: string): Promise<string> {
   const row = await getDbClient().queryOne<{ title: string | null }>('SELECT title FROM sessions WHERE id = ? LIMIT 1', [sessionId]);
   const name = (row?.title || 'session')
@@ -21,7 +22,6 @@ export async function sessionShareExportFileName(sessionId: string): Promise<str
   return `${name}${SHARE_FILE_EXT}`;
 }
 
-/** Existing native save location and filename, shared by the UI and Agent tools. */
 export async function chooseSessionShareExportPath(sessionId: string): Promise<string | null> {
   const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
   if (!win) return null;
@@ -30,9 +30,37 @@ export async function chooseSessionShareExportPath(sessionId: string): Promise<s
   return result.canceled ? null : result.filePath ?? null;
 }
 
-/** One owner-bound transaction and lifecycle cleanup for UI, Agent and plugin imports. */
+async function finalizeSessionShareOnHost(
+  result: CommitShareImportInternalResult,
+  importDbClient: ReturnType<typeof getDbClient>,
+  recycleScope: ReturnType<typeof captureSessionRecycleScope>,
+  isStillCurrent: () => boolean,
+  assertStillValid: () => void,
+  guarded: boolean,
+): Promise<CommitShareImportResult> {
+  const guard = guarded ? assertStillValid : undefined;
+  const mediaDb = drizzleForWrite(importDbClient, guard);
+  const compactionClient = guard ? {
+    ...importDbClient,
+    tx: <R>(name: string, args: unknown) => importDbClient.tx<R>(name, args, undefined, guard),
+  } : importDbClient;
+  for (const replaced of result.replacedSessions) {
+    if (!isStillCurrent()) break;
+    guard?.();
+    clearSessionAttention(replaced.id, 'explicit');
+    broadcastSessionPatched(replaced.id, { status: 'deleted' }, recycleScope.ownerScope);
+    void compactSessionToolResultsBestEffort({ client: compactionClient, sessionId: replaced.id });
+    await recycleSessionWorktreeForStatusChange(replaced.id, 'deleted', guard ? { ...recycleScope, guard } : recycleScope);
+  }
+  if (isStillCurrent()) await cleanupReplacedSessionMediaRefs(result.replacedSessions, mediaDb, guard);
+  assertStillValid();
+  notifyGhostSessionEvent('created', { sessionId: result.sessionId });
+  return { sessionId: result.sessionId, fidelity: result.fidelity, notes: result.notes, orcaWorkers: result.orcaWorkers };
+}
+
 export async function commitSessionShareOnHost(options: CommitShareImportOptions,
-  assertCallerCurrent: () => void = () => {}): Promise<CommitShareImportResult> {
+  assertCallerCurrent: () => void = () => {},
+  onSubmitting?: (submission: CommitShareImportSubmission, finalizeHost: (check: () => void) => Promise<void>) => void): Promise<CommitShareImportResult> {
   const ownerScopeKey = activeOwnerScopeKey();
   const importDbClient = getDbClient();
   const recycleScope = captureSessionRecycleScope(importDbClient);
@@ -44,20 +72,49 @@ export async function commitSessionShareOnHost(options: CommitShareImportOptions
     refCompensationScope.assertStillValid();
   };
   assertStillValid();
+  const guard = onSubmitting ? assertStillValid : undefined;
+  const mediaDb = drizzleForWrite(importDbClient, guard);
   const result = await commitShareImport(options, {
     dbClient: importDbClient, assertStillValid, refCompensationScope,
-    requestWorktreeRecycle: sessionId => requestSessionWorktreeRecycle(importDbClient.drizzle, sessionId),
+    onSubmitting: onSubmitting
+      ? submission => onSubmitting(submission, async check => {
+          const assertForRetry = (): void => {
+            check();
+            if (!isStillCurrent()) throw new Error('Session share import owner changed during import');
+            refCompensationScope.assertStillValid();
+          };
+          assertForRetry();
+          await finalizeSessionShareOnHost(
+            submission.receipt,
+            importDbClient,
+            recycleScope,
+            isStillCurrent,
+            assertForRetry,
+            true,
+          );
+        })
+      : undefined,
+    requestWorktreeRecycle: sessionId => requestSessionWorktreeRecycle(mediaDb, sessionId, guard),
   });
-  // Only the committed replacement graph may clean up runtime/UI and media references.
-  for (const replaced of result.replacedSessions) {
-    if (!isStillCurrent()) break;
-    clearSessionAttention(replaced.id, 'explicit');
-    broadcastSessionPatched(replaced.id, { status: 'deleted' }, recycleScope.ownerScope);
-    void compactSessionToolResultsBestEffort({ client: importDbClient, sessionId: replaced.id });
-    await recycleSessionWorktreeForStatusChange(replaced.id, 'deleted', recycleScope);
-  }
-  if (isStillCurrent()) await cleanupReplacedSessionMediaRefs(result.replacedSessions, importDbClient.drizzle);
-  assertStillValid();
-  notifyGhostSessionEvent('created', { sessionId: result.sessionId });
-  return { sessionId: result.sessionId, fidelity: result.fidelity, notes: result.notes, orcaWorkers: result.orcaWorkers };
+  return finalizeSessionShareOnHost(result, importDbClient, recycleScope, isStillCurrent, assertStillValid, Boolean(guard));
+}
+
+export function createDesktopShareImportExecutors(db: ReturnType<typeof getDbClient>) {
+  const assertDbCurrent = () => {
+    if (tryGetDbClient() !== db) throw new Error('Original share database retired');
+  };
+  return createShareImportExecutors(
+    db,
+    (options, guard, submitting) => {
+      const check = () => {
+        guard();
+        assertDbCurrent();
+      };
+      check();
+      return commitSessionShareOnHost(options, check, (submission, finalizeHost) => {
+        submitting(submission, finalizeHost);
+      });
+    },
+    assertDbCurrent,
+  );
 }

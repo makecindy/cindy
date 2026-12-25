@@ -2,10 +2,6 @@ import { createContext, useContext, type ReactNode } from 'react';
 
 type Api = Window['electronAPI'];
 
-/**
- * The settings calls the IM cards make. By default they are this computer's own APIs, read at
- * call time; another surface may supply the same calls for a different computer.
- */
 export interface SettingsTargetApi {
   hookControl: Api['hookControl'];
   telegramBot: Pick<
@@ -17,7 +13,6 @@ export interface SettingsTargetApi {
 }
 
 export interface SettingsTarget {
-  /** null = this computer. Otherwise model pickers and capabilities read that device. */
   deviceId: string | null;
   api: SettingsTargetApi;
 }
@@ -36,7 +31,6 @@ const LOCAL_TARGET: SettingsTarget = { deviceId: null, api: localApi };
 
 const SettingsTargetContext = createContext<SettingsTarget>(LOCAL_TARGET);
 
-/** Scope the enclosed settings cards to another computer; keep the value stable. */
 export function SettingsTargetProvider({
   target,
   children,

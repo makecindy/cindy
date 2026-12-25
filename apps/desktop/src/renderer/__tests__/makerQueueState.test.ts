@@ -77,9 +77,11 @@ const state = (overrides: Partial<SessionChatState> = {}): SessionChatState => (
   activeTurnRetryText: null,
   errorRetryText: null,
   errorPersistId: null,
+  liveErrorPersistedRow: null,
   disposedErrorPersistId: null,
   credentialSwitchWait: null,
   usageLimitWait: null,
+  networkRecoveryWait: null,
   continuationInFlightClientId: null,
   continuationTurnClientId: null,
   continuationInFlightProjectionCapability: 'unknown',
@@ -93,6 +95,7 @@ const state = (overrides: Partial<SessionChatState> = {}): SessionChatState => (
   historyLoaded: true,
   sdkSessionId: null,
   pendingPermission: null,
+  pendingPermissionQueue: [],
   pendingAskUser: null,
   askUserViewerState: 'expanded',
   askUserDraft: null,
@@ -111,6 +114,7 @@ const state = (overrides: Partial<SessionChatState> = {}): SessionChatState => (
   pendingQueue: [],
   steeringQueueClientIds: [],
   steerUnsupported: false,
+  queueHoldPerMessage: false,
   queuePaused: false,
   queueInteractionLocks: [],
   queueEditLocks: [],
@@ -162,8 +166,27 @@ describe('makerQueueState', () => {
     expect(getDrainableQueueHead(s)).toBeNull();
   });
 
-  it('treats pending steer markers as busy for new sends', () => {
-    const s = state({ steeringQueueClientIds: ['steer-1'] });
+  it('treats a paused head as a stop point on hosts without single-message pause', () => {
+    const held = { ...queued('held'), held: true as const };
+
+    expect(getDrainableQueueHead(state({ pendingQueue: [held, queued('after')] }))).toBeNull();
+    expect(
+      getDrainableQueueHead(
+        state({ pendingQueue: [{ ...queued('head') }, { ...held, clientId: 'held-2' }] }),
+      )?.clientId,
+    ).toBe('head');
+  });
+
+  it('skips paused rows and drains the next one when the host pauses single messages', () => {
+    const held = { ...queued('held'), held: true as const };
+
+    expect(
+      getDrainableQueueHead(state({ queueHoldPerMessage: true, pendingQueue: [held, queued('after')] }))?.clientId,
+    ).toBe('after');
+    expect(getDrainableQueueHead(state({ queueHoldPerMessage: true, pendingQueue: [held] }))).toBeNull();
+  });
+
+  it('treats pending steer markers as busy for new sends', () => {    const s = state({ steeringQueueClientIds: ['steer-1'] });
 
     expect(isDispatchBoundaryBusy(s)).toBe(true);
     expect(isSendBusyForQueue(s)).toBe(true);
@@ -378,6 +401,38 @@ describe('isQueuePausedWithPending', () => {
 
   it('is false when the queue is paused but empty', () => {
     expect(isQueuePausedWithPending(state({ queuePaused: true, pendingQueue: [] }))).toBe(false);
+  });
+
+  it('is false when the paused queue contains only hidden entries', () => {
+    expect(
+      isQueuePausedWithPending(
+        state({
+          queuePaused: true,
+          pendingQueue: [queued('remote-exec-bg:job-1'), queued('question-reply:answered:q1')],
+        }),
+      ),
+    ).toBe(false);
+  });
+
+  it('is true when execution-pause holds visible pending messages even with queuePaused=false', () => {
+    expect(
+      isQueuePausedWithPending(
+        state({
+          queuePaused: false,
+          queueInteractionLocks: ['execution-pause'],
+          pendingQueue: [queued('a')],
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isQueuePausedWithPending(
+        state({
+          queuePaused: false,
+          queueInteractionLocks: ['execution-pause'],
+          pendingQueue: [],
+        }),
+      ),
+    ).toBe(false);
   });
 
   it('is false when there are pending messages but the queue is not paused (it is draining)', () => {

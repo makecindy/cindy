@@ -1,7 +1,11 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { useEffect, useState } from 'react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { useRightSidebarMaximizeEscape } from '@/components/layout/useRightSidebarMaximizeEscape';
+import { acquireAppInteractionLock } from '@/lib/appInteractionLock';
 
 import { InlinePlanCard, TodoListCard } from '../TodoListCard';
 
@@ -51,36 +55,37 @@ describe('TodoListCard flyout interaction', () => {
   });
 
   it('keeps the active row static when the session is idle', () => {
-    // 计划因停止/失败/中断留在屏幕上时会话已空闲:继续转等于谎报"这步还在跑"。
     const { container } = render(<TodoListCard todos={TODOS} animated={false} />);
-
-    const trigger = screen.getByRole('button', { name: 'Step 1 / 2' });
-    fireEvent.mouseEnter(trigger.parentElement as HTMLElement);
-
-    const wrapper = container.querySelector('span[data-plan-step-active="true"]');
-    expect(wrapper).not.toBeNull();
-    expect(wrapper?.classList.contains('animate-spinner')).toBe(false);
-    expect(wrapper?.querySelector('svg')).not.toBeNull();
+    fireEvent.mouseEnter(screen.getByRole('button').parentElement!);
+    const active = container.querySelector('[data-plan-step-active]');
+    expect(active?.querySelector('[data-plan-step-light-dot]')).not.toBeNull();
+    expect(active?.querySelector('.plan-step-light-breathing')).toBeNull();
   });
 
-  it('spins the active LoaderCircle on an HTML wrapper when the flyout is open', () => {
+  it('breathes only the dot inside the active ring when the flyout opens', () => {
     const { container } = render(<TodoListCard todos={TODOS} animated />);
+    fireEvent.mouseEnter(screen.getByRole('button').parentElement!);
+    const active = container.querySelector('[data-plan-step-active]');
+    const ring = active?.querySelector('svg[data-plan-step-ring="true"]');
+    const dotWrapper = active?.querySelector('span[data-plan-step-light-dot].plan-step-light-breathing');
+    const dotSvg = dotWrapper?.querySelector('svg');
+    const ringCircle = ring?.querySelector('circle');
+    const dotCircle = dotSvg?.querySelector('circle');
 
-    const trigger = screen.getByRole('button', { name: 'Step 1 / 2' });
-    fireEvent.mouseEnter(trigger.parentElement as HTMLElement);
-
-    // 正在执行的步骤与「正在工作…」同款圆弧 spinner。按 SVG 常驻动画红线,
-    // 旋转必须挂 span wrapper,SVG 本体静态;不用 pulse,不用侧栏呼吸。
-    const wrapper = container.querySelector('span[data-plan-step-active="true"]') as HTMLElement;
-    expect(wrapper?.tagName).toBe('SPAN');
-    expect(wrapper?.classList.contains('animate-spinner')).toBe(true);
-    expect(wrapper?.classList.contains('animate-spin')).toBe(false);
-    const arc = wrapper?.querySelector('svg[data-plan-loader-arc="true"]');
-    expect(arc).not.toBeNull();
-    expect(arc?.querySelector('path')?.getAttribute('d')).toContain('a10 10');
-    expect(container.querySelector('svg.animate-spinner')).toBeNull();
-    expect(container.querySelector('.session-status-breathing')).toBeNull();
-    expect(container.querySelector('.animate-pulse')).toBeNull();
+    expect(ring?.getAttribute('width')).toBe('18');
+    expect(ring?.getAttribute('height')).toBe('18');
+    expect(ring?.getAttribute('viewBox')).toBe('0 0 24 24');
+    expect(ring?.classList.contains('plan-step-light-breathing')).toBe(false);
+    expect(dotSvg?.getAttribute('width')).toBe('18');
+    expect(dotSvg?.getAttribute('height')).toBe('18');
+    expect(dotSvg?.getAttribute('viewBox')).toBe('0 0 24 24');
+    expect(dotSvg?.classList.contains('plan-step-light-breathing')).toBe(false);
+    expect(ringCircle?.getAttribute('cx')).toBe('12');
+    expect(ringCircle?.getAttribute('cy')).toBe('12');
+    expect(dotCircle?.getAttribute('cx')).toBe('12');
+    expect(dotCircle?.getAttribute('cy')).toBe('12');
+    expect(dotCircle?.getAttribute('fill')).toBe('currentColor');
+    expect(container.querySelector('.animate-spinner')).toBeNull();
   });
 
   it('opens transiently on hover and closes when the pointer leaves', () => {
@@ -139,6 +144,214 @@ describe('TodoListCard flyout interaction', () => {
 
     fireEvent.keyDown(document, { key: 'Escape' });
 
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('consumes Escape so closing a pinned flyout does not also exit right sidebar maximize', () => {
+    function Harness() {
+      const [maximized, setMaximized] = useState(true);
+      useRightSidebarMaximizeEscape(maximized, () => setMaximized(false));
+      return (
+        <>
+          <output data-testid="maximized">{String(maximized)}</output>
+          <TodoListCard todos={TODOS} animated={false} />
+        </>
+      );
+    }
+
+    render(<Harness />);
+    const trigger = screen.getByRole('button', { name: 'Step 1 / 2' });
+    fireEvent.click(trigger);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+
+    const first = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    act(() => {
+      document.body.dispatchEvent(first);
+    });
+    expect(first.defaultPrevented).toBe(true);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.getByTestId('maximized').textContent).toBe('true');
+
+    const second = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    act(() => {
+      document.body.dispatchEvent(second);
+    });
+    expect(second.defaultPrevented).toBe(true);
+    expect(screen.getByTestId('maximized').textContent).toBe('false');
+  });
+
+  it('does not intercept Escape when the flyout is closed or only opened on hover', () => {
+    render(<TodoListCard todos={TODOS} animated={false} />);
+    const trigger = screen.getByRole('button', { name: 'Step 1 / 2' });
+    const hoverRegion = trigger.parentElement as HTMLElement;
+
+    const whileClosed = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    act(() => {
+      document.body.dispatchEvent(whileClosed);
+    });
+    expect(whileClosed.defaultPrevented).toBe(false);
+
+    fireEvent.mouseEnter(hoverRegion);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    const whileHovered = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    act(() => {
+      document.body.dispatchEvent(whileHovered);
+    });
+    expect(whileHovered.defaultPrevented).toBe(false);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('ignores composing, already-handled, repeated, and modified Escape events', () => {
+    render(<TodoListCard todos={TODOS} animated={false} />);
+    const trigger = screen.getByRole('button', { name: 'Step 1 / 2' });
+    fireEvent.click(trigger);
+
+    const composing = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+      isComposing: true,
+    });
+    act(() => {
+      document.body.dispatchEvent(composing);
+    });
+    expect(composing.defaultPrevented).toBe(false);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+
+    const imeKeyCode = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    Object.defineProperty(imeKeyCode, 'keyCode', { value: 229 });
+    act(() => {
+      document.body.dispatchEvent(imeKeyCode);
+    });
+    expect(imeKeyCode.defaultPrevented).toBe(false);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+
+    const consumed = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    consumed.preventDefault();
+    act(() => {
+      document.body.dispatchEvent(consumed);
+    });
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+
+    for (const init of [
+      { repeat: true },
+      { ctrlKey: true },
+      { metaKey: true },
+      { altKey: true },
+      { shiftKey: true },
+    ]) {
+      const ignored = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+        ...init,
+      });
+      act(() => {
+        document.body.dispatchEvent(ignored);
+      });
+      expect(ignored.defaultPrevented).toBe(false);
+      expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    }
+  });
+
+  it('yields Escape to a lightbox opened after pinning, then closes the flyout on the second press', () => {
+    function ForegroundLightbox({ onClose }: { onClose: () => void }) {
+      useEffect(() => {
+        const onKeyDown = (event: KeyboardEvent) => {
+          if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+          event.preventDefault();
+          onClose();
+        };
+        document.addEventListener('keydown', onKeyDown);
+        return () => document.removeEventListener('keydown', onKeyDown);
+      }, [onClose]);
+      return <div data-lightbox-layer="" data-testid="foreground-lightbox" />;
+    }
+
+    function Harness() {
+      const [lightboxOpen, setLightboxOpen] = useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setLightboxOpen(true)}>
+            Open Lightbox
+          </button>
+          <TodoListCard todos={TODOS} animated={false} />
+          {lightboxOpen && <ForegroundLightbox onClose={() => setLightboxOpen(false)} />}
+        </>
+      );
+    }
+
+    render(<Harness />);
+    const trigger = screen.getByRole('button', { name: 'Step 1 / 2' });
+    fireEvent.click(trigger);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open Lightbox' }));
+    expect(screen.getByTestId('foreground-lightbox')).toBeTruthy();
+
+    const first = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    act(() => {
+      document.body.dispatchEvent(first);
+    });
+    expect(first.defaultPrevented).toBe(true);
+    expect(screen.queryByTestId('foreground-lightbox')).toBeNull();
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+
+    const second = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    act(() => {
+      document.body.dispatchEvent(second);
+    });
+    expect(second.defaultPrevented).toBe(true);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('yields Escape to open modal dialogs and app interaction locks, but still closes when its own tooltip is open', async () => {
+    render(<TodoListCard todos={TODOS} animated={false} onDismiss={vi.fn()} />);
+    const trigger = screen.getByRole('button', { name: 'Step 1 / 2' });
+    fireEvent.click(trigger);
+
+    const dialog = document.createElement('div');
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-modal', 'true');
+    document.body.appendChild(dialog);
+    const overDialog = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    act(() => {
+      document.body.dispatchEvent(overDialog);
+    });
+    expect(overDialog.defaultPrevented).toBe(false);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    dialog.remove();
+
+    const releaseLock = acquireAppInteractionLock();
+    const whileLocked = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    act(() => {
+      document.body.dispatchEvent(whileLocked);
+    });
+    expect(whileLocked.defaultPrevented).toBe(false);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    releaseLock();
+
+    const closeButton = screen.getByRole('button', { name: 'Close Plan' });
+    fireEvent.focus(closeButton);
+    expect((await screen.findByRole('tooltip')).textContent).toBe('Close Plan');
+
+    const dismissTooltip = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    act(() => {
+      document.body.dispatchEvent(dismissTooltip);
+    });
+    expect(dismissTooltip.defaultPrevented).toBe(true);
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+
+    const popper = document.createElement('div');
+    popper.setAttribute('data-radix-popper-content-wrapper', '');
+    document.body.appendChild(popper);
+    const closeAfterTooltip = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    act(() => {
+      document.body.dispatchEvent(closeAfterTooltip);
+    });
+    popper.remove();
+    expect(closeAfterTooltip.defaultPrevented).toBe(true);
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
   });
 
@@ -208,7 +421,6 @@ describe('TodoListCard flyout interaction', () => {
     expect(positioner.parentElement).toBe(pillAnchor.parentElement);
     expect(positioner.parentElement).not.toBe(pillAnchor);
     expect(pillAnchor.querySelector('.h-3')).not.toBeNull();
-    // 只有压在聊天正文上的浮层容器标不透明，胶囊按钮本身保持页面内抬高面材质。
     expect(trigger.closest('[data-wallpaper-opaque="true"]')).toBeNull();
   });
 
@@ -256,23 +468,12 @@ describe('InlinePlanCard', () => {
     expect(container.querySelector('[data-inline-plan-step-active="true"]')).toBeNull();
   });
 
-  it('spins the active inline LoaderCircle only while the session is running', () => {
+  it('stops breathing when the session becomes idle', () => {
     const view = render(<InlinePlanCard todos={TODOS} animated />);
-    const active = view.container.querySelector(
-      '[data-inline-plan-step-active="true"]',
-    ) as HTMLElement;
-
-    expect(active?.classList.contains('animate-spinner')).toBe(true);
-    expect(active?.classList.contains('animate-spin')).toBe(false);
-    const arc = active?.querySelector('svg[data-plan-loader-arc="true"]');
-    expect(arc).not.toBeNull();
-    expect(arc?.querySelector('path')?.getAttribute('d')).toContain('a10 10');
-    expect(active?.querySelector('svg.animate-spinner')).toBeNull();
-
+    const active = view.container.querySelector('[data-inline-plan-step-active]')!;
+    expect(active.querySelector('.plan-step-light-breathing')).not.toBeNull();
     view.rerender(<InlinePlanCard todos={TODOS} animated={false} />);
-    const idle = view.container.querySelector(
-      '[data-inline-plan-step-active="true"]',
-    ) as HTMLElement;
-    expect(idle?.classList.contains('animate-spinner')).toBe(false);
+    expect(active.querySelector('.plan-step-light-breathing')).toBeNull();
+    expect(active.querySelector('[data-plan-step-light-dot]')).not.toBeNull();
   });
 });

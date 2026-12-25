@@ -38,6 +38,12 @@ describe('parseAssistantOutput', () => {
     });
   });
 
+  it.each(['builtin-tools', 'computer-use'])('opens the existing %s settings page from help', (tab) => {
+    expect(parseAssistantOutput(`Open settings. <action tab="${tab}" />`)).toEqual({
+      kind: 'ai', answer: 'Open settings.', action: { kind: 'settings-tab', tab },
+    });
+  });
+
   it('honors only the first action and strips every tag from the prose', () => {
     const r = parseAssistantOutput('a <action tab="import" /> b <action tab="api-keys" />');
     expect(r).toEqual({ kind: 'ai', answer: 'a  b', action: { kind: 'settings-tab', tab: 'import' } });
@@ -81,6 +87,12 @@ describe('buildHelpPrompt', () => {
     }
   });
 
+  it('offers separate destinations for custom MCP servers and device automation', () => {
+    const prompt = buildHelpPrompt(history, 'zh-CN', null, []);
+    expect(prompt).toMatch(/^- builtin-tools -> .*custom MCP servers/im);
+    expect(prompt).toMatch(/^- computer-use -> .*Android/im);
+  });
+
   it('serializes history in order with the latest user turn last', () => {
     const p = buildHelpPrompt(history, 'en', 'claude-code', []);
     const iUser1 = p.indexOf('USER: how to import?');
@@ -120,6 +132,41 @@ describe('buildHelpPrompt', () => {
     },
   );
 
+  it('explains progress card behavior consistently with the settings hint in the packaged help knowledge', () => {
+    const docs = HELP_KNOWLEDGE.filter((doc) => doc.id === 'feishu-bot');
+    expect(docs).toHaveLength(1);
+    const prompt = buildHelpPrompt(history, 'en', 'claude-code', docs);
+    expect(prompt).toContain('Turn off the progress card to hide progress');
+    expect(prompt).toContain('Replies are usually sent in a new message after the work is finished');
+    expect(prompt).toContain(
+      'Before asking a question or requesting confirmation, some of the reply text may still be sent',
+    );
+    expect(prompt).toContain('You can still follow the task in Cindy');
+    expect(prompt).toContain('Questions and approval requests still arrive');
+    expect(prompt).not.toContain('receive the result in a new message when the task finishes');
+  });
+
+  it.each(['claude-code', 'codex'] as const)(
+    'packs cross-device automation preparation and manual assistance into the automation topic for %s',
+    (agentKind) => {
+      const docs = HELP_KNOWLEDGE.filter((doc) => doc.id === 'computer-use');
+      expect(docs).toHaveLength(1);
+      const prompt = buildHelpPrompt(history, 'en', agentKind, docs);
+      expect(prompt).toContain('Remote Desktop');
+      expect(prompt).toContain('send_to_session');
+      expect(prompt).toContain('off by default');
+      expect(prompt).toContain('needs no extra system permission');
+      expect(prompt).toContain('Supported running sessions pick up changes when idle or on the next turn');
+      expect(prompt).toContain('If the session does not support automatic tool updates, start a new session');
+      expect(prompt).toContain('manual sign-in or input');
+      expect(prompt).toContain('does not inherit paths from the source computer');
+      expect(prompt).toContain('results and files stay there');
+      expect(prompt).toContain('returned remote files and images');
+      expect(prompt).toContain('Git repository the target computer can reach');
+      expect(prompt).toContain('local files are not carried along with the message');
+    },
+  );
+
   it.each(['claude-code', 'codex'] as const)(
     'preserves enabled slash-command guidance in the packaged help knowledge for %s',
     (agentKind) => {
@@ -129,6 +176,9 @@ describe('buildHelpPrompt', () => {
       for (const command of ['/help', '/clear', '/cmd', '/issue', '/goal', '/workflows', '/jump-session']) {
         expect(prompt).toContain(command);
       }
+      const clear = prompt.split('\n').find((line) => line.includes('`/clear`'));
+      expect(clear).toContain('does not delete saved messages');
+      expect(clear).toContain('Queued messages that have not been sent may be discarded');
     },
   );
 });
@@ -146,7 +196,6 @@ describe('truncateHelpHistory', () => {
   });
 
   it('keeps the most recent MAX_HELP_MESSAGES when over the cap, when the tail naturally starts with a user', () => {
-    // n=20 → slice(-12) = indices 8..19. h[8] is even index → user. Tail naturally starts with user.
     const h = make(20);
     const t = truncateHelpHistory(h);
     expect(t).toEqual(h.slice(-12));
@@ -155,15 +204,10 @@ describe('truncateHelpHistory', () => {
   });
 
   it('drops a leading assistant from the tail so each assistant in the result has its paired user as immediate predecessor', () => {
-    // n=13 → slice(-12) = indices 1..12. h[1] is odd index → assistant. The
-    // truncator must drop h[1] so the kept tail starts at h[2] (user).
-    // Without this drop, the UI would mistakenly pair h[1] (assistant) with
-    // h[0] from the kept-anchor design (old behavior) or with nothing (current
-    // design), breaking the "prefill feedback with the right question" path.
     const h = make(13);
     const t = truncateHelpHistory(h);
     expect(t[0].role).toBe('user');
-    expect(t).toEqual(h.slice(2)); // h[2..12], 11 elements
+    expect(t).toEqual(h.slice(2));
     expect(t).toHaveLength(11);
   });
 

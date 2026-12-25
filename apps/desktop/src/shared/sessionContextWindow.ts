@@ -1,9 +1,8 @@
 import { catalogModelIdCandidates, type AgentKind, type Catalog, type CatalogModel, type Provider } from '@cindy/model-providers';
 import { dbToMakerAgentKind } from './agentKindConversion';
 
-/** Route aliases match selection, but different window products never collapse. */
 export function findContextWindowModels(provider: Provider, agent: AgentKind, modelId: string): CatalogModel[] {
-  const ids = catalogModelIdCandidates(modelId, provider.routing[agent]?.modelIdRewrite?.stripPrefix, { exact: true });
+  const ids = catalogModelIdCandidates(modelId, provider.routing?.[agent]?.modelIdRewrite?.stripPrefix, { exact: true });
   for (const id of ids) {
     const matches = (provider.models[agent] ?? []).filter(model => model.id === id);
     if (matches.length) return matches;
@@ -11,18 +10,12 @@ export function findContextWindowModels(provider: Provider, agent: AgentKind, mo
   return [];
 }
 
-/** Route identity carried by both persisted sessions and their renderer projection. */
 export interface ContextWindowSession {
   agentKind?: string | null;
   model?: string | null;
   providerId?: string | null;
 }
 
-/**
- * Resolve catalog metadata for an unambiguous, verified route. Callers decide
- * whether it is a fallback or a projection; it cannot replace native Codex usage.
- * Never borrow a same-id model from another provider.
- */
 export function resolveVerifiedContextWindow(
   catalog: Pick<Catalog, 'providers'>,
   agent: AgentKind,
@@ -40,8 +33,6 @@ export function resolveVerifiedContextWindow(
   const only = candidates[0];
   if (only.contextWindowVerified !== true) return null;
   if (!Number.isFinite(only.contextWindow) || only.contextWindow <= 0) return null;
-  // The working default may be deliberately below the verified route maximum.
-  // An explicit budget can raise that default, but cannot raise physical capacity.
   const maximum = typeof only.contextWindowMax === 'number' &&
     Number.isFinite(only.contextWindowMax) && only.contextWindowMax > 0
     ? only.contextWindowMax : only.contextWindow;
@@ -50,24 +41,47 @@ export function resolveVerifiedContextWindow(
   return Math.min(budget, maximum);
 }
 
-/**
- * 该路由的窗口边界（默认工作窗口 + 声明上限），给任务级窗口档位用。
- *
- * 与 `resolveVerifiedContextWindow` 的区别：不要求 `contextWindowVerified === true`
- * （路由未核实但声明了 `max_context_window` 的目录形态真实存在，主进程同样会按它夹紧），
- * 且不借用「运行时上报才可信」那套 pi/codex 快照口径 —— 档位需要一个路由级锚点，
- * 否则 Pi / Codex 任务会回落成跨 provider 去重的扁平表值。
- *
- * 仍然要求路由唯一：同一 model id 由多个 provider 提供且未限定 providerId 时返回 null
- * （宁可只允许收紧，也不能把另一条路由的上限当成事实；这正是 availableModels 扁平表
- * 不能兼作上限来源的原因）。解出唯一候选时回传它解析到的 `providerId`，调用方据此读
- * 同一路由的模型级上限，不必自己再猜一遍来源。
- */
+export function resolveConfiguredContextWindowValue(input: {
+  catalog: Pick<Catalog, 'providers'>;
+  agent: AgentKind;
+  sourceProviderId: string | null | undefined;
+  modelId: string;
+  sessionBudget?: number | null;
+  modelLimit?: number | null;
+  verification?: 'required';
+}): number | null {
+  const { catalog, agent, sourceProviderId, modelId, sessionBudget, modelLimit, verification } = input;
+  const rows = catalog.providers
+    .filter(provider => provider.id === sourceProviderId && provider.routing?.[agent]?.disabled !== true)
+    .flatMap(provider => findContextWindowModels(provider, agent, modelId));
+  const declaredMax = rows.length === 1
+    && typeof rows[0]!.contextWindowMax === 'number'
+    && Number.isFinite(rows[0]!.contextWindowMax)
+    && rows[0]!.contextWindowMax > 0
+    ? Math.round(rows[0]!.contextWindowMax)
+    : null;
+  const requested = typeof sessionBudget === 'number' && Number.isFinite(sessionBudget) && sessionBudget > 0
+    ? Math.round(sessionBudget) : null;
+  const clampedByCatalog = requested !== null && declaredMax !== null
+    ? Math.min(requested, declaredMax) : requested;
+  const limit = modelLimit === undefined ? null : modelLimit;
+  const budget = clampedByCatalog === null ? limit : limit === null ? clampedByCatalog : Math.min(clampedByCatalog, limit);
+  const budgetValue = typeof budget === 'number' && Number.isFinite(budget) && budget > 0 ? budget : null;
+  const verified = resolveVerifiedContextWindow(catalog, agent, sourceProviderId, modelId, budget);
+  if (verified !== null) return verified;
+  if (verification === 'required') {
+    return rows.length === 1 && limit !== null && budgetValue !== null ? budgetValue : null;
+  }
+  if (budgetValue === null) return null;
+  return rows.length === 1 && rows[0]!.contextWindowVerified !== true ? budgetValue : null;
+}
+
 export function resolveRouteContextWindowBounds(
   catalog: Pick<Catalog, 'providers'>,
   agent: AgentKind,
   providerId: string | null | undefined,
   modelId: string,
+  source: 'catalog' | 'remote' | 'share' = 'catalog',
 ): { providerId: string; defaultWindow: number; maxWindow: number | null } | null {
   const candidates: { providerId: string; model: CatalogModel }[] = [];
   for (const provider of catalog.providers) {
@@ -86,22 +100,22 @@ export function resolveRouteContextWindowBounds(
     Number.isFinite(model.contextWindowMax) && model.contextWindowMax > 0
       ? Math.round(model.contextWindowMax)
       : null;
-  // 「物理上限」只收 main 真会拿来夹预算的数：
-  //  - 声明了 `contextWindowMax`：未核实路由也按它夹（见 resolveConfiguredContextWindow）；
-  //  - **已核实**路由的 `contextWindow`：resolveVerifiedContextWindow 按
-  //    `min(预算, contextWindowMax ?? contextWindow)` 夹，它就是真容量；
-  //  - **未核实且没声明上限**：目录里的 `contextWindow` 只是**兜底默认**（自定义连接未声明
-  //    窗口时是 DEFAULT_CUSTOM_CONTEXT_WINDOW=200K），不是容量 —— main 刻意不按它夹，
-  //    任务预算可以是它���倍且真的会生效。早先在这里兜底成 maxWindow，会让档位基准被 200K
-  //    钉死，把「模型默认 1M」显示成 500%（用户实测报障，2026-09-22）。
   const maxWindow = declaredMax ?? (model.contextWindowVerified === true ? contextWindow : null);
+  const override = model.contextWindowOverride;
+  if ((source === 'remote' || source === 'share') && typeof override === 'number' && Number.isFinite(override) && override > 0) {
+    const effective = Math.round(Math.min(override, maxWindow ?? override));
+    return {
+      providerId: sourceProviderId,
+      defaultWindow: effective,
+      maxWindow: source === 'share' ? (maxWindow ?? effective) : effective,
+    };
+  }
   const anchor = maxWindow ?? contextWindow;
   if (anchor === null) return null;
   const defaultWindow = contextWindow === null ? anchor : Math.min(contextWindow, anchor);
   return { providerId: sourceProviderId, defaultWindow, maxWindow };
 }
 
-/** Codex and Pi report their effective runtime windows; catalogs cannot replace them. */
 export function resolveSessionContextWindow(
   catalog: Pick<Catalog, 'providers'>,
   session: ContextWindowSession,
@@ -115,7 +129,6 @@ export function resolveSessionContextWindow(
   );
 }
 
-/** Preserve proven runtime budgets; legacy catalog snapshots retain read-time correction. */
 export function projectSessionContextWindow<
   T extends ContextWindowSession & { contextWindow: number; contextWindowRuntime?: number | null },
 >(session: T, resolve?: (session: ContextWindowSession) => number | null): T {

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
 import { FontSettingsProvider } from '@/hooks/useFontSettings';
@@ -94,8 +94,44 @@ function renderSettings() {
 }
 
 describe('AppearanceSection terminal fonts', () => {
-  // Theme priority regression, unit with real settings rows: explicit built-in
-  // values can mask a theme. Value comparisons hid their only reset controls.
+  it('shows theme asset IDs while previewing the real family and saves only custom edits', async () => {
+    const hash = 'b'.repeat(64);
+    const family = `CindyTheme_${hash}`;
+    const resource = (id: string) => ({
+      family, hash, reference: `asset:${id}`, source: { themeId: 'theme', packageSha256: 'a'.repeat(64) },
+    });
+    const setPatch = vi.fn();
+    vi.stubGlobal('electronAPI', { appearanceSettings: {
+      getSync: () => ({
+        uiFamily: family, uiFontResource: resource('Reader'),
+        codeFamily: family, codeFontResource: resource('Editor'),
+        terminalFamily: family, terminalFontResource: resource('Console'),
+      }),
+      onChanged: () => () => {},
+      setPatch,
+    } });
+    renderSettings();
+    const font = zhCN.settings.appearance.font;
+    const picker = screen.getByRole('button', { name: font.uiFamily.aria });
+    expect(picker.textContent).toBe('Reader');
+    expect(screen.getByRole('button', { name: font.codeFamily.aria }).textContent).toBe('Editor');
+    expect(screen.getByRole('button', { name: font.terminalFamily.aria }).textContent).toBe('Console');
+    fireEvent.click(picker);
+    const input = screen.getByDisplayValue('Reader');
+    act(() => input.focus());
+    expect(screen.getByText(font.previewSamples.ui).style.fontFamily).toContain(family);
+    const apply = () => screen.getByRole('button', { name: font.applyCustom });
+    expect(apply().hasAttribute('disabled')).toBe(true);
+    fireEvent.keyDown(input, { key: 'Escape' });
+    fireEvent.click(picker);
+    fireEvent.change(screen.getByDisplayValue('Reader'), { target: { value: 'Local Sans' } });
+    expect(setPatch).not.toHaveBeenCalled();
+    fireEvent.click(apply());
+    expect(picker.textContent).toBe('Local Sans');
+    await waitFor(() => expect(setPatch).toHaveBeenCalledWith({ uiFamily: 'Local Sans' }));
+    expect(setPatch).toHaveBeenCalledTimes(1);
+  });
+
   it('offers reset for explicit built-in font values that mask a theme', () => {
     vi.stubGlobal('electronAPI', { appearanceSettings: {
       getSync: () => ({ uiFamily: '', uiSize: 14, terminalFamily: '', terminalSize: 13,
@@ -111,9 +147,6 @@ describe('AppearanceSection terminal fonts', () => {
     expect(within(size.parentElement!.parentElement!.parentElement!).getByRole('button', { name: '恢复默认' }).hasAttribute('disabled')).toBe(false);
     expect(within(screen.getByRole('region', { name: '壁纸' })).getByRole('button', { name: '恢复默认' }).hasAttribute('disabled')).toBe(false);
   });
-  // Replaces the catalog's JSX-text anchor scan (engineering-conventions §3.2):
-  // a source match cannot prove a search result has a rendered destination.
-  // Unit: each font search result must resolve to its real row.
   it('registers rendered search targets for all font and size rows', () => {
     renderSettings();
     for (const key of ['uiFamily', 'uiSize', 'codeFamily', 'codeSize', 'terminalFamily', 'terminalSize'] as const) {
@@ -199,7 +232,6 @@ describe('AppearanceSection terminal fonts', () => {
     expect(size.value).toBe('11');
 
     fireEvent.click(
-      // SettingsTextInput wrapper → slider row → the terminal-size SettingsField.
       within(size.parentElement!.parentElement!.parentElement!).getByRole('button', { name: '恢复默认' }),
     );
     expect(size.value).toBe('13');

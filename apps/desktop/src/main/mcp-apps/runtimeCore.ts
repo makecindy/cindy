@@ -1,9 +1,9 @@
+import { isSameMcpAppPluginInstall } from './viewSessionCore.js';
 import { pagePermissionGrants } from './pagePermissions.js';
 import type { AppServerConfig } from './connection.js';
 import type { McpAppsHost, McpAppModelContext } from './host.js';
 import { createLogger } from '../logger.js';
 
-/** A launcher owns one registry and its view resources. */
 export function createMcpAppsRuntime(ports: {
   clearMcpAppDocuments?(): void;
   setMcpAppCallerCleanup?(callback: (caller: string) => Promise<void>): void;
@@ -37,7 +37,7 @@ function replacePluginAppServers(next: Map<string, () => AppServerConfig>): void
   for (const [id, read] of pluginConfigs) {
     try {
       const before = read().plugin; const after = next.get(id)?.().plugin;
-      if (!before || !after || before.revision !== after.revision || before.packageSha256 !== after.packageSha256 || before.directory !== after.directory) revoked.add(id);
+      if (!isSameMcpAppPluginInstall(before, after)) revoked.add(id);
     } catch { revoked.add(id); }
   }
   pagePermissionGrants.clearServers(revoked);
@@ -62,12 +62,11 @@ function resetAppServers(): void {
   void host?.reset();
 }
 
-/** Keep the snapshot pending until the send or steer carrying it is accepted. */
 async function mcpAppModelContext(sessionId: string): Promise<McpAppModelContext> {
   return (
     (await host?.modelContext(sessionId)) ?? { text: '', async assertCurrent() {}, consume() {} }
   );
 }
 
-return { setMcpAppsHost, getMcpAppsHost, registerAppServer, clearAppServerConfigs, readAppServer, appServerIds, replacePluginAppServers, revokePluginAppServers, stopPluginAppInstance, hasActivePluginAppInstance, resetAppServers, mcpAppModelContext };
+return { appServerRegistration: (id: string) => configs.get(id), setMcpAppsHost, getMcpAppsHost, registerAppServer, clearAppServerConfigs, readAppServer, appServerIds, replacePluginAppServers, revokePluginAppServers, stopPluginAppInstance, hasActivePluginAppInstance, resetAppServers, mcpAppModelContext };
 }

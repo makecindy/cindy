@@ -1,9 +1,6 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { PluginUiInterest, PluginUiControlState, PluginUiTarget } from '../../shared/pluginUi';
 
-// 生产入口：真实 ghostPreload 的 cindy.ui；观察管子调用和作者数据构造。
-// 规则依据：无人消费不引入通信；原 preload 测试没有覆盖这项新桥。
-// 最小输入：无消费者发布、同一轮连续更新、ping 回包晚于新需求。tier: unit，无真实 Electron。
 type Sdk = {
   ping(): Promise<unknown>;
   ui: {
@@ -48,9 +45,6 @@ it('coalesces a burst before constructing and sending the latest demanded state'
   expect(build).toHaveBeenCalledTimes(1);
 });
 
-// PR #9496 / discussion_r4536355436: per-window demand is bounded, but the
-// plugin receives the union. Existing burst tests only cover one target.
-// 513 targets must fit Main's 512-item packets without losing reply alignment.
 it('splits cross-window demand into bounded packets and maps each reply to its target', async () => {
   const consumers = Array.from({ length: 513 }, (_, index) => ({ ...interest, sessionId: `task-${index}` }));
   demand(consumers);
@@ -104,4 +98,25 @@ it('does not let an old ping response overwrite a newer consumer removal', async
   resolve({ ok: true, id: 'plugin', nativeUiConsumers: [interest] });
   await ping;
   expect(boundary.sdk!.ui.hasConsumers('progress')).toBe(false);
+});
+
+it('keeps remote consumers separate and drops queued work when a link is replaced', async () => {
+  const a = { ...interest, deviceId: 'a', subscriptionId: '1' };
+  demand([a]);
+  const ui = boundary.sdk!.ui;
+  expect(ui.hasConsumers('progress', interest)).toBe(false);
+  expect(ui.hasConsumers('progress', { ...interest, deviceId: 'b' })).toBe(false);
+  const saved = { sessionId: a.sessionId, deviceId: a.deviceId };
+  const pending = ui.updateContribution('progress', () => ({ title: 'Old' }), a);
+  demand([]);
+  demand([{ ...a, subscriptionId: '2' }]);
+  expect(await pending).toMatchObject({ observed: false });
+  expect(boundary.invoke).not.toHaveBeenCalled();
+  const late = vi.fn(() => ({ title: 'Late' }));
+  expect(await ui.updateContribution('progress', late, saved)).toMatchObject({ observed: false });
+  expect(await ui.updateContribution('progress', late, a)).toMatchObject({ observed: false });
+  expect(late).not.toHaveBeenCalled();
+  expect(boundary.invoke).not.toHaveBeenCalled();
+  expect(await ui.updateContribution('progress', () => ({ title: 'New' }), { ...a, subscriptionId: '2' })).toMatchObject({ observed: true });
+  expect(JSON.stringify(boundary.invoke.mock.calls)).toContain('"subscriptionId":"2"');
 });

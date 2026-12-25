@@ -7,6 +7,17 @@ import { registerStopAgentTaskHandler } from '../stopAgentTaskHandler';
 import { createPiSubagentControl } from '../piSubagentControlCore';
 import { IpcHarness } from './helpers/ipcHarness';
 
+const warn = vi.hoisted(() => vi.fn());
+vi.mock('../../logger.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../logger.js')>();
+  return {
+    ...actual,
+    createLogger: (scope: string) => scope === 'maker-ipc:stop-agent-task'
+      ? { ...actual.createLogger(scope), warn }
+      : actual.createLogger(scope),
+  };
+});
+
 describe('stop agent task IPC handler', () => {
   it('validates sessionId and taskId before touching the session', async () => {
     const harness = new IpcHarness();
@@ -75,9 +86,6 @@ describe('stop agent task IPC handler', () => {
   });
 
   it('surfaces a detached-fallback refusal instead of relabelling it INTERNAL', async () => {
-    // The fallback enumerates durable runs out of a shared pi-agent-home, so it
-    // can find one another live instance owns. Its refusal is a user-facing
-    // verdict and must reach the UI with its own code.
     const harness = new IpcHarness();
     const stopBackgroundTask = vi.fn().mockResolvedValue(undefined);
     registerStopAgentTaskHandler(harness, {
@@ -93,11 +101,11 @@ describe('stop agent task IPC handler', () => {
     await expect(
       harness.invoke(MAKER_INVOKE.STOP_AGENT_TASK, 'session-1', 'task-1'),
     ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
-    // A refused stop must not silently fall through to the live handle either.
     expect(stopBackgroundTask).not.toHaveBeenCalled();
   });
 
   it('maps NotSupportedError to UNSUPPORTED_CAPABILITY', async () => {
+    warn.mockClear();
     const harness = new IpcHarness();
     const err = new Error('stopBackgroundTask not supported');
     err.name = 'NotSupportedError';
@@ -108,6 +116,7 @@ describe('stop agent task IPC handler', () => {
     await expect(
       harness.invoke(MAKER_INVOKE.STOP_AGENT_TASK, 'session-1', 'task-1'),
     ).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it('maps plain "not supported" failures (old SDK / old remote daemon) to UNSUPPORTED_CAPABILITY', async () => {
@@ -125,17 +134,26 @@ describe('stop agent task IPC handler', () => {
     ).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' });
   });
 
-  it('maps other failures to INTERNAL', async () => {
+  it('maps unexpected runtime stop failures to INTERNAL and logs only the stage and transport code', async () => {
+    warn.mockClear();
     const harness = new IpcHarness();
+    const cause = Object.assign(new Error('private runtime response'), { code: 'ETIMEDOUT' });
+    const error = new Error('rpc timeout', { cause });
     registerStopAgentTaskHandler(harness, {
       getLiveSession: vi.fn(() => ({
-        stopBackgroundTask: vi.fn().mockRejectedValue(new Error('rpc timeout')),
+        stopBackgroundTask: vi.fn().mockRejectedValue(error),
       })),
     });
 
-    await expect(
-      harness.invoke(MAKER_INVOKE.STOP_AGENT_TASK, 'session-1', 'task-1'),
-    ).rejects.toMatchObject({ code: 'INTERNAL' });
+    const result = harness.invoke(MAKER_INVOKE.STOP_AGENT_TASK, 'session-1', 'task-1');
+    await expect(result).rejects.toMatchObject({
+      code: 'INTERNAL',
+      message: '[INTERNAL] failed to stop background task: rpc timeout',
+    });
+    await expect(result).rejects.not.toHaveProperty('cause');
+    expect(warn).toHaveBeenCalledExactlyOnceWith('stop agent task failed %j', {
+      stage: 'stop-runtime', code: 'ETIMEDOUT',
+    });
   });
 });
 
@@ -161,9 +179,6 @@ describe('shared Pi subagent control', () => {
     expect(controlRuns).not.toHaveBeenCalled();
   });
 
-  /* Test value (engineering-conventions §3.2): control service used by both launchers,
-   * observable mailboxes/resume calls; old code had no shared owner fence. A single
-   * account switch after discovery is the minimal stale-write case. Tier: unit. */
   it('refuses a mailbox write when the account changes after run discovery', async () => {
     let owner = 'first';
     const controlRuns = vi.fn(async () => 1);
@@ -235,11 +250,6 @@ describe('shared Pi subagent control', () => {
     expect(controlRuns).not.toHaveBeenCalled();
   });
 
-  /* Test value (engineering-conventions §3.2): the shared control entry must
-   * carry the captured profile owner through an async Pi resume. An already
-   * loaded terminal child plus a Desktop hold after dispatch is the minimal
-   * stale-spawn case; the existing mailbox test only covers active runs.
-   * Tier: unit, using the existing in-process control fixture. */
   it('rejects resume when the profile is taken after control dispatch', async () => {
     let held = false;
     let spawned = false;

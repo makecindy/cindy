@@ -2,9 +2,10 @@
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getLatestMessageTodoState, isPlanUserBoundary } from '@cindy/maker-shared/message-render';
 import type { ChatMessage } from '@/lib/makerChatStore';
 
-import { PinnedPlanPanel } from '../PinnedPlanPanel';
+import { createPinnedPlanStateProjection, PinnedPlanPanel } from '../PinnedPlanPanel';
 
 vi.mock('@/components/chat/TodoListCard', () => ({
   TodoListCard: ({
@@ -516,14 +517,6 @@ describe('PinnedPlanPanel completed plan lifetime', () => {
   });
 });
 
-/**
- * 终态盖章。main 只在「这一轮成功收尾」时给该计划行盖 terminalPlanSnapshot;
- * 胶囊的退场只认这枚章,不看勾选状态——agent 收尾时没把每一步勾完是常态
- * (Codex 官方同样如实保留未勾项),要求"全勾完才退场"等于要求它撒谎。
- *
- * 反过来,中断、失败、断线自动续跑都不盖章,计划照旧挂着:任务还活着,用户
- * 正要接着指挥,这时候摘牌比不摘更糟。
- */
 describe('PinnedPlanPanel terminal seal', () => {
   function sealedPlanMessage(planUpdatedAtMs?: number, stepCount = 2): ChatMessage {
     return {
@@ -533,8 +526,6 @@ describe('PinnedPlanPanel terminal seal', () => {
   }
 
   it('does not cut short a running grace when a past-clock sealed row arrives', () => {
-    // 执行端偏慢:本地已按实时 done 起了 2 秒缓冲,随后到达的落库行带过去的
-    // 章时刻(算出的期限已过期)。取较晚者——缓冲不被远端时钟掐断。
     const view = render(
       <PinnedPlanPanel
         sessionId="slow-clock"
@@ -543,11 +534,9 @@ describe('PinnedPlanPanel terminal seal', () => {
         width={400}
       />,
     );
-    // 无 sealedAtMs → fallback 通道在本地起 2 秒缓冲。
     expect(screen.queryByTestId('plan-pill')).not.toBeNull();
     act(() => vi.advanceTimersByTime(500));
 
-    // 持久化行到达:执行端时钟慢 10 分钟,章时刻在本地视角早已过期。
     view.rerender(
       <PinnedPlanPanel
         sessionId="slow-clock"
@@ -563,7 +552,6 @@ describe('PinnedPlanPanel terminal seal', () => {
       />,
     );
 
-    // 本地缓冲还剩 1.5 秒:不得瞬间消失。
     expect(screen.queryByTestId('plan-pill')).not.toBeNull();
     act(() => vi.advanceTimersByTime(1_499));
     expect(screen.queryByTestId('plan-pill')).not.toBeNull();
@@ -572,12 +560,10 @@ describe('PinnedPlanPanel terminal seal', () => {
   });
 
   it('clamps a future terminal seal timestamp to the local clock (device-link skew)', () => {
-    // 章的时刻来自执行端时钟。被控场景下执行端偏快时,sealedAtMs 在本机看是
-    // "未来"——不钳制的话胶囊会多挂整个偏差时长;钳到本地此刻后仍是标准 2 秒。
     const sealedInFuture: ChatMessage = {
       ...planMessage('in_progress', T0),
       terminalPlanSnapshot: true,
-      terminalPlanAtMs: T0 + 10 * 60_000, // 执行端快 10 分钟
+      terminalPlanAtMs: T0 + 10 * 60_000,
     };
 
     render(
@@ -595,8 +581,6 @@ describe('PinnedPlanPanel terminal seal', () => {
   });
 
   it('starts the grace period at the terminal seal, not when the plan was created', () => {
-    // 真实复现:计划先展示了 4 秒,agent 才回答完成。若拿 createdAt 算 2 秒,
-    // 章一到就已过期,用户会看到泡泡在收尾瞬间直接消失。
     vi.setSystemTime(T0 + 4_000);
     const sealedLater: ChatMessage = {
       ...planMessage('in_progress', T0),
@@ -668,7 +652,6 @@ describe('PinnedPlanPanel terminal seal', () => {
   });
 
   it('keeps the plan visible when the turn was interrupted instead of finished', () => {
-    // main 对中断/失败的匹配 turn 只打 turnCompleted:false,不盖终态章。
     const interrupted: ChatMessage = {
       ...planMessage('in_progress'),
       turnCompleted: false,
@@ -846,7 +829,6 @@ describe('PinnedPlanPanel terminal seal', () => {
     act(() => vi.advanceTimersByTime(2_000));
     expect(screen.queryByTestId('plan-pill')).toBeNull();
 
-    // 新一轮真的更新了计划:store 把章清成 false,胶囊重新亮牌。
     view.rerender(
       <PinnedPlanPanel
         sessionId="sealed-then-updated"
@@ -865,9 +847,6 @@ describe('PinnedPlanPanel terminal seal', () => {
   });
 
   it('does not retire an unsealed all-done codex plan while the turn is still streaming', () => {
-    // 真实复现:Codex 在终态事件前就把全部步骤勾成 completed,随后最终回复流式
-    // 超过 2 秒。若 allDone 兜底在等章期间抢跑,胶囊会先消失,章一到又带着新
-    // sealedAtMs 复活 2 秒——消失再闪回。等章期间必须留在原地。
     const allDoneStreaming = planMessage('completed', T0, T0);
     const view = render(
       <PinnedPlanPanel
@@ -882,7 +861,6 @@ describe('PinnedPlanPanel terminal seal', () => {
     act(() => vi.advanceTimersByTime(4_000));
     expect(screen.queryByTestId('plan-pill')).not.toBeNull();
 
-    // 章落地:退场计时从 sealedAtMs 起数,整个过程无中断、无闪回。
     vi.setSystemTime(T0 + 4_000);
     view.rerender(
       <PinnedPlanPanel
@@ -908,9 +886,6 @@ describe('PinnedPlanPanel terminal seal', () => {
   });
 
   it('keeps an all-done codex plan visible when its turn failed instead of sealing', () => {
-    // Codex 把步骤全勾完后 turn 以中断/失败终态收场:host 按设计不盖章,只给该行
-    // 盖 turnCompleted:false。此时流式已结束,但任务还活着——不得因为"非流式 +
-    // 全勾完"就当旧数据兜底退场,否则用户正要接着指挥的计划被摘牌。
     const failedAllDone: ChatMessage = {
       ...planMessage('completed', T0, T0),
       turnCompleted: false,
@@ -931,8 +906,6 @@ describe('PinnedPlanPanel terminal seal', () => {
   });
 
   it('still retires an all-done codex plan from old history data without a seal', () => {
-    // 旧数据没有章(升级前落库),也永远不会再有:全勾完兜底照旧生效,
-    // 否则旧会话的计划会永远挂在屏幕上。非流式 = 没有在等章的 turn。
     render(
       <PinnedPlanPanel
         sessionId="old-history-all-done"
@@ -1001,8 +974,6 @@ describe('PinnedPlanPanel terminal seal', () => {
   });
 
   it('keeps the all-done fallback for TodoWrite plans even while streaming', () => {
-    // TodoWrite / Task 计划永远不会被盖章,全勾完兜底是它们唯一的退场路径,
-    // 流式与否都不该被"等章"逻辑挡住。
     const todoAllDone: ChatMessage = {
       clientId: 'todo-1',
       role: 'tool_use',
@@ -1032,5 +1003,60 @@ describe('PinnedPlanPanel terminal seal', () => {
     expect(screen.queryByTestId('plan-pill')).not.toBeNull();
     act(() => vi.advanceTimersByTime(2_000));
     expect(screen.queryByTestId('plan-pill')).toBeNull();
+  });
+});
+
+describe('createPinnedPlanStateProjection', () => {
+  it('reuses plan state while only the streaming tail grows and re-derives on plan changes', () => {
+    const project = createPinnedPlanStateProjection();
+    const derive = (rows: ChatMessage[], incomplete: boolean) => ({
+      todoState: getLatestMessageTodoState(rows, { taskHistoryMayBeIncomplete: incomplete }),
+      latestPlanUserBoundaryIndex: rows.findLastIndex(isPlanUserBoundary),
+    });
+    const grow = (rows: ChatMessage[], content: string) => [
+      ...rows.slice(0, -1),
+      { ...rows[rows.length - 1], content },
+    ];
+    let messages: ChatMessage[] = [
+      { clientId: 'user-1', role: 'user', content: 'Plan it' },
+      ...legacyPlanMessages('task'),
+      { clientId: 'answer', role: 'assistant', content: 'Working', isStreaming: true },
+    ];
+    const first = project(messages, false);
+    expect(first).toEqual(derive(messages, false));
+    expect(first.todoState.insertion?.todos.map((todo) => todo.content)).toEqual([
+      'Inspect renderer',
+      'Run tests',
+    ]);
+    messages = grow(messages, 'Working on the first step');
+    expect(project(messages, false)).toBe(first);
+
+    messages = [
+      ...messages,
+      {
+        clientId: 'update-1',
+        role: 'tool_use',
+        content: '',
+        toolName: 'TaskUpdate',
+        toolUseId: 'update-1',
+        toolInput: { taskId: '1', status: 'completed' },
+      },
+      { clientId: 'update-1-result', role: 'tool_result', content: 'Updated task #1 status', toolUseId: 'update-1' },
+      { clientId: 'thinking', role: 'thinking', content: 'Next', isStreaming: true },
+    ];
+    const updated = project(messages, false);
+    expect(updated).toEqual(derive(messages, false));
+    expect(updated.todoState.insertion?.todos.map((todo) => todo.status)).toEqual([
+      'completed',
+      'pending',
+    ]);
+    messages = grow(messages, 'Next, run the tests');
+    expect(project(messages, false)).toBe(updated);
+
+    const corrected = messages.map((row) =>
+      row.clientId === 'task-2' ? { ...row, toolInput: { subject: 'Run all tests' } } : row,
+    );
+    expect(project(corrected, false)).toEqual(derive(corrected, false));
+    expect(project(corrected, true)).toEqual(derive(corrected, true));
   });
 });

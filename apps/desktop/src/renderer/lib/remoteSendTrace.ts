@@ -1,9 +1,3 @@
-/**
- * 控制端远程发送耗时（debug 日志，不参与任何发送判定）。
- *
- * 一条远程消息记三个点：点击发送（乐观记录登记）→ 被控端收下（enqueue 成功）→
- * 被控端落库的用户行回显。clientId 只记前 8 位，不记正文或设备身份。
- */
 import { createLogger } from '@/lib/logger';
 
 const log = createLogger('remote-send-trace');
@@ -53,7 +47,6 @@ export function traceRemoteSendAccepted(clientId: string): void {
   );
 }
 
-/** 被控端落库的用户行回显到达：输出点击到回显的总耗时并结束追踪。 */
 export function traceRemoteSendEcho(clientId: string, role: string): void {
   if (role !== 'user') return;
   const trace = traces.get(clientId);

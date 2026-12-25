@@ -40,6 +40,38 @@
       "extends": "store-global-base",
       "channel": "production-global"
     },
+    "testflight-watch": {
+      "extends": "testflight",
+      "env": { "CINDY_MOBILE_WATCH": "1" }
+    },
+    "testflight-global-watch": {
+      "extends": "testflight-global",
+      "env": { "CINDY_MOBILE_WATCH": "1" }
+    },
+    "production-watch": {
+      "extends": "production",
+      "env": { "CINDY_MOBILE_WATCH": "1" }
+    },
+    "production-global-watch": {
+      "extends": "production-global",
+      "env": { "CINDY_MOBILE_WATCH": "1" }
+    },
+    "testflight-carplay": {
+      "extends": "testflight",
+      "env": { "CINDY_MOBILE_CARPLAY": "1" }
+    },
+    "testflight-global-carplay": {
+      "extends": "testflight-global",
+      "env": { "CINDY_MOBILE_CARPLAY": "1" }
+    },
+    "production-carplay": {
+      "extends": "production",
+      "env": { "CINDY_MOBILE_CARPLAY": "1" }
+    },
+    "production-global-carplay": {
+      "extends": "production-global",
+      "env": { "CINDY_MOBILE_CARPLAY": "1" }
+    },
     "adhoc": {
       "distribution": "internal",
       "channel": "staging",

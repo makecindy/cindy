@@ -1,18 +1,26 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Ellipsis } from 'lucide-react-native';
-import { Stack } from 'expo-router';
+import { Stack, useFocusEffect } from 'expo-router';
 import { useIsFocused } from 'expo-router/react-navigation';
-import { AppState, StyleSheet, View } from 'react-native';
+import { AppState, BackHandler, Platform, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { isSharedTaskPeer } from '@cindy/device-link';
+import { isDeviceUnresponsiveRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { useSharedTaskAccess } from '@/device-link/useSharedTaskAccess';
 import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
-import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
+import { isTransientRemoteError, withTransientRemoteRetry } from '@/device-link/remoteRetry';
+import { isWorktreeChannelNotAllowedError } from '@/session/newSessionWorktree';
+import {
+  clearMobileRemoteAttentionReplay,
+  enqueueMobileRemoteAttentionReplay,
+  isMobileRemoteAttentionReceiptCurrent,
+} from './remoteReadReplay';
 import { SimpleStackHeader, usesNativeStackHeader } from '@/platform/chrome/SimpleStackHeader';
 import { useGuardedBack } from '@/utils/useGuardedBack';
 import { useGuardedPush } from '@/utils/useGuardedPush';
+import { useTaskListNativeBackMatchesHome } from '@/utils/useTaskListBack';
 import { iconSize, iconStroke, useTheme } from '@/theme';
 import { HomeHeaderGlassButton } from './HomeHeaderGlassButton';
 import { McpAppCard } from './McpAppCard';
@@ -20,17 +28,47 @@ import { MountOnFirstOpen } from './MountOnFirstOpen';
 import { RenameSessionModal } from './RenameSessionModal';
 import { SessionOptionsPresenter } from './SessionOptionsExpoSheet';
 import { useSessionListActions } from './useSessionListActions';
+import type {
+  SessionRemovalAdvanceHandle,
+  SessionRemovalAdvanceOptions,
+  SessionRemovalIdentity,
+} from './sessionRemovalNavigation';
 import { remoteSessionStore } from './remoteSessionStore';
 import { SessionEntryStatus } from './SessionEntryRecovery';
 import type { RemoteSession } from './types';
 
-export function PluginSessionPage({ session, deviceId }: { session: RemoteSession; deviceId: string }) {
+export function PluginSessionPage({ session, deviceId, prepareSessionRemovalAdvance, onBack, returnsToTaskList = false }: {
+  session: RemoteSession;
+  deviceId: string;
+  prepareSessionRemovalAdvance?: (
+    target: SessionRemovalIdentity,
+    options?: SessionRemovalAdvanceOptions,
+  ) => SessionRemovalAdvanceHandle | null;
+  onBack?: () => void;
+  returnsToTaskList?: boolean;
+}) {
   const { colors } = useTheme();
   const { t } = useTranslation();
   const focused = useIsFocused();
   const push = useGuardedPush();
-  const back = useGuardedBack('/devices');
-  const taskActions = useSessionListActions({ preferredRpcDeviceId: deviceId });
+  const guardedBack = useGuardedBack('/devices');
+  const back = onBack ?? guardedBack;
+  const nativeBackMatchesHome = useTaskListNativeBackMatchesHome(returnsToTaskList);
+  useFocusEffect(useCallback(() => {
+    if (Platform.OS !== 'android' || !returnsToTaskList) return;
+    const sub = BackHandler?.addEventListener?.('hardwareBackPress', () => { back(); return true; });
+    return () => sub?.remove?.();
+  }, [back, returnsToTaskList]));
+  const taskActions = useSessionListActions({
+    preferredRpcDeviceId: deviceId,
+    prepareSessionRemovalAdvance: prepareSessionRemovalAdvance
+      ? (target, options) => prepareSessionRemovalAdvance({
+          sessionId: target.id,
+          deviceId: target.deviceLinkDeviceId ?? deviceId,
+          source: target.source,
+        }, { ...options, onNoNext: back })
+      : undefined,
+  });
   const sharingPending = useRef(false);
   const showOptions = () => taskActions.showSessionOptions(session);
   const closeOptions = () => taskActions.setActionSheetSession(null);
@@ -44,6 +82,7 @@ export function PluginSessionPage({ session, deviceId }: { session: RemoteSessio
   const managePlugin = useCallback(() => push('/plugins'), [push]);
   const [ready, setReady] = useState(false);
   const [foreground, setForeground] = useState(AppState.currentState === 'active');
+  const [pageForeground, setPageForeground] = useState(AppState.currentState !== 'background');
   const { status, connectionEpoch, getPresenceAvailability, subscribe, unsubscribe } = useDeviceLink(deviceId);
   const maker = useMobileMakerTransport(deviceId);
   const shared = isSharedTaskPeer(deviceId);
@@ -56,25 +95,77 @@ export function PluginSessionPage({ session, deviceId }: { session: RemoteSessio
     return () => subscription.remove();
   }, []);
   useEffect(() => {
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'inactive') return;
+      setPageForeground(state !== 'background');
+    });
+    return () => subscription.remove();
+  }, []);
+  useEffect(() => {
     if (!focused || !foreground || !online) return;
     const owner = `plugin-session:${session.id}`;
     const topic = `session:${session.id}`;
     void subscribe(owner, deviceId, [topic]).catch(() => undefined);
     return () => { void unsubscribe(owner, deviceId, [topic]).catch(() => undefined); };
   }, [connectionEpoch, deviceId, focused, foreground, online, session.id, subscribe, unsubscribe]);
+  const rejectedReceipt = useRef<{ owner: ReturnType<typeof getMobileAuthOwner>; key: string; epoch: number } | null>(null);
   useEffect(() => {
     if (!focused || !foreground || !online || !ready || shared || attention?.attention !== true) return;
     const owner = getMobileAuthOwner();
-    let current = true;
+    const targetSessionId = session.id;
+    const targetDeviceId = deviceId;
+    const receiptKey = JSON.stringify([targetDeviceId, targetSessionId, connectionEpoch]);
+    const rejected = rejectedReceipt.current;
+    if (rejected?.key === receiptKey && isMobileAuthOwnerCurrent(rejected.owner)
+      && rejected.epoch === (remoteSessionStore.getSessionActivityIncomingEpoch?.(targetSessionId) ?? 0)) return;
     const timer = setTimeout(() => {
+      if (!isMobileAuthOwnerCurrent(owner) || AppState.currentState !== 'active') return;
+      const optimistic = remoteSessionStore.acknowledgeSessionAttentionOptimistically?.(targetSessionId, 'passive');
+      const hasEpochApi = typeof remoteSessionStore.getSessionActivityIncomingEpoch === 'function';
+      const incomingEpoch = optimistic?.incomingEpoch;
+      const receiptVersion = optimistic?.receiptVersion;
+      const activityForToken = optimistic?.previous ?? attention;
+      const expectedCompletionToken =
+        activityForToken?.phase === 'completed' ? activityForToken.completionToken : undefined;
+      const isCurrent = () => {
+        const activityUnchanged = hasEpochApi && incomingEpoch !== undefined
+          ? isMobileRemoteAttentionReceiptCurrent(targetSessionId, incomingEpoch, receiptVersion)
+          : remoteSessionStore.getSessionLiveActivity(targetSessionId, targetDeviceId) === attention;
+        return isMobileAuthOwnerCurrent(owner) && activityUnchanged;
+      };
       void withTransientRemoteRetry(() => {
-        if (!current || !isMobileAuthOwnerCurrent(owner) || AppState.currentState !== 'active' ||
-            remoteSessionStore.getSessionLiveActivity(session.id, deviceId) !== attention)
-          throw new Error('RECEIPT_SUPERSEDED');
-        return maker.clearSessionAttention(session.id, 'passive');
-      }).catch(() => undefined);
+        if (!isCurrent()) throw new Error('RECEIPT_SUPERSEDED');
+        return expectedCompletionToken
+          ? maker.clearSessionAttention(targetSessionId, 'passive', expectedCompletionToken)
+          : maker.clearSessionAttention(targetSessionId, 'passive');
+      })
+        .then(() => {
+          if (!isCurrent()) return;
+          clearMobileRemoteAttentionReplay(targetDeviceId, targetSessionId, 'passive', incomingEpoch, receiptVersion);
+          remoteSessionStore.confirmOptimisticSessionAttentionCleared?.(targetSessionId, incomingEpoch, receiptVersion);
+        })
+        .catch((err) => {
+          if (!isCurrent()) return;
+          if (isTransientRemoteError(err) || isDeviceUnresponsiveRemoteError(err)) {
+            enqueueMobileRemoteAttentionReplay(
+              targetDeviceId,
+              targetSessionId,
+              'passive',
+              incomingEpoch,
+              receiptVersion,
+              expectedCompletionToken,
+            );
+            return;
+          }
+          rejectedReceipt.current = { owner, key: receiptKey, epoch: incomingEpoch ?? 0 };
+          if (isWorktreeChannelNotAllowedError(err)) {
+            remoteSessionStore.confirmOptimisticSessionAttentionCleared?.(targetSessionId, incomingEpoch, receiptVersion);
+          } else if (optimistic?.cleared && incomingEpoch !== undefined) {
+            remoteSessionStore.revertOptimisticSessionAttention?.(targetSessionId, incomingEpoch, receiptVersion);
+          }
+        });
     }, 200);
-    return () => { current = false; clearTimeout(timer); };
+    return () => { clearTimeout(timer); };
   }, [attention, connectionEpoch, deviceId, focused, foreground, maker, online, ready, session.id, shared]);
 
   const detailsLabel = t('session.menu.details');
@@ -82,6 +173,7 @@ export function PluginSessionPage({ session, deviceId }: { session: RemoteSessio
   const optionsVisible = taskActions.actionSheetSession !== null;
   const renameVisible = taskActions.renameSessionTarget !== null;
   return <View style={[styles.page, { backgroundColor: colors.surface }]}>
+    {returnsToTaskList ? <Stack.Screen options={{ gestureEnabled: nativeBackMatchesHome }} /> : null}
     <SimpleStackHeader title={session.title} onBack={back} rightToolbar={nativeHeader ? (
       <Stack.Toolbar placement="right"><Stack.Toolbar.Button icon="ellipsis"
         accessibilityLabel={detailsLabel} onPress={showOptions} /></Stack.Toolbar>
@@ -91,10 +183,10 @@ export function PluginSessionPage({ session, deviceId }: { session: RemoteSessio
       </HomeHeaderGlassButton>
     )} />
     {online
-      ? <McpAppCard pageSession key={connectionEpoch} active={focused && foreground} onPageReady={setReady}
+      ? <McpAppCard pageSession key={connectionEpoch} active={focused && pageForeground} onPageReady={setReady}
           onManagePlugin={shared ? undefined : managePlugin}
           title={session.pluginSession?.name ?? session.title} sessionId={session.id} deviceId={deviceId} clientId="session-page" />
-      : <SessionEntryStatus title={session.title} copy={t('mcpApps.sessionOffline')} />}
+      : <SessionEntryStatus title={session.title} copy={t('mcpApps.sessionOffline')} onBack={back} />}
     <MountOnFirstOpen open={optionsVisible}>{() => <SessionOptionsPresenter
       session={taskActions.actionSheetSession}
       sharingOnly={shared} onOpenSharing={openSharing}

@@ -1,4 +1,3 @@
-/** Host-local grant generations. Stored atomically with the existing access settings, never on the wire. */
 import { createHash, randomBytes } from 'node:crypto';
 import { decodeDiscordLaneUserId, isDiscordLaneAdmitted, type DiscordChannelAccessConfig } from '@cindy/im';
 
@@ -32,12 +31,10 @@ export function discordGrantValue(access: DiscordChannelAccessConfig, target: st
     wildcard ? via === 'all' && guild?.allowMembers === true : lane ? isDiscordLaneAdmitted(access, lane, false) : false]));
 }
 
-/** Reconcile on every settings write: unrelated grants stay stable, revoke/regrant advances the target. */
 export function reconcileDiscordFinalTextGrants(raw: DiscordFinalTextGrants | undefined, keys: string[], valueFor: (key: string) => string): DiscordFinalTextGrants {
   let seed = typeof raw?.seed === 'string' && /^[a-f0-9]{24}$/.test(raw.seed) ? raw.seed : '0'.repeat(24);
   const targets: DiscordFinalTextGrants['targets'] = {};
   const previous = raw?.targets && typeof raw.targets === 'object' ? raw.targets : {};
-  // Keep active grants before retired generations. A new seed makes capacity-evicted generations unusable.
   const allKeys = [...new Set([...keys, ...Object.keys(previous).reverse()])];
   if (allKeys.length > MAX_GRANTS) seed = randomBytes(12).toString('hex');
   for (const key of allKeys.slice(0, MAX_GRANTS)) {

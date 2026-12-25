@@ -8,10 +8,6 @@ const object = (value: unknown): Record<string, unknown> | null =>
     ? (value as Record<string, unknown>)
     : null;
 
-/** Compatibility with existing read-only tool contracts. No source package update,
- * credential sharing, write command, caller-supplied tool name or arbitrary arguments.
- * Tool output stays inside Main; the requesting plugin receives only a tri-state.
- */
 export function legacyGmailTool(ghost: InstalledGhost): LegacyGmailTool | null {
   if (
     !ghost.enabled ||
@@ -79,8 +75,6 @@ export async function probeExistingGoogleTools(
         throw new Error('CHECK_INCOMPLETE');
       return data;
     };
-    // Each account asks for at most one index entry. No body/attachment flags, file
-    // access, card publication window, model invocation or mutation are granted.
     for (const account of before) {
       if (source === 'calendar') {
         const calendars = await query({ account, command: ['calendars'], options: { max: 10 } });
@@ -110,7 +104,6 @@ export async function probeExistingGoogleTools(
         }
         continue;
       }
-      // The host cannot assume the consumer applies category or draft filters.
       const rangeQuery = `after:${Math.floor(Date.parse(check.from) / 1000) - 1} before:${Math.ceil(Date.parse(check.to) / 1000)}`;
       if (gmailTool === 'gmail') {
         const data = await query({

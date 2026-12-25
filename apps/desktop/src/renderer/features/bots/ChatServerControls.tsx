@@ -22,7 +22,6 @@ const iconClass = 'flex h-8 w-8 shrink-0 items-center justify-center rounded-ful
 
 let activeReactionPopover: ((open: boolean) => void) | undefined;
 
-// The timeline and thread can mount separate controls for the same message.
 function useReactionPopover() {
   const [open, setOpen] = useState(false);
   useEffect(() => () => {
@@ -44,27 +43,41 @@ function preserveNextReactionFocus(event: Event) {
   if (activeReactionPopover) event.preventDefault();
 }
 
-/** A message's reaction version: the room's reset version plus the message's own realtime changes. */
 export const messageReactionRevision = (group: Pick<BotGroupDetail, 'reactionRevision' | 'reactionRevisions'>, messageId: string) =>
   `${group.reactionRevision ?? 0}:${group.reactionRevisions?.[messageId] ?? 0}`;
 
 interface ChatMessageActionProps {
   pluginUi: PluginUiMessageCandidates;
   groupId?: string; shareScope: string; message: BotGroupMessageView; align?: 'left' | 'right';
+  toolbarPlacement?: 'side' | 'overlay';
   members?: readonly BotGroupMemberView[]; reactionRevision?: string | number;
   onQuote?: () => void;
   onReply?: () => void;
+  onEdit?: () => void;
   replyCountShown?: boolean;
   copyText?: string;
   menuActions?: Parameters<typeof MessageActionBar>[0]['menuActions'];
   controls: ReturnType<typeof useChatReactions>;
 }
 
-export function ChatMessageReactions({ groupId, message, members, reactionRevision, align = 'left', controls }: Pick<ChatMessageActionProps, 'groupId' | 'message' | 'members' | 'reactionRevision' | 'align' | 'controls'>) {
+export function ChatMessageReactions({ groupId, message, members, reactionRevision, align = 'left', inline = false, controls }: Pick<ChatMessageActionProps, 'groupId' | 'message' | 'members' | 'reactionRevision' | 'align' | 'controls'> & { inline?: boolean }) {
   const { t } = useTranslation();
   const { owner, reactions, gesture } = controls;
   const reactorReads: ReactorReads = useMemo(() => new Map(), [groupId, message.id, owner, reactionRevision]);
   if (!reactions.length) return null;
+  if (inline) {
+    return (
+      <div {...{ [SHARE_EXCLUDE_ATTR]: '' }} data-message-reactions="" data-inline=""
+        className="mt-1.5 flex flex-wrap items-center gap-1">
+        {reactions.map(reaction => (
+          <ChatReactionButton key={reaction.emoji} groupId={groupId} messageId={message.id} reads={reactorReads} reaction={reaction} revision={reactionRevision} members={members}
+            optimistic={!message.reactions?.includes(reaction)} compact disabled={!groupId}
+            gesture={gesture?.emoji === reaction.emoji ? gesture : undefined}
+            onFinishGesture={controls.finishGesture} onToggle={() => void controls.toggle(reaction.emoji)} />
+        ))}
+      </div>
+    );
+  }
   const stacked = reactions.length > 1;
   const renderBadges = (closeDetails?: () => void) => reactions.map(reaction => (
     <ChatReactionButton key={reaction.emoji} groupId={groupId} messageId={message.id} reads={reactorReads} reaction={reaction} revision={reactionRevision} members={members}
@@ -97,7 +110,7 @@ function ReactionDetailsPopover({ children, align, label, renderBadges }: {
   const [open, setOpen] = useReactionPopover();
   return <Popover open={open} onOpenChange={setOpen}>
     <PopoverTrigger asChild>{children}</PopoverTrigger>
-    {open && <PopoverContent side="top" align={align === 'right' ? 'start' : 'end'} collisionPadding={12}
+    {open && <PopoverContent {...{ [SHARE_EXCLUDE_ATTR]: '' }} side="top" align={align === 'right' ? 'start' : 'end'} collisionPadding={12}
       aria-label={label} onCloseAutoFocus={preserveNextReactionFocus}
       className="flex max-h-52 w-max max-w-[min(256px,90vw)] flex-wrap gap-1 overflow-y-auto p-2">
       {renderBadges(() => setOpen(false))}
@@ -136,13 +149,16 @@ function ReactionPicker({ controls, onChoose }: { controls: ReturnType<typeof us
   </>;
 }
 
-export function ChatMessageHoverActions({ groupId, shareScope, message, align = 'left', onQuote, onReply, replyCountShown, copyText, menuActions, controls, pluginUi }: ChatMessageActionProps) {
+export function ChatMessageHoverActions({ groupId, shareScope, message, align = 'left', toolbarPlacement = 'side', onQuote, onReply, onEdit, replyCountShown, copyText, menuActions, controls, pluginUi }: ChatMessageActionProps) {
   const { t } = useTranslation();
   const [picker, setPicker] = useReactionPopover();
   return (
-    <BubbleHoverToolbar marker="data-bot-group-message-actions" side={align === 'right' ? 'left' : 'right'} open={picker}>
+    <BubbleHoverToolbar marker="data-bot-group-message-actions" side={align === 'right' ? 'left' : 'right'} placement={toolbarPlacement} open={picker}>
       <MessageActionBar pluginUi={pluginUi} copyText={copyText ?? message.content} menuActions={menuActions} createdAt={message.createdAt ? new Date(message.createdAt).toISOString() : undefined}
-        align={align} hovered simplifiedBotConversation compact
+        align={align} messageRole={message.authorKind === 'user' && message.isSelf !== false ? 'user' : 'assistant'}
+        simplifiedBotConversation compact
+        onEdit={onEdit}
+        editInMenu={Boolean(onEdit)}
         onShareAsImage={() => shareSelectionStore.enter(shareScope, message.id)}
         quoteAction={onQuote ? { onClick: onQuote, label: t(key('quoteReply')) } : undefined}
         replyAction={onReply ? { onClick: onReply, count: replyCountShown ? undefined : message.replyCount,

@@ -1,20 +1,20 @@
-/**
- * Shared Radix Switch. The approved HTML study supplies the subtle thumb motion;
- * Radix still owns checked/defaultChecked, keyboard activation and form events.
- * Colors remain theme tokens; the CINDY dark skin opts into the bright thumb.
- */
 import * as React from 'react';
 import * as SwitchPrimitives from '@radix-ui/react-switch';
 
 import { cn } from '@/lib/utils';
 import './switch.css';
 
-// Rem geometry follows the existing h-4/w-4 thumb and UI scaling.
 const THUMB_SIZE = 16;
 const HOVER_WIDTH = 17;
 const PRESS_WIDTH = 18;
 const PRESS_HEIGHT = 14;
-const DRAG_THRESHOLD = 2;
+const DRAG_THRESHOLD = 5;
+const OUTWARD_DRAG_THRESHOLD = 12;
+
+type SuppressClickState = {
+  clear: () => void;
+  shouldSuppress: (event: React.MouseEvent<HTMLButtonElement>) => boolean;
+};
 
 type Gesture = {
   id: number;
@@ -52,26 +52,108 @@ const Switch = React.forwardRef<
   ) => {
     const thumbRef = React.useRef<HTMLSpanElement>(null);
     const gesture = React.useRef<Gesture | null>(null);
-    const suppressPointerClick = React.useRef<(() => void) | null>(null);
+    const suppressPointerClick = React.useRef<SuppressClickState | null>(null);
+    const lostCaptureRecovery = React.useRef<(() => void) | null>(null);
+    const committingDragClick = React.useRef(false);
+    const disabledRef = React.useRef(Boolean(disabled));
+    disabledRef.current = Boolean(disabled);
     const [hovered, setHovered] = React.useState(false);
     const [pressed, setPressed] = React.useState(false);
     const [dragX, setDragX] = React.useState<number | null>(null);
 
-    const clearClickSuppression = () => {
-      suppressPointerClick.current?.();
-      suppressPointerClick.current = null;
+    const clearLostCaptureRecovery = () => {
+      lostCaptureRecovery.current?.();
+      lostCaptureRecovery.current = null;
     };
-    const suppressGestureClick = (button: HTMLButtonElement) => {
+    const clearClickSuppression = () => {
+      const current = suppressPointerClick.current;
+      suppressPointerClick.current = null;
+      current?.clear();
+    };
+    const suppressGestureClick = (
+      button: HTMLButtonElement,
+      options: { pointerId?: number; expireAfterTurn?: boolean; maxWaitMs?: number } = {},
+    ) => {
       clearClickSuppression();
-      const document = button.ownerDocument;
-      // A cancelled gesture may produce no click. A new interaction, including
-      // one on an associated label, must always be allowed to activate Radix.
-      document.addEventListener('pointerdown', clearClickSuppression, {
+      const doc = button.ownerDocument;
+      const win = doc.defaultView;
+      const { pointerId, expireAfterTurn = false, maxWaitMs } = options;
+      let released = expireAfterTurn || maxWaitMs !== undefined;
+      let turnTimer: number | null = null;
+      let maxTimer: number | null = null;
+      const scheduleTurnClear = () => {
+        if (turnTimer === null && win) {
+          turnTimer = win.setTimeout(clearClickSuppression, 0);
+        }
+      };
+      const onPointerEnd = (event: PointerEvent) => {
+        if (pointerId !== undefined && event.pointerId !== pointerId) return;
+        released = true;
+        scheduleTurnClear();
+      };
+      const onWindowBlur = () => {
+        scheduleTurnClear();
+      };
+      doc.addEventListener('pointerdown', clearClickSuppression, {
         capture: true,
         once: true,
       });
-      suppressPointerClick.current = () =>
-        document.removeEventListener('pointerdown', clearClickSuppression, true);
+      if (expireAfterTurn) {
+        scheduleTurnClear();
+      } else {
+        doc.addEventListener('pointerup', onPointerEnd, true);
+        doc.addEventListener('pointercancel', onPointerEnd, true);
+        win?.addEventListener('blur', onWindowBlur);
+        if (maxWaitMs !== undefined && win) {
+          maxTimer = win.setTimeout(clearClickSuppression, maxWaitMs);
+        }
+      }
+      suppressPointerClick.current = {
+        clear: () => {
+          doc.removeEventListener('pointerdown', clearClickSuppression, true);
+          doc.removeEventListener('pointerup', onPointerEnd, true);
+          doc.removeEventListener('pointercancel', onPointerEnd, true);
+          win?.removeEventListener('blur', onWindowBlur);
+          if (turnTimer !== null && win) win.clearTimeout(turnTimer);
+          if (maxTimer !== null && win) win.clearTimeout(maxTimer);
+        },
+        shouldSuppress: (event) => released || event.detail > 0,
+      };
+    };
+    const commitDragTarget = (button: HTMLButtonElement, x: number, maxX: number) => {
+      suppressGestureClick(button, { expireAfterTurn: true });
+      const next = x > maxX / 2;
+      if (!disabledRef.current && next !== (button.dataset.state === 'checked')) {
+        committingDragClick.current = true;
+        try {
+          button.click();
+        } finally {
+          committingDragClick.current = false;
+        }
+      }
+    };
+    const armLostCaptureReleaseRecovery = (active: Gesture) => {
+      clearLostCaptureRecovery();
+      const doc = active.button.ownerDocument;
+      const win = doc.defaultView;
+      const onRelease = (releaseEvent: PointerEvent) => {
+        if (releaseEvent.pointerId !== active.id) return;
+        clearLostCaptureRecovery();
+        if (!releaseEvent.defaultPrevented) {
+          commitDragTarget(active.button, active.x, active.maxX);
+        }
+      };
+      const onAbort = () => clearLostCaptureRecovery();
+      doc.addEventListener('pointerup', onRelease, true);
+      doc.addEventListener('pointerdown', onAbort, { capture: true, once: true });
+      doc.addEventListener('pointercancel', onAbort, { capture: true, once: true });
+      const timer = win ? win.setTimeout(clearLostCaptureRecovery, 50) : null;
+      lostCaptureRecovery.current = () => {
+        doc.removeEventListener('pointerup', onRelease, true);
+        doc.removeEventListener('pointerdown', onAbort, true);
+        doc.removeEventListener('pointercancel', onAbort, true);
+        if (timer !== null && win) win.clearTimeout(timer);
+      };
     };
     const releaseCapture = () => {
       const active = gesture.current;
@@ -80,8 +162,18 @@ const Switch = React.forwardRef<
         active.button.releasePointerCapture(active.id);
       }
     };
-    const cancel = () => {
-      if (gesture.current) suppressGestureClick(gesture.current.button);
+    const cancel = (
+      suppressPendingClick = true,
+      options?: { expireAfterTurn?: boolean; maxWaitMs?: number },
+    ) => {
+      clearLostCaptureRecovery();
+      const active = gesture.current;
+      if (active && (suppressPendingClick || active.dragging)) {
+        suppressGestureClick(active.button, {
+          pointerId: active.id,
+          ...options,
+        });
+      }
       releaseCapture();
       setPressed(false);
       setDragX(null);
@@ -94,6 +186,7 @@ const Switch = React.forwardRef<
     }, [disabled]);
     React.useEffect(
       () => () => {
+        clearLostCaptureRecovery();
         releaseCapture();
         clearClickSuppression();
       },
@@ -122,13 +215,15 @@ const Switch = React.forwardRef<
           className,
         )}
         onClick={(event) => {
-          // Drag release invokes the ordinary Radix click once. Suppress only the
-          // subsequent native pointer click, never keyboard or label activation.
-          if (suppressPointerClick.current && event.detail > 0) {
+          const suppression = suppressPointerClick.current;
+          if (suppression && !committingDragClick.current) {
+            clearLostCaptureRecovery();
             clearClickSuppression();
-            event.preventDefault();
-            event.stopPropagation();
-            return;
+            if (suppression.shouldSuppress(event)) {
+              event.preventDefault();
+              event.stopPropagation();
+              return;
+            }
           }
           onClick?.(event);
         }}
@@ -165,6 +260,7 @@ const Switch = React.forwardRef<
               (thumb.getBoundingClientRect().left - bounds.left) / scale - button.clientLeft,
             ),
           );
+          clearLostCaptureRecovery();
           clearClickSuppression();
           gesture.current = {
             id: event.pointerId,
@@ -184,46 +280,60 @@ const Switch = React.forwardRef<
           const active = gesture.current;
           if (event.defaultPrevented || !active || active.id !== event.pointerId) return;
           const delta = (event.clientX - active.startX) / active.scale;
-          if (!active.dragging && Math.abs(delta) < DRAG_THRESHOLD) return;
+          const nextX = Math.max(0, Math.min(active.maxX, active.originX + delta));
+          if (
+            !active.dragging &&
+            Math.abs(nextX - active.originX) < DRAG_THRESHOLD &&
+            Math.abs(delta) < OUTWARD_DRAG_THRESHOLD
+          )
+            return;
           active.dragging = true;
-          active.x = Math.max(0, Math.min(active.maxX, active.originX + delta));
+          active.x = nextX;
           setDragX(active.x);
         }}
         onPointerUp={(event) => {
           onPointerUp?.(event);
           const active = gesture.current;
           if (!active || active.id !== event.pointerId) return;
+          clearLostCaptureRecovery();
           releaseCapture();
           setPressed(false);
           setDragX(null);
           if (event.pointerType !== 'mouse') setHovered(false);
           if (active.dragging) {
-            suppressGestureClick(active.button);
-            const next = active.x > active.maxX / 2;
-            if (
-              !event.defaultPrevented &&
-              !disabled &&
-              next !== (event.currentTarget.dataset.state === 'checked')
-            ) {
-              event.currentTarget.click();
+            if (!event.defaultPrevented) {
+              commitDragTarget(active.button, active.x, active.maxX);
+            } else {
+              suppressGestureClick(active.button, { expireAfterTurn: true });
             }
           }
         }}
         onPointerCancel={(event) => {
           onPointerCancel?.(event);
           if (gesture.current?.id === event.pointerId) {
-            cancel();
+            cancel(true, { expireAfterTurn: true });
             setHovered(false);
           }
         }}
         onLostPointerCapture={(event) => {
           onLostPointerCapture?.(event);
-          if (gesture.current?.id === event.pointerId) cancel();
+          const active = gesture.current;
+          if (!active || active.id !== event.pointerId) return;
+          if (!active.dragging) {
+            cancel(false);
+            return;
+          }
+          const recoverOnRelease = event.buttons === 0;
+          cancel(true, recoverOnRelease ? { maxWaitMs: 50 } : undefined);
+          if (recoverOnRelease) armLostCaptureReleaseRecovery(active);
         }}
         onKeyDown={(event) => {
           onKeyDown?.(event);
           if (event.defaultPrevented || disabled) return;
-          if (event.key === ' ' || event.key === 'Enter') setPressed(true);
+          if (event.key === ' ' || event.key === 'Enter') {
+            if (!event.repeat) clearClickSuppression();
+            setPressed(true);
+          }
           if (event.key === 'Escape') cancel();
         }}
         onKeyUp={(event) => {
@@ -232,7 +342,7 @@ const Switch = React.forwardRef<
         }}
         onBlur={(event) => {
           onBlur?.(event);
-          cancel();
+          cancel(false);
         }}
       >
         <SwitchPrimitives.Thumb

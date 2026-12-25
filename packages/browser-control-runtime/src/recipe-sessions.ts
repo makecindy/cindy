@@ -34,8 +34,6 @@ interface Session {
   capture?: { patterns: string[]; entries: Map<string, CaptureEntry>; error?: string };
 }
 
-/** Invocation-local CDP sessions preserve object/node IDs across commands.
- * Network capture is bounded, drained on read, and released in the runner's finally. */
 export class RecipeBrowserSessions {
   private readonly sessions = new Map<string, Session>();
 
@@ -51,12 +49,17 @@ export class RecipeBrowserSessions {
     const unsubscribe = transport.subscribe((method, params) => {
       void this.onEvent(session, method, params);
     });
+    session.unsubscribe = unsubscribe;
+    this.sessions.set(id, session);
     const stopWatchingClose = transport.onClose?.(() => this.end(id));
+    if (!this.sessions.has(id)) {
+      stopWatchingClose?.();
+      throw new Error("Recipe browser connection closed");
+    }
     session.unsubscribe = () => {
       unsubscribe();
       stopWatchingClose?.();
     };
-    this.sessions.set(id, session);
     return id;
   }
 
@@ -130,8 +133,6 @@ export class RecipeBrowserSessions {
       if (!capture.entries.has(requestId) && capture.entries.size >= 100) {
         const completed = [...capture.entries.values()].find(entry => entry.captureComplete);
         if (!completed) {
-          // Keep the existing bound; losing any unfinished request would make
-          // network-idle consumers report success without complete evidence.
           capture.error = 'Network capture capacity exceeded (100 unfinished requests)';
           return;
         }
@@ -168,7 +169,6 @@ export class RecipeBrowserSessions {
         entry.responseBodyFullSize = text.length;
         entry.responseBodyTruncated = text.length > 1_000_000;
         entry.responsePreview = `${body.base64Encoded ? "base64:" : ""}${text.slice(0, 1_000_000)}`;
-        // Keep the total retained payload bounded as well as the entry count.
         let retained = [...capture.entries.values()].reduce(
           (sum, item) => sum + (item.responsePreview?.length ?? 0),
           0,
@@ -177,7 +177,6 @@ export class RecipeBrowserSessions {
           if (retained <= 8_000_000) break;
           if (!item.responsePreview) continue;
           retained -= item.responsePreview?.length ?? 0;
-          // Payload pressure cannot erase completion tracking.
           delete item.responsePreview;
           item.responseBodyTruncated = true;
         }
@@ -197,7 +196,25 @@ export class RecipeBrowserSessions {
     session.capture?.entries.clear();
     session.transport.dispose();
   }
+  get size(): number {
+    return this.sessions.size;
+  }
+
+  scopes(): string[] {
+    return [...this.sessions.values()].map((session) => session.scope);
+  }
+
+  endMatching(predicate: (scope: string) => boolean): number {
+    let ended = 0;
+    for (const [id, session] of [...this.sessions]) {
+      if (!predicate(session.scope)) continue;
+      this.end(id);
+      ended += 1;
+    }
+    return ended;
+  }
+
   dispose(): void {
-    for (const id of this.sessions.keys()) this.end(id);
+    for (const id of [...this.sessions.keys()]) this.end(id);
   }
 }

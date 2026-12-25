@@ -1,4 +1,3 @@
-/** Local recording only; these channels are never exposed through device-link. */
 export interface RecordingAudioOptions { system: boolean; microphone: boolean }
 export const RECORDING_AUDIO = {
   REGISTER: 'recording-audio:register',

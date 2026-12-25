@@ -13,23 +13,7 @@ import {
 } from '../toolResultRetention.js';
 import { TOOL_LIFECYCLE_PAYLOAD_LIMIT } from '@cindy/maker-core/tool-lifecycle';
 
-/**
- * 测试价值
- * - 生产入口与可观察结果：`createToolResultRetention` 是 `host.call('lifecycle')` 唯一的
- *   数据来源；`withRetainedToolResults` 决定插件看到预览还是原文。可观察结果是分页读回
- *   的内容、`nextOffset` 和插件收到的 payload。
- * - Bug／规则依据：插件规则「工具结果大载荷」。原文留在 Pi 桥写的 utf16le 文件里，宿主
- *   只存句柄，按页读、不整份进内存；会话结束删除文件；越界读回必须给空串 +
- *   `nextOffset: null` 而不是抛错；切页不能切开代理对。
- * - 现有覆盖缺口：仓库里没有既有的大结果收存模块（浏览器大结果补读是另一条链路），
- *   也没有覆盖「未订阅 did-tool-result 时行为不变」。
- * - 最小失败输入：utf16le 文件里放一个 emoji 再在它中间切页；越界 offset 读回空串。
- * - tier：unit（本机临时目录里的真实文件 + 注入的 base 控制层）。
- */
-
 const dir = mkdtempSync(join(tmpdir(), 'cindy-retention-'));
-// Every temp directory a case creates is registered here and removed once, so a
-// failing assertion can never leave a 4 MB original behind.
 const tempDirs = [dir];
 const tempDir = (prefix: string) => {
   const created = mkdtempSync(join(tmpdir(), prefix));
@@ -41,7 +25,6 @@ afterAll(() => {
 });
 
 let seq = 0;
-/** The Pi bridge writes utf16le so one char is two bytes; tests write the same layout. */
 const keep = (text: string): string => {
   const file = join(dir, `t${seq += 1}.txt`);
   writeFileSync(file, Buffer.from(text, 'utf16le'));
@@ -90,14 +73,11 @@ describe('tool result retention store', () => {
 
   it('never hands back half of a surrogate pair at a page edge', () => {
     const retention = createToolResultRetention({ pageChars: 3 });
-    // 'ab😀cd': the emoji occupies char offsets 2..3, so a 3-char page would split it.
     const text = 'ab\u{1f600}cd';
     retention.put('aaaaaaaaaaaaaaaa', { sessionId: 's', toolUseId: 'a', file: keep(text), chars: text.length });
     const first = retention.read('aaaaaaaaaaaaaaaa');
-    // A pair that would straddle the page end is taken whole, not dropped from this page.
     expect([...first.text]).toEqual(['a', 'b', '😀']);
     expect(first.nextOffset).toBe(4);
-    // Paging keeps every unit exactly once: no half pair, no dropped or doubled char.
     let rebuilt = first.text;
     let offset = first.nextOffset;
     while (offset !== null) {
@@ -117,20 +97,16 @@ describe('tool result retention store', () => {
     expect(retention.read('bbbbbbbbbbbbbbbb').text).toBe('two');
   });
 
-  // Unit, production `createToolResultRetention`: concurrent sessions must not evict each other,
-  // `will-model-request` keeps the latest request set via `pruneSessionPoint` without a fixed count cap,
-  // and the host-wide byte ceiling rejects over-cap entries before writing without touching other sessions.
   it('isolates sessions, prunes stale model-request tokens, and enforces the host-wide byte cap', async () => {
     const { existsSync, readdirSync } = await import('node:fs');
     const retention = createToolResultRetention({ maxEntries: 2, maxTotalBytes: 24 });
-    const fS1a = keep('aaaa'); // 8 bytes
-    const fS1b = keep('bbbb'); // 8 bytes
-    const fS2a = keep('cccc'); // 8 bytes
+    const fS1a = keep('aaaa');
+    const fS1b = keep('bbbb');
+    const fS2a = keep('cccc');
     expect(retention.put('1111111111111111', { sessionId: 's1', toolUseId: 'a', file: fS1a, chars: 4, point: 'did-tool-result' })).toBe(true);
     expect(retention.put('2222222222222222', { sessionId: 's1', toolUseId: 'b', file: fS1b, chars: 4, point: 'did-tool-result' })).toBe(true);
     expect(retention.put('3333333333333333', { sessionId: 's2', toolUseId: 'c', file: fS2a, chars: 4, point: 'did-tool-result' })).toBe(true);
-    // `s2` was not evicted by `s1`, and `s1` adding a 3rd entry only evicts `s1`'s oldest entry.
-    const fS1c = keep('dddd'); // 8 bytes
+    const fS1c = keep('dddd');
     expect(retention.canPut('4444444444444444', 4, { sessionId: 's1', point: 'did-tool-result' })).toBe(true);
     expect(retention.put('4444444444444444', { sessionId: 's1', toolUseId: 'd', file: fS1c, chars: 4, point: 'did-tool-result' })).toBe(true);
     expect(retention.read('1111111111111111').text).toBe('');
@@ -138,15 +114,12 @@ describe('tool result retention store', () => {
     expect(retention.read('3333333333333333').text).toBe('cccc');
     expect(retention.bytes).toBe(24);
 
-    // At the 24-byte host cap, another session's new model-request entry is rejected without evicting s1/s2.
     expect(retention.canPut('5555555555555555', 2, { sessionId: 's3', point: 'will-model-request' })).toBe(false);
     const fOver = keep('zz');
     expect(retention.put('5555555555555555', { sessionId: 's3', toolUseId: '', file: fOver, chars: 2, point: 'will-model-request' })).toBe(false);
     expect(retention.read('3333333333333333').text).toBe('cccc');
     expect(retention.read('5555555555555555').text).toBe('');
 
-    // Freeing s1/s2 makes room for > maxEntries `will-model-request` entries in one session,
-    // and pruning removes only tokens absent from the latest request.
     retention.dropSession('s1');
     retention.dropSession('s2');
     const m1 = keep('aa');
@@ -162,7 +135,6 @@ describe('tool result retention store', () => {
     expect(existsSync(m3)).toBe(false);
     expect(retention.read('bbbbbbbbbbbbbbbb').text).toBe('bb');
 
-    // Pre-write check in `withRetainedToolResults` skips writing disk files when over the byte cap.
     const capRoot = tempDir('cindy-retention-cap-');
     const cappedStore = createToolResultRetention({ maxTotalBytes: 1024 });
     const run = vi.fn(async () => ({}));
@@ -203,13 +175,10 @@ describe('withRetainedToolResults', () => {
       result: preview, retained: { token: 'aaaaaaaaaaaaaaaa', chars: 5_100, file },
     } as unknown as ToolLifecycleEvent), undefined);
 
-    // The declared char count loses to the real file length: the page index must
-    // line up with the bytes the plugin can actually read.
     expect(retention.read('aaaaaaaaaaaaaaaa').chars).toBe(5_000);
     const passed = run.mock.calls[0] as unknown as [string, ToolLifecycleEvent];
     expect(passed[0]).toBe('session-1');
     expect(passed[1]).toMatchObject({ result: preview, retained: { token: 'aaaaaaaaaaaaaaaa', chars: 5_100 } });
-    // Neither the file path nor the original text may reach the plugin dispatch layer.
     expect(JSON.stringify(passed[1])).not.toContain(file);
   });
 
@@ -228,8 +197,6 @@ describe('withRetainedToolResults', () => {
     const { control, run } = base(true);
     const retention = createToolResultRetention();
     const withRetention = withRetainedToolResults(control, retention);
-    // Claude Code hands the raw 2 M-char result to the hook: only the host can turn it
-    // into preview + handle, because no bridge sits between the agent and this callback.
     const original = 'y'.repeat(2_000_000);
     await withRetention.run('session-claude', event({
       engine: 'claude-code',
@@ -244,8 +211,6 @@ describe('withRetainedToolResults', () => {
     expect(passed[1].retained).toMatchObject({ chars: 2_000_000 });
     expect(JSON.stringify(passed[1])).not.toContain('cindy-tool-retention');
 
-    // The promised readback is real: page 0 repeats exactly what the plugin saw, and the
-    // last page ends the original.
     const token = passed[1].retained!.token;
     expect(retention.read(token, 0, 4_000).text).toBe(shown.content[0].text);
     const tail = retention.read(token, 1_999_000, TOOL_RESULT_READ_PAGE_CHARS);
@@ -268,13 +233,11 @@ describe('withRetainedToolResults', () => {
 
     const passed = run.mock.calls[0] as unknown as [string, ToolLifecycleEvent];
     const shown = passed[1].result as { stdout: string; stderr: string; interrupted: boolean; isImage: boolean };
-    // Same keys, same types: Bash's fields stay readable and only the long string shrinks.
     expect(typeof shown.stdout).toBe('string');
     expect(shown.stdout.length).toBeLessThan(5_000);
     expect(shown.stderr).toBe('warn');
     expect(shown.interrupted).toBe(false);
     expect(shown.isImage).toBe(false);
-    // The handle never carries a filesystem path: plugins address it by token only.
     expect(JSON.stringify(passed[1])).not.toContain('tool-retention');
     expect(passed[1].retained).not.toHaveProperty('file');
   });
@@ -283,14 +246,10 @@ describe('withRetainedToolResults', () => {
     const { control, run } = base(true);
     const retention = createToolResultRetention();
     const withRetention = withRetainedToolResults(control, retention);
-    // An image block cannot shrink, so no preview fits the budget. The wrapper must not
-    // throw past the hook: the event goes on so the caller's onFailure handling decides.
     const data = event({
       engine: 'claude-code',
       result: { content: [{ type: 'image', data: 'A'.repeat(2_000_000), mediaType: 'image/png' }], isError: false },
     } as unknown as ToolLifecycleEvent);
-    // The wrapper must not throw past the hook; the event still reaches the control point
-    // so the caller's onFailure handling decides.
     await withRetention.run('session-img', data, undefined);
     const passed = run.mock.calls[0] as unknown as [string, unknown];
     expect(passed[1]).toBe(data);
@@ -342,7 +301,6 @@ describe('withRetainedToolResults', () => {
     const retention = createToolResultRetention();
     const withRetention = withRetainedToolResults(control, retention, { rootDir: root, readOwnerId: () => 'owner-a' });
 
-    // `will-tool-call` must never trigger local retention or accept transferred files.
     await withRetention.run('session-call', {
       engine: 'claude-code',
       phase: 'call',
@@ -352,14 +310,12 @@ describe('withRetainedToolResults', () => {
     }, undefined);
     expect(retention.stats.entries).toBe(0);
 
-    // Arbitrary file outside `tool-retention` / rootDir must not be trusted.
     await withRetention.run('session-bad-path', event({
       engine: 'pi',
       retained: { token: '1111222233334444', chars: 6, file: outsideFile },
     } as unknown as ToolLifecycleEvent), undefined);
     expect(retention.meta('1111222233334444')).toBeUndefined();
 
-    // Symlink placed inside rootDir pointing outside must also be rejected.
     const symlinkPath = join(root, '5555666677778888.txt');
     try {
       symlinkSync(outsideFile, symlinkPath);
@@ -368,7 +324,7 @@ describe('withRetainedToolResults', () => {
         retained: { token: '5555666677778888', chars: 6, file: symlinkPath },
       } as unknown as ToolLifecycleEvent), undefined);
       expect(retention.meta('5555666677778888')).toBeUndefined();
-    } catch { /* Windows without symlink privilege */ }
+    } catch { }
   });
 
   it('isolates retained entries by ownerId and drops previous file when overwriting a token', async () => {
@@ -389,9 +345,6 @@ describe('withRetainedToolResults', () => {
     expect(retention.stats.entries).toBe(0);
   });
 
-  // Unit, production directory sweeper: crashed processes skip `exit` callbacks, so a fresh launch
-  // must reclaim stale `cindy-payload-retention-*` sibling dirs while never deleting live processes,
-  // recently active dirs, non-matching dirs, or symlinks.
   it('reclaims stale crashed retention directories without deleting live or fresh directories', async () => {
     const sandbox = tempDir('cindy-retention-sweep-');
     const { existsSync, mkdirSync, symlinkSync, utimesSync, writeFileSync: write } = await import('node:fs');
@@ -424,7 +377,6 @@ describe('withRetainedToolResults', () => {
     setStale(join(livePidStale, 'eeee5555ffff6666.txt'));
     setStale(livePidStale);
 
-    // Dir mtime is stale, but a recent file inside means it is still active.
     const recentFile = join(freshChildDir, '1111222233334444.txt');
     write(recentFile, Buffer.from('active', 'utf16le'));
     utimesSync(recentFile, freshDate, freshDate);
@@ -437,7 +389,7 @@ describe('withRetainedToolResults', () => {
     try {
       symlinkSync(symlinkTarget, symlinkDir);
       hasSymlink = true;
-    } catch { /* Windows without symlink privilege */ }
+    } catch { }
 
     pruneStaleRetentionDirs(sandbox, currentDir, now, pid => pid === 424242);
 

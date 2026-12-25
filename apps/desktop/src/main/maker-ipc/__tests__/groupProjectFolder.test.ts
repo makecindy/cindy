@@ -8,13 +8,11 @@ const cindyRepo = { kind: 'github' as const, repo: 'makecindy/cindy' };
 const room = { id: 'room', name: 'Cindy', project: cindyRepo };
 const options = { botId: 'bot', isCurrent: () => true };
 describe('group execution project', () => {
-  // A fork's `upstream` is the repository the group shares; any git host counts, a plain path does not.
   it('names a folder\'s repositories with a fork\'s upstream first', () => {
     expect(folderRepositories([
       { name: 'origin', url: 'git@github.com:me/cindy.git' }, { name: 'mirror', url: 'https://gitlab.com/me/cindy.git' },
       { name: 'upstream', url: 'https://github.com/makecindy/cindy' }, { name: 'backup', url: 'https://github.com/MakeCindy/Cindy.git' },
     ])).toEqual([cindyRepo, { kind: 'github', repo: 'me/cindy' }, { kind: 'git', host: 'gitlab.com', path: 'me/cindy' }]);
-    // A company GitLab over SSH and CNB name the same repository however their address is written.
     expect(folderRepositories([{ name: 'origin', url: 'ssh://git@gitlab.example.com:2222/Platform/tools/cindy.git' }, { name: 'cnb', url: 'git@cnb.cool:org/name.git' }]))
       .toEqual([{ kind: 'git', host: 'gitlab.example.com', path: 'Platform/tools/cindy' }, { kind: 'git', host: 'cnb.cool', path: 'org/name' }]);
     expect(folderRepositories([{ name: 'origin', url: '/srv/git/cindy.git' }])).toEqual([]);

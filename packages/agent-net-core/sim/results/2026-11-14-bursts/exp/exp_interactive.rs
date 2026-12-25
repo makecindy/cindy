@@ -1,5 +1,3 @@
-//! 断网线路上零星消息的延迟分位数，种子多一些看真实差别（2026-11-14，对比两版核心用）。
-//! 运行：`cargo test --profile sim -p agent-net-sim --test exp_interactive -- --nocapture`
 use agent_net_core::Config;
 use agent_net_sim::{CorePeer, LatencyReport, LinkProfile, run_interactive};
 

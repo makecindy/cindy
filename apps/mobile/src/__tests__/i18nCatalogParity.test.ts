@@ -1,11 +1,4 @@
-/**
- * i18next catalog 平价门:全部 locale 的组装后 catalog(locales/<locale>/index.ts)
- * key 结构必须完全一致,叶子非空,{{占位符}} 集合逐 key 一致。
- * 与根 scripts/check-i18n.mjs(desktop 专用)对应的 mobile 侧强制门,
- * 随 pnpm test:unit 阻断。直接从组装模块取数,新增区域文件自动纳入校验。
- */
-
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createInstance } from "i18next";
 
 import esCommon from "@/i18n/locales/es";
@@ -22,6 +15,10 @@ import zhTWCommon from "@/i18n/locales/zh-TW";
 import lzhHantCommon from "@/i18n/locales/zh-Hant-x-lzh";
 import lzhHansCommon from "@/i18n/locales/zh-Hans-x-lzh";
 import { SUPPORTED_LOCALES } from "@/i18n/locale";
+import {
+  KNOWN_BOT_GROUP_ALL_BOTS_LABELS,
+  KNOWN_BOT_GROUP_ALL_LABELS,
+} from "@/session/botGroupMentions";
 
 const CATALOGS: Record<string, unknown> = {
   en: enCommon,
@@ -39,7 +36,6 @@ const CATALOGS: Record<string, unknown> = {
   "zh-Hans-x-lzh": lzhHansCommon,
 };
 
-/** 展平嵌套 catalog 为 dot-path → 叶子字符串。遇到非 string 叶子直接失败。 */
 function flatten(
   node: unknown,
   prefix: string,
@@ -100,10 +96,6 @@ describe("mobile i18n catalog parity", () => {
     },
   );
 
-  // #8142: CLDR requires language-specific plural categories (e.g. fr/es/pt many).
-  // Compare the same semantic keys and require every category, rather than rejecting valid forms.
-  // 手机运行时(Hermes)没有 Intl.PluralRules，i18next 对所有语言都按「count 为 1 取 _one、其余取 _other」，
-  // 所以每个语言还要有 _one 和 _other；只按 Node 的规则时中日韩与文言只要求 _other，缺 _one 会在手机上显示英文。
   const phoneRuntimeCategories = ["one", "other"];
   const pluralSuffix = /_(zero|one|two|few|many|other)$/;
   const families = new Set(enKeys.filter((key) => key.endsWith("_one") && flat.get("en")!.has(key.replace(/_one$/, "_other"))).map((key) => key.replace(/_one$/, "")));
@@ -135,5 +127,76 @@ describe("mobile i18n catalog parity", () => {
         placeholdersOf(en.get(key) ?? en.get(`${canonicalKey(key)}_other`)!),
       );
     }
+  });
+
+  it.each(locales)(
+    "%s resolves peerUpdate.windowHours for count=1 and count=2 without English fallback under Hermes plural rules",
+    async (locale) => {
+      vi.stubGlobal("Intl", { ...Intl, PluralRules: undefined });
+      try {
+        const instance = createInstance();
+        await instance.init({
+          lng: locale,
+          fallbackLng: "en",
+          resources: {
+            en: { translation: CATALOGS.en as object },
+            [locale]: { translation: CATALOGS[locale] as object },
+          },
+        });
+        const one = instance.t("devices.management.peerUpdate.windowHours", { count: 1 });
+        const two = instance.t("devices.management.peerUpdate.windowHours", { count: 2 });
+        const expectedOne = flat.get(locale)!.get("devices.management.peerUpdate.windowHours_one")!.replace("{{count}}", "1");
+        const expectedTwo = flat.get(locale)!.get("devices.management.peerUpdate.windowHours_other")!.replace("{{count}}", "2");
+        expect(one).toBe(expectedOne);
+        expect(two).toBe(expectedTwo);
+        if (locale !== "en") {
+          expect(one).not.toBe("1 hour");
+          expect(two).not.toBe("2 hours");
+        }
+        if (locale === "zh-CN") {
+          expect(one).toBe("1 小时");
+          expect(two).toBe("2 小时");
+        }
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  it("keeps static broadcast mention label tables in sync with every locale catalog", () => {
+    const allLabels = new Set<string>(KNOWN_BOT_GROUP_ALL_LABELS);
+    const allBotsLabels = new Set<string>(KNOWN_BOT_GROUP_ALL_BOTS_LABELS);
+    for (const locale of locales) {
+      const catalog = flat.get(locale)!;
+      expect(allLabels.has(catalog.get("groupChat.mention.all")!), locale).toBe(true);
+      expect(allBotsLabels.has(catalog.get("groupChat.mention.allBots")!), locale).toBe(true);
+    }
+  });
+
+  it.each([
+    ["en", "Silent run"],
+    ["es", "Ejecución silenciosa"],
+    ["fr", "Exécution silencieuse"],
+    ["de", "Stille Ausführung"],
+    ["pt-PT", "Execução silenciosa"],
+    ["pt-BR", "Execução silenciosa"],
+    ["id", "Jalankan senyap"],
+    ["zh-CN", "静默运行"],
+    ["ja", "サイレント実行"],
+    ["ko", "조용히 실행"],
+    ["zh-TW", "靜默執行"],
+    ["zh-Hant-x-lzh", "默行"],
+    ["zh-Hans-x-lzh", "默行"],
+  ])("%s names silent runs without promising change detection", (locale, label) => {
+    const catalog = flat.get(locale)!;
+    expect(catalog.get("automations.form.silentWhenIdle")).toBe(label);
+    expect(catalog.get("automations.form.optionsHint")).toMatch(/AI|IA|KI/);
+  });
+
+  it.each([
+    ["zh-CN", "持续复用会在同一个任务中累计上下文。静默运行时，默认不提醒或转发成功结果。AI 可请求通知。"],
+    ["en", "Reusing a session keeps history across runs. Silent runs don’t notify or forward successful results by default. AI can request a notification."],
+  ])("%s scopes the silent default to successful results", (locale, hint) => {
+    expect(flat.get(locale)!.get("automations.form.optionsHint")).toBe(hint);
   });
 });

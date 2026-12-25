@@ -1,8 +1,6 @@
 import { McpAppCard } from '../../../src/renderer/components/chat/McpAppCard';
 import { mountPage } from '../../ui-page/harness';
 
-// Only the host open receipt is supplied; card/controller, sizing and nested
-// sandbox documents are production code. No synthetic wheel listener or relay.
 void mountPage({
   host: {
     maker: {

@@ -10,7 +10,6 @@ import { MessageHistoryOverlay } from "./RecentMessageHistories";
 import { useSessionPaneLayout } from "./ResidentHomeList";
 import { SessionListDrawer } from "./SessionListDrawer";
 
-/** Keep the form mounted when the window changes between one and two panes. */
 export function NewSessionLayout({
   children,
   creatingRef,
@@ -21,7 +20,6 @@ export function NewSessionLayout({
   const window = useAdaptiveWindow();
   const pane = useSessionPaneLayout();
   const { colors } = useTheme();
-  // Read the submission lock at tap time, including before React renders busy UI.
   const runNavigation = useCallback(
     (action: () => void) => {
       if (!creatingRef.current) action();
@@ -65,7 +63,7 @@ export function NewSessionLayout({
         <SessionListDrawer
           currentSessionId=""
           persistent={pane.persistent}
-          open={pane.persistent}
+          open={pane.persistent && !pane.sidebarCollapsed}
           width={pane.sidebarWidth}
           onClose={ignoreClose}
           runNavigation={runNavigation}

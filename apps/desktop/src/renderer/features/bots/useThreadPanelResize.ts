@@ -1,6 +1,5 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type RefObject } from 'react';
 
-/** View-only sizing: keep the current CSS default until the reader actually resizes. */
 export function useThreadPanelResize(
   layoutRef: RefObject<HTMLDivElement | null>,
   rootId: string | null,
@@ -23,7 +22,6 @@ export function useThreadPanelResize(
     return () => observer.disconnect();
   }, [layoutRef, rootId]);
 
-  // At narrow widths retain two columns, rather than introducing another layout.
   const minWidth = Math.min(280, availableWidth / 2);
   const maxWidth = availableWidth - Math.min(400, availableWidth / 2);
   const clamp = (width: number) => Math.min(maxWidth, Math.max(minWidth, width));

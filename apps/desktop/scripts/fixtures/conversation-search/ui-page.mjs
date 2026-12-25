@@ -12,6 +12,7 @@ export default {
     },
   },
   cases: {
+    'emoji-titles': { about: 'Search for 🚀 without matching or marking unrelated emoji', viewport: { width: 360, height: 220 } },
     'pinned-filter': { about: 'Switch between pinned, all projects and a multi-project selection', viewport: { width: 640, height: 480 } },
     'path-highlights': { about: 'Repeated path matches render bounded highlights and keep all path text' },
     default: { about: 'Labels beside short/long search titles; untagged and old-host results' },
@@ -20,9 +21,13 @@ export default {
     'context-menu': { about: 'Right-clicking a searched task opens SessionTaskMenu; companion chats stay excluded', viewport: { width: 420, height: 520 } },
   },
   async check(page, ui) {
+    if (ui.case === 'emoji-titles') {
+      const rows = page.locator('[data-session-id]');
+      assert.equal(await rows.count(), 2);
+      assert.deepEqual(await rows.locator('mark').allTextContents(), ['🚀', '🚀']);
+      return;
+    }
     if (ui.case === 'path-highlights') {
-      // Browser UI regression on SearchResultsBody: the ordinary preview has one path match.
-      // Adjacent hits used to create a mark per letter, and a ninth separated hit exceeded the budget.
       for (const [id, path, expected] of [
         ['adjacent', '/😀/AaAa/İ/AbCd', ['AaAa', 'İ', 'AbC']],
         ['scattered', '/A-a-A-a-A-a-A-a-A/keep-end', ['A', 'a', 'A', 'a', 'A', 'a', 'A', 'a']],
@@ -36,13 +41,11 @@ export default {
       return;
     }
     if (ui.case === 'pinned-filter') {
-      // Returning to the rail must work even when the search popover is the open dialog.
       const input = page.getByRole('textbox');
       const openSearch = page.getByRole('button', { name: await ui.t('ccAgent.search.open'), exact: true });
       await input.press('Escape');
       await input.waitFor({ state: 'hidden', timeout: 3000 });
       await openSearch.click();
-      // Browser UI regression: selecting a project after enabling pins used to keep both checked.
       await page.locator('button[aria-haspopup="menu"]').click();
       const projects = page.locator('[role="menuitem"][aria-haspopup="menu"]')
         .filter({ hasText: await ui.t('ccAgent.sidebar.filterProjectsHeading') });

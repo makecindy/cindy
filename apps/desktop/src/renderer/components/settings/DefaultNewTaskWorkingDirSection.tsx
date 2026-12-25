@@ -54,12 +54,13 @@ export function DefaultNewTaskWorkingDirSection({ ownerId }: { ownerId: string |
               {path ?? t('settings.defaultNewTaskWorkingDir.unset')}
             </span>
           </>}
-          trailing={<div className="flex w-full min-w-0 flex-col items-stretch gap-2 sm:w-auto sm:flex-row sm:items-center sm:justify-end">
+          trailing={<div className="flex w-full min-w-0 flex-col items-stretch gap-2 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center sm:justify-end">
             {path && (
               <Button
                 {...setting.controlProps}
                 variant="secondary"
                 size="md"
+                compact
                 className="w-full gap-1.5 sm:w-auto"
                 disabled={busy || !ownerId}
                 onClick={() => void update('clear')}
@@ -72,6 +73,7 @@ export function DefaultNewTaskWorkingDirSection({ ownerId }: { ownerId: string |
               {...setting.controlProps}
               variant="secondary"
               size="md"
+              compact
               className="w-full gap-1.5 sm:w-auto"
               disabled={busy || !ownerId}
               onClick={() => void update('choose')}

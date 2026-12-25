@@ -3,7 +3,6 @@ import { useCallback, useEffect, useRef } from 'react';
 import { getDraftPresence, subscribeDraftContent } from '@/lib/composerDraftStore';
 import { discardProvisionalDraftTask, provisionalDraftTaskId } from '../provisionalDraftTask';
 
-/** Voice previews are not editor content yet; an empty saved draft is not a deletion intent. */
 export function useProvisionalDraftEmptyCleanup(draftKey: string, refreshTitle: () => void) {
   const voiceBusy = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -38,8 +37,6 @@ export function useProvisionalDraftEmptyCleanup(draftKey: string, refreshTitle: 
   const onVoiceDetached = useCallback(() => {
     const id = provisionalDraftTaskId();
     if (!id) return undefined;
-    // The component will be gone when ASR settles. Bind cleanup to its source
-    // task, then recheck after the existing detached-persist path has finished.
     return () => {
       if (provisionalDraftTaskId() !== id) return;
       refreshTitle();
@@ -60,8 +57,6 @@ export function useProvisionalDraftEmptyCleanup(draftKey: string, refreshTitle: 
       unsubscribe();
       const pending = timer.current !== null;
       cancel();
-      // A recording may settle into the source draft after navigation. Let that
-      // existing persistence path finish instead of deleting its task on unmount.
       if (pending) discardIfEmpty();
     };
   }, [armEmptyCheck, cancel, discardIfEmpty, draftKey, isEmpty, refreshTitle]);

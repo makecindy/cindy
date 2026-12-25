@@ -1,6 +1,5 @@
 import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
 
-/** Search entries owned by AgentResourceSection. */
 export const agentResourceSettings = defineSettings({
   preset: {
     id: 'settings.agentResource.preset',

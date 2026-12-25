@@ -1,6 +1,5 @@
 export function createFakeMaker() {
   const sessions = new Map();
-  // Told of every message a runtime of this fake receives (the enqueue helper waits on it).
   const sendListeners = new Set();
   return {
     sessions,
@@ -11,11 +10,14 @@ export function createFakeMaker() {
     async getSessionMeta(id) {
       return { id, agentKind: 'claude-code', model: 'stored-model', workDir: '/tmp' };
     },
-    // As Maker (maker.ts listActiveSessions): the live runtimes; the shared agent switch reads it.
     listActiveSessions() { return [...sessions.values()]; },
     async closeSession(id) { sessions.delete(id); },
-    async closeSessionIfCurrent(session) {
-      if (sessions.get(session.id) === session) sessions.delete(session.id);
+    async closeSessionIfCurrent(session, _reason, options) {
+      if (sessions.get(session.id) !== session || (options?.onlyIfIdle && (session.isTurnRunning()
+        || session.listBackgroundTasks?.().length || session.countPendingWakeContinuations?.()))) return;
+      session.closing = true;
+      sessions.delete(session.id);
+      return 'closed';
     },
     async createSession(opts) {
       const listeners = new Set();
@@ -28,10 +30,16 @@ export function createFakeMaker() {
         workDir: opts.workingDir,
         remoteHostId: opts.remoteHostId ?? null,
         running: false,
+        closing: false,
+        backgroundTasks: [],
+        pendingWakeContinuations: 0,
         generation: 0,
         get stablePermissionModeState() { return { mode: session.options.permissionMode ?? 'ask', generation: 0 }; },
         get stablePlanModeState() { return { enabled: session.options.planMode ?? false, generation: 0 }; },
         isTurnRunning() { return session.running; },
+        hasStartedClosing() { return session.closing; },
+        listBackgroundTasks() { return session.backgroundTasks; },
+        countPendingWakeContinuations() { return session.pendingWakeContinuations; },
         getTurnGeneration() { return session.generation; },
         getCurrentTurnOrigin() { return session.sendOptions.at(-1)?.origin; },
         options: opts,
@@ -68,6 +76,7 @@ export function createFakeMaker() {
           await opts.onAccepted?.(opts.signal);
           await opts.resolveAutoReviewUserIntent?.();
           opts.onDispatching?.();
+          opts.onProviderDispatch?.();
           session.running = true;
           session.sent.push(typeof text === 'string' ? text : text.content);
           session.sendOptions.push(opts);
@@ -79,8 +88,6 @@ export function createFakeMaker() {
           session.running = false;
           session.continuationClaim = null;
         },
-        // As the maker-core Session (session.ts): the Host's claim on a generation for a silent-stop
-        // continuation (released by its settle or a stop), and the continuation's send.
         continuationClaim: null,
         claimHostTurnContinuation(generation) { if (generation === session.generation) session.continuationClaim = generation; },
         settleHostTurnContinuation(generation) { if (session.continuationClaim === generation) session.continuationClaim = null; },

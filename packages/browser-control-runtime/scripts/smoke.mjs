@@ -1,11 +1,3 @@
-/**
- * Real end-to-end smoke test (NOT a unit test — launches a real browser).
- * Run: node --import tsx scripts/smoke.mjs  [url]
- *
- * Drives the runtime through: status → start → navigate → snapshot →
- * screenshot → tabs → stop, printing each step's result. Uses the locally
- * detected Chrome (vendored executable detection); no extension required.
- */
 import { createBrowserControlRuntime } from '../src/runtime.ts';
 
 const url = process.argv[2] ?? 'https://example.com';
@@ -15,7 +7,6 @@ const rt = createBrowserControlRuntime({
     browser: {
       enabled: true,
       headless: true,
-      // default managed profile; SSRF allows private net for loopback control
       ssrfPolicy: { dangerouslyAllowPrivateNetwork: true },
     },
   },

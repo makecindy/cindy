@@ -2,12 +2,12 @@ import { useEffect, useMemo, useRef } from 'react';
 import { Stack } from 'expo-router';
 import type { SearchBarCommands } from 'react-native-screens';
 import { SimpleStackHeader } from '@/platform/chrome/SimpleStackHeader';
+import { resolveIosSearchBarPlacement } from '@/platform/chrome/nativeSearchBarOptions';
 import { useTheme } from '@/theme';
 import type { AutomationsNativeHeaderProps } from './AutomationsNativeHeader';
 
 export type { AutomationsNativeHeaderProps } from './AutomationsNativeHeader';
 
-/** iOS owns search in the native UINavigationBar via `headerSearchBarOptions`. */
 export const usesNativeAutomationsSearchBar = true;
 
 export function AutomationsNativeHeader({
@@ -37,13 +37,11 @@ export function AutomationsNativeHeader({
       },
       set current(bar: SearchBarCommands | null) {
         current = bar;
-        // Stack options attach UISearchBar after initial effect; seed once without clobbering typing.
         if (latestQuery.current) bar?.setText(latestQuery.current);
       },
     };
   }, []);
 
-  // Explicitly clear native UISearchBar when "Clear Filters" resets search state from JS.
   useEffect(() => {
     if (searchResetToken === 0) return;
     searchBar.current?.clearText();
@@ -56,7 +54,7 @@ export function AutomationsNativeHeader({
         ? {
             ref: searchBar,
             placeholder: searchPlaceholder,
-            placement: 'stacked' as const,
+            ...resolveIosSearchBarPlacement(),
             hideWhenScrolling: false,
             hideNavigationBar: false,
             obscureBackground: false,

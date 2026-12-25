@@ -1,41 +1,52 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：各换引擎来源适配器的 list() / read()（与导入执行层调用方式一致），
- *   断言列出哪些任务（含子 Agent 只计数、空记录不列）以及读出的消息顺序与内容。
- * - Bug／规则依据：设计说明 §12（真实数据与极限情况）——撤回、分支、分叉、覆盖写、多代文件
- *   这些来源语义读错，导入后的任务就会多出被撤回的轮次或丢掉最新回复。
- * - 现有覆盖缺口：这些来源此前没有任何读取代码；真实数据只有 Cursor 一种在本机可验证。
- * - 最小失败输入：每个来源一份最小样本，只放触发其特有语义的几行记录。
- * - tier：unit（临时目录里的文件与 SQLite，进程内完成）。
- * - 实测耗时：见 PR 描述。
- */
-
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { EventEmitter } from 'node:events';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { zstdCompressSync } from 'node:zlib';
 
+import { utilityProcess } from 'electron';
+import { decodeDashedPath } from '../importDirectoryProcess';
 import Database from 'better-sqlite3';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { codexImportUserContentForDisplay } from '@cindy/maker-shared/interaction';
+import { installImportRuntime } from '../sessionImportOwnership';
+import * as desktopRuntime from '../sessionImportRuntime.desktop';
 
+installImportRuntime(desktopRuntime);
+
+import * as dbClient from '../../localDb/client/current';
+import { runSessionImportTransaction } from '../../localDb/worker/opHandlers/sessionImportTx';
 import * as codexSessions from '../../maker-host/codex-local-sessions';
 import { defaultClassifyEnv, groupFor } from '../classify';
+import { peerEditionUserDataDirs } from '../peerEditions';
+import { mergeScannedSessions, readExistingKeysFromDb, sdkKeysFor, type HistoricalSdkCacheState } from '../scan';
+import { ampAdapter } from '../sources/amp';
+import { antigravityAdapter } from '../sources/antigravity';
 import { claudeAdapter } from '../sources/claude';
+import { clineAdapter, kilocodeAdapter, roocodeAdapter } from '../sources/clineFamily';
 import { codexAdapter } from '../sources/codex';
+import { hasCindyInjection, hasCindyToolCall, isCindyToolName, stripCindyInjection } from '../sources/common';
+import { copilotAdapter } from '../sources/copilot';
 import { cursorAdapter } from '../sources/cursor';
 import { deepseekAdapter } from '../sources/deepseek';
 import { factoryAdapter } from '../sources/factory';
 import { geminiAdapter } from '../sources/gemini';
+import { gooseAdapter } from '../sources/goose';
 import { kimiAdapter } from '../sources/kimi';
-import { opencodeAdapter } from '../sources/opencode';
+import { opencodeAdapter, parseOpenCodeMessage } from '../sources/opencode';
+import { orcaAdapter } from '../sources/orca';
+import { paseoAdapter } from '../sources/paseo';
+import { piAdapter } from '../sources/pi';
 import { qwenAdapter } from '../sources/qwen';
+import { t3Adapter } from '../sources/t3';
 import { workbuddyAdapter } from '../sources/workbuddy';
 import { repairImportedSessionTitles } from '../titleRepair';
-import type { NormalizedMessage, SourceAdapter } from '../types';
+import type { NormalizedMessage, SourceAdapter, SourceSession } from '../types';
+import { createMessageSink } from '../writer';
 
 let home: string;
 const project = () => path.join(home, 'work', 'my-app');
-/** Tools name per-project folders by the path with separators (and a Windows drive colon) turned into dashes. */
 const dashedProject = () => project().replace(/^([A-Za-z]):/, '$1').replace(/[\\/]+/g, '-').replace(/^-+/, '');
 
 async function put(rel: string, content: string | unknown[]): Promise<string> {
@@ -43,6 +54,17 @@ async function put(rel: string, content: string | unknown[]): Promise<string> {
   await mkdir(path.dirname(file), { recursive: true });
   await writeFile(file, Array.isArray(content) ? content.map((l) => JSON.stringify(l)).join('\n') + '\n' : content);
   return file;
+}
+
+function mockProjectDecoder(onRequest: (project: string) => string | null | undefined) {
+  class Child extends EventEmitter {
+    kill = vi.fn(() => true);
+    postMessage(request: { encodedProject: string }) {
+      const cwd = onRequest(request.encodedProject);
+      if (cwd !== undefined) queueMicrotask(() => this.emit('message', cwd));
+    }
+  }
+  return vi.spyOn(utilityProcess, 'fork').mockImplementation(() => new Child() as unknown as Electron.UtilityProcess);
 }
 
 async function readAll(adapter: SourceAdapter) {
@@ -67,8 +89,48 @@ afterAll(async () => {
 });
 
 describe('foreign source adapters', () => {
-  // #10209: existing fixtures do not combine a Codex state DB with rollout metadata.
-  // Exercise real SQLite/list/read/grouping; only discovery is scoped to this temporary home.
+  it('reads native question replies through the Codex importer and formats them when read from history', async () => {
+    const threadId = '019dcd5a-6e54-7960-95e0-000000000099';
+    const reply = '<send_user_message_question_reply>\n[{"questionItemId":"synthetic-id","question":"继续吗？","answer":"继续"}]\n</send_user_message_question_reply>';
+    const ordinary = '请检查当前进度。';
+    const rollout = await put(`codex-questions/sessions/rollout-2026-11-12T10-00-00-${threadId}.jsonl`, [
+      { type: 'session_meta', payload: { id: threadId, cwd: project(), source: 'vscode' } },
+      { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: ordinary }] } },
+      { type: 'response_item', payload: { type: 'function_call', name: 'request_user_input_async', call_id: 'synthetic-call',
+        arguments: JSON.stringify({ questions: [{ title: '继续吗？', options: ['继续', '暂停'] }] }) } },
+      { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: reply }] } },
+    ]);
+    const db = new Database(':memory:');
+    db.exec(`
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, list_preview TEXT, list_preview_role TEXT, list_message_count INTEGER);
+      CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT, session_id TEXT, role TEXT, content TEXT,
+        tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, created_at INTEGER, rewind_at INTEGER, UNIQUE(session_id, client_id));
+    `);
+    const client = vi.spyOn(dbClient, 'getDbClient').mockReturnValue({
+      tx: async (_name: string, args: unknown) => runSessionImportTransaction(db, args),
+    } as ReturnType<typeof dbClient.getDbClient>);
+    const discovery = vi.spyOn(codexSessions, 'discoverExternalCodexHomesSync').mockReturnValue([path.dirname(path.dirname(rollout))]);
+    try {
+      const { sessions } = await codexAdapter.list({ homeDir: home, cindyUserDataDir: null });
+      const sessionId = 'imp-codex-0123456789abcdef01234567';
+      const sink = createMessageSink({ sessionId, agentKind: 'codex' });
+      for await (const m of codexAdapter.read(sessions.find((s) => s.sourceSessionId === threadId)!, { cindySessionId: sessionId })) {
+        await sink.push(m);
+      }
+      await sink.flush();
+
+      const rows = db.prepare("SELECT client_id AS clientId, content FROM messages WHERE role = 'user' ORDER BY created_at").all() as
+        Array<{ clientId: string; content: string }>;
+      expect(rows.map(({ content }) => JSON.parse(content))).toEqual([ordinary, reply]);
+      expect(rows.map(({ content, clientId }) => codexImportUserContentForDisplay(clientId, JSON.parse(content))))
+        .toEqual([{ text: ordinary }, { text: '> 继续吗？\n\n继续' }]);
+    } finally {
+      discovery.mockRestore();
+      client.mockRestore();
+      db.close();
+    }
+  });
+
   it('Codex fills missing state metadata from rollouts without inventing a home directory or listing subagents', async () => {
     const codexHome = path.join(home, '.codex');
     await mkdir(codexHome, { recursive: true });
@@ -98,7 +160,6 @@ describe('foreign source adapters', () => {
       await writeFile(file, c.compressed ? zstdCompressSync(Buffer.from(content)) : content);
       insert.run(id(c.n), c.cwd, null, 'vscode', c.title, path.join(home, rollout(c.n)), 1000);
     }
-    // An extra page for a DB-backed internal thread must not make it appear or count twice.
     await put(rollout(5).replace('.jsonl', `_${id(50)}.jsonl`), [
       { type: 'session_meta', payload: { id: id(5), cwd: project(), source: 'subagent' } },
     ]);
@@ -126,14 +187,13 @@ describe('foreign source adapters', () => {
       const env = { ...defaultClassifyEnv({ appDataDir: null, dialogueRoots: [] }), homeDir: home };
       const groups = [1, 2, 4].map((n) => {
         const s = byId.get(id(n))!;
-        return groupFor(s.cwd, s.dialogue === true, env, () => null);
+        return groupFor(s.cwd, s.dialogue === true, env);
       });
       expect.soft(groups.map((g) => g.groupName)).toEqual(['my-app', 'another-app', '']);
       expect.soft(groups[2]!.dialogue).toBe(true);
       const messages: NormalizedMessage[] = [];
       for await (const m of codexAdapter.read(byId.get(id(2))!, { cindySessionId: 'test-import' })) messages.push(m);
       expect.soft(brief(messages)).toEqual(['user:Question 2']);
-      // Scanning may enrich the candidate, but must never repair the external source DB.
       const sourceDb = new Database(path.join(codexHome, 'state_5.sqlite'), { readonly: true });
       try { expect.soft(sourceDb.prepare('SELECT cwd FROM threads WHERE id = ?').get(id(1))).toEqual({ cwd: '' }); }
       finally { sourceDb.close(); }
@@ -141,8 +201,6 @@ describe('foreign source adapters', () => {
   });
 
   it('Codex caps an overlong thread title at the device task title limit', async () => {
-    // #9403：Codex 自己的标题可能是整条首条消息。设备灯位按 512 字符收任务标题，
-    // 超长会让整份任务列表被主进程拒收，所以导入时就要截到同一上限。
     const codexHome = path.join(home, 'codex-long-title');
     await mkdir(codexHome, { recursive: true });
     const db = new Database(path.join(codexHome, 'state_5.sqlite'));
@@ -172,7 +230,6 @@ describe('foreign source adapters', () => {
       { sessionId: 'g1', projectHash: 'h', startTime: '2026-10-30T10:00:00Z', lastUpdated: '2026-10-30T10:05:00Z', kind: 'main' },
       { id: 'u1', timestamp: '2026-10-30T10:00:01Z', type: 'user', content: [{ text: 'fix the bug' }] },
       { id: 'a1', timestamp: '2026-10-30T10:00:02Z', type: 'gemini', content: 'draft' },
-      // 同一 id 再写一遍：以最后一次为准，位置不变。
       { id: 'a1', timestamp: '2026-10-30T10:00:02Z', type: 'gemini', content: 'final answer', toolCalls: [{ id: 'c1', name: 'read_file', args: { file_path: 'x' }, result: [{ functionResponse: { id: 'c1', name: 'read_file', response: { output: 'file body' } } }] }] },
       { id: 'u2', timestamp: '2026-10-30T10:01:00Z', type: 'user', content: 'try something else' },
       { id: 'a2', timestamp: '2026-10-30T10:01:01Z', type: 'gemini', content: 'abandoned' },
@@ -199,7 +256,6 @@ describe('foreign source adapters', () => {
       { ...base, uuid: 'a1', parentUuid: 'u1', timestamp: '2026-10-30T10:00:01Z', type: 'assistant', message: { role: 'model', parts: [{ text: 'thinking…', thought: true }, { functionCall: { id: 'c1', name: 'ls', args: {} } }] } },
       { ...base, uuid: 't1', parentUuid: 'a1', timestamp: '2026-10-30T10:00:02Z', type: 'tool_result', message: { role: 'user', parts: [{ functionResponse: { id: 'c1', name: 'ls', response: { output: 'a b' } } }] } },
       { ...base, uuid: 'u2', parentUuid: 't1', timestamp: '2026-10-30T10:01:00Z', type: 'user', message: { role: 'user', parts: [{ text: 'rewound question' }] } },
-      // /rewind：新记录指回 t1，u2 落到死分支。
       { ...base, uuid: 'r1', parentUuid: 't1', timestamp: '2026-10-30T10:02:00Z', type: 'system', subtype: 'rewind', systemPayload: { truncatedCount: 1 } },
       { ...base, uuid: 'u3', parentUuid: 'r1', timestamp: '2026-10-30T10:02:01Z', type: 'user', message: { role: 'user', parts: [{ text: 'new question' }] } },
       { ...base, uuid: 'x1', parentUuid: 'u3', timestamp: '2026-10-30T10:02:02Z', type: 'system', subtype: 'ui_telemetry' },
@@ -219,6 +275,9 @@ describe('foreign source adapters', () => {
   });
 
   it('OpenCode reads its SQLite store, counts subtask sessions and drops reverted messages', async () => {
+    vi.stubEnv('XDG_DATA_HOME', undefined);
+    vi.stubEnv('OPENCODE_DB', undefined);
+    onTestFinished(() => { vi.unstubAllEnvs(); });
     await mkdir(path.join(home, '.local/share/opencode'), { recursive: true });
     const db = new Database(path.join(home, '.local/share/opencode/opencode.db'));
     db.exec(`
@@ -249,6 +308,50 @@ describe('foreign source adapters', () => {
       'tool_use:{"toolUseId":"t1","toolName":"write","input":{"path":"a"}}',
       'tool_result:ok',
       'assistant:done',
+    ]);
+  });
+
+  it('OpenCode decodes local file URLs with spaces and escapes on Windows and POSIX while rejecting non-local, plain, and malformed URLs', () => {
+    const winPath = 'D:\\work space\\repo\\image #1.png';
+    const winMsgs = parseOpenCodeMessage({
+      id: 'm-win',
+      role: 'user',
+      createdAt: 1000,
+      data: {},
+      parts: [
+        { type: 'text', text: 'check images' },
+        { type: 'file', mime: 'image/png', url: pathToFileURL(winPath, { windows: true }).href },
+        { type: 'file', mime: 'image/png', url: 'file://localhost/D:/work%20space/repo/image%20%231%2520copy.png' },
+        { type: 'file', mime: 'image/png', url: 'file://server/share/image.png' },
+        { type: 'file', mime: 'image/png', url: 'file:////server/share/image.png' },
+        { type: 'file', mime: 'image/png', url: 'file:///D:/bad%ZZ.png' },
+        { type: 'file', mime: 'image/png', url: 'file:///D:/nul%00.png' },
+        { type: 'file', mime: 'image/png', url: 'file:///D:/image.png?v=1' },
+        { type: 'file', mime: 'image/png', url: winPath },
+      ],
+    }, { windows: true });
+    expect(winMsgs[0]?.images).toEqual([
+      { mimeType: 'image/png', filePath: winPath },
+      { mimeType: 'image/png', filePath: 'D:\\work space\\repo\\image #1%20copy.png' },
+    ]);
+
+    const posixPath = '/tmp/work space/repo/image #1.png';
+    const posixMsgs = parseOpenCodeMessage({
+      id: 'm-posix',
+      role: 'user',
+      createdAt: 1000,
+      data: {},
+      parts: [
+        { type: 'text', text: 'check images' },
+        { type: 'file', mime: 'image/png', url: pathToFileURL(posixPath, { windows: false }).href },
+        { type: 'file', mime: 'image/png', url: 'file://server/share/image.png' },
+        { type: 'file', mime: 'image/png', url: 'file:////server/share/image.png' },
+        { type: 'file', mime: 'image/png', url: 'file:///tmp/bad%ZZ.png' },
+        { type: 'file', mime: 'image/png', url: posixPath },
+      ],
+    }, { windows: false });
+    expect(posixMsgs[0]?.images).toEqual([
+      { mimeType: 'image/png', filePath: posixPath },
     ]);
   });
 
@@ -325,7 +428,6 @@ describe('foreign source adapters', () => {
         { type: 'message', id: 'm1', timestamp: '2026-10-30T10:00:00Z', message: { role: 'user', content: 'add nightly export' } },
         { type: 'message', id: 'm2', timestamp: '2026-10-30T10:00:01Z', message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }, { type: 'tool_use', id: 't1', name: 'Write', input: {} }] } },
         { type: 'message', id: 'm3', timestamp: '2026-10-30T10:00:02Z', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't1', content: 'written' }] } },
-        // Tool-injected context is dropped; a user's own tagged text is kept.
         { type: 'message', id: 'm4', timestamp: '2026-10-30T10:00:03Z', message: { role: 'user', content: '<system-reminder>todo list empty</system-reminder>' } },
         { type: 'message', id: 'm5', timestamp: '2026-10-30T10:00:04Z', message: { role: 'user', content: '<request>fix login</request>' } },
       ]);
@@ -342,17 +444,36 @@ describe('foreign source adapters', () => {
     }, ['user:compare cloud prices', 'tool_use', 'tool_result:results', 'assistant:here is a table']],
   ] as const)('%s lists real conversations only and reads them in order', async (_name, adapter, setup, expected) => {
     await setup();
-    const { listed, messages } = await readAll(adapter);
+    const decoder = mockProjectDecoder(decodeDashedPath);
+    const { listed, messages } = await readAll(adapter).finally(() => decoder.mockRestore());
     expect(listed.sessions).toHaveLength(1);
-    // Cursor recovers the folder from its dashed name, so Windows separators come back as '/'.
     expect(path.resolve(listed.sessions[0]!.cwd!)).toBe(project());
     expect(brief(Object.values(messages)[0]!).map((m) => (m.startsWith('tool_use') ? 'tool_use' : m))).toEqual(expected);
   });
 
-  // Field report (CN 0.1.148, Windows): WorkBuddy puts its whole context into the user turn as
-  // `<system-reminder data-role="user-context">…</system-reminder><user_query>ask</user_query>`.
-  // The attribute defeated the old reminder matching, so every imported task was titled
-  // `<system-reminder d…` and the first bubble showed WorkBuddy's own context.
+  it('bounds a silent mapped-drive decoder at the Cursor adapter entry', async () => {
+    const sandbox = await mkdtemp(path.join(os.tmpdir(), 'cursor-import-'));
+    const dir = path.join(sandbox, '.cursor', 'projects', 'Z-repo', 'agent-transcripts');
+    await mkdir(dir, { recursive: true });
+    const line = JSON.stringify({ role: 'user', message: { content: [{ type: 'text', text: 'fixture' }] } });
+    await Promise.all(['one', 'two'].map(id => writeFile(path.join(dir, id + '.jsonl'), line)));
+    const started = Promise.withResolvers<string>();
+    const decoder = mockProjectDecoder(name => { started.resolve(name); return undefined; });
+    try {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const listing = cursorAdapter.list({ homeDir: sandbox, cindyUserDataDir: null });
+      expect(await started.promise).toBe('Z-repo');
+      await vi.advanceTimersByTimeAsync(2000);
+      const result = await listing;
+      expect(result.sessions.filter(s => ['one', 'two'].includes(s.sourceSessionId)).map(s => s.cwd)).toEqual([null, null]);
+      expect(decoder).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+      decoder.mockRestore();
+      await rm(sandbox, { recursive: true, force: true });
+    }
+  });
+
   it('WorkBuddy titles come from the source title or the user query, never the injected context', async () => {
     const dir = '.workbuddy/projects/-work-wb-titles';
     const injected = '<system-reminder data-role="user-context">\n<user_info>\nOS Version: darwin 25.1\n</user_info>\n</system-reminder>';
@@ -360,11 +481,8 @@ describe('foreign source adapters', () => {
       type: 'message', role: 'user', sessionId: `t${n}`, cwd: project(), timestamp: 1000 + n,
       content: (Array.isArray(text) ? text : [text]).map((t) => ({ type: 'input_text', text: t })),
     });
-    // One text block holding both, as in the report.
     await put(`${dir}/t1.jsonl`, [user(1, `${injected}\n<user_query>整理本周周报</user_query>`)]);
-    // Context and ask as separate blocks of the same turn.
     await put(`${dir}/t2.jsonl`, [user(2, [injected, '<user_query>\n比较云服务器价格\n</user_query>'])]);
-    // WorkBuddy's own title wins over the first message; a bare timestamp topic is only a placeholder.
     await put(`${dir}/t3.jsonl`, [
       user(3, `${injected}<user_query>写一封请假邮件</user_query>`),
       { type: 'topic', topic: '2026-11-22-23-52-07' },
@@ -384,9 +502,6 @@ describe('foreign source adapters', () => {
     expect(brief(read)).toEqual(['user:整理本周周报']);
   });
 
-  // Tasks imported before the fix keep the broken title in sessions.title (cut at 120 chars, so the
-  // closing tag and the real ask are gone). The startup repair re-derives it from the stored first
-  // user message, and leaves titles the user typed, non-imported tasks and good titles alone.
   it('repairs stored titles of earlier imports from their first user message', () => {
     const db = new Database(':memory:');
     db.exec(`
@@ -406,6 +521,7 @@ describe('foreign source adapters', () => {
     addSession('wb-3', '2026-11-22-23-52-07', 'workbuddy', '<user_query>导出发票</user_query>');
     addSession('wb-4', '用户改过的名字', 'workbuddy', raw);
     addSession('native-1', broken, null, raw);
+    addSession('shared-1', broken, 'shared', raw);
     addSession('wb-5', broken, 'workbuddy', raw.replace(/<user_query>[\s\S]*$/, ''));
 
     expect(repairImportedSessionTitles(db)).toBe(3);
@@ -417,16 +533,13 @@ describe('foreign source adapters', () => {
       'wb-3': '导出发票@5',
       'wb-4': '用户改过的名字@5',
       'native-1': `${broken}@5`,
-      // Nothing the user said survives: keep the old title rather than invent one.
+      'shared-1': `${broken}@5`,
       'wb-5': `${broken}@5`,
     });
     expect(repairImportedSessionTitles(db)).toBe(0);
     db.close();
   });
 
-  // Unit: Claude Code `claude -p` (entrypoint=sdk-cli), Python SDK (sdk-py), and
-  // internal daemon sessions must count as internal instead of polluting import candidates,
-  // while interactive CLI, legacy transcripts without entrypoint, and Cindy SDK sessions remain intact.
   it('Claude Code filters claude -p and daemon sessions as internal without hiding interactive or Cindy sessions', async () => {
     const claudeDir = path.join(home, '.claude-test');
     const prev = process.env.CLAUDE_CONFIG_DIR;
@@ -436,7 +549,7 @@ describe('foreign source adapters', () => {
       put(path.join('.claude-test', 'projects', '-work-my-app', `${id(n)}.jsonl`), lines);
     try {
       await putClaude(1, [
-        { type: 'user', entrypoint: 'cli', cwd: project(), sessionId: id(1), timestamp: '2026-11-26T10:00:00Z', message: { role: 'user', content: 'interactive task' } },
+        { type: 'user', entrypoint: 'cli', cwd: project(), sessionId: id(1), timestamp: '2026-11-26T10:00:00Z', message: { role: 'user', content: '[系统设计] interactive task' } },
         { type: 'assistant', entrypoint: 'cli', cwd: project(), sessionId: id(1), timestamp: '2026-11-26T10:00:01Z', message: { role: 'assistant', content: [{ type: 'text', text: 'done' }] } },
       ]);
       await putClaude(2, [
@@ -465,6 +578,578 @@ describe('foreign source adapters', () => {
     } finally {
       if (prev === undefined) delete process.env.CLAUDE_CONFIG_DIR;
       else process.env.CLAUDE_CONFIG_DIR = prev;
+    }
+  });
+
+  it('detects Cindy self-import signals across tool calls, Orca Worker prompts, Pi, and DB history', async () => {
+    expect(isCindyToolName('mcp__cindy_orca__send_to_worker')).toBe(true);
+    expect(isCindyToolName('mcp_cindy_memory_call_tool')).toBe(true);
+    expect(isCindyToolName('mcp__github__create_issue')).toBe(false);
+    expect(hasCindyToolCall([{ type: 'tool_use', name: 'mcp__cindy_helper__call_tool', input: {} }])).toBe(true);
+    expect(hasCindyInjection('[系统]\nCindy context')).toBe(true);
+    expect(hasCindyInjection('[From Orca Worker developer (worker_id: w1)]\nfinished')).toBe(true);
+    expect(hasCindyInjection('# Maker Memory\n\nYou have a persistent, file-based memory system')).toBe(true);
+    expect(hasCindyInjection('[输入说明] 系统追加的环境说明，不是用户消息，不要回应或复述。\n\n帮我查下天气')).toBe(true);
+    expect(stripCindyInjection('[输入说明] 系统追加的环境说明，不是用户消息，不要回应或复述。\n\n帮我查下天气')).toBe('帮我查下天气');
+
+    await put('.pi/agent/sessions/p1.jsonl', [
+      { type: 'session', id: 'pi-cindy-1', cwd: project(), timestamp: '2026-12-01T10:00:00Z' },
+      { type: 'message', timestamp: '2026-12-01T10:00:01Z', message: { role: 'user', content: '[From Orca Worker qa]\nverify build' } },
+      { type: 'message', timestamp: '2026-12-01T10:00:02Z', message: { role: 'assistant', content: 'verified' } },
+    ]);
+    const piListed = await piAdapter.list({ homeDir: home, cindyUserDataDir: null });
+    expect(piListed.sessions.find((s) => s.sourceSessionId === 'pi-cindy-1')?.ranByCindy).toBe(true);
+
+    const db = new Database(':memory:');
+    db.exec(`
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, agent_kind TEXT, sdk_session_id TEXT, status TEXT NOT NULL DEFAULT 'active');
+      CREATE TABLE session_imports (session_id TEXT PRIMARY KEY, source TEXT NOT NULL, source_session_id TEXT NOT NULL);
+      CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, agent_kind TEXT, agent_meta TEXT);
+    `);
+    db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?)').run('s-switched', 'codex', 'codex-cur-1', 'active');
+    db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?)').run('m1', 's-switched', 'cc', JSON.stringify({ sdkSessionId: 'claude-old-1' }));
+    db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?)').run('s-deleted-native', 'claude-code', 'claude-del-native', 'deleted');
+    db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?)').run('s-deleted-share', 'codex', 'rebuilt', 'deleted');
+    db.prepare('INSERT INTO session_imports VALUES (?, ?, ?)').run('s-deleted-share', 'shared', 'codex:original');
+    db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?)').run('s-deleted-import', 'claude-code', 'claude-del-imp', 'deleted');
+    db.prepare('INSERT INTO session_imports VALUES (?, ?, ?)').run('s-deleted-import', 'claude', 'claude-del-imp');
+    try {
+      const cache: HistoricalSdkCacheState = { scopeKey: 'test', dbEpoch: 1, lastRowid: 0, bySession: new Map() };
+      const existing = await readExistingKeysFromDb(
+        { query: async <T>(sql: string, params: unknown[] = []) => db.prepare(sql).all(...params) as T[] },
+        cache,
+      );
+      expect(existing.imported.has('codex:codex-cur-1')).toBe(true);
+      expect(existing.imported.has('claude:claude-old-1')).toBe(true);
+      expect(existing.nativeDeleted.has('claude:claude-del-native')).toBe(true);
+      expect(existing.nativeDeleted.has('codex:rebuilt')).toBe(true);
+      expect(existing.imported.has('claude:claude-del-imp')).toBe(false);
+      expect(existing.nativeDeleted.has('claude:claude-del-imp')).toBe(false);
+      expect(sdkKeysFor('acp', 'agy-conv-1')).toEqual(['antigravity:agy-conv-1', 'deepseek:agy-conv-1']);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('Antigravity reads transcripts and sets preferredPluginEngine to antigravity', async () => {
+    const agyRoot = path.join(home, 'agy-home');
+    const prev = process.env.ANTIGRAVITY_HOME;
+    process.env.ANTIGRAVITY_HOME = agyRoot;
+    try {
+      await put('agy-home/brain/conv-1/.system_generated/logs/transcript.jsonl', [
+        { type: 'USER_INPUT', timestamp: '2026-12-01T10:00:00Z', content: '<USER_REQUEST>refactor auth flow</USER_REQUEST>' },
+        { type: 'PLANNER_RESPONSE', timestamp: '2026-12-01T10:00:01Z', thinking: 'check files', response: 'Starting refactor', tool_calls: [{ id: 'tc1', name: 'read_file', args: { Path: 'auth.ts' } }] },
+        { type: 'GENERIC', timestamp: '2026-12-01T10:00:02Z', content: 'export function login() {}' },
+      ]);
+      const db = new Database(path.join(agyRoot, 'conversation_summaries.db'));
+      db.exec('CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, workspace_uris TEXT, nesting_depth INTEGER, parent_conversation_id TEXT, created_at INTEGER, updated_at INTEGER)');
+      db.prepare('INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?)').run('conv-1', 'Refactor Auth Flow', JSON.stringify([`file://${project()}`]), 0, null, 1700000000000, 1700000005000);
+      db.prepare('INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?)').run('conv-sub', 'Subagent run', JSON.stringify([`file://${project()}`]), 1, 'conv-1', 1700000001000, 1700000002000);
+      db.close();
+
+      expect(antigravityAdapter.preferredPluginEngine).toBe('antigravity');
+      const { listed, messages } = await readAll(antigravityAdapter);
+      expect(listed.internalCount).toBe(1);
+      expect(listed.sessions.map((s) => [s.sourceSessionId, s.title, path.resolve(s.cwd!)])).toEqual([['conv-1', 'Refactor Auth Flow', project()]]);
+      expect(brief(messages['conv-1']!)).toEqual([
+        'user:refactor auth flow',
+        'thinking:{"text":"check files","durationMs":0,"isRedacted":false}',
+        'assistant:Starting refactor',
+        'tool_use:{"toolUseId":"tc1","toolName":"read_file","input":{"Path":"auth.ts"}}',
+        'tool_result:export function login() {}',
+      ]);
+    } finally {
+      if (prev === undefined) delete process.env.ANTIGRAVITY_HOME;
+      else process.env.ANTIGRAVITY_HOME = prev;
+    }
+  });
+
+  it('Copilot CLI, Cline family, Goose, Amp (ignoring secrets.json), and CodeBuddy list and read messages', async () => {
+    const prevCopilot = process.env.COPILOT_HOME;
+    const prevGoose = process.env.GOOSE_SESSION_DIR;
+    const prevAmp = process.env.AMP_DATA_DIR;
+    process.env.COPILOT_HOME = path.join(home, '.copilot-test');
+    process.env.GOOSE_SESSION_DIR = path.join(home, 'goose-sessions');
+    process.env.AMP_DATA_DIR = path.join(home, 'amp-data');
+    try {
+      await put('.copilot-test/session-state/cp-1/workspace.yaml', `cwd: ${project()}\nsummary: Fix CI pipeline\n`);
+      await put('.copilot-test/session-state/cp-1/events.jsonl', [
+        { type: 'user.message', timestamp: '2026-12-01T10:00:00Z', data: { content: 'fix ci' } },
+        { type: 'assistant.message', timestamp: '2026-12-01T10:00:01Z', data: { content: 'updated workflow' } },
+      ]);
+      const cp = await readAll(copilotAdapter);
+      expect(cp.listed.sessions.map((s) => [s.title, path.resolve(s.cwd!)])).toEqual([['Fix CI pipeline', project()]]);
+      expect(brief(Object.values(cp.messages)[0]!)).toEqual(['user:fix ci', 'assistant:updated workflow']);
+
+      await put('.cline/data/tasks/task-1/task_metadata.json', JSON.stringify({ cwd: project(), task: 'Add unit tests' }));
+      await put('.cline/data/tasks/task-1/api_conversation_history.json', JSON.stringify([
+        { role: 'user', content: [{ type: 'text', text: 'add tests' }] },
+        { role: 'assistant', content: [{ type: 'text', text: 'added' }] },
+      ]));
+      const cline = await readAll(clineAdapter);
+      expect(cline.listed.sessions.map((s) => s.sourceSessionId)).toContain('task-1');
+      expect(brief(cline.messages['task-1']!)).toEqual(['user:add tests', 'assistant:added']);
+      expect(roocodeAdapter.id).toBe('roocode');
+      expect(kilocodeAdapter.id).toBe('kilocode');
+
+      await mkdir(path.join(home, 'goose-sessions'), { recursive: true });
+      const gdb = new Database(path.join(home, 'goose-sessions', 'sessions.db'));
+      gdb.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, description TEXT, working_dir TEXT, created_at TEXT, updated_at TEXT); CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content_json TEXT, created_timestamp INTEGER);');
+      gdb.prepare('INSERT INTO sessions VALUES (?,?,?,?,?)').run('g-db-1', 'Migrate DB', project(), '2026-12-01T10:00:00Z', '2026-12-01T10:01:00Z');
+      gdb.prepare('INSERT INTO messages VALUES (?,?,?,?,?)').run(1, 'g-db-1', 'user', JSON.stringify([{ type: 'text', text: 'migrate schema' }]), 1700000001);
+      gdb.prepare('INSERT INTO messages VALUES (?,?,?,?,?)').run(2, 'g-db-1', 'assistant', JSON.stringify([{ type: 'text', text: 'schema migrated' }]), 1700000002);
+      gdb.close();
+      await put('goose-sessions/legacy-1.jsonl', [
+        { description: 'Legacy goose', working_dir: project() },
+        { role: 'user', created: 1700000010, content: [{ type: 'text', text: 'legacy ask' }] },
+        { role: 'assistant', created: 1700000011, content: [{ type: 'text', text: 'legacy reply' }] },
+      ]);
+      const goose = await readAll(gooseAdapter);
+      expect(goose.listed.sessions.map((s) => s.sourceSessionId).sort()).toEqual(['g-db-1', 'legacy-1']);
+      expect(brief(goose.messages['g-db-1']!)).toEqual(['user:migrate schema', 'assistant:schema migrated']);
+      expect(brief(goose.messages['legacy-1']!)).toEqual(['user:legacy ask', 'assistant:legacy reply']);
+
+      await put('amp-data/secrets.json', JSON.stringify({ apiKey: 'amp_secret_never_read' }));
+      await put('amp-data/threads/T-1.json', JSON.stringify({
+        id: 'T-1',
+        title: 'Clean cache layer',
+        created: 1700000000000,
+        env: { initial: { trees: [{ uri: `file://${project()}` }] } },
+        messages: [
+          { role: 'user', content: [{ type: 'text', text: 'clean cache' }] },
+          { role: 'assistant', content: [{ type: 'text', text: 'done cleaning' }] },
+        ],
+      }));
+      const amp = await readAll(ampAdapter);
+      expect(amp.listed.sessions.map((s) => [s.sourceSessionId, s.title, path.resolve(s.cwd!)])).toEqual([['T-1', 'Clean cache layer', project()]]);
+      expect(brief(amp.messages['T-1']!)).toEqual(['user:clean cache', 'assistant:done cleaning']);
+
+      await put('.codebuddy/projects/-work-cb/cb-1.jsonl', [
+        { type: 'message', role: 'user', sessionId: 'cb-1', cwd: project(), timestamp: 1000, content: [{ type: 'input_text', text: 'hello codebuddy' }] },
+      ]);
+      const wb = await workbuddyAdapter.list({ homeDir: home, cindyUserDataDir: null });
+      expect(wb.sessions.some((s) => s.sourceSessionId === 'cb-1')).toBe(true);
+    } finally {
+      if (prevCopilot === undefined) delete process.env.COPILOT_HOME; else process.env.COPILOT_HOME = prevCopilot;
+      if (prevGoose === undefined) delete process.env.GOOSE_SESSION_DIR; else process.env.GOOSE_SESSION_DIR = prevGoose;
+      if (prevAmp === undefined) delete process.env.AMP_DATA_DIR; else process.env.AMP_DATA_DIR = prevAmp;
+    }
+  });
+
+  it('T3 Code, Orca, and Paseo extract underlyingNativeKey and mergeScannedSessions deduplicates without double listing', async () => {
+    const prevT3 = process.env.T3CODE_HOME;
+    const prevOrca = process.env.ORCA_DATA_DIR;
+    const prevPaseo = process.env.PASEO_HOME;
+    process.env.T3CODE_HOME = path.join(home, 't3-home');
+    process.env.ORCA_DATA_DIR = path.join(home, 'orca-home');
+    process.env.PASEO_HOME = path.join(home, 'paseo-home');
+    try {
+      await mkdir(path.join(home, 't3-home', 'userdata'), { recursive: true });
+      const t3db = new Database(path.join(home, 't3-home', 'userdata', 'statev2.sqlite'));
+      t3db.exec(`
+        CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, title TEXT, workspace_root TEXT);
+        CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, project_id TEXT, title TEXT, default_provider TEXT, active_provider_thread_id TEXT, created_at TEXT, updated_at TEXT, archived_at TEXT, deleted_at TEXT);
+        CREATE TABLE provider_session_runtime (thread_id TEXT PRIMARY KEY, provider_name TEXT, resume_cursor_json TEXT, updated_at TEXT);
+        CREATE TABLE orchestration_v2_projection_turn_items (turn_item_id TEXT PRIMARY KEY, thread_id TEXT, turn_id TEXT, type TEXT, payload_json TEXT, updated_at TEXT, ordinal INTEGER);
+      `);
+      t3db.prepare('INSERT INTO projection_projects VALUES (?,?,?)').run('p1', 'my-app', project());
+      t3db.prepare('INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?,?,?,?,?,?,?)').run('th-native', 'p1', 'Clean T3 Title', 'claudeAgent', '', '2026-12-01T10:00:00Z', '2026-12-01T10:05:00Z', null, null);
+      t3db.prepare('INSERT INTO provider_session_runtime VALUES (?,?,?,?)').run('th-native', 'claudeAgent', JSON.stringify({ resume: 'claude-u1' }), '2026-12-01T10:05:00Z');
+      t3db.prepare('INSERT INTO orchestration_v2_projection_turn_items VALUES (?,?,?,?,?,?,?)').run('i1', 'th-native', 't1', 'user_message', JSON.stringify({ text: 'review diff' }), '2026-12-01T10:00:01Z', 1);
+      t3db.prepare('INSERT INTO orchestration_v2_projection_threads VALUES (?,?,?,?,?,?,?,?,?)').run('th-unique', 'p1', 'T3 Exclusive Thread', 'codex', '', '2026-12-01T10:00:00Z', '2026-12-01T10:06:00Z', null, null);
+      t3db.prepare('INSERT INTO orchestration_v2_projection_turn_items VALUES (?,?,?,?,?,?,?)').run('i2', 'th-unique', 't2', 'user_message', JSON.stringify({ text: 't3 only prompt' }), '2026-12-01T10:00:02Z', 1);
+      t3db.prepare('INSERT INTO orchestration_v2_projection_turn_items VALUES (?,?,?,?,?,?,?)').run('i3', 'th-unique', 't2', 'assistant_message', JSON.stringify({ text: 't3 only reply' }), '2026-12-01T10:00:03Z', 2);
+      t3db.close();
+
+      const t3 = await readAll(t3Adapter);
+      expect(t3.listed.sessions.find((s) => s.sourceSessionId === 'th-native')?.underlyingNativeKey).toBe('claude:claude-u1');
+      expect(brief(t3.messages['th-unique']!)).toEqual(['user:t3 only prompt', 'assistant:t3 only reply']);
+
+      await mkdir(path.join(home, 'orca-home'), { recursive: true });
+      const odb = new Database(path.join(home, 'orca-home', 'agent-session-journal.db'));
+      odb.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT, cwd TEXT, provider TEXT, provider_session_id TEXT, updated_at INTEGER); CREATE TABLE messages (id INTEGER PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, created_at INTEGER);');
+      odb.prepare('INSERT INTO sessions VALUES (?,?,?,?,?,?)').run('orca-1', 'Orca Exclusive', project(), 'codex', 'codex-missing', 1700000001000);
+      odb.prepare('INSERT INTO messages VALUES (?,?,?,?,?)').run(1, 'orca-1', 'user', 'run checks', 1700000001000);
+      odb.close();
+      const orca = await readAll(orcaAdapter);
+      expect(orca.listed.sessions[0]?.underlyingNativeKey).toBe('codex:codex-missing');
+      expect(brief(orca.messages['orca-1']!)).toEqual(['user:run checks']);
+
+      await put('paseo-home/agents/a1.json', JSON.stringify({
+        id: 'paseo-1',
+        title: 'Paseo Thread',
+        cwd: project(),
+        provider: 'claude',
+        providerSessionId: 'claude-u1',
+        updatedAt: 1700000002000,
+        messages: [{ role: 'user', content: 'hello paseo' }],
+      }));
+      const paseo = await readAll(paseoAdapter);
+      expect(paseo.listed.sessions[0]?.underlyingNativeKey).toBe('claude:claude-u1');
+
+      const nativeSession: SourceSession = {
+        source: 'claude',
+        sourceSessionId: 'claude-u1',
+        title: '2026-12-01-10-00-00',
+        cwd: project(),
+        createdAt: 1000,
+        updatedAt: 2000,
+        archived: false,
+        sizeBytes: 100,
+        locator: 'claude-u1.jsonl',
+      };
+      const env = { ...defaultClassifyEnv({ appDataDir: null, dialogueRoots: [] }), homeDir: home };
+      const wrappers = [
+        { adapter: { id: 't3', label: 'T3 Code' }, result: t3.listed, error: null },
+        { adapter: { id: 'paseo', label: 'Paseo' }, result: paseo.listed, error: null },
+      ] as const;
+      const mergeOptions = { env };
+      const merged = mergeScannedSessions({
+        ...mergeOptions,
+        settled: [
+          { adapter: { id: 'claude', label: 'Claude Code' }, result: { sessions: [nativeSession], internalCount: 0 }, error: null },
+          ...wrappers,
+        ],
+        existing: { imported: new Set(), nativeDeleted: new Set() },
+      });
+      const keys = merged.result.candidates.map((c) => c.key).sort();
+      expect(keys).toEqual(['claude:claude-u1', 't3:th-unique']);
+      expect(merged.result.candidates.find((c) => c.key === 'claude:claude-u1')?.title).toBe('Clean T3 Title');
+      const withoutNative = mergeScannedSessions({
+        ...mergeOptions, settled: [...wrappers], existing: { imported: new Set(), nativeDeleted: new Set() },
+      });
+      expect(withoutNative.result.candidates.map((item) => item.key).sort()).toEqual(['t3:th-native', 't3:th-unique']);
+      expect(withoutNative.sessions.has('paseo:paseo-1')).toBe(false);
+      const alreadyImported = mergeScannedSessions({
+        ...mergeOptions, settled: [...wrappers], existing: { imported: new Set(['paseo:paseo-1']), nativeDeleted: new Set() },
+      });
+      expect(alreadyImported.result.candidates.map((item) => item.key)).toEqual(['t3:th-unique']);
+      expect(alreadyImported.imported).toEqual(new Set(['paseo:paseo-1', 't3:th-native', 'claude:claude-u1']));
+    } finally {
+      if (prevT3 === undefined) delete process.env.T3CODE_HOME; else process.env.T3CODE_HOME = prevT3;
+      if (prevOrca === undefined) delete process.env.ORCA_DATA_DIR; else process.env.ORCA_DATA_DIR = prevOrca;
+      if (prevPaseo === undefined) delete process.env.PASEO_HOME; else process.env.PASEO_HOME = prevPaseo;
+    }
+  });
+});
+
+const appSupport = () => path.join(home, 'Library', 'Application Support');
+const ownUserData = () => path.join(appSupport(), 'Cindy');
+const peerUserData = () => path.join(appSupport(), 'CindyGlobal');
+const injected = (request: string) => `[输入说明] 系统追加的环境说明，不是用户消息，不要回应或复述。\n\n${request}`;
+const scanContext = () => ({
+  homeDir: home,
+  cindyUserDataDir: ownUserData(),
+  peerEditionUserDataDirs: peerEditionUserDataDirs(ownUserData()),
+});
+const piTask = (id: string, cwd: string, request: string) => [
+  { type: 'session', version: 3, id, cwd, timestamp: '2026-12-01T10:00:00Z' },
+  { type: 'message', id: 'u', parentId: null, timestamp: '2026-12-01T10:00:01Z', message: { role: 'user', content: request } },
+  { type: 'message', id: 'a', parentId: 'u', timestamp: '2026-12-01T10:00:02Z', message: { role: 'assistant', content: [{ type: 'text', text: 'done' }] } },
+];
+
+describe('tasks run by the other Cindy edition on this computer', () => {
+  it('resolves the sibling edition profiles and never the running one', () => {
+    expect(peerEditionUserDataDirs(ownUserData())).toEqual([peerUserData()]);
+    expect(peerEditionUserDataDirs(peerUserData())).toEqual([ownUserData()]);
+    expect(peerEditionUserDataDirs(path.join(appSupport(), 'CindyDev'))).toEqual([peerUserData(), ownUserData()]);
+    expect(peerEditionUserDataDirs(path.join(home, 'CindyHost', 'cn'))).toEqual([path.join(home, 'CindyHost', 'global')]);
+    expect(peerEditionUserDataDirs(null)).toEqual([]);
+  });
+
+  it('offers Pi tasks and dialogues from the other edition while its internal workspaces stay hidden', async () => {
+    const dialogueDir = path.join(peerUserData(), 'owners', 'u1', 'dialogues', '2026-12', 'chat-1');
+    const peerSessions = 'Library/Application Support/CindyGlobal/pi-agent-home/sessions';
+    await put(`${peerSessions}/project.jsonl`, piTask('peer-project', project(), injected('ship the release')));
+    await put(`${peerSessions}/dialogue.jsonl`, piTask('peer-dialogue', dialogueDir, injected('plan my week')));
+    await put('Library/Application Support/Cindy/pi-agent-home/sessions/imported/local-copy.jsonl', piTask('local-copy', dialogueDir, injected('local copy')));
+    await put(`${peerSessions}/bot.jsonl`, piTask('peer-bot', path.join(peerUserData(), 'owners', 'u1', 'bots', 'bot-1'), injected('heartbeat')));
+
+    const listed = await piAdapter.list(scanContext());
+    const peer = listed.sessions.filter((s) => s.peerEdition);
+    const localCopy = listed.sessions.find((s) => s.sourceSessionId === 'local-copy')!;
+    expect(localCopy.ranByCindy).toBe(true);
+    expect(peer.map((s) => s.sourceSessionId).sort()).toEqual(['peer-bot', 'peer-dialogue', 'peer-project']);
+    expect(peer.every((s) => s.ranByCindy === undefined)).toBe(true);
+    const task = peer.find((s) => s.sourceSessionId === 'peer-project')!;
+    expect(task.title).toBe('ship the release');
+    const messages: NormalizedMessage[] = [];
+    for await (const message of piAdapter.read(task, { cindySessionId: 'x' })) messages.push(message);
+    expect(brief(messages)).toEqual(['user:ship the release', 'assistant:done']);
+
+    const claudeTask = (sourceSessionId: string, cwd: string): SourceSession => ({
+      source: 'claude', sourceSessionId, title: 'Claude task', cwd, createdAt: 1000, updatedAt: 2000,
+      archived: false, sizeBytes: 100, locator: `${sourceSessionId}.jsonl`, ranByCindy: true,
+    });
+    const env = {
+      ...defaultClassifyEnv({
+        appDataDir: appSupport(),
+        dialogueRoots: [path.join(ownUserData(), 'owners', 'u1', 'dialogues')],
+        peerEditionDirs: scanContext().peerEditionUserDataDirs,
+      }),
+      homeDir: home,
+      tempRoots: [],
+    };
+    const merged = mergeScannedSessions({
+      settled: [
+        { adapter: { id: 'pi', label: 'Pi' }, result: { sessions: [...peer, localCopy], internalCount: 0 }, error: null },
+        { adapter: { id: 'claude', label: 'Claude Code' }, result: {
+          sessions: [
+            claudeTask('cc-peer-dialogue', path.join(peerUserData(), 'dialogues', 'chat-2')),
+            claudeTask('cc-unattributed', project()),
+          ],
+          internalCount: 0,
+        }, error: null },
+      ],
+      existing: { imported: new Set(), nativeDeleted: new Set() },
+      env,
+    });
+    const candidates = new Map(merged.result.candidates.map((c) => [c.key, c]));
+    expect(candidates.get('pi:peer-project')).toMatchObject({ hidden: null, dialogue: false });
+    expect(candidates.get('pi:peer-dialogue')).toMatchObject({ hidden: null, dialogue: true, groupKey: 'dialogue' });
+    expect(candidates.get('pi:local-copy')).toMatchObject({ hidden: 'cindy', dialogue: true });
+    expect(merged.sessions.get('pi:peer-dialogue')?.dialogue).toBe(true);
+    expect(candidates.get('pi:peer-bot')?.hidden).toBe('cindy');
+    expect(candidates.get('claude:cc-peer-dialogue')).toMatchObject({ hidden: null, dialogue: true });
+    expect(candidates.get('claude:cc-unattributed')?.hidden).toBe('cindy');
+    expect(merged.result.hiddenCounts.cindy).toBe(3);
+  });
+
+  it.each(['\n', '\r\n'])('keeps handwritten Pi Markdown across editions and native reopen with %j line endings', async (newline) => {
+    const heading = '# AGENTS.md instructions';
+    const markdown = [heading, '', '项目笔记：保留原文。'].join(newline);
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    const entry = (id: string, parentId: string, role: string, content: unknown) => ({
+      type: 'message', id, parentId, timestamp: '2026-12-01T10:00:03Z', message: { role, content },
+    });
+    const source = await put('Library/Application Support/CindyGlobal/pi-agent-home/sessions/notes.jsonl', [
+      ...piTask('peer-notes', project(), '第一段'),
+      entry('heading', 'a', 'user', heading),
+      entry('context', 'heading', 'user', heading + ' for C:\\project\n\n<INSTRUCTIONS>context</INSTRUCTIONS>'),
+      entry('instructions', 'context', 'user', heading + '\n\n<INSTRUCTIONS>context</INSTRUCTIONS>'),
+      entry('env', 'instructions', 'user', '<environment_context>context</environment_context>'),
+      entry('notes', 'env', 'user', newline === '\n' ? markdown : [{ type: 'text', text: injected(markdown) }]),
+      entry('reply', 'notes', 'assistant', [{ type: 'text', text: '已记录' }]),
+      entry('photo', 'reply', 'user', [
+        { type: 'text', text: '附图\n\n[客户端说明] 测试环境' },
+        { type: 'image', mimeType: 'image/png', data: png },
+      ]),
+      entry('end', 'photo', 'assistant', [{ type: 'text', text: '已收到' }]),
+    ]);
+    onTestFinished(() => rm(source));
+    const original = await readFile(source, 'utf8');
+    const listed = await piAdapter.list(scanContext());
+    const task = listed.sessions.find((session) => session.peerEdition && session.sourceSessionId === 'peer-notes')!;
+    const copy = path.join(home, 'imported-notes.jsonl');
+    onTestFinished(() => rm(copy, { force: true }));
+    const ctx = { cindySessionId: 'imported-notes', pathFor: () => copy };
+    const native = await piAdapter.materialize!(task, ctx);
+    expect(native).not.toBeNull();
+    expect(await piAdapter.verify!({ sdkSessionId: copy }, task)).toEqual({ ok: true });
+    for (const session of [task, { ...task, locator: JSON.stringify({ file: copy }) }]) {
+      const messages: NormalizedMessage[] = [];
+      for await (const message of piAdapter.read(session, ctx)) messages.push(message);
+      expect(brief(messages)).toEqual(['user:第一段', 'assistant:done', 'user:' + markdown, 'assistant:已记录', 'user:附图', 'assistant:已收到']);
+      expect(messages[4].images).toEqual([{ mimeType: 'image/png', base64Data: png }]);
+    }
+    expect((await readFile(copy, 'utf8')).split('\n').slice(1)).toEqual(original.split('\n').slice(1));
+    expect(await readFile(source, 'utf8')).toBe(original);
+  });
+
+  it('lists Codex tasks from the other edition and replaces its provider tag on import', async () => {
+    const threadId = '019dcd5a-6e54-7960-95e0-0000000000aa';
+    const peerHome = path.join(peerUserData(), 'codex-home');
+    const ownHome = path.join(ownUserData(), 'codex-home');
+    const peerRollout = await put(`Library/Application Support/CindyGlobal/codex-home/sessions/rollout-2026-11-12T10-00-00-${threadId}.jsonl`, [
+      { type: 'session_meta', payload: { id: threadId, cwd: project(), source: 'vscode', model_provider: 'cindy_custom_peer' } },
+      { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: injected('fix the login bug') }] } },
+    ]);
+    const peerDb = new Database(path.join(peerHome, 'state_5.sqlite'));
+    peerDb.exec('CREATE TABLE threads (id TEXT, cwd TEXT, thread_source TEXT, source TEXT, title TEXT, rollout_path TEXT, updated_at INTEGER)');
+    peerDb.prepare('INSERT INTO threads VALUES (?,?,?,?,?,?,?)').run(threadId, project(), null, 'vscode', injected('fix the login bug'), peerRollout, 1000);
+    peerDb.close();
+    const ownRollout = await put(`Library/Application Support/Cindy/codex-home/sessions/rollout-2026-11-12T10-00-00-${threadId}.jsonl`, [
+      { type: 'session_meta', payload: { id: threadId, cwd: project(), source: 'vscode', model_provider: 'cindy_custom_peer' } },
+    ]);
+    const ownDb = new Database(path.join(ownHome, 'state_5.sqlite'));
+    ownDb.exec('CREATE TABLE threads (id TEXT, rollout_path TEXT, model_provider TEXT)');
+    ownDb.prepare('INSERT INTO threads VALUES (?,?,?)').run(threadId, ownRollout, 'cindy_custom_peer');
+    const providerTag = () => (ownDb.prepare('SELECT model_provider AS tag FROM threads WHERE id = ?').get(threadId) as { tag: string }).tag;
+    const spies = [
+      vi.spyOn(codexSessions, 'discoverExternalCodexHomesSync').mockReturnValue([]),
+      vi.spyOn(codexSessions, 'getDesktopCodexHome').mockReturnValue(ownHome),
+      vi.spyOn(desktopRuntime, 'modelProvider').mockResolvedValue('cindy_gateway'),
+    ];
+    try {
+      const listed = await codexAdapter.list(scanContext());
+      const found = listed.sessions.find((s) => s.sourceSessionId === threadId)!;
+      expect(found).toMatchObject({ peerEdition: true, cwd: project(), title: 'fix the login bug' });
+      expect(found.ranByCindy).toBeUndefined();
+      expect(found.conversationOnly).toBe(true);
+      const locator = JSON.parse(found.locator) as Record<string, unknown>;
+      expect(locator).toMatchObject({ peerEdition: true, home: await realpath(peerHome) });
+
+      const stale = { ...found, conversationOnly: undefined };
+      expect(await codexAdapter.materialize!(stale, { cindySessionId: 'x' })).toBeNull();
+      expect(providerTag()).toBe('cindy_custom_peer');
+      ownDb.exec('DELETE FROM threads');
+      const fileOnly = await codexAdapter.list(scanContext());
+      expect(fileOnly.sessions.find((s) => s.sourceSessionId === threadId)?.conversationOnly).toBe(true);
+      await rm(ownRollout);
+      const fresh = (await codexAdapter.list(scanContext())).sessions.find((s) => s.sourceSessionId === threadId)!;
+      expect(fresh.conversationOnly).toBeUndefined();
+      const place = vi.spyOn(codexSessions, 'importSharedCodexThread').mockImplementation(async () => {
+        ownDb.prepare('INSERT INTO threads VALUES (?,?,?)').run(threadId, ownRollout, 'cindy_custom_peer');
+        return { rolloutPath: ownRollout, rolloutWritten: true, stateWritten: true, previousState: null, statePresent: true };
+      });
+      onTestFinished(() => place.mockRestore());
+      const sameEdition = { ...fresh, locator: JSON.stringify({ ...locator, peerEdition: undefined }) };
+      await codexAdapter.materialize!(sameEdition, { cindySessionId: 'x' });
+      expect(providerTag()).toBe('cindy_custom_peer');
+      ownDb.exec('DELETE FROM threads');
+      await codexAdapter.materialize!(fresh, { cindySessionId: 'x' });
+      expect(providerTag()).toBe('cindy_gateway');
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+      ownDb.close();
+    }
+  });
+});
+
+describe('tasks another identity ran in this Cindy edition', () => {
+  const profile = () => path.join(home, 'SharedProfile', 'Cindy');
+  const profileScan = () => ({ homeDir: home, cindyUserDataDir: profile(), peerEditionUserDataDirs: [] });
+
+  it('keeps their Pi tasks behind the Cindy-run filter and treats tasks of the active identity as already present', async () => {
+    const ownSessions = 'SharedProfile/Cindy/pi-agent-home/sessions';
+    const otherDialogue = path.join(profile(), 'owners', 'other', 'dialogues', '2026-12', 'chat-9');
+    await put(`${ownSessions}/mine.jsonl`, piTask('active-identity-task', project(), 'already mine'));
+    await put(`${ownSessions}/theirs.jsonl`, piTask('other-identity-task', project(), 'draft the offer letter'));
+    await put(`${ownSessions}/theirs-chat.jsonl`, piTask('other-identity-chat', otherDialogue, 'summarise the meeting'));
+
+    const listed = await piAdapter.list(profileScan());
+    const own = listed.sessions.filter((s) => ['active-identity-task', 'other-identity-task', 'other-identity-chat'].includes(s.sourceSessionId));
+    expect(own).toHaveLength(3);
+    expect(own.every((s) => s.ranByCindy === true && s.peerEdition === undefined)).toBe(true);
+
+    const merged = mergeScannedSessions({
+      settled: [{ adapter: { id: 'pi', label: 'Pi' }, result: { sessions: own, internalCount: 0 }, error: null }],
+      existing: { imported: new Set(['pi:active-identity-task']), nativeDeleted: new Set() },
+      env: {
+        ...defaultClassifyEnv({
+          appDataDir: path.dirname(profile()),
+          dialogueRoots: [path.join(profile(), 'owners', 'active', 'dialogues')],
+          ownEditionDir: profile(),
+        }),
+        homeDir: home,
+        tempRoots: [],
+      },
+    });
+    const candidates = new Map(merged.result.candidates.map((c) => [c.key, c]));
+    expect([...candidates.keys()].sort()).toEqual(['pi:other-identity-chat', 'pi:other-identity-task']);
+    expect(candidates.get('pi:other-identity-task')).toMatchObject({ hidden: 'cindy', dialogue: false, title: 'draft the offer letter' });
+    expect(candidates.get('pi:other-identity-chat')).toMatchObject({ hidden: 'cindy', dialogue: true, groupKey: 'dialogue' });
+    expect(merged.result.hiddenCounts).toMatchObject({ cindy: 2, imported: 1 });
+  });
+
+  it('lists their Codex tasks as Cindy-run and marks them to import the conversation without the shared thread', async () => {
+    const sharedThread = '019dcd5a-6e54-7960-95e0-0000000000bb';
+    const alsoExternal = '019dcd5a-6e54-7960-95e0-0000000000cc';
+    const ownHome = path.join(profile(), 'codex-home');
+    const externalHome = path.join(home, 'terminal-codex');
+    const rollout = (threadId: string, request: string) => [
+      { type: 'session_meta', payload: { id: threadId, cwd: project(), source: 'vscode', model_provider: 'cindy_gateway' } },
+      { type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: request }] } },
+      { type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'on it' }] } },
+    ];
+    const rolloutName = (threadId: string) => `rollout-2026-11-12T10-00-00-${threadId}.jsonl`;
+    const ownShared = await put(`SharedProfile/Cindy/codex-home/sessions/2026/11/12/${rolloutName(sharedThread)}`, rollout(sharedThread, 'review the contract'));
+    const ownCopy = await put(`SharedProfile/Cindy/codex-home/sessions/${rolloutName(alsoExternal)}`, rollout(alsoExternal, 'continued inside Cindy'));
+    const external = await put(`terminal-codex/sessions/2026/11/12/${rolloutName(alsoExternal)}`, rollout(alsoExternal, 'started in the terminal'));
+    const threadTable = 'CREATE TABLE threads (id TEXT, cwd TEXT, thread_source TEXT, source TEXT, title TEXT, rollout_path TEXT, updated_at INTEGER, model_provider TEXT)';
+    const ownDb = new Database(path.join(ownHome, 'state_5.sqlite'));
+    ownDb.exec(threadTable);
+    ownDb.prepare('INSERT INTO threads VALUES (?,?,?,?,?,?,?,?)').run(sharedThread, project(), null, 'vscode', 'review the contract', ownShared, 1000, 'cindy_gateway');
+    ownDb.prepare('INSERT INTO threads VALUES (?,?,?,?,?,?,?,?)').run(alsoExternal, project(), null, 'vscode', 'continued inside Cindy', ownCopy, 9000, 'cindy_gateway');
+    const externalDb = new Database(path.join(externalHome, 'state_5.sqlite'));
+    externalDb.exec(threadTable);
+    externalDb.prepare('INSERT INTO threads VALUES (?,?,?,?,?,?,?,?)').run(alsoExternal, project(), null, 'vscode', 'started in the terminal', external, 2000, 'openai');
+    externalDb.close();
+    const ownRows = () => ownDb.prepare('SELECT id, cwd, rollout_path, model_provider FROM threads ORDER BY id').all();
+    const before = ownRows();
+    const spies = [
+      vi.spyOn(codexSessions, 'discoverExternalCodexHomesSync').mockReturnValue([externalHome]),
+      vi.spyOn(codexSessions, 'getDesktopCodexHome').mockReturnValue(ownHome),
+      vi.spyOn(desktopRuntime, 'modelProvider').mockResolvedValue('cindy_openai'),
+    ];
+    try {
+      const listed = await codexAdapter.list(profileScan());
+      const shared = listed.sessions.find((s) => s.sourceSessionId === sharedThread)!;
+      expect(shared).toMatchObject({ ranByCindy: true, conversationOnly: true, cwd: project(), title: 'review the contract' });
+      expect(JSON.parse(shared.locator)).toMatchObject({ home: ownHome });
+      const terminal = listed.sessions.find((s) => s.sourceSessionId === alsoExternal)!;
+      expect(terminal).toMatchObject({ title: 'started in the terminal' });
+      expect(terminal.ranByCindy).toBeUndefined();
+      expect(terminal.conversationOnly).toBe(true);
+      expect(JSON.parse(terminal.locator)).toMatchObject({ home: externalHome });
+
+      const texts: unknown[] = [];
+      for await (const message of codexAdapter.read(shared, { cindySessionId: 'x' })) texts.push(message.content);
+      expect(texts).toEqual(['review the contract', 'on it']);
+      expect(ownRows()).toEqual(before);
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+      ownDb.close();
+    }
+  });
+
+  it('expands Pi settings.json backslash tilde sessionDir on win32 without altering ~name or POSIX behavior', async () => {
+    const makeSession = (id: string, prompt: string) => [
+      { type: 'session', id, version: 3, cwd: project(), timestamp: '2026-12-01T10:00:00Z' },
+      { type: 'message', id: 'm1', parentId: null, timestamp: '2026-12-01T10:00:01Z', message: { role: 'user', content: prompt } },
+    ];
+    await put('custom-pi-sessions/s1.jsonl', makeSession('pi-tilde-custom', 'from custom'));
+    const backslashDir = path.resolve(`${home}\\custom-pi-sessions`);
+    await mkdir(backslashDir, { recursive: true });
+    onTestFinished(() => rm(backslashDir, { recursive: true, force: true }));
+    await writeFile(path.join(backslashDir, 's1.jsonl'), makeSession('pi-tilde-custom', 'from custom').map((l) => JSON.stringify(l)).join('\n') + '\n');
+    await put('root-tilde-session.jsonl', makeSession('pi-tilde-root', 'from home root'));
+    await put('.pi/agent/~other/s2.jsonl', makeSession('pi-tilde-named', 'from named'));
+
+    const winSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+    try {
+      await put('.pi/agent/settings.json', JSON.stringify({ sessionDir: '~\\custom-pi-sessions' }));
+      const winBackslash = await piAdapter.list({ homeDir: home, cindyUserDataDir: null });
+      expect(winBackslash.sessions.map((s) => s.sourceSessionId)).toContain('pi-tilde-custom');
+
+      await put('.pi/agent/settings.json', JSON.stringify({ sessionDir: '~/custom-pi-sessions' }));
+      const winForward = await piAdapter.list({ homeDir: home, cindyUserDataDir: null });
+      expect(winForward.sessions.map((s) => s.sourceSessionId)).toContain('pi-tilde-custom');
+
+      await put('.pi/agent/settings.json', JSON.stringify({ sessionDir: '~' }));
+      const winBare = await piAdapter.list({ homeDir: home, cindyUserDataDir: null });
+      expect(winBare.sessions.map((s) => s.sourceSessionId)).toContain('pi-tilde-root');
+
+      await put('.pi/agent/settings.json', JSON.stringify({ sessionDir: '~other' }));
+      const winNamed = await piAdapter.list({ homeDir: home, cindyUserDataDir: null });
+      expect(winNamed.sessions.map((s) => s.sourceSessionId)).toContain('pi-tilde-named');
+    } finally {
+      winSpy.mockRestore();
+    }
+
+    for (const platform of ['darwin', 'linux'] as const) {
+      const posixSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue(platform);
+      try {
+        await put('.pi/agent/settings.json', JSON.stringify({ sessionDir: '~\\custom-pi-sessions' }));
+        const posixBackslash = await piAdapter.list({ homeDir: home, cindyUserDataDir: null });
+        expect(posixBackslash.sessions.map((s) => s.sourceSessionId)).not.toContain('pi-tilde-custom');
+
+        await put('.pi/agent/settings.json', JSON.stringify({ sessionDir: '~/custom-pi-sessions' }));
+        const posixForward = await piAdapter.list({ homeDir: home, cindyUserDataDir: null });
+        expect(posixForward.sessions.map((s) => s.sourceSessionId)).toContain('pi-tilde-custom');
+      } finally {
+        posixSpy.mockRestore();
+      }
     }
   });
 });

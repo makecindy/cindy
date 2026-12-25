@@ -1,25 +1,18 @@
 import type { ScheduleTemplate, TemplateCategory } from './types.js';
 
-/**
- * 内置自动化模板。
- *
- * 本文件的中文文案是唯一正本：desktop renderer 通过
- * `apps/desktop/src/renderer/i18n/locales/<locale>/common.json` 的
- * `scheduler.builtinTemplates` 块做多语言覆盖（zh-CN 块必须与这里逐字一致，
- * 由 desktop 侧 schedulerTemplateLocalization 测试锁死）；mobile 经
- * `maker:schedule:list-templates` 拿到的仍是这里的中文正本。
- *
- * 选题原则（2026-07-22 与产品确认）：
- * - 数据来源只限工作目录/仓库（agent 本来就有权限的范围）和公开 Web；
- *   绝不周期性读取用户私人账号数据（邮箱、IM、日程）——那类任务每次运行
- *   都消耗用户 token 并把隐私数据喂进定时任务，不作为官方推荐。
- * - 产出必须是可交付物（报告 / 草稿 / PR），不是提醒。
- * - 兼顾开发与非开发办公场景。
- * - 每个分类固定 2 条：desktop 模板网格是两列，超过 2 条会折行（2026-07-24）。
- */
-
-const DEFAULT_TIMEZONE = 'Asia/Shanghai';
 const DEFAULT_NOTIFY = { desktop: true, feishu: false } as const;
+
+export function resolveSystemTimezone(): string {
+  try {
+    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (typeof timeZone === 'string' && timeZone.trim()) {
+      return timeZone.trim();
+    }
+  } catch {
+    return 'UTC';
+  }
+  return 'UTC';
+}
 
 export const TEMPLATE_CATEGORIES: TemplateCategory[] = [
   { id: 'dev-automation', name: '开发自动化', order: 1 },
@@ -42,7 +35,6 @@ export const BUILTIN_TEMPLATES: ScheduleTemplate[] = [
 - 按仓库工作流交付修复（如创建分支并开 PR），不要直接改动主分支
 - 无法安全修复的失败项，输出失败原因、疑点文件和建议的排查步骤`,
     cronExpr: '0 2 * * *',
-    timezone: DEFAULT_TIMEZONE,
     recurring: true,
     agentKind: 'claude-code',
     useWorktree: true,
@@ -62,7 +54,6 @@ export const BUILTIN_TEMPLATES: ScheduleTemplate[] = [
 - 只报告有证据支撑的问题，说明失败场景，不要凭风格偏好挑刺
 - 除非用户明确授权，只输出审查结论，不要直接在 PR 上留言或改动代码`,
     cronExpr: '0 10 * * 1-5',
-    timezone: DEFAULT_TIMEZONE,
     recurring: true,
     agentKind: 'claude-code',
     useWorktree: false,
@@ -82,7 +73,6 @@ export const BUILTIN_TEMPLATES: ScheduleTemplate[] = [
 - 对每条动态给出一句"为什么值得关注"的判断，而不是罗列链接
 - 信息不足或来源存疑时如实说明，不要臆造`,
     cronExpr: '0 9 * * 1-5',
-    timezone: DEFAULT_TIMEZONE,
     recurring: true,
     agentKind: 'claude-code',
     useWorktree: false,
@@ -111,7 +101,6 @@ export const BUILTIN_TEMPLATES: ScheduleTemplate[] = [
 - 对每条重要动态给出"对我们意味着什么"的分析和建议
 - 没有实质动态时如实说明，不要凑数`,
     cronExpr: '0 9 * * 1',
-    timezone: DEFAULT_TIMEZONE,
     recurring: true,
     agentKind: 'claude-code',
     useWorktree: false,
@@ -140,7 +129,6 @@ export const BUILTIN_TEMPLATES: ScheduleTemplate[] = [
 - 区分实质进展和例行事务，突出有价值的产出
 - 材料不足以判断的部分留出占位并说明，方便用户补充`,
     cronExpr: '0 16 * * 5',
-    timezone: DEFAULT_TIMEZONE,
     recurring: true,
     agentKind: 'claude-code',
     useWorktree: false,
@@ -159,7 +147,6 @@ export const BUILTIN_TEMPLATES: ScheduleTemplate[] = [
 - 按"建议更新 / 建议合并 / 建议删除"分类，给出修订建议清单
 - 只输出体检报告，不要直接修改文档`,
     cronExpr: '0 10 1 * *',
-    timezone: DEFAULT_TIMEZONE,
     recurring: true,
     agentKind: 'claude-code',
     useWorktree: false,

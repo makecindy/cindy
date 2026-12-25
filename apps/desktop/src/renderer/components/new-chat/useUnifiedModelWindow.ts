@@ -65,8 +65,6 @@ export function useUnifiedModelWindow({ enabled, sections, scrollRef, listRef, s
   }, [items]);
   const rangeExtractor = useCallback((range: Range) => {
     const indexes = defaultRangeExtractor(range);
-    // Scrolling must not remove an active DOM focus or the configuration portal's anchor.
-    // Keep one fallback Tab stop for viewports filled with disabled rows.
     for (const index of [focusedIndex, flyIndex, firstSelectableIndex]) {
       if (index !== undefined && index >= 0 && !indexes.includes(index)) indexes.push(index);
     }
@@ -115,6 +113,15 @@ export function useUnifiedModelWindow({ enabled, sections, scrollRef, listRef, s
     return item?.isConnected ? item.querySelector<HTMLElement>(ROW_ROOT_SELECTOR) : undefined;
   }
 
+  function visibleRowElement(key: string | undefined) {
+    const row = key ? rowElement(key) : undefined;
+    const scroll = scrollRef.current;
+    if (!row || !scroll) return;
+    const rect = row.getBoundingClientRect();
+    const viewport = scroll.getBoundingClientRect();
+    return rect.bottom > viewport.top && rect.top < viewport.bottom ? row : undefined;
+  }
+
   useLayoutEffect(() => {
     if (!enabled) {
       pendingFocus.current = null;
@@ -131,7 +138,7 @@ export function useUnifiedModelWindow({ enabled, sections, scrollRef, listRef, s
     if (focusedKey !== null && focusedIndex === undefined) {
       setFocusedKey(null);
       if (document.activeElement === document.body) {
-        const replacement = (visibleEntryKey ? rowElement(visibleEntryKey) : undefined) ?? listRef.current;
+        const replacement = visibleRowElement(visibleEntryKey) ?? listRef.current;
         replacement?.focus({ preventScroll: true });
       }
     }

@@ -1,21 +1,14 @@
-/* SendDeliveryTip — 发送键上的「排队 / 插话」提示（DESIGN.md §14.6）。
-   两种模式下提示都是深底：次级文字、行高亮、键帽底色都由 --tooltip-text 按比例混出，
-   不引入新的颜色值。圆角按 §5：容器 12px（rounded-xl），行与对调按钮 8px，键帽 4px。 */
-
 div.send-delivery-tip {
   display: flex;
   align-items: center;
-  /* 窄窗口加长文案时不超出窗口：说明文字先省略，名称与快捷键保持完整。 */
   max-width: var(--radix-popover-content-available-width);
   line-height: 18px;
   user-select: none;
-  /* Dark 下提示底与页面几乎同色；与用量图表提示一样，加一圈由文字色混出的细线。 */
   box-shadow:
     inset 0 0 0 1px color-mix(in srgb, var(--tooltip-text) 10%, transparent),
     var(--shadow-menu);
 }
 
-/* 提示与发送键之间有 6px 空隙：补一条看不见的桥，鼠标移上来时不会中途关闭。 */
 div.send-delivery-tip::after {
   content: '';
   position: absolute;
@@ -31,7 +24,6 @@ div.send-delivery-tip::after {
   min-width: 0;
 }
 
-/* 一块高亮在两行之间滑动：停在下面一行（默认方式）或滑到上面一行（另一种方式）。 */
 .send-delivery-glide {
   position: absolute;
   top: 0;
@@ -80,7 +72,6 @@ div.send-delivery-tip::after {
   white-space: nowrap;
 }
 
-/* 说明与「设为默认 / 已设为默认」叠在同一格里淡入淡出，行宽不跳。 */
 .send-delivery-hint {
   display: grid;
   min-width: 0;
@@ -143,7 +134,6 @@ div.send-delivery-tip::after {
   color: color-mix(in srgb, var(--tooltip-text) 90%, transparent);
 }
 
-/* 对调：放在最左边，鼠标从发送键上来走的是右侧，路径上碰不到它。 */
 .send-delivery-swap {
   flex: none;
   display: grid;
@@ -171,7 +161,6 @@ div.send-delivery-tip::after {
   background: color-mix(in srgb, var(--tooltip-text) 10%, transparent);
 }
 
-/* 指向对调时，两行微微靠拢，预告它们会交换。 */
 .send-delivery-tip[data-preview] .send-delivery-row[data-row='alternate'] {
   transform: translateY(2px);
 }
@@ -180,7 +169,6 @@ div.send-delivery-tip::after {
   transform: translateY(-2px);
 }
 
-/* 触屏长按打开时：行高放大到好点的尺寸，不显示快捷键。 */
 .send-delivery-tip[data-touch] .send-delivery-row {
   height: 40px;
   padding: 0 var(--space-3);

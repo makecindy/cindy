@@ -1,12 +1,3 @@
-/**
- * 本地 SQLite 数据库只读空间与页内碎片诊断 CLI。
- *
- * 以 `readonly: true` 打开目标库，直接输出 `page_count`、`freelist_count` 与 `dbstat` 实测未用空间；
- * 不写入任何业务数据，不挂载触发器，也不主动触发 WAL checkpoint。
- *
- * 用法：
- *   pnpm --filter desktop run db:inspect -- --db "<path/to/cindy-xxx.db>" [--top 10]
- */
 import path from 'node:path';
 
 import { inspectDatabaseFragmentation } from '../src/main/localDb/dbFragmentationDiagnostics.js';

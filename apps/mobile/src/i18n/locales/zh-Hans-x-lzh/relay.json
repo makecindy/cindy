@@ -10,7 +10,13 @@
     "refused": "Agent-Net 拒此机，今姑不用 Agent-Net 连线。重新加入，则复连 Agent-Net。",
     "rejoin": "重新加入 Agent-Net",
     "rejoining": "正重新加入 Agent-Net…",
-    "rejoinFailed": "未能重新加入 Agent-Net，请察网络，再试一次。"
+    "rejoinFailed": "未能重新加入 Agent-Net，请察网络，再试一次。",
+    "refusedNeedsApproval": "此机之 Agent-Net 身分与云籍不符，今暂退 Device Link，余启 Agent-Net 者皆不得连。可试下方重入；若须先除籍，请于他器「我的设备」中除之，再归此重入。",
+    "refusedRejoinRequiresRemoval": "云端尚存此机旧籍。请先于他器「我的设备」中移除此机，再归此点「重新加入 Agent-Net」。",
+    "bannerTitle": "Agent-Net 身分未验",
+    "bannerHint": "他器或拒连线，往设定重新加入 Agent-Net",
+    "bannerNeedsApprovalHint": "与云籍不符，往设定重入或先除旧籍",
+    "openSettings": "往设定"
   },
   "settings": {
     "sectionTitle": "中继",
@@ -71,7 +77,7 @@
     "rateLimited": "尝试过频，请稍后再试。",
     "rejected": "机上已拒此番加入。",
     "expired": "候许逾时，请于机上重生分享之链接。",
-    "ownerMismatch": "中继所回之凭证非分享链接中之主人所签，或连至他人伪造之中继，已止加入。",
+    "ownerMismatch": "中继所回之凭证非分享链接中之分享者所签，或连至他人伪造之中继，已止加入。",
     "failed": "未能入中继，请稍后再试。",
     "saveFailed": "已得其许，然中继凭证未能存于此手机。请于机上重生分享之链接后再试。",
     "credentialUnavailable": "此手机无可用之中继凭证。请重入，或于规制中归官方中继。",

@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
 import companion from '../companion-composer/ui-page.mjs';
 
-// Browser-tier regression: the real ChatInput hid plugin actions with a long model at
-// 400px; the original model-only scenarios cannot measure plugin reachability or clipping.
 const stubs = { ...companion.stubs };
 delete stubs['src/renderer/components/new-chat/ExtraDirsButton'];
 delete stubs['src/renderer/components/new-chat/PermissionSelector'];

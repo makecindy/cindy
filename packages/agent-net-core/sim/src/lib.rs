@@ -1,6 +1,3 @@
-//! 确定性网络模拟器。时间是虚拟的，随机数来自种子：同一个种子每次跑出完全相同的结果，
-//! 任何失败都能用种子复现。
-
 #[cfg(feature = "kcp")]
 pub mod fec;
 #[cfg(feature = "kcp")]
@@ -15,10 +12,8 @@ use std::collections::BinaryHeap;
 
 use agent_net_core::{BandwidthShare, Config, Connection};
 
-/// 对比数据必须记录网络模型版本；v2 的突发日程不受发包数量影响。
 pub const NETWORK_MODEL: &str = "independent-burst-calendar-v2";
 
-/// SplitMix64：简单、快、可复现，这里不需要密码学强度。
 #[derive(Clone)]
 pub struct Rng(u64);
 
@@ -48,43 +43,28 @@ impl Rng {
     }
 }
 
-/// 单向链路。
 #[derive(Clone, Debug, Default)]
 pub struct LinkProfile {
-    /// 0 表示不限速。
     pub bits_per_second: u64,
     pub delay_us: u64,
     pub jitter_us: u64,
     pub loss: f64,
-    /// 突发丢包：平均每隔 `burst_every_us` 出现一次，平均持续 `burst_len_us`，期间每个包有 `burst_loss` 的概率丢失。
-    /// 按时间而不是按包数计算：真实网络的突发是一段时间，和这段时间里发了多少包无关。
     pub burst_every_us: u64,
     pub burst_len_us: u64,
     pub burst_loss: f64,
     pub duplicate: f64,
     pub reorder: f64,
     pub reorder_extra_us: u64,
-    /// 瓶颈队列能排多久，超过就丢包。
     pub queue_us: u64,
-    /// 断网时段 `[开始, 结束)`。
     pub outages: Vec<(u64, u64)>,
-    /// 配额限速：每个时间窗最多放行这么多字节，用完后整段丢弃，下个窗口再恢复。没有队列，RTT 也不变。
     pub quota_bytes: u64,
     pub quota_window_us: u64,
-    /// 路径延迟整体漂移：大部分时间多 `wander_us`，每个周期只有开头十六分之一的时间回到 `delay_us`。
-    /// 真实公网的往返时间常年停在高位，10 秒窗口里的最低值只是偶尔碰到一次，不代表现在的路径。
     pub wander_us: u64,
     pub wander_period_us: u64,
-    /// 令牌桶限速：按这个速率攒令牌，超出的包直接丢弃。云主机的带宽上限常常是这样，
-    /// 实测 aotu-dev 持续约 708 KB/s，另有约 600 KB 的初始突发。
     pub bucket_bytes_per_second: u64,
     pub bucket_depth_bytes: u64,
-    /// 线路卡一下：每隔 `stall_every_us` 卡 `stall_us`，这段时间到的包压到结束时一起送到，一个不丢。
-    /// Wi-Fi 重传和换信道时就是这样，发送方会以为全丢了。
     pub stall_every_us: u64,
     pub stall_us: u64,
-    /// 抖动不打乱先后：一个包被耽搁时，后面的包也要等它（Wi-Fi 聚合、经 TCP 中转时就是这样）。
-    /// 连续发包时几乎每个包都会碰上最近一段时间里最大的那次耽搁，稀疏的包却碰不上。
     pub jitter_fifo: bool,
 }
 
@@ -105,7 +85,6 @@ pub struct Link {
 impl Link {
     pub fn new(profile: LinkProfile, seed: u64) -> Self {
         let bucket_tokens = profile.bucket_depth_bytes;
-        // 保留首段逐包损伤的旧随机序列，突发日程使用独立流，避免发包量改变时段。
         let mut packet_rng = Rng::new(seed);
         if profile.burst_every_us > 0 {
             packet_rng.below(2 * profile.burst_every_us);
@@ -130,7 +109,6 @@ impl Link {
         self.profile.delay_us
     }
 
-    /// 返回这个包的到达时间，丢包时为空。
     pub fn transmit(&mut self, now_us: u64, size: usize) -> ([u64; 2], usize) {
         while self.burst_end != 0 && self.burst_end <= now_us {
             self.schedule_burst(self.burst_end);
@@ -198,7 +176,6 @@ impl Link {
     }
 }
 
-/// 让模拟器能驱动不同的实现，KCP 对比也走这个接口。
 pub trait Peer {
     fn write(&mut self, now_us: u64, data: &[u8]) -> usize;
     fn read(&mut self, now_us: u64, out: &mut [u8]) -> usize;
@@ -214,7 +191,6 @@ pub trait Peer {
     fn stats(&self) -> Option<agent_net_core::Stats> {
         None
     }
-    /// 加密连接握手完成、开始传数据的时刻。没有握手的实现是 `None`。
     fn established_at(&self) -> Option<u64> {
         None
     }
@@ -223,7 +199,6 @@ pub trait Peer {
 pub struct CorePeer {
     pub connection: Connection,
     buffer: Vec<u8>,
-    /// 每一步校验内部账目。测 CPU 性能时关掉，否则测到的是校验本身。
     pub check_invariants: bool,
 }
 
@@ -232,15 +207,12 @@ impl CorePeer {
         Self::new_at(config, 0)
     }
 
-    /// 在 `created_us` 时刻建好的连接，配合 [`Shifted`] 模拟时钟不从 0 开始的真实设备。
     pub fn new_at(config: Config, created_us: u64) -> Self {
         let size = config.max_packet_size;
         Self { connection: Connection::new(config, created_us), buffer: vec![0; size], check_invariants: true }
     }
 }
 
-/// 把传给端点的时间整体平移 `offset_us`。真实设备用系统时钟，连接建好时时钟早已不是 0；
-/// 核心的行为只能依赖时间差，平移以后每一步都应该和从 0 开始完全一样。
 pub struct Shifted<P> {
     pub peer: P,
     pub offset_us: u64,
@@ -290,7 +262,6 @@ impl Peer for CorePeer {
         self.connection.recv(now_us, out)
     }
     fn input(&mut self, now_us: u64, packet: &[u8]) {
-        // 模拟器里的包都是真实对端发的，被拒绝说明实现自己有问题。
         if let Err(error) = self.connection.on_packet(now_us, packet) {
             let head = &packet[..packet.len().min(48)];
             assert!(self.connection.is_dead(), "valid packet rejected: {error:?}, {} bytes: {head:02x?}", packet.len());
@@ -329,13 +300,9 @@ pub struct Workload {
     pub a_to_b_bytes: u64,
     pub b_to_a_bytes: u64,
     pub write_chunk: usize,
-    /// 接收方的读取节奏：每隔这么久最多读 `read_bytes`。0 表示有数据就读。
     pub read_interval_us: u64,
     pub read_bytes: usize,
-    /// 这段时间内接收方完全不读。
     pub read_pause: Option<(u64, u64)>,
-    /// 传输途中这么久没有任何新数据送达，就判定卡死。判据是“有没有进展”，不是“多久传完”：
-    /// 慢不等于卡死，用总时限衡量只会掩盖问题或误报。吞吐好坏由 compare 对比。
     pub stall_limit_us: u64,
     pub time_limit_us: u64,
 }
@@ -359,22 +326,16 @@ impl Default for Workload {
 pub struct Outcome {
     pub finished: bool,
     pub finish_us: u64,
-    /// 第一处违反不变量的描述。
     pub violation: Option<String>,
     pub wire_bytes: u64,
     pub packets: u64,
     pub peak_buffered: usize,
-    /// 全过程的哈希，用来确认同一种子的结果完全一致。
     pub trace: u64,
     pub steps: u64,
-    /// 处理完当前时刻后，下次唤醒仍不晚于当前时刻的次数。大于 0 表示端点在空转，真机上就是 CPU 打满。
     pub spurious_wakes: u64,
-    /// 结束时两端的状态，排查失败种子用。
     pub final_states: [String; 2],
     pub final_stats: [Option<agent_net_core::Stats>; 2],
-    /// 两端握手完成的时刻，见 `Peer::established_at`。
     pub established_at: [Option<u64>; 2],
-    /// 两端各自发出的最长的包，字节。
     pub largest_packet: [usize; 2],
 }
 
@@ -392,7 +353,6 @@ struct Side<P> {
     expect: u64,
     delivered: u64,
     incoming_stream: u64,
-    /// 已生成、还没被写入的数据。发送缓冲满时不能每一步都重新生成，否则模拟器自己就成了最慢的部分。
     pending: Vec<u8>,
     pending_offset: usize,
 }
@@ -401,7 +361,6 @@ fn mix(trace: &mut u64, value: u64) {
     *trace = (*trace ^ value).wrapping_mul(0x0000_0100_0000_01B3);
 }
 
-/// 驱动两个端点传完工作量。每个到达的字节都和发送内容逐一核对。
 pub fn run<P: Peer>(a: P, b: P, a_link: LinkProfile, b_link: LinkProfile, workload: &Workload, seed: u64) -> Outcome {
     let mut sides = [
         Side {
@@ -606,7 +565,6 @@ impl LatencyReport {
     }
 }
 
-/// 交互负载：A 每隔固定时间发一条短消息，统计每条到达 B 的单向延迟。
 pub fn run_interactive<P: Peer>(
     mut a: P,
     mut b: P,
@@ -689,7 +647,6 @@ pub fn run_interactive<P: Peer>(
     report
 }
 
-/// 一个随机测试场景：网络条件、连接配置和工作量都由种子决定。
 #[derive(Clone, Debug)]
 pub struct Case {
     pub seed: u64,
@@ -725,7 +682,6 @@ pub(crate) fn random_link(rng: &mut Rng, outages: &[(u64, u64)]) -> LinkProfile 
         bucket_depth_bytes: rng.pick(&[20_000, 200_000, 600_000]),
         stall_every_us: 0,
         stall_us: 0,
-        // 不抽随机数：已有种子的线路保持不变。
         jitter_fifo: false,
     }
 }
@@ -734,7 +690,6 @@ pub fn random_case(seed: u64) -> Case {
     let mut rng = Rng::new(seed);
     let window = rng.pick(&[8u32, 32, 128, 512]);
     let config = Config {
-        // 四分之一的种子走让路模式。不从 `rng` 取，其它种子的场景不变。
         bandwidth_share: if seed % 4 == 0 { BandwidthShare::Fair } else { BandwidthShare::Full },
         max_packet_size: rng.pick(&[64, 600, 1200, 1400]),
         send_window: window,
@@ -773,14 +728,10 @@ pub fn run_case(case: &Case) -> Outcome {
     )
 }
 
-/// 和 KCP 对比用的网络条件。
 pub struct Scenario {
     pub label: &'static str,
-    /// 留出场景：不拿来调参，只用来确认优化没有过拟合。看过结果后要改成普通场景，换一批新的。
     pub holdout: bool,
-    /// 批量数据的方向。
     pub link: LinkProfile,
-    /// 确认的方向。
     pub back: LinkProfile,
 }
 
@@ -789,7 +740,6 @@ pub fn scenarios() -> Vec<Scenario> {
     let tuned = |label, link: LinkProfile| Scenario { label, holdout: false, back: link.clone(), link };
     let holdout = |label, link: LinkProfile| Scenario { label, holdout: true, back: link.clone(), link };
     let asymmetric = |label, link, back| Scenario { label, holdout: false, link, back };
-    // 按 2026-10-30 实测的 Mac 到 aotu-dev 路径建模，两个方向完全不同。
     let china_to_overseas = LinkProfile { bits_per_second: 1_000_000_000, delay_us: 45_000, jitter_us: 5_000, queue_us: 20_000, bucket_bytes_per_second: 708_000, bucket_depth_bytes: 600_000, ..LinkProfile::default() };
     let overseas_to_china = LinkProfile { bits_per_second: 100_000_000, delay_us: 45_000, jitter_us: 8_000, loss: 0.17, queue_us: 50_000, ..LinkProfile::default() };
     vec![
@@ -832,8 +782,6 @@ pub fn scenarios() -> Vec<Scenario> {
 mod link_tests {
     use super::{Link, LinkProfile};
 
-    // 性能对照的时序合同：相同种子的突发时段不受算法发包量影响。
-    // Link::transmit 是 compare 和真实 UDP 损伤代理使用的入口；额外流量不应移动断网时段。
     #[test]
     fn burst_calendar_is_independent_of_packet_count() {
         let profile = LinkProfile { burst_every_us: 100_000, burst_len_us: 50_000, burst_loss: 1.0, ..LinkProfile::default() };

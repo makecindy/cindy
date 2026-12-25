@@ -57,9 +57,6 @@ afterEach(() => {
 });
 
 describe('Learn invocation grant', () => {
-  // #7381/#8549 (unit): real capture must produce a grant for Pi's
-  // /cindy:learn -> skill:learn mapping. Send tests injected a ready grant,
-  // so they could not catch the bare namespaced command losing authorization.
   it('captures the trusted Pi runtime Skill for the namespaced Learn invocation', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'learn-invocation-capture-'));
     try {
@@ -90,7 +87,6 @@ describe('Learn invocation grant', () => {
         resolvedSkillPath: await fs.realpath(skillFile),
       });
 
-      // Neither the spelling nor a discovery-provided builtIn flag proves trust.
       for (const candidates of [
         [{ ...builtInSkill, builtIn: true, path: path.join(root, 'custom', 'SKILL.md') }],
         [builtInSkill, { ...builtInSkill }],
@@ -114,9 +110,6 @@ describe('Learn invocation grant', () => {
     }
   });
 
-  // 2026-11-25: a plugin-engine task's `/learn` is expanded from the engine's own Skill list
-  // (AcpAgent.listAgentSkills, no runtime command names). It is attested like the built-in engines
-  // instead of always failing the Learn tool. Minimal input: agentKind 'acp' with the built-in learn file.
   it('captures the trusted built-in Skill for a plugin-engine task’s /learn', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'learn-invocation-capture-acp-'));
     try {
@@ -135,11 +128,9 @@ describe('Learn invocation grant', () => {
         version: 1, sessionInstanceId: 'instance-acp', resolvedSkillPath: await fs.realpath(skillFile),
       });
       expect(listSkills).toHaveBeenCalledWith(session);
-      // The prefixed form (review on #12820): the engine drops `cindy:` and reads the same built-in file.
       await expect(capture(session, '/cindy:learn', '/cindy:learn')).resolves.toEqual({
         version: 1, sessionInstanceId: 'instance-acp', resolvedSkillPath: await fs.realpath(skillFile),
       });
-      // A user Skill named learn elsewhere is never attested for the prefixed form.
       listSkills.mockImplementationOnce(async () => ({ skills: [{ kind: 'agent-skill' as const, name: 'learn',
         source: 'skill' as const, path: path.join(os.tmpdir(), 'not-cindy', 'SKILL.md') }] }));
       await expect(capture(session, '/cindy:learn', '/cindy:learn')).resolves.toBeNull();
@@ -148,10 +139,6 @@ describe('Learn invocation grant', () => {
     }
   });
 
-  // #14654 (unit): Codex /learn must tolerate unrelated Skill errors, disabled custom
-  // learn shadows, and duplicate symlink aliases pointing to the built-in learn file,
-  // while still failing closed on learn-scoped/unscoped errors or active shadows.
-  // Minimal input: codex session with symlinked built-in learn aliases + unrelated error.
   it('captures the trusted built-in Skill for Codex /learn despite duplicate aliases, disabled shadows, and unrelated Skill errors', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'learn-invocation-capture-codex-'));
     try {
@@ -228,7 +215,6 @@ describe('Learn invocation grant', () => {
         resolvedSkillPath: await fs.realpath(skillFile),
       });
 
-      // Blocking errors and colliding/disabled built-in candidates must still fail closed.
       for (const blockedListing of [
         { skills: [builtInEntry1], errors: [{ message: 'skills/list failed' }] },
         { skills: [builtInEntry1], errors: [{ path: root, message: 'EACCES' }] },
@@ -489,8 +475,6 @@ describe('Learn invocation grant', () => {
     });
   });
 
-  // #14654 (unit): surface distinct failure hints when /learn authorization fails so
-  // users/models do not receive the misleading "invoke /learn directly" prompt.
   it('returns specific rejection hints for missing grant, instance mismatch, argument mismatch, and non-/learn messages', async () => {
     const command = '/learn hub:market:proactive-self-improving-agent';
     const request = {

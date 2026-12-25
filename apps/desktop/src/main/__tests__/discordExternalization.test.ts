@@ -8,9 +8,11 @@ const DESKTOP_ROOT = resolve(__dirname, '..', '..', '..');
 describe('discord.js main-process packaging', () => {
   it('keeps discord.js external to avoid bundling its circular CJS graph', () => {
     const viteConfig = readFileSync(resolve(DESKTOP_ROOT, 'vite.main.config.ts'), 'utf8');
+    const externalBlock = viteConfig.match(/external:\s*\[[\s\S]*?\],/)?.[0];
 
-    expect(viteConfig).toContain("'discord.js'");
-    expect(viteConfig).toContain('discord.js uses circular CommonJS requires');
+    expect(externalBlock).toBeTruthy();
+    expect(externalBlock).toContain("'discord.js'");
+    expect(externalBlock).toContain("'zlib-sync'");
   });
 
   it('copies discord.js into the packaged runtime node_modules', () => {

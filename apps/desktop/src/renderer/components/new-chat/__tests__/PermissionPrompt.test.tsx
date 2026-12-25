@@ -1,19 +1,14 @@
 // @vitest-environment jsdom
-/**
- * PermissionPrompt.test.tsx — 「本对话都允许」按钮的范围表达。
- *
- * 这个按钮加的是 agent 给的一条具体规则,范围远小于「总是允许」的字面。原文案既没说
- * 允许的是哪一类,也容易被读成「什么都允许」。这里锁死:能描述规则时范围出现在按钮上,
- * 描述不出来时退回原文案(而不是编一个范围),以及按钮的授权载荷一字不改地转发 agent
- * 建议 —— 文案怎么写都不该动实际授权内容。
- */
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE } from '@cindy/maker-shared/interaction';
 import type { PendingPermission } from '@/lib/makerChatStore';
-import { PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL } from '../../../../shared/providerShareCredentialConsent';
+import {
+  PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL,
+  PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
+} from '../../../../shared/providerShareCredentialConsent';
 
-// 仓库同款 i18n mock:t 返回 key(带参时拼上参数便于断言)。
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, args?: Record<string, unknown>) =>
@@ -21,8 +16,6 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
-// Tip 是 Radix 浮层,这里不测浮层行为,但 text 必须落到 DOM 里 ——
-// tooltip 正文也是授权文案,漏测就等于放过「说了没依据的话」这类问题。
 vi.mock('@/components/ui/tooltip', () => ({
   Tip: ({ children, text }: { children: React.ReactNode; text?: string }) => (
     <>
@@ -32,7 +25,7 @@ vi.mock('@/components/ui/tooltip', () => ({
   ),
 }));
 
-import { PermissionPrompt } from '../PermissionPrompt';
+import { formatToolInput, PermissionPrompt } from '../PermissionPrompt';
 
 afterEach(cleanup);
 
@@ -56,12 +49,58 @@ describe('PermissionPrompt 的会话级授权按钮', () => {
   it('供应商分享的凭证确认提供本任务允许，并回传本机提供的授权标记', () => {
     const onRespond = vi.fn();
     render(<PermissionPrompt permission={permission([PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL])} onRespond={onRespond} />);
+    expect(screen.getByTestId('tip-text').textContent).toBe('newChat.sharedProviderCredential.sessionApprovalHint');
     fireEvent.click(screen.getByRole('button', { name: /alwaysAllowForSession/ }));
     expect(onRespond).toHaveBeenCalledWith({
       behavior: 'allow',
       updatedPermissions: [PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL],
       decisionClassification: 'user_permanent',
     });
+  });
+
+  it('供应商分享凭证确认展示信任提示栏，点信任并允许提交专用标记且不绑快捷键', () => {
+    const onRespond = vi.fn();
+    render(
+      <PermissionPrompt
+        permission={{
+          ...permission([PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL, PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE]),
+          sharedProviderTrust: { ownerName: '李毅', providerLabel: 'Antigravity' },
+        }}
+        onRespond={onRespond}
+      />,
+    );
+    expect(screen.getByTestId('shared-provider-trust-strip')).toBeTruthy();
+    expect(
+      screen.getByText('newChat.sharedProviderCredential.trustHintWithProvider:{"name":"李毅","provider":"Antigravity"}'),
+    ).toBeTruthy();
+    expect(screen.getByText('newChat.sharedProviderCredential.trustScope')).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: 'Enter', ctrlKey: true });
+    expect(onRespond).toHaveBeenLastCalledWith({
+      behavior: 'allow',
+      updatedPermissions: [PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL],
+      decisionClassification: 'user_permanent',
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'newChat.sharedProviderCredential.trustAction' }));
+    expect(onRespond).toHaveBeenLastCalledWith({
+      behavior: 'allow',
+      updatedPermissions: [PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE],
+      decisionClassification: 'user_permanent',
+    });
+  });
+
+  it('缺少信任建议标记时不展示信任提示栏', () => {
+    render(
+      <PermissionPrompt
+        permission={{
+          ...permission([PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL]),
+          sharedProviderTrust: { ownerName: '李毅', providerLabel: 'Antigravity' },
+        }}
+        onRespond={vi.fn()}
+      />,
+    );
+    expect(screen.queryByTestId('shared-provider-trust-strip')).toBeNull();
   });
   it('提交中禁用按钮和快捷键，失败后允许重试', () => {
     const onRespond = vi.fn();
@@ -98,8 +137,6 @@ describe('PermissionPrompt 的会话级授权按钮', () => {
     expect(screen.queryByText(/alwaysAllowScoped:/)).toBeNull();
   });
 
-  // Codex 的会话级放行只给一个不带规则的标记(范围由 app-server 定),这条分支必然走到。
-  // 此时 tooltip 不许说「只限这里列出的范围」—— 一条都没列出,那句话是虚假安心。
   it('列不出范围时提示只讲时效,不声称范围', () => {
     render(
       <PermissionPrompt
@@ -113,7 +150,6 @@ describe('PermissionPrompt 的会话级授权按钮', () => {
     );
   });
 
-  // 有范围时反过来:完整规则原文进 tooltip(按钮里长命令会被 truncate)。
   it('有范围时提示带上完整规则与范围限定', () => {
     render(<PermissionPrompt permission={permission([bashRule])} onRespond={vi.fn()} />);
 
@@ -122,8 +158,6 @@ describe('PermissionPrompt 的会话级授权按钮', () => {
     );
   });
 
-  // 点击会把 suggestions 里每一项都转发出去。混进一项没写进文案的授权(这里是 setMode)
-  // 时必须退回原文案 —— 否则按钮一边宣称「只允许 Bash(curl:*)」,一边顺手改权限档位。
   it('授权项描述不全时不做范围声明', () => {
     render(
       <PermissionPrompt
@@ -137,13 +171,11 @@ describe('PermissionPrompt 的会话级授权按钮', () => {
 
     expect(screen.getByText('agentIsland.native.alwaysAllowForSession')).toBeTruthy();
     expect(screen.queryByText(/alwaysAllowScoped:/)).toBeNull();
-    // tooltip 也不许替按钮把范围声明补回来。
     expect(screen.getByTestId('tip-text').textContent).toBe(
       'newChat.permissionPrompt.alwaysAllowSessionHint',
     );
   });
 
-  // 分隔符按语言取(中日顿号 / 英韩逗号),不能把顿号漏进英文句子。
   it('多条规则用当前语言的分隔符拼接', () => {
     render(
       <PermissionPrompt
@@ -162,7 +194,6 @@ describe('PermissionPrompt 的会话级授权按钮', () => {
       />,
     );
 
-    // i18n mock 下 ruleSeparator 返回 key 本身,断言两条规则都在、且中间是分隔符 key。
     expect(
       screen.getByRole('button', { name: /alwaysAllowScoped:/ }).textContent,
     ).toContain('Bash(curl:*)newChat.permissionPrompt.ruleSeparatorBash(git:*)');
@@ -173,12 +204,10 @@ describe('PermissionPrompt 的会话级授权按钮', () => {
 
     expect(screen.queryByText('agentIsland.native.alwaysAllowForSession')).toBeNull();
     expect(screen.queryByText(/alwaysAllowScoped/)).toBeNull();
-    // 另两个出口照常。
     expect(screen.getByText('agentIsland.native.allowOnce')).toBeTruthy();
     expect(screen.getByText('agentIsland.native.deny')).toBeTruthy();
   });
 
-  // 文案是展示层的事,授权载荷必须原样转发 agent 的建议 —— 改文案不许改语义。
   it('点击后原样转发 agent 建议作为授权载荷', () => {
     const onRespond = vi.fn();
     render(<PermissionPrompt permission={permission([bashRule])} onRespond={onRespond} />);
@@ -236,5 +265,100 @@ describe('PermissionPrompt 的插件安装确认', () => {
     expect(screen.queryByRole('button', { name: /alwaysAllow/ })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: /confirmInstall/ }));
     expect(onRespond).toHaveBeenCalledWith({ behavior: 'allow' });
+  });
+
+  it('本地开发插件确认卡在允许持久授权时展示始终允许按钮并回传精确 suggestion', () => {
+    const onRespond = vi.fn();
+    render(
+      <PermissionPrompt
+        permission={{
+          requestId: 'req-forge-update',
+          toolName: 'cindy.plugin.install',
+          input: { ghost_id: 'dev-plugin', version: '1.1.0', operation: 'update', origin: 'forge' },
+          title: '更新插件「Dev」？',
+          description: '从 1.0.0 更新到 1.1.0\n本次更新将新增：\n• 访问 api.dev.test',
+          suggestions: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE],
+        }}
+        onRespond={onRespond}
+      />,
+    );
+
+    expect(screen.queryByRole('button', { name: /alwaysAllowForgePlugin/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /viewDetails/ }));
+    const alwaysButton = screen.getByRole('button', { name: /alwaysAllowForgePlugin/ });
+    expect(screen.getByTestId('tip-text').textContent).toBe('newChat.permissionPrompt.alwaysAllowForgePluginHint');
+    fireEvent.click(alwaysButton);
+    expect(onRespond).toHaveBeenCalledWith({
+      behavior: 'allow',
+      updatedPermissions: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE],
+      decisionClassification: 'user_permanent',
+    });
+
+    cleanup();
+    const guestRespond = vi.fn();
+    render(
+      <PermissionPrompt
+        allowPersistentGrant={false}
+        permission={{
+          requestId: 'req-forge-install',
+          toolName: 'cindy.plugin.install',
+          input: { ghost_id: 'dev-plugin', version: '1.0.0', operation: 'install', origin: 'forge' },
+          title: '安装插件「Dev」？',
+          description: '版本 1.0.0\n• 访问 api.dev.test',
+          suggestions: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE],
+        }}
+        onRespond={guestRespond}
+      />,
+    );
+    expect(screen.queryByRole('button', { name: /alwaysAllowForgePlugin/ })).toBeNull();
+  });
+});
+
+describe('formatToolInput cindy_orca saved team batch unwrapping', () => {
+  const longBatch = {
+    saved_team_id: 'team-favorite-1',
+    workers: Array.from({ length: 12 }, (_, idx) => ({
+      role: `reviewer-${idx}`,
+      label: `member-${idx}`,
+      agent: 'codex',
+      model: 'gpt-5-codex',
+    })),
+  };
+  const expectedJson = JSON.stringify(longBatch, null, 2);
+
+  it('keeps full JSON for flat and strict call_tool start_team and create_workers batches', () => {
+    expect(expectedJson.length).toBeGreaterThan(500);
+    expect(formatToolInput('mcp__cindy_orca__start_team', longBatch)).toBe(expectedJson);
+    expect(formatToolInput('mcp__cindy_orca__create_workers', longBatch)).toBe(expectedJson);
+    for (const toolName of ['mcp__cindy_orca__call_tool', 'mcp:cindy_orca:call_tool']) {
+      for (const inner of ['start_team', 'create_workers']) {
+        expect(formatToolInput(toolName, { name: inner, args: longBatch })).toBe(expectedJson);
+      }
+    }
+    expect(formatToolInput('mcp:cindy_orca', {
+      serverName: 'cindy_orca',
+      toolName: 'call_tool',
+      toolParams: { name: 'start_team', args: longBatch },
+    })).toBe(expectedJson);
+    expect(formatToolInput('mcp:cindy_orca', {
+      serverName: 'cindy_orca',
+      toolParams: { name: 'create_workers', args: longBatch },
+    })).toBe(expectedJson);
+  });
+
+  it('falls back to bounded preview for malformed or non-matching call_tool payloads', () => {
+    for (const [toolName, payload] of [
+      ['mcp__cindy_orca__call_tool', { name: ' start_team', args: longBatch }],
+      ['mcp__cindy_orca__call_tool', { name: 'start_team', args: longBatch, extra: true }],
+      ['mcp__cindy_orca__call_tool', { name: 'send_to_worker', args: longBatch }],
+      ['mcp__other__call_tool', { name: 'start_team', args: longBatch }],
+      ['mcp:cindy_orca', { serverName: 'other', toolName: 'call_tool', toolParams: { name: 'start_team', args: longBatch } }],
+      ['mcp:cindy_orca', { serverName: 'cindy_orca', toolName: 'list_workers', toolParams: { name: 'start_team', args: longBatch } }],
+    ] as const) {
+      const formatted = formatToolInput(toolName, payload as Record<string, unknown>);
+      expect(formatted.endsWith('...')).toBe(true);
+      expect(formatted).not.toBe(expectedJson);
+      expect(formatted.length).toBeLessThan(expectedJson.length);
+    }
   });
 });

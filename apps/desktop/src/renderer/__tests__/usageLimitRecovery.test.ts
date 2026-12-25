@@ -68,7 +68,6 @@ describe('usage limit recovery detection', () => {
         remote,
       )?.resetAtMs,
     ).toBeNull();
-    // 带时区的钟点与相对时长不受影响。
     expect(
       extractUsageLimitRecoveryHint(
         { sdkError: 'rate_limit', message: "You've hit your limit · resets 11pm (UTC)" },
@@ -83,6 +82,259 @@ describe('usage limit recovery detection', () => {
         remote,
       )?.resetAtMs,
     ).toBe(NOW + 75 * 60_000);
+  });
+
+  it('parses Chinese retry clock wording with an explicit time zone', () => {
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，18:58 前不再请求（Asia/Shanghai）' },
+        NOW,
+      ),
+    ).toEqual({ resetAtMs: Date.parse('2026-01-24T10:58:00.000Z') });
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，18:58 后可重试 (UTC+8)' },
+        NOW,
+      ),
+    ).toEqual({ resetAtMs: Date.parse('2026-01-24T10:58:00.000Z') });
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，北京时间 18:58 后重试' },
+        NOW,
+      ),
+    ).toEqual({ resetAtMs: Date.parse('2026-01-24T10:58:00.000Z') });
+    expect(
+      extractUsageLimitRecoveryHint(
+        { message: '请求过于频繁，18:58 前不再请求（Asia/Shanghai）' },
+        NOW,
+      ),
+    ).toEqual({ resetAtMs: Date.parse('2026-01-24T10:58:00.000Z') });
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，18:58 前不再请求' },
+        NOW,
+      ),
+    ).toEqual({ resetAtMs: null });
+  });
+
+  it('leaves untrusted or ambiguous Chinese clock wording without a reset time', () => {
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，18:58 前不再请求' },
+        NOW,
+        { localTimeZoneTrusted: false },
+      )?.resetAtMs,
+    ).toBeNull();
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，18:58 前可重试（Asia/Shanghai）' },
+        NOW,
+      )?.resetAtMs,
+    ).toBeNull();
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，18:58 前不再请求（Mars/Phobos）' },
+        NOW,
+      )?.resetAtMs,
+    ).toBeNull();
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，25:70 前不再请求（Asia/Shanghai）' },
+        NOW,
+      )?.resetAtMs,
+    ).toBeNull();
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，18:58 后可重试（CST）' },
+        NOW,
+      )?.resetAtMs,
+    ).toBeNull();
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，18:58 后可重试（EST）' },
+        NOW,
+      )?.resetAtMs,
+    ).toBeNull();
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，18:58 后可重试（PST）' },
+        NOW,
+      )?.resetAtMs,
+    ).toBeNull();
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，18:58 后可重试（Etc/GMT+8）' },
+        NOW,
+      )?.resetAtMs,
+    ).toBeNull();
+  });
+
+  it.each([
+    ['18:15:00 后可重试（Asia/Shanghai）', null],
+    ['18:15:30 后可重试（Asia/Shanghai）', null],
+    ['18 :15:00 后可重试（Asia/Shanghai）', null],
+    ['18 ： 15:00 后可重试（Asia/Shanghai）', null],
+    ['18：58 后可重试（Asia/Shanghai）', '2026-01-24T10:58:00Z'],
+    ['18 : 58 后可重试（Asia/Shanghai）', '2026-01-24T10:58:00Z'],
+    ['18:15： 30 后可重试（Asia/Shanghai）', null],
+    ['118:15 后可重试（Asia/Shanghai）', null],
+    ['118:15:00 后可重试（Asia/Shanghai）', null],
+    ['123456789　：　15 : 00 后可重试（Asia/Shanghai）', null],
+    ['１１８ : 15：00 后可重试（Asia/Shanghai）', null],
+    ['１18:58 后可重试（Asia/Shanghai）', null],
+    ['24:15 后可重试（Asia/Shanghai）', null],
+    ['18:60 后可重试（Asia/Shanghai）', null],
+    ['（北京时间）明天（UTC）18:58 后可重试', null],
+    ['（北京时间）UTC 18:58 后可重试', null],
+    ['(UTC) GMT 明天（北京时间）18:58 后可重试', null],
+    ['(UTC) 明天（Mars/Phobos）18:58 后可重试', null],
+    ['(UTC) 明天（GMT）的 18:58 后可重试', '2026-01-25T18:58:00Z'],
+    ['明天（UTC）18:58 后可重试', '2026-01-25T18:58:00Z'],
+    ['明天（UTC）：18:58 后可重试（UTC）', '2026-01-25T18:58:00Z'],
+    ['明天（北京时间）：18:58 后可重试（UTC）', null],
+    ['明天（北京时间）：18:58 后可重试（UTC）。UTC 19:30 后可重试', '2026-01-24T19:30:00Z'],
+    ['明天（UTC）:18:58 后可重试（UTC）', '2026-01-25T18:58:00Z'],
+    ['明天（北京时间）:18:58 后可重试（UTC）', null],
+    ['明天（北京时间）:18:58 后可重试（UTC）。UTC 19:30 后可重试', '2026-01-24T19:30:00Z'],
+    ['明天（UTC），18:58（UTC）后可重试', '2026-01-25T18:58:00Z'],
+    ['明天（北京时间）、（UTC）18:58 后可重试', null],
+    ['北京时间, 明天（UTC）18:58 后可重试', null],
+    ['明天（北京时间）、（UTC）18:58 后可重试。UTC 19:30 后可重试', '2026-01-24T19:30:00Z'],
+    ['(北京时间)。UTC 18:58 后可重试', '2026-01-24T18:58:00Z'],
+    ['北京时间 18:58 后可重试（UTC）', null],
+    ['（北京时间）18:58 后可重试（UTC）', null],
+    ['( Asia/Shanghai ）的　18 ： 58 后可重试(UTC)', null],
+    ['（Mars/Phobos）18:58 后可重试（UTC）', null],
+    ['（Asia/Shanghai）2026-01-25T18:58 后可重试（北京时间）', '2026-01-25T10:58:00Z'],
+    ['2026-01-25 (UTC) 的 18：58 后可重试', '2026-01-25T18:58:00Z'],
+    ['北京时间的 18:58 后可重试（UTC）', null],
+    ['Asia/Shanghai 18:58 后可重试（UTC）', null],
+    ['Mars/Phobos 18:58 后可重试（Asia/Shanghai）', null],
+    ['Asia/Shanghai 的 18：58 后可重试（北京时间）', '2026-01-24T10:58:00Z'],
+    ['18:58（东八区）后（UTC）可重试', null],
+    ['北京时间 18:58 后可重试（CST）', null],
+    ['北京时间 18:58 后可重试（Asia/Shanghai）', '2026-01-24T10:58:00Z'],
+    ['UTC 18:58 后可重试（Etc/GMT）', '2026-01-24T18:58:00Z'],
+    ['17:58 后可重试（Asia/Shanghai）', '2026-01-25T09:58:00Z'],
+  ])('validates the complete Chinese clock and its zones in %s', (message, resetAt) => {
+    expect(extractUsageLimitRecoveryHint({ errorStatus: 429, message }, NOW))
+      .toEqual({ resetAtMs: resetAt === null ? null : Date.parse(resetAt) });
+  });
+
+  it.each(['', ' ', '的', '，', ',', '、', ':', '：'])(
+    'keeps date qualifiers separate from clock punctuation across "%s"',
+    (separator) => {
+      const hint = (message: string) => extractUsageLimitRecoveryHint({ errorStatus: 429, message }, NOW);
+      for (const date of ['23日', '01/23', '昨天', '下周一']) {
+        const message = `${date}${separator}UTC 18:58 后可重试`;
+        expect(hint(message), message).toEqual({ resetAtMs: null });
+        expect(hint(`${message}。UTC 19:30 后可重试`))
+          .toEqual({ resetAtMs: Date.parse('2026-01-24T19:30:00Z') });
+      }
+      for (const date of ['2026-01-26', '2026年1月26日', '1月26日']) {
+        expect(hint(`${date}${separator}UTC 18:58 后可重试`))
+          .toEqual({ resetAtMs: Date.parse('2026-01-26T18:58:00Z') });
+      }
+      const yesterday = `昨天${separator}（UTC）18:58 后可重试`;
+      expect(hint(yesterday)).toEqual({ resetAtMs: null });
+      expect(hint(`${yesterday}。UTC 19:30 后可重试`))
+        .toEqual({ resetAtMs: Date.parse('2026-01-24T19:30:00Z') });
+      expect(hint(`明天${separator}UTC 18：58 后可重试`))
+        .toEqual({ resetAtMs: Date.parse('2026-01-25T18:58:00Z') });
+      expect(hint(`明天${separator}18:19：30 后可重试（UTC）`)).toEqual({ resetAtMs: null });
+    },
+  );
+
+  it('respects explicit Chinese dates and rejects unparsed date qualifiers', () => {
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，明天北京时间 18:58 后可重试' },
+        NOW,
+      ),
+    ).toEqual({ resetAtMs: Date.parse('2026-01-25T10:58:00.000Z') });
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，北京时间明天 18:58 后可重试' },
+        NOW,
+      ),
+    ).toEqual({ resetAtMs: Date.parse('2026-01-25T10:58:00.000Z') });
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，今天北京时间 18:58 后可重试' },
+        NOW,
+      ),
+    ).toEqual({ resetAtMs: Date.parse('2026-01-24T10:58:00.000Z') });
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，今天北京时间 17:58 后可重试' },
+        NOW,
+      ),
+    ).toEqual({ resetAtMs: null });
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，后天北京时间 09:00 后可重试' },
+        NOW,
+      ),
+    ).toEqual({ resetAtMs: Date.parse('2026-01-26T01:00:00.000Z') });
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，明天 18:58 后可重试（Asia/Shanghai）' },
+        NOW,
+      ),
+    ).toEqual({ resetAtMs: Date.parse('2026-01-25T10:58:00.000Z') });
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，2026-01-25 北京时间 18:58 后可重试' },
+        NOW,
+      ),
+    ).toEqual({ resetAtMs: Date.parse('2026-01-25T10:58:00.000Z') });
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，北京时间 2026-01-25 18:58 后可重试' },
+        NOW,
+      ),
+    ).toEqual({ resetAtMs: Date.parse('2026-01-25T10:58:00.000Z') });
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，2026年1月25日北京时间 18:58 后可重试' },
+        NOW,
+      ),
+    ).toEqual({ resetAtMs: Date.parse('2026-01-25T10:58:00.000Z') });
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，2026-01-25 18:58 后可重试（UTC+8）' },
+        NOW,
+      ),
+    ).toEqual({ resetAtMs: Date.parse('2026-01-25T10:58:00.000Z') });
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，1月25日北京时间 18:58 后可重试' },
+        NOW,
+      ),
+    ).toEqual({ resetAtMs: Date.parse('2026-01-25T10:58:00.000Z') });
+    expect(
+      extractUsageLimitRecoveryHint(
+        { errorStatus: 429, message: '请求过于频繁，18:58 后可重试（Etc/UTC）' },
+        NOW,
+      ),
+    ).toEqual({ resetAtMs: Date.parse('2026-01-24T18:58:00.000Z') });
+
+    for (const message of [
+      '请求过于频繁，2026-01-24 北京时间 17:58 后可重试',
+      '请求过于频繁，2026-01-23 北京时间 18:58 后可重试',
+      '请求过于频繁，2026-02-30 北京时间 18:58 后可重试',
+      '请求过于频繁，1月24日北京时间 17:58 后可重试',
+      '请求过于频繁，昨天北京时间 18:58 后可重试',
+      '请求过于频繁，大后天北京时间 18:58 后可重试',
+      '请求过于频繁，下周一北京时间 18:58 后可重试',
+      '请求过于频繁，1/25 北京时间 18:58 后可重试',
+      '请求过于频繁，25日北京时间 18:58 后可重试',
+      '请求过于频繁，明年1月25日北京时间 18:58 后可重试',
+      '请求过于频繁，明天下午 6:58 后可重试（Asia/Shanghai）',
+      '请求过于频繁，今晚 18:58 后可重试（Asia/Shanghai）',
+    ]) {
+      expect(extractUsageLimitRecoveryHint({ errorStatus: 429, message }, NOW)?.resetAtMs).toBeNull();
+    }
   });
 
   it("parses Pi's approximate ChatGPT relative reset", () => {
@@ -121,9 +373,6 @@ describe('usage limit recovery detection', () => {
         NOW,
       ),
     ).toEqual({ resetAtMs: null });
-    // 测试价值：依据 Codex 0.156 rateLimitExceeded 与安全拦截边界；rateLimitExceeded 应保留临时限流提示而不误判账号限额，
-    // 安全拦截即使含 usage policy 也绝不能触发额度恢复等待；生产入口 extractUsageLimitRecoveryHint；
-    // 最小失败输入为 codexErrorInfo:'rateLimitExceeded' 与 usage policy 拦截文本；tier: unit。
     expect(
       extractUsageLimitRecoveryHint(
         {
@@ -155,8 +404,6 @@ describe('usage limit recovery detection', () => {
     ).toEqual({ resetAtMs: Date.parse('2026-01-24T13:10:00.000Z') });
   });
 
-  // Unit regression: the screenshot's text-only five-hour error was not recognized,
-  // so its explicit timezone/reset was lost. Existing cases only covered session/weekly.
   it.each(["You've hit your 5-hour limit", 'You’ve hit your 5-hour limit'])(
     'parses the five-hour deadline without SDK metadata: %s', (message) => {
       expect(extractUsageLimitRecoveryHint(
@@ -237,8 +484,6 @@ describe('usage limit recovery detection', () => {
   });
 
   it('keeps an upstream overload that also says "rate limit exceeded" out of the limit path', () => {
-    // 实录文案同时命中限额正则与过载短语，过载短语必须优先(否则会按限额的周期
-    // 重置去安排自动续跑，issue #7897)。
     expect(
       extractUsageLimitRecoveryHint(
         { message: 'rate limit exceeded: The engine is currently overloaded, please try again later' },
@@ -256,8 +501,6 @@ describe('usage limit recovery detection', () => {
     }, NOW)).toEqual({ resetAtMs: null });
   });
 
-  // Plugin-engine usage limits carry `reason: 'acp-usage-limit'` or quota-reached text with relative reset countdowns;
-  // `acp-overloaded` must stay out of the periodic usage-limit recovery path.
   it('recognizes plugin-engine quota limits and excludes plugin overload', () => {
     const expectedReset = NOW + (2 * 3600 + 13 * 60 + 2) * 1000;
     expect(

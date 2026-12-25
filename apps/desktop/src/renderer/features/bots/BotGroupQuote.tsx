@@ -1,24 +1,18 @@
-/**
- * 群聊「引用回复」的引用块（docs/product-rules/bot-group-chat.md §10「引用回复」）。
- *
- * 同一个块用在两处：输入框上方的待发引用（可取消，不动正文），以及已发消息里的引用
- * （原消息可定位时点击跳过去）。左侧竖线与 Markdown 引用块同一 token；摘要最多一行，
- * 长消息不会撑开时间线。原消息已删除时只显示作者与「原消息已删除」，不再露出快照。
- */
-import { useEffect, useRef, type ClipboardEvent } from 'react';
-import { Paperclip, X } from 'lucide-react';
+import { useEffect, useRef, useState, type ClipboardEvent } from 'react';
+import { FileText, Paperclip, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 
 import { Tip } from '@/components/ui/tooltip';
 import { ChatReplyIcon } from '@/components/chat/ChatReplyIcon';
+import { InlineReferenceChip } from '@/components/chat/InlineReferenceChip';
+import { ToolPayloadLightbox } from '@/components/chat/ToolPayloadLightbox';
+import { countPasteLines, isLongPasteText } from '@/components/new-chat/longPasteText';
 import { cn } from '@/lib/utils';
-import type { BotGroupQuoteDisplay } from '../../../shared/botGroupChat';
+import type { BotGroupQuoteDisplay, BotGroupSelectionQuote } from '../../../shared/botGroupChat';
 
-// Wait for a second mouse press before treating the first click as a jump.
 const QUOTE_SINGLE_CLICK_DELAY_MS = 500;
 
-/** Words for the excerpt line; attachments summarize when the quoted message had no text. */
 export function botGroupQuoteSummary(display: BotGroupQuoteDisplay, t: TFunction): string {
   if (display.state === 'deleted') return t('bots.groupChat.quote.deleted');
   if (display.excerpt) return display.excerpt;
@@ -28,10 +22,24 @@ export function botGroupQuoteSummary(display: BotGroupQuoteDisplay, t: TFunction
     : display.attachmentName;
 }
 
-function QuoteLines({ display, compact }: { display: BotGroupQuoteDisplay; compact: boolean }) {
+function QuoteLines({ display, compact, mutedSingleLine = false }: { display: BotGroupQuoteDisplay; compact: boolean; mutedSingleLine?: boolean }) {
   const { t } = useTranslation();
   const summary = botGroupQuoteSummary(display, t);
   const attachmentsOnly = display.state !== 'deleted' && !display.excerpt && !!display.attachmentName;
+  if (mutedSingleLine) {
+    return (
+      <span className="block min-w-0 flex-1 truncate text-12 leading-[1.5] text-[var(--text-tertiary)]">
+        <span>{display.authorName}</span>
+        {summary ? (
+          <>
+            <span aria-hidden>{': '}</span>
+            {attachmentsOnly ? <Paperclip size={12} aria-hidden className="mr-1 inline-block align-[-2px]" /> : null}
+            <span>{summary}</span>
+          </>
+        ) : null}
+      </span>
+    );
+  }
   return (
     <span className={cn('flex min-w-0 flex-1', compact ? 'items-baseline gap-1.5' : 'flex-col')}>
       <span className="min-w-0 shrink-0 truncate text-12 font-medium leading-[1.5] text-[var(--text-secondary)]">
@@ -52,8 +60,6 @@ function QuoteLines({ display, compact }: { display: BotGroupQuoteDisplay; compa
   );
 }
 
-// A quote contains only plain text. Preserve the native line break between its
-// author and excerpt when both are selected; wider selections belong to the timeline.
 function copyQuoteSelection(event: ClipboardEvent<HTMLElement>) {
   const quote = event.currentTarget;
   const selection = quote.ownerDocument.getSelection();
@@ -63,10 +69,6 @@ function copyQuoteSelection(event: ClipboardEvent<HTMLElement>) {
   event.preventDefault();
 }
 
-/**
- * A sent message's quote. With `onLocate` it is a button that goes to the original;
- * without one (deleted original, or a Thread root's quote) it is plain content.
- */
 export function BotGroupQuoteBlock({
   display,
   onLocate,
@@ -83,12 +85,12 @@ export function BotGroupQuoteBlock({
 
   const body = (
     <>
-      <span aria-hidden className="w-0.5 shrink-0 self-stretch bg-[var(--msg-blockquote-border)]" />
-      <QuoteLines display={display} compact={false} />
+      <span aria-hidden className="my-[2px] w-0.5 shrink-0 self-stretch rounded-full bg-[var(--msg-blockquote-border)]" />
+      <QuoteLines display={display} compact={false} mutedSingleLine />
     </>
   );
   const frame = cn(
-    'flex w-fit min-w-0 max-w-full select-text gap-2 rounded-lg py-0.5 text-left',
+    'flex w-fit min-w-0 max-w-full select-text items-center gap-2 rounded-lg text-left',
     align === 'right' && 'self-end',
   );
   if (!onLocate || display.state === 'deleted') {
@@ -106,7 +108,7 @@ export function BotGroupQuoteBlock({
       onClick={event => {
         cancelJump();
         if (event.detail === 0) {
-          onLocate(); // Keyboard and assistive activation do not start a double-click.
+          onLocate();
           return;
         }
         const button = event.currentTarget;
@@ -118,7 +120,7 @@ export function BotGroupQuoteBlock({
       }}
       className={cn(
         frame,
-        'outline-none transition-opacity hover:opacity-75 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+        '-my-1 min-h-6 py-1 outline-none transition-opacity hover:opacity-75 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
       )}
     >
       {body}
@@ -126,7 +128,6 @@ export function BotGroupQuoteBlock({
   );
 }
 
-/** The quote waiting above the composer. Removing it keeps whatever was typed. */
 export function BotGroupQuotePreview({ display, onRemove }: { display: BotGroupQuoteDisplay; onRemove: () => void }) {
   const { t } = useTranslation();
   const removeLabel = t('bots.groupChat.quote.remove');
@@ -146,5 +147,61 @@ export function BotGroupQuotePreview({ display, onRemove }: { display: BotGroupQ
         </button>
       </Tip>
     </div>
+  );
+}
+
+export function BotGroupSelectionQuoteChips({ quotes, disabled, onRemove }: {
+  quotes: readonly BotGroupSelectionQuote[];
+  disabled: boolean;
+  onRemove: (quote: BotGroupSelectionQuote) => void;
+}) {
+  const { t } = useTranslation();
+  const removeLabel = t('chat.quote.remove');
+  return (
+    <div className="flex max-h-24 flex-wrap gap-1 overflow-y-auto">
+      {quotes.map((quote, index) => (
+        <span
+          key={index}
+          data-testid="bot-group-selection-quote-chip"
+          className="inline-flex h-6 min-w-0 max-w-full select-none items-center gap-1 rounded-full bg-[var(--surface-chip)] pl-2 pr-0.5 text-12 text-[var(--text-primary)]"
+        >
+          <ChatReplyIcon size={12} aria-hidden className="shrink-0 text-[var(--text-secondary)]" />
+          <span className="min-w-0 max-w-80 truncate">
+            <span className="font-medium">{quote.authorName}</span>
+            {`: ${quote.text.slice(0, 200).replace(/\s+/g, ' ')}`}
+          </span>
+          <Tip text={removeLabel}>
+            <button
+              type="button"
+              aria-label={removeLabel}
+              disabled={disabled}
+              onClick={() => onRemove(quote)}
+              className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] outline-none transition-colors hover:bg-[var(--button-primary-hover)] hover:text-[var(--text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+            >
+              <X size={12} />
+            </button>
+          </Tip>
+        </span>
+      ))}
+    </div>
+  );
+}
+
+export function BotGroupSelectionQuoteBlock({ quote, sharing = false }: { quote: BotGroupSelectionQuote; sharing?: boolean }) {
+  const { t } = useTranslation();
+  const [preview, setPreview] = useState(false);
+  return (
+    <blockquote
+      data-testid="bot-group-selection-quote"
+      className="mb-2 whitespace-pre-wrap break-words border-l-2 border-[var(--msg-blockquote-border)] pl-3 text-[var(--msg-blockquote-text)] last:mb-0"
+    >
+      <span className="font-medium">{quote.authorName}</span>{': '}
+      {!sharing && isLongPasteText(quote.text)
+        ? <InlineReferenceChip icon={<FileText aria-hidden />}
+            label={t('newChat.pastedText.chipLabel', { lines: countPasteLines(quote.text) })} onClick={() => setPreview(true)} />
+        : quote.text}
+      {preview && <ToolPayloadLightbox payload={{ kind: 'text', title: t('newChat.pastedText.previewTitle'), text: quote.text }}
+        onClose={() => setPreview(false)} />}
+    </blockquote>
   );
 }

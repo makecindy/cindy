@@ -31,8 +31,6 @@ test('createEventHub assigns monotonic sequence IDs and supports getEventsSince'
   assert.equal(sinceFuture.length, 0);
 });
 
-// Production hub + HTTP entry, no real accounts. Regression: an old cursor
-// used to silently lose events after a Host restart/window overflow. Unit tier.
 test('versioned replay distinguishes complete history, restart, overflow and bad cursors', () => {
   const hub = createEventHub();
   const initial = hub.replay({});
@@ -53,7 +51,7 @@ test('versioned replay distinguishes complete history, restart, overflow and bad
   assert.deepEqual(hub.replay({ runtime, since: '1002' }).events, []);
 });
 
-test('versioned HTTP replay brackets events and keeps legacy subscribers unchanged', async t => {
+test('versioned HTTP replay brackets events and keeps legacy subscribers unchanged', { timeout: 5000 }, async t => {
   const hub = createEventHub();
   hub.publish({ type: 'message_created', sessionId: 's1' });
   const { runtime } = hub.replay({});
@@ -85,7 +83,7 @@ test('versioned HTTP replay brackets events and keeps legacy subscribers unchang
   }
 });
 
-test('/events SSE endpoint streams events with seq and replays on reconnect', async (t) => {
+test('/events SSE endpoint streams events with seq and replays on reconnect', { timeout: 5000 }, async (t) => {
   const hub = createEventHub();
   const server = createHostServer({
     token: TOKEN,
@@ -93,14 +91,12 @@ test('/events SSE endpoint streams events with seq and replays on reconnect', as
     probe: () => ({ status: 'ok' }),
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => server.close());
+  t.after(() => { server.closeAllConnections(); server.close(); });
   const { port } = server.address();
 
-  // 1. Publish two events before client connects
   hub.publish({ type: 'session_changed', sessionId: 's1', patch: { title: 'First Task' }, status: 'active' });
   hub.publish({ type: 'message_created', sessionId: 's1', messageId: 'm1' });
 
-  // 2. Connect to /events with since=1 (simulating reconnect from seq 1)
   const response = await fetch(`http://127.0.0.1:${port}/events?since=1`, {
     headers: { authorization: `Bearer ${TOKEN}` },
   });
@@ -111,7 +107,6 @@ test('/events SSE endpoint streams events with seq and replays on reconnect', as
   const decoder = new TextDecoder();
   let buffer = '';
 
-  // Read the replayed second event
   while (!buffer.includes('message_created')) {
     const { value, done } = await reader.read();
     if (done) break;
@@ -121,7 +116,6 @@ test('/events SSE endpoint streams events with seq and replays on reconnect', as
   assert.match(buffer, /id: 2/);
   assert.match(buffer, /message_created/);
 
-  // 3. Publish a third live event while connected
   hub.publish({ type: 'settings_changed', domain: 'layout', value: { sidebar: true } });
 
   while (!buffer.includes('settings_changed')) {
@@ -134,4 +128,95 @@ test('/events SSE endpoint streams events with seq and replays on reconnect', as
   assert.match(buffer, /settings_changed/);
 
   await reader.cancel();
+});
+
+test('native terminal SSE only replays and streams the requested owner', { timeout: 5000 }, async t => {
+  const events = createEventHub();
+  const instanceId = 'fixture-host-terminal-events';
+  const server = createHostServer({
+    token: TOKEN, instanceId, events, probe: () => ({}),
+    requiresNativeOwnerEvent: event => event.type === 'terminal_data',
+    readSessionOwnerStamp: () => ({ dataOwnerId: 'owner-a', ownerGeneration: 3 }),
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const headers = {
+    authorization: `Bearer ${TOKEN}`,
+    'x-cindy-host-instance': instanceId,
+    'x-cindy-host-owner': 'owner-a',
+    'x-cindy-host-owner-generation': '3',
+  };
+  const failure = events.publish({ type: 'message_created', sessionAction: true, ownerStamp: { dataOwnerId: 'owner-b', ownerGeneration: 3 }, sessionId: 'shared-task', messageId: 'private-failure' });
+  const old = events.publish({ type: 'terminal_data', id: 'tab', chunk: 'old', ownerStamp: { dataOwnerId: 'owner-b', ownerGeneration: 3 } });
+  const current = events.publish({ type: 'terminal_data', id: 'tab', chunk: 'current', ownerStamp: { dataOwnerId: 'owner-a', ownerGeneration: 3 } });
+  const response = await fetch(`${base}/events?since=0`, { headers });
+  assert.equal(response.status, 200);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder(); let text = '';
+  while (!text.includes('current')) {
+    const { value, done } = await reader.read();
+    assert.equal(done, false);
+    text += decoder.decode(value, { stream: true });
+  }
+  assert.ok(!text.includes('private-failure') && text.includes(`id: ${failure.seq}\ndata: {"type":"host_event_hidden","seq":${failure.seq}}`));
+  assert.equal(text.includes('"chunk":"old"'), false);
+  assert.equal(text.includes('"chunk":"current"'), true);
+  assert.ok(text.includes(`id: ${old.seq}\ndata: {"type":"host_event_hidden","seq":${old.seq}}`));
+  assert.equal(text.includes(`id: ${current.seq}`), true);
+  events.publish({ type: 'terminal_data', id: 'tab', chunk: 'live-old', ownerStamp: { dataOwnerId: 'owner-b', ownerGeneration: 3 } });
+  const liveCurrent = events.publish({ type: 'terminal_data', id: 'tab', chunk: 'live-current', ownerStamp: { dataOwnerId: 'owner-a', ownerGeneration: 3 } });
+  while (!text.includes('live-current')) {
+    const { value, done } = await reader.read();
+    assert.equal(done, false);
+    text += decoder.decode(value, { stream: true });
+  }
+  assert.equal(text.includes('"chunk":"live-old"'), false);
+  assert.equal(text.includes('"chunk":"live-current"'), true);
+  assert.equal(text.includes(`id: ${liveCurrent.seq}`), true);
+  await reader.cancel();
+});
+
+test('a native stream on a stale owner generation still gets broadcasts and is ended only by an owner-private event', { timeout: 5000 }, async t => {
+  const events = createEventHub();
+  const instanceId = 'fixture-host-stale-generation';
+  const server = createHostServer({
+    token: TOKEN, instanceId, events, probe: () => ({}),
+    requiresNativeOwnerEvent: event => event.type === 'terminal_data',
+    readSessionOwnerStamp: () => ({ dataOwnerId: 'owner-a', ownerGeneration: 3 }),
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const open = async generation => {
+    const response = await fetch(`${base}/events?protocol=2`, { headers: {
+      authorization: `Bearer ${TOKEN}`, 'x-cindy-host-instance': instanceId,
+      'x-cindy-host-owner': 'owner-a', 'x-cindy-host-owner-generation': String(generation),
+    } });
+    assert.equal(response.status, 200);
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    const stream = { text: '', ended: false, reader, async until(predicate) {
+      while (!predicate(stream.text)) {
+        const { value, done } = await reader.read();
+        if (done) { stream.ended = true; return; }
+        stream.text += decoder.decode(value, { stream: true });
+      }
+    } };
+    return stream;
+  };
+  const current = await open(3);
+  const stale = await open(4);
+  await Promise.all([current, stale].map(stream => stream.until(text => text.includes('"phase":"ready"'))));
+  events.publish({ type: 'message_created', sessionId: 's1', messageId: 'm1', message: { id: 'm1', role: 'assistant' } });
+  await Promise.all([current, stale].map(stream => stream.until(text => text.includes('"message_created"'))));
+  assert.deepEqual([current.ended, stale.ended], [false, false]);
+  assert.equal(stale.text.includes('"messageId":"m1"'), true);
+  events.publish({ type: 'terminal_data', id: 'tab', chunk: 'private-current', ownerStamp: { dataOwnerId: 'owner-a', ownerGeneration: 3 } });
+  await stale.until(() => false);
+  await current.until(text => text.includes('private-current'));
+  assert.equal(stale.ended, true);
+  assert.equal(stale.text.includes('private-current'), false);
+  assert.equal(current.ended, false);
+  await current.reader.cancel();
 });

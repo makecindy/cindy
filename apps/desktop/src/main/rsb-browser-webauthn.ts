@@ -1,13 +1,3 @@
-/**
- * RSB browser WebAuthn host integration.
- *
- * WebAuthn itself stays inside Chromium and the OS authenticator. Main only
- * enables Electron's macOS Touch ID backend for correctly signed builds and
- * supplies the account chooser Electron requires when an authenticator returns
- * multiple discoverable credentials. Ordinary RSB webviews and adopted popup
- * WebContents share BROWSER_PARTITION, so this single session listener covers
- * both without weakening renderer or webview isolation.
- */
 import {
   app,
   BrowserWindow,
@@ -82,7 +72,6 @@ export interface ConfigureRsbBrowserWebAuthnDependencies {
 
 const configuredSessions = new WeakSet<object>();
 
-/** Build the access group shared by Electron runtime configuration and signing. */
 export function resolveWebAuthnKeychainAccessGroup(
   appleTeamId: string | undefined,
   appId: string,
@@ -107,8 +96,6 @@ function boundedSingleLine(value: string | undefined, maxLength: number): string
   return (
     (value ?? '')
       .replace(/\p{Cc}+/gu, ' ')
-      // Authenticator account names are untrusted. Strip Unicode formatting and
-      // bidi controls so a credential cannot visually reorder the native dialog.
       .replace(/\p{Cf}+/gu, '')
       .replace(/\s+/g, ' ')
       .trim()
@@ -127,8 +114,6 @@ function accountButtonLabel(
     displayName && name && displayName !== name
       ? `${displayName} (${name})`.slice(0, MAX_ACCOUNT_LABEL_LENGTH)
       : displayName || name || labels.unknownAccount.replace('{{index}}', String(index + 1));
-  // A stable ordinal prevents an authenticator-controlled label from being
-  // confused with the cancel action or another credential.
   return `${index + 1}. ${accountLabel}`;
 }
 
@@ -163,10 +148,6 @@ function defaultShowAccountDialog(
   return dialog.showMessageBox(owner as BrowserWindow, options);
 }
 
-/**
- * Ask the user which discoverable credential to use. A stale/detached request
- * is cancelled rather than allowing a selection to cross a navigation boundary.
- */
 export async function selectRsbWebAuthnAccount(
   details: WebAuthnSelectionDetails,
   options: {
@@ -217,7 +198,6 @@ export async function selectRsbWebAuthnAccount(
   return details.accounts[result.response]?.credentialId;
 }
 
-/** Install Electron's mandatory discoverable-account callback once per session. */
 export function installRsbWebAuthnAccountSelection(
   browserSession: WebAuthnSessionLike,
   options: {
@@ -242,16 +222,12 @@ export function installRsbWebAuthnAccountSelection(
         callback(credentialId);
       }
     };
-    // Native message boxes are modal but concurrent WebAuthn requests can still
-    // arrive from separate RSB guests. Serialize them, then re-check source focus
-    // inside selectRsbWebAuthnAccount before presenting each chooser.
     selectionQueue = selectionQueue.then(runSelection, runSelection);
   });
   configuredSessions.add(browserSession as object);
   return true;
 }
 
-/** Configure WebAuthn for the persistent RSB browser session after app ready. */
 export function configureRsbBrowserWebAuthn(
   dependencies: ConfigureRsbBrowserWebAuthnDependencies = {},
 ): { accountSelectionInstalled: boolean; touchIdConfigured: boolean } {

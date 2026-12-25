@@ -1,5 +1,3 @@
-/** Bounded asynchronous directory probes shared by both process launchers. */
-
 import path from 'node:path';
 
 import { createLogger } from '../logger.js';
@@ -9,46 +7,19 @@ import type { WorkdirProbeRequest } from './protocol.js';
 const log = createLogger('workdir-diagnostics');
 
 export const workdirProbeHostClient = new MainProcessWorkdirProbeClient({ log });
-// Automation discovery can touch paths outside the active workspace. Its stalled
-// filesystem calls must not hold the foreground directory probe slots.
-const automationDiscoveryProbeClient = new MainProcessWorkdirProbeClient({
-  log,
-  maxInFlight: 2,
-  maxQueued: 8,
-});
 
-export function disposeWorkdirProbes(): void {
-  workdirProbeHostClient.dispose();
-  automationDiscoveryProbeClient.dispose();
-}
-
-/** Bounded filesystem identity probe for local cwd recovery; never expose paths to a controller. */
-async function directoryOperation(
-  dir: string,
-  kind: WorkdirProbeRequest['kind'],
-  isCurrent?: () => boolean,
-  client = workdirProbeHostClient,
-) {
-  const result = await client.probe(dir, path.resolve(dir), 5_000, kind, isCurrent);
+async function directoryOperation(dir: string, kind: WorkdirProbeRequest['kind'], isCurrent?: () => boolean) {
+  const result = await workdirProbeHostClient.probe(dir, path.resolve(dir), 5_000, kind, isCurrent);
   if (!result.ok)
     throw Object.assign(new Error('Working directory probe failed'), { code: result.code });
   return result;
 }
 
-async function statDirectory(
+export async function statWorkingDirectory(
   dir: string,
-  client: MainProcessWorkdirProbeClient,
 ): Promise<{ isDirectory(): boolean; dev?: number }> {
-  const result = await directoryOperation(dir, 'probe', undefined, client);
+  const result = await directoryOperation(dir, 'probe');
   return { isDirectory: () => result.isDirectory, dev: result.device };
-}
-
-export function statWorkingDirectory(dir: string): Promise<{ isDirectory(): boolean; dev?: number }> {
-  return statDirectory(dir, workdirProbeHostClient);
-}
-
-export function statAutomationDirectory(dir: string): Promise<{ isDirectory(): boolean; dev?: number }> {
-  return statDirectory(dir, automationDiscoveryProbeClient);
 }
 
 export async function mkdirWorkingDirectory(
@@ -59,20 +30,21 @@ export async function mkdirWorkingDirectory(
   await directoryOperation(dir, 'mkdir', isCurrent);
 }
 
-async function resolveDirectoryPath(dir: string, client: MainProcessWorkdirProbeClient): Promise<string> {
-  const result = await directoryOperation(dir, 'realpath', undefined, client);
+export async function realpathWorkingDirectory(dir: string): Promise<string> {
+  const result = await directoryOperation(dir, 'realpath');
   if (typeof result.path !== 'string') throw new Error('Invalid resolved directory');
   return result.path;
 }
 
-export function realpathWorkingDirectory(dir: string): Promise<string> {
-  return resolveDirectoryPath(dir, workdirProbeHostClient);
-}
-
-export function realpathAutomationDirectory(dir: string): Promise<string> {
-  return resolveDirectoryPath(dir, automationDiscoveryProbeClient);
-}
-
 export async function findSimilarWorkingDirectory(dir: string): Promise<string | null> {
   return (await directoryOperation(dir, 'similar')).path ?? null;
+}
+
+export function runBoundedWorkdirOperation<T>(
+  dir: string,
+  key: string | symbol,
+  timeoutMs: number,
+  work: () => Promise<T>,
+): Promise<T> {
+  return workdirProbeHostClient.runBounded(dir, key, timeoutMs, work);
 }

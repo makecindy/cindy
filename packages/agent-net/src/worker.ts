@@ -2,7 +2,7 @@ import { parentPort } from 'node:worker_threads';
 import { EventEmitter } from 'node:events';
 import WebSocket from 'ws';
 import { AgentNetClient } from '@cindy/agent-net-relay/client';
-import type { Delegation } from '@cindy/agent-net-protocol';
+import { seedAgentNetClockOffset, type Delegation } from '@cindy/agent-net-protocol';
 import { AgentNetSocket, type AgentNetSocketOptions } from './socket.js';
 import { serveWorkerSessions } from './session/workerSessions.js';
 import { createAgentNetRtcBridge } from './webrtcBridge.js';
@@ -28,6 +28,9 @@ const hostFetch: typeof fetch = (input, init) => new Promise((resolve, reject) =
     headers, body: init?.body });
 });
 let socket: AgentNetSocket | undefined, timer: ReturnType<typeof setInterval> | undefined;
+let pendingRenewals = 0;
+let closingFromParent = false;
+let deferredClose: number | null = null;
 let sessionMessage: ((message: unknown) => boolean) | undefined;
 let rtcBridge: ReturnType<typeof createAgentNetRtcBridge> | undefined;
 let detachRtcBridge: (() => void) | undefined;
@@ -42,12 +45,12 @@ class NetworkSocket extends EventEmitter {
     super(); network.set(this.id, this); send({ type: 'ws-open', id: this.id, url, headers, grant });
   }
   send(data: unknown) { if (this.readyState === WebSocket.OPEN) send({ type: 'ws-send', id: this.id, data }); }
-  /**
-   * Like `ws`, ends in 'close' (1006) on the next turn. This socket is forgotten here right away, so the close Main reports for
-   * it afterwards is dropped: without this event the uplink that ended its own relay connection (a frame it refused) never
-   * heard that it was gone, and the socket kept it as its relay connection and never reconnected (2026-11-25: 4.5 hours
-   * until the app was restarted).
-   */
+  close(code = 1000, reason = '') {
+    if (this.readyState === WebSocket.CLOSED || this.readyState === WebSocket.CLOSING) return;
+    if (this.readyState !== WebSocket.OPEN) { this.terminate(); return; }
+    this.readyState = WebSocket.CLOSING;
+    send({ type: 'ws-close', id: this.id, code, reason });
+  }
   terminate() {
     if (this.readyState === WebSocket.CLOSED) return;
     this.readyState = WebSocket.CLOSED; network.delete(this.id); send({ type: 'ws-close', id: this.id });
@@ -55,6 +58,9 @@ class NetworkSocket extends EventEmitter {
   }
 }
 function client(value: any): AgentNetClient {
+  if (typeof value.clockOffsetMs === 'number' && Number.isFinite(value.clockOffsetMs)) {
+    seedAgentNetClockOffset(value.base, value.clockOffsetMs);
+  }
   const grant = value.delegation ? { id: value.delegation.id, expiresAt: value.delegation.expiresAt } : undefined;
   return new AgentNetClient(value.base, value.identity, value.certificate, value.rootPublicKey, value.delegation, {
     ownerPinnedHttp: value.ownerPinnedHttp,
@@ -62,10 +68,6 @@ function client(value: any): AgentNetClient {
     createWebSocket: async (url, options) => new NetworkSocket(url, options.headers, grant) as unknown as WebSocket,
   });
 }
-/**
- * The core took queued bytes: tell Main the new backlog in one message per event-loop turn, so Device Link there can
- * send its next large frame now instead of after the next status snapshot (1 s) and its own retry timer.
- */
 let bufferedScheduled = false;
 function reportBuffered() {
   if (bufferedScheduled) return;
@@ -75,8 +77,6 @@ function reportBuffered() {
 function snapshot() {
   const current = socket;
   if (!current) return;
-  // The socket leaves a device out of the directory it reports when a later certificate has its transport key; it still
-  // counts as a device seen on Agent-Net, and this is the only way its id gets here.
   for (const id of current.knownPeers()) ids.add(id);
   const known = [...ids];
   const peers = known.map((id) => {
@@ -94,23 +94,31 @@ function snapshot() {
       dialing: current.isDialing(id),
     }];
   });
-  // 经中转的数据报现在走中转的 UDP 还是 WebSocket（快照每秒一次，远程连接页最多晚一秒看到切换）。
   send({ type: 'status', queued: current.bufferedAmount, known, peers, relayRoute: current.relayRoute() });
 }
 port.on('message', (message) => {
   if (message.type === 'http-result') {
     const pending = http.get(message.id); if (!pending) return;
     if (message.error) pending.reject(new Error('AGENT_NET_CONTROL_NETWORK_ERROR'));
-    else pending.resolve(new Response(message.status === 204 ? null : message.body,
-      { status: message.status, headers: { 'content-type': 'application/json' } }));
+    else {
+      const headers: Record<string, string> = { 'content-type': 'application/json' };
+      if (typeof message.date === 'string') headers.date = message.date;
+      pending.resolve(new Response(message.status === 204 ? null : message.body,
+        { status: message.status, headers }));
+    }
     return;
   }
   if (message.type === 'ws-event') {
     const ws = network.get(message.id); if (!ws) return;
+    if (message.event === 'upgrade') ws.emit('upgrade', { headers: typeof message.date === 'string' ? { date: message.date } : {} });
     if (message.event === 'open') { ws.readyState = WebSocket.OPEN; ws.emit('open'); }
     if (message.event === 'message') ws.emit('message', Buffer.from(message.value), message.binary);
     if (message.event === 'error') ws.emit('error', new Error('AGENT_NET_NETWORK_ERROR'));
-    if (message.event === 'unexpected-response') ws.emit('unexpected-response', {}, { statusCode: message.value, resume() {} });
+    if (message.event === 'unexpected-response') ws.emit('unexpected-response', {}, {
+      statusCode: message.value,
+      headers: typeof message.date === 'string' ? { date: message.date } : {},
+      resume() {},
+    });
     if (message.event === 'close') { ws.readyState = WebSocket.CLOSED; network.delete(ws.id); ws.emit('close', message.value); }
     return;
   }
@@ -121,7 +129,6 @@ port.on('message', (message) => {
   if (message.type === 'init' && !socket) {
     const options = message.options as AgentNetSocketOptions;
     for (const view of options.cachedDirectory ?? []) ids.add(view.certificate.deviceId);
-    // The native engine when Main found its module (workerSocket.ts `native`); WASM when there is none or it fails.
     const nativeBinding = typeof message.nativeBinding === 'string' && !message.tap && !options.bindAddress && !options.bindPort
       ? message.nativeBinding : undefined;
     if (message.webrtcEnabled === true) {
@@ -138,7 +145,7 @@ port.on('message', (message) => {
       onDelegations(delegations) { send({ type: 'delegations', delegations }); },
       onPathChanged(id, path) { ids.add(id); send({ type: 'path', id, path }); snapshot(); },
       onRelayReplaced() { if (message.reportRelayReplacements) send({ type: 'relay-replaced' }); },
-      onRelayClosed(closeCode, serverReason, localReason) { send({ type: 'relay-closed', code: closeCode, serverReason, localReason }); },
+      onRelayClosed(closeCode, serverReason, localReason, grant) { send({ type: 'relay-closed', code: closeCode, serverReason, localReason, grant }); },
       onUdpRebound(reason) { send({ type: 'udp-rebound', reason }); },
       ...(message.tap ? { tap: (data, via) => send({ type: 'tap', data, via }) } : {}),
     }).then((value) => {
@@ -149,7 +156,13 @@ port.on('message', (message) => {
         socket!.certificateFor(view.certificate.deviceId)?.signature === view.certificate.signature) });
       socket.on('message', (raw) => { send({ type: 'frame-in', frame: raw.toString() }); snapshot(); });
       socket.onDrain(reportBuffered);
-      socket.once('close', (status) => { if (timer) clearInterval(timer); detachRtcBridge?.(); detachRtcBridge = undefined; send({ type: 'closed', code: status }); });
+      socket.once('close', (status) => {
+        if (timer) clearInterval(timer);
+        detachRtcBridge?.();
+        detachRtcBridge = undefined;
+        if (pendingRenewals > 0 && !closingFromParent) { deferredClose = status; return; }
+        send({ type: 'closed', code: status });
+      });
       snapshot(); timer = setInterval(snapshot, 1000); timer.unref(); send({ type: 'ready' });
     }).catch((error) => send({ type: 'failed', code: code(error) }));
     return;
@@ -157,11 +170,30 @@ port.on('message', (message) => {
   if (!socket) return;
   if (sessionMessage?.(message)) return;
   if (message.type === 'frame') {
-    try { socket.send(message.frame); } catch (error) { send({ type: 'failed', code: code(error) }); }
+    try {
+      if (message.wireGuard) socket.sendGuarded(message.frame, message.wireGuard);
+      else socket.send(message.frame, message.handoffOnClose === true);
+    } catch (error) { send({ type: 'failed', code: code(error) }); }
     finally { send({ type: 'ack', bytes: message.bytes }); snapshot(); }
   }
-  if (message.type === 'renew') void socket.replaceClient(client(message.client)).then(() => send({ type: 'renewed', id: message.id }),
-    (error) => send({ type: 'renewed', id: message.id, code: code(error) }));
+  if (message.type === 'scrub-pending') {
+    socket.scrubUnauthorizedPending();
+    snapshot();
+  }
+  if (message.type === 'renew') {
+    pendingRenewals += 1;
+    void Promise.resolve().then(() => socket!.replaceClient(client(message.client))).then(
+      () => send({ type: 'renewed', id: message.id }),
+      (error) => send({ type: 'renewed', id: message.id, code: code(error) }),
+    ).finally(() => {
+      pendingRenewals = Math.max(0, pendingRenewals - 1);
+      if (pendingRenewals === 0 && deferredClose !== null) {
+        const status = deferredClose;
+        deferredClose = null;
+        send({ type: 'closed', code: status });
+      }
+    });
+  }
   if (message.type === 'restrict' && message.rule && typeof message.rule === 'object') { socket.restrictPeers(message.rule); snapshot(); }
   if (message.type === 'set-peer-path-preference' && typeof message.deviceId === 'string'
     && (message.preference === 'auto' || message.preference === 'direct' || message.preference === 'relay')) {
@@ -169,6 +201,7 @@ port.on('message', (message) => {
     snapshot();
   }
   if (message.type === 'network-changed') socket.networkChanged();
+  if (message.type === 'refresh-local-candidates') socket.refreshLocalCandidates();
   if (message.type === 'set-stun-servers' && Array.isArray(message.servers)) {
     socket.setStunServers(message.servers.filter((value: unknown): value is string => typeof value === 'string'));
   }
@@ -176,7 +209,18 @@ port.on('message', (message) => {
   if (message.type === 'relay-stalled') {
     socket.relayStalled(typeof message.deviceId === 'string' ? message.deviceId : undefined);
   }
+  if (message.type === 'direct-stalled' && typeof message.deviceId === 'string') {
+    socket.directStalled(message.deviceId);
+  }
   if (message.type === 'refresh-directory') void socket.refreshDirectory().catch(() => undefined);
   if (message.type === 'relay-restart') socket.restartRelay();
-  if (message.type === 'close') socket.close(message.code);
+  if (message.type === 'close') {
+    closingFromParent = true;
+    if (deferredClose !== null) {
+      const status = deferredClose;
+      deferredClose = null;
+      send({ type: 'closed', code: status });
+    }
+    socket.close(message.code);
+  }
 });

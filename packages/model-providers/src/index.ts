@@ -1,18 +1,16 @@
+export { parseModelAccessExchangeRate } from './modelAccessExchangeRate.js';
 export { parseModelDisplayPricing, type ModelDisplayPricing, type ModelDisplayPricingSummary, type SummaryQuote } from './modelDisplayPricing.js';
 export { compactModelDisplayName } from './compactModelName.js';
 export { providerProtocolCandidates, type ProviderProtocolCandidate } from './providerProtocolProbe.js';
 export { remoteInvocationModels, withEffectiveModelContextWindows } from './remoteModels.js';
-/**
- * @cindy/model-providers — 模型供应商目录 + 路由抽象（纯逻辑，零 Electron / maker-core 运行时依赖）。
- *
- * - types：Provider / CatalogModel / RoutingDescriptor（models.dev 形状 + agents/routing/runtime 扩展）
- * - catalog：内置目录 BUNDLED_CATALOG + parseCatalog 校验
- * - source：目录源解析与加载（公共 API / 旧 OSS / 本地 / bundled 兜底，IO 由 host 注入）
- * - registry：连接状态合成、按 agent 算可见性、resolveRoute 解析路由素材
- */
+export { discoveredVideoModelMaxOutput } from './videoModelLimits.js';
+export { isLegacyMiniMaxPlanSeed, isMiniMaxPlanDeepSeekFlash, miniMaxPlanModelMetadata } from './miniMaxPlanModelMetadata.js';
 
 export {
   BYOK_CREDENTIALS_PATH,
+  BYOK_MEDIA_PASSTHROUGH_CAPABILITY,
+  BYOK_PLUGIN_ENGINES_CAPABILITY,
+  BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY,
   BYOK_PROVIDERS_PATH,
   BYOK_PROVIDERS_PATHS,
   BYOK_PROVIDERS_V1_PATH,
@@ -24,10 +22,13 @@ export {
 } from './byok.js';
 export type {
   ByokCredential,
+  ByokPluginEngineBinding,
+  ByokMediaModel,
   ByokModel,
   ByokProvider,
   ByokProvidersResponse,
   ByokUpstreamAccess,
+  ByokUpstreamGuide,
 } from './byok.js';
 
 export type {
@@ -90,6 +91,8 @@ export {
   sortPresetsForRegion,
 } from "./catalog.js";
 export { expandPresetModels } from "./presetModels.js";
+export { catalogModelIdentity, type CatalogModelIdentity } from "./catalogModelIdentity.js";
+export { ORG_BYOK_PREFIX, stripContextWindowSuffix, type ModelIdentity, type ModelIdentityConfig, type ModelIdentityResolver } from "./modelIdentity/index.js";
 
 export {
   buildUserProvider,
@@ -144,9 +147,12 @@ export type {
   ModelRegistrySnapshotDecision,
 } from "./modelRegistry.js";
 export * from "./modelAccessBean.js";
+export * from "./realtimeEndpoints.js";
 export type {
   CatalogSourceConfig,
   CatalogIO,
+  CatalogRemoteEtag,
+  ConditionalFetchTextResult,
   CatalogCapabilityEvidence,
   CatalogXdMediaKind,
   CatalogLoadResult,
@@ -218,9 +224,6 @@ export {
 } from "./effortResolution.js";
 export { piSupportedEfforts } from "./piThinkingLevels.mjs";
 
-// ── 模型调用标准(2026-07 统一层)─────────────────────────────────────────────
-// 清单派生 / 分类徽章 / 调用合成的单点语义,desktop renderer+main 与 mobile 的全部
-// 模型消费面分期收口到这里(见 modelList.ts / classification.ts / invocation.ts 头注)。
 export { deriveModelList, deriveModelSections } from "./modelList.js";
 export type {
   ModelSourceMeta,
@@ -260,8 +263,6 @@ export type {
   ModelBadges,
 } from "./classification.js";
 
-// 统一模型选择器(模型优先)M1:推荐引擎推导 + 跨引擎联合列表(纯逻辑)。
-// 规格 docs/product-rules/model-selector-unified.md §2.1 / §2.2 / §4。
 export {
   UNIFIED_AGENT_PRIORITY,
   unifiedModelKeyId,
@@ -334,7 +335,7 @@ export {
   applyModelMetadata,
 } from "./modelMetadataLayers.js";
 
-export { mergeDiscoveredRuntimeModels } from "./modelMetadataLayers.js";
+export { mergeDiscoveredModelMetadata, mergeDiscoveredRuntimeModels } from "./modelMetadataLayers.js";
 export type { DiscoveredModel } from "./modelMetadataLayers.js";
 
 export { runtimeUserModelMetadata } from "./modelMetadataLayers.js";
@@ -343,16 +344,17 @@ export { PROVIDER_MEDIA_FIELDS, providerMediaField, projectProviderMediaModels }
 
 export { PROVIDER_MODEL_CATALOG, providerModelRecord, providerModelGenerationRecord, providerModelAdapterId, providerPresetModelRecord, providerModelMetadata, providerCatalogForPi, providerModelsForRoute } from "./providerModelCatalog.js";
 
-export { copilotModelsUrl, parseModelsListResponse, isOpenRouterModelsUrl, isOpenHubsModelsUrl } from "./modelDiscovery.js";
+export { copilotModelsUrl, openAiSpecializedModelDefaults, parseModelsListResponse, isOpenRouterApiBaseUrl, isOpenRouterChatImageModel, isOpenRouterModelsUrl, openRouterDiscoveryCatalogUrl, isOpenHubsModelsUrl } from "./modelDiscovery.js";
 
 export type { ProviderModelRecord } from "./providerModelCatalog.js";
 
 export { providerEndpointBindings, bindProviderEndpoint, bindProviderPresetRuntime, canonicalProviderEndpoint } from "./providerEndpointTemplate.js";
 
 export { providerSetupLink } from './providerSetupLinks.js';
-export { providerPresetOAuth, providerPresetOAuthRuntimes, providerOAuthContract } from './providerPresetOAuth.js';
+export { providerPresetOAuth, providerPresetOAuthRuntimes, providerOAuthContract, githubCopilotOAuth, githubCopilotDomain, githubCopilotEnterpriseRuntimes, normalizeGitHubEnterpriseDomain } from './providerPresetOAuth.js';
 
 export { alignModelApiRoute, providerWireProtocolForApi, providerBaseUrlForApi } from "./providerInterfaceRoutes.js";
+export { defaultWireProtocol } from "./wireProtocol.js";
 
 export { availableModelInterfaces, modelWithInterface, MODEL_INTERFACE_CAPABILITIES } from './providerInterfaceRoutes.js';
 export * from './providerDetection.js';
@@ -366,3 +368,5 @@ export {
 
 export { xaiAccountKey, effectiveSubscriptionAccountKeys, sameSubscriptionAccounts, subscriptionAccountsWithin, sameRunLocationProvider, duplicateSubscriptionProviders, subscriptionModelsCoveredBy, listedSourceFolds, effectiveRunLocation, RUN_LOCATION_LOCAL } from './subscriptionIdentity.js';
 export type { ListedSourceComputer, ListedSourceRef, ListedSourcesInput, ListedSourceFolds } from './subscriptionIdentity.js';
+
+export * from './providerUse.js';

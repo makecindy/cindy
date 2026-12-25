@@ -1,8 +1,3 @@
-/** Bot API incoming RichMessage uses blocks, unlike outgoing markdown/html.
- * Keep visible text aligned with telegram-hook-server/telegram/messageText.ts;
- * non-text labels are a personal-bot extension, not attachment delivery.
- * Only visible content is read; media IDs, callback data and metadata stay out.
- */
 export interface TelegramTextContent {
   text?: string;
   caption?: string;
@@ -12,12 +7,8 @@ export interface TelegramTextContent {
 const MAX_TEXT = 16_384;
 const MAX_BLOCKS = 500;
 const MAX_COLUMNS = 20;
-// Bot API permits 16 semantic nesting levels. JSON arrays/objects add levels
-// of their own; budget work independently of the visible output length.
 const MAX_DEPTH = 64;
 const MAX_NODES = 32_768 * MAX_DEPTH;
-// Visible non-text blocks have one fallback policy. Only file-bearing types
-// may contribute file_name; maps never expose location/zoom or other metadata.
 const NON_TEXT_BLOCKS = new Map<string, { label: string; filename?: boolean }>([
   ['document', { label: '文件', filename: true }],
   ['photo', { label: '图片' }],
@@ -62,8 +53,6 @@ export function telegramMessageText(message: TelegramTextContent): string {
     if (item.type === 'mathematical_expression') return visit(item.expression, depth + 1);
     if (item.type === 'custom_emoji') return visit(item.alternative_text, depth + 1);
     if (item.type === 'button') return visit(item.button, depth + 1);
-    // Tables use HTML-style spans: reserve covered columns/rows, including
-    // empty cells, rather than sliding subsequent values into the wrong column.
     if (item.type === 'table') {
       const rows: string[] = [];
       const occupiedUntil: number[] = Array(MAX_COLUMNS).fill(0);
@@ -103,11 +92,8 @@ export function telegramMessageText(message: TelegramTextContent): string {
         .filter(Boolean)
         .join(' ');
     }
-    // RichText stays inline; block collections, captions and credits retain
-    // their boundaries. Do not return early on text: captions/quotes have credit.
     const parts: string[] = [];
     for (const key of ['text', 'summary', 'blocks', 'items', 'caption', 'credit', 'buttons']) {
-      // Missing optional fields do not consume the traversal budget.
       if (item[key] === undefined || item[key] === null) continue;
       const separator = key === 'blocks' || key === 'items' || key === 'buttons' ? '\n' : '';
       const text = visit(item[key], depth + 1, separator);
@@ -117,8 +103,6 @@ export function telegramMessageText(message: TelegramTextContent): string {
     if (text.trim()) return text;
     const fallback = typeof item.type === 'string' ? NON_TEXT_BLOCKS.get(item.type) : undefined;
     if (fallback) {
-      // Only the visible filename is allowed out of the media object. Never
-      // recurse into it: file IDs, thumbnails, MIME and other metadata stay out.
       const media = fallback.filename ? item[item.type as string] : undefined;
       const name =
         media && typeof media === 'object' && 'file_name' in media ? media.file_name : undefined;
@@ -133,8 +117,6 @@ export function telegramMessageText(message: TelegramTextContent): string {
   return text.trim() ? text : '';
 }
 
-/** The selected quote is more specific than the full parent. Protection is
- * checked by the caller before projecting either form of the reference. */
 export function telegramReplyText(message: {
   reply_to_message?: TelegramTextContent;
   quote?: { text?: unknown };

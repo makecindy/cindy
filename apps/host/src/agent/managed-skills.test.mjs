@@ -1,13 +1,3 @@
-/*
- * 测试价值（放行表第 2b 行，3c 第一段）
- * - 可观察结果：在 Node 里用真实的 GhostManager 装一个带 Skill 的插件，共用的托管 Skill 清单
- *   （managedSkillsCore.ts）列出它的批准快照；快照被篡改后它不再出现，而批准记录（receipt）的
- *   文件字节在列清单前后完全不变；owner 正在切换时与桌面同样抛错，不返回空列表。
- * - 规则依据：桌面 managed-skills.ts（现经 managedSkillsCore.ts）；GhostManager.verifyApprovedSkillSnapshot
- *   只读（3c 审核：入口的中断恢复写入不新增，测试证明批准记录不被改）。
- * - 最小失败输入：不核对快照；列清单时改写批准记录；切换中返回空列表。
- * - tier：integration（真实安装、快照子进程与临时 profile，不调模型）。
- */
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -25,8 +15,6 @@ import { beginAppSessionBoundary } from '../../../desktop/src/main/appSessionSta
 import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.ts';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 
-// node:test has no default timeout. These tests start subprocesses or use real temporary
-// files; an explicit bound turns a stuck child or lock into a failure, not a stalled gate.
 const TEST_TIMEOUT_MS = 120_000;
 
 const require = createRequire(new URL('../../../desktop/package.json', import.meta.url));
@@ -83,15 +71,12 @@ test('approved plugin Skills are listed from their snapshot; a tampered snapshot
   const [approved] = (await manager.listAsync()).filter(item => installedGhostStoragePart(item) === part);
   assert.ok(approved.approvedSkillRoot && plugin[0].path.startsWith(await fs.realpath(approved.approvedSkillRoot)));
 
-  // The install receipts live under the owner's ghost-install-state directory.
   const stateDir = path.dirname(path.dirname(approved.approvedSkillRoot));
   const before = await readTree(stateDir);
   await fs.writeFile(plugin[0].path, '---\nname: demo\n---\n\nTampered body\n');
   const tamperedReceipts = await readTree(stateDir);
   const afterTamper = await catalog.listCindyManagedSkills();
   assert.equal(afterTamper.some(skill => skill.claudeCommandName === `cindy-plugin-${part}:demo`), false);
-  // Listing never rewrote an approval record: every file other than the tampered
-  // Skill itself has the same bytes as before.
   const after = await readTree(stateDir);
   assert.deepEqual(after, tamperedReceipts);
   for (const [file, bytes] of Object.entries(before)) {

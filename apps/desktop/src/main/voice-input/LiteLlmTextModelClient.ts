@@ -17,27 +17,15 @@ const log = createLogger('voice-input:refine-model:litellm');
 
 const DISABLE_REFINER_PREWARM = process.env.XDT_VOICE_INPUT_DISABLE_REFINER_PREWARM === '1';
 const REFINER_TIMING_ENABLED = process.env.XDT_VOICE_INPUT_REFINER_TIMING === '1';
-// Caps the model's output text and any single SSE event. The whole stream gets
-// a far larger cap: each event wraps one or two characters in ~180 chars of
-// JSON, so a 64K stream cap rejected every refinement over ~550 characters.
-// The stream cap also bounds framing overhead. Only nonempty model content
-// rearms the idle timeout; SSE heartbeats are not refinement progress.
 const MAX_RESPONSE_CHARS = 64_000;
 const MAX_STREAM_CHARS = 2_000_000;
 
-// Own pool for the LiteLLM proxy host (tuning lives in refinerHttpDispatcher.ts).
 const refinerDispatcher = createRefinerHttpDispatcher();
 
 export function getLiteLlmRefinerHttpDispatcher(): Agent {
   return refinerDispatcher;
 }
 
-/**
- * Best-effort TLS+TCP warmup for LiteLLM-backed refinement. The real request
- * goes to `/v1/chat/completions`; a HEAD against the proxy origin is enough to
- * populate the same undici dispatcher pool and keep the handshake off the
- * stop -> refine critical path.
- */
 export async function prewarmLiteLlmRefinerEndpoint(baseUrl: string): Promise<void> {
   if (DISABLE_REFINER_PREWARM) {
     log.debug('litellm refiner endpoint prewarm disabled by env');
@@ -51,7 +39,6 @@ export async function prewarmLiteLlmRefinerEndpoint(baseUrl: string): Promise<vo
     const response = await undiciFetch(target, {
       method: 'HEAD',
       signal: controller.signal,
-      // 预热必须与真实请求同一个池(代理生效时是代理池),否则握手白做。
       dispatcher: await resolveRefinerDispatcher(target, refinerDispatcher),
     });
     log.debug('litellm refiner endpoint prewarmed', { status: response.status });
@@ -69,12 +56,6 @@ export type LiteLlmTokenUsage = {
   promptTokens?: number;
   completionTokens?: number;
   cachedTokens?: number;
-  /**
-   * Model name reported by the upstream SSE events. In managed mode the
-   * server may have failed over to a different model than requested; usage
-   * accounting uses this to attribute tokens to the provider that actually
-   * answered.
-   */
   servedModel?: string;
 };
 
@@ -86,11 +67,10 @@ type LiteLlmTextModelClientOptions = {
   }) => Promise<{ url: string; authorization: string }>;
   timeoutMs?: number;
   onUsage?: (usage: LiteLlmTokenUsage) => void;
-  /** Called after request target/dispatcher awaits and immediately before fetch. */
   beforeDispatch?: () => void;
 };
 
-type ParsedSseBlock = { data: unknown };
+type ParsedSseBlock = { data: unknown; done?: boolean };
 
 export class LiteLlmTextModelClient implements TextModelClient {
   private readonly proxyApiKey?: string;
@@ -173,9 +153,6 @@ export class LiteLlmTextModelClient implements TextModelClient {
           },
         ],
       });
-      // The first target's URL is kept for the auth retry: a managed voice
-      // session may be replaced by an ASR reconnect meanwhile, and the request
-      // was already counted against the session it first resolved to.
       let targetUrl: string | undefined;
       const sendRequest = async (forceRefresh = false): Promise<UndiciResponse> => {
         const resolved = this.requestTargetProvider
@@ -186,8 +163,6 @@ export class LiteLlmTextModelClient implements TextModelClient {
             };
         targetUrl ??= resolved.url;
         const target = { url: targetUrl, authorization: resolved.authorization };
-        // 代理解析放在看门狗起表之前:它是本机一次解析(带 30s 缓存),不该占用
-        // response-headers 的等待预算。
         const dispatcher = await resolveRefinerDispatcher(target.url, refinerDispatcher);
         this.beforeDispatch?.();
         armIdleTimeout('response headers');
@@ -208,8 +183,6 @@ export class LiteLlmTextModelClient implements TextModelClient {
         await response.arrayBuffer().catch(() => undefined);
         response = await sendRequest(true);
       } else if (response.status === 401 && this.proxyApiKey) {
-        // The proxy-key branch sends the Cindy AI key to the Cindy gateway; the
-        // managed requestTargetProvider branch above uses Cindy voice tokens instead.
         reportCindyGatewayKeyRejected(this.proxyApiKey);
       }
       const headersAt = performance.now();
@@ -278,9 +251,6 @@ export class LiteLlmTextModelClient implements TextModelClient {
         });
       }
 
-      // Malformed / empty model output is a model failure, not a channel
-      // failure: the fallback layer may retry another model but must not put
-      // this provider into failover cooldown.
       if (!content) throw markRefinerModelOutputError(new Error('Empty refinement response'));
       try {
         return parseJsonObject(content) as T;
@@ -320,63 +290,62 @@ async function readStreamingChatCompletion(input: {
   let usageSummary: UsageSummary = { usagePresent: false };
   let servedModel: string | undefined;
   let streamError: string | null = null;
+  let previousEndedWithCr = false;
+  const consumeBlock = (block: string): boolean => {
+    assertResponseWithinLimit(block.length);
+    const event = parseSseBlock(block);
+    if (!event) return false;
+    if (event.done) return true;
+    const { data } = event;
+    if (!servedModel && isRecord(data) && typeof data.model === 'string' && data.model) {
+      servedModel = data.model;
+    }
+    if (isRecord(data) && isRecord(data.error)) {
+      streamError = typeof data.error.message === 'string' && data.error.message
+        ? data.error.message
+        : 'LiteLLM refinement stream failed';
+    }
+    const delta = extractDeltaContent(data);
+    if (delta) {
+      if (delta.trim()) input.onTextProgress();
+      content += delta;
+      assertResponseWithinLimit(content.length);
+      input.onTextContent(content);
+    }
+    const chunkUsage = extractUsageSummary(data);
+    if (chunkUsage.usagePresent) usageSummary = chunkUsage;
+    return false;
+  };
+
   try {
-    while (true) {
+    readStream: while (true) {
       const { done, value } = await reader.read();
       if (done) break;
       input.onFirstByte();
       const chunk = decoder.decode(value, { stream: true });
+      if (!chunk) continue;
       rawChars += chunk.length;
       assertResponseWithinLimit(rawChars, MAX_STREAM_CHARS);
-      buf += normalizeSseLineEndings(chunk);
+      buf += normalizeSseLineEndings(previousEndedWithCr && chunk.startsWith('\n') ? chunk.slice(1) : chunk);
+      previousEndedWithCr = chunk.endsWith('\r');
       let idx = buf.indexOf('\n\n');
       while (idx >= 0) {
         const block = buf.slice(0, idx);
         buf = buf.slice(idx + 2);
-        assertResponseWithinLimit(block.length);
-        const event = parseSseBlock(block);
-        if (event) {
-          if (!servedModel && isRecord(event.data) && typeof event.data.model === 'string' && event.data.model) {
-            servedModel = event.data.model;
-          }
-          if (isRecord(event.data) && isRecord(event.data.error)) {
-            streamError = typeof event.data.error.message === 'string'
-              ? event.data.error.message
-              : 'LiteLLM refinement stream failed';
-          }
-          const delta = extractDeltaContent(event.data);
-          if (delta) {
-            if (delta.trim()) input.onTextProgress();
-            content += delta;
-            assertResponseWithinLimit(content.length);
-            input.onTextContent(content);
-          }
-          const chunkUsage = extractUsageSummary(event.data);
-          if (chunkUsage.usagePresent) usageSummary = chunkUsage;
+        if (consumeBlock(block)) {
+          buf = '';
+          void reader.cancel().catch(() => {});
+          break readStream;
         }
         idx = buf.indexOf('\n\n');
       }
       assertResponseWithinLimit(buf.length);
     }
     if (buf.trim()) {
-      const event = parseSseBlock(buf);
-      if (event) {
-        if (!servedModel && isRecord(event.data) && typeof event.data.model === 'string' && event.data.model) {
-          servedModel = event.data.model;
-        }
-        const delta = extractDeltaContent(event.data);
-        if (delta) {
-          content += delta;
-          assertResponseWithinLimit(content.length);
-          input.onTextContent(content);
-        }
-        const chunkUsage = extractUsageSummary(event.data);
-        if (chunkUsage.usagePresent) usageSummary = chunkUsage;
-      }
+      consumeBlock(buf);
+      buf = '';
     }
   } finally {
-    // A transport error can follow a complete JSON data line before its blank delimiter.
-    // Observe only metering/model facts here; never publish partial reply content.
     const tail = parseSseBlock(buf);
     if (tail) {
       const tailUsage = extractUsageSummary(tail.data);
@@ -399,7 +368,6 @@ async function readStreamingChatCompletion(input: {
 
 function assertResponseWithinLimit(chars: number, max = MAX_RESPONSE_CHARS): void {
   if (chars <= max) return;
-  // Runaway generation: the channel works, the model is flooding.
   throw markRefinerModelOutputError(
     new Error(`LiteLLM refinement response exceeded ${max} characters`),
   );
@@ -417,7 +385,7 @@ function parseSseBlock(block: string): ParsedSseBlock | null {
   }
   if (dataLines.length === 0) return null;
   const dataStr = dataLines.join('\n');
-  if (dataStr === '[DONE]') return { data: {} };
+  if (dataStr === '[DONE]') return { data: null, done: true };
   try {
     return { data: JSON.parse(dataStr) };
   } catch {
@@ -520,12 +488,6 @@ function shortHash(text: string): string {
   return createHash('sha256').update(text).digest('hex').slice(0, 20);
 }
 
-/**
- * Managed-mode warmup helper: derives the exact prompt_cache_key that
- * requestJson() will send for the refinement with the same inputs — the
- * upstream cache node is routed by this key, so any divergence would warm the
- * wrong shard.
- */
 export function makeRefinerPromptCacheKey(input: {
   model: string;
   schemaName: string;

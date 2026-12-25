@@ -1,27 +1,45 @@
-/**
- * @cindy/im
- *
- * Pure IM transport package. Provides the BaseIM abstraction and one or more
- * channel implementations (currently feishu). Hosts inject storage / IPC /
- * paths via IMHost; no electron / drizzle / maker imports here.
- */
-
 export const VERSION = '0.0.0';
 export { setTransportTextResolver } from './transportText.js';
 export type { TransportTextResolver, TransportTextVars } from './transportText.js';
 export { UnsupportedInboundMediaError } from './inboundKind.js';
-export { GROUP_HISTORY_NOTE, QUOTE_AS_REQUEST_NOTE, buildInboundMessageFacts, quotedMessageNote } from './inboundFacts.js';
+export {
+  GROUP_HISTORY_NOTE,
+  SHARED_BOT_GROUP_IDENTITY_NOTE,
+  QUOTE_AS_REQUEST_NOTE,
+  buildInboundMessageFacts,
+  quotedMessageNote,
+} from './inboundFacts.js';
 export type { InboundMessageFacts } from './inboundFacts.js';
+export {
+  sanitizeSharedBotOwnerName,
+  formatSharedBotPlainSignature,
+  formatSharedBotMarkdownSignature,
+  formatSharedBotHtmlSignature,
+  hasTrailingSharedBotSignature,
+  extractOwnerFromTrailingSignature,
+  stripTrailingSharedBotSignature,
+  closeUnclosedCodeFence,
+  appendTelegramGroupMarkdownSignature,
+  appendTelegramGroupPlainSignature,
+  appendTelegramGroupHtmlSignature,
+  isBareCindyBotAuthor,
+  parseCindyBotAuthor,
+  normalizeSharedBotStoredAuthor,
+  formatSharedBotGroupAuthor,
+} from './sharedBotAttribution.js';
+export type { ParsedCindyBotAuthor } from './sharedBotAttribution.js';
 
 export { BaseIM } from './BaseIM.js';
 export { createIM } from './createIM.js';
 export type { IM } from './createIM.js';
+export { reactToMessageAutomatically } from './channelIM.js';
 export type {
   ChannelIM,
   TextChannelIM,
   RichChannelIM,
   ImFinalOutput,
   ImOutputDriver,
+  OutboundTurnToken,
 } from './channelIM.js';
 
 export type { Logger } from './logger.js';
@@ -39,7 +57,11 @@ export type {
   InteractiveCardButton,
   InteractiveCardSpec,
   StreamingTextHandle,
+  StreamingReplaceOptions,
   StreamingFinalizeOptions,
+  StreamingPlanItem,
+  StreamingPlanItemStatus,
+  StreamingPlanSnapshot,
   StreamingProcessRecord,
   SendFileResult,
 } from './types.js';
@@ -48,6 +70,7 @@ export { FeishuIM, createFeishuIM } from './feishu/index.js';
 export { startFeishuTurnCarrier } from './feishu/streamingText.js';
 export type { FeishuStreamingDeps, FeishuTurnCarrier } from './feishu/streamingText.js';
 export type { FeishuIMOptions } from './feishu/index.js';
+export type { FeishuHttpInstance, FeishuRequestGuard } from './feishu/restHttp.js';
 export {
   requestAppRegistration as requestFeishuAppRegistration,
   pollAppRegistration as pollFeishuAppRegistration,
@@ -96,8 +119,6 @@ export type {
 export type { DiscordGuildChannelInfo, DiscordGuildInfo } from './discord/guildDirectory.js';
 
 export { TelegramIM, createTelegramIM } from './telegram/index.js';
-// expressive 档变体池 —— 官方 bot 的 ack 表情复用同一份, 两个 bot 的表情语义
-// 不该各说各话(#1855)。
 export {
   PROCESSING_REACTION_POOL,
   EXPRESSIVE_DONE_POOL,
@@ -124,12 +145,11 @@ export { TELEGRAM_DEFAULT_BEHAVIOR } from './telegram/index.js';
 export type { TelegramBehaviorConfig } from './telegram/index.js';
 export { TELEGRAM_PERSONAL_CAPABILITIES } from './telegram/presentationCapabilities.js';
 export type { TelegramDriverCapabilities } from './telegram/presentationCapabilities.js';
-// 运行中过程消息: 生命周期、单帧上限、渲染与失败判据 —— 官方 bot 的 msg.op 进度
-// 消息与个人 driver 同源(官方只实现 TelegramProgressDeps 的 msg.op 版)。
 export { TELEGRAM_PROGRESS_FRAME_MAX_CHARS } from './telegram/progressFrame.js';
 export {
   startTelegramProgressCarrier,
   startTelegramTurnCarrier,
+  TelegramProgressBehindError,
 } from './telegram/streamingText.js';
 export type {
   TelegramProgressCarrier,
@@ -144,6 +164,7 @@ export type { TelegramCardLayoutInput } from './telegram/components.js';
 export {
   callWithTelegramRateLimitRetry,
   isTelegramBadRequest,
+  isTelegramRateLimited,
   editTelegramHtmlWithFallback,
   sendTelegramHtmlWithFallback,
 } from './telegram/outboundPolicy.js';
@@ -155,8 +176,28 @@ export type {
   TelegramMessageLifecycle,
   TelegramMessageLifecyclePhase,
 } from './telegram/messageLifecycle.js';
-export { WecomIM, createWecomIM } from './wecom/index.js';
+export { WecomIM, createWecomIM, createDefaultWecomWSClient } from './wecom/index.js';
 export type { WecomConfigState, WecomIMOptions } from './wecom/index.js';
+export {
+  requestWecomAppRegistration,
+  pollWecomAppRegistration,
+  buildWecomQrPageUrl,
+  defaultWecomHttpGetJson,
+  wecomPlatformCode,
+} from './wecom/appRegistration.js';
+export type {
+  WecomAppRegistrationBeginResult,
+  WecomAppRegistrationPollResult,
+  WecomAppRegistrationSuccessResult,
+  WecomHttpGetJson,
+} from './wecom/appRegistration.js';
+export {
+  buildWecomTemplateCard,
+  parseWecomButtonKey,
+  stripMarkdownForWecomCard,
+  WECOM_CARD_MAX_BUTTONS,
+  WECOM_CARD_PAGE_SIZE,
+} from './wecom/cards.js';
 export {
   decodeWecomLane,
   encodeWecomGroupLane,
@@ -178,7 +219,7 @@ export {
   decodeMessageId as decodeTelegramMessageId,
 } from './telegram/codec.js';
 
-export { DingTalkIM, createDingTalkIM } from './dingtalk/index.js';
+export { DingTalkIM, createDingTalkIM, createDefaultDingTalkStreamClient } from './dingtalk/index.js';
 export type {
   DingTalkIMOptions,
   DingTalkPublicState,
@@ -188,6 +229,8 @@ export {
   decodeLaneUserId as decodeDingTalkLaneUserId,
   encodeLaneUserId as encodeDingTalkLaneUserId,
 } from './dingtalk/codec.js';
+export { DEFAULT_DINGTALK_CARD_TEMPLATES } from './dingtalk/cards.js';
+export type { DingTalkCardTemplates } from './dingtalk/cards.js';
 
 export type {
   IdentityKey,
@@ -204,3 +247,5 @@ export type { BlueBubblesState, BlueBubblesStateStorage } from './bluebubbles/st
 export { LocalWebhookReceiver } from './localWebhook.js';
 
 export { applyBlueBubblesReceiptUpdate, type BlueBubblesReceiptUpdate } from './bluebubbles/state.js';
+
+export type { FileDeliveryPayload } from './feishu/fileDeliveryLedger.js';

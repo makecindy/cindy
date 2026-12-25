@@ -13,7 +13,6 @@ interface ActiveCall {
 
 const scope = new AsyncLocalStorage<{ calls: Set<ActiveCall>; identity: AppToolCallIdentity }>();
 
-/** Bridge-local calls; never includes built-ins, discovery, or another bridge generation. */
 export class AppToolCancellation {
   private readonly calls = new Set<ActiveCall>();
 
@@ -21,7 +20,6 @@ export class AppToolCancellation {
     return scope.run({ calls: this.calls, identity }, run);
   }
 
-  /** Snapshot before interrupt: a late ACK must not cancel the next turn's calls. */
   prepare(identity: AppToolCallIdentity, isCurrent: () => boolean): () => void {
     const pending = [...this.calls].filter(call =>
       call.identity.sessionId === identity.sessionId &&
@@ -37,7 +35,6 @@ export class AppToolCancellation {
   }
 }
 
-/** Only the App facade's tools/call handler participates. SDK abort sends upstream cancelled. */
 export async function withAppToolCancellation<T>(
   signal: AbortSignal,
   assertCurrent: () => void,
@@ -50,7 +47,6 @@ export async function withAppToolCancellation<T>(
   const call: ActiveCall = {
     identity: active.identity,
     cancel: () => inCallContext(() => {
-      // Owner/server revocation keeps its existing boundary; never contact stale credentials.
       try { assertCurrent(); } catch { return; }
       controller.abort(new Error('Codex task stopped'));
     }),

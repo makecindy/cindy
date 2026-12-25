@@ -3,7 +3,7 @@ import fs, { mkdtempSync, readdirSync, readFileSync, rmSync, existsSync, writeFi
 import os from 'node:os';
 import path from 'node:path';
 import { createCompanyTokenReporting } from '../companyTokenReporting.desktop';
-import { companyExecutionReporting, startCompanyUsage } from '../companyTokenFacts';
+import { beginCompanyTurn, companyExecutionReporting, startCompanyUsage, takeCompanyTurn } from '../companyTokenFacts';
 import { closeLegacyConsentMigration, isAnalyticsAllowed, setAnalyticsEnabled } from '../../analytics-settings-store';
 
 const ports = vi.hoisted(() => ({
@@ -30,6 +30,12 @@ vi.mock('../../maker-host/active-catalog.js', () => ({
   getActiveCatalog: () => ({ providers: [] }),
 }));
 vi.mock('../../model-access/effectiveEndpoint.js', () => ({ effectiveXdGatewayBaseUrl: () => '' }));
+vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
+  getPluginHarnessRegistry: () => ({ list: () => [
+    { key: '_root__cindy-antigravity-acp:agy', reportsUsage: true },
+    { key: 'registered:without-usage', reportsUsage: false },
+  ] }),
+}));
 const org = { id: 'member1', orgId: 'org1', membershipKind: 'org' };
 const state = {
   user: org,
@@ -76,8 +82,6 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-// A direct enterprise SSO login can have a valid membership but no personal privacy consent.
-// Exercise policy discovery, turn capture and the daily upload through the real settings store.
 it('delivers enterprise SSO usage without granting personal analytics consent', async () => {
   closeLegacyConsentMigration();
   const settingsFile = path.join(dir, 'analytics-settings.json');
@@ -98,13 +102,13 @@ it('delivers enterprise SSO usage without granting personal analytics consent', 
     expect(startCompanyUsage()).toBeUndefined();
     expect(ports.fetch).not.toHaveBeenCalled();
     ports.getAuthState.mockReturnValue(state);
-    onAuthChange(); // Enterprise SSO finishes without going through the personal consent dialog.
+    onAuthChange();
     await vi.advanceTimersByTimeAsync(0);
     const record = startCompanyUsage();
     expect(record).toBeTypeOf('function');
     record!([{ model: 'gpt-5', ...counts }]);
     expect(isAnalyticsAllowed()).toBe(false);
-    settingsChanged(isAnalyticsAllowed()); // Auth replay with the personal statistics gate still closed.
+    settingsChanged(isAnalyticsAllowed());
     const opens = vi.spyOn(fs, 'openSync');
     try {
       for (let i = 0; i < 100; i++) startCompanyUsage();
@@ -120,6 +124,33 @@ it('delivers enterprise SSO usage without granting personal analytics consent', 
     expect(batches).toEqual([[{ day: '2026-01-05', model: 'gpt-5', ...counts }]]);
     expect(isAnalyticsAllowed()).toBe(false);
     expect(readFileSync(settingsFile, 'utf8')).toBe(before);
+  } finally { vi.useRealTimers(); }
+});
+
+it('captures only reported public usage from registered ACP engines that declare usage', async () => {
+  const batches: unknown[] = [];
+  ports.fetch.mockImplementation(async (url, options) => {
+    if (url.endsWith('/api/me')) return Response.json(me(true));
+    if (url.endsWith('/batches')) batches.push(JSON.parse(options.body).rows);
+    return new Response(null, { status: 204 });
+  });
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date('2026-01-05T08:00:00Z'));
+    ports.subscribe.mock.lastCall![0]();
+    await vi.advanceTimersByTimeAsync(0);
+    const context = {};
+    beginCompanyTurn(context, 'acp-plugin:unregistered:agy', 'acp');
+    expect(takeCompanyTurn(context)).toBeUndefined();
+    beginCompanyTurn(context, 'acp-plugin:registered:without-usage', 'acp');
+    expect(takeCompanyTurn(context)).toBeUndefined();
+    beginCompanyTurn(context, 'acp-plugin:_root__cindy-antigravity-acp:agy', 'acp');
+    takeCompanyTurn(context)!([{ model: 'openai/gpt-5-high', ...counts }, { model: 'byok-hidden/gpt-5', ...counts }]);
+    expect(takeCompanyTurn(context)).toBeUndefined();
+    vi.setSystemTime(new Date('2026-01-07T08:00:00Z'));
+    service.refresh();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(batches).toEqual([[{ day: '2026-01-05', model: 'gpt-5', ...counts }]]);
   } finally { vi.useRealTimers(); }
 });
 
@@ -211,9 +242,6 @@ it('keeps the policy until its 12-hour recheck and ignores unchanged identity no
   }
 });
 
-// Unit regression for discussion_r4654181708: the public service previously waited 12 hours
-// after a single offline request. Existing delivery tests only retried via manual refresh.
-// Fake time and synthetic responses verify recovery, durable withdrawal and batch idempotency.
 it.each(['policy', 'withdrawal', 'batch'] as const)(
   'automatically retries a failed %s after five minutes and restores the normal cadence',
   async (failure) => {
@@ -259,7 +287,6 @@ it.each(['policy', 'withdrawal', 'batch'] as const)(
         const file = path.join(dir, 'analytics-settings.json');
         const saved = JSON.parse(readFileSync(file, 'utf8'));
         expect(saved).toMatchObject({ analyticsEnabled: false, privacyConsentAccepted: true });
-        // A durable withdrawal from an older client must also retry while settings are unreadable.
         writeFileSync(file, JSON.stringify({ ...saved, legacyConsentMigrationClosed: 'bad' }));
       }
       await vi.advanceTimersByTimeAsync(5 * 60_000 - 1);

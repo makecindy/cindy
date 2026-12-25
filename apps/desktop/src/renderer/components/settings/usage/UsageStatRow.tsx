@@ -1,13 +1,3 @@
-/**
- * UsageStatRow — 用量历史页顶部统计条 (五格)。
- *
- * 未知值统一用 "—" 占位, 不显示误导性的 0 —— 与首页仪表盘同一处理。
- *
- * 缓存命中率**不着色**: DESIGN.md §2 把 --warning-accent 限定给已登记的消费者
- * (运行状态栏、呼吸图标、权限高亮等), 用量页的效率指标不在名单内, 新增消费者要先改规范。
- * 口径说明放表头 tooltip, 数值本身保持中性。
- */
-
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -49,7 +39,6 @@ export function UsageStatRow({
   summary: UsageSummary;
   rangeLabel: string;
   todayLabel?: string;
-  /** Exact-day drilldown already has the same value in the range card. */
   hideToday?: boolean;
 }): React.JSX.Element {
   const { t } = useTranslation();

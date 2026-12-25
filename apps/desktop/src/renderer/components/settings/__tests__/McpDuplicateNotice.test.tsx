@@ -8,8 +8,6 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => k
 afterEach(cleanup);
 const choiceName = (choice: McpDuplicateChoice) => choice === 'both' ? /settings.mcp.duplicates.keep.both/
   : new RegExp('settings.mcp.duplicates.keep(This|These).*' + (choice === 'cindy' ? 'Cindy' : 'Claude Code'));
-// #8902, unit/jsdom: the real notice must never decide for the user. Existing
-// dialog tests cover editing a connection, not resolving duplicate sources.
 function setup() {
   const report: McpDuplicateReport = { complete: true, connections: [{
     id: 'a'.repeat(64), cindyId: 'custom_magpie', cindyName: 'Magpie', claudeName: 'magpie',
@@ -36,8 +34,6 @@ it.each(['cindy', 'claude', 'both'] as const)('waits for an explicit %s choice, 
   expect(api.choose).toHaveBeenLastCalledWith({ id: 'a'.repeat(64), choice: null });
 });
 
-// User feedback: one-pair coverage missed ambiguous actions with multiple MCPs.
-// Unit/jsdom: choosing/resetting the second named group must leave the first untouched.
 it('binds each action and saved result to its named connection group', async () => {
   const api = setup();
   api.report.connections.push({ ...api.report.connections[0]!, id: 'b'.repeat(64),
@@ -86,8 +82,6 @@ it('reports unreadable configuration instead of claiming no duplicates', async (
   expect(api.choose).not.toHaveBeenCalled();
 });
 
-// PR #9055, unit/jsdom: a save rejected for stale credentials refreshes the ID or
-// removes the group; unlike a plain rejection, this must not erase the visible error.
 it.each(['changed', 'removed'] as const)('keeps the save failure visible after the connection is %s', async state => {
   const api = setup();
   api.choose.mockImplementation(async () => {

@@ -6,6 +6,8 @@ import {
   mobileHistoryPrependUsesAppOwnedAnchor,
   mobileHistoryTopOffsetAdjustment,
   resolveMobileHistoryAnchorOffset,
+  shouldDisableAndroidHistoryPrependNativeMvcp,
+  shouldStageAndroidHistoryPrepend,
 } from '@/session/messageHistoryAnchor';
 import {
   mobileMessageHistoryAnchorIdentity,
@@ -28,13 +30,10 @@ describe('messageHistoryAnchor', () => {
       targetOffset: 11_330,
     };
 
-    // LegendList.getState().scroll may already equal 11_330 here, but no new native onScroll has
-    // acknowledged it yet. The transaction must stay locked instead of re-enabling MVCP early.
     expect(mobileHistoryAnchorCorrectionStatus(correction, {
       nativeOffset: 8_000,
       nativeScrollSequence: 12,
     }, 2)).toBe('waiting');
-    // A residual native event at the old coordinate is not the command acknowledgment either.
     expect(mobileHistoryAnchorCorrectionStatus(correction, {
       nativeOffset: 8_000,
       nativeScrollSequence: 13,
@@ -250,6 +249,126 @@ describe('messageHistoryAnchor', () => {
     expect(isMobileHistoryAnchorSettled(11_330, 11_330, null, 2)).toBe(false);
     expect(isMobileHistoryAnchorSettled(11_330, 11_330, 11_340, 2)).toBe(false);
     expect(isMobileHistoryAnchorSettled(11_329, 11_330, 11_331, 2)).toBe(true);
+  });
+
+  it('keeps Android native MVCP enabled while waiting and disables it only across the staged prepend commit', () => {
+    const baseStageInput = {
+      usesAppOwnedAnchor: true,
+      hasActiveTransaction: true,
+      transactionGeneration: 3,
+      pageCommitted: false,
+      startProgressKey: 'cursor-80',
+      incomingProgressKey: 'cursor-80',
+      stage: null as { generation: number; phase: 'disabling-mvcp' | 'committing' } | null,
+      hasCommittedSnapshot: true,
+      snapshotMatchesViewport: true,
+      committedItemCount: 20,
+      incomingItemCount: 20,
+      initialAnchorDone: true,
+      hasFocusedItem: false,
+      userInitiated: true,
+      nearBottom: false,
+      hasUnfollowedFreshLocalSend: false,
+    };
+
+    const holdingWhileWaiting = shouldStageAndroidHistoryPrepend(baseStageInput);
+    expect(holdingWhileWaiting).toBe(false);
+    expect(shouldDisableAndroidHistoryPrependNativeMvcp({
+      ...baseStageInput,
+      holdingPrepend: holdingWhileWaiting,
+    })).toBe(false);
+
+    const arrivalInput = {
+      ...baseStageInput,
+      incomingProgressKey: 'cursor-60',
+      incomingItemCount: 40,
+    };
+    const holdingOnArrival = shouldStageAndroidHistoryPrepend(arrivalInput);
+    expect(holdingOnArrival).toBe(true);
+    expect(shouldDisableAndroidHistoryPrependNativeMvcp({
+      ...arrivalInput,
+      holdingPrepend: holdingOnArrival,
+    })).toBe(false);
+
+    const disablingInput = {
+      ...arrivalInput,
+      stage: { generation: 3, phase: 'disabling-mvcp' as const },
+    };
+    const holdingWhileDisabling = shouldStageAndroidHistoryPrepend(disablingInput);
+    expect(holdingWhileDisabling).toBe(true);
+    expect(shouldDisableAndroidHistoryPrependNativeMvcp({
+      ...disablingInput,
+      holdingPrepend: holdingWhileDisabling,
+    })).toBe(true);
+
+    const committingInput = {
+      ...arrivalInput,
+      stage: { generation: 3, phase: 'committing' as const },
+    };
+    const holdingWhileCommitting = shouldStageAndroidHistoryPrepend(committingInput);
+    expect(holdingWhileCommitting).toBe(false);
+    expect(shouldDisableAndroidHistoryPrependNativeMvcp({
+      ...committingInput,
+      holdingPrepend: holdingWhileCommitting,
+    })).toBe(true);
+
+    expect(shouldStageAndroidHistoryPrepend({
+      ...arrivalInput,
+      usesAppOwnedAnchor: false,
+    })).toBe(false);
+    expect(shouldDisableAndroidHistoryPrependNativeMvcp({
+      ...committingInput,
+      usesAppOwnedAnchor: false,
+      holdingPrepend: false,
+    })).toBe(false);
+  });
+
+  it('preserves Android staging for initial autofill at bottom while honoring escape hatches', () => {
+    const autofillArrival = {
+      usesAppOwnedAnchor: true,
+      hasActiveTransaction: true,
+      transactionGeneration: 1,
+      pageCommitted: false,
+      startProgressKey: 'cursor-20',
+      incomingProgressKey: 'cursor-10',
+      stage: { generation: 1, phase: 'committing' as const },
+      hasCommittedSnapshot: true,
+      snapshotMatchesViewport: true,
+      committedItemCount: 4,
+      incomingItemCount: 24,
+      initialAnchorDone: true,
+      hasFocusedItem: false,
+      userInitiated: false,
+      nearBottom: true,
+      hasUnfollowedFreshLocalSend: false,
+    };
+
+    expect(shouldStageAndroidHistoryPrepend({ ...autofillArrival, stage: null })).toBe(true);
+    expect(shouldDisableAndroidHistoryPrependNativeMvcp({
+      ...autofillArrival,
+      holdingPrepend: false,
+    })).toBe(true);
+
+    const escapeCases = [
+      { hasFocusedItem: true },
+      { userInitiated: true, nearBottom: true },
+      { hasUnfollowedFreshLocalSend: true },
+      { incomingItemCount: 0 },
+      { initialAnchorDone: false },
+      { stage: { generation: 99, phase: 'committing' as const } },
+    ];
+    for (const override of escapeCases) {
+      expect(shouldDisableAndroidHistoryPrependNativeMvcp({
+        ...autofillArrival,
+        ...override,
+        holdingPrepend: false,
+      })).toBe(false);
+    }
+    expect(shouldStageAndroidHistoryPrepend({
+      ...autofillArrival,
+      stage: null,
+      snapshotMatchesViewport: false,
+    })).toBe(false);
   });
 });
 

@@ -28,7 +28,6 @@ import {
   resolveMobileVoiceRefinementSourceLanguage,
 } from '@/session/mobileVoiceLanguage';
 
-// 文案已 i18n 化;固定 zh-CN 让字面量断言与语言环境解耦(全局 mock 默认 en-US)。
 beforeAll(async () => {
   await i18n.changeLanguage('zh-CN');
 });
@@ -63,6 +62,18 @@ function makeContext(apiFetch: unknown, refinerProvider: string | undefined = CI
 }
 
 describe('MobileCindyVoiceRunContext', () => {
+  it('does not issue a legacy ticket retry after cancellation', async () => {
+    const abort = new AbortController();
+    const api = vi.fn(async () => {
+      abort.abort();
+      throw new ApiError('INVALID_PARAMS', 400, 'rejected');
+    });
+    const context = makeContext(api);
+    await expect(context.createAsrConnection('qwen-asr-flash-realtime', abort.signal)).rejects.toThrow();
+    expect(api).toHaveBeenCalledOnce();
+    expect(api).toHaveBeenCalledWith('/api/voice/sessions', expect.objectContaining({ signal: abort.signal }));
+  });
+
   it('creates managed ASR sessions through the authenticated API wrapper with the auto refiner marker', async () => {
     const apiFetch = vi.fn(async () => sessionResponse());
     const context = makeContext(apiFetch);
@@ -99,7 +110,6 @@ describe('MobileCindyVoiceRunContext', () => {
     expect(context.refineRequestBudget()).toEqual({ sessionKey: '', limit: 2 });
     await context.createAsrConnection('qwen-asr-flash-realtime');
     expect(context.refineRequestBudget()).toEqual({ sessionKey: 'session-1', limit: 2 });
-    // A reconnect allocates a new session; refines go to it, so its limit applies.
     await context.createAsrConnection('qwen-asr-flash-realtime');
     expect(context.refineRequestBudget()).toEqual({ sessionKey: 'session-2', limit: 8 });
   });
@@ -120,7 +130,6 @@ describe('MobileCindyVoiceRunContext', () => {
     expect(context.refineRequestBudget().sessionKey).toBe('session-1');
 
     const target = context.createRefinerTarget(CINDY_MANAGED_REFINER_PROVIDER);
-    // A reconnect lands while the access token is still being read.
     await context.createAsrConnection('qwen-asr-flash-realtime');
     releaseToken('access-token');
 
@@ -167,7 +176,6 @@ describe('MobileCindyVoiceRunContext', () => {
     expect((apiFetch.mock.calls[1][1] as { body: { refinerProvider?: string } }).body.refinerProvider)
       .toBeUndefined();
 
-    // 降级置位后:refine 目标与 warmup 都快速失败,不再打到服务端。
     await expect(context.createRefinerTarget('auto')).rejects.toThrow('暂不支持托管润色');
     await expect(context.warmRefiner({
       system: 'sys',
@@ -175,15 +183,12 @@ describe('MobileCindyVoiceRunContext', () => {
       promptCacheKey: 'xdt:dictation_refinement:abc',
     })).rejects.toThrow('暂不支持托管润色');
 
-    // 后续会话分配不再携带 refinerProvider。
     await context.createAsrConnection('qwen-asr-flash-realtime');
     expect((apiFetch.mock.calls[2][1] as { body: { refinerProvider?: string } }).body.refinerProvider)
       .toBeUndefined();
   });
 
   it('does not downgrade on a 400 whose code is not INVALID_PARAMS', async () => {
-    // 只有参数校验类 400(旧服务端拒绝 'auto' 的实际错误码)才触发降级重试;
-    // 其它形态的 400 原样抛出,不额外发起无润色重试。
     const apiFetch = vi.fn().mockRejectedValueOnce(new ApiError('RATE_LIMITED_DAILY', 400, 'quota shaped 400'));
     const context = makeContext(apiFetch);
 
@@ -199,7 +204,6 @@ describe('MobileCindyVoiceRunContext', () => {
     const context = makeContext(apiFetch);
 
     await expect(context.createAsrConnection('qwen-asr-flash-realtime')).rejects.toThrow('bad asr candidate');
-    // 同一 run context 上的下一个 ASR 候选仍要尝试托管润色('auto' 继续携带)。
     await context.createAsrConnection('volcengine-sauc-asr');
     expect((apiFetch.mock.calls[2][1] as { body: { refinerProvider?: string } }).body.refinerProvider)
       .toBe('auto');
@@ -267,7 +271,6 @@ describe('createMobileCindyVoiceCredential', () => {
 
     expect(credential.hostDeviceId).toBe('device-1');
     expect(credential.proxyBaseUrl).toBe('https://voice.example.com');
-    // 占位串:托管路径不落任何真实推理 key。
     expect(credential.proxyApiKey).toBe('cindy-voice-session-ticket');
     expect(credential.refiner).toMatchObject({
       provider: 'auto',

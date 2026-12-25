@@ -30,10 +30,6 @@ const PERMISSION_ICON: Record<GhostPermissionItem['kind'], LucideIcon> = {
   'file-opener': FileInput,
 };
 
-/**
- * Chooses a visual affordance without changing the host-owned permission title or meaning.
- * Shared by the plugin detail page and the install confirmation dialog.
- */
 export function permissionItemIcon(item: GhostPermissionItem): LucideIcon {
   if (item.labelKey === 'panelLeft') return PanelLeft;
   if (

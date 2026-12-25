@@ -4,10 +4,6 @@ export type GhostSetupNavigationTarget =
   | { target: 'plugin_settings'; ghostId: string }
   | { target: 'client_settings' };
 
-/**
- * Maps a validated Host action to a fixed local route payload. The ghost id
- * always comes from the pending waiter, never from the opaque action id.
- */
 export function ghostSetupNavigationForAction(
   ghostId: string,
   action: GhostSetupAllowedAction,

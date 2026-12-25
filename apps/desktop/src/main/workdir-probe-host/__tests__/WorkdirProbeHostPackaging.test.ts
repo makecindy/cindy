@@ -1,4 +1,3 @@
-/** Directory probing stays asynchronous inside Electron main. */
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -24,6 +23,6 @@ describe('workdir probe packaging contract', () => {
     );
     expect(wiring).toContain('5_000');
     const bootstrap = fs.readFileSync(path.join(desktopRoot, 'src/main/bootstrap-electron.ts'), 'utf8');
-    expect(bootstrap).toContain("onQuit('workdir-probe-host', () => disposeWorkdirProbes(), 'sync')");
+    expect(bootstrap).toContain("onQuit('workdir-probe-host', () => workdirProbeHostClient.dispose(), 'sync')");
   });
 });

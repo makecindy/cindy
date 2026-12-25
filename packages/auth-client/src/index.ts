@@ -28,7 +28,9 @@ export { isValidEmail } from "./email.js";
 export {
   decodeQrLoginUrl,
   encodeQrLoginUrl,
+  QR_LOGIN_PATH,
   QR_LOGIN_QUERY_PARAM,
+  resolveQrLoginBaseUrl,
 } from "./qrLoginPayload.js";
 export type { QrLoginPayload } from "./qrLoginPayload.js";
 export type {
@@ -66,6 +68,11 @@ export {
   recognizeLoginMethods,
   meResponseSchema,
   membershipSchema,
+  orgSplashConfigSchema,
+  orgSplashFitModeSchema,
+  orgSplashMobileSlotSchema,
+  orgSplashPlatformSlotSchema,
+  orgSplashStatusBarStyleSchema,
   providerConfigSchema,
   qrHandoffStateSchema,
   qrLoginPollSchema,
@@ -102,6 +109,11 @@ export type {
   DesktopAuthorizationPoll,
   LoginMethod,
   LoginOutcome,
+  OrgSplashConfig,
+  OrgSplashFitMode,
+  OrgSplashMobileSlot,
+  OrgSplashPlatformSlot,
+  OrgSplashStatusBarStyle,
   ProviderConfig,
   QrHandoffState,
   QrLoginHandoffCreated,

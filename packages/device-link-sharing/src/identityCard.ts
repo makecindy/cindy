@@ -1,22 +1,12 @@
-/**
- * Identity card verification (auth-server `POST /api/me/identity-card`).
- *
- * A card is an RS256 JWT signed with auth-server's access-token key and published
- * through the same JWKS. It carries only the caller's nickname and avatar plus the
- * binding claims needed here; device-link-server stores nothing else. Same region
- * trusts only the configured AUTH_ISSUER (P3 adds a separate, card-only peer issuer).
- */
 import { createRemoteJWKSet, customFetch, errors as joseErrors, jwtVerify, type JWTVerifyGetKey } from 'jose';
 import { AppError, serviceUnavailable } from './errors.js';
 
 export const IDENTITY_CARD_TYP = 'identity-card';
 export const IDENTITY_CARD_AUDIENCE = 'cindy-provider-share';
-/** auth-server signs exp = iat + 300; reject anything claiming a longer life. */
 const IDENTITY_CARD_MAX_AGE_SEC = 300;
 const CLOCK_TOLERANCE_SEC = 5;
 const DISPLAY_NAME_MAX = 128;
 const AVATAR_URL_MAX = 2048;
-/** auth-server membership IDs; bounded so `x:<region>:<sub>` stays a valid identifier. */
 const SUBJECT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 
 export type IdentityCardPurpose = 'share-link' | 'share-request' | 'share-session';
@@ -28,28 +18,19 @@ export interface VerifiedPerson {
 export interface IdentityCardExpectation {
   purpose: IdentityCardPurpose;
   nonce: string;
-  /** Same region: must equal the verified access-token subject (membershipId). */
   subject: string;
 }
 export interface VerifiedCard { subject: string; person: VerifiedPerson }
 export interface IdentityCardVerifier {
-  /** Throws PROVIDER_SHARE_IDENTITY_INVALID (400) or SERVICE_UNAVAILABLE when JWKS is down. */
   verify(card: string, expected: IdentityCardExpectation): Promise<VerifiedPerson>;
-  /**
-   * Cross-region: the subject is not known in advance, so it is returned for the caller
-   * to derive `x:<region>:<sub>`. Purpose and nonce bindings are still enforced.
-   */
   inspect(card: string, expected: Omit<IdentityCardExpectation, 'subject'>): Promise<VerifiedCard>;
 }
 export interface IdentityCardVerifierOptions {
   fetch?: typeof fetch;
   issuer: string;
-  /** Remote JWKS URL, or an injected key resolver for tests. */
   keys: string | URL | JWTVerifyGetKey;
   clockToleranceSec?: number;
-  /** Peer verifiers pin the card `region` claim to the configured peer region. */
   region?: 'cn' | 'global';
-  /** Test clock in milliseconds. */
   now?: () => number;
 }
 
@@ -62,14 +43,12 @@ function isJwksUnavailable(err: unknown): boolean {
     || (err instanceof joseErrors.JOSEError && err.code === 'ERR_JOSE_GENERIC');
 }
 
-/** Control characters are replaced, never shown to the other party. */
 function displayName(value: unknown): string {
   if (typeof value !== 'string') throw identityInvalid();
   const name = value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, DISPLAY_NAME_MAX).trim();
   if (!name) throw identityInvalid();
   return name;
 }
-/** Only https avatars are kept; anything else degrades to "no avatar". */
 function avatarUrl(value: unknown): string | null {
   if (value === null || value === undefined || value === '') return null;
   if (typeof value !== 'string' || value.length > AVATAR_URL_MAX) return null;

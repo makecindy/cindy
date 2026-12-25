@@ -5,12 +5,6 @@ import { additionalSettingsSchema, additionalSettingsMetadata, type AdditionalSe
 import type { HostSettingsDomain } from '../../shared/hostSettings.js';
 import { getHostSettings, updateHostSettings, HostSettingsError, type HostSettingsCaller } from './index.js';
 
-/**
- * Cloud instances expose the Host settings that have no app settings section through the
- * settings tools. Sections the app already has (appearance, git-safety, agent-resources, memory,
- * subagent/auxiliary models, vision bridge, preferences, model tools) are not registered again.
- * Workspace-scoped tools, personal instructions and new-task defaults stay out of this surface.
- */
 interface Entry { title: string; description: string }
 const IM = (brand: string, group = false) => ({ title: `IM 新任务（${brand}）`, description: `${brand} 新任务的默认 Agent、${group ? '私聊与群聊权限' : '权限'}及各 Agent 的模型与推理强度。` });
 const SECTIONS: Partial<Record<HostSettingsDomain, Entry>> = {
@@ -91,7 +85,6 @@ function section(domain: HostSettingsDomain, entry: Entry): AppSettingsSection {
   };
 }
 
-/** Cloud instances only; ordinary desktops keep the ordinary section list. */
 export function registerHostAppSettingsSections(): void {
   for (const [domain, entry] of Object.entries(SECTIONS) as Array<[HostSettingsDomain, Entry]>) registerRuntimeSettingsSection(section(domain, entry));
 }

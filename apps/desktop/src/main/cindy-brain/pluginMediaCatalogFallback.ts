@@ -1,11 +1,6 @@
 import type { ExecutableMediaModelsResult } from '../model-access/mediaModels.js';
 import type { GhostMediaModelType } from '../../shared/ghost.js';
 
-/**
- * Provider video models are executable without the Gateway catalog. Preserve
- * that local fallback, but never turn a genuine catalog outage into a
- * successful empty response when no local video model can be offered.
- */
 export async function loadPluginMediaAvailability(
   type: GhostMediaModelType,
   localVideoModelCount: number,

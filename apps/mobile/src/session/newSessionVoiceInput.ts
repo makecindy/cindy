@@ -6,7 +6,6 @@ import type { MobileVoiceState } from "./mobileVoiceInput";
 type Selection = { start: number; end: number };
 
 const hiddenVoiceInputStyle = { color: "transparent" };
-// Android Fabric can treat transparent as unset; keep layout and presses.
 const hiddenAndroidVoiceInputStyle = { ...hiddenVoiceInputStyle, opacity: 0 };
 
 export interface NewSessionVoiceSelectionInput {
@@ -21,7 +20,6 @@ export interface NewSessionVoiceSelectionInput {
   setFirstMessageDraft(text: string): void;
 }
 
-/** Follow ASR until a native edit claims the caret, then rebase it with the voice range. */
 export function publishNewSessionVoiceDraft(
   input: NewSessionVoiceSelectionInput,
   text: string,
@@ -82,8 +80,6 @@ export function changeNewSessionVoiceSelection(
     input.voiceStopGestureSelectionGuardRef.current = false;
     return;
   }
-  // Native may echo an earlier controlled update after JS publishes the next one,
-  // even after stop resolves. A newer acknowledgement retires coalesced old echoes.
   const pending = input.voicePendingSelectionEchoesRef.current;
   const echoIndex = pending.findIndex(
     (value) => value.start === selection.start && value.end === selection.end,
@@ -92,7 +88,6 @@ export function changeNewSessionVoiceSelection(
     pending.splice(0, echoIndex + 1);
     return;
   }
-  // Stop marks recording inactive before awaiting ASR/refinement teardown.
   if (!input.voiceRecordingActiveRef.current) {
     input.voicePendingSelectionEchoesRef.current = [];
     const previous = input.firstMessageSelectionRef.current;
@@ -127,7 +122,6 @@ export interface NewSessionVoiceStopInput {
   formatRemoteError(error: unknown): string;
 }
 
-/** Preserve the existing stop ownership and final native caret handoff. */
 export async function finishNewSessionVoiceRecording(
   input: NewSessionVoiceStopInput,
 ): Promise<string | null> {
@@ -177,7 +171,6 @@ export interface NewSessionVoiceComposerInput {
   finishVoiceRecording(): unknown;
 }
 
-/** Keep the same native input mounted while Android draws the streamed overlay. */
 export function newSessionVoiceComposerProps(
   input: NewSessionVoiceComposerInput,
 ) {
@@ -203,7 +196,6 @@ export function newSessionVoiceComposerProps(
         }, 0);
         void input.finishVoiceRecording();
       } else {
-        // Editing can intentionally return to an old controlled selection value.
         input.voicePendingSelectionEchoesRef.current = [];
       }
     },

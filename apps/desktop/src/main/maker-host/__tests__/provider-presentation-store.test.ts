@@ -96,7 +96,6 @@ it('rejects empty or oversized names without changing the saved name', async () 
   expect(readLocalCodexPresentation()).toEqual({ name: 'My OpenAI', removed: false });
 });
 
-// Unit: two accounts at the same brand need independent, resettable picker marks.
 it('keeps icons scoped to each connection and owner when resetting one of two identical brands', async () => {
   owner = 'icon-owner';
   try {
@@ -173,10 +172,6 @@ it('rejects an old owner generation even if the owner returns before lock acquis
   expect(readProviderPresentation('openai')).toEqual({});
 });
 
-/* 测试价值：内置与新建订阅供应商重命名后此前无法恢复默认名称（name: null 被拒绝），且重命名后无变化监听通知菜单栏刷新。
- * 真实入口：setProviderPresentation / readProviderPresentation / inspectProviderPresentations / onProviderPresentationChanged。
- * 可观察结果：name: null 删除磁盘上的名称覆盖且保留 removed 状态、通过文件 schema 校验并触发监听回调。
- * 最小失败输入：{ name: null } 写入 openai 与 anthropic。tier：unit。 */
 it('clears custom provider names back to default and notifies presentation listeners', async () => {
   owner = 'reset-name-owner';
   let notifications = 0;

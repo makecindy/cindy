@@ -1,10 +1,3 @@
-/**
- * xdt-helper/cancel_queued_message.ts —— 撤回一条尚未被消费的 lead 排队消息。
- *
- * 只能撤回 lead 自己发出的排队条目;撤回后消息不会送达 worker,host 侧会同步
- * 结清该消息暂存的 accepted 副作用回调(与 Stop 清队列同一条 settle 路径)。
- */
-
 import { z } from 'zod';
 
 import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';

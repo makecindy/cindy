@@ -1,18 +1,12 @@
 // @vitest-environment jsdom
 
-/**
- * ConnectProviderBanner — 会话内零可用模型引导条关键不变量:
- *   1. 与首屏卡片同判定:零已连接来源才渲染;有连接 → null。
- *   2. CTA 按登录态分派:cloud → /settings?tab=providers;local → /login。
- *   3. dismiss 与卡片共享同一 key:banner 上点 X,key 写入(两处一起消失)。
- */
-
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ProviderView } from '@cindy/model-providers';
+import type { PluginEngineView } from '../../shared/pluginEngines';
 
 const { providersState, authState, exitLocalModeMock } = vi.hoisted(() => ({
   providersState: { providers: [] as unknown[], loading: false },
@@ -32,6 +26,10 @@ vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({ ...authState, exitLocalMode: exitLocalModeMock }),
 }));
 
+vi.mock('@/lib/makerChatStore', () => ({
+  makerChatStore: { getRunningSnapshot: () => new Map() },
+}));
+
 import { ConnectProviderBanner } from '@/components/onboarding/ConnectProviderBanner';
 import {
   dismissProviderOnboarding,
@@ -48,6 +46,18 @@ const disconnectedXd = {
   models: { 'claude-code': [], codex: [] },
   connected: false,
 } as unknown as ProviderView;
+
+const pluginEngine: PluginEngineView = {
+  key: 'fixture:acp',
+  providerId: 'acp-plugin:fixture:acp',
+  ghostId: 'fixture',
+  harnessId: 'acp',
+  name: 'Fixture ACP',
+  availability: { state: 'available' },
+  models: [{ id: 'fixture-model', displayName: 'Fixture Model' }],
+  defaultPermissionMode: 'default',
+  permissionModes: [],
+};
 
 function LocationProbe() {
   const location = useLocation();
@@ -80,15 +90,12 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  // 走 store 的 reset:同时清 localStorage 与内存兜底态(只清 storage 会让
-  // memoryDismissed 跨用例残留)。
   resetProviderOnboardingDismissal();
+  vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
 
 describe('ConnectProviderBanner', () => {
-  // 2026-10-20 黑盒验收：分享任务已成功回复，本机零连接仍显示无模型引导。
-  // 现有用例只覆盖本机连接状态；最小输入为零本机来源 + 远程执行，tier: unit。
   it('远程执行时隐藏本机引导，切回本机后恢复', () => {
     const { rerender } = render(
       <MemoryRouter><ConnectProviderBanner remote /></MemoryRouter>,
@@ -127,6 +134,41 @@ describe('ConnectProviderBanner', () => {
     expect(screen.queryByTestId('connect-provider-banner')).toBeNull();
   });
 
+  it('等插件引擎目录加载，插件模型可用时隐藏引导，暂停引擎后恢复', async () => {
+    let publishEngines: ((engines: PluginEngineView[]) => void) | undefined;
+    let finishListing: ((engines: PluginEngineView[]) => void) | undefined;
+    vi.stubGlobal('electronAPI', {
+      maker: {
+        listPluginEngines: () => new Promise<PluginEngineView[]>((resolve) => { finishListing = resolve; }),
+        onPluginEnginesChanged: (publish: (engines: PluginEngineView[]) => void) => {
+          publishEngines = publish;
+          return () => { publishEngines = undefined; };
+        },
+      },
+    });
+
+    renderBanner();
+    expect(screen.queryByTestId('connect-provider-banner')).toBeNull();
+
+    await act(async () => finishListing?.([pluginEngine]));
+    expect(screen.queryByTestId('connect-provider-banner')).toBeNull();
+
+    act(() => publishEngines?.([{ ...pluginEngine, suspended: true }]));
+    expect(screen.getByTestId('connect-provider-banner')).not.toBeNull();
+
+    act(() => publishEngines?.([{ ...pluginEngine, availability: { state: 'unavailable' } }]));
+    expect(screen.getByTestId('connect-provider-banner')).not.toBeNull();
+
+    act(() => publishEngines?.([{ ...pluginEngine, models: [], defaultModelAllowed: false }]));
+    expect(screen.getByTestId('connect-provider-banner')).not.toBeNull();
+
+    act(() => publishEngines?.([{ ...pluginEngine, models: [] }]));
+    expect(screen.queryByTestId('connect-provider-banner')).toBeNull();
+
+    act(() => publishEngines?.([]));
+    expect(screen.getByTestId('connect-provider-banner')).not.toBeNull();
+  });
+
   it('X dismiss 写共享 key;卡片侧 dismiss 也会让 banner 消失(同 key 同订阅)', () => {
     renderBanner();
 
@@ -138,7 +180,6 @@ describe('ConnectProviderBanner', () => {
     act(() => resetProviderOnboardingDismissal());
     renderBanner();
     expect(screen.getByTestId('connect-provider-banner')).not.toBeNull();
-    // 模拟另一处(首屏卡片)dismiss:同一 store 通知,banner 立即消失。
     act(() => dismissProviderOnboarding());
     expect(screen.queryByTestId('connect-provider-banner')).toBeNull();
   });

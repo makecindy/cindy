@@ -11,16 +11,6 @@ import type {
 import { classifyOrigin } from './originPolicy.js';
 import type { HandoffEndReason, HandoffResult } from './session.js';
 
-/**
- * 代输入 for a sign-in QR code the agent captured in a screenshot, for screens
- * that are not a window on this computer (a device simulator shown inside
- * Cindy, a remote screen). Cindy reads the code itself and shows the owner
- * where it leads; the agent's picture is labelled as such. Cindy cannot see
- * that screen, so it cannot tell when the sign-in finished: the owner hands
- * back, and the agent checks for itself.
- */
-
-/** The code cut out of the agent's picture, with what it says. */
 export interface PictureQr {
   jpeg: Buffer;
   width: number;
@@ -45,7 +35,6 @@ function sameHolder(a: InputHandoffHolder, b: InputHandoffHolder): boolean {
   return a.local === true ? b.local === true : b.local !== true && a.deviceId === b.deviceId;
 }
 
-/** Where the code leads, from its own content: the site the owner would sign in to. */
 export function pictureQrSource(qr: InputHandoffQr): InputHandoffSource {
   const { origin, warning } = qr.url ? classifyOrigin(qr.url, false) : {};
   return { app: 'Cindy', ...(origin ? { origin } : {}), ...(warning ? { warning } : {}) };
@@ -85,7 +74,6 @@ export class ImageQrHandoffSession {
       stepNumber: 1,
       controls: [],
       ...(this.failure ? { failure: this.failure } : {}),
-      // Older clients show their "the agent opened this" caution for it.
       ...(this.options.checkAccount ? { accountVerification: true as const } : { agentControlled: true as const, agentPicture: true as const }),
       ...(this.options.remoteInput && !this.ended ? { remoteInput: true as const } : {}),
       ...(this.ended ? { terminal: true as const } : {}),
@@ -97,7 +85,6 @@ export class ImageQrHandoffSession {
     return !this.ended && this.phase === 'ready' && this.acceptsRevision(revision);
   }
 
-  /** The current revision, or the one just before a quiet claim moved it (see `decide`). */
   private acceptsRevision(revision: number): boolean {
     return revision === this.revision || (this.unheldClaimFrom !== null && revision === this.unheldClaimFrom && this.revision === revision + 1);
   }
@@ -108,15 +95,12 @@ export class ImageQrHandoffSession {
     this.expiryTimer.unref?.();
   }
 
-  /** Nothing is typed on this step. */
   async submit(submission: InputHandoffSubmission): Promise<boolean> {
     for (const key of Object.keys(submission.values)) delete submission.values[key];
     return false;
   }
 
   async decide(decision: InputHandoffDecision, actor?: InputHandoffHolder): Promise<boolean> {
-    // Like InputHandoffSession: decisions bind to the current revision only, so a
-    // stale done/cancel/claim from before another device took over is refused.
     if (this.ended || decision.expectedRevision !== this.revision) return false;
     switch (decision.action) {
       case 'done':

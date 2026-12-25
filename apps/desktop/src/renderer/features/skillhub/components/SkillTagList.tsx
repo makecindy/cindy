@@ -13,11 +13,6 @@ interface SkillTagListProps {
   className?: string;
 }
 
-/**
- * Compact, non-interactive Skill tags shared by the SkillHub catalog cards.
- * Invalid and duplicate names are dropped so malformed remote metadata cannot
- * consume a card row; overflow stays bounded behind a single count pill.
- */
 export function SkillTagList({ tags, maxVisible = 3, className }: SkillTagListProps) {
   const seenNames = new Set<string>();
   const normalizedTags = tags.flatMap((tag) => {

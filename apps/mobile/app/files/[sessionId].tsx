@@ -2,18 +2,10 @@ import { deviceDisplayName } from '@/device-link/deviceName';
 import { FileTypeIcon, pickFileIcon } from '@/components/FileTypeIcon';
 import { FileTypeTile } from '@/components/FileTypeTile';
 import { SystemNavigationBack, useSystemNavigationBack } from '@/platform/chrome/SystemNavigationBack';
-/**
- * 远程文件浏览(网格为主视图,对标 iOS Files)。
- *
- * 数据链路:被控端 `file-browser:remote-op` 聚合通道(与桌面 workdir-browse 同源),
- * workdir 相对路径语义,浏览范围收敛在会话工作目录内(被控端 workdir guard 决定)。
- * 目录下钻 = push 本路由新实例(relPath 参数),换取原生返回手势;文件点按 = push
- * Quick Look 预览路由。缩略图经 thumbnail op 懒加载(fileThumbnails 内存缓存)。
- */
 import * as Clipboard from 'expo-clipboard';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { ModalContentArea } from '@/platform/ModalContentArea';
-import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import { Stack, useFocusEffect, useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
 import { fsWatchTopic } from '@cindy/device-link';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -54,15 +46,21 @@ import { navigationTitleMaxWidth } from '@/platform/chrome/navigationTitleWidth'
 import { ScreenBackButton } from '@/components/MobilePrimitives';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { simpleScreenSafeAreaEdges, usesNativeStackHeader } from '@/platform/chrome/SimpleStackHeader';
+import { FileBrowserGridList } from '@/session/FileBrowserGridList';
 import { FileBrowserSegmentedControl } from '@/session/FileBrowserSegmentedControl';
 import { useGuardedPush } from '@/utils/useGuardedPush';
 import { ConnectionBanner, useShowConnectionBanner } from '@/components/ConnectionBanner';
+import { resolveVisibleConnectionError } from '@/components/connectionBannerVisibility';
+import { AgentNetRefusalBanner } from '@/device-link/AgentNetRefusalBanner';
+import { FileBrowserEmptyState } from '@/components/FileBrowserEmptyState';
 import { QuietSyncIndicator } from '@/components/QuietSyncIndicator';
 import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
 import { goBackGuarded } from '@/utils/backGuard';
 import { useAuth } from '@/auth/AuthContext';
 import { deviceLinkMediaApiBaseUrl } from '@/device-link/selfHostedRelayRouting';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useLocalNetworkStatus } from '@/device-link/localNetworkStatus';
+import { shouldShowCachedHistoryNotice } from '@/session/sessionEmptyState';
 import { onFileBrowserWatchEvent } from '@/device-link/fileBrowserWatch';
 import { formatRemoteError } from '@/device-link/remoteStatus';
 import { withTransientRemoteRetry } from '@/device-link/remoteRetry';
@@ -86,7 +84,6 @@ import {
   buildFileBrowserGridItems,
   buildWorkdirPathLevels,
   fileThumbKind,
-  filterFileNameMatches,
   normalizeRemoteOpDirEntries,
   parentRelPath,
   summarizeFileBrowserGrid,
@@ -102,9 +99,9 @@ import {
 } from '@/session/fileBrowserPrefs';
 import {
   buildFileBrowserGalleryImages,
-  createFileBrowserMediaResolver,
   remoteFileMediaUrl,
 } from '@/session/fileBrowserGallery';
+import { useFileBrowserMedia } from '@/session/useFileBrowserMedia';
 import { useFileThumbnail } from '@/session/fileThumbnails';
 import {
   ImageLightbox,
@@ -120,12 +117,17 @@ import { remoteSessionStore, useRemoteSessions } from '@/session/remoteSessionSt
 import { CindyMakeSessionGate } from '@/session/CindyMakeSessionGate';
 import { lacksInlinePreview } from '@/session/pdfSystemOpen';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
+import {
+  filterFileNameMatchesFromIndex,
+  precomputeFileNameSearchIndex,
+} from '@cindy/maker-shared/file-browser-grid';
 import type { RemoteSession } from '@/session/types';
 import { fontWeight, lineHeight, monoFont, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { docThumbSnippetType, iconSize, iconStroke, radius, spacing, typeScale } from '@/theme/tokens';
 
 const GRID_COLUMNS = 3;
 const NOTICE_DISMISS_MS = 2500;
+const REVALIDATE_MIN_INTERVAL_MS = 10_000;
 const SEARCH_FILES_CAP = 20000;
 
 export default function RemoteFileBrowserScreen() {
@@ -138,6 +140,7 @@ export default function RemoteFileBrowserScreen() {
 }
 
 function RemoteFileBrowserContent() {
+  const screenFocused = useIsFocused();
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t, i18n: i18nInstance } = useTranslation();
@@ -155,13 +158,12 @@ function RemoteFileBrowserContent() {
   const router = useRouter();
   const guardedPush = useGuardedPush();
   const systemBack = useSystemNavigationBack();
-  // iOS 普通窗口用系统导航栏(与设置、设备管理等简单页同一顶栏);Duo 侧栏窗口
-  // 继续由 SystemNavigationBack 管返回,标题留在页内 navRow;Android 自绘 navRow。
   const nativeHeader = usesNativeStackHeader() && !systemBack;
   const fileWindow = useAdaptiveWindow();
   const screenWidth = fileWindow.width - fileWindow.insets.left - fileWindow.insets.right;
   const auth = useAuth();
-  const { connectionIssue, openLink, status, subscribe, unsubscribe } = useDeviceLink(deviceId);
+  const { connectionEpoch, connectionIssue, getPresenceAvailability, openLink, status, subscribe, unsubscribe } = useDeviceLink(deviceId);
+  const localNetworkStatus = useLocalNetworkStatus();
   const maker = useMobileMakerTransport(deviceId);
   const sessions = useRemoteSessions();
   const knownSession = useMemo(
@@ -170,6 +172,7 @@ function RemoteFileBrowserContent() {
   );
   const [session, setSession] = useState<RemoteSession | null>(knownSession);
   const workdir = session?.workingDir ?? '';
+  const directoryConfirmationKey = JSON.stringify([auth.accountGeneration, maker.fileBrowser.cacheScope, deviceId, workdir, relPath]);
 
   const [items, setItems] = useState<FileBrowserGridItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -177,7 +180,8 @@ function RemoteFileBrowserContent() {
   const [error, setError] = useState<string | null>(null);
   const unresponsiveDevices = useUnresponsiveDevices();
   const deviceUnresponsive = !!deviceId && unresponsiveDevices.has(deviceId);
-  const showConnectionBanner = useShowConnectionBanner(status, error, connectionIssue, deviceUnresponsive);
+  const showCachedHistoryNotice = localNetworkStatus !== 'unavailable'
+    && shouldShowCachedHistoryNotice(status, getPresenceAvailability(deviceId));
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -193,13 +197,36 @@ function RemoteFileBrowserContent() {
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchMode, setSearchMode] = useState<'name' | 'content'>('name');
   const [query, setQuery] = useState('');
-  const [allFiles, setAllFiles] = useState<string[] | null>(null);
-  const [searchLoading, setSearchLoading] = useState(false);
-  const [contentMatches, setContentMatches] = useState<FileBrowserSearchMatch[]>([]);
-  const [contentSummary, setContentSummary] = useState<string | null>(null);
-  const contentSeqRef = useRef(0);
+  const [fileIndex, setFileIndex] = useState<Awaited<ReturnType<typeof loadAllFilesIndex>> | null>(null);
+  const [nameSearchFailed, setNameSearchFailed] = useState(false);
+  const [contentSearch, setContentSearch] = useState<{
+    key: string;
+    result: Awaited<ReturnType<MobileMakerTransport['fileBrowser']['searchCollect']>> | null;
+  } | null>(null);
+  const searchQuery = query.trim();
+  const contentKey = JSON.stringify([auth.accountGeneration, deviceId, workdir, searchQuery]);
+  const currentContent = contentSearch?.key === contentKey ? contentSearch : null;
+  const contentResult = currentContent?.result;
+  const contentMatches = contentResult?.matches ?? [];
+  const contentSummary = contentResult
+    ? t('files.browser.contentSummary', { matches: contentResult.totalMatches, files: contentResult.totalFiles })
+      + (contentResult.truncated ? t('files.browser.contentSummaryTruncated') : '')
+    : null;
+  const searchReady = Boolean(deviceId && workdir) && status === 'online' && localNetworkStatus !== 'unavailable'
+    && !showCachedHistoryNotice && !deviceUnresponsive;
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [searchRetry, setSearchRetry] = useState(0);
+  const visibleDirectoryError = resolveVisibleConnectionError(error, deviceUnresponsive);
+  const visibleSearchError = searchOpen && searchReady
+    ? resolveVisibleConnectionError(searchError, deviceUnresponsive)
+    : null;
+  const bannerError = visibleDirectoryError ?? visibleSearchError;
+  const showConnectionBanner = useShowConnectionBanner(status, bannerError, connectionIssue, deviceUnresponsive);
 
   const loadSeqRef = useRef(0);
+  const lastLoadStartedAtRef = useRef(0);
+  const hasLoadedRef = useRef(false);
+  const confirmedListingKeyRef = useRef<string | null>(null);
   const rawEntriesRef = useRef<ReturnType<typeof normalizeRemoteOpDirEntries>>([]);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sortModeRef = useRef(sortMode);
@@ -224,16 +251,11 @@ function RemoteFileBrowserContent() {
     if (lightboxCopiedTimerRef.current) clearTimeout(lightboxCopiedTimerRef.current);
   }, []);
 
-  // 卸载标记:长按「导出/分享」的导出轮询最长 2 分钟,退出本屏后必须中止。
   const unmountedRef = useRef(false);
   useEffect(() => () => {
     unmountedRef.current = true;
   }, []);
 
-  // 会话兜底拉取(直接经 deep link 进入时 store 里可能还没有)。
-  // deviceUnresponsive 进依赖(review P1,同 preview 页):深链进入且无缓存
-  // 会话时,首次 getSession 撞上熔断 open 会永久失败——本页不注册 reseed
-  // handler,fs-watch 重订阅也不会主动发事件,恢复后必须自动重跑。
   useEffect(() => {
     if (knownSession) {
       setSession(knownSession);
@@ -258,7 +280,6 @@ function RemoteFileBrowserContent() {
     return () => { cancelled = true; };
   }, [deviceId, deviceUnresponsive, knownSession, maker, openLink, router, sessionId]);
 
-  // workdir 就绪后加载偏好(异步存储可能比同步内存新)。
   useEffect(() => {
     if (!workdir) return undefined;
     let cancelled = false;
@@ -275,11 +296,10 @@ function RemoteFileBrowserContent() {
   const loadDirectory = useCallback(async (opts?: { refreshing?: boolean }) => {
     if (!deviceId || !workdir) return;
     const seq = ++loadSeqRef.current;
-    // 缓存命中时静默刷新(不出 spinner,不清列表),远端结果回来原位更新——
-    // 规则 7:获取期间界面不变化,避免"每次进目录都白屏重读"。
-    const hasCached = rawEntriesRef.current.length > 0;
+    lastLoadStartedAtRef.current = Date.now();
+    const loadedBefore = hasLoadedRef.current || rawEntriesRef.current.length > 0;
     if (opts?.refreshing) setRefreshing(true);
-    else if (!hasCached) setLoading(true);
+    else if (!loadedBefore) setLoading(true);
     setError(null);
     try {
       const raw = await withTransientRemoteRetry(async () => {
@@ -287,30 +307,30 @@ function RemoteFileBrowserContent() {
         return maker.fileBrowser.listDir(workdir, relPath);
       });
       if (seq !== loadSeqRef.current) return;
+      hasLoadedRef.current = true;
+      confirmedListingKeyRef.current = directoryConfirmationKey;
       rawEntriesRef.current = normalizeRemoteOpDirEntries(raw);
       storeCachedListing(maker.fileBrowser.cacheScope, workdir, relPath, rawEntriesRef.current);
       setItems(buildFileBrowserGridItems(rawEntriesRef.current, sortModeRef.current, Date.now()));
       setLastSyncedAt(Date.now());
     } catch (err) {
-      if (seq === loadSeqRef.current) setError(formatRemoteError(err));
+      if (seq === loadSeqRef.current) {
+        confirmedListingKeyRef.current = null;
+        setError(formatRemoteError(err));
+      }
     } finally {
       if (seq === loadSeqRef.current) {
         setLoading(false);
         setRefreshing(false);
       }
     }
-  }, [deviceId, maker, openLink, relPath, workdir]);
+  }, [deviceId, directoryConfirmationKey, maker, openLink, relPath, workdir]);
 
-  // 排序切换只做本地重排,不重新拉取;ref 让 loadDirectory 不依赖 sortMode。
   useEffect(() => {
     sortModeRef.current = sortMode;
     setItems(buildFileBrowserGridItems(rawEntriesRef.current, sortMode, Date.now()));
   }, [i18nInstance.language, sortMode]);
 
-  // 熔断恢复:目录静默刷新(缓存保留不清列表,规则 7)。首次 listDir 撞上
-  // 熔断快速失败、或 open 期间目录停更时,恢复不会有任何文件事件来救——
-  // 只在 open→closed 翻转沿触发一次;workdir 尚未就绪时 loadDirectory 自身
-  // no-op(session bootstrap 的恢复重跑会先把 workdir 补回来)。
   const prevDeviceUnresponsiveRef = useRef(deviceUnresponsive);
   useEffect(() => {
     const was = prevDeviceUnresponsiveRef.current;
@@ -319,10 +339,9 @@ function RemoteFileBrowserContent() {
     void loadDirectory({ refreshing: true });
   }, [deviceUnresponsive, loadDirectory]);
 
-  // 缓存优先:内存同步命中立即上屏;miss 再试 AsyncStorage 快照(跨启动);
-  // 无论命中与否都发一次静默刷新拿最新。
   useEffect(() => {
     if (!workdir) return undefined;
+    hasLoadedRef.current = false;
     let cancelled = false;
     const memoryCached = getCachedListingSync(maker.fileBrowser.cacheScope, workdir, relPath);
     if (memoryCached) {
@@ -370,7 +389,6 @@ function RemoteFileBrowserContent() {
     });
   }, [deviceId, deviceName, guardedPush, sessionId, sortMode]);
 
-  // —— 图片统一走聊天同款 ImageLightbox(目录内全部图片为一个图集)——
   const presignGet = useCallback(async (ossKey: string) => {
     return auth.apiFetch<MobileRemoteMediaPresignResult>('/api/device-link/media/presign-get', {
       baseUrl: deviceLinkMediaApiBaseUrl(ossKey),
@@ -379,35 +397,41 @@ function RemoteFileBrowserContent() {
     });
   }, [auth]);
 
-  const resolveFileMedia = useMemo(
-    () => createFileBrowserMediaResolver({ fetchRemoteMedia: maker.fetchRemoteMedia, presignGet }),
-    [maker, presignGet],
-  );
+  const deleteOssObject = useCallback((ossKey: string) => {
+    void auth.apiFetch('/api/device-link/media', {
+      baseUrl: deviceLinkMediaApiBaseUrl(ossKey), method: 'DELETE', body: { key: ossKey },
+    }).catch(() => undefined);
+  }, [auth]);
+
+  const resolveFileMedia = useFileBrowserMedia({
+    fetchRemoteMedia: maker.fetchRemoteMedia,
+    presignGet,
+    deleteOssObject,
+    openLink: () => openLink(deviceId),
+  }, maker.fileBrowser.cacheScope);
 
   const galleryImages = useMemo(
     () => buildFileBrowserGalleryImages(items, absolutePathOf),
     [absolutePathOf, items],
   );
 
-  const openImageLightbox = useCallback((item: FileBrowserGridItem) => {
+  const openImageLightbox = useCallback((item: FileBrowserGridItem, gallery = galleryImages) => {
     const url = remoteFileMediaUrl(absolutePathOf(item.relPath), item.mtimeMs);
-    const images = galleryImages.some((image) => image.url === url)
-      ? galleryImages
+    const images = gallery.some((image) => image.url === url)
+      ? gallery
       : buildFileBrowserGalleryImages([item], absolutePathOf);
     if (images.length === 0) return;
     setLightbox({ images, initialUrl: url });
   }, [absolutePathOf, galleryImages]);
 
   const shareLightboxImage = useCallback(async (
-    _media: unknown,
+    media: MobileMessageGalleryImage['payload']['media'],
     displayUri: string,
     mimeType?: string,
   ) => {
     try {
       const mime = mimeType ?? imageMimeFromUrl(displayUri) ?? 'image/jpeg';
-      const localUri = displayUri.startsWith('file://')
-        ? displayUri
-        : await downloadRemoteMediaShareTemp(displayUri, mime);
+      const localUri = await downloadRemoteMediaShareTemp(displayUri, mime, media.title);
       if (!localUri) throw new Error('failed to obtain local image file');
       const sharing = await import('expo-sharing');
       await sharing.shareAsync(localUri, { mimeType: mime });
@@ -429,30 +453,28 @@ function RemoteFileBrowserContent() {
   }, [openDirectory, openImageLightbox, openPreview]);
 
 
-  /** 文件名搜索命中:图片直开 lightbox(单图,无目录上下文),其余进预览。 */
   const openSearchResult = useCallback((match: FileBrowserNameMatch) => {
     if (fileThumbKind(match.name) !== 'image') {
       openPreview(match.relPath);
       return;
     }
-    // 搜索结果没有 stat 信息,先列一拍父目录拿真实 mtime——媒体 URL 的
-    // v=<mtime> 版本参数依赖它(全版本被控端兼容);拿不到时用当前时间兜底,
-    // 宁可多导出一次也不复用同路径被覆写前的旧图。
     void (async () => {
       let mtimeMs = Date.now();
       let sizeBytes = 0;
+      let gallery: MobileMessageGalleryImage[] | undefined;
       try {
         const raw = await withTransientRemoteRetry(async () => {
           await openLink(deviceId);
           return maker.fileBrowser.listDir(workdir, parentRelPath(match.relPath) ?? '');
         });
-        const entry = normalizeRemoteOpDirEntries(raw).find((item) => item.relPath === match.relPath);
+        const entries = normalizeRemoteOpDirEntries(raw);
+        gallery = buildFileBrowserGalleryImages(buildFileBrowserGridItems(entries, sortMode, Date.now()), absolutePathOf);
+        const entry = entries.find((item) => item.relPath === match.relPath);
         if (entry) {
           mtimeMs = entry.mtimeMs;
           sizeBytes = entry.size;
         }
       } catch {
-        // 兜底见上:Date.now() 版本参数强制走新鲜导出
       }
       openImageLightbox({
         key: `file:${match.relPath}`,
@@ -463,9 +485,9 @@ function RemoteFileBrowserContent() {
         metaLabel: '',
         sizeBytes,
         mtimeMs,
-      });
+      }, gallery);
     })();
-  }, [deviceId, maker, openImageLightbox, openLink, openPreview, workdir]);
+  }, [absolutePathOf, deviceId, maker, openImageLightbox, openLink, openPreview, sortMode, workdir]);
 
   const copyItemPath = useCallback(async (item: FileBrowserGridItem) => {
     await Clipboard.setStringAsync(absolutePathOf(item.relPath));
@@ -475,8 +497,6 @@ function RemoteFileBrowserContent() {
 
   const sendItemToSession = useCallback((item: FileBrowserGridItem) => {
     setContextItem(null);
-    // 图片以图片附件形式进 composer(agent 直接收图);其余文件仍以 @路径
-    // 引用进草稿(agent 自己读文件,对代码/文档更合适)。
     if (item.kind === 'file' && item.thumb === 'image') {
       const attachment = buildMobileRemoteFileAttachment(absolutePathOf(item.relPath), {
         size: item.sizeBytes,
@@ -506,9 +526,6 @@ function RemoteFileBrowserContent() {
     });
   }, [absolutePathOf, deviceId, router, sessionId]);
 
-  // 进行中的长按「导出/分享」:底栏一直显示到结束并带「取消」;取消或新的导出
-  // 接替后,旧一次的结果(含失败)一律丢弃,不再弹分享单。cancelled 给导出轮询与
-  // 结果检查用,abort 中止图片取件。
   const exportRunRef = useRef<{ cancelled: boolean; abort: AbortController } | null>(null);
   const [exporting, setExporting] = useState(false);
   const stopExportRun = useCallback(() => {
@@ -522,12 +539,9 @@ function RemoteFileBrowserContent() {
     stopExportRun();
     setExporting(false);
   }, [stopExportRun]);
-  // 离开本屏即取消(含点进下一层目录:Expo Router 把本屏留在栈中不卸载,只失焦);
-  // 与点「取消」同一出口,一并复位底栏,回到本屏时不残留忙碌状态。
   useFocusEffect(useCallback(() => cancelExport, [cancelExport]));
 
   const shareItem = useCallback((item: FileBrowserGridItem) => {
-    // 导出/分享 = 系统分享单一步到位(iOS 分享单自带「存储图像」,不再单设保存)。
     setContextItem(null);
     if (item.kind !== 'file') return;
     stopExportRun();
@@ -539,31 +553,25 @@ function RemoteFileBrowserContent() {
         let url: string;
         let mime: string;
         if (item.thumb === 'image') {
-          // 图片走媒体取件管线(与 lightbox 同源,命中它的解析缓存)。
           const resolved = await resolveFileMedia(
             {
               kind: 'image',
               url: remoteFileMediaUrl(absolutePathOf(item.relPath), item.mtimeMs),
               previewable: false,
             },
-            { signal: run.abort.signal },
+            { signal: run.abort.signal, latest: true },
           );
           url = resolved.url;
           mime = resolved.mimeType;
         } else {
-          // 非图片同样一步到系统分享单(两段式导出,与预览页分享同链路),
-          // 不再折跳预览页多一步操作。
           url = await exportRemoteFileToUrl(
             {
               maker,
               deviceId,
               openLink,
               presignGet,
-              deleteOssObject: (key) => {
-                void auth.apiFetch('/api/device-link/media', {
-                  baseUrl: deviceLinkMediaApiBaseUrl(key), method: 'DELETE', body: { key },
-                }).catch(() => undefined);
-              },
+              deleteOssObject,
+              latest: true,
               isCancelled: () => unmountedRef.current || run.cancelled,
             },
             workdir,
@@ -572,8 +580,6 @@ function RemoteFileBrowserContent() {
           );
           mime = shareMimeForFileName(item.name);
         }
-        // Consume late staging results even after cancellation; the helper
-        // releases them without starting another copy or download.
         const localUri = await downloadRemoteMediaShareTemp(url, mime, item.name, run.abort.signal);
         if (run.cancelled) return;
         if (!localUri) throw new Error(t('files.browser.downloadFailed'));
@@ -589,9 +595,8 @@ function RemoteFileBrowserContent() {
         }
       }
     })();
-  }, [absolutePathOf, auth, deviceId, maker, openLink, presignGet, resolveFileMedia, showNotice, stopExportRun, t, workdir]);
+  }, [absolutePathOf, deleteOssObject, deviceId, maker, openLink, presignGet, resolveFileMedia, showNotice, stopExportRun, t, workdir]);
 
-  /** lightbox 底部显式操作(与预览页底栏同构):复制路径 / 发送到会话。 */
   const lightboxActions = useMemo((): readonly ImageLightboxAction[] => [
     {
       key: 'copyPath',
@@ -601,8 +606,6 @@ function RemoteFileBrowserContent() {
         const rel = relPathFromGalleryKey(image.key);
         if (!rel) return;
         void Clipboard.setStringAsync(absolutePathOf(rel));
-        // lightbox 盖住了页脚 notice:复制反馈就地显示在这个按钮上(同一句「已复制路径」),
-        // 与长按菜单 / 标题菜单的复制路径保持同一提示。
         showLightboxCopied();
       },
     },
@@ -619,7 +622,7 @@ function RemoteFileBrowserContent() {
           name: image.title,
           relPath: rel,
           kind: 'file',
-          thumb: 'image',
+          thumb: fileThumbKind(image.title),
           metaLabel: '',
           sizeBytes: 0,
           mtimeMs: 0,
@@ -628,16 +631,17 @@ function RemoteFileBrowserContent() {
     },
   ], [absolutePathOf, lightboxCopied, sendItemToSession, showLightboxCopied, t]);
 
-  /**
-   * lightbox 圈点标注(与聊天/托盘同一套画笔):提交只投递「图源 + 矢量笔迹」
-   * 进会话信箱并导航回会话页,烧录 / 上传 / annotated 标由会话页的标注管线
-   * 统一执行——文件浏览器页没有附件托盘,不在本页做任何重活。
-   */
   const lightboxAnnotation = useMemo((): ImageLightboxAnnotationConfig => ({
     submitLabel: t('files.browser.sendToSession'),
-    onSubmit: (_image, displayUri, strokes, context) => {
+    onSubmit: async (image, displayUri, strokes, context) => {
+      const mime = context.mimeType ?? imageMimeFromUrl(displayUri) ?? 'image/jpeg';
+      const copy = await downloadRemoteMediaShareTemp(displayUri, mime, image.title);
+      if (!copy) {
+        showNotice(t('files.browser.downloadFailed'));
+        throw new Error('ANNOTATION_SOURCE_UNAVAILABLE');
+      }
       queueComposerAnnotationSubmission(sessionId, {
-        displayUri,
+        displayUri: copy,
         strokes,
         mimeType: context.mimeType,
         ...(context.naturalWidth && context.naturalHeight
@@ -654,9 +658,8 @@ function RemoteFileBrowserContent() {
         },
       });
     },
-  }), [deviceId, router, sessionId, t]);
+  }), [deviceId, router, sessionId, showNotice, t]);
 
-  /** 标题菜单里的当前目录操作(显式入口,不依赖长按)。 */
   const copyCurrentDirPath = useCallback(() => {
     setTitleMenuOpen(false);
     void Clipboard.setStringAsync(absolutePathOf(relPath));
@@ -689,96 +692,79 @@ function RemoteFileBrowserContent() {
     if (workdir) saveFileBrowserPrefs(workdir, { view: viewMode, sort });
   }, [viewMode, workdir]);
 
-  // —— 搜索(listAllFiles 全量文件名:模块级按 workdir 缓存 + 本地过滤)——
-  // 组件 state 只是过滤用的工作副本,不做长期缓存:新鲜度完全交给模块层
-  // (60s TTL + storeCachedListing 时失效),否则首次装载后 fs-watch 刷新
-  // 对文件名搜索永远无效——agent 刚建的文件搜不到、已删的还在结果里。
-  const ensureAllFiles = useCallback(async (opts?: { silent?: boolean }) => {
-    if (!deviceId || !workdir) return;
-    if (!opts?.silent) setSearchLoading(true);
-    try {
-      const files = await withTransientRemoteRetry(async () => {
-        await openLink(deviceId);
-        return loadAllFilesIndex(maker, workdir, SEARCH_FILES_CAP);
-      });
-      setAllFiles(files);
-    } catch (err) {
-      if (!opts?.silent) setError(formatRemoteError(err));
-    } finally {
-      if (!opts?.silent) setSearchLoading(false);
-    }
-  }, [deviceId, maker, openLink, workdir]);
+  const hasFileIndex = fileIndex !== null;
+  const partialIndexSize = fileIndex?.truncated ? fileIndex.files.length.toLocaleString(i18nInstance.language) : null;
 
-  // 打开搜索:无索引时带 loading 拉取;已有索引改静默复核(TTL 命中零网络
-  // 开销,规则 7:界面不闪 loading,结果原位更新)。目录刷新(lastSyncedAt
-  // 变化,含 fs-watch 驱动)同样静默复核,文件名搜索与网格始终同一份文件树。
-  useEffect(() => {
-    if (!searchOpen || searchMode !== 'name') return;
-    void ensureAllFiles(allFiles ? { silent: true } : undefined);
-    // allFiles 不进依赖:它只决定是否出首屏 loading,索引更新本身不应再触发重拉
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ensureAllFiles, lastSyncedAt, searchMode, searchOpen]);
+  const hasFileIndexRef = useRef(hasFileIndex);
+  hasFileIndexRef.current = hasFileIndex;
+  useFocusEffect(useCallback(() => {
+    if (!searchOpen || searchMode !== 'name' || !searchReady) return;
+    let cancelled = false;
+    const silent = hasFileIndexRef.current;
+    if (!silent) setNameSearchFailed(false);
+    setSearchError(null);
+    void withTransientRemoteRetry(async () => {
+      if (cancelled) return null;
+      await openLink(deviceId);
+      return cancelled ? null : loadAllFilesIndex(maker, workdir, SEARCH_FILES_CAP);
+    }).then((index) => {
+      if (!cancelled && index) setFileIndex(index);
+    }).catch((err) => {
+      if (cancelled || silent) return;
+      setNameSearchFailed(true);
+      setSearchError(formatRemoteError(err));
+    });
+    return () => { cancelled = true; };
+  }, [connectionEpoch, deviceId, lastSyncedAt, maker, openLink, searchMode, searchOpen, searchReady, searchRetry, workdir]));
 
+  const nameSearchIndex = useMemo(
+    () => (fileIndex ? precomputeFileNameSearchIndex(fileIndex.files) : null),
+    [fileIndex],
+  );
   const searchMatches = useMemo(
-    () => (searchOpen && searchMode === 'name' && allFiles ? filterFileNameMatches(allFiles, query) : []),
-    [allFiles, query, searchMode, searchOpen],
+    () => (searchOpen && searchMode === 'name' && nameSearchIndex ? filterFileNameMatchesFromIndex(nameSearchIndex, query) : []),
+    [nameSearchIndex, query, searchMode, searchOpen],
   );
 
-  // 内容搜索(被控端 ripgrep searchCollect):450ms 去抖,seq 防乱序回包。
-  useEffect(() => {
-    // 每次条件变化(关搜索/切模式/清词)都先推进 seq:仍在途的旧请求回来时
-    // 过不了 seq 校验,不会把已清空的结果又填回去。seq 推进后在途请求的
-    // finally 不会执行(被 seq 门挡住),loading 必须在早退分支同步清掉,
-    // 否则「搜索中…」会永远挂着。
-    contentSeqRef.current += 1;
-    if (!searchOpen || searchMode !== 'content' || !deviceId || !workdir) {
-      setSearchLoading(false);
-      return undefined;
-    }
-    const q = query.trim();
-    if (q.length < 2) {
-      setContentMatches([]);
-      setContentSummary(null);
-      setSearchLoading(false);
-      return undefined;
-    }
-    const seq = contentSeqRef.current;
+  useFocusEffect(useCallback(() => {
+    if (!searchOpen || searchMode !== 'content' || !searchReady || searchQuery.length < 2) return;
+    let cancelled = false;
+    setSearchError(null);
+    setContentSearch((previous) => previous?.key === contentKey && previous.result ? previous : null);
     const timer = setTimeout(() => {
-      setSearchLoading(true);
       void withTransientRemoteRetry(async () => {
+        if (cancelled) return null;
         await openLink(deviceId);
-        return maker.fileBrowser.searchCollect(workdir, q, { maxMatches: 200 });
+        return cancelled ? null : maker.fileBrowser.searchCollect(workdir, searchQuery, { maxMatches: 200 });
       })
-        .then((res) => {
-          if (seq !== contentSeqRef.current) return;
-          setContentMatches(res.matches ?? []);
-          setContentSummary(
-            t('files.browser.contentSummary', { matches: res.totalMatches, files: res.totalFiles })
-              + (res.truncated ? t('files.browser.contentSummaryTruncated') : ''),
-          );
+        .then((result) => {
+          if (!cancelled && result) setContentSearch({ key: contentKey, result });
         })
         .catch((err) => {
-          if (seq === contentSeqRef.current) setError(formatRemoteError(err));
-        })
-        .finally(() => {
-          if (seq === contentSeqRef.current) setSearchLoading(false);
+          if (cancelled) return;
+          setContentSearch((previous) => previous?.key === contentKey && previous.result ? previous : { key: contentKey, result: null });
+          setSearchError(formatRemoteError(err));
         });
     }, 450);
-    return () => clearTimeout(timer);
-  }, [deviceId, maker, openLink, query, searchMode, searchOpen, t, workdir]);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [connectionEpoch, contentKey, deviceId, maker, openLink, searchMode, searchOpen, searchQuery, searchReady, searchRetry, workdir]));
 
-  // fs-watch:聚焦时订阅当前 workdir 的文件树变更,变更去抖后静默刷新;
-  // 失焦/退出释放订阅(被控端 watch 引擎由订阅计数驱动启停)。
   const watchReloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useFocusEffect(
     useCallback(() => {
       if (!deviceId || !workdir) return undefined;
       const owner = `files-watch:${sessionId}:${relPath}`;
-      // session topic 一并挂在本屏 owner 下:随聚焦/失焦成对订阅与释放,
-      // 不再有终身不释放的全局 owner(topic 按 owner 引用计数,同会话的
-      // 上层目录屏 / 会话页各自持有,互不影响)。
       const topics = [fsWatchTopic(workdir), `session:${sessionId}`];
       void subscribe(owner, deviceId, topics).catch(() => undefined);
+      if (
+        (hasLoadedRef.current || rawEntriesRef.current.length > 0)
+        && Date.now() - lastLoadStartedAtRef.current > REVALIDATE_MIN_INTERVAL_MS
+      ) {
+        void loadDirectory();
+      }
       const off = onFileBrowserWatchEvent((event) => {
         if (event.workdir !== workdir) return;
         if (watchReloadTimerRef.current) clearTimeout(watchReloadTimerRef.current);
@@ -799,29 +785,29 @@ function RemoteFileBrowserContent() {
     [relPath, workdir],
   );
   const title = pathLevels.find((level) => level.current)?.label ?? t('files.browser.titleFallback');
-  const summary = summarizeFileBrowserGrid(items);
+  const emptyListingConfirmed = hasLoadedRef.current
+    && confirmedListingKeyRef.current === directoryConfirmationKey
+    && error === null && !loading;
+  const directoryEmptyState = loading || emptyListingConfirmed
+    ? <FileBrowserEmptyState loading={loading} hintStyle={styles.searchHint} />
+    : undefined;
+  const summary = items.length > 0 || emptyListingConfirmed ? summarizeFileBrowserGrid(items) : null;
   const isRoot = relPath === '';
   const noWorkdir = !!session && !workdir;
-  // iPad / 横屏按宽度自适应列数(手机竖屏 3 列,iPad 最多 6 列)。
   const gridColumns = Math.min(6, Math.max(GRID_COLUMNS, Math.floor(screenWidth / 130)));
-  const cellWidth = Math.floor((screenWidth - spacing.lg * 2 - spacing.md * (gridColumns - 1)) / gridColumns);
 
-  // 网格 renderItem 用 useCallback 固定身份,配合 GridCell 的 memo + 稳定回调
-  // (openItem 已是 useCallback,setContextItem 是 React 保证稳定的 setter):
-  // 父级高频 state 变化(notice / 搜索 / 连接态)re-render 时不再全网格重渲
-  // (文件夹/文件 SVG glyph 单价高)。
   const renderGridItem = useCallback(({ item }: { item: FileBrowserGridItem }) => (
     <GridCell
+      screenFocused={screenFocused}
       item={item}
       maker={maker}
       onContext={setContextItem}
       onOpen={openItem}
-      width={cellWidth}
       workdir={workdir}
     />
-  ), [cellWidth, maker, openItem, workdir]);
+  ), [maker, openItem, workdir, screenFocused]);
 
-  const syncing = !showConnectionBanner && (loading || status === 'connecting');
+  const syncing = localNetworkStatus !== 'unavailable' && !showConnectionBanner && !showCachedHistoryNotice && (loading || status === 'connecting');
   const { width: windowWidth } = useWindowDimensions();
   const titleButton = (
     <Pressable
@@ -832,12 +818,10 @@ function RemoteFileBrowserContent() {
       testID="files.titleMenuButton"
     >
       <Text numberOfLines={1} style={[styles.title, nativeHeader && styles.titleNative]} testID="files.title">{title}</Text>
-      {/* Same plain chevron as the home title: no chip behind it. */}
       <ChevronDown color={colors.textSecondary} size={iconSize.xs} strokeWidth={iconStroke.medium} />
       <QuietSyncIndicator active={syncing} />
     </Pressable>
   );
-  // 系统顶栏只在浏览态出现;搜索态由页内搜索头接管顶部(含取消),根容器补回顶部安全区。
   const nativeHeaderVisible = nativeHeader && !searchOpen;
 
   return (
@@ -879,17 +863,22 @@ function RemoteFileBrowserContent() {
       )}
       {searchOpen ? (
         <SearchHeader
-          loading={searchLoading}
+          loading={searchReady && (searchMode === 'content' ? searchQuery.length >= 2 && !currentContent : !hasFileIndex && !nameSearchFailed)}
           mode={searchMode}
           onCancel={() => {
             setSearchOpen(false);
             setQuery('');
-            setContentMatches([]);
-            setContentSummary(null);
-            setSearchLoading(false);
+            setContentSearch(null);
+            setSearchError(null);
           }}
-          onChangeMode={setSearchMode}
-          onChangeQuery={setQuery}
+          onChangeMode={(mode) => {
+            if (mode !== searchMode) setSearchError(null);
+            setSearchMode(mode);
+          }}
+          onChangeQuery={(value) => {
+            if (searchMode === 'content' && value.trim() !== searchQuery) setSearchError(null);
+            setQuery(value);
+          }}
           query={query}
           workdirLabel={pathLevels[pathLevels.length - 1]?.label ?? ''}
         />
@@ -929,37 +918,42 @@ function RemoteFileBrowserContent() {
         </View>
       ) : null}
 
-      {/* 连接正常时不渲染(fs-watch 已保证实时刷新,常驻状态条没有信息量);
-          请求失败、可分类连接问题(鉴权/顶号/版本),以及持续超过防闪窗口的
-          普通弱网断线,以内联卡片给出提示与重新同步入口(与会话页同款降级形态)。 */}
-      {showConnectionBanner ? (
+      {showConnectionBanner || showCachedHistoryNotice ? (
         <ConnectionBanner
+          cachedOnly={showCachedHistoryNotice}
           density="compact"
           deviceUnresponsive={deviceUnresponsive}
-          error={error}
+          error={bannerError}
           issue={connectionIssue}
           lastSyncedAt={lastSyncedAt}
           loading={loading}
-          onSync={() => void loadDirectory()}
+          onSync={() => {
+            if (!visibleDirectoryError && visibleSearchError) setSearchRetry((attempt) => attempt + 1);
+            else void loadDirectory();
+          }}
           status={status}
           variant="inline"
         />
       ) : null}
+      <AgentNetRefusalBanner
+        density="compact"
+        suppressed={showConnectionBanner || showCachedHistoryNotice}
+        variant="inline"
+      />
 
       {searchOpen && searchMode === 'content' ? (
         <FlatList
           data={contentMatches}
           keyboardShouldPersistTaps="handled"
           keyExtractor={(match, index) => `${match.relPath}:${match.lineNumber}:${index}`}
-          ListEmptyComponent={
+          ListEmptyComponent={searchReady || contentResult || searchQuery.length < 2 ? (
             <Text style={styles.searchHint} testID="files.contentSearchHint">
-              {searchLoading
-                ? t('files.browser.searchingContent')
-                : query.trim().length >= 2
-                  ? t('files.browser.noContentMatch')
-                  : t('files.browser.contentSearchMinChars')}
+              {searchQuery.length < 2 ? t('files.browser.contentSearchMinChars')
+                : contentResult ? t('files.browser.noContentMatch')
+                : currentContent ? t('devices.resources.loadFailed')
+                : t('files.browser.searchingContent')}
             </Text>
-          }
+          ) : undefined}
           ListFooterComponent={
             (contentMatches.length > 0 && contentSummary ? (
               <Text style={styles.footerText}>{contentSummary}</Text>
@@ -979,15 +973,18 @@ function RemoteFileBrowserContent() {
           data={searchMatches}
           keyboardShouldPersistTaps="handled"
           keyExtractor={(match) => match.relPath}
-          ListEmptyComponent={
+          ListHeaderComponent={partialIndexSize && searchMatches.length > 0 ? (
+            <Text style={styles.searchHint}>{t('files.browser.partialNameSearch', { n: partialIndexSize })}</Text>
+          ) : undefined}
+          ListEmptyComponent={searchReady || hasFileIndex || !searchQuery ? (
             <Text style={styles.searchHint} testID="files.searchHint">
-              {searchLoading
-                ? t('files.browser.indexing')
-                : query.trim()
-                  ? t('files.browser.noNameMatch')
-                  : t('files.browser.nameSearchPrompt')}
+              {!searchQuery ? t('files.browser.nameSearchPrompt')
+                : partialIndexSize ? t('files.browser.noPartialNameMatch', { n: partialIndexSize })
+                : hasFileIndex ? t('files.browser.noNameMatch')
+                : nameSearchFailed ? t('devices.resources.loadFailed')
+                : t('files.browser.indexing')}
             </Text>
-          }
+          ) : undefined}
           ListFooterComponent={
             (searchMatches.length > 0 ? (
               <Text style={styles.footerText}>{t('files.browser.nameResultSummary', { n: searchMatches.length })}</Text>
@@ -1003,23 +1000,23 @@ function RemoteFileBrowserContent() {
           {t('files.browser.noWorkdir')}
         </Text>
       ) : viewMode === 'grid' ? (
-        <FlatList
-          columnWrapperStyle={styles.gridRow}
-          contentContainerStyle={styles.gridContent}
-          data={items}
-          key={`grid-${gridColumns}`}
-          keyExtractor={(item) => item.key}
-          ListEmptyComponent={(!loading ? <Text style={styles.searchHint}>{t('files.browser.folderEmpty')}</Text> : null) ?? undefined}
-          numColumns={gridColumns}
-          refreshControl={
-            <RefreshControl
-              onRefresh={() => void loadDirectory({ refreshing: true })}
-              refreshing={refreshing}
-              tintColor={colors.textTertiary}
-            />
-          }
-          renderItem={renderGridItem}
-        />
+        <View style={styles.gridFrame}>
+          <FileBrowserGridList
+            contentContainerStyle={styles.gridContent}
+            data={items}
+            directoryKey={JSON.stringify([deviceId, sessionId, workdir, relPath])}
+            ListEmptyComponent={directoryEmptyState}
+            numColumns={gridColumns}
+            refreshControl={
+              <RefreshControl
+                onRefresh={() => void loadDirectory({ refreshing: true })}
+                refreshing={refreshing}
+                tintColor={colors.textTertiary}
+              />
+            }
+            renderItem={renderGridItem}
+          />
+        </View>
       ) : (
         <FlatList
           contentContainerStyle={styles.listContent}
@@ -1027,7 +1024,7 @@ function RemoteFileBrowserContent() {
           ItemSeparatorComponent={ListSeparator}
           key="list"
           keyExtractor={(item) => item.key}
-          ListEmptyComponent={(!loading ? <Text style={styles.searchHint}>{t('files.browser.folderEmpty')}</Text> : null) ?? undefined}
+          ListEmptyComponent={directoryEmptyState}
           refreshControl={
             <RefreshControl
               onRefresh={() => void loadDirectory({ refreshing: true })}
@@ -1045,10 +1042,9 @@ function RemoteFileBrowserContent() {
         />
       )}
 
-      {/* 导出进行中的提示与「取消」不随搜索隐藏:搜索期间导出仍在继续。 */}
       {!searchOpen || exporting ? (
         <View style={styles.footer}>
-          {!searchOpen ? (
+          {!searchOpen && summary !== null ? (
             <Text style={styles.footerStrong} testID="files.summary">{summary}</Text>
           ) : null}
           {exporting ? (
@@ -1109,22 +1105,19 @@ function RemoteFileBrowserContent() {
   );
 }
 
-/* ------------------------------ 子组件 ------------------------------ */
-
-/** 网格单元:memo + 回调收 item 参(见 renderGridItem 注释),父级 re-render 时按 props 短路。 */
 const GridCell = memo(function GridCell({
   item,
+  screenFocused,
   maker,
   onContext,
   onOpen,
-  width,
   workdir,
 }: {
   item: FileBrowserGridItem;
+  screenFocused: boolean;
   maker: Pick<MobileMakerTransport, 'fileBrowser'>;
   onContext(item: FileBrowserGridItem): void;
   onOpen(item: FileBrowserGridItem): void;
-  width: number;
   workdir: string;
 }) {
   const styles = useThemedStyles(makeStyles);
@@ -1134,11 +1127,11 @@ const GridCell = memo(function GridCell({
       accessibilityLabel={t(item.kind === 'dir' ? 'files.browser.a11yOpenFolder' : 'files.browser.a11yPreviewFile', { name: item.name })}
       onLongPress={() => onContext(item)}
       onPress={() => onOpen(item)}
-      style={({ pressed }) => [styles.gridCell, { width }, pressed && styles.pressed]}
+      style={({ pressed }) => [styles.gridCell, pressed && styles.pressed]}
       testID={`files.cell.${sanitizeTestId(item.name)}`}
     >
       <View style={styles.thumbZone}>
-        <FileThumb item={item} maker={maker} workdir={workdir} />
+        <FileThumb screenFocused={screenFocused} item={item} maker={maker} workdir={workdir} />
       </View>
       <Text numberOfLines={2} style={styles.cellName}>{item.name}</Text>
       <Text numberOfLines={1} style={styles.cellMeta}>{item.metaLabel}</Text>
@@ -1146,19 +1139,20 @@ const GridCell = memo(function GridCell({
   );
 });
 
-/** 缩略图分派:folder 描边 glyph / image 远程缩略图 / doc 迷你文档页 / generic 类型占位。 */
 function FileThumb({
   item,
+  screenFocused,
   maker,
   workdir,
 }: {
   item: FileBrowserGridItem;
+  screenFocused: boolean;
   maker: Pick<MobileMakerTransport, 'fileBrowser'>;
   workdir: string;
 }) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
-  const thumbUri = useFileThumbnail(maker, workdir, item.relPath, item.mtimeMs, item.thumb === 'image');
+  const thumbUri = useFileThumbnail(maker, workdir, item.relPath, item.mtimeMs, screenFocused && item.thumb === 'image');
 
   if (item.thumb === 'folder') {
     return <Folder color={colors.borderStrong} fill={colors.surfaceChip} size={iconSize.glyph} strokeWidth={iconStroke.thin} absoluteStrokeWidth />;
@@ -1167,28 +1161,27 @@ function FileThumb({
     return <Image resizeMode="cover" source={{ uri: thumbUri }} style={styles.imageThumb} />;
   }
   if (item.thumb === 'doc') {
-    return <RealDocThumb item={item} maker={maker} workdir={workdir} />;
+    return <RealDocThumb screenFocused={screenFocused} item={item} maker={maker} workdir={workdir} />;
   }
   if (item.thumb === 'image') {
-    // 缩略图未就绪/失败(如老版本被控端)回退统一文件类型图标(静默,不出 loading 态)。
     return <FileTypeTile name={item.name} />;
   }
   return <FileTypeTile name={item.name} />;
 }
 
-/** 真实内容迷你页:小文件拉首块渲成微缩文本(缓存见 fileBrowserCache);
- *  过大/失败/加载中回退统一文件类型卡片,不出 loading 态。 */
 function RealDocThumb({
   item,
+  screenFocused,
   maker,
   workdir,
 }: {
   item: FileBrowserGridItem;
+  screenFocused: boolean;
   maker: Pick<MobileMakerTransport, 'fileBrowser'>;
   workdir: string;
 }) {
   const styles = useThemedStyles(makeStyles);
-  const snippet = useDocSnippet(maker, workdir, item.relPath, item.mtimeMs, item.sizeBytes, true);
+  const snippet = useDocSnippet(maker, workdir, item.relPath, item.mtimeMs, item.sizeBytes, screenFocused);
   if (!snippet) {
     return <FileTypeTile name={item.name} />;
   }
@@ -1332,7 +1325,6 @@ function SearchHeader({
   );
 }
 
-/** 内容搜索结果行:文件名:行号 + 命中行文本(关键字加粗)+ 所在目录。 */
 function ContentMatchRow({
   match,
   onPress,
@@ -1379,13 +1371,11 @@ function ContentMatchRow({
   );
 }
 
-/** 命中行内关键字定位(大小写不敏感首个命中;超长行把命中段挪进可视窗口)。 */
 function highlightSpan(line: string, query: string): { before: string; matched: string; after: string } | null {
   const q = query.trim();
   if (!q) return null;
   const index = line.toLowerCase().indexOf(q.toLowerCase());
   if (index < 0) return null;
-  // 命中太靠后时截掉前缀,保证命中段出现在单行可视范围内。
   const start = index > 28 ? index - 20 : 0;
   return {
     before: (start > 0 ? '…' : '') + line.slice(start, index),
@@ -1539,7 +1529,6 @@ function ContextMenu({
   const isFile = item.kind === 'file';
 
   const actions = [
-    // 安卓 WebView 不渲染 PDF,「快速预览」只会进占位页:直接隐藏,用下方「导出 / 分享」。
     ...(isFile && !lacksInlinePreview(item.name, Platform.OS)
       ? [{ key: 'preview', label: t('files.browser.preview'), Icon: Eye, onPress: () => onPreview(item) }]
       : []),
@@ -1586,8 +1575,6 @@ function ContextMenu({
   );
 }
 
-/* ------------------------------ 工具 ------------------------------ */
-
 function listIconFor(item: FileBrowserGridItem) {
   return item.kind === 'dir' ? Folder : pickFileIcon(item.name);
 }
@@ -1596,7 +1583,6 @@ function sanitizeTestId(value: string): string {
   return value.replace(/[^a-zA-Z0-9_.-]/g, '_');
 }
 
-/** gallery key(`file:<relPath>`)→ relPath;非文件 key 返回 null。 */
 function relPathFromGalleryKey(key: string): string | null {
   return key.startsWith('file:') ? key.slice('file:'.length) : null;
 }
@@ -1610,7 +1596,6 @@ function readRouteString(value: unknown): string | null {
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: colors.surface },
   pressed: mobileInteractionStyles.pressed,
-  // 自绘顶栏(Android / Duo)与共享 ScreenHeader 同高同内边距,返回键落在同一位置。
   navRow: {
     alignItems: 'center',
     borderBottomColor: colors.border,
@@ -1637,7 +1622,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     flex: 1,
     flexDirection: 'row',
     gap: spacing.sm,
-    // 标题居左贴返回箭头(与页面式头的左对齐语义一致),不再居中。
     justifyContent: 'flex-start',
     minHeight: 44,
     minWidth: 0,
@@ -1672,23 +1656,21 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     lineHeight: lineHeight.caption,
   },
   list: { flex: 1 },
-  gridContent: { paddingBottom: spacing.xl, paddingHorizontal: spacing.lg },
-  gridRow: { gap: spacing.md, marginBottom: spacing.lg },
-  gridCell: { alignItems: 'center', gap: spacing.sm },
+  gridFrame: { flex: 1, marginHorizontal: spacing.lg - spacing.md / 2 },
+  gridContent: { paddingBottom: spacing.xl },
+  gridCell: { alignItems: 'center', gap: spacing.sm, marginHorizontal: spacing.md / 2, marginBottom: spacing.lg },
   thumbZone: { alignItems: 'center', height: 112, justifyContent: 'center', width: '100%' },
   docThumb: {
     backgroundColor: colors.surfaceElevated,
     borderColor: colors.border,
-    borderRadius: 2, // 文档缩略卡刻意 2px 锐角(iOS Files 风格,ALLOWLIST 登记豁免)
+    borderRadius: 2,
     borderWidth: StyleSheet.hairlineWidth,
     gap: spacing.xs,
     height: 104,
     paddingHorizontal: spacing.sm,
-    // 14 行 × 6 = 84 的微缩文本顶端对齐,底部余 4pt 留白,不裁行。
     paddingVertical: spacing.sm,
     width: 80,
   },
-  // 微缩真实文本:模拟 iOS Files 的文档首屏缩略;禁用系统字号缩放。
   docSnippetText: {
     color: colors.textSecondary,
     fontFamily: monoFont,
@@ -1697,7 +1679,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   },
   imageThumb: {
     borderColor: colors.border,
-    borderRadius: 2, // 图片缩略同文档卡的刻意 2px 锐角(iOS Files 风格,ALLOWLIST 登记豁免)
+    borderRadius: 2,
     borderWidth: StyleSheet.hairlineWidth,
     height: 104,
     width: '92%',
@@ -1743,7 +1725,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     paddingHorizontal: spacing.lg,
     paddingVertical: spacing.md,
   },
-  // 与首页搜索条同一外观:胶囊 + 抬层底 + 1px 描边,44 高;输入字号走次级正文 15。
   searchField: {
     alignItems: 'center',
     backgroundColor: colors.surfaceElevated,
@@ -1816,7 +1797,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   miniThumb: {
     backgroundColor: colors.surfaceElevated,
     borderColor: colors.border,
-    borderRadius: 2, // 搜索结果迷你缩略卡同款刻意 2px 锐角(iOS Files 风格,ALLOWLIST 登记豁免)
+    borderRadius: 2,
     borderWidth: StyleSheet.hairlineWidth,
     gap: spacing.xs,
     height: 36,

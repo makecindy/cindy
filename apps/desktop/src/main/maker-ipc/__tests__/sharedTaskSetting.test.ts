@@ -42,9 +42,6 @@ describe('sharedTask setting admission', () => {
     expect(closeSession).not.toHaveBeenCalled();
     expect(session.model).toBe('host-model');
   });
-  // #7825: the pending-choice fence must survive runtime preflight but must not
-  // prevent completion/rollback after mutation admission. These production
-  // runtime boundaries are distinct from the pending-apply/ALS tests.
   it.each(['setting', 'pending'] as const)('rechecks %s membership after async model preflight, before any runtime change', async (kind) => {
     const h = harness(kind);
     const setModel = vi.fn();

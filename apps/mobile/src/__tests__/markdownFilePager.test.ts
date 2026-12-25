@@ -66,7 +66,6 @@ describe('Markdown reader paging', () => {
       r.touch('touchend', 200 + dx, 100, 200, r.formulaChild);
     }
     expect(r.messages).toEqual([]);
-    // A subsequent gesture in ordinary text can still page.
     r.touch('touchstart', 200, 300);
     r.touch('touchend', 80, 300, 200);
     expect(r.messages).toEqual(['markdown-page:next']);

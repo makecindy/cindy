@@ -1,8 +1,10 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { execSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, symlinkSync, rmSync, realpathSync } from 'node:fs';
+import { EventEmitter } from 'node:events';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { execFile, execSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, readFileSync, symlinkSync, rmSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 
@@ -28,9 +30,23 @@ const mocks = vi.hoisted(() => ({
   getDbClient: vi.fn(),
   logWarn: vi.fn(),
   send: vi.fn(),
-  /** This file's own profile directory (mkdtemp, removed afterwards), where Cindy's host-key store is written. */
   userData: '',
+  lockDepth: 0,
+  lockWaitMs: 12_000,
+  writesOutsideLock: [] as string[],
 }));
+
+vi.mock('../sshDirectoryWriterLockCore.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../sshDirectoryWriterLockCore.js')>();
+  const path = await import('node:path');
+  return {
+    ...actual,
+    withSshDirectoryWriterLock: <T>(work: () => Promise<T>) => actual.withSshDirectoryWriterLock(async () => {
+      mocks.lockDepth++;
+      try { return await work(); } finally { mocks.lockDepth--; }
+    }, { lockPath: path.join(mocks.userData, 'home', '.cindy', '.locks', 'ssh-directory-writer.lock'), waitMs: mocks.lockWaitMs }),
+  };
+});
 
 vi.mock('../../logger.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../logger.js')>();
@@ -54,7 +70,6 @@ vi.mock('electron', async (importOriginal) => {
   mocks.userData = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-remote-ssh-runtime-'));
   return {
     ...actual,
-    // Not the electron stub's shared userData: pins written here must not leak into other runs or worktrees.
     app: Object.assign(Object.create(actual.app), {
       getPath: (name: string) => (name === 'userData' ? mocks.userData : actual.app.getPath(name as never)),
     }),
@@ -82,6 +97,12 @@ vi.mock('@cindy/maker-remote-ssh', async (importOriginal) => {
     removeManagedHost: mocks.removeManagedHost,
   };
 });
+
+vi.mock('../../appSessionState.js', async (original) => ({
+  ...await original<typeof import('../../appSessionState.js')>(),
+  peekCommittedAppSession: () => ({ generation: 1, dataOwnerId: 'fixture-owner' }),
+  isAppSessionBoundaryPending: () => false,
+}));
 
 vi.mock('../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: vi.fn(),
@@ -139,20 +160,44 @@ vi.mock('../../maker-host/index.js', () => ({
 }));
 
 import {
+  addRemoteSshHost,
+  ensureRemoteHostReady,
   getRemoteSshHostKeyStore,
   getRemoteSshPool,
+  isRemoteHostKeyKnown,
   onRemoteSshHostRemoved,
   setRemoteSshDeviceHostResolver,
   updateRemoteSshHost,
   upsertPinnedDeviceHost,
+  renamePinnedDeviceHost,
   removeRemoteSshHost,
   REMOTE_SSH_PUSH,
   probeRemoteWorkingDirectory,
   registerRemoteSshIpc,
+  registerRemoteSshInstallCommandIpc,
   REMOTE_SSH_INVOKE,
   type PinnedDeviceHostSpec,
 } from '../index.js';
 import { listSetupSshHosts } from '../setupMigrationSsh.js';
+import { assertTrustedAppRendererEvent } from '../../security/trustedAppRenderer.js';
+
+it('exports the current setup pin after another process rotates it', async () => {
+  const config = host('setup-export', { hostname: 'setup.fixture' });
+  const store = getRemoteSshHostKeyStore();
+  const key = 'setup.fixture:22';
+  await store.set(key, 'SHA256:first');
+  expect(await store.get(key)).toBe('SHA256:first');
+  await getRemoteSshPool().hydrate([config]);
+  mocks.readSshConfigDetailed.mockResolvedValue(successfulRead([config]));
+  await promisify(execFile)(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', `
+    const [module, profile, key] = process.argv.slice(1);
+    const adapter = await import(module);
+    const { createProfileHostKeyStore } = adapter.default ?? adapter;
+    await createProfileHostKeyStore(profile).replace(key, 'SHA256:first', 'SHA256:second', () => true);
+  `, new URL('../profileHostKeyStore.ts', import.meta.url).href, mocks.userData, key], { timeout: 20_000 });
+  expect(await store.get(key)).toBe('SHA256:first');
+  expect(await listSetupSshHosts()).toEqual([expect.objectContaining({ id: config.id, hostKey: 'SHA256:second' })]);
+}, 25_000);
 
 function host(id: string, overrides: Partial<HostConfig> = {}): HostConfig {
   return {
@@ -189,10 +234,13 @@ function failedRead(): ReadSshConfigResult {
   };
 }
 
+const fixtureFrame = {};
+const fixtureEvent = { senderFrame: fixtureFrame, sender: Object.assign(new EventEmitter(), { mainFrame: fixtureFrame }) };
+
 function handler(channel: string): (...args: any[]) => Promise<any> {
   const registered = mocks.handlers.get(channel);
   if (!registered) throw new Error(`handler not registered: ${channel}`);
-  return async (...args: any[]) => registered(...args);
+  return async (event: object, ...args: any[]) => registered(Object.keys(event).length ? event : fixtureEvent, ...args);
 }
 
 let initialListResult: {
@@ -213,13 +261,20 @@ afterAll(() => {
   if (mocks.userData) rmSync(mocks.userData, { recursive: true, force: true });
 });
 
+afterEach(() => {
+  expect(mocks.writesOutsideLock).toEqual([]);
+});
+
 beforeEach(async () => {
   vi.clearAllMocks();
   mocks.readSshConfigDetailed.mockReset();
   mocks.rollbackAdd.mockReset().mockResolvedValue(true);
-  mocks.addManagedHostWithInclude.mockResolvedValue({ rollback: mocks.rollbackAdd });
-  mocks.updateManagedHostFields.mockReset().mockResolvedValue(undefined);
-  mocks.removeManagedHost.mockReset().mockResolvedValue(undefined);
+  mocks.writesOutsideLock = [];
+  mocks.lockWaitMs = 12_000;
+  const insideLock = (name: string) => { if (mocks.lockDepth !== 1) mocks.writesOutsideLock.push(name); };
+  mocks.addManagedHostWithInclude.mockImplementation(async () => { insideLock('add'); return { rollback: mocks.rollbackAdd }; });
+  mocks.updateManagedHostFields.mockReset().mockImplementation(async () => { insideLock('update'); });
+  mocks.removeManagedHost.mockReset().mockImplementation(async () => { insideLock('remove'); });
   mocks.invalidateMcpEndpoint.mockReset();
   mocks.dbLimit.mockReset().mockResolvedValue([]);
   mocks.getDbClient.mockReturnValue({
@@ -233,8 +288,6 @@ beforeEach(async () => {
 });
 
 describe('remote SSH mutation runtime semantics', () => {
-  // #13489: run the actual reference query against SQLite. A stubbed result cannot
-  // distinguish a deleted reference from a recoverable session after it.
   describe.each(['UPDATE', 'REMOVE'] as const)('%s session references', (operation) => {
     it.each(['deleted', 'active', 'archived'])('checks the target’s %s session', async (status) => {
       const target = host('reference-target');
@@ -271,8 +324,6 @@ describe('remote SSH mutation runtime semantics', () => {
     });
   });
 
-  // Unit: AI rename previously had no native path. A key-backed external host
-  // with existing sessions must remain usable without exposing/replacing the key.
   it('renames through the Agent patch path without rewriting a key-backed connection', async () => {
     const original = host('agent-name', { managedByCindy: false, authMethod: 'key', identityFile: '/private/id_ed25519', port: 2222 });
     await getRemoteSshPool().hydrate([original]);
@@ -283,8 +334,6 @@ describe('remote SSH mutation runtime semantics', () => {
     expect(getRemoteSshPool().get(original.id)?.config).toEqual(original);
   });
 
-  // Unit: deleting through AI has no Settings component to remove its row.
-  // The shared mutation must broadcast the sanitized remaining list itself.
   it('broadcasts the remaining SSH list after a native removal', async () => {
     const target = host('delete-from-agent');
     const other = host('keep-from-agent', { authMethod: 'key', identityFile: '/private/keep-key' });
@@ -348,6 +397,7 @@ describe('remote SSH mutation runtime semantics', () => {
     await getRemoteSshPool().hydrate([host('worker-dir')]);
     const remote = getRemoteSshPool().get('worker-dir')!;
     const status = vi.spyOn(remote, 'getStatus').mockReturnValue('ready');
+    const identity = vi.spyOn(remote, 'captureReadyHostKey').mockResolvedValue({ fingerprint: 'fixture', assertCurrent() {} });
     const exec = vi.spyOn(remote, 'exec').mockResolvedValue({
       exitCode: 0, signal: null, stdout, stderr: '',
     });
@@ -360,6 +410,26 @@ describe('remote SSH mutation runtime semantics', () => {
         expect.objectContaining({ timeoutMs: 10_000 }));
     } finally {
       exec.mockRestore();
+      identity.mockRestore();
+      status.mockRestore();
+    }
+  });
+
+  it('returns the exact SSH directory name after creating a missing directory', async () => {
+    const target = host('mkdir-host');
+    await getRemoteSshPool().hydrate([target]);
+    const remote = getRemoteSshPool().get(target.id)!;
+    const status = vi.spyOn(remote, 'getStatus').mockReturnValue('ready');
+    const identity = vi.spyOn(remote, 'captureReadyHostKey').mockResolvedValue({ fingerprint: 'fixture', assertCurrent() {} });
+    const exec = vi.spyOn(remote, 'exec').mockResolvedValue({
+      exitCode: 0, signal: null, stdout: 'Welcome\r\n/remote/project \r\n', stderr: '',
+    });
+    try {
+      await expect(handler(REMOTE_SSH_INVOKE.MKDIR_P_REMOTE)({}, { id: target.id, path: '/remote/project ' }))
+        .resolves.toEqual({ resolvedPath: '/remote/project ' });
+    } finally {
+      exec.mockRestore();
+      identity.mockRestore();
       status.mockRestore();
     }
   });
@@ -461,7 +531,7 @@ describe('remote SSH mutation runtime semantics', () => {
     expect(mocks.updateManagedHostFields).toHaveBeenCalledWith(
       expect.objectContaining({ identityFile: current.identityFile }),
       expect.any(String),
-      'a'.repeat(64),
+      'a'.repeat(64), expect.any(Function),
     );
     expect(result.host.config).toMatchObject({
       identityFileConfigured: true,
@@ -745,8 +815,6 @@ describe('remote SSH mutation runtime semantics', () => {
     expect(mocks.removeMcpPref).toHaveBeenCalledWith(target.id);
   });
 
-  // Async MCP persistence must be awaited before REMOVE reports success.
-  // Unit: previous synchronous cleanup coverage cannot expose a late rejection.
   it('waits for asynchronous MCP cleanup and preserves removal on persistence failure', async () => {
     const target = host('remove-async-cleanup');
     await getRemoteSshPool().hydrate([target]);
@@ -769,9 +837,6 @@ describe('remote SSH mutation runtime semantics', () => {
     expect(mocks.clearAgentProxy).toHaveBeenCalledWith(target.id);
   });
 
-  // A slow prefs write must not postpone RemoteHost.disconnect's epoch fence:
-  // cindy_ssh/list_machines can use the old pool host outside the mutation queue.
-  // Unit: spy wraps the real disconnect; no SSH/socket or private epoch access.
   it('fences the old endpoint before slow asynchronous MCP persistence finishes', async () => {
     const target = host('slow-endpoint-prefs');
     const other = host('unaffected-endpoint');
@@ -877,15 +942,6 @@ describe('remote SSH mutation runtime semantics', () => {
   });
 });
 
-/*
- * SSH access to the person's own devices (decisions 6 and 8, 2026-11-26). Entry points: the main-only
- * upsertPinnedDeviceHost, the Settings UPDATE/REMOVE/LIST handlers and new-computer setup's host list, with the
- * managed writers mocked as above and the real host-key store (in this file's own profile directory). Observable: the pinned key in known-hosts.json under
- * the HostKeyAlias, the block written with strict checking, a deleted host reported missing instead of re-added, an
- * alias that is someone else's left alone, connection fields of a device host refused in Settings, the
- * 「来自我的设备」 label on LIST, 「主机指纹已核对」 (hostKeyPinned) only for a key that really is pinned, and the removal
- * reaching the controller. Unit tier.
- */
 describe('hosts for the person\'s own devices', () => {
   const spec = (overrides: Partial<PinnedDeviceHostSpec> = {}): PinnedDeviceHostSpec => ({
     alias: 'cindy-studio',
@@ -918,7 +974,6 @@ describe('hosts for the person\'s own devices', () => {
     expect(await getRemoteSshHostKeyStore().get('cindy-device-abc123')).toBe('SHA256:pinned-first');
     expect(mocks.patchPref).toHaveBeenCalledWith('cindy-studio', { displayName: 'Studio' });
 
-    // The device moved and re-keyed: the pin and the block follow it.
     const moved = spec({ hostname: '203.0.113.9', hostKeyFingerprint: 'SHA256:pinned-second' });
     mocks.readSshConfigDetailed
       .mockResolvedValueOnce(successfulRead([onDisk(first)]))
@@ -932,7 +987,6 @@ describe('hosts for the person\'s own devices', () => {
 
     mocks.addManagedHostWithInclude.mockClear();
     mocks.updateManagedHostFields.mockClear();
-    // Deleted by the person: reported, not written back. Someone else's alias: left alone, nothing pinned.
     mocks.readSshConfigDetailed.mockResolvedValueOnce(successfulRead([]));
     await expect(upsertPinnedDeviceHost(spec({ hostKeyFingerprint: 'SHA256:after-delete' }), { expectPresent: true })).resolves.toBe('missing');
     for (const foreign of [host('cindy-studio', { managedByCindy: false }), host('cindy-studio')]) {
@@ -944,15 +998,43 @@ describe('hosts for the person\'s own devices', () => {
     expect(await getRemoteSshHostKeyStore().get('cindy-device-abc123')).toBe('SHA256:pinned-second');
   });
 
-  // 「主机指纹已核对」 follows the pin itself, not the device-host flag: a device host whose key is missing from the store,
-  // or whose block no longer requires a known key, is not reported pinned.
+  it('on a first write, leaves the same device\'s host another profile keeps with its key still here, and takes one whose key is gone', async () => {
+    const otherProfile = mkdtempSync(join(tmpdir(), 'cindy-other-profile-'));
+    try {
+      const otherKey = join(otherProfile, 'id_ed25519');
+      writeFileSync(otherKey, 'another profile\'s key');
+      const theirs = spec({ identityFile: otherKey });
+      mocks.readSshConfigDetailed.mockResolvedValueOnce(successfulRead([onDisk(theirs)]));
+      await expect(upsertPinnedDeviceHost(spec(), { expectPresent: false })).resolves.toBe('alias-taken');
+      expect(mocks.updateManagedHostFields).not.toHaveBeenCalled();
+
+      mocks.readSshConfigDetailed
+        .mockResolvedValueOnce(successfulRead([onDisk(theirs)]))
+        .mockResolvedValueOnce(successfulRead([onDisk(spec())]));
+      await expect(upsertPinnedDeviceHost(spec(), { expectPresent: true })).resolves.toBe('updated');
+      mocks.updateManagedHostFields.mockClear();
+
+      rmSync(otherKey);
+      mocks.readSshConfigDetailed
+        .mockResolvedValueOnce(successfulRead([onDisk(theirs)]))
+        .mockResolvedValueOnce(successfulRead([onDisk(spec())]));
+      await expect(upsertPinnedDeviceHost(spec(), { expectPresent: false })).resolves.toBe('updated');
+      expect(mocks.updateManagedHostFields).toHaveBeenCalledWith(
+        expect.objectContaining({ identityFile: spec().identityFile, hostKeyAlias: 'cindy-device-abc123' }),
+        expect.any(String), 'a'.repeat(64),
+      );
+    } finally {
+      rmSync(otherProfile, { recursive: true, force: true });
+    }
+  });
+
   it('reports a device host\'s key pinned only when its block requires a known key and Cindy\'s store holds one', async () => {
     const store = getRemoteSshHostKeyStore();
     const pinned = onDisk(spec({ alias: 'cindy-cloud', hostKeyAlias: 'cindy-device-cloud01' }));
     const unpinned = onDisk(spec({ alias: 'cindy-mini', hostKeyAlias: 'cindy-device-mini01' }));
     const { strictHostKeyChecking: _strict, ...lax } = onDisk(spec({ alias: 'cindy-lax', hostKeyAlias: 'cindy-device-lax01' }));
-    await store.pin('cindy-device-cloud01', 'SHA256:cloud');
-    await store.pin('cindy-device-lax01', 'SHA256:lax');
+    await store.pin('cindy-device-cloud01', 'SHA256:cloud', null);
+    await store.pin('cindy-device-lax01', 'SHA256:lax', null);
     const hosts = [pinned, unpinned, lax, host('dev-server')];
     await getRemoteSshPool().hydrate(hosts);
     mocks.readSshConfigDetailed.mockImplementation(async () => successfulRead(hosts));
@@ -960,7 +1042,6 @@ describe('hosts for the person\'s own devices', () => {
     expect(listed.hosts.filter((entry: { hostKeyPinned?: true }) => entry.hostKeyPinned).map((entry: { config: { id: string } }) => entry.config.id))
       .toEqual(['cindy-cloud']);
 
-    // Pinned here by the controller: the status push that follows says so without another read of the store.
     mocks.send.mockClear();
     await expect(upsertPinnedDeviceHost(spec({ alias: 'cindy-mini', hostKeyAlias: 'cindy-device-mini01', hostKeyFingerprint: 'SHA256:mini' }), { expectPresent: true }))
       .resolves.toBe('unchanged');
@@ -1003,5 +1084,252 @@ describe('hosts for the person\'s own devices', () => {
     } finally {
       stop();
     }
+  });
+
+  it('checks known-hosts under HostKeyAlias (not hostname:port) when verifying whether a pinned host key is known', async () => {
+    const store = getRemoteSshHostKeyStore();
+    await store.pin('cindy-device-known01', 'SHA256:known-alias', null);
+    await store.set('203.0.113.50:22', 'SHA256:address-only');
+
+    await expect(isRemoteHostKeyKnown('203.0.113.40', 22, 'cindy-device-known01')).resolves.toBe(true);
+    await expect(isRemoteHostKeyKnown('203.0.113.50', 22, 'cindy-device-unpinned01')).resolves.toBe(false);
+    await expect(isRemoteHostKeyKnown('203.0.113.50', 22)).resolves.toBe(true);
+    await expect(isRemoteHostKeyKnown('203.0.113.40', 22)).resolves.toBe(false);
+
+    const raw = JSON.parse(readFileSync(store.filePath, 'utf8')) as Record<string, string>;
+    delete raw['cindy-device-known01'];
+    writeFileSync(store.filePath, JSON.stringify(raw, null, 2));
+    await expect(isRemoteHostKeyKnown('203.0.113.40', 22, 'cindy-device-known01')).resolves.toBe(false);
+  });
+
+  it('invalidates the live host runtime when upsertPinnedDeviceHost rotates the pinned fingerprint on unchanged address fields', async () => {
+    const initial = spec({
+      alias: 'cindy-rekey',
+      hostKeyAlias: 'cindy-device-rekey01',
+      hostKeyFingerprint: 'SHA256:rekey-first',
+    });
+    const hostOnDisk = onDisk(initial);
+    await getRemoteSshHostKeyStore().pin(initial.hostKeyAlias, initial.hostKeyFingerprint, null);
+    await getRemoteSshPool().hydrate([hostOnDisk]);
+    const poolHost = getRemoteSshPool().get(initial.alias)!;
+    const disconnect = vi.spyOn(poolHost, 'disconnect').mockResolvedValue();
+
+    mocks.readSshConfigDetailed.mockResolvedValueOnce(successfulRead([hostOnDisk]));
+    await expect(upsertPinnedDeviceHost(initial, { expectPresent: true })).resolves.toBe('unchanged');
+    expect(disconnect).not.toHaveBeenCalled();
+
+    const rotated = spec({
+      alias: 'cindy-rekey',
+      hostKeyAlias: 'cindy-device-rekey01',
+      hostKeyFingerprint: 'SHA256:rekey-second',
+    });
+    mocks.readSshConfigDetailed.mockResolvedValueOnce(successfulRead([hostOnDisk]));
+    await expect(upsertPinnedDeviceHost(rotated, { expectPresent: true })).resolves.toBe('unchanged');
+    expect(disconnect).toHaveBeenCalledTimes(1);
+    expect(await getRemoteSshHostKeyStore().get(initial.hostKeyAlias)).toBe('SHA256:rekey-second');
+
+    vi.spyOn(poolHost, 'getStatus').mockReturnValue('ready');
+    const connectSpy = vi.spyOn(getRemoteSshPool(), 'connect').mockResolvedValueOnce(undefined);
+    await expect(ensureRemoteHostReady(initial.alias, { allowFirstTrust: false })).resolves.toBeUndefined();
+    expect(connectSpy).toHaveBeenCalledExactlyOnceWith(initial.alias, { allowFirstTrust: false });
+    connectSpy.mockRestore();
+  });
+  it('still disconnects and refreshes committed update and remove edits if the calling window closes mid-flight', async () => {
+    const initial = host('close-update', { hostname: '192.0.2.61' });
+    const updated = host('close-update', { hostname: '192.0.2.62' });
+    await getRemoteSshPool().hydrate([initial]);
+    const poolHost = getRemoteSshPool().get(initial.id)!;
+    const disconnect = vi.spyOn(poolHost, 'disconnect').mockResolvedValue();
+    let windowOpen = true;
+    const docCheck = () => {
+      if (!windowOpen) throw Object.assign(new Error('[PERMISSION_DENIED] window closed'), { code: 'PERMISSION_DENIED' });
+    };
+    const ownerCheck = () => {};
+    mocks.readSshConfigDetailed
+      .mockResolvedValueOnce(successfulRead([initial]))
+      .mockResolvedValueOnce(successfulRead([updated]));
+    mocks.updateManagedHostFields.mockImplementationOnce(async () => {
+      windowOpen = false;
+    });
+    await expect(updateRemoteSshHost(updated, {}, docCheck, ownerCheck)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(disconnect).toHaveBeenCalled();
+    expect(getRemoteSshPool().get(initial.id)?.config.hostname).toBe('192.0.2.62');
+    expect(mocks.patchPref).toHaveBeenCalledWith(initial.id, expect.objectContaining({ displayName: initial.id }));
+
+    const target = host('close-remove', { hostname: '192.0.2.63' });
+    await getRemoteSshPool().hydrate([target]);
+    const removeHost = getRemoteSshPool().get(target.id)!;
+    const removeDisconnect = vi.spyOn(removeHost, 'disconnect').mockResolvedValue();
+    const removedListener = vi.fn();
+    const stopListener = onRemoteSshHostRemoved(removedListener);
+    windowOpen = true;
+    try {
+      mocks.readSshConfigDetailed
+        .mockResolvedValueOnce(successfulRead([target]))
+        .mockResolvedValueOnce(successfulRead([]));
+      mocks.removeManagedHost.mockImplementationOnce(async () => {
+        windowOpen = false;
+      });
+      await expect(removeRemoteSshHost({ id: target.id }, docCheck, ownerCheck)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+      expect(removeDisconnect).toHaveBeenCalled();
+      expect(getRemoteSshPool().get(target.id)).toBeUndefined();
+      expect(mocks.removePref).toHaveBeenCalledWith(target.id);
+      expect(removedListener).toHaveBeenCalledExactlyOnceWith(target.id);
+    } finally {
+      stopListener();
+    }
+  });
+
+  it('passes scopeCurrent as the add rollback guard and rolls back ownership conflicts after window closure', async () => {
+    const added = host('close-add', { hostname: '192.0.2.67' });
+    let windowOpen = true;
+    const docCheck = () => {
+      if (!windowOpen) throw Object.assign(new Error('[PERMISSION_DENIED] window closed'), { code: 'PERMISSION_DENIED' });
+    };
+    const ownerCheck = vi.fn();
+    mocks.readSshConfigDetailed
+      .mockResolvedValueOnce(successfulRead([]))
+      .mockResolvedValueOnce(successfulRead([host(added.id, { managedByCindy: false })]));
+    mocks.addManagedHostWithInclude.mockImplementationOnce(async (_cfg, _main, _managed, _assertCurrent, assertRollback) => {
+      windowOpen = false;
+      return {
+        rollback: async () => {
+          assertRollback?.();
+          return mocks.rollbackAdd();
+        },
+      };
+    });
+    await expect(addRemoteSshHost(added, docCheck, ownerCheck)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(mocks.addManagedHostWithInclude).toHaveBeenCalledWith(
+      expect.objectContaining({ id: added.id }),
+      '/virtual/.ssh/config',
+      '/virtual/.ssh/cindy.conf',
+      expect.any(Function),
+      ownerCheck,
+    );
+    expect(ownerCheck).toHaveBeenCalled();
+    expect(mocks.rollbackAdd).toHaveBeenCalledTimes(1);
+    expect(mocks.patchPref).not.toHaveBeenCalled();
+  });
+
+  it('throws SSH_CONFIG_RELOAD_REQUIRED after disconnecting when refresh fails on a live window', async () => {
+    const initial = host('reload-err', { hostname: '192.0.2.64' });
+    const updated = host('reload-err', { hostname: '192.0.2.65' });
+    await getRemoteSshPool().hydrate([initial]);
+    const poolHost = getRemoteSshPool().get(initial.id)!;
+    const disconnect = vi.spyOn(poolHost, 'disconnect').mockResolvedValue();
+    mocks.readSshConfigDetailed
+      .mockResolvedValueOnce(successfulRead([initial]))
+      .mockResolvedValueOnce(failedRead());
+    await expect(updateRemoteSshHost(updated, {}, () => {}, () => {})).rejects.toMatchObject({
+      code: 'SSH_CONFIG_RELOAD_REQUIRED',
+    });
+    expect(disconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [REMOTE_SSH_INVOKE.STAT_REMOTE_PATH, 'SSH_EXEC_FAILED'],
+    [REMOTE_SSH_INVOKE.MKDIR_P_REMOTE, 'SSH_EXEC_FAILED'],
+    [REMOTE_SSH_INVOKE.LIST_REMOTE_DIR, 'SSH_REMOTE_LS_FAILED'],
+  ])('%s preserves SSH_NOT_CONNECTED and PERMISSION_DENIED instead of rewrapping them', async (channel, wrappedCode) => {
+    const target = host('path-codes', { hostname: '192.0.2.66' });
+    await getRemoteSshPool().hydrate([target]);
+    const poolHost = getRemoteSshPool().get(target.id)!;
+
+    await expect(handler(channel)({}, { id: target.id, path: '/srv/app' })).rejects.toMatchObject({
+      code: 'SSH_NOT_CONNECTED',
+    });
+
+    const closingFrame = {};
+    const closingSender = Object.assign(new EventEmitter(), { mainFrame: closingFrame });
+    const closingEvent = { senderFrame: closingFrame, sender: closingSender };
+    vi.spyOn(poolHost, 'getStatus').mockReturnValue('ready');
+    vi.spyOn(poolHost, 'captureReadyHostKey').mockImplementationOnce(async () => {
+      closingSender.emit('destroyed');
+      return { fingerprint: 'SHA256:fixture', assertCurrent: () => {} };
+    });
+    await expect(handler(channel)(closingEvent, { id: target.id, path: '/srv/app' })).rejects.toMatchObject({
+      code: 'PERMISSION_DENIED',
+    });
+
+    vi.spyOn(poolHost, 'captureReadyHostKey').mockResolvedValueOnce({
+      fingerprint: 'SHA256:fixture',
+      assertCurrent: () => {},
+    });
+    vi.spyOn(poolHost, 'exec').mockResolvedValueOnce({ stdout: '', stderr: 'boom', exitCode: 1, signal: null });
+    await expect(handler(channel)({}, { id: target.id, path: '/srv/app' })).rejects.toMatchObject({
+      code: wrappedCode,
+    });
+  });
+});
+
+describe('inline install command', () => {
+  it('is registered by its own window registrar and checks the sender', async () => {
+    expect(mocks.handlers.has(REMOTE_SSH_INVOKE.BUILD_INSTALL_CMD_INLINE)).toBe(false);
+    registerRemoteSshInstallCommandIpc();
+    registerRemoteSshInstallCommandIpc();
+    const event = { sender: {} };
+    const result = await handler(REMOTE_SSH_INVOKE.BUILD_INSTALL_CMD_INLINE)(event, {
+      user: ' dev ', hostname: ' box.fixture ', pubkeyPath: '/keys/id.pub', port: 70000,
+    });
+    expect(assertTrustedAppRendererEvent).toHaveBeenCalledWith(event);
+    expect(result).toEqual({ command: expect.stringContaining('box.fixture'), platform: process.platform });
+    vi.mocked(assertTrustedAppRendererEvent).mockImplementationOnce(() => { throw new Error('untrusted'); });
+    await expect(handler(REMOTE_SSH_INVOKE.BUILD_INSTALL_CMD_INLINE)({ sender: {} }, {
+      user: 'dev', hostname: 'box.fixture', pubkeyPath: '/keys/id.pub',
+    })).rejects.toThrow('untrusted');
+  });
+});
+
+describe('~/.ssh writes shared with an attached Host', () => {
+  it('runs every SSH directory writer inside the cross-process lock and writes nothing while another process holds it', async () => {
+    const target = host('locked-target');
+    await getRemoteSshPool().hydrate([target]);
+    mocks.readSshConfigDetailed.mockImplementation(async () => successfulRead([target]));
+    const store = getRemoteSshHostKeyStore();
+    const before = await store.readSnapshot();
+    const actual = await vi.importActual<typeof import('../sshDirectoryWriterLockCore.js')>('../sshDirectoryWriterLockCore.js');
+    let release!: () => void;
+    let entered!: () => void;
+    const held = new Promise<void>(resolve => { entered = resolve; });
+    const holder = actual.withSshDirectoryWriterLock(async () => {
+      entered();
+      await new Promise<void>(resolve => { release = resolve; });
+    }, { lockPath: join(mocks.userData, 'home', '.cindy', '.locks', 'ssh-directory-writer.lock') });
+    await held;
+    mocks.lockWaitMs = 50;
+    const device = {
+      alias: 'cindy-locked', displayName: 'Locked', previousDisplayName: null, hostname: '203.0.113.20', port: 22,
+      user: 'ubuntu', identityFile: '/profile/ssh-access/id_ed25519', hostKeyAlias: 'cindy-device-locked',
+      userKnownHostsFile: '~/.ssh/cindy_known_hosts', hostKeyFingerprint: 'SHA256:locked',
+    } satisfies PinnedDeviceHostSpec;
+    try {
+      for (const write of [
+        () => addRemoteSshHost({ id: 'locked-new', hostname: '192.0.2.50', user: 'developer' }),
+        () => updateRemoteSshHost({ ...target, hostname: '192.0.2.51', displayName: target.id }),
+        () => removeRemoteSshHost({ id: target.id }),
+        () => upsertPinnedDeviceHost(device, { expectPresent: false }),
+        () => renamePinnedDeviceHost(target.id, device),
+      ]) await expect(write()).rejects.toMatchObject({ code: 'SSH_CONFIG_CONCURRENT_MODIFICATION' });
+    } finally {
+      release();
+      await holder;
+    }
+    expect(mocks.addManagedHostWithInclude).not.toHaveBeenCalled();
+    expect(mocks.updateManagedHostFields).not.toHaveBeenCalled();
+    expect(mocks.removeManagedHost).not.toHaveBeenCalled();
+    expect(mocks.patchPref).not.toHaveBeenCalled();
+    expect(mocks.removePref).not.toHaveBeenCalled();
+    expect(await store.readSnapshot()).toEqual(before);
+    expect(getRemoteSshPool().get(target.id)?.config).toEqual(target);
+
+    mocks.lockWaitMs = 12_000;
+    const pinned = host(device.alias, { hostname: device.hostname, user: device.user, authMethod: 'key',
+      identityFile: device.identityFile, hostKeyAlias: device.hostKeyAlias, strictHostKeyChecking: true });
+    mocks.readSshConfigDetailed.mockResolvedValueOnce(successfulRead([target]))
+      .mockResolvedValueOnce(successfulRead([target, pinned]));
+    await expect(upsertPinnedDeviceHost(device, { expectPresent: false })).resolves.toBe('created');
+    expect(mocks.addManagedHostWithInclude).toHaveBeenCalledOnce();
+    expect(await store.get(device.hostKeyAlias)).toBe(device.hostKeyFingerprint);
   });
 });

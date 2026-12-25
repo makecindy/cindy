@@ -1,8 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
-/** Fallback 429 cooldown when the server omits Retry-After or sends a non-future value. */
 export const DEFAULT_PLUGIN_MARKET_RATE_LIMIT_COOLDOWN_MS = 60_000;
-/** Upper bound on a server-supplied Retry-After so malformed headers cannot wedge sync indefinitely. */
 export const MAX_PLUGIN_MARKET_RATE_LIMIT_COOLDOWN_MS = 60 * 60_000;
 const MAX_RATE_LIMIT_ENTRIES = 32;
 
@@ -12,9 +10,7 @@ export interface PluginMarketRateLimitEvent {
 }
 
 export interface PluginMarketRateLimitHooks {
-  /** Called before each physical HTTP hop (including post-401 refresh retries). Throw to abort. */
   beforeHop?: (resolvedBaseUrl: string) => void;
-  /** Called as soon as a 429 response (header or error) is observed. */
   onRateLimited?: (info: { retryAt?: number; servedBaseUrl: string }) => void;
 }
 
@@ -31,11 +27,6 @@ export function getActivePluginMarketRateLimitHooks(): PluginMarketRateLimitHook
   return activeRateLimitHooks.getStore();
 }
 
-/**
- * Thrown locally when a background market read is suppressed during an active
- * 429 cooldown window. Keeps the wire-level 429 contract while letting callers
- * avoid duplicate network traffic, cooldown extension, and warning log spam.
- */
 export class PluginMarketRateLimitCooldownError extends Error {
   readonly code = 'RATE_LIMITED';
   readonly statusCode = 429;
@@ -100,11 +91,6 @@ export function extractPluginMarketRateLimitInfo(error: unknown): {
   };
 }
 
-/**
- * Tracks 429 cooldown deadlines per (owner, servedBaseUrl) pair.
- * Deadlines survive same-account generation repairs, never shrink on late
- * responses, and stay bounded in memory across account/endpoint changes.
- */
 export class PluginMarketRateLimitTracker {
   private readonly deadlines = new Map<string, number>();
   private readonly now: () => number;

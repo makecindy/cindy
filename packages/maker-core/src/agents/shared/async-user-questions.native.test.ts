@@ -1,4 +1,3 @@
-/** Opt-in: real harnesses, isolated homes and a loopback fake model; no account or API spend. */
 import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -46,7 +45,6 @@ for (const agentKind of ['claude-code', 'pi'] as const) {
       }
       if (!req.url?.includes('/messages')) { res.writeHead(404).end(); return; }
       const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-      // Claude also performs a separate title query; it is not an agent turn.
       if (!Array.isArray(body.tools) || body.tools.length === 0) { reply(res, model); return; }
       bodies.push(body);
       if (bodies.length === 1) held = res;

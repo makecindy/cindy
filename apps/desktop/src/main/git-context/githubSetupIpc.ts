@@ -1,3 +1,4 @@
+import '../downloader/transport.desktop.js';
 import { readGithubAppToken, onGithubAppAuthorizationChanged } from './githubAppAuthorization.desktop.js';
 import { githubInstallationAccess } from './githubInstallationAccess.js';
 import path from 'node:path';
@@ -5,8 +6,10 @@ import { createGithubStar } from './githubStar.js';
 import { app, BrowserWindow, ipcMain } from 'electron';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
-import { configureManagedGhRoot, exposeInstalledManagedGh } from './ghBinary.js';
-import { createGithubSetup } from './githubSetup.js';
+import { configureManagedGhRoot, exposeInstalledManagedGh, exposeManagedGhOnPath } from './ghBinary.js';
+import { checkGhBinary, createGithubSetup, type GithubDeviceFlowResult, type GithubSetup } from './githubSetup.js';
+import { ghArtifact, GH_VERSION } from './ghArtifact.js';
+import { installTool } from '../managed-tools/installer.js';
 import { getSharedGhCliTokenSource } from './ghCliTokenSource.js';
 import { githubConnection } from './githubConnection.js';
 import { readGhostSecret } from '../secrets/providerSecretStore.js';
@@ -16,13 +19,21 @@ import {
   pluginNewInstallRelId,
 } from '../../shared/pluginIdentity.js';
 import { outboundFetch } from '../maker-host/outbound-fetch.desktop.js';
-import { getActiveAppSession, activeOwnerScopeKey } from '../appSessionState.js';
+import { getActiveAppSession, activeOwnerScopeKey, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
 import { getGhostSetupChangeBus } from '../cindy-brain/ghostSetupChangeBus.js';
 import { getDeepLinkMainWindow } from '../deepLink.js';
 import { isSecondaryAppWindow } from '../secondary-windows.js';
-import type { GithubConnectionState } from '../../shared/githubSetup.js';
+import {
+  normalizeGithubOrganization,
+  parseGithubSetupStartOptions,
+  type GithubConnectionState,
+  type GithubSetupOpenRequest,
+  type GithubSetupStartOptions,
+} from '../../shared/githubSetup.js';
 
 export const GITHUB_SETUP_OPEN_CHANNEL = 'git-context:github-setup:open';
+
+let activeSetup: GithubSetup | null = null;
 
 const cindyGithubRootInstance = () => pluginInstallStoragePart(
   pluginNewInstallRelId(createPluginLogicalIdentity(null, 'cindy-github')),
@@ -32,7 +43,6 @@ function readGithubPluginToken(): string | null {
   return readGhostSecret(cindyGithubRootInstance(), 'github_pat') ?? readGhostSecret('cindy-github', 'github_pat');
 }
 
-/** Host-only credential for actions the user invokes with their local GitHub sign-in. */
 export async function readLocalGithubToken(): Promise<string | null> {
   const owner = activeOwnerScopeKey();
   const source = getSharedGhCliTokenSource();
@@ -45,11 +55,6 @@ export async function readLocalGithubToken(): Promise<string | null> {
   return appToken ?? readGithubPluginToken();
 }
 
-/**
- * This computer's effective GitHub sign-in for the active owner: gh first, then the fallback token the
- * requested plugin would actually use (`fallback`: its installed instance and declared secret key; the
- * GitHub plugin's own token when omitted).
- */
 export async function readGithubConnection(
   fallback?: { instanceId: string; key: string },
 ): Promise<GithubConnectionState> {
@@ -76,44 +81,47 @@ export async function readGithubConnection(
   return result;
 }
 
-/**
- * Open Cindy's own GitHub sign-in dialog in the window the user is looking at (or the main window),
- * but only a window that mounts the App (the main and secondary windows; detached sidebar windows run
- * their own entry and could not show it),
- * for a task that asked to connect a plugin signing in through this computer's GitHub login.
- * Does not take focus; returns false when no app window can show it.
- */
-export function openGithubSignIn(): boolean {
+export function openGithubSignIn(request?: GithubSetupOpenRequest): boolean {
   const main = getDeepLinkMainWindow();
   const focused = BrowserWindow.getFocusedWindow();
   const win = focused && !focused.isDestroyed() && (focused === main || isSecondaryAppWindow(focused)) ? focused : main;
   if (!win || win.isDestroyed()) return false;
-  win.webContents.send(GITHUB_SETUP_OPEN_CHANNEL);
+  const organization = normalizeGithubOrganization(request?.organization);
+  const mode = request?.mode === 'refresh' ? 'refresh' : undefined;
+  if (mode || organization) {
+    win.webContents.send(GITHUB_SETUP_OPEN_CHANNEL, {
+      ...(mode ? { mode } : {}),
+      ...(organization ? { organization } : {}),
+    });
+  } else {
+    win.webContents.send(GITHUB_SETUP_OPEN_CHANNEL);
+  }
   return true;
 }
 
+export async function startGithubDeviceFlow(
+  options?: GithubSetupStartOptions,
+  signal?: AbortSignal,
+): Promise<GithubDeviceFlowResult> {
+  if (isAppSessionBoundaryPending() || signal?.aborted) return { status: 'cancelled' };
+  return activeSetup?.startDeviceFlow(options, signal) ?? { status: 'unavailable' };
+}
+
 const connectedListeners = new Set<() => void>();
-/**
- * Called whenever this computer's GitHub sign-in may have changed (Cindy's sign-in finished, the
- * GitHub plugin's token changed). Main-side waiters re-read the connection themselves.
- */
 export function onGithubConnectionChanged(listener: () => void): () => void {
   connectedListeners.add(listener);
   return () => { connectedListeners.delete(listener); };
 }
 
-/** Local app UI only. These channels intentionally have no device-link grant:
- * authorizing this machine's GitHub identity is not a shared-task capability. */
 export function registerGithubSetupIpc(invalidateStatuses: () => void): void {
   const root = path.join(app.getPath('userData'), 'managed-tools');
   configureManagedGhRoot(root);
-  // A gh installed by onboarding in an earlier launch; a missing one stays missing.
   void exposeInstalledManagedGh().catch(() => undefined);
   const changed = () => {
     getSharedGhCliTokenSource().invalidate();
     invalidateStatuses();
     for (const listener of [...connectedListeners]) {
-      try { listener(); } catch { /* a waiter's failure never blocks the sign-in */ }
+      try { listener(); } catch { }
     }
     for (const win of BrowserWindow.getAllWindows()) {
       if (!win.isDestroyed()) win.webContents.send('git-context:github-connected');
@@ -121,18 +129,30 @@ export function registerGithubSetupIpc(invalidateStatuses: () => void): void {
   };
   let accessGeneration = 0;
   const stopAppChanges = onGithubAppAuthorizationChanged(() => { accessGeneration++; changed(); });
-  const setup = createGithubSetup(root, changed);
+  const setup = createGithubSetup(changed, async (signal, update) => {
+    const artifact = ghArtifact(process.platform, process.arch);
+    if (!artifact) throw new Error('unsupported');
+    const binary = await installTool({
+      root,
+      artifact,
+      signal,
+      onProgress: ({ status, download }) => update({ phase: status, percent: download.percent ?? undefined, download }),
+      validate: (binary) => checkGhBinary(binary, GH_VERSION),
+    });
+    exposeManagedGhOnPath(root, binary);
+    return binary;
+  });
+  activeSetup = setup;
+  const stopOwnerChanges = onAppSessionInvalidated(() => { void setup.cancel(); });
   const star = createGithubStar({
     owner: () => getActiveAppSession().dataOwnerId ? activeOwnerScopeKey() : null,
     readToken: async () => {
       const owner = activeOwnerScopeKey();
-      // `gh auth switch` happens outside Cindy: never act as a previously cached account.
       const source = getSharedGhCliTokenSource();
       source.invalidate();
       const token = await source.readToken();
       if (owner !== activeOwnerScopeKey()) return null;
       if (token) return token;
-      // A temporary App refresh failure falls through to backup PAT instead of failing the action.
       const appToken = await readGithubAppToken().catch(() => null);
       if (owner !== activeOwnerScopeKey()) return null;
       return appToken ?? readGithubPluginToken();
@@ -179,7 +199,6 @@ export function registerGithubSetupIpc(invalidateStatuses: () => void): void {
     ['git-context:github-star:check', star.check],
     ['git-context:github-star:add', star.star],
     ['git-context:github-setup:status', () => setup.snapshot()],
-    ['git-context:github-setup:start', () => setup.start()],
     ['git-context:github-setup:cancel', () => setup.cancel()],
   ] as const) {
     ipcMain.handle(channel, (event, ...args: unknown[]) => {
@@ -188,8 +207,19 @@ export function registerGithubSetupIpc(invalidateStatuses: () => void): void {
       return handle();
     });
   }
+  ipcMain.handle('git-context:github-setup:start', (event, ...args: unknown[]) => {
+    assertTrustedAppRendererEvent(event);
+    if (isAppSessionBoundaryPending()) return { phase: 'cancelled' };
+    if (args.length > 1) throwIpcError('INVALID_PARAMS', 'At most one setup options argument expected');
+    if (args.length === 0 || args[0] === undefined) return setup.start();
+    const parsed = parseGithubSetupStartOptions(args[0]);
+    if (!parsed) throwIpcError('INVALID_PARAMS', 'Invalid GitHub setup options');
+    return setup.start(parsed);
+  });
   app.once('before-quit', () => {
+    if (activeSetup === setup) activeSetup = null;
     stopAppChanges();
+    stopOwnerChanges();
     unsubscribes.forEach(unsubscribe => unsubscribe());
     setup.cancel();
   });

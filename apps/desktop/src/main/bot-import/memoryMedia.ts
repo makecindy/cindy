@@ -8,7 +8,6 @@ import { CompanionImportError } from './types.js';
 
 const reference = (botId: string) => ({ refKind: 'import' as const, refId: `companion-memory:${botId}` });
 
-/** Import originals through the media ledger; retries reuse this companion's reference. */
 export async function importMemoryMedia(botId: string, sessionId: string, bytes: Buffer, assertOwner: () => void): Promise<string> {
   assertOwner();
   const db = getDbClient().drizzle;
@@ -25,7 +24,6 @@ export async function importMemoryMedia(botId: string, sessionId: string, bytes:
   return media.url;
 }
 
-/** The import owns originals until companion deletion, independent of editable memory text. */
 export async function removeImportedMemoryMedia(botId: string, assertOwner: () => void): Promise<void> {
   assertOwner();
   const db = getDbClient().drizzle;

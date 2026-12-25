@@ -234,8 +234,6 @@ describe('device-link target session-reference capability gate', () => {
   });
 });
 
-// Unit: exercise the actual Renderer IPC entry. A wrong receipt ID or a lost
-// invoke-result may follow one committed write. An older peer cannot prove it.
 describe('remote deletion through Renderer IPC', () => {
   const channel = 'local-db:sessions:patch-meta';
   const statusChannel = 'local-db:sessions:delete-status:v1';
@@ -276,9 +274,6 @@ describe('remote deletion through Renderer IPC', () => {
   });
 });
 
-// Unit / plugin Host attribution: the generic Renderer bridge can already send
-// the GitHub channel. A spoofed pluginId must never reach the target, while
-// ordinary association requests keep their existing path.
 it('reserves attributed GitHub writes for the Host before remote dispatch', async () => {
   const channel = 'git-context:github-read';
   const args = { action: 'detach', session_id: 'task-a', pr: { repo: 'o/r', number: 1 } };

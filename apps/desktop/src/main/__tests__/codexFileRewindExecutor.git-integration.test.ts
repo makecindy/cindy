@@ -9,6 +9,7 @@ import {
   compensateCodexFileRewindExecution,
   executeCodexFileRewindPlan,
   executeCodexFileRewindPlanWithThreadRollback,
+  findBlockedGitOperationMarker,
 } from '../git-snapshot/codexFileRewindExecutor';
 import type { CodexFileRewindPlan } from '../git-snapshot/codexFileRewindPlanner';
 import { createSnapshot } from '../git-snapshot/gitSnapshotService';
@@ -26,9 +27,6 @@ const repoTemplate = new TestDirectoryTemplate('xdt-codex-rewind-', async (dir) 
 
 async function initRepo() {
   const dir = await repoTemplate.createCopy();
-  // 仓库级覆写 core.excludesFile:宿主机全局 gitignore(常见如 *.tmp)会吞掉
-  // 未跟踪文件,让 status 断言在部分开发机上失真。复制后再写绝对路径，
-  // 避免模板仓库路径泄漏进副本配置。
   const excludesOverride = path.join(dir, '.git', 'xdt-test-empty-excludes');
   await fs.writeFile(excludesOverride, '', 'utf8');
   await gitExec(['config', 'core.excludesFile', excludesOverride], dir);
@@ -200,8 +198,6 @@ describe('executeCodexFileRewindPlan', () => {
     );
 
     expect(result.threadRollback).toEqual({ sdkSessionId: 'thread-ok' });
-    // The lock protects rollback, not the caller's later promise continuation.
-    // A queued writer may already run after rollback succeeds and before this await.
     await queuedTask;
     expect(queuedRan).toBe(true);
   }, REAL_GIT_TEST_TIMEOUT_MS);
@@ -323,5 +319,49 @@ describe('executeCodexFileRewindPlan', () => {
     expect((await gitStdout(['status', '--porcelain=v1'])).trim()).toBe('');
     expect(await gitStdout(['show', 'HEAD:app.txt'])).toBe('base\n');
     expect(await refExists('refs/xdt/pre-undo-rollback/rb-comp-fail')).toBe(false);
+  }, REAL_GIT_TEST_TIMEOUT_MS);
+
+  it('detects blocked operations directly across .git dirs and linked worktree gitfiles, and batches fallback rev-parse into one call', async () => {
+    const wtRoot = path.join(path.dirname(repoPath), `${path.basename(repoPath)}-wt-check`);
+    const relGitDir = path.join(wtRoot, 'main', '.git', 'worktrees', 'rel');
+    const relWt = path.join(wtRoot, 'rel-wt');
+    const absGitDir = path.join(wtRoot, 'main', '.git', 'worktrees', 'abs');
+    const absWt = path.join(wtRoot, 'abs-wt');
+    try {
+      await fs.mkdir(relGitDir, { recursive: true });
+      await fs.mkdir(relWt, { recursive: true });
+      await fs.writeFile(path.join(relWt, '.git'), 'gitdir: ../main/.git/worktrees/rel\n');
+      await fs.mkdir(path.join(relGitDir, 'rebase-merge'), { recursive: true });
+
+      await fs.mkdir(absGitDir, { recursive: true });
+      await fs.mkdir(absWt, { recursive: true });
+      await fs.writeFile(path.join(absWt, '.git'), `gitdir: ${absGitDir.replace(/\\/g, '/')}\r\n`);
+      await fs.writeFile(path.join(absGitDir, 'CHERRY_PICK_HEAD'), 'abcdef\n');
+
+      expect(await findBlockedGitOperationMarker(repoPath)).toBeNull();
+      expect(await findBlockedGitOperationMarker(relWt)).toBe('rebase-merge');
+      expect(await findBlockedGitOperationMarker(absWt)).toBe('CHERRY_PICK_HEAD');
+
+      const revParseCalls: string[][] = [];
+      const customGitExec = vi.fn(async (args: readonly string[]) => {
+        revParseCalls.push([...args]);
+        const markers = args.filter((_, idx) => args[idx - 1] === '--git-path');
+        return {
+          stdout: `${markers.map((marker) => path.join(absGitDir, marker)).join('\n')}\n`,
+          stderr: '',
+        };
+      });
+      expect(await findBlockedGitOperationMarker(repoPath, customGitExec)).toBe('CHERRY_PICK_HEAD');
+      expect(revParseCalls).toEqual([[
+        'rev-parse',
+        '--git-path', 'MERGE_HEAD',
+        '--git-path', 'rebase-merge',
+        '--git-path', 'rebase-apply',
+        '--git-path', 'CHERRY_PICK_HEAD',
+        '--git-path', 'REVERT_HEAD',
+      ]]);
+    } finally {
+      await fs.rm(wtRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
   }, REAL_GIT_TEST_TIMEOUT_MS);
 });

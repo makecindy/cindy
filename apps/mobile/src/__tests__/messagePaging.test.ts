@@ -267,7 +267,6 @@ describe('messagePaging', () => {
   });
 
   it('keeps the load-earlier affordance for a short page trimmed by the remote frame limit', () => {
-    // 被控端帧超限裁行时保留行带 agentMeta.remoteRowsTrimmed:短页不代表历史到头。
     const trimmed = {
       ...message('m1', '2026-01-01T00:00:01.000Z'),
       agentMeta: { remoteRowsTrimmed: true, remoteOriginalRowCount: 80 },
@@ -628,9 +627,7 @@ describe('messagePaging', () => {
         ...loaded,
         message('mobile-system-1', '2026-01-01T00:00:04.000Z'),
       ];
-      // total 2 == 2 real loaded (system card excluded) → no older.
       expect(hasOlderMessagesAfterReopen(2, withSystemCard)).toBe(false);
-      // total 3 > 2 real loaded → older exist.
       expect(hasOlderMessagesAfterReopen(3, withSystemCard)).toBe(true);
     });
 
@@ -659,7 +656,6 @@ describe('messagePaging', () => {
     });
 
     it('never lights up when the server total is unknown (no window fallback)', () => {
-      // 与 hasOlderMessagesAfterReopen 不同:_count 未知一律 false,绝不凭空点亮入口。
       const fullWindow = Array.from({ length: MESSAGE_PAGE_SIZE }, (_, index) =>
         message(`w${index}`, `2026-01-02T00:00:${String(index).padStart(2, '0')}.000Z`));
       expect(hasOlderMessagesByServerCount(undefined, fullWindow)).toBe(false);
@@ -680,7 +676,6 @@ describe('messagePaging', () => {
       limit,
       reducedByPayloadTooLarge: false,
     });
-    // m1..m9 on the host; the client already verified up to m3.
     const host = (before: string) => {
       const index = Number(before.slice(1));
       return Promise.resolve(page([index - 2, index - 1].filter((id) => id >= 1)));

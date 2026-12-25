@@ -1,8 +1,8 @@
 {
   "drawer": {
-    "openA11y": "Abrir lista de sessões",
-    "closeA11y": "Fechar lista de sessões",
+    "openA11y": "Abrir lista de tarefas",
+    "closeA11y": "Fechar lista de tarefas",
     "home": "Início",
-    "empty": "Ainda não há sessões"
+    "empty": "Ainda não há tarefas"
   }
 }

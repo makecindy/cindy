@@ -1,23 +1,4 @@
 #!/usr/bin/env node
-/**
- * Repeatable eval & interactive probe for the Realtime Voice AI Harness.
- *
- * Uses the exact production prompt builder, handoff message formatter,
- * transcription prompt builder, and RealtimeProtocolAdapter so every prompt
- * or harness change can be verified in seconds without speaking into a mic.
- *
- * Modes:
- *   1. Inspect (default, offline, 0 API calls):
- *        pnpm eval:voice-harness
- *        pnpm eval:voice-harness --dump-prompt
- *   2. Live scenario replay against a Realtime WebSocket endpoint:
- *        CINDY_REALTIME_URL="wss://<gateway>/v1/realtime?model=cindy/realtime" \
- *        CINDY_REALTIME_API_KEY="<key>" \
- *        pnpm eval:voice-harness --live [--modality audio|text]
- *   3. Interactive terminal voice-brain REPL (type turns, see handoff_task calls):
- *        CINDY_REALTIME_URL="..." CINDY_REALTIME_API_KEY="..." \
- *        pnpm eval:voice-harness --interactive
- */
 
 import readline from 'node:readline/promises';
 import { stdin as input, stdout as output } from 'node:process';
@@ -328,7 +309,7 @@ async function openRealtimeClient(args) {
     spoken = first.text;
     for (const tc of first.tools) {
       let supplement = '';
-      try { supplement = JSON.parse(tc.arguments).supplement ?? ''; } catch { /* ignore */ }
+      try { supplement = JSON.parse(tc.arguments).supplement ?? ''; } catch { }
       const wireMessage = formatVoiceCallHandoffMessage({
         original: userText,
         supplement,
@@ -336,8 +317,6 @@ async function openRealtimeClient(args) {
       });
       toolCalls.push({ ...tc, supplement, wireMessage });
       ws.send(JSON.stringify(adapter.functionResult(tc.callId, true)));
-      // Mirror RealtimeVoiceSession: only trigger confirmation response when
-      // the model did not already speak in the same response.
       if (!first.text) {
         ws.send(JSON.stringify({ type: 'response.create' }));
         const ack = await waitResponse();

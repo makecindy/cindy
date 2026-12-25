@@ -1,4 +1,5 @@
 import { subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { knownMobileDeviceName } from '@/device-link/deviceName';
 
 export const MAX_RECENT_TASKS = 5;
 export type RecentTaskRoute = {
@@ -19,9 +20,13 @@ export function rememberRecentTask(href: RecentTaskRoute) {
   const { deviceId, deviceName, sessionId } = href.params;
   if (!deviceId || !sessionId) return;
   const key = recentTaskKey(href.params);
-  if (recentTaskKey(recent.at(-1)?.params ?? {}) === key && recent.at(-1)?.params.deviceName === deviceName) return;
+  const existing = recent.find(item => recentTaskKey(item.params) === key);
+  const preservedDeviceName = knownMobileDeviceName(deviceId, existing?.params.deviceName)
+    ?? knownMobileDeviceName(deviceId, recent.find(item => item.params.deviceId === deviceId)?.params.deviceName);
+  const nextDeviceName = knownMobileDeviceName(deviceId, deviceName) ?? preservedDeviceName ?? '';
+  if (recentTaskKey(recent.at(-1)?.params ?? {}) === key && recent.at(-1)?.params.deviceName === nextDeviceName) return;
   recent = [...recent.filter(item => recentTaskKey(item.params) !== key), {
-    pathname: '/sessions/[sessionId]' as const, params: { deviceId, deviceName, sessionId },
+    pathname: '/sessions/[sessionId]' as const, params: { deviceId, deviceName: nextDeviceName, sessionId },
   }].slice(-MAX_RECENT_TASKS);
   emit();
 }

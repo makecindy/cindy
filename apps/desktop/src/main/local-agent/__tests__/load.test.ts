@@ -1,8 +1,3 @@
-/**
- * Regression: an application picked back onto its caller must remain busy after the
- * group's 30s provisional lease and 150s report TTL. One shared snapshot preserves
- * ordinary task leases; completion/close releases load. Fake time, no account or model.
- */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Session } from '@cindy/maker-core';
 import { createLocalAgentLoadRegistry } from '../load.js';
@@ -67,7 +62,6 @@ it('keeps local application and ordinary leases in one snapshot through heartbea
     await vi.advanceTimersByTimeAsync(31_000);
     expect(external.running('group', key)).toBe(1);
     expect(external.running('other', 'local')).toBe(1);
-    // Continuous output cannot reset the heartbeat indefinitely.
     for (let second = 0; second < 180; second++) {
       native.turn(true);
       await vi.advanceTimersByTimeAsync(1_000);

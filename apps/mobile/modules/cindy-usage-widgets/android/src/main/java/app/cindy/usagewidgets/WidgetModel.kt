@@ -9,20 +9,25 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 
-// Mirrors `UsageWidgetStore` / `MobileUsageWidgetSnapshot` in the app (TypeScript) and the iOS
-// widget model. The app writes the store into the app's files directory; the providers read it.
-
 private val antigravitySourceId = Regex(
-  "(?:^|:)acp-plugin:(?:_root__|_ns__[a-z0-9-]+__)?(?:agy|agy-acp|agy-plugin|cindy-antigravity-acp|cindy-antigravity-plugin|antigravity):(?:agy|antigravity)(?:~[^:]+)?$",
+  "(?:^|:)acp-plugin:(?:_root__|_ns__[a-z0-9-]+__)?(?:agy|agy-acp|agy-plugin|cindy-antigravity-acp|cindy-antigravity-plugin|antigravity):(?:agy|antigravity)(?:~[^:]+)?(?::account:[^:]+)?$",
   RegexOption.IGNORE_CASE,
 )
 
-private val pluginSourceId = Regex("(?:^|:)acp-plugin:[^:]+:[^:~]+(?:~[^:]+)?$", RegexOption.IGNORE_CASE)
+private val pluginSourceId = Regex("(?:^|:)acp-plugin:[^:]+:[^:~]+(?:~[^:]+)?(?::account:[^:]+)?$", RegexOption.IGNORE_CASE)
+
+private fun isLegacyGoogleGeminiPluginName(raw: String?): Boolean {
+  val normalized = raw?.trim()?.lowercase(Locale.ROOT) ?: return false
+  return normalized == "antigravity" ||
+    normalized.startsWith("antigravity · ") ||
+    normalized == "google gemini" ||
+    normalized.startsWith("google gemini · ")
+}
 
 fun widgetDisplayLogo(id: String, name: String, logo: String?, detailTitle: String? = null): String? {
-  val legacy = (name.trim().equals("antigravity", ignoreCase = true) ||
-    detailTitle?.trim().equals("antigravity", ignoreCase = true)) && pluginSourceId.containsMatchIn(id)
-  return if (antigravitySourceId.containsMatchIn(id) || legacy) "antigravity" else logo
+  val legacy = (isLegacyGoogleGeminiPluginName(name) || isLegacyGoogleGeminiPluginName(detailTitle)) &&
+    pluginSourceId.containsMatchIn(id)
+  return if (antigravitySourceId.containsMatchIn(id) || legacy) "google" else logo
 }
 
 class WidgetSource(json: JSONObject) {
@@ -37,15 +42,27 @@ class WidgetSource(json: JSONObject) {
   val label: String? = json.nullableString("label")
   val level: String = json.optString("level", "normal")
   val fill: Double = json.optDouble("fill", 0.0)
+  val cycleFill: Double? = if (json.has("cycleFill") && !json.isNull("cycleFill")) json.optDouble("cycleFill").takeIf { it.isFinite() } else null
   val reserve: Boolean = json.optBoolean("reserve", false)
   val emphasized: Boolean = json.optBoolean("emphasized", false)
   val whenText: String = json.optString("when")
   val resetsAtMs: Double? = if (json.has("resetsAtMs") && !json.isNull("resetsAtMs")) json.getDouble("resetsAtMs") else null
-  /** Last reading of a computer that is offline now; drawn faded, `when` says its age. */
   val stale: Boolean = json.optBoolean("stale", false)
-  /** Will reset with quota unused at the current pace; the reset time colors as it nears. */
   val unusedAtReset: Boolean = json.optBoolean("unusedAtReset", false)
+  val accountCount: Int = json.optInt("accountCount", 1)
+  val countLabel: String? get() = if (accountCount > 1) "×$accountCount" else null
   val detail: WidgetDetail? = json.optJSONObject("detail")?.let(::WidgetDetail)
+  val sourceId: String? = json.nullableString("sourceId")
+  val children: List<WidgetSource> = json.optJSONArray("children").objects().map(::WidgetSource)
+  val pickerSubtitle: String?
+    get() = children.map { it.name }.filter { it.isNotEmpty() }.takeIf { it.isNotEmpty() }?.joinToString(" · ") ?: countLabel
+
+  fun nodes(matches: (WidgetSource) -> Boolean): List<WidgetSource> =
+    (if (matches(this)) listOf(this) else emptyList()) + children.flatMap { it.nodes(matches) }
+
+  val hasStableIdentity: Boolean get() = children.isNotEmpty() || (sourceId ?: id).startsWith("share:")
+
+  fun hiddenBy(ids: Set<String>): Boolean = id in ids || (children.isNotEmpty() && children.all { it.hiddenBy(ids) })
 }
 
 class WidgetRing(json: JSONObject) {
@@ -74,9 +91,7 @@ class WidgetDay(json: JSONObject) {
   val money: List<Double> = json.optJSONArray("money").doubles()
   val paid: Double = json.optDouble("paid", 0.0)
   val tokens: List<Double> = json.optJSONArray("tokens").doubles()
-  /** Value per `WidgetUsage.models` entry, then everything else. */
   val models: List<Double>? = json.optJSONArray("models")?.doubles()
-  /** Tokens per `WidgetUsage.models` entry, then everything else. */
   val modelTokens: List<Double>? = json.optJSONArray("modelTokens")?.doubles()
   val acpEstimate = (json.opt("acpEstimate") as? Number)?.toDouble()?.takeIf { it.isFinite() && it >= 0 }
   val hasMissingEstimate = json.opt("acpMissingPrice") as? Boolean
@@ -94,7 +109,6 @@ class WidgetUsage(json: JSONObject) {
   val scope: String = json.optString("scope", "all")
   val days: List<String> = json.optJSONArray("days").strings()
   val daily: List<WidgetDay> = json.optJSONArray("daily").objects().map(::WidgetDay)
-  /** Busiest models of the window, in color order; absent from older computers. */
   val models: List<WidgetModel>? = json.optJSONArray("models")?.objects()?.map(::WidgetModel)
 }
 
@@ -109,14 +123,30 @@ class WidgetSnapshot(private val json: JSONObject, sources: List<WidgetSource>? 
     strings.keys().asSequence().associateWith { strings.getString(it) }
   } ?: emptyMap()
 
+  fun overviewSources(): List<WidgetSource> {
+    val routing = json.optJSONObject("routing") ?: return emptyList()
+    val selected = routing.optJSONArray("scopes").objects().firstOrNull {
+      it.optString("id") == routing.optString("defaultScope")
+    }
+    return selected?.optJSONArray("sources").objects().map(::WidgetSource)
+  }
+
+  fun groupedSources(): List<WidgetSource>? {
+    val overview = overviewSources().ifEmpty { return null }
+    val accounts = sources.map { it.id }.toSet()
+    return overview.takeIf { rows -> rows.none { it.sourceId == null && it.children.isEmpty() && it.id !in accounts } }
+  }
+
+  fun pickerSources(): List<WidgetSource> = groupedSources() ?: sources
+
+  fun detailed(row: WidgetSource): WidgetSource {
+    if (row.detail != null || row.children.isNotEmpty()) return row
+    return sources.firstOrNull { it.id == row.sourceId && it.detail != null } ?: row
+  }
+
   fun withSources(sources: List<WidgetSource>) = WidgetSnapshot(json, sources)
 }
 
-/**
- * A chosen account as a widget stores it: the source id, logo and name in one string, the same
- * format as `AccountKey` in the iOS widget. Each computer names its own connections, so the same
- * subscription can have another id there; the logo and name find it.
- */
 class AccountKey(val id: String, val logo: String?, val name: String) {
   constructor(source: WidgetSource) : this(source.id, source.logo, source.name)
 
@@ -130,14 +160,40 @@ class AccountKey(val id: String, val logo: String?, val name: String) {
       return AccountKey(parts[0], parts.getOrNull(1)?.ifEmpty { null }, if (parts.size > 2) parts.drop(2).joinToString(SEPARATOR) else "")
     }
 
-    /** The sources the keys name, in key order and each once. */
-    fun matching(keys: List<String>, sources: List<WidgetSource>): List<WidgetSource> {
-      val found = mutableListOf<WidgetSource>()
-      for (key in keys.map(::decode)) {
-        val open = sources.filter { source -> found.none { it.id == source.id } }
-        (open.firstOrNull { it.id == key.id } ?: open.firstOrNull { it.logo == key.logo && it.name == key.name })?.let(found::add)
-      }
-      return found
+    private fun matches(key: AccountKey, sources: List<WidgetSource>, accounts: List<WidgetSource>): List<Pair<WidgetSource, WidgetSource>> {
+      fun occurrences(matches: (WidgetSource) -> Boolean) =
+        sources.flatMap { top -> top.nodes(matches).map { top to it } }.sortedBy { it.first.id != it.second.id }
+      val resembles = { source: WidgetSource -> source.logo == key.logo && source.name == key.name }
+      val identifies = { source: WidgetSource -> source.id == key.id && (source.hasStableIdentity || resembles(source)) }
+      occurrences(identifies).takeIf { it.isNotEmpty() }?.let { return it }
+      val account = accounts.firstOrNull(identifies) ?: accounts.firstOrNull(resembles)
+      if (account != null) occurrences { (it.sourceId ?: it.id) == account.id }.takeIf { it.isNotEmpty() }?.let { return it }
+      val backed = accounts.map { it.id }.toSet()
+      return occurrences { it.children.isEmpty() && (it.sourceId ?: it.id) !in backed && resembles(it) }
+    }
+
+    fun of(row: WidgetSource, accounts: List<WidgetSource>): AccountKey =
+      row.sourceId?.takeIf { row.children.isEmpty() }?.let { id -> accounts.firstOrNull { it.id == id } }?.let(::AccountKey) ?: AccountKey(row)
+
+    fun entry(encoded: String, sources: List<WidgetSource>, accounts: List<WidgetSource>): WidgetSource? =
+      matches(decode(encoded), sources, accounts).firstOrNull()?.takeIf { it.first === it.second }?.first
+
+    fun matching(keys: List<String>, sources: List<WidgetSource>, accounts: List<WidgetSource>): List<WidgetSource> =
+      keys.mapNotNull { matches(decode(it), sources, accounts).firstOrNull()?.first }.distinctBy { it.id }
+
+    fun covers(encoded: String, source: WidgetSource, sources: List<WidgetSource>, accounts: List<WidgetSource>): Boolean =
+      matches(decode(encoded), sources, accounts).any { it.first.id == source.id }
+
+    fun unhide(keys: MutableList<String>, source: WidgetSource, sources: List<WidgetSource>, accounts: List<WidgetSource>) {
+      val before = hidden(keys, sources, accounts)
+      keys.removeAll { covers(it, source, sources, accounts) }
+      val after = hidden(keys, sources, accounts)
+      sources.filter { it.id != source.id && it.id in before && it.id !in after }.forEach { keys.add(of(it, accounts).encoded) }
+    }
+
+    fun hidden(keys: List<String>, sources: List<WidgetSource>, accounts: List<WidgetSource>): Set<String> {
+      val ids = keys.flatMap { key -> matches(decode(key), sources, accounts).map { it.second.id } }.toSet()
+      return sources.filter { it.hiddenBy(ids) }.map { it.id }.toSet()
     }
   }
 }
@@ -149,20 +205,18 @@ sealed class WidgetState {
 
   val snapshotOrNull: WidgetSnapshot? get() = (this as? Snapshot)?.snapshot
 
-  /**
-   * The quota widget's arrangement, like the Mac menu bar's settings: pinned accounts first in
-   * their order, hidden ones left out, the rest (accounts added later included) after them in the
-   * computer's order. Null when it changes nothing; hiding every account shows them all.
-   */
   fun arranged(pinned: List<String>, hidden: List<String>): Pair<WidgetState, Int>? {
     if (this !is Snapshot) return null
-    val sources = snapshot.sources
-    val hiddenIds = AccountKey.matching(hidden, sources).map { it.id }.toSet()
-    val first = AccountKey.matching(pinned, sources).filter { it.id !in hiddenIds }
+    val overview = snapshot.overviewSources()
+    val overviewState = if (overview.isEmpty()) null else Snapshot(receivedAtMs, deviceName, snapshot.withSources(overview)) to 0
+    if (pinned.isEmpty() && hidden.isEmpty()) return overviewState
+    val sources = snapshot.groupedSources() ?: snapshot.sources
+    val hiddenIds = AccountKey.hidden(hidden, sources, snapshot.sources)
+    val first = AccountKey.matching(pinned, sources, snapshot.sources).filter { it.id !in hiddenIds }
     val firstIds = first.map { it.id }.toSet()
     val shown = first + sources.filter { it.id !in hiddenIds && it.id !in firstIds }
-    if ((first.isEmpty() && hiddenIds.isEmpty()) || shown.isEmpty()) return null
-    return Snapshot(receivedAtMs, deviceName, snapshot.withSources(shown)) to first.size
+    if ((first.isEmpty() && hiddenIds.isEmpty()) || shown.isEmpty()) return overviewState
+    return Snapshot(receivedAtMs, deviceName, snapshot.withSources(if (shown.size == 1) shown.map(snapshot::detailed) else shown)) to first.size
   }
 
   companion object {
@@ -183,13 +237,19 @@ sealed class WidgetState {
   }
 }
 
-/** `UsageWidgetStore` in the app: every computer's latest state and the automatic choice. */
 class WidgetStore(json: JSONObject) {
   class Computer(val id: String, val name: String)
 
   val autoDeviceId: String? = json.nullableString("autoDeviceId")
   val computers: List<Computer> = json.optJSONArray("computers").objects().map { Computer(it.getString("id"), it.optString("name")) }
+  private val usualDeviceId: String? = json.optJSONObject("automatic")?.nullableString("deviceId")
   private val states: JSONObject = json.optJSONObject("states") ?: JSONObject()
+
+  val automaticName: String? get() = nameOf(autoDeviceId)
+  val automaticStandsInFor: String? get() = if (autoDeviceId == null || usualDeviceId == autoDeviceId) null else nameOf(usualDeviceId)
+
+  private fun nameOf(id: String?): String? =
+    computers.firstOrNull { it.id == id }?.name ?: (state(id) as? WidgetState.Snapshot)?.deviceName
 
   fun state(deviceId: String?): WidgetState = WidgetState.parse(deviceId?.let { states.optJSONObject(it) })
 
@@ -200,7 +260,6 @@ class WidgetStore(json: JSONObject) {
     private const val PINS_KEY = "usageWidgetPins"
     private const val PIN_MAX_AGE_MS = 2L * 24 * 3600 * 1000
 
-    /** Not backed up: quota readings belong to the computers, not to a restored phone. */
     fun file(context: Context): File = File(context.noBackupFilesDir, FILE)
 
     fun load(context: Context): WidgetStore? = try {
@@ -210,7 +269,6 @@ class WidgetStore(json: JSONObject) {
       null
     }
 
-    /** The state of the computer a widget is set to; `auto` follows the app's choice. */
     fun loadState(context: Context, computer: String?): WidgetState {
       val store = load(context) ?: return WidgetState.Empty
       val id = if (computer == null || computer == AUTO) store.autoDeviceId else computer
@@ -225,11 +283,6 @@ class WidgetStore(json: JSONObject) {
       prefs(context).edit().putString("computer.$appWidgetId", computer).apply()
     }
 
-    /**
-     * Signing out or switching account: every widget goes back to "automatic" with no placed or hidden
-     * accounts, and the recorded computers go. Those values name the previous account's computers and
-     * accounts, which the next account must neither see nor stay bound to.
-     */
     fun clearAccountPreferences(context: Context) {
       val prefs = prefs(context)
       val editor = prefs.edit().remove(PINS_KEY)
@@ -243,10 +296,8 @@ class WidgetStore(json: JSONObject) {
       prefs(context).edit().remove("computer.$appWidgetId").remove("pinned.$appWidgetId").remove("hidden.$appWidgetId").apply()
     }
 
-    /** Accounts the quota widget places first ([AccountKey] strings, in order). */
     fun pinnedOf(context: Context, appWidgetId: Int): List<String> = keys(context, "pinned.$appWidgetId")
 
-    /** Accounts the quota widget leaves out ([AccountKey] strings). */
     fun hiddenOf(context: Context, appWidgetId: Int): List<String> = keys(context, "hidden.$appWidgetId")
 
     fun setAccounts(context: Context, appWidgetId: Int, pinned: List<String>, hidden: List<String>) {
@@ -262,7 +313,6 @@ class WidgetStore(json: JSONObject) {
       emptyList()
     }
 
-    /** Tells the app this computer has a widget, so it asks it on each refresh. */
     fun recordPin(context: Context, deviceId: String) {
       val now = System.currentTimeMillis()
       val pins = pinMap(context).filterValues { now - it < PIN_MAX_AGE_MS }.toMutableMap()
@@ -286,7 +336,6 @@ class WidgetStore(json: JSONObject) {
   }
 }
 
-/** A string field that may be missing, an explicit JSON null (`optString` would turn that into "null") or empty. */
 private fun JSONObject.nullableString(name: String): String? =
   if (!has(name) || isNull(name)) null else optString(name).ifEmpty { null }
 
@@ -294,7 +343,6 @@ private fun JSONArray?.objects(): List<JSONObject> = this?.let { array -> (0 unt
 private fun JSONArray?.doubles(): List<Double> = this?.let { array -> (0 until array.length()).map { array.optDouble(it, 0.0) } } ?: emptyList()
 private fun JSONArray?.strings(): List<String> = this?.let { array -> (0 until array.length()).map { array.optString(it) } } ?: emptyList()
 
-/** Sentences the computer does not send: empty states and the widget gallery. */
 object WidgetText {
   private var table: Map<String, Map<String, String>>? = null
 
@@ -329,10 +377,6 @@ object WidgetText {
   }
 }
 
-/**
- * Formatting shared by both widgets. Templates come from the computer's menu bar strings; the few
- * widget-only sentences live in [WidgetText]. `nowMs` is the draw time, so countdowns stay right.
- */
 class WidgetFormat(val context: Context, val snapshot: WidgetSnapshot?, val nowMs: Long) {
   val locale: Locale = snapshot?.locale?.let(Locale::forLanguageTag) ?: Locale.getDefault()
 
@@ -372,7 +416,6 @@ class WidgetFormat(val context: Context, val snapshot: WidgetSnapshot?, val nowM
     }
   }
 
-  /** "5天9时" from the reset time, so the countdown stays right between refreshes. */
   fun whenText(source: WidgetSource, coarse: Boolean = false): String {
     val resetsAtMs = source.resetsAtMs ?: return source.whenText
     val ms = resetsAtMs - nowMs
@@ -388,10 +431,6 @@ class WidgetFormat(val context: Context, val snapshot: WidgetSnapshot?, val nowM
     }
   }
 
-  /**
-   * Reset-time color (`resetTimeLevel` in `@cindy/maker-shared/quota-level`): only for quota that
-   * will go unused, a day or less to go is yellow, six hours or less red.
-   */
   fun resetLevel(source: WidgetSource): String {
     val resetsAtMs = source.resetsAtMs
     if (!source.unusedAtReset || resetsAtMs == null) return "normal"
@@ -404,7 +443,6 @@ class WidgetFormat(val context: Context, val snapshot: WidgetSnapshot?, val nowM
     }
   }
 
-  /** Age of the quota readings; null when fresh enough not to mention. */
   fun staleLabel(minimumHours: Double): String? {
     val updated = snapshot?.updatedAtMs ?: snapshot?.generatedAtMs ?: return null
     val seconds = maxOf(0.0, (nowMs - updated) / 1000)

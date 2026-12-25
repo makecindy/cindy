@@ -2,25 +2,13 @@ import type { TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import type { UsageSnapshot } from '../../types/events.js';
 
 export interface LiveGenerationTiming {
-  /** The agent's own speed measurement; independent of the usage-paired timing below. */
   tokenSpeed?: TokenSpeedSnapshot;
-  /** Turn-cumulative output tokens, including reasoning. */
   outputTokens: number;
-  /** Duration captured with outputTokens; sparse usage must not include later in-flight time. */
   durationMs: number;
-  /** Open interval start, or null while tools/user waits own the turn. */
   openStartedAt: number | null;
-  /** False when any output lacks a compatible generation-only denominator. */
   reliable: boolean;
 }
 
-/**
- * Attach live TPS facts to a usage snapshot.
- *
- * Timing is omitted when unreliable so the UI can fail closed instead of
- * dividing output by a partial or wall-clock denominator. `outputTokens` is
- * still included so cumulative-token tooltips stay accurate.
- */
 export function attachLiveGeneration(
   snapshot: UsageSnapshot,
   timing: LiveGenerationTiming,
@@ -55,7 +43,6 @@ export function attachLiveGeneration(
   };
 }
 
-/** Capture the cumulative model time at the same boundary as an output-usage update. */
 export function sampleGenerationDuration(
   closedDurationMs: number,
   openStartedAt: number | null,

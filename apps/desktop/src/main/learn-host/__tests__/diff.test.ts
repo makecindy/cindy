@@ -7,8 +7,6 @@ import { computeExcludedOldSideRemovals } from '../diff';
 
 const TEST_ROOT = '/tmp/xdt-learn-diff-test';
 
-// Windows 未开发者模式/无特权时创建文件 symlink 会 EPERM(junction 只适用于目录);
-// 探测一次,不可用则跳过依赖文件 symlink 的用例。
 const canSymlink = (() => {
   const probe = path.join(os.tmpdir(), `xdt-symlink-probe-${process.pid}-${Math.random().toString(36).slice(2, 8)}`);
   try {
@@ -53,7 +51,6 @@ describe('非常规条目的旧侧删除可见性(规则 14 回归)', () => {
 
     const link = removals.find((c) => c.path === 'scripts/helper-link');
     expect(link).toMatchObject({ kind: 'removed', isBinary: true, oldContent: '' });
-    // 常规文件(SKILL.md)不属于本函数职责,不应出现
     expect(removals.some((c) => c.path === 'SKILL.md')).toBe(false);
   });
 });

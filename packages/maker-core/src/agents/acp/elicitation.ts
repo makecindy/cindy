@@ -1,16 +1,3 @@
-/**
- * ACP Form Elicitation (`elicitation/create`) ↔ Cindy `ask_user_question`.
- *
- * Translates an ACP agent's JSON Schema form into Cindy's native question card
- * (`AskUserQuestionItem[]`) and encodes the user's answer back into an ACP
- * `ElicitationResult` (`accept` / `decline` / `cancel`).
- *
- * When a choice field `k` is accompanied by an optional plain-string write-in
- * field `${k}_other` (as Antigravity's `ask_question` bridge emits), the pair
- * is collapsed into a single Cindy question with choices plus Cindy's built-in
- * custom-answer box, instead of splitting one question into two wizard steps.
- */
-
 import type { AskUserQuestionItem, InteractionDecision } from '../../types/events.js';
 import {
   asNonEmptyString,
@@ -21,55 +8,41 @@ import {
 } from './protocol.js';
 
 export interface AcpElicitationChoice {
-  /** Wire value returned in `content[field.id]` (schema `const` or `enum` value). */
   value: string;
-  /** Human-readable option label shown in Cindy's question card. */
   label: string;
   description?: string;
 }
 
-export type AcpElicitationField =
+export type AcpElicitationField = {
+  id: string;
+  questionText: string;
+  questionWithoutMessage?: string;
+  required: boolean;
+} & (
   | {
       kind: 'single';
-      id: string;
-      questionText: string;
-      required: boolean;
       options: AcpElicitationChoice[];
-      /** Companion optional free-form string key (e.g. `q1_other`) folded into this question. */
       writeInKey?: string;
     }
   | {
       kind: 'multi';
-      id: string;
-      questionText: string;
-      required: boolean;
       options: AcpElicitationChoice[];
       minItems?: number;
       maxItems?: number;
       writeInKey?: string;
     }
-  | {
-      kind: 'boolean';
-      id: string;
-      questionText: string;
-      required: boolean;
-    }
+  | { kind: 'boolean' }
   | {
       kind: 'string';
-      id: string;
-      questionText: string;
-      required: boolean;
       minLength?: number;
       maxLength?: number;
     }
   | {
       kind: 'number' | 'integer';
-      id: string;
-      questionText: string;
-      required: boolean;
       minimum?: number;
       maximum?: number;
-    };
+    }
+);
 
 export interface AcpElicitationForm {
   questions: AskUserQuestionItem[];
@@ -124,7 +97,6 @@ function normalizeEnumChoices(rawEnum: readonly unknown[], rawNames?: unknown): 
   return deduplicateLabels(raw);
 }
 
-/** Ensures option labels within a question are unique so label → wire value stays unambiguous. */
 function deduplicateLabels(choices: AcpElicitationChoice[]): AcpElicitationChoice[] {
   const counts = new Map<string, number>();
   for (const choice of choices) counts.set(choice.label, (counts.get(choice.label) ?? 0) + 1);
@@ -156,33 +128,20 @@ function formatQuestionText(
   description: string | undefined,
   message: string | undefined,
   singleField: boolean,
-): { header?: string; question: string } {
-  const cleanMessage = message && !GENERIC_QUESTION_COUNT_MESSAGE.test(message) ? message : undefined;
-  if (title) {
-    const parts: string[] = [];
-    if (singleField && cleanMessage && cleanMessage !== title) parts.push(cleanMessage);
-    parts.push(title);
-    if (description && description !== title && description !== cleanMessage) parts.push(description);
-    return {
-      ...(singleField && cleanMessage && cleanMessage !== title ? { header: title } : {}),
-      question: parts.join('\n\n'),
-    };
-  }
+): { header?: string; question: string; questionWithoutMessage?: string } {
   const parts: string[] = [];
-  if (singleField && cleanMessage) parts.push(cleanMessage);
-  if (description && description !== cleanMessage) parts.push(description);
+  if (title && title !== message) parts.push(title);
+  if (description && description !== title && description !== message) parts.push(description);
+  else if (!title && !singleField && message && id !== message) parts.push(id);
+  const fieldQuestion = parts.join('\n\n');
+  const header = title ? (singleField && message && message !== title ? title : undefined) : id;
   return {
-    header: id,
-    question: parts.length > 0 ? parts.join('\n\n') : id,
+    header,
+    question: [message, fieldQuestion].filter(Boolean).join('\n\n') || id,
+    ...(!singleField && message ? { questionWithoutMessage: fieldQuestion || id } : {}),
   };
 }
 
-/**
- * Parses an ACP `elicitation/create` params object into Cindy's question-card form.
- * Returns `null` when the request is not a supported form elicitation (e.g. `mode: 'url'`,
- * secret/password fields, or unsupported nested schemas), allowing the caller to reject cleanly
- * so the agent can fall back.
- */
 export function parseAcpElicitationForm(params: AcpRecord): AcpElicitationForm | null {
   const mode = asNonEmptyString(params.mode);
   if (mode !== undefined && mode !== 'form') return null;
@@ -197,12 +156,10 @@ export function parseAcpElicitationForm(params: AcpRecord): AcpElicitationForm |
       ? schema.required.filter((entry): entry is string => typeof entry === 'string')
       : [],
   );
-  const message = asNonEmptyString(params.message)?.trim();
+  const rawMessage = asNonEmptyString(params.message)?.trim();
+  const message = rawMessage && !GENERIC_QUESTION_COUNT_MESSAGE.test(rawMessage) ? rawMessage : undefined;
 
-  // First pass: detect companion `*_other` write-in fields paired with optional choice fields.
-  // Never fold a required choice field with an optional `*_other`: custom-only text would omit
-  // the required choice key and violate the schema.
-  const writeInOwners = new Map<string, string>(); // selectKey -> writeInKey
+  const writeInOwners = new Map<string, string>();
   const absorbedWriteIns = new Set<string>();
   for (const key of keys) {
     if (required.has(key)) continue;
@@ -234,11 +191,12 @@ export function parseAcpElicitationForm(params: AcpRecord): AcpElicitationForm |
     const isRequired = required.has(id);
     const title = asNonEmptyString(prop.title)?.trim();
     const description = asNonEmptyString(prop.description)?.trim();
-    const { header, question } = formatQuestionText(id, title, description, message, singleField);
+    const { header, question, ...review } = formatQuestionText(id, title, description, message, singleField);
+    const field = { id, questionText: question, required: isRequired, ...review };
     const writeInKey = writeInOwners.get(id);
 
     if (prop.type === 'boolean') {
-      fields.push({ kind: 'boolean', id, questionText: question, required: isRequired });
+      fields.push({ kind: 'boolean', ...field });
       questions.push({
         id,
         ...(header ? { header } : {}),
@@ -263,16 +221,12 @@ export function parseAcpElicitationForm(params: AcpRecord): AcpElicitationForm |
       if (minItems !== undefined && minItems > choices.length) return null;
       fields.push({
         kind: 'multi',
-        id,
-        questionText: question,
-        required: isRequired,
+        ...field,
         options: choices,
         ...(minItems !== undefined ? { minItems } : {}),
         ...(maxItems !== undefined ? { maxItems } : {}),
         ...(writeInKey ? { writeInKey } : {}),
       });
-      // Do not attach `answerConstraints.choices` on multiSelect: Cindy validates
-      // `choices.includes(answer)` against the JSON-encoded array string.
       questions.push({
         id,
         ...(header ? { header } : {}),
@@ -294,9 +248,7 @@ export function parseAcpElicitationForm(params: AcpRecord): AcpElicitationForm |
         if (!choices) return null;
         fields.push({
           kind: 'single',
-          id,
-          questionText: question,
-          required: isRequired,
+          ...field,
           options: choices,
           ...(writeInKey ? { writeInKey } : {}),
         });
@@ -309,7 +261,6 @@ export function parseAcpElicitationForm(params: AcpRecord): AcpElicitationForm |
             ...(choice.description ? { description: choice.description } : {}),
           })),
           multiSelect: false,
-          // Keep Cindy's custom-answer box open when a companion write-in key exists.
           ...(writeInKey
             ? (isRequired ? { answerConstraints: { required: true } } : {})
             : { answerConstraints: { required: isRequired, choices: choices.map((c) => c.label) } }),
@@ -322,9 +273,7 @@ export function parseAcpElicitationForm(params: AcpRecord): AcpElicitationForm |
       if (minLength !== undefined && maxLength !== undefined && minLength > maxLength) return null;
       fields.push({
         kind: 'string',
-        id,
-        questionText: question,
-        required: isRequired,
+        ...field,
         ...(minLength !== undefined ? { minLength } : {}),
         ...(maxLength !== undefined ? { maxLength } : {}),
       });
@@ -348,9 +297,7 @@ export function parseAcpElicitationForm(params: AcpRecord): AcpElicitationForm |
       if (minimum !== undefined && maximum !== undefined && minimum > maximum) return null;
       fields.push({
         kind: prop.type,
-        id,
-        questionText: question,
-        required: isRequired,
+        ...field,
         ...(minimum !== undefined ? { minimum } : {}),
         ...(maximum !== undefined ? { maximum } : {}),
       });
@@ -384,13 +331,12 @@ function parseMultiAnswerParts(answer: string): string[] {
         return parsed.map((item) => item.trim()).filter(Boolean);
       }
     } catch {
-      // Fall through and treat as a single free-form answer.
+      return [trimmed];
     }
   }
   return [trimmed];
 }
 
-/** Maps Cindy's `InteractionDecision` back to an ACP `ElicitationResult`. */
 export function encodeAcpElicitationResponse(
   form: AcpElicitationForm,
   decision: InteractionDecision,

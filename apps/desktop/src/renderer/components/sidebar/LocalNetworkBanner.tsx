@@ -17,7 +17,6 @@ export interface LocalNetworkReminderDismissal {
   deviceIds?: string[];
 }
 
-/** A dismissed reminder returns only for new evidence: another control opt-in, or a new relay-only device. */
 export function shouldShowLocalNetworkReminder(
   reminder: LocalNetworkReminder | null,
   dismissed: LocalNetworkReminderDismissal | null,
@@ -28,7 +27,6 @@ export function shouldShowLocalNetworkReminder(
   return reminder.deviceIds.some((id) => !seen.has(id));
 }
 
-/** Remembers everything the dismissed card stood for, so a reason switch alone never brings it back. */
 export function dismissLocalNetworkReminder(
   reminder: LocalNetworkReminder,
   dismissed: LocalNetworkReminderDismissal | null,
@@ -61,13 +59,11 @@ interface LocalNetworkBannerProps {
   isCollapsed: boolean;
 }
 
-/** Shown only while macOS denies Local Network access and it is slowing the user's own devices down. */
 export function LocalNetworkBanner({ isCollapsed }: LocalNetworkBannerProps) {
   const { t } = useTranslation();
   const { status: updateStatus } = useUpdateStatus();
   const { dismissed: updateDismissed } = useUpdateBannerDismiss();
   const visible = useRef(false);
-  // Only a card on screen may probe on focus: a probe is what lets macOS prompt.
   const {
     state,
     requesting,
@@ -98,7 +94,6 @@ export function LocalNetworkBanner({ isCollapsed }: LocalNetworkBannerProps) {
     try {
       window.localStorage.setItem(DISMISSED_KEY, JSON.stringify(next));
     } catch {
-      // Storage full or unavailable: the reminder stays hidden for this run.
     }
   };
 

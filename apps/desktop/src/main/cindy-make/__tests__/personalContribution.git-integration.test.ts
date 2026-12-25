@@ -11,7 +11,6 @@ const TOKEN = 'gho_fake-token-for-tests';
 const FORK_URL = 'https://github.com/octo/cindy.git';
 const OFFICIAL_URL = 'https://github.com/makecindy/cindy.git';
 
-/** Official repository, the author's fork and a personal checkout with one finished change. */
 async function fixture(conflict: boolean) {
   const userData = await mkdtemp(path.join(os.tmpdir(), 'cindy-contribution-'));
   const source = makeSourceCheckoutPath(userData);
@@ -59,16 +58,13 @@ async function fixture(conflict: boolean) {
   await raw(['clone', '--bare', official, fork], userData);
   await raw(['clone', official, source], userData);
   await raw(['checkout', '-b', 'cindy-personal'], source);
-  // An earlier personal change that must not be part of this contribution.
   await writeFile(path.join(source, 'unrelated-personal.txt'), 'mine only\n');
   await commit(source, 'unrelated personal change');
   await raw(['remote', 'add', 'personal', fork], source);
-  // The task starts from the personal version and changes one line.
   const baseTree = (await raw(['rev-parse', 'HEAD^{tree}'], source)).trim();
   await writeFile(path.join(source, 'app.txt'), 'line one\nline two changed\n');
   await commit(source, 'task change');
   const tree = (await raw(['rev-parse', 'HEAD^{tree}'], source)).trim();
-  // Official main moves on before the contribution.
   if (conflict) await writeFile(path.join(official, 'app.txt'), 'line one\nline two official\n');
   else await writeFile(path.join(official, 'other.txt'), 'other updated\n');
   await commit(official, 'official update');
@@ -93,7 +89,6 @@ async function fixture(conflict: boolean) {
     }
     if (target.endsWith(`/pulls/${github.number}`) && ['GET', 'PATCH'].includes(init?.method ?? ''))
       return new Response(JSON.stringify(pull()), { status: 200 });
-    // The open-pull lookup for a head: a confirmed empty list (never a guess).
     if (target.startsWith('https://api.github.com/repos/makecindy/cindy/pulls?state=open&head='))
       return new Response('[]', { status: 200 });
     return new Response('{}', { status: 404 });
@@ -180,7 +175,6 @@ it('opens a pull request with only this change, on the latest official main, sig
       commit: head,
     });
 
-    // Submitting again updates the same branch and pull request.
     await h.contribution.submit({ ...draft, runId: 'run-1', title: 'feat: 更新后的标题' });
     expect(h.fetchFn.mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(true);
     const patch = h.fetchFn.mock.calls.find(([, init]) => init?.method === 'PATCH')?.[1];
@@ -189,8 +183,6 @@ it('opens a pull request with only this change, on the latest official main, sig
       'feat: 更新后的标题',
     );
 
-    // Once maintainers close it and delete its branch, a resubmission is a new pull
-    // request from a recreated branch; the closed one is left exactly as it was.
     h.github.state = 'closed';
     await h.raw(['update-ref', '-d', branch], h.fork);
     const patches = () =>
@@ -206,8 +198,6 @@ it('opens a pull request with only this change, on the latest official main, sig
     );
     expect(h.store()['run-1']).toMatchObject({ number: 8, branch: 'cindy-make-pr/run-1' });
 
-    // With the closed pull request's branch still on the fork, the resubmission is
-    // again a new pull request — from a new branch, leaving the old commits alone.
     h.github.state = 'closed';
     const oldHead = (await h.raw(['rev-parse', branch], h.fork)).trim();
     await expect(
@@ -245,8 +235,6 @@ it('reconciles a pushed update when its contribution ledger write fails', async 
     const remoteAfterFailure = (await h.raw(['rev-parse', branch], h.fork)).trim();
     expect(remoteAfterFailure).not.toBe(before);
 
-    // The retry sees the old lease in its local ledger, fetches the branch tip,
-    // verifies its tree/parent/author, and records that already-pushed commit.
     await expect(
       h.contribution.submit({ ...draft, runId: 'run-1', title: 'feat: 重试台账' }),
     ).resolves.toMatchObject({ number: 7, state: 'open' });
@@ -268,7 +256,6 @@ it('reports a conflict with the latest official code instead of submitting', asy
       h.raw(['rev-parse', 'refs/heads/cindy-make-pr/run-1'], h.fork),
     ).rejects.toBeTruthy();
     expect(h.fetchFn.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
-    // The personal checkout is untouched.
     expect((await h.raw(['status', '--porcelain'], h.source)).trim()).toBe('');
   } finally {
     await h.clean();

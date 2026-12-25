@@ -1,4 +1,3 @@
-/** Pi 0.84.4/0.85.1 CLI management grammar. No shell evaluation or slash dispatch. */
 export type PiNativeManagementCommand =
   | { kind: 'self'; force: boolean }
   | { kind: 'all'; force: boolean }
@@ -42,7 +41,6 @@ export function parsePiManagementArgs(args: readonly string[]): PiManagementPars
   return bad('Unknown or conflicting Pi update arguments. Use pi update --help.');
 }
 
-/** Accept one complete command, with quoted literal arguments; never execute shell syntax. */
 export function parsePiManagementText(text: string): PiManagementParseResult | undefined {
   const match = /^\/?pi(?:\s+|$)(.*)$/s.exec(text.trim());
   if (!match) return undefined;
@@ -64,7 +62,6 @@ export function parsePiManagementText(text: string): PiManagementParseResult | u
   return parsePiManagementArgs(words);
 }
 
-/** Stable Host-only diagnostics; never contains stderr, paths or credentials. */
 export type PiBinaryUpdateFailureStage = 'release-lookup' | 'asset-validation' | 'prepare' | 'download' | 'extract' | 'version-verification' | 'publish' | 'unsupported';
 export interface PiManagedCommandFailure {
   phase: 'native-packages' | 'native-core' | 'native-query' | 'host-binary-update';

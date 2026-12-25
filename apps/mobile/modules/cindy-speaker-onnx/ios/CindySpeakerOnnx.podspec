@@ -19,6 +19,8 @@ Pod::Spec.new do |s|
 
   s.dependency 'ExpoModulesCore'
   # Official Microsoft build; keep in step with onnxruntime-android in ../android/build.gradle.
+  # Download mirror and SHA-256 pinning are injected into ios/Podfile by
+  # apps/mobile/plugins/with-onnxruntime-pod-mirror.js (using ./podspecs/*.podspec.json).
   s.dependency 'onnxruntime-objc', '1.30.0'
 
   s.pod_target_xcconfig = {

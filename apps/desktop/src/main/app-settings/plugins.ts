@@ -22,7 +22,6 @@ function settingSchema(field: GhostHostUiSetting): z.ZodType {
   return schema;
 }
 
-/** Projection over the existing approved UI source and the original instance KV. */
 export function createPluginSettingsSections(entries: readonly PluginSettingsEntry[], store: PluginSettingsStore): AppSettingsSection[] {
   return entries.filter(entry => entry.settings.length).map(entry => {
     const defaults = Object.fromEntries(entry.settings.map(field => [field.id, field.default]));
@@ -60,7 +59,6 @@ export function createPluginSettingsSections(entries: readonly PluginSettingsEnt
   });
 }
 
-// Startup injects ports; registration/approval remain in the original App registry.
 let ports: (PluginSettingsStore & { entries(): readonly PluginSettingsEntry[] }) | undefined;
 export function configurePluginSettings(value: NonNullable<typeof ports>): void { ports = value; }
 export const pluginSettingsSections = (): AppSettingsSection[] => ports ? createPluginSettingsSections(ports.entries(), ports) : [];

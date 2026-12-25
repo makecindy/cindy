@@ -1,7 +1,3 @@
-/**
- * @cindy/im 传输层文案接到桌面端界面语言:resolver 按当前语言现取,缺 key 返回 null
- * 让传输层落回内置中文。
- */
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { setMainLocale } from '../../i18n.desktop';

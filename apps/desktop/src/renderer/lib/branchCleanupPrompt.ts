@@ -11,15 +11,6 @@ export interface BranchCleanupPromptParams {
   protectedWorktreePaths?: readonly string[];
 }
 
-/**
- * Builds the battle-tested V2 read-only-first AI workspace cleanup prompt.
- * Incorporates real-repo dry-run safeguards:
- * - Strict read-only phase 1 (no delete/reset/checkout/fetch/full-branch diff on partial clones)
- * - GitHub plugin GraphQL batch check + mandatory HEAD SHA === PR headRefOid / ancestor verification
- * - Candidate-only fast disk sizing (never recursive du on main repo; honest APFS CoW distinction)
- * - Triple active protection: unarchived Cindy sessions (injected when known) + live OS processes + OPEN/DRAFT PRs
- * - Grouped summary on large repos + numbered user confirmation before any mutation
- */
 export function buildBranchCleanupPrompt(
   t: TFunction,
   params: BranchCleanupPromptParams,

@@ -12,141 +12,14 @@ import {
   type ProjectScheduleConfig,
 } from '../project-automation-loader';
 import { scheduleCreateToRow, schedulePatchToRow, scheduleToCamel } from '../../localDb/mapper';
-import { PROJECT_AUTOMATION_REL_SEGMENTS } from '../../../shared/projectAutomationPaths';
 import { projectAutomationConsents, recentWorkdirs, schedules, sessions } from '../../localDb/schema';
+import { PROJECT_AUTOMATION_REL_SEGMENTS } from '../../../shared/projectAutomationPaths';
 import * as workdirProbe from '../../workdir-probe-host';
 import { MainProcessWorkdirProbeError } from '../../workdir-probe-host/MainProcessWorkdirProbeClient';
 import * as worktreeDetection from '../../worktree/detectCwd';
 
 const workingDir = 'C:\\project';
 
-// #11839 / unit: discovery must still show an unrelated registered project when
-// a historical path's filesystem identity cannot be read. Existing alias tests
-// do not hold the initial discovery probe indefinitely.
-it('continues discovery when a historical identity probe stalls', async () => {
-  const root = await fs.mkdtemp(path.join(tmpdir(), 'cindy-project-stalled-'));
-  const stalled = path.join(root, 'missing');
-  const registered = path.join(root, 'registered');
-  const realpathImpl = fs.realpath.bind(fs);
-  const directRealpath = vi.spyOn(fs, 'realpath').mockImplementation(((dir: string) => {
-    if (dir === stalled) return new Promise<never>(() => {});
-    return realpathImpl(dir);
-  }) as typeof fs.realpath);
-  const backgroundRealpath = vi.spyOn(workdirProbe, 'realpathAutomationDirectory').mockImplementation(async (dir) => {
-    if (dir === stalled) throw new MainProcessWorkdirProbeError('WORKDIR_PROBE_TIMEOUT', 'queue exhausted', true);
-    if (dir === registered) return new Promise<never>(() => {});
-    return dir;
-  });
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const file = path.join(registered, ...PROJECT_AUTOMATION_REL_SEGMENTS);
-    await fs.mkdir(path.dirname(file), { recursive: true });
-    await fs.writeFile(file, JSON.stringify({ version: 1, schedules: [projectConfig()] }));
-    const loader = new ProjectAutomationLoader({
-      scheduler: {} as Scheduler,
-      storage: { list: async () => [] } as unknown as ConstructorParameters<typeof ProjectAutomationLoader>[0]['storage'],
-      getDb: () => ({
-        select: () => ({ from: (table: unknown) => {
-          if (table === sessions) return { where: async () => [stalled, registered].map(dir => ({ workingDir: dir })) };
-          if (table === schedules) return { where: async () => [] };
-          if (table === recentWorkdirs) return { orderBy: async () => [{ path: registered }] };
-          if (table === projectAutomationConsents) return { where: () => ({ limit: async () => [] }) };
-          throw new Error('Unexpected discovery table');
-        } }),
-      }) as unknown as ReturnType<ConstructorParameters<typeof ProjectAutomationLoader>[0]['getDb']>,
-      logger: {},
-    });
-    // real-wait: prove the public discovery completes even if native realpath never settles.
-    const timedOut = new Promise<'stalled'>(resolve => { timer = setTimeout(() => resolve('stalled'), 500); });
-    const result = await Promise.race([loader.listPendingImports(), timedOut]);
-    expect(result).not.toBe('stalled');
-    if (result !== 'stalled') expect(result.map(item => item.workingDir)).toEqual([registered]);
-  } finally {
-    if (timer) clearTimeout(timer);
-    backgroundRealpath.mockRestore();
-    directRealpath.mockRestore();
-    await fs.rm(root, { recursive: true, force: true });
-  }
-});
-
-// #11839 / unit: the loader's public discovery gives the renderer its list.
-// Existing tests exercise explicit reconcile only. A session-only linked
-// checkout and a stalled registration probe are enough to expose the gap.
-it('preserves direct registrations and retries deferred aliases on the next discovery', async () => {
-  const root = await fs.mkdtemp(path.join(tmpdir(), 'cindy-project-discovery-'));
-  const review = path.join(root, 'review');
-  const registered = path.join(root, 'registered');
-  const saved = path.join(root, 'saved');
-  const unknown = path.join(root, 'unknown');
-  const unknownGit = path.join(root, 'unknown-git');
-  const direct = path.join(root, 'direct');
-  const stalled = path.join(root, 'stalled-registration');
-  const registeredAlias = path.join(root, 'registered-alias');
-  const savedAlias = path.join(root, 'saved-alias');
-  const dirs = [review, registered, saved, unknown, unknownGit, direct];
-  let aliasBlocked = true;
-  let stalledBlocked = true;
-  const timeout = Object.assign(new Error('synthetic probe timeout'), { code: 'WORKDIR_PROBE_TIMEOUT' });
-  const realpath = vi.spyOn(workdirProbe, 'realpathAutomationDirectory').mockImplementation(async (dir) => {
-    if ((dir === stalled && stalledBlocked) || dir === unknown) throw timeout;
-    if (dir === registeredAlias && aliasBlocked) {
-      throw new MainProcessWorkdirProbeError('WORKDIR_PROBE_TIMEOUT', 'synthetic queued probe timeout', true);
-    }
-    if (dir === registeredAlias) return registered;
-    if (dir === savedAlias) return saved;
-    return dir;
-  });
-  const detect = vi.spyOn(worktreeDetection, 'detectAutomationWorktree').mockImplementation(async (dir) => {
-    if (dir === unknownGit) throw timeout;
-    return { isGitRepo: true, isInsideWorktree: true, gitInstalled: true };
-  });
-  try {
-    for (const dir of dirs) {
-      const file = path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS);
-      await fs.mkdir(path.dirname(file), { recursive: true });
-      await fs.writeFile(file, JSON.stringify({ version: 1, schedules: [projectConfig()] }));
-    }
-    try {
-      await fs.symlink(saved, savedAlias, process.platform === 'win32' ? 'junction' : 'dir');
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EPERM') return;
-      throw error;
-    }
-    const loader = new ProjectAutomationLoader({
-      scheduler: {} as Scheduler,
-      storage: { list: async () => [] } as unknown as ConstructorParameters<typeof ProjectAutomationLoader>[0]['storage'],
-      getDb: () => ({
-        select: () => ({
-          from: (table: unknown) => {
-            if (table === sessions) return { where: async () => dirs.map(dir => ({ workingDir: dir })) };
-            if (table === schedules) return { where: async () => [{ workingDir: savedAlias }] };
-            if (table === recentWorkdirs) return { orderBy: async () => [stalled, registeredAlias, direct].map(dir => ({ path: dir })) };
-            if (table === projectAutomationConsents) return { where: () => ({ limit: async () => [] }) };
-            throw new Error('Unexpected discovery table');
-          },
-        }),
-      }) as unknown as ReturnType<ConstructorParameters<typeof ProjectAutomationLoader>[0]['getDb']>,
-      logger: {},
-    });
-    expect((await loader.listPendingImports()).map(item => item.workingDir)).toEqual([savedAlias, review, registered, unknown, unknownGit, direct]);
-    aliasBlocked = false;
-    realpath.mockClear();
-    expect((await loader.listPendingImports()).map(item => item.workingDir)).toEqual([savedAlias, review, registered, unknown, unknownGit, direct]);
-    const probed = realpath.mock.calls.map(([dir]) => dir);
-    expect(probed.indexOf(registeredAlias)).toBeLessThan(probed.indexOf(stalled));
-    stalledBlocked = false;
-    expect((await loader.listPendingImports()).map(item => item.workingDir)).toEqual([savedAlias, registered, unknown, unknownGit, direct]);
-  } finally {
-    detect.mockRestore();
-    realpath.mockRestore();
-    await fs.rm(root, { recursive: true, force: true });
-  }
-});
-
-// #11134 / unit: real loader + Scheduler updates + database mapper round trips.
-// Existing coverage never changed a project definition after its first persistent
-// run had bound a task. Cover both writers and an already-saved stale binding;
-// a fresh declaration must clear it durably, without changing explicit heartbeats.
 describe('project automation persistent task binding', () => {
   it.each(['reconcile', 'upsert', 'stale'] as const)('clears the old binding through %s', async (entry) => {
     const dir = await fs.mkdtemp(path.join(tmpdir(), 'cindy-project-binding-'));
@@ -181,7 +54,6 @@ describe('project automation persistent task binding', () => {
       const persistent = projectConfig({ agentKind: 'codex', model: 'gpt-5.5', persistentSession: true });
       await loader.upsertSchedule(dir, persistent);
       const [created] = await storage.list();
-      // The runner writes this after the first persistent run.
       await scheduler.update(created.id, { targetSessionId: 'old-codex-task' });
       await storage.update(created.id, { lastFiredAt: 123 });
       await loader.upsertSchedule(dir, { ...persistent, prompt: 'Updated checks' });
@@ -197,7 +69,6 @@ describe('project automation persistent task binding', () => {
       if (entry === 'upsert') await loader.upsertSchedule(dir, fresh);
       else {
         if (entry === 'stale') {
-          // Old releases already saved the new definition but retained its binding.
           await scheduler.update(created.id, __testing.scheduleConfigToUpdateInput(fresh, dir));
           await scheduler.update(created.id, { targetSessionId: 'old-codex-task' });
         }
@@ -218,10 +89,6 @@ describe('project automation persistent task binding', () => {
   });
 });
 
-// #13669 / unit: one physical project reached through two spellings (a junction or
-// symlinked app-data root) must stay one project. The reported symptom was a pending
-// "import repository automations" prompt that never clears and a second schedule created
-// under the alias path on confirmation.
 describe('project automation working dir aliases', () => {
   it('keeps an aliased spelling on the same project instead of asking again', async () => {
     const real = await fs.mkdtemp(path.join(tmpdir(), 'cindy-project-alias-'));
@@ -234,7 +101,6 @@ describe('project automation working dir aliases', () => {
       try {
         await fs.symlink(real, alias, process.platform === 'win32' ? 'junction' : 'dir');
       } catch (err) {
-        // Creating symlinks can be denied to unprivileged Windows agents.
         if ((err as { code?: string }).code === 'EPERM') return;
         throw err;
       }
@@ -270,14 +136,11 @@ describe('project automation working dir aliases', () => {
       await loader.reconcile(real, configHash);
       expect(rows.size).toBe(1);
 
-      // Discovery walks the alias spelling: it is the same project, not a new one.
       const discovery = await loader.reconcile(alias);
       expect(discovery.pendingImport).toBeUndefined();
       expect(discovery).toMatchObject({ inserted: 0, updated: 0, deleted: 0 });
-      // Confirming from the alias must not add a second schedule for the same config.
       await loader.reconcile(alias, configHash);
       expect(rows.size).toBe(1);
-      // ...and must not rewrite the spelling the row was created with.
       expect((await storage.list())[0].workingDir).toBe(real);
     } finally {
       await fs.rm(alias, { recursive: true, force: true });
@@ -286,15 +149,15 @@ describe('project automation working dir aliases', () => {
   });
 });
 
-// #10520 / unit: real loader and Scheduler CRUD, with in-memory disk/storage so
-// an event-loop turn drains all work except the explicitly held model validation.
-// Existing tests only rejected saves; they never interleaved successful creates
-// or permanent project deletion with an unfinished create.
 async function withConcurrentProject(
   run: (h: {
     dir: string;
     loader: ProjectAutomationLoader;
     stored: Map<string, Schedule>;
+    scheduler: Scheduler;
+    sessionDirs: string[];
+    sessionProjectDirs: Array<string | null>;
+    sessionRemoteHostIds: Array<string | null>;
     validate: ReturnType<typeof vi.fn<(schedule: Schedule) => Promise<void>>>;
     setDeleted: () => void;
     files: Map<string, string>;
@@ -307,6 +170,9 @@ async function withConcurrentProject(
   const files = new Map([[fileKey(path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS)),
     JSON.stringify({ version: 1, schedules: [projectConfig()] })]]);
   const stored = new Map<string, Schedule>();
+  const sessionDirs: string[] = [];
+  const sessionProjectDirs: Array<string | null> = [];
+  const sessionRemoteHostIds: Array<string | null> = [];
   const validate = vi.fn<(schedule: Schedule) => Promise<void>>().mockResolvedValue();
   const storage = {
     list: async () => [...stored.values()].map((s) => ({ ...s })),
@@ -333,7 +199,22 @@ async function withConcurrentProject(
     scheduler,
     storage: storage as ConstructorParameters<typeof ProjectAutomationLoader>[0]['storage'],
     getDb: () => ({
-      select: () => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }),
+      select: (projection: { projectDir?: unknown; remoteHostId?: unknown } = {}) => ({
+        from: (table: unknown) => ({
+          orderBy: async () => [],
+          where: () => {
+            if (table === sessions) return 'projectDir' in projection
+              ? sessionDirs.map((workingDir, index) => ({
+                workingDir,
+                projectDir: sessionProjectDirs[index] ?? null,
+                remoteHostId: sessionRemoteHostIds[index] ?? null,
+              }))
+              : sessionDirs.map((workingDir) => ({ workingDir }));
+            if (table === schedules) return [...stored.values()].filter((s) => s.source === 'project');
+            return { limit: async () => [] };
+          },
+        }),
+      }),
       insert: () => ({ values: () => ({ onConflictDoUpdate: async () => {} }) }),
     }) as unknown as ReturnType<ConstructorParameters<typeof ProjectAutomationLoader>[0]['getDb']>,
     logger: { warn: vi.fn() },
@@ -354,12 +235,237 @@ async function withConcurrentProject(
       files.delete(fileKey(String(from)));
     });
     vi.spyOn(fs, 'rm').mockImplementation(async (file) => { files.delete(fileKey(String(file))); });
-    await run({ dir, loader, stored, validate, setDeleted: () => { deleted = true; }, files, fileKey });
+    await run({ dir, loader, stored, scheduler, sessionDirs, sessionProjectDirs, sessionRemoteHostIds, validate,
+      setDeleted: () => { deleted = true; }, files, fileKey });
   } finally {
     vi.restoreAllMocks();
     await fs.rm(dir, { recursive: true, force: true });
   }
 }
+
+it.each(['.cindy-worktrees', '.xdt-worktrees'])('skips project automation imports from %s', async (container) => {
+  await withConcurrentProject(async ({ dir, loader, stored, scheduler, sessionDirs, files, fileKey }) => {
+    const project = path.join(dir, 'ordinary');
+    const worktree = path.join(project, container, 'review');
+    const nested = path.join(worktree, 'packages', 'app');
+    const alias = path.join(dir, 'worktree-alias');
+    const independent = path.join(project, '.worktrees', 'intentional');
+    const config = projectConfig({ manual: true });
+    const content = JSON.stringify({ version: 1, schedules: [config] });
+    const configHash = loader.computeHash(content);
+    for (const cwd of [project, worktree, nested, alias, independent]) {
+      files.set(fileKey(path.join(cwd, ...PROJECT_AUTOMATION_REL_SEGMENTS)), content);
+    }
+    const realpath = fs.realpath.bind(fs);
+    vi.spyOn(fs, 'realpath').mockImplementation(async (cwd) => fileKey(String(cwd)) === fileKey(alias)
+      ? worktree : realpath(cwd));
+    sessionDirs.push(project, alias, worktree, nested, independent);
+
+    expect((await loader.listPendingImports()).map((pending) => pending.workingDir)).toEqual([project, independent]);
+    expect((await loader.reconcile(project, configHash)).inserted).toBe(1);
+    expect((await loader.reconcile(independent, configHash)).inserted).toBe(1);
+    expect((await loader.reconcile(alias, configHash)).inserted).toBe(0);
+
+    await loader.upsertSchedule(worktree, config);
+    const saved = [...stored.values()].find((schedule) => schedule.workingDir === worktree)!;
+    await scheduler.pause(saved.id);
+    const changedContent = JSON.stringify({ version: 1, schedules: [{ ...config, name: 'Changed' }] });
+    const worktreeFile = fileKey(path.join(worktree, ...PROJECT_AUTOMATION_REL_SEGMENTS));
+    files.set(worktreeFile, changedContent);
+    await loader.reconcileAll();
+    expect(await loader.reconcile(worktree, loader.computeHash(changedContent))).toMatchObject({
+      inserted: 0, updated: 0, deleted: 0,
+    });
+    expect(stored.get(saved.id)).toMatchObject({ name: config.name, status: 'paused', manual: true, workingDir: worktree });
+    await scheduler.delete(saved.id);
+    expect(await loader.listPendingImports()).toEqual([]);
+    expect(files.get(worktreeFile)).toBe(changedContent);
+    expect([...stored.values()].map((schedule) => schedule.workingDir)).toEqual([project, independent]);
+  });
+});
+
+it('keeps case-variant worktree directories eligible for project automation imports', async () => {
+  await withConcurrentProject(async ({ dir, loader, stored, sessionDirs, files, fileKey }) => {
+    const workingDir = path.join(dir, '.CINDY-WORKTREES', 'intentional');
+    const config = projectConfig({ manual: true });
+    const content = JSON.stringify({ version: 1, schedules: [config] });
+    const configHash = loader.computeHash(content);
+    files.set(fileKey(path.join(workingDir, ...PROJECT_AUTOMATION_REL_SEGMENTS)), content);
+    sessionDirs.push(workingDir);
+
+    expect((await loader.listPendingImports()).map((pending) => pending.workingDir)).toEqual([workingDir]);
+    expect(await loader.reconcile(workingDir, configHash)).toMatchObject({ inserted: 1 });
+    expect([...stored.values()]).toMatchObject([{ workingDir, manual: true, status: 'active' }]);
+  });
+});
+
+it('discovers base project automations when a session runs in a managed worktree', async () => {
+  await withConcurrentProject(async ({ dir, loader, stored, sessionDirs, sessionProjectDirs, files, fileKey }) => {
+    const projectDir = path.join(dir, 'ordinary-project');
+    const worktreeDir = path.join(projectDir, '.cindy-worktrees', 'task');
+    const config = projectConfig({ manual: true });
+    const content = JSON.stringify({ version: 1, schedules: [config] });
+    const configHash = loader.computeHash(content);
+    files.set(fileKey(path.join(projectDir, ...PROJECT_AUTOMATION_REL_SEGMENTS)), content);
+    sessionDirs.push(worktreeDir);
+    sessionProjectDirs.push(projectDir);
+
+    expect((await loader.listPendingImports()).map((pending) => pending.workingDir)).toEqual([projectDir]);
+    expect(await loader.reconcile(projectDir, configHash)).toMatchObject({ inserted: 1 });
+    expect([...stored.values()]).toMatchObject([{ workingDir: projectDir, manual: true, status: 'active' }]);
+    expect(await loader.listPendingImports()).toEqual([]);
+  });
+});
+
+it('discovers the base project for a managed worktree session without projectDir', async () => {
+  await withConcurrentProject(async ({ dir, loader, stored, sessionDirs, files, fileKey }) => {
+    const projectDir = path.join(dir, 'ordinary-project');
+    const worktreeDir = path.join(projectDir, '.cindy-worktrees', 'old-task');
+    const content = JSON.stringify({ version: 1, schedules: [projectConfig({ manual: true })] });
+    const configHash = loader.computeHash(content);
+    files.set(fileKey(path.join(projectDir, ...PROJECT_AUTOMATION_REL_SEGMENTS)), content);
+    sessionDirs.push(worktreeDir);
+
+    expect((await loader.listPendingImports()).map((pending) => pending.workingDir)).toEqual([projectDir]);
+    expect(await loader.reconcile(projectDir, configHash)).toMatchObject({ inserted: 1 });
+    expect([...stored.values()]).toMatchObject([{ workingDir: projectDir, manual: true, status: 'active' }]);
+    expect(await loader.listPendingImports()).toEqual([]);
+  });
+});
+
+it('resolves each repeated project spelling once while discovering imports', async () => {
+  await withConcurrentProject(async ({ dir, loader, sessionDirs, sessionProjectDirs, files, fileKey }) => {
+    const projectDir = path.join(dir, 'ordinary-project');
+    files.set(fileKey(path.join(projectDir, ...PROJECT_AUTOMATION_REL_SEGMENTS)),
+      JSON.stringify({ version: 1, schedules: [projectConfig({ manual: true })] }));
+    sessionDirs.push(projectDir, projectDir);
+    sessionProjectDirs.push(projectDir, projectDir);
+    const realpath = fs.realpath.bind(fs);
+    const resolutions: string[] = [];
+    vi.spyOn(fs, 'realpath').mockImplementation(async (cwd) => {
+      resolutions.push(String(cwd));
+      return realpath(cwd);
+    });
+
+    expect((await loader.listPendingImports()).map((pending) => pending.workingDir)).toEqual([projectDir]);
+    expect(resolutions.filter((cwd) => fileKey(cwd) === fileKey(projectDir))).toHaveLength(3);
+  });
+});
+
+it('does not discover local project automations from SSH session paths', async () => {
+  await withConcurrentProject(async ({
+    dir, loader, sessionDirs, sessionProjectDirs, sessionRemoteHostIds, files, fileKey,
+  }) => {
+    const remoteProjectDir = path.join(dir, 'remote-project');
+    const remoteWorktreeDir = path.join(remoteProjectDir, '.cindy-worktrees', 'task');
+    files.set(fileKey(path.join(remoteProjectDir, ...PROJECT_AUTOMATION_REL_SEGMENTS)),
+      JSON.stringify({ version: 1, schedules: [projectConfig({ manual: true })] }));
+    sessionDirs.push(remoteWorktreeDir);
+    sessionProjectDirs.push(remoteProjectDir);
+    sessionRemoteHostIds.push('ssh-host');
+
+    expect(await loader.listPendingImports()).toEqual([]);
+  });
+});
+
+describe('temporary unregistered external linked worktree filtering', () => {
+  it('skips unregistered temporary linked worktrees while keeping registered, saved, and non-worktree directories', async () => {
+    const root = await fs.mkdtemp(path.join(tmpdir(), 'cindy-temp-linked-filter-'));
+    const review = path.join(root, 'review');
+    const registered = path.join(root, 'registered');
+    const registeredAlias = path.join(root, 'registered-alias');
+    const saved = path.join(root, 'saved');
+    const normalRepo = path.join(root, 'normal-repo');
+    const dirs = [review, registered, saved, normalRepo];
+    const realpath = vi.spyOn(workdirProbe, 'realpathWorkingDirectory').mockImplementation(async (dir) => {
+      if (dir === registeredAlias) return fs.realpath(registered);
+      return fs.realpath(dir).catch(() => dir);
+    });
+    const detect = vi.spyOn(worktreeDetection, 'detectCwd').mockImplementation(async (dir) => ({
+      isGitRepo: true,
+      isInsideWorktree: path.basename(dir) !== 'normal-repo',
+      gitInstalled: true,
+      supportsRecoveryKeyDiscard: true,
+      supportsCheckout: true,
+    }));
+    try {
+      for (const dir of dirs) {
+        const file = path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS);
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        await fs.writeFile(file, JSON.stringify({ version: 1, schedules: [projectConfig()] }));
+      }
+      const loader = new ProjectAutomationLoader({
+        scheduler: {} as Scheduler,
+        storage: { list: async () => [] } as unknown as ConstructorParameters<typeof ProjectAutomationLoader>[0]['storage'],
+        getDb: () => ({
+          select: () => ({
+            from: (table: unknown) => {
+              if (table === sessions) {
+                return { where: async () => dirs.map(workingDir => ({ workingDir, projectDir: null, remoteHostId: null })) };
+              }
+              if (table === schedules) return { where: async () => [{ workingDir: saved }] };
+              if (table === recentWorkdirs) return { orderBy: async () => [{ path: registeredAlias }] };
+              if (table === projectAutomationConsents) return { where: () => ({ limit: async () => [] }) };
+              throw new Error('Unexpected discovery table');
+            },
+          }),
+        }) as unknown as ReturnType<ConstructorParameters<typeof ProjectAutomationLoader>[0]['getDb']>,
+        logger: {},
+      });
+      expect((await loader.listPendingImports()).map(item => item.workingDir).sort())
+        .toEqual([normalRepo, registered, saved].sort());
+    } finally {
+      detect.mockRestore();
+      realpath.mockRestore();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('stops probing and preserves candidates when the first worktree probe times out', async () => {
+    const root = await fs.mkdtemp(path.join(tmpdir(), 'cindy-temp-linked-timeout-'));
+    const first = path.join(root, 'first-review');
+    const second = path.join(root, 'second-review');
+    const dirs = [first, second];
+    const realpath = vi.spyOn(workdirProbe, 'realpathWorkingDirectory').mockImplementation(async (dir) =>
+      fs.realpath(dir).catch(() => dir),
+    );
+    const detect = vi.spyOn(worktreeDetection, 'detectCwd').mockImplementation(async () => {
+      throw new MainProcessWorkdirProbeError('WORKDIR_PROBE_TIMEOUT', 'probe timed out');
+    });
+    try {
+      for (const dir of dirs) {
+        const file = path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS);
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        await fs.writeFile(file, JSON.stringify({ version: 1, schedules: [projectConfig()] }));
+      }
+      const loader = new ProjectAutomationLoader({
+        scheduler: {} as Scheduler,
+        storage: { list: async () => [] } as unknown as ConstructorParameters<typeof ProjectAutomationLoader>[0]['storage'],
+        getDb: () => ({
+          select: () => ({
+            from: (table: unknown) => {
+              if (table === sessions) {
+                return { where: async () => dirs.map(workingDir => ({ workingDir, projectDir: null, remoteHostId: null })) };
+              }
+              if (table === schedules) return { where: async () => [] };
+              if (table === recentWorkdirs) return { orderBy: async () => [] };
+              if (table === projectAutomationConsents) return { where: () => ({ limit: async () => [] }) };
+              throw new Error('Unexpected discovery table');
+            },
+          }),
+        }) as unknown as ReturnType<ConstructorParameters<typeof ProjectAutomationLoader>[0]['getDb']>,
+        logger: {},
+      });
+      expect((await loader.listPendingImports()).map(item => item.workingDir).sort())
+        .toEqual([first, second].sort());
+      expect(detect).toHaveBeenCalledTimes(1);
+    } finally {
+      detect.mockRestore();
+      realpath.mockRestore();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+});
 
 function deferredValidation() {
   let entered!: () => void;
@@ -398,14 +504,13 @@ describe('project automation concurrent mutations', () => {
       validate.mockImplementationOnce(gate.validate);
       const saving = kind === 'upsert' ? loader.upsertSchedule(dir, projectConfig()) : loader.reconcile(dir);
       await gate.started;
-      // Another project can progress while this one's model validation waits.
       const otherDir = path.join(dir, 'other-project');
       await loader.upsertSchedule(otherDir, projectConfig());
       stored.set('user-schedule', { ...projectSchedule({ desktop: false, feishu: false }), id: 'user-schedule', workingDir: dir, source: 'user' });
       const queuedDiscovery = loader.reconcile(dir);
       const queuedSave = expect(loader.upsertSchedule(dir, projectConfig({ id: 'late' })))
         .rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
-      setDeleted(); // The lifecycle deletes the profile before calling this cleanup entry.
+      setDeleted();
       const deleting = loader.deleteProjectSchedules(dir);
       await new Promise<void>((resolve) => setImmediate(resolve));
       gate.release();
@@ -414,7 +519,6 @@ describe('project automation concurrent mutations', () => {
       expect(await queuedDiscovery).toMatchObject({ inserted: 0, updated: 0, deleted: 0 });
       expect(await deleting).toBe(1);
       expect([...stored.values()].map((s) => s.id)).toEqual(['schedule-2', 'user-schedule']);
-      // Even if folder cleanup has not finished, late writers cannot recreate it.
       const alias = process.platform === 'win32' ? dir.toUpperCase() : dir;
       await expect(loader.upsertSchedule(alias, projectConfig())).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
       expect(await loader.reconcile(dir)).toMatchObject({ inserted: 0, updated: 0, deleted: 0 });
@@ -444,11 +548,28 @@ describe('project automation concurrent mutations', () => {
       expect(stored.size).toBe(2);
     });
   });
+
+  it('moves an existing schedule in place without recreating it', async () => {
+    await withConcurrentProject(async ({ dir, loader, stored, files, fileKey }) => {
+      const target = path.join(path.dirname(dir), 'retained-project');
+      await loader.upsertSchedule(dir, projectConfig({ id: 'daily', followTeammateModel: true }));
+      expect(stored.size).toBe(1);
+      const [originalId] = stored.keys();
+      const sourceFileKey = fileKey(path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS));
+      const targetFileKey = fileKey(path.join(target, ...PROJECT_AUTOMATION_REL_SEGMENTS));
+      const content = files.get(sourceFileKey)!;
+      files.delete(sourceFileKey);
+      files.set(targetFileKey, content);
+
+      const migrated = await loader.migrateProjectSchedules(dir, target);
+      expect(migrated).toBe(1);
+      expect([...stored.values()]).toMatchObject([{ id: originalId, workingDir: target }]);
+      expect(await loader.migrateProjectSchedules(dir, target)).toBe(0);
+      expect(await loader.reconcile(target)).toMatchObject({ inserted: 0, updated: 0, deleted: 0 });
+    });
+  });
 });
 
-// #8237, unit: actual disk -> loader -> scheduler inputs. Existing reconciliation
-// tests did not distinguish repository discovery from an explicit editor save.
-// A valid file, with or without a hook, must create nothing before confirmation.
 describe('project automation import approval', () => {
   it.each([undefined, { command: 'node check.mjs' }])('requires the reviewed file snapshot before importing %j', async (preRunHook) => {
     const dir = await fs.mkdtemp(path.join(tmpdir(), 'cindy-import-approval-'));
@@ -495,7 +616,6 @@ describe('project automation import approval', () => {
       expect((await loader.reconcile(dir)).pendingImport).toBeUndefined();
       expect(create).toHaveBeenCalledTimes(1);
 
-      // A direct editor save must not authorize a different file-defined change.
       await write({ ...config, prompt: 'unapproved repository update' });
       await loader.upsertSchedule(dir, projectConfig({ id: 'mine', prompt: 'explicit save', preRunHook }));
       expect(stored).toHaveLength(2);
@@ -508,7 +628,6 @@ describe('project automation import approval', () => {
       expect(update).not.toHaveBeenCalled();
       expect(stored[0].prompt).toBe('changed while the confirmation is open');
 
-      // Missing or broken files cannot silently erase saved automations/history.
       await fs.writeFile(file, '{broken');
       expect(await loader.reconcile(dir)).toMatchObject({ skipped: 'parse-error', deleted: 0 });
       await fs.rm(file);
@@ -526,9 +645,6 @@ describe('project automation import approval', () => {
     }
   });
 
-  // User decision (2026-11-08): a teammate's project is Cindy's own folder; its automations never ask for import.
-  // PR #9314 review: only a real teammate project of this account; a repository whose path merely
-  // looks like one (…/owners/x/bots/y/workspace) still asks.
   it('syncs a teammate project without asking, but asks for a folder that only looks like one', async () => {
     const root = await fs.mkdtemp(path.join(tmpdir(), 'cindy-teammate-project-'));
     const dir = path.join(root, 'owners', 'ab12', 'bots', 'bot-1', 'workspace');
@@ -602,8 +718,6 @@ function projectSchedule(notify: Schedule['notify']): Schedule {
   };
 }
 
-// #8886 / unit: a project editor writes config, not the regular scheduler input.
-// Existing reconciliation coverage omitted deadlines and could silently lose them.
 it('reconciles deadline additions, changes and removal from project configuration', () => {
   const expireAt = 1_800_000_000_000;
   const config = projectConfig({ expireAt });
@@ -648,8 +762,6 @@ describe('project automation WeCom group notification reconciliation', () => {
 });
 
 describe('project automation provider reconciliation', () => {
-  // PR #6832, unit: real file upsert/reconcile plus DB mappers. Existing provider
-  // coverage did not distinguish a device-only edit or removal from no change.
   it('persists, changes and clears the runtime location through project reconciliation', async () => {
     const dir = await fs.mkdtemp(path.join(tmpdir(), 'cindy-project-device-'));
     try {
@@ -676,8 +788,6 @@ describe('project automation provider reconciliation', () => {
         logger: { warn: vi.fn(), debug: vi.fn() },
       });
       const config = { ...projectConfig({ model: 'remote-model', providerId: 'remote-provider' }), agentDeviceId: 'studio' };
-      // PR #9314 hand-over acceptance: a teammate arriving on a new computer read "no file" just
-      // before its first save, and that cached read hid the new file from the restore right after.
       expect(await loader.loadProjectSchedules(dir)).toBeNull();
       expect(await loader.upsertSchedule(dir, config)).toMatchObject({ inserted: 1, updated: 0 });
       expect((await loader.loadProjectSchedules(dir))?.map((item) => item.id)).toEqual([config.id]);
@@ -692,7 +802,6 @@ describe('project automation provider reconciliation', () => {
       expect(saved?.providerId).toBe('remote-provider');
       expect(await loader.reconcile(dir)).toMatchObject({ updated: 0 });
       expect(update).toHaveBeenCalledTimes(2);
-      // 2026-11-16 / unit: disk opt-in survives editor reconstruction and a fresh loader read.
       const review = projectConfig({ id: 'future-default-task', followTeammateModel: true });
       await loader.upsertSchedule(dir, review);
       expect(await loader.followsTeammateModel(dir, review.id)).toBe(true);
@@ -707,7 +816,6 @@ describe('project automation provider reconciliation', () => {
       expect(await restarted.followsTeammateModel(dir, review.id)).toBe(false);
       await expect(loader.removeSchedule(dir, review.id)).resolves.toMatchObject({ deleted: 1 });
       await expect(restarted.followsTeammateModel(dir, review.id)).rejects.toThrow('automation was removed');
-      // PR #9314 review: a teammate's own writes keep a file they cannot read instead of replacing it.
       const file = path.join(dir, ...PROJECT_AUTOMATION_REL_SEGMENTS);
       await fs.writeFile(file, '{"version":1,"schedules":[', 'utf8');
       await expect(loader.upsertSchedule(dir, config, { keepUnreadable: true })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
@@ -717,7 +825,6 @@ describe('project automation provider reconciliation', () => {
     }
   });
 
-  // PR #9904 review: a save rejected by model validation must not leave the rejected choice in schedules.json.
   it.each([false, true])('restores the unchanged project file when a save is rejected (update=%s)', async (existing) => {
     const dir = await fs.mkdtemp(path.join(tmpdir(), 'cindy-project-reject-'));
     try {
@@ -743,10 +850,6 @@ describe('project automation provider reconciliation', () => {
     }
   });
 
-  // PR #9904 / unit: upsertSchedule must preserve later disk writes when validation rejects.
-  // The previous test only covered immediate failures with no intervening writer.
-  // Matrix: create/update x later save/remove/raw edit/file deletion; the original error
-  // survives and neither rollback nor the read cache may resurrect the earlier snapshot.
   it.each([false, true].flatMap((existing) =>
     ['save', 'remove', 'edit', 'delete-file'].map((change) => ({ existing, change }))))(
     'keeps a later $change after a rejected save (update=$existing)', async ({ existing, change }) => {
@@ -783,9 +886,7 @@ describe('project automation provider reconciliation', () => {
         const rejected = expect(loader.upsertSchedule(dir, projectConfig({ model: 'unavailable' })))
           .rejects.toThrow('model unavailable');
         await validating;
-        // Cache the pending write too: a skipped restoration must invalidate this read.
         await loader.loadProjectSchedules(dir);
-        // Loader writes now wait behind validation; raw disk edits remain external.
         let later: Promise<unknown> | undefined;
         if (change === 'save') later = loader.upsertSchedule(dir, projectConfig({ id: 'other' }));
         else if (change === 'remove') later = loader.removeSchedule(dir, 'daily');
@@ -866,7 +967,6 @@ describe('project automation explicit Harness reconciliation', () => {
       await fs.mkdir(path.dirname(file), { recursive: true });
       const config = { ...projectConfig(), ...override };
       await fs.writeFile(file, JSON.stringify({ version: 1, schedules: [config] }));
-      // File loading must not access the scheduler or database.
       const loader = new ProjectAutomationLoader({
         get scheduler(): never { throw new Error('file loading must not access the scheduler'); },
         get storage(): never { throw new Error('file loading must not access storage'); },
