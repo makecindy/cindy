@@ -75,6 +75,19 @@ describe('pi session tree adapter', () => {
       role: 'assistant', stopReason: 'error', content: [], errorMessage: '413 length limit exceeded',
     },
   };
+  it('preserves only the HTTP 400 classification when session state blocks retry', () => {
+    const failure = { ...emptyFailure, message: { ...emptyFailure.message,
+      errorMessage: '400: {"message":"private detail","type":"invalid_request_error"}',
+    } };
+    const state = { type: 'custom_message', customType: 'context' };
+    expect(() => piRetryBranch(retryTree([state, failure]), '0')).toThrow(
+      new Error('Provider rejected the request (HTTP 400, invalid_request_error). Pi retry would discard output or session state'),
+    );
+    expect(() => piRetryBranch(retryTree([state, failure, emptyFailure]), '0'))
+      .toThrow(/^Pi retry would discard output or session state$/);
+    expect(piRetryBranch(retryTree([failure]), '0')).toEqual({ parentId: null, requestTooLarge: false });
+  });
+
   const settings = [
     { type: 'model_change', provider: 'local', modelId: 'replacement' },
     { type: 'thinking_level_change', thinkingLevel: 'high' },

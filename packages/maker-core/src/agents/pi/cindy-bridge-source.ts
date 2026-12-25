@@ -28,7 +28,7 @@ import { shellInputRedirectionParserSource } from "../shared/shell-input-redirec
 import { PI_SUBAGENT_TOOL_NAME } from "@cindy/maker-shared/agent-task";
 import { isInputItemLimitRejection } from "@cindy/maker-shared/context-overflow-error";
 import { CINDY_SUBAGENT_TOOL_NAME } from "./cindy-subagent-source.js";
-import { PI_NATIVE_SUBAGENT_CALL_ENTRY, piRetryActiveBranch } from "./session-tree.js";
+import { PI_INVALID_REQUEST_RETRY_BLOCKED, PI_NATIVE_SUBAGENT_CALL_ENTRY, piRetryActiveBranch } from "./session-tree.js";
 import { CONTROL_MARKER_KEY_FILENAME, createControlRequestMarker, isControlMarkerKey } from "./control-request-marker.js";
 import { limitSkillPromptDescriptions } from './skill-prompt-budget.js';
 
@@ -6186,7 +6186,7 @@ export default async function cindyBridge(piApi: any) {
       let result;
       try {
         const branch = entryId === undefined ? null
-          : retryBranch(manager.getBranch(), entryId, ${JSON.stringify(PI_NATIVE_SUBAGENT_CALL_ENTRY)}, inputItemLimit, ${PI_REQUEST_BODY_LIMIT_400});
+          : retryBranch(manager.getBranch(), entryId, ${JSON.stringify(PI_NATIVE_SUBAGENT_CALL_ENTRY)}, inputItemLimit, ${PI_REQUEST_BODY_LIMIT_400}, ${JSON.stringify(PI_INVALID_REQUEST_RETRY_BLOCKED)});
         const entries = manager.getBranch();
         const lastAssistantIndex = entries.findLastIndex((entry: any) =>
           entry.type === 'message' && entry.message?.role === 'assistant');
@@ -6206,8 +6206,9 @@ export default async function cindyBridge(piApi: any) {
         result = { leafId, branch, outputLimited,
           contextUsage: { tokens, contextWindow: usage?.contextWindow ?? ctx.model?.contextWindow } };
       } catch (error) {
-        // Only these two retry decisions are safe to return across the bridge.
+        // Only these retry decisions are safe to return across the bridge.
         if (error?.message !== 'Pi retry would discard output or session state' &&
+            error?.message !== ${JSON.stringify(PI_INVALID_REQUEST_RETRY_BLOCKED)} &&
             error?.message !== 'Pi retry has no failed response') throw error;
         result = { error: error.message };
       }

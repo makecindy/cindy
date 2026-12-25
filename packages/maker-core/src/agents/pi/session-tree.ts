@@ -177,6 +177,9 @@ export function normalizePiSessionTree(data: unknown): SessionTreeSnapshot {
   return { roots, leafId, activePathIds: activePathIds(leafId, id => parents.get(id)) };
 }
 
+export const PI_INVALID_REQUEST_RETRY_BLOCKED =
+  'Provider rejected the request (HTTP 400, invalid_request_error). Pi retry would discard output or session state';
+
 export function piRetryBranch(data: unknown, entryId: string): {
   parentId: string | null; requestTooLarge: boolean;
 } | null {
@@ -188,6 +191,7 @@ export function piRetryBranch(data: unknown, entryId: string): {
     PI_NATIVE_SUBAGENT_CALL_ENTRY,
     isInputItemLimitRejection,
     PI_REQUEST_BODY_LIMIT_400,
+    PI_INVALID_REQUEST_RETRY_BLOCKED,
   );
 }
 
@@ -195,6 +199,7 @@ export function piRetryActiveBranch(
   branch: readonly UnknownRecord[], entryId: string, hiddenCustomType: string,
   inputItemLimit: (error: string, provider?: string) => boolean,
   bodyLimit400: RegExp,
+  invalidRequestBlocked: string,
 ): { parentId: string | null; requestTooLarge: boolean } | null {
   const index = branch.findIndex(entry => entry.id === entryId);
   if (index < 0) return null;
@@ -211,6 +216,18 @@ export function piRetryActiveBranch(
     const message = item?.message as UnknownRecord | undefined;
     if (item?.type !== 'message' || message?.role !== 'assistant' ||
         message.stopReason !== 'error' || !Array.isArray(message.content) || message.content.length !== 0) {
+      const last = tail.findLast(candidate => candidate.type === 'message')?.message as UnknownRecord | undefined;
+      if (last?.role === 'assistant' && last.stopReason === 'error' && typeof last.errorMessage === 'string'
+          && /^400:\s*\{/.test(last.errorMessage)) {
+        let type: unknown;
+        try {
+          const body = JSON.parse(last.errorMessage.slice(4));
+          type = body?.error?.type ?? body?.type;
+        } catch {
+          type = undefined;
+        }
+        if (type === 'invalid_request_error') throw new Error(invalidRequestBlocked);
+      }
       throw new Error('Pi retry would discard output or session state');
     }
     hasFailedResponse = true;
