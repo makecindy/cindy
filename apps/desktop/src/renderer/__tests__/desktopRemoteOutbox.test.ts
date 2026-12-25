@@ -797,6 +797,136 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
     expect(typeof remoteProjectsStore.getCreationPreview(id)?.editAfterFailure).toBe('function');
   });
 
+  function createWorktreeLedgerStub() {
+    const records: unknown[] = [];
+    return {
+      api: {
+        list: vi.fn(async () => ({ records: [...records], storageReadable: true })),
+        register: vi.fn(async (record: unknown) => {
+          const next = record as { deviceId?: string; sessionId?: string; recoveryKey?: string };
+          const index = records.findIndex((item) => {
+            const current = item as { deviceId?: string; sessionId?: string; recoveryKey?: string };
+            return current.deviceId === next.deviceId && current.sessionId === next.sessionId
+              && current.recoveryKey === next.recoveryKey;
+          });
+          if (index >= 0) records[index] = record;
+          else records.push(record);
+          return { persisted: true };
+        }),
+        forget: vi.fn(async (target: { deviceId?: string; sessionId?: string; recoveryKey?: string }) => {
+          for (let index = records.length - 1; index >= 0; index -= 1) {
+            const current = records[index] as typeof target;
+            if (current.deviceId === target.deviceId && current.sessionId === target.sessionId
+              && current.recoveryKey === target.recoveryKey) {
+              records.splice(index, 1);
+              break;
+            }
+          }
+          return { persisted: true };
+        }),
+      },
+    };
+  }
+
+  async function seedRestartedWorktreeCreation(id: string, worktree: { createdPath?: string; createdAt?: number }) {
+    await recordPendingRemoteCreation({
+      deviceId: 'mac-mini', deviceName: 'Mac mini', sessionId: id, clientId: `${id}-input`,
+      title: 'Restarted worktree task',
+      createArgs: { id, agentKind: 'claude-code', workspaceKind: 'project', workingDir: '/repo/base', model: 'fixture', effort: '', permissionMode: 'default', fastMode: false },
+      firstMessage: { clientId: `${id}-input`, content: 'deliver once after restart', createdAt: '2026-12-15T05:06:18.000Z', workingDir: '/repo/base' },
+      worktree: {
+        enabled: true, workingDir: '/repo/base', baseRepo: '/repo/base', sourceBranch: 'HEAD',
+        name: 'restarted-worktree', recoveryKey: 'rk-restarted-worktree-0001', supportsRecoveryKeyDiscard: true,
+        ...worktree,
+      },
+    });
+    resetDesktopRemoteOutboxForTest();
+    let resumed: Promise<void> | undefined;
+    const dispatched: string[] = [];
+    registerDesktopRemoteOutboxHandlers({ onRehydrateCreation: (record) => {
+      resumed = resumePersistedRemoteCreation(record, async ({ firstMessage }) => {
+        dispatched.push(firstMessage.clientId);
+        return true;
+      });
+    } });
+    await hydrateDesktopRemoteOutbox('owner-1');
+    return { resumed: () => resumed!, dispatched };
+  }
+
+  it('waits for local device-link ownership before resuming an unfilled worktree creation', async () => {
+    const id = 'sess-restart-wt-ownership-pending';
+    const worktreePath = '/repo/.cindy-worktrees/restarted-worktree';
+    const ledger = createWorktreeLedgerStub();
+    let ownershipReady = false;
+    const getState = vi.fn(async () => ({ standby: false }));
+    const invoke = vi.fn(async (_device: string, channel: string, args: unknown[]) => {
+      if (!ownershipReady) throw new Error(STANDBY_ERROR);
+      if (channel === 'local-db:sessions:get') throw new Error('[NOT_FOUND] not created yet');
+      if (channel === 'worktree:discard-precreated') return { discarded: true };
+      if (channel === 'worktree:create') {
+        const request = args[0] as { sessionId: string; name: string; baseRepo: string; sourceBranch: string; recoveryKey: string };
+        return {
+          ok: true,
+          meta: {
+            sessionId: request.sessionId, name: request.name, path: worktreePath,
+            baseRepo: request.baseRepo, branch: `cindy/${request.name}`,
+            sourceBranch: request.sourceBranch, createdAt: '2026-12-15T05:06:18.000Z',
+            recoveryKey: request.recoveryKey,
+          },
+        };
+      }
+      if (channel === 'maker:create-session') return { sessionId: id, workDir: worktreePath };
+      throw new Error(`unexpected channel ${channel}`);
+    });
+    Object.assign(window.electronAPI!, {
+      deviceLink: { invoke, getState },
+      remotePrecreatedWorktreeLedger: ledger.api,
+    });
+
+    const { resumed, dispatched } = await seedRestartedWorktreeCreation(id, {});
+    await vi.waitFor(() => expect(getState).toHaveBeenCalled());
+    expect(remoteProjectsStore.getCreationPreview(id)?.editAfterFailure).toBeUndefined();
+    expect(dispatched).toEqual([]);
+
+    ownershipReady = true;
+    notifyRemoteOutboxReconnect('mac-mini');
+    await resumed();
+
+    expect(invoke.mock.calls.filter((call) => call[1] === 'maker:create-session')).toHaveLength(1);
+    expect(dispatched).toEqual([`${id}-input`]);
+    expect(hasPendingRemoteCreation(id)).toBe(false);
+    expect(remoteProjectsStore.getCreationPreview(id)).toBeUndefined();
+  });
+
+  it.each([
+    ['unfilled', {}, 1],
+    ['precreated', { createdPath: '/repo/.cindy-worktrees/restarted-worktree', createdAt: 12345 }, 2],
+  ] as const)('does not retry a restarted %s worktree creation while another local instance really owns device-link', async (label, worktree, expectedInvokeCalls) => {
+    const id = `sess-restart-wt-real-standby-${label}`;
+    const ledger = createWorktreeLedgerStub();
+    const getState = vi.fn(async () => ({ standby: true }));
+    const invoke = vi.fn(async () => { throw new Error(STANDBY_ERROR); });
+    Object.assign(window.electronAPI!, {
+      deviceLink: { invoke, getState },
+      remotePrecreatedWorktreeLedger: ledger.api,
+    });
+
+    const { resumed, dispatched } = await seedRestartedWorktreeCreation(id, worktree);
+    try {
+      await vi.waitFor(() => expect(invoke).toHaveBeenCalled());
+      await vi.waitFor(
+        () => expect(typeof remoteProjectsStore.getCreationPreview(id)?.editAfterFailure).toBe('function'),
+        { timeout: 1000 },
+      );
+      expect(invoke).toHaveBeenCalledTimes(expectedInvokeCalls);
+      expect(dispatched).toEqual([]);
+      await resumed();
+    } finally {
+      if (hasPendingRemoteCreation(id)) completePendingRemoteCreation(id);
+      await resumed();
+    }
+  });
+
   it('persists worktree intent and precreated path and never silently creates a worktree task in the base repo on resume', async () => {
     setComposerDraftOwner('owner-1');
     const createArgs: DeviceLinkCreateArgs = {
