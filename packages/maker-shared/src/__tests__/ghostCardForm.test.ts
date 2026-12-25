@@ -149,6 +149,31 @@ describe("declarative card forms", () => {
     expect(mailTextParagraphs(html, { preserveMultilineWhitespace: true }).map(paragraph => paragraph.text))
       .toEqual(['first\nlast', 'Next\nline']);
   });
+  it('folds whitespace-only source newlines between words without changing inline source runs', () => {
+    const html = '<p><span>hello</span>\n<span>world</span></p>';
+    expect(mailTextParagraphs(html).map(paragraph => paragraph.text)).toEqual(['hello world']);
+    expect(mailInlineRuns(html)).toEqual([
+      { start: 9, end: 14, text: 'hello' },
+      { start: 28, end: 33, text: 'world' },
+    ]);
+    expect(applyMailInlineEdits(html, { 0: 'hi' })).toEqual({
+      html: '<p><span>hi</span>\n<span>world</span></p>',
+      text: 'hi world',
+    });
+  });
+  it('keeps paragraph edges, existing spaces, indentation, nested inline text and code whitespace intact', () => {
+    expect(mailTextParagraphs('<p>\n<span> hello </span>\n  <em><b>world</b></em>\n</p>').map(p => p.text))
+      .toEqual([' hello world']);
+    expect(mailTextParagraphs('<p><span>one </span>\n  <span> two</span></p>').map(p => p.text))
+      .toEqual(['one  two']);
+    expect(mailTextParagraphs('<pre><code>one\n  two</code></pre>').map(p => p.text))
+      .toEqual(['one\n  two']);
+    expect(mailTextParagraphs('<p>one</p><p>two</p>').map(p => p.text)).toEqual(['one', 'two']);
+    expect(mailTextParagraphs('<p>one<br>two</p>').map(p => p.text)).toEqual(['one\ntwo']);
+    expect(mailTextParagraphs('<p>\n  </p>').map(p => p.text)).toEqual(['']);
+    expect(mailTextParagraphs('<p><span>one</span><span>two</span></p>').map(p => p.text))
+      .toEqual(['onetwo']);
+  });
   it('treats typed markup as text and allows adding words to an image-only draft', () => {
     const html = '<html><head><title>Not body text</title></head><body><img src="cid:card"></body></html>';
     expect(mailTextParagraphs(html).map(p => p.text)).toEqual(['']);
