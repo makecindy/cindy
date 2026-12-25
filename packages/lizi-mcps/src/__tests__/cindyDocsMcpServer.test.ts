@@ -67,7 +67,6 @@ it('rebases disk-case absolute output paths inside the same real root without ac
   if (caseInsensitive) {
     const prepared = await prepareOutputPath(lowerRoot, path.join(upperRoot, 'docs', 'out.pdf'), false);
     expect(prepared.authorizedOutsideWorkdir).toBe(false);
-    // Windows 的 path.relative 不区分大小写，绝对路径原样保留；macOS 会改写到任务目录下。
     const expectedRoot = process.platform === 'win32' ? upperRoot : lowerRoot;
     expect(prepared.abs).toBe(path.join(path.resolve(expectedRoot), 'docs', 'out.pdf'));
 
