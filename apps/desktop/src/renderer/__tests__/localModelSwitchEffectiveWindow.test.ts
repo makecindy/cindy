@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { assessModelSwitchContext, MODEL_WINDOW_SWITCH_FORCE_REBUILD_PCT,
   shouldBlockLegacyRemotePiModelWindowSwitch } from '../../shared/modelSwitchAssessment';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare';
+import { resolveVerifiedContextWindow } from '../../shared/sessionContextWindow';
 import { isAgentSwitchEchoConfigConsistent, resolveAgentSwitchAckAction } from '../components/new-chat/agentSwitchConfirmation';
 import { resolveProviderModelContextWindow } from '../lib/providerModels';
 
@@ -36,6 +38,10 @@ const verifiedDefault = {
   id: 'custom-model', name: 'Custom Model', contextWindow: 200_000, contextWindowMax: 1_000_000,
   contextWindowVerified: true, efforts: [], defaultEffort: null,
 };
+const verified400kMax1m = {
+  id: 'custom-model', name: 'Custom Model', contextWindow: 400_000, contextWindowMax: 1_000_000,
+  contextWindowVerified: true, efforts: [], defaultEffort: null,
+};
 const unverifiedOverride = {
   id: 'custom-model', name: 'Custom Model', contextWindow: 500_000, contextWindowOverride: 300_000,
   contextWindowVerified: false, efforts: [], defaultEffort: null,
@@ -62,6 +68,7 @@ function setup(options: {
   currentModelAgentKind?: string;
   remoteHostId?: string | null;
   orcaRole?: string | null;
+  agentDeviceId?: string | null;
 } = { providers: [provider([unverifiedPlaceholder])] }) {
   const toast = { error: vi.fn(), warning: vi.fn(), success: vi.fn() };
   const context = { contextTokens: options.used ?? 600_000, contextWindow: options.current ?? 1_000_000, isRunning: false };
@@ -78,9 +85,9 @@ function setup(options: {
     activeEffort: 'high',
     deviceLinkDeviceId: undefined,
     hostSupportsRemoteModelWindowRebuild: false,
-    agentLocationAware: false,
-    agentDeviceId: null,
-    effectiveAgentDeviceId: null,
+    agentLocationAware: options.agentDeviceId != null,
+    agentDeviceId: options.agentDeviceId ?? null,
+    effectiveAgentDeviceId: options.agentDeviceId ?? null,
     currentSessionIdRef: { current: 's1' },
     providers: options.providers,
     remoteProviders: { providers: [] },
@@ -99,6 +106,8 @@ function setup(options: {
     getSessionDeviceId: () => undefined,
     effectiveSourceIdForModel: (_providers: unknown, id: string) => id,
     resolveProviderModelContextWindow,
+    resolveVerifiedContextWindow,
+    isProviderShareAgentDeviceId,
     getModelById: () => undefined,
     assessModelSwitchContext,
     MODEL_WINDOW_SWITCH_FORCE_REBUILD_PCT,
@@ -159,15 +168,20 @@ function setup(options: {
 
 async function withBoundsLookup<T>(
   lookup: () => Promise<Record<string, unknown> | null>,
-  run: (getBounds: ReturnType<typeof vi.fn>) => Promise<T>,
+  run: (getBounds: ReturnType<typeof vi.fn>, getLimit: ReturnType<typeof vi.fn>) => Promise<T>,
+  options: { shareLimit?: number | null } = {},
 ): Promise<T> {
   const getBounds = vi.fn(lookup);
+  const getLimit = vi.fn(async () => ({
+    limit: options.shareLimit ?? null,
+    isCustomized: options.shareLimit != null,
+  }));
   const original = (globalThis as { window?: unknown }).window;
   (globalThis as { window?: unknown }).window = {
-    electronAPI: { maker: { getSessionContextWindowBounds: getBounds } },
+    electronAPI: { maker: { getSessionContextWindowBounds: getBounds, getModelContextLimit: getLimit } },
   };
   try {
-    return await run(getBounds);
+    return await run(getBounds, getLimit);
   } finally {
     if (original === undefined) delete (globalThis as { window?: unknown }).window;
     else (globalThis as { window?: unknown }).window = original;
@@ -176,9 +190,10 @@ async function withBoundsLookup<T>(
 
 async function withBounds<T>(
   bounds: Record<string, unknown> | null,
-  run: (getBounds: ReturnType<typeof vi.fn>) => Promise<T>,
+  run: (getBounds: ReturnType<typeof vi.fn>, getLimit: ReturnType<typeof vi.fn>) => Promise<T>,
+  options: { shareLimit?: number | null } = {},
 ): Promise<T> {
-  return withBoundsLookup(async () => bounds, run);
+  return withBoundsLookup(async () => bounds, run, options);
 }
 
 afterEach(() => {
@@ -306,6 +321,87 @@ describe('local non-Pi model switch confirmation window', () => {
     expect(h.toast.warning).toHaveBeenCalledWith(
       'newChat.chatInput.modelSwitchContextGuard.condensedToast', { duration: 4000 },
     );
+  });
+
+  it('uses the remote default window instead of the controller session budget for an Orca switch on another computer', async () => {
+    const h = setup({
+      providers: [provider([verifiedDefault])],
+      used: 240_000,
+      current: 1_000_000,
+      orcaRole: 'worker',
+      agentDeviceId: 'executor',
+    });
+    await withBounds(boundsFor({
+      defaultWindow: 200_000, maxWindow: 1_000_000,
+      defaultEffectiveWindow: 200_000, maxEffectiveWindow: 1_000_000,
+      budget: 1_000_000, budgetCustomized: true,
+    }), async () => {
+      await expect(
+        h.performAgentSwitch('claude-code', 'custom-model', 'custom-source'),
+      ).resolves.toBe(true);
+    });
+    expect(h.switchSessionAgent).toHaveBeenCalledWith(
+      's1', 'claude-code', 'custom-model', 'custom-source', 'high', false,
+      { confirmedContextWindow: 200_000 }, undefined,
+    );
+    expect(h.toast.warning).toHaveBeenCalledWith(
+      'newChat.chatInput.modelSwitchContextGuard.condensedToast', { duration: 4000 },
+    );
+  });
+
+  it('ignores a controller-scoped model limit when preflighting an Orca switch on another computer', async () => {
+    const h = setup({
+      providers: [provider([verified400kMax1m])],
+      used: 380_000,
+      current: 1_000_000,
+      orcaRole: 'worker',
+      agentDeviceId: 'executor',
+    });
+    await withBounds(boundsFor({
+      defaultWindow: 400_000, maxWindow: 1_000_000,
+      defaultEffectiveWindow: 400_000, maxEffectiveWindow: 1_000_000,
+      modelLimit: 200_000,
+    }), async () => {
+      await expect(
+        h.performAgentSwitch('claude-code', 'custom-model', 'custom-source'),
+      ).resolves.toBe(true);
+    });
+    expect(h.switchSessionAgent).toHaveBeenCalledWith(
+      's1', 'claude-code', 'custom-model', 'custom-source', 'high', false,
+      { confirmedContextWindow: 400_000 }, undefined,
+    );
+    expect(h.toast.warning).toHaveBeenCalledWith(
+      'newChat.chatInput.modelSwitchContextGuard.condensedToast', { duration: 4000 },
+    );
+  });
+
+  it('uses the share-scoped model limit when preflighting an Orca switch on a shared task', async () => {
+    const h = setup({
+      providers: [provider([verifiedDefault])],
+      used: 240_000,
+      current: 1_000_000,
+      orcaRole: 'worker',
+      agentDeviceId: 'share:team',
+    });
+    let limitLookup = vi.fn();
+    await withBounds(boundsFor({
+      defaultWindow: 200_000, maxWindow: 1_000_000,
+      defaultEffectiveWindow: 200_000, maxEffectiveWindow: 1_000_000,
+      modelLimit: 100_000, budget: null,
+    }), async (_getBounds, getLimit) => {
+      limitLookup = getLimit;
+      await expect(
+        h.performAgentSwitch('claude-code', 'custom-model', 'custom-source'),
+      ).resolves.toBe(true);
+    }, { shareLimit: 500_000 });
+    expect(h.switchSessionAgent).toHaveBeenCalledWith(
+      's1', 'claude-code', 'custom-model', 'custom-source', 'high', false,
+      { confirmedContextWindow: 500_000 }, undefined,
+    );
+    expect(limitLookup).toHaveBeenCalledWith({
+      agent: 'claude-code', providerId: 'custom-source', modelId: 'custom-model',
+      agentDeviceId: 'share:team',
+    });
   });
 
   it('keeps protecting remote tasks whose target window is unknown', async () => {

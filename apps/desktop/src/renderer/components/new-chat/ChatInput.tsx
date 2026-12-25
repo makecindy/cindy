@@ -19,6 +19,7 @@ import {
 import { createPortal } from 'react-dom';
 import { isScopedPeer, isSharedTaskPeer } from '@cindy/device-link';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
+import { resolveVerifiedContextWindow } from '../../../shared/sessionContextWindow';
 import { useNavigate } from 'react-router-dom';
 import { buildLocalSkillPathRoute } from '@/features/skillhub/lib/localRoutes';
 import { Folder, MessageSquarePlus, TriangleAlert, X } from 'lucide-react';
@@ -6747,6 +6748,53 @@ export function ChatInput({
               ...(remoteDeviceId || remoteHostId ? { effectiveWindow: false } : {}),
             });
           }
+          if (effectiveAgentDeviceId) {
+            let workingBudget: number | null = null;
+            if (isProviderShareAgentDeviceId(effectiveAgentDeviceId)) {
+              if (typeof window === 'undefined') return undefined;
+              let storedBudget: unknown;
+              try {
+                storedBudget = (await window.electronAPI?.maker?.getSessionContextWindowBounds?.(sessionId, {
+                  agent: targetAgentKind,
+                  providerId: targetRouteProviderId,
+                  model: newModelId,
+                }))?.budget;
+              } catch (boundsError) {
+                if (typeof log !== 'undefined') {
+                  log.warn('model switch context window bounds lookup failed:', boundsError);
+                }
+                return undefined;
+              }
+              if (typeof storedBudget === 'number' && Number.isFinite(storedBudget) && storedBudget > 0) {
+                workingBudget = storedBudget;
+              } else {
+                try {
+                  const limitView = await window.electronAPI?.maker?.getModelContextLimit?.({
+                    agent: targetAgentKind,
+                    providerId: targetRouteProviderId,
+                    modelId: newModelId,
+                    agentDeviceId: effectiveAgentDeviceId,
+                  });
+                  const limit = limitView?.limit;
+                  if (typeof limit === 'number' && Number.isFinite(limit) && limit > 0) {
+                    workingBudget = limit;
+                  }
+                } catch (limitError) {
+                  if (typeof log !== 'undefined') {
+                    log.warn('model switch share context limit lookup failed:', limitError);
+                  }
+                  return undefined;
+                }
+              }
+            }
+            return resolveVerifiedContextWindow(
+              { providers },
+              targetAgentKind,
+              targetRouteProviderId,
+              newModelId,
+              workingBudget,
+            ) ?? undefined;
+          }
           if (typeof window === 'undefined') return undefined;
           try {
             const bounds = await window.electronAPI?.maker?.getSessionContextWindowBounds?.(sessionId, {
@@ -6873,6 +6921,7 @@ export function ChatInput({
       currentModelAgentKind,
       runtimeAgentKind,
       deviceLinkDeviceId,
+      effectiveAgentDeviceId,
       piCaps.capabilities,
       hostSupportsRemoteModelWindowRebuild,
     ],
