@@ -45,8 +45,9 @@ export async function readDingTalkOutboundFile(
   const bytes = new Uint8Array(await fs.promises.readFile(absPath));
   if (bytes.byteLength === 0) throw new DingTalkFileError("EMPTY");
   if (bytes.byteLength > MAX_DINGTALK_FILE_BYTES) throw new DingTalkFileError("TOO_LARGE");
-  const filename = safeFilename(displayName?.trim() || path.basename(absPath));
-  const extension = path.extname(filename).slice(1).toLowerCase();
+  const cleaned = sanitizeFilename(displayName?.trim() || path.basename(absPath));
+  const filename = shortenFilename(cleaned);
+  const extension = path.extname(cleaned).slice(1).toLowerCase();
   const fileType = /^[a-z0-9]{1,16}$/.test(extension) ? extension : "file";
   return { bytes, filename, fileType, ...classify(bytes, extension) };
 }
@@ -138,14 +139,18 @@ function ascii(bytes: Uint8Array, start: number, length: number): string {
   return String.fromCharCode(...bytes.subarray(start, start + length));
 }
 
-function safeFilename(name: string): string {
+function sanitizeFilename(name: string): string {
   const base = path.basename(name.replace(/\\/g, "/"));
-  const cleaned = Array.from(base)
+  return Array.from(base)
     .map((char) => (char.charCodeAt(0) < 0x20 || '<>:"/\\|?*'.includes(char) ? "_" : char))
     .join("")
-    .trim();
-  const chars = Array.from(cleaned || "file");
-  if (chars.length <= MAX_FILENAME_CHARS) return chars.join("");
+    .trim() || "file";
+}
+
+function shortenFilename(cleaned: string): string {
+  const chars = Array.from(cleaned);
+  if (chars.length <= MAX_FILENAME_CHARS) return cleaned;
   const extension = /\.[a-z0-9]{1,16}$/i.exec(cleaned)?.[0] ?? "";
-  return chars.slice(0, MAX_FILENAME_CHARS - extension.length).join("") + extension;
+  const stem = chars.slice(0, MAX_FILENAME_CHARS - extension.length).join("").replace(/[. ]+$/, "");
+  return (stem || "file") + extension;
 }

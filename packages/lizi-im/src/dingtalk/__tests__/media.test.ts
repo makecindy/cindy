@@ -108,6 +108,28 @@ describe("dingtalk outbound media", () => {
     expect(plain).toMatchObject({ filename: "n".repeat(120), fileType: "file" });
   });
 
+  it("does not report a truncated long extension as the file type", async () => {
+    const file = await readDingTalkOutboundFile(
+      await write("data.bin", new Uint8Array([1])),
+      `${"a".repeat(110)}.${"b".repeat(20)}`,
+    );
+    expect(file).toMatchObject({ filename: `${"a".repeat(110)}.${"b".repeat(9)}`, fileType: "file", kind: "file" });
+
+    const longestType = await readDingTalkOutboundFile(
+      await write("data.bin", new Uint8Array([1])),
+      `${"a".repeat(130)}.abcdefghijklmnop`,
+    );
+    expect(longestType).toMatchObject({ filename: `${"a".repeat(103)}.abcdefghijklmnop`, fileType: "abcdefghijklmnop" });
+  });
+
+  it("keeps the extension intact when shortening around surrogate pairs and trailing dots", async () => {
+    const mixed = await readDingTalkOutboundFile(await write("clip.mp4", mp4Bytes(600, 1_200)), `a${"😀".repeat(130)}.mp4`);
+    expect(mixed).toMatchObject({ filename: `a${"😀".repeat(115)}.mp4`, fileType: "mp4", kind: "video" });
+
+    const archive = await readDingTalkOutboundFile(await write("data.bin", new Uint8Array([1])), `${"a".repeat(116)}.tar.gz`);
+    expect(archive).toMatchObject({ filename: `${"a".repeat(116)}.gz`, fileType: "gz", kind: "file" });
+  });
+
   it.each([
     ["NOT_FOUND", async () => path.join(dir, "missing.txt")],
     ["NOT_FOUND", async () => dir],
