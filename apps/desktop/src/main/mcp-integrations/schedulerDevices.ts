@@ -155,7 +155,7 @@ export function createSchedulerRemoteDeps(deps: {
           if (input?.prTrigger !== undefined && !supported?.supportsSchedulePrTrigger) {
             return { ok: false, code: 'REMOTE_UNSUPPORTED', message: '目标电脑需要更新才能设置 PR 触发条件' };
           }
-          if (needsWebhook && supported?.supportsScheduleWebhookTrigger !== true) {
+          if (needsWebhook && !pluginEvents && supported?.supportsScheduleWebhookTrigger !== true) {
             return { ok: false, code: 'REMOTE_UNSUPPORTED', message: '目标电脑的版本不支持 Webhook 触发，请先更新目标电脑' };
           }
           if (pluginEvents && supported?.supportsSchedulePluginEventTrigger !== true) {

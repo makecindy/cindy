@@ -188,6 +188,29 @@ describe('desktop scheduler cross-device transport', () => {
       .toEqual(['maker:get-capabilities', ...(ok ? ['maker:schedule:update'] : [])]);
   });
 
+  it('allows plugin event triggers on a target that supports plugin events without generic webhooks', async () => {
+    const s = setup();
+    s.invoke.mockImplementation(async (_device, channel) => ({ ok: true, result:
+      channel === 'maker:get-capabilities' ? {
+        supportsRemoteScheduleDirectoryCheck: true,
+        supportsSchedulePluginEventTrigger: true,
+        supportsScheduleWebhookMaxRuns: true,
+      } : { id: 's1' },
+    }));
+    const patch = {
+      webhookTrigger: {
+        source: { preset: 'plugin', sources: [{ plugin: 'public/chat' }] },
+        maxRuns: 5,
+      },
+    };
+    expect((await s.remote.invoke('mac', 'create', [patch])).ok).toBe(true);
+    expect((await s.remote.invoke('mac', 'update', ['s1', patch])).ok).toBe(true);
+    expect(s.invoke.mock.calls.map(([, channel]) => channel)).toEqual([
+      'maker:get-capabilities', 'maker:schedule:create',
+      'maker:get-capabilities', 'maker:schedule:update',
+    ]);
+  });
+
   it.each([
     { op: 'create' as const, maxRuns: 5, supported: true, ok: true },
     { op: 'create' as const, maxRuns: 5, supported: false, ok: false },
