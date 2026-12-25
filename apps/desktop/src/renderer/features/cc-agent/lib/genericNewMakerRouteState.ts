@@ -53,6 +53,7 @@ export function makeGenericNewMakerRouteState(
       dialogueTargetRequest: {
         ...state.dialogueTargetRequest,
         preserveWorkspaceIfSameDevice: true,
+        keepSelectedModel: true,
       },
     };
   }

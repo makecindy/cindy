@@ -3368,6 +3368,39 @@ describe('remote engine is a window-local choice', () => {
   });
 });
 
+describe('applyLocalBuiltinDraftRoute', () => {
+  it('leaves the remote computer and selects the local source even while its engine is being followed', () => {
+    draftStore.patchDraft({
+      deviceLinkDeviceId: 'desk-9',
+      deviceLinkDeviceName: 'Lab Mac',
+      workingDir: '/remote/repo',
+      agentDeviceId: 'desk-2',
+      agentDeviceName: 'Office Mac',
+    });
+    engineFollow.nextRemoteDraftEngine({
+      ownerId: null, deviceId: 'desk-9', currentVendor: draftStore.getDraft().vendor,
+      defaultsReady: false, selectedAgentKind: undefined,
+    });
+
+    draftStore.applyLocalBuiltinDraftRoute('codex', { model: 'gpt-6.2-sol', providerId: 'openai' });
+
+    const draft = draftStore.getDraft();
+    expect(draft).toMatchObject({
+      vendor: 'codex',
+      deviceLinkDeviceId: null,
+      deviceLinkDeviceName: null,
+      workingDir: null,
+      agentDeviceId: null,
+      agentDeviceName: null,
+    });
+    expect(draft.lastByVendor.codex).toMatchObject({ model: 'gpt-6.2-sol', providerId: 'openai' });
+    expect(draftStore.isDraftSourcePinned(draft)).toBe(true);
+    expect(draftStore.consumePendingLocalPluginEngineNavigation()).toBe(true);
+    draftStore.__reloadForTest();
+    expect(draftStore.getDraft().vendor).toBe('codex');
+  });
+});
+
 describe('applyPluginEngineDraftRoute', () => {
   it('selects draft.pluginEngine, routes off remote/SSH locations, leaves cc prefs untouched, and clears mutually exclusive selections', () => {
     draftStore.patchVendorPrefs('cc', { model: 'claude-opus-5', providerId: 'anthropic', effort: 'high' });
