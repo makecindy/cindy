@@ -140,3 +140,24 @@ it.each([true, false])('offers shared resume recovery and respects acceptance=%s
   })); });
   expect(h.result.current.modelPickerRequest).toBe(accepted ? 1 : 0);
 });
+
+it('allocates monotonic nonces from openModelPicker without colliding with dialog consent', async () => {
+  const h = await setup();
+  await screen.findByText(en.sharedTaskRecovery.title);
+  let manualFirst = 0;
+  await act(async () => {
+    manualFirst = h.result.current.openModelPicker();
+  });
+  expect(manualFirst).toBe(1);
+  expect(h.result.current.modelPickerRequest).toBe(1);
+  await act(async () => h.result.current.consumeModelPickerRequest(manualFirst));
+  expect(h.result.current.modelPickerRequest).toBe(0);
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: en.sharedTaskRecovery.choose })); });
+  await waitFor(() => expect(h.result.current.modelPickerRequest).toBe(2));
+  let manualSecond = 0;
+  await act(async () => {
+    manualSecond = h.result.current.openModelPicker();
+  });
+  expect(manualSecond).toBe(3);
+  expect(h.result.current.modelPickerRequest).toBe(3);
+});

@@ -1520,7 +1520,7 @@ function UnifiedModelPanelContent({
                 modelId: resolved.row.id,
                 ...(resolved.engine.deviceId ? { deviceId: resolved.engine.deviceId } : {}),
               };
-              const applyEffort = pluginEngines.onSelectEffort ?? pluginEngines.onSelect;
+              const applyEffort = pluginEngines.onSelectEffort ?? pluginEngines.onSelectConfigure ?? pluginEngines.onSelect;
               if (live) {
                 try {
                   const res = applyEffort({ ...selectionBase, effort: nextEffort });
@@ -2243,7 +2243,11 @@ function UnifiedModelPanelContent({
         (pluginEngines.active.deviceId ?? null) === (engine.deviceId ?? null);
       const byokEffort = boundByokPluginEffort(engine, provider, routedModelId, active ? pluginEngines.active?.effort : undefined);
       const choose = (effort: PluginEngineEffort | null, effortOnly = false) => runExternal(async () => {
-        const apply = effortOnly && active ? pluginEngines.onSelectEffort ?? pluginEngines.onSelect : pluginEngines.onSelect;
+        const apply = effortOnly
+          ? (active
+              ? (pluginEngines.onSelectEffort ?? pluginEngines.onSelectConfigure ?? pluginEngines.onSelect)
+              : (pluginEngines.onSelectConfigure ?? pluginEngines.onSelect))
+          : pluginEngines.onSelect;
         const result = await apply({
           providerId: routedProviderId,
           modelId: routedModelId,

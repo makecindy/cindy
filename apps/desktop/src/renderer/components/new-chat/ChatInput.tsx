@@ -606,8 +606,14 @@ interface ChatInputProps {
   modelPickerOnly?: boolean;
   modelPickerRequest?: number;
   onModelPickerRequestConsumed?: (nonce: number) => void;
-  onModelPickerIdleClose?: () => void;
-  onModelPickerSelectionApplied?: (options?: { expectedSwitchRevision?: number }) => void | Promise<void>;
+  onModelPickerIdleClose?: (info?: {
+    hasPendingSelection?: boolean;
+    requestNonce?: number;
+  }) => void;
+  onModelPickerSelectionApplied?: (options: {
+    requestNonce: number;
+    expectedSwitchRevision?: number;
+  }) => void | Promise<void>;
   onSend: (
     message: string,
     model: string,
@@ -7291,19 +7297,9 @@ export function ChatInput({
   const performAgentSwitchRef = useRef(performAgentSwitch);
   performAgentSwitchRef.current = performAgentSwitch;
 
-  const intentTargetAgent = agentSwitchIntent?.target ?? null;
-  const sessionEngineFilter = useMemo(() => {
-    if (!unifiedModelPanelEnabled) return undefined;
-    if (!sessionId || !vendorKey || remoteHostId || !sessionAgentSwitchSupported) return undefined;
-    const currentAgent = runtimeAgentKind ?? vendorKeyToAgentKind(vendorKey);
-    if (!currentAgent) return undefined;
-    return {
-      currentAgent,
-      runtimeAgent: runtimeAgentKind ?? undefined,
-      ...(intentTargetAgent && intentTargetAgent !== currentAgent
-        ? { pendingTarget: intentTargetAgent }
-        : {}),
-      onCrossEngineSelect: async ({
+  const performCrossEngineSelect = useCallback(
+    async (
+      {
         providerId,
         modelId,
         targetAgent,
@@ -7317,32 +7313,53 @@ export function ChatInput({
         effort: Effort | '';
         fast?: boolean | 'ultrafast';
         favoriteUid?: string | null;
-      }): Promise<boolean> => {
-        const applied = await performAgentSwitchRef.current(
-          targetAgent,
-          modelId,
-          providerId,
-          effort || fast !== undefined
-            ? {
-                ...(effort ? { effort } : {}),
-                ...(fast !== undefined ? { fastMode: fast } : {}),
-              }
-            : undefined,
-        );
-        if (applied) {
-          setSessionFavoriteAnchor(
-            favoriteUid
-              ? {
-                  uid: favoriteUid,
-                  wireModelId: modelId,
-                  engine: agentKindToVendor(targetAgent),
-                  providerId,
-                }
-              : null,
-          );
-        }
-        return applied;
       },
+      onSwitchStaged?: (revision: number) => void,
+    ): Promise<boolean> => {
+      const overrides = effort || fast !== undefined || onSwitchStaged
+        ? {
+            ...(effort ? { effort } : {}),
+            ...(fast !== undefined ? { fastMode: fast } : {}),
+            ...(onSwitchStaged ? { onSwitchStaged } : {}),
+          }
+        : undefined;
+      const applied = await performAgentSwitchRef.current(
+        targetAgent,
+        modelId,
+        providerId,
+        overrides,
+      );
+      if (applied) {
+        setSessionFavoriteAnchor(
+          favoriteUid
+            ? {
+                uid: favoriteUid,
+                wireModelId: modelId,
+                engine: agentKindToVendor(targetAgent),
+                providerId,
+              }
+            : null,
+        );
+      }
+      return applied;
+    },
+    [setSessionFavoriteAnchor],
+  );
+
+  const intentTargetAgent = agentSwitchIntent?.target ?? null;
+  const sessionEngineFilter = useMemo(() => {
+    if (!unifiedModelPanelEnabled) return undefined;
+    if (!sessionId || !vendorKey || remoteHostId || !sessionAgentSwitchSupported) return undefined;
+    const currentAgent = runtimeAgentKind ?? vendorKeyToAgentKind(vendorKey);
+    if (!currentAgent) return undefined;
+    return {
+      currentAgent,
+      runtimeAgent: runtimeAgentKind ?? undefined,
+      ...(intentTargetAgent && intentTargetAgent !== currentAgent
+        ? { pendingTarget: intentTargetAgent }
+        : {}),
+      onCrossEngineSelect: (args: Parameters<typeof performCrossEngineSelect>[0]) =>
+        performCrossEngineSelect(args),
     };
   }, [
     unifiedModelPanelEnabled,
@@ -7352,7 +7369,7 @@ export function ChatInput({
     remoteHostId,
     runtimeAgentKind,
     sessionAgentSwitchSupported,
-    setSessionFavoriteAnchor,
+    performCrossEngineSelect,
   ]);
 
   const sessionRemoteAgentOptions = useMemo<RemoteAgentSelectorOptions | undefined>(() => {
@@ -8829,42 +8846,145 @@ export function ChatInput({
   const planModeIndicatorDisabled =
     runtimeControlsDisabled || sendDispatchInFlight || waitingForFolders || voiceBusyOnCurrentComposer;
 
-  const notifyModelPickerSelectionApplied = useCallback((expectedSwitchRevision?: number) => {
-    if (!modelPickerOnly || !onModelPickerSelectionApplied) return;
-    void Promise.resolve(onModelPickerSelectionApplied(
-      expectedSwitchRevision === undefined ? undefined : { expectedSwitchRevision },
-    )).catch((error) => {
-      log.warn('model picker recovery failed:', error instanceof Error ? error.message : String(error));
+  const activeModelPickerRequestRef = useRef<{ sessionId: string | null; nonce: number } | null>(null);
+  const inFlightModelPickerSelectionsRef = useRef(0);
+  useEffect(() => {
+    const targetSessionId = sessionId ?? null;
+    if (activeModelPickerRequestRef.current?.sessionId !== targetSessionId) {
+      activeModelPickerRequestRef.current = null;
+    }
+    if (modelPickerRequest) {
+      activeModelPickerRequestRef.current = { sessionId: targetSessionId, nonce: modelPickerRequest };
+    }
+  }, [sessionId, modelPickerRequest]);
+
+  const handleModelPickerIdleClose = useCallback(() => {
+    const closedRequest = activeModelPickerRequestRef.current;
+    const requestNonce = closedRequest?.sessionId === (sessionId ?? null)
+      ? closedRequest.nonce
+      : undefined;
+    activeModelPickerRequestRef.current = null;
+    onModelPickerIdleClose?.({
+      hasPendingSelection: inFlightModelPickerSelectionsRef.current > 0,
+      ...(requestNonce === undefined ? {} : { requestNonce }),
     });
-  }, [modelPickerOnly, onModelPickerSelectionApplied]);
-  const handleModelPickerModelChange = useCallback(async (newModelId: string) => {
-    let expectedSwitchRevision: number | undefined;
-    const applied = await handleModelChange(newModelId, undefined, (revision) => {
-      expectedSwitchRevision = revision;
-    });
-    if (applied !== false) notifyModelPickerSelectionApplied(expectedSwitchRevision);
-    return applied;
-  }, [handleModelChange, notifyModelPickerSelectionApplied]);
-  const handleModelPickerProviderChange = useCallback(async (
-    newProviderId: string | null,
-    reconciledModelId?: string,
-    reconciledEffort?: Effort,
-    reconciledFast?: boolean | 'ultrafast',
+  }, [onModelPickerIdleClose, sessionId]);
+
+  const notifyModelPickerSelectionApplied = useCallback((
+    requestNonce: number,
+    expectedSwitchRevision?: number,
   ) => {
+    if (!onModelPickerSelectionApplied) return;
+    void Promise.resolve(onModelPickerSelectionApplied({
+      requestNonce,
+      ...(expectedSwitchRevision === undefined ? {} : { expectedSwitchRevision }),
+    })).catch((error) => {
+      log.warn('model picker recovery failed', error);
+    });
+  }, [onModelPickerSelectionApplied]);
+
+  const runModelPickerSelection = useCallback(async <T,>(
+    apply: (onSwitchStaged?: (revision: number) => void) => T | Promise<T>,
+  ): Promise<T> => {
+    const activeRequest = activeModelPickerRequestRef.current;
+    const targetSessionId = sessionId ?? null;
+    const requestNonce = onModelPickerSelectionApplied
+      && activeRequest
+      && activeRequest.sessionId === targetSessionId
+      ? activeRequest.nonce
+      : undefined;
+    if (requestNonce === undefined) {
+      return apply(undefined);
+    }
     let expectedSwitchRevision: number | undefined;
-    const applied = await handleProviderChange(
-      newProviderId,
-      reconciledModelId,
-      reconciledEffort,
-      undefined,
-      reconciledFast,
-      (revision) => {
+    inFlightModelPickerSelectionsRef.current += 1;
+    try {
+      const applied = await apply((revision) => {
         expectedSwitchRevision = revision;
-      },
-    );
-    if (applied !== false) notifyModelPickerSelectionApplied(expectedSwitchRevision);
-    return applied;
-  }, [handleProviderChange, notifyModelPickerSelectionApplied]);
+      });
+      if (applied !== false) {
+        if (activeModelPickerRequestRef.current?.nonce === requestNonce) {
+          activeModelPickerRequestRef.current = null;
+        }
+        notifyModelPickerSelectionApplied(requestNonce, expectedSwitchRevision);
+      }
+      return applied;
+    } finally {
+      inFlightModelPickerSelectionsRef.current -= 1;
+    }
+  }, [notifyModelPickerSelectionApplied, onModelPickerSelectionApplied, sessionId]);
+
+  const handleModelPickerModelChange = useCallback(
+    (newModelId: string) =>
+      runModelPickerSelection((onSwitchStaged) =>
+        onSwitchStaged
+          ? handleModelChange(newModelId, undefined, onSwitchStaged)
+          : handleModelChange(newModelId),
+      ),
+    [handleModelChange, runModelPickerSelection],
+  );
+  const handleModelPickerProviderChange = useCallback(
+    (
+      providerId: string | null,
+      modelId?: string,
+      effort?: Effort,
+      fast?: boolean | 'ultrafast',
+    ) =>
+      runModelPickerSelection((onSwitchStaged) =>
+        onSwitchStaged
+          ? handleProviderChange(providerId, modelId, effort, undefined, fast, onSwitchStaged)
+          : handleProviderChange(providerId, modelId, effort, undefined, fast),
+      ),
+    [handleProviderChange, runModelPickerSelection],
+  );
+  const handleModelPickerProviderConfigure = useCallback(
+    (
+      providerId: string | null,
+      modelId?: string,
+      effort?: Effort,
+      fast?: boolean | 'ultrafast',
+    ) => handleProviderChange(providerId, modelId, effort, undefined, fast),
+    [handleProviderChange],
+  );
+  const modelPickerSessionEngineFilter = useMemo(() => {
+    if (!sessionEngineFilter) return undefined;
+    return {
+      ...sessionEngineFilter,
+      onCrossEngineSelect: (args: Parameters<typeof performCrossEngineSelect>[0]) =>
+        runModelPickerSelection((onSwitchStaged) => performCrossEngineSelect(args, onSwitchStaged)),
+      onCrossEngineConfigure: (args: Parameters<typeof performCrossEngineSelect>[0]) =>
+        performCrossEngineSelect(args),
+    };
+  }, [performCrossEngineSelect, runModelPickerSelection, sessionEngineFilter]);
+  const handleModelPickerAgentSwitch = useCallback<typeof performAgentSwitch>(
+    (targetAgent, targetModel, targetProviderId, overrides) =>
+      runModelPickerSelection((onSwitchStaged) =>
+        onSwitchStaged
+          ? performAgentSwitch(targetAgent, targetModel, targetProviderId, {
+              ...overrides,
+              onSwitchStaged: (revision) => {
+                overrides?.onSwitchStaged?.(revision);
+                onSwitchStaged(revision);
+              },
+            })
+          : performAgentSwitch(targetAgent, targetModel, targetProviderId, overrides),
+      ),
+    [performAgentSwitch, runModelPickerSelection],
+  );
+  const modelPickerPluginEngines = useMemo(() => {
+    if (!pluginEngines) return undefined;
+    return {
+      ...pluginEngines,
+      onSelect: (selection: Parameters<typeof pluginEngines.onSelect>[0]) =>
+        runModelPickerSelection(async (onSwitchStaged) =>
+          (await (onSwitchStaged
+            ? pluginEngines.onSelect(selection, { onSwitchStaged })
+            : pluginEngines.onSelect(selection))) !== false,
+        ),
+      onSelectConfigure: (selection: Parameters<typeof pluginEngines.onSelect>[0]) =>
+        pluginEngines.onSelect(selection),
+    };
+  }, [pluginEngines, runModelPickerSelection]);
   const modelSelector = !hideRuntimeControls && !sessionModelLoading && (
     <ModelSelector
       purpose="chat"
@@ -8878,11 +8998,12 @@ export function ChatInput({
           : undefined
       }
       onOpenRequestConsumed={onModelPickerRequestConsumed}
-      onPickerIdleClose={onModelPickerIdleClose}
+      onPickerIdleClose={handleModelPickerIdleClose}
       sshCodex={sshCodexCatalog}
       modelId={activeModel}
       effort={activeEffort}
-      onModelChange={modelPickerOnly ? handleModelPickerModelChange : handleModelChange}
+      onModelChange={handleModelPickerModelChange}
+      onModelConfigure={handleModelChange}
       onEffortChange={handleEffortChange}
       showEffortShortcut={deviceLinkDeviceId !== undefined && !noConnectedSource}
       fastMode={composerSelection.display.fastMode}
@@ -8974,7 +9095,7 @@ export function ChatInput({
           }
         : {})}
       unifiedAgents={effectiveUnifiedAgents}
-      sessionEngineFilter={sessionEngineFilter}
+      sessionEngineFilter={modelPickerSessionEngineFilter}
       onUnifiedSelect={
         !sessionId && unifiedPanelActive && onUnifiedDraftSelect
           ? handleUnifiedDraftSelect
@@ -8983,8 +9104,8 @@ export function ChatInput({
       {...(!sessionId && unifiedPanelActive && pluginModels ? { pluginModels } : {})}
       {...(unifiedPanelActive && modelGroups ? { modelGroups } : {})}
       readModelGroupDevices={unifiedPanelActive ? readModelGroupDevices : undefined}
-      {...(unifiedPanelActive && pluginEngines && (!sessionId || sessionAgentSwitchSupported)
-        ? { pluginEngines } : {})}
+      {...(unifiedPanelActive && modelPickerPluginEngines && (!sessionId || sessionAgentSwitchSupported)
+        ? { pluginEngines: modelPickerPluginEngines } : {})}
       {...(pluginEngineSession && !agentSwitchIntent ? { pluginEngineSession } : {})}
       {...(sharedGuest && sharedRemoteModelDisplay?.modelName && !pluginEngineSession && !agentSwitchIntent
         ? {
@@ -9012,7 +9133,7 @@ export function ChatInput({
         sessionAgentSwitchSupported
           ? {
               currentVendor: vendorKey,
-              onSwitch: performAgentSwitch,
+              onSwitch: handleModelPickerAgentSwitch,
             }
           : undefined
       }
@@ -9047,10 +9168,8 @@ export function ChatInput({
       actualRoute={!!sessionId}
       subscriptionTaskId={sessionId ?? undefined}
       taskStarted={taskStarted}
-      onProviderChange={modelPickerOnly
-        ? (providerId, modelId, effort, fast) => handleModelPickerProviderChange(providerId, modelId, effort, fast)
-        : (providerId, modelId, effort, fast) => handleProviderChange(providerId, modelId, effort, undefined, fast)
-      }
+      onProviderChange={handleModelPickerProviderChange}
+      onProviderConfigure={handleModelPickerProviderConfigure}
       onNavigateToProviders={handleNavigateToProviders}
       onReconnectSource={handleReconnectSource}
       switching={remoteSwitchInFlight}

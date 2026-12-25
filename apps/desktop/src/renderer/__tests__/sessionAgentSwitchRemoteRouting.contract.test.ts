@@ -280,16 +280,20 @@ describe('ChatInput 的入口门控与调用路由', () => {
   });
 
   it('统一面板的跨引擎回调 await 并透传事务结果,不再返回「确认框过了」', () => {
-    const start = source.indexOf('const sessionEngineFilter = useMemo(');
-    expect(start).toBeGreaterThan(-1);
-    const body = source.slice(start, source.indexOf('}, [', start));
-    expect(body).toContain('runtimeAgent: runtimeAgentKind ?? undefined,');
-    expect(body).toContain('const applied = await performAgentSwitchRef.current(');
-    expect(body).toContain('return applied;');
-    expect(body).not.toContain('void performAgentSwitchRef.current(');
-    expect(body).not.toContain('return true;');
-    expect(body).toContain('if (applied) {');
-    expect(body).toContain('setSessionFavoriteAnchor(');
+    const helperStart = source.indexOf('const performCrossEngineSelect = useCallback(');
+    expect(helperStart).toBeGreaterThan(-1);
+    const filterStart = source.indexOf('const sessionEngineFilter = useMemo(', helperStart);
+    expect(filterStart).toBeGreaterThan(-1);
+    const helperBody = source.slice(helperStart, filterStart);
+    const filterBody = source.slice(filterStart, source.indexOf('}, [', filterStart));
+    expect(filterBody).toContain('runtimeAgent: runtimeAgentKind ?? undefined,');
+    expect(filterBody).toContain('performCrossEngineSelect(args)');
+    expect(helperBody).toContain('const applied = await performAgentSwitchRef.current(');
+    expect(helperBody).toContain('return applied;');
+    expect(helperBody).not.toContain('void performAgentSwitchRef.current(');
+    expect(helperBody).not.toContain('return true;');
+    expect(helperBody).toContain('if (applied) {');
+    expect(helperBody).toContain('setSessionFavoriteAnchor(');
   });
 
   it('ack 判定带上「当前权威值就是本次登记那一份」,意图期改选一律 await 并透传结果', () => {
@@ -332,7 +336,10 @@ describe('ChatInput 的入口门控与调用路由', () => {
     expect(selectorSource).not.toContain('(open && !disabled) || keepOpenForAgentSwitch');
     expect(selectorSource).toContain('setOpenWithoutAutoRefresh(configuring || applied === false)');
     expect(selectorSource).toContain(
-      "onProviderChange(args.providerId, args.wireModelId, args.effort ?? '', args.config.fast)",
+      'args.dismiss === false ? (onProviderConfigure ?? onProviderChange) : onProviderChange;',
+    );
+    expect(selectorSource).toContain(
+      "providerWriter(args.providerId, args.wireModelId, args.effort ?? '', args.config.fast)",
     );
   });
 

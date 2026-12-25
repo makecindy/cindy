@@ -680,7 +680,10 @@ export function useModelSelectorSmartRouting<TUnifiedSelect extends {
       active,
       running: mapSelection(pluginEngines.running ?? null),
       onSelect: wrapPluginSelect(pluginEngines.onSelect),
-      ...(pluginEngines.onSelectEffort ? { onSelectEffort: wrapPluginSelect(activeSourceRoute || customRouteActive ? pluginEngines.onSelect : pluginEngines.onSelectEffort, pluginEngines.onSelectEffort, true) } : {}),
+      ...(pluginEngines.onSelectConfigure
+        ? { onSelectConfigure: wrapPluginSelect(pluginEngines.onSelectConfigure, pluginEngines.onSelectConfigure, true) }
+        : {}),
+      ...(pluginEngines.onSelectEffort ? { onSelectEffort: wrapPluginSelect(activeSourceRoute || customRouteActive ? (pluginEngines.onSelectConfigure ?? pluginEngines.onSelect) : pluginEngines.onSelectEffort, pluginEngines.onSelectEffort, true) } : {}),
     };
   }, [
     pluginEngines,
