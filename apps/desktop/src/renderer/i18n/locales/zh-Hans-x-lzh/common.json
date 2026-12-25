@@ -13669,6 +13669,14 @@
         "unified": "合观",
         "split": "并列"
       },
+      "addComment": "加批注",
+      "removeComment": "删批注",
+      "oldSide": "旧本",
+      "newSide": "新本",
+      "requestChanges": "请依下列批注修订代码。",
+      "commentFailed": "批注未达，请查任务再试。",
+      "clearComments": "发后清空",
+      "sendComments": "发送批注",
       "noNewlineAtEof": "\\ 卷末无换行符",
       "commitMenu": {
         "loading": "方载提交…",

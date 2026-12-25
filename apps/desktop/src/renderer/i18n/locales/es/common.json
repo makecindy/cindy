@@ -13843,6 +13843,14 @@
         "unified": "Unificado",
         "split": "Dividido"
       },
+      "addComment": "Añadir comentario",
+      "removeComment": "Eliminar comentario",
+      "oldSide": "Anterior",
+      "newSide": "Nuevo",
+      "requestChanges": "Modifica el código según los siguientes comentarios.",
+      "commentFailed": "Error al enviar. Comprueba la tarea e inténtalo de nuevo.",
+      "clearComments": "Borrar tras enviar",
+      "sendComments": "Enviar comentarios",
       "noNewlineAtEof": "\\ Sin salto de línea al final del archivo",
       "commitMenu": {
         "loading": "Cargando commits…",

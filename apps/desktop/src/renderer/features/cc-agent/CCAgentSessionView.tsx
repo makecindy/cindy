@@ -3,6 +3,7 @@ import { SessionHistorySearch } from './SessionHistorySearch';
 import { isAcpInlineMediaLimit } from '../../../shared/inputError';
 import { manualQueueMergeRunLengths } from '../../../shared/manualQueueMerge';
 import { queueDispatchRow } from '../../../shared/agentInputQueue';
+import { sendReviewMessage, useReviewSender } from '../right-sidebar/plugins/review/reviewSender';
 import { SessionRightSidebarRegistration } from './SessionRightSidebarRegistration';
 import { isSameAcpModelRoute } from '@cindy/maker-shared/model-route';
 import { useInCompanionSplitPane, useSplitPaneFocus } from '@/features/cc-agent/splitPaneFocus';
@@ -5185,6 +5186,8 @@ function CCAgentSessionContent({
         managedSourceRecovery?: boolean;
         literalText?: boolean;
         independent?: boolean;
+        onRemoteAccepted?: () => void;
+        onRemoteInputRejected?: () => void;
         beforeEnqueue?: () => Promise<boolean>;
         onInputCreated?: (clientId: string) => void;
         builtInSkillIntent?: BuiltInSkillDraftIntent;
@@ -5581,6 +5584,8 @@ function CCAgentSessionContent({
       const callerBeforeEnqueue = opts?.beforeEnqueue;
       const sendOptions = {
         ...(replyQuote ? { replyQuote } : {}),
+        ...(opts?.onRemoteAccepted ? { onRemoteAccepted: opts.onRemoteAccepted } : {}),
+        ...(opts?.onRemoteInputRejected ? { onRemoteInputRejected: opts.onRemoteInputRejected } : {}),
         beforeEnqueue: vendorAuthBeforeEnqueue || recordRebalance ? async () => {
           if (vendorAuthBeforeEnqueue && !(await vendorAuthBeforeEnqueue())) return false;
           if (callerBeforeEnqueue && !(await callerBeforeEnqueue())) return false;
@@ -7382,6 +7387,26 @@ function CCAgentSessionContent({
     </BotChatQuoteProvider>
     </OrcaTeamCardActionsContext.Provider>
   );
+
+  const allowReviewSend = ownsRoute && viewVisible && sessionId && session?.id === sessionId &&
+    session.workingDir && !readOnly && !isSharedTaskPeer(rightSidebarDeviceLinkDeviceId ?? '') &&
+    !remoteWritesBlocked && !remoteHandoffPreparing && !sessionHandoffPreparing && !awaitingSessionCreation &&
+    !worktreePreparing && !creationFailed && !deferredCreationSend && !activeQueueComposerEdit &&
+    !composerBlocked && !takeoverMask && !remoteMakeCards.blocked && !cindyMakeInputLocked &&
+    !shareSelectionActive && session.source !== 'review';
+  useReviewSender(sessionId ?? '', rightSidebarDeviceLinkDeviceId ?? null, allowReviewSend && session
+    ? async (text, current) => {
+      const device = rightSidebarDeviceLinkDeviceId ?? null;
+      const beforeEnqueue = async () => current() && (getStickySessionDeviceId(session.id) ?? null) === device;
+      if (!await beforeEnqueue()) return false;
+      return sendReviewMessage(!!device, receipt => handleSend(
+        text, session.model, session.effort as Effort, session.permissionMode as PermissionMode,
+        undefined, undefined, {
+          literalText: true, independent: true, slashCommandRanges: [], beforeEnqueue,
+          providerId: session.providerId, ...receipt,
+        },
+      ));
+    } : null);
 
   const quickSend = useMemo<SessionQuickSend>(() => ({
     send: async (text, options) => {
