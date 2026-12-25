@@ -7201,6 +7201,7 @@ function getGhostConnectionManager(): GhostConnectionManager {
     ghostConnectionManagerSingleton = new GhostConnectionManager({
       vault: {
         read: (ghostId, storageKey) => readGhostSecret(ghostId, storageKey),
+        readStrict: (ghostId, storageKey) => readGhostSecretStrict(ghostId, storageKey),
         store: (ghostId, storageKey, value) => storeGhostSecret(ghostId, storageKey, value),
         remove: (ghostId, storageKey) => removeGhostSecret(ghostId, storageKey),
         readTail: (ghostId, storageKey) => readGhostSecretTail(ghostId, storageKey),

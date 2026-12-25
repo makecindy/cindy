@@ -858,6 +858,17 @@ describe('direct Chat Server client', () => {
     expect(request.mock.calls.map(call => call[0])).toEqual(['/conversations?limit=100', `/conversations?limit=100&after=${id(100)}`]);
     expect(chatRoomRow(groups[0]).host.deviceId).toBe('');
   });
+  it('rejects a cyclic group list instead of paging forever', async () => {
+    const first = Array.from({ length: 100 }, (_, n) => room(n + 1));
+    const second = Array.from({ length: 100 }, (_, n) => room(101 + n));
+    let reads = 0;
+    const request = vi.fn(async () => {
+      if (++reads > 5) throw new Error('CHAT_LIST_PAGE_LOOP');
+      return reads % 2 ? first : second;
+    });
+    await expect(createChatServerClient(request as never).list()).rejects.toThrow('INVALID_CHAT_PAGE');
+    expect(reads).toBe(3);
+  });
   it('keeps empty success distinct from denied/failed list reads', async () => {
     const request = vi.fn().mockResolvedValueOnce([]).mockRejectedValueOnce(Object.assign(new Error('FORBIDDEN'), { status: 403 }));
     const client = createChatServerClient(request);
