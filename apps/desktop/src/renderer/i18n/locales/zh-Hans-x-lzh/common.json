@@ -3506,6 +3506,10 @@
       "storage": {
         "dialogueDirectoryTitle": "言谈工作区",
         "dialogueDirectoryDescription": "仅用于新开差事，旧卷仍居原处。",
+        "engineRoot": "Claude Code 与 Codex 下载之所",
+        "engineRootHint": "重启乃效，旧档不移。",
+        "engineRootUnavailable": "引擎或其目录未能核验。请重接磁盘，或于「设置 → 关于」易其目录，再启应用。",
+        "engineRootError": "此处不可用，请择可写之空目录。",
         "projectsRootTitle": "新案存放处",
         "projectsRootInferred": "荐",
         "projectsRootDefault": "常例",

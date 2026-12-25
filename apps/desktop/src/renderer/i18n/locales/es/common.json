@@ -3592,6 +3592,10 @@
       "storage": {
         "dialogueDirectoryTitle": "Espacio de conversación",
         "dialogueDirectoryDescription": "Solo para nuevas tareas. Los archivos existentes permanecen donde están.",
+        "engineRoot": "Carpeta de descarga de Claude Code y Codex",
+        "engineRootHint": "Los cambios se aplican al reiniciar. Los archivos existentes no se mueven.",
+        "engineRootUnavailable": "No se puede verificar el motor o su carpeta. Vuelve a conectar la unidad o cambia la carpeta en Ajustes → Acerca de y reinicia la aplicación.",
+        "engineRootError": "No se puede usar esta carpeta. Elige una carpeta vacía con permiso de escritura.",
         "projectsRootTitle": "Ubicación de nuevos proyectos",
         "projectsRootInferred": "Sugerida",
         "projectsRootDefault": "Predeterminada",

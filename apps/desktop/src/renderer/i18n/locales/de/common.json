@@ -3544,6 +3544,10 @@
       "storage": {
         "dialogueDirectoryTitle": "Chat-Arbeitsbereich",
         "dialogueDirectoryDescription": "Nur für neue Aufgaben. Vorhandene Dateien bleiben an ihrem bisherigen Speicherort.",
+        "engineRoot": "Downloadordner für Claude Code und Codex",
+        "engineRootHint": "Änderungen gelten nach dem Neustart. Vorhandene Dateien bleiben am bisherigen Ort.",
+        "engineRootUnavailable": "Die Engine oder ihr Ordner kann nicht überprüft werden. Verbinde das Laufwerk erneut oder ändere den Ordner unter Einstellungen → Info und starte die App neu.",
+        "engineRootError": "Dieser Ordner ist nicht verfügbar. Wähle einen leeren, beschreibbaren Ordner.",
         "projectsRootTitle": "Speicherort für neue Projekte",
         "projectsRootInferred": "Vorgeschlagen",
         "projectsRootDefault": "Standard",

@@ -3592,6 +3592,10 @@
       "storage": {
         "dialogueDirectoryTitle": "Espaço de trabalho da conversa",
         "dialogueDirectoryDescription": "Apenas para novas tarefas. Os ficheiros existentes permanecem onde estão.",
+        "engineRoot": "Pasta de transferência do Claude Code e do Codex",
+        "engineRootHint": "As alterações aplicam-se após reiniciar. Os ficheiros existentes não são movidos.",
+        "engineRootUnavailable": "Não foi possível verificar o motor ou a pasta. Volte a ligar a unidade ou altere a pasta em Definições → Sobre e reinicie a aplicação.",
+        "engineRootError": "Não é possível usar esta pasta. Escolha uma pasta vazia com permissão de escrita.",
         "projectsRootTitle": "Localização de novos projetos",
         "projectsRootInferred": "Sugerida",
         "projectsRootDefault": "Predefinida",

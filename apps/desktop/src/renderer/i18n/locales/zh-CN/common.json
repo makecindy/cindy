@@ -3506,6 +3506,10 @@
       "storage": {
         "dialogueDirectoryTitle": "对话工作区",
         "dialogueDirectoryDescription": "仅用于新建任务，已有文件保持原位置。",
+        "engineRoot": "Claude Code 和 Codex 下载目录",
+        "engineRootHint": "重启后生效，已有文件留在原处。",
+        "engineRootUnavailable": "无法验证引擎或其目录。请重新连接磁盘，或在「设置 → 关于」更换目录，然后重启应用。",
+        "engineRootError": "无法使用此目录，请选择可写的空目录。",
         "projectsRootTitle": "新项目存放位置",
         "projectsRootInferred": "推荐",
         "projectsRootDefault": "默认",
