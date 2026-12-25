@@ -274,6 +274,21 @@ describe('useMobileLocalAttachments abandonment on scope change', () => {
     expect(watch()).toBe(true);
   });
 
+  it('does not block a voice send when the paste that was already waiting lands after the placeholder timed out', async () => {
+    vi.useFakeTimers();
+    try {
+      const harness = mount('session-a');
+      act(() => harness.latest().beginPastePlaceholders(1));
+      const watch = harness.latest().watchForNewAttachments(() => []);
+      act(() => { vi.advanceTimersByTime(61_000); });
+      expect(harness.latest().hasPastePlaceholders()).toBe(false);
+      await act(async () => { await harness.latest().addPastedImages(['file:///cache/late-paste.png']); });
+      expect(watch()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('puts selected photos in the tray and closes the context panel before their originals load', async () => {
     const harness = mount('session-a');
     runtime.pickPhotos.mockResolvedValue([{

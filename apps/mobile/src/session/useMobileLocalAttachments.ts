@@ -132,6 +132,8 @@ export function useMobileLocalAttachments(
   const pastePlaceholdersBegunRef = useRef(0);
   // 只在占位被粘贴图片真正接手时增加，用来抵消该占位变成的那一个附件。
   const pastePlaceholdersFulfilledRef = useRef(0);
+  // 占位超时后图片才落地时，仍要能认出它是那个占位。
+  const expiredPastePlaceholderBatchesRef = useRef<number[]>([]);
   const pastePlaceholderTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pastePlaceholderWaitersRef = useRef<(() => void)[]>([]);
   const optionsRef = useRef(options);
@@ -163,6 +165,7 @@ export function useMobileLocalAttachments(
     if (total > 0) {
       pastePlaceholderTimerRef.current = setTimeout(() => {
         pastePlaceholderTimerRef.current = null;
+        expiredPastePlaceholderBatchesRef.current.push(...pastePlaceholderBatchesRef.current);
         pastePlaceholderBatchesRef.current = [];
         setPastePlaceholderCount(0);
         flushPastePlaceholderWaiters();
@@ -290,6 +293,7 @@ export function useMobileLocalAttachments(
   const discardAllPendingUploads = useCallback(() => {
     controller.removeAll();
     pastePlaceholderBatchesRef.current = [];
+    expiredPastePlaceholderBatchesRef.current = [];
     setPastePlaceholderCount(0);
     if (pastePlaceholderTimerRef.current) {
       clearTimeout(pastePlaceholderTimerRef.current);
@@ -550,7 +554,8 @@ export function useMobileLocalAttachments(
     }
     for (const uri of ownedUris) pastedImageLocalUrisRef.current.add(uri);
     const replacesPastePlaceholder = getPastePlaceholderTotal() > 0;
-    pastePlaceholdersFulfilledRef.current += pastePlaceholderBatchesRef.current[0] ?? 0;
+    pastePlaceholdersFulfilledRef.current += pastePlaceholderBatchesRef.current[0]
+      ?? expiredPastePlaceholderBatchesRef.current.shift() ?? 0;
     shiftPastePlaceholderBatch();
     const claimed = claimAttachmentSlots();
     if (!claimed) {
