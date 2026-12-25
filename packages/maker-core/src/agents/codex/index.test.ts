@@ -39525,6 +39525,105 @@ describe('CodexAgent compaction storm escalation', () => {
     await handle.close();
   });
 
+  it('长轮次分段把同一文件移到不同目标路径: 窗口内略涨不中断', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installStormHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'session-compaction-productive-file-move',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    const seen = collectEvents(handle);
+    await handle.send({ type: 'user', content: 'go' });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
+
+    const window = 244_800;
+    const readings = [190_996, 170_492, 172_657, 173_663, 174_861] as const;
+    for (let i = 0; i < 4; i += 1) {
+      const changes = [{
+        path: '/repo/src/one.ts',
+        kind: { type: 'update', move_path: `/repo/src/dest-${i}.ts` },
+        diff: '@@ -1 +1 @@\n-old line\n+new line',
+      }];
+      handlers.itemStarted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        item: { id: `fm-${i}`, type: 'fileChange', status: 'inProgress', changes },
+      } as never);
+      handlers.itemCompleted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        item: { id: `fm-${i}`, type: 'fileChange', status: 'completed', changes },
+      } as never);
+      pushUsageTokens(handlers, 'turn-1', readings[i]!, { window, outputTokens: 820 + i * 90 });
+      pushCompactionBoundary(handlers, 'turn-1', i);
+      pushUsageTokens(handlers, 'turn-1', 0, { window, outputTokens: 0 });
+      pushUsageTokens(handlers, 'turn-1', readings[i + 1]!, { window, outputTokens: 820 + i * 90 });
+    }
+
+    await flushEvents();
+    expect(findStormError(seen)).toBeUndefined();
+    expect(
+      host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt),
+    ).toBe(false);
+    await handle.close();
+  });
+
+  it('长轮次分段以不同推理强度向同一子代理发送指令: 窗口内略涨不中断', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installStormHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'session-compaction-productive-collab-effort',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    const seen = collectEvents(handle);
+    await handle.send({ type: 'user', content: 'go' });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
+
+    const window = 244_800;
+    const readings = [190_996, 170_492, 172_657, 173_663, 174_861] as const;
+    const efforts = ['low', 'medium', 'high', 'xhigh'] as const;
+    for (let i = 0; i < efforts.length; i += 1) {
+      const baseItem = {
+        id: `collab-effort-${i}`,
+        type: 'collabAgentToolCall',
+        tool: 'sendInput',
+        senderThreadId: 'start-thread-id',
+        receiverThreadIds: ['child-1'],
+        prompt: 'handle segment',
+        model: 'gpt-5.4',
+        reasoningEffort: efforts[i]!,
+        agentsStates: {},
+      };
+      handlers.itemStarted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        item: { ...baseItem, status: 'inProgress' },
+      } as never);
+      handlers.itemCompleted?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        item: { ...baseItem, status: 'completed' },
+      } as never);
+      pushUsageTokens(handlers, 'turn-1', readings[i]!, { window, outputTokens: 820 + i * 90 });
+      pushCompactionBoundary(handlers, 'turn-1', i);
+      pushUsageTokens(handlers, 'turn-1', 0, { window, outputTokens: 0 });
+      pushUsageTokens(handlers, 'turn-1', readings[i + 1]!, { window, outputTokens: 820 + i * 90 });
+    }
+
+    await flushEvents();
+    expect(findStormError(seen)).toBeUndefined();
+    expect(
+      host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt),
+    ).toBe(false);
+    await handle.close();
+  });
+
   it('压缩后仅输出增量帧不冒用旧输入水位触发熔断', async () => {
     const agent = new CodexAgent(createDeps());
     const host = installStormHost(agent);

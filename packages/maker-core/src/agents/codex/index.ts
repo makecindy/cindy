@@ -1117,7 +1117,8 @@ function codexCompletedToolSignature(item: unknown): string | null {
         : '';
       const model = typeof rec.model === 'string' ? rec.model : '';
       const prompt = typeof rec.prompt === 'string' ? rec.prompt : '';
-      const payload = stableCodexToolSignatureValue({ tool, receivers, model, prompt });
+      const reasoningEffort = typeof rec.reasoningEffort === 'string' ? rec.reasoningEffort : '';
+      const payload = stableCodexToolSignatureValue({ tool, receivers, model, prompt, reasoningEffort });
       return payload ? `collabAgentToolCall:${payload}` : null;
     }
     case 'webSearch': {
@@ -1144,18 +1145,21 @@ function codexCompletedToolSignature(item: unknown): string | null {
     }
     case 'fileChange': {
       if (!Array.isArray(rec.changes)) return null;
-      const changes: Array<{ path: string; kind: string; diff?: string }> = [];
+      const changes: Array<{ path: string; kind: string; movePath?: string; diff?: string }> = [];
       for (const change of rec.changes) {
         if (!change || typeof change !== 'object') continue;
         const entry = change as Record<string, unknown>;
         const path = requiredString(entry.path);
         if (!path) continue;
-        const kind = entry.kind && typeof entry.kind === 'object'
-          ? (entry.kind as Record<string, unknown>).type
+        const kindRecord = entry.kind && typeof entry.kind === 'object'
+          ? entry.kind as Record<string, unknown>
           : null;
+        const kind = kindRecord?.type;
+        const movePath = requiredString(kindRecord?.move_path) ?? requiredString(kindRecord?.movePath);
         changes.push({
           path,
           kind: typeof kind === 'string' ? kind : 'update',
+          ...(movePath ? { movePath } : {}),
           ...(typeof entry.diff === 'string' ? { diff: entry.diff } : {}),
         });
       }
