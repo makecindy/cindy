@@ -1352,6 +1352,8 @@
     "doneCount_other": "完了 {{count}}",
     "checkMeta": "接続済みのメールやメッセージから新しい Todo を探します",
     "recentTasks": "最近のタスク",
+    "activeTasksHint": "結果を見てもタスクは完了しません。",
+    "canContinue": "続行可能",
     "unread": "未読の結果",
     "openFailed": "リンクを開けませんでした",
     "outputs": "成果物",

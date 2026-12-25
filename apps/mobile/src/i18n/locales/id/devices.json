@@ -1352,6 +1352,8 @@
     "doneCount_other": "{{count}} selesai",
     "checkMeta": "Cari To-do baru di email dan pesan yang terhubung",
     "recentTasks": "Tugas terkini",
+    "activeTasksHint": "Melihat hasil tidak menyelesaikan tugas.",
+    "canContinue": "Bisa dilanjutkan",
     "unread": "Hasil belum dibaca",
     "openFailed": "Tautan tidak dapat dibuka",
     "outputs": "Output",

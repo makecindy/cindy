@@ -1352,6 +1352,8 @@
     "doneCount_other": "已畢 {{count}}",
     "checkMeta": "於已連之郵件與訊中尋新待辦",
     "recentTasks": "近日差事",
+    "activeTasksHint": "覽果不竟差事",
+    "canContinue": "可續",
     "unread": "未讀之果",
     "openFailed": "連結不能開啟",
     "outputs": "所出",

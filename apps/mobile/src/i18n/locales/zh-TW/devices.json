@@ -1352,6 +1352,8 @@
     "doneCount_other": "已完成 {{count}}",
     "checkMeta": "在已連接的郵件和訊息裡找新待辦",
     "recentTasks": "近期任務",
+    "activeTasksHint": "查看結果不會完成任務",
+    "canContinue": "可繼續",
     "unread": "未讀結果",
     "openFailed": "無法開啟連結",
     "outputs": "輸出內容",
