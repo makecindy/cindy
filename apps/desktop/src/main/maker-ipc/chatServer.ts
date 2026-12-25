@@ -3426,9 +3426,12 @@ function createChatServer(
           messageId: message.id, authorName: message.author.name, text: message.deleted ? '' : bodyText(message), deleted: message.deleted,
         } };
       }
-      if (input.readIds) await api(`/conversations/${groupId}/mentions/read`,'POST',{
-        operationId:operationId.parse(input.operationId),messageIds:z.array(id).min(1).max(100).parse(input.readIds)});
-      if (input.readIds) changed(groupId);
+      if (input.readIds) {
+        await api(`/conversations/${groupId}/mentions/read`,'POST',{
+          operationId:operationId.parse(input.operationId),messageIds:z.array(id).min(1).max(100).parse(input.readIds)});
+        history()?.invalidate(groupId, true);
+        changed(groupId);
+      }
       const page=await api<{messages:Array<Message & {reply?:{content:Message['content'];maskAttribution:NonNullable<Message['maskAttribution']>} | null}>;hasMore:boolean}>(`/conversations/${groupId}/mentions?limit=100${scope}${before ? `&before=${before}` : ''}`);
       const threadMentions = page.messages.filter(m => !!m.threadRootId);
       if (threadMentions.length && rememberThreadMessages(mentionThreadMessages, groupId, threadMentions) > 0) changed(groupId);
