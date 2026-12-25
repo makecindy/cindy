@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { fireEvent, render } from '@testing-library/react';
+import { act, fireEvent, render } from '@testing-library/react';
 import { createElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -388,6 +388,68 @@ describe('拖拽收尾后整窗仍可点可滚', () => {
       expect(getDragSurfaceOwnerCount()).toBe(0);
     } finally {
       view?.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it('拖拽期间其他 pointerId 的按下不会取消当前面板拖拽', () => {
+    const view = renderPanelDrag();
+    try {
+      fireEvent.pointerDown(view.query('[data-handle-blank="right"]'), {
+        button: 0,
+        pointerId: 7,
+        clientX: 500,
+        clientY: 18,
+      });
+      expect(dragSurfaceState().pointerEvents).toBe('none');
+      fireEvent.pointerDown(view.query('[data-panel-drag-root="chat-main"]'), {
+        button: 0,
+        pointerId: 1,
+        clientX: 200,
+        clientY: 300,
+      });
+      expect(dragSurfaceState().pointerEvents).toBe('none');
+      expect(getDragSurfaceOwnerCount()).toBe(1);
+      fireEvent.pointerMove(document, { pointerId: 7, clientX: 480, clientY: 300, buttons: 1 });
+      fireEvent.pointerUp(document, { pointerId: 7, clientX: 480, clientY: 300 });
+      expect(dragSurfaceState()).toEqual(IDLE_SURFACE);
+      expect(getDragSurfaceOwnerCount()).toBe(0);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it('长按等待期间其他 pointerId 的按下不会取消或抢占这次长按', () => {
+    vi.useFakeTimers();
+    const view = renderPanelDrag();
+    try {
+      fireEvent.pointerDown(view.query('[data-panel-drag-root="chat-main"]'), {
+        button: 0,
+        pointerId: 7,
+        clientX: 200,
+        clientY: 300,
+      });
+      fireEvent.pointerDown(view.query('[data-handle-blank="right"]'), {
+        button: 0,
+        pointerId: 1,
+        clientX: 500,
+        clientY: 18,
+      });
+      expect(dragSurfaceState()).toEqual(IDLE_SURFACE);
+      expect(getDragSurfaceOwnerCount()).toBe(0);
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(dragSurfaceState().pointerEvents).toBe('none');
+      expect(getDragSurfaceOwnerCount()).toBe(1);
+      fireEvent.pointerUp(document, { pointerId: 1, clientX: 500, clientY: 18 });
+      expect(dragSurfaceState().pointerEvents).toBe('none');
+      fireEvent.pointerMove(document, { pointerId: 7, clientX: 190, clientY: 290, buttons: 1 });
+      fireEvent.pointerUp(document, { pointerId: 7, clientX: 190, clientY: 290 });
+      expect(dragSurfaceState()).toEqual(IDLE_SURFACE);
+      expect(getDragSurfaceOwnerCount()).toBe(0);
+    } finally {
+      view.unmount();
       vi.useRealTimers();
     }
   });

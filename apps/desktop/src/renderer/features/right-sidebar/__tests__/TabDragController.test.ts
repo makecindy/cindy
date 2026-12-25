@@ -227,6 +227,35 @@ describe('页签拖拽的收尾不再依赖 pointerup', () => {
     }
   });
 
+  it('页签拖拽期间其他 pointerId 的按下不会取消当前拖拽', () => {
+    const view = renderTabDrag();
+    try {
+      dragged().mockClear();
+      fireEvent.pointerDown(view.query('[data-tab-pill="tear-a"]'), {
+        button: 0,
+        pointerId: 9,
+        clientX: 100,
+        clientY: 20,
+      });
+      fireEvent.pointerMove(document, { pointerId: 9, clientX: 480, clientY: 300, buttons: 1 });
+      expect(dragSurfaceState().pointerEvents).toBe('none');
+      fireEvent.pointerDown(view.query('[data-tab-pill="tear-b"]'), {
+        button: 0,
+        pointerId: 1,
+        clientX: 760,
+        clientY: 20,
+      });
+      expect(dragSurfaceState().pointerEvents).toBe('none');
+      fireEvent.pointerMove(document, { pointerId: 9, clientX: 860, clientY: 300, buttons: 1 });
+      fireEvent.pointerUp(document, { pointerId: 9, clientX: 860, clientY: 300 });
+      expect(getTabGroup('tear-a')).toBe('right');
+      expect(dragged()).toHaveBeenCalledTimes(1);
+      expect(dragSurfaceState()).toEqual(IDLE_SURFACE);
+    } finally {
+      view.unmount();
+    }
+  });
+
   it('页签拖拽期间其他 pointerId 的悬停移动(buttons 0)不会误取消拖拽', () => {
     const view = renderTabDrag();
     try {

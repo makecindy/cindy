@@ -130,6 +130,8 @@ export function PanelDragController({
   const dragActiveRef = useRef(false);
   const cleanupRef = useRef<(() => void) | null>(null);
   const longPressCancelRef = useRef<(() => void) | null>(null);
+  const longPressPointerIdRef = useRef<number | undefined>(undefined);
+  const activePointerIdRef = useRef<number | undefined>(undefined);
   const ghostRef = useRef<HTMLDivElement | null>(null);
   const pointRef = useRef({ x: 0, y: 0 });
   const geometryRef = useRef<DragGeometry | null>(null);
@@ -208,6 +210,7 @@ export function PanelDragController({
       geometryRef.current = { targets };
 
       dragActiveRef.current = true;
+      activePointerIdRef.current = activePointerId;
       let targetKindNow: string | null = null;
       let targetIntentNow: PanelDropIntent | null = null;
       pointRef.current = { x: startX, y: startY };
@@ -260,6 +263,7 @@ export function PanelDragController({
         if (finished) return;
         finished = true;
         dragActiveRef.current = false;
+        activePointerIdRef.current = undefined;
         geometryRef.current = null;
         setDrag(null);
         dragSurface.release();
@@ -328,8 +332,17 @@ export function PanelDragController({
     };
 
     const onPointerDown = (e: PointerEvent) => {
-      longPressCancelRef.current?.();
-      if (dragActiveRef.current) cleanupRef.current?.();
+      const pointerId = typeof e.pointerId === 'number' ? e.pointerId : undefined;
+      if (longPressCancelRef.current !== null) {
+        const pendingPointerId = longPressPointerIdRef.current;
+        if (pendingPointerId !== undefined && pointerId !== undefined && pointerId !== pendingPointerId) return;
+        longPressCancelRef.current();
+      }
+      if (dragActiveRef.current) {
+        const activePointerId = activePointerIdRef.current;
+        if (activePointerId !== undefined && pointerId !== undefined && pointerId !== activePointerId) return;
+        cleanupRef.current?.();
+      }
       if (e.button !== 0) return;
       const target = e.target as HTMLElement | null;
       if (!target) return;
@@ -342,7 +355,6 @@ export function PanelDragController({
 
       const startX = e.clientX;
       const startY = e.clientY;
-      const pointerId = typeof e.pointerId === 'number' ? e.pointerId : undefined;
       const onHandleSurface = !!target.closest('[data-panel-drag-handle]');
 
       if (onHandleSurface) {
@@ -359,6 +371,7 @@ export function PanelDragController({
       if (target.closest(LONG_PRESS_EXEMPT_SELECTOR)) return;
       const timer = window.setTimeout(() => {
         longPressCancelRef.current = null;
+        longPressPointerIdRef.current = undefined;
         stop();
         activateDrag(sourceKind, startX, startY, pointerId);
       }, LONG_PRESS_MS);
@@ -372,12 +385,16 @@ export function PanelDragController({
       };
       const stop = () => {
         window.clearTimeout(timer);
-        if (longPressCancelRef.current === stop) longPressCancelRef.current = null;
+        if (longPressCancelRef.current === stop) {
+          longPressCancelRef.current = null;
+          longPressPointerIdRef.current = undefined;
+        }
         document.removeEventListener('pointermove', onMove);
         document.removeEventListener('pointerup', stop);
         document.removeEventListener('pointercancel', stop);
       };
       longPressCancelRef.current = stop;
+      longPressPointerIdRef.current = pointerId;
       document.addEventListener('pointermove', onMove);
       document.addEventListener('pointerup', stop);
       document.addEventListener('pointercancel', stop);

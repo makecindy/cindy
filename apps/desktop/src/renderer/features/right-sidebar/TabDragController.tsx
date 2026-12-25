@@ -135,6 +135,7 @@ export function TabDragController({
 }: TabDragControllerProps): ReactNode {
   const [drag, setDrag] = useState<DragRenderState | null>(null);
   const activeRef = useRef(false);
+  const activePointerIdRef = useRef<number | undefined>(undefined);
   const ghostRef = useRef<HTMLDivElement | null>(null);
   const pointRef = useRef({ x: 0, y: 0 });
   const cleanupRef = useRef<(() => void) | null>(null);
@@ -165,6 +166,7 @@ export function TabDragController({
       if (zones.length === 0 && !canPopOut) return false;
       cancelActiveSortable();
       activeRef.current = true;
+      activePointerIdRef.current = activePointerId;
       let current: TabDropZone | null = null;
       let outside = false;
       let lastScreen = { x: 0, y: 0 };
@@ -206,6 +208,7 @@ export function TabDragController({
         if (finished) return;
         finished = true;
         activeRef.current = false;
+        activePointerIdRef.current = undefined;
         setDrag(null);
         dragSurface.release();
         document.removeEventListener('pointermove', onMove);
@@ -270,7 +273,12 @@ export function TabDragController({
     };
 
     const onPointerDown = (e: PointerEvent) => {
-      if (activeRef.current) cleanupRef.current?.();
+      const downPointerId = typeof e.pointerId === 'number' ? e.pointerId : undefined;
+      if (activeRef.current) {
+        const activePointerId = activePointerIdRef.current;
+        if (activePointerId !== undefined && downPointerId !== undefined && downPointerId !== activePointerId) return;
+        cleanupRef.current?.();
+      }
       if (e.button !== 0) return;
       const target = e.target as HTMLElement | null;
       const pill = target?.closest<HTMLElement>('[data-tab-pill]');
