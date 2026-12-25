@@ -38,6 +38,7 @@ const motion = vi.hoisted(() => ({
   reduced: true, listeners: new Set<(reduced: boolean) => void>(),
   start: vi.fn(), stop: vi.fn(), land: vi.fn(),
   layout: true,
+  check: vi.fn(() => null),
 }));
 vi.mock('react-native', () => ({
   AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
@@ -65,7 +66,7 @@ vi.mock('@/theme', async () => ({
 }));
 vi.mock('@/platform/haptics', () => ({ playHaptic: vi.fn() }));
 vi.mock('@/components/AppText', () => ({ Text: (props: any) => View(props) }));
-vi.mock('lucide-react-native', () => ({ Check: () => null, ChevronDown: () => null, ChevronRight: () => null, CircleAlert: () => null, LoaderCircle: () => null }));
+vi.mock('lucide-react-native', () => ({ Check: motion.check, ChevronDown: () => null, ChevronRight: () => null, CircleAlert: () => null, LoaderCircle: () => null }));
 const leaf = () => null;
 const child = vi.fn(({ item }: any) => React.createElement('span', null, item.key));
 const mediaPreview = vi.fn(({ media, onOpen }: any) => React.createElement(
@@ -269,6 +270,62 @@ describe('message detail lifecycle', () => {
       expect(button.getAttribute('aria-valuetext')).toBe(i18n.t(expected));
       act(() => button.click());
       expect(button.getAttribute('aria-valuetext')).toBe(i18n.t(expected));
+    } finally { h.unmount(); }
+  });
+
+  it.each([
+    ['ordinary completed', 'done', undefined, 'returned', 'message.renderer.statusCompleted'],
+    ['ordinary running', 'running', undefined, '', 'message.renderer.statusCompleted'],
+    ['timeline completed', 'done', { state: 'completed', live: false, last: true }, 'returned', 'message.renderer.statusCompleted'],
+    ['timeline running', 'running', { state: 'running', live: true, last: true }, '', 'chat.agentActionRow.noContent'],
+  ] as const)('keeps a host-marked Pi result unknown until an exact receipt: %s', (_, status, node, receiptText, lateStatus) => {
+    const use: RemoteMessage = {
+      id: 'pi-use', clientId: 'pi-use', sessionId: 'fixture-session', role: 'tool_use',
+      toolUseId: 'pi-fixture', content: { toolName: 'Bash', input: { command: 'printf fixture' } },
+      agentMeta: null, createdAt: '2026-01-01T00:00:00.000Z',
+    };
+    const marked: RemoteMessage = { ...use, agentMeta: { piToolResultUnconfirmed: true } };
+    const receipt: RemoteMessage = {
+      ...use, id: 'pi-result', clientId: 'pi-result', role: 'tool_result', content: receiptText,
+    };
+    const ordinary = normalizeRemoteMessages([use], { preserveSourceOrder: true })[0]!;
+    const unknown = normalizeRemoteMessages([marked], { preserveSourceOrder: true })[0]!;
+    const confirmed = normalizeRemoteMessages([marked, receipt], { preserveSourceOrder: true })[0]!;
+    const props = (normalized: typeof ordinary, late = false) => ({
+      actions: { isSessionStreaming: !late && status === 'running' }, contentLayout: {},
+      activity: { kind: 'tool', key: 'pi-use', status: late ? 'done' : status, message: { normalized } },
+      node: late && node ? { state: receiptText ? 'completed' : 'empty', live: false, last: true } : node,
+    });
+    const h = mount('WorkToolActivityRow', props(ordinary));
+    const button = () => h.host.querySelector<HTMLButtonElement>('[data-testid="message.toolRowToggle"]')!;
+    const buttons = () => h.host.querySelectorAll('button').length;
+    try {
+      const initialStatus = status === 'running' ? 'message.renderer.statusRunning' : 'message.renderer.statusCompleted';
+      expect(button().getAttribute('aria-valuetext')).toBe(i18n.t(initialStatus));
+      const initialButtons = buttons();
+      const initialDisabled = button().disabled;
+      motion.check.mockClear();
+      h.update(props(unknown));
+      expect(button().getAttribute('aria-valuetext')).toBe('结果未知');
+      expect(h.host.textContent).toContain('结果未知');
+      expect(motion.check).not.toHaveBeenCalled();
+      expect(buttons()).toBe(initialButtons);
+      expect(button().disabled).toBe(initialDisabled);
+      if (node) {
+        expect(h.host.querySelector('[data-testid="message.workStep.empty"]')).not.toBeNull();
+        expect(h.host.querySelector('[data-testid$=".live"]')).toBeNull();
+      }
+      h.update(props(confirmed, true));
+      expect(button().getAttribute('aria-valuetext')).toBe(i18n.t(lateStatus));
+      expect(h.host.textContent).not.toContain('结果未知');
+      expect(buttons()).toBe(initialButtons);
+      expect(button().disabled).toBe(initialDisabled);
+      if (node) {
+        const state = receiptText ? 'completed' : 'empty';
+        expect(h.host.querySelector('[data-testid="message.workStep.' + state + '"]')).not.toBeNull();
+      } else {
+        expect(motion.check).toHaveBeenCalled();
+      }
     } finally { h.unmount(); }
   });
 

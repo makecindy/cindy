@@ -233,6 +233,7 @@
     "expandRow": "Expandir {{label}}",
     "statusRunning": "Em execução",
     "statusCompleted": "Concluído",
+    "statusResultUnknown": "Resultado desconhecido",
     "statusFailed": "Falhou",
     "statusStopped": "Interrompido",
     "toolUseCount": "{{n}} chamadas de ferramenta",

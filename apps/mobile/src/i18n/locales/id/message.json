@@ -233,6 +233,7 @@
     "expandRow": "Bentangkan {{label}}",
     "statusRunning": "Berjalan",
     "statusCompleted": "Selesai",
+    "statusResultUnknown": "Hasil tidak diketahui",
     "statusFailed": "Gagal",
     "statusStopped": "Dihentikan",
     "toolUseCount": "{{n}} pemanggilan alat",

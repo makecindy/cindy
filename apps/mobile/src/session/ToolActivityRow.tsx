@@ -128,7 +128,7 @@ function ToolRowDetailsReveal({ children, style }: { children: ReactNode; style:
   return <Animated.View style={[style, { opacity }]}>{children}</Animated.View>;
 }
 
-export function ToolActivityRow({ label, status, hasError, hasDetails, blockId, repeatCount, node, preview, children }: {
+export function ToolActivityRow({ label, status, hasError, hasDetails, blockId, repeatCount, node, resultUnconfirmed = false, preview, children }: {
   label: string;
   status: ToolRowStatus;
   hasError: boolean;
@@ -136,6 +136,7 @@ export function ToolActivityRow({ label, status, hasError, hasDetails, blockId, 
   blockId?: string;
   repeatCount?: number;
   node?: WorkTimelineNode;
+  resultUnconfirmed?: boolean;
   preview?: ReactNode;
   children: ReactNode;
 }) {
@@ -148,23 +149,25 @@ export function ToolActivityRow({ label, status, hasError, hasDetails, blockId, 
     toggle();
   }, [toggle]);
   const state = node?.state ?? (status === 'running' ? 'running' : hasError ? 'error' : 'completed');
+  const displayNode = resultUnconfirmed && node ? { ...node, state: 'empty' as const, live: false } : node;
   const Chevron = expanded ? ChevronDown : ChevronRight;
   return <View style={styles.toolRow} testID="message.toolRow">
     <Pressable accessibilityRole="button"
       accessibilityLabel={t(expanded ? 'message.renderer.collapseRow' : 'message.renderer.expandRow', { label })}
-      accessibilityValue={{ text: t(workStepStatusKey[state]) }}
-      accessibilityState={{ expanded, selected: node?.live || undefined }} disabled={!hasDetails} hitSlop={{ bottom: 10, top: 10 }}
+      accessibilityValue={{ text: t(resultUnconfirmed ? 'message.renderer.statusResultUnknown' : workStepStatusKey[state]) }}
+      accessibilityState={{ expanded, selected: displayNode?.live || undefined }} disabled={!hasDetails} hitSlop={{ bottom: 10, top: 10 }}
       onPress={handleToggle} style={({ pressed }) => [styles.toolRowHeader, node && workStepLayout.header, pressed && hasDetails && { opacity: 0.72 }]}
       testID="message.toolRowToggle">
-      {!node && <ToolRowStatusIcon hasError={hasError} status={status} />}
+      {!node && (resultUnconfirmed ? <View style={stylesStatic.workActivityIconSlot} /> : <ToolRowStatusIcon hasError={hasError} status={status} />)}
       {node
-        ? <WorkStepText live={node.live} style={styles.toolName} boxStyle={workStepLayout.label} numberOfLines={1}>{label}</WorkStepText>
+        ? <WorkStepText live={displayNode?.live === true} style={styles.toolName} boxStyle={workStepLayout.label} numberOfLines={1}>{label}</WorkStepText>
         : <Text style={[styles.toolName, styles.toolNameFlex]} numberOfLines={1}>{label}</Text>}
+      {resultUnconfirmed && <Text style={styles.toolInputActionText}>{t('message.renderer.statusResultUnknown')}</Text>}
       {repeatCount && repeatCount > 1 ? <Text style={styles.toolInputActionText}>×{repeatCount}</Text> : null}
       {hasDetails && <Chevron color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />}
     </Pressable>
     {preview && (node ? <View style={workStepLayout.detail}>{preview}</View> : preview)}
     {expanded && hasDetails && <ToolRowDetailsReveal style={[styles.toolRowDetails, node && workStepLayout.detail]}>{children}</ToolRowDetailsReveal>}
-    {node && <WorkTimelineTrack node={node} />}
+    {displayNode && <WorkTimelineTrack node={displayNode} />}
   </View>;
 }

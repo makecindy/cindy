@@ -6490,6 +6490,7 @@ function ToolActionRow({
   const processMedia = toolStepPreviewMedia(tool.label, tool.secondaryBody).filter((entry) => !shownOutside?.has(entry.url));
   return (
     <ToolActivityRow node={node} label={row.label} status={row.status} hasError={row.hasError} repeatCount={repeatCount}
+      resultUnconfirmed={tool.piToolResultUnconfirmed === true}
       blockId={`toolrow-${rowKey ?? tool.key}`} hasDetails={hasDetails}
       preview={processMedia.length ? processMedia.map((entry) => (
         <MediaPreview key={entry.url} label={mediaLabel({ ...entry, previewable: false })}

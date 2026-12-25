@@ -233,6 +233,7 @@
     "expandRow": "Expand {{label}}",
     "statusRunning": "Running",
     "statusCompleted": "Completed",
+    "statusResultUnknown": "Result unknown",
     "statusFailed": "Failed",
     "statusStopped": "Stopped",
     "toolUseCount": "{{n}} tool calls",

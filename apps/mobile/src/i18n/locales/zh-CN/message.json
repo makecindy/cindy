@@ -233,6 +233,7 @@
     "expandRow": "展开{{label}}",
     "statusRunning": "运行中",
     "statusCompleted": "已完成",
+    "statusResultUnknown": "结果未知",
     "statusFailed": "失败",
     "statusStopped": "已停止",
     "toolUseCount": "{{n}} 次工具调用",

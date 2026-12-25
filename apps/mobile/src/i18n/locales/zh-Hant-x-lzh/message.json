@@ -233,6 +233,7 @@
     "expandRow": "展{{label}}",
     "statusRunning": "方行",
     "statusCompleted": "已畢",
+    "statusResultUnknown": "結果未明",
     "statusFailed": "未成",
     "statusStopped": "已止",
     "toolUseCount": "{{n}} 次喚工具",

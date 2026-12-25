@@ -233,6 +233,7 @@
     "expandRow": "{{label}} ausklappen",
     "statusRunning": "Wird ausgeführt",
     "statusCompleted": "Abgeschlossen",
+    "statusResultUnknown": "Ergebnis unbekannt",
     "statusFailed": "Fehlgeschlagen",
     "statusStopped": "Angehalten",
     "toolUseCount": "{{n}} Tool-Aufrufe",

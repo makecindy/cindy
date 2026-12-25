@@ -233,6 +233,7 @@
     "expandRow": "{{label}}を展開",
     "statusRunning": "実行中",
     "statusCompleted": "完了",
+    "statusResultUnknown": "結果不明",
     "statusFailed": "失敗",
     "statusStopped": "停止",
     "toolUseCount": "ツール呼び出し {{n}} 回",

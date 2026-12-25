@@ -233,6 +233,7 @@
     "expandRow": "{{label}} 펼치기",
     "statusRunning": "실행 중",
     "statusCompleted": "완료됨",
+    "statusResultUnknown": "결과 알 수 없음",
     "statusFailed": "실패",
     "statusStopped": "중지됨",
     "toolUseCount": "도구 호출 {{n}}회",
