@@ -20,6 +20,15 @@
     "unavailable": "Assistent nicht verfügbar",
     "manual": "Prüfe, ob ein Terminal verfügbar ist und ein Administrator denselben Stand des Cindy-Hintergrunddienstes unter /opt/cindy-host installiert hat. Alternativ kannst du im geprüften Installationsverzeichnis {{command}} ausführen."
   },
+  "hostClient": {
+    "remoteTarget": {
+      "device": "Im Hintergrunddienst-Modus noch nicht verfügbar: Ausführen auf einem anderen Computer",
+      "share": "Im Hintergrunddienst-Modus noch nicht verfügbar: geteilte Modelle",
+      "shareCrossRegion": "Im Hintergrunddienst-Modus noch nicht verfügbar: geteilte Modelle aus einer anderen Region",
+      "ssh": "Im Hintergrunddienst-Modus noch nicht verfügbar: SSH-Remoteprojekte"
+    },
+    "providerGroup": "Im Hintergrunddienst-Modus noch nicht verfügbar: Computergruppen"
+  },
   "profileHandover": {
     "SERVICE_CONNECTED": "Mit dem lokalen Cindy-Dienst verbunden",
     "SERVICE_HISTORY": "Desktop und Ferngeräte teilen sich jetzt dieselben Aufgaben. Hintergrundaufgaben laufen nach dem Beenden der Desktop-App weiter. Ihr bisheriger Verlauf bleibt separat gespeichert. Deaktivieren Sie den Systemstartdienst und öffnen Sie Cindy erneut, um ihn zu sehen.",
@@ -223,7 +232,9 @@
     "connectMessage": "„{{app}}“ erlauben, Cindy zu verwenden?",
     "connectDetail": "Diese App kann Modelle und Anbieter auflisten, eigene Ausführungen erstellen und Tools bereitstellen. Die native Ausführung kann mit den Berechtigungen deines Systembenutzers Dateien lesen und schreiben sowie Befehle ausführen; das Arbeitsverzeichnis schränkt den Zugriff nicht ein. Die Zugangsdaten für Anbieter bleiben in Cindy. Widerrufe einzelne Verbindungen unter Einstellungen → Remote-Verbindungen → Lokale App-Verbindungen.",
     "cancel": "Abbrechen",
-    "allow": "Verbindung erlauben",
+    "allowAlways": "Immer erlauben",
+    "allowOnce": "Einmal erlauben",
+    "deny": "Ablehnen",
     "revokeMessage": "Alle lokalen App-Verbindungen widerrufen?",
     "revokeDetail": "Alle lokalen App-Verbindungen funktionieren nicht mehr und ihre laufenden Aufgaben werden gestoppt. Apps können bei Bedarf eine neue Verbindung anfordern.",
     "clientIdentity": "Von der App gemeldete ID: {{id}}\nVersion: {{version}}\nDie anfragende App stellt ihren Namen und ihre ID bereit; Cindy hat ihren Herausgeber nicht überprüft.",
@@ -3554,6 +3565,10 @@
       "storage": {
         "dialogueDirectoryTitle": "Chat-Arbeitsbereich",
         "dialogueDirectoryDescription": "Nur für neue Aufgaben. Vorhandene Dateien bleiben an ihrem bisherigen Speicherort.",
+        "engineRoot": "Downloadordner für Claude Code und Codex",
+        "engineRootHint": "Änderungen gelten nach dem Neustart. Vorhandene Dateien bleiben am bisherigen Ort.",
+        "engineRootUnavailable": "Die Engine oder ihr Ordner kann nicht überprüft werden. Verbinde das Laufwerk erneut oder ändere den Ordner unter Einstellungen → Info und starte die App neu.",
+        "engineRootError": "Dieser Ordner ist nicht verfügbar. Wähle einen leeren, beschreibbaren Ordner.",
         "projectsRootTitle": "Speicherort für neue Projekte",
         "projectsRootInferred": "Vorgeschlagen",
         "projectsRootDefault": "Standard",
@@ -9005,7 +9020,7 @@
           "reasonExpired": "Der bezahlte Zeitraum des Cloud-Computers ist abgelaufen. Nach der Verlängerung kann er aktualisiert werden.",
           "reasonReleaseUnavailable": "Die neue Version ist gerade nicht verfügbar. Versuchen Sie es später erneut.",
           "reasonUnsupported": "Dieser Cloud-Computer kann hier noch nicht aktualisiert werden.",
-          "reasonHostOutdated": "Der Cindy-Hintergrunddienst auf diesem Cloud-Computer ist zu alt für Online-Updates. Installiere ihn einmal über die Web-Konsole neu, danach sind Online-Updates möglich. Die Neuinstallation setzt das Systemlaufwerk zurück.",
+          "reasonHostOutdated": "Der Cindy-Hintergrunddienst auf diesem Cloud-Computer ist zu alt für Online-Updates. Dafür musst du das System neu installieren. Dabei wird das Systemlaufwerk gelöscht. Prüfe in der Web-Konsole, was sich wiederherstellen lässt, und sichere wichtige Daten vorab.",
           "outcomeUpdated": "Auf {{version}} aktualisiert.",
           "outcomeAlreadyCurrent": "Bereits auf dem neuesten Stand.",
           "outcomeBusy": "Es lief eine Aufgabe, daher wurde nicht aktualisiert.",
@@ -11068,6 +11083,11 @@
         "uiHost": "Oberflächen und Host-Aktionen in Cindy bereitstellen",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "messageAccess": {
+            "read": "Beim Klick auf die Plugin-Schaltfläche diese KI-Antwort lesen.",
+            "append": "Beim Klick auf die Plugin-Schaltfläche diese KI-Antwort lesen und ergänzen.",
+            "transform": "Beim Klick auf die Plugin-Schaltfläche diese KI-Antwort lesen und ihre Anzeige vorübergehend ausblenden, umordnen oder ersetzen."
+          },
           "composerPet": "Ein Haustier über dem Eingabefeld anzeigen. Es erhält relative Mausbewegungen im Chat, Tippaktivität, Cursorposition und Aufgabenstatus, ohne Nachrichtentext.",
           "viewScope": "Plugin-Seite anzeigen ({{scope}})",
           "view": "{{scope}} Seite mit „{{name}}“ anzeigen",
@@ -12125,7 +12145,14 @@
         "saveFailed": "Speichern fehlgeschlagen. Die Verbindungen könnten sich geändert haben. Wähle erneut aus der aktuellen Liste.",
         "keepThis": "Diese Verbindung behalten",
         "keepThese": "Diese Verbindungen behalten"
-      }
+      },
+      "oauthNotAuthorized": "Nicht autorisiert",
+      "oauthNeedsRelogin": "Anmeldung erforderlich",
+      "oauthAuthorize": "Autorisieren",
+      "oauthRelogin": "Erneut anmelden",
+      "oauthDisconnect": "Trennen",
+      "oauthDisconnected": "OAuth-Autorisierung entfernt",
+      "oauthActionFailed": "OAuth-Autorisierung fehlgeschlagen. Versuche es erneut."
     },
     "remotePermission": {
       "label": "Berechtigungsmodus",
@@ -18335,11 +18362,14 @@
         "action": "Abrechnungsoptionen ansehen"
       },
       "groupQuota": {
-        "short": "Noch {{amount}}",
+        "dailyExhausted": "Tageslimit erreicht",
+        "dailyUsed": "Heute genutzt / Tageslimit",
+        "dailyShared": "Alle Modelle dieser Gruppe teilen sich das Tageskontingent",
+        "dailyShort": "Heute noch {{amount}}",
+        "short": "Diesen Monat noch {{amount}}",
         "exhausted": "Monatskontingent aufgebraucht",
         "details": "Details zum Gruppenkontingent",
         "remainingAmount": "{{amount}} verbleibend",
-        "remainingPercent": "{{percent}} verbleibend",
         "usedTotal": "Diesen Monat verbraucht / gesamt",
         "models": "Modelle in dieser Gruppe",
         "reset": "Wird am {{at}} zurückgesetzt",
@@ -24898,6 +24928,7 @@
       "visibilityPublicTitle": "Öffentlich",
       "visibilityPublicDesc": "Für alle Benutzer sichtbar · Standard",
       "versionLabel": "Version",
+      "numericVersionHint": "Die Version in SKILL.md ist eine Zahl; abschließende Nullen können verloren gehen. Prüfe und korrigiere die Version vor der Veröffentlichung. Anführungszeichen in SKILL.md erhalten den Originalwert.",
       "versionFormatHint": "Format: x.y.z (z. B. 1.0.1)",
       "categoryLabel": "Tags",
       "categoryPlaceholder": "Tags auswählen (optional)",
@@ -27829,6 +27860,7 @@
     }
   },
   "pluginUi": {
+    "restoreOriginal": "Original wiederherstellen",
     "settings": "Plugin-Einstellungen",
     "save": "Speichern",
     "settingsFailed": "Die Plugin-Einstellungen konnten nicht geladen oder gespeichert werden. Öffne diese Seite erneut.",
@@ -27885,7 +27917,11 @@
     "customMcp": "Benutzerdefiniertes MCP",
     "sourceLabel": "Quelle",
     "signatureLabel": "Signatur",
-    "fullscreen": "Vollbild"
+    "fullscreen": "Vollbild",
+    "unauthorized": "Der MCP-Server erfordert eine Autorisierung (HTTP 401). Autorisiere ihn in den Einstellungen.",
+    "httpClientError": "Der MCP-Server hat die Anfrage abgelehnt. Prüfe URL und Einstellungen.",
+    "httpServerError": "Der MCP-Server hat einen Serverfehler zurückgegeben. Versuche es später erneut.",
+    "networkError": "Der MCP-Server ist nicht erreichbar. Prüfe die Verbindung und versuche es erneut."
   },
   "richAnswer": {
     "rejection": {
@@ -28803,6 +28839,10 @@
       "title": "Der Fensterprozess von Cindy wurde von außen beendet",
       "description": "Der Fensterprozess wurde von einem anderen Programm oder dem System zwangsweise beendet, wodurch Cindy geschlossen wurde. Möchtest du die Ursache untersuchen? Wir bereiten einen Aufgabenentwurf mit Beendigungsdetails und bereinigten Protokollen vor, den du vor dem Senden prüfen kannst."
     },
+    "rendererCrashed": {
+      "title": "Der UI-Prozess von Cindy ist abgestürzt",
+      "description": "Der UI-Prozess des Hauptfensters ist abgestürzt, wodurch Cindy geschlossen wurde. Möchtest du die Ursache untersuchen? Wir bereiten einen Aufgabenentwurf mit Beendigungsdetails und bereinigten Protokollen vor, den du vor dem Senden prüfen kannst."
+    },
     "diagnose": "Problem untersuchen",
     "later": "Nicht jetzt",
     "logExcerpt": "Relevante Protokolle (Auszug, möglicherweise unvollständig)",
@@ -29484,7 +29524,8 @@
     "saveFailed": "Einstellungen nicht gespeichert. Versuche es erneut.",
     "archivedNotice": "Automatisch archivierte inaktive Aufgaben: {{count}}",
     "undo": "Rückgängig",
-    "undoFailed": "Rücknahme fehlgeschlagen. Stelle die Aufgaben im Archiv wieder her."
+    "undoFailed": "Rücknahme fehlgeschlagen. Stelle die Aufgaben im Archiv wieder her.",
+    "undoPartial": "{{restored}} von {{total}} Aufgaben wiederhergestellt. Prüfe das Archiv für die übrigen."
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",
@@ -29678,7 +29719,7 @@
       "rebootTitle": "„{{name}}“ neu starten?",
       "rebootDescription": "Ein Neustart unterbricht laufende Aufgaben und Verbindungen kurzzeitig. Danach verbindet sich der Cloud-Computer automatisch wieder.",
       "reinstallTitle": "System auf „{{name}}“ neu installieren?",
-      "reinstallDescription": "Durch die Neuinstallation werden Systemlaufwerk und Umgebung zurückgesetzt. Weiter öffnet die Web-Konsole zur Bestätigung.",
+      "reinstallDescription": "Bei der Neuinstallation wird das Systemlaufwerk gelöscht. Auch wenn du deine Daten behältst, werden Dateien außerhalb deines Benutzerordners und Docker-Volumes nicht wiederhergestellt. Sichere wichtige Daten, bevor du die Neuinstallation in der Web-Konsole bestätigst.",
       "reinstallAction": "Konsole zur Neuinstallation öffnen"
     },
     "reconnect": {

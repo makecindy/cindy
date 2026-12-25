@@ -154,6 +154,7 @@ import {
 } from '@/hooks/useAgentCapabilities';
 import { useApiKey } from '@/hooks/useApiKey';
 import { useConnectedSource } from '@/hooks/useConnectedSource';
+import { useHostClientTargets } from '@/hooks/useHostClientTargets';
 import { useGatewayModelPricing, useReferenceModelPricing } from '@/hooks/useModelPricing';
 import {
   getDataOwnerGeneration,
@@ -712,6 +713,7 @@ export interface RemoteAgentSelectorOptions {
   catalogHostDeviceId?: string;
   homeDeviceName?: string;
   selfDeviceId?: string | null;
+  currentAgentDeviceId?: string | null;
   localModelMemory?: ModelMemoryAccessors;
   deviceModelMemory?: (deviceId: string) => ModelMemoryAccessors;
   onRelocate?: (selection: RemoteAgentRelocation) => Promise<boolean>;
@@ -1868,6 +1870,22 @@ function ModelSelectorContentView({
     [remoteAgentDevices, remoteAgentGroups, remoteProviderGroups, t],
   );
   const selfDeviceId = remoteAgent?.selfDeviceId ?? null;
+  const currentAgentDeviceId = remoteAgent?.currentAgentDeviceId ?? null;
+  const { clientMode: hostClientMode, agentDeviceUnavailable, providerGroupsUnavailable } = useHostClientTargets();
+  const sourceBlockedReason = useCallback(
+    (targetDeviceId: string | null, providerId: string): string | undefined => {
+      if (homeDeviceId) return undefined;
+      if (targetDeviceId) {
+        return targetDeviceId === selfDeviceId || targetDeviceId === currentAgentDeviceId
+          ? undefined
+          : agentDeviceUnavailable(targetDeviceId) ?? undefined;
+      }
+      return providerGroupsUnavailable && localGroupsApply && localProviderGroups[providerId]
+        ? providerGroupsUnavailable
+        : undefined;
+    },
+    [selfDeviceId, homeDeviceId, currentAgentDeviceId, agentDeviceUnavailable, providerGroupsUnavailable, localGroupsApply, localProviderGroups],
+  );
   const providerGroupUsage = useCallback<ProviderGroupUsageOf>(
     (directoryDeviceId, providerId) => {
       if (mixedCatalog) return null;
@@ -3580,6 +3598,7 @@ function ModelSelectorContentView({
             ].join('|')}
             query={query}
             narrowRows={narrowRows}
+            {...(hostClientMode && purpose === 'chat' ? { sourceBlockedReason } : {})}
             sizeFromCatalog={purpose !== 'chat' && !quickConfig}
             compactEffortLabelOf={unifiedCompactEffortLabel}
             selected={followSession?.active || pluginModels?.active

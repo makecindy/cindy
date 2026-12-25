@@ -456,10 +456,16 @@ export const ImageLightbox = memo(function ImageLightbox({
         (!resolveOpaqueSource && !isDesktopLocalMediaUrl(media.url))) return;
     const key = image.url;
     const current = resolveMapRef.current[key];
+    const videoCompat = media.kind === 'video'
+      ? videoCompatForPlatform(media.url, Platform.OS) ?? videoCompatForPlatform(image.title, Platform.OS)
+      : undefined;
+    const adaptivePlayback = media.kind === 'video' && !videoCompat && !resolveOpaqueSource
+      && Platform.OS === 'ios' && !originalVideosRef.current.has(key);
     if (resolvingImagesRef.current.has(key)) {
       if (front && !forceRefresh && !resolveOpaqueSource) {
         void onResolveRemoteMedia(
-          { kind: media.kind, url: media.url, previewable: media.previewable },
+          { kind: media.kind, url: media.url, previewable: media.previewable,
+            ...(videoCompat ? { videoCompat } : adaptivePlayback ? { adaptivePlayback: true } : {}) },
           { front: true, cachedOnly: true },
         ).catch(() => undefined);
       }
@@ -475,11 +481,9 @@ export const ImageLightbox = memo(function ImageLightbox({
       return { ...prev, [key]: { status: 'loading', media: leavingSmallerVideo ? undefined : prev[key]?.media,
         sourceUnavailable: prev[key]?.sourceUnavailable } };
     });
-    const videoCompat = media.kind === 'video'
-      ? videoCompatForPlatform(media.url, Platform.OS) ?? videoCompatForPlatform(image.title, Platform.OS)
-      : undefined;
     void onResolveRemoteMedia(
-      { kind: media.kind, url: media.url, previewable: media.previewable, ...(videoCompat ? { videoCompat } : {}) },
+      { kind: media.kind, url: media.url, previewable: media.previewable,
+        ...(videoCompat ? { videoCompat } : adaptivePlayback ? { adaptivePlayback: true } : {}) },
       { front, ...(!front && { prefetch: true }), forceRefresh, signal: request.signal, imageOpen: timing },
     )
       .then((resolved) => {

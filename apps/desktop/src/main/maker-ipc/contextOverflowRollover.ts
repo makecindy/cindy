@@ -50,6 +50,7 @@ import { buildWireMessageSourceNote } from './messageSourceNote.js';
 import { isAcpInlineMediaLimit, isClaudeInvalidImageError, isPiPromptRpcTimeoutError } from '../../shared/inputError.js';
 import { isInputItemLimitRejection, isRequestBodyTooLargeErrorMessage, isRequestBodyTooLargeRejection } from '@cindy/maker-shared/context-overflow-error';
 import { isEmptyModelChangeMarker } from './recoveryCoordinator.js';
+import { isAcpUnreadableMediaError, type InterruptedTurnErrorSignals } from './interruptedTurnAutoResume.js';
 import { isTerminalTurnErrorEvent } from './sessionTurnActivityTracker.js';
 import type { AgentEvent, Session } from '@cindy/maker-core';
 export { isPiPromptRpcTimeoutError } from '../../shared/inputError.js';
@@ -193,11 +194,25 @@ export function readPiRequestBodyRejectionError(
   };
 }
 
-function acpMediaFailureId(messages: OverflowSourceMessage[]): string | undefined {
+export type AcpMediaRecovery = 'continue' | 'follow-up' | { retryUserClientId: string };
+
+function acpMediaFailureId(
+  messages: OverflowSourceMessage[],
+  recovery: AcpMediaRecovery,
+  row: { sdkSessionId?: string | null; providerId?: string | null },
+): string | undefined {
   const last = messages.at(-1);
-  if (last?.role !== 'error') return;
-  const data = errorContentToData(last.content) as { message?: unknown; reason?: unknown; diagnosticOnly?: unknown } | null;
-  if (!data?.diagnosticOnly && isAcpInlineMediaLimit(data?.message, data?.reason)) return last.clientId;
+  if (last?.role !== 'error' || last.historyOnly) return;
+  const data = errorContentToData(last.content) as (InterruptedTurnErrorSignals & { diagnosticOnly?: unknown }) | null;
+  if (!data || data.diagnosticOnly || data.usageLimit || !isTerminalTurnErrorEvent({ type: 'error', data })) return;
+  if (recovery === 'continue' && isAcpInlineMediaLimit(data.message, data.reason)) return last.clientId;
+  if (!isAcpUnreadableMediaError(data) || (data.providerId && data.providerId !== row.providerId) ||
+    (last.agentMeta?.sdkSessionId && last.agentMeta.sdkSessionId !== row.sdkSessionId)) return;
+  if (typeof recovery === 'object') {
+    const user = messages.findLast(message => message.role === 'user' && !isSyntheticUser(message));
+    if (user?.clientId !== recovery.retryUserClientId) return;
+  }
+  return last.clientId;
 }
 
 export function shouldRebuildPiNativeSession(data: unknown): boolean {
@@ -683,7 +698,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     freshInputClientId?: string,
     userInitiatedRecovery?: boolean,
     afterCommitBeforeOnRebuilt?: () => Promise<void>,
-    continueAfterError?: boolean,
+    acpMediaRecovery?: AcpMediaRecovery,
     dailyInput?: { signal?: AbortSignal },
   ): Promise<boolean>;
   prepareNativeSessionRecovery(
@@ -1222,7 +1237,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     freshInputClientId?: string,
     userInitiatedRecovery = false,
     afterCommitBeforeOnRebuilt?: () => Promise<void>,
-    continueAfterError = false,
+    acpMediaRecovery?: AcpMediaRecovery,
     dailyInput?: { signal?: AbortSignal },
   ): Promise<boolean> => {
     await deps.drainPersistQueue();
@@ -1286,13 +1301,17 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     const lastError = findLatestRebuildableError(source, sessionRow.agentKind === 'pi', botChat, sessionRow.agentKind === 'cc');
     let claudeInvalidImage = (!!freshInputClientId || userInitiatedRecovery)
       && sessionRow.agentKind === 'cc' && isClaudeInvalidImageError(lastError);
-    if (claudeInvalidImage) {
+    let mediaFailureId = acpMediaRecovery && pluginEngine && sessionRow.source === 'desktop' &&
+      !sessionRow.agentDeviceId && sessionRow.sdkSessionId && !deps.hasExternalRecoveryOwner?.(sessionId)
+      ? acpMediaFailureId(source, acpMediaRecovery, sessionRow) : undefined;
+    if (claudeInvalidImage || mediaFailureId) {
       const rebuilt = await deps.findLatestRebuildMeta(sessionId);
       const error = source.findLast(message => message.role === 'error');
       if (rebuilt?.createdAt !== undefined && error &&
         (error.createdAt < rebuilt.createdAt || (error.createdAt === rebuilt.createdAt &&
           (error.rowid ?? 0) <= (rebuilt.rowid ?? 0)))) {
         claudeInvalidImage = false;
+        mediaFailureId = undefined;
       }
     }
     const liveUsage = live?.getUsageSnapshot?.();
@@ -1320,9 +1339,6 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     const window = effectiveContextWindow(sessionRow.model, reportedWindow, verified);
     const pressure = sessionRow.agentKind !== 'codex' && shouldRebuildForContextPressure(usedTokens, window);
     const compactFailed = liveUsage?.needsRollover === true;
-    const mediaFailureId = continueAfterError && pluginEngine && sessionRow.source === 'desktop' &&
-      !sessionRow.agentDeviceId && sessionRow.sdkSessionId && !deps.hasExternalRecoveryOwner?.(sessionId)
-      ? acpMediaFailureId(source) : undefined;
     const piBodySourceAllowed =
       (sessionRow.source === 'desktop' && !!freshInputClientId) ||
       (botChat && (userInitiatedRecovery || !!freshInputClientId));
@@ -1385,8 +1401,10 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     const page = await readReplay(sessionId, source);
     const replaySource = page.messages;
     if (lastUser && replaySource.some(message => message.historyOnly && message.clientId === lastUser?.clientId)) return false;
-    if (mediaFailureId && (acpMediaFailureId(replaySource) !== mediaFailureId || deps.hasExternalRecoveryOwner?.(sessionId))) {
-      return false;
+    if (mediaFailureId && acpMediaRecovery) {
+      if (acpMediaFailureId(replaySource, acpMediaRecovery, sessionRow) !== mediaFailureId ||
+        deps.hasExternalRecoveryOwner?.(sessionId) || deps.getRuntimeSession?.(sessionId) !== runtime ||
+        runtime?.isTurnRunning() || runtime?.listBackgroundTasks?.().length) return false;
     }
     const pendingIndex = pendingOutbound
       ? replaySource.findIndex((message) => message.clientId === lastUser?.clientId)
@@ -1405,7 +1423,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     const mediaRecoveryNotice = claudeInvalidImage
       ? '[Image recovery] The previous native conversation rejected invalid image data. Images are omitted from this text handoff. Do not reopen historical images or repeat completed tool actions. Continue the user’s text request; if an image is required, ask for a replacement.\n\n'
       : '';
-    const { handoff: historyHandoff, handoffCoverage } = buildHandoff(handoffMessages, {
+    const handoffOptions: BuildHandoffOptions = {
       sqlTruncated: !page.complete,
       fromLabel: label,
       toLabel: label,
@@ -1417,12 +1435,16 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       companion: botChat,
       nextInputChars: mediaRecoveryNotice.length,
       ...(await companionRecall(sessionId, botChat)),
-    });
+    };
+    const { handoff: historyHandoff, handoffCoverage } = buildHandoff(handoffMessages, handoffOptions);
+    const accountReplay = mediaFailureId && typeof acpMediaRecovery === 'object'
+      ? buildUserReplayHandoff(handoffMessages, handoffOptions, acpMediaRecovery.retryUserClientId) : undefined;
     const handoff = mediaRecoveryNotice + historyHandoff;
     signal.throwIfAborted();
     await deps.commitRebuild(sessionId, handoff, {
       reason: rebuildReason,
       ...(mediaFailureId ? { expectedSdkSessionId: sessionRow.sdkSessionId! } : {}),
+      ...(accountReplay ? { accountReplay } : {}),
       handoffCoverage,
       sourceUserClientId: lastUser?.clientId ?? null,
       sourceAgentKind: normalizeOverflowDbAgentKind(sessionRow.agentKind),
@@ -1432,7 +1454,8 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       ...(claudeInvalidImage && sessionRow.sdkSessionId ? { expectedSdkSessionId: sessionRow.sdkSessionId } : {}),
     }, signal);
     signal.throwIfAborted();
-    deps.setPendingHandoff(sessionId, handoff, handoffGeneration);
+    if (accountReplay) deps.setPendingHandoff(sessionId, handoff, handoffGeneration, accountReplay);
+    else deps.setPendingHandoff(sessionId, handoff, handoffGeneration);
     await afterCommitBeforeOnRebuilt?.();
     signal.throwIfAborted();
     deps.onRebuilt?.(sessionId);
@@ -1621,7 +1644,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       freshInputClientId?: string,
       userInitiatedRecovery = false,
       afterCommitBeforeOnRebuilt?: () => Promise<void>,
-      continueAfterError = false,
+      acpMediaRecovery?: AcpMediaRecovery,
       dailyInput?: { signal?: AbortSignal },
     ): Promise<boolean> {
       const daily = preparingDaily.get(sessionId);
@@ -1643,7 +1666,7 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
       inFlight.set(sessionId, controller);
       try {
         const pending = deps.withCloseSuppressed(sessionId, () => runPrepare(
-          sessionId, controller.signal, freshInputClientId, userInitiatedRecovery, afterCommitBeforeOnRebuilt, continueAfterError, dailyInput,
+          sessionId, controller.signal, freshInputClientId, userInitiatedRecovery, afterCommitBeforeOnRebuilt, acpMediaRecovery, dailyInput,
         ));
         if (dailyInput) preparingDaily.set(sessionId, pending);
         return await pending;

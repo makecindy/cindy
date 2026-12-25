@@ -58,8 +58,9 @@ export function createGrokOAuthService(ports: {
  openExternal(url: string): Promise<unknown>;
  genericOAuthSecretIo: import('./generic-oauth.js').GuardedOAuthStorage;
  getProviderSecretStore(): Pick<import('../secrets/providerSecretStore.js').ProviderSecretStore, 'get' | 'set' | 'remove'>;
+ confirmStoredLogin?(providerId: string): boolean;
 }) {
- const { outboundFetch, openExternal, genericOAuthSecretIo, getProviderSecretStore } = ports;
+ const { outboundFetch, openExternal, genericOAuthSecretIo, getProviderSecretStore, confirmStoredLogin } = ports;
 
 
 const log = desktopMakerLogger.child('grok-oauth-login');
@@ -779,8 +780,10 @@ function createGrokAccount(providerId: string) {
   async function invalidateCredential(
     attempted: GrokTokenBlob,
     cause: 'rejected' | 'unrecoverable',
-  ): Promise<'logged_out' | 'superseded'> {
+  ): Promise<'logged_out' | 'superseded' | 'unconfirmed'> {
+    const confirmed = confirmStoredLogin?.(providerId) ?? true;
     if (!isSameCredential(readBlob(), attempted)) return 'superseded';
+    if (!confirmed) return 'unconfirmed';
     log.warn(
       cause === 'rejected'
         ? 'xai refresh_token 已被服务端作废,清空本机凭证并回落未登录'
@@ -809,12 +812,14 @@ function createGrokAccount(providerId: string) {
     const settleRejected = async (rejected: GrokTokenBlob): Promise<void> => {
       try {
         const outcome = await invalidateCredential(rejected, 'rejected');
-        result = { blob: outcome === 'logged_out' ? rejected : (readBlob() ?? rejected), outcome };
+        result = outcome === 'unconfirmed' ? { blob: rejected, outcome: 'failed' }
+          : { blob: outcome === 'logged_out' ? rejected : (readBlob() ?? rejected), outcome };
       } catch (error) {
         invalidationFailure = { error };
       }
     };
     const run = _refreshChain.then(async () => {
+      if (confirmStoredLogin?.(providerId) === false) return;
       const fresh = readBlob();
       if (fresh === null) {
         result = { blob: current, outcome: 'superseded' };
@@ -865,6 +870,7 @@ function createGrokAccount(providerId: string) {
         return;
       }
       const next = blobFromTokenResponse(tok, fresh);
+      confirmStoredLogin?.(providerId);
       const beforeWrite = readBlob();
       if (beforeWrite === null) {
         result = { blob: fresh, outcome: 'superseded' };
@@ -939,9 +945,11 @@ function createGrokAccount(providerId: string) {
         return 'superseded';
       case 'logged_out':
         return 'logged_out';
-      case 'unrecoverable':
+      case 'unrecoverable': {
         if (_lastForcedRefreshAt === now) _lastForcedRefreshAt = previousForcedRefreshAt;
-        return await invalidateCredential(attempted, 'unrecoverable');
+        const cleared = await invalidateCredential(attempted, 'unrecoverable');
+        return cleared === 'unconfirmed' ? 'unchanged' : cleared;
+      }
       default:
         return 'unchanged';
     }

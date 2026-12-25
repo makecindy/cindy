@@ -2437,6 +2437,7 @@ export function buildMessageStreamRenderProjection({
   ghostCardSnapshot,
   renderOptions,
   generatedFilesItemCache,
+  toolMediaItemCache,
   historyProjection,
   buildRaw,
 }: {
@@ -2450,6 +2451,7 @@ export function buildMessageStreamRenderProjection({
   ghostCardSnapshot?: Parameters<typeof buildRenderItems>[2];
   renderOptions?: Parameters<typeof buildRenderItems>[3];
   generatedFilesItemCache: Map<string, GeneratedFilesRenderItemRef>;
+  toolMediaItemCache?: Map<string, ToolMediaRenderItemRef>;
   historyProjection?: ReturnType<typeof createStreamingMessageProjection>;
   buildRaw: () => RenderProjection;
 }): RenderProjection {
@@ -2573,7 +2575,10 @@ export function buildMessageStreamRenderProjection({
       });
       pruneMarkdownImageTargetCache(unique, renderOptions?.markdownImageTargetCache);
       return {
-        items: reuseGeneratedFilesRenderItems(unique, generatedFilesItemCache),
+        items: reuseToolMediaRenderItems(
+          reuseGeneratedFilesRenderItems(unique, generatedFilesItemCache),
+          toolMediaItemCache,
+        ),
         singleResultMap: results,
         readingTail: resolveHistoryReadingTail(historySnapshot.items, historyLiveMessages,
           orderedOverlayTail, isEphemeralHistoryRow),
@@ -2616,7 +2621,10 @@ export function buildMessageStreamRenderProjection({
   const built = buildRaw();
   pruneMarkdownImageTargetCache(built.items, renderOptions?.markdownImageTargetCache);
   return {
-    items: reuseGeneratedFilesRenderItems(built.items, generatedFilesItemCache),
+    items: reuseToolMediaRenderItems(
+      reuseGeneratedFilesRenderItems(built.items, generatedFilesItemCache),
+      toolMediaItemCache,
+    ),
     singleResultMap: built.singleResultMap,
   };
 }
@@ -2665,6 +2673,85 @@ export function reuseGeneratedFilesRenderItems(
         previous.turnSealed,
       ) === generatedFilesCheckKey(item.files, item.turnStartMs, item.turnEndMs, item.turnSealed)
     ) {
+      next ??= items.slice();
+      next[index] = previous;
+    } else {
+      cache.set(item.key, item);
+    }
+  }
+  for (const key of cache.keys()) {
+    if (!seen.has(key)) cache.delete(key);
+  }
+  return next ?? items;
+}
+
+type ToolMediaRenderItemRef = Extract<RenderItem, { type: 'tool_media' }>;
+
+function sameToolMediaModelFile(
+  a: ToolMediaItem['modelFile'],
+  b: ToolMediaItem['modelFile'],
+): boolean {
+  if (a === b) return true;
+  return Boolean(a && b && a.provider === b.provider && a.url === b.url && a.format === b.format);
+}
+
+function sameToolAudioTrack(
+  a: ToolMediaItem['audioTrack'],
+  b: ToolMediaItem['audioTrack'],
+): boolean {
+  if (a === b) return true;
+  return Boolean(
+    a &&
+      b &&
+      a.kind === b.kind &&
+      a.audioUrl === b.audioUrl &&
+      a.coverUrl === b.coverUrl &&
+      a.title === b.title &&
+      a.tags === b.tags &&
+      a.lyrics === b.lyrics &&
+      a.durationSeconds === b.durationSeconds &&
+      a.sunoId === b.sunoId,
+  );
+}
+
+function sameToolMediaItem(a: ToolMediaItem, b: ToolMediaItem): boolean {
+  return (
+    a === b ||
+    (a.kind === b.kind &&
+      a.url === b.url &&
+      a.audioInCard === b.audioInCard &&
+      a.imageInCard === b.imageInCard &&
+      sameToolMediaModelFile(a.modelFile, b.modelFile) &&
+      sameToolAudioTrack(a.audioTrack, b.audioTrack))
+  );
+}
+
+function sameToolMediaItems(
+  a: readonly ToolMediaItem[],
+  b: readonly ToolMediaItem[],
+): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let index = 0; index < a.length; index += 1) {
+    if (!sameToolMediaItem(a[index]!, b[index]!)) return false;
+  }
+  return true;
+}
+
+export function reuseToolMediaRenderItems(
+  items: RenderItem[],
+  cache: Map<string, ToolMediaRenderItemRef> | undefined,
+): RenderItem[] {
+  if (!cache) return items;
+  const seen = new Set<string>();
+  let next: RenderItem[] | undefined;
+  for (let index = 0; index < items.length; index++) {
+    const item = items[index];
+    if (item.type !== 'tool_media') continue;
+    seen.add(item.key);
+    const previous = cache.get(item.key);
+    if (previous === item) continue;
+    if (previous && sameToolMediaItems(previous.items, item.items)) {
       next ??= items.slice();
       next[index] = previous;
     } else {
@@ -3441,6 +3528,10 @@ export function MessageStream({
     () => new Map<string, Extract<RenderItem, { type: 'generated_files' }>>(),
     [sessionId],
   );
+  const toolMediaItemCache = useMemo(
+    () => new Map<string, Extract<RenderItem, { type: 'tool_media' }>>(),
+    [sessionId],
+  );
   const markdownImageTargetCache = useMemo<MarkdownImageTargetCache>(
     () => new Map(),
     [sessionId],
@@ -3455,6 +3546,7 @@ export function MessageStream({
     taskUpdates, ghostCardSnapshot,
     historyProjection,
     generatedFilesItemCache,
+    toolMediaItemCache,
     renderOptions: {
       sessionId, turnChangeSets, workingDir,
       botSessionId: simplifiedBotConversation ? sessionId : undefined,
@@ -3530,6 +3622,7 @@ export function MessageStream({
     streamProjection,
     historyProjection,
     generatedFilesItemCache,
+    toolMediaItemCache,
     markdownImageTargetCache,
   ]);
   if (hasOutline) readingTailRef.current = outlineReadingTail;
@@ -6140,8 +6233,9 @@ export function MessageStream({
           setIsTurnTopAnchored(false);
         }
       }
-      const header =
-        preserveHeader && event.target instanceof Element ? event.target.closest('button') : null;
+      const target = preserveHeader && event.target instanceof Element ? event.target : null;
+      const header = target?.closest('button') ?? (event.type === CARD_EXPAND_TOGGLE_EVENT &&
+        target?.matches('.msg-markdown :is(p, li, tr, pre, h1, h2, h3, h4, h5, h6)') ? target : null);
       const container = scrollRef.current;
       if (header && container) {
         unpinAutoFollowForUserUpIntent();
@@ -6635,7 +6729,7 @@ export function MessageStream({
     if (!onLoadMore || isLoadingMore || !hasMoreMessages) return;
     prevScrollHeightRef.current = el.scrollHeight;
     prevScrollTopAtLoadRef.current = el.scrollTop;
-    onLoadMore();
+    void onLoadMore().catch(() => false);
   }, [
     updateJumpDown,
     onLoadMore,
@@ -6720,6 +6814,9 @@ export function MessageStream({
   } | null>(null);
   const removedNavEntryIdsRef = useRef<Set<string>>(new Set());
   const hasUnloadedHistory = Boolean(hasMoreMessages) || Boolean(historyWindowHasIsland) || Boolean(section);
+  const showClearMarker = historyLoaded && historyCleared && windowAtTop && !hasUnloadedHistory
+    && !isLoadingMore && historyVisibleAfter === undefined && !historySnapshot?.hasMore
+    && !historySnapshot?.stale && !historySnapshot?.error;
   const hasUnloadedHistoryRef = useRef(hasUnloadedHistory);
   hasUnloadedHistoryRef.current = hasUnloadedHistory;
   const historyVisibleAfterRef = useRef(historyVisibleAfter);
@@ -7402,7 +7499,7 @@ export function MessageStream({
                 }}
               >
                 {header ? <div className="mb-3.5">{header}</div> : null}
-                {historyLoaded && historyCleared && <HistoryClearedMarker />}
+                {showClearMarker && <HistoryClearedMarker />}
                 {isLoadingMore && (
                   <div className="pointer-events-none absolute inset-x-0 top-1 flex items-center justify-center">
                     <Spinner size={20} className="text-[var(--msg-tool-text)]" />
