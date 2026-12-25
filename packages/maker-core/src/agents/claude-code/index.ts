@@ -1702,7 +1702,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       claudeCodePath: binaryPath ?? 'default',
       mcpProvidersCount: this.deps.mcpProviders?.length ?? 0,
       endpoint: env.ANTHROPIC_BASE_URL ?? '<sdk-default>',
-      debugNet: env.ANTHROPIC_LOG ? `on (ANTHROPIC_LOG=${env.ANTHROPIC_LOG})` : 'off',
+      debugNet: process.env.XDT_CC_DEBUG_NET === '1' ? 'on' : 'off',
     });
 
     let mutableModel = opts.model;

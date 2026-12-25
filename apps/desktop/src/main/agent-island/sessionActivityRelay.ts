@@ -266,6 +266,8 @@ function toSessionActivityPayload(activity: AgentIslandSessionActivity): Session
     ...(activity.completionToken ? { completionToken: activity.completionToken } : {}),
     ...(activity.completionNotification ? { completionNotification: activity.completionNotification } : {}),
     ...(activity.turnInboxPolicy ? { turnInboxPolicy: activity.turnInboxPolicy } : {}),
+    ...(activity.phase === 'running' && activity.autoRunStartedAtMs !== undefined
+      ? { autoRunStartedAtMs: activity.autoRunStartedAtMs } : {}),
     sessionId: activity.sessionId,
     phase: activity.phase,
     workingPhase: activity.workingPhase,
@@ -300,6 +302,7 @@ function activitySignature(payload: SessionActivityPayload): string {
     payload.phase,
     payload.completionNotification ?? '',
     payload.turnInboxPolicy ?? '',
+    payload.autoRunStartedAtMs ?? '',
     payload.compactDetail,
     payload.summaryFormat ?? '',
     payload.workingPhase,

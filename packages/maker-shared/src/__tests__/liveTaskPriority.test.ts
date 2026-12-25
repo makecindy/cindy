@@ -300,3 +300,46 @@ it('lists a handled worktree task under archived only when explicitly marked sil
   expect(taskInboxSection({ ...base, lastTurnInboxPolicy: 'silent' }, { ...idle, waiting: true }, now)).toBe('inbox');
   expect(taskInboxSection({ ...base, lastTurnInboxPolicy: 'silent' }, { ...idle, running: true }, now)).toBe('working');
 });
+
+describe('automatic runs in the background', () => {
+  const minute = 60_000;
+  const delivered = Date.parse('2026-12-24T03:00:00Z');
+  const at = (ms: number) => new Date(delivered + ms).toISOString();
+  const task = { status: 'active', createdAt: at(-60 * minute), userSendAt: at(-5 * minute), lastActivityAt: at(0), inboxHandledAt: null };
+  const section = (
+    startedAfter: number | undefined,
+    row: Parameters<typeof taskInboxSection>[0] = task,
+    signals: Partial<Parameters<typeof taskInboxSection>[1]> = {},
+  ) => taskInboxSection(row, {
+    running: true, waiting: false, following: true,
+    autoRunStartedAtMs: startedAfter === undefined ? undefined : delivered + startedAfter,
+    ...signals,
+  }, delivered + 60 * minute);
+
+  it('keeps an unhandled result in Pending while a later follow-up runs and leaves other tasks in Working', () => {
+    expect(section(30 * minute)).toBe('inbox');
+    expect(section(30 * minute, task, { quietRun: true })).toBe('inbox');
+    expect(section(30 * minute, { ...task, inboxHandledAt: at(minute) })).toBe('working');
+    expect(section(30 * minute, { ...task, lastTurnInboxPolicy: 'silent' })).toBe('inbox');
+    expect(section(30 * minute, { ...task, inboxHandledAt: at(minute), lastTurnInboxPolicy: 'silent' })).toBe('working');
+    expect(section(30 * minute, { ...task, inboxHandledAt: at(minute) }, { waiting: true })).toBe('inbox');
+  });
+
+  it('shows Working for user turns, runs that continue the wait after a delivery, and older hosts', () => {
+    expect(section(undefined)).toBe('working');
+    expect(section(11 * minute)).toBe('working');
+    expect(section(11 * minute + 1)).toBe('inbox');
+    expect(section(30 * minute, { ...task, userSendAt: at(40 * minute) })).toBe('working');
+  });
+
+  it('shows the first run of a new automatic task as Working and later runs of a silent one in place', () => {
+    const created = { status: 'active', createdAt: at(0), userSendAt: null, lastActivityAt: null, inboxHandledAt: null };
+    expect(section(minute, created)).toBe('working');
+    expect(section(30 * minute, created)).toBe('inbox');
+    expect(section(30 * minute, { status: 'active' })).toBe('working');
+  });
+
+  it('keeps team leads in Working because their running state also covers their Workers', () => {
+    expect(section(30 * minute, { ...task, orcaRole: 'lead' })).toBe('working');
+  });
+});

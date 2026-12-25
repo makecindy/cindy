@@ -12,6 +12,9 @@ const MAX_EVENTS = 8 * 1024 * 1024;
 const MAX_RUNS = 16;
 const MAX_BINDINGS = 4096;
 const PAIR_TTL = 120_000;
+const PAIR_DENIED_TTL = 10_000;
+const MAX_WAITING_PAIRS = 8;
+const MAX_TRACKED_PAIRS = 64;
 const RUN_IDLE = 3 * 60_000;
 const MAX_CLIENTS = 128;
 const MAX_GRANT_CLIENTS = 32;
@@ -682,6 +685,10 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
     await syncBinding(run);
     return result;
   };
+  const markPairDenied = (pair: Pair) => {
+    pair.state = 'denied';
+    pair.expires = Math.min(pair.expires, Date.now() + PAIR_DENIED_TTL);
+  };
   const approvePair = (pair: Pair): Promise<void> => {
     if (pair.approval) return pair.approval;
     pair.consent = new AbortController();
@@ -722,7 +729,7 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
         pair.grant = grant;
         pair.state = 'approved';
         deps.changed?.();
-      } else pair.state = 'denied';
+      } else markPairDenied(pair);
     })();
     return pair.approval;
   };
@@ -870,7 +877,29 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
         return;
       }
       if (method === 'connect/start') {
-        if (pairs.size >= 8) throw new LocalAgentError('BUSY', '连接申请过多，请稍后再试。');
+        let waitingPairs = 0;
+        for (const existing of pairs.values())
+          if (existing.state === 'waiting') waitingPairs += 1;
+        if (waitingPairs >= MAX_WAITING_PAIRS)
+          throw new LocalAgentError('BUSY', '连接申请过多，请稍后再试。');
+        if (pairs.size >= MAX_TRACKED_PAIRS) {
+          const now = Date.now();
+          const evict = (predicate: (existing: Pair) => boolean) => {
+            for (const [existingId, existing] of pairs) {
+              if (predicate(existing)) {
+                pairs.delete(existingId);
+                if (pairs.size < MAX_TRACKED_PAIRS) return;
+              }
+            }
+          };
+          evict((existing) => existing.state !== 'waiting' && existing.expires < now);
+          if (pairs.size >= MAX_TRACKED_PAIRS)
+            evict((existing) => existing.state === 'denied');
+          if (pairs.size >= MAX_TRACKED_PAIRS)
+            evict((existing) => existing.state !== 'waiting');
+          if (pairs.size >= MAX_TRACKED_PAIRS)
+            throw new LocalAgentError('BUSY', '连接申请过多，请稍后再试。');
+        }
         const client = clientIdentity(params.client);
         const pair: Pair = {
           id: token(),
@@ -882,7 +911,7 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
         };
         pairs.set(pair.id, pair);
         void approvePair(pair).catch(() => {
-          pair.state = 'denied';
+          markPairDenied(pair);
           deps.warn('PAIR_FAILED');
         });
         json(res, 200, {
@@ -901,9 +930,9 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
           json(res, 200, { result: {} });
           return;
         }
-        json(res, 200, {
-          result: { state: pair.state, ...(pair.secret ? { token: pair.secret } : {}) },
-        });
+        const result = { state: pair.state, ...(pair.secret ? { token: pair.secret } : {}) };
+        if (pair.state === 'denied') pairs.delete(pair.id);
+        json(res, 200, { result });
         return;
       }
       const grant = authorize(req);
