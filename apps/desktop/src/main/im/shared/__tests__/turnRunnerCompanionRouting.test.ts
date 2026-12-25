@@ -55,13 +55,17 @@ const mocks = vi.hoisted(() => ({
   dbSelect: vi.fn(),
   readRemotePluginEngines: vi.fn(),
   listPluginEngineViews: vi.fn(),
+  listPluginEngineViewsForAdmission: vi.fn(),
 }));
 
 vi.mock('../../../remote-agent/controller/deviceCatalog.desktop.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../remote-agent/controller/deviceCatalog.desktop.js')>()),
   readRemotePluginEngines: mocks.readRemotePluginEngines,
 }));
-vi.mock('../../../maker-ipc/pluginEnginesIpc', () => ({ listPluginEngineViews: mocks.listPluginEngineViews }));
+vi.mock('../../../maker-ipc/pluginEnginesIpc', () => ({
+  listPluginEngineViews: mocks.listPluginEngineViews,
+  listPluginEngineViewsForAdmission: mocks.listPluginEngineViewsForAdmission,
+}));
 vi.mock('../../../logger', () => ({ createLogger: () => mocks.logger }));
 vi.mock('../../../maker-host', () => ({ getMaker: mocks.getMaker }));
 vi.mock('../../../maker-host/createDesktopProviderService', () => ({
@@ -114,6 +118,7 @@ bindImRuntimeFixture({
   readGatewayKey: readXdGatewayApiKey,
   pendingHandoff: { peek: async () => null, consume: () => undefined },
   listPluginEngineViews: mocks.listPluginEngineViews as never,
+  listPluginEngineViewsForAdmission: mocks.listPluginEngineViewsForAdmission as never,
   readRemotePluginEngines: mocks.readRemotePluginEngines,
 });
 
@@ -352,7 +357,7 @@ describe('turnRunner: plugin engine permission modes', () => {
   it.each([true, false])('uses the execution computer for a cold task (reachable: %s)', async (reachable) => {
     const providerId = 'acp-plugin:test:engine';
     const remoteMode = { id: 'plan', displayName: 'Plan' };
-    mocks.listPluginEngineViews.mockReturnValue([{ providerId, permissionModes: [{ id: 'ask', displayName: 'Local ask' }] }]);
+    mocks.listPluginEngineViewsForAdmission.mockResolvedValue([{ providerId, permissionModes: [{ id: 'ask', displayName: 'Local ask' }] }]);
     if (reachable) {
       mocks.readRemotePluginEngines.mockResolvedValueOnce([{ providerId, permissionModes: [remoteMode] }]);
     } else {
@@ -362,8 +367,8 @@ describe('turnRunner: plugin engine permission modes', () => {
     const modes = await runner.getPermissionModes('acp', { sessionId: 'cold', providerId, agentDeviceId: 'other-computer' });
 
     expect(modes).toEqual(reachable ? [remoteMode] : []);
-    expect(mocks.readRemotePluginEngines).toHaveBeenCalledExactlyOnceWith('other-computer');
-    expect(mocks.listPluginEngineViews).not.toHaveBeenCalled();
+    expect(mocks.readRemotePluginEngines).toHaveBeenCalledExactlyOnceWith('other-computer', true);
+    expect(mocks.listPluginEngineViewsForAdmission).not.toHaveBeenCalled();
   });
 });
 
