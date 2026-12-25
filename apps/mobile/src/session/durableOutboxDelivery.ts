@@ -827,7 +827,17 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         } else if (state === "pending") {
           await update({ state: "failed", error: deps.confirmationMessage });
         } else {
-          const history = await readHistory(record);
+          let history: Awaited<ReturnType<typeof readHistory>>;
+          try {
+            history = await readHistory(record);
+          } catch (error) {
+            if (!deps.legacyHistory || !hasRemoteCode(error, 'CHANNEL_NOT_ALLOWED') || !deps.canRun(record)) throw error;
+            const found = await deps.legacyHistory(record).catch(() => false);
+            if (!current(record)) return;
+            history = found
+              ? { kind: 'found', anchor: isDurableHistoryAnchor(found) ? found : undefined }
+              : { kind: 'unknown' };
+          }
           if (history.kind === 'found') {
             await finishHistory(false, history.anchor);
           } else if (current(record)) {
@@ -1233,13 +1243,16 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         if (!isDurableOutboxHandedOff(record)) {
           const session = JSON.stringify([record.deviceId, record.item.sessionId]);
           if (sessions.has(session)) {
-            if (!inspectSent(record) || inFlight.has(key) || blockedReads.has(key)
-              || !deps.canRun(record)) continue;
-            inspectKeys.add(key);
-            candidates.set(key, record);
-            continue;
+            if (!record.cancelRequested) {
+              if (!inspectSent(record) || inFlight.has(key) || blockedReads.has(key)
+                || !deps.canRun(record)) continue;
+              inspectKeys.add(key);
+              candidates.set(key, record);
+              continue;
+            }
+          } else {
+            sessions.add(session);
           }
-          sessions.add(session);
         }
         if (inFlight.has(key) || !deps.canRun(record)) continue;
         if (record.state === 'failed' && (record.cancelRequested ? hasUncreatedHostSession(record)

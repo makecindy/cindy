@@ -34,7 +34,7 @@
 | `MOBILE_VOICE_CALL_DROPPED` | 语音通话在接通前或通话中因错误结束。用户挂断、切后台、缺少麦克风权限和已暂停的通话不记录。`action` 是错误码，`phase` 是中断时的阶段，正在重连时为 `reconnecting`，`durationMs` 从发起通话算起 |
 | `MOBILE_VOICE_INPUT_FAILED` | 语音输入启动失败、采集中断或识别失败。缺少权限和取消不记录。`action` 是受控原因，`phase` 为 `microphone`、`asr` 或 `recognition`。听写中断按取消收尾。`engine` 为实际尝试的云端引擎（`volcengine`、`qwen`、`whisper` 或 `unknown`），`retryCount` 为本轮已发起的识别恢复次数（含空稿重试和混合通道自主恢复），`capturedAudioMs` 为采集或回放的音频时长 |
 | `MOBILE_VOICE_RESULT_LOST` | 已录到声音却没有文字写入，字段与上一条相同，`empty_transcript` 表示识别正常结束但没有文字。同一次语音输入失败只记这两条中的一条 |
-| `MOBILE_VIDEO_START_SLOW` | 前台可见的本地转发视频请求自动播放 10 秒后仍在起点加载，首帧和开始播放分开计量 |
+| `MOBILE_VIDEO_START_SLOW` | 可见的本地转发视频请求自动播放、累计前台时长达到 10 秒时仍在起点加载就记一次（也可能恰在切到后台的那一刻记录），首帧和开始播放分开计量。`durationMs` 是达到 10 秒时累计的前台时长，可超过门限，不是实际起播耗时。`action` 只记上报那一刻能直接读到的事实，不推断是否调用过播放：`frame`/`no_frame` 表示当前播放器在可见期间是否收到过首帧回调。隐藏期间到达的回调不计，所以 `no_frame` 不能证明原生层从未出帧；重新显示或重播不清零，所以 `frame` 不能证明本轮已出帧。`phase` 只描述本次观察期间看到的、已交给手机本地播放地址的连续数据范围。「交出」指原生层已接受这段数据的回包，不保证已写入连接，也不保证播放器已读到；不区分数据来自电脑还是手机缓存，也不据此判断慢在链路还是播放器。取值：`none` 还没交出任何数据、`opening` 只交出了开头预取的那一段、`beyond` 交出的连续范围已超过开头、`complete` 已交出全部数据、`gap` 观察到不连续的范围后停止观察、`ended` 起播判断已满足并停止观察（后两种在停止之后的交出情况不再观察）；`unknown` 本次观察之前这条流已有数据交出、同一条流先后或同时有多个观察（例如隐藏再显示、播放器重建、两个播放器共用一条流），无法确定本次观察完整；`unwatched` 这条流不上报交出进度（安卓或未走分段快读的流），或这条流已关闭。`phase` 为 `unknown` 或 `unwatched` 时，不单凭 `action` 下结论 |
 
 卡顿和内存事件附带记录当时的运行状态，用来区分是谁占着内存：
 
@@ -48,8 +48,12 @@
 
 在 `cindy-diag-event` 查 `NATIVE_*`，解析 `msg`。同一退出用 `meta.code` 关联手动 `cindy-client-log` 里的 `exitId`。这是单次退出标识，不能据此识别反馈人。用事件 `ts` 判断退出时间，上传批次、客户端会话和版本可能来自后一次启动。
 
-- `meta.reason/status` 记录退出原因和系统状态，`signaled` 且状态为 9 表示 SIGKILL。单凭信号不能推断谁终止了进程。`foreground` 由系统进程重要性推断，`sizeBucket` 优先取 PSS，缺失时取 RSS。
-- `meta.kind` 区分 `java_frames`、`anr_frames`、`anr_native_frames`、`native_frames`、`native_tokens` 和 `unavailable`。查看 `stack` 中的类、方法、行号或信号、库、符号。原生符号仅为线索，没有调用顺序保证。`_truncated` 表示上传投影已截断，最多 16 行、1200 字符。缺少栈不能排除崩溃。
+- `meta.reason/status` 记录退出原因和系统状态，`signaled` 且状态为 9 表示 SIGKILL。单凭信号不能推断谁终止了进程。`foreground` 由系统进程重要性推断，`sizeBucket` 优先取 PSS，缺失时取 RSS。新原生包在 `low_memory`、`signaled` 与 `native_crash` 的 `meta.stage` 附带固定枚举的进程分类 `process=main|webview|other|unknown`（`signaled` 含信号名时拼为 `SIGSEGV|process=main` / `SIGKILL|process=webview`）。
+- `meta.kind` 区分 `java_frames`、`anr_frames`、`anr_native_frames`、`native_frames`、`native_tokens`、`unavailable` 以及原生 trace 状态 `native_trace_<state>`（`missing`、`failed`、`truncated`、`mismatch`、`no_frames`、旧包 `invalid` 及细分枚举 `invalid_gzip`/`invalid_text`/`invalid_wire`/`invalid_pid`/`invalid_tid`/`invalid_signal`）。查看 `stack` 中的类、方法、行号或信号、库、符号。原生符号仅为线索，没有调用顺序保证。`_truncated` 表示上传投影已截断，最多 16 行、1200 字符。缺少栈不能排除崩溃。
+- `native_crash` 和 `signaled(11)` 首次为 `native_trace_missing` 时，原生在退出后 72 小时内最多补读 3 次，间隔至少 60 秒，每次刷新最多补读 4 条。Android 自动诊断已开启且隐私授权允许时，前台按原生返回的最近到期时间安排单次检查。后台暂停，回前台检查是否到期，换账号、关闭自动诊断、撤权或销毁控制器会取消检查。
+- 自动同步和手动上传只有成功读取原生记录后才更新到期时间，成功读到空列表会取消检查。前台检查遇到正在进行的同步时，等它结束后再判断是否需要重排。授权暂时未知或读取失败时保留已有到期时间，延后 60 秒复核一次，仍失败就等下次回前台或另一次同步。时钟回拨只重新计时，不重置复核次数。没有补报不能证明系统没有生成 trace。
+- 只有 JS 能保留的帧或白名单 token 才提前结束补读。只有失败标记时，本地保留最近一次具体原因，后续空流不会清掉它。原生返回的时间没有推进时，避免重复扫描，改在窗口结束后同步一次。前台定时器晚到或后台跨过截止时间后回前台，也能拿到保留的原因。已自动上报为 missing 的退出用同一 `meta.code` 补报一次 `level=info`、`code=NATIVE_EXIT_TRACE`，不增加自动上报的崩溃计数。手动上传仍可包含已报退出。
+- GZIP 压缩输入和解压输出各限 4 MiB，校验到流末尾后才使用结果。SIGSEGV 仅在同一 protobuf 记录里确认 PID 与退出进程匹配、信号为 11，且原始前缀没有 ANR 头、冲突 PID 或其他致命信号时允许 token 回退。纯文本、无 PID、无信号等未确认归属的情况只报固定失败标记。两种原生退出在提取 token 前都按完整可打印串检查凭证和边界，含凭证特征、超过 512 字符或被 8 KiB 前缀截断的串整段丢弃。库名和符号只能作排查线索。
 - `meta.action` 如 `active>background|home>session|heap=high|age=4s`，依次为最近三次应用状态、四个页面类别、Java 堆已用占上限比例和样本距退出秒数。内存分档 low、mid、high、critical 的下界分别为 0%、50%、75%、90%。状态和页面各自按时间排序，不能逐项配对。缺少字段表示无可用样本，不能用重启后的页面补齐。若墙钟回拨或时间无效，无法确定的年龄标为 age=u，无法确认的 start 或 sample 分别标 u；仍保留同一进程摘要中可验证的版本、OTA、现场和资源线索。
 - 自动诊断与隐私同意均开启后采样。前台每 30 秒刷新，页面变化合并到至少 5 秒一次，状态变化至少间隔 1 秒，后台停止周期采样，实际工作触发的刷新至少间隔 10 秒。Android 11 起通过系统进程摘要关联，Java 未捕获异常另随本进程待处理记录保存。系统查询与本地历史分别最多 24 条，本地保留 7 天，系统实际返回可能更少。
 

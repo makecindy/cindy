@@ -2251,4 +2251,17 @@ describe('dynamic lizi MCP session context', () => {
     expect(deps.getWorkspaceInfo).toHaveBeenCalledWith({ leadSessionId: 'lead-a' });
     expect(deps.getWorkspaceInfo).toHaveBeenCalledWith({ leadSessionId: 'lead-b' });
   });
+
+  it('clears systemGhostRosterPrompt when getSessionContext returns undefined', () => {
+    const fallback: LiziMcpSessionContext = {
+      agentKind: 'pi',
+      workingDir: '/repo',
+      sessionId: 'sess-1',
+      systemGhostRosterPrompt: '<ghost-roster>\n{"id":"art"}\n</ghost-roster>',
+      getSessionContext: () => undefined,
+    };
+    const resolved = resolveLiziMcpSessionContext(fallback);
+    expect(resolved.workingDir).toBe('');
+    expect(resolved.systemGhostRosterPrompt).toBeUndefined();
+  });
 });

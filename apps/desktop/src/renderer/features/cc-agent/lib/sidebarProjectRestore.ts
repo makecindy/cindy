@@ -1,3 +1,4 @@
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import type { Session } from '@/lib/ccAgent.types';
 
 import { projectKeyComparisonKey } from '../../../../shared/projectKeys';
@@ -164,7 +165,11 @@ export async function restoreSelectedHiddenProject({
   localPlatform,
 }: RestoreSelectedHiddenProjectOptions): Promise<boolean> {
   const wasHidden = isProjectHidden(projectKey, hiddenProjectKeys, localPlatform);
-  if (wasHidden) await setProjectHidden(projectKey, false);
+  if (wasHidden) {
+    const owner = getDataOwnerGeneration();
+    await setProjectHidden(projectKey, false);
+    if (!isDataOwnerGenerationCurrent(owner)) return false;
+  }
 
   ensureProjectIncluded(
     findMatchingProjectKey(projectKey, getCurrentProjectKeys(), localPlatform) ?? projectKey,
