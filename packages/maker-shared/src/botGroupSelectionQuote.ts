@@ -1,6 +1,6 @@
 const INVISIBLE_GUARD = '\uFEFF';
 const HEAD_SEPARATOR = `: ${INVISIBLE_GUARD}`;
-const HEAD_LINE = new RegExp(`^> (.*?)${HEAD_SEPARATOR}(.*)$`);
+const HEAD_LINE = new RegExp(`^> (.*?)${HEAD_SEPARATOR}([^\\r\\n]*)$`);
 
 export const BOT_GROUP_SELECTION_QUOTE_MAX_CHARS = 4_000;
 
