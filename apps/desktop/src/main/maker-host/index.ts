@@ -24,7 +24,7 @@ import { createCompanionImportProvider } from '../bot-import/importProvider.js';
 import { COMPANION_CONNECTIONS_MCP_NAME, createCompanionConnectionsProvider, readCompanionConnectionsAvailability } from '../bot-import/connectionProvider.js';
 import { resolveCompanionRuntimeEnvironment } from '../bot-import/runtime.js';
 import { registerCodexTextOnlyPolicy } from './codex-text-only-policy.js';
-import { ensureCodexCliLauncher } from '../agent-binaries/codex-cli-launcher.js';
+import { createLaunchBinaryResolver } from './launch-binary.js';
 import { readDisabledSkillPaths } from '../skillhub/activationPreferences';
 import { resolveLocalMcpDuplicateChoices } from './mcp-duplicate-preferences.js';
 import { cindyMakeManager } from '../cindy-make/manager.js';
@@ -961,23 +961,8 @@ export function getMaker(): Maker {
   }
   if (!_maker) {
     makerStartupGate.assertComplete();
-    const requireBinary = (kind: 'claude-code' | 'codex'): string => {
-      const binary = getReadyBinaryPath(kind);
-      if (!binary) {
-        const name = kind === 'claude-code' ? 'Claude Code' : 'Codex';
-        throw new Error(`${name} is not installed. Connect to the network, then open Settings → About to install it.`);
-      }
-      return binary;
-    };
-    let codexLauncherFor: string | undefined;
-    const codexPath = (): string => {
-      const binary = requireBinary('codex');
-      if (codexLauncherFor !== binary) {
-        ensureCodexCliLauncher(binary);
-        codexLauncherFor = binary;
-      }
-      return binary;
-    };
+    const requireBinary = createLaunchBinaryResolver();
+    const codexPath = () => requireBinary('codex');
     ensureBundledRipgrepReady();
 
     configureDefaultImageResizer({

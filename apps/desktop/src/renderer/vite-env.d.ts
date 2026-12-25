@@ -4622,6 +4622,11 @@ interface ElectronAPI {
     choose(): Promise<import('../shared/buddyWorkspaceSettings').BuddyWorkspaceSettingsState>;
     reset(): Promise<import('../shared/buddyWorkspaceSettings').BuddyWorkspaceSettingsState>;
   };
+  engineRoot: {
+    get(): Promise<string>;
+    choose(): Promise<string>;
+    reset(): Promise<string>;
+  };
   projectsRoot: {
     get(): Promise<import('../shared/projectsRoot').ProjectsRootState>;
     choose(): Promise<import('../shared/projectsRoot').ProjectsRootState>;

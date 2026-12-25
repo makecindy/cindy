@@ -1410,6 +1410,9 @@ import {
 import { prewarmModelPricing } from './usage/modelPricing.js';
 import { hydrateUsdCnyRate } from './usage/usdCnyRateStore.js';
 import { registerMakerBinaryVersionIpc } from './maker-ipc/binary-version.js';
+import {
+  configuredEngineRoot, needsInitialEngineChoice, saveEngineRoot, selectInitialEngineRoot,
+} from './agent-binaries/managed-root.js';
 import { startBinaryBackgroundUpdates, stopBinaryBackgroundUpdates } from './agent-binaries/background-update.js';
 import { registerCrossAgentConvertIpc } from './cross-agent-convert/ipc.js';
 import { registerFileBrowserIpc, registerFileBrowserTreeIpc } from './file-browser/index.js';
@@ -8897,6 +8900,27 @@ const registerIpcHandlers = () => {
 
   };
 
+  const chooseEngineRoot = () => dialog.showOpenDialogSync({
+    title: t('settings.about.storage.engineRoot'),
+    properties: ['openDirectory', 'createDirectory'],
+  })?.[0];
+
+  if (!hostClientMode) {
+    for (const action of ['get', 'choose', 'reset'] as const) {
+      ipcMain.handle('engine-root:' + action, (event) => {
+        assertTrustedAppRendererEvent(event);
+        try {
+          const directory = action === 'choose' ? chooseEngineRoot() : action === 'reset' ? '' : undefined;
+          if (directory !== undefined) saveEngineRoot(directory);
+          return configuredEngineRoot();
+        } catch {
+          console.warn('Managed engine directory request failed', action);
+          throwIpcError('INTERNAL', 'engine directory unavailable');
+        }
+      });
+    }
+  }
+
   const engineStartup = createDesktopEngineStartup({
     hostClientMode,
     isPackaged: app.isPackaged,
@@ -8933,7 +8957,29 @@ const registerIpcHandlers = () => {
   retryPiRuntimeAfterNetworkRecovery = engineStartup.retryPi;
   disposePiRuntimeRecovery = engineStartup.dispose;
   onQuit('binary-background-updates', stopBinaryBackgroundUpdates);
-  ipcMain.handle('check-environment', engineStartup.checkEnvironment);
+  ipcMain.handle('check-environment', () => {
+    if (!hostClientMode && app.isPackaged && !isCindyPersonalRuntime() && needsInitialEngineChoice()) {
+      while (true) {
+        const choice = dialog.showMessageBoxSync({
+          message: t('settings.about.storage.engineRoot'),
+          detail: app.getPath('userData'),
+          buttons: [t('settings.about.storage.projectsRootDefault'), t('settings.about.storage.taskExportDirectoryChoose')],
+          defaultId: 0, cancelId: 0,
+        });
+        const directory = choice === 1 ? chooseEngineRoot() : '';
+        if (directory === undefined) continue;
+        try {
+          selectInitialEngineRoot(directory);
+          break;
+        } catch {
+          console.warn('Initial managed engine directory unavailable');
+          dialog.showMessageBoxSync({ type: 'warning', message: t('settings.about.storage.engineRootError') });
+          if (!directory) break;
+        }
+      }
+    }
+    return engineStartup.checkEnvironment();
+  });
 
   const allowedSystemSettingsUrls = new Set([
     'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',

@@ -3563,6 +3563,10 @@
       "storage": {
         "dialogueDirectoryTitle": "Chat workspace",
         "dialogueDirectoryDescription": "For new sessions only. Existing files stay where they are.",
+        "engineRoot": "Claude Code and Codex download folder",
+        "engineRootHint": "Changes apply after restart. Existing files stay in place.",
+        "engineRootUnavailable": "Can’t verify the engine or its folder. Reconnect the drive or change the folder in Settings → About, then restart the app.",
+        "engineRootError": "Can’t use this folder. Choose an empty, writable folder.",
         "projectsRootTitle": "New project location",
         "projectsRootInferred": "Suggested",
         "projectsRootDefault": "Default",

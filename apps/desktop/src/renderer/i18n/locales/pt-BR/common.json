@@ -3611,6 +3611,10 @@
       "storage": {
         "dialogueDirectoryTitle": "Espaço de trabalho da conversa",
         "dialogueDirectoryDescription": "Apenas para novas tarefas. Os arquivos existentes permanecem onde estão.",
+        "engineRoot": "Pasta de download do Claude Code e do Codex",
+        "engineRootHint": "As alterações entram em vigor após reiniciar. Os arquivos existentes não são movidos.",
+        "engineRootUnavailable": "Não foi possível verificar o mecanismo ou a pasta. Reconecte a unidade ou altere a pasta em Configurações → Sobre e reinicie o aplicativo.",
+        "engineRootError": "Não é possível usar esta pasta. Escolha uma pasta vazia com permissão de gravação.",
         "projectsRootTitle": "Local de novos projetos",
         "projectsRootInferred": "Sugerido",
         "projectsRootDefault": "Padrão",

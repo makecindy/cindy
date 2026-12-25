@@ -4886,6 +4886,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     reset: (): Promise<BuddyWorkspaceSettingsState> =>
       ipcRenderer.invoke('buddy-workspace:reset'),
   },
+  engineRoot: {
+    get: (): Promise<string> => ipcRenderer.invoke('engine-root:get'),
+    choose: (): Promise<string> => ipcRenderer.invoke('engine-root:choose'),
+    reset: (): Promise<string> => ipcRenderer.invoke('engine-root:reset'),
+  },
   projectsRoot: {
     get: (): Promise<ProjectsRootState> => ipcRenderer.invoke('projects-root:get'),
     choose: (): Promise<ProjectsRootState> => ipcRenderer.invoke('projects-root:choose'),
