@@ -17,6 +17,11 @@ public class CindyRemotePresentationModule: Module {
         if let sdp { promise.resolve(sdp) } else { promise.reject("RTC_OFFER_FAILED", "RTC offer unavailable") }
       }
     }.runOnQueue(agentNetRtc.queue)
+    AsyncFunction("rtcOfferWithPolicy") { (id: String, servers: [[String: Any]], iceTransportPolicy: String, promise: Promise) in
+      self.agentNetRtc.offer(id, servers, iceTransportPolicy) { sdp in
+        if let sdp { promise.resolve(sdp) } else { promise.reject("RTC_OFFER_FAILED", "RTC offer unavailable") }
+      }
+    }.runOnQueue(agentNetRtc.queue)
     AsyncFunction("rtcAnswer") { (id: String, sdp: String, promise: Promise) in
       self.agentNetRtc.answer(id, sdp) { ok in
         if ok { promise.resolve() } else { promise.reject("RTC_ANSWER_FAILED", "RTC answer unavailable") }

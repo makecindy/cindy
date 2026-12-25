@@ -2942,10 +2942,31 @@ describe('voice input global shortcut registration', () => {
 
       setPlatform('linux');
       mocks.linuxX11IsReady.mockReturnValue(false);
+      const { voiceShortcutRegistration } = await import('../voiceShortcutRegistration.js');
+      const released = vi.spyOn(voiceShortcutRegistration, 'emit');
+      mocks.linuxX11SetShortcut.mockResolvedValueOnce({ ok: false, error: 'helper failed' });
+      await expect(mocks.handlers.get('voice-input:global-shortcut:set')?.({}, f5Shortcut)).resolves.toMatchObject({ ok: false });
+      const { linuxTextInsertionClient } = await import('../linuxTextInsertion.js');
+      const keyState = vi.spyOn(linuxTextInsertionClient, 'shortcutState')
+        .mockResolvedValue({ pressed: false, targetDown: false, extraKeyDown: false });
+      try {
+        mocks.focusedWindow.webContents.send.mockClear();
+        mocks.registeredShortcuts.get('F5')?.();
+        expect(keyState).toHaveBeenCalledWith('F5');
+        expect(mocks.focusedWindow.webContents.send).toHaveBeenCalledWith(
+          'voice-input:global-shortcut-trigger',
+          expect.objectContaining({ phase: 'start' }),
+        );
+        await Promise.resolve();
+      } finally {
+        keyState.mockRestore();
+      }
       await expect(mocks.handlers.get('voice-input:global-shortcut:set')?.({}, f5Shortcut)).resolves.toEqual({
         ok: true,
       });
       expect(mocks.linuxX11SetShortcut).toHaveBeenCalledWith(f5Shortcut);
+      expect(released).not.toHaveBeenCalledWith('released', 'F5');
+      released.mockRestore();
 
       mocks.focusedWindow.webContents.send.mockClear();
       mocks.registeredShortcuts.get('F5')?.();
@@ -3368,7 +3389,7 @@ describe('voice input global shortcut registration', () => {
       }
     });
 
-    it('ignores repeated Activated signals during GNOME hold-to-talk and recovers on session-closed, suspend/lock, watchdog, and overlay close', async () => {
+    it('ignores repeated Activated signals during GNOME hold-to-talk and recovers on session-closed, suspend/lock, a lost release, and overlay close', async () => {
       vi.useFakeTimers();
       vi.stubEnv('WAYLAND_DISPLAY', 'wayland-0');
       vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
@@ -3438,7 +3459,15 @@ describe('voice input global shortcut registration', () => {
 
         mocks.focusedWindow.webContents.send.mockClear();
         mocks.waylandPortalClearActive.mockClear();
-        vi.advanceTimersByTime(121_000);
+        vi.advanceTimersByTime(3 * 60 * 60 * 1000);
+        expect(mocks.waylandPortalClearActive).not.toHaveBeenCalled();
+        expect(mocks.focusedWindow.webContents.send).not.toHaveBeenCalledWith(
+          'voice-input:global-shortcut-trigger',
+          expect.anything(),
+        );
+
+        mocks.waylandPortalHandlers.onActivated?.(150_000);
+        mocks.waylandPortalHandlers.onDeactivated?.(150_100);
         expect(mocks.waylandPortalClearActive).toHaveBeenCalled();
         expect(mocks.focusedWindow.webContents.send).toHaveBeenCalledWith(
           'voice-input:global-shortcut-trigger',

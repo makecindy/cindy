@@ -25,10 +25,12 @@ import {
 import {
   applyAgentSwitchResumeFallbackAtomicallyWithPorts,
   applyAgentSwitchToSessionRowWithPorts,
+  type AgentSwitchFallbackPorts,
   findParkedEngineSession,
   rebroadcastAgentSwitchBoundaryWith,
 } from '../../../desktop/src/main/localDb/agentSwitchRows.ts';
 import { getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
+import { guardHostGroupRelocationCommit, hostGroupRelocationCommit } from './group-relocation-commit.ts';
 import { readAgentHandoffHistoryPage } from '../../../desktop/src/main/localDb/agentHandoffHistory.ts';
 import { listBotRecallSessionIds } from '../../../desktop/src/main/localDb/botHistoryScope.ts';
 import { readContextRecoverySessionWithPorts } from '../../../desktop/src/main/maker-ipc/contextRecoveryAssembly.ts';
@@ -44,6 +46,7 @@ import { createAgentDeviceRuntimeSelection } from '../../../desktop/src/main/mak
 import { resolveProviderShareClientBudget } from '../../../desktop/src/main/maker-host/sessionContextBudgetCore.js';
 import { resolveDeviceHandoffWindow } from '../../../desktop/src/main/remote-agent/controller/deviceCatalog.js';
 import { isScheduledDeviceAgentTask } from './send-preflight.js';
+import { REMOTE_EXECUTION_UNSUPPORTED, remoteTargetKindOf, throwRemoteTargetUnavailable } from './remoteTargetCore.js';
 import { storedSessionOptions } from './input-queue.mjs';
 import type { createHostScheduleAgentLocation } from './scheduler-agent-location.js';
 import {
@@ -107,6 +110,7 @@ import {
 import { createLocalRouteAdmission } from '../../../desktop/src/main/maker-ipc/localRouteAdmission.ts';
 import { hostManagedLocalModelNotReady, type HostManagedModelPreflight } from './pi-native-providers.ts';
 import { persistSessionFieldsWith } from '../../../desktop/src/main/localDb/sessionFieldPersistence.ts';
+import { createSessionModelChoiceStore, finalizeAppliedSessionModelChoice, parseSessionModelChoice } from '../../../desktop/src/main/localDb/sessionModelChoice.ts';
 import { getSessionRowSnapshot, readSessionSource } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.ts';
 import {
   clearOwnerScopedSessionRuntimeSelection,
@@ -153,7 +157,7 @@ import { modelGroupCandidateKey } from '../../../desktop/src/shared/modelGroups.
 import { isNoopScheduledModelBaseline, parseScheduledModelBaseline } from '../../../desktop/src/shared/scheduledModelBaseline.js';
 import { clearNoopScheduledModelBaseline } from '../../../desktop/src/main/maker-ipc/scheduledModelSelection.js';
 import { workerModelGroupRouteAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeHarnessSelection.js';
-import { bindModelGroupSession } from '../../../desktop/src/main/model-groups/sessionBindings.js';
+import { bindModelGroupSession, persistAppliedModelGroupBinding } from '../../../desktop/src/main/model-groups/sessionBindings.js';
 import { getModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
 import { createKeepSessionTaskChoice, createSessionControlRuntimeWriter } from '../../../desktop/src/main/maker-ipc/sessionControlRuntimeWriter.js';
 import { shouldApplyExclusiveProviderRerouteLive } from '../../../desktop/src/main/maker-host/model-route-guard-catalog.js';
@@ -218,6 +222,7 @@ export interface HostRuntimeSelectionDeps {
     readGeneration(sessionId: string): number;
     peek?(sessionId: string, retryClientId?: string): Promise<string | null>;
     hasCleanSafetyRebuild?(sessionId: string): boolean;
+    reload(sessionId: string): void;
   };
   listProviderViews(): Promise<ProviderView[]>;
   getSshCodex?(): { listProviders(hostId: string): Promise<ProviderView[]> } | undefined;
@@ -298,7 +303,38 @@ type OwnerScope = ReturnType<typeof broadcastTap.captureDataOwnerBroadcastScope>
 
 export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
   const maker = () => deps.getMaker();
-  const pendingSwitches = createPendingAgentSwitchRegistry();
+  const choiceScope = () => {
+    const db = getCurrentDbClientSnapshot();
+    return db && db.userId === getActiveAppSession().dataOwnerId && !isAppSessionBoundaryPending()
+      ? `${activeOwnerScopeKey()}:${db.clientEpoch}` : null;
+  };
+  const modelChoices = createSessionModelChoiceStore(() => {
+    if (!choiceScope() || deps.inputQueue.isHeldForDesktop()) {
+      throwIpcError('PRECONDITION_FAILED', 'The Host cannot access the current model choice');
+    }
+    return getDbClient();
+  });
+  const pendingSwitches = createPendingAgentSwitchRegistry({
+    ...modelChoices,
+    limitToLocalModels: task => task.source === 'desktop' && !task.orcaRole && !task.scheduledModelBaseline,
+    scopeKey: choiceScope,
+    async read(id) {
+      const saved = await modelChoices.read(id);
+      if (saved?.choice.kind === 'applied') return saved;
+      if (saved?.choice.kind !== 'manual') return null;
+      const { intent } = saved.choice;
+      return intent.sameAgentSelection && intent.targetAgentDeviceId === null && !intent.runtimeSource ? saved : null;
+    },
+  });
+  const restoreIntent = async (sessionId: string) => {
+    const current = captureRouteOwner();
+    const signal = deps.inputQueue.profileRouteStartupSignal();
+    await pendingSwitches.restore?.(sessionId);
+    signal.throwIfAborted();
+    if (!current() || isAppSessionBoundaryPending()) throwIpcError('PRECONDITION_FAILED', 'Host account changed');
+  };
+  const projectIntent = (sessionId: string) =>
+    projectPendingAgentSwitchIntent(pendingSwitches.get(sessionId)) ?? projectCredentialSwitch(sessionId);
   const imVendorOptions = new Set<(id: string) => Record<string, unknown> | undefined>();
   const settlement: ReturnType<typeof createHostTurnSettlement> = createHostTurnSettlement({
     open: () => deps.inputQueue.canSettleTurnControls(),
@@ -471,6 +507,16 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     const key = pluginEngineKeyFromProviderId(providerId);
     return key ? listPluginEngineViews().find((engine) => engine.key === key)?.name ?? null : null;
   };
+  const boundaryWritePorts: AgentSwitchFallbackPorts<OwnerScope> = {
+    captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched,
+    rebroadcastAgentSwitchBoundary: (sessionId, boundaryClientId, ownerScope) =>
+      rebroadcastAgentSwitchBoundaryWith(explicitPorts<Parameters<typeof rebroadcastAgentSwitchBoundaryWith>[0]>({
+        isOwnerBroadcastScopeCurrent: scope => isOwnerScopeCurrent(scope ?? null),
+        broadcastMessageRow: (rowSessionId, message) =>
+          deps.publish({ type: 'message_created', sessionId: rowSessionId, messageId: message.id, message }),
+      }), sessionId, boundaryClientId, ownerScope ?? null),
+    log: deps.log,
+  };
   const agentSwitchDeps: MakerSessionAgentSwitchHandlerDeps = explicitPorts<MakerSessionAgentSwitchHandlerDeps>({
     resolveProviderGroupTarget: undefined,
     clearProviderGroupBinding: undefined,
@@ -553,16 +599,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
           })
         : deps.createDbMessage(sessionId, body)),
     applyResumeFallbackAtomically: (sessionId, boundaryClientId, content, admission) =>
-      applyAgentSwitchResumeFallbackAtomicallyWithPorts(sessionId, boundaryClientId, content, {
-        captureOwnerScope, isOwnerScopeCurrent, broadcastSessionPatched,
-        rebroadcastAgentSwitchBoundary: (sessionId, boundaryClientId, ownerScope) =>
-          rebroadcastAgentSwitchBoundaryWith(explicitPorts<Parameters<typeof rebroadcastAgentSwitchBoundaryWith>[0]>({
-            isOwnerBroadcastScopeCurrent: scope => isOwnerScopeCurrent(scope ?? null),
-            broadcastMessageRow: (rowSessionId, message) =>
-              deps.publish({ type: 'message_created', sessionId: rowSessionId, messageId: message.id, message }),
-          }), sessionId, boundaryClientId, ownerScope ?? null),
-        log: deps.log,
-      }, admission),
+      applyAgentSwitchResumeFallbackAtomicallyWithPorts(sessionId, boundaryClientId, content, boundaryWritePorts, admission),
+    groupRelocationCommit: hostGroupRelocationCommit(boundaryWritePorts, deps.pendingHandoff, deps.resolveConfiguredContextWindow),
     setPendingHandoff: (sessionId, handoff, expectedGeneration, replay, opts) =>
       deps.pendingHandoff.set(sessionId, handoff, expectedGeneration, replay, opts),
     readPendingHandoffGeneration: sessionId => deps.pendingHandoff.readGeneration(sessionId),
@@ -639,7 +677,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     applyContextWindowBudget: () => contextWindowBudgetReconcile.sessionContextWindowBudgetApplier,
   }), sessionId, patch, options);
   function readUsableAgentDeviceCatalog(deviceId: string, agent: AgentKind, model: string, providerId: string | null) {
-    if (!deps.agentLocation) throwIpcError('UNSUPPORTED_CAPABILITY', 'Host does not yet support remote execution');
+    if (!deps.agentLocation) throwRemoteTargetUnavailable(remoteTargetKindOf({ agentDeviceId: deviceId }) ?? 'device', REMOTE_EXECUTION_UNSUPPORTED);
     return deps.agentLocation.readRuntimeCatalog(deviceId, agent, model, providerId, true);
   }
   async function assertAgentDeviceRouteUsable(deviceId: string, agent: AgentKind, model: string, providerId: string | null) {
@@ -710,7 +748,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     applyAgentDeviceRuntimeSelection: (input) => {
       const { agentDeviceId } = input.runtimeStatus;
       if (!agentDeviceId || !isScheduledDeviceAgentTask(input.runtimeStatus) || !deps.agentLocation)
-        throwIpcError('UNSUPPORTED_CAPABILITY', 'Host does not yet support remote execution');
+        throwRemoteTargetUnavailable(remoteTargetKindOf({ agentDeviceId }) ?? 'device', REMOTE_EXECUTION_UNSUPPORTED);
       const assertAccess = deps.agentLocation.captureAccess(agentDeviceId);
       return applyAgentDeviceRuntimeSelection({
         ...input,
@@ -743,7 +781,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     getDesktopProviderService: providerService,
     resolveConfiguredContextWindow: deps.resolveConfiguredContextWindow,
     readStoredSessionContextWindowBudget: deps.readStoredSessionContextWindowBudget,
-    listSshCodexProviders: async () => throwIpcError('UNSUPPORTED_CAPABILITY', 'Host does not yet support remote execution'),
+    listSshCodexProviders: async () => throwRemoteTargetUnavailable('ssh', REMOTE_EXECUTION_UNSUPPORTED),
     getCodexProxyAuthInjectionState: () => deps.codexProxyAuthInjectionState(),
     recordSessionContextSnapshot: recordHostContextSnapshot,
   });
@@ -863,6 +901,9 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
             }));
             return select(id, model, provider, undefined, selection, {
               ...selectionOptions,
+              ...(selectionOptions?.modelChoiceCommit && { modelChoiceCommit: {
+                ...selectionOptions.modelChoiceCommit, scheduledBaseline: null,
+              } }),
               assertSelectionCurrent: () => { check(); selectionOptions?.assertSelectionCurrent?.(); },
               beforeMutation: async () => { await selectionOptions?.beforeMutation?.(); check(); },
             });
@@ -870,14 +911,25 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       }),
       closeSession: (...args) => { check(); return agentSwitchDeps.closeSession(...args); },
       applyAgentSwitchToDb: (...args) => { check(); return agentSwitchDeps.applyAgentSwitchToDb(...args); },
+      groupRelocationCommit: guardHostGroupRelocationCommit(agentSwitchDeps.groupRelocationCommit, check),
     };
+    const savedChoice = pendingSwitches.get(sessionId)?.persistedModelChoice;
     try {
       await applyPendingAgentSwitchIfIdle(selectionDeps, sessionId, {
         signal: options?.signal, nextInputChars: options?.nextInputChars, expectedRevision, bootstrapAfterSwitch,
-        scheduled: options?.scheduled,
+        scheduled: options?.scheduled, inputClientId: options?.clientId,
         accountReplay: deps.inputQueue.accountSelectionReplay(sessionId, options?.clientId),
         ...(options?.cleanSafetyRebuild ? { cleanSafetyRebuild: options.cleanSafetyRebuild } : {}),
       });
+      if (savedChoice) {
+        check();
+        const landed = await modelChoices.read(sessionId);
+        check();
+        if (landed?.choice.kind === 'applied' && landed.revision === parseSessionModelChoice(savedChoice)?.revision) {
+          await finalizeAppliedSessionModelChoice(modelChoices, sessionId,
+            binding => persistAppliedModelGroupBinding(sessionId, binding), landed);
+        }
+      }
     } catch (error) {
       if (!(error instanceof RuntimePluginControlError)) {
         if (rejected) throw rejected.cause;
@@ -1048,7 +1100,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     },
     onSwitched: async (sessionId, preSwitch) => {
       if (preSwitch.configStagedIntent && pendingSwitches.get(sessionId) === preSwitch.configStagedIntent) {
-        pendingSwitches.clear(sessionId);
+        await pendingSwitches.clear(sessionId);
       }
       if (preSwitch.pendingBotProfileBaseline) {
         await updateScheduledPreference(sessionId, null, preSwitch.pendingBotProfileBaseline).catch(() => false);
@@ -1078,8 +1130,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       };
     },
     cancelPendingAgentSwitchForSession(id) {
-      pendingSwitches.clear(id);
-      void broadcastSessionRuntimeProjection(id).catch(() => {});
+      void Promise.resolve(pendingSwitches.clear(id)).then(() => broadcastSessionRuntimeProjection(id))
+        .catch(() => deps.log.warn('Pending model choice could not be cleared'));
     },
     async applySessionRouteUnderSendLock(id, route, currentAgent, currentProvider) {
       let staged = pendingSwitches.get(id);
@@ -1334,7 +1386,10 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
 
   return {
     imSessionControl,
-    readSessionRuntimeProfiles,
+    async readSessionRuntimeProfiles(sessionId: string) {
+      await restoreIntent(sessionId);
+      return readSessionRuntimeProfiles(sessionId);
+    },
     readSessionRuntimeFallbackSettings: () => fallbackSettings.read(),
     setSessionRuntimeForControl(input: Parameters<ReturnType<typeof createSessionControlRuntimeWriter>>[0], check: () => void) {
       return writeTaskRuntime(input, captureRouteOwner(), check,
@@ -1381,8 +1436,11 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     maybeApplySessionRuntimeFallback,
     pendingSessionRuntimeFallbackRebuilds,
     admitLocalRoute,
-    projectIntent: (sessionId: string) =>
-      projectPendingAgentSwitchIntent(pendingSwitches.get(sessionId)) ?? projectCredentialSwitch(sessionId),
+    projectIntent,
+    async readIntent(sessionId: string) {
+      await restoreIntent(sessionId);
+      return projectIntent(sessionId);
+    },
     readDispatchRoute: (session: Pick<Session, 'id' | 'agentKind' | 'agentDeviceId'> & { readonly model?: string }) => {
       const intent = pendingSwitches.get(session.id);
       if (!intent) return undefined;
@@ -1431,9 +1489,16 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     setModel(sessionId: string, model: unknown, providerId: unknown, revision: unknown, selection: unknown,
       settings?: Pick<InternalRuntimeSelectionOptions, 'useStoredRoute'>) {
       deps.inputQueue.cancelUsageLimitWait(sessionId);
+      const signal = deps.inputQueue.profileRouteStartupSignal();
+      const scope = choiceScope();
+      const assertAccess = getDeviceLinkInvokeContext()?.assertSessionModelSelectionAccess;
       const options: InternalRuntimeSelectionOptions = {
         source: 'user', useStoredRoute: settings?.useStoredRoute,
-        assertSelectionCurrent: getDeviceLinkInvokeContext()?.assertSessionModelSelectionAccess,
+        assertSelectionCurrent: () => {
+          signal.throwIfAborted();
+          if (!scope || choiceScope() !== scope) throwIpcError('PRECONDITION_FAILED', 'Host account changed');
+          assertAccess?.();
+        },
       };
       return handleSetModel(sessionId, model, providerId, revision, selection, options);
     },
@@ -1505,6 +1570,14 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       });
     },
     async applyPendingAgentSwitch(sessionId: string, options?: HostPendingSwitchOptions) {
+      if (!deps.inputQueue.isHeldForDesktop()) {
+        const previous = pendingSwitches.get(sessionId);
+        if (previous?.reselectionFailureCode === 'MODEL_SELECTION_UNAVAILABLE' && previous.blockedLocalInputClientId &&
+            options?.clientId && previous.blockedLocalInputClientId !== options.clientId) {
+          pendingSwitches.forget(sessionId);
+        }
+        await restoreIntent(sessionId);
+      }
       const intent = pendingSwitches.get(sessionId);
       const assertPreparation = options?.assertPreparationCurrent;
       if (options && assertPreparation) {
@@ -1628,7 +1701,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     ) => registerPendingCredentialSwitchWith(accessPorts(), sessionId, target),
     hasPendingCredentialSwitch: (sessionId: string) => pendingCredentialSwitchService.has(sessionId),
     clearIntent(sessionId: string) {
-      pendingSwitches.clear(sessionId);
+      pendingSwitches.forget(sessionId);
     },
     onSessionClosed,
     rehydrateColdPiRuntimeForWindowVerification,

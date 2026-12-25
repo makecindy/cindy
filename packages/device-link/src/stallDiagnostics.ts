@@ -148,6 +148,8 @@ export class StallDiagnostics {
 }
 
 const MAX_PENDING_PING_TIMESTAMPS = 8;
+const HEARTBEAT_TIMER_DRIFT_WARN_MS = 1_000;
+const HEARTBEAT_WALL_DRIFT_WARN_MS = 5_000;
 
 export class RelayHeartbeatMeasurements {
   lastRelayRttMs: number | null = null;
@@ -158,6 +160,9 @@ export class RelayHeartbeatMeasurements {
   private readonly samples: number[] = [];
   private overdue = 0;
   private dropped = 0;
+  private driftCount = 0;
+  private maxDriftMs = 0;
+  private maxWallDriftMs = 0;
   private readonly summaryTimer: ReturnType<typeof setInterval>;
 
   constructor(private readonly diagnostics: StallDiagnostics) {
@@ -176,6 +181,22 @@ export class RelayHeartbeatMeasurements {
 
   get recentRelayRttMs(): readonly number[] {
     return this.recentRttMs;
+  }
+
+  recordTimerDrift(driftMs: number, wallDriftMs: number, intervalMs: number): void {
+    const monoDrift = Math.max(0, Math.round(driftMs));
+    const wallDrift = Math.max(0, Math.round(wallDriftMs));
+    if (monoDrift > this.maxDriftMs) this.maxDriftMs = monoDrift;
+    if (wallDrift > this.maxWallDriftMs) this.maxWallDriftMs = wallDrift;
+    if (monoDrift >= HEARTBEAT_TIMER_DRIFT_WARN_MS || wallDrift >= HEARTBEAT_WALL_DRIFT_WARN_MS) {
+      this.driftCount++;
+      this.diagnostics.record('heartbeat', {
+        outcome: 'timer-drift',
+        driftMs: monoDrift,
+        wallDriftMs: wallDrift,
+        intervalMs,
+      });
+    }
   }
 
   sentPing(now: number): void {
@@ -218,17 +239,27 @@ export class RelayHeartbeatMeasurements {
 
   private flushSummary(): void {
     const count = this.samples.length;
-    if (!count && !this.overdue && !this.dropped) return;
+    if (!count && !this.overdue && !this.dropped && !this.driftCount) return;
     this.samples.sort((a, b) => a - b);
     const medianMs = count
       ? Math.round((this.samples[Math.floor((count - 1) / 2)] + this.samples[Math.floor(count / 2)]) / 2)
       : null;
     const summary = {
-      samples: count, medianMs, maxMs: this.samples[count - 1] ?? null, overdue: this.overdue, dropped: this.dropped,
+      samples: count,
+      medianMs,
+      maxMs: this.samples[count - 1] ?? null,
+      overdue: this.overdue,
+      dropped: this.dropped,
+      ...(this.maxDriftMs > 0 || this.driftCount > 0 || this.maxWallDriftMs > 0
+        ? { driftCount: this.driftCount, maxDriftMs: this.maxDriftMs, maxWallDriftMs: this.maxWallDriftMs }
+        : {}),
     };
     this.samples.length = 0;
     this.overdue = 0;
     this.dropped = 0;
+    this.driftCount = 0;
+    this.maxDriftMs = 0;
+    this.maxWallDriftMs = 0;
     this.diagnostics.record('heartbeat-summary', summary);
   }
 }

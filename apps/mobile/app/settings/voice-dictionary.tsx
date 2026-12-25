@@ -72,7 +72,7 @@ export default function VoiceDictionaryScreen() {
   const { colors } = useTheme();
   const { t } = useTranslation();
   const { invoke } = useDeviceLinkActions();
-  const { desktopDevices } = useSettingsDeviceDirectory();
+  const { desktopDevices, loadFailure, retry } = useSettingsDeviceDirectory();
   const [refreshing, setRefreshing] = useState(false);
   const [dictionaryRevision, setDictionaryRevision] = useState(0);
   const [cachedHostIds, setCachedHostIds] = useState<string[]>([]);
@@ -309,7 +309,19 @@ export default function VoiceDictionaryScreen() {
         ListFooterComponent={
           <>
             <View style={styles.listCardBottom} />
-            <Text style={rowStyles.groupFooter}>{footer}</Text>
+            {loadFailure && desktopDevices.length === 0 ? (
+              <View accessibilityRole="alert" style={styles.loadError}>
+                <Text style={styles.errorText}>{t('settings.mcp.errors.loadDevicesFailed')}</Text>
+                <Pressable
+                  accessibilityRole="button"
+                  disabled={loadFailure.retrying}
+                  onPress={retry}
+                  style={({ pressed }) => [styles.secondaryButton, (pressed || loadFailure.retrying) && rowStyles.pressed]}
+                >
+                  <Text style={styles.secondaryButtonText}>{t('devices.resources.retry')}</Text>
+                </Pressable>
+              </View>
+            ) : <Text style={rowStyles.groupFooter}>{footer}</Text>}
           </>
         }
         ListHeaderComponent={
@@ -550,6 +562,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     height: radius.container,
     marginBottom: spacing.sm,
   },
+  loadError: { alignItems: 'flex-start', gap: spacing.sm, paddingHorizontal: spacing.md },
   modalBackdrop: {
     alignItems: 'center',
     backgroundColor: colors.overlay,

@@ -43,6 +43,8 @@ interface WindowsConoutWorker {
 interface WindowsConptyAgent {
   _useConpty?: boolean;
   _useConptyDll?: boolean;
+  _innerPid?: number;
+  _connectionTimeout?: ReturnType<typeof setTimeout>;
   _closeTimeout?: ReturnType<typeof setTimeout>;
   exitCode?: number;
   _$onProcessExit?: (exitCode: number) => void;
@@ -66,6 +68,7 @@ interface WindowsPtyLifecycleState {
   hasProcessExitHook: boolean;
   workerStopped: boolean;
   killRequested: boolean;
+  pendingKill: boolean;
   destroyOutOnReady: boolean;
   outErrorGuarded: boolean;
   outSocketDestroyed: boolean;
@@ -78,6 +81,12 @@ const DATAPIPE_READY_FALLBACK_MS = 200;
 const DISPOSE_EXIT_FALLBACK_MS = 2000;
 const EXIT_DRAIN_IDLE_MS = 1000;
 const EXIT_DRAIN_DEADLINE_MS = 3000;
+
+function isWindowsConptyAgent(
+  agent: WindowsConptyAgent | undefined,
+): agent is WindowsConptyAgent {
+  return agent != null && agent._useConpty !== false;
+}
 
 const windowsPtyStates = new WeakMap<IPty, WindowsPtyLifecycleState>();
 
@@ -92,6 +101,7 @@ function getWindowsPtyState(pty: IPty): WindowsPtyLifecycleState {
       hasProcessExitHook: false,
       workerStopped: false,
       killRequested: false,
+      pendingKill: false,
       destroyOutOnReady: false,
       outErrorGuarded: false,
       outSocketDestroyed: false,
@@ -164,10 +174,11 @@ function destroyOutSocketOnce(
 
 function releaseWindowsConptyResources(pty: IPty): void {
   const agent = (pty as WindowsTerminalPty)._agent;
-  if (!agent?._useConpty) return;
+  if (!isWindowsConptyAgent(agent)) return;
   const state = getWindowsPtyState(pty);
   if (state.released) return;
   state.released = true;
+  state.pendingKill = false;
   state.destroyOutOnReady = false;
   clearExitTimers(state);
 
@@ -177,6 +188,10 @@ function releaseWindowsConptyResources(pty: IPty): void {
   }
   state.exitSubscription = null;
 
+  if (agent._connectionTimeout) {
+    clearTimeout(agent._connectionTimeout);
+    agent._connectionTimeout = undefined;
+  }
   if (agent._closeTimeout) {
     clearTimeout(agent._closeTimeout);
     agent._closeTimeout = undefined;
@@ -214,6 +229,13 @@ function finalizeWindowsPtyExit(pty: IPty, state: WindowsPtyLifecycleState): voi
   if (outSocket && isOutSocketReady(outSocket, state)) {
     if (!outSocket.destroyed) destroyOutSocketOnce(outSocket, state);
     return;
+  }
+  if (state.pendingKill) {
+    state.pendingKill = false;
+    try {
+      pty.kill();
+    } catch {
+    }
   }
   releaseWindowsConptyResources(pty);
   if (!state.exitEmitted) {
@@ -265,7 +287,7 @@ function scheduleDestroyOutOnKilled(pty: IPty, state: WindowsPtyLifecycleState):
 
 export function releaseWindowsPtyOnExit(pty: IPty): void {
   const agent = (pty as WindowsTerminalPty)._agent;
-  if (!agent?._useConpty) return;
+  if (!isWindowsConptyAgent(agent)) return;
   const state = getWindowsPtyState(pty);
   if (state.released || state.exitSubscription) return;
 
@@ -273,6 +295,7 @@ export function releaseWindowsPtyOnExit(pty: IPty): void {
   const onProcessExit = () => {
     if (state.processExited || state.released) return;
     state.processExited = true;
+    state.pendingKill = false;
     if (state.killRequested) {
       scheduleDestroyOutOnKilled(pty, state);
     } else if (agent._useConptyDll) {
@@ -306,6 +329,15 @@ export function releaseWindowsPtyOnExit(pty: IPty): void {
   if (!isOutSocketReady(outSocket, state) && typeof outSocket?.once === 'function') {
     outSocket.once('ready_datapipe', () => {
       state.datapipeReady = true;
+      if (state.pendingKill && !state.released) {
+        state.pendingKill = false;
+        try {
+          pty.kill();
+        } catch {
+          scheduleDestroyOutOnKilled(pty, state);
+        }
+        return;
+      }
       if (state.hasProcessExitHook) {
         if (!state.processExited || state.released) return;
         if (state.killRequested) scheduleDestroyOutOnKilled(pty, state);
@@ -330,23 +362,35 @@ export function releaseWindowsPtyOnExit(pty: IPty): void {
 export function killWindowsPty(pty: IPty, opts?: { emitExit?: boolean }): void {
   const terminal = pty as WindowsTerminalPty;
   const agent = terminal._agent;
-  if (agent?._useConpty && terminal._isReady === false) {
+  if (isWindowsConptyAgent(agent) && terminal._isReady === false) {
     terminal._isReady = true;
     if (Array.isArray(terminal._deferreds)) {
       terminal._deferreds.length = 0;
     }
   }
-  pty.kill();
-  if (!agent?._useConpty) return;
+  if (!isWindowsConptyAgent(agent)) {
+    pty.kill();
+    return;
+  }
   const state = getWindowsPtyState(pty);
-  if (state.released) return;
+  if (state.released) {
+    pty.kill();
+    return;
+  }
   state.killRequested = true;
   if (state.hasProcessExitHook) {
     if (state.processExited) {
+      pty.kill();
       scheduleDestroyOutOnKilled(pty, state);
+    } else if (agent._innerPid === 0) {
+      state.pendingKill = true;
+      if (!state.fallbackTimer) armFallbackTimer(pty, state, DISPOSE_EXIT_FALLBACK_MS);
+    } else {
+      pty.kill();
     }
     return;
   }
+  pty.kill();
   if (!opts?.emitExit) return;
   if (isOutSocketReady(agent.outSocket, state)) {
     destroyOutSocketOnce(agent.outSocket, state);
@@ -357,7 +401,7 @@ export function killWindowsPty(pty: IPty, opts?: { emitExit?: boolean }): void {
 
 export function releaseWindowsPtyOnDispose(pty: IPty): void {
   const agent = (pty as WindowsTerminalPty)._agent;
-  if (!agent?._useConpty) return;
+  if (!isWindowsConptyAgent(agent)) return;
   const state = getWindowsPtyState(pty);
   if (state.released) return;
   if (state.hasProcessExitHook && state.killRequested && !state.exitEmitted) {
