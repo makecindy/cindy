@@ -44,10 +44,14 @@ import { getDataOwnerLifetime, isAppSessionBoundaryPending } from '../appSession
 function discoveredModelsFor(
   harness: PluginHarness,
   key: string,
-  options?: { allowStale?: boolean; refresh?: boolean },
+  allowStaleModels = false,
 ): PluginEngineView['models'] {
   return harness.accounts?.methods.length && accountProvidersAccess
-    ? accountProvidersAccess.models(pluginEngineProviderId(key), undefined, options)
+    ? accountProvidersAccess.models(
+        pluginEngineProviderId(key),
+        undefined,
+        allowStaleModels ? { allowStale: true } : undefined,
+      )
     : getCachedPluginHarnessModels(harness.key);
 }
 
@@ -60,10 +64,7 @@ function engineModels(
     const accounts = Boolean(harness.accounts?.methods.length && accountProvidersAccess);
     const missingEfforts = harness.models.some((model) => !model.efforts?.length);
     const discovered = accounts || missingEfforts
-      ? discoveredModelsFor(harness, key, {
-          refresh: missingEfforts,
-          ...(allowStaleModels ? { allowStale: true } : {}),
-        })
+      ? discoveredModelsFor(harness, key, allowStaleModels)
       : [];
     const published = publishedModelsWithDiscoveredEfforts(harness.models, discovered);
     const ids = new Set(published.map((model) => model.id));
@@ -91,7 +92,7 @@ function engineModels(
       ...(model.defaultEffort ? { defaultEffort: model.defaultEffort } : {}),
     }));
   }
-  const cached = discoveredModelsFor(harness, key, allowStaleModels ? { allowStale: true } : undefined);
+  const cached = discoveredModelsFor(harness, key, allowStaleModels);
   return cached.map((model) => ({
     id: model.id,
     displayName: model.displayName,
@@ -204,7 +205,7 @@ export interface PluginEngineAccountProvidersAccess {
   models(
     providerId: string,
     pending?: Promise<unknown>[],
-    options?: { allowStale?: boolean; refresh?: boolean },
+    options?: { allowStale?: boolean },
   ): PluginEngineView['models'];
   onChange(listener: () => void): () => void;
 }
@@ -522,9 +523,6 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
       if (omitIcons && fresh) {
         const pending = refreshListedPluginEngines(engines);
         if (pending) return pending.then(updated => remotePluginEngineViews(updated, false));
-      } else {
-        const pending = refreshListedPluginEngines(engines);
-        if (pending) void pending.catch(() => undefined);
       }
       const views = remotePluginEngineViews(engines, true);
       if (lastRemotePayload && JSON.stringify(views) !== lastRemotePayload) {
@@ -535,8 +533,6 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
     }
     opts.assertTrusted(event);
     const views = listPluginEngineViewsWithDetails();
-    const pending = refreshListedPluginEngines(views);
-    if (pending) void pending.catch(() => undefined);
     if (lastWindowPayload && JSON.stringify(views) !== lastWindowPayload) {
       lastPayload = '';
       lastWindowPayload = '';
@@ -620,13 +616,11 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
     const engineKey = key.replace(/~[a-z0-9]{8}$/, '');
     const currentHarness = getPluginHarnessRegistry().list().find(item => item.key === engineKey);
     const publishedIds = new Set(currentHarness?.models?.map((model) => model.id) ?? []);
-    const declaredEfforts = patch.modelEffort?.effort
-      ? currentHarness?.models?.find((model) => model.id === patch.modelEffort!.id)?.efforts
-      : undefined;
-    const needsAccountModels = patch.models?.disabled !== undefined
-      ? patch.models.ids.some((id) => !publishedIds.has(id))
-      : !declaredEfforts?.length;
-    if (needsAccountModels) {
+    const needsModelsForDisable = Boolean(patch.models?.disabled)
+      && patch.models!.ids.some((id) => !publishedIds.has(id));
+    const needsModelsForEffort = Boolean(patch.modelEffort?.effort)
+      && !currentHarness?.models?.find((model) => model.id === patch.modelEffort!.id)?.efforts?.length;
+    if (needsModelsForDisable || needsModelsForEffort) {
       const refresh = refreshPluginEngineModelsForAdmission(pluginEngineProviderId(key));
       if (refresh) await refresh;
       if (settingsAccess !== access || (ownerStamp && !opts.isCurrentOwner?.(ownerStamp))) {

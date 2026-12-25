@@ -355,7 +355,9 @@ describe('plugin engine account pool', () => {
       ],
     }];
     let prefs: { modelEfforts?: Record<string, string> } = {};
+    const statusCallsBeforeUpdate: number[] = [];
     const update = vi.fn(async (_key: string, patch: { modelEffort?: { id: string; effort: string | null } }) => {
+      statusCallsBeforeUpdate.push(vi.mocked(readPluginHarnessAccountStatus).mock.calls.length);
       if (patch.modelEffort?.effort) {
         prefs = { modelEfforts: { ...prefs.modelEfforts, [patch.modelEffort.id]: patch.modelEffort.effort } };
       }
@@ -403,6 +405,20 @@ describe('plugin engine account pool', () => {
         ...h.harnesses[0]!,
         models: [{ id: 'fixed', name: 'Fixed', efforts: ['low'], defaultEffort: 'low' }],
       }];
+      vi.setSystemTime(Date.now() + 60_001);
+      vi.mocked(readPluginHarnessAccountStatus).mockClear();
+      statusCallsBeforeUpdate.length = 0;
+      const deferred = Promise.withResolvers<Awaited<ReturnType<typeof readPluginHarnessAccountStatus>>>();
+      vi.mocked(readPluginHarnessAccountStatus).mockImplementationOnce(() => deferred.promise);
+      await expect(set({ modelEffort: { id: 'fixed', effort: 'low' }, ownerStamp })).resolves.toMatchObject({
+        models: [{ id: 'fixed', efforts: ['low'], defaultEffort: 'low', declaredDefaultEffort: 'low' }],
+      });
+      expect(statusCallsBeforeUpdate).toEqual([0]);
+      deferred.resolve(h.status.get(A)!);
+      await Promise.resolve();
+      const clearLease = await acquirePluginEngineAccount(PROVIDER, undefined, [], { routedAccountId: A });
+      clearLease!.observeModels([]);
+      clearLease!.release();
       vi.setSystemTime(Date.now() + 60_001);
       vi.mocked(readPluginHarnessAccountStatus).mockClear();
       await expect(set({ modelEffort: { id: 'fixed', effort: 'low' }, ownerStamp })).resolves.toMatchObject({
@@ -643,7 +659,12 @@ describe('plugin engine account pool', () => {
   });
 
   it('includes per-account discovered models missing from the published plugin catalog', async () => {
-    const { registerPluginEnginesIpc } = await import('../../maker-ipc/pluginEnginesIpc.js');
+    const {
+      listPluginEngineViews,
+      pluginEngineDescriptors,
+      pluginEngineModelsOf,
+      registerPluginEnginesIpc,
+    } = await import('../../maker-ipc/pluginEnginesIpc.js');
     const { PLUGIN_ENGINES_INVOKE } = await import('../../../shared/pluginEngines.js');
     h.harnesses = [{
       ...h.harnesses[0]!,
@@ -704,6 +725,172 @@ describe('plugin engine account pool', () => {
         remote = true;
         vi.setSystemTime(Date.now() + 60_001);
         await vi.waitFor(() => expect(list()[0]!.models.map((model) => model.id)).toEqual(expectedIds));
+        vi.setSystemTime(Date.now() + 60_001);
+        await vi.waitFor(() => expect(listPluginEngineViews()[0]!.models.map((model) => model.id)).toEqual(expectedIds));
+        vi.setSystemTime(Date.now() + 60_001);
+        await vi.waitFor(() => expect(
+          pluginEngineModelsOf(h.harnesses[0]! as unknown as Parameters<typeof pluginEngineModelsOf>[0]).map((model) => model.id),
+        ).toEqual(expectedIds));
+        vi.setSystemTime(Date.now() + 60_001);
+        await vi.waitFor(() => expect(pluginEngineDescriptors()[0]!.models.map((model) => model.id)).toEqual([
+          'default',
+          ...expectedIds,
+        ]));
+      } finally {
+        vi.useRealTimers();
+      }
+    } finally {
+      dispose();
+    }
+  });
+
+  it('refreshes account models in SET_PREFS only when disabling or setting effort on models needing dynamic metadata', async () => {
+    const { listPluginEngineViews, registerPluginEnginesIpc } = await import('../../maker-ipc/pluginEnginesIpc.js');
+    const { readPluginHarnessAccountStatus } = await import('../../cindy-brain/pluginHarnesses.js');
+    const { PLUGIN_ENGINES_INVOKE } = await import('../../../shared/pluginEngines.js');
+    h.harnesses = [{
+      ...h.harnesses[0]!,
+      models: [
+        { id: 'fixed', name: 'Fixed', efforts: ['low'], defaultEffort: 'low' },
+        { id: 'published-no-efforts', name: 'Published No Efforts' },
+      ],
+    }];
+    h.status.set(A, {
+      state: 'signed-in', identity: { email: 'a@example.com' },
+      models: ['fixed', 'published-no-efforts', 'extra'],
+    });
+    let prefs: {
+      name?: string;
+      hidden?: true;
+      suspended?: true;
+      disabledModels?: string[];
+      modelEfforts?: Record<string, string>;
+    } = {};
+    const statusCallsBeforeUpdate: number[] = [];
+    const update = vi.fn(async (_key: string, patch: {
+      name?: string | null;
+      hidden?: boolean;
+      suspended?: boolean;
+      models?: { ids: string[]; disabled: boolean };
+      modelEffort?: { id: string; effort: string | null };
+    }) => {
+      statusCallsBeforeUpdate.push(vi.mocked(readPluginHarnessAccountStatus).mock.calls.length);
+      if (patch.name !== undefined) prefs = { ...prefs, name: patch.name ?? undefined };
+      if (patch.hidden !== undefined) prefs = { ...prefs, hidden: patch.hidden ? true : undefined };
+      if (patch.suspended !== undefined) prefs = { ...prefs, suspended: patch.suspended ? true : undefined };
+      if (patch.models) {
+        const disabled = new Set(prefs.disabledModels ?? []);
+        for (const id of patch.models.ids) {
+          if (patch.models.disabled) disabled.add(id);
+          else disabled.delete(id);
+        }
+        prefs = { ...prefs, disabledModels: disabled.size ? [...disabled] : undefined };
+      }
+      if (patch.modelEffort) {
+        const efforts = { ...(prefs.modelEfforts ?? {}) };
+        if (patch.modelEffort.effort) efforts[patch.modelEffort.id] = patch.modelEffort.effort;
+        else delete efforts[patch.modelEffort.id];
+        prefs = { ...prefs, modelEfforts: Object.keys(efforts).length ? efforts : undefined };
+      }
+    });
+    let set!: (patch: object) => Promise<unknown>;
+    const dispose = registerPluginEnginesIpc({
+      handle: (channel, listener) => {
+        if (channel === PLUGIN_ENGINES_INVOKE.SET_PREFS) set = patch => Promise.resolve(listener({} as never, { key: ENGINE, ...patch }));
+      },
+      assertTrusted: () => {},
+      isCurrentOwner: stamp => stamp.dataOwnerId === 'owner-a' && stamp.ownerGeneration === 1,
+      broadcast: () => {},
+      settings: { read: () => prefs as never, update: update as never, onChange: () => () => {} },
+      accountProviders: {
+        list: listPluginEngineSeparateProviders,
+        models: readPluginEnginePoolModels,
+        onChange: listener => onPluginEngineAccountsChanged((_id, change) => { if (!change) listener(); }),
+      },
+    });
+    try {
+      const lease = await acquirePluginEngineAccount(PROVIDER, 'extra', [], { routedAccountId: A });
+      lease!.observeModels([
+        { id: 'fixed', displayName: 'Fixed', efforts: ['low'], defaultEffort: 'low' },
+        { id: 'published-no-efforts', displayName: 'Published No Efforts', efforts: ['high'], defaultEffort: 'high' },
+        { id: 'extra', displayName: 'Extra', efforts: ['high'], defaultEffort: 'high' },
+      ]);
+      lease!.release();
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        const ownerStamp = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+        const nonBlockingPatches: object[] = [
+          { name: 'Renamed' },
+          { hidden: true },
+          { suspended: true },
+          { suspended: false },
+          { modelEffort: { id: 'extra', effort: null }, ownerStamp },
+          { models: { ids: ['extra'], disabled: false } },
+          { models: { ids: ['fixed'], disabled: true } },
+          { models: { ids: ['fixed'], disabled: false } },
+          { modelEffort: { id: 'fixed', effort: 'low' }, ownerStamp },
+        ];
+        for (const patch of nonBlockingPatches) {
+          vi.setSystemTime(Date.now() + 60_001);
+          vi.mocked(readPluginHarnessAccountStatus).mockClear();
+          statusCallsBeforeUpdate.length = 0;
+          const deferred = Promise.withResolvers<Awaited<ReturnType<typeof readPluginHarnessAccountStatus>>>();
+          vi.mocked(readPluginHarnessAccountStatus).mockImplementationOnce(() => deferred.promise);
+          let settled = false;
+          const saving = set(patch).then(() => { settled = true; });
+          await Promise.resolve();
+          await Promise.resolve();
+          await Promise.resolve();
+          expect(settled, JSON.stringify(patch)).toBe(true);
+          expect(statusCallsBeforeUpdate, JSON.stringify(patch)).toEqual([0]);
+          deferred.resolve(h.status.get(A)!);
+          await saving;
+          await vi.waitFor(() => expect(listPluginEngineViews()[0]!.models.map((model) => model.id)).toContain('extra'));
+        }
+
+        vi.setSystemTime(Date.now() + 60_001);
+        vi.mocked(readPluginHarnessAccountStatus).mockClear();
+        statusCallsBeforeUpdate.length = 0;
+        await expect(set({
+          models: { ids: ['fixed'], disabled: true },
+          modelEffort: { id: 'extra', effort: 'high' },
+          ownerStamp,
+        })).resolves.toMatchObject({
+          disabledModels: [{ id: 'fixed' }],
+          models: [
+            { id: 'published-no-efforts', efforts: ['high'], defaultEffort: 'high' },
+            { id: 'extra', efforts: ['high'], defaultEffort: 'high', declaredDefaultEffort: 'high' },
+          ],
+        });
+        expect(statusCallsBeforeUpdate).toEqual([1]);
+
+        vi.setSystemTime(Date.now() + 60_001);
+        vi.mocked(readPluginHarnessAccountStatus).mockClear();
+        statusCallsBeforeUpdate.length = 0;
+        await expect(set({
+          models: { ids: ['fixed'], disabled: true },
+          modelEffort: { id: 'published-no-efforts', effort: 'high' },
+          ownerStamp,
+        })).resolves.toMatchObject({
+          disabledModels: [{ id: 'fixed' }],
+          models: [
+            { id: 'published-no-efforts', efforts: ['high'], defaultEffort: 'high', declaredDefaultEffort: 'high' },
+            { id: 'extra', efforts: ['high'], defaultEffort: 'high', declaredDefaultEffort: 'high' },
+          ],
+        });
+        expect(statusCallsBeforeUpdate).toEqual([1]);
+
+        vi.setSystemTime(Date.now() + 60_001);
+        vi.mocked(readPluginHarnessAccountStatus).mockClear();
+        statusCallsBeforeUpdate.length = 0;
+        await expect(set({
+          models: { ids: ['extra'], disabled: true },
+          modelEffort: { id: 'fixed', effort: 'low' },
+          ownerStamp,
+        })).resolves.toMatchObject({
+          disabledModels: [{ id: 'fixed' }, { id: 'extra' }],
+        });
+        expect(statusCallsBeforeUpdate).toEqual([1]);
       } finally {
         vi.useRealTimers();
       }
