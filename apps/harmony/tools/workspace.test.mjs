@@ -6723,16 +6723,18 @@ test('taskPlugins reads effectiveEnabled with enabled fallback and pluginDetail 
   );
 
   const view = app.management.open('plugins', host);
-  view.plugins = { detail: async () => ({}) };
+  view.plugins = { detail: async (id) => (id === 'market-tools' ? { manifest: { tools: [{ name: 'search_issues' }, 'create_pr'] } } : {}) };
   view.snapshot = {
     ghosts: [{
       instanceKey: 'legacy-plugin', enabled: true, builtin: false,
       manifest: { id: 'legacy-plugin', name: 'Legacy', version: '1.0.0', permissions: ['network'], tools: [] },
     }],
-    market: { items: [] },
+    market: { items: [{ pluginId: 'market-tools' }, { pluginId: 'market-empty' }] },
   };
   const detail = await view.pluginDetail('installed:legacy-plugin');
   assert.deepEqual(detail.permissions, ['network']);
+  assert.deepEqual((await view.pluginDetail('market:market-tools')).tools, ['search_issues', 'create_pr']);
+  assert.deepEqual((await view.pluginDetail('market:market-empty')).tools, []);
   view.close();
 });
 
