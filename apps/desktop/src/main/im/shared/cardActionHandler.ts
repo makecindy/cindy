@@ -22,7 +22,7 @@ import {
 import { applyRuntimeSetModelChange } from '../../maker-ipc/runtimeSetModel';
 import { cancelPendingSessionRuntimeMutation } from '../../maker-ipc/sessionRuntimeControl';
 import { admitPluginEngineSwitchTarget } from '../../maker-ipc/pluginEngineSessionAdmission';
-import { readModelDisableOverrides } from '../../maker-host/model-disable-store';
+import { admitLocalPluginEngineSwitchTargetFromEngines } from '../../maker-ipc/pluginEngineLocalAdmission';
 import {
   captureImAccountGeneration,
   isImAccountScopeClosedError,
@@ -308,11 +308,16 @@ export function createCardActionHandler(
           const engines = agentDeviceId
             ? await readImRuntimePorts().readRemotePluginEngines(agentDeviceId, true)
             : await listPluginEngineViewsForAdmission(targetProviderId);
-          const admitted = admitPluginEngineSwitchTarget(
-            { providerId: targetProviderId, model: modelId, effort },
-            engines,
-            agentDeviceId ? undefined : readModelDisableOverrides(),
-          );
+          const admitted = agentDeviceId
+            ? admitPluginEngineSwitchTarget(
+                { providerId: targetProviderId, model: modelId, effort },
+                engines,
+                undefined,
+              )
+            : admitLocalPluginEngineSwitchTargetFromEngines(
+                { providerId: targetProviderId, model: modelId, effort },
+                engines,
+              );
           admittedPluginTarget = { model: admitted.model, effort: admitted.effort };
         } catch (error) {
           return error instanceof Error ? error.message : String(error);

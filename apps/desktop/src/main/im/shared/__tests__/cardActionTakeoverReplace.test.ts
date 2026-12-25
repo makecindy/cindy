@@ -118,6 +118,7 @@ vi.mock('../../../maker-ipc/sessionRuntimeControl', () => ({
 }));
 vi.mock('../../../maker-ipc/pluginEnginesIpc', () => ({
   listPluginEngineViews: mocks.listPluginEngineViews,
+  pluginEngineSettingsOf: () => ({}),
 }));
 vi.mock('../pendingInteractions', () => ({
   resolvePending: vi.fn(() => false),

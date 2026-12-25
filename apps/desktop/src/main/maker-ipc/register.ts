@@ -415,7 +415,7 @@ import { pluginEngineRemoteUse, setPluginEngineRemoteUse } from '../maker-host/p
 import { onPluginEnginePrefsChanged, readPluginEnginePrefs, updatePluginEnginePrefs } from '../maker-host/plugin-engine-prefs-store.js';
 import { admitMobileBoundByokSelection } from './mobileBoundByok.js';
 import { admitDispatchedPluginEngineTarget, admitPluginEngineSession, admitPluginEngineSwitchTarget, admitRemotePluginEngineSwitchTarget } from './pluginEngineSessionAdmission.js';
-import { admitLocalPluginEngineSwitchTarget } from './pluginEngineLocalAdmission.js';
+import { admitLocalPluginEngineSwitchTarget, admitLocalPluginEngineSwitchTargetFromEngines } from './pluginEngineLocalAdmission.js';
 import { configureForkTargetAdmission } from '../maker-orchestration/fork-request.js';
 import { getPluginHarnessRegistry } from '../cindy-brain/pluginHarnesses.js';
 import {
@@ -14909,7 +14909,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const engines = deviceId ? [] : await listPluginEngineViewsForAdmission(target.providerId);
           const admitted = deviceId
             ? await agentSwitchDeps.admitRemotePluginEngineTarget!(deviceId, target)
-            : admitPluginEngineSwitchTarget(target, engines, readModelDisableOverrides());
+            : admitLocalPluginEngineSwitchTargetFromEngines(target, engines);
           return recordScheduledBoundByokModel({
             agentKind: 'acp',
             agentDeviceId: deviceId,
