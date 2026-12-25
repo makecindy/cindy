@@ -148,10 +148,11 @@ import {
 } from './index';
 import { getActiveControllers } from './dispatch.desktop';
 import { rewriteOutboundMedia, withPeerAttachmentUpload } from './outboundMedia';
+import { createDraftAttachmentUploads, readDraftAttachmentRequest, reportInterruptedAdd } from './draftAttachmentUploads.js';
 import { createSentImageRetainer } from './remoteMediaPersistentCache';
 import { withOutboundReviewConfirmation } from '../maker-ipc/reviewOutboundInput.js';
 import { confirmReviewArtifacts } from '../reviewer/confirmReviewArtifacts.js';
-import { tryUploadPeerAttachment } from './filePeer';
+import { releaseUploadedPeerAttachment, tryUploadPeerAttachment } from './filePeer';
 import { withAgentNetMediaTarget } from './agentNetMediaRouting.js';
 import { withSourceFileAccessRecovery, releaseSourceFileAccessUploads } from './sourceFileAccessRecovery';
 import { resolveSendScopeReason, sendScopeReasonI18nKey } from './sendScopeGuard';
@@ -294,7 +295,8 @@ export interface DeviceLinkIpcDeps {
     deviceId: string,
     requestEpoch: number,
   ): { changedAfterRequest: boolean; authoritativeName: string | null };
-  rewriteOutboundMedia?(channel: string, args: unknown[], existing?: ReadonlySet<string>): Promise<unknown[]>;
+  rewriteOutboundMedia?(channel: string, args: unknown[], existing?: ReadonlySet<string>, signal?: AbortSignal): Promise<unknown[]>;
+  onPeerAttachmentUploaded?(deviceId: string, ref: string): void;
   rewriteOutboundSessionReferences?(
     channel: string,
     args: unknown[],
@@ -1297,7 +1299,12 @@ export async function handleInvoke(
       if (projectionUnavailable) {
         throwIpcError('DEVICE_LINK_CHANNEL_NOT_ALLOWED', 'Queued content editing is not supported by the target device');
       }
-      callArgs = await withPeerAttachmentUpload((source, mime, signal) => peer ? Promise.resolve(null) : tryUploadPeerAttachment(normalizedDeviceId, source, mime, deps.invoke, undefined, signal), () =>
+      callArgs = await withPeerAttachmentUpload(async (source, mime, signal) => {
+        if (peer) return null;
+        const ref = await tryUploadPeerAttachment(normalizedDeviceId, source, mime, deps.invoke, undefined, signal);
+        if (ref) deps.onPeerAttachmentUploaded?.(normalizedDeviceId, ref);
+        return ref;
+      }, () =>
         withAgentNetMediaTarget(normalizedDeviceId, () => withSharedTaskMedia(peer?.role === 'host' ? peer.sharedTaskId : undefined,
           () => existing ? deps.rewriteOutboundMedia!(channel, callArgs, existing) : deps.rewriteOutboundMedia!(channel, callArgs))),
         createSentImageRetainer(normalizedDeviceId));
@@ -2581,6 +2588,7 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
       },
     };
   };
+  const draftAttachmentUploads = createDraftAttachmentUploads();
   ipcMain.handle(DEVICE_LINK_INVOKE.INVOKE, (e, payload: unknown) => {
     requireDeviceLinkCapability();
     const p = (payload ?? {}) as { deviceId?: unknown; channel?: unknown; args?: unknown; scheduling?: unknown };
@@ -2688,7 +2696,54 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
         dispose();
       });
     }
-    return handleInvoke(invokeDepsForWindow(e.sender), p.deviceId, p.channel, p.args, p.scheduling);
+    const forward = (scoped = invokeDepsForWindow(e.sender)) =>
+      handleInvoke(scoped, p.deviceId, p.channel, p.args, p.scheduling);
+    const draftAttachment = readDraftAttachmentRequest(p.channel, p.args);
+    if (!draftAttachment || typeof p.deviceId !== 'string') return forward();
+    const owner = activeOwnerScopeKey();
+    const uploadKey = JSON.stringify([
+      e.sender.id, owner, p.deviceId.trim(), draftAttachment.sessionKey, draftAttachment.attachmentId,
+    ]);
+    if (draftAttachment.op === 'removeAttachment') {
+      return draftAttachmentUploads.remove(uploadKey, (isSuperseded, waited) => {
+        if (waited && (activeOwnerScopeKey() !== owner || isAppSessionBoundaryPending())) {
+          throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Draft account changed');
+        }
+        const scoped = invokeDepsForWindow(e.sender);
+        return forward({
+          ...scoped,
+          invoke: async (...args) => args[1] === p.channel && isSuperseded()
+            ? { ok: true, result: { applied: false, draft: null, revision: 0 } }
+            : scoped.invoke(...args),
+        });
+      });
+    }
+    const unsent: Array<() => void> = [];
+    return draftAttachmentUploads.run(uploadKey, (signal) => {
+      const scoped = invokeDepsForWindow(e.sender);
+      return forward({
+        ...scoped,
+        ...(scoped.rewriteOutboundMedia ? {
+          rewriteOutboundMedia: (channel: string, args: unknown[], existing?: ReadonlySet<string>) =>
+            scoped.rewriteOutboundMedia!(channel, args, existing, signal),
+        } : {}),
+        onPeerAttachmentUploaded: (deviceId, ref) => {
+          unsent.push(() => { void releaseUploadedPeerAttachment(deviceId, ref); });
+        },
+        invoke: (...args) => {
+          if (args[1] === p.channel) {
+            signal.throwIfAborted();
+            unsent.length = 0;
+            draftAttachmentUploads.markAddSent(uploadKey);
+            return scoped.invoke(...args).catch(reportInterruptedAdd);
+          }
+          return scoped.invoke(...args);
+        },
+      }).finally(() => {
+        if (activeOwnerScopeKey() !== owner || isAppSessionBoundaryPending()) return;
+        for (const release of unsent) release();
+      });
+    });
   });
   ipcMain.handle(DEVICE_LINK_INVOKE.SUBSCRIBE, (e, payload: unknown) => {
     requireDeviceLinkCapability();

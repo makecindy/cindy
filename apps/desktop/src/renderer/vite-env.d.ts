@@ -3948,6 +3948,8 @@ interface ElectronAPI {
   ) => Promise<string>;
   cancelCindyMakeTask: (runId: string) => Promise<{ success: boolean }>;
 
+  canRevealChatFile: (filePath: string) => Promise<boolean>;
+
   /**
    * Reveal a file in the OS file manager (Explorer / Finder). Accepts either
    * an `xdt-image://` URL (resolved on the main side) or an absolute file
@@ -3956,6 +3958,7 @@ interface ElectronAPI {
   showItemInFolder: (params: {
     url?: string;
     filePath?: string;
+    chatFile?: boolean;
   }) => Promise<{ success: boolean; error?: string }>;
 
   /** Copy an in-memory PNG export to the local native clipboard. */
@@ -6383,7 +6386,7 @@ interface ElectronAPI {
     messages: {
       historyView: (
         sessionId: string,
-        opts?: { before?: string | null; lazyDetails?: boolean },
+        opts?: { before?: string | null; lazyDetails?: boolean; retryPending?: boolean },
       ) => Promise<
         import('@cindy/maker-shared/message-window').HistoryViewPage<
           import('@/lib/ccAgent.types').Message
@@ -7947,6 +7950,13 @@ interface ElectronAPI {
       lastSummary: string;
       lastTouchedBots: string[];
       nextEligibleAt: number | null;
+      recentRuns?: Array<{
+        trigger: 'manual' | 'scheduled';
+        startedAt: number;
+        finishedAt: number;
+        outcome: 'idle' | 'updated' | 'error';
+        reason?: 'usage-limited' | 'timeout' | 'not-ready' | 'no-model' | 'failed';
+      }>;
     }>;
     memoryTidySetCadence: (
       cadence: 'weekly' | 'biweekly' | 'monthly' | 'off' | null,
@@ -7959,6 +7969,13 @@ interface ElectronAPI {
       lastSummary: string;
       lastTouchedBots: string[];
       nextEligibleAt: number | null;
+      recentRuns?: Array<{
+        trigger: 'manual' | 'scheduled';
+        startedAt: number;
+        finishedAt: number;
+        outcome: 'idle' | 'updated' | 'error';
+        reason?: 'usage-limited' | 'timeout' | 'not-ready' | 'no-model' | 'failed';
+      }>;
     }>;
     memoryTidyRun: () => Promise<{
       outcome: 'idle' | 'updated' | 'skipped' | 'error';

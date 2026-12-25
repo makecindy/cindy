@@ -2914,6 +2914,115 @@ describe('general manual fallback beside speech suggestions', () => {
     await waitFor(() => expect(screen.queryByText('settings.providers.wizard.fetching')).toBeNull());
     expect(screen.queryByPlaceholderText('settings.providers.wizard.manualModelPlaceholder')).toBeNull();
   });
+  it('offers an optional context limit for a manually added fallback model and saves it as explicit', async () => {
+    renderWizard('litellm');
+    await waitFor(() => expect(screen.getByDisplayValue('LiteLLM Proxy')).not.toBeNull());
+    fireEvent.click(screen.getByText('settings.providers.wizard.next').closest('button') as HTMLButtonElement);
+    const modelInput = await screen.findByPlaceholderText('settings.providers.wizard.manualModelPlaceholder');
+    const contextInput = screen.getByLabelText('settings.providers.connection.manualContextWindow') as HTMLInputElement;
+    expect(screen.getByText('settings.providers.connection.manualContextWindowUnverifiedHint')).toBeTruthy();
+    fireEvent.change(modelInput, { target: { value: 'manual-chat' } });
+    fireEvent.change(contextInput, { target: { value: '500' } });
+    fireEvent.click(screen.getByText('settings.providers.wizard.addManualModel'));
+    expect(contextInput.getAttribute('aria-invalid')).toBe('true');
+    expect(screen.getByText('settings.providers.models.advanced.contextInvalid')).toBeTruthy();
+    expect(screen.queryByText('manual-chat')).toBeNull();
+    fireEvent.change(contextInput, { target: { value: '128K' } });
+    expect(contextInput.getAttribute('aria-invalid')).not.toBe('true');
+    fireEvent.click(screen.getByText('settings.providers.wizard.addManualModel'));
+    expect(screen.getByText('manual-chat')).not.toBeNull();
+    fireEvent.click(screen.getByText('settings.providers.wizard.finish'));
+    await waitFor(() => expect(createCustomProvider).toHaveBeenCalledOnce());
+    const saved = vi.mocked(createCustomProvider).mock.calls[0][0];
+    expect(saved.runtimes.codex!.models).toEqual([expect.objectContaining({ id: 'manual-chat', name: 'manual-chat', contextWindow: 128_000 })]);
+    const projected = buildUserProvider(saved, { modelRegistry: BUNDLED_CATALOG.modelRegistry, presets: BUNDLED_CATALOG.presets })
+      .models.codex?.find(model => model.id === 'manual-chat');
+    expect(projected).toMatchObject({ contextWindow: 128_000, contextWindowVerified: true, contextWindowExplicit: true });
+  });
+  it('clears the previous manual context limit and error when switching presets', async () => {
+    const presetA = {
+      id: 'empty-a', name: 'Empty A', authMethod: 'none' as const,
+      runtimes: { codex: { baseUrl: 'http://127.0.0.1:4101/v1', models: [] } },
+    };
+    const presetB = {
+      id: 'empty-b', name: 'Empty B', authMethod: 'none' as const,
+      runtimes: { codex: { baseUrl: 'http://127.0.0.1:4102/v1', models: [] } },
+    };
+    window.electronAPI.maker.listProviderPresets = vi.fn(async () => ({ presets: [presetA, presetB] }));
+    renderWizard('empty-a');
+    await waitFor(() => expect(screen.getByDisplayValue('Empty A')).not.toBeNull());
+    fireEvent.click(screen.getByText('settings.providers.wizard.next').closest('button') as HTMLButtonElement);
+    const modelInput = await screen.findByPlaceholderText('settings.providers.wizard.manualModelPlaceholder');
+    let contextInput = screen.getByLabelText('settings.providers.connection.manualContextWindow') as HTMLInputElement;
+    fireEvent.change(modelInput, { target: { value: 'manual-chat' } });
+    fireEvent.change(contextInput, { target: { value: '500' } });
+    fireEvent.click(screen.getByText('settings.providers.wizard.addManualModel'));
+    expect(screen.getByText('settings.providers.models.advanced.contextInvalid')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.wizard.back' }));
+    fireEvent.click((await screen.findByText('Empty B')).closest('button')!);
+    await waitFor(() => expect(screen.getByDisplayValue('Empty B')).not.toBeNull());
+    fireEvent.click(screen.getByText('settings.providers.wizard.next').closest('button') as HTMLButtonElement);
+    const modelInputB = await screen.findByPlaceholderText('settings.providers.wizard.manualModelPlaceholder');
+    contextInput = screen.getByLabelText('settings.providers.connection.manualContextWindow') as HTMLInputElement;
+    expect(contextInput.value).toBe('');
+    expect(screen.queryByText('settings.providers.models.advanced.contextInvalid')).toBeNull();
+    fireEvent.change(modelInputB, { target: { value: 'manual-chat-b' } });
+    fireEvent.click(screen.getByText('settings.providers.wizard.addManualModel'));
+    fireEvent.click(screen.getByText('settings.providers.wizard.finish'));
+    await waitFor(() => expect(createCustomProvider).toHaveBeenCalledOnce());
+    const saved = vi.mocked(createCustomProvider).mock.calls[0][0];
+    expect(saved.runtimes.codex!.models).toEqual([expect.objectContaining({ id: 'manual-chat-b' })]);
+    expect(saved.runtimes.codex!.models[0].contextWindow).toBeUndefined();
+  });
+  it('saves a new manual context limit over a detected draft value on finish', async () => {
+    const preset = {
+      id: 'detected-empty', name: 'Detected Empty', authMethod: 'none' as const,
+      runtimes: { codex: { baseUrl: 'http://127.0.0.1:4200/v1', models: [] } },
+    };
+    const detected = {
+      agent: 'codex' as const, apiKey: '', keys: {}, preset,
+      config: {
+        id: 'draft', name: 'Detected Empty', auth: { method: 'none' as const },
+        runtimes: { codex: { baseUrl: 'http://127.0.0.1:4200/v1', models: [
+          { id: 'manual-chat', name: 'manual-chat', contextWindow: 64000 },
+        ] } },
+      },
+    };
+    render(<AddProviderWizard providers={[]} detected={detected} onClose={vi.fn()} onDone={vi.fn()} onOpenCustomForm={vi.fn()} />);
+    await clickNext();
+    const modelInput = await screen.findByPlaceholderText('settings.providers.wizard.manualModelPlaceholder');
+    const contextInput = screen.getByLabelText('settings.providers.connection.manualContextWindow') as HTMLInputElement;
+    fireEvent.change(modelInput, { target: { value: 'manual-chat' } });
+    fireEvent.change(contextInput, { target: { value: '128K' } });
+    fireEvent.click(screen.getByText('settings.providers.wizard.addManualModel'));
+    fireEvent.click(screen.getByText('settings.providers.wizard.finish'));
+    await waitFor(() => expect(createCustomProvider).toHaveBeenCalledOnce());
+    const saved = vi.mocked(createCustomProvider).mock.calls[0][0];
+    expect(saved.runtimes.codex!.models.find(model => model.id === 'manual-chat')).toMatchObject({ contextWindow: 128_000 });
+  });
+  it.each(['text-embedding-3-small', 'dall-e-3', 'eleven_v3', 'qwen-audio-3.0-realtime-plus'])(
+    'excludes non-chat manual fallback model %s from the context limit hint and saved value',
+    async (modelId) => {
+      renderWizard('litellm');
+      await waitFor(() => expect(screen.getByDisplayValue('LiteLLM Proxy')).not.toBeNull());
+      fireEvent.click(screen.getByText('settings.providers.wizard.next').closest('button') as HTMLButtonElement);
+      const modelInput = await screen.findByPlaceholderText('settings.providers.wizard.manualModelPlaceholder');
+      const contextInput = screen.getByLabelText('settings.providers.connection.manualContextWindow') as HTMLInputElement;
+      fireEvent.change(modelInput, { target: { value: 'manual-chat' } });
+      fireEvent.change(contextInput, { target: { value: '128K' } });
+      fireEvent.change(modelInput, { target: { value: modelId } });
+      expect(screen.queryByText('settings.providers.connection.manualContextWindowUnverifiedHint')).toBeNull();
+      expect(screen.queryByLabelText('settings.providers.connection.manualContextWindow')).toBeNull();
+      fireEvent.click(screen.getByText('settings.providers.wizard.addManualModel'));
+      fireEvent.click(screen.getByText('settings.providers.wizard.finish'));
+      await waitFor(() => expect(createCustomProvider).toHaveBeenCalledOnce());
+      const saved = vi.mocked(createCustomProvider).mock.calls[0][0];
+      const savedModel = saved.runtimes.codex!.models.find(model => model.id === modelId);
+      expect(savedModel).toBeDefined();
+      expect(savedModel?.contextWindow).toBeUndefined();
+    },
+  );
 });
 
 

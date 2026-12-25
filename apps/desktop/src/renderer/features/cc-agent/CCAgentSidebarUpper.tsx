@@ -165,6 +165,7 @@ import {
   normalizeWorkingDir,
   projectIdentityKey,
   projectIdentityKeyForSession,
+  projectKeyComparisonKey,
   projectSearchSessionIds,
   pinnedSessionIdsInDisplayOrder,
   filterSidebarProjectNodes,
@@ -928,7 +929,7 @@ export function CCAgentSidebarUpper() {
           >
             {filesSession && filesSession.workingDir ? (
               <WorkdirBrowseSidebar
-                key={filesProjectKey}
+                key={filesProjectKey ? (projectKeyComparisonKey(filesProjectKey, projectKeyScope) ?? filesProjectKey) : null}
                 sessionId={filesSession.id}
                 workdir={filesSession.workingDir}
                 remoteHostId={filesSession.deviceLinkDeviceId ? null : filesSession.remoteHostId ?? null}
@@ -2946,7 +2947,7 @@ function ExpandedView({
 
   const handleBrowseFiles = useStableCallback((project: ProjectNode) => {
       const candidates = project.deviceLinkDeviceId ? remoteProjectSessions : sessions;
-      const href = projectFilesRoute(project, activeSessionId, candidates, localPlatform);
+      const href = projectFilesRoute(project, activeSessionId, candidates, projectKeyScope);
       if (href) navigate(href);
       else toast.warning(t('ccAgent.sidebar.browseEmpty'));
     });
@@ -4262,6 +4263,7 @@ function CollapsedView({
     [switcherDevices],
   );
   const { t } = useTranslation();
+  const newTaskHint = t('ccAgent.layout.newHint');
   const { runningSessionIds } = useSessionRunningStatus(attentionSessionId, {
     viewedSessionSource,
     viewedSessionDeviceId,
@@ -4302,6 +4304,8 @@ function CollapsedView({
         <SidebarIconButton
           icon={CirclePlus}
           label={t('ccAgent.layout.new')}
+          title={newTaskHint}
+          aria-description={newTaskHint}
           onClick={handleNewCCS}
           onContextMenu={newTaskMenu.onContextMenu}
           onKeyDown={newTaskMenu.onKeyDown}

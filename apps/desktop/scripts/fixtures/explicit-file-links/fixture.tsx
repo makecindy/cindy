@@ -23,6 +23,7 @@ mountPage({
       document.documentElement.dataset.openedInBrowser = path;
       return { success: true };
     },
+    canRevealChatFile: async (filePath: string) => filePath === '/fixture/report.pdf',
     openPath: async (path: string) => {
       document.documentElement.dataset.openedFile = path;
       return { success: true };

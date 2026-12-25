@@ -1463,6 +1463,7 @@
     "disconnectRevokeHint": "Ya no podrá conectarse a esta computadora hasta que restaures el acceso en Configuración → Conexión remota.",
     "back": "Atrás",
     "connect": "Conectar",
+    "reconnect": "Reconectar",
     "connecting": "Conectando…",
     "disconnected": "Desconectado",
     "compatibility": "Modo de compatibilidad · velocidad de fotogramas más baja",
@@ -1739,7 +1740,7 @@
     "INVALID_PARAMS": "Entrada no válida. Revísala e inténtalo de nuevo.",
     "PRECONDITION_FAILED": "Esta acción no está disponible en el estado actual. Inténtalo de nuevo.",
     "PROVIDER_GROUP_CHANGED": "El grupo de equipos cambió en otro lugar, por lo que esta acción no se aplicó. Revisa la configuración más reciente y vuelve a intentarlo.",
-    "MODEL_CONTEXT_USAGE_UNKNOWN": "Modelo no cambiado: Cindy no puede verificar cuánto contexto usa esta tarea. Mantén el modelo actual o inicia una nueva tarea.",
+    "MODEL_CONTEXT_USAGE_UNKNOWN": "No se cambió el modelo. Cindy no puede medir el contexto utilizado ni confirmar si cabe en el modelo de destino. Mantén el modelo actual o inicia una nueva tarea.",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "Modelo no cambiado: Cindy no puede verificar la ventana de contexto del modelo actual. Si es un modelo personalizado, revisa su configuración de ventana. Si no se puede cambiar, mantén el modelo actual o inicia una nueva tarea.",
     "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Modelo no cambiado: Cindy no puede verificar la ventana de contexto del modelo de destino. Si es un modelo personalizado, en la computadora donde está configurada la conexión, ve a “Configuración → Proveedores”, selecciona su conexión, abre “Configuración avanzada” del modelo e introduce su ventana real en “Límite de contexto”. Después, vuelve a seleccionar el modelo. Si no se puede cambiar, elige otro modelo o inicia una nueva tarea.",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "Modelo no cambiado: esta tarea remota no puede preparar de forma segura su contexto para la ventana más pequeña. Mantén el modelo actual o elige el modelo de destino en una nueva tarea.",
@@ -6660,6 +6661,27 @@
           "idle": "No hizo falta limpiar nada",
           "skipped": "No hay amigos pendientes de limpieza",
           "failed": "Error al limpiar la memoria"
+        },
+        "history": {
+          "title": "Ejecuciones recientes",
+          "empty": "Aún no hay ejecuciones",
+          "period": "Inicio: {{start}}; fin: {{end}}",
+          "triggers": {
+            "manual": "Manual",
+            "scheduled": "Programada"
+          },
+          "outcomes": {
+            "idle": "Sin cambios necesarios",
+            "updated": "Actualizado",
+            "error": "Error"
+          },
+          "reasons": {
+            "usageLimited": "Se alcanzó el límite de uso del modelo. Inténtalo más tarde o elige otro modelo.",
+            "timeout": "La ejecución tardó demasiado y se detuvo. Inténtalo más tarde.",
+            "notReady": "Cindy aún no estaba lista. Inténtalo de nuevo en un momento.",
+            "noModel": "No había ningún modelo disponible. Revisa los ajustes de modelos e inténtalo de nuevo.",
+            "failed": "La limpieza no se completó. Inténtalo más tarde."
+          }
         }
       }
     },
@@ -8895,6 +8917,11 @@
         "modelLabel": "Modelo",
         "effortLabel": "Intensidad de razonamiento",
         "permissionLabel": "Modo de permisos",
+        "worktreeModeLabel": "Modo de worktree de Git",
+        "worktreeModeOnDemand": "Worktree bajo demanda",
+        "worktreeModeOnDemandHint": "Inicia en solo lectura y crea un worktree de Git aislado solo cuando se necesiten ediciones o herramientas locales.",
+        "worktreeModeDirect": "Directo en el proyecto",
+        "worktreeModeDirectHint": "Omite el modo de solo lectura y el aislamiento de worktree; ejecuta las tareas de IM directamente en el directorio del proyecto.",
         "providerSlack": "Slack",
         "providerTelegram": "Telegram",
         "providerX": "X",
@@ -9287,6 +9314,7 @@
         },
         "officialHint": "Sin crear una app propia: se conecta directamente a tu cuenta de Cindy.",
         "added": "Añadido",
+        "wechatOnlyOne": "Solo puedes conectar una cuenta personal de WeChat a la vez en este equipo. Una vez conectada, vuelve atrás, abre «{{bot}}» y elige en «{{target}}» qué amigo responderá.",
         "personalOnlyOne": "Por ahora cada app solo puede conectar un bot tuyo. Para añadir más, añádelos a un amigo en Plataformas de mensajería."
       },
       "rows": {
@@ -15239,6 +15267,13 @@
         "lockTopic": "Bloquear tema",
         "unlockTopic": "Desbloquear tema",
         "lockTopicFailed": "No se pudo actualizar el bloqueo del tema.",
+        "topicMoreActions": "Acciones del tema",
+        "renameTopic": "Renombrar tema",
+        "renameTopicTitle": "Renombrar tema",
+        "renameTopicHint": "Solo actualiza el nombre visible del tema. Los mensajes, las respuestas y el historial permanecen intactos.",
+        "renameTopicPlaceholder": "Escribe el nombre del tema",
+        "renameTopicEmpty": "El nombre del tema no puede estar vacío.",
+        "renameTopicFailed": "No se pudo renombrar el tema.",
         "chatModeSwitchedToTopic": "El modo de temas comienza aquí",
         "chatModeSwitchedToStandard": "El chat estándar continúa aquí",
         "chatModeSwitchedToTopicBy": "{{name}} activó el modo de temas · los mensajes nuevos aparecen como temas",
@@ -15384,7 +15419,9 @@
         "messageDeleteForbidden": "No tienes permiso para eliminar este mensaje.",
         "slowmodeLimited": "El modo lento está activo. Espera a que termine la pausa para enviar.",
         "topicLocked": "Este tema está bloqueado y no admite más respuestas.",
-        "topicLockForbidden": "Solo el propietario o los administradores pueden bloquear o desbloquear temas."
+        "topicLockForbidden": "Solo el propietario o los administradores pueden bloquear o desbloquear temas.",
+        "topicRenameForbidden": "Solo el creador del tema, el propietario o los administradores pueden renombrar este tema.",
+        "topicTitleRequired": "El nombre del tema no puede estar vacío."
       },
       "organizer": "Organizador",
       "plan": {
@@ -15756,7 +15793,7 @@
           "manageHintOwner": "Respuestas, organizador, división del trabajo, archivar y disolver",
           "manageHintAdmin": "Respuestas, organizador, división del trabajo y archivar",
           "manageCaption": "Solo el propietario y los administradores pueden ver esta página.",
-          "hideHint": "Permanece en el grupo; solo se oculta de tu lista",
+          "hideHint": "Permanece en el grupo, pero se quita de tu lista en todos los dispositivos",
           "leaveRowHint": "Tus amigos se van contigo",
           "leaveRowHintAlone": "Dejarás de recibir mensajes y perderás el acceso al historial",
           "leaveBlocked": "Transfiere la propiedad antes de salir",
@@ -19997,6 +20034,8 @@
       "subtitle_many": "{{count}} mensajes seleccionados"
     },
     "errorBanner": {
+      "currentModelLabel": "Modelo actual: {{model}}",
+      "targetModelLabel": "Modelo de destino: {{model}}",
       "companionModelRequired": "Elige un modelo disponible para esta conversación o configura el modelo del amigo en Ajustes → Proveedores de modelos → Enrutamiento inteligente, en su ordenador principal. Después, reintenta el mensaje original.",
       "companionDefaultModelHint": "{{message}} Si acabas de cambiar el modelo predeterminado de los amigos, puedes volver al anterior en Proveedores → Enrutamiento inteligente. Si el cambio sigue fallando, abre los ajustes de Amigos y elige «Reiniciar amigo» para reconstruir el contexto (se conservan el historial de conversaciones y los mensajes pendientes, y se borra la selección de modelo pendiente fallida); después elige un modelo disponible o con una ventana de contexto más pequeña y vuelve a enviar.",
       "companionRequestTooLarge": "Esta conversación con tu amigo superó el límite de tamaño del proxy local. Compáctala o reconstrúyela para conservar el progreso en texto y la cola pendiente.",
@@ -22976,6 +23015,7 @@
         "menuInsertTable": "Insertar tabla",
         "externalChangeBlocked": "El archivo cambió en el disco. El guardado automático está en pausa; guarda manualmente para sobrescribirlo.",
         "targetChanged": "El archivo ahora apunta a otra ubicación. Tu borrador sigue en el editor. Cópialo antes de volver a abrir el archivo.",
+        "notUtf8": "El archivo no está codificado en UTF-8, así que no se guardó para no dañar su contenido. Copia solo el texto que agregaste y edita el archivo en un editor compatible con su codificación.",
         "tableMenu": {
           "addRowAbove": "Agregar fila arriba",
           "addRowBelow": "Agregar fila abajo",
@@ -26673,8 +26713,9 @@
         "description": "Envía la siguiente información a {{email}} para solicitar una factura.",
         "requiredInfo": "Incluye estos datos en tu correo:",
         "emailSubject": "Solicitud de factura para el pedido {{orderId}}",
-        "personalInvoicePolicy": "Las facturas de las recargas de Cindy Personal se emiten a <strong>nombre de una persona</strong> de forma predeterminada. Puedes usar tu nombre o “Persona física” como nombre de facturación. Si necesitas una factura a nombre de tu empresa para el reembolso de gastos, proporciona <strong>una declaración de reembolso con el sello oficial de la empresa</strong> que especifique el nombre de facturación.",
-        "invoiceTitleHint": "Instrucciones: Para una factura personal, ingresa tu nombre o “Persona física”. Para una factura a nombre de tu empresa para el reembolso de gastos, adjunta una declaración de reembolso con el sello oficial de la empresa que especifique el nombre de facturación.",
+        "personalApplication": "Cindy Personal",
+        "invoiceTitleHint": "Para una factura personal, indica tu nombre o «Particular». Para una factura de empresa, indica la razón social y el número de identificación fiscal.",
+        "overseasTitleHint": "Para una factura personal, indica tu nombre o «Particular». Para una factura de empresa, indica la razón social, el domicilio social y el número de identificación fiscal, si lo tienes.",
         "emailBody": "Hola:\n\nQuisiera solicitar una factura para el siguiente pedido:\n\n────────────────────\nID del pedido: {{orderId}}\nID de transacción del proveedor: {{providerTransactionId}}\nAplicación: {{application}}\nMétodo de pago: {{paymentMethod}}\nImporte de la factura: {{amount}}\nNombre de facturación: \n{{invoiceTitleHint}}\n\nPersona de contacto: \nNúmero de teléfono: \nCorreo electrónico: \n────────────────────\n\nGracias.",
         "sendAction": "Enviar solicitud de factura",
         "emailCopied": "Correo de soporte copiado",
@@ -26690,6 +26731,8 @@
           "application": "Aplicación",
           "paymentMethod": "Método de pago",
           "amount": "Importe de la factura",
+          "companyAddress": "Domicilio social",
+          "taxId": "Número de identificación fiscal",
           "invoiceTitle": "Nombre de facturación",
           "contact": "Persona de contacto",
           "phone": "Número de teléfono",
@@ -26709,7 +26752,9 @@
           "phoneOptional": "Teléfono (opcional)",
           "phonePlaceholder": "Número de teléfono",
           "holdHint": "La solicitud se enviará a finanzas 7 días después del pago y recibirás la factura por correo al emitirse.",
-          "companyMailHint": "Envía el justificante de reembolso sellado y los datos del pedido a",
+          "companyName": "Razón social",
+          "taxIdOptional": "Número de identificación fiscal (opcional)",
+          "domesticInvoiceOnly": "Solo se emiten facturas ordinarias de IVA.",
           "submitAction": "Enviar solicitud",
           "submitting": "Enviando…",
           "detailTitle": "Estado de la factura",
@@ -26730,7 +26775,7 @@
           },
           "statusHints": {
             "REQUESTED": "Se enviará a finanzas 7 días después del pago. Puedes retirarla antes.",
-            "SENT": "Enviada a finanzas. Recibirás la factura por correo en cuanto se emita.",
+            "SENT": "La solicitud se ha remitido a Finanzas. Se prevé emitir la factura y enviarla al correo indicado en un plazo de 3 días hábiles.",
             "ISSUED": "La factura se ha emitido y enviado al correo indicado.",
             "VOID_REQUESTED": "Esperando a que finanzas anule esta factura.",
             "VOIDED": "Esta factura ha sido anulada.",
@@ -26744,6 +26789,7 @@
             "numberCopyFailed": "No se pudo copiar el número de factura"
           },
           "errors": {
+            "taxIdInvalid": "Introduce un número de identificación fiscal de 15 a 20 caracteres alfanuméricos.",
             "titleRequired": "Introduce el titular de la factura.",
             "emailInvalid": "Introduce un correo electrónico válido.",
             "invalidParams": "Revisa el titular y el correo electrónico e inténtalo de nuevo.",

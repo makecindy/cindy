@@ -48,7 +48,6 @@ import {
   getCachedPluginHarnessModels,
   hasCachedPluginAccountModels,
   rememberPluginHarnessModels,
-  toCachedModels,
   type CachedPluginEngineModel,
 } from '../maker-host/pluginEngineModelCache.js';
 import { AccountServiceUnreachableError, PluginAccountLoginError } from '../subscription-accounts/accountServiceError.js';
@@ -177,7 +176,7 @@ interface RuntimeState {
   epoch: number;
   owner: string;
   status: Map<string, StatusSnapshot>;
-  modelCatalogs: Map<string, { key?: string; pending?: CachedPluginEngineModel[] }>;
+  modelCatalogs: Map<string, { key?: string; pending?: unknown[] }>;
   statusFlights: Map<string, Promise<StatusSnapshot>>;
   usage: Map<string, { usage: GhostHarnessUsage | null; at: number; timedOut?: boolean; identity?: string | null }>;
   usageEpoch: Map<string, number>;
@@ -1808,7 +1807,8 @@ function localQuotaModels(state: RuntimeState, key: string, nowMs: number): read
 function hasDispatchedCurrentLogin(state: RuntimeState, key: string): boolean {
   const snapshot = state.status.get(key);
   if (!snapshot?.quotaLogin || snapshot.failed) return false;
-  return [...state.running.get(key)?.values() ?? []].some(dispatch => dispatch?.login === snapshot.quotaLogin);
+  return [...state.running.get(key)?.values() ?? []].some(dispatch =>
+    dispatch !== undefined && (dispatch.login === undefined || dispatch.login === snapshot.quotaLogin));
 }
 
 function reconcileCoolingWithUsage(
@@ -2446,7 +2446,7 @@ export async function acquirePluginEngineAccount(
       const snapshot = state.status.get(key);
       if (!modelCatalog || state.modelCatalogs.get(key) !== modelCatalog) return;
       if (!modelCatalog.key) {
-        modelCatalog.pending = toCachedModels(models);
+        modelCatalog.pending = Array.isArray(models) ? [...models] : [];
         if (effectivePluginEnginePool(engineKey).accounts.length === 1) rememberPluginHarnessModels(engineKey, models);
         return;
       }

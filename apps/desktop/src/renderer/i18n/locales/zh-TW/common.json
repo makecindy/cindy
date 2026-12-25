@@ -1433,6 +1433,7 @@
     "disconnectRevokeHint": "撤銷後對方無法再遠端連線本機，需在「設定 → 遠端連線」中恢復。",
     "back": "返回",
     "connect": "連線",
+    "reconnect": "重新連線",
     "connecting": "連線中…",
     "disconnected": "已中斷",
     "compatibility": "相容模式 · 影格率較低",
@@ -1707,7 +1708,7 @@
     "INVALID_PARAMS": "輸入無效，請檢查後重試。",
     "PRECONDITION_FAILED": "目前狀態下無法執行此操作，請稍後再試。",
     "PROVIDER_GROUP_CHANGED": "電腦組已在別處修改，本次操作未執行。請查看最新設定後重新操作",
-    "MODEL_CONTEXT_USAGE_UNKNOWN": "模型未切換：無法確認目前任務已使用的上下文。請保留目前模型，或新增任務後再選擇",
+    "MODEL_CONTEXT_USAGE_UNKNOWN": "模型未切換：無法確認目前任務已使用的上下文長度，因此無法判斷目標模型能否容納。請保留目前模型，或新增任務後再選擇",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "模型未切換：無法確認目前模型的上下文視窗。請檢查自訂模型的視窗設定；若無法修改，請保留目前模型或新增任務",
     "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "模型未切換：無法確認目標模型的上下文視窗。若為自訂模型，請在設定該連線的電腦上前往「設定 → 模型供應商」，選擇對應連線，在該模型的「進階設定」中將「上下文上限」填為模型的真實視窗，再重新選擇該模型。若無法修改，請選擇其他模型或新增任務",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "模型未切換：遠端任務無法為較小的上下文視窗安全整理上下文。請保留目前模型，或新增任務後選擇目標模型",
@@ -6519,6 +6520,27 @@
           "idle": "目前記憶與技能皆很整潔，無需更動",
           "skipped": "暫無需要整理的夥伴",
           "failed": "記憶整理失敗"
+        },
+        "history": {
+          "title": "最近執行記錄",
+          "empty": "尚無執行記錄",
+          "period": "開始於 {{start}}，結束於 {{end}}",
+          "triggers": {
+            "manual": "手動",
+            "scheduled": "定時"
+          },
+          "outcomes": {
+            "idle": "無需更動",
+            "updated": "已更新",
+            "error": "失敗"
+          },
+          "reasons": {
+            "usageLimited": "模型用量已達上限。請稍後重試，或改用其他模型。",
+            "timeout": "執行時間過長，已停止。請稍後重試。",
+            "notReady": "Cindy 尚未準備好，請稍後重試。",
+            "noModel": "沒有可用的模型。請檢查模型設定後重試。",
+            "failed": "整理未能完成，請稍後重試。"
+          }
         }
       }
     },
@@ -8743,6 +8765,11 @@
         "modelLabel": "模型",
         "effortLabel": "推理強度",
         "permissionLabel": "權限模式",
+        "worktreeModeLabel": "Git worktree 模式",
+        "worktreeModeOnDemand": "按需 worktree",
+        "worktreeModeOnDemandHint": "預設唯讀啟動，僅在需要修改程式碼或執行本機指令／腳本時建立獨立 Git worktree。",
+        "worktreeModeDirect": "直接在專案執行",
+        "worktreeModeDirectHint": "略過唯讀模式與 worktree 隔離，IM 新任務直接在專案目錄執行。",
         "providerSlack": "Slack",
         "providerTelegram": "Telegram",
         "providerX": "X",
@@ -9132,6 +9159,7 @@
         },
         "officialHint": "無需自建應用，直接連接你的 Cindy 帳號。",
         "added": "已新增",
+        "wechatOnlyOne": "這台電腦一次只能連接一個微信帳號。連接後，返回上一頁並開啟「{{bot}}」，在「{{target}}」中選擇一位夥伴回覆。",
         "personalOnlyOne": "每個平台暫時只能連一個自己的機器人。想再加，可以在夥伴的「訊息平台」裡給夥伴新增。"
       },
       "rows": {
@@ -15035,6 +15063,13 @@
         "lockTopic": "鎖定話題",
         "unlockTopic": "解鎖話題",
         "lockTopicFailed": "無法更新話題鎖定狀態。",
+        "topicMoreActions": "更多操作",
+        "renameTopic": "重新命名話題",
+        "renameTopicTitle": "重新命名話題",
+        "renameTopicHint": "僅更新話題顯示名稱，原訊息、回覆與歷史保持完整。",
+        "renameTopicPlaceholder": "輸入話題名稱",
+        "renameTopicEmpty": "話題名稱不能為空。",
+        "renameTopicFailed": "重新命名話題失敗。",
         "chatModeSwitchedToTopic": "從這裡開始使用話題模式",
         "chatModeSwitchedToStandard": "從這裡恢復一般對話",
         "chatModeSwitchedToTopicBy": "{{name}} 開啟了話題模式 · 以下新訊息以話題呈現",
@@ -15180,7 +15215,9 @@
         "messageDeleteForbidden": "無權刪除這則訊息。",
         "slowmodeLimited": "目前已開啟慢速模式，冷卻結束後再傳送。",
         "topicLocked": "此話題已鎖定，無法繼續回覆。",
-        "topicLockForbidden": "只有群主或管理員可以鎖定或解鎖話題。"
+        "topicLockForbidden": "只有群主或管理員可以鎖定或解鎖話題。",
+        "topicRenameForbidden": "只有話題建立者、群主或管理員可以重新命名此話題。",
+        "topicTitleRequired": "話題名稱不能為空。"
       },
       "organizer": "負責人",
       "plan": {
@@ -15554,7 +15591,7 @@
           "manageHintOwner": "接話方式、負責人、分工、歸檔與解散",
           "manageHintAdmin": "接話方式、負責人、分工、歸檔",
           "manageCaption": "這一頁只有群主和管理員看得到。",
-          "hideHint": "不退出群組，只是不在你的列表中顯示",
+          "hideHint": "不退出群組，但從所有裝置的列表中移除",
           "leaveRowHint": "你的夥伴會和你一起退出",
           "leaveRowHintAlone": "退出後不再收到新訊息，也看不到群組歷史",
           "leaveBlocked": "先把群主轉讓給別人，才能退出",
@@ -19727,6 +19764,8 @@
       "failed": "圖片生成失敗，請重試"
     },
     "errorBanner": {
+      "currentModelLabel": "目前模型：{{model}}",
+      "targetModelLabel": "目標模型：{{model}}",
       "companionModelRequired": "為此對話選擇可用模型，或到主力電腦的「設定 → 模型供應商 → 智慧路由 → 夥伴的模型」設定後重試原訊息。",
       "companionDefaultModelHint": "{{message}}。如果剛改過夥伴的預設模型，可在「模型供應商 → 智慧路由」裡改回原模型。若仍無法切換，請到夥伴設定裡選擇「重新啟動夥伴」重建上下文（對話記錄與待發訊息會保留，失敗的待切換模型選擇會被清除），重新啟動後重新選擇可用或上下文視窗較小的模型再傳送。",
       "companionRequestTooLarge": "目前夥伴對話的歷史請求超過本機 Proxy 大小限制。可壓縮或重建目前對話以保留文字進度與待發佇列，再繼續對話。",
@@ -22567,6 +22606,7 @@
         "menuInsertTable": "插入表格",
         "externalChangeBlocked": "檔案已被外部修改，已暫停自動儲存。確認後可手動儲存覆蓋。",
         "targetChanged": "檔案指向已變更，目前的草稿仍保留在編輯器中。請先複製草稿，再重新開啟檔案",
+        "notUtf8": "檔案不是 UTF-8 編碼，儲存會損壞原內容，因此未寫入。請只複製新增的內容，再用支援原編碼的編輯器修改",
         "tableMenu": {
           "addRowAbove": "在上方新增列",
           "addRowBelow": "在下方新增列",
@@ -26225,8 +26265,9 @@
         "description": "請將以下資訊寄送至客服信箱 {{email}}，以申請開立發票。",
         "requiredInfo": "郵件中請提供以下資訊：",
         "emailSubject": "申請開立訂單 {{orderId}} 的發票",
-        "personalInvoicePolicy": "Cindy 個人版儲值預設開立<strong>個人抬頭發票</strong>，抬頭可填寫姓名或「個人」。如需開立企業抬頭發票用於公司報銷，請提供<strong>加蓋公司公章的報銷說明</strong>，並在說明中註明開票抬頭。",
-        "invoiceTitleHint": "填寫說明：個人抬頭請填寫姓名或「個人」；如需企業抬頭用於公司報銷，請隨郵件附上加蓋公司公章、註明開票抬頭的報銷說明。",
+        "personalApplication": "Cindy 個人版",
+        "invoiceTitleHint": "個人抬頭請填寫姓名或「個人」，企業抬頭請填寫企業名稱和統一編號。",
+        "overseasTitleHint": "個人抬頭請填寫姓名或「個人」，企業抬頭請填寫企業名稱、登記地址和稅號（如有）。",
         "emailBody": "您好，\n\n我想申請開立以下訂單的發票：\n\n────────────────────\n訂單號：{{orderId}}\n渠道交易號：{{providerTransactionId}}\n應用程式：{{application}}\n付款方式：{{paymentMethod}}\n開票金額：{{amount}}\n發票抬頭：\n{{invoiceTitleHint}}\n\n聯絡人：\n聯絡電話：\n信箱：\n────────────────────\n\n謝謝。",
         "sendAction": "寄送開票申請",
         "emailCopied": "客服信箱已複製",
@@ -26242,6 +26283,8 @@
           "application": "應用程式",
           "paymentMethod": "付款方式",
           "amount": "開票金額",
+          "companyAddress": "登記地址",
+          "taxId": "統一編號",
           "invoiceTitle": "發票抬頭",
           "contact": "聯絡人",
           "phone": "聯絡電話",
@@ -26261,7 +26304,9 @@
           "phoneOptional": "聯絡電話（選填）",
           "phonePlaceholder": "手機或市話",
           "holdHint": "付款滿 7 天後將自動送交財務開票，開立後寄送至上述信箱。",
-          "companyMailHint": "請將加蓋公司公章的報銷說明與訂單資訊寄送至",
+          "companyName": "企業名稱",
+          "taxIdOptional": "稅號（選填）",
+          "domesticInvoiceOnly": "僅開立普通增值稅發票。",
           "submitAction": "提交開票申請",
           "submitting": "正在提交…",
           "detailTitle": "開票進度",
@@ -26282,7 +26327,7 @@
           },
           "statusHints": {
             "REQUESTED": "付款滿 7 天後將自動送交財務開票，在此之前可撤回修改。",
-            "SENT": "已送交財務開立，開立後將自動寄送至接收信箱。",
+            "SENT": "已提交財務，預計 3 個工作日內開立並寄至收件信箱。",
             "ISSUED": "發票已開立並寄送至接收信箱。",
             "VOID_REQUESTED": "正在等待財務作廢處理。",
             "VOIDED": "該發票已作廢。",
@@ -26296,6 +26341,7 @@
             "numberCopyFailed": "複製發票號碼失敗，請重試"
           },
           "errors": {
+            "taxIdInvalid": "請輸入由 15–20 個英文字母或數字組成的納稅人識別號。",
             "titleRequired": "請填寫發票抬頭",
             "emailInvalid": "請填寫有效的接收信箱",
             "invalidParams": "請檢查發票抬頭與接收信箱後重試",

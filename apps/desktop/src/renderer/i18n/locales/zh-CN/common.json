@@ -1433,6 +1433,7 @@
     "disconnectRevokeHint": "撤销后对方无法再远程连接本机，需在「设置 → 远程连接」中恢复。",
     "back": "返回",
     "connect": "连接",
+    "reconnect": "重新连接",
     "connecting": "连接中…",
     "disconnected": "已断开",
     "compatibility": "兼容模式 · 帧率较低",
@@ -1707,7 +1708,7 @@
     "INVALID_PARAMS": "参数无效，请检查后重试。",
     "PRECONDITION_FAILED": "当前状态下无法执行此操作，请稍后重试。",
     "PROVIDER_GROUP_CHANGED": "电脑组已在别处修改，本次操作未执行。请查看最新设置后重新操作",
-    "MODEL_CONTEXT_USAGE_UNKNOWN": "模型未切换：无法确认当前任务已使用的上下文。请保留当前模型，或新建任务后再选择",
+    "MODEL_CONTEXT_USAGE_UNKNOWN": "模型未切换：无法确认当前任务已用的上下文有多长，因此无法判断目标模型能否容纳。请保留当前模型，或新建任务后再选择",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "模型未切换：无法确认当前模型的上下文窗口。请检查自定义模型的窗口设置；若无法修改，请保留当前模型或新建任务",
     "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "模型未切换：无法确认目标模型的上下文窗口。若为自定义模型，请在配置该连接的电脑上前往「设置 → 模型供应商」，选择对应连接，在该模型的「高级设置」中将「上下文上限」填为模型的真实窗口，再重新选择该模型。若无法修改，请选择其他模型或新建任务",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "模型未切换：远程任务无法为更小的上下文窗口安全整理上下文。请保留当前模型，或新建任务后选择目标模型",
@@ -6519,6 +6520,27 @@
           "idle": "当前记忆与技能都很整洁，无需改动",
           "skipped": "暂无需要整理的伙伴",
           "failed": "记忆整理失败"
+        },
+        "history": {
+          "title": "最近运行记录",
+          "empty": "还没有运行记录",
+          "period": "开始于 {{start}}，结束于 {{end}}",
+          "triggers": {
+            "manual": "手动",
+            "scheduled": "定时"
+          },
+          "outcomes": {
+            "idle": "无需改动",
+            "updated": "已更新",
+            "error": "失败"
+          },
+          "reasons": {
+            "usageLimited": "模型用量已达上限。请稍后重试，或换用其他模型。",
+            "timeout": "运行时间过长，已停止。请稍后重试。",
+            "notReady": "Cindy 尚未准备好，请稍后重试。",
+            "noModel": "没有可用的模型。请检查模型设置后重试。",
+            "failed": "整理未能完成，请稍后重试。"
+          }
         }
       }
     },
@@ -8743,6 +8765,11 @@
         "modelLabel": "模型",
         "effortLabel": "推理强度",
         "permissionLabel": "权限模式",
+        "worktreeModeLabel": "Git worktree 模式",
+        "worktreeModeOnDemand": "按需 worktree",
+        "worktreeModeOnDemandHint": "默认只读启动，仅在需要改代码或调用本机命令/脚本时创建独立 Git worktree。",
+        "worktreeModeDirect": "直接在项目运行",
+        "worktreeModeDirectHint": "跳过只读模式与 worktree 隔离，IM 新任务直接在项目目录运行。",
         "providerSlack": "Slack",
         "providerTelegram": "Telegram",
         "providerX": "X",
@@ -9132,6 +9159,7 @@
         },
         "officialHint": "无需自建应用，直接与你的 Cindy 账号绑定。",
         "added": "已添加",
+        "wechatOnlyOne": "这台电脑一次只能连接一个微信号。连接后，返回上一级并打开「{{bot}}」，在「{{target}}」中选择一位伙伴回复。",
         "personalOnlyOne": "每个平台暂时只能连一个自己的机器人。想再加，可以在伙伴的「消息平台」里给伙伴添加。"
       },
       "rows": {
@@ -15035,6 +15063,13 @@
         "lockTopic": "锁定话题",
         "unlockTopic": "解锁话题",
         "lockTopicFailed": "更新话题锁定状态失败。",
+        "topicMoreActions": "更多操作",
+        "renameTopic": "重命名话题",
+        "renameTopicTitle": "重命名话题",
+        "renameTopicHint": "仅更新话题显示名，原消息、回复与历史保持完整。",
+        "renameTopicPlaceholder": "输入话题名称",
+        "renameTopicEmpty": "话题名称不能为空。",
+        "renameTopicFailed": "重命名话题失败。",
         "chatModeSwitchedToTopic": "从这里开始使用话题模式",
         "chatModeSwitchedToStandard": "从这里恢复普通对话",
         "chatModeSwitchedToTopicBy": "{{name}} 开启了话题模式 · 以下新消息以话题呈现",
@@ -15180,7 +15215,9 @@
         "messageDeleteForbidden": "无权删除这条消息。",
         "slowmodeLimited": "当前已开启慢速模式，冷却结束后再发送。",
         "topicLocked": "该话题已锁定，无法继续回复。",
-        "topicLockForbidden": "只有群主或管理员可以锁定或解锁话题。"
+        "topicLockForbidden": "只有群主或管理员可以锁定或解锁话题。",
+        "topicRenameForbidden": "只有话题创建者、群主或管理员可以重命名此话题。",
+        "topicTitleRequired": "话题名称不能为空。"
       },
       "organizer": "负责人",
       "plan": {
@@ -15554,7 +15591,7 @@
           "manageHintOwner": "接话方式、负责人、分工、归档与解散",
           "manageHintAdmin": "接话方式、负责人、分工、归档",
           "manageCaption": "这一页只有群主和管理员能看到。",
-          "hideHint": "不退群，只是不在你的列表里显示",
+          "hideHint": "不退群，但从所有设备的列表中移除",
           "leaveRowHint": "你的伙伴会和你一起退出",
           "leaveRowHintAlone": "退出后不再收到新消息，也看不到群历史",
           "leaveBlocked": "先把群主转让给别人，才能退出",
@@ -19728,6 +19765,8 @@
       "failed": "图片生成失败，请重试"
     },
     "errorBanner": {
+      "currentModelLabel": "当前模型：{{model}}",
+      "targetModelLabel": "目标模型：{{model}}",
       "companionModelRequired": "为此对话选择一个可用模型，或到主力电脑的「设置 → 模型供应商 → 智能路由 → 伙伴的模型」配置后重试原消息。",
       "companionDefaultModelHint": "{{message}}。如果刚改过伙伴的默认模型，可在「模型供应商 → 智能路由」里改回原模型。若仍无法切换，请到伙伴设置里选择「重启伙伴」重建上下文（历史记录和待发消息会保留，失败的待切换模型选择会被清理），重启后重新选择可用或上下文窗口较小的模型再发送。",
       "companionRequestTooLarge": "当前伙伴对话的历史请求超过本机 Proxy 大小限制。可压缩或重建当前对话以保留文字进度与待发队列，再继续对话。",
@@ -22567,6 +22606,7 @@
         "menuInsertTable": "插入表格",
         "externalChangeBlocked": "文件已被外部修改，已暂停自动保存。确认后可手动保存覆盖。",
         "targetChanged": "文件指向已变化，当前草稿仍保留在编辑器中。请先复制草稿，再重新打开文件",
+        "notUtf8": "文件不是 UTF-8 编码，保存会损坏原内容，因此未写入。请只复制新增的内容，再用支持原编码的编辑器修改",
         "tableMenu": {
           "addRowAbove": "在上方新增行",
           "addRowBelow": "在下方新增行",
@@ -26228,8 +26268,9 @@
         "description": "请将以下信息发送至客服邮箱 {{email}}，以申请开具发票。",
         "requiredInfo": "邮件中请提供以下信息：",
         "emailSubject": "申请开具订单 {{orderId}} 的发票",
-        "personalInvoicePolicy": "Cindy 个人版充值默认开具<strong>个人抬头发票</strong>，抬头可填写姓名或“个人”。如需开具企业抬头发票用于公司报销，请提供<strong>加盖公司公章的报销说明</strong>，并在说明中注明开票抬头。",
-        "invoiceTitleHint": "填写说明：个人抬头请填写姓名或“个人”；如需企业抬头用于公司报销，请随邮件附上加盖公司公章、注明开票抬头的报销说明。",
+        "personalApplication": "Cindy 个人版",
+        "invoiceTitleHint": "个人抬头请填写姓名或“个人”，企业抬头请填写企业名称和税号。",
+        "overseasTitleHint": "个人抬头请填写姓名或“个人”，企业抬头请填写企业名称、注册地址及税号（如有）。",
         "emailBody": "您好，\n\n我想申请开具以下订单的发票：\n\n────────────────────\n订单号：{{orderId}}\n渠道交易号：{{providerTransactionId}}\n应用：{{application}}\n支付方式：{{paymentMethod}}\n开票金额：{{amount}}\n发票抬头：\n{{invoiceTitleHint}}\n\n联系人：\n联系电话：\n邮箱：\n────────────────────\n\n谢谢。",
         "sendAction": "发送开票申请",
         "emailCopied": "客服邮箱已复制",
@@ -26245,6 +26286,8 @@
           "application": "应用",
           "paymentMethod": "支付方式",
           "amount": "开票金额",
+          "companyAddress": "注册地址",
+          "taxId": "税号",
           "invoiceTitle": "发票抬头",
           "contact": "联系人",
           "phone": "联系电话",
@@ -26264,7 +26307,9 @@
           "phoneOptional": "联系电话（选填）",
           "phonePlaceholder": "手机号或座机",
           "holdHint": "付款满 7 天后将自动提交财务开票，开出后发送至上述邮箱。",
-          "companyMailHint": "请将盖章报销说明和订单信息发送至",
+          "companyName": "企业名称",
+          "taxIdOptional": "税号（选填）",
+          "domesticInvoiceOnly": "仅开具增值税普通发票。",
           "submitAction": "提交开票申请",
           "submitting": "正在提交…",
           "detailTitle": "开票进度",
@@ -26285,7 +26330,7 @@
           },
           "statusHints": {
             "REQUESTED": "付款满 7 天后将自动提交财务开票，在此之前可撤回修改。",
-            "SENT": "已提交财务开具，开出后将自动发送至接收邮箱。",
+            "SENT": "已提交财务，预计 3 个工作日内开具并发送至接收邮箱。",
             "ISSUED": "发票已开具并发送至接收邮箱。",
             "VOID_REQUESTED": "正在等待财务红冲作废。",
             "VOIDED": "该发票已作废。",
@@ -26299,6 +26344,7 @@
             "numberCopyFailed": "复制发票号码失败，请重试"
           },
           "errors": {
+            "taxIdInvalid": "请输入由 15–20 位字母或数字组成的纳税人识别号。",
             "titleRequired": "请填写发票抬头",
             "emailInvalid": "请填写有效的接收邮箱",
             "invalidParams": "请检查发票抬头和接收邮箱后重试",

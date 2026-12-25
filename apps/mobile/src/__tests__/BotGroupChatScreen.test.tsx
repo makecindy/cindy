@@ -282,6 +282,12 @@ vi.mock('expo-router', () => {
       Button: ({ children, accessibilityLabel, onPress, disabled, selected }: any) => el('button', {
         'aria-label': accessibilityLabel, 'aria-pressed': selected, disabled, onClick: onPress,
       }, children),
+      Menu: ({ children, title, icon, disabled }: any) => el('div', {
+        'data-testid': `nativeToolbar.menu.${icon ?? 'menu'}`, 'aria-label': title, 'data-disabled': String(!!disabled),
+      }, children),
+      MenuAction: ({ children, onPress, disabled, icon }: any) => el('button', {
+        'data-testid': `nativeToolbar.action.${icon ?? 'item'}`, disabled, onClick: onPress,
+      }, children),
     }),
   },
   useRouter: () => router,
@@ -306,7 +312,7 @@ vi.mock('react-i18next', async (importOriginal) => {
 vi.mock('expo-crypto', () => ({ randomUUID: () => `uuid-${++h.uuid}` }));
 vi.mock('lucide-react-native', () => Object.fromEntries(
   ['Copy', 'Share', 'ArrowUpRight', 'CornerDownRight', 'Circle', 'CircleDot', 'GitPullRequest', 'Bell', 'BellRing', 'ChevronLeft', 'MessagesSquare', 'MessageSquare', 'Search', 'Settings2', 'Plus', 'Square', 'Users', 'X', 'Check', 'CircleAlert', 'CircleCheck', 'CircleDashed', 'FileText', 'Info', 'Sparkles', 'Folder', 'Camera', 'Image',
-    'Minus', 'ChevronUp', 'CircleMinus', 'Layers', 'ListChecks', 'ListTodo', 'Ellipsis', 'ChevronRight', 'ChevronDown', 'AtSign', 'Reply', 'SlidersHorizontal', 'UserPlus', 'SmilePlus', 'EyeOff', 'Trash2', 'Lock', 'Unlock']
+    'Minus', 'ChevronUp', 'CircleMinus', 'Layers', 'ListChecks', 'ListTodo', 'Ellipsis', 'MoreHorizontal', 'Pencil', 'ChevronRight', 'ChevronDown', 'AtSign', 'Reply', 'SlidersHorizontal', 'UserPlus', 'SmilePlus', 'EyeOff', 'Trash2', 'Lock', 'Unlock']
     .map((name) => [name, () => null]),
 ));
 vi.mock('@/theme', async () => {
@@ -366,6 +372,17 @@ vi.mock('@/components/MobilePrimitives', () => ({
     'data-testid': action.testID, 'aria-label': action.accessibilityLabel ?? action.label, 'aria-busy': action.busy ? 'true' : undefined,
     disabled: action.disabled || action.busy || !action.onPress, onClick: action.onPress,
   }, action.label),
+  MainWindowActionGroup: ({ cancelAction, primaryActions, testID }: any) => el('div', { 'data-testid': testID },
+    cancelAction ? el('button', {
+      'data-testid': cancelAction.testID, 'aria-label': cancelAction.accessibilityLabel ?? cancelAction.label,
+      disabled: cancelAction.disabled || cancelAction.busy || !cancelAction.onPress, onClick: cancelAction.onPress,
+    }, cancelAction.label) : null,
+    ...(primaryActions ?? []).map((action: any, idx: number) => el('button', {
+      key: action.testID ?? idx, 'data-testid': action.testID, 'aria-label': action.accessibilityLabel ?? action.label,
+      'aria-busy': action.busy ? 'true' : undefined,
+      disabled: action.disabled || action.busy || !action.onPress, onClick: action.onPress,
+    }, action.label)),
+  ),
   MainWindowOptionButton: ({ label, onPress, selected, disabled, testID }: any) => el('button',
     { 'data-testid': testID, 'aria-pressed': selected, disabled, onClick: onPress }, label),
   MainWindowRowButton: ({ children, disabled, onPress, testID }: any) => el('button', { 'data-testid': testID, disabled, onClick: onPress }, children),
@@ -430,7 +447,8 @@ vi.mock('react-native-reanimated', async () => {
 vi.mock('@/platform/gestureHandler', () => {
   const gesture = () => { const chain: any = new Proxy({}, { get: () => () => chain }); return chain; };
   return { Gesture: { Pan: gesture, Native: gesture, Manual: gesture },
-    GestureDetector: ({ children }: any) => children };
+    GestureDetector: ({ children }: any) => children,
+    GestureHandlerRootView: ({ children }: any) => el('div', null, children) };
 });
 vi.mock('@/session/useMobileKeyboardState', () => ({ useMobileKeyboardState: () => ({ visible: h.keyboardVisible, height: h.keyboardHeight, transition: { current: null } }) }));
 vi.mock('@/session/ComposerDockKeyboardFollow', () => ({ DockKeyboardBottomSpacer: (props: any) => { h.spacer = props; return null; } }));
@@ -1317,6 +1335,22 @@ describe('group timeline', () => {
     anchor.measureInWindow = (callback: any) => callback(54, 320, 320, 60);
     await openTopicMenu(messageId);
     const placement = byId('botGroup.thread.context.' + messageId)!.parentElement!.parentElement!.style;
+    expect(placement.paddingLeft).toBe(`${54}px`);
+    expect(placement.paddingRight).toBe(`${spacing.lg}px`);
+  });
+
+  it('aligns a self-authored topic card long-press menu with its measured anchor instead of the pane right edge', async () => {
+    const messageId = '11111111-1111-4111-8111-111111111111';
+    h.chat.server = true;
+    h.chat.react = vi.fn(async () => {});
+    await render(group({ serverBacked: true, chatMode: 'topic', supportsTopicMode: true, topicPostPermission: 'all', openPlan: null, messages: [
+      message(messageId, 1, { authorKind: 'user', isSelf: true, authorBotId: 'u-self', authorName: '我', title: 'My topic', content: 'Topic body' }),
+    ] }), 'ready', undefined, '');
+    const anchor = byId('botGroup.message.press.' + messageId)!.parentElement!.parentElement as any;
+    anchor.measureInWindow = (callback: any) => callback(54, 320, 320, 60);
+    await openTopicMenu(messageId);
+    const placement = byId('botGroup.thread.context.' + messageId)!.parentElement!.parentElement!.style;
+    expect(placement.alignItems).toBe('flex-start');
     expect(placement.paddingLeft).toBe(`${54}px`);
     expect(placement.paddingRight).toBe(`${spacing.lg}px`);
   });
@@ -3790,6 +3824,20 @@ describe('group settings', () => {
     expect(direct ? manage : h.chat.act).not.toHaveBeenCalled();
   });
 
+  it('labels list removal as removing on all devices in the quiet action and confirmation', async () => {
+    h.translate = (key, options) => i18n.t(key, { ...options, lng: 'en' });
+    h.chat.server = true;
+    await openSettings(group({ serverBacked: true, supportsListRemoval: true }));
+    expect(byId('botGroup.settings.hide')?.textContent).toBe('Remove on all devices');
+    h.confirm.mockResolvedValue(false);
+    await click('botGroup.settings.hide');
+    expect(h.confirm).toHaveBeenLastCalledWith(expect.objectContaining({
+      title: 'Remove on all devices',
+      confirmLabel: 'Remove on all devices',
+      message: 'Remove this chat from your list on all your devices. This does not change membership, delete history, stop ongoing work, or affect other members.',
+    }));
+  });
+
   it('allows personal removal from an archived read-only group without management rights', async () => {
     h.chat.server = true;
     await openSettings(group({ serverBacked: true, archived: true, supportsListRemoval: true, supportsSettingsManagement: false,
@@ -6044,6 +6092,224 @@ describe('mobile group threads', () => {
       expect(byId('botGroup.row.reply-14')).not.toBeNull();
       expect(h.scrollToEnd).not.toHaveBeenCalled();
       expect(entry()).toMatchObject({ index: 6 });
+    });
+
+    describe('older-reply paging while the reader keeps scrolling', () => {
+      const scrollEvent = (y: number, height = 1600) => ({ nativeEvent: { contentOffset: { y }, contentSize: { height }, layoutMeasurement: { height: 600 } } });
+      const layout = (id: string, y: number, height = 100) => (byId(`botGroup.row.${id}`) as any).nativeLayout({ nativeEvent: { layout: { y, height } } });
+      const prependBy = 300;
+      const initial = () => threadGroup({ hasMoreBefore: true, messages: [{ ...rootMessage(), serverSequence: '1', replyCount: 12 }, ...replies().slice(3)] });
+      const withQuote = () => { const page = initial(); return { ...page, messages: page.messages.map(item => item.id === 'reply-6'
+        ? { ...item, quote: { messageId: 'reply-5', authorName: '小满', authorKind: 'bot' as const, excerpt: 'Reply 5', attachmentCount: 0, attachmentName: null, sequence: 5 } } : item) }; };
+      const prepended = () => ({ ...initial(), messages: [initial().messages[0]!, ...replies()] });
+      const offsets = () => h.scrollTo.mock.calls.map(([args]) => args.y);
+
+      async function startPagingAt(offset: number, page = initial) {
+        h.chat.server = true;
+        h.chat.threadMeta = { shares: {}, readSeq: '6' };
+        let finish!: () => void;
+        let fail!: (error: Error) => void;
+        h.chat.loadOlder = vi.fn(() => new Promise<void>((resolve, reject) => { finish = resolve; fail = reject; }));
+        await render(page(), 'ready', rootId, '');
+        await act(async () => {
+          layout(rootId, 0); layout('reply-5', 200); layout('reply-6', 300); layout('reply-7', 400);
+          h.scroll.onLayout({ nativeEvent: { layout: { height: 600 } } }); h.scroll.onContentSizeChange(390, 1600); h.scroll.onLoad();
+          h.scroll.onScrollBeginDrag(); h.scroll.onScroll(scrollEvent(offset)); h.scroll.onScrollEndDrag(scrollEvent(offset));
+        });
+        expect(h.chat.loadOlder).toHaveBeenCalledTimes(1);
+        h.scrollTo.mockClear();
+        return { finish, fail };
+      }
+
+      it('keeps the reading position when the reader does not scroll again', async () => {
+        const { finish } = await startPagingAt(120);
+        await render(prepended(), 'ready', rootId, '');
+        await act(async () => { layout('reply-5', 200 + prependBy); finish(); });
+        expect(offsets()).toEqual([120 + prependBy]);
+      });
+
+      it('keeps the position the reader moved to while the older page was loading', async () => {
+        const { finish } = await startPagingAt(120);
+        await act(async () => { h.scroll.onScrollBeginDrag(); h.scroll.onScroll(scrollEvent(150)); h.scroll.onScrollEndDrag(scrollEvent(150)); });
+        expect(h.chat.loadOlder).toHaveBeenCalledTimes(1);
+        await render(prepended(), 'ready', rootId, '');
+        await act(async () => { layout('reply-5', 200 + prependBy); finish(); });
+        expect(offsets()).toEqual([150 + prependBy]);
+      });
+
+      it('follows several upward drags and a drag back downward while the older page is loading', async () => {
+        const { finish } = await startPagingAt(120);
+        await act(async () => { h.scroll.onScrollBeginDrag(); h.scroll.onScroll(scrollEvent(90)); h.scroll.onScrollEndDrag(scrollEvent(90)); });
+        await act(async () => { h.scroll.onScrollBeginDrag(); h.scroll.onScroll(scrollEvent(40)); h.scroll.onScrollEndDrag(scrollEvent(40)); });
+        await act(async () => { h.scroll.onScrollBeginDrag(); h.scroll.onScroll(scrollEvent(210)); h.scroll.onScrollEndDrag(scrollEvent(210)); });
+        await render(prepended(), 'ready', rootId, '');
+        await act(async () => { layout('reply-5', 200 + prependBy); finish(); });
+        expect(offsets()).toEqual([210 + prependBy]);
+      });
+
+      it('does not pull the list while the reader is dragging', async () => {
+        const { finish } = await startPagingAt(120);
+        await act(async () => { h.scroll.onScrollBeginDrag(); h.scroll.onScroll(scrollEvent(150)); });
+        await render(prepended(), 'ready', rootId, '');
+        await act(async () => { layout('reply-5', 200 + prependBy); finish(); });
+        expect(h.scrollTo).not.toHaveBeenCalled();
+        await act(async () => { h.scroll.onScrollEndDrag(scrollEvent(150)); });
+        await act(async () => { layout('reply-5', 200 + prependBy); });
+        expect(h.scrollTo).not.toHaveBeenCalled();
+      });
+
+      it('does not pull the list while the reader is coasting after a flick that started the page', async () => {
+        const { finish } = await startPagingAt(120);
+        await act(async () => { h.scroll.onMomentumScrollBegin(); h.scroll.onScroll(scrollEvent(60)); });
+        await render(prepended(), 'ready', rootId, '');
+        await act(async () => { layout('reply-5', 200 + prependBy); finish(); });
+        expect(h.scrollTo).not.toHaveBeenCalled();
+        await act(async () => { h.scroll.onMomentumScrollEnd(scrollEvent(40)); });
+        await act(async () => { layout('reply-5', 200 + prependBy); });
+        expect(h.scrollTo).not.toHaveBeenCalled();
+      });
+
+      it('compensates once the reader lets go after dragging during the page load', async () => {
+        const { finish } = await startPagingAt(120);
+        await act(async () => { h.scroll.onScrollBeginDrag(); h.scroll.onScroll(scrollEvent(150)); });
+        await act(async () => { h.scroll.onScrollEndDrag(scrollEvent(150)); });
+        await render(prepended(), 'ready', rootId, '');
+        await act(async () => { layout('reply-5', 200 + prependBy); finish(); });
+        expect(offsets()).toEqual([150 + prependBy]);
+      });
+
+      it('compensates once when the anchor row reports the same layout again', async () => {
+        const { finish } = await startPagingAt(120);
+        await render(prepended(), 'ready', rootId, '');
+        await act(async () => { layout('reply-5', 200 + prependBy); finish(); });
+        await act(async () => { layout('reply-5', 200 + prependBy); layout('reply-5', 200 + prependBy); });
+        await act(async () => { layout('reply-5', 520); });
+        expect(offsets()).toEqual([120 + prependBy]);
+      });
+
+      it('drops the stale anchor when the older page fails and uses the position at retry', async () => {
+        const { fail } = await startPagingAt(120);
+        await act(async () => { fail(new Error('CHAT_READ_FAILED')); });
+        await act(async () => { h.scroll.onScrollBeginDrag(); h.scroll.onScroll(scrollEvent(80)); h.scroll.onScrollEndDrag(scrollEvent(80)); });
+        h.scrollTo.mockClear();
+        await click('botGroup.thread.retryOlder');
+        expect(h.chat.loadOlder).toHaveBeenCalledTimes(2);
+        await act(async () => { h.scroll.onScrollBeginDrag(); h.scroll.onScroll(scrollEvent(30)); h.scroll.onScrollEndDrag(scrollEvent(30)); });
+        await render(prepended(), 'ready', rootId, '');
+        await act(async () => { layout('reply-5', 200 + prependBy); });
+        expect(offsets()).toEqual([30 + prependBy]);
+      });
+
+      it('compensates by the anchor row alone when a live reply and a taller image arrive with the older page', async () => {
+        const { finish } = await startPagingAt(120);
+        const page = prepended();
+        const withLive = { ...page, messages: [...page.messages,
+          message('reply-14', 14, { threadRootId: rootId, serverSequence: '14', isSelf: false, content: 'Live reply' })] };
+        await render(withLive, 'ready', rootId, '');
+        await act(async () => { layout('reply-6', 300 + prependBy); layout('reply-6', 300 + prependBy + 80); });
+        expect(h.scrollTo).not.toHaveBeenCalled();
+        await act(async () => { layout('reply-5', 200 + prependBy); finish(); });
+        expect(offsets()).toEqual([120 + prependBy]);
+        h.scrollToEnd.mockClear();
+        await act(async () => { layout('reply-14', 1300); h.scroll.onContentSizeChange(390, 2000); });
+        expect(offsets()).toEqual([120 + prependBy]);
+        expect(h.scrollToEnd).not.toHaveBeenCalled();
+      });
+
+      it('measures the prepend from the anchor row while a streaming reply above it grows', async () => {
+        const { finish } = await startPagingAt(120);
+        await act(async () => { layout(rootId, 0, 180); });
+        await render(prepended(), 'ready', rootId, '');
+        await act(async () => { layout(rootId, 0, 180); });
+        expect(h.scrollTo).not.toHaveBeenCalled();
+        await act(async () => { layout('reply-5', 200 + prependBy + 80); finish(); });
+        expect(offsets()).toEqual([120 + prependBy + 80]);
+      });
+
+      it('compensates each older page once in turn', async () => {
+        const { finish } = await startPagingAt(120);
+        const onePage = prepended();
+        await render(onePage, 'ready', rootId, '');
+        await act(async () => { layout('reply-5', 200 + prependBy); finish(); });
+        expect(offsets()).toEqual([120 + prependBy]);
+        await act(async () => { layout('reply-6', 300 + prependBy); layout('reply-7', 400 + prependBy); });
+        let finishSecond!: () => void;
+        h.chat.loadOlder = vi.fn(() => new Promise<void>(resolve => { finishSecond = resolve; }));
+        await render(onePage, 'ready', rootId, '');
+        h.scrollTo.mockClear();
+        await act(async () => { h.scroll.onScrollBeginDrag(); h.scroll.onScroll(scrollEvent(200)); h.scroll.onScrollEndDrag(scrollEvent(200)); });
+        expect(h.chat.loadOlder).toHaveBeenCalledTimes(1);
+        const twoPages = { ...onePage, hasMoreBefore: false, messages: [onePage.messages[0]!,
+          message('reply-0', 0, { threadRootId: rootId, serverSequence: '0', isSelf: false, content: 'Older still' }), ...onePage.messages.slice(1)] };
+        await render(twoPages, 'ready', rootId, '');
+        await act(async () => { layout('reply-5', 200 + prependBy + 250); finishSecond(); });
+        expect(offsets()).toEqual([200 + 250]);
+        await act(async () => { layout('reply-5', 200 + prependBy + 250); });
+        expect(offsets()).toEqual([200 + 250]);
+      });
+
+      it('does not compensate for the previous topic after the reader leaves it', async () => {
+        const { finish } = await startPagingAt(120);
+        const otherRoot = '33333333-3333-4333-8333-333333333333';
+        await render(threadGroup({ hasMoreBefore: true, messages: [{ ...rootMessage(), id: otherRoot, sequence: 50, serverSequence: '50' },
+          message('other-reply', 51, { threadRootId: otherRoot, serverSequence: '51', isSelf: false })] }), 'ready', otherRoot, '');
+        h.scrollTo.mockClear();
+        await render(prepended(), 'ready', rootId, '');
+        await act(async () => { layout('reply-5', 200 + prependBy); finish(); });
+        expect(h.scrollTo).not.toHaveBeenCalled();
+      });
+
+      it('does not compensate for the previous group after the reader leaves it', async () => {
+        const { finish } = await startPagingAt(120);
+        await render(group({ id: 'g2', hasMoreBefore: false, messages: [message('g2-m1', 1, { authorKind: 'user', content: 'Other group' })], openPlan: null, plans: [] }), 'ready', undefined, '', 'g2');
+        h.scrollTo.mockClear();
+        await render(prepended(), 'ready', rootId, '');
+        await act(async () => { layout('reply-5', 200 + prependBy); finish(); });
+        expect(h.scrollTo).not.toHaveBeenCalled();
+      });
+
+      it('lets a jump to the latest reply win over the pending older page', async () => {
+        const { finish } = await startPagingAt(120);
+        await click('botGroup.jumpToLatest');
+        h.scrollTo.mockClear();
+        await render(prepended(), 'ready', rootId, '');
+        await act(async () => { layout('reply-5', 200 + prependBy); finish(); });
+        expect(h.scrollTo).not.toHaveBeenCalled();
+      });
+
+      it('lets a tapped quote win over the pending older page', async () => {
+        const { finish } = await startPagingAt(120, withQuote);
+        expect(all('botGroup.quote')).toHaveLength(1);
+        await act(async () => (all('botGroup.quote')[0] as HTMLElement).click());
+        h.scrollTo.mockClear();
+        await render(prepended(), 'ready', rootId, '');
+        await act(async () => { layout('reply-5', 200 + prependBy); finish(); });
+        expect(h.scrollTo).not.toHaveBeenCalled();
+      });
+
+      it('ignores the older page request that settles after the screen unmounts', async () => {
+        const { finish } = await startPagingAt(120);
+        await act(async () => { root.unmount(); });
+        h.scrollTo.mockClear();
+        await expect(act(async () => { finish(); })).resolves.toBeUndefined();
+        expect(h.scrollTo).not.toHaveBeenCalled();
+      });
+
+      it('leaves the main group timeline paging untouched', async () => {
+        h.chat.server = true;
+        h.chat.loadOlder = vi.fn(async () => {});
+        const main = () => group({ serverBacked: true, openPlan: null, plans: [], messages: [
+          message('m1', 1, { authorKind: 'user', content: 'Question' }), message('m2', 2, { authorBotId: 'mimi', authorName: '咪咪', content: 'Answer' })] });
+        await render(main(), 'ready', undefined, '');
+        const mainLayout = (id: string, y: number) => (byId(`botGroup.row.${id}`) as any).nativeLayout({ nativeEvent: { layout: { y, height: 100 } } });
+        await act(async () => { mainLayout('m1', 0); mainLayout('m2', 100); h.scroll.onLayout({ nativeEvent: { layout: { height: 600 } } }); h.scroll.onContentSizeChange(390, 200); });
+        h.scrollTo.mockClear();
+        await act(async () => { h.scroll.onScrollBeginDrag(); h.scroll.onScroll(scrollEvent(50, 200)); });
+        await act(async () => { h.scroll.onScrollEndDrag(scrollEvent(50, 200)); });
+        await render({ ...main(), messages: [message('m0', 0, { authorKind: 'user', content: 'Older' }), ...main().messages] }, 'ready', undefined, '');
+        await act(async () => { mainLayout('m1', 100); });
+        expect(h.scrollTo).not.toHaveBeenCalled();
+      });
     });
   });
 
@@ -9099,6 +9365,66 @@ describe('Topic Mode interactive UI flows', () => {
       await openTopicMenu('host-root');
       expect(lockAction()).toBeNull();
       expect(h.chat.act).not.toHaveBeenCalledWith('lockTopic', expect.anything());
+    });
+  });
+
+  describe('topic rename in thread detail and long-press menu', () => {
+    const renameGroup = ({ canRename = true, title = '临时合同名' as string | null } = {}) => group({
+      serverBacked: true,
+      chatMode: 'topic',
+      supportsTopicMode: true,
+      supportsTopicRename: true,
+      members: [
+        { botId: 'u-self', actorId: 'u-self', actorKind: 'human', role: canRename ? 'admin' : 'member', isSelf: true, name: '我', avatar: '', avatarColor: '', status: 'active' },
+        { botId: 'u-peer', actorId: 'u-peer', actorKind: 'human', role: 'owner', name: 'Leo', avatar: '', avatarColor: '', status: 'active' },
+      ],
+      messages: [
+        message('topic-root', 1, { serverSequence: '1', authorKind: 'user', authorBotId: 'u-peer', authorName: 'Leo', ...(title ? { title } : {}), content: '合同正文', replyCount: 1, ...(canRename ? { canRenameTopic: true } : {}) }),
+        message('topic-reply', 2, { serverSequence: '2', authorKind: 'user', authorBotId: 'u-self', isSelf: true, authorName: '我', threadRootId: 'topic-root', content: '补充条款' }),
+      ],
+    });
+
+    it('renames a topic from the iOS native thread detail more menu and rejects empty input', async () => {
+      h.chat.server = true;
+      await render(renameGroup(), 'ready', 'topic-root', '');
+      expect(byId('nativeToolbar.menu.ellipsis')).not.toBeNull();
+      await click('nativeToolbar.action.pencil');
+
+      const input = byId('botGroup.renameTopic.input') as unknown as HTMLInputElement;
+      expect(input).not.toBeNull();
+      expect(input.value).toBe('临时合同名');
+      expect((byId('botGroup.renameTopic.save') as HTMLButtonElement).disabled).toBe(true);
+
+      await act(async () => { h.inputs['botGroup.renameTopic.input'].onChangeText('   '); });
+      expect((byId('botGroup.renameTopic.save') as HTMLButtonElement).disabled).toBe(true);
+      expect(byId('botGroup.renameTopic.error')?.textContent).toBe('groupChat.thread.renameTopicEmpty');
+
+      await act(async () => { h.inputs['botGroup.renameTopic.input'].onChangeText('  2026-正式销售合同  '); });
+      await click('botGroup.renameTopic.save');
+      expect(h.chat.act).toHaveBeenCalledWith('renameTopic', { messageId: 'topic-root', title: '2026-正式销售合同' });
+    });
+
+    it('renames a topic from the Android thread detail more sheet', async () => {
+      h.platform.OS = 'android';
+      h.chat.server = true;
+      await render(renameGroup({ title: null }), 'ready', 'topic-root', '');
+      expect(byId('botGroup.thread.moreButton')).not.toBeNull();
+      await click('botGroup.thread.moreButton');
+      await click('botGroup.thread.more.renameTopic');
+
+      await act(async () => { h.inputs['botGroup.renameTopic.input'].onChangeText('历史无标题补名'); });
+      await click('botGroup.renameTopic.save');
+      expect(h.chat.act).toHaveBeenCalledWith('renameTopic', { messageId: 'topic-root', title: '历史无标题补名' });
+    });
+
+    it('hides the thread detail more menu and long-press rename option when unauthorized', async () => {
+      h.chat.server = true;
+      await render(renameGroup({ canRename: false, title: null }), 'ready', 'topic-root', '');
+      expect(byId('nativeToolbar.menu.ellipsis')).toBeNull();
+      expect(byId('botGroup.thread.moreButton')).toBeNull();
+      await render(renameGroup({ canRename: false, title: null }), 'ready', undefined, '');
+      await openTopicMenu('topic-root');
+      expect(byId('botGroup.thread.context.topic-root.action.renameTopic')).toBeNull();
     });
   });
 

@@ -895,6 +895,10 @@ it('snapshots the configured MCP name and overwrites upstream custom identity', 
 });
 
 describe('remote MCP initialize failure diagnostics', () => {
+  const oauth = {
+    fetch: (_server: URL, _ports: unknown, input: Parameters<typeof fetch>[0], init?: RequestInit) => fetch(input, init),
+  } as unknown as NonNullable<import('../connection.js').AppServerConfig['oauth']>;
+
   describe.each(['http', 'sse'] as const)('%s settings diagnostics', (transport) => {
     it.each([
       [401, 'Bearer resource_metadata="SECRET"', 'oauth'],
@@ -907,7 +911,9 @@ describe('remote MCP initialize failure diagnostics', () => {
       [502, '', 'server'],
       [0, '', 'network'],
     ] as const)('reports %i %s and clears on reconnect or replacement', async (status, challenge, category) => {
-      const config = { id: 'settings', transport, url: transport === 'http' ? endpoint.url : endpoint.sseUrl };
+      const config = {
+        id: 'settings', transport, url: transport === 'http' ? endpoint.url : endpoint.sseUrl, oauth,
+      };
       const owner = {};
       const host = new McpAppsHost({
         localPluginEnvironment: () => undefined, owner: () => owner, config: () => config,
@@ -939,6 +945,38 @@ describe('remote MCP initialize failure diagnostics', () => {
       else await connect();
       expect(readInitializeIssue(owner, config.id)).toBeUndefined();
     });
+
+    it.each([
+      ['unauthorized', 'a saved Bearer token', { headers: { Authorization: 'Bearer SECRET' }, oauth }],
+      ['unauthorized', 'an Authorization header', { headers: { authorization: 'Bearer SECRET' }, oauth }],
+      ['oauth', 'an ordinary custom header', { headers: { 'X-Api-Key': 'SECRET' }, oauth }],
+      ['unauthorized', 'custom headers without an OAuth provider', { headers: { 'X-Api-Key': 'SECRET' } }],
+      ['unauthorized', 'no OAuth provider', {}],
+    ] as const)('reports a Bearer challenge as %s with %s', async (category, _label, extra) => {
+      const config = { id: 'settings', transport, url: transport === 'http' ? endpoint.url : endpoint.sseUrl, ...extra };
+      const owner = {};
+      const host = new McpAppsHost({
+        localPluginEnvironment: () => undefined, owner: () => owner, config: () => config,
+        readCard: async () => { throw new Error('No App'); },
+        writeCard: vi.fn(), authorizeTool: async () => {}, sendMessage: async () => {},
+      });
+      setMcpAppsHost(host);
+      registerAppServer(config.id, () => config);
+      const facade = createAppServerProxy(() => config, { agentKind: 'codex', sessionId: 'task', workingDir: '' });
+      const client = new Client({ name: 'model', version: '1' });
+      const [a, b] = InMemoryTransport.createLinkedPair();
+      cleanup.push(async () => { await client.close(); await facade.close(); await host.reset(); });
+      await facade.connect(b);
+      const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('SECRET', {
+        status: 401, headers: { 'www-authenticate': 'Bearer realm="SECRET"' },
+      }));
+      try {
+        await expect(client.connect(a)).rejects.toThrow('MCP_APP_INITIALIZE_FAILED');
+      } finally {
+        fetchMock.mockRestore();
+      }
+      expect(readInitializeIssue(owner, config.id)).toStrictEqual({ category, httpStatus: 401 });
+    });
   });
 
   function diagnosticProxy(config: { id: string; transport: 'http' | 'sse'; url: string }) {
@@ -964,7 +1002,12 @@ describe('remote MCP initialize failure diagnostics', () => {
   }
 
   it('keeps the newer registration hint when an older initialization succeeds later', async () => {
-    const config = { id: 'settings', transport: 'http' as const, url: endpoint.url };
+    const config = {
+      id: 'settings', transport: 'http' as const, url: endpoint.url,
+      oauth: {
+        fetch: (_server: URL, _ports: unknown, input: Parameters<typeof fetch>[0], init?: RequestInit) => fetch(input, init),
+      } as unknown as NonNullable<import('../connection.js').AppServerConfig['oauth']>,
+    };
     const { owner, open } = diagnosticProxy(config);
     registerAppServer(config.id, () => ({ ...config }));
     const first = open();
@@ -1007,7 +1050,12 @@ describe('remote MCP initialize failure diagnostics', () => {
   });
 
   it('does not let an older initialization failure affect a newer registration', async () => {
-    const config = { id: 'settings', transport: 'http' as const, url: endpoint.url };
+    const config = {
+      id: 'settings', transport: 'http' as const, url: endpoint.url,
+      oauth: {
+        fetch: (_server: URL, _ports: unknown, input: Parameters<typeof fetch>[0], init?: RequestInit) => fetch(input, init),
+      } as unknown as NonNullable<import('../connection.js').AppServerConfig['oauth']>,
+    };
     const { owner, open } = diagnosticProxy(config);
     registerAppServer(config.id, () => ({ ...config }));
     const first = open();

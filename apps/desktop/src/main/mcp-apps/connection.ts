@@ -281,7 +281,7 @@ export class AppConnection {
               initializeHttpStatus = response.status;
               const challenge = response.headers.get('www-authenticate');
               initializeHasAuthChallenge = challenge !== null;
-              bearerChallenge = response.status === 401 && includesBearerScheme(challenge ?? '');
+              bearerChallenge = response.status === 401 && includesBearerScheme(challenge ?? '') && Boolean(oauth);
             } else {
               initializeHttpStatus = undefined;
               initializeHasAuthChallenge = false;

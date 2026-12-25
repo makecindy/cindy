@@ -8587,7 +8587,7 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
       expect(sawAbort).toBe(false);
       expect(logger.warn).toHaveBeenCalledWith(
         'scheduler: absorbed event-loop stall gap into stall accounting',
-        expect.objectContaining({ cause: 'event-loop-stall', shiftedRuns: 1 }),
+        { stage: 'stall-accounting', reason: 'event-loop-stall' },
       );
       expect(logger.info).not.toHaveBeenCalledWith(
         'scheduler: absorbed system-suspend gap into stall accounting',
@@ -8663,11 +8663,7 @@ describe('Scheduler: 排队不占槽与卡死守卫', () => {
       expect(gapLogs).toEqual([{
         level,
         message,
-        meta: expect.objectContaining({
-          cause,
-          gapMs: 49 * 60_000 - RUN_HEARTBEAT_INTERVAL_MS,
-          shiftedRuns: 1,
-        }),
+        meta: { stage: 'stall-accounting', reason: cause },
       }]);
       if (probe) expect(probe.mock.calls).toEqual([[lastHeartbeatAt]]);
       expect(sawAbort).toBe(false);
