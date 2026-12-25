@@ -85,6 +85,10 @@ describe('plugin target managed worktree creation', () => {
       sourceBranch: 'refs/remotes/origin/topic',
     }));
     expect(f.create).toHaveBeenCalledOnce();
+    expect(f.create).toHaveBeenCalledWith('plugin', expect.any(Object), expect.objectContaining({
+      workingDir: '/worktrees/task', projectDir: '/repo', worktreePath: '/worktrees/task',
+    }));
+    expect(f.removeWorktreeForSession).not.toHaveBeenCalled();
     expect(result).toEqual(reason ? { staleBaseReason: reason } : undefined);
   });
 
@@ -108,21 +112,6 @@ describe('plugin target managed worktree creation', () => {
     });
     expect(f.create).not.toHaveBeenCalled();
   });
-
-  it.each(['not-on-remote', 'fetch-failed'])(
-    'rejects an unrefreshed base (%s), removes the worktree, and does not create a task',
-    async staleBaseReason => {
-      const f = fixture({ prepare: async () => ({
-        ok: true, sessionId: 'task-1', meta: { path: '/worktrees/task', baseRepo: '/repo' }, staleBaseReason,
-      }) });
-      await expect(f.createTarget('plugin', '/repo', 'task-1', 'Title', route, f.guard, undefined, undefined,
-        { useWorktree: true, baseRef: 'origin/gone' })).rejects.toMatchObject({
-        code: 'WORKTREE_UNAVAILABLE', message: `Could not refresh the worktree base "origin/gone": ${staleBaseReason}`,
-      });
-      expect(f.create).not.toHaveBeenCalled();
-      expect(f.removeWorktreeForSession).toHaveBeenCalledWith('task-1');
-    },
-  );
 
   it('rolls back the checked-out worktree when authorization fails before creating the task', async () => {
     const guard = vi.fn(() => {
