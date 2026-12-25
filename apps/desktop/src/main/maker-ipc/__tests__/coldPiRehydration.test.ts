@@ -125,6 +125,14 @@ describe('cold Pi rehydration for window verification (#5508)', () => {
     await expect(isMissingSavedCustomProvider({
       providerId: 'db-failed', providers: [], providerExists: async () => { throw new Error('sqlite busy'); },
     })).resolves.toBe(false);
+    const legacyXaiExists = vi.fn(async (id: string) => id !== 'xai');
+    await expect(isMissingSavedCustomProvider({
+      providerId: 'custom:xai', providers: [], providerExists: legacyXaiExists,
+    })).resolves.toBe(true);
+    expect(legacyXaiExists).toHaveBeenCalledWith('xai');
+    await expect(isMissingSavedCustomProvider({
+      providerId: 'custom:xai', providers: [], providerExists: async () => true,
+    })).resolves.toBe(false);
   });
 
   it('does nothing when the runtime is already live', async () => {

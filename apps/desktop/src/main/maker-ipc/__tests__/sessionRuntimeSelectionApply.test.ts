@@ -1910,6 +1910,26 @@ describe('switching away from a deleted custom provider connection', () => {
     },
   );
 
+  it('rebuilds a cold Pi task switching away from a deleted legacy xAI custom connection', async () => {
+    for (const contextTokens of [190_000, 0]) {
+      const f = setupDeletedCustomFixture({
+        currentProviderId: 'custom:xai',
+        contextTokens,
+        contextWindow: 500_000,
+        targetWindow: 200_000,
+      });
+      await expect(f.apply()).resolves.toMatchObject({ deferred: false });
+      expect(f.commitRebuild).toHaveBeenCalledOnce();
+      expect(f.handoffs[0]).toContain('Continue implementing feature X');
+      expect(f.row).toMatchObject({
+        model: 'healthy-model',
+        providerId: 'healthy-custom-conn',
+        sdkSessionId: null,
+        contextWindow: 200_000,
+      });
+    }
+  });
+
   it.each([
     { entry: 'local' as const, contextTokens: 0, expectRebuild: true },
     { entry: 'owner' as const, contextTokens: 50_000, expectRebuild: false },
