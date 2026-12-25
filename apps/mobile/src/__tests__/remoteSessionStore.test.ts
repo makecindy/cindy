@@ -3202,6 +3202,24 @@ describe('remoteSessionStore', () => {
     }
   });
 
+  it('clears Compacting status when the first accepted foreground output is a final text event', () => {
+    remoteSessionStore.applyMakerEvent('s1', {
+      type: 'status',
+      data: { isRunning: true, status: 'Compacting...' },
+    });
+    remoteSessionStore.applyMakerEvent('s1', {
+      type: 'text',
+      data: { text: 'Final reply', isFinal: true },
+    }, 'final-only-reply');
+    expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({
+      status: 'Generating...',
+      isRunning: true,
+    });
+    expect(remoteSessionStore.getMessages('s1')).toContainEqual(expect.objectContaining({
+      content: 'Final reply',
+    }));
+  });
+
   it('increments message version when searchable message windows change', () => {
     const initialVersion = remoteSessionStore.getMessageVersion();
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', [session('s1')]);
