@@ -1,9 +1,9 @@
 import { expect, it } from 'vitest';
 import { loadStartupInterruptedEntry } from './startupInterruptedEntry.fixture.js';
 
-it('leaves muted, snoozed and standalone Worker questions out of the phone awaiting list', async () => {
+it('leaves muted, snoozed and standalone Worker questions out of the phone awaiting list and tracks snoozed questions', async () => {
   const now = Date.now();
-  const ids = ['muted', 'open', 'snoozed', 'woken', 'expired', 'worker-to-muted', 'worker-muted', 'worker-alone'];
+  const ids = ['muted', 'open', 'snoozed', 'indefinite', 'woken', 'expired', 'canonical-snoozed', 'worker-to-muted', 'worker-muted', 'worker-alone'];
   const workers = new Map([
     ['worker-to-muted', 'lead-muted'],
     ['worker-muted', 'open'],
@@ -42,8 +42,10 @@ it('leaves muted, snoozed and standalone Worker questions out of the phone await
   };
   const factsById = new Map<string, Record<string, unknown>>([
     ['snoozed', snoozedFacts],
+    ['indefinite', { ...snoozedFacts, snoozedUntil: '9999-12-31T23:59:59.999Z' }],
     ['woken', { ...snoozedFacts, userSendAt: new Date(now).toISOString() }],
     ['expired', { ...snoozedFacts, snoozedUntil: new Date(now - 1_000).toISOString() }],
+    ['canonical-snoozed', { ...snoozedFacts, kind: 'canonical' }],
   ]);
   const entry = loadStartupInterruptedEntry({
     activeOwnerScopeKey: () => 'owner',
@@ -75,5 +77,6 @@ it('leaves muted, snoozed and standalone Worker questions out of the phone await
     readSessionInboxFacts: async (id: string) => factsById.get(id) ?? { status: 'active', kind: 'task' },
   });
   const activity = await entry.readActivity();
-  expect(activity.awaitingAnswer?.map(task => task.sessionId)).toEqual(['expired', 'woken', 'open']);
+  expect(activity.awaitingAnswer?.map(task => task.sessionId)).toEqual(['canonical-snoozed', 'expired', 'woken', 'open']);
+  expect(activity.snoozedAwaitingAnswer?.map(task => task.sessionId)).toEqual(['indefinite', 'snoozed']);
 });

@@ -2436,6 +2436,25 @@ export class AgentIslandService {
     this.notifyTaskOverview();
   }
 
+  private startupSnoozedAwaiting: {
+    scope: string; epoch: number | undefined; tasks: readonly StartupInterruptedTask[];
+  } | undefined;
+
+  setStartupSnoozedAwaitingTasks(tasks: readonly StartupInterruptedTask[]): void {
+    const scope = activeOwnerScopeKey();
+    const epoch = getCurrentDbClientSnapshot()?.clientEpoch;
+    if (this.startupSnoozedAwaiting?.scope === scope && this.startupSnoozedAwaiting.epoch === epoch
+      && JSON.stringify(this.startupSnoozedAwaiting.tasks) === JSON.stringify(tasks)) return;
+    this.startupSnoozedAwaiting = { scope, epoch, tasks };
+    this.notifyTaskOverview();
+  }
+
+  private currentStartupSnoozedAwaitingTasks(): readonly StartupInterruptedTask[] {
+    return !isAppSessionBoundaryPending() && this.startupSnoozedAwaiting?.scope === activeOwnerScopeKey()
+      && this.startupSnoozedAwaiting.epoch === getCurrentDbClientSnapshot()?.clientEpoch
+      ? this.startupSnoozedAwaiting.tasks : [];
+  }
+
   private foregroundSummaryKey = '';
   private foregroundRevision = 0;
 
@@ -2469,7 +2488,14 @@ export class AgentIslandService {
         ? [{ ...row, title: meta.title ?? '', ...(meta.agentKind ? { agentKind: meta.agentKind } : {}) }] : [];
     });
     const rows = [...buildLocalAgentIslandTaskOverview(this.state, now, this.companionChatProjections()), ...restored];
-    this.refreshInboxFacts([...rows, ...this.restoredAwaitingRows(now).filter(({ sessionId }) => !rows.some((row) => row.sessionId === sessionId))], now);
+    const restoredAwaitingRows = this.restoredAwaitingRows(now).filter(({ sessionId }) => !rows.some((row) => row.sessionId === sessionId));
+    const snoozedAwaitingRows = this.currentStartupSnoozedAwaitingTasks()
+      .filter(({ sessionId }) => !rows.some((row) => row.sessionId === sessionId)
+        && !restoredAwaitingRows.some((row) => row.sessionId === sessionId))
+      .map(({ sessionId }) => ({
+        sessionId, title: '', phase: 'needs-interaction', attention: true, lastActivityAt: 0,
+      } as AgentIslandSessionSnapshot));
+    this.refreshInboxFacts([...rows, ...restoredAwaitingRows, ...snoozedAwaitingRows], now);
     return keepInboxCountedTasks(rows, (sessionId) => this.inboxFacts.get(sessionId)?.facts, now)
       .filter((row) => !restored.includes(row) || this.inboxFacts.get(row.sessionId)?.facts);
   }
@@ -2530,7 +2556,8 @@ export class AgentIslandService {
     const hadCachedOrLoading = Boolean(cached) || this.inboxFactsLoading.delete(sessionId);
     if (policyChanged) {
       this.publish();
-    } else if (hadCachedOrLoading || this.startupInterrupted?.tasks.length || this.startupInterrupted?.awaitingAnswer.length) {
+    } else if (hadCachedOrLoading || this.startupInterrupted?.tasks.length || this.startupInterrupted?.awaitingAnswer.length
+      || this.currentStartupSnoozedAwaitingTasks().length) {
       this.notifyTaskOverview();
     }
   }
