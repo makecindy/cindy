@@ -191,6 +191,8 @@ import { clearSessionAttention, markSessionNeedsAttention } from '../appBadgeSer
 import { createPluginBackgroundTaskHandlers, revealAllPluginHiddenTasks } from './pluginHiddenTasks.js';
 import { setSessionHidden } from '../localDb/ipc/sessionHidden.js';
 import { isSessionHiddenSync, isSessionNotificationsMutedSync } from '../localDb/sessionFlagRegistry.js';
+import { readSessionInboxFacts } from '../localDb/sessionInboxFacts.js';
+import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import { notifyAgentIslandBotGroupChanged } from '../localDb/agentIslandSessionPatch.js';
 import { ghostDeclaresHiddenTasks } from '../../shared/ghost.js';
 import { controlOwnedSessionExecution, isSameSessionExecution, stopOwnedSessionInput, withdrawOwnedSessionInputs } from './sessionExecutionOwnership.js';
@@ -3877,6 +3879,12 @@ export async function readStartupInterruptedActivity(): Promise<StartupInterrupt
       && lead.workingDir && !isSessionSharedTaskActive(leadId) && !agentInputCoordinatorHolder?.isExecutionPaused(leadId) ? leadId : sessionId;
     if (targetId === sessionId && !await canOpen(sessionId)) continue;
     const target = targetId === sessionId ? row : lead;
+    if (asking && (isSessionNotificationsMutedSync(sessionId) || isSessionNotificationsMutedSync(targetId)
+      || target?.orcaRole === 'worker')) continue;
+    if (asking) {
+      const facts = await readSessionInboxFacts(targetId);
+      if (facts && taskSnoozeUntil(facts) > Date.now()) continue;
+    }
     const direct = row.orcaRole !== 'worker' && row.source !== 'scheduler' && row.userSendAt != null;
     const bucket = asking ? asked : groups;
     const task = bucket.get(targetId) ?? {
