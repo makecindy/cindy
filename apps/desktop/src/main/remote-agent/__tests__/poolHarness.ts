@@ -1,5 +1,5 @@
 import { watchSessionPermissionChanges } from '../../maker-ipc/sessionPermissionChange';
-import { withSendToSessionLock, withSendToSessionLockAndWake } from '../../maker-ipc/sendToSessionLock';
+import { setSendToSessionLockStage, withSendToSessionLock, withSendToSessionLockAndWake } from '../../maker-ipc/sendToSessionLock';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -277,6 +277,7 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
       signal: AbortSignal.any(signals.filter((signal): signal is AbortSignal => !!signal)), close: noop,
     }),
     captureHostPersonalization: async () => {},
+    setSendToSessionLockStage,
     remoteRunResume,
     captureDataOwnerBroadcastScope: noop,
     isDataOwnerBroadcastScopeCurrent: () => true,

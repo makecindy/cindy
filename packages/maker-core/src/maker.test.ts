@@ -5381,6 +5381,7 @@ describe('ordinary task on-demand checkout', () => {
       await session.send('What changed?');
       expect(f.start.mock.calls[0][0]).toMatchObject({ readOnlyTools: true, extraDirs: [], writableDirs: [] });
       expect(f.initial.send).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('snapshot_read') }), expect.anything());
+      expect(f.initial.send).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('snapshot_log') }), expect.anything());
       f.read.push({ type: 'done', data: {} });
       await vi.waitFor(() => expect(terminal).toHaveLength(1));
       expect(f.query.snapshot.activate).not.toHaveBeenCalled();

@@ -38,6 +38,19 @@ describe('a mode picks the first source of a new task and is settled when its fi
     await expect(start.prepare('daily', { keptModelName: 'gpt-saved', throwOnResolveError: true })).rejects.toThrow('catalog read failed');
   });
 
+  it('uses the start resolver for a new task and the plain resolver for previews', async () => {
+    const { value, calls } = ports(routed());
+    const resolveForStart = vi.fn(async () => routed('desk-2'));
+    const start = createModelGroupSessionStart({ ...value, resolveForStart });
+    const prepared = await start.prepare('daily', { keptModelName: 'gpt-saved' });
+    expect(prepared?.route?.agentDeviceId).toBe('desk-2');
+    expect(resolveForStart).toHaveBeenCalledExactlyOnceWith({ selection: { type: 'route', id: 'daily' } });
+    expect(calls.resolve).toEqual([]);
+    await expect(start.canRoute('daily')).resolves.toBe(true);
+    expect(calls.resolve).toHaveLength(1);
+    expect(resolveForStart).toHaveBeenCalledOnce();
+  });
+
   it('gives the entry the picked source and settles only at dispatch, under that message, once', async () => {
     const { value, calls } = ports(routed('desk-2'));
     const start = createModelGroupSessionStart(value);

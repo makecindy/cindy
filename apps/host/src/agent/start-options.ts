@@ -39,6 +39,7 @@ export interface HostStartOptionsPorts {
   profileHoldGeneration?: () => number;
   beforeLocalCodexSessionStart?: () => Promise<unknown>;
   personalizationChanged?: (owner: { dataOwnerId: string | null; ownerGeneration: number }) => void;
+  onWorktreeChanged?: (sessionId: string) => void;
 }
 
 function providerNotReady(): Error {
@@ -158,7 +159,7 @@ export function createHostStartOptions(ports: HostStartOptionsPorts) {
     await prepareProjectCheckout(sessionId, opts, () => {
       ports.assertWritable?.();
       if (hold !== ports.profileHoldGeneration?.()) throw new Error('Host profile changed');
-    });
+    }, ports.onWorktreeChanged);
     if (!opts.imProjectQuery?.snapshot && !opts.remoteHostId && opts.workingDir) {
       const result = await prepareSharedProjectSkillLinks({ workingDir: opts.workingDir });
       for (const warning of result.warningsToReport) {
