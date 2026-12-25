@@ -1395,6 +1395,26 @@ test('Host sends nothing for a waiting move that gained a binding while it waite
   assert.deepEqual([f.remote.calls.filter(action => action === 'receive').length, f.record()!.finalized], [1, true]);
 });
 
+test('Host stops a waiting move with the dedicated remote-agent reason when the task switches to another computer’s agent', async t => {
+  const f = await runningTask(t);
+  await f.offer('wait');
+  f.raw.prepare("UPDATE sessions SET agent_device_id = 'elsewhere' WHERE id = 'task'").run();
+  f.end();
+  await until(() => {
+    const record = f.record();
+    return !!record && (record.stage === 'cancelled' || 'peerWaitError' in record);
+  }, 'waiting move failure');
+  f.raw.prepare("UPDATE sessions SET agent_device_id = NULL WHERE id = 'task'").run();
+  let status = await f.status();
+  for (let i = 0; i < 200 && status.waitingForTurn; i++) {
+    // real-wait: the watcher removes its in-memory wait marker right after saving the failure
+    await new Promise(resolve => setTimeout(resolve, 10));
+    status = await f.status();
+  }
+  assert.deepEqual([status.stage, status.error], ['cancelled', 'MIGRATION_REMOTE_AGENT_UNSUPPORTED']);
+  assert.deepEqual([f.remote.uploads, f.remote.calls.includes('receive')], [0, false]);
+});
+
 test('Host checks bindings after scanning a waiting move once its turn ends, so a binding added during that scan uploads nothing', async t => {
   const f = await runningTask(t);
   await f.offer('stop');

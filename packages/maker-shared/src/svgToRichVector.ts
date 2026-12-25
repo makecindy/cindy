@@ -199,7 +199,12 @@ function parseColor(raw: string): Rgb | 'current' | 'transparent' | undefined {
   let rgb: [number, number, number];
   if (fn[1].startsWith('rgb')) rgb = [channel(parts[0], 255), channel(parts[1], 255), channel(parts[2], 255)];
   else {
-    const h = Number(parts[0].replace(/deg$/, ''));
+    const hue = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)(deg|grad|rad|turn)?$/i.exec(parts[0]);
+    if (!hue) return undefined;
+    const angle = Number(hue[1]);
+    const unit = hue[2]?.toLowerCase() ?? 'deg';
+    const scale: Record<string, number> = { deg: 1, grad: 0.9, rad: 180 / Math.PI, turn: 360 };
+    const h = angle * scale[unit];
     rgb = hslToRgb(((h % 360) + 360) % 360, channel(parts[1], 1) / (parts[1].endsWith('%') ? 1 : 100), channel(parts[2], 1) / (parts[2].endsWith('%') ? 1 : 100));
   }
   if (![...rgb, a].every(Number.isFinite)) return undefined;

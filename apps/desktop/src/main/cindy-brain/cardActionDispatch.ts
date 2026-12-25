@@ -1,5 +1,5 @@
 import { parseGhostCardFormValues, readMailCard } from '@cindy/maker-shared/ghost-card-form';
-import { readGhostCardPendingLabel } from '@cindy/maker-shared/ghost-card-action';
+import { ghostCardActionRestoresWorkspace, readGhostCardPendingLabel } from '@cindy/maker-shared/ghost-card-action';
 import type { MailAttachmentUpload, PreparedMailAttachment, prepareMailAttachmentUpload } from './mailAttachmentUpload.js';
 import {
   GHOST_CARD_ACTION_ID_RE,
@@ -9,6 +9,7 @@ import {
   isGhostCardModelSelection,
   type GhostCardModelSelection,
   ghostCardRootCallId,
+  ghostInstallApprovalToken,
   type GhostPipeEventPush,
   type InstalledGhost,
 } from '../../shared/ghost.js';
@@ -34,7 +35,12 @@ export interface CardActionDispatchDeps {
     isLocked(callId: string): boolean;
     begin(input: { callId: string; spawnCallId: string; ghostId: string; sessionId: string | null; actionId: string; label?: string }): string;
     cancel(callId: string, clickId: string): void;
+    acknowledge?(ghostId: string, reply: { clickId: string; status: 'accepted' | 'rejected' }): unknown;
+    holdForRestore?(ghostId: string, clickId: string): unknown;
+    releaseRestoreHold?(callId: string, clickId: string): void;
   };
+  prepareWorkspaceRestore?(sessionId: string): Promise<(() => Promise<boolean>) | null>;
+  restoringWorkspaceLabel?(): string;
   log?: {
     info: (msg: string, meta?: Record<string, unknown>) => void;
     warn: (msg: string, meta?: Record<string, unknown>) => void;
@@ -47,6 +53,11 @@ export type CardActionResult =
   | { ok: true }
   | { ok: false; reason: string };
 
+type DispatchArgs = [
+  callId: unknown, actionId: unknown, prompt?: unknown, mobilePageId?: string, formValues?: unknown,
+  change?: boolean, upload?: MailAttachmentUpload, modelSelection?: unknown,
+];
+
 export class GhostCardActionDispatcher {
   constructor(private readonly deps: CardActionDispatchDeps) {}
 
@@ -54,7 +65,13 @@ export class GhostCardActionDispatcher {
     return this.deps.now?.() ?? Date.now();
   }
 
-  async dispatch(callId: unknown, actionId: unknown, prompt?: unknown, mobilePageId?: string, formValues?: unknown, change = false, upload?: MailAttachmentUpload, modelSelection?: unknown): Promise<CardActionResult> {
+  dispatch(...args: DispatchArgs): Promise<CardActionResult> {
+    return new Promise((resolve, reject) => {
+      this.run(() => resolve({ ok: true }), ...args).then(resolve, reject);
+    });
+  }
+
+  private async run(answerBeforeRestore: () => void, callId: unknown, actionId: unknown, prompt?: unknown, mobilePageId?: string, formValues?: unknown, change = false, upload?: MailAttachmentUpload, modelSelection?: unknown): Promise<CardActionResult> {
     if (modelSelection !== undefined && (change || upload || !isGhostCardModelSelection(modelSelection))) {
       return { ok: false, reason: 'bad-model-selection' };
     }
@@ -170,11 +187,18 @@ export class GhostCardActionDispatcher {
 
     const pending = change ? undefined : this.deps.pending;
     let pendingLabel: string | undefined;
+    let restoreWorkspace: (() => Promise<boolean>) | null = null;
     if (pending) {
       if (pending.isLocked(callId)) { await staged?.discard(); return { ok: false, reason: 'action-pending' }; }
       const stored = await this.deps.resolvePersistedCard(callId);
       if (!ownerUsable()) { await staged?.discard(); return rejectStaleOwner(ghostId); }
       pendingLabel = stored?.html ? readGhostCardPendingLabel(stored.html, actionId) : undefined;
+      if (sessionId && !mailAction && this.deps.prepareWorkspaceRestore && stored?.html && stored.ghostId === ghostId &&
+          stored.sessionId === sessionId && ghostCardActionRestoresWorkspace(stored.html, actionId)) {
+        restoreWorkspace = await this.deps.prepareWorkspaceRestore(sessionId).catch(() => null);
+        if (!ownerUsable()) return rejectStaleOwner(ghostId);
+        if (restoreWorkspace) pendingLabel = this.deps.restoringWorkspaceLabel?.() ?? pendingLabel;
+      }
       if (pending.isLocked(callId)) { await staged?.discard(); return { ok: false, reason: 'action-pending' }; }
     }
 
@@ -191,6 +215,17 @@ export class GhostCardActionDispatcher {
     let delivered = false;
     try {
       try {
+        if (restoreWorkspace) {
+          if (clickId) pending?.holdForRestore?.(ghostId, clickId);
+          answerBeforeRestore();
+          const startedAt = this.now();
+          const restored = await restoreWorkspace().catch(() => false);
+          this.deps.log?.info('card-action workspace restore finished', { ghostId, callId, restored, ms: this.now() - startedAt });
+          const live = this.deps.getGhost(ghostId);
+          if (!live?.enabled || ghostInstallApprovalToken(live.approval) !== ghostInstallApprovalToken(ghost.approval)) {
+            return { ok: false, reason: 'ghost-unavailable' };
+          }
+        }
         if (!ownerUsable()) { await staged?.discard(); return rejectStaleOwner(ghostId); }
         if (!this.deps.isRunning(ghostId)) {
           await this.deps.wake(ghost);
@@ -254,7 +289,11 @@ export class GhostCardActionDispatcher {
       if (!change) this.deps.log?.info('card-action delivered', { ghostId, callId, actionId, spawnCallId });
       return { ok: true };
     } finally {
-      if (clickId && !delivered) pending?.cancel(callId, clickId);
+      if (clickId && restoreWorkspace) pending?.releaseRestoreHold?.(callId, clickId);
+      if (clickId && !delivered) {
+        if (restoreWorkspace && pending?.acknowledge) pending.acknowledge(ghostId, { clickId, status: 'rejected' });
+        else pending?.cancel(callId, clickId);
+      }
     }
   }
 }

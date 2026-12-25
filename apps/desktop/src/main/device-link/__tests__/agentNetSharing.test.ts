@@ -5,7 +5,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { dialog } from 'electron';
-import { createDelegation, generateIdentity, createPrivateNetwork, issueCertificate, signature, verifyRequestProof } from '@cindy/agent-net-relay';
+import { createDelegation, generateIdentity, createPrivateNetwork, issueCertificate, signature, verifyDelegation, verifyRequestProof } from '@cindy/agent-net-relay';
 import { agentNetSharingSubject, delegationPayload, type Delegation } from '@cindy/agent-net-protocol';
 import { AgentNetClient } from '@cindy/agent-net-relay/client';
 import { buildAgentNetSharingInvitation, parseAgentNetSharingInvitation } from '@cindy/agent-net';
@@ -80,7 +80,7 @@ import { selectedAgentNetSharingRoute, rememberAgentNetSharingService, requestAg
   joinAgentNetSharedTask, agentNetSharingRoute, stopAgentNetSharing, captureAgentNetSharingBoundaryClose, bindAgentNetSharing,
   listAgentNetSharedTasks, rememberAgentNetSharingHost, retireAgentNetSharingGuest, forgetAgentNetSharingRelay,
   waitAgentNetProviderExecutorProof, checkAgentNetProviderExecutor, wakeAgentNetSharing,
-  agentNetSharingVaultUnreadable, backupUnreadableAgentNetSharingVaults, takePendingAgentNetProviderShareDiscovery } from '../agentNetSharing.js';
+  agentNetSharingMediaTarget, agentNetSharingVaultUnreadable, backupUnreadableAgentNetSharingVaults, takePendingAgentNetProviderShareDiscovery } from '../agentNetSharing.js';
 import { checkProviderShareDelegation, isAgentNetProviderShare, isLegacyProviderShareAvailabilityAllowed, resolveAgentNetProviderShareLink, providerShareApi, providerShareLinkFor, providerShareHiddenByEncryptedOnly } from '../providerShareApi.js';
 import { forgetSharedTaskList, sharedTaskApi } from '../sharedTaskApi.js';
 import { executeSharedTaskAccountCommand } from '../sharedTaskAccountCore.js';
@@ -107,6 +107,7 @@ function unitIdentityCard() {
     expiresAt: new Date(exp * 1000).toISOString() };
 }
 import { sharingVaultFiles } from '../agentNetSharingVaultCore.js';
+import { agentNetMediaFailureReason } from '../agentNetMediaFailure.js';
 beforeEach(() => {
   vi.spyOn(sharingVaultFiles, 'read').mockImplementation((_root, file) => state.files.get(file) ?? null);
   vi.spyOn(sharingVaultFiles, 'publish').mockImplementation((_root, file, cipher, check) => {
@@ -156,6 +157,7 @@ async function runningSharedTaskGuest(fail?: 'renew' | 'replace' | 'connect' | '
       certificate: bootstrap.ownerCertificate, delegation });
   });
   const socket = Object.assign(new EventEmitter(), { readyState: 1, bufferedAmount: 0,
+    relayConnected: () => socket.readyState === 1,
     replaceClient: vi.fn(async (_next?: AgentNetClient) => { await wait(delay.replace); }),
     send(raw: string) {
       const frame = JSON.parse(raw);
@@ -187,6 +189,89 @@ async function runningSharedTaskGuest(fail?: 'renew' | 'replace' | 'connect' | '
   expect(connection.getStatus()).toBe(fail === 'connect' || fail === 'handshake' || fail instanceof Error ? 'connecting' : 'online');
   return { socket, connection, stop, grants, relayClosed: (code: number, reason: string, grant = grants[0]) => relayClosed?.(code, reason, undefined, grant), requests: () => requests };
 }
+
+const mediaRefusal = (peer: string) => {
+  try { agentNetSharingMediaTarget(peer); } catch (error) {
+    return { message: (error as Error).message, reason: agentNetMediaFailureReason(error as Error) };
+  }
+  return null;
+};
+const mediaRefused = (reason: string) => ({ message: 'AGENT_NET_MEDIA_PEER_UNAVAILABLE', reason });
+
+it('refuses shared-task media when the connected socket has no grant for the peer', async () => {
+  const h = await runningSharedTaskGuest();
+  const [grant] = h.grants, peer = sharedTaskHostPeer(grant.resourceId, grant.hostDeviceId);
+  let delegation: Delegation | null = grant;
+  Object.assign(h.socket, { scopedPeerTarget: () => delegation
+    && { delegation, relayId: grant.hostDeviceId, transportKey: grant.issuerCertificate.transportKey } });
+  try {
+    expect(agentNetSharingMediaTarget(peer)).toMatchObject({ recipient: grant.hostDeviceId, grantId: grant.id });
+    delegation = null;
+    expect(mediaRefusal(peer)).toEqual(mediaRefused('SHARE_TARGET_MISSING'));
+  } finally { h.connection.stop(); h.stop(); }
+});
+
+it.each(['closed', 'closing'] as const)('reports a %s sharing connection as missing while its grant is still valid', async phase => {
+  const h = await runningSharedTaskGuest();
+  const [grant] = h.grants, peer = sharedTaskHostPeer(grant.resourceId, grant.hostDeviceId);
+  let closing = false;
+  Object.assign(h.socket, { closing: () => closing, scopedPeerTarget: () => closing || h.socket.readyState !== 1 ? null
+    : { delegation: grant, relayId: grant.hostDeviceId, transportKey: grant.issuerCertificate.transportKey } });
+  try {
+    expect(agentNetSharingMediaTarget(peer)).toMatchObject({ grantId: grant.id });
+    if (phase === 'closed') h.socket.close();
+    else closing = true;
+    expect(h.socket.relayConnected()).toBe(phase === 'closing');
+    expect(grant.expiresAt).toBeGreaterThan(Date.now());
+    expect(mediaRefusal(peer)).toEqual(mediaRefused('SHARE_SOCKET_MISSING'));
+  } finally { h.connection.stop(); h.stop(); }
+});
+
+it('keeps the final check for shared-task targets that the socket would normally filter first', async () => {
+  const h = await runningSharedTaskGuest();
+  const [grant] = h.grants, peer = sharedTaskHostPeer(grant.resourceId, grant.hostDeviceId);
+  let delegation: Delegation = { ...grant, resourceId: 'another-task' };
+  Object.assign(h.socket, { scopedPeerTarget: () =>
+    ({ delegation, relayId: grant.hostDeviceId, transportKey: grant.issuerCertificate.transportKey }) });
+  try {
+    expect(mediaRefusal(peer)).toEqual(mediaRefused('SHARE_TARGET_MISMATCH'));
+    delegation = { ...grant, guestDeviceId: 'another-device' };
+    expect(mediaRefusal(peer)).toEqual(mediaRefused('SHARE_GRANT_INVALID'));
+  } finally { h.connection.stop(); h.stop(); }
+});
+
+it('reports an expired sharing grant even though the socket already hides expired targets', async () => {
+  const h = await runningSharedTaskGuest();
+  const [grant] = h.grants, peer = sharedTaskHostPeer(grant.resourceId, grant.hostDeviceId);
+  const root = agentNetSharingRoute('shared-task', grant.resourceId)!.rootPublicKey;
+  const scopedPeerTarget = vi.fn(() => verifyDelegation(root, grant)
+    ? { delegation: grant, relayId: grant.hostDeviceId, transportKey: grant.issuerCertificate.transportKey } : null);
+  Object.assign(h.socket, { scopedPeerTarget });
+  state.http.mockImplementation(async () => Response.json({ error: { code: 'UNAVAILABLE' } }, { status: 503 }));
+  try {
+    expect(agentNetSharingMediaTarget(peer)).toMatchObject({ grantId: grant.id });
+    await vi.advanceTimersByTimeAsync(grant.expiresAt - Date.now() + 1);
+    expect(mediaRefusal(peer)).toEqual(mediaRefused('SHARE_GRANT_EXPIRED'));
+    expect(scopedPeerTarget).toHaveLastReturnedWith(null);
+  } finally { h.connection.stop(); h.stop(); }
+});
+
+it('separates a missing guest grant from a missing connection when a host sends over the primary connection', () => {
+  rememberAgentNetSharingHost('shared-task', 'hosted-task', selectedAgentNetSharingRoute('shared-task')!);
+  const options = { getWsUrl: () => 'wss://unused.example.test', getToken: async () => null,
+    getHello: () => ({ deviceName: 'Host', platform: 'test', appVersion: '1', remoteControlEnabled: false, busy: false }),
+    createWebSocket: () => { throw new Error('PRIMARY_MUST_NOT_BE_REQUIRED'); } };
+  const stop = bindAgentNetSharing(new RoutedDeviceLinkClient(options), options);
+  const peer = sharedTaskGuestPeer('hosted-task', 'member', 'guest-device');
+  state.scopedTarget.mockReturnValue(null);
+  try {
+    expect(mediaRefusal(peer)).toEqual(mediaRefused('SHARE_TARGET_MISSING'));
+    state.relayConnected = false;
+    expect(mediaRefusal(peer)).toEqual(mediaRefused('SHARE_SOCKET_MISSING'));
+    state.agentNetActive = false;
+    expect(mediaRefusal(peer)).toEqual(mediaRefused('SHARE_CLIENT_MISSING'));
+  } finally { stop(); }
+});
 
 const sharingDiagnostics = () => state.diagnostic.mock.calls.map(([message]) => JSON.parse(String(message).slice('agent-net sharing diagnostic '.length)));
 
