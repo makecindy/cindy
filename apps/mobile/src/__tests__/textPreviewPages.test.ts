@@ -158,4 +158,55 @@ describe('on-demand text preview', () => {
     expect(await searchTextPages(pages, '😃X')).toEqual({ matches: [{ page: 0, row: 1 }], truncated: false });
     expect(await searchTextPages(pages, 'A😃')).toEqual({ matches: [{ page: 0, row: 0 }], truncated: false });
   });
+
+  it('keeps casing context on both sides of a soft row boundary', async () => {
+    const rows = [
+      'a'.repeat(4094) + 'ΟΣΑ',  // Σ is medial although it ends a display row.
+      'a'.repeat(4095) + 'ΟΣ!',  // Σ is final although it starts the next row.
+      'a'.repeat(4094) + 'ΟΣ', 'Α', // A real line break must still separate the words.
+    ];
+    const pages = await openTextPages(fixture(rows.join('\r\n')).file);
+    expect(await searchTextPages(pages, 'ΟΣΑ')).toEqual({ matches: [{ page: 0, row: 0 }], truncated: false });
+    expect(await searchTextPages(pages, 'ς!')).toEqual({ matches: [{ page: 0, row: 3 }], truncated: false });
+    expect(await searchTextPages(pages, 'οςα')).toEqual({ matches: [], truncated: false });
+  });
+
+  it('preserves literal combining overlays on either side of a soft row boundary', async () => {
+    const pages = await openTextPages(fixture('a'.repeat(4093) + 'Ο\u0334Σ\u0334Α').file);
+    expect(await searchTextPages(pages, 'ο\u0334σ\u0334α')).toEqual({
+      matches: [{ page: 0, row: 0 }], truncated: false,
+    });
+    expect(await searchTextPages(pages, '\u0334α')).toEqual({ matches: [{ page: 0, row: 1 }], truncated: false });
+    expect(await searchTextPages(pages, 'οσα')).toEqual({ matches: [], truncated: false });
+  });
+
+  it.each(['tr', 'az'])('preserves dotted-I context and the next-row hit position in %s', async (locale) => {
+    const original = String.prototype.toLocaleLowerCase;
+    const lower = vi.spyOn(String.prototype, 'toLocaleLowerCase').mockImplementation(function (this: string, locales?: string | string[]) {
+      return original.call(this, locales ?? locale);
+    });
+    try {
+      const pages = await openTextPages(fixture('a'.repeat(4095) + 'I\u0307X').file);
+      expect(await searchTextPages(pages, 'ix')).toEqual({ matches: [{ page: 0, row: 0 }], truncated: false });
+      expect(await searchTextPages(pages, 'x')).toEqual({ matches: [{ page: 0, row: 1 }], truncated: false });
+      expect(await searchTextPages(pages, 'ı\u0307x')).toEqual({ matches: [], truncated: false });
+    } finally {
+      lower.mockRestore();
+    }
+  });
+
+  it('maps the next-row hit after Lithuanian dotted-I expansion', async () => {
+    const original = String.prototype.toLocaleLowerCase;
+    const lower = vi.spyOn(String.prototype, 'toLocaleLowerCase').mockImplementation(function (this: string, locales?: string | string[]) {
+      return original.call(this, locales ?? 'lt');
+    });
+    try {
+      const pages = await openTextPages(fixture('a'.repeat(4095) + 'I\u0301X').file);
+      expect(await searchTextPages(pages, 'i\u0307\u0301x')).toEqual({ matches: [{ page: 0, row: 0 }], truncated: false });
+      expect(await searchTextPages(pages, '\u0301x')).toEqual({ matches: [{ page: 0, row: 1 }], truncated: false });
+      expect(await searchTextPages(pages, 'i\u0301x')).toEqual({ matches: [], truncated: false });
+    } finally {
+      lower.mockRestore();
+    }
+  });
 });

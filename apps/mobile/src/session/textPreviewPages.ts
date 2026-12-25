@@ -124,6 +124,29 @@ export function createTextPageLineStarts(pages: TextPreviewPages): TextPageLineS
   };
 }
 
+// A soft display break must not alter locale-sensitive casing (e.g. Greek Σ).
+// U+0334 is case-ignorable and has combining class 1, so it changes neither
+// Final_Sigma nor the dotted-I contexts in Unicode's SpecialCasing rules.
+function lowerSearchParts(parts: string[]): string[] {
+  const folded = parts.map(part => part.toLocaleLowerCase());
+  if (parts.length === 1 || parts.every((part, i) => part === folded[i])) return folded;
+  if (parts.every(part => !/[^\x00-\x7f]/.test(part))) return folded;
+  const marker = '\u0334';
+  const marked = parts.join(marker).toLocaleLowerCase();
+  let start = 0;
+  return parts.map((part, i) => {
+    if (i === parts.length - 1) return marked.slice(start);
+    let cut = marked.indexOf(marker, start);
+    // Literal marker characters belong to the caller's text, not the soft break.
+    for (let at = part.indexOf(marker); at !== -1; at = part.indexOf(marker, at + 1)) {
+      cut = marked.indexOf(marker, cut + 1);
+    }
+    const result = marked.slice(start, cut);
+    start = cut + 1;
+    return result;
+  });
+}
+
 export async function searchTextPages(
   pages: TextPreviewPages,
   query: string,
@@ -141,7 +164,7 @@ export async function searchTextPages(
     for (let row = 0; row < rows.length; row++) {
       const first = row;
       while (row + 1 < rows.length && rows[row + 1]!.continued) row += 1;
-      const lowered = rows.slice(first, row + 1).map(part => part.text.toLocaleLowerCase());
+      const lowered = lowerSearchParts(rows.slice(first, row + 1).map(part => part.text));
       const joined = lowered.join('');
       let start = 0;
       for (let segment = 0; segment < lowered.length; segment++) {
