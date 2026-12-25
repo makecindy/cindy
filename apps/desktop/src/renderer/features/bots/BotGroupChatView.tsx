@@ -410,6 +410,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     resumeFollow();
   }, [resumeFollow]);
   const [nearBottom, setNearBottom] = useState(true);
+  const [locatingPersonalMention, setLocatingPersonalMention] = useState(false);
   const previousScrollTop = useRef(0);
   const jumpDown = useJumpToBottomVisibility();
   const indicatorBottomOffset = resolveMessageStreamIndicatorBottomOffset({ bottomCenterClearanceOffset: 0 });
@@ -422,6 +423,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     resumeBottomFollow();
     setJumpTarget(null);
     quoteLocateGeneration.current += 1;
+    setLocatingPersonalMention(false);
     prependAnchorRef.current = null;
     if (start !== null) reading.showLatest();
     else element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' });
@@ -531,7 +533,6 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   }, [localBots, navigate]);
   const { quoteDraft, setQuoteDraft, acceptQuote } = useBotGroupQuoteDraft(attachmentScope);
   const [mentionListOpen, setMentionListOpen] = useState(false);
-  const [locatingPersonalMention, setLocatingPersonalMention] = useState(false);
   const [jumpTarget, setJumpTarget] = useState<string | null>(null);
   const [highlightId, setHighlightId] = useState<string | null>(null);
   const mentionJump = useRef<{ messageId: string; generation: number } | null>(null);
@@ -1559,9 +1560,9 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   }, [t, refuseThreadEntry, useNativeSidebar]);
   const locateMention = useCallback((entry: GroupMaskMention) => {
     const generation = ++quoteLocateGeneration.current;
+    setLocatingPersonalMention(false);
     if (mentionJump.current) setJumpTarget(null);
     if (entry.threadRootId) {
-      setLocatingPersonalMention(false);
       onOpenThread(entry.threadRootId, entry.messageId, true);
     } else {
       setThreadFocus(previous => previous?.personalMention ? null : previous);
@@ -1886,8 +1887,10 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       }
       return settle(undefined);
     } finally {
-      if (locatingRef.current === request) locatingRef.current = null;
-      if (personalMention && isCurrent()) setLocatingPersonalMention(false);
+      if (locatingRef.current === request) {
+        locatingRef.current = null;
+        if (personalMention) setLocatingPersonalMention(false);
+      }
     }
   };
 
