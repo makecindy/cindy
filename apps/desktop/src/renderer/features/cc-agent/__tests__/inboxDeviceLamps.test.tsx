@@ -5,6 +5,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
 import { CCAgentSidebarUpper } from '../CCAgentSidebarUpper';
+import { __getWorkerProjectionOwnerCountForTest, clearWorkerProjectionStore } from '../hooks/workerProjectionStore';
 import { pinnedProjectEntryId } from '../lib/pinnedSidebarOrder';
 import { groupSessions } from '../lib/projectGrouping';
 import { DeviceLampsContext } from '../sidebar/deviceLampsContext';
@@ -16,6 +17,7 @@ const state = vi.hoisted(() => ({
   lamps: null as null | ReadonlyMap<string, { dotTone: string | null }>,
   rows: [] as string[],
   workers: [] as unknown[],
+  workerQueries: [] as string[][],
 }));
 
 vi.mock('react-i18next', async (original) => ({
@@ -118,7 +120,10 @@ function stub(path = ''): unknown {
     get: (_target, key) => {
       if (key === 'then') return undefined;
       if (path === 'localDb.orcaWorkflows' && key === 'listWorkersByLeads') {
-        return async (ids: string[]) => Object.fromEntries(ids.map((id) => [id, state.workers]));
+        return async (ids: string[]) => {
+          state.workerQueries.push(ids);
+          return Object.fromEntries(ids.map((id) => [id, state.workers]));
+        };
       }
       if (!cache.has(key)) cache.set(key, stub(path ? `${path}.${String(key)}` : String(key)));
       return cache.get(key);
@@ -128,16 +133,20 @@ function stub(path = ''): unknown {
 }
 
 beforeEach(() => {
+  clearWorkerProjectionStore();
   const api = stub() as Record<string, unknown>;
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: new Proxy(api, {
     get: (target, key) => key === 'platform' ? 'darwin' : Reflect.get(target, key),
   }) });
   Object.assign(state, {
     local: [row('l-a')], remote: [row('r-a', { deviceLinkDeviceId: 'dev-r' })],
-    notifications: new Set(['l-a', 'r-a']), running: new Set<string>(), mode: 'inbox', selection: 'all', filter: {}, inbox: {}, lamps: null, rows: [], workers: [],
+    notifications: new Set(['l-a', 'r-a']), running: new Set<string>(), mode: 'inbox', selection: 'all', filter: {}, inbox: {}, lamps: null, rows: [], workers: [], workerQueries: [],
   });
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  clearWorkerProjectionStore();
+});
 
 describe('inbox device lamps', () => {
   it('ignores the hidden task status filter', () => {
@@ -221,5 +230,31 @@ describe('inbox device lamps', () => {
     render(<MemoryRouter initialEntries={['/cc-agent']}><CCAgentSidebarUpper /></MemoryRouter>);
     expect(state.lamps).not.toBeNull();
     await waitFor(() => expect(state.lamps?.get('local')).toMatchObject({ running: true }));
+  });
+
+  it('does not query or retain archived local leads in inbox mode when the hidden task status filter is active', async () => {
+    state.local = [
+      row('lead-active', { orcaRole: 'lead' }),
+      row('lead-archived', { orcaRole: 'lead', status: 'archived' }),
+    ];
+    state.remote = [];
+    state.notifications = new Set();
+    state.filter = { status: 'active' };
+    render(<MemoryRouter initialEntries={['/cc-agent']}><CCAgentSidebarUpper /></MemoryRouter>);
+    await waitFor(() => expect(state.workerQueries.flat()).toContain('lead-active'));
+    expect(state.workerQueries.flat()).not.toContain('lead-archived');
+    expect(__getWorkerProjectionOwnerCountForTest('lead-archived')).toBe(0);
+  });
+
+  it('starts a fresh lead projection after a previous test retained the same lead id', async () => {
+    state.local = [row('lead-a', { orcaRole: 'lead' })];
+    state.remote = [];
+    state.notifications = new Set();
+    state.running = new Set(['worker-a']);
+    render(<MemoryRouter initialEntries={['/cc-agent']}><CCAgentSidebarUpper /></MemoryRouter>);
+    expect(state.lamps).not.toBeNull();
+    expect(state.lamps?.get('local')).not.toMatchObject({ running: true });
+    await waitFor(() => expect(state.workerQueries.flat()).toContain('lead-a'));
+    expect(state.lamps?.get('local')).not.toMatchObject({ running: true });
   });
 });

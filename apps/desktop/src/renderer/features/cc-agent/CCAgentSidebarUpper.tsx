@@ -1355,8 +1355,15 @@ function ExpandedView({
     },
   );
   const { mode: taskListMode } = useTaskListMode();
+  const runningStateSessions = useMemo(
+    () => taskListMode === 'inbox'
+      ? allSessionsForAttention.filter((session) =>
+          session.status === 'active' || (session.status === 'archived' && session.pinnedAt != null))
+      : sessions,
+    [taskListMode, allSessionsForAttention, sessions],
+  );
   const { displayRunningSessionIds } = useSessionDisplayRunningState(
-    taskListMode === 'inbox' ? allSessionsForAttention : sessions,
+    runningStateSessions,
     runningSessionIds,
   );
   const collapsedAttentionToneFor = (targetSessions: readonly Session[]) =>
