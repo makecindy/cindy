@@ -25835,7 +25835,8 @@
   },
   "commands": {
     "toast": {
-      "remoteUnsupported": "Versi aplikasi di perangkat seberang terlalu lama, jadi perintah ini belum didukung di tugas jarak jauh. Perbarui {{appName}} di perangkat itu dulu."
+      "remoteUnsupported": "Versi aplikasi di perangkat seberang terlalu lama, jadi perintah ini belum didukung di tugas jarak jauh. Perbarui {{appName}} di perangkat itu dulu.",
+      "attachmentsUnsupported": "/{{command}} belum mendukung lampiran. Hapus lampiran lalu coba lagi."
     }
   },
   "goal": {

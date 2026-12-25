@@ -25882,7 +25882,8 @@
   },
   "commands": {
     "toast": {
-      "remoteUnsupported": "Die App-Version auf dem Remote-Gerät ist zu alt, um diesen Befehl in Remote-Aufgaben zu unterstützen. Aktualisiere {{appName}} auf diesem Gerät."
+      "remoteUnsupported": "Die App-Version auf dem Remote-Gerät ist zu alt, um diesen Befehl in Remote-Aufgaben zu unterstützen. Aktualisiere {{appName}} auf diesem Gerät.",
+      "attachmentsUnsupported": "/{{command}} unterstützt keine Anhänge. Entferne sie und versuche es erneut."
     }
   },
   "goal": {

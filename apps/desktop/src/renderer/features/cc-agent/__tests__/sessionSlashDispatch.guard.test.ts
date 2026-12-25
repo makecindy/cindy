@@ -7,7 +7,7 @@ import { findHostIpcEntry, hostIpcFingerprint, HOST_IPC_MANIFEST_PATH, HOST_IPC_
 import { registerClientDesktopCommands } from '../../../../main/commands/clientIpc';
 import { matchWindowSlashCommandName } from '../../../lib/navigationCommands';
 import { startReviewOnDevice } from '../../../lib/startReviewOnDevice';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as slash from '../../../lib/slashCommands';
 import { rebaseQueueComposerEditContentAfterSlashCommandRewrite } from '../../../lib/queueComposerEdit';
 import { toRemoteInputInvokeArgs } from '../../../../shared/remoteInputWire';
@@ -60,7 +60,7 @@ function harness(agentKind = 'pi', remoteDeviceId?: string, runtimeOnly = false)
     workingDir: '/project', status: 'active', source: 'user', orcaRole: null,
     extraDirs: ['/reference', 'cindy-library:/library'], writableDirs: ['/output'] };
   const environment: Record<string, any> = {
-    ...slash, toast: { error: vi.fn() }, extractIpcError: () => null, session, sessionId: session.id, remoteDeviceId, catalogDeviceId: remoteDeviceId,
+    ...slash, toast: { error: vi.fn(), warning: vi.fn(), info: vi.fn() }, extractIpcError: () => null, session, sessionId: session.id, remoteDeviceId, catalogDeviceId: remoteDeviceId,
     pluginEngineTask: false,
     pluginEngineSwitchIntent: null,
     effectiveManagedBinding: null, usageSwitchPending: false, allowManagedSourceSwitch: false,
@@ -696,4 +696,258 @@ it('isolates allCommandsRef across directory, engine, owner switches and ignores
   scope.dataOwnerGeneration = 2;
   render();
   expect(allCommandsRef.current).toEqual([]);
+});
+
+describe('desktop slash command attachment guard and dispatch acceptance', () => {
+  const sampleAttachment = {
+    id: 'att-1',
+    name: 'shot.png',
+    path: '/tmp/shot.png',
+    ext: '.png',
+    size: 16,
+    category: 'image' as const,
+    mimeType: 'image/png',
+    url: 'xdt-image://cold/shot.png',
+  };
+
+  it.each(['help', 'clear', 'workflows', 'goal', 'learn', 'cmd', 'future-desktop-cmd'])(
+    'blocks /%s when attachments are present without executing it',
+    async (commandName) => {
+      const h = harness('codex');
+      const clearSession = vi.fn(async () => {});
+      const executeDesktopCommand = vi.fn(async () => ({ accepted: true }));
+      const accepted = vi.fn();
+      const localClearResolved = vi.fn();
+      Object.assign(h.environment, {
+        allCommandsRef: { current: [{ kind: 'desktop', name: commandName }] },
+        makerChatStore: { clearSession },
+        dataOwnerId: 'sender',
+        dataOwnerGeneration: 1,
+        isDataOwnerGenerationCurrent: () => true,
+        getStickySessionDeviceId: () => undefined,
+        dispatchDeferredUiAssignment: async () => {},
+        t: (key: string, params?: Record<string, string>) =>
+          params?.command ? `${key}:${params.command}` : key,
+      });
+      h.environment.window.electronAPI.maker.executeDesktopCommand = executeDesktopCommand;
+      vi.stubGlobal('window', h.environment.window);
+
+      await expect(
+        h.handleSend(`/${commandName} extra`, 'chosen-model', 'medium', 'ask', [sampleAttachment], [], {
+          onDeferredAccepted: accepted,
+          onLocalClearResolved: localClearResolved,
+        }),
+      ).resolves.toBe(false);
+
+      expect(h.environment.toast.warning).toHaveBeenCalledWith(
+        `commands.toast.attachmentsUnsupported:${commandName}`,
+      );
+      expect(executeDesktopCommand).not.toHaveBeenCalled();
+      expect(clearSession).not.toHaveBeenCalled();
+      expect(h.send).not.toHaveBeenCalled();
+      expect(accepted).not.toHaveBeenCalled();
+      if (commandName === 'clear') {
+        expect(localClearResolved).toHaveBeenCalledExactlyOnceWith(false);
+      }
+    },
+  );
+
+  it('blocks renderer-side /context, client-mode /help, and /jump-session when attachments are present', async () => {
+    const h = harness('claude-code');
+    const insertSystemCard = vi.fn();
+    const maybeShowContextUsage = vi.fn(async () => true);
+    const tryHandleNavigationCommand = vi.fn(async (msg: string) => msg.startsWith('/jump-session'));
+    Object.assign(h.environment, {
+      insertSystemCard,
+      maybeShowContextUsage,
+      tryHandleNavigationCommand,
+      matchNavigationCommandName: (msg: string) =>
+        msg.startsWith('/jump-session') ? 'jump-session' : null,
+      matchWindowSlashCommandName,
+      commandsForHelpCard: () => [],
+      getHelpCommandsSnapshot: async () => [{ kind: 'desktop', name: 'help' }],
+      isDataOwnerGenerationCurrent: () => true,
+      getDataOwnerGeneration: () => ({ dataOwnerId: 'sender', generation: 1 }),
+      t: (key: string, params?: Record<string, string>) =>
+        params?.command ? `${key}:${params.command}` : key,
+    });
+    h.environment.window.electronAPI.hostClientMode = true;
+    vi.stubGlobal('window', h.environment.window);
+
+    await expect(
+      h.handleSend('/context', 'chosen-model', 'medium', 'ask', [sampleAttachment], []),
+    ).resolves.toBe(false);
+    expect(maybeShowContextUsage).not.toHaveBeenCalled();
+    expect(h.environment.toast.warning).toHaveBeenLastCalledWith(
+      'commands.toast.attachmentsUnsupported:context',
+    );
+
+    await expect(
+      h.handleSend('/help', 'chosen-model', 'medium', 'ask', [sampleAttachment], []),
+    ).resolves.toBe(false);
+    expect(insertSystemCard).not.toHaveBeenCalled();
+    expect(h.environment.toast.warning).toHaveBeenLastCalledWith(
+      'commands.toast.attachmentsUnsupported:help',
+    );
+
+    tryHandleNavigationCommand.mockClear();
+    await expect(
+      h.handleSend('/jump-session target-1', 'chosen-model', 'medium', 'ask', [sampleAttachment], []),
+    ).resolves.toBe(false);
+    expect(tryHandleNavigationCommand).not.toHaveBeenCalled();
+    expect(h.environment.toast.warning).toHaveBeenLastCalledWith(
+      'commands.toast.attachmentsUnsupported:jump-session',
+    );
+  });
+
+  it('still allows attachments for allowlisted /side and /issue desktop commands and agent skills', async () => {
+    const h = harness('codex');
+    const executeDesktopCommand = vi.fn(async () => ({ accepted: true }));
+    const openSideChatTab = vi.fn(async () => true);
+    const pendingIssueFilesRef: { current: unknown } = { current: undefined };
+    Object.assign(h.environment, {
+      allCommandsRef: {
+        current: [
+          { kind: 'desktop', name: 'side' },
+          { kind: 'desktop', name: 'issue' },
+          { kind: 'agent-skill', name: 'my-skill', source: 'skill' },
+        ],
+      },
+      sideChatBlockedKey: null,
+      openSideChatTab,
+      pendingIssueFilesRef,
+      dispatchDeferredUiAssignment: async () => {},
+    });
+    h.environment.window.electronAPI.maker.executeDesktopCommand = executeDesktopCommand;
+    vi.stubGlobal('window', h.environment.window);
+
+    await expect(
+      h.handleSend('/side inspect this', 'chosen-model', 'medium', 'ask', [sampleAttachment], []),
+    ).resolves.toBe(true);
+    expect(openSideChatTab).toHaveBeenCalledWith('cold', {
+      prompt: 'inspect this',
+      attachments: [sampleAttachment],
+    });
+
+    await expect(
+      h.handleSend('/issue bug report', 'chosen-model', 'medium', 'ask', [sampleAttachment], []),
+    ).resolves.toBe(true);
+    expect(pendingIssueFilesRef.current).toEqual([sampleAttachment]);
+    expect(executeDesktopCommand).toHaveBeenCalledWith(
+      'issue',
+      expect.objectContaining({ sessionId: 'cold', args: 'bug report' }),
+    );
+    expect(h.environment.toast.warning).not.toHaveBeenCalled();
+
+    h.send.mockResolvedValueOnce(true);
+    await expect(
+      h.handleSend('/my-skill check', 'chosen-model', 'medium', 'ask', [sampleAttachment], []),
+    ).resolves.toBe(true);
+    expect(h.send).toHaveBeenCalledOnce();
+    expect(h.environment.toast.warning).not.toHaveBeenCalled();
+  });
+
+  it('returns false without double-toasting when /goal or /learn returns accepted: false', async () => {
+    const h = harness('codex');
+    const executeDesktopCommand = vi.fn(async () => ({ accepted: false }));
+    const accepted = vi.fn();
+    Object.assign(h.environment, {
+      allCommandsRef: {
+        current: [
+          { kind: 'desktop', name: 'goal' },
+          { kind: 'desktop', name: 'learn' },
+        ],
+      },
+      dispatchDeferredUiAssignment: async () => {},
+    });
+    h.environment.window.electronAPI.maker.executeDesktopCommand = executeDesktopCommand;
+    vi.stubGlobal('window', h.environment.window);
+
+    await expect(
+      h.handleSend('/goal ship fix', 'chosen-model', 'medium', 'ask', [], [], {
+        onDeferredAccepted: accepted,
+      }),
+    ).resolves.toBe(false);
+    await expect(
+      h.handleSend('/learn deploy', 'chosen-model', 'medium', 'ask', [], [], {
+        onDeferredAccepted: accepted,
+      }),
+    ).resolves.toBe(false);
+
+    expect(executeDesktopCommand).toHaveBeenCalledTimes(2);
+    expect(accepted).not.toHaveBeenCalled();
+    expect(h.environment.toast.error).not.toHaveBeenCalled();
+  });
+
+  it('accepts /cmd without waiting for the shell command to finish', async () => {
+    const h = harness('codex');
+    let finish!: () => void;
+    const executeDesktopCommand = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    const accepted = vi.fn();
+    Object.assign(h.environment, {
+      allCommandsRef: { current: [{ kind: 'desktop', name: 'cmd' }] },
+      dispatchDeferredUiAssignment: async () => {},
+    });
+    h.environment.window.electronAPI.maker.executeDesktopCommand = executeDesktopCommand;
+    vi.stubGlobal('window', h.environment.window);
+
+    vi.useFakeTimers();
+    const settled = vi.fn();
+    void h.handleSend('/cmd sleep 20', 'chosen-model', 'medium', 'ask', [], [], {
+      onDeferredAccepted: accepted,
+    }).then(settled);
+    await vi.advanceTimersByTimeAsync(2_000);
+    const settledBeforeFinish = settled.mock.calls.length;
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(settledBeforeFinish).toBe(1);
+    expect(settled).toHaveBeenCalledExactlyOnceWith(true);
+    expect(accepted).toHaveBeenCalledOnce();
+    expect(executeDesktopCommand).toHaveBeenCalledOnce();
+  });
+
+  it('returns false and shows an error toast when executeDesktopCommand IPC throws (including /cmd and /issue), staying silent on OWNER_CHANGED', async () => {
+    const h = harness('codex');
+    const pendingIssueFilesRef: { current: unknown } = { current: undefined };
+    const executeDesktopCommand = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('[UNSUPPORTED_CAPABILITY] client mode'))
+      .mockRejectedValueOnce(new Error('[INVALID_PARAMS] bad params'))
+      .mockRejectedValueOnce(new Error('[OWNER_CHANGED] Active account changed'));
+    Object.assign(h.environment, {
+      allCommandsRef: {
+        current: [
+          { kind: 'desktop', name: 'cmd' },
+          { kind: 'desktop', name: 'issue' },
+        ],
+      },
+      pendingIssueFilesRef,
+      extractIpcError: (err: unknown) => {
+        const msg = err instanceof Error ? err.message : '';
+        const match = msg.match(/^\[([A-Z_]+)\]/);
+        return match ? { code: match[1], message: msg } : null;
+      },
+      dispatchDeferredUiAssignment: async () => {},
+    });
+    h.environment.window.electronAPI.maker.executeDesktopCommand = executeDesktopCommand;
+    vi.stubGlobal('window', h.environment.window);
+
+    await expect(
+      h.handleSend('/cmd ls -la', 'chosen-model', 'medium', 'ask', [], []),
+    ).resolves.toBe(false);
+    expect(h.environment.toast.error).toHaveBeenLastCalledWith('ipcError.INTERNAL');
+
+    await expect(
+      h.handleSend('/issue broken', 'chosen-model', 'medium', 'ask', [sampleAttachment], []),
+    ).resolves.toBe(false);
+    expect(h.environment.toast.error).toHaveBeenLastCalledWith('ipcError.INVALID_PARAMS');
+    expect(pendingIssueFilesRef.current).toBeUndefined();
+
+    const errorCallsBeforeOwnerChange = h.environment.toast.error.mock.calls.length;
+    await expect(
+      h.handleSend('/cmd pwd', 'chosen-model', 'medium', 'ask', [], []),
+    ).resolves.toBe(false);
+    expect(h.environment.toast.error).toHaveBeenCalledTimes(errorCallsBeforeOwnerChange);
+  });
 });

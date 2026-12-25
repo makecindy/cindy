@@ -908,6 +908,16 @@ export async function reconcilePiRuntimeCommandForDispatchWithRetry(params: {
   return result;
 }
 
+export const DESKTOP_COMMANDS_SUPPORTING_ATTACHMENTS: ReadonlySet<string> = new Set([
+  'side',
+  'issue',
+  'review',
+]);
+
+export function desktopCommandSupportsAttachments(name: string): boolean {
+  return DESKTOP_COMMANDS_SUPPORTING_ATTACHMENTS.has(name.toLowerCase());
+}
+
 export interface DispatchContext {
   sessionId?: string;
   remoteHostId?: string;
@@ -916,7 +926,11 @@ export interface DispatchContext {
   deviceId?: string;
 }
 
-export type DispatchResult = 'handled-locally' | 'forward-to-agent';
+export type DispatchResult =
+  | { outcome: 'forward-to-agent' }
+  | { outcome: 'handled-locally'; accepted: boolean; threw?: boolean; error?: unknown };
+
+const SHELL_COMMAND_ACCEPT_WAIT_MS = 300;
 
 export async function dispatchCommand(
   cmd: UnifiedCommand,
@@ -924,19 +938,34 @@ export async function dispatchCommand(
 ): Promise<DispatchResult> {
   if (cmd.kind === 'desktop') {
     try {
-      await window.electronAPI.maker.executeDesktopCommand(cmd.name, {
+      const execution = window.electronAPI.maker.executeDesktopCommand(cmd.name, {
         ...(ctx.sessionId ? { sessionId: ctx.sessionId } : {}),
         ...(ctx.workingDir ? { workingDir: ctx.workingDir } : {}),
         ...(ctx.args ? { args: ctx.args } : {}),
         ...(ctx.deviceId ? { deviceId: ctx.deviceId } : {}),
         ...(ctx.remoteHostId ? { remoteHostId: ctx.remoteHostId } : {}),
       });
+      const result = await (cmd.name === 'cmd'
+        ? Promise.race([
+            execution,
+            new Promise<undefined>((resolve) => { setTimeout(resolve, SHELL_COMMAND_ACCEPT_WAIT_MS); }),
+          ])
+        : execution);
+      return {
+        outcome: 'handled-locally',
+        accepted: (result as { accepted?: boolean } | null | undefined)?.accepted !== false,
+      };
     } catch (err) {
       log.warn(
         `executeDesktopCommand /${cmd.name} failed: ${err instanceof Error ? err.message : String(err)}`,
       );
+      return {
+        outcome: 'handled-locally',
+        accepted: false,
+        threw: true,
+        error: err,
+      };
     }
-    return 'handled-locally';
   }
-  return 'forward-to-agent';
+  return { outcome: 'forward-to-agent' };
 }

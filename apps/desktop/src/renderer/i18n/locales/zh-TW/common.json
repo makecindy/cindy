@@ -25733,7 +25733,8 @@
   },
   "commands": {
     "toast": {
-      "remoteUnsupported": "對方裝置的應用版本過舊，暫不支援在遠端任務使用此命令，請先升級遠端裝置的 {{appName}}"
+      "remoteUnsupported": "對方裝置的應用版本過舊，暫不支援在遠端任務使用此命令，請先升級遠端裝置的 {{appName}}",
+      "attachmentsUnsupported": "/{{command}} 暫不支援附件，請先移除附件後再執行"
     }
   },
   "goal": {

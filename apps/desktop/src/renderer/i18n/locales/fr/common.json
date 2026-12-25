@@ -26177,7 +26177,8 @@
   },
   "commands": {
     "toast": {
-      "remoteUnsupported": "La version de l'application sur l'appareil distant est trop ancienne pour prendre en charge cette commande dans les tâches à distance. Veuillez mettre à jour {{appName}} sur cet appareil."
+      "remoteUnsupported": "La version de l'application sur l'appareil distant est trop ancienne pour prendre en charge cette commande dans les tâches à distance. Veuillez mettre à jour {{appName}} sur cet appareil.",
+      "attachmentsUnsupported": "/{{command}} ne prend pas en charge les pièces jointes. Supprimez-les et réessayez."
     }
   },
   "goal": {

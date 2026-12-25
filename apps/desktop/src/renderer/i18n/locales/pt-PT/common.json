@@ -26177,7 +26177,8 @@
   },
   "commands": {
     "toast": {
-      "remoteUnsupported": "A versão da aplicação no dispositivo remoto é demasiado antiga para suportar este comando em tarefas remotas. Atualize {{appName}} nesse dispositivo."
+      "remoteUnsupported": "A versão da aplicação no dispositivo remoto é demasiado antiga para suportar este comando em tarefas remotas. Atualize {{appName}} nesse dispositivo.",
+      "attachmentsUnsupported": "/{{command}} não suporta anexos. Remova-os e tente novamente."
     }
   },
   "goal": {

@@ -25733,7 +25733,8 @@
   },
   "commands": {
     "toast": {
-      "remoteUnsupported": "원격 기기의 앱 버전이 오래되어 원격 작업에서 이 명령을 사용할 수 없습니다. 해당 기기의 {{appName}}를 업데이트해 주세요."
+      "remoteUnsupported": "원격 기기의 앱 버전이 오래되어 원격 작업에서 이 명령을 사용할 수 없습니다. 해당 기기의 {{appName}}를 업데이트해 주세요.",
+      "attachmentsUnsupported": "/{{command}} 명령은 첨부 파일을 지원하지 않습니다. 첨부 파일을 제거한 뒤 다시 실행해 주세요."
     }
   },
   "goal": {

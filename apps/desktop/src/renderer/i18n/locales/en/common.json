@@ -25880,7 +25880,8 @@
   },
   "commands": {
     "toast": {
-      "remoteUnsupported": "The remote device's app version is too old to support this command in remote sessions. Update {{appName}} on that device."
+      "remoteUnsupported": "The remote device's app version is too old to support this command in remote sessions. Update {{appName}} on that device.",
+      "attachmentsUnsupported": "/{{command}} does not support attachments. Remove them and try again."
     }
   },
   "goal": {

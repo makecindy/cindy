@@ -25733,7 +25733,8 @@
   },
   "commands": {
     "toast": {
-      "remoteUnsupported": "彼方设备之应用版本过旧，暂不支持于远程差事用此命令，请先升级远程设备之 {{appName}}"
+      "remoteUnsupported": "彼方设备之应用版本过旧，暂不支持于远程差事用此命令，请先升级远程设备之 {{appName}}",
+      "attachmentsUnsupported": "/{{command}} 暂不支持附件，请先撤去附件而后行之"
     }
   },
   "goal": {

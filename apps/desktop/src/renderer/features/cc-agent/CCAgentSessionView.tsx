@@ -375,6 +375,7 @@ import {
   commandsForHelpCard,
   findSelectedWindowCollision,
   loadAllCommands,
+  desktopCommandSupportsAttachments,
   dispatchCommand,
   leadingSlashInvocation,
   PI_RUNTIME_SKILL_RETRY_DELAYS_MS,
@@ -4676,6 +4677,11 @@ function CCAgentSessionContent({
       }
       if (!slashMatch) return { handled: false, accepted: false, message };
       if (!allowDesktopDispatch) return { handled: false, accepted: false, message };
+      if (files && files.length > 0 && !desktopCommandSupportsAttachments(hit.name)) {
+        if (hit.name === 'clear') options?.onLocalClearResolved?.(false);
+        toast.warning(t('commands.toast.attachmentsUnsupported', { command: hit.name }));
+        return { handled: true, accepted: false, message };
+      }
       if (hit.name === 'clear' && !remoteDeviceId && !isRemoteSession) {
         options?.onLocalClearResolved?.(true);
         const owner = { dataOwnerId, generation: dataOwnerGeneration };
@@ -4745,13 +4751,27 @@ function CCAgentSessionContent({
       if (hit.name === 'issue') {
         pendingIssueFilesRef.current = files && files.length > 0 ? files : undefined;
       }
-      void dispatchCommand(hit, {
+      const dispatchResult = await dispatchCommand(hit, {
         ...(sessionId ? { sessionId } : {}),
         ...(workingDir ? { workingDir } : {}),
         ...(args ? { args } : {}),
         ...(remoteDeviceId ? { deviceId: remoteDeviceId } : {}),
         ...(session?.remoteHostId ? { remoteHostId: session.remoteHostId } : {}),
       });
+      if (dispatchResult?.outcome === 'handled-locally' && !dispatchResult.accepted) {
+        if (hit.name === 'issue') pendingIssueFilesRef.current = undefined;
+        if (dispatchResult.threw) {
+          const ipcError = extractIpcError(dispatchResult.error);
+          if (ipcError?.code !== 'OWNER_CHANGED') {
+            toast.error(
+              ipcError?.code === 'INVALID_PARAMS'
+                ? t('ipcError.INVALID_PARAMS')
+                : t('ipcError.INTERNAL'),
+            );
+          }
+        }
+        return { handled: true, accepted: false, message };
+      }
       return { handled: true, accepted: true, message };
     },
     [
@@ -5286,16 +5306,30 @@ function CCAgentSessionContent({
         if (!isDataOwnerGenerationCurrent(owner)) return false;
         selectedAgentCommand = findSelectedWindowCollision(clientCommand, selectedCollision, commands);
         if (clientCommand === 'help' && !selectedAgentCommand) {
+          if (files && files.length > 0 && !desktopCommandSupportsAttachments('help')) {
+            toast.warning(t('commands.toast.attachmentsUnsupported', { command: 'help' }));
+            return false;
+          }
           insertSystemCard('help', { commands: commandsForHelpCard(commands) });
           const ready = commands.some((command) => command.kind === 'desktop' && command.name === 'help');
           if (ready) opts?.onDeferredAccepted?.();
           return ready;
         }
       }
-      const navigationRequestVersion =
-        !opts?.literalText && !selectedAgentCommand && matchNavigationCommandName(message)
-          ? ++sessionNavigationVersionRef.current
-          : null;
+      const navigationCommandName =
+        !opts?.literalText && !selectedAgentCommand ? matchNavigationCommandName(message) : null;
+      if (
+        navigationCommandName &&
+        files &&
+        files.length > 0 &&
+        !desktopCommandSupportsAttachments(navigationCommandName)
+      ) {
+        toast.warning(t('commands.toast.attachmentsUnsupported', { command: navigationCommandName }));
+        return false;
+      }
+      const navigationRequestVersion = navigationCommandName
+        ? ++sessionNavigationVersionRef.current
+        : null;
       if (
         !opts?.literalText && !selectedAgentCommand &&
         (await tryHandleNavigationCommand(message, {
@@ -5312,8 +5346,14 @@ function CCAgentSessionContent({
         return;
       }
 
-      if (!opts?.literalText && deliveryMode !== 'steer' && (await maybeShowContextUsage(message))) {
-        return;
+      if (!opts?.literalText && deliveryMode !== 'steer' && /^\/context\s*$/i.test(message.trim())) {
+        if (files && files.length > 0 && !desktopCommandSupportsAttachments('context')) {
+          toast.warning(t('commands.toast.attachmentsUnsupported', { command: 'context' }));
+          return false;
+        }
+        if (await maybeShowContextUsage(message)) {
+          return;
+        }
       }
 
       const acpCompactMatch =

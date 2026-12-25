@@ -43,6 +43,7 @@ import { isPluginEngineKind } from '../../../../shared/pluginEngines';
 import {
   PI_RUNTIME_SKILL_RETRY_DELAYS_MS,
   commandsForHelpCard,
+  desktopCommandSupportsAttachments,
   findSelectedWindowCollision,
   leadingSlashInvocation,
   reconcilePiRuntimeCommandForDispatch,
@@ -151,7 +152,7 @@ function setup(options: {
     enqueue();
     return true;
   });
-  const dispatchCommand = vi.fn(async () => undefined);
+  const dispatchCommand = vi.fn(async () => ({ outcome: 'handled-locally' as const, accepted: true }));
   const insertSystemCard = vi.fn();
   const agentKind = options.agentKind ?? options.vendor ?? 'claude-code';
   const environment = {
@@ -183,7 +184,8 @@ function setup(options: {
     loadAllCommands: vi.fn(async () => await (options.slashCatalog ?? Promise.resolve([]))),
     PI_RUNTIME_SKILL_RETRY_DELAYS_MS, leadingSlashInvocation,
     reconcilePiRuntimeCommandForDispatch, reconcilePiRuntimeCommandForSessionDispatch,
-    rewriteAgentSkillInvocationForDispatch, dispatchCommand,
+    rewriteAgentSkillInvocationForDispatch, desktopCommandSupportsAttachments, dispatchCommand,
+    toast: { error: vi.fn(), warning: vi.fn(), info: vi.fn() },
     window, matchWindowSlashCommandName, matchNavigationCommandName, tryHandleNavigationCommand, navigate,
     commandsForHelpCard, findSelectedWindowCollision, insertSystemCard,
     getDataOwnerGeneration, isDataOwnerGenerationCurrent,

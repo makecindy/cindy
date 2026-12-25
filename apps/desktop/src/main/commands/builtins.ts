@@ -349,7 +349,7 @@ export function registerBuiltinDesktopCommands(
       const sessionId = ctx.sessionId;
       if (!sessionId) {
         broadcastDesktopCommand({ ...buildPayload('goal', ctx), error: 'goal-no-session' });
-        return;
+        return { accepted: false };
       }
       const remoteGoal = ctx.deviceId
         ? {
@@ -361,7 +361,7 @@ export function registerBuiltinDesktopCommands(
       const controller = deps.getGoalController();
       if (!remoteGoal && !controller) {
         broadcastDesktopCommand({ ...buildPayload('goal', ctx), error: 'goal-failed' });
-        return;
+        return { accepted: false };
       }
       const command = parseGoalCommand(arg);
       if (command.action === 'clear') {
@@ -369,29 +369,32 @@ export function registerBuiltinDesktopCommands(
           if (remoteGoal) await remoteGoal.clearGoal(sessionId);
           else await controller!.clearGoal(sessionId);
           broadcastDesktopCommand({ ...buildPayload('goal', ctx), goalAction: 'cleared' });
+          return { accepted: true };
         } catch (err) {
           log.warn('/goal clearGoal failed', err);
           broadcastDesktopCommand({
             ...buildPayload('goal', ctx),
             error: isRemoteUnsupported(err) ? 'remote-unsupported' : 'goal-failed',
           });
+          return { accepted: false };
         }
-        return;
       }
       if (command.action === 'open-dialog') {
         broadcastDesktopCommand({ ...buildPayload('goal', ctx), goalAction: 'open-dialog' });
-        return;
+        return { accepted: true };
       }
       try {
         if (remoteGoal) await remoteGoal.setGoal({ sessionId, objective: arg });
         else await controller!.setGoal({ sessionId, objective: arg });
         broadcastDesktopCommand({ ...buildPayload('goal', ctx), goalAction: 'set' });
+        return { accepted: true };
       } catch (err) {
         log.warn('/goal setGoal failed', err);
         broadcastDesktopCommand({
           ...buildPayload('goal', ctx),
           error: isRemoteUnsupported(err) ? 'remote-unsupported' : 'goal-failed',
         });
+        return { accepted: false };
       }
     },
   });
@@ -407,12 +410,12 @@ export function registerBuiltinDesktopCommands(
       const arg = (ctx.args ?? '').trim();
       if (!arg && !ctx.sessionId) {
         sendDesktopCommandToSender(ctx, { ...buildPayload('learn', ctx), error: 'learn-usage' });
-        return;
+        return { accepted: false };
       }
       const controller = ctx.deviceId ? null : deps.getLearnController();
       if (!ctx.deviceId && !controller) {
         sendDesktopCommandToSender(ctx, { ...buildPayload('learn', ctx), error: 'learn-failed' });
-        return;
+        return { accepted: false };
       }
       const hubMatch = /^hub:(?:(market|team):)?([a-z0-9][a-z0-9-]*)\s*/.exec(arg);
       const req = hubMatch
@@ -433,6 +436,7 @@ export function registerBuiltinDesktopCommands(
           ? ((await deps.remoteInvoke(ctx.deviceId, 'learn:start', [req])) as { runId: string })
           : await controller!.startLearn(req);
         sendDesktopCommandToSender(ctx, { ...buildPayload('learn', ctx), learnRunId: runId });
+        return { accepted: true };
       } catch (err) {
         const code = extractErrorCode(err);
         log.warn('/learn startLearn failed', err);
@@ -445,6 +449,7 @@ export function registerBuiltinDesktopCommands(
                 ? 'remote-unsupported'
                 : 'learn-failed',
         });
+        return { accepted: false };
       }
     },
   });
