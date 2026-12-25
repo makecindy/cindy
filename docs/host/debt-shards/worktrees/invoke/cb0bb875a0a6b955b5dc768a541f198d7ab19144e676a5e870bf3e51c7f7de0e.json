@@ -1,0 +1,6 @@
+{
+  "kind": "invoke",
+  "channel": "worktree:dependencies:control",
+  "row": "| `worktree:dependencies:control` | invoke | contract | — | 0 | `worktree/index.ts` 等 2 个文件 |",
+  "retiredDebt": false
+}

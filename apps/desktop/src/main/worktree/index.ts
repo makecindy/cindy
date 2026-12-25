@@ -1,4 +1,6 @@
 import { readSessionWorktreeSize } from './sessionWorktreeSizeCore.js';
+import { controlWorktreeDependencies, readWorktreeDependencyStatus } from './dependencyPrepCore.js';
+import { parseWorktreeDependencyControl, WORKTREE_DEPENDENCY_CHANNELS } from '../../shared/worktreeDependencies.js';
 import { checkoutAdvice } from './checkoutAdviceCore.js';
 import { createWorktreeCreateProgressEmitter } from './createProgressThrottleCore.js';
 import path from 'node:path';
@@ -296,6 +298,20 @@ export function registerWorktreeIpc(
       refreshDefaultSource: !context || isDesktopPlatform(context.controllerPlatform),
       ...(onProgress ? { onProgress } : {}),
     }).then(withTemporaryLocation);
+  });
+
+  ipcMain.handle(WORKTREE_DEPENDENCY_CHANNELS.STATUS, (event, sessionId: unknown) => {
+    if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Dependency preparation is local only');
+    assertTrustedAppRendererEvent(event);
+    return readWorktreeDependencyStatus(requireString(sessionId, 'sessionId'));
+  });
+
+  ipcMain.handle(WORKTREE_DEPENDENCY_CHANNELS.CONTROL, (event, input: unknown) => {
+    if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Dependency preparation is local only');
+    assertTrustedAppRendererEvent(event);
+    const request = parseWorktreeDependencyControl(input);
+    if (!request) throwIpcError('INVALID_PARAMS', 'Invalid dependency preparation request');
+    return controlWorktreeDependencies(request);
   });
 
   ipcMain.handle('worktree:detect-cwd', async (_e, req: DetectCwdReq) => {

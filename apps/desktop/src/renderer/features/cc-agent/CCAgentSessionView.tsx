@@ -289,6 +289,7 @@ import { refreshPendingAlerts, useInterruptedAskClientId } from '@/hooks/usePend
 import { CredentialSwitchWaitBanner } from '@/components/chat/CredentialSwitchWaitBanner';
 import { UpgradeBanner } from '@/components/chat/UpgradeBanner';
 import { WorktreeCheckoutNotice } from '@/components/chat/WorktreeCheckoutNotice';
+import { WorktreeDependenciesBanner } from '@/components/chat/WorktreeDependenciesBanner';
 import { WorktreeRestoreBanner } from '@/components/chat/WorktreeRestoreBanner';
 import { TaskMoveBanner } from './TaskMoveBanner';
 import { ConnectProviderBanner } from '@/components/onboarding/ConnectProviderBanner';
@@ -7739,6 +7740,10 @@ function CCAgentSessionContent({
 
             {viewVisible && !readOnly && sessionId && localTaskComposer && !session?.agentDeviceId && (
               <WorktreeCheckoutNotice sessionId={sessionId} style={{ width: inputWidth }} />
+            )}
+
+            {viewVisible && !readOnly && sessionId && localTaskComposer && !session?.agentDeviceId && (
+              <WorktreeDependenciesBanner sessionId={sessionId} style={{ width: inputWidth }} />
             )}
 
             {viewVisible && !readOnly && sessionId && rightSidebarDeviceLinkDeviceId !== undefined && !isStreaming && !agentStatus.isRunning && (

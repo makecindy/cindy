@@ -20,6 +20,15 @@ A session can run inside its own **git worktree** — a separate working copy of
 - The name is random by default (like `brave-turing`). Turn on **Settings → Personalization → Tips → Name worktrees with a model** to have the auxiliary models name each new worktree after the session's first message instead (like `fix-login-timeout`, lowercase English, at most 20 characters). If naming fails or takes more than a few seconds, the random name is used. Existing worktrees keep their names.
 - Untracked local files (such as `.env`) aren't in a new worktree by default. List them in a `.worktreeinclude` file (`.gitignore` syntax) at the repo root and Cindy copies matching untracked files into each new worktree.
 
+**Dependencies:**
+
+- `node_modules` is never copied from or shared with the main checkout. When a new worktree has a root `package.json` and a lockfile (pnpm, npm, Yarn, or Bun), Cindy can install dependencies there in the background. The session doesn't wait for it.
+- Nothing runs without the user's approval. The first time for a project, a card above the input shows the exact command and the project's install scripts, with **Allow and set up** and **Not this time**.
+- The approval is stored only on this computer, for the current account and that project. Later worktrees with the same command, lockfile, package manager configuration, install scripts, and files those scripts call directly are set up automatically. If any of these change, Cindy asks again. Files loaded indirectly by those files aren't checked.
+- The card shows progress and **Cancel**. If setup fails or is canceled, the worktree stays and the session can continue; **Retry** runs it again.
+- The approval card appears only on the computer that holds the worktree. Automations and sessions started from a phone or chat use an existing approval; without one they simply continue without installing.
+- No card appears if there are lockfiles for several package managers and `packageManager` in `package.json` doesn't name one, if `node_modules` isn't ignored by Git, if dependencies already exist, or for sparse or Multibox worktrees.
+
 **Lifecycle:**
 
 - The worktree survives app restarts, `/clear`, and reconnecting.

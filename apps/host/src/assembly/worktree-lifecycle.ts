@@ -14,7 +14,10 @@ export const worktreeLifecycleFamily = {
   family: 'worktree-lifecycle',
   resultFields: WORKTREE_LIFECYCLE_RESULT_FIELDS,
   bind: ctx => worktreeLifecycleIpcBindings({ writes: ctx.worktreeWrites }),
-  replyChannels: ['worktree:create', 'worktree:cancel-precreated', 'worktree:discard-precreated'],
+  replyChannels: [
+    'worktree:create', 'worktree:cancel-precreated', 'worktree:dependencies:control', 'worktree:dependencies:status',
+    'worktree:discard-precreated',
+  ],
   replyScope: () => captureReplyIdentity(getCurrentDbClientSnapshot),
 } satisfies HostFamilyAssembly;
 

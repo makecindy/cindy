@@ -65,6 +65,8 @@ sources:
   - "apps/desktop/src/main/task-migration/service.ts"
   - "apps/desktop/src/renderer/components/chat/errorReasonI18n.ts"
   - "apps/desktop/src/main/task-migration/moveBindings.ts"
+  - "apps/desktop/src/renderer/components/chat/WorktreeDependenciesBanner.tsx"
+  - "apps/desktop/src/main/worktree/dependencyPrepCore.ts"
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "apps/desktop/help-knowledge/voice-input.md"
@@ -127,6 +129,16 @@ verifiedRevision: 1f5c4c3a79f0886b5f9fc1d3f6d1957f62e98368
 在派活的电脑上打开 **设置 → 通用 → 协同 → 远程 Worker 默认模型**，可以在同一个选择器里选模型和推理强度。以后从这台电脑派到其他电脑的新 Worker 默认使用这个组合，Cindy 帮你派活时也一样。运行 Worker 的电脑会选择供应商。已有任务保持原样，单次派活时也可以另选模型。选回 **自动选择** 即可取消这个默认值。
 
 手机新建任务时，如果提示目标电脑没有可用引擎，请在提示中的电脑上安装引擎，重启 Cindy，再点任务里的 **重试**。如果已经返回首页，重新打开 **新建任务**，核对保留的原文和目标电脑后点发送。
+
+### 自动准备依赖
+
+新的独立副本不会复制或共享主目录里的 `node_modules`。项目根目录有 `package.json` 和 pnpm、npm、Yarn 或 Bun 的锁文件时，Cindy 可以在后台安装依赖，任务不用等它完成。
+
+第一次为某个项目准备依赖前，输入框上方会显示要运行的命令和项目安装脚本。点 **允许并准备** 后才会运行；点 **这次不用** 则跳过。允许的记录只保存在这台电脑的当前账号下。之后的副本如果命令、锁文件、包管理器配置、安装脚本和脚本直接调用的文件都没变，会自动准备；有变化就再次询问。这些文件再引用的其他文件不在检查范围内。
+
+准备过程中可以点 **取消**。失败或取消后，副本会保留，任务可以继续，也可以点 **重试**。自动化任务和从手机、聊天发起的任务只会使用已有的允许记录；没有记录时不安装，直接继续。
+
+有多种包管理器的锁文件，且 `package.json` 没有用 `packageManager` 指明时，Cindy 不会猜测。使用稀疏检出配置的副本也不会自动准备。
 
 ## 在飞书等聊天中继续项目任务
 
