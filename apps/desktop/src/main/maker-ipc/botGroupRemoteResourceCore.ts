@@ -548,7 +548,7 @@ export function createBotGroupRemoteResourceProvider(
       const actionId = request.actionId as BotGroupRemoteActionId;
       const readOnlyAction = [
         'create', 'update', 'set-members', 'add-member', 'remove-member', 'delete', 'dissolve', 'leave',
-        'read', 'readers', 'notifications',
+        'read', 'readers', 'notifications', 'lockTopic',
       ].includes(actionId);
       const assertExecution = () => {
         if (!readOnlyAction && ports.executionAvailable === false && !executionNegotiated(request.client))

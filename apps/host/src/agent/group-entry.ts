@@ -246,6 +246,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
   };
   const historyWriter = new AsyncLocalStorage<() => boolean>();
   let historyStore: HostGroupHistoryStore | undefined;
+  const roomChatModes = new Map<string, Room['chat_mode']>();
   function loseRoom(actor: string, room: string, departed: boolean) {
     receipts.forget(room);
     const active = followedHistory(actor);
@@ -468,6 +469,8 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     const projection = createChatGroupProjection({
       selfId: () => self, selfDeviceId: () => selfDeviceId, assistantActorId: () => assistant,
       canChooseAssistantComputer: () => me.capabilities?.groupAssistantDevice === 1, botId,
+      supportsTopicLock: () => capabilities.supportsTopicLock === true,
+      roomChatMode: roomId => roomChatModes.get(roomId),
       localBot: actorId => profiles.get(botId(actorId) ?? ''),
       actorHome: actorId => directory.get(actorId)?.homeDeviceId,
       attachmentName: block => chatAttachmentName(block, ports.untitledAttachment ?? (() => 'Attachment')),
@@ -700,6 +703,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     const cacheGeneration = roomCache ? (value as Snapshot & { cacheGeneration?: string }).cacheGeneration : undefined;
     const { projection } = person;
     const s = projection.shownSnapshot(value);
+    roomChatModes.set(id, s.room.chat_mode);
     window.observe?.(!departedSnapshot(value, person.self));
     const assistantDevice = s.room.assistant_device_id ?? null;
     const limit = window.limit ?? MAX_MESSAGES;
@@ -1363,6 +1367,10 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
             await operations.manage(id, action);
             emitChanged(id);
             break;
+          case 'lockTopic':
+            await operations.manage(id, action);
+            emitChanged(id);
+            break;
           case 'listJoinRequests': {
             const listed = await operations.manage(id, action) as { joinRequests?: import('@cindy/maker-shared/botGroupChat').ChatJoinRequestPage };
             return listed.joinRequests ? { joinRequests: listed.joinRequests } : {};
@@ -1549,6 +1557,7 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
     },
     executionAvailable: false,
     hostExecutionReady: () => execution?.current() === true,
+    topicLockManagement: true,
   });
   const sendMessage = (input: unknown, origin?: { controllerDeviceId?: string }) => {
     if (!service.sendMessage) throw new Error('CHAT_UNAVAILABLE');
