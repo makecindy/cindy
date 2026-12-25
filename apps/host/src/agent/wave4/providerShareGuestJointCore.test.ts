@@ -249,6 +249,19 @@ test('single subscription on repeated start/sync, deduplicated same-region and c
   assert.equal(h.detachCount, 2);
 });
 
+test('wrapped cross-region client omits optional link methods the underlying client does not provide', () => {
+  const h = createHarness();
+  const rawClient = createFakeClient();
+  const wrapped = h.core.wrapCrossRegionClient(rawClient);
+  for (const name of ['connectNow', 'getConnectionEpoch', 'getPeerLinkGeneration', 'isOutboundExplicitlyClosed', 'onStatusChange']) {
+    assert.equal(Object.hasOwn(wrapped, name), false, `${name} must stay absent when the underlying client omits it`);
+  }
+  assert.equal(wrapped.getStatus(), 'online');
+  assert.equal(wrapped.isLinkReady('peer'), true);
+  assert.equal(wrapped.needsLinkRecovery('peer'), false);
+  assert.equal(wrapped.hasOfflineDirectPath('peer'), false);
+});
+
 test('stale pinned guestEvents, hold, write-loss, and owner switch block old callbacks while new owner works normally', async () => {
   const h = createHarness();
   assert.equal(await h.core.start(), true);

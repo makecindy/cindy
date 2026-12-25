@@ -253,7 +253,7 @@ export function createHostShareGuestJointCore<TTarget extends ShareCatalogWiring
       isLinkReady: dst => client.isLinkReady(dst),
       needsLinkRecovery: dst => client.needsLinkRecovery(dst),
       hasOfflineDirectPath: dst => client.hasOfflineDirectPath(dst),
-      waitUntilOnline: timeoutMs => client.waitUntilOnline(timeoutMs),
+      waitUntilOnline: (timeoutMs, signal) => client.waitUntilOnline(timeoutMs, signal),
       openLink: (dst, payload, timeoutMs, options) => client.openLink(dst, payload, timeoutMs, options),
       invoke: (dst, payload, timeoutMs, options) => client.invoke(dst, payload, timeoutMs, options),
     };
