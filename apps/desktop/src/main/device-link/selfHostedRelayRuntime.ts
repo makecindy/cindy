@@ -639,19 +639,24 @@ export async function resumeSelfHostedRelayHost(handoverId: string): Promise<'re
   const resumed = relayHandover.resume(handoverId);
   if (resumed !== 'resumed') return resumed;
   const watched = pendingReturn === handoverId && hostHandoverOwner ? { owner: hostHandoverOwner, handoverId } : null;
+  const boundaryPending = isAppSessionBoundaryPending();
   stopWatchingReturn();
   hostRunnerEpoch += 1;
   hostHandoverOwner = null;
   hostRunner.resume();
-  try {
-    await ensureHost();
-  } catch (error) {
-    if (error instanceof RelayOperationExpired && watched && relayAlive(relayLife) &&
-        getActiveAppSession().dataOwnerId === watched.owner && relayHandover.awaitingReturn() === handoverId) {
+  const restoreWatched = () => {
+    if (watched && relayAlive(relayLife) && getActiveAppSession().dataOwnerId === watched.owner &&
+        relayHandover.awaitingReturn() === handoverId) {
       hostHandoverOwner = watched.owner;
       pendingReturn = handoverId;
       rearmReturn();
     }
+  };
+  try {
+    await ensureHost();
+    if (boundaryPending || isAppSessionBoundaryPending()) restoreWatched();
+  } catch (error) {
+    if (error instanceof RelayOperationExpired) restoreWatched();
     throw error;
   }
   return resumed;

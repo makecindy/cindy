@@ -272,7 +272,7 @@ import { createJoinRequest, createTenantJoinRequest, generateIdentity } from '@c
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { nodeRelayAuthCrypto } from '@cindy/device-link/node-relay-crypto';
 import {
-  agentNetSwitchRemoteHandler, getState, handOverSelfHostedRelayHost, notifyRelayAccountPreferenceChanged, registerSelfHostedRelayIpc,
+  agentNetSwitchRemoteHandler, getState, handOverSelfHostedRelayHost, notifyRelayAccountPreferenceChanged, reclaimSelfHostedRelayHost, registerSelfHostedRelayIpc,
   resumeSelfHostedRelayHost, setSelfHostedRelayHostRoute,
 } from '../selfHostedRelayRuntime';
 import { ensureOwnerAgentNetBootstrap } from '../agentNetRuntime.js';
@@ -2266,6 +2266,33 @@ it('resumes once when a rolled back session boundary interrupts the start of the
   handoverChanged();
   await vi.advanceTimersByTimeAsync(5_000);
   expect(h.startServer.mock.calls.length - calls).toBe(1);
+  await command({ type: 'disable-host' });
+});
+
+it('resumes once when a concurrent reclaim reaches a returned relay while the session boundary is still pending', async () => {
+  const { calls, proof } = await releasedToHost();
+  const gate = deferred<{ port: number; close: () => Promise<void> }>();
+  h.startServer.mockReturnValueOnce(gate.promise);
+  hostReturns();
+  h.relayLock.held = false;
+  handoverChanged();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(h.startServer).toHaveBeenCalledTimes(calls + 1);
+  const reclaiming = reclaimSelfHostedRelayHost(proof.handoverId);
+  h.boundaryPending = true;
+  h.invalidated();
+  gate.resolve({ port: 47820, close: vi.fn(async () => {}) });
+  expect(await reclaiming).toBe('resumed');
+  await vi.advanceTimersByTimeAsync(0);
+  expect({ starts: h.startServer.mock.calls.length - calls, running: getState().host.running, phase: handoverPhase(), watching: h.watchers.size })
+    .toEqual({ starts: 1, running: false, phase: 'returned', watching: 0 });
+  sessionStable();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect({ starts: h.startServer.mock.calls.length - calls, running: getState().host.running, phase: handoverPhase(), watching: h.watchers.size })
+    .toEqual({ starts: 2, running: true, phase: 'none', watching: 0 });
+  handoverChanged();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(h.startServer.mock.calls.length - calls).toBe(2);
   await command({ type: 'disable-host' });
 });
 
