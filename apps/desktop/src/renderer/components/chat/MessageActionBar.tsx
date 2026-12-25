@@ -66,7 +66,7 @@ interface MessageActionBarProps {
   onFork?: (options?: ForkAtMessageRunOptions) => Promise<void>;
   onAddToChat?: () => void;
   onShareAsImage?: () => void;
-  replyAction?: { onClick: () => void; label: string; count?: number };
+  replyAction?: { inline?: boolean; onClick: () => void; label: string; count?: number };
   quoteAction?: { onClick: () => void; label: string };
   menuActions?: Array<{ key: string; label: string; icon: ReactNode; onSelect: () => void; disabled?: boolean }>;
   reactionAction?: { label: string; open: boolean; onOpenChange: (open: boolean) => void; onCloseAutoFocus?: (event: Event) => void; disabled?: boolean; content: ReactNode };
@@ -142,6 +142,7 @@ export function MessageActionBar({
   const [forkTipHovered, setForkTipHovered] = useState(false);
   const [menuActionPending, setMenuActionPending] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [foldedSecondary, setFoldedSecondary] = useState(false);
   const menuInteractionFromPointerRef = useRef(false);
   const inFlight = forking || menuActionPending || rewindInFlight;
   const moreInFlight = menuActionPending || rewindInFlight;
@@ -328,12 +329,13 @@ export function MessageActionBar({
     </Tooltip.Root>
   );
 
-  const inlineReplyAction = companionFooter ? undefined : replyAction;
+  const inlineReplyAction = companionFooter && !replyAction?.inline ? undefined : replyAction;
   const replyBtn = (inlineReplyAction || (simplifiedBotConversation && onAddToChat)) && (
     <Tooltip.Root key="reply">
       <Tooltip.Trigger asChild>
         <button
           type="button"
+          data-chat-toolbar-secondary={compact ? '' : undefined}
           onClick={(event) => {
             event.stopPropagation();
             (inlineReplyAction?.onClick ?? onAddToChat)?.();
@@ -356,6 +358,7 @@ export function MessageActionBar({
       <Tooltip.Trigger asChild>
         <button
           type="button"
+          data-chat-toolbar-secondary={compact ? '' : undefined}
           onClick={(event) => {
             event.stopPropagation();
             onAddToChat();
@@ -375,6 +378,7 @@ export function MessageActionBar({
     <Tip key="quote" text={quoteAction.label}>
       <button
         type="button"
+        data-chat-toolbar-secondary={compact ? '' : undefined}
         onClick={(event) => {
           event.stopPropagation();
           quoteAction.onClick();
@@ -570,13 +574,36 @@ export function MessageActionBar({
     </Tooltip.Root>
   );
 
+  const canReadAloud = readAloudMessage && readAloud?.available
+    && readAloud.sessionId === readAloudMessage.sessionId && readAloud.canRead(readAloudMessage.text);
+  const reading = canReadAloud && readAloud.messageId === readAloudMessage.messageId;
+  const readAloudLabel = t(reading ? 'bots.voiceMode.stopReadAloud' : 'bots.voiceMode.readAloud');
+  const foldedQuoteAction = compact && foldedSecondary
+    ? quoteAction ?? (simplifiedBotConversation && onAddToChat
+      ? { onClick: onAddToChat, label: t('chat.messageActionBar.reply') }
+      : undefined)
+    : undefined;
+  const foldedReplyAction = compact && foldedSecondary ? inlineReplyAction : undefined;
+  const foldedReadAloud = Boolean(compact && foldedSecondary && canReadAloud);
+  const hasFoldedSecondaryMenuItems = Boolean(foldedQuoteAction || foldedReplyAction || foldedReadAloud);
+
   const canRewind = Boolean(onRewind);
   const onEditInMenu = editInMenu ? onEdit : undefined;
   const addToChatInMenu = simplifiedBotConversation ? undefined : onAddToChat;
   const moreTriggerRef = useRef<HTMLButtonElement>(null);
   const pendingTopicRef = useRef(false);
   const moreMenu = (compact || companionFooter || addToChatInMenu || menuActions?.length || copyLinkText || onEditInMenu || canRewind || onDelete || pluginMenuEntries.length > 0) && (
-    <DropdownMenu key="more" open={menuOpen} onOpenChange={setMenuOpen}>
+    <DropdownMenu
+      key="more"
+      open={menuOpen}
+      onOpenChange={(next) => {
+        if (next && compact) {
+          const secondary = barRootRef.current?.querySelectorAll<HTMLElement>('[data-chat-toolbar-secondary]');
+          setFoldedSecondary(Boolean(secondary?.length && [...secondary].some((el) => getComputedStyle(el).display === 'none')));
+        }
+        setMenuOpen(next);
+      }}
+    >
       <DropdownMenuTrigger asChild>
         <Tip text={t('chat.messageActionBar.moreActions')}>
           <button
@@ -627,6 +654,46 @@ export function MessageActionBar({
         }}
         className="min-w-[184px]"
       >
+        {foldedQuoteAction && (
+          <DropdownMenuItem
+            disabled={inFlight}
+            onSelect={(event) => {
+              event.stopPropagation();
+              foldedQuoteAction.onClick();
+            }}
+            className={MENU_ITEM_CLASS}
+          >
+            <ChatReplyIcon size={14} strokeWidth={2} className="shrink-0" />
+            {foldedQuoteAction.label}
+          </DropdownMenuItem>
+        )}
+        {foldedReplyAction && (
+          <DropdownMenuItem
+            disabled={inFlight}
+            onSelect={(event) => {
+              event.stopPropagation();
+              pendingTopicRef.current = true;
+            }}
+            className={MENU_ITEM_CLASS}
+          >
+            <MessagesSquare size={14} strokeWidth={2} className="shrink-0" />
+            {foldedReplyAction.label}
+          </DropdownMenuItem>
+        )}
+        {foldedReadAloud && readAloudMessage && readAloud && (
+          <DropdownMenuItem
+            disabled={readAloud.disabled && !reading}
+            onSelect={(event) => {
+              event.stopPropagation();
+              readAloud.toggle(readAloudMessage.messageId, readAloudMessage.text);
+            }}
+            className={MENU_ITEM_CLASS}
+          >
+            {reading ? <Square size={14} strokeWidth={2} className="shrink-0" /> : <Volume2 size={14} strokeWidth={2} className="shrink-0" />}
+            {readAloudLabel}
+          </DropdownMenuItem>
+        )}
+        {hasFoldedSecondaryMenuItems && <DropdownMenuSeparator />}
         {compact && (
           <DropdownMenuItem
             onSelect={(event) => {
@@ -761,15 +828,12 @@ export function MessageActionBar({
     </DropdownMenu>
   );
 
-  const canReadAloud = readAloudMessage && readAloud?.available
-    && readAloud.sessionId === readAloudMessage.sessionId && readAloud.canRead(readAloudMessage.text);
-  const reading = canReadAloud && readAloud.messageId === readAloudMessage.messageId;
-  const readAloudLabel = t(reading ? 'bots.voiceMode.stopReadAloud' : 'bots.voiceMode.readAloud');
   const readAloudBtn = canReadAloud && (
     <Tooltip.Root key="read-aloud">
       <Tooltip.Trigger asChild>
         <button
           type="button"
+          data-chat-toolbar-secondary={compact ? '' : undefined}
           className={actionButtonClass}
           aria-label={readAloudLabel}
           aria-pressed={Boolean(reading)}
@@ -796,7 +860,7 @@ export function MessageActionBar({
   );
 
   const items = companionFooter
-    ? [copyBtn, quoteBtn || replyBtn, readAloudBtn, editBtn, moreMenu]
+    ? [copyBtn, quoteBtn || botReplyBtn, replyBtn, readAloudBtn, editBtn, moreMenu]
     : compact
     ? align === 'left' ? [quoteBtn || botReplyBtn, replyBtn, readAloudBtn, reactionBtn, editBtn, moreMenu] : [moreMenu, editBtn, reactionBtn, readAloudBtn, replyBtn, quoteBtn || botReplyBtn]
     : align === 'left'

@@ -36,16 +36,21 @@ import {
 export const POST_UNLOCK_CAPTURE_SETTLE_MS = 750;
 const RECENT_UNLOCK_WINDOW_MS = 2500;
 const MAC_VIDEO_STARTUP_MS = 2500;
+const WINDOWS_CAPTURE_PASSTHROUGH_ERRORS = new Set([
+  'DESKTOP_AUDIO_UNAVAILABLE',
+  'DESKTOP_DISPLAY_MISSING',
+  'DESKTOP_LEASE_EXPIRED',
+  'DESKTOP_VIDEO_STOPPED',
+]);
 
 function nativeDesktopIceServers(config: DesktopVideoIceConfig, region?: string, route?: Parameters<typeof selectDesktopAnswerIce>[2]) {
   const { iceServers, iceTransportPolicy } = selectDesktopAnswerIce(config, region, route);
   const compatible = iceServers.flatMap((server) => {
-    const urls = server.urls.filter((url) => url.startsWith('stun:') ||
-      (url.startsWith('turn:') && !url.endsWith('?transport=tcp')));
+    const urls = server.urls.filter((url) => /^(?:stun|turns?):/.test(url));
     return urls.length ? [{ ...server, urls }] : [];
   });
   const relayOnly = route === 'relay' || iceTransportPolicy === 'relay';
-  if (relayOnly && !compatible.some(server => server.urls.some(url => url.startsWith('turn:')))) {
+  if (relayOnly && !compatible.some(server => server.urls.some(url => /^turns?:/.test(url)))) {
     throw new Error('DESKTOP_RELAY_UNAVAILABLE');
   }
   return { iceServers: compatible.length ? compatible : desktopStunServers(), relayOnly };
@@ -69,6 +74,10 @@ export interface PlatformDesktopAdapter {
   privacy?: SessionPrivacy;
   clipboard?: StandbyClipboard;
   canCapture?: () => Promise<boolean>;
+  readLockState?: () => Promise<'locked' | 'unlocked' | 'unavailable'>;
+  lockState?: () => Promise<'locked' | 'unlocked' | 'unavailable'>;
+  lockScreenServiceReady?: () => Promise<boolean>;
+  windowsSupport?: () => Promise<'ready' | 'missing' | 'installRequired' | 'unavailable'>;
   hostMute?: {
     available(): Promise<boolean>;
     set(enabled: boolean): Promise<void>;
@@ -210,11 +219,14 @@ export class RemoteDesktopService {
           onKeyframeNeeded: (lease) => {
             if (this.controller.hasLease(lease)) this.adapter.requestKeyframe?.(lease);
           },
-          onStopped: (lease) => {
+          onStopped: (lease, reason) => {
             const offer = this.mediaOffers.get(lease);
             if (offer) {
               this.stoppedOffers.set(lease, offer);
               this.retireMedia(offer, false);
+            }
+            if (reason === 'capture-user-stopped') {
+              this.stopLeaseByUser(lease);
             }
           },
           onExit: () => {
@@ -327,8 +339,27 @@ export class RemoteDesktopService {
       },
       frame: async (displayId, cursorOverlay, lease) => {
         if (!this.adapter.readFrame) return null;
-        if (this.adapter.platform !== 'darwin')
-          return this.adapter.readFrame(displayId, cursorOverlay, undefined, lease);
+        if (this.adapter.platform !== 'darwin') {
+          const frameCurrent = () => {
+            if (lease && !this.controller.hasLease(lease)) throw new Error('DESKTOP_LEASE_EXPIRED');
+          };
+          let frame: string | RemoteDesktopCursorFrame | null;
+          try {
+            frame = await this.adapter.readFrame(displayId, cursorOverlay, undefined, lease);
+          } catch (error) {
+            await this.diagnoseWindowsCaptureFailure('frame', error, frameCurrent);
+            throw error;
+          }
+          const empty = frame === null || frame === '' || (typeof frame === 'object' && !frame.jpeg);
+          if (this.adapter.platform === 'win32' && empty) {
+            await this.diagnoseWindowsCaptureFailure(
+              'frame',
+              new Error('DESKTOP_VIDEO_UNAVAILABLE'),
+              frameCurrent,
+            );
+          }
+          return frame;
+        }
         const offer = lease ? this.mediaOffers.get(lease) : undefined;
         if (offer && offer.resumeSnapshotsAt && this.now() < offer.resumeSnapshotsAt) {
           return null;
@@ -397,6 +428,7 @@ export class RemoteDesktopService {
         const offer: MediaOffer = { lease: lease.lease, attemptId };
         this.pendingOffers.set(lease.lease, offer);
         let replacedNativeLease: string | null = null;
+        let capturePhase = false;
         const requireCurrentLease = () => {
           if (!this.controller.hasLease(offer.lease) || this.pendingOffers.get(offer.lease) !== offer ||
             (ice && !this.isAuthorized(ice.peerDeviceId))) {
@@ -427,6 +459,7 @@ export class RemoteDesktopService {
             postUnlockDelayMs: recentlyUnlocked ? POST_UNLOCK_CAPTURE_SETTLE_MS : 0,
             ...(systemAudio ? { systemAudio: true } : {}),
           };
+          capturePhase = true;
           const videoSource = this.adapter.resolveVideoSource
             ? await this.adapter.resolveVideoSource(lease, settings, videoContext)
             : { kind: 'external' as const };
@@ -490,6 +523,9 @@ export class RemoteDesktopService {
           this.retireMedia(offer);
           if (replacedNativeLease && replacedNativeLease !== offer.lease && !this.mediaOffers.has(replacedNativeLease)) {
             void this.media.stop(replacedNativeLease).catch(() => {});
+          }
+          if (capturePhase) {
+            await this.diagnoseWindowsCaptureFailure('offer', error, requireCurrentLease);
           }
           throw error;
         } finally {
@@ -727,9 +763,69 @@ export class RemoteDesktopService {
     });
   }
 
+  private async readAdapterLockState(): Promise<'locked' | 'unlocked' | 'unavailable'> {
+    if (this.adapter.platform !== 'win32') return 'unavailable';
+    const read = this.adapter.readLockState ?? this.adapter.lockState;
+    if (read) return read().catch(() => 'unavailable' as const);
+    if (this.credentialProvider) {
+      return this.credentialProvider.readLockState().catch(() => 'unavailable' as const);
+    }
+    return 'unavailable';
+  }
+
+  private async readLockScreenServiceReady(): Promise<boolean> {
+    if (this.adapter.platform !== 'win32') return false;
+    if (this.adapter.lockScreenServiceReady) {
+      return this.adapter.lockScreenServiceReady().catch(() => false);
+    }
+    if (this.adapter.windowsSupport) {
+      return (await this.adapter.windowsSupport().catch(() => 'unavailable' as const)) === 'ready';
+    }
+    if (this.adapter.canCapture) {
+      return this.adapter.canCapture().catch(() => false);
+    }
+    return false;
+  }
+
+  private async diagnoseWindowsCaptureFailure(
+    op: 'offer' | 'frame',
+    error: unknown,
+    ensureCurrent: () => void,
+  ): Promise<void> {
+    if (this.adapter.platform !== 'win32') return;
+    const message = error instanceof Error ? error.message : String(error ?? '');
+    if (
+      message === 'DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED' ||
+      WINDOWS_CAPTURE_PASSTHROUGH_ERRORS.has(message)
+    ) {
+      return;
+    }
+    const lockState = await this.readAdapterLockState();
+    ensureCurrent();
+    if (lockState !== 'locked') return;
+    const serviceReady = await this.readLockScreenServiceReady();
+    ensureCurrent();
+    if (serviceReady) return;
+    console.warn('[cindy-remote-daemon] Windows capture requires lock-screen service on locked desktop', {
+      op,
+      lockState,
+    });
+    throw new Error('DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED');
+  }
+
   private async probePermissions() {
     const [capture, control] = await Promise.all([this.adapter.canCapture?.() ?? true, this.adapter.canControl()]);
-    return { capture, control };
+    if (this.adapter.platform !== 'win32') return { capture, control };
+    const hasLockInfo =
+      typeof this.adapter.readLockState === 'function' ||
+      typeof this.adapter.lockState === 'function' ||
+      typeof this.adapter.lockScreenServiceReady === 'function' ||
+      typeof this.adapter.windowsSupport === 'function' ||
+      Boolean(this.credentialProvider);
+    if (!hasLockInfo) return { capture, control };
+    const lockState = await this.readAdapterLockState();
+    const lockScreenServiceReady = await this.readLockScreenServiceReady();
+    return { capture, control, lockState, lockScreenServiceReady };
   }
 
   hasActiveSession(): boolean {

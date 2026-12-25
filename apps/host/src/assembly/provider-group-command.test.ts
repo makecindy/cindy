@@ -10,6 +10,11 @@ import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { PROVIDER_GROUP_REMOTE_CHANNEL } from '@cindy/device-link';
+import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
+import { manualTimers } from '../test-support/providerGroupManualTimers.ts';
+import { slowFsScaledTimeout } from '../test-support/slow-fs-timeout.ts';
+import type { ProviderGroupBoundTimers } from '../agent/wave4/providerGroup/boundedSourceCore.js';
 import { HOST_IPC_ENTRIES, hostIpcFingerprint, type HostIpcEntry, type HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import type { ProviderView } from '@cindy/model-providers';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
@@ -60,7 +65,7 @@ const refreshQuota = { action: 'account-quota', providerId: 'openai', accountId:
 type QuotaRow = { id: string; identity?: string; usage?: { codex?: { buckets: Record<string, { primary: { usedPercent: number } | null }> } } };
 const quotaOf = (rows: unknown) => Object.fromEntries((rows as QuotaRow[]).map(row => [row.id, row.usage?.codex?.buckets.codex?.primary?.usedPercent ?? null]));
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, options: { boundTimers?: ProviderGroupBoundTimers } = {}) {
   const cleanup = lifoCleanup(t), tmp = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'pg-assembly-')));
   cleanup.after(() => fs.promises.rm(tmp, { recursive: true, force: true }));
   const profile = path.join(tmp, 'CindyHost', resolveHostRegion()), importSource = path.join(tmp, 'empty');
@@ -97,7 +102,7 @@ async function fixture(t: TestContext) {
   } } }));
 
   const state = {
-    writable: true, beforeMutation: () => {}, onSelf: () => {}, locks: [] as boolean[], effects: [] as string[], remote: [] as string[],
+    writable: true, beforeMutation: () => {}, onSelf: () => {}, onInvoke: async (_device: string, _request: Record<string, unknown>): Promise<unknown> => undefined, capsCache: false, locks: [] as boolean[], effects: [] as string[], remote: [] as string[],
     policy: null as HostGroupWriterPolicy | null,
     rows: new Map<string, ProviderGroupSessionRow>(), patches: [] as string[], moves: true, live: true,
     codexReads: [] as string[], codexLocks: [] as boolean[], onCodexRead: (_providerId?: string) => {},
@@ -174,7 +179,10 @@ async function fixture(t: TestContext) {
     publish: channel => state.effects.push(channel), tapBroadcast: channel => state.effects.push('tap ' + channel),
     invokeRemoteAgent: async (device, request) => {
       state.remote.push(device + ' ' + String(request.op));
-      return request.op === 'caps' ? { ok: true, result: { subscriptionFastPolicy: true } }
+      const answer = await state.onInvoke(device, request);
+      if (answer) return answer as never;
+      return request.op === 'caps' ? { ok: true, result: { version: 1, maxRuns: 1, uploadChunkBytes: 1024, maxPayloadBytes: 8192, subscriptionFastPolicy: true,
+        ...(state.capsCache ? { subscriptionFastPolicyCache: true } : {}) } }
         : { ok: true, result: { revision: request.revision, allowFast: request.allowFast } };
     },
     selfDeviceId: () => { state.onSelf(); return 'here'; },
@@ -189,7 +197,7 @@ async function fixture(t: TestContext) {
       } as unknown as HostProviderGroupCommandSources['cutover']['remote'],
     },
   };
-  const command = createHostProviderGroupCommand(sources);
+  const command = createHostProviderGroupCommand({ ...sources, ...(options.boundTimers ? { boundTimers: options.boundTimers } : {}) });
   cleanup.after(() => command.close());
   const route = createHostIpcRoute({
     instanceId: 'host', entries: [entry], readOwnerStamp: owner,
@@ -239,7 +247,7 @@ async function fixture(t: TestContext) {
   const snapshot = () => Object.fromEntries(Object.entries(files).map(([key, file]) => [key, fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null]));
   const usageRows = () => (handle.prepare('SELECT agent_kind FROM account_usage_snapshots ORDER BY agent_kind').all() as { agent_kind: string }[]).map(row => row.agent_kind);
   return {
-    open, state, storage, sources, rebalance, profile, ownerId, files, snapshot, groupsFile, usageRows,
+    open, command, state, storage, sources, rebalance, profile, ownerId, files, snapshot, groupsFile, usageRows,
     hold: () => { held = true; holdGen++; }, unhold: () => { held = false; holdGen++; },
     switchOwner: () => configureHostOwner({ userDataDir: profile, ownerId: 'owner-b', mode: 'cloud' }),
   };
@@ -490,6 +498,111 @@ test('a Desktop process holding the subscription writer keeps fast policy writes
   assert.deepEqual(Object.keys(fast.sources), [JSON.stringify(['here', 'anthropic'])]);
 });
 
+type Fast = { sources?: Record<string, unknown>; outgoing?: Record<string, { targets: Record<string, number>; revision: number; allowFast?: boolean }> };
+const readFast = (f: Awaited<ReturnType<typeof fixture>>) => JSON.parse(f.snapshot().fastPolicy ?? '{}') as Fast;
+const fromPeer = <T>(run: () => Promise<T>) => runDeviceLinkInvokeContext({ channel: PROVIDER_GROUP_REMOTE_CHANNEL, controllerDeviceId: 'desk' }, run);
+function withAnthropicGroup(f: Awaited<ReturnType<typeof fixture>>) {
+  const prefs = JSON.parse(fs.readFileSync(f.groupsFile, 'utf8')) as { groups: Record<string, unknown> };
+  prefs.groups.anthropic = save.config;
+  fs.writeFileSync(f.groupsFile, JSON.stringify(prefs));
+}
+function peerLink(assertCurrent = () => {}) {
+  const stamp = getActiveDataOwnerPushStamp();
+  return { controller: 'desk', owner: { dataOwnerId: stamp.dataOwnerId, ownerGeneration: stamp.ownerGeneration },
+    signal: new AbortController().signal, assertCurrent, assertBeforeCommit: assertCurrent };
+}
+
+test('a linked pick binds the fast policy: a local member lands in the local store, another computer is sent the policy and confirmed', async t => {
+  const f = await fixture(t);
+  withAnthropicGroup(f);
+  await fromPeer(() => f.command.inbound!.bindFastPolicy(peerLink(), { group: 'anthropic', sessionId: 's1', controllerDeviceId: 'desk' }));
+  assert.deepEqual(Object.keys(readFast(f).sources ?? {}), [JSON.stringify(['here', 'anthropic'])]);
+  assert.ok(f.state.effects.includes('fast policy'));
+  await fromPeer(() => f.command.inbound!.bindFastPolicy(peerLink(), { group: 'anthropic', deviceId: 'lab', sessionId: 's2', controllerDeviceId: 'desk' }));
+  const outgoing = readFast(f).outgoing?.anthropic;
+  assert.equal(outgoing?.targets.lab, outgoing?.revision);
+  assert.deepEqual(f.state.remote.filter(call => call.startsWith('lab ')), ['lab caps', 'lab fast-policy']);
+  await assert.rejects(f.command.inbound!.bindFastPolicy(peerLink(), { group: 'anthropic', sessionId: 's3' }), /PERMISSION_DENIED/);
+});
+
+for (const [name, raise] of [
+  ['the requesting computer disconnects', (_f: Awaited<ReturnType<typeof fixture>>, link: { gone: boolean }) => { link.gone = true; }],
+  ['the Host writer is replaced', (f: Awaited<ReturnType<typeof fixture>>) => { f.state.writable = false; }],
+  ['a profile hold starts', (f: Awaited<ReturnType<typeof fixture>>) => f.hold()],
+] as const) {
+  test(`${name} while the policy is sent to another computer: it is not confirmed and the pick does not succeed`, async t => {
+    const f = await fixture(t);
+    withAnthropicGroup(f);
+    const link = { gone: false };
+    f.state.onInvoke = async (_device, request) => { if (request.op === 'fast-policy') raise(f, link); };
+    await assert.rejects(fromPeer(() => f.command.inbound!.bindFastPolicy(
+      peerLink(() => { if (link.gone) throwIpcError('PRECONDITION_FAILED', 'The requesting computer disconnected'); }),
+      { group: 'anthropic', deviceId: 'lab', sessionId: 's1' })));
+    const outgoing = readFast(f).outgoing?.anthropic;
+    assert.notEqual(outgoing?.targets.lab ?? -1, outgoing?.revision ?? -2);
+  });
+}
+
+test('sending the policy to another computer holds no writer lock: a computer picking back meanwhile still binds', async t => {
+  const f = await fixture(t);
+  withAnthropicGroup(f);
+  const sending = Promise.withResolvers<void>(), reply = Promise.withResolvers<void>();
+  f.state.onInvoke = async (device, request) => {
+    if (device === 'lab' && request.op === 'fast-policy') { sending.resolve(); await reply.promise; }
+  };
+  try {
+    const outward = fromPeer(() => f.command.inbound!.bindFastPolicy(peerLink(), { group: 'anthropic', deviceId: 'lab', sessionId: 's1' }));
+    await sending.promise;
+    const pickBack = fromPeer(() => f.command.inbound!.bindFastPolicy(peerLink(), { group: 'anthropic', sessionId: 's2', controllerDeviceId: 'desk' }))
+      .then(() => 'bound' as const);
+    let timer: NodeJS.Timeout | undefined;
+    const limit = new Promise<'still waiting'>(resolve => {
+      timer = setTimeout(resolve, slowFsScaledTimeout(10_000, 'a pick back binding while the outgoing send waits for its reply'), 'still waiting');
+    });
+    const first = await Promise.race([pickBack, limit]).finally(() => clearTimeout(timer));
+    assert.equal(first, 'bound', 'the pick back waited for the outgoing send');
+    assert.deepEqual(Object.keys(readFast(f).sources ?? {}), [JSON.stringify(['here', 'anthropic'])]);
+    reply.resolve();
+    await outward;
+    const outgoing = readFast(f).outgoing?.anthropic;
+    assert.equal(outgoing?.targets.lab, outgoing?.revision);
+  } finally {
+    reply.resolve();
+  }
+});
+
+test('a task dispatched to another computer binds the fast policy through the same writer and is refused after a hold', async t => {
+  const f = await fixture(t);
+  withAnthropicGroup(f);
+  const source = { signal: new AbortController().signal, assertCurrent() {} };
+  await f.command.dispatchFastPolicy!({ group: 'anthropic', deviceId: 'lab', sessionId: 's1' }, source);
+  const outgoing = readFast(f).outgoing?.anthropic;
+  assert.equal(outgoing?.targets.lab, outgoing?.revision);
+  f.hold();
+  await assert.rejects(f.command.dispatchFastPolicy!({ group: 'anthropic', deviceId: 'lab', sessionId: 's2' }, source));
+});
+
+test('a fast policy bind stuck on the other computer gives up at the next recheck after a hold, so the owner bundle still closes', async t => {
+  const clock = manualTimers();
+  const f = await fixture(t, { boundTimers: clock.timers });
+  withAnthropicGroup(f);
+  const reached = Promise.withResolvers<void>(), never = Promise.withResolvers<void>();
+  f.state.onInvoke = async (_device, request) => {
+    if (request.op === 'fast-policy') { reached.resolve(); await never.promise; }
+    return undefined;
+  };
+  const binding = f.command.dispatchFastPolicy!({ group: 'anthropic', deviceId: 'lab', sessionId: 's1' },
+    { signal: new AbortController().signal, assertCurrent() {} });
+  await reached.promise;
+  f.hold();
+  clock.fire(1_000);
+  await assert.rejects(binding);
+  await f.command.close();
+  const outgoing = readFast(f).outgoing?.anthropic;
+  assert.notEqual(outgoing?.targets.lab ?? -1, outgoing?.revision ?? -2);
+  never.resolve();
+});
+
 test('the provider group command assembly stays dormant until the cutover package', () => {
   assert.equal(HOST_IPC_ENTRIES.some(item => item.channel === PROVIDER_GROUP_COMMAND_CHANNEL), false);
   const hostSrc = path.join(import.meta.dirname, '..');
@@ -505,13 +618,17 @@ test('the provider group command assembly stays dormant until the cutover packag
     path.join('agent', 'wave4', 'providerGroup', 'ownerLoadCore.ts'),
     path.join('agent', 'wave4', 'providerGroup', 'schedulingCore.ts'),
     path.join('assembly', 'provider-group-scheduling.ts'),
+    path.join('agent', 'wave4', 'providerGroup', 'executionCore.ts'),
+    path.join('agent', 'wave4', 'providerGroup', 'rebalanceMoveCore.ts'),
+    path.join('agent', 'wave4', 'providerGroup', 'deviceDispatchCore.ts'),
+    path.join('assembly', 'provider-group-device-dispatch.ts'),
   ];
   const users = fs.readdirSync(hostSrc, { recursive: true }).map(String)
     .filter(file => /\.(m?[jt]s)$/.test(file) && !/\.test\.m?[jt]s$/.test(file) && !file.startsWith('test-support'))
     .filter(file => !dormant.includes(file))
     .filter(file => {
-      const text = fs.readFileSync(path.join(hostSrc, file), 'utf8');
-      return /(provider-group-command|provider-group-wiring|provider-group-inputs|provider-group-scheduling|hostRuntimeCore|hostOwnerCore|rebalanceCore|quotaRefreshCore|hostInputsCore|ownerLoadCore|schedulingCore)(\.[jt]s)?['"]|createHostProviderGroupCommand|wireProviderGroup\b|createProviderGroupHostInputs|hostProviderGroupInputs\b|hostProviderGroupScheduling\b|createProviderGroupScheduling\b|createProviderGroupLocalLoad\b|createProviderGroupRebalanceEligibility\b/.test(text);
+      const text = fs.readFileSync(path.join(hostSrc, file), 'utf8').replace(/^import type [^;]+;$/gm, '');
+      return /(provider-group-command|provider-group-wiring|provider-group-inputs|provider-group-scheduling|hostRuntimeCore|hostOwnerCore|rebalanceCore|quotaRefreshCore|hostInputsCore|ownerLoadCore|schedulingCore|executionCore|rebalanceMoveCore)(\.[jt]s)?['"]|createHostProviderGroupCommand|wireProviderGroup\b|createProviderGroupHostInputs|hostProviderGroupInputs\b|hostProviderGroupScheduling\b|createProviderGroupScheduling\b|createProviderGroupLocalLoad\b|createProviderGroupRebalanceEligibility\b|createProviderExecutionCore\b|moveForRebalance\b/.test(text);
     });
   assert.deepEqual(users, []);
 });

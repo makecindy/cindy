@@ -32,6 +32,7 @@
   "usageOther": "其他",
   "usageTitle": "用量概覽",
   "usageAutomatic": "自動",
+  "usageAutomaticAway": "暫時連不上 {{name}}",
   "usageAllComputers": "全部電腦",
   "usageAllWaitingNotice": "尚未同步：{{names}}",
   "usageAllOutdatedNotice": "需更新 Cindy：{{names}}",
@@ -207,8 +208,36 @@
         "proxyUpdateRequired": "請先升級同一區域網路內上線電腦的 Cindy，再使用區域網路遠端喚醒。",
         "rateLimited": "操作過於頻繁，請稍後再試。",
         "noLanProxy": "目前同一區域網路內沒有可用的上線 Cindy 電腦可喚醒此裝置。",
-        "failed": "無法喚醒「{{name}}」。"
-      }
+        "failed": "無法喚醒「{{name}}」。",
+        "sent": "已向「{{name}}」傳送喚醒封包，正在等待上線…",
+        "timeout": "等待逾時，「{{name}}」仍未上線。它可能已關機、未開啟網路喚醒，或 {{appName}} 未隨系統啟動。",
+        "powerDisabled": "「{{name}}」未開啟允許遠端休眠、重新啟動與關機。",
+        "powerUpdateRequired": "請先更新「{{name}}」上的 {{appName}}，再使用遠端休眠、重新啟動與關機。",
+        "sleepSent": "已向「{{name}}」傳送休眠指令。",
+        "sleepFailed": "無法讓「{{name}}」進入休眠。",
+        "restartSent": "已向「{{name}}」傳送重新啟動指令。",
+        "restartFailed": "未能重新啟動「{{name}}」。",
+        "shutdownSent": "已向「{{name}}」傳送關機指令。",
+        "shutdownFailed": "未能關閉「{{name}}」。"
+      },
+      "powerSectionTitle": "電源與鎖定螢幕",
+      "sleepButton": "遠端休眠",
+      "sleepConfirmTitle": "讓「{{name}}」進入休眠？",
+      "sleepConfirmDescription": "「{{name}}」將立即進入休眠並暫停遠端連線，執行中的任務可能會被中斷。",
+      "sleepConfirmAction": "確認休眠",
+      "restartButton": "遠端重啟",
+      "restartConfirmTitle": "重新啟動「{{name}}」？",
+      "restartConfirmDescription": "「{{name}}」將立即重新啟動，所有遠端連線與正在執行的任務都會中斷。",
+      "restartConfirmAction": "立即重啟",
+      "shutdownButton": "遠端關機",
+      "shutdownConfirmTitle": "關閉「{{name}}」？",
+      "shutdownConfirmDescription": "「{{name}}」將立即關機，未儲存的工作可能遺失。完全關機後（S5），若主機板未開啟關機喚醒，將無法透過區域網路遠端喚醒。",
+      "shutdownConfirmAction": "立即關機",
+      "powerDisabledHint": "休眠、重新啟動與關機未開啟。請在該裝置的「本機」設定中開啟。",
+      "powerUpdateHint": "更新該裝置上的 {{appName}} 後即可使用休眠、重新啟動與關機。",
+      "sleepShort": "休眠",
+      "restartShort": "重啟",
+      "shutdownShort": "關機"
     },
     "iconEditor": {
       "title": "編輯裝置圖示",
@@ -277,6 +306,28 @@
       "openedOnComputer": "已在「{{name}}」上開啟遠端連線設定。",
       "openFailed": "無法自動開啟設定，請在電腦端手動前往「設定 → 遠端連線」。",
       "dismiss": "關閉提示"
+    },
+    "control": {
+      "beingControlledShort": "被控中",
+      "controlledCount": "{{count}} 端控制中",
+      "controlledByPeer": "正被「{{name}}」控制",
+      "viewedByPeer": "正被「{{name}}」檢視",
+      "controlledByMultiple": "正被 {{count}} 台裝置連線",
+      "disconnectAll": "中斷控制",
+      "disconnectAndLockConfirmAction": "中斷並鎖屏",
+      "disconnected": "已中斷「{{name}}」的遠端桌面連線。",
+      "disconnectedAndLocked": "已中斷「{{name}}」的遠端桌面連線並鎖定螢幕。",
+      "disconnectFailed": "未能中斷「{{name}}」的遠端桌面連線。",
+      "upgradeRequired": "請更新「{{name}}」上的 {{appName}} 以使用遠端連線管控。",
+      "lockButton": "遠端鎖屏",
+      "locked": "已鎖定「{{name}}」的螢幕。",
+      "lockUnsupported": "「{{name}}」目前不支援遠端鎖屏，請更新該裝置上的 {{appName}}。",
+      "lockFailed": "未能鎖定「{{name}}」的螢幕。",
+      "disconnectShort": "中斷",
+      "disconnectActionSheetTitle": "中斷「{{name}}」的遠端控制？",
+      "disconnectActionSheetDescription": "將立即終止目前的遠端桌面連線，並可選擇是否同時鎖定系統螢幕。",
+      "disconnectOnlyAction": "僅中斷控制",
+      "lockShort": "鎖定"
     }
   },
   "common": {
@@ -993,6 +1044,13 @@
     },
     "child": {
       "openA11y": "開啟自動化生成的任務 {{title}}"
+    },
+    "earlierTasks": {
+      "load": "載入更早的任務",
+      "loading": "正在載入更早的任務…",
+      "retry": "載入失敗，點此重試",
+      "update": "如需載入更早的任務，請更新電腦版。",
+      "moreOnDevice": "這台電腦上還有更早的任務"
     },
     "viewAllRuns": "檢視全部 {{count}} 次執行"
   },

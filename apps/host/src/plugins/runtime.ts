@@ -1083,7 +1083,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
             isCurrent: input.isCurrent, fetch: hostOutbound.outboundFetch }),
           vault: { saved: secret.ghostSecretSaved, tail: secret.readGhostSecretTail,
             store: (id, key, value) => { const saved = secret.storeGhostSecret(id, key, value); if (saved) authorization.changed(id, 'secret', key); return saved; },
-            remove: (id, key) => { secret.removeGhostSecret(id, key); authorization.changed(id, 'secret', key); } }, log });
+            remove: (id, key) => { secret.removeGhostSecret(id, key, { strict: true }); authorization.changed(id, 'secret', key); } }, log });
       },
       ghostOauthHandler: input => {
         const ghost = getGhost(input.ghostId); if (!ghost) return Promise.resolve({ status: 404 });
@@ -1241,7 +1241,10 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       const response = await node.handleRequest(ghostId, {
         type: 'node-request', method, params, ...timing,
       });
-      return response.ok && current() ? response.result : null;
+      if (!current()) return null;
+      if (response.ok) return response.result;
+      if (method === 'accountLogin' && response.errorCode === 'TIMEOUT') return { ok: false, error: 'timeout' };
+      return null;
     },
     accountRoot: (ghostId, harnessId) => (current() ? pluginEngineAccountRoot(ghostId, harnessId) : null),
     ownerScopeKey: activeOwnerScopeKey,

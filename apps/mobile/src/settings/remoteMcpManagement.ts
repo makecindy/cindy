@@ -40,6 +40,7 @@ export interface RemoteMcpManagementAction {
 }
 
 export interface RemoteMcpServerSummary {
+  description?: string;
   itemId: string;
   serverId: string;
   name: string;
@@ -141,6 +142,7 @@ export interface InferredMcpUrlDefaults {
 }
 
 interface ParsedManagementItem {
+  description?: string;
   id: string;
   label: string;
   actions: RemoteMcpManagementAction[];
@@ -371,7 +373,8 @@ function parseManagementEnvelope(raw: unknown):
         if (!parsedAction) return { ok: false, code: 'CLOUD_SETTINGS_INVALID_RESPONSE' };
         actions.push(parsedAction);
       }
-      items.push({ id: item.id, label: item.label, actions });
+      items.push({ id: item.id, label: item.label, actions,
+        ...(typeof item.description === 'string' && { description: item.description.slice(0, 512) }) });
     }
     const offset = typeof m.offset === 'number' && Number.isInteger(m.offset) && m.offset >= 0 ? m.offset : 0;
     const nextOffset = typeof m.nextOffset === 'number' && Number.isInteger(m.nextOffset) && m.nextOffset > 0
@@ -435,6 +438,7 @@ function projectServers(items: readonly ParsedManagementItem[]): {
     const serverId = item.id.startsWith('mcp:') ? item.id.slice(4) : item.id;
     servers.push({
       itemId: item.id,
+      ...(item.description && { description: item.description }),
       serverId,
       name: fieldValue(edit, 'name') || item.label,
       url: fieldValue(edit, 'url'),

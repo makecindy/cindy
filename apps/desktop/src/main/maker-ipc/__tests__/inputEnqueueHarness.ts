@@ -12,7 +12,7 @@ import type { CatalogModel, ModelInterfaceSnapshot } from '@cindy/model-provider
 import { createModelImageInputUnsupportedError } from '../../../shared/inputError.js';
 import { isTextOnlyCodexRoute } from '../../maker-host/sessionImageInputCore.js';
 import { configureSessionModelInterfaceStorage, sessionModelInterface } from '../../maker-host/session-model-interface.js';
-import { getAgentInputAttachmentBlockType, isAutomaticInputOriginKind, type AgentInputCreateOpts, type AgentInputProjection, type AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
+import { getAgentInputAttachmentBlockType, isAutomaticInputOriginKind, shouldTouchInputActivity, type AgentInputCreateOpts, type AgentInputProjection, type AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import type { SchedulerQueuedPreparation } from '../schedulerQueuedPreparation.js';
 import type { SavedUsageLimitWait } from '../usageLimitRecoveryStore.js';
 import type { UsageLimitAutoResume } from '../usageLimitAutoResume.js';
@@ -61,7 +61,7 @@ const compiledGroupFallback = transpileModule(
   { compilerOptions: { target: ScriptTarget.ES2022 } },
 ).outputText;
 
-export function createSchedulerDispatchRecoveryHarness() {
+export function createSchedulerDispatchRecoveryHarness(touchSessionActivityInDb?: (id: string, atMs?: number) => void) {
   const segment = (start: string, end: string) => {
     const from = source.indexOf(start);
     const to = source.indexOf(end, from + start.length);
@@ -71,6 +71,8 @@ export function createSchedulerDispatchRecoveryHarness() {
   const pending = new Map<string, { runId: string; attemptToken: number; retryClientId?: string; usageLimitToken?: number; networkRecoveryToken?: number }>();
   const bindings = {
     pendingSchedulerAutoResumeRunBySession: pending,
+    touchSessionActivityInDb, shouldTouchInputActivity,
+    orcaInterAgentDispatcher: { discardQueuedOrcaInterAgentAcceptedCallback() {} },
     schedulerFailureDetail: (message: string) => message,
     settleTaskActionInput: async () => {}, welcomeDispatchReceipts: { settle() {} },
     autoResumeAttemptToken: (item: AgentInputQueuedMessage) => item.autoResume ? item.autoResumeInfo?.sessionTotal ?? null : null,
@@ -79,6 +81,7 @@ export function createSchedulerDispatchRecoveryHarness() {
     segment('function beginSchedulerAutoResume(', 'function notifySchedulerAutoResumeFailed('),
     segment('function isSchedulerAutoResumePending(', 'export function isSchedulerSharedReconnectPending('),
     'return {beginSchedulerAutoResume, isSchedulerAutoResumePending, bindSchedulerRetryDispatch,',
+    segment('    onSteerAccepted: async', '    getSchedulerRunSignal:'),
     segment('    onDispatchedUserTurn: async', '    noteSessionClearBoundary,'),
     segment('    onSchedulerQueueHeadRetryClaim:', '    onUiRetry:'),
     '};',
@@ -89,6 +92,7 @@ export function createSchedulerDispatchRecoveryHarness() {
     beginSchedulerAutoResume(id: string, runId: string, token: number, error?: string): void;
     bindSchedulerRetryDispatch: NonNullable<Ports['bindSchedulerRetryDispatch']>;
     isSchedulerAutoResumePending(id: string, runId: string, turn?: { sessionInstanceId?: string; turnGeneration?: number }): boolean;
+    onSteerAccepted: NonNullable<Ports['onSteerAccepted']>;
     onDispatchedUserTurn: NonNullable<Ports['onDispatchedUserTurn']>;
     onSchedulerQueueHeadRetryClaim: NonNullable<Ports['onSchedulerQueueHeadRetryClaim']>;
   };
@@ -277,6 +281,7 @@ export function createRemoteCompactHarness(
 export interface CodexImageRoute {
   model: Partial<CatalogModel> & { id: string };
   pinnedImageInput?: boolean;
+  beforeRead?: () => Promise<void>;
   row?: Record<string, unknown>;
   switching?: 'control' | 'agent' | 'restored-agent' | 'during-check';
   modelGroupBound?: boolean;
@@ -298,9 +303,12 @@ function createImageGateBindings(route: CodexImageRoute | undefined) {
       { ...route.model, selectedInterface: selection } as CatalogModel);
   }
   return {
-    getSessionRowSnapshot: async () => route
-      ? { source: 'desktop', status: 'active', agentKind: 'codex', providerId, model: route.model.id, ...route.row }
-      : null,
+    getSessionRowSnapshot: async () => {
+      await route?.beforeRead?.();
+      return route
+        ? { source: 'desktop', status: 'active', agentKind: 'codex', providerId, model: route.model.id, ...route.row }
+        : null;
+    },
     getSessionRuntimeControlSnapshot: () => ({ generation, pending: route?.switching === 'control' }),
     agentSwitchPending: {
       get: (id: string) => pendingSwitches.get(id),
@@ -352,6 +360,8 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
   sharedTask?: { capture: SharedTaskPeerCapture; task: AgentInputCreateOpts };
   awaitQueuePersistence?: (sid: string) => Promise<void>;
   assertBotDmThreadInputAllowed?: (sid: string) => Promise<void>;
+  noteStartupUserInput?: (sid: string, text: string, clientId?: string) => void;
+  wasPersisted?: (sid: string, clientId: string) => boolean;
   prepareAutoTitle?: (sid: string) => Promise<() => void>;
   getInputSessionRow?: () => Promise<{ clearedAt: number | null; agentKind?: string; orcaRemoteLead?: string; providerId?: string }>;
   resumeInterruptedScheduleRun?: typeof import('../../scheduler-host/index.desktop.js').resumeInterruptedScheduleRun;
@@ -412,7 +422,7 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     withSendToSessionLock: (_id: string, run: () => Promise<unknown>) => run(),
     getMakerIfReady: () => null,
     beginRemoteSendTrace: noop,
-    remoteInputClientIdWasPersisted: () => false,
+    remoteInputClientIdWasPersisted: options.wasPersisted ?? (() => false),
     hasInputDeliveryCancellation: () => false,
     awaitAgentInputQueueSnapshotPersistence: options.awaitQueuePersistence ?? noop,
     materializeQueuedOssAttachmentsDeferred: (_sid: string, item: AgentInputQueuedMessage) => ({ item }),
@@ -422,6 +432,7 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     stampTrustedDeviceLinkQueuedOrigin,
     stampMobileClientOrigin,
     isAutomaticInputOriginKind,
+    noteStartupUserInput: options.noteStartupUserInput ?? noop,
     getAgentInputAttachmentBlockType,
     ...createImageGateBindings(options.codexImageRoute),
     prepareDeviceLinkAutoTitle: options.prepareAutoTitle ?? (async () => noop),

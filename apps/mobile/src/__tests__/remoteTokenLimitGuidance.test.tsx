@@ -94,7 +94,7 @@ describe.each(cases)('same-account token limit ($shape)', ({ message }) => {
   it('explains the pause in the tail banner without offering to continue', async () => {
     expect(tailState(message)).toMatchObject({ retryable: false });
     await tail(message);
-    expect(button(i18n.t('session.tail.retry'))).toBeUndefined();
+    expect(button(i18n.t('session.tail.continueTask'))).toBeUndefined();
     await expectOwnGuidance(message);
   });
 
@@ -119,7 +119,7 @@ it('leaves the retry action an older computer sends untouched', async () => {
 it.each(['queue', 'tail'] as const)('keeps the balance wording for an ordinary provider limit in the %s', async (surface) => {
   const message = 'Your usage limit is exhausted: insufficient balance';
   await (surface === 'queue' ? queue({ error: message, errorRetryText: 'original input' }) : tail(message));
-  expect(button(i18n.t(surface === 'queue' ? 'message.queue.retrySend' : 'session.tail.retry'))).toBeDefined();
+  expect(button(i18n.t(surface === 'queue' ? 'message.queue.retrySend' : 'session.tail.continueTask'))).toBeDefined();
   expect(host.textContent).toContain(i18n.t('session.tail.providerQuotaExhaustedWithProvider', { provider: 'Example' }));
 });
 
