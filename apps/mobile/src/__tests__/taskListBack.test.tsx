@@ -10,7 +10,7 @@ const h = vi.hoisted(() => ({ dismiss: vi.fn(), dismissTo: vi.fn(), reset: vi.fn
   back: vi.fn(), replace: vi.fn(), canGoBack: true,
   focused: true, routes: [] as { name: string; key?: string; params?: object }[],
   stateListeners: new Set<() => void>() }));
-vi.mock('react-native', () => ({ Keyboard: { dismiss: vi.fn() } }));
+vi.mock('react-native', () => ({ Keyboard: { dismiss: vi.fn() }, Platform: { OS: 'ios' } }));
 vi.mock('expo-router', () => ({ usePathname: () => '/sessions/s1',
   useRouter: () => ({ dismiss: h.dismiss, dismissTo: h.dismissTo, back: h.back, replace: h.replace, canGoBack: () => h.canGoBack }),
   useNavigation: () => ({
@@ -134,3 +134,19 @@ it('keeps the instant multi-level return to Home', () => {
     expect(h.dismiss).toHaveBeenCalledExactlyOnceWith(2);
   } finally { vi.unstubAllGlobals(); }
 });
+it.each(['companions/groups/[groupId]', 'companions/cloud/[actorId]'])(
+  'returns a single-level %s conversation from Home with a native pop instead of an instant dismiss', name => {
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { frames.push(callback); return frames.length; });
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+    try {
+      h.routes = [{ name: 'index' }, { name, params: { deviceId: 'mac' } }];
+      act(() => root.render(createElement(StackProbe)));
+      act(() => host.querySelector('button')!.click());
+      expect(h.back).toHaveBeenCalledOnce();
+      expect(h.dismiss).not.toHaveBeenCalled();
+      expect(frames).toHaveLength(0);
+      expect(transition.instant).toBe(false);
+      expect(taskListScreenAnimation(h.routes[1].params, transition.instant)).toBe('default');
+    } finally { vi.unstubAllGlobals(); }
+  });
