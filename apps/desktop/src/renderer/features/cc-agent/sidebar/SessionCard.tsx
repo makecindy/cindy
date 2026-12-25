@@ -1,4 +1,4 @@
-import { isHandledImTask } from '@cindy/maker-shared/live-task-priority';
+import { isHandledCompletedTask } from '@cindy/maker-shared/live-task-priority';
 import { usePointerNavigationFocus } from './usePointerNavigationFocus';
 import { LIVE_TASK_PRIORITY } from '@cindy/maker-shared/live-task-priority';
 import { ResolvedProjectIcon } from './ResolvedProjectIcon';
@@ -7,6 +7,7 @@ import { SessionTaskMenu } from './SessionTaskMenu';
 import { isSharedTaskPeer } from '@cindy/device-link';
 import {
   getSessionArchivedActivityAt,
+  getSessionInboxActivityAt,
   getSessionListActivityAt,
 } from '@cindy/maker-shared/session-activity';
 import { resolvePluginPageListActivity } from '@cindy/maker-shared/session-list';
@@ -290,9 +291,11 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   const isPinned = session.pinnedAt != null;
   const inPinnedSection = isPinned || pinnedRow;
   const isEmpty = isEmptyDraftSession(session);
-  const activityIso = inboxMode && session.status === 'archived'
-    ? getSessionArchivedActivityAt(session)
-    : getSessionListActivityAt(session);
+  const activityIso = !inboxMode
+    ? getSessionListActivityAt(session)
+    : session.status === 'archived'
+      ? getSessionArchivedActivityAt(session)
+      : getSessionInboxActivityAt(session);
   const remoteIconKind = session.deviceLinkDeviceId
     ? 'device-link'
     : session.remoteHostId
@@ -352,7 +355,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     t,
   );
   const canHighlightDisplayTitle = canHighlightSessionDisplayTitle(session, t);
-  const isArchived = session.status === 'archived' || (inboxMode && isHandledImTask(session));
+  const isArchived = session.status === 'archived' || (inboxMode && isHandledCompletedTask(session));
   const inboxActionsEnabled = inboxMode && (!navigationOnly || allowInboxActions);
   const offlineInboxIntent = useOfflineInboxIntent(session.deviceLinkDeviceId, session.id);
   const canOfflineInboxQueue =

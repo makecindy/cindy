@@ -97,7 +97,9 @@ test('the cross-region guest core and its assembly are dormant: nothing in produ
       else if (/\.(ts|mts|mjs)$/.test(entry.name) && !/\.test\.|\.fixture\./.test(entry.name)) {
         const text = fs.readFileSync(file, 'utf8');
         if ((text.includes('providerShareGuestCrossRegionCore') && !file.endsWith('provider-share-guest-cross-region.ts'))
-          || text.includes('provider-share-guest-cross-region')) importers.push(path.relative(src, file));
+          || (text.includes('provider-share-guest-cross-region') && !file.endsWith('provider-share-guest-cross-region-live.ts') && !file.endsWith('provider-share-guest-joint.ts'))
+          || (text.includes('provider-share-guest-cross-region-live') && !file.endsWith('provider-share-guest-joint.ts'))
+          || text.includes('provider-share-guest-joint')) importers.push(path.relative(src, file));
       }
     }
   };
@@ -325,4 +327,410 @@ test('stopping drops the region view, the credential and the recovery throttle',
   assert.equal(await f.guest.requests(() => {}).leave(share.memberId, () => {}), false);
   await f.guest.guestCrossRegion.restoreReceivedForRemoteGroup(['share-x']);
   assert.deepEqual(f.posts(), ['POST /session', 'POST /session']);
+});
+
+test('guest recovery joins favourites, group and simultaneous waiters before considering the throttle', async t => {
+  for (const origin of ['wait', 'group', 'favourite']) {
+    const f = fixture(t);
+    const cross = f.guest.guestCrossRegion;
+    if (origin === 'group') void cross.restoreReceivedForRemoteGroup(['share-x']);
+    if (origin === 'favourite') cross.ensureReceivedForFavorites(['cn']);
+    assert.deepEqual(await Promise.all([cross.waitForReceived(), cross.waitForReceived()]), [true, true], origin);
+    assert.deepEqual(f.posts(), ['POST /session']);
+  }
+});
+
+test('guest recovery retries join the same pending read even inside the cooldown and recover after failure', async t => {
+  const f = fixture(t);
+  const cross = f.guest.guestCrossRegion;
+  await f.guest.received.refresh('cn');
+  f.state.sessionFailure = new Error('offline');
+  await f.guest.received.refresh('cn');
+  const first = cross.retryReceivedForShare('share-x');
+  assert.ok(first);
+  assert.equal(cross.retryReceivedForShare('share-x'), first);
+  assert.equal(await cross.waitForReceived(), false);
+  await first;
+  assert.equal(cross.retryReceivedForShare('share-x'), undefined);
+  assert.equal(f.posts().length, 3);
+  f.state.sessionFailure = undefined;
+  const explicit = f.guest.received.refresh('cn');
+  const joined = cross.retryReceivedForShare('share-x');
+  assert.ok(joined);
+  assert.equal(cross.retryReceivedForShare('share-x'), joined);
+  assert.equal(await cross.waitForReceived(), true);
+  await joined;
+  await explicit;
+  assert.equal(f.posts().length, 4);
+  f.state.sessionFailure = new Error('offline');
+  const failing = f.guest.received.refresh('cn');
+  assert.equal(await cross.waitForReceived(), false);
+  await failing;
+  f.state.sessionFailure = undefined;
+  f.state.mono += 1000;
+  const retry = cross.retryReceivedForShare('share-x');
+  assert.ok(retry);
+  assert.equal(await cross.waitForReceived(), true);
+  assert.equal(f.posts().length, 6);
+});
+
+for (const change of ['account', 'epoch', 'rebuild', 'boundary', 'region']) {
+  test('guest recovery isolates a pending group read across ' + change, async t => {
+    let region: 'global' | 'cn' = 'cn';
+    const f = fixture(t, { peerRegion: () => region, peerBase: async () => PEER });
+    const cross = f.guest.guestCrossRegion;
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    f.state.before['/session'] = () => { entered.resolve(); return resume.promise; };
+    const old = cross.restoreReceivedForRemoteGroup(['share-x']);
+    const waiting = cross.waitForReceived();
+    await entered.promise;
+    delete f.state.before['/session'];
+    if (change === 'account') f.state.account = 'b'.repeat(64);
+    if (change === 'epoch') f.state.epoch = 'e2';
+    if (change === 'rebuild') cross.stop();
+    if (change === 'boundary') f.scopeChanged();
+    if (change === 'region') region = 'global';
+    f.state.shares = [crossRegionParityShare('share-new', region)];
+    const fresh = cross.restoreReceivedForRemoteGroup(['share-new']);
+    assert.notEqual(fresh, old);
+    const ready = cross.waitForReceived();
+    await fresh;
+    resume.resolve();
+    await old;
+    assert.equal(await waiting, false);
+    assert.equal(await ready, true);
+    assert.deepEqual(cross.received().map(item => item.shareId), ['share-new']);
+    assert.deepEqual(f.posts(), ['POST /session']);
+  });
+}
+
+test('guest recovery waits for a fresh list after leave even when a read starts before acknowledgement', async t => {
+  const f = fixture(t);
+  await f.guest.received.refresh('cn');
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const route = '/received/' + share.memberId + '/leave';
+  f.state.before[route] = () => { entered.resolve(); return resume.promise; };
+  const left = Promise.withResolvers<void>();
+  const leaving = f.guest.requests(() => {}).leave(share.memberId, left.resolve);
+  await entered.promise;
+  const waiting = f.guest.guestCrossRegion.waitForReceived();
+  const reading = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  f.state.before['/session'] = () => { reading.resolve(); return release.promise; };
+  const stale = f.guest.received.refresh('cn');
+  await reading.promise;
+  delete f.state.before['/session'];
+  f.handlers[route] = () => { f.state.shares = []; f.state.sessionFailure = new Error('offline'); return {}; };
+  resume.resolve();
+  await left.promise;
+  release.resolve();
+  await stale;
+  assert.ok(await leaving);
+  assert.equal(await waiting, false);
+  assert.equal(f.guest.received.absenceConfirmed('cn', share.shareId), false);
+  assert.equal(f.guest.received.isShareListUnavailable(share.shareId), true);
+  f.state.sessionFailure = undefined;
+  await f.guest.guestCrossRegion.retryReceivedForShare(share.shareId);
+  assert.equal(f.guest.received.absenceConfirmed('cn', share.shareId), true);
+  assert.equal(f.posts().filter(post => post.includes('/leave')).length, 1);
+});
+
+test('guest recovery joins the queued replacement after invalidation without returning the superseded read', async t => {
+  const f = fixture(t);
+  const cross = f.guest.guestCrossRegion;
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  f.state.before['/session'] = () => { entered.resolve(); return resume.promise; };
+  cross.ensureReceivedForFavorites(['cn']);
+  await entered.promise;
+  f.guest.received.invalidate('cn');
+  delete f.state.before['/session'];
+  const fresh = f.guest.received.refresh('cn');
+  const waiting = cross.waitForReceived();
+  resume.resolve();
+  await fresh;
+  assert.equal(await waiting, true);
+  assert.deepEqual(f.posts(), ['POST /session']);
+});
+
+test('guest recovery drops confirmed rows at the writer boundary, joins explicit refresh inside cooldown and isolates handover', async t => {
+  const f = fixture(t);
+  const cross = f.guest.guestCrossRegion;
+  assert.deepEqual(await Promise.all([cross.waitForReceived(), cross.waitForReceived()]), [true, true]);
+  assert.equal(f.posts().length, 1);
+  f.state.epoch = null;
+  f.scopeChanged();
+  assert.equal(await cross.waitForReceived(), false);
+  assert.equal(f.posts().length, 1);
+  f.state.epoch = 'e2';
+  f.state.sessionFailure = new Error('peer offline');
+  assert.equal(await cross.waitForReceived(), false);
+  assert.equal(f.posts().length, 2);
+  f.state.sessionFailure = undefined;
+  assert.equal(await cross.waitForReceived(), false);
+  assert.equal(f.posts().length, 2);
+  const explicit = f.guest.received.refresh('cn');
+  assert.equal(await cross.waitForReceived(), true);
+  await explicit;
+  assert.equal(f.posts().length, 3);
+  f.state.epoch = 'e3';
+  f.scopeChanged();
+  const staleWaiter = cross.waitForReceived();
+  assert.equal(await staleWaiter, true);
+  assert.equal(f.posts().length, 4);
+  cross.stop();
+  f.state.epoch = null;
+  assert.equal(await cross.waitForReceived(), false);
+  assert.equal(f.posts().length, 4);
+});
+
+test('recovery wait and share retry follow a queued replacement after an already-joined read or group recovery is invalidated', async t => {
+  for (const kind of ['read', 'group'] as const) {
+    const f = fixture(t);
+    const cross = f.guest.guestCrossRegion;
+    if (kind === 'read') {
+      await f.guest.received.refresh('cn');
+      f.state.sessionFailure = new Error('offline');
+      await f.guest.received.refresh('cn');
+      assert.equal(cross.isShareListUnavailable('share-x'), true);
+      f.state.sessionFailure = undefined;
+    }
+
+    const entered1 = Promise.withResolvers<void>();
+    const resume1 = Promise.withResolvers<void>();
+    const entered2 = Promise.withResolvers<void>();
+    const resume2 = Promise.withResolvers<void>();
+    let call = 0;
+    f.state.before['/session'] = () => {
+      call += 1;
+      if (call === 1) {
+        entered1.resolve();
+        return resume1.promise;
+      }
+      entered2.resolve();
+      return resume2.promise;
+    };
+
+    const first = kind === 'read'
+      ? f.guest.received.refresh('cn')
+      : cross.restoreReceivedForRemoteGroup(['share-x']);
+    await entered1.promise;
+
+    const retry = kind === 'read' ? cross.retryReceivedForShare('share-x') : undefined;
+    const waiting = cross.waitForReceived();
+    let firstSettled = false;
+    let waitSettled = false;
+    let retrySettled = false;
+    void first.then(() => { firstSettled = true; });
+    void waiting.then(() => { waitSettled = true; });
+    if (retry) void retry.then(() => { retrySettled = true; });
+
+    f.guest.received.invalidate('cn');
+    const replacement = f.guest.received.refresh('cn');
+    resume1.resolve();
+    if (kind === 'read') await first;
+    await entered2.promise;
+    await Promise.resolve();
+    await Promise.resolve();
+
+    assert.equal(waitSettled, false, kind + ': waitForReceived must not settle before queued replacement');
+    if (retry) assert.equal(retrySettled, false, 'retryReceivedForShare must not settle before queued replacement');
+    if (kind === 'group') assert.equal(firstSettled, false, 'restoreReceivedForRemoteGroup must not settle before queued replacement');
+
+    resume2.resolve();
+    await replacement;
+    await first;
+    if (retry) await retry;
+    assert.equal(await waiting, true, kind);
+    assert.equal(cross.isShareListUnavailable('share-x'), false, kind);
+  }
+});
+
+test('leave records its departure barrier before refreshing an expired credential and clears it on failure', async t => {
+  for (const order of ['wait-first', 'leave-first'] as const) {
+    const f = fixture(t);
+    const cross = f.guest.guestCrossRegion;
+    await f.guest.received.refresh('cn');
+
+    f.state.wall = Date.parse('2030-01-01T02:00:00.000Z');
+    f.state.expiresAt = '2030-01-01T03:00:00.000Z';
+    const refreshEntered = Promise.withResolvers<void>();
+    const refreshResume = Promise.withResolvers<void>();
+    const leaveEntered = Promise.withResolvers<void>();
+    const leaveResume = Promise.withResolvers<void>();
+    const route = '/received/' + share.memberId + '/leave';
+    f.state.before['/session'] = () => { refreshEntered.resolve(); return refreshResume.promise; };
+    f.state.before[route] = () => { leaveEntered.resolve(); return leaveResume.promise; };
+
+    let left = 0;
+    let waiting: Promise<boolean>;
+    let restoring: Promise<void>;
+    let leaving: Promise<boolean>;
+    if (order === 'wait-first') {
+      f.guest.received.invalidate('cn');
+      f.state.mono += 1_000;
+      waiting = cross.waitForReceived();
+      restoring = cross.restoreReceivedForRemoteGroup(['share-missing']);
+      await refreshEntered.promise;
+      leaving = f.guest.requests(() => {}).leave(share.memberId, () => { left += 1; });
+    } else {
+      leaving = f.guest.requests(() => {}).leave(share.memberId, () => { left += 1; });
+      await refreshEntered.promise;
+      waiting = cross.waitForReceived();
+      restoring = cross.restoreReceivedForRemoteGroup(['share-missing']);
+    }
+
+    let waitSettled = false;
+    let restoreSettled = false;
+    void waiting.then(() => { waitSettled = true; });
+    void restoring.then(() => { restoreSettled = true; });
+
+    delete f.state.before['/session'];
+    refreshResume.resolve();
+    await leaveEntered.promise;
+    await Promise.resolve();
+    await Promise.resolve();
+
+    assert.equal(waitSettled, false, order + ': waitForReceived must not settle during leave credential refresh');
+    assert.equal(restoreSettled, false, order + ': restoreReceivedForRemoteGroup must not settle during leave credential refresh');
+
+    leaveResume.resolve();
+    assert.equal(await leaving, true, order);
+    assert.equal(left, 1, order);
+    assert.equal(await waiting, true, order);
+    await restoring;
+    assert.deepEqual(cross.received(), [], order);
+    assert.equal(f.guest.received.absenceConfirmed('cn', share.shareId), true, order);
+  }
+
+  const f2 = fixture(t);
+  const cross2 = f2.guest.guestCrossRegion;
+  await f2.guest.received.refresh('cn');
+  f2.state.wall = Date.parse('2030-01-01T02:00:00.000Z');
+  f2.state.sessionFailure = new Error('refresh offline');
+  const failEntered = Promise.withResolvers<void>();
+  const failResume = Promise.withResolvers<void>();
+  f2.state.before['/session'] = () => { failEntered.resolve(); return failResume.promise; };
+
+  const failingLeave = f2.guest.requests(() => {}).leave(share.memberId, () => {});
+  await failEntered.promise;
+  const waiter2 = cross2.waitForReceived();
+  delete f2.state.before['/session'];
+  failResume.resolve();
+  await assert.rejects(failingLeave, code('DEVICE_LINK_NOT_CONNECTED'));
+  assert.equal(await waiter2, false);
+
+  f2.state.sessionFailure = undefined;
+  f2.state.expiresAt = '2030-01-01T03:00:00.000Z';
+  f2.state.mono += 1_000;
+  assert.equal(await cross2.waitForReceived(), true);
+});
+
+test('readPeerList rejects mixed or all foreign-region rows without saving credential or clearing existing members, and recovers on next normal read', async t => {
+  const BAD_CRED_1 = 'X'.repeat(43);
+  const BAD_CRED_2 = 'Y'.repeat(43);
+  const GOOD_CRED_2 = 'G'.repeat(43);
+  const foreignRow = crossRegionParityShare('share-foreign', 'global');
+  const secondCnRow = crossRegionParityShare('share-cn-2', 'cn');
+
+  const f = fixture(t);
+  f.state.shares = [share, foreignRow];
+  f.state.credential = BAD_CRED_1;
+  await f.guest.received.refresh('cn');
+  assert.equal(f.guest.received.status('cn'), 'failed');
+  assert.deepEqual(f.guest.received.received(), []);
+  assert.equal(f.marker(), null);
+
+  f.state.shares = [share];
+  f.state.credential = CREDENTIAL;
+  await f.guest.received.refresh('cn');
+  assert.equal(f.guest.received.status('cn'), 'confirmed');
+  assert.deepEqual(f.guest.received.received().map(item => item.shareId), ['share-x']);
+
+  f.state.shares = [share, foreignRow];
+  f.state.credential = BAD_CRED_1;
+  await f.guest.received.refresh('cn');
+  assert.equal(f.guest.received.status('cn'), 'failed');
+  assert.deepEqual(f.guest.received.received().map(item => item.shareId), ['share-x']);
+  assert.equal(f.guest.received.isShareListUnavailable('share-x'), true);
+  assert.equal(f.guest.received.absenceConfirmed('cn', 'share-x'), false);
+
+  f.state.shares = [foreignRow];
+  f.state.credential = BAD_CRED_2;
+  await f.guest.received.refresh('cn');
+  assert.equal(f.guest.received.status('cn'), 'failed');
+  assert.deepEqual(f.guest.received.received().map(item => item.shareId), ['share-x']);
+  assert.equal(f.guest.received.isShareListUnavailable('share-x'), true);
+  assert.equal(f.guest.received.absenceConfirmed('cn', 'share-x'), false);
+
+  f.state.shares = [share, secondCnRow];
+  f.state.credential = GOOD_CRED_2;
+  await f.guest.received.refresh('cn');
+  assert.equal(f.guest.received.status('cn'), 'confirmed');
+  assert.deepEqual(f.guest.received.received().map(item => item.shareId), ['share-x', 'share-cn-2']);
+  assert.equal(f.guest.received.isShareListUnavailable('share-x'), false);
+
+  const left = await f.guest.requests(() => {}).leave(share.memberId, () => {});
+  assert.equal(left, true);
+  const leaveCall = f.bodies.find(entry => entry.path.endsWith('/leave'));
+  assert.equal(leaveCall?.credential, GOOD_CRED_2);
+
+  const fExpired = fixture(t);
+  await fExpired.guest.received.refresh('cn');
+  fExpired.state.wall = Date.parse('2030-01-01T02:00:00.000Z');
+  fExpired.state.shares = [share, foreignRow];
+  fExpired.state.credential = BAD_CRED_1;
+  fExpired.state.expiresAt = '2030-01-01T04:00:00.000Z';
+  await fExpired.guest.received.refresh('cn');
+  assert.equal(fExpired.guest.received.status('cn'), 'failed');
+  await assert.rejects(fExpired.guest.requests(() => {}).leave(share.memberId, () => {}));
+  assert.equal(fExpired.bodies.some(entry => entry.credential === BAD_CRED_1), false);
+});
+
+test('readPeerList clears superseded old credential once /session responds even if validation fails, while keeping it on network errors', async t => {
+  const BAD_CRED = 'Z'.repeat(43);
+  const FRESH_CRED = 'F'.repeat(43);
+  const foreignRow = crossRegionParityShare('share-foreign', 'global');
+
+  const f = fixture(t);
+  await f.guest.received.refresh('cn');
+  assert.equal(f.guest.received.status('cn'), 'confirmed');
+
+  f.state.shares = [share, foreignRow];
+  f.state.credential = BAD_CRED;
+  await f.guest.received.refresh('cn');
+  assert.equal(f.guest.received.status('cn'), 'failed');
+
+  f.state.shares = [share];
+  f.state.credential = FRESH_CRED;
+  const sessionsBeforeLeave = f.bodies.filter(entry => entry.path.endsWith('/session')).length;
+  const left = await f.guest.requests(() => {}).leave(share.memberId, () => {});
+  assert.equal(left, true);
+  assert.ok(f.bodies.filter(entry => entry.path.endsWith('/session')).length > sessionsBeforeLeave);
+  const leaveCall = f.bodies.find(entry => entry.path.endsWith('/leave'));
+  assert.equal(leaveCall?.credential, FRESH_CRED);
+
+  const fBadSecret = fixture(t);
+  await fBadSecret.guest.received.refresh('cn');
+  fBadSecret.state.credential = 'short';
+  await fBadSecret.guest.received.refresh('cn');
+  assert.equal(fBadSecret.guest.received.status('cn'), 'failed');
+  fBadSecret.state.credential = FRESH_CRED;
+  const leftBadSecret = await fBadSecret.guest.requests(() => {}).leave(share.memberId, () => {});
+  assert.equal(leftBadSecret, true);
+  assert.equal(fBadSecret.bodies.find(entry => entry.path.endsWith('/leave'))?.credential, FRESH_CRED);
+
+  const fNet = fixture(t);
+  await fNet.guest.received.refresh('cn');
+  fNet.state.failure['/session'] = new Error('[DEVICE_LINK_NOT_CONNECTED] offline');
+  await fNet.guest.received.refresh('cn');
+  assert.equal(fNet.guest.received.status('cn'), 'failed');
+  delete fNet.state.failure['/session'];
+  const sessionsBeforeNetLeave = fNet.bodies.filter(entry => entry.path.endsWith('/session')).length;
+  const leftNet = await fNet.guest.requests(() => {}).leave(share.memberId, () => {});
+  assert.equal(leftNet, true);
+  assert.equal(fNet.bodies.filter(entry => entry.path.endsWith('/session')).length, sessionsBeforeNetLeave + 1);
+  assert.equal(fNet.bodies.find(entry => entry.path.endsWith('/leave'))?.credential, CREDENTIAL);
 });

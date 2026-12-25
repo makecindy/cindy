@@ -7,7 +7,8 @@ import { randomUUID } from 'node:crypto';
 import { release as getOsRelease } from 'node:os';
 import { TASK_ACTIVITY_SNAPSHOT } from '@cindy/device-link';
 import { taskInboxWakeAt } from '@cindy/maker-shared/live-task-priority';
-import { keepInboxCountedTasks, projectHostTaskActivity } from '../device-link/taskActivity.js';
+import { keepInboxCountedTasks, projectHostTaskActivity, type StartupInterruptedTask } from '../device-link/taskActivity.js';
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { readSessionInboxFacts, type SessionInboxFacts } from '../localDb/sessionInboxFacts.js';
 import { SESSION_ACTIVITY_CHANNEL, type SessionActivityPayload } from '@cindy/device-link';
 import {
@@ -154,6 +155,7 @@ import {
   buildAgentIslandDisplayState,
   buildAgentIslandTaskOverview,
   buildLocalAgentIslandTaskOverview,
+  buildRestoredUnreadTaskOverview,
   buildAllSessionActivitySnapshots,
   readSessionActivityFlags,
   buildDeviceSessionActivitySnapshots,
@@ -162,6 +164,7 @@ import {
   createAgentIslandUserPromptRollbackToken,
   createAgentIslandState,
   dismissAgentIslandActiveReveal,
+  dismissAgentIslandRollbackInteraction,
   getAgentIslandCompletionToken,
   getNextAgentIslandTimerAt,
   hasAgentIslandSessionAttention,
@@ -213,7 +216,7 @@ import {
   writeAgentIslandLayoutPreferences,
 } from './layoutPreferenceStore.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
-import { getActiveAppSession } from '../appSessionState.js';
+import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { isDataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { isDeviceLinkInvoke } from '../device-link/invoke-context.js';
@@ -284,6 +287,7 @@ interface AgentIslandUserPromptDebugMeta {
   clientId?: string;
   notifiedAt?: number;
   replacesCurrentTurn?: boolean;
+  origin?: AgentEvent['turnOrigin'];
 }
 
 export interface AgentIslandServiceDeps {
@@ -350,7 +354,8 @@ export function initAgentIslandService(deps: AgentIslandServiceDeps): AgentIslan
   setAgentIslandCompanionChangeSink({
     companionChanged: (botId) => service.handleCompanionProfileChanged(botId),
     groupChanged: (groupId) => service.handleBotGroupChanged(groupId),
-    inboxFactsChanged: (sessionId) => service.handleSessionInboxFactsChanged(sessionId),
+    inboxFactsChanged: (sessionId, turnInboxPolicy) =>
+      service.handleSessionInboxFactsChanged(sessionId, turnInboxPolicy),
   });
   service.registerDeviceSessionIpc();
   if (supportsNativeIsland) {
@@ -397,6 +402,11 @@ function canonicalSessionActivity(
 
 function isOrcaWorkerForActivity(sessionId: string): boolean {
   return isKnownOrcaWorkerSession(sessionId) || isPersistedOrcaWorkerSessionSync(sessionId);
+}
+
+function isLocalActivitySuppressed(sessionId: string): boolean {
+  return isSessionNotificationsMutedSync(sessionId)
+    || !shouldNotifyAgentIslandForSession(AGENT_ISLAND_DISPLAY_CONFIG, isOrcaWorkerForActivity(sessionId));
 }
 
 export class AgentIslandService {
@@ -1421,7 +1431,7 @@ export class AgentIslandService {
       hydrated.sessionId,
       hasAgentIslandSessionAttention(this.state, hydrated.sessionId),
     );
-    const changed = applyAgentIslandUserPrompt(this.state, hydrated, prompt, receivedAt);
+    const changed = applyAgentIslandUserPrompt(this.state, hydrated, prompt, receivedAt, debugMeta.origin);
     if (!changed) {
       if (rollbackKey) this.userPromptRollbackTokens.delete(rollbackKey);
       if (wasStopped) {
@@ -1529,6 +1539,11 @@ export class AgentIslandService {
     this.permissionRequests.delete(requestId);
     const now = Date.now();
     applyAgentIslandInteractionDismissed(this.state, sessionId, requestId, now);
+    for (const [key, snapshot] of this.userPromptRollbackTokens) {
+      if (key.startsWith(`${sessionId}:`)) {
+        dismissAgentIslandRollbackInteraction(this.state, snapshot.state, requestId, now);
+      }
+    }
     this.restorePendingPermissionRequest(sessionId, now);
     this.publish();
   }
@@ -1985,7 +2000,10 @@ export class AgentIslandService {
       ...(companion !== undefined ? { companion: companion?.companion ?? null } : {}),
     });
     const sidebarChanged = this.syncSidebarVisibilityState();
-    if (!patched && !sidebarChanged) return;
+    if (!patched && !sidebarChanged) {
+      if (this.state.remoteUnreadTerminals.has(sessionId)) this.notifyTaskOverview();
+      return;
+    }
     if (companion?.groupId && this.state.sessions.get(sessionId)?.phase === 'completed') {
       completeAgentIslandSessionWithoutAttention(this.state, sessionId, Date.now(), { preserveAttention: false });
     }
@@ -2284,11 +2302,24 @@ export class AgentIslandService {
     return count;
   }
 
+  private startupInterrupted: { scope: string; epoch: number | undefined; tasks: readonly StartupInterruptedTask[] } | undefined;
+
+  setStartupInterruptedTasks(tasks: readonly StartupInterruptedTask[]): void {
+    const scope = activeOwnerScopeKey();
+    const epoch = getCurrentDbClientSnapshot()?.clientEpoch;
+    if (this.startupInterrupted?.scope === scope && this.startupInterrupted.epoch === epoch
+      && JSON.stringify(this.startupInterrupted.tasks) === JSON.stringify(tasks)) return;
+    this.startupInterrupted = { scope, epoch, tasks };
+    this.notifyTaskOverview();
+  }
+
   private foregroundSummaryKey = '';
   private foregroundRevision = 0;
 
   getForegroundTaskActivity() {
-    const summary = projectHostTaskActivity(this.getLocalTaskOverview(), { includeCompanion: true });
+    const interrupted = !isAppSessionBoundaryPending() && this.startupInterrupted?.scope === activeOwnerScopeKey()
+      && this.startupInterrupted.epoch === getCurrentDbClientSnapshot()?.clientEpoch ? this.startupInterrupted.tasks : undefined;
+    const summary = projectHostTaskActivity(this.getLocalTaskOverview(), { includeCompanion: true, interrupted });
     const key = JSON.stringify(summary);
     if (key !== this.foregroundSummaryKey) {
       this.foregroundSummaryKey = key;
@@ -2304,9 +2335,18 @@ export class AgentIslandService {
 
   getLocalTaskOverview(): AgentIslandSessionSnapshot[] {
     const now = Date.now();
-    const rows = buildLocalAgentIslandTaskOverview(this.state, now, this.companionChatProjections());
+    this.ensureManualUnreadHydrated();
+    const restored = buildRestoredUnreadTaskOverview(this.state, now).flatMap((row) => {
+      if (this.archivedSessionIds.has(row.sessionId) || isLocalActivitySuppressed(row.sessionId)) return [];
+      const meta = this.metadataCache.get(row.sessionId);
+      if (meta?.companion === undefined) this.ensureMetadata(row.sessionId);
+      return meta?.companion !== undefined && !meta.companion?.groupId && meta.source !== 'plugin-page'
+        ? [{ ...row, title: meta.title ?? '' }] : [];
+    });
+    const rows = [...buildLocalAgentIslandTaskOverview(this.state, now, this.companionChatProjections()), ...restored];
     this.refreshInboxFacts(rows, now);
-    return keepInboxCountedTasks(rows, (sessionId) => this.inboxFacts.get(sessionId)?.facts, now);
+    return keepInboxCountedTasks(rows, (sessionId) => this.inboxFacts.get(sessionId)?.facts, now)
+      .filter((row) => !restored.includes(row) || this.inboxFacts.get(row.sessionId)?.facts);
   }
 
   private refreshInboxFacts(rows: readonly AgentIslandSessionSnapshot[], now: number): void {
@@ -2347,12 +2387,27 @@ export class AgentIslandService {
     }
   }
 
-  handleSessionInboxFactsChanged(sessionId: string): void {
+  handleSessionInboxFactsChanged(sessionId: string, turnInboxPolicy?: 'silent' | 'notify' | null): void {
+    let policyChanged = false;
+    if (turnInboxPolicy !== undefined) {
+      const prevPolicy = this.state.turnInboxPolicies.get(sessionId)?.policy ?? null;
+      if (turnInboxPolicy === 'silent' || turnInboxPolicy === 'notify') {
+        if (prevPolicy !== turnInboxPolicy) {
+          this.state.turnInboxPolicies.set(sessionId, { policy: turnInboxPolicy, at: Date.now() });
+          policyChanged = true;
+        }
+      } else if (this.state.turnInboxPolicies.delete(sessionId)) {
+        policyChanged = true;
+      }
+    }
     const cached = this.inboxFacts.get(sessionId);
-    if (!cached && !this.inboxFactsLoading.has(sessionId)) return;
     if (cached) this.inboxFacts.set(sessionId, { stamp: '', facts: cached.facts });
-    this.inboxFactsLoading.delete(sessionId);
-    this.notifyTaskOverview();
+    const hadCachedOrLoading = Boolean(cached) || this.inboxFactsLoading.delete(sessionId);
+    if (policyChanged) {
+      this.publish();
+    } else if (hadCachedOrLoading || this.startupInterrupted?.tasks.length) {
+      this.notifyTaskOverview();
+    }
   }
 
   getSessionActivitySnapshot(sessionId: string): SessionActivitySnapshot | null {
@@ -2490,10 +2545,7 @@ export class AgentIslandService {
       setAgentIslandSessionDisplaySuppressed(
         this.state,
         sessionId,
-        session.sourceDeviceId === null && (
-          isSessionNotificationsMutedSync(sessionId)
-          || !shouldNotifyAgentIslandForSession(AGENT_ISLAND_DISPLAY_CONFIG, isOrcaWorkerForActivity(sessionId))
-        ),
+        session.sourceDeviceId === null && isLocalActivitySuppressed(sessionId),
       );
     }
     this.syncSidebarVisibilityState();

@@ -1,5 +1,5 @@
 import { watchSessionPermissionChanges } from '../../maker-ipc/sessionPermissionChange';
-import { withSendToSessionLock, withSendToSessionLockAndWake } from '../../maker-ipc/sendToSessionLock';
+import { setSendToSessionLockStage, withSendToSessionLock, withSendToSessionLockAndWake } from '../../maker-ipc/sendToSessionLock';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -273,6 +273,7 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     failPendingSchedulerAutoResume: noop,
     publishUiSessionIntervention: noop,
     currentSessionCreationSignal: noop,
+    setSendToSessionLockStage,
     remoteRunResume,
     captureDataOwnerBroadcastScope: noop,
     isDataOwnerBroadcastScopeCurrent: () => true,
@@ -297,6 +298,7 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     readSessionWritableDirsFromDb: none,
     hydrateProviderIdBeforeSessionStart: noop,
     readSessionAgentDeviceId: none,
+    restorePersonalModelRoute: noop,
     assertTaskPromptCurrent: noop,
     agentHandoffPending: { readGeneration: () => 0 },
     resolveDesktopHandoffWindow: noop,

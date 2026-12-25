@@ -654,6 +654,8 @@ export function ModelAdvancedDrawer({
       })).size > 1
     : !imageInputOverride.error && imageInputOverride.value === null && new Set(imageInputTargetDefaults).size > 1;
 
+  const primaryBrand = modelBrand(provider.byokMediaModels?.some(model => model.id === primaryModel.id)
+    ? { id: primaryModel.id.slice(primaryModel.id.indexOf('/') + 1) } : primaryModel);
   const conversational = isAgentSelectableModel(primaryModel, {
     userProvider: provider.source === 'user',
   });
@@ -1187,6 +1189,7 @@ export function ModelAdvancedDrawer({
                       )}
                       {ctx.compaction && (
                         <ModelCompactionSettings policy={ctx.compaction}
+                          includesCodex={chatAgents.includes('codex')}
                           disabled={paymentRequired || localConfigurationBlocked}
                           onChange={ctx.setCompaction} />
                       )}
@@ -1424,9 +1427,9 @@ export function ModelAdvancedDrawer({
                     <Row label={t('settings.providers.models.advanced.modelId')}>
                       <code className="select-text break-all text-12">{primaryModel.id}</code>
                     </Row>
-                    {modelBrand(primaryModel) && (
+                    {primaryBrand && (
                       <Row label={t('settings.providers.models.management.brand')} muted>
-                        {localizedBrandName(modelBrand(primaryModel)!, t)}
+                        {localizedBrandName(primaryBrand, t)}
                       </Row>
                     )}
                     {!planDetails && primaryModel.status && primaryModel.status !== 'active' && (

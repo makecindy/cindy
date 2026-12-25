@@ -85,6 +85,7 @@ import {
 } from './codex-gateway-config.desktop.js';
 import { CLAUDE_PROVIDER_AUTH_PLACEHOLDER_KEY, isAnthropicWireModel } from './claude-gateway-config.js';
 import { hasClaudeNativeLogin } from './claude-native-auth.js';
+import { peekClaudeCliLoginStatus } from './claude-native-cli-status.js';
 import { disconnectClaudeNativeLogin, readClaudeNativeLogin } from './claude-native-connection.js';
 import { claudeCliNetworkEnv } from './claude-native-cli.desktop.js';
 import { ensureLegacyClaudeConfigMigrated } from './claude-legacy-config-migration.js';
@@ -315,7 +316,11 @@ export function readClaudeApiKey(): string | null {
 const CLAUDE_CLI_STATUS_MAX_AGE_MS = 60_000;
 
 async function claudeNativeLoginState(): Promise<AuthState> {
-  const login = await readClaudeNativeLogin({ maxAgeMs: CLAUDE_CLI_STATUS_MAX_AGE_MS });
+  const login = await readClaudeNativeLogin(
+    peekClaudeCliLoginStatus() !== null
+      ? { maxAgeMs: CLAUDE_CLI_STATUS_MAX_AGE_MS, staleWhileRevalidate: true }
+      : { maxAgeMs: CLAUDE_CLI_STATUS_MAX_AGE_MS },
+  );
   return login
     ? { authenticated: true, identity: 'Claude.ai · OAuth', authSource: 'oauth' }
     : { authenticated: false, errorReason: 'no_oauth' };

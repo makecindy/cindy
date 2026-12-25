@@ -235,6 +235,7 @@
     "statusCompleted": "완료됨",
     "statusFailed": "실패",
     "statusStopped": "중지됨",
+    "statusBackgroundTaskFailed": "백그라운드 작업 실패",
     "toolUseCount": "도구 호출 {{n}}회",
     "subagentTaskTitle": "하위 에이전트 작업",
     "subagentRequestedCount_one": "요청 {{count}}건",
@@ -751,6 +752,8 @@
     "redo": "다시 실행",
     "wrap": "자동 줄 바꿈",
     "lineNumbers": "줄 번호",
+    "copyCurrentPage": "현재 페이지 복사",
+    "copyCurrentPageDone": "현재 페이지 복사됨 ({{page}} / {{count}} 페이지)",
     "rendered": "문서 보기"
   },
   "modelMismatch": {
