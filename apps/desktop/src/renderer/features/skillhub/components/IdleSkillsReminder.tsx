@@ -85,13 +85,14 @@ function IdleSkillsDialog({ entries, windowDays, onClose }: {
             'flex max-h-[85vh] w-[calc(100vw-32px)] max-w-[520px] flex-col',
           )}
           style={NO_DRAG}
+          onPointerDownOutside={(event) => event.preventDefault()}
         >
           <div className="flex items-start justify-between gap-3 px-5 pt-5">
             <div className="flex min-w-0 flex-col gap-1">
               <Dialog.Title className="text-lg font-medium text-[var(--text-primary)]">
                 {t('skillhub.idle.title')}
               </Dialog.Title>
-              <Dialog.Description className="text-12 leading-5 text-[var(--text-secondary)]">
+              <Dialog.Description className="text-12 leading-[1.667] text-[var(--text-secondary)]">
                 {t('skillhub.idle.description', { days: windowDays })}
               </Dialog.Description>
             </div>
