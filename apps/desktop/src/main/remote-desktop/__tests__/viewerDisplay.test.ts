@@ -644,6 +644,44 @@ describe('viewer-sized desktop ownership', () => {
     expect(taken.display).toEqual({ id: '1', name: 'Main', width: 1920, height: 1080 });
   });
 
+  it('keeps the source display advertised and takeover-capable while the viewer display is active', async () => {
+    const f = fixture();
+    let mirrored = false;
+    f.deps.capabilities = async () => ({
+      version: 1,
+      enabled: true,
+      canControl: true,
+      platform: 'darwin',
+      displays: mirrored
+        ? [{ id: '2', name: 'Cindy Remote Desktop', width: 900, height: 1600 }]
+        : [{ id: '1', name: 'Main', width: 1920, height: 1080 }],
+    });
+    vi.mocked(f.handle.resize).mockImplementation(async (width, height) => {
+      mirrored = true;
+      return { id: '2', name: 'Cindy Remote Desktop', width, height };
+    });
+    vi.mocked(f.handle.restore!).mockImplementation(async () => {
+      mirrored = false;
+      return { id: '1', name: 'Main', width: 1920, height: 1080 };
+    });
+    const lease = await f.start();
+    await f.host.request('phone', {
+      op: 'viewerDisplay',
+      lease: lease.lease,
+      width: 900,
+      height: 1600,
+    });
+    expect(await f.host.request('other', { op: 'capabilities' })).toMatchObject({
+      displays: [{ id: '1', name: 'Main', width: 1920, height: 1080 }],
+    });
+    const taken = (await f.host.request('other', {
+      op: 'start',
+      displayId: '1',
+      takeover: true,
+    })) as RemoteDesktopLease;
+    expect(taken.display).toEqual({ id: '1', name: 'Main', width: 1920, height: 1080 });
+  });
+
   it('preserves a headless replacement display id when restoring originalResolution during stop cleanup and failed permanent switch', async () => {
     const f = fixture();
     let currentDisplayId = '50';

@@ -394,6 +394,7 @@ export class RemoteDesktopController {
   private startQueuePending = 0;
   private viewerDisplay: ViewerDisplayHandle | null = null;
   private viewerDisplaySourceId: string | null = null;
+  private viewerDisplaySource: RemoteDesktopDisplay | null = null;
   private lastReplacedDisplay: { fromId: string; toId: string } | null = null;
   private viewerDisplayCreating: Promise<void> | null = null;
   private displayRestoring: Promise<{ fromId: string; toId: string } | null> | null = null;
@@ -1216,6 +1217,7 @@ export class RemoteDesktopController {
   private clearViewerDisplay(): void {
     this.viewerDisplay = null;
     this.viewerDisplaySourceId = null;
+    this.viewerDisplaySource = null;
   }
   private rebindOriginalResolution(displayId: string): void {
     if (this.originalResolution) {
@@ -1680,6 +1682,7 @@ export class RemoteDesktopController {
       const session = this.authenticationSession(peer);
       if (session !== undefined && !this.deps.authorized(peer)) throw new Error('DESKTOP_DISABLED');
       const viewerDisplay = this.viewerDisplay;
+      const viewerDisplaySource = this.viewerDisplaySource;
       const caps = await this.deps.capabilities();
       const editableClick = this.deps.editableAt && (!this.deps.editableAvailable ||
         (caps.enabled && caps.canControl && await this.deps.editableAvailable()));
@@ -1690,6 +1693,15 @@ export class RemoteDesktopController {
         (display) =>
           display.id !== viewerDisplay?.displayId && display.id !== this.viewerDisplay?.displayId,
       );
+      if (
+        caps.enabled &&
+        viewerDisplay &&
+        viewerDisplaySource &&
+        this.viewerDisplay === viewerDisplay &&
+        !publicDisplays.some((display) => display.id === viewerDisplaySource.id)
+      ) {
+        publicDisplays.unshift(viewerDisplaySource);
+      }
       const advertised = { ...caps };
       delete advertised.privacyScreenOnStart;
       if (publicDisplays.length && this.deps.authorized(peer) && this.canStartPrivately(caps))
@@ -2570,6 +2582,7 @@ export class RemoteDesktopController {
             }
             this.viewerDisplay = handle;
             this.viewerDisplaySourceId = active.sourceDisplayId;
+            this.viewerDisplaySource = { ...active.display };
           }
           let display =
             request.op === 'restoreViewerDisplay'
