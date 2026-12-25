@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -48,12 +48,21 @@ export function killPiSubagentRunnerPid(pid: number | undefined, signal?: NodeJS
   if (pid !== undefined && process.platform === 'win32') {
     const args = ['/PID', String(pid), '/T'];
     if (signal === 'SIGKILL') args.push('/F');
-    const tree = spawnSync('taskkill', args, {
-      windowsHide: true,
-      stdio: 'ignore',
-      timeout: 5_000,
-    });
-    if (!tree.error && tree.status === 0) return true;
+    try {
+      const child = execFile('taskkill', args, {
+        windowsHide: true,
+        timeout: 5_000,
+      }, (error: Error | null) => {
+        if (!error) return;
+        try {
+          process.kill(pid, signal ?? 'SIGTERM');
+        } catch {
+        }
+      });
+      child.unref?.();
+      return true;
+    } catch {
+    }
   }
   if (pid !== undefined) {
     try {

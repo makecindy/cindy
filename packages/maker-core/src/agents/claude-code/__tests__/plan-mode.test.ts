@@ -644,6 +644,11 @@ describe('ClaudeCodeAgent plan mode', () => {
         .resolves.toMatchObject({ isError: true, content: [{ text: expect.stringContaining('cindy-github') }] });
       await expect(tool.invoke({ operation: 'snapshot_read', arguments_json: '{"path":"test.ts"}' }))
         .resolves.toMatchObject({ isError: false, content: [{ text: 'pinned' }] });
+      for (const operation of ['snapshot_log', 'snapshot_show', 'snapshot_branches']) {
+        await expect(tool.invoke({ operation, arguments_json: JSON.stringify({ sha: snapshot.commit }) }))
+          .resolves.toMatchObject({ isError: false, content: [{ text: 'pinned' }] });
+        expect(snapshot.read).toHaveBeenCalledWith(operation, { sha: snapshot.commit });
+      }
       expect(snapshot.activate).not.toHaveBeenCalled();
     } finally { await handle.close(); }
   });

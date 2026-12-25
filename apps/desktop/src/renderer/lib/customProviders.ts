@@ -115,7 +115,7 @@ export function providerViewToCustomProviderConfig(p: ProviderView): CustomProvi
   const runtimes: CustomProviderConfig['runtimes'] = {};
   for (const agent of p.agents) {
     const routing = p.routing[agent];
-    const models = p.models[agent] ?? [];
+    const models = (p.models[agent] ?? []).filter(model => !model.presetMedia);
     const catalogPresetId = routing?.catalogPresetId ?? models[0]?.catalogPresetId;
     runtimes[agent] = {
       baseUrl: routing?.upstream ?? '',

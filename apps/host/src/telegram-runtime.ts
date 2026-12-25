@@ -84,6 +84,7 @@ interface HostTelegramRuntimePorts extends Pick<HostTelegramPorts,
   taskDefaults?: Pick<Parameters<typeof createImTaskDefaultsReader>[0], 'read' | 'owner'>;
   listProviders: ImRuntimePorts['listProviders'];
   listPluginEngineViews: ImRuntimePorts['listPluginEngineViews'];
+  listPluginEngineViewsForAdmission?: ImRuntimePorts['listPluginEngineViewsForAdmission'];
   readGatewayKey: ImRuntimePorts['readGatewayKey'];
   pendingHandoff: ImRuntimePorts['pendingHandoff'];
   createMessage: ReturnType<typeof createHostMessageStore>;
@@ -365,6 +366,7 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
       return resolveNewTaskDefaultRoute({ providers: await ports.listProviders(true), agent, requiredProviderId });
     },
     listPluginEngineViews: () => ports.listPluginEngineViews(),
+    listPluginEngineViewsForAdmission: ports.listPluginEngineViewsForAdmission ?? (async () => ports.listPluginEngineViews()),
     readRemoteProviderViews: unsupportedRemote,
     readRemotePluginEngines: unsupportedRemote,
     readRemoteProviderRoute: unsupportedRemote,

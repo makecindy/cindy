@@ -196,6 +196,13 @@ export function createHostAutoTitle(deps: HostAutoTitleDeps) {
         );
       };
     },
+    schedulePluginTaskTitle(sessionId: string, text: string, agentKind: unknown): void {
+      if (!text.trim() || !canWrite()) return;
+      core.scheduleSessionAutoTitle({
+        sessionId, text, placeholderText: text, isUserText: true,
+        agentKind: agentKind === 'acp' ? null : agentKind === 'codex' || agentKind === 'pi' ? agentKind : 'claude-code',
+      }, scopedAutoTitleDeps(holdGeneration()));
+    },
     async runAutoTitle(input: { sessionId?: unknown; text?: unknown; isUserText?: unknown; agentKind?: unknown }) {
       const sessionId = typeof input?.sessionId === 'string' ? input.sessionId : '';
       const text = typeof input?.text === 'string' ? input.text : '';

@@ -12,6 +12,7 @@ import {
   validateAgentNetIceServers,
   type AgentNetIceServer,
   type AgentNetRtcPeerPort,
+  type AgentNetRtcRetryMemory,
   type AgentNetRtcRoute,
   type AgentNetRtcRuntime,
   type AgentNetRtcSession,
@@ -2358,6 +2359,121 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
       } finally {
         responder.close();
       }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['while waiting to retry', 1_000, 17_000],
+    ['after the wait has run out', 60_000, 67_000],
+  ])('keeps the failure count when the app reconnects %s, and forgets it on a new network', async (_when, pauseMs, thirdOfferAt) => {
+    vi.useFakeTimers();
+    try {
+      let clock = 0;
+      const offers: number[] = [];
+      const retryMemory: AgentNetRtcRetryMemory = new Map();
+      const connect = () => {
+        const overlay = new AgentNetWebRtcOverlay({
+          runtime: { create: () => ({
+            async offer() { offers.push(clock); return 'v=0\r\ns=offer\r\n'; },
+            async accept() { throw new Error('initiator only'); },
+            async answer() {}, send: () => false, close() {},
+          }) },
+          role: 'initiator', negotiationTimeoutMs: 1_000, retryBaseMs: 5_000, offerStaggerMs: 0, retryMemory, now: () => clock,
+        });
+        overlay.attachPeer('host', { sendControl() {}, deliverDatagram() {}, relayRttMs: () => 200 });
+        overlay.onControl('host', { rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY] });
+        return overlay;
+      };
+      const advance = async (ms: number) => {
+        for (const end = clock + ms; clock < end;) { clock += 500; await vi.advanceTimersByTimeAsync(500); }
+      };
+
+      const first = connect();
+      await advance(7_000);
+      expect(offers).toEqual([0, 6_000]);
+      first.close();
+      expect(retryMemory.get('host')?.failures).toBe(2);
+
+      await advance(pauseMs);
+      const second = connect();
+      await advance(35_000);
+      expect(offers.slice(2)).toEqual([thirdOfferAt, thirdOfferAt + 21_000]);
+      second.networkChanged();
+      second.close();
+      expect(retryMemory.size).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('escalates backoff on repeated peer-closed rejections and preserves cooldown when detached mid-attempt', async () => {
+    vi.useFakeTimers();
+    try {
+      let clock = 0;
+      const offers: Array<{ id: string; at: number }> = [];
+      const retryMemory: AgentNetRtcRetryMemory = new Map();
+      const connect = () => {
+        const overlay = new AgentNetWebRtcOverlay({
+          runtime: {
+            create: () => ({
+              async offer() { return 'v=0\r\ns=offer\r\n'; },
+              async accept() { throw new Error('initiator only'); },
+              async answer() {},
+              send: () => false,
+              close() {},
+            }),
+          },
+          role: 'initiator',
+          negotiationTimeoutMs: 12_000,
+          retryBaseMs: 5_000,
+          offerStaggerMs: 0,
+          retryMemory,
+          now: () => clock,
+        });
+        overlay.attachPeer('host', {
+          sendControl(message) {
+            const sig = message.rtcSignal as { action?: string; id?: string } | undefined;
+            if (sig?.action === 'offer' && sig.id) offers.push({ id: sig.id, at: clock });
+          },
+          deliverDatagram() {},
+          relayRttMs: () => 50,
+        });
+        overlay.onControl('host', { rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY] });
+        return overlay;
+      };
+      const advance = async (ms: number) => {
+        for (const end = clock + ms; clock < end;) {
+          const step = Math.min(500, end - clock);
+          clock += step;
+          await vi.advanceTimersByTimeAsync(step);
+        }
+      };
+
+      const first = connect();
+      await advance(500);
+      expect(offers).toHaveLength(1);
+      first.onControl('host', { rtcSignal: { v: 1, id: offers[0]!.id, action: 'close' } });
+
+      await advance(5_000);
+      expect(offers).toHaveLength(2);
+      first.onControl('host', { rtcSignal: { v: 1, id: offers[1]!.id, action: 'close' } });
+
+      await advance(39_500);
+      expect(offers).toHaveLength(2);
+      await advance(500);
+      expect(offers).toHaveLength(3);
+
+      first.close();
+      expect(retryMemory.get('host')?.failures).toBe(2);
+      expect(retryMemory.get('host')!.retryAt).toBeGreaterThan(clock);
+
+      await advance(2_000);
+      const second = connect();
+      await advance(1_000);
+      expect(offers).toHaveLength(3);
+      second.close();
     } finally {
       vi.useRealTimers();
     }

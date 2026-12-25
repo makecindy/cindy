@@ -427,11 +427,11 @@ describe('provider group relay for shared users', () => {
         const executor = direct ? env.ownerStarted : env.memberStarted.mini;
         const providerId = direct ? 'shared-provider' : MEMBER_MINI.providerId;
         const settle = direct ? settleOwner : settleMember;
-        expect(settle).toHaveBeenCalledWith('claude-code', providerId, 'claude-opus', 536_000);
+        expect(settle).toHaveBeenCalledWith('claude-code', providerId, 'claude-opus', 536_000, { guest: true });
         expect(direct ? settleMember : settleOwner).not.toHaveBeenCalled();
         expect(executor[0].input.options.contextWindowBudget).toBe(536_000);
         await expect(handle.requiresModelSwitchRebuild!('claude-opus', { contextWindowBudget: 268_000 })).resolves.toBe(true);
-        expect(settle).toHaveBeenLastCalledWith('claude-code', providerId, 'claude-opus', 268_000);
+        expect(settle).toHaveBeenLastCalledWith('claude-code', providerId, 'claude-opus', 268_000, { guest: true });
         await handle.setModel!('claude-sonnet', { providerId: 'shared-provider' });
         expect(executor[0].modelChanges.at(-1)).toEqual(['claude-sonnet', { providerId, contextWindowBudget: 536_000 }]);
       } finally {

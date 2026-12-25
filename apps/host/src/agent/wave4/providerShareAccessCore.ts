@@ -7,7 +7,9 @@ type Unsubscribe = () => void;
 
 export interface ScopedShareRuntime {
   current(): boolean;
-  receivedShares: Pick<HostProviderShareGuest, 'list' | 'accessEpoch' | 'onChanged' | 'requests' | 'snapshot' | 'reads'> & { state(): HostReceivedShareState };
+  receivedShares: Pick<HostProviderShareGuest, 'list' | 'accessEpoch' | 'onChanged' | 'requests' | 'snapshot' | 'reads' | 'removed'>
+    & Partial<Pick<HostProviderShareGuest, 'notifyCatalogChanged' | 'onCatalogChanged' | 'confirmedIds'>>
+    & { state(): HostReceivedShareState };
   shareDirectory: Pick<HostShareDirectory, 'readCatalog' | 'captureShareGuestAccess'>;
   owned: { loaded(): readonly ProviderShareOwned[] | null; onChanged(listener: () => void): Unsubscribe };
 }
@@ -21,9 +23,12 @@ export interface HostReceivedShareAccess {
   list: ScopedShareRuntime['receivedShares']['list'];
   accessEpoch(shareId: string): number;
   state(): HostReceivedShareState;
+  removed(shareId: string): boolean;
   requests(): HostProviderShareGuest['requests'];
   snapshot: HostProviderShareGuest['snapshot'];
   reads(): HostProviderShareGuest['reads'];
+  notifyCatalogChanged?(agentDeviceId: string): void;
+  onCatalogChanged?(listener: (agentDeviceId: string) => void): Unsubscribe;
 }
 
 export type HostShareDirectoryAccess = Pick<HostShareDirectory, 'readCatalog' | 'captureShareGuestAccess'>;
@@ -52,6 +57,7 @@ export function createHostShareAccess(sources: HostShareAccessSources) {
       list: ((options?: { retainUnavailable: true }) => { check(); return shares.list(options); }) as HostReceivedShareAccess['list'],
       accessEpoch(shareId) { check(); return shares.accessEpoch(shareId); },
       state() { return sources.live() === runtime && runtime.current() ? shares.state() : 'unavailable'; },
+      removed(shareId) { return sources.live() === runtime && runtime.current() && shares.removed(shareId); },
       requests() { check(); return shares.requests; },
       snapshot(recovery) { check(); return shares.snapshot(recovery); },
       reads() {
@@ -61,6 +67,20 @@ export function createHostShareAccess(sources: HostShareAccessSources) {
           resolveWhenReady(agentDeviceId, options) { check(); return shares.reads.resolveWhenReady(agentDeviceId, options); },
         };
       },
+      ...(shares.notifyCatalogChanged ? {
+        notifyCatalogChanged(agentDeviceId: string) {
+          check();
+          shares.notifyCatalogChanged!(agentDeviceId);
+        },
+      } : {}),
+      ...(shares.onCatalogChanged ? {
+        onCatalogChanged(listener: (agentDeviceId: string) => void) {
+          check();
+          return shares.onCatalogChanged!(deviceId => {
+            if (sources.live() === runtime && runtime.current()) listener(deviceId);
+          });
+        },
+      } : {}),
     };
   }
 

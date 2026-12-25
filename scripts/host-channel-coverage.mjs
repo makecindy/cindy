@@ -70,6 +70,7 @@ export const OWNERSHIP_RULES = [
   { owner: 'W', reason: '可信窗口按账号和端点读写对话展示缓存', channel: /^maker:chat:display-cache$/ },
   { owner: 'C', sub: 'two-phase', windowHalf: true, reason: '窗口一次领取桌面收到的安装文件路径，检查与安装另走插件通道', channel: /^ghosts:take-pending-install$/ },
   { owner: 'W', reason: '窗口读取本机外观设置，并向本机窗口广播当前外观', channel: /^appearance-settings:get$/ },
+  { owner: 'W', kind: 'invoke', reason: '受信任桌面窗口在本机浏览器授权 MCP，凭据只留在执行电脑', channel: /^desktop:mcp:authorize$/ },
   { owner: 'W', reason: '受信任桌面窗口打开本机设置，不经 Host', channel: /^maker:settings:open-local$/ },
   { owner: 'W', reason: '客户端登记窗口启动服务并跳过本机引擎检查，引擎就绪由 Host 管理', channel: /^check-environment$/ },
   { owner: 'W', reason: '窗口读取 Desktop 存量迁移执行进程的阶段和进度', channel: /^legacy-migration:get-state$/ },
@@ -77,6 +78,11 @@ export const OWNERSHIP_RULES = [
   { owner: 'W', reason: '可信窗口发出就绪信号，由桌面启动编排接收', channel: /^app:ready-for-bot$/ },
   { owner: 'W', reason: '可信窗口按白名单解密本机凭据，不给 Host 第二个读取原始秘密的入口', channel: /^safe-storage-read$/ },
   { owner: 'C', sub: 'two-phase', windowHalf: true, reason: '窗口读取实际执行设置迁移的向导状态，进度由同一服务送回发起窗口', channel: /^setup-migration:state$/ },
+  {
+    owner: 'C', sub: 'two-phase', windowHalf: true, kind: 'invoke',
+    reason: '原窗确认插件安装、接收进度并把迁移交给 Host（setup-migration:host-execute）；技能、插件、SSH、密钥和 Host 读取的设置由 Host 写，本窗只留本机设备设置、界面自有项和旧版 Host 的回退',
+    channel: /^setup-migration:apply$/,
+  },
   { owner: 'W', reason: '可信主窗在重载前后存取一次导航意图；唯一变更是本窗口的 WeakMap，不触及 Host 和共享存储', channel: /^setup-migration:reload-resume$/ },
   { owner: 'W', reason: '客户端仅在窗口进程记录用户并返回就绪，启动流程无需额外的 Host 握手', channel: /^local-db:ensure-ready$/ },
   {
@@ -133,6 +139,11 @@ export const OWNERSHIP_RULES = [
     owner: 'B',
     reason: '插件 UI 提示的稍后状态随桌面进程退出清空',
     channel: /^ghosts:defer-ui-prompt$/,
+  },
+  {
+    owner: 'B', kind: 'event',
+    reason: '本机连接确认宿主在渲染进程挂载就绪的窗口本地信号，仅解除当前窗口等待中的弹窗投递，不写业务状态',
+    channel: /^local-agent:confirmation:ready$/,
   },
   {
     owner: 'B',
