@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   createTextPageLineStarts,
   isBinaryPreviewText,
+  lowerSearchText,
   openTextPages,
   readTextPage,
   searchTextPages,
@@ -401,6 +402,81 @@ describe('on-demand text preview', () => {
       expect(await searchTextPages(pages, 'i\u0307\u0301x')).toEqual({ matches: [{ page: 0, row: 0 }], truncated: false });
       expect(await searchTextPages(pages, '\u0301x')).toEqual({ matches: [{ page: 0, row: 1 }], truncated: false });
       expect(await searchTextPages(pages, 'i\u0301x')).toEqual({ matches: [], truncated: false });
+    } finally {
+      lower.mockRestore();
+    }
+  });
+
+  it.each(['tr', 'az'] as const)(
+    'finds dotted-I sequences across rows, pages, and single rows under Apple CFStringLowercase %s quirks',
+    async (locale) => {
+      const original = String.prototype.toLocaleLowerCase;
+      const lowerAppleCoreFoundation = (value: string, locales?: Intl.LocalesArgument): string => {
+        if (locales !== undefined) return original.call(value, locales);
+        let result = '';
+        for (let index = 0; index < value.length;) {
+          if (value[index] === 'I' && value[index + 1] === '\u0307') {
+            result += 'i';
+            index += 2;
+            if (index < value.length) {
+              const codePoint = value.codePointAt(index)!;
+              const width = codePoint > 0xffff ? 2 : 1;
+              result += value.slice(index, index + width);
+              index += width;
+            }
+            continue;
+          }
+          const next = value.indexOf('I\u0307', index);
+          const end = next === -1 ? value.length : next;
+          result += original.call(value.slice(index, end).replace(/I/g, '\u0131'), locale);
+          index = end;
+        }
+        return result;
+      };
+      const lower = vi.spyOn(String.prototype, 'toLocaleLowerCase').mockImplementation(function (this: string, locales?: Intl.LocalesArgument) {
+        return lowerAppleCoreFoundation(this, locales);
+      });
+      try {
+        const wrapped = await openTextPages(fixture(`${'a'.repeat(4095)}I\u0307X\n${'a'.repeat(4095)}I\u0301X\n`).file);
+        expect(await searchTextPages(wrapped, 'ix')).toEqual({ matches: [{ page: 0, row: 0 }], truncated: false });
+        expect(await searchTextPages(wrapped, 'x')).toEqual({
+          matches: [{ page: 0, row: 1 }, { page: 0, row: 3 }],
+          truncated: false,
+        });
+        expect(await searchTextPages(wrapped, 'ı\u0307x')).toEqual({ matches: [], truncated: false });
+        expect(await searchTextPages(wrapped, 'ı\u0301x')).toEqual({ matches: [{ page: 0, row: 2 }], truncated: false });
+
+        const singleRow = await openTextPages(fixture('probe: I\u0307X only\nI\u0307I\u0307X\nI\u0307\u0307X\nI\u0307Σ\n').file);
+        expect(await searchTextPages(singleRow, 'ix')).toEqual({ matches: [{ page: 0, row: 0 }, { page: 0, row: 1 }], truncated: false });
+        expect(await searchTextPages(singleRow, 'I\u0307X')).toEqual({ matches: [{ page: 0, row: 0 }, { page: 0, row: 1 }], truncated: false });
+        expect(await searchTextPages(singleRow, 'iix')).toEqual({ matches: [{ page: 0, row: 1 }], truncated: false });
+        expect(await searchTextPages(singleRow, 'i\u0307x')).toEqual({ matches: [{ page: 0, row: 2 }], truncated: false });
+        expect(await searchTextPages(singleRow, 'iς')).toEqual({ matches: [{ page: 0, row: 3 }], truncated: false });
+        expect(await searchTextPages(singleRow, 'ı')).toEqual({ matches: [], truncated: false });
+
+        const crossPage = await openTextPages(fixture(`${'a'.repeat(block - 1)}I\u0307X${'z'.repeat(3000)}\n`).file);
+        expect(crossPage.count).toBeGreaterThan(1);
+        expect(await searchTextPages(crossPage, 'ix')).toEqual({ matches: [{ page: 0, row: 15 }], truncated: false });
+        expect(await searchTextPages(crossPage, 'x')).toEqual({ matches: [{ page: 1, row: 0 }], truncated: false });
+
+        const literalOverlay = await openTextPages(fixture(`${'a'.repeat(4094)}I\u0334\u0307X\n`).file);
+        expect(await searchTextPages(literalOverlay, 'i\u0334x')).toEqual({ matches: [{ page: 0, row: 0 }], truncated: false });
+        expect(await searchTextPages(literalOverlay, 'x')).toEqual({ matches: [{ page: 0, row: 1 }], truncated: false });
+        expect(lowerSearchText('probe: I\u0307X only')).toBe('probe: ix only');
+      } finally {
+        lower.mockRestore();
+      }
+    },
+  );
+
+  it('keeps combining dots intact when the active locale does not contract I+U+0307', () => {
+    const original = String.prototype.toLocaleLowerCase;
+    const lower = vi.spyOn(String.prototype, 'toLocaleLowerCase').mockImplementation(function (this: string, locales?: Intl.LocalesArgument) {
+      return original.call(this, locales ?? 'en');
+    });
+    try {
+      expect(lowerSearchText('I\u0307X')).toBe('i\u0307x');
+      expect(lowerSearchText('I\u0334\u0307X')).toBe('i\u0334\u0307x');
     } finally {
       lower.mockRestore();
     }
