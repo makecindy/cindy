@@ -74,6 +74,22 @@ describe('BYOK group quota', () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
+  it('retains monthly limits when daily groups are null', () => {
+    expect(parseByokGroupQuota({ ...quota(), dailyGroups: null }, 'org-1')?.groups).toEqual(quota().groups);
+    expect(parseByokGroupQuota({ ...quota(), dailyGroups: false }, 'org-1')).toBeNull();
+  });
+
+  it.each([apiError(502), apiError(429, 91_000)])('keeps only the same model monthly limit across midnight on $message', async error => {
+    const { reader, fetch, advance } = setup();
+    const month = { ...quota().groups[0]!, spend: 320, resetAt: new Date(141_000).toISOString() };
+    const day = { ...exhaustedGroup, limit: 20, spend: 20 };
+    fetch.mockResolvedValueOnce({ ...quota(), groups: [month], dailyGroups: [day] }).mockRejectedValueOnce(error);
+    expect(await reader.read()).toMatchObject({ groups: [{ ...day, daily: true }, month] });
+    advance(61_000);
+    expect(await reader.read()).toMatchObject({ groups: [month] });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it.each([apiError(502), apiError(429, 91_000), new Error('offline')])('filters expired groups from fallback after $message', async error => {
     const { reader, fetch, advance } = setup();
     const newCycle = { ...exhaustedGroup, spend: 0, resetAt: new Date(141_000).toISOString() };

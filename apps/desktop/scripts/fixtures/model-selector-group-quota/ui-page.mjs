@@ -55,7 +55,7 @@ export default {
       await ui.capture('daily-and-monthly');
       return;
     }
-    const green = badges.filter({ hasText: '1,180' });
+    const green = badges.filter({ hasText: /本月余.*1,180/ });
     await green.waitFor();
     assert.equal(await badges.count(), states ? 4 : 1);
     if (!states) await ui.capture('unlocked');

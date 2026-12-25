@@ -5,6 +5,17 @@ import type { ByokGroupQuotaSnapshot, ByokQuotaGroup } from '../../../shared/mod
 
 const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 
+function takesPriority(group: ByokQuotaGroup, previous: ByokQuotaGroup): boolean {
+  const remaining = group.limit - group.spend;
+  const otherRemaining = previous.limit - previous.spend;
+  if (remaining <= 0 && otherRemaining <= 0) {
+    const reset = group.resetAt ? Date.parse(group.resetAt) : 0;
+    const otherReset = previous.resetAt ? Date.parse(previous.resetAt) : 0;
+    return reset && otherReset && reset !== otherReset ? reset > otherReset : !group.daily;
+  }
+  return remaining < otherRemaining;
+}
+
 interface QuotaSession {
   request: 'idle' | 'pending' | 'done';
   pendingExpiryRefetch: boolean;
@@ -105,7 +116,7 @@ export function useByokGroupQuota(panel: RefObject<HTMLDivElement | null>, open:
     for (const group of groups) {
       for (const id of group.modelIds) {
         const previous = models.get(id);
-        if (!previous || group.limit - group.spend < previous.limit - previous.spend) {
+        if (!previous || takesPriority(group, previous)) {
           if (previous) otherPeriod.set(id, previous);
           models.set(id, group);
         } else {

@@ -46,7 +46,10 @@ export function ByokGroupQuota({ group, otherPeriod, currency, consoleUsageUrl, 
   const meter = groupQuotaMeter(group);
   const remaining = groupQuotaAmount(meter.remaining, currency, locale);
   const amount = remaining.minimum ? t('newChat.modelSelector.groupQuota.lessThan', { amount: remaining.amount }) : remaining.amount;
-  const label = meter.exhausted ? t(group.daily ? 'newChat.modelSelector.groupQuota.dailyExhausted' : 'newChat.modelSelector.groupQuota.exhausted') : t('newChat.modelSelector.groupQuota.short', { amount });
+  const label = meter.exhausted ? t(group.daily ? 'newChat.modelSelector.groupQuota.dailyExhausted' : 'newChat.modelSelector.groupQuota.exhausted') : t(group.daily ? 'newChat.modelSelector.groupQuota.dailyShort' : 'newChat.modelSelector.groupQuota.short', { amount });
+  const sameGroup = otherPeriod && group.accessGroupId === otherPeriod.accessGroupId;
+  const sameModels = sameGroup && group.modelIds.length === otherPeriod.modelIds.length
+    && group.modelIds.every((id, index) => id === otherPeriod.modelIds[index]);
   const className = 'ml-auto inline-flex shrink-0 items-center gap-1.5 rounded-full px-1.5 py-0.5 text-11 font-medium text-[var(--text-secondary)] tabular-nums whitespace-nowrap';
   const face = <><span aria-hidden className={cn('size-1.5 shrink-0 rounded-full', toneClass[meter.tone])} />{label}</>;
   if (measurementOnly) return <span className={className} aria-hidden>{face}</span>;
@@ -89,15 +92,15 @@ export function ByokGroupQuota({ group, otherPeriod, currency, consoleUsageUrl, 
         onOpenAutoFocus={event => event.preventDefault()}
         onCloseAutoFocus={event => event.preventDefault()}>
         <QuotaDetails group={group} currency={currency} consoleUsageUrl={consoleUsageUrl} />
-        {otherPeriod && <QuotaDetails group={otherPeriod} currency={currency} consoleUsageUrl={null} />}
-        <QuotaModels group={group} providers={providers} rowSource={rowSource} showName={!!otherPeriod} />
-        {otherPeriod && <QuotaModels group={otherPeriod} providers={providers} rowSource={rowSource} showName />}
+        {otherPeriod && <QuotaDetails group={otherPeriod} currency={currency} consoleUsageUrl={null} hideName={!!sameGroup} />}
+        <QuotaModels group={group} providers={providers} rowSource={rowSource} showName={!!otherPeriod && !sameModels} bothPeriods={!!sameModels} />
+        {otherPeriod && !sameModels && <QuotaModels group={otherPeriod} providers={providers} rowSource={rowSource} showName />}
       </PopoverContent>
     </Popover>
   );
 }
 
-function QuotaDetails({ group, currency, consoleUsageUrl }: Pick<QuotaProps, 'group' | 'currency' | 'consoleUsageUrl'>) {
+function QuotaDetails({ group, currency, consoleUsageUrl, hideName }: Pick<QuotaProps, 'group' | 'currency' | 'consoleUsageUrl'> & { hideName?: boolean }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? i18n.language;
   const meter = groupQuotaMeter(group);
@@ -108,7 +111,7 @@ function QuotaDetails({ group, currency, consoleUsageUrl }: Pick<QuotaProps, 'gr
   return (
     <section className="not-first:mt-2 not-first:border-t not-first:border-[var(--border-default)] not-first:pt-2">
       <div className="flex min-w-0 items-baseline justify-between gap-2">
-        <h3 title={group.name} className="min-w-0 truncate text-13 font-semibold">{group.name}</h3>
+        {!hideName && <h3 title={group.name} className="min-w-0 truncate text-13 font-semibold">{group.name}</h3>}
         {meter.exhausted && consoleUsageUrl && <button type="button" className="shrink-0 text-11 text-[var(--text-secondary)] underline underline-offset-2"
           onClick={() => { void window.electronAPI.openExternal(consoleUsageUrl); }}>
           {t('settings.providers.xd.asset.viewUsage')}
@@ -135,7 +138,7 @@ function QuotaDetails({ group, currency, consoleUsageUrl }: Pick<QuotaProps, 'gr
   );
 }
 
-function QuotaModels({ group, providers, rowSource, showName }: Pick<QuotaProps, 'group' | 'providers' | 'rowSource'> & { showName: boolean }) {
+function QuotaModels({ group, providers, rowSource, showName, bothPeriods }: Pick<QuotaProps, 'group' | 'providers' | 'rowSource'> & { showName: boolean; bothPeriods?: boolean }) {
   const { t } = useTranslation();
   const organizationProviders = providers.filter(provider =>
     provider.source === 'organization' && !isSourceRouteProviderId(provider.id));
@@ -164,7 +167,9 @@ function QuotaModels({ group, providers, rowSource, showName }: Pick<QuotaProps,
           </li>;
         })}
       </ul>
-      <p className="mt-1 text-[var(--text-secondary)]">{t(group.daily ? 'newChat.modelSelector.groupQuota.dailyShared' : 'newChat.modelSelector.groupQuota.shared')}</p>
+      <p className="mt-1 text-[var(--text-secondary)]">{(bothPeriods || group.daily) && t('newChat.modelSelector.groupQuota.dailyShared')}
+        {bothPeriods && ' '}
+        {(bothPeriods || !group.daily) && t('newChat.modelSelector.groupQuota.shared')}</p>
     </section>
   );
 }

@@ -43,7 +43,7 @@ function parseGroup(value: unknown): ByokQuotaGroup | null {
 export function parseByokGroupQuota(value: unknown, organizationId: string): QuotaData | null {
   if (!record(value) || value.organizationId !== organizationId
     || (value.currency !== 'CNY' && value.currency !== 'USD') || !Array.isArray(value.groups)) return null;
-  if (value.dailyGroups !== undefined && !Array.isArray(value.dailyGroups)) return null;
+  if (value.dailyGroups != null && !Array.isArray(value.dailyGroups)) return null;
   const daily = (value.dailyGroups ?? []).map(parseGroup).map(group => group && { ...group, daily: true });
   const parsed = [...value.groups.map(parseGroup), ...daily];
   if (parsed.some(group => group === null)) return null;

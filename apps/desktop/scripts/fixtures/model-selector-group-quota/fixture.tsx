@@ -26,10 +26,10 @@ const providers = [
 ];
 const group = (name: string, modelIds: string[], spend: number) => ({ accessGroupId: name, name, modelIds,
   models: modelIds.map(id => specialModels.find(model => model.id === id)?.name ?? 'GPT-6.3 Astra Preview'),
-  limit: 1500, spend, resetAt: '2027-01-01T00:00:00.000Z' });
+  limit: 1500, spend, resetAt: new Date(Date.now() + 30 * 86_400_000).toISOString() });
 const consoleUsageUrl = 'https://console.example.test/orgs/fixture-org/personal/overview';
 const quota: ByokGroupQuotaSnapshot = { organizationId: 'fixture-org', currency: 'CNY', consoleUsageUrl,
-  groups: [...(ctx.case === 'dual' ? [{ ...group('Daily', [astra], 20), daily: true, limit: 20 }] : []),
+  groups: [...(ctx.case === 'dual' ? [{ ...group('Daily', [astra], 20), daily: true, limit: 20, resetAt: new Date(Date.now() + 86_400_000).toISOString() }] : []),
     group('Astra', [astra, 'byok-extra/astra-preview'], 320), ...(states ? [group('Sol', [sol], 1418), group('Luna', [luna], 1485),
     group('Orion', ['byok-openai-codex/gpt-6.0-orion'], 1505)] : [])] };
 const calls: { requests: number; choices: string[]; external: string[] } = { requests: 0, choices: [], external: [] };

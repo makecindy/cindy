@@ -37,7 +37,7 @@ sources:
   - "packages/maker-shared/src/recapConnections.ts"
   - "packages/maker-shared/src/recapInvitation.ts"
   - "apps/mobile/src/recap/RecapTicket.tsx"
-verified: 2026-12-24
+verified: 2026-12-25
 verifiedRevision: c05787698a849534973c4b583fed0da3d93e297d
 ---
 
@@ -56,7 +56,7 @@ verifiedRevision: c05787698a849534973c4b583fed0da3d93e297d
 
 登录企业账号，在新任务里打开模型选择器，点击模型旁的剩余额度或用尽提示。详情会列出你的已用金额、上限、剩余额度和可用的重置时间。
 
-如果同一个模型同时有日限额和月限额，列表优先显示剩余金额较少的一项，点开后可以分别查看两个周期。看到 **今日已用尽** 时，即使本月还有余额，也要等日额度重置后才能继续使用该模型。
+同一模型同时受日限额和月限额约束时，列表显示较小的余额，并标明是今日还是本月。点击可查看两个周期的明细。两项额度都用尽时，列表优先提示较晚重置的一项。两项都有余额后才能继续使用该模型。
 
 ## 为什么没看到年度回顾卡片？
 
