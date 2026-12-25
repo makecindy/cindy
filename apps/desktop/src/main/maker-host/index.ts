@@ -1,6 +1,6 @@
 import { prepareProjectCheckout } from '../worktree/projectCheckoutCore.js';
 import { broadcastWorktreeChanged } from '../localDb/ipc/sessions.js';
-import { applyProjectDirectoriesForTurn } from '../projectDirectoryRuntime.js';
+import { applyProjectDirectoriesForTurn, prepareClaudeWorkerProjectDirectories } from '../projectDirectoryRuntime.js';
 import { createOneShotUsageRecorder } from '../usage/auxiliaryUsage.js';
 import { attachmentPreservation, attachmentStorageRoots } from './oversized-attachment-recovery.js';
 import { createCodexLocalModelSink } from './codexLocalModelSink.js';
@@ -2374,11 +2374,11 @@ export function getMaker(): Maker {
       makerMemory: makerMemoryManager,
       toolLoopReviewer: reviewToolLoop,
       lifecycleHooks: {
-        beforeTurn: async (session, signal) => {
+        beforeTurn: async (session, signal, start) => {
           if (session.agentKind === 'acp' && !session.agentDeviceId && !session.remoteHostId) {
             await WorktreeManager.ensureBackgroundCheckoutReady(session.id, signal);
           }
-          await applyProjectDirectoriesForTurn(session);
+          await applyProjectDirectoriesForTurn(session, start);
         },
         assertUserInputSupported: (session, message) => {
           assertSessionImageInputSupported(session, message, {
@@ -2539,6 +2539,7 @@ export function getMaker(): Maker {
           applyBotRuntimeToolPolicy(createOpts, botRuntimeSnapshot,
             getPluginRegistry().getDisabledRuntimePluginIds(opts.workingDir),
             _mcpProviders[companionToolAgentKind(createOpts.agentKind)] ?? []);
+          await prepareClaudeWorkerProjectDirectories(sessionId, opts);
           if (preparedSkillLinksDir && !ranAsyncPostLinkPrep) {
             pendingProjectSkillLinksTokens.set(
               opts,

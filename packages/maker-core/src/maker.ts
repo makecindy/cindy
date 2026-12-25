@@ -72,7 +72,7 @@ export interface SessionStartFailureContext {
 }
 
 export interface SessionLifecycleHooks {
-  beforeTurn?: (session: Session, signal?: AbortSignal) => Promise<void>;
+  beforeTurn?: (session: Session, signal?: AbortSignal, start?: Readonly<CreateSessionOptions>) => Promise<void>;
   assertUserInputSupported?: (session: Session, message: UserMessage) => void;
   prepareStartOptions?: (sessionId: string, options: CreateSessionOptions) => void | Promise<void>;
   onBeforeStart?: (context: SessionBeforeStartContext) => void | Promise<void>;
@@ -710,6 +710,7 @@ export class Maker {
         throw error;
       }
     }
+    const beforeTurn = this.lifecycleHooks.beforeTurn;
     const runBeforeStartHook = async (workingDir: string, remoteHostId: string | undefined, signal?: AbortSignal) => {
       if (!this.lifecycleHooks.onBeforeStart) return;
       try {
@@ -862,9 +863,9 @@ export class Maker {
               resumeSessionId: previous.id && !previous.id.startsWith('<') ? previous.id : undefined,
               isNewMakerTask: undefined,
             });
-          }, this.lifecycleHooks.beforeTurn
+          }, beforeTurn
             ? async (continuationSignal) => {
-                if (sessionForCheckout) await this.lifecycleHooks.beforeTurn!(sessionForCheckout, continuationSignal);
+                if (sessionForCheckout) await beforeTurn(sessionForCheckout, continuationSignal, startOpts);
               }
             : undefined, startReadOnly);
         } else {
@@ -1152,7 +1153,7 @@ export class Maker {
       workspaceKind: meta.workspaceKind,
       handle,
       hostStartupPreferences: opts.hostStartupPreferences,
-      beforeTurn: this.lifecycleHooks.beforeTurn,
+      beforeTurn: beforeTurn && ((current, signal) => beforeTurn(current, signal, startOpts)),
       onMcpRequiresRecycle: (targetSession) => {
         if (!targetSession.canResumeAfterClose()) return;
         void this.closeSessionIfCurrent(targetSession, 'runtime-refresh', { afterCurrentTurn: true }).catch((error) => {
