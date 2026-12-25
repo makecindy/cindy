@@ -2640,7 +2640,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       const group = decodeLaneUserId(userId) !== null;
       const behavior = this.behaviorOf();
       if ((group ? behavior.replyQuoteGroup : behavior.replyQuoteDm) !== 'off') {
-        this.turnReplyTargets.set(userId, messageId);
+        this.turnReplyTargets.set(userId, { userId, messageId, spent: false });
       } else this.turnReplyTargets.delete(userId);
       if (queue) {
         const remaining = queue.filter(entry => entry.id !== messageId);
