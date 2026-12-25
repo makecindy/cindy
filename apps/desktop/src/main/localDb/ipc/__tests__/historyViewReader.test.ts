@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { throwIpcError } from '../../../utils/ipcValidate';
 import { createHistoryViewReader } from '../historyViewReader';
 import { withHistoryArtifacts } from '../historyViewOutline';
-import { historyViewLeaves, projectHistoryView, type HistoryMessageSource, type HistoryViewItem } from '@cindy/maker-shared/message-window';
+import { HistoryViewController, historyViewLeaves, historyWorkSummaries, projectHistoryView, type HistoryMessageSource, type HistoryViewItem } from '@cindy/maker-shared/message-window';
 function row(n: number, role = 'thinking'): HistoryMessageSource {
   return { id: String(n), clientId: `c${n}`, rowid: n, role, content: 'body '.repeat(200), createdAt: new Date(1700000000000 + n).toISOString() };
 }
@@ -829,6 +829,73 @@ it('uses database revisions for stable snapshots and invalidates same-size hidde
   revision = 'edited';
   source[1] = { ...source[1], content: 'changed' };
   expect(await api.page('s', undefined, true)).not.toEqual(initial);
+});
+
+it('rereads an expanded finished group only when its own rows change', async () => {
+  const source = [row(0, 'user'), row(1), row(2), { ...row(3, 'assistant'), agentMeta: { turnCompleted: true } },
+    row(4, 'user'), row(5)];
+  const base = reader(source);
+  let writes = 0, hiddenEdits = 0;
+  const api = createHistoryViewReader({ list: base.list,
+    outline: async (sid, opts) => (await base.list(sid, opts)).map((item) => ({ ...item,
+      ...(item.role === 'thinking' ? { content: { isRedacted: true } } : {}),
+      historyContentStamp: `${String(item.content).length}:${String(item.content).slice(-24)}` })),
+    hydrate: async (_sid, ids) => source.filter((item) => ids.includes(item.id)),
+    anchor: async (_sid, id) => source.find((item) => item.id === id)!,
+    revision: async () => `db:s${writes}:h${hiddenEdits}`,
+    hiddenEditRevision: (revision) => revision.replace(/s\d+:/, ''), running: () => true });
+  const details = vi.fn(api.details.bind(api, 's'));
+  const view = new HistoryViewController<HistoryMessageSource>({
+    page: (before) => api.page('s', before, true), details, expanded: async () => undefined });
+  const refresh = async () => { writes += 1; details.mockClear(); await view.refresh();
+    await vi.waitFor(() => expect(view.getSnapshot().details.get('work-c1')).toMatchObject({ complete: true, loading: false })); };
+  await view.refresh();
+  view.setExpanded('work-c1', true);
+  await refresh();
+  const running = () => historyWorkSummaries(view.getSnapshot().items).find((summary) => summary.key === 'work-c5')!;
+  const before = running();
+  expect(before.contentRevision).toBeUndefined();
+
+  source.push(row(6));
+  await refresh();
+  expect(running().revision).not.toBe(before.revision);
+  expect(details).not.toHaveBeenCalled();
+
+  source[1] = { ...source[1], content: 'edited' };
+  await refresh();
+  expect(details).toHaveBeenCalledTimes(1);
+
+  source[2] = { ...source[2], content: `other${String(source[2].content).slice(5)}` };
+  hiddenEdits += 1;
+  await refresh();
+  expect(details).toHaveBeenCalledTimes(1);
+  expect(view.getSnapshot().details.get('work-c1')?.messages.map((item) => item.content)).toEqual([source[1].content, source[2].content]);
+  view.setActive(false);
+});
+
+it('tracks background subagent rows inside a finished group without mixing their ranges', async () => {
+  const agent = { ...row(1, 'tool_use'), toolUseId: 'a', content: { toolName: 'Agent', toolUseId: 'a', input: { description: 'A' } } };
+  const nested = { ...row(3), agentMeta: { parentUuid: 'a' } };
+  const source = [row(0, 'user'), agent, row(2), nested, row(4), row(5, 'assistant')];
+  const base = reader(source);
+  let writes = 0;
+  const api = createHistoryViewReader({ list: base.list, outline: base.list,
+    hydrate: async (_sid, ids) => source.filter((item) => ids.includes(item.id)),
+    anchor: async (_sid, id) => source.find((item) => item.id === id)!,
+    revision: async () => `db:s${++writes}`, hiddenEditRevision: () => 'db', running: () => false });
+  const read = async () => new Map(historyWorkSummaries((await api.page('s', undefined, true)).items)
+    .map((summary) => [summary.key, summary.contentRevision]));
+  const initial = await read();
+  expect([...initial.keys()]).toEqual(['subagent-work-c1', 'work-c2']);
+  expect(await read()).toEqual(initial);
+  source[3] = { ...nested, content: 'edited' };
+  const edited = await read();
+  expect(edited.get('work-c2')).not.toBe(initial.get('work-c2'));
+  expect(edited.get('subagent-work-c1')).not.toBe(initial.get('subagent-work-c1'));
+  source[2] = { ...source[2], content: 'edited' };
+  const main = await read();
+  expect(main.get('work-c2')).not.toBe(edited.get('work-c2'));
+  expect(main.get('subagent-work-c1')).toBe(edited.get('subagent-work-c1'));
 });
 
 it('invalidates cached subagent membership on a database revision and still rejects cleared anchors', async () => {

@@ -40,6 +40,7 @@ import { ACCEPTED_ATTACHMENT_REPLAY } from '../attachmentReplay.js';
 import { promises as attachmentFs } from 'node:fs';
 import { cleanupSessionTempAttachments, normalizeUserMessage } from '../normalizeAttachments.desktop.js';
 import { channelTurnReservation, withChannelTurnSource, HOST_WAKE_ROUTE, captureHostWakeRoute, createChannelTurnObserver, noteAppSteer, onChannelTurn } from '../channelTurnSignal';
+import { recoverCloudModelBeforeStart } from '../cloudModelResumeCore.js';
 import { withSharedSessionResumeRecovery, type SharedSessionResumeRecoveryDeps } from '../sharedSessionResumeRecovery.js';
 import { buildHandoff, buildUserReplayHandoff, createAgentHandoffPendingRegistry } from '../agentHandoff.js';
 import {
@@ -92,7 +93,7 @@ import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue';
 import { parseOrcaRemoteLead } from '../../../shared/orcaRemoteWorker';
 import { captureMessageDispatchRoute, messageDispatchRouteMismatch, readMessageDispatchRoute, VOICE_DICTATION_INPUT_NOTE } from '@cindy/maker-shared/message-source';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { clearOrcaMcpHydrated, markOrcaMcpHydratedIfNeeded } from '../orcaMcpHydrationCache.js';
+import { clearOrcaMcpHydrated, isOrcaMcpHydrated, markOrcaMcpHydratedIfNeeded } from '../orcaMcpHydrationCache.js';
 import { GitSnapshotCoordinator } from '../../git-snapshot/gitSnapshotCoordinator';
 import {
   AUTO_REVIEW_DELEGATED_CONTINUATION,
@@ -3915,7 +3916,11 @@ describe('maker SEND transaction', () => {
       retryUserClientId: 'old-user',
       persistUserMessage: { clientId: 'retry-client', content: 'Continue', autoResume },
     });
-    expect(deps.prepareUnhealthySession).toHaveBeenCalledWith('session-1', undefined, undefined, !autoResume);
+    if (autoResume) {
+      expect(deps.prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith('session-1', undefined, undefined, false);
+    } else {
+      expect(deps.prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith('session-1', undefined, undefined, true, { retryUserClientId: 'old-user' });
+    }
   });
 
   it('relinks the existing user row when cache recovery accepts a replacement native entry', async () => {
@@ -6757,6 +6762,136 @@ describe('maker SEND transaction', () => {
       await Promise.allSettled(toolResults);
       await client.close();
       await mcp.close();
+    }
+  });
+
+  it('keeps a live ACP Lead that already mounted Orca tools across Worker report auto-bridge', async () => {
+    const id = 'acp-mounted-lead';
+    const workDir = path.join(os.tmpdir(), 'acp-mounted-lead-fixture');
+    const nativeId = 'native-history-id';
+    const history: unknown[] = [];
+    const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+    let live: MakerSendTransactionSession | undefined;
+    let closed = 0;
+    let rebuilt = 0;
+    const handoff = createAcpLeadBriefingHandoff({
+      currentOwner: () => 'owner', readActiveTeamId: async () => 'team', readRole: async () => 'lead',
+    });
+    let onLine: ((line: string) => void) | undefined;
+    const transport: AcpLineTransport = {
+      write(line) {
+        const request = JSON.parse(line) as { id?: number; method: string; params: Record<string, unknown> };
+        calls.push(request);
+        const reply = (result: object) => queueMicrotask(() => onLine?.(JSON.stringify({ jsonrpc: '2.0', id: request.id, result })));
+        const { method, params } = request;
+        if (method === 'initialize') reply({ protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true }, sessionCapabilities: { resume: {} } } });
+        if (method === 'session/new') reply({ sessionId: nativeId });
+        if (method === 'session/resume') reply({});
+        if (method === 'session/prompt') {
+          history.push(params.prompt);
+          reply({ stopReason: 'end_turn' });
+        }
+      },
+      onLine(listener) { onLine = listener; return () => { onLine = undefined; }; },
+      onClose: () => () => {},
+      close: async () => {},
+    };
+    const engine = new AcpAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: {}, binaryPath: '', logger: createConsoleLogger('acp-test'), clientInfo: { name: 'test', version: '1' },
+      endpoints: { connect: async () => transport },
+      preparePiExtraSpawnConfig: async () => ({
+        mcpBridge: { token: 'fixture', servers: [{ name: 'cindy_orca', url: 'http://127.0.0.1:1/mcp/cindy_orca' }] },
+      }),
+    });
+    const opts = { id, agentKind: 'acp' as const, workDir, workingDir: workDir, model: '', providerId: 'acp-plugin:example:example' };
+    let handle = await engine.startSession(opts);
+    const liveAdapter = () => createSession({
+      id, workDir, agentKind: 'acp',
+      isTurnRunning: () => handle.isTurnRunning?.() ?? false,
+      hasAcceptedMcpServer: name => handle.hasAcceptedMcpServer?.(name) ?? false,
+      send: async (message, sendOpts) => {
+        await sendOpts?.onAccepted?.();
+        await handle.send(typeof message === 'string' ? ordinaryUserMessage(message) : message, sendOpts);
+        return { accepted: true };
+      },
+    });
+    try {
+      live = liveAdapter();
+      await handle.send(ordinaryUserMessage('original native transcript'));
+      await vi.waitFor(() => expect(handle.isTurnRunning?.()).toBe(false));
+      expect(handle.hasAcceptedMcpServer?.('cindy_orca')).toBe(true);
+      const vendorOptions = { orcaRole: 'lead', orcaWorkflowId: 'team', orcaLeadSessionId: id };
+      const briefing = renderOrcaRoleInstructions({ ...opts, vendorOptions })!;
+      const clearHydrated = vi.fn(() => clearOrcaMcpHydrated(id));
+      await applyLeadVendorOptions(handoff, { leadSessionId: id, teamId: 'team', newTeam: true }, {
+        agentKind: 'acp', workDir,
+        hasAcceptedMcpServer: name => live?.hasAcceptedMcpServer?.(name),
+        setVendorOptions: patch => handle.setVendorOptions!(patch),
+      }, clearHydrated);
+      const warn = vi.fn();
+      const { deps } = createDeps({
+        getSession: () => live,
+        closeSession: vi.fn(async () => { closed += 1; await handle.close(); live = undefined; }),
+        isOrcaMcpHydrated,
+        synthesizeOrcaVendorOptionsFromDb: async (_id, next) => { next.orcaRole = 'lead'; next.vendorOptions = vendorOptions; return true; },
+        reconcileCreateOptsWithDb: createSessionOptionsReconciler({
+          log: { warn }, readSession: async () => ({ ...opts, sdkSessionId: nativeId, permissionMode: 'ask' }),
+        }),
+        bootstrapSession: vi.fn(async next => {
+          rebuilt += 1;
+          await prepareAcpRoleBriefingForStart(next, handoff);
+          handle = await engine.startSession(next);
+          live = liveAdapter();
+          return { session: live, didInjectOrcaInstructions: true, didInjectProjectContext: false };
+        }),
+      });
+      const tx = createMakerSendTransaction(deps);
+      const report = { source: 'worker' as const, rawContent: 'finished', workerId: 'worker-1', reportClientId: 'report-1', autoBridge: true as const };
+      const createDbMessage = vi.fn(async () => {});
+      const buildCreateOptsForQueuedSession = async () => ({
+        agentKind: 'claude-code' as const, workingDir: workDir, model: opts.model, orcaRole: 'lead' as const,
+      });
+      const dispatcher = createOrcaInterAgentDispatcher({
+        createId: () => 'generated-id',
+        getSessionMeta: async () => opts,
+        getSessionRowSnapshot: async () => ({ title: null, status: 'active', userSendAt: null }),
+        getLiveSession: () => live,
+        shouldQueueNewTurn: () => false, hasSendToSessionLock: () => false,
+        buildCreateOptsForQueuedSession,
+        hydrateOrcaSessionIfNeeded: async sessionId => {
+          await tx.hydrateActiveOrcaSession(sessionId, await buildCreateOptsForQueuedSession());
+        },
+        enqueueQueuedMessage: () => { throw new Error('unexpected queue'); },
+        reserveNextQueuedMessage: async () => false,
+        sendToSessionInternal: async () => { throw new Error('unexpected cold send'); },
+        createDbMessage, planOrcaRosterNote: async () => null,
+        beginDirectTurnChangeSet: async () => {}, abortDirectTurnChangeSet: () => {},
+        resolveWorkerSenderLabel: async (_workerId, fallback) => fallback,
+        isSessionRunningError: () => false,
+      });
+      await expect(dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+        ...report, targetSessionId: id, senderLabel: 'Worker', meta: { source: 'orca', context: 'report' },
+      })).resolves.toMatchObject({ ok: true, mode: 'dispatched', agentKind: 'acp' });
+      expect(warn).not.toHaveBeenCalled();
+      expect(clearHydrated).not.toHaveBeenCalled();
+      expect(closed).toBe(0);
+      expect(rebuilt).toBe(0);
+      expect(deps.closeSession).not.toHaveBeenCalled();
+      expect(deps.bootstrapSession).not.toHaveBeenCalled();
+      expect(calls.filter(call => call.method === 'session/new')).toHaveLength(1);
+      expect(calls.filter(call => call.method === 'session/resume')).toEqual([]);
+      expect(history).toHaveLength(2);
+      expect(history[0]).toEqual([{ type: 'text', text: 'original native transcript' }]);
+      expect(history[1]).toEqual([
+        { type: 'text', text: briefing },
+        { type: 'text', text: formatOrcaAgentText({ ...report, reportId: report.reportClientId }) },
+      ]);
+      await live!.send(ordinaryUserMessage('next'));
+      expect(history[2]).toEqual([{ type: 'text', text: 'next' }]);
+    } finally {
+      await handle.close();
+      clearOrcaMcpHydrated(id);
     }
   });
 
@@ -10600,7 +10735,7 @@ describe('inline media continuation', () => {
           },
         });
         if (scenario === 'owner') {
-          expect(prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith(sessionId, undefined, undefined, false, true);
+          expect(prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith(sessionId, undefined, undefined, false, 'continue');
         } else {
           expect(prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith(sessionId, undefined, undefined, false);
         }
@@ -10610,6 +10745,42 @@ describe('inline media continuation', () => {
         lanes.forgetNotedChannelSessionsForTest();
         rmSync(dir, { recursive: true, force: true });
       }
+    },
+  );
+
+  it('keeps a new attachment on the outgoing desktop follow-up after a media failure', async () => {
+    const prepareUnhealthySession = vi.fn(async () => true);
+    const { deps, session } = createDeps({
+      prepareUnhealthySession, peekPendingHandoff: async () => 'Previous progress',
+    }, createSession({ agentKind: 'acp' }));
+    const image = { type: 'image', path: '/replacement.png' };
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', {
+      type: 'user', content: [{ type: 'text', text: 'Use this instead' }, image],
+    }, undefined, {
+      userInitiatedRecovery: true,
+      persistUserMessage: { clientId: 'new', content: JSON.stringify({ text: 'Use this instead', images: [image] }) },
+    });
+    expect(prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith('session-1', undefined, 'new', true, 'follow-up');
+    expect(session.send).toHaveBeenCalledOnce();
+    const sent = vi.mocked(session.send).mock.calls[0][0];
+    expect(sent).toMatchObject({ content: expect.arrayContaining([image]) });
+    expect(JSON.stringify(sent)).toContain('Previous progress');
+  });
+
+  it.each(['device', 'mobile', 'schedule', 'silent', 'empty'] as const)(
+    'does not treat a %s retry as a desktop media recovery', async scenario => {
+      const prepareUnhealthySession = vi.fn(async () => false);
+      const { deps } = createDeps({ prepareUnhealthySession });
+      const content = scenario === 'empty' ? '  ' : 'finish report';
+      await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', content, undefined, {
+        userInitiatedRecovery: true, retryUserClientId: 'old-user',
+        fromDeviceLinkClient: scenario === 'device', fromMobileClient: scenario === 'mobile',
+        persistUserMessage: {
+          clientId: 'retry', content, silentInput: scenario === 'silent',
+          ...(scenario === 'schedule' ? { origin: { kind: 'scheduler', scheduleId: 's', runId: 'r' } } : {}),
+        },
+      });
+      expect(prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith('session-1', undefined, undefined, true);
     },
   );
 
@@ -10629,6 +10800,67 @@ describe('inline media continuation', () => {
       expect(prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith('session-1', undefined, undefined, false);
     },
   );
+});
+
+describe('restored cloud model during lazy send', () => {
+  it.each([false, true])('hands off the original task and dispatches one turn (restart=%s)', async restart => {
+    const { session } = createDeps();
+    const row = {
+      status: 'active' as const, source: 'desktop' as const, agentKind: 'codex', providerId: 'provider',
+      agentDeviceId: 'retired', sdkSessionId: 'native' as string | null, model: 'model', permissionMode: 'ask' as const,
+      clearedAt: null, remoteHostId: null, orcaRole: null,
+    };
+    let marker: string | null = null;
+    const registry = () => createAgentHandoffPendingRegistry(async () => marker, async () => { marker = null; });
+    let pending = registry();
+    const findDevice = vi.fn(async () => 'restored');
+    const { deps } = createDeps({
+      getSession: () => undefined,
+      reconcileCreateOptsWithDb: createSessionOptionsReconciler({ log: { warn: vi.fn() }, readSession: async () => row }),
+      bootstrapSession: async opts => {
+        await recoverCloudModelBeforeStart(opts, {
+          assertCurrent: () => {}, eligible: () => true, selfId: () => 'controller', readRow: async () => ({ ...row }),
+          accessRevision: () => 'current', denied: () => false, reachable: device => device === 'restored',
+          findDevice, checkModel: async () => 8000, readGeneration: id => pending.readGeneration(id),
+          listMessages: async () => ({ messages: [{ role: 'user', content: 'Keep this requirement', createdAt: 1 }], complete: true }),
+          commit: async (_id, handoff, meta) => {
+            expect(meta.restoredModelRoute?.from).toBe(row.agentDeviceId);
+            row.agentDeviceId = meta.restoredModelRoute!.to;
+            row.sdkSessionId = null;
+            marker = handoff;
+            return { updatedAt: 3 };
+          },
+          setPending: (id, text, generation) => pending.set(id, text, generation), publish: vi.fn(),
+        });
+        expect(opts).toMatchObject({ agentDeviceId: 'restored', permissionMode: 'ask' });
+        expect(opts.resumeSessionId).toBeUndefined();
+        expect(opts.vendorOptions?.threadId).toBeUndefined();
+        if (restart && pending === original) throw new Error('interrupted before open');
+        return { session, didInjectOrcaInstructions: false, didInjectProjectContext: false };
+      },
+      peekPendingHandoff: id => pending.peek(id), consumePendingHandoff: id => pending.consume(id),
+    });
+    const original = pending;
+    const send = () => createMakerSendTransaction(deps).sendToAgentAccepted('session-1', 'Next step', {
+      agentKind: 'codex', workingDir: '/repo', model: 'model', providerId: 'provider',
+      agentDeviceId: 'retired', resumeSessionId: 'native', vendorOptions: { threadId: 'native' },
+    }, { persistUserMessage: { clientId: 'next', content: 'Next step', delivery: 'turn' } });
+    if (restart) {
+      await expect(send()).resolves.toMatchObject({ accepted: false, reason: 'LAZY_CREATE_FAILED' });
+      expect(session.send).not.toHaveBeenCalled();
+      expect(marker).toContain('Keep this requirement');
+      pending = registry();
+    }
+    await send();
+    expect(findDevice).toHaveBeenCalledOnce();
+    expect(session.send).toHaveBeenCalledOnce();
+    const sent = vi.mocked(session.send).mock.calls[0][0];
+    const content = typeof sent === 'string' ? sent : sent.content;
+    expect(content).toContain('Keep this requirement');
+    expect(content).toContain('Next step');
+    expect(deps.createDbMessage).toHaveBeenCalledOnce();
+    expect(await pending.peek('session-1')).toBeNull();
+  });
 });
 
 describe('shared ownership rejection during lazy send', () => {

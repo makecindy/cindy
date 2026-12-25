@@ -4,6 +4,7 @@ import { createContext, useContext, useState, type ReactNode } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { createMemoryRouter, Outlet, RouterProvider, useLocation, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { __ingestGhostBadgeForTest, __resetGhostUnreadForTest } from '@/cindy-brain/ghostUnreadStore';
 import { MainViewHistoryProvider } from '@/contexts/MainViewHistoryContext';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { SidebarRailNavigation, SidebarTopNav, type SidebarRailSearchOptions } from '../SidebarTopNav';
@@ -38,10 +39,8 @@ vi.mock('react-i18next', () => ({
     t: (key: string, vars?: { name?: string }) => (vars?.name ? `${key}: ${vars.name}` : key),
   }),
 }));
-const unreadMock = vi.hoisted(() => ({ ordinary: false }));
 const reviewMock = vi.hoisted(() => ({ updates: [] as Array<{ unread: boolean; status: string }> }));
 vi.mock('@/contexts/PluginReviewUpdatesContext', () => ({ usePluginReviewUpdates: () => reviewMock }));
-vi.mock('@/cindy-brain/ghostUnreadStore', () => ({ useAnyGhostUnread: () => unreadMock.ordinary }));
 vi.mock('@/cindy-brain/ghostMainViews', () => ({
   useGhostMainViews: () => ({
     declared: mainViewsMock.routeCapable,
@@ -64,7 +63,12 @@ vi.mock('@/features/cc-agent/sidebar/conversationSearchContext', () => ({
   useConversationSearchContext: () => ({ search: searchMock, allKnownProjects: [], openSignal: 0 }),
 }));
 
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); setDataOwnerGeneration(null); });
+afterEach(() => {
+  cleanup();
+  __resetGhostUnreadForTest();
+  vi.unstubAllGlobals();
+  setDataOwnerGeneration(null);
+});
 
 function seedKnownPlugins(ids: string[]) {
   localStorage.setItem('sidebar-navigation:apps:v1', JSON.stringify({ [OWNER]: { known: ids, unseen: [] } }));
@@ -80,7 +84,6 @@ beforeEach(() => {
   mainViewsMock.sidebarVisible = [];
   authMock.owner = 'owner-1';
   installedMock.ghosts = [{ manifest: { id: 'bundled' } }];
-  unreadMock.ordinary = false;
   reviewMock.updates = [];
   localStorage.removeItem('sidebar-navigation:apps:v1');
   navigationTesting.resetArrivals();
@@ -206,13 +209,16 @@ describe('Retirement attention across sidebar navigation placements', () => {
       expect(dot('awaiting')).toBeTruthy();
 
       installedMock.ghosts = [{ manifest: { id: 'ios-simulator' }, retirement: { unread: false } }];
-      unreadMock.ordinary = true;
-      view.rerender(ui());
+      act(() => {
+        __ingestGhostBadgeForTest('ordinary', { unread: true });
+        view.rerender(ui());
+      });
       expect(dot('awaiting')).toBeUndefined();
       expect(dot('done')).toBeTruthy();
 
-      unreadMock.ordinary = false;
-      view.rerender(ui());
+      act(() => {
+        __ingestGhostBadgeForTest('ordinary', { unread: false });
+      });
       expect(dot('done')).toBeUndefined();
     },
   );
@@ -226,6 +232,40 @@ describe('Sidebar navigation rows and More', () => {
     });
   };
   const activateSearch = () => fireEvent.click(screen.getByRole('button', { name: 'Search row' }));
+
+  it('shows a hidden main view badge in More while Plugins still aggregates unread', () => {
+    const hiddenSite = { ...SITES, instanceId: '_ns__team__xd-sites' };
+    mainViewsMock.sidebarVisible = [hiddenSite];
+    mainViewsMock.routeCapable = [hiddenSite];
+    seedKnownPlugins([hiddenSite.instanceId]);
+    render(<Harness initialPath="/cc-agent/session-1" />);
+    openMore();
+
+    const entry = screen.getByRole('menuitem', { name: /站点/ });
+    const plugins = screen.getByRole('button', { name: 'sidebar.tabs.plugins' });
+    const dot = '[class*="--card-status-done"]';
+    expect(entry.querySelector(dot)).toBeNull();
+
+    act(() => {
+      __ingestGhostBadgeForTest(SITES.ghostId, { unread: true });
+    });
+    expect(entry.querySelector(dot)).toBeNull();
+    expect(plugins.querySelector(dot)).toBeTruthy();
+
+    act(() => {
+      __ingestGhostBadgeForTest(hiddenSite.instanceId, { unread: true, summary: 'One new update' });
+      __ingestGhostBadgeForTest(SITES.ghostId, { unread: false });
+    });
+    expect(entry.querySelector(dot)).toBeTruthy();
+    expect(entry.getAttribute('aria-description')).toBe('bots.avatarStatus.unread');
+    expect(plugins.querySelector(dot)).toBeTruthy();
+
+    act(() => {
+      __ingestGhostBadgeForTest(hiddenSite.instanceId, { unread: false });
+    });
+    expect(entry.querySelector(dot)).toBeNull();
+    expect(plugins.querySelector(dot)).toBeNull();
+  });
 
   it('no longer offers Teammates as a navigation entry or a More item', () => {
     render(<Harness initialPath="/cc-agent" />);
@@ -854,12 +894,10 @@ it.each(['disabled', 'archived', 'revoked', 'enabled', 'approved'])('uses the re
 });
 
 describe('generic New button from a buddy page', () => {
-  it('shows a visible localized explanation and accessible description while keeping the generic route', async () => {
+  it('explains the generic task only on hover or focus while keeping the generic route', async () => {
     render(<Harness initialPath="/bots/teammate-2" />);
     const newButton = screen.getByRole('button', { name: 'ccAgent.layout.new' });
-    const hint = screen.getByText('ccAgent.layout.newHint');
-    expect(hint.id).toBeTruthy();
-    expect(newButton.getAttribute('aria-describedby')).toBe(hint.id);
+    expect(screen.queryByText('ccAgent.layout.newHint')).toBeNull();
     expect(newButton.getAttribute('aria-description')).toBe('ccAgent.layout.newHint');
 
     fireEvent.keyDown(document.body, { key: 'Tab' });

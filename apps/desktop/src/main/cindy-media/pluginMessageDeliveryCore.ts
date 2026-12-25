@@ -64,7 +64,7 @@ async function deliverPluginMessage<T>(
         path: image ? '' : resolveSafe(media.url).absPath, ext: media.ext, size: media.bytes,
         mimeType: media.mimeType, url: media.url };
     }
-    if (!options.sessionId) throw invalidAttachment();
+    if (!options.sessionId) throw invalidAttachment('deliver', 'SESSION_UNAVAILABLE');
     guard();
     const staged = await stageInboundFile({ integration: 'plugin', buffer: item.buffer, fileName: item.name }, guard);
     written.push(staged.absPath);

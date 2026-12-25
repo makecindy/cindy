@@ -90,13 +90,19 @@ it('exposes all messages for sharing and restores the window when sharing ends',
   view.rerender(<List />);
   await vi.waitFor(() => expect(view.container.querySelectorAll('article').length).toBeLessThan(30));
 });
-it('retains DOM during native text selection and resumes windowing after it clears', async () => {
+it('retains selected rows during native text selection without mounting the entire history', async () => {
   const view = render(<List />);
-  const range = document.createRange(); range.selectNodeContents(screen.getByText('reply-2'));
+  const target = screen.getByText('reply-2');
+  const range = document.createRange(); range.selectNodeContents(target);
   act(() => { document.getSelection()!.addRange(range); document.dispatchEvent(new Event('selectionchange')); });
-  expect(view.container.querySelectorAll('article')).toHaveLength(200);
+  expect(view.container.querySelectorAll('article').length).toBeLessThan(30);
+  const scroller = view.container.querySelector<HTMLElement>('[data-viewport]')!;
+  act(() => { scroller.scrollTop = 30000; fireEvent.scroll(scroller); });
+  await vi.waitFor(() => expect(screen.getByText('reply-190')).toBeTruthy());
+  expect(screen.getByText('reply-2')).toBe(target);
+  expect(view.container.querySelectorAll('article').length).toBeLessThan(30);
   act(() => { document.getSelection()!.removeAllRanges(); document.dispatchEvent(new Event('selectionchange')); });
-  await vi.waitFor(() => expect(view.container.querySelectorAll('article').length).toBeLessThan(30));
+  await vi.waitFor(() => expect(screen.queryByText('reply-2')).toBeNull());
 });
 it('keeps the visible message when earlier messages are prepended', async () => {
   const view = render(<List />);
