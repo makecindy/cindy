@@ -5,6 +5,7 @@ import { PR_WATCH_EXPANDED_BLANK_FIXTURE } from '@/__tests__/fixtures/prWatchExp
 import {
   collectMobileMarkdownImages,
   mobileMarkdownListMarkerText,
+  mobileMarkdownTableToTsv,
   isMobileMarkdownImageDirectUrl,
   mobileMarkdownImageTitle,
   mobileMarkdownImageUrlForWorkdir,
@@ -182,6 +183,131 @@ describe('incremental mobile Markdown parsing', () => {
         previous = result;
       }
     }
+  });
+
+  it('skips reused prefix paragraph snapshots and indexes lazily only when a long paragraph flushes', () => {
+    const countPreviousSnapshotLookups = (
+      previous: ReturnType<typeof parseMobileMarkdownDocument>,
+      run: () => ReturnType<typeof parseMobileMarkdownDocument>,
+    ) => {
+      const tracked = new Set<object>(previous.blocks);
+      const originalGet = WeakMap.prototype.get;
+      let lookups = 0;
+      const spy = vi.spyOn(WeakMap.prototype, 'get').mockImplementation(function (
+        this: ThisParameterType<typeof originalGet>,
+        key: Parameters<typeof originalGet>[0],
+      ) {
+        if (typeof key === 'object' && key !== null && tracked.has(key)) lookups += 1;
+        return Reflect.apply(originalGet, this, [key]);
+      });
+      try {
+        return { result: run(), lookups };
+      } finally {
+        spy.mockRestore();
+      }
+    };
+
+    const shortPrefix = Array.from({ length: 1000 }, (_, i) => `short ${i}`).join('\n\n') + '\n\n';
+    let shortDoc = parseMobileMarkdownIncremental(shortPrefix + 'tail');
+    let totalShortLookups = 0;
+    for (let step = 0; step < 40; step += 1) {
+      const nextText = `${shortDoc.source} x${step}`;
+      const { result, lookups } = countPreviousSnapshotLookups(
+        shortDoc,
+        () => parseMobileMarkdownIncremental(nextText, shortDoc),
+      );
+      expect(result.incremental).toBe(true);
+      expect(result.reusedBlockCount).toBe(1000);
+      totalShortLookups += lookups;
+      shortDoc = result;
+    }
+    expect(totalShortLookups).toBe(0);
+    expect(shortDoc.blocks).toEqual(parseMobileMarkdownDocument(shortDoc.source).blocks);
+    expect(shortDoc.ranges).toEqual(parseMobileMarkdownDocument(shortDoc.source).ranges);
+
+    const longBody = '**字段** 和 `value` '.repeat(80);
+    const mixedPrefix = [
+      longBody,
+      '- parent\n  - child',
+      '$$\nx = 1\n$$',
+      '```ts\nconst a = 1;\n```',
+      '',
+    ].join('\n\n');
+    const mixedShortStart = parseMobileMarkdownIncremental(mixedPrefix + 'tail');
+    const mixedShort = countPreviousSnapshotLookups(
+      mixedShortStart,
+      () => parseMobileMarkdownIncremental(mixedShortStart.source + ' more', mixedShortStart),
+    );
+    expect(mixedShort.result.incremental).toBe(true);
+    expect(mixedShort.result.reusedBlockCount).toBe(5);
+    expect(mixedShort.lookups).toBe(0);
+    expect(mixedShort.result.blocks).toEqual(parseMobileMarkdownDocument(mixedShort.result.source).blocks);
+    expect(mixedShort.result.ranges).toEqual(parseMobileMarkdownDocument(mixedShort.result.source).ranges);
+    expect(mixedShort.result.blocks.at(-1)?.key).toBe(parseMobileMarkdownDocument(mixedShort.result.source).blocks.at(-1)?.key);
+
+    const mixedLongStart = parseMobileMarkdownIncremental(mixedPrefix + longBody);
+    const mixedLong = countPreviousSnapshotLookups(
+      mixedLongStart,
+      () => parseMobileMarkdownIncremental(mixedLongStart.source + ' **end**', mixedLongStart),
+    );
+    expect(mixedLong.result.incremental).toBe(true);
+    expect(mixedLong.result.reusedBlockCount).toBe(5);
+    expect(mixedLong.lookups).toBe(1);
+    expect(mixedLong.result.reusedInlineUtf16Length).toBeGreaterThan(1000);
+    expect(mixedLong.result.blocks).toEqual(parseMobileMarkdownDocument(mixedLong.result.source).blocks);
+    expect(mixedLong.result.ranges).toEqual(parseMobileMarkdownDocument(mixedLong.result.source).ranges);
+    const prevTail = mixedLongStart.blocks.at(-1);
+    const nextTail = mixedLong.result.blocks.at(-1);
+    if (!prevTail || prevTail.type !== 'paragraph' || !nextTail || nextTail.type !== 'paragraph') {
+      throw new Error('paragraph expected');
+    }
+    expect(nextTail.inlines[0]).toBe(prevTail.inlines[0]);
+
+    const boundaryPrefix = `${longBody}\n\n`;
+    const below1024 = 'a'.repeat(1020) + ' ';
+    const at1022 = parseMobileMarkdownIncremental(boundaryPrefix + below1024 + 'b');
+    const growTo1023 = countPreviousSnapshotLookups(
+      at1022,
+      () => parseMobileMarkdownIncremental(at1022.source + 'c', at1022),
+    );
+    expect(growTo1023.lookups).toBe(0);
+    expect(growTo1023.result.source.length - boundaryPrefix.length).toBe(1023);
+    expect(growTo1023.result.reusedInlineUtf16Length).toBe(0);
+    const growTo1024 = countPreviousSnapshotLookups(
+      growTo1023.result,
+      () => parseMobileMarkdownIncremental(growTo1023.result.source + 'd', growTo1023.result),
+    );
+    expect(growTo1024.lookups).toBe(1);
+    expect(growTo1024.result.source.length - boundaryPrefix.length).toBe(1024);
+    expect(growTo1024.result.reusedInlineUtf16Length).toBe(0);
+    const growPast1024 = countPreviousSnapshotLookups(
+      growTo1024.result,
+      () => parseMobileMarkdownIncremental(growTo1024.result.source + ' tail', growTo1024.result),
+    );
+    expect(growPast1024.lookups).toBe(1);
+    expect(growPast1024.result.reusedInlineUtf16Length).toBe(1021);
+    expect(growPast1024.result.blocks).toEqual(parseMobileMarkdownDocument(growPast1024.result.source).blocks);
+    expect(growPast1024.result.ranges).toEqual(parseMobileMarkdownDocument(growPast1024.result.source).ranges);
+
+    const fenceNoNewline = parseMobileMarkdownIncremental('```ts\nconst a = 1;\n```');
+    const afterFenceNoNewline = countPreviousSnapshotLookups(
+      fenceNoNewline,
+      () => parseMobileMarkdownIncremental(fenceNoNewline.source + '\n\ntail', fenceNoNewline),
+    );
+    expect(afterFenceNoNewline.result.incremental).toBe(true);
+    expect(afterFenceNoNewline.lookups).toBe(0);
+    expect(afterFenceNoNewline.result.blocks).toEqual(parseMobileMarkdownDocument(afterFenceNoNewline.result.source).blocks);
+    expect(afterFenceNoNewline.result.ranges).toEqual(parseMobileMarkdownDocument(afterFenceNoNewline.result.source).ranges);
+
+    const edited = parseMobileMarkdownIncremental(
+      'edited ' + mixedLong.result.source.slice(6),
+      mixedLong.result,
+    );
+    expect(edited.incremental).toBe(false);
+    expect(edited.reusedBlockCount).toBe(0);
+    expect(edited.reusedInlineUtf16Length).toBe(0);
+    expect(edited.blocks).toEqual(parseMobileMarkdownDocument(edited.source).blocks);
+    expect(edited.ranges).toEqual(parseMobileMarkdownDocument(edited.source).ranges);
   });
 });
 
@@ -1761,6 +1887,112 @@ describe('automatic Markdown image fetch scope', () => {
 });
 
 describe('groupMobileMarkdownSelectableBlocks', () => {
+
+  const compactQuoteOptions = {
+    includeBlockquotes: true,
+    keepCompactQuotedTextTogether: true,
+    maxTextRunBlocks: 12,
+    maxTextRunInlineFragments: 20,
+    maxTextRunUtf16Length: 1800,
+  };
+  const quoteWords = ['甲一', '甲二', '甲三', '甲四', '甲五', '甲六', '甲七', '甲八', '甲九', '甲十', '甲末'];
+  const spacedQuote = '> ' + quoteWords.map(word => '**' + word + '**').join(' ');
+  const numberedParagraphs = Array.from({ length: 12 }, (_, i) => '正文第' + (i + 1) + '段');
+  const compactGroups = (text: string, options = compactQuoteOptions) =>
+    groupMobileMarkdownSelectableBlocks(parseMobileMarkdown(text), options);
+
+  it('keeps all eleven styled words inside a short Android quote in the same selectable container', () => {
+    const groups = compactGroups(spacedQuote + '\n\n独立尾文');
+    const first = groups[0];
+    expect(first?.type).toBe('text_run');
+    if (first.type !== 'text_run') throw new Error('expected selectable text');
+    expect(first.blocks[0].inlines.map(inline => 'text' in inline ? inline.text : '').join('')).toBe(quoteWords.join(' '));
+    expect(first.blocks[0].textRunContinuation).toBeUndefined();
+  });
+
+  it('keeps the last two short paragraphs after a leading quote in the same selectable container', () => {
+    const groups = compactGroups(['> 引导引用', ...numberedParagraphs].join('\n\n'));
+    expect(groups).toHaveLength(1);
+    expect(groups[0]).toMatchObject({ type: 'text_run', blocks: [{type:'blockquote'}, ...numberedParagraphs.map(text => ({
+      type: 'paragraph', inlines: [{text}],
+    }))] });
+  });
+
+  it('keeps a short styled Android quote together when the message also contains complex blocks', () => {
+    const groups = compactGroups(`${spacedQuote}\n\n独立尾文\n\n\`\`\`js\nconst a = 1;\n\`\`\``);
+    expect(groups.map(group => group.type)).toEqual(['text_run', 'single']);
+    const first = groups[0];
+    if (first.type !== 'text_run') throw new Error('expected selectable text');
+    expect(first.blocks).toHaveLength(2);
+    expect(first.blocks[0]?.inlines.map(inline => 'text' in inline ? inline.text : '').join('')).toBe(quoteWords.join(' '));
+  });
+
+  it('keeps a short styled Android quote together when it directly borders a code block', () => {
+    const groups = compactGroups(`${spacedQuote}\n\n\`\`\`js\nconst a = 1;\n\`\`\``);
+    expect(groups.map(group => group.type)).toEqual(['text_run', 'single']);
+    const first = groups[0];
+    if (first.type !== 'text_run') throw new Error('expected selectable text');
+    expect(first.blocks).toHaveLength(1);
+    expect(first.blocks[0]?.type).toBe('blockquote');
+    expect(first.blocks[0]?.inlines.map(inline => 'text' in inline ? inline.text : '').join('')).toBe(quoteWords.join(' '));
+  });
+
+  it('keeps a short multi-line styled Android quote in the same selectable container', () => {
+    const quotedWords = quoteWords.map(word => `**${word}**`);
+    const groups = compactGroups([
+      `> ${quotedWords.slice(0, 6).join(' ')}`,
+      `> ${quotedWords.slice(6).join(' ')}`,
+      '',
+      '独立尾文',
+    ].join('\n'));
+    expect(groups).toHaveLength(1);
+    const first = groups[0];
+    if (first.type !== 'text_run') throw new Error('expected selectable text');
+    expect(first.blocks[0]?.inlines.map(inline => 'text' in inline ? inline.text : '').join('')).toBe(
+      `${quoteWords.slice(0, 6).join(' ')}\n${quoteWords.slice(6).join(' ')}`,
+    );
+  });
+
+  it('keeps a short styled Android quote with an adjacent heading and list in the same selectable container', () => {
+    const groups = compactGroups(`## 标题\n\n- 列表项\n\n${spacedQuote}\n\n独立尾文`);
+    expect(groups).toHaveLength(1);
+    const first = groups[0];
+    if (first.type !== 'text_run') throw new Error('expected selectable text');
+    expect(first.blocks.map(block => block.type)).toEqual(['heading', 'list_item', 'blockquote', 'paragraph']);
+  });
+
+  it('keeps a short styled Android quote together when it borders a fallback image chip', () => {
+    const groups = compactGroups(`${spacedQuote}\n\n图 ![图](shot.png) 说明`);
+    expect(groups).toHaveLength(1);
+    const first = groups[0];
+    if (first.type !== 'text_run') throw new Error('expected selectable text');
+    expect(first.blocks.map(block => block.type)).toEqual(['blockquote', 'paragraph']);
+    expect(first.blocks[0]?.inlines.map(inline => 'text' in inline ? inline.text : '').join('')).toBe(quoteWords.join(' '));
+  });
+
+  it('keeps a short styled Android quote in one selectable block when the adjacent reply text is long', () => {
+    const groups = compactGroups(`${spacedQuote}\n\n${'长'.repeat(260)}`);
+    expect(groups.length).toBeGreaterThan(1);
+    const quoteGroups = groups.filter(group => group.type === 'text_run'
+      && group.blocks.some(block => block.type === 'blockquote'));
+    expect(quoteGroups).toHaveLength(1);
+    const quoteGroup = quoteGroups[0];
+    if (quoteGroup.type !== 'text_run') throw new Error('expected selectable text');
+    const quoteBlocks = quoteGroup.blocks.filter(block => block.type === 'blockquote');
+    expect(quoteBlocks).toHaveLength(1);
+    expect(quoteBlocks[0]?.inlines.map(inline => 'text' in inline ? inline.text : '').join('')).toBe(quoteWords.join(' '));
+  });
+
+  it('keeps ordinary grouping and large or complex quoted replies bounded', () => {
+    const body = ['> 引用', ...numberedParagraphs].join('\n\n');
+    expect(compactGroups(body, { ...compactQuoteOptions, keepCompactQuotedTextTogether: false }).length).toBeGreaterThan(1);
+    expect(compactGroups(numberedParagraphs.concat('尾段').join('\n\n')).length).toBeGreaterThan(1);
+    expect(compactGroups(body + '长'.repeat(260)).length).toBeGreaterThan(1);
+    expect(compactGroups('> ' + Array.from({length:35}, () => '**词**').join(' ') + '\n\n尾段').length).toBeGreaterThan(1);
+    expect(compactGroups(['> 引用', ...Array.from({length:20}, () => '段')].join('\n\n')).length).toBeGreaterThan(1);
+    expect(compactGroups('> 引用\n\n![图](https://example.com/a.png)\n\n正文').map(g => g.type)).toEqual(['text_run','single','text_run']);
+  });
+
   it('joins text across quotes only when requested and keeps preview and table boundaries', () => {
     const blocks = parseMobileMarkdown('前段\n换行\n\n> 引用\n> **第二行**\n\n- 尾项');
     expect(groupMobileMarkdownSelectableBlocks(blocks).map(group => group.type))
@@ -2373,6 +2605,18 @@ it('uses rendered nested-prefix offsets when quoting text with an emoji', () => 
 
 describe('streaming past a table', () => {
   const table = '| A | B |\n|---|---|\n| 1 | 2 |\n';
+  it('does not copy the next section into a streaming or reopened table', () => {
+    const prefix = table + '## Cost';
+    const source = prefix + ' | Risk\n- Compare A | B';
+    const streamed = parseMobileMarkdownIncremental(source, parseMobileMarkdownIncremental(prefix));
+    const reopened = parseMobileMarkdownDocument(source);
+    expect(streamed.blocks).toEqual(reopened.blocks);
+    expect(streamed.blocks.map(block => block.type)).toEqual(['table', 'heading', 'list_item']);
+    const first = streamed.blocks[0];
+    if (first.type !== 'table') throw Error('missing table');
+    expect(mobileMarkdownTableToTsv(first)).toBe('A\tB\n1\t2');
+  });
+
   it('reuses a completed table after an unambiguous line and preserves following list ranges', () => {
     const old = parseMobileMarkdownIncremental(table + 'Notes\n- first');
     const next = parseMobileMarkdownIncremental(old.source + '\n- second', old);

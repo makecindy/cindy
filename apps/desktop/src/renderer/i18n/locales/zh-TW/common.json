@@ -20,6 +20,15 @@
     "unavailable": "無法開啟設定助手",
     "manual": "請確認管理員已將相同版本的 Cindy 背景服務安裝在 /opt/cindy-host，且本機有可用的終端機。也可在已驗證的安裝目錄中執行 {{command}}。"
   },
+  "hostClient": {
+    "remoteTarget": {
+      "device": "背景服務模式下暫不支援在其他電腦上執行",
+      "share": "背景服務模式下暫不支援使用共享模型",
+      "shareCrossRegion": "背景服務模式下暫不支援使用跨區共享模型",
+      "ssh": "背景服務模式下暫不支援 SSH 遠端專案"
+    },
+    "providerGroup": "背景服務模式下暫不支援使用電腦群組"
+  },
   "profileHandover": {
     "SERVICE_CONNECTED": "已連接本機的 Cindy 背景服務",
     "SERVICE_HISTORY": "桌面和遠端裝置現在使用同一批任務。退出桌面後，背景任務會繼續執行。原桌面記錄已另外保留，停用開機服務並重新開啟 Cindy 即可查看。",
@@ -171,6 +180,14 @@
       "throttled": "剛剛重新整理過餘額，請稍後重試。",
       "unknown": "Cindy 無法載入供應商餘額，請稍後重試。"
     },
+    "vercel": {
+      "balance": "團隊 API 餘額 {{amount}}",
+      "passRemaining": "Token Pass 剩餘 {{amount}}",
+      "passUnreadable": "Token Pass 餘額暫時無法讀取",
+      "passResetsAt": "Token Pass 恢復時間 {{at}}",
+      "windowUsed": "5 小時視窗已用 {{used}} / {{limit}}",
+      "windowResetsAt": "5 小時視窗恢復時間 {{at}}"
+    },
     "commandCode": {
       "creditsLine": "剩餘 {{remaining}} / {{total}} credits"
     },
@@ -215,7 +232,9 @@
     "connectMessage": "允許「{{app}}」使用 Cindy？",
     "connectDetail": "此應用程式可以查看模型與供應商目錄、建立自己的執行並提供工具。原生執行可以依目前系統使用者的權限讀寫檔案、執行命令；工作目錄不限制存取範圍。供應商憑證保留在 Cindy。可在設定 → 遠端連線 → 本機應用程式連線中個別撤銷連線。",
     "cancel": "取消",
-    "allow": "允許連線",
+    "allowAlways": "永久授權",
+    "allowOnce": "單次授權",
+    "deny": "拒絕授權",
     "revokeMessage": "撤銷所有本機應用程式連線？",
     "revokeDetail": "所有本機應用程式連線將失效，正在執行的接入任務會停止。需要時可重新申請連線。",
     "clientIdentity": "應用程式自報編號：{{id}}\n版本：{{version}}\n名稱與編號由申請方提供，不代表 Cindy 已驗證其發行者。",
@@ -430,8 +449,12 @@
       "MIGRATION_TASK_MOVED": "此任務已移到另一台電腦繼續。",
       "MIGRATION_FEISHU_TASK": "來自飛書對話的任務暫時不能移動：飛書訊息仍會傳到這台電腦。",
       "MIGRATION_KEPT_HERE": "這一輪結束前你傳送了新訊息，任務已留在這裡。",
-      "MIGRATION_TARGET_UNREACHABLE": "連不上另一台電腦，無法確認它是否已收到任務。請等它上線後重試。",
-      "MIGRATION_HOST_NOT_READY": "Cindy 還在啟動，請稍後重試。",
+      "MIGRATION_TARGET_UNREACHABLE": "連不上另一台電腦。請等它上線後重試。",
+      "MIGRATION_HOST_NOT_READY": "Cindy 正在啟動或維護中，請稍後重試。",
+      "MIGRATION_ACCESS_REVOKED": "已失去對另一台電腦的控制權限。請重新授權後再移動。",
+      "MIGRATION_TARGET_UNKNOWN": "無法確認移動目的地的狀態。請確認另一台電腦可用後再試。",
+      "MIGRATION_TASK_BOUND": "任務有無法一起移動的繫結。請檢查自動化和目標後重試。",
+      "MIGRATION_TRANSFER_FAILED": "移動中斷了。請檢查兩台電腦的連線後重試。",
       "MIGRATION_TARGET_NOT_READY": "任務在那台電腦上還沒準備好，請稍後重試。"
     },
     "skippedMore_one": "另有 {{count}} 項未列出。",
@@ -901,7 +924,12 @@
       "modelsEmpty": "對方還沒有開放可用的模型。",
       "pausedNote": "對方暫停了這個分享，恢復後才能使用。",
       "offlineNote": "對方電腦不在線，上線後就能繼續使用。",
-      "needsUpdateNote": "對方的 Cindy 更新後才能使用這個分享。"
+      "needsUpdateNote": "對方的 Cindy 更新後才能使用這個分享。",
+      "modelSettings": {
+        "configureAction": "模型設定",
+        "contextLimitHint": "設定本機使用此共享模型時的預設上下文視窗與自動壓縮門檻。",
+        "localOnlyNote": "僅影響本機使用此共享供應商發起的任務，不會修改共享者的設定。"
+      }
     },
     "picker": {
       "unavailable": "已無法使用的分享",
@@ -921,7 +949,8 @@
     },
     "runLimits": {
       "title": "遠端任務數量",
-      "description": "適用於這台電腦提供的所有供應商，包括自己的其他電腦和分享給他人的裝置。已回答完的任務在被收回前也佔名額，本機直接執行的任務不計入。",
+      "description": "適用於這台電腦提供的所有供應商。尚未為同帳號直連任務單獨設定上限時，自己的其他電腦、受邀裝置和電腦組轉送的任務共用這組上限。已回答完的任務在被收回前也佔名額，本機直接執行的任務不計入。",
+      "descriptionOwner": "已為同帳號直連任務單獨設定上限。此時預設上限只適用於受邀裝置和電腦組轉送的任務；自己的同帳號直連任務改按單獨的額度計數。已回答完的任務在被收回前也佔名額，本機直接執行的任務不計入。",
       "perDevice": "每台使用裝置最多保留的任務數",
       "total": "所有使用裝置合計最多保留的任務數",
       "invalid": "請填寫 1～{{max}} 的整數，單台裝置的上限不能超過合計上限。",
@@ -980,7 +1009,7 @@
     "pluginSwitchUnavailable": "這台電腦暫時無法使用，請重試。",
     "management": {
       "note": "正在管理 {{device}} 上的電腦組。修改會儲存到那台電腦，請保持它在線。",
-      "unsupported": "此供應商組所在電腦的 Cindy 版本暫不支援遠端管理。請先更新那台電腦上的 Cindy。"
+      "unsupported": "建組電腦的 Cindy 版本暫不支援遠端管理。請先更新那台電腦上的 Cindy。"
     },
     "page": {
       "title": "{{provider}} · 遠端與分享"
@@ -1171,7 +1200,7 @@
       "confirm": "加入電腦組",
       "cancel": "取消",
       "linkDescription": "貼上別人分享的 {{provider}} 連結，對方同意後，回到「已經能用的」裡勾選加入。",
-      "remoteLinkDescription": "請在供應商組所在電腦的「模型供應商」設定中輸入分享連結。對方同意後，再回到「已經能用的」勾選加入。",
+      "remoteLinkDescription": "請在組所在電腦的「模型供應商」設定中輸入分享連結。對方同意後，再回到「已經能用的」勾選加入。",
       "pasteLink": "貼上分享連結"
     },
     "toast": {
@@ -1355,8 +1384,12 @@
   "remoteDesktop": {
     "windowsTitle": "鎖定畫面控制",
     "windowsready": "已為本次執行的 Cindy 啟用。重新啟動 Cindy 後需要再次由管理員授權。",
-    "windowsmissing": "一般桌面不需額外授權。操作鎖定畫面或系統管理員提示前，請在這台電腦上確認授權。重新啟動或更新 Cindy 後需再次授權。",
-    "windowsinstallRequired": "找不到 Cindy 的安裝位置，請重新啟動 Cindy 後重試。",
+    "windowsmissing": "一般桌面不需額外授權。操作鎖定畫面或系統管理員提示前，請在這台電腦上確認授權。",
+    "windowsstopped": "服務已註冊，但已停止。",
+    "windowsmismatch": "已註冊的服務與目前版本不符。",
+    "windowsrefused": "服務正在執行，但未接受這次連線。",
+    "windowsinstallRequired": "需先準備鎖定畫面控制元件。",
+    "windowsSessionHint": "系統管理員授權僅限本次執行，重新啟動或更新 Cindy 後須再次授權。",
     "windowsunavailable": "無法確認鎖定畫面控制狀態，請重新偵測。",
     "windowsEnable": "授權啟用",
     "windowsDisable": "移除服務",
@@ -1400,6 +1433,7 @@
     "disconnectRevokeHint": "撤銷後對方無法再遠端連線本機，需在「設定 → 遠端連線」中恢復。",
     "back": "返回",
     "connect": "連線",
+    "reconnect": "重新連線",
     "connecting": "連線中…",
     "disconnected": "已中斷",
     "compatibility": "相容模式 · 影格率較低",
@@ -2141,6 +2175,8 @@
       "tasks": "任務",
       "tokenUnit": "token",
       "noTasksToday": "今天還沒有任務",
+      "pinPanel": "固定卡片",
+      "unpinPanel": "取消固定",
       "tabUnread": "未讀",
       "tabOngoing": "進行中",
       "tabUsage": "今日用量",
@@ -2392,7 +2428,8 @@
         "manageKeysTip": "不繫結具體主機就能瀏覽/生成/解鎖本地 SSH 金鑰",
         "pickKey": "從本地金鑰選一把",
         "autoConnect": "自動連線",
-        "autoConnectTip": "勾選後，{{appName}} 啟動時會自動連線此遠端。"
+        "autoConnectTip": "勾選後，{{appName}} 啟動時會自動連線此遠端。",
+        "autoConnectClientModeTip": "自動連線只能在單獨執行的 {{appName}} 電腦端中設定。"
       },
       "edit": {
         "title": "編輯 {{id}}",
@@ -2668,21 +2705,13 @@
         "width": "內容寬度",
         "hint": "依對話區扣除兩側留白後的寬度計算。窄欄會自動調整。"
       },
+      "selectionMenuPlacement": {
+        "label": "選中文字時的選單位置",
+        "auto": "自動",
+        "below": "優先顯示於下方"
+      },
       "title": "外觀",
       "modeLabel": "顯示模式",
-      "limitedAppearance": {
-        "label": "介面特效",
-        "mascot": "節日貓咪",
-        "options": {
-          "off": "無",
-          "christmas": "聖誕白雪"
-        },
-        "menu": {
-          "hideMascot": "隱藏貓咪",
-          "closeAll": "關閉所有",
-          "openSettings": "前往外觀設定"
-        }
-      },
       "appIcon": {
         "label": "Dock 圖示",
         "description": "選擇應用程式在 Dock 中使用的圖示",
@@ -3001,7 +3030,7 @@
       "macRestartNote": "macOS 上需要重啟應用才能生效。",
       "awayGuard": {
         "label": "用隱私畫面取代鎖定",
-        "hint": "系統不再自動關閉螢幕和鎖定，離開後改由隱私畫面遮住螢幕，AI 可以繼續操作；有人按鍵或點按才會鎖定。",
+        "hint": "開啟後阻止電腦閒置休眠。本機任務執行中或即將開始時保持螢幕常亮。沒有任務時，螢幕仍可能熄滅或鎖定。離開後改由隱私畫面遮住螢幕，螢幕未鎖定時 AI 可以繼續操作；有人按鍵或點按會鎖定。",
         "permission": "需要在「系統設定 → 隱私權與安全性 → 輔助使用」中允許 Cindy，才能在有人碰電腦時立即鎖定螢幕。允許之前，電腦會照常關閉螢幕並鎖定。",
         "preview": "立即試一下",
         "previewStarting": "正在開啟隱私畫面。遮住後按任意鍵，即可測試鎖定。",
@@ -3015,7 +3044,19 @@
           "hint": "鍵盤滑鼠無人操作這麼久後，蓋上隱私畫面。預設與系統關閉螢幕的時間一致。",
           "system": "依系統關螢幕時間"
         },
-        "hintWindows": "系統不再自動關閉螢幕和鎖定，離開後改由隱私畫面遮住螢幕，AI 可以繼續操作；有人按鍵或點按才會鎖定。",
+        "appearance": {
+          "label": "隱私畫面外觀",
+          "hint": "預設顯示插畫、標誌與狀態提示，純黑只顯示黑畫面，自訂圖片在所有顯示器上全螢幕顯示你選擇的圖片。",
+          "default": "預設畫面",
+          "black": "純黑",
+          "custom": "自訂圖片",
+          "customHint": "隱私畫面顯示期間，所有顯示器都會全螢幕顯示這張圖片。",
+          "customPreview": "自訂隱私畫面圖片",
+          "change": "更換圖片",
+          "clear": "清除圖片",
+          "customImageInvalid": "無法使用這張圖片。請選擇不超過 20 MB、總像素不超過 40,000,000 的 PNG、JPEG 或 WebP 圖片。"
+        },
+        "hintWindows": "開啟後阻止電腦閒置休眠。本機任務執行中或即將開始時保持螢幕常亮。沒有任務時，螢幕仍可能熄滅或鎖定。離開後改由隱私畫面遮住螢幕，螢幕未鎖定時 AI 可以繼續操作；有人按鍵或點按會鎖定。",
         "hintLinux": "系統不再自動關閉螢幕和鎖定，離開後改由隱私畫面遮住螢幕，AI 可以繼續操作；有人按鍵或點按才會鎖定。",
         "permissionMissing": "隱私畫面未開啟。Cindy 需要系統授權，才能在有人按鍵或點按時鎖定 Mac。",
         "checkFailed": "目前無法確認這台電腦的隱私畫面權限。",
@@ -3059,6 +3100,8 @@
       "soundAria": "切換任務膠囊音效",
       "soundSelectAria": "{{event}}的音效",
       "soundPreviewAria": "預覽{{event}}音效",
+      "soundVolume": "音量",
+      "soundVolumeValue": "{{percent}}%",
       "skinAnimationAria": "切換{{skin}}的預覽動畫",
       "skins": {
         "cindy": {
@@ -3485,6 +3528,10 @@
       "storage": {
         "dialogueDirectoryTitle": "對話工作區",
         "dialogueDirectoryDescription": "僅用於新建任務，現有檔案保留原位置。",
+        "engineRoot": "Claude Code 和 Codex 下載目錄",
+        "engineRootHint": "重新啟動後生效，現有檔案保留在原處。",
+        "engineRootUnavailable": "無法驗證引擎或其資料夾。請重新連接磁碟，或在「設定 → 關於」更換資料夾，然後重新啟動應用程式。",
+        "engineRootError": "無法使用此目錄，請選擇可寫入的空目錄。",
         "projectsRootTitle": "新專案存放位置",
         "projectsRootInferred": "推薦",
         "projectsRootDefault": "預設",
@@ -3539,13 +3586,13 @@
         "remoteMediaClearTitle": "清理遠端圖片快取？",
         "remoteMediaClearDescription": "釋放本機 {{size}}。再次檢視時會重新下載，原始檔案和已儲存的附件會保留。",
         "legacyImagesLabel": "圖片快取目錄",
-        "legacyImagesDescription": "Cindy 不會自動掃描或清理此目錄。刪除檔案後，歷史訊息中的圖片可能無法顯示，請自行確認後操作。",
+        "legacyImagesDescription": "只有點按清理並確認後，才會清空整個目錄。刪除任務或移除附件時，仍可能刪除個別附件。清空會影響此電腦上共用同一資料目錄的所有帳號。目錄中可能含圖片、檔案和資料夾附件。清空後無法復原。相關內容可能無法再開啟。請先備份需要的檔案。",
         "legacyImagesOpenButton": "開啟目錄",
         "legacyImagesClearButton": "清理圖片快取",
         "legacyImagesDirectoryMissing": "找不到圖片快取目錄",
         "legacyImagesOpenFailed": "無法開啟圖片快取目錄，請重試",
         "legacyImagesClearConfirmTitle": "清理圖片快取？",
-        "legacyImagesClearConfirmDescription": "只會刪除圖片快取目錄中的檔案，不會讀取訊息資料庫。清理後，歷史訊息中的圖片可能無法顯示，且無法復原。",
+        "legacyImagesClearConfirmDescription": "將清空整個圖片快取目錄。清空會影響此電腦上共用同一資料目錄的所有帳號。目錄中可能含圖片、檔案和資料夾附件。清空後無法復原。相關內容可能無法再開啟。請先備份需要的檔案。不會讀取訊息資料庫。",
         "legacyImagesClearConfirmButton": "清理圖片快取",
         "legacyImagesCleared": "圖片快取已清理",
         "legacyImagesClearFailed": "無法清理圖片快取，請重試",
@@ -3752,7 +3799,7 @@
           "failure": {
             "credentialsMissing": "缺少所需憑證，請先完成配置。",
             "authenticationFailed": "驗證失敗，請檢查目前服務的憑證。",
-            "routeUnavailable": "AI 閘道器不支援或未啟用所選即時 ASR 路由。",
+            "routeUnavailable": "語音服務不支援或未啟用所選即時 ASR 路由。",
             "timeout": "連線逾時，請檢查網路和服務狀態後重試。",
             "network": "無法連線服務，請檢查網路、位址和憑證設定。",
             "serviceError": "服務握手失敗，請稍後重試或檢查服務配置。",
@@ -3777,18 +3824,20 @@
             "hint": "請選擇 ASR 服務實際實作的訊息格式。",
             "ariaLabel": "自訂即時 ASR 協定",
             "openai": "OpenAI 轉寫協定",
-            "qwen": "Qwen 即時 ASR"
+            "qwen": "Qwen 即時 ASR",
+            "openaiHttpBatch": "OpenAI 相容 HTTP 批次轉寫"
           },
           "websocketUrl": {
             "label": "WebSocket 網址",
             "hint": "填寫完整的 wss:// 網址；本機迴環服務可以使用 ws://。",
             "placeholder": "wss://asr.example.com/v1/realtime",
-            "invalid": "請輸入不包含憑證的有效 wss:// 網址；只有本機迴環服務可以使用 ws://。"
+            "invalid": "請輸入有效的 wss:// 網址（僅本機迴環服務可用 ws://），且不含憑證、#片段或不支援的查詢參數。"
           },
           "model": {
             "label": "ASR 模型",
             "hint": "填寫該服務實際接受的語音識別模型 ID。",
-            "placeholder": "語音識別模型 ID"
+            "placeholder": "語音識別模型 ID",
+            "httpPlaceholder": "whisper-1"
           },
           "apiKey": {
             "label": "ASR API Key",
@@ -3799,7 +3848,25 @@
             "savedPlaceholder": "Key 已儲存；輸入新值可替換",
             "clear": "移除 Key"
           },
-          "save": "儲存語音服務"
+          "save": "儲存語音服務",
+          "httpBatchNotice": "錄音結束後呼叫 OpenAI 相容的 POST /v1/audio/transcriptions 介面轉寫。可填寫獨立位址與 Key，或重用已設定的 OpenAI 相容模型供應商。",
+          "providerSource": {
+            "label": "連線來源",
+            "hint": "可填寫獨立 HTTP 位址與 Key，或重用已設定的 OpenAI 相容模型供應商。",
+            "ariaLabel": "自訂 HTTP 批次 ASR 連線來源",
+            "standalone": "獨立位址與 API Key",
+            "standaloneHint": "使用下方填寫的位址與本機加密儲存的 API Key",
+            "unsupported": "此模型供應商不支援 HTTP 批次轉寫。",
+            "missingKey": "此模型供應商尚未儲存可用的 API Key。",
+            "unavailable": "所選模型供應商已失效或未設定。",
+            "activeEndpoint": "將重用所選模型供應商的憑證與位址：{{baseUrl}}"
+          },
+          "httpUrl": {
+            "label": "Base URL 或完整介面位址",
+            "hint": "填寫 https:// 基礎位址（本機迴圈可用 http://）或完整 /v1/audio/transcriptions 位址，會自動規範化且不重複拼接 /v1。",
+            "placeholder": "https://api.openai.com/v1",
+            "invalid": "請輸入有效的 https:// 位址（僅本機迴圈允許 http://），不能包含內嵌憑證、#片段或不支援的查詢參數。"
+          }
         },
         "credential": {
           "gatewayKey": "需要 AI 閘道器支援所選即時 ASR 路由",
@@ -3813,7 +3880,8 @@
           "elevenlabsMissing": "未配置 ElevenLabs Key（環境變數），當前模型無法使用。",
           "customAsrConfigMissing": "請先完整填寫並儲存即時 ASR 服務配置，再開始語音輸入。",
           "customAsrKeyMissing": "請為自訂即時 ASR 服務填寫並儲存 API Key。",
-          "codexRealtimeUnsupported": "Codex 登入不能用於即時語音識別，請選擇受支援的 ASR 服務。"
+          "codexRealtimeUnsupported": "Codex 登入不能用於即時語音識別，請選擇受支援的 ASR 服務。",
+          "customAsrProviderUnavailable": "所選模型供應商無法使用或不支援 HTTP 批次轉寫，請重新選擇或改用獨立設定。"
         },
         "manageProviders": "前往模型供應商",
         "reset": "恢復預設",
@@ -3844,7 +3912,7 @@
       "shortcut": {
         "label": "快捷鍵",
         "hint": "支援組合鍵、F1-F24 單鍵，也支援按住左/右 Command、Option、Control 或 Fn。",
-        "linuxUnsupported": "Wayland 會話暫不支援全域語音輸入快捷鍵。可在登入時選擇 X11（Xorg）會話，或改用應用程式內的語音輸入按鈕。",
+        "linuxUnsupported": "在 Wayland 下，可在 Cindy 輸入框中使用此快速鍵。跨應用程式使用需要 X11（Xorg）工作階段。",
         "ariaLabel": "設定快捷鍵",
         "recording": "按下新的快捷鍵",
         "none": "未設定",
@@ -4388,6 +4456,8 @@
         "modelFilterAll": "全部模型",
         "modelFilterTotal": "{{shown}} / {{total}} 個",
         "nextTurnTarget": "下一輪 → {{target}}",
+        "nextTurnDisabledSource": "來源已停用 · 下一輪將自動切換來源",
+        "nextTurnDisabledModel": "模型已停用 · 下一輪將自動切換來源",
         "count": {
           "running_other": "{{count}} 個執行中",
           "awaiting_other": "{{count}} 個等你處理",
@@ -4850,6 +4920,7 @@
           "inconclusive": "暫時無法確認連線。請檢查位址或網路後重試；上一個請求可能已執行。",
           "exhausted": "已嘗試所有候選介面，暫未找到可用連線。",
           "model": "測試模型：{{model}}",
+          "responsesNotFound": "連線測試收到 HTTP 404",
           "costHint": "測試會傳送簡短生成請求，可能產生少量費用。",
           "details": "查看嘗試結果",
           "stop": "停止測試"
@@ -5030,8 +5101,15 @@
           "close": "關閉",
           "saved": "API 估價已儲存",
           "invalid": "請輸入有效且不小於 0 的輸入、輸出價格",
+          "invalidFields": "{{fields}}：請填寫有效且不小於 0 的價格",
+          "invalidSeparator": "{{fields}}：請用小數點填寫價格，例如 0.8",
           "loadFailed": "API 估價載入失敗，請重試",
-          "saveFailed": "API 估價儲存失敗，請重試"
+          "saveFailed": "API 估價儲存失敗，請重試",
+          "timeOfUse": "分時計價（峰谷單價）",
+          "peakRates": "高峰時段單價",
+          "offPeakRates": "低谷時段單價",
+          "deepseekScheduleNote": "依北京時間（UTC+8），週一至週五 09:00–12:00、14:00–18:00 為高峰（中國法定節假日除外），其餘時間為低谷。僅供用戶端估算，實際扣款以供應商帳單為準。",
+          "invalidTimeOfUse": "請輸入有效且不小於 0 的高峰與低谷輸入、輸出價格"
         },
         "advanced": {
           "open": "進階設定",
@@ -5089,11 +5167,13 @@
           "contextLimitAria": "上下文上限（tokens、K、M 或萬）",
           "compaction": {
             "title": "自動壓縮",
-            "hint": "占用達到所選比例時整理上下文。比例越低，越早壓縮；實際時機仍受引擎限制。",
+            "hint": "預設跟隨引擎原生壓縮時機，不額外壓低門檻。拖動滑桿可自訂觸發比例。",
             "defaultBadge": "預設",
             "sliderAria": "調整自動壓縮觸發閾值",
             "restoreAria": "恢復自動壓縮比例的預設設定",
-            "timing": "套用至此來源下該模型的所有可用引擎。後續執行生效，不中斷正在產生的內容。"
+            "timing": "套用至此來源下該模型的所有可用引擎。後續執行生效，不中斷正在產生的內容。",
+            "codexCeiling": "Codex 的自動壓縮門檻最高為總視窗的 {{max}}%。",
+            "nativeValue": "引擎原生"
           },
           "antigravityHydrogenDescription": "專為日常程式開發與快速執行設計。",
           "contextLimitRoute": "目前 {{tokens}} tokens",
@@ -5599,7 +5679,14 @@
         "manualAdd": "手動新增模型",
         "manualId": "模型 ID",
         "saveProvider": "儲存供應商",
-        "removeModel": "移除模型"
+        "piOnlyHint": "此連線將先用於 Pi。儲存後，可在「{{edit}}」中設定 Claude Code 或 Codex。",
+        "removeModel": "移除模型",
+        "manualContextWindow": "上下文上限（選填）",
+        "manualContextWindowHint": "依模型實際支援的容量填寫 token 數，或使用 K、M、萬；未知可留空。",
+        "manualContextWindowUnverified": "上下文視窗未核實",
+        "manualContextWindowUnverifiedHint": "上下文視窗未核實。可在此選填，也可儲存後在模型的「進階設定」中填寫。",
+        "editContextWindow": "填寫上限",
+        "manualContextWindowValue": "上下文上限：{{tokens}} tokens"
       },
       "byok": {
         "managed": "由企業管理連線與模型",
@@ -5627,7 +5714,8 @@
         "fetchFailed": "暫時無法取得模型目錄，仍可選擇參考型號新增。",
         "saveFailed": "新增失敗，請重新開啟此頁面後重試。",
         "manualSource": "手動新增",
-        "manualHint": "輸入供應商提供的語音模型 ID。"
+        "manualHint": "輸入供應商提供的語音模型 ID。",
+        "openAiSpeechRetirementNotice": "OpenAI 計畫於 2027-01-06 下線此模型。建議替代型號 gpt-realtime-2.1-mini 需要 Realtime 介面，不支援 /v1/audio/speech。"
       },
       "detection": {
         "keyRequired": "填寫 API 金鑰後繼續。",
@@ -6474,6 +6562,8 @@
       },
       "emptySlot": "未選擇",
       "customHint": "輕量文字按所選順序嘗試；內建審核無法使用時，也用於自動審核備援。所選供應商會收到審核上下文，包括訊息與引用內容、Agent 的公開文字（僅作參考）、任務與操作詳情及攔截記錄、身分與權限、檔案路徑和作業系統。",
+      "autoReviewBillingHint": "Cindy 應用程式的自動審核會先使用內建審核模型，再使用輔助模型：先是付費的 Cindy AI 審核模型，其次是可用的內建 OpenAI 訂閱審核模型。因此，只更換輔助模型並不能避免審核使用你的 Cindy AI 餘額。自訂輔助鏈只會在這些內建候選都無法使用後才會被嘗試。引擎自身的原生審核與此處的應用程式自動審核不同。",
+      "autoReviewDisableCindyHint": "如果完全不用 Cindy AI，請在模型供應商中停用 Cindy AI 供應商，並在自訂中選擇其他供應商的模型。停用供應商是全域的：該供應商的模型在所有地方都無法使用，不只是自動審核和輔助功能，自動推薦也無法使用。即便如此，可用的 OpenAI 訂閱審核模型仍會先於你的自訂備援被嘗試。",
       "compatibilityHint": "這裡只列出相容的文字模型。僅生圖來源和暫不支援的協定（包括 Google 原生協定）不會出現。使用 Gemini 文字模型時，新增採用 OpenAI Chat 的 Google Gemini API 連線。",
       "claudeSubscriptionHint": "Claude 訂閱適用於內建 Claude Code 引擎。若要在此使用 Claude 模型，請選擇已設定 API 金鑰的相容供應商。API 用量與訂閱分開計費。",
       "signInHint": "登入 Cindy 後可使用自動推薦；未登入時請在自訂中選擇已設定的其他供應商模型。",
@@ -6652,6 +6742,15 @@
       "clear": "清除預設目錄",
       "failed": "儲存預設工作目錄失敗，請重試"
     },
+    "taskEditor": {
+      "title": "外部編輯器",
+      "label": "首選編輯器",
+      "hint": "在本機任務的目錄名稱旁顯示按鈕，用所選編輯器開啟目前的目錄或 worktree。",
+      "off": "隱藏按鈕",
+      "saveFailed": "無法儲存編輯器偏好",
+      "open": "使用 {{editor}} 開啟目前工作目錄",
+      "openFailed": "無法使用 {{editor}} 開啟此目錄，請確認已安裝該應用程式，且目錄仍然存在。"
+    },
     "linkOpen": {
       "title": "開啟連結",
       "description": "選擇訊息連結的開啟位置，右鍵可臨時更換",
@@ -6668,6 +6767,15 @@
       "options": {
         "sidebar": "內建瀏覽器",
         "external": "系統預設瀏覽器"
+      },
+      "preview": {
+        "label": "媒體與檔案",
+        "description": "圖片、影片、音訊、文件、試算表、PDF、流程圖與 3D 模型的預設開啟方式。",
+        "ariaLabel": "選擇媒體與檔案的預設開啟方式",
+        "options": {
+          "modal": "彈窗預覽",
+          "sidebar": "側邊欄"
+        }
       }
     },
     "streamFade": {
@@ -6991,6 +7099,7 @@
           "noAuthDb": "找不到可複製的瀏覽器登入資料。請先在日常瀏覽器中登入，或關閉「使用我的瀏覽器登入狀態」後在 Agent 專用瀏覽器中登入。",
           "copyFailed": "無法複製瀏覽器登入狀態。請完全結束日常瀏覽器後再試，或關閉「使用我的瀏覽器登入狀態」。",
           "headlessForbidden": "Agent 專用瀏覽器以無介面模式執行時，無法使用你的瀏覽器登入狀態。",
+          "statusUnavailable": "瀏覽器服務異常，請再試一次。",
           "stopFailed": "請完全關閉 Agent 專用瀏覽器，然後再試。",
           "appBoundEncryptionUnsupported": "Windows 已使用應用程式繫結加密保護這些瀏覽器登入狀態，Cindy 無法複製。請關閉「使用我的瀏覽器登入狀態」，開啟 Agent 專用瀏覽器並在其中登入一次。"
         },
@@ -7533,6 +7642,7 @@
           "NOT_OWNER": "只有部署或開啟這個中繼的電腦才能管理它。",
           "BUSY": "正在部署，請稍候。",
           "INVALID_ADDRESS": "請填寫公網 IP 或網域，不含 http:// 和連接埠。",
+          "BOOTSTRAP_SAVE_FAILED": "無法儲存初始化檔案，請選擇可寫入的位置再試。",
           "NO_DEPLOYMENT": "還沒有部署到伺服器。",
           "OWNER_MISMATCH": "中繼回傳的憑證不是分享連結裡的分享者簽發的，可能連到了別人偽造的中繼，已停止加入。",
           "OWNER_UNAVAILABLE": "「{{device}}」沒有回應。請確認它開著 Cindy 並已連網，或請它分享連結給你。",
@@ -7695,6 +7805,7 @@
           "version": "中繼版本",
           "latest": "已是最新",
           "remove": "移除這個中繼",
+          "exportBootstrap": "匯出 Agent-Net 初始化檔案",
           "protocolsBoth": "支援 Device Link 和 Agent-Net",
           "protocolsLegacy": "只支援 Device Link",
           "upgradeForSharing": "升級後可分享給其他帳號",
@@ -8406,7 +8517,7 @@
           "clearFilter": "清除篩選",
           "expand": "展開",
           "collapse": "收合",
-          "groupTitle": "{{provider}} 供應商群組",
+          "groupTitle": "{{provider}} 電腦組",
           "groupCount": "共 {{count}} 台",
           "groupIdleSummary": "其餘 {{count}} 台群組成員：{{online}} 線上 · {{offline}} 離線",
           "filter": {
@@ -8494,10 +8605,22 @@
           "interopNote": "僅影響這台電腦；當兩台裝置協定不一致時，會自動協商使用雙方共同支援的協定。"
         },
         "refused": "這台裝置的 Agent-Net 身分被拒絕，目前已退回 Device Link，其他開啟了 Agent-Net 的裝置將無法連上本機。",
-        "refusedNeedsApproval": "這台裝置的 Agent-Net 身分與雲端紀錄不一致，目前已退回 Device Link，其他開啟了 Agent-Net 的裝置將無法連上本機。請點下方按鈕重新加入；若提示需要先移除，請在其他裝置的「我的裝置」中先移除本機，再回來點「重新加入 Agent-Net」。",
+        "refusedNeedsApproval": "本機的 Agent-Net 身分與雲端不符，已切回 Device Link。",
         "refusedRejoin": "重新加入 Agent-Net",
         "refusedRejoining": "正在重新加入…",
-        "refusedRejoinRequiresRemoval": "雲端仍保留著本機舊的 Agent-Net 身分。請先在其他裝置的「我的裝置」中移除本機，再回來點「重新加入 Agent-Net」。",
+        "refusedRejoinRequiresRemoval": "無法確認目前的裝置清單。請在同帳號、同組織且 Agent-Net 正常的另一台電腦開啟「我的裝置」。等本機離線，僅在能確認本機舊紀錄且有權限時刪除，再回本機按「重新加入 Agent-Net」。無法確認請勿刪除。",
+        "rejoinGuide": {
+          "reason": "雲端仍保留本機舊的 Agent-Net 身分",
+          "denied": "沒有讀取裝置清單的權限，請先核對帳號和權限。",
+          "ambiguous": "本機舊紀錄缺失、同名或名稱無法確認。請重新整理清單，無法區分時請勿刪除。",
+          "phone": "可在手機 {{names}} 上開啟「裝置管理」，向左滑動紀錄。",
+          "computer": "可在電腦 {{names}} 上開啟「我的裝置」，等本機離線後再刪除。",
+          "unknown": "無法確認其他線上裝置的名稱或狀態。",
+          "offline": "找不到合適的線上裝置。",
+          "target": "先確認所用裝置與本機同帳號、同組織，且 Agent-Net 正常。僅在名稱唯一且允許刪除時，移除本機舊紀錄「{{name}}」。再回本機按「重新加入 Agent-Net」。",
+          "connect": "請讓另一台電腦上線，開啟「我的裝置」，等本機顯示離線。",
+          "steps": "請在同帳號、同組織且 Agent-Net 正常的另一台電腦開啟「我的裝置」。等本機離線，僅在能確認本機舊紀錄且有權限時刪除，再回本機按「重新加入 Agent-Net」。無法確認請勿刪除。"
+        },
         "unreadableCredentials": {
           "bannerMessage": "本機加密儲存的 Agent-Net 憑證無法解密。一般共享供應商仍可透過 Device Link 使用，加密通道與私密共享暫時不可用。",
           "bannerMessageOnlyEncrypted": "本機加密儲存的 Agent-Net 憑證無法解密。目前已開啟僅限加密連線，重設本機憑證前連線與共享將維持暫停。",
@@ -8621,6 +8744,11 @@
         "modelLabel": "模型",
         "effortLabel": "推理強度",
         "permissionLabel": "權限模式",
+        "worktreeModeLabel": "Git worktree 模式",
+        "worktreeModeOnDemand": "按需 worktree",
+        "worktreeModeOnDemandHint": "預設唯讀啟動，僅在需要修改程式碼或執行本機指令／腳本時建立獨立 Git worktree。",
+        "worktreeModeDirect": "直接在專案執行",
+        "worktreeModeDirectHint": "略過唯讀模式與 worktree 隔離，IM 新任務直接在專案目錄執行。",
         "providerSlack": "Slack",
         "providerTelegram": "Telegram",
         "providerX": "X",
@@ -8644,7 +8772,7 @@
       "title": "裝置互聯",
       "description": "同一飛書帳號登入的裝置可以互相發現；開啟「允許控制」後，你的其它裝置可以遠端連線本機的 {{appName}}。",
       "allowControl": "允許同帳號裝置控制本機",
-      "allowControlHint": "開啟後，使用同一帳號登入的其它裝置無需逐次確認即可控制本機；本機會顯示遠端控制提示，可隨時斷開。",
+      "allowControlHint": "此設定儲存在本機，切換帳號後保持不變。開啟時，目前帳號的其他裝置無需逐次確認即可控制本機。本機會顯示遠端控制提示，可隨時斷開。",
       "keepAwake": "保持電腦喚醒",
       "linkStatus": {
         "stopped": "未連線",
@@ -8710,9 +8838,40 @@
         "disconnected": "已斷開所有遠端連線",
         "disconnectFailed": "斷開遠端連線失敗",
         "remoteSessionEnded": "遠端裝置已結束該遠端任務",
-        "remotePowerControlToggleFailed": "更新遠端休眠與重新啟動設定失敗"
+        "remotePowerControlOn": "已開啟遠端休眠、重新啟動與關機。",
+        "remotePowerControlOff": "已關閉遠端休眠、重新啟動與關機。",
+        "remotePowerControlToggleFailed": "更新遠端休眠、重新啟動與關機設定失敗"
       },
-      "control": "控制",
+      "control": {
+        "showRemoteWindow": "顯示遠端視窗",
+        "localConnectedShort": "本機已連線",
+        "beingControlledShort": "被控中",
+        "controlledCount": "{{count}} 端控制中",
+        "runningTasksShort": "{{count}} 個任務",
+        "runningTasksBanner": "Agent 正在執行 {{count}} 個任務",
+        "controlledByThisDevice": "本機正在控制此裝置",
+        "controlledByPeer": "正被「{{name}}」控制",
+        "viewedByPeer": "正被「{{name}}」檢視",
+        "controlledByMultiple": "正被 {{count}} 台裝置連線",
+        "disconnectOne": "中斷",
+        "disconnectAll": "中斷控制",
+        "disconnectAllShort": "全部中斷",
+        "disconnectAllConfirmTitle": "中斷「{{name}}」的遠端桌面連線？",
+        "disconnectPeerConfirmTitle": "中斷「{{peer}}」對「{{name}}」的控制？",
+        "disconnectAllConfirmDescription": "將立即終止目前的遠端桌面連線，不會關閉該裝置上正在執行的任務。",
+        "disconnectAndLockConfirmDescription": "將立即終止目前的遠端桌面連線並鎖定「{{name}}」的系統螢幕，需要解鎖後才能繼續操作。",
+        "disconnectAllConfirmAction": "中斷連線",
+        "disconnectAndLockConfirmAction": "中斷並鎖屏",
+        "lockAfterDisconnectOption": "同時鎖定遠端螢幕",
+        "disconnected": "已中斷「{{name}}」的遠端桌面連線。",
+        "disconnectedAndLocked": "已中斷「{{name}}」的遠端桌面連線並鎖定螢幕。",
+        "disconnectFailed": "未能中斷「{{name}}」的遠端桌面連線。",
+        "lockButton": "遠端鎖屏",
+        "locked": "已鎖定「{{name}}」的螢幕。",
+        "lockUnsupported": "「{{name}}」目前不支援遠端鎖屏，請更新該裝置上的 {{appName}}。",
+        "lockFailed": "未能鎖定「{{name}}」的螢幕。",
+        "upgradeRequired": "請更新「{{name}}」上的 {{appName}} 以使用遠端連線管控。"
+      },
       "standbyHint": "本機另一個 Cindy 執行個體正在使用遠端連線。關閉它後，此執行個體會自動接管。",
       "identityConflict": {
         "notice": "這台電腦和「{{name}}」被識別成了同一台電腦，兩邊會互相擠掉遠端連線，還可能被登出。在其中一台上換一個新身分就能解決。",
@@ -8742,9 +8901,12 @@
       },
       "actions": {
         "settings": "遠端設定",
+        "settingsShort": "設定",
         "settingsAria": "開啟「{{name}}」的遠端設定",
         "update": "更新",
         "updateAria": "檢視並管理「{{name}}」的更新",
+        "power": "電源",
+        "powerAria": "「{{name}}」的鎖屏與電源操作",
         "offlineReason": "裝置離線",
         "controlOffReason": "已關閉「控制它」",
         "notReadyReason": "目前狀態不可用",
@@ -8801,7 +8963,7 @@
           "reasonExpired": "雲主機已到期，續費後才能更新。",
           "reasonReleaseUnavailable": "暫時取不到新版本，請稍後再試。",
           "reasonUnsupported": "這台雲主機暫不支援在這裡更新。",
-          "reasonHostOutdated": "這台雲主機上的 Cindy 背景服務版本過舊，無法線上更新。在網頁控制台重裝一次系統後即可線上更新；重裝會清除系統碟中的環境與檔案。",
+          "reasonHostOutdated": "這台雲主機上的 Cindy 背景服務版本過舊，需重裝系統才能線上更新。重裝會清除系統碟，請先在網頁控制台確認保留範圍，另行備份重要資料。",
           "outcomeUpdated": "已更新至 {{version}}。",
           "outcomeAlreadyCurrent": "已是最新版本，無需更新。",
           "outcomeBusy": "有任務正在執行，這次沒有更新。",
@@ -8818,14 +8980,15 @@
           "toastFailed": "未能送出更新，請稍後重試。"
         }
       },
-      "remotePowerControl": "允許遠端休眠與重新啟動",
-      "remotePowerControlHint": "同帳號的其他裝置經二次確認，可讓本機休眠或重新啟動。遠端喚醒（WOL）不需要此項。",
+      "remotePowerControl": "允許遠端休眠、重新啟動與關機",
+      "remotePowerControlHint": "同帳號的其他裝置經二次確認，可讓本機休眠、重新啟動或關機。遠端喚醒（WOL）不需要此項。",
       "wol": {
         "wakeButton": "遠端喚醒",
         "wakeAria": "透過區域網路遠端喚醒 {{name}}",
         "waking": "喚醒中…",
         "waitingOnline": "等待上線…",
         "sent": "已向「{{name}}」傳送喚醒封包，正在等待上線…",
+        "timeout": "等待逾時，「{{name}}」仍未上線。它可能已關機、未開啟網路喚醒，或 {{appName}} 未隨系統啟動。",
         "alreadyOnline": "「{{name}}」已上線。",
         "proxyUpdateRequired": "請先升級同一區域網路內上線電腦的 Cindy，再使用區域網路遠端喚醒。",
         "rateLimited": "操作過於頻繁，請稍後再試。",
@@ -8841,7 +9004,25 @@
         "sleepFailed": "無法讓「{{name}}」進入休眠。",
         "trustedProxy": "代發喚醒",
         "trustedProxyAria": "允許 {{name}} 快取本機網卡資訊以代發區域網路喚醒",
-        "trustedProxyFailed": "更新代發喚醒授權失敗。"
+        "trustedProxyFailed": "更新代發喚醒授權失敗。",
+        "powerDisabled": "「{{name}}」未開啟允許遠端休眠、重新啟動與關機。",
+        "powerUpdateRequired": "請先更新「{{name}}」上的 {{appName}}，再使用遠端休眠、重新啟動與關機。",
+        "powerOffMenuTitle": "休眠、重新啟動與關機未開啟",
+        "powerOffMenuHint": "在該裝置的「本機」設定中開啟",
+        "powerUpdateMenuTitle": "休眠、重新啟動與關機暫不可用",
+        "powerUpdateMenuHint": "更新該裝置上的 {{appName}} 後可用",
+        "restartButton": "遠端重啟",
+        "restartConfirmTitle": "重新啟動「{{name}}」？",
+        "restartConfirmDescription": "「{{name}}」將立即重新啟動，所有遠端連線與正在執行的任務都會中斷。",
+        "restartConfirmAction": "立即重啟",
+        "restartSent": "已向「{{name}}」傳送重新啟動指令。",
+        "restartFailed": "未能重新啟動「{{name}}」。",
+        "shutdownButton": "遠端關機",
+        "shutdownConfirmTitle": "關閉「{{name}}」？",
+        "shutdownConfirmDescription": "「{{name}}」將立即關機，未儲存的工作可能遺失。完全關機後（S5），若主機板未開啟關機喚醒，將無法透過區域網路遠端喚醒。",
+        "shutdownConfirmAction": "立即關機",
+        "shutdownSent": "已向「{{name}}」傳送關機指令。",
+        "shutdownFailed": "未能關閉「{{name}}」。"
       }
     },
     "imBot": {
@@ -8957,6 +9138,7 @@
         },
         "officialHint": "無需自建應用，直接連接你的 Cindy 帳號。",
         "added": "已新增",
+        "wechatOnlyOne": "這台電腦一次只能連接一個微信帳號。連接後，返回上一頁並開啟「{{bot}}」，在「{{target}}」中選擇一位夥伴回覆。",
         "personalOnlyOne": "每個平台暫時只能連一個自己的機器人。想再加，可以在夥伴的「訊息平台」裡給夥伴新增。"
       },
       "rows": {
@@ -9083,6 +9265,10 @@
         "searchPlaceholderChannels": "依頻道名稱搜尋",
         "emptyLocal": "還沒有記錄到機器人所在的群組。在群組裡 @ 機器人說一句話後，這裡就會列出這個群組。",
         "emptyChannels": "還沒有開放的頻道。請先在「伺服器頻道」裡開啟機器人要工作的頻道。",
+        "topicVideos": {
+          "label": "接收話題中引用的影片",
+          "hint": "在本群組話題裡回覆影片並 @ 機器人，Cindy 會優先附上該影片（最多 30 MB）。單獨傳送影片不會觸發任務。"
+        },
         "members": {
           "label": "群組成員也能提問",
           "hint": "開啟後，群組裡其他成員 @ 機器人也會得到回答，使用這個群組的專案與模型。他們的提問最高以「自動審批」執行，需要動手的操作仍要你確認；你自己的提問照這個群組的權限。",
@@ -9121,7 +9307,7 @@
       },
       "sections": {
         "defaults": "新任務預設",
-        "defaultsHint": "收到訊息開新任務時用這些設定。",
+        "defaultsHint": "收到訊息開新任務時用這些設定。更換模型後，已有任務從下一則訊息起也會跟著換。",
         "chats": "群組和私訊",
         "chatsHint": "點開某一行可以單獨設定專案、模型和權限，沒單獨設定的跟隨上面的預設。",
         "more": "更多設定",
@@ -9135,6 +9321,35 @@
         "emptyDescription": "選一種方式連上，之後還可以再加。",
         "addTitle": "新增機器人",
         "officialBadge": "官方"
+      },
+      "existing": {
+        "notFollowing_one": "{{count}} 個已有任務不跟隨這裡的模型",
+        "notFollowing_other": "{{count}} 個已有任務不跟隨這裡的模型",
+        "follow": "也換成這個模型",
+        "followed_one": "{{count}} 個任務從下一則訊息起使用這裡的模型",
+        "followed_other": "{{count}} 個任務從下一則訊息起使用這裡的模型",
+        "followFailed": "無法更換已有任務的模型，請再試一次。"
+      },
+      "changeAll": {
+        "title": "更換所有模型",
+        "hint": "把機器人、專案和已有任務一次換成同一個模型",
+        "model": "換成",
+        "bots": "機器人",
+        "none": "無",
+        "projects": "專案",
+        "projectsHint": "沒單獨選模型的專案跟隨預設，也會一起換",
+        "projectsValue_one": "{{count}} 個單獨選了模型",
+        "projectsValue_other": "{{count}} 個單獨選了模型",
+        "tasks": "已有任務",
+        "tasksHint": "從下一則訊息起使用新模型",
+        "tasksValue_one": "{{count}} 個",
+        "tasksValue_other": "{{count}} 個",
+        "unchanged": "群組和私訊裡單獨選的模型不變，所有權限也不變。",
+        "confirm": "全部更換",
+        "done_one": "已全部更換，{{count}} 個已有任務從下一則訊息起使用新模型",
+        "done_other": "已全部更換，{{count}} 個已有任務從下一則訊息起使用新模型",
+        "partial": "這些沒換成：{{names}}。已有任務還沒換，請再試一次。",
+        "unsupported": "{{names}} 不支援這個模型，保持不變。"
       }
     },
     "shortcuts": {
@@ -9550,6 +9765,10 @@
         "globalOccupied": "已被其他應用程式佔用，請換一個組合鍵"
       },
       "items": {
+        "show-main-window": {
+          "label": "顯示主視窗",
+          "description": "使用其他應用程式時，也能將 {{appName}} 主視窗切到前景"
+        },
         "away-guard": {
           "label": "開啟隱私畫面",
           "description": "立即遮住所有螢幕，AI 繼續工作；有人按鍵或點按就鎖定"
@@ -10082,6 +10301,7 @@
         "rerecord": "重錄"
       },
       "yielded": {
+        "savedVoice": "這組快速鍵目前用於此帳號的語音輸入。按鍵空出後，你設定的快速鍵就會恢復。",
         "shortcut": "預設按鍵與「{{name}}」的快速鍵衝突，已停用。點選右側可重新設定。",
         "voice": "預設鍵位因與語音輸入快速鍵衝突已自動讓位，點擊右側可重新設定"
       },
@@ -10626,7 +10846,7 @@
         "hostTools_handoff": "任務投遞",
         "hostTools_handoffDetail": "透過 Cindy 的任務工具向現有任務傳送訊息。需要目前任務情境的操作須明確指定任務。",
         "hostTools_usage": "讀取用量與電腦組狀態",
-        "hostTools_usageDetail": "讀取目前 Cindy 帳號在本機已連接的 Claude/Codex 帳號識別碼、方案、配額時段及更新時間，以及本機或同帳號已授權其他電腦上已記錄的每日/型號用量、估算費用、電腦組設定與狀態、可見的成員和裝置識別碼、名稱及頭像。無法讀取訂閱登入電子郵件、帳號目錄、內部指紋、憑證或檔案，也無法修改帳號或設定。還可讀取有權存取的任務配額，包括同帳號已授權的電腦及允許查看配額的分享供應商。",
+        "hostTools_usageDetail": "讀取目前 Cindy 帳號在本機或同帳號已授權其他電腦上連接的 Claude/Codex 帳號識別碼、方案、配額時段及更新時間，以及這些電腦上已記錄的每日/型號用量、估算費用、電腦組設定與狀態、可見的成員和裝置識別碼、名稱及頭像。無法讀取訂閱登入電子郵件、帳號目錄、內部指紋、憑證或檔案，也無法修改帳號或設定。還可讀取有權存取的任務配額，包括同帳號已授權的電腦及允許查看配額的分享供應商。",
         "hostTools_github": "GitHub PR 與任務關聯",
         "hostTools_githubDetail": "在本機或同一 Cindy 帳號下已連線的其他電腦上，讀取 GitHub PR 的狀態、變更和詳細資料，並尋找或管理任務的 PR 關聯。",
         "hostTools_settings": "應用程式設定",
@@ -10807,6 +11027,11 @@
         "uiHost": "在 Cindy 中提供介面與主機操作",
         "uiHostAccess": "{{subject}}：{{access}}",
         "hostUi": {
+          "messageAccess": {
+            "read": "按下插件按鈕時讀取這則 AI 回覆。",
+            "append": "按下插件按鈕時讀取這則 AI 回覆，並在原文旁加入內容。",
+            "transform": "按下插件按鈕時讀取這則 AI 回覆，並可暫時隱藏、重排或取代原文的顯示。"
+          },
           "composerPet": "在輸入框上方顯示寵物，接收對話區內的滑鼠相對移動、輸入狀態、游標位置和任務狀態，不含訊息內文。",
           "viewScope": "提供插件頁面（{{scope}}）",
           "view": "顯示{{scope}}頁面，使用資源「{{name}}」",
@@ -10909,6 +11134,7 @@
       "errors": {
         "fileInvalid": "不是合法的 .cindy 插件檔案",
         "hostUnsupported": "目前 Cindy 無法識別此插件的清單格式。",
+        "restartRequired": "插件已啟用，但目前無法使用。請重新啟動 Cindy 後再使用。",
         "reinstallCleanupPending": "上次插件解除安裝未完成，請稍後重試安裝",
         "reinstallStartupCleanupPending": "上次解除安裝尚未完成。Cindy 會在下次啟動時繼續清理，清理完成後即可重新安裝",
         "alreadyInstalled": "這個插件已經安裝",
@@ -11394,7 +11620,19 @@
         "stars_other": "{{count}} 星",
         "textOptional": "評價文字（選填）",
         "howWasIt": "用起來怎麼樣？",
-        "experiencePrompt": "用它做了什麼？哪一步很順手，或遇到了什麼困難？（選填）",
+        "addExperience": "補一句使用感受…",
+        "experiencePrompt": "一開始有點摸不著頭緒，設好之後還挺順手的",
+        "sharePrompt": "以前得切好幾個視窗，現在不用了",
+        "uninstallPrompt": "我想一次弄完，但它只能一個個來",
+        "quick": "順手評一下",
+        "writeOne": "寫一句",
+        "pickStars": "先選個星等吧",
+        "publicNote": "短評審核後公開",
+        "uninstallNote": "解除安裝時一併送出，公開插件的短評需審核",
+        "submitFailed": "評價未能送出。",
+        "sent": "已送出",
+        "tabWithCount": "評價（{{count}}）",
+        "textOnly": "只看有文字的評價（{{count}}）",
         "submit": "提交評價",
         "update": "更新評價",
         "cancel": "取消",
@@ -11478,6 +11716,27 @@
         "versionUnknown": "版本未知",
         "noPendingVersion": "無待審核版本",
         "versionFacts": "版本狀態",
+        "viewPlugin": "查看插件",
+        "previewMarket": "市集預覽",
+        "updatedOn": "{{date}}更新",
+        "viewSubmission": "查看提交內容",
+        "trend": "資料概覽",
+        "trendHelp": "依 UTC 日期統計成功回報的操作次數。新安裝僅計此裝置可確認的新安裝，不含更新、重新安裝、移轉還原或切換來源。",
+        "weekChange": "近 7 天{{metric}}較前 7 天",
+        "statsUnavailable": "暫時無法取得資料",
+        "noOperations": "近 7 天沒有「{{metric}}」紀錄",
+        "allRatings": "全部",
+        "currentRatings": "目前版本 v{{release}}",
+        "lowRatings": "1–2 星",
+        "noMatchingReviews": "尚無符合條件的評價",
+        "trendPeriod": "近 {{days}} 天",
+        "installs": "新安裝",
+        "updates": "更新",
+        "uninstalls": "解除安裝",
+        "missingDays": "部分資料無法取得，以「—」表示。",
+        "feedback": "使用者評價",
+        "invite": "邀請試用",
+        "viewChanges": "查看此版本更新",
         "publishing": "發佈管理",
         "latestSubmission": "最近提交",
         "noSubmission": "尚無提交",
@@ -11631,8 +11890,8 @@
         "keepReview": "繼續審核",
         "cancelledAt": "取消時間",
         "cancelled": "已取消",
-        "cancelReviewCompleted": "已取消本次審核。目前上架版本不受影響。",
-        "cancelReviewAlreadyFinal": "審核已經完成，本次未取消。下方顯示實際審核結果。",
+        "cancelReviewCompleted": "v{{version}} 已取消送審",
+        "cancelReviewAlreadyFinal": "v{{version}} 審核已完成，無法取消送審",
         "submitFailed": "提交失敗",
         "viewDetails": "查看詳情",
         "publishTo": "發佈到",
@@ -11717,6 +11976,16 @@
           "loadFailed": "載入失敗",
           "noMembers": "沒有符合的成員",
           "addEmail": "依電子郵件新增 {{email}}",
+          "importEmails": "批次匯入電子郵件",
+          "importHint": "日後使用這些電子郵件地址加入組織的成員也能看到插件。",
+          "pasteEmails": "貼上電子郵件地址，每行一個或用逗號分隔",
+          "chooseFile": "選擇檔案",
+          "fileHint": "支援 CSV 與 XLSX（第一張工作表），上限 1 MB。若有多欄，請將目標欄命名為「電子郵件」或 Email。",
+          "importError": "無法匯入。請確認格式、大小和電子郵件欄後再試。",
+          "importSummary": "待新增 {{count}} 個，已略過 {{duplicates}} 個重複項目",
+          "invalidEmails": "格式有誤，已略過 {{count}} 個",
+          "emailLimit": "加上現有地址共 {{total}} 個，上限為 {{max}} 個，請刪減後再新增。",
+          "addEmails": "新增 {{count}} 個地址",
           "selected": "已選 {{count}} 項",
           "clear": "清空",
           "noneSelected": "還沒有選擇",
@@ -11739,10 +12008,21 @@
       }
     },
     "mcp": {
+      "oauthSave": "儲存並用 OAuth 登入",
+      "oauthSignIn": "OAuth 登入",
+      "oauthConnected": "OAuth 已連線",
+      "oauthFailed": "已儲存。OAuth 登入失敗，請核對網址後重試。",
+      "oauthRemote": "如需 OAuth，請在這台電腦的設定 → 外部工具中登入。",
       "title": "外部工具",
       "subtitle": "接入你自己的遠端 MCP 伺服器。HTTP / Streamable HTTP 伺服器 Claude 和 Codex 均可呼叫；SSE 僅支援 Claude。",
       "cancel": "取消",
       "save": "儲存",
+      "initialize": {
+        "oauth": "需要 Bearer 授權，請檢查 OAuth 權杖。",
+        "unauthorized": "未授權，請檢查憑證。",
+        "server": "伺服器出錯，請稍後再試。",
+        "network": "連線失敗，請檢查網路與網址。"
+      },
       "editAria": "編輯",
       "deleteAria": "刪除",
       "addCustom": {
@@ -11808,7 +12088,14 @@
         "saveFailed": "未能儲存，連線可能已變更。請依目前清單重新選擇。",
         "keepThis": "保留此連線",
         "keepThese": "保留這些連線"
-      }
+      },
+      "oauthNotAuthorized": "未授權",
+      "oauthNeedsRelogin": "需重新登入",
+      "oauthAuthorize": "授權",
+      "oauthRelogin": "重新登入",
+      "oauthDisconnect": "中斷連線",
+      "oauthDisconnected": "已中斷 OAuth 授權",
+      "oauthActionFailed": "OAuth 授權失敗，請再試一次。"
     },
     "remotePermission": {
       "label": "權限模式",
@@ -11995,6 +12282,10 @@
       }
     },
     "awayFromComputer": {
+      "pluggedInMode": "{{mode}}（接上電源時）",
+      "keepAwakeOnBattery": "使用電池時保持喚醒",
+      "batteryHint": "關閉後，使用電池時會遵循系統的睡眠設定。",
+      "batteryPrivacyHint": "隱私螢幕開啟時，使用電池也會保持喚醒。",
       "title": "離開電腦時",
       "mode": {
         "system": {
@@ -12525,7 +12816,7 @@
     "confirm": "繼續",
     "migrating": "正在遷移資料，請稍候…",
     "failedTitle": "遷移未完成",
-    "failedDescription": "本次資料遷移未能完成。你可以繼續使用 {{appName}}，下次登入時會自動重試。",
+    "failedDescription": "本次資料遷移未能完成。你可以繼續使用 {{appName}}。",
     "continueUsing": "繼續使用",
     "stage": {
       "db": "正在遷移資料庫…",
@@ -12647,6 +12938,8 @@
     "monthlyLimitLabel": "本週期 {{spend}}/{{limit}}",
     "creditLabel": "{{used}}/{{total}}",
     "sessionCostLabel": "本任務 {{cost}}",
+    "sessionEstimateLabel": "本任務估算費用 {{cost}}",
+    "sessionValueEstimateLabel": "本任務估值 {{cost}}",
     "codex": {
       "waiting": "Codex --",
       "openAiApiLabel": "OpenAI API",
@@ -12659,10 +12952,10 @@
       "sessionValueLabel": "本任務價值 {{cost}}",
       "planCreditsLine": "{{plan}} · 剩餘 {{credits}} credits",
       "planLine": "方案 {{plan}}",
-      "creditsLine": "剩餘 {{credits}} credits",
-      "balanceAvailable": "餘額可用",
-      "balanceDepleted": "餘額已耗盡",
-      "balanceUnlimited": "餘額不限",
+      "creditsLine": "額外 credits 剩餘 {{credits}}",
+      "balanceAvailable": "有可用的額外 credits",
+      "balanceDepleted": "沒有可用的額外 credits",
+      "balanceUnlimited": "額外 credits 無上限",
       "resetCreditsAvailableLine": "可用重置：{{count}} 次",
       "resetCreditEarliestExpiryLine": "最早過期：{{at}}",
       "windowLine": "{{label}} 剩餘 {{remaining}}（已用 {{used}}）",
@@ -12734,6 +13027,7 @@
     "extraUsageEnabled": "額外用量已啟用",
     "costLine": "本輪消耗：{{cost}}",
     "valueLine": "本輪 token 價值：{{cost}}",
+    "estimateLine": "本輪估算費用：{{cost}}",
     "noBilledCost": "本輪費用暫不可用，僅顯示用量",
     "latestMessageTitle": "最近一輪",
     "turnCostUnavailable": "本輪費用暫無法估算",
@@ -13199,7 +13493,7 @@
       "filterRgUnavailable": "遠端機器未安裝 ripgrep，檔名篩選不可用",
       "filterIndexFailed": "檔案索引失敗",
       "filterTruncated": "結果過多，僅顯示前 {{limit}} 條；請縮小關鍵詞",
-      "deviceTooOld": "對方裝置的 {{appName}} 版本過舊，不支援遠端檔案瀏覽，請升級後重試",
+      "channelNotAllowed": "遠端裝置未提供或未允許遠端檔案瀏覽",
       "loadFailed": "檔案樹載入失敗",
       "unsupportedDropFile": "暫時不支援展示該格式的檔案",
       "multipleDropFilesUnsupported": "一次只能拖入一個檔案"
@@ -13474,6 +13768,22 @@
         "disabledWriteGate": "當前狀態不允許提交或推送。",
         "disabledWriteGateWithReasons": "當前暫不能提交或推送：{{reasons}}。"
       },
+      "localMerge": {
+        "target": "合併到本機分支",
+        "preview": "預覽合併",
+        "confirm": "確認快轉",
+        "summary": "{{commits}} 個提交 · {{files}} 個檔案",
+        "excluded": "未提交的變更不會合併。",
+        "merged": "已在本機合併，未推送到遠端，已保留 worktree。",
+        "stale": "狀態已變更，請重新預覽。",
+        "blocked": "請檢查分支和讀寫權限後重新預覽。",
+        "dirty": "請先處理目標工作區的變更，再重新預覽。",
+        "operation": "請先結束進行中的 Git 操作，再重新預覽。",
+        "diverged": "分支已分岔，未偵測到衝突。請手動變基或合併。",
+        "conflict": "請先手動解決以下衝突再重試。",
+        "current": "沒有新提交需要合併。",
+        "running": "請等待任務結束。"
+      },
       "push": {
         "submit": "推送",
         "ready_one": "將推送 {{count}} 個本地提交。",
@@ -13711,6 +14021,7 @@
     "backgroundTasks": {
       "running": "執行中",
       "completed": "已完成",
+      "unconfirmed": "狀態未確認",
       "empty": "本任務暫無背景作業",
       "stop": "停止",
       "stopping": "正在停止…",
@@ -13925,6 +14236,7 @@
     "backToSessions": "返回任務",
     "taskAttentionCount": "{{count}} 個任務待關注",
     "teammateUnreadCount": "{{count}} 段對話未讀",
+    "teammateUnreadMessageCount_other": "{{count}} 則未讀訊息",
     "vendorReadiness": {
       "loading": "正在檢查可用狀態",
       "ready": "已就緒",
@@ -14205,10 +14517,14 @@
     "profile": {
       "title": "資料",
       "changeAvatar": "更換頭像",
-      "avatarFailed": "無法更換頭像，請選擇小於 5 MB 的 PNG、JPEG 或 WebP 圖片。",
+      "avatarFailed": "無法更換頭像，請選擇小於 5 MB 的 PNG、JPEG、WebP 或 GIF 圖片。",
       "summary": "自我介紹",
       "summaryPlaceholder": "例如：一位熱愛寫小說的作家，有點幽默，喜歡琢磨人物的小心思。",
-      "avatarSelectionFailed": "無法讀取頭像，請選擇 5 MB 以內的 PNG、JPEG 或 WebP 圖片",
+      "keepAnimation": "保留動畫",
+      "avatarOriginal": "動畫會完整保留，不會裁切。",
+      "avatarStaticCrop": "裁切後只保留一個影格，頭像將不再播放。",
+      "avatarAnimationTooLarge": "動畫超過 5 MB，只能裁切為靜態頭像。",
+      "avatarSelectionFailed": "無法讀取頭像，請選擇 5 MB 以內的 PNG、JPEG、WebP 或 GIF 圖片",
       "personality": "個性與說話習慣",
       "sourceLength": "{{length}} / {{limit}} 個 UTF-16 單元（不計首尾空白）。",
       "sourceExcess": "超出 {{excess}} 個單元，縮短後才能儲存。",
@@ -14322,6 +14638,7 @@
       "working": "正在更新…",
       "actionFailed": "操作未完成，請稍後重試。",
       "deleteFailed": "刪除沒有完成。",
+      "localCopyDeleted": "僅刪除了這台電腦上的夥伴副本。",
       "restart": "重新啟動夥伴",
       "restartDescription": "停止目前執行並重新準備，保留對話記錄、記憶和檔案。",
       "restarting": "正在重新啟動…",
@@ -14398,7 +14715,15 @@
       "title": "夥伴",
       "rosterNote": "預置陣容會隨版本更新。",
       "showReplyTarget": "顯示回覆對應的訊息",
-      "showReplyTargetHint": "夥伴回覆上方標出它回的是你哪則訊息。較早的回覆不顯示。"
+      "showReplyTargetHint": "夥伴回覆上方標出它回的是你哪則訊息。較早的回覆不顯示。",
+      "pendingTaskOpenTarget": {
+        "label": "待處理任務預設開啟方式",
+        "hint": "在左側欄點擊夥伴下方的待處理任務時，預設於右側分欄展開或直接切入主區。",
+        "options": {
+          "split": "右側分欄",
+          "main": "主區"
+        }
+      }
     },
     "session": {
       "ownedByBot": "{{name}} 開的",
@@ -14630,7 +14955,10 @@
         "allBotsHint": "僅夥伴",
         "memberAction": "@ {{name}}",
         "openDirectChat": "開啟私聊",
-        "copyName": "複製名稱"
+        "copyName": "複製名稱",
+        "myBuddyTag": "我的夥伴",
+        "inThreadHint": "目前話題",
+        "recentHint": "最近相關"
       },
       "composer": {
         "label": "群聊訊息",
@@ -14673,7 +15001,8 @@
         "sending": "傳送中…",
         "failed": "沒有送出",
         "edit": "編輯",
-        "editBlocked": "輸入框裡還有內容，先送出或清空，再編輯這則訊息"
+        "editBlocked": "輸入框裡還有內容，先送出或清空，再編輯這則訊息",
+        "waitingForFailed": "前面的訊息未能送出，這則訊息正在等待。"
       },
       "quote": {
         "replyingTo": "引用 {{name}}",
@@ -14713,6 +15042,13 @@
         "lockTopic": "鎖定話題",
         "unlockTopic": "解鎖話題",
         "lockTopicFailed": "無法更新話題鎖定狀態。",
+        "topicMoreActions": "更多操作",
+        "renameTopic": "重新命名話題",
+        "renameTopicTitle": "重新命名話題",
+        "renameTopicHint": "僅更新話題顯示名稱，原訊息、回覆與歷史保持完整。",
+        "renameTopicPlaceholder": "輸入話題名稱",
+        "renameTopicEmpty": "話題名稱不能為空。",
+        "renameTopicFailed": "重新命名話題失敗。",
         "chatModeSwitchedToTopic": "從這裡開始使用話題模式",
         "chatModeSwitchedToStandard": "從這裡恢復一般對話",
         "chatModeSwitchedToTopicBy": "{{name}} 開啟了話題模式 · 以下新訊息以話題呈現",
@@ -14741,7 +15077,7 @@
         },
         "modelUnavailableRecovery": {
           "assistant": "請發起請求的成員在群組設定中確認自己的執行電腦，在該電腦的「新建任務」中選擇可用模型或智慧路由，再到新話題重試。",
-          "buddy": "請在夥伴設定中選擇已連線的可用模型後重新傳送。",
+          "buddy": "請夥伴所屬成員檢查模型設定。若在「本群執行設定」中單獨選過模型，請在那裡調整。否則請到「模型供應商 → 智慧路由 → 夥伴的模型」選擇可用模型，再重新傳送。",
           "unknown": "請確認是哪位成員在回覆，檢查該成員的模型可用後再傳送。"
         },
         "runtimeFailure": {
@@ -14858,7 +15194,9 @@
         "messageDeleteForbidden": "無權刪除這則訊息。",
         "slowmodeLimited": "目前已開啟慢速模式，冷卻結束後再傳送。",
         "topicLocked": "此話題已鎖定，無法繼續回覆。",
-        "topicLockForbidden": "只有群主或管理員可以鎖定或解鎖話題。"
+        "topicLockForbidden": "只有群主或管理員可以鎖定或解鎖話題。",
+        "topicRenameForbidden": "只有話題建立者、群主或管理員可以重新命名此話題。",
+        "topicTitleRequired": "話題名稱不能為空。"
       },
       "organizer": "負責人",
       "plan": {
@@ -14934,8 +15272,8 @@
         "replyingTo": "回覆「{{name}}」：{{text}}",
         "filesUnavailable": "部分連結指向資料夾、空檔案或已不存在的檔案，這些項目未附上。",
         "filesOutsideWorkingDir": "部分檔案不在工作目錄內，未附上。",
-        "modelFallback": "這台電腦上沒有選定的模型，這次改用 {{model}} 回覆。",
-        "modelFallbackUnnamed": "這台電腦上沒有選定的模型，這次改用本機可用的模型回覆。",
+        "modelFallback": "預設模型未確定或無法使用，已改用執行電腦上的 {{model}}。",
+        "modelFallbackUnnamed": "預設模型未確定或無法使用，已改用執行電腦上可用的模型。",
         "earlierOmitted": "（更早的訊息略去）",
         "checkout": {
           "preparing": "（Cindy）這個群組的專案 {{repo}} 正在下載到這台電腦的目前目錄，幾分鐘內會好。下載完成前目錄可能是空的：只是閒談、提問就直接回答；要用到程式碼時，等目錄裡出現專案檔案再做。",
@@ -15184,10 +15522,9 @@
           "noTeammates": "你還沒有夥伴",
           "createTeammate": "建立夥伴",
           "back": "返回群組設定",
-          "about": "群組介紹",
+          "about": "群組資料",
           "edit": "編輯",
-          "add": "新增",
-          "aboutEmpty": "新增群組主題和簡介，新成員一進來就知道這裡聊什麼。",
+          "aboutEmpty": "可編輯群組名稱、主題和簡介。",
           "showMore": "展開",
           "showLess": "收起",
           "you": "你",
@@ -15233,7 +15570,7 @@
           "manageHintOwner": "接話方式、負責人、分工、歸檔與解散",
           "manageHintAdmin": "接話方式、負責人、分工、歸檔",
           "manageCaption": "這一頁只有群主和管理員看得到。",
-          "hideHint": "不退出群組，只是不在你的列表中顯示",
+          "hideHint": "不退出群組，但從所有裝置的列表中移除",
           "leaveRowHint": "你的夥伴會和你一起退出",
           "leaveRowHintAlone": "退出後不再收到新訊息，也看不到群組歷史",
           "leaveBlocked": "先把群主轉讓給別人，才能退出",
@@ -15241,7 +15578,7 @@
           "unarchiveRowHint": "恢復新訊息和夥伴工作",
           "dissolveRowHint": "無法復原，所有人都不能再傳訊息",
           "editTitle": "編輯群組資料",
-          "topicHint": "顯示在群組介紹的第一行",
+          "topicHint": "顯示在群組資料的第一行",
           "descriptionHint": "夥伴每次回覆都會參考最新的群組簡介。",
           "companionTitle": "{{name}} 在本群",
           "yourTeammate": "你的夥伴",
@@ -15253,6 +15590,11 @@
           "accessChatHint": "只根據群組裡的訊息回答，不讀你的記憶和私人資料，也不呼叫工具。",
           "accessToolsTitle": "可以用工具和資料",
           "accessToolsHint": "可以使用 {{name}} 已有的工具和你的私人資料，結果全群可見。原有的操作審批照常；撤回後，已經完成的操作無法撤銷。",
+          "ownedMemberAccessChatHint": "其他成員提問時，只根據群組裡的訊息回答，不讀你的記憶和私人資料，也不呼叫工具。",
+          "ownedMemberAccessToolsHint": "其他成員提問時，可以使用 {{name}} 已有的工具和你的私人資料，結果全群可見。原有的操作審批照常；撤回後，已經完成的操作無法撤銷。",
+          "memberAccessNoneHint": "群組裡只有所屬成員能讓它回應。",
+          "memberAccessChatHint": "其他成員提問時，只根據群組裡的訊息回答，不讀所屬成員的記憶和私人資料，也不呼叫工具。",
+          "memberAccessToolsHint": "其他成員提問時，可以使用它已有的工具和所屬成員的私人資料，結果全群可見。原有的操作審批照常。",
           "capabilitiesRow": "{{name}} 的工具與授權",
           "accessMenu": "在本群的權限",
           "botControls": {
@@ -15462,6 +15804,11 @@
         "dissolve": "解散群聊",
         "dissolveNote": "解散後無法復原。所有成員將無法傳送訊息，進行中的工作會停止，邀請會失效，且群聊將自動從你的列表移出。如需查看歷史訊息，可在已隱藏的群聊或搜尋中找回。",
         "hide": "從我的列表移除",
+        "hideLocally": "在本機隱藏",
+        "hideOnAllDevices": "在所有裝置上移除",
+        "locallyHiddenGroups": "已在本機隱藏的群聊",
+        "locallyHiddenGroupsEmpty": "沒有已在本機隱藏的群聊",
+        "hideLocallyFailed": "未能在本機隱藏或顯示此群聊",
         "hiddenGroups": "已隱藏的群聊",
         "hiddenGroupsEmpty": "沒有已隱藏的群聊",
         "checkingRestore": "群聊可能已恢復，正在核對最新清單。",
@@ -15598,7 +15945,8 @@
       },
       "learned": {
         "group": "學會的技能",
-        "empty": "還沒有學會的技能。夜間學習會把反覆用到的做法整理成技能，你也可以在對話裡請它記下來。",
+        "loadFailed": "無法載入學會的技能。",
+        "empty": "還沒有學會的技能。你可以在對話裡請它把一套做法記成技能。",
         "meta": "自己學會的 · 更新於 {{date}}",
         "metaUndated": "自己學會的",
         "missing": "這個技能已不存在。",
@@ -15950,7 +16298,7 @@
         "reactions": "表情回應",
         "reactionsHint": "收到訊息時，自動以表情符號回應。",
         "progressCard": "工作進度卡",
-        "progressCardHint": "關閉後，不顯示工作進度，任務完成時以新訊息傳送結果。",
+        "progressCardHint": "關閉後不顯示工作進度。通常等任務完成後以新訊息傳送回覆。在提問或要求確認前，仍可能先傳出部分回覆文字。",
         "saveFailed": "沒有儲存成功，請重試。"
       },
       "externalNote": "Telegram 和飛書/Lark 繫結後只接收已繫結使用者的私訊。群組依各平台的參與設定接收訊息，工具沿用 {{name}} 的權限。獨立任務共用資料與記憶。",
@@ -16398,6 +16746,7 @@
       "canContinue": "可繼續",
       "prevTask": "上一個任務",
       "nextTask": "下一個任務",
+      "openInSplit": "在右側分欄開啟",
       "summaryNeedsYou_other": "{{count}} 個待處理",
       "summaryInProgress_other": "{{count}} 個進行中",
       "summaryTotal_other": "{{count}} 個近期任務",
@@ -16408,6 +16757,8 @@
       "nestedCount_other": "{{count}} 個任務",
       "viewAllTasks_other": "查看全部 {{count}} 個",
       "collapseNested": "收合夥伴任務",
+      "needsResponse_other": "{{count}} 項需回應",
+      "expandNested": "展開夥伴任務",
       "separateWindowNotice": "請在主視窗中查看即時任務進度。",
       "addAutomation": "新增",
       "noAutomations": "目前沒有關聯的自動化任務",
@@ -16889,7 +17240,7 @@
           "autoReviewQuotaExhausted": "自動審批模型的配額已耗盡。在執行 Agent 的電腦上檢查用量或計費，或在設定中自訂輔助模型。需要審批的操作仍需由你確認。",
           "autoReviewNoAvailableModel": "沒有可用的自動審批模型。請在執行 Agent 的電腦上，前往「模型供應商」啟用並連接審批供應商，或在設定中自訂「輔助模型」。需要審批的操作仍由你確認。",
           "autoReviewUnavailable": "自動審批暫時無法給出判斷，需要審批的操作已改為由你確認。想少被打斷，可以把任務切到「完全訪問」，但風險更高。",
-          "autoReviewUnavailableWechat": "自動審批暫時無法給出判斷，需要審批的操作已改為由你確認。個人微信不能使用「完全訪問」，請直接確認這次操作。",
+          "autoReviewUnavailableWechat": "目前無法自動審批，需要審批的操作改為由你確認。個人微信任務不一定支援「完全訪問」。如有待處理的請求，請直接確認是否允許該操作。",
           "autoReviewConfirmUndelivered": "自動審批沒完成，確認也沒有送到或沒有被點。這次拒絕不是你點的。",
           "rateLimitRetrying": "請求受到限流，正在自動重試（{{attempt}}/{{maxAttempts}}）…",
           "overloadRetrying": "模型服務繁忙，正在自動重試（{{attempt}}/{{maxAttempts}}）…",
@@ -17058,7 +17409,10 @@
           "dirUnmapped": "這個任務所在的目錄已不屬於任何專案，本則訊息沒有執行。在側邊欄把它所在的目錄新增為專案後再傳一次。",
           "worktreeRetry": "無法準備獨立 worktree，專案未修改。可重新傳送請求再試。",
           "preparingWorktree": "正在準備 worktree…",
-          "preparingWorktreeProgress": "正在準備 worktree（{{percent}}%）…"
+          "preparingWorktreeProgress": "正在準備 worktree（{{percent}}%）…",
+          "companionModelUnavailable": "{{name}} 的模型目前無法使用，這則訊息沒有處理。請在 {{appName}} 的「設定 → 模型供應商 → 智慧路由」裡幫它換一個模型，再傳一次。",
+          "companionNoModel": "{{name}} 還沒有可用的模型，這則訊息沒有處理。請在 {{appName}} 的「設定 → 模型供應商 → 智慧路由」裡幫它選一個模型，再傳一次。",
+          "companionUnavailable": "負責回覆的夥伴目前無法使用，這則訊息沒有處理。請在 {{appName}} 的「設定 → IM 機器人」裡重新選擇「收到訊息後」交給誰，再傳一次。"
         }
       },
       "wecom": {
@@ -17918,11 +18272,14 @@
         "action": "查看付費方式"
       },
       "groupQuota": {
-        "short": "餘 {{amount}}",
+        "dailyExhausted": "今日已用盡",
+        "dailyUsed": "今日已用 / 每日上限",
+        "dailyShared": "同組模型共用今日配額",
+        "dailyShort": "今日餘 {{amount}}",
+        "short": "本月餘 {{amount}}",
         "exhausted": "本月已用完",
         "details": "模型群組配額詳情",
         "remainingAmount": "剩餘 {{amount}}",
-        "remainingPercent": "本月剩餘 {{percent}}",
         "usedTotal": "本月已用 / 總額",
         "models": "群組內模型",
         "reset": "重設時間：{{at}}",
@@ -17963,6 +18320,7 @@
       "viewAvailableEngines": "檢視此模型可用的執行引擎…",
       "effortStatus": {
         "unknown": "此連線未提供檔位資訊",
+        "unknownManual": "可在該模型的「進階設定」中手動選擇推理強度。",
         "fixed": "固定",
         "none": "沒有可切換的檔位"
       },
@@ -18116,6 +18474,8 @@
       }
     },
     "permissionSelector": {
+      "readOnlySnapshot": "唯讀快照",
+      "readOnlySnapshotDescription": "瀏覽器只能讀取指定的文件網站，桌面操作工具暫時無法使用。檢出隔離副本後，所選權限模式即生效。",
       "triggerAria": "選擇權限模式：{{label}}",
       "listAria": "權限模式",
       "autoFallback": "自動審核暫時不可用，已切換為預設權限；需要時會詢問你。",
@@ -18264,6 +18624,7 @@
       "taskInactive": "這個任務目前無法接收訊息。",
       "inputNotSupported": "這部電腦暫不支援向這個任務傳送這類訊息。",
       "taskClearedBeforeSend": "任務已清空或正在清空，訊息仍儲存在這部裝置上。",
+      "pluginEngineLeadOnly": "那部電腦只接收 Lead 所在電腦傳給這個插件引擎任務的訊息。",
       "invalidInput": "這則訊息包含無效內容，電腦未接收。",
       "maintenanceRetry": "Cindy 背景服務正在準備維護。草稿已保留，請稍後再試。",
       "profileInUseByDesktop": "這份資料正被單獨執行的 Cindy 電腦端使用。請先結束它，再傳送。",
@@ -18282,6 +18643,7 @@
       "waitingForDevice": "尚未傳送，待另一台電腦重新連線後傳送",
       "stopping": "停止處理中",
       "queued": "排隊中",
+      "workdirMissing": "未傳送，找不到工作目錄",
       "editingInComposer": "正在下方輸入框編輯…",
       "moveUp": "提前一位",
       "moveDown": "延後一位",
@@ -18505,7 +18867,20 @@
       "approve": "批准計劃並開始編碼",
       "feedbackPlaceholder": "告訴 Agent 應該怎麼做",
       "cancel": "取消本次計劃",
-      "submitFeedbackAria": "傳送回饋"
+      "submitFeedbackAria": "傳送回饋",
+      "selectionCommentRegion": "為選取文字加上評論",
+      "addComment": "新增評論",
+      "dismissSelection": "取消選取",
+      "commentPlaceholder": "針對選取的文字寫一則評論",
+      "commentInputAria": "對選取文字發表評論",
+      "saveComment": "儲存評論",
+      "cancelComment": "取消",
+      "commentsLabel": "選取文字評論",
+      "editComment": "編輯評論",
+      "deleteComment": "刪除評論",
+      "editCommentPlaceholder": "編輯評論",
+      "feedbackQuoteLabel": "引用原文",
+      "feedbackCommentLabel": "意見"
     },
     "pastedText": {
       "pluginContextLabel": "附帶資料",
@@ -18553,6 +18928,7 @@
       "titleFileWrite": "允許修改檔案？",
       "titleBrowser": "允許瀏覽器執行這一步？",
       "titlePlugin": "允許使用插件「{{plugin}}」？",
+      "titlePluginRemote": "允許在「{{device}}」上使用插件「{{plugin}}」？",
       "ruleSeparator": "、",
       "submitting": "正在送出確認…",
       "submissionFailed": "未收到確認結果。請檢查連線，若確認框仍在，可重新點擊。",
@@ -18826,6 +19202,10 @@
       "onDemandHint": "先開始對話，需要操作專案時再建立獨立工作區。",
       "immediateHint": "開始任務前先準備好獨立工作區。",
       "slowProjectHint": "這個專案準備較慢，建議按需建立。",
+      "globalDefault": "全域預設",
+      "followsDefault": "此專案跟隨全域設定",
+      "projectOverride": "此專案已單獨設定",
+      "followDefault": "恢復跟隨",
       "perProjectScopeHint": "僅對此專案記住",
       "compareExistingTitle": "已有 worktree",
       "compareExistingNote": "進入原目錄接著改，保留未提交改動",
@@ -19032,6 +19412,7 @@
     "cindyServiceUnavailable": "Cindy 官方語音服務暫不可用，請檢查網路或切換服務來源。",
     "asrServiceUnavailable": "語音辨識服務連線失敗，請檢查網路或稍後重試。",
     "emptyTranscript": "偵測到語音，但沒有辨識出文字，請重試。",
+    "noSoundDetectedCheckMicrophone": "沒有偵測到聲音，請檢查麥克風是否已開啟並選對裝置，然後重試。",
     "speakerFiltered": "已忽略其他人的聲音",
     "connectionInterrupted": "語音連線中斷了，請檢查網路後重試。",
     "recognitionStalled": "語音辨識沒有繼續傳回結果，請重試。",
@@ -19232,6 +19613,7 @@
       "subagentStarted": "Subagent {{name}} 已啟動",
       "showDetails": "展開 Subagent 詳情",
       "hideDetails": "收起 Subagent 詳情",
+      "noDetailsAvailable": "暫無可顯示的詳細資料，可查看對話中的回覆",
       "showFullResult": "展開完整結果",
       "hideFullResult": "收起結果",
       "provider": {
@@ -19254,6 +19636,7 @@
       "tokens": "{{count}} tokens",
       "toolUses_one": "{{count}} 次工具呼叫",
       "toolUses_other": "{{count}} 次工具呼叫",
+      "requestedCount": "請求 {{count}} 項",
       "lastTool": "最近工具：{{tool}}",
       "outputFile": "輸出：{{path}}",
       "runningFor": "已執行 {{duration}}",
@@ -19361,6 +19744,13 @@
     },
     "errorBanner": {
       "companionModelRequired": "為此對話選擇可用模型，或到主力電腦的「設定 → 模型供應商 → 智慧路由 → 夥伴的模型」設定後重試原訊息。",
+      "companionDefaultModelHint": "{{message}}。如果剛改過夥伴的預設模型，可在「模型供應商 → 智慧路由」裡改回原模型。若仍無法切換，請到夥伴設定裡選擇「重新啟動夥伴」重建上下文（對話記錄與待發訊息會保留，失敗的待切換模型選擇會被清除），重新啟動後重新選擇可用或上下文視窗較小的模型再傳送。",
+      "companionRequestTooLarge": "目前夥伴對話的歷史請求超過本機 Proxy 大小限制。可壓縮或重建目前對話以保留文字進度與待發佇列，再繼續對話。",
+      "requestStillTooLarge": "壓縮或重建後請求仍超過大小限制，請精簡目前訊息或移除大附件後再試，已避免重複傳送。",
+      "compactAndRecoverCompanion": "壓縮並恢復目前夥伴對話",
+      "compactAndRecoverCompanionTitle": "壓縮或以文字交接重建目前夥伴對話，保留身分與待發佇列",
+      "compactAndRecoverSuccess": "已壓縮並恢復目前夥伴對話",
+      "compactAndRecoverFailed": "未能壓縮或恢復目前夥伴對話，請稍後再試或精簡內容。",
       "codexHelperUnavailable": "此任務已啟用 cindy_helper，但目前無法使用，任務結果可能無法回傳。",
       "codexHelperUnverified": "未能確認此任務的 cindy_helper 是否可用，任務結果可能無法回傳。",
       "requestFormatError": "應用程式送出的請求格式有誤，本次回覆未能完成。",
@@ -19376,10 +19766,13 @@
       "sharedTurnBusy": "這則訊息未送出：執行 Agent 的電腦還在處理上一則訊息。請稍後重試。",
       "sharedTurnStopped": "這則訊息未送出：執行 Agent 的電腦在送出前停止了它。",
       "acpPluginUpdateInterrupted": "引擎插件為更新而停止，本輪已中斷。插件重啟後，可在原任務繼續。",
+      "acpInlineMediaLimit": "對話中的圖片等媒體總量已超出引擎上限。",
+      "continueWithText": "僅用文字繼續",
       "acpExecutorStepInterrupted": "插件引擎內部執行狀態異常，本輪回覆已中斷。在此任務中重試或繼續，Cindy 會自動重建引擎程序。",
       "byokModelRelayRevoked": "企業 BYOK 模型的使用授權已失效。請確認仍有使用權限後重試。",
       "byokPluginBindingRemoved": "管理員已停用此模型的插件引擎。請選擇其他模型繼續。",
       "acpModelNotOffered": "上次啟動時，插件引擎未提供所選模型。",
+      "piModelUnavailable": "所選模型目前不在 Pi 的模型目錄中。請換個模型後重試。",
       "turnPolicyUnsupported": "目前的引擎不支援此對話所需的逐則權限確認。請改用其他引擎（如 Codex），再從原對話傳送訊息。",
       "chooseAnotherModel": "換個模型",
       "imageOmitted": "圖片「{{name}}」已損毀，已略過。文字已保留，如有需要可改傳其他圖片。",
@@ -19453,9 +19846,11 @@
       "networkReconnecting": "網路連線中斷，正在重新連線（{{attempt}}/{{maxAttempts}}）…",
       "overloadRetrying": "模型供應商暫時繁忙，正在自動重試（{{attempt}}/{{maxAttempts}}）…",
       "rateLimitRetrying": "請求受到限流，正在自動重試（{{attempt}}/{{maxAttempts}}）…",
+      "rateLimitRetryingWithReset": "請求受到限流，正在自動重試（{{attempt}}/{{maxAttempts}}），預計 {{resetAt}} 後可重試…",
       "overloadBusy": "模型供應商暫時繁忙，目前沒有可用容量。可點擊「重試」，或換一個模型。",
       "overloadBusyNoRetry": "模型供應商暫時繁忙，目前沒有可用容量。可稍後重試，或換一個模型。",
       "streamInterrupted": "模型供應商回傳回覆時中途斷線，可點擊「重試」。",
+      "streamInterruptedSavedReply": "回覆中斷。已收到的正文已保留。",
       "streamInterruptedNoRetry": "模型供應商回傳回覆時中途斷線，請稍後重試。",
       "networkShowRaw": "錯誤詳情",
       "networkHideRaw": "收起詳情",
@@ -19486,6 +19881,12 @@
       "inputItemLimit": "這次請求的輸入項目過多。你可以建立新任務，只保留繼續所需的資訊。",
       "contextOverflow": "這次請求超過了模型的上下文上限。可以建立新任務，寫明目標和繼續所需的資訊。如果輸入或附件較大，可以分段傳送。",
       "attachmentAccessDeniedTitle": "Cindy 無法讀取來源附件，訊息未傳送。",
+      "attachmentSourceUnavailableNamed": "附件「{{name}}」已無法使用",
+      "attachmentSourceUnavailable": "有附件已無法使用",
+      "attachmentSourceUnavailableRecovery": "請移除或重新加入該附件後再傳送。",
+      "workdirMissing": "該任務的工作目錄已不存在，這則訊息未送出。",
+      "workdirMissingQueuedRecovery": "原訊息已保留。恢復原目錄後點選「重試」可原樣傳送，也可以新建任務繼續。",
+      "workdirMissingRecovery": "恢復原目錄後再重試，或新建任務繼續。",
       "attachmentAccessDeniedRecovery": "請將檔案另存到「下載」或其他可存取的資料夾，移除原附件，再用附件按鈕加入副本後傳送。",
       "providerSafetyRefusalWithProvider": "{{provider}} 的安全政策攔截了本次回覆。請調整請求內容，或換其他模型重試",
       "overloadRetryingWithProvider": "{{provider}} 暫時繁忙，正在自動重試（{{attempt}}/{{maxAttempts}}）…",
@@ -19599,6 +20000,7 @@
       "enablePlugin": "啟用插件",
       "dismissTitle": "關閉歷史失敗提示"
     },
+    "worktreeCheckoutPending": "工作區等待簽出。正式簽出時才會建立預留分支 {{branch}}。簽出前，插件呼叫和外部存取受限。此時缺少工具入口，無法據此判斷插件是否已安裝、是否已獲授權或閘道是否正常。",
     "worktreeRestoreBanner": {
       "text": "該任務的 worktree「{{name}}」已被回收（目錄不存在）。",
       "textAutoRestoreFailed": "傳送訊息時未能自動恢復 worktree「{{name}}」：{{message}}。",
@@ -19645,11 +20047,26 @@
       "sentToChat": "已新增到輸入框",
       "sendToChatFailed": "傳送到對話失敗",
       "annotate": "標註",
-      "annotateUndo": "撤銷上一筆",
+      "annotateUndo": "復原",
       "annotateDiscard": "放棄標註",
       "annotateSave": "儲存標註",
       "annotateSaveFailed": "儲存標註失敗",
       "annotateRedo": "重做",
+      "annotateTools": "標註工具",
+      "annotateSelect": "選取",
+      "annotatePolygon": "多邊形",
+      "annotateFill": "半透明填滿",
+      "annotateHide": "隱藏標註",
+      "annotateShow": "顯示標註",
+      "annotateClear": "清空標註",
+      "annotateDelete": "刪除這處標註",
+      "annotateCrop": "只傳標註區域",
+      "annotateCropHint": "傳送時只保留框內的部分，細節更清楚",
+      "annotateCropEmpty": "先畫出標註，再選擇只傳這部分",
+      "annotateCropFull": "標註已占滿整張圖，直接傳送即可",
+      "annotatePolygonHint": "點擊起點或按 Enter 完成",
+      "annotateSelectHint": "點選標註後，可移動、改色或刪除",
+      "annotateTextPlaceholder": "輸入文字",
       "annotateDiscardConfirmTitle": "放棄本次標註？",
       "annotateDiscardConfirmDescription": "將恢復到開啟時的標註。",
       "annotateDiscardConfirmAction": "放棄",
@@ -19907,6 +20324,7 @@
         "ghApiCall": "呼叫 GitHub API"
       },
       "status": {
+        "resultUnknown": "結果未知",
         "running": "執行中",
         "done": "已完成",
         "failed": "失敗"
@@ -20151,6 +20569,10 @@
       "openLink": "開啟連結",
       "anchorNotFound": "未找到對應標題",
       "openInSidebarBrowser": "在側邊欄開啟",
+      "openInPopupPreview": "在彈窗中預覽",
+      "openInSidebarBrowserTip": "在側邊欄開啟（可在設定中切換預設）",
+      "sidebarPreviewSettingHint": "可在設定中將媒體與檔案設為預設側邊欄開啟",
+      "openPreviewSettings": "前往設定",
       "openInSidebarFileBrowser": "在檔案列表中定位",
       "openInSidebarFileBrowserFailed": "在側邊欄檔案瀏覽器中開啟失敗",
       "openInSidebarFileBrowserOutsideWorkdir": "該檔案不在當前任務工作目錄內，無法在側邊欄檔案瀏覽器中定位",
@@ -20159,6 +20581,7 @@
       "addPrToHeader": "加入頂欄",
       "prAlreadyInHeader": "已在頂欄",
       "prAddedToHeader": "已加入頂欄，狀態會跟著任務走",
+      "prAssociated": "已關聯到任務",
       "prAssociatedNotInHeader": "已關聯，未在頂欄",
       "prSaved": "已儲存關聯",
       "prSavedNotInHeader": "已儲存關聯；頂欄前三項已滿，可在任務頂欄的 PR 管理中固定它",
@@ -20347,7 +20770,7 @@
       "AUTO_REVIEW_UNAVAILABLE_QUOTA": "自動審批模型的配額已耗盡。在執行 Agent 的電腦上檢查用量或計費，或在設定中自訂輔助模型。需要審批的操作仍需由你確認。",
       "AUTO_REVIEW_NO_AVAILABLE_MODEL": "沒有可用的自動審批模型。請在執行 Agent 的電腦上，前往「模型供應商」啟用並連接審批供應商，或在設定中自訂「輔助模型」。需要審批的操作仍由你確認。",
       "AUTO_REVIEW_UNAVAILABLE": "自動審批暫時無法給出判斷，需要審批的操作已改為由你確認。想少被打斷，可以把任務切到「完全訪問」，但風險更高。",
-      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "自動審批暫時無法給出判斷，需要審批的操作已改為由你確認。個人微信不能使用「完全訪問」，請直接確認這次操作。",
+      "AUTO_REVIEW_UNAVAILABLE_WECHAT": "目前無法自動審批，需要審批的操作改為由你確認。個人微信任務不一定支援「完全訪問」。如有待處理的請求，請直接確認是否允許該操作。",
       "AUTO_REVIEW_CONFIRM_UNDELIVERED": "自動審批沒完成，確認也沒有送到或沒有被點。這次拒絕不是你點的。",
       "REMOTE_COMPAT_MODE_UNSUPPORTED": "遠端任務不能使用本機相容通道。請改用 Cindy AI，或在本機任務裡繼續。",
       "REMOTE_GATEWAY_ENDPOINT_UNAVAILABLE": "Cindy AI 憑證尚未就緒（登入後由伺服器自動下發）。請稍候重試；若持續出現，請到 設定 → 模型供應商 檢查 Cindy AI 連線狀態。",
@@ -20604,6 +21027,7 @@
       "unsupported": "此 Agent 的遠端任務暫不支援側邊追問。",
       "updateHost": "請先更新執行任務的電腦，再開啟側邊追問。",
       "failed": "開啟側邊追問失敗，請稍後重試。",
+      "historyUnavailable": "目前歷史狀態無法使用，無法從這裡開啟側邊追問。可在主任務完成新一輪回答後再開啟，或新建任務繼續。",
       "mainTaskOnly": "請從主任務開啟側邊追問。",
       "sharedTaskUnavailable": "共享任務不支援側邊追問",
       "archivedTask": "請先取消歸檔，再開啟側邊追問",
@@ -20819,8 +21243,8 @@
       "breakdownCategoryTools": "工具",
       "breakdownCategoryMedia": "媒體",
       "breakdownCategoryUnattributed": "未歸因",
-      "breakdownTruncatedBadge": "已截斷",
-      "breakdownTruncatedNote": "部分工具輸出在儲存時已截斷，僅按已保存片段估算；未計入部分歸入「未歸因」。",
+      "breakdownTruncatedBadge": "部分內容",
+      "breakdownTruncatedNote": "部分工具結果不完整，相關用量為估算值。",
       "breakdownJumpHint": "前往對話中的對應訊息"
     },
     "contextWindowBudget": {
@@ -20884,6 +21308,7 @@
       "loading": "正在讀取任務…",
       "syncing": "正在同步任務…",
       "suspectStall": "本輪長時間無更新，可能已斷流",
+      "syncHalted": "暫時無法同步該任務，已暫停自動重試",
       "finalizeStuck": "結束本輪",
       "issue": {
         "auth-failed": "登入已失效，重新登入後才能恢復遠端連線",
@@ -20939,6 +21364,7 @@
     },
     "layout": {
       "new": "新建",
+      "newHint": "新建的是一般任務，不會自動分配給夥伴",
       "automations": "自動化",
       "markAllAsRead": "全部標記為已讀",
       "markedAsRead_one": "已將 {{count}} 筆執行記錄標為已讀",
@@ -21145,6 +21571,7 @@
         "acp": "插件引擎"
       },
       "filterGroupBy": {
+        "worktree": "worktree",
         "project": "專案",
         "flat": "平鋪",
         "device": "裝置",
@@ -21153,6 +21580,7 @@
         "im": "IM"
       },
       "filterGroupByHint": {
+        "worktree": "專案內依 worktree 分組",
         "device": "最外層",
         "dialogue": "沒有專案的任務",
         "automation": "自動化執行的任務",
@@ -21312,6 +21740,7 @@
       },
       "renameFailed": "重新命名失敗",
       "pinFailed": "操作失敗",
+      "projectPinSaveFailed": "未能儲存專案置頂狀態。若反覆發生，可於設定的「關於」中上傳日誌",
       "muteNotificationsFailed": "設定訊息免打擾失敗",
       "deleteFailed": "刪除失敗，請重試",
       "deleteUnconfirmed": "暫未確認刪除，請稍後重新整理任務列表查看",
@@ -21335,6 +21764,7 @@
       "confirmDelete": {
         "title": "刪除任務",
         "description": "確定要刪除這個任務嗎？刪除後無法恢復。",
+        "collaborationHint": "刪除協同任務不會自動結束協同。若協同仍在進行，請先確認是否需要結束協同。",
         "dirtyWorktreeWarning": "該任務的 worktree 有未提交的更改；刪除前會自動儲存為 git 快照（分支保留，可用 git 找回）。",
         "gitOperationWorktreeWarning": "該任務的 worktree 有進行中的 Git 操作或未解決的衝突；刪除前會自動儲存為 git 快照（分支保留，可用 git 找回）。",
         "unknownWorktreeWarning": "未能確認該任務的 worktree 狀態；刪除前會自動保護其中可能存在的未提交更改。",
@@ -21547,6 +21977,7 @@
         }
       },
       "projectAction": {
+        "addFolderAsProject": "將此資料夾新增為專案",
         "menu": "「{{name}}」專案選單",
         "previewFailed": "無法讀取這個專案的任務。請重試。",
         "remotePreviewFailed": "無法讀取遠端專案的任務。請檢查連線，並確認遠端電腦上的 Cindy 已更新。",
@@ -21557,6 +21988,14 @@
         "hideProjectTitle": "從專案清單隱藏「{{name}}」？",
         "hideProjectDescription": "{{path}} 中的檔案和任務紀錄都會保留。你可以在「搜尋」中開啟先前的任務，包括已歸檔的任務。",
         "hideProjectFailed": "無法隱藏專案。",
+        "emptyProjects": "批次移除本機空白專案",
+        "noProjectTasks": "無任務",
+        "onlyArchived": "只有已歸檔任務",
+        "reviewEmpty": "核對所選專案",
+        "checkingProjects": "正在檢查任務…",
+        "noneEmpty": "找不到可移除的本機空白專案。",
+        "emptyEffects": "移除會清除所選專案的別名、圖示、置頂及最近目錄紀錄，保留任務與磁碟檔案。",
+        "emptyFailed": "以下專案已變更或未完全移除。請檢查專案設定後重試。",
         "removeFromSidebar": "從 Cindy 移除專案…",
         "removeFromSidebarConfirmTitle": "從 Cindy 移除「{{name}}」？",
         "removeFromSidebarConfirmDescription": "未歸檔的 {{count}} 個任務仍可在「對話」中使用。",
@@ -21573,6 +22012,7 @@
         "openInFinder": "在 Finder 中開啟",
         "openInExplorer": "在檔案總管中開啟",
         "openInFileManager": "在檔案管理員中開啟",
+        "showHiddenProject": "要在側邊欄重新顯示此專案嗎？",
         "newInDirectory": "在此目錄新建任務",
         "copyDeepLink": "複製專案連結",
         "search": "搜尋任務"
@@ -21598,6 +22038,7 @@
       },
       "railNavCount": "{{count}} 個任務",
       "groupSummary": {
+        "worktree": "worktree",
         "project": "專案",
         "dialogue": "對話",
         "automation": "自動化",
@@ -21982,6 +22423,9 @@
           "reviewRequired": "等待審核"
         },
         "checksTotal": "共 {{count}} 項",
+        "cancelled": "已取消",
+        "timedOut": "逾時",
+        "notPassed": "未通過",
         "failed": "失敗",
         "passed": "通過",
         "pending": "進行中",
@@ -22139,6 +22583,7 @@
         "menuInsertTable": "插入表格",
         "externalChangeBlocked": "檔案已被外部修改，已暫停自動儲存。確認後可手動儲存覆蓋。",
         "targetChanged": "檔案指向已變更，目前的草稿仍保留在編輯器中。請先複製草稿，再重新開啟檔案",
+        "notUtf8": "檔案不是 UTF-8 編碼，儲存會損壞原內容，因此未寫入。請只複製新增的內容，再用支援原編碼的編輯器修改",
         "tableMenu": {
           "addRowAbove": "在上方新增列",
           "addRowBelow": "在下方新增列",
@@ -22810,7 +23255,7 @@
           "sessions_dispatch": "建立或喚醒 {{appName}} 任務並投遞訊息",
           "feishu_read": "列出最近活躍的對話；取得指定對話（群組／私訊）的最近訊息",
           "settings_read": "讀取自己分享的成員及模型範圍，含同帳號已授權電腦；不修改",
-          "usage_read": "讀取目前 Cindy 帳號在本機已連接的 Claude/Codex 帳號識別碼、方案、配額時段及更新時間，以及本機或同帳號已授權其他電腦上已記錄的每日/型號用量、估算費用、電腦組設定與狀態、可見的成員和裝置識別碼、名稱及頭像。無法讀取訂閱登入電子郵件、帳號目錄、內部指紋、憑證或檔案，也無法修改帳號或設定"
+          "usage_read": "讀取目前 Cindy 帳號在本機或同帳號已授權其他電腦上連接的 Claude/Codex 帳號識別碼、方案、配額時段及更新時間，以及這些電腦上已記錄的每日/型號用量、估算費用、電腦組設定與狀態、可見的成員和裝置識別碼、名稱及頭像。無法讀取訂閱登入電子郵件、帳號目錄、內部指紋、憑證或檔案，也無法修改帳號或設定"
         },
         "capabilityWarn": {
           "ghostMissing": "依賴「{{name}}」插件，目前未安裝——執行時該能力會失敗",
@@ -22827,7 +23272,7 @@
         "manually": "手動",
         "session": "任務",
         "silentRun": "靜默執行",
-        "silentRunTooltip": "開啟後，任務成功完成時預設不提醒。若任務說明中要求在特定情況提醒，AI 會在滿足條件時主動上報；失敗和異常仍會提醒。",
+        "silentRunTooltip": "靜默執行時，成功結果預設不提醒，也不自動傳送到飛書、企業微信或群組。任務說明要求在特定情況提醒時，AI 可申請通知。失敗仍依通知設定提醒，相同錯誤未恢復前可能不再提醒。",
         "finishSendToFeishu": "完成時傳送到飛書機器人",
         "finishSendToWecomGroup": "完成時傳送到企業微信群",
         "configWecomGroup": "設定企業微信群通知",
@@ -22835,7 +23280,8 @@
         "finishSendToGroup": "發到群組",
         "groupPickerPlaceholder": "選擇群組",
         "groupSenderAssistant": "@Cindy",
-        "device": "執行裝置"
+        "device": "執行裝置",
+        "timezone": "時區"
       },
       "runSession": {
         "label": "執行任務",
@@ -23154,7 +23600,13 @@
       },
       "runSettings": "執行設定",
       "deviceOfflineWarning": "{{device}} 目前離線，草稿已保留，裝置上線後可儲存。",
-      "remoteWorkingDirPlaceholder": "輸入或貼上目標裝置上的目錄路徑"
+      "remoteWorkingDirPlaceholder": "輸入或貼上目標裝置上的目錄路徑",
+      "timezone": {
+        "common": "常用時區",
+        "all": "全部時區",
+        "searchPlaceholder": "搜尋城市或時區…",
+        "noResults": "沒有符合的時區"
+      }
     },
     "chips": {
       "selectProject": "選擇專案",
@@ -24338,6 +24790,7 @@
       "visibilityPublicTitle": "公開",
       "visibilityPublicDesc": "所有使用者可見 · 預設",
       "versionLabel": "版本號",
+      "numericVersionHint": "SKILL.md 中的版本號是數字，末尾的零可能遺失。發布前請核對並修正版本號；在 SKILL.md 中為版本號加上引號可保留原值。",
       "versionFormatHint": "格式：x.y.z (例如 1.0.1)",
       "categoryLabel": "標籤",
       "categoryPlaceholder": "請選擇標籤（可選）",
@@ -24765,6 +25218,7 @@
       "qrExpired": "QR 碼已過期，請重新開始",
       "registrationFailed": "建立失敗，請稍後重試",
       "silentStopExhausted": "偵測到空回應，自動續跑已暫停。",
+      "piToolResultUnknown": "Pi 在工具傳回結果前結束，執行結果未知。",
       "executionResultUnavailable": "未能取得執行結果，已停止自動接續。可以請助手檢查既有的執行結果。",
       "worktreeReservationConflict": "額外檔案或資料夾阻止了簽出，內容已全部保留。僅當本任務的預留工作區仍未簽出時，請在執行電腦上檢查隱藏項目，保留 .git，只移出確認多餘的項目後重試。",
       "unexecutedToolMarkup": "模型把工具呼叫寫成了文字，無法確認執行結果，本輪未完成。",
@@ -24960,6 +25414,7 @@
     },
     "teamView": {
       "existingEdit": {
+        "identity": "角色與標識",
         "customRole": "自訂",
         "roleName": "自訂角色名稱",
         "customRoleRequired": "請輸入自訂角色名稱",
@@ -25049,6 +25504,8 @@
         "invalid": "有設定需要修正。",
         "conflict": "這組常用團隊已在別處更新。",
         "writeFailed": "無法儲存團隊變更。",
+        "clearExecutionDevice": "改由 SSH 主機執行",
+        "clearCompanion": "移除夥伴",
         "fix": {
           "executionDevice": "請檢查這個成員的執行裝置。",
           "companion": "請檢查選中的夥伴。",
@@ -25192,6 +25649,7 @@
       "enableBotCollabDescription": "開啟一條由 {{name}} 統籌的獨立協同任務，並選一位夥伴或 Worker 加入。",
       "companionLeadDefaultTitle": "{{name}} · 協同",
       "companionGoalLabel": "這次協同要做什麼",
+      "companionGoalRequired": "請填寫「這次協同要做什麼」。",
       "carrySourceContext": "帶上與 {{name}} 最近的對話上下文（{{count}} 則）",
       "companionGoalPlaceholderWithContext": "說明本次目標或分工（留空則沿用與 {{name}} 最近的對話繼續）",
       "companionGoalPlaceholderNoContext": "描述這次想一起完成的任務或交給對方做的事…",
@@ -25413,6 +25871,7 @@
       "cleared": "目標已清除"
     },
     "wake": "喚醒目標",
+    "wakeByMessage": "傳送一則訊息即可繼續。",
     "networkResumeNotice": "網路已恢復，繼續推進目標"
   },
   "review": {
@@ -25783,8 +26242,9 @@
         "description": "請將以下資訊寄送至客服信箱 {{email}}，以申請開立發票。",
         "requiredInfo": "郵件中請提供以下資訊：",
         "emailSubject": "申請開立訂單 {{orderId}} 的發票",
-        "personalInvoicePolicy": "Cindy 個人版儲值預設開立<strong>個人抬頭發票</strong>，抬頭可填寫姓名或「個人」。如需開立企業抬頭發票用於公司報銷，請提供<strong>加蓋公司公章的報銷說明</strong>，並在說明中註明開票抬頭。",
-        "invoiceTitleHint": "填寫說明：個人抬頭請填寫姓名或「個人」；如需企業抬頭用於公司報銷，請隨郵件附上加蓋公司公章、註明開票抬頭的報銷說明。",
+        "personalApplication": "Cindy 個人版",
+        "invoiceTitleHint": "個人抬頭請填寫姓名或「個人」，企業抬頭請填寫企業名稱和統一編號。",
+        "overseasTitleHint": "個人抬頭請填寫姓名或「個人」，企業抬頭請填寫企業名稱、登記地址和稅號（如有）。",
         "emailBody": "您好，\n\n我想申請開立以下訂單的發票：\n\n────────────────────\n訂單號：{{orderId}}\n渠道交易號：{{providerTransactionId}}\n應用程式：{{application}}\n付款方式：{{paymentMethod}}\n開票金額：{{amount}}\n發票抬頭：\n{{invoiceTitleHint}}\n\n聯絡人：\n聯絡電話：\n信箱：\n────────────────────\n\n謝謝。",
         "sendAction": "寄送開票申請",
         "emailCopied": "客服信箱已複製",
@@ -25800,6 +26260,8 @@
           "application": "應用程式",
           "paymentMethod": "付款方式",
           "amount": "開票金額",
+          "companyAddress": "登記地址",
+          "taxId": "統一編號",
           "invoiceTitle": "發票抬頭",
           "contact": "聯絡人",
           "phone": "聯絡電話",
@@ -25819,7 +26281,9 @@
           "phoneOptional": "聯絡電話（選填）",
           "phonePlaceholder": "手機或市話",
           "holdHint": "付款滿 7 天後將自動送交財務開票，開立後寄送至上述信箱。",
-          "companyMailHint": "請將加蓋公司公章的報銷說明與訂單資訊寄送至",
+          "companyName": "企業名稱",
+          "taxIdOptional": "稅號（選填）",
+          "domesticInvoiceOnly": "僅開立普通增值稅發票。",
           "submitAction": "提交開票申請",
           "submitting": "正在提交…",
           "detailTitle": "開票進度",
@@ -25840,7 +26304,7 @@
           },
           "statusHints": {
             "REQUESTED": "付款滿 7 天後將自動送交財務開票，在此之前可撤回修改。",
-            "SENT": "已送交財務開立，開立後將自動寄送至接收信箱。",
+            "SENT": "已提交財務，預計 3 個工作日內開立並寄至收件信箱。",
             "ISSUED": "發票已開立並寄送至接收信箱。",
             "VOID_REQUESTED": "正在等待財務作廢處理。",
             "VOIDED": "該發票已作廢。",
@@ -25854,6 +26318,7 @@
             "numberCopyFailed": "複製發票號碼失敗，請重試"
           },
           "errors": {
+            "taxIdInvalid": "請輸入由 15–20 個英文字母或數字組成的納稅人識別號。",
             "titleRequired": "請填寫發票抬頭",
             "emailInvalid": "請填寫有效的接收信箱",
             "invalidParams": "請檢查發票抬頭與接收信箱後重試",
@@ -27247,6 +27712,7 @@
     }
   },
   "pluginUi": {
+    "restoreOriginal": "還原原文",
     "settings": "插件設定",
     "save": "儲存",
     "settingsFailed": "無法讀取或儲存插件設定，請重新開啟此頁。",
@@ -27303,7 +27769,11 @@
     "customMcp": "自訂 MCP",
     "sourceLabel": "來源",
     "signatureLabel": "簽章",
-    "fullscreen": "全螢幕"
+    "fullscreen": "全螢幕",
+    "unauthorized": "MCP 伺服器需要授權（HTTP 401）。請在設定中完成授權。",
+    "httpClientError": "MCP 伺服器拒絕了請求，請檢查 URL 和設定。",
+    "httpServerError": "MCP 伺服器傳回伺服器錯誤，請稍後再試。",
+    "networkError": "無法連線至 MCP 伺服器，請檢查網路後再試。"
   },
   "richAnswer": {
     "rejection": {
@@ -27394,6 +27864,8 @@
     "reading": "正在讀取「{{name}}」上的設定…",
     "errors": {
       "SETUP_SOURCE_OUTDATED": "「{{name}}」上的 Cindy 版本較舊，不支援遷移。更新那台電腦上的 Cindy 後再試",
+      "SETUP_LOCAL_CONNECTION_UNAVAILABLE": "無法讀取設定。請檢查本機連線後再試。",
+      "SETUP_READ_FAILED": "無法讀取「{{name}}」的設定。請再試一次。",
       "SETUP_SOURCE_UNAVAILABLE": "未能讀取「{{name}}」上的設定。遷移需要那台電腦上線，並開啟「允許同帳號裝置控制本機」",
       "SETUP_SNAPSHOT_INVALID": "「{{name}}」回傳的設定無法辨識。兩台電腦的 Cindy 版本不同時會出現這種情況，更新到同一版本後再試",
       "SETUP_PLAN_EXPIRED": "遷移清單已過期，需要重新讀取「{{name}}」上的設定",
@@ -27976,6 +28448,7 @@
     "additional": "附加費用",
     "unknownModel": "未記錄模型",
     "estimate": "估算價值",
+    "estimatedCost": "估算費用",
     "charged": "按量費用",
     "loading": "正在讀取明細…",
     "unavailable": "這筆記錄暫無明細。",
@@ -28146,8 +28619,13 @@
     "loginSignedInElsewhere": "命令列仍登入著另一個帳號，重新登入不會切換帳號。請先在命令列裡登出，再點「重新登入」；單獨新增的帳號可以移出後重新新增。",
     "unassigned": "帳號待分配",
     "boundUnavailable": "帳號已無法使用",
+    "codexAuthModeApiKey": "Codex 正在使用 API 金鑰。請改用 ChatGPT 登入，或透過「登入另一個帳號」使用獨立設定。",
+    "codexConfigInvalid": "Codex 無法載入設定。請修正 Codex 設定，或登入另一個帳號後再試。",
+    "codexCliExited": "Codex 程序在讀取帳號前結束。請重新啟動 Cindy 後再試。",
+    "codexRpcError": "Codex 拒絕了帳號請求。請檢查 Codex 設定和 ChatGPT 登入狀態後再試。",
     "codexLoginUnconfirmed": "無法確認 Codex 的 ChatGPT 登入狀態。請檢查 Codex 是否使用 ChatGPT 帳號登入，然後重試。",
     "providerManagedAuth": "Codex 目前的供應商未提供 ChatGPT 帳號資訊。請在新增供應商時選擇「$t(subscriptionAccounts.signIn.anotherAccount)」，使用獨立目錄。",
+    "providerManagedAuthRow": "Codex 目前的供應商未提供 ChatGPT 帳號資訊。恢復使用 ChatGPT 登入的設定後，即可重新登入。",
     "signIn": {
       "checking": "正在偵測本機帳號…",
       "useAccount": "使用這台電腦上的 {{cli}} 帳號",
@@ -28204,6 +28682,14 @@
   "crashDiagnosis": {
     "title": "Cindy 上次意外結束了",
     "description": "要診斷原因嗎？我們會把結束資訊和去識別化日誌整理成任務草稿，供你檢查後傳送。強制結束或斷電也可能造成意外結束。",
+    "windowProcessKilled": {
+      "title": "Cindy 上次的視窗處理程序被外部終止了",
+      "description": "視窗處理程序被其他程式或系統強制結束，導致 Cindy 結束。要診斷原因嗎？我們會把結束資訊和去識別化日誌整理成任務草稿，供你檢查後傳送。"
+    },
+    "rendererCrashed": {
+      "title": "Cindy 上次的介面處理程序崩潰了",
+      "description": "主視窗的介面處理程序崩潰，導致 Cindy 結束。要診斷原因嗎？我們會把結束資訊和去識別化日誌整理成任務草稿，供你檢查後傳送。"
+    },
     "diagnose": "診斷問題",
     "later": "暫不處理",
     "logExcerpt": "相關日誌（節錄，可能不完整）",
@@ -28338,7 +28824,7 @@
     "strategy": {
       "expiring": {
         "title": "自動",
-        "hint": "剩得多又快重設的訂閱配額先用，不浪費；讀不到配額的來源排在後面。"
+        "hint": "優先使用剩餘配額較多、離重設較近的訂閱，也會考慮目前負載。部分分組也會選擇配額未知的來源。"
       },
       "order": {
         "title": "按順序用",
@@ -28483,6 +28969,7 @@
       "retiredStrategies": "不再提供",
       "effort": "推理強度",
       "effortHint": "未單獨設定來源的預設檔位；選中的模型不支援目標檔位時，自動匹配最接近的檔位。",
+      "autoEffortFollow": "跟隨模型",
       "weight": "權重",
       "weightAria": "「{{name}}」的權重",
       "invalidKey": "金鑰失效",
@@ -28655,8 +29142,10 @@
     "turnSwitch": {
       "alignment": "按路由比例調整，從 {{from}} 換到 {{to}}",
       "preflightUnavailable": "目前來源暫不可用或配額已滿，傳送前自動切換",
-      "sourceDisabled": "你在智慧路由裡關掉了 {{source}}，已自動換來源",
-      "sourceDisabledCredits": "你在智慧路由裡關掉了 {{source}}，已自動換來源，這次用的是 credits",
+      "sourceDisabled": "{{source}} 已停用，已自動切換來源",
+      "sourceDisabledCredits": "{{source}} 已停用，已自動切換來源，這次使用 credits",
+      "modelDisabled": "模型 {{source}} 已停用，已自動切換來源",
+      "modelDisabledCredits": "模型 {{source}} 已停用，已自動切換來源，這次使用 credits",
       "imageInput": "本輪包含圖片，自動切換至支援視覺的來源",
       "cacheExpired": "任務隔了較久才繼續，依路由重新挑選來源"
     },
@@ -28865,7 +29354,8 @@
     "saveFailed": "設定未儲存，請重新操作。",
     "archivedNotice": "已自動歸檔 {{count}} 個閒置任務",
     "undo": "復原",
-    "undoFailed": "無法復原，請在已歸檔任務中恢復。"
+    "undoFailed": "無法復原，請在已歸檔任務中恢復。",
+    "undoPartial": "已恢復 {{restored}} / {{total}} 個任務，其餘請在已歸檔任務中查看。"
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",
@@ -29059,7 +29549,7 @@
       "rebootTitle": "重啟「{{name}}」？",
       "rebootDescription": "重啟會短暫中斷正在執行的任務與遠端連線，完成後雲主機將自動重新上線。",
       "reinstallTitle": "重裝「{{name}}」的系統？",
-      "reinstallDescription": "重裝系統會清除系統碟中的環境與檔案並還原初始映像。點擊繼續將前往網頁控制台確認並完成重裝。",
+      "reinstallDescription": "重裝會清除系統碟。即使選擇保留資料，個人目錄以外的檔案和 Docker 資料卷也不會還原。請先備份重要資料，再到網頁控制台確認重裝。",
       "reinstallAction": "前往控制台重裝"
     },
     "reconnect": {
@@ -29282,5 +29772,54 @@
       "OFFLINE": "網路連不上，稍後再試",
       "FAILED": "沒成功，稍後再試"
     }
+  },
+  "remotePluginCall": {
+    "peerOffline": "目標電腦目前離線，請確認該電腦已開機並登入同一帳號後再試。",
+    "peerControlDisabled": "目標電腦未開啟遠端控制，請先在該電腦的 Cindy 設定中開啟「允許遠端控制」。",
+    "peerRevoked": "目標電腦已撤銷目前裝置的遠端存取權限。",
+    "peerUnsupportedPlatform": "目標裝置暫不支援作為跨裝置插件執行端（僅支援桌面端）。",
+    "peerSyncing": "正在與目標電腦建立跨裝置插件連線，請稍後重試。",
+    "peerVersionUnsupported": "目標電腦的 Cindy 版本暫不支援跨裝置插件呼叫，請先更新目標電腦上的 Cindy。",
+    "peerUnsupportedOrOffline": "目標電腦離線、未開啟遠端控制，或版本暫不支援跨裝置插件呼叫。",
+    "transportTimeout": "連線目標電腦逾時，請求尚未確認送達，請檢查網路後重試。",
+    "transportBackpressure": "傳送佇列繁忙，請求尚未送出，請稍後重試。",
+    "transportUnavailable": "暫時無法連線至目標電腦，請確認雙方網路及 Cindy 連線正常後重試。",
+    "transportFailed": "與目標電腦通訊失敗，請稍後重試。",
+    "invalidParams": "目標電腦拒絕了本次遠端插件請求參數。",
+    "inboundDenied": "目標電腦未開啟遠端控制或已撤銷目前裝置存取權限。",
+    "pluginNotFound": "目標電腦上找不到該已就緒插件。",
+    "ambiguousPlugin": "目標電腦上存在多個同名插件，請傳入 namespace 消歧。",
+    "infoUnavailable": "無法取得目標電腦上的插件詳情。",
+    "stateChanged": "目標電腦連線或帳號狀態已變更，請重試。",
+    "manualInvalidResponse": "目標電腦未傳回有效的插件手冊結果。",
+    "approvalChanged": "目標電腦上的插件版本、執行個體或核准原則已變更，請重新查詢插件資訊並確認後再呼叫。",
+    "payloadTooLarge": "遠端插件傳回的資料超過跨裝置傳輸上限（2 MiB），請縮小查詢範圍或在插件所在電腦本機處理。",
+    "busyGlobal": "目標電腦目前遠端插件並發呼叫已滿，請稍後再試。",
+    "busyPerCaller": "目前裝置對目標電腦的並發遠端插件呼叫已達上限，請等待前序呼叫完成。",
+    "cancelled": "遠端插件呼叫已取消。",
+    "cancelledBeforeSend": "遠端插件呼叫在傳送前已取消。",
+    "cancelledAfterSend": "請求已獲准傳送或已送出後取消，無法確認是否已執行完成；若涉及寫入請先核對實際狀態。",
+    "sendTimeoutUnwritten": "傳送遠端插件呼叫逾時，請求尚未送出。",
+    "submitRejected": "目標電腦拒絕受理本次遠端插件呼叫。",
+    "settledBeforeSend": "呼叫等待已失效，已阻止舊請求繼續傳送。",
+    "resultUnknownPeerDisconnected": "目標電腦已中斷連線或關閉遠端控制，無法確認本次遠端插件呼叫結果；若涉及寫入請先核對實際狀態。",
+    "resultUnknownBoundaryChanged": "目前帳號或任務邊界已變更，無法確認本次遠端插件呼叫結果；若涉及寫入請先核對實際狀態。",
+    "resultUnknownTransportDisconnected": "本機與裝置互聯中轉已中斷，無法確認在途遠端插件呼叫結果；若涉及寫入請先核對實際狀態。",
+    "resultUnknownAckLost": "請求已送出但未收到目標電腦受理回執，無法確認本次遠端插件呼叫結果；若涉及寫入請先核對實際狀態，勿自動重試。",
+    "resultUnknownTimeout": "等待目標電腦回執逾時，無法確認本次遠端插件呼叫結果；若涉及寫入操作請勿自動重試，先核對實際狀態。",
+    "hopLimitExceeded": "已達到跨裝置插件呼叫最大跳數限制，禁止巢狀跨裝置呼叫插件。",
+    "setupUnsupported": "跨裝置暫不支援遠端登入或設定插件，請到插件安裝裝置完成設定後再試。",
+    "localResourceUnsupported": "跨裝置插件呼叫暫不支援傳遞本機附件或工作目錄參數。",
+    "sessionAccessDenied": "目前任務不允許存取同帳號其他電腦上的插件。",
+    "sessionManualDenied": "目前任務不允許讀取同帳號其他電腦上的插件手冊。",
+    "sessionCallDenied": "目前任務不允許呼叫同帳號其他電腦上的插件。",
+    "serviceNotEnabled": "目前環境暫未啟用跨裝置插件呼叫。",
+    "manualGhostIdRequired": "讀取遠端電腦上的插件手冊必須指定 ghost_id。",
+    "setupRequired": "插件「{{plugin}}」在安裝裝置上未就緒或登入已過期，請到安裝裝置完成設定/登入後再試。",
+    "confirmUiUnsupported": "遠端插件呼叫暫不支援在本機彈出確認框，請到插件安裝裝置操作",
+    "formUiUnsupported": "遠端插件呼叫暫不支援在本機彈出表單，請到插件安裝裝置操作",
+    "pickUiUnsupported": "遠端插件呼叫暫不支援在本機選擇檔案或目錄，請到插件安裝裝置操作",
+    "localControlDisabled": "本機已關閉對目標電腦的遠端控制，請在目前裝置的 Cindy 設定中重新開啟。",
+    "localRevoked": "本機已撤銷與目標電腦的遠端存取授權，請在目前裝置的 Cindy 設定中重新授權。"
   }
 }

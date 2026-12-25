@@ -133,13 +133,6 @@ vi.mock('@cindy/anthropic-compat-proxy', async (importOriginal) => {
         /image generation items without [`']?id[`']? are not supported/i.test(text),
       strip: () => null,
     }),
-    createResponsesItemIdPrefixRecoveryRule: () => ({
-      id: 'responses_item_id_prefix',
-      enabled: () => true,
-      matches: (text: string) =>
-        /Invalid\s+["']input\[\d+\]\.id["']:\s*["'](?!(?:fc|fco|ctc|ctco)_)[^"']+["']\.?\s+Expected an ID that begins with ["'](?:msg|rs)["']/i.test(text),
-      strip: () => null,
-    }),
     stripEncryptedContentFromBody: () => null,
     stripImageGenerationItemsWithoutIdFromBody: () => null,
     createResponsesItemIdLengthRecoveryRule: () => ({
@@ -149,7 +142,6 @@ vi.mock('@cindy/anthropic-compat-proxy', async (importOriginal) => {
         /input\[\d+\]\.id[\s\S]{0,120}?(?:string too long|string_above_max_length)|string_above_max_length[\s\S]{0,120}?input\[\d+\]\.id/i.test(text),
       strip: () => null,
     }),
-    stripNonCanonicalResponsesItemIdsFromBody: () => null,
     shortenOversizedResponsesItemIdsFromBody: () => null,
     stripNonAnthropicFields: mockState.stripNonAnthropicFields,
     createInstructionsRegistry: () => {
@@ -1152,6 +1144,7 @@ describe('chatBridgeCapabilitiesForRoute', () => {
     ['https://api.moonshot.cn/v1', 'kimi-k2.6'],
     ['https://api.moonshot.cn/v1', 'kimi-k3.1-pro'],
     ['https://api.moonshot.ai/v1', 'kimi-k3.1-pro-highspeed'],
+    ['https://api.kimi.com/coding/v1', 'k3.2-flash'],
     ['https://api.kimi.com/coding/v1', 'k3.1-pro'],
     ['https://api.kimi.com/coding/v1', 'k3.1-pro-highspeed'],
     ['https://api.kimi.com/coding/v1', 'k3'],
@@ -1394,7 +1387,7 @@ describe('chatBridgeCapabilitiesForRoute', () => {
   });
 
   it.each<{ model: string; upstream: string; role: string; oauth?: boolean }>([
-    ...['k3', 'k3-256k', 'k3.1-pro-highspeed', 'kimi-for-coding', 'kimi-for-coding-highspeed']
+    ...['k3', 'k3-256k', 'k3.2-flash', 'k3.1-pro-highspeed', 'kimi-for-coding', 'kimi-for-coding-highspeed']
       .map(model => ({ model, upstream: 'https://api.kimi.com/coding/v1', role: 'system' })),
     { model: 'k3', upstream: 'https://api.kimi.com/coding/v1', role: 'system', oauth: true },
     { model: 'k3', upstream: 'https://api.kimi.com.evil.example/coding/v1', role: 'developer' },
@@ -3630,6 +3623,7 @@ describe('codex proxy host', () => {
           expect.any(Function),
           expect.any(Function),
           expect.any(Function),
+          expect.any(Function),
         ],
         transformResponse: expect.any(Function),
         routingTransform: expect.any(Function),
@@ -3641,9 +3635,11 @@ describe('codex proxy host', () => {
           expect.objectContaining({ id: 'responses_item_id_length' }),
           expect.objectContaining({ id: 'responses_reasoning_content' }),
           expect.objectContaining({ id: 'responses_tool_audio', applyOnUnmatchedRetry: false, allowExtraRules: false }),
+          expect.objectContaining({ id: 'empty_responses_assistant_message', statusCodes: [400, 422, 500], boundedErrorBody: true, applyOnUnmatchedRetry: false, allowExtraRules: false }),
           expect.objectContaining({ id: 'duplicate_responses_tool_call', allowExtraRules: false }),
           expect.objectContaining({ id: 'xai_model_input' }),
           expect.objectContaining({ id: 'bedrock_unsupported_web_search', applyOnUnmatchedRetry: false, allowExtraRules: false }),
+          expect.objectContaining({ id: 'empty_responses_assistant_opaque_500', statusCodes: [500], boundedErrorBody: true, applyOnUnmatchedRetry: false, allowExtraRules: false }),
         ]),
       }),
     );
@@ -3849,6 +3845,63 @@ describe('codex proxy host', () => {
         await new Promise<void>(resolve => upstream.close(() => resolve()));
       }
     });
+
+  it('retries unknown tool item IDs and pre-cleans only the recovered thread and model', async () => {
+    const host = await freshCodexProxyHost(true);
+    const actual = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
+    const model = 'gpt-6-astra';
+    const cleaned = [
+      { type: 'custom_tool_call', call_id: 'call_test', name: 'inspect', input: 'status' },
+      { type: 'custom_tool_call_output', call_id: 'call_test', output: 'ok' },
+    ];
+    const input = cleaned.map((item, index) => ({ ...item, id: `provider_fc_${index}` }));
+    const received: unknown[] = [];
+    const upstream = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      received.push(body.input);
+      const reject = body.model === model && body.input[0].id !== undefined;
+      res.writeHead(reject ? 400 : 200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(reject ? { error: {
+        message: "Invalid 'input[0].id': 'provider_fc_0'. Expected an ID that begins with 'ctc'.",
+      } } : { output: [] }));
+    });
+    await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+    const upstreamUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+    mockState.createAnthropicCompatProxy.mockImplementationOnce((opts: Parameters<typeof actual.createAnthropicCompatProxy>[0]) =>
+      actual.createAnthropicCompatProxy({
+        upstream: upstreamUrl,
+        resolveOutboundProxy: () => null,
+        transformRequest: opts.transformRequest,
+        recoveryRules: opts.recoveryRules,
+      }),
+    );
+    try {
+      await host.ensureCodexProxyReady();
+      const proxy = await mockState.createAnthropicCompatProxy.mock.results[0].value as { url: string };
+      const post = async (threadId: string, requestModel = model) => {
+        const response = await fetch(`${proxy.url}/v1/responses`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'thread-id': threadId },
+          body: JSON.stringify({ model: requestModel, input }),
+        });
+        await response.text();
+        expect(response.status).toBe(200);
+      };
+      await post('prefix-thread');
+      expect(received).toEqual([input, cleaned]);
+      await post('prefix-thread');
+      await post('prefix-thread', 'third-party-model');
+      await post('other-thread');
+      expect(received).toEqual([input, cleaned, cleaned, input, input, cleaned]);
+    } finally {
+      await host.disposeCodexProxy();
+      mockState.realStripTransforms = false;
+      upstream.closeAllConnections();
+      await new Promise<void>(resolve => upstream.close(() => resolve()));
+    }
+  });
 
   it('learns a terminal call_id rejection after the sole attachment retry (#11867)', async () => {
     const host = await freshCodexProxyHost(true);
@@ -4630,14 +4683,16 @@ describe('codex proxy host', () => {
     [JSON.stringify({ error: { message: "Invalid \"input[2].id\": \"fco_old\". Expected an ID that begins with \"ctco\"." } }), 'tool_item_id'],
     ["Invalid 'input[2].call_id': 'fc_old'. Expected an ID that begins with 'ctc'.", null],
     ["Invalid 'input[2].id': 'fc_old'. Expected an ID that begins with 'msg'.", null],
-    ["Invalid 'input[2].id': 'unknown_old'. Expected an ID that begins with 'ctc'.", null],
+    ...['fc', 'fco', 'ctc', 'ctco'].map((prefix): [string, string] => [
+      `Invalid 'input[2].id': 'unknown_old'. Expected an ID that begins with '${prefix}'.`, 'responses_item_id_prefix',
+    ]),
     ["Invalid 'input[5].id': 'call_00_nRi4LX3KqCkex4kDJqBo0978'. Expected an ID that begins with 'ctc'.", 'tool_item_id'],
     [JSON.stringify({ error: { message: "Invalid \"input[5].id\": \"call_fn\". Expected an ID that begins with \"fc\"." } }), 'tool_item_id'],
     ["Invalid 'input[5].call_id': 'call_fn'. Expected an ID that begins with 'ctc'.", null],
     ["Invalid 'input[5].id': 'CALL_fn'. Expected an ID that begins with 'ctc'.", null],
     ["Invalid 'input[2].id': 'FC_old'. Expected an ID that begins with 'ctc'.", null],
     ['invalid_value', null],
-  ])('arms recovery only for repairable tool item errors: %s', async (message, expected) => {
+  ])('classifies Responses item prefix errors: %s', async (message, expected) => {
     const host = await freshCodexProxyHost();
     const disconnect = vi.fn(() => 1);
     mockState.createAnthropicCompatProxy.mockResolvedValueOnce({ url: 'http://127.0.0.1:43210', disconnectWebSocketsForThread: disconnect, dispose: vi.fn(async () => undefined) });
@@ -6489,7 +6544,7 @@ describe('codex proxy host', () => {
         await res.text();
         await new Promise(resolveWait => setTimeout(resolveWait, 30));
         expect(resolveObserved({ threadId: 'codex-non-xai-thread', inputTokens: 40, outputTokens: 12, cacheReadTokens: 15 }))
-          .toEqual({ model: 'gpt-5.4-codex' });
+          .toEqual({ model: 'gpt-5.4-codex', requestedAt: expect.any(Number) });
 
         const wsTransform = options.webSocketTransforms({
           url: '/backend-api/codex/responses',
@@ -9403,7 +9458,7 @@ describe('codex proxy host', () => {
     await host.ensureCodexProxyReady();
 
     const transforms = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0]?.transformRequest ?? [];
-    expect(transforms).toHaveLength(34);
+    expect(transforms).toHaveLength(35);
     const ctx = {
       method: 'POST',
       url: '/v1/responses',
@@ -12662,4 +12717,337 @@ it('unregister drops upstream capacity listeners even when no unsubscribe was ca
     host.unregister('cap-unregister-session');
     await host.disposeCodexProxy();
   }
+});
+
+const bridgeNet = vi.hoisted(() => ({ fetch: undefined as typeof fetch | undefined }));
+vi.mock('../outbound-fetch.desktop.js', async importOriginal => {
+  const actual = await importOriginal<typeof import('../outbound-fetch.desktop.js')>();
+  return {
+    ...actual,
+    outboundFetch: (...args: Parameters<typeof actual.outboundFetch>) => (bridgeNet.fetch ?? actual.outboundFetch)(...args),
+  };
+});
+
+describe('Codex bridge Zhipu 1113 quota notice', () => {
+  const zhipu = 'https://open.bigmodel.cn/api';
+  const relay = 'https://relay.example/api';
+  const rows = ['native', 'chat', 'anthropic'].flatMap((path): [string, string, string, 'QUOTA_EXCEEDED' | 'RATE_LIMITED'][] => [
+    [path, zhipu, `${zhipu}/private-marker`, 'QUOTA_EXCEEDED'],
+    [path, zhipu, '', 'QUOTA_EXCEEDED'],
+    [path, relay, '', 'RATE_LIMITED'],
+    [path, 'https://api.z.ai/api', '', 'RATE_LIMITED'],
+    [path, 'https://open.bigmodel.cn.example.org/api', '', 'RATE_LIMITED'],
+    [path, zhipu, `${relay}/private-marker`, 'RATE_LIMITED'],
+  ]);
+
+  afterEach(async () => {
+    bridgeNet.fetch = undefined;
+    const { setCustomProviders } = await import('../active-catalog.js');
+    const { setProviderUpstreamErrorBroadcaster } = await import('../provider-upstream-error-observer.js');
+    setCustomProviders([]);
+    setProviderUpstreamErrorBroadcaster(() => {});
+  });
+
+  it.each(rows.map((row, index) => [...row, index] as const))('%s via %s answered by %s reports %s', async (path, baseUrl, finalUrl, expected, index) => {
+    const host = await freshCodexProxyHost();
+    const { buildUserProvider } = await import('@cindy/model-providers');
+    const { setCustomProviders } = await import('../active-catalog.js');
+    const { setCustomProviderKeyReader } = await import('../provider-route.js');
+    const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
+    const { setProviderUpstreamErrorBroadcaster } = await import('../provider-upstream-error-observer.js');
+    const id = `bridge-quota-${index}`;
+    setCustomProviders([buildUserProvider({ id, name: 'Zhipu GLM', runtimes: { codex: {
+      baseUrl: String(baseUrl),
+      wireProtocol: path === 'anthropic' ? 'anthropic-messages' : 'openai-chat',
+      ...(path === 'chat' ? { requestPath: '/chat/completions' } : {}),
+      models: [{ id: 'fixture-model', name: 'Fixture', ...(path === 'native' ? { api: 'openai-completions' as const } : {}) }],
+    } } })]);
+    setCustomProviderKeyReader(() => 'fixture');
+    host.registerComposed(`session-${id}`, `thread-${id}`, 'PRODUCT_PROMPT');
+    setSessionProvider(`session-${id}`, id);
+    host.setCodexProxyAuthInjection('env-key');
+    const events: unknown[] = [];
+    setProviderUpstreamErrorBroadcaster(event => events.push(event));
+    const upstreamFetch = vi.fn(async () => {
+      const response = new Response('{"error":{"code":"1113","message":"fixture"}}', { status: 429 });
+      if (finalUrl) Object.defineProperty(response, 'url', { value: finalUrl });
+      return response;
+    });
+    bridgeNet.fetch = upstreamFetch;
+    if (path === 'chat') {
+      const actual = await vi.importActual<typeof import('@cindy/responses-chat-bridge')>('@cindy/responses-chat-bridge');
+      mockState.createResponsesChatHandler.mockImplementationOnce(actual.createResponsesChatHandler as never);
+    }
+    if (path === 'anthropic') {
+      const actual = await vi.importActual<typeof import('@cindy/responses-anthropic-bridge')>('@cindy/responses-anthropic-bridge');
+      mockState.createResponsesAnthropicHandler.mockImplementationOnce(actual.createResponsesAnthropicHandler as never);
+    }
+    mockState.createPiProviderFetch.mockClear();
+    try {
+      const body = { model: 'fixture-model', input: [{ role: 'user', content: 'hello' }], stream: true };
+      const ctx = { reqId: 1, method: 'POST', url: '/responses', headers: { 'thread-id': `thread-${id}` } };
+      const decision = await Promise.resolve(host.createModelRoutingTransform()(body, ctx));
+      const res = {
+        headersSent: false, writableEnded: false, destroyed: false,
+        writeHead() { return this; }, setHeader() {}, write: () => true, end() {},
+        once() { return this; }, on() { return this; }, off() { return this; }, removeListener() { return this; },
+      };
+      await decision!.localHandler!({ rawBody: Buffer.from(JSON.stringify(body)), parsedBody: body, ctx, res: res as never });
+      if (path === 'native') {
+        const [options] = mockState.createPiProviderFetch.mock.calls[0] as unknown as [{ fetchImpl: typeof fetch }];
+        const response = await options.fetchImpl(`${String(baseUrl)}/chat/completions`, {});
+        expect(response.status).toBe(429);
+      } else {
+        expect(mockState.createPiProviderFetch).not.toHaveBeenCalled();
+      }
+      expect(upstreamFetch).toHaveBeenCalledTimes(1);
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatchObject({ code: expected, retryable: expected === 'RATE_LIMITED', status: 429 });
+      expect(events[0]).not.toHaveProperty('upstreamUrl');
+      expect(JSON.stringify(events)).not.toContain('private-marker');
+      expect(JSON.stringify(Object.values(mockState.logger).map(fn => fn.mock.calls))).not.toContain('private-marker');
+    } finally {
+      host.unregister(`session-${id}`);
+      clearSessionProvider(`session-${id}`);
+    }
+  });
+});
+
+describe('custom Codex provider explicit header overrides end-to-end forwarding', () => {
+  afterEach(async () => {
+    bridgeNet.fetch = undefined;
+    const { setCustomProviders } = await import('../active-catalog.js');
+    setCustomProviders([]);
+  });
+
+  it('forwards explicit mixed-case Codex headers without duplicate wire headers while stripping unconfigured and empty Codex account headers', async () => {
+    const received: Array<{
+      path: string;
+      headers: Record<string, string | string[] | undefined>;
+      rawHeaders: string[];
+    }> = [];
+    const upstream = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (chunk: Buffer) => chunks.push(chunk));
+      req.on('end', () => {
+        received.push({ path: req.url ?? '', headers: req.headers, rawHeaders: [...req.rawHeaders] });
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ id: 'resp_1', output: [] }));
+      });
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, '127.0.0.1', resolve));
+    const upstreamBase = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}/v1`;
+    const host = await freshCodexProxyHost();
+    const actualProxy = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>(
+      '@cindy/anthropic-compat-proxy',
+    );
+    mockState.createAnthropicCompatProxy.mockImplementation(actualProxy.createAnthropicCompatProxy);
+    const { BUNDLED_CATALOG, buildUserProvider } = await import('@cindy/model-providers');
+    const { setActiveCatalog } = await import('../active-catalog.js');
+    const { deriveCodexCustomProviderRoutes } = await import('../codex-custom-provider-route.js');
+    const { setCustomProviderHeaderReader, setCustomProviderKeyReader } = await import('../provider-route.js');
+    const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
+    const configuredId = 'custom-codex-headers-on';
+    const emptyHeaderId = 'custom-codex-headers-empty';
+    const configuredHeaders = {
+      Originator: 'codex_cli_rs',
+      'User-Agent': 'codex_cli_rs/0.118.0',
+      'OpenAI-Beta': 'responses=custom',
+    };
+    const emptyHeaders = {
+      Originator: '   ',
+    };
+    const configuredProvider = buildUserProvider({
+      id: configuredId,
+      name: 'Custom Relay',
+      runtimes: {
+        codex: {
+          baseUrl: upstreamBase,
+          wireProtocol: 'openai-responses',
+          supportsImageGeneration: true,
+          headers: configuredHeaders,
+          models: [{ id: 'gpt-5.4', name: 'GPT-5.4' }],
+        },
+      },
+    });
+    const emptyProvider = buildUserProvider({
+      id: emptyHeaderId,
+      name: 'Empty Originator Relay',
+      runtimes: {
+        codex: {
+          baseUrl: upstreamBase,
+          wireProtocol: 'openai-responses',
+          headers: emptyHeaders,
+          models: [{ id: 'gpt-5.4', name: 'GPT-5.4' }],
+        },
+      },
+    });
+    const catalog = {
+      ...BUNDLED_CATALOG,
+      providers: [...BUNDLED_CATALOG.providers, configuredProvider, emptyProvider],
+    };
+    setActiveCatalog(catalog);
+    setCustomProviderKeyReader((id) => `key-${id}`);
+    setCustomProviderHeaderReader((id, agent) => {
+      if (agent !== 'codex') return null;
+      if (id === configuredId) return configuredHeaders;
+      if (id === emptyHeaderId) return emptyHeaders;
+      return null;
+    });
+    const routes = deriveCodexCustomProviderRoutes(catalog);
+    const configuredRoute = routes.find((r) => r.providerId === configuredId)!;
+    host.setCodexAppliedCustomProviderRoutes(routes);
+    host.registerComposed('session-custom-hdr-on', 'thread-custom-hdr-on', 'PROMPT');
+    host.registerComposed('session-custom-hdr-empty', 'thread-custom-hdr-empty', 'PROMPT');
+    setSessionProvider('session-custom-hdr-on', configuredId);
+    setSessionProvider('session-custom-hdr-empty', emptyHeaderId);
+    host.setCodexProxyAuthInjection('env-key');
+    const rawHeaderNames = (raw: string[], target: string): string[] => {
+      const matched: string[] = [];
+      for (let i = 0; i < raw.length; i += 2) {
+        if (raw[i]!.toLowerCase() === target) matched.push(`${raw[i]}:${raw[i + 1]}`);
+      }
+      return matched;
+    };
+    try {
+      await host.ensureCodexProxyReady();
+      const endpoint = host.getCodexProxyEndpoint();
+      const inboundHeaders = {
+        'content-type': 'application/json',
+        originator: 'cindy',
+        'user-agent': 'cindy/0.1.200',
+        'openai-beta': 'responses=inbound',
+        'chatgpt-account-id': 'inbound-account-must-strip',
+        session_id: 'inbound-session-must-strip',
+      };
+
+      const res1 = await fetch(`${endpoint}/responses`, {
+        method: 'POST',
+        headers: { ...inboundHeaders, 'thread-id': 'thread-custom-hdr-on' },
+        body: JSON.stringify({ model: 'gpt-5.4', input: [] }),
+      });
+      expect(res1.status).toBe(200);
+      await res1.text();
+      const req1 = received.at(-1)!;
+      expect(req1.headers.authorization).toBe(`Bearer key-${configuredId}`);
+      expect(rawHeaderNames(req1.rawHeaders, 'originator')).toEqual(['Originator:codex_cli_rs']);
+      expect(rawHeaderNames(req1.rawHeaders, 'user-agent')).toEqual(['User-Agent:codex_cli_rs/0.118.0']);
+      expect(rawHeaderNames(req1.rawHeaders, 'openai-beta')).toEqual(['OpenAI-Beta:responses=custom']);
+      expect(req1.headers).not.toHaveProperty('chatgpt-account-id');
+      expect(req1.headers).not.toHaveProperty('session_id');
+
+      const res2 = await fetch(`${endpoint}/_cindy/custom-provider/${configuredRoute.routeId}/responses`, {
+        method: 'POST',
+        headers: inboundHeaders,
+        body: JSON.stringify({ model: 'gpt-5.4', input: [] }),
+      });
+      expect(res2.status).toBe(200);
+      await res2.text();
+      const req2 = received.at(-1)!;
+      expect(req2.headers.authorization).toBe(`Bearer key-${configuredId}`);
+      expect(rawHeaderNames(req2.rawHeaders, 'originator')).toEqual(['Originator:codex_cli_rs']);
+      expect(rawHeaderNames(req2.rawHeaders, 'user-agent')).toEqual(['User-Agent:codex_cli_rs/0.118.0']);
+      expect(rawHeaderNames(req2.rawHeaders, 'openai-beta')).toEqual(['OpenAI-Beta:responses=custom']);
+      expect(req2.headers).not.toHaveProperty('chatgpt-account-id');
+      expect(req2.headers).not.toHaveProperty('session_id');
+
+      const res3 = await fetch(`${endpoint}/responses`, {
+        method: 'POST',
+        headers: { ...inboundHeaders, 'thread-id': 'thread-custom-hdr-empty' },
+        body: JSON.stringify({ model: 'gpt-5.4', input: [] }),
+      });
+      expect(res3.status).toBe(200);
+      await res3.text();
+      const req3 = received.at(-1)!;
+      expect(req3.headers.authorization).toBe(`Bearer key-${emptyHeaderId}`);
+      expect(req3.headers).not.toHaveProperty('originator');
+      expect(req3.headers).not.toHaveProperty('openai-beta');
+      expect(req3.headers).not.toHaveProperty('chatgpt-account-id');
+      expect(req3.headers).not.toHaveProperty('session_id');
+    } finally {
+      host.unregister('session-custom-hdr-on');
+      host.unregister('session-custom-hdr-empty');
+      clearSessionProvider('session-custom-hdr-on');
+      clearSessionProvider('session-custom-hdr-empty');
+      setCustomProviderHeaderReader(() => null);
+      setCustomProviderKeyReader(() => null);
+      setActiveCatalog(BUNDLED_CATALOG);
+      host.setCodexAppliedCustomProviderRoutes([]);
+      await host.disposeCodexProxy();
+      upstream.closeAllConnections();
+      await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    }
+  });
+
+  it('forwards explicit custom Codex headers on the local openai-chat bridge without stripping originator', async () => {
+    const host = await freshCodexProxyHost();
+    const { buildUserProvider } = await import('@cindy/model-providers');
+    const { setCustomProviders } = await import('../active-catalog.js');
+    const { setCustomProviderKeyReader } = await import('../provider-route.js');
+    const { setSessionProvider, clearSessionProvider } = await import('../session-provider-store.js');
+    const id = 'custom-codex-chat-bridge-headers';
+    setCustomProviders([buildUserProvider({
+      id,
+      name: 'Custom Chat Bridge',
+      runtimes: {
+        codex: {
+          baseUrl: 'https://chat-relay.example.invalid/v1',
+          wireProtocol: 'openai-chat',
+          requestPath: '/chat/completions',
+          headers: {
+            Originator: 'codex_cli_rs',
+            'User-Agent': 'codex_cli_rs/0.118.0',
+            'OpenAI-Beta': '   ',
+          },
+          models: [{ id: 'bridge-model', name: 'Bridge Model' }],
+        },
+      },
+    })]);
+    setCustomProviderKeyReader(() => 'key-bridge');
+    host.registerComposed(`session-${id}`, `thread-${id}`, 'PROMPT');
+    setSessionProvider(`session-${id}`, id);
+    host.setCodexProxyAuthInjection('env-key');
+    const capturedHeaders: Array<Record<string, string>> = [];
+    const upstreamFetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      capturedHeaders.push((init?.headers ?? {}) as Record<string, string>);
+      return new Response(
+        'data: {"id":"chatcmpl-1","choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+        { status: 200, headers: { 'content-type': 'text/event-stream' } },
+      );
+    });
+    bridgeNet.fetch = upstreamFetch;
+    const actual = await vi.importActual<typeof import('@cindy/responses-chat-bridge')>('@cindy/responses-chat-bridge');
+    mockState.createResponsesChatHandler.mockImplementationOnce(actual.createResponsesChatHandler as never);
+    try {
+      const body = { model: 'bridge-model', input: [{ role: 'user', content: 'hi' }], stream: true };
+      const ctx = {
+        reqId: 1,
+        method: 'POST',
+        url: '/responses',
+        headers: {
+          'thread-id': `thread-${id}`,
+          originator: 'cindy',
+          'chatgpt-account-id': 'inbound-acct',
+        },
+      };
+      const decision = await Promise.resolve(host.createModelRoutingTransform()(body, ctx));
+      const res = {
+        headersSent: false, writableEnded: false, destroyed: false,
+        writeHead() { return this; }, setHeader() {}, write: () => true, end() {},
+        once() { return this; }, on() { return this; }, off() { return this; }, removeListener() { return this; },
+      };
+      await decision!.localHandler!({ rawBody: Buffer.from(JSON.stringify(body)), parsedBody: body, ctx, res: res as never });
+      expect(upstreamFetch).toHaveBeenCalledTimes(1);
+      const sent = capturedHeaders[0]!;
+      expect(sent.Originator).toBe('codex_cli_rs');
+      expect(sent['User-Agent']).toBe('codex_cli_rs/0.118.0');
+      expect(sent.authorization).toBe('Bearer key-bridge');
+      expect(Object.keys(sent).map((k) => k.toLowerCase())).not.toContain('openai-beta');
+      expect(Object.keys(sent).map((k) => k.toLowerCase())).not.toContain('chatgpt-account-id');
+    } finally {
+      host.unregister(`session-${id}`);
+      clearSessionProvider(`session-${id}`);
+      setCustomProviderKeyReader(() => null);
+    }
+  });
 });

@@ -32,11 +32,22 @@ export interface ChatAttachmentSaveDeps {
   error(message: string): void;
 }
 
+export function isDowngradedBinCacheAttachment(file: ChatAttachmentFile): boolean {
+  return attachmentExtension(file.path) === '.bin' && attachmentExtension(file.name) !== '.bin';
+}
+
+export function isChatFileRevealCandidate(
+  origin: SessionFileOrigin,
+  file: ChatAttachmentFile,
+): boolean {
+  return !isRemoteFileOrigin(origin) && Boolean(file.path) && !isDowngradedBinCacheAttachment(file);
+}
+
 export function isSafetyDowngradedAttachment(file: ChatAttachmentFile): boolean {
   return (
     isDangerousAttachmentName(file.name) ||
     isDangerousAttachmentName(file.path) ||
-    (attachmentExtension(file.path) === '.bin' && attachmentExtension(file.name) !== '.bin')
+    isDowngradedBinCacheAttachment(file)
   );
 }
 

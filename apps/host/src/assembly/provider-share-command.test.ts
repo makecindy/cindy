@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { providerShareGuestPeer } from '@cindy/device-link';
 import {
   activeOwnerScopeKey, commitVolatileAppSession, getActiveDataOwnerPushStamp, getDataOwnerLifetime,
 } from '../../../desktop/src/main/appSessionState.ts';
@@ -40,9 +41,10 @@ function setup(t: TestContext, overrides: Partial<HostProviderShareCommandDeps> 
   const owner = 'share-command-owner-' + ++counter;
   configureUserDataDir(root);
   commitVolatileAppSession('cloud', owner, true);
-  const state = { connected: true, authenticated: true, held: false, hold: 0, boundary: false, policy: 0, revoked: false };
+  const state = { connected: true, authenticated: true, held: false, hold: 0, boundary: false, policy: 0, revoked: false, online: true };
   const calls: string[] = [];
   const boundaries = new Set<() => void>();
+  const relayListeners = new Set<() => void>();
   t.mock.method(hostOutbound, 'outboundFetch', async (url: string, request: RequestInit, dispatch?: () => void) => {
     dispatch?.();
     calls.push((request.method ?? 'GET') + ' ' + new URL(url).pathname);
@@ -79,16 +81,21 @@ function setup(t: TestContext, overrides: Partial<HostProviderShareCommandDeps> 
     },
     authority: { lease: () => lease, leaseProfile: () => 'p1' },
     quota: { quota: { result: async providerId => ({ providerId }) as never } },
+    relay: {
+      online: () => state.online,
+      onChanged(listener) { relayListeners.add(listener); return () => { relayListeners.delete(listener); }; },
+    },
     ...overrides,
-  };
+  } as HostProviderShareCommandDeps;
   const command = createHostProviderShareCommand(deps);
   const notify = () => { for (const listener of boundaries) listener(); };
+  const relay = (online: boolean) => { state.online = online; for (const listener of [...relayListeners]) listener(); };
   t.after(async () => {
     await command.stop();
     commitVolatileAppSession('signed-out', null, true);
     fs.rmSync(root, { recursive: true, force: true });
   });
-  return { command, state, calls, notify };
+  return { command, state, calls, notify, relay, deps, relayListeners };
 }
 
 async function quota(command: ReturnType<typeof setup>['command']) {
@@ -104,12 +111,15 @@ test('the share command composition stays dormant: no production importer and no
   const users = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
     /provider-share-command|createHostProviderShareCommand/.test(fs.readFileSync(path.join(root, file), 'utf8')));
-  assert.deepEqual(users, [path.join('assembly', 'provider-share-command.ts')]);
+  assert.deepEqual(users.sort(), ['provider-share-command.ts', 'provider-share-session-hooks.ts'].map(file => path.join('assembly', file)));
   assert.equal(findHostIpcEntry('provider-share:command'), undefined);
   const cores = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
     /providerShare(?:CommandRoutes|WriteAuthority|AvailabilityGate)Core/.test(fs.readFileSync(path.join(root, file), 'utf8')));
-  assert.deepEqual(cores, [path.join('assembly', 'provider-share-command.ts')]);
+  assert.deepEqual(cores.sort(), [
+    path.join('assembly', 'provider-share-command.ts'),
+    path.join('assembly', 'provider-share-executor-proof.ts'),
+  ]);
 });
 
 test('one owner generation feeds the access port, the group view and every local port through one write authority', async t => {
@@ -297,6 +307,29 @@ test('with every port provided, each local action is answered and every port fol
   for (const [action, port] of ports) assert.throws(() => port.assertCurrent(), held, action);
 });
 
+test('without the guest request port there is no remote receive port', t => {
+  assert.equal(setup(t).command.guestReceive, null);
+});
+
+test('the remote receive port pins the same write authority as the local guest commands', async t => {
+  const f = setup(t, { guestRequest: { authApiBaseUrl: () => PARITY_ENDPOINT } });
+  const port = f.command.guestReceive;
+  assert.ok(port);
+  const status = () => port.receive('phone-device', { action: 'receive-share', operation: 'status', requestId: 'r1' }, () => undefined);
+  await assert.rejects(status(), changed, 'without a live share runtime there is no grant to pin');
+  await f.command.start();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(await status(), { status: 'unknown' });
+  f.state.revoked = true;
+  await assert.rejects(status(), (error: { code?: string }) => error.code === 'WRITE_LEASE_LOST');
+  f.state.revoked = false;
+  assert.deepEqual(await status(), { status: 'unknown' });
+  f.state.held = true;
+  f.notify();
+  await assert.rejects(status(), (error: { code?: string }) => error.code === 'PRECONDITION_FAILED');
+  assert.ok(!f.calls.some(call => call.startsWith('POST ')));
+});
+
 test('the G1 list source is where the live owner generation listed the row', async t => {
   const f = setup(t, { agentNet: legacyNet(), availability: {
     deviceId: () => deviceId, publish: async () => undefined, resetPublishBackoff: () => undefined, resetUsageBackoff: () => undefined,
@@ -424,4 +457,131 @@ test('availability writes stop with the owner generation that listed the shares'
   assert.equal(f.command.availability.running(), true);
   assert.equal(warnings.length, 1, '旧代次剩下的用量请求随重启丢弃，只剩新一轮的一次拒绝');
   assert.match(warnings[0]!, /scope changed/);
+});
+
+const guestPeer = providerShareGuestPeer('share-a', 'member-a', 'guest-device');
+const admitted = (f: ReturnType<typeof setup>) => 'access' in f.command.lifecycle.guestAccess(guestPeer);
+async function until(done: () => boolean) {
+  const deadline = Date.now() + 5_000;
+  while (!done() && Date.now() < deadline) await new Promise(resolve => setImmediate(resolve));
+  return done();
+}
+
+for (const semantics of ['the link object stays', 'the link follows the socket'] as const) {
+  test(`a relay drop shuts guest admission until the owner list is read again (${semantics})`, async t => {
+    const f = setup(t);
+    const aborted: boolean[] = [];
+    t.mock.method(f.deps.lifecycle.effects, 'abortControllers', async (match: (peer: string) => boolean) => {
+      aborted.push(match(guestPeer), match('not-a-share-peer'));
+    });
+    await f.command.start();
+    assert.ok(await until(() => admitted(f)));
+    const grant = f.command.lifecycle.captureGuest(guestPeer);
+    const execution = f.command.lifecycle.captureExecutionGuest(guestPeer);
+    const owner = f.command.owner.capture();
+    const stamp = f.command.lifecycle.accessStamp();
+    const owned = () => f.calls.filter(call => call === 'GET /api/device-link/provider-shares').length;
+    const reads = owned();
+    const abortsBefore = aborted.length;
+
+    if (semantics === 'the link follows the socket') { f.state.connected = false; f.notify(); }
+    f.relay(false);
+    assert.equal(admitted(f), false);
+    assert.equal(f.command.lifecycle.accessStamp(), null);
+    assert.throws(() => grant.assertCurrent(), /expired/);
+    assert.throws(() => execution.assertCurrent(), /expired/);
+    const after = aborted.slice(abortsBefore);
+    assert.ok(after.some((hit, i) => i % 2 === 0 && hit && after[i + 1] === false), 'guest runs are aborted, and only guest runs');
+    if (semantics === 'the link object stays') owner();
+
+    if (semantics === 'the link follows the socket') { f.state.connected = true; f.notify(); }
+    f.relay(true);
+    assert.equal(admitted(f), false, 'nothing is admitted on the old list');
+    assert.ok(await until(() => admitted(f)));
+    assert.ok(owned() > reads, 'the owner list was read again after the reconnect');
+    assert.throws(() => grant.assertCurrent(), /expired/);
+    assert.notEqual(f.command.lifecycle.accessStamp(), stamp);
+    f.command.lifecycle.captureGuest(guestPeer).assertCurrent();
+    if (semantics === 'the link object stays') owner();
+    else assert.throws(owner, changed);
+  });
+}
+
+test('a member removed while the relay was down is refused after the reconnect', async t => {
+  let members = ownedRow.members;
+  const f = setup(t);
+  await f.command.start();
+  assert.ok(await until(() => admitted(f)));
+  t.mock.method(hostOutbound, 'outboundFetch', async (url: string, request: RequestInit, dispatch?: () => void) => {
+    dispatch?.();
+    f.calls.push((request.method ?? 'GET') + ' ' + new URL(url).pathname);
+    if (url.endsWith('/received')) return Response.json({ shares: [] });
+    return Response.json({ shares: [{ ...ownedRow, members }] });
+  });
+  f.relay(false);
+  members = [];
+  f.relay(true);
+  assert.ok(await until(() => f.calls.filter(call => call === 'GET /api/device-link/provider-shares').length >= 3));
+  assert.ok(await until(() => f.command.reconnect.open()));
+  assert.equal(admitted(f), false);
+  const check = f.command.lifecycle.guestAccess(guestPeer);
+  assert.ok('denied' in check && check.denied !== 'host-not-running', JSON.stringify(check));
+});
+
+test('the gate stays shut while the first owner read after a reconnect is still in flight', async t => {
+  const f = setup(t);
+  await f.command.start();
+  assert.ok(await until(() => admitted(f)));
+  const held: Array<() => void> = [];
+  let hold = false;
+  t.mock.method(hostOutbound, 'outboundFetch', async (url: string, request: RequestInit, dispatch?: () => void) => {
+    dispatch?.();
+    f.calls.push((request.method ?? 'GET') + ' ' + new URL(url).pathname);
+    if (url.endsWith('/received')) return Response.json({ shares: [] });
+    if (hold) await new Promise<void>(resolve => { held.push(resolve); });
+    return Response.json({ shares: [ownedRow] });
+  });
+  hold = true;
+  f.relay(false);
+  f.relay(true);
+  assert.ok(await until(() => held.length > 0), 'a read started after the reconnect');
+  assert.equal(f.command.reconnect.open(), false, 'a read that has only started does not open the gate');
+  assert.equal(admitted(f), false);
+  hold = false;
+  for (const release of held.splice(0)) release();
+  assert.ok(await until(() => admitted(f)));
+});
+
+test('stopping the command detaches it from the relay', async t => {
+  const f = setup(t);
+  await f.command.start();
+  assert.equal(f.relayListeners.size, 1);
+  await f.command.stop();
+  assert.equal(f.relayListeners.size, 0);
+});
+
+test('a reconnect republishes availability and refreshes received shares at once, without a generation change', async t => {
+  const published: string[] = [];
+  const f = setup(t, { agentNet: legacyNet(), availability: {
+    deviceId: () => deviceId, publish: async rows => { published.push(rows.map(row => row.shareId).join(',')); },
+    resetPublishBackoff: () => undefined, resetUsageBackoff: () => undefined, warn: () => undefined,
+    timers: { setInterval: () => 1, clearInterval: () => undefined, setTimeout: () => 1, clearTimeout: () => undefined },
+    evidence: { executorProof: () => 'legacy' },
+  } });
+  await f.command.start();
+  assert.equal(f.command.availability.start(), true);
+  await f.command.availability.idle();
+  assert.deepEqual(published, ['share-a']);
+  const key = f.command.lifecycle.runtimeKey();
+  const received = () => f.calls.filter(call => call === 'GET /api/device-link/provider-shares/received').length;
+  assert.ok(await until(() => received() > 0));
+  const before = received();
+  f.relay(false);
+  await f.command.availability.idle();
+  assert.deepEqual(published, ['share-a'], 'a drop alone publishes nothing');
+  f.relay(true);
+  assert.ok(await until(() => received() > before), 'received shares are read again right away');
+  await f.command.availability.idle();
+  assert.deepEqual(published, ['share-a', 'share-a']);
+  assert.equal(f.command.lifecycle.runtimeKey(), key, 'the owner generation did not change');
 });

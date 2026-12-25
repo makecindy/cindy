@@ -11,7 +11,11 @@ import { ChevronDown, ChevronRight } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
 import { useBotTranslation } from './botPronounContext';
 import type { BotCapabilities, BotProfile } from './botStore';
-import type { BotCapabilityEntry as Entry, BotCapabilityKind as Kind } from './botSettingsTarget';
+import type {
+  BotCapabilityCatalog as Catalog,
+  BotCapabilityEntry as Entry,
+  BotCapabilityKind as Kind,
+} from './botSettingsTarget';
 import { BotSkillPage, type BotSkillPageView } from './BotSkillPage';
 import { useBotSettingsTarget } from './useBotSettingsTarget';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
@@ -54,10 +58,12 @@ export function BotCapabilitySettings({
   const { t } = useBotTranslation();
   const { confirm } = useConfirmDialog();
   const editorDirtyRef = useRef<(() => boolean) | null>(null);
-  const [catalog, setCatalog] = useState<{ key: string; entries: Partial<Record<Kind, Entry[]>> }>({
+  const [catalog, setCatalog] = useState<{ key: string; owner?: ReturnType<typeof getDataOwnerGeneration>; entries: Catalog }>({
     key: '',
     entries: {},
   });
+  const [personalPending, setPersonalPending] = useState(false);
+  const personalRequestRef = useRef(0);
   const [localOpen, setOpen] = useState(false);
   const open = expanded ?? localOpen;
   const [revision, setRevision] = useState(0);
@@ -126,11 +132,12 @@ export function BotCapabilitySettings({
     const isCurrent = () => requestRef.current === request && isDataOwnerGenerationCurrent(owner);
     setBusy(true);
     setError(false);
+    setPersonalPending(false);
     const load = async () => {
       try {
         const next = await target.capabilities.load(bot, JSON.parse(modelChainKey), isCurrent);
         if (!isCurrent()) return;
-        setCatalog({ key: catalogKey, entries: next });
+        setCatalog({ key: catalogKey, owner, entries: next });
         setError(kinds.some((kind) => !next[kind]));
       } catch {
         if (isCurrent()) setError(true);
@@ -143,6 +150,25 @@ export function BotCapabilitySettings({
       requestRef.current += 1;
     };
   }, [open, catalogKey, bot.id, bot.canonicalSessionId, modelChainKey, target, retryCount]);
+
+  const retryPersonal = async () => {
+    const { owner } = catalog;
+    if (!target.capabilities.loadPersonal || !owner || !isDataOwnerGenerationCurrent(owner)) return;
+    const reload = requestRef.current;
+    const request = ++personalRequestRef.current;
+    const isCurrent = () => requestRef.current === reload && personalRequestRef.current === request
+      && isDataOwnerGenerationCurrent(owner);
+    setPersonalPending(true);
+    try {
+      const retriedPersonal = await target.capabilities.loadPersonal(bot.id);
+      if (!isCurrent()) return;
+      setCatalog((current) => current.key !== catalogKey ? current
+        : { ...current, entries: { ...current.entries, personalFailed: false, retriedPersonal } });
+    } catch {
+    } finally {
+      if (isCurrent()) setPersonalPending(false);
+    }
+  };
 
   const setLearnedEnabled = async (slug: string, enabled: boolean) => {
     if (!target.skills || pendingSkill) return;
@@ -172,7 +198,7 @@ export function BotCapabilitySettings({
   const needle = query.trim().toLocaleLowerCase();
   const matches = (...parts: (string | undefined)[]) => !needle || parts.join(' ').toLocaleLowerCase().includes(needle);
   const rowsOf = (kind: Kind, personal: boolean) => {
-    const rows: Entry[] = (entries[kind] ?? [])
+    const rows: Entry[] = ((personal ? entries.retriedPersonal : undefined) ?? entries[kind] ?? [])
       .filter((item) => Boolean(item.personal) === personal)
       .map((item) => kind === 'toolset' ? {
         ...item,
@@ -239,7 +265,19 @@ export function BotCapabilitySettings({
   }
 
   const learned = rowsOf('skill', true);
-  if (entries.skill && (learned.rows.length || !needle)) {
+  if (entries.personalFailed) {
+    groups.push(
+      <Group key="learned" title={t('bots.capabilities.learned.group')}>
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+          <span role="alert" className="text-12 text-[var(--text-secondary)]">{t('bots.capabilities.learned.loadFailed')}</span>
+          <Button variant="secondary" size="md" tone="danger" compact type="button"
+            disabled={busy || personalPending} onClick={() => void retryPersonal()}>
+            {t('bots.retry')}
+          </Button>
+        </div>
+      </Group>,
+    );
+  } else if ((entries.skill || entries.retriedPersonal) && (learned.rows.length || !needle)) {
     const fold = folded(learned.rows, Boolean(unfolded.learned), Boolean(needle));
     const row = (item: Row) => {
       const slug = item.id.replace(/^personal:/, '');
@@ -269,6 +307,7 @@ export function BotCapabilitySettings({
     const data = rowsOf(kind, false);
     if (!data.rows.length && (needle || !entries[kind]) && !(kind === 'mcp' && mcpFailed)) continue;
     const key = `shared-${kind}`;
+    const unconfirmed = target.kind === 'remote' && !entries[kind];
     const fold = folded(data.rows, Boolean(unfolded[key]), Boolean(needle));
     const checkedCount = data.rows.filter((item) => item.checked).length;
     const meta = !entries[kind] ? undefined : data.mode === 'inherit'
@@ -276,7 +315,7 @@ export function BotCapabilitySettings({
       : t('bots.capabilities.selectedMeta', { count: checkedCount, total: data.total });
     const row = (item: Row) => (
       <ListRow key={item.id} title={item.name} hint={item.description} dim={!item.available}
-        note={item.cindyOfficial ? t('bots.capabilities.officialInherited') : item.available ? undefined : (
+        note={item.cindyOfficial ? t('bots.capabilities.officialInherited') : item.available || unconfirmed ? undefined : (
           <>
             {t(item.missing ? 'bots.capabilities.notOnThisComputer' : kind === 'toolset' ? 'bots.capabilities.notTurnedOn' : 'bots.capabilities.unavailableHint')}
             {kind === 'toolset' && !item.missing && onConfigure ? (

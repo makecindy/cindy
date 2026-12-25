@@ -120,6 +120,10 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   useRemoteInitialDiscoverySettled: () => true,
   useRemoteBootstrapLoadingDeviceIds: () => new Set(),
 }));
+vi.mock('@/features/scheduler/lib/inboxAutoRuns', () => {
+  const readNone = () => undefined;
+  return { useInboxAutoRuns: () => readNone };
+});
 vi.mock('@/features/device-link/refreshRemoteSessions', () => ({
   refreshRemoteDeviceSessions: vi.fn(),
 }));
@@ -135,6 +139,8 @@ vi.mock('@/state/agentIslandActivity', () => ({
   useAgentIslandActivityMap: () => new Map(),
   useAgentIslandActivitiesFor: () => new Map(),
   useLocalTurnInboxPolicies: () => state.localInboxPolicies,
+  useLocalAutoRunStarts: () => new Map(),
+  getLastLocalAutoRunStart: () => undefined,
 }));
 vi.mock('@/features/cc-agent/hooks/useSessionDisplayRunningState', () => ({
   useSessionDisplayRunningState: () => ({ displayRunningSessionIds: new Set<string>() }),
@@ -154,6 +160,7 @@ vi.mock('@/lib/sessionAttentionStore', () => ({
 }));
 vi.mock('@/features/device-link/remoteSessionActivityStore', () => ({
   getRemoteSessionActivity: () => null,
+  getRemoteSessionLifecycle: () => undefined,
   getRemoteTurnInboxPolicy: () => undefined,
   isRemoteSessionActivityActive: () => false,
   useRemoteSessionActivityRevision: () => 0,

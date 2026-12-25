@@ -551,4 +551,59 @@ describe('newSessionPreferenceStore', () => {
     await clearNewSessionPreferences();
     expect(peekNewSessionPreferences()).toBeNull();
   });
+
+  it('does not let a slow read overwrite a newer save in the synchronous cache', async () => {
+    const AsyncStorage = (await import('@react-native-async-storage/async-storage')).default;
+    const {
+      peekNewSessionPreferences,
+      readNewSessionPreferences,
+      saveNewSessionPreferences,
+    } = await import('@/session/newSessionPreferenceStore');
+
+    await saveNewSessionPreferences({ lastPermissionMode: 'default' });
+    let releaseSlowRead!: (value: string | null) => void;
+    const oldRaw = store.get('xdt-maker.mobile.new-session.preferences.v1') ?? null;
+    vi.mocked(AsyncStorage.getItem).mockImplementationOnce(
+      () => new Promise<string | null>((resolve) => { releaseSlowRead = resolve; }),
+    );
+
+    const slowRead = readNewSessionPreferences();
+    await vi.waitFor(() => {
+      expect(releaseSlowRead).toBeTypeOf('function');
+    });
+    const newerSave = saveNewSessionPreferences({ lastPermissionMode: 'plan' });
+    await newerSave;
+    releaseSlowRead(oldRaw);
+
+    await expect(slowRead).resolves.toMatchObject({ lastPermissionMode: 'plan' });
+    expect(peekNewSessionPreferences()?.lastPermissionMode).toBe('plan');
+  });
+
+  it('waits for a save queued while an earlier write is still draining before reading', async () => {
+    const AsyncStorage = (await import('@react-native-async-storage/async-storage')).default;
+    const {
+      peekNewSessionPreferences,
+      readNewSessionPreferences,
+      saveNewSessionPreferences,
+    } = await import('@/session/newSessionPreferenceStore');
+
+    let releaseFirstSet!: () => void;
+    vi.mocked(AsyncStorage.setItem).mockImplementationOnce(async (key, value) => {
+      await new Promise<void>((resolve) => { releaseFirstSet = resolve; });
+      store.set(key, value);
+    });
+
+    const firstSave = saveNewSessionPreferences({ lastPermissionMode: 'default' });
+    await vi.waitFor(() => {
+      expect(releaseFirstSet).toBeTypeOf('function');
+    });
+
+    const reading = readNewSessionPreferences();
+    const secondSave = saveNewSessionPreferences({ lastPermissionMode: 'plan' });
+    releaseFirstSet();
+
+    await Promise.all([firstSave, secondSave]);
+    await expect(reading).resolves.toMatchObject({ lastPermissionMode: 'plan' });
+    expect(peekNewSessionPreferences()?.lastPermissionMode).toBe('plan');
+  });
 });

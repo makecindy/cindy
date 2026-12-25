@@ -319,7 +319,10 @@ export class RemoteDesktopViewerSession {
       : null;
     this.windowDisplays = caps.windowDisplay === true ? displayIds : null;
     this.switchableDisplays =
-      caps.windowDisplay === true || caps.multiDisplay === true ? displayIds : null;
+      !lease.privacyActive &&
+      (caps.windowDisplay === true || caps.multiDisplay === true)
+        ? displayIds
+        : null;
     this.canSwitchInputSource = caps.switchInputSource === true && !lease.screen;
     this.lastWindowSerial = -1;
     return { caps, lease };
@@ -405,7 +408,7 @@ export class RemoteDesktopViewerSession {
     const lease = this.active;
     if (!lease?.controlling) throw new Error("DESKTOP_VIEW_ONLY");
     const allowed = serial === undefined ? this.switchableDisplays : this.windowDisplays;
-    if (!allowed?.has(displayId) || this.controlPending) return null;
+    if (lease.privacyActive || !allowed?.has(displayId) || this.controlPending) return null;
     const generation = ++this.controlGeneration;
     const check = () => {
       if (this.active !== lease || generation !== this.controlGeneration || !lease.controlling)

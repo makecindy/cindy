@@ -70,6 +70,9 @@ describe('remoteOutboxStoreCore', () => {
             category: 'image',
             mimeType: 'image/png',
             url: BLOB_A,
+            annotated: true,
+            annotationStrokes: [{ kind: 'rect', points: [{ x: 0, y: 0 }, { x: 0.5, y: 0.5 }] }],
+            annotationCrop: { x0: 0, y0: 0, x1: 0.6, y1: 0.6 },
           },
         ],
       },
@@ -85,6 +88,7 @@ describe('remoteOutboxStoreCore', () => {
     clock += 100;
     const followUp: DesktopRemoteOutboxMessageRecord = {
       kind: 'message',
+      companionId: 'writer',
       id: 'message:s1:c2',
       deviceId: 'mac-mini',
       sessionId: 's1',
@@ -118,8 +122,12 @@ describe('remoteOutboxStoreCore', () => {
     const restarted = makeStore();
     const list = await restarted.list();
     expect(list).toHaveLength(2);
-    expect(list[0]?.kind).toBe('creation');
+    expect(list[0]).toMatchObject({
+      kind: 'creation',
+      firstMessage: { attachments: creation.firstMessage.attachments },
+    });
     expect(list[1]?.kind).toBe('message');
+    expect(list[1]).toMatchObject({ companionId: 'writer' });
     expect(list[0]?.localSeq).toBe(1);
     expect(list[1]?.localSeq).toBe(2);
     expect(restarted.getAllProtectedMediaUrlsSync().sort()).toEqual([BLOB_A, BLOB_B].sort());

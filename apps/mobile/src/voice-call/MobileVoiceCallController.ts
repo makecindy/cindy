@@ -12,6 +12,7 @@ import {
   SPEAKER_FILTER_NOTICE_MS,
   type AudioGate,
 } from '@cindy/voice-input-core';
+import { recordMobileHealth } from '@/debug/structuredDiagnosticEvents';
 import type {
   MobileRealtimeAudioChunk,
   MobileVoiceCallAudioHandle,
@@ -213,6 +214,7 @@ export class MobileVoiceCallController {
   private snapshot: MobileVoiceCallSnapshot = INITIAL_SNAPSHOT;
   private readonly listeners = new Set<() => void>();
   private epoch = 0;
+  private startedAt = 0;
   private muteToggleEpoch = 0;
   private unmutingInFlight = false;
   private allowBackground: boolean | null = null;
@@ -336,6 +338,7 @@ export class MobileVoiceCallController {
     await this.teardownResources(false);
     if (!isCurrent()) return;
 
+    this.startedAt = Date.now();
     this.patch({
       phase: 'connecting',
       callId: null,
@@ -916,6 +919,8 @@ export class MobileVoiceCallController {
         if (wasReconnecting) this.playCue('reconnected');
         return;
       }
+      case 'realtime-model':
+        return;
       case 'speaker-filtered':
         this.showSpeakerFiltered();
         return;
@@ -1143,6 +1148,14 @@ export class MobileVoiceCallController {
       code !== 'permission';
     if (shouldPlayDisconnect) {
       this.playCue('disconnect');
+      if (this.snapshot.phase !== 'paused') {
+        recordMobileHealth({
+          code: 'MOBILE_VOICE_CALL_DROPPED',
+          action: code,
+          phase: this.snapshot.reconnecting ? 'reconnecting' : this.snapshot.phase,
+          durationMs: Date.now() - this.startedAt,
+        });
+      }
     }
     ++this.epoch;
     void this.teardownResources(code === 'microphone');

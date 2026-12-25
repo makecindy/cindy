@@ -68,6 +68,32 @@ export function sameWorktreeFiles(
   });
 }
 
+function sameRestoredWorktreeEntry(
+  actual: FileEvidence,
+  expected: FileEvidence,
+  platform: NodeJS.Platform,
+): boolean {
+  if (actual.kind !== expected.kind || actual.hash !== expected.hash) return false;
+  if (platform !== 'win32') return actual.mode === expected.mode;
+  if (actual.kind === 'directory') return true;
+  if (actual.kind === 'file') return (actual.mode & 0o200) === (expected.mode & 0o200);
+  return actual.mode === expected.mode;
+}
+
+export function sameRestoredWorktreeFiles(
+  actual: Record<string, FileEvidence>,
+  saved: Record<string, FileEvidence>,
+  allowMissing = false,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (platform !== 'win32') return sameWorktreeFiles(actual, saved, allowMissing);
+  if (!allowMissing && Object.keys(actual).length !== Object.keys(saved).length) return false;
+  return Object.entries(actual).every(([name, file]) => {
+    const expected = saved[name];
+    return !!expected && sameRestoredWorktreeEntry(file, expected, platform);
+  });
+}
+
 function archivePath(directory: string, archive: Pick<WorktreeRecoveryArchive, 'file'>): string {
   if (!/^[a-f0-9-]+\.tar\.gz\.enc$/.test(archive.file)) throw new Error('invalid recovery archive path');
   return path.join(directory, archive.file);
@@ -194,7 +220,7 @@ export async function extractRecoveryArchive(archive: WorktreeRecoveryArchive, s
       if (restorableMode((await fs.lstat(target)).mode) !== file.mode) await fs.chmod(target, file.mode);
     }
   }
-  if (!sameWorktreeFiles(await inventoryWorktree(staging), archive.files)) {
+  if (!sameRestoredWorktreeFiles(await inventoryWorktree(staging), archive.files)) {
     throw new Error('restored worktree files do not match recovery archive');
   }
 }

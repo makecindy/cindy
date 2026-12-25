@@ -6,8 +6,10 @@ const h = vi.hoisted(() => ({
   trusted: true,
   ownerGeneration: 1,
   invalidations: new Set<() => void>(),
+  ownerScope: 'cloud:owner-x:1',
   senderDestroyed: false,
   selectFile: vi.fn(),
+  peerUpload: undefined as undefined | ((source: Buffer, mime?: string, signal?: AbortSignal) => Promise<string | null>),
   canUseDeviceLink: true,
   diagnosticsInfo: vi.fn(),
   loggers: {} as Record<string, { warn: ReturnType<typeof vi.fn> }>,
@@ -61,7 +63,7 @@ vi.mock('../../appSessionState', () => ({
   onAppSessionInvalidated: (cancel: () => void) => { h.invalidations.add(cancel); return () => h.invalidations.delete(cancel); },
   getActiveAppSession: () => ({ dataOwnerId: 'owner-x', generation: h.ownerGeneration, mode: 'cloud' }),
   isAppSessionBoundaryPending: () => false,
-  activeOwnerScopeKey: (): string => 'cloud:owner-x:1',
+  activeOwnerScopeKey: (): string => h.ownerScope,
   ownerScopedUserDataPath: (...parts: string[]): string => ['/data/owners/x', ...parts].join('/'),
 }));
 vi.mock('../../i18n.desktop', () => ({ t: (key: string) => key }));
@@ -112,6 +114,7 @@ vi.mock('../index', () => ({
   getDeviceIdentityConflict: () => null,
   getUnresponsiveDeviceIds: () => [],
   getUntrustedTransportDeviceIds: () => [],
+  getRevokedByRemoteDeviceIds: () => [],
   clearDeviceResponsiveness: vi.fn(),
   setRemoteControlEnabled: vi.fn(),
   setRemoteTerminalEnabled: vi.fn(),
@@ -143,10 +146,10 @@ vi.mock('../index', () => ({
   getSelfDeviceId: () => 'self-device',
 }));
 vi.mock('../dispatch.desktop', () => ({ getActiveControllers: () => [] }));
-vi.mock('../filePeer', () => ({ tryUploadPeerAttachment: vi.fn(async () => null) }));
+vi.mock('../filePeer', () => ({ tryUploadPeerAttachment: vi.fn(async () => null), releaseUploadedPeerAttachment: vi.fn(async () => undefined) }));
 vi.mock('../outboundMedia', () => ({
   rewriteOutboundMedia: vi.fn(async (_c, a) => a),
-  withPeerAttachmentUpload: (_upload: unknown, operation: () => unknown) => operation(),
+  withPeerAttachmentUpload: (upload: typeof h.peerUpload, operation: () => unknown) => { h.peerUpload = upload; return operation(); },
 }));
 vi.mock('../outboundSessionReferences', () => ({
   outboundSessionReferencesRequested: () => false,
@@ -180,7 +183,8 @@ import { DEVICE_LINK_INVOKE } from '../../../shared/deviceLinkIpc';
 import { registerDeviceLinkIpc } from '../ipc';
 import { readWithSourceFileAccessRecovery, sourceFileAccessTransferOptions, onSourceFileAccessDiscard } from '../sourceFileAccessRecovery';
 import { rewriteOutboundMedia } from '../outboundMedia';
-import { DeviceLinkError, REMOTE_INVOKE_ALLOWLIST } from '@cindy/device-link';
+import { releaseUploadedPeerAttachment, tryUploadPeerAttachment } from '../filePeer';
+import { COMPOSER_DRAFT_MUTATE_CHANNEL, DeviceLinkError, REMOTE_INVOKE_ALLOWLIST } from '@cindy/device-link';
 import { DESKTOP_LOCAL } from '../../../shared/remoteDesktop';
 import { LOCAL_NETWORK_LOCAL } from '../../../shared/localNetwork';
 import {
@@ -234,6 +238,7 @@ beforeEach(() => {
   h.quitHandlers.clear();
   h.trusted = true;
   h.ownerGeneration = 1;
+  h.ownerScope = 'cloud:owner-x:1';
   h.senderDestroyed = false;
   h.canUseDeviceLink = true;
   registerDeviceLinkIpc();
@@ -581,6 +586,286 @@ describe('peer-links IPC 授权边界', () => {
     await expect(call(DEVICE_LINK_INVOKE.GET_PEER_LINKS, undefined)).resolves.toEqual({
       links: [{ deviceId: 'dev-1', path: 'relay', rttMs: 12, open: true, sentAgoMs: null, receivedAgoMs: null }],
       relayRttMs: 40,
+    });
+  });
+});
+
+describe('removing a draft attachment while it uploads', () => {
+  type Upload = { id: string; signal: AbortSignal | undefined; finish: () => void };
+  const target = { deviceId: 'dev-1', sessionKey: 'draft-1', id: 'att-1' };
+  let uploads: Upload[];
+
+  const mutate = (mutation: Record<string, unknown>, deviceId = target.deviceId, windowId = 42) =>
+    Promise.resolve(h.handlers.get(DEVICE_LINK_INVOKE.INVOKE)!(
+      { ...EVENT, sender: Object.assign(new EventEmitter(), { id: windowId, isDestroyed: () => false, mainFrame: FRAME }) },
+      { deviceId, channel: COMPOSER_DRAFT_MUTATE_CHANNEL, args: [mutation] },
+    ));
+  const add = (over: Partial<typeof target> & { windowId?: number } = {}) => {
+    const to = { ...target, ...over };
+    return mutate({ op: 'addAttachment', sessionKey: to.sessionKey, attachment: { id: to.id } }, to.deviceId, over.windowId);
+  };
+  const remove = (over: Partial<typeof target> & { windowId?: number } = {}) => {
+    const to = { ...target, ...over };
+    return mutate({ op: 'removeAttachment', sessionKey: to.sessionKey, attachmentId: to.id }, to.deviceId, over.windowId);
+  };
+  const sentOps = () => vi.mocked(remoteInvoke).mock.calls.map(([, , args]) => (args[0] as { op?: string }).op ?? 'message');
+  const started = (count: number) => vi.waitFor(() => expect(uploads).toHaveLength(count));
+
+  beforeEach(() => {
+    uploads = [];
+    vi.mocked(remoteInvoke).mockResolvedValue({ ok: true, result: 'done' });
+    vi.mocked(rewriteOutboundMedia).mockImplementation((_channel, args, _existing, signal?: AbortSignal) => {
+      const mutation = args[0] as { op?: string; attachment?: { id: string } };
+      if (mutation?.op === 'removeAttachment') return Promise.resolve(args);
+      return new Promise((resolve, reject) => {
+        uploads.push({ id: mutation?.attachment?.id ?? 'message', signal, finish: () => resolve(args) });
+        signal?.addEventListener('abort', () => reject(new Error('UPLOAD_CANCELLED')), { once: true });
+      });
+    });
+  });
+
+  it('stops the upload, never dispatches the add, and forwards one removal', async () => {
+    const adding = expect(add()).rejects.toThrow('UPLOAD_CANCELLED');
+    await started(1);
+    await expect(remove()).resolves.toBe('done');
+    await adding;
+    expect(uploads[0]!.signal?.aborted).toBe(true);
+    expect(sentOps()).toEqual(['removeAttachment']);
+  });
+
+  it.each([
+    ['another window', { windowId: 43 }],
+    ['another device', { deviceId: 'dev-2' }],
+    ['another task', { sessionKey: 'draft-2' }],
+    ['another attachment', { id: 'att-2' }],
+  ])('leaves the upload of %s running', async (_name, other) => {
+    const removed = expect(add()).rejects.toThrow();
+    const kept = add(other);
+    await started(2);
+    await remove();
+    await removed;
+    expect(uploads[1]!.signal?.aborted).toBe(false);
+    uploads[1]!.finish();
+    await expect(kept).resolves.toBe('done');
+    expect(sentOps()).toEqual(['removeAttachment', 'addAttachment']);
+  });
+
+  it('leaves a submitted message carrying the same attachment running', async () => {
+    const removed = expect(add()).rejects.toThrow();
+    const sending = call(DEVICE_LINK_INVOKE.INVOKE, {
+      deviceId: target.deviceId, channel: 'maker:input:enqueue', args: [target.sessionKey, { files: [{ id: target.id }] }],
+    });
+    await started(2);
+    await remove();
+    await removed;
+    expect(uploads[1]!.signal?.aborted).not.toBe(true);
+    uploads[1]!.finish();
+    await expect(sending).resolves.toBe('done');
+  });
+
+  it('does not stop an upload restarted after the removal', async () => {
+    const first = expect(add()).rejects.toThrow();
+    await started(1);
+    const removing = remove();
+    const second = add();
+    await first;
+    await removing;
+    await started(2);
+    expect(uploads[1]!.signal?.aborted).toBe(false);
+    uploads[1]!.finish();
+    await expect(second).resolves.toBe('done');
+    expect(sentOps()).toEqual(['removeAttachment', 'addAttachment']);
+  });
+
+  it.each(['applied', 'lost'])('waits for a dispatched add to be %s before forwarding the removal', async outcome => {
+    let settle!: () => void;
+    vi.mocked(remoteInvoke).mockImplementationOnce(() => new Promise((resolve, reject) => {
+      settle = () => outcome === 'applied'
+        ? resolve({ ok: true, result: 'added' }) : reject(new DeviceLinkError('INVOKE_TIMEOUT', 'uncertain'));
+    }));
+    const adding = add().catch((error: Error) => error.message);
+    await started(1);
+    uploads[0]!.finish();
+    await vi.waitFor(() => expect(sentOps()).toEqual(['addAttachment']));
+    const removing = remove();
+    const repeated = remove();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(sentOps()).toEqual(['addAttachment']);
+    settle();
+    expect(await adding).toBe(outcome === 'applied' ? 'added' : '[DEVICE_LINK_TIMEOUT] uncertain');
+    await Promise.all([removing, repeated]);
+    expect(sentOps()).toEqual(['addAttachment', 'removeAttachment', 'removeAttachment']);
+  });
+
+  const holdFirstAdd = async () => {
+    let settle!: (outcome: string) => void;
+    vi.mocked(remoteInvoke).mockImplementationOnce(() => new Promise((resolve, reject) => {
+      settle = (outcome) => outcome === 'applied'
+        ? resolve({ ok: true, result: 'added' }) : reject(new DeviceLinkError('INVOKE_TIMEOUT', 'uncertain'));
+    }));
+    const adding = add().catch(() => 'lost');
+    await started(1);
+    uploads[0]!.finish();
+    await vi.waitFor(() => expect(sentOps()).toEqual(['addAttachment']));
+    return { adding, settle };
+  };
+
+  it.each(['applied', 'lost'])('drops repeated waiting removals once a newer add is sent and the old add is %s', async outcome => {
+    const { adding, settle } = await holdFirstAdd();
+    const removals = [remove(), remove()];
+    const restored = add();
+    await started(2);
+    uploads[1]!.finish();
+    await expect(restored).resolves.toBe('done');
+    settle(outcome);
+    await adding;
+    await expect(Promise.all(removals)).resolves.toEqual(Array(2).fill({ applied: false, draft: null, revision: 0 }));
+    expect(uploads[1]!.signal?.aborted).toBe(false);
+    expect(sentOps()).toEqual(['addAttachment', 'addAttachment']);
+    await expect(remove()).resolves.toBe('done');
+    expect(sentOps()).toEqual(['addAttachment', 'addAttachment', 'removeAttachment']);
+  });
+
+  it('sends the waiting removal ahead of a newer add that is still uploading', async () => {
+    const { adding, settle } = await holdFirstAdd();
+    const removing = remove();
+    const restored = add();
+    await started(2);
+    settle('applied');
+    await adding;
+    await expect(removing).resolves.toBe('done');
+    expect(uploads[1]!.signal?.aborted).toBe(false);
+    uploads[1]!.finish();
+    await restored;
+    expect(sentOps()).toEqual(['addAttachment', 'removeAttachment', 'addAttachment']);
+  });
+
+  it.each([
+    ['another window', { windowId: 43 }],
+    ['another device', { deviceId: 'dev-2' }],
+    ['another task', { sessionKey: 'draft-2' }],
+    ['another attachment', { id: 'att-2' }],
+  ])('still forwards the waiting removal after a newer add for %s', async (_name, other) => {
+    const { adding, settle } = await holdFirstAdd();
+    const removing = remove();
+    const unrelated = add(other);
+    await started(2);
+    uploads[1]!.finish();
+    await unrelated;
+    settle('applied');
+    await adding;
+    await expect(removing).resolves.toBe('done');
+    expect(sentOps()).toEqual(['addAttachment', 'addAttachment', 'removeAttachment']);
+  });
+
+  it('still forwards the waiting removal when the newer add never leaves this device', async () => {
+    const { adding, settle } = await holdFirstAdd();
+    const removing = remove();
+    vi.mocked(rewriteOutboundMedia).mockRejectedValueOnce(new Error('disk'));
+    await expect(add()).rejects.toThrow();
+    settle('applied');
+    await adding;
+    await expect(removing).resolves.toBe('done');
+    expect(sentOps()).toEqual(['addAttachment', 'removeAttachment']);
+  });
+
+  it.each(['done', 'failed'])('forwards a removal normally once the upload has already %s', async outcome => {
+    if (outcome === 'failed') vi.mocked(rewriteOutboundMedia).mockRejectedValueOnce(new Error('disk'));
+    const adding = add().catch(() => 'failed');
+    if (outcome === 'done') { await started(1); uploads[0]!.finish(); }
+    expect(await adding).toBe(outcome);
+    await expect(remove()).resolves.toBe('done');
+    await expect(remove()).resolves.toBe('done');
+    expect(sentOps().filter(op => op === 'removeAttachment')).toHaveLength(2);
+  });
+
+  it.each([
+    ['NOT_CONNECTED', true, 'DEVICE_LINK_TIMEOUT'],
+    ['PEER_RESET', true, 'DEVICE_LINK_TIMEOUT'],
+    ['NOT_CONNECTED', false, 'DEVICE_LINK_NOT_CONNECTED'],
+    ['ACCESS_REVOKED', true, 'DEVICE_LINK_ACCESS_REVOKED'],
+  ] as const)('reports an add interrupted by %s (already written: %s) as %s', async (code, inFlight, reported) => {
+    vi.mocked(remoteInvoke).mockImplementationOnce(async () => {
+      throw Object.assign(new DeviceLinkError(code, 'interrupted'), { inFlight });
+    });
+    const adding = expect(add()).rejects.toThrow(`[${reported}]`);
+    await started(1);
+    uploads[0]!.finish();
+    await adding;
+  });
+
+  it('does not forward a waiting removal after the account changes', async () => {
+    let settle!: () => void;
+    vi.mocked(remoteInvoke).mockImplementationOnce(() => new Promise(resolve => { settle = () => resolve({ ok: true, result: 'added' }); }));
+    const adding = add();
+    await started(1);
+    uploads[0]!.finish();
+    await vi.waitFor(() => expect(sentOps()).toEqual(['addAttachment']));
+    const removing = expect(remove()).rejects.toThrow('DEVICE_LINK_NOT_CONNECTED');
+    h.ownerScope = 'cloud:owner-y:2';
+    const other = add();
+    await started(2);
+    settle();
+    await adding;
+    await removing;
+    expect(uploads[1]!.signal?.aborted).toBe(false);
+    uploads[1]!.finish();
+    await other;
+    expect(sentOps()).toEqual(['addAttachment', 'addAttachment']);
+  });
+
+  describe('after the bytes already reached the other device', () => {
+    const ref = 'cindy-peer-attach://synthetic';
+    let retained: () => void;
+    const upload = async () => {
+      vi.mocked(tryUploadPeerAttachment).mockResolvedValueOnce(ref);
+      vi.mocked(rewriteOutboundMedia).mockImplementationOnce(async (_channel, args, _existing, signal?: AbortSignal) => {
+        await h.peerUpload!(Buffer.from('synthetic'), 'image/png', signal);
+        await new Promise<void>(resolve => { retained = resolve; });
+        signal?.throwIfAborted();
+        return args;
+      });
+      const adding = add().then(() => 'added', () => 'failed');
+      await vi.waitFor(() => expect(retained).toBeTypeOf('function'));
+      return { adding };
+    };
+    beforeEach(() => { retained = undefined as never; });
+
+    it('releases the upload once when it is removed before being sent', async () => {
+      const { adding } = await upload();
+      const removing = remove();
+      retained();
+      expect(await adding).toBe('failed');
+      await removing;
+      expect(vi.mocked(releaseUploadedPeerAttachment).mock.calls).toEqual([['dev-1', ref]]);
+      expect(sentOps()).toEqual(['removeAttachment']);
+    });
+
+    it.each(['applied', 'lost'])('never releases an upload that was sent and then %s', async outcome => {
+      if (outcome === 'lost') vi.mocked(remoteInvoke).mockRejectedValueOnce(new DeviceLinkError('INVOKE_TIMEOUT', 'uncertain'));
+      const { adding } = await upload();
+      retained();
+      expect(await adding).toBe(outcome === 'applied' ? 'added' : 'failed');
+      await remove();
+      expect(releaseUploadedPeerAttachment).not.toHaveBeenCalled();
+    });
+
+    it('leaves the upload alone after the account changes', async () => {
+      const { adding } = await upload();
+      const removing = remove().catch(() => undefined);
+      h.ownerScope = 'cloud:owner-y:2';
+      retained();
+      expect(await adding).toBe('failed');
+      await removing;
+      expect(releaseUploadedPeerAttachment).not.toHaveBeenCalled();
+    });
+
+    it('does not release a reference that was already on the other device', async () => {
+      vi.mocked(rewriteOutboundMedia).mockRejectedValueOnce(new Error('disk'));
+      await expect(mutate({
+        op: 'addAttachment', sessionKey: target.sessionKey, attachment: { id: target.id, remoteRef: ref },
+      })).rejects.toThrow();
+      expect(releaseUploadedPeerAttachment).not.toHaveBeenCalled();
     });
   });
 });

@@ -1,4 +1,4 @@
-import { normalizeProviderRequest } from '@cindy/model-compat';
+import { classifyUpstreamHttpError, isUpstreamHttpStatus, normalizeProviderRequest, responsesInputItemCount } from '@cindy/model-compat';
 
 import type { ServerResponse } from 'node:http';
 
@@ -143,13 +143,15 @@ async function readBodyWithLimit(response: Response, limitBytes: number): Promis
 
 function parseSsePayloads(body: string): unknown[] {
   const payloads: unknown[] = [];
-  for (const block of body.split(/\r?\n\r?\n/)) {
-    const data: string[] = [];
-    for (const line of block.split(/\r?\n/)) {
-      if (line.startsWith('data:')) data.push(line.slice(5).trimStart());
-    }
-    if (data.length === 0) continue;
+  const data: string[] = [];
+  let start = 0;
+  for (const ending of body.matchAll(/\r\n|[\r\n]/g)) {
+    const line = body.slice(start, ending.index);
+    start = ending.index + ending[0].length;
+    if (line.startsWith('data:')) data.push(line.slice(5).trimStart());
+    if (line !== '' || data.length === 0) continue;
     const payload = data.join('\n').trim();
+    data.length = 0;
     if (!payload || payload === '[DONE]') continue;
     payloads.push(JSON.parse(payload) as unknown);
   }
@@ -215,9 +217,14 @@ export interface ResponsesBridgeHandler {
   handle(args: BridgeHandleArgs): Promise<void>;
 }
 
+export type ResponsesBridgeDiagnostic =
+  | { event: 'upstream-http-error'; status: number; reason: ReturnType<typeof classifyUpstreamHttpError>; inputItemCount?: number }
+  | { event: 'request-construction-failed' | 'upstream-request-failed' | 'upstream-stream-failed' };
+
 export interface ResponsesHandlerOptions {
   providers: BridgeProviderConfig[];
   logger?: BridgeLogger;
+  onDiagnostic?: (diagnostic: ResponsesBridgeDiagnostic) => void;
   fetchImpl?: typeof fetch;
   wireDiagnostics?: boolean;
   wireDiagnosticsStrict?: boolean;
@@ -278,6 +285,7 @@ export function createResponsesHandler(opts: ResponsesHandlerOptions): Responses
         writeOwnerBoundaryPending(res, err);
         return;
       }
+      opts.onDiagnostic?.({ event: 'request-construction-failed' });
       log.error?.('buildHeaders failed', { reqId, prefix: provider.prefix, err: err instanceof Error ? err.message : String(err) });
       writeJson(res, 502, {
         type: 'error',
@@ -316,6 +324,7 @@ export function createResponsesHandler(opts: ResponsesHandlerOptions): Responses
     try {
       finalRequest = normalizeProviderRequest(responsesReq, { harness: 'claude-code', protocol: 'openai-responses', upstreamBase: provider.upstreamBase, model: responsesReq.model });
     } catch {
+      opts.onDiagnostic?.({ event: 'request-construction-failed' });
       writeJson(res, 400, { type: 'error', error: { type: 'invalid_request_error', message: 'request cannot be represented by the selected provider protocol' } });
       return;
     }
@@ -361,6 +370,7 @@ export function createResponsesHandler(opts: ResponsesHandlerOptions): Responses
           return;
         }
         diagnostics?.finish({ reason: 'upstream-fetch-error' });
+        opts.onDiagnostic?.({ event: 'upstream-request-failed' });
         log.error?.('upstream fetch failed', { reqId, err: err instanceof Error ? err.message : String(err) });
         writeJson(res, 502, { type: 'error', error: { type: 'api_error', message: `upstream unreachable: ${String(err)}` } });
         return;
@@ -370,11 +380,19 @@ export function createResponsesHandler(opts: ResponsesHandlerOptions): Responses
         const text = upstream.body ? await upstream.text().catch(() => '') : '';
         const status = upstream.ok ? 502 : upstream.status;
         diagnostics?.finish({ status, reason: upstream.ok ? 'upstream-2xx-without-body' : 'upstream-http-error' });
-        log.warn?.(upstream.ok ? 'upstream 2xx without response body' : 'upstream non-2xx', {
-          reqId,
-          status: upstream.status,
-          body: text.slice(0, 2000),
-        });
+        if (!upstream.ok && isUpstreamHttpStatus(upstream.status)) {
+          const inputItemCount = responsesInputItemCount(finalRequest);
+          const detail = {
+            status: upstream.status,
+            reason: classifyUpstreamHttpError(upstream.status, text),
+            ...(inputItemCount === undefined ? {} : { inputItemCount }),
+          };
+          if (opts.onDiagnostic) opts.onDiagnostic({ event: 'upstream-http-error', ...detail });
+          else log.warn?.('upstream non-2xx', detail);
+        } else if (upstream.ok) {
+          if (opts.onDiagnostic) opts.onDiagnostic({ event: 'upstream-stream-failed' });
+          else log.warn?.('upstream 2xx without response body');
+        }
         if (!upstream.ok && provider.onUpstreamError) {
           try {
             await provider.onUpstreamError({
@@ -444,6 +462,7 @@ export function createResponsesHandler(opts: ResponsesHandlerOptions): Responses
           }
           const message = err instanceof Error ? err.message : String(err);
           diagnostics?.finish({ status: upstream.status, reason: 'invalid-upstream-non-stream-response' });
+          opts.onDiagnostic?.({ event: 'upstream-stream-failed' });
           log.warn?.('upstream non-stream response invalid', { reqId, error: message });
           writeJson(res, 502, {
             type: 'error',
@@ -455,6 +474,7 @@ export function createResponsesHandler(opts: ResponsesHandlerOptions): Responses
         const result = collector.finish();
         diagnostics?.finish({ status: 200, reason: result.ok ? 'completed-non-stream' : 'collector-error' });
         if (!result.ok) {
+          opts.onDiagnostic?.({ event: 'upstream-stream-failed' });
           writeJson(res, 502, { type: 'error', error: result.error });
           return;
         }
@@ -495,6 +515,7 @@ export function createResponsesHandler(opts: ResponsesHandlerOptions): Responses
       const RAW_PREFIX_LIMIT = 500;
       const writeOut = (ev: AnthropicSseEvent): void => {
         eventsWritten += 1;
+        if (ev.event === 'error') opts.onDiagnostic?.({ event: 'upstream-stream-failed' });
         diagnostics?.recordDownstreamEvent(ev);
         writeSseEvent(res, ev);
       };

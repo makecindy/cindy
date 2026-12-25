@@ -32,6 +32,7 @@ import { createDomesticProviderCommands } from '../../../../desktop/src/main/im/
 import type { DomesticImScope } from '../../../../desktop/src/main/im/domesticImOwnershipCore.js';
 import { createOwnerScopedImSecretStore } from '../../../../desktop/src/main/im/ownerScopedSecretStore.js';
 import { imChatMembersAllowed } from '../../../../desktop/src/main/im/shared/chatSettingsStore.js';
+import { imChatMemberSettingsBotId } from '../../../../desktop/src/main/im/shared/guestGate.js';
 import { clearPersonalChannelChoice, readPersonalChannelChoice } from '../../../../desktop/src/main/im/shared/personalChannelStore.js';
 import { createBotImConnectionAdd, type BotImConnectionAddPorts } from '../../../../desktop/src/main/im/shared/botImConnectionAddCore.js';
 import {
@@ -879,8 +880,8 @@ export function createRegionalRegistrationRuntime(
         shouldAnnounceLifecycle: () => ports.isPackaged === true || process.env.XDT_PASSIVE_SHARED_USER_DATA !== '1',
         admitMember(chatId) {
           check();
-          return !readPersonalChannelChoice('wecom', session.root).companionBotId
-            && imChatMembersAllowed('wecom', createdIm.getConfigState().botId ?? '', chatId, session.root);
+          const botId = imChatMemberSettingsBotId('wecom', createdIm.getConfigState().botId ?? '', session.root);
+          return imChatMembersAllowed('wecom', botId, chatId, session.root);
         },
         serializeRegistrationCommit: commit => trackBackground(session, enqueue(session, commit)),
         captureOwnership() {
