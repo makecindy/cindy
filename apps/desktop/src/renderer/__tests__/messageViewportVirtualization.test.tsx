@@ -3,6 +3,7 @@ import { act, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MessageViewport, type MessageViewportApi } from '../components/chat/MessageViewport';
+import { clearMessageViewportHeightCache } from '../components/chat/useMessageViewport';
 import { StreamFadeSpan, StreamFadeListItem } from '../components/chat/StreamFadeSpan';
 import { createWordFadeState } from '../components/chat/rehypeStreamWordFade';
 import { acquirePageTextAccess, isPageTextAccessActive } from '../lib/pageTextAccess';
@@ -964,11 +965,15 @@ describe('message viewport content virtualization', () => {
         }}</MessageViewport></div>;
     }
 
+    const logToMain = vi.fn();
+    vi.stubGlobal('electronAPI', { logToMain });
     await act(async () => root.render(<LargeShiftFixture />));
     await flushFrames();
     expect(viewportRenders).toBeLessThanOrEqual(12);
     expect(frames.size).toBe(0);
     expect(row(46).querySelector('button')).not.toBeNull();
+    expect(logToMain).toHaveBeenCalledWith('warn', 'MessageViewport',
+      'viewport reconcile bounded {"stage":"viewport-reconcile","code":"BOUNDARY_OSCILLATION_PINNED"}');
 
     await act(async () => {
       scroller().scrollTop = 0;
@@ -1068,6 +1073,8 @@ describe('message viewport content virtualization', () => {
         }}</MessageViewport></div>;
     }
 
+    const logToMain = vi.fn();
+    vi.stubGlobal('electronAPI', { logToMain });
     await act(async () => root.render(<ShortRowsFixture />));
     expect(viewportRenders).toBeLessThanOrEqual(12);
     expect(scroller().scrollTop + viewportHeight).toBe(scroller().scrollHeight);
@@ -1076,6 +1083,8 @@ describe('message viewport content virtualization', () => {
     expect(scroller().scrollTop + viewportHeight).toBe(scroller().scrollHeight);
     expect(row(159).querySelector('button')).not.toBeNull();
     expect(row(48).querySelector('button')).not.toBeNull();
+    expect(logToMain).toHaveBeenCalledWith('warn', 'MessageViewport',
+      'viewport reconcile bounded {"stage":"viewport-reconcile","code":"SYNC_RECONCILE_LIMIT"}');
   });
 
   it('keeps boundary rows mounted without teardown across Windows-scale sub-pixel height jitter', async () => {
@@ -1345,5 +1354,43 @@ describe('message viewport content virtualization', () => {
     expect(row(11).querySelector('button')).not.toBeNull();
     expect(row(15).hasAttribute('data-message-placeholder')).toBe(true);
     expect(frames.size).toBe(0);
+  });
+
+  it('reuses cached session row heights across remounts when heightCacheKey is provided', async () => {
+    clearMessageViewportHeightCache('cached-session-test');
+    const cacheEntries = Array.from({ length: 40 }, (_, index) => ({ key: String(index), retain: index === 39 }));
+    function CachedFixture() {
+      const scrollRef = useRef<HTMLDivElement>(null);
+      const itemsRef = useRef<HTMLDivElement>(null);
+      const followRef = useRef(true);
+      const apiRef = useRef<MessageViewportApi>(null);
+      useLayoutEffect(() => { apiRef.current?.connect(); });
+      return <div ref={scrollRef} data-scroll="">
+        <MessageViewport apiRef={apiRef} options={{
+          entries: cacheEntries,
+          scrollRef,
+          itemsRef,
+          followRef,
+          disabled: false,
+          prioritizeViewport: true,
+          heightCacheKey: 'cached-session-test',
+        }}>{viewport => {
+          viewportRenders++;
+          return <div ref={itemsRef}>{cacheEntries.map(entry => viewport.shouldMount(entry)
+            ? <div key={entry.key} data-render-item-key={entry.key}><button>Row {entry.key}</button></div>
+            : <div key={entry.key} data-render-item-key={entry.key} data-message-placeholder=""
+              style={{ height: viewport.placeholderHeight(entry.key) }} />)}</div>;
+        }}</MessageViewport></div>;
+    }
+    try {
+      await act(async () => root.render(<CachedFixture key="first" />));
+      await flushFrames();
+      viewportRenders = 0;
+      await act(async () => root.render(<CachedFixture key="second" />));
+      expect(row(36).getAttribute('data-message-placeholder')).toBeNull();
+      expect(viewportRenders).toBeLessThanOrEqual(4);
+    } finally {
+      clearMessageViewportHeightCache('cached-session-test');
+    }
   });
 });

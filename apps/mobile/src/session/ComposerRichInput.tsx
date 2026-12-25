@@ -50,7 +50,7 @@ export interface ComposerRichInputHandle {
   getSelection(draft: string): ComposerSelection;
   rememberSelection(draft: string, selection: { start: number; end: number }): void;
   applyDocumentAndSetSelectionToEnd(document: ComposerDocument, options?: { focus?: boolean }): void;
-  applyDocumentAndFocusSelection(document: ComposerDocument, offset: number, options?: { showKeyboardIf: () => boolean }): void;
+  applyDocumentAndFocusSelection(document: ComposerDocument, offset: number, options?: { showKeyboardIf: () => boolean; voiceKeyboardRound?: string }): void;
   applyDocumentAndSetSelection(document: ComposerDocument, offset: number, options?: { continuingVoiceEdit: true }): void;
   blur(): void;
   focus(): void;

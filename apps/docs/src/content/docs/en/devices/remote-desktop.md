@@ -76,7 +76,7 @@ On Windows, if you stop the standby service and disable or delete its scheduled 
 
 Regular desktop control needs no additional permission. For the lock screen and administrator prompts, open **Settings → Remote connection → Remote desktop → Lock screen control** on the remote PC and approve the administrator request locally. Canceling leaves regular desktop access available. Approve again after restarting or updating Cindy.
 
-If the status is unclear, select **Check again**. When finished, select **Remove service** and check that lock screen control is off.
+Approval lasts only while Cindy is running. The service may remain registered in Windows. If it stops, its version differs, or it refuses the connection, select **Authorize** again or select **Remove service** directly and approve the administrator prompt. If the status is unclear, select **Check again**.
 
 ## Transfer files between computers
 
@@ -107,6 +107,8 @@ Windows Firewall matches app rules by the full path to the program. The remote d
 On the computer you want to access, open **Settings → General → When You're Away**. On a Mac or Windows PC where Cindy detects a battery, choose the plugged-in sleep behavior and set **Keep awake on battery power** separately. Cindy applies the matching setting when the power source changes. Computers without a detected battery use the single sleep setting.
 
 When the away privacy screen is enabled, it keeps the computer awake on either power source. Your sleep settings apply again when you turn the away privacy screen off.
+
+On a Mac, after turning on the privacy screen you can also choose **Privacy screen appearance**: **Default** shows the illustration, logo, and status, **Solid black** shows only a black screen, and **Custom image** shows the local picture you choose full screen on every display. You can preview, change, or clear the custom image; clearing restores the default screen, and a missing or damaged image also falls back to it.
 
 ## When a Windows PC cannot confirm the privacy screen
 

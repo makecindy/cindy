@@ -15,11 +15,12 @@ import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/m
 import { sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { configureSqliteVecExtPath } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
+import { createProviderGroupBindings } from '../../../desktop/src/main/provider-group/bindings.js';
 import { readProviderGroupSessionRow } from '../../../desktop/src/main/provider-group/sessionGroupCore.js';
+import { createProviderGroupStore } from '../../../desktop/src/main/provider-group/storeCore.js';
 import { createRemoteAgentHost, type HostedStartInput } from '../../../desktop/src/main/remote-agent/host/runHost.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
-import { createHostSubscriptionFastPolicies } from '../agent/codex-runtime.js';
 import { admitHostProfile } from '../agent/handover-admission.js';
 import { createHostProviderGroupRuntime } from '../agent/provider-group-runtime.js';
 import { createHostScheduleAgentStarter } from '../agent/scheduler-agent-starter.js';
@@ -143,7 +144,8 @@ async function fixture(t: TestContext, members: readonly (typeof LOCAL | typeof 
     id, title: id, workingDir: workDir, status: 'active', createdAt: 1, updatedAt: 1, providerId: 'anthropic',
     agentKind: 'cc', model: 'claude-fable-5-2',
   });
-  const { groupStorage: storage } = createHostSubscriptionFastPolicies(createAvailabilityPolicy(async () => assert.fail('unexpected share')));
+  const groups = createProviderGroupStore(createAvailabilityPolicy(async () => assert.fail('unexpected share')));
+  const storage = { groups, bindings: createProviderGroupBindings(groups) };
   await storage.groups.writeProviderGroup('anthropic', { members: [...members], autoSwitch: true });
 
   const hosted = { sends: [] as string[], closed: [] as string[], starts: [] as string[] };
