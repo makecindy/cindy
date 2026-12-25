@@ -21955,6 +21955,7 @@
         "openInFinder": "於 Finder 中啟之",
         "openInExplorer": "於檔案總管中啟之",
         "openInFileManager": "於卷管理器中啟之",
+        "showHiddenProject": "復顯此專案於側欄乎？",
         "newInDirectory": "於此目錄新開差事",
         "copyDeepLink": "錄案之連結",
         "search": "尋差事"

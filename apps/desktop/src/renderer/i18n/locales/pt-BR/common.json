@@ -22311,6 +22311,7 @@
         "openInFinder": "Abrir no Finder",
         "openInExplorer": "Abrir no Explorador de Arquivos",
         "openInFileManager": "Abrir no gerenciador de arquivos",
+        "showHiddenProject": "Mostrar este projeto novamente na barra lateral?",
         "newInDirectory": "Nova tarefa neste diretório",
         "copyDeepLink": "Copiar link do projeto",
         "search": "Pesquisar tarefas"
