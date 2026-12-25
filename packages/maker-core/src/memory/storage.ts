@@ -461,7 +461,7 @@ export class MemoryStorage {
 
   private async checkVersion(filename: string, expected: string): Promise<MemoryRecord> {
     const current = await this.read(filename);
-    if (current.frontmatter.updatedAt !== expected) {
+    if (!isCurrentMemoryVersion(current, expected)) {
       throw new MemoryError('version-conflict', 'Memory changed since it was opened');
     }
     return current;
@@ -709,7 +709,10 @@ export class MemoryStorage {
         return {
           filename,
           slug: parsed.slug,
-          frontmatter: shard.frontmatter,
+          frontmatter: {
+            ...shard.frontmatter,
+            updatedAt: shard.frontmatter.updatedAt || new Date(mtimeMs).toISOString(),
+          },
           body: shard.body,
           sizeBytes: Buffer.byteLength(raw, 'utf8'),
           freeform: false,
@@ -802,6 +805,29 @@ export class MemoryStorage {
   }
 }
 
+function contentFingerprint({ frontmatter, body }: MemoryRecord): string {
+  const { title, description, type } = frontmatter;
+  const content = JSON.stringify([title, description, type, body.replace(/\r\n?/g, '\n').trim()]);
+  const hash = createHash('sha256').update(content, 'utf8').digest('hex').slice(0, 12);
+  return String(Number.parseInt(hash, 16)).padStart(15, '0');
+}
+
+function validUpdatedAt(value: unknown): string {
+  const text = value instanceof Date ? value.toISOString() : typeof value === 'string' ? value.trim() : '';
+  return Number.isNaN(Date.parse(text)) ? '' : text;
+}
+
+export function memoryRecordVersion(record: MemoryRecord): string {
+  const time = Date.parse(record.frontmatter.updatedAt);
+  const date = new Date(time || 0).toISOString();
+  return `${date.slice(0, -1)}${contentFingerprint(record)}Z`;
+}
+
+export function isCurrentMemoryVersion(record: MemoryRecord, expected: string): boolean {
+  const fingerprint = /\.\d{3}(\d{15})Z$/.exec(expected)?.[1];
+  return fingerprint ? fingerprint === contentFingerprint(record) : expected === record.frontmatter.updatedAt;
+}
+
 export const MEMORY_INDEX_HEADING = '# Memory Index';
 
 export function renderMemoryIndex(records: readonly MemoryRecord[]): string {
@@ -849,7 +875,7 @@ function parseRawShard(raw: string, filenameForErr: string): ParsedShard {
       title: data.title,
       description: data.description,
       type: data.type,
-      updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : new Date().toISOString(),
+      updatedAt: validUpdatedAt(data.updatedAt),
       ...(Number.isSafeInteger(data.bodyLength) && data.bodyLength! >= 0 ? { bodyLength: data.bodyLength } : {}),
     },
     body: Number.isSafeInteger(data.bodyLength) && data.bodyLength! >= 0
@@ -933,9 +959,7 @@ function parseFreeformShard(
     ? data.description.replace(/[\r\n]+/g, ' ').trim()
     : firstLine.replace(/[\r\n]+/g, ' ').trim();
   const description = rawDescription.slice(0, config.maxDescriptionLen).trim() || title;
-  const updatedAt = filename !== INDEX_FILENAME && typeof data.updatedAt === 'string' && data.updatedAt.trim()
-    ? data.updatedAt.trim()
-    : new Date(Number.isFinite(mtimeMs) ? mtimeMs : Date.now()).toISOString();
+  const updatedAt = (filename === INDEX_FILENAME ? '' : validUpdatedAt(data.updatedAt)) || new Date(mtimeMs).toISOString();
   return {
     hasFrontmatter,
     frontmatter: {

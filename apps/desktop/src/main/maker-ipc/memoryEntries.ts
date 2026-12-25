@@ -1,4 +1,10 @@
-import { MemoryError, type MakerMemoryStore, type MemoryRecord } from '@cindy/maker-core';
+import {
+  isCurrentMemoryVersion,
+  MemoryError,
+  memoryRecordVersion,
+  type MakerMemoryStore,
+  type MemoryRecord,
+} from '@cindy/maker-core';
 
 import {
   BOT_MEMORY_BODY_MAX_BYTES,
@@ -72,7 +78,7 @@ function toDetail(record: MemoryRecord): BotMemoryDetail {
     type,
     title: record.frontmatter.title,
     body: record.body,
-    updatedAt: record.frontmatter.updatedAt,
+    updatedAt: memoryRecordVersion(record),
   };
 }
 
@@ -152,7 +158,7 @@ export function createMemoryEntryAccess() {
 
   async function readCurrent(store: MakerMemoryStore, filename: string, expected: string) {
     const current = await store.read(filename).catch(translateMemoryStoreError);
-    if (current.frontmatter.updatedAt !== expected) {
+    if (!isCurrentMemoryVersion(current, expected)) {
       throwIpcError('PRECONDITION_FAILED', BOT_MEMORY_CHANGED);
     }
     return current;

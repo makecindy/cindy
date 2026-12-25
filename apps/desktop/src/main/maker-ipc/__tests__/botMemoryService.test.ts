@@ -18,8 +18,11 @@ import {
 import { BOT_MEMORY_CHANGED } from '../../../shared/botMemory';
 import { importFailureCode } from '../../bot-import/types.js';
 import { botMemoryEntryResourceId, createBotRemoteMemoryEditor } from '../../localDb/ipc/botRemoteMemory.js';
+import { createBotRemoteSettingsResource } from '../../localDb/ipc/botRemoteSettingsResource.js';
 import { botMemoryDescriptionFromBody, createBotMemoryService } from '../botMemoryService';
 import { createMakerMemoryEntriesService } from '../makerMemoryEntriesService';
+
+const dateOf = (version: string) => version.replace(/(\.\d{3})\d+/, '$1');
 
 let dir = '';
 let storage: MemoryStorage;
@@ -422,6 +425,101 @@ describe('Cindy memory entries service', () => {
     expect((await storage.read(FILE)).body).toBe('任务改过的正文');
   });
 
+  describe.each(['teammate page', 'memory page'] as const)('%s and files edited directly', (page) => {
+    const open = () => {
+      const bot = setup().service;
+      const entries = setupEntries().service;
+      return page === 'teammate page'
+        ? {
+            read: () => bot.read('bot-1', FILE),
+            save: (input: { title: string; body: string; expectedUpdatedAt: string }) => bot.update({ botId: 'bot-1', filename: FILE, ...input }),
+            remove: (expectedUpdatedAt: string) => bot.delete({ botId: 'bot-1', filename: FILE, expectedUpdatedAt }),
+          }
+        : {
+            read: () => entries.read(PROJECT, FILE),
+            save: (input: { title: string; body: string; expectedUpdatedAt: string }) => entries.update({ scopeKey: PROJECT, filename: FILE, ...input }),
+            remove: (expectedUpdatedAt: string) => entries.delete({ scopeKey: PROJECT, filename: FILE, expectedUpdatedAt }),
+          };
+    };
+    const rewrite = async (change: (raw: string) => string) => {
+      const file = path.join(dir, FILE);
+      await fs.writeFile(file, change(await fs.readFile(file, 'utf8')));
+    };
+
+    it.each([
+      ['body', (raw: string) => raw.replace('回复前主动核实事实。', '伙伴直接改的正文。')],
+      ['title', (raw: string) => raw.replace('说结论前核实', '伙伴直接改的标题')],
+    ])('keeps a changed %s when its date was left alone, then saves from a fresh read', async (_what, change) => {
+      const { read, save, remove } = open();
+      const opened = await read();
+      await rewrite(change);
+      const onDisk = await fs.readFile(path.join(dir, FILE), 'utf8');
+      const mine = { title: 'mine', body: 'mine' };
+      await expect(save({ ...mine, expectedUpdatedAt: opened.updatedAt })).rejects.toThrow(BOT_MEMORY_CHANGED);
+      await expect(remove(opened.updatedAt)).rejects.toThrow(BOT_MEMORY_CHANGED);
+      expect(await fs.readFile(path.join(dir, FILE), 'utf8')).toBe(onDisk);
+
+      const latest = await read();
+      expect(dateOf(latest.updatedAt)).toBe(dateOf(opened.updatedAt));
+      const saved = await save({ ...mine, expectedUpdatedAt: latest.updatedAt });
+      await remove(saved.updatedAt);
+      await expect(read()).rejects.toThrow('[NOT_FOUND]');
+    });
+
+    const date = /updatedAt: .*\n/;
+    it.each([
+      ['CRLF line endings', (raw: string) => raw, (raw: string) => raw.replace(/\n/g, '\r\n')],
+      ['an unquoted date', (raw: string) => raw, (raw: string) => raw.replace(date, 'updatedAt: 2026-12-01T10:00:00.000Z\n')],
+      ['another way to write the date', (raw: string) => raw.replace(date, 'updatedAt: "2026-12-01T10:00:00.000Z"\n'),
+        (raw: string) => raw.replace(date, 'updatedAt: "2026-12-01T18:00:00+08:00"\n')],
+      ['no date and a newer file time', (raw: string) => raw.replace(date, ''), (raw: string) => raw],
+      ['an unreadable date', (raw: string) => raw.replace(date, 'updatedAt: yesterday\n'), (raw: string) => raw],
+    ])('saves a file whose content is unchanged: %s', async (_what, before, after) => {
+      await rewrite(before);
+      const { read, save } = open();
+      const opened = await read();
+      await rewrite(after);
+      await fs.utimes(path.join(dir, FILE), new Date(), new Date(Date.now() + 5000));
+      expect(await save({ title: 'mine', body: 'mine', expectedUpdatedAt: opened.updatedAt })).toMatchObject({ body: 'mine' });
+    });
+  });
+
+  const fileTime = '2026-11-30T09:00:00.000Z';
+  const unquoted = '2026-12-01T10:00:00.000Z';
+  it.each([
+    ['no date', '', fileTime],
+    ['an unreadable date', 'updatedAt: yesterday\n', fileTime],
+    ['an unquoted date', `updatedAt: ${unquoted}\n`, unquoted],
+  ])('saves and deletes from another device when the file has %s', async (_what, line, shown) => {
+    const file = path.join(dir, FILE);
+    const deps = { owner: () => 'fixture', assertOwner: () => {} };
+    const settings = createBotRemoteSettingsResource(deps as unknown as Parameters<typeof createBotRemoteSettingsResource>[0]);
+    const editor = createBotRemoteMemoryEditor({ ...deps, memory: setup().service }, settings.bindResource);
+    const context = { controllerDeviceId: 'phone' };
+    const submit = async (action: number, input: Record<string, unknown>) => {
+      await fs.writeFile(file, (await fs.readFile(file, 'utf8')).replace(/updatedAt: .*\n/, line));
+      await fs.utimes(file, new Date(fileTime), new Date(fileTime));
+      const resource = await editor(context, { botId: 'bot-1', botName: 'Fixture', primitives: ['form'], entry: FILE.slice(0, -3) });
+      expect(resource.display).toMatchObject({ timestamp: Date.parse(shown) });
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await settings.invoke(context, {
+        client: { protocolVersion: 1, primitives: ['form'] }, collectionId: resource.ref.collectionId,
+        resourceRef: resource.ref, actionId: resource.actions![action].id, input,
+      });
+    };
+    await submit(0, { body: 'mine' });
+    expect((await storage.read(FILE)).body).toBe('mine');
+    await submit(1, {});
+    await expect(storage.read(FILE)).rejects.toThrow();
+  });
+
+  it('still accepts the plain date sent by a page opened before the update', async () => {
+    const { service } = setupEntries();
+    const { updatedAt } = (await storage.read(FILE)).frontmatter;
+    await service.delete({ scopeKey: PROJECT, filename: FILE, expectedUpdatedAt: updatedAt });
+    await expect(storage.read(FILE)).rejects.toThrow();
+  });
+
   it('does not open a store or hand back memories once the account has changed', async () => {
     let switched = false;
     const { service, getStore } = setupEntries({
@@ -669,7 +767,7 @@ describe('cloud companion restore', () => {
       const corePath = path.join(v2Dir, 'MEMORY.md');
       await v2Storage.writeRaw('MEMORY.md', '---\ntitle: Existing title\nupdatedAt: "2099-01-01T00:00:00.000Z"\ncustom: keep me\n---\n- Native note\n');
       const metadata = await service.read('bot-v2', 'MEMORY.md');
-      expect(metadata.updatedAt).toBe(new Date((await fs.stat(corePath)).mtimeMs).toISOString());
+      expect(dateOf(metadata.updatedAt)).toBe(new Date((await fs.stat(corePath)).mtimeMs).toISOString());
       const originalRaw = await fs.readFile(corePath, 'utf8');
       const readFile = fs.readFile.bind(fs);
       let coreReads = 0;
@@ -694,7 +792,9 @@ describe('cloud companion restore', () => {
       await fs.utimes(corePath, externalMtime, externalMtime);
       const diskVersion = new Date((await fs.stat(corePath)).mtimeMs).toISOString();
       expect(diskVersion).not.toBe(renamedMetadata.updatedAt);
-      expect(await service.read('bot-v2', 'MEMORY.md')).toMatchObject({ body: '- Updated by buddy', updatedAt: diskVersion });
+      const external = await service.read('bot-v2', 'MEMORY.md');
+      expect(external.body).toBe('- Updated by buddy');
+      expect(dateOf(external.updatedAt)).toBe(diskVersion);
       expect(await service.list('bot-v2', undefined, { includeCoreMemory: true })).toContainEqual(expect.objectContaining({ filename: 'MEMORY.md', updatedAt: diskVersion }));
       await expect(service.update({ ...renamedMetadata, botId: 'bot-v2', expectedUpdatedAt: renamedMetadata.updatedAt, body: '- Stale editor' })).rejects.toThrow(BOT_MEMORY_CHANGED);
       await expect(service.delete({ botId: 'bot-v2', filename: 'MEMORY.md', expectedUpdatedAt: renamedMetadata.updatedAt })).rejects.toThrow(BOT_MEMORY_CHANGED);

@@ -116,6 +116,8 @@ export {
   buildFilename,
   parseFilename,
   isSafeMemoryMarkdownFilename,
+  isCurrentMemoryVersion,
+  memoryRecordVersion,
   validateSlug,
   SSH_SCOPE_KEY_PREFIX,
   type MemoryStorageMeta,

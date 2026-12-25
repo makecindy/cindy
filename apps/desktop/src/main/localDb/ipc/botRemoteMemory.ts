@@ -91,7 +91,7 @@ export function botMemoryEntryResourceId(botId: string, filename: string): strin
     : `${listId(botId)}/h${digest(filename)}`;
 }
 const timestamp = (iso: string) => {
-  const value = Date.parse(iso);
+  const value = Date.parse(iso.replace(/(\.\d{3})\d+/, '$1'));
   return Number.isFinite(value) ? { timestamp: value } : {};
 };
 const preview = (value: string) => {
