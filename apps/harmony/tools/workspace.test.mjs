@@ -6715,6 +6715,101 @@ test('home inbox parity: schedule follow-up, failed run status, worker filtering
   assert.deepEqual(ids('inbox-archived'), ['arch-old-just-done', 'arch-newer-earlier-done']);
 });
 
+async function remoteWorkerInboxWorkspace(t, initial = []) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  globalThis.harmonyPorts = {};
+  const { Workspace, inboxGroups } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#remote-worker-schedule-inbox');
+  const app = new Workspace(() => {}, true);
+  t.after(() => { app.home.clear(false); delete globalThis.harmonyPorts; });
+  const hostA = 'lead-computer', hostB = 'worker-computer', now = Date.parse('2026-12-14T11:00:00.000Z');
+  const recent = '2026-12-14T10:00:00.000Z';
+  const lead = { id: 'shared-lead-id', title: 'Lead', status: 'active', orcaRole: 'lead', workingDir: '/fixture',
+    lastActivityAt: recent, inboxHandledAt: '2026-12-14T10:30:00.000Z' };
+  const worker = { id: 'remote-worker', title: 'Remote worker', status: 'active', orcaRole: 'worker', workingDir: '/worker',
+    orcaRemoteLead: { leadDeviceId: hostA, leadSessionId: lead.id, workerLabel: 'reviewer' } };
+  const secondWorker = { ...worker, id: 'second-worker' };
+  const releasedWorker = { ...worker, id: 'released-worker', orcaRemoteLead: { ...worker.orcaRemoteLead, releasedAt: 1 } };
+  const localWorker = { ...worker, id: 'local-worker', orcaRemoteLead: undefined, orcaLeadSessionId: lead.id };
+  const rows = new Map([[hostA, [lead]], [hostB, [{ ...lead, title: 'Unrelated lead, same id' }, worker, secondWorker, releasedWorker, localWorker]]]);
+  let scheduled = initial;
+  const reads = [], listReads = [];
+  app.session = { id: 'local-inbox-owner' };
+  app.cache = { read: async () => undefined, write: async () => {}, draftTasks: async () => new Set() };
+  app.client = { openLink: async () => ({ capabilities: [] }), closeLink() {}, async invoke(host, { channel, args }, _timeout, options) {
+    options?.beforeDispatch?.();
+    let result;
+    switch (channel) {
+      case 'local-db:sessions:list':
+        listReads.push(host);
+        result = rows.get(host).filter(row => args[1] === 'all' || row.status === args[1]).slice(0, args[0]);
+        break;
+      case 'maker:schedule:list':
+        reads.push(host);
+        result = host === hostB ? scheduled.map(id => ({ id: 'check-' + id, name: 'Check worker', status: 'active', targetSessionId: id })) : [];
+        break;
+      case 'maker:schedule:list-sidebar-index-runs':
+        result = { runs: [] };
+        break;
+      default:
+        result = [];
+    }
+    return { ok: true, result };
+  } };
+  app.state.homeDisplay = { ...app.state.homeDisplay, inbox: true };
+  app.state.devices = [{ id: hostA, title: 'Lead computer' }, { id: hostB, title: 'Worker computer' }];
+  app.show({ relay: 'online' });
+  await app.home.sync(true, true);
+  await Promise.all([...app.home.peers.values()].flatMap(peer => [
+    peer.scheduleFlight, peer.projectFlight, peer.activityFlight, peer.bots?.flight, peer.groups?.flight,
+  ]));
+  const inWorking = () => inboxGroups(app.state.homeIndex, now).find(group => group.key === 'inbox-working').rows.map(row => row.host);
+
+  const workerPeer = app.home.peers.get(hostB);
+  return { app, worker, secondWorker, releasedWorker, localWorker, hostA, hostB, reads, listReads, inWorking, workerPeer,
+    async refreshWorkerSchedule(ids) {
+      scheduled = ids;
+      app.home.push(hostB, 'maker:schedule:event', { type: 'changed' });
+      t.mock.timers.tick(200);
+      await workerPeer.scheduleFlight;
+    },
+  };
+}
+
+test('Harmony inbox moves only the owning lead when remote worker follow-ups change', async t => {
+  const { app, worker, secondWorker, releasedWorker, hostA, hostB, reads, listReads, inWorking, workerPeer,
+    refreshWorkerSchedule } = await remoteWorkerInboxWorkspace(t);
+  const beforeLists = listReads.slice();
+  assert.deepEqual(inWorking(), []);
+  assert.equal(app.state.homeIndex.some(row => row.id === worker.id), false);
+  await refreshWorkerSchedule([releasedWorker.id]);
+  assert.deepEqual(inWorking(), []);
+  await refreshWorkerSchedule([worker.id, secondWorker.id, releasedWorker.id]);
+  assert.equal(workerPeer.schedules.get(worker.id).following, true);
+  assert.deepEqual(inWorking(), [hostA]);
+  await refreshWorkerSchedule([secondWorker.id, releasedWorker.id]);
+  assert.deepEqual(inWorking(), [hostA]);
+  await refreshWorkerSchedule([releasedWorker.id]);
+  assert.deepEqual(inWorking(), []);
+  assert.deepEqual(listReads, beforeLists);
+  assert.deepEqual(reads.filter(host => host === hostA), [hostA]);
+  assert.equal(reads.filter(host => host === hostB).length, 5);
+});
+
+test('Harmony inbox removes an already-displayed remote lead from Working after its last worker schedule stops', async t => {
+  const { app, hostA, inWorking, refreshWorkerSchedule } = await remoteWorkerInboxWorkspace(t, ['remote-worker']);
+  await app.home.load(hostA, true, false);
+  await app.home.peers.get(hostA).activityFlight;
+  assert.deepEqual(inWorking(), [hostA]);
+  await refreshWorkerSchedule([]);
+  assert.deepEqual(inWorking(), []);
+});
+
+test('Harmony inbox still places a worker on the same computer under its own lead', async t => {
+  const { localWorker, hostB, inWorking, refreshWorkerSchedule } = await remoteWorkerInboxWorkspace(t);
+  await refreshWorkerSchedule([localWorker.id]);
+  assert.deepEqual(inWorking(), [hostB]);
+});
+
 test('home devices sort online alphabetically with ordinal duplicate names and keep buddies account-wide across scopes', async t => {
   const roster = [
     { deviceId: 'mac-b', name: 'MacBook Pro', online: true, platform: 'darwin', remoteControlEnabled: true },

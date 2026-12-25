@@ -303,9 +303,11 @@ export class HomeDevices {
       const snapshot = await optional('maker:schedule:list-sidebar-index-runs', [{ compact: true }]);
       guard();
       if (!bindings && !snapshot) return;
+      const previous = peer.schedules;
       const next = scheduleIndex(bindings, snapshot);
-      if (next.size === peer.schedules.size && [...next].every(([id, info]) => sameScheduleInfo(peer.schedules.get(id), info))) return;
+      if (next.size === previous.size && [...next].every(([id, info]) => sameScheduleInfo(previous.get(id), info))) return;
       peer.schedules = next;
+      this.refreshRemoteScheduleLeads(peer, previous);
       await this.publish(peer);
     }).catch(async error => {
       if (this.peers.get(peer.id) === peer && ['ACCESS_REVOKED','REMOTE_DISABLED'].includes(error.code)) await this.app.forgetHost(peer.id);
@@ -317,6 +319,24 @@ export class HomeDevices {
       }
     });
   }
+  refreshRemoteScheduleLeads(peer, previous) {
+    const leads = new Map();
+    for (const row of peer.rows.values()) {
+      const remote = row.orcaRemoteLead;
+      if (row.status !== 'active' || !remote || remote.releasedAt != null || remote.leadDeviceId === peer.id ||
+          (previous.get(row.id)?.following === true) === (peer.schedules.get(row.id)?.following === true)) continue;
+      const leadPeer = this.peers.get(remote.leadDeviceId);
+      const lead = leadPeer?.rows.get(remote.leadSessionId);
+      if (!leadPeer?.loaded || lead?.orcaRole !== 'lead' || lead.status !== 'active' || isHiddenHomeRow(lead)) continue;
+      let ids = leads.get(leadPeer);
+      if (!ids) leads.set(leadPeer, ids = new Set());
+      ids.add(lead.id);
+    }
+    for (const [leadPeer, ids] of leads) {
+      for (const id of ids) this.publishRow(leadPeer, id);
+    }
+  }
+
   patchRow(peer, id, patch) {
     const row = peer.rows.get(id);
     if (row || patch.id === id) peer.rows.set(id, { ...row, ...patch });
