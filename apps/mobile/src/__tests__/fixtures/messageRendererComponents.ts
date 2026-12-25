@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import * as React from 'react';
 import { useTranslation } from 'react-i18next';
 import ts from 'typescript';
+import { isFirstHistoryDetailLoad } from '@cindy/maker-shared/message-window';
 import { i18n } from '@/i18n';
 import { logUnhandledRenderItem } from '@/session/assertNever';
 import { useFoldableExpandedState } from '@/session/expandedBlockMemory';
@@ -51,7 +52,8 @@ export function collaborationRenderer() {
     Bot: () => null, ChevronDown: () => null, ChevronRight: () => null,
     FoldableHeaderButton: Header, FoldBodyReveal: View, playHaptic: () => {}, logUnhandledRenderItem,
     CompanionEntering: ({ children }: { children?: React.ReactNode }) => React.createElement(React.Fragment, null, children),
-    localSendStartedAt: () => null,
+    localSendStartedAt: () => null, isFirstHistoryDetailLoad,
+    CompactActivityIndicator: () => React.createElement('progress'),
     MessageBubble: ({ item }: { item: { message: { body: string } } }) => React.createElement('span', null, item.message.body),
   };
   return { state, ...executeRenderer<Record<'RenderItemView' | 'SubagentCard' | 'OrcaCollabCard', React.ComponentType<any>>>(declarations
