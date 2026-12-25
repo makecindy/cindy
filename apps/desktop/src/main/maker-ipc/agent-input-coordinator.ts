@@ -32,11 +32,9 @@ import {
   bindTaskActionInput,
   combineInputGuards,
   hasTaskActionAuthorization,
-  isLocalTaskActionRestorableItem,
-  isPersistedLocalTaskActionAuth,
   LOCAL_TASK_ACTION_INPUT_AUTH,
-  localTaskActionAuthDigest,
   readPersistedLocalTaskActionAuth,
+  restoreLocalTaskActionAuth,
   taskActionRevocationCode,
   taskActionInputGuard,
   TASK_ACTION_INPUT_GUARD,
@@ -405,6 +403,7 @@ export interface AgentInputSendOpts {
   readonly [AUTO_REVIEW_INTERRUPTED_CONTINUATION]?: true;
   retryUserClientId?: string;
   userInitiatedRecovery?: boolean;
+  deviceLinkRecovery?: true;
   cleanSafetyRebuild?: true | { retryClientId?: string; refusedTurnClientId?: string };
   toolsDisabled?: boolean;
   readonly [AUTO_REVIEW_SOURCE_CONTENT]?: string;
@@ -1543,7 +1542,7 @@ export class AgentInputCoordinator {
   private readonly restoredUnconfirmedBatch = new WeakSet<AgentInputQueuedMessage>();
   private readonly restoredQueueItems = new WeakSet<AgentInputQueuedMessage>();
   private readonly queuedRemoteCompatRefusals = new WeakSet<AgentInputQueuedMessage>();
-  private readonly manualUiInputs = new WeakSet<AgentInputQueuedMessage>();
+  private readonly manualUiInputs = new WeakMap<AgentInputQueuedMessage, 'local' | 'device-link'>();
   private readonly priorityInputs = new WeakSet<AgentInputQueuedMessage>();
   private readonly ownerManualCompanionFailoverItems = new WeakSet<AgentInputQueuedMessage>();
   private readonly localSessionReconnectTargets = new WeakMap<AgentInputQueuedMessage, Session>();
@@ -2095,13 +2094,8 @@ export class AgentInputCoordinator {
       try {
         for (const entry of restored as SnapshotQueueItem[]) {
           if (entry.unsentGeneration) continue;
-          const { localTaskActionAuth } = entry;
-          if (
-            localTaskActionAuth
-            && isPersistedLocalTaskActionAuth(localTaskActionAuth)
-            && isLocalTaskActionRestorableItem(entry)
-            && localTaskActionAuth.textDigest === localTaskActionAuthDigest(sessionId, entry, localTaskActionAuth)
-          ) {
+          const localTaskActionAuth = restoreLocalTaskActionAuth(sessionId, entry, entry.localTaskActionAuth);
+          if (localTaskActionAuth) {
             const restoredGuard = this.deps.restoreLocalTaskActionGuard(
               sessionId,
               entry,
@@ -2575,7 +2569,7 @@ export class AgentInputCoordinator {
     this.deps.assertNewInputAccepted?.();
     item = stampHostAcceptedAt(item, state.clearBoundaryMs);
     if (opts?.manualUiSend && isManualUiOrigin(item.origin) && !item.autoResume && !item.originalSyntheticTrigger) {
-      this.manualUiInputs.add(item);
+      this.manualUiInputs.set(item, getDeviceLinkInvokeContext() ? 'device-link' : 'local');
     }
     if (sharedReconnectTarget && !item.autoResume && !item.originalSyntheticTrigger) {
       this.localSessionReconnectTargets.set(item, sharedReconnectTarget);
@@ -4183,6 +4177,7 @@ export class AgentInputCoordinator {
       return { projection: this.getProjection(sessionId), outcome: 'superseded' };
     }
     const automatic = Boolean(opts?.auto || usageWait || networkWait);
+    const retryOrigin = getDeviceLinkInvokeContext() ? 'device-link' : 'local';
     const claudeInvalidImage = recovery.kind === 'active-turn' && !recovery.item.createOpts.remoteHostId
       && this.deps.getAgentKind(sessionId) === 'claude-code'
       && isClaudeInvalidImageError({ message: state.error });
@@ -4546,7 +4541,7 @@ export class AgentInputCoordinator {
       if (isSafetyRefusalRetry) {
         this.safetyRefusalRetryMeta.set(head, deriveSafetyRefusalRetryIds(head));
       }
-      if (!automatic && isManualUiOrigin(head.origin)) this.manualUiInputs.add(head);
+      if (!automatic && isManualUiOrigin(head.origin)) this.manualUiInputs.set(head, retryOrigin);
     }
     if (waitingQueueHead && networkWait?.remoteRun) {
       const head = retryRow!;
@@ -4648,7 +4643,7 @@ export class AgentInputCoordinator {
       }
       if (quotaOrigin) this.quotaScheduleOrigins.set(item, quotaOrigin);
       if (!automatic && isSchedulerManagedInput(item)) item.origin = undefined;
-      if (!automatic && isManualUiOrigin(item.origin)) this.manualUiInputs.add(item);
+      if (!automatic && isManualUiOrigin(item.origin)) this.manualUiInputs.set(item, retryOrigin);
       if (opts?.beforeDelivery) for (const replayItem of [item, ...replayFollowers]) bindTaskActionInput(sessionId, replayItem, opts.beforeDelivery);
       if ((usageWait || networkWait) && state.queuePausedByRestore) this.restorePauseBypassItems.add(item);
       if (retryingByokRevocation) this.byokManualRetryRecoveries.set(item, recovery);
@@ -5039,8 +5034,9 @@ export class AgentInputCoordinator {
       const refreshWait = this.botCapabilityRefreshWaits.get(current);
       if (refreshWait) this.botCapabilityRefreshWaits.set(replacement, refreshWait);
       if (this.restoredQueueItems.has(current)) this.restoredQueueItems.add(replacement);
-      if (this.manualUiInputs.has(current) && isManualUiOrigin(replacement.origin) && !syntheticTriggerKind(replacement.text)) {
-        this.manualUiInputs.add(replacement);
+      const manualOrigin = this.manualUiInputs.get(current);
+      if (manualOrigin && isManualUiOrigin(replacement.origin) && !syntheticTriggerKind(replacement.text)) {
+        this.manualUiInputs.set(replacement, manualOrigin);
       }
       if (this.ownerManualCompanionFailoverItems.has(current) && !replacement.sharedTaskAuthor) {
         this.ownerManualCompanionFailoverItems.add(replacement);
@@ -7601,6 +7597,7 @@ export class AgentInputCoordinator {
         } } : {}),
         ...(head.supersedesUserClientId ? { retryUserClientId: head.supersedesUserClientId } : {}),
         ...(this.manualUiInputs.has(head) && !head.autoResume ? { userInitiatedRecovery: true } : {}),
+        ...(this.manualUiInputs.get(head) === 'device-link' ? { deviceLinkRecovery: true as const } : {}),
         ...(safetyRebuildMeta ? { cleanSafetyRebuild: safetyRebuildMeta } : {}),
         [TELEGRAM_QUESTION_ORIGIN]: telegramQuestionAnswerOrigin(head),
         [HOST_WAKE_ROUTE]: items.length === 1 ? hostWakeRouteOf(head) : undefined,
