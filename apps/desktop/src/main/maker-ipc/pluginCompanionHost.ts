@@ -286,15 +286,16 @@ export function createPluginCompanionHost(deps: PluginCompanionHostDeps) {
 
     projects(companionId, guard) {
       return readCompanionProjects(guard, () => isLocal(companionId, guard), async () => {
-        const [{ botLinkedProjectAccess }, { loadSidebarSettingsSnapshot }] = await Promise.all([
+        const [{ botLinkedProjectAccess }, { inspectSidebarHiddenProjectKeys }] = await Promise.all([
           import('./botLinkedProjects.js'),
-          import('../sidebarSettingsStore.js'),
+          import('../sidebarSettingsStoreCore.js'),
         ]);
         guard();
         const access = await botLinkedProjectAccess(companionId);
         guard();
         const options = await access.read();
-        const hiddenKeys = loadSidebarSettingsSnapshot().hiddenProjectKeys;
+        const hiddenKeys = inspectSidebarHiddenProjectKeys();
+        if (!hiddenKeys) throw Object.assign(new Error('Sidebar settings are unavailable'), { code: 'PRECONDITION_FAILED' });
         return { options, hiddenKeys };
       });
     },
