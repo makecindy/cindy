@@ -19684,6 +19684,7 @@
       "byokModelRelayRevoked": "企业 BYOK 模型调用之授权已失效。请察尚有调用之权，而后再试。",
       "byokPluginBindingRemoved": "管理员已停用此模型之法器引擎。另择模型以继续。",
       "acpModelNotOffered": "上次启动，法器引擎未备所选模型。",
+      "piModelUnavailable": "所选模型今不在 Pi 之模型目录中。请另择模型后再试。",
       "turnPolicyUnsupported": "此引擎不能逐条核权。请易用他者（如 Codex），再于原处发讯。",
       "chooseAnotherModel": "另择模型",
       "imageOmitted": "图「{{name}}」损，故略之。文已存，若需可另传图。",

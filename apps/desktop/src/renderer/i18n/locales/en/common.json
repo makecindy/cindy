@@ -19799,6 +19799,7 @@
       "byokModelRelayRevoked": "Authorization to use enterprise BYOK models is no longer valid. Check that you still have access, then try again.",
       "byokPluginBindingRemoved": "Your administrator disabled this plugin engine for the model. Choose another model to continue.",
       "acpModelNotOffered": "The plugin engine didn’t offer the selected model at startup.",
+      "piModelUnavailable": "The selected model isn’t in Pi’s model catalog right now. Choose another model and try again.",
       "turnPolicyUnsupported": "This engine cannot confirm permissions for each message as this chat requires. Choose another engine, such as Codex, then resend from the original chat.",
       "chooseAnotherModel": "Choose another model",
       "imageOmitted": "Skipped “{{name}}” because the image is damaged. Your text was kept. Send a replacement image if needed.",

@@ -19962,6 +19962,7 @@
       "byokModelRelayRevoked": "A autorização para utilizar os modelos BYOK da empresa deixou de ser válida. Verifique se ainda tem acesso e tente novamente.",
       "byokPluginBindingRemoved": "O administrador desativou este motor de plugin para o modelo. Escolhe outro modelo para continuar.",
       "acpModelNotOffered": "O motor do plugin não disponibilizou o modelo selecionado ao iniciar.",
+      "piModelUnavailable": "O modelo selecionado não está atualmente no catálogo de modelos do Pi. Escolha outro modelo e tente novamente.",
       "turnPolicyUnsupported": "Este motor não permite confirmar as permissões de cada mensagem como a conversa exige. Escolha outro, como o Codex, e reenvie a mensagem na conversa original.",
       "chooseAnotherModel": "Escolher outro modelo",
       "imageOmitted": "A imagem «{{name}}» foi ignorada por estar danificada. O texto foi mantido. Envie outra imagem se necessário.",

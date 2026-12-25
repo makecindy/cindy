@@ -19962,6 +19962,7 @@
       "byokModelRelayRevoked": "A autorização para usar os modelos BYOK da empresa não é mais válida. Verifique se você ainda tem acesso e tente novamente.",
       "byokPluginBindingRemoved": "O administrador desativou este mecanismo de plugin para o modelo. Escolha outro modelo para continuar.",
       "acpModelNotOffered": "O mecanismo do plugin não oferecia o modelo selecionado na inicialização.",
+      "piModelUnavailable": "O modelo selecionado não está no catálogo de modelos do Pi no momento. Escolha outro modelo e tente novamente.",
       "turnPolicyUnsupported": "Este mecanismo não permite confirmar as permissões de cada mensagem como o chat exige. Escolha outro, como o Codex, e reenvie a mensagem no chat original.",
       "chooseAnotherModel": "Escolher outro modelo",
       "imageOmitted": "A imagem “{{name}}” foi ignorada porque está danificada. Seu texto foi mantido. Envie outra imagem se necessário.",
