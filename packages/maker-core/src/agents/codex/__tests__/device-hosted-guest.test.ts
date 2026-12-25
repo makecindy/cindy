@@ -136,6 +136,7 @@ interface Fixture {
   mcpProviders?: AgentDeps['mcpProviders'];
   makerMemoryEnabled?: boolean;
   controllerManagedSkills?: boolean;
+  manualStart?: boolean;
 }
 
 const FEATURE_PAGES: Record<string, { data: Array<{ name: string; stage: string; enabled: boolean }>; nextCursor: string | null }> = {
@@ -347,7 +348,7 @@ async function startHosted(fixture: Fixture) {
     ...(fixture.linkActivity ? { linkActivity: fixture.linkActivity } : {}),
     ...(fixture.controllerManagedSkills ? { controllerManagedSkills: { claudePluginRoots: [] } } : {}),
   };
-  const started = agent.startSession({
+  const started = fixture.manualStart ? Promise.resolve(null as never) : agent.startSession({
     sessionId: 'hosted-session',
     model: fixture.guestProvider?.modelIds[0] ?? 'gpt-5.5',
     ...(fixture.guest ? { providerId: fixture.providerId ?? SHARED_PROVIDER.providerId } : {}),
@@ -450,6 +451,70 @@ describe('Codex device-hosted guest sessions', () => {
       await second.close().catch(() => undefined);
       await first.close().catch(() => undefined);
     }
+  });
+
+  it('does not hand an in-flight guest host to a caller with a different lease', async () => {
+    const tokens = { accessToken: 'fixture-guest-token', chatgptAccountId: 'fixture-guest-account' };
+    const configDir = await makeTempDir('maker-core-split-account-');
+    const makeLease = (): NativeSubscriptionAccount => ({
+      id: 'leased-account', configDir, sharedProviderId: 'openai-sub-test', assertCurrent() {},
+      readState: async () => ({ authenticated: true }),
+      readCodexTokens: async () => tokens,
+    });
+    const leaseA = makeLease();
+    const leaseB = makeLease();
+    let markFirstPrepareStarted!: () => void;
+    const firstPrepareStarted = new Promise<void>((resolve) => { markFirstPrepareStarted = resolve; });
+    let releaseFirstPrepare!: () => void;
+    const firstPrepareGate = new Promise<void>((resolve) => { releaseFirstPrepare = resolve; });
+    let prepareGeneration = 0;
+    const prepare = vi.fn<NonNullable<AgentDeps['prepareCodexExtraSpawnConfig']>>(async () => {
+      prepareGeneration += 1;
+      const generation = prepareGeneration;
+      const config = {
+        extraArgs: ['-c', `fixture_generation=${generation}`],
+        extraEnv: {},
+        codexProxyActive: true,
+      };
+      if (generation === 1) {
+        markFirstPrepareStarted();
+        await firstPrepareGate;
+      }
+      return config;
+    });
+    const fixture = await startHosted({
+      guest: true, guestHome: true, providerId: 'openai',
+      guestProvider: { ...SHARED_PROVIDER, providerId: 'openai' },
+      subscriptionAccount: leaseA,
+      createCodexAuthTokenReader: () => { throw new Error('unexpected owner account lookup'); },
+      prepareCodexExtraSpawnConfig: prepare,
+      manualStart: true,
+    });
+    const agentAny = fixture.agent as unknown as {
+      getHost(remoteHostId: string | undefined, credentialMode: string | undefined, opts: Record<string, unknown>): Promise<object>;
+    };
+    const guestOptions = {
+      keyOverride: 'local-guest:hosted-session',
+      historyHome: path.join(fixture.guestHome!, 'codex'),
+      sqliteHome: path.join(fixture.guestHome!, 'codex'),
+      deviceHostedGuestProviderId: 'openai-sub-test',
+      deviceHostedGuestSessionId: 'hosted-session',
+      deviceHostedGuestModelIds: ['gpt-5.5'],
+    };
+    const first = agentAny.getHost(undefined, 'oauth-bearer', {
+      ...guestOptions,
+      nativeSubscriptionAccount: leaseA,
+    });
+    await firstPrepareStarted;
+    const second = agentAny.getHost(undefined, 'oauth-bearer', {
+      ...guestOptions,
+      nativeSubscriptionAccount: leaseB,
+    });
+    for (let i = 0; i < 5; i += 1) await Promise.resolve();
+    releaseFirstPrepare();
+    const [firstHost, secondHost] = await Promise.all([first, second]);
+    expect(prepare).toHaveBeenCalledTimes(2);
+    expect(secondHost).not.toBe(firstHost);
   });
 
   it.each([

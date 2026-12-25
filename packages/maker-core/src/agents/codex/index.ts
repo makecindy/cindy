@@ -2895,7 +2895,7 @@ export class CodexAgent extends BaseAgent {
 
       const existing = this.hosts.get(key);
       if (existing) {
-        if (opts.deviceHostedGuestProviderId && opts.nativeSubscriptionAccount
+        if (opts.deviceHostedGuestProviderId
           && this.hostGuestLeaseAccounts.get(key) !== opts.nativeSubscriptionAccount) {
           await this.retireHostKey(key, 'Codex guest lease changed', {
             failIfActive: false,
@@ -2944,6 +2944,11 @@ assertRouteCurrent();
 
       const inflight = this.hostPromises.get(key);
       if (inflight) {
+        if (opts.deviceHostedGuestProviderId
+          && inflight.nativeSubscriptionAccount !== opts.nativeSubscriptionAccount) {
+          await inflight.promise.catch(() => undefined);
+          continue;
+        }
         if (opts.reuseExistingUtilityHost) {
           await inflight.promise;
           continue;
