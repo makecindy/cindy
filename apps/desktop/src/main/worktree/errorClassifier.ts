@@ -144,15 +144,6 @@ export function classifyError(input: ClassifyInput): WorktreeError {
     };
   }
 
-  if (/(?:unable to read sha1 file|unable to read tree|fatal:\s*bad object|missing blob|object\s+[0-9a-f]+\s+is\s+(?:missing|corrupt)|did not return object|failed to read object)/i.test(stderr)) {
-    return {
-      kind: 'unknown',
-      message: 'Git 对象读取失败或缺失',
-      hint: '请检查仓库完整性或部分克隆远端连接后重试',
-      rawStderr: summarize(stderr),
-    };
-  }
-
   if (
     errno?.code === 'EACCES' ||
     errno?.code === 'EPERM' ||
@@ -168,12 +159,21 @@ export function classifyError(input: ClassifyInput): WorktreeError {
 
   if (
     /^error: unable to read sha1 file of .+ \((?:[0-9a-f]{40}|[0-9a-f]{64})\)$/im.test(stderr) ||
-    /^fatal: could not fetch (?:[0-9a-f]{40}|[0-9a-f]{64}) from promisor remote$/im.test(stderr)
+    /^fatal: could not fetch (?:[0-9a-f]{40}|[0-9a-f]{64}) from promisor remote\r?$/im.test(stderr)
   ) {
     return {
       kind: 'unknown',
       message: 'Git 无法读取检出所需的对象，请先补全本地仓库再重试',
       hint: '如果使用了部分克隆，请确认目标分支的文件内容已下载到本地',
+    };
+  }
+
+  if (/(?:unable to read sha1 file|unable to read tree|fatal:\s*bad object|missing blob|object\s+[0-9a-f]+\s+is\s+(?:missing|corrupt)|did not return object|failed to read object)/i.test(stderr)) {
+    return {
+      kind: 'unknown',
+      message: 'Git 对象读取失败或缺失',
+      hint: '请检查仓库完整性或部分克隆远端连接后重试',
+      rawStderr: summarize(stderr),
     };
   }
 

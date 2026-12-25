@@ -92,7 +92,11 @@ describe('classifyError', () => {
 
   it('does not infer missing objects from a lazy fetch warning alone', () => {
     const stderr = 'warning: lazy fetching disabled; some objects may not be available\nfatal: invalid reference';
-    expect(classifyError({ stderr })).toEqual({ kind: 'unknown', message: '操作失败', rawStderr: stderr });
+    expect(classifyError({ stderr })).toEqual({
+      kind: 'unknown',
+      message: '操作失败',
+      rawStderr: sanitizeWorktreeErrorSummary(stderr),
+    });
   });
 
   it('keeps the permission error when access to a promisor remote is denied', () => {
