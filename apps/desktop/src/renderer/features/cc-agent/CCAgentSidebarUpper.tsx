@@ -1354,8 +1354,9 @@ function ExpandedView({
       void markScheduleRunsReadAndSync(successUnreadRunIds, deviceId || undefined);
     },
   );
+  const { mode: taskListMode } = useTaskListMode();
   const { displayRunningSessionIds } = useSessionDisplayRunningState(
-    sessions,
+    taskListMode === 'inbox' ? allSessionsForAttention : sessions,
     runningSessionIds,
   );
   const collapsedAttentionToneFor = (targetSessions: readonly Session[]) =>
@@ -1590,7 +1591,6 @@ function ExpandedView({
       : tasks.filter((session) => matchesPluginSessionSource(session, filter.pluginSources));
   }, [sidebarSessions, hideAutomations, hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, filter.pluginSources, tasksHideAttentionSignals]);
   const deviceView = useSidebarDeviceView();
-  const { mode: taskListMode } = useTaskListMode();
   const deviceLampSessions = useMemo(() => {
     if (deviceView !== 'devices' || taskListMode === 'inbox') return EMPTY_DEVICE_LAMP_SESSIONS;
     if (selectedMachineId === MACHINE_ALL) return activityFilteredSessions;

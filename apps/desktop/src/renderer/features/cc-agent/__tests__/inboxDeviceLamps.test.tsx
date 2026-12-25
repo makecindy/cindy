@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { useContext } from 'react';
-import { cleanup, render } from '@testing-library/react';
+import { cleanup, render, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Session } from '@/lib/ccAgent.types';
@@ -15,6 +15,7 @@ const state = vi.hoisted(() => ({
   filter: {} as Record<string, unknown>, inbox: {} as Record<string, unknown>,
   lamps: null as null | ReadonlyMap<string, { dotTone: string | null }>,
   rows: [] as string[],
+  workers: [] as unknown[],
 }));
 
 vi.mock('react-i18next', async (original) => ({
@@ -111,12 +112,15 @@ function mount() {
   return { local: tone('local'), remote: tone('dev-r') };
 }
 
-function stub(): unknown {
+function stub(path = ''): unknown {
   const cache = new Map<PropertyKey, unknown>();
   return new Proxy(function () {}, {
     get: (_target, key) => {
       if (key === 'then') return undefined;
-      if (!cache.has(key)) cache.set(key, stub());
+      if (path === 'localDb.orcaWorkflows' && key === 'listWorkersByLeads') {
+        return async (ids: string[]) => Object.fromEntries(ids.map((id) => [id, state.workers]));
+      }
+      if (!cache.has(key)) cache.set(key, stub(path ? `${path}.${String(key)}` : String(key)));
       return cache.get(key);
     },
     apply: (_target, _self, args) => typeof args.at(-1) === 'function' ? () => {} : new Promise(() => {}),
@@ -130,7 +134,7 @@ beforeEach(() => {
   }) });
   Object.assign(state, {
     local: [row('l-a')], remote: [row('r-a', { deviceLinkDeviceId: 'dev-r' })],
-    notifications: new Set(['l-a', 'r-a']), running: new Set<string>(), mode: 'inbox', selection: 'all', filter: {}, inbox: {}, lamps: null, rows: [],
+    notifications: new Set(['l-a', 'r-a']), running: new Set<string>(), mode: 'inbox', selection: 'all', filter: {}, inbox: {}, lamps: null, rows: [], workers: [],
   });
 });
 afterEach(cleanup);
@@ -205,5 +209,17 @@ describe('inbox device lamps', () => {
     state.running = new Set(['l-a']);
     expect(mount().local).toBeNull();
     expect(state.lamps?.get('local')).toMatchObject({ running: true });
+  });
+
+  it('lights the running lamp of a local lead while the hidden task status filter is archived', async () => {
+    state.local = [row('lead-a', { orcaRole: 'lead' })];
+    state.remote = [];
+    state.notifications = new Set();
+    state.running = new Set(['worker-a']);
+    state.filter = { status: 'archived' };
+    state.workers = [{ id: 'worker-a', sessionId: 'worker-a', status: 'running', role: 'developer' }];
+    render(<MemoryRouter initialEntries={['/cc-agent']}><CCAgentSidebarUpper /></MemoryRouter>);
+    expect(state.lamps).not.toBeNull();
+    await waitFor(() => expect(state.lamps?.get('local')).toMatchObject({ running: true }));
   });
 });
