@@ -29272,7 +29272,8 @@
     "saveFailed": "设置未保存，请重新操作。",
     "archivedNotice": "已自动归档 {{count}} 个闲置任务",
     "undo": "撤销",
-    "undoFailed": "未能撤销，请在已归档任务中恢复。"
+    "undoFailed": "未能撤销，请在已归档任务中恢复。",
+    "undoPartial": "已恢复 {{restored}} / {{total}} 个任务，其余请在已归档任务中查看。"
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",
