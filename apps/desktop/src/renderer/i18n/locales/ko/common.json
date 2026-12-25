@@ -20,6 +20,15 @@
     "unavailable": "설정 도우미를 열 수 없음",
     "manual": "관리자가 같은 버전의 Cindy 백그라운드 서비스를 /opt/cindy-host 에 설치했는지, 터미널을 사용할 수 있는지 확인하세요. 검증된 설치 폴더에서 {{command}} 명령을 실행할 수도 있습니다."
   },
+  "hostClient": {
+    "remoteTarget": {
+      "device": "백그라운드 서비스 모드에서는 다른 컴퓨터에서 실행하기를 아직 지원하지 않습니다",
+      "share": "백그라운드 서비스 모드에서는 공유 모델을 아직 지원하지 않습니다",
+      "shareCrossRegion": "백그라운드 서비스 모드에서는 다른 지역의 공유 모델을 아직 지원하지 않습니다",
+      "ssh": "백그라운드 서비스 모드에서는 SSH 원격 프로젝트를 아직 지원하지 않습니다"
+    },
+    "providerGroup": "백그라운드 서비스 모드에서는 컴퓨터 그룹을 아직 지원하지 않습니다"
+  },
   "profileHandover": {
     "SERVICE_CONNECTED": "이 컴퓨터의 Cindy 백그라운드 서비스에 연결했습니다",
     "SERVICE_HISTORY": "이제 데스크톱과 원격 기기에서 같은 작업을 사용합니다. 데스크톱 앱을 종료해도 백그라운드 작업은 계속됩니다. 이전 기록은 따로 보관됩니다. 보려면 부팅 서비스를 비활성화하고 Cindy를 다시 여세요.",
@@ -3516,6 +3525,10 @@
       "storage": {
         "dialogueDirectoryTitle": "대화 작업 공간",
         "dialogueDirectoryDescription": "새 작업에만 적용됩니다. 기존 파일은 원래 위치에 유지됩니다.",
+        "engineRoot": "Claude Code 및 Codex 다운로드 폴더",
+        "engineRootHint": "다시 시작하면 적용됩니다. 기존 파일은 이동하지 않습니다.",
+        "engineRootUnavailable": "엔진 또는 폴더를 확인할 수 없습니다. 드라이브를 다시 연결하거나 설정 → 정보에서 폴더를 변경한 후 앱을 다시 시작하세요.",
+        "engineRootError": "이 폴더를 사용할 수 없습니다. 쓰기 가능한 빈 폴더를 선택하세요.",
         "projectsRootTitle": "새 프로젝트 저장 위치",
         "projectsRootInferred": "추천",
         "projectsRootDefault": "기본",
@@ -12061,7 +12074,14 @@
         "saveFailed": "저장하지 못했습니다. 연결이 변경되었을 수 있습니다. 현재 목록에서 다시 선택하세요.",
         "keepThis": "이 연결 유지",
         "keepThese": "이 연결들 유지"
-      }
+      },
+      "oauthNotAuthorized": "미승인",
+      "oauthNeedsRelogin": "다시 로그인 필요",
+      "oauthAuthorize": "승인",
+      "oauthRelogin": "다시 로그인",
+      "oauthDisconnect": "연결 해제",
+      "oauthDisconnected": "OAuth 승인이 해제되었습니다",
+      "oauthActionFailed": "OAuth 승인에 실패했습니다. 다시 시도하세요."
     },
     "remotePermission": {
       "label": "권한 모드",
@@ -27703,7 +27723,11 @@
     "customMcp": "사용자 지정 MCP",
     "sourceLabel": "출처",
     "signatureLabel": "서명",
-    "fullscreen": "전체 화면"
+    "fullscreen": "전체 화면",
+    "unauthorized": "MCP 서버에 승인이 필요합니다(HTTP 401). 설정에서 승인하세요.",
+    "httpClientError": "MCP 서버가 요청을 거부했습니다. URL과 설정을 확인하세요.",
+    "httpServerError": "MCP 서버가 서버 오류를 반환했습니다. 잠시 후 다시 시도하세요.",
+    "networkError": "MCP 서버에 연결할 수 없습니다. 연결을 확인하고 다시 시도하세요."
   },
   "richAnswer": {
     "rejection": {

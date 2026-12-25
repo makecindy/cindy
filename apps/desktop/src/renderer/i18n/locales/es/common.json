@@ -20,6 +20,15 @@
     "unavailable": "No se pudo abrir el asistente",
     "manual": "Verifica que haya una terminal disponible y que un administrador haya instalado la misma versión del servicio en segundo plano de Cindy en /opt/cindy-host. También puedes ejecutar {{command}} en la carpeta de instalación verificada."
   },
+  "hostClient": {
+    "remoteTarget": {
+      "device": "Aún no disponible en el modo de servicio en segundo plano: ejecutar en otro equipo",
+      "share": "Aún no disponible en el modo de servicio en segundo plano: modelos compartidos",
+      "shareCrossRegion": "Aún no disponible en el modo de servicio en segundo plano: modelos compartidos de otra región",
+      "ssh": "Aún no disponible en el modo de servicio en segundo plano: proyectos remotos SSH"
+    },
+    "providerGroup": "Aún no disponible en el modo de servicio en segundo plano: grupos de equipos"
+  },
   "profileHandover": {
     "SERVICE_CONNECTED": "Conexión establecida con el servicio local de Cindy",
     "SERVICE_HISTORY": "La aplicación de escritorio y los dispositivos remotos comparten las tareas. Las tareas en segundo plano continúan al cerrar la aplicación. Tu historial anterior se guarda por separado. Para verlo, desactiva el servicio de arranque y vuelve a abrir Cindy.",
@@ -3602,6 +3611,10 @@
       "storage": {
         "dialogueDirectoryTitle": "Espacio de conversación",
         "dialogueDirectoryDescription": "Solo para nuevas tareas. Los archivos existentes permanecen donde están.",
+        "engineRoot": "Carpeta de descarga de Claude Code y Codex",
+        "engineRootHint": "Los cambios se aplican al reiniciar. Los archivos existentes no se mueven.",
+        "engineRootUnavailable": "No se puede verificar el motor o su carpeta. Vuelve a conectar la unidad o cambia la carpeta en Ajustes → Acerca de y reinicia la aplicación.",
+        "engineRootError": "No se puede usar esta carpeta. Elige una carpeta vacía con permiso de escritura.",
         "projectsRootTitle": "Ubicación de nuevos proyectos",
         "projectsRootInferred": "Sugerida",
         "projectsRootDefault": "Predeterminada",
@@ -12233,7 +12246,14 @@
         "saveFailed": "No se pudo guardar. Las conexiones pueden haber cambiado. Elige de nuevo en la lista actual.",
         "keepThis": "Conservar esta conexión",
         "keepThese": "Conservar estas conexiones"
-      }
+      },
+      "oauthNotAuthorized": "No autorizado",
+      "oauthNeedsRelogin": "Hay que volver a iniciar sesión",
+      "oauthAuthorize": "Autorizar",
+      "oauthRelogin": "Volver a iniciar sesión",
+      "oauthDisconnect": "Desconectar",
+      "oauthDisconnected": "Se eliminó la autorización OAuth",
+      "oauthActionFailed": "Falló la autorización OAuth. Inténtalo de nuevo."
     },
     "remotePermission": {
       "label": "Modo de permisos",
@@ -28172,7 +28192,11 @@
     "customMcp": "MCP personalizado",
     "sourceLabel": "Fuente",
     "signatureLabel": "Firma",
-    "fullscreen": "Pantalla completa"
+    "fullscreen": "Pantalla completa",
+    "unauthorized": "El servidor MCP requiere autorización (HTTP 401). Autorízalo en Ajustes.",
+    "httpClientError": "El servidor MCP rechazó la solicitud. Revisa su URL y configuración.",
+    "httpServerError": "El servidor MCP devolvió un error del servidor. Inténtalo de nuevo más tarde.",
+    "networkError": "No se pudo conectar con el servidor MCP. Revisa la conexión e inténtalo de nuevo."
   },
   "richAnswer": {
     "rejection": {

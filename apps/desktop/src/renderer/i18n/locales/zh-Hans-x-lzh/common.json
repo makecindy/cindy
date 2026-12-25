@@ -20,6 +20,15 @@
     "unavailable": "设置助手未能开启",
     "manual": "请核管理员已装同版 Cindy 后台服务于 /opt/cindy-host，且终端可用。亦可于已核之安装目录运行 {{command}}。"
   },
+  "hostClient": {
+    "remoteTarget": {
+      "device": "后台服务之时，暂不可于他机运行",
+      "share": "后台服务之时，暂不可用共享之模型",
+      "shareCrossRegion": "后台服务之时，暂不可用跨区共享之模型",
+      "ssh": "后台服务之时，暂不可用 SSH 远程项目"
+    },
+    "providerGroup": "后台服务之时，暂不可用电脑组"
+  },
   "profileHandover": {
     "SERVICE_CONNECTED": "已接本机 Cindy 后台",
     "SERVICE_HISTORY": "桌面与远端共用诸务。虽退桌面，后台仍行。旧录另存，停用开机服务，重启 Cindy 即可阅之。",
@@ -3516,6 +3525,10 @@
       "storage": {
         "dialogueDirectoryTitle": "言谈工作区",
         "dialogueDirectoryDescription": "仅用于新开差事，旧卷仍居原处。",
+        "engineRoot": "Claude Code 与 Codex 下载之所",
+        "engineRootHint": "重启乃效，旧档不移。",
+        "engineRootUnavailable": "引擎或其目录未能核验。请重接磁盘，或于「设置 → 关于」易其目录，再启应用。",
+        "engineRootError": "此处不可用，请择可写之空目录。",
         "projectsRootTitle": "新案存放处",
         "projectsRootInferred": "荐",
         "projectsRootDefault": "常例",
@@ -12061,7 +12074,14 @@
         "saveFailed": "未能存之，连接或已变更。请依今之清单重择。",
         "keepThis": "留此连接",
         "keepThese": "留此诸连接"
-      }
+      },
+      "oauthNotAuthorized": "未授权",
+      "oauthNeedsRelogin": "须复登入",
+      "oauthAuthorize": "授权",
+      "oauthRelogin": "复登入",
+      "oauthDisconnect": "断之",
+      "oauthDisconnected": "已断 OAuth 授权",
+      "oauthActionFailed": "OAuth 授权未成，请再试。"
     },
     "remotePermission": {
       "label": "权柄之式",
@@ -27703,7 +27723,11 @@
     "customMcp": "自定 MCP",
     "sourceLabel": "来源",
     "signatureLabel": "签名",
-    "fullscreen": "满屏"
+    "fullscreen": "满屏",
+    "unauthorized": "MCP 服务器须授权（HTTP 401）。请于设置中授之。",
+    "httpClientError": "MCP 服务器拒其请，请核其址与设置。",
+    "httpServerError": "MCP 服务器返服务器之谬，请稍后再试。",
+    "networkError": "未能达 MCP 服务器，请核其网而后试。"
   },
   "richAnswer": {
     "rejection": {

@@ -20,6 +20,15 @@
     "unavailable": "設定アシスタントを開けません",
     "manual": "管理者が同一バージョンの Cindy バックグラウンドサービスを /opt/cindy-host にインストール済みで、ターミナルを利用できることを確認してください。検証済みのインストール先で {{command}} を実行することもできます。"
   },
+  "hostClient": {
+    "remoteTarget": {
+      "device": "バックグラウンドサービスモードでは、他のコンピュータでの実行はまだ使えません",
+      "share": "バックグラウンドサービスモードでは、共有モデルはまだ使えません",
+      "shareCrossRegion": "バックグラウンドサービスモードでは、他リージョンの共有モデルはまだ使えません",
+      "ssh": "バックグラウンドサービスモードでは、SSH リモートプロジェクトはまだ使えません"
+    },
+    "providerGroup": "バックグラウンドサービスモードでは、コンピュータグループはまだ使えません"
+  },
   "profileHandover": {
     "SERVICE_CONNECTED": "このコンピューターの Cindy バックグラウンドサービスに接続しました",
     "SERVICE_HISTORY": "デスクトップとリモート端末で同じタスクを利用できます。デスクトップを終了してもバックグラウンドタスクは続行されます。以前の履歴は別に保存されています。確認するには起動時のサービスを無効にして Cindy を開き直してください。",
@@ -3516,6 +3525,10 @@
       "storage": {
         "dialogueDirectoryTitle": "チャットワークスペース",
         "dialogueDirectoryDescription": "新しいタスクにのみ適用されます。既存のファイルの場所は変わりません。",
+        "engineRoot": "Claude Code と Codex のダウンロード先",
+        "engineRootHint": "再起動後に反映されます。既存のファイルは移動しません。",
+        "engineRootUnavailable": "エンジンまたはフォルダーを確認できません。ドライブを再接続するか、「設定 → このアプリについて」でフォルダーを変更し、アプリを再起動してください。",
+        "engineRootError": "このフォルダは使えません。書き込み可能な空のフォルダを選択してください。",
         "projectsRootTitle": "新規プロジェクトの保存先",
         "projectsRootInferred": "推奨",
         "projectsRootDefault": "既定",
@@ -12061,7 +12074,14 @@
         "saveFailed": "保存できませんでした。接続が変更された可能性があります。現在の一覧から選び直してください。",
         "keepThis": "この接続を残す",
         "keepThese": "これらの接続を残す"
-      }
+      },
+      "oauthNotAuthorized": "未認可",
+      "oauthNeedsRelogin": "再ログインが必要",
+      "oauthAuthorize": "認可する",
+      "oauthRelogin": "再ログイン",
+      "oauthDisconnect": "切断",
+      "oauthDisconnected": "OAuth の認可を解除しました",
+      "oauthActionFailed": "OAuth 認可に失敗しました。再試行してください。"
     },
     "remotePermission": {
       "label": "権限モード",
@@ -27703,7 +27723,11 @@
     "customMcp": "カスタム MCP",
     "sourceLabel": "提供元",
     "signatureLabel": "署名",
-    "fullscreen": "全画面"
+    "fullscreen": "全画面",
+    "unauthorized": "MCP サーバーには認可が必要です（HTTP 401）。設定で認可してください。",
+    "httpClientError": "MCP サーバーがリクエストを拒否しました。URL と設定を確認してください。",
+    "httpServerError": "MCP サーバーがサーバーエラーを返しました。しばらくしてから再試行してください。",
+    "networkError": "MCP サーバーに接続できませんでした。接続を確認して再試行してください。"
   },
   "richAnswer": {
     "rejection": {

@@ -237,6 +237,8 @@
     "statusStopped": "Angehalten",
     "statusBackgroundTaskFailed": "Hintergrundaufgabe fehlgeschlagen",
     "toolUseCount": "{{n}} Tool-Aufrufe",
+    "backgroundCommand": "Hintergrundbefehl",
+    "workflow": "Workflow",
     "subagentTaskTitle": "Subagent-Aufgabe",
     "subagentRequestedCount_one": "{{count}} Punkt angefordert",
     "subagentRequestedCount_other": "{{count}} Punkte angefordert",
