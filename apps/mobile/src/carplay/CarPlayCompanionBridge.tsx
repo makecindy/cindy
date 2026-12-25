@@ -488,6 +488,7 @@ export function CarPlayCompanionBridge() {
         if (!valid()) throw new Error('CARPLAY_CANCELLED');
       };
       const actorId = selected?.id;
+      if (target) reason = 'ready';
       if (read && target) {
         reading = target;
         readPhase = 'processing';

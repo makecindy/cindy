@@ -1392,6 +1392,29 @@ describe('CarPlay recents', () => {
     expect(mobileVoiceCallStore.getState().target?.sessionId).toBe('independent');
   });
 
+  it('returns to ready after a successful recent action clears an earlier failure', async () => {
+    h.messages = [{ role: 'user', content: '在哪里集合？' }];
+    await mountBoth();
+    await emitCommand('read:1');
+    expect(native.configure).toHaveBeenLastCalledWith(h.scope, expect.any(Array), 'cindy', 'noResult');
+
+    h.messages = [{ id: 'last', role: 'assistant', content: '第一站是西湖。' }];
+    await emitCommand('read:1');
+    expect(native.speak).toHaveBeenCalledWith(h.scope, '1', '第一站是西湖。');
+    await emitCommand('readFinished:1');
+    expect(native.configure).toHaveBeenLastCalledWith(h.scope, expect.any(Array), 'cindy', 'ready');
+    expect(native.update).toHaveBeenLastCalledWith(h.scope, 'ready');
+
+    h.messages = [{ role: 'user', content: '在哪里集合？' }];
+    await emitCommand('read:1');
+    expect(native.configure).toHaveBeenLastCalledWith(h.scope, expect.any(Array), 'cindy', 'noResult');
+    await emitCommand('resume:1');
+    expect(mobileVoiceCallStore.getState().target).toMatchObject({ sessionId: 'trip', origin: 'carplay' });
+    await emitCommand('cancel');
+    expect(native.configure).toHaveBeenLastCalledWith(h.scope, expect.any(Array), 'cindy', 'ready');
+    expect(native.update).toHaveBeenLastCalledWith(h.scope, 'ready');
+  });
+
   it('recovers if the native voice screen becomes unavailable before the result arrives', async () => {
     native.speak.mockResolvedValueOnce(false);
     await mountBoth();
