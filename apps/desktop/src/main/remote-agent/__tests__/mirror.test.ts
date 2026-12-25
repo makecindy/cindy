@@ -728,6 +728,87 @@ describe('collectPersonalConfig', () => {
       .toEqual({ personal: { files: [] }, roots: [] });
   });
 
+  it.each([
+    'acp-plugin:gemini:cli',
+    'acp-plugin:_root__gemini:acp~12345678',
+    'acp-plugin:_root__cindy-antigravity-acp:agy',
+    'acp-plugin:_ns__local__agy-acp:agy@google-gemini-api',
+  ])('collects only the personal Gemini instruction file alongside skills for %s', async (pluginEngineProviderId) => {
+    const home = path.join(root, 'home');
+    const source = path.join(home, 'rules', 'global.md');
+    write(source, 'shared instructions');
+    write(path.join(home, '.gemini', 'other.md'), 'unrelated file');
+    write(path.join(home, '.agents', 'skills', 'daily', 'SKILL.md'), 'daily');
+    const file = path.join(home, '.gemini', 'GEMINI.md');
+    if (!linkFile(source, file)) fs.copyFileSync(source, file);
+    const { personal } = await collectPersonalConfig('pi', [], { env: {}, home, skipCredentials: true, pluginEngineProviderId });
+    expect(personal.instructions).toBe('shared instructions');
+    expect(decode(personal.files)).toEqual({ '.agents/skills/daily/SKILL.md': 'daily' });
+  });
+
+  it('keeps Gemini instructions out of Pi and unrelated plugin engines', async () => {
+    write(path.join(root, '.gemini', 'GEMINI.md'), 'private instructions');
+    for (const pluginEngineProviderId of [undefined, 'acp-plugin:other:gemini', 'acp-plugin:other:agy',
+      'acp-plugin:gemini:other', 'acp-plugin:agy:other', 'acp-plugin:other:cli@google-gemini-api']) {
+      const { personal } = await collectPersonalConfig('pi', [], { env: {}, home: root, pluginEngineProviderId });
+      expect(personal.instructions, pluginEngineProviderId).toBeUndefined();
+    }
+  });
+
+  it('omits missing, blank, oversized and sensitive Gemini instruction files on shares', async () => {
+    const file = path.join(root, '.gemini', 'GEMINI.md');
+    const read = async () => (await collectPersonalConfig('pi', [], {
+      home: root, env: {}, skipCredentials: true, pluginEngineProviderId: 'acp-plugin:agy:agy',
+    })).personal.instructions;
+    expect(await read()).toBeUndefined();
+    write(file, '   ');
+    expect(await read()).toBeUndefined();
+    write(file, 'x'.repeat(512 * 1024 + 1));
+    expect(await read()).toBeUndefined();
+    write(file, 'Authorization: Bearer fixture-only');
+    expect(await read()).toBeUndefined();
+    for (const target of ['antigravity-cli/auth.json', 'oauth_creds.json']) {
+      const sensitive = path.join(root, '.gemini', target);
+      write(sensitive, 'private');
+      fs.unlinkSync(file);
+      if (!linkFile(sensitive, file)) break;
+      expect(await read()).toBeUndefined();
+    }
+  });
+
+  it('reports Gemini instruction failures once per state without logging paths or raw errors', async () => {
+    const logger = { warn: vi.fn(), info: vi.fn() };
+    const read = async () => (await collectPersonalConfig('pi', [], {
+      home: root, env: {}, skipCredentials: true, pluginEngineProviderId: 'acp-plugin:agy:agy', logger,
+    })).personal.instructions;
+    expect(await read()).toBeUndefined();
+    expect(logger.warn).not.toHaveBeenCalled();
+    const target = path.join(root, '.gemini', 'GEMINI.md');
+    write(target, 'private contents');
+    const failure = (code: string) => Object.assign(new Error(target + ' private contents'), { code });
+    const realpath = vi.spyOn(fsp, 'realpath');
+    const readFile = vi.spyOn(fsp, 'readFile');
+    try {
+      realpath.mockRejectedValueOnce(failure('EACCES')).mockRejectedValueOnce(failure('EACCES'));
+      expect(await read()).toBeUndefined();
+      expect(await read()).toBeUndefined();
+      expect(logger.warn.mock.calls).toEqual([['remote agent: Gemini instructions unavailable', { stage: 'realpath', code: 'EACCES' }]]);
+      readFile.mockRejectedValueOnce(failure('EIO'));
+      expect(await read()).toBeUndefined();
+      expect(logger.warn).toHaveBeenLastCalledWith('remote agent: Gemini instructions unavailable', { stage: 'read', code: 'EIO' });
+      expect(await read()).toBe('private contents');
+      expect(logger.info.mock.calls).toEqual([['remote agent: Gemini instructions available again']]);
+      realpath.mockRejectedValueOnce(failure('private contents'));
+      expect(await read()).toBeUndefined();
+      expect(logger.warn).toHaveBeenLastCalledWith('remote agent: Gemini instructions unavailable', { stage: 'realpath', code: 'UNKNOWN' });
+      expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('private contents');
+      expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('GEMINI.md');
+    } finally {
+      realpath.mockRestore();
+      readFile.mockRestore();
+    }
+  });
+
   it("uses Codex's personal instructions, preferring the override file", async () => {
     const codexHome = path.join(root, 'codex');
     write(path.join(codexHome, 'AGENTS.md'), 'base');

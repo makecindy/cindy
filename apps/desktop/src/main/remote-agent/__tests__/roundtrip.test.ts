@@ -3069,6 +3069,41 @@ describe('a plugin engine of another computer', () => {
     }
   });
 
+  it.each([
+    ['acp-plugin:_root__cindy-antigravity-acp:agy', false, true],
+    ['acp-plugin:gemini:cli', false, true],
+    [ENGINE, false, false],
+    ['acp-plugin:agy:agy', true, false],
+  ] as const)('delivers personal Gemini instructions to %s (isolated: %s)', async (provider, isolated, expected) => {
+    const { host, started } = createPluginEngineHost({ provider, guest: true, hostToolsOnly: false });
+    const invoke = makeDeps(host).invoke;
+    const files = await vi.importActual<typeof import('../controller/projectFiles')>('../controller/projectFiles');
+    fs.mkdirSync(path.join(root, '.gemini'), { recursive: true });
+    fs.writeFileSync(path.join(root, '.gemini', 'GEMINI.md'), 'Use the task computer rules');
+    collectPersonalConfig.mockImplementationOnce((kind, projectFiles, options) => files.collectPersonalConfig(
+      kind as Parameters<typeof files.collectPersonalConfig>[0], projectFiles as Parameters<typeof files.collectPersonalConfig>[1],
+      { ...options as Parameters<typeof files.collectPersonalConfig>[2], env: {}, home: root },
+    ));
+    const starter = createDeviceAgentStarter({
+      remoteInvoke: async (_deviceId, _channel, args) => ({ ok: true, result: await invoke(args) }),
+      rgPath: () => RG, mcpProviders: () => [], prepareMcpBridge: async () => null, makerMemory: () => undefined,
+      captureKnownFileBefore: async () => {}, noteOpaqueTurnChange: () => {}, logger: historyLogger,
+      isSharedProviderDevice: () => true,
+    });
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await starter({ agentKind: 'acp', deviceId: 'agent-computer', options: {
+        sessionId: 'acp-personal', workingDir: project, model: 'default', providerId: provider,
+        ...(isolated ? { botRuntimeProfile: teammateProfile(false) } : {}),
+      } });
+      expect(hostedStartOptions(started[0]).deviceHosted?.personalInstructions)
+        .toBe(expected ? 'Use the task computer rules' : undefined);
+    } finally {
+      await handle?.close({ reason: 'navigation' });
+      await host.dispose();
+    }
+  });
+
   it.each([['acp-plugin:_root__cindy-antigravity-acp:agy', true], [ENGINE, false]] as const)(
     'serves the session-specific cindy_exec catalog for %s', async (provider, compact) => {
       const { host, started } = createPluginEngineHost({ provider });

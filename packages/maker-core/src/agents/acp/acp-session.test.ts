@@ -3678,6 +3678,47 @@ describe('Cindy system context snapshot over ACP', () => {
     return sentPrompts.get(agent)?.at(-1);
   }
 
+  it.each([
+    { providerId: 'acp-plugin:gemini:cli', load: false, initialSnapshot: false, resumeSnapshot: false },
+    { providerId: 'acp-plugin:agy:agy', load: true, initialSnapshot: true, resumeSnapshot: true },
+    { providerId: 'acp-plugin:agy:agy', load: false, initialSnapshot: true, resumeSnapshot: false },
+    { providerId: 'acp-plugin:agy:agy', load: false, initialSnapshot: true, resumeSnapshot: true, compact: true },
+  ])('delivers updated hosted instructions once on restore for $providerId (load=$load, snapshot=$resumeSnapshot)',
+    async ({ providerId, load, initialSnapshot, resumeSnapshot, compact }) => {
+      let agent = peer(initialSnapshot ? { maxUtf8Bytes: 32768 } : {});
+      const host = engine(() => agent, () => '');
+      const deviceHosted = {
+        workingDir: '/shadow/p', extraDirs: [], writableDirs: [], platform: 'win32' as const, shell: 'bash', isGitRepo: true,
+        tunnelUrl: 'http://127.0.0.1:4711/', tunnelToken: 'fixture', mcpServers: [], guest: true,
+      };
+      const first = await host.startSession({
+        ...opts, providerId, deviceHosted: { ...deviceHosted, personalInstructions: 'previous rule' },
+      });
+      expect(JSON.stringify(await sendToPeer(first, agent, 'start')).match(/previous rule/g)).toHaveLength(1);
+      const original = snapshot(paramsFor(agent, 'session/new'));
+      await first.close();
+
+      agent = peer({ load, ...(resumeSnapshot ? { maxUtf8Bytes: 32768 } : {}) });
+      const resumed = await host.startSession({
+        ...opts, providerId, resumeSessionId: 'sess-1', deviceHosted: { ...deviceHosted, personalInstructions: 'latest rule' },
+      });
+      try {
+        const params = paramsFor(agent, load ? 'session/load' : 'session/resume');
+        if (resumeSnapshot) expect(snapshot(params)).toEqual(original);
+        expect(JSON.stringify(params)).not.toContain('latest rule');
+        expect(JSON.stringify(await sendToPeer(resumed, agent, '/help'))).not.toContain('latest rule');
+        if (compact) {
+          agent.update({ sessionUpdate: 'usage_update', size: 100_000, used: 2_000, _meta: { cindy: { compacted: true } } });
+        }
+        const prompt = JSON.stringify(await sendToPeer(resumed, agent, 'continue'));
+        expect(prompt).not.toContain('previous rule');
+        expect(prompt.match(/latest rule/g)).toHaveLength(1);
+        expect(JSON.stringify(await sendToPeer(resumed, agent, 'another turn'))).not.toContain('latest rule');
+      } finally {
+        await resumed.close();
+      }
+    });
+
   it('reuses the system text in a running Cindy, but builds it again after a cold restore', async () => {
     let agent = peer({ maxUtf8Bytes: 32768 });
     let roster = 'first roster';

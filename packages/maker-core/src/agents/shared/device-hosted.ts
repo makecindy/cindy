@@ -139,6 +139,11 @@ export function deviceHostedExecToolName(builtin: string): string {
   return `${EXEC_PREFIX}${builtin}`;
 }
 
+export function deviceHostedPersonalInstructions(hosted: DeviceHostedSession): string {
+  const instructions = hosted.personalInstructions?.trim();
+  return instructions ? "# The user's personal instructions\n" + instructions : '';
+}
+
 export function deviceHostedEnvironmentNote(hosted: DeviceHostedSession, _localWorkingDir: string): string {
   const lines = [
     '# Workspace',
@@ -152,9 +157,8 @@ export function deviceHostedEnvironmentNote(hosted: DeviceHostedSession, _localW
   if (hosted.mcpServers.includes('cindy')) {
     lines.push('To show a local screenshot or image in your reply, prefer the Cindy media tool when available: call import_image with the workspace-relative path, then embed the returned xdt_image_urls entry as a Markdown image.');
   }
-  if (hosted.personalInstructions?.trim()) {
-    lines.push('', "# The user's personal instructions", hosted.personalInstructions.trim());
-  }
+  const personalInstructions = deviceHostedPersonalInstructions(hosted);
+  if (personalInstructions) lines.push('', personalInstructions);
   return lines.join('\n');
 }
 

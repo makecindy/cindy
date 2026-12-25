@@ -305,6 +305,7 @@ export interface OpenAcpSessionOptions {
   onContextWatermarkChange?: (nativeSessionId: string, state: AcpContextWatermarkState) => void;
   bindOrcaDiscoveryBriefing?: StartSessionOptions['bindPluginEngineOrcaDiscoveryBriefing'];
   resumedCompanionBriefing?: string;
+  resumedPersonalInstructions?: string;
   readRoleBriefing?: () => { text: string; onSent: () => void } | undefined;
   getPersistentRoleBriefing?: () => string | undefined;
   skillCommandNames?: readonly string[];
@@ -999,6 +1000,7 @@ export class AcpSession {
   private readonly pendingOpaqueTools = new Set<string>();
   private readonly rejectedTools = new Set<string>();
   private pendingBriefing: string | null;
+  private pendingPersonalInstructions?: string;
   private initialBriefingDelivered: boolean;
   private readonly refreshDurableBriefing?: OpenAcpSessionOptions['refreshDurableBriefing'];
   private readonly onContextWatermarkChange?: OpenAcpSessionOptions['onContextWatermarkChange'];
@@ -1140,6 +1142,9 @@ export class AcpSession {
       ? ''
       : init.resumeOutcome === 'new' ? init.briefing : init.options.resumedCompanionBriefing;
     this.pendingBriefing = briefing?.trim() ? briefing : null;
+    if (!this.reviewMode && init.resumeOutcome !== 'new') {
+      this.pendingPersonalInstructions = init.options.resumedPersonalInstructions;
+    }
     this.initialBriefingDelivered = init.resumeOutcome !== 'new' || !this.pendingBriefing;
     this.pendingSnapshotFootprintBytes = init.snapshotBytes;
     this.hasContextSnapshot = init.snapshotBytes !== undefined;
@@ -2334,9 +2339,12 @@ export class AcpSession {
         && !baseBriefing?.includes(currentRoleText)
         ? currentRoleText
         : undefined;
+      const compactionBriefing = this.compactionDynamicBriefingPending && !consumedInitialBriefing
+        ? this.compactionDynamicBriefing : undefined;
       const hostParts = [
+        refreshText || compactionBriefing ? undefined : this.pendingPersonalInstructions,
         baseBriefing,
-        this.compactionDynamicBriefingPending && !consumedInitialBriefing ? this.compactionDynamicBriefing : undefined,
+        compactionBriefing,
         discoveryText, this.pendingLegacyRoleBriefing, roleBriefing?.text, restoredRoleText,
       ];
       let directoryGrantsText = '';
@@ -2440,6 +2448,7 @@ export class AcpSession {
           : 0);
       }
       this.pendingBriefing = null;
+      this.pendingPersonalInstructions = undefined;
       if (consumedInitialBriefing) this.initialBriefingDelivered = true;
       const consumedDynamicRefresh = this.compactionDynamicBriefingPending;
       this.compactionDynamicBriefingPending = false;
