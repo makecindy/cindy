@@ -89,6 +89,7 @@ export interface LaunchJsCrashRecord {
 
 export interface StoredCrashDiagnosticsSnapshot {
   nativeCrashes: NativeCrashRecord[];
+  nativeReadFailed?: boolean;
   launchJsCrashes: LaunchJsCrashRecord[];
 }
 
@@ -285,15 +286,19 @@ function getLaunchStorage(): LaunchCrashStorageAdapter | null {
 }
 
 export function parseNativeCrashRecords(raw: unknown, now = Date.now()): NativeCrashRecord[] {
+  return decodeNativeCrashRecords(raw, now) ?? [];
+}
+
+function decodeNativeCrashRecords(raw: unknown, now: number): NativeCrashRecord[] | null {
   let parsed: unknown = raw;
   if (typeof raw === "string") {
     try {
       parsed = JSON.parse(raw);
     } catch {
-      return [];
+      return null;
     }
   }
-  if (!Array.isArray(parsed)) return [];
+  if (!Array.isArray(parsed)) return null;
   const minTs = now - RETENTION_MS;
   const maxTs = now + 60_000;
   const records: NativeCrashRecord[] = [];
@@ -458,15 +463,14 @@ export function persistLaunchWindowJsCrash(
 export async function readStoredCrashDiagnostics(
   now = Date.now(),
 ): Promise<StoredCrashDiagnosticsSnapshot> {
-  let nativeCrashes: NativeCrashRecord[] = [];
+  let nativeCrashes: NativeCrashRecord[] | null = null;
   const native = getNativeModule();
   if (native?.readCrashRecords) {
     try {
       const raw = await native.readCrashRecords();
-      nativeCrashes = parseNativeCrashRecords(raw, now);
+      nativeCrashes = decodeNativeCrashRecords(raw, now);
     } catch {
       mobileDebugLog("warn", "lifecycle", "crash diagnostics failed", { stage: "native-read" });
-      nativeCrashes = [];
     }
   }
   let launchJsCrashes: LaunchJsCrashRecord[] = [];
@@ -475,7 +479,9 @@ export async function readStoredCrashDiagnostics(
     const text = await storage.readAsync();
     if (text) launchJsCrashes = parseLaunchJsCrashRecords(text, now);
   }
-  return { nativeCrashes, launchJsCrashes };
+  return nativeCrashes === null
+    ? { nativeCrashes: [], nativeReadFailed: true, launchJsCrashes }
+    : { nativeCrashes, launchJsCrashes };
 }
 
 export async function acknowledgeStoredCrashDiagnostics(

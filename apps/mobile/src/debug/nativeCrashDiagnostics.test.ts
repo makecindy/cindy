@@ -467,10 +467,10 @@ describe("native crash diagnostics parsing and storage", () => {
     ]);
   });
 
-  it("degrades smoothly when the native crash module is unavailable or fails", async () => {
+  it("distinguishes an empty native history from a failed read without losing JS crashes", async () => {
     const launchStorage = memoryLaunchStorage();
     setCrashDiagnosticsTestOverrides({
-      nativeModule: () => null,
+      nativeModule: () => ({ readCrashRecords: async () => "[]" }),
       launchStorage,
     });
     expect(await readStoredCrashDiagnostics()).toEqual({
@@ -478,17 +478,19 @@ describe("native crash diagnostics parsing and storage", () => {
       launchJsCrashes: [],
     });
 
-    setCrashDiagnosticsTestOverrides({
-      nativeModule: () => ({
-        readCrashRecords: async () => {
-          throw new Error("native failure");
-        },
-      }),
-      launchStorage,
-    });
-    expect(await readStoredCrashDiagnostics()).toEqual({
-      nativeCrashes: [],
-      launchJsCrashes: [],
-    });
+    persistLaunchWindowJsCrash("uncaught", { name: "TypeError" });
+    for (const nativeModule of [
+      null,
+      { readCrashRecords: async () => { throw new Error("native failure"); } },
+      { readCrashRecords: async () => "[" },
+      { readCrashRecords: async () => "{}" },
+    ]) {
+      setCrashDiagnosticsTestOverrides({ nativeModule: () => nativeModule, launchStorage });
+      expect(await readStoredCrashDiagnostics()).toEqual({
+        nativeCrashes: [],
+        nativeReadFailed: true,
+        launchJsCrashes: [expect.objectContaining({ name: "TypeError" })],
+      });
+    }
   });
 });

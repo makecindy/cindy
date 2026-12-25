@@ -41,8 +41,9 @@ export const STRUCTURED_DIAGNOSTIC_FETCH_TIMEOUT_MS = 20_000;
 const MAX_REMEMBERED_UPLOAD_CODES = 8;
 const MAX_SNAPSHOT_FLUSH_ATTEMPTS = 4;
 const MAX_KNOWN_AUTO_REPORTED_KEYS = 128;
-const TRACE_PERMISSION_RECHECK_MS = 60_000;
+const TRACE_RECHECK_MS = 60_000;
 const TRACE_RETRY_WINDOW_MS = 72 * 3600_000;
+type CrashSyncResult = 'updated' | 'early' | 'retry' | void;
 
 export interface DiagnosticFetchResponse {
   status: number;
@@ -253,7 +254,7 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
   let crashEpoch = 0;
   let crashAckEpoch = 0;
   let crashAckSeq = 0;
-  let crashSyncInFlight: Promise<void> | null = null;
+  let crashSyncInFlight: Promise<CrashSyncResult> | null = null;
   let nextTraceAt: number | null = null;
   let cancelTraceTimer: DiagnosticTimerCancel | undefined;
   let oneShotInFlight = false;
@@ -558,15 +559,15 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
   }
 
   async function safeReadStoredCrashes(): Promise<StoredCrashDiagnosticsSnapshot> {
-    if (!deps.readStoredCrashes) return { nativeCrashes: [], launchJsCrashes: [] };
     try {
-      const result = await deps.readStoredCrashes();
+      const result = await deps.readStoredCrashes?.();
       return {
+        nativeReadFailed: result?.nativeReadFailed || !Array.isArray(result?.nativeCrashes),
         nativeCrashes: Array.isArray(result?.nativeCrashes) ? result.nativeCrashes : [],
         launchJsCrashes: Array.isArray(result?.launchJsCrashes) ? result.launchJsCrashes : [],
       };
     } catch {
-      return { nativeCrashes: [], launchJsCrashes: [] };
+      return { nativeReadFailed: true, nativeCrashes: [], launchJsCrashes: [] };
     }
   }
 
@@ -575,22 +576,32 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
     cancelTraceTimer = undefined;
   }
 
-  function scheduleTraceCheck(recheckPermission = false): void {
+  async function checkDueTrace(recheck = false): Promise<void> {
+    const epoch = crashEpoch;
+    const result = await syncUnreportedCrashes({ foregroundRetry: true });
+    if (epoch !== crashEpoch || cancelTraceTimer || nextTraceAt === null) return;
+    if (result === 'updated') scheduleTraceCheck();
+    if (result === 'early') scheduleTraceCheck(recheck);
+    if (result === 'retry' && !recheck) scheduleTraceCheck(true, TRACE_RECHECK_MS);
+  }
+
+  function scheduleTraceCheck(recheck = false, minDelayMs = 0): void {
     stopTraceTimer();
     if (activeSinceAt === null || nextTraceAt === null || disposed) return;
-    const delay = Math.max(nextTraceAt - deps.now(), recheckPermission ? TRACE_PERMISSION_RECHECK_MS : 0);
+    const delay = Math.max(nextTraceAt - deps.now(), minDelayMs);
     cancelTraceTimer = deps.scheduleTimer(() => {
       cancelTraceTimer = undefined;
       if (activeSinceAt === null || nextTraceAt === null || disposed) return;
-      if (deps.now() < nextTraceAt) scheduleTraceCheck();
-      else void syncUnreportedCrashes({ foregroundRetry: true, recheckPermission });
+      if (deps.now() < nextTraceAt) scheduleTraceCheck(recheck);
+      else void checkDueTrace(recheck);
     }, delay);
   }
 
-  function updateTraceDeadline(records: NativeCrashRecord[], readStartedAt: number): void {
+  function updateTraceDeadline(stored: StoredCrashDiagnosticsSnapshot, readStartedAt: number): CrashSyncResult {
     if (deps.platform !== 'android') return;
+    if (stored.nativeReadFailed) return 'retry';
     nextTraceAt = null;
-    for (const record of records) {
+    for (const record of stored.nativeCrashes) {
       if (record.source !== 'exit_info' || record.detailTrace !== 'native-trace: missing' ||
         record.traceRetryAtMs === undefined ||
         !(record.reason === 'native_crash' || (record.reason === 'signaled' && record.status === 11))) continue;
@@ -600,6 +611,7 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
       nextTraceAt = Math.min(nextTraceAt ?? due, due);
     }
     scheduleTraceCheck();
+    return 'updated';
   }
 
   function invalidateCrashReads(): void {
@@ -609,23 +621,20 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
     crashSyncInFlight = null;
   }
 
-  async function canCollectCrashes(epoch: number, retryUnknown = false): Promise<boolean> {
+  async function crashPermission(epoch: number): Promise<DiagnosticUploadPermission> {
     let permission: DiagnosticUploadPermission;
     try {
       permission = await deps.readUploadPermission();
     } catch {
       permission = 'unknown';
     }
-    if (epoch !== crashEpoch || disposed) return false;
-    if (permission === 'unknown' && retryUnknown) scheduleTraceCheck(true);
-    return permission === 'allowed';
+    return epoch === crashEpoch && !disposed ? permission : 'denied';
   }
 
   function syncUnreportedCrashes(options?: {
     skipTraceBackfill?: boolean;
     foregroundRetry?: boolean;
-    recheckPermission?: boolean;
-  }): Promise<void> {
+  }): Promise<CrashSyncResult> {
     if (disposed || !ready || !effectiveEnabled() || !reporter || !deps.readStoredCrashes) {
       return Promise.resolve();
     }
@@ -635,19 +644,20 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
     const ackEpoch = crashAckEpoch;
     const readStartSeq = crashAckSeq;
     const current = reporter;
-    const task = (async () => {
-      const retryUnknown = options?.foregroundRetry && !options.recheckPermission;
-      if (!await canCollectCrashes(epoch, retryUnknown)) return;
+    const task = (async (): Promise<CrashSyncResult> => {
+      const before = await crashPermission(epoch);
+      if (before !== 'allowed') return before === 'unknown' ? 'retry' : undefined;
       const readStartedAt = deps.now();
       if (options?.foregroundRetry) {
         if (activeSinceAt === null || deps.getAppState() !== 'active' || nextTraceAt === null || !effectiveEnabled()) return;
-        if (readStartedAt < nextTraceAt) return scheduleTraceCheck();
+        if (readStartedAt < nextTraceAt) return 'early';
       }
       const [stored] = await Promise.all([safeReadStoredCrashes(), current.start()]);
-      if (!await canCollectCrashes(epoch, retryUnknown)) return;
+      const after = await crashPermission(epoch);
+      if (after !== 'allowed') return after === 'unknown' ? 'retry' : undefined;
       if (disposed || !ready || !effectiveEnabled() || !reporter || ackEpoch !== crashAckEpoch) return;
       const now = deps.now();
-      updateTraceDeadline(stored.nativeCrashes, readStartedAt);
+      const result = updateTraceDeadline(stored, readStartedAt);
       const queuedByKey = new Map<string, StructuredDiagnosticEventInput>();
       for (const entry of reporter.peekQueue()) {
         queuedByKey.set(crashEventKey(entry.event), entry.event);
@@ -728,8 +738,9 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
         }
       }
       await acknowledgeCrashIds(ackEpoch, [...backfillNativeIds], [...backfillJsIds], [...backfillKeys]);
+      return result;
     })();
-    const tracked: Promise<void> = task.finally(() => {
+    const tracked = task.finally(() => {
       if (crashSyncInFlight === tracked) crashSyncInFlight = null;
     });
     crashSyncInFlight = tracked;
@@ -840,13 +851,13 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
     const epoch = crashEpoch;
     await syncUnreportedCrashes({ skipTraceBackfill: includeStoredCrashes });
     if (disposed || epoch !== crashEpoch || !effectiveEnabled()) return { kind: 'disabled' };
-    if (includeStoredCrashes && await canCollectCrashes(epoch)) {
+    if (includeStoredCrashes && await crashPermission(epoch) === 'allowed') {
       const readStartedAt = deps.now();
       const stored = await safeReadStoredCrashes();
-      if (!await canCollectCrashes(epoch)) return { kind: 'consent-unknown' };
+      if (await crashPermission(epoch) !== 'allowed') return { kind: 'consent-unknown' };
       if (disposed || !effectiveEnabled()) return { kind: 'disabled' };
       const now = deps.now();
-      updateTraceDeadline(stored.nativeCrashes, readStartedAt);
+      updateTraceDeadline(stored, readStartedAt);
       const queuedByKey = new Map<string, StructuredDiagnosticEventInput>();
       for (const entry of current.peekQueue()) {
         queuedByKey.set(crashEventKey(entry.event), entry.event);
@@ -1000,7 +1011,7 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
       if (next === 'active') {
         if (activeSinceAt !== null || disposed) return;
         activeSinceAt = deps.now();
-        if (nextTraceAt !== null && activeSinceAt >= nextTraceAt) void syncUnreportedCrashes({ foregroundRetry: true });
+        if (nextTraceAt !== null && activeSinceAt >= nextTraceAt) void checkDueTrace();
         else scheduleTraceCheck();
         return;
       }

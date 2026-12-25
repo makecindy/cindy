@@ -1612,7 +1612,7 @@ describe('Android foreground trace retry', () => {
   };
   async function launch(options: Parameters<typeof setup>[0] = {}, rows: object[] = [missing]) {
     let records = rows;
-    const read = vi.fn(async () => ({
+    const read = vi.fn(async (): Promise<StoredCrashDiagnosticsSnapshot> => ({
       nativeCrashes: parseNativeCrashRecords(JSON.stringify(records), start), launchJsCrashes: [],
     }));
     const acknowledge = vi.fn(async (_ids: { nativeIds?: string[] }) => {});
@@ -1703,6 +1703,92 @@ describe('Android foreground trace retry', () => {
     env.diagnostics.dispose();
   });
 
+  it.each(['throw', 'native'])('recovers once from a failed due read (%s) and stops on an empty history', async mode => {
+    const env = await launch();
+    if (mode === 'throw') env.read.mockRejectedValueOnce(new Error('read failed'));
+    else env.read.mockResolvedValueOnce({ nativeReadFailed: true, nativeCrashes: [], launchJsCrashes: [] });
+    await env.scheduler.advance(58_000);
+    env.replace([]);
+    await env.scheduler.advance(59_999);
+    expect(env.read).toHaveBeenCalledTimes(2);
+    await env.scheduler.advance(1);
+    expect(env.read).toHaveBeenCalledTimes(3);
+    env.resume();
+    await env.scheduler.advance(180_000);
+    expect(env.read).toHaveBeenCalledTimes(3);
+    env.diagnostics.dispose();
+  });
+
+  it('keeps the original deadline when the second manual snapshot read fails', async () => {
+    const env = await launch();
+    env.read.mockResolvedValueOnce({ nativeCrashes: parseNativeCrashRecords([missing], start), launchJsCrashes: [] })
+      .mockRejectedValueOnce(new Error('read failed'));
+    await env.diagnostics.uploadRecord();
+    await env.scheduler.advance(57_999);
+    expect(env.read).toHaveBeenCalledTimes(3);
+    await env.scheduler.advance(1);
+    expect(env.read).toHaveBeenCalledTimes(4);
+    env.diagnostics.dispose();
+  });
+
+  it.each(['unknown', 'allowed', 'revoked'] as const)('settles a timer absorbed by an ongoing sync (%s)', async mode => {
+    const permission = vi.fn(async (): Promise<DiagnosticUploadPermission> => 'allowed');
+    const env = await launch({ readUploadPermission: permission });
+    let release!: (value: DiagnosticUploadPermission) => void;
+    permission.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
+    await env.diagnostics.setUserEnabled(true);
+    await env.scheduler.advance(58_000);
+    expect(env.read).toHaveBeenCalledTimes(1);
+    if (mode === 'revoked') env.diagnostics.refreshCrashPermission(false);
+    env.replace([{ ...missing, autoReported: true, tracePendingReport: true, traceRetryAtMs: undefined,
+      detailTrace: 'native-trace: no_frames' }]);
+    release(mode === 'allowed' ? 'allowed' : 'unknown');
+    await flushPromises();
+    await env.scheduler.advance(59_999);
+    expect(env.read).toHaveBeenCalledTimes(mode === 'allowed' ? 2 : 1);
+    await env.scheduler.advance(1);
+    await env.scheduler.advance(180_000);
+    expect(env.read).toHaveBeenCalledTimes(mode === 'revoked' ? 1 : 2);
+    const logs = env.bodies().flatMap(body => body.__logs__).map(log => JSON.parse(log.msg));
+    expect(logs.filter(event => event.code === 'NATIVE_EXIT_TRACE')).toHaveLength(mode === 'revoked' ? 0 : 1);
+    env.diagnostics.dispose();
+  });
+
+  it('runs a newly due check once after the previous sync finishes acknowledging records', async () => {
+    const env = await launch();
+    let release!: () => void;
+    env.acknowledge.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+    await env.diagnostics.setUserEnabled(true);
+    await flushPromises();
+    await env.scheduler.advance(58_000);
+    expect(env.read).toHaveBeenCalledTimes(2);
+    env.replace([]);
+    release();
+    await flushPromises();
+    await env.scheduler.advance(0);
+    expect(env.read).toHaveBeenCalledTimes(3);
+    env.diagnostics.dispose();
+  });
+
+  it.each(['unknown', 'failure'])('bounds consecutive %s checks until the next foreground transition', async mode => {
+    const permission = vi.fn(async (): Promise<DiagnosticUploadPermission> => 'allowed');
+    const env = await launch({ readUploadPermission: permission });
+    permission.mockClear();
+    if (mode === 'unknown') permission.mockResolvedValue('unknown');
+    else env.read.mockRejectedValueOnce(new Error('failed')).mockRejectedValueOnce(new Error('failed again'));
+    await env.scheduler.advance(58_000);
+    await env.scheduler.advance(60_000);
+    await env.scheduler.advance(180_000);
+    expect(permission).toHaveBeenCalledTimes(mode === 'unknown' ? 2 : 4);
+    const count = mode === 'unknown' ? 1 : 3;
+    expect(env.read).toHaveBeenCalledTimes(count);
+    permission.mockResolvedValue('allowed');
+    env.resume();
+    await flushPromises();
+    expect(env.read).toHaveBeenCalledTimes(count + 1);
+    env.diagnostics.dispose();
+  });
+
   it('uses each native deadline to reach the third opportunity without polling past the budget', async () => {
     const env = await launch();
     const stack = 'native-fault: tid=42 signal=11 code=1\n#0 pc 100 libhermes.so (BuildId: aabbccdd)';
@@ -1752,6 +1838,23 @@ describe('Android foreground trace retry', () => {
     expect(env.read).toHaveBeenCalledTimes(1);
     await env.scheduler.advance(28_000);
     expect(env.read).toHaveBeenCalledTimes(2);
+    env.diagnostics.dispose();
+  });
+
+  it('does not reset the recheck budget when the clock rolls back during permission lookup', async () => {
+    const permission = vi.fn(async (): Promise<DiagnosticUploadPermission> => 'allowed');
+    const env = await launch({ readUploadPermission: permission });
+    permission.mockClear().mockResolvedValue('unknown').mockResolvedValueOnce('unknown')
+      .mockImplementationOnce(async () => {
+        env.scheduler.shiftClock(-70_000);
+        return 'allowed';
+      });
+    await env.scheduler.advance(58_000);
+    await env.scheduler.advance(60_000);
+    await env.scheduler.advance(10_000);
+    await env.scheduler.advance(60_000);
+    expect(permission).toHaveBeenCalledTimes(3);
+    expect(env.read).toHaveBeenCalledTimes(1);
     env.diagnostics.dispose();
   });
 
