@@ -24637,6 +24637,8 @@
       "usageDiagnosisAgentDescription": "Dadurch wird eine neue Aufgabe erstellt und die Eingabe mit Statistiken und Transkriptindizes gefüllt. Sie wird nicht automatisch gesendet.",
       "usageDiagnosisClaude": "Claude",
       "usageDiagnosisCodex": "Codex",
+      "usageAgentPi": "Pi",
+      "usageAgentPluginEngine": "Plugin-Engine",
       "usageDiagnosisCancel": "Abbrechen",
       "usageCurrentCount": "Aktuelle Version, 30 Tage",
       "usageTotalCount": "Letzte 30 Tage",

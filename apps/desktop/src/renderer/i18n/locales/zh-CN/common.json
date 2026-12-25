@@ -24493,6 +24493,8 @@
       "usageDiagnosisAgentDescription": "会创建一个新任务，并把统计信息和对话索引填入输入框，不会自动发送。",
       "usageDiagnosisClaude": "Claude",
       "usageDiagnosisCodex": "Codex",
+      "usageAgentPi": "Pi",
+      "usageAgentPluginEngine": "插件引擎",
       "usageDiagnosisCancel": "取消",
       "usageCurrentCount": "当前版本 30 天",
       "usageTotalCount": "近 30 天使用",

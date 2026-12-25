@@ -24912,6 +24912,8 @@
       "usageDiagnosisAgentDescription": "Une nouvelle tâche sera créée et le champ de saisie sera prérempli avec les statistiques et les index de transcriptions. Rien ne sera envoyé automatiquement.",
       "usageDiagnosisClaude": "Claude",
       "usageDiagnosisCodex": "Codex",
+      "usageAgentPi": "Pi",
+      "usageAgentPluginEngine": "Moteur de plugin",
       "usageDiagnosisCancel": "Annuler",
       "usageCurrentCount": "Version actuelle, 30 jours",
       "usageTotalCount": "30 derniers jours",

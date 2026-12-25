@@ -24635,6 +24635,8 @@
       "usageDiagnosisAgentDescription": "This creates a new session and fills the input with stats and transcript indexes. It will not send automatically.",
       "usageDiagnosisClaude": "Claude",
       "usageDiagnosisCodex": "Codex",
+      "usageAgentPi": "Pi",
+      "usageAgentPluginEngine": "Plugin engine",
       "usageDiagnosisCancel": "Cancel",
       "usageCurrentCount": "Current version, 30 days",
       "usageTotalCount": "Last 30 days",

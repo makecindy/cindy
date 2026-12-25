@@ -24493,6 +24493,8 @@
       "usageDiagnosisAgentDescription": "将新开一差事，以统计信息与言谈索引填入输入框，不自遣。",
       "usageDiagnosisClaude": "Claude",
       "usageDiagnosisCodex": "Codex",
+      "usageAgentPi": "Pi",
+      "usageAgentPluginEngine": "法器引擎",
       "usageDiagnosisCancel": "罢",
       "usageCurrentCount": "今版 30 日",
       "usageTotalCount": "近 30 日用",

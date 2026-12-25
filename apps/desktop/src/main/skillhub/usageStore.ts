@@ -53,6 +53,8 @@ export interface SkillUsageSourceBreakdown {
 export interface SkillUsageAgentBreakdown {
   claude: number;
   codex: number;
+  pi: number;
+  acp: number;
 }
 
 export interface SkillUsageReadObservation {
@@ -115,12 +117,29 @@ export interface SkillUsageSummary {
 
 export interface SkillUsageQueryScope {
   skillName: string;
+  skillAliases?: readonly string[];
   currentDocumentHash?: string | null;
   currentDocumentContent?: string | null;
   analyzerVersion?: string | null;
   nowMs?: number;
 }
 
+const FILE_READ_SOURCES_SQL = [
+  'claude_skill_file_read',
+  'codex_skill_file_read',
+  'pi_skill_file_read',
+  'acp_skill_file_read',
+].map((source) => `'${source}'`).join(', ');
+const NOT_COPIED_FROM_ANOTHER_SOURCE_SQL = `NOT EXISTS (
+        SELECT 1
+        FROM skill_usage_exposures AS original
+        WHERE original.skill_name = skill_usage_exposures.skill_name
+          AND original.analyzer_version = skill_usage_exposures.analyzer_version
+          AND original.seen_at = skill_usage_exposures.seen_at
+          AND original.tool_use_id IS skill_usage_exposures.tool_use_id
+          AND original.exposure_content_hash = skill_usage_exposures.exposure_content_hash
+          AND original.raw_file_path < skill_usage_exposures.raw_file_path
+      )`;
 const SHORT_WINDOW_REREAD_THRESHOLD = 3;
 const SHORT_WINDOW_REREAD_WINDOW_MS = 30 * 60 * 1000;
 
@@ -399,6 +418,37 @@ export async function deleteSkillUsageRecordsBeforeWithClient(
   await client.tx('skillUsage.applyMutation', { kind: 'deleteBefore', analyzerVersion, recentSince });
 }
 
+const CARRY_FORWARD_STATEMENTS = ['skill_usage_exposures', 'skill_usage_sources'].map((table) => `
+  UPDATE ${table}
+  SET analyzer_version = ?
+  WHERE analyzer_version = ?
+    AND raw_file_path IN (SELECT CAST(value AS TEXT) FROM json_each(?))
+`);
+
+export function carryForwardSkillUsageSources(
+  db: Database.Database,
+  fromVersion: string,
+  toVersion: string,
+  rawFilePaths: readonly string[],
+): void {
+  db.transaction(() => {
+    for (const sql of CARRY_FORWARD_STATEMENTS) {
+      db.prepare(sql).run(toVersion, fromVersion, JSON.stringify(rawFilePaths));
+    }
+  })();
+}
+
+export async function carryForwardSkillUsageSourcesWithClient(
+  client: DbClient,
+  fromVersion: string,
+  toVersion: string,
+  rawFilePaths: readonly string[],
+): Promise<void> {
+  for (const sql of CARRY_FORWARD_STATEMENTS) {
+    await client.exec(sql, [toVersion, fromVersion, JSON.stringify(rawFilePaths)]);
+  }
+}
+
 export async function promoteSkillUsageAnalyzerVersionWithClient(
   client: DbClient,
   analyzerVersion: string,
@@ -412,7 +462,7 @@ export function getSkillUsageSummaryFromDb(
 ): SkillUsageSummary {
   const analyzerVersion = params.analyzerVersion ?? null;
   const recentSince = recentWindowStartMs(params.nowMs ?? Date.now());
-  const filter = skillUsageFilter(params.skillName, analyzerVersion, recentSince);
+  const filter = skillUsageFilter(skillNames(params), analyzerVersion, recentSince);
   const versionRows = db.prepare(`
     SELECT
       skill_document_hash AS skillDocumentHash,
@@ -421,11 +471,13 @@ export function getSkillUsageSummaryFromDb(
       MAX(seen_at) AS latestSeenAt,
       SUM(CASE WHEN agent_kind = 'claude-code' THEN 1 ELSE 0 END) AS claudeUseCount,
       SUM(CASE WHEN agent_kind = 'codex' THEN 1 ELSE 0 END) AS codexUseCount,
+      SUM(CASE WHEN agent_kind = 'pi' THEN 1 ELSE 0 END) AS piUseCount,
+      SUM(CASE WHEN agent_kind = 'acp' THEN 1 ELSE 0 END) AS acpUseCount,
       SUM(CASE WHEN source = 'claude_skill_tool' THEN 1 ELSE 0 END) AS strongActiveUseCount,
-      SUM(CASE WHEN source IN ('claude_skill_file_read', 'codex_skill_file_read') THEN 1 ELSE 0 END) AS semiActiveUseCount,
+      SUM(CASE WHEN source IN (${FILE_READ_SOURCES_SQL}) THEN 1 ELSE 0 END) AS semiActiveUseCount,
       SUM(CASE
         WHEN source = 'claude_skill_tool' THEN 0
-        WHEN source IN ('claude_skill_file_read', 'codex_skill_file_read') THEN 0
+        WHEN source IN (${FILE_READ_SOURCES_SQL}) THEN 0
         ELSE 1
       END) AS passiveUseCount,
       SUM(tool_call_count) AS toolCallCount,
@@ -446,11 +498,13 @@ export function getSkillUsageSummaryFromDb(
       MAX(seen_at) AS latestSeenAt,
       SUM(CASE WHEN agent_kind = 'claude-code' THEN 1 ELSE 0 END) AS claudeUseCount,
       SUM(CASE WHEN agent_kind = 'codex' THEN 1 ELSE 0 END) AS codexUseCount,
+      SUM(CASE WHEN agent_kind = 'pi' THEN 1 ELSE 0 END) AS piUseCount,
+      SUM(CASE WHEN agent_kind = 'acp' THEN 1 ELSE 0 END) AS acpUseCount,
       SUM(CASE WHEN source = 'claude_skill_tool' THEN 1 ELSE 0 END) AS strongActiveUseCount,
-      SUM(CASE WHEN source IN ('claude_skill_file_read', 'codex_skill_file_read') THEN 1 ELSE 0 END) AS semiActiveUseCount,
+      SUM(CASE WHEN source IN (${FILE_READ_SOURCES_SQL}) THEN 1 ELSE 0 END) AS semiActiveUseCount,
       SUM(CASE
         WHEN source = 'claude_skill_tool' THEN 0
-        WHEN source IN ('claude_skill_file_read', 'codex_skill_file_read') THEN 0
+        WHEN source IN (${FILE_READ_SOURCES_SQL}) THEN 0
         ELSE 1
       END) AS passiveUseCount,
       SUM(CASE WHEN skill_document_hash IS NULL THEN 1 ELSE 0 END) AS unversionedUseCount
@@ -458,8 +512,8 @@ export function getSkillUsageSummaryFromDb(
     WHERE ${filter.sql}
   `).get(...filter.params) as Record<string, unknown> | undefined;
 
-  const readObservations = getReadObservationsFromDb(db, params.skillName, analyzerVersion, recentSince);
-  const trend = getSkillUsageTrendFromDb(db, params.skillName, analyzerVersion, recentSince);
+  const readObservations = getReadObservationsFromDb(db, skillNames(params), analyzerVersion, recentSince);
+  const trend = getSkillUsageTrendFromDb(db, skillNames(params), analyzerVersion, recentSince);
   return buildSkillUsageSummary(params, versionRows, totalRow, readObservations, trend);
 }
 
@@ -522,11 +576,11 @@ function buildSkillUsageSummary(
 
 function getReadObservationsFromDb(
   db: Database.Database,
-  skillName: string,
+  names: readonly string[],
   analyzerVersion: string | null,
   recentSince: number,
 ): { overall: SkillUsageReadObservation; byVersion: Map<string, SkillUsageReadObservation> } {
-  const filter = skillUsageFilter(skillName, analyzerVersion, recentSince);
+  const filter = skillUsageFilter(names, analyzerVersion, recentSince);
   const rows = db.prepare(`
     SELECT
       skill_document_hash AS skillDocumentHash,
@@ -534,7 +588,7 @@ function getReadObservationsFromDb(
       seen_at AS seenAt
     FROM skill_usage_exposures
     WHERE ${filter.sql}
-      AND source IN ('claude_skill_file_read', 'codex_skill_file_read')
+      AND source IN (${FILE_READ_SOURCES_SQL})
     ORDER BY sessionKey ASC, seen_at ASC
   `).all(...filter.params) as Array<Record<string, unknown>>;
   return buildReadObservations(rows);
@@ -544,6 +598,7 @@ export function getSkillUsageDiagnosisContextFromDb(
   db: Database.Database,
   params: {
     skillName: string;
+    skillAliases?: readonly string[];
     currentDocumentHash?: string | null;
     currentDocumentContent?: string | null;
     analyzerVersion?: string | null;
@@ -554,6 +609,7 @@ export function getSkillUsageDiagnosisContextFromDb(
 ): SkillUsageDiagnosisContext {
   const summary = getSkillUsageSummaryFromDb(db, {
     skillName: params.skillName,
+    skillAliases: params.skillAliases,
     currentDocumentHash: params.currentDocumentHash,
     currentDocumentContent: params.currentDocumentContent,
     analyzerVersion: params.analyzerVersion,
@@ -564,7 +620,7 @@ export function getSkillUsageDiagnosisContextFromDb(
   const recentSince = recentWindowStartMs(params.nowMs ?? Date.now());
   const evidenceHash = currentDocumentHash && summary.currentDocumentVersionUseCount > 0 ? currentDocumentHash : null;
   const evidence = selectDiagnosisEvidence(
-    readEvidenceCandidates(db, params.skillName, evidenceHash, analyzerVersion, recentSince),
+    readEvidenceCandidates(db, skillNames(params), evidenceHash, analyzerVersion, recentSince).filter(hasReadableSource),
     params.maxEvidence ?? 12,
   );
   return {
@@ -586,6 +642,7 @@ export async function getSkillUsageDiagnosisContextFromClient(
   client: DbClient,
   params: {
     skillName: string;
+    skillAliases?: readonly string[];
     currentDocumentHash?: string | null;
     currentDocumentContent?: string | null;
     analyzerVersion?: string | null;
@@ -604,7 +661,7 @@ export async function getSkillUsageDiagnosisContextFromClient(
     snapshot.trendRows.map(toTrendPointFromRow),
   );
   const evidence = selectDiagnosisEvidence(
-    snapshot.evidenceRows.map(toEvidenceIndex),
+    snapshot.evidenceRows.map(toEvidenceIndex).filter(hasReadableSource),
     params.maxEvidence ?? 12,
   );
   return {
@@ -642,7 +699,7 @@ async function readSkillUsageSnapshotFromClient(
 ): Promise<SkillUsageSnapshot> {
   const analyzerVersion = params.analyzerVersion ?? null;
   const recentSince = recentWindowStartMs(params.nowMs ?? Date.now());
-  const filter = skillUsageFilter(params.skillName, analyzerVersion, recentSince);
+  const filter = skillUsageFilter(skillNames(params), analyzerVersion, recentSince);
   const currentDocumentHash = params.currentDocumentHash ?? null;
   const evidenceHash = currentDocumentHash || null;
   const evidenceCte = includeEvidence
@@ -705,11 +762,13 @@ async function readSkillUsageSnapshotFromClient(
         MAX(seen_at) AS latestSeenAt,
         SUM(CASE WHEN agent_kind = 'claude-code' THEN 1 ELSE 0 END) AS claudeUseCount,
         SUM(CASE WHEN agent_kind = 'codex' THEN 1 ELSE 0 END) AS codexUseCount,
+        SUM(CASE WHEN agent_kind = 'pi' THEN 1 ELSE 0 END) AS piUseCount,
+        SUM(CASE WHEN agent_kind = 'acp' THEN 1 ELSE 0 END) AS acpUseCount,
         SUM(CASE WHEN source = 'claude_skill_tool' THEN 1 ELSE 0 END) AS strongActiveUseCount,
-        SUM(CASE WHEN source IN ('claude_skill_file_read', 'codex_skill_file_read') THEN 1 ELSE 0 END) AS semiActiveUseCount,
+        SUM(CASE WHEN source IN (${FILE_READ_SOURCES_SQL}) THEN 1 ELSE 0 END) AS semiActiveUseCount,
         SUM(CASE
           WHEN source = 'claude_skill_tool' THEN 0
-          WHEN source IN ('claude_skill_file_read', 'codex_skill_file_read') THEN 0
+          WHEN source IN (${FILE_READ_SOURCES_SQL}) THEN 0
           ELSE 1
         END) AS passiveUseCount,
         SUM(tool_call_count) AS toolCallCount,
@@ -727,11 +786,13 @@ async function readSkillUsageSnapshotFromClient(
         MAX(seen_at) AS latestSeenAt,
         SUM(CASE WHEN agent_kind = 'claude-code' THEN 1 ELSE 0 END) AS claudeUseCount,
         SUM(CASE WHEN agent_kind = 'codex' THEN 1 ELSE 0 END) AS codexUseCount,
+        SUM(CASE WHEN agent_kind = 'pi' THEN 1 ELSE 0 END) AS piUseCount,
+        SUM(CASE WHEN agent_kind = 'acp' THEN 1 ELSE 0 END) AS acpUseCount,
         SUM(CASE WHEN source = 'claude_skill_tool' THEN 1 ELSE 0 END) AS strongActiveUseCount,
-        SUM(CASE WHEN source IN ('claude_skill_file_read', 'codex_skill_file_read') THEN 1 ELSE 0 END) AS semiActiveUseCount,
+        SUM(CASE WHEN source IN (${FILE_READ_SOURCES_SQL}) THEN 1 ELSE 0 END) AS semiActiveUseCount,
         SUM(CASE
           WHEN source = 'claude_skill_tool' THEN 0
-          WHEN source IN ('claude_skill_file_read', 'codex_skill_file_read') THEN 0
+          WHEN source IN (${FILE_READ_SOURCES_SQL}) THEN 0
           ELSE 1
         END) AS passiveUseCount,
         SUM(CASE WHEN skill_document_hash IS NULL THEN 1 ELSE 0 END) AS unversionedUseCount
@@ -743,7 +804,7 @@ async function readSkillUsageSnapshotFromClient(
         COALESCE(NULLIF(sdk_session_id, ''), session_id) AS sessionKey,
         seen_at AS seenAt
       FROM filtered
-      WHERE source IN ('claude_skill_file_read', 'codex_skill_file_read')
+      WHERE source IN (${FILE_READ_SOURCES_SQL})
     ),
     trend_rows AS (
       SELECT
@@ -765,6 +826,8 @@ async function readSkillUsageSnapshotFromClient(
       'latestSeenAt', latestSeenAt,
       'claudeUseCount', claudeUseCount,
       'codexUseCount', codexUseCount,
+      'piUseCount', piUseCount,
+      'acpUseCount', acpUseCount,
       'strongActiveUseCount', strongActiveUseCount,
       'semiActiveUseCount', semiActiveUseCount,
       'passiveUseCount', passiveUseCount,
@@ -781,6 +844,8 @@ async function readSkillUsageSnapshotFromClient(
       'latestSeenAt', latestSeenAt,
       'claudeUseCount', claudeUseCount,
       'codexUseCount', codexUseCount,
+      'piUseCount', piUseCount,
+      'acpUseCount', acpUseCount,
       'strongActiveUseCount', strongActiveUseCount,
       'semiActiveUseCount', semiActiveUseCount,
       'passiveUseCount', passiveUseCount,
@@ -849,11 +914,11 @@ function parseSkillUsageSnapshotPayload(payload: string): Record<string, unknown
 
 function getSkillUsageTrendFromDb(
   db: Database.Database,
-  skillName: string,
+  names: readonly string[],
   analyzerVersion: string | null,
   recentSince: number,
 ): SkillUsageTrendPoint[] {
-  const filter = skillUsageFilter(skillName, analyzerVersion, recentSince);
+  const filter = skillUsageFilter(names, analyzerVersion, recentSince);
   const rows = db.prepare(`
     SELECT
       strftime('%Y-%m-%d', seen_at / 1000, 'unixepoch', 'localtime') AS day,
@@ -873,12 +938,12 @@ function getSkillUsageTrendFromDb(
 
 function readEvidenceCandidates(
   db: Database.Database,
-  skillName: string,
+  names: readonly string[],
   skillDocumentHash: string | null,
   analyzerVersion: string | null,
   recentSince: number,
 ): SkillUsageEvidenceIndex[] {
-  const filter = skillUsageEvidenceFilter(skillName, skillDocumentHash, analyzerVersion, recentSince);
+  const filter = skillUsageEvidenceFilter(names, skillDocumentHash, analyzerVersion, recentSince);
   const rows = db.prepare(`
     SELECT
       id,
@@ -908,6 +973,10 @@ function readEvidenceCandidates(
   return rows.map(toEvidenceIndex);
 }
 
+function hasReadableSource(evidence: SkillUsageEvidenceIndex): boolean {
+  return evidence.agentKind !== 'acp';
+}
+
 function toEvidenceIndex(row: Record<string, unknown>): SkillUsageEvidenceIndex {
   return {
     id: stringValue(row.id),
@@ -916,7 +985,7 @@ function toEvidenceIndex(row: Record<string, unknown>): SkillUsageEvidenceIndex 
     rawLineNo: numberValue(row.rawLineNo),
     sessionId: stringValue(row.sessionId),
     sdkSessionId: stringValue(row.sdkSessionId),
-    agentKind: stringValue(row.agentKind) === 'claude-code' ? 'claude-code' : stringValue(row.agentKind) === 'pi' ? 'pi' : 'codex',
+    agentKind: agentKindValue(row.agentKind),
     skillName: stringValue(row.skillName),
     skillPath: stringValue(row.skillPath) || null,
     skillDocumentHash: stringValue(row.skillDocumentHash) || null,
@@ -1044,6 +1113,9 @@ function buildSkillUsageDiagnosisPrompt(params: {
     '- 读取目标 skillPath 指向的 SKILL.md；如果 skillPath 为空或不可读，说明缺少文档证据。',
     '- 不要猜测用户意图；读取每条 rawFilePath 中 rawLineNo 附近上下文。',
     '- rawFilePath/rawLineNo 是证据入口，不是结论；读取失败时说明证据文件不可读，不要猜。',
+    ...(params.summary.agentBreakdown.acp > 0
+      ? ['- 插件引擎的使用没有可读取的原始会话文件，只计入统计摘要，不出现在原始会话索引中。']
+      : []),
     '- source/file_read 只表示模型接触过文档，不证明后续行为由 skill 导致。',
     `- 统计摘要和原始会话索引只覆盖最近 ${RECENT_USAGE_WINDOW_DAYS} 天，不代表历史全量。`,
     '- 诊断结论需要区分：skill 内容问题、任务复杂度问题、环境/工具问题、agent 行为问题。',
@@ -1251,6 +1323,8 @@ function agentBreakdownFromRow(row: Record<string, unknown> | undefined): SkillU
   return {
     claude: numberValue(row?.claudeUseCount),
     codex: numberValue(row?.codexUseCount),
+    pi: numberValue(row?.piUseCount),
+    acp: numberValue(row?.acpUseCount),
   };
 }
 
@@ -1326,29 +1400,33 @@ function estimateDocumentSize(content: string): SkillUsageDocumentSize {
   };
 }
 
+function skillNames(params: Pick<SkillUsageQueryScope, 'skillName' | 'skillAliases'>): string[] {
+  return [...new Set([params.skillName, ...(params.skillAliases ?? [])])];
+}
+
 function skillUsageFilter(
-  skillName: string,
+  names: readonly string[],
   analyzerVersion: string | null,
   recentSince: number,
 ): { sql: string; params: unknown[] } {
-  const clauses = ['skill_name = ?'];
-  const params: unknown[] = [skillName];
+  const clauses = [`skill_name IN (${names.map(() => '?').join(', ')})`];
+  const params: unknown[] = [...names];
   if (analyzerVersion !== null) {
     clauses.push('analyzer_version = ?');
     params.push(analyzerVersion);
   }
-  clauses.push('seen_at >= ?');
+  clauses.push('seen_at >= ?', NOT_COPIED_FROM_ANOTHER_SOURCE_SQL);
   params.push(recentSince);
   return { sql: clauses.join('\n      AND '), params };
 }
 
 function skillUsageEvidenceFilter(
-  skillName: string,
+  names: readonly string[],
   skillDocumentHash: string | null,
   analyzerVersion: string | null,
   recentSince: number,
 ): { sql: string; params: unknown[] } {
-  const filter = skillUsageFilter(skillName, analyzerVersion, recentSince);
+  const filter = skillUsageFilter(names, analyzerVersion, recentSince);
   if (skillDocumentHash === null) return filter;
   return {
     sql: `${filter.sql}\n      AND skill_document_hash = ?`,
@@ -1358,7 +1436,7 @@ function skillUsageEvidenceFilter(
 
 function toRecentSourceRecords(rows: Array<Record<string, unknown>>): SkillUsageRecentSourceRecord[] {
   return rows.map((row) => {
-    const agentKind: SkillUsageAgentKind = stringValue(row.agentKind) === 'claude-code' ? 'claude-code' : stringValue(row.agentKind) === 'pi' ? 'pi' : 'codex';
+    const agentKind: SkillUsageAgentKind = agentKindValue(row.agentKind);
     return {
       rawFilePath: stringValue(row.rawFilePath),
       agentKind,
@@ -1366,6 +1444,10 @@ function toRecentSourceRecords(rows: Array<Record<string, unknown>>): SkillUsage
       sdkSessionId: stringValue(row.sdkSessionId),
     };
   }).filter((row) => row.rawFilePath && row.sessionId && row.sdkSessionId);
+}
+
+function agentKindValue(value: unknown): SkillUsageAgentKind {
+  return value === 'claude-code' || value === 'pi' || value === 'acp' ? value : 'codex';
 }
 
 function stringValue(value: unknown): string {

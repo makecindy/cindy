@@ -1,8 +1,15 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { stripTrailingPathSeparators } from '../../shared/pathText';
+import {
+  codexToolOutputText,
+  commandTextsFromToolInput,
+  isTruncatedToolOutput,
+  runningScriptCellId,
+  skillFilePathsInCommand,
+} from './usageToolText';
 
-export type SkillUsageAgentKind = 'claude-code' | 'codex' | 'pi';
+export type SkillUsageAgentKind = 'claude-code' | 'codex' | 'pi' | 'acp';
 
 export type SkillUsageExposureSource =
   | 'claude_skill_tool'
@@ -10,7 +17,11 @@ export type SkillUsageExposureSource =
   | 'claude_skill_content_injection'
   | 'claude_skill_file_read'
   | 'codex_skill_injection'
-  | 'codex_skill_file_read';
+  | 'codex_skill_file_read'
+  | 'pi_skill_injection'
+  | 'pi_skill_file_read'
+  | 'acp_skill_invocation'
+  | 'acp_skill_file_read';
 
 export type SkillDocumentHashSource = 'transcript_skill_content' | 'transcript_file_read' | 'unavailable';
 
@@ -27,6 +38,7 @@ export interface SkillUsageTranscriptInput extends SkillUsageTranscriptMeta {
 
 export interface SkillUsageTranscriptStreamAnalyzer {
   pushLine(line: string): void;
+  pushRecord(record: Record<string, unknown>): void;
   finish(): SkillUsageAnalysisResult;
 }
 
@@ -74,6 +86,38 @@ interface PendingToolCall {
 
 interface PendingSkillRead {
   skillPaths: string[];
+  partial?: boolean;
+  countsWithoutDocument?: boolean;
+}
+
+interface ExposureInput {
+  lineNo: number;
+  source: SkillUsageExposureSource;
+  text: string;
+  toolUseId: string | null;
+  fallbackSkillName: string | null;
+  seenAt: number;
+  startExposureGroup?: boolean;
+  skillPath?: string | null;
+  documentIncomplete?: boolean;
+}
+
+type AddExposure = (params: ExposureInput) => void;
+
+interface TranscriptState {
+  addExposure: AddExposure;
+  activeExposures: () => SkillUsageExposure[];
+  pendingToolCalls: Map<string, PendingToolCall>;
+  pendingSkillReads: Map<string, PendingSkillRead>;
+  repeatedToolSignaturesByExposureId: () => Map<string, Map<string, number>>;
+}
+
+interface ClaudeTranscriptState extends TranscriptState {
+  pendingSkillTools: Map<string, PendingSkillTool>;
+}
+
+interface CodexTranscriptState extends TranscriptState {
+  runningSkillReads: Map<string, PendingSkillRead>;
 }
 
 interface SkillContentParts {
@@ -83,43 +127,44 @@ interface SkillContentParts {
   exposureContentForHash: string;
 }
 
+const PI_SKILL_BLOCK_RE = /(?:^|\n)<skill name="([^"]+)" location="([^"]+)">\r?\n([\s\S]*?)\r?\n<\/skill>/;
+const SKILL_COMMAND_RE = /^\s*\/(?:(?:skill|cindy|cindy-plugin-[^\s:/]+):)?([^\s/]+)(?=\s|$)/i;
+const ACP_PATH_FIELDS = ['file_path', 'path', 'filePath', 'absolute_path', 'target_file', 'Path'] as const;
+
 export function createSkillUsageTranscriptAnalyzer(
   input: SkillUsageTranscriptMeta,
 ): SkillUsageTranscriptStreamAnalyzer {
   const exposures: SkillUsageExposure[] = [];
+  const exposureIds = new Set<string>();
   const pendingSkillTools = new Map<string, PendingSkillTool>();
   const pendingToolCalls = new Map<string, PendingToolCall>();
   const pendingSkillReads = new Map<string, PendingSkillRead>();
+  const runningSkillReads = new Map<string, PendingSkillRead>();
   let activeExposures: SkillUsageExposure[] = [];
   let activeRepeatedToolSignatures = new Map<string, Map<string, number>>();
   let lineNo = 0;
 
-  const addExposure = (params: {
-    lineNo: number;
-    source: SkillUsageExposureSource;
-    text: string;
-    toolUseId: string | null;
-    fallbackSkillName: string | null;
-    seenAt: number;
-    startExposureGroup?: boolean;
-  }) => {
+  const addExposure: AddExposure = (params) => {
     const parts = parseSkillContent(params.text);
     const skillName = params.fallbackSkillName ?? parts.skillName ?? basenameWithoutTrailingSlash(parts.skillPath) ?? 'unknown';
     if (!parts.exposureContentForHash.trim()) return;
+    const id = makeExposureId(input.rawFilePath, input.sessionId, params.lineNo, params.toolUseId, skillName);
+    if (exposureIds.has(id)) return;
+    exposureIds.add(id);
     if (params.startExposureGroup !== false) {
       activeExposures = [];
       activeRepeatedToolSignatures = new Map();
     }
-    const documentHash = resolveDocumentHash(params.source, parts);
+    const documentHash = resolveDocumentHash(params.source, parts, params.documentIncomplete === true);
     const exposure: SkillUsageExposure = {
-      id: makeExposureId(input.rawFilePath, input.sessionId, params.lineNo, params.toolUseId, skillName),
+      id,
       agentKind: input.agentKind,
       sessionId: input.sessionId,
       sdkSessionId: input.sdkSessionId,
       rawFilePath: input.rawFilePath,
       rawLineNo: params.lineNo,
       skillName,
-      skillPath: parts.skillPath,
+      skillPath: params.skillPath ?? parts.skillPath,
       skillDocumentHash: documentHash.skillDocumentHash,
       exposureContentHash: hashSkillContent(parts.exposureContentForHash),
       documentHashSource: documentHash.documentHashSource,
@@ -133,34 +178,44 @@ export function createSkillUsageTranscriptAnalyzer(
     activeRepeatedToolSignatures.set(exposure.id, new Map());
   };
 
+  const state = {
+    addExposure,
+    activeExposures: () => activeExposures,
+    pendingSkillTools,
+    pendingToolCalls,
+    pendingSkillReads,
+    runningSkillReads,
+    repeatedToolSignaturesByExposureId: () => activeRepeatedToolSignatures,
+  };
+  const isIdle = () => activeExposures.length === 0
+    && pendingSkillTools.size === 0
+    && pendingToolCalls.size === 0
+    && pendingSkillReads.size === 0
+    && runningSkillReads.size === 0;
+  const handleRecord = (obj: Record<string, unknown>): void => {
+    if (isUserTurnBoundary(obj, input.agentKind)) {
+      activeExposures = [];
+      activeRepeatedToolSignatures = new Map();
+    }
+    const timestamp = typeof obj.timestamp === 'number'
+      ? obj.timestamp
+      : timestampFromIso(stringValue(obj.timestamp));
+    if (input.agentKind === 'claude-code') handleClaudeRecord(obj, lineNo, timestamp, state);
+    else if (input.agentKind === 'codex') handleCodexRecord(obj, lineNo, timestamp, state);
+    else if (input.agentKind === 'pi') handlePiRecord(obj, lineNo, timestamp, state);
+    else handleAcpRecord(obj, lineNo, timestamp, state);
+  };
+
   return {
     pushLine(line: string): void {
       lineNo += 1;
+      if (isIdle() && !/skill/i.test(line)) return;
       const obj = parseJsonObject(line);
-      if (!obj) return;
-      const timestamp = timestampFromIso(stringValue(obj.timestamp));
-      if (isUserTurnBoundary(obj, input.agentKind)) {
-        activeExposures = [];
-        activeRepeatedToolSignatures = new Map();
-      }
-      if (input.agentKind === 'claude-code') {
-        handleClaudeRecord(obj, lineNo, timestamp, {
-          addExposure,
-          activeExposures: () => activeExposures,
-          pendingSkillTools,
-          pendingToolCalls,
-          pendingSkillReads,
-          repeatedToolSignaturesByExposureId: () => activeRepeatedToolSignatures,
-        });
-      } else if (input.agentKind === 'codex') {
-        handleCodexRecord(obj, lineNo, timestamp, {
-          addExposure,
-          activeExposures: () => activeExposures,
-          pendingToolCalls,
-          pendingSkillReads,
-          repeatedToolSignaturesByExposureId: () => activeRepeatedToolSignatures,
-        });
-      }
+      if (obj) handleRecord(obj);
+    },
+    pushRecord(record: Record<string, unknown>): void {
+      lineNo += 1;
+      handleRecord(record);
     },
     finish(): SkillUsageAnalysisResult {
       return { exposures };
@@ -184,22 +239,7 @@ function handleClaudeRecord(
   obj: Record<string, unknown>,
   lineNo: number,
   seenAt: number,
-  state: {
-    addExposure: (params: {
-      lineNo: number;
-      source: SkillUsageExposureSource;
-      text: string;
-      toolUseId: string | null;
-      fallbackSkillName: string | null;
-      seenAt: number;
-      startExposureGroup?: boolean;
-    }) => void;
-    activeExposures: () => SkillUsageExposure[];
-    pendingSkillTools: Map<string, PendingSkillTool>;
-    pendingToolCalls: Map<string, PendingToolCall>;
-    pendingSkillReads: Map<string, PendingSkillRead>;
-    repeatedToolSignaturesByExposureId: () => Map<string, Map<string, number>>;
-  },
+  state: ClaudeTranscriptState,
 ): void {
   if (isRecord(obj.attachment) && obj.attachment.type === 'invoked_skills') {
     const skills = Array.isArray(obj.attachment.skills) ? obj.attachment.skills : [];
@@ -249,15 +289,15 @@ function handleClaudeRecord(
     return;
   }
 
-  addSkillReadExposuresFromToolResults(
-    message.content,
-    state.pendingSkillReads,
-    'claude_skill_file_read',
-    state.addExposure,
-    lineNo,
-    seenAt,
-    true,
-  );
+  for (const result of extractToolResults(message.content)) {
+    const pendingSkillRead = state.pendingSkillReads.get(result.toolUseId);
+    if (!pendingSkillRead) continue;
+    state.pendingSkillReads.delete(result.toolUseId);
+    const output = stripLineNumbers(commandStdout(result.text));
+    addDocumentExposures(skillDocumentsFromToolOutput(output, pendingSkillRead.skillPaths), state.addExposure, {
+      lineNo, seenAt, source: 'claude_skill_file_read', toolUseId: result.toolUseId, documentIncomplete: false,
+    });
+  }
   handleToolResult(message.content, state.pendingToolCalls);
 }
 
@@ -265,6 +305,8 @@ function isUserTurnBoundary(obj: Record<string, unknown>, agentKind: SkillUsageA
   if (agentKind === 'codex') {
     return obj.type === 'event_msg' && isRecord(obj.payload) && obj.payload.type === 'user_message';
   }
+  if (agentKind === 'acp') return obj.role === 'user';
+  if (agentKind === 'pi') return obj.type === 'message' && isRecord(obj.message) && obj.message.role === 'user';
   if (obj.type !== 'user' || !isRecord(obj.message)) return false;
   const content = obj.message.content;
   if (containsToolResult(content)) return false;
@@ -273,16 +315,8 @@ function isUserTurnBoundary(obj: Record<string, unknown>, agentKind: SkillUsageA
 
 function handleClaudeAssistantMessage(
   message: Record<string, unknown>,
-  state: {
-    activeExposures: () => SkillUsageExposure[];
-    pendingSkillTools: Map<string, PendingSkillTool>;
-    pendingToolCalls: Map<string, PendingToolCall>;
-    pendingSkillReads: Map<string, PendingSkillRead>;
-    repeatedToolSignaturesByExposureId: () => Map<string, Map<string, number>>;
-  },
+  state: ClaudeTranscriptState,
 ): void {
-  const activeExposures = state.activeExposures();
-
   const content = Array.isArray(message.content) ? message.content : [];
   for (const block of content) {
     if (!isRecord(block) || block.type !== 'tool_use') continue;
@@ -296,20 +330,7 @@ function handleClaudeAssistantMessage(
       }
       continue;
     }
-    const skillReadPaths = skillReadPathsFromToolUse(toolName, input);
-    if (toolUseId && skillReadPaths.length > 0) {
-      state.pendingSkillReads.set(toolUseId, { skillPaths: skillReadPaths });
-      continue;
-    }
-    if (activeExposures.length === 0) continue;
-    recordToolCall(
-      activeExposures,
-      toolUseId,
-      toolName,
-      input,
-      state.pendingToolCalls,
-      state.repeatedToolSignaturesByExposureId(),
-    );
+    trackToolCall(toolUseId, toolName, input, state);
   }
 }
 
@@ -317,21 +338,7 @@ function handleCodexRecord(
   obj: Record<string, unknown>,
   lineNo: number,
   seenAt: number,
-  state: {
-    addExposure: (params: {
-      lineNo: number;
-      source: SkillUsageExposureSource;
-      text: string;
-      toolUseId: string | null;
-      fallbackSkillName: string | null;
-      seenAt: number;
-      startExposureGroup?: boolean;
-    }) => void;
-    activeExposures: () => SkillUsageExposure[];
-    pendingToolCalls: Map<string, PendingToolCall>;
-    pendingSkillReads: Map<string, PendingSkillRead>;
-    repeatedToolSignaturesByExposureId: () => Map<string, Map<string, number>>;
-  },
+  state: CodexTranscriptState,
 ): void {
   if (!isRecord(obj.payload)) return;
   const payload = obj.payload;
@@ -354,48 +361,256 @@ function handleCodexRecord(
     }
     return;
   }
-  if (payloadType === 'function_call') {
-    const callId = stringValue(payload.call_id);
-    const toolName = stringValue(payload.name);
-    const parsedArguments = parseFunctionCallArguments(payload.arguments);
-    const skillReadPaths = skillReadPathsFromToolUse(toolName, parsedArguments);
-    if (callId && skillReadPaths.length > 0) {
-      state.pendingSkillReads.set(callId, { skillPaths: skillReadPaths });
+  const call = codexToolCall(payload);
+  if (call) {
+    const runningCellId = call.toolName === 'wait' ? String(call.input.cell_id ?? '') : '';
+    const runningRead = state.runningSkillReads.get(runningCellId);
+    if (runningRead) {
+      state.runningSkillReads.delete(runningCellId);
+      state.pendingSkillReads.set(call.callId, runningRead);
       return;
     }
-    const activeExposures = state.activeExposures();
-    if (activeExposures.length === 0) return;
-    recordToolCall(
-      activeExposures,
-      callId,
-      toolName,
-      parsedArguments,
+    trackToolCall(call.callId, call.toolName, call.input, state);
+    return;
+  }
+  if (payloadType === 'function_call_output' || payloadType === 'custom_tool_call_output') {
+    const callId = stringValue(payload.call_id);
+    const output = codexToolOutputText(payload.output);
+    const pendingSkillRead = state.pendingSkillReads.get(callId);
+    if (!pendingSkillRead) {
+      handleToolResult([{ type: 'tool_result', tool_use_id: callId, content: output.text }], state.pendingToolCalls);
+      return;
+    }
+    state.pendingSkillReads.delete(callId);
+    const documents = skillDocumentsFromToolOutput(commandStdout(output.text), pendingSkillRead.skillPaths);
+    const runningCellId = runningScriptCellId(output.text);
+    if (documents.length === 0 && runningCellId) {
+      state.runningSkillReads.set(runningCellId, pendingSkillRead);
+      return;
+    }
+    addDocumentExposures(documents, state.addExposure, {
+      lineNo, seenAt, source: 'codex_skill_file_read', toolUseId: callId, documentIncomplete: !output.complete,
+    });
+  }
+}
+
+function codexToolCall(
+  payload: Record<string, unknown>,
+): { callId: string; toolName: string; input: Record<string, unknown> } | null {
+  const callId = stringValue(payload.call_id);
+  const toolName = stringValue(payload.name);
+  if (payload.type === 'function_call') {
+    return { callId, toolName, input: parseFunctionCallArguments(payload.arguments) };
+  }
+  if (payload.type === 'local_shell_call') {
+    return { callId, toolName: 'shell', input: isRecord(payload.action) ? payload.action : {} };
+  }
+  if (payload.type !== 'custom_tool_call') return null;
+  const script = stringValue(payload.input);
+  return {
+    callId,
+    toolName: toolName === 'exec' && script.includes('tools.exec_command') ? 'exec_command' : toolName,
+    input: { script },
+  };
+}
+
+function handlePiRecord(
+  obj: Record<string, unknown>,
+  lineNo: number,
+  seenAt: number,
+  state: TranscriptState,
+): void {
+  if (obj.type !== 'message' || !isRecord(obj.message)) return;
+  const message = obj.message;
+  if (message.role === 'user') {
+    const injected = PI_SKILL_BLOCK_RE.exec(extractText(message.content));
+    if (!injected) return;
+    state.addExposure({
+      lineNo,
+      source: 'pi_skill_injection',
+      text: injected[3],
+      toolUseId: null,
+      fallbackSkillName: injected[1],
+      seenAt,
+      skillPath: skillDirectoryFromFilePath(injected[2]),
+      documentIncomplete: true,
+    });
+    return;
+  }
+  if (message.role === 'assistant') {
+    for (const block of Array.isArray(message.content) ? message.content : []) {
+      if (!isRecord(block) || block.type !== 'toolCall') continue;
+      const input = isRecord(block.arguments) ? block.arguments : {};
+      trackToolCall(stringValue(block.id), stringValue(block.name), input, state);
+    }
+    return;
+  }
+  if (message.role !== 'toolResult') return;
+  const toolUseId = stringValue(message.toolCallId);
+  const text = extractText(message.content);
+  const pendingSkillRead = state.pendingSkillReads.get(toolUseId);
+  if (!pendingSkillRead) {
+    handleToolResult(
+      [{ type: 'tool_result', tool_use_id: toolUseId, content: text, is_error: message.isError }],
       state.pendingToolCalls,
-      state.repeatedToolSignaturesByExposureId(),
     );
     return;
   }
-  if (payloadType === 'function_call_output') {
-    const callId = stringValue(payload.call_id);
-    const pendingSkillRead = state.pendingSkillReads.get(callId);
-    if (pendingSkillRead) {
-      addSkillReadExposures(
-        callId,
-        stringValue(payload.output),
-        state.pendingSkillReads,
-        'codex_skill_file_read',
-        state.addExposure,
-        lineNo,
-        seenAt,
-        false,
-      );
+  state.pendingSkillReads.delete(toolUseId);
+  addDocumentExposures(skillDocumentsFromToolOutput(text, pendingSkillRead.skillPaths), state.addExposure, {
+    lineNo, seenAt, source: 'pi_skill_file_read', toolUseId, documentIncomplete: isTruncatedToolOutput(text),
+  });
+}
+
+function handleAcpRecord(
+  obj: Record<string, unknown>,
+  lineNo: number,
+  seenAt: number,
+  state: TranscriptState,
+): void {
+  const toolUseId = stringValue(obj.toolUseId);
+  if (obj.role === 'user') {
+    const invoked = SKILL_COMMAND_RE.exec(extractText(obj.content))?.[1];
+    if (invoked) addAcpInvocation(invoked, null, lineNo, seenAt, state.addExposure);
+    return;
+  }
+  if (obj.role === 'tool_use') {
+    const content = isRecord(obj.content) ? obj.content : {};
+    const toolName = stringValue(content.toolName);
+    const input = isRecord(content.input) ? content.input : {};
+    const invoked = toolName === 'Skill' ? SKILL_COMMAND_RE.exec(`/${stringValue(input.skill)}`)?.[1] : null;
+    if (invoked) {
+      addAcpInvocation(invoked, toolUseId, lineNo, seenAt, state.addExposure);
       return;
     }
+    const read = acpSkillRead(toolName, input, content);
+    if (toolUseId && read) state.pendingSkillReads.set(toolUseId, read);
+    else trackObservedToolCall(toolUseId, content.acpKind === 'execute' ? 'command' : toolName, input, state);
+    return;
+  }
+  if (obj.role !== 'tool_result') return;
+  const text = extractText(obj.content);
+  const pendingSkillRead = state.pendingSkillReads.get(toolUseId);
+  if (!pendingSkillRead) {
     handleToolResult(
-      [{ type: 'tool_result', tool_use_id: callId, content: stringValue(payload.output) }],
+      [{ type: 'tool_result', tool_use_id: toolUseId, content: text, is_error: obj.isError }],
       state.pendingToolCalls,
     );
+    return;
   }
+  state.pendingSkillReads.delete(toolUseId);
+  if (obj.isError === true) return;
+  const { skillPaths, partial, countsWithoutDocument } = pendingSkillRead;
+  const plainText = stripLineNumbers(text);
+  const documents = skillDocumentsFromToolOutput(plainText, skillPaths);
+  if (documents.length > 0) {
+    addDocumentExposures(documents, state.addExposure, {
+      lineNo,
+      seenAt,
+      source: 'acp_skill_file_read',
+      toolUseId,
+      documentIncomplete: partial || !plainText.trimStart().startsWith('---') || isTruncatedToolOutput(text),
+    });
+    return;
+  }
+  if (!countsWithoutDocument) return;
+  for (const [index, filePath] of skillPaths.entries()) {
+    const skillPath = skillDirectoryFromFilePath(filePath);
+    state.addExposure({
+      lineNo,
+      source: 'acp_skill_file_read',
+      text: `Skill file read: ${filePath}`,
+      toolUseId,
+      fallbackSkillName: basenameWithoutTrailingSlash(skillPath),
+      seenAt,
+      startExposureGroup: index === 0,
+      skillPath,
+      documentIncomplete: true,
+    });
+  }
+}
+
+function addAcpInvocation(
+  skillName: string,
+  toolUseId: string | null,
+  lineNo: number,
+  seenAt: number,
+  addExposure: AddExposure,
+): void {
+  addExposure({
+    lineNo,
+    source: 'acp_skill_invocation',
+    text: `Skill invocation: ${skillName}`,
+    toolUseId,
+    fallbackSkillName: skillName,
+    seenAt,
+    documentIncomplete: true,
+  });
+}
+
+function acpSkillRead(
+  toolName: string,
+  input: Record<string, unknown>,
+  content: Record<string, unknown>,
+): PendingSkillRead | null {
+  const kind = stringValue(content.acpKind);
+  if (kind === 'execute' || (!kind && isCommandTool(toolName))) {
+    const skillPaths = commandTextsFromToolInput(input).flatMap(skillFilePathsInCommand);
+    return skillPaths.length > 0 ? { skillPaths } : null;
+  }
+  if (kind !== 'read' && !((!kind || kind === 'other') && /\b(?:read|view|open)/i.test(toolName))) return null;
+  const locations = (Array.isArray(content.acpLocations) ? content.acpLocations : []).filter(isRecord);
+  const declared = [
+    ...ACP_PATH_FIELDS.map((field) => stringValue(input[field])),
+    ...locations.map((location) => stringValue(location.path)),
+  ];
+  const skillPaths = uniqueSkillFiles([...declared, ...skillFilePathsInCommand(toolName)]);
+  if (skillPaths.length === 0) return null;
+  const startLine = Math.max(...[input.offset, input.start_line, input.startLine, input.line, locations[0]?.line]
+    .map((value) => Number(value ?? 0) || 0));
+  const partial = startLine > 1;
+  return { skillPaths, partial: partial || input.limit !== undefined, countsWithoutDocument: !partial };
+}
+
+function uniqueSkillFiles(filePaths: string[]): string[] {
+  const byName = new Map<string, string>();
+  for (const filePath of filePaths) {
+    const name = /([^\\/]+)[\\/]+SKILL\.md$/i.exec(filePath)?.[1];
+    if (name && !byName.has(name)) byName.set(name, filePath);
+  }
+  return [...byName.values()];
+}
+
+function trackToolCall(
+  callId: string,
+  toolName: string,
+  input: Record<string, unknown>,
+  state: TranscriptState,
+): void {
+  const skillPaths = skillReadPathsFromToolUse(toolName, input);
+  if (callId && skillPaths.length > 0) {
+    state.pendingSkillReads.set(callId, { skillPaths });
+    return;
+  }
+  trackObservedToolCall(callId, toolName, input, state);
+}
+
+function trackObservedToolCall(
+  callId: string,
+  toolName: string,
+  input: Record<string, unknown>,
+  state: TranscriptState,
+): void {
+  const activeExposures = state.activeExposures();
+  if (activeExposures.length === 0) return;
+  recordToolCall(
+    activeExposures,
+    callId,
+    toolName,
+    input,
+    state.pendingToolCalls,
+    state.repeatedToolSignaturesByExposureId(),
+  );
 }
 
 function recordToolCall(
@@ -517,7 +732,7 @@ function parseSkillTagPath(text: string): string | null {
   return skillDirectoryFromFilePath(rawPath);
 }
 
-function parseFrontmatterName(text: string): string | null {
+export function parseFrontmatterName(text: string): string | null {
   const match = /^---\s*\r?\n([\s\S]*?)\r?\n---/.exec(text);
   if (!match) return null;
   for (const line of match[1].split(/\r?\n/)) {
@@ -538,8 +753,9 @@ function normalizeSkillContent(text: string): string {
 function resolveDocumentHash(
   source: SkillUsageExposureSource,
   parts: SkillContentParts,
+  documentIncomplete: boolean,
 ): { skillDocumentHash: string | null; documentHashSource: SkillDocumentHashSource } {
-  if (!parts.documentContentForHash.trim()) {
+  if (documentIncomplete || !parts.documentContentForHash.trim()) {
     return {
       skillDocumentHash: null,
       documentHashSource: 'unavailable',
@@ -558,7 +774,7 @@ function resolveDocumentHash(
 }
 
 function isSkillFileReadSource(source: SkillUsageExposureSource): boolean {
-  return source === 'claude_skill_file_read' || source === 'codex_skill_file_read';
+  return source.endsWith('_skill_file_read');
 }
 
 function looksLikeSkillContent(text: string): boolean {
@@ -583,78 +799,19 @@ function skillReadPathsFromToolUse(toolName: string, input: Record<string, unkno
   const filePath = stringValue(input.file_path) || stringValue(input.path);
   if (/SKILL\.md$/i.test(filePath)) return [filePath];
   if (!isCommandTool(toolName)) return [];
-  const command = stringValue(input.command);
-  if (!/SKILL\.md/i.test(command)) return [];
-  const paths: string[] = [];
-  const re = /'([^']*SKILL\.md)'|"([^"]*SKILL\.md)"|([^\s;"']*SKILL\.md)/gi;
-  for (const match of command.matchAll(re)) {
-    const raw = match[1] ?? match[2] ?? match[3] ?? '';
-    if (raw) paths.push(raw.trim());
-  }
-  return paths;
+  return commandTextsFromToolInput(input).flatMap(skillFilePathsInCommand);
 }
 
-function addSkillReadExposuresFromToolResults(
-  content: unknown,
-  pendingSkillReads: Map<string, PendingSkillRead>,
-  source: SkillUsageExposureSource,
-  addExposure: (params: {
-    lineNo: number;
-    source: SkillUsageExposureSource;
-    text: string;
-    toolUseId: string | null;
-    fallbackSkillName: string | null;
-    seenAt: number;
-    startExposureGroup?: boolean;
-  }) => void,
-  lineNo: number,
-  seenAt: number,
-  stripNumberedLines: boolean,
+function addDocumentExposures(
+  documents: Array<{ text: string; skillName: string | null }>,
+  addExposure: AddExposure,
+  params: Omit<ExposureInput, 'text' | 'fallbackSkillName' | 'startExposureGroup' | 'skillPath'>,
 ): void {
-  for (const result of extractToolResults(content)) {
-    addSkillReadExposures(
-      result.toolUseId,
-      result.text,
-      pendingSkillReads,
-      source,
-      addExposure,
-      lineNo,
-      seenAt,
-      stripNumberedLines,
-    );
-  }
-}
-
-function addSkillReadExposures(
-  toolUseId: string,
-  output: string,
-  pendingSkillReads: Map<string, PendingSkillRead>,
-  source: SkillUsageExposureSource,
-  addExposure: (params: {
-    lineNo: number;
-    source: SkillUsageExposureSource;
-    text: string;
-    toolUseId: string | null;
-    fallbackSkillName: string | null;
-    seenAt: number;
-    startExposureGroup?: boolean;
-  }) => void,
-  lineNo: number,
-  seenAt: number,
-  stripNumberedLines: boolean,
-): void {
-  const pendingSkillRead = pendingSkillReads.get(toolUseId);
-  if (!pendingSkillRead) return;
-  pendingSkillReads.delete(toolUseId);
-  const documents = skillDocumentsFromToolOutput(output, pendingSkillRead.skillPaths, stripNumberedLines);
   for (const [index, document] of documents.entries()) {
     addExposure({
-      lineNo,
-      source,
+      ...params,
       text: document.text,
-      toolUseId,
       fallbackSkillName: document.skillName,
-      seenAt,
       startExposureGroup: index === 0,
     });
   }
@@ -663,26 +820,24 @@ function addSkillReadExposures(
 function skillDocumentsFromToolOutput(
   output: string,
   skillPaths: string[],
-  stripNumberedLines: boolean,
 ): Array<{ text: string; skillName: string | null }> {
-  const stdout = stripNumberedLines ? stripLineNumbers(commandStdout(output)) : commandStdout(output);
-  const documents = splitSkillDocuments(stdout);
+  const documents = splitSkillDocuments(output);
   return documents.map((content, index) => {
-    const pathForDocument = skillPaths[index] ?? null;
-    const text = pathForDocument
+    const skillName = parseFrontmatterName(content);
+    const pathForDocument = skillPaths.find((filePath) => (
+      basenameWithoutTrailingSlash(skillDirectoryFromFilePath(filePath)) === skillName
+    )) ?? skillPaths[index] ?? null;
+    const text = pathForDocument && !pathForDocument.includes('$')
       ? `Base directory for this skill: ${skillDirectoryFromFilePath(pathForDocument)}\n\n${content}`
       : content;
-    return {
-      text,
-      skillName: parseFrontmatterName(content),
-    };
+    return { text, skillName };
   });
 }
 
 function stripLineNumbers(text: string): string {
   return text
     .split(/\r?\n/)
-    .map((line) => line.replace(/^\s*\d+\t/, ''))
+    .map((line) => line.replace(/^\s*\d+(?:\t|→)/, ''))
     .join('\n');
 }
 
@@ -732,7 +887,8 @@ function isCommandTool(toolName: string): boolean {
 
 function isFailedToolResult(text: string, isError: boolean): boolean {
   if (isError) return true;
-  const exitCode = /Exit code:\s*(-?\d+)/i.exec(text);
+  if (/^Script (?:failed|terminated)\b/.test(text)) return true;
+  const exitCode = /(?:Exit code:|Process exited with code)\s*(-?\d+)/i.exec(text);
   if (exitCode) return Number(exitCode[1]) !== 0;
   return false;
 }

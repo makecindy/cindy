@@ -24493,6 +24493,8 @@
       "usageDiagnosisAgentDescription": "새 작업을 만들고 통계와 대화 인덱스를 입력창에 채웁니다. 자동으로 보내지는 않습니다.",
       "usageDiagnosisClaude": "Claude",
       "usageDiagnosisCodex": "Codex",
+      "usageAgentPi": "Pi",
+      "usageAgentPluginEngine": "플러그인 엔진",
       "usageDiagnosisCancel": "취소",
       "usageCurrentCount": "현재 버전 30일",
       "usageTotalCount": "최근 30일",

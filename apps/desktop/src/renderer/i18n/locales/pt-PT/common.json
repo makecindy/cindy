@@ -24912,6 +24912,8 @@
       "usageDiagnosisAgentDescription": "Isto cria uma nova tarefa e preenche a entrada com estatísticas e índices de transcrições. Não será enviada automaticamente.",
       "usageDiagnosisClaude": "Claude",
       "usageDiagnosisCodex": "Codex",
+      "usageAgentPi": "Pi",
+      "usageAgentPluginEngine": "Motor de plugin",
       "usageDiagnosisCancel": "Cancelar",
       "usageCurrentCount": "Versão atual, 30 dias",
       "usageTotalCount": "Últimos 30 dias",

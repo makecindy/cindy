@@ -24493,6 +24493,8 @@
       "usageDiagnosisAgentDescription": "新しいタスクを作成し、統計情報と会話インデックスを入力欄に入れます。自動送信はしません。",
       "usageDiagnosisClaude": "Claude",
       "usageDiagnosisCodex": "Codex",
+      "usageAgentPi": "Pi",
+      "usageAgentPluginEngine": "プラグインエンジン",
       "usageDiagnosisCancel": "キャンセル",
       "usageCurrentCount": "現行版 30 日間",
       "usageTotalCount": "直近 30 日",
