@@ -3808,6 +3808,20 @@ describe('group settings', () => {
     expect(direct ? manage : h.chat.act).not.toHaveBeenCalled();
   });
 
+  it('labels list removal as removing on all devices in the quiet action and confirmation', async () => {
+    h.translate = (key, options) => i18n.t(key, { ...options, lng: 'en' });
+    h.chat.server = true;
+    await openSettings(group({ serverBacked: true, supportsListRemoval: true }));
+    expect(byId('botGroup.settings.hide')?.textContent).toBe('Remove on all devices');
+    h.confirm.mockResolvedValue(false);
+    await click('botGroup.settings.hide');
+    expect(h.confirm).toHaveBeenLastCalledWith(expect.objectContaining({
+      title: 'Remove on all devices',
+      confirmLabel: 'Remove on all devices',
+      message: 'Remove this chat from your list on all your devices. This does not change membership, delete history, stop ongoing work, or affect other members.',
+    }));
+  });
+
   it('allows personal removal from an archived read-only group without management rights', async () => {
     h.chat.server = true;
     await openSettings(group({ serverBacked: true, archived: true, supportsListRemoval: true, supportsSettingsManagement: false,

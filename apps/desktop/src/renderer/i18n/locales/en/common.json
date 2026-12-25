@@ -15643,7 +15643,7 @@
           "manageHintOwner": "Replies, organizer, work splits, archive and dissolve",
           "manageHintAdmin": "Replies, organizer, work splits and archive",
           "manageCaption": "Only the owner and admins can see this page.",
-          "hideHint": "Stay in the group, just hide it from your list",
+          "hideHint": "Stay in the group, but remove it from your list on all devices",
           "leaveRowHint": "Your buddies leave with you",
           "leaveRowHintAlone": "You'll stop getting messages and lose access to the history",
           "leaveBlocked": "Transfer ownership before you leave",

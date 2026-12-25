@@ -15556,7 +15556,7 @@
           "manageHintOwner": "接话之式、主事、分工、封存与解散",
           "manageHintAdmin": "接话之式、主事、分工、封存",
           "manageCaption": "此页唯群主与执事可见。",
-          "hideHint": "不退出群议，但不显于君之列表",
+          "hideHint": "不退出群议，然自诸机之录移除",
           "leaveRowHint": "君之同伴将随君退出",
           "leaveRowHintAlone": "退出后不复收新讯，亦不能览群中旧录",
           "leaveBlocked": "须先将群主转让他人，方可退出",
