@@ -4270,6 +4270,10 @@ function enterView(sessionId: string): () => void {
   _activeViewSessions.set(sessionId, (_activeViewSessions.get(sessionId) ?? 0) + 1);
   _lastViewedAt.delete(sessionId);
   _ensureSoftEvictionTimer();
+  const activeState = sessions.get(sessionId);
+  if (activeState?.error && activeState.errorPersistId) {
+    loadActivePiPersistedErrorRow(sessionId, activeState.errorPersistId);
+  }
   if (resumingHistory) {
     void reconcileRemoteMessages(sessionId, {
       force: true,

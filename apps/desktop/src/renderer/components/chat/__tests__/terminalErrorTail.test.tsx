@@ -151,6 +151,28 @@ it.each([
   expect(resume).toHaveBeenCalledOnce();
 });
 
+it('shows saved text for host-persisted Pi rows without reply attribution', () => {
+  const messages = makerChatStore.__mapServerMessagesForTest([
+    {
+      id: 'partial', clientId: 'partial', sessionId: 'host-pi', role: 'assistant', agentKind: 'pi',
+      content: 'Received text', createdAt: new Date(1000).toISOString(),
+      agentMeta: { turnCompleted: false },
+    },
+    {
+      id: 'failure', clientId: 'failure', sessionId: 'host-pi', role: 'error', agentKind: 'pi',
+      content: { message: 'Stream ended without finish_reason' }, createdAt: new Date(2000).toISOString(),
+      agentMeta: null,
+    },
+    {
+      id: 'next', clientId: 'next', sessionId: 'host-pi', role: 'user', agentKind: 'pi',
+      content: JSON.stringify({ text: 'next' }), createdAt: new Date(3000).toISOString(), agentMeta: null,
+    },
+  ] as Message[]);
+  const error = messages[1]!;
+  expect(error.replyToClientId).toBeUndefined();
+  expect(hasSavedPiInterruptedReply(messages, error)).toBe(true);
+});
+
 it.each([
   ['Codex history after switching to Pi', 'codex', 'codex', 3, false],
   ['missing error origin', 'pi', null, 0, false],
