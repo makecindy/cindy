@@ -14,12 +14,12 @@ export function formatCompactUsd(n: number): string {
 }
 
 export function formatUsd(n: number): string {
-  if (n < 10) return `$${n.toFixed(2)}`;
+  if (n < 10) return `$${formatCents(n)}`;
   return formatCompactUsd(n);
 }
 
 export function formatTurnCostUsd(n: number): string {
-  if (n >= 0.01) return `$${n.toFixed(2)}`;
+  if (n >= 0.01) return `$${formatCents(n)}`;
   return '<$0.01';
 }
 
@@ -39,7 +39,7 @@ function formatCents(amount: number): string {
 }
 
 export function formatMoney(money: RegionalMoney): string {
-  if (money.amount < 10) return `${moneyPrefix(money)}${money.amount.toFixed(2)}`;
+  if (money.amount < 10) return `${moneyPrefix(money)}${formatCents(money.amount)}`;
   return formatCompactMoney(money);
 }
 
@@ -49,7 +49,7 @@ export function formatTurnCostMoney(money: RegionalMoney): string {
     return `${symbol}0.00`;
   }
   if (money.amount >= 0.01) {
-    return `${symbol}${money.amount.toFixed(2)}`;
+    return `${symbol}${formatCents(money.amount)}`;
   }
   return `<${symbol}0.01`;
 }
