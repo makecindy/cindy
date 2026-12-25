@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { File } from 'expo-file-system';
 import { openTextPages, type TextPreviewPages } from '@/session/textPreviewPages';
 import { PagedTextDocument } from '@/session/PagedTextDocument';
+import type { TextDocumentFindController } from '@/session/TextDocumentPreview';
 
 const captured = vi.hoisted(() => ({
   props: null as {
@@ -13,18 +14,7 @@ const captured = vi.hoisted(() => ({
     lines?: readonly string[];
     lineNumbers?: readonly (number | null)[];
     page: { number: number; count: number };
-    find: {
-      open: boolean;
-      query: string;
-      total: number;
-      current: number;
-      activeRow: number | null;
-      onToggle(): void;
-      onQueryChange(value: string): void;
-      onPrevious(): void;
-      onNext(): void;
-      onClose(): void;
-    };
+    find: TextDocumentFindController;
   } | null,
 }));
 
@@ -68,15 +58,18 @@ vi.mock('@/theme', async () => {
   return { ...tokens, useTheme: () => ({ colors: tokens.lightColors }) };
 });
 
-function fixture(value: string) {
+function fixture(value: string, readOverride?: (offset: number, length: number, bytes: Uint8Array) => Promise<Uint8Array>) {
   const bytes = new TextEncoder().encode(value);
   const file = {
+    uri: 'file:///synthetic-paged-search-fixture.txt',
     size: bytes.length,
     open: () => ({
       offset: 0,
       close() {},
       readBytes(length: number) {
-        return Promise.resolve(bytes.subarray(this.offset, this.offset + length));
+        return readOverride
+          ? readOverride(this.offset, length, bytes)
+          : Promise.resolve(bytes.subarray(this.offset, this.offset + length));
       },
     }),
   } as unknown as File;
@@ -104,12 +97,12 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-function renderDocument(pages: TextPreviewPages) {
+function renderDocument(pages: TextPreviewPages, onFailure = vi.fn()) {
   return act(async () => {
     root.render(createElement(PagedTextDocument, {
       pages,
       name: 'big.txt',
-      onFailure: vi.fn(),
+      onFailure,
       showSource: vi.fn(),
     }));
     await vi.advanceTimersByTimeAsync(0);
@@ -184,6 +177,214 @@ describe('PagedTextDocument paging context', () => {
     expect(captured.props?.find.activeRow).toBe(0);
   });
 
+
+  it.each(['short', 'reject'] as const)('does not present a %s read after partial matches as a successful search', async mode => {
+    const pages = await openTextPages(fixture(blockLines(70).join('\n') + '\n', (offset, length, bytes) => {
+      if (offset > 0) return mode === 'short'
+        ? Promise.resolve(new Uint8Array(2))
+        : Promise.reject(new Error('synthetic page read failure'));
+      return Promise.resolve(bytes.subarray(offset, offset + length));
+    }));
+    const onFailure = vi.fn();
+    await renderDocument(pages, onFailure);
+    act(() => captured.props!.find.onToggle());
+    act(() => captured.props!.find.onQueryChange('L0001'));
+    await flush(250);
+    expect(captured.props?.find).toMatchObject({
+      query: 'L0001', failed: true, searching: false,
+      total: 0, current: 0, activeRow: null,
+    });
+    expect(captured.props?.text).toBe(pages.first);
+    expect(onFailure).not.toHaveBeenCalled();
+  });
+
+  it('clears a failed search on query change and distinguishes later results and zero matches', async () => {
+    let rejectLaterPage = true;
+    const pages = await openTextPages(fixture(blockLines(70).join('\n') + '\n', (offset, length, bytes) => {
+      if (offset > 0 && rejectLaterPage) return Promise.reject(new Error('synthetic page read failure'));
+      return Promise.resolve(bytes.subarray(offset, offset + length));
+    }));
+    await renderDocument(pages);
+    act(() => captured.props!.find.onToggle());
+    act(() => captured.props!.find.onQueryChange('L0001'));
+    await flush(250);
+    expect(captured.props?.find.failed).toBe(true);
+
+    rejectLaterPage = false;
+    act(() => captured.props!.find.onQueryChange('L0002'));
+    expect(captured.props?.find.failed).toBeFalsy();
+    expect(captured.props?.find.searching).toBe(true);
+    await flush(250);
+    expect(captured.props?.find).toMatchObject({ searching: false, total: 1 });
+    expect(captured.props?.find.failed).toBeFalsy();
+
+    act(() => captured.props!.find.onQueryChange('missing'));
+    await flush(250);
+    expect(captured.props?.find).toMatchObject({ searching: false, total: 0 });
+    expect(captured.props?.find.failed).toBeFalsy();
+    act(() => captured.props!.find.onQueryChange(''));
+    await flush();
+    expect(captured.props?.find).toMatchObject({ query: '', searching: false });
+    expect(captured.props?.find.failed).toBeFalsy();
+  });
+
+  it('does not apply a rejected read from a cancelled query to a later successful query', async () => {
+    let rejectRead: ((reason: Error) => void) | undefined;
+    let holdFirst = true;
+    const pages = await openTextPages(fixture(blockLines(70).join('\n') + '\n', (offset, length, bytes) => {
+      if (offset > 0 && holdFirst) {
+        holdFirst = false;
+        return new Promise<Uint8Array>((_, reject) => { rejectRead = reject; });
+      }
+      return Promise.resolve(bytes.subarray(offset, offset + length));
+    }));
+    await renderDocument(pages);
+    act(() => captured.props!.find.onToggle());
+    act(() => captured.props!.find.onQueryChange('L0001'));
+    await flush(250);
+    expect(rejectRead).toBeDefined();
+    expect(captured.props?.find.searching).toBe(true);
+
+    act(() => captured.props!.find.onQueryChange('L0002'));
+    await flush(250);
+    expect(captured.props?.find).toMatchObject({ query: 'L0002', total: 1 });
+    expect(captured.props?.find.failed).toBeFalsy();
+    await act(async () => { rejectRead!(new Error('cancelled synthetic read')); });
+    await flush();
+    expect(captured.props?.find).toMatchObject({ query: 'L0002', searching: false, total: 1 });
+    expect(captured.props?.find.failed).toBeFalsy();
+  });
+
+  it('does not retain a failure when replacing the document with the same search query', async () => {
+    const pages = await openTextPages(fixture(blockLines(70).join('\n') + '\n', (offset, length, bytes) =>
+      offset > 0 ? Promise.reject(new Error('synthetic page read failure')) : Promise.resolve(bytes.subarray(offset, offset + length)),
+    ));
+    await renderDocument(pages);
+    act(() => captured.props!.find.onToggle());
+    act(() => captured.props!.find.onQueryChange('L0001'));
+    await flush(250);
+    expect(captured.props?.find.failed).toBe(true);
+    const other = await openTextPages(fixture('L0001 in a different document'));
+    expect(other.file.uri).toBe(pages.file.uri);
+    expect(other).not.toBe(pages);
+    await renderDocument(other);
+    expect(captured.props?.find.failed).toBeFalsy();
+    await flush(250);
+    expect(captured.props?.find).toMatchObject({ query: 'L0001', searching: false, total: 1 });
+    expect(captured.props?.find.failed).toBeFalsy();
+    expect(captured.props?.text).toBe(other.first);
+  });
+
+  it('does not report a failure when a pending search is closed before a read rejects', async () => {
+    let rejectRead: ((reason: Error) => void) | undefined;
+    const pages = await openTextPages(fixture(blockLines(70).join('\n') + '\n', (offset, length, bytes) =>
+      offset > 0
+        ? new Promise<Uint8Array>((_, reject) => { rejectRead = reject; })
+        : Promise.resolve(bytes.subarray(offset, offset + length)),
+    ));
+    await renderDocument(pages);
+    act(() => captured.props!.find.onToggle());
+    act(() => captured.props!.find.onQueryChange('L0001'));
+    await flush(250);
+    expect(rejectRead).toBeDefined();
+    act(() => captured.props!.find.onClose());
+    await act(async () => { rejectRead!(new Error('cancelled synthetic read')); });
+    await flush();
+    expect(captured.props?.find).toMatchObject({ open: false, query: '' });
+    expect(captured.props?.find.failed).toBeFalsy();
+    act(() => captured.props!.find.onToggle());
+    await flush();
+    expect(captured.props?.find).toMatchObject({ open: true, query: '', searching: false, total: 0 });
+    expect(captured.props?.find.failed).toBeFalsy();
+  });
+
+
+  it('ignores a late rejected search read from a replaced document', async () => {
+    let rejectRead: ((reason: Error) => void) | undefined;
+    const pages = await openTextPages(fixture(blockLines(70).join('\n') + '\n', (offset, length, bytes) =>
+      offset > 0
+        ? new Promise<Uint8Array>((_, reject) => { rejectRead = reject; })
+        : Promise.resolve(bytes.subarray(offset, offset + length)),
+    ));
+    await renderDocument(pages);
+    act(() => captured.props!.find.onToggle());
+    act(() => captured.props!.find.onQueryChange('L0001'));
+    await flush(250);
+    expect(rejectRead).toBeDefined();
+    const other = await openTextPages(fixture('L0001 other'));
+    await renderDocument(other);
+    await flush(250);
+    expect(captured.props?.find.total).toBe(1);
+    await act(async () => { rejectRead!(new Error('cancelled synthetic read')); });
+    await flush();
+    expect(captured.props?.find).toMatchObject({ query: 'L0001', searching: false, total: 1 });
+    expect(captured.props?.find.failed).toBeFalsy();
+  });
+
+  it('clears a reported failure when the search is emptied or closed', async () => {
+    const pages = await openTextPages(fixture(blockLines(70).join('\n') + '\n', (offset, length, bytes) =>
+      offset > 0 ? Promise.reject(new Error('synthetic page read failure')) : Promise.resolve(bytes.subarray(offset, offset + length)),
+    ));
+    await renderDocument(pages);
+    act(() => captured.props!.find.onToggle());
+    act(() => captured.props!.find.onQueryChange('L0001'));
+    await flush(250);
+    expect(captured.props?.find.failed).toBe(true);
+    act(() => captured.props!.find.onQueryChange(''));
+    await flush();
+    expect(captured.props?.find).toMatchObject({ query: '', searching: false, total: 0 });
+    expect(captured.props?.find.failed).toBeFalsy();
+
+    act(() => captured.props!.find.onQueryChange('L0001'));
+    await flush(250);
+    expect(captured.props?.find.failed).toBe(true);
+    act(() => captured.props!.find.onClose());
+    await flush();
+    act(() => captured.props!.find.onToggle());
+    await flush();
+    expect(captured.props?.find).toMatchObject({ query: '', searching: false, total: 0 });
+    expect(captured.props?.find.failed).toBeFalsy();
+  });
+
+
+  it('does not expose a hidden failure and starts a fresh result after reopening the same query', async () => {
+    let rejectLaterPage = true;
+    const pages = await openTextPages(fixture(blockLines(70).join('\n') + '\n', (offset, length, bytes) => {
+      if (offset > 0 && rejectLaterPage) return Promise.reject(new Error('synthetic page read failure'));
+      return Promise.resolve(bytes.subarray(offset, offset + length));
+    }));
+    await renderDocument(pages);
+    act(() => captured.props!.find.onToggle());
+    act(() => captured.props!.find.onQueryChange('L0001'));
+    await flush(250);
+    expect(captured.props?.find.failed).toBe(true);
+
+    act(() => captured.props!.find.onToggle());
+    expect(captured.props?.find).toMatchObject({ open: false, query: 'L0001' });
+    expect(captured.props?.find.failed).toBeFalsy();
+    rejectLaterPage = false;
+    act(() => captured.props!.find.onToggle());
+    expect(captured.props?.find.failed).toBeFalsy();
+    expect(captured.props?.find.searching).toBe(true);
+    await flush(250);
+    expect(captured.props?.find).toMatchObject({ open: true, query: 'L0001', searching: false, total: 1 });
+    expect(captured.props?.find.failed).toBeFalsy();
+  });
+
+  it('keeps ordinary page read failures on the existing document failure callback', async () => {
+    const pages = await openTextPages(fixture(blockLines(70).join('\n') + '\n', (offset, length, bytes) =>
+      offset > 0 ? Promise.reject(new Error('synthetic page read failure')) : Promise.resolve(bytes.subarray(offset, offset + length)),
+    ));
+    const onFailure = vi.fn();
+    await renderDocument(pages, onFailure);
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('button[aria-label="message.attachmentPreview.nextPage"]')!.click();
+    });
+    await flush();
+    expect(onFailure).toHaveBeenCalledOnce();
+    expect(captured.props?.find.failed).toBeFalsy();
+  });
+
   it('reports no matches across pages for tokens that do not exist', async () => {
     const pages = await openTextPages(fixture(blockLines(70).join('\n') + '\n'));
     await renderDocument(pages);
@@ -194,6 +395,7 @@ describe('PagedTextDocument paging context', () => {
     await flush(250);
     expect(captured.props?.find.total).toBe(0);
     expect(captured.props?.find.current).toBe(0);
+    expect(captured.props?.find.failed).toBeFalsy();
     act(() => captured.props!.find.onClose());
     await flush();
     expect(captured.props?.find.open).toBe(false);

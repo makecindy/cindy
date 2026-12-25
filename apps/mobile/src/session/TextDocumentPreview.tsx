@@ -25,6 +25,7 @@ export type TextDocumentFindController = {
   current: number;
   truncated?: boolean;
   searching?: boolean;
+  failed?: boolean;
   activeRow: number | null;
   onToggle(): void;
   onQueryChange(value: string): void;
@@ -243,9 +244,11 @@ export function TextDocumentPreview({
             }}
             onSubmitEditing={controller.onNext}
           />
-          <Text style={[textStyles.caption, { color: colors.textSecondary }]}>
-            {controller.searching ? "…" : `${controller.current}/${controller.total}${controller.truncated ? "+" : ""}`}
-          </Text>
+          {!controller.failed ? (
+            <Text style={[textStyles.caption, { color: colors.textSecondary }]}>
+              {controller.searching ? "…" : `${controller.current}/${controller.total}${controller.truncated ? "+" : ""}`}
+            </Text>
+          ) : null}
           <PreviewIconButton
             icon={ChevronLeft}
             systemImage="chevron.left"
@@ -267,6 +270,14 @@ export function TextDocumentPreview({
             onPress={controller.onClose}
           />
         </View>
+      ) : null}
+      {controller.open && controller.failed ? (
+        <Text
+          accessibilityLiveRegion="polite"
+          style={[textStyles.caption, { paddingHorizontal: spacing.md, paddingBottom: spacing.xs, color: colors.textSecondary }]}
+        >
+          {t("files.presentation.preview.failure.readFailed")}
+        </Text>
       ) : null}
       {truncated ? (
         <Text style={[textStyles.caption, { padding: spacing.sm, color: colors.textSecondary }]}>

@@ -22,8 +22,8 @@ vi.mock('@legendapp/list/react-native', () => ({
 
 vi.mock('react-native', async () => {
   const { createElement } = await import('react');
-  const View = ({ children, testID, style }: { children?: ReactNode; testID?: string; style?: { backgroundColor?: string } }) =>
-    createElement('div', { 'data-testid': testID, 'data-bg': style?.backgroundColor }, children);
+  const View = ({ children, testID, style, accessibilityLiveRegion }: { children?: ReactNode; testID?: string; style?: { backgroundColor?: string }; accessibilityLiveRegion?: 'polite' | 'assertive' | 'none' }) =>
+    createElement('div', { 'data-testid': testID, 'data-bg': style?.backgroundColor, 'aria-live': accessibilityLiveRegion === 'none' ? 'off' : accessibilityLiveRegion }, children);
   return {
     View,
     Text: View,
@@ -170,6 +170,58 @@ describe('TextDocumentPreview lines contract', () => {
     expect(onPrevious).toHaveBeenCalledOnce();
     expect(onClose).toHaveBeenCalledOnce();
     expect(onToggle).toHaveBeenCalledOnce();
+  });
+
+
+  it('shows a readable search failure instead of a zero-match count, without hiding the document', async () => {
+    const find: TextDocumentFindController = {
+      open: true,
+      query: 'needle',
+      total: 0,
+      current: 0,
+      activeRow: null,
+      failed: true,
+      searching: false,
+      onToggle: vi.fn(),
+      onQueryChange: vi.fn(),
+      onPrevious: vi.fn(),
+      onNext: vi.fn(),
+      onClose: vi.fn(),
+    };
+    await renderPreview({ text: 'remaining page content', find });
+    expect(host.textContent).not.toContain('0/0');
+    expect(host.querySelector('[aria-live="polite"]')?.textContent).toBe('files.presentation.preview.failure.readFailed');
+    expect(host.textContent).toContain('remaining page content');
+    expect(host.querySelector<HTMLInputElement>('input')?.value).toBe('needle');
+  });
+
+  it('keeps normal find statuses and does not display a failure when the search is closed', async () => {
+    const find: TextDocumentFindController = {
+      open: true,
+      query: 'needle',
+      total: 0,
+      current: 0,
+      activeRow: null,
+      onToggle: vi.fn(),
+      onQueryChange: vi.fn(),
+      onPrevious: vi.fn(),
+      onNext: vi.fn(),
+      onClose: vi.fn(),
+    };
+    const render = (state: Partial<TextDocumentFindController>) =>
+      renderPreview({ text: 'remaining page content', find: { ...find, ...state } });
+
+    await render({ searching: true });
+    expect(host.textContent).toContain('…');
+    expect(host.textContent).not.toContain('files.presentation.preview.failure.readFailed');
+    await render({ searching: false });
+    expect(host.textContent).toContain('0/0');
+    expect(host.textContent).not.toContain('files.presentation.preview.failure.readFailed');
+    await render({ total: 3, current: 2, truncated: true });
+    expect(host.textContent).toContain('2/3+');
+    await render({ open: false, failed: true });
+    expect(host.textContent).not.toContain('files.presentation.preview.failure.readFailed');
+    expect(host.querySelector('input')).toBeNull();
   });
 
   it('labels paged copy as current page and confirms which page was copied', async () => {
