@@ -3881,3 +3881,118 @@ describe('resolveQuitSnapshotBudget', () => {
     ).toBeNull();
   });
 });
+
+it('projects only settled startup interruptions, with Worker turns grouped under an actionable Lead', async () => {
+  const ids = ['worker1', 'worker2', 'lead', 'provider-wait', 'parked', 'accepted', 'stopped',
+    'sent', 'archived', 'question', 'reported', 'missing-lead', 'invisible'];
+  const rows = ids.map((sessionId, index) => ({ sessionId, startedAt: index + 1 }));
+  const waiting = new Set(['provider-wait']);
+  const parked = new Set(['parked']);
+  const accepted = new Set(['accepted']);
+  let decided = false;
+  const rowsById = new Map(rows.map(({ sessionId, startedAt }) => [sessionId, {
+    status: sessionId === 'archived' ? 'archived' : 'active',
+    title: sessionId,
+    source: 'desktop',
+    workingDir: '/project',
+    activeTurnStartedAt: startedAt,
+    userSendAt: sessionId === 'sent' ? 100 : startedAt,
+    orcaRole: /^(worker|reported|missing-lead|invisible)/.test(sessionId) ? 'worker' : null,
+  }]));
+  const getSessionRowSnapshotStrict = vi.fn(async (id: string) => rowsById.get(id));
+  const database = {};
+  const entry = loadStartupInterruptedEntry({
+    activeOwnerScopeKey: () => 'owner',
+    getCurrentDbClientSnapshot: () => database,
+    isAppSessionBoundaryPending: () => false,
+    startupAutoResumeState: { scope: 'owner', get decided() { return decided; } },
+    listInterruptedPendingRows: async () => rows,
+    findInterruptedAwaitingAnswerCards: async () => new Map([['question', 'request']]),
+    hasPendingAgentInteractionForSession: () => false,
+    isSessionSharedTaskActive: () => false,
+    hasStartupAutoResumeStopped: async (id: string) => id === 'stopped',
+    startupAutoContinuePending: { hasResponsibility: (id: string) => accepted.has(id) },
+    activeStartupAutoResumeRunner: { isWaitingForNetwork: (id: string) => waiting.has(id) },
+    hasSavedOrActiveNetworkRecoveryWait: (id: string) => parked.has(id),
+    hasSavedOrActiveUsageLimitWait: () => false,
+    goalStartupResumeObserver: null,
+    agentInputCoordinatorHolder: null,
+    getSessionRowSnapshotStrict,
+    getSessionInterruptionBootAt: () => 50,
+    sessionTurnActivityTracker: { isSessionInTurn: () => false },
+    getWorkerLink: async ({ workerSessionId }: { workerSessionId: string }) => ({
+      leadSessionId: ['missing-lead', 'invisible'].includes(workerSessionId) ? 'unavailable' : 'lead',
+    }),
+    listWorkersByLead: async () => ids.map(sessionId => ({
+      sessionId, status: sessionId === 'reported' ? 'done' : 'running',
+    })),
+    readRemoteBotSessionAccess: async (id: string) => id === 'invisible' ? 'hidden' : 'ordinary',
+  });
+  expect(await entry.readActivity()).toEqual({ waiting: true, unresolved: null, tasks: [] });
+  expect(getSessionRowSnapshotStrict).not.toHaveBeenCalled();
+  decided = true;
+  const initial = await entry.readActivity();
+  expect(initial.waiting).toBe(true);
+  expect(initial.tasks.map(task => [task.sessionId, task.interruptions.length])).toEqual([
+    ['lead', 3], ['missing-lead', 1],
+  ]);
+  waiting.clear();
+  parked.clear();
+  accepted.clear();
+  const settled = await entry.readActivity();
+  expect(settled.waiting).toBe(false);
+  expect(settled.tasks.map(task => task.sessionId)).toEqual(['accepted', 'parked', 'provider-wait', 'lead', 'missing-lead']);
+  rowsById.delete('worker2');
+  expect((await entry.readActivity()).tasks.find(task => task.sessionId === 'lead')?.interruptions).toHaveLength(2);
+});
+
+it('lists tasks stopped on a startup question for the phone without adding them to interruption notices', async () => {
+  const ids = ['broken', 'asked', 'worker-q', 'archived-q', 'hidden-q', 'shared-q', 'waiting-q'];
+  let rows = ids.map((sessionId, index) => ({ sessionId, startedAt: index + 1 }));
+  const rowsById = new Map([...rows, { sessionId: 'lead-q', startedAt: 0 }].map(({ sessionId, startedAt }) => [sessionId, {
+    status: sessionId === 'archived-q' ? 'archived' : 'active',
+    title: sessionId,
+    source: 'desktop',
+    workingDir: '/project',
+    activeTurnStartedAt: startedAt,
+    userSendAt: startedAt,
+    orcaRole: sessionId === 'worker-q' ? 'worker' : null,
+  }]));
+  const entry = loadStartupInterruptedEntry({
+    activeOwnerScopeKey: () => 'owner',
+    getCurrentDbClientSnapshot: () => rowsById,
+    isAppSessionBoundaryPending: () => false,
+    startupAutoResumeState: { scope: 'owner', decided: true },
+    listInterruptedPendingRows: async () => rows,
+    findInterruptedAwaitingAnswerCards: async () => new Map(ids.filter(id => id !== 'broken').map(id => [id, `${id}-card`])),
+    hasPendingAgentInteractionForSession: () => false,
+    isSessionSharedTaskActive: (id: string) => id === 'shared-q',
+    hasStartupAutoResumeStopped: async () => false,
+    startupAutoContinuePending: { hasResponsibility: () => false },
+    activeStartupAutoResumeRunner: { isWaitingForNetwork: () => false },
+    hasSavedOrActiveNetworkRecoveryWait: (id: string) => id === 'waiting-q',
+    hasSavedOrActiveUsageLimitWait: () => false,
+    goalStartupResumeObserver: null,
+    agentInputCoordinatorHolder: null,
+    getSessionRowSnapshotStrict: async (id: string) => rowsById.get(id),
+    getSessionInterruptionBootAt: () => 50,
+    sessionTurnActivityTracker: { isSessionInTurn: () => false },
+    getWorkerLink: async () => ({ leadSessionId: 'lead-q' }),
+    listWorkersByLead: async () => [{ sessionId: 'worker-q', status: 'running' }],
+    readRemoteBotSessionAccess: async (id: string) => id === 'hidden-q' ? 'hidden' : 'ordinary',
+  });
+  const activity = await entry.readActivity();
+  expect(activity.waiting).toBe(false);
+  expect(activity.tasks.map(task => task.sessionId)).toEqual(['broken']);
+  expect(activity.awaitingAnswer?.map(task => [task.sessionId, task.title, task.interruptions])).toEqual([
+    ['waiting-q', 'waiting-q', [['waiting-q', 7]]],
+    ['asked', 'asked', [['asked', 2]]],
+    ['lead-q', 'lead-q', [['worker-q', 3]]],
+  ]);
+  expect((await entry.readActivity()).awaitingAnswer?.map(task => task.sessionId)).toEqual(['waiting-q', 'asked', 'lead-q']);
+  rowsById.get('asked')!.userSendAt = 100;
+  rowsById.get('worker-q')!.userSendAt = 100;
+  expect((await entry.readActivity()).awaitingAnswer?.map(task => task.sessionId)).toEqual(['waiting-q']);
+  rows = [];
+  expect(await entry.readActivity()).toMatchObject({ tasks: [], awaitingAnswer: [], exhausted: true });
+});

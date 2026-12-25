@@ -89,6 +89,9 @@ import { NEW_MAKER_DRAFT_KEY } from '../newMakerDraftKeys';
 import { useStopOrcaCollabWithoutNavigation } from '../hooks/useStopOrcaCollab';
 import { clearWorkerProjectionStore, refreshWorkerCreationState, revalidateWorkersProjection, type WorkerInfo } from '../hooks/workerProjectionStore';
 import type { WorkerTeamCanvas, WorkerTeamDraft } from '../workerTeamDraft';
+import { OPENAI_MARK_PATH } from '../../../../shared/brandMarkPaths';
+import type { ModelGroupsConfig } from '../../../../shared/modelGroups';
+import { resolveModelSelectorRoutingMode } from '@/components/new-chat/modelSelectorSmartRouting';
 
 const mocks = vi.hoisted(() => ({
   region: 'global',
@@ -166,8 +169,11 @@ const mocks = vi.hoisted(() => ({
   navigate: vi.fn<(path: string) => void>(),
   localExecutionSources: [] as Array<{ deviceId: string; name: string }>,
   localExecutionSourceReads: vi.fn(),
+  executionRoutes: {} as Record<string, { devices?: Array<{ deviceId: string; name: string }>; catalogHostDeviceId?: string }>,
+  executionRouteReads: vi.fn(),
   confirm: vi.fn<(_options: { content?: ReactNode }) => Promise<boolean>>(async () => true),
   directoryPath: '/Users/demo/Interviews',
+  realDirectoryDialog: false,
   deviceProvidersFor: undefined as string | undefined,
   deviceProviderReads: [] as Array<string | undefined>,
   capabilityReads: [] as Array<{ agent: string; deviceId?: string }>,
@@ -212,6 +218,7 @@ vi.mock('@/features/model-groups/modelGroupsClient', () => ({
 }));
 
 vi.mock('@/hooks/useControllableDevices', () => ({
+  useControllableDevices: () => mocks.controllerDevices,
   useSelectableDevices: () => ({ devices: mocks.controllerDevices, loaded: true }),
 }));
 
@@ -221,9 +228,16 @@ vi.mock('@/features/device-link/useDeviceLinkDeviceList', async (importOriginal)
 }));
 
 vi.mock('@/hooks/useModelRouteDevices', () => ({
-  useModelRouteDevices: (input: { controlledDeviceId: string | null; leadAgentDeviceId: string | null }) => {
-    mocks.localExecutionSourceReads(input);
-    return { leadAgentDeviceId: null, devices: mocks.localExecutionSources };
+  useModelRouteDevices: (input: { controlledDeviceId: string | null | undefined; leadAgentDeviceId: string | null }) => {
+    if (input.controlledDeviceId === undefined) return { leadAgentDeviceId: null, devices: undefined };
+    if (input.controlledDeviceId === null) {
+      mocks.localExecutionSourceReads(input);
+      return { leadAgentDeviceId: null, devices: mocks.localExecutionSources };
+    }
+    mocks.executionRouteReads(input);
+    const route = mocks.executionRoutes[input.controlledDeviceId];
+    return { leadAgentDeviceId: input.leadAgentDeviceId, devices: route?.devices,
+      ...(route?.catalogHostDeviceId ? { catalogHostDeviceId: route.catalogHostDeviceId } : {}) };
   },
 }));
 
@@ -265,17 +279,20 @@ vi.mock('@/hooks/usePluginEngines', () => ({
   requestPluginEnginesRefresh: () => {},
 }));
 
-vi.mock('@/components/new-chat/AddRemoteProjectDialog', () => ({
-  AddRemoteProjectDialog: (props: {
-    open: boolean; fixedDeviceId: string; existingOnly?: boolean; initialMode?: string;
-    existingDeviceProjects?: { rows: readonly { path: string }[] }; onOpenChange(open: boolean): void;
-    onProjectAdded(target: { kind: 'device-link'; deviceId: string; deviceName: string; path: string }): void;
-  }) => props.open ? <button data-testid="choose-worker-folder" data-device={props.fixedDeviceId} data-existing-only={String(props.existingOnly === true)} data-initial-mode={props.initialMode} data-existing-projects={props.existingDeviceProjects?.rows.map(row => row.path).join(",")}
+vi.mock('@/hooks/useCCSessions', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/hooks/useCCSessions')>(),
+  useCCSessions: () => ({ sessions: [] }),
+}));
+
+vi.mock('@/components/new-chat/AddRemoteProjectDialog', async (importOriginal) => {
+  const { AddRemoteProjectDialog: RealDialog } = await importOriginal<typeof import('@/components/new-chat/AddRemoteProjectDialog')>();
+  return { AddRemoteProjectDialog: (props: Parameters<typeof RealDialog>[0] & { fixedDeviceId: string }) =>
+    mocks.realDirectoryDialog ? <RealDialog {...props} /> : props.open ? <button data-testid="choose-worker-folder" data-device={props.fixedDeviceId} data-existing-only={String(props.existingOnly === true)} data-initial-mode={props.initialMode} data-existing-projects={props.existingDeviceProjects?.rows.map(row => row.path).join(",")}
     onClick={() => {
       props.onProjectAdded({ kind: 'device-link', deviceId: props.fixedDeviceId, deviceName: 'Mac mini', path: mocks.directoryPath });
       props.onOpenChange(false);
-    }}>Choose worker folder</button> : null,
-}));
+    }}>Choose worker folder</button> : null };
+});
 
 function model(id: string, efforts = ['high'], defaultEffort = 'high') {
   return { id, efforts, defaultEffort, supportsFastMode: true };
@@ -353,12 +370,14 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
     onNavigateToProviders?: () => void;
     modelMemory?: unknown;
     deviceId?: string;
-    remoteAgent?: { selectedDeviceId: string | null; homeDeviceId?: string; devices: Array<{ deviceId: string }> };
-    agentDevice?: { deviceId: string } | null;
+    remoteAgent?: { selectedDeviceId: string | null; homeDeviceId?: string; homeDeviceName?: string; catalogHostDeviceId?: string;
+      devices: Array<{ deviceId: string }> };
+    agentDevice?: { deviceId: string; name?: string | null } | null;
     pluginEngines?: { engines: readonly unknown[]; active: { providerId: string; modelId?: string } | null; onSelect(selection: { providerId: string; modelId: string; deviceId?: string }): void };
     modelGroups?: {
       taskEffort?: { onChange(value: string | null): void };
       active: { type: 'route'; id: string } | null;
+      memberPinned?: boolean;
       onSelect(selection: { type: 'route'; id: string }): void;
       onAttach?: (selection: { type: 'route'; id: string }) => void;
       onAttachSourceModel?: (selection: { type: 'route'; id: string }, model: {
@@ -374,11 +393,15 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
       data-plugin-engine-active={props.pluginEngines?.active?.providerId ?? ''}
       data-plugin-engine-model={props.pluginEngines?.active?.modelId ?? ''}
       data-model-group={props.modelGroups?.active?.id ?? ''}
+      data-member-pinned={String(props.modelGroups?.memberPinned ?? '')}
       data-catalog-device={props.deviceId ?? ''}
       data-remote-selected={props.remoteAgent ? String(props.remoteAgent.selectedDeviceId) : 'none'}
       data-remote-home={props.remoteAgent?.homeDeviceId ?? ''}
       data-remote-devices={props.remoteAgent?.devices.map(device => device.deviceId).join(',') ?? ''}
       data-agent-device={props.agentDevice?.deviceId ?? ''}
+      data-agent-device-name={props.agentDevice?.name ?? ''}
+      data-remote-home-name={props.remoteAgent?.homeDeviceName ?? ''}
+      data-remote-catalog-host={props.remoteAgent?.catalogHostDeviceId ?? ''}
       data-sources-enabled={String(props.onProviderChange !== undefined)}
       data-current-provider={props.currentProviderId ?? ''}
       data-reselect-emits={String(props.reselectEmitsChange === true)}
@@ -400,6 +423,7 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
           providerId: 'sroute:auto:openai', modelId: 'gpt-5.4', effort: 'high',
         });
       }} />
+      <button aria-label="pick-openai-source" onClick={() => props.onUnifiedSelect?.({ engine: 'codex', modelId: 'gpt-5.4', providerId: 'openai', effort: 'high', fast: false, favoriteUid: null })} />
       <button data-testid="pick-merged-luna-with-remote-source" onClick={() => {
         props.onUnifiedSelect?.({ engine: 'codex', modelId: 'gpt-5.4', providerId: 'openai', effort: 'high', fast: false,
           favoriteUid: null, agentDevice: { deviceId: 'route-source-pc', name: 'Route source' } });
@@ -420,6 +444,7 @@ vi.mock('@/components/new-chat/ModelSelector', () => ({
       <button data-testid="pick-claude-model" onClick={() => props.onUnifiedSelect?.({ engine: 'cc', modelId: 'claude-sonnet-4-6', providerId: 'anthropic', effort: 'high', fast: false, favoriteUid: null })} />
       <button data-testid="pick-codex-config" onClick={() => props.onUnifiedSelect?.({ engine: 'codex', modelId: 'gpt-5.5', providerId: 'xd', effort: 'low', fast: false, favoriteUid: null })} />
       <button data-testid="pick-shared-codex" onClick={() => (props.onUnifiedSelect as ((selection: unknown) => void) | undefined)?.({ engine: 'codex', modelId: 'codex/gpt-5.5', providerId: 'openai', effort: 'high', fast: false, favoriteUid: null, agentDevice: { deviceId: 'share:s1', name: 'Shared' } })} />
+      <button data-testid="pick-execution-share-codex" onClick={() => (props.onUnifiedSelect as ((selection: unknown) => void) | undefined)?.({ engine: 'codex', modelId: 'codex/gpt-5.5', providerId: 'openai', effort: 'high', fast: false, favoriteUid: null, agentDevice: { deviceId: 'share:studio', name: 'Shared' } })} />
       <button data-testid="pick-remote-codex" onClick={() => (props.onUnifiedSelect as ((selection: unknown) => void) | undefined)?.({ engine: 'codex', modelId: 'codex/gpt-5.5', providerId: 'openai', effort: 'high', fast: false, favoriteUid: null, agentDevice: { deviceId: 'agent-pc', name: 'Agent PC' } })} />
       <button data-testid="pick-home-codex" onClick={() => (props.onUnifiedSelect as ((selection: unknown) => void) | undefined)?.({ engine: 'codex', modelId: 'codex/gpt-5.5', providerId: 'xd', effort: 'high', fast: false, favoriteUid: null, agentDevice: null })} />
       <button
@@ -756,7 +781,7 @@ describe('CreateWorkerPopover', () => {
       viewId="team-add-keyboard"
       leadSessionId="lead"
       leadName="Task"
-      leadModel={{ agent: 'codex', model: 'codex/gpt-5.5' }}
+      leadModel={{ agent: 'codex', model: 'codex/gpt-5.5', providerId: 'openai' }}
       eligible
       open
       onClose={onClose}
@@ -773,6 +798,7 @@ describe('CreateWorkerPopover', () => {
     expect(screen.getByText('codex/gpt-5.5 · orca.createWorker.thisComputer')).toBeTruthy();
     expect(screen.queryByText('Codex · codex/gpt-5.5 · orca.createWorker.thisComputer')).toBeNull();
     expect(screen.getByRole('img', { name: 'Codex' }).getAttribute('title')).toBe('Codex');
+    expect(screen.getByRole('img', { name: 'Codex' }).querySelector('path')?.getAttribute('d')).toBe(OPENAI_MARK_PATH);
     expect((screen.getByRole('button', { name: 'orca.createWorker.enableCollabSubmit' }) as HTMLButtonElement).disabled).toBe(true);
     expect(screen.queryByRole('button', { name: 'orca.teamView.start' })).toBeNull();
     const picker = await screen.findByRole('dialog', { name: 'orca.teamView.addMember' });
@@ -2981,6 +3007,10 @@ describe('CreateWorkerPopover', () => {
   });
 
   it('applies SSH saved teams with draft-only fixes for incompatible members and never changes the saved template', async () => {
+    for (const sheet of [...document.styleSheets]) {
+      const owner = sheet.ownerNode;
+      if (owner instanceof HTMLStyleElement && !owner.isConnected) owner.textContent = '';
+    }
     vi.stubEnv('DEV', true);
     vi.stubEnv('VITE_CINDY_ORCA_TEAM_MODE', '1');
     const owner = 'ssh-team-favorites-entry';
@@ -3038,7 +3068,9 @@ describe('CreateWorkerPopover', () => {
     expect(projectContext).not.toHaveBeenCalled();
     expect(worktreeListBranches).not.toHaveBeenCalled();
     const start = () => screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.start' });
-    const card = (name: string) => screen.getByRole('button', { name });
+    const memberList = within(screen.getByRole('region', { name: 'orca.teamView.members' }));
+    const settings = within(screen.getByRole('complementary', { name: 'orca.teamView.memberSettings' }));
+    const card = (name: string) => memberList.getByRole('button', { name });
     const warning = (name: string) => {
       const described = card(name).getAttribute('aria-describedby')?.split(' ')
         .map(id => document.getElementById(id)?.textContent).filter(Boolean).join(' ');
@@ -3057,22 +3089,22 @@ describe('CreateWorkerPopover', () => {
 
     const fixProject = async (name: string) => {
       fireEvent.click(card(name));
-      await act(async () => fireEvent.click(await screen.findByRole('button', { name: 'orca.workerProject.useDefault' })));
+      await act(async () => fireEvent.click(await settings.findByRole('button', { name: 'orca.workerProject.useDefault' })));
     };
     await fixProject('orca.createWorker.templates.developer.name');
     await fixProject('orca.createWorker.templates.tester.name');
     await fixProject('chat');
 
     fireEvent.click(card('orca.teamView.companionUnavailable'));
-    await act(async () => fireEvent.click(await screen.findByRole('button', { name: 'orca.teamView.favorites.clearCompanion' })));
+    await act(async () => fireEvent.click(await settings.findByRole('button', { name: 'orca.teamView.favorites.clearCompanion' })));
     await waitFor(() => expect(screen.queryByRole('button', { name: 'orca.teamView.companionUnavailable' })).toBeNull());
 
     fireEvent.click(card('driver'));
-    await act(async () => fireEvent.click(await screen.findByRole('button', { name: 'orca.teamView.favorites.clearExecutionDevice' })));
+    await act(async () => fireEvent.click(await settings.findByRole('button', { name: 'orca.teamView.favorites.clearExecutionDevice' })));
 
     for (const name of ['route', 'plugin', 'sub']) {
       fireEvent.click(card(name));
-      await act(async () => fireEvent.click(await screen.findByRole('button', { name: 'orca.createWorker.reselectModel' })));
+      await act(async () => fireEvent.click(await settings.findByRole('button', { name: 'orca.createWorker.reselectModel' })));
       await act(async () => fireEvent.click(await screen.findByTestId('pick-home-codex')));
     }
     await waitFor(() => expect(start().disabled).toBe(false));
@@ -4265,7 +4297,7 @@ describe('CreateWorkerPopover', () => {
     'dialogue', 'project', 'failed enable', 'lost first receipt', 'lost roster',
     'revoked before write', 'account changed', 'origin changed', 'background', 'limit unavailable', 'old host', 'single',
     'limit changed', 'append capability changed',
-    'same id', 'mixed permissions', 'missing permissions',
+    'same id', 'mixed permissions', 'missing permissions', 'unsupported permission mode',
   ] as const)('routes an existing remote Lead team from the real editor through Device Link (%s)', async scenario => {
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
     onTestFinished(() => { vi.unstubAllGlobals(); });
@@ -4278,7 +4310,7 @@ describe('CreateWorkerPopover', () => {
     setDataOwnerGeneration(owner);
     remoteProjectsStore.pinSessionOrigin(host, lead);
     const caps = {
-      availableModels: [model(modelId)], supportsOrcaWorkerPermissionMode: true,
+      availableModels: [model(modelId)], supportsOrcaWorkerPermissionMode: scenario !== 'unsupported permission mode',
       supportsOrcaWorkerProject: scenario === 'project',
     };
     mocks.capabilitiesByAgent.codex = caps;
@@ -4393,6 +4425,7 @@ describe('CreateWorkerPopover', () => {
       return <OrcaTeamEnableDialog viewId="remote-first-team"
         eligible={!switchedTask} leadSessionId={switchedTask ? 'other-lead' : lead} leadName="Remote Lead"
         deviceId={switchedTask ? 'other-device' : host} remoteTeamDeviceId={switchedTask ? undefined : remoteTeamDeviceId}
+        requireWorkerPermissionModeSupport={scenario === 'unsupported permission mode'}
         forceInitialTeamMode={scenario !== 'single'} open={open} onClose={() => setOpen(false)} onCreate={onCreateSingle}
         projectSelectionEnabled={scenario === 'project'}
         leadModel={{ agent: 'codex', model: modelId }} enableFirst={enableFirst}
@@ -4423,6 +4456,11 @@ describe('CreateWorkerPopover', () => {
     await waitFor(() => expect(template.disabled).toBe(false));
     await user.click(template);
     const submit = await screen.findByRole<HTMLButtonElement>('button', { name: 'orca.teamView.start' });
+    if (scenario === 'unsupported permission mode') {
+      expect(submit.disabled).toBe(true);
+      expect(screen.queryAllByText('orca.teamView.favorites.fix.model')).toHaveLength(0);
+      return;
+    }
     const focusMember = async (role: 'developer' | 'reviewer') => {
       await user.click(screen.getByRole('button', { name: 'orca.createWorker.templates.' + role + '.name' }));
     };
@@ -8413,6 +8451,8 @@ describe('CreateWorkerPopover execution device', () => {
     mocks.sidebarWindow = false;
     mocks.localExecutionSources = [];
     mocks.localExecutionSourceReads.mockClear();
+    mocks.executionRoutes = {};
+    mocks.executionRouteReads.mockClear();
     mocks.deviceProviderReads = [];
     mocks.controllerDevices = [];
     Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
@@ -8549,8 +8589,7 @@ describe('CreateWorkerPopover execution device', () => {
     listExecutionDevices.mockResolvedValue({ devices: [
       { deviceId: 'mac-mini', name: 'Mac mini', supported: true, supportsAgentDevice: true },
     ] });
-    const invoke = vi.fn(async () => ({ locations: [{ agentDeviceId: 'agent-pc', name: 'Agent PC' }] }));
-    Object.assign(window.electronAPI, { deviceLink: { invoke } });
+    mocks.executionRoutes['mac-mini'] = { devices: [{ deviceId: 'agent-pc', name: 'Agent PC' }] };
     mocks.remoteProviders = [{ id: 'openai', name: 'OpenAI', connected: true,
       remoteInvocationEnabled: true, agents: ['codex'], models: { codex: [model('codex/gpt-5.5')] } }];
     const onCreate = vi.fn();
@@ -8560,7 +8599,7 @@ describe('CreateWorkerPopover execution device', () => {
     const picker = await screen.findByRole('combobox', { name: 'orca.createWorker.executionDeviceLabel' });
     fireEvent.keyDown(picker, { key: 'ArrowDown' });
     fireEvent.click(await screen.findByRole('option', { name: /Mac mini/ }));
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith('mac-mini', 'maker:orca:remote-worker:models', [{}]));
+    await waitFor(() => expect(mocks.executionRouteReads).toHaveBeenCalledWith({ controlledDeviceId: 'mac-mini', leadAgentDeviceId: null }));
     expect(mocks.deviceProvidersFor).toBe('mac-mini');
     await waitFor(() => expect(screen.getByTestId('model-selector').dataset.remoteHome).toBe('mac-mini'));
     fireEvent.click(screen.getByTestId('pick-remote-codex'));
@@ -8569,6 +8608,51 @@ describe('CreateWorkerPopover execution device', () => {
     await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
     expect(onCreate.mock.calls[0]![0]).toMatchObject({ executionDeviceId: 'mac-mini',
       agentDeviceId: 'agent-pc', model: 'codex/gpt-5.5', providerId: 'openai' });
+  });
+
+  it('lists shared providers only the execution computer can reach and reads their models through it', async () => {
+    listExecutionDevices.mockResolvedValue({ devices: [
+      { deviceId: 'mac-mini', name: 'Mac mini', supported: true, supportsAgentDevice: true },
+    ] });
+    mocks.executionRoutes['mac-mini'] = { catalogHostDeviceId: 'mac-mini', devices: [
+      { deviceId: 'agent-pc', name: 'Agent PC' },
+      { deviceId: 'share:studio', name: 'Studio team share' },
+    ] };
+    Object.assign(window.electronAPI, { deviceLink: { invoke: vi.fn(async () => undefined) } });
+    mocks.remoteProviders = [{ id: 'openai', name: 'OpenAI', connected: true,
+      remoteInvocationEnabled: true, agents: ['codex'], models: { codex: [model('codex/gpt-5.5')] } }];
+    const onCreate = vi.fn();
+    render(<CreateWorkerPopover open leadSessionId="lead" remoteAgentDevices={[{ deviceId: 'agent-pc', name: 'Agent PC' }]}
+      executionDevicesEnabled onClose={vi.fn()} onCreate={onCreate} />);
+    await openMoreSettings();
+    const picker = await screen.findByRole('combobox', { name: 'orca.createWorker.executionDeviceLabel' });
+    const selector = () => screen.getByTestId('model-selector');
+    fireEvent.keyDown(picker, { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('option', { name: /Mac mini/ }));
+    await waitFor(() => expect(selector().dataset.remoteDevices).toBe('agent-pc,share:studio'));
+    expect(selector().dataset.remoteHome).toBe('mac-mini');
+    expect(selector().dataset.remoteHomeName).toBe('Mac mini');
+    expect(selector().dataset.remoteCatalogHost).toBe('mac-mini');
+    fireEvent.click(screen.getByTestId('pick-execution-share-codex'));
+    expect(selector().dataset.agentDevice).toBe('share:studio');
+    expect(selector().dataset.agentDeviceName).toBe('Studio team share');
+    expect(mocks.deviceProvidersFor).toBe(modelCatalogKey('share:studio', 'mac-mini'));
+    expect(mocks.executionRouteReads).toHaveBeenLastCalledWith({ controlledDeviceId: 'mac-mini', leadAgentDeviceId: 'share:studio' });
+
+    fireEvent.keyDown(picker, { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('option', { name: 'orca.createWorker.thisComputer' }));
+    await waitFor(() => expect(selector().dataset.agentDevice).toBe(''));
+    expect(selector().dataset.remoteDevices).toBe('agent-pc');
+    expect(selector().dataset.remoteCatalogHost).toBe('');
+    fireEvent.keyDown(picker, { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('option', { name: /Mac mini/ }));
+    await waitFor(() => expect(selector().dataset.agentDevice).toBe('share:studio'));
+    expect(selector().dataset.agentDeviceName).toBe('Studio team share');
+
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+    expect(onCreate.mock.calls[0]![0]).toMatchObject({ executionDeviceId: 'mac-mini',
+      agentDeviceId: 'share:studio', model: 'codex/gpt-5.5', providerId: 'openai' });
   });
 
   it('audit single: keeps a supported manual model when moving to a computer without role memory', async () => {
@@ -8807,6 +8891,36 @@ describe('CreateWorkerPopover execution device', () => {
     expect(invoke.mock.calls.filter(([, channel]) => channel === 'local-db:recent-workdirs:list')).toEqual([['mac-mini', 'local-db:recent-workdirs:list', []]]);
   });
 
+  it('says the project list could not be read instead of empty, then retries it from the folder dialog', async () => {
+    mocks.realDirectoryDialog = true;
+    onTestFinished(() => { mocks.realDirectoryDialog = false; });
+    mocks.controllerDevices = [{ deviceId: 'mac-mini', name: 'Mac mini', platform: 'darwin', online: true }];
+    let failing = true;
+    const invoke = vi.fn(async (_device: string, channel: string) => {
+      if (channel !== 'local-db:recent-workdirs:list') return undefined;
+      if (failing) throw new Error('[DEVICE_LINK_TIMEOUT] timed out');
+      return [{ path: '/projects/alpha', lastUsedAt: '2026-12-07', exists: true }];
+    });
+    Object.assign(window.electronAPI, { deviceLink: { invoke } });
+    render(<CreateWorkerPopover open executionDevicesEnabled onClose={vi.fn()} onCreate={vi.fn()} />);
+    await openMoreSettings();
+    fireEvent.keyDown(await screen.findByRole('combobox', { name: 'orca.createWorker.executionDeviceLabel' }), { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('option', { name: /Mac mini/ }));
+    fireEvent.click(await screen.findByRole('radio', { name: 'orca.createWorker.remoteDirPath' }));
+    fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.remoteDirLabel' }));
+
+    expect((await screen.findByRole('alert')).textContent).toContain('newChat.folderPicker.remoteProjectsLoadFailed');
+    expect(screen.queryByText('newChat.addRemoteProject.existingEmpty')).toBeNull();
+    const reads = () => invoke.mock.calls.filter(([, channel]) => channel === 'local-db:recent-workdirs:list');
+    expect(reads()).toHaveLength(1);
+
+    failing = false;
+    fireEvent.click(screen.getByRole('button', { name: 'newChat.folderPicker.retryRemoteProjects' }));
+    expect(await screen.findByTitle('/projects/alpha')).toBeTruthy();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(reads()).toHaveLength(2);
+  });
+
   it('drops a late list for the previous execution computer and resets the new target to dialogue', async () => {
     listExecutionDevices.mockResolvedValue({ devices: [
       { deviceId: 'slow-c', name: 'Slow C', supported: true },
@@ -8922,9 +9036,9 @@ describe('CreateWorkerPopover execution device', () => {
       { deviceId: 'mac-mini', name: 'Mac mini', supported: true, supportsAgentDevice: true },
     ] });
     mocks.controllerDevices = [{ deviceId: 'mac-mini', name: 'Mac mini', platform: 'darwin', online: true }];
+    mocks.executionRoutes['mac-mini'] = { devices: [] };
     const invoke = vi.fn(async (_device: string, channel: string) =>
-      channel === 'maker:orca:execution-devices' ? listExecutionDevices()
-        : channel === 'maker:orca:remote-worker:models' ? { locations: [] } : undefined);
+      channel === 'maker:orca:execution-devices' ? listExecutionDevices() : undefined);
     Object.assign(window.electronAPI, { deviceLink: { invoke } });
     const onCreate = vi.fn();
     const props = { open: true, leadSessionId: 'lead', deviceId: 'controlled-pc', executionDevicesEnabled: true,
@@ -8937,6 +9051,7 @@ describe('CreateWorkerPopover execution device', () => {
     expect(blocked.getAttribute('aria-disabled')).toBe('true');
     expect(blocked.textContent).toContain('settings.remote.deviceUnavailable');
     fireEvent.click(blocked);
+    expect(mocks.executionRouteReads.mock.calls.some(([input]) => input.controlledDeviceId === 'blocked-pc')).toBe(false);
     expect(mocks.deviceProviderReads).not.toContain('blocked-pc');
     expect(invoke.mock.calls.some(([device]) => device === 'blocked-pc')).toBe(false);
     expect(picker.textContent).toContain('orca.createWorker.leadComputer');
@@ -8944,13 +9059,14 @@ describe('CreateWorkerPopover execution device', () => {
     fireEvent.click(screen.getByRole('option', { name: /Mac mini/ }));
     expect(mocks.deviceProvidersFor).toBe('mac-mini');
 
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith('mac-mini', 'maker:orca:remote-worker:models', [{}]));
+    await waitFor(() => expect(mocks.executionRouteReads).toHaveBeenCalledWith({ controlledDeviceId: 'mac-mini', leadAgentDeviceId: null }));
     expect(mocks.pluginEngineCalls).toContainEqual({ enabled: true, hostDeviceId: 'mac-mini' });
     fireEvent.click(await screen.findByRole('radio', { name: 'orca.createWorker.remoteDirPath' }));
     fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.remoteDirLabel' }));
     expect(screen.getByTestId('choose-worker-folder')).toBeTruthy();
 
     invoke.mockClear();
+    mocks.executionRouteReads.mockClear();
     mocks.deviceProviderReads = [];
     mocks.capabilityReads = [];
     mocks.pluginEngineCalls = [];
@@ -8964,6 +9080,7 @@ describe('CreateWorkerPopover execution device', () => {
     view.rerender(<CreateWorkerPopover {...props} remoteAgentDevices={[{ deviceId: 'agent-pc', name: 'Agent PC updated' }]} />);
     await act(async () => { window.dispatchEvent(new Event('focus')); });
     expect(invoke.mock.calls.some(([device]) => device === 'mac-mini')).toBe(false);
+    expect(mocks.executionRouteReads).not.toHaveBeenCalled();
     expect(mocks.deviceProviderReads).not.toContain('mac-mini');
     expect(mocks.deviceProviderReads).not.toContain('controlled-pc');
     expect(mocks.capabilityReads.filter(({ deviceId }) => deviceId === 'mac-mini')).toEqual([]);
@@ -8974,7 +9091,7 @@ describe('CreateWorkerPopover execution device', () => {
     expect(onCreate).not.toHaveBeenCalled();
     mocks.controllerDevices = [{ deviceId: 'mac-mini', name: 'Mac mini', platform: 'darwin', online: true }];
     view.rerender(<CreateWorkerPopover {...props} />);
-    await waitFor(() => expect(invoke).toHaveBeenCalledWith('mac-mini', 'maker:orca:remote-worker:models', [{}]));
+    await waitFor(() => expect(mocks.executionRouteReads).toHaveBeenCalledWith({ controlledDeviceId: 'mac-mini', leadAgentDeviceId: null }));
     expect(screen.getByTestId('model-selector')).toBeTruthy();
     expect(screen.queryByTestId('choose-worker-folder')).toBeNull();
     fireEvent.keyDown(picker, { key: 'ArrowDown' });
@@ -8989,11 +9106,9 @@ describe('CreateWorkerPopover execution device', () => {
     mocks.capabilitiesByAgent['claude-code'] = { availableModels: [{ id: 'claude-opus-4-7' }], supportsOrcaWorkerAgentDevice: true };
     mocks.controllerDevices = [{ deviceId: 'mac-mini', name: 'Mac mini', platform: 'darwin', online: true }];
     listExecutionDevices.mockResolvedValue({ devices: [{ deviceId: 'mac-mini', name: 'Mac mini', supported: true, supportsAgentDevice: true }] });
-    const invoke = vi.fn(async (_device: string, channel: string) => {
-      if (channel === 'maker:orca:execution-devices') return listExecutionDevices();
-      if (_device === 'mac-mini') return { locations: [{ agentDeviceId: 'agent-pc', name: 'Agent PC' }] };
-      return undefined;
-    });
+    mocks.executionRoutes['mac-mini'] = { devices: [{ deviceId: 'agent-pc', name: 'Agent PC' }] };
+    const invoke = vi.fn(async (_device: string, channel: string) =>
+      channel === 'maker:orca:execution-devices' ? listExecutionDevices() : undefined);
     Object.assign(window.electronAPI, { deviceLink: { invoke } });
     mocks.remoteProviders = [{ id: 'openai', name: 'OpenAI', connected: true, remoteInvocationEnabled: true,
       agents: ['codex'], models: { codex: [model('codex/gpt-5.5')] } }];
@@ -11044,6 +11159,52 @@ describe('CreateWorkerPopover Lead default & full-route memory', () => {
     }));
   });
 
+  it('shows the merged route on the worker model field only while the member carries that route', async () => {
+    mocks.modelGroupsConfig.routes.push({
+      id: 'src:luna', name: 'Luna', strategy: 'priority', parent: { id: 'auto:openai', name: 'OpenAI' },
+      candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4' }],
+    });
+    const routing: ModelGroupsConfig = { routes: [{ id: 'src:luna', name: 'Luna', strategy: 'order', parent: { id: 'auto:openai', name: 'OpenAI' },
+      candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4' }] }] };
+    const field = () => screen.getByTestId('model-selector');
+    const shownRoute = () => {
+      const { modelGroup, memberPinned, currentProvider, agentDevice } = field().dataset;
+      return resolveModelSelectorRoutingMode({
+        modelGroups: {
+          config: routing,
+          active: modelGroup ? { type: 'route', id: modelGroup } : null,
+          memberPinned: memberPinned === 'true', onSelect: vi.fn(), onAttach: vi.fn(),
+        },
+        hasUnifiedSelect: true, providersOverride: false, sshCatalog: false,
+        currentProviderId: currentProvider, modelId: field().textContent ?? '', remoteAgentDeviceId: agentDevice || null,
+      }).effectiveActive?.id ?? null;
+    };
+    const user = userEvent.setup();
+    const first = render(<CreateWorkerPopover open onClose={vi.fn()} onCreate={vi.fn()} />);
+    await user.click(screen.getByTestId('pick-merged-luna'));
+    expect(field().dataset).toMatchObject({ modelGroup: 'src:luna', memberPinned: 'false' });
+    expect(shownRoute()).toBe('src:luna');
+    await user.click(screen.getByRole('button', { name: 'pick-openai-source' }));
+    expect(field().dataset).toMatchObject({ modelGroup: '', memberPinned: 'true', currentProvider: 'openai' });
+    expect(field().textContent).toBe('gpt-5.4');
+    expect(shownRoute()).toBeNull();
+    await user.click(screen.getByTestId('pick-merged-luna-with-remote-source'));
+    expect(field().dataset).toMatchObject({ modelGroup: 'src:luna', memberPinned: 'false' });
+    expect(shownRoute()).toBe('src:luna');
+    await user.click(screen.getByTestId('pick-shared-codex'));
+    expect(field().dataset).toMatchObject({ modelGroup: '', memberPinned: 'true' });
+    expect(shownRoute()).toBeNull();
+    await user.click(screen.getByTestId('pick-codex-config'));
+    expect(field().dataset).toMatchObject({ modelGroup: '', memberPinned: 'true' });
+    expect(shownRoute()).toBeNull();
+    first.unmount();
+
+    render(<CreateWorkerPopover open onClose={vi.fn()} onCreate={vi.fn()}
+      leadModel={{ agent: 'codex', model: 'gpt-5.4', providerId: 'openai', modelGroup: 'src:luna' }} />);
+    await waitFor(() => expect(field().dataset).toMatchObject({ modelGroup: 'src:luna', memberPinned: 'false' }));
+    expect(shownRoute()).toBe('src:luna');
+  });
+
   it('submits an explicit effort from a merged route row without a remembered effort', async () => {
     mocks.modelGroupsConfig.routes.push({
       id: 'src:luna', name: 'Luna', strategy: 'priority', parent: { id: 'auto:openai', name: 'OpenAI' },
@@ -11083,6 +11244,24 @@ describe('CreateWorkerPopover Lead default & full-route memory', () => {
     }));
   });
 
+  it.each([
+    { host: 'this computer', sshRemote: false, modelGroup: 'src:merged-anthropic' },
+    { host: 'an SSH host', sshRemote: true, modelGroup: undefined },
+  ])('creates a member that follows the Lead through its merged source route on $host', async ({ sshRemote, modelGroup }) => {
+    mocks.modelGroupsConfig.routes.push({
+      id: 'src:merged-anthropic', name: 'Anthropic', strategy: 'priority', parent: { id: 'merged-anthropic', name: 'Anthropic' },
+      candidates: [{ agentKind: 'claude-code', providerId: 'anthropic', model: 'claude-opus-5-5' }],
+    });
+    const onCreate = vi.fn();
+    const user = userEvent.setup();
+    render(<CreateWorkerPopover open sshRemote={sshRemote} onClose={vi.fn()} onCreate={onCreate}
+      leadModel={{ agent: 'claude-code', model: 'claude-opus-5-5', providerId: 'anthropic', modelGroup: 'src:merged-anthropic' }} />);
+    await waitFor(() => expect(screen.getByTestId('model-selector').dataset.modelGroup).toBe(modelGroup ?? ''));
+    await user.click(screen.getByRole('button', { name: 'orca.createWorker.submit' }));
+    await waitFor(() => expect(onCreate).toHaveBeenCalledOnce());
+    expect(onCreate.mock.lastCall?.[0]).toMatchObject({ agent: 'claude-code', model: 'claude-opus-5-5' });
+    expect(onCreate.mock.lastCall?.[0]?.modelGroup).toBe(modelGroup);
+  });
   it('keeps an explicit route effort through long-term memory and clears it when selecting a direct model', async () => {
     const onCreate = vi.fn();
     const user = userEvent.setup();

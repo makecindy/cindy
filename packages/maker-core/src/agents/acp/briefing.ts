@@ -9,10 +9,12 @@ const CINDY_SCHEDULER_TURN_GUIDANCE =
 
 export interface PluginEngineBriefingSkill {
   name: string;
+  aliases?: readonly string[];
   description?: string;
   path?: string;
   scope?: 'user' | 'repo';
   managed?: boolean;
+  builtin?: boolean;
 }
 
 const SKILL_LIST_MAX_ITEMS = 120;
@@ -117,11 +119,13 @@ export function isLeadingSlashCommand(text: string): boolean {
 export function collectPluginEngineSkillNames(skills: readonly PluginEngineBriefingSkill[]): string[] {
   const names = new Set<string>();
   for (const skill of skills) {
-    const name = oneLine(skill.name).replace(/^\/+/, '').toLowerCase();
-    if (!name) continue;
-    names.add(name);
-    const colon = name.indexOf(':');
-    if (colon > 0 && colon < name.length - 1) names.add(name.slice(colon + 1));
+    for (const raw of [skill.name, ...(skill.aliases ?? [])]) {
+      const name = oneLine(raw).replace(/^\/+/, '').toLowerCase();
+      if (!name) continue;
+      names.add(name);
+      const colon = name.indexOf(':');
+      if (colon > 0 && colon < name.length - 1) names.add(name.slice(colon + 1));
+    }
   }
   return [...names];
 }
@@ -305,10 +309,15 @@ function formatSkillListTruncationNotice(omittedCount: number): string {
   return `... (${omittedCount} more ${noun} omitted due to list limit; Cindy-managed and current-project Skills are shown first.)`;
 }
 
-export function formatPluginEngineSkillList(skills: readonly PluginEngineBriefingSkill[]): string {
+export interface PluginEngineSkillListRender {
+  text: string;
+  builtinBytes: number;
+}
+
+export function renderPluginEngineSkillList(skills: readonly PluginEngineBriefingSkill[]): PluginEngineSkillListRender {
   const skillNames = collectPluginEngineSkillNames(skills);
   const seen = new Set<string>();
-  const lines: string[] = [];
+  const lines: Array<{ text: string; builtin: boolean; bytes: number }> = [];
   const ordered = [...skills].sort((a, b) => {
     const priorityDiff = skillListPriority(a) - skillListPriority(b);
     if (priorityDiff !== 0) return priorityDiff;
@@ -330,15 +339,23 @@ export function formatPluginEngineSkillList(skills: readonly PluginEngineBriefin
     const description = rawDescription
       ? defusePluginEngineSlashMentions(rawDescription.slice(0, SKILL_DESCRIPTION_MAX_CHARS), skillNames)
       : '';
-    lines.push(`- ${name}${description ? `: ${description}` : ''} (${JSON.stringify(file)})`);
+    const line = `- ${name}${description ? `: ${description}` : ''} (${JSON.stringify(file)})`;
+    lines.push({ text: line, builtin: skill.builtin === true, bytes: Buffer.byteLength(line, 'utf8') + 1 });
   }
   const render = (): string => {
     const omitted = totalUnique - lines.length;
-    const body = omitted > 0 ? [...lines, formatSkillListTruncationNotice(omitted)] : lines;
+    const body = omitted > 0 ? [...lines.map((line) => line.text), formatSkillListTruncationNotice(omitted)] : lines.map((line) => line.text);
     return ['<cindy-skills>', SKILL_LIST_INTRO, ...body, '</cindy-skills>'].join('\n');
   };
   while (lines.length > 0 && render().length > SKILL_LIST_CHAR_BUDGET) lines.pop();
-  return lines.length > 0 ? render() : '';
+  return {
+    text: lines.length > 0 ? render() : '',
+    builtinBytes: lines.reduce((sum, line) => sum + (line.builtin ? line.bytes : 0), 0),
+  };
+}
+
+export function formatPluginEngineSkillList(skills: readonly PluginEngineBriefingSkill[]): string {
+  return renderPluginEngineSkillList(skills).text;
 }
 
 export interface PluginEngineCapabilityBriefingInput {
@@ -571,18 +588,38 @@ export function fitAcpPromptBlocksToUtf8Budget<T extends { type: string; text?: 
   return { blocks: nextBlocks, trimmed: true, beforeBytes, afterBytes };
 }
 
+export interface PluginEngineCapabilityBriefingRender {
+  text: string;
+  ghostRoster: string;
+  skills: string;
+  builtinDevSkillsBytes: number;
+  schedulerHint: string;
+}
+
+export function renderPluginEngineCapabilityBriefingWithFootprint(
+  input: PluginEngineCapabilityBriefingInput,
+  acceptedMcpServers: readonly string[],
+): PluginEngineCapabilityBriefingRender {
+  const skillNames = collectPluginEngineSkillNames(input.skills);
+  const ghostRoster = acceptedMcpServers.includes(CINDY_PLUGIN_GATEWAY_MCP_SERVER)
+    ? defusePluginEngineSlashMentions(input.pluginRoster.trim(), skillNames)
+    : '';
+  const skills = renderPluginEngineSkillList(input.skills);
+  const schedulerHint = acceptedMcpServers.includes(CINDY_SCHEDULER_MCP_SERVER)
+    ? CINDY_SCHEDULER_TURN_GUIDANCE
+    : '';
+  return {
+    text: [ghostRoster, skills.text, schedulerHint].filter(Boolean).join('\n\n'),
+    ghostRoster,
+    skills: skills.text,
+    builtinDevSkillsBytes: skills.builtinBytes,
+    schedulerHint,
+  };
+}
+
 export function renderPluginEngineCapabilityBriefing(
   input: PluginEngineCapabilityBriefingInput,
   acceptedMcpServers: readonly string[],
 ): string {
-  const skillNames = collectPluginEngineSkillNames(input.skills);
-  return [
-    acceptedMcpServers.includes(CINDY_PLUGIN_GATEWAY_MCP_SERVER)
-      ? defusePluginEngineSlashMentions(input.pluginRoster.trim(), skillNames)
-      : '',
-    formatPluginEngineSkillList(input.skills),
-    acceptedMcpServers.includes(CINDY_SCHEDULER_MCP_SERVER)
-      ? CINDY_SCHEDULER_TURN_GUIDANCE
-      : '',
-  ].filter(Boolean).join('\n\n');
+  return renderPluginEngineCapabilityBriefingWithFootprint(input, acceptedMcpServers).text;
 }

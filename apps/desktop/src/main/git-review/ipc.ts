@@ -2,7 +2,8 @@ import { createReviewWriteCommands, parseCommitPayload, parsePushPayload, parseT
 import { ipcMain, shell, type IpcMainInvokeEvent } from 'electron';
 
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
-import { throwIpcError } from '../utils/ipcValidate.js';
+import { localMerge } from './localMerge.js';
+import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import { readDiffs } from './diffReader.js';
 import {
   parseBranchDiffPayload,
@@ -81,6 +82,8 @@ export const GIT_REVIEW_INVOKE = {
   DISCARD_ALL: 'git-review:discard-all',
   COMMIT: 'git-review:commit',
   PUSH: 'git-review:push',
+  PREVIEW_LOCAL_MERGE: 'git-review:preview-local-merge',
+  LOCAL_MERGE: 'git-review:local-merge',
 } as const;
 
 const defaultGitReviewDeps: GitReviewDeps = {
@@ -114,6 +117,8 @@ export const GIT_REVIEW_HOST_CLIENT_UNSUPPORTED = [
   GIT_REVIEW_INVOKE.DISCARD_ALL,
   GIT_REVIEW_INVOKE.COMMIT,
   GIT_REVIEW_INVOKE.PUSH,
+  GIT_REVIEW_INVOKE.PREVIEW_LOCAL_MERGE,
+  GIT_REVIEW_INVOKE.LOCAL_MERGE,
 ] as const;
 
 function isGitReviewDeps(value: unknown): value is GitReviewDeps {
@@ -370,6 +375,17 @@ export function registerGitReviewIpc(options: GitReviewIpcOptions = {}): void {
     const { sessionId, message, includeUnstaged } = parseCommitPayload(payload);
     return withSessionReviewExecution(sessionId, () => runReviewCommit(sessionId, message, includeUnstaged, writeDeps));
   });
+
+  for (const channel of [GIT_REVIEW_INVOKE.PREVIEW_LOCAL_MERGE, GIT_REVIEW_INVOKE.LOCAL_MERGE]) {
+    ipcMain.handle(channel, (event, payload: unknown) => {
+      assertTrustedAppRendererEvent(event);
+      const obj = requireObject(payload);
+      const sessionId = parseSessionId(obj);
+      const target = requireString(obj.target, 'target');
+      const lease = channel === GIT_REVIEW_INVOKE.LOCAL_MERGE ? requireString(obj.lease, 'lease') : undefined;
+      return withSessionReviewExecution(sessionId, () => localMerge(writeDeps, sessionId, target, lease));
+    });
+  }
 
   ipcMain.handle(GIT_REVIEW_INVOKE.PUSH, async (_event, payload: unknown) => {
     const { sessionId, confirmForce, syncBeforePush } = parsePushPayload(payload);

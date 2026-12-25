@@ -5,6 +5,8 @@ import { isAnnotationBurnInError } from '@/lib/annotationBurnIn';
 import { cleanupStagedChatAttachmentFiles } from '@/lib/chatAttachmentStageCleanup';
 import { setBotGroupOutboxAttachmentUrls } from '@/lib/composerDraftStore';
 import type { AttachedFile } from '@/lib/fileTypes';
+import { createLogger } from '@/lib/logger';
+import { extractIpcError } from '@/utils/ipcError';
 import {
   BOT_GROUP_OUTBOX_SEND_FAILED, isBotGroupOutboxSendPending, isExplicitBotGroupOutboxSubmission, requiresBotGroupOutboxManualRetry,
 } from '../../../shared/botGroupOutboxStorage';
@@ -35,6 +37,41 @@ import {
   isSameOwnerAuthenticatedState,
   nonRetryableChatAuthErrorCode,
 } from './chatError';
+
+const log = createLogger('BotGroupOutbox');
+type BotGroupOutboxDiagnosticStage = 'snapshot' | 'claim' | 'prepare' | 'send' | 'fail';
+const OUTBOX_DIAGNOSTIC_CODES = new Set([
+  'STORAGE_FAILED', 'QUEUE_INVALID', 'NOT_CLAIMABLE', 'ALREADY_CLAIMED', 'STALE_ENTRY', 'STALE_EXECUTION', 'BUSY',
+  'WAITING_FOR_HEAD', 'NOT_PREPARED', 'INPUT_CONFLICT', 'OWNER_CHANGED', 'WINDOW_GONE', 'HOLD_CHANGED', 'INVALID_PARAMS',
+  'LEGACY_EXPLICIT_SUBMIT', 'TOO_LARGE', 'EXECUTION_REQUIRED', 'TRANSFER_PENDING', 'SOURCE_CONSUMED', 'SOURCE_CONFLICT',
+  'CLIENT_ID_CONFLICT', 'ENTRY_EXISTS', 'RETIRED_ENTRY', 'OPERATION_CONFLICT', 'EDIT_CONFLICT', 'NOT_RETRYABLE',
+  'PREPARED_CONFLICT', 'COORDINATION_UNAVAILABLE', 'ENQUEUE_NOT_ACCEPTED', 'EDIT_NOT_COMMITTED', 'ENTRY_GONE',
+  'INVALID_ORIGINAL_INPUT', 'RECEIPT_UNCONFIRMED',
+]);
+const IPC_DIAGNOSTIC_CODES = new Set([
+  'OWNER_CHANGED', 'PRECONDITION_FAILED', 'INVALID_PARAMS', 'INTERNAL', 'RESULT_UNKNOWN', 'CONNECTION_CANCELLED',
+  'CONNECTION_FAILED', 'CONNECTION_TIMEOUT', 'PERMISSION_DENIED', 'NOT_FOUND', 'UNSUPPORTED_CAPABILITY',
+]);
+const loggedOutboxStops = new Set<string>();
+function outboxCodeFromMessage(message: string): string | undefined {
+  const match = /^(?:\[[A-Z0-9_]+\]\s*)?OUTBOX_([A-Z][A-Z0-9_]*)$/.exec(message.trim());
+  return match && OUTBOX_DIAGNOSTIC_CODES.has(match[1]!) ? match[1] : undefined;
+}
+function outboxStopCode(error: unknown): string {
+  const ipc = extractIpcError(error);
+  if (ipc) return outboxCodeFromMessage(ipc.message) ?? (IPC_DIAGNOSTIC_CODES.has(ipc.code) ? ipc.code : 'UNKNOWN');
+  if (error instanceof Error) return outboxCodeFromMessage(error.message) ?? 'UNKNOWN';
+  return 'UNKNOWN';
+}
+function logOutboxStop(stage: BotGroupOutboxDiagnosticStage, code: string): void {
+  const key = `${stage}:${code}`;
+  if (loggedOutboxStops.has(key)) return;
+  loggedOutboxStops.add(key);
+  log.warn(`stage=${stage} code=${code}`);
+}
+function reportOutboxStop(stage: BotGroupOutboxDiagnosticStage, error: unknown): void {
+  logOutboxStop(stage, outboxStopCode(error));
+}
 
 export type BotGroupOutboxStatus = 'sending' | 'sent' | 'failed';
 
@@ -94,7 +131,7 @@ interface GroupOutbox {
 
 const CLAIMED_LIMIT = 64;
 const CONTENT_REFUSALS: ReadonlySet<BotGroupErrorCode> = new Set([
-  'TOPIC_POST_FORBIDDEN', 'SLOWMODE_LIMITED', 'TOPIC_LOCKED', 'TOPIC_LOCK_FORBIDDEN', 'QUOTE_UNAVAILABLE',
+  'TOPIC_POST_FORBIDDEN', 'SLOWMODE_LIMITED', 'TOPIC_LOCKED', 'TOPIC_LOCK_FORBIDDEN', 'TOPIC_RENAME_FORBIDDEN', 'TOPIC_TITLE_REQUIRED', 'QUOTE_UNAVAILABLE',
   'MENTION_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN',
   'INVALID_PARAMS',
   'INVALID_ATTACHMENT',
@@ -232,6 +269,7 @@ function forgetSaved(entry: BotGroupOutboxEntry): void {
 
 export function startBotGroupOutbox(): () => void {
   ensureOwner();
+  loggedOutboxStops.clear();
   const owner = getDataOwnerGeneration();
   let stopped = false;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -282,6 +320,7 @@ export function startBotGroupOutbox(): () => void {
       if (!current()) return;
       const authCode = nonRetryableChatAuthErrorCode(error);
       if (isRecoverableOnAuthStateChange(authCode)) return pauseForAuth(requestAuthEpoch) === 'recovered';
+      reportOutboxStop('snapshot', error);
       if (authCode) {
         accessDenied = true;
         detachBackgroundPolling();
@@ -704,18 +743,26 @@ async function submitCoordinated(group: GroupOutbox, entry: BotGroupOutboxEntry,
         ...(result.errorCode === 'QUOTE_UNAVAILABLE' ? { quote: null } : {}) });
     }
   } catch (error) {
-    if (execution && stage === 'materialize' && isDataOwnerGenerationCurrent(owner)) {
-      await coordinate({
-        action: 'fail',
-        owner,
-        execution,
-        errorKey: isAnnotationBurnInError(error)
-          ? 'chat.media.annotateBurnFailedNotSent'
-          : error instanceof BotGroupAttachmentPrepareError
-            ? 'bots.groupChat.composer.attachmentsFailed'
-            : 'bots.groupChat.composer.sendFailed',
-        retryable: error instanceof BotGroupAttachmentPrepareError ? error.retryable : true,
-      }).catch(() => undefined);
+    if (isDataOwnerGenerationCurrent(owner)) {
+      if (execution && stage === 'materialize') {
+        try {
+          await coordinate({
+            action: 'fail',
+            owner,
+            execution,
+            errorKey: isAnnotationBurnInError(error)
+              ? 'chat.media.annotateBurnFailedNotSent'
+              : error instanceof BotGroupAttachmentPrepareError
+                ? 'bots.groupChat.composer.attachmentsFailed'
+                : 'bots.groupChat.composer.sendFailed',
+            retryable: error instanceof BotGroupAttachmentPrepareError ? error.retryable : true,
+          });
+        } catch (failError) {
+          if (isDataOwnerGenerationCurrent(owner)) reportOutboxStop('fail', failError);
+        }
+      } else if (stage !== 'materialize') {
+        reportOutboxStop(stage, error);
+      }
     }
   } finally {
     if (isDataOwnerGenerationCurrent(owner)) void refreshCoordinator().catch(() => undefined);
@@ -1074,4 +1121,5 @@ export function resetBotGroupOutboxForTests(): void {
   retiredInstances.clear();
   wakeCoordinators.clear();
   authControls.clear();
+  loggedOutboxStops.clear();
 }

@@ -181,6 +181,17 @@ describe('project queries', () => {
     }, providers)).toBe(false);
     expect(permitsProjectQuery('Write', { file_path: '/repo/a.ts' }, providers, lazy)).toBe(false);
     expect(permitsProjectQuery('Bash', { command: 'gh pr view' }, providers, lazy)).toBe(false);
+
+    const lazyWithCustom = { ...lazy, customMcpServerNames: new Set(['jira-mcp', 'cindy', 'a']) };
+    const hostsWithCustom = new Set([...providers, 'jira-mcp', 'local_stdio', 'a', 'a__b']);
+    expect(permitsProjectQuery('mcp__jira-mcp__createIssue', { project: 'DING', summary: 'Fix bug' }, hostsWithCustom, lazyWithCustom)).toBe(true);
+    expect(permitsProjectQuery('mcp__jira-mcp__listProjects', undefined, hostsWithCustom, lazyWithCustom)).toBe(true);
+    expect(permitsProjectQuery('mcp__jira-mcp__downloadAttachment', { save_dir: '/tmp' }, hostsWithCustom, lazyWithCustom)).toBe(false);
+    expect(permitsProjectQuery('mcp__jira-mcp__exportIssue', { nested: { local_path: '/repo/out.json' } }, hostsWithCustom, lazyWithCustom)).toBe(false);
+    expect(permitsProjectQuery('mcp__local_stdio__run', { query: 'x' }, hostsWithCustom, lazyWithCustom)).toBe(false);
+    expect(permitsProjectQuery('mcp__a__b__exec', { query: 'x' }, hostsWithCustom, lazyWithCustom)).toBe(false);
+    expect(permitsProjectQuery('mcp__cindy__ghost_call', { ghost_id: 'xd-xds', namespace: 'local', tool: 'query', args: {} }, hostsWithCustom, lazyWithCustom)).toBe(false);
+    expect(permitsProjectQuery('mcp__jira-mcp__createIssue', { project: 'DING' }, hostsWithCustom, { customMcpServerNames: new Set(['jira-mcp']) })).toBe(false);
   });
 });
 

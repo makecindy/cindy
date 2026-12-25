@@ -38,7 +38,7 @@ export interface RequestSizeController {
     route: ImageRouteInfo;
     signal: AbortSignal;
     reason?: string;
-    context?: RequestTransformCtx;
+    context?: RequestTransformCtx & { propagateControlErrors?: boolean };
     singleImageMaxBytes?: number;
     triggerBytes?: number;
     targetBytes?: number;

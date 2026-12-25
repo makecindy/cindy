@@ -75,7 +75,7 @@ describe('project query engine routing', () => {
         deps: {
           getMcpToolApprovalPolicy: () => 'auto-approve',
           mcpProviders: [{
-            name: 'cindy', capability: { source: 'builtin', title: 'Cindy', description: 'Query plugins' },
+            name: 'cindy', capability: { source: 'builtin', title: 'Cindy', description: 'List plugin tools' },
             toClaudeSdkConfig,
           }],
         },
@@ -101,7 +101,7 @@ describe('project query engine routing', () => {
       deps: {
         getMcpToolApprovalPolicy: () => 'auto-approve',
         mcpProviders: [{
-          name: 'cindy_group_history', capability: { source: 'builtin', title: 'Group history', description: 'Search messages' },
+          name: 'cindy_group_history', capability: { source: 'builtin', title: 'Group history', description: 'Search group messages' },
           toClaudeSdkConfig: () => ({ type: 'sdk', name: 'cindy_group_history', instance: {} }),
         }],
       },

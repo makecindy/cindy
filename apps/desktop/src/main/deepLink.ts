@@ -9,6 +9,7 @@ import { SHARE_FILE_EXTS } from '../shared/fileTypes';
 import { parseProviderShareInvitationIntent, parseSharedTaskInvitationIntent } from '@cindy/device-link';
 import { buildAgentNetSharingInvitation, parseAgentNetSharingInvitation } from '@cindy/agent-net/portable';
 import { createLogger } from './logger';
+import { parseGroupThreadLink } from '../shared/groupThreadLink';
 import { buildSessionDeepLink } from './sessionDeepLink';
 import { cancelPendingWindowHide } from './mainWindowCloseBehavior';
 import { isValidGhostId } from '../shared/ghost';
@@ -68,6 +69,7 @@ export type DeepLinkPayload =
 
 export function parseDeepLink(url: string): DeepLinkPayload | null {
   if (typeof url !== 'string') return null;
+  if (url.startsWith('cindy://group-thread/')) return parseGroupThreadLink(url);
   if (/^cindy:\/\/settings-link(?:[/?#]|$)/.test(url)) {
     const target = parseSettingsNavigationUrl(url);
     return target ? { type: 'settings-navigation', target } : null;
@@ -455,7 +457,7 @@ export function openMainWindowSession(
 }
 
 export function openMainWindowChatMessage(groupId: string, messageId: string, threadRootId?: string, conversationKind?: 'direct'): void {
-  dispatchDeepLink({ type: 'chat-message', groupId, messageId, ...(conversationKind ? { conversationKind } : {}), ...(threadRootId ? { threadRootId } : {}) });
+  dispatchDeepLink({ type: 'chat-message', groupId, messageId, ...(conversationKind ? { conversationKind } : {}), ...(threadRootId ? { threadRootId } : {}) }, true, captureDataOwnerBroadcastScope());
 }
 
 export function sendMainWindowMessage(channel: string, payload: unknown): boolean {

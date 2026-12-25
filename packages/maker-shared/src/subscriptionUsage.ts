@@ -3,6 +3,7 @@ export interface ClaudeUsageWindow {
   utilizationSource?: 'oauth-endpoint' | 'unified-headers';
   resetsAt?: number | null;
   severity?: string | null;
+  updatedAt?: number | null;
 }
 
 export interface ClaudeScopedUsageWindow extends ClaudeUsageWindow {

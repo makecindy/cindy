@@ -137,6 +137,7 @@ describe('isAccountUsageLimitError', () => {
     expect(isAccountUsageLimitError({ codexErrorInfo: 'usageLimitExceeded', message: 'x' })).toBe(true);
     expect(isAccountUsageLimitError({ reason: 'acp-usage-limit', message: 'Individual quota reached.' })).toBe(true);
     expect(isAccountUsageLimitError({ message: '[1308][已达到 5 小时的使用上限。]' })).toBe(true);
+    expect(isAccountUsageLimitError({ message: '请求过于频繁，18:58 前不再请求（Asia/Shanghai）' })).toBe(true);
     expect(isAccountUsageLimitError({ reason: 'acp-overloaded', message: 'The plugin engine service is temporarily busy.' })).toBe(false);
     expect(isAccountUsageLimitError({ errorStatus: 529, message: 'overloaded_error' })).toBe(false);
     expect(isAccountUsageLimitError({ sdkError: 'billing_error', message: 'credit balance too low' })).toBe(false);
@@ -147,6 +148,21 @@ describe('isAccountUsageLimitError', () => {
 });
 
 describe('UsageLimitAutoResume', () => {
+  it('schedules a reset wait for a Chinese rate-limit message without an HTTP status', async () => {
+    const now = Date.parse('2026-01-24T10:00:00Z');
+    const resetAt = Date.parse('2026-01-24T10:58:00Z');
+    const h = harness({
+      now: () => now,
+      resolveResetAt: (_sessionId, signals) =>
+        Promise.resolve(readTurnUsageResetAt(signals, now, { localTimeZoneTrusted: false })),
+    });
+    expect(await h.guard.onTurnError('chinese-limit', {
+      message: '请求过于频繁，18:58 前不再请求（Asia/Shanghai）',
+    })).toBe(true);
+    expect(h.timers).toHaveLength(1);
+    expect(h.timers[0].delayMs).toBe(resetAt - now + USAGE_LIMIT_RESUME_BUFFER_MS);
+  });
+
   it.each(['structured', 'zoned-text', 'account-window', 'cancel', 'unknown', 'owner-changed'] as const)(
     'requires a reliable reset and a live implicit local Claude subscription: %s', async kind => {
       const now = Date.parse('2026-11-17T10:00:00Z');

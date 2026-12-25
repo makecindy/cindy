@@ -532,39 +532,128 @@ function loadPendingIpc<T extends { success: boolean }>(
   return flight.result;
 }
 
-const REMOTE_SLASH_COMMANDS_CACHE_TTL_MS = 30_000;
-const REMOTE_SLASH_COMMANDS_CACHE_MAX = 64;
+const SLASH_COMMANDS_CACHE_TTL_MS = 30_000;
+const SLASH_COMMANDS_CACHE_MAX = 64;
 
-interface CachedRemoteSlashCommands {
-  fetchedAt: number;
+export interface CachedSlashCommandsEntry {
   commands: UnifiedCommand[];
   piRuntimeStatus?: PiPackageCommandRuntimeStatus;
 }
 
-const remoteSlashCommandCacheByApi = new WeakMap<object, Map<string, CachedRemoteSlashCommands>>();
+interface StoredSlashCommandsCacheEntry extends CachedSlashCommandsEntry {
+  fetchedAt: number;
+  deviceId: string | null;
+}
 
-function getRemoteSlashCommandCache(): Map<string, CachedRemoteSlashCommands> {
-  const owner = window.electronAPI;
-  let cache = remoteSlashCommandCacheByApi.get(owner);
+const slashCommandCacheByApi = new WeakMap<object, Map<string, StoredSlashCommandsCacheEntry>>();
+const slashCommandInvalidationEpochByApi = new WeakMap<object, number>();
+
+function getSlashCommandCache(): Map<string, StoredSlashCommandsCacheEntry> | null {
+  const owner = typeof window !== 'undefined' ? window.electronAPI : undefined;
+  if (!owner || typeof owner !== 'object') return null;
+  let cache = slashCommandCacheByApi.get(owner);
   if (!cache) {
     cache = new Map();
-    remoteSlashCommandCacheByApi.set(owner, cache);
+    slashCommandCacheByApi.set(owner, cache);
   }
   return cache;
+}
+
+function getSlashCommandInvalidationEpoch(): number {
+  const owner = typeof window !== 'undefined' ? window.electronAPI : undefined;
+  if (!owner || typeof owner !== 'object') return 0;
+  return slashCommandInvalidationEpochByApi.get(owner) ?? 0;
+}
+
+function advanceSlashCommandInvalidationEpoch(): void {
+  const owner = typeof window !== 'undefined' ? window.electronAPI : undefined;
+  if (!owner || typeof owner !== 'object') return;
+  slashCommandInvalidationEpochByApi.set(owner, getSlashCommandInvalidationEpoch() + 1);
+}
+
+export interface SlashCommandCacheLookupOpts {
+  contextReady?: boolean;
+  skipAgentSkills?: boolean;
+  skipAgentCommands?: boolean;
+  pluginEngineSkills?: boolean;
+  sessionId?: string;
+  allowManagedPiPackagePreview?: boolean;
+}
+
+function buildSlashCommandCacheKey(
+  ownerGen: ReturnType<typeof getDataOwnerGeneration>,
+  hostClientMode: boolean,
+  agentKind: AgentKind,
+  workingDir: string | null | undefined,
+  opts?: SlashCommandCacheLookupOpts,
+  deviceId?: string,
+): string {
+  const skillAgentKind: AgentKind | 'acp' = opts?.pluginEngineSkills ? 'acp' : agentKind;
+  return JSON.stringify([
+    ownerGen.dataOwnerId,
+    ownerGen.generation,
+    hostClientMode,
+    deviceId ?? null,
+    agentKind,
+    skillAgentKind,
+    workingDir || null,
+    opts?.sessionId ?? null,
+    opts?.skipAgentSkills === true,
+    opts?.skipAgentCommands === true,
+    opts?.allowManagedPiPackagePreview !== false,
+  ]);
+}
+
+export function peekCachedCommands(
+  agentKind: AgentKind,
+  workingDir: string | null | undefined,
+  opts?: SlashCommandCacheLookupOpts,
+  deviceId?: string,
+): CachedSlashCommandsEntry | null {
+  if (opts?.contextReady === false) return null;
+  const cache = getSlashCommandCache();
+  if (!cache) return null;
+  const ownerGen = getDataOwnerGeneration();
+  const key = buildSlashCommandCacheKey(
+    ownerGen,
+    Boolean(window.electronAPI?.hostClientMode),
+    agentKind,
+    workingDir,
+    opts,
+    deviceId,
+  );
+  const cached = cache.get(key);
+  if (!cached) return null;
+  if (Date.now() - cached.fetchedAt >= SLASH_COMMANDS_CACHE_TTL_MS) {
+    cache.delete(key);
+    return null;
+  }
+  return {
+    commands: cached.commands,
+    ...(cached.piRuntimeStatus ? { piRuntimeStatus: cached.piRuntimeStatus } : {}),
+  };
+}
+
+export function invalidateSlashCommandCache(scope?: { deviceId?: string | null }): void {
+  advanceSlashCommandInvalidationEpoch();
+  const cache = getSlashCommandCache();
+  if (!cache) return;
+  if (!scope || scope.deviceId === undefined) {
+    cache.clear();
+    return;
+  }
+  for (const [key, entry] of cache) {
+    if (entry.deviceId === scope.deviceId) cache.delete(key);
+  }
 }
 
 export async function loadAllCommands(
   agentKind: AgentKind,
   workingDir: string | null | undefined,
-  opts?: {
-    contextReady?: boolean;
+  opts?: SlashCommandCacheLookupOpts & {
     requireReviewAvailability?: boolean;
     forceReload?: boolean;
-    skipAgentSkills?: boolean;
-    skipAgentCommands?: boolean;
-    pluginEngineSkills?: boolean;
-    sessionId?: string;
-    allowManagedPiPackagePreview?: boolean;
+    preferWarmCache?: boolean;
     onPiRuntimeStatus?: (status: PiPackageCommandRuntimeStatus) => void;
   },
   deviceId?: string,
@@ -573,23 +662,23 @@ export async function loadAllCommands(
   const skillAgentKind: AgentKind | 'acp' = opts?.pluginEngineSkills ? 'acp' : agentKind;
   const { maker: api, hostClientMode } = window.electronAPI;
   const ownerGen = getDataOwnerGeneration();
-  const remoteCacheKey = deviceId
-    ? JSON.stringify([
-        ownerGen.dataOwnerId,
-        ownerGen.generation,
-        deviceId,
-        agentKind,
-        skillAgentKind,
-        workingDir || null,
-        opts?.sessionId ?? null,
-        opts?.skipAgentSkills === true,
-        opts?.skipAgentCommands === true,
-        opts?.allowManagedPiPackagePreview !== false,
-      ])
-    : null;
-  if (remoteCacheKey && !opts?.forceReload && !opts?.requireReviewAvailability) {
-    const cached = getRemoteSlashCommandCache().get(remoteCacheKey);
-    if (cached && Date.now() - cached.fetchedAt < REMOTE_SLASH_COMMANDS_CACHE_TTL_MS) {
+  const invalidationEpoch = getSlashCommandInvalidationEpoch();
+  const cacheKey = buildSlashCommandCacheKey(
+    ownerGen,
+    Boolean(hostClientMode),
+    agentKind,
+    workingDir,
+    opts,
+    deviceId,
+  );
+  const allowCacheRead =
+    (Boolean(deviceId) || opts?.preferWarmCache === true)
+    && !opts?.forceReload
+    && !opts?.requireReviewAvailability;
+  if (allowCacheRead) {
+    const cache = getSlashCommandCache();
+    const cached = cache?.get(cacheKey);
+    if (cached && Date.now() - cached.fetchedAt < SLASH_COMMANDS_CACHE_TTL_MS) {
       if (agentKind === 'pi' && cached.piRuntimeStatus) {
         opts?.onPiRuntimeStatus?.(cached.piRuntimeStatus);
       }
@@ -601,7 +690,7 @@ export async function loadAllCommands(
     ? api.listDesktopCommands(deviceId ? { deviceId } : undefined).catch(() => ({ success: false }))
     : loadPendingIpc(
         pendingDesktopCommands,
-        JSON.stringify([ownerGen, deviceId || null]),
+        JSON.stringify([ownerGen, deviceId || null, invalidationEpoch]),
         opts?.forceReload === true,
         () => api.listDesktopCommands(deviceId ? { deviceId } : undefined),
       );
@@ -615,6 +704,7 @@ export async function loadAllCommands(
           deviceId || null,
           opts?.sessionId ?? null,
           opts?.allowManagedPiPackagePreview !== false,
+          invalidationEpoch,
         ]),
         opts?.forceReload === true,
         () => deviceId
@@ -649,7 +739,14 @@ export async function loadAllCommands(
   const skillP: Promise<SkillListResult> = shouldLoadSkills
     ? loadPendingIpc(
         pendingSkillLists,
-        JSON.stringify([getDataOwnerGeneration(), skillAgentKind, deviceId || null, workingDir || null, opts?.sessionId ?? null]),
+        JSON.stringify([
+          getDataOwnerGeneration(),
+          skillAgentKind,
+          deviceId || null,
+          workingDir || null,
+          opts?.sessionId ?? null,
+          invalidationEpoch,
+        ]),
         opts?.forceReload === true,
         () => deviceId
           ? (window.electronAPI.deviceLink.invoke(deviceId, 'maker:list-agent-skills', [
@@ -682,23 +779,26 @@ export async function loadAllCommands(
   const merged = mergeCommands(desktop, agentBuiltin, agentSkill, hostClientMode);
   if (!skillRes.success) rostersWithUnreadSkills.add(merged);
   if (
-    remoteCacheKey
-    && isDataOwnerGenerationCurrent(ownerGen)
+    isDataOwnerGenerationCurrent(ownerGen)
+    && getSlashCommandInvalidationEpoch() === invalidationEpoch
     && desktopRes.success
     && builtinRes.success
     && skillRes.success
     && !(agentKind === 'pi' && builtinRes.runtimeStatus === 'pending')
   ) {
-    const cache = getRemoteSlashCommandCache();
-    cache.delete(remoteCacheKey);
-    cache.set(remoteCacheKey, {
-      fetchedAt: Date.now(),
-      commands: merged,
-      ...(agentKind === 'pi' && builtinRes.runtimeStatus ? { piRuntimeStatus: builtinRes.runtimeStatus } : {}),
-    });
-    if (cache.size > REMOTE_SLASH_COMMANDS_CACHE_MAX) {
-      const oldest = cache.keys().next().value;
-      if (oldest !== undefined) cache.delete(oldest);
+    const cache = getSlashCommandCache();
+    if (cache) {
+      cache.delete(cacheKey);
+      cache.set(cacheKey, {
+        fetchedAt: Date.now(),
+        deviceId: deviceId ?? null,
+        commands: merged,
+        ...(agentKind === 'pi' && builtinRes.runtimeStatus ? { piRuntimeStatus: builtinRes.runtimeStatus } : {}),
+      });
+      if (cache.size > SLASH_COMMANDS_CACHE_MAX) {
+        const oldest = cache.keys().next().value;
+        if (oldest !== undefined) cache.delete(oldest);
+      }
     }
   }
   return merged;

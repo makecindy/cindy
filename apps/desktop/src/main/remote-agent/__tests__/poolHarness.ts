@@ -1,5 +1,5 @@
 import { watchSessionPermissionChanges } from '../../maker-ipc/sessionPermissionChange';
-import { withSendToSessionLock, withSendToSessionLockAndWake } from '../../maker-ipc/sendToSessionLock';
+import { setSendToSessionLockStage, withSendToSessionLock, withSendToSessionLockAndWake } from '../../maker-ipc/sendToSessionLock';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -51,6 +51,7 @@ import type { ContextOverflowRolloverDeps } from '../../maker-ipc/contextOverflo
 import { RemoteConnectionPool } from '../controller/connectionPool';
 import { getDeviceLinkInvokeContext, runOutsideSharedTaskInvokeContext } from '../../device-link/invoke-context';
 import { admitMobileBoundByokSelection } from '../../maker-ipc/mobileBoundByok';
+import { prepareDispatcherReply } from '../../maker-ipc/archivedDispatcherRestoreCore.js';
 import { remoteRunResume } from '../controller/readRecovery';
 import { RemoteAgentRemoteError } from '../controller/runClient';
 import { hostRewritesResumeId, probeSharedReconnectQuota, startRemoteAgentSession, takeStoppedSharedReconnectOffer, withSharedReconnectHandoff, withSharedReconnectOfferCapture, type StartRemoteAgentDeps } from '../controller/startRemote';
@@ -188,7 +189,7 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT,
     restoreAutoReviewUserIntent, verifiedOwnerRequestText: noop,
     isDeviceLinkInvoke: () => false,
-    hostPluginInputSource: noop, readSenderIdentity: none, sessionQueueOriginForDispatcher, canRecoverDirectSessionOrigin, isKeyedScriptDelivery,
+    hostPluginInputSource: noop, readSenderIdentity: async () => ({}), sessionQueueOriginForDispatcher, canRecoverDirectSessionOrigin, isKeyedScriptDelivery,
     buildSessionCreatedBy, serializeSessionCreatedBy,
     withPluginTaskService: none, getSessionActiveInputClientIds: () => [],
     extractPlainText: String, assertReviewExternalInputAllowed: none, syncBotLanePermission: none,
@@ -198,6 +199,7 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     handoffProvisioningHolder: null,
     withSendToSessionLock,
     withSendToSessionLockAndWake,
+    prepareDispatcherReply, turnNotificationRegistry: { getActiveRecord: noop },
     scheduledModelScope: { restoreBeforeSend: none }, agentSwitchPending: new Map(), BOT_GROUP_CLIENT_ID_PREFIX: 'bot-group:',
     prepareUnhealthySessionForSend: none, notifyAgentIslandUserPrompt: noop, dispatchAgentIslandUserPrompt: noop,
     rollbackAgentIslandUserPrompt: noop, commitAgentIslandUserPrompt: noop, runAcceptedCallback: none,
@@ -273,6 +275,7 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     failPendingSchedulerAutoResume: noop,
     publishUiSessionIntervention: noop,
     currentSessionCreationSignal: noop,
+    setSendToSessionLockStage,
     remoteRunResume,
     captureDataOwnerBroadcastScope: noop,
     isDataOwnerBroadcastScopeCurrent: () => true,
@@ -297,6 +300,7 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     readSessionWritableDirsFromDb: none,
     hydrateProviderIdBeforeSessionStart: noop,
     readSessionAgentDeviceId: none,
+    restorePersonalModelRoute: noop,
     assertTaskPromptCurrent: noop,
     agentHandoffPending: { readGeneration: () => 0 },
     resolveDesktopHandoffWindow: noop,

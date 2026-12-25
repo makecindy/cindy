@@ -43,7 +43,12 @@ const publicRootGhosts = new Set(['cindy-github', 'cindy-contacts', 'feishu', 'c
 export interface ProjectQueryPolicyOptions {
   allowGroupHistory?: boolean;
   imLazyWorktree?: boolean;
+  customMcpServerNames?: ReadonlySet<string>;
 }
+
+const BUILTIN_PROJECT_QUERY_HOSTS = new Set([
+  'cindy', 'cindy_memory', 'cindy_group_history', 'cindy_project',
+]);
 
 const gitlabQueries = new Set([
   'get_merge_request', 'list_merge_requests', 'list_merge_request_changes', 'list_merge_request_commits',
@@ -158,6 +163,21 @@ export function permitsProjectQuery(
       const agentParams = record(input);
       return !!agentParams && agentParams.subagent_type === 'web-fetch' && agentParams.run_in_background !== true;
     }
+    if (options.customMcpServerNames?.size && name.startsWith('mcp__')) {
+      for (const serverName of options.customMcpServerNames) {
+        if (!serverName || BUILTIN_PROJECT_QUERY_HOSTS.has(serverName) || !hosts.has(serverName)) continue;
+        const prefix = `mcp__${serverName}__`;
+        if (name.startsWith(prefix) && name.length > prefix.length) {
+          const shadowedByOtherHost = [...hosts].some(
+            host => host !== serverName && !options.customMcpServerNames!.has(host) && name.startsWith(`mcp__${host}__`),
+          );
+          if (shadowedByOtherHost) return false;
+          if (input === undefined) return true;
+          const customParams = record(input);
+          return !!customParams && plainJsonValue(customParams) && !hasForbiddenLocalFsKey(customParams);
+        }
+      }
+    }
   }
   const prefix = 'mcp__';
   if (typeof name !== 'string' || !name.startsWith(prefix)) return false;
@@ -258,11 +278,13 @@ export const PROJECT_QUERY_TOOL = {
   },
 };
 
-const snapshotOperations = ['snapshot_list', 'snapshot_read', 'snapshot_search'];
+const snapshotOperations = ['snapshot_list', 'snapshot_read', 'snapshot_search', 'snapshot_log', 'snapshot_show', 'snapshot_branches'];
 export const SNAPSHOT_QUERY_TOOL = {
   ...PROJECT_QUERY_TOOL,
   description: 'Inspect the pinned project commit. Pass arguments_json as a JSON object encoded as text. ' +
     'snapshot_list: optional path. snapshot_read: relative file path in path. snapshot_search: literal query, optional path. ' +
+    'snapshot_log lists commits, snapshot_show lists changed files against the first parent, snapshot_branches lists containing local branches. ' +
+    'Only these three accept optional sha (full lowercase hash of the pinned commit or an ancestor, defaults to pinned). ' +
     'Paginate with offset (nextOffset) and limit. snapshot_document creates a task attachment with explicit approval ' +
     '(format: docx, md or txt, content: plain text or Markdown without links or images, title optional). Return its markdown link. ' +
     businessDescription + ' ' + PROJECT_QUERY_TOOL.description.replace('Read only. ', '').replace('No downloads, writes or sending messages.', 'No repository writes or downloads.'),
