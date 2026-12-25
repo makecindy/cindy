@@ -1018,9 +1018,6 @@ function dismissPendingInteraction(
   }
   session.unread = preserveErrorUnread;
   if (session.idleBeforeInteraction) {
-    // A card that opened outside a turn leaves the task as it was before: an unread result stays
-    // unread (same completion token), a read one stays read. A later status update clearing
-    // `running` must not hide this snapshot.
     const idle = session.idleBeforeInteraction;
     session.idleBeforeInteraction = undefined;
     session.running = false;
