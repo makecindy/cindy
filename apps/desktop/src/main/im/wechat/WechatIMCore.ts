@@ -2097,7 +2097,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
               : undefined,
           });
           if (failure.code === 'AUTH_REPLACED' || failure.code === 'AUTH_EXPIRED') {
-            this.#setState({
+            this.#setPollState({
               ...this.#state,
               phase: 'needs_reauth',
               errorCode: failure.code.toLowerCase(),
