@@ -13998,3 +13998,18 @@ describe('pool scheduling and model availability parity with the shared Host cor
     else expect(outcome).toEqual(POOL_PARITY_GOLDEN[name]);
   });
 });
+
+it('keeps a payment-required subscription account out of selection for every model', async () => {
+  h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+  const lease = await acquireSubscriptionAccount('openai', 'gpt-6', []);
+  expect(lease?.accountId).toBe('default');
+  expect(lease!.observeFailure({ errorStatus: 402, message: 'Payment Required', isTerminal: true }, 'gpt-6', 'run')).toBe(true);
+  lease!.release();
+  expect(readSubscriptionPoolAccountCoolingScopes('openai', 'default')).toEqual({ '': expect.any(Number) });
+  const sameModel = await acquireSubscriptionAccount('openai', 'gpt-6', []);
+  expect(sameModel?.accountId).toBe('second');
+  sameModel?.release();
+  const otherModel = await acquireSubscriptionAccount('openai', 'gpt-6-astra', []);
+  expect(otherModel?.accountId).toBe('second');
+  otherModel?.release();
+});

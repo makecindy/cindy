@@ -904,7 +904,7 @@ export function classifyCodexError(
       rawMessage,
     );
   const gatewayStatus = codexErrorHttpStatus(error?.codexErrorInfo);
-  const upstreamStatus = gatewayStatus === 502 || gatewayStatus === 503 || gatewayStatus === 504
+  const upstreamStatus = gatewayStatus === 402 || gatewayStatus === 502 || gatewayStatus === 503 || gatewayStatus === 504
     ? gatewayStatus : undefined;
   const safeMessage = redactSensitiveText(rawMessage);
   const message = upstreamStatus !== undefined && !new RegExp(`\\b${upstreamStatus}\\b`).test(safeMessage)
