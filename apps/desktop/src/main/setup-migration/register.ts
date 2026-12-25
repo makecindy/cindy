@@ -924,6 +924,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
   if (options.hostClient) {
     installSetupWindow({
       capture, owner: ownerKey, service, fence: applyFence, executionRoot: () => ownerScopedUserDataPath(),
+      canScanHostSkills: typeof options.scanHostSkills === 'function',
       executionOwner: () => ownerKey() && getActiveAppSession().dataOwnerId,
       profile: () => resolveAttachedServiceProfile(app.getPath('userData')),
     });
