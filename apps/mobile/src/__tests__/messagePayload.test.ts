@@ -3,6 +3,7 @@ import { i18n } from '@/i18n';
 import {
   buildAttachmentPayload,
   buildFilePayload,
+  attachmentFileForShare,
   resolveAttachmentPreviewSource,
   buildDiffPayload,
   buildMediaPayload,
@@ -282,6 +283,19 @@ describe('attachment preview source', () => {
     expect(resolve).toHaveBeenCalledExactlyOnceWith(
       { kind: 'audio', url: payload.media.url, previewable: false }, { front: true, signal, forceRefresh: true },
     );
+  });
+});
+
+describe('audio attachments sent as files', () => {
+  it('streams for playback and exports the saved copy for sharing', async () => {
+    const signal = new AbortController().signal;
+    const resolve = vi.fn().mockResolvedValue({ url: 'https://media.example.invalid/voice.mp3' });
+    const payload = buildFilePayload('voice.mp3', '/out/voice.mp3');
+    const url = 'xdt-file://open?path=%2Fout%2Fvoice.mp3';
+    await resolveAttachmentPreviewSource(payload, resolve, signal);
+    expect(resolve).toHaveBeenLastCalledWith({ kind: 'audio', url, previewable: false }, { front: true, signal });
+    await attachmentFileForShare(payload, resolve)!(signal);
+    expect(resolve).toHaveBeenLastCalledWith({ kind: 'file', url, previewable: false }, { front: true, signal });
   });
 });
 

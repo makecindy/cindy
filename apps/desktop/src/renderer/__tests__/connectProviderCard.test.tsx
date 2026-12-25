@@ -35,6 +35,10 @@ vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({ ...authState, exitLocalMode: exitLocalModeMock }),
 }));
 
+vi.mock('@/lib/makerChatStore', () => ({
+  makerChatStore: { getRunningSnapshot: () => new Map() },
+}));
+
 vi.mock('@/lib/providerModels', () => ({
   providerMonogram: () => 'X',
 }));

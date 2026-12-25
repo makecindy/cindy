@@ -26,6 +26,7 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { isSharedTaskPeer, remoteAgentErrorCode } from '@cindy/device-link';
+import { isCodexResumeNotReadyProjectionError } from '@cindy/maker-shared/agent-input-projection';
 import { sharedTaskRecoveryI18nKey } from '../../../../shared/sharedTaskRecovery';
 import { remoteAgentLimitErrorKey } from '../../../../shared/remoteAgentLimits';
 import type { Session } from '@/lib/ccAgent.types';
@@ -77,10 +78,15 @@ function formatSideChatOpenError(error: unknown): string {
   const limitKey = remoteAgentLimitErrorKey(rawMessage);
   const remoteCode = remoteAgentErrorCode(rawMessage);
   log.warn('open failed', { code, remoteCode, hasSharedRecovery: Boolean(recoveryKey) });
-  const key = code === 'NO_PRIOR_ASSISTANT' ? 'notReady'
-    : code === 'UNSUPPORTED_CAPABILITY' ? 'unsupported'
-    : code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED' ? 'updateHost' : 'failed';
-  if (key !== 'failed') return i18n.t(`chat.sideChat.${key}`);
+  if (code === 'NO_PRIOR_ASSISTANT') return i18n.t('chat.sideChat.notReady');
+  if (code === 'UNSUPPORTED_CAPABILITY') return i18n.t('chat.sideChat.unsupported');
+  if (code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED') return i18n.t('chat.sideChat.updateHost');
+  if (code === 'FORK_UNSUPPORTED_HISTORY') return i18n.t('chat.sideChat.historyUnavailable');
+  if (code === 'CODEX_FORK_STATE_UNAVAILABLE') {
+    return isCodexResumeNotReadyProjectionError(rawMessage)
+      ? i18n.t('chat.errorBanner.codexResumeNotReady')
+      : i18n.t('chat.sideChat.historyUnavailable');
+  }
   if (recoveryKey) return i18n.t(recoveryKey, { defaultValue: i18n.t('chat.sideChat.failed') });
   if (limitKey) return i18n.t(limitKey, { defaultValue: i18n.t('chat.sideChat.failed') });
   return remoteCode
@@ -208,20 +214,25 @@ export type SideChatUnavailableKey =
   | 'chat.sideChat.archivedTask'
   | 'chat.sideChat.failed';
 
+type SideChatSource = Partial<Pick<Session, 'source' | 'status' | 'companion' | 'deviceLinkDeviceId'>>;
+
 export function sideChatUnavailableKey(
-  session: Session | null | undefined,
+  session: SideChatSource | null | undefined,
   deviceId?: string | null,
 ): SideChatUnavailableKey | null {
   if (isSharedTaskPeer(deviceId ?? '') || isSharedTaskPeer(session?.deviceLinkDeviceId ?? '')) {
     return 'chat.sideChat.sharedTaskUnavailable';
   }
   if (!session) return 'chat.sideChat.failed';
-  if (['side-chat', 'bot', 'review'].includes(session.source ?? '')) return 'chat.sideChat.mainTaskOnly';
+  if (session.source === 'side-chat' || session.source === 'review'
+    || (session.source === 'bot' && (session.companion?.role !== 'canonical' || session.companion.channel))) {
+    return 'chat.sideChat.mainTaskOnly';
+  }
   if (session.status === 'archived') return 'chat.sideChat.archivedTask';
   return session.status === 'active' ? null : 'chat.sideChat.failed';
 }
 
-export function canOpenSideChat(session: Session | null | undefined): boolean {
+export function canOpenSideChat(session: SideChatSource | null | undefined): boolean {
   return sideChatUnavailableKey(session) === null;
 }
 
@@ -244,6 +255,8 @@ export function restoreSideChatTabs(sessionId: string, isActive: () => boolean =
     if ((await window.electronAPI.rightSidebarWindow?.getState())?.detached) return;
     await ensureHydrated(sessionId);
     if (!valid()) return;
+    const parent = resolveLocalParentSession(sessionId, deviceId);
+    if (sideChatUnavailableKey(parent, deviceId) === 'chat.sideChat.mainTaskOnly') return;
     const previousTabs = getBucket(sessionId).tabs.filter(tab => tab.kind === 'side-chat');
     const children = await makerApiForSticky(sessionId).listSideChats(sessionId);
     if ((await window.electronAPI.rightSidebarWindow?.getState())?.detached) return;

@@ -15,6 +15,7 @@ import type {
   PluginCompanionReply,
 } from '../../../desktop/src/shared/pluginCompanions.js';
 import type { PluginObserveTask, PluginSessionStatus } from '../../../desktop/src/shared/pluginObserve.js';
+import { pluginTargetWorktreeStatus } from '../../../desktop/src/shared/pluginTargets.js';
 import type {
   PluginTargetCandidate,
   PluginTargetKind,
@@ -45,10 +46,13 @@ import {
   hasPluginObserveApproval,
   hasPluginTargetApproval,
   hasPluginTaskApproval,
+  pluginCapabilityApproval,
+  type PluginTaskCapability,
 } from '../../../desktop/src/main/cindy-brain/taskCapability.js';
 import { validPluginTaskRequest } from '../../../desktop/src/main/cindy-brain/taskSlot.js';
 import { PluginTaskError } from '../../../desktop/src/main/maker-ipc/pluginTaskError.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import type { HostPluginCapabilityConsent } from './pluginCapabilityConsentCore.js';
 import type { HostPluginHostRequests } from './pluginHostRequestCore.js';
 
 export const HOST_PLUGIN_TASK_OPERATIONS = [
@@ -105,6 +109,7 @@ export interface HostPluginPipeTasksPorts {
     request: Extract<PluginTaskRequest, { kind: 'create' }>,
     check: () => void,
   ): Promise<PluginTaskView>;
+  canAutoTitle?(): boolean;
   list(
     pluginId: string,
     after: string | undefined,
@@ -161,6 +166,7 @@ export interface HostPluginPipeQueryPorts {
   companions: HostPluginPipeCompanionsPorts;
   targets: HostPluginPipeTargetsPorts;
   tasks: HostPluginPipeTasksPorts;
+  consent?: HostPluginCapabilityConsent;
 }
 
 export interface HostPluginPipeQueries {
@@ -240,6 +246,25 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     const ghost = ports.getGhost(id);
     return hasPluginCompanionsApproval(ghost) ? ghostInstallApprovalToken(ghost!.approval) : null;
   };
+  const consentWaits = new Set<{ isCurrent: () => boolean; release: AbortController }>();
+  const releaseConsentWaits = (stale: (isCurrent: () => boolean) => boolean) => {
+    for (const wait of consentWaits) if (stale(wait.isCurrent)) wait.release.abort();
+  };
+  const consented = async (id: string, ctx: HostPluginPipeQueryContext, capabilities: readonly PluginTaskCapability[]) => {
+    for (const capability of capabilities) {
+      if (pluginCapabilityApproval(capability)(ports.getGhost(id))) continue;
+      const isCurrent = () => !disposed && !ctx.isBoundaryPending() && ctx.canWrite() && ctx.isDbOwnerCurrent();
+      if (!ports.consent || !isCurrent()) return false;
+      const wait = { isCurrent, release: new AbortController() };
+      consentWaits.add(wait);
+      try {
+        if (!await ports.consent.ensure(id, capability, isCurrent, wait.release.signal)) return false;
+      } finally {
+        consentWaits.delete(wait);
+      }
+    }
+    return true;
+  };
 
   const watchChecks = new Map<string, () => void>();
   const watchHub = createCompanionWatchHub({
@@ -311,6 +336,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     if ((payload as { mobilePageId?: unknown } | null)?.mobilePageId !== undefined) {
       return structuredFailure('UNSUPPORTED_CAPABILITY');
     }
+    if (!await consented(id, ctx, ['observe'])) return structuredFailure('PERMISSION_DENIED');
     const revision = observeRevisionOf(id);
     if (!revision) return structuredFailure('PERMISSION_DENIED');
     const assertAuthorized = () => {
@@ -361,6 +387,10 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     if (answering && ports.getGhost(id)?.manifest.agent?.targets !== true) {
       return structuredFailure('PERMISSION_DENIED');
     }
+    const unsupported = request?.kind === 'open' || answering;
+    if (!unsupported && !await consented(id, ctx, answering ? ['companions', 'tasks', 'targets'] : ['companions'])) {
+      return structuredFailure('PERMISSION_DENIED');
+    }
     const revision = companionRevisionOf(id);
     const targetRevision = answering ? targetRevisionOf(id) : null;
     if (!revision || (answering && !targetRevision)) {
@@ -379,7 +409,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
       }
     };
     try { assertAuthorized(); } catch { return structuredFailure('PERMISSION_DENIED'); }
-    if (request?.kind === 'open' || answering) {
+    if (unsupported) {
       return structuredFailure('UNSUPPORTED_CAPABILITY');
     }
     const adapter: PluginCompanionAdapter = {
@@ -432,6 +462,8 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     if (ports.getGhost(id)?.manifest.agent?.targets !== true) {
       return structuredFailure('PERMISSION_DENIED');
     }
+    const delegating = request?.kind === 'send' && request.delegation !== undefined;
+    if (!delegating && !await consented(id, ctx, ['tasks', 'targets'])) return structuredFailure('PERMISSION_DENIED');
     const revision = targetRevisionOf(id);
     if (!revision) return structuredFailure('PERMISSION_DENIED');
     const assertAuthorized = () => {
@@ -439,7 +471,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
         throw codedError('PERMISSION_DENIED');
       }
     };
-    if (request?.kind === 'send' && request.delegation !== undefined) {
+    if (delegating) {
       try { assertAuthorized(); } catch { return structuredFailure('PERMISSION_DENIED'); }
       return structuredFailure('UNSUPPORTED_CAPABILITY');
     }
@@ -524,6 +556,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
           taskId: receipt.taskId,
           status: receipt.status,
           delivery: receipt.delivery,
+          ...pluginTargetWorktreeStatus(receipt.worktreeBaseStaleReason),
           settled,
           ...(receipt.terminal ? { result: receipt.terminal } : {}),
         },
@@ -546,6 +579,9 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     }
     if (!validPluginTaskRequest(payload)) {
       return structuredFailure('INVALID_REQUEST', 'Invalid task request');
+    }
+    if (!await consented(id, ctx, ['tasks'])) {
+      return structuredFailure('PERMISSION_DENIED', 'Plugin task capability is unavailable');
     }
     const revision = taskRevisionOf(id);
     if (!revision) {
@@ -609,8 +645,8 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
           invocationContext: false,
           messageContext: false,
           messageRelay: false,
-          autoTitle: false,
-          createPermissionMode: false,
+          autoTitle: canCreate && canDispatch && Boolean(ports.tasks.canAutoTitle?.()),
+          createPermissionMode: canCreate,
           teamWorkerPermissions: false,
           teamArchivedWorkers: false,
           fullAccessWriteRequest: false,
@@ -727,6 +763,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     },
     revalidate() {
       watchHub.revalidate();
+      releaseConsentWaits(isCurrent => !isCurrent());
     },
     invalidateCompanions() {
       watchHub.invalidate();
@@ -734,11 +771,13 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     pause() {
       watchChecks.clear();
       watchHub.dispose();
+      releaseConsentWaits(() => true);
     },
     close() {
       disposed = true;
       watchChecks.clear();
       watchHub.dispose();
+      releaseConsentWaits(() => true);
     },
   };
 }

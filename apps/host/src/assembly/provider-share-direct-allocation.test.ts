@@ -239,6 +239,57 @@ test('a lost grant reply is revoked before freeing a slot', async t => {
   assert.deepEqual(f.calls.slice(-2), ['pair', 'release-device:first']);
 });
 
+test('durable allocation leaves cleanup with the ledger if the owner changes before the reply', async t => {
+  const f = await fixture(t);
+  const settled: boolean[] = [];
+  const delegationSource = 'private:' + 'a'.repeat(64);
+  f.ports.authorize = async () => ({
+    generation: randomUUID(), expiresAt: Date.now() + 60_000, delegationSource,
+    settleRegistration(saved) { settled.push(saved); },
+  });
+  f.scope.openUsage = check => {
+    const store = f.open(check);
+    const register = store.registerDirectReceiptRoute;
+    store.registerDirectReceiptRoute = async route => {
+      const epoch = await register(route);
+      f.state.owner++;
+      return epoch;
+    };
+    return store;
+  };
+  assert.equal(await f.direct.allocate(peer, request), null);
+  assert.deepEqual(f.active().map(row => [row.delegationSource, row.committedAt]), [[delegationSource, undefined]]);
+  assert.deepEqual(settled, [true]);
+  assert.ok(!f.calls.includes('grant-1'));
+});
+
+test('journal recovery replaces the issuing source before delivery and keeps it on restart', async t => {
+  const f = await fixture(t);
+  const previous = 'private:' + 'b'.repeat(64);
+  const renewed = 'legacy:' + 'c'.repeat(64);
+  const settled: boolean[] = [];
+  const issue = (delegationSource: string) => ({
+    generation: randomUUID(), expiresAt: Date.now() + 60_000, delegationSource,
+    settleRegistration(saved: boolean) { settled.push(saved); },
+  });
+  f.ports.authorize = async () => issue(previous);
+  await f.allocate();
+  f.scope.transport.grant = async () => { throw new Error('lost'); };
+  assert.equal(await f.direct.allocate(peer, request), null);
+  assert.deepEqual(f.active().map(row => row.delegationSource), [previous, previous]);
+  const next = issue(renewed);
+  f.scope.transport.renew = async () => next;
+  f.scope.transport.grant = async route => {
+    assert.deepEqual(settled, [true, true, true]);
+    assert.equal(route.delegationSource, renewed);
+    assert.equal(f.active().find(row => row.generation === next.generation)?.delegationSource, renewed);
+  };
+  await f.start().state.journal.reconcile();
+  const route = await f.start().state.journal.restore(f.active()[0]!);
+  assert.equal(route?.generation, next.generation);
+  assert.equal(route?.delegationSource, renewed);
+});
+
 test('an interrupted replacement leaves the journal to repair its previous generation', async t => {
   const f = await fixture(t);
   const first = await f.allocate();
@@ -441,7 +492,11 @@ for (const valid of [true, false]) {
     const f = await fixture(t);
     const previous = await f.allocate();
     const failed = randomUUID();
-    f.ports.authorize = async () => ({ generation: failed, expiresAt: Date.now() + 60_000 });
+    const settled: boolean[] = [];
+    f.ports.authorize = async () => ({
+      generation: failed, expiresAt: Date.now() + 60_000,
+      settleRegistration(saved) { settled.push(saved); },
+    });
     f.scope.openUsage = check => {
       const store = f.open(check);
       store.registerDirectReceiptRoute = async () => {
@@ -455,6 +510,7 @@ for (const valid of [true, false]) {
     assert.deepEqual(f.calls.filter(call => call.startsWith('revoke-') || call === 'pair'),
       valid ? ['revoke-' + failed] : ['revoke-' + failed, 'pair']);
     assert.deepEqual(f.active().map(route => route.generation), [previous]);
+    assert.deepEqual(settled, [false]);
     const restored = await f.start().state.journal.restore(f.active()[0]!);
     assert.equal(restored?.generation, valid ? previous : undefined);
   });

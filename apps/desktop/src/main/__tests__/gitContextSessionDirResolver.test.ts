@@ -8,6 +8,7 @@ import type { GitHeadInfo } from '../git-context/headReader';
 import {
   collectTouchedDirs,
   extractDirCandidate,
+  extractLeadingCdDir,
   findLiveLinkedWorktree,
   posixDriveToWin32,
   resolveSessionGitDir,
@@ -99,6 +100,45 @@ describe('extractDirCandidate', () => {
     expect(
       extractDirCandidate(toolUse('Edit', { file_path: '/e/remote/repo/src/a.ts' }), 'linux'),
     ).toBe('/e/remote/repo/src');
+  });
+});
+
+describe('extractLeadingCdDir with Windows drive paths', () => {
+  it.each([
+    ['double quotes', 'cd "C:\\work\\repo" && git status', 'C:\\work\\repo'],
+    ['single quotes', "cd 'C:\\work\\repo' && git status", 'C:\\work\\repo'],
+    ['spaces after --', 'cd -- "D:\\code tree\\repo" && git status', 'D:\\code tree\\repo'],
+    ['escaped separators', 'cd "C:\\\\work\\\\repo" && git status', 'C:\\work\\repo'],
+    ['mixed separators', 'cd "C:\\work/repo" && git status', 'C:\\work\\repo'],
+  ])('win32 accepts a quoted path: %s', (_name, command, expected) => {
+    expect(extractLeadingCdDir(command, 'win32')).toBe(expected);
+    expect(extractDirCandidate(toolUse('Bash', { command }), 'win32')).toBe(expected);
+  });
+
+  it('win32 returns the same form as an equivalent Git Bash path', () => {
+    expect(extractLeadingCdDir('cd "C:\\work\\repo" && git status', 'win32'))
+      .toBe(extractLeadingCdDir('cd /c/work/repo && git status', 'win32'));
+  });
+
+  it.each([
+    ['unquoted', 'cd C:\\work\\repo && git status'],
+    ['UNC in double quotes', 'cd "\\\\server\\share\\repo" && git status'],
+    ['UNC in single quotes', "cd '\\\\server\\share\\repo' && git status"],
+    ['drive-relative', 'cd "C:repo\\src" && git status'],
+    ['rooted without a drive', 'cd "\\work\\repo" && git status'],
+    ['escaped closing quote', 'cd "C:\\work\\repo\\" && git status'],
+    ['variable', 'cd "C:\\work\\$NAME" && git status'],
+    ['command substitution', 'cd "C:\\work\\`whoami`" && git status'],
+    ['glob', 'cd "C:\\work\\repo*" && git status'],
+    ['later directory switch', 'cd "C:\\work\\repo" && cd ../other && git status'],
+  ])('win32 still rejects: %s', (_name, command) => {
+    expect(extractLeadingCdDir(command, 'win32')).toBeNull();
+  });
+
+  it.each(['linux', 'darwin'] as const)('%s still rejects backslashes', (platform) => {
+    expect(extractLeadingCdDir('cd "C:\\work\\repo" && git status', platform)).toBeNull();
+    expect(extractLeadingCdDir("cd 'C:\\work\\repo' && git status", platform)).toBeNull();
+    expect(extractLeadingCdDir('cd "/work/re\\po" && git status', platform)).toBeNull();
   });
 });
 

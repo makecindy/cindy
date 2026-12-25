@@ -61,7 +61,7 @@ export function assertModelInterfaceAvailable(selection: ModelInterfaceSnapshot,
 
 export function sessionModelInterface(
   sessionId: string, providerId: string, agent: AgentKind, model: CatalogModel,
-  registry?: ModelRegistry, legacyWire?: string, options?: { readOnly?: boolean },
+  registry?: ModelRegistry, legacyWire?: string, options?: { readOnly?: boolean; pinnedOnly?: boolean },
 ): ModelInterfaceSnapshot | undefined {
   const withLocalImageInput = (selection: ModelInterfaceSnapshot): ModelInterfaceSnapshot => {
     const patch = getLocalCatalogOverridesSnapshot().patches[`${encodeURIComponent(providerId)}:${model.id}`];
@@ -85,6 +85,7 @@ export function sessionModelInterface(
     assertModelInterfaceAvailable(previous.selection, model.id, registry);
     return withLocalImageInput(previous.selection);
   }
+  if (options?.pinnedOnly) return;
   if (model.interfaceUnavailable) throw new Error('MODEL_INTERFACE_UNAVAILABLE');
   let selection = model.selectedInterface;
   if (legacyWire && !model.userModelConfig?.interfaceId && !model.userModelConfig?.api && !model.userModelConfig?.piApi && !model.userModelConfig?.route) {
