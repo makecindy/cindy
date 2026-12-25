@@ -174,8 +174,9 @@ export function createRipgrepRunner(rgPath: string): RipgrepRunner {
       if (lines.length >= maxLines) {
         stopped = true;
         child.kill();
+        return false;
       }
-    });
+    }).catch(reject);
     child.stderr.on('data', (chunk: Buffer) => {
       if (stderr.length < 8192) stderr += chunk.toString();
     });
@@ -392,14 +393,14 @@ async function readLineRange(absPath: string, start: number, limit: number): Pro
   const stream = fs.createReadStream(absPath);
   const lines: string[] = [];
   let total = 0;
-  await new Promise<void>((resolve, reject) => {
-    onLines(stream, (line) => {
+  try {
+    await onLines(stream, (line) => {
       total += 1;
       if (total >= start && lines.length < limit) lines.push(line);
     });
-    stream.on('error', reject);
-    stream.on('end', resolve);
-  });
+  } finally {
+    stream.destroy();
+  }
   return { lines, total };
 }
 

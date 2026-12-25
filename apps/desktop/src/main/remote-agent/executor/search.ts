@@ -114,9 +114,10 @@ export async function piGrep(
           limitReached = true;
           stopped = true;
           child.kill();
+          return false;
         }
       }
-    });
+    }).catch(reject);
     child.stderr.on('data', (chunk: Buffer) => {
       if (stderr.length < 8192) stderr += chunk.toString();
     });
