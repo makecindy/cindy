@@ -26,6 +26,7 @@ import {
   type SessionActivityTransition,
 } from '@cindy/maker-shared/session-activity';
 import { isDefaultDraftSessionTitle } from '@cindy/maker-shared/session-title';
+import { isRealAutomationOrigin } from '@cindy/maker-shared/message-source';
 import {
   isProductTurnCompletionTailEvent,
   isTurnContinuationBoundaryEvent,
@@ -1325,7 +1326,7 @@ export class AgentIslandService {
       return;
     }
     const nextSession = this.state.sessions.get(hydrated.sessionId);
-    if (nextSession?.running) this.dropHandedOffUnread(hydrated.sessionId);
+    if (nextSession?.running && !isRealAutomationOrigin(event.turnOrigin)) this.dropHandedOffUnread(hydrated.sessionId);
     if (
       nextSession?.running ||
       nextSession?.phase === 'error' ||
@@ -1441,7 +1442,7 @@ export class AgentIslandService {
       hasAgentIslandSessionAttention(this.state, hydrated.sessionId),
     );
     const changed = applyAgentIslandUserPrompt(this.state, hydrated, prompt, receivedAt, debugMeta.origin);
-    if (changed) this.dropHandedOffUnread(hydrated.sessionId);
+    if (changed && !isRealAutomationOrigin(debugMeta.origin)) this.dropHandedOffUnread(hydrated.sessionId);
     if (!changed) {
       if (rollbackKey) this.userPromptRollbackTokens.delete(rollbackKey);
       if (wasStopped) {
