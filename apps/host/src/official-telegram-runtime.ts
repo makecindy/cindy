@@ -15,6 +15,7 @@ import { buildGroupContextPrefix } from '../../desktop/src/main/hook-control/gro
 import { resolveHookInteraction } from '../../desktop/src/main/hook-control/interactions.js';
 import { listRecentHookSessions } from '../../desktop/src/main/hook-control/recentSessions.js';
 import { createHookRequestLedger } from '../../desktop/src/main/hook-control/requestLedger.js';
+import { getSharedProjectPref } from '../../desktop/src/main/hook-control/sharedProjectPrefs.js';
 import {
   createMakerHookSessionRunner, type HookSessionRunnerPorts,
 } from '../../desktop/src/main/hook-control/session-runner.js';
@@ -185,6 +186,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
           bindings: createHookBindingStore({ filePath: path.join(ports.ownerRoot, 'hook-bindings.json'), log }),
           terminalLedger: createHookRequestLedger({ filePath: path.join(ports.ownerRoot, 'hook-request-ledger.json'), log }),
           onDemandWorktree: true,
+          isDirectWorkspace: (alias) => (ports.isCurrent() ? getSharedProjectPref(alias).worktreeMode === 'direct' : false),
           runner: createMakerHookSessionRunner({
             ensureImWorktreeReady: ports.ensureImWorktreeReady,
             updateQueuedWorkingDir: (id, directory) => ports.input.updateQueuedWorkingDir(id, directory),
