@@ -11005,6 +11005,11 @@
         "uiHost": "在 Cindy 中提供界面和宿主操作",
         "uiHostAccess": "{{subject}}：{{access}}",
         "hostUi": {
+          "messageAccess": {
+            "read": "点击插件按钮时读取这条 AI 回复。",
+            "append": "点击插件按钮时读取这条 AI 回复，并在原文旁添加内容。",
+            "transform": "点击插件按钮时读取这条 AI 回复，并可临时隐藏、重排或替换原文的显示。"
+          },
           "composerPet": "在输入框上方显示宠物，感知对话区域内的鼠标相对移动、打字状态、光标位置和任务状态，不含消息正文。",
           "viewScope": "提供插件页面（{{scope}}）",
           "view": "显示{{scope}}页面，使用资源「{{name}}」",
@@ -27642,6 +27647,7 @@
     }
   },
   "pluginUi": {
+    "restoreOriginal": "恢复原文",
     "settings": "插件设置",
     "save": "保存",
     "settingsFailed": "未能读取或保存插件设置，请重新打开此页再试。",

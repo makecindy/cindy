@@ -11174,6 +11174,11 @@
         "uiHost": "Fornecer interfaces e ações do host no Cindy",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "messageAccess": {
+            "read": "Ler esta resposta da IA ao clicar no botão do plugin.",
+            "append": "Ler esta resposta da IA e adicionar conteúdo ao lado do original ao clicar no botão do plugin.",
+            "transform": "Ler esta resposta da IA e ocultar, reordenar ou substituir temporariamente o conteúdo exibido ao clicar no botão do plugin."
+          },
           "composerPet": "Exibir um bichinho acima do campo de texto. Ele recebe os movimentos relativos do ponteiro na conversa, a atividade de digitação, a posição do cursor e o estado da tarefa, sem o texto da mensagem.",
           "viewScope": "Mostrar uma página do plugin ({{scope}})",
           "view": "Mostrar uma página {{scope}} com “{{name}}”",
@@ -28108,6 +28113,7 @@
     }
   },
   "pluginUi": {
+    "restoreOriginal": "Restaurar original",
     "settings": "Configurações de plugins",
     "save": "Salvar",
     "settingsFailed": "Não foi possível carregar ou salvar as configurações do plugin. Abra esta página novamente.",

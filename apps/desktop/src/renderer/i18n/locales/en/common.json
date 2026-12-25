@@ -11067,6 +11067,11 @@
         "uiHost": "Provide interfaces and Host actions in Cindy",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "messageAccess": {
+            "read": "Read this AI reply when you click the plugin button.",
+            "append": "Read this AI reply and add content alongside it when you click the plugin button.",
+            "transform": "Read this AI reply and temporarily hide, reorder or replace its displayed content when you click the plugin button."
+          },
           "composerPet": "Show a pet above the chat input. It receives relative pointer movements in the chat area, typing activity, caret position and session status, without message text.",
           "viewScope": "Show a plugin page ({{scope}})",
           "view": "Show a {{scope}} page using “{{name}}”",
@@ -27797,6 +27802,7 @@
     }
   },
   "pluginUi": {
+    "restoreOriginal": "Restore original",
     "settings": "Plugin settings",
     "save": "Save",
     "settingsFailed": "Could not load or save the plugin settings. Reopen this page to try again.",

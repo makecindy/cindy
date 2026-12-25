@@ -11005,6 +11005,11 @@
         "uiHost": "在 Cindy 中提供介面與主機操作",
         "uiHostAccess": "{{subject}}：{{access}}",
         "hostUi": {
+          "messageAccess": {
+            "read": "按下插件按鈕時讀取這則 AI 回覆。",
+            "append": "按下插件按鈕時讀取這則 AI 回覆，並在原文旁加入內容。",
+            "transform": "按下插件按鈕時讀取這則 AI 回覆，並可暫時隱藏、重排或取代原文的顯示。"
+          },
           "composerPet": "在輸入框上方顯示寵物，接收對話區內的滑鼠相對移動、輸入狀態、游標位置和任務狀態，不含訊息內文。",
           "viewScope": "提供插件頁面（{{scope}}）",
           "view": "顯示{{scope}}頁面，使用資源「{{name}}」",
@@ -27639,6 +27644,7 @@
     }
   },
   "pluginUi": {
+    "restoreOriginal": "還原原文",
     "settings": "插件設定",
     "save": "儲存",
     "settingsFailed": "無法讀取或儲存插件設定，請重新開啟此頁。",

@@ -6233,8 +6233,9 @@ export function MessageStream({
           setIsTurnTopAnchored(false);
         }
       }
-      const header =
-        preserveHeader && event.target instanceof Element ? event.target.closest('button') : null;
+      const target = preserveHeader && event.target instanceof Element ? event.target : null;
+      const header = target?.closest('button') ?? (event.type === CARD_EXPAND_TOGGLE_EVENT &&
+        target?.matches('.msg-markdown :is(p, li, tr, pre, h1, h2, h3, h4, h5, h6)') ? target : null);
       const container = scrollRef.current;
       if (header && container) {
         unpinAutoFollowForUserUpIntent();

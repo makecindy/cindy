@@ -11174,6 +11174,11 @@
         "uiHost": "Proporcionar interfaces y acciones del anfitrión en Cindy",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "messageAccess": {
+            "read": "Leer esta respuesta de la IA al pulsar el botón del complemento.",
+            "append": "Leer esta respuesta de la IA y añadir contenido junto al original al pulsar el botón del complemento.",
+            "transform": "Leer esta respuesta de la IA y ocultar, reordenar o sustituir temporalmente el contenido mostrado al pulsar el botón del complemento."
+          },
           "composerPet": "Mostrar una mascota sobre el cuadro de texto. Recibe los movimientos relativos del puntero en el chat, la actividad de escritura, la posición del cursor y el estado de la tarea, sin el texto del mensaje.",
           "viewScope": "Mostrar una página del complemento ({{scope}})",
           "view": "Mostrar una página {{scope}} con «{{name}}»",
@@ -28108,6 +28113,7 @@
     }
   },
   "pluginUi": {
+    "restoreOriginal": "Restaurar original",
     "settings": "Ajustes de complementos",
     "save": "Guardar",
     "settingsFailed": "No se pudieron cargar o guardar los ajustes del complemento. Vuelve a abrir esta página.",
