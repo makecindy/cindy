@@ -115,6 +115,7 @@ describe('Ollama catalog download errors', () => {
     ['permission denied', 'bots.import.permissionDenied'],
     ['Access is denied.', 'bots.import.permissionDenied'],
     ['read ECONNRESET', 'settings.providers.local.pullError.refused'],
+    ['Get https://registry.example/v2/blobs: read: connection reset by peer', 'settings.providers.local.pullError.generic'],
     ['', 'settings.providers.local.pullError.generic'],
   ])('keeps the hint for %s until retry starts', async (message, hint) => {
     pull.mockRejectedValueOnce(new Error(message));

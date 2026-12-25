@@ -265,6 +265,9 @@ const OLLAMA_PULL_ERROR_KINDS = new Set<OllamaPullErrorKind>([
   'generic',
 ]);
 
+const UPSTREAM_PULL_FAILURE =
+  /(?:^|\s)(?:get|post|head|put|patch|delete)\s+["']?https?:\/\/|\b(?:read|dial|write) tcp\b/;
+
 function pullErrorText(value: unknown): string {
   if (typeof value === 'string') return value;
   if (value instanceof Error) return value.message;
@@ -313,13 +316,14 @@ export function classifyOllamaPullError(value: unknown, pullName?: string): Olla
     return 'not-found';
   }
   if (
-    text.includes('not reachable') ||
-    text.includes('econnrefused') ||
-    text.includes('econnreset') ||
-    text.includes('connection refused') ||
-    text.includes('connection reset') ||
-    text.includes('socket hang up') ||
-    text.includes('ollama pull interrupted')
+    !UPSTREAM_PULL_FAILURE.test(text) &&
+    (text.includes('not reachable') ||
+      text.includes('econnrefused') ||
+      text.includes('econnreset') ||
+      text.includes('connection refused') ||
+      text.includes('connection reset') ||
+      text.includes('socket hang up') ||
+      text.includes('ollama pull interrupted'))
   ) {
     return 'refused';
   }

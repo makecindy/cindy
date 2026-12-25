@@ -125,6 +125,9 @@ describe('localModelRuntime', () => {
     ['rename blobs/sha256-abc-partial: The process cannot access the file because it is being used by another process.', 'permission-denied'],
     ['read ECONNRESET', 'refused'],
     ['ollama pull interrupted', 'refused'],
+    ['Get https://registry.example/v2/blobs: read: connection reset by peer', 'generic'],
+    ['Get "https://registry.example/v2/blobs": dial tcp: connect: connection refused', 'generic'],
+    ['read tcp 10.0.0.5:443: read: connection reset by peer', 'generic'],
   ] as const)('classifies storage and connection failure %s as %s', (message, expected) => {
     expect(classifyOllamaPullError(new Error(message))).toBe(expected);
   });

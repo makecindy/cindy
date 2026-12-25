@@ -87,6 +87,9 @@ describe('streamOllamaPull regression contract', () => {
     ['There is not enough space on the disk.', 'disk-full'],
     ['Access is denied.', 'permission-denied'],
     ['lookup models404.example: no such host', 'generic'],
+    ['Get https://registry.example/v2/blobs: read: connection reset by peer', 'generic'],
+    ['read ECONNRESET', 'generic'],
+    ['connection refused', 'generic'],
   ])('only propagates a controlled summary for HTTP errors containing %s', async (detail, kind) => {
     mockPull(['{"err', 'or":"' + detail + ' /private/path Bearer sensitive"}'], 500);
     const onEvent = vi.fn();
@@ -259,5 +262,18 @@ describe('streamOllamaPull regression contract', () => {
       message: 'lookup models404.example: no such host',
     });
     expect(classifyOllamaPullError(error)).toBe('generic');
+  });
+
+  it.each([
+    'Get https://registry.example/v2/blobs: read: connection reset by peer',
+    'read ECONNRESET',
+    'connection refused',
+  ])('does not report a streamed remote failure "%s" as a local service outage', async (detail) => {
+    const onEvent = vi.fn();
+    mockPull([JSON.stringify({ error: detail }) + '\n']);
+    const error = await streamOllamaPull('example:Q6_K', onEvent).catch((failure: unknown) => failure);
+    expect(classifyOllamaPullError(error)).toBe('generic');
+    expect(onEvent).toHaveBeenCalledOnce();
+    expect(classifyOllamaPullError(onEvent.mock.calls[0][0].error)).toBe('generic');
   });
 });
