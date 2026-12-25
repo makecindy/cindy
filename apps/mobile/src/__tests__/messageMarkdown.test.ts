@@ -184,6 +184,131 @@ describe('incremental mobile Markdown parsing', () => {
       }
     }
   });
+
+  it('skips reused prefix paragraph snapshots and indexes lazily only when a long paragraph flushes', () => {
+    const countPreviousSnapshotLookups = (
+      previous: ReturnType<typeof parseMobileMarkdownDocument>,
+      run: () => ReturnType<typeof parseMobileMarkdownDocument>,
+    ) => {
+      const tracked = new Set<object>(previous.blocks);
+      const originalGet = WeakMap.prototype.get;
+      let lookups = 0;
+      const spy = vi.spyOn(WeakMap.prototype, 'get').mockImplementation(function (
+        this: ThisParameterType<typeof originalGet>,
+        key: Parameters<typeof originalGet>[0],
+      ) {
+        if (typeof key === 'object' && key !== null && tracked.has(key)) lookups += 1;
+        return Reflect.apply(originalGet, this, [key]);
+      });
+      try {
+        return { result: run(), lookups };
+      } finally {
+        spy.mockRestore();
+      }
+    };
+
+    const shortPrefix = Array.from({ length: 1000 }, (_, i) => `short ${i}`).join('\n\n') + '\n\n';
+    let shortDoc = parseMobileMarkdownIncremental(shortPrefix + 'tail');
+    let totalShortLookups = 0;
+    for (let step = 0; step < 40; step += 1) {
+      const nextText = `${shortDoc.source} x${step}`;
+      const { result, lookups } = countPreviousSnapshotLookups(
+        shortDoc,
+        () => parseMobileMarkdownIncremental(nextText, shortDoc),
+      );
+      expect(result.incremental).toBe(true);
+      expect(result.reusedBlockCount).toBe(1000);
+      totalShortLookups += lookups;
+      shortDoc = result;
+    }
+    expect(totalShortLookups).toBe(0);
+    expect(shortDoc.blocks).toEqual(parseMobileMarkdownDocument(shortDoc.source).blocks);
+    expect(shortDoc.ranges).toEqual(parseMobileMarkdownDocument(shortDoc.source).ranges);
+
+    const longBody = '**字段** 和 `value` '.repeat(80);
+    const mixedPrefix = [
+      longBody,
+      '- parent\n  - child',
+      '$$\nx = 1\n$$',
+      '```ts\nconst a = 1;\n```',
+      '',
+    ].join('\n\n');
+    const mixedShortStart = parseMobileMarkdownIncremental(mixedPrefix + 'tail');
+    const mixedShort = countPreviousSnapshotLookups(
+      mixedShortStart,
+      () => parseMobileMarkdownIncremental(mixedShortStart.source + ' more', mixedShortStart),
+    );
+    expect(mixedShort.result.incremental).toBe(true);
+    expect(mixedShort.result.reusedBlockCount).toBe(5);
+    expect(mixedShort.lookups).toBe(0);
+    expect(mixedShort.result.blocks).toEqual(parseMobileMarkdownDocument(mixedShort.result.source).blocks);
+    expect(mixedShort.result.ranges).toEqual(parseMobileMarkdownDocument(mixedShort.result.source).ranges);
+    expect(mixedShort.result.blocks.at(-1)?.key).toBe(parseMobileMarkdownDocument(mixedShort.result.source).blocks.at(-1)?.key);
+
+    const mixedLongStart = parseMobileMarkdownIncremental(mixedPrefix + longBody);
+    const mixedLong = countPreviousSnapshotLookups(
+      mixedLongStart,
+      () => parseMobileMarkdownIncremental(mixedLongStart.source + ' **end**', mixedLongStart),
+    );
+    expect(mixedLong.result.incremental).toBe(true);
+    expect(mixedLong.result.reusedBlockCount).toBe(5);
+    expect(mixedLong.lookups).toBe(1);
+    expect(mixedLong.result.reusedInlineUtf16Length).toBeGreaterThan(1000);
+    expect(mixedLong.result.blocks).toEqual(parseMobileMarkdownDocument(mixedLong.result.source).blocks);
+    expect(mixedLong.result.ranges).toEqual(parseMobileMarkdownDocument(mixedLong.result.source).ranges);
+    const prevTail = mixedLongStart.blocks.at(-1);
+    const nextTail = mixedLong.result.blocks.at(-1);
+    if (!prevTail || prevTail.type !== 'paragraph' || !nextTail || nextTail.type !== 'paragraph') {
+      throw new Error('paragraph expected');
+    }
+    expect(nextTail.inlines[0]).toBe(prevTail.inlines[0]);
+
+    const boundaryPrefix = `${longBody}\n\n`;
+    const below1024 = 'a'.repeat(1020) + ' ';
+    const at1022 = parseMobileMarkdownIncremental(boundaryPrefix + below1024 + 'b');
+    const growTo1023 = countPreviousSnapshotLookups(
+      at1022,
+      () => parseMobileMarkdownIncremental(at1022.source + 'c', at1022),
+    );
+    expect(growTo1023.lookups).toBe(0);
+    expect(growTo1023.result.source.length - boundaryPrefix.length).toBe(1023);
+    expect(growTo1023.result.reusedInlineUtf16Length).toBe(0);
+    const growTo1024 = countPreviousSnapshotLookups(
+      growTo1023.result,
+      () => parseMobileMarkdownIncremental(growTo1023.result.source + 'd', growTo1023.result),
+    );
+    expect(growTo1024.lookups).toBe(1);
+    expect(growTo1024.result.source.length - boundaryPrefix.length).toBe(1024);
+    expect(growTo1024.result.reusedInlineUtf16Length).toBe(0);
+    const growPast1024 = countPreviousSnapshotLookups(
+      growTo1024.result,
+      () => parseMobileMarkdownIncremental(growTo1024.result.source + ' tail', growTo1024.result),
+    );
+    expect(growPast1024.lookups).toBe(1);
+    expect(growPast1024.result.reusedInlineUtf16Length).toBe(1021);
+    expect(growPast1024.result.blocks).toEqual(parseMobileMarkdownDocument(growPast1024.result.source).blocks);
+    expect(growPast1024.result.ranges).toEqual(parseMobileMarkdownDocument(growPast1024.result.source).ranges);
+
+    const fenceNoNewline = parseMobileMarkdownIncremental('```ts\nconst a = 1;\n```');
+    const afterFenceNoNewline = countPreviousSnapshotLookups(
+      fenceNoNewline,
+      () => parseMobileMarkdownIncremental(fenceNoNewline.source + '\n\ntail', fenceNoNewline),
+    );
+    expect(afterFenceNoNewline.result.incremental).toBe(true);
+    expect(afterFenceNoNewline.lookups).toBe(0);
+    expect(afterFenceNoNewline.result.blocks).toEqual(parseMobileMarkdownDocument(afterFenceNoNewline.result.source).blocks);
+    expect(afterFenceNoNewline.result.ranges).toEqual(parseMobileMarkdownDocument(afterFenceNoNewline.result.source).ranges);
+
+    const edited = parseMobileMarkdownIncremental(
+      'edited ' + mixedLong.result.source.slice(6),
+      mixedLong.result,
+    );
+    expect(edited.incremental).toBe(false);
+    expect(edited.reusedBlockCount).toBe(0);
+    expect(edited.reusedInlineUtf16Length).toBe(0);
+    expect(edited.blocks).toEqual(parseMobileMarkdownDocument(edited.source).blocks);
+    expect(edited.ranges).toEqual(parseMobileMarkdownDocument(edited.source).ranges);
+  });
 });
 
 describe('messageMarkdown', () => {

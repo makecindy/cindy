@@ -83,6 +83,8 @@ export interface SerializedAttachedFile {
   annotated?: boolean;
   annotationRegions?: AnnotationRegion[];
   annotationCrop?: AnnotationRegion;
+  cacheUrlShared?: boolean;
+  stagedPathShared?: boolean;
   remoteMaterializedOnTarget?: boolean;
 }
 
