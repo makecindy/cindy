@@ -22,6 +22,9 @@ import {
 import {
   isValidTaskMigrationDeviceId, type TaskCopyConnectionIdentity, type TaskCopyTimeoutSchedule,
 } from './taskCopyTransportCore.ts';
+import type {
+  TaskCopyPrivateRelayConnection, TaskCopyPrivateRelayInspection, TaskCopyPrivateRelayPort,
+} from './taskCopyPrivateRelayChannelCore.ts';
 
 export const TASK_COPY_PEER_ATTACHMENT_MAX_BYTES = 72 * 1024 * 1024;
 export const TASK_COPY_PEER_ATTACHMENT_IDLE_MS = 60_000;
@@ -42,6 +45,7 @@ const MAX_INBOUND_CONNECTIONS_PER_PEER = 2;
 export type TaskCopyPeerAttachmentPolicyBlockReason =
   | 'settings-unavailable'
   | 'private-relay-active'
+  | 'private-relay-target-offline'
   | 'private-relay-unreadable'
   | 'encrypted-only-required'
   | 'direct-path-preferred';
@@ -231,7 +235,12 @@ export interface TaskCopyPeerAttachmentDeps {
   scheduleTimeout?: TaskCopyTimeoutSchedule;
   maxAttachmentBytes?: number;
   idleMs?: number;
+  privateRelay?: TaskCopyPrivateRelayPort;
 }
+
+export type TaskCopyPeerAttachmentInboundRoute =
+  | { kind: 'official' }
+  | { kind: 'private-relay'; relayId: string; generation: number };
 
 interface StoredInboxEntry extends PeerAttachment {
   peer: string;
@@ -243,6 +252,7 @@ interface StoredInboxEntry extends PeerAttachment {
 interface InboundLease {
   readonly id: string;
   readonly peer: string;
+  readonly route: TaskCopyPeerAttachmentInboundRoute;
   readonly ownerId: string;
   readonly ownerScopeKey: string;
   readonly ownerLifetime: number;
@@ -380,18 +390,28 @@ export function evaluateTaskCopyPeerAttachmentPolicy(input: {
   };
   encryptedTransportActive: boolean;
   directTransportActive: boolean;
+  selfHostedRelay?: SelfHostedRelayConfigState;
+  privateRelay?: { available: boolean; targetOnline: boolean | null };
 }): TaskCopyPeerAttachmentPolicySnapshot {
-  const selfHostedRelay = inspectSelfHostedRelayPolicy(input.profileDir, input.ownerId);
+  const selfHostedRelay = input.selfHostedRelay
+    ?? inspectSelfHostedRelayPolicy(input.profileDir, input.ownerId);
   const agentNetEnabled = input.settings.agentNetEnabled === true;
   const agentNetOnlyEncrypted = input.settings.agentNetOnlyEncrypted === true;
   const peerPathPreference = input.peerDeviceId ? (input.settings.peerPathPreferences?.[input.peerDeviceId] ?? null) : null;
+  const privateReady = selfHostedRelay.state === 'active' && input.privateRelay?.available === true;
 
   let blockedReason: TaskCopyPeerAttachmentPolicyBlockReason | undefined;
   if (!input.settingsReady) blockedReason = 'settings-unavailable';
-  else if (selfHostedRelay.state === 'active') blockedReason = 'private-relay-active';
   else if (selfHostedRelay.state === 'unreadable') blockedReason = 'private-relay-unreadable';
-  else if (agentNetEnabled && agentNetOnlyEncrypted && !input.encryptedTransportActive) blockedReason = 'encrypted-only-required';
-  else if (peerPathPreference === 'direct' && !input.directTransportActive) blockedReason = 'direct-path-preferred';
+  else if (selfHostedRelay.state === 'active') {
+    if (peerPathPreference === 'direct') blockedReason = 'direct-path-preferred';
+    else if (!privateReady) blockedReason = 'private-relay-active';
+    else if (input.peerDeviceId && input.privateRelay?.targetOnline === false) blockedReason = 'private-relay-target-offline';
+  } else if (agentNetEnabled && agentNetOnlyEncrypted && !input.encryptedTransportActive && !privateReady) {
+    blockedReason = 'encrypted-only-required';
+  } else if (peerPathPreference === 'direct' && !input.directTransportActive) {
+    blockedReason = 'direct-path-preferred';
+  }
 
   return {
     allowed: blockedReason === undefined,
@@ -399,7 +419,7 @@ export function evaluateTaskCopyPeerAttachmentPolicy(input: {
     selfHostedRelay,
     agentNetEnabled,
     agentNetOnlyEncrypted,
-    encryptedTransportActive: input.encryptedTransportActive,
+    encryptedTransportActive: input.encryptedTransportActive || privateReady,
     directTransportActive: input.directTransportActive,
     peerPathPreference,
   };
@@ -409,7 +429,8 @@ function assertPeerAttachmentPolicyAllowed(snapshot: TaskCopyPeerAttachmentPolic
   if (snapshot.allowed) return;
   const map: Record<TaskCopyPeerAttachmentPolicyBlockReason, [string, string]> = {
     'settings-unavailable': ['MIGRATION_HOST_NOT_READY', 'Device Link settings are unavailable for peer attachment policy'],
-    'private-relay-active': ['MIGRATION_RELAY_BLOCKED', 'Private self-hosted relay is active; official Host relay bypass is blocked'],
+    'private-relay-active': ['MIGRATION_RELAY_BLOCKED', 'Private self-hosted relay is active and its encrypted channel is unavailable'],
+    'private-relay-target-offline': ['MIGRATION_TARGET_UNREACHABLE', 'Private self-hosted relay channel is online but the target device is offline'],
     'private-relay-unreadable': ['MIGRATION_RELAY_BLOCKED', 'Private self-hosted relay configuration is unreadable; peer attachment is blocked fail-closed'],
     'encrypted-only-required': ['MIGRATION_UNSUPPORTED', 'Agent-Net encrypted-only mode is enabled and this peer lacks an active encrypted Agent-Net session'],
     'direct-path-preferred': ['MIGRATION_UNSUPPORTED', 'Peer prefers direct path; Host has no non-plugin WebRTC DataChannel transport and no direct Agent-Net route for this peer'],
@@ -733,16 +754,93 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
     return work;
   }
 
-  function inspectPolicy(peer: string | null): TaskCopyPeerAttachmentPolicySnapshot {
-    return evaluateTaskCopyPeerAttachmentPolicy({
+  function inspectPolicyRoute(peer: string | null): {
+    snapshot: TaskCopyPeerAttachmentPolicySnapshot;
+    privateInspection: TaskCopyPrivateRelayInspection | null;
+    connection: TaskCopyPrivateRelayConnection | null;
+  } {
+    const ownerId = getActiveAppSession().dataOwnerId ?? '';
+    const privateInspection = deps.privateRelay?.inspect(ownerId, peer) ?? null;
+    const selfHostedRelay: SelfHostedRelayConfigState = privateInspection
+      ? {
+        state: privateInspection.state,
+        ...(privateInspection.relayId ? { relayId: privateInspection.relayId } : {}),
+        ...(privateInspection.baseUrl ? { baseUrl: privateInspection.baseUrl } : {}),
+      }
+      : inspectSelfHostedRelayPolicy(deps.profileDir, ownerId);
+    const snapshot = evaluateTaskCopyPeerAttachmentPolicy({
       profileDir: deps.profileDir,
-      ownerId: getActiveAppSession().dataOwnerId ?? '',
+      ownerId,
       peerDeviceId: peer,
       settingsReady: deps.settingsReady(),
       settings: deps.readSettings(),
       encryptedTransportActive: peer ? deps.isEncryptedPeerTransport(peer) : false,
       directTransportActive: peer ? deps.isDirectPeerTransport(peer) : false,
+      selfHostedRelay,
+      ...(privateInspection
+        ? {
+          privateRelay: {
+            available: privateInspection.connection?.isUsable() === true,
+            targetOnline: privateInspection.targetOnline,
+          },
+        }
+        : {}),
     });
+    return {
+      snapshot,
+      privateInspection,
+      connection: privateInspection?.connection ?? null,
+    };
+  }
+
+  function inspectPolicy(peer: string | null): TaskCopyPeerAttachmentPolicySnapshot {
+    return inspectPolicyRoute(peer).snapshot;
+  }
+
+  function sameInboundRoute(a: TaskCopyPeerAttachmentInboundRoute, b: TaskCopyPeerAttachmentInboundRoute): boolean {
+    if (a.kind !== b.kind) return false;
+    if (a.kind === 'official') return true;
+    return a.relayId === (b as typeof a).relayId && a.generation === (b as typeof a).generation;
+  }
+
+  function assertInboundRouteCurrent(
+    peer: string,
+    route: TaskCopyPeerAttachmentInboundRoute,
+    inspection = inspectPolicyRoute(peer),
+  ): TaskCopyPrivateRelayConnection | null {
+    if (route.kind === 'official') {
+      if (inspection.snapshot.selfHostedRelay.state !== 'none') {
+        throw migrationError('MIGRATION_RELAY_BLOCKED', 'Official route attachment request is blocked while the private self-hosted relay is configured');
+      }
+      assertPeerAttachmentPolicyAllowed(inspection.snapshot);
+      return null;
+    }
+    if (inspection.snapshot.selfHostedRelay.state !== 'active') {
+      throw migrationError('MIGRATION_RELAY_BLOCKED', 'Private relay route is no longer configured');
+    }
+    const connection = inspection.connection;
+    if (!connection || connection.relayId !== route.relayId || connection.generation !== route.generation) {
+      throw migrationError('MIGRATION_RELAY_BLOCKED', 'Private relay route changed during peer attachment');
+    }
+    if (!connection.isUsable() || !connection.isPeerOnline(peer)) {
+      throw migrationError('FILE_PEER_CLOSED', 'Private relay peer connection is not active');
+    }
+    assertPeerAttachmentPolicyAllowed(inspection.snapshot);
+    return connection;
+  }
+
+  function currentRouteConnection(
+    peer: string,
+    route: TaskCopyPeerAttachmentInboundRoute,
+  ): TaskCopyPrivateRelayConnection | null {
+    const inspection = inspectPolicyRoute(peer);
+    if (route.kind === 'official') {
+      if (inspection.snapshot.selfHostedRelay.state !== 'none') return null;
+      return null;
+    }
+    if (inspection.snapshot.selfHostedRelay.state !== 'active') return null;
+    const connection = inspection.connection;
+    return connection && connection.relayId === route.relayId && connection.generation === route.generation ? connection : null;
   }
 
   function requireActiveOwner(): { ownerId: string; ownerScopeKey: string; ownerLifetime: number; selfDeviceId: string } {
@@ -781,6 +879,38 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
     }
   }
 
+  function closeOfficialLeasesForPeer(peer?: string): void {
+    for (const [id, lease] of [...leases]) {
+      if (lease.route.kind === 'official' && (peer === undefined || lease.peer === peer)) void closeLease(id);
+    }
+  }
+
+  function closeLeasesForPrivateRoute(relayId: string, generation: number, peer?: string): void {
+    for (const [id, lease] of [...leases]) {
+      if (lease.route.kind === 'private-relay'
+        && lease.route.relayId === relayId
+        && lease.route.generation === generation
+        && (peer === undefined || lease.peer === peer)) {
+        void closeLease(id);
+      }
+    }
+  }
+
+  function leaseRouteActive(lease: InboundLease): boolean {
+    if (lease.route.kind === 'official') {
+      return inspectPolicyRoute(lease.peer).snapshot.selfHostedRelay.state === 'none'
+        && (!lease.boundToAcceptedLink || lease.inboundActive())
+        && !deps.isPeerOffline(lease.peer)
+        && deps.isConnectionOnline(lease.peer)
+        && sameConnectionIdentity(deps.connectionIdentity(lease.peer, true), lease.connection);
+    }
+    const connection = currentRouteConnection(lease.peer, lease.route);
+    return !!connection
+      && connection.isUsable()
+      && connection.isPeerOnline(lease.peer)
+      && sameConnectionIdentity(connection.connectionIdentity(lease.peer, 'inbound'), lease.connection);
+  }
+
   function isLeaseStale(lease: InboundLease): boolean {
     return lease.closed
       || leases.get(lease.id) !== lease
@@ -795,10 +925,7 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
       || !deps.isControllerAllowed(lease.peer)
       || deps.remoteControlAccessGeneration() !== lease.controlGeneration
       || deps.deviceAccessGeneration(lease.peer) !== lease.deviceGeneration
-      || (lease.boundToAcceptedLink && !lease.inboundActive())
-      || deps.isPeerOffline(lease.peer)
-      || !deps.isConnectionOnline(lease.peer)
-      || !sameConnectionIdentity(deps.connectionIdentity(lease.peer, true), lease.connection);
+      || !leaseRouteActive(lease);
   }
 
   function pruneStaleLeases(): void {
@@ -853,7 +980,19 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
       closeLease(lease.id);
       throw migrationError('MIGRATION_ACCESS_REVOKED', 'Committed revocation blocked peer attachment', error);
     }
-    if (
+    let routeConnection: TaskCopyPrivateRelayConnection | null;
+    try {
+      routeConnection = assertInboundRouteCurrent(lease.peer, lease.route);
+    } catch (error) {
+      closeLease(lease.id);
+      throw error;
+    }
+    if (routeConnection) {
+      if (!sameConnectionIdentity(routeConnection.connectionIdentity(lease.peer, 'inbound'), lease.connection)) {
+        closeLease(lease.id);
+        throw migrationError('FILE_PEER_CLOSED', 'Private relay peer connection changed or closed');
+      }
+    } else if (
       (lease.boundToAcceptedLink && !lease.inboundActive())
       || deps.isPeerOffline(lease.peer)
       || !deps.isConnectionOnline(lease.peer)
@@ -862,7 +1001,6 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
       closeLease(lease.id);
       throw migrationError('FILE_PEER_CLOSED', 'Inbound peer connection changed or closed');
     }
-    assertPeerAttachmentPolicyAllowed(inspectPolicy(lease.peer));
   }
 
   function assertLeaseWritable(lease: InboundLease): void {
@@ -889,7 +1027,7 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
     };
   }
 
-  function openInboundLease(peer: string): { connection: string } {
+  function openInboundLease(peer: string, route: TaskCopyPeerAttachmentInboundRoute): { connection: string } {
     if (!isOrdinarySameAccountPeer(peer)) {
       throw migrationError('FILE_PEER_DENIED', 'Scoped or invalid peer cannot open task peer attachment channel');
     }
@@ -905,7 +1043,7 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
     }
     const verifyRevocation = captureRevocationGuard(deps.captureRevocation, peer);
     verifyRevocation();
-    assertPeerAttachmentPolicyAllowed(inspectPolicy(peer));
+    const routeConnection = assertInboundRouteCurrent(peer, route);
 
     pruneStaleLeases();
     if (leases.size >= FILE_PEER_MAX_CONNECTIONS && !evictCompletedIdleLease(peer) && !evictCompletedIdleLease()) {
@@ -919,10 +1057,14 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
       throw migrationError('FILE_PEER_BUSY', 'Too many open peer attachment connections for this peer');
     }
 
-    const inboundActive = deps.captureInboundController(peer);
-    const boundToAcceptedLink = inboundActive();
-    if (deps.isPeerOffline(peer) || !deps.isConnectionOnline(peer)) {
-      throw migrationError('FILE_PEER_CLOSED', 'Inbound peer link is not active');
+    const inboundActive = route.kind === 'official' ? deps.captureInboundController(peer) : () => true;
+    const boundToAcceptedLink = route.kind === 'official' ? inboundActive() : false;
+    if (route.kind === 'official') {
+      if (deps.isPeerOffline(peer) || !deps.isConnectionOnline(peer)) {
+        throw migrationError('FILE_PEER_CLOSED', 'Inbound peer link is not active');
+      }
+    } else if (!routeConnection || !routeConnection.isUsable() || !routeConnection.isPeerOnline(peer)) {
+      throw migrationError('FILE_PEER_CLOSED', 'Private relay peer link is not active');
     }
     const id = randomUUID();
     const timer = setTimeout(() => closeLease(id), idleMs);
@@ -930,6 +1072,7 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
     const lease: InboundLease = {
       id,
       peer,
+      route,
       ownerId,
       ownerScopeKey,
       ownerLifetime,
@@ -937,7 +1080,9 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
       controlGeneration: deps.remoteControlAccessGeneration(),
       deviceGeneration: deps.deviceAccessGeneration(peer),
       holdGeneration: deps.profileHoldGeneration(),
-      connection: deps.connectionIdentity(peer, true),
+      connection: routeConnection
+        ? routeConnection.connectionIdentity(peer, 'inbound')
+        : deps.connectionIdentity(peer, true),
       boundToAcceptedLink,
       inboundActive,
       verifyRevocation,
@@ -1099,7 +1244,11 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
     };
   }
 
-  async function handleInboundRequest(peer: string, raw: unknown): Promise<unknown> {
+  async function handleInboundRequest(
+    peer: string,
+    raw: unknown,
+    route: TaskCopyPeerAttachmentInboundRoute = { kind: 'official' },
+  ): Promise<unknown> {
     const request = parseFilePeerRequest(raw);
     if (!isOrdinarySameAccountPeer(peer)) {
       throw migrationError('FILE_PEER_DENIED', 'Only same-account controllers may use task peer attachment');
@@ -1113,17 +1262,21 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
         throw migrationError('MIGRATION_ACCESS_REVOKED', 'Controller is not authorized');
       }
       captureRevocationGuard(deps.captureRevocation, peer)();
-      assertPeerAttachmentPolicyAllowed(inspectPolicy(peer));
+      assertInboundRouteCurrent(peer, route);
       return buildCaps();
     }
     if (request.action === 'stream-open') {
-      return openInboundLease(peer);
+      return openInboundLease(peer, route);
     }
     if (request.action === 'close') {
       const lease = leases.get(request.connection);
       if (!lease || lease.peer !== peer) {
         throw migrationError('FILE_PEER_DENIED', 'Connection is not owned by this peer');
       }
+      if (!sameInboundRoute(lease.route, route)) {
+        throw migrationError('MIGRATION_RELAY_BLOCKED', 'Peer attachment connection belongs to a different route');
+      }
+      assertInboundRouteCurrent(peer, lease.route);
       await closeLease(request.connection);
       return { ok: true };
     }
@@ -1131,6 +1284,9 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
       const lease = leases.get(request.connection);
       if (!lease || lease.peer !== peer) {
         throw migrationError('FILE_PEER_DENIED', 'Unknown or foreign peer attachment connection');
+      }
+      if (!sameInboundRoute(lease.route, route)) {
+        throw migrationError('MIGRATION_RELAY_BLOCKED', 'Peer attachment connection belongs to a different route');
       }
       assertLeaseWritable(lease);
       const innerRequest = parseStreamRpcInnerRequest(request.connection, request.payload, request.body);
@@ -1147,6 +1303,9 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
       const lease = leases.get(request.connection);
       if (!lease || lease.peer !== peer) {
         throw migrationError('FILE_PEER_DENIED', 'Unknown or foreign peer attachment connection');
+      }
+      if (!sameInboundRoute(lease.route, route)) {
+        throw migrationError('MIGRATION_RELAY_BLOCKED', 'Peer attachment connection belongs to a different route');
       }
       const result = await executeAttachmentOp(lease, request.request);
       assertLeaseDelivery(lease);
@@ -1178,7 +1337,14 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
     }
     const verifyRevocation = captureRevocationGuard(deps.captureRevocation, device);
     verifyRevocation();
-    assertPeerAttachmentPolicyAllowed(inspectPolicy(device));
+    const initialInspection = inspectPolicyRoute(device);
+    assertPeerAttachmentPolicyAllowed(initialInspection.snapshot);
+    const pinnedPrivateRelay = initialInspection.snapshot.selfHostedRelay.state === 'active'
+      ? initialInspection.connection
+      : null;
+    if (initialInspection.snapshot.selfHostedRelay.state === 'active' && !pinnedPrivateRelay) {
+      throw migrationError('MIGRATION_RELAY_BLOCKED', 'Private self-hosted relay channel is unavailable');
+    }
 
     const initialControlGeneration = deps.remoteControlAccessGeneration();
     const initialDeviceGeneration = deps.deviceAccessGeneration(device);
@@ -1224,32 +1390,70 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
         abortWith(migrationError('MIGRATION_ACCESS_REVOKED', 'Device access revoked during peer attachment'));
       }
     }));
+    const routeConnectionIdentity = (inbound: boolean): TaskCopyConnectionIdentity => pinnedPrivateRelay
+      ? pinnedPrivateRelay.connectionIdentity(device, inbound ? 'inbound' : 'outbound')
+      : deps.connectionIdentity(device, inbound);
+
+    const assertRoutePinned = () => {
+      const current = inspectPolicyRoute(device);
+      if (pinnedPrivateRelay) {
+        if (current.snapshot.selfHostedRelay.state !== 'active' || current.connection !== pinnedPrivateRelay) {
+          throw migrationError('MIGRATION_RELAY_BLOCKED', 'Private self-hosted relay route changed during peer attachment');
+        }
+        if (!pinnedPrivateRelay.isUsable()) {
+          throw migrationError('MIGRATION_DISCONNECTED', 'Private self-hosted relay channel disconnected during peer attachment');
+        }
+        if (!pinnedPrivateRelay.isPeerOnline(device)) {
+          throw migrationError('MIGRATION_DISCONNECTED', 'Private relay target went offline during peer attachment');
+        }
+      } else if (current.snapshot.selfHostedRelay.state !== 'none') {
+        throw migrationError('MIGRATION_RELAY_BLOCKED', 'Private self-hosted relay became active during peer attachment');
+      }
+      assertPeerAttachmentPolicyAllowed(current.snapshot);
+    };
+
     cleanups.push(deps.onSettingsChanged(() => {
       try {
         if (!deps.settingsReady() || deps.readSettings().disabledControlDeviceIds.includes(device)) {
           abortWith(migrationError('MIGRATION_ACCESS_REVOKED', 'Device Link settings disabled target device'));
           return;
         }
-        assertPeerAttachmentPolicyAllowed(inspectPolicy(device));
+        assertRoutePinned();
       } catch (error) {
         abortWith(error instanceof Error ? error : migrationError('MIGRATION_UNSUPPORTED', String(error)));
       }
     }));
-    cleanups.push(deps.onPeerOffline(offlineDevice => {
-      if (offlineDevice === device) {
-        abortWith(migrationError('MIGRATION_DISCONNECTED', 'Peer went offline during peer attachment'));
-      }
-    }));
-    cleanups.push(deps.onRemoteLinkClosed(closedDevice => {
-      if (closedDevice === device) {
-        abortWith(migrationError('MIGRATION_DISCONNECTED', 'Peer link closed during peer attachment'));
-      }
-    }));
-    cleanups.push(deps.onClientOffline(() => {
-      if (!deps.isConnectionOnline(device)) {
-        abortWith(migrationError('MIGRATION_DISCONNECTED', 'Device Link disconnected during peer attachment'));
-      }
-    }));
+    if (pinnedPrivateRelay) {
+      cleanups.push(pinnedPrivateRelay.onPeerOffline(offlineDevice => {
+        if (offlineDevice === device) {
+          abortWith(migrationError('MIGRATION_DISCONNECTED', 'Peer went offline during peer attachment'));
+        }
+      }));
+      cleanups.push(pinnedPrivateRelay.onDisconnected(() => {
+        abortWith(migrationError('MIGRATION_DISCONNECTED', 'Private relay channel disconnected during peer attachment'));
+      }));
+      cleanups.push(pinnedPrivateRelay.onClosed(reason => {
+        const blocked = reason !== 'network' && reason !== 'error' && reason !== 'replaced' && reason !== 'expired';
+        abortWith(migrationError(blocked ? 'MIGRATION_RELAY_BLOCKED' : 'MIGRATION_DISCONNECTED',
+          'Private relay channel closed during peer attachment'));
+      }));
+    } else {
+      cleanups.push(deps.onPeerOffline(offlineDevice => {
+        if (offlineDevice === device) {
+          abortWith(migrationError('MIGRATION_DISCONNECTED', 'Peer went offline during peer attachment'));
+        }
+      }));
+      cleanups.push(deps.onRemoteLinkClosed(closedDevice => {
+        if (closedDevice === device) {
+          abortWith(migrationError('MIGRATION_DISCONNECTED', 'Peer link closed during peer attachment'));
+        }
+      }));
+      cleanups.push(deps.onClientOffline(() => {
+        if (!deps.isConnectionOnline(device)) {
+          abortWith(migrationError('MIGRATION_DISCONNECTED', 'Device Link disconnected during peer attachment'));
+        }
+      }));
+    }
     cleanups.push(scheduleTimeout(() => {
       abortWith(migrationError('MIGRATION_TIMEOUT', `Peer attachment operation timed out after ${timeoutMs}ms`));
     }, timeoutMs));
@@ -1290,12 +1494,18 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
         throw migrationError('MIGRATION_ACCESS_REVOKED', 'Target device authorization changed');
       }
       verifyRevocation();
-      assertPeerAttachmentPolicyAllowed(inspectPolicy(device));
-      if (!deps.isConnectionOnline(device) || deps.isPeerOffline(device)) {
+      assertRoutePinned();
+      const routeOnline = pinnedPrivateRelay
+        ? pinnedPrivateRelay.isUsable() && pinnedPrivateRelay.isPeerOnline(device)
+        : deps.isConnectionOnline(device) && !deps.isPeerOffline(device);
+      if (!routeOnline) {
         throw migrationError('MIGRATION_DISCONNECTED', 'Target peer connection is not online');
       }
       if (pinnedConnection) {
-        if (deps.isOutboundExplicitlyClosed(device) || !sameConnectionIdentity(deps.connectionIdentity(device, false), pinnedConnection)) {
+        const explicitlyClosed = pinnedPrivateRelay
+          ? pinnedPrivateRelay.isOutboundExplicitlyClosed(device)
+          : deps.isOutboundExplicitlyClosed(device);
+        if (explicitlyClosed || !sameConnectionIdentity(routeConnectionIdentity(false), pinnedConnection)) {
           throw migrationError('MIGRATION_DISCONNECTED', 'Target peer connection identity changed');
         }
       }
@@ -1311,18 +1521,37 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
 
     const ensureConnectedAndPin = async () => {
       assertBeforeSend();
-      if (
-        deps.needsLinkRecovery(device)
-        || deps.isOutboundExplicitlyClosed(device)
-        || (deps.connectionIdentity(device, false).closeEpoch > 0 && !deps.isLinkReady(device))
-      ) {
-        const opening = deps.openLink(device, assertBeforeSend);
+      const needsOpen = pinnedPrivateRelay
+        ? !pinnedPrivateRelay.isLinkReady(device) || pinnedPrivateRelay.needsLinkRecovery(device)
+          || pinnedPrivateRelay.isOutboundExplicitlyClosed(device)
+        : deps.needsLinkRecovery(device)
+          || deps.isOutboundExplicitlyClosed(device)
+          || (deps.connectionIdentity(device, false).closeEpoch > 0 && !deps.isLinkReady(device));
+      if (needsOpen) {
+        const opening = pinnedPrivateRelay
+          ? pinnedPrivateRelay.openLink(device, assertBeforeSend)
+          : deps.openLink(device, assertBeforeSend);
         void opening.then(() => undefined, () => undefined);
         await Promise.race([opening, abortPromise]);
       }
-      pinnedConnection = deps.connectionIdentity(device, false);
+      pinnedConnection = routeConnectionIdentity(false);
       assertBeforeSend();
     };
+
+    const routeInvokeRaw = (
+      payload: InvokePayload,
+      rpcTimeoutMs: number,
+      options: {
+        preSend?: () => void;
+        onRequestWritten?: () => void;
+        cancelWait?: AbortSignal;
+        noResultCache?: boolean;
+        background?: boolean;
+        diagnosticSource?: 'main' | 'mobile' | 'renderer';
+      },
+    ) => pinnedPrivateRelay
+      ? pinnedPrivateRelay.invokeRaw(device, payload, rpcTimeoutMs, options)
+      : deps.invokeRaw(device, payload, rpcTimeoutMs, options);
 
     const invokeFilePeer = async (
       request: Record<string, unknown>,
@@ -1331,8 +1560,7 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
     ): Promise<InvokeResultPayload> => {
       const gate = opts.allowWhileCancelling ? assertDelivery : assertBeforeSend;
       gate();
-      const wireWork = deps.invokeRaw(
-        device,
+      const wireWork = routeInvokeRaw(
         { channel: FILE_PEER_CHANNEL, args: [request] },
         rpcTimeoutMs,
         {
@@ -1348,13 +1576,31 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
       return Promise.race([wireWork, abortPromise]);
     };
 
+    const invokePinnedRaw = (
+      request: Record<string, unknown>,
+      rpcTimeoutMs: number,
+      options: {
+        onRequestWritten?: () => void;
+        noResultCache?: boolean;
+        background?: boolean;
+        diagnosticSource?: 'main' | 'mobile' | 'renderer';
+      } = {},
+    ): Promise<InvokeResultPayload> => routeInvokeRaw(
+      { channel: FILE_PEER_CHANNEL, args: [request] },
+      rpcTimeoutMs,
+      options,
+    );
+
     const bestEffortClose = async (connectionId: string | null) => {
       if (!connectionId) return;
-      if (disposed || !deps.current() || !deps.isConnectionOnline(device)) return;
+      if (disposed || !deps.current()) return;
+      const connected = pinnedPrivateRelay
+        ? pinnedPrivateRelay.isUsable() && pinnedPrivateRelay.isPeerOnline(device)
+        : deps.isConnectionOnline(device);
+      if (!connected) return;
       try {
-        await deps.invokeRaw(
-          device,
-          { channel: FILE_PEER_CHANNEL, args: [{ action: 'close', connection: connectionId }] },
+        await invokePinnedRaw(
+          { action: 'close', connection: connectionId },
           CLOSE_RPC_TIMEOUT_MS,
           { noResultCache: true, background: true, diagnosticSource: 'main' },
         );
@@ -1368,6 +1614,7 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
       assertBeforeSend,
       ensureConnectedAndPin,
       invokeFilePeer,
+      invokePinnedRaw,
       bestEffortClose,
       dispose() {
         for (const fn of cleanups) {
@@ -1378,13 +1625,20 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
     };
   }
 
+  function prefixedInvokeErrorCode(outer: InvokeResultPayload): string | null {
+    if (outer.ok) return null;
+    const match = /^((?:MIGRATION|FILE_PEER)_[A-Z0-9_]+|INVALID_PEER_ATTACHMENT)(?::|\b)/.exec(outer.error?.message ?? '');
+    return match?.[1] ?? null;
+  }
+
   function parseInnerStreamRpcReply(outer: InvokeResultPayload): { ok: true; result: unknown } | InnerAttachmentRpcError {
     if (!outer.ok) {
-      const code = outer.error?.code === 'ACCESS_REVOKED' || outer.error?.code === 'REMOTE_DISABLED'
+      const prefixed = prefixedInvokeErrorCode(outer);
+      const code = prefixed ?? (outer.error?.code === 'ACCESS_REVOKED' || outer.error?.code === 'REMOTE_DISABLED'
         ? 'MIGRATION_ACCESS_REVOKED'
         : outer.error?.code === 'CHANNEL_NOT_ALLOWED'
           ? 'MIGRATION_UNSUPPORTED'
-          : 'FILE_PEER_UNAVAILABLE';
+          : 'FILE_PEER_UNAVAILABLE');
       return {
         ok: false,
         code,
@@ -1526,9 +1780,9 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
         );
         scope.assertBeforeSend();
         if (!capsReply.ok) {
-          const code = capsReply.error?.code === 'ACCESS_REVOKED' || capsReply.error?.code === 'REMOTE_DISABLED'
+          const code = prefixedInvokeErrorCode(capsReply) ?? (capsReply.error?.code === 'ACCESS_REVOKED' || capsReply.error?.code === 'REMOTE_DISABLED'
             ? 'MIGRATION_ACCESS_REVOKED'
-            : 'MIGRATION_UNSUPPORTED';
+            : 'MIGRATION_UNSUPPORTED');
           throw new TaskCopyPeerUploadError({
             code,
             detail: capsReply.error?.message ?? 'Target peer file-peer caps unavailable',
@@ -1628,6 +1882,16 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
           );
           const parsed = parseInnerStreamRpcReply(outer);
           if (!parsed.ok) {
+            if (parsed.retryable) {
+              try {
+                scope.assertDelivery();
+              } catch (routeError) {
+                const routeCode = extractMigrationCode(routeError, '');
+                if (routeCode === 'MIGRATION_DISCONNECTED' || routeCode === 'MIGRATION_RELAY_BLOCKED') {
+                  throw routeError;
+                }
+              }
+            }
             throw new TaskCopyPeerUploadError({
               code: parsed.code,
               detail: parsed.detail,
@@ -1711,19 +1975,15 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
       } catch (error) {
         if (ticket && !finishDispatched && remoteConnection) {
           try {
-            await deps.invokeRaw(
-              device,
+            await scope.invokePinnedRaw(
               {
-                channel: FILE_PEER_CHANNEL,
-                args: [{
-                  action: 'stream-rpc',
-                  connection: remoteConnection,
-                  payload: JSON.stringify({
-                    channel: FILE_PEER_CHANNEL,
-                    args: [{ action: 'attachment', connection: remoteConnection, request: { op: 'cancel', ticket } }],
-                  }),
-                  timeoutMs: CLOSE_RPC_TIMEOUT_MS,
-                }],
+                action: 'stream-rpc',
+                connection: remoteConnection,
+                payload: JSON.stringify({
+                  channel: FILE_PEER_CHANNEL,
+                  args: [{ action: 'attachment', connection: remoteConnection, request: { op: 'cancel', ticket } }],
+                }),
+                timeoutMs: CLOSE_RPC_TIMEOUT_MS,
               },
               CLOSE_RPC_TIMEOUT_MS,
               { noResultCache: true, background: true, diagnosticSource: 'main' },
@@ -1851,9 +2111,9 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
         );
         scope.assertBeforeSend();
         if (!capsReply.ok) {
-          const code = capsReply.error?.code === 'ACCESS_REVOKED' || capsReply.error?.code === 'REMOTE_DISABLED'
+          const code = prefixedInvokeErrorCode(capsReply) ?? (capsReply.error?.code === 'ACCESS_REVOKED' || capsReply.error?.code === 'REMOTE_DISABLED'
             ? 'MIGRATION_ACCESS_REVOKED'
-            : 'MIGRATION_CLEANUP_UNCONFIRMED';
+            : 'MIGRATION_CLEANUP_UNCONFIRMED');
           throw new TaskCopyPeerDiscardError({
             code,
             detail: capsReply.error?.message ?? 'Target peer file-peer caps unavailable for discard',
@@ -2027,14 +2287,22 @@ export function createHostTaskCopyPeerAttachmentTransport(deps: TaskCopyPeerAtta
 
   const unsubscribers: Array<() => void> = [
     deps.onAccessChanged(scope => closeLeasesForPeer(scope === 'all' ? undefined : scope.deviceId)),
-    deps.onInboundPeerReleased(peer => closeLeasesForPeer(peer)),
-    deps.onPeerOffline(peer => closeLeasesForPeer(peer)),
-    deps.onRemoteLinkClosed(peer => closeLeasesForPeer(peer)),
-    deps.onClientOffline(() => closeLeasesForPeer()),
+    deps.onInboundPeerReleased(peer => closeOfficialLeasesForPeer(peer)),
+    deps.onPeerOffline(peer => closeOfficialLeasesForPeer(peer)),
+    deps.onRemoteLinkClosed(peer => closeOfficialLeasesForPeer(peer)),
+    deps.onClientOffline(() => closeOfficialLeasesForPeer()),
+    ...(deps.privateRelay ? [deps.privateRelay.onRouteEvent(event => {
+      if (event.type === 'peer-offline') {
+        closeLeasesForPrivateRoute(event.relayId, event.generation, event.peer);
+      } else if (event.type === 'disconnected' || event.type === 'closed') {
+        closeLeasesForPrivateRoute(event.relayId, event.generation);
+      }
+    })] : []),
   ];
 
   return {
-    request: (peer: string, raw: unknown) => track(handleInboundRequest(peer, raw)),
+    request: (peer: string, raw: unknown, route?: TaskCopyPeerAttachmentInboundRoute) =>
+      track(handleInboundRequest(peer, raw, route)),
     ownsConnection: (connectionId: string) => leases.has(connectionId),
     uploadTaskMigrationFile,
     discardTaskMigrationFile,

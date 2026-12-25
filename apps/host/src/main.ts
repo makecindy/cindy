@@ -5655,6 +5655,10 @@ async function readDeviceLinkDeviceViews(realm: 'cn' | 'global', guard?: DeviceD
   return requestAccountDeviceDirectory(serverApi, baseUrl, guard);
 }
 
+async function openHostAgentNetSocket(url: string, options: WebSocket.ClientOptions) {
+  return new WebSocket(url, { ...options, agent: await createHostWebSocketAgent(url) });
+}
+
 function hostAgentNetPorts(): Parameters<typeof createHostDeviceLink>[0]['agentNet'] {
   const realm = account.realm === 'cn' ? 'cn' : 'global';
   const base = readAuthEndpoints(realm).agentNetApiBaseUrl ?? null;
@@ -5680,7 +5684,7 @@ function hostAgentNetPorts(): Parameters<typeof createHostDeviceLink>[0]['agentN
     enroll: (url, body) => serverApi('/api/agent-net/enroll', { baseUrl: url, method: 'POST', body, timeoutMs: 10_000, cache: 'no-store',
       logLabel: '/api/agent-net/enroll', redactErrorDetails: true, allowedRedactedErrorCodes: ['DEVICE_REENROLLMENT_REQUIRES_APPROVAL'] }),
     fetch: (input, init) => hostOutbound.outboundFetch(input, init),
-    createWebSocket: async (url, options) => new WebSocket(url, { ...options, agent: await createHostWebSocketAgent(url) }),
+    createWebSocket: openHostAgentNetSocket,
     workerFile: () => (existsSync(layout.agentNetWorker) ? layout.agentNetWorker : null),
     coreModule: () => (core ??= readFile(layout.agentNetCore).then(bytes => WebAssembly.compile(bytes))
       .catch((error) => { core = null; throw error; })),
@@ -5692,6 +5696,28 @@ function hostAgentNetPorts(): Parameters<typeof createHostDeviceLink>[0]['agentN
       return path.join(resolveHostDataDir(), 'agent-net', scope, 'directory.json');
     },
     log: agentNetLog,
+  };
+}
+
+function hostTaskCopyPrivateRelayRuntime(realm: 'cn' | 'global'): Parameters<typeof createHostDeviceLink>[0]['taskCopyPrivateRelay'] {
+  if (!hasAgentNetRuntimeAssets(layout)) return undefined;
+  let store: Promise<Awaited<ReturnType<typeof createCredentialStore>>> | null = null;
+  const credentials = () => (store ??= createCredentialStore({ userDataDir: resolveHostDataDir(),
+    keyringApplication: process.env.CINDY_HOST_KEYRING_APPLICATION?.trim() || undefined }).catch((error: unknown) => { store = null; throw error; }));
+  let core: Promise<WebAssembly.Module> | null = null;
+  return {
+    officialAgentNetBase: () => readAuthEndpoints(realm).agentNetApiBaseUrl ?? null,
+    readRelaySecrets: async (ownerId, relayId, assertCurrent) => {
+      assertCurrent();
+      const record = await (await credentials()).relayRecord(ownerId, relayId, assertCurrent, resolveHostDataDir());
+      assertCurrent();
+      return record.read();
+    },
+    workerFile: () => (existsSync(layout.agentNetWorker) ? layout.agentNetWorker : null),
+    coreModule: () => (core ??= readFile(layout.agentNetCore).then(bytes => WebAssembly.compile(bytes))
+      .catch((error) => { core = null; throw error; })),
+    fetch: (input, init) => hostOutbound.outboundFetch(input, init),
+    createWebSocket: openHostAgentNetSocket,
   };
 }
 
@@ -6714,6 +6740,7 @@ function startDeviceLink(): void {
     refreshToken: async () => { await refreshAuthSession(); },
     canRegister: () => remoteIdentityReady && account.authenticated && !authClosed,
     agentNet: hostAgentNetPorts(),
+    taskCopyPrivateRelay: hostTaskCopyPrivateRelayRuntime(realm),
     deviceDirectory: () => readDeviceLinkDeviceIds(),
     listAccountDeviceViews: guard => readDeviceLinkDeviceViews(realm, guard),
     sshAccessMachine: nodeSshAccessMachine(),

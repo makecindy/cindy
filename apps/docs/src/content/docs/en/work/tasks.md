@@ -56,6 +56,7 @@ sources:
   - "apps/mobile/src/session/MessageRenderer.tsx"
   - "apps/host/src/agent/wave4/taskSendCore.ts"
   - "apps/host/src/device-link/taskCopyPeerAttachmentCore.ts"
+  - "apps/host/src/device-link/taskCopyPrivateRelayChannelCore.ts"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskMoveDialog.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/TaskMoveBanner.tsx"
   - "apps/host/src/agent/wave4/taskCopyCore.ts"
@@ -192,7 +193,7 @@ In the task menu, open **Move session**, pick a computer under **Continue on ano
 - Anything outside the project folder, running processes and servers, and the original computer’s sign-ins and settings stay behind.
 - Both computers need remote control turned on and a version of Cindy that supports moving tasks. Tasks from a Feishu / Lark chat can’t move yet.
 - If the destination computer declines the session, check its remote control permissions. If it’s low on space, free up space there. If the version is too old, update Cindy on both computers. Then try again.
-- If a self-hosted relay blocks attachments, check the relay settings and use a connection that supports attachments. Cindy won’t switch routes automatically.
+- With a self-hosted relay, task attachments travel directly over that relay’s encrypted channel rather than the official route. Both computers need a Cindy version that supports this. If the relay configuration is invalid, the destination computer is offline, or the relay is switched, disabled or disconnected during transfer, the move fails. Check the self-hosted relay settings and both computers’ connections, then retry. Cindy won’t switch routes automatically.
 - If delivery is unconfirmed, wait for the destination computer to come online and look for the session there. Then select **Retry** on the original computer. Cindy checks the receipt first. The original session may stay locked until delivery is resolved.
 - If the move is cancelled, you can keep working on the original computer. On your phone, a moved task’s input box says it now continues on another computer.
 

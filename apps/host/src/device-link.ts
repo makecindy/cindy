@@ -167,7 +167,7 @@ import { createHostWebSocketAgent } from './outbound.mjs';
 import { MESSAGE_METADATA_REFRESH } from './events.mjs';
 import { createDnsFallbackLookup } from '../../desktop/src/main/device-link/dnsFallbackLookup.js';
 import { createLogger } from '../../desktop/src/main/logger.js';
-import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, getDataOwnerLifetime, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.js';
+import { activeOwnerScopeKey, getActiveAppSession, getActiveDataOwnerPushStamp, getDataOwnerLifetime, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.js';
 import { MAKER_INVOKE, MAKER_PUSH } from '../../desktop/src/main/maker-ipc/channels.js';
 import { MCP_APPS_INVOKE } from '../../desktop/src/shared/mcpApps.js';
 import { readMobileWorktreeBranches } from '../../desktop/src/main/device-link/mobileWorktreeBranches.js';
@@ -253,6 +253,11 @@ import {
   type TaskMigrationDiscardOptions,
   type TaskMigrationUploadOptions,
 } from './device-link/taskCopyPeerAttachmentCore.ts';
+import {
+  createHostTaskCopyPrivateRelayManager,
+  type HostTaskCopyPrivateRelayManager,
+  type TaskCopyPrivateRelayRuntimePorts,
+} from './device-link/taskCopyPrivateRelayChannelCore.ts';
 
 export {
   TaskCopyPeerDiscardError,
@@ -498,6 +503,7 @@ export interface HostDeviceLinkPorts {
   };
   requestTaskMigration?: TaskMigrationInboundHandler;
   taskMigrationTimeoutMs?: TaskMigrationTimeoutResolver;
+  taskCopyPrivateRelay?: TaskCopyPrivateRelayRuntimePorts;
   remotePluginCalls?: () => {
     listLocalReadyPluginSnapshots: RemotePluginCallServiceDeps['listLocalReadyPlugins'];
     readRemoteGhostManual: RemotePluginCallServiceDeps['readRemoteGhostManual'];
@@ -2214,7 +2220,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         ? selectTaskCopyFilePeerRequest(request, connection => taskCopyPeerAttachments?.ownsConnection(connection) === true)
         : null;
       if (!taskRequest && !packagePeer) throw new Error('FILE_PEER_UNAVAILABLE');
-      const work = taskRequest ? taskCopyPeerAttachments!.request(peer, taskRequest) : packagePeer!.request(peer, request);
+      const work = taskRequest ? taskCopyPeerAttachments!.request(peer, taskRequest, { kind: 'official' }) : packagePeer!.request(peer, request);
       pending.add(work);
       void work.then(() => pending.delete(work), () => pending.delete(work));
       return work;
@@ -3157,6 +3163,25 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return check.assert;
     }
     : undefined;
+  let delegatedToDaemon = false;
+  let taskCopyPrivateRelay: HostTaskCopyPrivateRelayManager | null = null;
+  if (deps.taskCopyPrivateRelay) {
+    const runtime = deps.taskCopyPrivateRelay;
+    taskCopyPrivateRelay = createHostTaskCopyPrivateRelayManager({
+      profileDir: deps.profileDir,
+      current,
+      ownerId: () => getActiveAppSession().dataOwnerId ?? null,
+      selfDeviceId: () => client.getSelfDeviceId() ?? null,
+      remoteControlEnabled: () => taskCopySettingsReady() && settings.readDeviceLinkSettings().remoteControlEnabled,
+      canRegister: () => deps.canRegister(),
+      isHeld: () => Boolean(deps.profileHold?.() || businessWriteHold?.()),
+      delegatedToDaemon: () => delegatedToDaemon,
+      appVersion: () => deps.version,
+      deviceName: () => deviceName(),
+      log,
+      runtime,
+    });
+  }
   taskCopyInbound = createTaskMigrationInboundHandler({
     handler: () => deps.requestTaskMigration ?? captureTaskCopyReceiver(runtime),
     current,
@@ -3267,6 +3292,15 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     onPeerOffline: subscribeTaskCopyPeerOffline,
     onRemoteLinkClosed: subscribeTaskCopyRemoteLinkClosed,
     onClientOffline: subscribeTaskCopyClientOffline,
+    ...(taskCopyPrivateRelay ? { privateRelay: taskCopyPrivateRelay } : {}),
+  });
+  taskCopyPrivateRelay?.setInboundHandler((peer, raw, relayId, generation) => {
+    const action = raw && typeof raw === 'object' ? (raw as { action?: unknown }).action : undefined;
+    if (action !== 'close') deps.maintenance?.assertAccepting();
+    const work = taskCopyPeerAttachments!.request(peer, raw, { kind: 'private-relay', relayId, generation });
+    pending.add(work);
+    void work.then(() => pending.delete(work), () => pending.delete(work));
+    return work;
   });
   const offEvents = deps.subscribe(event => {
     if (!current()) return;
@@ -3436,7 +3470,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     ) => Promise<InvokeResultPayload>;
     currentPresenceSnapshots?: () => PresenceSnapshot[];
   };
-  let delegatedToDaemon = false;
   let daemonInboundBridgeAttached = false;
   let activeDaemonInboundBridge: HostDaemonBridgePort | null = null;
   const daemonOutboundLinks = new Set<string>();
@@ -3608,6 +3641,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     };
   }
   const sync = () => {
+    taskCopyPrivateRelay?.sync();
     if (!current()) {
       releaseSetupWindows();
       return;
@@ -3673,7 +3707,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       }
     }
   };
-  const offSettings = settings.onDeviceLinkSettingChanged(sync);
+  const offSettings = settings.onDeviceLinkSettingChanged(() => {
+    taskCopyPrivateRelay?.invalidate('settings');
+    sync();
+  });
   const offComposerDrafts = publishHostComposerDraftChanges(event => deps.publish?.(event));
   const poll = setInterval(sync, 2_000); poll.unref();
   sync();
@@ -4554,6 +4591,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       hostWolService.dispose();
       taskCopyInbound?.dispose();
       taskCopyOutbound.dispose();
+      taskCopyPrivateRelay?.stop();
       taskCopyPeerAttachments?.dispose();
       dispatch.setPeerAppUpdateRemoteHandler(null);
       dispatch.setCloudPrivateInvokeHandler(null);
@@ -4565,7 +4603,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       remoteAgentHost = null;
       await Promise.allSettled([
         ...pending, ...guardedReads.works(),
-        dispatch.drainInboundExecutions(), packagePeer?.drain(), taskCopyPeerAttachments?.drain(), pluginManagement?.drain(),
+        dispatch.drainInboundExecutions(), packagePeer?.drain(), taskCopyPeerAttachments?.drain(), taskCopyPrivateRelay?.drain(), pluginManagement?.drain(),
       ]);
       botBoundary.setRemoteBotSessionLookup(null);
       stopSettled = true;

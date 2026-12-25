@@ -56,6 +56,7 @@ sources:
   - "apps/mobile/src/session/MessageRenderer.tsx"
   - "apps/host/src/agent/wave4/taskSendCore.ts"
   - "apps/host/src/device-link/taskCopyPeerAttachmentCore.ts"
+  - "apps/host/src/device-link/taskCopyPrivateRelayChannelCore.ts"
   - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskMoveDialog.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/TaskMoveBanner.tsx"
   - "apps/host/src/agent/wave4/taskCopyCore.ts"
@@ -192,7 +193,7 @@ verifiedRevision: 1f5c4c3a79f0886b5f9fc1d3f6d1957f62e98368
 - 项目文件夹以外的内容、正在运行的进程和服务，以及原电脑上的登录状态和设置都不会带走。
 - 两台电脑都需要开启远程控制，并更新到支持此功能的 Cindy 版本。来自飞书对话的任务暂不能移动。
 - 如果目标电脑拒绝接收，先在那台电脑上检查远程控制权限。提示空间不足时，在目标电脑上腾出空间。提示版本不支持时，更新两台电脑上的 Cindy。处理后再重试。
-- 如果自建中转设置阻止了附件传输，请检查中转配置，确认使用的连接支持附件后再试。Cindy 不会自动改走其他线路。
+- 使用自建中转时，任务附件通过该中转的加密通道直接传输，不经过官方线路。收发两台电脑都需更新到支持此功能的 Cindy 版本；若自建中转配置无效、目标电脑不在线，或传输过程中中转切换、停用、断开，本次移动会失败。检查自建中转设置和两台电脑的连接后重试；Cindy 不会自动改走其他线路。
 - 如果无法确认是否送达，请等目标电脑上线，先在那台电脑上查看任务，再回到原电脑点 **重试**。Cindy 会先核对接收记录。确认之前，原任务可能暂时锁定。
 - 取消移动后，可以继续在原电脑使用任务。在手机上打开已移走的任务，输入框会提示它已在另一台电脑继续。
 
