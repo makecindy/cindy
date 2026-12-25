@@ -218,3 +218,40 @@ it('lets playback finish first, downloads only the hole and shares the completed
   await reader.close();
   expect(peerVideoDownload(url)).toBeUndefined();
 });
+
+it('releases a cancelled video export without waiting for playback or aborting its read', async () => {
+  const url = 'http://127.0.0.1:3000/cancel-export';
+  const release = vi.fn();
+  h.bridge.mockResolvedValueOnce({ url, size: metadata.size, isOpen: () => true, retain: () => release });
+  const cache = {
+    snapshot: () => ({ bytes: 12, start: 0, limit: metadata.size - 12 }),
+    write: vi.fn(), read: () => undefined, close: vi.fn(),
+  };
+  await openPeerMediaStream('device', 'video', metadata, () => true, undefined, undefined, undefined, cache);
+  const reader = await h.bridge.mock.calls[0][2]({});
+  let completePlayback!: (value: typeof metadata) => void;
+  h.peer.mockImplementationOnce(() => new Promise(resolve => { completePlayback = resolve; }));
+  const write = vi.fn();
+  const playing = reader.read(metadata.size - 4, metadata.size - 1, write);
+  const controller = new AbortController();
+  const copy = vi.fn(async () => 'file:///share/clip.mp4');
+  const progress = vi.fn();
+  const pending = peerVideoDownload(url)!(controller.signal, progress, copy);
+  const outcome = expect(pending).rejects.toThrow('FILE_PEER_CANCELLED');
+  try {
+    expect(progress).toHaveBeenCalledOnce();
+    controller.abort();
+    await vi.waitFor(() => expect(release).toHaveBeenCalledOnce(), { timeout: 100, interval: 10 });
+    await outcome;
+    expect(h.peer.mock.calls[1][3].aborted).toBe(false);
+    expect(h.peer).toHaveBeenCalledTimes(2);
+    expect(copy).not.toHaveBeenCalled();
+  } finally {
+    h.bytes.mockResolvedValueOnce(new Uint8Array(4));
+    completePlayback({ ...metadata, size: 4 });
+    await playing;
+    await outcome;
+    await reader.close();
+  }
+  expect(write).toHaveBeenCalledOnce();
+});

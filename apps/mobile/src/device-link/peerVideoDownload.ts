@@ -34,7 +34,15 @@ export function registerPeerVideoDownload(
           return result;
         }
         if (playback.size) {
-          await Promise.allSettled([...playback]);
+          await new Promise<void>((resolve) => {
+            if (signal.aborted) { resolve(); return; }
+            const finish = () => {
+              signal.removeEventListener('abort', finish);
+              resolve();
+            };
+            signal.addEventListener('abort', finish, { once: true });
+            void Promise.allSettled([...playback]).then(finish);
+          });
           continue;
         }
         previous = state.bytes;
