@@ -1259,7 +1259,15 @@ function eventOwnedClaudeUsage(usage: NonNullable<Usage['claudeUsage']> | null |
   if (!usage) return usage;
   const owned = <T extends { utilizationSource?: string }>(window: T | null | undefined) =>
     window ? { ...window, utilizationSource: 'unified-headers' as const } : window;
-  return { ...usage, fiveHour: owned(usage.fiveHour), sevenDay: owned(usage.sevenDay), source: 'unified-headers' as const };
+  return {
+    ...usage,
+    fiveHour: owned(usage.fiveHour),
+    sevenDay: owned(usage.sevenDay),
+    ...(usage.scoped
+      ? { scoped: usage.scoped.map(window => ({ ...window, utilizationSource: 'unified-headers' as const })) }
+      : {}),
+    source: 'unified-headers' as const,
+  };
 }
 function checkLongLivedTokenAccount(
   state: OwnerRuntime,
