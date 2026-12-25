@@ -8,6 +8,7 @@ import {
   setProviderModelMemoryOwner,
 } from '../state/providerModelMemory';
 import type { CatalogModel, ProviderView } from '@cindy/model-providers';
+import { PROVIDER_LOGO_PATHS } from '@cindy/model-providers/branding';
 import { buildUnionRows, UnifiedModelList } from '../components/settings/UnifiedModelList';
 import {
   __resetForTest,
@@ -454,4 +455,69 @@ it.each([false, true])('groups a locked plugin model and keeps its switch disabl
   expect(row.queryByText('settings.providers.models.paymentRequired')).toBeNull();
   expect(row.queryByText('settings.providers.models.paymentUnlock')).toBeNull();
   expect((row.getByRole('switch') as HTMLButtonElement).disabled).toBe(true);
+});
+
+const managedMediaProvider = (extra: Partial<ProviderView> = {}): ProviderView => ({
+  ...provider, id: 'byok-factory', name: 'Factory', source: 'organization', connected: true, agents: [], models: {},
+  imageModels: undefined, videoModels: undefined, audioModels: undefined, embeddingModels: undefined, evaluationModels: undefined,
+  byokMediaModels: [
+    { id: 'byok-factory/draw', name: 'Draw', mode: 'image_generation', nativeApi: 'tokenhub-gn-image',
+      modalities: { input: ['text'], output: ['image'] }, currency: 'CNY', inputCostPerToken: 0.00001, costDiscount: 0.2 },
+    { id: 'byok-factory/clip', name: 'Clip', mode: 'image_generation', nativeApi: 'tokenhub-minimax-image',
+      modalities: { input: ['text'], output: ['image'] }, currency: 'CNY', inputCostPerToken: 0.00001 },
+  ],
+  availableMediaModelIds: ['byok-factory/draw', 'byok-factory/clip'],
+  ...extra,
+});
+
+it('marks enterprise TokenHub media rows with the brand of their protocol instead of the alias namespace initial', () => {
+  const { container } = render(<UnifiedModelList provider={managedMediaProvider()} />);
+  const paths = [...container.querySelectorAll('svg path')].map(path => path.getAttribute('d'));
+  expect(paths).toContain(PROVIDER_LOGO_PATHS.minimax);
+  expect(paths).toContain(PROVIDER_LOGO_PATHS.tencentcloud);
+  expect(screen.queryByText('b')).toBeNull();
+});
+
+it('lists enterprise media like function models of any other provider, without list prices, with settings and a switch per model', async () => {
+  const { container } = render(<UnifiedModelList provider={managedMediaProvider()} />);
+  expect(screen.getByTestId('model-facts-header')).toBeTruthy();
+  expect(container.querySelectorAll('[data-model-fact]')).toHaveLength(0);
+  expect(container.textContent).not.toContain('¥');
+  expect(screen.getAllByRole('button', { name: 'settings.providers.models.advanced.openAria' })).toHaveLength(2);
+  expect(screen.getAllByText('settings.providers.models.capabilityGroupHint')).toHaveLength(1);
+  expect(screen.getByText('settings.providers.models.manage.hint')).toBeTruthy();
+  expect(screen.getByText('settings.providers.models.manage.menu')).toBeTruthy();
+  const toggle = screen.getByRole('switch', { name: 'Draw' });
+  expect(toggle.getAttribute('aria-checked')).toBe('true');
+  fireEvent.click(toggle);
+  await waitFor(() => expect(window.electronAPI.maker.setModelDisable).toHaveBeenCalledWith({
+    kind: 'model', providerId: 'byok-factory', modelIds: ['byok-factory/draw'], disabled: true,
+  }));
+});
+
+it('keeps a switched-off enterprise media model in place so it can be turned back on', () => {
+  const view = managedMediaProvider({ availableMediaModelIds: ['byok-factory/clip'] });
+  view.byokMediaModels![0].disabled = true;
+  render(<UnifiedModelList provider={view} />);
+  const toggle = screen.getByRole('switch', { name: 'Draw' }) as HTMLButtonElement;
+  expect(toggle.getAttribute('aria-checked')).toBe('false');
+  expect(toggle.disabled).toBe(false);
+});
+
+it('switches every enterprise media model off from the management menu in one write', async () => {
+  render(<UnifiedModelList provider={managedMediaProvider()} />);
+  const menu = screen.getByRole('button', { name: 'settings.providers.models.manage.menu' });
+  menu.focus();
+  fireEvent.keyDown(menu, { key: 'Enter' });
+  fireEvent.click(await screen.findByText('settings.providers.models.manage.hideAll'));
+  await waitFor(() => expect(vi.mocked(window.electronAPI.maker.setModelDisable).mock.calls).toEqual([[{
+    kind: 'model', providerId: 'byok-factory', modelIds: ['byok-factory/draw', 'byok-factory/clip'], disabled: true,
+  }]]));
+  expect(screen.getAllByRole('switch').map(item => item.getAttribute('aria-checked'))).toEqual(['false', 'false']);
+});
+
+it('leaves enterprise media read-only when the source cannot report which models are available', () => {
+  render(<UnifiedModelList provider={managedMediaProvider({ availableMediaModelIds: undefined })} />);
+  expect(screen.getByText('Draw')).toBeTruthy();
+  expect(screen.queryByRole('switch')).toBeNull();
 });

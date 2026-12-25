@@ -37,9 +37,18 @@ import {
   getSelfHostedRelayRouteGeneration,
 } from '@/device-link/selfHostedRelayRouting';
 import { useDeviceManagement } from '@/device-link/useDeviceManagement';
+import { normalizeMobileAgentCapabilities } from '@/session/agentCapabilities';
+import {
+  buildAgentCapabilitiesCacheKey,
+  commitAgentCapabilities,
+  getAgentCapabilitiesGeneration,
+  getCachedAgentCapabilities,
+  isAgentCapabilitiesFresh,
+} from '@/session/agentCapabilitiesCache';
 import { coldStartRelayKey } from '@/session/mobileColdStartCache';
 import { automationsPresentationLocalizer } from './automationsLocalizer';
 import {
+  applyScheduleDesktopNotificationCapability,
   applyTimingPatchToSchedule,
   automationItemKey,
   type AutomationHostTarget,
@@ -1044,18 +1053,124 @@ export function useAutomationsData(focused: boolean) {
     [isCurrent, loadDeviceSchedules, makeTransport, openLink, setKeyBusy, updateDeviceSchedules],
   );
 
+  const resolveScheduleDesktopNotificationSupport = useCallback(
+    async (
+      deviceId: string,
+      payload: RemoteScheduleWriteInput,
+    ): Promise<boolean | undefined> => {
+      const toBuiltinAgent = (kind?: string): 'claude-code' | 'codex' | 'pi' | null => {
+        if (kind === 'claude-code' || kind === 'cc') return 'claude-code';
+        if (kind === 'codex') return 'codex';
+        if (kind === 'pi') return 'pi';
+        return null;
+      };
+      const preferred = toBuiltinAgent(payload.modelAgentKind) ?? toBuiltinAgent(payload.agentKind);
+      const builtins = ['claude-code', 'codex', 'pi'] as const;
+      const candidates = preferred
+        ? [preferred, ...builtins.filter((kind) => kind !== preferred)]
+        : [...builtins];
+      for (const agentKind of candidates) {
+        const cacheKey = buildAgentCapabilitiesCacheKey(deviceId, agentKind);
+        const cached = getCachedAgentCapabilities(cacheKey);
+        if (cached && isAgentCapabilitiesFresh(cacheKey)) {
+          return cached.supportsScheduleDesktopNotification;
+        }
+      }
+      const fatalCodes = new Set([
+        'DEVICE_OFFLINE',
+        'NOT_CONNECTED',
+        'TRANSPORT_CLOSED',
+        'SOCKET_CLOSED',
+        'PEER_RESET',
+        'ACCESS_REVOKED',
+        'REMOTE_DISABLED',
+        'LINK_NOT_OPEN',
+        'PERMISSION_DENIED',
+      ]);
+      const isFatalProbeError = (error: unknown): boolean => {
+        const directCode =
+          error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+            ? error.code
+            : null;
+        if (directCode && fatalCodes.has(directCode)) return true;
+        const message = error instanceof Error ? error.message : String(error ?? '');
+        const bracketed = /^\[([A-Z0-9_]+)\]/.exec(message.trim())?.[1];
+        return Boolean(bracketed && fatalCodes.has(bracketed));
+      };
+      const isNotRegisteredError = (error: unknown): boolean => {
+        const message = error instanceof Error ? error.message : String(error ?? '');
+        return /Agent '[^']+' is not registered/i.test(message);
+      };
+      const totalDeadline = Date.now() + 5_000;
+      const attemptGeneration = getAgentCapabilitiesGeneration(deviceId);
+      for (const agentKind of candidates) {
+        const remainingMs = totalDeadline - Date.now();
+        if (remainingMs <= 0) return undefined;
+        let expired = false;
+        let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+        const deadline = new Promise<undefined>((resolve) => {
+          deadlineTimer = setTimeout(() => {
+            expired = true;
+            resolve(undefined);
+          }, remainingMs);
+        });
+        try {
+          const probe = invoke<unknown>(deviceId, 'maker:get-capabilities', [agentKind], {
+            background: false,
+            requestTimeoutMs: Math.min(4_000, remainingMs),
+            preSend: () => {
+              if (expired || !isCurrent()) throw new Error('Capability probe is no longer needed');
+            },
+          });
+          const raw = await Promise.race([probe, deadline]);
+          if (expired || !isCurrent() || getAgentCapabilitiesGeneration(deviceId) !== attemptGeneration) {
+            return undefined;
+          }
+          const normalized = normalizeMobileAgentCapabilities(raw);
+          if (normalized) {
+            commitAgentCapabilities(deviceId, agentKind, attemptGeneration, normalized, raw);
+            return normalized.supportsScheduleDesktopNotification;
+          }
+          return undefined;
+        } catch (error) {
+          if (!isCurrent()) return undefined;
+          if (isFatalProbeError(error)) throw error;
+          if (isNotRegisteredError(error)) continue;
+          return undefined;
+        } finally {
+          clearTimeout(deadlineTimer);
+        }
+      }
+      return undefined;
+    },
+    [invoke, isCurrent],
+  );
+
   const createAutomation = useCallback(
     async (deviceId: string, payload: RemoteScheduleWriteInput): Promise<void> => {
       await openLink(deviceId);
       if (!isCurrent()) return;
       const maker = makeTransport(deviceId);
-      const created = await maker.schedule.create(payload);
+      const supportsDesktopNotify = payload.notify?.desktop
+        ? await resolveScheduleDesktopNotificationSupport(deviceId, payload)
+        : undefined;
+      if (!isCurrent()) return;
+      const created = await maker.schedule.create(
+        applyScheduleDesktopNotificationCapability(payload, supportsDesktopNotify),
+      );
       if (isCurrent()) {
         cacheFullSchedule(deviceId, created, { updateList: true });
         void loadDeviceSchedules(deviceId, { silent: true });
       }
     },
-    [cacheFullSchedule, isCurrent, loadDeviceSchedules, makeTransport, openLink],
+    [
+      cacheFullSchedule,
+      isCurrent,
+      loadDeviceSchedules,
+      makeTransport,
+      openLink,
+      resolveScheduleDesktopNotificationSupport,
+    ],
   );
 
   const updateAutomation = useCallback(
@@ -1063,13 +1178,27 @@ export function useAutomationsData(focused: boolean) {
       await openLink(deviceId);
       if (!isCurrent()) return;
       const maker = makeTransport(deviceId);
-      const updated = await maker.schedule.update(scheduleId, payload);
+      const supportsDesktopNotify = payload.notify?.desktop
+        ? await resolveScheduleDesktopNotificationSupport(deviceId, payload)
+        : undefined;
+      if (!isCurrent()) return;
+      const updated = await maker.schedule.update(
+        scheduleId,
+        applyScheduleDesktopNotificationCapability(payload, supportsDesktopNotify),
+      );
       if (isCurrent()) {
         cacheFullSchedule(deviceId, updated, { updateList: true });
         void loadDeviceSchedules(deviceId, { silent: true });
       }
     },
-    [cacheFullSchedule, isCurrent, loadDeviceSchedules, makeTransport, openLink],
+    [
+      cacheFullSchedule,
+      isCurrent,
+      loadDeviceSchedules,
+      makeTransport,
+      openLink,
+      resolveScheduleDesktopNotificationSupport,
+    ],
   );
 
   const markRunRead = useCallback(

@@ -4,6 +4,8 @@ export class HistoryPageBudget {
 
   get full(): boolean { return this.bytes >= 64 * 1024; }
 
+  get remaining(): number { return Math.max(0, 64 * 1024 - this.bytes); }
+
   tryAdd(item: unknown): boolean {
     const size = Buffer.byteLength(JSON.stringify(item), 'utf8') + (this.count ? 1 : 0);
     if (this.count > 0 && this.bytes + size > 64 * 1024) return false;

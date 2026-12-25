@@ -16,6 +16,7 @@ import {
   ChevronsUpDown,
   X,
 } from 'lucide-react-native';
+import { resolveSystemTimezone } from '@cindy/maker-shared/schedule-form';
 import type {
   RemoteSchedule,
   RemoteScheduleWriteInput,
@@ -410,13 +411,13 @@ export function AutomationFormSheet({
     }));
   }, [activeIntervalMinutes, t]);
 
+  const activeTimezone = draft.timezone.trim() || resolveSystemTimezone();
   const timezoneOptions = useMemo<DropdownOption[]>(() => {
-    const current = draft.timezone.trim();
-    const list = current && !COMMON_TIMEZONES.includes(current)
-      ? [current, ...COMMON_TIMEZONES]
+    const list = !COMMON_TIMEZONES.includes(activeTimezone)
+      ? [activeTimezone, ...COMMON_TIMEZONES]
       : [...COMMON_TIMEZONES];
     return list.map((tz) => ({ value: tz, label: tz }));
-  }, [draft.timezone]);
+  }, [activeTimezone]);
 
   const showTimezonePicker =
     cadence.preset === 'daily' || cadence.preset === 'weekdays' || cadence.preset === 'custom';
@@ -724,8 +725,8 @@ export function AutomationFormSheet({
                   <View style={styles.divider} />
                   <FormDropdownRow
                     label={t('automations.form.timezone')}
-                    valueLabel={draft.timezone || 'Asia/Shanghai'}
-                    value={draft.timezone || 'Asia/Shanghai'}
+                    valueLabel={activeTimezone}
+                    value={activeTimezone}
                     options={timezoneOptions}
                     disabled={saving}
                     onSelect={(timezone) => setDraft((prev) => ({ ...prev, timezone }))}
@@ -824,53 +825,55 @@ export function AutomationFormSheet({
             </View>
           ) : null}
 
-          <View style={styles.section}>
-            <Text style={styles.sectionLabel}>{t('automations.form.options')}</Text>
-            <View style={styles.card}>
-              <Pressable
-                accessibilityRole="switch"
-                accessibilityState={{ checked: draft.persistentSession, disabled: saving }}
-                disabled={saving}
-                onPress={() =>
-                  setDraft((prev) => ({ ...prev, persistentSession: !prev.persistentSession }))
-                }
-                style={({ pressed }) => [styles.switchRow, pressed && !saving && styles.pressed]}
-              >
-                <Text style={styles.switchLabel}>{t('automations.form.persistentSession')}</Text>
-                <CompactFormSwitch
-                  accessibilityLabel={t('automations.form.persistentSession')}
+          {!isScriptMode ? (
+            <View style={styles.section}>
+              <Text style={styles.sectionLabel}>{t('automations.form.options')}</Text>
+              <View style={styles.card}>
+                <Pressable
+                  accessibilityRole="switch"
+                  accessibilityState={{ checked: draft.persistentSession, disabled: saving }}
                   disabled={saving}
-                  value={draft.persistentSession}
-                  onValueChange={(persistentSession) =>
-                    setDraft((prev) => ({ ...prev, persistentSession }))
+                  onPress={() =>
+                    setDraft((prev) => ({ ...prev, persistentSession: !prev.persistentSession }))
                   }
-                  testID="automations.form.persistent"
-                />
-              </Pressable>
-              <View style={styles.divider} />
-              <Pressable
-                accessibilityRole="switch"
-                accessibilityState={{ checked: draft.silentWhenIdle, disabled: saving }}
-                disabled={saving}
-                onPress={() =>
-                  setDraft((prev) => ({ ...prev, silentWhenIdle: !prev.silentWhenIdle }))
-                }
-                style={({ pressed }) => [styles.switchRow, pressed && !saving && styles.pressed]}
-              >
-                <Text style={styles.switchLabel}>{t('automations.form.silentWhenIdle')}</Text>
-                <CompactFormSwitch
-                  accessibilityLabel={t('automations.form.silentWhenIdle')}
+                  style={({ pressed }) => [styles.switchRow, pressed && !saving && styles.pressed]}
+                >
+                  <Text style={styles.switchLabel}>{t('automations.form.persistentSession')}</Text>
+                  <CompactFormSwitch
+                    accessibilityLabel={t('automations.form.persistentSession')}
+                    disabled={saving}
+                    value={draft.persistentSession}
+                    onValueChange={(persistentSession) =>
+                      setDraft((prev) => ({ ...prev, persistentSession }))
+                    }
+                    testID="automations.form.persistent"
+                  />
+                </Pressable>
+                <View style={styles.divider} />
+                <Pressable
+                  accessibilityRole="switch"
+                  accessibilityState={{ checked: draft.silentWhenIdle, disabled: saving }}
                   disabled={saving}
-                  value={draft.silentWhenIdle}
-                  onValueChange={(silentWhenIdle) =>
-                    setDraft((prev) => ({ ...prev, silentWhenIdle }))
+                  onPress={() =>
+                    setDraft((prev) => ({ ...prev, silentWhenIdle: !prev.silentWhenIdle }))
                   }
-                  testID="automations.form.silentWhenIdle"
-                />
-              </Pressable>
+                  style={({ pressed }) => [styles.switchRow, pressed && !saving && styles.pressed]}
+                >
+                  <Text style={styles.switchLabel}>{t('automations.form.silentWhenIdle')}</Text>
+                  <CompactFormSwitch
+                    accessibilityLabel={t('automations.form.silentWhenIdle')}
+                    disabled={saving}
+                    value={draft.silentWhenIdle}
+                    onValueChange={(silentWhenIdle) =>
+                      setDraft((prev) => ({ ...prev, silentWhenIdle }))
+                    }
+                    testID="automations.form.silentWhenIdle"
+                  />
+                </Pressable>
+              </View>
+              <Text style={styles.sectionFooter}>{t('automations.form.optionsHint')}</Text>
             </View>
-            <Text style={styles.sectionFooter}>{t('automations.form.optionsHint')}</Text>
-          </View>
+          ) : null}
         </View>
       </SheetSurface>
     </SheetModal>
