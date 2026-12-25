@@ -826,6 +826,23 @@ function flattenResponseHeaders(raw: IncomingMessage['headers']): Record<string,
   return out;
 }
 
+const HOP_BY_HOP_REQUEST_HEADERS = new Set(['connection', 'keep-alive', 'transfer-encoding']);
+
+function mergeHeadersCaseInsensitive(
+  base: Readonly<Record<string, string>>,
+  overrides: Readonly<Record<string, string>>,
+): Record<string, string> {
+  const merged: Record<string, string> = { ...base };
+  for (const [key, value] of Object.entries(overrides)) {
+    const lower = key.toLowerCase();
+    for (const existingKey of Object.keys(merged)) {
+      if (existingKey.toLowerCase() === lower) delete merged[existingKey];
+    }
+    merged[key] = value;
+  }
+  return merged;
+}
+
 function extractBodyModel(body: Buffer): string {
   try {
     const parsed: unknown = JSON.parse(body.toString('utf8'));
@@ -926,12 +943,20 @@ function forward(
     return;
   }
   const actualTarget = overrideTarget ?? target;
-  let actualHeaders = headerOverride ? { ...headers, ...headerOverride } : headers;
+  let actualHeaders = headerOverride
+    ? mergeHeadersCaseInsensitive(headers, headerOverride)
+    : headers;
   if (headerDelete && headerDelete.length > 0) {
     if (actualHeaders === headers) actualHeaders = { ...headers };
     const toDelete = new Set(headerDelete.map((h) => h.toLowerCase()));
     for (const key of Object.keys(actualHeaders)) {
       if (toDelete.has(key.toLowerCase())) delete actualHeaders[key];
+    }
+  }
+  for (const key of Object.keys(actualHeaders)) {
+    if (HOP_BY_HOP_REQUEST_HEADERS.has(key.toLowerCase())) {
+      if (actualHeaders === headers) actualHeaders = { ...headers };
+      delete actualHeaders[key];
     }
   }
   const reqFn = actualTarget.protocol === 'https:' ? httpsRequest : httpRequest;
@@ -976,11 +1001,10 @@ function forward(
     port: actualTarget.port,
     method,
     path: upstreamPath,
-    headers: {
-      ...actualHeaders,
+    headers: mergeHeadersCaseInsensitive(actualHeaders, {
       host: formatHostHeader(actualTarget.hostname, actualTarget.port, actualTarget.protocol),
       'content-length': String(bodyBytes),
-    },
+    }),
     timeout: UPSTREAM_SOCKET_TIMEOUT_MS,
     autoSelectFamilyAttemptTimeout: UPSTREAM_CONNECT_ATTEMPT_TIMEOUT_MS,
   };
@@ -994,7 +1018,10 @@ function forward(
       upstreamOptions.port = outboundProxy.target.port;
       upstreamOptions.path = `http://${formatAuthority(actualTarget.hostname, actualTarget.port)}${upstreamPath}`;
       if (outboundProxy.target.authHeader) {
-        (upstreamOptions.headers as Record<string, string>)['proxy-authorization'] = outboundProxy.target.authHeader;
+        upstreamOptions.headers = mergeHeadersCaseInsensitive(
+          upstreamOptions.headers as Record<string, string>,
+          { 'proxy-authorization': outboundProxy.target.authHeader },
+        );
       }
     }
   }
@@ -3272,7 +3299,10 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         );
         transformed = rewritten.body;
         if (rewritten.contentType) {
-          route.headerOverride = { ...route.headerOverride, 'content-type': rewritten.contentType };
+          route.headerOverride = mergeHeadersCaseInsensitive(
+            route.headerOverride ?? {},
+            { 'content-type': rewritten.contentType },
+          );
         }
       }
     } catch (err) {
@@ -3433,6 +3463,13 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       return true;
     };
 
+    const effectiveHeaderOverride = requestGuard
+      ? mergeHeadersCaseInsensitive(route.headerOverride ?? {}, { 'accept-encoding': 'identity' })
+      : route.headerOverride;
+    const effectiveHeaderDelete = requestGuard && route.headerDelete
+      ? route.headerDelete.filter((name) => name.toLowerCase() !== 'accept-encoding')
+      : route.headerDelete;
+
     if (kind === 'simple') {
       forward(
         route.target,
@@ -3446,8 +3483,8 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
         reqId,
         true,
         route.overrideTarget,
-        route.headerOverride,
-        route.headerDelete,
+        effectiveHeaderOverride,
+        effectiveHeaderDelete,
         opts.responseObserver,
         opts.transformResponse,
         opts.rewriteErrorResponse,
@@ -3544,8 +3581,8 @@ export async function createAnthropicCompatProxy(opts: ProxyOptions): Promise<Pr
       reqId,
       true,
       route.overrideTarget,
-      route.headerOverride,
-      route.headerDelete,
+      effectiveHeaderOverride,
+      effectiveHeaderDelete,
       ctx => {
         void replayStore.release();
         return opts.responseObserver?.(ctx) ?? null;
