@@ -15,6 +15,7 @@ import { useOrcaTeamEnableRun } from '../OrcaTeamEnableDialog';
 import { dispatchDeferredUiAssignment } from '../deferredUiAssignment';
 import type { OrcaMemberCreationResult } from '../orcaMemberCreation';
 import { orcaTeamEnableRuns, type TeamEnableMember } from '../orcaTeamEnableRun';
+import { registerLeadWorkerCreationDialog } from '../orcaLeadTeamEditor';
 import type { WorkerTeamDraft } from '../workerTeamDraft';
 
 vi.mock('@/components/chat/MarkdownRenderer', () => ({ MarkdownRenderer: () => null }));
@@ -501,4 +502,62 @@ it('shows each member provider with its route or remote badge in the creation ca
   expect(routed.querySelector('[data-remote-source-mark]')).toBeNull();
   const remote = within(remoteRow!).getByRole('img', { name: 'Codex' });
   expect(remote.querySelector('[data-remote-source-mark] [data-model-icon="openai"]')).toBeTruthy();
+});
+
+it('opens the unified team editor from a settled card and falls back to progress when it cannot', async () => {
+  const lead = 'settled-card-lead';
+  const run = orcaTeamEnableRuns.start({
+    translate: key => key,
+    leadSessionId: lead, members: [members[2]!],
+    enableFirst: async () => created(lead, 1, true),
+    append: vi.fn(), readActiveTeamState: async () => noTeam,
+  }, draft, undefined, {})!;
+  await run.queue.start();
+  render(<LeadTimeline sessionId={lead} />);
+  const viewTeam = () => screen.getByRole('button', { name: '查看团队' });
+
+  fireEvent.click(viewTeam());
+  expect(orcaTeamEnableRuns.getSnapshot().viewing).toEqual({ run, viewId });
+  await act(async () => orcaTeamEnableRuns.complete(run, viewId));
+
+  const editTeam = vi.fn<() => Promise<boolean>>().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+  let unregister = () => {};
+  act(() => { unregister = registerLeadWorkerCreationDialog(lead, null, editTeam); });
+  await act(async () => fireEvent.click(viewTeam()));
+  expect(editTeam).toHaveBeenLastCalledWith('team', undefined, undefined, ['worker-1']);
+  expect(orcaTeamEnableRuns.getSnapshot().viewing).toBeNull();
+
+  await act(async () => fireEvent.click(viewTeam()));
+  expect(editTeam).toHaveBeenCalledTimes(2);
+  expect(orcaTeamEnableRuns.getSnapshot().viewing).toEqual({ run, viewId });
+  await act(async () => orcaTeamEnableRuns.complete(run, viewId));
+
+  act(() => unregister());
+  fireEvent.click(viewTeam());
+  expect(editTeam).toHaveBeenCalledTimes(2);
+  expect(orcaTeamEnableRuns.getSnapshot().viewing).toEqual({ run, viewId });
+  await act(async () => orcaTeamEnableRuns.complete(run, viewId));
+});
+
+it.each([
+  ['a failed member', { status: 'not-created', leadSessionId: 'unsettled-card-lead', error: { code: 'OTHER', cause: new Error('Prepare failed') } }],
+  ['an unconfirmed first task', created('unsettled-card-lead', 1, false)],
+] as const)('keeps the progress snapshot for %s even when the team editor is ready', async (_case, result) => {
+  const lead = 'unsettled-card-lead';
+  const run = orcaTeamEnableRuns.start({
+    translate: key => key,
+    leadSessionId: lead, members: [members[0]!],
+    enableFirst: async () => result,
+    append: vi.fn(), readActiveTeamState: async () => noTeam,
+  }, draft, undefined, {})!;
+  await run.queue.start();
+  const editTeam = vi.fn(async () => true);
+  const unregister = registerLeadWorkerCreationDialog(lead, null, editTeam);
+  render(<LeadTimeline sessionId={lead} />);
+
+  fireEvent.click(screen.getByRole('button', { name: '查看团队' }));
+  expect(editTeam).not.toHaveBeenCalled();
+  expect(orcaTeamEnableRuns.getSnapshot().viewing).toEqual({ run, viewId });
+  orcaTeamEnableRuns.background(viewId);
+  unregister();
 });
