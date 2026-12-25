@@ -1326,6 +1326,10 @@ test('mid-await revocation, owner boundary, pause, and close fail closed across 
       async sessionStatus() { return []; },
     },
     companions: {
+      async model(companionId, assertAuthorized) {
+        assertAuthorized();
+        return { agentKind: 'cc', providerId: 'anthropic', model: `model-${companionId}`, effort: 'medium', fastMode: false };
+      },
       async list() { return []; },
       async avatar() { return { src: null, fallback: 'A' }; },
       async reply() { return null; },
@@ -1355,6 +1359,14 @@ test('mid-await revocation, owner boundary, pause, and close fail closed across 
 
   const queries = createHostPluginPipeQueryCore(ports);
   t.after(() => queries.close());
+
+  const modelRes = await queries.handleCompanionsRequest('p1', { type: 'companions-request', kind: 'model', companionId: 'bot-alpha' }, ctx);
+  assert.deepEqual(modelRes, {
+    ok: true,
+    data: {
+      route: { agentKind: 'cc', providerId: 'anthropic', model: 'model-bot-alpha', effort: 'medium', fastMode: false },
+    },
+  });
 
   const pendingObserve = queries.handleObserveRequest('p1', { type: 'observe-request', kind: 'project-tasks', project: '/p' }, ctx);
   await observeEntered;
