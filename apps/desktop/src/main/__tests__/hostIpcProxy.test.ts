@@ -21,6 +21,7 @@ import { isUnknownRunNowOutcome } from '../../renderer/features/scheduler/lib/ru
 import { admitBillingMainWindowFrame } from '../billing/admission';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer';
 import { markAppContentWindow } from '../windowFocusClassifier';
+import { isProviderShareHostProxyChannel } from '../host-window-adapters/providerShareHostProxyCore';
 
 const ENTRY = findHostIpcEntry('maker:side-chat:list:v1')!;
 const FINGERPRINT = hostIpcFingerprint(ENTRY);
@@ -473,6 +474,7 @@ describe('host IPC proxy', () => {
       let owner = { dataOwnerId: 'owner-1', ownerGeneration: 1 };
       let pending = false;
       const deps = { ...pluginDelivery, isOwnerLocationChooser: () => false, isAppSessionBoundaryPending: () => false,
+        providerShare: { handles: isProviderShareHostProxyChannel },
         authManager: { getAuthState: () => ({ ownerBoundaryPending: pending }) }, projectWindowOwnerStamp: () => owner,
         ipcProxy: { invoke: async (...args: Parameters<typeof client.invoke>) => {
           const result = await client.invoke(...args);

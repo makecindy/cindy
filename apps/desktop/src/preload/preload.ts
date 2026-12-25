@@ -174,6 +174,8 @@ import {
   type MenubarState,
 } from '../shared/menubarQuota';
 import {
+  AWAY_GUARD_CHOOSE_CUSTOM_IMAGE_CHANNEL,
+  AWAY_GUARD_CLEAR_CUSTOM_IMAGE_CHANNEL,
   AWAY_GUARD_GET_STATE_CHANNEL,
   AWAY_GUARD_PREVIEW_CHANNEL,
   AWAY_GUARD_SET_APPEARANCE_CHANNEL,
@@ -1132,6 +1134,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
     answerConfirmation: (requestId: string, confirmed: boolean): Promise<boolean> =>
       ipcRenderer.invoke('local-agent:confirmation:answer', requestId, confirmed),
+    notifyConfirmationReady: (ready: boolean): void => {
+      ipcRenderer.send('local-agent:confirmation:ready', ready);
+    },
     developerConnection: (): Promise<import('../shared/localAgent').LocalAgentDeveloperConnection | null> => ipcRenderer.invoke('local-agent:developer-connection'),
     connections: (): Promise<import('../shared/localAgent').LocalAgentConnection[]> => ipcRenderer.invoke('local-agent:connections'),
     setCreateVisibleSessions: (connectionId: string, enabled: boolean): Promise<boolean> => ipcRenderer.invoke('local-agent:set-create-visible-sessions', connectionId, enabled),
@@ -2051,6 +2056,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke(AWAY_GUARD_SET_DELAY_CHANNEL, delaySeconds),
     setAwayGuardAppearance: (appearance: AwayGuardAppearance): Promise<AwayGuardState> =>
       ipcRenderer.invoke(AWAY_GUARD_SET_APPEARANCE_CHANNEL, appearance),
+    chooseAwayGuardCustomImage: (): Promise<AwayGuardState> =>
+      ipcRenderer.invoke(AWAY_GUARD_CHOOSE_CUSTOM_IMAGE_CHANNEL),
+    clearAwayGuardCustomImage: (): Promise<AwayGuardState> =>
+      ipcRenderer.invoke(AWAY_GUARD_CLEAR_CUSTOM_IMAGE_CHANNEL),
     previewAwayGuard: (): Promise<AwayGuardPreviewResult> => ipcRenderer.invoke(AWAY_GUARD_PREVIEW_CHANNEL),
     setSwallowActivationClick: (enabled: boolean): Promise<{ ok: true }> =>
       ipcRenderer.invoke(WINDOW_BEHAVIOR_SET_SWALLOW_ACTIVATION_CLICK_CHANNEL, enabled),

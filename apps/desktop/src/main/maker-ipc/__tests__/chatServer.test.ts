@@ -9539,6 +9539,35 @@ describe('Chat Server result delivery and refresh', () => {
       expect(detail.ok && detail.group.readSequence).toBe('2');
     });
 
+    it('clears a thread mention from the group list after marking it read with a warm history cache', async () => {
+      let mentionReadIds: string[] = [];
+      let savedHistory: ChatHistoryState | undefined;
+      deps.chatHistoryStore = () => ({
+        read: async () => savedHistory ? structuredClone(savedHistory) : undefined,
+        write: async (_room, state) => { savedHistory = state ? structuredClone(state) : undefined; },
+      });
+      const mention = msg('70000000-0000-4000-8000-0000000000ab', 4, aliceId, { threadRootId: rootId, mentions: [selfId] });
+      fixture.handle.mockImplementation(async (route, method, body) => {
+        if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { personalMask: 1 } } };
+        if (route === '/conversations?limit=100') return { body: [room(roomId)] };
+        if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [mention, root], cursor: '4',
+          reads: [{ thread_key: 'main', read_seq: '4' }, { thread_key: rootId, read_seq: '1' }], mentionReadIds } };
+        if (route.startsWith('/changes?')) return { body: { cursor: new URLSearchParams(route.split('?')[1]).get('after'), changes: [], hasMore: false } };
+        if (route === `/conversations/${roomId}/mentions/read` && method === 'POST') {
+          mentionReadIds = [...(body as { messageIds: string[] }).messageIds];
+          return { body: {} };
+        }
+        if (route.startsWith(`/conversations/${roomId}/mentions?`)) return { body: { messages: [], hasMore: false } };
+        return threadResponse(route, method, body);
+      });
+      const opened = await service.getGroup(roomId);
+      expect(opened.ok && opened.group.serverUnread).toEqual({ count: 1, mentioned: true });
+      expect(await service.chatServer!.mentions!({ groupId: roomId, readIds: [mention.id], operationId: 'op-12345678' })).toMatchObject({ ok: true });
+      await vi.advanceTimersByTimeAsync(200);
+      const listed = await service.listGroups();
+      expect(listed.ok && listed.groups.find(group => group.id === roomId)?.serverUnread).toEqual({ count: 0, mentioned: false });
+    });
+
     it('applies optimistic main read immediately on transient failure and replays with same operationId on recovery', async () => {
       let serverReadSeq = '2';
       let readFailing = true;

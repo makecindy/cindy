@@ -287,6 +287,7 @@ interface AgentIslandUserPromptDebugMeta {
   clientId?: string;
   notifiedAt?: number;
   replacesCurrentTurn?: boolean;
+  origin?: AgentEvent['turnOrigin'];
 }
 
 export interface AgentIslandServiceDeps {
@@ -1430,7 +1431,7 @@ export class AgentIslandService {
       hydrated.sessionId,
       hasAgentIslandSessionAttention(this.state, hydrated.sessionId),
     );
-    const changed = applyAgentIslandUserPrompt(this.state, hydrated, prompt, receivedAt);
+    const changed = applyAgentIslandUserPrompt(this.state, hydrated, prompt, receivedAt, debugMeta.origin);
     if (!changed) {
       if (rollbackKey) this.userPromptRollbackTokens.delete(rollbackKey);
       if (wasStopped) {
