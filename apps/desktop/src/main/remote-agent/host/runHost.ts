@@ -2008,6 +2008,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       if (file.up > segments.length - 1) continue;
       let dir = shadowDir;
       for (let level = 0; level < file.up; level += 1) dir = path.dirname(dir);
+      if (payload.virtualWorkspace && path.resolve(dir) === resolvedWorkspaceRoot) continue;
       if (!inside(dir, mirrorRoot)) continue;
       await writeNew(path.join(dir, file.name), instructionBytes(projectBytes(Buffer.from(file.data, 'base64')), dir));
     }
@@ -2045,7 +2046,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       const base = file.base === 'workspace' ? shadowDir : sessionRoot;
       const target = path.resolve(base, ...file.path.split('/'));
       const allowed = file.base === 'workspace'
-        ? inside(target, mirrorRoot)
+        ? payload.virtualWorkspace ? inside(target, virtualParent) : inside(target, mirrorRoot)
         : inside(target, sessionRoot) && target !== mirrorRoot && !inside(target, mirrorRoot);
       if (!allowed) continue;
       await writeNew(target, markdownBytes(projectBytes(Buffer.from(file.data, 'base64')), target));
