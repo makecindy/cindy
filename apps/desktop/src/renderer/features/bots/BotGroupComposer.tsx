@@ -56,7 +56,7 @@ import {
 import {
   BOT_GROUP_ATTACHMENTS_MAX,
   BOT_GROUP_MESSAGE_MAX_CHARS,
-  BOT_GROUP_TOPIC_TITLE_MAX_CHARS,
+  limitBotGroupTopicTitleEdit,
   formatBotGroupSelectionQuotes,
   normalizeBotGroupTopicTitle,
   type BotGroupAttachment,
@@ -76,6 +76,7 @@ import {
 } from './botGroupSlowmode';
 import { BotGroupQuotePreview, BotGroupSelectionQuoteChips } from './BotGroupQuote';
 import { useBotGroupSelectionQuotes } from './botGroupSelectionQuotes';
+import { useTopicTitleInput } from './useTopicTitleInput';
 import {
   botGroupAttachmentSignature,
   botGroupAttachmentPreview,
@@ -283,11 +284,15 @@ export function BotGroupComposer({
   const [division, setDivision] = useState(false);
   const divisionRef = useRef(division);
   divisionRef.current = division;
-  const [topicTitle, setTopicTitle] = useState(thread ? '' : savedDraft?.botGroupTopicTitle ?? '');
+  const [topicTitle, setTopicTitle] = useState(() => thread ? '' : limitBotGroupTopicTitleEdit(savedDraft?.botGroupTopicTitle ?? ''));
   const [topicComposerOpen, setTopicComposerOpen] = useState(false);
   const topicTitleRef = useRef(topicTitle);
   topicTitleRef.current = topicTitle;
   const topicTitleInputRef = useRef<HTMLInputElement>(null);
+  const titleInput = useTopicTitleInput(topicTitleInputRef, topicComposerOpen, topicTitle, next => {
+    topicTitleRef.current = next;
+    setTopicTitle(next);
+  });
   const savedEdit = thread ? undefined : savedDraft?.botGroupEdit;
   const groupAttemptRef = useRef<{ clientId: string; signature: string; enqueueOperationId?: string;
     editSource?: { groupId: string; clientId: string; revision: number } } | null>(
@@ -989,22 +994,17 @@ export function BotGroupComposer({
                 ref={topicTitleInputRef}
                 type="text"
                 data-testid="bot-group-topic-title-input"
-                value={topicTitle}
-                maxLength={BOT_GROUP_TOPIC_TITLE_MAX_CHARS}
+                {...titleInput}
                 disabled={disabled || sending}
                 placeholder={t('bots.groupChat.composer.topicTitlePlaceholder')}
                 aria-label={t('bots.groupChat.composer.topicTitleLabel')}
                 onKeyDown={event => {
-                  if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                  if (event.key === 'Enter' && !isComposingKey(event)) {
                     event.preventDefault();
                     textareaRef.current?.focus();
                   }
                 }}
-                onChange={event => {
-                  const next = event.currentTarget.value;
-                  topicTitleRef.current = next;
-                  setTopicTitle(next);
-                }}
+                onChange={event => titleInput.onChange(event.currentTarget.value)}
                 className="min-w-0 flex-1 bg-transparent text-15 font-medium text-[var(--text-primary)] placeholder:text-[var(--text-placeholder)] outline-none"
               />
               <button

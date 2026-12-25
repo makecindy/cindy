@@ -7,6 +7,7 @@ import { useHeldWhileBlockingPrompt } from '@/components/ui/blocking-prompt-hold
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
+import { useTopicTitleInput } from './useTopicTitleInput';
 
 export interface RenameTopicDialogProps {
   open: boolean;
@@ -29,6 +30,10 @@ export function RenameTopicDialog({
   const [touched, setTouched] = useState(false);
   const [saving, setSaving] = useState(false);
   const mountedRef = useRef(true);
+  const titleInput = useTopicTitleInput(inputRef, open, draft, next => {
+    setDraft(next);
+    setTouched(true);
+  });
 
   useEffect(() => {
     mountedRef.current = true;
@@ -112,16 +117,14 @@ export function RenameTopicDialog({
               <Input
                 id={inputId}
                 inputRef={inputRef}
-                value={draft}
+                {...titleInput}
                 disabled={saving}
-                maxLength={BOT_GROUP_TOPIC_TITLE_MAX_CHARS}
                 aria-label={t('bots.groupChat.timeline.renameTopicTitle')}
                 aria-invalid={emptyError || undefined}
                 placeholder={t('bots.groupChat.timeline.renameTopicPlaceholder')}
                 data-testid="bot-group-rename-topic-input"
-                onChange={(value) => {
-                  setDraft(value);
-                  if (!touched) setTouched(true);
+                onKeyDown={event => {
+                  if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault();
                 }}
               />
               <div className="flex min-h-4 items-center justify-between gap-2 text-12">

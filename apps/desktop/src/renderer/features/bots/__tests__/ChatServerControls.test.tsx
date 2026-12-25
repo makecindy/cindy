@@ -2167,6 +2167,12 @@ describe('chat interaction controls', () => {
 
       const input = await screen.findByTestId('bot-group-rename-topic-input') as HTMLInputElement;
       expect(input.value).toBe('合同草稿');
+      expect(input.hasAttribute('maxlength')).toBe(false);
+      const title = '🚀'.repeat(80);
+      fireEvent.change(input, { target: { value: title + 'x' } });
+      expect(input.value).toBe(title);
+      expect(screen.getByText('80/80')).toBeTruthy();
+      fireEvent.change(input, { target: { value: '合同草稿' } });
       const saveBtn = screen.getByTestId('bot-group-rename-topic-save') as HTMLButtonElement;
       expect(saveBtn.disabled).toBe(true);
 

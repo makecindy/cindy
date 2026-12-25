@@ -9199,6 +9199,34 @@ describe('Topic Mode interactive UI flows', () => {
       expect(h.chat.act).toHaveBeenCalledWith('renameTopic', { messageId: 'topic-root', title: '历史无标题补名' });
     });
 
+    it('edits a full Unicode title on Android without dropping the suffix or retaining a cancelled draft', async () => {
+      h.platform.OS = 'android';
+      h.chat.server = true;
+      const original = '🚀'.repeat(80);
+      await render(renameGroup({ title: original }), 'ready', 'topic-root', '');
+      const open = async () => {
+        await click('botGroup.thread.moreButton');
+        await click('botGroup.thread.more.renameTopic');
+      };
+      await open();
+      const input = () => h.inputs['botGroup.renameTopic.input'];
+      expect(input().maxLength).toBeUndefined();
+      await act(async () => { input().onChangeText('  a  b '); });
+      expect(input().value).toBe('  a  b ');
+      await click('botGroup.renameTopic.cancel');
+      await open();
+      expect(input().value).toBe(original);
+      await act(async () => {
+        input().onSelectionChange({ nativeEvent: { selection: { start: 80, end: 82 } } });
+        input().onChangeText('🚀'.repeat(40) + '中文' + '🚀'.repeat(39));
+      });
+      const expected = '🚀'.repeat(40) + '中' + '🚀'.repeat(39);
+      expect(input().value).toBe(expected);
+      expect(byId('botGroup.renameTopic.modal')?.textContent).toContain('80/80');
+      await click('botGroup.renameTopic.save');
+      expect(h.chat.act).toHaveBeenCalledWith('renameTopic', { messageId: 'topic-root', title: expected });
+    });
+
     it('hides the thread detail more menu and long-press rename option when unauthorized', async () => {
       h.chat.server = true;
       await render(renameGroup({ canRename: false, title: null }), 'ready', 'topic-root', '');
@@ -9498,6 +9526,7 @@ describe('group composer send with pending edits', () => {
 
 describe('group composer sends a single current topic snapshot', () => {
   it.each([
+    { edit: 'paste beyond 80 code points', title: '🚀'.repeat(81), body: 'Updated body', expectedTitle: '🚀'.repeat(80), expectedId: 'uuid-2' },
     { edit: 'change title and body', title: '  Replacement\n title  ', body: 'Replacement body', expectedTitle: 'Replacement title', expectedId: 'uuid-2' },
     { edit: 'clear title and change body', title: '', body: 'Replacement body', expectedTitle: undefined, expectedId: 'uuid-2' },
     { edit: 'change only title', title: 'Replacement title', body: 'Original topic body', expectedTitle: 'Replacement title', expectedId: 'uuid-2' },
@@ -9511,6 +9540,7 @@ describe('group composer sends a single current topic snapshot', () => {
     }), 'ready', undefined, '');
     await click('botGroup.composer.newTopic');
     const titleInput = 'botGroup.composer.titleInput';
+    expect(h.inputs[titleInput].maxLength).toBeUndefined();
     await act(async () => {
       h.inputs[titleInput].onChangeText('Original topic title');
       h.row.onChangeText('Original topic body');

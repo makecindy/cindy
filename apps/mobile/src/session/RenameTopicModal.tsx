@@ -8,6 +8,7 @@ import { MainWindowActionGroup } from '@/components/MobilePrimitives';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { useNativeSheetPresentation } from './nativeModalPresentation';
+import { useTopicTitleInput } from './useTopicTitleInput';
 
 export function RenameTopicModal({
   initialTitle,
@@ -27,6 +28,10 @@ export function RenameTopicModal({
   const { t } = useTranslation();
   const [draft, setDraft] = useState(initialTitle ?? '');
   const [touched, setTouched] = useState(false);
+  const titleInput = useTopicTitleInput(draft, next => {
+    setDraft(next);
+    setTouched(true);
+  });
 
   useEffect(() => {
     if (!visible) return;
@@ -83,11 +88,7 @@ export function RenameTopicModal({
               <TextInput
                 autoFocus
                 editable={!saving}
-                maxLength={BOT_GROUP_TOPIC_TITLE_MAX_CHARS}
-                onChangeText={(value) => {
-                  setDraft(value);
-                  if (!touched) setTouched(true);
-                }}
+                {...titleInput}
                 onSubmitEditing={submit}
                 placeholder={t('groupChat.thread.renameTopicPlaceholder')}
                 placeholderTextColor={colors.textPlaceholder}
@@ -95,7 +96,6 @@ export function RenameTopicModal({
                 selectTextOnFocus
                 style={styles.input}
                 testID="botGroup.renameTopic.input"
-                value={draft}
               />
               <View style={styles.metaRow}>
                 <Text style={styles.errorText} testID="botGroup.renameTopic.error">

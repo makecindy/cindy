@@ -69,6 +69,14 @@ export default {
       assert.equal(await save.isDisabled(), true);
       await dialog.getByText(await ui.t('bots.groupChat.timeline.renameTopicEmpty'), { exact: true }).waitFor();
       await ui.capture('dialog-empty-error');
+      const rockets = '🚀'.repeat(80);
+      await input.fill(rockets);
+      await input.press('Home');
+      await input.press('Shift+ArrowRight');
+      await page.keyboard.insertText('中文');
+      assert.equal(await input.inputValue(), '中' + '🚀'.repeat(79));
+      await dialog.getByText('80/80', { exact: true }).waitFor();
+      await ui.capture('dialog-title-limit');
       await input.fill('2026-Q4 华东区正式采购合同');
       assert.equal(await save.isDisabled(), false);
       await ui.capture('dialog-ready');

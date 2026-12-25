@@ -1784,6 +1784,27 @@ export function readGroupRepository(value: unknown): GroupRepository | null {
   return null;
 }
 
+export function limitBotGroupTopicTitleEdit(value: string, previous = '', unchangedSuffix?: string): string {
+  const text = value.replace(/[\uD800-\uDFFF]/gu, '');
+  const limit = BOT_GROUP_TOPIC_TITLE_MAX_CHARS;
+  if (text.length <= limit) return text;
+  const head = Array.from(text.slice(0, limit * 2));
+  if (head.length <= limit && text.length <= limit * 2) return text;
+
+  let suffix = unchangedSuffix;
+  if (suffix === undefined || !previous.endsWith(suffix) || !text.endsWith(suffix) || /^[\uDC00-\uDFFF]/.test(suffix)) {
+    const before = Array.from(previous);
+    const tail = Array.from(text.slice(-limit * 2));
+    let start = 0;
+    while (start < before.length && before[start] === head[start]) start++;
+    let kept = 0;
+    while (kept < before.length - start && before.at(-kept - 1) === tail.at(-kept - 1)) kept++;
+    suffix = before.slice(before.length - kept).join('');
+  }
+  const remaining = limit - Array.from(suffix).length;
+  return remaining < 0 ? head.slice(0, limit).join('') : head.slice(0, remaining).join('') + suffix;
+}
+
 export function normalizeBotGroupTopicTitle(raw: string | null | undefined): string | null {
   if (typeof raw !== 'string') return null;
   const collapsed = raw.replace(/\s+/g, ' ').trim();

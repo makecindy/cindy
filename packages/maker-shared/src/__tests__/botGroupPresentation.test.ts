@@ -60,7 +60,7 @@ import {
   ambiguousBotGroupMentionLabels, BOT_GROUP_BROADCAST_MENTION_LABELS, resolveBotGroupMentions,
   splitBotGroupRelaySteps, stripLeadingBotGroupMentions,
 } from '../botGroupMentions.js';
-import { activeBotGroupSlowmodeSeconds, botGroupDeletedThreadRootIds, botGroupMessageHeadline, botGroupThreadMentionReads, botGroupThreadMutationSignature, botGroupThreadReadSignature, buildBotGroupChatModeChangeCard, canDeleteBotGroupMessage, canLockBotGroupTopic, canPostNewBotGroupTopic, canRenameBotGroupTopic, chatGroupTalkRouteKey, computeBotGroupSlowmodeCooldownMs, groupLaneOfRouteKey, isBotGroupSlowmodeExempt, isBotGroupThreadShareAllowed, isChatOnlyGroupLane, mergeBotGroupLiveThreadOverlay, mergeBotGroupServerThreadHeadPage, normalizeBotGroupSlowmodeSeconds, normalizeBotGroupTopicTitle, readBotGroupChatModeChangeEvent, resolveBotGroupEffectiveThreadRootId, resolveBotGroupTimelineEntryModes, BOT_GROUP_RUNTIME_FAILURE_CODES, BOT_GROUP_SLOWMODE_MAX_SECONDS, BOT_GROUP_TOPIC_TITLE_MAX_CHARS, readBotGroupExecutionFailure, type BotGroupErrorCode, type BotGroupExecutionFailureView, type BotGroupMemberView, type BotGroupMessageView, type BotGroupNoticeCode, type BotGroupOpenPlanSummary, type BotGroupPlanStepStatus, type BotGroupPlanView, type BotGroupSummary, type BotGroupThreadSummary } from '../botGroupChat.js';
+import { activeBotGroupSlowmodeSeconds, botGroupDeletedThreadRootIds, botGroupMessageHeadline, botGroupThreadMentionReads, botGroupThreadMutationSignature, botGroupThreadReadSignature, buildBotGroupChatModeChangeCard, canDeleteBotGroupMessage, canLockBotGroupTopic, canPostNewBotGroupTopic, canRenameBotGroupTopic, chatGroupTalkRouteKey, computeBotGroupSlowmodeCooldownMs, groupLaneOfRouteKey, isBotGroupSlowmodeExempt, isBotGroupThreadShareAllowed, isChatOnlyGroupLane, limitBotGroupTopicTitleEdit, mergeBotGroupLiveThreadOverlay, mergeBotGroupServerThreadHeadPage, normalizeBotGroupSlowmodeSeconds, normalizeBotGroupTopicTitle, readBotGroupChatModeChangeEvent, resolveBotGroupEffectiveThreadRootId, resolveBotGroupTimelineEntryModes, BOT_GROUP_RUNTIME_FAILURE_CODES, BOT_GROUP_SLOWMODE_MAX_SECONDS, BOT_GROUP_TOPIC_TITLE_MAX_CHARS, readBotGroupExecutionFailure, type BotGroupErrorCode, type BotGroupExecutionFailureView, type BotGroupMemberView, type BotGroupMessageView, type BotGroupNoticeCode, type BotGroupOpenPlanSummary, type BotGroupPlanStepStatus, type BotGroupPlanView, type BotGroupSummary, type BotGroupThreadSummary } from '../botGroupChat.js';
 
 it('keeps plugin IM permissions in the policy used by the inline database worker', () => {
   const { effectiveBotLanePermissionMode } = createBotLanePermissionPolicy();
@@ -1506,6 +1506,24 @@ it('groups only viewer-relevant runtime failures onto live source messages', () 
 });
 
 describe('topic mode pure rules and permissions', () => {
+  it('limits edits by code point before normalizing whitespace for submission', () => {
+    const title = '🚀'.repeat(80);
+    expect(limitBotGroupTopicTitleEdit(title + '界')).toBe(title);
+    expect(limitBotGroupTopicTitleEdit('  a  b ')).toBe('  a  b ');
+    expect(limitBotGroupTopicTitleEdit('界'.repeat(79) + '🚀x')).toBe('界'.repeat(79) + '🚀');
+    expect(limitBotGroupTopicTitleEdit('a\uD800b\uDC00')).toBe('ab');
+    expect(limitBotGroupTopicTitleEdit('🚀'.repeat(40) + 'e\u0301')).toBe('🚀'.repeat(40) + 'e\u0301');
+  });
+
+  it('preserves text outside a replacement even with repeated characters and a long paste', () => {
+    const prefix = '字'.repeat(77);
+    const before = prefix + '甲乙🚀';
+    expect(limitBotGroupTopicTitleEdit(prefix + '🍇'.repeat(5000) + '🚀', before)).toBe(prefix + '🍇🍇🚀');
+    expect(limitBotGroupTopicTitleEdit(prefix + '新甲乙🚀', before)).toBe(before);
+    expect(limitBotGroupTopicTitleEdit(prefix + '甲新乙🚀', before, '甲乙🚀')).toBe(before);
+    expect(limitBotGroupTopicTitleEdit(prefix + '新乙丙🚀', before, '')).toBe(prefix + '新乙丙');
+  });
+
   it.each([
     [null, null],
     ['   \n\t  ', null],
