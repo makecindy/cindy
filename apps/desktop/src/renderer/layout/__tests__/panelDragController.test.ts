@@ -268,7 +268,6 @@ describe('拖拽收尾后整窗仍可点可滚', () => {
   });
 
   it('两个拖拽控制器真的同时跑时,先收尾的一方不把 none / grabbing 写回去', () => {
-    vi.useFakeTimers();
     const view = renderPanelDrag(
       createElement(TabDragController, { enabled: true, sessionId: null }),
     );
@@ -291,7 +290,6 @@ describe('拖拽收尾后整窗仍可点可滚', () => {
       expect(getDragSurfaceOwnerCount()).toBe(0);
     } finally {
       view.unmount();
-      vi.useRealTimers();
     }
   });
 
