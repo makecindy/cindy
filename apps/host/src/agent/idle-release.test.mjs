@@ -254,7 +254,7 @@ test('idle release: hidden, remote, other-computer, Orca and goal tasks keep the
   for (const id of kept) assert.ok(f.live.has(id), `${id} keeps its runtime`);
 });
 
-test('idle release: ACP release after 30 idle minutes reclaims archived and plugin lanes while preserving active PR-follow schedules', async t => {
+test('idle release: ACP release after 30 idle minutes reclaims archived, plugin and scheduler lanes while preserving active PR-follow schedules', async t => {
   const f = await fixture(t);
   await f.task('acp-idle', 'acp');
   await f.task('acp-archived', 'acp');
@@ -282,7 +282,7 @@ test('idle release: ACP release after 30 idle minutes reclaims archived and plug
   await f.release.scanNow();
   assert.deepEqual(
     f.released(),
-    ['acp-archived', 'acp-idle', 'acp-plugin', 'acp-plugin-archived', 'acp-pr-follow'],
+    ['acp-archived', 'acp-idle', 'acp-plugin', 'acp-plugin-archived', 'acp-pr-follow', 'acp-scheduler'],
   );
   for (const close of f.closes) {
     assert.equal(close.reason, 'runtime-refresh');
@@ -290,8 +290,30 @@ test('idle release: ACP release after 30 idle minutes reclaims archived and plug
   }
   assert.equal(f.db.prepare("SELECT status FROM schedules WHERE id = 'sched-pr'").get().status, 'active');
   assert.ok(f.live.has('acp-hidden-desktop'), 'hidden desktop ACP task stays excluded');
-  assert.ok(f.live.has('acp-scheduler'), 'scheduler-source ACP task stays excluded');
+  assert.ok(!f.live.has('acp-scheduler'), 'scheduler-source ACP task releases its runtime');
   assert.ok(f.live.has('acp-deleted'), 'deleted ACP task stays excluded');
+});
+
+test('idle release: a bot-bound task with a pending async question keeps its runtime past the ordinary cap', async t => {
+  const f = await fixture(t);
+  const session = await f.task('bot-pending', 'claude-code');
+  f.db.prepare(`INSERT INTO bot_profiles (id, display_name, status, created_at, updated_at)
+    VALUES ('bot-1', 'Bot', 'active', 0, 0)`).run();
+  f.db.prepare(`INSERT INTO bot_session_links (id, bot_id, session_id, role, created_at)
+    VALUES ('link-bot-pending', 'bot-1', 'bot-pending', 'canonical', 0)`).run();
+  session.manageAsyncUserQuestions = () => ({
+    questions: [{ request_id: 'q-pending', question: 'Choose one', status: 'pending' }],
+  });
+  await f.release.scanNow();
+  f.pass(31 * MINUTE);
+  await f.release.scanNow();
+  assert.deepEqual(f.released(), [], 'kept before the ordinary pending question cap');
+  f.pass(120 * MINUTE);
+  await f.release.scanNow();
+  assert.deepEqual(f.released(), [], 'bot-bound pending question stays protected past the ordinary cap');
+  f.pass(240 * MINUTE);
+  await f.release.scanNow();
+  assert.deepEqual(f.released(), [], 'bot-bound pending question remains protected');
 });
 
 test('idle release: finished Orca Workers on all four engines release their runtimes after the default 30 idle minutes', async t => {
