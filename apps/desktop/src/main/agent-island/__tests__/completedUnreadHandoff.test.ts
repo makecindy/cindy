@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -7,6 +7,7 @@ import {
   handOffCompletedUnread,
   registerCompletedUnreadHandoff,
   takeCompletedUnreadHandoff,
+  takeUnreadHandoff,
   writeCompletedUnreadHandoff,
 } from '../completedUnreadHandoff.js';
 
@@ -114,5 +115,47 @@ describe('completed unread handoff file', () => {
     releaseSecond();
     handOffCompletedUnread();
     expect(second).toHaveBeenCalledOnce();
+  });
+
+  describe('awaiting questions', () => {
+    const question = (sessionId: string, until = NOW + 60 * 60_000) => ({ sessionId, until });
+
+    it('writes a file that only holds awaiting questions and reads them back once', () => {
+      const dir = userData();
+      writeCompletedUnreadHandoff(dir, 'owner-a', [], [question('s1')]);
+      expect(existsSync(handoffFile(dir))).toBe(true);
+      expect(takeUnreadHandoff(dir, 'owner-a', NOW)).toEqual({ entries: [], awaitingQuestions: [question('s1')] });
+      expect(takeUnreadHandoff(dir, 'owner-a', NOW)).toEqual({ entries: [], awaitingQuestions: [] });
+    });
+
+    it('keeps the unread format unchanged and both lists side by side', () => {
+      const dir = userData();
+      writeCompletedUnreadHandoff(dir, 'owner-a', [entry('s1')]);
+      expect(JSON.parse(readFileSync(handoffFile(dir), 'utf8'))).toEqual({ version: 1, entries: [entry('s1')] });
+      writeCompletedUnreadHandoff(dir, 'owner-a', [entry('s1')], [question('s2')]);
+      expect(takeUnreadHandoff(dir, 'owner-a', NOW)).toEqual({ entries: [entry('s1')], awaitingQuestions: [question('s2')] });
+    });
+
+    it('reads an old file without questions, and drops questions that ended, are invalid or reach past a day', () => {
+      const old = userData();
+      writeRaw(old, JSON.stringify({ version: 1, entries: [entry('s1')] }));
+      expect(takeUnreadHandoff(old, 'owner-a', NOW)).toEqual({ entries: [entry('s1')], awaitingQuestions: [] });
+      const dir = userData();
+      writeRaw(dir, JSON.stringify({ version: 1, entries: [], awaitingQuestions: [
+        question('ended', NOW), question('far', NOW + DAY + 1), { sessionId: '', until: NOW + 1 }, { sessionId: 'x', until: 'soon' }, question('ok'),
+      ] }));
+      expect(takeUnreadHandoff(dir, 'owner-a', NOW).awaitingQuestions).toEqual([question('ok')]);
+      const broken = userData();
+      writeRaw(broken, '{"version":1,"entries":[],"awaitingQuestions":[');
+      expect(takeUnreadHandoff(broken, 'owner-a', NOW)).toEqual({ entries: [], awaitingQuestions: [] });
+      expect(existsSync(handoffFile(broken))).toBe(false);
+    });
+
+    it('keeps each account separate', () => {
+      const dir = userData();
+      writeCompletedUnreadHandoff(dir, 'owner-a', [], [question('s1')]);
+      expect(takeUnreadHandoff(dir, 'owner-b', NOW).awaitingQuestions).toEqual([]);
+      expect(takeUnreadHandoff(dir, 'owner-a', NOW).awaitingQuestions).toEqual([question('s1')]);
+    });
   });
 });

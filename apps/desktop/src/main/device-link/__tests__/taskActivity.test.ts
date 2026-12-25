@@ -300,3 +300,10 @@ it('counts a Worker question under its Lead without hiding the Lead unread resul
   expect(projectHostTaskActivity([row('lead', 'completed')], { awaitingAnswer: [awaiting('lead', 'worker')] }))
     .toMatchObject({ waitingCount: 1, unreadCount: 0 });
 });
+
+it('counts a restored async question once beside an unread result, a startup question and an interruption', () => {
+  const restored: StartupInterruptedTask = { sessionId: 'asked', title: '', startedAt: 0, direct: true, interruptions: [['asked', 0]] };
+  expect(projectHostTaskActivity([row('asked', 'completed', true)], {
+    interrupted: [startupActivity('asked').tasks[0]], awaitingAnswer: [awaiting('asked'), restored],
+  })).toMatchObject({ waitingCount: 1, unreadCount: 0 });
+});

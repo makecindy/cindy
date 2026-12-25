@@ -35,7 +35,7 @@ import {
   type AgentIslandSoundSettings,
 } from '../../../shared/agentIsland.js';
 import { AGENT_ISLAND_DISPLAY_CONFIG } from '../displayConfig.js';
-import { handOffCompletedUnread } from '../completedUnreadHandoff.js';
+import { handOffCompletedUnread, registerAwaitingQuestionSource } from '../completedUnreadHandoff.js';
 import { clearOrcaManualInterruptTestingState, forgetKnownOrcaWorkerSession, markKnownOrcaWorkerSession } from '../../maker-ipc/orcaManualInterrupt.js';
 import { createSessionActivityReader } from '../../maker-ipc/sessionActivityProjection.js';
 import type { AgentIslandNativeFrame } from '../MacAgentIslandNativeHost.js';
@@ -10121,5 +10121,156 @@ describe('completed unread handed off across a restart', () => {
       expect(view(restored)).toMatchObject({ unreadCount: 0, runningCount: 1 });
       expect(terminal(restored)?.completionToken).not.toBe(token);
     });
+  });
+});
+
+describe('async questions handed off across a restart', () => {
+  const storageDirs: string[] = [];
+  const meta = { sessionId: 's1', agentKind: 'codex' as const };
+  afterEach(() => {
+    registerAwaitingQuestionSource(() => []);
+    vi.useRealTimers();
+    for (const dir of storageDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  async function launch(dir: string, sounds = { native: vi.fn(() => true), helper: vi.fn() }) {
+    const { AgentIslandService } = await import('../service.js');
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, headless: true, publish: () => true, suspend: () => undefined, playSound: sounds.native },
+      playSoundWithoutHelper: sounds.helper,
+      getManualUnreadStorageScope: () => ({ userDataDir: dir, ownerId: 'test-owner' }),
+    });
+    service.setEnabled(false);
+    return service;
+  }
+
+  async function quitAsking(options: { minutes?: number; unread?: boolean; asking?: boolean } = {}) {
+    const dir = mkdtempSync(path.join(tmpdir(), 'island-question-'));
+    storageDirs.push(dir);
+    mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', title: 'Weekly report', archivedAt: null } as never);
+    mocks.readSessionInboxFacts.mockResolvedValue({ status: 'active', kind: 'task' });
+    const before = await launch(dir);
+    before.handleUserPrompt(meta, 'plan the report');
+    before.handleAgentEvent(meta, textEvent('Which week?', true));
+    before.handleAgentEvent(meta, doneEvent());
+    if (!options.unread) before.handleSessionAttentionCleared('s1', 'explicit');
+    registerAwaitingQuestionSource(() => options.asking === false ? [] : [{ sessionId: 's1', minutes: options.minutes ?? 120 }]);
+    handOffCompletedUnread();
+    registerAwaitingQuestionSource(() => []);
+    before.resetRuntimeState();
+    return dir;
+  }
+
+  async function restart(dir: string, sounds?: { native: ReturnType<typeof vi.fn>; helper: ReturnType<typeof vi.fn> }) {
+    const service = await launch(dir, sounds);
+    service.listRestoredAwaitingQuestions();
+    await settleAsyncReads();
+    return service;
+  }
+
+  const view = (service: AgentIslandService) => {
+    const { waitingCount, unreadCount, runningCount } = service.getForegroundTaskActivity();
+    return { waitingCount, unreadCount, runningCount, restored: service.listRestoredAwaitingQuestions() };
+  };
+  const until = (service: AgentIslandService) =>
+    (service as unknown as { restoredAwaitingQuestions: Map<string, number> }).restoredAwaitingQuestions.get('s1');
+
+  it('keeps an unanswered question waiting after a quit, and two restarts do not extend its deadline', async () => {
+    const dir = await quitAsking();
+    const first = await restart(dir);
+    expect(view(first)).toEqual({ waitingCount: 1, unreadCount: 0, runningCount: 0, restored: ['s1'] });
+    const deadline = until(first);
+    expect(deadline).toBeGreaterThan(Date.now() + 119 * 60_000);
+    expect(deadline).toBeLessThanOrEqual(Date.now() + 120 * 60_000);
+    handOffCompletedUnread();
+    first.resetRuntimeState();
+    const second = await restart(dir);
+    expect(until(second)).toBe(deadline);
+    expect(view(second).waitingCount).toBe(1);
+  });
+
+  it('expires on both sides at the deadline', async () => {
+    const dir = await quitAsking({ minutes: 1 });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const service = await restart(dir);
+    const changed = vi.fn();
+    service.subscribeTaskOverview(changed);
+    expect(view(service).waitingCount).toBe(1);
+    vi.advanceTimersByTime(61_000);
+    expect(changed).toHaveBeenCalled();
+    expect(view(service)).toEqual({ waitingCount: 0, unreadCount: 0, runningCount: 0, restored: [] });
+  });
+
+  it('stays through viewing, ordinary messages, automatic continuation and scheduled runs', async () => {
+    const service = await restart(await quitAsking());
+    service.handleSessionAttentionCleared('s1', 'explicit');
+    service.handleUserPrompt(meta, 'also add charts', { clientId: 'user-1' });
+    service.noteAskUserFollowUp('s1', 'user-1');
+    service.handleAgentEvent(meta, doneEvent());
+    service.handleUserPrompt(meta, 'continue', { source: 'auto-resume' });
+    service.handleAgentEvent(meta, doneEvent());
+    service.handleUserPrompt(meta, 'scheduled check', { origin: { kind: 'scheduler', scheduleId: 'follow-up', runId: 'r1' } as never });
+    service.noteAskUserFollowUp('s1', 'question-reply:history:abc');
+    expect(service.listRestoredAwaitingQuestions()).toEqual(['s1']);
+  });
+
+  it('clears on a follow-up answer, also while the task is running', async () => {
+    const idle = await restart(await quitAsking());
+    idle.noteAskUserFollowUp('s1', 'question-reply:followup:req-1:abc');
+    expect(view(idle)).toMatchObject({ waitingCount: 0, restored: [] });
+    const running = await restart(await quitAsking());
+    running.handleUserPrompt(meta, 'keep going');
+    running.noteAskUserFollowUp('s1', 'question-reply:followup:req-1:def');
+    expect(view(running)).toMatchObject({ waitingCount: 0, runningCount: 1, restored: [] });
+  });
+
+  it('clears when archived or deleted, and drops tasks that are no longer active at launch', async () => {
+    for (const status of ['archived', 'deleted'] as const) {
+      const service = await restart(await quitAsking());
+      service.handleSessionStatusChanged('s1', status);
+      expect(service.listRestoredAwaitingQuestions()).toEqual([]);
+    }
+    const dir = await quitAsking();
+    mocks.readSessionInboxFacts.mockResolvedValue({ status: 'archived', kind: 'task' } as never);
+    expect((await restart(dir)).listRestoredAwaitingQuestions()).toEqual([]);
+  });
+
+  it('counts a task with both an unread result and a question once', async () => {
+    const service = await restart(await quitAsking({ unread: true }));
+    expect(view(service)).toEqual({ waitingCount: 1, unreadCount: 0, runningCount: 0, restored: ['s1'] });
+  });
+
+  it('writes neither blocking questions nor Workers', async () => {
+    const blocking = await restart(await quitAsking({ asking: false }));
+    expect(view(blocking)).toEqual({ waitingCount: 0, unreadCount: 0, runningCount: 0, restored: [] });
+    markKnownOrcaWorkerSession('s1');
+    try {
+      expect((await restart(await quitAsking())).listRestoredAwaitingQuestions()).toEqual([]);
+    } finally {
+      forgetKnownOrcaWorkerSession('s1');
+    }
+  });
+
+  it('restores without a sound, a notification or relayed activity', async () => {
+    const dir = await quitAsking();
+    const sounds = { native: vi.fn(() => true), helper: vi.fn() };
+    mocks.tapWindowBroadcast.mockClear();
+    const service = await restart(dir, sounds);
+    service.noteAskUserFollowUp('s1', 'question-reply:followup:req-1:abc');
+    expect(sounds.native).not.toHaveBeenCalled();
+    expect(sounds.helper).not.toHaveBeenCalled();
+    expect(mocks.tapWindowBroadcast.mock.calls.filter(([, payload]) => (payload as { sessionId?: string })?.sessionId === 's1')).toEqual([]);
+  });
+
+  it('changes nothing when no question was restored', async () => {
+    const service = await restart(await quitAsking({ asking: false }));
+    const changed = vi.fn();
+    service.subscribeTaskOverview(changed);
+    const before = service.getForegroundTaskActivity();
+    service.noteAskUserFollowUp('s1', 'question-reply:followup:req-1:abc');
+    service.noteAskUserFollowUp('s1', 'user-1');
+    expect(changed).not.toHaveBeenCalled();
+    expect(service.getForegroundTaskActivity()).toEqual(before);
   });
 });

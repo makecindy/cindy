@@ -2586,6 +2586,8 @@ interface ElectronAPI {
     previewSound: (sound: AgentIslandSoundChoice) => Promise<{ ok: true }>;
     selectSoundFile: () => Promise<{ ok: true; path: string | null; name: string | null }>;
     onSessionActivity: (cb: (list: AgentIslandSessionActivity[]) => void) => () => void;
+    listRestoredAwaitingQuestions?: () => Promise<string[]>;
+    onRestoredAwaitingQuestionsChanged?: (cb: () => void) => () => void;
   };
 
   // ── Find in Page (F-FIP-1) ──

@@ -27,6 +27,7 @@ import {
 } from '@cindy/maker-shared/session-activity';
 import { isDefaultDraftSessionTitle } from '@cindy/maker-shared/session-title';
 import { isRealAutomationOrigin } from '@cindy/maker-shared/message-source';
+import { parseAskUserFollowUpClientId } from '@cindy/maker-shared/interaction';
 import {
   isProductTurnCompletionTailEvent,
   isTurnContinuationBoundaryEvent,
@@ -100,6 +101,7 @@ import {
   parseAgentIslandRemoteSessions,
   snapAgentIslandCompactHardwareContentWidth,
   AGENT_ISLAND_SESSION_SNAPSHOTS_CHANNEL,
+  AGENT_ISLAND_RESTORED_AWAITING_QUESTIONS_CHANNEL,
   type AgentIslandDisplayOption,
   type AgentIslandDisplayState,
   type AgentIslandPillSnapshot,
@@ -248,7 +250,7 @@ import {
   writeManualUnreadStore,
   type PersistedManualUnreadEntry,
 } from './manualUnreadStore.js';
-import { registerCompletedUnreadHandoff, takeCompletedUnreadHandoff, writeCompletedUnreadHandoff } from './completedUnreadHandoff.js';
+import { listPendingAsyncQuestions, registerCompletedUnreadHandoff, takeUnreadHandoff, writeCompletedUnreadHandoff } from './completedUnreadHandoff.js';
 import { dbToMakerEngineKind, isDbEngineKind } from '../../shared/agentKindConversion.js';
 import type { MarkSessionUnreadResult } from '../../shared/sessionAttention.js';
 
@@ -485,6 +487,8 @@ export class AgentIslandService {
   private readonly manualUnreadEntries = new Map<string, PersistedManualUnreadEntry>();
   private hydratedManualUnreadScopeKey: string | null = null;
   private readonly handedOffUnreadIds = new Set<string>();
+  private readonly restoredAwaitingQuestions = new Map<string, number>();
+  private restoredAwaitingTimer: ReturnType<typeof setTimeout> | undefined;
   private unreadHandoffWritten = false;
   private readonly sessionHadAttentionAtRunStart = new Map<string, boolean>();
   private islandEntryAlert: {
@@ -656,6 +660,10 @@ export class AgentIslandService {
       }
       this.setCompanionChats(chats);
       return { ok: true };
+    });
+    ipcMain.handle(AGENT_ISLAND_RESTORED_AWAITING_QUESTIONS_CHANNEL, (event) => {
+      assertTrustedAppRendererEvent(event);
+      return this.listRestoredAwaitingQuestions();
     });
     ipcMain.handle(TASK_ACTIVITY_SNAPSHOT, event => {
       if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
@@ -1163,6 +1171,8 @@ export class AgentIslandService {
     this.manualUnreadOpSeqBySession.clear();
     this.manualUnreadEntries.clear();
     this.hydratedManualUnreadScopeKey = null;
+    this.restoredAwaitingQuestions.clear();
+    clearTimeout(this.restoredAwaitingTimer);
     this.userPromptRollbackTokens.clear();
     this.deferredCompletions.clear();
     for (const sessionId of this.deferredRemoteAuthErrors.keys()) {
@@ -1657,6 +1667,7 @@ export class AgentIslandService {
       this.archivedSessionIds.delete(sessionId);
     }
     if (status !== 'active') this.handleSessionClosed(sessionId);
+    if (status !== 'active') this.forgetRestoredAwaitingQuestion(sessionId);
   }
 
   handleSessionClosed(
@@ -1852,7 +1863,15 @@ export class AgentIslandService {
     }
     hydrateAgentIslandManualUnread(this.state, this.manualUnreadEntries.entries(), now);
     this.handedOffUnreadIds.clear();
-    for (const { sessionId, completionToken, completedAt } of takeCompletedUnreadHandoff(scope.userDataDir, scope.ownerId, now)) {
+    const handoff = takeUnreadHandoff(scope.userDataDir, scope.ownerId, now);
+    this.restoredAwaitingQuestions.clear();
+    for (const { sessionId, until } of handoff.awaitingQuestions) {
+      if (this.archivedSessionIds.has(sessionId)) continue;
+      this.restoredAwaitingQuestions.set(sessionId, until);
+      void readSessionInboxFacts(sessionId).then((facts) => { if (facts?.status !== 'active') this.forgetRestoredAwaitingQuestion(sessionId); }, () => undefined);
+    }
+    this.scheduleRestoredAwaitingExpiry();
+    for (const { sessionId, completionToken, completedAt } of handoff.entries) {
       if (this.archivedSessionIds.has(sessionId) || this.state.sessions.has(sessionId) || this.state.remoteUnreadTerminals.has(sessionId)) continue;
       this.state.remoteUnreadTerminals.set(sessionId, { sessionId, phase: 'completed', lastActivityAt: completedAt, completionToken, completionNotification: 'silent' });
       this.handedOffUnreadIds.add(sessionId);
@@ -1874,11 +1893,56 @@ export class AgentIslandService {
         if (written.has(sessionId) || this.archivedSessionIds.has(sessionId) || unread?.phase !== 'completed' || !unread.completionToken) continue;
         entries.push({ sessionId, completionToken: unread.completionToken, completedAt: unread.lastActivityAt });
       }
-      writeCompletedUnreadHandoff(scope.userDataDir, scope.ownerId, entries);
+      const now = Date.now();
+      const awaiting = new Map(this.restoredAwaitingQuestions);
+      for (const { sessionId, minutes } of listPendingAsyncQuestions()) {
+        const session = this.state.sessions.get(sessionId);
+        const from = !session || session.running ? now : session.lastActivityAt;
+        if (!isOrcaWorkerForActivity(sessionId)) awaiting.set(sessionId, Math.min(minutes > 0 ? from + minutes * 60_000 : Infinity, now + 86_400_000));
+      }
+      writeCompletedUnreadHandoff(scope.userDataDir, scope.ownerId, entries, [...awaiting]
+        .flatMap(([sessionId, until]) => until > now && !this.archivedSessionIds.has(sessionId) ? [{ sessionId, until }] : []));
       this.unreadHandoffWritten = true;
     } catch (err) {
       log.warn('completed unread handoff failed', { error: err instanceof Error ? err.message : String(err) });
     }
+  }
+
+  forgetRestoredAwaitingQuestion(sessionId: string): void {
+    if (!this.restoredAwaitingQuestions.delete(sessionId)) return;
+    this.scheduleRestoredAwaitingExpiry();
+    this.notifyTaskOverview();
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (isAppContentWindow(win) && !win.webContents.isDestroyed()) win.webContents.send(AGENT_ISLAND_RESTORED_AWAITING_QUESTIONS_CHANNEL);
+    }
+  }
+
+  noteAskUserFollowUp(sessionId: string, clientId: unknown): void {
+    if (this.restoredAwaitingQuestions.size > 0 && parseAskUserFollowUpClientId(clientId)) this.forgetRestoredAwaitingQuestion(sessionId);
+  }
+
+  listRestoredAwaitingQuestions(): string[] {
+    this.ensureManualUnreadHydrated();
+    return [...this.restoredAwaitingQuestions].flatMap(([sessionId, until]) => until > Date.now() ? [sessionId] : []);
+  }
+
+  restoredAwaitingQuestionTasks(): StartupInterruptedTask[] {
+    return this.listRestoredAwaitingQuestions().map((sessionId) => {
+      if (!this.metadataCache.has(sessionId)) this.ensureMetadata(sessionId);
+      return { sessionId, title: this.metadataCache.get(sessionId)?.title ?? '', startedAt: 0, direct: true, interruptions: [[sessionId, 0]] };
+    });
+  }
+
+  private scheduleRestoredAwaitingExpiry(): void {
+    clearTimeout(this.restoredAwaitingTimer);
+    const next = Math.min(...this.restoredAwaitingQuestions.values());
+    if (!Number.isFinite(next)) return;
+    this.restoredAwaitingTimer = setTimeout(() => {
+      const expired = [...this.restoredAwaitingQuestions].find(([, until]) => until <= Date.now());
+      if (expired) this.forgetRestoredAwaitingQuestion(expired[0]);
+      else this.scheduleRestoredAwaitingExpiry();
+    }, Math.min(Math.max(0, next - Date.now()), 2_147_483_647));
+    this.restoredAwaitingTimer.unref?.();
   }
 
   private dropHandedOffUnread(sessionId: string): void {
@@ -2368,7 +2432,7 @@ export class AgentIslandService {
     const startup = !isAppSessionBoundaryPending() && this.startupInterrupted?.scope === activeOwnerScopeKey()
       && this.startupInterrupted.epoch === getCurrentDbClientSnapshot()?.clientEpoch ? this.startupInterrupted : undefined;
     const summary = projectHostTaskActivity(this.getLocalTaskOverview(), {
-      includeCompanion: true, interrupted: startup?.tasks, awaitingAnswer: startup?.awaitingAnswer,
+      includeCompanion: true, interrupted: startup?.tasks, awaitingAnswer: [...startup?.awaitingAnswer ?? [], ...this.restoredAwaitingQuestionTasks()],
     });
     const key = JSON.stringify(summary);
     if (key !== this.foregroundSummaryKey) {

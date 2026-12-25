@@ -1024,6 +1024,7 @@ export async function clearSessionContextInDb(sessionId: string, atMs?: number):
   }
   void recomputePrRefsForSession(sessionId).catch(() => undefined);
   if (isOwnerScopeCurrent(ownerScope)) {
+    notifyAgentIslandSessionPatch(sessionId, { clearedAt: effectiveClearedAt });
     broadcastSessionPatched(
       sessionId,
       {

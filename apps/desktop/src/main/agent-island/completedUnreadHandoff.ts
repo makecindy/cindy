@@ -8,12 +8,20 @@ export interface CompletedUnreadHandoffEntry {
   completedAt: number;
 }
 
+export interface AwaitingQuestionHandoffEntry {
+  sessionId: string;
+  until: number;
+}
+
 const HANDOFF_FILENAME = 'completed-unread-handoff.json';
 const HANDOFF_VERSION = 1;
 const HANDOFF_MAX_ENTRIES = 500;
 const HANDOFF_TTL_MS = 24 * 60 * 60 * 1_000;
 
 let writer: (() => void) | null = null;
+let awaitingQuestionSource = (): { sessionId: string; minutes: number }[] => [];
+export const registerAwaitingQuestionSource = (source: typeof awaitingQuestionSource) => { awaitingQuestionSource = source; };
+export const listPendingAsyncQuestions = () => awaitingQuestionSource();
 
 export function registerCompletedUnreadHandoff(write: () => void): () => void {
   writer = write;
@@ -37,10 +45,12 @@ export function writeCompletedUnreadHandoff(
   userDataDir: string,
   ownerId: string,
   entries: readonly CompletedUnreadHandoffEntry[],
+  awaitingQuestions: readonly AwaitingQuestionHandoffEntry[] = [],
 ): void {
   const file = handoffPath(userDataDir, ownerId);
-  if (entries.length === 0) return removeHandoff(file);
-  atomicWriteFileSync(file, JSON.stringify({ version: HANDOFF_VERSION, entries: entries.slice(0, HANDOFF_MAX_ENTRIES) }));
+  if (entries.length === 0 && awaitingQuestions.length === 0) return removeHandoff(file);
+  const awaiting = awaitingQuestions.length ? { awaitingQuestions: awaitingQuestions.slice(0, HANDOFF_MAX_ENTRIES) } : {};
+  atomicWriteFileSync(file, JSON.stringify({ version: HANDOFF_VERSION, entries: entries.slice(0, HANDOFF_MAX_ENTRIES), ...awaiting }));
 }
 
 function isValidEntry(value: unknown, now: number): value is CompletedUnreadHandoffEntry {
@@ -51,11 +61,18 @@ function isValidEntry(value: unknown, now: number): value is CompletedUnreadHand
     && entry.completedAt <= now && now - entry.completedAt < HANDOFF_TTL_MS;
 }
 
-export function takeCompletedUnreadHandoff(
-  userDataDir: string,
-  ownerId: string,
-  now: number = Date.now(),
-): CompletedUnreadHandoffEntry[] {
+const isValidAwaiting = (value: unknown, now: number): value is AwaitingQuestionHandoffEntry => {
+  const entry = value as Partial<AwaitingQuestionHandoffEntry> | null;
+  return !!entry && typeof entry.sessionId === 'string' && entry.sessionId.length > 0 && typeof entry.until === 'number'
+    && Number.isFinite(entry.until) && entry.until > now && entry.until - now <= HANDOFF_TTL_MS;
+};
+
+export function takeCompletedUnreadHandoff(userDataDir: string, ownerId: string, now: number = Date.now()): CompletedUnreadHandoffEntry[] {
+  return takeUnreadHandoff(userDataDir, ownerId, now).entries;
+}
+
+export function takeUnreadHandoff(userDataDir: string, ownerId: string, now: number = Date.now()) {
+  const none: { entries: CompletedUnreadHandoffEntry[]; awaitingQuestions: AwaitingQuestionHandoffEntry[] } = { entries: [], awaitingQuestions: [] };
   const file = handoffPath(userDataDir, ownerId);
   let raw: string | null = null;
   try {
@@ -66,14 +83,17 @@ export function takeCompletedUnreadHandoff(
   try {
     removeHandoff(file);
   } catch {
-    return [];
+    return none;
   }
   try {
-    const parsed = raw ? JSON.parse(raw) as { version?: unknown; entries?: unknown } : null;
-    if (parsed?.version !== HANDOFF_VERSION || !Array.isArray(parsed.entries)) return [];
-    return parsed.entries.filter((entry) => isValidEntry(entry, now)).slice(0, HANDOFF_MAX_ENTRIES)
-      .map(({ sessionId, completionToken, completedAt }) => ({ sessionId, completionToken, completedAt }));
+    const parsed = raw ? JSON.parse(raw) as { version?: unknown; entries?: unknown; awaitingQuestions?: unknown } : null;
+    if (parsed?.version !== HANDOFF_VERSION || !Array.isArray(parsed.entries)) return none;
+    const awaiting = Array.isArray(parsed.awaitingQuestions) ? parsed.awaitingQuestions : [];
+    return { entries: parsed.entries.filter((entry) => isValidEntry(entry, now)).slice(0, HANDOFF_MAX_ENTRIES)
+      .map(({ sessionId, completionToken, completedAt }) => ({ sessionId, completionToken, completedAt })),
+    awaitingQuestions: awaiting.filter((entry) => isValidAwaiting(entry, now)).slice(0, HANDOFF_MAX_ENTRIES)
+      .map(({ sessionId, until }) => ({ sessionId, until })) };
   } catch {
-    return [];
+    return none;
   }
 }
