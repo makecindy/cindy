@@ -3288,6 +3288,134 @@ describe('CodexAgent permissions', () => {
     }
   });
 
+  it.each(['ask', 'auto'] as const)(
+    'rejects snapshot checkout confirmation during restricted %s turns without prompting',
+    async permissionMode => {
+      const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-snapshot-policy-'));
+      tempRoots.push(workspace);
+      const agent = new CodexAgent(createDeps());
+      const host = installFakeHost(agent, method => {
+        if (method === Method.TurnStart) return { turn: { id: 'snapshot-policy-turn' } };
+        return undefined;
+      }, { userAgent: 'mock-codex/0.156.0' });
+      const snapshot = {
+        commit: 'c'.repeat(40), read: vi.fn(async () => 'pinned'), activate: vi.fn(),
+        activated: false, isOwnerTurn: vi.fn(() => true),
+      };
+      const imProjectQuery = { requested: false, invoke: vi.fn(async () => 'pinned'), snapshot };
+      const handle = await agent.startSession({
+        sessionId: 'snapshot-policy', model: 'gpt-5.5', workingDir: workspace,
+        permissionMode, readOnlyTools: true, imProjectQuery,
+      });
+      try {
+        const resolve = vi.fn(async (): Promise<InteractionDecision> => ({
+          kind: 'permission', behavior: 'allow',
+        }));
+        handle.setInteractionResolver(resolve);
+        await handle.send({ type: 'user', content: 'Run an external read.' }, {
+          turnPermissionPolicy: {
+            origin: { kind: 'im', channel: 'feishu' }, confirmationSurface: 'channel',
+            forceConfirmToolCall: () => true,
+          },
+        });
+        const handlers = host.getThreadHandlers()!;
+        await expect(handlers.dynamicToolCall!({
+          threadId: 'start-thread-id', turnId: 'snapshot-policy-turn', callId: 'checkout-policy', namespace: null,
+          tool: 'cindy_request_worktree', arguments: { purpose: 'external_read' },
+        }, { requestId: 'checkout-policy-request' })).resolves.toEqual({
+          success: false,
+          contentItems: [{ type: 'inputText', text: 'Checkout not approved. Stay in the snapshot and do not retry this turn.' }],
+        });
+        expect(resolve).not.toHaveBeenCalled();
+        expect(imProjectQuery.requested).toBe(false);
+      } finally {
+        await handle.close();
+      }
+    },
+  );
+
+  it.each([
+    { action: 'abort', reason: 'turn_interrupted' },
+    { action: 'close', reason: 'session_closed' },
+    { action: 'server_request_resolved', reason: 'server_request_resolved' },
+    { action: 'transport_error', reason: 'transport_error' },
+  ] as const)(
+    'dismisses a pending snapshot checkout confirmation on $action',
+    async ({ action, reason }) => {
+      const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-snapshot-cancel-'));
+      tempRoots.push(workspace);
+      const agent = new CodexAgent(createDeps());
+      const host = installFakeHost(agent, method => {
+        if (method === Method.TurnStart) return { turn: { id: 'snapshot-cancel-turn' } };
+        return undefined;
+      }, { userAgent: 'mock-codex/0.156.0' });
+      const snapshot = {
+        commit: 'c'.repeat(40), read: vi.fn(async () => 'pinned'), activate: vi.fn(),
+        activated: false, isOwnerTurn: vi.fn(() => true),
+      };
+      const imProjectQuery = { requested: false, invoke: vi.fn(async () => 'pinned'), snapshot };
+      const handle = await agent.startSession({
+        sessionId: 'snapshot-cancel', model: 'gpt-5.5', workingDir: workspace,
+        permissionMode: 'bypassPermissions', readOnlyTools: true, imProjectQuery,
+      });
+      let closed = false;
+      try {
+        let release!: (decision: InteractionDecision) => void;
+        const gate = new Promise<InteractionDecision>(resolve => { release = resolve; });
+        const resolve = vi.fn(async (_request: InteractionRequest): Promise<InteractionDecision> => gate);
+        handle.setInteractionResolver(resolve);
+        const events: AgentEvent[] = [];
+        const consuming = (async () => {
+          for await (const event of handle.events()) events.push(event);
+        })();
+        await handle.send({ type: 'user', content: 'Run an external read.' });
+        const handlers = host.getThreadHandlers()!;
+        const pending = handlers.dynamicToolCall!({
+          threadId: 'start-thread-id', turnId: 'snapshot-cancel-turn', callId: 'checkout-cancel', namespace: null,
+          tool: 'cindy_request_worktree', arguments: { purpose: 'external_read' },
+        }, { requestId: 'checkout-cancel-request' });
+        await vi.waitFor(() => expect(resolve).toHaveBeenCalledOnce());
+        const request = resolve.mock.calls[0]?.[0] as InteractionRequest;
+        expect(request.requestId).toMatch(/^project-checkout-/);
+        if (action === 'abort') {
+          await handle.abort();
+        } else if (action === 'close') {
+          await handle.close();
+          closed = true;
+        } else if (action === 'server_request_resolved') {
+          handlers.serverRequestResolved!({ threadId: 'start-thread-id', requestId: 'checkout-cancel-request' });
+        } else {
+          handlers.error!({
+            threadId: 'start-thread-id', turnId: '', willRetry: false, scope: 'transport',
+            error: { message: 'transport closed' },
+          });
+        }
+        await expect(pending).resolves.toEqual({
+          success: false,
+          contentItems: [{ type: 'inputText', text: 'Checkout not approved. Stay in the snapshot and do not retry this turn.' }],
+        });
+        await waitForExpectation(() => {
+          expect(events).toContainEqual({
+            type: 'interaction_dismissed',
+            data: { requestId: request.requestId, reason, resolvedAs: 'deny' },
+            source: 'codex',
+          });
+        });
+        expect(imProjectQuery.requested).toBe(false);
+        release({ kind: 'permission', behavior: 'allow' });
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(imProjectQuery.requested).toBe(false);
+        if (!closed) {
+          await handle.close();
+          closed = true;
+        }
+        await consuming;
+      } finally {
+        if (!closed) await handle.close();
+      }
+    },
+  );
+
   it('keeps a group read-only scope when starting a turn with linked projects', async () => {
     const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-group-workspace-'));
     const reference = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-group-reference-'));

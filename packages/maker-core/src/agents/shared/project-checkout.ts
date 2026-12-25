@@ -39,14 +39,17 @@ export function withProjectCheckout(
 ): AgentSessionHandle {
   const snapshot = query.snapshot;
   if (!snapshot) return initial;
+  const supportsExternalReadCheckout = initial.agentKind === 'claude-code' || initial.agentKind === 'codex';
   const note = 'The project is pinned to Git commit ' + snapshot.commit +
     '. Use cindy_project_query with snapshot_list, snapshot_read or snapshot_search to inspect this commit. ' +
     'Use snapshot_log for local history, snapshot_show for changed files and snapshot_branches for containing local branches. ' +
     'These three accept optional sha (full lowercase hash of this commit or an ancestor). ' +
     'Files are not checked out yet. Read files only at the pinned commit. Do not inspect a parent directory. ' +
     'For edits, builds or tests call cindy_request_worktree and end this turn immediately. ' +
-    'For a user-requested external read or tool call, try project queries first; only if they cannot perform it, call cindy_request_worktree with purpose external_read. Never bypass a denial. ' +
-    'After checkout, commands and network access still follow the current permissions. ' +
+    (supportsExternalReadCheckout
+      ? 'For a user-requested external read or tool call, try project queries first; only if they cannot perform it, call cindy_request_worktree with purpose external_read. Never bypass a denial. ' +
+        'After checkout, commands and network access still follow the current permissions. '
+      : '') +
     'Cindy then continues this request in an isolated checkout. Do not claim completion before that.';
   let activeInitial = initial;
   let reopenSource = initial;
