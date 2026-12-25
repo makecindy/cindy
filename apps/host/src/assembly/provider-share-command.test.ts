@@ -113,6 +113,7 @@ test('the share command composition stays dormant: no production importer and no
     /provider-share-command|createHostProviderShareCommand/.test(fs.readFileSync(path.join(root, file), 'utf8')));
   const typeOnly: Record<string, string> = {
     [path.join('assembly', 'provider-share-local-ports.ts')]: "import type { wireHostShares } from './provider-share-command.js';",
+    [path.join('assembly', 'provider-share-local-domain.ts')]: "import type { HostProviderShareCommand, wireHostShares } from './provider-share-command.js';",
     [path.join('assembly', 'provider-share-session-hooks.ts')]: "import type { HostProviderShareCommand, HostProviderShareCommandDeps } from './provider-share-command.js';",
   };
   assert.deepEqual(users.sort(), [path.join('assembly', 'provider-share-command.ts'), ...Object.keys(typeOnly)].sort());

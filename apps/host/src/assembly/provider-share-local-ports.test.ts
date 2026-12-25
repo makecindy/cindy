@@ -6,7 +6,7 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
 import { acquireHostAdmission } from '@cindy/maker-core/handover-gate';
-import { buildProviderShareLink, createProviderShareApi, type ProviderShareReceived } from '@cindy/device-link';
+import { buildProviderShareLink, createProviderShareApi, type InvokeResultPayload, type ProviderShareReceived } from '@cindy/device-link';
 import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { buildUserProvider, type ProviderView } from '@cindy/model-providers';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -36,6 +36,7 @@ import { createHostProviderConfig } from '../agent/provider-config.ts';
 import { createHostUsageService } from '../agent/usage-service.ts';
 import { SUBSCRIPTION_ACCOUNT_FACTS_TTL_MS } from '../agent/wave4/providerGroup/subscriptionAccountFactsCore.ts';
 import { providerShareLocalRoute } from '../agent/wave4/providerShareCommandRoutesCore.ts';
+import type { HostCrossRegionLinkClient } from '../agent/wave4/providerShareCrossRegionLiveCore.ts';
 import { createProviderShareLinkedHost } from '../agent/wave4/providerShareLinkedHostCore.ts';
 import { ShareVaultAliasPendingError } from '../agent/wave4/providerShareVaultReceiptCore.ts';
 import { createCredentialStore } from '../credentials/store.mjs';
@@ -45,8 +46,9 @@ import { createHostServerApi } from '../server-api.ts';
 import { createHostPartyUsageGrant } from './provider-share-attribution.ts';
 import { wireHostShares } from './provider-share-command.ts';
 import { createHostProviderShareEvents } from './provider-share-events.ts';
+import { createHostProviderShareGuestCrossRegionLive } from './provider-share-guest-cross-region-live.ts';
 import { linkedSharesFile } from './provider-share-linked-host.ts';
-import { createHostProviderShareLocalPorts, type HostShareLocalPortsSources } from './provider-share-local-ports.ts';
+import { createHostProviderShareLocalDomain, type HostProviderShareLocalDomainSources } from './provider-share-local-domain.ts';
 import { createHostShareWriter, shareDeliveryScope } from './provider-share-writer.ts';
 import { createHostSubscriptionAccountFactsSource, type HostSubscriptionAccountFactsDeps } from './subscription-account-facts.ts';
 
@@ -68,6 +70,7 @@ const INSIGHTS = {
   quota: { group: false, partial: false, accounts: [{ state: 'ready', updatedAt: 1, balance: null,
     windows: [{ kind: 'session', label: null, remainingPercent: 72, resetsAt: null, windowMinutes: 300 }] }] }, usage: null,
 };
+const PEER_REGION = 'https://link.cn.fixture.invalid';
 const RESHARE = { id: '11111111-1111-4111-8111-111111111111', key: 'relay-key-0000000001' };
 const person = { displayName: 'Guest', avatarUrl: null, region: 'global' as const };
 const later = () => new Date(Date.now() + HOUR).toISOString();
@@ -108,7 +111,39 @@ const received = { ...crossRegionParityShare('share-received', 'global'), provid
 type ClaudeStatus = Awaited<ReturnType<HostSubscriptionAccountFactsDeps['claude']['refreshClaudeCliLoginStatus']>>;
 let counter = 0;
 
-async function fixture(t: TestContext) {
+const remaining = (percent: number) => ({ ...INSIGHTS, quota: { ...INSIGHTS.quota, accounts: [{ ...INSIGHTS.quota.accounts[0]!,
+  windows: [{ ...INSIGHTS.quota.accounts[0]!.windows[0]!, remainingPercent: percent }] }] } });
+const crossShare = (patch: Partial<ProviderShareReceived> = {}) => ({ ...crossRegionParityShare('share-cross', 'cn'), providerId: CLAUDE, ...patch }) as ProviderShareReceived;
+
+class PeerClient implements HostCrossRegionLinkClient {
+  status = 'idle';
+  readonly opened = new Set<string>();
+  readonly statuses = new Set<(status: string) => void>();
+  constructor(private readonly answer: (peer: string) => Promise<InvokeResultPayload>) {}
+  start() { this.status = 'online'; }
+  stop() { this.drop('stopped'); }
+  drop(status: string) { this.status = status; for (const listener of [...this.statuses]) listener(status); }
+  getStatus() { return this.status; }
+  getConnectionEpoch() { return 1; }
+  getPeerLinkGeneration() { return 1; }
+  isOutboundExplicitlyClosed() { return false; }
+  onStatusChange(listener: (status: string) => void) { this.statuses.add(listener); return () => { this.statuses.delete(listener); }; }
+  onFrame() { return () => {}; }
+  onPeerStreamAccepted() { return () => {}; }
+  isLinkReady(peer: string) { return this.status === 'online' && this.opened.has(peer); }
+  needsLinkRecovery() { return false; }
+  hasOfflineDirectPath() { return false; }
+  async waitUntilOnline() {}
+  async openLink(peer: string, _payload: unknown, _timeoutMs?: number, options?: { preSend?: () => void }) { options?.preSend?.(); this.opened.add(peer); return {}; }
+  async invoke(peer: string, _payload: unknown, _timeoutMs?: number, options?: { preSend?: () => void; beforeDispatch?: () => void; onRequestWritten?: () => void }) {
+    options?.preSend?.();
+    options?.beforeDispatch?.();
+    options?.onRequestWritten?.();
+    return this.answer(peer);
+  }
+}
+
+async function fixture(t: TestContext, crossRegion = false) {
   const profile = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'share-local-ports-')));
   const owner = 'local-ports-' + ++counter;
   configureUserDataDir(profile);
@@ -122,16 +157,19 @@ async function fixture(t: TestContext) {
     held: false, hold: 0, quotaHeld: false, quotaHold: 0, policy: 0, runs: { total: 3, devices: 1, largestDevice: 2 } as { total: number; devices: number; largestDevice: number } | null,
     requests: [request('request-1')], members: [member(MEMBER)], claude: { loggedIn: false } as ClaudeStatus,
     used: new Map<string, number>(), configured: true,
-    async beforeSave() {}, async beforePost(_route: string) {}, async beforeUsage(_id: string) {}, async beforePeerReply() {},
+    received: [received], cross: [crossShare()], managed: [] as string[], group: {} as object | null,
+    async beforeCrossReply() {}, async beforeSave() {}, async beforePost(_route: string) {}, async beforeUsage(_id: string) {}, async beforePeerReply() {},
     async renewal(_token: string | null): Promise<Response> { throw new Error('unexpected sign-in request'); },
   };
-  const seen = { posts: [] as string[], pushes: [] as string[], published: [] as string[], aborted: [] as string[], peerReads: [] as unknown[][], claude: 0, codex: [] as string[], xai: [] as string[] };
+  const seen = { cross: [] as string[], groups: [] as object[], posts: [] as string[], pushes: [] as string[], published: [] as string[], aborted: [] as string[], peerReads: [] as unknown[][], claude: 0, codex: [] as string[], xai: [] as string[] };
   const boundaries = new Set<() => void>();
+  const relays = new Set<() => void>();
+  const clients: PeerClient[] = [];
   const notify = () => { for (const listener of [...boundaries]) listener(); };
 
   async function shareServer(route: string, method: string): Promise<Response> {
     if (method === 'GET') {
-      if (route === '/received') return Response.json({ shares: [received] });
+      if (route === '/received') return Response.json({ shares: state.received });
       if (route.startsWith('/requests/')) return Response.json({ requestId: route.split('/')[2], status: 'pending', pairingCode: '1234', expiresAt: later() });
       assert.equal(route, '');
       return Response.json({ shares: [{ shareId: SHARE, providerId: CLAUDE, providerLabel: 'Anthropic', hostDeviceId: DEVICE, createdAt: JOINED,
@@ -160,6 +198,11 @@ async function fixture(t: TestContext) {
     if (String(url).startsWith(BASE)) {
       dispatch?.();
       return shareServer(String(url).slice(BASE.length), init.method ?? 'GET');
+    }
+    if (String(url).startsWith(PEER_REGION)) {
+      dispatch?.();
+      assert.match(String(url), /\/provider-shares\/x\/(session|directory)$/);
+      return Response.json({ shares: state.cross, credential: state.cross.length ? 'C'.repeat(43) : null, expiresAt: later(), directoryReadSupported: true });
     }
     if (String(url).endsWith('/api/me/identity-card')) {
       dispatch?.();
@@ -256,7 +299,29 @@ async function fixture(t: TestContext) {
   const deliveryLease = { profile: lease.profile, assertCurrent: () => lease.assertCurrent(), assertDeliveryCurrent: () => lease.assertCurrent() };
   const events = createHostProviderShareEvents({ publish(event) { seen.published.push(event.channel); }, ownerStamp: getActiveDataOwnerPushStamp, selfDeviceId: () => DEVICE });
 
-  const link: ReturnType<HostShareLocalPortsSources['deviceLink']> = {
+  const lifecycle: HostProviderShareLocalDomainSources['lifecycle'] = {
+    userDataDir: profile, connected: () => true, onMembershipChange: () => () => {},
+    onBoundary(listener) { boundaries.add(listener); return () => boundaries.delete(listener); },
+    effects: {
+      activeControllers: () => [], async abortControllers() {}, async forgetDirect(_target, check) { check(); return false; },
+      async purgeControllers(_match, _strict, check) { check(); }, async pruneReshares(_match, check) { check(); },
+      async reconcileLinked() { assert.fail('must use vault'); }, async withWriter() { assert.fail('must use ledger'); },
+    },
+    lists: {
+      serverApi, endpoint: () => PARITY_ENDPOINT, authorityOwnerKey: () => owner, ownerLifetime: getDataOwnerLifetime, ownerScopeKey: activeOwnerScopeKey,
+      ownerPushStamp: getActiveDataOwnerPushStamp, shareOwnerKey: () => 'cloud:' + owner, authRealm: () => 'global', isAuthenticated: () => true,
+      isBoundaryPending: () => false, isProfileHeld: () => state.held, encryptedSharing: () => false, sharingPolicyGeneration: () => state.policy,
+    },
+    owned: { selfDeviceId: () => DEVICE, remoteControlEnabled: () => true, providerRemote: () => true, profileHoldGeneration: () => state.hold },
+    directory: { revocation: () => null, read: refuse },
+  };
+  const relay = { online: () => true, onChanged(listener: () => void) { relays.add(listener); return () => { relays.delete(listener); }; } };
+  const link: ReturnType<HostProviderShareLocalDomainSources['deviceLink']> = {
+    async invokeRemote(_deviceId, _channel, _args, options) {
+      options?.preSend?.();
+      const shares = [{ shareId: 'share-managed', providerId: CLAUDE, providerLabel: 'Anthropic', requests: state.managed.map(id => ({ ...request(id), linkId: LINK })) }];
+      return { ok: true, result: { result: { ready: true, shares }, respondedAt: Date.now() } };
+    },
     state: () => ({ enabled: true }) as never,
     getKnownDeviceName: () => null,
     createReceivedCatalogInvoke: (options, kind) => createReceivedCatalogOutboundInvoker({
@@ -276,9 +341,26 @@ async function fixture(t: TestContext) {
     providerShareRuns: runs,
     async abortProviderShareReshare(_match, key) { seen.aborted.push(key); },
   };
-  const wired: { service: ReturnType<typeof wire> | null } = { service: null };
-  const sources: HostShareLocalPortsSources = {
-    session: () => wired.service, events: () => events, deviceLink: () => link, lastKnownDeviceNames: () => ({}), selfDeviceId: () => DEVICE,
+  const sources: HostProviderShareLocalDomainSources = {
+    events, relay, deviceLink: () => link,
+    lifecycle: { ...lifecycle, lists: { ...lifecycle.lists, isProfileHeld: () => state.held || state.quotaHeld },
+      owned: { ...lifecycle.owned, profileHoldGeneration: () => state.hold + state.quotaHold } },
+    remoteManage: () => ({ captureConnection: () => () => {} }),
+    groupOwner: () => state.group && { identity: state.group, notifyFastPolicyChanged: (identity => async () => { seen.groups.push(identity); })(state.group) },
+    ...(crossRegion ? { crossRegion: input => createHostProviderShareGuestCrossRegionLive({
+      ...input, authRealm: () => 'global', userId: () => 'user-1', device: () => ({ id: DEVICE, name: 'Desk', platform: 'darwin' }), changed() {}, appVersion: () => '1.0.0',
+      endpoints: region => region === 'cn' ? { authApiBaseUrl: 'https://auth.cn.fixture.invalid', deviceLinkApiBaseUrl: PEER_REGION }
+        : { authApiBaseUrl: PARITY_ENDPOINT, deviceLinkApiBaseUrl: PARITY_ENDPOINT },
+      createClient() {
+        const client = new PeerClient(async peer => {
+          seen.cross.push(peer);
+          await state.beforeCrossReply();
+          return { ok: true, result: remaining(41) };
+        });
+        clients.push(client);
+        return client;
+      },
+    }) } : {}), lastKnownDeviceNames: () => ({}), selfDeviceId: () => DEVICE,
     endpoints: () => ({ authApiBaseUrl: PARITY_ENDPOINT, deviceLinkApiBaseUrl: PARITY_ENDPOINT, modelAccessApiBaseUrl: PARITY_ENDPOINT }),
     invitationApp: () => 'cindy',
     listProviders: async () => [view(CLAUDE, 'claude'), view(CODEX, 'codex'), view('xai', 'xai'), view(XAI_EXTRA, 'xai')],
@@ -289,37 +371,21 @@ async function fixture(t: TestContext) {
     remoteInvocationAllowed: () => true, pricing: { getGatewayModelPricing: async () => null }, usageService: () => usageService,
     enterpriseQuota: { readSnapshot: () => null, readQuotaClear: () => null, async triggerRefresh() {} },
     accountKind: () => 'personal', serverApi, accountFacts: facts, providerConfig: () => state.configured ? configs.at(-1)! : null,
-    owner: () => owner, held: () => state.held || state.quotaHeld, holdGeneration: () => state.hold + state.quotaHold,
+    owner: () => owner,
     pushes: { providerChanged() { seen.pushes.push('provider'); }, catalogChanged(id) { seen.pushes.push('catalog:' + id); } },
   };
-  const ports = createHostProviderShareLocalPorts(sources);
+  const domain = createHostProviderShareLocalDomain(sources);
   configureProviderShareGuestPrefs({ resolvePath: () => ownerScopedUserDataPath('provider-share-guest-prefs.json') });
 
   function wire() {
     return wireHostShares({
-      lifecycle: {
-        userDataDir: profile, connected: () => true, onMembershipChange: () => () => {},
-        onBoundary(listener) { boundaries.add(listener); return () => boundaries.delete(listener); },
-        effects: {
-          activeControllers: () => [], async abortControllers() {}, async forgetDirect(_target, check) { check(); return false; },
-          async purgeControllers(_match, _strict, check) { check(); }, async pruneReshares(_match, check) { check(); },
-          async reconcileLinked() { assert.fail('must use vault'); }, async withWriter() { assert.fail('must use ledger'); },
-        },
-        lists: {
-          serverApi, endpoint: () => PARITY_ENDPOINT, authorityOwnerKey: () => owner, ownerLifetime: getDataOwnerLifetime, ownerScopeKey: activeOwnerScopeKey,
-          ownerPushStamp: getActiveDataOwnerPushStamp, shareOwnerKey: () => 'cloud:' + owner, authRealm: () => 'global', isAuthenticated: () => true,
-          isBoundaryPending: () => false, isProfileHeld: () => state.held, encryptedSharing: () => false, sharingPolicyGeneration: () => state.policy,
-        },
-        owned: { selfDeviceId: () => DEVICE, remoteControlEnabled: () => true, providerRemote: () => true, profileHoldGeneration: () => state.hold },
-        directory: { revocation: () => null, read: refuse },
-      },
+      lifecycle, relay,
       authority: { lease: () => deliveryLease, leaseProfile: () => profile },
-      relay: { online: () => true, onChanged: () => () => {} },
-      ...ports.share,
+      ...domain.share,
     }, {
       admission: () => lease, deliveryScope: shareDeliveryScope, partyGrant: createHostPartyUsageGrant, writer: createHostShareWriter,
-      management: ports.management, events,
-      attribution: ports.attribution({ selfDeviceId: () => DEVICE, session: { providerOf: () => CLAUDE, bindingOf: () => null }, recordFailed(error) { throw error; } }),
+      ...domain.inputs,
+      attribution: domain.attribution({ selfDeviceId: () => DEVICE, session: { providerOf: () => CLAUDE, bindingOf: () => null }, recordFailed(error) { throw error; } }),
       vault: {
         codec: () => codec, linkedSharesFile,
         routes: {
@@ -337,9 +403,9 @@ async function fixture(t: TestContext) {
       },
     });
   }
-  const service = wired.service = wire();
+  const service = wire();
   t.after(async () => {
-    ports.close();
+    domain.close();
     await service.close();
     facts.close();
     for (const config of configs) await config.close();
@@ -353,12 +419,11 @@ async function fixture(t: TestContext) {
     fs.rmSync(profile, { recursive: true, force: true });
   });
   assert.equal(await service.start(), true);
-  const { local } = service.current()!.command;
-
+  await domain.crossRegion()?.live.refresh('cn');
   async function send(action: string, args: Record<string, unknown> = {}) {
     const controller = new AbortController();
     const registration = { connection: Symbol(action), document: 'main', owner: getActiveDataOwnerPushStamp(), signal: controller.signal };
-    const port = local(registration, action as never);
+    const port = service.current()!.command.local(registration, action as never);
     assert.ok(port, 'no port for ' + action);
     const prepared = await port.prepare({ action, ...args }, { registration, signal: controller.signal, assertCurrent() {} });
     const result = 'commit' in prepared ? await prepared.commit(() => {}) : prepared.result;
@@ -368,10 +433,15 @@ async function fixture(t: TestContext) {
   const outcome = (action: string, args?: Record<string, unknown>) => send(action, args).then(
     result => ({ ok: true as const, result }), (error: { code?: string }) => ({ ok: false as const, code: error.code }));
   return {
-    profile, owner, state, seen, facts, ports, sources, service, events, wired, notify, grok, xaiKey, codexHome, desktop, send, outcome,
+    profile, owner, state, seen, facts, domain, sources, service, events, clients, notify, grok, xaiKey, codexHome, desktop, send, outcome,
     async quota(id: string) {
       const { state: found, windows } = await send('quota-account', { providerId: id }) as { state: string; windows: Array<{ remainingPercent: number }> };
       return [found, ...windows.map(row => row.remainingPercent)];
+    },
+    listeners: () => [boundaries.size, relays.size],
+    async insights(shareId: string) {
+      const reply = await outcome('insights', { shareId, includeUsage: false });
+      return reply.ok ? (reply.result as typeof INSIGHTS).quota.accounts[0]!.windows[0]!.remainingPercent : 'refused';
     },
     hold() { state.held = true; state.hold++; notify(); },
     async release() { state.held = false; notify(); assert.equal(await service.current()!.settled(), true); },
@@ -472,17 +542,14 @@ test('the owner view shows quiet and watched requests of the wired events and re
   assert.deepEqual(owned.quietRequestIds, ['request-quiet']);
   assert.deepEqual(owned.watchedRequests.map(row => [row.request.requestId, row.hostDeviceId]), [['request-watched', 'remote-host']]);
 
-  const approvals = f.ports.share.ownerView.share()!;
+  const approvals = f.domain.share.ownerView.share()!;
   assert.deepEqual(approvals.quietRequestIds(), ['request-quiet']);
-  f.wired.service = null;
-  assert.throws(approvals.quietRequestIds, { code: 'PRECONDITION_FAILED' });
-  assert.throws(approvals.watchedRequests, { code: 'PRECONDITION_FAILED' });
-  f.wired.service = f.service;
   assert.equal(await f.service.stop(), true);
   assert.throws(approvals.quietRequestIds, { code: 'PRECONDITION_FAILED' });
-  assert.equal((await f.outcome('owned', { range: '7d' })).ok, false);
+  assert.throws(approvals.watchedRequests, { code: 'PRECONDITION_FAILED' });
+  assert.equal(f.service.current(), undefined);
   const before = f.seen.published.length;
-  await f.ports.share.ownerView.fastPolicyChanged(CLAUDE, () => {});
+  await f.domain.share.ownerView.fastPolicyChanged(CLAUDE, () => {});
   assert.equal(f.seen.published.length, before);
 });
 
@@ -493,8 +560,8 @@ test('saving the Fast policy pushes each change once, and a pending local alias 
   assert.deepEqual(await f.send('set-fast-policy', { providerId: CLAUDE, allowFast: false }), { supported: true, allowFast: false });
   assert.deepEqual([f.seen.pushes, owned() - before], [['provider', 'catalog:' + CLAUDE], 1]);
   assert.deepEqual(await f.send('get-fast-policy', { providerId: CLAUDE }), { supported: true, allowFast: false });
-  const management = f.ports.management(f.service.writer);
-  assert.equal(f.ports.management(f.service.writer), management);
+  const management = f.domain.inputs.management(f.service.writer);
+  assert.equal(f.domain.inputs.management(f.service.writer), management);
   management.onPending(new ShareVaultAliasPendingError('approve'));
   assert.deepEqual([f.seen.pushes, owned() - before], [['provider', 'catalog:' + CLAUDE], 1]);
 });
@@ -730,12 +797,14 @@ test('a missing provider config stops xAI quota, and a rebuilt one brings it bac
   assert.deepEqual(await xaiQuota(t, f, 'xai'), ['ready', 80]);
 });
 
-test('quota and group scheduling share one set of account facts, so one login is read once for both', async t => {
+test('quota and group scheduling share one set of account facts, so one login is read once for both, until the domain closes', async t => {
   const f = await fixture(t);
   f.claudeLogin('a@example.invalid', 20);
   const [group, ...shown] = await Promise.all([f.facts.facts('anthropic', 'default', () => {}), f.quota(CLAUDE), f.quota(CLAUDE)]);
   assert.equal(group?.identity, 'a@example.invalid');
   assert.deepEqual([shown, f.seen.claude], [[['ready', 80], ['ready', 80]], 1]);
+  f.domain.close();
+  assert.deepEqual(await f.quota(CLAUDE), ['unavailable']);
 });
 
 test('run limits use the live counts of the device link and refuse when remote tasks are unavailable', async t => {
@@ -763,10 +832,77 @@ test('usage recorded through the share attribution shows up in the owner view at
   assert.deepEqual((await local())!.models.map(row => [row.model, row.inputTokens]), [['opus', 120]]);
 });
 
-test('the local ports stay dormant: no production file loads them and no channel is registered', () => {
+test('a cross-region share is read only over its own connection, before, during and after a takeover', async t => {
+  const f = await fixture(t, true);
+  assert.deepEqual([await f.insights('share-cross'), f.seen.cross.length, f.seen.peerReads.length], [41, 1, 0]);
+  assert.deepEqual([await f.insights(received.shareId), f.seen.cross.length, f.seen.peerReads.length], [72, 1, 1]);
+  const reply = latch();
+  f.state.beforeCrossReply = reply.pass;
+  const pending = f.insights('share-cross');
+  await reply.reached;
+  f.hold();
+  reply.release();
+  assert.deepEqual([await pending, await f.insights('share-cross')], ['refused', 'refused']);
+  assert.deepEqual([f.seen.cross.length, f.seen.peerReads.length], [2, 1]);
+});
+
+test('without a cross-region connection only shares of this region can be read', async t => {
+  const f = await fixture(t);
+  f.state.received = [received, crossShare()];
+  await f.service.current()!.command.access.receivedShares()!.requests().refresh('test');
+  assert.deepEqual([await f.insights('share-cross'), await f.insights(received.shareId), f.seen.peerReads.length], ['refused', 72, 1]);
+});
+
+test('stopping and starting the share service swaps every attached piece, and closing leaves nothing behind', async t => {
+  const f = await fixture(t, true);
+  const attached = f.listeners();
+  const first = [f.domain.session(), f.domain.crossRegion()];
+  assert.ok(first.every(Boolean));
+  assert.equal(await f.service.stop(), true);
+  assert.deepEqual([f.domain.session(), f.domain.crossRegion(), f.clients.map(client => client.status), f.listeners()], [null, null, ['stopped'], [1, 0]]);
+
+  assert.equal(await f.service.start(), true);
+  await f.domain.crossRegion()!.live.refresh('cn');
+  assert.ok(f.domain.session() !== first[0] && f.domain.crossRegion() !== first[1]);
+  assert.deepEqual([await f.insights('share-cross'), f.listeners(), f.clients.map(client => client.status)], [41, attached, ['stopped', 'online']]);
+  f.domain.close();
+  assert.deepEqual([f.domain.session(), await f.insights('share-cross'), await f.insights(received.shareId)], [null, 'refused', 'refused']);
+  await f.service.close();
+  assert.deepEqual([f.clients.map(client => client.status), f.listeners(), f.seen.peerReads.length], [['stopped', 'stopped'], [0, 0], 0]);
+});
+
+test('requests on a share managed on another computer appear in the owner view of the same session', async t => {
+  const f = await fixture(t);
+  f.state.managed = ['request-managed'];
+  const watch = { hostDeviceId: 'managed-desk', providerId: CLAUDE, linkId: LINK, until: Date.now() + 5 * 60_000 };
+  writeScoped(scoped.windows(), { quietUntil: {}, watches: [watch] });
+  f.domain.remoteManage.onApprovalWatchRegistered({ ...watch, readShares: () => assert.fail('the captured reader must not be used') });
+  const watched = async () => {
+    await f.service.current()!.command.lifecycle.refresh('test');
+    for (let turn = 0; turn < 8; turn++) await settled();
+    return (await f.send('owned', { range: '7d' }) as { watchedRequests: Array<{ request: { requestId: string } }> }).watchedRequests.map(row => row.request.requestId);
+  };
+  assert.deepEqual(await watched(), ['request-managed']);
+  f.domain.remoteManage.forgetWatchedRequest('request-managed');
+  assert.deepEqual(await watched(), []);
+});
+
+test('a Fast policy saved through the owner view reaches the current group once and never the one it replaced', async t => {
+  const f = await fixture(t);
+  const [first, second] = [f.state.group, {}];
+  await f.send('set-fast-policy', { providerId: CLAUDE, allowFast: false });
+  await f.send('set-fast-policy', { providerId: CLAUDE, allowFast: false });
+  f.state.group = second;
+  await f.send('set-fast-policy', { providerId: CLAUDE, allowFast: true });
+  assert.deepEqual([f.seen.groups.length, f.seen.groups[0] === first, f.seen.groups[1] === second], [2, true, true]);
+});
+
+test('the local domain stays dormant: only it loads the local ports, nothing loads it, and no channel is registered', () => {
   const root = path.join(import.meta.dirname, '..');
-  const users = fs.readdirSync(root, { recursive: true }).map(String).filter(file => /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.')
-    && /provider-share-local-ports|createHostProviderShareLocalPorts/.test(fs.readFileSync(path.join(root, file), 'utf8')));
-  assert.deepEqual(users, [path.join('assembly', 'provider-share-local-ports.ts')]);
+  const users = (name: string, factory: string) => fs.readdirSync(root, { recursive: true }).map(String).filter(file => /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.')
+    && [`/${name}.js'`, `/${name}.ts'`, factory].some(text => fs.readFileSync(path.join(root, file), 'utf8').includes(text))).sort();
+  const files = (...names: string[]) => names.map(name => path.join('assembly', name));
+  assert.deepEqual(users('provider-share-local-ports', 'createHostProviderShareLocalPorts'), files('provider-share-local-domain.ts', 'provider-share-local-ports.ts'));
+  assert.deepEqual(users('provider-share-local-domain', 'createHostProviderShareLocalDomain'), files('provider-share-local-domain.ts'));
   assert.equal(findHostIpcEntry('provider-share:command'), undefined);
 });

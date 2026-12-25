@@ -28,10 +28,10 @@ import { createHostProviderShareOwnerGate } from './provider-share-owner-gate.js
 import { createHostProviderShareOwnerState } from './provider-share-owner-state.js';
 
 export const HOST_PROVIDER_SHARE_LOCAL_PORTS_NOTES = {
-  dormant: 'B14b 本机端口的休眠生产组装：只导出工厂，不被生产模块加载、不注册通道、不起计时器、不开写者；切换单在 main.ts 创建并把结果交给 wireHostShares。',
-  sources: '模块级的真实存储在这里直接接（快速策略、成员备注、转分享记录、免打扰窗口、远程模型权限、运行限额）；需要进程实例的来源列为必填端口，由切换单传入，不给默认值。',
-  session: '分享会话由参数传入：session 给 wireHostShares 返回的那个分享服务，events 给接在同一服务上的那一个事件实例。属主视图的生命周期、免打扰请求、关注请求、本人用量和属主变更推送都只读它们，没接上或会话已结束时报不可用，不另建会话或状态，也不用空值顶上；属主变更推送是写后通知，会话已摘时不推，也不让已落盘的写报错，与桌面一致。设备链路没起时在跑来宾按空列表算，与桌面一致。',
-  insights: '已收分享的额度与用量走设备链路的受控读取，只放行 insights 这一种请求，撤权、换属主、hold 和断链的核对与目录读取相同。',
+  dormant: 'B14b 本机端口的休眠生产组装：只导出工厂，不被生产模块加载、不注册通道、不起计时器、不开写者；由 assembly/provider-share-local-domain.ts 创建并把结果交给 wireHostShares。',
+  sources: '模块级的真实存储在这里直接接（成员备注、转分享记录、免打扰窗口、远程模型权限、运行限额）；需要进程实例的来源列为必填端口，由切换单传入，不给默认值。',
+  session: '分享会话由参数传入：session 给当前挂接的分享命令，events 给挂在同一会话上的那一个事件实例。属主视图的生命周期、免打扰请求、关注请求、本人用量和属主变更推送都只读它们，没接上或会话已结束时报不可用，不另建会话或状态，也不用空值顶上；属主变更推送是写后通知，会话已摘时不推，也不让已落盘的写报错，与桌面一致。设备链路没起时在跑来宾按空列表算，与桌面一致。',
+  sessionHooks: '快速策略的读写与保存后的通知、已收分享的额度与用量由必填的 sessionHooks 提供，即分享会话附属装配的结果：底下是同一份存储和同一个会话，推送、分组通知和同区跨区分流都在那边，这里不另写一份。',
   management: '属主写与转分享经同一个属主闸门，每个写闸只建一份；停转分享运行先过闸门的「决定已保存」检查，再经设备链路的转调口核对属主当前。免打扰窗口与成员备注不另传给事件实例：两边读写的都是闸门配置的那份属主作用域文件。',
   pending: 'onPending 不另推：服务端已生效而本机别名没写成时，withOwnerPost 收尾会刷新属主名单，名单一变，事件实例按名单指纹推一次 OWNED_CHANGED；这里再推，同一次变更就会推两次。',
   quota: '额度动作的登录事实与池用量来自订阅账号事实来源，请求时按需取；事实来源实例为必填端口，必须与分组调度共用同一个。xAI 的登录服务与落盘登录都取自同一份 provider 配置：grok 在一份配置里始终是同一个对象，换了配置就算换过登录；落盘登录用严格读取，读不出时报错，额度按不可用处理。held、holdGeneration 必须与分享会话取同一来源。',
@@ -51,18 +51,14 @@ type Catalog = { providers: ReadonlyArray<{ id: string; models?: Record<string, 
 
 type ProviderConfig = Pick<ReturnType<typeof createHostProviderConfig>, 'grok' | 'readStoredXaiLogin'>;
 
-export interface HostShareLocalPortsSession {
-  current(): { command: { lifecycle: OwnerLifecycle } } | undefined;
-}
-
 export type HostShareLocalPortsEvents = Pick<HostProviderShareEvents, 'quietRequestIds' | 'watchedRequests'> & {
   reshare: Pick<HostProviderShareEvents['reshare'], 'changed'>;
 };
 
 export interface HostShareLocalPortsSources {
-  session(): HostShareLocalPortsSession | null;
+  session(): { lifecycle: OwnerLifecycle } | null;
   events(): HostShareLocalPortsEvents | null;
-  deviceLink(): Pick<DeviceLink, 'state' | 'getKnownDeviceName' | 'createReceivedCatalogInvoke' | 'providerShareRuns' | 'abortProviderShareReshare'> | null;
+  deviceLink(): Pick<DeviceLink, 'state' | 'getKnownDeviceName' | 'providerShareRuns' | 'abortProviderShareReshare'> | null;
   lastKnownDeviceNames(): Readonly<Record<string, string>>;
   selfDeviceId(): string | null;
   endpoints(): { authApiBaseUrl: string; deviceLinkApiBaseUrl: string; modelAccessApiBaseUrl: string };
@@ -86,6 +82,10 @@ export interface HostShareLocalPortsSources {
   held(): boolean;
   holdGeneration(): number;
   pushes: { providerChanged(): void; catalogChanged(providerId: string): void };
+  sessionHooks: {
+    ownerView: Required<Pick<NonNullable<WireDeps['ownerView']>, 'fastPolicy' | 'fastPolicyChanged'>>;
+    guestRead: NonNullable<WireDeps['guestRead']>;
+  };
 }
 
 function unavailable(message: string): never {
@@ -106,7 +106,7 @@ export function createHostProviderShareLocalPorts(sources: HostShareLocalPortsSo
     },
   });
   const events = () => session() && sources.events() || unavailable('Provider sharing is not ready on this computer');
-  const session = () => sources.session()?.current()?.command.lifecycle ?? null;
+  const session = () => sources.session()?.lifecycle ?? null;
   const runs = () => sources.deviceLink()?.providerShareRuns ?? null;
   const runHosts = new WeakMap<object, { limitUsage(): RemoteAgentLimitUsage }>();
   function runHost() {
@@ -156,19 +156,12 @@ export function createHostProviderShareLocalPorts(sources: HostShareLocalPortsSo
     linkFor: (invitation: string) => buildProviderShareLink(invitation, sources.endpoints().deviceLinkApiBaseUrl, sources.invitationApp()),
   };
 
-  async function fastPolicyChanged(providerId: string, assertScope: () => void) {
-    assertScope();
-    ownedChanged();
-    sources.pushes.providerChanged();
-    sources.pushes.catalogChanged(providerId);
-  }
-
   const share = {
     ownerView: {
       share: ownerState.share,
       gatewayPricing: ownerState.gatewayPricing,
       listProviders: link.listProviders,
-      fastPolicyChanged,
+      ...sources.sessionHooks.ownerView,
     },
     ownerWrite: {
       authEndpoint: () => sources.endpoints().authApiBaseUrl,
@@ -179,9 +172,7 @@ export function createHostProviderShareLocalPorts(sources: HostShareLocalPortsSo
       authApiBaseUrl: () => sources.endpoints().authApiBaseUrl,
     },
     reshare: { warn: (message, detail) => { log.warn(message, detail); } },
-    guestRead: {
-      invokeShare: () => sources.deviceLink()?.createReceivedCatalogInvoke(undefined, 'insights') ?? null,
-    },
+    guestRead: sources.sessionHooks.guestRead,
   } satisfies Pick<WireDeps, 'ownerView' | 'ownerWrite' | 'guestRequest' | 'reshare' | 'guestRead'>;
 
   function policyInputs(authority: SharePolicyAuthority): HostShareAttributionPolicyInputs {
