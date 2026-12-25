@@ -774,6 +774,8 @@ it('inspects input item limits in the registered Pi retry command', async () => 
     [limit, true],
     ['OpenAI API error (400): ' + JSON.stringify({ message: limit }), true],
     ['Azure OpenAI API error (400): ' + JSON.stringify({ message: limit }), true],
+    ['API Error: 400 Invalid input: maximum of 256 items allowed in input.', true],
+    ['OpenAI API error (400): ' + JSON.stringify({ message: 'Gateway - ' + JSON.stringify({ error: { message: 'Invalid input: maximum of 91 items allowed in input.' } }) }), true],
     ['OpenAI API error (400): ' + JSON.stringify({ message: 'Invalid input: expected string' }), false],
     ['429: ' + limit, false],
     [limit + 'images.', false],

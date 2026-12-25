@@ -6123,6 +6123,10 @@
         "reset": "Réinitialiser",
         "unavailable": "Le répertoire sélectionné est indisponible. Les nouvelles conversations utilisent temporairement un répertoire géré par Cindy."
       },
+      "syncDesktopReplies": {
+        "title": "Synchroniser les réponses du bureau vers WeChat",
+        "hint": "Une fois activé, les réponses finales des tours lancés depuis le bureau dans une conversation WeChat personnelle liée sont aussi envoyées au contact WeChat correspondant. La progression, les appels d’outils et les erreurs ne sont pas synchronisés."
+      },
       "unbind": {
         "title": "Dissocier WeChat personnel ?",
         "description": "La dissociation arrête la messagerie, supprime les identifiants WeChat locaux et efface les tâches inachevées. Les tâches Cindy existantes, l'historique et les pièces jointes enregistrées sont conservés.",
@@ -6136,7 +6140,8 @@
         "unbindFailed": "Échec de la dissociation. Réessayez plus tard.",
         "workingDirSaved": "Répertoire de travail des nouvelles conversations WeChat mis à jour",
         "workingDirReset": "Les nouvelles conversations WeChat utilisent désormais le répertoire par défaut",
-        "workingDirFailed": "Impossible de mettre à jour le répertoire de travail. Sélectionnez-le à nouveau."
+        "workingDirFailed": "Impossible de mettre à jour le répertoire de travail. Sélectionnez-le à nouveau.",
+        "syncDesktopRepliesFailed": "Impossible de mettre à jour la synchronisation des réponses du bureau. Réessayez."
       },
       "companion": {
         "assigned": "Les réponses proviennent de l’ami associé",
@@ -14614,6 +14619,7 @@
       "doneCount_one": "{{count}} terminée",
       "doneCount_other": "{{count}} terminées",
       "recentTasks": "Tâches récentes",
+      "silentTasks": "Tâches silencieuses",
       "activeTasksHint": "Consulter le résultat ne termine pas la tâche.",
       "unread": "Résultat non lu",
       "outputs": "Productions",
@@ -20910,6 +20916,11 @@
       "openInCurrentWindow": "Ouvrir dans la fenêtre actuelle",
       "locateProject": "Localiser le projet",
       "shiftClick": "Maj+clic"
+    },
+    "draftFrame": {
+      "defaultTitle": "Brouillon",
+      "copy": "Copier",
+      "copied": "Copié"
     },
     "ghostSummon": {
       "directiveLabel": "Directive ajoutée pour le modèle",

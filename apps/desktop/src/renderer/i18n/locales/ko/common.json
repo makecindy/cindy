@@ -5984,6 +5984,10 @@
         "reset": "기본값 복원",
         "unavailable": "선택한 디렉터리에 접근할 수 없습니다. 새 대화는 임시로 Cindy 관리 디렉터리를 사용합니다."
       },
+      "syncDesktopReplies": {
+        "title": "데스크톱 답장을 WeChat에 동기화",
+        "hint": "켜면 연결된 개인 WeChat 대화에서 데스크톱에서 시작한 턴의 최종 답장도 해당 WeChat 연락처로 전송됩니다. 진행 상황, 도구 호출, 오류는 동기화되지 않습니다."
+      },
       "unbind": {
         "title": "개인 WeChat 연동을 해제하시겠습니까?",
         "description": "연동을 해제하면 메시지 송수신을 중지하고 로컬 WeChat 인증 정보와 미완료 작업을 삭제합니다. 기존 Cindy 작업, 기록, 저장된 첨부 파일은 유지됩니다.",
@@ -5997,7 +6001,8 @@
         "unbindFailed": "연동 해제에 실패했습니다. 잠시 후 다시 시도하세요.",
         "workingDirSaved": "WeChat 새 대화 작업 디렉터리가 업데이트되었습니다",
         "workingDirReset": "WeChat 새 대화가 기본 디렉터리를 사용합니다",
-        "workingDirFailed": "작업 디렉터리를 업데이트하지 못했습니다. 다시 선택하세요."
+        "workingDirFailed": "작업 디렉터리를 업데이트하지 못했습니다. 다시 선택하세요.",
+        "syncDesktopRepliesFailed": "데스크톱 답장 동기화를 업데이트하지 못했습니다. 다시 시도하세요."
       },
       "companion": {
         "assigned": "연결된 동반자가 답장합니다",
@@ -14418,6 +14423,7 @@
       "showLess": "접기",
       "doneCount_other": "완료 {{count}}",
       "recentTasks": "최근 작업",
+      "silentTasks": "조용한 작업",
       "activeTasksHint": "결과를 확인해도 작업이 완료되지 않아요.",
       "unread": "읽지 않은 결과",
       "outputs": "결과물",
@@ -20625,6 +20631,11 @@
       "openInCurrentWindow": "현재 창에서 열기",
       "locateProject": "프로젝트로 이동",
       "shiftClick": "Shift+클릭"
+    },
+    "draftFrame": {
+      "defaultTitle": "초안",
+      "copy": "복사",
+      "copied": "복사됨"
     },
     "ghostSummon": {
       "directiveLabel": "모델에 추가된 지시문",
