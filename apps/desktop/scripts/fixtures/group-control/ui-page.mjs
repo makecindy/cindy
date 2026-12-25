@@ -313,6 +313,9 @@ export default {
       await newTopicButton.click();
       const titleInput = page.getByTestId('bot-group-topic-title-input');
       await titleInput.waitFor();
+      const bodyInput = page.getByRole('textbox').last();
+      await page.waitForFunction(el => el === document.activeElement, await bodyInput.elementHandle());
+      await titleInput.click();
       const rockets = '🚀'.repeat(40);
       await titleInput.fill(rockets);
       await page.keyboard.insertText('新');
@@ -321,7 +324,6 @@ export default {
       assert.equal(await titleInput.inputValue(), rockets + '新' + '文'.repeat(39));
       await ui.capture('topic-title-limit');
       await titleInput.fill('新话题：弱网重试策略讨论');
-      const bodyInput = page.getByRole('textbox').last();
       await bodyInput.fill('建议把话题重发超时调整为指数退避。');
       await page.getByTestId('bot-group-topic-composer-close').click();
       await newTopicButton.click();
