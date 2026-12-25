@@ -132,6 +132,7 @@ vi.mock('react-native', async () => {
       onChange: (event: { target: { value: string } }) => onChangeText?.(event.target.value),
     });
   return {
+    Dimensions: { get: () => ({ width: 390, height: 844, scale: 1, fontScale: 1 }) },
     ActivityIndicator: () => createElement('div', { 'data-testid': 'spinner' }),
     Alert: { alert: h.alert },
     FlatList: FlatListMock,
@@ -1304,6 +1305,56 @@ describe('AutomationsScreen', () => {
     await act(async () => buttons[1]?.onPress?.());
     await flush();
     expect(h.invoke).toHaveBeenCalledWith('mac-1', 'maker:schedule:delete', ['sched-1']);
+  });
+
+  it.each([1100, 440])('keeps the newer automation when a delete finishes at width %i', async (width) => {
+    const rn = await import('react-native');
+    const os = vi.spyOn(rn.Platform, 'OS', 'get').mockReturnValue('android');
+    const screen = vi.spyOn(rn.Dimensions, 'get').mockReturnValue({ width: 1200, height: 840, scale: 1, fontScale: 1 });
+    const dimensions = vi.spyOn(rn, 'useWindowDimensions');
+    const resize = async (next: number) => {
+      dimensions.mockReturnValue({ width: next, height: 820, scale: 1, fontScale: 1 });
+      await act(async () => root.render(<AutomationsScreen />));
+    };
+    const find = (id: string) => container.querySelector<HTMLElement>(`[data-testid="automations.${id}"]`);
+    const tap = (id: string) => act(async () => find(id)!.click());
+    try {
+      h.devices = h.devices.slice(0, 1);
+      let schedules: RemoteSchedule[] = ['remove', 'other', 'chosen'].map((id, index) => ({
+        id, name: id, prompt: id, status: 'active', updatedAt: 3_000 - index,
+        cronExpr: '0 9 * * *', timezone: 'UTC', recurring: true,
+      }));
+      let finish!: () => void;
+      const pending = new Promise<void>((resolve) => { finish = resolve; });
+      h.invoke.mockImplementation(async (_device: string, channel: string) => {
+        if (channel === 'maker:schedule:list') return schedules;
+        if (channel === 'maker:schedule:list-runs') return [];
+        if (channel === 'maker:schedule:delete') {
+          await pending;
+          schedules = schedules.slice(1);
+          return { ok: true };
+        }
+        return null;
+      });
+      await resize(1100);
+      expect(find('detail.prompt')?.textContent).toBe('remove');
+      await tap('detail.delete');
+      const buttons = h.alert.mock.calls[0]![2] as Array<{ onPress?: () => void }>;
+      await act(async () => buttons[1]?.onPress?.());
+      expect(h.invoke).toHaveBeenCalledWith('mac-1', 'maker:schedule:delete', ['remove']);
+      await tap('row.chosen');
+      await resize(width);
+      expect(find('detail.prompt')?.textContent).toBe('chosen');
+      await act(async () => finish());
+      expect(find('row.remove')).toBeNull();
+      expect(find('detail.prompt')?.textContent).toBe('chosen');
+      await tap('detail.runNow');
+      expect(h.invoke).toHaveBeenCalledWith('mac-1', 'maker:schedule:run-now', ['chosen']);
+    } finally {
+      dimensions.mockRestore();
+      screen.mockRestore();
+      os.mockRestore();
+    }
   });
 
   it('acquires focused sessions subscriptions for online computers and releases them on offline/blur', async () => {
