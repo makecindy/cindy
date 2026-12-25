@@ -2268,6 +2268,34 @@ function UnifiedModelPanelContent({
       };
     });
   };
+  const saveActiveHostRoutedFavorite = (
+    entry: UnifiedModelEntry,
+    config: UnifiedRowConfig | null,
+    flashKey: string,
+  ): boolean => {
+    const activePluginHarness = hostRoutedPluginOptions(entry, config).find(option => option.active);
+    if (activePluginHarness) {
+      if (!pluginEngineFavoritesController || !isPluginEngineSelectable(activePluginHarness.engine)) return true;
+      const routedProviderId = activePluginHarness.providerId
+        ?? pluginEngineHostRoutedProviderId(activePluginHarness.engine.key, entry.providerId);
+      const routedModelId = activePluginHarness.modelId
+        ?? resolveHostRoutedPluginHarnessModelId(activePluginHarness.engine, entry, config?.agent, config?.wireModelId ?? entry.modelId);
+      const favoriteTarget = { ...activePluginHarness.engine, providerId: routedProviderId };
+      if (!pluginEngineFavoritesController.canFavorite(favoriteTarget, routedModelId)) return true;
+      const effort = activePluginHarness.byokEffort?.effort
+        ?? (config?.effort && isPluginEngineEffort(config.effort) ? config.effort : null);
+      pluginEngineFavoritesController.addFavorite(favoriteTarget, routedModelId, effort, flashKey);
+      return true;
+    }
+    const activePluginSelection = pluginEngines?.active;
+    if (!activePluginSelection || deviceId || (activePluginSelection.deviceId ?? null) !== null) return false;
+    if (pluginEngineHostProviderIdFromProviderId(activePluginSelection.providerId) !== entry.providerId) return false;
+    const activeRoutedModelIds = new Set([
+      ...entryModelIds(entry),
+      ...entry.candidates.flatMap(agent => entryWireIds(entry, agent)),
+    ]);
+    return activeRoutedModelIds.has(activePluginSelection.modelId);
+  };
   const boundPluginOptions = (row: Extract<UnifiedListRow, { boundPluginOnly: true }>, provider: ProviderView | undefined) => {
     if (!provider?.connected || !provider.byokPluginEngine || provider.hidden || provider.suspended ||
       (provider.byokPluginInstallState && provider.byokPluginInstallState !== 'installed')) return [];
@@ -2455,11 +2483,11 @@ function UnifiedModelPanelContent({
                         },
                         row.entry,
                       )
-                    : addFavorite(row.anchor, config)
+                    : saveActiveHostRoutedFavorite(row.entry, config, key) || addFavorite(row.anchor, config)
               : () =>
                   row.favorite
                     ? removeFavorite(row.anchor, row.entry)
-                    : addFavorite(row.anchor, config)
+                    : saveActiveHostRoutedFavorite(row.entry, config, key) || addFavorite(row.anchor, config)
             : undefined
         }
       />
@@ -3022,17 +3050,6 @@ function UnifiedModelPanelContent({
                 ? 'customized'
                 : 'recommended';
             const pluginHarnesses = hostRoutedPluginOptions(target.entry, config);
-            const activePluginHarness = pluginHarnesses.find(option => option.active);
-            const activePluginSelection = pluginEngines?.active;
-            const activeRoutedModelIds = new Set([
-              ...entryModelIds(target.entry),
-              ...target.entry.candidates.flatMap(agent => entryWireIds(target.entry, agent)),
-            ]);
-            const activeRoutedForEntry = !!activePluginSelection
-              && !deviceId
-              && (activePluginSelection.deviceId ?? null) === null
-              && pluginEngineHostProviderIdFromProviderId(activePluginSelection.providerId) === target.entry.providerId
-              && activeRoutedModelIds.has(activePluginSelection.modelId);
             return (
               <ModelConfigFlyout
                 overlayContentClassName={overlayClassName}
@@ -3100,20 +3117,7 @@ function UnifiedModelPanelContent({
                     .finally(() => refreshThinkingMemory(value => value + 1));
                 }}
                 onAddFavorite={() => {
-                  if (activePluginHarness) {
-                    if (!pluginEngineFavoritesController || !isPluginEngineSelectable(activePluginHarness.engine)) return;
-                    const routedProviderId = activePluginHarness.providerId
-                      ?? pluginEngineHostRoutedProviderId(activePluginHarness.engine.key, target.entry.providerId);
-                    const routedModelId = activePluginHarness.modelId
-                      ?? resolveHostRoutedPluginHarnessModelId(activePluginHarness.engine, target.entry, config.agent, config.wireModelId ?? target.entry.modelId);
-                    const favoriteTarget = { ...activePluginHarness.engine, providerId: routedProviderId };
-                    if (!pluginEngineFavoritesController.canFavorite(favoriteTarget, routedModelId)) return;
-                    const effort = activePluginHarness.byokEffort?.effort
-                      ?? (config.effort && isPluginEngineEffort(config.effort) ? config.effort : null);
-                    pluginEngineFavoritesController.addFavorite(favoriteTarget, routedModelId, effort, anchorKey(target.anchor));
-                    return;
-                  }
-                  if (activeRoutedForEntry) return;
+                  if (saveActiveHostRoutedFavorite(target.entry, config, anchorKey(target.anchor))) return;
                   addFavorite(target.anchor, config);
                 }}
                 onRemoveFavorite={() => removeFavorite(target.anchor, target.entry)}
