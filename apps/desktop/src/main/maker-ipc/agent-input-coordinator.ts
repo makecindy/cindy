@@ -32,11 +32,9 @@ import {
   bindTaskActionInput,
   combineInputGuards,
   hasTaskActionAuthorization,
-  isLocalTaskActionRestorableItem,
-  isPersistedLocalTaskActionAuth,
   LOCAL_TASK_ACTION_INPUT_AUTH,
-  localTaskActionAuthDigest,
   readPersistedLocalTaskActionAuth,
+  restoreLocalTaskActionAuth,
   taskActionRevocationCode,
   taskActionInputGuard,
   TASK_ACTION_INPUT_GUARD,
@@ -2096,13 +2094,8 @@ export class AgentInputCoordinator {
       try {
         for (const entry of restored as SnapshotQueueItem[]) {
           if (entry.unsentGeneration) continue;
-          const { localTaskActionAuth } = entry;
-          if (
-            localTaskActionAuth
-            && isPersistedLocalTaskActionAuth(localTaskActionAuth)
-            && isLocalTaskActionRestorableItem(entry)
-            && localTaskActionAuth.textDigest === localTaskActionAuthDigest(sessionId, entry, localTaskActionAuth)
-          ) {
+          const localTaskActionAuth = restoreLocalTaskActionAuth(sessionId, entry, entry.localTaskActionAuth);
+          if (localTaskActionAuth) {
             const restoredGuard = this.deps.restoreLocalTaskActionGuard(
               sessionId,
               entry,
