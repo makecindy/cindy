@@ -88,7 +88,10 @@ function displayCharacters(text: string): string[] {
 export function compactSessionMessageLabel(text: string): string {
   const compact = text.replace(/\s+/g, ' ').trim();
   if (compact.length <= MESSAGE_LABEL_MAX_CHARS) return compact;
-  return `${compact.slice(0, MESSAGE_LABEL_MAX_CHARS - 1)}…`;
+  let prefix = compact.slice(0, MESSAGE_LABEL_MAX_CHARS - 1);
+  const lastCodeUnit = prefix.charCodeAt(prefix.length - 1);
+  if (lastCodeUnit >= 0xD800 && lastCodeUnit <= 0xDBFF) prefix = prefix.slice(0, -1);
+  return `${prefix}…`;
 }
 
 function chipSourcePrefix(text: string): string {
