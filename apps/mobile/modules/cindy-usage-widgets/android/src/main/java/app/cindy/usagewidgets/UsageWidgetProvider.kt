@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.util.SizeF
+import android.view.View
 import android.widget.RemoteViews
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
@@ -120,6 +121,14 @@ abstract class UsageWidgetProviderBase(private val kind: WidgetKind) : AppWidget
       renderPreviews(context, intent.getStringExtra("variant") ?: "multi", intent.getFloatExtra("width", 0f), intent.getFloatExtra("height", 0f))
       return
     }
+    if (intent.action == ACTION_PAGE && kind == WidgetKind.Quota) {
+      val appWidgetId = intent.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, AppWidgetManager.INVALID_APPWIDGET_ID)
+      if (appWidgetId != AppWidgetManager.INVALID_APPWIDGET_ID && WidgetStore.allSubscriptionsOf(context, appWidgetId)) {
+        WidgetStore.advancePage(context, appWidgetId)
+        updateAsync(context, intArrayOf(appWidgetId), kind)
+      }
+      return
+    }
     super.onReceive(context, intent)
   }
 
@@ -131,6 +140,7 @@ abstract class UsageWidgetProviderBase(private val kind: WidgetKind) : AppWidget
     private const val TAG = "CindyUsageWidgets"
 
     const val ACTION_RENDER_PREVIEWS = "app.cindy.usagewidgets.RENDER_PREVIEWS"
+    internal const val ACTION_PAGE = "app.cindy.usagewidgets.PAGE"
 
     private fun renderPreviews(context: Context, variant: String, width: Float, height: Float) {
       val directory = java.io.File(context.cacheDir, "widget-previews").apply { mkdirs() }
@@ -208,13 +218,16 @@ abstract class UsageWidgetProviderBase(private val kind: WidgetKind) : AppWidget
       val computer = WidgetStore.computerOf(context, appWidgetId)
       if (computer != WidgetStore.AUTO) WidgetStore.recordPin(context, computer)
       val loaded = WidgetStore.loadState(context, computer)
+      val allSubscriptions = kind == WidgetKind.Quota && WidgetStore.allSubscriptionsOf(context, appWidgetId)
       val arranged = if (kind == WidgetKind.Quota) {
-        loaded.arranged(WidgetStore.pinnedOf(context, appWidgetId), WidgetStore.hiddenOf(context, appWidgetId))
+        loaded.arranged(WidgetStore.pinnedOf(context, appWidgetId), WidgetStore.hiddenOf(context, appWidgetId), allSubscriptions)
       } else {
         null
       }
       val state = arranged?.first ?: loaded
       val pinnedCount = arranged?.second ?: 0
+      val showingAllSubscriptions = allSubscriptions && arranged != null
+      val page = if (showingAllSubscriptions) WidgetStore.pageOf(context, appWidgetId) else 0
       val now = System.currentTimeMillis()
       val sizes = if (Build.VERSION.SDK_INT >= 31) {
         options.getParcelableArrayList<SizeF>(AppWidgetManager.OPTION_APPWIDGET_SIZES)?.filter {
@@ -243,10 +256,12 @@ abstract class UsageWidgetProviderBase(private val kind: WidgetKind) : AppWidget
           if (!sizes.isNullOrEmpty() && Build.VERSION.SDK_INT >= 31) {
             val distinct = sizes.distinctBy { "${it.width.toInt()}x${it.height.toInt()}" }.take(4)
             RemoteViews(distinct.associateWith {
-              buildViews(context, kind, state, it.width, it.height, distinct.size, now, pinnedCount, track)
+              buildViews(context, kind, state, it.width, it.height, distinct.size, now, pinnedCount, track,
+                appWidgetId = appWidgetId, allSubscriptions = showingAllSubscriptions, page = page)
             })
           } else {
-            buildViews(context, kind, state, resolvedWidth, resolvedHeight, 1, now, pinnedCount, track)
+            buildViews(context, kind, state, resolvedWidth, resolvedHeight, 1, now, pinnedCount, track,
+              appWidgetId = appWidgetId, allSubscriptions = showingAllSubscriptions, page = page)
           }
         },
         renderFallback = { track ->
@@ -262,6 +277,9 @@ abstract class UsageWidgetProviderBase(private val kind: WidgetKind) : AppWidget
             track,
             maxDensity = fallbackMaxDensity,
             maxBudgetBytes = WIDGET_FALLBACK_BITMAP_BUDGET_BYTES,
+            appWidgetId = appWidgetId,
+            allSubscriptions = showingAllSubscriptions,
+            page = page,
           )
         },
         applyUpdate = { views -> manager.updateAppWidget(appWidgetId, views) },
@@ -282,29 +300,59 @@ abstract class UsageWidgetProviderBase(private val kind: WidgetKind) : AppWidget
       trackBitmap: (Bitmap) -> Unit,
       maxDensity: Float = context.resources.displayMetrics.density,
       maxBudgetBytes: Long = Long.MAX_VALUE,
+      appWidgetId: Int = AppWidgetManager.INVALID_APPWIDGET_ID,
+      allSubscriptions: Boolean = false,
+      page: Int = 0,
     ): RemoteViews {
       val (safeWidth, safeHeight) = sanitizeWidgetDimensionsDp(width, height)
       val metrics = context.resources.displayMetrics
       val normalBudget = maxOf(1L, metrics.widthPixels.toLong() * metrics.heightPixels * 4 * 3 / 2 / (2 * sharedBy))
       val budget = minOf(normalBudget, maxBudgetBytes)
       val density = computeWidgetDrawDensity(safeWidth, safeHeight, metrics.density, budget, maxDensity)
+      val geometry = computeWidgetRenderGeometry(safeWidth, safeHeight, density)
+      val snapshot = state.snapshotOrNull
+      val quotaPage = if (kind == WidgetKind.Quota && snapshot != null) {
+        widgetQuotaRows(snapshot.sources, pinnedCount, geometry.layoutWidth, geometry.family, allSubscriptions, page, geometry.scale)
+      } else {
+        null
+      }
       val views = RemoteViews(context.packageName, R.layout.cindy_usage_widget)
-      val description = describe(context, kind, state)
+      val description = describe(context, kind, state, quotaPage, now)
       for ((dark, id) in listOf(false to R.id.cindy_usage_widget_image, true to R.id.cindy_usage_widget_image_dark)) {
-        val bitmap = WidgetRenderer.render(context, kind, state, safeWidth, safeHeight, density, dark, now, pinnedCount = pinnedCount)
+        val bitmap = WidgetRenderer.render(context, kind, state, safeWidth, safeHeight, density, dark, now, pinnedCount = pinnedCount,
+          allSubscriptions = allSubscriptions, page = page)
         trackBitmap(bitmap)
         views.setImageViewBitmap(id, bitmap)
         views.setContentDescription(id, description)
+      }
+      val pagerVisible = quotaPage?.hasPager == true
+      if (pagerVisible && quotaPage != null) {
+        views.setViewVisibility(R.id.cindy_usage_widget_page_hit, View.VISIBLE)
+        pagerIntent(context, appWidgetId)?.let { views.setOnClickPendingIntent(R.id.cindy_usage_widget_page_hit, it) }
+        val format = WidgetFormat(context, snapshot, now)
+        val action = format.s(if (quotaPage.index + 1 >= quotaPage.count) "pageFirst" else "pageNext")
+        val progress = format.s("pageProgress", mapOf("page" to "${quotaPage.index + 1}", "count" to "${quotaPage.count}"))
+        views.setContentDescription(R.id.cindy_usage_widget_page_hit, "$action · $progress")
+      } else {
+        views.setViewVisibility(R.id.cindy_usage_widget_page_hit, View.GONE)
       }
       openAppIntent(context)?.let { views.setOnClickPendingIntent(R.id.cindy_usage_widget_root, it) }
       return views
     }
 
-    private fun describe(context: Context, kind: WidgetKind, state: WidgetState): String {
-      val format = WidgetFormat(context, state.snapshotOrNull, System.currentTimeMillis())
+    private fun pagerIntent(context: Context, appWidgetId: Int): PendingIntent? {
+      if (appWidgetId == AppWidgetManager.INVALID_APPWIDGET_ID) return null
+      val intent = Intent(context, QuotaWidgetProvider::class.java)
+        .setAction(ACTION_PAGE)
+        .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, appWidgetId)
+      return PendingIntent.getBroadcast(context, appWidgetId, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+    }
+
+    private fun describe(context: Context, kind: WidgetKind, state: WidgetState, page: WidgetQuotaPage?, now: Long): String {
+      val format = WidgetFormat(context, state.snapshotOrNull, now)
       val title = format.text(if (kind == WidgetKind.Quota) "quotaName" else "usageName")
       val snapshot = state.snapshotOrNull ?: return title
-      return when (kind) {
+      val base = when (kind) {
         WidgetKind.Quota -> title + ": " + snapshot.sources.joinToString(", ") { source ->
           listOfNotNull(source.name, source.value?.let { it + (source.unit ?: "") }).joinToString(" ")
         }
@@ -312,6 +360,11 @@ abstract class UsageWidgetProviderBase(private val kind: WidgetKind) : AppWidget
           val today = snapshot.usage.daily.lastOrNull()
           if (today == null) title else "$title: ${format.tokens(today.totalTokens)} ${format.s("tokenUnit")}"
         }
+      }
+      return if (kind == WidgetKind.Quota && page?.hasPager == true) {
+        base + " · " + format.s("pageProgress", mapOf("page" to "${page.index + 1}", "count" to "${page.count}"))
+      } else {
+        base
       }
     }
 
