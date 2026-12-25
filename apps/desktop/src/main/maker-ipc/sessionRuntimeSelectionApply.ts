@@ -1454,10 +1454,14 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         }
         let forceMissingCustomConnectionRebuild = false;
         if (zeroUsageWindowUnverified && !rebuildFreshSwitchHandoff) {
-          if (runtimeAgentKind === 'pi' && internalOptions.applyingUserSelectionOnSend &&
+          const canProbePiLiveUsage =
+            internalOptions.applyingUserSelectionOnSend === true ||
+            internalOptions.source === 'fallback' ||
+            internalOptions.configStaged === true;
+          if (runtimeAgentKind === 'pi' && canProbePiLiveUsage &&
               (piPreview?.action === 'hot' || piPreview?.action === 'refresh') &&
               localWindowRebuild && !runtimeStatus.remoteHostId && !isDeviceLinkInvoke() &&
-              contextTokensKnown && liveContextTokens === 0 && verifiedTargetWindow &&
+              contextTokensKnown && contextTokens === 0 && liveContextTokens === 0 && verifiedTargetWindow &&
               liveSessionBeforeRouteChange?.getContextUsage) {
             const usage = await liveSessionBeforeRouteChange.getContextUsage().catch((error: unknown) => {
               const diagnostic = error instanceof Error && 'code' in error && error.code === 'PI_RPC_TIMEOUT'
@@ -1467,7 +1471,8 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             });
             assertRuntimeOwnerCurrent();
             if (isSessionInTurn(sessionId)) return deferLockedSelection();
-            if (maker.getSession(sessionId) === liveSessionBeforeRouteChange && usage && usage.totalTokens > 0 &&
+            if (maker.getSession(sessionId) === liveSessionBeforeRouteChange && usage &&
+                Number.isFinite(usage.totalTokens) && usage.totalTokens > 0 &&
                 shouldSkipColdPiWindowRehydration({ contextTokens: usage.totalTokens, targetContextWindow: verifiedTargetWindow })) {
               verifiedPiContextTokens = usage.totalTokens;
             }
