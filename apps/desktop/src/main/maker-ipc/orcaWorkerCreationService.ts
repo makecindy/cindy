@@ -315,6 +315,38 @@ export type OrcaWorkerCreationResult =
 
 const routeEffortLog = createLogger('orca-worker-route-effort');
 
+type WorkerRouteResolutionReason =
+  | 'route-missing-fallback'
+  | 'route-missing-failed'
+  | 'route-unavailable-fallback'
+  | 'route-unavailable-failed'
+  | 'route-routed-explicit-effort'
+  | 'route-routed-without-effort'
+  | 'route-routed-effort-low'
+  | 'route-routed-effort-medium'
+  | 'route-routed-effort-high'
+  | 'route-routed-effort-other';
+
+function workerRouteResolutionReason(params: {
+  modelGroup: Awaited<ReturnType<ModelGroupSessionStart['prepare']>>;
+  effort: string | undefined;
+  hasExplicitFallbackAgent: boolean;
+  explicitTaskEffort: boolean;
+}): WorkerRouteResolutionReason {
+  if (params.modelGroup?.route) {
+    if (params.explicitTaskEffort) return 'route-routed-explicit-effort';
+    if (!params.effort) return 'route-routed-without-effort';
+    if (params.effort === 'low') return 'route-routed-effort-low';
+    if (params.effort === 'medium') return 'route-routed-effort-medium';
+    if (params.effort === 'high') return 'route-routed-effort-high';
+    return 'route-routed-effort-other';
+  }
+  if (params.modelGroup === null) {
+    return params.hasExplicitFallbackAgent ? 'route-missing-fallback' : 'route-missing-failed';
+  }
+  return params.hasExplicitFallbackAgent ? 'route-unavailable-fallback' : 'route-unavailable-failed';
+}
+
 export interface OrcaWorkerCreateParams {
   leadSessionId: string;
   role: string;
@@ -1305,6 +1337,17 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       ...(lead.remoteHostId ? { sshHostId: lead.remoteHostId } : {}),
     }) : null;
     const groupRoute = modelGroup?.route;
+    if (workingParams.modelGroup && workingParams.executionDeviceId === undefined) {
+      routeEffortLog.info('Worker route resolution', {
+        stage: 'worker-create-route',
+        reason: workerRouteResolutionReason({
+          modelGroup,
+          effort: groupRoute?.effort,
+          hasExplicitFallbackAgent,
+          explicitTaskEffort: callerExplicitModelGroupEffort !== undefined,
+        }),
+      });
+    }
     if (workingParams.modelGroup && workingParams.executionDeviceId === undefined && !groupRoute && !hasExplicitFallbackAgent) {
       return {
         ok: false,
