@@ -15,6 +15,7 @@ interface ParentPortLike {
 
 const DOCX_READ_TIMEOUT_MS = 10_000;
 const MAX_DOCX_UNCOMPRESSED_BYTES = 128 * 1024 * 1024;
+const MIN_DOCX_RATIO_CHECK_BYTES = 1024 * 1024;
 const MAX_DOCX_COMPRESSION_RATIO = 100;
 const MAX_DOCX_ZIP_ENTRIES = 4096;
 const MAX_DOCUMENT_XML_BYTES = 16 * 1024 * 1024;
@@ -199,6 +200,7 @@ function validateArchiveEntries(entries: ZipEntryInfo[]): ZipEntryInfo {
     }
   }
   if (
+    uncompressedBytes > MIN_DOCX_RATIO_CHECK_BYTES &&
     compressedBytes > 0 &&
     uncompressedBytes / compressedBytes > MAX_DOCX_COMPRESSION_RATIO
   ) {
@@ -543,7 +545,7 @@ function extractBody(documentXml: string, numbering: Map<string, string>, ctx: P
   if (!/<w:document(?=[\s>])/.test(documentXml)) {
     throwIpcError('INVALID_PARAMS', 'Invalid document XML');
   }
-  const bodyOpen = /<w:body(?=[\s>])[^>]*>/.exec(documentXml);
+  const bodyOpen = /<w:body(?=[\s/>])[^>]*>/.exec(documentXml);
   if (!bodyOpen) {
     throwIpcError('INVALID_PARAMS', 'Invalid document XML');
   }

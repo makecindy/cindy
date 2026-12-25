@@ -352,6 +352,33 @@ describe('readDocxPreview', () => {
     );
   });
 
+  it('allows small repetitive documents whose compression ratio exceeds 100', async () => {
+    const rowXml =
+      '<w:tr>' +
+      ['Item', 'Active', 'Standard', 'OK']
+        .map((cell) => `<w:tc><w:p><w:r><w:t>${cell}</w:t></w:r></w:p></w:tc>`)
+        .join('') +
+      '</w:tr>';
+    const buffer = await buildZip({
+      'word/document.xml': `<w:document><w:body><w:tbl>${rowXml.repeat(200)}</w:tbl></w:body></w:document>`,
+    });
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    expect(data.truncated).toBe(false);
+    expect(data.blocks).toHaveLength(1);
+    expect(data.blocks[0]).toEqual({
+      kind: 'table',
+      rows: Array.from({ length: 200 }, () => ['Item', 'Active', 'Standard', 'OK']),
+    });
+  });
+
+  it('returns an empty block list for a self-closing empty body element', async () => {
+    const buffer = await buildZip({
+      'word/document.xml': '<w:document><w:body/></w:document>',
+    });
+    const data = await parseDocxBufferInWorker(buffer, { fork: inProcessFork });
+    expect(data).toEqual({ blocks: [], truncated: false });
+  });
+
   it('rejects forged size headers without inflating the document past its limit', async () => {
     const bomb = buildDocxWithForgedDocumentSize(30 * 1024 * 1024, 1000);
     expect(bomb.byteLength).toBeLessThan(1024 * 1024);
