@@ -1624,6 +1624,7 @@ async function snapshot(
             ? claudeUsageRefreshHeld(claudeThrottle, passiveUsage ?? 'attended')
               || (resetDueUsage && !passiveUsage && claudeUsageEffectiveFailedRetryAt(claudeThrottle) > Date.now())
             : getSystemPresence() === 'asleep'
+              || isClaudeUsageAuthHeld(claudeThrottle.authFailedSeq, claudeThrottle.activitySeq)
         );
         const reuseUsage = claudeHeld || (
           !manualForceUsage &&
