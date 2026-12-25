@@ -33,6 +33,7 @@ function snap(shareId: string, providerId: string, requests: ProviderShareReques
 }
 
 type HarnessOptions = ShareWatchPeerReaderPorts & {
+  windows?: () => ProviderShareApprovalWindows | null;
   onRefresh?: (listener: () => void) => () => void;
   autoStart?: boolean;
 };
@@ -85,7 +86,7 @@ function harness(options: HarnessOptions = {}) {
     isProfileHeld: () => state.held,
     holdGeneration: () => state.holdGen,
     online: () => state.online,
-    windows: () => state.windows,
+    windows: options.windows ?? (() => state.windows),
     ...peerReaderPorts,
     markActive: ms => markedActive.push(ms),
     onRefresh(listener) {
@@ -743,4 +744,181 @@ test('start rolls back earlier subscriptions and restores stopped state when a l
     until,
     readShares: async () => [],
   }), true);
+});
+
+test('forget suppresses in-flight pre-approval read for that request without losing sibling requests on the same host', async () => {
+  const h = harness();
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let reads = 0;
+  const until = BASE_NOW + 60_000;
+  h.state.windows = {
+    quietUntil: {},
+    watches: [{ hostDeviceId: 'desk-1', providerId: 'anthropic', linkId: LINK_1, until }],
+  };
+  assert.equal(h.watch.register({
+    hostDeviceId: 'desk-1',
+    providerId: 'anthropic',
+    linkId: LINK_1,
+    until,
+    readShares: async () => {
+      reads++;
+      if (reads === 1) {
+        entered.resolve();
+        await release.promise;
+        return [snap('s-1', 'anthropic', [reqItem('w-approved', LINK_1), reqItem('w-sibling', LINK_1)])];
+      }
+      return [snap('s-1', 'anthropic', [reqItem('w-sibling', LINK_1), reqItem('w-next', LINK_1)])];
+    },
+  }), true);
+
+  const pending = h.watch.refresh('before-approve');
+  await entered.promise;
+  h.watch.forget('w-approved');
+  release.resolve();
+  await pending;
+
+  assert.deepEqual(h.takeRequestIds(), [
+    { requestId: 'w-sibling', hostDeviceId: 'desk-1', owner: OWNER_A, noticeKind: 'watched-request' },
+  ], 'forgotten request never reappears from late pre-approval read while sibling request stays intact');
+  assert.deepEqual(h.events.watchedRequests().map(item => item.request.requestId), ['w-sibling']);
+
+  await h.watch.refresh('after-forget');
+  assert.equal(reads, 2);
+  assert.deepEqual(h.takeRequestIds(), [
+    { requestId: 'w-next', hostDeviceId: 'desk-1', owner: OWNER_A, noticeKind: 'watched-request' },
+  ]);
+  assert.deepEqual(h.events.watchedRequests().map(item => item.request.requestId).sort(), ['w-next', 'w-sibling']);
+});
+
+test('retries persisted watch hydration on subsequent refreshes when windows() initially throws or returns null', async () => {
+  const until = BASE_NOW + 120_000;
+  let windowsCalls = 0;
+  let hydratedReads = 0;
+  const readyWindows: ProviderShareApprovalWindows = {
+    quietUntil: {},
+    watches: [{ hostDeviceId: 'desk-retry', providerId: 'anthropic', linkId: LINK_1, until }],
+  };
+  const h = harness({
+    autoStart: false,
+    capturePeerAccess: () => () => {},
+    readWatchedShares: async hostDeviceId => {
+      hydratedReads++;
+      assert.equal(hostDeviceId, 'desk-retry');
+      return [snap('s-retry', 'anthropic', [reqItem('w-retry', LINK_1)])];
+    },
+    windows() {
+      windowsCalls++;
+      if (windowsCalls === 1) throw new Error('approval windows temporarily unreadable');
+      if (windowsCalls === 2) return null;
+      return readyWindows;
+    },
+  });
+  h.state.windows = readyWindows;
+
+  h.watch.start();
+  assert.equal(windowsCalls, 1);
+  assert.equal(h.watch.watchingCount(), 0);
+  assert.deepEqual(h.watch.activeHosts(), []);
+
+  await h.watch.refresh('retry-when-null');
+  assert.equal(windowsCalls, 2);
+  assert.equal(hydratedReads, 0);
+  assert.equal(h.watch.watchingCount(), 0);
+
+  await h.watch.refresh('retry-when-ready');
+  assert.equal(windowsCalls, 3);
+  assert.equal(hydratedReads, 1);
+  assert.equal(h.watch.watchingCount(), 1);
+  assert.deepEqual(h.takeRequestIds(), [
+    { requestId: 'w-retry', hostDeviceId: 'desk-retry', owner: OWNER_A, noticeKind: 'watched-request' },
+  ]);
+
+  await h.watch.refresh('steady-after-hydrated');
+  assert.equal(windowsCalls, 3, 'does not re-read windows() once hydration succeeded for current scope');
+  assert.equal(hydratedReads, 2);
+});
+
+test('rehydrates persisted watches after hold release and offline-to-online within the same generation without resurrecting unwatched or expired entries', async () => {
+  const until = BASE_NOW + 120_000;
+  const readHosts: string[] = [];
+  const h = harness({
+    capturePeerAccess: () => () => {},
+    readWatchedShares: async hostDeviceId => {
+      readHosts.push(hostDeviceId);
+      if (hostDeviceId === 'desk-held') return [snap('s-held', 'anthropic', [reqItem('w-held', LINK_1)])];
+      if (hostDeviceId === 'desk-offline') return [snap('s-offline', 'openai', [reqItem('w-offline', LINK_2)])];
+      return [snap('s-bad', 'anthropic', [reqItem('w-should-not-resurrect', LINK_1)])];
+    },
+  });
+
+  h.state.windows = {
+    quietUntil: {},
+    watches: [
+      { hostDeviceId: 'desk-unwatched', providerId: 'anthropic', linkId: LINK_1, until },
+      { hostDeviceId: 'desk-expired', providerId: 'openai', linkId: LINK_2, until: BASE_NOW - 1 },
+    ],
+  };
+  assert.equal(h.watch.register({
+    hostDeviceId: 'desk-unwatched',
+    providerId: 'anthropic',
+    linkId: LINK_1,
+    until,
+    readShares: async () => [],
+  }), true);
+  h.watch.unwatch({ hostDeviceId: 'desk-unwatched', providerId: 'anthropic', linkId: LINK_1 });
+
+  h.state.held = true;
+  h.state.holdGen++;
+  h.fireScope();
+  h.state.windows = {
+    quietUntil: {},
+    watches: [
+      ...h.state.windows.watches,
+      { hostDeviceId: 'desk-held', providerId: 'anthropic', linkId: LINK_1, until },
+    ],
+  };
+  assert.equal(h.watch.register({
+    hostDeviceId: 'desk-held',
+    providerId: 'anthropic',
+    linkId: LINK_1,
+    until,
+    readShares: async () => [],
+  }), false);
+
+  h.state.held = false;
+  h.fireScope();
+  assert.deepEqual(h.watch.activeHosts(), ['desk-held'], 'hold release within same generation restores held watch without resurrecting unwatched or expired');
+  await h.watch.refresh('after-hold-same-gen');
+  assert.deepEqual(readHosts, ['desk-held']);
+  assert.deepEqual(h.takeRequestIds(), [
+    { requestId: 'w-held', hostDeviceId: 'desk-held', owner: OWNER_A, noticeKind: 'watched-request' },
+  ]);
+
+  h.state.online = false;
+  h.fireScope();
+  h.state.windows = {
+    quietUntil: {},
+    watches: [
+      ...h.state.windows.watches,
+      { hostDeviceId: 'desk-offline', providerId: 'openai', linkId: LINK_2, until },
+    ],
+  };
+  assert.equal(h.watch.register({
+    hostDeviceId: 'desk-offline',
+    providerId: 'openai',
+    linkId: LINK_2,
+    until,
+    readShares: async () => [],
+  }), false);
+
+  h.state.online = true;
+  h.fireScope();
+  assert.deepEqual(h.watch.activeHosts(), ['desk-held', 'desk-offline'], 'offline-to-online within same generation restores persisted watch without resurrecting unwatched or expired');
+  readHosts.length = 0;
+  await h.watch.refresh('after-online-same-gen');
+  assert.deepEqual(readHosts.sort(), ['desk-held', 'desk-offline']);
+  assert.deepEqual(h.takeRequestIds(), [
+    { requestId: 'w-offline', hostDeviceId: 'desk-offline', owner: OWNER_A, noticeKind: 'watched-request' },
+  ]);
 });

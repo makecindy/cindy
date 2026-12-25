@@ -14,6 +14,7 @@ const log = createLogger('provider-share:watch');
 
 const VALID_LINK_ID = /^[a-f0-9]{64}$/;
 const PENDING_DRAIN_HOT_MS = 60_000;
+const MAX_FORGOTTEN_REQUESTS = 512;
 
 export const PROVIDER_SHARE_WATCH_NOTES = {
   dormant: 'B14b M3 休眠核心：不自建定时器、不写磁盘、不注册 Host 通道，仅在既有属主刷新生命周期驱动下把远端管理关注读结果送入同一份 ShareEvents 实例。',
@@ -141,6 +142,7 @@ export function createProviderShareWatch(sources: ShareWatchSources) {
   const hostReaders = new Map<string, HostReader>();
   const hostVersions = new Map<string, number>();
   const cancelledUntil = new Map<string, number>();
+  const forgottenRequests = new Set<string>();
   const inFlight = new Map<string, InFlightRead>();
   const detach: Unsubscribe[] = [];
 
@@ -181,11 +183,22 @@ export function createProviderShareWatch(sources: ShareWatchSources) {
     inFlight.delete(hostDeviceId);
   };
 
+  function rememberForgotten(requestId: string): void {
+    if (forgottenRequests.has(requestId)) {
+      forgottenRequests.delete(requestId);
+    } else if (forgottenRequests.size >= MAX_FORGOTTEN_REQUESTS) {
+      const oldest = forgottenRequests.values().next().value;
+      if (oldest !== undefined) forgottenRequests.delete(oldest);
+    }
+    forgottenRequests.add(requestId);
+  }
+
   function clearAll(): void {
     watches.clear();
     hostReaders.clear();
     hostVersions.clear();
     cancelledUntil.clear();
+    forgottenRequests.clear();
     inFlight.clear();
     hydratedGeneration = null;
   }
@@ -205,37 +218,9 @@ export function createProviderShareWatch(sources: ShareWatchSources) {
     return null;
   }
 
-  function hydratePersisted(generation: string): void {
+  function hydratePersisted(generation: string): boolean {
     const readWatched = authorizedFallbackReader();
-    if (!readWatched) return;
-    const nowMs = now();
-    const saved = safeWindows();
-    let maxRemaining = 0;
-    if (saved) {
-      for (const item of saved.watches) {
-        if (!validId(item.hostDeviceId) || !validId(item.providerId)) continue;
-        if (item.linkId !== undefined && !VALID_LINK_ID.test(item.linkId)) continue;
-        if (!Number.isFinite(item.until) || item.until <= nowMs) continue;
-        const key = watchKey(item.hostDeviceId, item.providerId, item.linkId);
-        if ((cancelledUntil.get(key) ?? 0) >= item.until) continue;
-        const existing = watches.get(key);
-        const until = Math.max(existing?.until ?? 0, item.until);
-        watches.set(key, {
-          hostDeviceId: item.hostDeviceId,
-          providerId: item.providerId,
-          ...(item.linkId ? { linkId: item.linkId } : {}),
-          until,
-        });
-        if (!hostReaders.has(item.hostDeviceId)) {
-          hostReaders.set(item.hostDeviceId, {
-            generation,
-            readShares: () => readWatched(item.hostDeviceId),
-            requiresPeerAccess: true,
-          });
-        }
-        maxRemaining = Math.max(maxRemaining, until - nowMs);
-      }
-    }
+    if (!readWatched) return true;
     for (const [hostDeviceId, reader] of hostReaders) {
       if (reader.generation !== generation) {
         hostReaders.set(hostDeviceId, {
@@ -245,7 +230,36 @@ export function createProviderShareWatch(sources: ShareWatchSources) {
         });
       }
     }
+    if (!sources.windows) return true;
+    const saved = safeWindows();
+    if (!saved) return false;
+    const nowMs = now();
+    let maxRemaining = 0;
+    for (const item of saved.watches) {
+      if (!validId(item.hostDeviceId) || !validId(item.providerId)) continue;
+      if (item.linkId !== undefined && !VALID_LINK_ID.test(item.linkId)) continue;
+      if (!Number.isFinite(item.until) || item.until <= nowMs) continue;
+      const key = watchKey(item.hostDeviceId, item.providerId, item.linkId);
+      if ((cancelledUntil.get(key) ?? 0) >= item.until) continue;
+      const existing = watches.get(key);
+      const until = Math.max(existing?.until ?? 0, item.until);
+      watches.set(key, {
+        hostDeviceId: item.hostDeviceId,
+        providerId: item.providerId,
+        ...(item.linkId ? { linkId: item.linkId } : {}),
+        until,
+      });
+      if (!hostReaders.has(item.hostDeviceId)) {
+        hostReaders.set(item.hostDeviceId, {
+          generation,
+          readShares: () => readWatched(item.hostDeviceId),
+          requiresPeerAccess: true,
+        });
+      }
+      maxRemaining = Math.max(maxRemaining, until - nowMs);
+    }
     if (maxRemaining > 0) safeMarkActive(maxRemaining);
+    return true;
   }
 
   function syncScope(): boolean {
@@ -272,6 +286,7 @@ export function createProviderShareWatch(sources: ShareWatchSources) {
     ) {
       epoch++;
       inFlight.clear();
+      hydratedGeneration = null;
       activeGeneration = nextGen;
       activeHoldGen = nextHoldGen;
       activeHeld = held;
@@ -280,8 +295,9 @@ export function createProviderShareWatch(sources: ShareWatchSources) {
 
     if (!activeOwner || !activeGeneration || held || !activeOnline) return false;
     if (hydratedGeneration !== activeGeneration) {
-      hydratedGeneration = activeGeneration;
-      hydratePersisted(activeGeneration);
+      if (hydratePersisted(activeGeneration)) {
+        hydratedGeneration = activeGeneration;
+      }
     }
     return true;
   }
@@ -366,6 +382,7 @@ export function createProviderShareWatch(sources: ShareWatchSources) {
     return snapshots.map(snapshot => ({
       ...snapshot,
       requests: snapshot.requests.filter(req => {
+        if (forgottenRequests.has(req.requestId)) return false;
         if (trackedIds.has(req.requestId)) return true;
         for (const entry of watches.values()) {
           if (
@@ -387,6 +404,7 @@ export function createProviderShareWatch(sources: ShareWatchSources) {
     const prevOwner = activeOwner;
     syncScope();
     if (!activeOwner || (prevOwner !== null && activeOwner !== prevOwner)) return;
+    rememberForgotten(requestId);
     try {
       sources.events.forgetWatched(requestId);
     } catch {}
