@@ -82,7 +82,7 @@ export function BotGroupSpeakerRow({ deviceId, avatar, identity, requesterName, 
   const spokenState = waiting
     ? [requesterLabel, t(revealWaiting ? 'groupChat.waitingConfirm' : 'groupChat.waitingForOwner', { name: identity.name })].filter(Boolean).join(', ')
     : requesterLabel
-      ? [requesterLabel, status && !hasElapsed ? status : null].filter(Boolean).join(', ')
+      ? [requesterLabel, status].filter(Boolean).join(', ')
       : label;
   return <View style={styles.row} testID="botGroup.speaking" accessibilityLabel={`${identity.name}, ${spokenState}`}>
     {avatar}
