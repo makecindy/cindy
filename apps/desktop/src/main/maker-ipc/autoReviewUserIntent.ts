@@ -254,6 +254,15 @@ function canRestoreDelegatedContinuation(history: AutoReviewHistory, receipt: un
   return historyHasAuthoredUserInput(history, source.clientId);
 }
 
+export function delegatedReceiptRejected(
+  history: AutoReviewHistory,
+  receipt: unknown,
+  sessionId?: string,
+): boolean {
+  return readPlainBodyAgentRequestSource(receipt) !== null
+    && !canRestoreDelegatedContinuation(history, receipt, sessionId);
+}
+
 export function restoreDelegatedAutoReviewIntent(
   history: AutoReviewHistory,
   receipt?: unknown,
