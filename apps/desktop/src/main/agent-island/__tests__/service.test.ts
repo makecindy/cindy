@@ -10323,6 +10323,20 @@ describe('async questions handed off across a restart', () => {
     expect(until(service)).toBeGreaterThan(Date.now() + 23 * 3_600_000);
   });
 
+  it('reports a restored question as waiting in the full active-session list used by phones', async () => {
+    const service = await restart(await quitAsking());
+    expect(service.listRestoredActiveSessions()).toEqual([expect.objectContaining({
+      sessionId: 's1', isTurnRunning: false, activityPhase: 'needs-interaction', activityAttention: true,
+    })]);
+    service.noteAskUserFollowUp('s1', 'question-reply:followup:req-1:abc');
+    expect(service.listRestoredActiveSessions().some((row) => row.sessionId === 's1')).toBe(false);
+
+    const both = await restart(await quitAsking({ unread: true }));
+    expect(both.listRestoredActiveSessions().filter((row) => row.sessionId === 's1')).toEqual([expect.objectContaining({
+      sessionId: 's1', isTurnRunning: false, activityPhase: 'needs-interaction', activityAttention: true,
+    })]);
+  });
+
   it('does not extend the deadline when the result was viewed long before quitting', async () => {
     const service = await restart(await quitAsking({
       quitAfterMs: 30 * 60_000, source: () => [{ sessionId: 's1', minutes: 120 }, { sessionId: 'unknown', minutes: 120 }],
