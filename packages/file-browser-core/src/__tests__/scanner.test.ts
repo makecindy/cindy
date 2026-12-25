@@ -475,28 +475,29 @@ describe('readFile binary detection', () => {
 describe.skipIf(process.platform === 'win32')('file-browser scanner saved file permissions', () => {
   const permissions = async (file: string) => (await fsStat(file)).mode & 0o777;
 
-  async function withUmask(umask: number, run: (root: string, createdModes: number[]) => Promise<void>) {
+  async function withStagedModes(run: (root: string, createdModes: number[]) => Promise<void>, extraUmask = 0) {
     const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-file-browser-'));
     const createdModes: number[] = [];
     const openFile = fsPromises.open.bind(fsPromises);
     const open = vi.spyOn(fsPromises, 'open').mockImplementation(async (file, flags, mode) => {
-      const handle = await openFile(file, flags, mode);
-      if (String(file).endsWith('.xdt-tmp')) createdModes.push((await handle.stat()).mode & 0o777);
+      const staged = String(file).endsWith('.xdt-tmp');
+      const handle = await openFile(file, flags, staged ? Number(mode ?? 0o666) & ~extraUmask : mode);
+      if (staged) createdModes.push((await handle.stat()).mode & 0o777);
       return handle;
     });
-    const previous = process.umask(umask);
     try {
       await run(root, createdModes);
     } finally {
-      process.umask(previous);
       open.mockRestore();
       await rm(root, { recursive: true, force: true });
     }
   }
 
-  it.each(['022', '077'])('keeps the original permissions and stages no wider than safe ones (umask %s)', async (mask) => {
-    const umask = parseInt(mask, 8);
-    await withUmask(umask, async (root, createdModes) => {
+  it.each([
+    ['the current umask', 0], ['a simulated 077 umask', 0o077],
+  ])('keeps the original permissions and stages no wider than safe ones (%s)', async (_name, extraUmask) => {
+    const umask = process.umask() | extraUmask;
+    await withStagedModes(async (root, createdModes) => {
       const originals: [string, number, number][] = [
         ['run.sh', 0o755, 0o755], ['.env', 0o600, 0o600], ['team.env', 0o640, 0o600],
         ['shared.txt', 0o664, 0o644], ['locked.txt', 0o444, 0o444], ['no-group.txt', 0o604, 0o600],
@@ -514,7 +515,7 @@ describe.skipIf(process.platform === 'win32')('file-browser scanner saved file p
       }
       await writeFileBytes(root, 'new.txt', Buffer.from('new'), async () => {});
       expect(await permissions(path.join(root, 'new.txt'))).toBe(0o666 & ~umask);
-    });
+    }, extraUmask);
   });
 
   describe.each([
@@ -579,7 +580,7 @@ describe.skipIf(process.platform === 'win32')('file-browser scanner saved file p
 
   const otherGroup = process.getgroups?.().find((gid) => gid !== process.getgid?.());
   it.skipIf(otherGroup === undefined)('keeps a supplementary group and its write access', async () => {
-    await withUmask(0o022, async (root) => {
+    await withStagedModes(async (root) => {
       const file = path.join(root, 'shared.txt');
       await fsWriteFile(file, 'old');
       await chown(file, process.getuid!(), otherGroup!);
@@ -591,7 +592,7 @@ describe.skipIf(process.platform === 'win32')('file-browser scanner saved file p
   });
 
   it('still saves without widening a private file when permissions cannot be set', async () => {
-    await withUmask(0o022, async (root) => {
+    await withStagedModes(async (root) => {
       const file = path.join(root, '.env');
       await fsWriteFile(file, 'old', { mode: 0o600 });
       const probe = await fsPromises.open(file, 'r');
