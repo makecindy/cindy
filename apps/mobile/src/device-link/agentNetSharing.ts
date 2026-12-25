@@ -787,6 +787,15 @@ async function requestSharedTask(path: string, options: SharingRequestOptions, c
       const result = results[i], route = sources[i].route;
       if (result.status === 'rejected') {
         if (route) for (const r of state.book.routes) if (originKey(r) === originKey(route)) unavailable.add(r.resourceId);
+        if (route && !route.privateMember) for (const snapshot of [...state.book.routes]) {
+          if (snapshot.kind !== 'shared-task' || snapshot.retired || originKey(snapshot) !== originKey(route)) continue;
+          const existingKey = routeKey(snapshot);
+          const existing = state.book.routes.find(r => routeKey(r) === existingKey);
+          if (!existing || existing.retired || requestedAdmissions.get(existingKey) !== admission(existing)) continue;
+          const retained = state.listedGuestTasks.get(existing.resourceId);
+          if (retained !== undefined) retainedRows.set(existing.resourceId, retained);
+          else if (!state.transportBackoff.get(existingKey)?.parked) pendingGuestPeers.add(sharedTaskHostPeer(existing.resourceId, existing.hostDeviceId));
+        }
         continue;
       }
       const page = result.value as { sharedTasks?: unknown; unavailableSharedTaskIds?: unknown; authorityIncomplete?: unknown } | null;

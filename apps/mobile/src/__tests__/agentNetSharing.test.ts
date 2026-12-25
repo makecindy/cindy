@@ -1054,3 +1054,90 @@ it('blocks concurrent Mobile parked detail responses from bypassing 30m cooldown
     stop?.();
   }
 });
+
+it('keeps a joined guest task and its listed row when its own origin list request fails beside a healthy origin', async () => {
+  const receiptA = receipt;
+  const receiptB = { ...receipt, resourceId: 'healthy-origin-task', hostDeviceId: 'other-host', invitation: 'B'.repeat(43) };
+  const rowA = { sharedTaskId: receiptA.resourceId, sessionId: 'session-a', hostDeviceId: receiptA.hostDeviceId,
+    ownerAccountId: 'owner-a', title: 'A', revision: 1 };
+  const rowB = { sharedTaskId: receiptB.resourceId, sessionId: 'session-b', hostDeviceId: receiptB.hostDeviceId,
+    ownerAccountId: 'owner-b', title: 'B', revision: 1 };
+  let aDown = false;
+  fake.http.mockImplementation(async (url: string) => {
+    if (url.endsWith('/join')) return Response.json({ sharedTaskId: receipt.resourceId, memberId: 'guest-member', status: 'joined', created: true });
+    if (url.startsWith('https://friend-a.example.test')) {
+      if (aDown) throw new TypeError('fetch failed');
+      return Response.json({ sharedTasks: [rowA] });
+    }
+    if (url.startsWith('https://friend-b.example.test')) return Response.json({ sharedTasks: [rowB] });
+    throw new Error('unexpected url ' + url);
+  });
+  await joinMobileAgentNetSharedTask(buildAgentNetSharingInvitation(receiptA, 'https://friend-a.example.test'), 'Guest', context);
+  receipt = receiptB;
+  await joinMobileAgentNetSharedTask(buildAgentNetSharingInvitation(receiptB, 'https://friend-b.example.test'), 'Guest', context);
+  const list = () => requestMobileAgentNetSharedTask('/api/device-link/shared-tasks', { method: 'GET' }, context, vi.fn());
+  const peerA = sharedTaskHostPeer(receiptA.resourceId, receiptA.hostDeviceId);
+  aDown = true;
+  await expect(list()).resolves.toMatchObject({ sharedTasks: [rowB], pendingGuestPeers: new Set([peerA]), authorityIncomplete: true });
+  aDown = false;
+  await expect(list()).resolves.toMatchObject({ sharedTasks: [rowA, rowB] });
+  aDown = true;
+  const retained = await list() as { sharedTasks: unknown[]; authorityIncomplete?: true };
+  expect(retained.authorityIncomplete).toBe(true);
+  expect(retained.sharedTasks).toEqual(expect.arrayContaining([rowA, rowB]));
+  expect(retained.sharedTasks).toHaveLength(2);
+  expect(retained).not.toHaveProperty('pendingGuestPeers');
+});
+
+it('does not revive private-network guest rows or pending peers when the paired member list source fails', async () => {
+  const base = 'https://private.example.test';
+  const healthyBase = 'https://friend-b.example.test';
+  const identity = generateIdentity(context.deviceId);
+  const { bootstrap } = createPrivateNetwork('Paired private network', identity);
+  const listed = { ...receipt, v: 3 as const, resourceId: 'private-v3-listed', hostDeviceId: 'private-host',
+    invitation: 'A'.repeat(43), networkId: bootstrap.networkId, rootPublicKey: bootstrap.rootPublicKey };
+  const unlisted = { ...receipt, v: 3 as const, resourceId: 'private-v3-unlisted', hostDeviceId: 'private-host',
+    invitation: 'C'.repeat(43), networkId: bootstrap.networkId, rootPublicKey: bootstrap.rootPublicKey };
+  const healthy = { ...receipt, v: 2 as const, resourceId: 'healthy-origin-task', hostDeviceId: 'other-host', invitation: 'B'.repeat(43) };
+  const resourceByInvitation = new Map([[listed.invitation, listed.resourceId], [unlisted.invitation, unlisted.resourceId],
+    [healthy.invitation, healthy.resourceId]]);
+  const listedRow = { sharedTaskId: listed.resourceId, sessionId: 'session-a', hostDeviceId: listed.hostDeviceId,
+    ownerAccountId: 'owner-a', title: 'A', revision: 1 };
+  const healthyRow = { sharedTaskId: healthy.resourceId, sessionId: 'session-b', hostDeviceId: healthy.hostDeviceId,
+    ownerAccountId: 'owner-b', title: 'B', revision: 1 };
+  let memberList: 'guest' | 'ok' | 'incomplete' | 'down' = 'guest';
+  fake.http.mockImplementation(async (url: string, options?: RequestInit) => {
+    if (url.endsWith('/shared-tasks/join')) {
+      const { invitation } = JSON.parse(String(options?.body)) as { invitation: string };
+      return Response.json({ sharedTaskId: resourceByInvitation.get(invitation), memberId: 'guest-member', status: 'joined', created: true });
+    }
+    if (url.startsWith(base) && url.endsWith('/private-sharing/shared-tasks')) {
+      if (memberList === 'guest') return Response.json({ sharedTasks: [listedRow] });
+      if (memberList === 'down') throw new TypeError('fetch failed');
+      return Response.json(memberList === 'incomplete' ? { sharedTasks: [], authorityIncomplete: true } : { sharedTasks: [] });
+    }
+    if (url.startsWith(base) && url.endsWith('/sharing/shared-tasks')) return Response.json({ sharedTasks: [] });
+    if (url.startsWith(healthyBase) && url.endsWith('/sharing/shared-tasks')) return Response.json({ sharedTasks: [healthyRow] });
+    throw new Error('unexpected url ' + url);
+  });
+  await joinMobileAgentNetSharedTask(buildAgentNetSharingInvitation(listed, base), 'Guest', context);
+  await joinMobileAgentNetSharedTask(buildAgentNetSharingInvitation(healthy, healthyBase), 'Guest', context);
+  const list = () => requestMobileAgentNetSharedTask('/api/device-link/shared-tasks', { method: 'GET' }, context, vi.fn());
+  await expect(list()).resolves.toMatchObject({ sharedTasks: [listedRow, healthyRow] });
+  await joinMobileAgentNetSharedTask(buildAgentNetSharingInvitation(unlisted, base), 'Guest', context);
+  fake.member.mockReturnValue({
+    api: { base, certificate: bootstrap.ownerCertificate, rootPublicKey: bootstrap.rootPublicKey,
+      header: () => 'AgentNet unit-member-proof', request: async () => ({ origins: [] }) },
+    signer: { identity, sign: async (payload: string) => signature(identity.signingPrivateKey, payload) },
+  });
+  setMobileAgentNetPrivateSharingSupport(base, bootstrap.rootPublicKey, true);
+  memberList = 'ok';
+  await expect(list()).resolves.toMatchObject({ sharedTasks: [healthyRow] });
+  memberList = 'incomplete';
+  await expect(list()).resolves.toMatchObject({ sharedTasks: [healthyRow], authorityIncomplete: true });
+  memberList = 'down';
+  const failed = await list() as { sharedTasks: unknown[]; pendingGuestPeers?: Set<string>; authorityIncomplete?: true };
+  expect(failed.authorityIncomplete).toBe(true);
+  expect(failed).not.toHaveProperty('pendingGuestPeers');
+  expect(failed.sharedTasks).toEqual([healthyRow]);
+});
