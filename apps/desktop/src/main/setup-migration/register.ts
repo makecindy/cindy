@@ -739,6 +739,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
               throw Object.assign(new Error('Host migration skill activation is unavailable'), { code: 'UNSUPPORTED_CAPABILITY' });
             }
             writer?.assertCurrent();
+            if (options.scanHostSkills) await globalSkills();
             await options.setHostSkillEnabled(absolutePath, enabled);
             await writer?.check();
           }
