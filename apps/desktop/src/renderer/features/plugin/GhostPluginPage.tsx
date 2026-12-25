@@ -54,7 +54,11 @@ import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
 import { useAuth } from '@/contexts/AuthContext';
 import { useTeamPublishProgress } from '@/contexts/TeamPublishProgressContext';
-import { isDataOwnerPushCurrent } from '@/contexts/dataOwnerGeneration';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  isDataOwnerPushCurrent,
+} from '@/contexts/dataOwnerGeneration';
 import { usePluginReviewUpdates } from '@/contexts/PluginReviewUpdatesContext';
 import { readInstalledGhostsSnapshot, useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import {
@@ -76,6 +80,7 @@ import {
   plainTextToTiptapDoc,
   saveDraft as saveComposerDraft,
   clearComposerVoiceDictation,
+  tiptapDocHasContent,
 } from '@/lib/composerDraftStore';
 import { getDraft as getWorkspaceDraft } from '@/state/newMakerDraft';
 import { ghostInstallErrorKey } from '@/cindy-brain/installErrorKey';
@@ -1385,8 +1390,10 @@ function LocalPluginCatalogSource({
   }, [refreshMarket]);
 
   const handleCreateWithCindy = useCallback(async () => {
+    const owner = getDataOwnerGeneration();
     const agentKind = dbToMakerAgentKind(normalizeDbAgentKind(getWorkspaceDraft().vendor));
     const commands = await loadAllCommands(agentKind, null);
+    if (!isDataOwnerGenerationCurrent(owner)) return;
     const creator = commands.find((command) => (
       command.kind === 'agent-skill'
       && command.builtIn === true
@@ -1399,11 +1406,16 @@ function LocalPluginCatalogSource({
       toast.error(t('settings.ghosts.page.creatorUnavailable'));
       return;
     }
-    clearComposerVoiceDictation(NEW_MAKER_DRAFT_KEY);
+    const existing = getComposerDraft(NEW_MAKER_DRAFT_KEY);
+    const started = existing?.builtInSkillIntent?.name === CINDY_PLUGIN_CREATOR_NAME ? existing : undefined;
+    const previousBlocks = tiptapDocHasContent(existing?.text) ? existing?.text?.content ?? [] : [];
+    if (previousBlocks.length === 0) clearComposerVoiceDictation(NEW_MAKER_DRAFT_KEY);
+    const command = plainTextToTiptapDoc(`/${creator.name} ${t('settings.ghosts.page.createPrompt')}`);
     saveComposerDraft(NEW_MAKER_DRAFT_KEY, {
-      text: plainTextToTiptapDoc(`/${creator.name} ${t('settings.ghosts.page.createPrompt')}`),
-      builtInSkillIntent: { name: CINDY_PLUGIN_CREATOR_NAME, commandName: creator.name },
-      attachments: [],
+      ...existing,
+      text: started?.text ?? { ...command, content: [...(command.content ?? []), ...previousBlocks] },
+      builtInSkillIntent: started?.builtInSkillIntent ?? { name: CINDY_PLUGIN_CREATOR_NAME, commandName: creator.name },
+      attachments: existing?.attachments ?? [],
       focusAtEnd: true,
     });
     openNewTaskLocalDialogue(navigate);
