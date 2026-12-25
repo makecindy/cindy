@@ -245,6 +245,31 @@ import { classifyShellCommand } from '../shared/auto-review.js';
 import { applyMacOsPkillGuardEnv } from '../shared/macos-pkill-guard.js';
 
 type ClaudeSdkEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+type ClaudeAgentSdkModule = typeof import('@anthropic-ai/claude-agent-sdk');
+type ClaudeNativeRecoveryHooksModule = typeof import('./native-recovery-hooks.js');
+
+let claudeSdkLoadPromise: Promise<ClaudeAgentSdkModule> | null = null;
+let claudeNativeRecoveryHooksLoadPromise: Promise<ClaudeNativeRecoveryHooksModule> | null = null;
+
+function loadClaudeSdk(): Promise<ClaudeAgentSdkModule> {
+  if (!claudeSdkLoadPromise) {
+    claudeSdkLoadPromise = import('@anthropic-ai/claude-agent-sdk').catch((error) => {
+      claudeSdkLoadPromise = null;
+      throw error;
+    });
+  }
+  return claudeSdkLoadPromise;
+}
+
+function loadClaudeNativeRecoveryHooks(): Promise<ClaudeNativeRecoveryHooksModule> {
+  if (!claudeNativeRecoveryHooksLoadPromise) {
+    claudeNativeRecoveryHooksLoadPromise = import('./native-recovery-hooks.js').catch((error) => {
+      claudeNativeRecoveryHooksLoadPromise = null;
+      throw error;
+    });
+  }
+  return claudeNativeRecoveryHooksLoadPromise;
+}
 
 function isEmptyZeroTurnSuccessResult(rawMsg: unknown): boolean {
   if (!rawMsg || typeof rawMsg !== 'object') return false;
@@ -1012,7 +1037,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         nativeCliAuth: true,
         subagentModel: null,
       });
-      const { query: sdkQuery } = await import('@anthropic-ai/claude-agent-sdk');
+      const { query: sdkQuery } = await loadClaudeSdk();
       const probeTokenFile = claudeLongLivedTokenFile(env.CLAUDE_CONFIG_DIR);
       assertModelRefreshCurrent(options);
       q = sdkQuery({
@@ -1276,10 +1301,8 @@ export class ClaudeCodeAgent extends BaseAgent {
     opts: StartSessionOptions,
     onRuntimeStartAttempted: () => void,
   ): Promise<AgentSessionHandle> {
-    const [claudeSdk, { claudeNativeRecoveryHooks }] = await Promise.all([
-      import('@anthropic-ai/claude-agent-sdk'),
-      import('./native-recovery-hooks.js'),
-    ]);
+    const claudeSdk = await loadClaudeSdk();
+    const { claudeNativeRecoveryHooks } = await loadClaudeNativeRecoveryHooks();
     const sid = opts.sessionId ?? '';
     const log = this.deps.logger.child(sid ? `s:${sid}/claude-code` : 'claude-code');
     const reviewMode = opts.reviewMode === true;
@@ -8052,7 +8075,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         })),
       });
     };
-    const { forkSession: sdkForkSession } = await import('@anthropic-ai/claude-agent-sdk');
+    const { forkSession: sdkForkSession } = await loadClaudeSdk();
     const forkOnce = () => sdkForkSession(opts.sourceSdkSessionId, {
       ...(sessionStore ? { sessionStore, dir: opts.workingDir } : {}),
       upToMessageId: opts.upToMessageId,
