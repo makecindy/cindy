@@ -1,13 +1,6 @@
 import Foundation
 import UIKit
 
-public enum CindyShortcutBridgeError: Error, Sendable {
-  case deviceLocked
-  case timedOut
-  case cancelled
-  case invalidResponse
-}
-
 public final class CindyShortcutsBridge: @unchecked Sendable {
   public static let shared = CindyShortcutsBridge()
 

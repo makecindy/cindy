@@ -264,8 +264,8 @@ public enum CindyShortcutsStore {
     return String(data: data, encoding: .utf8)
   }
 
-  public static func loadCatalog() -> CindyShortcutCatalog? {
-    guard let root = containerURL() else { return nil }
+  public static func loadCatalog(in root: URL? = containerURL()) -> CindyShortcutCatalog? {
+    guard let root else { return nil }
     let url = root.appendingPathComponent(catalogFileName)
     guard let data = try? Data(contentsOf: url) else { return nil }
     return try? JSONDecoder().decode(CindyShortcutCatalog.self, from: data)
@@ -291,12 +291,30 @@ public enum CindyShortcutsStore {
     loadCatalog()?.companions ?? []
   }
 
-  public static func loadCachedTaskStatus() -> CindyShortcutTaskStatus? {
-    loadCatalog()?.taskStatus
+  public static func loadCachedTaskStatus(
+    expectedAccountId: String? = nil,
+    in root: URL? = containerURL()
+  ) -> CindyShortcutTaskStatus? {
+    guard let catalog = loadCatalog(in: root) else { return nil }
+    if let expectedAccountId {
+      guard !expectedAccountId.isEmpty, catalog.accountId == expectedAccountId else { return nil }
+    }
+    return catalog.taskStatus
   }
 
-  public static func loadCachedQuota(deviceId: String?) -> CindyShortcutQuotaReading? {
-    guard let envelope = loadUsageEnvelope() else { return nil }
+  public static func loadCachedQuota(
+    deviceId: String?,
+    expectedAccountId: String? = nil,
+    in root: URL? = containerURL()
+  ) -> CindyShortcutQuotaReading? {
+    guard let envelope = loadUsageEnvelope(in: root) else { return nil }
+    if let expectedAccountId {
+      guard !expectedAccountId.isEmpty, envelope.accountId == expectedAccountId else { return nil }
+    } else if let catalogAccountId = loadCatalog(in: root)?.accountId,
+              !catalogAccountId.isEmpty,
+              envelope.accountId != catalogAccountId {
+      return nil
+    }
     let requested = (deviceId?.isEmpty == false && deviceId != "auto") ? deviceId : nil
     let chosenId = requested
       ?? envelope.autoDeviceId
@@ -353,8 +371,8 @@ public enum CindyShortcutsStore {
     )
   }
 
-  private static func loadUsageEnvelope() -> StoredUsageWidgetEnvelope? {
-    guard let root = containerURL() else { return nil }
+  private static func loadUsageEnvelope(in root: URL? = containerURL()) -> StoredUsageWidgetEnvelope? {
+    guard let root else { return nil }
     let url = root.appendingPathComponent(usageSnapshotFileName)
     guard let data = try? Data(contentsOf: url) else { return nil }
     return try? JSONDecoder().decode(StoredUsageWidgetEnvelope.self, from: data)
