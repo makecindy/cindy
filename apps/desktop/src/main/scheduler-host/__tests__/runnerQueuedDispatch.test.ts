@@ -672,6 +672,41 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(modelGroupStart.prepare).not.toHaveBeenCalled();
   });
 
+  it('keeps a recovered queued ACP pre-dispatch timeout eligible for a quiet recheck settlement', async () => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(h.session, { agentKind: 'acp', model: 'companion-model', agentDeviceId: 'remote-test-device' });
+    mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', source: 'bot', agentKind: 'acp',
+      model: 'companion-model', providerId: 'acp-plugin:fixture:engine', agentDeviceId: 'remote-test-device', remoteHostId: null });
+    mocks.executePreRunHook.mockResolvedValue({ status: 'passed', decision: 'run', exitCode: 0, recheckPending: true,
+      timedOut: false, durationMs: 1, stdout: 'CINDY_PRECHECK_OK', stderr: '',
+      stdoutTruncated: false, stderrTruncated: false, aborted: false });
+    const queue = createQueueHarness({ busy: true });
+    const timeout = new DeviceLinkError('BACKPRESSURE', 'request expired before socket write within 10000ms');
+    const admitPluginEngine = vi.fn()
+      .mockResolvedValueOnce({ model: 'companion-model', effort: '', permissionMode: 'ask' })
+      .mockRejectedValueOnce(timeout);
+    const tryQuietRecheckDispatchFailure = vi.fn(async () => true);
+    const { runner, notifier } = createRunnerHarness(h.session, queue.deps, {
+      metaModel: 'companion-model', admitPluginEngine,
+    });
+    const fire = runner.fire(heartbeatSchedule({
+      model: undefined, modelAgentKind: undefined, providerId: undefined, effort: undefined, fastMode: false,
+      preRunHook: { command: 'node check.mjs' },
+    }), { ...createFireContext(), tryQuietRecheckDispatchFailure });
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    expect(admitPluginEngine).toHaveBeenCalledOnce();
+    const request = enqueueLast(queue);
+    request.onQueuedPermissions?.({ permissionMode: 'ask', planMode: false });
+    await request.onPreparing?.();
+    await expect(Promise.resolve(request.onAccepted?.({ permissionMode: 'ask', planMode: false, recovered: true })))
+      .rejects.toBeInstanceOf(AcceptedCallbackDispatchCancelled);
+    await expect(fire).rejects.toThrow(`schedule route unavailable: ${timeout.message}`);
+    expect(admitPluginEngine).toHaveBeenCalledTimes(2);
+    expect(tryQuietRecheckDispatchFailure).toHaveBeenCalledTimes(1);
+    expect(notifier.notify).not.toHaveBeenCalled();
+    expect(h.send).not.toHaveBeenCalled();
+  });
+
   it('defers a queue rejection from the move fence even when the move has already failed', async () => {
     const session = createSessionHarness(async () => ({ accepted: true }));
     const queue = createQueueHarness({ busy: true });

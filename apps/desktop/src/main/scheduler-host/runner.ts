@@ -4276,6 +4276,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
                   effort: routingBaseline.effort,
                 });
               } catch (error) {
+                if (error instanceof RemoteCatalogBeforeDispatchTimeout) throw error;
                 throw new QueuedRouteDisabledError(error instanceof Error ? error.message : String(error));
               }
             }
