@@ -4786,6 +4786,20 @@ describe('mobile group threads', () => {
       await click('botGroup.message.selectionQuoteToggle');
       expect(fragments()[0]).toMatch(/第 6 行…$/);
     });
+
+    it('copies and opens select-text with the visible fragment text instead of its stored markup', async () => {
+      const clipboard = vi.mocked((await import('expo-clipboard')).setStringAsync);
+      const content = formatBotGroupSelectionQuotes([quoted('@阿布 去订 @')], '就这班');
+      await render(threadGroup({ messages: [message(rootId, 1, { authorKind: 'user', isSelf: true, authorName: 'Ann', content })] }), 'ready', undefined, '');
+      await openTopicMenu(rootId);
+      await click(`botGroup.thread.context.${rootId}.action.copy`);
+      expect(clipboard).toHaveBeenCalledWith('咪咪: @阿布 去订 @\n\n就这班');
+      await openTopicMenu(rootId);
+      await click(`botGroup.thread.context.${rootId}.action.selectText`);
+      const sheetText = byId('botGroup.selectText.sheet')!.textContent ?? '';
+      expect(sheetText).toContain('咪咪: @阿布 去订 @');
+      expect(sheetText).not.toContain('> 咪咪');
+    });
   });
 
   it.each(['user', 'bot'] as const)('shows copy feedback inside the long-press menu for a %s message and closes when copied', async authorKind => {

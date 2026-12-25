@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   BOT_GROUP_SELECTION_QUOTE_MAX_CHARS,
   botGroupOwnWords,
+  botGroupSelectionQuoteDisplayText,
   clipBotGroupSelection,
   formatBotGroupSelectionQuotes,
   parseBotGroupSelectionQuotes,
@@ -46,5 +47,12 @@ describe('group selection quotes', () => {
     const clipped = clipBotGroupSelection(`\n${'x'.repeat(BOT_GROUP_SELECTION_QUOTE_MAX_CHARS - 1)}😀尾巴`);
     expect(clipped).toBe(`${'x'.repeat(BOT_GROUP_SELECTION_QUOTE_MAX_CHARS - 1)}…`);
     expect(clipBotGroupSelection('\r\n一\r\n二\n')).toBe('一\n二');
+  });
+
+  it('shows quoted fragments with their speaker and leaves ordinary messages untouched', () => {
+    const quotes = [{ authorName: '小满', text: '@咪咪 周六 8:10 有票' }, { authorName: '咪咪', text: '收到' }];
+    expect(botGroupSelectionQuoteDisplayText(formatBotGroupSelectionQuotes(quotes, '就这班'))).toBe('小满: @咪咪 周六 8:10 有票\n\n咪咪: 收到\n\n就这班');
+    expect(botGroupSelectionQuoteDisplayText(formatBotGroupSelectionQuotes([quotes[0]!], ''))).toBe('小满: @咪咪 周六 8:10 有票');
+    expect(botGroupSelectionQuoteDisplayText('普通消息')).toBe('普通消息');
   });
 });

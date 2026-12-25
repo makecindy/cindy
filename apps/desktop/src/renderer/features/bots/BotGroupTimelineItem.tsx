@@ -64,6 +64,7 @@ import type {
   BotGroupQuoteView,
 } from '../../../shared/botGroupChat';
 import {
+  botGroupSelectionQuoteDisplayText,
   isBotGroupCapabilityNoticeCode,
   isBotGroupRuntimeFailureCode,
   parseBotGroupSelectionQuotes,
@@ -764,7 +765,9 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
         onEdit={!topicCard && props.onEdit ? () => props.onEdit!(message.id) : undefined}
         onReply={props.onOpenThread ? () => props.onOpenThread!(message.id) : undefined}
         controls={controls}
-        copyText={stripBotGroupAttachmentLinks(share ? (share.status === 'available' ? share.content : '') : message.content)}
+        copyText={stripBotGroupAttachmentLinks((share ? share.authorKind : message.authorKind) === 'user'
+          ? botGroupSelectionQuoteDisplayText(share ? (share.status === 'available' ? share.content : '') : message.content)
+          : share ? (share.status === 'available' ? share.content : '') : message.content)}
         replyCountShown={Boolean(threadPreview || topicCard)}
         menuActions={mergedMenuActions.length ? mergedMenuActions : undefined}
       />

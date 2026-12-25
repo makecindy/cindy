@@ -4349,6 +4349,25 @@ describe('BotGroupChatView', () => {
         expect(quote.parentElement!.querySelector('[data-selection-quote-body]')!.textContent).toBe('收到');
       });
 
+      it('copies a sent fragment the way it is shown, without the stored quote markers', async () => {
+        const writeText = vi.fn(async () => {});
+        const previous = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+        try {
+          mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, messages: [msg({ id: 'mine', sequence: 1,
+            isSelf: true, authorName: 'Ann', content: formatBotGroupSelectionQuotes([{ authorName: '小满', text: '@咪咪 周六 8:10 有票' }], '就这班') })] }) });
+          renderView();
+          await screen.findByTestId('bot-group-selection-quote');
+          const article = screen.getByTestId('bot-group-self-bubble').closest('article')!;
+          fireEvent.pointerDown(within(article).getByRole('button', { name: 'chat.messageActionBar.moreActions' }), { button: 0, ctrlKey: false });
+          fireEvent.click(await screen.findByRole('menuitem', { name: 'chat.messageActionBar.copy' }));
+          await waitFor(() => expect(writeText).toHaveBeenCalledWith('小满: @咪咪 周六 8:10 有票\n\n就这班'));
+        } finally {
+          if (previous) Object.defineProperty(navigator, 'clipboard', previous);
+          else delete (navigator as { clipboard?: unknown }).clipboard;
+        }
+      });
+
       it('keeps topic fragments in the topic composer', async () => {
         const group = detail({ serverBacked: true });
         mocks.thread.mockResolvedValue({ ok: true, root: msg({ id: rootId, authorName: 'Ann', content: '话题开头' }), hasMore: false,
