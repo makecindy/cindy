@@ -51,6 +51,7 @@ export interface HostPluginTargetDelivery {
     outputMessageId: string | undefined,
   ): void;
   flush(): Promise<unknown> | undefined;
+  pause(): void;
   reset(): void;
 }
 
@@ -196,6 +197,10 @@ export function createHostPluginTargetDelivery(ports: HostPluginTargetDeliveryPo
     },
     flush() {
       return settling.size ? Promise.allSettled([...settling]) : undefined;
+    },
+    pause() {
+      epoch += 1;
+      ended.clear();
     },
     reset() {
       epoch += 1;

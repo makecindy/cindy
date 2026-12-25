@@ -953,7 +953,7 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
     },
     pause() {
       dispatch.reset();
-      targetDelivery.reset();
+      targetDelivery.pause();
       queries.pause();
     },
     close() {
