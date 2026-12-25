@@ -15713,7 +15713,7 @@
           "manageHintOwner": "Respuestas, organizador, división del trabajo, archivar y disolver",
           "manageHintAdmin": "Respuestas, organizador, división del trabajo y archivar",
           "manageCaption": "Solo el propietario y los administradores pueden ver esta página.",
-          "hideHint": "Permanece en el grupo; solo se oculta de tu lista",
+          "hideHint": "Permanece en el grupo, pero se quita de tu lista en todos los dispositivos",
           "leaveRowHint": "Tus amigos se van contigo",
           "leaveRowHintAlone": "Dejarás de recibir mensajes y perderás el acceso al historial",
           "leaveBlocked": "Transfiere la propiedad antes de salir",

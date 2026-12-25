@@ -15511,7 +15511,7 @@
           "manageHintOwner": "답변 방식, 담당자, 역할 분담, 보관과 해산",
           "manageHintAdmin": "답변 방식, 담당자, 역할 분담, 보관",
           "manageCaption": "이 페이지는 그룹 소유자와 관리자만 볼 수 있어요.",
-          "hideHint": "나가지 않고 내 목록에서만 숨겨요",
+          "hideHint": "그룹에는 남지만 모든 기기의 목록에서 제거해요",
           "leaveRowHint": "내 동반자도 함께 나가요",
           "leaveRowHintAlone": "새 메시지를 받지 않고 기록도 볼 수 없어요",
           "leaveBlocked": "나가려면 먼저 그룹 소유자를 넘겨주세요",

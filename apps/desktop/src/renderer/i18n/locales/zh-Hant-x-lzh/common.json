@@ -15497,7 +15497,7 @@
           "manageHintOwner": "接話之式、主事、分工、封存與解散",
           "manageHintAdmin": "接話之式、主事、分工、封存",
           "manageCaption": "此頁唯群主與執事可見。",
-          "hideHint": "不退出群議，但不顯於君之列表",
+          "hideHint": "不退出群議，然自諸機之錄移除",
           "leaveRowHint": "君之同伴將隨君退出",
           "leaveRowHintAlone": "退出後不復收新訊，亦不能覽群中舊錄",
           "leaveBlocked": "須先將群主轉讓他人，方可退出",

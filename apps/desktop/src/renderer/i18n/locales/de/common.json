@@ -15571,7 +15571,7 @@
           "manageHintOwner": "Antworten, Organisator, Arbeitsaufteilung, Archivieren und Auflösen",
           "manageHintAdmin": "Antworten, Organisator, Arbeitsaufteilung und Archivieren",
           "manageCaption": "Nur der Gruppeninhaber und Admins können diese Seite sehen.",
-          "hideHint": "Du bleibst in der Gruppe; sie wird nur aus deiner Liste ausgeblendet",
+          "hideHint": "Du bleibst in der Gruppe; sie wird auf allen Geräten aus deiner Liste entfernt",
           "leaveRowHint": "Deine Freunde verlassen die Gruppe mit dir",
           "leaveRowHintAlone": "Du erhältst keine Nachrichten mehr und verlierst den Zugriff auf den Verlauf",
           "leaveBlocked": "Übertrage die Inhaberschaft, bevor du die Gruppe verlässt",

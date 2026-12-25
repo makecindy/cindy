@@ -15511,7 +15511,7 @@
           "manageHintOwner": "接话方式、负责人、分工、归档与解散",
           "manageHintAdmin": "接话方式、负责人、分工、归档",
           "manageCaption": "这一页只有群主和管理员能看到。",
-          "hideHint": "不退群，只是不在你的列表里显示",
+          "hideHint": "不退群，但从所有设备的列表中移除",
           "leaveRowHint": "你的伙伴会和你一起退出",
           "leaveRowHintAlone": "退出后不再收到新消息，也看不到群历史",
           "leaveBlocked": "先把群主转让给别人，才能退出",
