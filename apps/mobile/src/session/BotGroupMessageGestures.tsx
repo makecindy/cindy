@@ -476,7 +476,8 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
     }
   }
 
-  const maxActionHeight = Math.max(0, (anchoredMenuHeight ?? bottom - (anchoredTop ?? minTop)) - quickBarHeight);
+  const availableHeight = bottom - (anchoredTop ?? minTop);
+  const maxActionHeight = Math.max(0, Math.min(anchoredMenuHeight ?? availableHeight, availableHeight) - quickBarHeight);
 
   return (
     <Modal visible transparent animationType="none" statusBarTranslucent onDismiss={presentation.markDismissed}
