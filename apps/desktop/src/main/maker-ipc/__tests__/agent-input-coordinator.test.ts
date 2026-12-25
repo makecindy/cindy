@@ -1339,6 +1339,80 @@ describe('INPUT_ENQUEUE from another computer for an ordinary plugin engine task
   });
 });
 
+describe('INPUT_ENQUEUE remote ACP companion input', () => {
+  const sid = 'companion-chat';
+  const canonical = {
+    clearedAt: null, agentKind: 'acp', source: 'bot', companion: { id: 'bot-1', role: 'canonical' },
+    orcaRole: null, orcaRemoteLead: null,
+  };
+  function companionInput() {
+    const item = makeItem('companion-input', 'Hello');
+    item.createOpts.agentKind = 'acp';
+    item.createOpts.providerId = 'acp-plugin:fixture:engine';
+    return item;
+  }
+
+  it('accepts a canonical conversation once and keeps its ACP route on a desktop retry', async () => {
+    const h = createHarness();
+    h.setAgentKind('acp');
+    h.setRunning(true);
+    const accept = vi.spyOn(h.coordinator, 'enqueue');
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, { getInputSessionRow: async () => canonical });
+    const item = companionInput();
+    await expect(enqueue({}, sid, item)).resolves.toMatchObject({ accepted: true });
+    await expect(enqueue({}, sid, item)).resolves.toMatchObject({ accepted: true });
+    expect(accept).toHaveBeenCalledOnce();
+    expect(h.coordinator.getQueueControlSnapshot(sid).pendingQueue).toEqual([
+      expect.objectContaining({ clientId: item.clientId, createOpts: item.createOpts }),
+    ]);
+    h.setRunning(false);
+    h.coordinator.resume(sid);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { orcaRole: 'worker' },
+    { orcaRole: 'lead' },
+    { orcaRemoteLead: '{' },
+    { companion: null },
+    { companion: { id: 'bot-1', role: 'history' } },
+    { source: 'user' },
+    { agentKind: 'pi' },
+  ] as const)('rejects a session outside the canonical ACP case (%j)', async patch => {
+    const h = createHarness();
+    const accept = vi.spyOn(h.coordinator, 'enqueue');
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, {
+      getInputSessionRow: async () => ({ ...canonical, ...patch }),
+    });
+    await expect(enqueue({}, sid, companionInput())).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(accept).not.toHaveBeenCalled();
+  });
+
+  it.each(['missing controller', 'scoped peer', 'Orca input'])('does not admit %s as ordinary companion input', async scenario => {
+    const h = createHarness();
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, {
+      controllerDeviceId: scenario === 'scoped peer' ? sharedTaskHostPeer('share', 'host') :
+        scenario === 'missing controller' ? '' : 'desktop',
+      getInputSessionRow: async () => canonical,
+    });
+    const item = companionInput();
+    if (scenario === 'Orca input') item.origin = makeOrcaBatchItem(item.clientId, item.text).origin;
+    await expect(enqueue({}, sid, item)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  });
+
+  it('rechecks the companion role under the send lock before enqueue', async () => {
+    const h = createHarness();
+    const accept = vi.spyOn(h.coordinator, 'enqueue');
+    const getInputSessionRow = vi.fn().mockResolvedValueOnce(canonical).mockResolvedValueOnce(canonical)
+      .mockResolvedValue({ ...canonical, orcaRole: 'worker' });
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, { getInputSessionRow });
+    await expect(enqueue({}, sid, companionInput())).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(getInputSessionRow).toHaveBeenCalledTimes(3);
+    expect(accept).not.toHaveBeenCalled();
+  });
+});
+
 describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
   it.each(['lead-computer', 'other-computer', 'database-unavailable', 'released-before-enqueue'])('authorizes ACP input from the linked Lead (%s)', async controllerDeviceId => {
     const h = createHarness();
