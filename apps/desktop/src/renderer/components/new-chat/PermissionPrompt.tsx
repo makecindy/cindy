@@ -92,11 +92,9 @@ const secondaryActionClass = cn(
 );
 const allowActionClass = cn(actionClass, '[--button-face-border:var(--chat-input-border)]');
 
-export function PermissionPrompt(props: PermissionPromptProps) {
-  return <PermissionRequestCard key={props.permission.requestId} {...props} />;
-}
+const initialInteraction = { pointerId: null as number | null, spaceDown: false, reviewed: false, linkOpenFailed: false };
 
-function PermissionRequestCard({
+export function PermissionPrompt({
   permission,
   onRespond,
   companion,
@@ -108,18 +106,43 @@ function PermissionRequestCard({
   const paneFocused = useSplitPaneFocus();
   const keyboardShortcutsEnabled = keyboardShortcutsRequested && paneFocused;
   const cardRef = useRef<HTMLDivElement>(null);
+  const { requestId } = permission;
+  const [interaction, setInteraction] = useState({ ...initialInteraction, requestId, generation: 0 });
+  const { pointerId, spaceDown, linkOpenFailed } = interaction;
+  const pressing = pointerId !== null || spaceDown;
+  if (interaction.requestId !== requestId) {
+    setInteraction({ ...initialInteraction, requestId, generation: interaction.generation + (pressing ? 1 : 0) });
+  }
+  const updateInteraction = useCallback((change: Partial<typeof initialInteraction>) => {
+    setInteraction((current) => current.requestId === requestId ? { ...current, ...change } : current);
+  }, [requestId]);
+  useEffect(() => {
+    if (!pressing) return;
+    const releasePointer = (event: PointerEvent) => {
+      if (event.pointerId === pointerId) updateInteraction({ pointerId: null });
+    };
+    const releaseSpace = (event: KeyboardEvent) => {
+      if (event.key === ' ') updateInteraction({ spaceDown: false });
+    };
+    window.addEventListener('pointerup', releasePointer, true);
+    window.addEventListener('pointercancel', releasePointer, true);
+    window.addEventListener('keyup', releaseSpace, true);
+    return () => {
+      window.removeEventListener('pointerup', releasePointer, true);
+      window.removeEventListener('pointercancel', releasePointer, true);
+      window.removeEventListener('keyup', releaseSpace, true);
+    };
+  }, [pointerId, pressing, updateInteraction]);
   const { toolName, input, description, suggestions, autoReviewUnavailable,
     autoReviewReason, submitting, submissionFailed } = permission;
   const isMcpUrl = toolName === 'mcp_url' && typeof input.url === 'string' && /^https?:\/\//i.test(input.url);
-  const [linkOpenFailed, setLinkOpenFailed] = useState(false);
   const isMediaDownload = toolName === 'cindy.media.download';
   const isPluginInstallConsent = toolName === GHOST_INSTALL_CONSENT_TOOL_NAME;
   const isFirstInstall = isPluginInstallConsent && input.operation === 'install';
   const [consentHead, ...consentBody] = isPluginInstallConsent
     ? (description ?? '').split('\n')
     : [];
-  const [reviewedRequest, setReviewedRequest] = useState<string | null>(null);
-  const showInstallSummary = isPluginInstallConsent && reviewedRequest !== permission.requestId;
+  const showInstallSummary = isPluginInstallConsent && !interaction.reviewed;
   const promptDescription = autoReviewUnavailable
     ? t(permission.autoReviewQuotaExhausted
       ? 'chat.remoteError.AUTO_REVIEW_UNAVAILABLE_QUOTA' : 'newChat.permissionPrompt.autoReviewUnavailable')
@@ -157,11 +180,11 @@ function PermissionRequestCard({
   const handleAllowOnce = useCallback(() => {
     if (submitting) return;
     if (showInstallSummary && !isFirstInstall) {
-      setReviewedRequest(permission.requestId);
+      updateInteraction({ reviewed: true });
       return;
     }
     onRespond({ behavior: 'allow' });
-  }, [onRespond, permission.requestId, showInstallSummary, isFirstInstall, submitting]);
+  }, [onRespond, updateInteraction, showInstallSummary, isFirstInstall, submitting]);
 
   const handleAlwaysAllow = useCallback(() => {
     if (submitting) return;
@@ -231,7 +254,14 @@ function PermissionRequestCard({
 
   return (
     <div
+      key={interaction.generation}
       ref={cardRef}
+      onPointerDownCapture={(event) => {
+        if (event.isPrimary && event.button === 0) updateInteraction({ pointerId: event.pointerId });
+      }}
+      onKeyDownCapture={(event) => {
+        if (event.key === ' ' && !event.repeat) updateInteraction({ spaceDown: true });
+      }}
       className={cn(
         'w-full max-w-[914px] rounded-xl border p-4',
         'border-[var(--chat-input-border)] bg-[var(--chat-input-bg)]',
@@ -277,10 +307,10 @@ function PermissionRequestCard({
         {isMcpUrl ? (
           <a href={String(input.url)} className="break-all underline" onClick={(event) => {
             event.preventDefault();
-            setLinkOpenFailed(false);
+            updateInteraction({ linkOpenFailed: false });
             void window.electronAPI.openExternal(String(input.url)).then((result) => {
-              setLinkOpenFailed(!result.success);
-            }).catch(() => setLinkOpenFailed(true));
+              updateInteraction({ linkOpenFailed: !result.success });
+            }).catch(() => updateInteraction({ linkOpenFailed: true }));
           }}>{String(input.url)}</a>
         ) : isPluginInstallConsent ? (
           <p className="whitespace-pre-wrap break-words">{codeContent}</p>
@@ -341,7 +371,7 @@ function PermissionRequestCard({
         {isFirstInstall && (
           <button type="button" className="mr-auto min-h-9 text-13 text-[var(--status-bar-meta)] underline"
             aria-expanded={!showInstallSummary} disabled={submitting}
-            onClick={() => setReviewedRequest(showInstallSummary ? permission.requestId : null)}>
+            onClick={() => updateInteraction({ reviewed: showInstallSummary })}>
             {t('settings.ghosts.contribution.viewDetails')}
           </button>
         )}
