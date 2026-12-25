@@ -1512,11 +1512,11 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     stickToBottom.current = true;
     try {
       await chat.act('send', { text, clientId: randomUUID(),
-        mentions: botGroupRichAnswerMentions({ direct, authorKind: sourceMessage?.authorKind, authorBotId: sourceMessage?.authorBotId, members: group.members }),
+        mentions: botGroupRichAnswerMentions({ direct, assistantEnabled: group.assistantEnabled, authorKind: sourceMessage?.authorKind, authorBotId: sourceMessage?.authorBotId, members: group.members }),
         skipRootAuthorInference: true });
       return true;
     } catch { return false; }
-  }, [group?.archived, group?.dissolvedAt, group?.members, direct, chat.online, chat.canQueue, chat.act, settleThreadEntry]);
+  }, [group?.archived, group?.dissolvedAt, group?.members, group?.assistantEnabled, direct, chat.online, chat.canQueue, chat.act, settleThreadEntry]);
 
   const stop = async (scope?: 'all') => {
     if (stopOwnerRef.current !== stopOwner || stopPendingRef.current?.owner === stopOwner) return;

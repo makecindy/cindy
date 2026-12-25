@@ -164,6 +164,7 @@ export function canMentionBotGroupMember(
 
 export function botGroupRichAnswerMentions(input: {
   direct?: boolean;
+  assistantEnabled?: boolean;
   authorKind?: BotGroupAuthorKind;
   authorBotId?: string | null;
   members: readonly BotGroupMemberView[];
@@ -171,7 +172,8 @@ export function botGroupRichAnswerMentions(input: {
   const empty: BotGroupMention = { all: false, botIds: [] };
   if (input.direct || input.authorKind !== 'bot' || !input.authorBotId) return empty;
   const member = input.members.find(candidate => candidate.botId === input.authorBotId);
-  return member && isActiveBotGroupMember(member) ? { all: false, botIds: [input.authorBotId] } : empty;
+  return canMentionBotGroupMember(member, { direct: input.direct, assistantEnabled: input.assistantEnabled })
+    ? { all: false, botIds: [input.authorBotId] } : empty;
 }
 
 export function botGroupMentionMemberRoleBadge(

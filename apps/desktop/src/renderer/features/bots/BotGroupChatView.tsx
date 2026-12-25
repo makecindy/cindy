@@ -2049,7 +2049,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       || !isDataOwnerGenerationCurrent(readOwner.current)) return false;
     const input = { groupId: current.group.id, ...(direct ? { conversationKind: 'direct' as const } : {}),
       text, clientId: crypto.randomUUID(),
-      mentions: botGroupRichAnswerMentions({ direct, authorKind: sourceMessage?.authorKind, authorBotId: sourceMessage?.authorBotId, members: current.group.members }) };
+      mentions: botGroupRichAnswerMentions({ direct, assistantEnabled: current.group.assistantEnabled, authorKind: sourceMessage?.authorKind, authorBotId: sourceMessage?.authorBotId, members: current.group.members }) };
     await enqueueBotGroupSend({ input, signature: botGroupSendSignature(input, ''), draft: text,
       tracked: [], quote: null, files: [], attachmentScope: botGroupAttachmentScope(current.group.id) });
     resumeBottomFollow();

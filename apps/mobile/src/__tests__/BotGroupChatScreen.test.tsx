@@ -6297,6 +6297,17 @@ it('sends a mobile rich answer without a group mention in a direct chat', async 
   expect(h.chat.act).toHaveBeenCalledWith('send', { text: 'Visible rich reply', clientId: expect.any(String), mentions: { all: false, botIds: [] }, skipRootAuthorInference: true });
 });
 
+it('sends a mobile rich answer without a mention when its author is a disabled group assistant', async () => {
+  h.chat.server = true;
+  const content = '```cindy-ui\n' + JSON.stringify({ seq: 1, version: 1, op: 'create', id: 'submit', kind: 'button', props: { label: 'Reply', send: 'Visible rich reply' } }) + '\n```';
+  const assistant = { botId: 'cindy', actorId: 'cindy', actorKind: 'bot' as const, assistant: true, name: 'Cindy', avatar: '', avatarColor: '', status: 'active' as const, isOwned: false };
+  const data = group({ openPlan: null, plans: [], supportsGroupAssistant: true, assistantEnabled: false, members: [...group().members, assistant],
+    messages: [message('rich-disabled-assistant', 1, { authorBotId: 'cindy', authorName: 'Cindy', content })] });
+  await render(data, 'ready', undefined, '');
+  await click('rich-group-send');
+  expect(h.chat.act).toHaveBeenCalledWith('send', { text: 'Visible rich reply', clientId: expect.any(String), mentions: { all: false, botIds: [] }, skipRootAuthorInference: true });
+});
+
 it('keeps a shared rich thread answer readable without inheriting the main group sender', async () => {
   h.chat.server = true;
   const content = '```cindy-ui\n' + JSON.stringify({ seq: 1, version: 1, op: 'create', id: 'submit', kind: 'button', props: { label: 'Reply', send: 'Visible rich reply' } }) + '\n```';

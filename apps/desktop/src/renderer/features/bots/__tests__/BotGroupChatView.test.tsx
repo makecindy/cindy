@@ -8051,6 +8051,16 @@ it('sends a rich control without a mention when its author has left the group', 
   await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledWith(expect.objectContaining({ groupId: 'g1', text: 'Pick A', mentions: { all: false, botIds: [] } })));
 });
 
+it('sends a rich control without a mention when its author is a disabled group assistant', async () => {
+  const content = '```cindy-ui\n' + JSON.stringify({ seq: 1, version: 1, op: 'create', id: 'send', kind: 'button', props: { label: 'Disabled assistant rich submit', send: 'Pick B' } }) + '\n```';
+  const assistant = { botId: 'cindy', actorId: 'cindy', actorKind: 'bot' as const, assistant: true, name: 'Cindy', avatar: '', avatarColor: 'violet', status: 'active' as const };
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ supportsGroupAssistant: true, assistantEnabled: false, members: [...detail().members, assistant],
+    messages: [msg({ id: 'rich-disabled-assistant', authorKind: 'bot', authorBotId: 'cindy', content })] }) });
+  renderView();
+  fireEvent.click(await screen.findByRole('button', { name: 'Disabled assistant rich submit' }));
+  await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledWith(expect.objectContaining({ groupId: 'g1', text: 'Pick B', mentions: { all: false, botIds: [] } })));
+});
+
 it('sends a rich control only to its thread and keeps the thread draft and main-share choice', async () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   const content = '```cindy-ui\n' + JSON.stringify({ seq: 1, version: 1, op: 'create', id: 'submit', kind: 'button', props: { label: 'Rich thread submit', send: 'Reply from the card' } }) + '\n```';
@@ -8085,6 +8095,22 @@ it('sends a rich thread control without a mention when its author has left the g
   const panel = screen.getByRole('complementary');
   fireEvent.click(await within(panel).findByRole('button', { name: 'Departed thread submit' }));
   await waitFor(() => expect(mocks.reply).toHaveBeenCalledWith(expect.objectContaining({ groupId: 'g1', rootId: 'u1', text: 'Pick A',
+    mentions: { all: false, botIds: [] }, skipRootAuthorInference: true })));
+});
+
+it('sends a rich thread control without a mention when its author is a disabled group assistant', async () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const content = '```cindy-ui\n' + JSON.stringify({ seq: 1, version: 1, op: 'create', id: 'submit', kind: 'button', props: { label: 'Disabled assistant thread submit', send: 'Pick C' } }) + '\n```';
+  const assistant = { botId: 'cindy', actorId: 'cindy', actorKind: 'bot' as const, assistant: true, name: 'Cindy', avatar: '', avatarColor: 'violet', status: 'active' as const };
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, supportsGroupAssistant: true, assistantEnabled: false, members: [...detail().members, assistant] }) });
+  mocks.thread.mockResolvedValue({ ok: true, root: msg({ id: 'u1', content: 'Thread root' }), hasMore: false,
+    replies: [msg({ id: 'rich-thread-disabled-assistant', authorKind: 'bot', authorBotId: 'cindy', content })] });
+  mocks.reply.mockResolvedValue({ ok: true, messageId: 'rich-thread-sent' });
+  renderView();
+  fireEvent.click((await screen.findAllByRole('button', { name: 'bots.groupChat.server.startTopic' }))[0]!);
+  const panel = screen.getByRole('complementary');
+  fireEvent.click(await within(panel).findByRole('button', { name: 'Disabled assistant thread submit' }));
+  await waitFor(() => expect(mocks.reply).toHaveBeenCalledWith(expect.objectContaining({ groupId: 'g1', rootId: 'u1', text: 'Pick C',
     mentions: { all: false, botIds: [] }, skipRootAuthorInference: true })));
 });
 

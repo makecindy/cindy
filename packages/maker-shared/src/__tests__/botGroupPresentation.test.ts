@@ -1656,4 +1656,11 @@ describe('botGroupRichAnswerMentions', () => {
     expect(botGroupRichAnswerMentions({ authorKind: 'user', authorBotId: 'mimi', members })).toEqual(empty);
     expect(botGroupRichAnswerMentions({ authorKind: 'bot', authorBotId: null, members })).toEqual(empty);
   });
+
+  it('does not target a disabled group assistant', () => {
+    const assistant = { ...member('active'), assistant: true };
+    expect(botGroupRichAnswerMentions({ assistantEnabled: false, authorKind: 'bot', authorBotId: 'mimi', members: [assistant] })).toEqual(empty);
+    expect(botGroupRichAnswerMentions({ assistantEnabled: true, authorKind: 'bot', authorBotId: 'mimi', members: [assistant] }))
+      .toEqual({ all: false, botIds: ['mimi'] });
+  });
 });
