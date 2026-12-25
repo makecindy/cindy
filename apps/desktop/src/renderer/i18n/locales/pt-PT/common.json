@@ -10832,7 +10832,6 @@
         "debugTitle": "Confirmar identidade de depuração Cindy",
         "debugDescription": "Após a instalação, esta cópia de desenvolvimento anexará um token de depuração emitido com a sua identidade pessoal atual aos pedidos que enviar para os domínios abaixo. Confirme que este é o plugin que acabou de criar. Se não confirmar, o plugin é instalado na mesma, mas sem identidade de depuração.",
         "debugHostsLabel": "Domínios que recebem o token de depuração",
-        "typedIdLabel": "Introduza o identificador do plugin <strong>{{id}}</strong> para confirmar",
         "confirm": "Instalar e permitir testes",
         "cancel": "Cancelar",
         "debugConfirm": "Instalar e utilizar identidade de depuração",

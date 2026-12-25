@@ -52,7 +52,7 @@ const REJECTION_MESSAGES: Readonly<Record<ConnectionAudienceRejection, string>> 
   'package-mismatch': '已安装的插件文件与插件市场审核的版本不一致，不能使用 Cindy 身份；请从插件市场重新安装',
   'reinstall-required': '此插件的安装记录缺少版本信息，请从插件市场更新或重新安装后再使用 Cindy 身份',
   'declaration-invalid': '此插件的 Cindy 身份声明无效，请联系插件作者',
-  'debug-not-confirmed': '这个开发副本安装时没有确认使用调试身份；如需调试身份，请重新安装并手输插件 id 确认',
+  'debug-not-confirmed': '这个开发副本安装时没有确认使用调试身份；如需调试身份，请重新安装并确认使用调试身份',
   unavailable: '暂时无法确认此插件能否使用 Cindy 身份，请稍后重试',
 };
 

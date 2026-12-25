@@ -10832,7 +10832,6 @@
         "debugTitle": "Confirmar identidad de depuración de Cindy",
         "debugDescription": "Después de la instalación, esta copia de desarrollo adjuntará un token de depuración emitido con tu identidad personal actual cuando envíe solicitudes a los dominios que aparecen abajo. Confirma que este es el complemento que acabas de compilar. Si no lo confirmas, se instalará igualmente, pero sin identidad de depuración.",
         "debugHostsLabel": "Dominios que reciben el token de depuración",
-        "typedIdLabel": "Ingresa el identificador del complemento <strong>{{id}}</strong> para confirmar",
         "confirm": "Instalar y permitir pruebas",
         "cancel": "Cancelar",
         "debugConfirm": "Instalar y usar identidad de depuración",

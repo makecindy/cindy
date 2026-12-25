@@ -135,6 +135,7 @@ describe('networkSlot Connection identity', () => {
     expect(explain).toHaveBeenCalledWith('plugin-a');
     expect(JSON.stringify(result)).toContain(text);
     expect(JSON.stringify(result)).not.toContain('未被改动');
+    expect(JSON.stringify(result)).not.toContain('手输');
     expect(h.fetchImpl).not.toHaveBeenCalled();
   });
 

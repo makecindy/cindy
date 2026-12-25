@@ -10663,7 +10663,6 @@
         "debugTitle": "确认用 Cindy 调试身分",
         "debugDescription": "纳后，此开发副本向下列网域发请求时，将附以君当前个人身分所签之调试令牌。请确认此即君方才所建之法器；不确认亦照常纳之，唯不用调试身分。",
         "debugHostsLabel": "收调试令牌之网域",
-        "typedIdLabel": "输入法器 id <strong>{{id}}</strong> 以确认",
         "confirm": "纳之并许自测",
         "cancel": "罢",
         "debugConfirm": "纳之并用调试身分",
