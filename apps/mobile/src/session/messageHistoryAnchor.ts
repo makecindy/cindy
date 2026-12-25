@@ -351,8 +351,9 @@ export function shouldHoldMobileReadingRow(
   next: MobileReadingRows,
   usesAppOwnedAnchor: boolean,
 ): boolean {
+  const retargeted = next.focusKey != null && previous.focusKey !== next.focusKey;
   if (!previous.detached || previous.viewportKey !== next.viewportKey
-    || previous.focusKey !== next.focusKey || previous.followKey !== next.followKey) return false;
+    || retargeted || previous.followKey !== next.followKey) return false;
   return !next.detached || (!usesAppOwnedAnchor && previous.firstKey !== next.firstKey);
 }
 

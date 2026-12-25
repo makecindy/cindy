@@ -82,6 +82,43 @@ describe('reading window while the user is scrolling', () => {
     expect(motion.isMoving()).toBe(false);
   });
 
+  it.each([['older messages', older], ['the latest messages', joined]] as const)(
+    'still holds %s after the jump highlight expires mid-scroll', async (_name, next) => {
+      const h = await mount(reading);
+      h.scrolling.value = true;
+      await h.render(next);
+      expect(h.shown()).toEqual(['q16', 'q17']);
+      await h.render({ ...next, focusedRequestKey: null });
+      await h.tick();
+      expect(h.shown()).toEqual(['q16', 'q17']);
+      expect(h.detached()).toBe(true);
+      h.scrolling.value = false;
+      await h.tick();
+      expect(h.shown()).toEqual(next.items.map(item => item.key));
+      await h.dispose();
+    });
+
+  it('holds rows that arrive in the same update as the highlight expiry', async () => {
+    const h = await mount(reading);
+    h.scrolling.value = true;
+    await h.render({ ...older, focusedRequestKey: null });
+    expect(h.shown()).toEqual(['q16', 'q17']);
+    await h.dispose();
+  });
+
+  it.each([
+    ['a new jump target', { focusedRequestKey: 'jump:2' }],
+    ['the latest messages button', { followLatestRequestKey: 1 }],
+    ['another session', { scrollResetKey: 'other' }],
+  ])('still moves at once for %s after the highlight expired', async (_name, request) => {
+    const h = await mount(reading);
+    h.scrolling.value = true;
+    await h.render({ ...reading, focusedRequestKey: null });
+    await h.render({ ...joined, focusedRequestKey: null, ...request });
+    expect(h.shown()).toEqual(joined.items.map(item => item.key));
+    await h.dispose();
+  });
+
   it('shows changes immediately when nobody is scrolling', async () => {
     const h = await mount(reading);
     await h.render(older);
