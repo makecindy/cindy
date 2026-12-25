@@ -5,7 +5,7 @@ import webSocket from '@ohos.net.webSocket';
 import asset from '@ohos.security.asset';
 import util from '@ohos.util';
 import preferences from '@ohos.data.preferences';
-import { BOT_AVATAR_MAX_BYTES, authApiBaseUrl, deviceLinkApiBaseUrl } from './protocol.generated';
+import { BOT_AVATAR_MAX_BYTES, authApiBaseUrl, deviceLinkApiBaseUrl, chatApiBaseUrl } from './protocol.generated';
 
 export const relayUrl = deviceLinkApiBaseUrl.replace(/^https:/, 'wss:') + '/api/device-link/ws';
 export const accountUrl = authApiBaseUrl;
@@ -15,6 +15,7 @@ export async function request(url, body, token, method, chatActor) {
   const client = http.createHttp();
   try {
     const headers = { 'Content-Type': 'application/json' };
+    if (url.startsWith(chatApiBaseUrl + '/v1/conversations/')) headers['X-Chat-Join-Control'] = '1';
     if (chatActor) headers['X-Chat-Actor'] = chatActor;
     if (token) headers.Authorization = 'Bearer ' + token;
     const response = await client.request(url, {

@@ -18,7 +18,7 @@ test('Harmony protocol overrides match Windows and POSIX importers at the same p
 });
 
 const bundled = await build({
-  stdin: { contents: "export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory, topicReplies } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText } from './homeManagement'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { homeDirectoryState, homeTaskKey, homeTaskSwipe, groupHomeRows, matchingCompanions, homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay, sortHomeRows, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
+  stdin: { contents: "export { groupDirectory, groupControls } from './groupSettings'; export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory, topicReplies } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText } from './homeManagement'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { homeDirectoryState, homeTaskKey, homeTaskSwipe, groupHomeRows, matchingCompanions, homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay, sortHomeRows, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
     resolveDir: fileURLToPath(new URL('../entry/src/main/ets/services', import.meta.url)) },
   platform: 'node', format: 'esm', bundle: true, write: false,
   plugins: [{
@@ -2674,6 +2674,343 @@ function roomMessage(n, authorId, minutes, content) {
   return { id: roomUuid(n), seq: String(n), createdAt: new Date(Date.UTC(2026, 0, 1, 0, minutes)).toISOString(),
     authorId, author: { kind: 'bot', name: 'Writer' }, content: content || [{ type: 'text', text: 'turn ' + n }] };
 }
+
+async function groupSettingsFixture(t, tag, configure = () => {}) {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const id = roomUuid(201), self = roomUuid(202), admin = roomUuid(203), bot = roomUuid(204), guest = roomUuid(205);
+  const room = { id, kind: 'group', state: 'joined', name: 'Studio', topic: 'Brief', description: 'Notes',
+    created_at: '2026-12-01T00:00:00Z', head: '12', revision: 3, response_mode: 'all', speaking_mode: 'auto',
+    default_notification_scope: 'mentions', org_id: 'studio', member_invite_permission: 'org_members', bot_invite_permission: 'all_members' };
+  const caps = { groupAvatar: 1, groupMemberAvatar: 1, groupLifecycleVersion: 1, groupDissolveHide: 1,
+    groupOwnerTransferLeave: 1, groupNotificationSettings: 1, groupJoinControl: 1, groupTopicMode: 1,
+    groupSlowmode: 1, groupBotReplyInThread: 1, groupMemberMentionAll: 1, conversationListStateVersion: 1 };
+  const human = (id, name, role) => ({ id, name, role, ownerActorId: id, kind: 'human', state: 'joined' });
+  const members = [human(guest, '李明', 'member'), { ...human(bot, '小雨', 'member'), kind: 'bot', ownerActorId: self,
+    guestAccess: 'chat', accessRevision: 7 }, human(self, '白露', 'owner'), human(admin, '王晓', 'admin')];
+  const read = { thread_key: 'main', read_seq: '2' };
+  const stage = { room, caps, members, read, self, admin, bot, guest, calls: [], messages: [roomMessage(12, admin, 12)] };
+  configure(stage);
+  const snapshot = () => structuredClone({ room, members, messages: stage.messages, reads: [read], mentionReadIds: stage.mentionReadIds,
+    assistantComputers: [{ id: 'work', name: 'Studio Mac' }] });
+  const app = await roomFixture('group-settings-' + tag, async (url, body, _token, method, actor) => {
+    const path = url.split('/v1')[1];
+    if (path === '/me') return { actor: { id: self, kind: 'human' }, capabilities: caps };
+    if (path === '/conversation-list-state?limit=100') return [];
+    if (path === '/conversations?limit=100') return [{ ...room }];
+    const route = path.slice(('/conversations/' + id).length);
+    if (route === '/snapshot') return stage.readSnapshot ? stage.readSnapshot() : snapshot();
+    if (route === '/messages?limit=100' || route === '/executions') return [];
+    if (route === '/join-requests?status=pending&limit=50') return { requests: stage.requests };
+    if (!body) throw new Error('Unexpected read ' + path);
+    stage.calls.push({ route, method, actor, body });
+    if (stage.write) return stage.write(stage.calls.at(-1));
+    if (route === '/read') {
+      read.muted = body.notificationMode === 'none';
+      read.notification_scope = read.muted ? null : body.notificationMode;
+      return { readSeq: read.read_seq };
+    }
+    if (!route && method === 'PATCH') {
+      for (const [key, value] of Object.entries(body)) {
+        if (!['expectedRevision', 'operationId'].includes(key)) room[key.replace(/[A-Z]/g, c => '_' + c.toLowerCase())] = value;
+      }
+      room.revision++;
+    }
+    if (route === '/list-state') return { conversationId: id, hidden: true, revision: 1 };
+    if (route === '/dissolve') return { revision: room.revision + 1, dissolvedAt: '2026-12-01T12:00:00Z', dissolvedBy: self,
+      listState: { conversationId: id, hidden: true, revision: 1 } };
+    return { ok: true };
+  });
+  const roster = app.companions;
+  await roster.refresh();
+  const key = JSON.stringify(['group', '', id]);
+  await app.openCompanion(key);
+  const settings = app.groupSettings(key);
+  assert.ok(settings);
+  const { groupControls, groupDirectory } = await import('data:text/javascript;base64,' +
+    Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#group-settings-' + tag);
+  return Object.assign(stage, { app, roster, settings, id, key, snapshot, groupControls, groupDirectory });
+}
+
+test('group settings: notification preference is personal, explicitly overrides inheritance and retains unread cursors', async t => {
+  const f = await groupSettingsFixture(t, 'notifications', ({ members }) => { members[2].role = 'member'; });
+  const { app, settings, calls, groupControls } = f;
+  const profile = () => app.state.cloudProfile;
+  const outer = () => app.state.cloudCompanion;
+  const control = () => groupControls(profile(), 'zh-CN', true).find(row => row.id === 'notificationMode');
+  assert.equal(profile().notificationModeInherited, true);
+  assert.equal(control().display, '仅 @我');
+  assert.deepEqual(control().options.map(o => o.id), ['all', 'mentions', 'none']);
+  assert.equal(outer().mutedMode, 'mentions');
+  assert.equal(outer().unread, 0);
+  assert.equal(outer().badge, 'idle');
+  assert.equal(app.groupChoices().includes('manage'), false);
+  await settings.save('control', 'notificationMode', 'mentions');
+  assert.equal(profile().notificationModeInherited, false);
+  await settings.save('control', 'notificationMode', 'none');
+  assert.equal(outer().mutedMode, 'none');
+  assert.equal(outer().mentioned, false);
+  await settings.save('control', 'notificationMode', 'all');
+  assert.equal(outer().unread, 1);
+  assert.equal(outer().badge, 'idle');
+  assert.equal(outer().mutedMode, undefined);
+  await app.groupSettings(f.key).refresh();
+  assert.equal(control().value, 'all');
+  assert.deepEqual(calls.map(c => c.body.notificationMode), ['mentions', 'none', 'all']);
+  for (const call of calls) {
+    assert.deepEqual([call.route, call.method, call.actor, call.body.readSeq], ['/read', 'POST', undefined, '0']);
+    assert.deepEqual(Object.keys(call.body).sort(), ['notificationMode', 'operationId', 'readSeq']);
+  }
+  assert.equal(f.read.read_seq, '2');
+  await assert.rejects(settings.save('control', 'notificationMode', 'invalid'));
+  await assert.rejects(settings.save('control', 'allowMemberMentionAll', 'true'));
+  assert.equal(calls.length, 3);
+});
+
+test('group settings: only unread personal mentions light the badge, mute silences it, old servers cannot write', async t => {
+  const f = await groupSettingsFixture(t, 'quiet', s => {
+    s.messages[0].mentions = [s.self];
+    s.caps.groupNotificationSettings = 0;
+  });
+  const { app, settings, groupControls, calls, room, roster } = f;
+  assert.equal(app.state.cloudCompanion.badge, 'unread');
+  assert.equal(app.state.cloudCompanion.mentioned, true);
+  assert.equal(groupControls(app.state.cloudProfile, 'en', true).some(r => r.id === 'notificationMode'), false);
+  await assert.rejects(settings.save('control', 'notificationMode', 'all'));
+  assert.equal(calls.length, 0);
+  for (const kind of ['already-read', 'bots', 'none']) {
+    room.head = String(Number(room.head) + 1);
+    f.mentionReadIds = kind === 'already-read' ? [f.messages[0].id] : [];
+    f.messages[0].mentionAudience = kind === 'bots' ? 'bots' : undefined;
+    f.read.muted = kind === 'none';
+    await roster.refresh();
+    assert.equal(app.state.cloudCompanion.mutedMode, f.read.muted ? 'none' : 'mentions');
+    assert.equal(app.state.cloudCompanion.mentioned, false);
+    assert.equal(app.state.cloudCompanion.badge, 'idle');
+    assert.equal(app.state.cloudCompanion.unread, 0);
+  }
+});
+
+test('group settings: retry preserves operation identity and a failed readback never resends a completed write', async t => {
+  const f = await groupSettingsFixture(t, 'retry');
+  const { app, calls, settings } = f;
+  f.write = () => { throw new Error('offline'); };
+  await assert.rejects(settings.save('control', 'notificationMode', 'none'), /offline/);
+  assert.equal(app.state.cloudProfile.notificationMode, 'mentions');
+  f.write = undefined;
+  f.readSnapshot = () => { throw new Error('offline'); };
+  await settings.save('control', 'notificationMode', 'none');
+  assert.equal(calls[0].body.operationId, calls[1].body.operationId);
+  assert.equal(app.state.cloudProfile.settingsStale, true);
+  assert.equal(app.state.cloudProfile.notificationMode, 'none');
+  await assert.rejects(settings.save('control', 'notificationMode', 'all'));
+  f.readSnapshot = undefined;
+  await settings.refresh();
+  assert.equal(app.state.cloudProfile.settingsStale, undefined);
+  assert.equal(calls.length, 2);
+});
+
+test('group settings: revision conflict reloads current metadata and an explicit retry submits changed fields only', async t => {
+  const f = await groupSettingsFixture(t, 'conflict');
+  const { app, calls, room, settings } = f;
+  const edit = { baseName: room.name, name: 'New', topic: room.topic, baseTopic: room.topic, description: room.description,
+    baseDescription: room.description, revision: room.revision };
+  f.write = () => {
+    room.description = 'Updated by admin';
+    room.revision++;
+    throw Object.assign(new Error('conflict'), { httpStatus: 409 });
+  };
+  await assert.rejects(settings.save('edit', '', '', edit));
+  assert.equal(app.state.cloudProfile.description, 'Updated by admin');
+  f.write = undefined;
+  await settings.save('edit', '', '', { ...edit, revision: app.state.cloudProfile.revision });
+  assert.deepEqual(calls[1].body, { operationId: calls[1].body.operationId, name: 'New', expectedRevision: 4 });
+  assert.notEqual(calls[0].body.operationId, calls[1].body.operationId);
+  assert.equal(app.state.cloudCompanion.title, 'New');
+  assert.equal(app.state.cloudProfile.description, 'Updated by admin');
+  await settings.save('control', 'chatMode', 'true');
+  assert.equal(calls.at(-1).body.responseMode, 'mentioned');
+  assert.equal(calls.at(-1).body.chatMode, 'topic');
+  await assert.rejects(settings.save('control', 'botReplyInThread', 'true'));
+});
+
+test('group settings: member order and pinyin, independent invites and tool permissions are bound to the right actor', async t => {
+  const f = await groupSettingsFixture(t, 'roles', ({ members }) => { members[2].role = 'member'; members[2].external = true; });
+  const { app, settings, groupDirectory, admin, bot, self, calls, guest } = f;
+  const search = groupDirectory(app.state.cloudProfile, 'zh-CN');
+  assert.deepEqual(search('').map(m => m.id), [admin, bot, guest, self]);
+  assert.deepEqual(search('liming').map(m => m.id), [guest]);
+  assert.equal(app.groupChoices().includes('invite'), false);
+  assert.ok(app.groupChoices().includes('inviteBot'));
+  assert.deepEqual(app.groupChoices(bot), ['access', 'remove']);
+  assert.deepEqual(app.groupChoices(admin), []);
+  await assert.rejects(settings.save('access', admin, 'tools'));
+  await assert.rejects(settings.save('promote', guest));
+  await assert.rejects(settings.invite());
+  await settings.save('access', bot, 'tools');
+  assert.deepEqual(calls[0].body, { actorId: bot, access: 'tools', expectedRevision: 7, operationId: calls[0].body.operationId });
+  assert.equal(calls[0].actor, undefined);
+  await settings.save('remove', bot);
+  assert.equal(calls[1].actor, bot);
+  assert.equal(calls[1].body.action, 'leave');
+});
+
+test('group settings: avatar and personal nickname use distinct endpoints, cancelled and late pickers cannot publish', async t => {
+  const f = await groupSettingsFixture(t, 'portrait');
+  const { app, roster, settings, key, self, calls } = f;
+  const url = 'https://img.example.invalid/picture.png';
+  let uploads = 0;
+  app.native = { pickFile: async () => [], uploadPublicAvatar: async () => { uploads++; return url; } };
+  assert.equal(await settings.pickAvatar(true), false);
+  app.native.pickFile = async () => ['file://preview.png'];
+  await settings.pickAvatar(true);
+  assert.deepEqual([calls[0].method, calls[0].route, calls[0].actor, calls[0].body.avatar], ['PATCH', '', self, url]);
+  assert.equal(app.state.cloudCompanion.cloudImage, url);
+  await settings.pickAvatar(false);
+  await settings.save('nickname', '', ' Luna ');
+  assert.deepEqual(calls.slice(1).map(r => [r.route, r.actor, r.body.actorId]), [['/nickname', undefined, self], ['/nickname', undefined, self]]);
+  assert.equal(calls[2].body.nickname, 'Luna');
+  app.native.pickFile = async () => { roster.close(); await app.openCompanion(key); return ['file://late.png']; };
+  await assert.rejects(settings.pickAvatar(true));
+  assert.equal(uploads, 2);
+  assert.equal(calls.length, 3);
+});
+
+test('group settings: switching rooms invalidates reads and saves even if the same room is reopened', async t => {
+  const f = await groupSettingsFixture(t, 'late');
+  const { app, key, settings, roster } = f;
+  let resolve;
+  f.readSnapshot = () => new Promise(done => { resolve = done; });
+  const read = settings.refresh();
+  await until(() => !!resolve);
+  roster.close();
+  await app.openCompanion(key);
+  const old = f.snapshot();
+  old.room.name = 'Late';
+  resolve(old);
+  await assert.rejects(read);
+  await assert.rejects(settings.save('nickname', '', 'wrong'));
+  assert.equal(app.state.cloudProfile.title, 'Studio');
+  assert.equal(f.calls.length, 0);
+});
+
+test('group settings: transfer and leave validates the recipient, supports both server versions and closes the room', async t => {
+  for (const atomic of [true, false]) {
+    const f = await groupSettingsFixture(t, 'transfer-' + atomic, s => { s.caps.groupOwnerTransferLeave = Number(atomic); });
+    const { app, settings, calls, admin, bot, self } = f;
+    assert.ok(app.groupChoices().includes('transferLeave'));
+    await assert.rejects(settings.save('transferLeave', bot));
+    await settings.save('transferLeave', admin);
+    assert.deepEqual(calls.map(c => c.route), atomic ? ['/members'] : ['/transfer', '/members']);
+    assert.equal(calls.at(-1).body.transferOwnerTo, atomic ? admin : undefined);
+    assert.equal(calls.at(-1).body.actorId, self);
+    assert.equal(calls.at(-1).body.action, 'leave');
+    assert.equal(app.state.cloudCompanion, undefined);
+  }
+});
+
+test('group settings: an interrupted legacy transfer retries only the leave with the original operation ID', async t => {
+  const f = await groupSettingsFixture(t, 'transfer-retry', s => { s.caps.groupOwnerTransferLeave = 0; });
+  f.write = call => {
+    if (call.route === '/members' && f.calls.length === 2) throw new Error('interrupted');
+    return { ok: true };
+  };
+  await f.settings.save('transferLeave', f.admin);
+  assert.deepEqual(f.calls.map(c => c.route), ['/transfer', '/members', '/members']);
+  assert.equal(f.calls[1].body.operationId, f.calls[2].body.operationId);
+  assert.equal(f.app.state.cloudCompanion, undefined);
+});
+
+test('group settings: dissolve, hide, leave and changed ownership are checked independently', async t => {
+  const f = await groupSettingsFixture(t, 'new-owner');
+  f.members[2].role = 'member';
+  await assert.rejects(f.settings.save('dissolve'));
+  assert.equal(f.calls.length, 0);
+  await f.settings.save('leave');
+  assert.equal(f.calls[0].body.action, 'leave');
+  const alone = await groupSettingsFixture(t, 'alone', s => { s.members.splice(3, 1); s.members.shift(); });
+  assert.ok(alone.app.groupChoices().includes('leaveAndDissolve'));
+  await alone.settings.save('leaveAndDissolve');
+  assert.equal(alone.calls[0].body.hideFromList, true);
+  assert.equal(alone.roster.groups.personal.hidden(alone.id), true);
+  const hidden = await groupSettingsFixture(t, 'hidden');
+  await hidden.settings.save('hide');
+  assert.deepEqual(hidden.calls.map(c => c.route), ['/list-state']);
+  assert.equal(hidden.roster.groups.personal.hidden(hidden.id), true);
+});
+
+test('group settings: organization locks, requests, assistant computer and scoped invite links', async t => {
+  const f = await groupSettingsFixture(t, 'org', s => {
+    s.room.public_address = 'design-lab';
+    s.room.join_verification = 'external_approval';
+    s.room.org_policy_locks = { minExternalVerification: 'external_approval' };
+  });
+  const { app, settings, room, id, admin, self, calls } = f;
+  const invitation = await settings.invite();
+  assert.equal(invitation.publicAddress, true);
+  assert.ok(invitation.link.endsWith('/g/design-lab'));
+  await assert.rejects(async () => settings.revoke(invitation.link));
+  await assert.rejects(settings.save('control', 'joinVerification', 'open'));
+  await assert.rejects(settings.save('control', 'assistantDevice', 'other'));
+  assert.equal(calls.length, 0);
+  await settings.save('control', 'assistantDevice', 'work');
+  assert.equal(calls[0].actor, undefined);
+  assert.equal(calls[0].route, '/assistant-device');
+  await settings.save('control', 'joinScope', 'org_only');
+  assert.deepEqual(calls[1].body, { operationId: calls[1].body.operationId, expectedRevision: 3, joinScope: 'org_only',
+    joinVerification: 'open', disablePublicAddress: true });
+  room.org_policy_locks.joinScope = 'org_only';
+  await settings.refresh();
+  await assert.rejects(settings.save('control', 'joinScope', 'any'));
+  const request = { id: roomUuid(390), groupId: id, actorId: admin, displayName: '王晓', status: 'pending' };
+  f.requests = [request, { ...request, id: roomUuid(391), groupId: roomUuid(399) }, { ...request, id: roomUuid(392), status: 'approved' }];
+  assert.deepEqual((await settings.requests()).map(row => row.id), [request.id]);
+  await assert.rejects(settings.save('decide', roomUuid(391), 'reject'));
+  await assert.rejects(app.groupSettings(f.key).save('decide', request.id, 'approve'));
+  f.write = () => { throw Object.assign(new Error('conflict'), { httpStatus: 409, code: 'JOIN_REQUEST_ALREADY_DECIDED' }); };
+  await assert.rejects(settings.save('decide', request.id, 'approve'));
+  assert.equal(settings.pending(request.id), false);
+  assert.equal(calls.at(-1).actor, self);
+  assert.equal(calls.at(-1).route, '/join-requests/' + request.id + '/decide');
+  await assert.rejects(settings.save('decide', request.id, 'approve'));
+  assert.equal(calls.length, 3);
+});
+
+test('group settings: computer groups update local membership, protect the last member and never call the server', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const app = await roomFixture('group-settings-host', () => { throw new Error('unexpected cloud call'); });
+  const host = 'studio', id = 'local-group', key = JSON.stringify(['group', host, id]), roster = app.companions;
+  const calls = [];
+  const row = { key, id, host, group: true, localGroup: true, title: 'Room', memberLinks: [] };
+  const bots = ['one', 'two'].map(id => ({ id, host, key: JSON.stringify([host, id]), title: id === 'one' ? 'One' : 'Two' }));
+  const profile = { local: true, writable: true, title: row.title, members: [{ botId: 'one', name: 'One' }] };
+  app.available = device => device === host;
+  app.show({ devices: [{ id: host }] });
+  app.home.peers.set(host, { id: host, groups: { rows: [row], refresh: async () => roster.publish() }, bots: { rows: bots },
+    groupAction: async (group, action, input) => {
+      calls.push({ group, action, input });
+      if (input.botIds) profile.members = input.botIds.map(botId => ({ botId, name: botId }));
+    },
+    groupHistory: async () => ({ messages: [], profile }),
+  });
+  roster.publish();
+  await app.openCompanion(key);
+  const settings = app.groupSettings(key);
+  assert.deepEqual(settings.invitees(), [{ id: 'two', title: 'Two' }]);
+  await assert.rejects(settings.save('remove', 'one'));
+  await assert.rejects(settings.save('control', 'notificationMode', 'all'));
+  await settings.save('invite', 'two');
+  await settings.save('remove', 'one');
+  await settings.save('control', 'replyMode', 'mentioned');
+  assert.deepEqual(calls.map(c => [c.action, c.input]), [
+    ['set-members', { botIds: ['one', 'two'] }], ['set-members', { botIds: ['two'] }], ['update', { replyMode: 'mentioned' }],
+  ]);
+  app.available = () => false;
+  await assert.rejects(settings.save('delete'));
+  app.available = () => true;
+  await settings.save('delete');
+  assert.equal(calls.at(-1).action, 'delete');
+  assert.equal(app.state.cloudCompanion, undefined);
+});
 
 test('sent group mentions keep their identity and styles across Chat Server and computer history', async t => {
   globalThis.harmonyPorts = {};
@@ -7626,6 +7963,35 @@ test('a local group outside the home filter opens, and a reply survives leaving 
   assert.deepEqual(links, [['open', 'mac-a']]);
   assert.equal(app.home.peers.has('mac-a'), false);
   assert.deepEqual(app.state.liveHosts, ['mac-b']);
+});
+
+test('group settings: managing a group outside the home filter targets its own computer without changing the filter', async t => {
+  const writes = [];
+  let name = 'Mac A Group';
+  const { app, key, links, listed } = await openGroupOutsideHomeFilter(t, 'local-group-settings', (action, request) => {
+    if (action === 'get') {
+      const page = localGroupPage(request.ref);
+      page.result.blocks[0].data.name = name;
+      return page;
+    }
+    if (action === 'list') return { ok: true, result: { items: [{
+      ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'local' }, display: { title: name, lastReadAt: 50 },
+    }] } };
+    writes.push([request.resourceRef.id, request.actionId, request.input]);
+    if (request.input.name) name = request.input.name;
+    return { ok: true, result: {} };
+  });
+  const settings = app.groupSettings(key);
+  await settings.save('rename', '', 'New name');
+  assert.equal(app.state.cloudProfile.title, 'New name');
+  assert.equal(app.state.cloudCompanion.title, 'New name');
+  await settings.save('delete');
+  assert.deepEqual(writes, [['local', 'update', { name: 'New name' }], ['local', 'delete', {}]]);
+  assert.equal(listed(), false);
+  assert.equal(app.state.cloudCompanion, undefined);
+  assert.deepEqual(links, [['open', 'mac-a']]);
+  assert.deepEqual(app.state.liveHosts, ['mac-b']);
+  assert.equal(app.home.peers.has('mac-a'), false);
 });
 
 test('a local group outside the home filter is removed only when its computer confirms it is gone', async t => {
