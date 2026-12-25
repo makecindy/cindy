@@ -8305,6 +8305,57 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.supersedeRetriedUserTurn).not.toHaveBeenCalled();
   });
 
+  it.each(['provider-rejected', 'host-failure'] as const)(
+    'supersedes the failed user row when a persisted retry clone returns a %s result',
+    async (failure) => {
+      const h = createHarness();
+      const sid = `retry-supersede-persisted-result-${failure}`;
+      h.setHasAssistantProgressAfter(async () => false);
+
+      h.coordinator.enqueue(sid, makeItem('q-first', 'compare these images'));
+      await flush();
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', '413 {"error":{"type":"request_too_large"}}');
+      await flush();
+
+      h.sendToAgent.mockImplementationOnce(async (sessionId, _message, _createOpts, sendOpts) => {
+        await persistQueuedUserMessage(sessionId, sendOpts);
+        return failure === 'provider-rejected'
+          ? toDesktopSessionDispatchOutcome(
+              { accepted: false, reason: 'provider-rejected-before-dispatch', diagnostic: 'pi-retry-context-unavailable' },
+              { source: 'maker-ipc', context: 'SEND/test/send' },
+            )
+          : hostSendFailure('WORKDIR_MISSING', 'working directory disappeared after persistence');
+      });
+      await h.coordinator.retryLastError(sid);
+      await flush();
+
+      const clone = h.sendToAgent.mock.calls[1]?.[3]?.persistUserMessage;
+      expect(clone?.clientId).toEqual(expect.any(String));
+      expect(clone?.clientId).not.toBe('q-first');
+      expect(h.persistTerminalSendError).toHaveBeenLastCalledWith(
+        sid,
+        failure === 'provider-rejected'
+          ? 'provider-rejected-before-dispatch: [PI_RETRY_CONTEXT_UNAVAILABLE] Your message was not sent. Pi could not confirm enough context space to retry the incomplete response. Compact the task or continue in a new task.'
+          : 'WORKDIR_MISSING: working directory disappeared after persistence',
+      );
+      expect(h.supersedeRetriedUserTurn).toHaveBeenCalledExactlyOnceWith(sid, {
+        supersededUserClientId: 'q-first',
+        retryUserClientId: clone?.clientId,
+      });
+
+      await h.coordinator.retryLastError(sid);
+      await flush();
+
+      const resend = h.sendToAgent.mock.calls[2]?.[3];
+      expect(resend?.retryUserClientId).toBe(clone?.clientId);
+      expect(h.supersedeRetriedUserTurn).toHaveBeenLastCalledWith(sid, {
+        supersededUserClientId: clone?.clientId,
+        retryUserClientId: resend?.persistUserMessage?.clientId,
+      });
+    },
+  );
+
   it('supersedes the failed user row when the persisted retry clone throws before vendor dispatch', async () => {
     const h = createHarness();
     const sid = 'retry-supersede-persisted-throw';

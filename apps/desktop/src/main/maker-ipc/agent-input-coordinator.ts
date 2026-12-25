@@ -7705,7 +7705,7 @@ export class AgentInputCoordinator {
         }
         const rewound = await this.rewindSchedulerPreparationFailure(sessionId, active, head, result);
         if (this.discardOnStaleActiveTurn(sessionId, active)) return;
-        this.handleSendNotDispatched(
+        await this.handleSendNotDispatched(
           sessionId, active, head, result, rewound, schedulerRunSignal?.aborted,
           routeAtSend === state.queuedRoute, localCodexProviderId, sendDiagnostic.rejection,
         );
@@ -8088,7 +8088,7 @@ export class AgentInputCoordinator {
     }
   }
 
-  private handleSendNotDispatched(
+  private async handleSendNotDispatched(
     sessionId: string,
     active: ActiveTurn,
     item: AgentInputQueuedMessage,
@@ -8098,7 +8098,7 @@ export class AgentInputCoordinator {
     routeUnchanged = false,
     localCodexProviderId?: string | null,
     remoteRejection?: RemoteSendFailure,
-  ): void {
+  ): Promise<void> {
     if (!this.isActiveTurnCurrent(sessionId, active)) return;
     this.discardDeferredResumableCandidate(sessionId, active);
     const latest = this.getState(sessionId);
@@ -8147,6 +8147,9 @@ export class AgentInputCoordinator {
       setErrorProjectionSignals(latest, { reason: startupRevocation });
       if (active.persisted) {
         this.notifyUndispatchedUserTurn(sessionId, item, 'failed', result.message);
+        if (!latest.queueAbortPending && active.stoppedByUser !== true && item.supersedesUserClientId) {
+          await this.supersedeRetriedUserTurns(sessionId, active.batchItems ?? [item]);
+        }
         this.persistTerminalSendError(sessionId, result.message);
         this.notifyPersistedSendRejected(sessionId, result.message, item);
       }
@@ -8415,6 +8418,9 @@ export class AgentInputCoordinator {
       },
     );
     if (!cancelledByUserBoundary && !rewoundScheduler) {
+      if (!cancelledBeforeDispatch && !stopRequested && item.supersedesUserClientId) {
+        await this.supersedeRetriedUserTurns(sessionId, active.batchItems ?? [item]);
+      }
       this.persistTerminalSendError(sessionId, message, recovering ? latest.autoResumeAttemptToken ?? undefined : undefined);
       this.notifyPersistedSendRejected(sessionId, message, item, recovering);
     }
