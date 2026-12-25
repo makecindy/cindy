@@ -8,6 +8,7 @@ import {
 
 import {
   DeviceLinkError,
+  isLegacyRemoteChannelDenial,
   REMOTE_AGENT_CHANNEL,
   REMOTE_AGENT_INVOKE_TIMEOUT_MS,
   REMOTE_AGENT_MAX_INLINE_PAYLOAD_CHARS,
@@ -790,7 +791,7 @@ export function remoteAgentLinkError(error: { code?: string; message?: string } 
     : typeof (error as { message?: unknown })?.message === 'string'
       ? (error as { message: string }).message
       : 'remote agent request failed';
-  if (code === 'CHANNEL_NOT_ALLOWED') {
+  if (code === 'CHANNEL_NOT_ALLOWED' && isLegacyRemoteChannelDenial(code, message)) {
     return Object.assign(
       new Error("[REMOTE_AGENT_PEER_TOO_OLD] Cindy on the other computer is too old to run agents for this computer."),
       { code: 'REMOTE_AGENT_PEER_TOO_OLD' },
