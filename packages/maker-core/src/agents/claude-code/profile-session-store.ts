@@ -50,9 +50,19 @@ export async function claudeProfileSessionStore(
       const stream = createReadStream(file, { encoding: "utf8" });
       const lines = readline.createInterface({ input: stream, crlfDelay: Infinity });
       try {
+        let pending: string | null = null;
         for await (const line of lines) {
-          if (!line.trim()) continue;
-          entries.push(JSON.parse(line) as SessionStoreEntry);
+          if (pending !== null && pending.trim()) {
+            entries.push(JSON.parse(pending) as SessionStoreEntry);
+          }
+          pending = line;
+        }
+        if (pending !== null && pending.trim()) {
+          try {
+            entries.push(JSON.parse(pending) as SessionStoreEntry);
+          } catch (error) {
+            if (!(error instanceof SyntaxError)) throw error;
+          }
         }
         return entries;
       } catch (error) {

@@ -232,6 +232,32 @@ describe('repairForkedClaudeJsonlText', () => {
       'Fork JSONL parse error at line 2: {bad json',
     );
   });
+
+  it('keeps a tail line truncated mid-write while repairing earlier compact metadata', () => {
+    const oldUuid = '11111111-1111-4111-8111-111111111111';
+    const newUuid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const truncatedTail = '{"type":"user","uuid":"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb';
+    const text = [
+      line({ type: 'user', uuid: newUuid, sessionId: 'fork', forkedFrom: { sessionId: 'source', messageUuid: oldUuid } }),
+      line({
+        type: 'system',
+        subtype: 'compact_boundary',
+        uuid: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+        sessionId: 'fork',
+        compactMetadata: {
+          postTokens: 100,
+          preservedSegment: { headUuid: oldUuid, anchorUuid: oldUuid, tailUuid: oldUuid },
+        },
+      }),
+      truncatedTail,
+    ].join('\n');
+
+    const result = repairForkedClaudeJsonlText(text);
+
+    expect(result.changed).toBe(true);
+    expect(result.invalidPreservedSegmentRefCount).toBe(0);
+    expect(result.text.endsWith(`\n${truncatedTail}`)).toBe(true);
+  });
 });
 
 describe('repairForkedClaudeSessionJsonl', () => {
