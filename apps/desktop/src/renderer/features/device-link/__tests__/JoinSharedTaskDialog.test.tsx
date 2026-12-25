@@ -698,3 +698,28 @@ it('keeps the takeover lists when the older standby list promises reject after t
   await screen.findByRole('button', { name: 'Fresh Joined Task' });
   expect(screen.queryByText('sharedTask.joinedLoadFailed')).toBeNull();
 });
+
+it.each(['owned', 'joined', 'get'] as const)('backs off automatic %s refresh after an unreadable vault', async kind => {
+  vi.useFakeTimers();
+  const action = kind === 'joined' ? 'list' : kind;
+  const session = kind === 'get' ? {
+    id: joinedTask.sessionId, title: joinedTask.title,
+    deviceLinkDeviceId: sharedTaskHostPeer(joinedTask.sharedTaskId, joinedTask.hostDeviceId),
+  } as import('@/lib/ccAgent.types').Session : undefined;
+  state.account.mockImplementation(async command => {
+    if (command.action === action) throw new Error('AGENT_NET_SHARING_VAULT_UNREADABLE');
+    return [];
+  });
+  render(<MemoryRouter><SharedTaskDialog open session={session} presentation="settings" onOpenChange={vi.fn()} /></MemoryRouter>);
+  if (kind === 'joined') tab('joined');
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  const attempts = () => state.account.mock.calls.filter(([command]) => command.action === action).length;
+  expect(attempts()).toBe(1);
+  fireEvent(window, new Event('focus'));
+  await act(async () => { await vi.advanceTimersByTimeAsync(295_000); });
+  expect(attempts()).toBe(1);
+  await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+  expect(attempts()).toBe(2);
+  await act(async () => { click('retryAction'); });
+  expect(attempts()).toBe(3);
+});
