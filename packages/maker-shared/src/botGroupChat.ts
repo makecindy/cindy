@@ -374,6 +374,7 @@ export interface BotGroupMessageView {
   lockedAt?: number | null;
   lockedBy?: string | null;
   canLock?: boolean;
+  canRename?: boolean;
   entryMode?: BotGroupChatMode;
   chatModeChange?: BotGroupChatModeChangeEvent;
   isSelf?: boolean;
@@ -1094,6 +1095,7 @@ export interface BotGroupSummary {
   supportsMessageDelete?: boolean;
   supportsSlowmode?: boolean;
   supportsTopicLock?: boolean;
+  supportsTopicRename?: boolean;
   supportsJoinControl?: boolean;
   joinScope?: BotGroupJoinScope;
   joinVerification?: BotGroupJoinVerification;
@@ -1231,6 +1233,7 @@ export type BotGroupErrorCode =
   | 'SLOWMODE_LIMITED'
   | 'TOPIC_LOCKED'
   | 'TOPIC_LOCK_FORBIDDEN'
+  | 'TOPIC_RENAME_FORBIDDEN'
   | 'INTERNAL';
 
 export interface BotGroupFailure {
@@ -1423,6 +1426,7 @@ export type BotGroupRemoteActionId =
   | 'delete'
   | 'deleteMessage'
   | 'lockTopic'
+  | 'renameTopic'
   | 'list-join-requests'
   | 'decide-join-request'
   | 'withdraw-join-request'
@@ -1447,6 +1451,7 @@ export interface BotGroupRemoteChatData extends BotGroupDetail {
   supportsSettingsManagement?: boolean;
   supportsAssistantManagement?: boolean;
   supportsTopicLockManagement?: boolean;
+  supportsTopicRenameManagement?: boolean;
 }
 
 export const BOT_GROUP_CLIENT_ID_PREFIX = 'bot-group:';
@@ -1616,6 +1621,7 @@ export type ChatGroupAction =
   | { type: 'update'; name: string; topic: string; description: string; expectedRevision: number; responseMode?: BotGroupReplyMode; speakingMode?: BotGroupSpeakingMode; allowMentionAllBots?: boolean; allowMemberMentionAll?: boolean; allowMemberInvites?: boolean; botReplyInThread?: boolean; assistant?: boolean; chatMode?: BotGroupChatMode; topicPostPermission?: BotGroupTopicPostPermission; slowmodeSeconds?: number; topicPostSlowmodeSeconds?: number; joinScope?: BotGroupJoinScope; joinVerification?: BotGroupJoinVerification; memberInvitePermission?: BotGroupInvitePermission; botInvitePermission?: BotGroupInvitePermission; disablePublicAddress?: boolean }
   | { type: 'deleteMessage'; messageId: string }
   | { type: 'lockTopic'; messageId: string; locked: boolean }
+  | { type: 'renameTopic'; messageId: string; title: string }
   | { type: 'listJoinRequests'; status?: 'pending'; before?: string; limit?: number }
   | { type: 'withdrawJoinRequest' }
   | { type: 'decideJoinRequest'; requestId: string; decision: ChatJoinRequestDecision; reason?: string }
@@ -1926,6 +1932,31 @@ export function canLockBotGroupTopic(input: {
   }
   if (input.viewerRole !== 'owner' && input.viewerRole !== 'admin') return false;
   return input.chatMode === 'topic' || input.locked === true;
+}
+
+export function canRenameBotGroupTopic(input: {
+  supportsTopicRename?: boolean;
+  chatMode?: BotGroupChatMode | null;
+  viewerActorId?: string | null;
+  viewerRole?: BotGroupMemberRole | null;
+  threadRootId?: string | null;
+  messageAuthorId?: string | null;
+  messageAuthorKind?: 'human' | 'bot' | 'integration' | 'system' | null;
+  messageOrigin?: string | null;
+  deleted?: boolean;
+}): boolean {
+  if (
+    !input.supportsTopicRename
+    || input.deleted
+    || input.threadRootId
+    || input.messageOrigin === 'system'
+    || input.messageAuthorKind === 'system'
+  ) {
+    return false;
+  }
+  if (input.chatMode !== 'topic') return false;
+  if (input.viewerRole === 'owner' || input.viewerRole === 'admin') return true;
+  return !!input.viewerActorId && input.viewerActorId === input.messageAuthorId;
 }
 
 export function readBotGroupChatModeChangeEvent(message: {

@@ -119,6 +119,32 @@ Chat Server `/me.capabilities` 新增两个可选能力位：
   3. 否则若房间携带 `chatModeChangedSeq` 且消息有可比较的 `serverSequence`，分界前旧消息在话题模式下保留 `'standard'`，分界后使用 `room.chat_mode`；
   4. 以上均缺省时回退到 `room.chat_mode ?? 'standard'`（完全兼容一期旧服与新建话题群）。
 
+## 三期追加契约（话题重命名）
+
+> 产品与交互闭环见 issue #25388。以下全部为 append-only 扩展，旧服务端或旧客户端均零破坏。
+
+### 能力协商（追加）
+
+Chat Server `/me.capabilities` 新增一个可选能力位：
+
+- `groupTopicRename: 1`：服务端支持只改话题显示名（首帖 `title`）而不改正文，且允许群主、管理员与话题创建者执行。
+
+旧服务端不返回该能力位时，客户端隐藏「重命名话题」入口；已带标题的话题仍按一期规则正常展示标题。
+
+### 重命名话题（Rename Topic）
+
+- 新增端点：`PATCH /conversations/:id/messages/:messageId/title`，请求体 `{ title: string | null, operationId?: string }`（支持现有 `X-Chat-Actor` 管理身份校验与幂等）。
+  - 适用范围：仅 `chat_mode === 'topic'` 群内未删除的非系统顶层消息（`threadRootId === null`）；其他情况返回 `400 INVALID_PARAMS`。
+  - 权限：消息作者（话题创建者）、`owner` 与 `admin` 均可执行；其他人越权返回 `403 TOPIC_RENAME_FORBIDDEN`。
+  - 与「编辑消息」的区别：本端点只改 `title`，不触碰 `content`，不触发 Bot 重跑，不要求 `expectedRevision`。
+  - 服务端规范化与一期 `title` 规则一致：去除首尾空白、折叠换行为单空格、上限 80 Unicode 字符；空串或 `null` 表示清除标题（清除后客户端回退展示正文首行）。
+  - 副作用：服务端更新 `title` 并推送 `message.updated`；`/threads` 摘要项的 `rootText` 在下次索引刷新后反映新标题；不写入系统提示消息。
+
+### 远控与多端兼容（追加）
+
+- Desktop 经 `botGroupRemoteResourceCore` 向 Mobile 透传 `supportsTopicRename`、`supportsTopicRenameManagement` 与消息 `canRename`，并新增远程动作 `renameTopic`（输入 `{ messageId, title }`）；自建中转无需改动。
+- Mobile 直连路径与 Desktop 共用上述 wire 语义与错误码 `TOPIC_RENAME_FORBIDDEN`。
+
 ## 发布顺序与降级矩阵
 
 1. **先发服务端**：完成数据库增量迁移并部署 Chat Server（默认存量群 `chat_mode = 'standard'`、`topic_post_permission = 'all'`，对所有旧端零影响）。

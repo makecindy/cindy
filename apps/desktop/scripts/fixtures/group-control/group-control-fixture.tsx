@@ -426,6 +426,7 @@ function groupFrom(data: GroupData) {
       supportsMessageDelete: true,
       ...(data.topicMode === 'v2-manager' || data.topicMode === 'v2-slowmode' ? {
         supportsTopicLock: true,
+        supportsTopicRename: data.topicMode === 'v2-manager',
         supportsSlowmode: true,
         slowmodeSeconds: data.topicMode === 'v2-slowmode' ? 30 : 0,
         topicPostSlowmodeSeconds: data.topicMode === 'v2-slowmode' ? 60 : 0,
@@ -497,6 +498,7 @@ function groupFrom(data: GroupData) {
             replyCount: 2,
             canDelete: data.topicMode === 'v2-manager',
             canLock: data.topicMode === 'v2-manager',
+            canRename: data.topicMode === 'v2-manager',
             threadPreview: {
               replies: [
                 { id: 'tr1', authorKind: 'bot', authorBotId: 'a', authorName: 'Aster', isSelf: false, text: '已核对 Desktop 端慢速倒计时与右侧栏选中态联动。', attachments: [], createdAt: T0 + 4 * MINUTE },
@@ -526,6 +528,7 @@ function groupFrom(data: GroupData) {
             lockedAt: T0 + 8 * MINUTE,
             canDelete: true,
             canLock: data.topicMode === 'v2-manager',
+            canRename: data.topicMode === 'v2-manager',
             threadPreview: {
               replies: [
                 { id: 'tr3', authorKind: 'user', authorBotId: 'peer-human', authorName: 'Ada', isSelf: false, text: '全部回归通过，结案锁帖。', attachments: [], createdAt: T0 + 7 * MINUTE },
@@ -782,11 +785,16 @@ void mountPage({
           manage: data.unreadBacklog ? async input => {
             if (input.action.type !== 'read') return forbid('maker.chatServer.manage')();
             return { ok: true };
-          } : data.topicMode === 'v2-manager' ? async (input: { action?: { type?: string; messageId?: string; locked?: boolean } }) => {
+          } : data.topicMode === 'v2-manager' ? async (input: { action?: { type?: string; messageId?: string; locked?: boolean; title?: string } }) => {
             if (input.action?.type === 'lockTopic' && input.action.messageId) {
               group.messages = group.messages.map(m => m.id === input.action?.messageId
                 ? { ...m, locked: Boolean(input.action.locked), lockedAt: input.action.locked ? Date.now() : undefined, lockedBy: input.action.locked ? 'self-human' : undefined }
                 : m);
+              (window as unknown as { __uiPage?: { emit?: (name: string, payload: unknown) => void } }).__uiPage?.emit?.('botGroupChanged', { groupId: group.id });
+              return { ok: true };
+            }
+            if (input.action?.type === 'renameTopic' && input.action.messageId) {
+              group.messages = group.messages.map(m => m.id === input.action?.messageId ? { ...m, title: input.action.title } : m);
               (window as unknown as { __uiPage?: { emit?: (name: string, payload: unknown) => void } }).__uiPage?.emit?.('botGroupChanged', { groupId: group.id });
               return { ok: true };
             }

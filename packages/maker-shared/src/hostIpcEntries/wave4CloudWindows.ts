@@ -1,4 +1,4 @@
-import { BOT_GROUP_JOIN_REQUEST_NOTE_MAX_CHARS, BOT_GROUP_JOIN_REQUEST_REASON_MAX_CHARS } from '../botGroupChat.js';
+import { BOT_GROUP_JOIN_REQUEST_NOTE_MAX_CHARS, BOT_GROUP_JOIN_REQUEST_REASON_MAX_CHARS, BOT_GROUP_TOPIC_TITLE_MAX_CHARS } from '../botGroupChat.js';
 import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 import { PROFILE_AVATAR_BASE64_LIMIT } from './profile.js';
 
@@ -105,6 +105,7 @@ const manageAction: HostIpcSchema = {
     }),
     object({ type: { ...text, enum: ['deleteMessage'] }, messageId: uuid }),
     object({ type: { ...text, enum: ['lockTopic'] }, messageId: uuid, locked: flag }),
+    object({ type: { ...text, enum: ['renameTopic'] }, messageId: uuid, title: { ...text, maxLength: BOT_GROUP_TOPIC_TITLE_MAX_CHARS } }),
     object({
       type: { ...text, enum: ['listJoinRequests'] },
       status: optional({ ...text, enum: ['pending'] }),

@@ -16,6 +16,7 @@ import { hasActiveNativeModal, useHasActiveNativeModal } from './nativeModalPres
 import { presentNativeInformationalAlert } from './nativeInformationalAlert';
 import { createGroupMentionDismissals, groupMentionRevealDelta, hasReadableGroupMention, GROUP_MENTION_HINT_MS, GROUP_MENTION_READ_MS } from '@cindy/maker-shared/botGroupMentions';
 import { GroupMaskAvatar, GroupMaskStatus, GroupMaskSettingsSheet, GroupMaskCatchupSheet } from './GroupMaskControls';
+import { TopicRenameSheet } from './TopicRenameSheet';
 import { BOT_GROUP_PERSONAL_REPLIES_ENABLED, type ChatMaskMention } from '@cindy/maker-shared/botGroupChat';
 import { deviceDisplayName } from '@/device-link/deviceName';
 import { BotGroupTopicImageShare } from './BotGroupTopicImageShare';
@@ -1394,6 +1395,9 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const rootDeleted = Boolean(threadRootMessage?.deleted);
   const rootLocked = Boolean(threadRootMessage && !threadRootMessage.deleted && threadRootMessage.locked);
   const topicLockAvailable = chat.server || group?.supportsTopicLockManagement === true;
+  const topicRenameAvailable = chat.server || group?.supportsTopicRenameManagement === true;
+  const [renaming, setRenaming] = useState<BotGroupMessageView | null>(null);
+  const [renameSaving, setRenameSaving] = useState(false);
 
   const composerSlowmodeScope: BotGroupSlowmodeScope = !threadRootId && topicMode ? 'topic_post' : 'message';
   const composerSlowmodeSeconds = group ? activeBotGroupSlowmodeSeconds({
@@ -1426,6 +1430,20 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       }
     })();
   }, [chat, report, topicLockAvailable]);
+
+  const renameTopic = useCallback(async (title: string) => {
+    const message = renaming;
+    if (!message || !topicRenameAvailable) return;
+    setRenameSaving(true);
+    try {
+      await chat.act('renameTopic', { messageId: message.id, title });
+      setRenaming(null);
+    } catch (error) {
+      report(error, 'groupChat.thread.renameTopicFailed');
+    } finally {
+      setRenameSaving(false);
+    }
+  }, [chat, renaming, report, topicRenameAvailable]);
 
   const deleteMessage = useCallback((message: BotGroupMessageView) => {
     if (!chat.server || !message.canDelete) return;
@@ -1924,6 +1942,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       onRevealShare: revealShare,
       onShare: chat.shareToMain && !topicMode ? shareToMain : undefined,
       onToggleLockTopic: topicLockAvailable && !group.archived && !group.dissolvedAt ? toggleLockTopic : undefined,
+      onRenameTopic: topicRenameAvailable && !group.archived && !group.dissolvedAt ? setRenaming : undefined,
       onDeleteMessage: chat.server && !group.archived && !group.dissolvedAt ? deleteMessage : undefined,
       onReact: !deviceId && chat.server && !direct ? react : undefined,
       onLoadReactors: chat.reactors,
@@ -2220,6 +2239,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       />
     ) : null}
     <GroupMaskSettingsSheet visible={maskSettings && !!replyControls} mask={mask} onClose={() => setMaskSettings(false)} />
+    <TopicRenameSheet visible={renaming !== null} title={renaming?.title ?? ''} saving={renameSaving} onClose={() => { if (!renameSaving) setRenaming(null); }} onSubmit={renameTopic} />
     <GroupMaskCatchupSheet key={viewportOwner} history={catchup === 'history'} visible={focused && catchupOwner.current === catchupScope && catchup !== null} mask={mask} onClose={() => setCatchup(null)}
       hasOriginalOnScreen={mention => (mention.threadRootId ?? '') === (threadRootId ?? '')
         && !!group?.messages.some(message => message.id === mention.messageId)}
@@ -2546,7 +2566,7 @@ function BotGroupVirtualList({ data, extraData, renderItem, keyExtractor, bottom
 export const BotGroupTimeline = memo(function BotGroupTimeline({
   group, workRows = [], deviceId, online, identityFor, resolveMedia, resolveServerMedia, loadOlder, loadingOlder, continuing, planPending, onContinue, onPlanAction, onEditStep,
   onMessageLayout, onOriginalLayout, onLocateMessage, highlightId, highlightNonce = 0, retainMentionId, onReply, onAddSelectionQuote, onOpenThread, threadRootId, pending = EMPTY_PENDING, onPendingAction, onOpenDiagram, onChooseComputer, active = true,
-  onOpenTopic, onRevealShare, onShare, onToggleLockTopic, onDeleteMessage, onReact, onLoadReactors, sharedReplies, readBefore, unreadBoundary, earlierRead = false, olderError, onRetrySource, onShareImage, selectedImages, imageShareBusy, onMentionMember, onInspectFailures, onRichSend,
+  onOpenTopic, onRevealShare, onShare, onToggleLockTopic, onRenameTopic, onDeleteMessage, onReact, onLoadReactors, sharedReplies, readBefore, unreadBoundary, earlierRead = false, olderError, onRetrySource, onShareImage, selectedImages, imageShareBusy, onMentionMember, onInspectFailures, onRichSend,
 }: {
   group: BotGroupRemoteChatData;
   workRows?: BotGroupWorkRow[];
@@ -2582,6 +2602,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
   onRevealShare?: (messageId: string | null) => void;
   onShare?: (messageId: string) => void;
   onToggleLockTopic?: (message: BotGroupMessageView) => void;
+  onRenameTopic?: (message: BotGroupMessageView) => void;
   onDeleteMessage?: (message: BotGroupMessageView) => void;
   onReact?: (messageId: string, emoji: string, present: boolean) => void;
   onLoadReactors?: (messageId: string, emoji: string, signal?: AbortSignal) => Promise<BotGroupReactor[]>;
@@ -2858,6 +2879,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
           onReveal: revealShare,
           onShareImage: onShareImage && (!message.threadShare || message.threadShare.status === 'available') ? () => onShareImage(message.id) : undefined,
           onToggleLock: onToggleLockTopic && message.canLock ? () => onToggleLockTopic(message) : undefined,
+          onRename: onRenameTopic && message.canRename ? () => onRenameTopic(message) : undefined,
           onDelete: onDeleteMessage && message.canDelete ? () => onDeleteMessage(message) : undefined,
         });
       };

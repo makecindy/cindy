@@ -15071,6 +15071,10 @@
         "deleteMessageFailed": "Gagal menghapus pesan.",
         "lockTopic": "Kunci topik",
         "unlockTopic": "Buka kunci topik",
+        "renameTopic": "Ubah nama topik",
+        "renameTopicHint": "Hanya judul yang berubah; isi pesan tetap sama.",
+        "renameTopicConfirm": "Ubah nama",
+        "renameTopicFailed": "Gagal mengubah nama topik.",
         "lockTopicFailed": "Gagal memperbarui status kunci topik.",
         "chatModeSwitchedToTopic": "Mode topik dimulai di sini",
         "chatModeSwitchedToStandard": "Obrolan standar dilanjutkan di sini",
@@ -15217,7 +15221,8 @@
         "messageDeleteForbidden": "Anda tidak memiliki izin untuk menghapus pesan ini.",
         "slowmodeLimited": "Mode lambat aktif. Tunggu jeda selesai sebelum mengirim lagi.",
         "topicLocked": "Topik ini dikunci dan tidak menerima balasan baru.",
-        "topicLockForbidden": "Hanya pemilik grup atau admin yang dapat mengunci atau membuka topik."
+        "topicLockForbidden": "Hanya pemilik grup atau admin yang dapat mengunci atau membuka topik.",
+        "topicRenameForbidden": "Hanya pembuat topik, pemilik grup, atau admin yang dapat mengubah nama topik."
       },
       "organizer": "Koordinator",
       "plan": {

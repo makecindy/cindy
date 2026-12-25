@@ -552,6 +552,7 @@ function createChatServer(
   let supportsMessageDelete = false;
   let supportsSlowmode = false;
   let supportsTopicLock = false;
+  let supportsTopicRename = false;
   let supportsJoinControl = false;
   let supportsPublicAddress = false;
   let supportsMessageSearch = false;
@@ -693,6 +694,7 @@ function createChatServer(
     canChooseAssistantComputer: () => boundAssistantDevice,
     supportsMessageDelete: () => supportsMessageDelete,
     supportsTopicLock: () => supportsTopicLock,
+    supportsTopicRename: () => supportsTopicRename,
     roomChatMode: roomId => (history()?.committedSnapshot<Snapshot>(roomId) ?? snapshots.get(roomId)?.value)?.room.chat_mode,
     botId: actor => localBot(actor)?.id,
     localBot, actorHome: actor => actors.find(candidate => candidate.id === actor)?.homeDeviceId,
@@ -705,7 +707,7 @@ function createChatServer(
     supportsMemberAvatar, supportsGroupAvatar, supportsMessageReaders, supportsNotificationSettings,
     supportsMemberInvites, supportsMemberMentionAll, supportsMentionAudiences, independentReplies, supportsPersonalMentionHistory,
     groupAssistant: assistantActorId !== null, supportsPublicAddress, supportsGroupThreadIndex,
-    supportsBotReplyInThread, supportsTopicMode, supportsMessageDelete, supportsSlowmode, supportsTopicLock, supportsJoinControl,
+    supportsBotReplyInThread, supportsTopicMode, supportsMessageDelete, supportsSlowmode, supportsTopicLock, supportsTopicRename, supportsJoinControl,
   });
   const projectFolders = createGroupProjectFolders({
     chosen: roomId => {
@@ -1452,6 +1454,7 @@ function createChatServer(
       supportsMessageDelete = groupCaps.supportsMessageDelete === true;
       supportsSlowmode = groupCaps.supportsSlowmode === true;
       supportsTopicLock = groupCaps.supportsTopicLock === true;
+      supportsTopicRename = groupCaps.supportsTopicRename === true;
       supportsJoinControl = groupCaps.supportsJoinControl === true;
       supportsPublicAddress = groupCaps.supportsPublicAddress;
       supportsMessageSearch = (me.capabilities as { messageSearch?: number } | undefined)?.messageSearch === 1;
@@ -3780,6 +3783,7 @@ function createChatServer(
         topicPostSlowmodeSeconds: normalizeBotGroupSlowmodeSeconds(room.topic_post_slowmode_seconds),
       } : {}),
       ...(supportsTopicLock ? { supportsTopicLock: true } : {}),
+      ...(supportsTopicRename ? { supportsTopicRename: true } : {}),
       ...(supportsJoinControl ? { supportsJoinControl: true, canInviteBots: false } : {}),
       dissolvedAt: room.dissolved_at ?? null,
       archived: room.archived || Boolean(room.dissolved_at),

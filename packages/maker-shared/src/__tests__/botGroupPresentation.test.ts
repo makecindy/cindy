@@ -60,7 +60,7 @@ import {
   ambiguousBotGroupMentionLabels, BOT_GROUP_BROADCAST_MENTION_LABELS, resolveBotGroupMentions,
   splitBotGroupRelaySteps, stripLeadingBotGroupMentions,
 } from '../botGroupMentions.js';
-import { activeBotGroupSlowmodeSeconds, botGroupDeletedThreadRootIds, botGroupMessageHeadline, botGroupThreadMentionReads, botGroupThreadMutationSignature, botGroupThreadReadSignature, buildBotGroupChatModeChangeCard, canDeleteBotGroupMessage, canLockBotGroupTopic, canPostNewBotGroupTopic, chatGroupTalkRouteKey, computeBotGroupSlowmodeCooldownMs, groupLaneOfRouteKey, isBotGroupSlowmodeExempt, isBotGroupThreadShareAllowed, isChatOnlyGroupLane, mergeBotGroupLiveThreadOverlay, mergeBotGroupServerThreadHeadPage, normalizeBotGroupSlowmodeSeconds, normalizeBotGroupTopicTitle, readBotGroupChatModeChangeEvent, resolveBotGroupEffectiveThreadRootId, resolveBotGroupTimelineEntryModes, BOT_GROUP_RUNTIME_FAILURE_CODES, BOT_GROUP_SLOWMODE_MAX_SECONDS, BOT_GROUP_TOPIC_TITLE_MAX_CHARS, readBotGroupExecutionFailure, type BotGroupErrorCode, type BotGroupExecutionFailureView, type BotGroupMemberView, type BotGroupMessageView, type BotGroupNoticeCode, type BotGroupOpenPlanSummary, type BotGroupPlanStepStatus, type BotGroupPlanView, type BotGroupSummary, type BotGroupThreadSummary } from '../botGroupChat.js';
+import { activeBotGroupSlowmodeSeconds, botGroupDeletedThreadRootIds, botGroupMessageHeadline, botGroupThreadMentionReads, botGroupThreadMutationSignature, botGroupThreadReadSignature, buildBotGroupChatModeChangeCard, canDeleteBotGroupMessage, canLockBotGroupTopic, canRenameBotGroupTopic, canPostNewBotGroupTopic, chatGroupTalkRouteKey, computeBotGroupSlowmodeCooldownMs, groupLaneOfRouteKey, isBotGroupSlowmodeExempt, isBotGroupThreadShareAllowed, isChatOnlyGroupLane, mergeBotGroupLiveThreadOverlay, mergeBotGroupServerThreadHeadPage, normalizeBotGroupSlowmodeSeconds, normalizeBotGroupTopicTitle, readBotGroupChatModeChangeEvent, resolveBotGroupEffectiveThreadRootId, resolveBotGroupTimelineEntryModes, BOT_GROUP_RUNTIME_FAILURE_CODES, BOT_GROUP_SLOWMODE_MAX_SECONDS, BOT_GROUP_TOPIC_TITLE_MAX_CHARS, readBotGroupExecutionFailure, type BotGroupErrorCode, type BotGroupExecutionFailureView, type BotGroupMemberView, type BotGroupMessageView, type BotGroupNoticeCode, type BotGroupOpenPlanSummary, type BotGroupPlanStepStatus, type BotGroupPlanView, type BotGroupSummary, type BotGroupThreadSummary } from '../botGroupChat.js';
 
 it('keeps plugin IM permissions in the policy used by the inline database worker', () => {
   const { effectiveBotLanePermissionMode } = createBotLanePermissionPolicy();
@@ -1586,6 +1586,25 @@ describe('topic mode pure rules and permissions', () => {
     expect(computeBotGroupSlowmodeCooldownMs({ intervalSeconds: 30, lastSentAt: 10_000, now: 18_000 })).toBe(22_000);
     expect(computeBotGroupSlowmodeCooldownMs({ intervalSeconds: 30, lastSentAt: 10_000, serverRetryAt: 55_000, now: 18_000 })).toBe(37_000);
     expect(computeBotGroupSlowmodeCooldownMs({ intervalSeconds: 0, lastSentAt: 10_000, serverRetryAt: 55_000, now: 18_000 })).toBe(0);
+  });
+
+  it('lets the topic creator, owner and admin rename a topic, and nobody else', () => {
+    const base = { supportsTopicRename: true, chatMode: 'topic', threadRootId: null, viewerActorId: 'self', messageAuthorId: 'self', messageAuthorKind: 'human' as const };
+    expect(canRenameBotGroupTopic(base)).toBe(true);
+    expect(canRenameBotGroupTopic({ ...base, viewerActorId: 'other', viewerRole: 'owner' })).toBe(true);
+    expect(canRenameBotGroupTopic({ ...base, viewerActorId: 'other', viewerRole: 'admin' })).toBe(true);
+    expect(canRenameBotGroupTopic({ ...base, viewerActorId: 'other', viewerRole: 'member' })).toBe(false);
+    expect(canRenameBotGroupTopic({ ...base, viewerActorId: 'other', viewerRole: 'guest' })).toBe(false);
+    expect(canRenameBotGroupTopic({ ...base, viewerActorId: 'other' })).toBe(false);
+    expect(canRenameBotGroupTopic({ ...base, viewerActorId: null })).toBe(false);
+    expect(canRenameBotGroupTopic({ ...base, supportsTopicRename: false })).toBe(false);
+    expect(canRenameBotGroupTopic({ ...base, chatMode: 'standard', viewerRole: 'owner' })).toBe(false);
+    expect(canRenameBotGroupTopic({ ...base, threadRootId: 'root-1', viewerRole: 'owner' })).toBe(false);
+    expect(canRenameBotGroupTopic({ ...base, deleted: true, viewerRole: 'owner' })).toBe(false);
+    expect(canRenameBotGroupTopic({ ...base, messageOrigin: 'system', viewerRole: 'owner' })).toBe(false);
+    expect(canRenameBotGroupTopic({ ...base, messageAuthorKind: 'system', viewerRole: 'owner' })).toBe(false);
+    expect(canRenameBotGroupTopic({ ...base, messageAuthorKind: 'bot', viewerRole: 'admin' })).toBe(true);
+    expect(botGroupErrorVariant('TOPIC_RENAME_FORBIDDEN')).toBe('topicRenameForbidden');
   });
 
   it('enforces topic lock permissions across modes and preserves locked state when merging threads', () => {

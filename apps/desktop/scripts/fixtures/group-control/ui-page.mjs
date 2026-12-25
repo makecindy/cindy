@@ -54,6 +54,8 @@ export default {
       viewport: { width: 1280, height: 800 }, data: { ...base, name: 'Cindy 话题二期群', sidebar: false, topicMode: 'v2-manager', threadPanel: true } },
     'topic-mode-v2-slowmode': { about: 'Topic Mode v2 slowmode hints and live countdown for ordinary members',
       viewport: { width: 1280, height: 800 }, data: { ...base, name: 'Cindy 限频大群', sidebar: false, topicMode: 'v2-slowmode', threadPanel: true } },
+    'topic-rename': { about: 'Topic Mode: 「重命名话题」 in the topic more-menu opens a dialog that changes only the title',
+      viewport: { width: 1280, height: 800 }, data: { ...base, name: 'Cindy 话题二期群', sidebar: false, topicMode: 'v2-manager', threadPanel: false } },
     'reply-composer': {
       about: 'Real thread reply composer with microphone and editable draft at narrow width',
       viewport: { width: 420, height: 600 },
@@ -367,6 +369,41 @@ export default {
       await ui.capture('v2-legacy-active');
       await page.getByRole('button', { name: await ui.t('bots.close'), exact: true }).click();
       assert.equal(await legacyRow.getAttribute('data-thread-active'), null);
+      return;
+    }
+    if (ui.case === 'topic-rename') {
+      await page.getByText('话题模式二期上线验收清单').waitFor();
+      const row = page.locator('[data-bot-group-message-id="t1"]');
+      await row.scrollIntoViewIfNeeded();
+      await row.getByTestId('bot-group-topic-card').hover();
+      await page.waitForFunction(() => {
+        const bar = document.querySelector('[data-bot-group-message-id="t1"] [data-bot-group-message-actions]');
+        return bar && Number(getComputedStyle(bar).opacity) > 0.9;
+      });
+      await row.locator('[data-bot-group-message-actions]').getByRole('button', { name: await ui.t('chat.messageActionBar.moreActions'), exact: true }).click();
+      const menu = page.getByRole('menu').last();
+      await menu.waitFor();
+      const items = await menu.getByRole('menuitem').allInnerTexts();
+      assert.ok(items.includes(await ui.t('bots.groupChat.timeline.renameTopic')), `more menu offers rename: ${JSON.stringify(items)}`);
+      assert.ok(items.includes(await ui.t('bots.groupChat.timeline.lockTopic')), `more menu keeps lock: ${JSON.stringify(items)}`);
+      await ui.capture('more-menu');
+      await menu.getByRole('menuitem', { name: await ui.t('bots.groupChat.timeline.renameTopic'), exact: true }).click();
+      const dialog = page.getByRole('dialog');
+      await dialog.waitFor();
+      const input = dialog.getByRole('textbox');
+      assert.equal(await input.inputValue(), '话题模式二期上线验收清单', 'the dialog prefills the current title');
+      const save = dialog.getByRole('button', { name: await ui.t('bots.groupChat.timeline.renameTopicConfirm'), exact: true });
+      assert.equal(await save.isDisabled(), true, 'an unchanged title cannot be saved');
+      await ui.capture('dialog');
+      await input.fill('  话题模式三期：重命名验收清单  ');
+      assert.equal(await save.isDisabled(), false);
+      await save.click();
+      await dialog.waitFor({ state: 'detached' });
+      await page.getByText('话题模式三期：重命名验收清单', { exact: true }).waitFor();
+      assert.equal(await page.getByText('话题模式二期上线验收清单', { exact: true }).count(), 0, 'the old title is gone');
+      assert.equal(await page.getByText('请核对慢速模式、锁帖解锁、老群分界线，以及打开右侧话题时左侧卡片的选中高亮状态。', { exact: true }).count(), 1, 'the body is untouched');
+      await page.mouse.move(0, 0);
+      await ui.capture('renamed');
       return;
     }
     if (ui.case === 'topic-mode-v2-slowmode') {

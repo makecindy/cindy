@@ -198,6 +198,16 @@ describe('parseBotGroupChatData', () => {
     expect(legacy.supportsTopicLockManagement).toBeUndefined();
     expect(parseBotGroupChatData(chatData({ supportsTopicLockManagement: 'true' }))?.supportsTopicLockManagement).toBeUndefined();
   });
+  it('keeps computer topic rename management only when the computer declares it', () => {
+    const renameable = { id: 'root', sequence: 1, kind: 'message', authorKind: 'user', authorName: 'Leo', content: '话题', createdAt: 1, canRename: true, title: 'Old' };
+    const declared = parseBotGroupChatData(chatData({ serverBacked: true, supportsTopicRename: true, supportsTopicRenameManagement: true, messages: [renameable] }))!;
+    expect(declared).toMatchObject({ supportsTopicRename: true, supportsTopicRenameManagement: true, messages: [{ canRename: true, title: 'Old' }] });
+    const legacy = parseBotGroupChatData(chatData({ serverBacked: true, supportsTopicRename: true, messages: [renameable] }))!;
+    expect(legacy.supportsTopicRename).toBe(true);
+    expect(legacy.messages[0].canRename).toBe(true);
+    expect(legacy.supportsTopicRenameManagement).toBeUndefined();
+    expect(parseBotGroupChatData(chatData({ supportsTopicRenameManagement: true, messages: [{ ...renameable, canRename: 'true' }] }))?.messages[0].canRename).toBeUndefined();
+  });
   it.each(['AUTH_REQUIRED', 'private diagnostic', undefined])('preserves only allowlisted runtime failure codes from the computer: %s', runtimeFailureCode => {
     const data = chatData({ messages: [{ id: 'failure', sequence: 1, kind: 'notice', authorKind: 'system',
       authorName: 'Bot', content: '', createdAt: 1, noticeCode: 'member-failed', runtimeFailureCode }] });

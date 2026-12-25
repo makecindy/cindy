@@ -62,6 +62,7 @@ export function chatErrorKey(code: string) {
   if (code === 'SLOWMODE_LIMITED') return 'bots.groupChat.errors.slowmodeLimited';
   if (code === 'TOPIC_LOCKED') return 'bots.groupChat.errors.topicLocked';
   if (code === 'TOPIC_LOCK_FORBIDDEN') return 'bots.groupChat.errors.topicLockForbidden';
+  if (code === 'TOPIC_RENAME_FORBIDDEN') return 'bots.groupChat.errors.topicRenameForbidden';
   if (code === 'MENTION_UNAVAILABLE') return 'bots.groupChat.errors.mentionUnavailable';
   if (code === 'SHARE_UNAVAILABLE') return key('thread.shareUnavailable');
   if (code === 'LIFECYCLE_UNAVAILABLE') return 'bots.groupChat.lifecycle.unavailable';

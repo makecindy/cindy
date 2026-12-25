@@ -2586,6 +2586,38 @@ describe('topic mode projection, optional title send, and delete capability', ()
     expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}/messages/${id(23)}/lock`, 'PATCH', { locked: false, operationId: 'op-lk-2' }, undefined);
   });
 
+  it('renames a topic through the direct client only with the capability, trimming the title and projecting canRename', async () => {
+    const selfId = id(10);
+    const peerId = id(11);
+    let caps: Record<string, number> = {};
+    const request = vi.fn(async (route: string) => {
+      if (route === '/me') return { actor: { id: selfId, kind: 'human' }, capabilities: caps };
+      return {};
+    });
+    const oldClient = createChatServerClient(request as never);
+    await expect(oldClient.manageGroup(id(1), undefined, { type: 'renameTopic', messageId: id(23), title: 'New' }, 'op-rn-1')).rejects.toThrow('CHAT_UNAVAILABLE');
+
+    caps = { groupTopicMode: 1, groupTopicRename: 1 };
+    const client = createChatServerClient(request as never);
+    await client.manageGroup(id(1), undefined, { type: 'renameTopic', messageId: id(23), title: '  Contract   2026  ' }, 'op-rn-2');
+    expect(client.lifecycleCapabilities()).toMatchObject({ supportsTopicRename: true });
+    expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}/messages/${id(23)}/title`, 'PATCH', { title: 'Contract 2026', operationId: 'op-rn-2' }, undefined);
+    await expect(client.manageGroup(id(1), undefined, { type: 'renameTopic', messageId: id(23), title: '   ' }, 'op-rn-3')).rejects.toThrow('INVALID_PARAMS');
+    const human = (actorId: string, name: string) => ({ id: actorId, kind: 'human', name, role: 'member', state: 'joined', ownerActorId: actorId });
+    const root = (actorId: string, seq: number) => ({ id: id(seq), seq: String(seq), authorId: actorId, origin: 'user', deleted: false, threadRootId: null, title: 'Old',
+      createdAt: new Date(Date.UTC(2026, 11, 25, 0, seq)).toISOString(), author: { kind: 'human', name: actorId }, content: [{ type: 'text', text: 'body' }] });
+    const snapshot = { room: { id: id(1), kind: 'group', chat_mode: 'topic', archived: false, dissolved_at: null, revision: 1 }, members: [human(selfId, 'Me'), human(peerId, 'Peer')], messages: [root(selfId, 23), root(peerId, 24)] };
+    const page = { snapshot, messages: snapshot.messages, before: null };
+    const view = chatGroupView(page as never, selfId, [], 'group', client.lifecycleCapabilities());
+    const byId = new Map(view.messages.map(m => [m.id, m]));
+    expect(byId.get(id(23))?.canRename).toBe(true);
+    expect(byId.get(id(24))?.canRename).toBeUndefined();
+
+    await client.manageGroup(id(1), undefined, { type: 'renameTopic', messageId: id(23), title: '  Contract   2026  ' }, 'op-rn-2');
+    expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}/messages/${id(23)}/title`, 'PATCH', { title: 'Contract 2026', operationId: 'op-rn-2' }, undefined);
+    await expect(client.manageGroup(id(1), undefined, { type: 'renameTopic', messageId: id(23), title: '   ' }, 'op-rn-3')).rejects.toThrow('INVALID_PARAMS');
+  });
+
   it('supports join control capabilities, request-to-join, join request management, and canInviteBots gating', async () => {
     const adminId = id(10);
     const extId = id(12);

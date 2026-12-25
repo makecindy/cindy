@@ -15089,6 +15089,10 @@
         "deleteMessageFailed": "Nachricht konnte nicht gelöscht werden.",
         "lockTopic": "Thema sperren",
         "unlockTopic": "Thema entsperren",
+        "renameTopic": "Thema umbenennen",
+        "renameTopicHint": "Nur der Titel wird geändert, der Inhalt bleibt unverändert.",
+        "renameTopicConfirm": "Umbenennen",
+        "renameTopicFailed": "Thema konnte nicht umbenannt werden.",
         "lockTopicFailed": "Sperrstatus des Themas konnte nicht aktualisiert werden.",
         "chatModeSwitchedToTopic": "Ab hier gilt der Themenmodus",
         "chatModeSwitchedToStandard": "Ab hier gilt wieder der Standardchat",
@@ -15235,7 +15239,8 @@
         "messageDeleteForbidden": "Du kannst diese Nachricht nicht löschen.",
         "slowmodeLimited": "Der langsame Modus ist aktiv. Warte die Abkühlzeit ab.",
         "topicLocked": "Dieses Thema ist gesperrt und akzeptiert keine neuen Antworten.",
-        "topicLockForbidden": "Nur Gruppeninhaber oder Admins können Themen sperren oder entsperren."
+        "topicLockForbidden": "Nur Gruppeninhaber oder Admins können Themen sperren oder entsperren.",
+        "topicRenameForbidden": "Nur der Ersteller, der Gruppeninhaber oder Admins können ein Thema umbenennen."
       },
       "organizer": "Organisator",
       "plan": {

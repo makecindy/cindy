@@ -306,7 +306,7 @@ vi.mock('react-i18next', async (importOriginal) => {
 vi.mock('expo-crypto', () => ({ randomUUID: () => `uuid-${++h.uuid}` }));
 vi.mock('lucide-react-native', () => Object.fromEntries(
   ['Copy', 'Share', 'ArrowUpRight', 'CornerDownRight', 'Circle', 'CircleDot', 'GitPullRequest', 'Bell', 'BellRing', 'ChevronLeft', 'MessagesSquare', 'MessageSquare', 'Search', 'Settings2', 'Plus', 'Square', 'Users', 'X', 'Check', 'CircleAlert', 'CircleCheck', 'CircleDashed', 'FileText', 'Info', 'Sparkles', 'Folder', 'Camera', 'Image',
-    'Minus', 'ChevronUp', 'CircleMinus', 'Layers', 'ListChecks', 'ListTodo', 'Ellipsis', 'ChevronRight', 'ChevronDown', 'AtSign', 'Reply', 'SlidersHorizontal', 'UserPlus', 'SmilePlus', 'EyeOff', 'Trash2', 'Lock', 'Unlock']
+    'Minus', 'ChevronUp', 'CircleMinus', 'Layers', 'ListChecks', 'ListTodo', 'Ellipsis', 'ChevronRight', 'ChevronDown', 'AtSign', 'Reply', 'SlidersHorizontal', 'UserPlus', 'SmilePlus', 'EyeOff', 'Trash2', 'Lock', 'Unlock', 'Pencil']
     .map((name) => [name, () => null]),
 ));
 vi.mock('@/theme', async () => {
@@ -9059,6 +9059,48 @@ describe('Topic Mode interactive UI flows', () => {
       ],
     })!;
     const lockAction = () => byId('botGroup.thread.context.host-root.action.lockTopic');
+
+    it('renames a topic from the long-press menu through the sheet, trims the title and hides the entry when not allowed', async () => {
+      const renameable = (allowed: boolean, management = true) => parseBotGroupChatData({
+        ...group({ messages: [] }), serverBacked: true, chatMode: 'topic', supportsTopicMode: true, supportsTopicRename: true,
+        ...(management ? { supportsTopicRenameManagement: true } : {}),
+        members: [
+          { botId: 'u-self', actorId: 'u-self', actorKind: 'human', role: allowed ? 'owner' : 'member', isSelf: true, name: '我', avatar: '', avatarColor: '', status: 'active' },
+          { botId: 'u-peer', actorId: 'u-peer', actorKind: 'human', role: 'member', name: 'Leo', avatar: '', avatarColor: '', status: 'active' },
+        ],
+        messages: [{ id: 'host-root', sequence: 1, serverSequence: '1', kind: 'message', authorKind: 'user', authorBotId: 'u-peer', authorName: 'Leo', title: '旧标题', content: '话题正文',
+          mentions: { all: false, botIds: [] }, noticeCode: null, planId: null, files: [], attachments: [], createdAt: 1, replyCount: 0,
+          ...(allowed ? { canRename: true } : {}) }],
+      })!;
+      const renameAction = () => byId('botGroup.thread.context.host-root.action.renameTopic');
+      await render(renameable(true), 'ready', undefined, 'mac');
+      await openTopicMenu('host-root');
+      expect(renameAction()?.textContent).toContain('groupChat.thread.renameTopic');
+      await act(async () => { renameAction()!.click(); });
+      expect(byId('botGroup.topicRename.sheet')).not.toBeNull();
+      expect(h.inputs['botGroup.topicRename.input']?.value).toBe('旧标题');
+      await act(async () => { h.inputs['botGroup.topicRename.input'].onChangeText('  新合同编号  '); });
+      await act(async () => { h.inputs['botGroup.topicRename.input'].onSubmitEditing(); });
+      await act(async () => {});
+      expect(h.chat.act).toHaveBeenLastCalledWith('renameTopic', { messageId: 'host-root', title: '新合同编号' });
+      expect(byId('botGroup.topicRename.sheet')).toBeNull();
+
+      await render(renameable(true), 'ready', undefined, 'mac');
+      await openTopicMenu('host-root');
+      h.chat.act.mockRejectedValueOnce(Object.assign(new Error('TOPIC_RENAME_FORBIDDEN'), { code: 'INVALID_PARAMS' }));
+      await act(async () => { renameAction()!.click(); });
+      await act(async () => { h.inputs['botGroup.topicRename.input'].onChangeText('另一个标题'); });
+      await act(async () => { h.inputs['botGroup.topicRename.input'].onSubmitEditing(); });
+      await act(async () => {});
+      expect(h.alert.mock.lastCall?.slice(0, 1)).toEqual(['groupChat.errors.topicRenameForbidden']);
+      expect(byId('botGroup.topicRename.sheet')).not.toBeNull();
+
+      for (const data of [renameable(false), renameable(true, false)]) {
+        await render(data, 'ready', undefined, 'mac');
+        await openTopicMenu('host-root');
+        expect(renameAction()).toBeNull();
+      }
+    });
 
     it('locks a topic from the long-press menu, keeps it retryable after a refusal and offers unlock after the receipt', async () => {
       h.chat.act.mockRejectedValueOnce(Object.assign(new Error('TOPIC_LOCK_FORBIDDEN'), { code: 'INVALID_PARAMS' }));

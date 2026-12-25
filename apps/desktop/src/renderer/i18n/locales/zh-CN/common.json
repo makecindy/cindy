@@ -15018,6 +15018,10 @@
         "deleteMessageFailed": "删除消息失败。",
         "lockTopic": "锁定话题",
         "unlockTopic": "解锁话题",
+        "renameTopic": "重命名话题",
+        "renameTopicHint": "只修改话题标题，消息内容保持不变。",
+        "renameTopicConfirm": "保存",
+        "renameTopicFailed": "重命名话题失败。",
         "lockTopicFailed": "更新话题锁定状态失败。",
         "chatModeSwitchedToTopic": "从这里开始使用话题模式",
         "chatModeSwitchedToStandard": "从这里恢复普通对话",
@@ -15164,7 +15168,8 @@
         "messageDeleteForbidden": "无权删除这条消息。",
         "slowmodeLimited": "当前已开启慢速模式，冷却结束后再发送。",
         "topicLocked": "该话题已锁定，无法继续回复。",
-        "topicLockForbidden": "只有群主或管理员可以锁定或解锁话题。"
+        "topicLockForbidden": "只有群主或管理员可以锁定或解锁话题。",
+        "topicRenameForbidden": "只有话题创建者、群主或管理员可以重命名话题。"
       },
       "organizer": "负责人",
       "plan": {

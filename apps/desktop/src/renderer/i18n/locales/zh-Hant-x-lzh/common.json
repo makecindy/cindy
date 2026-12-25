@@ -15018,6 +15018,10 @@
         "deleteMessageFailed": "刪言未果。",
         "lockTopic": "封此話題",
         "unlockTopic": "啟此話題",
+        "renameTopic": "更此話題之題",
+        "renameTopicHint": "唯更其題，正文不改。",
+        "renameTopicConfirm": "存之",
+        "renameTopicFailed": "更題未果。",
         "lockTopicFailed": "封啟話題未果。",
         "chatModeSwitchedToTopic": "自此始行話題之制",
         "chatModeSwitchedToStandard": "自此復歸常言",
@@ -15164,7 +15168,8 @@
         "messageDeleteForbidden": "無權刪此一言。",
         "slowmodeLimited": "緩發之制已啟，須俟冷卻畢再發。",
         "topicLocked": "此話題已封，不可復答。",
-        "topicLockForbidden": "唯群主與執事可封啟話題。"
+        "topicLockForbidden": "唯群主與執事可封啟話題。",
+        "topicRenameForbidden": "唯立題者、群主與執事可更題。"
       },
       "organizer": "主事",
       "plan": {

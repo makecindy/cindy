@@ -21,7 +21,7 @@ import { chatErrorKey } from './chatError';
 import { useThreadPanelResize } from './useThreadPanelResize';
 import { cn } from '@/lib/utils';
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps } from 'react';
-import { ArrowLeft, CircleAlert, Lock, MessagesSquare, RefreshCcw, Settings2, Trash2, Unlock } from 'lucide-react';
+import { ArrowLeft, CircleAlert, Lock, MessagesSquare, Pencil, RefreshCcw, Settings2, Trash2, Unlock } from 'lucide-react';
 import { useBotGroupWorkTargets } from './useBotGroupWorkTargets';
 import { useRemoteDevices } from '@/features/device-link/remoteProjectsStore';
 import { useTranslation } from 'react-i18next';
@@ -92,6 +92,7 @@ import { ChatGroupInviteMenu } from './ChatGroupInviteMenu';
 import { GroupMentionHistoryButton } from './GroupMentionHistoryButton';
 import { ChatThreadListPanel, type ServerThreadListPageCache } from './ChatThreadListPanel';
 import { animateThreadPanel, ChatThreadPanel } from './ChatThreadPanel';
+import { BotGroupTopicRenameDialog } from './BotGroupTopicRenameDialog';
 import {
   botGroupSidebarSessionId,
   formatGroupThreadTabTitle,
@@ -487,6 +488,30 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
       if (isDataOwnerGenerationCurrent(owner)) toast.error(t('bots.groupChat.timeline.lockTopicFailed'));
     }
   }, [groupId, t]);
+  const [renamingTopic, setRenamingTopic] = useState<BotGroupMessageView | null>(null);
+  const [topicRenameBusy, setTopicRenameBusy] = useState(false);
+  const onRenameTopic = useCallback(async (title: string) => {
+    const message = renamingTopic;
+    if (!message) return;
+    const owner = getDataOwnerGeneration();
+    setTopicRenameBusy(true);
+    try {
+      const result = await window.electronAPI.maker.chatServer.manage({
+        groupId,
+        action: { type: 'renameTopic', messageId: message.id, title },
+      });
+      if (!isDataOwnerGenerationCurrent(owner)) return;
+      if (!result.ok) {
+        toast.error(t(result.errorCode ? chatErrorKey(result.errorCode) : 'bots.groupChat.timeline.renameTopicFailed'));
+        return;
+      }
+      setRenamingTopic(null);
+    } catch {
+      if (isDataOwnerGenerationCurrent(owner)) toast.error(t('bots.groupChat.timeline.renameTopicFailed'));
+    } finally {
+      setTopicRenameBusy(false);
+    }
+  }, [groupId, renamingTopic, t]);
   const [memberContextMenu, setMemberContextMenu] = useState<BotGroupMemberContextMenuState | null>(null);
   const closeMemberContextMenu = useCallback(() => setMemberContextMenu(null), []);
   const onMentionMember = useCallback((memberId: string) => {
@@ -2424,6 +2449,12 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
             const quotable = canQuote && messageEntryMode !== 'topic' && isBotGroupMessageQuotable(message);
             const editable = canQuote && !direct && isBotGroupMessageEditable(message);
             const rowMenuActions = !group.archived && !group.dissolvedAt && !message.pending && !message.deleted ? [
+              ...(message.canRename ? [{
+                key: 'rename-topic',
+                label: t('bots.groupChat.timeline.renameTopic'),
+                icon: <Pencil size={14} strokeWidth={2} className="shrink-0 text-[var(--text-secondary)]" />,
+                onSelect: () => setRenamingTopic(message),
+              }] : []),
               ...(message.canLock ? [{
                 key: 'lock-topic',
                 label: t(message.locked ? 'bots.groupChat.timeline.unlockTopic' : 'bots.groupChat.timeline.lockTopic'),
@@ -2652,6 +2683,10 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
         pageCache={threadListPageCacheRef.current}
         onOpenThread={openThreadFromList} onLocateRoot={locateThreadRoot}
         onRefresh={() => loadRef.current()} onClose={closeThread} resize={threadResize} />
+    ) : null}
+    {!direct ? (
+      <BotGroupTopicRenameDialog open={renamingTopic !== null} title={renamingTopic?.title ?? ''} busy={topicRenameBusy}
+        onOpenChange={value => { if (!value) setRenamingTopic(null); }} onSubmit={onRenameTopic} />
     ) : null}
     </div>
   );

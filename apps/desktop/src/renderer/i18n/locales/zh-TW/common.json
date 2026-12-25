@@ -15018,6 +15018,10 @@
         "deleteMessageFailed": "無法刪除訊息。",
         "lockTopic": "鎖定話題",
         "unlockTopic": "解鎖話題",
+        "renameTopic": "重新命名話題",
+        "renameTopicHint": "只修改話題標題，訊息內容保持不變。",
+        "renameTopicConfirm": "儲存",
+        "renameTopicFailed": "重新命名話題失敗。",
         "lockTopicFailed": "無法更新話題鎖定狀態。",
         "chatModeSwitchedToTopic": "從這裡開始使用話題模式",
         "chatModeSwitchedToStandard": "從這裡恢復一般對話",
@@ -15164,7 +15168,8 @@
         "messageDeleteForbidden": "無權刪除這則訊息。",
         "slowmodeLimited": "目前已開啟慢速模式，冷卻結束後再傳送。",
         "topicLocked": "此話題已鎖定，無法繼續回覆。",
-        "topicLockForbidden": "只有群主或管理員可以鎖定或解鎖話題。"
+        "topicLockForbidden": "只有群主或管理員可以鎖定或解鎖話題。",
+        "topicRenameForbidden": "只有話題建立者、群主或管理員可以重新命名話題。"
       },
       "organizer": "負責人",
       "plan": {

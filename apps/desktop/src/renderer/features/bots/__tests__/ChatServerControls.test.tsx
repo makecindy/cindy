@@ -5,6 +5,7 @@ import { StrictMode, useLayoutEffect, useRef, useState, type ReactNode } from 'r
 import { MemoryRouter } from 'react-router-dom';
 import { act, cleanup, createEvent, fireEvent, render as renderUI, screen, waitFor, within } from '@testing-library/react';
 import { Tooltip } from '@/components/ui/tooltip';
+import { BotGroupTopicRenameDialog } from '../BotGroupTopicRenameDialog';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { GroupReactionFixture } from './GroupReactionFixture';
 import { ChatInviteDialog } from '../ChatInviteDialog';
@@ -89,6 +90,32 @@ beforeEach(() => {
 afterEach(() => { cleanup(); resetDesktopMentionReadStoreForTests(); discardDraft(botGroupThreadDraftKey(group.id, 'root')); shareSelectionStore.reset(); vi.unstubAllGlobals(); });
 
 describe('chat interaction controls', () => {
+  it('renames a topic through the dialog: prefills the title, blocks empty or unchanged submits, trims whitespace and closes on success', async () => {
+    const onSubmit = vi.fn();
+    const onOpenChange = vi.fn();
+    const renderDialog = (title: string, busy = false) => renderUI(<BotGroupTopicRenameDialog open title={title} busy={busy} onOpenChange={onOpenChange} onSubmit={onSubmit} />);
+    const { unmount } = renderDialog('Contract 2026');
+    const input = screen.getByLabelText('bots.groupChat.composer.topicTitleLabel') as HTMLInputElement;
+    expect(input.value).toBe('Contract 2026');
+    const submit = () => screen.getByRole('button', { name: 'bots.groupChat.timeline.renameTopicConfirm' }) as HTMLButtonElement;
+    expect(submit().disabled).toBe(true);
+    fireEvent.change(input, { target: { value: '   ' } });
+    expect(submit().disabled).toBe(true);
+    fireEvent.change(input, { target: { value: 'Contract 2026' } });
+    expect(submit().disabled).toBe(true);
+    fireEvent.change(input, { target: { value: '  Contract   2027  ' } });
+    expect(submit().disabled).toBe(false);
+    fireEvent.click(submit());
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith('Contract 2027');
+    fireEvent.click(screen.getByRole('button', { name: 'bots.cancel' }));
+    expect(onOpenChange).toHaveBeenLastCalledWith(false);
+    unmount();
+
+    renderDialog('Contract 2026', true);
+    expect((screen.getByRole('button', { name: 'bots.groupChat.timeline.renameTopicConfirm' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByLabelText('bots.groupChat.composer.topicTitleLabel') as HTMLInputElement).disabled).toBe(true);
+  });
+
   const maskState = (): ChatMaskState => ({ revision: 1, status: 'enabled', manualRunning: false,
     self: { id: 'human', name: 'Alex', avatarUrl: null }, companions: [],
     settings: { companionId: 'bot', enabled: true, trigger: 'always', start: '09:00', end: '18:00',

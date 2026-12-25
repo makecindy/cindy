@@ -10502,6 +10502,87 @@ describe('Chat Server result delivery and refresh', () => {
       await service.chatServer!.refreshProfile();
       expect(await service.updateGroup({ groupId: roomId, slowmodeSeconds: 60 })).toMatchObject({ ok: false, errorCode: 'CHAT_UNAVAILABLE' });
       expect(await service.chatServer!.manage({ groupId: roomId, action: { type: 'lockTopic', messageId: rootMsgId, locked: false } })).toMatchObject({ ok: false, errorCode: 'CHAT_UNAVAILABLE' });
+      expect(await service.chatServer!.manage({ groupId: roomId, action: { type: 'renameTopic', messageId: rootMsgId, title: 'New' } })).toMatchObject({ ok: false, errorCode: 'CHAT_UNAVAILABLE' });
+    });
+
+    it('projects canRename, renames a topic through the title endpoint, and refuses creators outside topic mode or empty titles', async () => {
+      const members = [
+        makeMember(selfId, 'human', 'MemberSelf', 'member'),
+        makeMember(peerId, 'human', 'Peer', 'member'),
+      ];
+      const topicRoom = { ...room(roomId), chat_mode: 'topic' };
+      const ownRoot = makeMessage(rootMsgId, 1, selfId, { entry_mode: 'topic', title: 'Wrong Number' });
+      const peerRoot = makeMessage(ownerMsgId, 2, peerId, { entry_mode: 'topic', title: 'Peer Topic' });
+      const reply = makeMessage(sysMsgId, 3, selfId, { threadRootId: rootMsgId });
+      fixture.handle.mockImplementation((route, method) => {
+        if (route === '/me') return { body: { actor: { id: selfId, kind: 'human' }, capabilities: { groupTopicMode: 1, groupTopicRename: 1 } } };
+        if (route === '/conversations?limit=100') return { body: [topicRoom] };
+        if (route.endsWith('/snapshot')) return { body: { room: topicRoom, members, messages: [ownRoot, peerRoot, reply], cursor: '3' } };
+        if (route.startsWith(`/conversations/${roomId}/messages?limit=`)) return { body: [ownRoot, peerRoot, reply] };
+        if (route === `/conversations/${roomId}/messages/${rootMsgId}` && method === 'GET') return { body: ownRoot };
+        if (route === `/conversations/${roomId}/messages/${rootMsgId}/title` && method === 'PATCH') return { body: { title: 'Contract 2026' } };
+        return response(route);
+      });
+
+      await service.chatServer!.refreshProfile();
+      const detail = await service.getGroup(roomId);
+      if (!detail.ok) throw new Error('Expected group detail');
+      expect(detail.group.supportsTopicRename).toBe(true);
+      const byId = new Map(detail.group.messages.map(m => [m.id, m]));
+      expect(byId.get(rootMsgId)?.canRename).toBe(true);
+      expect(byId.get(peerRoot.id)?.canRename).toBeUndefined();
+      expect(byId.get(reply.id)?.canRename).toBeUndefined();
+
+      expect(await service.chatServer!.manage({ groupId: roomId, action: { type: 'renameTopic', messageId: rootMsgId, title: '  Contract   2026  ' } })).toEqual({ ok: true });
+      const titleCalls = () => fixture.handle.mock.calls.filter(([r, m]) => r === `/conversations/${roomId}/messages/${rootMsgId}/title` && m === 'PATCH');
+      expect(titleCalls()).toHaveLength(1);
+      expect(titleCalls()[0]?.[2]).toMatchObject({ title: 'Contract 2026' });
+      expect(titleCalls()[0]?.[3]).toBeUndefined();
+
+      expect(await service.chatServer!.manage({ groupId: roomId, action: { type: 'renameTopic', messageId: peerRoot.id, title: 'Hijacked' } }))
+        .toMatchObject({ ok: false, errorCode: 'TOPIC_RENAME_FORBIDDEN' });
+      expect(await service.chatServer!.manage({ groupId: roomId, action: { type: 'renameTopic', messageId: rootMsgId, title: '   ' } }))
+        .toMatchObject({ ok: false, errorCode: 'INVALID_PARAMS' });
+      expect(titleCalls()).toHaveLength(1);
+    });
+
+    it('lets the creator rename through the computer, and an admin rename anyone, while refusing unrelated members', async () => {
+      const { createBotGroupRemoteResourceProvider } = await import('../botGroupRemoteResourceCore.js');
+      const members = [makeMember(selfId, 'human', 'Self', 'member'), makeMember(peerId, 'human', 'Peer', 'member')];
+      const topicRoom = { ...room(roomId), chat_mode: 'topic' };
+      const ownRoot = makeMessage(rootMsgId, 1, selfId, { entry_mode: 'topic', title: 'Own' });
+      const peerRoot = makeMessage(ownerMsgId, 2, peerId, { entry_mode: 'topic', title: 'Peer' });
+      fixture.handle.mockImplementation((route, method) => {
+        if (route === '/me') return { body: { actor: { id: selfId, kind: 'human' }, capabilities: { groupTopicMode: 1, groupTopicRename: 1 } } };
+        if (route === '/conversations?limit=100') return { body: [topicRoom] };
+        if (route.endsWith('/snapshot')) return { body: { room: topicRoom, members, messages: [ownRoot, peerRoot], cursor: '2' } };
+        if (route.startsWith(`/conversations/${roomId}/messages?limit=`)) return { body: [ownRoot, peerRoot] };
+        if (route === `/conversations/${roomId}/messages/${rootMsgId}` && method === 'GET') return { body: ownRoot };
+        if (route === `/conversations/${roomId}/messages/${ownerMsgId}` && method === 'GET') return { body: peerRoot };
+        return response(route);
+      });
+      await service.chatServer!.refreshProfile();
+      const provider = createBotGroupRemoteResourceProvider(() => service, {
+        captureScope: () => () => true,
+        remoteVisibility: async botIds => new Map(botIds.map(botId => [botId, true])),
+        topicRenameManagement: true,
+      });
+      const ref = { collectionId: groupChatContract.BOT_GROUP_REMOTE_COLLECTION_ID, kind: groupChatContract.BOT_GROUP_REMOTE_RESOURCE_KIND, id: roomId };
+      const phone = { protocolVersion: 1, primitives: [groupChatContract.BOT_GROUP_CHAT_PRIMITIVE], locale: 'zh-CN' };
+      const resource = await provider.get!({ controllerDeviceId: 'phone-1' }, { client: phone, ref });
+      const data = resource.blocks?.[0]?.data as groupChatContract.BotGroupRemoteChatData;
+      expect(data.supportsTopicRenameManagement).toBe(true);
+      expect(data.messages.find(message => message.id === rootMsgId)?.canRename).toBe(true);
+      expect(data.messages.find(message => message.id === ownerMsgId)?.canRename).toBeUndefined();
+      const rename = (messageId: string, title: string) => provider.invoke!({ controllerDeviceId: 'phone-1' }, { client: phone, collectionId: groupChatContract.BOT_GROUP_REMOTE_COLLECTION_ID,
+        actionId: 'renameTopic', resourceRef: ref, input: { messageId, title } });
+      await expect(rename(rootMsgId, '  Renamed   Own ')).resolves.toEqual({ effects: [{ kind: 'refresh-resource', ref }] });
+      const titleCalls = () => fixture.handle.mock.calls.filter(([r, m]) => r === `/conversations/${roomId}/messages/${rootMsgId}/title` && m === 'PATCH');
+      expect(titleCalls()).toHaveLength(1);
+      expect(titleCalls()[0]?.[2]).toMatchObject({ title: 'Renamed Own' });
+      await expect(rename(ownerMsgId, 'Hijacked')).rejects.toMatchObject({ code: 'INVALID_PARAMS', message: 'TOPIC_RENAME_FORBIDDEN' });
+      await expect(rename(rootMsgId, '   ')).rejects.toMatchObject({ code: 'INVALID_PARAMS', message: 'INVALID_PARAMS' });
+      expect(titleCalls()).toHaveLength(1);
     });
 
     it.each([['admin', true], ['member', false]] as const)('locks a topic for a phone through the computer only with the direct authority (%s)', async (role, allowed) => {

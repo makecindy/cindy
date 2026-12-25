@@ -15088,6 +15088,10 @@
         "deleteMessageFailed": "Could not delete the message.",
         "lockTopic": "Lock topic",
         "unlockTopic": "Unlock topic",
+        "renameTopic": "Rename topic",
+        "renameTopicHint": "Only the title changes. The message content stays the same.",
+        "renameTopicConfirm": "Rename",
+        "renameTopicFailed": "Could not rename the topic.",
         "lockTopicFailed": "Could not update topic lock status.",
         "chatModeSwitchedToTopic": "Topic mode starts here",
         "chatModeSwitchedToStandard": "Standard chat resumes here",
@@ -15234,7 +15238,8 @@
         "messageDeleteForbidden": "You cannot delete this message.",
         "slowmodeLimited": "Slowmode is active. Wait for the cooldown before sending again.",
         "topicLocked": "This topic is locked and no longer accepts replies.",
-        "topicLockForbidden": "Only the group owner or admins can lock or unlock topics."
+        "topicLockForbidden": "Only the group owner or admins can lock or unlock topics.",
+        "topicRenameForbidden": "Only the topic creator, the group owner, or admins can rename a topic."
       },
       "organizer": "Organizer",
       "plan": {

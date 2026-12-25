@@ -15222,6 +15222,10 @@
         "deleteMessageFailed": "Não foi possível excluir a mensagem.",
         "lockTopic": "Bloquear tópico",
         "unlockTopic": "Desbloquear tópico",
+        "renameTopic": "Renomear tópico",
+        "renameTopicHint": "Apenas o título muda; o conteúdo da mensagem permanece o mesmo.",
+        "renameTopicConfirm": "Renomear",
+        "renameTopicFailed": "Não foi possível renomear o tópico.",
         "lockTopicFailed": "Não foi possível atualizar o bloqueio do tópico.",
         "chatModeSwitchedToTopic": "O modo de tópicos começa aqui",
         "chatModeSwitchedToStandard": "O chat padrão recomeça aqui",
@@ -15368,7 +15372,8 @@
         "messageDeleteForbidden": "Você não pode excluir esta mensagem.",
         "slowmodeLimited": "O modo lento está ativo. Aguarde o intervalo para enviar novamente.",
         "topicLocked": "Este tópico está bloqueado e não aceita novas respostas.",
-        "topicLockForbidden": "Apenas o proprietário ou administradores podem bloquear ou desbloquear tópicos."
+        "topicLockForbidden": "Apenas o proprietário ou administradores podem bloquear ou desbloquear tópicos.",
+        "topicRenameForbidden": "Apenas o criador do tópico, o dono do grupo ou administradores podem renomear um tópico."
       },
       "organizer": "Organizador",
       "plan": {

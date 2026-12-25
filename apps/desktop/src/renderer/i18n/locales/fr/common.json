@@ -15222,6 +15222,10 @@
         "deleteMessageFailed": "Impossible de supprimer le message.",
         "lockTopic": "Verrouiller le sujet",
         "unlockTopic": "Déverrouiller le sujet",
+        "renameTopic": "Renommer le sujet",
+        "renameTopicHint": "Seul le titre change ; le contenu du message reste inchangé.",
+        "renameTopicConfirm": "Renommer",
+        "renameTopicFailed": "Impossible de renommer le sujet.",
         "lockTopicFailed": "Impossible de mettre à jour le verrouillage du sujet.",
         "chatModeSwitchedToTopic": "Le mode sujets commence ici",
         "chatModeSwitchedToStandard": "La discussion standard reprend ici",
@@ -15368,7 +15372,8 @@
         "messageDeleteForbidden": "Vous ne pouvez pas supprimer ce message.",
         "slowmodeLimited": "Le mode lent est actif. Patiente avant de renvoyer un message.",
         "topicLocked": "Ce sujet est verrouillé et n’accepte plus de réponses.",
-        "topicLockForbidden": "Seuls le propriétaire ou les administrateurs peuvent verrouiller ou déverrouiller un sujet."
+        "topicLockForbidden": "Seuls le propriétaire ou les administrateurs peuvent verrouiller ou déverrouiller un sujet.",
+        "topicRenameForbidden": "Seuls le créateur du sujet, le propriétaire ou les administrateurs peuvent renommer un sujet."
       },
       "organizer": "Organisateur",
       "plan": {
