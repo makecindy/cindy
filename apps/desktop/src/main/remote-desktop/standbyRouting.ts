@@ -672,6 +672,7 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
       const embeddedTargetLeases = embeddedBeforeLeases.filter(
         (item) => !targetPeer || item.peer === targetPeer,
       );
+      const daemonSnapshotConfirmedIdle = daemonSnapshotKnown && !daemonBefore && forceStopStarts.size === 0;
       const embeddedTargeted = embeddedBeforeLeases.length > 0
         ? embeddedTargetLeases.length > 0
         : Boolean(embeddedBeforePeer && (!targetPeer || embeddedBeforePeer === targetPeer));
@@ -773,7 +774,7 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
         activeBefore: { lease: string; peer: string; leases?: string[] } | null,
       ): Promise<'match' | 'mismatch' | 'unknown'> => {
         if (!service?.isDesktopStandby) return 'match';
-        if (!activeBefore) return daemonSnapshotKnown ? 'mismatch' : 'match';
+        if (!activeBefore) return daemonSnapshotConfirmedIdle ? 'mismatch' : 'match';
         const current = activeDaemonSession(service);
         const beforeLeases = activeBefore.leases?.length ? activeBefore.leases : [activeBefore.lease];
         const matches = (candidate: { lease: string; peer: string; leases?: string[] } | null) => {
@@ -789,7 +790,7 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
         return matches(activeLeasesOf(status.activeRemoteDesktop)) ? 'match' : 'mismatch';
       };
       const embeddedSnapshotMatches = (): boolean => {
-        if (!deps.embeddedLeases || !embeddedTargeted) return true;
+        if (!deps.embeddedLeases) return true;
         const targetLeases = new Set(embeddedTargetLeases.map((item) => item.lease));
         const current = deps.embeddedLeases();
         const currentTarget = targetPeer
@@ -816,9 +817,7 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
       }
       if (wantLock && !locked && daemonCandidate) {
         try {
-          const snapshotMatch = daemonBefore
-            ? await daemonSnapshotMatches(daemonBefore)
-            : 'match';
+          const snapshotMatch = await daemonSnapshotMatches(daemonBefore);
           if (snapshotMatch !== 'match') {
             const reply = await service!.requestDesktop(peer, { op: 'lockScreen' });
             if (!reply || typeof reply !== 'object' ||
@@ -890,7 +889,9 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
       }
       if (service?.isDesktopStandby && daemonCandidate && !daemonLockedByForce) {
         if (daemonLegacyLockFailure) {
-          const active = daemonBefore ?? await resolveActiveDaemonSession(service).catch(() => null);
+          const active = daemonBefore ?? (
+            daemonSnapshotConfirmedIdle ? null : await resolveActiveDaemonSession(service).catch(() => null)
+          );
           const snapshotMatch = active ? await daemonSnapshotMatches(active) : 'mismatch';
           if (active && (!targetPeer || active.peer === targetPeer)) {
             if (snapshotMatch === 'match') await stopDaemonExactly(active);
@@ -903,7 +904,9 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
             else if (daemonBefore) await stopDaemonSnapshot(daemonBefore);
           } catch (error) {
             if (!isLegacyUnsupportedDaemonOpError(error)) throw error;
-            const active = daemonBefore ?? await resolveActiveDaemonSession(service).catch(() => null);
+            const active = daemonBefore ?? (
+              daemonSnapshotConfirmedIdle ? null : await resolveActiveDaemonSession(service).catch(() => null)
+            );
             const snapshotMatch = active ? await daemonSnapshotMatches(active) : 'mismatch';
             if (active && (!targetPeer || active.peer === targetPeer)) {
               if (snapshotMatch === 'match') await stopDaemonExactly(active);

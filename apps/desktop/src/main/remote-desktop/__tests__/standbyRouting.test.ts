@@ -1168,6 +1168,62 @@ describe('multi-display standby routing', () => {
       .resolves.toMatchObject({ controlling: true });
   });
 
+  it('does not stop an embedded live screen created after a confirmed empty targeted snapshot', async () => {
+    const h = createStandbyHarness({ platform: 'darwin', daemonActive: null });
+    let releaseStatus!: (status: { activeRemoteDesktop: null }) => void;
+    const statusEntered = new Promise<void>((resolve) => {
+      h.fetchStatus.mockImplementationOnce(() => new Promise((resolveStatus) => {
+        releaseStatus = resolveStatus;
+        resolve();
+      }));
+    });
+    const forceStop = h.route('admin', {
+      op: 'forceStop', peerDeviceId: 'phone', lockScreen: true,
+    }, 'relay');
+    await statusEntered;
+
+    const entered = h.embedded.holdNextLiveOpen();
+    const starting = h.route('phone', {
+      op: 'start', displayId: 'live-screen', screen: { plugin: 'sim', id: 'UDID-1' },
+    }, 'relay');
+    await entered;
+    h.embedded.releaseLiveOpen();
+    const started = await starting as { lease: string };
+    expect(h.embedded.controller.activeLeases).toHaveLength(1);
+    releaseStatus({ activeRemoteDesktop: null });
+
+    await expect(forceStop).resolves.toEqual({ stopped: 0, locked: true });
+    await expect(h.route('phone', { op: 'heartbeat', lease: started.lease }, 'relay'))
+      .resolves.toMatchObject({ controlling: false });
+  });
+
+  it('does not stop a daemon desktop created after a confirmed empty global snapshot', async () => {
+    const h = createStandbyHarness({ platform: 'darwin', daemonActive: null });
+    const daemon = createEmbeddedHarness({ platform: 'darwin' });
+    h.requestDesktop.mockImplementation((requestPeer, request) =>
+      daemon.controller.request(requestPeer, request));
+
+    let releaseStatus!: (status: { activeRemoteDesktop: null }) => void;
+    const statusEntered = new Promise<void>((resolve) => {
+      h.fetchStatus.mockImplementationOnce(() => new Promise((resolveStatus) => {
+        releaseStatus = resolveStatus;
+        resolve();
+      }));
+    });
+    const forceStop = h.route('admin', { op: 'forceStop', lockScreen: true }, 'relay');
+    await statusEntered;
+
+    const started = await daemon.controller.request('phone', {
+      op: 'start', displayId: '1', control: true,
+    }) as { lease: string };
+    releaseStatus({ activeRemoteDesktop: null });
+
+    await expect(forceStop).resolves.toEqual({ stopped: 0, locked: true });
+    await expect(daemon.controller.request('phone', {
+      op: 'heartbeat', lease: started.lease,
+    })).resolves.toMatchObject({ controlling: true });
+  });
+
   it('propagates daemon auth/disabled errors on sessions and forceStop instead of falling back as victim peer', async () => {
     const h = createStandbyHarness({ platform: 'darwin' });
     await h.route('viewer-a', { op: 'start', displayId: '1' }, 'relay');
