@@ -39,6 +39,13 @@ export function transferPercent(
   );
 }
 
+export function formatTransferSize(
+  progress: Pick<TransferProgress, "loaded" | "total">,
+): string {
+  const loaded = formatByteSize(progress.loaded);
+  return progress.total > 0 ? `${loaded} / ${formatByteSize(progress.total)}` : loaded;
+}
+
 export function formatTransferProgress(progress: TransferProgress): string {
   const percent = `${transferPercent(progress)}%`;
   if (progress.bytesPerSecond === null) return percent;

@@ -1,6 +1,7 @@
 import { File } from 'expo-file-system';
 import { pluginPreviewQueryTarget, PLUGIN_PREVIEW_QUERY_SCRIPT } from './pluginPreviewQueries';
-import { createPreviewTransfer, type PreviewReader } from './pluginPreviewTransfer';
+import { createPreviewTransfer, type PreviewBytes, type PreviewReader } from './pluginPreviewTransfer';
+import { createTransferProgressMeter } from '@/session/transferProgress';
 import { startHtmlResourceServer } from '@/session/htmlResourceServer';
 import { withSnapshotHtmlCsp } from '@/session/htmlPreviewCsp';
 import type { HtmlPreviewProgress, MobileHtmlPreview } from '@/session/mobileHtmlPreview';
@@ -20,14 +21,23 @@ export async function preparePluginLocalPreview(
   const remote = new URL(source);
   const entry = decodeURIComponent(remote.pathname.slice(1)) + (remote.pathname.endsWith('/') ? 'index.html' : '');
   const transfer = createPreviewTransfer(read, options);
-  let loaded = 0;
+  const packageBytes = Number(remote.searchParams.get('cindyBytes'));
+  const announced = Number.isSafeInteger(packageBytes) && packageBytes > 0 ? packageBytes : 0;
+  const measure = createTransferProgressMeter();
+  let received = 0;
+  let cached = 0;
+  let expected = 0;
   let lastProgress = -Infinity;
-  const progress = (count: number) => {
-    loaded += count;
+  const progress = (part: PreviewBytes) => {
+    received += part.received ?? 0;
+    cached += part.cached ?? 0;
+    expected += part.expected ?? 0;
     const now = Date.now();
     if (signal.aborted || now - lastProgress < 150) return;
     lastProgress = now;
-    options?.onProgress?.({ name: '', loaded, total: 0, bytesPerSecond: null });
+    const loaded = received + cached;
+    const { bytesPerSecond } = measure(received, 0);
+    options?.onProgress?.({ name: '', loaded, total: announced && Math.max(announced, expected, loaded), bytesPerSecond });
   };
   const preview = await startHtmlResourceServer(entry, signal, {
     parallelPaths: true,

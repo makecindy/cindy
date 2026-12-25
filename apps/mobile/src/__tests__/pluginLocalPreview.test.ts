@@ -223,6 +223,40 @@ describe('remote preview transfer', () => {
     expect(read).toHaveBeenCalledTimes(6);
   });
 
+  it('reports speed and share of the announced game size, counting files already on the phone', async () => {
+    vi.useFakeTimers();
+    setMobileAuthOwner('progress');
+    const stride = 49152;
+    const data = Buffer.alloc(stride * 4, 1);
+    const sha256 = '12'.repeat(32);
+    const read = vi.fn<PreviewReader>(async (path, offset, _revision, options) => {
+      if (options?.ifSha256) return { ...part(''), sha256, notModified: true };
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      return { ...part(''), sha256, base64: data.subarray(offset, offset + stride).toString('base64'),
+        transferSize: data.length, nextOffset: offset + stride < data.length ? offset + stride : undefined };
+    });
+    const load = async (query: string) => {
+      native.resolveRequest.mockClear();
+      const onProgress = vi.fn();
+      const preview = await preparePluginLocalPreview('http://localhost:7321/_m/index.html' + query, read,
+        new AbortController().signal, { ...scope, onProgress });
+      native.listener!({ token: native.startOnDemand.mock.calls.at(-1)![2], id: '1', path: '_m/game.js' });
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(native.resolveRequest).toHaveBeenCalledOnce();
+      await preview.close();
+      return onProgress.mock.calls.map(([progress]) => progress);
+    };
+    const announced = await load('?cindyBytes=' + data.length * 2);
+    expect(announced.every(progress => progress.total === data.length * 2)).toBe(true);
+    expect(announced.some(progress => progress.bytesPerSecond > 0)).toBe(true);
+    expect(announced.at(-1).loaded).toBeGreaterThan(stride);
+    expect(await load('?cindyBytes=' + data.length * 2)).toEqual([
+      { name: '', loaded: data.length, total: data.length * 2, bytesPerSecond: null },
+    ]);
+    expect((await load('?cindyBytes=1')).at(-1).total).toBe(data.length);
+    expect((await load('?cindyBytes=nope')).at(-1).total).toBe(0);
+  });
+
   it('deduplicates overlapping requests and reports a missing startup module without disclosing a URL', async () => {
     native.resolveRequest.mockClear();
     const onFailure = vi.fn();
