@@ -249,6 +249,7 @@ type MakerSendOptions = {
   readonly [AUTO_REVIEW_INTERRUPTED_CONTINUATION]?: true;
   retryUserClientId?: string;
   userInitiatedRecovery?: boolean;
+  deviceLinkRecovery?: true;
   cleanSafetyRebuild?: true | { retryClientId?: string; refusedTurnClientId?: string };
   toolsDisabled?: boolean;
   readonly [AUTO_REVIEW_SOURCE_CONTENT]?: UserMessage['content'];
@@ -1564,7 +1565,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         ? clientId : undefined;
       const receipt = requestedSendOpts.persistUserMessage?.[FORWARDED_REQUEST_RECEIPT];
       const desktopTurn = localTurn && !scheduled && !requestedSendOpts[QUEUED_TURN_BATCH] &&
-        !requestedSendOpts.fromDeviceLinkClient && !requestedSendOpts.fromMobileClient &&
+        !requestedSendOpts.fromDeviceLinkClient && !requestedSendOpts.fromMobileClient && !requestedSendOpts.deviceLinkRecovery &&
         requestedSendOpts[DEVICE_INPUT_ORIGIN] !== 'remote';
       const manualContinuation = desktopTurn && !retryUserClientId && isContinueAfterErrorPrompt &&
         !hasImages && typeof receipt === 'object' && receipt !== null &&

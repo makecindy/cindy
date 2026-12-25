@@ -7270,24 +7270,40 @@ for (const requestedPlan of [true, false]) {
   });
 }
 
+async function acpMediaFailure(t, progress) {
+  const r = await preSendRecovery(lifoCleanup(t), 'acp', {
+    hasAssistantProgressAfter: hasAssistantProgressAfterMessage, getRecoveryContextSnapshot,
+  });
+  await r.h.queue.enqueue(r.id, { clientId: 'desktop-request', text: 'finish report' }, undefined, { [DEVICE_INPUT_ORIGIN]: 'local' });
+  await waitFor(() => r.first.sent.length === 2);
+  if (progress) await r.db.persistMessage(r.id, { role: 'assistant', clientId: 'progress', content: 'export complete' });
+  const media = { output: [{ type: 'image', data: 'broken-image-bytes' }] };
+  await r.db.persistMessage(r.id, { role: 'tool_result', clientId: 'preview', content: media });
+  const oldId = r.db.db.prepare('SELECT sdk_session_id FROM sessions WHERE id = ?').get(r.id).sdk_session_id;
+  assert.ok(oldId);
+  const error = {
+    message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.',
+    reason: 'acp-request-failed', errorStatus: 400, isTerminal: true,
+  };
+  r.first.emit({ type: 'error', data: error, sessionTurnGeneration: r.first.generation, sessionInstanceId: r.first.instanceId });
+  await waitFor(() => Boolean(r.h.queue.projection(r.id).error) && r.db.errorRows(r.id).length === 1);
+  return { r, oldId, error, media };
+}
+
+for (const progress of [false, true]) {
+  test(`pre-send recovery: ACP phone retry of a local input keeps the native session (progress=${progress})`, async t => {
+    const { r, oldId } = await acpMediaFailure(t, progress);
+    await runDeviceLinkInvokeContext({ controllerDeviceId: 'phone', controllerPlatform: 'ios', channel: 'maker:input:retry-last-error' },
+      () => r.h.queue.retryLastError(r.id));
+    await waitFor(() => r.h.maker.getSession(r.id)?.sent.length === 1);
+    assert.equal(r.h.maker.getSession(r.id).options.resumeSessionId, oldId);
+    assert.equal(r.markers().length, 0);
+  });
+}
+
 for (const action of ['retry', 'retry with progress', 'continue', 'follow-up']) {
   test(`pre-send recovery: ACP ${action} leaves unreadable tool media in the old native session`, async t => {
-    const r = await preSendRecovery(lifoCleanup(t), 'acp', {
-      hasAssistantProgressAfter: hasAssistantProgressAfterMessage, getRecoveryContextSnapshot,
-    });
-    const error = {
-      message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.',
-      reason: 'acp-request-failed', errorStatus: 400, isTerminal: true,
-    };
-    await r.send('finish report');
-    await waitFor(() => r.first.sent.length === 2);
-    if (action === 'retry with progress') {
-      await r.db.persistMessage(r.id, { role: 'assistant', clientId: 'progress', content: 'export complete' });
-    }
-    const media = { output: [{ type: 'image', data: 'broken-image-bytes' }] };
-    await r.db.persistMessage(r.id, { role: 'tool_result', clientId: 'preview', content: media });
-    const oldId = r.db.db.prepare('SELECT sdk_session_id FROM sessions WHERE id = ?').get(r.id).sdk_session_id;
-    assert.ok(oldId);
+    const { r, oldId, error, media } = await acpMediaFailure(t, action === 'retry with progress');
     const history = new Map([[oldId, [media]]]);
     const create = r.h.maker.createSession.bind(r.h.maker);
     const rejected = [];
@@ -7301,9 +7317,6 @@ for (const action of ['retry', 'retry with progress', 'continue', 'follow-up']) 
       }
       return session;
     };
-    r.first.emit({ type: 'error', data: error, sessionTurnGeneration: r.first.generation, sessionInstanceId: r.first.instanceId });
-    await waitFor(() => Boolean(r.h.queue.projection(r.id).error));
-    await waitFor(() => r.db.errorRows(r.id).length === 1);
     if (action === 'retry' || action === 'retry with progress') await r.h.queue.retryLastError(r.id);
     else {
       if (action === 'continue') await r.h.maker.closeSession(r.id, 'runtime-refresh');
