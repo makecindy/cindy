@@ -1242,7 +1242,10 @@ export function projectAgentFacingText(source: AgentFacingTextSource): string {
   return body;
 }
 
-export function projectLiteralUserText(source: AgentFacingTextSource): string {
+export function projectLiteralUserText(
+  source: AgentFacingTextSource,
+  labelReference?: (reference: AgentInputReference) => string | null,
+): string {
   const references = readAgentInputReferences(source.agentReferences, source.text);
   const stripMarkers = source.quotesEncoded === true;
   if (references.length === 0) return projectLiteralText(source.text, stripMarkers).trim();
@@ -1251,6 +1254,7 @@ export function projectLiteralUserText(source: AgentFacingTextSource): string {
   let cursor = 0;
   for (const reference of references) {
     parts.push(projectLiteralText(source.text.slice(cursor, reference.start), stripMarkers));
+    parts.push(labelReference?.(reference) ?? '');
     cursor = reference.end;
   }
   parts.push(projectLiteralText(source.text.slice(cursor), stripMarkers));

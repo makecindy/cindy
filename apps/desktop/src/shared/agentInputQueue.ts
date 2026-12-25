@@ -996,17 +996,30 @@ function stripMentionTokens(text: string, queued: AgentInputQueuedMessage): stri
   return rest;
 }
 
+const INLINE_REFERENCE_LABEL_MAX_CHARS = 16;
+
+function inlineReferenceLabel(reference: AgentInputReference): string | null {
+  if (reference.kind === 'bot') return null;
+  const label = describeAgentInputReference(reference);
+  if (!label) return null;
+  const chars = Array.from(label);
+  if (chars.length <= INLINE_REFERENCE_LABEL_MAX_CHARS) return label;
+  return `${chars.slice(0, INLINE_REFERENCE_LABEL_MAX_CHARS).join('').trimEnd()}…`;
+}
+
 export function deriveAutoTitleSeed(
   queued: AgentInputQueuedMessage,
   labels: AutoTitleFallbackLabels,
 ): AutoTitleSeed | null {
-  const literal = projectLiteralUserText({
+  const source = {
     text: queued.text,
     quotesEncoded: queued.chatMessage.quotesEncoded === true,
     agentReferences: queued.agentReferences,
-  });
-  const prose = stripMentionTokens(literal, queued);
-  if (prose) return { text: prose, isUserText: true };
+  };
+  if (stripMentionTokens(projectLiteralUserText(source), queued)) {
+    const labeled = projectLiteralUserText(source, inlineReferenceLabel);
+    return { text: stripMentionTokens(labeled, queued), isUserText: true };
+  }
 
   const described =
     describeFileName(queued) ??
