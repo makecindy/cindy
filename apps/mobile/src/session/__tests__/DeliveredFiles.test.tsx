@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { PayloadToolFile } from '@cindy/maker-shared/payload-summary';
@@ -48,7 +48,7 @@ vi.mock('react-native', () => ({
 }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: text }) }));
 vi.mock('lucide-react-native', () => ({ Share: () => null }));
-vi.mock('@/components/FileTypeIcon', () => ({ FileTypeIcon: () => null }));
+vi.mock('@/components/FileTypeIcon', () => ({ FileTypeIcon: ({ name }: { name: string }) => <i data-testid="icon">{name}</i> }));
 vi.mock('@/components/AppText', () => ({
   Text: ({ children, accessibilityLiveRegion }: { children?: ReactNode; accessibilityLiveRegion?: string }) => (
     <span data-live={accessibilityLiveRegion}>{children}</span>
@@ -73,6 +73,9 @@ const files: PayloadToolFile[] = [
   { title: '照片.png', url: 'cindy-media://b', delivery: 'explicit' },
 ];
 const resolve = vi.fn();
+const open = vi.fn();
+const renderThumbnail = vi.fn((file: PayloadToolFile, _size: number, _fallback: ReactNode): ReactNode => <i data-testid="thumbnail">{file.url}</i>);
+let shown = files;
 const shareAll = en.browser.shareAll + ' (2)';
 const failure = 'report.pdf · ' + en.browser.shareFailed;
 const exporting = en.browser.exporting + ' 1/2';
@@ -81,7 +84,7 @@ let page: ReturnType<typeof render>;
 
 function tree() {
   return <MessageHistoryActive.Provider value={mocks.focused}>
-    <DeliveredFiles files={files} resolve={resolve} />
+    <DeliveredFiles files={shown} open={open} resolve={resolve} renderThumbnail={renderThumbnail} />
   </MessageHistoryActive.Provider>;
 }
 
@@ -131,6 +134,7 @@ beforeEach(() => {
   mocks.os = 'ios';
   mocks.focused = true;
   mocks.share.mockReset();
+  shown = files;
 });
 
 afterEach(cleanup);
@@ -280,4 +284,36 @@ it('hides file transfer progress at native handoff without allowing a duplicate,
   expect(mocks.share).toHaveBeenCalledOnce();
   await act(async () => { finish(); });
   expect(await screen.findByRole('button', { name: shareAll })).toBeDefined();
+});
+
+it('swaps the file icon for a thumbnail on picture rows only, in delivery order', () => {
+  show();
+  const rows = screen.getAllByTestId('message.delivery.open');
+  expect(rows.map(row => row.getAttribute('aria-label'))).toEqual(['report.pdf', '照片.png']);
+  expect(within(rows[0]!).getByTestId('icon').textContent).toBe('report.pdf');
+  expect(within(rows[0]!).queryByTestId('thumbnail')).toBeNull();
+  expect(within(rows[1]!).getByTestId('thumbnail').textContent).toBe('cindy-media://b');
+  expect(within(rows[1]!).queryByTestId('icon')).toBeNull();
+  fireEvent.click(rows[1]!);
+  expect(open).toHaveBeenCalledExactlyOnceWith(files[1]);
+});
+
+it('gives a thumbnail the file icon to fall back to', () => {
+  renderThumbnail.mockImplementationOnce((_file, _size, fallback) => fallback);
+  show();
+  expect(screen.getAllByTestId('icon').map(icon => icon.textContent)).toEqual(['report.pdf', '照片.png']);
+});
+
+it('recognises a picture by its file name when the title has no extension', () => {
+  shown = [{ title: '前后对比', name: 'compare.jpg', url: 'cindy-media://c', delivery: 'explicit' }];
+  show();
+  expect(screen.getByTestId('thumbnail').textContent).toBe('cindy-media://c');
+});
+
+it('keeps long deliveries collapsed to five rows until expanded', () => {
+  shown = Array.from({ length: 7 }, (_, index) => ({ title: index + '.png', url: 'cindy-media://' + index, delivery: 'explicit' as const }));
+  show();
+  expect(screen.getAllByTestId('thumbnail')).toHaveLength(5);
+  fireEvent.click(screen.getByRole('button', { name: en.browser.showAll }));
+  expect(screen.getAllByTestId('thumbnail')).toHaveLength(7);
 });

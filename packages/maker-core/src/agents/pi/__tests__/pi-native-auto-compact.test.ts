@@ -215,6 +215,16 @@ describe("Pi native settings", () => {
       compaction: { reserveTokens: 25_000 },
     });
     expect(JSON.parse(buildPiSettingsJsonContent(128_000))).toEqual({ transport: "sse", retry });
+    expect(JSON.parse(buildPiSettingsJsonContent(8_192))).toEqual({
+      transport: "sse",
+      retry,
+      compaction: { reserveTokens: 820 },
+    });
+    expect(JSON.parse(buildPiSettingsJsonContent(16_384))).toEqual({
+      transport: "sse",
+      retry,
+      compaction: { reserveTokens: 1_639 },
+    });
   });
 });
 
@@ -672,6 +682,116 @@ describe("PiAgent native auto-compaction ownership", () => {
     expect(handle.getUsageSnapshot().needsRollover).toBeUndefined();
     expect(knobs.compactCalls).toEqual([]);
     await handle.close();
+  });
+
+  it("reconciles a drifted live model after native compaction and restores the reselected model", async () => {
+    const handle = await start();
+    try {
+      await handle.setModel!("p");
+      expect(handle.model).toBe("p");
+      knobs.runtimeModel = "m";
+      knobs.rpcCalls = [];
+      knobs.onEvent?.({ type: "compaction_start", reason: "threshold" });
+      knobs.onEvent?.({
+        type: "compaction_end",
+        reason: "threshold",
+        result: { tokensBefore: 200_000, estimatedTokensAfter: 20_000 },
+        aborted: false,
+      });
+      await vi.waitFor(() => expect(handle.model).toBe("m"));
+      expect(knobs.rpcCalls.filter((call) => call.type === "set_model")).toEqual([]);
+      knobs.rpcCalls = [];
+      await handle.setModel!("p");
+      expect(knobs.rpcCalls.filter((call) => call.type === "set_model")).toEqual([
+        { type: "set_model", provider: "cindy", modelId: "p" },
+      ]);
+      expect(handle.model).toBe("p");
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("sends set_model when reselecting the current model while Pi runs a different model", async () => {
+    const handle = await start();
+    try {
+      await handle.setModel!("p");
+      knobs.runtimeModel = "m";
+      knobs.rpcCalls = [];
+      await handle.setModel!("p");
+      expect(knobs.rpcCalls.filter((call) => call.type === "set_model")).toEqual([
+        { type: "set_model", provider: "cindy", modelId: "p" },
+      ]);
+      expect(handle.model).toBe("p");
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("skips set_model when reselecting the current model and Pi already matches", async () => {
+    const handle = await start();
+    try {
+      await handle.setModel!("p");
+      knobs.rpcCalls = [];
+      await handle.setModel!("p");
+      expect(handle.model).toBe("p");
+      expect(knobs.rpcCalls.some((call) => call.type === "get_state")).toBe(true);
+      expect(knobs.rpcCalls.some((call) => call.type === "set_model")).toBe(false);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("reconciles a native wire model drift to its catalog model", async () => {
+    const deps = buildDeps();
+    deps.resolvePiNativeProviders = async () => ({
+      providers: [{
+        id: "pi-native", sourceProviderId: "native-account", name: "Native",
+        baseUrl: "http://a.test", api: "openai-responses",
+        models: [
+          { id: "first-model", wireId: "first-wire", contextWindow: 200_000, api: "openai-responses" },
+          { id: "second-model", wireId: "second-wire", contextWindow: 200_000, api: "openai-responses" },
+        ],
+      }],
+      env: {},
+    });
+    knobs.runtimeProvider = "pi-native";
+    knobs.runtimeModel = "first-wire";
+    knobs.runtimeContextWindow = 200_000;
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: "native-model-drift", workingDir: cwd, model: "first-model", providerId: "native-account",
+    });
+    try {
+      await handle.setModel!("second-model");
+      expect(handle.model).toBe("second-model");
+      knobs.runtimeModel = "first-wire";
+      knobs.rpcCalls = [];
+      knobs.onEvent?.({
+        type: "compaction_end",
+        reason: "threshold",
+        result: { tokensBefore: 200_000, estimatedTokensAfter: 20_000 },
+        aborted: false,
+      });
+      await vi.waitFor(() => expect(handle.model).toBe("first-model"));
+      knobs.rpcCalls = [];
+      await handle.setModel!("second-model");
+      expect(knobs.rpcCalls.filter((call) => call.type === "set_model")).toEqual([
+        { type: "set_model", provider: "pi-native", modelId: "second-wire" },
+      ]);
+      expect(handle.model).toBe("second-model");
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it("reconciles the model from an assistant message carrying the real model", async () => {
+    const handle = await start();
+    try {
+      await handle.setModel!("p");
+      knobs.onEvent?.({ type: "message_start", message: { role: "assistant", provider: "cindy", model: "m" } });
+      expect(handle.model).toBe("m");
+    } finally {
+      await handle.close();
+    }
   });
 
   it.each(["threshold", "overflow"])(

@@ -1,5 +1,5 @@
 import { extractIpcError } from '@/utils/ipcError';
-import { ghostReinstallCleanupErrorKey } from '@/cindy-brain/installErrorKey';
+import { ghostRecoveryErrorKey } from '@/cindy-brain/installErrorKey';
 
 export function pluginMarketOrganizationAccessErrorKey(
   code: string | null | undefined,
@@ -19,7 +19,7 @@ export function pluginMarketOrganizationAccessErrorKey(
 
 export function pluginMarketErrorKey(error: unknown): string {
   const code = extractIpcError(error)?.code;
-  const recovery = ghostReinstallCleanupErrorKey(code);
+  const recovery = ghostRecoveryErrorKey(code);
   if (recovery) return recovery;
   switch (code) {
     case 'PLUGIN_NAMESPACE_CLIENT_REQUIRED':

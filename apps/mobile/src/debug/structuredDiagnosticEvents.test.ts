@@ -1,4 +1,5 @@
 import { classifySyncErrorCode } from './syncErrorCode';
+import { DeviceLinkError } from '@cindy/device-link';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MAX_META_KEYS, sanitizeStructuredDiagnosticEvent } from '@cindy/maker-shared/diagnostic-events';
 import {
@@ -68,14 +69,91 @@ describe('structured diagnostic events', () => {
     expect(buildSyncFailureDiagnostic({ phase: 'pending', errorCode: 'SYNC_ALICE' })?.meta).toMatchObject({ reason: 'SYNC_FAILED' });
   });
 
-  it('maps render and uncaught JS errors without messages or stacks', () => {
-    const render = sanitized(buildJsErrorDiagnostic('render', { name: 'TypeError', line1: 10, column1: 20, line2: 3 }));
+  it.each([
+    ['Encrypted transport required', 'SYNC_ENCRYPTION_REQUIRED'],
+    ['Untrusted transport mode', 'SYNC_UNTRUSTED_TRANSPORT'],
+    ['Transport disabled by current host policy', 'SYNC_TRANSPORT_DISABLED'],
+    ["channel 'device-link:subscribe' not allowed remotely", 'SYNC_CHANNEL_NOT_ALLOWED'],
+    ['Encrypted transport required by alice@example.com', 'SYNC_CHANNEL_NOT_ALLOWED'],
+  ])('separates transport refusals from channel denials without the original text: %s', (message, reason) => {
+    const errorCode = classifySyncErrorCode(new DeviceLinkError('CHANNEL_NOT_ALLOWED', message));
+    expect(queued(buildSyncFailureDiagnostic({ phase: 'subscription', errorCode, elapsedMs: 3487 })!)).toMatchObject({
+      code: 'SYNC_CHANNEL_NOT_ALLOWED',
+      message: 'sync phase failed',
+      meta: { source: 'recovery', phase: 'subscription', reason, elapsedMs: 3487 },
+    });
+  });
+
+  it('keeps the channel denial when reading the error message throws', () => {
+    const errorCode = classifySyncErrorCode({
+      code: 'CHANNEL_NOT_ALLOWED',
+      get message() { throw new Error('private'); },
+    });
+    expect(buildSyncFailureDiagnostic({ phase: 'subscription', errorCode })).toMatchObject({
+      code: 'SYNC_CHANNEL_NOT_ALLOWED',
+      meta: { phase: 'subscription', reason: 'SYNC_CHANNEL_NOT_ALLOWED' },
+    });
+  });
+
+  it('keeps a missing task distinguishable from an unrecognized projection failure', () => {
+    const report = (message: string) => buildSyncFailureDiagnostic({
+      phase: 'projection', errorCode: classifySyncErrorCode(new Error(message)),
+    });
+    expect(report('[NOT_FOUND] Session private-id not found')).toMatchObject({
+      code: 'SYNC_FAILED', meta: { phase: 'projection', reason: 'SYNC_NOT_FOUND' },
+    });
+    expect(report('unexpected private detail')).toMatchObject({
+      code: 'SYNC_FAILED', meta: { phase: 'projection', reason: 'SYNC_FAILED' },
+    });
+  });
+
+  it('maps render and uncaught JS errors with numeric frames and closed-enum context without free text', () => {
+    const render = sanitized(buildJsErrorDiagnostic('render', {
+      name: 'RangeError',
+      component: 'session-messages',
+      reason: 'invalid_time_value',
+      source: 'ota:9a73f4be6e2a44a8a749e812c96a6770',
+      line1: 354941,
+      column1: 67,
+      line2: 12004,
+      column2: 18,
+      line3: 980,
+      column3: 4,
+    }));
     expect(render).toEqual({
       ts: 1,
       level: 'error',
       category: 'react-error',
       code: 'JS_RENDER_ERROR',
       message: 'render error',
+      stack: '#1 354941:67\n#2 12004:18\n#3 980:4',
+      meta: {
+        errorName: 'RangeError',
+        line: 354941,
+        column: 67,
+        component: 'session-messages',
+        reason: 'invalid_time_value',
+        source: 'ota:9a73f4be6e2a44a8a749e812c96a6770',
+        fatal: false,
+        handled: true,
+      },
+    });
+    const partial = sanitized(buildJsErrorDiagnostic('render', {
+      name: 'TypeError',
+      component: 'PrivateComponent /Users/alice',
+      reason: 'secret chat text',
+      source: 'https://evil.example/bundle.js',
+      line1: 10,
+      column1: 20,
+      line2: 3,
+    }));
+    expect(partial).toEqual({
+      ts: 1,
+      level: 'error',
+      category: 'react-error',
+      code: 'JS_RENDER_ERROR',
+      message: 'render error',
+      stack: '#1 10:20',
       meta: { errorName: 'TypeError', line: 10, column: 20, fatal: false, handled: true },
     });
     const uncaught = sanitized(buildJsErrorDiagnostic('uncaught', { name: 'Secret user@example.com' }));
@@ -231,6 +309,21 @@ describe('structured diagnostic events', () => {
   });
 });
 
+it('keeps peak work and live holder counts within the burst metadata budget', () => {
+  const sink = vi.fn();
+  setStructuredDiagnosticSink(sink);
+  const signal = {
+    code: 'JS_STALL_BURST' as const, durationMs: 2300, stallCount: 3, foregroundElapsedMs: 9000,
+    ...stallContext, storeRebuildMs: 140.4, storeNotifyMs: 0, homeBuildMs: 1030.7,
+  };
+  recordMobileHealth(signal, 0);
+  expect(queued(sink.mock.calls[0]![0])?.meta).toEqual({
+    appState: 'active', durationMs: 2300, stallCount: 3, foregroundElapsedMs: 9000,
+    heapMiBTotal: 1572, historyConsumerCount: 3, storeSubscriberCount: 24, mountedWebViewCount: 1,
+    storeRebuildMs: 140, storeNotifyMs: 0, homeBuildMs: 1031,
+  });
+});
+
 it('only sends bounded mobile health measurements through the existing structured sanitizer', () => {
   const sink = vi.fn();
   recordMobileHealth({ code: 'MOBILE_LINK_TIMEOUT', durationMs: 12000 }, 0);
@@ -286,11 +379,33 @@ it('keeps every experience signal field through the sanitizer', () => {
   })));
 });
 
+it('queues only controlled voice engine names and bounded measurements', () => {
+  const sink = vi.fn();
+  setStructuredDiagnosticSink(sink);
+  const fields = { action: 'empty_transcript', phase: 'recognition', durationMs: 4200 };
+  recordMobileHealth({ code: 'MOBILE_VOICE_RESULT_LOST', ...fields,
+    engine: 'litellm-qwen3-asr-flash-realtime', retryCount: 1, capturedAudioMs: 250 }, 0);
+  recordMobileHealth({ code: 'MOBILE_VOICE_INPUT_FAILED', ...fields,
+    engine: 'private', retryCount: -1, capturedAudioMs: Infinity }, 0);
+  expect(queued(sink.mock.calls[0][0])?.meta).toEqual({ ...fields, engine: 'qwen', retryCount: 1, capturedAudioMs: 250 });
+  expect(queued(sink.mock.calls[1][0])?.meta).toEqual({ ...fields, engine: 'unknown' });
+});
+
 it('replaces a free-form action or phase with a fixed label', () => {
   const sink = vi.fn();
   setStructuredDiagnosticSink(sink);
   recordMobileHealth({ code: 'MOBILE_VOICE_INPUT_FAILED', action: '明天去 /Users/alice', phase: 'alice@example.com', durationMs: 10 }, 0);
   expect(sanitized(sink.mock.calls[0]?.[0])?.meta).toEqual({ action: 'other', phase: 'other', durationMs: 10 });
+});
+
+it('keeps where a slow video start was waiting', () => {
+  const sink = vi.fn().mockReturnValue(true);
+  setStructuredDiagnosticSink(sink);
+  recordMobileHealth({ code: 'MOBILE_VIDEO_START_SLOW', durationMs: 10000, action: 'frame', phase: 'beyond' }, 0);
+  expect(sanitized(sink.mock.calls[0]?.[0])).toMatchObject({
+    code: 'MOBILE_VIDEO_START_SLOW',
+    meta: { appState: 'active', action: 'frame', phase: 'beyond', durationMs: 10000 },
+  });
 });
 
 it('tells the caller whether a health signal was accepted', () => {
@@ -356,15 +471,23 @@ it('builds schema-valid structured diagnostics for Android native crashes withou
 });
 
 it('builds schema-valid structured diagnostics for launch-window JS crashes', () => {
-  const uncaught = sanitized(
+  const uncaught = queued(
     buildLaunchJsCrashDiagnostic(
       {
         id: 'launch-js:1:uncaught:TypeError:1:42',
         timestampMs: 1_750_000_000_000,
         kind: 'uncaught',
         name: 'TypeError',
+        stage: 'launch',
+        component: 'session-messages',
+        reason: 'react_error_310',
+        source: 'ota:9a73f4be6e2a44a8a749e812c96a6770',
         line1: 1,
         column1: 42,
+        line2: 2,
+        column2: 84,
+        line3: 3,
+        column3: 126,
         autoReported: false,
       },
       1_750_000_005_000,
@@ -373,11 +496,50 @@ it('builds schema-valid structured diagnostics for launch-window JS crashes', ()
   expect(uncaught).toMatchObject({
     category: 'runtime-error',
     code: 'JS_LAUNCH_UNCAUGHT_ERROR',
+    stack: '#1 1:42\n#2 2:84\n#3 3:126',
     meta: {
       errorName: 'TypeError',
       line: 1,
       column: 42,
+      component: 'session-messages',
+      reason: 'react_error_310',
+      source: 'ota:9a73f4be6e2a44a8a749e812c96a6770',
       stage: 'launch',
+      fatal: true,
+      handled: false,
+      elapsedMs: 5_000,
+    },
+  });
+  expect(uncaught).not.toHaveProperty('route');
+  const runtimeRender = queued(
+    buildLaunchJsCrashDiagnostic(
+      {
+        id: 'launch-js:2:render:RangeError:1:88',
+        timestampMs: 1_750_000_000_000,
+        kind: 'render',
+        name: 'RangeError',
+        stage: 'runtime',
+        reason: 'invalid_time_value',
+        source: 'embedded',
+        line1: 1,
+        column1: 88,
+        autoReported: false,
+      },
+      1_750_000_005_000,
+    ),
+  );
+  expect(runtimeRender).toMatchObject({
+    category: 'react-error',
+    code: 'JS_RENDER_ERROR',
+    message: 'render error',
+    stack: '#1 1:88',
+    meta: {
+      errorName: 'RangeError',
+      line: 1,
+      column: 88,
+      reason: 'invalid_time_value',
+      source: 'embedded',
+      stage: 'runtime',
       fatal: true,
       handled: false,
       elapsedMs: 5_000,

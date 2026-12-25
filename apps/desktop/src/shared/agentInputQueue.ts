@@ -78,6 +78,8 @@ export interface AgentInputSerializedFile {
   annotated?: boolean;
   annotationRegions?: AnnotationRegion[];
   annotationCrop?: AnnotationRegion;
+  cacheUrlShared?: boolean;
+  stagedPathShared?: boolean;
 }
 
 export interface AgentInputMention {
@@ -319,6 +321,7 @@ export interface AgentInputQueuedMessage {
         displayText: string;
         senderSessionTitle?: string;
         replyUnavailable?: true;
+        groupReplyUnavailable?: true;
         dispatchReceipt?: { status?: 'done' | 'failed' | 'blocked' };
         senderBotId?: string;
         senderBotName?: string;
@@ -360,6 +363,12 @@ export type AgentInputRecovery =
 
 export function isAutomaticInputOriginKind(kind: unknown): boolean {
   return kind === 'scheduler' || kind === 'goal' || kind === 'orca' || kind === 'session';
+}
+
+export function shouldTouchInputActivity(item: AgentInputQueuedMessage, recordsUserSend: boolean): boolean {
+  if (item.autoResume || item.silent || item.origin?.kind === 'scheduler') return false;
+  return !recordsUserSend || isAutomaticInputOriginKind(item.origin?.kind)
+    || !!item.sourcePlugin || !!item.originalSyntheticTrigger || !!item.retrySourceClientId || !!item.supersedesUserClientId;
 }
 
 export function normalizeAgentInputClearBoundaryMs(value: unknown): number | null | undefined {
@@ -767,8 +776,8 @@ export function reconcileSessionRefsForText(
   deviceIdForSession?: (sessionId: string) => string | undefined,
 ): AgentInputSessionRef[] {
   const hints = new Map((previous ?? []).map((ref) => [ref.sessionId, ref.deviceId]));
-  const refs: AgentInputSessionRef[] = [];
-  const seen = new Set<string>();
+  const refs = new Map<string, AgentInputSessionRef>();
+  const explicitOnly = new Set<string>();
   for (const match of text.matchAll(new RegExp(SESSION_REF_LINK_RE.source, 'g'))) {
     let sessionId: string;
     try {
@@ -798,16 +807,19 @@ export function reconcileSessionRefsForText(
     }
     if (!messageClientId && isSharedTaskPeer(linkDeviceId)) continue;
     const key = `${sessionId}\u0000${messageClientId ?? ''}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
+    if (refs.has(key)) {
+      if (messageClientId || linkDeviceId || !explicitOnly.delete(key)) continue;
+    } else if (!messageClientId && linkDeviceId) {
+      explicitOnly.add(key);
+    }
     const deviceId = linkDeviceId ?? deviceIdForSession?.(sessionId) ?? hints.get(sessionId);
-    refs.push({
+    refs.set(key, {
       sessionId,
       ...(messageClientId ? { messageClientId } : {}),
       ...(deviceId ? { deviceId } : {}),
     });
   }
-  return refs;
+  return Array.from(refs.values());
 }
 
 export const ANNOTATED_IMAGE_NOTE =

@@ -58,6 +58,7 @@ export interface MessageRenderNormalizedMessage<
   label: string;
   body: string;
   secondaryBody?: string;
+  toolResultIsError?: boolean;
   createdAt: string;
   isStreaming?: boolean;
   toolSettled?: boolean;
@@ -1488,7 +1489,7 @@ function groupMessageWorkRuns<TMessage extends MessageRenderNormalizedMessage>(
   );
 }
 
-function isRunningAgentTaskItem<
+export function isRunningAgentTaskItem<
   TMessage extends MessageRenderNormalizedMessage,
 >(item: MessageRenderItem<TMessage>): boolean {
   if (item.type !== 'agent_task') return false;

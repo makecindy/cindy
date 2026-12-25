@@ -694,6 +694,34 @@ it.each([true, false])('invalidates the automation baseline after an explicit sa
   expect(h.apply).toHaveBeenCalledTimes(alreadyCurrent ? 0 : 1);
 });
 
+it('accepts an explicit save after remembering applied task effort without reporting a source switch', async () => {
+  const h = automationHarness();
+  let applied: string | undefined;
+  let scheduledModelBaseline: string | null = null;
+  const reportSwitch = vi.fn(async () => {});
+  const reconcile = createBotModelRouteReconciler({
+    ownerEpoch: () => 'owner',
+    read: async () => ({ ...h.state, acceptsTaskEffort: true, scheduledModelBaseline,
+      chain: [{ ...h.state.chain[0]!, modelGroup: 'group' }] }),
+    apply: h.apply,
+    applied: { get: async () => applied, set: async (_, key) => { applied = key; } },
+    onSelectionAccepted: h.onSelectionAccepted,
+    pickModelGroup: async () => ({
+      route: { agentKind: 'codex', model: 'luna', providerId: 'xd', effort: 'medium', fastMode: false },
+      commit: vi.fn(), reportSwitch,
+    }),
+  });
+  await reconcile('canonical');
+  h.state.current = { ...h.state.current, effort: 'high' };
+  await reconcile.rememberTaskEffort('canonical', 'high');
+  scheduledModelBaseline = h.baseline();
+  h.state.current = { ...h.state.current, model: 'temporary-model' };
+  await reconcile.profileChanged('canonical');
+  expect(h.onSelectionAccepted).toHaveBeenCalledExactlyOnceWith('canonical', scheduledModelBaseline);
+  expect(h.baseline()).toBeNull();
+  expect(reportSwitch).not.toHaveBeenCalled();
+});
+
 it('retains the baseline and retries an explicit save whose staging failed', async () => {
   const h = automationHarness();
   const baseline = h.baseline();

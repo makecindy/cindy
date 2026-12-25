@@ -1,5 +1,6 @@
+import { isUtf8 } from 'node:buffer';
 import { randomBytes } from 'node:crypto';
-import { promises as fs, type Stats, type Dirent } from 'node:fs';
+import { promises as fs, type BigIntStats, type Stats, type Dirent } from 'node:fs';
 import path from 'node:path';
 
 import { scopedLogger } from './logging.js';
@@ -467,18 +468,15 @@ export async function writeFile(
     throw new Error(`content too large (>${MAX_FILE_BYTES} bytes)`);
   }
 
-  const probeHandle = await fs.open(realAbs, 'r');
-  try {
-    const probe = Buffer.alloc(Math.min(st.size, 4096));
-    if (probe.length > 0) await probeHandle.read(probe, 0, probe.length, 0);
-    if (isBinaryProbe(probe, sub)) {
-      throw new Error(`binary file: ${relPath}`);
-    }
-  } finally {
-    await probeHandle.close();
+  const existing = await fs.readFile(realAbs);
+  if (isBinaryProbe(existing.subarray(0, 4096), sub)) {
+    throw new Error(`binary file: ${relPath}`);
+  }
+  if (!isUtf8(existing)) {
+    throw new Error(`FILE_NOT_UTF8: saving would corrupt non-UTF-8 file: ${relPath}`);
   }
 
-  await publishFileBytes(realAbs, buf, assertTarget);
+  await publishFileBytes(realAbs, buf, st, assertTarget);
   const after = await fs.stat(realAbs);
   return { size: after.size, mtimeMs: after.mtimeMs, resolvedPath };
 }
@@ -499,8 +497,12 @@ export async function writeFileBytes(workdir: string, relPath: string, bytes: Ui
   await assertCurrent();
   await fs.mkdir(path.dirname(abs), { recursive: true });
   await assertRealParentInsideWorkdir(workdir, abs);
+  const replaced = await fs.lstat(abs, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+    return undefined;
+  });
   await assertCurrent();
-  await publishFileBytes(abs, bytes, async () => {
+  await publishFileBytes(abs, bytes, replaced, async () => {
     await assertRealParentInsideWorkdir(workdir, abs);
     try {
       const stat = await fs.lstat(abs);
@@ -510,11 +512,26 @@ export async function writeFileBytes(workdir: string, relPath: string, bytes: Ui
   });
 }
 
-async function publishFileBytes(realAbs: string, buf: Uint8Array, beforePublish?: () => Promise<void>): Promise<void> {
+async function publishFileBytes(realAbs: string, buf: Uint8Array, replaced: Stats | BigIntStats | undefined,
+  beforePublish?: () => Promise<void>): Promise<void> {
+  const original = process.platform !== 'win32' && replaced?.isFile()
+    ? { mode: Number(replaced.mode) & 0o777, uid: Number(replaced.uid), gid: Number(replaced.gid) } : undefined;
+  const groupAndOthers = original ? (original.mode >> 3) & original.mode & 0o007 : 0;
+  const safeMode = original && ((original.mode & 0o700) | (groupAndOthers << 3) | groupAndOthers);
   const tmp = `${realAbs}.${randomBytes(6).toString('hex')}${XDT_TMP_SUFFIX}`;
-  const handle = await fs.open(tmp, 'wx');
+  const handle = await fs.open(tmp, 'wx', safeMode);
   try {
     try {
+      if (original && safeMode !== undefined) {
+        let staged = await handle.stat({ bigint: true });
+        if (Number(staged.uid) !== original.uid || Number(staged.gid) !== original.gid) {
+          await handle.chown(original.uid, original.gid)
+            .catch(() => handle.chown(Number(staged.uid), original.gid))
+            .catch(() => {});
+          staged = await handle.stat({ bigint: true });
+        }
+        await handle.chmod(Number(staged.gid) === original.gid ? original.mode : safeMode).catch(() => {});
+      }
       await handle.writeFile(buf);
       await handle.sync();
     } finally {
