@@ -182,7 +182,7 @@ describe('on-demand text preview', () => {
 
   it.each(['tr', 'az'])('preserves dotted-I context and the next-row hit position in %s', async (locale) => {
     const original = String.prototype.toLocaleLowerCase;
-    const lower = vi.spyOn(String.prototype, 'toLocaleLowerCase').mockImplementation(function (this: string, locales?: string | string[]) {
+    const lower = vi.spyOn(String.prototype, 'toLocaleLowerCase').mockImplementation(function (this: string, locales?: Intl.LocalesArgument) {
       return original.call(this, locales ?? locale);
     });
     try {
@@ -197,7 +197,7 @@ describe('on-demand text preview', () => {
 
   it('maps the next-row hit after Lithuanian dotted-I expansion', async () => {
     const original = String.prototype.toLocaleLowerCase;
-    const lower = vi.spyOn(String.prototype, 'toLocaleLowerCase').mockImplementation(function (this: string, locales?: string | string[]) {
+    const lower = vi.spyOn(String.prototype, 'toLocaleLowerCase').mockImplementation(function (this: string, locales?: Intl.LocalesArgument) {
       return original.call(this, locales ?? 'lt');
     });
     try {
