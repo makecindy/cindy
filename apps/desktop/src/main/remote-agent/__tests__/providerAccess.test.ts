@@ -493,3 +493,60 @@ describe.each([false, true])('remote model access, shared guest=%s', (guest) => 
     } finally { host.dispose(); }
   });
 });
+
+describe('resolveSharedProviderId quota-aware selection', () => {
+  const quotaError = (id: string) =>
+    Object.assign(new Error(`[REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED] ${id}`), {
+      code: 'REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED',
+    });
+
+  it.each([false, true])('skips exhausted unrelated and fallback providers during unpinned selection (runtimeAxes=%s)', (withAxes) => {
+    const views = [view('exhausted-other', ['haiku']), view('exhausted-opus', ['opus']), view('healthy-opus', ['opus'])];
+    const exhausted = new Set(['exhausted-other', 'exhausted-opus']);
+    const assertQuota = vi.fn((id: string) => {
+      if (exhausted.has(id)) throw quotaError(id);
+    });
+    const baseContext = {
+      ...(withAxes ? { runtimeAxes: { effort: null, fastMode: false } } : {}),
+      quotaAllows: (id: string) => !exhausted.has(id),
+      assertQuota,
+    };
+
+    expect(resolveSharedProviderId(views, () => true, 'claude-code', 'opus', null, baseContext)).toBe('healthy-opus');
+    expect(assertQuota).not.toHaveBeenCalled();
+
+    expect(resolveSharedProviderId(views, () => true, 'claude-code', 'sonnet', null, baseContext)).toBeNull();
+    expect(assertQuota).not.toHaveBeenCalled();
+
+    expect(() => resolveSharedProviderId(views, () => true, 'claude-code', 'haiku', null, baseContext))
+      .toThrow('REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED');
+    expect(assertQuota).toHaveBeenCalledExactlyOnceWith('exhausted-other');
+
+    assertQuota.mockClear();
+    expect(() => resolveSharedProviderId(views, () => true, 'claude-code', 'opus', 'exhausted-opus', baseContext))
+      .toThrow('REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED');
+    expect(assertQuota).toHaveBeenCalledExactlyOnceWith('exhausted-opus');
+
+    assertQuota.mockClear();
+    expect(resolveSharedProviderId(views, () => true, 'claude-code', 'opus', 'missing-provider', baseContext)).toBeNull();
+    expect(assertQuota).not.toHaveBeenCalled();
+  });
+
+  it('reports quota denial instead of falling back to a disabled model copy on another provider', () => {
+    const disabledCopy = {
+      ...view('disabled-opus', []),
+      models: {
+        'claude-code': [{ id: 'opus', name: 'opus', efforts: [], defaultEffort: null, disabled: true }],
+      },
+    } as unknown as ProviderView;
+    const views = [view('exhausted-opus', ['opus']), disabledCopy];
+    const assertQuota = vi.fn((id: string) => {
+      if (id === 'exhausted-opus') throw quotaError(id);
+    });
+    expect(() => resolveSharedProviderId(views, () => true, 'claude-code', 'opus', null, {
+      quotaAllows: (id) => id !== 'exhausted-opus',
+      assertQuota,
+    })).toThrow('REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED');
+    expect(assertQuota).toHaveBeenCalledExactlyOnceWith('exhausted-opus');
+  });
+});
