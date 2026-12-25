@@ -1826,6 +1826,79 @@ describe('Pi to Codex handoff text', () => {
     fromLabel: 'Pi', fromAgentKind: 'pi', toLabel: 'Codex', toAgentKind: 'codex', reason: 'agent-switch',
   } as const;
 
+  const powershellRecord = (content: string, toolUseId = 'palette', start = 1) => [
+    { ...msg('tool_use', { toolName: 'powershell', input: { command: 'palette check' } }, start), toolUseId },
+    { ...msg('tool_result', content, start + 1), toolUseId },
+  ];
+
+  it.each(['full', 'delta'] as const)('lists persisted PowerShell failures in the %s ledger', mode => {
+    const output = [
+      'suites\\ink.test.ts FAIL paint\\bl\u0000end.ts',
+      'FAIL: suites\\tone.spec.ts',
+      'case suites\\shade.test.test.ts',
+      'FAIL paint\\extra.ts',
+      'Command exited with code 7',
+    ].join('\r\n');
+    const { handoff, effectiveMode } = buildHandoff(
+      powershellRecord('<tool_use_error>' + output + '</tool_use_error>'),
+      { ...options, mode, targetContextWindow: 128_000, parkedContextTokens: 100 },
+    );
+    expect(effectiveMode).toBe(mode);
+    expect(handoff).not.toContain('\u0000');
+    expect(handoff.split('Failed attempts:\n')[1]?.split('\n\n')[0]).toBe(
+      '- paint\\blend.ts\n- suites\\tone.spec.ts\n- suites\\shade.test.test.ts',
+    );
+  });
+
+  it('skips standalone test and spec suffixes in failed PowerShell output', () => {
+    const output = 'kind .test.ts suites\\amber.test.ts\r\nkind .spec.ts suites\\dawn.spec.ts\r\nexit code 2';
+    const { handoff } = buildHandoff(powershellRecord('<tool_use_error>' + output + '</tool_use_error>'), options);
+    expect(handoff.split('Failed attempts:\n')[1]?.split('\n\n')[0]).toBe(
+      '- suites\\amber.test.ts\n- suites\\dawn.spec.ts',
+    );
+  });
+
+  it('keeps repeated PowerShell locations without copying error tags or excluded output', () => {
+    const path = 'paint\\glaze.ts';
+    const tagged = '<tool_use_error>FAIL ' + path + '</tool_use_error>';
+    const { handoff } = buildHandoff([
+      ...powershellRecord(tagged, 'first'),
+      ...powershellRecord(tagged, 'second', 3),
+      ...powershellRecord('example <tool_use_error>FAIL hidden\\demo.ts</tool_use_error>', 'example', 5),
+      ...powershellRecord('<tool_use_error>FAIL hidden\\partial.ts', 'partial', 7),
+      ...powershellRecord('FAIL hidden\\pass.ts\r\nexit code 0', 'success', 9),
+      msg('user', 'Another palette', 11),
+      ...powershellRecord('<tool_use_error>FAIL hidden\\closed.ts</tool_use_error>', 'refused', 12),
+      msg('error', { reason: 'provider-safety-refusal' }, 14),
+    ], { ...options, includeToolResults: false });
+    expect(handoff.split('Failed attempts:\n')[1]?.split('\n\n')[0]).toBe('- ' + path + '\n- ' + path);
+    expect(handoff).not.toMatch(/hidden|tool_use_error/);
+  });
+
+  it('leaves same-engine PowerShell recovery and other command tools unchanged', () => {
+    const tagged = '<tool_use_error>FAIL paint\\blend.ts</tool_use_error>';
+    const recovery = buildHandoff(powershellRecord(tagged), {
+      ...options, toLabel: 'Pi', toAgentKind: 'pi', reason: 'native-session-recovery',
+    });
+    const other = buildHandoff([
+      { ...msg('tool_use', { toolName: 'shell', input: { command: 'palette check' } }), toolUseId: 'other' },
+      { ...msg('tool_result', tagged, 1), toolUseId: 'other' },
+    ], options);
+    for (const { handoff } of [recovery, other]) {
+      expect(handoff).toContain('Commands (most recent):');
+      expect(handoff).not.toContain('Failed attempts:');
+    }
+  });
+
+  it('uses only retained PowerShell output when the persisted failure is capped', () => {
+    const output = '<tool_use_error>suites\\cl\u0000ay.spec.ts\r\n' + 'x'.repeat(512_000) + '\r\nFAIL paint\\lost.ts</tool_use_error>';
+    const capped = capToolResultTextForPersist(output);
+    expect(capped).toHaveLength(TOOL_RESULT_PERSIST_CONTENT_LIMIT);
+    const { handoff } = buildHandoff(powershellRecord(capped), { ...options, includeToolResults: false });
+    expect(handoff.split('Failed attempts:\n')[1]?.split('\n\n')[0]).toBe('- suites\\clay.spec.ts');
+    expect(handoff).not.toMatch(/lost|tool_use_error|tool result diagnostics|x{80}/);
+  });
+
   it('keeps intact characters and literal escapes in a complete replay', () => {
     const text = '🔊𠮷 \\ud83d';
     const result = buildHandoff([msg('assistant', text)], options);

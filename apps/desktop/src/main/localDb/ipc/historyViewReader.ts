@@ -25,6 +25,7 @@ export interface HistoryPageShape {
 }
 
 export interface HistoryPageOptions {
+  retryPending?: boolean;
   workLines?: boolean;
   onShape?: (shape: HistoryPageShape) => void;
   onLiveRows?: (ids: readonly string[]) => void;
@@ -635,7 +636,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
           return settled.page;
         }
       }
-      let shared = pendingPages.get(key);
+      let shared = before && options.retryPending ? undefined : pendingPages.get(key);
       if (!shared) {
         let shape: HistoryPageShape | undefined;
         let liveIds: readonly string[] = [];
@@ -646,7 +647,7 @@ export function createHistoryViewReader<T extends HistoryMessageSource>(deps: Hi
         }, revision).then(async (page) => {
           const liveIdSet = new Set(liveIds);
           const volatile = hasVolatileItem(page.items, deps.isVolatileItemId, liveIdSet);
-          if (!volatile && !deps.running(sessionId)) {
+          if (pendingPages.get(key) === promise && !volatile && !deps.running(sessionId)) {
             const bytes = Buffer.byteLength(JSON.stringify(page), 'utf8');
             if (bytes <= SETTLED_PAGE_MAX_BYTES) {
               settledPages.set(key, { page, shape, bytes, expiresAt: performance.now() + SETTLED_PAGE_TTL_MS });
