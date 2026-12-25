@@ -436,8 +436,14 @@ export class GoalController {
     const sessionId = input.sessionId;
     const objective = input.objective.trim();
     if (!objective) throw new GoalControllerInputError('objective must not be empty');
+    const deferredResume = this.deferredManualResumeContexts.get(sessionId);
+    const wasAwaitingUsageReset =
+      this.usageResumeTimers.has(sessionId) || deferredResume?.usageResetAt != null;
+    const resumeIsDeferred = this.deferredManualResumes.has(sessionId);
     this.cancelDeferredManualResume(sessionId);
     let entryBoundary = this.turns.get(sessionId);
+    const ownsEntryBoundary =
+      !entryBoundary || (resumeIsDeferred && entryBoundary === deferredResume?.boundary);
     const entrySession = this.deps.getSession(sessionId);
     const entryGeneration = entrySession?.getTurnGeneration?.();
     if (
@@ -551,6 +557,12 @@ export class GoalController {
           rejectionTakeover?.hadGoalTurn !== true &&
           !this.goalTurnsInFlight.has(sessionId)
         ) {
+          if (existing.status === 'usageLimited' && ownsEntryBoundary) {
+            this.turns.delete(sessionId);
+            if (wasAwaitingUsageReset && !this.usageResumeTimers.has(sessionId)) {
+              this.scheduleUsageResume(sessionId, existing.usageResetAt);
+            }
+          }
           throw new GoalControllerInputError('current conversation is still running; edit the goal after it becomes idle');
         }
       }
