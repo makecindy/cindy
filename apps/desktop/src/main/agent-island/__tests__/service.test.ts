@@ -1739,56 +1739,70 @@ describe('AgentIslandService native publishing', () => {
     }
   });
 
-  it('re-reads inbox facts after a snooze patch when an older read is already in flight for the same stamp', async () => {
-    vi.useFakeTimers();
-    const start = Date.parse('2026-01-01T00:00:00.000Z');
-    vi.setSystemTime(start);
-    try {
-      const { AgentIslandService } = await import('../service.js');
-      const activeFacts = {
-        status: 'active', kind: 'task' as const,
-        userSendAt: new Date(start).toISOString(), lastActivityAt: new Date(start).toISOString(),
-      };
-      const snoozedFacts = {
-        ...activeFacts,
-        snoozedUntil: new Date(start + 3_600_000).toISOString(), snoozedAt: new Date(start + 1000).toISOString(),
-      };
-      const staleRead = Promise.withResolvers<typeof activeFacts>();
-      const freshRead = Promise.withResolvers<typeof activeFacts>();
-      mocks.readSessionInboxFacts
-        .mockResolvedValueOnce(activeFacts)
-        .mockReturnValueOnce(staleRead.promise)
-        .mockReturnValueOnce(freshRead.promise);
-      const service = new AgentIslandService({
-        getMainWindow: () => null,
-        nativeHost: { failed: false, headless: true, publish: () => true, suspend: () => undefined },
-      });
-      service.setEnabled(false);
-      const meta = { sessionId: 'stale-read', agentKind: 'codex' as const };
-      service.handleUserPrompt(meta, 'run tests');
-      service.handleAgentEvent(meta, textEvent('Tests pass.', true));
-      service.handleAgentEvent(meta, doneEvent());
-      expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 1 });
-      await vi.advanceTimersByTimeAsync(0);
-      expect(mocks.readSessionInboxFacts).toHaveBeenCalledTimes(1);
+  it.each(['stale-resolves-first', 'fresh-resolves-first', 'stale-rejects-first'] as const)(
+    're-reads inbox facts after a snooze patch when an older read is already in flight for the same stamp (%s)',
+    async (order) => {
+      vi.useFakeTimers();
+      const start = Date.parse('2026-01-01T00:00:00.000Z');
+      vi.setSystemTime(start);
+      try {
+        const { AgentIslandService } = await import('../service.js');
+        const activeFacts = {
+          status: 'active', kind: 'task' as const,
+          userSendAt: new Date(start).toISOString(), lastActivityAt: new Date(start).toISOString(),
+        };
+        const snoozedFacts = {
+          ...activeFacts,
+          snoozedUntil: new Date(start + 3_600_000).toISOString(), snoozedAt: new Date(start + 1000).toISOString(),
+        };
+        const staleRead = Promise.withResolvers<typeof activeFacts>();
+        const freshRead = Promise.withResolvers<typeof activeFacts>();
+        mocks.readSessionInboxFacts
+          .mockResolvedValueOnce(activeFacts)
+          .mockReturnValueOnce(staleRead.promise)
+          .mockReturnValueOnce(freshRead.promise);
+        const service = new AgentIslandService({
+          getMainWindow: () => null,
+          nativeHost: { failed: false, headless: true, publish: () => true, suspend: () => undefined },
+        });
+        service.setEnabled(false);
+        const meta = { sessionId: 'stale-read', agentKind: 'codex' as const };
+        service.handleUserPrompt(meta, 'run tests');
+        service.handleAgentEvent(meta, textEvent('Tests pass.', true));
+        service.handleAgentEvent(meta, doneEvent());
+        expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 1 });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(mocks.readSessionInboxFacts).toHaveBeenCalledTimes(1);
 
-      vi.setSystemTime(start + 1000);
-      service.handleAgentEvent(meta, textEvent('More output.', true));
-      expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 1 });
-      expect(mocks.readSessionInboxFacts).toHaveBeenCalledTimes(2);
+        vi.setSystemTime(start + 1000);
+        service.handleAgentEvent(meta, textEvent('More output.', true));
+        expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 1 });
+        expect(mocks.readSessionInboxFacts).toHaveBeenCalledTimes(2);
 
-      service.handleSessionInboxFactsChanged(meta.sessionId);
-      expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 1 });
-      expect(mocks.readSessionInboxFacts).toHaveBeenCalledTimes(3);
-      freshRead.resolve(snoozedFacts);
-      await vi.advanceTimersByTimeAsync(0);
-      staleRead.resolve(activeFacts);
-      await vi.advanceTimersByTimeAsync(0);
-      expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 0, selected: null });
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+        const overview = vi.fn(() => { service.getForegroundTaskActivity(); });
+        service.subscribeTaskOverview(overview);
+        service.handleSessionInboxFactsChanged(meta.sessionId);
+        expect(overview).toHaveBeenCalled();
+        expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 1 });
+        expect(mocks.readSessionInboxFacts).toHaveBeenCalledTimes(3);
+        if (order === 'fresh-resolves-first') {
+          freshRead.resolve(snoozedFacts);
+          await vi.advanceTimersByTimeAsync(0);
+          staleRead.resolve(activeFacts);
+          await vi.advanceTimersByTimeAsync(0);
+        } else {
+          if (order === 'stale-rejects-first') staleRead.reject(new Error('locked'));
+          else staleRead.resolve(activeFacts);
+          await vi.advanceTimersByTimeAsync(0);
+          freshRead.resolve(snoozedFacts);
+          await vi.advanceTimersByTimeAsync(0);
+        }
+        expect(service.getForegroundTaskActivity()).toMatchObject({ unreadCount: 0, selected: null });
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('re-reads cached phone-share facts when a completed task gains its first automatic run', async () => {
     vi.useFakeTimers();

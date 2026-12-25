@@ -434,7 +434,8 @@ export class AgentIslandService {
   private readonly metadataCache = new Map<string, AgentIslandCachedMetadata>();
   private readonly metadataLoading = new Set<string>();
   private readonly inboxFacts = new Map<string, { stamp: string; facts: SessionInboxFacts | null }>();
-  private readonly inboxFactsLoading = new Map<string, string>();
+  private readonly inboxFactsLoading = new Map<string, { stamp: string; token: number }>();
+  private inboxFactsReadSeq = 0;
   private inboxWakeTimer: ReturnType<typeof setTimeout> | undefined;
   private sidebarVisibility: {
     hiddenSessionIds: Set<string>;
@@ -2403,18 +2404,19 @@ export class AgentIslandService {
       const stamp = row.phase === 'running' ? 'running' : `${row.phase}:${row.lastActivityAt}`;
       const cached = this.inboxFacts.get(row.sessionId);
       if (cached?.facts) wakeAt = Math.min(wakeAt, taskInboxWakeAt(cached.facts, cached.facts.autoRuns, now));
-      if (cached?.stamp === stamp || this.inboxFactsLoading.get(row.sessionId) === stamp) continue;
-      this.inboxFactsLoading.set(row.sessionId, stamp);
+      if (cached?.stamp === stamp || this.inboxFactsLoading.get(row.sessionId)?.stamp === stamp) continue;
+      const token = ++this.inboxFactsReadSeq;
+      this.inboxFactsLoading.set(row.sessionId, { stamp, token });
       void readSessionInboxFacts(row.sessionId)
         .then((facts) => {
-          if (this.inboxFactsLoading.get(row.sessionId) !== stamp) return;
+          if (this.inboxFactsLoading.get(row.sessionId)?.token !== token) return;
           this.inboxFactsLoading.delete(row.sessionId);
           const previous = this.inboxFacts.get(row.sessionId);
           this.inboxFacts.set(row.sessionId, { stamp, facts });
           if (JSON.stringify(previous?.facts ?? null) !== JSON.stringify(facts)) this.notifyTaskOverview();
         })
         .catch((err) => {
-          if (this.inboxFactsLoading.get(row.sessionId) === stamp) this.inboxFactsLoading.delete(row.sessionId);
+          if (this.inboxFactsLoading.get(row.sessionId)?.token === token) this.inboxFactsLoading.delete(row.sessionId);
           log.warn('session inbox facts load failed', {
             sessionId: row.sessionId,
             error: err instanceof Error ? err.message : String(err),
