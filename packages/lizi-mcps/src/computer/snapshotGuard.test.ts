@@ -899,6 +899,59 @@ describe('password fields', () => {
     }
   });
 
+  it('keeps unindexed password protection on a carried snapshot when focus is not reported', async () => {
+    let reads = 0;
+    const dispatch = vi.fn(async (name: string) => {
+      if (name === 'get_window_state') {
+        reads += 1;
+        return reads === 1
+          ? {
+              snapshot_id: 's1',
+              elements: [
+                { role: 'Edit', is_password: true },
+                { element_index: 1, element_token: 's1:1', role: 'Edit', frame: { x: 10, y: 20, w: 100, h: 20 } },
+              ],
+            }
+          : { snapshot_id: 's2', since: 's1', since_status: 'no_change', tree_diff: 'no change since s1' };
+      }
+      return { effect: 'unverifiable' };
+    });
+    const h = await makeHarness({ getStatus: vi.fn(), callTool: dispatch }, { sessionId: 'secure-carried' });
+    const target = { pid: 1, window_id: 2 };
+    try {
+      await h.call('get_window_state', target);
+      const action = await h.call('click', { ...target, x: 5, y: 5 });
+      expect(action.postcheck).toMatchObject({ reusable_snapshot: true });
+      expect(await h.call('type_text', { ...target, text: 'sample' })).toMatchObject({ ok: false, errorCode: 'SECURE_FIELD' });
+      expect(dispatch.mock.calls.map(([name]) => name)).toEqual(['get_window_state', 'click', 'get_window_state']);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('refuses unindexed text without window_id while an observed window for the pid has a password field with unknown focus', async () => {
+    let reads = 0;
+    const dispatch = vi.fn(async (name: string) => {
+      if (name !== 'get_window_state') return { effect: 'confirmed' };
+      reads += 1;
+      return {
+        elements: reads === 1
+          ? [{ role: 'Edit', is_password: true }, { element_index: 1, role: 'Edit' }]
+          : [{ role: 'Edit', is_password: true, is_focused: false }, { element_index: 1, role: 'Edit', is_focused: true }],
+      };
+    });
+    const h = await makeHarness({ getStatus: vi.fn(), callTool: dispatch }, { sessionId: 'secure-omitted-window' });
+    try {
+      await h.call('get_window_state', { pid: 1, window_id: 2 });
+      expect(await h.call('type_text', { pid: 1, text: 'sample' })).toMatchObject({ ok: false, errorCode: 'SECURE_FIELD' });
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      await h.call('get_window_state', { pid: 1, window_id: 2 });
+      expect(await h.call('type_text', { pid: 1, text: 'sample' })).toMatchObject({ ok: true });
+    } finally {
+      await h.cleanup();
+    }
+  });
+
   it('fails closed when the secure-target probe throws and checks AX secure roles and printable press_key', async () => {
     const dispatch = vi.fn(async (name: string) => name === 'get_window_state'
       ? {

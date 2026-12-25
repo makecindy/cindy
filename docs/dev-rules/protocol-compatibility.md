@@ -8,6 +8,12 @@
 - **自建中转同步维护（硬性要求）**：任何影响 `packages/device-link-relay` 的改动须在同一次改动完成适配并运行 `pnpm --filter @cindy/device-link-relay run interop`。
 - **绑定飞书对话的自动化**：官方通道发送前复核用户授权、计划定义和当前对话。文字沿用 `im.send_message`；双方都声明 `feishu-cards-v1` 和 `feishu-bound-card-v1` 时才用 `feishu.create_bound_card` 新建卡片。外层请求标识关联本次调用，内层 `bound:<UUID>` 随同一张卡及其提交保存，结果未知时按原标识重放。旧服务端仍可接收文字。运行记录分别显示文字和卡片结果，静默结束记为“静默，未发送”。个人飞书仍由原转发器发送文字、失败原因和附件，定时卡片沿用同一目标，无需另行确认。
 
+## 伙伴会话活动通知
+
+`maker:remote-resources:changed` 可附带 `activity`。桌面端仅在单个伙伴主会话新增消息时发送 `{ kind: 'message', sessionId }`，仅更新已读位置时发送 `{ kind: 'read-position' }`。与其他变更合并时省略该字段。旧手机忽略新字段，旧电脑与仅发集合通知的 Host 沿用通用失效流程。中转无需升级。
+
+手机仅对单个匹配的 `teammates/bot` 主会话保留已经核验的停止能力，消息还须匹配当前会话 ID。活动通知不能证明绑定有效，发送与已读仍等刷新完成。其他变更立即使原核验失效，即使同一批次已排定刷新也要处理。
+
 ## 远程桌面文件传输
 
 仅在被控端声明 `desktopFiles: true` 且获得完整桌面控制权后使用[文件清单、分块与取消协议](protocol-compatibility/remote-desktop-files.md)。旧端继续原有图文剪贴板流程。
@@ -87,6 +93,12 @@ try {
 - 只接受同账号控制端。来源须开启远程调用并通过远程模型范围，否则返回 `REMOTE_AGENT_PROVIDER_NOT_ALLOWED`；分享来宾和供应商组任务返回 `REMOTE_AGENT_UNSUPPORTED`。Host 仍不声明 `guestRelay`、`directGuestExecution`、`runtimeSelectionReceipt` 和 `nativeHistoryTransfer`。
 - 同账号控制端不变，照旧直接发起 `open`：旧 Host 仍以 `REMOTE_AGENT_UNSUPPORTED` 拒绝，新 Host 正常启动。
 
+## 云机保留数据重装后的模型来源
+
+- 同账号电脑上的普通本地任务保留原模型、供应商和引擎。若旧设备已不可达，桌面端可用机主的 `GET /personal/cloud-computer/requests` 回执判断模型所在云机是否已更换设备。可选的 `modelSourceHashes` 最多包含同一备份链上 16 个旧设备的 SHA-256 摘要（UTF-8 的 `cindy/cloud-model-route/v1`、一个零字节、设备 ID，结果用小写十六进制）。旧服务端缺少此字段时仍使用原路径。
+- 新增仅本机可信界面可用的只读通道 `device-link:cloud-computer-restored-model`。传入原设备 ID，主进程在本地匹配唯一已绑定的新设备，返回 `{ deviceId: string | null }`。不改变列表通道。旧客户端无需调用，旧 Host 不支持时沿用原路径。发送前的模型检查和实际启动分别复核。原设备 ID 不随查询上传，摘要不传给界面。设备名、地区、在线状态均不能单独证明继承关系。
+- 新设备要在线、有当前控制权限并实时提供原模型。先将设备变更、旧原生会话编号清空和上下文交接记录写入同一事务，随后用任务自己的可用历史在新设备上建立新会话。沿用现有上下文预算，不重发已经提交的指令。换号不迁移授权，跨账号分享、模型组、固定原生历史、远程运行中的任务不走此路径。
+
 ## 远程任务的替身目录名
 
 - `maker:remote-agent:v1` 的 `open` 载荷追加可选 `acceptsWorkspaceNames: true`，由项目所在电脑声明。执行端只对带此声明的全新原生会话使用新目录名，并按原生会话编号记录；旧执行端忽略该字段，旧控制端不发送，两种组合都沿用 24 层 `p`。
@@ -124,6 +136,17 @@ try {
 `userMessage` 是必填纯文本。宿主清除控制字符和敏感内容后保留最多 300 个 Unicode 字符，清洗后为空时仍按旧规则处理错误。`userMessages` 可提供最多 16 条相同长度上限的翻译，键用语言标签，忽略无效项。显示端按自己的界面语言选择完整标签或基础语言，最后回退到 `userMessage`。首版唯一支持的 `action` 为 `open-plugin-settings`，插件有设置页且任务允许打开本机设置时才提供入口。未知动作被忽略。IM 展示同一提示，无自动重试或账号切换。
 
 任务错误照旧携带回退 `message`，新增 `reason: "acp-action-required"` 和可选 `actionRequired: { userMessages?, action? }`。原任务事件、消息内容和输入投影均可传递该对象，旧客户端可忽略它并使用 `message`。不新增通道或能力位，中转继续透传现有载荷。宿主日志只记录分类、已识别动作和是否提供翻译。
+
+## 远程桌面跨设备会话管控与独立锁屏
+
+- `RemoteDesktopCapabilities` 追加可选能力位 `sessionControl?: boolean` 与 `standaloneLock?: boolean`；`REMOTE_DESKTOP_CHANNEL` 追加同账号请求 `op: "sessions"`（标记为 background 调用，不抢占前台队列）、`op: "forceStop"`（可选 `peerDeviceId` 与 `lockScreen?: boolean`）及 `op: "lockScreen"`。
+- `sessions` 返回 `{ sessions: RemoteDesktopActiveSession[] }`，按 `(peerDeviceId, kind)` 聚合当前活跃桌面/交接/屏幕观察会话，不暴露租约密钥、窗口标题或屏幕内容。`forceStop` 终止匹配租约并标记为强制停止（避免被踢端静默重连），开启 `lockScreen: true` 时在终止后立即锁屏（无活跃会话时亦可执行锁屏）；`lockScreen` 在无活跃租约时直接锁定被控端系统屏幕。
+- 滚动兼容：新版控制端向未实现的旧被控端发送 `sessions` / `forceStop` / `lockScreen` 收到 `INVALID_REQUEST` / `INVALID_LEASE`（旧版解析器对未知无租约 op 先校验 `lease` 而返回 `INVALID_LEASE`）/ `CHANNEL_NOT_ALLOWED` / `DESKTOP_LOCK_UNAVAILABLE` 时，按设备与版本缓存降级状态并静默隐藏或置灰跨设备管控入口、提示升级，不再重复探测，不影响原有远程桌面连接；桌面端在启用 Standby 守护进程时同时汇合本机与守护进程会话，并兼容不识别新 op 的旧版守护进程。无新增中转帧、服务端接口或数据库迁移。
+
+## 远程电源控制扩展（关机与动作能力协商）
+
+- `WOL_WAKE_CHANNEL`（`device-link:wol:wake:v1`）的 `op: "power"` 将动作集合从 `sleep | restart` 扩展为 `sleep | restart | shutdown`，沿用同账号授权及本机「允许远程电源控制」显式开关。
+- `profile` 与 `probe` 响应追加可选字段 `supportedPowerActions?: ('sleep' | 'restart' | 'shutdown')[]`。新版控制端在 `remotePowerEnabled === true` 且未收到 `supportedPowerActions` 时按旧端回退为 `['sleep', 'restart']`，不展示关机入口；旧控制端忽略新增字段，继续按原有 `remotePowerEnabled` 逻辑工作。不新增中转帧或数据库迁移。
 
 ## 企业与个人媒体模型
 
@@ -236,6 +259,8 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 
 - `provider-share:insights:v1` 的 `quota.accounts[].windows[]` 追加可选 append-only 字段 `models?: string[]`（最多 200 项、每项 1–256 字符、去重清洗；缺省表示不限模型，空数组表示不匹配任何模型），供多配额池插件引擎（如 Antigravity）在跨账号分享时保留各窗口所属模型 ID。
 - 旧接收端的 Zod 校验（非 `.strict()`）自动忽略未知字段，正常解析其余额度；新接收端智能路由优先按显式 `models` 匹配，不以窗口的周期分类决定模型范围；缺省时仍按整账号限额，仅对已知 Antigravity 的旧版模型分组标签（`labelHasModelScope` / `scopedLabelAppliesToModel`）隔离模型池，避免单一子池耗尽误判其他模型池为 `limited`。不新增通道或往返，自建中转按原通道透传。
+- Claude / OpenAI 分享额度的 `quota.accounts[]` 追加可选 `capacityTier?: string`（`[a-z0-9-]`，1–32 字符），值为 `normalizeCapacityPlanTier` 的档位键（如 `max-5x`、`team`、`pro-lite`），只用于合并余量时的容量加权；仅在原额度阅读授权下发送，不附带套餐原文、账号标识或身份。供应组成员电脑经 `quota-account` 返回的同名字段按同一格式校验后透传。旧接收端忽略字段；旧分享端缺省或格式不符时，新接收端按同供应商账号的容量估算，不影响额度展示。
+- 同账号手机的被动选路预览（`model-groups:resolve`，`passiveQuota: true`）返回的 `sharedQuotaAccounts` 由仅含 OpenAI 分享扩展为同时包含 Claude 分享，并追加同名 `capacityTier`。旧手机忽略档位，按已有匿名账号窗口汇总；新手机连接旧电脑收不到 Claude 分享的账号时，沿用原代表读数。
 - Antigravity 好友分享额度的 `quota.accounts[]` 追加可选 `routing: { models: string[], coolingScopes: Record<string, number> }`，仅在原额度阅读授权下发送。模型限于同次已披露额度窗口的模型 ID（最多 200 项），并经宿主账号准入及模型目录校验；冷却只保留账号级及这些模型对应的作用域和截止时刻（最多 64 项）。不附带账号标识、身份或错误详情。旧接收端忽略字段并保留额度展示；新接收端在任一可读账号缺失或无法解析该信息、或仍含旧版仅标签分池窗时，沿用原代表账号选路。默认模型及没有目标模型额度证据时仍沿用原处理。无需新通道、往返或存量插件迁移。
 
 ## Lead 所在电脑的独立 Worker 对话目录
@@ -387,6 +412,7 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 ## 手机端原子新建任务与快速入队回执
 
 - 新增同账号 Device Link 交互通道 `maker:session:create-and-enqueue`（`CREATE_SESSION_AND_ENQUEUE_CHANNEL`），沿用 `maker:create-session` 同等的 `workingDir` 路径守卫与 SSH 目录解析；Desktop 与 Node Host 共用零 Electron 核心 `sessionCreateAndEnqueueCore.ts`，按 `(id, firstMessage.clientId)` 幂等在电脑本地一次完成会话检查、模型组解析、供应商登录态校验、worktree 异步准备（`handoffProvisioningHolder` 后台建库与落盘不阻塞回包）、建库与首条消息持久化入队，并返回 `{ status: 'accepted' | 'archived' | 'deleted', sessionId, workDir, agentKind, session, projection }`。
+- 回执里 `session` 的时间字段与 `local-db:sessions:get` 一样是 ISO 字符串，不得直接返回数据库行。旧电脑端在立即启动运行时和重试命中已有任务时会返回数据库行：没有 `createdAt` / `updatedAt`，`userSendAt` 等是毫秒数。手机端写入列表前用 `withIsoSessionTimes` 转换，缺失的时间沿用本地乐观行；旧手机端连新电脑端时直接收到 ISO 时间。
 - 旧被控端对该通道返回 `CHANNEL_NOT_ALLOWED` / `UNKNOWN_CHANNEL` / `UNSUPPORTED_CAPABILITY` 时，手机端按 `(deviceId, connectionEpoch)` 记录不支持并立即回退至既有分步新建流程，无感知降级；旧控制端不调用该通道，行为不变。
 - 既有通道 `maker:input:enqueue` 在远控调用路径追加可选返回字段 `inputDeliveryVersion: 1` 与 `accepted: true`（仅增量扩展，旧控制端忽略未知字段）；对带 `durableDelivery: true` 的远控入队，电脑端在幂等落库后立即返回回执，将远端 OSS 附件二次物化、auto-title 资格预检与 Agent 唤醒后移至异步阶段。无 relay 帧变更或数据库迁移。
 
@@ -436,7 +462,9 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 
 iOS 消息内播放可在 `mediaStart: 'video'` 时请求 `playbackPreview`，值为 `mobile` 或 `compact`。仅同账号、非共享、非兼容转码的 MP4 可用。Mac 对 4–128 MiB、3–150 秒且原码率较高的片段按需生成预览。用授权句柄复制，在私有临时目录里转换，结束时清理。转换失败、预览过大、繁忙或不支持时返回原画。桌面仅在实际返回预览时回传档位，使用独立的版本和长度。缓存按账号、对端、授权代次、源版本和档位隔离，限制为四项、每项 16 MiB，空闲十分钟过期。原画按钮与下载重新请求原文件。
 
-只有收到预览标记的播放流才在后续分块附上相同档位。每次都重新校验权限与文件。若缓存过期、换代或返回档位不同，不得将原片字节拼到预览中。预览播放报错时可重新打开原画。中继按近期四个连续完整块的有效速度选择下一段视频的档位。无样本时往返至少 200 ms 才请求预览，直连及未知路径保留原画。换网和退出账号时清除样本。
+只有收到预览标记的播放流才在后续分块附上相同档位。每次都重新校验权限与文件。若缓存过期、换代或返回档位不同，不得将原片字节拼到预览中。预览播放报错时可重新打开原画。中继按近期四个连续完整块的有效速度选择下一段视频的档位。无样本时往返至少 200 ms 才请求预览，直连及未知路径先播原画。换网和退出账号时清除样本。
+
+iOS 消息内和全屏播放的开头按近 1.5 秒与全程中较快的速度估算剩余下载时间。已连续收到至少 2 秒内容，且留 15% 余量仍能在播完前下完，就短暂取消系统等待并开播。全屏仅在用户点过播放后生效。开头 2.5 秒后若估计原画等待明显长于电脑转换时间，手机在后台用同一 `mediaStart: 'video'` 请求附带 `playbackPreview`，不区分直连和中继，每个原画流最多一次。原画照常下载。预览就绪时仍未开播且估计还要等 8 秒以上才切换，否则关闭预览流。用户选过原画后不再自动切换。此行为只在手机端决定，不增加字段，旧电脑或不支持转换的电脑返回原画时忽略。
 
 视频首块验证通过后，后续读在同一通道、相同准备标志之上使用 `playbackRange: { start, end, version }`（闭区间，每次最多 256 KiB）。每次重新授权和检查文件版本，响应的 `size` 是完整文件大小，`playbackOffset` 是此次起点。缺失能力且版本一致时切回旧分块，版本、大小、偏移或内容长度不匹配时终止。视频分块沿用文件并发限额且不重放缓存结果。仅同账号手机主动标记的中继当前块走普通通道，预读继续走后台。手机保留最近验证的最多十二块和首段，复用最多两个已经发出的短试读。关闭播放时释放。
 

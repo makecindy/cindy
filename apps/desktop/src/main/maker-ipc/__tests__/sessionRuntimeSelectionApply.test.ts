@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { openAcpSession, PiByomRouteAbsentError, type AcpLineTransport } from '@cindy/maker-core';
 import { createXdtHelperMcpServer } from '@cindy/mcps';
-import { BUNDLED_CATALOG, type Catalog, type CatalogModel } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, type Catalog, type CatalogModel, type ProviderView } from '@cindy/model-providers';
 import { customProviders } from '../../localDb/schema.js';
 import { ColdPiRehydrationError } from '../coldPiRehydrationFailure.js';
 import { createContextOverflowRollover } from '../contextOverflowRollover.js';
-import { forgetSessionLastLiveUsage, rememberSessionLastLiveUsage } from '../sessionLastLiveUsage.js';
+import { _resetSessionLastLiveUsageForTests, forgetSessionLastLiveUsage, rememberSessionLastLiveUsage } from '../sessionLastLiveUsage.js';
 import {
   getActiveCatalog, getActiveCatalogWithCodexModels, setActiveCatalog, setDiscoveredCodexModels,
 } from '../../maker-host/active-catalog.js';
@@ -23,7 +23,9 @@ import { createSharedTaskSettingGuard } from '../sharedTaskSetting.js';
 import {
   clearSessionRuntimeControlState,
   getPendingSessionRuntimeMutation,
+  getSessionRuntimeControlSnapshot,
 } from '../sessionRuntimeControl.js';
+import { createSessionRuntimeFallback, type FallbackRouteProfile } from '../sessionRuntimeFallback.js';
 import { createPendingSessionRuntimeControlSettlement } from '../pendingSessionRuntimeControlSettlement.js';
 import { createKeepSessionTaskChoice, createSessionControlRuntimeWriter } from '../sessionControlRuntimeWriter.js';
 import {
@@ -31,6 +33,7 @@ import {
   createSelectSameAgentModel,
 } from '../sessionRuntimeSelectionLanding.js';
 import { createHandleSetModel, type SessionRuntimeSelectionPorts } from '../sessionRuntimeSelectionApply.js';
+import type { ModelWindowSwitchPreparationResult } from '../contextOverflowRollover.js';
 import { testModelChoiceStore } from './helpers/modelChoiceStore.js';
 import { createInputEnqueueHarness } from './inputEnqueueHarness.js';
 import { AgentInputCoordinator } from '../agent-input-coordinator.desktop.js';
@@ -50,8 +53,11 @@ const current = 'chatgpt/gpt-current-window-fixture';
 afterEach(() => {
   clearCurrentDbClient();
   clearSessionProvider('pi-pool-window');
+  clearSessionProvider('deleted-custom-session');
   clearSessionRuntimeControlState('pi-pool-window');
   clearSessionRuntimeControlState('acp-busy-session');
+  clearSessionRuntimeControlState('deleted-custom-session');
+  _resetSessionLastLiveUsageForTests();
   setDiscoveredCodexModels([]);
   setActiveCatalog(BUNDLED_CATALOG);
   limits.target = 272_000;
@@ -83,7 +89,7 @@ function pooledCatalog(): Catalog {
 async function selectPoolModel(
   action: 'hot' | 'rebuild',
   origin: 'owner' | 'local' = 'owner',
-  options: { cold?: boolean; finalWindow?: number } = {},
+  options: { cold?: boolean; finalWindow?: number; switchBoundary?: object; sessionBudget?: number } = {},
 ) {
   const catalog = pooledCatalog();
   const id = 'pi-pool-window';
@@ -101,7 +107,7 @@ async function selectPoolModel(
   };
   let active = options.cold ? undefined : live;
   const rehydrate = vi.fn(async () => { active = live; });
-  const prepareModelWindowSwitch = vi.fn(async () => 'not-needed' as const);
+  const prepareModelWindowSwitch = vi.fn(async (): Promise<ModelWindowSwitchPreparationResult> => 'not-needed');
   const log = { info: vi.fn(), warn: vi.fn(), debug: vi.fn() };
   const budget = createSessionContextBudget({
     resolveContextProviderId: createModelContextProviderResolver({
@@ -130,7 +136,7 @@ async function selectPoolModel(
     captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
     getSessionDbAgentKind: () => row.agentKind, isSessionInTurn: () => false,
     getCodexProxyAuthInjectionState: () => null,
-    readStoredSessionContextWindowBudget: async () => null,
+    readStoredSessionContextWindowBudget: async () => options.sessionBudget ?? null,
     resolveConfiguredContextWindow: resolveWindow,
     getDesktopProviderService: () => ({ listProviders: async () => catalog.providers }),
     localModelWindowSwitchErrorCode: (code: string) => isDeviceLinkInvoke() ? 'PRECONDITION_FAILED' : code,
@@ -143,7 +149,10 @@ async function selectPoolModel(
     broadcastSessionRuntimeProjection: vi.fn(async () => {}),
     reconcileBotModelRoute: { acceptTaskChoice: vi.fn(async () => {}) },
   } as unknown as SessionRuntimeSelectionPorts));
-  setCurrentDbClient({ drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [row] }) }) }) } } as never, 'fixture-owner');
+  setCurrentDbClient({ drizzle: { select: () => ({ from: () => ({ where: () => ({
+    limit: async () => [row],
+    orderBy: () => ({ limit: async () => options.switchBoundary ? [options.switchBoundary] : [] }),
+  }) }) }) } } as never, 'fixture-owner');
   setSessionProvider(id, 'openai');
   return { select, pendingSwitches, needsSubscriptionAccountHandoff, requiresCodexThreadHostTransfer, getSession: () => active,
     catalog, row, live, log, resolveWindow, closeSession, rehydrate, prepareModelWindowSwitch, choices,
@@ -154,6 +163,47 @@ async function selectPoolModel(
     apply: () => select(id, target, 'openai', undefined, undefined,
       { source: 'user', applyingUserSelectionOnSend: true,
         ...(origin === 'owner' ? { deviceLinkModelSelectionOrigin: origin } : {}) }) };
+}
+
+function automaticFallbackHarness(
+  fixture: Awaited<ReturnType<typeof selectPoolModel>>,
+  candidate: FallbackRouteProfile,
+) {
+  const applySessionRuntimeSelection = vi.fn(async (
+    sessionId: string,
+    model: string,
+    providerId: string | null | undefined,
+    selection: { effort: string | null; fastMode: boolean | 'ultrafast' },
+    options: Parameters<typeof fixture.select>[5],
+  ) => fixture.select(sessionId, model, providerId, undefined, selection as never, options));
+  const readBotFallbackCandidate = vi.fn()
+    .mockResolvedValueOnce({ isBot: true, candidate })
+    .mockResolvedValue({ isBot: true, candidate: null });
+  const log = { debug: vi.fn(), info: vi.fn(), warn: vi.fn() };
+  const fallback = createSessionRuntimeFallback({
+    maker: { getSession: () => undefined, closeSession: fixture.closeSession },
+    readSessionRuntimeProfiles: async () => ({
+      effective: {
+        agentKind: 'pi', agentDeviceId: null, model: current, providerId: 'openai', effort: null, fastMode: false,
+      },
+      control: getSessionRuntimeControlSnapshot(fixture.row.id),
+    }),
+    canApplyAutomaticRuntimeSelection: () => true,
+    readBotFallbackCandidate,
+    readSessionAgentDeviceId: async () => null,
+    readSessionRuntimeFallbackSettings: () => ({ enabled: false }),
+    getDesktopProviderService: vi.fn() as never,
+    pendingSessionRuntimeFallbackRebuilds: new Map(),
+    applySessionRuntimeSelection: applySessionRuntimeSelection as never,
+    getPendingCredentialSwitchTarget: () => null,
+    clearPendingCredentialSwitchForSession: vi.fn(),
+    broadcastSessionRuntimeProjection: vi.fn(async () => {}),
+    agentSwitchDeps: {} as never,
+    performSessionAgentSwitch: vi.fn() as never,
+    runtimeSelectionRequiresModelWindowConfirmation: () => false,
+    log,
+  });
+  return { fallback, applySessionRuntimeSelection, readBotFallbackCandidate };
 }
 
 describe('local Codex subscription changes before send', () => {
@@ -223,6 +273,30 @@ describe('Pi model changes under the session lock', () => {
 });
 
 describe('remembering a local model', () => {
+  it.each(['explicit', 'fallback'] as const)('remembers a same-provider Claude model only for an applied tool choice (%s)', async reason => {
+    const f = await selectPoolModel('hot', 'local');
+    const { id } = f.row;
+    const providerId = 'anthropic';
+    const before = 'claude-sonnet-4-6';
+    const after = 'claude-opus-4-6';
+    const provider: ProviderView = Object.assign(f.catalog.providers.find(item => item.id === providerId)!, { connected: true });
+    provider.models['claude-code'] = [before, after].map(model => ({
+      id: model, name: model, contextWindow: 250_000, contextWindowVerified: true,
+      efforts: ['high'], defaultEffort: 'high',
+    }));
+    Object.assign(f.row, { agentKind: 'cc', providerId, model: before, effort: 'high' });
+    Object.assign(f.live, { agentKind: 'claude-code', model: before });
+    setSessionProvider(id, providerId);
+    const result = await f.select(id, after, providerId, undefined, { effort: 'high', fastMode: false }, {
+      source: 'agent', routeExplicit: true, routeChangeAttribution: { by: 'agent', reason },
+    });
+    expect(result).toMatchObject({ deferred: false, superseded: false });
+    expect(f.live.model).toBe(after);
+    clearSessionRuntimeControlState(id);
+    clearSessionProvider(id);
+    expect(f.row).toMatchObject({ providerId, model: reason === 'explicit' ? after : before });
+  });
+
   it.each([false, true])('persists only an explicit choice (configStaged: %s)', async configStaged => {
     const fixture = await selectPoolModel('hot');
     await expect(fixture.stage(configStaged)).resolves.toMatchObject({ deferred: true });
@@ -236,6 +310,22 @@ describe('remembering a local model', () => {
       } } });
     }
     expect(fixture.live.setModel).not.toHaveBeenCalled();
+  });
+
+  it.each(['explicit', 'fallback'] as const)('saves a model staged by a tool only when it was requested (%s)', async reason => {
+    const fixture = await selectPoolModel('hot');
+    const { id } = fixture.row;
+    await expect(fixture.select(id, target, 'openai', undefined, undefined, {
+      source: 'user', runtimeSource: 'agent', routeChangeAttribution: { by: 'agent', reason },
+    })).resolves.toMatchObject({ deferred: true });
+    const saved = await fixture.choices.read(id);
+    if (reason === 'fallback') {
+      expect(saved).toBeNull();
+    } else {
+      expect(saved).toMatchObject({ choice: { kind: 'manual', intent: {
+        sameAgentSelection: true, runtimeSource: 'agent', targetAgentDeviceId: null, providerId: 'openai', model: target,
+      } } });
+    }
   });
 
   it.each(['provider-removed', 'provider-suspended', 'account-disconnected', 'model-removed', 'model-disabled'] as const)(
@@ -383,7 +473,80 @@ describe('automatic selection with unknown usage on a phone send', () => {
   });
 });
 
+describe('Claude model window selection before the first turn', () => {
+  it.each([false, true])('sizes the pending handoff using target verification %s', async contextWindowVerified => {
+    const providerId = 'xd';
+    const previousModel = 'claude-wide-fixture';
+    const discoveredModel = 'claude-discovered-fixture';
+    const f = await selectPoolModel('hot', 'local', {
+      sessionBudget: 1_000_000,
+      switchBoundary: { role: 'agent_switch', content: JSON.stringify({
+        fromAgentKind: 'acp', toAgentKind: 'cc', resumed: false, consumed: false,
+      }) },
+    });
+    const catalog = structuredClone(BUNDLED_CATALOG);
+    const provider = catalog.providers.find(provider => provider.id === providerId)!;
+    provider.models['claude-code'] = [
+      { id: previousModel, name: 'Wide', contextWindow: 1_000_000, contextWindowVerified: true,
+        efforts: [], defaultEffort: null },
+      { id: discoveredModel, name: 'Discovered', contextWindow: contextWindowVerified ? 400_000 : 100_000,
+        contextWindowMax: 400_000, contextWindowVerified, efforts: [], defaultEffort: null },
+    ];
+    f.catalog.providers.splice(f.catalog.providers.findIndex(item => item.id === providerId), 1, provider);
+    const resolveWindow = f.resolveWindow.getMockImplementation()!;
+    f.resolveWindow.mockImplementation((_catalog, ...args) => resolveWindow(catalog, ...args));
+    f.prepareModelWindowSwitch.mockResolvedValue('rebuilt');
+    setSessionProvider(f.row.id, providerId);
+    Object.assign(f.row, { agentKind: 'cc', model: previousModel, providerId, contextWindow: 1_000_000,
+      contextTokens: 0, lastTurnEndedAt: 100 });
+    Object.assign(f.live, { agentKind: 'claude-code', model: previousModel });
+
+    const result = await f.select(f.row.id, discoveredModel, providerId, undefined, undefined,
+      { source: 'user', applyingUserSelectionOnSend: true });
+    expect(result).toMatchObject({ deferred: false });
+    expect(f.prepareModelWindowSwitch).toHaveBeenCalledExactlyOnceWith(f.row.id, expect.objectContaining({
+      contextWindow: 400_000,
+      verifiedHandoffWindow: contextWindowVerified ? 400_000 : null,
+      rebuildFreshSwitchHandoff: true,
+    }));
+    expect(f.row.model).toBe(discoveredModel);
+  });
+});
+
 describe('Pi account-pool model window selection', () => {
+  it('rebuilds the pending cross-engine handoff for the smaller window before the first turn', async () => {
+    limits.target = 240_000;
+    const f = await selectPoolModel('hot', 'local', {
+      finalWindow: 240_000,
+      switchBoundary: { role: 'agent_switch', content: JSON.stringify({
+        fromAgentKind: 'acp', toAgentKind: 'pi', resumed: false, consumed: false,
+      }) },
+    });
+    Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: 100 });
+    await expect(f.apply()).resolves.toMatchObject({ deferred: false });
+    expect(f.prepareModelWindowSwitch).toHaveBeenCalledWith(f.row.id, expect.objectContaining({
+      contextWindow: 240_000, rebuildFreshSwitchHandoff: true,
+    }));
+    expect(f.row.model).toBe(target);
+  });
+
+  it.each([
+    { resumed: true, consumed: false },
+    { resumed: false, consumed: true },
+  ])('keeps protecting native history after a switch with boundary state %j', async boundary => {
+    limits.target = 240_000;
+    const f = await selectPoolModel('hot', 'local', {
+      finalWindow: 240_000,
+      switchBoundary: { role: 'agent_switch', content: JSON.stringify({
+        fromAgentKind: 'acp', toAgentKind: 'pi', ...boundary,
+      }) },
+    });
+    Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: 100 });
+    await expect(f.apply()).rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
+    expect(f.prepareModelWindowSwitch).not.toHaveBeenCalled();
+    expect(f.row.model).toBe(current);
+  });
+
   it('checks live Pi usage before sending to a smaller window after a failed first turn', async () => {
     limits.target = 240_000;
     const f = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
@@ -514,6 +677,110 @@ describe('Pi account-pool model window selection', () => {
     await expect(fixture.apply()).rejects.toMatchObject({ code: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' });
     expect(fixture.live.setModel).not.toHaveBeenCalled();
     expect(fixture.closeSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: 'automatic fallback', options: { source: 'fallback' as const } },
+    { label: 'config-staged model-group fallback', options: {
+      source: 'fallback' as const, configStaged: true, applyingUnattendedSelection: true,
+    } },
+  ])('probes live Pi usage for $label after a failed first turn and leaves truly unknown usage refused', async ({ options }) => {
+    limits.target = 240_000;
+    const selection = { effort: null, fastMode: false };
+    const f = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
+    Object.assign(f.catalog.providers.find(item => item.id === 'openai')!, { connected: true });
+    Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
+    const getContextUsage = vi.fn(async () => ({ totalTokens: 1545 }));
+    Object.assign(f.live, { getContextUsage });
+    await expect(f.select(f.row.id, target, 'openai', undefined, selection, options))
+      .resolves.toMatchObject({ deferred: false });
+    expect(getContextUsage).toHaveBeenCalledOnce();
+    expect(f.live.setModel).toHaveBeenCalledOnce();
+    expect(f.row).toMatchObject({ model: target, sdkSessionId: 'native-history' });
+    expect(f.closeSession).not.toHaveBeenCalled();
+
+    const unknown = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
+    Object.assign(unknown.catalog.providers.find(item => item.id === 'openai')!, { connected: true });
+    Object.assign(unknown.row, { contextTokens: null, lastTurnEndedAt: Date.now() });
+    const unknownProbe = vi.fn(async () => ({ totalTokens: 1545 }));
+    Object.assign(unknown.live, { getContextUsage: unknownProbe });
+    await expect(unknown.select(unknown.row.id, target, 'openai', undefined, selection, options))
+      .rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
+    expect(unknownProbe).not.toHaveBeenCalled();
+    expect(unknown.live.setModel).not.toHaveBeenCalled();
+    expect(unknown.closeSession).not.toHaveBeenCalled();
+    expect(unknown.row).toMatchObject({ model: current, sdkSessionId: 'native-history' });
+  });
+
+  it.each([
+    { label: 'zero', totalTokens: 0, readFailure: false },
+    { label: 'NaN', totalTokens: Number.NaN, readFailure: false },
+    { label: 'above the target threshold', totalTokens: 220_000, readFailure: false },
+    { label: 'read failure', totalTokens: 0, readFailure: true },
+  ])('refuses automatic Pi selection when live usage is $label', async ({ totalTokens, readFailure }) => {
+    limits.target = 240_000;
+    const f = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
+    Object.assign(f.catalog.providers.find(item => item.id === 'openai')!, { connected: true });
+    Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
+    const getContextUsage = readFailure
+      ? vi.fn().mockRejectedValue(Object.assign(new Error('private RPC response'), { code: 'PI_RPC_TIMEOUT' }))
+      : vi.fn(async () => ({ totalTokens }));
+    Object.assign(f.live, { getContextUsage });
+    await expect(f.select(f.row.id, target, 'openai', undefined, { effort: null, fastMode: false },
+      { source: 'fallback', configStaged: true }))
+      .rejects.toMatchObject({ code: 'MODEL_CONTEXT_USAGE_UNKNOWN' });
+    expect(getContextUsage).toHaveBeenCalledOnce();
+    expect(f.live.setModel).not.toHaveBeenCalled();
+    expect(f.closeSession).not.toHaveBeenCalled();
+    expect(f.row).toMatchObject({ model: current, sdkSessionId: 'native-history' });
+  });
+
+  it('completes a smaller-window automatic fallback through createSessionRuntimeFallback when live Pi usage fits', async () => {
+    limits.target = 240_000;
+    const f = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
+    Object.assign(f.catalog.providers.find(item => item.id === 'openai')!, { connected: true });
+    Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
+    const getContextUsage = vi.fn(async () => ({ totalTokens: 1545 }));
+    Object.assign(f.live, { getContextUsage });
+    const { fallback, applySessionRuntimeSelection, readBotFallbackCandidate } = automaticFallbackHarness(f, {
+      agentKind: 'pi', agentDeviceId: null, model: target, providerId: 'openai', effort: null, fastMode: false,
+    });
+    const result = await fallback(f.row.id, 1, 1, true, () => true);
+    expect(result).toMatchObject({ outcome: 'switched' });
+    expect(getContextUsage).toHaveBeenCalledOnce();
+    expect(applySessionRuntimeSelection).toHaveBeenCalledOnce();
+    expect(applySessionRuntimeSelection.mock.calls[0]?.[4]).toMatchObject({ source: 'fallback', sessionLockHeld: true });
+    expect(readBotFallbackCandidate).toHaveBeenCalledOnce();
+    expect(f.live.setModel).toHaveBeenCalledOnce();
+    expect(f.row).toMatchObject({ model: target, sdkSessionId: 'native-history' });
+    expect(f.closeSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { label: 'zero', totalTokens: 0, readFailure: false },
+    { label: 'NaN', totalTokens: Number.NaN, readFailure: false },
+    { label: 'above the target threshold', totalTokens: 220_000, readFailure: false },
+    { label: 'read failure', totalTokens: 0, readFailure: true },
+  ])('rejects automatic fallback when live Pi usage is $label without changing the model or runtime', async ({ totalTokens, readFailure }) => {
+    limits.target = 240_000;
+    const f = await selectPoolModel('hot', 'local', { finalWindow: 240_000 });
+    Object.assign(f.catalog.providers.find(item => item.id === 'openai')!, { connected: true });
+    Object.assign(f.row, { contextTokens: 0, lastTurnEndedAt: Date.now() });
+    const getContextUsage = readFailure
+      ? vi.fn().mockRejectedValue(new Error('read failed'))
+      : vi.fn(async () => ({ totalTokens }));
+    Object.assign(f.live, { getContextUsage });
+    const { fallback, readBotFallbackCandidate } = automaticFallbackHarness(f, {
+      agentKind: 'pi', agentDeviceId: null, model: target, providerId: 'openai', effort: null, fastMode: false,
+    });
+    const result = await fallback(f.row.id, 1, 1, true, () => true);
+    expect(result.outcome).toBe('failed');
+    expect(getContextUsage).toHaveBeenCalledOnce();
+    expect(readBotFallbackCandidate).toHaveBeenCalledOnce();
+    expect(getSessionRuntimeControlSnapshot(f.row.id).visitedRoutes).toEqual([]);
+    expect(f.live.setModel).not.toHaveBeenCalled();
+    expect(f.closeSession).not.toHaveBeenCalled();
+    expect(f.row).toMatchObject({ model: current, sdkSessionId: 'native-history' });
   });
 });
 
@@ -1073,6 +1340,7 @@ describe('cold Pi recovery when saved custom connection is missing', () => {
           from: (table: unknown) => ({
             where: () => ({
               limit: async () => [row],
+              orderBy: () => ({ limit: async () => [] }),
               get: async () => {
                 if (table === customProviders) {
                   if (options.customProviderRowExists === 'throw') throw new Error('db busy');
@@ -1298,5 +1566,390 @@ describe('cold Pi recovery when saved custom connection is missing', () => {
     } finally {
       localRebuildFixture.cleanup();
     }
+  });
+});
+
+describe('switching away from a deleted custom provider connection', () => {
+  function setupDeletedCustomFixture(options: {
+    agentKind?: 'pi' | 'cc' | 'codex';
+    currentProviderId?: string;
+    targetProviderId?: string;
+    contextTokens?: number | null;
+    contextWindow?: number;
+    lastTurnEndedAt?: number;
+    targetWindow?: number | null;
+    customProviderStillStored?: boolean;
+    customProviderLookupError?: Error;
+    rehydrateError?: Error;
+    remoteHostId?: string | null;
+    orcaRole?: 'worker' | 'lead' | null;
+    liveSession?: boolean;
+    piPreviewAction?: 'hot' | 'refresh' | 'rebuild';
+    sessionBudget?: number | null;
+    targetWindowVerified?: boolean;
+  } = {}) {
+    const id = 'deleted-custom-session';
+    const dbAgentKind = options.agentKind ?? 'pi';
+    const makerAgentKind = dbAgentKind === 'cc' ? 'claude-code' : dbAgentKind;
+    const oldProviderId = options.currentProviderId ?? 'old-custom-conn';
+    const nextProviderId = options.targetProviderId ?? 'healthy-custom-conn';
+    const targetWindow = options.targetWindow === undefined ? 200_000 : options.targetWindow;
+    const row = {
+      id,
+      source: 'desktop',
+      status: 'active',
+      agentKind: dbAgentKind,
+      agentDeviceId: null as string | null,
+      model: 'old-custom-model',
+      providerId: oldProviderId,
+      effort: '',
+      fastMode: false,
+      remoteHostId: options.remoteHostId ?? null,
+      orcaRole: options.orcaRole ?? null,
+      orcaRemoteLead: null as string | null,
+      clearedAt: null as number | null,
+      sdkSessionId: 'native-history-1' as string | null,
+      contextTokens: options.contextTokens === undefined ? 50_000 : options.contextTokens,
+      contextWindow: options.contextWindow ?? 500_000,
+      lastTurnEndedAt: options.lastTurnEndedAt ?? Date.now(),
+      workingDir: '/tmp/deleted-custom-work',
+      scheduledModelBaseline: null,
+    };
+    const healthyProvider: ProviderView = {
+      id: nextProviderId,
+      name: 'Healthy Custom',
+      source: 'user',
+      connected: true,
+      agents: [makerAgentKind],
+      routing: { [makerAgentKind]: {} },
+      models: {
+        [makerAgentKind]: [
+          {
+            id: 'healthy-model',
+            name: 'Healthy Model',
+            contextWindow: targetWindow ?? undefined,
+            contextWindowVerified: targetWindow !== null,
+            efforts: [],
+            defaultEffort: null,
+            ...(makerAgentKind === 'pi' ? { piApi: 'openai-responses' as const } : {}),
+          },
+        ],
+      },
+    } as unknown as ProviderView;
+    const providers = [healthyProvider];
+    const log = { info: vi.fn(), warn: vi.fn(), debug: vi.fn() };
+    const closeSession = vi.fn(async () => { active = undefined; });
+    let active: Record<string, unknown> | undefined = options.liveSession
+      ? {
+          id,
+          agentKind: makerAgentKind,
+          model: row.model,
+          remoteHostId: row.remoteHostId,
+          isTurnRunning: () => false,
+          getUsageSnapshot: () => ({ contextTokens: row.contextTokens ?? 0, contextWindow: row.contextWindow }),
+          previewModelSwitch: vi.fn(async () => ({
+            action: options.piPreviewAction ?? 'rebuild',
+            targetContextWindow: targetWindow,
+            windowVerified: targetWindow !== null,
+            reason: 'auth changed',
+          })),
+          setModel: vi.fn(async (next: string) => { if (active) active.model = next; }),
+          setEffort: vi.fn(async () => {}),
+          setFastMode: vi.fn(async () => {}),
+          getEffort: () => null,
+          getFastMode: () => false,
+        }
+      : undefined;
+    const rehydrate = vi.fn(async () => {
+      throw options.rehydrateError ?? new ColdPiRehydrationError(
+        'bootstrap-failed',
+        `session ${id} bootstrap failed`,
+        { cause: new PiByomRouteAbsentError(oldProviderId, `BYOM provider '${oldProviderId}' absent`) },
+      );
+    });
+    const commitRebuild = vi.fn(async (_sid: string, handoff: string) => {
+      row.sdkSessionId = null;
+      row.contextTokens = 0;
+      handoffs.push(handoff);
+    });
+    const handoffs: string[] = [];
+    const rollover = createContextOverflowRollover({
+      getSessionRow: async () => row,
+      listMessages: async () => [{ role: 'user', content: 'Continue implementing feature X', clientId: 'u1', createdAt: 1 }],
+      findLatestRebuildMeta: async () => null,
+      getLiveSession: () => active as never,
+      rehydrateColdPiRuntimeForWindowVerification: rehydrate,
+      closeSession,
+      drainPersistQueue: async () => {},
+      commitRebuild,
+      setPendingHandoff: vi.fn(),
+      replayUserMessage: vi.fn(async () => ({ accepted: true })),
+      withCloseSuppressed: async (_sid, fn) => fn(),
+      log,
+    });
+    const pendingSwitches = createPendingAgentSwitchRegistry();
+    const select = createHandleSetModel(() => ({
+      maker: {
+        getSession: () => active,
+        getSessionMeta: async () => ({ id, agentKind: makerAgentKind, model: row.model }),
+        closeSession,
+        listActiveSessions: () => (active ? [active] : []),
+        requiresCodexThreadHostTransfer: async () => false,
+      },
+      needsSubscriptionAccountHandoff: undefined,
+      agentSwitchPending: pendingSwitches,
+      broadcastSessionRuntimeProjection: vi.fn(async () => {}),
+      assertReviewSettingsUnlocked: vi.fn(async () => {}),
+      canApplyAutomaticRuntimeSelection: () => true,
+      applyAgentDeviceRuntimeSelection: vi.fn(),
+      assertModelRouteUsable: vi.fn(async () => undefined),
+      agentSwitchDeps: {},
+      resolvePendingRuntimeAxisPatch: vi.fn(async (_sid, patch) => patch),
+      rehydrateColdPiRuntimeForWindowVerification: rehydrate,
+      updateScheduledPreference: vi.fn(async () => {}),
+      reconcileBotModelRoute: { acceptTaskChoice: vi.fn(async () => {}) },
+      log,
+      localModelWindowSwitchErrorCode: (code: string) => (isDeviceLinkInvoke() ? 'PRECONDITION_FAILED' : code),
+      wakeSessionInputAfterCredentialSwitch: vi.fn(),
+      pendingCredentialSwitchHolder: null,
+      clearPendingCredentialSwitchForSession: vi.fn(),
+      isSessionInTurn: () => false,
+      contextOverflowRolloverHolder: rollover,
+      getPendingCredentialSwitchTarget: () => undefined,
+      captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
+      registerPendingCredentialSwitchForSession: vi.fn(async () => {}),
+      agentInputCoordinatorHolder: null,
+      getSessionDbAgentKind: () => dbAgentKind,
+      broadcastSessionPatched: vi.fn(),
+      persistSessionFields: async (_sid: string, patch: Record<string, unknown>) => { Object.assign(row, patch); },
+      markRemoteSettingPersistedInsideHandler: vi.fn(),
+      getDesktopProviderService: () => ({ listProviders: async () => providers }),
+      resolveConfiguredContextWindow: (
+        _catalog: unknown, _kind: string, pid: string | null, modelId: string,
+        budget?: number | null, verification?: 'required',
+      ) => {
+        if (pid !== nextProviderId || modelId !== 'healthy-model') return null;
+        if (options.targetWindowVerified === false) {
+          return verification === 'required' ? null : (budget ?? null);
+        }
+        return targetWindow;
+      },
+      readStoredSessionContextWindowBudget: async () => options.sessionBudget ?? null,
+      listSshCodexProviders: async () => [],
+      getCodexProxyAuthInjectionState: () => null,
+      recordSessionContextSnapshot: vi.fn(async () => {}),
+    } as unknown as SessionRuntimeSelectionPorts));
+    setCurrentDbClient({
+      drizzle: {
+        select: () => ({
+          from: (table: unknown) => ({
+            where: () => ({
+              orderBy: () => ({ limit: async () => [] }),
+              limit: async () => [row],
+              get: async () => {
+                if (table === customProviders) {
+                  if (options.customProviderLookupError) throw options.customProviderLookupError;
+                  return options.customProviderStillStored
+                    ? { id: oldProviderId, name: 'Still Stored', runtimes: '{}', auth: null, sortOrder: 0, createdAt: 1, updatedAt: 1 }
+                    : undefined;
+                }
+                return row;
+              },
+            }),
+          }),
+        }),
+      },
+    } as never, 'fixture-owner');
+    setSessionProvider(id, oldProviderId);
+    return {
+      id,
+      row,
+      rehydrate,
+      commitRebuild,
+      handoffs,
+      closeSession,
+      apply: (
+        opts: {
+          source?: 'user' | 'agent' | 'fallback';
+          configStaged?: boolean;
+          runtimeSource?: 'agent';
+          origin?: 'owner' | 'scoped';
+          deviceLink?: boolean;
+          confirmedContextWindow?: number;
+        } = {},
+      ) => {
+        const selection = opts.confirmedContextWindow !== undefined
+          ? { effort: null, fastMode: false, confirmedContextWindow: opts.confirmedContextWindow }
+          : undefined;
+        const run = () => select(id, 'healthy-model', nextProviderId, undefined, selection, {
+          source: opts.source ?? 'user',
+          applyingUserSelectionOnSend: true,
+          ...(opts.configStaged ? { configStaged: true } : {}),
+          ...(opts.runtimeSource ? { runtimeSource: opts.runtimeSource } : {}),
+          ...(opts.origin ? { deviceLinkModelSelectionOrigin: opts.origin } : {}),
+        });
+        return opts.deviceLink
+          ? runDeviceLinkInvokeContext({ channel: 'maker:set-model', controllerId: 'phone-1',
+              modelSelectionOrigin: opts.origin } as never, run)
+          : run();
+      },
+    };
+  }
+
+  it.each(['local', 'owner'] as const)(
+    'commits a cold Pi switch away from a deleted custom provider when %s target window has headroom',
+    async (entry) => {
+      const f = setupDeletedCustomFixture({ contextTokens: 50_000, targetWindow: 200_000 });
+      await expect(f.apply(entry === 'owner' ? { origin: 'owner', deviceLink: true } : {}))
+        .resolves.toMatchObject({ deferred: false });
+      expect(f.rehydrate).toHaveBeenCalledOnce();
+      expect(f.commitRebuild).not.toHaveBeenCalled();
+      expect(f.row).toMatchObject({ model: 'healthy-model', providerId: 'healthy-custom-conn', sdkSessionId: 'native-history-1' });
+    },
+  );
+
+  it.each(['local', 'owner'] as const)(
+    'rebuilds via persisted history for a pressured cold Pi task whose old custom connection was deleted (%s)',
+    async (entry) => {
+      const f = setupDeletedCustomFixture({ contextTokens: 190_000, targetWindow: 200_000 });
+      await expect(f.apply(entry === 'owner' ? { origin: 'owner', deviceLink: true } : {}))
+        .resolves.toMatchObject({ deferred: false });
+      expect(f.rehydrate).toHaveBeenCalledOnce();
+      expect(f.commitRebuild).toHaveBeenCalledOnce();
+      expect(f.handoffs[0]).toContain('Continue implementing feature X');
+      expect(f.row).toMatchObject({
+        model: 'healthy-model',
+        providerId: 'healthy-custom-conn',
+        sdkSessionId: null,
+        contextWindow: 200_000,
+      });
+    },
+  );
+
+  it.each(['local', 'owner'] as const)(
+    'probes and rebuilds a zero-usage completed cold Pi task even when cached last live usage was placeholder 0 or small positive (%s)',
+    async (entry) => {
+      for (const cachedTokens of [0, 10_000]) {
+        const f = setupDeletedCustomFixture({ contextTokens: 0, contextWindow: 500_000, targetWindow: 200_000 });
+        rememberSessionLastLiveUsage(f.id, { contextTokens: cachedTokens, contextWindow: 500_000 });
+        await expect(f.apply(entry === 'owner' ? { origin: 'owner', deviceLink: true } : {}))
+          .resolves.toMatchObject({ deferred: false });
+        expect(f.rehydrate).toHaveBeenCalledOnce();
+        expect(f.commitRebuild).toHaveBeenCalledOnce();
+        expect(f.row).toMatchObject({
+          model: 'healthy-model',
+          providerId: 'healthy-custom-conn',
+          sdkSessionId: null,
+          contextWindow: 200_000,
+        });
+      }
+    },
+  );
+
+  it.each(['local', 'owner'] as const)(
+    'returns MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN instead of suggesting the deleted previous model when target lacks a verified window (%s)',
+    async (entry) => {
+      const f = setupDeletedCustomFixture({ contextTokens: 50_000, targetWindow: null });
+      await expect(f.apply(entry === 'owner' ? { origin: 'owner', deviceLink: true } : {}))
+        .rejects.toMatchObject({ code: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' });
+      expect(f.commitRebuild).not.toHaveBeenCalled();
+      expect(f.row.providerId).toBe('old-custom-conn');
+    },
+  );
+
+  it('does not let an unverified session budget or confirmedContextWindow bypass strict target verification during recovery', async () => {
+    const withBudget = setupDeletedCustomFixture({
+      contextTokens: 50_000,
+      targetWindow: null,
+      targetWindowVerified: false,
+      sessionBudget: 200_000,
+    });
+    await expect(withBudget.apply()).rejects.toMatchObject({ code: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' });
+    expect(withBudget.row.providerId).toBe('old-custom-conn');
+
+    const withConfirmed = setupDeletedCustomFixture({
+      contextTokens: 50_000,
+      targetWindow: null,
+      targetWindowVerified: false,
+    });
+    await expect(withConfirmed.apply({ confirmedContextWindow: 200_000 }))
+      .rejects.toMatchObject({ code: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' });
+    expect(withConfirmed.row.providerId).toBe('old-custom-conn');
+  });
+
+  it.each(['cc', 'codex'] as const)(
+    'rebuilds a zero-usage completed %s task via persisted history when switching away from a deleted custom provider',
+    async (agentKind) => {
+      const f = setupDeletedCustomFixture({ agentKind, contextTokens: 0, contextWindow: 500_000, targetWindow: 200_000 });
+      await expect(f.apply()).resolves.toMatchObject({ deferred: false });
+      expect(f.commitRebuild).toHaveBeenCalledOnce();
+      expect(f.handoffs[0]).toContain('Continue implementing feature X');
+      expect(f.row).toMatchObject({
+        model: 'healthy-model',
+        providerId: 'healthy-custom-conn',
+        sdkSessionId: null,
+        contextWindow: 200_000,
+      });
+    },
+  );
+
+  it.each([
+    { entry: 'local' as const, contextTokens: 0, expectRebuild: true },
+    { entry: 'owner' as const, contextTokens: 50_000, expectRebuild: false },
+    { entry: 'owner' as const, contextTokens: 190_000, expectRebuild: true },
+    { entry: 'owner' as const, contextTokens: 0, expectRebuild: true },
+  ])(
+    'recovers a live Pi task with rebuild preview when the previous custom provider was deleted ($entry, tokens=$contextTokens)',
+    async ({ entry, contextTokens, expectRebuild }) => {
+      const f = setupDeletedCustomFixture({
+        agentKind: 'pi',
+        liveSession: true,
+        piPreviewAction: 'rebuild',
+        contextTokens,
+        contextWindow: 500_000,
+        targetWindow: 200_000,
+      });
+      await expect(f.apply(entry === 'owner' ? { origin: 'owner', deviceLink: true } : {}))
+        .resolves.toMatchObject({ deferred: false });
+      expect(f.closeSession).toHaveBeenCalledOnce();
+      expect(f.commitRebuild).toHaveBeenCalledTimes(expectRebuild ? 1 : 0);
+      expect(f.row).toMatchObject({
+        model: 'healthy-model',
+        providerId: 'healthy-custom-conn',
+        sdkSessionId: expectRebuild ? null : 'native-history-1',
+      });
+    },
+  );
+
+  it('keeps fail-closed refusal when old connection still exists, DB lookup fails, rehydration fails for another reason, or switch is non-user/remote/Orca/scoped', async () => {
+    const stillExists = setupDeletedCustomFixture({ contextTokens: 190_000, customProviderStillStored: true });
+    await expect(stillExists.apply()).rejects.toMatchObject({ code: 'MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN' });
+
+    const dbError = setupDeletedCustomFixture({ contextTokens: 190_000, customProviderLookupError: new Error('sqlite busy') });
+    await expect(dbError.apply()).rejects.toMatchObject({ code: 'MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN' });
+
+    const workDirMissing = setupDeletedCustomFixture({
+      contextTokens: 190_000,
+      rehydrateError: new ColdPiRehydrationError('working-dir-missing', 'working directory missing'),
+    });
+    await expect(workDirMissing.apply()).rejects.toMatchObject({ code: 'MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN' });
+
+    const automaticSwitch = setupDeletedCustomFixture({ contextTokens: 190_000 });
+    await expect(automaticSwitch.apply({ source: 'agent' })).rejects.toMatchObject({ code: 'MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN' });
+
+    const configStaged = setupDeletedCustomFixture({ contextTokens: 190_000 });
+    await expect(configStaged.apply({ configStaged: true })).rejects.toMatchObject({ code: 'MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN' });
+
+    const agentRuntimeSource = setupDeletedCustomFixture({ contextTokens: 190_000 });
+    await expect(agentRuntimeSource.apply({ runtimeSource: 'agent' })).rejects.toMatchObject({ code: 'MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN' });
+
+    const remoteSsh = setupDeletedCustomFixture({ contextTokens: 190_000, remoteHostId: 'ssh-box' });
+    await expect(remoteSsh.apply()).rejects.toMatchObject({ code: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' });
+
+    const orcaWorker = setupDeletedCustomFixture({ contextTokens: 190_000, orcaRole: 'worker' });
+    await expect(orcaWorker.apply({ origin: 'owner', deviceLink: true })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+
+    const scopedDeviceLink = setupDeletedCustomFixture({ contextTokens: 190_000 });
+    await expect(scopedDeviceLink.apply({ origin: 'scoped', deviceLink: true })).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
   });
 });

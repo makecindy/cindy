@@ -3,6 +3,14 @@ import { usePreviewFocusReturn } from './PreviewChrome';
 import { saveImageAs } from './DownloadImageMenuItem';
 import { useImageClipboard } from './useImageClipboard';
 import {
+  canOpenMediaInSidebar,
+  MediaSidebarAction,
+  mediaSidebarFallbackKey,
+  openMediaInSidebar,
+} from './MediaSidebarAction';
+import { useAutoOpenInSidebar, useAutoSidebarPreviewDisabled } from './SidebarPreviewAction';
+import { getMediaPreviewOpenPreference } from '@/hooks/useMediaPreviewOpenPreference';
+import {
   useCallback,
   useContext,
   useEffect,
@@ -201,11 +209,12 @@ interface ImageLightboxProps {
   sessionId?: string;
   annotationEdit?: {
     initialStrokes?: readonly AnnotationStroke[];
-    onSave: (result: { strokes: AnnotationStroke[] }) => void | Promise<void>;
+    onSave: (result: { strokes: AnnotationStroke[]; imageSize?: ImageSize }) => void | Promise<void>;
   };
   initialStrokes?: readonly AnnotationStroke[];
   annotationFallbackSrc?: string;
   autoAnnotate?: boolean;
+  forceModal?: boolean;
 }
 
 function xdtFileUrlToPath(url: string): string | null {
@@ -266,6 +275,36 @@ function useGalleryImageSrc(item: GalleryImage): { src: string; revision: number
 }
 
 export function ImageLightbox(props: ImageLightboxProps) {
+  const { t } = useTranslation();
+  const collection = useContext(ActivePreviewCollection);
+  const disabled = useAutoSidebarPreviewDisabled();
+  const file = useChatSessionFile();
+  const target = useSidebarTargetSessionId(file.disableFileSidebar ? undefined : props.sessionId ?? file.sessionId);
+  const hasAnnotatedFallback = Boolean(props.initialStrokes?.length && props.annotationFallbackSrc);
+  const autoSrc = hasAnnotatedFallback ? props.annotationFallbackSrc! : props.src;
+  const autoResolve = hasAnnotatedFallback ? undefined : props.resolveOpeningSource;
+  const suppressModal = useAutoOpenInSidebar({
+    enabled:
+      !props.forceModal &&
+      !props.autoAnnotate &&
+      !props.annotationEdit &&
+      !disabled &&
+      !collection &&
+      getMediaPreviewOpenPreference() === 'sidebar' &&
+      Boolean(target) &&
+      canOpenMediaInSidebar({ kind: 'image', src: autoSrc, resolveSrc: autoResolve }),
+    open: (isCurrent) =>
+      openMediaInSidebar({
+        target: target!,
+        kind: 'image',
+        src: autoSrc,
+        filename: props.filename,
+        resolveSrc: autoResolve,
+        isCurrent,
+        fallbackName: t(mediaSidebarFallbackKey('image')),
+      }),
+    onOpened: props.onClose,
+  });
   const items = useOpeningCollection(props.annotationFallbackSrc ?? props.src);
   const sessionImages = useContext(ImageGalleryContext);
   const scope = useContext(ImageGalleryScopeContext);
@@ -280,6 +319,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
         scope,
       }) >= 0,
   );
+  if (suppressModal) return null;
   return items && !browsesSession ? (
     <AttachmentCollectionPreview
       items={items}
@@ -1291,7 +1331,7 @@ function ImageLightboxContent({
     if (!annotationEdit) return;
     try {
       editor.finishPending();
-      await annotationEdit.onSave({ strokes: editor.marks.map(cloneAnnotationMark) });
+      await annotationEdit.onSave({ strokes: editor.marks.map(cloneAnnotationMark), imageSize: imageSizeRef.current ?? undefined });
       afterSave();
     } catch (err) {
       toast.error(extractIpcError(err)?.message ?? t('chat.media.annotateSaveFailed'));
@@ -1308,6 +1348,8 @@ function ImageLightboxContent({
     handleClose();
   };
 
+  const previewName = (index === gallery.start ? filename : undefined) ||
+    currentItem.name || previewSourceName(currentSrc, t('attachmentPreview.image'));
   const overlay = (
     <>
     <PreviewScrim onClose={closeFromBackdrop} />
@@ -1342,11 +1384,7 @@ function ImageLightboxContent({
       }}
     >
         <PreviewHeader
-          name={
-            (index === gallery.start ? filename : undefined) ||
-            currentItem.name ||
-            previewSourceName(currentSrc, t('attachmentPreview.image'))
-          }
+          name={previewName}
           detail={
             currentNaturalSize ? `${currentNaturalSize.w} × ${currentNaturalSize.h}` : undefined
           }
@@ -1355,15 +1393,26 @@ function ImageLightboxContent({
           }}
           onSave={canSaveAs ? handleSaveAs : undefined}
           actions={
-            isAnnotating && canCopy ? (
-              <LightboxToolbarButton
-                label={t('chat.media.copyImage')}
-                shortcut={isMacPlatform() ? '⌘C' : 'Ctrl+C'}
-                onClick={() => void handleCopyImage()}
-                keepPointerFocus
-              >
-                <Copy className="h-4 w-4" />
-              </LightboxToolbarButton>
+            isAnnotating ? (
+              canCopy ? (
+                <LightboxToolbarButton
+                  label={t('chat.media.copyImage')}
+                  shortcut={isMacPlatform() ? '⌘C' : 'Ctrl+C'}
+                  onClick={() => void handleCopyImage()}
+                  keepPointerFocus
+                >
+                  <Copy className="h-4 w-4" />
+                </LightboxToolbarButton>
+              ) : undefined
+            ) : !annotationEdit ? (
+              <MediaSidebarAction
+                kind="image"
+                src={hasMarks && currentItem.annotationSourceUrl ? currentItem.src : currentSrc}
+                filename={previewName}
+                sessionId={chatSessionId}
+                resolveSrc={hasMarks ? undefined : resolveActionSrc}
+                onOpened={() => void requestClose()}
+              />
             ) : undefined
           }
           onMenuClose={() => {

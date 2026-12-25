@@ -1,3 +1,5 @@
+import { UsageLimitAutoResume } from '../usageLimitAutoResume.js';
+import { CONTINUE_AFTER_ERROR_PROMPT } from '../../../shared/interruptedTurn.js';
 import { acceptSharedTurnValue } from '../../remote-agent/sharedTurnValue.js';
 import { createGuestProviderRouteBinder } from '../../remote-agent/host/providerAccess.js';
 import { bindPoolExecutionRoute, registerSessionSubscriptionAccount } from '../../subscription-accounts/session.js';
@@ -1225,6 +1227,23 @@ describe('production Session event pipeline', () => {
   });
 
   it.each([
+    ["en", "CINDY_EXPECTED_HELPER_UNAVAILABLE", "cindy_helper is enabled but unavailable in this session. Session result reporting may be unavailable."],
+    ["zh-CN", "CINDY_EXPECTED_HELPER_UNAVAILABLE", "此任务已启用 cindy_helper，但目前不可用，任务结果可能无法回传。"],
+  ] as const)('localizes Claude Code helper diagnostics in %s (%s)', async (locale, code, text) => {
+    setMainLocale(locale);
+    const h = harness();
+    h.deps.redactEventForRenderer.mockImplementation((value: AgentEvent) => value);
+    try {
+      const error = event('error', { code, message: 'technical fallback', isTerminal: false }, { source: 'claude-code' });
+      h.emit(error);
+      expect(JSON.stringify(h.deps.broadcastToAllWindows.mock.calls)).toContain(text);
+      const notice = event('text', { code, text: 'technical fallback', isFinal: true }, { source: 'claude-code', standaloneText: true });
+      h.emit(notice);
+      expect(effects.fn('onStandaloneTextEvent')).toHaveBeenCalledExactlyOnceWith('task', text, null);
+    } finally { await h.dispose(); }
+  });
+
+  it.each([
     { source: 'codex' as const, standalone: false },
     { source: 'pi' as const, standalone: true },
   ])('does not reinterpret model prose or another harness notice ($source, $standalone)', async ({ source, standalone }) => {
@@ -2444,6 +2463,29 @@ describe('plugin engine automatic compaction through the production event pipeli
       await h.dispose();
     }
   });
+  it('persists a plugin engine terminal error context snapshot', async () => {
+    const h = harness(undefined, 'acp');
+    const data = {
+      type: 'acp/prompt_end', status: 'failed', reason: 'context-overflow', isTerminal: true,
+      message: 'ACP session/prompt failed (-32603): input token overflow',
+      contextSnapshot: { contextTokens: 1_110_505, contextWindow: 1_048_576 },
+    };
+    const stamp = { source: undefined, sessionInstanceId: h.session.instanceId, sessionTurnGeneration: h.session.getTurnGeneration() };
+    try {
+      for (const scope of [{ turnScope: 'background' as const }, { sessionInstanceId: 'old' },
+        { sessionTurnGeneration: -1 }, { turnContinuationId: 1 }]) {
+        h.emit(event('error', data, { ...stamp, ...scope }));
+      }
+      expect(effects.fn('recordSessionContextSnapshot')).not.toHaveBeenCalled();
+      handleSessionEvent(h.dependencies, h.session, event('error', data, stamp), () => false);
+      expect(effects.fn('recordSessionContextSnapshot')).not.toHaveBeenCalled();
+      h.emit(event('error', data, stamp));
+      expect(effects.fn('recordSessionContextSnapshot')).toHaveBeenCalledExactlyOnceWith('task', 1_110_505, 1_048_576);
+    } finally {
+      await h.dispose();
+    }
+  });
+
   it('forwards the divider the agent\'s own compaction produces mid-turn without settling the turn', async () => {
     const lines = new Set<(line: string) => void>();
     const prompts: Array<(result: Record<string, unknown>) => void> = [];
@@ -5738,6 +5780,106 @@ it.each([true, false])('settles only the claimed broadcast after duplicate termi
   if (!recovered) expect(effects.fn('broadcast').mock.calls.some(call => call[1]?.event?.sessionInstanceId === 'old')).toBe(true);
   await h.dispose();
 });
+
+it.each([
+  'direct', 'queued', 'no result', 'no execution', 'stale event', 'stale terminal', 'invalid reset', 'remote', 'stop', 'takeover', 'ineligible',
+] as const)(
+  'continues a local ACP Lead after a quota reset (%s)', async scenario => {
+    vi.useFakeTimers();
+    const h = harness(undefined, 'acp');
+    h.deps.redactEventForRenderer.mockImplementation(value => value);
+    const { session } = h;
+    const id = session.id;
+    const resetAt = Date.now() + 120_000;
+    const resumeAt = resetAt + 75_000;
+    let eligible = true;
+    let generation = 1;
+    const send = vi.fn<ConstructorParameters<typeof AgentInputCoordinator>[0]['sendToAgent']>(
+      async (_id, _message, _createOpts, opts) => {
+        opts.onVendorTurnReserved?.(generation);
+        await opts.persistUserMessage?.onPersisted?.();
+        return { kind: 'session-dispatch', source: 'acp', dispatched: true };
+      },
+    );
+    const coordinator: AgentInputCoordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
+      sendToAgent: send, steerToAgent: vi.fn(), abortSession: vi.fn(async () => {}), createUserMessage: vi.fn(), touchUserSend: vi.fn(async () => {}),
+      emitProjection: vi.fn(), isTurnRunning: () => false, hasPendingInteraction: () => false,
+      getAgentKind: () => scenario === 'queued' ? 'acp' : null, getSdkSessionId: async () => 'native',
+      getTurnSessionIdentity: () => session, getTurnGeneration: () => generation,
+      hasAssistantProgressAfter: async () => scenario === 'queued',
+      onUsageLimitedTurnError: (id, signals, _item, token) => {
+        const liveAcpResetAt = coordinator.isDirectAcpLeadUsageLimitRecovery(id, token) ? signals.usageResetAt : undefined;
+        void usage.onTurnError(id, signals, token, { liveAcpResetAt });
+      },
+    });
+    const canSwitchAccount = vi.fn(async () => false);
+    const saveWait = vi.fn(async () => true);
+    const usage = new UsageLimitAutoResume({
+      now: Date.now, random: () => 0.5, setTimer: setTimeout, clearTimer: handle => clearTimeout(handle as ReturnType<typeof setTimeout>),
+      canSwitchAccount, saveWait,
+      isEligible: async () => eligible, resolveResetAt: async (_id, signals) => signals.usageResetAt ?? null,
+      arm: (id, token, at) => coordinator.armUsageLimitWait(id, token, at),
+      isCurrent: (id, token) => coordinator.isUsageLimitWaitCurrent(id, token),
+      cancel: (id, token) => { coordinator.cancelUsageLimitWait(id, token); },
+      continueSession: (id, token, info) => coordinator.continueAfterUsageLimitReset(id, token, info),
+      log: () => {},
+    });
+    Object.assign(h.dependencies, { agentInputCoordinatorHolder: coordinator });
+    const input: AgentInputQueuedMessage = {
+      clientId: 'report', text: 'review requires changes', persistedContent: 'review requires changes',
+      origin: { kind: 'orca', senderLabel: 'Reviewer', displayText: 'review requires changes' },
+      autoReviewUserText: { kind: 'delegated-continuation' },
+      model: 'fixture', effort: '', workingDir: '/unused', permissionMode: 'auto',
+      createOpts: { agentKind: scenario === 'queued' ? 'acp' : 'claude-code', model: 'fixture', workingDir: '/unused', orcaRole: 'lead',
+        ...(scenario === 'remote' ? { remoteHostId: 'remote-fixture' } : {}) },
+      chatMessage: { clientId: 'report', role: 'user', content: 'review requires changes', createdAt: new Date().toISOString() },
+    };
+    const identity = { source: undefined, sessionInstanceId: session.instanceId, sessionTurnGeneration: generation };
+    try {
+      if (scenario === 'queued') {
+        coordinator.enqueue(id, input);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(send).toHaveBeenCalledTimes(1);
+      } else {
+        coordinator.rememberDirectLeadReport(session, generation, input, coordinator.getInputAbortSignal(id)).confirm?.();
+      }
+      const toolIdentity = scenario === 'stale event' ? { ...identity, sessionTurnGeneration: 0 } : identity;
+      if (scenario !== 'no execution') h.emit(event('tool_use', { toolUseId: 'tool', toolName: 'Read', input: {} }, toolIdentity));
+      if (scenario !== 'no result' && scenario !== 'no execution') {
+        h.emit(event('tool_result_full', { toolUseId: 'tool', fullText: 'result', isError: false }, toolIdentity));
+        h.emit(event('tool_result', { summary: 'done', toolUseIds: ['tool'] }, toolIdentity));
+      }
+      const terminal = scenario === 'stale terminal' ? { ...identity, sessionTurnGeneration: 0 } : identity;
+      h.emit(event('error', { message: 'ACP quota reached', reason: 'acp-usage-limit',
+        usageResetAt: scenario === 'invalid reset' ? Date.now() - 1 : resetAt, isTerminal: true }, terminal));
+      h.emit(event('done', {}, terminal));
+      await vi.advanceTimersByTimeAsync(0);
+      const armed = ['direct', 'queued', 'stop', 'takeover', 'ineligible'].includes(scenario);
+      expect(coordinator.getProjection(id).usageLimitWait).toEqual(armed ? { resumeAt } : null);
+      expect(canSwitchAccount).toHaveBeenCalledTimes(scenario === 'queued' ? 1 : 0);
+      expect(saveWait).toHaveBeenCalledTimes(scenario === 'queued' ? 1 : 0);
+      if (scenario === 'stop') coordinator.stop(id);
+      if (scenario === 'takeover') generation++;
+      if (scenario === 'ineligible') eligible = false;
+      await vi.advanceTimersByTimeAsync(resumeAt - Date.now() - 1);
+      expect(send).toHaveBeenCalledTimes(scenario === 'queued' ? 1 : 0);
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(coordinator.getProjection(id).usageLimitWait).toBeNull();
+      for (const [, , opts] of send.mock.calls) expect(opts.agentKind).toBe('acp');
+      const messages = send.mock.calls.map(call => call[1]);
+      if (scenario === 'queued') expect(messages.shift()).toEqual({ type: 'user', content: input.text });
+      expect(messages).toEqual(scenario === 'direct' || scenario === 'queued'
+        ? [{ type: 'user', content: CONTINUE_AFTER_ERROR_PROMPT }] : []);
+    } finally {
+      usage.dispose();
+      coordinator.onSessionClosed(id);
+      await h.dispose();
+      vi.useRealTimers();
+    }
+  },
+);
 
 it('publishes a direct report terminal while the provider send is unresolved', async () => {
   const events = createAsyncQueue<AgentEvent>();
