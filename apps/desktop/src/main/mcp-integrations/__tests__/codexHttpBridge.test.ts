@@ -1680,7 +1680,7 @@ describe('codexHttpBridge', () => {
   it('does not recreate transports on a late instance-only reconnect after retirement', async () => {
     const factory = vi.fn(createTestServer);
     bridge = await startCodexHttpBridge({ serverFactories: { cindy_orca: factory }, logger: noopLogger() });
-    bridge.closeSessionInstance('old');
+    bridge.closeSessionInstance('old', 'task');
     const response = await fetch(withMcpRouteIdentity(bridge.url('cindy_orca'), { sessionInstanceId: 'old' }), {
       method: 'POST', headers: { authorization: `Bearer ${bridge.token}`, 'content-type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize',
@@ -1692,10 +1692,13 @@ describe('codexHttpBridge', () => {
   });
 
   it.each([
-    { state: 'released', level: 'info', taskContext: 'none' },
-    { state: 'still registered', level: 'warn', taskContext: 'active' },
-    { state: 'still starting', level: 'warn', taskContext: 'starting' },
-  ] as const)('reports requests rejected after an instance ended while its task was $state', async ({ state, level, taskContext }) => {
+    { closedBy: 'task', registration: 'none', level: 'info' },
+    { closedBy: 'task', registration: 'root', level: 'info' },
+    { closedBy: 'task', registration: 'discovery', level: 'info' },
+    { closedBy: 'host', registration: 'none', level: 'info' },
+    { closedBy: 'host', registration: 'root', level: 'warn' },
+    { closedBy: 'host', registration: 'discovery', level: 'warn' },
+  ] as const)('reports requests rejected after $closedBy closed an instance with $registration registration', async ({ closedBy, registration, level }) => {
     const records: Array<{ level: string; meta: unknown }> = [];
     const capture = (recordLevel: string) => (message: string, meta?: unknown) => {
       if (message === 'rejected MCP request from ended Agent instance') records.push({ level: recordLevel, meta });
@@ -1718,13 +1721,12 @@ describe('codexHttpBridge', () => {
     const init = await initialize();
     const mcpSessionId = init.headers.get('mcp-session-id')!;
     await init.text();
-    if (state !== 'still registered') active.unregisterThreadContext('private-thread', 'private-instance');
-    if (state === 'still starting') {
-      await active.withDiscoveryContext(ctx, async () => active.closeSessionInstance('private-instance'));
-    } else {
-      active.closeSessionInstance('private-instance');
-    }
-    active.closeSessionInstance('private-instance');
+    const close = async () => {
+      if (registration !== 'root') active.unregisterThreadContext('private-thread', 'private-instance');
+      active.closeSessionInstance('private-instance', closedBy);
+    };
+    await (registration === 'discovery' ? active.withDiscoveryContext(ctx, close) : close());
+    active.closeSessionInstance('private-instance', closedBy === 'task' ? 'host' : 'task');
 
     const withSession = { ...headers, 'mcp-session-id': mcpSessionId };
     const rejected = [
@@ -1742,7 +1744,7 @@ describe('codexHttpBridge', () => {
       const response = await send();
       expect(response.status).toBe(410);
       expect(await response.text()).toBe('');
-      if (phase) expected.push({ level, meta: { phase, taskContext, serverKnown } });
+      if (phase) expected.push({ level, meta: { phase, closedBy, registration, serverKnown } });
       await vi.waitFor(() => expect(records).toEqual(expected));
     }
 
@@ -1750,6 +1752,33 @@ describe('codexHttpBridge', () => {
     const revived = await initialize();
     expect(revived.status).toBe(200);
     await revived.text();
+    active.closeSessionInstance('private-instance', 'host');
+    expect((await initialize()).status).toBe(410);
+    expected.push({ level: 'warn', meta: { phase: 'initialize', closedBy: 'host', registration: 'root', serverKnown: true } });
+    await vi.waitFor(() => expect(records).toEqual(expected));
+  });
+
+  it('keeps rejecting requests from an ended instance when diagnostics fail', async () => {
+    const info = vi.fn((message: string) => {
+      if (message === 'rejected MCP request from ended Agent instance') throw new Error('log unavailable');
+    });
+    const logger = { ...noopLogger(), info } as Logger;
+    logger.child = () => logger;
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      const active = bridge = await startCodexHttpBridge({ serverFactories: { cindy_orca: createTestServer }, logger });
+      active.closeSessionInstance('ended', 'task');
+      const send = () => fetch(withMcpRouteIdentity(active.url('cindy_orca'), { sessionInstanceId: 'ended' }), {
+        method: 'POST', headers: { authorization: `Bearer ${active.token}` },
+      });
+      expect((await send()).status).toBe(410);
+      await vi.waitFor(() => expect(info).toHaveBeenCalledWith('rejected MCP request from ended Agent instance', expect.anything()));
+      expect((await send()).status).toBe(410);
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
   });
 
   it('rejects a request from an ended instance before its body has arrived', async () => {
@@ -1757,7 +1786,7 @@ describe('codexHttpBridge', () => {
     const logger = { ...noopLogger(), info } as Logger;
     logger.child = () => logger;
     bridge = await startCodexHttpBridge({ serverFactories: { cindy_orca: createTestServer }, logger });
-    bridge.closeSessionInstance('ended');
+    bridge.closeSessionInstance('ended', 'task');
     const body = JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' });
     const agent = new http.Agent({ keepAlive: true });
     const request = http.request(withMcpRouteIdentity(bridge.url('cindy_orca'), { sessionInstanceId: 'ended' }), {
@@ -1769,13 +1798,16 @@ describe('codexHttpBridge', () => {
       request.once('error', reject);
       request.once('response', (response) => { response.resume(); resolve(response.statusCode); });
     });
-    request.write(body.slice(0, 1));
-    expect(await status).toBe(410);
-    expect(info).not.toHaveBeenCalledWith('rejected MCP request from ended Agent instance', expect.anything());
-    request.end(body.slice(1));
-    await vi.waitFor(() => expect(info).toHaveBeenCalledWith('rejected MCP request from ended Agent instance',
-      { phase: 'initialized', taskContext: 'none', serverKnown: true }));
-    agent.destroy();
+    try {
+      request.write(body.slice(0, 1));
+      expect(await status).toBe(410);
+      expect(info).not.toHaveBeenCalledWith('rejected MCP request from ended Agent instance', expect.anything());
+      request.end(body.slice(1));
+      await vi.waitFor(() => expect(info).toHaveBeenCalledWith('rejected MCP request from ended Agent instance',
+        { phase: 'initialized', closedBy: 'task', registration: 'none', serverKnown: true }));
+    } finally {
+      agent.destroy();
+    }
   });
 
   it.each(['task', 'instance'] as const)('closes a handshake crossing %s cleanup', async scope => {
@@ -1787,7 +1819,7 @@ describe('codexHttpBridge', () => {
           if (closeDuringInitialize) {
             closeDuringInitialize = false;
             if (scope === 'task') bridge?.unregisterSessionCtx('pi-session', ctx);
-            else bridge?.closeSessionInstance('pi-instance');
+            else bridge?.closeSessionInstance('pi-instance', 'task');
           }
           return createTestServer();
         },
@@ -3567,7 +3599,7 @@ describe('codexHttpBridge', () => {
       });
       expect(res1.status).toBe(200);
       await res1.text();
-      bridge.closeSessionInstance('inst-close-1');
+      bridge.closeSessionInstance('inst-close-1', 'task');
       await vi.waitFor(() => expect(closeSpy).toHaveBeenCalledTimes(1));
 
       const res2 = await fetch(`${bridge.url('echo')}?instance=inst-close-2`, {

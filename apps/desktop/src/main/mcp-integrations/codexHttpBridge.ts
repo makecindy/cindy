@@ -32,6 +32,8 @@ import {
 } from '../remote-agent/host/idleReclaimPolicy.js';
 
 
+export type InstanceCloseSource = 'task' | 'host';
+
 export interface CodexHttpBridge {
   port: number;
   token: string;
@@ -44,7 +46,7 @@ export interface CodexHttpBridge {
   unregisterThreadContext(threadId: string, expectedSessionInstanceId?: string): void;
   registerSessionCtx(sessionId: string, ctx: LiziMcpSessionContext): void;
   unregisterSessionCtx(sessionId: string, expectedCtx?: LiziMcpSessionContext): void;
-  closeSessionInstance(sessionInstanceId: string): void;
+  closeSessionInstance(sessionInstanceId: string, closedBy: InstanceCloseSource): void;
   registerSessionToken(sessionId: string, token: string): number;
   unregisterSessionToken(sessionId: string, expectedToken?: string, generation?: number): void;
   mcpSessionCount(): number;
@@ -115,11 +117,12 @@ interface SessionTransport {
   activeRequests: number;
 }
 
-type RetiredInstanceTaskContext = 'active' | 'starting' | 'none';
+type RetiredInstanceRegistration = 'root' | 'discovery' | 'none';
 type RetiredRequestPhase = 'initialize' | 'initialized' | 'event_stream' | 'tool_call' | 'other' | 'unknown';
 
 interface RetiredInstance {
-  taskContext: RetiredInstanceTaskContext;
+  closedBy: InstanceCloseSource;
+  registration: RetiredInstanceRegistration;
   reportedPhases: Set<RetiredRequestPhase>;
 }
 
@@ -535,13 +538,14 @@ async function startCodexHttpBridge(
       if (retiredInstance) {
         const serverKnown = transportsByServer.has(decodeMcpServerName(url.pathname) ?? '');
         void readRetiredRequestPhase(req).then((phase) => {
-          const { taskContext, reportedPhases } = retiredInstance;
+          const { closedBy, registration, reportedPhases } = retiredInstance;
           if (!phase || reportedPhases.has(phase)) return;
           reportedPhases.add(phase);
-          log[taskContext === 'none' ? 'info' : 'warn']('rejected MCP request from ended Agent instance', {
-            phase, taskContext, serverKnown,
+          const needsReview = closedBy === 'host' && registration !== 'none';
+          log[needsReview ? 'warn' : 'info']('rejected MCP request from ended Agent instance', {
+            phase, closedBy, registration, serverKnown,
           });
-        });
+        }).catch(() => undefined);
         res.statusCode = 410;
         res.end();
         return;
@@ -781,9 +785,9 @@ async function startCodexHttpBridge(
     }
   };
 
-  const closeSessionInstance = (sessionInstanceId: string): void => {
-    const taskContext = [...liveRootInstanceByThread.values()].includes(sessionInstanceId) ? 'active'
-      : discoveryContexts.has(sessionInstanceId) ? 'starting' : 'none';
+  const closeSessionInstance = (sessionInstanceId: string, closedBy: InstanceCloseSource): void => {
+    const registration = [...liveRootInstanceByThread.values()].includes(sessionInstanceId) ? 'root'
+      : discoveryContexts.has(sessionInstanceId) ? 'discovery' : 'none';
     for (const [threadId, instanceId] of liveRootInstanceByThread) {
       if (instanceId === sessionInstanceId) liveRootInstanceByThread.delete(threadId);
     }
@@ -791,7 +795,7 @@ async function startCodexHttpBridge(
       if (instanceId === sessionInstanceId) liveDescendantInstanceByThread.delete(threadId);
     }
     if (!retiredInstances.has(sessionInstanceId)) {
-      retiredInstances.set(sessionInstanceId, { taskContext, reportedPhases: new Set() });
+      retiredInstances.set(sessionInstanceId, { closedBy, registration, reportedPhases: new Set() });
     }
     if (retiredInstances.size > 4096) retiredInstances.delete(retiredInstances.keys().next().value!);
     const handshake = instanceHandshakes.get(sessionInstanceId);
