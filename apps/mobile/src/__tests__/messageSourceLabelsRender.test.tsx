@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { WallpaperContext, wallpaperRaisedFill, wallpaperTableSurface } from '@/theme/wallpaper';
-import { palettes, type ThemeMode } from '@/theme/tokens';
+import { lineHeight, palettes, spacing, type ThemeMode } from '@/theme/tokens';
 import { act, createElement, useContext, useImperativeHandle, useMemo, useRef, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { Platform } from "react-native";
@@ -75,7 +75,7 @@ const viewportHarness = vi.hoisted(() => ({
 
 vi.mock("react-native", async () => {
   const React = await import("react");
-  const view = ({ children, testID, accessibilityLabel, accessibilityHint, onLayout, onLongPress, onPress, disabled, selectable, style, nativeRef, nativeText }: any) => {
+  const view = ({ children, testID, accessibilityLabel, accessibilityHint, accessibilityRole, accessibilityState, suppressHighlighting, onLayout, onLongPress, onPress, disabled, selectable, style, nativeRef, nativeText }: any) => {
     if (testID === 'message.markdownBody') viewportHarness.markdownBodyLayout = onLayout;
     const layoutStyle = Object.assign({}, ...[typeof style === 'function' ? style({ pressed: false }) : style].flat(Infinity).filter(Boolean));
     return React.createElement(
@@ -91,6 +91,10 @@ vi.mock("react-native", async () => {
         "data-min-height": layoutStyle.minHeight,
         "data-frame-height": layoutStyle.height,
         "data-padding-left": layoutStyle.paddingLeft,
+        "data-padding-vertical": layoutStyle.paddingVertical,
+        "data-margin-vertical": layoutStyle.marginVertical,
+        "data-margin-top": layoutStyle.marginTop,
+        "data-margin-bottom": layoutStyle.marginBottom,
         ...(testID === "message.audioAttachmentCard" ? {
           "data-set-width": layoutStyle.width,
           "data-align": layoutStyle.alignSelf,
@@ -101,6 +105,9 @@ vi.mock("react-native", async () => {
         ...(onLongPress ? { onContextMenu: () => onLongPress() } : {}),
         ...(onPress ? { onClick: disabled ? undefined : onPress } : {}),
         ...(disabled ? { 'aria-disabled': true } : {}),
+        ...(accessibilityRole ? { role: accessibilityRole } : {}),
+        ...(accessibilityState?.expanded === undefined ? {} : { 'aria-expanded': String(accessibilityState.expanded) }),
+        ...(suppressHighlighting === undefined ? {} : { 'data-suppress-highlighting': String(suppressHighlighting) }),
       },
       children,
     );
@@ -1424,6 +1431,120 @@ describe('completed message actions', () => {
       expect(onForkMessage).toHaveBeenCalledExactlyOnceWith('second', {
         text: 'Follow-up', quotes: [], document: { version: 1, nodes: [{ type: 'text', text: 'Follow-up' }] },
       });
+    } finally { h.unmount(); }
+  });
+});
+
+describe('message toggle hit areas', () => {
+  const longBody = '可以直接选择这段长消息中的文字。'.repeat(180);
+  const art = [{ manifest: { id: 'art', name: 'Art', command: 'art' }, enabled: true }];
+  const stackedBody = () => expandGhostCommand(`$art cat ${longBody}`, art);
+  const rowOf = (element: HTMLElement) => {
+    const height = Number(element.getAttribute('data-line-height')) + 2 * Number(element.getAttribute('data-padding-vertical'));
+    const edge = (side: 'top' | 'bottom') => Number(element.getAttribute(`data-margin-${side}`)
+      ?? element.getAttribute('data-margin-vertical'));
+    return { element, height, marginBottom: edge('bottom'), marginTop: edge('top') };
+  };
+  const stack = (elements: HTMLElement[]) => {
+    let cursor = 0;
+    return elements.map((element) => {
+      const row = rowOf(element);
+      const start = cursor + row.marginTop;
+      cursor += row.height + row.marginTop + row.marginBottom + spacing.xs;
+      return { ...row, end: start + row.height, start };
+    });
+  };
+  const hitRegionAt = (rows: ReturnType<typeof stack>, y: number) =>
+    [...rows].reverse().find((row) => y >= row.start && y < row.end)?.element ?? null;
+  const expectCaptionToggle = (toggle: HTMLElement) => {
+    const { height, marginTop, marginBottom } = rowOf(toggle);
+    expect({ hit: height, layout: height + marginTop + marginBottom })
+      .toEqual({ hit: 44, layout: lineHeight.caption + 2 * spacing.xs });
+    expect(toggle.getAttribute('role')).toBe('button');
+  };
+  const stackedRows = (host: HTMLElement) => {
+    const toggles = ['message.collapseToggle', 'message.pluginDirectiveToggle']
+      .map((id) => host.querySelector<HTMLElement>(`[data-testid="${id}"]`));
+    for (const toggle of toggles) expect(toggle).not.toBeNull();
+    return stack(toggles as HTMLElement[]);
+  };
+
+  it('gives the long-message toggle a 44 pt hit height without moving anything around it', () => {
+    const h = mount([msg('long', longBody, null)], { companion: true });
+    try {
+      const toggle = h.host.querySelector<HTMLElement>('[data-testid="message.collapseToggle"]')!;
+      expect(toggle).not.toBeNull();
+      expectCaptionToggle(toggle);
+      expect(toggle.getAttribute('aria-label')).toBe(i18n.t('message.renderer.expandMessage'));
+    } finally { h.unmount(); }
+  });
+
+  it('gives the plugin directive row an id, a 44 pt hit height and the button role without suppressing the press highlight', () => {
+    const h = mount([msg('directive', expandGhostCommand('$art cat', art), null)]);
+    try {
+      const bubble = h.host.querySelector('[data-testid="message.userBubble"]')!;
+      expect(bubble.querySelector('[data-testid="message.collapseToggle"]')).toBeNull();
+      const toggle = bubble.querySelector<HTMLElement>('[data-testid="message.pluginDirectiveToggle"]')!;
+      expect(toggle).not.toBeNull();
+      expectCaptionToggle(toggle);
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(toggle.hasAttribute('data-suppress-highlighting')).toBe(false);
+      expect(toggle.textContent).toBe(i18n.t('message.renderer.expandRow', { label: 'Art' }));
+    } finally { h.unmount(); }
+  });
+
+  it('keeps the touch regions of the two stacked toggles disjoint: 44 pt each around the untapped 4 pt gap', () => {
+    const h = mount([msg('both', stackedBody(), null)]);
+    try {
+      const [message, directive] = stackedRows(h.host);
+      const rows = [message!, directive!];
+      const ownerAt = (offset: number) => {
+        const hit = hitRegionAt(rows, offset + message!.start);
+        return hit === message!.element ? 'm' : hit === directive!.element ? 'd' : '.';
+      };
+      const offsets = Array.from({ length: 44 + spacing.xs + 44 }, (_, offset) => offset);
+      expect(offsets.map(ownerAt).join('')).toBe('m'.repeat(44) + '.'.repeat(spacing.xs) + 'd'.repeat(44));
+      expect(rows.map((row) => [row.marginTop, row.marginBottom])).toEqual([[-9, 0], [0, -9]]);
+      expect(rows.map((row) => row.height + row.marginTop + row.marginBottom)).toEqual([35, 35]);
+    } finally { h.unmount(); }
+  });
+
+  it('resolves a press at a y offset from the upper toggle to exactly one of the two stacked toggles', () => {
+    const pressAt = (offset: number) => {
+      const h = mount([msg('both', stackedBody(), null)]);
+      try {
+        const rows = stackedRows(h.host);
+        act(() => hitRegionAt(rows, offset + rows[0]!.start)?.click());
+        return {
+          directive: h.host.querySelector('[data-testid="message.pluginDirectiveToggle"]')!.getAttribute('aria-expanded'),
+          message: h.host.querySelector('[data-testid="message.collapseToggle"]')!.getAttribute('aria-label'),
+        };
+      } finally { h.unmount(); }
+    };
+    const untouched = { directive: 'false', message: i18n.t('message.renderer.expandMessage') };
+    const messagePress = { directive: 'false', message: i18n.t('message.renderer.collapseMessage') };
+    const directivePress = { directive: 'true', message: i18n.t('message.renderer.expandMessage') };
+    expect([0, 21, 43].map(pressAt)).toEqual([messagePress, messagePress, messagePress]);
+    expect([44, 45, 46, 47].map(pressAt)).toEqual([untouched, untouched, untouched, untouched]);
+    expect([48, 69, 91].map(pressAt)).toEqual([directivePress, directivePress, directivePress]);
+  });
+
+  it('lets the raw directive text shown under the expanded plugin row take only the lowest 5 pt of that row', () => {
+    const h = mount([msg('both', stackedBody(), null)]);
+    try {
+      const [message, directive] = stackedRows(h.host);
+      act(() => hitRegionAt([message!, directive!], 48 + message!.start)?.click());
+      const raw = directive!.element.nextElementSibling as HTMLElement | null;
+      expect(raw).not.toBeNull();
+      expect(h.host.textContent).toContain(splitGhostDirective(stackedBody())!.directive.raw);
+      const rows = stack([message!.element, directive!.element, raw!]);
+      const ownerAt = (offset: number) => {
+        const hit = hitRegionAt(rows, offset + rows[0]!.start);
+        return hit === rows[0]!.element ? 'm' : hit === rows[1]!.element ? 'd' : hit === raw ? 'r' : '.';
+      };
+      expect(Array.from({ length: 44 + spacing.xs + 44 }, (_, offset) => offset).map(ownerAt).join(''))
+        .toBe('m'.repeat(44) + '.'.repeat(spacing.xs) + 'd'.repeat(39) + 'r'.repeat(5));
+      expect(rows[1]!.start - rows[0]!.start).toBe(44 + spacing.xs);
     } finally { h.unmount(); }
   });
 });
