@@ -136,6 +136,7 @@ test('the guest request actions are assembled but no production module loads the
   const commandAssembly = path.join('assembly', 'provider-share-command.ts');
   const crossRegionAssembly = path.join('assembly', 'provider-share-guest-cross-region.ts');
   const sessionHooks = path.join('assembly', 'provider-share-session-hooks.ts');
+  const localPorts = path.join('assembly', 'provider-share-local-ports.ts');
   const walk = (dir: string) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const file = path.join(dir, entry.name);
@@ -147,6 +148,7 @@ test('the guest request actions are assembled but no production module loads the
           text = text.replace("import type { HostProviderShareCommand, HostProviderShareCommandDeps } from './provider-share-command.js';", '')
             .replace("import type { createHostProviderShareGuestCrossRegionLive } from './provider-share-guest-cross-region-live.js';", '');
         }
+        if (rel === localPorts) text = text.replace("import type { wireHostShares } from './provider-share-command.js';\n", '');
         if (text.includes('provider-share-guest-local') || (text.includes('providerShareGuestLocalCore') && !file.endsWith('provider-share-guest-local.ts'))) {
           importers.push(rel);
         }
