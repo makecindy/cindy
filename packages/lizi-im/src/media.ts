@@ -12,20 +12,36 @@ export const MEDIA_MIME: Readonly<Record<string, string>> = {
   '.wav': 'audio/wav', '.aac': 'audio/aac', '.flac': 'audio/flac',
 };
 
-export function mediaDisplayName(source: string, display: string): string {
-  const ext = path.extname(source);
-  if (!MEDIA_MIME[ext.toLowerCase()]) return display.slice(0, 200);
-  const hasExt = path.extname(display).toLowerCase() === ext.toLowerCase();
-  const suffix = hasExt ? display.slice(-ext.length) : ext;
-  const stem = hasExt ? display.slice(0, -ext.length) : display;
+const MAX_DISPLAY_NAME_CHARS = 200;
+const MAX_DISPLAY_NAME_BYTES = 255;
+const PRESERVED_EXTENSION_RE = /\.[a-z0-9]{1,16}$/i;
+
+function fitDisplayName(stem: string, suffix: string): string {
   let name = '';
   let bytes = Buffer.byteLength(suffix);
   for (const char of stem) {
     bytes += Buffer.byteLength(char);
-    if (name.length + char.length + suffix.length > 200 || bytes > 255) break;
+    if (name.length + char.length + suffix.length > MAX_DISPLAY_NAME_CHARS || bytes > MAX_DISPLAY_NAME_BYTES) break;
     name += char;
   }
   return (name.replace(/[. ]+$/, '') || 'attachment') + suffix;
+}
+
+export function mediaDisplayName(source: string, display: string): string {
+  const ext = path.extname(source);
+  if (!MEDIA_MIME[ext.toLowerCase()]) {
+    if (display.length <= MAX_DISPLAY_NAME_CHARS && Buffer.byteLength(display) <= MAX_DISPLAY_NAME_BYTES) {
+      return display;
+    }
+    const matchedExt = PRESERVED_EXTENSION_RE.exec(display)?.[0] ?? '';
+    const suffix = matchedExt.length < display.length ? matchedExt : '';
+    const stem = suffix ? display.slice(0, -suffix.length) : display;
+    return fitDisplayName(stem, suffix);
+  }
+  const hasExt = path.extname(display).toLowerCase() === ext.toLowerCase();
+  const suffix = hasExt ? display.slice(-ext.length) : ext;
+  const stem = hasExt ? display.slice(0, -ext.length) : display;
+  return fitDisplayName(stem, suffix);
 }
 
 export async function readMovieMetadata(handle: FileHandle, size: number, check?: () => void) {

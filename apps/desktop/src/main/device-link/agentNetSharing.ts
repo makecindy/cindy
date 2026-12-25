@@ -2237,7 +2237,21 @@ export async function listAgentNetSharedTasks(legacy: () => Promise<unknown>): P
   let incomplete = values.some(value => value.status === 'rejected');
   for (let i = 0; i < values.length; i++) {
     const value = values[i], source = sources[i];
-    if (value.status === 'rejected') { for (const id of source.ids) unavailable.add(id); continue; }
+    if (value.status === 'rejected') {
+      for (const id of source.ids) unavailable.add(id);
+      if (source.route) {
+        for (const route of known) {
+          if (route.retired || listIdentityKey(route) !== listIdentityKey(source.route)) continue;
+          const taskKey = keyOf('shared-task', route.resourceId);
+          const latest = agentNetSharingRoute('shared-task', route.resourceId);
+          if (!latest || latest.retired || routeAdmission(state, latest) !== requestedAdmissions.get(taskKey)) continue;
+          const retained = latest.memberId ? state.listedGuestTasks.get(route.resourceId) : undefined;
+          if (retained !== undefined) retainedRows.set(route.resourceId, retained);
+          else if (latest.memberId) pendingGuestPeers.add(sharedTaskHostPeer(route.resourceId, latest.hostDeviceId));
+        }
+      }
+      continue;
+    }
     const page = value.value as { sharedTasks?: unknown; unavailableSharedTaskIds?: unknown; authorityIncomplete?: unknown } | null;
     const rows = page?.sharedTasks;
     if (!Array.isArray(rows) || rows.length > 10_000) throw new Error('INVALID_AGENT_NET_SHARED_TASK_LIST');

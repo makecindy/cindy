@@ -698,3 +698,13 @@ it('keeps the takeover lists when the older standby list promises reject after t
   await screen.findByRole('button', { name: 'Fresh Joined Task' });
   expect(screen.queryByText('sharedTask.joinedLoadFailed')).toBeNull();
 });
+
+it('explains local standby when joining instead of suggesting retry', async () => {
+  state.account.mockImplementation(async ({ action }) => {
+    if (action === 'join') throw new Error('[DEVICE_LINK_STANDBY] another instance owns the link');
+    return [];
+  });
+  open(); fill();
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith('settings.devices.standbyHint'));
+  expect(toast.error).not.toHaveBeenCalledWith('sharedTask.retry');
+});
