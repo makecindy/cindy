@@ -365,7 +365,18 @@ function stripHtmlTags(input: string): string {
     }
     if (p < input.length && isWhitespaceChar(input[p])) {
       let q = p + 1;
-      while (q < input.length && input[q] !== '<' && input[q] !== '>') {
+      let quote = '';
+      while (q < input.length) {
+        const ch = input[q];
+        if (quote) {
+          if (ch === quote) quote = '';
+        } else if (ch === '"' || ch === "'") {
+          quote = ch;
+        } else if (ch === '<') {
+          break;
+        } else if (ch === '>') {
+          break;
+        }
         q++;
       }
       if (q < input.length && input[q] === '>') {
