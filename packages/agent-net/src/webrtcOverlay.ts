@@ -1600,7 +1600,8 @@ export class AgentNetWebRtcOverlay {
           const isBlackholeLikeReason =
             reason === 'negotiation-timeout' ||
             reason === 'network-failed' ||
-            reason === 'peer-closed';
+            reason === 'peer-closed' ||
+            reason === 'channel-closed';
           if (
             this.options.runtime.supportsIceTransportPolicy === true &&
             attempt.hasRelayTlsServers &&

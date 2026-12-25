@@ -322,15 +322,20 @@ export function createDomAgentNetRtcRuntime(options: DomAgentNetRtcRuntimeOption
             return;
           }
           if (relayOnly) {
-            if (seenRelay) scheduleSettle(GATHER_SETTLE_FAST_MS);
+            if (seenRelay && (seenTlsRelay || !hasTlsTurnServer)) {
+              scheduleSettle(GATHER_SETTLE_FAST_MS);
+            }
             return;
           }
           if (!hasTurnServer) {
             if (seenSrflx) scheduleSettle(GATHER_SETTLE_FAST_MS);
             return;
           }
+          if (hasTlsTurnServer && !seenTlsRelay) {
+            return;
+          }
           if (seenRelay) {
-            if (seenSrflx && (seenTlsRelay || !hasTlsTurnServer)) {
+            if (seenSrflx) {
               scheduleSettle(GATHER_SETTLE_FAST_MS);
             } else {
               scheduleSettle(GATHER_SETTLE_SIBLING_MS);

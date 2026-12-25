@@ -3014,5 +3014,113 @@ describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
       detach();
       host.dispose();
     });
+
+    it('preserves full gather budget when turns is configured and UDP relay arrives before a late TLS relay', async () => {
+      vi.useFakeTimers();
+      const prevRtc = (globalThis as { RTCPeerConnection?: unknown }).RTCPeerConnection;
+      try {
+        let emitLateTls = true;
+
+        class OrderedCandidatePc extends EventTarget {
+          iceGatheringState = 'gathering';
+          connectionState = 'new';
+          iceConnectionState = 'new';
+          localDescription: { type: string; sdp: string } | null = null;
+          ondatachannel: ((ev: { channel: unknown }) => void) | null = null;
+          onconnectionstatechange: (() => void) | null = null;
+          oniceconnectionstatechange: (() => void) | null = null;
+
+          async setRemoteDescription() {}
+          async createAnswer() { return { type: 'answer', sdp: 'v=0\r\ns=a\r\n' }; }
+          async setLocalDescription(desc: { type: string; sdp: string }) {
+            this.localDescription = { ...desc };
+            setTimeout(() => {
+              this.localDescription = {
+                type: desc.type,
+                sdp: `${this.localDescription!.sdp}a=candidate:1 1 udp 16777215 198.51.100.10 3478 typ relay\r\n`,
+              };
+              this.dispatchEvent(Object.assign(new Event('icecandidate'), {
+                candidate: {
+                  candidate: 'candidate:1 1 udp 16777215 198.51.100.10 3478 typ relay',
+                  type: 'relay',
+                  relayProtocol: 'udp',
+                },
+                url: 'turn:turn.cloudflare.com:3478?transport=udp',
+              }));
+            }, 30);
+            if (emitLateTls) {
+              setTimeout(() => {
+                this.localDescription = {
+                  type: desc.type,
+                  sdp: `${this.localDescription!.sdp}a=candidate:2 1 udp 16777214 198.51.100.20 443 typ relay\r\n`,
+                };
+                this.dispatchEvent(Object.assign(new Event('icecandidate'), {
+                  candidate: {
+                    candidate: 'candidate:2 1 udp 16777214 198.51.100.20 443 typ relay',
+                    type: 'relay',
+                    relayProtocol: 'tls',
+                  },
+                  url: 'turns:turn.cloudflare.com:443?transport=tcp',
+                }));
+              }, 900);
+              setTimeout(() => {
+                this.iceGatheringState = 'complete';
+                this.dispatchEvent(new Event('icegatheringstatechange'));
+              }, 950);
+            }
+          }
+          close() {}
+        }
+
+        (globalThis as { RTCPeerConnection?: unknown }).RTCPeerConnection = OrderedCandidatePc;
+        const runtime = createDomAgentNetRtcRuntime();
+        const iceServers: AgentNetIceServer[] = [
+          { urls: ['stun:stun.cloudflare.com:3478'] },
+          {
+            urls: [
+              'turn:turn.cloudflare.com:3478?transport=udp',
+              'turns:turn.cloudflare.com:443?transport=tcp',
+            ],
+            username: 'u',
+            credential: 'p',
+          },
+        ];
+
+        const first = runtime.create('s-ordered', { open() {}, datagram() {}, closed() {} });
+        let firstResolved: string | null = null;
+        const firstPromise = first.accept('v=0\r\ns=offer\r\n', iceServers).then((sdp) => {
+          firstResolved = sdp;
+          return sdp;
+        });
+
+        await vi.advanceTimersByTimeAsync(450);
+        expect(firstResolved).toBeNull();
+
+        await vi.advanceTimersByTimeAsync(500);
+        const firstSdp = await firstPromise;
+        expect(firstSdp).toContain('198.51.100.10 3478 typ relay');
+        expect(firstSdp).toContain('198.51.100.20 443 typ relay');
+        first.close();
+
+        emitLateTls = false;
+        const second = runtime.create('s-no-tls', { open() {}, datagram() {}, closed() {} });
+        let secondResolved: string | null = null;
+        const secondPromise = second.accept('v=0\r\ns=offer\r\n', iceServers).then((sdp) => {
+          secondResolved = sdp;
+          return sdp;
+        });
+
+        await vi.advanceTimersByTimeAsync(2_900);
+        expect(secondResolved).toBeNull();
+
+        await vi.advanceTimersByTimeAsync(150);
+        const secondSdp = await secondPromise;
+        expect(secondSdp).toContain('198.51.100.10 3478 typ relay');
+        second.close();
+      } finally {
+        (globalThis as { RTCPeerConnection?: unknown }).RTCPeerConnection = prevRtc;
+        vi.useRealTimers();
+      }
+    });
   });
 });
