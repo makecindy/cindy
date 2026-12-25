@@ -15042,6 +15042,13 @@
         "lockTopic": "锁定话题",
         "unlockTopic": "解锁话题",
         "lockTopicFailed": "更新话题锁定状态失败。",
+        "topicMoreActions": "更多操作",
+        "renameTopic": "重命名话题",
+        "renameTopicTitle": "重命名话题",
+        "renameTopicHint": "仅更新话题显示名，原消息、回复与历史保持完整。",
+        "renameTopicPlaceholder": "输入话题名称",
+        "renameTopicEmpty": "话题名称不能为空。",
+        "renameTopicFailed": "重命名话题失败。",
         "chatModeSwitchedToTopic": "从这里开始使用话题模式",
         "chatModeSwitchedToStandard": "从这里恢复普通对话",
         "chatModeSwitchedToTopicBy": "{{name}} 开启了话题模式 · 以下新消息以话题呈现",
@@ -15187,7 +15194,9 @@
         "messageDeleteForbidden": "无权删除这条消息。",
         "slowmodeLimited": "当前已开启慢速模式，冷却结束后再发送。",
         "topicLocked": "该话题已锁定，无法继续回复。",
-        "topicLockForbidden": "只有群主或管理员可以锁定或解锁话题。"
+        "topicLockForbidden": "只有群主或管理员可以锁定或解锁话题。",
+        "topicRenameForbidden": "只有话题创建者、群主或管理员可以重命名此话题。",
+        "topicTitleRequired": "话题名称不能为空。"
       },
       "organizer": "负责人",
       "plan": {
@@ -15561,7 +15570,7 @@
           "manageHintOwner": "接话方式、负责人、分工、归档与解散",
           "manageHintAdmin": "接话方式、负责人、分工、归档",
           "manageCaption": "这一页只有群主和管理员能看到。",
-          "hideHint": "不退群，只是不在你的列表里显示",
+          "hideHint": "不退群，但从所有设备的列表中移除",
           "leaveRowHint": "你的伙伴会和你一起退出",
           "leaveRowHintAlone": "退出后不再收到新消息，也看不到群历史",
           "leaveBlocked": "先把群主转让给别人，才能退出",

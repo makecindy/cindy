@@ -252,10 +252,11 @@ export function registerMessageIpc(
     const historyDelta = context && !context.sharedTask && !isScopedPeer(context.controllerDeviceId)
       ? parseHistoryViewDeltaOptions(opts) : null;
     const lazyDetails = (opts as { lazyDetails?: unknown } | null)?.lazyDetails === true;
+    const retryPending = !isDeviceLinkInvoke() && (opts as { retryPending?: unknown } | null)?.retryPending === true;
     let shape: HistoryPageShape | undefined;
     const page = await historyView.page(sid, before == null ? undefined : requireString(before, 'before'),
       lazyDetails,
-      workLines || historyDelta ? { workLines, onShape: (value) => { shape = value; } } : {}).catch((error) => {
+      workLines || historyDelta ? { workLines, onShape: (value) => { shape = value; } } : { retryPending }).catch((error) => {
       if (isHistoryViewUnavailable(error)) context?.historyView?.disable();
       throw error;
     });

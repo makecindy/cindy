@@ -116,7 +116,7 @@ type PageResolveState = (
   | { status: 'loading'; media?: MobileResolvedRemoteMedia }
   | { status: 'ready'; media: MobileResolvedRemoteMedia }
   | { status: 'error'; error?: unknown; media?: MobileResolvedRemoteMedia }
-) & { sourceUnavailable?: boolean; autoPlay?: boolean };
+) & { sourceUnavailable?: boolean; autoPlay?: boolean; startAt?: number };
 
 export interface ImageLightboxAction {
   key: string;
@@ -532,17 +532,26 @@ export const ImageLightbox = memo(function ImageLightbox({
     const request = new AbortController();
     smallerVideosRef.current.get(key)?.request.abort();
     smallerVideosRef.current.set(key, { original: waiting, request });
-    void onResolveRemoteMedia({ kind, url, previewable, adaptivePlayback: 'stalled' }, { front: true, signal: request.signal })
+    return onResolveRemoteMedia({ kind, url, previewable, adaptivePlayback: 'stalled' }, { front: true, signal: request.signal })
       .then((smaller) => {
         if (request.signal.aborted || selectedUrlRef.current !== key || resolveMapRef.current[key]?.media !== waiting
           || !smaller.playbackPreview || !smaller.previewable || !slow.needed()) {
           smaller.closeUnusedStream?.();
+          if (smaller.playbackPreview && smallerVideosRef.current.get(key)?.request === request) smallerVideosRef.current.delete(key);
           return;
         }
-        setResolveMap((prev) => ({ ...prev, [key]: { status: 'ready', media: smaller, autoPlay: slow.playRequested() } }));
+        setResolveMap((prev) => ({ ...prev, [key]: { status: 'ready', media: smaller,
+          autoPlay: slow.playRequested(), startAt: slow.startAt() } }));
       })
       .catch(() => undefined);
   }, [onResolveRemoteMedia, resolveOpaqueSource]);
+
+  const handleResumeUsed = useCallback((image: MobileMessageGalleryImage) => {
+    setResolveMap((prev) => {
+      const current = prev[image.url];
+      return current?.startAt ? { ...prev, [image.url]: { ...current, startAt: undefined } } : prev;
+    });
+  }, []);
 
   const playOriginalVideo = useCallback((image: MobileMessageGalleryImage) => {
     originalVideosRef.current.add(image.url);
@@ -908,6 +917,7 @@ export const ImageLightbox = memo(function ImageLightbox({
               insetBottom={chromeBottom}
               insetTop={chromeTop}
               onPlayOriginal={playOriginalVideo}
+              onResumeUsed={handleResumeUsed}
               onRetry={handleRetryPage}
               onSlowStart={handleSlowVideo}
               onSourceUnavailable={handleVideoSourceUnavailable}
@@ -2025,6 +2035,7 @@ const LightboxVideoPage = memo(function LightboxVideoPage({
   insetBottom,
   insetTop,
   onPlayOriginal,
+  onResumeUsed,
   onRetry,
   onSlowStart,
   onSourceUnavailable,
@@ -2042,8 +2053,9 @@ const LightboxVideoPage = memo(function LightboxVideoPage({
   insetBottom: number;
   insetTop: number;
   onPlayOriginal(image: MobileMessageGalleryImage): void;
+  onResumeUsed(image: MobileMessageGalleryImage): void;
   onRetry(image: MobileMessageGalleryImage): void;
-  onSlowStart(image: MobileMessageGalleryImage, slow: SlowVideoStart): void;
+  onSlowStart(image: MobileMessageGalleryImage, slow: SlowVideoStart): Promise<void> | void;
   timing?: MessageImageOpen;
   onControlsVisible(visible: boolean): void;
   onSourceUnavailable(image: MobileMessageGalleryImage, source: MobileResolvedRemoteMedia, error: unknown): void;
@@ -2088,6 +2100,10 @@ const LightboxVideoPage = memo(function LightboxVideoPage({
     }
   }, [active, protectLocalFile, retainSource, uri]);
   const smallerVideo = !!resolveState?.media?.playbackPreview;
+  const resumeAt = resolveState?.startAt;
+  useEffect(() => {
+    if (active && uri && resumeAt) onResumeUsed(image);
+  }, [active, image, onResumeUsed, resumeAt, uri]);
   const handleNativeError = useCallback(() => {
     if (smallerVideo) onPlayOriginal(image);
     else if (uri) setNativeFailedUri(uri);
@@ -2143,6 +2159,7 @@ const LightboxVideoPage = memo(function LightboxVideoPage({
         style={StyleSheet.absoluteFill}
         preview={{ onControlsVisible }}
         autoPlay={resolveState?.autoPlay}
+        startAt={resumeAt}
         onSlowStart={(slow) => onSlowStart(image, slow)}
         onError={handleNativeError}
         testID="message.imageLightboxVideoPlayer"

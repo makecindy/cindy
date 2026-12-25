@@ -15112,6 +15112,13 @@
         "lockTopic": "Lock topic",
         "unlockTopic": "Unlock topic",
         "lockTopicFailed": "Could not update topic lock status.",
+        "topicMoreActions": "Topic actions",
+        "renameTopic": "Rename topic",
+        "renameTopicTitle": "Rename topic",
+        "renameTopicHint": "Only updates the topic display name. Messages, replies, and history stay intact.",
+        "renameTopicPlaceholder": "Enter topic name",
+        "renameTopicEmpty": "Topic name cannot be empty.",
+        "renameTopicFailed": "Could not rename topic.",
         "chatModeSwitchedToTopic": "Topic mode starts here",
         "chatModeSwitchedToStandard": "Standard chat resumes here",
         "chatModeSwitchedToTopicBy": "{{name}} turned on topic mode · new messages appear as topics",
@@ -15257,7 +15264,9 @@
         "messageDeleteForbidden": "You cannot delete this message.",
         "slowmodeLimited": "Slowmode is active. Wait for the cooldown before sending again.",
         "topicLocked": "This topic is locked and no longer accepts replies.",
-        "topicLockForbidden": "Only the group owner or admins can lock or unlock topics."
+        "topicLockForbidden": "Only the group owner or admins can lock or unlock topics.",
+        "topicRenameForbidden": "Only the topic creator, group owner, or admins can rename this topic.",
+        "topicTitleRequired": "Topic name cannot be empty."
       },
       "organizer": "Organizer",
       "plan": {
@@ -15634,7 +15643,7 @@
           "manageHintOwner": "Replies, organizer, work splits, archive and dissolve",
           "manageHintAdmin": "Replies, organizer, work splits and archive",
           "manageCaption": "Only the owner and admins can see this page.",
-          "hideHint": "Stay in the group, just hide it from your list",
+          "hideHint": "Stay in the group, but remove it from your list on all devices",
           "leaveRowHint": "Your buddies leave with you",
           "leaveRowHintAlone": "You'll stop getting messages and lose access to the history",
           "leaveBlocked": "Transfer ownership before you leave",

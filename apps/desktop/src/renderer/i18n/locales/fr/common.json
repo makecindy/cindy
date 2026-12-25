@@ -15246,6 +15246,13 @@
         "lockTopic": "Verrouiller le sujet",
         "unlockTopic": "Déverrouiller le sujet",
         "lockTopicFailed": "Impossible de mettre à jour le verrouillage du sujet.",
+        "topicMoreActions": "Actions du sujet",
+        "renameTopic": "Renommer le sujet",
+        "renameTopicTitle": "Renommer le sujet",
+        "renameTopicHint": "Met uniquement à jour le nom affiché. Les messages, les réponses et l’historique restent intacts.",
+        "renameTopicPlaceholder": "Saisir le nom du sujet",
+        "renameTopicEmpty": "Le nom du sujet ne peut pas être vide.",
+        "renameTopicFailed": "Impossible de renommer le sujet.",
         "chatModeSwitchedToTopic": "Le mode sujets commence ici",
         "chatModeSwitchedToStandard": "La discussion standard reprend ici",
         "chatModeSwitchedToTopicBy": "{{name}} a activé le mode sujets · les nouveaux messages apparaissent comme sujets",
@@ -15391,7 +15398,9 @@
         "messageDeleteForbidden": "Vous ne pouvez pas supprimer ce message.",
         "slowmodeLimited": "Le mode lent est actif. Patiente avant de renvoyer un message.",
         "topicLocked": "Ce sujet est verrouillé et n’accepte plus de réponses.",
-        "topicLockForbidden": "Seuls le propriétaire ou les administrateurs peuvent verrouiller ou déverrouiller un sujet."
+        "topicLockForbidden": "Seuls le propriétaire ou les administrateurs peuvent verrouiller ou déverrouiller un sujet.",
+        "topicRenameForbidden": "Seuls le créateur du sujet, le propriétaire ou les admins peuvent renommer ce sujet.",
+        "topicTitleRequired": "Le nom du sujet ne peut pas être vide."
       },
       "organizer": "Organisateur",
       "plan": {
@@ -15763,7 +15772,7 @@
           "manageHintOwner": "Réponses, organisateur, répartitions du travail, archivage et dissolution",
           "manageHintAdmin": "Réponses, organisateur, répartitions du travail et archivage",
           "manageCaption": "Seuls le propriétaire et les administrateurs peuvent voir cette page.",
-          "hideHint": "Rester dans le groupe, mais le masquer dans votre liste",
+          "hideHint": "Rester dans le groupe, mais le retirer de votre liste sur tous les appareils",
           "leaveRowHint": "Vos amis partent avec vous",
           "leaveRowHintAlone": "Vous ne recevrez plus de messages et perdrez l’accès à l’historique",
           "leaveBlocked": "Transférez la propriété avant de partir",
