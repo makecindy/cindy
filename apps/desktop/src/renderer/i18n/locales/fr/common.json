@@ -9285,6 +9285,7 @@
         },
         "officialHint": "Aucune application à créer — connecté directement à votre compte Cindy.",
         "added": "Ajouté",
+        "wechatOnlyOne": "Vous ne pouvez connecter qu’un seul compte WeChat personnel à la fois sur cet ordinateur. Une fois le compte connecté, revenez en arrière, ouvrez « {{bot}} » et choisissez dans « {{target}} » l’ami qui répondra.",
         "personalOnlyOne": "Pour l’instant, chaque application ne peut connecter qu’un seul bot à vous. Pour en ajouter d’autres, ajoutez-les à un ami dans Plateformes de messagerie."
       },
       "rows": {

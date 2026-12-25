@@ -9285,6 +9285,7 @@
         },
         "officialHint": "Sin crear una app propia: se conecta directamente a tu cuenta de Cindy.",
         "added": "Añadido",
+        "wechatOnlyOne": "Solo puedes conectar una cuenta personal de WeChat a la vez en este equipo. Una vez conectada, vuelve atrás, abre «{{bot}}» y elige en «{{target}}» qué amigo responderá.",
         "personalOnlyOne": "Por ahora cada app solo puede conectar un bot tuyo. Para añadir más, añádelos a un amigo en Plataformas de mensajería."
       },
       "rows": {

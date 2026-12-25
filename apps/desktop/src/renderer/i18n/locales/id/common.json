@@ -9177,6 +9177,7 @@
         },
         "officialHint": "Tidak perlu menyiapkan aplikasi — langsung terhubung ke akun Cindy-mu.",
         "added": "Ditambahkan",
+        "wechatOnlyOne": "Hanya satu akun WeChat pribadi yang bisa terhubung di komputer ini pada satu waktu. Setelah terhubung, kembali ke halaman sebelumnya, buka “{{bot}}”, lalu pilih rekan yang akan membalas di “{{target}}”.",
         "personalOnlyOne": "Untuk saat ini, setiap aplikasi hanya dapat menghubungkan satu bot milik kamu sendiri. Untuk menambahkan lebih banyak bot, tambahkan bot untuk rekan di bagian Platform perpesanan."
       },
       "rows": {
