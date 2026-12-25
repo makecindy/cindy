@@ -1,6 +1,7 @@
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import type { AuthContextValue } from '@/auth/AuthContext';
 import { PEER_FILE_DISK_RESERVE_BYTES, protectPeerMedia } from '@/device-link/peerFileRegistry';
+import { isDeviceUnresponsiveRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { isTransientRemoteError } from '@/device-link/remoteRetry';
 import { deviceLinkMediaApiBaseUrl } from '@/device-link/selfHostedRelayRouting';
 import { canShareLightboxImage } from './imageLightboxModel';
@@ -220,7 +221,7 @@ export function createCachedRemoteMediaQueue(
         ...fileOptions,
       }).catch(async (error: unknown) => {
         if (cloudKey && isMobileAuthOwnerCurrent(owner)) deleteObject({ ossKey: cloudKey });
-        if (mutable && diskCache && isTransientRemoteError(error)) {
+        if (mutable && diskCache && (isTransientRemoteError(error) || isDeviceUnresponsiveRemoteError(error))) {
           assertCurrent();
           const cached = media.thumbnail
             ? await lookupImage(diskCache, diskSource, bareDiskSource, retain)
