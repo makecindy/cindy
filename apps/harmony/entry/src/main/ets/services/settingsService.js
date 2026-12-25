@@ -110,7 +110,9 @@ export class SettingsService {
     }
     const res = await this.invokePeer(target, VOICE_DICT_MUTATE, [payload]);
     if (res && res.ok === false) throw new Error(res.error || '保存词条失败');
-    return this.app.voiceDictionary();
+    return this.app.voiceDictionary(
+      res?.snapshot?.ok && Array.isArray(res.snapshot.entries) ? { id: target, snapshot: res.snapshot } : undefined,
+    );
   }
 
   async accountDeletionAvailability() {
