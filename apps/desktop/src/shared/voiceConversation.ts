@@ -101,6 +101,7 @@ export type VoiceCallSnapshot = {
     | 'speech'
     | 'speechTimeout'
     | 'guideOutdated'
+    | 'companionSpeechUnsupported'
     | 'modelUnavailable'
     | 'unsupportedHost'
     | 'hostOffline'
@@ -109,6 +110,7 @@ export type VoiceCallSnapshot = {
   microphonePending: boolean;
   microphoneError: boolean;
   speakerFiltered: boolean;
+  serverModel?: string;
   reconnecting?: { attempt: number; maxAttempts: number } | null;
   exitCountdown: {
     reason: 'idle' | 'farewell' | 'semantic';
@@ -245,6 +247,7 @@ export type VoiceConversationStartResult = {
   openingGreeting?: boolean;
   playInteractionSound?: boolean;
   submitRetainedText?: true;
+  serverModel?: string;
 };
 export interface VoiceConversationApi {
   realtimeCustomVoices?(route: Pick<RealtimeVoiceSelection, 'providerId' | 'agent' | 'modelId'>, requestId: string): Promise<SpeechVoiceCatalog>;

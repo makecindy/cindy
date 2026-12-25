@@ -6,7 +6,11 @@ export default {
   real: 'Desktop recap dialog, theme rendering, chapter controls and translated labels',
   notCovered: 'Production analytics, peer refresh, native clipboard and video download',
   cases: {
-    entry: { about: 'A one-day invitation and the permanent shortcut in a narrow window' },
+    workbench: {
+      about: 'Yearly providers and currently connected accounts including plugin engines',
+    },
+    growth: { about: 'Model 1 doubles its usage while its share falls from 80% to 40%' },
+    entry: { about: 'An eligible invitation and the permanent one-day shortcut in a narrow window' },
     default: { about: 'Scroll rankings, inspect a date and keep it when switching themes' },
     'first-day': { about: 'One active day, one long model name, no timeline or empty slots' },
     'three-days': { about: 'Three dates months apart, two models and no empty days' },
@@ -28,7 +32,11 @@ export default {
         assert.ok(
           await trigger.evaluate((el) => {
             const rect = el.getBoundingClientRect();
-            return el.scrollWidth <= el.clientWidth + 1 && rect.left >= 0 && rect.right <= window.innerWidth;
+            return (
+              el.scrollWidth <= el.clientWidth + 1 &&
+              rect.left >= 0 &&
+              rect.right <= globalThis.innerWidth
+            );
           }),
         );
         await trigger.focus();
@@ -50,6 +58,34 @@ export default {
     };
     const chapter = (n) => dialog.locator('button[aria-label^="' + n + ' · "]');
     await ready();
+    if (ui.case === 'workbench') {
+      const setup = dialog.locator(
+        'button[aria-label$=" · ' + (await ui.t('usageHistory.recap.setup')) + '"]',
+      );
+      await setup.click();
+      assert.equal(await setup.getAttribute('aria-current'), 'step');
+      await ui.capture('workbench');
+      await (await key('landscape')).click();
+      await ready();
+      await ui.capture('landscape');
+      return;
+    }
+    if (ui.case === 'growth') {
+      await chapter(3).click();
+      const date = dialog.getByRole('slider');
+      await date.press('End');
+      const last = await date.getAttribute('aria-valuetext');
+      assert.match(last, /2026-07-11/);
+      await ui.capture('tokens');
+      await (await key('landscape')).click();
+      await ready();
+      await ui.capture('landscape');
+      await (await key('mountains')).click();
+      await ready();
+      assert.equal(await date.getAttribute('aria-valuetext'), last);
+      await ui.capture('mountains');
+      return;
+    }
     await ui.capture('cover');
     if (ui.case === 'first-day') {
       await chapter(2).click();
@@ -64,6 +100,15 @@ export default {
       await (await key('vinyl')).click();
       await ready();
       await ui.capture('album');
+      await chapter(3).click();
+      assert.equal(await chapter(3).getAttribute('aria-current'), 'step');
+      await dialog.getByRole('button', { name: await ui.t('titleBar.close'), exact: true }).click();
+      await dialog.waitFor({ state: 'hidden' });
+      await page.locator('button[aria-haspopup="dialog"]').click();
+      await ready();
+      assert.equal(await chapter(1).getAttribute('aria-current'), 'step');
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'hidden' });
       return;
     }
     if (ui.case === 'three-days' || ui.case === 'dates-only') {

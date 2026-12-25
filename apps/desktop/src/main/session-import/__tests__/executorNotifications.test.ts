@@ -21,6 +21,8 @@ const h = vi.hoisted(() => ({
   send: vi.fn(),
   tap: vi.fn(),
   read: vi.fn<(source: SourceSession) => AsyncIterable<NormalizedMessage>>(),
+  nativeAdapter: null as null | { native: 'codex'; materialize: () => Promise<{ sdkSessionId: string }>; verify: () => Promise<{ ok: true }> },
+  commits: [] as Array<{ mode?: string; sessionPatch?: { sdkSessionId: string | null } }>,
   settled: () => {},
 }));
 
@@ -77,10 +79,11 @@ vi.mock('../scan.js', () => ({
     scannedAt: 1,
   }),
 }));
-vi.mock('../sources/index.js', () => ({ adapterFor: () => ({ label: 'Example', read: h.read }) }));
+vi.mock('../sources/index.js', () => ({ adapterFor: () => ({ label: 'Example', read: h.read, ...h.nativeAdapter }) }));
 vi.mock('../handoff.js', () => ({ buildImportHandoffMarker: async () => undefined }));
 vi.mock('../writer.js', () => ({
-  runImportTx: async (args: { action: string; sessionId?: string; unhide?: boolean }) => {
+  runImportTx: async (args: { action: string; sessionId?: string; unhide?: boolean; mode?: string; sessionPatch?: { sdkSessionId: string | null } }) => {
+    if (args.action === 'commit') h.commits.push({ mode: args.mode, sessionPatch: args.sessionPatch });
     if (args.action === 'commit' && args.unhide && args.sessionId) h.visible.add(args.sessionId);
   },
   writeImportCards: async () => {},
@@ -109,6 +112,7 @@ function source(id: string, project = false, archived = false): string {
 beforeEach(() => {
   h.owner = 'owner-a'; h.epoch++;
   h.sources.clear(); h.visible.clear();
+  h.nativeAdapter = null; h.commits.length = 0;
   h.visibleAtNotification.length = 0;
   h.checkDirectory.mockReset().mockResolvedValue(false);
   h.send.mockReset(); h.tap.mockReset();
@@ -205,6 +209,22 @@ describe('import completion notifications without an import page', () => {
       includeArchived: true,
     });
     expect(h.tap.mock.calls).toEqual(notifications());
+  });
+
+  it('imports the conversation alone when the native record stays with the task that already owns it', async () => {
+    const done = deferred(); h.settled = done.resolve;
+    h.nativeAdapter = { native: 'codex', materialize: vi.fn(async () => ({ sdkSessionId: 'shared-thread' })), verify: vi.fn(async () => ({ ok: true as const })) };
+    const key = source('held-by-another-task');
+    h.sources.set(key, { ...h.sources.get(key)!, conversationOnly: true });
+    const job = await startImport([key, source('free-to-continue')]);
+    await done.promise;
+    expect(job.items.map((item) => [item.status, item.mode])).toEqual([['ready', 'handoff'], ['ready', 'native']]);
+    expect(h.nativeAdapter.materialize).toHaveBeenCalledOnce();
+    expect(h.nativeAdapter.verify).toHaveBeenCalledOnce();
+    expect(h.commits).toEqual([
+      { mode: 'handoff', sessionPatch: { sdkSessionId: null } },
+      { mode: 'native', sessionPatch: { sdkSessionId: 'shared-thread' } },
+    ]);
   });
 
   it('routes preferred ACP plugin engines for Antigravity, DeepSeek, and selected local plugin engine', () => {

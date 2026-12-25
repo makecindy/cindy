@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
-import { applyPendingAgentSwitchIfIdle, createPendingAgentSwitchRegistry, isUserPendingAgentSwitchIntent, type MakerSessionAgentSwitchHandlerDeps, type PendingAgentSwitchIntent } from '../sessionAgentSwitchHandler';
+import { applyPendingAgentSwitchIfIdle, createPendingAgentSwitchRegistry, isUserPendingAgentSwitchIntent, rememberExplicitAgentSelection, type MakerSessionAgentSwitchHandlerDeps, type PendingAgentSwitchIntent } from '../sessionAgentSwitchHandler';
 import { parseOrcaRemoteLead } from '../../../shared/orcaRemoteWorker';
 import { acquireSendToSessionLock, withSendToSessionLock } from '../sendToSessionLock';
 import { takeOverLocalAgentVisibleSession } from '../../local-agent/visibleSessions';
@@ -16,6 +16,7 @@ import { createScheduledModelScope, type ScheduledModelSelection } from '../sche
 import { withScheduledModelDispatch } from '../../remote-agent/controller/scheduledModelDispatch';
 import { dbToMakerEngineKind } from '../../../shared/agentKindConversion';
 import { runProviderGroupBeforeSend } from '../imSessionBootstrap';
+import { prepareImFreshStart } from '../imFreshStartPreparation';
 
 let source = ts.createSourceFile('register.ts', readFileSync(new URL('../register.ts', import.meta.url), 'utf8'),
   ts.ScriptTarget.Latest, true);
@@ -129,6 +130,7 @@ function compile(expression: string, bindings: Record<string, unknown>) {
     getSessionRowSnapshotStrict: async () => null,
     runDesktopModelGroupBeforeSend: async () => ({ switched: false }),
     runProviderGroupBeforeSend,
+    prepareImFreshStart,
     providerGroupService: null,
     dbToMakerEngineKind,
     log: { warn: vi.fn() },
@@ -834,7 +836,7 @@ describe('Orca model-only picker intent admission', () => {
         assertAgentDeviceRouteUsable: vi.fn(), supersededByOwnerBoundary: () => false,
         clearPendingCredentialSwitchForSession: vi.fn(), agentSwitchPending: pending,
         agentSwitchDeps: { onPendingSwitchChanged: changed },
-        projectPendingAgentSwitchIntent: (intent: unknown) => intent,
+        projectPendingAgentSwitchIntent: (intent: unknown) => intent, rememberExplicitAgentSelection,
         wakeSessionInputAfterCredentialSwitch: vi.fn(),
         isDeviceLinkInvoke: () => true, readDeviceLinkModelSelectionOrigin: () => undefined,
         parseScheduledModelBaseline,

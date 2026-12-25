@@ -4,7 +4,7 @@ import { observeProgrammaticScroll } from './observeProgrammaticScroll';
 import { isEditableKeyboardTarget } from '@/lib/editableKeyboardTarget';
 import { collectTabbables } from '@/lib/focusTraversal';
 import { isPageTextAccessActive, subscribePageTextAccess } from '@/lib/pageTextAccess';
-import { MessageViewportGeometry } from './messageViewportGeometry';
+import { findViewportRange, MessageViewportGeometry } from './messageViewportGeometry';
 
 type Entry = { key: string; retain: boolean };
 type Options = {
@@ -17,6 +17,7 @@ type Options = {
   ownerPositionsEntry?: boolean;
   minimumEntries?: number;
   initialHeights?: Record<string, number>;
+  heightCacheKey?: string;
   onProgrammaticScroll?: () => void;
   runProgrammaticScroll?: (write: () => void) => void;
   disabled: boolean;
@@ -24,14 +25,54 @@ type Options = {
 };
 const ESTIMATE = 240;
 const OVERSCAN = 600;
+const UNMOUNT_HYSTERESIS = 64;
+const MAX_SYNC_RECONCILE_PASSES = 8;
+const MAX_CACHED_HEIGHT_SESSIONS = 12;
+
+const sessionHeightCache = new Map<string, Map<string, number>>();
+
+function getSessionHeightCache(cacheKey: string | undefined, initialHeights: Record<string, number> | undefined): Map<string, number> {
+  let map: Map<string, number>;
+  if (cacheKey) {
+    const existing = sessionHeightCache.get(cacheKey);
+    if (existing) {
+      sessionHeightCache.delete(cacheKey);
+      sessionHeightCache.set(cacheKey, existing);
+      map = existing;
+    } else {
+      map = new Map<string, number>();
+      sessionHeightCache.set(cacheKey, map);
+      if (sessionHeightCache.size > MAX_CACHED_HEIGHT_SESSIONS) {
+        const oldest = sessionHeightCache.keys().next().value;
+        if (oldest !== undefined) sessionHeightCache.delete(oldest);
+      }
+    }
+  } else {
+    map = new Map<string, number>();
+  }
+  if (initialHeights) {
+    for (const [key, height] of Object.entries(initialHeights)) {
+      if (Number.isFinite(height) && height > 0) map.set(key, height);
+    }
+  }
+  return map;
+}
+
+export function clearMessageViewportHeightCache(cacheKey?: string): void {
+  if (cacheKey) sessionHeightCache.delete(cacheKey);
+  else sessionHeightCache.clear();
+}
+
+const hasSameEntryKeys = (keys: readonly string[], entries: readonly Entry[]) =>
+  keys.length === entries.length && keys.every((key, index) => key === entries[index].key);
 
 export function useMessageViewport(options: Options) {
   const small = options.entries.length < (options.minimumEntries ?? 0);
   const latest = useRef(options);
   latest.current = options;
-  const [heightCache] = useState(() => new Map(Object.entries(options.initialHeights ?? {})
-    .filter(([, height]) => Number.isFinite(height) && height > 0)));
+  const [heightCache] = useState(() => getSessionHeightCache(options.heightCacheKey, options.initialHeights));
   const heights = useRef(heightCache);
+  const connectedNodes = useRef<{ root: HTMLElement; items: HTMLElement } | null>(null);
   const retained = useRef(new Set<string>());
   const selectedRows = useRef(new Set<string>());
   const [accessibilitySupport, setAccessibilitySupport] = useState(
@@ -66,7 +107,13 @@ export function useMessageViewport(options: Options) {
   const mountedRef = useRef(mounted);
   mountedRef.current = mounted;
   const pendingAnchor = useRef<{
-    key: string; offset: number; wasFollowing: boolean; atBottom: boolean;
+    key: string; offset: number; wasFollowing: boolean; atBottom: boolean; fromReconcile?: boolean;
+  } | null>(null);
+  const syncSettle = useRef<{
+    passes: number; removed: Set<string>;
+  } | null>(null);
+  const stabilized = useRef<{
+    keys: Set<string>; entryKeys: readonly string[]; top: number; width: number; height: number; viewportOnly: boolean;
   } | null>(null);
   const firstLayout = useRef(true);
   const internalScrollWrites = useRef(0);
@@ -93,6 +140,8 @@ export function useMessageViewport(options: Options) {
   const renderedVirtualizationActiveRef = useRef(virtualizationActive);
   if (renderedVirtualizationActiveRef.current !== virtualizationActive) {
     renderedVirtualizationActiveRef.current = virtualizationActive;
+    syncSettle.current = null;
+    stabilized.current = null;
     if (virtualizationActive) {
       const root = options.scrollRef.current;
       const items = options.itemsRef.current;
@@ -124,6 +173,7 @@ export function useMessageViewport(options: Options) {
       if (viewportOnly.current && !firstLayout.current) {
         viewportOnly.current = false;
         measurement.current = null;
+        stabilized.current = null;
       }
       reconcileRef.current(true, true);
     });
@@ -195,6 +245,8 @@ export function useMessageViewport(options: Options) {
     const root = options.scrollRef.current;
     const items = options.itemsRef.current;
     if (small || !root || !items) {
+      syncSettle.current = null;
+      stabilized.current = null;
       reconcileRef.current = () => {};
       return;
     }
@@ -226,6 +278,7 @@ export function useMessageViewport(options: Options) {
           atBottom: Math.abs(root.scrollHeight - root.scrollTop - root.clientHeight) <= 1,
         };
       }
+      if (anchor.fromReconcile && stabilized.current) stabilized.current.top = root.scrollTop;
     }
     const needsReconcile = () => {
       const records = mutations.current?.takeRecords();
@@ -242,12 +295,18 @@ export function useMessageViewport(options: Options) {
         !(position === cached.top || (position > cached.lower && position < cached.upper));
     };
     needsReconcileRef.current = needsReconcile;
-    const reconcile = (preserveAnchor = true, sync = false, target?: HTMLElement) => {
+    const reconcile = (preserveAnchor = true, sync = false, target?: HTMLElement, continuingSync = false) => {
       if (!virtualizationActiveRef.current) {
-        if (!forceReconcileRef.current) return;
+        if (!forceReconcileRef.current) {
+          syncSettle.current = null;
+          return;
+        }
         forceReconcileRef.current = false;
       }
-      if (!root.clientHeight || !needsReconcile()) return;
+      if (!root.clientHeight || !needsReconcile()) {
+        syncSettle.current = null;
+        return;
+      }
       if (firstLayout.current) positionEntry();
       const current = latest.current;
       const prevSettled = lastSettledScroll.current;
@@ -258,9 +317,59 @@ export function useMessageViewport(options: Options) {
       if (viewportOnly.current) scheduleViewportReconcile();
       const firstVisible = viewportOnly.current && viewportAnchor ? keys.indexOf(viewportAnchor.key) : 0;
       const next = new Set(firstVisible > 0 ? keys.slice(firstVisible) : keys);
+      const relative = position - geometry.origin;
+      const keepRange = findViewportRange(
+        geometry.tops,
+        geometry.bottoms,
+        relative - overscan - UNMOUNT_HYSTERESIS,
+        relative + root.clientHeight + overscan + UNMOUNT_HYSTERESIS,
+      );
+      for (let index = keepRange.start; index < keepRange.end; index++) {
+        const key = geometry.keys[index];
+        if (key && mountedRef.current.has(key)) next.add(key);
+      }
+      const pin = stabilized.current;
+      if (
+        pin && (
+          !hasSameEntryKeys(pin.entryKeys, current.entries) ||
+          pin.width !== root.clientWidth ||
+          pin.height !== root.clientHeight ||
+          pin.viewportOnly !== viewportOnly.current ||
+          Math.abs(pin.top - position) > UNMOUNT_HYSTERESIS
+        )
+      ) {
+        stabilized.current = null;
+      }
+      const domKeys = new Set(geometry.keys);
       for (const key of selectedRows.current) next.add(key);
       for (const entry of current.entries) {
-        if (entry.retain || retained.current.has(entry.key)) next.add(entry.key);
+        if (
+          entry.retain ||
+          retained.current.has(entry.key) ||
+          stabilized.current?.keys.has(entry.key) ||
+          (mountedRef.current.has(entry.key) && !domKeys.has(entry.key))
+        ) {
+          next.add(entry.key);
+        }
+      }
+      const activeSettle = continuingSync && syncSettle.current ? syncSettle.current : null;
+      const pinKey = (key: string) => {
+        if (!stabilized.current) {
+          stabilized.current = {
+            keys: new Set(),
+            entryKeys: current.entries.map(entry => entry.key),
+            top: position,
+            width: root.clientWidth,
+            height: root.clientHeight,
+            viewportOnly: viewportOnly.current,
+          };
+        }
+        stabilized.current.keys.add(key);
+      };
+      if (activeSettle && activeSettle.passes > 0) {
+        for (const key of activeSettle.removed) {
+          if (next.has(key)) pinKey(key);
+        }
       }
       measurement.current = { entries: current.entries, top: position,
         width: root.clientWidth, height: root.clientHeight, scrollHeight: root.scrollHeight,
@@ -271,23 +380,47 @@ export function useMessageViewport(options: Options) {
         prevSettled && prevSettled.atBottom && position === prevSettled.top,
       );
       lastSettledScroll.current = { top: position, atBottom: nowAtBottom };
-      if (next.size === mountedRef.current.size && [...next].every(key => mountedRef.current.has(key))) return;
+      if (next.size === mountedRef.current.size && [...next].every(key => mountedRef.current.has(key))) {
+        syncSettle.current = null;
+        return;
+      }
+      const settle = activeSettle ?? { passes: 0, removed: new Set<string>() };
+      const previousMounted = mountedRef.current;
+      for (const key of previousMounted) if (!next.has(key)) settle.removed.add(key);
+      settle.passes += 1;
       const anchor = target?.dataset.renderItemKey && target.parentElement === items
         ? { key: target.dataset.renderItemKey, offset: target.getBoundingClientRect().top - root.getBoundingClientRect().top }
         : viewportAnchor;
-      if (preserveAnchor && anchor) pendingAnchor.current = {
-        ...anchor,
-        wasFollowing: current.followRef.current,
-        atBottom: nowAtBottom || wasAtBottomBeforeGrowth,
-      };
+      if (preserveAnchor && anchor) {
+        pendingAnchor.current = {
+          ...anchor,
+          wasFollowing: current.followRef.current,
+          atBottom: nowAtBottom || wasAtBottomBeforeGrowth,
+          fromReconcile: true,
+        };
+        syncSettle.current = settle;
+      } else {
+        syncSettle.current = null;
+      }
       mountedRef.current = next;
       if (sync) flushSync(() => setMounted(next));
       else setMounted(next);
     };
-    reconcileRef.current = reconcile;
+    reconcileRef.current = (preserveAnchor = true, sync = false, target?: HTMLElement) =>
+      reconcile(preserveAnchor, sync, target, false);
     if ((initial && !options.ownerPositionsEntry) || anchor) {
-      reconcile(!initial || (viewportOnly.current && options.followRef.current), false);
-    } else scheduleViewportReconcile();
+      const continuing = Boolean(anchor?.fromReconcile);
+      if (continuing && syncSettle.current && syncSettle.current.passes >= MAX_SYNC_RECONCILE_PASSES) {
+        syncSettle.current = null;
+        measurement.current = null;
+        scheduleViewportReconcile();
+      } else {
+        reconcile(!initial || (viewportOnly.current && options.followRef.current), false, undefined, continuing);
+      }
+    } else {
+      syncSettle.current = null;
+      scheduleViewportReconcile();
+    }
   };
   useLayoutEffect(connectViewport);
 
@@ -295,6 +428,7 @@ export function useMessageViewport(options: Options) {
     const root = options.scrollRef.current;
     const items = options.itemsRef.current;
     if (small || !root || !items) return;
+    connectedNodes.current = { root, items };
     const stopObservingWrites = observeProgrammaticScroll(root, () => {
       latest.current.onProgrammaticScroll?.();
       reconcileRef.current(true, true);
@@ -435,6 +569,8 @@ export function useMessageViewport(options: Options) {
     document.addEventListener('focusout', settleKeyboardRows);
     document.addEventListener('selectionchange', onSelectionChange);
     return () => {
+      connectedNodes.current = null;
+      geometry.markStructurePending();
       stopObservingWrites();
       selectedRows.current.clear();
       clearTimeout(keyboardRowsTimer);
@@ -444,6 +580,8 @@ export function useMessageViewport(options: Options) {
       mutationObserver.disconnect();
       mutations.current = null;
       measurement.current = null;
+      syncSettle.current = null;
+      stabilized.current = null;
       root.removeEventListener('scroll', onScroll);
       root.removeEventListener('pointerdown', retainInteraction, true);
       root.removeEventListener('focusin', retainInteraction);
@@ -456,7 +594,14 @@ export function useMessageViewport(options: Options) {
     };
   }, [options.scrollRef, options.itemsRef, options.connection, small, preserveTextAccessAnchor, scheduleViewportReconcile, geometry]);
 
+  const isConnectedTo = useCallback(
+    (root: HTMLElement, items: HTMLElement) =>
+      connectedNodes.current?.root === root && connectedNodes.current?.items === items,
+    [],
+  );
+
   return {
+    isConnectedTo,
     getViewportTopRow,
     connectViewport,
     reconcileViewport,

@@ -259,3 +259,68 @@ it('keeps a rejected deletion retryable even when the stopped service reports mi
   expect(screen.queryByRole('alert')).toBeNull();
   expect(screen.getByRole('button', { name: 'remoteDesktop.windowsEnable' })).toBeTruthy();
 });
+
+it('stops probing the service while the native window is hidden and refreshes on return', async () => {
+  vi.useFakeTimers();
+  const state = vi.fn(async () => ({ enabled: false }));
+  Object.assign(window, { electronAPI: { platform: 'win32', remoteDesktop: { state } } });
+  const root = document.documentElement;
+  try {
+    render(<RemoteDesktopSetting />);
+    await act(async () => {});
+    expect(state).toHaveBeenCalledTimes(1);
+    await act(async () => { root.setAttribute('data-app-hidden', ''); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(state).toHaveBeenCalledTimes(1);
+    await act(async () => { root.removeAttribute('data-app-hidden'); });
+    expect(state).toHaveBeenCalledTimes(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(state).toHaveBeenCalledTimes(3);
+  } finally {
+    root.removeAttribute('data-app-hidden');
+  }
+});
+
+it.each(['stopped', 'mismatch', 'refused'])('allows removal before reauthorizing a %s service', async support => {
+  vi.useFakeTimers();
+  const state = vi.fn().mockResolvedValue({ enabled: true, windowsSupport: support });
+  const windowsSupport = vi.fn().mockResolvedValue(undefined);
+  Object.assign(window, { electronAPI: { platform: 'win32', remoteDesktop: { state, windowsSupport } } });
+  render(<RemoteDesktopSetting />);
+  await act(async () => {});
+  expect(screen.getByRole('status').textContent).toBe(`remoteDesktop.windows${support}`);
+  expect(screen.getByText('remoteDesktop.windowsSessionHint')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'remoteDesktop.windowsEnable' })).toBeTruthy();
+  state.mockResolvedValue({ enabled: true, windowsSupport: 'missing' });
+  fireEvent.click(screen.getByRole('button', { name: 'remoteDesktop.windowsDisable' }));
+  await act(async () => {});
+  expect(windowsSupport).toHaveBeenCalledExactlyOnceWith(false);
+  expect(screen.getByRole('status').textContent).toBe('remoteDesktop.windowsmissing');
+  state.mockResolvedValue({ enabled: true, windowsSupport: 'ready' });
+  fireEvent.click(screen.getByRole('button', { name: 'remoteDesktop.windowsEnable' }));
+  await act(async () => {});
+  expect(windowsSupport.mock.calls).toEqual([[false], [true]]);
+  expect(screen.getByRole('status').textContent).toBe('remoteDesktop.windowsready');
+});
+
+it.each(['stopped', 'mismatch', 'refused'])('allows reauthorization after cancelling removal of a %s service', async support => {
+  vi.useFakeTimers();
+  const state = vi.fn().mockResolvedValue({ enabled: true, windowsSupport: support });
+  const windowsSupport = vi.fn().mockRejectedValueOnce(new Error('cancelled')).mockResolvedValue(undefined);
+  Object.assign(window, { electronAPI: { platform: 'win32', remoteDesktop: { state, windowsSupport } } });
+  render(<RemoteDesktopSetting />);
+  await act(async () => {});
+  fireEvent.click(screen.getByRole('button', { name: 'remoteDesktop.windowsDisable' }));
+  await act(async () => {});
+  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  expect(screen.getByRole('alert').textContent).toBe('remoteDesktop.windowsRemovalError');
+  expect(screen.getByRole('button', { name: 'remoteDesktop.windowsDisable' })).toBeTruthy();
+  expect(screen.getByText('remoteDesktop.windowsSessionHint')).toBeTruthy();
+  expect(screen.getByRole('status').textContent).toBe(`remoteDesktop.windows${support}`);
+  state.mockResolvedValue({ enabled: true, windowsSupport: 'ready' });
+  fireEvent.click(screen.getByRole('button', { name: 'remoteDesktop.windowsEnable' }));
+  await act(async () => {});
+  expect(windowsSupport.mock.calls).toEqual([[false], [true]]);
+  expect(screen.getByRole('status').textContent).toBe('remoteDesktop.windowsready');
+  expect(screen.queryByRole('alert')).toBeNull();
+});

@@ -377,3 +377,35 @@ for (const [name, rows] of [
     assert.equal(f.state.members, 0);
   });
 }
+
+test('a provider-share route on another relay neither blocks shared-task resources nor gets prefetched', async t => {
+  const f = await fixture(t);
+  const { credentials, profile } = f.ports;
+  const doc = readSharingVault(profile, f.file(3), 3, credentials);
+  const other = generateIdentity('network');
+  const providerRoute = { ...doc.routes[0], kind: 'provider-share' as const, resourceId: 'provider-1',
+    server: 'http://10.0.0.5:7300', networkId: 'private:other', rootPublicKey: other.signingKey };
+  publishSharingVault(profile, f.file(3), { ...doc, routes: [...doc.routes, providerRoute],
+    services: [{ ...providerRoute, resourceId: 'pending-resource' }] }, credentials, () => f.lease.admission!.assertCurrent());
+  const api = await f.api();
+  assert.equal(f.state.members, 1);
+  assert.equal(api.routeFor('share')?.kind, 'shared-task');
+  assert.equal(api.routeFor('provider-1'), undefined);
+  assert.deepEqual(f.state.requests, []);
+});
+
+test('joining a share on another relay of this account is refused before any request', async t => {
+  const f = await fixture(t);
+  const asked: Array<[string, string]> = [];
+  f.ports.network.ownsPrivateRelay = (route, subject, check) => {
+    check();
+    asked.push([route.networkId, subject]);
+    return route.networkId === 'private:mine';
+  };
+  const api = await f.api();
+  const link = buildAgentNetSharingInvitation({ ...f.receipt, resourceId: 'theirs', hostDeviceId: 'laptop',
+    networkId: 'private:mine', rootPublicKey: generateIdentity('network').signingKey }, 'https://relay.example');
+  await assert.rejects(api.tasks.join(link, 'Alice'), /SHARED_TASK_SELF_JOIN/);
+  assert.deepEqual(asked, [['private:mine', 'alice']]);
+  assert.deepEqual(f.state.requests, []);
+});

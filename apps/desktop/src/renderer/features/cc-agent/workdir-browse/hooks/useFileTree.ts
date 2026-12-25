@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
+import { isScopedPeer } from '@cindy/device-link';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
+import { extractIpcError } from '@/utils/ipcError';
 import { createLogger } from '@/lib/logger';
 import { subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { useDeviceLinkReconnectEpoch } from '@/features/device-link/useDeviceLinkReconnectEpoch';
 import {
   deviceSupportsRevealIgnoredDirs,
   fileBrowserApiFor,
-  isDeviceTooOldError,
+  isChannelNotAllowedError,
   onFileTreeEventFor,
   startWatchFor,
   stopWatchFor,
@@ -47,7 +50,7 @@ export interface UseFileTreeReturn {
   expanded: ReadonlySet<string>;
   loadingPaths: ReadonlySet<string>;
   initialLoading: boolean;
-  loadError: 'device-too-old' | 'load-failed' | null;
+  loadError: 'channel-not-allowed' | 'load-failed' | null;
 
   treeIdentityKey: string;
   showIgnoredDirsSupported?: boolean | null;
@@ -95,7 +98,7 @@ interface FileTreeStore {
     expanded: ReadonlySet<string>;
     loadingPaths: ReadonlySet<string>;
     initialLoading: boolean;
-    loadError: 'device-too-old' | 'load-failed' | null;
+    loadError: 'channel-not-allowed' | 'load-failed' | null;
   };
   seeded: boolean;
   borrowedDirs: Set<string>;
@@ -105,6 +108,9 @@ interface FileTreeStore {
   pendingEventPaths: Set<string>;
   eventFlushTimer: ReturnType<typeof setTimeout> | null;
   watcherOff: (() => void) | null;
+  watchReady: boolean;
+  watchPending?: symbol;
+  watchRetry?: ReturnType<typeof setTimeout>;
   refCount: number;
   restoreGeneration: number;
   restoreQueue: DirectoryRestoreQueue | null;
@@ -155,11 +161,17 @@ subscribeDataOwnerGeneration(() => {
 
 export function hasFileTreeWatcher(workdir: string, remoteHostId: string | null, deviceId: string | null): boolean {
   for (const tree of stores.values()) {
-    if (tree.refCount > 0 && tree.workdir === workdir && tree.remoteHostId === remoteHostId && tree.deviceId === deviceId) {
+    if (tree.watchReady && tree.refCount > 0 && tree.workdir === workdir && tree.remoteHostId === remoteHostId && tree.deviceId === deviceId) {
       return true;
     }
   }
   return false;
+}
+
+function invalidateUnwatchedCache(store: FileTreeStore): void {
+  if (!hasFileTreeWatcher(store.workdir, store.remoteHostId, store.deviceId)) {
+    invalidateWorkdirCache(fileContentScope(store.workdir, store.remoteHostId, store.deviceId));
+  }
 }
 
 type AliasChange = { workdir: string; remoteHostId: string | null; deviceId: string | null; relPath: string };
@@ -343,6 +355,7 @@ function getOrCreateStore(opts: FileTreeStoreOptions): FileTreeStore {
     pendingEventPaths: new Set(),
     eventFlushTimer: null,
     watcherOff: null,
+    watchReady: false,
     refCount: 0,
     restoreGeneration: 0,
     restoreQueue: null,
@@ -564,6 +577,7 @@ function flushRestoreBatch(
 }
 
 async function fetchDirOnce(store: FileTreeStore, relPath: string): Promise<void> {
+  if (isRevoked(store.deviceId)) return;
   const myToken = (store.tokens.get(relPath) ?? 0) + 1;
   store.tokens.set(relPath, myToken);
 
@@ -636,7 +650,7 @@ async function fetchDirOnce(store: FileTreeStore, relPath: string): Promise<void
       store.snapshot = {
         ...store.snapshot,
         entries: seededEntries ? new Map() : store.snapshot.entries,
-        loadError: isDeviceTooOldError(err) ? 'device-too-old' : 'load-failed',
+        loadError: isChannelNotAllowedError(err) ? 'channel-not-allowed' : 'load-failed',
       };
       emit(store);
     } else if (/\b(?:ENOENT|ENOTDIR|NOT_FOUND)\b/.test(String((err as { code?: unknown })?.code) + ' ' + String(err))) {
@@ -696,9 +710,8 @@ function fetchDir(store: FileTreeStore, relPath: string): Promise<void> {
       await fetchDirOnce(store, relPath);
     } while (refresh.trailing);
   })().finally(() => {
-    if (store.inFlight.get(relPath) === refresh) {
-      store.inFlight.delete(relPath);
-    }
+    if (store.inFlight.get(relPath) !== refresh) return;
+    store.inFlight.delete(relPath);
     finishDirectoryLoading(store, relPath);
   });
   store.inFlight.set(relPath, refresh);
@@ -761,25 +774,86 @@ function queueEventRefresh(store: FileTreeStore, eventRelPath: string): void {
   }, EVENT_COALESCE_MS);
 }
 
+function isRevoked(deviceId: string | null) {
+  return !!deviceId && !isScopedPeer(deviceId) && revokedDevicesStore.has(deviceId);
+}
+
+function ensureWatch(store: FileTreeStore, attempt = 0): void {
+  if (stores.get(store.key) !== store || store.watchReady || store.watchPending || isRevoked(store.deviceId)) return;
+  clearTimeout(store.watchRetry);
+  const token = Symbol();
+  store.watchPending = token;
+  void startWatchFor(store.deviceId, {
+    workdir: store.workdir,
+    remoteHostId: store.remoteHostId,
+    hideMetaFiles: store.hideMetaFiles,
+    showIgnoredDirs: store.showIgnoredDirs,
+  }).then(() => {
+    if (store.watchPending !== token) return;
+    store.watchPending = undefined;
+    invalidateUnwatchedCache(store);
+    store.watchReady = true;
+    if (attempt > 0) void refresh(store);
+  }, error => {
+    if (store.watchPending !== token) return;
+    store.watchPending = undefined;
+    const code = extractIpcError(error)?.code;
+    if (attempt === 0) log.warn('startWatch failed', store.deviceId ? { code: code ?? 'unknown' } : error);
+    const delay = [2_000, 10_000, 30_000][attempt];
+    if (store.deviceId && !isScopedPeer(store.deviceId) && delay !== undefined &&
+        code !== 'DEVICE_LINK_ACCESS_REVOKED' && code !== 'DEVICE_LINK_CONTROL_DISABLED' &&
+        code !== 'DEVICE_LINK_REMOTE_DISABLED' && code !== 'DEVICE_LINK_CHANNEL_NOT_ALLOWED' &&
+        code !== 'DEVICE_LINK_VERSION_MISMATCH') {
+      store.watchRetry = setTimeout(() => ensureWatch(store, attempt + 1), delay);
+    }
+  });
+}
+
+function resetWatch(store: FileTreeStore): void {
+  clearTimeout(store.watchRetry);
+  store.watchPending = undefined;
+  store.watchReady = false;
+  invalidateUnwatchedCache(store);
+}
+
 async function initStore(store: FileTreeStore): Promise<void> {
   const generation = ++store.restoreGeneration;
   const restored = loadExpandedSet(store.workdir, { showIgnoredDirs: store.showIgnoredDirs });
   const nextExpanded = new Set<string>([ROOT_KEY, ...restored, ...store.snapshot.expanded]);
   store.snapshot = { ...store.snapshot, expanded: nextExpanded };
 
-  {
-    void startWatchFor(store.deviceId, {
-      workdir: store.workdir,
-      remoteHostId: store.remoteHostId,
-      hideMetaFiles: store.hideMetaFiles,
-      showIgnoredDirs: store.showIgnoredDirs,
-    }).catch((err) => log.warn('startWatch failed', err));
-
-    store.watcherOff = onFileTreeEventFor(store.deviceId, (event) => {
-      if (event.workdir !== store.workdir) return;
-      queueEventRefresh(store, event.relPath);
-    });
-  }
+  ensureWatch(store);
+  const offEvent = onFileTreeEventFor(store.deviceId, (event) => {
+    if (event.workdir !== store.workdir || isRevoked(store.deviceId)) return;
+    queueEventRefresh(store, event.relPath);
+  });
+  let revoked = isRevoked(store.deviceId);
+  const offRevoked = store.deviceId && !isScopedPeer(store.deviceId) && revokedDevicesStore.subscribe(() => {
+    const next = isRevoked(store.deviceId);
+    if (revoked === next) return;
+    revoked = next;
+    if (revoked) {
+      resetWatch(store);
+      if (store.eventFlushTimer) clearTimeout(store.eventFlushTimer);
+      store.eventFlushTimer = null;
+      store.pendingEventPaths.clear();
+      clearPendingRestoreBatch(store);
+      for (const [path, token] of store.tokens) store.tokens.set(path, token + 1);
+      for (const request of store.inFlight.values()) request.trailing = false;
+      store.inFlight.clear();
+      store.restoreGeneration++;
+      store.restoreQueue = null;
+      store.snapshot = { ...store.snapshot, loadingPaths: new Set(), initialLoading: false };
+      emit(store);
+    } else {
+      ensureWatch(store);
+      void refresh(store);
+    }
+  });
+  store.watcherOff = () => {
+    offEvent();
+    if (offRevoked) offRevoked();
+  };
 
   const inheritedExpanded = [...store.snapshot.expanded].filter(
     (p) => p !== ROOT_KEY && !restored.has(p),
@@ -844,9 +918,7 @@ function disposeStore(store: FileTreeStore): void {
     remoteHostId: store.remoteHostId,
   }).catch(() => {});
   stores.delete(store.key);
-  if (!hasFileTreeWatcher(store.workdir, store.remoteHostId, store.deviceId)) {
-    invalidateWorkdirCache(fileContentScope(store.workdir, store.remoteHostId, store.deviceId));
-  }
+  resetWatch(store);
 }
 
 function toggleFolder(store: FileTreeStore, relPath: string): void {
@@ -961,11 +1033,12 @@ export function useFileTree({
   docMode = false,
   showIgnoredDirs = false,
 }: UseFileTreeOptions): UseFileTreeReturn {
+  const revoked = useSyncExternalStore(revokedDevicesStore.subscribe, () => isRevoked(deviceId));
   const revealReconnectEpoch = useDeviceLinkReconnectEpoch(enabled ? deviceId ?? undefined : undefined);
   const [deviceRevealSupported, setDeviceRevealSupported] = useState<boolean | null>(null);
   const revealProbedDeviceRef = useRef<string | null>(null);
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || revoked) return;
     if (!deviceId) {
       revealProbedDeviceRef.current = null;
       setDeviceRevealSupported(null);
@@ -984,7 +1057,7 @@ export function useFileTree({
     return () => {
       cancelled = true;
     };
-  }, [enabled, deviceId, workdir, revealReconnectEpoch]);
+  }, [enabled, deviceId, workdir, revealReconnectEpoch, revoked]);
 
   const effectiveShowIgnoredDirs = showIgnoredDirs && deviceRevealSupported !== false;
 
@@ -1041,7 +1114,15 @@ export function useFileTree({
   const collapseAllCb = useCallback(() => {
     if (reader.store) collapseAll(reader.store);
   }, [reader]);
-  const refreshCb = useCallback(() => reader.store ? refresh(reader.store) : Promise.resolve(), [reader]);
+  useEffect(() => {
+    if (deviceId && !isScopedPeer(deviceId) && revealReconnectEpoch && reader.store) ensureWatch(reader.store);
+  }, [reader, deviceId, revealReconnectEpoch]);
+
+  const refreshCb = useCallback(() => {
+    if (!reader.store) return Promise.resolve();
+    if (reader.store.deviceId) ensureWatch(reader.store);
+    return refresh(reader.store);
+  }, [reader]);
   const expandToPathCb = useCallback(
     (relPath: string, kind?: 'file' | 'directory', refreshTarget?: boolean) =>
       reader.store ? expandToPath(reader.store, relPath, kind, refreshTarget) : Promise.resolve(),

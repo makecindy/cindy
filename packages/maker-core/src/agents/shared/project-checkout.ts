@@ -1,3 +1,4 @@
+import { ReservationConflictError, WORKTREE_RESERVATION_CONFLICT_REASON } from '@cindy/maker-shared/worktree-paths';
 import {
   AUTO_REVIEW_SOURCE_CONTENT,
   type AgentSessionHandle,
@@ -40,7 +41,9 @@ export function withProjectCheckout(
   if (!snapshot) return initial;
   const note = 'The project is pinned to Git commit ' + snapshot.commit +
     '. Use cindy_project_query with snapshot_list, snapshot_read or snapshot_search to inspect this commit. ' +
-    'Files are not checked out yet. Do not inspect a parent directory or another version. ' +
+    'Use snapshot_log for local history, snapshot_show for changed files and snapshot_branches for containing local branches. ' +
+    'These three accept optional sha (full lowercase hash of this commit or an ancestor). ' +
+    'Files are not checked out yet. Read files only at the pinned commit. Do not inspect a parent directory. ' +
     'For edits, builds or tests call cindy_request_worktree and end this turn immediately. ' +
     'Cindy then continues this request in an isolated checkout. Do not claim completion before that.';
   let activeInitial = initial;
@@ -258,6 +261,7 @@ export function withProjectCheckout(
                 type: 'error',
                 source: event.source,
                 data: {
+                  ...(error instanceof ReservationConflictError ? { reason: WORKTREE_RESERVATION_CONFLICT_REASON } : {}),
                   message: 'Unable to continue in an isolated checkout. ' + (error instanceof Error ? error.message : String(error)),
                 },
               };

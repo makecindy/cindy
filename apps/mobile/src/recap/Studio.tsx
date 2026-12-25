@@ -11,9 +11,61 @@ import { useTheme } from '@/theme';
 import { fontWeight, iconSize, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { base64ToUint8Array } from '@/utils/gzipBase64';
 import { loadRecapRuntime } from '@/session/webviewRuntimeAssets';
-import type { aggregate, ConnectionCounts } from './history';
+import type { aggregate } from './history';
+import type { ConnectionCounts } from '@cindy/maker-shared/recap-connections';
 import { recapDocument } from './document';
 
+const RECAP_BASE_URL = 'https://xdt-maker-mobile.local';
+const RECAP_ERROR_STAGES = new Set([
+  'guard',
+  'poster',
+  'encode',
+  'empty',
+  'transfer',
+  'media-library',
+  'sharing',
+  'native',
+]);
+const RECAP_ERROR_CODES = new Set([
+  'insecure-context',
+  'encoder-unavailable',
+  'codec-unsupported',
+  'timeout',
+  'oom',
+  'invalid-media',
+  'invalid-year',
+  'no-export',
+  'invalid-length',
+  'incomplete-export',
+  'incomplete-file',
+  'unknown',
+]);
+function isAllowedRecapNavigation(url: string): boolean {
+  return url === 'about:blank' || url === RECAP_BASE_URL || url === `${RECAP_BASE_URL}/`;
+}
+function sanitizeRecapCode(value: unknown, allowed: Set<string>): string {
+  return typeof value === 'string' && allowed.has(value) ? value : 'unknown';
+}
+function toRecapNativeErrorCode(error: unknown): string {
+  const text = error instanceof Error ? error.message : '';
+  if (text === 'Invalid media') return 'invalid-media';
+  if (text === 'Invalid year') return 'invalid-year';
+  if (text === 'No export') return 'no-export';
+  if (text === 'Invalid length') return 'invalid-length';
+  if (text === 'Incomplete export') return 'incomplete-export';
+  if (text === 'Incomplete file') return 'incomplete-file';
+  return 'unknown';
+}
+function logRecapExportFailure(kind: Action, stage: unknown, code: unknown): void {
+  console.warn(
+    '[recap-export]',
+    JSON.stringify({
+      kind,
+      stage: sanitizeRecapCode(stage, RECAP_ERROR_STAGES),
+      code: sanitizeRecapCode(code, RECAP_ERROR_CODES),
+    }),
+  );
+}
 type Action = 'save' | 'poster' | 'share';
 type Pending = {
   id: number;
@@ -41,6 +93,7 @@ export default function Studio({ connections, history, year, partial, single, cl
     year,
     locale: i18n.language,
     source,
+    partial,
     reduced,
     copy: { templates: tr('templates'), done: tr('done') },
   }));
@@ -55,7 +108,10 @@ export default function Studio({ connections, history, year, partial, single, cl
   const [attempt, setAttempt] = useState(0);
   const live = useRef(true);
   const [palette] = useState(colors);
-  const doc = useMemo(() => (content ? { html: content } : undefined), [content]);
+  const doc = useMemo(
+    () => (content ? { html: content, baseUrl: RECAP_BASE_URL } : undefined),
+    [content],
+  );
   const inject = (code: string) => web.current?.injectJavaScript(code + ';true;');
   function release() {
     const file = pending.current?.target;
@@ -111,6 +167,7 @@ export default function Studio({ connections, history, year, partial, single, cl
   }
   async function message(event: WebViewMessageEvent) {
     const job = pending.current;
+    let stage = 'native';
     try {
       const m = JSON.parse(event.nativeEvent.data);
       if (m.type === 'ready') {
@@ -122,6 +179,12 @@ export default function Studio({ connections, history, year, partial, single, cl
         return;
       }
       if (!job || m.id !== job.id) return;
+      if (m.type === 'error') {
+        logRecapExportFailure(job.kind, m.stage, m.code);
+        cancel();
+        setResult(tr('failed'));
+        return;
+      }
       if (m.type === 'progress') {
         if (Number.isFinite(m.value)) setProgress(m.value);
         return;
@@ -165,10 +228,12 @@ export default function Studio({ connections, history, year, partial, single, cl
       if (target.file.size !== target.size) throw Error('Incomplete file');
       setProgress(100);
       if (job.kind === 'share' || Platform.OS === 'ios' || Number(Platform.Version) < 30) {
+        stage = 'sharing';
         const sharing = await import('expo-sharing');
         if (!live.current || pending.current !== job) return;
         await sharing.shareAsync(target.file.uri, { mimeType: target.mime });
       } else {
+        stage = 'media-library';
         const { Asset } = await import('expo-media-library');
         if (!live.current || pending.current !== job) return;
         await Asset.create(target.file.uri);
@@ -178,8 +243,9 @@ export default function Studio({ connections, history, year, partial, single, cl
         release();
         setProgress(null);
       }
-    } catch {
-      if (!live.current || pending.current !== job) return;
+    } catch (error) {
+      if (!job || !live.current || pending.current !== job) return;
+      logRecapExportFailure(job.kind, stage, toRecapNativeErrorCode(error));
       cancel();
       setResult(tr('failed'));
     }
@@ -216,7 +282,7 @@ export default function Studio({ connections, history, year, partial, single, cl
               setSupportMultipleWindows={false}
               javaScriptCanOpenWindowsAutomatically={false}
               originWhitelist={['*']}
-              onShouldStartLoadWithRequest={(req) => req.url === 'about:blank'}
+              onShouldStartLoadWithRequest={(req) => isAllowedRecapNavigation(req.url)}
               onMessage={message}
               onError={failed}
               onRenderProcessGone={failed}

@@ -100,16 +100,26 @@ describe('host settings CAS and pure inspection', () => {
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
-  it('retains the previous preferences and removes its temporary file if replacement fails', async () => {
+  it.each(['commitAtomic', 'updateAtomic'] as const)('%s rolls back its reservation and leaves the previous file when replacement fails', async (entry) => {
     const { dir, file, store } = createTempStore();
     fs.writeFileSync(file, '{"limit":7}');
+    const undo = vi.fn();
+    const prepareWrite = vi.fn(() => undo);
     const rename = fs.renameSync;
     const fault = vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
-      if (to === file) throw Object.assign(new Error('replacement failed'), { code: 'EIO' });
+      if (to === file) {
+        expect(prepareWrite).toHaveBeenCalledOnce();
+        throw Object.assign(new Error('replacement failed'), { code: 'EIO' });
+      }
       return rename(from, to);
     });
     try {
-      await expect(store.updateAtomic(() => ({ limit: 9 }))).rejects.toThrow('replacement failed');
+      const publish = async (write: () => void) => { write(); };
+      const pending = entry === 'commitAtomic'
+        ? store.commitAtomic(() => ({ set: { limit: 9 }, prepareWrite }), { coordinatePublish: publish })
+        : store.updateAtomic(() => ({ limit: 9 }), { publishLocked: publish, prepareWrite });
+      await expect(pending).rejects.toThrow('replacement failed');
+      expect(undo).toHaveBeenCalledOnce();
       expect(fs.readFileSync(file, 'utf8')).toBe('{"limit":7}');
       expect(fs.readdirSync(dir)).toEqual(['settings.json']);
     } finally { fault.mockRestore(); fs.rmSync(dir, { recursive: true, force: true }); }
@@ -793,5 +803,70 @@ describe('the process-wide default for unreadable settings files', () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('locked settings publication', () => {
+  it.each(['commitAtomic', 'updateAtomic'] as const)('%s reserves only inside publication and keeps the reservation once the file is published', async (entry) => {
+    const { dir, file, store } = createTempStore();
+    const undo = vi.fn();
+    const prepareWrite = vi.fn(() => undo);
+    const save = (patch: Partial<TestSettings>, publish: (write: () => void) => Promise<void>) =>
+      entry === 'commitAtomic'
+        ? store.commitAtomic(() => ({ set: patch, prepareWrite }), { coordinatePublish: publish })
+        : store.updateAtomic(() => patch, { prepareWrite, publishLocked: publish });
+    try {
+      await save({}, async write => { write(); });
+      expect(prepareWrite).not.toHaveBeenCalled();
+      let late!: () => void;
+      await expect(save({ limit: 9 }, async write => { late = write; })).rejects.toThrow();
+      expect(late).toThrow();
+      expect(prepareWrite).not.toHaveBeenCalled();
+      expect(fs.existsSync(file)).toBe(false);
+      await expect(save({ limit: 9 }, async write => {
+        expect(prepareWrite).not.toHaveBeenCalled();
+        write();
+        throw new Error('coordinator failed after publication');
+      })).rejects.toThrow('coordinator failed after publication');
+      expect(prepareWrite).toHaveBeenCalledOnce();
+      expect(undo).not.toHaveBeenCalled();
+      expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ limit: 9 });
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('cannot run a missing, late or replayed publication outside the original lock', async () => {
+    const { dir, file, store } = createTempStore();
+    const edit = vi.fn(() => ({ limit: 9 }));
+    try {
+      let late!: () => void;
+      await expect(store.updateAtomic(edit, {
+        publishLocked: async write => { late = write; },
+      })).rejects.toThrow('Missing settings publication');
+      expect(late).toThrow('Expired settings publication');
+      expect(edit).not.toHaveBeenCalled();
+      expect(fs.existsSync(file)).toBe(false);
+      await store.updateAtomic(edit, {
+        publishLocked: async write => {
+          expect(fs.existsSync(file + '.lock')).toBe(true);
+          write();
+          expect(write).toThrow('Expired settings publication');
+        },
+      });
+      expect(edit).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ limit: 9 });
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('rejects a settings scope replacement during authorization before invoking the updater', async () => {
+    let scope = 'a';
+    const { dir, file, store } = createTempStore(undefined, { scopeKey: () => scope });
+    const edit = vi.fn(() => ({ limit: 9 }));
+    try {
+      await expect(store.updateAtomic(edit, {
+        publishLocked: async write => { scope = 'b'; write(); },
+      })).rejects.toThrow('scope changed');
+      expect(edit).not.toHaveBeenCalled();
+      expect(fs.existsSync(file)).toBe(false);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 });

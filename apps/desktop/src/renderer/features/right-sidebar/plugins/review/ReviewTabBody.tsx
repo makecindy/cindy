@@ -105,6 +105,10 @@ import { openFileInSidebarFileBrowser } from '../../lib/openInSidebarFileBrowser
 import { toWorkdirRel } from '../../../../../shared/workdirPath';
 import { buildCappedDiffData } from '../../../../../shared/gitReviewCapped';
 import { capabilitiesFor, type ReviewSourceDescriptor } from '../../../../../shared/reviewSource';
+import {
+  hasTurnChangeCaptureFailure,
+  type TurnChangeIncompleteReason,
+} from '../../../../../shared/turnChangeSet';
 import type { TabKindHostContext } from '../../types';
 import type { ReviewState } from './index';
 import { getReviewDiffsExpanded, setReviewDiffsExpanded } from './diffExpansionPreference';
@@ -1462,6 +1466,11 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
           : t('rightSidebar.review.moreMenu.copyGitApplyDisabledEmpty')
         : undefined;
 
+  const partialNotice =
+    !loading && !error && sourceState.isPartial && !incompleteEmpty
+      ? getTurnReviewPartialNotice(source, sourceState.partialReasons)
+      : null;
+
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--panel-bg)]">
       <header
@@ -1610,10 +1619,17 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
         )}
       </header>
 
-      {!loading && !error && sourceState.isPartial && !incompleteEmpty && (
-        <div className="flex shrink-0 items-start gap-2 border-b border-[var(--border-default)] bg-[var(--warning-bg-soft)] px-3 py-2 text-11 leading-relaxed text-[var(--text-secondary)]">
-          <AlertTriangle size={13} className="mt-0.5 shrink-0 text-[var(--warning-fg)]" />
-          <span>{t(source === 'last-turn' ? 'chat.turnChanges.partial' : 'rightSidebar.review.turn.partialNotice')}</span>
+      {partialNotice && (
+        <div
+          className={cn(
+            'flex shrink-0 items-start gap-2 border-b border-[var(--border-default)] px-3 py-2 text-11 leading-relaxed text-[var(--text-secondary)]',
+            partialNotice.isWarning ? 'bg-[var(--warning-bg-soft)]' : 'bg-[var(--surface)]',
+          )}
+        >
+          {partialNotice.isWarning && (
+            <AlertTriangle size={13} className="mt-0.5 shrink-0 text-[var(--warning-fg)]" />
+          )}
+          <span>{t(partialNotice.key)}</span>
         </div>
       )}
 
@@ -1834,6 +1850,7 @@ export function ReviewTabBody({ state, ctx, active = true, shellVisible = true }
         <LastTurnEmptyState
           error={localizeReviewError(error)}
           partial={sourceState.isPartial}
+          outsideWorkspace={sourceState.lastTurnOutsideWorkspace}
           onRefresh={refreshAll}
           onBranch={() => setSource('branch')}
         />
@@ -2260,7 +2277,7 @@ function CommitDropdownAction({
   );
 }
 
-function FileJumpPopover({
+export function FileJumpPopover({
   diffs,
   onSelectFile,
 }: {
@@ -2307,6 +2324,7 @@ function FileJumpPopover({
   );
   const handleKeyDown = useCallback(
     (event: KeyboardEvent) => {
+      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
       if (event.key === 'ArrowDown') {
         event.preventDefault();
         setSelectedIndex((current) => moveReviewFileJumpSelection(current, 1, results.length));
@@ -2357,6 +2375,9 @@ function FileJumpPopover({
       <PopoverContent
         align="end"
         sideOffset={6}
+        onEscapeKeyDown={(event) => {
+          if (event.isComposing || event.keyCode === 229) event.preventDefault();
+        }}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           requestAnimationFrame(() => inputRef.current?.focus());
@@ -4544,11 +4565,32 @@ function branchWarningText(
   }
 }
 
+export function getTurnReviewPartialNotice(
+  source: ReviewSource | 'turn',
+  reasons: readonly TurnChangeIncompleteReason[],
+): {
+  key: 'chat.turnChanges.partial' | 'chat.turnChanges.outsideWorkingDirectory' | 'rightSidebar.review.turn.partialNotice';
+  isWarning: boolean;
+} {
+  if (source === 'last-turn') {
+    return { key: 'chat.turnChanges.partial', isWarning: true };
+  }
+  const isWarning = hasTurnChangeCaptureFailure(reasons);
+  if (reasons.includes('opaque-tool')) {
+    return { key: 'rightSidebar.review.turn.partialNotice', isWarning };
+  }
+  if (reasons.includes('outside-workspace') && !isWarning) {
+    return { key: 'chat.turnChanges.outsideWorkingDirectory', isWarning: false };
+  }
+  return { key: 'chat.turnChanges.partial', isWarning };
+}
+
 export function LastTurnEmptyState({
-  error, partial, onRefresh, onBranch,
+  error, partial, outsideWorkspace = false, onRefresh, onBranch,
 }: {
   error: string | null;
   partial: boolean;
+  outsideWorkspace?: boolean;
   onRefresh: () => void;
   onBranch: () => void;
 }) {
@@ -4558,7 +4600,15 @@ export function LastTurnEmptyState({
     <CenteredState
       icon={retry ? <AlertTriangle size={24} /> : <FileDiffIcon size={24} />}
       title={t(retry ? 'rightSidebar.review.source.lastTurn' : 'rightSidebar.review.lastTurnEmpty.title')}
-      desc={error || t(partial ? 'rightSidebar.review.errorTitle' : 'rightSidebar.review.lastTurnEmpty.desc')}
+      desc={
+        error || t(
+          partial
+            ? 'rightSidebar.review.errorTitle'
+            : outsideWorkspace
+              ? 'chat.turnChanges.outsideWorkingDirectory'
+              : 'rightSidebar.review.lastTurnEmpty.desc',
+        )
+      }
       actionLabel={t(retry ? 'rightSidebar.review.refresh' : 'rightSidebar.review.lastTurnEmpty.action')}
       onAction={retry ? onRefresh : onBranch}
     />

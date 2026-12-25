@@ -475,6 +475,7 @@ export function applyModelMetadata(
 }
 
 export interface DiscoveredModel {
+  openRouterTextOnly?: true;
   opaqueModelId?: true;
   discoverySnapshotId?: string;
   discoveredSource?: import("./modelSource.js").DiscoveredModelSource;
@@ -485,10 +486,28 @@ export interface DiscoveredModel {
   discoveredCost?: import("./types.js").ModelCost;
   discoveredMetadata?: ModelMetadata;
 }
+
+export function mergeDiscoveredModelMetadata(
+  previous: ModelMetadata | undefined,
+  incoming: ModelMetadata,
+  source: { openRouterCatalog: boolean; openRouterTextOnly?: true },
+): ModelMetadata {
+  const merged = mergeModelMetadata(previous, incoming);
+  if (previous?.mode === 'image_generation' && incoming.mode === undefined) {
+    if (source.openRouterTextOnly) delete merged.mode;
+    else if (source.openRouterCatalog && previous.modalities?.output.includes('image') &&
+        incoming.modalities?.output.length === 1 && incoming.modalities.output[0] === 'text') {
+      merged.modalities = { ...incoming.modalities, output: ['text', 'image'] };
+    }
+  }
+  return merged;
+}
+
 export function mergeDiscoveredRuntimeModels(
   existing: readonly import("./types.js").ProviderRuntimeModelConfig[],
   discovered: readonly DiscoveredModel[],
   hideNew = false,
+  openRouterCatalog = false,
 ) {
   const models = existing.map((model) => ({ ...model }));
   const added: import("./types.js").ProviderRuntimeModelConfig[] = [];
@@ -502,7 +521,9 @@ export function mergeDiscoveredRuntimeModels(
       ? { supportsUltrafastMode: model.supportsUltrafastMode === true } : {};
     const previousMetadata = index >= 0 ? models[index].discoveredMetadata : undefined;
     const incomingMetadata = pickModelMetadata(model.discoveredMetadata ?? model);
-    const discoveredMetadata = mergeModelMetadata(previousMetadata, incomingMetadata);
+    const discoveredMetadata = mergeDiscoveredModelMetadata(previousMetadata, incomingMetadata, {
+      openRouterCatalog, openRouterTextOnly: model.openRouterTextOnly,
+    });
     if (previousMetadata?.supportsReasoning !== undefined && incomingMetadata.supportsReasoning === undefined) {
       delete discoveredMetadata.supportsReasoning;
     }

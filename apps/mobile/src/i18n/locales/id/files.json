@@ -1,5 +1,7 @@
 {
   "browser": {
+    "shareAll": "Bagikan / Simpan semua",
+    "showAll": "Lihat semua file",
     "titleFallback": "Berkas jarak jauh",
     "workdirSuffix": " · Direktori kerja",
     "footerOnline": "Terhubung · Sinkronisasi langsung",
@@ -119,6 +121,7 @@
     "readFailed": "Tidak bisa dibaca",
     "truncated2mb": "Berkas melebihi 2 MB; hanya 2 MB pertama yang ditampilkan",
     "truncatedLines": "Hanya menampilkan {{lines}} baris pertama",
+    "truncatedLongLines": "Baris panjang hanya ditampilkan hingga {{limit}} karakter",
     "htmlUpdateMobile": "Perbarui Cindy di ponsel ini untuk mempratinjau halaman web. Kamu tetap bisa melihat sumbernya.",
     "htmlUpdateDesktop": "Perbarui Cindy di komputer yang terhubung untuk mempratinjau halaman web ini.",
     "htmlSnapshotTooLarge": "Folder ini terlalu besar untuk dipratinjau. Pindahkan halaman web beserta asetnya ke folder yang lebih kecil, lalu coba lagi.",

@@ -381,7 +381,62 @@ if [ "$AGENT_KIND" = "claude-code" ]; then
     printf '%s\n' '{"name":"xdt-server","private":true}' > package.json
   fi
 
-  # Detect & nuke stale "claude.exe placeholder" state. Background: when a
+  QUARANTINE_ROOT=""
+  QUARANTINE_COUNT=0
+  QUARANTINE_HAS_NFS=0
+  quarantine_anthropic_tree() {
+    local force="${'$'}{1:-0}"
+    local package_root="node_modules/@anthropic-ai"
+    local stale_temp=""
+    local stale_nfs=""
+    local candidate=""
+    local suffix=0
+    if [ ! -d "$package_root" ]; then return 1; fi
+    for candidate in node_modules/@anthropic-ai/.claude-code-*; do
+      if [ -e "$candidate" ] || [ -L "$candidate" ]; then stale_temp="$candidate"; break; fi
+    done
+    stale_nfs="$(find "$package_root" -name '.nfs*' -print 2>/dev/null | awk 'NR == 1 { first = $0 } END { if (first != "") print first }')"
+    if [ "$force" != "1" ] && [ -z "$stale_temp" ] && [ -z "$stale_nfs" ]; then return 1; fi
+    if [ -n "$stale_nfs" ]; then
+      if [ "$QUARANTINE_HAS_NFS" != "1" ]; then
+        emit "INSTALL_LOG stale .nfs files detected in the remote runtime directory: on an NFS home directory, an old process still holding binaries can leave .nfs files and cause directory rename conflicts during upgrade; when possible, deploy the runtime directory on a local disk"
+      fi
+      QUARANTINE_HAS_NFS=1
+    fi
+    if [ -z "$QUARANTINE_ROOT" ]; then
+      candidate="$INSTALL_DIR/.anthropic-ai-retired-$$"
+      while [ -e "$candidate" ]; do
+        suffix=$((suffix + 1))
+        candidate="$INSTALL_DIR/.anthropic-ai-retired-$$-$suffix"
+      done
+      if ! mkdir "$candidate" 2>/dev/null; then return 1; fi
+      QUARANTINE_ROOT="$candidate"
+    fi
+    QUARANTINE_COUNT=$((QUARANTINE_COUNT + 1))
+    if ! mv "$package_root" "$QUARANTINE_ROOT/tree-$QUARANTINE_COUNT" 2>/dev/null; then return 1; fi
+    emit "INSTALL_LOG stale @anthropic-ai tree quarantined"
+    return 0
+  }
+  cleanup_anthropic_quarantine() {
+    if [ -n "$QUARANTINE_ROOT" ]; then
+      if [ "$QUARANTINE_HAS_NFS" = "1" ]; then
+        emit "INSTALL_LOG stale @anthropic-ai tree retained because files are still in use"
+        return 0
+      fi
+      if ! rm -rf "$QUARANTINE_ROOT" 2>/dev/null; then
+        emit "INSTALL_LOG stale @anthropic-ai tree retained because files are still in use"
+      fi
+    fi
+  }
+  is_npm_rename_conflict() {
+    awk '
+      /^npm (error|ERR!) code / { conflict = ($0 ~ /^npm (error|ERR!) code ENOTEMPTY$/) }
+      /^npm (error|ERR!) syscall / { rename = ($0 ~ /^npm (error|ERR!) syscall rename$/) }
+      END { exit !(conflict && rename) }
+    ' "$1"
+  }
+
+  # Detect & quarantine stale "claude.exe placeholder" state. Background: when a
   # previous install ran without --include=optional (or with a host npmrc
   # that suppressed optional deps), @anthropic-ai/claude-code's
   # @anthropic-ai/claude-cli-<plat>-<arch> native CLI optional dep didn't
@@ -389,19 +444,23 @@ if [ "$AGENT_KIND" = "claude-code" ]; then
   # bin/claude.exe (a sh script that just prints "Error: claude native binary
   # not installed"). npm's idempotent install sees node_modules "satisfying"
   # package.json and won't re-resolve the optional even when --include=optional
-  # is now passed. Solution: wipe @anthropic-ai/ to force a fresh resolve.
-  # Keeps bundled node + npm metadata, only clears ~80MB under @anthropic-ai/.
+  # is now passed. Solution: quarantine @anthropic-ai/ to force a fresh resolve.
   if [ -L "node_modules/.bin/claude" ]; then
     _LINK_TARGET="$(readlink "node_modules/.bin/claude" 2>/dev/null || echo '')"
     case "$_LINK_TARGET" in
       *.exe)
         if dd if="node_modules/.bin/claude" bs=512 count=1 2>/dev/null | grep -q "claude native binary not installed"; then
-          emit "INSTALL_LOG previous install left placeholder native CLI ($_LINK_TARGET); wiping node_modules/@anthropic-ai for fresh install"
-          rm -rf "node_modules/@anthropic-ai"
+          emit "INSTALL_LOG previous install left placeholder native CLI ($_LINK_TARGET); quarantining node_modules/@anthropic-ai for fresh install"
+          if ! quarantine_anthropic_tree 1; then
+            emit "ERROR cannot quarantine placeholder @anthropic-ai tree"
+            exit 4
+          fi
         fi
         ;;
     esac
   fi
+
+  quarantine_anthropic_tree || true
 
   emit "INSTALL_START $NPM_PKG"
   # Absolute path to bundled npm — don't rely on PATH inside npm's child
@@ -423,14 +482,23 @@ if [ "$AGENT_KIND" = "claude-code" ]; then
   # masking the actual install failure for ~6 months on macOS hosts.
   # Capture npm's exit status before capping log output. A direct pipe to head
   # reports the pipe status, which can hide npm failures on repair paths.
-  NPM_LOG="$INSTALL_DIR/.npm-install-$$.log"
-  "$NPM_BIN" install --no-audit --no-fund --include=optional --foreground-scripts "$NPM_PKG" >"$NPM_LOG" 2>&1
-  NPM_EXIT=$?
-  if [ "$NPM_EXIT" -ne 0 ] && awk '
-    /^npm (error|ERR!) code / { conflict = ($0 ~ /^npm (error|ERR!) code ENOTEMPTY$/) }
-    /^npm (error|ERR!) syscall / { rename = ($0 ~ /^npm (error|ERR!) syscall rename$/) }
-    END { exit !(conflict && rename) }
-  ' "$NPM_LOG"; then
+  NPM_ATTEMPT=1
+  NPM_LOG="$INSTALL_DIR/.npm-install-$$-$NPM_ATTEMPT.log"
+  while :; do
+    "$NPM_BIN" install --no-audit --no-fund --include=optional --foreground-scripts "$NPM_PKG" >"$NPM_LOG" 2>&1
+    NPM_EXIT=$?
+    if [ "$NPM_EXIT" -eq 0 ] || [ "$NPM_ATTEMPT" -ge 2 ] || ! is_npm_rename_conflict "$NPM_LOG"; then
+      break
+    fi
+    if ! quarantine_anthropic_tree; then
+      break
+    fi
+    emit "INSTALL_LOG npm rename conflict recovered; retrying once"
+    rm -f "$NPM_LOG"
+    NPM_ATTEMPT=$((NPM_ATTEMPT + 1))
+    NPM_LOG="$INSTALL_DIR/.npm-install-$$-$NPM_ATTEMPT.log"
+  done
+  if [ "$NPM_EXIT" -ne 0 ] && is_npm_rename_conflict "$NPM_LOG"; then
     rm -f "$NPM_LOG"
     emit "ERROR npm install failed (exit $NPM_EXIT): ${NPM_RENAME_CONFLICT}"
     exit 4
@@ -439,6 +507,7 @@ if [ "$AGENT_KIND" = "claude-code" ]; then
     emit "INSTALL_LOG $line"
   done
   rm -f "$NPM_LOG"
+  cleanup_anthropic_quarantine
   if [ "$NPM_EXIT" -ne 0 ]; then
     emit "ERROR npm install failed (exit $NPM_EXIT)"
     exit 4

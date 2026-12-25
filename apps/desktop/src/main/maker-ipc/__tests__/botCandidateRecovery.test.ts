@@ -5,7 +5,7 @@ import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agen
 import { createPiTranslateContext, disposePiTranslateContext, translatePiEvent } from '../../../../../../packages/maker-core/src/agents/pi/translator.js';
 import {
   canResumeAfterRuntimeFallback, isBotCandidateUnavailable, isModelGroupConnectionOutOfCredit,
-  isRemoteLocationUnavailableError, modelGroupFailureScope, modelGroupSwitchCause,
+  isRemoteLocationUnavailableError, modelGroupFailureCooldown, modelGroupFailureScope, modelGroupSwitchCause,
 } from '../botCandidateRecovery';
 import {
   ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON,
@@ -389,8 +389,6 @@ describe('Bot candidate recovery', () => {
 
   const budgetExceeded = '429: {"message":"ExceededBudget: User=[REDACTED] over budget. Spend=0.0, Budget=0.0","type":"budget_exceeded","code":"429"}';
   it.each([
-    { errorStatus: 429, message: budgetExceeded },
-    { reason: 'turn-failed', errorStatus: 429, message: budgetExceeded },
     { sdkError: 'rate_limit', message: 'Request failed: budget_exceeded' },
     { errorStatus: 429, message: 'You exceeded your current quota, please check your plan and billing details.' },
     { message: 'insufficient_quota' },
@@ -400,7 +398,24 @@ describe('Bot candidate recovery', () => {
     expect(isBotCandidateUnavailable(signals)).toBe(true);
   });
 
-  it('allows companion fallback on a confirmed Codex request budget error only for a configured backup', () => {
+  it.each([
+    { errorStatus: 429, message: budgetExceeded },
+    { errorStatus: 429, message: '{"error":{"type":"insufficient_balance_error"}}' },
+    { message: '429: {"error":{"type":"insufficient_balance_error","message":"Insufficient balance"}}' },
+    { errorStatus: 429, message: '{"error":{"type":"budget_exceeded","code":"insufficient_quota"}}' },
+    { errorStatus: 429, message: '{"error":{"type":"insufficient_balance_error","code":"credit_balance_exhausted"}}' },
+    { reason: 'request_budget_exceeded', errorStatus: 429, message: 'This request exceeds the available budget.' },
+    { sdkError: 'rate_limit', errorStatus: 429, message: 'API Error: Request rejected (429) · Quota exceeded: this request exceeds the available budget.' },
+  ])('stops model group and companion recovery on a gateway budget rejection: %j', (signals) => {
+    const h = harness();
+    expect(modelGroupFailureScope(signals)).toBeNull();
+    expect(h.isResumableTurnErrorCandidate(signals, h.item)).toBe(false);
+    expect(h.onResumableTurnError('s', signals, h.item)).toBeNull();
+    expect(h.fallback).not.toHaveBeenCalled();
+    expect(h.resume).not.toHaveBeenCalled();
+  });
+
+  it('allows companion fallback on a legacy request budget signal without a known HTTP status', () => {
     const signals = { reason: 'request_budget_exceeded', message: 'This request exceeds the available budget.' };
     const companion = harness();
     const ordinary = harness(false);
@@ -417,7 +432,7 @@ describe('Bot candidate recovery', () => {
   });
 
   it.each(['switched', 'exhausted', 'unchanged', 'failed'])('requires a different route after quota exhaustion: %s', async (outcome) => {
-    const signals = { errorStatus: 429, message: budgetExceeded };
+    const signals = { errorStatus: 429, message: 'insufficient_quota' };
     const ordinary = harness(false);
     expect(ordinary.isResumableTurnErrorCandidate(signals, ordinary.item)).toBe(false);
     const h = harness();
@@ -517,6 +532,21 @@ describe('Bot candidate recovery', () => {
     expect(modelGroupFailureScope(budgetPaused)).toBe('model');
     expect(isRemoteLocationUnavailableError(budgetPaused)).toBe(false);
     expect(isBotCandidateUnavailable(budgetPaused)).toBe(true);
+
+    const groupCooling = {
+      message: '[REMOTE_AGENT_GROUP_COOLING] provider group members for this model are cooling down\nmodel=claude-fable-5-2\nresetAtMs=1900000000000',
+    };
+    expect(modelGroupFailureScope(groupCooling)).toBe('model');
+    expect(isRemoteLocationUnavailableError(groupCooling)).toBe(false);
+    expect(isBotCandidateUnavailable(groupCooling)).toBe(true);
+    expect(modelGroupSwitchCause(groupCooling, 'model')).toBe('unavailable');
+
+    const lazyGroupCooling = {
+      reason: 'LAZY_CREATE_FAILED',
+      message: 'LAZY_CREATE_FAILED: [REMOTE_AGENT_GROUP_COOLING] provider group members for this model are cooling down\nmodel=claude-fable-5-2\nresetAtMs=1900000000000',
+    };
+    expect(modelGroupFailureScope(lazyGroupCooling)).toBe('model');
+    expect(modelGroupSwitchCause(lazyGroupCooling, 'model')).toBe('unavailable');
   });
 
   it('moves a Bot to its next route after the remote agent closed', async () => {
@@ -685,6 +715,10 @@ describe('model group failure handling', () => {
     ['a prefixed startup refused for a login', { reason: 'LAZY_CREATE_FAILED', message: 'LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The task subscription account requires login' }, 'connection'],
     ['a startup with a prompt too long for any source', { reason: 'LAZY_CREATE_FAILED', message: 'prompt too long' }, null],
     ['a missing working directory', { reason: 'WORKDIR_MISSING', message: 'working directory is missing' }, null],
+    ['an unreadable buddy work directory at startup', { reason: 'LAZY_CREATE_FAILED',
+      message: 'LAZY_CREATE_FAILED: [PRECONDITION_FAILED] [BOT_WORKDIR_UNAVAILABLE] 伙伴的工作目录不可用，请检查存放伙伴工作区的磁盘或权限' }, null],
+    ['an unreadable buddy work directory with English errno text', { reason: 'LAZY_CREATE_FAILED',
+      message: "LAZY_CREATE_FAILED: [PRECONDITION_FAILED] [BOT_WORKDIR_UNAVAILABLE] EACCES: permission denied, stat '/x/workspace'" }, null],
     ['a busy credential switch', { reason: 'CREDENTIAL_SWITCH_BUSY', message: 'another Codex task is running' }, null],
     ['a removed model', { reason: 'model_unavailable' }, 'model'],
     ['a restarted remote agent that did not recover', { reason: 'remote_agent_restarted' }, 'model'],
@@ -1560,4 +1594,35 @@ describe('model group failure handling', () => {
     expect(modelGroupSwitchCause({ ...notice, message: 'OAuth token revoked' }, 'model')).toBe('auth');
     expect(modelGroupSwitchCause({ reason: 'acp-auth-required', message: notice.message }, 'model')).toBe('auth');
   });
+});
+
+it.each(['quota exceeded', 'invalid request', 'model-not-found', 'rate limit', 'authentication failed', 'test/insufficient_quota'])(
+  'does not treat a provider group cooling model label as a separate failure (%s)',
+  (model) => {
+    const failure = { message: '[REMOTE_AGENT_GROUP_COOLING] provider group members for this model are cooling down\nmodel=' + model + '\nresetAtMs=1900000000000' };
+    expect(modelGroupFailureScope(failure)).toBe('model');
+    expect(modelGroupSwitchCause(failure, 'model')).toBe('unavailable');
+  },
+);
+
+it('classifies connection-unreachable, billing depletion, and revoked-key errors as connection failures', () => {
+  for (const signals of [
+    { reason: 'LAZY_CREATE_FAILED', message: '[CODEX_ACCOUNT_SERVICE_UNREACHABLE] account/rateLimits/read timed out' },
+    { reason: 'turn-failed', message: 'fetch failed: getaddrinfo ENOTFOUND api.openai.com' },
+    { reason: 'turn-failed', message: 'connect ECONNREFUSED 127.0.0.1:7890' },
+    { reason: 'turn-failed', message: 'TLS handshake timeout connecting to upstream' },
+    { reason: 'turn-failed', message: 'You exceeded your current quota, please check your plan and billing details' },
+    { reason: 'turn-failed', message: 'Billing hard limit has been reached' },
+    { reason: 'turn-failed', message: 'API key has been revoked' },
+  ]) {
+    expect(modelGroupFailureScope(signals)).toBe('connection');
+  }
+  expect(modelGroupFailureScope({ reason: 'turn-failed', codexErrorInfo: 'sessionBudgetExceeded', message: 'spending limit reached' })).toBeNull();
+  for (const localGateMessage of [
+    '[MODEL_CONTEXT_USAGE_UNKNOWN] current context usage is unknown and the target window cannot be verified to retain it',
+    '[MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN] target window unverified',
+  ]) {
+    expect(modelGroupFailureScope({ reason: 'LAZY_CREATE_FAILED', message: localGateMessage })).toBeNull();
+    expect(modelGroupFailureCooldown({ reason: 'LAZY_CREATE_FAILED', message: localGateMessage })).toBeNull();
+  }
 });

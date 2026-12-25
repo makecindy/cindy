@@ -1753,7 +1753,9 @@ describe('Cindy durable PI Subagent runner', () => {
     const controlsDir = path.join(fixture.runDir, 'controls');
     await Promise.all(Array.from({ length: 513 }, async () => {
       const requestId = randomUUID();
-      await writeFile(path.join(controlsDir, `${requestId}.json`), `${JSON.stringify({
+      const controlFile = path.join(controlsDir, `${requestId}.json`);
+      const stagedControl = `${controlFile}.tmp`;
+      await writeFile(stagedControl, `${JSON.stringify({
         version: 1,
         seq: Date.now() * 1000,
         requestId,
@@ -1761,6 +1763,7 @@ describe('Cindy durable PI Subagent runner', () => {
         acknowledge: true,
         requestedAt: Date.now(),
       })}\n`, { mode: 0o600 });
+      await rename(stagedControl, controlFile);
     }));
     await waitFor(
       async () => (await readdir(controlsDir)).length === 0 ? true : null,

@@ -1,7 +1,12 @@
 import path from 'node:path';
 import { createIpcError } from '../../shared/ipc-errors.js';
 
-export type MaintenanceDirectoryPickerPurpose = 'workspace-migration';
+export type MaintenanceDirectoryPickerPurpose = 'workspace-migration' | 'database-backup';
+
+const PICKER_PURPOSES: ReadonlySet<unknown> = new Set<MaintenanceDirectoryPickerPurpose>([
+  'workspace-migration',
+  'database-backup',
+]);
 export type MaintenanceWindowRole = 'main' | 'secondary';
 
 export interface MaintenanceDirectoryPickerRequest {
@@ -33,6 +38,7 @@ export interface MaintenancePickerOwnerStamp {
 export interface RegisteredMaintenanceWindow {
   readonly windowId: string;
   readonly windowRole: MaintenanceWindowRole;
+  readonly purpose?: MaintenanceDirectoryPickerPurpose;
   isCurrent(): boolean;
   pickDirectory(
     purpose: MaintenanceDirectoryPickerPurpose,
@@ -52,7 +58,7 @@ export function isMaintenanceDirectoryPickerRequest(
     candidate.method !== 'maintenance.chooseDirectory' ||
     typeof candidate.nonce !== 'string' ||
     !UUID_PATTERN.test(candidate.nonce) ||
-    candidate.purpose !== 'workspace-migration' ||
+    !PICKER_PURPOSES.has(candidate.purpose) ||
     typeof candidate.documentId !== 'string' ||
     !candidate.documentId.trim() ||
     candidate.documentId.length > 200 ||
@@ -183,6 +189,9 @@ export function createMaintenanceWindowPickerRegistry(options: {
       const entry = entries.get(rawRequest.documentId);
       if (!entry) {
         throw createIpcError('PERMISSION_DENIED', 'Original maintenance window unavailable');
+      }
+      if ((entry.binding.purpose ?? 'workspace-migration') !== rawRequest.purpose) {
+        throw createIpcError('PERMISSION_DENIED', 'Maintenance picker purpose does not match the original window request');
       }
       const assertWindowCurrent = () => {
         signal.throwIfAborted();

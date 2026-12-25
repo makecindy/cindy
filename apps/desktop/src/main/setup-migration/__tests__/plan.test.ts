@@ -356,6 +356,40 @@ describe('optimization regressions: loopback MCP, same-platform settings, plugin
     });
   });
 
+  it('marks same-name skills from a different source as kept while reflecting matching-source toggles and coexisting settings', () => {
+    const plan = buildSetupPlan(
+      planInputs({
+        snapshot: snapshot({
+          transfer: 2,
+          skills: [
+            { name: 'same-on', version: '1.0.0', catalogScope: 'market', origin: 'installed', enabled: true },
+            { name: 'same-off', version: '1.0.0', catalogScope: 'market', origin: 'installed', enabled: true },
+            { name: 'conflict-market', version: '1.0.0', catalogScope: 'market', origin: 'installed', enabled: true },
+            { name: 'conflict-local', version: null, catalogScope: null, origin: null, enabled: true },
+          ],
+          settings: [{ id: 'collaboration', values: { workerSoftLimit: 3 } }],
+        }),
+        localSkills: new Map([
+          ['same-on', { enabled: true }],
+          ['same-off', { enabled: false }],
+          ['conflict-market', { conflict: true }],
+          ['conflict-local', { conflict: true }],
+        ]),
+        settings: [{ id: 'collaboration', customized: {} }],
+      }),
+    );
+    expect(plan.skills.map((item) => [item.name, item.state, item.localTransfer ?? null])).toEqual([
+      ['same-on', 'present', null],
+      ['same-off', 'ready', null],
+      ['conflict-market', 'kept', null],
+      ['conflict-local', 'kept', null],
+    ]);
+    expect(plan.settings).toEqual([
+      { key: 'settings:collaboration', id: 'collaboration', changeCount: 1, keptCount: 0, state: 'ready' },
+    ]);
+    expect(plan.checklist.some((item) => item.kind === 'skill-manual')).toBe(false);
+  });
+
   it('accepts newly added portable renderer prefs while still dropping hardware/display ids', () => {
     const plan = buildSetupPlan(
       planInputs({

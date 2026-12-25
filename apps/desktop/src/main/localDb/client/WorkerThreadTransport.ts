@@ -543,7 +543,9 @@ export class WorkerThreadTransport implements DbTransport {
     const transaction = tx?.name;
     const guarded = item.preSend && op === 'tx' && (transaction === 'orca.setWorkerFocus' ||
       transaction === 'orca.updateWorkerIdentity' || transaction === 'orca.markMemberRole' ||
+      transaction === 'bots.deleteProfile' ||
       transaction === 'orca.promoteSideChatLead' || transaction === 'fork.session' || transaction === 'session.treeRehydrate' ||
+      transaction === 'session.agentSwitchWithBoundary' ||
       (transaction === 'bots.createThreadLane' && tx?.args?.caller !== undefined) ||
       (transaction === 'rewind.commit' && tx?.args?.requireHistoryWriter === true) ||
       (transaction === 'context.rebuild' && tx?.args?.manualAcp !== undefined));

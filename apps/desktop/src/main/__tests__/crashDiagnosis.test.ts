@@ -41,6 +41,25 @@ describe('restart diagnosis', () => {
     expect(service.summary()).toBeNull();
   });
 
+  it('classifies a previous run whose main renderer was killed externally', () => {
+    const killed = createCrashDiagnosisService({ collect: vi.fn(), currentRunStartedAt: Date.parse(at) + 1000, reports: () => [
+      report('crash-exit', 'render-process-gone:killed'),
+    ] });
+    expect(killed.summary()).toMatchObject({ count: 1, cause: 'window-process-killed' });
+
+    const abnormal = createCrashDiagnosisService({ collect: vi.fn(), currentRunStartedAt: Date.parse(at) + 1000, reports: () => [
+      report('abnormal'),
+    ] });
+    expect(abnormal.summary()).toMatchObject({ count: 1 });
+    expect(abnormal.summary()?.cause).toBeUndefined();
+
+    const uncaught = createCrashDiagnosisService({ collect: vi.fn(), currentRunStartedAt: Date.parse(at) + 1000, reports: () => [
+      report('crash-exit', 'uncaughtException'),
+    ] });
+    expect(uncaught.summary()).toMatchObject({ count: 1 });
+    expect(uncaught.summary()?.cause).toBeUndefined();
+  });
+
   it('keeps diagnosis usable without logs, and never reads arbitrary recent logs for a corrupt marker', async () => {
     const collect = vi.fn().mockRejectedValue(new Error('unreadable'));
     const service = createCrashDiagnosisService({ collect, currentRunStartedAt: Date.parse(at) + 1000, reports: () => [report('abnormal')] });

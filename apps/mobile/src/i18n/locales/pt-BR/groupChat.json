@@ -6,15 +6,14 @@
     "loading": "Carregando…",
     "conflict": "A visibilidade do grupo mudou. Tente novamente."
   },
-  "assistant": {
-    "actingFor": "{{name}} · por {{person}}"
-  },
   "progress": {
     "stop": "Parar",
     "stopMine": "Parar minhas solicitações",
     "stopAll": "Parar tudo",
     "stopAllHint": "Inclui solicitações de outras pessoas",
-    "step": "Etapa {{step}}/{{total}}"
+    "step": "Etapa {{step}}/{{total}}",
+    "replyTo": "Resposta a {{person}}",
+    "replyingTo": "Respondendo a {{person}}"
   },
   "newMessagesBoundary": "NEW",
   "title": "Conversas em grupo",
@@ -75,7 +74,10 @@
     "avatarHint": "Abre o menu do membro. Toque e segure para mencioná-lo.",
     "allBots": "Todos os amigos",
     "groupBuddyTag": "Amigo do grupo",
-    "allBotsHint": "Apenas amigos"
+    "allBotsHint": "Apenas amigos",
+    "myBuddyTag": "Meu amigo",
+    "inThreadHint": "Este tópico",
+    "recentHint": "Recente"
   },
   "composer": {
     "label": "Mensagem da conversa em grupo",
@@ -448,7 +450,12 @@
     "messageDeleteForbidden": "Você não tem permissão para excluir esta mensagem.",
     "slowmodeLimited": "O modo lento está ativo. Aguarde o intervalo terminar antes de enviar novamente.",
     "topicLocked": "Este tópico está bloqueado e não aceita mais respostas.",
-    "topicLockForbidden": "Apenas o dono do grupo ou admins podem bloquear ou desbloquear tópicos."
+    "topicLockForbidden": "Apenas o dono do grupo ou admins podem bloquear ou desbloquear tópicos.",
+    "botInviteForbidden": "Você não tem permissão para adicionar amigos a este grupo.",
+    "externalInviteForbidden": "Membros externos não podem convidar novos membros.",
+    "orgPolicyLocked": "Esta configuração está bloqueada pela política da organização.",
+    "publicAddressConflict": "Desative o link público do grupo antes de mudar para acesso restrito à organização.",
+    "joinRequestAlreadyDecided": "Esta solicitação já foi analisada por outro administrador."
   },
   "followUp": {
     "next": "Plano · Próxima etapa",
@@ -463,7 +470,7 @@
     "attachmentFailed": "Não foi possível abrir o anexo. Tente novamente.",
     "attachmentPreviewLoading": "Carregando anexo…",
     "attachmentPreviewFailed": "Não foi possível visualizar este anexo. Tente novamente.",
-    "attachmentPreviewTooLarge": "Este arquivo tem mais de 10 MB e não pode ser visualizado aqui.",
+    "attachmentPreviewNoSpace": "Falta espaço livre no dispositivo para visualizar o anexo.",
     "attachmentPreviewBinary": "Este anexo não contém texto legível e não pode ser visualizado aqui.",
     "attachmentPreviewTruncated": "Visualização limitada a 10.000 linhas e 100.000 caracteres.",
     "attachmentPreviewEmpty": "Este arquivo está vazio.",
@@ -589,7 +596,8 @@
     "chatModeSwitchedToTopic": "O modo tópico começa aqui",
     "chatModeSwitchedToStandard": "O chat padrão continua aqui",
     "chatModeSwitchedToTopicBy": "{{name}} ativou o modo tópico · novas mensagens aparecem como tópicos",
-    "chatModeSwitchedToStandardBy": "{{name}} mudou para o chat padrão"
+    "chatModeSwitchedToStandardBy": "{{name}} mudou para o chat padrão",
+    "openOriginalSession": "Ver conversa original"
   },
   "mask": {
     "toolAccess": "Acesso a ferramentas",
@@ -686,6 +694,9 @@
     "edit": "Editar",
     "add": "Adicionar",
     "aboutEmpty": "Adicione um tópico e uma descrição para que novos membros saibam a finalidade deste grupo.",
+    "info": "Informações do grupo",
+    "infoEmpty": "Você pode editar o nome, o assunto e a descrição do grupo.",
+    "infoTopicHint": "Exibido primeiro na seção Informações do grupo",
     "me": "Você neste grupo",
     "myProfile": "Meu perfil neste grupo",
     "maskHint": "Seu amigo responde quando alguém @menciona você",
@@ -745,6 +756,11 @@
     "accessChatHint": "Responde apenas com base nas mensagens do grupo. Sem acesso à sua memória ou informações privadas, nem a ferramentas.",
     "accessToolsTitle": "Ferramentas e informações",
     "accessToolsHint": "Pode usar as ferramentas existentes de {{name}} e suas informações privadas. Os resultados ficam visíveis para todos os membros. As aprovações continuam sendo exigidas; revogar o acesso não desfaz ações já concluídas.",
+    "ownedMemberAccessChatHint": "Quando outros membros perguntam, responde apenas com base nas mensagens do grupo. Sem acesso à sua memória ou informações privadas, nem a ferramentas.",
+    "ownedMemberAccessToolsHint": "Quando outros membros perguntam, pode usar as ferramentas existentes de {{name}} e suas informações privadas. Os resultados ficam visíveis para todos os membros. As aprovações continuam sendo exigidas; revogar o acesso não desfaz ações já concluídas.",
+    "memberAccessNoneHint": "Somente o proprietário pode pedir que ele responda aqui.",
+    "memberAccessChatHint": "Quando outros membros perguntam, responde apenas com base nas mensagens do grupo. Sem acesso à memória ou às informações privadas do proprietário, nem a ferramentas.",
+    "memberAccessToolsHint": "Quando outros membros perguntam, pode usar suas ferramentas existentes e as informações privadas do proprietário. Os resultados ficam visíveis para todos os membros. As regras de aprovação existentes continuam em vigor.",
     "capabilitiesRow": "Ferramentas e acesso de {{name}}",
     "capabilityScope": "Estas são as ferramentas e o acesso do próprio {{name}}, não configurações exclusivas deste grupo.",
     "accessMenu": "Permissões neste grupo",
@@ -783,7 +799,37 @@
     "transferLeaveLabel": "Novo responsável do grupo",
     "transferLeaveConfirm": "Transferir e sair",
     "transferLeaveRowHint": "Escolha um novo responsável e saia em um passo",
-    "hideQuiet": "Apenas ocultar da minha lista"
+    "hideQuiet": "Apenas ocultar da minha lista",
+    "inviteBotsLocked": "Apenas o proprietário e os administradores podem adicionar amigos.",
+    "inviteBotsLockedExternal": "Membros externos não podem adicionar amigos a este grupo.",
+    "joinControlSection": "Permissões de entrada e convite",
+    "joinRequestsTitle": "Solicitações de entrada",
+    "joinRequestsHint": "Analise solicitações pendentes para entrar no grupo.",
+    "joinRequestsEmpty": "Nenhuma solicitação de entrada pendente.",
+    "joinRequestApprove": "Aprovar",
+    "joinRequestReject": "Recusar",
+    "joinRequestRejectAndBan": "Recusar e bloquear",
+    "joinScope": "Quem pode entrar",
+    "joinScopeAny": "Qualquer pessoa",
+    "joinScopeOrgOnly": "Somente membros da organização",
+    "orgPolicyLockedHint": "Controlado pela política da organização.",
+    "joinScopeOrgOnlyConfirmTitle": "Limitar novas entradas à organização?",
+    "joinScopeOrgOnlyExistingExternal": "Atualmente há {{count}} membros externos neste grupo. A mudança bloqueia apenas novas entradas externas; os membros atuais não serão removidos.",
+    "joinScopeOrgOnlyDisablePublicAddress": "O link público do grupo será desativado ao mudar para somente organização.",
+    "joinVerification": "Verificação de entrada",
+    "joinVerificationOpen": "Entrada direta",
+    "joinVerificationExternalApproval": "Externos precisam de aprovação",
+    "joinVerificationApprovalRequired": "Todos precisam de aprovação",
+    "joinVerificationClosed": "Pausado (links desativados)",
+    "joinVerificationOpenHint": "Pessoas elegíveis com um link válido podem entrar diretamente.",
+    "joinVerificationExternalApprovalHint": "Membros da organização entram diretamente; contas externas precisam de aprovação.",
+    "joinVerificationApprovalRequiredHint": "Entrar por link de convite ou público exige aprovação de proprietário ou admin.",
+    "joinVerificationClosedHint": "Links de convite e públicos ficam pausados até serem reabertos.",
+    "memberInvitePermission": "Quem pode convidar membros",
+    "botInvitePermission": "Quem pode adicionar amigos",
+    "invitePermissionManagers": "Proprietário e admins",
+    "invitePermissionOrgMembers": "Membros da organização",
+    "invitePermissionAllMembers": "Todos os membros"
   },
   "invitation": {
     "join": "Entrar no grupo",
@@ -811,7 +857,11 @@
       "forbidden": "Entre em contato com quem convidou você para confirmar sua permissão para entrar.",
       "auth": "Entre e recarregue este convite.",
       "network": "Verifique sua conexão e tente novamente. Este convite será mantido.",
-      "uncertain": "Ainda não confirmamos se você entrou. Tentar novamente verifica a mesma solicitação de entrada."
+      "uncertain": "Ainda não confirmamos se você entrou. Tentar novamente verifica a mesma solicitação de entrada.",
+      "org_required": "Este grupo é restrito a membros da organização. Troque para a conta da organização correspondente e tente novamente.",
+      "banned": "Você não pode entrar neste grupo.",
+      "join_disabled": "A entrada por links de convite está pausada neste grupo.",
+      "approval_required": "Este grupo exige aprovação de um proprietário ou administrador para entrar."
     },
     "joining": "Entrando…",
     "close": "Fechar",
@@ -822,9 +872,21 @@
       "forbidden": "Esta conta não pode participar",
       "auth": "Entre primeiro",
       "network": "Não foi possível carregar o convite",
-      "uncertain": "Resultado da entrada não confirmado"
+      "uncertain": "Resultado da entrada não confirmado",
+      "org_required": "Conta da organização necessária",
+      "banned": "Não é possível entrar",
+      "join_disabled": "Entrada pausada",
+      "approval_required": "Aprovação necessária"
     },
-    "externalFormatError": "Abra novamente o link completo da mensagem original."
+    "externalFormatError": "Abra novamente o link completo da mensagem original.",
+    "requestJoin": "Solicitar entrada",
+    "withdrawRequest": "Cancelar solicitação",
+    "submitting": "Enviando solicitação…",
+    "withdrawing": "Cancelando solicitação…",
+    "pendingHint": "Aguardando aprovação de um proprietário ou administrador do grupo.",
+    "approvalRequiredHint": "Sua solicitação será analisada por um proprietário ou administrador antes da entrada.",
+    "noteLabel": "Nota da solicitação (opcional)",
+    "notePlaceholder": "Adicione uma breve nota para os administradores (opcional)"
   },
   "memberCount_many": "{{count}} membros",
   "waitingForOwner": "Aguardando confirmação",

@@ -94,7 +94,7 @@ async function fixture(context: TestContext) {
     });
     opened.push(runtime);
     const checks: Array<() => boolean> = [];
-    const bind = () => runtime.bind({ assertCurrent() {}, registerReplyCheck(check) { checks.push(check); } }, lease);
+    const bind = (assertCurrent = () => {}) => runtime.bind({ assertCurrent, registerReplyCheck(check) { checks.push(check); } }, lease);
     return { runtime, credentials, checks, bind, request: (input: unknown) => bind()[cached](input) };
   }
   const parent = (owner = 'A') => ownerScopedPath(profile, owner, 'plugin-market-icons');
@@ -205,6 +205,199 @@ test('two windows racing on a fresh account share one key and publish one slot',
   assert.equal(Buffer.compare(Buffer.from(left.runtime.partition('A')!.secret), Buffer.from(right.runtime.partition('A')!.secret)), 0);
   assert.deepEqual(f.slots()!.filter(name => !name.endsWith('.icon')), []);
   assert.equal(f.slots()!.length, 1);
+});
+
+test('parallel requests in one Host acquire the cold partition writer only once before publication', disk, async t => {
+  const f = await fixture(t);
+  const host = await f.open();
+  const left = host.bind(), right = host.bind();
+  const open = fs.promises.open;
+  const writerLocks: string[] = [];
+  t.mock.method(fs.promises, 'open', async (...args: Parameters<typeof open>) => {
+    const handle = await open(...args);
+    const [file, flags] = args;
+    if (typeof file === 'string' && path.basename(file) === 'global.lock' && flags === 'wx') {
+      writerLocks.push(file);
+    }
+    return handle;
+  });
+  const icons = await Promise.all([left[cached](icon()), right[cached](icon()), left[cached](icon()), right[cached](icon())]);
+  for (const value of icons) assert.deepEqual(decoded(value), png);
+  assert.deepEqual(f.hits, ['/icon.png']);
+  assert.equal(f.records().length, 1);
+  assert.equal(f.slots()!.length, 1);
+  assert.equal(writerLocks.length, 2, 'one partition setup lock and one publication lock');
+});
+
+test('closing the first document during partition setup still admits a live waiting document', disk, async t => {
+  const f = await fixture(t);
+  const host = await f.open();
+  let closed = false;
+  const old = host.bind(() => { if (closed) throw new Error('Document closed'); });
+  const next = host.bind();
+  const acquired = Promise.withResolvers<void>(), continueSetup = Promise.withResolvers<void>();
+  const open = fs.promises.open;
+  let acquisitions = 0;
+  t.mock.method(fs.promises, 'open', async (...args: Parameters<typeof open>) => {
+    const handle = await open(...args);
+    const [file, flags] = args;
+    if (typeof file === 'string' && path.basename(file) === 'global.lock' && flags === 'wx' && ++acquisitions === 1) {
+      acquired.resolve();
+      await continueSetup.promise;
+    }
+    return handle;
+  });
+
+  const refused = assert.rejects(old[cached](icon()), /Document closed/);
+  await acquired.promise;
+  closed = true;
+  const accepted = next[cached](icon());
+  continueSetup.resolve();
+  await refused;
+  assert.deepEqual(decoded(await accepted), png);
+  assert.deepEqual(f.hits, ['/icon.png']);
+  assert.equal(f.records().length, 1);
+  assert.equal(acquisitions, 2);
+});
+
+test('a failed shared partition setup leaves the next request free to try again', disk, async t => {
+  const f = await fixture(t);
+  const host = await f.open();
+  const left = host.bind(), right = host.bind();
+  const open = fs.promises.open;
+  let attempts = 0;
+  t.mock.method(fs.promises, 'open', async (...args: Parameters<typeof open>) => {
+    const [file, flags] = args;
+    if (typeof file === 'string' && path.basename(file) === 'global.lock' && flags === 'wx' && ++attempts === 1) {
+      throw Object.assign(new Error('Fixture could not open lock'), { code: 'EIO' });
+    }
+    return open(...args);
+  });
+
+  await Promise.all([
+    assert.rejects(left[cached](icon()), { code: 'PRECONDITION_FAILED', message: /Icon cache writer is busy/ }),
+    assert.rejects(right[cached](icon()), { code: 'PRECONDITION_FAILED', message: /Icon cache writer is busy/ }),
+  ]);
+  assert.deepEqual(f.hits, []);
+  assert.deepEqual(decoded(await host.request(icon())), png);
+  assert.deepEqual(f.hits, ['/icon.png']);
+  assert.equal(f.records().length, 1);
+  assert.equal(attempts, 3);
+});
+
+test('one failed lock open does not suppress a different concurrently requested icon', disk, async t => {
+  const f = await fixture(t);
+  const host = await f.open();
+  const left = host.bind(), right = host.bind();
+  const reached = Promise.withResolvers<void>(), failOpen = Promise.withResolvers<void>();
+  const open = fs.promises.open;
+  let first = true;
+  t.mock.method(fs.promises, 'open', async (...args: Parameters<typeof open>) => {
+    const [file, flags] = args;
+    if (first && typeof file === 'string' && path.basename(file) === 'global.lock' && flags === 'wx') {
+      first = false;
+      reached.resolve();
+      await failOpen.promise;
+      throw Object.assign(new Error('Fixture could not open lock'), { code: 'EIO' });
+    }
+    return open(...args);
+  });
+
+  const failed = assert.rejects(left[cached](icon()), {
+    code: 'PRECONDITION_FAILED', message: /Icon cache writer is busy/,
+  });
+  await reached.promise;
+  const both = Promise.all([failed, right[cached](icon('other', true, other))]);
+  failOpen.resolve();
+  const [, value] = await both;
+  assert.deepEqual(decoded(value), other);
+  assert.deepEqual(f.hits, ['/other']);
+  assert.equal(f.slots()!.length, 1);
+});
+
+for (const phase of ['failed recovery', 'after persistence', 'directory changed', 'owner generation changed'] as const) {
+  test('shared setup refuses extra writes when ' + phase, disk, async t => {
+    const f = await fixture(t);
+    const host = await f.open();
+    const left = host.bind(), right = host.bind();
+    const reached = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+    const open = fs.promises.open;
+    const write = host.credentials.write;
+    let attempts = 0;
+    t.mock.method(fs.promises, 'open', async (...args: Parameters<typeof open>) => {
+      const [file, flags] = args;
+      if (typeof file !== 'string' || path.basename(file) !== 'global.lock' || flags !== 'wx') return open(...args);
+      if (++attempts === 1) {
+        reached.resolve();
+        await resume.promise;
+      }
+      if (phase !== 'after persistence') throw Object.assign(new Error('Fixture could not open lock'), { code: 'EIO' });
+      return open(...args);
+    });
+    if (phase === 'after persistence') {
+      t.mock.method(host.credentials, 'write', (...args: Parameters<typeof write>) => {
+        write(...args);
+        throw new Error('Fixture lost the receipt after writing');
+      });
+    }
+
+    const results = [left[cached](icon())];
+    await reached.promise;
+    results.push(right[cached](icon('other', true, other)));
+    if (phase === 'directory changed') {
+      fs.renameSync(f.parent(), f.parent() + '.old');
+      fs.mkdirSync(f.parent(), { mode: 0o700 });
+    } else if (phase === 'owner generation changed') {
+      f.state.ownerGeneration++;
+    }
+    const settled = Promise.allSettled(results);
+    resume.resolve();
+    assert.deepEqual((await settled).map(result => result.status), ['rejected', 'rejected']);
+    assert.equal(attempts, phase === 'failed recovery' ? 2 : 1);
+    assert.deepEqual(f.hits, []);
+    if (phase === 'after persistence') {
+      assert.equal(f.records().length, 1);
+      assert.deepEqual(f.slots(), []);
+    } else {
+      assert.equal(f.slots(), null);
+      assert.equal(fs.existsSync(path.join(f.profile, 'safe-storage')), false);
+    }
+  });
+}
+
+test('a busy external lock is only attempted once during shared cold setup', disk, async t => {
+  const f = await fixture(t);
+  const host = await f.open(undefined, 0);
+  fs.mkdirSync(f.parent(), { recursive: true, mode: 0o700 });
+  const holder = fork(new URL('../../test-support/owner-location-lock-holder.ts', import.meta.url),
+    [path.join(f.parent(), 'global.lock')], { execArgv: ['--import', 'tsx'], stdio: ['ignore', 'ignore', 'inherit', 'ipc'], timeout: 60_000, killSignal: 'SIGKILL' });
+  const exited = once(holder, 'exit');
+  t.after(async () => {
+    if (holder.connected) holder.disconnect();
+    await exited;
+  });
+  const [ready] = await Promise.race([once(holder, 'message'), exited.then(() => assert.fail('lock holder exited'))]);
+  assert.equal(ready, 'held');
+
+  const left = host.bind(), right = host.bind();
+  const open = fs.promises.open;
+  let attempts = 0;
+  t.mock.method(fs.promises, 'open', (...args: Parameters<typeof open>) => {
+    const [file, flags] = args;
+    if (typeof file === 'string' && path.basename(file) === 'global.lock' && flags === 'wx') attempts++;
+    return open(...args);
+  });
+  const busy = { code: 'PRECONDITION_FAILED', message: /Icon cache writer is busy/ };
+  await Promise.all([
+    assert.rejects(left[cached](icon()), busy),
+    assert.rejects(right[cached](icon('other', true, other)), busy),
+  ]);
+  assert.equal(attempts, 1);
+  assert.deepEqual(f.hits, []);
+  assert.equal(f.slots(), null);
+  holder.disconnect();
+  await exited;
+  assert.deepEqual(decoded(await host.request(icon())), png);
 });
 
 test('generation change, account switch and same-path directory replacement retire the writer', disk, async t => {

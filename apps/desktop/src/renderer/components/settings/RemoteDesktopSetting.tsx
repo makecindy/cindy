@@ -1,3 +1,4 @@
+import { startVisibleInterval } from '@/hooks/useWindowVisible';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { DesktopLocalState, WindowsDesktopSupport } from '../../../shared/remoteDesktop';
@@ -62,16 +63,49 @@ export function RemoteDesktopSetting() {
         });
     };
     refreshStatus.current = refresh;
-    refresh();
-    const timer = setInterval(refresh, 2000);
+    const stopPolling = startVisibleInterval(refresh, 2000, { immediate: true, triggerOnResume: true });
     return () => {
       revision.current++;
       refreshStatus.current = undefined;
-      clearInterval(timer);
+      stopPolling();
     };
   }, [isWindows]);
   if (!window.electronAPI?.remoteDesktop) return null;
-  const removeService = windowsSupport === 'ready' || serviceFailure === 'remove';
+  const inactive = windowsSupport === 'stopped' || windowsSupport === 'mismatch' || windowsSupport === 'refused';
+  const removeService = inactive || windowsSupport === 'ready' || serviceFailure === 'remove';
+  const retryRemovalOnly = serviceFailure === 'remove' && !inactive;
+  const canAuthorize = !retryRemovalOnly &&
+    (inactive || windowsSupport === 'missing' || windowsSupport === 'installRequired');
+  const configureService = (removing: boolean) => {
+    if (changing.current) return;
+    const current = ++revision.current;
+    changing.current = true;
+    setBusy(true);
+    setServiceFailure(undefined);
+    setServiceErrorDetail(undefined);
+    void window.electronAPI.remoteDesktop
+      .windowsSupport(!removing)
+      .then(async () => {
+        if (revision.current !== current) return;
+        const state = await window.electronAPI.remoteDesktop.state(true).catch(() => undefined);
+        if (revision.current !== current) return;
+        setWindowsSupport(state?.windowsSupport ?? 'unavailable');
+        if (state?.windowsSupport !== (removing ? 'missing' : 'ready'))
+          setServiceFailure(removing ? 'verifyRemoval' : 'enable');
+      })
+      .catch((err: unknown) => {
+        if (revision.current !== current) return;
+        const message = extractIpcError(err)?.message;
+        setServiceErrorDetail(
+          message && SETUP_DETAIL.test(message) ? message : undefined,
+        );
+        setServiceFailure(removing ? 'remove' : 'enable');
+      })
+      .finally(() => {
+        changing.current = false;
+        setBusy(false);
+      });
+  };
   return (
     <section
       aria-label={t('remoteDesktop.allow')}
@@ -172,9 +206,14 @@ export function RemoteDesktopSetting() {
             <p className="text-13 font-medium text-[var(--text-primary)]">
               {t('remoteDesktop.windowsTitle')}
             </p>
-            {serviceFailure !== 'remove' && (
+            {!retryRemovalOnly && (
               <p role="status" className="text-12 text-[var(--text-tertiary)]">
                 {t(`remoteDesktop.windows${windowsSupport}`)}
+              </p>
+            )}
+            {canAuthorize && (
+              <p className="text-12 text-[var(--text-tertiary)]">
+                {t('remoteDesktop.windowsSessionHint')}
               </p>
             )}
             {serviceFailure && (
@@ -189,53 +228,35 @@ export function RemoteDesktopSetting() {
               </p>
             )}
           </div>
-          <Button
-            data-settings-search-action="Check, install or remove the Windows lock-screen service on this device"
-            disabled={busy}
-            onClick={() => {
-              if (changing.current) return;
-              if (!removeService && windowsSupport !== 'missing') {
-                refreshStatus.current?.();
-                return;
-              }
-              const removing = removeService;
-              const current = ++revision.current;
-              changing.current = true;
-              setBusy(true);
-              setServiceFailure(undefined);
-              setServiceErrorDetail(undefined);
-              void window.electronAPI.remoteDesktop
-                .windowsSupport(!removing)
-                .then(async () => {
-                  if (revision.current !== current) return;
-                  const state = await window.electronAPI.remoteDesktop.state(true).catch(() => undefined);
-                  if (revision.current !== current) return;
-                  setWindowsSupport(state?.windowsSupport ?? 'unavailable');
-                  if (state?.windowsSupport !== (removing ? 'missing' : 'ready'))
-                    setServiceFailure(removing ? 'verifyRemoval' : 'enable');
-                })
-                .catch((err: unknown) => {
-                  if (revision.current !== current) return;
-                  const message = extractIpcError(err)?.message;
-                  setServiceErrorDetail(
-                    message && SETUP_DETAIL.test(message) ? message : undefined,
-                  );
-                  setServiceFailure(removing ? 'remove' : 'enable');
-                })
-                .finally(() => {
-                  changing.current = false;
-                  setBusy(false);
-                });
-            }}
-          >
-            {t(
-              removeService
-                ? 'remoteDesktop.windowsDisable'
-                : windowsSupport === 'missing'
-                  ? 'remoteDesktop.windowsEnable'
-                  : 'remoteDesktop.recheckPermissions',
+          <div className="flex flex-wrap justify-end gap-2">
+            {canAuthorize && (
+              <Button
+                data-settings-search-action="Authorize Windows lock-screen control on this device"
+                disabled={busy}
+                onClick={() => configureService(false)}
+              >
+                {t('remoteDesktop.windowsEnable')}
+              </Button>
             )}
-          </Button>
+            {removeService && (
+              <Button
+                data-settings-search-action="Remove the Windows lock-screen service on this device"
+                disabled={busy}
+                onClick={() => configureService(true)}
+              >
+                {t('remoteDesktop.windowsDisable')}
+              </Button>
+            )}
+            {!canAuthorize && !removeService && (
+              <Button
+                data-settings-search-action="Check Windows lock-screen control on this device"
+                disabled={busy}
+                onClick={() => refreshStatus.current?.()}
+              >
+                {t('remoteDesktop.recheckPermissions')}
+              </Button>
+            )}
+          </div>
         </div>
       )}
       {enabled && !isWindows && !windowsSupport && <RemoteDesktopPermissions />}

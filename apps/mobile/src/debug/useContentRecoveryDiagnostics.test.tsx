@@ -29,12 +29,17 @@ vi.mock('./mobileDebugLog', () => ({ mobileDebugLog: native.log }));
 let now = 0;
 let root: Root;
 let container: HTMLDivElement;
-function Harness({ state, identity }: { state: 'syncing' | 'recovered'; identity: string }) {
-  useContentRecoveryDiagnostics(state, identity);
+type Stage = Parameters<typeof useContentRecoveryDiagnostics>[2];
+function Harness({ state, identity, stage }: { state: 'syncing' | 'recovered'; identity: string; stage: Stage }) {
+  useContentRecoveryDiagnostics(state, identity, stage);
   return null;
 }
-function render(state: 'syncing' | 'recovered', identity = 'a') {
-  act(() => root.render(<Harness state={state} identity={identity} />));
+function render(state: 'syncing' | 'recovered', identity = 'a', stage: Stage = 'content') {
+  act(() => root.render(<Harness state={state} identity={identity} stage={stage} />));
+}
+function wait(ms: number) {
+  now += ms;
+  vi.advanceTimersByTime(ms);
 }
 function lifecycle(state: string) {
   act(() => {
@@ -127,8 +132,50 @@ it('reports once while still waiting after ten seconds on screen, excluding back
   lifecycle('active');
   now += 7000;
   vi.advanceTimersByTime(7000);
-  expect(native.health).toHaveBeenCalledExactlyOnceWith({ code: 'MOBILE_RECOVERY_SLOW', durationMs: 10000 });
+  expect(native.health).toHaveBeenCalledExactlyOnceWith({
+    code: 'MOBILE_RECOVERY_SLOW', action: 'content', durationMs: 10000, connectMs: 0, subscribeMs: 0, contentMs: 10000,
+  });
   render('recovered');
   expect(native.health).toHaveBeenCalledTimes(1);
   expect(vi.getTimerCount()).toBe(0);
+});
+
+it('splits the same ten seconds by stage without restarting the wait', () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  render('syncing', 'a', 'connect');
+  wait(4000);
+  render('syncing', 'a', 'subscribe');
+  wait(1000);
+  lifecycle('background');
+  wait(60000);
+  lifecycle('active');
+  wait(1000);
+  render('syncing', 'a', 'content');
+  wait(3000);
+  render('syncing', 'a', 'settle');
+  wait(999);
+  expect(native.health).not.toHaveBeenCalled();
+  wait(1);
+  expect(native.health).toHaveBeenCalledExactlyOnceWith({
+    code: 'MOBILE_RECOVERY_SLOW', action: 'settle', durationMs: 10000, connectMs: 4000, subscribeMs: 2000, contentMs: 3000,
+  });
+  render('syncing', 'a', 'connect');
+  wait(60000);
+  expect(native.health).toHaveBeenCalledTimes(1);
+});
+
+it('measures the stages again for another task and stays silent when recovery finishes in time', () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  render('syncing', 'a', 'connect');
+  wait(9000);
+  render('syncing', 'b', 'subscribe');
+  wait(9999);
+  render('recovered', 'b', 'settle');
+  wait(60000);
+  expect(native.health).not.toHaveBeenCalled();
+  render('syncing', 'b', 'content');
+  wait(10000);
+  expect(native.health).toHaveBeenCalledExactlyOnceWith({
+    code: 'MOBILE_RECOVERY_SLOW', action: 'content', durationMs: 10000, connectMs: 0, subscribeMs: 0, contentMs: 10000,
+  });
 });

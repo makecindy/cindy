@@ -85,7 +85,7 @@ it.each(['other-computer', 'share:provider'])('admits remote plugin-engine (acp)
     readPluginEngines: vi.fn(async () => [engine]),
   };
   expect(await resolveRemotePluginTaskRoute(route, deps)).toEqual(route);
-  expect(deps.readPluginEngines).toHaveBeenCalledWith(agentDeviceId);
+  expect(deps.readPluginEngines).toHaveBeenCalledWith(agentDeviceId, { forAdmission: true });
   expect(deps.readProviders).not.toHaveBeenCalled();
   for (const changed of [{ providerId: 'acp-plugin:other:x' }, { model: 'other' }, { effort: 'xhigh' }, { fastMode: true }]) {
     await expect(resolveRemotePluginTaskRoute({ ...route, ...changed }, deps)).rejects.toMatchObject({ code: 'ROUTE_UNAVAILABLE' });

@@ -1,6 +1,7 @@
 import { openPluginTaskTab } from './openPluginTaskTab';
 import { openPluginUiView } from './openPluginUiView';
 import { openMailPreview, openMailCard } from './mailPreview';
+import { openMediaPreview } from './openMediaPreview';
 
 import type { RsbWindowCommand, RsbWindowContext } from '../../../../shared/rightSidebarWindow';
 import { addOrFocusSingletonTab, closeTab, ensureHydrated, getBucket } from '../store';
@@ -31,6 +32,10 @@ export async function executeSidebarCommand(
     await openMailCard(command.sessionId, command.callId);
     return;
   }
+  if (command.type === 'open-media-preview') {
+    await openMediaPreview(command.sessionId, command.preview, true);
+    return;
+  }
   if (command.type === 'open-mail-preview') {
     await openMailPreview(command.sessionId, command.url);
     return;
@@ -49,9 +54,10 @@ export async function executeSidebarCommand(
   }
   if (command.type === 'open-web-browser') {
     if (command.pluginPreview) {
-      await openPluginPreviewInSidebar(command.sessionId, command.url, command.pluginPreview, command.pluginPreview.remoteCard
-        ? { forwarded: true, isCurrent: () => isTargetCurrent?.(command.sessionId) === true }
-        : undefined);
+      await openPluginPreviewInSidebar(command.sessionId, command.url, command.pluginPreview, {
+        forwarded: true,
+        ...(command.pluginPreview.remoteCard ? { isCurrent: () => isTargetCurrent?.(command.sessionId) === true } : {}),
+      });
     } else {
       await openUrlInSidebarBrowser(command.sessionId, command.url);
     }

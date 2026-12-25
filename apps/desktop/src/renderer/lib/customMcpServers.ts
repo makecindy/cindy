@@ -1,6 +1,6 @@
 import { customMcpSecretStorageKey } from '@/../shared/providerSecrets';
 
-import type { CustomMcpConfig } from '@/../shared/customMcp';
+import type { CustomMcpConfig, CustomMcpListEntry } from '@/../shared/customMcp';
 
 export async function readCustomMcpToken(mcpId: string): Promise<string | null> {
   try {
@@ -11,7 +11,7 @@ export async function readCustomMcpToken(mcpId: string): Promise<string | null> 
   }
 }
 
-export async function listCustomMcpServers(): Promise<CustomMcpConfig[]> {
+export async function listCustomMcpServers(): Promise<CustomMcpListEntry[]> {
   const res = await window.electronAPI.maker.listCustomMcpServers();
   return res.servers;
 }

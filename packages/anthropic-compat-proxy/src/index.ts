@@ -11,6 +11,7 @@ export {
   readInlineImageBase64Hint,
   requestSizeBudgetAfterRejection,
   requestSizeModelFamily,
+  summarizeInlineRequestImages,
   hashImageBytes,
   routeInfoFor,
   DEFAULT_QUICK_PATH_BYTES,
@@ -20,6 +21,7 @@ export {
 } from './request-size-control.js';
 export type {
   ImageRouteInfo,
+  InlineImageSourceStats,
   InlineImagePrepareInput,
   InlineImagePreprocessor,
   PreparedImage,
@@ -58,12 +60,15 @@ export {
   lowerToolReferencesFromBody,
   createDuplicateToolUseIdRecoveryRule,
   createEmptyAssistantMessageRecoveryRule,
+  createEmptyResponsesAssistantMessageRecoveryRule,
+  createEmptyResponsesAssistantOpaque500RecoveryRule,
   createEmptyTextRecoveryRule,
   createEmptyThinkingRecoveryRule,
   createAnthropicContextManagementRecoveryRule,
   createEncryptedContentRecoveryRule,
   createResponsesReasoningContentRecoveryRule,
   createResponsesToolAudioRecoveryRule,
+  createResponsesCumulativeAudioRecoveryRule,
   stripResponsesToolAudioFromBody,
   createImageGenerationIdRecoveryRule,
   createResponsesItemIdPrefixRecoveryRule,
@@ -78,6 +83,7 @@ export {
   repairToolExchangeStructureFromBody,
   replaceToolResultImagesWithNotice,
   stripEmptyAssistantMessagesFromBody,
+  stripEmptyResponsesAssistantMessagesFromBody,
   stripEmptyTextFromBody,
   stripEmptyThinkingFromBody,
   stripEncryptedContentFromBody,
@@ -89,6 +95,8 @@ export {
   shortenResponsesItemId,
   stripToolUseProviderSpecificFields,
   stripToolUseProviderSpecificFieldsFromBody,
+  stripUnparsedToolInput,
+  stripUnparsedToolInputFromBody,
 } from './transform.js';
 export {
   createXaiModelInputRecoveryRule,
@@ -101,6 +109,11 @@ export {
 } from './xai-model-input.js';
 export { createVllmResponsesCompatibilityRule } from './vllm-responses-compatibility.js';
 export { createAnthropicEffortCompatibilityRule } from './anthropic-effort-compatibility.js';
+export {
+  createAnthropicThinkingTypeCompatibilityRule,
+  rewriteAdaptiveAnthropicThinking,
+  rewriteAdaptiveAnthropicThinkingBody,
+} from './anthropic-thinking-compatibility.js';
 export { createThreadStripController } from './thread-strip-controller.js';
 export type { ThreadStripController } from './thread-strip-controller.js';
 export {
