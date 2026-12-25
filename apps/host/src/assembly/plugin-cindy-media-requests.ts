@@ -30,7 +30,7 @@ export function createHostPluginMediaRequestPorts(sources: HostPluginMediaReques
       return prepareHostGatewayMediaBilling(input, input.preSend);
     },
     getSettlementObserver: () => sources.settlementObserver(),
-    send: (url, init) => hostOutbound.outboundFetch(url, init),
+    send: (url, init, beforeDispatch) => hostOutbound.outboundFetch(url, init, beforeDispatch),
   });
   return { prepare: () => sources.prepare(), captureWriter: () => sources.captureWriter(), dispatch };
 }

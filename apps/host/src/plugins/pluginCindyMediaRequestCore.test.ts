@@ -300,3 +300,58 @@ test('a page closed while the gateway accepts the video still registers its sett
   assert.equal(f.a.charged(), 1.5);
   assert.equal(f.a.sessionCost('task-1'), 1.5);
 });
+
+test('a page closed or aborted during catalog, guide, or billing preparation never dispatches a billable media request', async t => {
+  await t.test('page closed during catalog preparation', async sub => {
+    const duringModels = await mediaFixture(sub);
+    askingTask(duringModels);
+    duringModels.gw.onModels = () => duringModels.setLive(false);
+    const modelsResult = await direct(duringModels, { ...drawImage, callId: 'call-1' });
+    assert.equal(modelsResult.ok, false);
+    assert.equal(modelsResult.errorCode, 'UNAVAILABLE');
+    assert.match(String(modelsResult.message), /插件页面已不可用/);
+    nothingSent(duringModels);
+  });
+
+  await t.test('page closed during guide lookup', async sub => {
+    const duringGuide = await mediaFixture(sub);
+    askingTask(duringGuide);
+    duringGuide.gw.onGuide = () => duringGuide.setLive(false);
+    const guideResult = await direct(duringGuide, { ...drawImage, callId: 'call-1' });
+    assert.equal(guideResult.ok, false);
+    assert.equal(guideResult.errorCode, 'UNAVAILABLE');
+    assert.match(String(guideResult.message), /插件页面已不可用/);
+    nothingSent(duringGuide);
+  });
+
+  await t.test('page closed during billing preparation', async sub => {
+    const duringBilling = await mediaFixture(sub);
+    askingTask(duringBilling);
+    const originalQueryOne = duringBilling.a.client.queryOne.bind(duringBilling.a.client);
+    let closedOnBilling = false;
+    sub.mock.method(duringBilling.a.client, 'queryOne', async (...args: Parameters<typeof originalQueryOne>) => {
+      if (!closedOnBilling && String(args[0]).includes('FROM messages')) {
+        closedOnBilling = true;
+        duringBilling.setLive(false);
+      }
+      return originalQueryOne(...args);
+    });
+    const billingResult = await direct(duringBilling, { ...drawImage, callId: 'call-1' });
+    assert.equal(closedOnBilling, true);
+    assert.equal(billingResult.ok, false);
+    assert.equal(billingResult.errorCode, 'UNAVAILABLE');
+    assert.match(String(billingResult.message), /插件页面已不可用/);
+    nothingSent(duringBilling);
+  });
+
+  await t.test('call signal aborted during guide lookup', async sub => {
+    const abortedGuide = await mediaFixture(sub);
+    askingTask(abortedGuide);
+    abortedGuide.gw.onGuide = () => abortedGuide.controller.abort();
+    const abortedResult = await direct(abortedGuide, { ...makeVideo, callId: 'call-1' });
+    assert.equal(abortedResult.ok, false);
+    assert.equal(abortedResult.errorCode, 'UNAVAILABLE');
+    assert.match(String(abortedResult.message), /插件页面已不可用/);
+    nothingSent(abortedGuide);
+  });
+});
