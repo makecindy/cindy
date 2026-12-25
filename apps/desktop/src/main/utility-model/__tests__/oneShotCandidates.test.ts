@@ -223,7 +223,7 @@ describe('utility one-shot candidates', () => {
     readGrokToken.mockRejectedValue(new Error('not authenticated'));
     grokCredentialGeneration.mockReturnValue(0);
     readGenericOAuthToken.mockReturnValue(null);
-    vi.mocked(readGenericOAuthAccessToken).mockImplementation(async (...args) => readGenericOAuthToken(...args));
+    vi.mocked(readGenericOAuthAccessToken).mockImplementation(async (providerId, oauth) => readGenericOAuthToken(providerId, oauth));
     providerRouteMutationInProgress.mockReturnValue(false);
     providerRouteCredentialRevision.mockReturnValue(0);
     readCustomKey.mockReturnValue(null);

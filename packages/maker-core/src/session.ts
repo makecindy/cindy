@@ -1540,6 +1540,10 @@ export class Session {
     return this.handle.countPendingWakeContinuations?.() ?? 0;
   }
 
+  isAwaitingBackgroundTasks(): boolean {
+    return this.status === 'active' && this.handle.isAwaitingBackgroundTasks?.() === true;
+  }
+
   beginTurnContinuationWait(continuationId?: number): TurnContinuationState | null {
     if (this.status === 'closed' || this.status === 'error') return null;
     if (continuationId === undefined) return null;
