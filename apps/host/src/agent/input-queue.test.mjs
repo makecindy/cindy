@@ -12,7 +12,7 @@ import { test, after } from 'node:test';
 import { createInterface } from 'node:readline';
 import assert from 'node:assert/strict';
 import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
-import { CONTINUE_AFTER_APP_EXIT_PROMPT, INTERRUPTED_TOOL_RESULT_GUIDANCE } from '@cindy/maker-shared/synthetic-trigger';
+import { CONTINUE_AFTER_APP_EXIT_PROMPT, CONTINUE_AFTER_ERROR_PROMPT, INTERRUPTED_TOOL_RESULT_GUIDANCE } from '@cindy/maker-shared/synthetic-trigger';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
 import { createHostIpcBindings } from '../ipc-bindings/index.ts';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
@@ -54,7 +54,7 @@ import { bindTaskActionInput, captureTaskActionDeliveryGuard, copyLocalTaskActio
 import { withToolCallAuthority } from '../../../../packages/lizi-mcps/src/tool-call-authority.ts';
 import { assertSshPlainContent } from '../ssh/task-dispatch.ts';
 import { collectQueuedAttachmentRefs } from '../../../desktop/src/shared/queuedAttachmentRefs.ts';
-import { attachMainOwnedInputBoundary } from '../../../desktop/src/main/maker-ipc/mobileClientPromptNote.ts';
+import { attachMainOwnedInputBoundary, DEVICE_INPUT_ORIGIN } from '../../../desktop/src/main/maker-ipc/mobileClientPromptNote.ts';
 import { USAGE_LIMIT_RESET_AUTO_RESUME_REASON } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { createTurnExecutor } from './turn-executor.mjs';
@@ -130,7 +130,7 @@ import { createUserInputEnqueue } from './user-input.ts';
 import { getThinkingEnabledFromMemory } from '../../../desktop/src/main/maker-host/newMakerDefaultsCache.ts';
 import { createHostMessageStore, createHostMessageRecovery } from '../message-store.ts';
 import { resolveSessionReferencesWithPorts } from '../../../desktop/src/main/maker-ipc/sessionReferenceResolverCore.ts';
-import { beginSessionTurnEndedSuppression, listErrorTailPendingRows } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
+import { beginSessionTurnEndedSuppression, getRecoveryContextSnapshot, hasAssistantProgressAfterMessage, listErrorTailPendingRows } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { acquireSendToSessionLock, sendToSessionLocks, withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
 import { AgentStartupStoppedError, Maker, PiByomRouteAbsentError, TurnDispatchRejectedError, TurnDispatchUnconfirmedError, TurnPermissionPolicyUnsupportedError } from '@cindy/maker-core';
 import { RemoteAgentRemoteError } from '../../../desktop/src/main/remote-agent/controller/runClient.ts';
@@ -7137,7 +7137,7 @@ test('context recovery assembly: the coordinator holds an overflow error from it
   assert.deepEqual(r.rows(id, 'error'), []);
 });
 
-async function preSendRecovery(t, agent = 'codex') {
+async function preSendRecovery(t, agent = 'codex', overrides = {}) {
   const db = await recoveryDatabase(t);
   const home = path.join(db.root, 'home');
   mkdirSync(home);
@@ -7169,6 +7169,7 @@ async function preSendRecovery(t, agent = 'codex') {
       persistMessage: (...args) => db.persistMessage(...args), publish: event => h.events.push(event), log: quiet,
     }),
     getOwner: getCurrentDbClientSnapshot, pendingHandoff, persistMessage: db.persistMessage,
+    ...overrides,
     readSession: async () => {
       const row = db.db.prepare('SELECT sdk_session_id FROM sessions WHERE id = ?').get(id);
       return { id, agentKind: agent, status: 'active', model: 'stored-model', providerId: 'xd',
@@ -7266,6 +7267,69 @@ for (const requestedPlan of [true, false]) {
     await waitFor(() => session.sendOptions.length === 2);
     assert.equal(session.sendOptions[1].planMode, requestedPlan);
     assert.equal(session.options.permissionMode, 'bypassPermissions');
+  });
+}
+
+for (const action of ['retry', 'retry with progress', 'continue', 'follow-up']) {
+  test(`pre-send recovery: ACP ${action} leaves unreadable tool media in the old native session`, async t => {
+    const r = await preSendRecovery(lifoCleanup(t), 'acp', {
+      hasAssistantProgressAfter: hasAssistantProgressAfterMessage, getRecoveryContextSnapshot,
+    });
+    const error = {
+      message: 'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.',
+      reason: 'acp-request-failed', errorStatus: 400, isTerminal: true,
+    };
+    await r.send('finish report');
+    await waitFor(() => r.first.sent.length === 2);
+    if (action === 'retry with progress') {
+      await r.db.persistMessage(r.id, { role: 'assistant', clientId: 'progress', content: 'export complete' });
+    }
+    const media = { output: [{ type: 'image', data: 'broken-image-bytes' }] };
+    await r.db.persistMessage(r.id, { role: 'tool_result', clientId: 'preview', content: media });
+    const oldId = r.db.db.prepare('SELECT sdk_session_id FROM sessions WHERE id = ?').get(r.id).sdk_session_id;
+    assert.ok(oldId);
+    const history = new Map([[oldId, [media]]]);
+    const create = r.h.maker.createSession.bind(r.h.maker);
+    const rejected = [];
+    r.h.maker.createSession = async opts => {
+      const session = await create(opts);
+      if (history.get(opts.resumeSessionId)?.includes(media)) {
+        session.send = async () => {
+          rejected.push(opts.resumeSessionId);
+          throw new Error(error.message);
+        };
+      }
+      return session;
+    };
+    r.first.emit({ type: 'error', data: error, sessionTurnGeneration: r.first.generation, sessionInstanceId: r.first.instanceId });
+    await waitFor(() => Boolean(r.h.queue.projection(r.id).error));
+    await waitFor(() => r.db.errorRows(r.id).length === 1);
+    if (action === 'retry' || action === 'retry with progress') await r.h.queue.retryLastError(r.id);
+    else {
+      if (action === 'continue') await r.h.maker.closeSession(r.id, 'runtime-refresh');
+      const text = action === 'continue' ? CONTINUE_AFTER_ERROR_PROMPT : 'next step';
+      await r.h.queue.enqueue(r.id, { clientId: 'next', text }, undefined, { [DEVICE_INPUT_ORIGIN]: 'local' });
+    }
+    await waitFor(() => rejected.length || r.h.maker.getSession(r.id)?.sent.length === 1);
+    assert.deepEqual(rejected, []);
+    const fresh = r.h.maker.getSession(r.id);
+    assert.notEqual(fresh, r.first);
+    assert.equal(fresh.options.resumeSessionId, undefined);
+    assert.equal(r.markers().length, 1);
+    assert.match(fresh.sent[0], /previous answer to retain/);
+    if (action === 'retry with progress') {
+      assert.match(fresh.sent[0], /export complete/);
+      assert.ok(fresh.sent[0].includes(CONTINUE_AFTER_ERROR_PROMPT));
+    }
+    if (action === 'follow-up') assert.ok(fresh.sent[0].endsWith('next step'));
+    assert.equal(fresh.sent[0].split('finish report').length - 1, 1);
+    assert.doesNotMatch(fresh.sent[0], /broken-image-bytes|INVALID_ARGUMENT/);
+    assert.equal(r.db.errorRows(r.id).length, 1);
+    await r.done(fresh);
+    await r.send('again');
+    await waitFor(() => fresh.sent.length === 2);
+    assert.equal(fresh.sent[1], 'again');
+    assert.equal(r.markers().length, 1);
   });
 }
 
