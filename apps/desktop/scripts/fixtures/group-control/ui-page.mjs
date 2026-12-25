@@ -332,7 +332,7 @@ export default {
       await page.getByTestId('bot-group-timeline').getByText('新话题：弱网重试策略讨论').waitFor();
       await newTopicButton.waitFor();
       await page.getByTestId('bot-group-topic-reply-bar').first().click();
-      await page.getByText('已核对 Desktop 端打包与自动更新链路，全部通过。', { exact: true }).waitFor();
+      await page.getByRole('complementary').getByText('已核对 Desktop 端打包与自动更新链路，全部通过。', { exact: true }).waitFor();
       assert.equal(await page.getByRole('checkbox', { name: await ui.t('bots.groupChat.server.thread.alsoSend') }).count(), 0, 'alsoSend is hidden in topic mode');
       assert.equal(await page.getByRole('button', { name: await ui.t('bots.groupChat.server.thread.postToMain') }).count(), 0, 'postToMain is hidden in topic mode');
       await ui.capture('topic-mode-thread');
