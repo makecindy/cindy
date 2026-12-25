@@ -52,6 +52,7 @@ import {
   type MenubarLevel,
   type MenubarManageRow,
   type MenubarModelUsage,
+  type MenubarPairedWindow,
   type MenubarPlanCapacity,
   type MenubarQuotaAlert,
   type MenubarQuotaVerdict,
@@ -70,6 +71,7 @@ import {
   type MenubarUsageSlice,
   type MenubarUsageWindow,
   type MenubarView,
+  type MenubarWindowPair,
 } from '../../shared/menubarQuota.js';
 
 export type MenubarHarness = 'claude-code' | 'codex' | 'pi' | 'acp';
@@ -1597,6 +1599,47 @@ class Builder {
       source.kind === 'subscription' ? this.state(source) : undefined));
   }
 
+  private windowPair(source: MenubarSubscriptionInput, cell: MenubarSourceCell): MenubarWindowPair | undefined {
+    const { counted, limit, sharedPool } = this.state(source);
+    if (!limit || sharedPool) return undefined;
+    const pool = groupPoolWindows(source.family, counted)
+      ?.find((group) => group.entries.some((entry) => entry.state === limit));
+    const candidates = pool ? pool.entries.map((entry) => entry.state) : counted;
+    const tightest = (kind: 'short' | 'week') => pickTightestWindow(candidates.filter(({ window }) =>
+      antigravityDisplayPeriodKind(detailWindowPeriodRaw(window), window) === kind));
+    const short = tightest('short');
+    const week = tightest('week');
+    if (!short || !week || (limit !== short && limit !== week)) return undefined;
+    const reading = (item: WindowState, spanMinutes: number): MenubarPairedWindow => {
+      const { resetsAtMs, expiresAtMs } = item.window;
+      const own = item === limit;
+      const unusedAtReset = item === week && !cell.stale && resetsAtMs !== null
+        && willLeaveQuotaUnused({ usedPercent: 100 - item.remaining, windowMs: item.window.windowMinutes * 60_000, leftMs: item.leftMs });
+      const when = resetsAtMs !== null
+        ? this.shortDuration(resetsAtMs - this.input.nowMs)
+        : expiresAtMs !== undefined ? this.expiryLabel(expiresAtMs) : '';
+      return {
+        label: this.shortDuration(spanMinutes * 60_000),
+        value: String(Math.round(item.remaining)),
+        fill: clamp(item.remaining / 100, 0, 1),
+        ...(own && cell.cycleFill != null ? { cycleFill: cell.cycleFill } : {}),
+        level: levelOf(item.remaining),
+        when: cell.stale ? '' : own ? cell.when : when,
+        whenLevel: unusedAtReset ? panelLevel(resetTimeLevel(item.leftMs, true)) : 'normal',
+      };
+    };
+    const pair = { short: reading(short, short.window.windowMinutes || 300), week: reading(week, 10_080) };
+    const spoken = ([[short, pair.short], [week, pair.week]] as const).map(([item, { value, when }]) =>
+      [this.t('a11y.remaining', { name: this.windowLabel(item.window), n: value }), when].filter(Boolean).join(', '));
+    const identity = cell.reserve
+      ? cell.accessibilityLabel
+      : source.brand === cell.name ? cell.name : `${source.brand} ${cell.name}`;
+    return {
+      ...pair,
+      accessibilityLabel: [identity, ...spoken, ...(cell.stale ? [cell.when] : [])].join(' · '),
+    };
+  }
+
   private balanceWhen(source: MenubarBalanceInput, days: number | null, roomy: boolean): string {
     const resetsAtMs = source.quota?.resetsAtMs ?? null;
     if (resetsAtMs !== null) {
@@ -2839,6 +2882,11 @@ class Builder {
     if (routing && allModels) {
       routing.allModels = { label: this.t('routing.scopeAll') };
       if (this.input.settings.routingScope === 'all') routing.defaultScope = 'all';
+      for (const cell of sources) {
+        const source = byId.get(cell.id);
+        const pair = source?.kind === 'subscription' ? this.windowPair(source, cell) : undefined;
+        if (pair) cell.windowPair = pair;
+      }
     }
     const sourceGroups = allModels ? this.pool(sources) : [];
     return {

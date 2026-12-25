@@ -162,6 +162,27 @@ enum StatusButtonTests {
     check(groups.unread.map(\.id) == ["done", "chat"], "unread tasks include one that runs again")
     check(groups.running.map(\.id) == ["busy"], "running tasks are listed once")
     print("PASS: task groups")
+
+    let rowBase: [String: Any] = ["id": "account", "kind": "subscription", "logoSvg": "", "name": "Account", "value": "1.2K", "valueUnit": "credits",
+                                  "level": "error", "fill": 0, "reserve": true, "when": "3h ago", "whenLevel": "normal", "accessibilityLabel": "Account"]
+    func pairedCell(when: String?) throws -> MBCell {
+      var row = rowBase
+      if let when {
+        let window: [String: Any] = ["label": "5h", "value": "70", "fill": 0.7, "level": "normal", "when": when, "whenLevel": "normal"]
+        row["windowPair"] = ["short": window, "week": window.merging(["label": "7d", "value": "0", "fill": 0]) { _, value in value },
+                             "accessibilityLabel": "Account windows"] as [String: Any]
+      }
+      return try JSONDecoder().decode(MBCell.self, from: JSONSerialization.data(withJSONObject: row))
+    }
+    let offline = try pairedCell(when: "")
+    let live = try pairedCell(when: "2h")
+    let single = try pairedCell(when: nil)
+    check(offline.windowPair?.windows.map(\.label) == ["5h", "7d"], "the 5-hour window comes first")
+    check(offline.sharedWhen == "3h ago", "an offline reading states its age once")
+    check(offline.creditsLine == "1.2K credits", "credits stay readable beside both windows")
+    check(live.sharedWhen == nil, "live windows keep their own countdowns")
+    check(single.windowPair == nil, "a single window keeps the plain row")
+    print("PASS: paired quota windows")
     try checkExpiringRefreshStaysInRoute()
   }
 

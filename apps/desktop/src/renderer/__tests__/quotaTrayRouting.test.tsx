@@ -364,6 +364,37 @@ describe('QuotaTray routing UI parity with macOS', () => {
     expect(screen.getByText('Grok')).toBeTruthy();
   });
 
+  it('shows both windows on an All models row and leaves single-window rows alone', () => {
+    const view = makeView();
+    view.routing!.defaultScope = 'all';
+    view.sourceGroups = undefined;
+    const window = { label: '5时', value: '0', fill: 0, cycleFill: 0.6, level: 'error' as const, when: '2时', whenLevel: 'normal' as const };
+    view.sources = [
+      makeCell({ id: 'both', name: 'both', windowPair: {
+        short: window, week: { ...window, label: '7天', value: '60', fill: 0.6, cycleFill: undefined, level: 'normal', when: '3天' },
+        accessibilityLabel: 'both windows',
+      } }),
+      makeCell({ id: 'credits', name: 'credits', reserve: true, value: '1.2K', valueUnit: 'credits', when: '3小时前', windowPair: {
+        short: { ...window, when: '' }, week: { ...window, label: '7天', when: '' }, accessibilityLabel: 'credits windows',
+      } }),
+      makeCell({ id: 'single', name: 'single' }),
+    ];
+    render(<QuotaTray/>);
+    act(() => publishView?.(view));
+    const texts = (row: HTMLElement, selector: string) => [...row.querySelectorAll(selector)].map(item => item.textContent);
+    const both = screen.getByRole('button', { name: 'both windows' });
+    expect(texts(both, '.all-pair-label')).toEqual(['5时', '7天']);
+    expect(texts(both, '.all-row-value .count > :first-child')).toEqual(['0', '60']);
+    expect(texts(both, '.all-row-when')).toEqual(['2时', '3天']);
+    expect(both.querySelectorAll('.cycle-fill')).toHaveLength(1);
+    const credits = screen.getByRole('button', { name: 'credits windows' });
+    expect(texts(credits, '.all-pair-credits')).toEqual(['1.2K credits']);
+    expect(texts(credits, '.all-row-when')).toEqual(['3小时前']);
+    const single = screen.getByRole('button', { name: 'single' });
+    expect(texts(single, '.all-row-value .count > :first-child')).toEqual(['50']);
+    expect(single.querySelector('.all-pair')).toBeNull();
+  });
+
   it('switches scope tabs, persists routingScope, and toggles All models provider pools', () => {
     render(<QuotaTray/>);
     act(() => publishView?.(makeView()));

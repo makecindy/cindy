@@ -3124,6 +3124,94 @@ describe('buildMenubarView All models tab', () => {
     ]);
   });
 
+  describe('both windows on one row', () => {
+    const windows = (short: number, week: number): MenubarSubscriptionInput['windows'] => [
+      { kind: 'session', usedPercent: short, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
+      { kind: 'week', usedPercent: week, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
+    ];
+    const rowOf = (source: MenubarSubscriptionInput) =>
+      tabbed([source, codex('beta', 20)]).sources.find((cell) => cell.id === source.id)!;
+
+    it('reads the 5-hour and weekly quota side by side without changing the primary reading', () => {
+      const cell = rowOf(codex('alpha', 0, { windows: windows(28, 42) }));
+      expect(cell).toMatchObject({ value: '58', fill: 0.58, when: '3d' });
+      expect(cell.windowPair).toEqual({
+        short: { label: '5h', value: '72', fill: 0.72, level: 'normal', when: '2h', whenLevel: 'normal' },
+        week: { label: '7d', value: '58', fill: 0.58, level: 'normal', when: '3d', whenLevel: 'normal' },
+        accessibilityLabel: 'Codex alpha · 5-hour, 72% left, 2h · Weekly, 58% left, 3d',
+      });
+    });
+
+    it('marks only the spent window and keeps the recovery level on the blocked 5-hour bar', () => {
+      const shortSpent = rowOf(codex('alpha', 0, { windows: windows(100, 40) }));
+      expect(shortSpent.low).toBeUndefined();
+      expect(shortSpent.windowPair).toMatchObject({
+        short: { value: '0', level: 'error', cycleFill: 0.6 }, week: { value: '60', level: 'normal' },
+      });
+      expect(shortSpent.windowPair!.week.cycleFill).toBeUndefined();
+      const weekSpent = rowOf(codex('alpha', 0, { windows: windows(30, 100) }));
+      expect(weekSpent.low).toBe(true);
+      expect(weekSpent.windowPair).toMatchObject({ short: { value: '70', level: 'normal' }, week: { value: '0', level: 'error' } });
+    });
+
+    it.each([['open', 30], ['spent', 100]])('keeps the use-it-soon colour on the weekly countdown while the 5-hour window is %s', (_name, short) => {
+      const [session, week] = windows(short, 24);
+      const cell = rowOf(codex('alpha', 0, { windows: [session!, { ...week!, resetsAtMs: NOW + 5 * HOUR }] }));
+      expect(cell.windowPair!.short.whenLevel).toBe('normal');
+      expect(cell.windowPair!.week).toMatchObject({ value: '76', level: 'normal', when: '5h', whenLevel: 'error' });
+      const offline = rowOf(codex('alpha', 0, { lastSeenAtMs: NOW - HOUR, windows: [session!, { ...week!, resetsAtMs: NOW + 5 * HOUR }] }));
+      expect(offline.windowPair!.week.whenLevel).toBe('normal');
+    });
+
+    it('speaks credits together with both windows', () => {
+      const cell = rowOf(codex('alpha', 0, { credits: 1240, windows: windows(30, 100) }));
+      expect(cell).toMatchObject({ reserve: true, value: '1.24K' });
+      expect(cell.windowPair!.accessibilityLabel).toBe(
+        'Codex alpha, used up, credits still available · 1,240 credits · 5-hour, 70% left, 2h · Weekly, 0% left, 3d');
+    });
+
+    it('states the age of an offline reading once instead of two countdowns', () => {
+      const cell = rowOf(codex('alpha', 0, { lastSeenAtMs: NOW - 3 * HOUR, windows: windows(12, 71) }));
+      expect(cell.stale).toBe(true);
+      expect([cell.windowPair!.short.when, cell.windowPair!.week.when]).toEqual(['', '']);
+      expect(cell.windowPair!.accessibilityLabel.endsWith(`Weekly, 29% left · ${cell.when}`)).toBe(true);
+    });
+
+    it('pairs the windows of the model group the row already reads', () => {
+      const group = (label: string, short: number, week: number): MenubarSubscriptionInput['windows'] => [
+        { kind: 'custom', label: `${label} · 5h`, usedPercent: short, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
+        { kind: 'custom', label: `${label} · Weekly`, usedPercent: week, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
+      ];
+      const cell = rowOf(codex('alpha', 0, { family: 'plugin', brand: 'Engine', windows: [...group('Small', 5, 20), ...group('Large', 50, 70)] }));
+      expect(cell.value).toBe('30');
+      expect(cell.windowPair).toMatchObject({ short: { value: '50' }, week: { value: '30' } });
+    });
+
+    it('keeps one line for a single window, a balance, a shared pool and a tighter monthly limit', () => {
+      const month = { kind: 'period' as const, usedPercent: 95, resetsAtMs: NOW + 9 * DAY, windowMinutes: 43_200 };
+      const view = tabbed([
+        codex('week-only', 40),
+        codex('short-only', 0, { windows: windows(40, 0).slice(0, 1) }),
+        codex('monthly', 0, { windows: [...windows(10, 20), month] }),
+        codex('shared', 0, { windows: windows(10, 20), sharedAccounts: [{ windows: windows(10, 20) }, { windows: windows(30, 40) }] }),
+        cindyBalance(),
+      ]);
+      expect(view.routing!.allModels).toBeDefined();
+      expect(view.sources.map((cell) => [cell.id, cell.windowPair])).toEqual(
+        view.sources.map((cell) => [cell.id, undefined]));
+      expect(view.sources).toHaveLength(5);
+    });
+
+    it('does not make the tab appear by itself, nor reach the widgets', () => {
+      const same = buildMenubarView({ ...input([codex('alpha', 0, { windows: windows(28, 42) })]), routes: [daily] });
+      expect(same.routing!.allModels).toBeUndefined();
+      expect(same.sources[0]!.windowPair).toBeUndefined();
+      const view = tabbed([codex('alpha', 0, { windows: windows(28, 42) }), codex('beta', 20)]);
+      expect(JSON.stringify(view.routing)).not.toContain('windowPair');
+      expect(JSON.stringify(buildUsageWidgetSnapshot(view, NOW, () => null))).not.toContain('windowPair');
+    });
+  });
+
   it('previews the first 5h unlock on a collapsed bar only when every member is blocked at 0%', () => {
     const throttled = (id: string, usedPercent: number, resetHours: number, credits: number | null = null) => codex(id, usedPercent, {
       credits,

@@ -57,6 +57,22 @@ export type MenubarLevel = 'normal' | 'warn' | 'error';
 
 export type MenubarSourceKind = 'subscription' | 'balance' | 'payg';
 
+export interface MenubarPairedWindow {
+  label: string;
+  value: string;
+  fill: number;
+  cycleFill?: number;
+  level: MenubarLevel;
+  when: string;
+  whenLevel: MenubarLevel;
+}
+
+export interface MenubarWindowPair {
+  short: MenubarPairedWindow;
+  week: MenubarPairedWindow;
+  accessibilityLabel: string;
+}
+
 export interface MenubarSourceCell {
   id: string;
   kind: MenubarSourceKind;
@@ -82,6 +98,7 @@ export interface MenubarSourceCell {
   groupId?: string;
   expiringPercent?: number;
   accountCount?: number;
+  windowPair?: MenubarWindowPair;
   accessibilityLabel: string;
 }
 
