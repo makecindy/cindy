@@ -1,3 +1,5 @@
+import { readHostBotProjectSnapshot } from '../ipc-bindings/bot-resources.js';
+import { readCompanionProjects } from './pluginCompanionProjectsCore.js';
 import { createTaskPermissionBinding } from './pluginTaskPermissionCore.js';
 import type { PluginTaskOrigins } from './pluginTaskOriginCore.js';
 import { createPluginTaskDispatch, projectObservedRun, taskRunSettled } from './pluginTaskDispatchCore.js';
@@ -60,6 +62,7 @@ export interface HostPluginPipeQueryAssemblyDeps {
   taskControls?(): HostPluginTaskControlPorts | undefined;
   taskWindow?(): HostPluginTaskWindow | undefined;
   modelRouteSources: RuntimePluginHostPorts['modelRouteSources'];
+  profileDir: string;
   ownerRoot(): string;
   getGhost(id: string): InstalledGhost | null;
   availableGhosts(): readonly InstalledGhost[];
@@ -553,6 +556,13 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
             unread: readAt !== undefined && (companion.lastReplyAt ?? 0) > readAt,
           };
         });
+      },
+      projects(companionId, assertAuthorized) {
+        const { client, check } = captureDb(assertAuthorized);
+        return readCompanionProjects(check, async () => {
+          const sources = await makeCompanionCore(check).localSources(check);
+          return sources.some(source => source.id === companionId);
+        }, () => readHostBotProjectSnapshot(deps.profileDir, deps.ownerId, client, companionId, check));
       },
       async avatar(companionId, assertAuthorized) {
         const { check } = captureDb(assertAuthorized);

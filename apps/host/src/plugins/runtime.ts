@@ -832,6 +832,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     taskWindow: () => options.pluginWindowPrompts?.taskFocus,
     modelRouteSources: options.modelRouteSources,
     ownerId: options.ownerId,
+    profileDir: options.profileDir,
     ownerRoot: () => root(),
     getGhost,
     availableGhosts: () => (current() ? identityLookup.availableGhosts().map(withSuspension) : []),

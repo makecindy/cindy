@@ -1,3 +1,4 @@
+import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
 import { constants } from 'node:fs';
 import { open, realpath } from 'node:fs/promises';
 import path from 'node:path';
@@ -58,6 +59,27 @@ async function readOwnerLinkedProjects(profileDir: string, ownerId: string, botI
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
   } finally { await profileHandle.close(); }
   throwIpcError('PRECONDITION_FAILED', 'Buddy project metadata could not be safely read');
+}
+
+export async function readHostBotProjectSnapshot(
+  profileDir: string, ownerId: string, db: DbClient, botId: string, assertCurrent: () => void,
+) {
+  assertCurrent();
+  const hiddenKeys = inspectSidebarHiddenProjectKeys(profileDir);
+  if (!hiddenKeys) throwIpcError('PRECONDITION_FAILED', 'Sidebar settings are unavailable');
+  const [linked, registered, aliases] = await Promise.all([
+    readOwnerLinkedProjects(profileDir, ownerId, botId), listRecentWorkdirs(db, hiddenKeys), listProjectAliases(db),
+  ]);
+  const options = await listBotProjectOptions(linked, registered, aliases,
+    () => hiddenKeys, assertCurrent);
+  assertCurrent();
+  return { options, hiddenKeys };
+}
+
+export async function readHostBotProjectOptions(
+  profileDir: string, ownerId: string, db: DbClient, botId: string, assertCurrent: () => void,
+) {
+  return (await readHostBotProjectSnapshot(profileDir, ownerId, db, botId, assertCurrent)).options;
 }
 
 export interface HostBotResourcePorts extends HostTaskWriteAdmissionDeps {
@@ -225,15 +247,7 @@ export function createHostBotResources(ports: HostBotResourcePorts) {
         .from(botProfiles).where(eq(botProfiles.id, botId)).limit(1);
       scope.assertCurrent();
       if (!profile || !isBotVisibleRemotely(profile)) throwIpcError('NOT_FOUND', 'Buddy not found');
-      const hiddenKeys = inspectSidebarHiddenProjectKeys(ports.profileDir);
-      if (!hiddenKeys) throwIpcError('PRECONDITION_FAILED', 'Sidebar settings are unavailable');
-      const [linked, registered, aliases] = await Promise.all([
-        readOwnerLinkedProjects(ports.profileDir, scope.database.userId, botId), listRecentWorkdirs(db, hiddenKeys), listProjectAliases(db),
-      ]);
-      const result = await listBotProjectOptions(linked, registered, aliases,
-        () => hiddenKeys, scope.assertCurrent);
-      scope.assertCurrent();
-      return result;
+      return readHostBotProjectOptions(ports.profileDir, scope.database.userId, db, botId, scope.assertCurrent);
     },
     'maker:bot-delegations:list': async ([sessionId], ctx) => {
       const scope = capture(ctx, false);

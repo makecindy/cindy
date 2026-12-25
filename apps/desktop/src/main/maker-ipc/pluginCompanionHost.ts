@@ -1,3 +1,4 @@
+import { readCompanionProjects } from '../../../../host/src/plugins/pluginCompanionProjectsCore.js';
 import { createCompanionLiveReadCore } from './companionLiveReadCore.js';
 import { COMPANION_LIVE_CHANNEL, COMPANION_LIVE_VERSION, REMOTE_RESOURCE_LIST_CHANNEL } from '@cindy/device-link';
 import { resolveTeammateStatus, TEAMMATE_STATUS_ORDER, type TeammateStatus } from '@cindy/maker-shared/teammate-status';
@@ -353,17 +354,19 @@ export function createPluginCompanionHost(deps: PluginCompanionHostDeps) {
       return [...localCompanions, ...remote.filter(companion => companion !== null)];
     },
 
-    async projects(companionId, guard) {
-      if (!await isLocal(companionId, guard)) return unavailable();
-      const { botLinkedProjectAccess } = await import('./botLinkedProjects.js');
-      guard();
-      const access = await botLinkedProjectAccess(companionId);
-      guard();
-      const options = await access.read();
-      guard();
-      if (!await isLocal(companionId, guard)) return unavailable();
-      return options.filter(item => item.linked && !item.deviceId)
-        .map(({ name, path, available }) => ({ name, path, available }));
+    projects(companionId, guard) {
+      return readCompanionProjects(guard, () => isLocal(companionId, guard), async () => {
+        const [{ botLinkedProjectAccess }, { loadSidebarSettingsSnapshot }] = await Promise.all([
+          import('./botLinkedProjects.js'),
+          import('../sidebarSettingsStore.js'),
+        ]);
+        guard();
+        const access = await botLinkedProjectAccess(companionId);
+        guard();
+        const options = await access.read();
+        const hiddenKeys = loadSidebarSettingsSnapshot().hiddenProjectKeys;
+        return { options, hiddenKeys };
+      });
     },
     async avatar(companionId, guard) {
       const local = (await localSources(guard)).find(source => source.id === companionId);
