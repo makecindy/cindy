@@ -836,11 +836,7 @@ function hasExplicitModelAccessDenial(text: string): boolean {
   }
 }
 
-function isExplicitCodexModelAccessDenied(
-  error: CodexErrorInput | null | undefined,
-  status: number | undefined,
-): boolean {
-  if (status !== 403) return false;
+function isExplicitCodexModelAccessDenied(error: CodexErrorInput | null | undefined): boolean {
   const message = typeof error?.message === 'string' ? error.message.slice(0, 8192) : '';
   const details = typeof error?.additionalDetails === 'string' ? error.additionalDetails.slice(0, 8192) : '';
   return hasExplicitModelAccessDenial(message) || hasExplicitModelAccessDenial(details);
@@ -879,7 +875,7 @@ export function classifyCodexError(
       ? undefined : codexModelUnavailableHttpStatus(error);
     const message = previousCompactionModelRejection
       ? '[CONTEXT_COMPACTION_MODEL_UNAVAILABLE] Context compaction failed during the switch because this connection cannot use the previous model.'
-      : isExplicitCodexModelAccessDenied(error, errorStatus)
+      : isExplicitCodexModelAccessDenied(error)
         ? CODEX_MODEL_ACCESS_DENIED_MESSAGE
         : CODEX_MODEL_UNAVAILABLE_MESSAGE;
     return {

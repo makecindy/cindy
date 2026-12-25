@@ -298,9 +298,10 @@ export function decideProviderGroupFailure(
     return switchTo('auth', null);
   }
 
+  const explicitModelUnavailable = signals.errorStatus === 400 && reason === 'model_unavailable';
   if (
     signals.sdkError === 'invalid_request'
-    || signals.errorStatus === 400
+    || (signals.errorStatus === 400 && !explicitModelUnavailable)
     || signals.errorStatus === 413
     || signals.errorStatus === 422
   ) {
