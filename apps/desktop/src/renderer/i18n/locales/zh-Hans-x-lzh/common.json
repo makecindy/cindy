@@ -10984,6 +10984,11 @@
         "uiHost": "于 Cindy 提供界面及宿主操作",
         "uiHostAccess": "{{subject}}：{{access}}",
         "hostUi": {
+          "messageAccess": {
+            "read": "点法器时，读此答。",
+            "append": "点法器时，读此答，旁附新文。",
+            "transform": "点法器时，读此答，可暂隐其文、易其次序或改其所示。"
+          },
           "composerPet": "置宠于输入框上，知指针相移、录入动静、光标所在与任务之态，不取文辞。",
           "viewScope": "提供法器页面（{{scope}}）",
           "view": "显示{{scope}}页面，使用资源「{{name}}」",
@@ -27659,6 +27664,7 @@
     }
   },
   "pluginUi": {
+    "restoreOriginal": "复原文",
     "settings": "法器设定",
     "save": "存定",
     "settingsFailed": "法器设定未能读取或存定，请重开此页。",

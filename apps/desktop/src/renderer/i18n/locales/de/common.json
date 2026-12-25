@@ -11081,6 +11081,11 @@
         "uiHost": "Oberflächen und Host-Aktionen in Cindy bereitstellen",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "messageAccess": {
+            "read": "Beim Klick auf die Plugin-Schaltfläche diese KI-Antwort lesen.",
+            "append": "Beim Klick auf die Plugin-Schaltfläche diese KI-Antwort lesen und ergänzen.",
+            "transform": "Beim Klick auf die Plugin-Schaltfläche diese KI-Antwort lesen und ihre Anzeige vorübergehend ausblenden, umordnen oder ersetzen."
+          },
           "composerPet": "Ein Haustier über dem Eingabefeld anzeigen. Es erhält relative Mausbewegungen im Chat, Tippaktivität, Cursorposition und Aufgabenstatus, ohne Nachrichtentext.",
           "viewScope": "Plugin-Seite anzeigen ({{scope}})",
           "view": "{{scope}} Seite mit „{{name}}“ anzeigen",
@@ -27819,6 +27824,7 @@
     }
   },
   "pluginUi": {
+    "restoreOriginal": "Original wiederherstellen",
     "settings": "Plugin-Einstellungen",
     "save": "Speichern",
     "settingsFailed": "Die Plugin-Einstellungen konnten nicht geladen oder gespeichert werden. Öffne diese Seite erneut.",
