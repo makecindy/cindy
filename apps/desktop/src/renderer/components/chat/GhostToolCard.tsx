@@ -1087,8 +1087,9 @@ function GhostCardCanvas({
             if (!remoteSource) return dispatchGhostCardAction(callId,
               `mail:${inline ? 'image' : 'attach'}:${mail.key}`, { formValues: formState.current.values }).then(r => r.ok);
             const picked = await window.electronAPI.ghosts.uploadRemoteMailAttachment(remoteSource.deviceId);
-            if (!picked.ok || !isFormOwnerCurrent(owner)) return false;
+            if (!picked.ok) return false;
             if (!picked.attachment) return true;
+            if (!isFormOwnerCurrent(owner)) return false;
             return dispatchGhostCardAction(callId, `mail:attach:${mail.key}`,
               { formValues: formState.current.values, mailAttachment: picked.attachment }).then(r => r.ok);
           });
