@@ -20,6 +20,15 @@
     "unavailable": "Assistent nicht verfügbar",
     "manual": "Prüfe, ob ein Terminal verfügbar ist und ein Administrator denselben Stand des Cindy-Hintergrunddienstes unter /opt/cindy-host installiert hat. Alternativ kannst du im geprüften Installationsverzeichnis {{command}} ausführen."
   },
+  "hostClient": {
+    "remoteTarget": {
+      "device": "Im Hintergrunddienst-Modus noch nicht verfügbar: Ausführen auf einem anderen Computer",
+      "share": "Im Hintergrunddienst-Modus noch nicht verfügbar: geteilte Modelle",
+      "shareCrossRegion": "Im Hintergrunddienst-Modus noch nicht verfügbar: geteilte Modelle aus einer anderen Region",
+      "ssh": "Im Hintergrunddienst-Modus noch nicht verfügbar: SSH-Remoteprojekte"
+    },
+    "providerGroup": "Im Hintergrunddienst-Modus noch nicht verfügbar: Computergruppen"
+  },
   "profileHandover": {
     "SERVICE_CONNECTED": "Mit dem lokalen Cindy-Dienst verbunden",
     "SERVICE_HISTORY": "Desktop und Ferngeräte teilen sich jetzt dieselben Aufgaben. Hintergrundaufgaben laufen nach dem Beenden der Desktop-App weiter. Ihr bisheriger Verlauf bleibt separat gespeichert. Deaktivieren Sie den Systemstartdienst und öffnen Sie Cindy erneut, um ihn zu sehen.",
@@ -223,7 +232,9 @@
     "connectMessage": "„{{app}}“ erlauben, Cindy zu verwenden?",
     "connectDetail": "Diese App kann Modelle und Anbieter auflisten, eigene Ausführungen erstellen und Tools bereitstellen. Die native Ausführung kann mit den Berechtigungen deines Systembenutzers Dateien lesen und schreiben sowie Befehle ausführen; das Arbeitsverzeichnis schränkt den Zugriff nicht ein. Die Zugangsdaten für Anbieter bleiben in Cindy. Widerrufe einzelne Verbindungen unter Einstellungen → Remote-Verbindungen → Lokale App-Verbindungen.",
     "cancel": "Abbrechen",
-    "allow": "Verbindung erlauben",
+    "allowAlways": "Immer erlauben",
+    "allowOnce": "Einmal erlauben",
+    "deny": "Ablehnen",
     "revokeMessage": "Alle lokalen App-Verbindungen widerrufen?",
     "revokeDetail": "Alle lokalen App-Verbindungen funktionieren nicht mehr und ihre laufenden Aufgaben werden gestoppt. Apps können bei Bedarf eine neue Verbindung anfordern.",
     "clientIdentity": "Von der App gemeldete ID: {{id}}\nVersion: {{version}}\nDie anfragende App stellt ihren Namen und ihre ID bereit; Cindy hat ihren Herausgeber nicht überprüft.",
@@ -3554,6 +3565,10 @@
       "storage": {
         "dialogueDirectoryTitle": "Chat-Arbeitsbereich",
         "dialogueDirectoryDescription": "Nur für neue Aufgaben. Vorhandene Dateien bleiben an ihrem bisherigen Speicherort.",
+        "engineRoot": "Downloadordner für Claude Code und Codex",
+        "engineRootHint": "Änderungen gelten nach dem Neustart. Vorhandene Dateien bleiben am bisherigen Ort.",
+        "engineRootUnavailable": "Die Engine oder ihr Ordner kann nicht überprüft werden. Verbinde das Laufwerk erneut oder ändere den Ordner unter Einstellungen → Info und starte die App neu.",
+        "engineRootError": "Dieser Ordner ist nicht verfügbar. Wähle einen leeren, beschreibbaren Ordner.",
         "projectsRootTitle": "Speicherort für neue Projekte",
         "projectsRootInferred": "Vorgeschlagen",
         "projectsRootDefault": "Standard",
@@ -11068,6 +11083,11 @@
         "uiHost": "Oberflächen und Host-Aktionen in Cindy bereitstellen",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "messageAccess": {
+            "read": "Beim Klick auf die Plugin-Schaltfläche diese KI-Antwort lesen.",
+            "append": "Beim Klick auf die Plugin-Schaltfläche diese KI-Antwort lesen und ergänzen.",
+            "transform": "Beim Klick auf die Plugin-Schaltfläche diese KI-Antwort lesen und ihre Anzeige vorübergehend ausblenden, umordnen oder ersetzen."
+          },
           "composerPet": "Ein Haustier über dem Eingabefeld anzeigen. Es erhält relative Mausbewegungen im Chat, Tippaktivität, Cursorposition und Aufgabenstatus, ohne Nachrichtentext.",
           "viewScope": "Plugin-Seite anzeigen ({{scope}})",
           "view": "{{scope}} Seite mit „{{name}}“ anzeigen",
@@ -12125,7 +12145,14 @@
         "saveFailed": "Speichern fehlgeschlagen. Die Verbindungen könnten sich geändert haben. Wähle erneut aus der aktuellen Liste.",
         "keepThis": "Diese Verbindung behalten",
         "keepThese": "Diese Verbindungen behalten"
-      }
+      },
+      "oauthNotAuthorized": "Nicht autorisiert",
+      "oauthNeedsRelogin": "Anmeldung erforderlich",
+      "oauthAuthorize": "Autorisieren",
+      "oauthRelogin": "Erneut anmelden",
+      "oauthDisconnect": "Trennen",
+      "oauthDisconnected": "OAuth-Autorisierung entfernt",
+      "oauthActionFailed": "OAuth-Autorisierung fehlgeschlagen. Versuche es erneut."
     },
     "remotePermission": {
       "label": "Berechtigungsmodus",
@@ -13797,6 +13824,22 @@
         "label": "Commit oder Push",
         "disabledWriteGate": "Der aktuelle Zustand erlaubt weder Committen noch Pushen.",
         "disabledWriteGateWithReasons": "Committen oder Pushen ist vorübergehend nicht verfügbar: {{reasons}}."
+      },
+      "localMerge": {
+        "target": "In lokalen Branch übernehmen",
+        "preview": "Vorschau",
+        "confirm": "Fast-Forward bestätigen",
+        "summary": "Commits: {{commits}} · Dateien: {{files}}",
+        "excluded": "Nicht eingecheckte Änderungen bleiben außen vor.",
+        "merged": "Lokal zusammengeführt. Kein Push. Worktree bleibt erhalten.",
+        "stale": "Stand geändert. Vorschau erneuern.",
+        "blocked": "Branch und Rechte prüfen und Vorschau erneuern.",
+        "dirty": "Zielarbeitsbaum bereinigen und Vorschau erneuern.",
+        "operation": "Git-Vorgang abschließen und Vorschau erneuern.",
+        "diverged": "Branches ohne Konflikte auseinanderentwickelt. Rebase oder Merge manuell ausführen.",
+        "conflict": "Diese Konflikte zuerst manuell lösen.",
+        "current": "Keine neuen Commits.",
+        "running": "Auf das Aufgabenende warten."
       },
       "push": {
         "submit": "Pushen",
@@ -17441,7 +17484,10 @@
           "dirUnmapped": "Das Verzeichnis dieser Aufgabe gehört zu keinem Projekt mehr, daher wurde diese Nachricht nicht ausgeführt. Füge das Verzeichnis in der Seitenleiste als Projekt hinzu und sende die Nachricht dann erneut.",
           "worktreeRetry": "Der isolierte Arbeitsbereich konnte nicht erstellt werden. Das Projekt blieb unverändert. Sende die Anfrage zum Wiederholen erneut.",
           "preparingWorktree": "Worktree wird vorbereitet…",
-          "preparingWorktreeProgress": "Worktree wird vorbereitet ({{percent}} %)…"
+          "preparingWorktreeProgress": "Worktree wird vorbereitet ({{percent}} %)…",
+          "companionModelUnavailable": "Das Modell von {{name}} ist gerade nicht verfügbar, daher wurde diese Nachricht nicht bearbeitet. Wähle in {{appName}} unter Einstellungen → Anbieter → Smartes Routing ein anderes Modell und sende die Nachricht dann erneut.",
+          "companionNoModel": "{{name}} hat noch kein nutzbares Modell, daher wurde diese Nachricht nicht bearbeitet. Wähle in {{appName}} unter Einstellungen → Anbieter → Smartes Routing ein Modell und sende die Nachricht dann erneut.",
+          "companionUnavailable": "Der zum Antworten festgelegte Freund ist gerade nicht verfügbar, daher wurde diese Nachricht nicht bearbeitet. Triff in {{appName}} unter Einstellungen → IM-Bots bei „Bei neuen Nachrichten“ eine neue Auswahl und sende die Nachricht dann erneut."
         }
       },
       "wecom": {
@@ -22503,6 +22549,9 @@
           "reviewRequired": "Review erforderlich"
         },
         "checksTotal": "Insgesamt {{count}}",
+        "cancelled": "Abgebrochen",
+        "timedOut": "Zeitüberschreitung",
+        "notPassed": "Nicht bestanden",
         "failed": "Fehlgeschlagen",
         "passed": "Bestanden",
         "pending": "Ausstehend",
@@ -24868,6 +24917,7 @@
       "visibilityPublicTitle": "Öffentlich",
       "visibilityPublicDesc": "Für alle Benutzer sichtbar · Standard",
       "versionLabel": "Version",
+      "numericVersionHint": "Die Version in SKILL.md ist eine Zahl; abschließende Nullen können verloren gehen. Prüfe und korrigiere die Version vor der Veröffentlichung. Anführungszeichen in SKILL.md erhalten den Originalwert.",
       "versionFormatHint": "Format: x.y.z (z. B. 1.0.1)",
       "categoryLabel": "Tags",
       "categoryPlaceholder": "Tags auswählen (optional)",
@@ -27799,6 +27849,7 @@
     }
   },
   "pluginUi": {
+    "restoreOriginal": "Original wiederherstellen",
     "settings": "Plugin-Einstellungen",
     "save": "Speichern",
     "settingsFailed": "Die Plugin-Einstellungen konnten nicht geladen oder gespeichert werden. Öffne diese Seite erneut.",
@@ -27855,7 +27906,11 @@
     "customMcp": "Benutzerdefiniertes MCP",
     "sourceLabel": "Quelle",
     "signatureLabel": "Signatur",
-    "fullscreen": "Vollbild"
+    "fullscreen": "Vollbild",
+    "unauthorized": "Der MCP-Server erfordert eine Autorisierung (HTTP 401). Autorisiere ihn in den Einstellungen.",
+    "httpClientError": "Der MCP-Server hat die Anfrage abgelehnt. Prüfe URL und Einstellungen.",
+    "httpServerError": "Der MCP-Server hat einen Serverfehler zurückgegeben. Versuche es später erneut.",
+    "networkError": "Der MCP-Server ist nicht erreichbar. Prüfe die Verbindung und versuche es erneut."
   },
   "richAnswer": {
     "rejection": {

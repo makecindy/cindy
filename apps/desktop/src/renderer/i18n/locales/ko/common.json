@@ -20,6 +20,15 @@
     "unavailable": "설정 도우미를 열 수 없음",
     "manual": "관리자가 같은 버전의 Cindy 백그라운드 서비스를 /opt/cindy-host 에 설치했는지, 터미널을 사용할 수 있는지 확인하세요. 검증된 설치 폴더에서 {{command}} 명령을 실행할 수도 있습니다."
   },
+  "hostClient": {
+    "remoteTarget": {
+      "device": "백그라운드 서비스 모드에서는 다른 컴퓨터에서 실행하기를 아직 지원하지 않습니다",
+      "share": "백그라운드 서비스 모드에서는 공유 모델을 아직 지원하지 않습니다",
+      "shareCrossRegion": "백그라운드 서비스 모드에서는 다른 지역의 공유 모델을 아직 지원하지 않습니다",
+      "ssh": "백그라운드 서비스 모드에서는 SSH 원격 프로젝트를 아직 지원하지 않습니다"
+    },
+    "providerGroup": "백그라운드 서비스 모드에서는 컴퓨터 그룹을 아직 지원하지 않습니다"
+  },
   "profileHandover": {
     "SERVICE_CONNECTED": "이 컴퓨터의 Cindy 백그라운드 서비스에 연결했습니다",
     "SERVICE_HISTORY": "이제 데스크톱과 원격 기기에서 같은 작업을 사용합니다. 데스크톱 앱을 종료해도 백그라운드 작업은 계속됩니다. 이전 기록은 따로 보관됩니다. 보려면 부팅 서비스를 비활성화하고 Cindy를 다시 여세요.",
@@ -223,7 +232,9 @@
     "connectMessage": "“{{app}}”의 Cindy 사용을 허용할까요?",
     "connectDetail": "이 앱은 모델과 제공자 목록을 확인하고 자체 실행을 만들며 도구를 제공할 수 있습니다. 네이티브 실행은 현재 시스템 사용자 권한으로 파일을 읽고 쓰거나 명령을 실행할 수 있으며, 작업 디렉터리가 접근 범위를 제한하지 않습니다. 제공자 인증 정보는 Cindy가 보관합니다. 설정 → 원격 연결 → 로컬 앱 연결에서 개별 연결을 해제할 수 있습니다.",
     "cancel": "취소",
-    "allow": "연결 허용",
+    "allowAlways": "항상 허용",
+    "allowOnce": "한 번만 허용",
+    "deny": "거부",
     "revokeMessage": "모든 로컬 앱 연결을 해제할까요?",
     "revokeDetail": "모든 로컬 앱 연결이 무효화되고 실행 중인 작업이 중지됩니다. 필요하면 다시 연결할 수 있습니다.",
     "clientIdentity": "앱이 제공한 ID: {{id}}\n버전: {{version}}\n이름과 ID는 요청 앱이 제공하며, Cindy가 게시자를 확인했다는 의미가 아닙니다.",
@@ -3516,6 +3527,10 @@
       "storage": {
         "dialogueDirectoryTitle": "대화 작업 공간",
         "dialogueDirectoryDescription": "새 작업에만 적용됩니다. 기존 파일은 원래 위치에 유지됩니다.",
+        "engineRoot": "Claude Code 및 Codex 다운로드 폴더",
+        "engineRootHint": "다시 시작하면 적용됩니다. 기존 파일은 이동하지 않습니다.",
+        "engineRootUnavailable": "엔진 또는 폴더를 확인할 수 없습니다. 드라이브를 다시 연결하거나 설정 → 정보에서 폴더를 변경한 후 앱을 다시 시작하세요.",
+        "engineRootError": "이 폴더를 사용할 수 없습니다. 쓰기 가능한 빈 폴더를 선택하세요.",
         "projectsRootTitle": "새 프로젝트 저장 위치",
         "projectsRootInferred": "추천",
         "projectsRootDefault": "기본",
@@ -11005,6 +11020,11 @@
         "uiHost": "Cindy에 인터페이스 및 호스트 작업 제공",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "messageAccess": {
+            "read": "플러그인 버튼을 클릭하면 이 AI 답변을 읽습니다.",
+            "append": "플러그인 버튼을 클릭하면 이 AI 답변을 읽고 원문 옆에 내용을 추가합니다.",
+            "transform": "플러그인 버튼을 클릭하면 이 AI 답변을 읽고 표시된 내용을 일시적으로 숨기거나 재정렬하거나 바꿀 수 있습니다."
+          },
           "composerPet": "입력창 위에 반려동물을 표시합니다. 메시지 내용은 제외하고 채팅 영역의 상대적 포인터 움직임, 입력 상태, 커서 위치, 작업 상태를 받습니다.",
           "viewScope": "플러그인 페이지 표시({{scope}})",
           "view": "“{{name}}” 리소스로 {{scope}} 페이지 표시",
@@ -12061,7 +12081,14 @@
         "saveFailed": "저장하지 못했습니다. 연결이 변경되었을 수 있습니다. 현재 목록에서 다시 선택하세요.",
         "keepThis": "이 연결 유지",
         "keepThese": "이 연결들 유지"
-      }
+      },
+      "oauthNotAuthorized": "미승인",
+      "oauthNeedsRelogin": "다시 로그인 필요",
+      "oauthAuthorize": "승인",
+      "oauthRelogin": "다시 로그인",
+      "oauthDisconnect": "연결 해제",
+      "oauthDisconnected": "OAuth 승인이 해제되었습니다",
+      "oauthActionFailed": "OAuth 승인에 실패했습니다. 다시 시도하세요."
     },
     "remotePermission": {
       "label": "권한 모드",
@@ -13733,6 +13760,22 @@
         "label": "커밋 또는 푸시",
         "disabledWriteGate": "현재 상태에서는 커밋하거나 푸시할 수 없습니다.",
         "disabledWriteGateWithReasons": "현재 커밋하거나 푸시할 수 없습니다: {{reasons}}."
+      },
+      "localMerge": {
+        "target": "로컬 브랜치에 병합",
+        "preview": "병합 미리 보기",
+        "confirm": "빨리 감기 확인",
+        "summary": "커밋 {{commits}}개 · 파일 {{files}}개",
+        "excluded": "커밋하지 않은 변경 사항은 제외됩니다.",
+        "merged": "로컬 병합 완료. 푸시하지 않았으며 작업 트리를 유지했습니다.",
+        "stale": "상태가 변경되었습니다. 다시 미리 보세요.",
+        "blocked": "브랜치와 권한을 확인하고 다시 미리 보세요.",
+        "dirty": "대상 작업 트리를 정리하고 다시 미리 보세요.",
+        "operation": "Git 작업을 마치고 다시 미리 보세요.",
+        "diverged": "충돌 없이 분기되었습니다. 수동으로 리베이스하거나 병합하세요.",
+        "conflict": "다음 충돌을 수동으로 해결한 후 다시 시도하세요.",
+        "current": "새 커밋이 없습니다.",
+        "running": "작업이 끝날 때까지 기다리세요."
       },
       "push": {
         "submit": "푸시",
@@ -17350,7 +17393,10 @@
           "dirUnmapped": "이 작업의 디렉터리가 더 이상 어떤 프로젝트에도 속하지 않아 이 메시지는 실행되지 않았습니다. 사이드바에서 해당 디렉터리를 프로젝트로 추가한 뒤 다시 보내세요.",
           "worktreeRetry": "독립 작업 공간을 준비하지 못했습니다. 프로젝트는 변경되지 않았습니다. 다시 시도하려면 요청을 다시 보내세요.",
           "preparingWorktree": "worktree 준비 중…",
-          "preparingWorktreeProgress": "worktree 준비 중({{percent}}%)…"
+          "preparingWorktreeProgress": "worktree 준비 중({{percent}}%)…",
+          "companionModelUnavailable": "{{name}}의 모델을 지금 사용할 수 없어 이 메시지는 처리되지 않았습니다. {{appName}}의 「설정 → 제공자 → 스마트 라우팅」에서 다른 모델을 선택한 뒤 다시 보내세요.",
+          "companionNoModel": "{{name}}에게 아직 사용할 수 있는 모델이 없어 이 메시지는 처리되지 않았습니다. {{appName}}의 「설정 → 제공자 → 스마트 라우팅」에서 모델을 선택한 뒤 다시 보내세요.",
+          "companionUnavailable": "답장을 맡은 동반자를 지금 사용할 수 없어 이 메시지는 처리되지 않았습니다. {{appName}}의 「설정 → IM 봇」에서 「메시지를 받으면」을 다시 선택한 뒤 다시 보내세요."
         }
       },
       "wecom": {
@@ -22361,6 +22407,9 @@
           "reviewRequired": "검토 필요"
         },
         "checksTotal": "총 {{count}}개",
+        "cancelled": "취소됨",
+        "timedOut": "시간 초과",
+        "notPassed": "미통과",
         "failed": "실패",
         "passed": "통과",
         "pending": "진행 중",
@@ -24724,6 +24773,7 @@
       "visibilityPublicTitle": "공개",
       "visibilityPublicDesc": "모든 사용자에게 공개 · 기본값",
       "versionLabel": "버전",
+      "numericVersionHint": "SKILL.md의 버전이 숫자이므로 끝의 0이 사라질 수 있습니다. 게시 전에 버전을 확인하고 수정하세요. SKILL.md에서 따옴표로 감싸면 원래 값이 유지됩니다.",
       "versionFormatHint": "형식: x.y.z (예: 1.0.1)",
       "categoryLabel": "태그",
       "categoryPlaceholder": "태그 선택 (선택 사항)",
@@ -27639,6 +27689,7 @@
     }
   },
   "pluginUi": {
+    "restoreOriginal": "원문 복원",
     "settings": "플러그인 설정",
     "save": "저장",
     "settingsFailed": "플러그인 설정을 불러오거나 저장하지 못했습니다. 이 페이지를 다시 열어 주세요.",
@@ -27695,7 +27746,11 @@
     "customMcp": "사용자 지정 MCP",
     "sourceLabel": "출처",
     "signatureLabel": "서명",
-    "fullscreen": "전체 화면"
+    "fullscreen": "전체 화면",
+    "unauthorized": "MCP 서버에 승인이 필요합니다(HTTP 401). 설정에서 승인하세요.",
+    "httpClientError": "MCP 서버가 요청을 거부했습니다. URL과 설정을 확인하세요.",
+    "httpServerError": "MCP 서버가 서버 오류를 반환했습니다. 잠시 후 다시 시도하세요.",
+    "networkError": "MCP 서버에 연결할 수 없습니다. 연결을 확인하고 다시 시도하세요."
   },
   "richAnswer": {
     "rejection": {
