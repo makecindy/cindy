@@ -474,6 +474,21 @@ describe('durable worktree maintenance', () => {
     expect(write).not.toHaveBeenCalled();
     expect(closeAndRecycle).not.toHaveBeenCalled();
   });
+  it('clears a paused pending record without recovery data after its deleted task has no registration or directory', async () => {
+    state.records = [{
+      ...record(), reason: 'recycle-failed', attempts: 3,
+      retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 2_000 },
+      legacyArchiveRetry: true, largeListingRetry: true,
+    }];
+    state.rows = [{ id: 'owner', status: 'deleted', source: 'desktop', currentDatabase: true }];
+    const completed = vi.fn(async () => {});
+    maintenance.options.onAttemptComplete = completed;
+    await maintenance.start();
+    expect(state.records[0].phase).toBe('removed');
+    expect(completed).toHaveBeenCalledTimes(1);
+    expect(closeAndRecycle).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+  });
   it('unpauses a historical unmerged-conflict pause once on startup and does not loop if it pauses again', async () => {
     state.records = [{
       ...record('legacy-conflict'),

@@ -83,7 +83,7 @@ vi.mock('@/session/sessionList', () => ({ formatRemoteSessionSidebarTime: () => 
 vi.mock('@/utils/useMinuteNow', () => ({ useMinuteNow: () => Date.now() }));
 import { palettes } from '@/theme/tokens';
 import { wallpaperReadingFill } from '@/theme/wallpaper';
-import { HomeActiveSelectionContext } from '@/session/HomeActiveSelectionContext';
+import { HomeActiveSelectionProvider } from '@/session/HomeActiveSelectionContext';
 import { teammateRowState, useTeammateEntries, useTeammateRowRenderer } from '../session/TeammateList';
 import { groupHomeTeammateTasks } from '../session/teammateWorkspaceTasks';
 import * as markdown from '../session/messageMarkdown';
@@ -225,8 +225,8 @@ it('mixes group chats into the list by latest activity', async () => {
 it.each([
   [false, false, 'idle'],
   [true, false, 'unread'],
-  [true, true, 'awaiting'],
-] as const)('keeps group status with a failed assistant task (unread: %s, waiting: %s)', async (unread, waiting, expected) => {
+  [true, true, 'unread'],
+] as const)('keeps group status independent of failed or waiting assistant tasks (unread: %s, waiting: %s)', async (unread, waiting, expected) => {
   const group = { key: 'host:g1', host: item.host, item: { ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'g1' }, revision: '1',
     links: [{ rel: 'assistant-session', target: { kind: 'session' as const, sessionId: 'assistant' } }],
     display: { title: 'Launch', teammateActivity: waiting ? { phase: 'needs-interaction' } : undefined } } };
@@ -324,7 +324,7 @@ it('does not turn an unreachable computer into a request when asked quietly, yet
   expect(state(true)).toBe('unread');
 });
 
-it.each(['light', 'dark'] as const)('highlights only the active bot or group row from HomeActiveSelectionContext in %s mode', async mode => {
+it.each(['light', 'dark'] as const)('highlights only the active bot or group row from the home selection in %s mode', async mode => {
   h.mode = mode;
   h.selected = 'none';
   const botWithSession = {
@@ -341,7 +341,7 @@ it.each(['light', 'dark'] as const)('highlights only the active bot or group row
   };
   await act(async () => root.render(
     el(selection.Provider, { value: 'none' },
-      el(HomeActiveSelectionContext.Provider, { value: { highlightSidebarSelection: true, deviceId: 'host', sessionId: 'bot-s1' } },
+      el(HomeActiveSelectionProvider, { value: { highlightSidebarSelection: true, deviceId: 'host', sessionId: 'bot-s1' } },
         el(Rows, {
           items: [botWithSession],
           isOnline: () => true,
@@ -356,7 +356,7 @@ it.each(['light', 'dark'] as const)('highlights only the active bot or group row
 
   await act(async () => root.render(
     el(selection.Provider, { value: 'none' },
-      el(HomeActiveSelectionContext.Provider, { value: { highlightSidebarSelection: true, deviceId: 'host', groupId: 'g1' } },
+      el(HomeActiveSelectionProvider, { value: { highlightSidebarSelection: true, deviceId: 'host', groupId: 'g1' } },
         el(Rows, {
           items: [botWithSession],
           isOnline: () => true,

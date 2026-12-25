@@ -18,7 +18,7 @@ export function dispatchReplyTargetOf(item: AgentInputQueuedMessage | null | und
   if (!item || origin?.kind !== 'session') return undefined;
   const sender = origin.senderSessionId;
   if (!sender || sender.includes('::')) return undefined;
-  if (origin.dispatchReceipt || origin.replyUnavailable || origin.groupThread || origin.groupRequest || origin.pluginReply) {
+  if (origin.dispatchReceipt || origin.replyUnavailable || origin.groupReplyUnavailable || origin.groupThread || origin.groupRequest || origin.pluginReply) {
     return undefined;
   }
   if (

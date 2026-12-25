@@ -108,7 +108,7 @@ function settlement() {
     setHighlightMessageClientId: vi.fn(), allRenderItemsRef: { current: [] },
     queryFocusElement: () => target, syncMessageViewport: vi.fn(),
     refreshViewportAnchor: vi.fn(() => ({ viewportTopKey: 'msg-target', offset: 0 })),
-    finishProgrammaticScroll: vi.fn(() => false),
+    finishProgrammaticScroll: vi.fn(() => false), followingRef: { current: null },
   };
   return { ...bindings, root, jump, settle: new Function(...Object.keys(bindings), body)(...Object.values(bindings)) as () => void,
     frame: () => frames.splice(0).forEach(callback => callback(0)) };

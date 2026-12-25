@@ -195,9 +195,14 @@ export async function readHistorySessionRevision(sessionId: string): Promise<str
       (SELECT count(*) FROM temp.sqlite_master WHERE type = 'table' AND name = ?) AS counted
     FROM pragma_data_version`, [HISTORY_SESSION_WRITES_TABLE]);
   if (!version.counted) return `${current.clientEpoch}:${version.version}:${version.changes}`;
-  const [session] = await current.client.query<{ version: number }>(
-    `SELECT version FROM temp.${HISTORY_SESSION_WRITES_TABLE} WHERE session_id = ?`, [sessionId]);
-  return `${current.clientEpoch}:${version.version}:s${session?.version ?? 0}`;
+  const [session] = await current.client.query<{ version: number; hidden: number }>(
+    `SELECT version, hidden_edits AS hidden FROM temp.${HISTORY_SESSION_WRITES_TABLE} WHERE session_id = ?`, [sessionId]);
+  return `${current.clientEpoch}:${version.version}:s${session?.version ?? 0}:h${session?.hidden ?? 0}`;
+}
+
+export function historyHiddenEditRevision(revision: string): string | undefined {
+  const counted = /^(.+):s\d+(:h\d+)$/.exec(revision);
+  return counted ? `${counted[1]}${counted[2]}` : undefined;
 }
 
 function createUnavailablePageLog() {
@@ -223,6 +228,7 @@ export function createLocalHistoryViewReader(ports: LocalHistoryViewReaderPorts)
     shareScope: () => (ports.isDeviceLinkCaller?.() ? 'device-link' : 'local'),
     isVolatileItemId: (id: string) => id.startsWith('history-live:'),
     revision: readHistorySessionRevision,
+    hiddenEditRevision: historyHiddenEditRevision,
     outline: (sid, opts, skipImport) => readMessagesList(sid, opts, skipImport, true),
     hydrate: async (sid, ids) => {
       const imageDbClient = getDbClient();
@@ -535,7 +541,7 @@ export async function hydrateLegacyUserTurnCosts(
     hasEstimatedValue ||= meta?.turnCostIsEstimate === true;
     if (legacyClientIds.has(row.clientId)) {
       totalsByClientId.set(row.clientId, {
-        money: legacyUsdMoney(costUsd),
+        money: legacyUsdMoney(costUsd, roundValues.every(value => value.kind === 'value-estimate')),
         costUsd,
         hasEstimatedValue,
       });
@@ -558,7 +564,7 @@ export async function hydrateLegacyUserTurnCosts(
           userTurnCostUsd: round.money.currency === 'USD' ? round.money.amount : undefined,
           userTurnCostIsEstimate: round.isEstimate,
         } : {}),
-        turnUsageDetails: buildTurnUsageDetails({ ...normalizeTurnUsageDetails(agentMeta?.turnUsageDetails), additionalCosts: additional, userTurnAmounts, videoSettlements }) ?? undefined,
+        turnUsageDetails: buildTurnUsageDetails({ ...normalizeTurnUsageDetails(agentMeta?.turnUsageDetails, agentMeta?.turnCostIsEstimate === true), additionalCosts: additional, userTurnAmounts, videoSettlements }) ?? undefined,
       } };
       continue;
     }

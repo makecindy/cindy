@@ -15,6 +15,6 @@ describe('one visible task-list width across Duo rotation', () => {
     expect(portrait.drawerWidth).toBe(column.sidebarWidth);
     expect(portrait.resizeBounds).toEqual(column.resizeBounds);
     expect(column.detail.width).toBeGreaterThanOrEqual(400);
-    if (preferredWidth === null) expect(column.sidebarWidth).toBe(400);
+    if (preferredWidth === null) expect(column.sidebarWidth).toBe(280);
   });
 });

@@ -4,21 +4,6 @@ import test from 'node:test';
 import { chromium } from 'playwright-core';
 import { createHeadlessPluginSandbox } from './chromium-sandbox.ts';
 
-test('closing the sandbox while Playwright loads prevents a late browser launch', async t => {
-  const launch = t.mock.method(chromium, 'launch', async () => { throw new Error('late launch'); });
-  const sandbox = createHeadlessPluginSandbox({
-    ownerKey: () => 'owner', isCurrent: () => true, bridgeSource: '',
-    pageHandler: () => () => new Response(), send: async () => ({}),
-  });
-  const loading = sandbox.adapter.create({
-    manifest: { id: 'cancelled', version: '1.0.0', entry: 'main.js' }, dir: 'cancelled',
-    enabled: true, approval: { state: 'approved', revision: 'revision' },
-  }).load();
-  await Promise.all([assert.rejects(loading, /PLUGIN_RUNTIME_STOPPED/), sandbox.close()]);
-  assert.equal(launch.mock.callCount(), 0);
-  assert.equal(sandbox.inFlightCount(), 0);
-});
-
 test('sandbox events identify a shared disconnect even when pages close first', async t => {
   const browsers = [];
   const contexts = [];

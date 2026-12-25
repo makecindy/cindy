@@ -17,6 +17,7 @@ import {
   interruptedTurnResumeDelayMs,
   isContinuationOnlyAutoResumeReason,
   isAcpTransientModelCatalogError,
+  isAcpUnreadableMediaError,
   isInterruptedTurnError,
   type InterruptedTurnErrorSignals,
 } from '../../maker-ipc/interruptedTurnAutoResume.js';
@@ -286,6 +287,7 @@ export function extractChannelTurnErrorSignals(
       ...(reason ? { reason } : {}),
       ...(sdkError || mediaRequestFailure ? { sdkError: sdkError ?? 'invalid_request' } : {}),
       ...(errorStatus !== undefined ? { errorStatus } : {}),
+      ...(record.unreadableMedia === true ? { unreadableMedia: true } : {}),
       ...(pendingToolCount !== undefined ? { pendingToolCount } : {}),
       ...(usageLimit || mediaRequestFailure ? { usageLimit } : {}),
       ...(mediaRequestFailure ? { mediaRequestFailure: true } : {}),
@@ -322,7 +324,7 @@ function isNonFallbackControlError(err: unknown): boolean {
 function excludesChannelFallback(signals: ChannelTurnErrorSignals): boolean {
   return signals.mediaRequestFailure === true || signals.reason === ACP_ACTION_REQUIRED_REASON
     || signals.reason === 'UPSTREAM_OVERLOADED' || isRemoteUnconfirmedError(signals)
-    || isGatewayBudgetRejection(signals);
+    || isGatewayBudgetRejection(signals) || isAcpUnreadableMediaError(signals);
 }
 
 export function isChannelFallbackCandidateError(
@@ -495,7 +497,8 @@ export function decideChannelFallbackRecovery(input: {
   const resumeReason = autoResumeReasonForSignals(signals);
   const catalogRecovery = resumeReason === ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON;
   const forceContinuation =
-    input.hasOutput || (!input.fromStartupFailure && isContinuationOnlyAutoResumeReason(resumeReason));
+    input.hasOutput || (!input.fromStartupFailure
+      && (resumeReason === 'remote_agent_restarted' || isContinuationOnlyAutoResumeReason(resumeReason)));
 
   if (!catalogRecovery && !input.fromStartupFailure && isChannelOverloadError(input.errorData, input.errorReason)) {
     const overloadDecision = decideChannelOverloadRecovery(input);

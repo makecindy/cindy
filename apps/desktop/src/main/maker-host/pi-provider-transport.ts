@@ -97,7 +97,7 @@ function harnessCallId(id: string, api: Api): string {
   return separator > 0 ? id.slice(0, separator) : id;
 }
 function visibleHistoryKey(content: AssistantMessage['content'], api: Api): string {
-  return JSON.stringify({ text: content.filter(block => block.type === 'text').map(block => block.text).join(''),
+  return JSON.stringify({ text: content.filter(block => block.type === 'text').map(block => block.text).join('').trim(),
     calls: content.filter(block => block.type === 'toolCall').map(block => [harnessCallId(block.id, api), block.name, block.arguments]) });
 }
 function validHistoryContent(value: unknown): value is AssistantMessage['content'] {
@@ -109,7 +109,10 @@ function validHistoryContent(value: unknown): value is AssistantMessage['content
 }
 
 export function sanitizePiAssistantContent(content: AssistantMessage['content']): AssistantMessage['content'] {
-  return content.filter(block => !(block.type === 'thinking' && block.thinkingSignature === ''));
+  return content.filter(block => (
+    !(block.type === 'thinking' && block.thinkingSignature === '')
+    && !(block.type === 'text' && block.text.trim().length === 0)
+  ));
 }
 
 function nativeHistory(request: ResponsesRequest, identity: string, api: Api): Map<string, AssistantMessage['content'][]> {
