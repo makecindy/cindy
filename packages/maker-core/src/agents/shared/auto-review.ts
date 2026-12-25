@@ -9,6 +9,7 @@ import {
   SENSITIVE_CREDENTIAL_PATH_PATTERNS,
 } from './sensitive-credential-paths.js';
 import { parseShellInputRedirections } from './shell-input-redirections.js';
+import { isShellStartupFileName, shellStartupWriteNeedsConsent } from './shell-startup-guard.js';
 
 export { isSensitiveCredentialPath } from './sensitive-credential-paths.js';
 
@@ -90,6 +91,12 @@ export function reviewAction(
         aliasFirmlinks,
       );
       const workspaceWriteVerdict = opts?.allowWorkspaceWrites === false ? 'prompt' : 'auto-approve';
+      if ((lexicalTargetIsPrimary || lexicalTargetIsWritable)
+        && shellStartupWriteNeedsConsent(normalizedWriteTargets, {
+          platform: opts?.platform ?? process.platform,
+          evidence: action.resolvedPath === undefined ? 'lexical' : 'host',
+          writableRoots: [...workspaceRoots.slice(0, 1), ...writableRoots, ...resolvedWritableRoots],
+        })) return 'prompt-each-time';
       if (normalizedResolvedTarget !== undefined) {
         if (isProtectedSystemPath(canonicalPath(normalizedResolvedTarget, aliasFirmlinks))) {
           return 'prompt-each-time';
@@ -2166,6 +2173,13 @@ function writeTargetNeedsConsent(
     isInsideWorkspace(normalizedTarget, [root], aliasFirmlinks));
   if (!matchedRoot) return false;
   if (opts.destructivePathResolution === 'unavailable') return true;
+  const hostEvidence = opts.destructivePathResolution === 'host';
+  const hostTarget = hostEvidence ? resolveDestructiveTargetPath(normalizedTarget) : null;
+  if (shellStartupWriteNeedsConsent(hostTarget === null ? [normalizedTarget] : [normalizedTarget, hostTarget], {
+    platform: opts.platform ?? process.platform,
+    evidence: hostEvidence ? 'host' : 'lexical',
+    writableRoots,
+  })) return true;
   if (opts.destructivePathResolution !== 'host') return false;
 
   const resolvedTarget = resolveDestructiveTargetPath(normalizedTarget);
@@ -2449,6 +2463,7 @@ function systemWriteTargetsInSegment(
   const targets = [
     ...redirectionTargets(segment).map((t) =>
       dynamicRedirectUnprovable && POWERSHELL_DYNAMIC_TARGET.test(t) ? UNPROVABLE_WRITE_TARGET : t),
+    ...copiedStartupFileTargets(tokens, opts.platform ?? process.platform),
     ...(scanPowerShellDotNet ? powerShellDotNetWriteTargets(segment) : []),
     ...argumentWriteTargets(tokens),
   ];
@@ -2480,6 +2495,18 @@ function systemWriteTargetsInSegment(
       return writeTargetNeedsConsent(v, workspaceRoots, opts);
     });
   });
+}
+
+function copiedStartupFileTargets(tokens: string[], platform: NodeJS.Platform): string[] {
+  const bin = executableName(tokens[0] ?? '');
+  if (!/^(?:cp|mv|ln|install|rsync)$/.test(bin)) return [];
+  const destination = argumentWriteTargets(tokens).at(-1);
+  const operands = positionalOperands(tokens.slice(1));
+  const directory = bin === 'ln' && operands.length === 1 ? '.' : destination;
+  if (directory === undefined || directory === UNPROVABLE_WRITE_TARGET) return [];
+  return operands.map(baseName)
+    .filter((name) => isShellStartupFileName(name, platform))
+    .map((name) => `${directory}/${name}`);
 }
 
 const GLOB_COMPONENT_PLACEHOLDER = '\u0000globpart';
