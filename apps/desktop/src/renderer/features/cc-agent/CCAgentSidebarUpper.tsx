@@ -164,6 +164,7 @@ import {
   normalizeWorkingDir,
   projectIdentityKey,
   projectIdentityKeyForSession,
+  projectKeyComparisonKey,
   projectSearchSessionIds,
   pinnedSessionIdsInDisplayOrder,
   filterSidebarProjectNodes,
@@ -927,7 +928,7 @@ export function CCAgentSidebarUpper() {
           >
             {filesSession && filesSession.workingDir ? (
               <WorkdirBrowseSidebar
-                key={filesProjectKey}
+                key={filesProjectKey ? (projectKeyComparisonKey(filesProjectKey, projectKeyScope) ?? filesProjectKey) : null}
                 sessionId={filesSession.id}
                 workdir={filesSession.workingDir}
                 remoteHostId={filesSession.deviceLinkDeviceId ? null : filesSession.remoteHostId ?? null}
@@ -2942,7 +2943,7 @@ function ExpandedView({
 
   const handleBrowseFiles = useStableCallback((project: ProjectNode) => {
       const candidates = project.deviceLinkDeviceId ? remoteProjectSessions : sessions;
-      const href = projectFilesRoute(project, activeSessionId, candidates, localPlatform);
+      const href = projectFilesRoute(project, activeSessionId, candidates, projectKeyScope);
       if (href) navigate(href);
       else toast.warning(t('ccAgent.sidebar.browseEmpty'));
     });
