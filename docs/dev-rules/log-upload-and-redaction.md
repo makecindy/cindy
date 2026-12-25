@@ -11,7 +11,7 @@
 ## 结构化诊断事件
 
 - **通道分离**：自动结构化事件走 `@cindy/maker-shared/diagnostic-events` 共享核心，经 `encodeDiagnosticBatchForSls` 以 `__topic__: 'cindy-diag-event'` 写入同一单区日志目标；崩溃补传与手动日志仍走 `cindy-client-log`，两者不得混用 topic。编码前必须满足 `target.region === region` 且上传编号前缀与 region 一致。
-- **只走共享核心的白名单与脱敏**：事件只经 `sanitizeStructuredDiagnosticEvent` 入队，`meta` 只收 `STRUCTURED_DIAGNOSTIC_META_KEYS` 与以 Count/Errors/Issues/Total/Ms 结尾的数值键；渲染进程上报只接受固定类别，主进程重新清洗并限流。CSP 只记指令、disposition 与固定清单的被拦来源分类（`reason`），不记 blockedURI 原文；媒体只记错误码与体积分档，不记文件名；同步与 TURN 只记分类码。不得在客户端另开放行口子。
+- **只走共享核心的白名单与脱敏**：事件只经 `sanitizeStructuredDiagnosticEvent` 入队，`meta` 只收 `STRUCTURED_DIAGNOSTIC_META_KEYS` 与以 Count/Errors/Issues/Total/Ms 结尾的数值键；渲染进程上报只接受固定类别，主进程重新清洗并限流。CSP 只记指令、disposition 与固定清单的被拦来源分类（`reason`），不记 blockedURI 原文；媒体只记错误码与体积分档，不记文件名；桌面端附件上传失败另记固定清单内的 `reason`（清单外记 `OTHER`），能证明是发送方取消或同批首个失败连带取消的，分别记 `CANCELLED_BY_SENDER`、`CANCELLED_BY_SIBLING_FAILURE`；同步与 TURN 只记分类码。不得在客户端另开放行口子。
 - **开关与默认值**：正式版默认关闭，Beta、Canary 与预发布版本默认开启；用户显式设置永远优先，且始终以隐私同意为前提。手动日志上传与一次性「发送错误摘要」不读自动开关。
 - **清空与保留**：关闭开关、隐私同意明确为否、退出登录或切换账号时立即清空队列与落盘文件；隐私同意、设置文件或更新渠道与 Canary 标记不可读按 `unknown` 处理，保留队列与待补传标记，不新增记录也不上传。登录态未就绪时账号范围按 `auth-pending` 处理，不得删除上一轮事件；账号范围只用不可逆摘要，禁止直传原始账号 ID。
 - **重试**：崩溃补传断网时按 15s/60s/300s 退避，联网或唤醒立即重试，防重入并在退出时清理计时器；断网与上传限流只等待、不消耗重试次数，退出后不再排新重试。结构化事件尊重 413 与 `Retry-After`，失败不丢队列。

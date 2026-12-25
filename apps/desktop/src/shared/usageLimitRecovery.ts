@@ -5,6 +5,7 @@ import {
   readProviderAccountLimitCode,
   REQUEST_BUDGET_EXCEEDED_REASON,
 } from '@cindy/maker-shared/error-redaction';
+import { parseChineseTimeOfDayResetAt } from '@cindy/maker-shared/usage-limit-reset';
 import { pluginEngineKeyFromProviderId } from './pluginEngines.js';
 
 export function readAcpUsageLimitAttribution(data: unknown): { providerId?: string; usageResetAt?: number } {
@@ -322,7 +323,9 @@ function parseTextResetAt(
     if (parsed !== null) return parsed;
   }
 
-  return parseRelativeResetAt(text, nowMs) ?? parseTimeOfDayResetAt(text, nowMs, opts);
+  return parseRelativeResetAt(text, nowMs)
+    ?? parseTimeOfDayResetAt(text, nowMs, opts)
+    ?? parseChineseTimeOfDayResetAt(text, nowMs);
 }
 
 const BILLING_DEPLETION_PATTERN =
@@ -436,7 +439,8 @@ export function extractUsageLimitRecoveryHint(
     isAccountUsageLimitReachedText(text) ||
     /\b(?:rate.?limit|usage.?limit|too\s+many\s+requests|quota\s+(?:exceeded|exhausted|reached))\b/i.test(
       text,
-    );
+    ) ||
+    /(?:触发?限流|请求(?:过于|太)?频繁|访问(?:过于)?频繁|频率(?:限制|过高)|请求(?:次数)?(?:过多|频繁))/.test(text);
   if (!isUsageLimit) return null;
 
   const planType = parsePlanType(records, text);

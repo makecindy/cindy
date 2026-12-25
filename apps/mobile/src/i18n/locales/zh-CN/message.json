@@ -751,6 +751,8 @@
     "redo": "重做",
     "wrap": "自动换行",
     "lineNumbers": "行号",
+    "copyCurrentPage": "复制当前页",
+    "copyCurrentPageDone": "已复制当前页（第 {{page}} / {{count}} 页）",
     "rendered": "查看文稿"
   },
   "modelMismatch": {

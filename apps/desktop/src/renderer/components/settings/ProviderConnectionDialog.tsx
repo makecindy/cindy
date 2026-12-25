@@ -182,7 +182,7 @@ function hasTrustedContextWindow(
 function modelTypeLabelKey(mode: string | undefined): string {
   if (mode === 'chat') return 'settings.providers.models.kindFilter.chat';
   const category: Record<string, string> = {
-    image_generation: 'image', video_generation: 'video', audio_speech: 'tts',
+    evaluation: 'decision', image_generation: 'image', video_generation: 'video', audio_speech: 'tts',
     audio_transcription: 'stt', audio_generation: 'audio', realtime: 'realtime', embedding: 'embedding',
   };
   return mode && category[mode] ? `newChat.modelSelector.category.${category[mode]}`
@@ -2282,6 +2282,13 @@ export function ProviderConnectionDialog({
   const detectionKeyMissing = detectionAuthFailed && !f.apiKey.trim();
 
   const selectedModelCount = f.models.filter((model) => model.id.trim()).length;
+  const awaitingPresetChoice = detection?.signature === detectionSignature && (detection.pending || detection.preset);
+  const piOnlyHintId = simpleAdding && activeTab === 'pi' && !templateBound &&
+    selectedModelCount > 0 && !mediaOnly && !draft?.config.runtimes.codex &&
+    !draft?.config.runtimes['claude-code'] &&
+    (!awaitingPresetChoice || name.trim().length > 0)
+    ? fieldId('pi-only-hint')
+    : undefined;
   const storedModelFetchSummary = modelFetchSummary[activeTab];
   const activeModelFetchSummary = storedModelFetchSummary?.signature ===
     providerModelFetchRequestSignature(f, authMode) &&
@@ -2870,10 +2877,12 @@ export function ProviderConnectionDialog({
                     hint={t('settings.providers.connection.manualModelTypeHint')}>
                     {(control) => (
                       <Select {...control} label={t('settings.providers.custom.fields.modelType')}
+                        data-settings-search-action="Choose the type for manually entered models in the current provider draft"
                         value={manualModelMode} onValueChange={setManualModelMode}
                         options={[
                           { value: 'inherit', label: t('settings.providers.connection.modelTypeAutomatic') },
                           { value: 'chat', label: t('settings.providers.models.kindFilter.chat') },
+                          { value: 'evaluation', label: t('newChat.modelSelector.category.decision') },
                           ...([
                             ['image_generation', 'image'], ['video_generation', 'video'],
                             ['audio_speech', 'tts'], ['audio_transcription', 'stt'],
@@ -2943,6 +2952,8 @@ export function ProviderConnectionDialog({
                           ? {
                               ...model,
                               mode: manualModelMode === 'inherit' ? undefined : manualModelMode,
+                              nativeApi: manualModelMode === 'evaluation' ? 'typesafe-system-one' as const
+                                : model.nativeApi === 'typesafe-system-one' ? undefined : model.nativeApi,
                               ...(parsedContextWindow !== undefined && contextModelIds.has(model.id)
                                 ? { contextWindow: parsedContextWindow }
                                 : {}),
@@ -2953,6 +2964,7 @@ export function ProviderConnectionDialog({
                           id,
                           name: id,
                           ...(manualModelMode === 'inherit' ? {} : { mode: manualModelMode }),
+                          ...(manualModelMode === 'evaluation' ? { nativeApi: 'typesafe-system-one' as const } : {}),
                           ...(parsedContextWindow !== undefined && contextModelIds.has(id)
                             ? { contextWindow: parsedContextWindow }
                             : {}),
@@ -3455,6 +3467,11 @@ export function ProviderConnectionDialog({
         </div>
 
         <div className="flex shrink-0 flex-wrap justify-end gap-2.5 border-t border-[var(--border-default)] p-4">
+          {piOnlyHintId && (
+            <p id={piOnlyHintId} className="w-full text-12 leading-snug text-[var(--text-secondary)]">
+              {t('settings.providers.connection.piOnlyHint', { edit: t('settings.providers.custom.editAria') })}
+            </p>
+          )}
           <Button
             variant="secondary"
             size="lg"
@@ -3468,6 +3485,8 @@ export function ProviderConnectionDialog({
           </Button>
           <Button
             ref={saveButtonRef}
+            data-settings-search-action="Save the current provider connection and selected models"
+            aria-describedby={piOnlyHintId}
             variant={simpleAdding ? 'cta' : 'primary'}
             size="lg"
             loading={saving}

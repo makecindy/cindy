@@ -6,6 +6,7 @@ import { PROVIDER_SHARE_AVAILABILITY_CAPABILITY, readShareAvailabilityCatalog } 
 import { isShareAvailabilityRead, projectShareAvailabilityRead } from './providerShareAvailabilityModels.js';
 import { onLocalPluginCatalogChange, pluginDeviceSync } from '../cindy-brain/index.js';
 import { PLUGIN_SYNC_CHANNEL } from '../cindy-brain/deviceSyncSlot.js';
+import { refreshRemoteStatus, setRemoteStatusAccess } from '../mcp-apps/remoteStatus.js';
 import { PluginSyncAccess } from './pluginSyncAccess.js';
 import {
   createRemotePluginCallService,
@@ -135,7 +136,7 @@ import { ensureOfficialAgentNetClient, officialAgentNetBase, officialAgentNetSlo
 import { sanitizeSourceName, type MessageSourceHostDevice } from '@cindy/maker-shared/message-source';
 import * as authManager from '../authManager';
 import { remoteCredentialHost } from '../remote-desktop/credentialHost';
-import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { setDirectoryThrottleOwnerSource } from './directoryThrottle.js';
 
 setDirectoryThrottleOwnerSource(activeOwnerScopeKey);
@@ -271,7 +272,7 @@ import { resetAll as resetSubscriptionRefs, snapshotSubscriptions } from './subs
 import { getControllersForTopic } from './subscriptions';
 import { getKnownControllerIds } from './subscriptions';
 import { createDesktopSharedTaskWiring, startSharedTaskRuntime, stopSharedTaskRuntime, authorizeSharedTaskTransportRequest, requestSharedTaskAuthoritySync } from './sharedTaskRuntime.js';
-import { startProviderShareRuntime, stopProviderShareRuntime } from './providerShareRuntime.js';
+import { isLegacyProviderShareActive, startProviderShareRuntime, stopProviderShareRuntime } from './providerShareRuntime.js';
 import { refreshProviderShareHost, ownedProviderShareGuestAccess } from './providerShareHost.js';
 import { normalizeAgentNetReportedName, providerShareGuestPeer, providerShareHostPeer, shortDeviceRef } from '@cindy/device-link';
 import { tapRemoteModelCatalogChange } from './broadcast-tap.js';
@@ -532,6 +533,7 @@ export function applyControllerPresenceListSnapshot(
       remotePluginCallService.onPeerOnline(deviceId);
     }
   }
+  refreshRemoteStatus();
   return evidence;
 }
 
@@ -1008,6 +1010,7 @@ export function forgetPeerControlState(deviceId: string): void {
   presenceAvailableByDevice.delete(deviceId);
   presenceRemoteDesktopByDevice.delete(deviceId);
   presenceOnlineByDevice.delete(deviceId);
+  refreshRemoteStatus();
 }
 
 export function getPeerControlState(deviceId: string): PeerControlState {
@@ -1115,6 +1118,13 @@ const isRemotePluginPeerBaseEligible = (deviceId: string): boolean =>
   && !readDeviceLinkSettings().disabledControlDeviceIds.includes(deviceId)
   && isDesktopPlatform(getControllerPlatform(deviceId))
   && !isDeviceRevoked(deviceId);
+
+setRemoteStatusAccess(deviceId => {
+  const owner = getActiveAppSession();
+  return owner.mode === 'cloud' && !!owner.dataOwnerId && owner.dataOwnerId === authManager.getCurrentUserId() &&
+    authManager.getAuthState().isAuthenticated && !linkTornDown && isCindyApp(getControllerApp(deviceId)) &&
+    isRemotePluginPeerBaseEligible(deviceId) && isDeviceDataPathAvailable(deviceId);
+});
 
 const remotePluginCallService = createRemotePluginCallService({
   getSelfDeviceName: () => deviceName() || undefined,
@@ -1614,6 +1624,7 @@ export function updateRemoteDaemonEdgeState(edge: RemoteDaemonEdgeState | null):
     remotePluginCallService.onTransportDisconnected();
   }
   if (edge?.connected && !wasConnected) expireProviderMetadataFreshness(undefined, getDirectDataDeviceIds());
+  refreshRemoteStatus();
   broadcast(DEVICE_LINK_PUSH.STATUS_CHANGED, {
     status: getDeviceLinkStatus(),
     directDataDeviceIds: getDirectDataDeviceIds(),
@@ -2028,7 +2039,9 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   routedClient.onReplaced((_event, onOfficialCrossAccount) => {
     if (!onOfficialCrossAccount || !activeSelfHostedRelay()) identityConflictMonitor?.noteReplaced();
   });
+  compatibilityConnection = () => routedClient.legacyConnection();
   client = routeSessionPeers(routedClient, sessionLinks, log, {
+    legacyForHandoff: compatibilityConnection,
     isHandoffBlocked: (peer) => pendingShareSwitches.has(peer),
     onSessionHandoff: (peer) => {
       linkedShareUpgrade?.noteUpgraded(peer);
@@ -2037,7 +2050,6 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       }
     },
   });
-  compatibilityConnection = () => routedClient.legacyConnection();
   readPeerBusinessReceivedAgoMs = (deviceId: string): number | null => {
     const candidates = [
       sessionLinks.getPeerLinkSnapshots().find((row) => row.deviceId === deviceId)?.receivedAgoMs ?? null,
@@ -2178,6 +2190,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       handleControllerOffline(change.deviceId, change);
       remoteControlConsent.peerGone(change.deviceId);
       remotePluginCallService.onPeerOffline(change.deviceId);
+      refreshRemoteStatus();
       broadcast(DEVICE_LINK_PUSH.PEER_LINK_RESET, { deviceId: change.deviceId, offline: true });
     }
   });
@@ -2223,6 +2236,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       presenceNameByDevice.clear();
     }
     if (status === 'online') expireProviderMetadataFreshness(undefined, getDirectDataDeviceIds());
+    refreshRemoteStatus();
     broadcast(DEVICE_LINK_PUSH.STATUS_CHANGED, { status, directDataDeviceIds: getDirectDataDeviceIds() });
     if (status === 'online') {
       markStartupMilestone('device-link-online');
@@ -2314,6 +2328,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     noteControllerDisplayName(snap.deviceId, snap.deviceName,
       Object.prototype.hasOwnProperty.call(snap, 'selfName') ? { selfName: snap.selfName } : {});
     presenceNameByDevice.set(snap.deviceId, snap.selfName || snap.deviceName);
+    refreshRemoteStatus();
     broadcast(DEVICE_LINK_PUSH.PRESENCE_CHANGED, directOnline ? { ...snap, online: true, remoteControlEnabled: available } : snap);
     if (!online) {
       handleControllerOffline(snap.deviceId);
@@ -2456,6 +2471,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
         broadcast(DEVICE_LINK_PUSH.PEER_LINK_CLOSED, { deviceId: env.src, closeEpoch });
         notifyRemoteLinkClosed(env.src);
       }
+      refreshRemoteStatus();
       return;
     }
     if (env.kind !== 'push') return;
@@ -2612,6 +2628,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     notifyChanged: () => broadcastSshDeviceHostsChanged(),
   });
   const stopSshAccessSettingsWatch = onDeviceLinkSettingChanged(() => {
+    refreshRemoteStatus();
     sshAccessTarget?.settingsChanged();
     sshAccessController?.settingsChanged();
   });
@@ -2629,6 +2646,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       stopSharingPolicy?.();
       stopSharingPolicy = installAgentNetSharingPolicy(async request => {
         if (!arbiter?.isOwner() || linkTornDown) return false;
+        if (request.kind === 'provider-share' && !isLegacyProviderShareActive()) return false;
         const linked = linkedProviderShareAdmission(request);
         if (linked === false) return false;
         if (linked === null && !agentNetSharingRoute(request.kind, request.resourceId)) return false;
@@ -2639,7 +2657,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
         return authorizeSharedTaskTransportRequest(request);
       }, () => {
         if (client !== primaryFacade || !arbiter?.isOwner()) return;
-        const refreshShares = takePendingAgentNetProviderShareDiscovery();
+        const refreshShares = isLegacyProviderShareActive() && takePendingAgentNetProviderShareDiscovery();
         bindAgentNetSharing(routedClient, connectionOptions);
         requestSharedTaskAuthoritySync();
         if (refreshShares) void refreshReceivedSharesAfterCurrent('agent-net-ready');
@@ -2918,6 +2936,7 @@ function teardownActiveLink(drained = false): void {
   if (revokedByRemote.size) peerAccessRevision++;
   revokedByRemote.clear();
   acceptedHandshakeByPeer.clear();
+  refreshRemoteStatus();
   sharedHostStreams.clear();
   presenceOnlineByDevice.clear();
   peerRestartTracker.reset();
@@ -3402,6 +3421,7 @@ function startBusyReporting(): void {
     syncSettingsToRemoteDaemon();
     if (!client) return;
     pollExternalSettingsChange(latestSettings);
+    refreshRemoteStatus();
     sshAccessTarget?.settingsChanged();
     sshAccessController?.settingsChanged();
     const busy = pollBusyChange();
@@ -3451,6 +3471,7 @@ function noteRemoteAccessRevoked(deviceId: string): void {
   openLinkCloseEpochs.set(deviceId, getRemoteLinkCloseEpoch(deviceId) + 1);
   if (!revokedByRemote.has(deviceId)) peerAccessRevision++;
   revokedByRemote.add(deviceId);
+  refreshRemoteStatus();
   transportTimeoutReopen.cancel(deviceId);
   cancelSubscriptionReplay(deviceId);
   daemonOutboundLinks.delete(deviceId);
@@ -3699,6 +3720,7 @@ export async function openRemoteLink(
         throw error;
       }
       daemonOutboundLinks.add(deviceId);
+      refreshRemoteStatus();
       if (restored) broadcast(DEVICE_LINK_PUSH.PEER_LINK_REOPENED, { deviceId });
       if (!isProviderSharePeer(deviceId)) {
         replayActiveSubscriptions(`daemon-link-accepted:${shortDeviceRef(deviceId)}`, deviceId);
@@ -3716,6 +3738,7 @@ export async function openRemoteLink(
       broadcast(DEVICE_LINK_PUSH.PEER_LINK_REOPENED, { deviceId });
       replayActiveSubscriptions('access-restored', deviceId);
     }
+    refreshRemoteStatus();
     return accepted;
   };
   const request =
@@ -3760,6 +3783,7 @@ export function closeRemoteLink(deviceId: string, closeToken?: string): number {
     closeOutboundLinkViaRemoteDaemon(deviceId, 'user');
   }
   client?.closeLink(deviceId, 'user');
+  refreshRemoteStatus();
   return closeEpoch;
 }
 
@@ -3888,7 +3912,7 @@ async function remoteInvokeLive(
         );
       } catch (err) {
         if (err instanceof DeviceLinkError && err.code === 'LINK_NOT_OPEN') {
-          daemonOutboundLinks.delete(deviceId);
+          if (daemonOutboundLinks.delete(deviceId)) refreshRemoteStatus();
         }
         throw err;
       }
@@ -4217,7 +4241,7 @@ export async function remoteSubscribe(
       } catch (err) {
         assertCurrent();
         if (delegated && err instanceof DeviceLinkError && err.code === 'LINK_NOT_OPEN') {
-          daemonOutboundLinks.delete(deviceId);
+          if (daemonOutboundLinks.delete(deviceId)) refreshRemoteStatus();
         }
         throw err;
       }
@@ -4267,6 +4291,7 @@ export async function remoteUnsubscribe(
 ): Promise<InvokeResultPayload> {
   topics = sharedTaskTopics(deviceId, topics);
   assertNotStandby();
+  if (!isScopedPeer(deviceId) && revokedByRemote.has(deviceId)) return { ok: true, result: null };
   if (isDelegatedToLiveDaemon()) {
     return invokeOutboundViaRemoteDaemon(deviceId, {
       channel: DL_UNSUBSCRIBE_CHANNEL,

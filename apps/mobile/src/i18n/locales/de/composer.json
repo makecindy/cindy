@@ -48,6 +48,9 @@
   },
   "upload": {
     "shareReceiveFailed": "Der geteilte Inhalt konnte nicht vollständig empfangen werden. Öffne diese Ansicht erneut, um es noch einmal zu versuchen.",
+    "shareReceiveBusy": "Der geteilte Inhalt ist vorübergehend belegt. Warte einen Moment und öffne diese Ansicht dann erneut, um es noch einmal zu versuchen.",
+    "shareReceiveDataLost": "Der geteilte Inhalt ist beschädigt oder nicht mehr verfügbar. Teile ihn erneut in der ursprünglichen App.",
+    "shareReceiveSystemCancelled": "Das System hat den Empfang des geteilten Inhalts abgebrochen. Öffne diese Ansicht erneut, um es noch einmal zu versuchen.",
     "emptyFile": "Diese Datei ist leer und kann nicht als Anhang gesendet werden.",
     "fileTooLarge": "Die Datei überschreitet {{limit}} und kann daher nur über eine direkte Verbindung zum Computer gesendet werden. Diese ist gerade nicht verfügbar. Stelle sicher, dass Cindy auf dem Computer aktuell ist, lass diese App geöffnet und versuch es erneut.",
     "cancelled": "Hochladen des Anhangs abgebrochen.",
@@ -130,7 +133,9 @@
     "retry": "Nicht alles konnte geladen werden. Tippe, um es erneut zu versuchen.",
     "noMatches": "Keine passenden Ziele",
     "clearSearch": "Suche löschen",
-    "loadingDevices": "Computer werden geladen…"
+    "loadingDevices": "Computer werden geladen…",
+    "openFailedTitle": "Geteilter Inhalt konnte nicht empfangen werden",
+    "openFailedMessage": "Teile den Inhalt erneut aus der ursprünglichen App."
   },
   "holdToTalk": {
     "releaseToSend": "Loslassen zum Senden",
