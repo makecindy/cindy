@@ -47,7 +47,7 @@ import {
   type BotGroupTimelineMessage,
 } from './BotGroupTimelineModel';
 import { ChatReactionReads } from './useChatReactions';
-import { chatErrorKey } from './chatError';
+import { chatErrorKey, threadAccessLost } from './chatError';
 import { messageReactionRevision } from './ChatServerControls';
 import { ThreadPanel, ThreadPanelRoot } from './ThreadPanel';
 import type { ThreadPanelResize } from './useThreadPanelResize';
@@ -68,8 +68,6 @@ function richReplyClientId(key: string): string {
 }
 const STICK_TO_BOTTOM_PX = 48;
 const FOCUS_PAGE_LIMIT = 5;
-const threadAccessLost = (code: string) => ['NOT_FOUND', 'PERMISSION_DENIED', 'FORBIDDEN', 'NOT_MEMBER', 'NOT_A_MEMBER',
-  'CONVERSATION_NOT_FOUND', 'MESSAGE_NOT_FOUND', 'ACTOR_NOT_FOUND', 'ACCOUNT_UNAVAILABLE'].includes(code);
 
 interface ThreadWindow {
   revision: string; root: BotGroupMessageView; replies: BotGroupMessageView[];
@@ -332,7 +330,8 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const [executionFailures, setExecutionFailures] = useState<BotGroupExecutionFailureView[]>(initial?.executionFailures ?? []);
   const [replies, setReplies] = useState<BotGroupMessageView[]>(initial?.replies ?? []);
   const [{ hasMore, pageBefore }, setPaging] = useState({ hasMore: initial?.hasMore ?? false, pageBefore: initial?.pageBefore });
-  const [error, setError] = useState('');
+  const [errorCode, setErrorCode] = useState('');
+  const error = errorCode ? t(chatErrorKey(errorCode)) : '';
   const [alsoSend, setAlsoSend] = useState(false);
   const unpostedKey = `${group.id}:${rootId}`;
   const unposted = useUnposted(unpostedKey);
@@ -424,7 +423,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
       if (!current()) return;
       if (!result.ok) {
         if (threadAccessLost(result.errorCode)) clearHistory(result.errorCode !== 'MESSAGE_NOT_FOUND');
-        setError(t(chatErrorKey(result.errorCode))); return;
+        setErrorCode(result.errorCode); return;
       }
       if (markRead && result.readBefore !== undefined) {
         const newest = result.replies.reduce((sequence, reply) => Math.max(sequence, reply.sequence), 0);
@@ -459,7 +458,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
         settlePage([nextRoot]);
         setRoot(previous => (previous && JSON.stringify(previous) === JSON.stringify(nextRoot) ? previous : nextRoot));
       }
-      setError('');
+      setErrorCode('');
       hasReadRef.current = true;
       setHasRead(true);
       const floor = result.pageOldestSequence ?? nextReplies.reduce((min, reply) => Math.min(min, reply.sequence), Infinity);
@@ -531,7 +530,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
           if (!current()) return null;
           if (!earlier.ok) {
             if (threadAccessLost(earlier.errorCode)) {
-              clearHistory(earlier.errorCode !== 'MESSAGE_NOT_FOUND'); setError(t(chatErrorKey(earlier.errorCode)));
+              clearHistory(earlier.errorCode !== 'MESSAGE_NOT_FOUND'); setErrorCode(earlier.errorCode);
             }
             return null;
           }
@@ -548,8 +547,8 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
           setReplies(previous => previous.map(message => message.sequence < floor ? fresh.get(message.sequence) ?? message : message));
         }
       }
-    } catch { if (current()) setError(t(key('requestFailed'))); }
-  }, [group.id, rootId, t, clearHistory, reactionReads, applyBufferedAttachments]);
+    } catch { if (current()) setErrorCode('REQUEST_FAILED'); }
+  }, [group.id, rootId, clearHistory, reactionReads, applyBufferedAttachments]);
   const readRef = useRef(read);
   readRef.current = read;
   const refresh = useCallback(() => {
@@ -884,9 +883,9 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     editSession,
   } = useBotGroupMessageEdit({
     groupId: group.id,
-    scopeKey: `${group.id}:${rootId}`,
+    scopeKey: JSON.stringify([group.id, rootId]),
     messages: threadMessages,
-    enabled: true,
+    enabled: !threadAccessLost(errorCode),
     readOnly,
     sharing,
     speakers: group.round?.speakers,
