@@ -10,6 +10,9 @@ import { createRemoteAgentHost } from '../../../desktop/src/main/remote-agent/ho
 import type { HostShareDirectoryAccess } from '../agent/wave4/providerShareAccessCore.js';
 import type { HostShareExecutorLink, ShareLinkTarget } from '../agent/wave4/providerShareExecutorLinkContract.js';
 import type { ShareOutboundReply, ShareOutboundSendOptions } from '../agent/wave4/providerShareGuestOutboundCore.js';
+import {
+  SHARE_GRANTED_EXECUTOR_OPS, SHARE_OWNER_LINK_OPS, SHARE_PENDING_EXECUTOR_OPS,
+} from '../device-link/shareLinkTargetCore.js';
 import { outboundPayload } from './share-guest-outbound-owner.js';
 
 export const SHARE = 'share-x';
@@ -22,10 +25,6 @@ export const LEASE_MS = 30 * 60_000;
 export type LinkRegion = 'same' | 'cross';
 export type PeerRequest = { op: string; method?: string; runId?: string; callId?: string; uploadId?: string; index?: number };
 
-const OWNER_OPS = new Set(['caps', 'allocate', 'direct-release']);
-const PENDING_OPS = new Set(['caps']);
-const GRANTED_OPS = new Set(['caps', 'open', 'call', 'poll', 'push', 'reply', 'close', 'upload']);
-
 interface Machine {
   readonly deviceId: string;
   readonly host: ReturnType<typeof createRemoteAgentHost>;
@@ -37,7 +36,8 @@ interface Machine {
   };
 }
 
-export function sharePeers(t: TestContext, options: { executorDevice: string; extraExecutors?: readonly string[] }) {
+export function sharePeers(t: TestContext, options: { executorDevice: string; extraExecutors?: readonly string[]; locates?: boolean;
+  ownerDirect?: Partial<NonNullable<Parameters<typeof createRemoteAgentHost>[0]['directGuestExecution']>> }) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'share-executor-peers-')));
   const ledger = {
     guestAllowed: true,
@@ -48,9 +48,19 @@ export function sharePeers(t: TestContext, options: { executorDevice: string; ex
     releases: [] as { sessionId: string; generation: string }[],
     allocateHook: null as null | ((request: { sessionId: string }) => Promise<void>),
     allocateFails: 0,
+    locations: new Map<string, string>(),
+    located: [] as string[],
+    locateHook: null as null | (() => Promise<void>),
+    movedTo: null as string | null,
   };
   const directGuestExecution = (deviceId: string) => ({
     ownerScope: () => 'owner-scope',
+    ...(options.locates ? {
+      async locate(_controller: string, request: { sessionId: string }) {
+        const found = ledger.locations.get(request.sessionId);
+        return found ? { deviceId: found } : null;
+      },
+    } : {}),
     async allocate(_controller: string, request: { sessionId: string; preferredExecutorDeviceId?: string; op: string }) {
       if (deviceId !== OWNER_DEVICE) throw new Error('[REMOTE_AGENT_INVALID] only the owner allocates');
       ledger.allocations.push({
@@ -62,7 +72,8 @@ export function sharePeers(t: TestContext, options: { executorDevice: string; ex
         ledger.allocateFails--;
         throw new Error('[REMOTE_AGENT_UNAVAILABLE] the owner is busy');
       }
-      const row = { generation: randomUUID(), deviceId: ledger.executorFor };
+      const row = { generation: randomUUID(), deviceId: ledger.movedTo ?? ledger.locations.get(request.sessionId) ?? ledger.executorFor };
+      if (options.locates) ledger.locations.set(request.sessionId, row.deviceId);
       const slot = ledger.slots.get(request.sessionId) ?? { latest: row.generation, active: [] };
       slot.active.push(row);
       slot.latest = row.generation;
@@ -119,7 +130,7 @@ export function sharePeers(t: TestContext, options: { executorDevice: string; ex
       providerAccess: { resolve: async () => 'shared-provider', isAllowed: () => true },
       bindGuestProviderRoute: async () => ({ routeToken: 'route-token', modelIds: ['claude-opus'], release: () => {} }),
       captureOwner: () => 'owner', isOwnerCurrent: () => true,
-      directGuestExecution: directGuestExecution(deviceId) as never,
+      directGuestExecution: { ...directGuestExecution(deviceId), ...(deviceId === OWNER_DEVICE ? options.ownerDirect : {}) } as never,
       runsRoot: path.join(root, deviceId, 'runs'),
     });
     return { deviceId, host, state };
@@ -169,7 +180,7 @@ export function sharePeers(t: TestContext, options: { executorDevice: string; ex
         || target.access.hostDeviceId !== OWNER_DEVICE) {
         throw new Error('[PERMISSION_DENIED] not the share owner');
       }
-      if (op !== null && !OWNER_OPS.has(op)) throw new Error(`[PERMISSION_DENIED] ${op} is not for the owner`);
+      if (op !== null && !SHARE_OWNER_LINK_OPS.has(op)) throw new Error(`[PERMISSION_DENIED] ${op} is not for the owner`);
       target.access.assertCurrent();
       return;
     }
@@ -179,7 +190,7 @@ export function sharePeers(t: TestContext, options: { executorDevice: string; ex
       || peer.deviceId !== grant.executorDeviceId || target.shareId !== grant.shareId || grant.hostDeviceId !== OWNER_DEVICE) {
       throw new Error('[PERMISSION_DENIED] not the granted executor');
     }
-    if (op !== null && !(grant.phase === 'pending' ? PENDING_OPS : GRANTED_OPS).has(op)) {
+    if (op !== null && !(grant.phase === 'pending' ? SHARE_PENDING_EXECUTOR_OPS : SHARE_GRANTED_EXECUTOR_OPS).has(op)) {
       throw new Error(`[PERMISSION_DENIED] ${op} is not allowed in ${grant.phase}`);
     }
     grant.assertCurrent();
@@ -245,6 +256,10 @@ export function sharePeers(t: TestContext, options: { executorDevice: string; ex
         let reply: ShareOutboundReply;
         try {
           if (!machine) throw new Error('[DEVICE_LINK_TARGET_CLOSED] no such computer');
+          if (request.op === 'direct-locate') {
+            ledger.located.push((request as { sessionId?: string }).sessionId ?? '');
+            await ledger.locateHook?.();
+          }
           reply = { ok: true, result: await machine.host.handle(GUEST_PEER, request as never) };
         } catch (error) {
           const message = (error as Error).message;

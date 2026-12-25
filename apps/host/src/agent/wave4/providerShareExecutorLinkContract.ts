@@ -18,6 +18,7 @@ export interface ShareExecutorGrant {
   readonly generation: string;
   readonly expiresAt: number;
   readonly phase: ShareExecutorGrantPhase;
+  readonly nativeSessionId?: string | null;
   assertCurrent(): void;
 }
 
@@ -37,7 +38,7 @@ export interface ShareExecutorLinkTarget {
 
 export type ShareLinkTarget = ShareOwnerLinkTarget | ShareExecutorLinkTarget;
 
-export type ShareOwnerLinkOp = 'caps' | 'allocate' | 'direct-release';
+export type ShareOwnerLinkOp = 'caps' | 'direct-locate' | 'allocate' | 'direct-release';
 
 export type SharePendingExecutorLinkOp = 'caps';
 

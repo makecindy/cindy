@@ -4,7 +4,7 @@ import {
 import { providerShareIdOfAgentDeviceId } from '../../../../desktop/src/shared/providerShare.js';
 import {
   probeSharedTask, sharedTaskFailureReason, sharedTaskRecoveryError as recoveryError,
-  type SharedTaskRecoveryStage,
+  type SharedTaskRecoveryReason, type SharedTaskRecoveryStage,
 } from '../../../../desktop/src/shared/sharedTaskRecovery.js';
 import type {
   ShareExecutorGrant, ShareExecutorLinkTarget, ShareLinkTarget, ShareOwnerLinkTarget,
@@ -20,6 +20,7 @@ export interface ShareTaskTarget {
 export interface ShareTaskSpec {
   readonly agentKind: RemoteAgentKind;
   readonly model: string;
+  readonly nativeSessionId?: string | null;
 }
 
 export interface ShareTaskAccess {
@@ -36,6 +37,11 @@ export interface ShareTaskAllocateRequest {
   readonly agentKind: RemoteAgentKind;
   readonly model: string;
   readonly preferredExecutorDeviceId?: string;
+}
+
+export interface ShareTaskLocateRequest {
+  readonly op: 'direct-locate';
+  readonly sessionId: string;
 }
 
 export interface ShareTaskReleaseRequest {
@@ -56,7 +62,8 @@ export interface ShareTaskExecutorPorts {
   connectionStamp(peer: string): string | null;
   sameRegion(shareId: string): boolean;
   connect(target: ShareLinkTarget, signal: AbortSignal): Promise<string>;
-  allocate(target: ShareOwnerLinkTarget, request: ShareTaskAllocateRequest, signal: AbortSignal): Promise<unknown>;
+  locate?(target: ShareOwnerLinkTarget, request: ShareTaskLocateRequest, signal: AbortSignal, beforeWrite: () => void): Promise<unknown>;
+  allocate(target: ShareOwnerLinkTarget, request: ShareTaskAllocateRequest, signal: AbortSignal, beforeWrite?: () => void): Promise<unknown>;
   release(target: ShareOwnerLinkTarget, request: ShareTaskReleaseRequest, signal: AbortSignal): Promise<void>;
   caps(target: ShareLinkTarget, signal: AbortSignal): Promise<unknown>;
   crossRegion?(): ShareTaskRegionLink | null;
@@ -100,6 +107,7 @@ interface Lease {
   readonly region: Region;
   readonly agentKind: RemoteAgentKind;
   readonly model: string;
+  readonly nativeSessionId?: string | null;
   readonly hostDeviceId: string;
   readonly ownerPeer: string;
   readonly executorDeviceId: string;
@@ -149,6 +157,28 @@ function revoked(reason: ShareTaskEndReason = 'revoked'): Error {
 
 function linkChanged(stage: SharedTaskRecoveryStage): Error {
   return Object.assign(recoveryError(stage, 'relay'), { closeReason: CLOSE_REASONS.revoked });
+}
+
+const SHARE_STATE_ERROR = /^\[REMOTE_AGENT_SHARE_(?:PAUSED|REMOVED|LEGACY_DISABLED)\]/;
+const LOCATE_UNSUPPORTED: ReadonlySet<string> = new Set(['REMOTE_AGENT_INVALID', 'REMOTE_AGENT_PEER_TOO_OLD', 'PEER_TOO_OLD', 'CHANNEL_NOT_ALLOWED']);
+const LOCATE_TRANSIENT: Readonly<Record<string, SharedTaskRecoveryReason>> = Object.freeze({
+  DEVICE_LINK_NOT_CONNECTED: 'relay', NOT_CONNECTED: 'relay', LINK_NOT_OPEN: 'relay', LINK_CLOSED: 'relay', PEER_RESET: 'relay',
+  DEVICE_LINK_DEVICE_OFFLINE: 'offline', REMOTE_AGENT_OFFLINE: 'offline', DEVICE_OFFLINE: 'offline',
+  REMOTE_AGENT_TIMEOUT: 'timeout', REMOTE_AGENT_UNRESPONSIVE: 'timeout', TIMEOUT: 'timeout', INVOKE_TIMEOUT: 'timeout', DEVICE_UNRESPONSIVE: 'timeout',
+});
+const LOCATE_CODE = /^(?:\[REMOTE_AGENT_(?:UNAVAILABLE|OFFLINE|ACCESS_DENIED|TIMEOUT|UNRESPONSIVE)\]\s+)?\[([A-Z_]+)\]/;
+
+function locateFailure(error: unknown): unknown {
+  const message = error instanceof Error ? error.message : '';
+  if (SHARE_STATE_ERROR.test(message)) return error;
+  const explicit = (error as { code?: unknown } | null)?.code;
+  const code = typeof explicit === 'string' && explicit !== 'IPC_ERROR' ? explicit : LOCATE_CODE.exec(message)?.[1] ?? '';
+  return LOCATE_UNSUPPORTED.has(code) ? recoveryError('allocation', 'unsupported', error)
+    : recoveryError('owner', LOCATE_TRANSIENT[code] ?? sharedTaskFailureReason(error), error);
+}
+
+function holdsHistory(lease: Lease, nativeSessionId: string | null | undefined): boolean {
+  return !nativeSessionId || lease.nativeSessionId === null || lease.nativeSessionId === nativeSessionId;
 }
 
 function defaultTimer(delayMs: number, fire: () => void): () => void {
@@ -335,6 +365,7 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
     generation: allocation.generation,
     expiresAt: allocation.wallDeadline,
     phase,
+    ...(lease.nativeSessionId === undefined ? {} : { nativeSessionId: lease.nativeSessionId }),
     assertCurrent,
   });
 
@@ -379,6 +410,22 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
     const stamp = await step(stage, signal, () => link.connect(target, signal));
     if (typeof stamp !== 'string' || !stamp || link.connectionStamp(target.wirePeer) !== stamp) throw linkChanged(stage);
     return stamp;
+  };
+
+  const locateHistory = async (owner: ShareOwnerLinkTarget, sessionId: string, signal: AbortSignal, current: () => void): Promise<string> => {
+    if (!ports.locate) throw recoveryError('allocation', 'unsupported');
+    let found: unknown;
+    try {
+      found = await ports.locate(owner, { op: 'direct-locate', sessionId }, signal, current);
+    } catch (error) {
+      current();
+      throw locateFailure(error);
+    }
+    current();
+    if (found === null) throw recoveryError('allocation', 'history');
+    const deviceId = record(found)?.deviceId;
+    if (typeof deviceId !== 'string' || !deviceId) throw recoveryError('allocation', 'unknown');
+    return deviceId;
   };
 
   const remember = async (lease: Lease) => {
@@ -476,7 +523,7 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
     }
     const existing = leases.get(key);
     const reuse = existing && existing.shareId === shareId && existing.agentKind === task.agentKind
-      && existing.model === task.model && usable(existing.current) ? existing : undefined;
+      && existing.model === task.model && holdsHistory(existing, task.nativeSessionId) && usable(existing.current) ? existing : undefined;
     if (existing && !reuse) {
       await endLease(existing, 'replaced', true);
       current();
@@ -490,15 +537,17 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
         isRestarting: () => ports.restarting?.(ownerPeer) === true,
       });
     }
+    const required = reuse?.executorDeviceId
+      ?? (task.nativeSessionId ? await locateHistory(owner, sessionId, signal, current) : undefined);
     const request: ShareTaskAllocateRequest = {
       op: 'allocate', sessionId, agentKind: task.agentKind, model: task.model,
-      ...(reuse ? { preferredExecutorDeviceId: reuse.executorDeviceId } : {}),
+      ...(required ? { preferredExecutorDeviceId: required } : {}),
     };
     const requestedAt = monotonic();
     const wallAt = now();
     let row: Record<string, unknown> | null;
     try {
-      row = record(await ports.allocate(owner, request, signal));
+      row = record(await ports.allocate(owner, request, signal, reuse ? undefined : current));
     } catch (error) {
       if (reuse) await endLease(reuse, 'replaced', false);
       throw error;
@@ -508,12 +557,13 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
     try {
       current();
       const allocation = allocationOf(row, generation, requestedAt, wallAt);
-      if (reuse && allocation.executorDeviceId !== reuse.executorDeviceId) throw recoveryError('allocation', 'history');
+      if (required && allocation.executorDeviceId !== required) throw recoveryError('allocation', 'history');
       const peer = providerShareHostPeer(shareId, allocation.executorDeviceId);
       const link = regionLink(region);
       if (!link) throw linkChanged('executor');
       const base = {
         key, sessionId, memberKey: target.memberKey, shareId, region, agentKind: task.agentKind, model: task.model,
+        ...(task.nativeSessionId === undefined ? {} : { nativeSessionId: task.nativeSessionId }),
         hostDeviceId: access.hostDeviceId, ownerPeer, executorDeviceId: allocation.executorDeviceId, executorPeer: peer,
       };
       const marker = { done: false };
