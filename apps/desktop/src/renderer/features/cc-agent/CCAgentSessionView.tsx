@@ -26,6 +26,7 @@ import { useMessageReadAloud } from '../bots/voice/useMessageReadAloud';
 import { MessageReadAloudContext } from '@/components/chat/MessageReadAloudContext';
 import { formatSessionDuration } from '@/lib/sessionDurationFormat';
 import { shouldShowOpenPathError } from '../../../shared/openPathResult';
+import { workingDirEquals } from '../../../shared/workingDir';
 import { shouldShowFailedScheduleNotice } from '@cindy/maker-shared/schedule-model';
 import {
   hasBlockingQueueInteractionLock,
@@ -485,7 +486,8 @@ import {
 import { RunningTokenRatePopover, useRunningTokenRateHistory } from './RunningTokenRatePopover';
 import type { TokenSpeedSnapshot } from './lib/runningTokenRateHistory';
 import { matchNavigationCommandName, matchWindowSlashCommandName, tryHandleNavigationCommand } from '@/lib/navigationCommands';
-import { extractIpcError, mapIpcErrorToI18nKey } from '@/utils/ipcError';
+import { modelSwitchErrorText } from '@/utils/modelSwitchError';
+import { extractIpcError } from '@/utils/ipcError';
 import { listActiveRunsForSession } from '@/features/learn/useLearnRun';
 import { subscribeLearnEvents } from '@/features/learn/learnTransport';
 import { getUserPrompt } from '@/lib/userPromptStore';
@@ -1332,7 +1334,8 @@ function CCAgentSessionContent({
   const officialWorktree = useWorktreeForSession(sessionId);
   const registeredWorktree = useWorktreeForSession(sessionId, { includeInvalid: true });
   const readOnlySnapshot = Boolean(
-    registeredWorktree?.pendingCommit && session && session.workingDir === registeredWorktree.path &&
+    registeredWorktree?.pendingCommit && session &&
+    workingDirEquals(session.workingDir, registeredWorktree.path, { windows: window.electronAPI?.platform === 'win32' }) &&
     !session.deviceLinkDeviceId && !session.remoteHostId && !session.agentDeviceId && !session.orcaRole &&
     session.source !== 'bot' && session.source !== 'review' &&
     ['cc', 'codex', 'pi'].includes(session.agentKind ?? ''),
@@ -3342,7 +3345,7 @@ function CCAgentSessionContent({
           alreadyLocked: true,
           onFailure: reason => { failureReason = reason; },
         }).catch((err: unknown) => {
-          failureReason = t(mapIpcErrorToI18nKey(err, { fallback: 'newChat.chatInput.agentSwitch.failed' }));
+          failureReason = modelSwitchErrorText(err, t, 'newChat.chatInput.agentSwitch.failed');
           return false;
         });
         if (!applied && current()) {
@@ -4232,7 +4235,7 @@ function CCAgentSessionContent({
       } catch (err) {
         log.warn('plugin engine set-model failed', err);
         if (options?.onFailure) {
-          options.onFailure(t(mapIpcErrorToI18nKey(err, { fallback: 'newChat.pluginEngines.modelChangeFailed' })));
+          options.onFailure(modelSwitchErrorText(err, t, 'newChat.pluginEngines.modelChangeFailed'));
         } else {
           toast.error(t('newChat.pluginEngines.modelChangeFailed'));
         }
@@ -4384,7 +4387,7 @@ function CCAgentSessionContent({
       return true;
     } catch (err) {
       const reason = options?.onFailure || extractIpcError(err)
-        ? t(mapIpcErrorToI18nKey(err, { fallback: 'newChat.chatInput.agentSwitch.failed' }))
+        ? modelSwitchErrorText(err, t, 'newChat.chatInput.agentSwitch.failed')
         : err instanceof Error && err.message ? err.message : t('newChat.chatInput.agentSwitch.failed');
       (options?.onFailure ?? toast.error)(reason);
       return false;

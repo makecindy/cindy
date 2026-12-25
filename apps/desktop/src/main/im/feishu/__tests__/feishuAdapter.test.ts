@@ -657,6 +657,23 @@ describe('feishu group lane adapter hooks', () => {
     expect(downloadMessageAttachments).toHaveBeenCalledWith('om_child', [{ kind: 'image', imageKey: 'img_child', messageId: 'om_child' }]);
   });
 
+  it('delivers the quoted attachment but leaves other history attachments for on-demand reading', async () => {
+    downloadMessageAttachments.mockClear();
+    const quoted = { kind: 'file' as const, absPath: '/test/quoted.wav', originalName: 'quoted.wav', mimeType: 'audio/wav' };
+    downloadMessageAttachments.mockResolvedValueOnce({ attachments: [quoted], unsupported: [] });
+    fetchChatHistoryPage.mockResolvedValueOnce(historyPage([historyEntry({
+      messageId: 'om_old', text: '旧素材', attachments: [{ kind: 'file', fileKey: 'fk_old', fileName: 'old.wav' }],
+    })]));
+    const result = await adapter.prepareAgentTurnText?.(groupEvent({
+      text: '按这个音色来',
+      replyContext: { author: 'Alice', text: '[文件: quoted.wav]' },
+      feishuReplyAttachments: [{ kind: 'file', fileKey: 'fk_q', fileName: 'quoted.wav', messageId: 'om_quoted' }],
+    }));
+    expect(result?.contextAttachments).toEqual([quoted]);
+    expect(downloadMessageAttachments).toHaveBeenCalledOnce();
+    expect(result?.agentText).toContain('历史消息 om_old：文件 old.wav 未自动附上');
+  });
+
   it('treats a merged forward sent without text as the request being handed over', async () => {
     downloadMessageAttachments.mockClear();
     const result = await adapter.prepareAgentTurnText?.(groupEvent({
