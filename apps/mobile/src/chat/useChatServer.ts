@@ -18,7 +18,7 @@ import {
 import { cancelNativeBackgroundUpload } from '@/session/nativeBackgroundUpload';
 import { buildOutboxItem } from '@/session/sessionOutbox';
 import type { DurableOutboxRecord, DurableUpload } from '@/session/durableOutbox';
-import { enqueueChatMessage, enqueueChatShare, settleChatOutbox } from './chatOutbox';
+import { enqueueChatMessage, enqueueChatShare, pendingChatProjection, settleChatOutbox } from './chatOutbox';
 import { BUILD_AUTH_REGION, getActiveMobileSessionRealm, getMobileEndpointForRealm, loadMobileEndpointsForRealm } from '@/config/env';
 import { createChatInviteShares } from './chatInviteShare';
 import { cacheChatRoster, forgetRemoteResource, hideCachedChatRooms, markRemoteResourceRead, peekCachedChatRoster, type ChatRosterRow, readCachedChatRoster } from '@/device-link/remoteResourceCache';
@@ -1314,23 +1314,32 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       }));
     });
   }, [api, enabled, groupId, identity, threadRootId, valid, view]);
-  const unresolvedReceipts = pending.filter(row => {
-    if (!row.chat?.messageId) return false;
-    const currentEntry = page.current?.identity === identity ? page.current : null;
-    if (!currentEntry) return true;
-    if (!currentEntry.page.messages.some(message => message.id === row.chat!.messageId)) return true;
-    if (row.chat.shareToMain?.state === 'sent') {
-      return !chatThreadMetadata(currentEntry.page, currentEntry.self).shares[row.chat.messageId]?.bySelf;
-    }
-    return false;
-  }).map(row => `${row.chat!.messageId}:${row.chat!.shareToMain?.state ?? ''}`).join('|');
   const previousUnresolvedReceipts = useRef('');
   useEffect(() => {
-    if (unresolvedReceipts && unresolvedReceipts !== previousUnresolvedReceipts.current) {
-      void request({ reason: 'changed' });
+    let cancelled = false;
+    const generation = accessGeneration.current;
+    const reconcile = () => {
+      if (cancelled || !valid() || generation !== accessGeneration.current) return;
+      const currentEntry = page.current?.identity === identity ? page.current : null;
+      const unresolved = pending.filter(row => {
+        const id = row.chat?.messageId;
+        if (!id) return false;
+        if (!currentEntry || !currentEntry.page.messages.some(message => message.id === id)) return true;
+        return row.chat?.shareToMain?.state === 'sent'
+          && !chatThreadMetadata(currentEntry.page, currentEntry.self).shares[id]?.bySelf;
+      }).map(row => `${row.chat!.messageId}:${row.chat!.shareToMain?.state ?? ''}`).join('|');
+      if (unresolved && unresolved !== previousUnresolvedReceipts.current) void request({ reason: 'changed' });
+      previousUnresolvedReceipts.current = unresolved;
+    };
+    const projections: Promise<void>[] = [];
+    for (const row of pending) {
+      const projection = row.chat?.messageId && pendingChatProjection(row);
+      if (projection) projections.push(projection);
     }
-    previousUnresolvedReceipts.current = unresolvedReceipts;
-  }, [unresolvedReceipts, request]);
+    if (projections.length) void Promise.all(projections).then(reconcile);
+    else reconcile();
+    return () => { cancelled = true; };
+  }, [pending, state.value, identity, valid, request]);
   const pendingAction = useCallback(async (clientId: string, action: 'retry' | 'cancel' | 'dismiss-share') => {
     const row = pending.find(row => row.item.clientId === clientId);
     if (!row || !valid()) return;
