@@ -2,45 +2,99 @@ import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 
 import { USER_INDEX_HEADING, type MakerMemoryManager } from './manager.js';
+import { coreCommentState, coreLinesOutsideFences, isSafeMemoryMarkdownFilename } from './storage.js';
 import { MAKER_MEMORY_RULES } from './system-prompt.js';
 import { CORE_MEMORY_INDEX_MAX_BYTES } from './types.js';
 
 const LEGACY_EMPTY_INDEX_MARKER = '_(empty — no memories saved yet for this workdir)_';
 
+function topicPointer(line: string): string | undefined {
+  const item = /^[-*+] +(?:`([^`]+)`|\[[^\]]+\]\(([^()]+)\)|(\S+))$/.exec(line);
+  if (!item) return;
+  const target = item[1] ?? item[2] ?? item[3];
+  const parts = target.split('/');
+  if (!parts.every(part => /^[\p{L}\p{N}_-][\p{L}\p{N}\p{M}_.-]*$/u.test(part) && !part.includes('..'))) return;
+  if (!isSafeMemoryMarkdownFilename(parts[parts.length - 1])) return;
+  return item[2] ? `- \`${target}\`` : line;
+}
+
+function reserveLeadingPreference(line: string, available: number) {
+  const marker = /^(?:(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)?[*_~]*/.exec(line)?.[0] ?? '';
+  const text = line.slice(marker.length);
+  if (/^!?\[[^\]]*\]\(/.test(text) || /^\S+\.md(?:[`*_~?#]|\s|$)/i.test(text)) return;
+  if (coreCommentState(line) !== 'none') return;
+  return { line, markerBytes: marker.length, reservedBytes: Math.ceil(available / 2) };
+}
+
+function fitCoreIndex(raw: string, indexPath: string, maxBytes: number): string {
+  const notice = [
+    `\n\n_(truncated to ${maxBytes} bytes — read ${indexPath} for the full entry)_`,
+    '\n\n_(truncated — see MEMORY.md)_',
+    '…',
+  ].find(text => Buffer.byteLength(text) <= maxBytes);
+  if (!notice) return '';
+
+  let remaining = maxBytes - Buffer.byteLength(notice);
+  let prefixEnd = 0;
+  let overflow = false;
+  let preference: ReturnType<typeof reserveLeadingPreference>;
+  const pointers: string[] = [];
+  for (const match of coreLinesOutsideFences(raw, { skipMetadata: true })) {
+    const line = match[0];
+    if (!overflow) {
+      const end = match.index + line.length;
+      const bytes = Buffer.byteLength(raw.slice(prefixEnd, end));
+      if (bytes <= remaining) {
+        prefixEnd = end;
+        remaining -= bytes;
+        continue;
+      }
+      overflow = true;
+      if (match.index === 0) {
+        preference = reserveLeadingPreference(line, remaining);
+        remaining -= preference?.reservedBytes ?? 0;
+      }
+    }
+    const pointer = topicPointer(line);
+    if (!pointer) continue;
+    const bytes = 1 + Buffer.byteLength(pointer);
+    if (bytes > remaining) continue;
+    pointers.push(pointer);
+    remaining -= bytes;
+  }
+
+  let prefix = raw.slice(0, prefixEnd);
+  if (preference) {
+    const buffer = Buffer.alloc(preference.reservedBytes + remaining);
+    const written = buffer.write(preference.line);
+    if (written > preference.markerBytes) prefix = buffer.toString('utf8', 0, written);
+  }
+  return [prefix.trimEnd() + notice, ...pointers].join('\n');
+}
+
+export async function readProjectCoreMemorySnapshot(
+  projectDirectory: string,
+  maxBytes = CORE_MEMORY_INDEX_MAX_BYTES,
+): Promise<{ index: string; sourceBytes: number }> {
+  const indexPath = path.join(projectDirectory, 'MEMORY.md');
+  const empty = { index: '', sourceBytes: 0 };
+  try {
+    const stat = await fs.lstat(indexPath);
+    if (!stat.isFile() || stat.isSymbolicLink()) return empty;
+    const raw = (await fs.readFile(indexPath, 'utf8')).trim();
+    if (!raw || raw.includes(LEGACY_EMPTY_INDEX_MARKER)) return empty;
+    const sourceBytes = Buffer.byteLength(raw);
+    return { index: sourceBytes <= maxBytes ? raw : fitCoreIndex(raw, indexPath, maxBytes), sourceBytes };
+  } catch {
+    return empty;
+  }
+}
+
 export async function readProjectCoreMemoryIndex(
   projectDirectory: string,
   maxBytes = CORE_MEMORY_INDEX_MAX_BYTES,
 ): Promise<string> {
-  const indexPath = path.join(projectDirectory, 'MEMORY.md');
-  try {
-    const stat = await fs.lstat(indexPath);
-    if (!stat.isFile() || stat.isSymbolicLink()) return '';
-    const raw = (await fs.readFile(indexPath, 'utf8')).trim();
-    if (!raw || raw.includes(LEGACY_EMPTY_INDEX_MARKER)) return '';
-    if (Buffer.byteLength(raw, 'utf8') <= maxBytes) return raw;
-    const lines = raw.split('\n');
-    const kept: string[] = [];
-    let used = 0;
-    const footer = `\n\n_(truncated to ${maxBytes} bytes — read ${path.join(projectDirectory, 'MEMORY.md')} for the full entry)_`;
-    const budget = Math.max(256, maxBytes - Buffer.byteLength(footer, 'utf8'));
-    for (const line of lines) {
-      const next = (kept.length ? 1 : 0) + Buffer.byteLength(line, 'utf8');
-      if (used + next > budget) break;
-      kept.push(line);
-      used += next;
-    }
-    if (kept.length === 0) {
-      let acc = '';
-      for (const ch of raw) {
-        if (Buffer.byteLength(acc + ch, 'utf8') > budget) break;
-        acc += ch;
-      }
-      return `${acc.trimEnd()}${footer}`;
-    }
-    return `${kept.join('\n').trimEnd()}${footer}`;
-  } catch {
-    return '';
-  }
+  return (await readProjectCoreMemorySnapshot(projectDirectory, maxBytes)).index;
 }
 
 const ACCOUNT_MEMORY_IN_PROJECT_FOLDER_RULES = [
