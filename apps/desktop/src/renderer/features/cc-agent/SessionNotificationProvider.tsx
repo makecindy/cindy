@@ -31,7 +31,6 @@ import { isSecondaryWindow } from '@/lib/secondaryWindow';
 import { useAgentIslandActivity } from '@/state/agentIslandActivity';
 import { usePublishedAutomationScheduleSessionIndex } from './hooks/useAutomationScheduleSessionIndex';
 import { unreadSuccessScheduleRunIds } from './lib/automationSidebarGrouping';
-import { useSidebarUpperMounted } from './lib/sidebarUpperPresence';
 import { markScheduleRunsReadAndSync } from '@/features/scheduler/lib/scheduleRunReadSync';
 import {
   BOT_GROUP_LANE_SESSION,
@@ -130,7 +129,6 @@ export function useSidebarSessionStatus(sessions: Session[]) {
 export function SessionNotificationProvider({ children }: { children: ReactNode }) {
   const { t } = useTranslation();
   const scope = useSessionScope();
-  const sidebarUpperMounted = useSidebarUpperMounted();
   const { allSessionsForNotification, remoteSessionsForNotification } = scope;
   const sessionsRef = useRef<Session[]>([]);
   const allSessionsForNotificationRef = useRef(allSessionsForNotification);
@@ -218,9 +216,7 @@ export function SessionNotificationProvider({ children }: { children: ReactNode 
   return (
     <SessionScopeContext.Provider value={scope}>
       <SessionStatusContext.Provider value={{ status, sessionsRef }}>
-        {!sidebarUpperMounted && scope.viewedSessionId ? (
-          <ViewedSessionAttentionSync scope={scope} />
-        ) : null}
+        <ViewedSessionAttentionSync scope={scope} />
         {children}
       </SessionStatusContext.Provider>
     </SessionScopeContext.Provider>

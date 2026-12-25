@@ -35,6 +35,9 @@ const notifications = ts.createSourceFile('notifications.tsx', readFileSync(reso
 const provider = notifications.statements.find((statement): statement is ts.FunctionDeclaration =>
   ts.isFunctionDeclaration(statement) && statement.name?.text === 'SessionNotificationProvider',
 )!;
+const viewedSessionAttentionSync = notifications.statements.find((statement): statement is ts.FunctionDeclaration =>
+  ts.isFunctionDeclaration(statement) && statement.name?.text === 'ViewedSessionAttentionSync',
+)!;
 const declarationNames = new Set([
   'allSessionsForNotificationRef', 'remoteSessionsForNotificationRef',
   'unnamedLabelRef', 'fireSessionNotification',
@@ -58,7 +61,7 @@ const emitted = ts.transpileModule(
   { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } },
 ).outputText;
 
-const attentionStatements = expanded.body!.statements.filter(statement => {
+function isAttentionStatement(statement: ts.Statement): boolean {
   if (ts.isVariableStatement(statement)) {
     return statement.declarationList.declarations.some(declaration =>
       ts.isIdentifier(declaration.name)
@@ -72,12 +75,16 @@ const attentionStatements = expanded.body!.statements.filter(statement => {
   if (!ts.isIdentifier(call.expression) || call.expression.text !== 'useEffect') return false;
   const dependencies = call.arguments[1];
   if (!dependencies || !ts.isArrayLiteralExpression(dependencies)) return false;
-  const names = dependencies.elements.map(dependency => dependency.getText(source));
+  const names = dependencies.elements.map(dependency => dependency.getText());
   return names.includes('viewedSessionId') && names.includes('viewingOrdinarySession');
-});
+}
+const attentionStatements = [
+  ...viewedSessionAttentionSync.body!.statements.filter(isAttentionStatement),
+  ...expanded.body!.statements.filter(isAttentionStatement),
+];
 if (attentionStatements.length !== 7) throw new Error('Missing production sidebar attention consumers');
 const attentionCode = ts.transpileModule(
-  attentionStatements.map(statement => statement.getText(source)).join('\n')
+  attentionStatements.map(statement => statement.getText()).join('\n')
     .replaceAll('import.meta', 'importMeta'),
   { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
 ).outputText;
