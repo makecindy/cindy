@@ -237,6 +237,8 @@
     "statusStopped": "Dihentikan",
     "statusBackgroundTaskFailed": "Tugas latar belakang gagal",
     "toolUseCount": "{{n}} pemanggilan alat",
+    "backgroundCommand": "Perintah latar belakang",
+    "workflow": "Workflow",
     "subagentTaskTitle": "Tugas Subagent",
     "subagentRequestedCount_one": "{{count}} item diminta",
     "subagentRequestedCount_other": "{{count}} item diminta",
