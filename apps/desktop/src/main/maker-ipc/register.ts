@@ -17031,7 +17031,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         pendingQuietArchive: id => [
           turnNotificationRegistry.getActiveRecord(id)?.quietArchive,
           ...inputCoordinator.getQueueControlSnapshot(id).pendingQueue.map(item => item.quietArchiveOnSilentComplete),
-        ].find(policy => policy?.priorArchivedAt != null),
+        ].find(policy => policy?.createdForSilentDispatch === false),
         restoreArchived: id => restoreArchivedSessionForSend(id, { routeLockHeld: true }),
         onRestoreFailed: error => log.warn('archived dispatcher could not be restored for a reply', {
           targetSessionId, dispatcherSessionId, error: describeErrorChain(error),

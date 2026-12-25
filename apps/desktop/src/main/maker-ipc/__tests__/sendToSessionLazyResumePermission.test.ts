@@ -959,7 +959,11 @@ describe('scheduled session delegation', () => {
 describe('a child task answering its archived dispatcher', () => {
   const PRIOR_ARCHIVED_AT = 1_000;
 
-  function archivedDispatcher(options: { enqueue?: () => Promise<void>; queued?: Array<Record<string, unknown>> } = {}) {
+  function archivedDispatcher(options: {
+    enqueue?: () => Promise<void>;
+    queued?: ReadonlyArray<Readonly<Record<string, unknown>>>;
+    activeQuietArchive?: Readonly<Record<string, unknown>>;
+  } = {}) {
     const row = { status: 'archived', archivedAt: PRIOR_ARCHIVED_AT as number | null, permissionMode: 'ask', planModeEnabled: false };
     const order: string[] = [];
     let queueRestored = false;
@@ -973,6 +977,7 @@ describe('a child task answering its archived dispatcher', () => {
       order.push('rearchive');
       Object.assign(row, { status: 'archived', archivedAt });
     });
+    const busy = (options.queued?.length ?? 0) > 0 || options.activeQuietArchive !== undefined;
     const h = botTaskDispatchHarness({ dispatcher: row }, {}, {
       getDbClient: () => ({ drizzle: { select: () => chain },
         queryOne: async (_sql: string, params: unknown[]) => params.includes('child') ? { hit: 1 } : undefined }),
@@ -983,9 +988,12 @@ describe('a child task answering its archived dispatcher', () => {
       withSendToSessionLock: async (_id: string, run: () => Promise<unknown>) => {
         try { return await run(); } finally { order.push('unlock'); }
       },
+      turnNotificationRegistry: {
+        getActiveRecord: () => options.activeQuietArchive ? { quietArchive: options.activeQuietArchive } : undefined,
+      },
       inputCoordinator: {
         ensureQueueRestored: async () => { queueRestored = true; },
-        shouldQueueNewTurn: () => false, wakeSession: () => undefined,
+        shouldQueueNewTurn: () => busy, wakeSession: () => undefined,
         getQueueControlSnapshot: () => ({ pendingQueue: queueRestored ? options.queued ?? [] : [], steeringQueueClientIds: [] }),
       },
       isDeviceLinkInvoke: () => false,
@@ -1039,6 +1047,20 @@ describe('a child task answering its archived dispatcher', () => {
   it('keeps a second child result quiet while the first, saved before a restart, is still queued', async () => {
     const quietArchive = { startedAtMs: 2_000, createdForSilentDispatch: false, priorArchivedAt: PRIOR_ARCHIVED_AT };
     const h = archivedDispatcher({ queued: [{ clientId: 'first', silent: true, quietArchiveOnSilentComplete: quietArchive }] });
+    Object.assign(h.row, { status: 'active', archivedAt: null });
+    const sent = await h.sendAs('child');
+    expect(sent).toMatchObject({ ok: true, wakeKind: 'queued' });
+    expect(sent).not.toHaveProperty('restoredFromArchive');
+    expect(h.enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ silent: true, quietArchiveOnSilentComplete: quietArchive }));
+    expect(h.restore).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['queued', { queued: [{ clientId: 'first', silent: true, quietArchiveOnSilentComplete: { startedAtMs: 2_000, createdForSilentDispatch: false, priorArchivedAt: null } }] }],
+    ['running', { activeQuietArchive: { startedAtMs: 2_000, createdForSilentDispatch: false, priorArchivedAt: null } }],
+  ] as const)('keeps a second child result quiet while the first result of a dispatcher archived without a timestamp is %s', async (_state, options) => {
+    const quietArchive = { startedAtMs: 2_000, createdForSilentDispatch: false, priorArchivedAt: null };
+    const h = archivedDispatcher(options);
     Object.assign(h.row, { status: 'active', archivedAt: null });
     const sent = await h.sendAs('child');
     expect(sent).toMatchObject({ ok: true, wakeKind: 'queued' });
