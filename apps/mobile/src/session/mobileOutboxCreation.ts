@@ -12,6 +12,7 @@ import {
 } from '@/device-link/remoteStatus';
 import { i18n } from '@/i18n';
 import { fetchDeviceProvidersFresh, getCachedDeviceProviders, getDeviceFetchEpoch, markDeviceFetchEpoch } from '@/device-link/deviceProvidersCache';
+import { getCachedProviderShareCatalogs } from '@/device-link/providerShareCatalogCache';
 import { boundByokPickerEngines, findPluginEngine, isBoundByokRoute, isBoundByokSelectionAvailable } from './pluginEngines';
 import { isScopedPeer } from '@cindy/device-link';
 import { agentAuthGateHint, confirmNewSessionAgentAuth } from './agentAuthGate';
@@ -24,6 +25,7 @@ import {
   buildHostModelGroupRouteNote,
   hostModelGroupUnavailableText,
   resolveHostModelGroup,
+  resolveHostModelGroupLocationName,
   type HostModelGroupResult,
 } from './hostModelGroups';
 import { seedOutboxSessionHandoff } from './mobileOutboxSessionAdapter';
@@ -96,6 +98,11 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
   const rememberOrcaFailure = deps.rememberOrcaFailure ?? rememberOrcaStartFailure;
   const createSessionId = deps.createSessionId ?? createOutboxClientId;
   const now = deps.now ?? Date.now;
+  const locationNameFor = (deviceId: string) => (agentDeviceId: string) =>
+    resolveHostModelGroupLocationName(agentDeviceId, {
+      cachedShares: getCachedProviderShareCatalogs(deviceId),
+      devices: sessionStore.getDeviceIdentity(),
+    }, i18n.t);
 
   const confirmBoundByokCreation = async (record: DurableOutboxRecord, host: MobileMakerTransport) => {
     const selection = record.creation?.draft.pluginEngine;
@@ -195,7 +202,7 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         entry.why === 'belowReserve' || (entry.why === 'limited' && entry.reservePercent !== undefined))) {
         throw new OutboxCreationError(
           'model',
-          hostModelGroupUnavailableText(resolvedResult, resolvedResult.groupName, i18n.t, (id) => id,
+          hostModelGroupUnavailableText(resolvedResult, resolvedResult.groupName, i18n.t, locationNameFor(currentRecord.deviceId),
             i18n.resolvedLanguage ?? i18n.language),
         );
       }
@@ -519,8 +526,7 @@ export function createMobileOutboxCreationHandlers(deps: MobileOutboxCreationDep
         modelRoute.keptModelName,
         i18n.t,
         i18n.resolvedLanguage ?? i18n.language,
-        (agentDeviceId) => sessionStore.getDeviceIdentity().find((device) => device.deviceId === agentDeviceId)?.name
-          ?? i18n.t('models.modelGroups.anotherDevice'),
+        locationNameFor(currentRecord.deviceId),
       );
       await applyModelGroupResult(
         deps.maker(currentRecord),
