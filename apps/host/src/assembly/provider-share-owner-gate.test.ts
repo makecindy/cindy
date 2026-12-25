@@ -283,9 +283,9 @@ test('the owner gate package is dormant: only its own files load it and no host 
   const root = path.join(import.meta.dirname, '..');
   const localPorts = path.join('assembly', 'provider-share-local-ports.ts');
   const localPortsUse = [
-    "import type { ShareGateWriter } from '../agent/wave4/providerShareOwnerGateCore.js';\n",
-    "import { createHostProviderShareOwnerGate } from './provider-share-owner-gate.js';\n",
-    '    const { gate } = createHostProviderShareOwnerGate({\n',
+    "import type { ShareGateWriter } from '../agent/wave4/providerShareOwnerGateCore.js';",
+    "import { createHostProviderShareOwnerGate } from './provider-share-owner-gate.js';",
+    '    const { gate } = createHostProviderShareOwnerGate({',
   ];
   const users = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support')

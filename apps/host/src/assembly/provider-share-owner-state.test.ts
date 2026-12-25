@@ -174,8 +174,8 @@ test('owner-state assembly is dormant: no production importer and no channel', (
   const src = path.join(import.meta.dirname, '..');
   const localPorts = path.join('assembly', 'provider-share-local-ports.ts');
   const localPortsUse = [
-    "import type { ProviderShareOwnerStateSources } from '../agent/wave4/providerShareOwnerStateLocalCore.js';\n",
-    "import { createHostProviderShareOwnerState } from './provider-share-owner-state.js';\n",
+    "import type { ProviderShareOwnerStateSources } from '../agent/wave4/providerShareOwnerStateLocalCore.js';",
+    "import { createHostProviderShareOwnerState } from './provider-share-owner-state.js';",
   ];
   const importers = fs.readdirSync(src, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
