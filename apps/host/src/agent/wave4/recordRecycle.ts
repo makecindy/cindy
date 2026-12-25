@@ -8,13 +8,14 @@ import { sessions } from '../../../../desktop/src/main/localDb/schema.js';
 import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import { withWorktreeGitAdmission } from '../../../../desktop/src/main/worktree/gitExec.js';
+import { hasLiveSessionReference, loadLiveSessionPathKeys } from '../../../../desktop/src/main/worktree/liveSessionRefs.js';
 import { readRecycleRecord, writeRecycleRecord } from '../../../../desktop/src/main/worktree/recycleJournal.js';
 import { isPendingReservationRecycle } from '../../../../desktop/src/main/worktree/recycleRecordCore.js';
 import { createManagedRecycler } from '../../../../desktop/src/main/worktree/recycleMaintenanceCore.js';
 import { withWorktreeResourceLock } from '../../../../desktop/src/main/worktree/resourceLock.js';
 import { del as delWorktree, getForRead, readWorktreesForRead } from '../../../../desktop/src/main/worktree/worktreeStore.js';
 import { releaseReservedWorktreeCheckout } from '../../../../desktop/src/main/worktree/WorktreeManager.js';
-import { isManagedWorktreePath } from '../../../../desktop/src/main/worktree/safety.js';
+import { hasKeepSentinel, isManagedWorktreePath } from '../../../../desktop/src/main/worktree/safety.js';
 import type { WorktreeMeta } from '../../../../desktop/src/main/worktree/types.js';
 import type { RecordCaller, RecordOwner } from '../../assembly/account-record-operations-stage5.js';
 
@@ -129,16 +130,50 @@ export function captureRecordRecycle(profileDir: string, sources: RecordRecycleS
           if (!record || record.generation !== originalGeneration || record.meta.sessionId !== sessionId ||
             record.meta.ownerStamp?.dataOwnerId !== ownerId) refused('Missing original recycle request');
           if (meta.pendingCommit) {
-            if (!isPendingReservationRecycle(record, meta)) refused('Missing original recycle request');
-            check();
-            const row = db.drizzle.select({ status: sessions.status }).from(sessions).where(eq(sessions.id, sessionId)).get();
-            check();
-            if (row?.status === 'archived') return true;
-            if (row && row.status !== 'deleted') return false;
-            await releaseReservedWorktreeCheckout(meta, check, { requireDirectoryAbsent: true, strictRef: true });
-            await writeRecycleRecord({ ...record, phase: 'removed', reason: undefined }, undefined, check, deliver);
-            await delWorktree(sessionId, { path: directory, generation: originalGeneration }, check, check);
-            return true;
+            return sources.withRuntimeGuard(ownerId, check, async held => {
+              const assertHeld = () => {
+                if (!held()) refused('Worktree recycle request expired');
+              };
+              assertHeld();
+              check();
+              const current = await readRecycleRecord(directory);
+              check();
+              if (!current || current.generation !== originalGeneration || current.meta.sessionId !== sessionId ||
+                current.meta.ownerStamp?.dataOwnerId !== ownerId) refused('Missing original recycle request');
+              const reservation = current.meta.generation === originalGeneration && current.meta.path === directory &&
+                current.meta.baseRepo === baseRepo && current.meta.pendingCommit === meta.pendingCommit;
+              if (!reservation) refused('Missing original recycle request');
+              const pending = isPendingReservationRecycle(current, meta);
+              const retired = current.phase === 'removed';
+              const kept = current.retryPolicy?.state === 'kept' || current.reason === 'user-kept';
+              if (!pending && !retired && !kept) refused('Missing original recycle request');
+              const row = db.drizzle.select({ status: sessions.status }).from(sessions).where(eq(sessions.id, sessionId)).get();
+              check();
+              if (row?.status === 'archived') return true;
+              if (row && row.status !== 'deleted') return false;
+              if (kept && !pending && !retired) return false;
+              if (meta.quarantinePath || hasKeepSentinel(directory)) return false;
+              const liveKeys = await loadLiveSessionPathKeys({
+                contextPath: directory, excludeSessionId: sessionId,
+                isSessionRuntimeAlive: id => sources.busy(id),
+              });
+              check();
+              if (hasLiveSessionReference(meta, liveKeys)) return false;
+              if (pending) {
+                assertHeld();
+                await releaseReservedWorktreeCheckout(meta, () => { assertHeld(); check(); }, {
+                  requireDirectoryAbsent: true, strictRef: true,
+                });
+                assertHeld();
+                check();
+                await writeRecycleRecord({ ...current, phase: 'removed', reason: undefined }, undefined, check, deliver);
+              } else if (directoryId(directory) !== null) {
+                refused('The reserved project directory changed');
+              }
+              assertHeld();
+              await delWorktree(sessionId, { path: directory, generation: originalGeneration }, check, check);
+              return true;
+            });
           }
           const canRemove = async () => {
             check();
