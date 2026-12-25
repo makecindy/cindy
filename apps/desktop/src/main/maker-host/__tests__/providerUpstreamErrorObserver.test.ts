@@ -1,9 +1,15 @@
-import { createServer } from 'node:http';
+import { createServer, request, type RequestOptions, type IncomingMessage } from 'node:http';
 import { gzipSync } from 'node:zlib';
 
 import { describe, it, expect, afterEach, vi } from 'vitest';
 
 import { createAnthropicCompatProxy, type ResponseObserverCtx } from '@cindy/anthropic-compat-proxy';
+
+const upstreamRequest = vi.hoisted(() => vi.fn());
+vi.mock('node:https', async importOriginal => ({
+  ...await importOriginal<typeof import('node:https')>(),
+  request: upstreamRequest,
+}));
 
 const logMock = vi.hoisted(() => ({ warn: vi.fn() }));
 vi.mock('../logger-adapter.js', () => ({
@@ -602,7 +608,7 @@ describe('provider upstream failure diagnostic', () => {
     for (const marker of privateMarkers) expect(logged).not.toContain(marker);
   });
 
-  it('keeps the existing proxy non-2xx log indistinguishable between business codes 1113 and 1302', async () => {
+  it('distinguishes Zhipu 1113 from 1302 when proxy non-2xx logs are identical', async () => {
     const proxyWarnings: Array<{ message: string; fields: Record<string, unknown> }> = [];
     const server = createServer((request, response) => {
       const chunks: Buffer[] = [];
@@ -620,8 +626,11 @@ describe('provider upstream failure diagnostic', () => {
     });
     const address = server.address();
     if (!address || typeof address === 'string') throw new Error('missing fixture address');
+    upstreamRequest.mockImplementation((options: RequestOptions, callback: (res: IncomingMessage) => void) =>
+      request({ ...options, hostname: '127.0.0.1', port: address.port, agent: false, protocol: 'http:' }, callback),
+    );
     const proxy = await createAnthropicCompatProxy({
-      upstream: `http://127.0.0.1:${address.port}`,
+      upstream: 'https://open.bigmodel.cn/api/anthropic',
       responseObserver: createProviderUpstreamErrorObserver({
         agent: 'claude-code',
         resolveUserProviderId: () => 'fixture',
@@ -648,6 +657,10 @@ describe('provider upstream failure diagnostic', () => {
         expect(response.status).toBe(429);
         await response.text();
       }
+      expect(upstreamRequest).toHaveBeenCalledTimes(2);
+      for (const [options] of upstreamRequest.mock.calls) {
+        expect(options).toMatchObject({ hostname: 'open.bigmodel.cn', path: '/api/anthropic/v1/messages' });
+      }
       const non2xx = proxyWarnings
         .filter(entry => entry.message === '◀ upstream response (non-2xx)')
         .map(entry => entry.fields);
@@ -659,11 +672,12 @@ describe('provider upstream failure diagnostic', () => {
       expect(JSON.stringify(non2xx)).not.toContain('1113');
       expect(JSON.stringify(non2xx)).not.toContain('1302');
       expect(logMock.warn).toHaveBeenCalledTimes(2);
-      for (const [, payload] of logMock.warn.mock.calls as Array<[string, Record<string, unknown>]>) {
-        expect(Object.keys(payload).sort()).toEqual(['reason', 'stage']);
-        expect(payload.stage).toBe('upstream-response');
-      }
+      expect(logMock.warn.mock.calls).toEqual([
+        ['provider upstream failure', { stage: 'upstream-response', reason: 'ZHIPU_QUOTA_1113' }],
+        ['provider upstream failure', { stage: 'upstream-response', reason: 'RATE_LIMITED' }],
+      ]);
     } finally {
+      upstreamRequest.mockReset();
       await proxy.dispose();
       server.closeAllConnections?.();
       await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
