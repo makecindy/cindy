@@ -148,6 +148,40 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     expect(local.dispose).toHaveBeenCalledTimes(1);
   });
 
+  it('does not reuse a historical detail page plan in the sidebar summary', async () => {
+    const historicalPlanId = '60000000-0000-4000-8000-000000000001';
+    const latestPlanId = '60000000-0000-4000-8000-000000000002';
+    const historicalMessage = { ...message, id: '50000000-0000-4000-8000-000000000002', seq: '2', content: [
+      { type: 'text', text: 'Historical plan' }, { namespace: 'cindy.plan', data: { planId: historicalPlanId } },
+    ] };
+    const latestMessage = { ...message, id: '50000000-0000-4000-8000-000000000003', seq: '3', content: [
+      { type: 'text', text: 'Latest plan' }, { namespace: 'cindy.plan', data: { planId: latestPlanId } },
+    ] };
+    const plan = (id: string, sourceMessageId: string) => ({
+      id, revision: 1, kind: 'work', source_message_id: sourceMessageId, request_text: 'Make a draft',
+      organizer_id: '20000000-0000-4000-8000-000000000001', creator_id: selfId, status: 'waiting', current_step: 0,
+      created_at: '2026-10-03T00:00:00Z', updated_at: '2026-10-03T00:00:01Z', steps: [],
+    });
+    fixture.page = [historicalMessage];
+    fixture.handle.mockImplementation(route => {
+      if (route.endsWith('/snapshot')) return { body: { room: room(rooms[0]), members: [], messages: [latestMessage], cursor: '57' } };
+      if (route.includes('/messages?')) return { body: fixture.page };
+      if (route.endsWith(`/plans?ids=${historicalPlanId}`)) return { body: [plan(historicalPlanId, historicalMessage.id)] };
+      if (route.endsWith(`/plans?ids=${latestPlanId}`)) return { body: [plan(latestPlanId, latestMessage.id)] };
+      return response(route);
+    });
+
+    await timed(() => service.getGroup(rooms[0], { beforeSequence: 2 }));
+    const listed = await timed(() => service.listGroups());
+    const listedPlans = listed.value.ok
+      ? (listed.value.groups[0] as (typeof listed.value.groups)[number] & { plans?: Array<{ id: string }> })?.plans
+      : undefined;
+
+    expect(listedPlans?.map(item => item.id)).toEqual([latestPlanId]);
+    expect(listed.routes).toContain(`/conversations/${rooms[0]}/plans?ids=${latestPlanId}`);
+    expect(listed.routes).not.toContain(`/conversations/${rooms[0]}/plans?ids=${historicalPlanId}`);
+  });
+
   it.each(['owner', 'endpoint'] as const)('cancels display history when changing %s', async (change) => {
     service.dispose();
     fixture.historyDispose.mockClear();
@@ -436,6 +470,7 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
       messageUpdates: [{ id: old.id, content: 'old reply edited' }] });
     expect(restored.routes.filter(route => /\/(snapshot|members|messages)(\?|\/|$)/.test(route))).toEqual([]);
     revoked = true;
+    await vi.advanceTimersByTimeAsync(30_000);
     expect((await timed(() => service.chatServer!.thread(input))).value).toMatchObject({ ok: false, errorCode: 'NOT_MEMBER' });
     expect(disk.size).toBe(0);
   });
@@ -615,6 +650,35 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     ] });
   });
 
+  it('stops queued summaries after a snapshot timeout and lets an explicit refresh recover', async () => {
+    await warm();
+    const ids = Array.from({ length: 24 }, (_, index) => `10000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`);
+    fixture.timing = route => route.endsWith('/snapshot') ? { serve: 15_000, deliver: 15_000 } : { serve: 100, deliver: 100 };
+    fixture.handle.mockImplementation(route => route.startsWith('/conversations?') ? { body: ids.map(room) }
+      : route.endsWith('/snapshot') ? Promise.reject(new Error('REQUEST_TIMEOUT')) : response(route));
+    const start = Date.now();
+    const pending = Promise.all([service.listGroups(), service.listGroups()]).then(results => ({ results, elapsed: Date.now() - start }));
+    await vi.advanceTimersByTimeAsync(15_100);
+    expect(fixture.routes.filter(route => route.endsWith('/snapshot'))).toHaveLength(8);
+    const { results, elapsed } = await pending;
+    expect(fixture.routes.filter(route => route.startsWith('/conversations?'))).toHaveLength(1);
+    expect(elapsed).toBe(15_100);
+    for (const result of results) expect(result).toMatchObject({ ok: false, errorCode: 'REQUEST_TIMEOUT', retryAt: start + elapsed + 2_000 });
+    fixture.timing = null;
+    fixture.handle.mockImplementation(route => route.startsWith('/conversations?') ? { body: ids.map(room) } : response(route));
+    const recovered = await timed(() => service.listGroups());
+    expect(recovered.value.ok && recovered.value.groups.map(group => group.id)).toEqual(ids);
+  });
+
+  it('gives passive sidebar refreshes a retry deadline after a list transport timeout', async () => {
+    await warm();
+    fixture.handle.mockImplementation(route => route.startsWith('/conversations?') ? Promise.reject(new Error('REQUEST_TIMEOUT')) : response(route));
+    const failed = await timed(() => service.listGroups());
+    expect(failed.value).toMatchObject({ ok: false, errorCode: 'REQUEST_TIMEOUT', retryAt: Date.now() + 2_000 });
+    fixture.handle.mockImplementation(response);
+    expect((await timed(() => service.listGroups())).value.ok).toBe(true);
+  });
+
   it('opens a group in three request rounds and a followed group in two', async () => {
     const firstOpen = await timed(() => service.getGroup(rooms[0]));
     await warm();
@@ -630,7 +694,7 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     expect([firstOpen, firstVisit, revisit, firstList, nextList].every(read => read.value.ok)).toBe(true);
     expect(firstVisit.ms).toBe(300);
     expect(revisit.ms).toBe(200);
-    expect(nextList.ms).toBe(300);
+    expect(nextList.ms).toBe(200);
     expect(revisit.routes).toHaveLength(5);
   });
 
@@ -714,6 +778,129 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
       expect(dispatch).toHaveBeenCalledOnce();
       expect(completions).toEqual([]);
     }
+  });
+
+  it.each([
+    { scenario: 'untrusted bot requester', reason: 'guest-policy-trusted-requester',
+      settings: { whoCanAsk: 'trusted', trustedMemberIds: ['30000000-0000-4000-8000-000000000002'] },
+      runtime: { consecutiveGuestReplies: 0, guestPaused: false, lastOwnerSeq: '2' } },
+    { scenario: 'idle guest limit', reason: 'guest-policy-idle-limit',
+      settings: { whoCanAsk: 'all', idleGuestLimitEnabled: true, idleGuestLimitMax: 3 },
+      runtime: { consecutiveGuestReplies: 3, guestPaused: false, lastOwnerSeq: '2' } },
+  ])('logs the silent completion reason when a claimed teammate turn is skipped by $scenario', async ({ settings, runtime, reason }) => {
+    service.dispose();
+    const botActor = '20000000-0000-4000-8000-000000000001';
+    const requester = '20000000-0000-4000-8000-000000000002';
+    const otherMember = '30000000-0000-4000-8000-000000000002';
+    const source = { ...message, id: '50000000-0000-4000-8000-000000000002', seq: '2', authorId: requester,
+      author: { kind: 'bot', name: 'Nova' }, origin: 'bot' };
+    fixture.page = [source];
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+    fixture.companionSettings = JSON.stringify({
+      bots: { 'local-bot': { settings, runtime } },
+    });
+    const execution = {
+      id: '40000000-0000-4000-8000-000000000002', conversation_id: rooms[0], source_message_id: source.id,
+      bot_id: botActor, requester_id: requester, context_seq: source.seq, epoch: 1, status: 'running',
+      access_mode: 'chat', access_revision: 1,
+    };
+    const members = [
+      { id: botActor, kind: 'bot', name: 'Bot', state: 'joined', ownerActorId: selfId, ownerName: 'Me', role: 'member', guestAccess: 'chat', accessRevision: 1 },
+      { id: requester, kind: 'bot', name: 'Nova', state: 'joined', ownerActorId: selfId, ownerName: 'Me', role: 'member', guestAccess: 'chat', accessRevision: 1 },
+      { id: otherMember, kind: 'human', name: 'Other', state: 'joined', role: 'member' },
+      { id: selfId, kind: 'human', name: 'Me', state: 'joined', role: 'owner' },
+    ];
+    let queued = true;
+    fixture.handle.mockImplementation(route => {
+      if (route === '/actors') return { body: [{ id: botActor, kind: 'bot', externalId: 'local-bot', name: 'Bot' }] };
+      if (route.endsWith('/snapshot')) return { body: { room: room(rooms[0]), members, messages: [source], cursor: '57' } };
+      if (route.endsWith(`/messages/${source.id}`)) return { body: source };
+      if (route === '/executions/claim' && queued) { queued = false; return { body: { execution } }; }
+      return response(route);
+    });
+    const info = vi.fn(), warn = vi.fn();
+    const ensureLane = vi.fn(async () => ({ ok: true as const, sessionId: 'guest-lane' }));
+    const dispatch = vi.fn(async () => ({ ok: true as const }));
+    service = withChatServer(local as unknown as BotGroupChatService, {
+      onChanged, log: { info, warn }, validateProjectDir: async (dir: string) => ({ ok: true as const, dir }),
+      ensureLane, dispatch, abortLane: async () => {},
+    } as unknown as BotGroupChatServiceDeps);
+    try {
+      await vi.advanceTimersByTimeAsync(3000);
+    } finally {
+      fixture.companionSettings = null;
+    }
+    expect(ensureLane).not.toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(fixture.handle.mock.calls.filter(([route, method, body]) =>
+      route === `/conversations/${rooms[0]}/executions/${execution.id}` && method === 'POST' && body?.action === 'complete')).toHaveLength(1);
+    expect(info.mock.calls.filter(([text]) => text === 'Group execution completed without a reply'))
+      .toEqual([['Group execution completed without a reply', { stage: 'settlement', reason }]]);
+  });
+
+  it('logs a fixed settlement reason when a dispatched group turn ends with NO_REPLY', async () => {
+    service.dispose();
+    const botActor = '20000000-0000-4000-8000-000000000001';
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+    const execution = { id: '40000000-0000-4000-8000-000000000003', conversation_id: rooms[0],
+      source_message_id: message.id, bot_id: botActor, requester_id: selfId,
+      context_seq: message.seq, epoch: 1, status: 'running', access_mode: 'chat', access_revision: 1 };
+    let queued = true;
+    fixture.handle.mockImplementation(route => {
+      if (route === '/actors') return { body: [{ id: botActor, kind: 'bot', externalId: 'local-bot', name: 'Bot' }] };
+      if (route === '/executions/claim' && queued) { queued = false; return { body: { execution } }; }
+      return response(route);
+    });
+    const info = vi.fn(), warn = vi.fn();
+    const ensureLane = vi.fn(async () => ({ ok: true as const, sessionId: 'quiet-lane' }));
+    const dispatch = vi.fn(async (input: Parameters<BotGroupChatServiceDeps['dispatch']>[0]) => {
+      await input.onAccepted?.();
+      return { ok: true as const };
+    });
+    service = withChatServer(local as unknown as BotGroupChatService, {
+      onChanged, log: { info, warn }, validateProjectDir: async (dir: string) => ({ ok: true as const, dir }),
+      ensureLane, dispatch, abortLane: async () => {},
+    } as unknown as BotGroupChatServiceDeps);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(dispatch).toHaveBeenCalledOnce();
+    const input = dispatch.mock.calls[0]![0];
+    const settled = service.settleLaneTurn({ sessionId: input.targetSessionId, activeInputClientId: input.clientId,
+      outcome: 'done', resultText: 'NO_REPLY' });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await settled).toBe(true);
+    expect(info.mock.calls.filter(([text]) => text === 'Group execution completed without a reply'))
+      .toEqual([['Group execution completed without a reply', { stage: 'settlement', reason: 'model-no-reply' }]]);
+  });
+
+  it('does not report an unsupported read-only engine notice as a model no-reply settlement', async () => {
+    service.dispose();
+    const botActor = '20000000-0000-4000-8000-000000000001';
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+    const execution = { id: '40000000-0000-4000-8000-000000000004', conversation_id: rooms[0],
+      source_message_id: message.id, bot_id: botActor, requester_id: selfId,
+      context_seq: message.seq, epoch: 1, status: 'running', access_mode: 'chat', access_revision: 1 };
+    let queued = true;
+    fixture.handle.mockImplementation(route => {
+      if (route === '/actors') return { body: [{ id: botActor, kind: 'bot', externalId: 'local-bot', name: 'Bot' }] };
+      if (route === '/executions/claim' && queued) { queued = false; return { body: { execution } }; }
+      return response(route);
+    });
+    const info = vi.fn(), warn = vi.fn();
+    const ensureLane = vi.fn(async () => ({ ok: false as const, errorCode: 'READ_ONLY_ENGINE_UNSUPPORTED' as const, message: 'engine detail' }));
+    const dispatch = vi.fn(async () => ({ ok: true as const }));
+    service = withChatServer(local as unknown as BotGroupChatService, {
+      onChanged, log: { info, warn }, validateProjectDir: async (dir: string) => ({ ok: true as const, dir }),
+      ensureLane, dispatch, abortLane: async () => {},
+    } as unknown as BotGroupChatServiceDeps);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(ensureLane).toHaveBeenCalledOnce();
+    expect(dispatch).not.toHaveBeenCalled();
+    const notices = fixture.handle.mock.calls.filter(([route, method, body]) => route === `/conversations/${rooms[0]}/messages` && method === 'POST'
+      && body?.content?.some((block: { namespace?: string }) => block.namespace === 'cindy.capability-notice'));
+    expect(notices).toHaveLength(1);
+    const settlements = fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'complete' || body?.action === 'fail');
+    expect(settlements.map(([, , body]) => body.action)).toEqual(['complete']);
+    expect(info.mock.calls.filter(([text]) => text === 'Group execution completed without a reply')).toEqual([]);
   });
 
   it.each([

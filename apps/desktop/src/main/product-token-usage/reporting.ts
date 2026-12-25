@@ -28,7 +28,7 @@ import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFil
 import { createLogger } from '../logger.js';
 import { normalizeHarness } from './dimensions.js';
 import {
-  inferPublicModelFamily,
+  publicModelFamily,
   publicModel,
   readLedger,
   resolveModelFamily,
@@ -165,7 +165,7 @@ export function prepareTokenReporting() {
 function encodeChoiceEntry(model: string, harness: string, modelFamily?: ModelFamily) {
   const base = harness === 'unknown' ? model : `h:${harness}:${model}`;
   return modelFamily && modelFamily !== 'other' && modelFamily !== 'unknown' &&
-    (model === 'other' || model === 'byok' || modelFamily !== inferPublicModelFamily(model))
+    (model === 'other' || model === 'byok' || modelFamily !== publicModelFamily(model))
     ? `${base}:f:${modelFamily}`
     : base;
 }

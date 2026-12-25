@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import { ownerScopedPath } from '../dataOwnerPath.js';
 import { recoverWorkspaceMovesAtStartup, type WorkspaceMaintenanceStartupCheck } from '../workspace-migration/service.js';
 import { repairImportedSessionTitlesAtStartup } from '../session-import/titleRepair.js';
+import { reconcileStaleAsyncAskUserRowsAtStartup } from './staleAsyncAskUserReconcile.js';
 
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
@@ -137,6 +138,10 @@ export async function openOwnerDatabase(
     if (vec.loaded) installDeletedTaskVectorCleanup(db);
     ensureCjkFtsTempTriggersInstalled(db);
     installHistorySessionWriteCounters(db);
+    if (writerLease) {
+      assertAdmission?.();
+      reconcileStaleAsyncAskUserRowsAtStartup(db);
+    }
     writerLease?.release();
     writerLease = null;
     repairImportedSessionTitlesAtStartup(db);

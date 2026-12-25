@@ -6,12 +6,18 @@ import {
   type StructuredDiagnosticEventInput,
   type StructuredDiagnosticMeta,
 } from '@cindy/maker-shared/diagnostic-events';
+import type { PeerPlaybackStage } from '@/device-link/peerPlaybackStart';
 import type { RuntimeHealthSignal } from './jsStallWatchdog';
 import type { LaunchJsCrashRecord, NativeCrashReason, NativeCrashRecord } from './nativeCrashDiagnostics';
 import type { HeapContext, JsStallContext } from './runtimePressure';
-import { isSyncErrorCode } from './syncErrorCode';
+import { isSyncErrorCode, isTransportRefusalCode } from './syncErrorCode';
 import { crashEvidence, safeCrashClass, safeCrashId, safeCrashScene, safeProcessEvidence } from './androidCrashEvidence';
-import { JS_ERROR_NAMES } from './diagnosticEvents';
+import {
+  JS_ERROR_NAMES,
+  safeJsErrorBundleSource,
+  safeJsErrorComponent,
+  safeJsErrorReason,
+} from './diagnosticEvents';
 
 export type StructuredDiagnosticSink = (input: StructuredDiagnosticEventInput) => boolean | void;
 
@@ -49,20 +55,50 @@ function compactMeta(entries: Record<string, string | number | boolean | null | 
 
 export type StructuredJsErrorKind = 'render' | 'uncaught';
 
+function formatJsErrorFrameStack(
+  fields: {
+    line1?: unknown;
+    column1?: unknown;
+    line2?: unknown;
+    column2?: unknown;
+    line3?: unknown;
+    column3?: unknown;
+  },
+): string | undefined {
+  const frames: string[] = [];
+  const pairs: readonly [unknown, unknown][] = [
+    [fields.line1, fields.column1],
+    [fields.line2, fields.column2],
+    [fields.line3, fields.column3],
+  ];
+  for (let index = 0; index < pairs.length; index += 1) {
+    const line = boundedCount(pairs[index]![0]);
+    const column = boundedCount(pairs[index]![1]);
+    if (line === undefined || column === undefined) continue;
+    frames.push(`#${index + 1} ${line}:${column}`);
+  }
+  return frames.length > 0 ? frames.join('\n') : undefined;
+}
+
 export function buildJsErrorDiagnostic(
   kind: StructuredJsErrorKind,
   fields: Readonly<Record<string, number | string>>,
 ): StructuredDiagnosticEventInput {
   const name = JS_ERROR_NAMES.find((value) => value === fields.name) ?? 'other';
+  const stack = formatJsErrorFrameStack(fields);
   return {
     level: 'error',
     category: kind === 'render' ? 'react-error' : 'runtime-error',
     code: kind === 'render' ? 'JS_RENDER_ERROR' : 'JS_UNCAUGHT_ERROR',
     message: kind === 'render' ? 'render error' : 'uncaught error',
+    ...(stack ? { stack } : {}),
     meta: compactMeta({
       errorName: name,
       line: boundedCount(fields.line1),
       column: boundedCount(fields.column1),
+      component: safeJsErrorComponent(fields.component),
+      reason: safeJsErrorReason(fields.reason),
+      source: safeJsErrorBundleSource(fields.source),
       fatal: kind === 'uncaught',
       handled: kind === 'render',
     }),
@@ -86,16 +122,35 @@ const NATIVE_CRASH_CODE_BY_REASON: Record<NativeCrashReason, string> = {
   signaled: 'NATIVE_SIGNALED',
 };
 
+function formatNativeCrashStage(
+  record: Pick<NativeCrashRecord, 'reason' | 'status'>,
+  anr: string | undefined,
+  resource: string | undefined,
+  processClass: string | undefined,
+): string | undefined {
+  if (anr) return anr;
+  const signal = record.reason === 'signaled'
+    ? record.status === 11 ? 'SIGSEGV' : record.status === 9 ? 'SIGKILL' : undefined
+    : undefined;
+  const processTag = processClass ? `process=${processClass}` : undefined;
+  if (signal && processTag) return `${signal}|${processTag}`;
+  return signal ?? processTag ?? resource;
+}
+
+export function isResolvedNativeTraceEvidence(record: NativeCrashRecord): boolean {
+  const { anr } = safeProcessEvidence(record);
+  const evidence = crashEvidence(record.reason, record.detailTrace, anr, record.status);
+  return evidence.kind !== 'unavailable' &&
+    evidence.kind !== 'native_trace_missing';
+}
+
 export function buildNativeCrashDiagnostic(
   record: NativeCrashRecord,
   now?: number,
 ): StructuredDiagnosticEventInput {
   const scene = safeCrashScene(record.scene);
-  const { origin, work, anr, summaryMs, resource } = safeProcessEvidence(record);
+  const { origin, work, anr, summaryMs, resource, processClass } = safeProcessEvidence(record);
   const evidence = crashEvidence(record.reason, record.detailTrace, anr, record.status);
-  const signal = record.reason === 'signaled'
-    ? record.status === 11 ? 'SIGSEGV' : record.status === 9 ? 'SIGKILL' : undefined
-    : undefined;
   const enhanced = origin || summaryMs || work || anr;
   return {
     route: null,
@@ -114,7 +169,7 @@ export function buildNativeCrashDiagnostic(
       action: scene,
       component: enhanced ? `${origin ?? 'unknown'}|summary=${summaryMs ?? 'u'}` : undefined,
       phase: work,
-      stage: anr ?? signal ?? resource,
+      stage: formatNativeCrashStage(record, anr, resource, processClass),
       errorName: safeCrashClass(record.exceptionClass),
       sizeBucket: record.pssBucket,
       source: record.source,
@@ -125,22 +180,68 @@ export function buildNativeCrashDiagnostic(
   };
 }
 
+export function buildNativeCrashTraceBackfillDiagnostic(
+  record: NativeCrashRecord,
+): StructuredDiagnosticEventInput | null {
+  const exitId = safeCrashId(record.id);
+  if (!exitId) return null;
+  const { origin, work, anr, summaryMs, resource, processClass } = safeProcessEvidence(record);
+  const evidence = crashEvidence(record.reason, record.detailTrace, anr, record.status);
+  if (
+    evidence.kind === 'unavailable' ||
+    evidence.kind === 'native_trace_missing'
+  ) {
+    return null;
+  }
+  const enhanced = origin || summaryMs || work || anr;
+  return {
+    route: null,
+    stack: evidence.stack,
+    ts: record.timestampMs,
+    level: 'info',
+    category: 'runtime-error',
+    code: 'NATIVE_EXIT_TRACE',
+    message: 'android process exit trace',
+    meta: compactMeta({
+      reason: record.reason,
+      status: boundedCount(record.status),
+      foreground: record.foreground,
+      code: exitId,
+      kind: evidence.kind,
+      stage: formatNativeCrashStage(record, anr, resource, processClass),
+      component: enhanced ? `${origin ?? 'unknown'}|summary=${summaryMs ?? 'u'}` : undefined,
+    }),
+  };
+}
+
 export function buildLaunchJsCrashDiagnostic(
   record: LaunchJsCrashRecord,
   now?: number,
 ): StructuredDiagnosticEventInput {
   const name = JS_ERROR_NAMES.find((value) => value === record.name) ?? 'other';
+  const stack = formatJsErrorFrameStack(record);
+  const stage = record.stage === 'runtime' ? 'runtime' : 'launch';
+  const isLaunch = stage === 'launch';
   return {
+    route: null,
     ts: record.timestampMs,
     level: 'error',
     category: record.kind === 'render' ? 'react-error' : 'runtime-error',
-    code: record.kind === 'render' ? 'JS_LAUNCH_RENDER_ERROR' : 'JS_LAUNCH_UNCAUGHT_ERROR',
-    message: record.kind === 'render' ? 'launch render error' : 'launch uncaught error',
+    code: record.kind === 'render'
+      ? (isLaunch ? 'JS_LAUNCH_RENDER_ERROR' : 'JS_RENDER_ERROR')
+      : (isLaunch ? 'JS_LAUNCH_UNCAUGHT_ERROR' : 'JS_UNCAUGHT_ERROR'),
+    message: record.kind === 'render'
+      ? (isLaunch ? 'launch render error' : 'render error')
+      : (isLaunch ? 'launch uncaught error' : 'uncaught error'),
+    ...(stack ? { stack } : {}),
     meta: compactMeta({
       errorName: name,
       line: boundedCount(record.line1),
       column: boundedCount(record.column1),
-      stage: 'launch',
+      component: safeJsErrorComponent(record.component),
+      reason: safeJsErrorReason(record.reason),
+      source: safeJsErrorBundleSource(record.source),
+      stage,
       fatal: true,
       handled: false,
       elapsedMs: now !== undefined ? boundedCount(Math.max(0, now - record.timestampMs)) : undefined,
@@ -171,10 +272,11 @@ export function buildSyncFailureDiagnostic(input: SyncFailureDiagnosticInput): S
     ? input.errorCode
     : 'SYNC_FAILED';
   if (EXPECTED_SYNC_STATES.has(mobileCode)) return null;
+  const sharedCode = isTransportRefusalCode(mobileCode) ? 'CHANNEL_NOT_ALLOWED' : mobileCode.replace(/^SYNC_/, '');
   return {
     level: 'warn',
     category: 'sync-error',
-    code: classifySyncErrorCode(undefined, mobileCode.replace(/^SYNC_/, '')),
+    code: classifySyncErrorCode(undefined, sharedCode),
     message: 'sync phase failed',
     meta: compactMeta({
       source: 'recovery',
@@ -373,7 +475,7 @@ const HEALTH_MEASUREMENTS = [
   'durationMs', 'connectMs', 'subscribeMs', 'contentMs', 'foregroundElapsedMs', 'stallCount', 'previousItemCount',
   'heapMiBTotal', 'heapGrowthMiBTotal', 'heapSizeMiBTotal', 'externalMiBTotal', 'gcCount', 'messageCacheMiBTotal',
   'evictedCount', 'historyMessageCount', 'historyConsumerCount', 'detachedCount', 'storeSubscriberCount',
-  'mountedWebViewCount', 'openedTaskCount',
+  'mountedWebViewCount', 'openedTaskCount', 'storeRebuildMs', 'storeNotifyMs', 'homeBuildMs',
 ];
 
 function healthMeasurements(fields: Record<string, unknown>): Record<string, number | undefined> {
@@ -412,8 +514,14 @@ type MobileHealthSignal = (RuntimeHealthSignal & JsStallContext)
   | {
     code: 'MOBILE_VOICE_CALL_DROPPED' | 'MOBILE_VOICE_INPUT_FAILED' | 'MOBILE_VOICE_RESULT_LOST';
     action: string; phase: string; durationMs: number;
+    engine?: string; retryCount?: number; capturedAudioMs?: number;
   }
-  | { code: 'MOBILE_LINK_TIMEOUT' | 'MOBILE_VIDEO_START_SLOW'; durationMs: number };
+  | { code: 'MOBILE_LINK_TIMEOUT'; durationMs: number }
+  | {
+    code: 'MOBILE_VIDEO_START_SLOW'; durationMs: number;
+    action: 'frame' | 'no_frame';
+    phase: PeerPlaybackStage;
+  };
 
 const HEALTH_EVENTS: Record<MobileHealthSignal['code'], { category: 'runtime-error' | 'sync-error'; message: string }> = {
   JS_STALL_BURST: { category: 'runtime-error', message: 'foreground runtime pressure' },
@@ -434,6 +542,16 @@ function healthLabel(value: unknown): string | undefined {
   return typeof value === 'string' && /^[a-z][a-z0-9_-]{0,63}$/.test(value) ? value : 'other';
 }
 
+function voiceEngine(kind: unknown): string | undefined {
+  switch (kind) {
+    case undefined: return undefined;
+    case 'litellm-volcengine-sauc-asr': return 'volcengine';
+    case 'litellm-qwen3-asr-flash-realtime': return 'qwen';
+    case 'litellm-gpt-realtime-whisper': return 'whisper';
+    default: return 'unknown';
+  }
+}
+
 const healthThrottle = new Map<string, number>();
 
 export function resetMobileHealthThrottle(): void {
@@ -446,6 +564,11 @@ export function recordMobileHealth(signal: MobileHealthSignal, now = Date.now())
   if (last !== undefined && now >= last && now - last < 60_000) return false;
   const accepted = emit(() => {
     const fields: Record<string, unknown> = { ...signal };
+    if (signal.code === 'JS_STALL_BURST' && signal.storeNotifyMs !== undefined) {
+      delete fields.heapSizeMiBTotal;
+      delete fields.externalMiBTotal;
+      delete fields.gcCount;
+    }
     return {
       level: 'warn',
       ...HEALTH_EVENTS[code],
@@ -454,6 +577,11 @@ export function recordMobileHealth(signal: MobileHealthSignal, now = Date.now())
         appState: code.startsWith('MOBILE_VOICE_') ? undefined : 'active',
         action: healthLabel(fields.action),
         phase: healthLabel(fields.phase),
+        ...(code === 'MOBILE_VOICE_INPUT_FAILED' || code === 'MOBILE_VOICE_RESULT_LOST' ? {
+          engine: voiceEngine(fields.engine),
+          retryCount: boundedCount(fields.retryCount),
+          capturedAudioMs: boundedCount(fields.capturedAudioMs),
+        } : {}),
         ...healthMeasurements(fields),
       }),
     };

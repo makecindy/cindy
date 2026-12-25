@@ -1793,6 +1793,71 @@ describe('groupMobileMarkdownSelectableBlocks', () => {
     }))] });
   });
 
+  it('keeps a short styled Android quote together when the message also contains complex blocks', () => {
+    const groups = compactGroups(`${spacedQuote}\n\n独立尾文\n\n\`\`\`js\nconst a = 1;\n\`\`\``);
+    expect(groups.map(group => group.type)).toEqual(['text_run', 'single']);
+    const first = groups[0];
+    if (first.type !== 'text_run') throw new Error('expected selectable text');
+    expect(first.blocks).toHaveLength(2);
+    expect(first.blocks[0]?.inlines.map(inline => 'text' in inline ? inline.text : '').join('')).toBe(quoteWords.join(' '));
+  });
+
+  it('keeps a short styled Android quote together when it directly borders a code block', () => {
+    const groups = compactGroups(`${spacedQuote}\n\n\`\`\`js\nconst a = 1;\n\`\`\``);
+    expect(groups.map(group => group.type)).toEqual(['text_run', 'single']);
+    const first = groups[0];
+    if (first.type !== 'text_run') throw new Error('expected selectable text');
+    expect(first.blocks).toHaveLength(1);
+    expect(first.blocks[0]?.type).toBe('blockquote');
+    expect(first.blocks[0]?.inlines.map(inline => 'text' in inline ? inline.text : '').join('')).toBe(quoteWords.join(' '));
+  });
+
+  it('keeps a short multi-line styled Android quote in the same selectable container', () => {
+    const quotedWords = quoteWords.map(word => `**${word}**`);
+    const groups = compactGroups([
+      `> ${quotedWords.slice(0, 6).join(' ')}`,
+      `> ${quotedWords.slice(6).join(' ')}`,
+      '',
+      '独立尾文',
+    ].join('\n'));
+    expect(groups).toHaveLength(1);
+    const first = groups[0];
+    if (first.type !== 'text_run') throw new Error('expected selectable text');
+    expect(first.blocks[0]?.inlines.map(inline => 'text' in inline ? inline.text : '').join('')).toBe(
+      `${quoteWords.slice(0, 6).join(' ')}\n${quoteWords.slice(6).join(' ')}`,
+    );
+  });
+
+  it('keeps a short styled Android quote with an adjacent heading and list in the same selectable container', () => {
+    const groups = compactGroups(`## 标题\n\n- 列表项\n\n${spacedQuote}\n\n独立尾文`);
+    expect(groups).toHaveLength(1);
+    const first = groups[0];
+    if (first.type !== 'text_run') throw new Error('expected selectable text');
+    expect(first.blocks.map(block => block.type)).toEqual(['heading', 'list_item', 'blockquote', 'paragraph']);
+  });
+
+  it('keeps a short styled Android quote together when it borders a fallback image chip', () => {
+    const groups = compactGroups(`${spacedQuote}\n\n图 ![图](shot.png) 说明`);
+    expect(groups).toHaveLength(1);
+    const first = groups[0];
+    if (first.type !== 'text_run') throw new Error('expected selectable text');
+    expect(first.blocks.map(block => block.type)).toEqual(['blockquote', 'paragraph']);
+    expect(first.blocks[0]?.inlines.map(inline => 'text' in inline ? inline.text : '').join('')).toBe(quoteWords.join(' '));
+  });
+
+  it('keeps a short styled Android quote in one selectable block when the adjacent reply text is long', () => {
+    const groups = compactGroups(`${spacedQuote}\n\n${'长'.repeat(260)}`);
+    expect(groups.length).toBeGreaterThan(1);
+    const quoteGroups = groups.filter(group => group.type === 'text_run'
+      && group.blocks.some(block => block.type === 'blockquote'));
+    expect(quoteGroups).toHaveLength(1);
+    const quoteGroup = quoteGroups[0];
+    if (quoteGroup.type !== 'text_run') throw new Error('expected selectable text');
+    const quoteBlocks = quoteGroup.blocks.filter(block => block.type === 'blockquote');
+    expect(quoteBlocks).toHaveLength(1);
+    expect(quoteBlocks[0]?.inlines.map(inline => 'text' in inline ? inline.text : '').join('')).toBe(quoteWords.join(' '));
+  });
+
   it('keeps ordinary grouping and large or complex quoted replies bounded', () => {
     const body = ['> 引用', ...numberedParagraphs].join('\n\n');
     expect(compactGroups(body, { ...compactQuoteOptions, keepCompactQuotedTextTogether: false }).length).toBeGreaterThan(1);

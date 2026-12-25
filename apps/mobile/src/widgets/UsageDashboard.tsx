@@ -2,7 +2,11 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { ChevronLeft, ChevronRight } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
-import type { MobileUsageWidgetRoute as Route, MobileUsageWidgetSnapshot as Snapshot } from '@cindy/maker-shared/device-link-contract';
+import type {
+  MobileUsageWidgetProviderBalance as ProviderBalance,
+  MobileUsageWidgetRoute as Route,
+  MobileUsageWidgetSnapshot as Snapshot,
+} from '@cindy/maker-shared/device-link-contract';
 import { buildAllComputersUsageView, type AllComputersUsageView } from './allComputersUsage';
 import { MainWindowOptionButton } from '@/components/MobilePrimitives';
 import { quotaOverviewSources, quotaTabs } from './usageQuota';
@@ -143,30 +147,77 @@ function TokenScope({ scope, name }: { scope: Snapshot['usage']['scope']; name?:
   </Text>;
 }
 
+const DRAWER_PAGE_SIZE = 4;
+
 export function DrawerUsage({ onOpen }: { onOpen(): void }) {
   const state = useAutomaticUsage();
   const snapshot = state?.kind === 'snapshot' ? state.snapshot : null;
   const { t, i18n } = useTranslation();
   const s = useThemedStyles(styles);
   const { colors } = useTheme();
-  const accounts = snapshot ? quotaOverviewSources(snapshot).filter(source => source.kind === 'subscription') : [];
+  const [allSubscriptions, setAllSubscriptions] = useState(false);
+  const [page, setPage] = useState(0);
+  const overviewAccounts = snapshot ? quotaOverviewSources(snapshot).filter(source => source.kind === 'subscription') : [];
+  const allAccounts = snapshot ? snapshot.sources.filter(source => source.kind === 'subscription') : [];
+  const showingAll = allSubscriptions && allAccounts.length > 0;
+  const accounts = showingAll ? allAccounts : overviewAccounts;
+  const pageCount = showingAll ? Math.max(1, Math.ceil(allAccounts.length / DRAWER_PAGE_SIZE)) : 1;
+  const currentPage = Math.min(page, pageCount - 1);
+  const preview = showingAll
+    ? allAccounts.slice(currentPage * DRAWER_PAGE_SIZE, (currentPage + 1) * DRAWER_PAGE_SIZE)
+    : accounts.slice(0, DRAWER_PAGE_SIZE);
   const activeScope = snapshot?.routing?.scopes.find(scope => scope.id === snapshot.routing?.defaultScope);
-  const preview = accounts.slice(0, 4);
   const day = snapshot?.usage.daily.at(-1);
   const staleNotice = useStaleNotice(snapshot);
   const opening = useOpeningMotion();
+  const chooseMode = (next: boolean, event: { stopPropagation?: () => void }) => {
+    event.stopPropagation?.();
+    if (next && allAccounts.length === 0) return;
+    setAllSubscriptions(next);
+    setPage(0);
+  };
+  const turnPage = (event: { stopPropagation?: () => void }) => {
+    event.stopPropagation?.();
+    setPage((currentPage + 1) % pageCount);
+  };
   return <Pressable accessibilityRole="button" onPress={onOpen} testID="home.chromeDrawer.usage"
     style={({ pressed }) => [s.drawer, pressed && { backgroundColor: colors.surfaceChip }]}>
     <View style={s.between}><Text style={s.section}>{t('devices.usageTitle')}</Text>
       <ChevronRight size={iconSize.md} color={colors.textSecondary} /></View>
-    {snapshot && preview.length > 0 ? <View style={s.compactPlans}>
-      <View style={s.between}><Text style={s.meta}>{activeScope?.id === 'routes' ? activeScope.label : t('devices.usagePlans')}</Text>
+    {snapshot && (accounts.length > 0 || allAccounts.length > 0) ? <View style={s.compactPlans}>
+      <View style={s.between}><Text style={s.meta}>{showingAll
+        ? t('devices.usageAllSubscriptions')
+        : activeScope?.id === 'routes' ? activeScope.label : t('devices.usagePlans')}</Text>
         <View style={s.legendItem}>
           {staleNotice && <Text style={s.stale} numberOfLines={1}>{staleNotice}</Text>}
-          {accounts.length > preview.length && <Text style={s.meta}>+{accounts.length - preview.length}</Text>}
+          {!showingAll && accounts.length > preview.length && <Text style={s.meta}>+{accounts.length - preview.length}</Text>}
         </View></View>
-      <UsageQuotaColumns sources={preview} strings={snapshot.strings} compact stale={!!staleNotice} palette="panel"
-        opening={opening} locale={snapshot.locale} />
+      <View style={s.modeRow}>
+        <Pressable accessibilityRole="tab" accessibilityState={{ selected: !showingAll }}
+          testID="home.chromeDrawer.usage.mode.summary" onPress={event => chooseMode(false, event)}
+          style={[s.modeOption, !showingAll && s.modeOptionActive]}>
+          <Text numberOfLines={1} style={[s.modeLabel, !showingAll && s.modeLabelActive]}>{t('devices.usageSummary')}</Text>
+        </Pressable>
+        <Pressable accessibilityRole="tab" accessibilityState={{ selected: showingAll, disabled: allAccounts.length === 0 }}
+          testID="home.chromeDrawer.usage.mode.all" onPress={event => chooseMode(!showingAll, event)}
+          style={[s.modeOption, showingAll && s.modeOptionActive]}>
+          <Text numberOfLines={1} style={[s.modeLabel, showingAll && s.modeLabelActive]}>{t('devices.usageAllSubscriptions')}</Text>
+        </Pressable>
+      </View>
+      {preview.length > 0 && <UsageQuotaColumns sources={preview} strings={snapshot.strings} compact stale={!!staleNotice} palette="panel"
+        opening={opening} locale={snapshot.locale} />}
+      {showingAll && pageCount > 1 && <View style={s.pagerRow}>
+        <Text style={s.meta} testID="home.chromeDrawer.usage.page">{currentPage + 1}/{pageCount}</Text>
+        <Pressable accessibilityRole="button" testID="home.chromeDrawer.usage.nextPage"
+          accessibilityLabel={t(currentPage + 1 >= pageCount ? 'devices.usagePageFirst' : 'devices.usagePageNext')}
+          accessibilityValue={{ text: t('devices.usagePageProgress', { page: currentPage + 1, count: pageCount }) }}
+          onPress={turnPage} style={s.pagerButton}>
+          <Text numberOfLines={1} style={s.pagerLabel}>
+            {t(currentPage + 1 >= pageCount ? 'devices.usagePageFirst' : 'devices.usagePageNext')}
+          </Text>
+          <ChevronRight size={iconSize.xs} color={colors.textSecondary} />
+        </Pressable>
+      </View>}
     </View> : null}
     {day && state?.kind === 'snapshot' ? <View style={preview.length > 0 ? s.usageDivider : undefined}>
       <View style={s.between}>
@@ -313,6 +364,22 @@ function QuotaBrowser({ snapshot, accounts, stale }: {
   </>;
 }
 
+function ProviderBalances({ rows }: {
+  rows?: (ProviderBalance & { deviceId?: string; deviceName?: string })[];
+}) {
+  const s = useThemedStyles(styles);
+  const { t, i18n } = useTranslation();
+  return <>{rows?.map(row => (
+    <View key={JSON.stringify([row.deviceId, row.providerId, row.currency])}>
+      <View style={s.between}>
+        <Text style={[s.meta, { flexShrink: 1 }]}>{row.deviceName ? `${row.name} · ${row.deviceName}` : row.name}</Text>
+        <Text style={s.meta}>{`${row.currency} ${row.totalBalance}`}</Text>
+      </View>
+      <Text style={s.meta}>{t('session.menu.usage.lastUpdated', { time: new Date(row.fetchedAtMs).toLocaleString(i18n.language) })}</Text>
+    </View>
+  ))}</>;
+}
+
 export function UsageDashboard({ snapshot, name }: { snapshot: Snapshot; name?: string }) {
   const { t, i18n } = useTranslation();
   const s = useThemedStyles(styles);
@@ -335,6 +402,7 @@ export function UsageDashboard({ snapshot, name }: { snapshot: Snapshot; name?: 
         <Text style={s.meta}>{source.value ?? source.label}</Text>
       </View>
     ))}
+    <ProviderBalances rows={snapshot.providerBalances} />
     {snapshot.updatedAtMs != null && <Text style={s.meta}>{t('session.menu.usage.lastUpdated', { time: new Date(snapshot.updatedAtMs).toLocaleString(i18n.language) })}</Text>}
   </View>;
 }
@@ -403,6 +471,7 @@ export function AllComputersUsageDashboard({
         <Text style={s.meta}>{item.source.value ?? item.source.label}</Text>
       </View>;
     })}
+    <ProviderBalances rows={view.providerBalances} />
     {view.latestUpdatedAtMs != null && (
       <Text style={s.meta}>{t('session.menu.usage.lastUpdated', { time: new Date(view.latestUpdatedAtMs).toLocaleString(i18n.language) })}</Text>
     )}
@@ -419,6 +488,14 @@ const styles = (c: ThemeColors) => StyleSheet.create({
   usageStrip: { flexDirection: 'row', alignItems: 'flex-end', gap: spacing.xl },
   spark: { flex: 1, paddingBottom: spacing.xs },
   compactPlans: { gap: spacing.sm },
+  modeRow: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', padding: 2, borderRadius: radius.pill, backgroundColor: c.surfaceChip },
+  modeOption: { minHeight: 32, paddingHorizontal: spacing.sm, paddingVertical: spacing.xs, borderRadius: radius.pill, justifyContent: 'center', flexShrink: 1 },
+  modeOptionActive: { backgroundColor: c.surfaceElevated },
+  modeLabel: { fontSize: typeScale.micro, lineHeight: lineHeight.micro, fontWeight: fontWeight.medium, color: c.textSecondary },
+  modeLabelActive: { color: c.textPrimary },
+  pagerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: spacing.sm },
+  pagerButton: { flexDirection: 'row', alignItems: 'center', gap: 2, minHeight: 36, paddingHorizontal: spacing.sm, borderRadius: radius.pill, backgroundColor: c.surfaceChip, flexShrink: 1 },
+  pagerLabel: { fontSize: typeScale.micro, lineHeight: lineHeight.micro, fontWeight: fontWeight.medium, color: c.textPrimary, flexShrink: 1 },
   usageDivider: { borderTopWidth: StyleSheet.hairlineWidth, borderColor: c.borderTranslucent, paddingTop: spacing.sm },
   deviceSection: { gap: spacing.md },
   deviceSectionDivider: { borderTopWidth: StyleSheet.hairlineWidth, borderColor: c.borderTranslucent, paddingTop: spacing.lg },

@@ -162,6 +162,22 @@ describe('manageAppModels customRoutes editing', () => {
     manageAppModels({ operation: 'customRoutes', change } as Parameters<typeof manageAppModels>[0], async () => {}, undefined, undefined, sources) as Promise<Record<string, any>>;
   const stored = () => readModelGroupsConfig().routes.filter((route) => !route.parent);
 
+  it('only adds hosted plugin routes with a usable local provider and a catalog model', async () => {
+    setup();
+    const sources = { refresh, pluginEngines: () => [{ ...engine, hostModelRouting: { protocols: ['openai-responses' as const] } }] };
+    const create = (id: string, agentDeviceId?: string) => call({
+      action: 'create', name: 'Hosted', candidates: [{ agent: 'acp', providerId: engine.providerId + '@' + id, model: 'gpt-5.4-mini', agentDeviceId }],
+    }, sources);
+    providers.push({ ...openai('custom:connected', 'Connected'), source: 'user' });
+    for (const id of ['custom:deleted', 'openai']) {
+      expect(await create(id)).toMatchObject({ ok: false, errorCode: 'MODEL_NOT_AVAILABLE' });
+    }
+    expect(await create('custom:connected', 'mac-2')).toMatchObject({ ok: false, errorCode: 'MODEL_NOT_AVAILABLE' });
+    expect(stored()).toHaveLength(0);
+    expect(await create('custom:connected')).toMatchObject({ created: true, route: { available: true } });
+    expect(broadcastChanged).toHaveBeenCalledTimes(1);
+  });
+
   it('creates a route with the settings defaults and rejects sources the settings page could not add', async () => {
     setup();
     const created = await call({ action: 'create', name: '  苦工  ', candidates: [{ agent: 'codex', providerId: 'openai', model: 'gpt-5.4-mini' }] });

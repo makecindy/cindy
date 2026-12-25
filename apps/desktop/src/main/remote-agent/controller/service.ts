@@ -1,4 +1,4 @@
-import { remoteReadShareIdentity, remoteRunResume, type RemoteRunReadCheckpoint } from './readRecovery';
+import { remoteReadShareIdentity, remoteRunResume, type RemoteRunEndedClaim, type RemoteRunReadCheckpoint } from './readRecovery';
 import type { SharedAccessTeardown } from './proxyHandle';
 import type { RemoteEventProjection } from './eventProjection';
 import { withoutScheduledModelDispatch } from './scheduledModelDispatch.js';
@@ -117,7 +117,7 @@ export interface DeviceAgentServiceDeps {
   backgroundCommandWork?(sessionId: string, reporterId: string, working: boolean): void;
   onRemotePluginEngineReset?(sessionId: string): void;
   onRemoteReadInterrupted?(sessionId: string, read: RemoteRunReadCheckpoint, projection: RemoteEventProjection): boolean;
-  onRemoteRunEnded?(sessionId: string, run: RemoteRunReadCheckpoint): boolean;
+  onRemoteRunEnded?(sessionId: string, run: RemoteRunReadCheckpoint): RemoteRunEndedClaim;
   onRemoteReadRestored?(sessionId: string, runId: string): void;
   listPluginEngineSkills?: (ctx: { workingDir?: string }) => Promise<readonly PluginEngineBriefingSkill[]>;
   logger: Logger;
@@ -882,7 +882,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           }
           return deps.onRemoteRunEnded?.(sessionId, {
             runId, cursor: 0, nativeId, target: runTarget, deviceId: input.deviceId, shareIdentity,
-          }) === true;
+          }) ?? false;
         },
         onReadRestored: (runId: string) => deps.onRemoteReadRestored?.(sessionId, runId),
       }),
@@ -964,7 +964,8 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           servers: new Map([[client.mcpName ?? 'client', { url: client.url, headers: { authorization: `Bearer ${client.token}` } }]]),
           dispose() {},
         };
-        const extra = await deps.prepareMcpBridge(deps.mcpProviders(), deps.logger, {
+        const providers = deps.mcpProviders();
+        const extra = await deps.prepareMcpBridge(providers, deps.logger, {
           agentKind: kind,
           sessionId: startOpts.sessionId,
           ...(startOpts.sessionInstanceId ? { sessionInstanceId: startOpts.sessionInstanceId } : {}),
@@ -977,8 +978,14 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           mcpCallerAttested: true,
           ...(input.agentKind === 'acp' ? { recordMcpToolResults: true } : {}),
         });
+        const customMcpServerNames = new Set(
+          providers
+            .filter(p => p.remoteCustomMcp === true && !['cindy', 'cindy_memory', 'cindy_group_history', 'cindy_project'].includes(p.name))
+            .map(p => p.name),
+        );
         return {
           servers: mcpTargets(extra),
+          ...(customMcpServerNames.size ? { customMcpServerNames } : {}),
           dispose: () => extra?.disposeSessionCtx?.(),
           closeSessionInstance: () => extra?.closeSessionInstance?.(),
           ...(extra?.takeMcpToolResult ? { takeMcpToolResult: extra.takeMcpToolResult } : {}),
@@ -1233,6 +1240,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       let changingModel = false;
       let renewing = false;
       let stopped = false;
+      let rescheduleRenewal: () => void = () => {};
       const clearLiveTarget = trackLiveSharedTaskTarget(sessionId, input.deviceId, target,
         () => !stopped && permissionCurrent() && Date.now() < Math.min(authorizedUntil, wallDeadline) && performance.now() < leaseDeadline);
       let awaitingTurnEnd = false;
@@ -1310,6 +1318,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
           { ...directTasks.get(taskKey)!, direct: true });
         armLeaseExpiry();
         nextRenewAt = staggeredRenewAt(directTasks.get(taskKey)!.renewAt);
+        rescheduleRenewal();
         if (permissionCurrent()) reusedHistory = false;
       };
       let grantTurn = Promise.resolve();
@@ -1339,7 +1348,10 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         authorizedUntil = Math.min(authorizedUntil, restored.authorizedUntil ?? authorizedUntil);
         leaseDeadline = Math.min(leaseDeadline, restored.leaseDeadline ?? leaseDeadline);
         wallDeadline = Math.min(wallDeadline, restored.wallDeadline ?? wallDeadline);
-        if (restored.renewAt !== undefined) nextRenewAt = Math.min(nextRenewAt, staggeredRenewAt(restored.renewAt));
+        if (restored.renewAt !== undefined) {
+          nextRenewAt = Math.min(nextRenewAt, staggeredRenewAt(restored.renewAt));
+          rescheduleRenewal();
+        }
         armLeaseExpiry();
       });
       const confirmExistingExecutor = async (isCurrent: () => boolean, force = false): Promise<void> => {
@@ -1407,15 +1419,28 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         return owner?.status === 'active' && (owner.hostDeviceOnline ?? owner.hostOnline);
       };
       let renewTimer: ReturnType<typeof setTimeout> | undefined;
+      let renewTimerAt = Number.POSITIVE_INFINITY;
+      const renewalWait = (delay?: number) => {
+        const remaining = nextRenewAt - Date.now();
+        return delay ?? (remaining > 0 ? Math.min(RENEWAL_TICK_MS, remaining) : 1_000);
+      };
       const scheduleRenewal = (delay?: number) => {
         if (stopped) return;
         if (renewTimer) clearTimeout(renewTimer);
-        const remaining = nextRenewAt - Date.now();
-        const wait = delay ?? (remaining > 0 ? Math.min(RENEWAL_TICK_MS, remaining) : 1_000);
+        const wait = Math.max(1, Math.ceil(renewalWait(delay)));
+        renewTimerAt = Date.now() + wait;
         renewTimer = setTimeout(() => {
+          renewTimer = undefined;
+          renewTimerAt = Number.POSITIVE_INFINITY;
           void renew().finally(() => scheduleRenewal());
-        }, Math.max(1, Math.ceil(wait)));
+        }, wait);
         renewTimer.unref?.();
+      };
+      rescheduleRenewal = () => {
+        if (stopped || !deps.renewSharedProviderLink) return;
+        const wait = Math.max(1, Math.ceil(renewalWait()));
+        if (renewTimer && renewTimerAt <= Date.now() + wait) return;
+        scheduleRenewal(wait);
       };
       const renew = async (): Promise<void> => {
         if (stopped || !grantRenewable || changingModel || renewing || Date.now() < nextRenewAt || !canRenew()) return;
@@ -1443,7 +1468,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       if (deps.renewSharedProviderLink) {
         const phase = statusBatch || openingDirectRoute?.standby
           ? Math.min(nextRenewAt - Date.now(), renewalPhaseMs)
-          : RENEWAL_TICK_MS;
+          : undefined;
         scheduleRenewal(phase);
       }
       if (handle.requiresModelSwitchRebuild) {
@@ -1526,7 +1551,11 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         clearLiveTarget();
         clearDirectIdentity();
         if (statusTimer) clearInterval(statusTimer);
-        if (renewTimer) clearTimeout(renewTimer);
+        if (renewTimer) {
+          clearTimeout(renewTimer);
+          renewTimer = undefined;
+          renewTimerAt = Number.POSITIVE_INFINITY;
+        }
         if (expiryTimer) clearTimeout(expiryTimer);
         if (statusBatch) statusBatch.close();
         else report(false);

@@ -1,0 +1,172 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import { buildSync } from 'esbuild';
+import sharp from 'sharp';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { composerImagePreviewUrl } from '../../../shared/composerImagePreview';
+import * as thumbnails from '../../device-link/chatThumbnail';
+import * as store from '../blobStore.desktop';
+import { registerCindyMediaProtocolHandler } from '../cindyMediaProtocol';
+import { createComposerPreviewRenderer } from '../composerPreviewClient';
+
+const h = vi.hoisted(() => ({ dir: '', handle: vi.fn(), touch: vi.fn() }));
+vi.mock('electron', () => ({ app: { getPath: () => h.dir }, protocol: { handle: h.handle } }));
+vi.mock('../ledger', () => ({ touchBlob: h.touch }));
+
+let handler: (request: Request) => Promise<Response>;
+
+beforeEach(() => {
+  h.dir = fs.mkdtempSync(path.join(os.tmpdir(), 'composer-preview-'));
+  vi.clearAllMocks();
+  registerCindyMediaProtocolHandler((input, options) => thumbnails.renderChatThumbnailSharp(input, options));
+  handler = h.handle.mock.calls[0][1];
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  fs.rmSync(h.dir, { recursive: true, force: true });
+});
+
+async function fixture(width = 960) {
+  const buffer = await sharp({
+    create: { width, height: width / 2, channels: 4, background: { r: 240, g: 80, b: 40, alpha: 0.5 } },
+  }).png().toBuffer();
+  const { url, hash } = await store.writeBlob({ buffer, mimeType: 'image/png' });
+  return { buffer, url, hash, preview: composerImagePreviewUrl(url) };
+}
+
+it('serves a bounded transparent composer preview and keeps the original bytes and identity', async () => {
+  const { url, hash, preview, buffer } = await fixture();
+  expect(store.parseBlobUrl(preview)).toBeNull();
+  const response = await handler(new Request(preview));
+  expect(response.status).toBe(200);
+  expect(response.headers.get('Content-Type')).toBe('image/webp');
+  expect(await sharp(Buffer.from(await response.arrayBuffer())).metadata()).toMatchObject({
+    width: 448, height: 224, hasAlpha: true,
+  });
+  expect(h.touch).toHaveBeenCalledWith(hash);
+  const original = await handler(new Request(url));
+  expect(original.headers.get('Content-Type')).toBe('image/png');
+  expect(Buffer.from(await original.arrayBuffer()).equals(buffer)).toBe(true);
+  expect((await handler(new Request(preview + '&extra=1'))).status).toBe(403);
+});
+
+it('leaves small images alone and keeps images viewable when resizing fails', async () => {
+  const render = vi.spyOn(thumbnails, 'renderChatThumbnailSharp').mockRejectedValue(new Error('decode'));
+  for (const width of [96, 960]) {
+    const { preview, buffer } = await fixture(width);
+    const response = await handler(new Request(preview));
+    expect(Buffer.from(await response.arrayBuffer()).equals(buffer)).toBe(true);
+    expect(render).toHaveBeenCalledTimes(width === 96 ? 0 : 1);
+  }
+});
+
+it('transfers full buffers to the bundled worker and routes concurrent results to the right request', async () => {
+  const entry = path.join(h.dir, 'composerPreviewWorker.js');
+  const paths = createRequire(import.meta.url).resolve.paths('sharp');
+  buildSync({
+    entryPoints: [fileURLToPath(new URL('../composerPreviewWorker.ts', import.meta.url))],
+    outfile: entry, bundle: true, platform: 'node', format: 'cjs', logLevel: 'silent',
+    external: ['sharp'], banner: { js: `module.paths.unshift(...${JSON.stringify(paths)})` },
+  });
+  const render = createComposerPreviewRenderer(entry);
+  const { buffer } = await fixture();
+  const inputs = [Uint8Array.from(buffer), Uint8Array.from(buffer)];
+  const results = inputs.map((bytes, index) =>
+    render(Buffer.from(bytes.buffer), { maxEdge: index ? 128 : 448, mimeType: 'image/png' }));
+  expect(inputs.map(input => input.byteLength)).toEqual([0, 0]);
+  const [first, second] = await Promise.all(results);
+  expect(await sharp(first!).metadata()).toMatchObject({ width: 448, height: 224, hasAlpha: true });
+  expect(await sharp(second!).metadata()).toMatchObject({ width: 128, height: 64, hasAlpha: true });
+});
+
+it('reopens the original if a worker exits after taking ownership of the input', async () => {
+  const entry = path.join(h.dir, 'exiting-worker.cjs');
+  fs.writeFileSync(entry, 'process.exit(1)');
+  registerCindyMediaProtocolHandler(createComposerPreviewRenderer(entry));
+  const handle = h.handle.mock.calls.at(-1)![1] as typeof handler;
+  const { preview, buffer } = await fixture();
+  const response = await handle(new Request(preview));
+  expect(response.status).toBe(200);
+  expect(Buffer.from(await response.arrayBuffer()).equals(buffer)).toBe(true);
+});
+
+it('reuses a completed thumbnail without serving a removed source', async () => {
+  const { preview } = await fixture();
+  const render = vi.spyOn(thumbnails, 'renderChatThumbnailSharp');
+  const read = vi.spyOn(store, 'readFile');
+  for (let i = 0; i < 2; i++) {
+    const response = await handler(new Request(preview));
+    expect(response.headers.get('Content-Type')).toBe('image/webp');
+  }
+  expect(render).toHaveBeenCalledTimes(1);
+  expect(read).toHaveBeenCalledTimes(1);
+  vi.spyOn(store, 'openBlobFile').mockRejectedValueOnce(Object.assign(new Error(), { code: 'ENOENT' }));
+  expect((await handler(new Request(preview))).status).toBe(404);
+});
+
+it('preserves animated WebP frames and leaves GIF and non-blob URLs untouched', async () => {
+  const frameBytes = 640 * 64 * 3;
+  const pixels = Buffer.concat([Buffer.alloc(frameBytes), Buffer.alloc(frameBytes, 255)]);
+  const buffer = await sharp(pixels, {
+    raw: { width: 640, height: 128, pageHeight: 64, channels: 3 },
+  }).webp({ delay: [100, 100] }).toBuffer();
+  expect((await sharp(buffer).metadata()).pages).toBe(2);
+  const { url } = await store.writeBlob({ buffer, mimeType: 'image/webp' });
+  const response = await handler(new Request(composerImagePreviewUrl(url)));
+  expect(Buffer.from(await response.arrayBuffer()).equals(buffer)).toBe(true);
+  for (const source of [url.replace('.webp', '.gif'), 'data:image/png;base64,abc', url + '?other=1']) {
+    expect(composerImagePreviewUrl(source)).toBe(source);
+  }
+});
+
+it('drops the preview if the active profile changes during rendering', async () => {
+  const { preview } = await fixture();
+  vi.spyOn(thumbnails, 'renderChatThumbnailSharp').mockImplementationOnce(async () => {
+    vi.spyOn(store, 'getBlobsRoot').mockReturnValue(path.join(h.dir, 'other-profile'));
+    return Buffer.from('preview');
+  });
+  const response = await handler(new Request(preview));
+  expect(response.status).toBe(403);
+  expect(await response.text()).toBe('');
+  expect(h.touch).not.toHaveBeenCalled();
+});
+
+it('releases both slots without decoding images cancelled during their file reads', async () => {
+  const { preview, buffer } = await fixture();
+  const pending = Promise.withResolvers<Awaited<ReturnType<typeof store.readFile>>>();
+  const read = vi.spyOn(store, 'readFile').mockReturnValueOnce(pending.promise).mockReturnValueOnce(pending.promise);
+  const render = vi.spyOn(thumbnails, 'renderChatThumbnailSharp');
+  const controller = new AbortController();
+  const cancelled = [1, 2].map(() => handler(new Request(preview, { signal: controller.signal })));
+  const active = handler(new Request(preview));
+  expect(read).toHaveBeenCalledTimes(2);
+  controller.abort();
+  pending.resolve({ buffer, mimeType: 'image/png' });
+  const results = await Promise.all([...cancelled, active]);
+  expect(results.map(response => response.status)).toEqual([403, 403, 200]);
+  expect(read).toHaveBeenCalledTimes(3);
+  expect(render).toHaveBeenCalledTimes(1);
+  expect(h.touch).toHaveBeenCalledTimes(1);
+});
+
+it('bounds simultaneous decodes and drops a cancelled preview before reading it', async () => {
+  const { preview } = await fixture();
+  const gate = Promise.withResolvers<Buffer | null>();
+  const render = vi.spyOn(thumbnails, 'renderChatThumbnailSharp').mockReturnValue(gate.promise);
+  const read = vi.spyOn(store, 'readFile');
+  const first = handler(new Request(preview));
+  const second = handler(new Request(preview));
+  const controller = new AbortController();
+  const queued = handler(new Request(preview, { signal: controller.signal }));
+  expect(read).toHaveBeenCalledTimes(2);
+  controller.abort();
+  gate.resolve(null);
+  const responses = await Promise.all([first, second, queued]);
+  expect(responses.map(response => response.status)).toEqual([200, 200, 403]);
+  expect(render).toHaveBeenCalledTimes(2);
+  expect(read).toHaveBeenCalledTimes(2);
+});

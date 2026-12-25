@@ -374,6 +374,7 @@ export interface BotGroupMessageView {
   lockedAt?: number | null;
   lockedBy?: string | null;
   canLock?: boolean;
+  canRenameTopic?: boolean;
   entryMode?: BotGroupChatMode;
   chatModeChange?: BotGroupChatModeChangeEvent;
   isSelf?: boolean;
@@ -1094,6 +1095,7 @@ export interface BotGroupSummary {
   supportsMessageDelete?: boolean;
   supportsSlowmode?: boolean;
   supportsTopicLock?: boolean;
+  supportsTopicRename?: boolean;
   supportsJoinControl?: boolean;
   joinScope?: BotGroupJoinScope;
   joinVerification?: BotGroupJoinVerification;
@@ -1231,6 +1233,8 @@ export type BotGroupErrorCode =
   | 'SLOWMODE_LIMITED'
   | 'TOPIC_LOCKED'
   | 'TOPIC_LOCK_FORBIDDEN'
+  | 'TOPIC_RENAME_FORBIDDEN'
+  | 'TOPIC_TITLE_REQUIRED'
   | 'INTERNAL';
 
 export interface BotGroupFailure {
@@ -1423,6 +1427,7 @@ export type BotGroupRemoteActionId =
   | 'delete'
   | 'deleteMessage'
   | 'lockTopic'
+  | 'renameTopic'
   | 'list-join-requests'
   | 'decide-join-request'
   | 'withdraw-join-request'
@@ -1447,6 +1452,7 @@ export interface BotGroupRemoteChatData extends BotGroupDetail {
   supportsSettingsManagement?: boolean;
   supportsAssistantManagement?: boolean;
   supportsTopicLockManagement?: boolean;
+  supportsTopicRenameManagement?: boolean;
 }
 
 export const BOT_GROUP_CLIENT_ID_PREFIX = 'bot-group:';
@@ -1488,26 +1494,28 @@ export function isChatOnlyGroupLane(routeKey: string | null | undefined): boolea
   return /^group:[^:]+:access:chat:[1-9][0-9]*(?::mask:[^:]+)?(?::plan:[^:]+|:thread:[^:]+|:talk:[^:]+|:personal-digest)?$/.test(routeKey ?? '');
 }
 
-export function createBotLanePermissionPolicy() {
-  function groupLaneGuestPolicy(routeKey: string | null | undefined): ChatLaneGuestPolicy | null {
-    const match = typeof routeKey === 'string'
-      ? /^group:[^:]+:access:tools:[1-9][0-9]*:policy:(ro|auto|full)(?::(?:plan|thread|talk):[^:]+|:personal-digest)?$/.exec(routeKey)
-      : null;
-    return match ? (match[1] as ChatLaneGuestPolicy) : null;
-  }
+export function groupLaneGuestPolicy(routeKey: string | null | undefined): ChatLaneGuestPolicy | null {
+  const match = typeof routeKey === 'string'
+    ? /^group:[^:]+:access:tools:[1-9][0-9]*:policy:(ro|auto|full)(?::(?:plan|thread|talk):[^:]+|:personal-digest)?$/.exec(routeKey)
+    : null;
+  return match ? (match[1] as ChatLaneGuestPolicy) : null;
+}
 
+export function createBotLanePermissionPolicy(
+  evaluateEffectiveMode: typeof effectiveBotLanePermissionModeFromPolicy = effectiveBotLanePermissionModeFromPolicy,
+) {
   function effectiveBotLanePermissionMode<T extends string | undefined>(
     baseMode: T,
     role: string,
     routeKey: string | null | undefined,
   ): T | 'ask' | 'auto' {
-    return effectiveBotLanePermissionModeFromPolicy(baseMode, role, routeKey);
+    return evaluateEffectiveMode(baseMode, role, routeKey);
   }
 
   return { groupLaneGuestPolicy, effectiveBotLanePermissionMode };
 }
 
-export const { groupLaneGuestPolicy, effectiveBotLanePermissionMode } = createBotLanePermissionPolicy();
+export const { effectiveBotLanePermissionMode } = createBotLanePermissionPolicy();
 
 export function isReadOnlyProjectGroupLane(routeKey: string | null | undefined): boolean {
   return groupLaneGuestPolicy(routeKey) === 'ro';
@@ -1614,6 +1622,7 @@ export type ChatGroupAction =
   | { type: 'update'; name: string; topic: string; description: string; expectedRevision: number; responseMode?: BotGroupReplyMode; speakingMode?: BotGroupSpeakingMode; allowMentionAllBots?: boolean; allowMemberMentionAll?: boolean; allowMemberInvites?: boolean; botReplyInThread?: boolean; assistant?: boolean; chatMode?: BotGroupChatMode; topicPostPermission?: BotGroupTopicPostPermission; slowmodeSeconds?: number; topicPostSlowmodeSeconds?: number; joinScope?: BotGroupJoinScope; joinVerification?: BotGroupJoinVerification; memberInvitePermission?: BotGroupInvitePermission; botInvitePermission?: BotGroupInvitePermission; disablePublicAddress?: boolean }
   | { type: 'deleteMessage'; messageId: string }
   | { type: 'lockTopic'; messageId: string; locked: boolean }
+  | { type: 'renameTopic'; messageId: string; title: string }
   | { type: 'listJoinRequests'; status?: 'pending'; before?: string; limit?: number }
   | { type: 'withdrawJoinRequest' }
   | { type: 'decideJoinRequest'; requestId: string; decision: ChatJoinRequestDecision; reason?: string }
@@ -1663,7 +1672,7 @@ export interface ChatServerApi {
     nextBefore: string | null;
   }>>;
   followThread(input: { groupId: string; rootId: string; following: boolean }): Promise<ChatServerResult<{ following: boolean }>>;
-  reply(input: { groupId: string; rootId: string; quote?: BotGroupQuoteInput; text: string; clientId: string; mentions: BotGroupMention; attachments?: BotGroupAttachmentInput[] }): Promise<ChatServerResult<{ messageId: string }>>;
+  reply(input: { groupId: string; rootId: string; quote?: BotGroupQuoteInput; text: string; clientId: string; mentions: BotGroupMention; attachments?: BotGroupAttachmentInput[]; skipRootAuthorInference?: boolean }): Promise<ChatServerResult<{ messageId: string }>>;
   editMessage?(input: {
     groupId: string;
     messageId: string;
@@ -1924,6 +1933,38 @@ export function canLockBotGroupTopic(input: {
   }
   if (input.viewerRole !== 'owner' && input.viewerRole !== 'admin') return false;
   return input.chatMode === 'topic' || input.locked === true;
+}
+
+export function canRenameBotGroupTopic(input: {
+  supportsTopicRename?: boolean;
+  chatMode?: BotGroupChatMode | null;
+  viewerActorId?: string | null;
+  viewerRole?: BotGroupMemberRole | null;
+  threadRootId?: string | null;
+  messageAuthorId?: string | null;
+  messageAuthorKind?: 'human' | 'bot' | 'integration' | 'system' | null;
+  messageOrigin?: string | null;
+  deleted?: boolean;
+  title?: string | null;
+  entryMode?: BotGroupChatMode | null;
+  isSpecialCard?: boolean;
+}): boolean {
+  if (
+    !input.supportsTopicRename
+    || input.deleted
+    || input.threadRootId
+    || input.isSpecialCard
+    || input.messageOrigin === 'system'
+    || input.messageAuthorKind === 'system'
+  ) {
+    return false;
+  }
+  const eligible = input.chatMode === 'topic'
+    || Boolean(normalizeBotGroupTopicTitle(input.title))
+    || input.entryMode === 'topic';
+  if (!eligible) return false;
+  if (input.viewerRole === 'owner' || input.viewerRole === 'admin') return true;
+  return Boolean(input.viewerActorId && input.viewerActorId === input.messageAuthorId);
 }
 
 export function readBotGroupChatModeChangeEvent(message: {
