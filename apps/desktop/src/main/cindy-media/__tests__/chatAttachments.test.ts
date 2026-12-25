@@ -11,9 +11,13 @@ import { createBlobStore } from '../blobStore';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current';
 import { createDbClientForHandle } from '../../localDb/client/createDbClientForHandle';
 import type { LedgerDb } from '../ledger';
+import { readOwnerCachedImage } from '../ownerCachedImage';
+import { configureWindowsDirectoryPin } from '../../utils/pinnedDirectory.js';
 import { captureUnhandledRejections, createAsyncProxyLedgerDb, drainAsyncTurn } from './asyncProxyDb';
 
 let tmpUserData = '';
+let pinStubDir = '';
+const defaultPinBinary = path.resolve(__dirname, '../../../../resources/tools/windows-directory-pin/directory_pin.node');
 
 vi.mock('electron', () => ({
   app: { getPath: () => tmpUserData },
@@ -49,9 +53,19 @@ let db: LedgerDb;
 
 beforeAll(() => {
   tmpUserData = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-attachments-test-'));
+  if (process.platform === 'win32') {
+    pinStubDir = fs.mkdtempSync(path.join(os.tmpdir(), 'chat-attachments-pin-'));
+    const stubPath = path.join(pinStubDir, 'pin-stub.cjs');
+    fs.writeFileSync(stubPath, `module.exports = {\n  open() { return {}; },\n  verify() {},\n  replaceSibling() {},\n  close() {},\n};\n`);
+    configureWindowsDirectoryPin(stubPath);
+  }
 });
 
 afterAll(() => {
+  if (process.platform === 'win32') {
+    configureWindowsDirectoryPin(defaultPinBinary);
+    if (pinStubDir) fs.rmSync(pinStubDir, { recursive: true, force: true });
+  }
   fs.rmSync(tmpUserData, { recursive: true, force: true });
 });
 
@@ -128,6 +142,63 @@ describe('ingestChatImageFromPath(拖拽文件入仓)', () => {
       chatAttachments.ingestChatImageFromPath({ sourcePath: src, originalName: 'doc.pdf' }, db),
     ).rejects.toThrow(/unsupported image extension/);
     expect(db.select().from(schema.mediaBlobs).all()).toHaveLength(0);
+  });
+});
+
+describe('同一字节图片换扩展名再次入仓', () => {
+  const JPEG_BYTES = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 7, 0xff, 0xd9]);
+  const JPEG_HASH = createHash('sha256').update(JPEG_BYTES).digest('hex');
+  const read = (url: string, ledgerDb = db) => readOwnerCachedImage(ledgerDb, tmpUserData, url, () => {});
+  const add = (name: string, bytes = JPEG_BYTES) => {
+    const sourcePath = path.join(tmpUserData, name);
+    fs.writeFileSync(sourcePath, bytes);
+    return chatAttachments.ingestChatImageFromPath({ sourcePath, originalName: name }, db);
+  };
+
+  it.each([
+    ['photo.jpg', 'photo.png', '.jpg', 'image/jpeg'],
+    ['photo.jpg', 'photo.jpeg', '.jpg', 'image/jpeg'],
+    ['photo.jpeg', 'photo.webp', '.jpg', 'image/jpeg'],
+    ['photo.png', 'photo.jpg', '.png', 'image/png'],
+  ])('%s 之后添加 %s，两次地址一致且都能读取', async (firstName, secondName, ext, mimeType) => {
+    const first = await add(firstName);
+    const second = await add(secondName);
+
+    expect(first).toEqual({ url: `cindy-media://blobs/${JPEG_HASH}${ext}`, filename: `${JPEG_HASH}${ext}` });
+    expect(second).toEqual(first);
+    await expect(read(second.url)).resolves.toEqual({ base64: JPEG_BYTES.toString('base64'), mimeType });
+    expect(db.select().from(schema.mediaBlobs).all()).toEqual([
+      expect.objectContaining({ hash: JPEG_HASH, ext, mimeType, bytes: JPEG_BYTES.length }),
+    ]);
+  });
+
+  it('第二次以其他类型粘贴时沿用账本类型，并补回缺失的文件', async () => {
+    const first = await add('photo.jpg');
+    fs.rmSync(blobStore.resolveSafe(first.url).absPath);
+    await expect(read(first.url)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+    const pasted = await chatAttachments.ingestChatImageBuffer({ buffer: JPEG_BYTES, mimeType: 'image/png' }, db);
+
+    expect(pasted).toEqual(first);
+    await expect(read(pasted.url)).resolves.toMatchObject({ base64: JPEG_BYTES.toString('base64') });
+  });
+
+  it('已入仓的字节仍拒绝非法扩展名与不支持的类型', async () => {
+    await add('photo.jpg');
+    await expect(add('photo.pdf')).rejects.toThrow(/unsupported image extension/);
+    await expect(chatAttachments.ingestChatImageBuffer({ buffer: JPEG_BYTES, mimeType: 'application/pdf' }, db))
+      .rejects.toThrow(/unsupported mime type/);
+  });
+
+  it('换扩展名后仍拒绝伪造扩展名、无账本归属和被篡改的文件', async () => {
+    await add('photo.jpg');
+    const { url } = await add('photo.png');
+    await expect(read(url)).resolves.toMatchObject({ mimeType: 'image/jpeg' });
+
+    await expect(read(`cindy-media://blobs/${JPEG_HASH}.png`)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(read(url, freshDb())).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    fs.writeFileSync(blobStore.resolveSafe(url).absPath, Buffer.alloc(JPEG_BYTES.length));
+    await expect(read(url)).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 });
 
