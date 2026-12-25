@@ -787,7 +787,7 @@ async function requestSharedTask(path: string, options: SharingRequestOptions, c
       const result = results[i], route = sources[i].route;
       if (result.status === 'rejected') {
         if (route) for (const r of state.book.routes) if (originKey(r) === originKey(route)) unavailable.add(r.resourceId);
-        if (route) for (const snapshot of [...state.book.routes]) {
+        if (route && !route.privateMember) for (const snapshot of [...state.book.routes]) {
           if (snapshot.kind !== 'shared-task' || snapshot.retired || originKey(snapshot) !== originKey(route)) continue;
           const existingKey = routeKey(snapshot);
           const existing = state.book.routes.find(r => routeKey(r) === existingKey);
