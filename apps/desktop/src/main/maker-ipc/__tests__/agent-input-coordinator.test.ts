@@ -22641,6 +22641,40 @@ describe('Orca report durable recovery', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it.each(['result', 'throw'] as const)('does not arm automatic retry when an unaccepted report fails after Stop (%s)', async mode => {
+    const h = createHarness();
+    const failure = '[REMOTE_AGENT_UNAVAILABLE] [SHARED_TASK_RECOVERY_relay] [SHARED_TASK_STAGE_owner]';
+    let releaseSend!: () => void;
+    const sendGate = new Promise<void>(resolve => { releaseSend = resolve; });
+    let releaseAbort!: () => void;
+    const abortGate = new Promise<void>(resolve => { releaseAbort = resolve; });
+    h.abortSession.mockImplementationOnce(() => abortGate);
+    const entered = vi.fn();
+    h.sendToAgent.mockImplementationOnce(async () => {
+      entered();
+      await sendGate;
+      if (mode === 'throw') throw new Error(failure);
+      return { kind: 'host-send', accepted: false, code: 'LAZY_CREATE_FAILED', message: failure };
+    });
+    h.onResumableTurnError.mockImplementation((_sid, signals) => {
+      if (!canRecoverUndeliveredOrcaReport(signals.message)) return null;
+      return { reason: 'orca-report-preparation', error: signals.message, attempt: 1, maxAttempts: 5, sessionTotal: 1 };
+    });
+    await h.coordinator.ensureQueueRestored('lead');
+    h.coordinator.enqueue('lead', report());
+    await vi.waitFor(() => expect(entered).toHaveBeenCalledOnce());
+    try {
+      h.coordinator.stop('lead', { keepQueue: true, pauseQueue: true });
+      releaseSend();
+      await flush();
+      expect(h.onResumableTurnError).not.toHaveBeenCalled();
+      expect(h.coordinator.getProjection('lead').autoResumePending).toBeUndefined();
+    } finally {
+      releaseAbort();
+      await flush();
+    }
+  });
+
   it.each(['unknown', 'denied', 'budget', 'capacity', 'unsupported', 'history'])('retains a classified %s failure without automatic replay', async reason => {
     const h = createHarness();
     const failure = `[REMOTE_AGENT_UNAVAILABLE] [SHARED_TASK_RECOVERY_${reason}] [SHARED_TASK_STAGE_allocation]`;
