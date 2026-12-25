@@ -6863,7 +6863,11 @@ function AgentTaskCard({
         <MessageListActionButton
           accessibilityLabel={openLabel}
           onPress={() => actions.onOpenSubagent?.(detailProvider, runAlias)}
-          style={[styles.payloadOpenButton, { minHeight: MESSAGE_CONTROL_TOUCH_SIZE }]}
+          style={[styles.payloadOpenButton, {
+            marginHorizontal: layout.foldBodyPaddingHorizontal,
+            marginBottom: layout.foldBodyPaddingBottom,
+            minHeight: MESSAGE_CONTROL_TOUCH_SIZE,
+          }]}
           testID="message.subagentDetailOpen"
         >
           <Text style={styles.payloadOpenButtonText}>{openLabel}</Text>
