@@ -1,3 +1,5 @@
+import { Maker, type AgentSessionHandle, type BaseAgent, type SessionMeta } from '@cindy/maker-core';
+import { clearOrcaMcpHydrated, isOrcaMcpHydrated, markOrcaMcpHydratedIfNeeded, releaseOrcaWorkerRuntime } from '../orcaMcpHydrationCache.js';
 import { describe, expect, it, vi } from 'vitest';
 import {
   ORCA_REMOTE_WORKER_CAPS_CHANNEL,
@@ -559,11 +561,84 @@ describe('orca remote worker host', () => {
 
   it('marks release once and keeps the task', async () => {
     const { host, deps, sessions } = setup();
+    deps.releaseLiveWorker = vi.fn(async id => {
+      expect(sessions.get(id)?.orcaRemoteLead?.releasedAt).toBe(1_000);
+    });
     await host.open(request);
     await expect(host.release({ sessionId: 'w_remote_1' })).resolves.toEqual({ released: true });
     await expect(host.release({ sessionId: 'w_remote_1' })).resolves.toEqual({ released: true });
     expect(deps.writeRemoteLead).toHaveBeenCalledTimes(1);
+    expect(deps.releaseLiveWorker).toHaveBeenCalledTimes(2);
     expect(sessions.get('w_remote_1')?.orcaRemoteLead?.releasedAt).toBe(1_000);
+  });
+
+  it('keeps release retryable if the live update fails, and skips it if the write fails', async () => {
+    const { host, deps, sessions } = setup();
+    deps.releaseLiveWorker = vi.fn(async () => {});
+    await host.open(request);
+    vi.mocked(deps.writeRemoteLead).mockRejectedValueOnce(new Error('write failed'));
+    const release = () => host.release({ sessionId: request.sessionId });
+    await expect(release()).rejects.toThrow('write failed');
+    expect(deps.releaseLiveWorker).not.toHaveBeenCalled();
+    vi.mocked(deps.releaseLiveWorker).mockRejectedValueOnce(new Error('live update failed'));
+    await expect(release()).rejects.toThrow('live update failed');
+    expect(sessions.get(request.sessionId)?.orcaRemoteLead?.releasedAt).toBe(1_000);
+    await expect(release()).resolves.toEqual({ released: true });
+    expect(deps.writeRemoteLead).toHaveBeenCalledTimes(2);
+    expect(deps.releaseLiveWorker).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries a real Maker release during abort without mutating a later ordinary instance', async () => {
+    const { host, deps } = setup();
+    const rows = new Map<string, SessionMeta>();
+    const abort = Promise.withResolvers<void>();
+    const patch = vi.fn(async () => {}).mockRejectedValueOnce(new Error('adapter unavailable'));
+    const makeHandle = () => {
+      const closed = Promise.withResolvers<void>();
+      return { id: '<pending>', agentKind: 'claude-code', setInteractionResolver() {},
+        setVendorOptions: patch, abort: () => abort.promise,
+        async close() { closed.resolve(); }, async *events() { await closed.promise; } } as unknown as AgentSessionHandle;
+    };
+    const options = { id: request.sessionId, agentKind: 'claude-code' as const, workingDir: '/repo', model: 'model' };
+    const maker = new Maker({
+      agents: { 'claude-code': { capabilities: { availableModels: [] }, async dispose() {}, async startSession() { return makeHandle(); } } as unknown as BaseAgent },
+      storage: {
+        async create(meta) { const row = { ...meta, createdAt: 1, updatedAt: 1 }; rows.set(row.id, row); return row; },
+        async get(id) { return rows.get(id) ?? null; }, async list() { return [...rows.values()]; },
+        async update(id, changes) { const row = { ...rows.get(id)!, ...changes }; rows.set(id, row); return row; },
+        async compareAndClearSdkSessionId() { return false; }, async delete(id) { rows.delete(id); },
+      },
+      logger: { child() { return this; }, trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {} },
+    });
+    deps.releaseLiveWorker = (id, guard) => releaseOrcaWorkerRuntime(maker, id, () => guard?.());
+    try {
+      await host.open(request);
+      const workerOptions = { ...options, vendorOptions: { orcaRemoteWorker: true } };
+      const worker = await maker.createSession(workerOptions);
+      markOrcaMcpHydratedIfNeeded(worker.id, workerOptions);
+      const stopping = worker.abort();
+      expect(worker.getStatus()).toBe('aborting');
+      await expect(host.release({ sessionId: worker.id })).rejects.toThrow('adapter unavailable');
+      expect(worker.blocksOrcaUserQuestions()).toBe(true);
+      expect(isOrcaMcpHydrated(worker.id)).toBe(true);
+      await expect(host.release({ sessionId: worker.id })).resolves.toEqual({ released: true });
+      expect(worker.blocksOrcaUserQuestions()).toBe(false);
+      expect(isOrcaMcpHydrated(worker.id)).toBe(false);
+      expect(maker.getSession(worker.id)).toBe(worker);
+      abort.resolve();
+      await stopping;
+      await maker.closeSession(worker.id);
+      const ordinary = await maker.createSession(options);
+      markOrcaMcpHydratedIfNeeded(ordinary.id, { vendorOptions: { orcaRole: 'lead' } });
+      await expect(host.release({ sessionId: ordinary.id })).resolves.toEqual({ released: true });
+      expect(patch).toHaveBeenCalledTimes(2);
+      expect(maker.getSession(ordinary.id)).toBe(ordinary);
+      expect(isOrcaMcpHydrated(ordinary.id)).toBe(true);
+    } finally {
+      abort.resolve();
+      clearOrcaMcpHydrated(options.id);
+      await maker.shutdown();
+    }
   });
 
   it('treats a task deleted on this computer as released', async () => {

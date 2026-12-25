@@ -850,7 +850,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     }
     this.reconnectRelayNow(!!old);
   }
-  resetSessionsAfterSuspend(): void {
+  resetSessionsAfterSuspend(options?: NetworkChangedOptions): void {
     if (this.closed) return;
     for (const [id, peer] of [...this.peers]) {
       const key = this.sessionKeys.get(id);
@@ -861,7 +861,7 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
       this.options.onPathChanged?.(id, null);
       peer.channel.close({ drain: false });
     }
-    this.replaceRelayConnection({ resetWebRtcBackoff: false });
+    this.replaceRelayConnection(options ?? { resetWebRtcBackoff: false });
     this.dialRoster();
   }
   private resendWhenRelayBack = false;

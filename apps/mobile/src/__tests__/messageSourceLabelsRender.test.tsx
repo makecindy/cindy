@@ -2069,6 +2069,41 @@ describe("queued message text while an ask card blocks the composer", () => {
     } finally { h.unmount(); }
   });
 
+  it('insets queued task letters by the companion avatar width like consumed task letters', () => {
+    const pendingSend = {
+      selectedClientId: null, onSelect: vi.fn(), onRemove: vi.fn(), onBeginEdit: vi.fn(),
+      onSteer: vi.fn(), onMove: vi.fn(), onRetryOutbox: vi.fn(), onRemoveOutbox: vi.fn(),
+    };
+    const renderItem = (taskLetter: { senderSessionId: string; senderTitle: string } | undefined, options: { companion: boolean; avatar: boolean }) => {
+      const item = {
+        type: 'pending_send', key: 'message-queued-letter', clientId: 'queued-letter', text: '胶囊正文',
+        sentInlineTokens: [], phase: 'queued', queueIndex: 1, thumbs: [], fileCount: 0, fileNames: [],
+        attachmentCount: 0, uploadedCount: 0, errorText: null, actions: null, hint: null,
+        ...(taskLetter ? { taskLetter } : {}),
+      };
+      Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+      const host = document.createElement('div');
+      const root = createRoot(host);
+      act(() => root.render(<MessageRenderer items={[item as any]} pendingSend={pendingSend}
+        companion={options.companion} companionAvatar={options.avatar ? <div data-testid="avatar" /> : undefined} />));
+      return { host, unmount: () => act(() => root.unmount()) };
+    };
+    const insetOf = (host: HTMLElement) =>
+      host.querySelector<HTMLElement>('[data-testid="pendingSend.body.queued-letter"]')?.parentElement?.getAttribute('data-padding-left') ?? null;
+    const letter = renderItem({ senderSessionId: 'dev-1::task-1', senderTitle: '豆包' }, { companion: true, avatar: true });
+    try {
+      expect(insetOf(letter.host)).toBe(String(COMPANION_AVATAR_SIZE + 10));
+    } finally { letter.unmount(); }
+    const plain = renderItem(undefined, { companion: true, avatar: true });
+    try {
+      expect(insetOf(plain.host)).toBeNull();
+    } finally { plain.unmount(); }
+    const nonCompanion = renderItem({ senderSessionId: 'dev-1::task-1', senderTitle: '豆包' }, { companion: false, avatar: true });
+    try {
+      expect(insetOf(nonCompanion.host)).toBeNull();
+    } finally { nonCompanion.unmount(); }
+  });
+
   it('keeps the real Copy action reachable while the ask card locks the composer', async () => {
     vi.mocked(copyMessageText).mockResolvedValue('copied' as never);
     const text = 'Copy me while the ask card blocks the composer';

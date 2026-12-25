@@ -5,6 +5,7 @@ import {
   isAgentNetRtcCapacityError,
   validateAgentNetIceServers,
   type AgentNetIceServer,
+  type AgentNetRtcIceTransportPolicy,
   type AgentNetRtcRoute,
   type AgentNetRtcRuntime,
   type AgentNetRtcSession,
@@ -12,7 +13,7 @@ import {
 } from './webrtcOverlay.js';
 
 export type AgentNetRtcBridgeCommand = { id: string; connection: string } & (
-  | { action: 'offer'; iceServers: AgentNetIceServer[] }
+  | { action: 'offer'; iceServers: AgentNetIceServer[]; iceTransportPolicy?: AgentNetRtcIceTransportPolicy }
   | { action: 'accept'; sdp: string; iceServers: AgentNetIceServer[] }
   | { action: 'answer'; sdp: string }
   | { action: 'send'; frame: Uint8Array }
@@ -78,7 +79,7 @@ export function createAgentNetRtcBridge(options: { maxPeers?: number } = {}) {
   const invoke = (
     connection: string,
     payload:
-      | { action: 'offer'; iceServers: AgentNetIceServer[] }
+      | { action: 'offer'; iceServers: AgentNetIceServer[]; iceTransportPolicy?: AgentNetRtcIceTransportPolicy }
       | { action: 'accept'; sdp: string; iceServers: AgentNetIceServer[] }
       | { action: 'answer'; sdp: string },
   ) =>
@@ -103,6 +104,7 @@ export function createAgentNetRtcBridge(options: { maxPeers?: number } = {}) {
     });
 
   const runtime: AgentNetRtcRuntime = {
+    supportsIceTransportPolicy: true,
     create(connection, events): AgentNetRtcSession {
       if (!transport || sessions.has(connection)) {
         throw new Error('RTC_RUNTIME_UNAVAILABLE');
@@ -118,7 +120,12 @@ export function createAgentNetRtcBridge(options: { maxPeers?: number } = {}) {
       } = { events, open: false, writable: true, ipcCongested: false, inflightBytes: 0, earlyDatagrams: [] };
       sessions.set(connection, entry);
       return {
-        offer: (iceServers) => invoke(connection, { action: 'offer', iceServers: [...iceServers] }),
+        offer: (iceServers, offerOptions) =>
+          invoke(connection, {
+            action: 'offer',
+            iceServers: [...iceServers],
+            ...(offerOptions?.iceTransportPolicy === 'relay' ? { iceTransportPolicy: 'relay' } : {}),
+          }),
         accept: (sdp, iceServers) => invoke(connection, { action: 'accept', sdp, iceServers: [...iceServers] }),
         answer: async (sdp) => { await invoke(connection, { action: 'answer', sdp }); },
         send(frame) {
@@ -305,7 +312,10 @@ export function createAgentNetRtcHost(
         let value: string | undefined;
         if (c.action === 'offer') {
           const iceServers = validateAgentNetIceServers(c.iceServers);
-          value = await session.offer(iceServers);
+          value =
+            c.iceTransportPolicy === 'relay'
+              ? await session.offer(iceServers, { iceTransportPolicy: 'relay' })
+              : await session.offer(iceServers);
         } else if (c.action === 'accept') {
           if (typeof c.sdp !== 'string' || !c.sdp || c.sdp.length > AGENT_NET_WEBRTC_MAX_SDP_BYTES) {
             throw new Error('RTC_INVALID_SDP');
