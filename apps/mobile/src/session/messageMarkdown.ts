@@ -747,9 +747,9 @@ function compactQuotedTextRun(
     if (fragments > COMPACT_QUOTED_RUN_MAX_FRAGMENTS) return;
     length += mobileMarkdownTextRunMarker(block).length;
     for (const inline of block.inlines) {
-      if (inline.type === 'image') return;
-      length += inline.text.length;
-      if (length > maxLength || /[\r\u2028\u2029]/.test(inline.text)) return;
+      const text = inline.type === 'image' ? mobileMarkdownImageAltChipText(inline.alt) : inline.text;
+      length += text.length;
+      if (length > maxLength || /[\r\u2028\u2029]/.test(text)) return;
     }
     run.push(block);
   }
@@ -828,7 +828,18 @@ export function groupMobileMarkdownSelectableBlocks(
         index = end;
         continue;
       }
-      for (; index < end; index += 1) appendBlock(blocks[index]!);
+      for (; index < end; index += 1) {
+        const current = blocks[index]!;
+        if (current.type === 'blockquote' && current.inlines.length > maxTextRunInlineFragments) {
+          const compactQuote = compactQuotedTextRun([current], options, maxTextRunUtf16Length);
+          if (compactQuote) {
+            flushRun();
+            groups.push(compactQuote);
+            continue;
+          }
+        }
+        appendBlock(current);
+      }
       continue;
     }
     appendBlock(block);

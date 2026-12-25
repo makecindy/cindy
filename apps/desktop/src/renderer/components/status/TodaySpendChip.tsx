@@ -850,6 +850,7 @@ export function TodaySpendChip({
     !isChatgptBridge &&
     !isXaiBridge;
   const usesCodexQuotaForm = isCodexOauth || isChatgptBridge;
+  const wrapCodexQuota = usesCodexQuotaForm && !mixed;
   const usesXaiQuotaForm = isCodexXaiProvider || isXaiBridge;
   const codexFamilyQuotaForm = usesCodexQuotaForm || isCodexXaiProvider;
   const isAnyRemoteSession = Boolean(remoteHostId) || isDeviceLinkRemote;
@@ -1762,7 +1763,7 @@ export function TodaySpendChip({
         : null;
     labelNode =
       chipSegments.length > 0 ? (
-        renderSegmentedLabel(chipSegments, isClaudeSubscription)
+        renderSegmentedLabel(chipSegments, wrapCodexQuota || isClaudeSubscription)
       ) : codexQuotaEmptyState ? (
         <span className="tabular-nums opacity-60">
           {t(
@@ -2008,10 +2009,14 @@ export function TodaySpendChip({
     && !chipWindows.some((window) => window.level !== 'normal')
     && isXaiSubscriptionAlerting(xaiSubscriptionUsage);
 
-  const buttonClass = cn(
+  const chipLayout = cn(
+    wrapCodexQuota ||
     isClaudeSubscription
       ? 'inline-flex min-h-5 min-w-0 max-w-full items-center justify-end'
       : 'inline-flex h-5 shrink-0 items-center',
+  );
+  const buttonClass = cn(
+    chipLayout,
     'text-12 font-medium leading-none tabular-nums',
     chipAlertingFallback
       ? 'text-[var(--error-fg)] hover:text-[var(--error-fg-strong)]'
@@ -2024,7 +2029,7 @@ export function TodaySpendChip({
   return (
     <div
       ref={chipRef}
-      className={cn('inline-flex items-center gap-3', isClaudeSubscription ? 'min-h-5 min-w-0 max-w-full' : 'h-5 shrink-0')}
+      className={cn(chipLayout, 'gap-3')}
       onMouseEnter={refreshCodexRateLimits}
       onFocusCapture={(event) => {
         if (event.target === quotaPopoverTriggerRef.current) refreshCodexRateLimits();

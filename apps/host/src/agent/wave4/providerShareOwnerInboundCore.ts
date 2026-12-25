@@ -40,6 +40,11 @@ export interface ShareDelegatedLeaseRow {
   readonly availability: boolean;
   readonly linkedShareAgentNet?: true;
   readonly standbyOnly: boolean;
+  readonly access?: Readonly<ShareGuestAccess>;
+  readonly model?: string;
+  readonly wallUntil?: number;
+  readonly monoUntil?: number;
+  readonly standby?: Readonly<{ only?: boolean; limit: number | null; agentKind: 'claude-code' | 'codex' | 'pi' }>;
 }
 
 export interface ShareDelegationProofInput {
@@ -95,6 +100,7 @@ export interface OwnerInboundShareSession {
   runtimeKey(): string | null;
   policyRevision(): number;
   captureOwner(): Check;
+  captureReadOwner?(): Check;
   captureWritable(): Check;
   readonly access: ProviderShareAccessPort;
   readonly guest: ShareOwnerInboundGuestExecution;
@@ -281,7 +287,7 @@ export function createProviderShareOwnerInboundCore(
     try {
       const session = live();
       if (!isSessionShapeValid(session)) return null;
-      const ownerCheck = session.captureOwner();
+      const ownerCheck = session.captureReadOwner ? session.captureReadOwner() : session.captureOwner();
       ownerCheck();
       return { session, ownerCheck };
     } catch {
@@ -368,31 +374,36 @@ export function createProviderShareOwnerInboundCore(
       }
     },
     delegatedProviderShareLeases() {
-      const pinned = resolveActiveSession();
-      const delegation = pinned?.session.delegation;
-      if (!pinned || !delegation || delegation.signal.aborted) return [];
+      const active = resolveLiveSessionForHoldRead();
+      const delegation = active?.session.delegation;
+      if (!active || !delegation || delegation.signal.aborted) return [];
       try {
         const rows = delegation.leases();
-        if (!isPinnedCurrent(pinned)) return [];
-        return rows.map((row): DispatchDelegatedLeaseRow => ({
-          peer: row.peer,
-          sessionId: row.sessionId,
-          lease: {
-            ownerScope: pinned.session.ownerScope,
-            ownerDeviceId: row.ownerDeviceId,
-            access: delegation.taskAccess(row.peer, row.sessionId)
+        if (!normal.current() || live() !== active.session || !ready(active.ownerCheck)) return [];
+        return rows.map((row): DispatchDelegatedLeaseRow => {
+          const access = row.access
+            ? { shareId: row.access.shareId, memberId: row.access.memberId, providerId: row.access.providerId }
+            : (delegation.taskAccess(row.peer, row.sessionId)
               ?? delegation.guestAccess(row.peer)
-              ?? fallbackAccess(row.peer),
-            model: '',
-            generation: row.generation,
-            ...(row.availability ? { availability: true } : {}),
-            ...(row.linkedShareAgentNet ? { linkedShareAgentNet: true as const } : {}),
-            cleanupEpoch: row.cleanupEpoch,
-            wallUntil: 0,
-            monoUntil: 0,
-            nonce: row.nonce,
-          },
-        }));
+              ?? fallbackAccess(row.peer));
+          return {
+            peer: row.peer,
+            sessionId: row.sessionId,
+            lease: {
+              ownerScope: active.session.ownerScope,
+              ownerDeviceId: row.ownerDeviceId,
+              access,
+              model: row.model ?? '',
+              generation: row.generation,
+              ...(row.availability ? { availability: true } : {}),
+              ...(row.linkedShareAgentNet ? { linkedShareAgentNet: true as const } : {}),
+              cleanupEpoch: row.cleanupEpoch,
+              wallUntil: row.wallUntil ?? 0,
+              monoUntil: row.monoUntil ?? 0,
+              nonce: row.nonce,
+            },
+          };
+        });
       } catch {
         return [];
       }

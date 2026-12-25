@@ -1,0 +1,118 @@
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ownerScopedPath } from '../../dataOwnerPath.js';
+import {
+  handOffCompletedUnread,
+  registerCompletedUnreadHandoff,
+  takeCompletedUnreadHandoff,
+  writeCompletedUnreadHandoff,
+} from '../completedUnreadHandoff.js';
+
+const NOW = Date.parse('2026-06-01T12:00:00.000Z');
+const DAY = 24 * 60 * 60 * 1_000;
+const dirs: string[] = [];
+
+function userData(): string {
+  const dir = mkdtempSync(path.join(tmpdir(), 'unread-handoff-'));
+  dirs.push(dir);
+  return dir;
+}
+
+function handoffFile(dir: string, owner = 'owner-a'): string {
+  return ownerScopedPath(dir, owner, 'completed-unread-handoff.json');
+}
+
+function writeRaw(dir: string, contents: string, suffix = ''): string {
+  const file = handoffFile(dir) + suffix;
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, contents);
+  return file;
+}
+
+const entry = (sessionId: string, completedAt = NOW - 60_000) => ({ sessionId, completionToken: `turn:${sessionId}`, completedAt });
+
+describe('completed unread handoff file', () => {
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('returns the handed-off results once and deletes the file', () => {
+    const dir = userData();
+    writeCompletedUnreadHandoff(dir, 'owner-a', [entry('s1')]);
+    expect(takeCompletedUnreadHandoff(dir, 'owner-a', NOW)).toEqual([entry('s1')]);
+    expect(existsSync(handoffFile(dir))).toBe(false);
+    expect(takeCompletedUnreadHandoff(dir, 'owner-a', NOW)).toEqual([]);
+  });
+
+  it('removes the old file when nothing is unread at quit', () => {
+    const dir = userData();
+    writeCompletedUnreadHandoff(dir, 'owner-a', [entry('s1')]);
+    writeCompletedUnreadHandoff(dir, 'owner-a', []);
+    expect(existsSync(handoffFile(dir))).toBe(false);
+  });
+
+  it.each([
+    ['a broken file', '{"version":1,"entries":['],
+    ['an empty file', ''],
+    ['an unknown version', JSON.stringify({ version: 2, entries: [entry('s1')] })],
+  ])('restores nothing from %s and deletes it', (_label, contents) => {
+    const dir = userData();
+    const file = writeRaw(dir, contents);
+    expect(takeCompletedUnreadHandoff(dir, 'owner-a', NOW)).toEqual([]);
+    expect(existsSync(file)).toBe(false);
+  });
+
+  it('drops results older than 24 hours from their completion, from the future, or without a token', () => {
+    const dir = userData();
+    writeRaw(dir, JSON.stringify({ version: 1, entries: [
+      entry('expired', NOW - DAY),
+      entry('future', NOW + 1_000),
+      { sessionId: 'no-token', completionToken: '', completedAt: NOW - 1_000 },
+      entry('kept', NOW - DAY + 1_000),
+    ] }));
+    expect(takeCompletedUnreadHandoff(dir, 'owner-a', NOW).map((item) => item.sessionId)).toEqual(['kept']);
+  });
+
+  it('never brings back a leftover backup', () => {
+    const dir = userData();
+    const backup = writeRaw(dir, JSON.stringify({ version: 1, entries: [entry('stale')] }), '.bak');
+    expect(takeCompletedUnreadHandoff(dir, 'owner-a', NOW)).toEqual([]);
+    expect(existsSync(backup)).toBe(false);
+    expect(existsSync(handoffFile(dir))).toBe(false);
+
+    writeCompletedUnreadHandoff(dir, 'owner-a', [entry('current')]);
+    writeRaw(dir, JSON.stringify({ version: 1, entries: [entry('stale')] }), '.bak');
+    expect(takeCompletedUnreadHandoff(dir, 'owner-a', NOW).map((item) => item.sessionId)).toEqual(['current']);
+    expect(existsSync(backup)).toBe(false);
+  });
+
+  it('keeps each account to its own file', () => {
+    const dir = userData();
+    writeCompletedUnreadHandoff(dir, 'owner-a', [entry('s1')]);
+    expect(takeCompletedUnreadHandoff(dir, 'owner-b', NOW)).toEqual([]);
+    expect(existsSync(handoffFile(dir, 'owner-a'))).toBe(true);
+    expect(takeCompletedUnreadHandoff(dir, 'owner-a', NOW)).toEqual([entry('s1')]);
+  });
+
+  it('keeps at most 500 results', () => {
+    const dir = userData();
+    writeCompletedUnreadHandoff(dir, 'owner-a', Array.from({ length: 520 }, (_, index) => entry(`s${index}`)));
+    expect(takeCompletedUnreadHandoff(dir, 'owner-a', NOW)).toHaveLength(500);
+  });
+
+  it('runs only the latest registered writer', () => {
+    const first = vi.fn();
+    const second = vi.fn();
+    const releaseFirst = registerCompletedUnreadHandoff(first);
+    const releaseSecond = registerCompletedUnreadHandoff(second);
+    releaseFirst();
+    handOffCompletedUnread();
+    expect(first).not.toHaveBeenCalled();
+    expect(second).toHaveBeenCalledOnce();
+    releaseSecond();
+    handOffCompletedUnread();
+    expect(second).toHaveBeenCalledOnce();
+  });
+});

@@ -1369,6 +1369,19 @@ export class Session {
     };
   }
 
+  reconcileStaleIdleTurnBoundary(): boolean {
+    if (this.status !== 'active' || this.isTurnRunning()) return false;
+    const control = this.turnControlState;
+    if (!control) return false;
+    this.clearTurnControl(control.generation);
+    this.currentTurnOrigin = null;
+    this.currentTurnAttemptToken = null;
+    this.clearTurnStallWatchdog();
+    this.cancelAbortRecovery();
+    this.clearTerminalErrorDrain();
+    return true;
+  }
+
   async requestGracefulStop(): Promise<SessionGracefulStopResult> {
     const reservation = this.sendReservation;
     if (reservation) return this.requestGracefulStopForReservation(reservation);

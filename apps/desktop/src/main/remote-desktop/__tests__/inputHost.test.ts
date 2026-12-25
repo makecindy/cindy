@@ -76,6 +76,26 @@ it('shares a macOS lock probe and invalidates reads across screen and power even
     vi.unstubAllGlobals();
   }
 });
+
+it('hides the Windows lock-state helper console during standby routing probes', async () => {
+  Object.defineProperty(process, 'platform', { value: 'win32' });
+  Object.defineProperty(process, 'resourcesPath', {
+    value: 'C:\\Cindy\\resources',
+    configurable: true,
+  });
+  probe.mockResolvedValueOnce({ stdout: 'unlocked' });
+  try {
+    await expect(readDesktopLockState()).resolves.toBe('unlocked');
+    expect(probe).toHaveBeenLastCalledWith(
+      expect.stringContaining('cindy-windows-desktop-input.exe'),
+      ['--lock-state'],
+      expect.objectContaining({ windowsHide: true }),
+    );
+  } finally {
+    Object.defineProperty(process, 'resourcesPath', { value: undefined, configurable: true });
+  }
+});
+
 vi.mock('../windowsHost', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../windowsHost')>()),
   openWindowsDesktopConnection: vi.fn(),
