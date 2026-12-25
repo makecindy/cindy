@@ -2584,6 +2584,24 @@ describe('topic mode projection, optional title send, and delete capability', ()
     expect(newClient.lifecycleCapabilities()).toMatchObject({ supportsSlowmode: true, supportsTopicLock: true });
     expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}`, 'PATCH', expect.objectContaining({ slowmodeSeconds: 60, topicPostSlowmodeSeconds: 900 }), adminId);
     expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}/messages/${id(23)}/lock`, 'PATCH', { locked: false, operationId: 'op-lk-2' }, undefined);
+
+    await expect(newClient.manageGroup(id(1), undefined, { type: 'renameTopic', messageId: id(23), title: '新名称' }, 'op-rn-1')).rejects.toThrow('CHAT_UNAVAILABLE');
+    caps = { groupSlowmode: 1, groupTopicLock: 1, groupTopicRename: 1 };
+    const renameClient = createChatServerClient(request as never);
+    await expect(renameClient.manageGroup(id(1), undefined, { type: 'renameTopic', messageId: id(23), title: '   ' }, 'op-rn-empty')).rejects.toThrow('TOPIC_TITLE_REQUIRED');
+    await renameClient.manageGroup(id(1), adminId, { type: 'renameTopic', messageId: id(23), title: '  2026-正式合同  ' }, 'op-rn-2');
+    expect(renameClient.lifecycleCapabilities()).toMatchObject({ supportsTopicRename: true });
+    expect(request).toHaveBeenCalledWith(`/conversations/${id(1)}/messages/${id(23)}/title`, 'PATCH', { title: '2026-正式合同', operationId: 'op-rn-2' }, adminId);
+
+    const renameView = chatGroupView(
+      { snapshot: snap, messages: [lockedRoot, switchMsg, oldMsg], before: null },
+      adminId,
+      [],
+      'group',
+      { supportsTopicRename: true },
+    );
+    expect(renameView.messages.find(m => m.id === id(23))?.canRenameTopic).toBe(true);
+    expect(renameView.messages.find(m => m.id === id(22))?.canRenameTopic).toBeUndefined();
   });
 
   it('supports join control capabilities, request-to-join, join request management, and canInviteBots gating', async () => {

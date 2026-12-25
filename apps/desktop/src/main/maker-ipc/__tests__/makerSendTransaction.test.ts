@@ -3916,7 +3916,11 @@ describe('maker SEND transaction', () => {
       retryUserClientId: 'old-user',
       persistUserMessage: { clientId: 'retry-client', content: 'Continue', autoResume },
     });
-    expect(deps.prepareUnhealthySession).toHaveBeenCalledWith('session-1', undefined, undefined, !autoResume);
+    if (autoResume) {
+      expect(deps.prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith('session-1', undefined, undefined, false);
+    } else {
+      expect(deps.prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith('session-1', undefined, undefined, true, { retryUserClientId: 'old-user' });
+    }
   });
 
   it('relinks the existing user row when cache recovery accepts a replacement native entry', async () => {
@@ -10731,7 +10735,7 @@ describe('inline media continuation', () => {
           },
         });
         if (scenario === 'owner') {
-          expect(prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith(sessionId, undefined, undefined, false, true);
+          expect(prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith(sessionId, undefined, undefined, false, 'continue');
         } else {
           expect(prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith(sessionId, undefined, undefined, false);
         }
@@ -10741,6 +10745,42 @@ describe('inline media continuation', () => {
         lanes.forgetNotedChannelSessionsForTest();
         rmSync(dir, { recursive: true, force: true });
       }
+    },
+  );
+
+  it('keeps a new attachment on the outgoing desktop follow-up after a media failure', async () => {
+    const prepareUnhealthySession = vi.fn(async () => true);
+    const { deps, session } = createDeps({
+      prepareUnhealthySession, peekPendingHandoff: async () => 'Previous progress',
+    }, createSession({ agentKind: 'acp' }));
+    const image = { type: 'image', path: '/replacement.png' };
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', {
+      type: 'user', content: [{ type: 'text', text: 'Use this instead' }, image],
+    }, undefined, {
+      userInitiatedRecovery: true,
+      persistUserMessage: { clientId: 'new', content: JSON.stringify({ text: 'Use this instead', images: [image] }) },
+    });
+    expect(prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith('session-1', undefined, 'new', true, 'follow-up');
+    expect(session.send).toHaveBeenCalledOnce();
+    const sent = vi.mocked(session.send).mock.calls[0][0];
+    expect(sent).toMatchObject({ content: expect.arrayContaining([image]) });
+    expect(JSON.stringify(sent)).toContain('Previous progress');
+  });
+
+  it.each(['device', 'mobile', 'schedule', 'silent', 'empty'] as const)(
+    'does not treat a %s retry as a desktop media recovery', async scenario => {
+      const prepareUnhealthySession = vi.fn(async () => false);
+      const { deps } = createDeps({ prepareUnhealthySession });
+      const content = scenario === 'empty' ? '  ' : 'finish report';
+      await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', content, undefined, {
+        userInitiatedRecovery: true, retryUserClientId: 'old-user',
+        fromDeviceLinkClient: scenario === 'device', fromMobileClient: scenario === 'mobile',
+        persistUserMessage: {
+          clientId: 'retry', content, silentInput: scenario === 'silent',
+          ...(scenario === 'schedule' ? { origin: { kind: 'scheduler', scheduleId: 's', runId: 'r' } } : {}),
+        },
+      });
+      expect(prepareUnhealthySession).toHaveBeenCalledExactlyOnceWith('session-1', undefined, undefined, true);
     },
   );
 
