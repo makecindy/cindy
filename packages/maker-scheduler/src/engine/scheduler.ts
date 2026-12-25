@@ -211,7 +211,7 @@ function normalizeWebhookTrigger(
   generateId: () => string,
 ): ScheduleWebhookTrigger | undefined {
   if (!input) return undefined;
-  const events = Array.from(new Set((input.events ?? []).map((name) => name.trim()).filter(Boolean)));
+  const events = Array.from(new Set((input.events ?? existing?.events ?? []).map((name) => name.trim()).filter(Boolean)));
   if (events.length > 32 || events.some((name) => !WEBHOOK_EVENT_NAME.test(name))) {
     throw new Error('invalid webhook event filter');
   }
