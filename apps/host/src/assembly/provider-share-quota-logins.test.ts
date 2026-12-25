@@ -106,7 +106,7 @@ function world(t: TestContext) {
     bound: new Set<SubscriptionProvider>(['anthropic', 'openai']), signingIn: new Set<string>(),
     auth: new Map<string, SubscriptionAccountAuthRead | Error>(), used: new Map<string, number>(), poolUsage: new Set<string>(),
     providers: [view('xd'), view('byok'), view('anthropic', 'claude'), view('openai', 'codex'), view('xai', 'xai'), view(XAI_EXTRA, 'xai')],
-    beforeAuth: async (_key: string) => {}, beforeUsage: async (_id: string) => {}, beforeList: async () => {}, poolUnreadable: false,
+    beforeAuth: async (_key: string) => {}, beforeUsage: async (_id: string) => {}, beforeList: async () => {}, poolUnreadable: false, outOfPool: '',
   };
   commitVolatileAppSession('cloud', state.owner, true);
   const handle = new Database(path.join(root, 'quota.sqlite'));
@@ -123,7 +123,8 @@ function world(t: TestContext) {
   const facts = createHostSubscriptionAccountFacts({
     pool(kind) {
       if (state.poolUnreadable) throw new Error('pool file is unreadable');
-      return readPool(kind);
+      const pool = readPool(kind);
+      return pool && { ...pool, accounts: pool.accounts.filter(row => row.id !== state.outOfPool) };
     },
     defaultBound: kind => state.bound.has(kind),
     signingIn: (kind, id) => state.signingIn.has(`${kind}:${id}`),
@@ -458,6 +459,21 @@ for (const [what, set] of Object.entries(SLOW_READS)) {
       assert.deepEqual(members(await w.quota('anthropic')), shows);
     });
 }
+
+test('an account that leaves the pool only while its expired login is read again is not shown with the old quota', async t => {
+  clock(t);
+  const w = world(t);
+  const { ids, pauseAt } = await SLOW_READS['a pool'](w);
+  const result = await slowRead(t, w, pauseAt, SUBSCRIPTION_ACCOUNT_FACTS_TTL_MS, () => {
+    w.login('anthropic', ids[0]!, 'b@example.invalid', 55, true);
+    w.state.outOfPool = ids[0]!;
+  });
+  assert.deepEqual([shown(result), result.accounts], [['unavailable'], undefined]);
+  assert.equal(w.facts.known('anthropic', ids[0]!)?.identity, 'a@example.invalid');
+  w.state.outOfPool = '';
+  await later(t);
+  assert.deepEqual(members(await w.quota('anthropic')), [45, 60]);
+});
 
 test('a login that cannot be read again is not replaced by the expired one', async t => {
   clock(t);

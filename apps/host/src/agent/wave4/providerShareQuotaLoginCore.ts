@@ -8,7 +8,7 @@ import type { SharePoolPlacement } from './providerShareQuotaInputsCore.js';
 
 export const PROVIDER_SHARE_QUOTA_LOGIN_NOTES = {
   source: '额度动作的登录事实只取自 #24139 订阅账号事实来源，不另读凭据。同步判断只看已知值（known）；未知、未登录、正在登录或不可达时回 null，不拿旧值顶上。事实来源必须与分组调度是同一个实例，否则同一账号会被读两遍。',
-  prepare: '每次额度请求先经 prepareLogin 取一遍事实（facts）：有效期内直接命中，过期才重读，同一账号的并发请求由事实来源合并成一次。额度读完、返回之前再取一遍：已知值（known）不看有效期，读取慢到超过有效期时，只有重读才能发现用户在应用外换了登录。取不到时不报错，该账号在下次取到之前按未知处理，不沿用过期的旧值，额度就报不可用；调用方的权限核对失败照常抛出。',
+  prepare: '每次额度请求先经 prepareLogin 取一遍事实（facts）：有效期内直接命中，过期才重读，同一账号的并发请求由事实来源合并成一次。额度读完、返回之前再取一遍：已知值（known）不看有效期，读取慢到超过有效期时，只有重读才能发现用户在应用外换了登录。取不到时（读取失败，或账号这一刻不在池里）不报错，该账号在下次取到之前按未知处理，不沿用过期的旧值，额度就报不可用；调用方的权限核对失败照常抛出。',
   fingerprint: '用量指纹与桌面落盘额度用的是同一条规则（subscriptionUsageFingerprint）：openai 取 accountKey，anthropic 取归一身份的摘要。',
   usage: '池成员的用量优先取同一条事实里的实读用量，并要求登录仍是取池名单时的那一份；Host 不落盘 Claude 池成员的用量，只靠落盘快照冷启动后永远没有额度。',
   generation: '代次单调递增：事实来源每发一次账号变化就加一；换属主或 hold 代次变化时也加一，旧代次绑定的额度读取随之作废。quotaGeneration 与两项订阅登录事实共用这一份代次。',
@@ -84,8 +84,8 @@ export function createShareQuotaLogins(sources: ShareQuotaLoginSources) {
       if (closed) return;
       const key = `${kind}:${accountId}`;
       try {
-        await sources.facts.facts(kind, accountId, check);
-        unread.delete(key);
+        if (await sources.facts.facts(kind, accountId, check)) unread.delete(key);
+        else unread.add(key);
       } catch {
         unread.add(key);
         check();
