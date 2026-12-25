@@ -44,7 +44,8 @@ import { botProfiles, botSessionLinks, pluginTaskRequests, sessions } from '../.
 import { resolveBotCanonicalSession } from '../../../desktop/src/main/maker-ipc/botCanonicalSessionRegistry.js';
 import { createBotReadStateLedger } from '../../../desktop/src/main/maker-ipc/botReadStateStoreCore.js';
 import { createCompanionLiveLocalCore } from '../../../desktop/src/main/maker-ipc/companionLiveLocalCore.js';
-import { listPluginObserveTasks, listPluginSessionStatuses } from '../../../desktop/src/main/maker-ipc/pluginObserveTasks.js';
+import { assertPluginObservableTask, listPluginObserveTasks, listPluginSessionStatuses } from '../../../desktop/src/main/maker-ipc/pluginObserveTasks.js';
+import { selectSessionWithCount } from '../../../desktop/src/main/localDb/sessionQueries.js';
 import { createPluginTargetStore } from '../../../desktop/src/main/maker-ipc/pluginTargetStore.js';
 import { PluginTaskError } from '../../../desktop/src/main/maker-ipc/pluginTaskError.js';
 import { hasPluginTargetApproval } from '../../../desktop/src/main/cindy-brain/taskCapability.js';
@@ -56,6 +57,9 @@ import {
 } from './pluginPipeQueryCore.js';
 import { createHostPluginTargetDelivery } from './pluginTargetDeliveryCore.js';
 import { createHostPluginCompanionAnswers, type HostPluginCompanionConfirmPrompt } from './pluginCompanionAnswerCore.js';
+import { createHostPluginCompanionOpen } from './pluginCompanionOpenCore.js';
+import { createHostPluginObserveOpen } from './pluginObserveOpenCore.js';
+import { createHostPluginObserveRemoteStatus, type HostPluginObserveDevicePorts } from './pluginObserveRemoteStatusCore.js';
 import { createHostPluginHostRequests, type HostPluginHostRequestPorts } from './pluginHostRequestCore.js';
 import { createHostPluginCapabilityConsent, type HostPluginCapabilityConsentPorts } from './pluginCapabilityConsentCore.js';
 
@@ -66,6 +70,7 @@ export interface HostPluginPipeQueryAssemblyDeps {
   execution(): HostPluginTaskExecutionPorts | undefined;
   taskControls?(): HostPluginTaskControlPorts | undefined;
   taskWindow?(): HostPluginTaskWindow | undefined;
+  observeDevices?: HostPluginObserveDevicePorts;
   modelRouteSources: RuntimePluginHostPorts['modelRouteSources'];
   ownerRoot(): string;
   getGhost(id: string): InstalledGhost | null;
@@ -614,6 +619,38 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
     },
   });
 
+  const companionOpen = createHostPluginCompanionOpen({
+    window: () => deps.taskWindow?.(),
+    view: guard => makeCompanionCore(guard).localView(guard),
+    isHomeHere: companionId => companionHomes.isHomeHere(companionId),
+    async isLocalSession(sessionId, guard) {
+      const { client, check } = captureDb(guard);
+      const [row] = await client.drizzle
+        .select({ status: sessions.status, remoteHostId: sessions.remoteHostId })
+        .from(sessions)
+        .where(eq(sessions.id, sessionId))
+        .limit(1);
+      check();
+      return !!row && row.remoteHostId === null && row.status !== 'deleted';
+    },
+  });
+
+  const observeOpen = createHostPluginObserveOpen({
+    window: () => deps.taskWindow?.(),
+    async assertObservableTask(taskId, guard) {
+      const { check } = captureDb(guard);
+      await assertPluginObservableTask(taskId);
+      check();
+    },
+    async readSession(sessionId, guard) {
+      const { client, check } = captureDb(guard);
+      const row = await selectSessionWithCount(client.drizzle, sessionId);
+      check();
+      return row ?? null;
+    },
+  });
+  const remoteStatus = deps.observeDevices && createHostPluginObserveRemoteStatus(deps.observeDevices);
+
   const queries = createHostPluginPipeQueryCore({
     getGhost: deps.getGhost,
     availableGhosts: deps.availableGhosts,
@@ -624,6 +661,10 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
       ? { consent: createHostPluginCapabilityConsent({ ...deps.capabilityConsent, getGhost: deps.getGhost }) }
       : {}),
     observe: {
+      ...(remoteStatus ? {
+        selfDeviceId: remoteStatus.selfDeviceId,
+        remoteSessionStatus: (ids: string[], deviceId: string, guard: () => void) => remoteStatus.read(ids, deviceId, guard),
+      } : {}),
       async projectTasks(project, assertAuthorized) {
         const { check } = captureDb(assertAuthorized);
         const tasks = await listPluginObserveTasks(project);
@@ -644,6 +685,8 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
         check();
         return statuses;
       },
+      openTask: (taskId, guard) => observeOpen.openTask(taskId, guard),
+      openSession: (sessionId, guard) => observeOpen.openSession(sessionId, guard),
     },
     companions: {
       async list(assertAuthorized) {
@@ -692,6 +735,10 @@ export function createHostPluginPipeQueries(deps: HostPluginPipeQueryAssemblyDep
       async answer(ghostId, companionId, ref, answer, assertWritable) {
         const { check } = captureDb(assertWritable);
         return await companionAnswers.answer(ghostId, companionId, ref, answer, check);
+      },
+      async open(companionId, ref, assertAuthorized) {
+        const { check } = captureDb(assertAuthorized);
+        await companionOpen.open(companionId, ref, check);
       },
     },
     targets: {

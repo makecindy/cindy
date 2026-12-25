@@ -12,6 +12,7 @@ import { useTaskListBack } from '@/utils/useTaskListBack';
 import { BotGroupProcess, BotGroupProcessCacheProvider } from './BotGroupProcess';
 import { useGroupPersonalMask } from './useGroupPersonalMask';
 import { mobileDebugEnabled, mobileDebugLog } from '@/debug/mobileDebugLog';
+import { RenderDiagnosticBoundary } from '@/debug/renderErrorBoundary';
 import { hasActiveNativeModal, useHasActiveNativeModal } from './nativeModalPresentation';
 import { presentNativeInformationalAlert } from './nativeInformationalAlert';
 import { createGroupMentionDismissals, groupMentionRevealDelta, hasReadableGroupMention, GROUP_MENTION_HINT_MS, GROUP_MENTION_READ_MS } from '@cindy/maker-shared/botGroupMentions';
@@ -2047,6 +2048,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
             >
               <MessageListVisibilityContext.Provider value={latestPreviewVisibility}>
               <GroupTimelineScrollContext.Provider value={latestTimelineScroll}>
+                <RenderDiagnosticBoundary name="group-latest">
                 <BotGroupTimeline
                   key={viewportOwner + '/' + (latestEntryMessageId ? 'entry/' + latestEntryMessageId + '/' + (visit.threadEntryRevision ?? 0) : 'latest')}
                   {...commonTimelineProps}
@@ -2060,6 +2062,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
                   loadOlder={threadRootId ? loadOlderReplies : chat.loadOlder}
                   loadingOlder={chat.loadingOlder}
                 />
+                </RenderDiagnosticBoundary>
               </GroupTimelineScrollContext.Provider>
               </MessageListVisibilityContext.Provider>
             </View>
@@ -2077,6 +2080,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
                   : (separate && !page.loaded || waitingForEntryPosition) ? <ActivityIndicator color={colors.textSecondary} />
                   : <MessageListVisibilityContext.Provider value={readingPreviewVisibility}>
                   <GroupTimelineScrollContext.Provider value={readingTimelineScroll}>
+                    <RenderDiagnosticBoundary name="group-reading">
                     <BotGroupTimeline
                       key={viewportOwner + '/reading/' + (visit.entryMessageId ?? '')}
                       {...commonTimelineProps}
@@ -2090,6 +2094,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
                       loadOlder={threadRootId ? loadOlderReplies : chat.loadOlder || start !== null ? loadOlderMessages : undefined}
                       loadingOlder={page.loadingBefore || chat.loadingOlder}
                     />
+                    </RenderDiagnosticBoundary>
                   </GroupTimelineScrollContext.Provider>
                   </MessageListVisibilityContext.Provider>}
               </FrozenPane>

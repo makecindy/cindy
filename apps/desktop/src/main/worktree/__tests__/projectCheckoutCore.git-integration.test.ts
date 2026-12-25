@@ -19,6 +19,8 @@ import { beginAppSessionBoundary, commitVolatileAppSession } from '../../appSess
 import { markSharedGuestSteer } from '../../maker-host/sharedGuestTurnRegistry';
 import { assertLegacyOwnedWorkerMutationAllowed, captureDesktopOwnedWorkerAccount, createOwnedWorkerReceiverHandler } from '../../maker-ipc/orcaRemoteWorkerWorktreeReceiverCore';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current';
+import { isPersistedOrcaWorkerSessionSync, notePersistedOrcaWorkerSession, resetSessionFlagRegistryForTesting } from '../../localDb/sessionFlagRegistry';
+import { clearOrcaManualInterruptTestingState, isKnownOrcaWorkerSession, markKnownOrcaWorkerSession } from '../../maker-ipc/orcaManualInterrupt';
 import { createOwnedWorkerLedger, ownedWorkerRecoveryKey } from '../../maker-ipc/orcaRemoteWorkerWorktreeCore';
 import { createDbClientForHandle } from '../../localDb/client/createDbClientForHandle';
 import * as schema from '../../localDb/schema';
@@ -919,6 +921,8 @@ async function withOwnedWorkerReceiver<T>(
       else running.delete(id);
     });
   } finally {
+    resetSessionFlagRegistryForTesting();
+    clearOrcaManualInterruptTestingState();
     clearCurrentDbClient(client);
     sqlite.close();
   }
@@ -1554,4 +1558,27 @@ it.each(['direct', 'retry'])('archives the real execution task, restores dirty d
     expect(sqlite.prepare('SELECT orca_remote_lead FROM sessions WHERE id=?').pluck().get(identity.sessionId)).toBeNull();
     expect(await fs.readFile(path.join(actual, 'untracked.txt'), 'utf8')).toBe('new file');
   }, undefined, archive);
+}, 30_000);
+
+it('clears remote Worker identity after an owned Worker is archived and detached from its Lead', async () => {
+  const source = await reserve();
+  await withOwnedWorkerReceiver(async (receiver, sqlite) => {
+    const identity = { sessionId: 'detached-owned-worker', workerId: 'worker', teamId: 'team', leadSessionId: 'lead' };
+    const reply = await receiver({
+      ...identity, action: 'open', agentKind: 'codex', permissionMode: 'auto', workingDir: source.repo,
+      title: 'Worker', lead: { leadSessionId: 'lead', leadTitle: 'Lead', workerLabel: 'developer' },
+    });
+    expect(reply.state).toBe('ready');
+    const account = captureDesktopOwnedWorkerAccount();
+    markKnownOrcaWorkerSession(identity.sessionId);
+    notePersistedOrcaWorkerSession(identity.sessionId, true, account.client);
+    expect(isKnownOrcaWorkerSession(identity.sessionId)).toBe(true);
+    expect(isPersistedOrcaWorkerSessionSync(identity.sessionId)).toBe(true);
+
+    expect(await receiver({ ...identity, action: 'archive' })).toEqual({ ...identity, state: 'archived' });
+    expect(sqlite.prepare('SELECT status, orca_remote_lead AS lead, orca_role AS role FROM sessions WHERE id=?').get(identity.sessionId))
+      .toEqual({ status: 'archived', lead: null, role: null });
+    expect(isKnownOrcaWorkerSession(identity.sessionId)).toBe(false);
+    expect(isPersistedOrcaWorkerSessionSync(identity.sessionId)).toBe(false);
+  });
 }, 30_000);
