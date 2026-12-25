@@ -12651,6 +12651,17 @@ describe('stale-while-revalidate remote pool reads', () => {
       expect(h.read).toHaveBeenCalledTimes(2);
       expect(h.usage).toHaveBeenCalledTimes(2);
 
+      await new Promise(resolve => setTimeout(resolve, 0));
+      const staggered = await runSubscriptionAccountCommand(
+        { action: 'read', providerId: 'openai' },
+        undefined,
+        undefined,
+        { staleWhileRevalidate: true },
+      );
+      expect(usedOf(staggered)).toBe(10);
+      expect(h.read).toHaveBeenCalledTimes(2);
+      expect(h.usage).toHaveBeenCalledTimes(2);
+
       finishRefresh(quota(40));
       await new Promise(resolve => setTimeout(resolve, 0));
       await new Promise(resolve => setTimeout(resolve, 0));

@@ -1420,7 +1420,9 @@ async function snapshot(
     && (!cached.quotaPending || selectionMayUseSnapshot(cached, quota, now))
     && (id !== 'default' || defaultAccountBound(provider))) return cached;
   if (!force && !forceUsage && staleWhileRevalidate && cached && !cached.unavailable
-    && (!cached.quotaPending || selectionMayUseSnapshot(cached, quota, now))
+    && (!cached.quotaPending
+      || selectionMayUseSnapshot(cached, quota, now)
+      || (cached.usageAt !== undefined && now - cached.usageAt < ACCOUNT_SNAPSHOT_SWR_MAX_AGE_MS))
     && (id !== 'default' || defaultAccountBound(provider))
     && now - cached.at < ACCOUNT_SNAPSHOT_SWR_MAX_AGE_MS) {
     if (!state.flights.has(key)) {
