@@ -21,6 +21,7 @@ export interface AgentActionsBlockProps {
   renderItemKey?: string;
   toolCalls: ChatMessage[];
   resultMap: Map<string, string>;
+  resultIsErrorMap?: Map<string, boolean>;
   settledIds?: Set<string>;
   isSessionStreaming?: boolean;
 }
@@ -30,6 +31,7 @@ export const AgentActionsBlock = memo(function AgentActionsBlock({
   renderItemKey,
   toolCalls,
   resultMap,
+  resultIsErrorMap,
   settledIds,
   isSessionStreaming = false,
 }: AgentActionsBlockProps) {
@@ -50,7 +52,12 @@ export const AgentActionsBlock = memo(function AgentActionsBlock({
   );
   const collapsedRows = useMemo(() => {
     const collapseKeyFor = (msg: ChatMessage): string | null =>
-      getCollapsibleCollabWaitKey(msg.toolName ?? '', msg.toolInput, resultMap.get(msg.clientId));
+      getCollapsibleCollabWaitKey(
+        msg.toolName ?? '',
+        msg.toolInput,
+        resultMap.get(msg.clientId),
+        resultIsErrorMap?.get(msg.clientId),
+      );
     const rows: Array<{ message: ChatMessage; repeatCount?: number }> = [];
     let index = 0;
     while (index < toolCalls.length) {
@@ -72,7 +79,7 @@ export const AgentActionsBlock = memo(function AgentActionsBlock({
       index = end;
     }
     return rows;
-  }, [toolCalls, resultMap]);
+  }, [toolCalls, resultMap, resultIsErrorMap]);
 
   const blockId = useMemo(() => {
     if (toolCalls.length === 0) return 'agent:empty';

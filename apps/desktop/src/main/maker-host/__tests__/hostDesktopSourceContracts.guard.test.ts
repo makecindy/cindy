@@ -132,6 +132,25 @@ it('checks account-scoped plugin reads before any other window dispatch', () => 
     + '?null:projectWindowOwnerStamp(),()=>ipcProxy.invoke(entry,args,document));}');
 });
 
+it('gates every legacy-only provider share registration on the one cutover flag and uses the cutover nowhere else', () => {
+  const entry = read(path.join(desktopMain, 'bootstrap-electron.ts'));
+  expect(entry.split('\n').map(line => line.trim()).filter(line => /\bproviderShare\./.test(line))).toEqual([
+    'if (providerShare.handles(entry.channel)) {',
+    'return providerShare.proxy.invoke(event, entry.channel, args, document, wireArgs => ipcProxy.invoke(entry, wireArgs, document));',
+    'if (providerShare.windows.route(channel, payload, ownerStamp)) return;',
+    'registerProviderShareIpc({ hostClientMode, legacyRetired: providerShare.legacyRetired });',
+    'if (!providerShare.legacyRetired) {',
+    "if (process.platform === 'darwin' && !providerShare.legacyRetired) wakeReceivedShareRefresh(() => !getPowerSleepTime().suspended && net.isOnline());",
+    "if (!providerShare.legacyRetired) onQuit('provider-share-usage', flushProviderShareUsageStore, 'post-async');",
+  ]);
+  for (const call of ['configureSharedImageAccess({', 'configureRemoteDecisionsAccess({', "onQuit('provider-share-usage'", 'wakeReceivedShareRefresh(() =>']) {
+    expect(entry.split(call).length - 1, call).toBe(1);
+  }
+  const block = between(entry, '  if (!providerShare.legacyRetired) {\n', '\n  }\n');
+  expect(block).toContain('configureSharedImageAccess({');
+  expect(block).toContain('configureRemoteDecisionsAccess({');
+});
+
 it('wires cindy-media:chat-attachments-clear in host proxy while keeping embedded handler intact', () => {
   const bootstrap = read(path.join(desktopMain, 'bootstrap-electron.ts'));
   const proxyStart = bootstrap.indexOf('const routed = registerHostIpcProxies({');
@@ -145,6 +164,15 @@ it('wires cindy-media:chat-attachments-clear in host proxy while keeping embedde
   expect(proxyBlock).not.toContain('getActiveAppSession().dataOwnerId');
   const embeddedStart = bootstrap.indexOf("ipcMain.handle('cindy-media:chat-attachments-clear'");
   expect(embeddedStart).toBeGreaterThan(proxyEnd);
+});
+
+describe('Host owner-scoped desktop events', () => {
+  it('forwards active owner events only outside account transitions', () => {
+    const bootstrap = read(path.join(desktopMain, 'bootstrap-electron.ts'));
+    expect(bootstrap).toMatch(
+      /if \(isHostActiveOwnerPush\(channel\)\) \{\s*if \(!authManager\.getAuthState\(\)\.ownerBoundaryPending\) deliverPluginPush\(channel, payload, ownerStamp\);\s*return;/,
+    );
+  });
 });
 
 describe('Host main.ts wiring', () => {
@@ -1594,10 +1622,60 @@ describe('Desktop provider writers', () => {
     assert.deepEqual(unguarded, []);
   });
 
+  it('wire the Host group rule and group device admission only when the group device dispatch is injected, and main.ts injects none', () => {
+    const runtime = read(path.join(hostSrc, 'agent/runtime.ts'));
+    assert.equal(runtime.match(/isHostGroupAssigned\(/g)?.length, 1);
+    assert.match(runtime, /\.\.\.\(options\.providerGroupDevices && options\.readProviderGroupBinding\n\s+\? \{ isGroupAssigned:/);
+    assert.match(runtime, /options\.providerGroupDevices\?\.admitsDevice\(id, opts\.agentDeviceId\) === true/);
+    assert.match(runtime, /\(options\.providerGroupDevices\?\.guardStarter \?\? \(starter => starter\)\)\(createHostScheduleAgentStarter\(/);
+    assert.doesNotMatch(read(path.join(hostSrc, 'main.ts')), /providerGroupDevices/);
+  });
+
+  it('keep the Host group share read dormant and read-only until the sharing cutover', () => {
+    const production = (fs.readdirSync(hostSrc, { recursive: true }) as string[])
+      .filter(file => /\.(m?[jt]s)$/.test(file) && !/\.test\.m?[jt]s$/.test(file) && !/(^|\/)test-support\//.test(file));
+    const loaders = production.filter(file => file !== 'assembly/provider-group-share-read.ts'
+      && /provider-group-share-read(\.[jt]s)?['"]|createHostGroupShareRead\b/.test(read(path.join(hostSrc, file))));
+    assert.deepEqual(loaders, [], 'no production module loads the group share read');
+    assert.doesNotMatch(read(path.join(hostSrc, 'assembly/provider-group-share-read.ts')), /\bagentNet\s*[:(]|guestPrefs|guestEvents/,
+      'the read-only port wires no Agent-Net route writes, no real removal retries and no guest events');
+  });
+
   it('keep Host provider group writes behind one storage assembly', () => {
     const main = read(path.join(hostSrc, 'main.ts'));
     assert.match(main, /= createHostGroupStorage\(\(\) => null\);/);
     assert.doesNotMatch(main, /createProviderGroupStore\(|createProviderGroupBindings\(/);
+    const sources = (fs.readdirSync(hostSrc, { recursive: true }) as string[])
+      .filter(file => /\.(ts|mts|cts|mjs|cjs|js)$/.test(file) && !/\.test\.|(^|\/)test-support\/|(^|\/)node_modules\//.test(file))
+      .map(file => ({ file, text: read(path.join(hostSrc, file)) }));
+    const valueImporters = (module: RegExp) => sources.filter(({ file, text }) => {
+      const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+      let found = false;
+      const visit = (n: ts.Node): void => {
+        if (ts.isImportDeclaration(n) && ts.isStringLiteral(n.moduleSpecifier) && module.test(n.moduleSpecifier.text)) {
+          const clause = n.importClause;
+          const bindings = clause?.namedBindings;
+          const typeOnly = !!clause && (clause.isTypeOnly || (!clause.name && !!bindings && ts.isNamedImports(bindings)
+            && bindings.elements.every(element => element.isTypeOnly)));
+          if (!typeOnly) found = true;
+        } else if (ts.isExportDeclaration(n) && n.moduleSpecifier && ts.isStringLiteral(n.moduleSpecifier)
+          && module.test(n.moduleSpecifier.text) && !n.isTypeOnly) {
+          found = true;
+        } else if (ts.isCallExpression(n) && (n.expression.kind === ts.SyntaxKind.ImportKeyword
+          || (ts.isIdentifier(n.expression) && n.expression.text === 'require'))
+          && n.arguments.some(arg => ts.isStringLiteralLike(arg) && module.test(arg.text))) {
+          found = true;
+        }
+        ts.forEachChild(n, visit);
+      };
+      visit(sf);
+      return found;
+    }).map(({ file }) => file).sort();
+    assert.deepEqual(valueImporters(/(^|\/)provider-group-storage(\.[cm]?[jt]s)?$/), ['main.ts'],
+      'only main.ts builds the Host group storage');
+    assert.deepEqual(valueImporters(/\/provider-group\/(storeCore|bindings|store|bindings\.desktop)(\.[cm]?[jt]s)?$/), ['assembly/provider-group-storage.ts'],
+      'the raw group store and bindings are reached only inside the Host group storage');
+    assert.equal(main.match(/\bcreateHostGroupStorage\(/g)?.length, 1);
     assert.match(read(path.join(hostSrc, 'assembly/provider-group-storage.ts')), /acquireSubscriptionWriter\('host', current\)/);
     const storage = read(path.join(hostSrc, 'assembly/provider-group-storage.ts'));
     for (const name of ['completeProviderGroupBindingCleanup', 'completeProviderGroupReshareCleanup']) assert.match(storage, new RegExp(`${name}: guarded\\(store\\.${name}\\)`));

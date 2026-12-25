@@ -30,6 +30,7 @@ import {
   ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE,
   ACP_SIGN_IN_REQUIRED_MESSAGE,
   ACP_ACTION_REQUIRED_REASON,
+  isAcpUnreadableMediaRejectionMessage,
 } from '@cindy/maker-shared/error-redaction';
 import { NotSupportedError, type Capabilities, type ManualCompactResult } from '../../types/capabilities.js';
 import type { Effort, PermissionMode, UserContentBlock, UserMessage } from '../../types/common.js';
@@ -65,6 +66,7 @@ import {
   buildStartupContextFootprint,
   deriveContextSessionMode,
 } from '../shared/context-footprint.js';
+import { isShellDesktopInputCommand, SHELL_DESKTOP_INPUT_DENIAL_REASON } from '../shared/desktop-input-shell.js';
 import { isNetworkishErrorMessage } from '../shared/network-error.js';
 import {
   assertReviewMessageContentPaths,
@@ -1027,6 +1029,8 @@ export class AcpSession {
   private waitingForInteractionAnswer = 0;
   private readonly capabilityListeners = new Set<(capabilities: Capabilities) => void>();
   private configOptions: AcpConfigOption[];
+  private effortOverridden: boolean;
+  private readonly observedDefaultEfforts = new Map<string, Effort | null>();
   private reportedContextWindow: number | undefined;
   private reportedSelection = '';
   private contextSelectionPending = 0;
@@ -1108,6 +1112,8 @@ export class AcpSession {
     this.getOrcaRole = init.options.getOrcaRole;
     this.getPersistentRoleBriefing = init.options.getPersistentRoleBriefing;
     this.configOptions = init.configOptions;
+    this.effortOverridden = init.resumeOutcome !== 'new';
+    this.recordObservedDefaultEffort();
     this.rememberNonPlanMode();
     this.requireSelectedModel = init.options.requireSelectedModel === true;
     this.initialModel = this.model;
@@ -1595,7 +1601,10 @@ export class AcpSession {
     const option = findEffortOption(this.configOptions);
     const mapped = mapEffortValues(option).find((entry) => entry.effort === effort);
     if (!option || !mapped) throw new NotSupportedError('effort', { supported: false, reason: 'sdk-missing' });
-    if (option.currentValue !== mapped.value) await this.setConfigValue(option.id, mapped.value);
+    if (option.currentValue !== mapped.value) {
+      this.effortOverridden = true;
+      await this.setConfigValue(option.id, mapped.value);
+    }
   }
 
   async setPermissionMode(mode: PermissionMode): Promise<void> {
@@ -1911,6 +1920,7 @@ export class AcpSession {
       type: 'compact_boundary',
       turnScope: 'background',
       data: {
+        boundaryId: `acp-compact:${randomUUID()}`,
         trigger: 'manual',
         ...(tokensBefore !== undefined ? { preTokens: tokensBefore } : {}),
         ...(tokensAfter !== undefined ? { postTokens: tokensAfter } : {}),
@@ -2680,6 +2690,13 @@ export class AcpSession {
           signals: { sdkError: 'invalid_request', usageLimit: false },
         };
       }
+      if (isAcpUnreadableMediaRejectionMessage(error.peerMessage)) {
+        return {
+          error: error.message,
+          reason: 'acp-request-failed',
+          signals: { errorStatus: 400, usageLimit: false, unreadableMedia: true },
+        };
+      }
       if (isAcpInputTokenOverflow(error.peerMessage)) {
         return { error: error.message, reason: CONTEXT_OVERFLOW_REASON, signals: { usageLimit: false } };
       }
@@ -2791,14 +2808,22 @@ export class AcpSession {
     const before = this.autoCompactBaseline;
     const dropped = reading > 0 && reading < before;
     if (latest === null && before > 0 && this.contextSelectionPending === 0 && !this.closing && !this.ended) {
-      this.emitAutoCompactBoundary(reading === 0 || dropped ? before : undefined, dropped ? reading : undefined);
+      this.emitAutoCompactBoundary(
+        reading === 0 || dropped ? before : undefined,
+        dropped ? reading : undefined,
+        !this.turn && dropped && Number.isSafeInteger(used) ? this.reportedContextWindow : undefined,
+      );
     }
     this.latestCompactedContext = latest === null || latest === 0 ? Math.max(reading, 0)
       : reading > 0 ? Math.min(latest, reading) : latest;
     this.autoCompactBaseline = dropped ? reading : 0;
   }
 
-  private emitAutoCompactBoundary(preTokens: number | undefined, postTokens: number | undefined): void {
+  private emitAutoCompactBoundary(
+    preTokens: number | undefined,
+    postTokens: number | undefined,
+    contextWindow: number | undefined,
+  ): void {
     this.logger?.info('acp: the agent compacted its context; showing an automatic compaction divider', {
       sessionId: this.id,
       preTokens: preTokens ?? null,
@@ -2810,9 +2835,11 @@ export class AcpSession {
       type: 'compact_boundary',
       ...(this.turn ? {} : { turnScope: 'background' as const }),
       data: {
+        boundaryId: `acp-compact:${randomUUID()}`,
         trigger: 'auto',
         ...(preTokens !== undefined ? { preTokens } : {}),
         ...(postTokens !== undefined ? { postTokens } : {}),
+        ...(contextWindow !== undefined ? { contextWindow } : {}),
       },
     });
   }
@@ -3341,6 +3368,11 @@ export class AcpSession {
         return rejectDecision(formatPermissionDenial('system', 'Read-only review mode does not allow this tool call.'));
       }
       return allowOnce ? selected(allowOnce) : rejectMissingAllowOption();
+    }
+    const shellCommand = toolCall.kind === 'execute' && !mcpTarget ? asRecord(toolCall.rawInput)?.command : undefined;
+    if (typeof shellCommand === 'string' && isShellDesktopInputCommand(shellCommand)) {
+      this.reportPermissionDenial({ source: 'system', cause: 'shell-desktop-input', logLevel: 'info' });
+      return rejectDecision(formatPermissionDenial('system', SHELL_DESKTOP_INPUT_DENIAL_REASON));
     }
     if (this.permissionMode === 'bypassPermissions') {
       return allowDecision();
@@ -3965,10 +3997,35 @@ export class AcpSession {
     }
   }
 
+  private recordObservedDefaultEffort(): void {
+    if (this.effortOverridden) return;
+    const modelId = this.model;
+    if (!modelId || this.observedDefaultEfforts.has(modelId)) return;
+    const effortOption = findEffortOption(this.configOptions);
+    if (mapEffortValues(effortOption).length === 0) return;
+    this.observedDefaultEfforts.set(modelId, currentEffort(effortOption));
+  }
+
   private replaceConfigOptions(raw: unknown[]): void {
     const prevPlanMode = this.getPlanMode();
     const prevModel = this.model;
+    const prevEffort = findEffortOption(this.configOptions);
+    const prevEffortValue = prevEffort?.currentValue;
     this.configOptions = normalizeConfigOptions(raw);
+    const nextEffort = findEffortOption(this.configOptions);
+    const nextEffortValue = nextEffort?.currentValue;
+    if (
+      this.model
+      && this.model === prevModel
+      && this.observedDefaultEfforts.has(prevModel)
+      && prevEffortValue !== undefined
+      && nextEffortValue !== prevEffortValue
+    ) {
+      this.effortOverridden = true;
+    }
+    if (prevEffortValue === undefined || currentEffort(prevEffort) !== currentEffort(nextEffort)) {
+      this.recordObservedDefaultEffort();
+    }
     this.rememberNonPlanMode();
     if (this.getPlanMode() !== prevPlanMode || this.model !== prevModel) {
       this.invalidateReviewContext();
@@ -3990,7 +4047,10 @@ export class AcpSession {
 
   private buildCapabilities(): Capabilities {
     const capabilities = buildAcpCapabilities(
-      { ...this.initializeResult, steering: this.steeringOffered }, this.configOptions, this.agentCommands,
+      { ...this.initializeResult, steering: this.steeringOffered },
+      this.configOptions,
+      this.agentCommands,
+      this.observedDefaultEfforts,
     );
     const byokEfforts = this.byokModelEffort?.read().efforts;
     if (!byokEfforts) return capabilities;

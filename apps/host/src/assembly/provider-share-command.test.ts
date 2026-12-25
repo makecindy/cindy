@@ -116,7 +116,10 @@ test('the share command composition stays dormant: no production importer and no
   const cores = fs.readdirSync(root, { recursive: true }).map(String).filter(file =>
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support') &&
     /providerShare(?:CommandRoutes|WriteAuthority|AvailabilityGate)Core/.test(fs.readFileSync(path.join(root, file), 'utf8')));
-  assert.deepEqual(cores, [path.join('assembly', 'provider-share-command.ts')]);
+  assert.deepEqual(cores.sort(), [
+    path.join('assembly', 'provider-share-command.ts'),
+    path.join('assembly', 'provider-share-executor-proof.ts'),
+  ]);
 });
 
 test('one owner generation feeds the access port, the group view and every local port through one write authority', async t => {
@@ -302,6 +305,29 @@ test('with every port provided, each local action is answered and every port fol
   f.state.held = true;
   f.notify();
   for (const [action, port] of ports) assert.throws(() => port.assertCurrent(), held, action);
+});
+
+test('without the guest request port there is no remote receive port', t => {
+  assert.equal(setup(t).command.guestReceive, null);
+});
+
+test('the remote receive port pins the same write authority as the local guest commands', async t => {
+  const f = setup(t, { guestRequest: { authApiBaseUrl: () => PARITY_ENDPOINT } });
+  const port = f.command.guestReceive;
+  assert.ok(port);
+  const status = () => port.receive('phone-device', { action: 'receive-share', operation: 'status', requestId: 'r1' }, () => undefined);
+  await assert.rejects(status(), changed, 'without a live share runtime there is no grant to pin');
+  await f.command.start();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(await status(), { status: 'unknown' });
+  f.state.revoked = true;
+  await assert.rejects(status(), (error: { code?: string }) => error.code === 'WRITE_LEASE_LOST');
+  f.state.revoked = false;
+  assert.deepEqual(await status(), { status: 'unknown' });
+  f.state.held = true;
+  f.notify();
+  await assert.rejects(status(), (error: { code?: string }) => error.code === 'PRECONDITION_FAILED');
+  assert.ok(!f.calls.some(call => call.startsWith('POST ')));
 });
 
 test('the G1 list source is where the live owner generation listed the row', async t => {

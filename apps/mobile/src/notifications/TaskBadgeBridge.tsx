@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react';
 import { AppState } from 'react-native';
 import { randomUUID } from 'expo-crypto';
 import { isSharedTaskPeer, type Topic } from '@cindy/device-link';
-import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
+import { taskInboxWakeAt } from '@cindy/maker-shared/live-task-priority';
 import type { ProjectAliasesByDevice } from '@cindy/maker-shared/project-alias-sync';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import { useAuth } from '@/auth/AuthContext';
@@ -285,12 +285,12 @@ export function TaskBadgeBridge() {
       const inbox = taskListMode === 'inbox';
       const range = filters.lastActivityFilter;
       if ((!inbox && statusFilter === 'archived') || (!inbox && range === 'all')) return;
+      const autoRuns = readHomeTaskFilterMetadata(accountId)?.autoRuns;
       let earliest = Number.POSITIVE_INFINITY;
       for (const session of remoteSessionStore.getHomeSessions()) {
         if (session.status !== 'active') continue;
         if (inbox) {
-          const until = taskSnoozeUntil(session);
-          if (until > nowMs) earliest = Math.min(earliest, until);
+          earliest = Math.min(earliest, taskInboxWakeAt(session, autoRuns?.(session), nowMs));
         }
         if (range !== 'all') {
           const activityAt = activityMsFromIso(getSessionListActivityAt(session) ?? session.createdAt);

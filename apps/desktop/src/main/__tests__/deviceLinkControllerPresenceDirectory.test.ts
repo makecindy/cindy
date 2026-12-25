@@ -457,12 +457,12 @@ function createPresenceListAdapter(status: 'connecting' | 'online' | 'stopped', 
     'hasOfflineDirectPath', 'setControllerPlatform', 'getControllerApp', 'isCindyApp', 'presenceNameByDevice', 'isDeviceRevoked',
     'isMobilePlatform', 'shouldExchangeDictionaryWith', 'handleMobilePeerOnline',
     'handleDesktopPeerOnline', 'replayActiveSubscriptions', 'retireControlOffRetention', 'emitConnectivitySignal',
-    'remotePluginCallService',
+    'remotePluginCallService', 'refreshRemoteStatus',
     compiled + '\nreturn applyPresenceList;',
   )(client, tornDown, applyControllerPresenceDirectorySnapshot, freshness, online, available, disabled,
     () => false, setControllerPlatform, getControllerApp, isCindyApp, new Map(), () => false, (platform: string | null) => platform === 'ios' || platform === 'android',
     () => true, mobileOnline, desktopOnline, vi.fn(), retire, vi.fn(),
-    { onPeerOffline: vi.fn(), onPeerControlDisabled: vi.fn(), onPeerOnline: vi.fn() }) as (devices: unknown[], requestEpoch: number) => Map<string, { online: boolean; enabled?: boolean }>;
+    { onPeerOffline: vi.fn(), onPeerControlDisabled: vi.fn(), onPeerOnline: vi.fn() }, vi.fn()) as (devices: unknown[], requestEpoch: number) => Map<string, { online: boolean; enabled?: boolean }>;
   return { apply, client, online, available, disabled, retire, freshness, desktopOnline, mobileOnline };
 }
 

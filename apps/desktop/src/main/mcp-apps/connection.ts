@@ -1,8 +1,10 @@
-import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
+import { extractWWWAuthenticateParams } from '@modelcontextprotocol/sdk/client/auth.js';
+import type { McpOAuth } from './oauth.js';
+import type { FetchLike, Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { getSharedMcpJsonSchemaValidator } from 'cindy-tools/json-schema-validator';
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
+import { StreamableHTTPClientTransport, StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { SSEClientTransport, SseError } from '@modelcontextprotocol/sdk/client/sse.js';
 import {
   ToolListChangedNotificationSchema,
   ResourceListChangedNotificationSchema,
@@ -44,6 +46,7 @@ export interface AppServerConfig {
     createTransport(): Transport;
   };
   headers?: Record<string, string>;
+  oauth?: McpOAuth;
 }
 
 function deepFreeze<T>(value: T, seen = new WeakSet<object>()): T {
@@ -59,6 +62,85 @@ function deepFreeze<T>(value: T, seen = new WeakSet<object>()): T {
     }
   }
   return Object.freeze(value);
+}
+
+export type McpAppInitializeFailureCategory =
+  | 'unauthorized'
+  | 'http_client_error'
+  | 'http_server_error'
+  | 'http_redirect'
+  | 'network_error';
+
+export interface McpAppInitializeDiagnostic {
+  httpStatus?: number;
+  category: McpAppInitializeFailureCategory;
+  hasAuthChallenge: boolean;
+}
+
+const bearerChallenges = new WeakSet<object>();
+
+function includesBearerScheme(header: string): boolean {
+  let quoted = false;
+  let start = 0;
+  for (let i = 0; i <= header.length; i++) {
+    if (quoted && header[i] === '\\') i++;
+    else if (header[i] === '"') quoted = !quoted;
+    else if (!quoted && (header[i] === ',' || i === header.length)) {
+      if (/^\s*Bearer(?!\s*=)(?:\s|$)/i.test(header.slice(start, i))) return true;
+      start = i + 1;
+    }
+  }
+  return false;
+}
+
+export function hasBearerChallenge(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && bearerChallenges.has(error);
+}
+
+const initializeDiagnostics = new WeakMap<object, McpAppInitializeDiagnostic>();
+
+function categoryForHttpStatus(status: number): McpAppInitializeFailureCategory | undefined {
+  if (status === 401) return 'unauthorized';
+  if (status >= 400 && status < 500) return 'http_client_error';
+  if (status >= 500 && status < 600) return 'http_server_error';
+  if (status >= 300 && status < 400) return 'http_redirect';
+  return undefined;
+}
+
+function diagnosticFromInitializeFailure(
+  error: unknown,
+  recordedStatus: number | undefined,
+  recordedHasAuthChallenge: boolean,
+  networkFailed: boolean,
+): McpAppInitializeDiagnostic | undefined {
+  const errorCode =
+    error instanceof StreamableHTTPError || error instanceof SseError ? error.code : undefined;
+  if (errorCode !== undefined && Number.isInteger(errorCode)) {
+    const category = categoryForHttpStatus(errorCode);
+    if (category) {
+      return {
+        httpStatus: errorCode,
+        category,
+        hasAuthChallenge: recordedStatus === errorCode ? recordedHasAuthChallenge : false,
+      };
+    }
+  }
+  if (networkFailed || (error instanceof SseError && (errorCode === 0 || errorCode === undefined))) {
+    return { category: 'network_error', hasAuthChallenge: false };
+  }
+  if (recordedStatus !== undefined) {
+    const category = categoryForHttpStatus(recordedStatus);
+    if (category) {
+      return { httpStatus: recordedStatus, category, hasAuthChallenge: recordedHasAuthChallenge };
+    }
+  }
+  return undefined;
+}
+
+export function mcpAppInitializeDiagnostic(error: unknown): McpAppInitializeDiagnostic | undefined {
+  if (!error || typeof error !== 'object') return undefined;
+  const attached = initializeDiagnostics.get(error);
+  return attached ? { ...attached } : undefined;
 }
 
 export class AppConnection {
@@ -139,6 +221,28 @@ export class AppConnection {
     return client.getServerCapabilities?.()?.tools?.listChanged === true;
   }
 
+  private challenge?: ReturnType<typeof extractWWWAuthenticateParams>;
+
+  async authorize(): Promise<void> {
+    const { oauth, url, plugin, headers } = this.config;
+    if (!oauth || plugin || Object.keys(headers ?? {}).length) throw new Error('MCP_OAUTH_UNAVAILABLE');
+    let canRetryAfterGrantCleared = !this.challenge && Boolean(oauth.read());
+    while (!this.challenge) {
+      try {
+        await this.getClient();
+        return;
+      } catch {
+        if (this.challenge) break;
+        if (!canRetryAfterGrantCleared || oauth.read()) throw new Error('MCP_OAUTH_UNAVAILABLE');
+        canRetryAfterGrantCleared = false;
+      }
+    }
+    const challenge = this.challenge;
+    this.challenge = undefined;
+    await oauth.login(new URL(url), oauth, challenge);
+    await this.getClient();
+  }
+
   async getClient(signal?: AbortSignal): Promise<Client> {
     this.config.plugin?.assertCurrent();
     signal?.throwIfAborted();
@@ -148,16 +252,53 @@ export class AppConnection {
       this.client = client;
       const requestInit = { headers: this.config.headers };
       const url = this.config.plugin ? undefined : new URL(this.config.url);
+      let initializeHttpStatus: number | undefined;
+      let initializeHasAuthChallenge = false;
+      let initializeNetworkFailed = false;
+      let initializePending = true;
+      let bearerChallenge = false;
+      const trackedFetch: FetchLike = async (input, init) => {
+        try {
+          const oauth = !this.config.plugin && !Object.keys(this.config.headers ?? {}).length && this.config.oauth;
+          const response = oauth && url ? await oauth.fetch(url, oauth, input, init) : await fetch(input, init);
+          if (oauth && response.status === 401 && !response.redirected) {
+            this.challenge = extractWWWAuthenticateParams(response);
+          }
+          if (initializePending) {
+            const method = init?.method?.toUpperCase() ?? 'GET';
+            const tolerated405 = this.config.transport === 'http' && method === 'GET' && response.status === 405;
+            if (!response.ok && !tolerated405) {
+              initializeHttpStatus = response.status;
+              const challenge = response.headers.get('www-authenticate');
+              initializeHasAuthChallenge = challenge !== null;
+              bearerChallenge = response.status === 401 && includesBearerScheme(challenge ?? '');
+            } else {
+              initializeHttpStatus = undefined;
+              initializeHasAuthChallenge = false;
+            }
+            initializeNetworkFailed = false;
+          }
+          return response;
+        } catch (error) {
+          if (initializePending) {
+            initializeHttpStatus = undefined;
+            initializeHasAuthChallenge = false;
+            initializeNetworkFailed = true;
+          }
+          throw error;
+        }
+      };
       const transport =
         this.config.plugin ? this.config.plugin.createTransport() : this.config.transport === 'sse'
           ? new SSEClientTransport(url!, {
               requestInit,
+              fetch: trackedFetch,
               eventSourceInit: {
                 fetch: (input, init) =>
-                  fetch(input, { ...init, headers: { ...this.config.headers, ...init?.headers } }),
+                  trackedFetch(input, { ...init, headers: { ...this.config.headers, ...init?.headers } }),
               },
             })
-          : new StreamableHTTPClientTransport(url!, { requestInit });
+          : new StreamableHTTPClientTransport(url!, { requestInit, fetch: trackedFetch });
       const retire = () => {
         if (this.client !== client) return;
         this.client = undefined;
@@ -167,6 +308,7 @@ export class AppConnection {
       client.onclose = retire;
       this.connecting = client.connect(transport, { timeout: 30_000 }).then(() => {
         if (this.closed || this.client !== client) throw new Error('MCP_APP_CONNECTION_CLOSED');
+        initializePending = false;
         for (const schema of [
           ToolListChangedNotificationSchema,
           ResourceListChangedNotificationSchema,
@@ -189,6 +331,22 @@ export class AppConnection {
       }).catch(async (error) => {
         retire();
         await client.close().catch(() => {});
+        if (
+          !this.config.plugin &&
+          error &&
+          typeof error === 'object' &&
+          !(error instanceof Error && error.message === 'MCP_APP_CONNECTION_CLOSED')
+        ) {
+          const diagnostic = diagnosticFromInitializeFailure(
+            error,
+            initializeHttpStatus,
+            initializeHasAuthChallenge,
+            initializeNetworkFailed,
+          );
+          if (diagnostic) initializeDiagnostics.set(error, diagnostic);
+          if (diagnostic?.httpStatus === 401 && diagnostic.hasAuthChallenge && bearerChallenge)
+            bearerChallenges.add(error);
+        }
         throw error;
       });
     }

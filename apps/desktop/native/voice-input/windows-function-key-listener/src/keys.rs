@@ -97,3 +97,62 @@ mod tests {
         assert!(other_key_slot(VK_LSHIFT).is_none());
     }
 }
+
+pub fn modifier_groups(physical: u32) -> u32 {
+    [0b111, 0b111 << 3, 0b111 << 6, 0b11 << 9]
+        .iter()
+        .enumerate()
+        .fold(0, |groups, (i, bits)| {
+            groups | (u32::from(physical & bits != 0) << i)
+        })
+}
+
+pub fn parse_accelerator(value: &str) -> Option<(u32, u32)> {
+    let mut parts = value.rsplit('+');
+    let key = parts.next()?;
+    let groups = parts.try_fold(0, |mask, part| {
+        Some(
+            mask | match part {
+                "Shift" => 1,
+                "Ctrl" => 2,
+                "Alt" => 4,
+                "Super" => 8,
+                _ => return None,
+            },
+        )
+    })?;
+    let vk = match key {
+        "Backspace" => 8,
+        "Tab" => 9,
+        "Enter" => 13,
+        "Esc" => 27,
+        "Space" => 32,
+        "Left" => 37,
+        "Up" => 38,
+        "Right" => 39,
+        "Down" => 40,
+        "Delete" => 46,
+        _ if key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric() => {
+            key.as_bytes()[0].to_ascii_uppercase() as u32
+        }
+        _ => {
+            let number = key.strip_prefix('F')?.parse::<u32>().ok()?;
+            return (1..=24)
+                .contains(&number)
+                .then(|| (0x70 + number - 1, groups));
+        }
+    };
+    (groups != 0).then_some((vk, groups))
+}
+
+#[test]
+fn default_chord_requires_control_and_shift_on_either_side() {
+    let (vk, required) = parse_accelerator("Ctrl+Shift+Space").unwrap();
+    assert_eq!(vk, 32);
+    let held = modifier_bit(0xa2) | modifier_bit(0xa1);
+    assert_eq!(modifier_groups(held), required);
+    assert_ne!(modifier_groups(held | modifier_bit(0xa4)), required);
+    assert_ne!(modifier_groups(held & !modifier_bit(0xa1)), required);
+    assert_eq!(parse_accelerator("Space"), None);
+    assert_eq!(parse_accelerator("F16"), Some((0x7f, 0)));
+}

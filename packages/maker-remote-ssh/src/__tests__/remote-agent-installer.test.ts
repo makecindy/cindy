@@ -209,9 +209,15 @@ chmod +x node_modules/.bin/claude`);
           return { exitCode: result.status, stdout: result.stdout, stderr: result.stderr, signal: result.signal };
         },
       };
-      const result = await installRemoteAgent(host, 'claude-code');
+      const events: unknown[] = [];
+      const result = await installRemoteAgent(host, 'claude-code', event => events.push(event));
       expect(readFileSync(path.join(root, 'observed'), 'utf8').trim()).toBe(expected);
       expect(result.ready).toBe(true);
+      const logs = events
+        .map(event => (event as { kind?: string; line?: string }))
+        .filter(event => event.kind === 'install-log')
+        .map(event => event.line ?? '');
+      expect(logs.some(line => line.includes('NFS') || line.includes('.nfs'))).toBe(false);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -250,11 +256,18 @@ chmod +x node_modules/.bin/claude`);
         },
       };
 
-      const result = await installRemoteAgent(host, 'claude-code');
+      const events: unknown[] = [];
+      const result = await installRemoteAgent(host, 'claude-code', event => events.push(event));
 
       expect(result.ready).toBe(true);
       expect(readFileSync(path.join(root, 'observed'), 'utf8').trim()).toBe('quarantined');
       expect(readdirSync(dir).some(entry => entry.startsWith('.anthropic-ai-retired-'))).toBe(true);
+      const logs = events
+        .map(event => (event as { kind?: string; line?: string }))
+        .filter(event => event.kind === 'install-log')
+        .map(event => event.line ?? '');
+      expect(logs.some(line => line.includes('.nfs') && line.includes('NFS') && line.toLowerCase().includes('local disk'))).toBe(true);
+      expect(logs.every(line => !line.includes(root))).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

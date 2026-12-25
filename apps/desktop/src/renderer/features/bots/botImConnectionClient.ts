@@ -33,10 +33,15 @@ export function botImConnectionApi(): BotImConnectionApi | null {
 export function useBotImConnections(api: BotImConnectionApi | null = botImConnectionApi(), scope: unknown = null, refreshKey?: unknown): {
   payload: BotImConnectionListPayload | null;
   loading: boolean;
+  failed: boolean;
+  retry: () => void;
   apply: (next: BotImConnectionListPayload) => void;
 } {
   const [payload, setPayload] = useState<BotImConnectionListPayload | null>(null);
   const [loading, setLoading] = useState(() => api !== null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const retry = useCallback(() => setAttempt((value) => value + 1), []);
   const apiRef = useRef(api);
   const previousScope = useRef(scope);
   const revision = useRef(0);
@@ -44,6 +49,7 @@ export function useBotImConnections(api: BotImConnectionApi | null = botImConnec
   const apply = useCallback((next: BotImConnectionListPayload) => {
     revision.current += 1;
     setPayload(next);
+    setFailed(false);
   }, []);
 
   useEffect(() => {
@@ -51,6 +57,7 @@ export function useBotImConnections(api: BotImConnectionApi | null = botImConnec
     if (previousScope.current !== scope) {
       previousScope.current = scope;
       setPayload(null);
+      setFailed(false);
       setLoading(api !== null);
     }
     if (!api) return;
@@ -65,6 +72,7 @@ export function useBotImConnections(api: BotImConnectionApi | null = botImConnec
         if (!cancelled && requestedRevision === revision.current) apply(next);
       })
       .catch(() => {
+        if (!cancelled && requestedRevision === revision.current) setFailed(true);
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -73,9 +81,9 @@ export function useBotImConnections(api: BotImConnectionApi | null = botImConnec
       cancelled = true;
       unsubscribe();
     };
-  }, [scope, refreshKey, apply]);
+  }, [scope, refreshKey, attempt, apply]);
 
-  return { payload, loading, apply };
+  return { payload, loading, failed: failed && !payload, retry, apply };
 }
 
 export function addBotImConnection(api: BotImConnectionApi | null, input: BotImConnectionAddInput): Promise<BotImConnectionAddResult> {
