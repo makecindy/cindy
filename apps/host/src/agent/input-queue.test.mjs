@@ -5417,6 +5417,8 @@ async function modelChangeRuntime(t, { agent = 'claude-code', queue = {}, log = 
     models: { [agent]: view.models[agent].map(entry => (entry.id === from ? switchModel(to) : entry)) } })); };
   const invoke = createHostService({
     setSessionModel: (...args) => selection.setModel(...args),
+    setSessionEffort: (...args) => selection.setEffort(...args),
+    setSessionFastMode: (...args) => selection.setFastMode(...args),
     getSessionAgentSwitchIntent: id => selection.readIntent(id),
   });
   const selectFromPhone = (id, model, providerId) => runDeviceLinkInvokeContext({
@@ -5530,6 +5532,39 @@ test('Host local model restart: an account boundary and a desktop hold protect t
   r.h.queue.holdForDesktop('desktop owns the profile');
   await assert.rejects(r.selection.setModel(id, 'big', 'prov-a'), { code: 'PRECONDITION_FAILED' });
   assert.equal(r.row(id).pending_model_choice, saved);
+});
+
+test('Host local model restart: an effort change after restart keeps the pending model with the new effort', async t => {
+  const r = await modelChangeRuntime(t);
+  const id = 'restart-axis';
+  await r.createTask(id);
+  for (const model of r.views.current[0].models['claude-code']) {
+    model.efforts = ['low', 'high'];
+    model.defaultEffort = 'low';
+    model.supportsFastMode = true;
+  }
+  await r.runTurn(id, 'initial');
+  const picked = await r.invoke('/api/sessions/set-model', {
+    sessionId: id, model: 'small', providerId: 'prov-a', selection: { effort: 'low', fastMode: false },
+  });
+  assert.equal(picked.body.pendingUntilSend, true);
+  await r.h.maker.closeSession(id);
+  r.restart();
+  await r.invoke('/api/sessions/set-effort', { sessionId: id, effort: 'high' });
+  await r.invoke('/api/sessions/set-fast-mode', { sessionId: id, fastMode: true });
+  const intent = (await r.invoke('/api/sessions/agent-switch-intent', { sessionId: id })).body;
+  assert.equal(intent?.model, 'small');
+  assert.equal(intent?.effort, 'high');
+  assert.equal(intent?.fastMode, true);
+  assert.equal(r.row(id).model, 'big');
+  const live = await r.runTurn(id, 'after-restart');
+  assert.equal(live.options.model, 'small');
+  assert.equal(live.options.effort, 'high');
+  assert.equal(live.options.fastMode, true);
+  assert.equal(r.row(id).model, 'small');
+  assert.equal(r.row(id).effort, 'high');
+  assert.equal(r.row(id).fast_mode, 1);
+  assert.equal(r.row(id).pending_model_choice, null);
 });
 
 test('owner dispatch rebuilds Claude and hot Pi on the host-verified window and keeps an unverifiable Pi route', async t => {
