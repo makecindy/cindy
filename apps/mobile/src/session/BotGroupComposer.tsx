@@ -400,6 +400,7 @@ export function BotGroupComposer({
   }));
 
   const send = async (keepFocus = false) => {
+    const keepEditor = keepFocus && !showTopicTitleControls;
     const draft = textRef.current;
     const draftQuotes = selectionQuotes;
     const draftText = formatBotGroupSelectionQuotes(draftQuotes, draft.trim());
@@ -418,7 +419,7 @@ export function BotGroupComposer({
     }
     sendingRef.current = true;
     setSending(true);
-    if (!keepFocus) {
+    if (!keepEditor) {
       inputRef.current?.blur();
       setFocused(false);
       Keyboard.dismiss();
@@ -514,7 +515,7 @@ export function BotGroupComposer({
       attemptRef.current = null;
       setAlsoSendToMain(false);
       tray.clearSent(attachmentIds);
-      if (!keepFocus && !textRef.current) {
+      if (!keepEditor && !textRef.current) {
         inputRef.current?.blur();
         setFocused(false);
         Keyboard.dismiss();
