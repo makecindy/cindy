@@ -1217,6 +1217,23 @@ describe('已有 IM 任务一起换成默认模型', () => {
     expect((await rowOf('official')).model).toBe(NEW.model);
   });
 
+  it('官方 Slack 的任务落库为桌面来源加 im_channel，也能列出并重新跟随', async () => {
+    const { isHookDefaultRouteRow } = await import('../../../hook-control/defaultRouteFollow');
+    await insertTask('slack', OLD, { source: 'desktop', marker: false, record: manual });
+    await db.update(sessions).set({ imChannel: 'slack', workingDir: '/proj/cindy' }).where(eq(sessions.id, 'slack'));
+
+    expect((await listImExistingTasks()).tasks.map(({ sessionId, title: _title, ...task }) => [sessionId, task]))
+      .toEqual([['slack', { channel: 'slack', personal: false, workspace: 'cindy', followsDefault: false }]]);
+
+    expect((await followImDefaultsForTasks(['slack'], () => {})).changed).toBe(1);
+    await createDefaultRouteFollower({
+      label: 'hook', ownsRow: isHookDefaultRouteRow, fingerprint: mocks.fingerprint,
+      resolveTarget: mocks.resolveDefaults, isRouteUsable: async () => true,
+    }).syncUnderLock('slack');
+
+    expect((await rowOf('slack')).model).toBe(NEW.model);
+  });
+
   it('单独调过推理强度的任务，一起换时不再保留旧的强度', async () => {
     mocks.modelGroupBinding.mockResolvedValue({ selection: { type: 'route', id: 'route-1' }, pickedKey: null, taskEffort: true });
     await insertTask('t1', OLD, { record: manual });
