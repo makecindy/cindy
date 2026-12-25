@@ -1721,7 +1721,7 @@
     "INVALID_PARAMS": "Some input isn’t valid. Check it and try again.",
     "PRECONDITION_FAILED": "This action isn’t available in the current state.",
     "PROVIDER_GROUP_CHANGED": "The computer group changed elsewhere, so this action was not applied. Review the latest settings and try again.",
-    "MODEL_CONTEXT_USAGE_UNKNOWN": "Model not switched: Cindy can’t verify how much context this session uses. Keep the current model or start a new session.",
+    "MODEL_CONTEXT_USAGE_UNKNOWN": "Model not switched. Cindy can’t verify how much context this session uses, so it can’t tell whether the target model can fit it. Keep the current model or start a new session.",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "Model not switched: Cindy can’t verify the current model’s context window. Check the window setting for a custom model. If it can’t be changed, keep the current model or start a new session.",
     "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Model not switched: Cindy can’t verify the target model’s context window. For a custom model, on the computer where its connection is configured, go to Settings → Providers, select its connection, open the model’s “Advanced settings”, and set “Context limit” to the model’s actual window. Then select the model again. If it can’t be changed, choose another model or start a new session.",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "Model not switched: this remote session can’t safely prepare its context for the smaller window. Keep the current model, or choose the target model in a new session.",
@@ -19850,6 +19850,8 @@
       "failed": "Couldn't generate the image — try again"
     },
     "errorBanner": {
+      "currentModelLabel": "Current model: {{model}}",
+      "targetModelLabel": "Target model: {{model}}",
       "companionModelRequired": "Choose an available model for this conversation, or set up your buddy’s model in Settings → Model providers → Smart routing on its main computer, then retry the original message.",
       "companionDefaultModelHint": "{{message}} If you just changed the default model for your buddies, you can change it back in Providers → Smart routing. If switching still fails, open buddy settings and choose “Restart buddy” to rebuild the context (conversation history and pending messages are kept, and the failed pending model choice is cleared), then choose an available model or one with a smaller context window and send again.",
       "companionRequestTooLarge": "This buddy conversation exceeded the local proxy request size limit. Compact or rebuild this conversation to keep text progress and queued messages, then continue.",
