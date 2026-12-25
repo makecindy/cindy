@@ -3040,6 +3040,21 @@ describe('Bot canonical Session lifecycle', () => {
     }
   });
 
+  it('reuses a group lane when the bot profile follows an ultrafast route', async () => {
+    h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
+    h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'")
+      .run(JSON.stringify({ permissions: 'trusted', harness: 'codex', model: 'gpt-5-primary', providerId: 'openai', fastMode: 'ultrafast' }));
+    const ensure = () => ensureBotGroupLaneSession({
+      botId: 'bot-1', groupId: 'room', title: 'Group', chatAccess: { mode: 'owner', revision: 1 }, modelRoute: null,
+    });
+    const first = await ensure();
+    if (!first.ok) throw new Error(first.message);
+    expect(first.created).toBe(true);
+    expect(h.sqlite!.prepare('SELECT fast_mode FROM sessions WHERE id = ?').get(first.sessionId)).toEqual({ fast_mode: 2 });
+    await expect(ensure()).resolves.toMatchObject({ ok: true, sessionId: first.sessionId, created: false });
+    expect(h.sqlite!.prepare('SELECT status FROM sessions WHERE id = ?').get(first.sessionId)).toEqual({ status: 'active' });
+  });
+
   it('picks a read-only guest lane model group route on this computer and moves a lane stranded elsewhere back', async () => {
     h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
     h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'").run(JSON.stringify({
