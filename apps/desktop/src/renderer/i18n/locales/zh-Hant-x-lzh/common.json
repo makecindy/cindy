@@ -14636,6 +14636,7 @@
       "keepMine": "存我所改",
       "saveFailed": "未能存",
       "unsavedTitle": "尚有未存之改",
+      "draftRestored": "已復未存之修改",
       "unsavedDescription": "離此則棄此番於記憶之改。",
       "discard": "棄所改",
       "continueEditing": "續修"

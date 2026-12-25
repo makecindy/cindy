@@ -14706,6 +14706,7 @@
       "keepMine": "Keep my changes",
       "saveFailed": "Not saved",
       "unsavedTitle": "Unsaved Changes",
+      "draftRestored": "Unsaved changes restored",
       "unsavedDescription": "Leaving will discard these changes to the memory.",
       "discard": "Discard Changes",
       "continueEditing": "Keep Editing"

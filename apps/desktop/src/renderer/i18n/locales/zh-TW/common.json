@@ -14636,6 +14636,7 @@
       "keepMine": "保留我的修改",
       "saveFailed": "沒有儲存成功",
       "unsavedTitle": "尚有未儲存的修改",
+      "draftRestored": "已還原未儲存的修改",
       "unsavedDescription": "離開後會捨棄這次對記憶的修改。",
       "discard": "捨棄修改",
       "continueEditing": "繼續編輯"

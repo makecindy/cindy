@@ -14834,6 +14834,7 @@
       "keepMine": "Manter as minhas alterações",
       "saveFailed": "Não guardado",
       "unsavedTitle": "Alterações não guardadas",
+      "draftRestored": "Alterações não guardadas restauradas",
       "unsavedDescription": "Sair irá descartar estas alterações à memória.",
       "discard": "Descartar alterações",
       "continueEditing": "Continuar a editar"

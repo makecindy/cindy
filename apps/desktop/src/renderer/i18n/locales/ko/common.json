@@ -14636,6 +14636,7 @@
       "keepMine": "내 변경 유지",
       "saveFailed": "저장하지 못했습니다",
       "unsavedTitle": "저장하지 않은 변경 사항",
+      "draftRestored": "저장하지 않은 변경 사항을 복원했습니다",
       "unsavedDescription": "나가면 이 메모리에 대한 변경 사항이 삭제됩니다.",
       "discard": "변경 사항 버리기",
       "continueEditing": "계속 편집"

@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type MutableRefObject,
   type ReactNode,
 } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
@@ -35,14 +36,36 @@ export { useMemoryEntryInspector, type MemoryEntryInspectorContextValue } from '
 export function MemoryEntryInspectorProvider({ children }: { children: ReactNode }) {
   const ownerGeneration = useOptionalDataOwnerGeneration();
   const [request, setRequest] = useState<MakerMemoryEntryRequest | null>(null);
+  const requestRef = useRef<MakerMemoryEntryRequest | null>(null);
+  requestRef.current = request;
+  const flushRef = useRef<(() => Promise<boolean>) | null>(null);
+  const pendingLeaveRef = useRef<Promise<boolean> | null>(null);
 
   useEffect(() => {
     setRequest(null);
   }, [ownerGeneration]);
 
-  const open = useCallback((next: MakerMemoryEntryRequest) => {
-    setRequest(next);
+  const flush = useCallback((): Promise<boolean> => {
+    if (!pendingLeaveRef.current) {
+      const run = Promise.resolve().then(() => flushRef.current?.() ?? true);
+      pendingLeaveRef.current = run;
+      const clear = () => {
+        if (pendingLeaveRef.current === run) pendingLeaveRef.current = null;
+      };
+      void run.then(clear, clear);
+    }
+    return pendingLeaveRef.current;
   }, []);
+
+  const open = useCallback((next: MakerMemoryEntryRequest) => {
+    if (!requestRef.current || !flushRef.current) {
+      setRequest(next);
+      return;
+    }
+    void flush().then((allowed) => {
+      if (allowed) setRequest(next);
+    }, () => {});
+  }, [flush]);
 
   const close = useCallback(() => {
     setRequest(null);
@@ -53,7 +76,14 @@ export function MemoryEntryInspectorProvider({ children }: { children: ReactNode
   return (
     <MemoryEntryInspectorContext.Provider value={value}>
       {children}
-      {request ? <MemoryEntryInspectorDialog request={request} onClose={close} /> : null}
+      {request ? (
+        <MemoryEntryInspectorDialog
+          request={request}
+          onClose={close}
+          flush={flush}
+          flushRef={flushRef}
+        />
+      ) : null}
     </MemoryEntryInspectorContext.Provider>
   );
 }
@@ -103,13 +133,16 @@ type LoadState =
 export function MemoryEntryInspectorDialog({
   request,
   onClose,
+  flush,
+  flushRef,
 }: {
   request: MakerMemoryEntryRequest;
   onClose: () => void;
+  flush: () => Promise<boolean>;
+  flushRef: MutableRefObject<(() => Promise<boolean>) | null>;
 }) {
   const { t } = useTranslation();
   const inRouter = useInRouterContext();
-  const flushRef = useRef<(() => Promise<boolean>) | null>(null);
   const closingRef = useRef(false);
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<LoadState>({ status: 'loading' });
@@ -145,13 +178,13 @@ export function MemoryEntryInspectorDialog({
     if (closingRef.current) return false;
     closingRef.current = true;
     try {
-      const allowed = (await flushRef.current?.()) ?? true;
+      const allowed = await flush();
       if (allowed) onClose();
       return allowed;
     } finally {
       closingRef.current = false;
     }
-  }, [onClose]);
+  }, [flush, onClose]);
 
   const texts = useMemo<MemoryEntriesTexts>(
     () => ({
