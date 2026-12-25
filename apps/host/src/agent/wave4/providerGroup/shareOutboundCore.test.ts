@@ -333,3 +333,131 @@ test('old-generation handoff resolving after owner change or dispose does not de
     options: { sessionId: 's1', workingDir: '/tmp', model: 'claude-opus', providerId: PROVIDER_ID },
   }));
 });
+
+test('overlapping handoff rejection does not corrupt in-flight epoch or leak grants, and post-grant failure always releases its own grant', async () => {
+  const h = harness();
+  const first = h.admitShare('s1');
+  const second = h.admitShare('s1');
+  let entered!: () => void;
+  const enteredPromise = new Promise<void>(resolve => { entered = resolve; });
+  let finishFirst!: () => void;
+  const firstGate = new Promise<void>(resolve => { finishFirst = resolve; });
+
+  h.state.handoffHook = async () => {
+    entered();
+    await firstGate;
+  };
+  const pendingFirst = h.combo.handoff.handoff('s1', first, () => {}, new AbortController().signal);
+  await enteredPromise;
+
+  await assert.rejects(
+    () => h.combo.handoff.handoff('s1', second, () => {}, new AbortController().signal),
+    /already in progress/,
+  );
+
+  finishFirst();
+  assert.equal(await pendingFirst, true);
+  assert.equal(h.combo.handoff.authorized('s1', first).executorDeviceId, 'exec-1');
+  assert.equal(h.state.grants.size, 1);
+
+  await h.combo.handoff.release('s1', first);
+  assert.equal(h.state.grants.size, 0);
+
+  const third = h.admitShare('s1');
+  let enteredThird!: () => void;
+  const enteredThirdPromise = new Promise<void>(resolve => { enteredThird = resolve; });
+  let finishThird!: () => void;
+  const thirdGate = new Promise<void>(resolve => { finishThird = resolve; });
+  h.state.handoffHook = async () => {
+    enteredThird();
+    await thirdGate;
+  };
+  const pendingThird = h.combo.handoff.handoff('s1', third, () => {}, new AbortController().signal);
+  await enteredThirdPromise;
+  h.combo.handoff.leave('s1');
+  finishThird();
+  await assert.rejects(() => pendingThird, /SHARE_UNAVAILABLE/);
+  assert.equal(h.state.grants.size, 0);
+  await h.combo.dispose();
+});
+
+test('late release of prior admission while successor handoff is in flight never tears down the successor lease', async () => {
+  const h = harness();
+  const prior = h.admitShare('s1');
+  assert.equal(await h.combo.handoff.handoff('s1', prior, () => {}, new AbortController().signal), true);
+  const existing = h.state.grants.get(`s1:${MEMBER_KEY}`)!;
+  h.state.grants.set(`s1:${MEMBER_KEY}`, { ...existing, expiresAt: Date.now() + 1_000 });
+
+  const successor = h.admitShare('s1');
+  let entered!: () => void;
+  const enteredPromise = new Promise<void>(resolve => { entered = resolve; });
+  let finishSuccessor!: () => void;
+  const successorGate = new Promise<void>(resolve => { finishSuccessor = resolve; });
+  h.state.handoffHook = async () => {
+    entered();
+    await successorGate;
+  };
+
+  const pendingSuccessor = h.combo.handoff.handoff('s1', successor, () => {}, new AbortController().signal);
+  await enteredPromise;
+
+  const releasesBefore = h.state.releasedCalls.length;
+  await h.combo.handoff.release('s1', prior);
+  assert.equal(h.state.releasedCalls.length, releasesBefore);
+
+  finishSuccessor();
+  assert.equal(await pendingSuccessor, true);
+  assert.equal(h.state.releasedCalls.length, releasesBefore);
+  assert.equal(h.combo.handoff.authorized('s1', successor).executorDeviceId, 'exec-1');
+
+  await h.combo.handoff.release('s1', prior);
+  assert.equal(h.state.releasedCalls.length, releasesBefore);
+  assert.equal(h.combo.handoff.authorized('s1', successor).executorDeviceId, 'exec-1');
+
+  await h.combo.handoff.release('s1', successor);
+  assert.equal(h.state.grants.size, 0);
+  await h.combo.dispose();
+});
+
+test('failed successor handoff never orphans the prior admission whether release arrives during or after the failure', async () => {
+  const h = harness();
+  const priorAfter = h.admitShare('s1');
+  assert.equal(await h.combo.handoff.handoff('s1', priorAfter, () => {}, new AbortController().signal), true);
+  assert.equal(h.state.grants.size, 1);
+
+  const failingBeforeGrant = h.admitShare('s1');
+  await assert.rejects(
+    () => h.combo.handoff.handoff('s1', failingBeforeGrant, () => { throw new Error('caller-check-failed'); }, new AbortController().signal),
+    /caller-check-failed/,
+  );
+  assert.equal(h.state.grants.size, 1);
+  await h.combo.handoff.release('s1', priorAfter);
+  assert.equal(h.state.grants.size, 0);
+
+  const priorDuring = h.admitShare('s1');
+  assert.equal(await h.combo.handoff.handoff('s1', priorDuring, () => {}, new AbortController().signal), true);
+  const existing = h.state.grants.get(`s1:${MEMBER_KEY}`)!;
+  h.state.grants.set(`s1:${MEMBER_KEY}`, { ...existing, expiresAt: Date.now() + 1_000 });
+
+  const failingDuring = h.admitShare('s1');
+  let entered!: () => void;
+  const enteredPromise = new Promise<void>(resolve => { entered = resolve; });
+  let rejectSuccessor!: (error: Error) => void;
+  const successorGate = new Promise<void>((_resolve, reject) => { rejectSuccessor = reject; });
+  h.state.handoffHook = async () => {
+    entered();
+    await successorGate;
+  };
+  const pendingFail = h.combo.handoff.handoff('s1', failingDuring, () => {}, new AbortController().signal);
+  await enteredPromise;
+
+  const releasesBefore = h.state.releasedCalls.length;
+  await h.combo.handoff.release('s1', priorDuring);
+  assert.equal(h.state.releasedCalls.length, releasesBefore);
+
+  rejectSuccessor(new Error('executor-rejected'));
+  await assert.rejects(() => pendingFail, /executor-rejected/);
+  assert.equal(h.state.grants.size, 0);
+  assert.ok(h.state.releasedCalls.length > releasesBefore);
+  await h.combo.dispose();
+});

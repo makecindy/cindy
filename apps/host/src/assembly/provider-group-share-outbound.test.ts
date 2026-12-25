@@ -903,3 +903,95 @@ test('dispose terminates live sessions, does not deadlock on late-arriving hando
   }));
   assert.equal(h.state.deviceStarterCalls, 0);
 });
+
+test('production teardown boundary before clearCurrentDbClient immediately aborts in-flight handoff and stops live session, while bare clear fails closed', async t => {
+  const h = await setupCombo(t, { holdFirstSend: true });
+  const liveAdmission = h.admitShare(SHARE);
+  assert.equal(await h.combo.handoff.handoff(SESSION_ID, liveAdmission, () => {}, new AbortController().signal), true);
+  const handle = await h.combo.starter.startDeviceAgentSession({
+    deviceId: `share:${SHARE}`,
+    agentKind: 'claude-code',
+    options: { sessionId: SESSION_ID, workingDir: h.workDir, model: MODEL, providerId: PROVIDER_ID },
+  });
+  const events: AgentEvent[] = [];
+  const done = (async () => { for await (const e of handle.events()) events.push(e); })();
+  const sending = handle.send({ type: 'user', content: 'live-before-teardown-clear' });
+  void sending.catch(() => undefined);
+  await waitFor(() => h.hostedRuns.get('exec-1')!.sends.length === 1, 'live send reached exec-1');
+
+  const secondSession = 's-teardown-inflight';
+  const dbSnapshot = getCurrentDbClientSnapshot()!;
+  dbSnapshot.client.drizzle.insert(sessions).values({
+    id: secondSession,
+    title: secondSession,
+    status: 'active',
+    agentKind: 'cc',
+    model: MODEL,
+    workspaceKind: 'project',
+    workingDir: h.workDir,
+    agentDeviceId: null,
+    remoteHostId: null,
+    sdkSessionId: null,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  }).run();
+
+  const inflightAdmission = h.admitShare(SHARE, secondSession);
+  let entered!: () => void;
+  const enteredPromise = new Promise<void>(resolve => { entered = resolve; });
+  let handoffSignal!: AbortSignal;
+  const origBeforeWrite = h.p.wire.beforeWrite;
+  let trapped = false;
+  h.p.wire.beforeWrite = async (req, target) => {
+    await origBeforeWrite(req, target);
+    if (!trapped && req.op === 'allocate') {
+      trapped = true;
+      entered();
+      await new Promise<void>(resolve => {
+        if (handoffSignal.aborted) resolve();
+        else handoffSignal.addEventListener('abort', () => resolve(), { once: true });
+      });
+    }
+  };
+  const origConnect = h.p.deps.link()!.connect;
+  const linkObj = h.p.deps.link()!;
+  const wrappedLink = {
+    ...linkObj,
+    connect(target: Parameters<typeof origConnect>[0], signal: AbortSignal) {
+      handoffSignal = signal;
+      return origConnect(target, signal);
+    },
+  };
+  const prevLink = h.p.deps.link;
+  h.p.deps.link = () => wrappedLink;
+  t.after(() => {
+    h.p.deps.link = prevLink;
+    h.p.wire.beforeWrite = origBeforeWrite;
+  });
+
+  const pendingHandoff = h.combo.handoff.handoff(secondSession, inflightAdmission, () => {}, new AbortController().signal);
+  await enteredPromise;
+
+  const finishBoundary = beginAppSessionBoundary();
+  clearCurrentDbClient(dbSnapshot.client);
+  await assert.rejects(() => pendingHandoff, /SHARE_UNAVAILABLE/);
+  assert.equal(handoffSignal.aborted, true);
+  await done;
+  await sending.catch(() => undefined);
+  assert.ok(events.some(e => e.type === 'error' && (e.data as { isTerminal?: boolean })?.isTerminal));
+
+  finishBoundary();
+  setCurrentDbClient(dbSnapshot.client, FIXTURE_OWNER);
+  const restoredAccess = h.combo.shareAccess(SHARE);
+  assert.ok(restoredAccess);
+  restoredAccess();
+
+  clearCurrentDbClient(dbSnapshot.client);
+  assert.throws(restoredAccess, /SHARE_UNAVAILABLE/);
+  assert.equal(h.combo.shareAccess(SHARE), null);
+  assert.deepEqual(h.admit(SHARE), { kind: 'refused', reason: 'unreachable' });
+  await assert.rejects(
+    () => h.combo.handoff.handoff(secondSession, inflightAdmission, () => {}, new AbortController().signal),
+    /SHARE_UNAVAILABLE/,
+  );
+});

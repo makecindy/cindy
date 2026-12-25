@@ -1,3 +1,4 @@
+import { throwIpcError } from '../../../../../desktop/src/main/utils/ipcValidate.js';
 import type { ProviderGroupConfig } from '../../../../../desktop/src/shared/providerGroup.js';
 import type { GroupDeviceAccess } from './deviceDispatchCore.js';
 import type {
@@ -94,9 +95,16 @@ export function createProviderGroupShareOutboundCore(deps: ProviderGroupShareOut
   let disposedState = false;
   let disposing: Promise<void> | null = null;
   let handoffEpoch = 0;
+  type InFlightHandoff = {
+    readonly epoch: number;
+    readonly admission: SharedAdmission;
+    readonly priorAdmission: SharedAdmission | null;
+    deferredPriorRelease: boolean;
+  };
   const disposeAbort = new AbortController();
   const internalListeners = new Set<() => void>();
   const activeAdmissions = new Map<string, SharedAdmission>();
+  const inFlightHandoffs = new Map<string, InFlightHandoff>();
   const sessionEpochs = new Map<string, number>();
 
   const emitInternalChange = () => {
@@ -202,8 +210,19 @@ export function createProviderGroupShareOutboundCore(deps: ProviderGroupShareOut
     },
     async handoff(sessionId: string, admission: SharedAdmission, check: () => void, signal: AbortSignal): Promise<boolean> {
       if (!isScopeActive()) throw unavailable();
+      if (inFlightHandoffs.has(sessionId)) {
+        throwIpcError('PRECONDITION_FAILED', 'Shared computer handoff already in progress');
+      }
       const captured = captureScope();
       const myEpoch = ++handoffEpoch;
+      const priorAdmission = activeAdmissions.get(sessionId) ?? null;
+      const flight: InFlightHandoff = {
+        epoch: myEpoch,
+        admission,
+        priorAdmission,
+        deferredPriorRelease: false,
+      };
+      inFlightHandoffs.set(sessionId, flight);
       sessionEpochs.set(sessionId, myEpoch);
       const scopeAbort = new AbortController();
       const checkScope = () => {
@@ -226,6 +245,7 @@ export function createProviderGroupShareOutboundCore(deps: ProviderGroupShareOut
         assertScopeUnchanged(captured);
         check();
       };
+      let succeeded = false;
       try {
         checkScope();
         const leased = await groupShare.handoff.handoff(sessionId, admission, guardedCheck, combinedSignal);
@@ -233,15 +253,30 @@ export function createProviderGroupShareOutboundCore(deps: ProviderGroupShareOut
           guardedCheck();
           if (sessionEpochs.get(sessionId) !== myEpoch) throw unavailable();
         } catch (error) {
-          if (leased && sessionEpochs.get(sessionId) === myEpoch) {
+          if (leased) {
             await groupShare.handoff.release(sessionId, admission).catch(() => undefined);
           }
           throw error;
         }
         activeAdmissions.set(sessionId, admission);
+        succeeded = true;
         return leased;
       } finally {
         detachScope();
+        if (inFlightHandoffs.get(sessionId) === flight) {
+          inFlightHandoffs.delete(sessionId);
+        }
+        if (!succeeded && flight.deferredPriorRelease && flight.priorAdmission
+          && activeAdmissions.get(sessionId) === flight.priorAdmission) {
+          activeAdmissions.delete(sessionId);
+          if (!disposedState && isScopeActive()) {
+            let current = true;
+            try { flight.priorAdmission.access.assertCurrent(); } catch { current = false; }
+            if (current) {
+              await groupShare.handoff.release(sessionId, flight.priorAdmission).catch(() => undefined);
+            }
+          }
+        }
       }
     },
     authorized(sessionId, admission) {
@@ -250,6 +285,13 @@ export function createProviderGroupShareOutboundCore(deps: ProviderGroupShareOut
     },
     release(sessionId, admission) {
       if (disposedState || !isScopeActive()) return Promise.resolve();
+      const flight = inFlightHandoffs.get(sessionId);
+      if (flight) {
+        if (flight.priorAdmission === admission) {
+          flight.deferredPriorRelease = true;
+        }
+        return Promise.resolve();
+      }
       if (activeAdmissions.get(sessionId) !== admission) return Promise.resolve();
       try {
         admission.access.assertCurrent();
@@ -262,6 +304,7 @@ export function createProviderGroupShareOutboundCore(deps: ProviderGroupShareOut
     },
     leave(sessionId) {
       activeAdmissions.delete(sessionId);
+      sessionEpochs.delete(sessionId);
       groupShare.handoff.leave(sessionId);
     },
   };
@@ -296,6 +339,7 @@ export function createProviderGroupShareOutboundCore(deps: ProviderGroupShareOut
     disposing = settled.promise;
     disposedState = true;
     activeAdmissions.clear();
+    inFlightHandoffs.clear();
     sessionEpochs.clear();
     if (!disposeAbort.signal.aborted) disposeAbort.abort(unavailable());
     emitInternalChange();
