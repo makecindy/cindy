@@ -14,7 +14,7 @@ import {
 
 export const SHARE_GUEST_OUTBOUND_LINK_NOTES = {
   dormant: '同区分享来宾的对话发送口，暂无生产调用者，不注册通道，不放开同账号设备的拒绝点。',
-  scope: '只接受当前同区已收分享的属主对端，只走远端对话通道，只放行运行生命周期需要的几种请求；错区不走同区发送。',
+  scope: '只接受当前同区已收分享的属主对端，只走远端对话通道，只放行运行生命周期需要的几种请求；错区不走同区发送；属主对话仅 open 与 upload 可在冷链路或恢复时建立并核验连接，call、poll、push、reply、close 不得触发建链。',
   checks: '每次写出前、链路每次复核和回包后都核对分享、区域范围、属主设备、hold、撤权、关闭代次和连接身份。',
   presend: '写出前每次复核都转调调用方的 preSend，任何一次被拒即不写出；beforeDispatch 每个请求只调一次；写出后再有写出前复核即拒绝，链路重连后不沿用旧连接。',
   executor: '同一套复核也用于申请名额的属主目标和实际执行电脑；执行电脑只凭执行器核心给的授权放行，戳不是授权。',
@@ -220,20 +220,34 @@ export function createShareLinks(ports: ShareGuestOutboundLinkPorts): ShareLinks
     const share = resolveShareOwnerConversationTarget(wirePeer, ports.receivedShareHost);
     if (!share) throw denied('The current received share owner is required');
     const op = shareLinkRequestOp(args, share.ops);
-    return guardedSend(share, args, options, op === 'open');
+    return guardedSend(share, args, options, op === 'open' || op === 'upload');
   }
 
   async function guardedSend(share: ResolvedShareLinkTarget, args: unknown[], options: ShareGuestOutboundSendOptions,
     mayOpenLink: boolean): Promise<ShareGuestOutboundReply> {
     const wirePeer = share.wirePeer;
     const { check, callAbort, invalidate, cleanups, release } = guard(share);
+    const cancel = AbortSignal.any([options.cancelBeforeWrite, callAbort.signal]);
 
     try {
+      cancel.throwIfAborted();
       check();
       if (!linkUsable(wirePeer)) {
         if (!mayOpenLink) throw denied('Shared provider peer link is not open');
-        await ensureLink(wirePeer, check, share.hostDeviceId);
+        const openAborted = Promise.withResolvers<never>();
+        const watchOpen = addAbortListener(cancel, () => {
+          openAborted.reject(toError(cancel.reason, 'Shared conversation request was stopped'));
+        });
+        try {
+          if (cancel.aborted) openAborted.reject(toError(cancel.reason, 'Shared conversation request was stopped'));
+          const opened = ensureLink(wirePeer, check, share.hostDeviceId);
+          void opened.catch(() => undefined);
+          await Promise.race([opened, openAborted.promise]);
+        } finally {
+          watchOpen[Symbol.dispose]();
+        }
       }
+      cancel.throwIfAborted();
       check();
       if (!linkUsable(wirePeer)) throw denied('Shared provider peer link is not open');
       const pinned = ports.connectionIdentity(wirePeer);
@@ -248,7 +262,6 @@ export function createShareLinks(ports: ShareGuestOutboundLinkPorts): ShareLinks
       let dispatched = false;
       let refused: unknown = null;
       let written = false;
-      const cancel = AbortSignal.any([options.cancelBeforeWrite, callAbort.signal]);
       const preSend = () => {
         if (written) throw replayRefused();
         if (refused) throw refused;

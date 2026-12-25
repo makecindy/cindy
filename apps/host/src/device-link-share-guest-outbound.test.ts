@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { DeviceLinkClient, REMOTE_AGENT_CHANNEL } from '@cindy/device-link';
+import { gzipSync } from 'node:zlib';
+import { DeviceLinkClient, REMOTE_AGENT_CHANNEL, providerShareHostPeer } from '@cindy/device-link';
 import type { ShareGuestOutboundSendOptions } from './device-link/shareGuestOutboundLinkCore.ts';
-import { OWNER_PEER, shareOutboundLinkHarness, until, wireRequest } from './test-support/share-guest-outbound-link.ts';
+import { OWNER_PEER, SHARE_ID, shareOutboundLinkHarness, until, wireRequest } from './test-support/share-guest-outbound-link.ts';
 
 function counted() {
   const calls = { beforeDispatch: 0, preSend: 0, written: 0 };
@@ -186,6 +187,80 @@ test('a frame lost once on the same connection is retransmitted by the link and 
   assert.equal(c.calls.preSend, preSendsAtWrite, 'the retransmit ran no further pre-write check');
   assert.equal(link.connectionStamp(OWNER_PEER), before);
   assert.deepEqual(await link.send(OWNER_PEER, call('c-after'), c.options()), { ok: true, result: { echo: 'call' } });
+});
+
+test('owner cold-start and link-recovery large uploads establish the link once, refuse unauthorized peers, and never resend written chunks', { timeout: 60_000 }, async t => {
+  const h = await shareOutboundLinkHarness(t, async (_controller, request) => ({ echo: request.op, index: (request as { index?: number }).index ?? null }));
+  const link = h.host.createShareGuestOutboundLink();
+  const c = counted();
+
+  const poll = [{ op: 'poll', runs: [{ runId: id('run-cold'), cursor: 0 }], waitMs: 0, maxBytes: 1024 }];
+  const push = [{ op: 'push', runId: id('run-cold'), seq: 0, frames: [{ connId: 'c1', kind: 'message', data: 'x' }] }];
+  const reply = [{ op: 'reply', runId: id('run-cold'), requestId: randomUUID(), payload: { json: null } }];
+  const close = [{ op: 'close', runId: id('run-cold'), mode: 'close', reason: 'navigation' }];
+  for (const args of [call('early-cold'), poll, push, reply, close]) {
+    await assert.rejects(link.send(OWNER_PEER, args, c.options()), /link is not open/);
+  }
+  assert.equal(h.owner.linkOpens.length, 0);
+
+  const gz = gzipSync(Buffer.from(JSON.stringify({ padding: randomBytes(200_000).toString('base64') }), 'utf8'));
+  assert.ok(gz.length > 64 * 1024);
+  const chunkBytes = 64 * 1024;
+  const chunks = Math.ceil(gz.length / chunkBytes);
+  const uploadChunk = (uploadId: string, index: number) => [{
+    op: 'upload', uploadId, index, data: gz.subarray(index * chunkBytes, (index + 1) * chunkBytes).toString('base64'),
+  }];
+
+  await assert.rejects(link.send(providerShareHostPeer('share-other', 'owner-pc'), uploadChunk(randomUUID(), 0), c.options()), /PERMISSION_DENIED/);
+  await assert.rejects(link.send(providerShareHostPeer(SHARE_ID, 'other-pc'), uploadChunk(randomUUID(), 0), c.options()), /PERMISSION_DENIED/);
+  h.guest.shareRegion = 'cn';
+  await assert.rejects(link.send(OWNER_PEER, uploadChunk(randomUUID(), 0), c.options()), /PERMISSION_DENIED/);
+  h.guest.shareRegion = 'global';
+  assert.equal(h.owner.linkOpens.length, 0);
+  assert.equal(h.remoteAgentInvokes().length, 0);
+
+  const firstUpload = randomUUID();
+  const coldResults = await Promise.all(Array.from({ length: chunks }, (_, index) => link.send(OWNER_PEER, uploadChunk(firstUpload, index), c.options())));
+  assert.ok(coldResults.every(result => result.ok));
+  assert.equal(h.owner.linkOpens.length, 1);
+  assert.equal((await link.send(OWNER_PEER, [{ op: 'open', runId: id('run-big-1'), agentKind: 'claude-code', payload: { uploadId: firstUpload, chunks, bytes: gz.length } }], c.options())).ok, true);
+  assert.equal(h.owner.linkOpens.length, 1);
+
+  h.ownerCloseLink('user');
+  await until(() => link.connectionStamp(OWNER_PEER) === null, 'owner link closed for recovery');
+  for (const args of [call('recover-call'), poll, reply, close]) {
+    await assert.rejects(link.send(OWNER_PEER, args, c.options()), /link is not open/);
+  }
+  assert.equal(h.owner.linkOpens.length, 1);
+
+  const secondUpload = randomUUID();
+  for (let index = 0; index < chunks; index++) {
+    assert.equal((await link.send(OWNER_PEER, uploadChunk(secondUpload, index), c.options())).ok, true);
+  }
+  assert.equal(h.owner.linkOpens.length, 2);
+  assert.equal((await link.send(OWNER_PEER, [{ op: 'open', runId: id('run-big-2'), agentKind: 'claude-code', payload: { uploadId: secondUpload, chunks, bytes: gz.length } }], c.options())).ok, true);
+
+  const thirdUpload = randomUUID();
+  h.owner.holdNext = 1;
+  const racedChunk = link.send(OWNER_PEER, uploadChunk(thirdUpload, 0), c.options());
+  void racedChunk.catch(() => undefined);
+  await until(() => h.owner.held.length === 1, 'owner holds raced upload chunk');
+  h.dropGuestSocket();
+  await assert.rejects(racedChunk);
+  await until(() => h.host.state().status === 'online' && h.sockets.has('host'), 'guest reconnected');
+  await h.owner.held.shift()!.release();
+  const countBeforeWait = h.remoteAgentInvokes().length;
+  // real-wait: a written chunk whose connection dropped has no replay event, so wait briefly to ensure no resend reaches the owner.
+  await new Promise(resolve => setTimeout(resolve, 600));
+  assert.equal(h.remoteAgentInvokes().length, countBeforeWait);
+
+  const fourthUpload = randomUUID();
+  assert.equal((await link.send(OWNER_PEER, uploadChunk(fourthUpload, 0), c.options())).ok, true);
+  const invokesBeforeRevoke = h.remoteAgentInvokes().length;
+  h.guest.host = null;
+  await assert.rejects(link.send(OWNER_PEER, uploadChunk(fourthUpload, 1), c.options()), /PERMISSION_DENIED/);
+  await assert.rejects(link.send(OWNER_PEER, [{ op: 'open', runId: id('run-revoked'), agentKind: 'claude-code', payload: { uploadId: fourthUpload, chunks, bytes: gz.length } }], c.options()), /PERMISSION_DENIED/);
+  assert.equal(h.remoteAgentInvokes().length, invokesBeforeRevoke);
 });
 
 test('the share conversation send port stays dormant: nothing outside device-link uses it', () => {

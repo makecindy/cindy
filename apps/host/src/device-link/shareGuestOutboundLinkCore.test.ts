@@ -155,17 +155,92 @@ test('a refused caller preSend is never retried on a later client recheck and no
   assert.equal(retried.state.writes.length, 0, 'a client that swallows the refusal and checks again is still refused');
 });
 
-test('only an open may establish the link; other requests on a missing or recovering link are refused unwritten', async () => {
+test('only open and upload may establish the owner link; other requests on a missing or recovering link are refused unwritten', async () => {
   const f = fixture();
   f.state.ready = false;
-  for (const args of [call, poll]) await assert.rejects(f.link.send(PEER, args, f.guards()), /link is not open/);
+  const push = [{ op: 'push', runId: RUN, seq: 0, frames: [{ connId: 'c1', kind: 'message', data: 'x' }] }];
+  const reply = [{ op: 'reply', runId: RUN, requestId: randomUUID(), payload: { json: null } }];
+  const close = [{ op: 'close', runId: RUN, mode: 'close', reason: 'navigation' }];
+  for (const args of [call, poll, push, reply, close]) {
+    await assert.rejects(f.link.send(PEER, args, f.guards()), /link is not open/);
+  }
   assert.deepEqual(f.state.opens, []);
   assert.equal((await f.link.send(PEER, open, f.guards())).ok, true);
   assert.deepEqual(f.state.opens, [PEER]);
+
   f.state.recovery = true;
-  await assert.rejects(f.link.send(PEER, call, f.guards()), /link is not open/);
+  for (const args of [call, poll, push, reply, close]) {
+    await assert.rejects(f.link.send(PEER, args, f.guards()), /link is not open/);
+  }
   assert.deepEqual(f.state.opens, [PEER]);
   assert.equal(f.state.writes.length, 1);
+
+  f.state.recovery = false;
+  f.state.ready = false;
+  const uploadA = [{ op: 'upload', uploadId: randomUUID(), index: 0, data: Buffer.from('chunk-a').toString('base64') }];
+  const uploadB = [{ op: 'upload', uploadId: randomUUID(), index: 1, data: Buffer.from('chunk-b').toString('base64') }];
+  const [rA, rB] = await Promise.all([
+    f.link.send(PEER, uploadA, f.guards()),
+    f.link.send(PEER, uploadB, f.guards()),
+  ]);
+  assert.equal(rA.ok, true);
+  assert.equal(rB.ok, true);
+  assert.deepEqual(f.state.opens, [PEER, PEER]);
+  assert.equal(f.state.writes.length, 3);
+
+  f.state.recovery = true;
+  const recovery = fixture({
+    openLink: async (peer, preSend) => { recovery.state.opens.push(peer); preSend(); recovery.state.recovery = false; recovery.state.ready = true; },
+  });
+  recovery.state.recovery = true;
+  assert.equal((await recovery.link.send(PEER, uploadA, recovery.guards())).ok, true);
+  assert.deepEqual(recovery.state.opens, [PEER]);
+  assert.equal(recovery.state.writes.length, 1);
+
+  const unauth = fixture();
+  unauth.state.ready = false;
+  for (const peer of ['owner-pc', providerShareGuestPeer('share-1', 'member-1', 'owner-pc'),
+    providerShareHostPeer('share-2', 'owner-pc'), providerShareHostPeer('share-1', 'other-pc')]) {
+    await assert.rejects(unauth.link.send(peer, uploadA, unauth.guards()), /PERMISSION_DENIED/);
+  }
+  unauth.state.held = true;
+  await assert.rejects(unauth.link.send(PEER, uploadA, unauth.guards()), /PROFILE_HOLD/);
+  unauth.state.held = false;
+  await assert.rejects(unauth.link.send(PEER, uploadA, unauth.guards({ cancelBeforeWrite: AbortSignal.abort() })), /abort/i);
+  assert.deepEqual(unauth.state.opens, []);
+  assert.equal(unauth.state.writes.length, 0);
+
+  const executor = createShareLinks(unauth.ports).executor;
+  const grant = {
+    shareId: 'share-1', sessionId: 's', memberKey: 'm', hostDeviceId: 'owner-pc',
+    executorDeviceId: 'owner-pc', executorPeer: PEER, generation: randomUUID(),
+    expiresAt: Date.now() + 60_000, phase: 'granted' as const, assertCurrent() {},
+  };
+  await assert.rejects(executor.send({ role: 'executor', shareId: 'share-1', wirePeer: PEER, grant }, uploadA, unauth.guards()), /link is not open/);
+  assert.deepEqual(unauth.state.opens, []);
+});
+
+test('cancelling or revoking while a cold upload opens the link stops immediately before writing', async () => {
+  let releaseOpen: () => void = () => {};
+  const f = fixture({
+    openLink: async (peer, preSend) => {
+      f.state.opens.push(peer);
+      preSend();
+      await new Promise<void>(resolve => { releaseOpen = resolve; });
+      f.state.ready = true;
+    },
+  });
+  f.state.ready = false;
+  const abort = new AbortController();
+  const pending = f.link.send(PEER, upload, f.guards({ cancelBeforeWrite: abort.signal }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.state.opens.length, 1);
+  abort.abort(new Error('cancelled while opening'));
+  await assert.rejects(pending, /cancelled while opening/);
+  releaseOpen();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.state.writes.length, 0);
+  assert.equal(f.calls.written, 0);
 });
 
 test('every pre-write check covers share, owner device, hold, revocation, close epoch and connection identity', async () => {
