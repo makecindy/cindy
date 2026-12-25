@@ -496,10 +496,14 @@ function rewriteCodexBudgetResponse(ctx: ResponseObserverCtx): ((body: Buffer) =
   return (body) => {
     const decoded = encoding === 'identity' ? body : decompressBufferSync(encoding, body);
     const response = decoded && parseJsonObject(decoded.toString('utf8'));
-    if (!isPlainObject(response?.error) || !isExplicitGatewayBudgetError(response.error)) return null;
+    if (!isPlainObject(response)) return null;
+    const nested = isPlainObject(response.error) ? response.error : null;
+    const error = nested ?? response;
+    if (!isExplicitGatewayBudgetError(error)) return null;
     const attempt = responsesAttemptByHeaders.get(ctx.requestHeaders);
     if (attempt) attempt.budgetResponse = { ...attempt.budgetResponse, normalized: true };
-    return Buffer.from(JSON.stringify({ ...response, error: { ...response.error, code: 'insufficient_quota' } }));
+    const rewritten = { ...error, code: 'insufficient_quota' };
+    return Buffer.from(JSON.stringify(nested ? { ...response, error: rewritten } : rewritten));
   };
 }
 

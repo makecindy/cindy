@@ -12340,12 +12340,21 @@ describe('Codex HTTP 429 budget responses', () => {
     { name: 'budget code', error: { code: 'budget_exceeded' }, rewritten: true },
     { name: 'rate limit', error: { type: 'rate_limit_error', code: 'rate_limit_exceeded' }, rewritten: false },
     { name: 'untyped', error: { code: '429' }, rewritten: false },
+    { name: 'top-level budget', error: { type: 'budget_exceeded', code: '429' }, rewritten: true, flat: true },
+    {
+      name: 'top-level budget with metadata',
+      error: { type: 'budget_exceeded', code: '429', budget: { scope: 'user', reset_at: '2026-12-31T16:00:00Z' } },
+      rewritten: true, flat: true,
+    },
+    { name: 'top-level balance', error: { type: 'insufficient_balance_error', code: '429' }, rewritten: true, flat: true },
+    { name: 'top-level budget code', error: { code: 'budget_exceeded' }, rewritten: true, flat: true },
+    { name: 'top-level rate limit', error: { type: 'rate_limit_error', code: 'rate_limit_exceeded' }, rewritten: false, flat: true },
   ] as const;
 
   async function withGateway(
     error: { type?: string; code: string; [field: string]: unknown },
     run: (url: string, host: Awaited<ReturnType<typeof freshCodexProxyHost>>) => Promise<void>,
-    { compressed = false }: { compressed?: boolean } = {},
+    { compressed = false, flat = false }: { compressed?: boolean; flat?: boolean } = {},
   ): Promise<number> {
     const host = await freshCodexProxyHost();
     const actual = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
@@ -12353,7 +12362,9 @@ describe('Codex HTTP 429 budget responses', () => {
     const upstream = createServer(async (req, res) => {
       for await (const chunk of req) void chunk;
       requests++;
-      const raw = Buffer.from(JSON.stringify({ error: { message: 'Gateway rejected the request.', ...error } }));
+      const raw = Buffer.from(JSON.stringify(flat
+        ? { message: 'Gateway rejected the request.', ...error }
+        : { error: { message: 'Gateway rejected the request.', ...error } }));
       const body = compressed ? gzipSync(raw) : raw;
       res.writeHead(429, {
         'content-type': 'application/json',
@@ -12387,9 +12398,9 @@ describe('Codex HTTP 429 budget responses', () => {
   }
 
   it.each([
-    ...cases.map(test => ({ ...test, path: '/v1/responses', compressed: test.rewritten })),
-    { ...cases[0], name: 'budget from another path', path: '/v1/responses/compact', rewritten: false, compressed: false },
-  ])('preserves the response except for the standard code on $name', async ({ error, rewritten, path: requestPath, compressed }) => {
+    ...cases.map(test => ({ ...test, path: '/v1/responses', flat: 'flat' in test, compressed: test.rewritten && !('flat' in test) })),
+    { ...cases[0], name: 'budget from another path', path: '/v1/responses/compact', rewritten: false, compressed: false, flat: false },
+  ])('preserves the response except for the standard code on $name', async ({ error, rewritten, path: requestPath, compressed, flat }) => {
     const requests = await withGateway(error, async (url, host) => {
       host.registerComposed('budget-session', 'budget-thread', '');
       const response = await fetch(url + requestPath, {
@@ -12404,12 +12415,11 @@ describe('Codex HTTP 429 budget responses', () => {
       expect(response.status).toBe(429);
       expect(response.headers.get('retry-after')).toBe('1');
       expect(response.headers.get('content-encoding')).toBeNull();
-      expect(await response.text()).toBe(JSON.stringify({ error: {
-        message: 'Gateway rejected the request.', ...error, code: rewritten ? 'insufficient_quota' : error.code,
-      } }));
+      const errorBody = { message: 'Gateway rejected the request.', ...error, code: rewritten ? 'insufficient_quota' : error.code };
+      expect(await response.text()).toBe(JSON.stringify(flat ? errorBody : { error: errorBody }));
       expect(host.getCodexBudgetResponse('budget-session', 'budget-thread', 'budget-turn'))
         .toEqual(rewritten ? { normalized: true } : undefined);
-    }, { compressed });
+    }, { compressed, flat: flat === true });
     expect(requests).toBe(1);
   });
 
