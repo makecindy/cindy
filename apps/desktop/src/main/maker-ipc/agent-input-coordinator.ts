@@ -3505,7 +3505,7 @@ export class AgentInputCoordinator {
           sessionId,
           clientId: item.clientId,
         });
-        if (opts?.fallbackToTurn === false || (steersStoredQueueItem && latest.recovery?.kind === 'active-turn')) {
+        if (opts?.fallbackToTurn === false || latest.recovery?.kind === 'active-turn') {
           this.clearDirectSteeringItem(latest, item.clientId);
           this.emit(sessionId);
           return finishSteerRequest(false);

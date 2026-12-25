@@ -29741,7 +29741,7 @@ describe('queued steer and original turn failure', () => {
     expect(latestProjection(t.h.projections).recovery).toMatchObject({ kind: 'active-turn' });
   });
 
-  it('keeps a failed turn pending when a direct composer steer is rejected late', async () => {
+  it.each(['steer refused', '[NO_ACTIVE_TURN] ended'])('keeps a failed turn pending when a direct composer steer is rejected late with %s', async (reason) => {
     const h = createHarness();
     h.setAgentKind('codex');
     const sid = 'direct-composer-late-steer-failure';
@@ -29764,7 +29764,7 @@ describe('queued steer and original turn failure', () => {
     await flush();
     expect(latestProjection(h.projections).recovery).toMatchObject({ kind: 'active-turn' });
 
-    gate.reject(new Error('steer refused'));
+    gate.reject(new Error(reason));
     await expect(pending).resolves.toBe(false);
     await flush();
 
