@@ -1,4 +1,4 @@
-import type { BotGroupMessageView, BotGroupQuoteView } from '@cindy/maker-shared/botGroupChat';
+import { resolveBotGroupSlowmodeScope, type BotGroupChatMode, type BotGroupMessageView, type BotGroupQuoteView, type BotGroupSlowmodeScope } from '@cindy/maker-shared/botGroupChat';
 import {
   persistDurableUploadResult,
   type DurableOutboxRecord,
@@ -31,6 +31,7 @@ export async function enqueueChatMessage(
   quote?: BotGroupQuoteView,
   afterServerSequence?: string,
   retained?: { uploads: DurableUpload[]; item: MobileOutboxItem; beforePublish?: (record: DurableOutboxRecord) => void },
+  slowmodeScope?: BotGroupSlowmodeScope,
 ): Promise<DurableOutboxRecord> {
   if (!accountId || store.getAccountId() !== accountId) throw new Error('OUTBOX_OWNER_CHANGED');
   const record: DurableOutboxRecord = {
@@ -46,6 +47,7 @@ export async function enqueueChatMessage(
       input,
       after,
       afterServerSequence,
+      ...(slowmodeScope ? { slowmodeScope } : {}),
       ...(input.alsoSendToMain && input.threadRootId ? { shareToMain: { state: 'pending' as const } } : {}),
       ...(quote ? { quote } : {}),
     },
@@ -223,6 +225,15 @@ function postedMessageFromReceipt(
   };
 }
 
+function slowmodeScopeFor(row: DurableOutboxRecord, fallbackChatMode?: BotGroupChatMode | null): BotGroupSlowmodeScope {
+  const stored = row.chat?.slowmodeScope;
+  if (stored === 'topic_post' || stored === 'message') return stored;
+  return resolveBotGroupSlowmodeScope({
+    chatMode: fallbackChatMode ?? (row.chat?.input.title ? 'topic' : null),
+    threadRootId: row.chat?.input.threadRootId,
+  });
+}
+
 function diagnosticErrorCode(error: unknown): string {
   if (error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string') {
     return (error as { code: string }).code;
@@ -289,7 +300,7 @@ export function createChatOutboxDelivery(deps: {
       const details = (error as { details?: Record<string, unknown> })?.details;
       const scope = details?.scope === 'topic_post' || details?.scope === 'message'
         ? details.scope
-        : (row.chat?.input.threadRootId ? 'message' : (row.chat?.input.title ? 'topic_post' : 'message'));
+        : slowmodeScopeFor(row, peekChatMessages(room, row.chat?.input.threadRootId)?.page.snapshot.room.chat_mode);
       const rawRetryAt = (error as { retryAt?: number })?.retryAt;
       const detailsRetryAt = typeof details?.retryAt === 'number'
         ? details.retryAt
@@ -558,7 +569,10 @@ export function createChatOutboxDelivery(deps: {
         let directConfirm = false;
         try {
           if (posted && deps.current()) {
-            const sentScope = posted.threadRootId ? 'message' : (posted.entry_mode === 'topic' || row.chat?.input.title ? 'topic_post' : 'message');
+            const entryMode = posted.entry_mode ?? posted.entryMode;
+            const sentScope = entryMode === 'topic' || entryMode === 'standard'
+              ? resolveBotGroupSlowmodeScope({ chatMode: entryMode, threadRootId: posted.threadRootId ?? threadRootId })
+              : slowmodeScopeFor(row, previous?.page.snapshot.room.chat_mode);
             recordMobileBotGroupSlowmodeSent(room, sentScope, Date.parse(posted.createdAt) || Date.now());
             deps.onPosted?.(room, posted);
           }
