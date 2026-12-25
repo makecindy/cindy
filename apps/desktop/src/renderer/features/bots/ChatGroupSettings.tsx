@@ -879,8 +879,8 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
             {(dissolved || group.archived) && (
               <SettingsSection caption={group.supportsListRemoval !== true ? t('bots.groupChat.lifecycle.unavailable') : undefined}>
                 <SettingsCard>
-                  <SettingsRow title={t('bots.groupChat.lifecycle.hide')} hint={t(key('hideHint'))} disabled={busy || group.supportsListRemoval !== true}
-                    onClick={() => void confirmed({ type: 'hide' }, t('bots.groupChat.lifecycle.hide'), t('bots.groupChat.lifecycle.hideNote'), true, t('bots.groupChat.lifecycle.hide'))} />
+                  <SettingsRow title={t('bots.groupChat.lifecycle.hideOnAllDevices')} hint={t(key('hideHint'))} disabled={busy || group.supportsListRemoval !== true}
+                    onClick={() => void confirmed({ type: 'hide' }, t('bots.groupChat.lifecycle.hideOnAllDevices'), t('bots.groupChat.lifecycle.hideNote'), true, t('bots.groupChat.lifecycle.hideOnAllDevices'))} />
                 </SettingsCard>
               </SettingsSection>
             )}

@@ -15042,6 +15042,13 @@
         "lockTopic": "トピックをロック",
         "unlockTopic": "ロックを解除",
         "lockTopicFailed": "トピックのロック状態を変更できませんでした。",
+        "topicMoreActions": "トピックの操作",
+        "renameTopic": "トピック名を変更",
+        "renameTopicTitle": "トピック名を変更",
+        "renameTopicHint": "表示名のみ更新されます。元のメッセージ、返信、履歴はそのまま残ります。",
+        "renameTopicPlaceholder": "トピック名を入力",
+        "renameTopicEmpty": "トピック名を入力してください。",
+        "renameTopicFailed": "トピック名を変更できませんでした。",
         "chatModeSwitchedToTopic": "ここからトピックモードです",
         "chatModeSwitchedToStandard": "ここから通常チャットに戻ります",
         "chatModeSwitchedToTopicBy": "{{name}}がトピックモードを有効にしました · これ以降の投稿はトピックになります",
@@ -15187,7 +15194,9 @@
         "messageDeleteForbidden": "このメッセージを削除する権限がありません。",
         "slowmodeLimited": "低速モードが有効です。待機時間後に再送信できます。",
         "topicLocked": "このトピックはロックされているため返信できません。",
-        "topicLockForbidden": "トピックのロック・解除はグループ管理者のみ可能です。"
+        "topicLockForbidden": "トピックのロック・解除はグループ管理者のみ可能です。",
+        "topicRenameForbidden": "トピック名の変更は作成者、グループオーナー、または管理者のみ行えます。",
+        "topicTitleRequired": "トピック名は空にできません。"
       },
       "organizer": "まとめ役",
       "plan": {
@@ -15561,7 +15570,7 @@
           "manageHintOwner": "返信のしかた、まとめ役、役割分担、アーカイブと解散",
           "manageHintAdmin": "返信のしかた、まとめ役、役割分担、アーカイブ",
           "manageCaption": "このページはオーナーと管理者にだけ表示されます。",
-          "hideHint": "退出せず、リストから非表示にします",
+          "hideHint": "グループには残りますが、すべてのデバイスのリストから削除します",
           "leaveRowHint": "自分の仲間も一緒に退出します",
           "leaveRowHintAlone": "新しいメッセージを受け取れず、履歴も見られなくなります",
           "leaveBlocked": "退出する前にオーナーを譲渡してください",
