@@ -71,6 +71,7 @@ export interface ReceivedCatalogOutboundOptions {
   readonly assertAuthorized?: () => void;
   readonly accessEpoch?: (shareId: string) => number;
   readonly registerDelivery?: (check: () => void) => void;
+  readonly receivedShareHost?: (shareId: string) => string | null;
   readonly timeoutMs?: number;
 }
 
@@ -415,6 +416,8 @@ export function createReceivedCatalogOutboundInvoker(
 ): CatalogInvoke {
   const read = RECEIVED_SHARE_READS[kind];
   const schedule = ports.scheduleTimeout ?? defaultScheduleTimeout;
+  const directoryShareHost = kind === 'catalog' ? options?.receivedShareHost : undefined;
+  const resolveShareHost = directoryShareHost ?? ports.receivedShareHost;
   return async (peer, channel, args, callOptions): Promise<InvokeResultPayload> => {
     if (channel !== read.channel) {
       throwIpcError('PERMISSION_DENIED', 'Only the approved received share read is permitted');
@@ -432,7 +435,7 @@ export function createReceivedCatalogOutboundInvoker(
     if (!ports.current() || !ports.canRegister()) {
       throwIpcError('PRECONDITION_FAILED', 'Host device link is unavailable');
     }
-    const hostDeviceId = ports.receivedShareHost(shareId);
+    const hostDeviceId = resolveShareHost(shareId);
     if (!validHostDeviceId(hostDeviceId)) {
       throwIpcError('PERMISSION_DENIED', 'Approved received share host is required');
     }
@@ -510,7 +513,7 @@ export function createReceivedCatalogOutboundInvoker(
         throw error;
       }
       if (
-        ports.receivedShareHost(shareId) !== hostDeviceId
+        resolveShareHost(shareId) !== hostDeviceId
         || options?.accessEpoch?.(shareId) !== initialShareEpoch
       ) {
         const error = createIpcError('PERMISSION_DENIED', 'Approved received share host changed');
@@ -549,9 +552,10 @@ export function createReceivedCatalogOutboundInvoker(
           peer: wirePeer,
           channel: read.channel,
           args: safeArgs,
-          flightKey: JSON.stringify([shareId, hostDeviceId, initialShareEpoch ?? 0, initialRegionScope]),
+          flightKey: JSON.stringify([directoryShareHost ? 'catalog' : 'session', shareId, hostDeviceId, initialShareEpoch ?? 0, initialRegionScope]),
           revocationStamp: revocation.stamp,
           signal: callAbort.signal,
+          ...(directoryShareHost ? { shareHostLookup: directoryShareHost } : {}),
           assertCurrent,
         }, requireLink),
         callAbort.signal,
@@ -564,7 +568,7 @@ export function createReceivedCatalogOutboundInvoker(
         revocation.assertCurrent();
         if (!ports.current() || !ports.canRegister() || !pinnedLink || !ports.isLinkReady(wirePeer) ||
             !sameConnectionIdentity(pinnedLink, ports.connectionIdentity(wirePeer)) ||
-            ports.readRegionScope() !== initialRegionScope || ports.receivedShareHost(shareId) !== hostDeviceId ||
+            ports.readRegionScope() !== initialRegionScope || resolveShareHost(shareId) !== hostDeviceId ||
             ports.profileHoldGeneration() !== initialHold || options.accessEpoch?.(shareId) !== initialShareEpoch)
           throwIpcError('PERMISSION_DENIED', 'Received share delivery changed');
       });
