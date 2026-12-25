@@ -7665,11 +7665,12 @@ it('waits for readable completed process before explaining final-only history', 
     { clientId: 'final', role: 'assistant', content: 'Only the answer', agentMeta: { turnCompleted: true, botPrivateReply: true, botGroupLane: true } }];
   const view = render(<Tooltip.Provider><BotGroupProcess process={process}
     member={{ ...detail().members[0]!, isOwned: true, homeDeviceId: 'original-mac' }} /></Tooltip.Provider>);
-  expect(view.container.querySelector('[data-teammate-process]')).toBeNull();
-  expect(mocks.remoteInvoke).toHaveBeenCalled();
-  await act(async () => finish(rows));
-  await waitFor(() => expect(view.container.querySelector('[data-teammate-process]')).not.toBeNull());
+  expect(view.container.querySelector('[data-teammate-process]')).not.toBeNull();
+  expect(mocks.remoteInvoke).not.toHaveBeenCalled();
   fireEvent.click(view.container.querySelector('[data-teammate-process] > button')!);
+  expect(mocks.remoteInvoke).toHaveBeenCalled();
+  expect(screen.queryByText('chat.teammateProcess.empty')).toBeNull();
+  await act(async () => finish(rows));
   await screen.findByText('chat.teammateProcess.empty');
   expect(screen.queryByText('chat.teammateProcess.unavailable')).toBeNull();
   expect(view.container.textContent).not.toContain('Only the answer');
@@ -7712,9 +7713,10 @@ it('keeps completed process and expansion across collapse and remount with group
   const heading = () => view.container.querySelector('[data-teammate-process] > button')!;
   await waitFor(() => expect(heading()).not.toBeNull());
   expect(heading().getAttribute('aria-expanded')).toBe('false');
-  const reads = mocks.remoteInvoke.mock.calls.length;
+  expect(mocks.remoteInvoke).not.toHaveBeenCalled();
   fireEvent.click(heading());
   await screen.findByText('Verified stage note');
+  const reads = mocks.remoteInvoke.mock.calls.length;
   fireEvent.click(heading());
   fireEvent.click(heading());
   expect(heading().getAttribute('aria-expanded')).toBe('true');
@@ -7876,7 +7878,7 @@ it('does not reread closed group turns on later session activity', async () => {
 
 it.each(['success', 'failure', 'unmount'])('coalesces in-flight group history refreshes (%s)', async outcome => {
   vi.useFakeTimers();
-  const process = { groupId: 'g1', executionId: 'slow-history', sessionId: 'slow-lane', clientId: 'source', deviceId: 'original-mac' };
+  const process = { groupId: 'g1', executionId: `slow-history-${outcome}`, sessionId: 'slow-lane', clientId: 'source', deviceId: 'original-mac' };
   const source = { clientId: 'source', role: 'user', content: 'Request' };
   const latest = [source, { clientId: 'note', role: 'assistant', content: 'Newest persisted progress', agentMeta: { assistantPhase: 'commentary' } }];
   const pending: Array<{ resolve(rows: unknown[]): void; reject(error: Error): void }> = [];
@@ -7894,6 +7896,7 @@ it.each(['success', 'failure', 'unmount'])('coalesces in-flight group history re
   const view = render(<Tooltip.Provider><BotGroupProcess process={process}
     member={{ ...detail().members[0]!, isOwned: true, homeDeviceId: 'original-mac' }} /></Tooltip.Provider>);
   try {
+    fireEvent.click(view.container.querySelector('[data-teammate-process] > button')!);
     await act(async () => {
       for (let i = 0; i < 10; i++) {
         listeners.forEach(listener => listener({ deviceId: 'original-mac', channel: 'local-db:messages:created', payload: { sessionId: process.sessionId } }));
@@ -7910,7 +7913,6 @@ it.each(['success', 'failure', 'unmount'])('coalesces in-flight group history re
     });
     expect(reads).toBe(outcome === 'unmount' ? 1 : 2);
     if (outcome !== 'unmount') {
-      fireEvent.click(view.container.querySelector('[data-teammate-process] > button')!);
       expect(view.container.textContent).toContain('Newest persisted progress');
     }
     await act(async () => { await vi.advanceTimersByTimeAsync(500); });
@@ -7941,9 +7943,10 @@ it.each(['onStatusChanged', 'onPresenceChanged', 'onPeerLinkReset', 'onResponsiv
   const view = render(<Tooltip.Provider><BotGroupProcess process={process}
     member={{ ...detail().members[0]!, isOwned: true, homeDeviceId: 'new-mac' }} /></Tooltip.Provider>);
   try {
-    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     const heading = () => view.container.querySelector('[data-teammate-process] > button')!;
     expect(heading().getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(heading());
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     const reads = mocks.remoteInvoke.mock.calls.length;
     await act(async () => { emit('neighbor-mac'); await vi.advanceTimersByTimeAsync(50); });
     expect(mocks.remoteInvoke).toHaveBeenCalledTimes(reads);
@@ -7954,7 +7957,6 @@ it.each(['onStatusChanged', 'onPresenceChanged', 'onPeerLinkReset', 'onResponsiv
     await act(async () => { emit('original-mac'); await vi.advanceTimersByTimeAsync(50); });
     expect(mocks.remoteInvoke).toHaveBeenCalledTimes(reads + 2);
     expect(mocks.remoteInvoke.mock.calls.every(([device]) => device === 'original-mac')).toBe(true);
-    fireEvent.click(heading());
     expect(view.container.querySelector('[data-teammate-segment]')).not.toBeNull();
     expect(view.container.textContent).not.toContain('Hidden reasoning from disconnected period');
     view.unmount();
@@ -7982,13 +7984,13 @@ it('reacquires a failed group history subscription before recovering its snapsho
   mocks.remoteInvoke.mockRejectedValueOnce(new Error('offline')).mockImplementation(async () => [...rows]);
   const view = render(<Tooltip.Provider><BotGroupProcess process={process} member={{ ...detail().members[0]!, isOwned: true }} /></Tooltip.Provider>);
   try {
+    fireEvent.click(view.container.querySelector('[data-teammate-process] > button')!);
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     const reads = mocks.remoteInvoke.mock.calls.length;
     await act(async () => { for (let i = 0; i < 3; i++) recoveries.forEach(cb => cb({ deviceId: 'original-mac' })); await vi.advanceTimersByTimeAsync(50); });
     expect(subscribe).toHaveBeenCalledTimes(2);
     expect(mocks.remoteInvoke).toHaveBeenCalledTimes(reads);
     await act(async () => { ack({ ok: true }); await vi.advanceTimersByTimeAsync(50); });
-    fireEvent.click(view.container.querySelector('[data-teammate-process] > button')!);
     expect(view.container.textContent).toContain('Recovered snapshot');
     expect(view.container.textContent).not.toContain('chat.errorBanner.retry');
     rows.push({ clientId: 'late-thinking', role: 'thinking', content: 'Hidden reasoning' });
@@ -8034,10 +8036,10 @@ it.each(['before-read', 'after-read'])('keeps a failed initial history subscript
   mocks.remoteInvoke.mockImplementation(async () => { await gate; return rows; });
   const view = render(<Tooltip.Provider><BotGroupProcess process={process} member={{ ...detail().members[0]!, isOwned: true }} /></Tooltip.Provider>);
   try {
+    fireEvent.click(view.container.querySelector('[data-teammate-process] > button')!);
     if (order === 'before-read') await act(async () => { rejectAck(new Error('BACKPRESSURE')); await vi.advanceTimersByTimeAsync(0); });
     await act(async () => { releaseRead(); await vi.advanceTimersByTimeAsync(0); });
     if (order === 'after-read') await act(async () => { rejectAck(new Error('TIMEOUT')); await vi.advanceTimersByTimeAsync(0); });
-    fireEvent.click(view.container.querySelector('[data-teammate-process] > button')!);
     await act(async () => { await vi.advanceTimersByTimeAsync(16); });
     expect(view.container.textContent).toContain('Snapshot remains readable');
     expect(view.container.textContent).toContain('chat.errorBanner.retry');
@@ -8209,6 +8211,7 @@ it('does not reread group history for busy-only online presence', async () => {
     member={{ ...detail().members[0]!, isOwned: true }} /></Tooltip.Provider>);
   const emit = (online: boolean, busy = false) => callbacks.forEach(cb => cb({ deviceId: 'original-mac', online, remoteControlEnabled: true, busy }));
   try {
+    fireEvent.click(view.container.querySelector('[data-teammate-process] > button')!);
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     const reads = mocks.remoteInvoke.mock.calls.length;
     for (const busy of [true, false]) {
