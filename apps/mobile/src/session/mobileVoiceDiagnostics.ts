@@ -80,6 +80,39 @@ export function classifyMobileVoiceFailure(error: unknown): string {
   return FAILURE_PATTERNS.find(([pattern]) => pattern.test(message))?.[1] ?? 'other';
 }
 
+const VOICE_CALL_AUDIO_FAILURES = [
+  'engine_configuration_changed',
+  'input_route_lost',
+  'system_interruption',
+  'system_resume_failed',
+  'capture_overflow',
+  'capture_interrupted',
+  'playback_failed',
+  'audio_session_failed',
+  'audio_engine_failed',
+  'permission',
+  'watch_unavailable',
+  'other',
+] as const;
+
+export type VoiceCallAudioFailure = (typeof VOICE_CALL_AUDIO_FAILURES)[number];
+
+const VOICE_CALL_AUDIO_PATTERNS: ReadonlyArray<[RegExp, VoiceCallAudioFailure]> = [
+  [/^Realtime audio playback failed\.$/, 'playback_failed'],
+  [/^Realtime microphone capture was interrupted\.$/, 'capture_interrupted'],
+  [/Failed to configure audio session:/, 'audio_session_failed'],
+  [/Failed to start realtime audio engine:/, 'audio_engine_failed'],
+  [/^watch_(?:transport_unbound|unreachable)$/, 'watch_unavailable'],
+];
+
+export function classifyVoiceCallAudioFailure(error: unknown): VoiceCallAudioFailure {
+  const message = error instanceof Error ? error.message : String(error);
+  const specific = VOICE_CALL_AUDIO_PATTERNS.find(([pattern]) => pattern.test(message))?.[1];
+  if (specific) return specific;
+  const general = classifyMobileVoiceFailure(error);
+  return VOICE_CALL_AUDIO_FAILURES.find((value) => value === general) ?? 'other';
+}
+
 export function shortRunId(runId: string): string {
   return runId.slice(-8);
 }

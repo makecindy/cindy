@@ -35,14 +35,20 @@ vi.mock('react-native-svg', () => ({
 }));
 vi.mock('lucide-react-native', () => ({ ChevronRight: () => null }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
-vi.mock('@/components/AppText', () => ({ Text: ({ children }: { children?: ReactNode }) => <span>{children}</span> }));
+vi.mock('@/components/AppText', () => ({ Text: ({ children, testID }: { children?: ReactNode; testID?: string }) => <span data-testid={testID}>{children}</span> }));
 vi.mock('react-native', () => ({
   ScrollView: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   View: ({ children, style, accessibilityLabel }: { children?: ReactNode; style?: { backgroundColor?: string }; accessibilityLabel?: string }) =>
     <div data-fill={style?.backgroundColor} aria-label={accessibilityLabel}>{children}</div>,
-  Pressable: ({ children, onPress, accessibilityState }: {
-    children?: ReactNode; onPress?: () => void; accessibilityState?: { expanded?: boolean };
-  }) => <button onClick={onPress} aria-expanded={accessibilityState?.expanded}>{children}</button>,
+  Pressable: ({ children, onPress, accessibilityState, testID, accessibilityLabel, accessibilityValue }: {
+    children?: ReactNode; onPress?: (event: { stopPropagation: () => void }) => void;
+    accessibilityState?: { expanded?: boolean; selected?: boolean; disabled?: boolean };
+    testID?: string; accessibilityLabel?: string; accessibilityValue?: { text?: string };
+  }) => <div role="button" data-testid={testID} aria-label={accessibilityLabel} aria-selected={accessibilityState?.selected}
+    aria-disabled={accessibilityState?.disabled} aria-valuetext={accessibilityValue?.text}
+    aria-expanded={accessibilityState?.expanded} onClick={event => {
+      onPress?.({ stopPropagation: () => event.stopPropagation() });
+    }}>{children}</div>,
   StyleSheet: { create: (styles: unknown) => styles },
 }));
 vi.mock('@/theme', () => ({
@@ -302,4 +308,96 @@ it('includes ACP tokens and value when the desktop sends harness buckets', () =>
   expect(html).toContain('$3.00');
   expect(html).toContain('models.pluginEngines.genericName');
   expect(html).toContain('data-fill="taskTagPurple"');
+});
+
+
+const drawerPlan = (index: number): Source => ({
+  id: `plan-${index}`, kind: 'subscription', name: `Plan ${index}`, logo: index % 2 ? 'claude' : 'codex',
+  monogram: `P${index}`, value: String(index * 11), unit: '%', label: null, level: 'normal', fill: index / 10,
+  reserve: false, emphasized: false, when: '2h', resetsAtMs: Date.now() + index * 3_600_000,
+});
+const drawerAggregate: Source = {
+  ...drawerPlan(3), id: 'routes:merged', name: 'Merged', logo: 'route', monogram: 'M', value: '33', fill: 0.33, accountCount: 5,
+};
+function drawerSnapshot(sources: Source[], extra: Partial<Snapshot> = {}): Snapshot {
+  return snapshotOf(sources, {
+    usage: { scope: 'local', days: [], daily: [{ money: [0, 0, 0], paid: 0, tokens: [1000, 0, 0] }] },
+    strings: { today: 'Today', 'durationShort.hours': '{{h}}h' }, ...extra,
+  });
+}
+
+describe('drawer usage all subscriptions mode', () => {
+  it('keeps the routing summary by default and pages through each subscription after switching', () => {
+    const sources = [1, 2, 3, 4, 5].map(drawerPlan);
+    const snapshot = drawerSnapshot(sources, {
+      routing: { defaultScope: 'routes', scopes: [{ id: 'routes', label: 'Routes', sources: [drawerAggregate] }] },
+    });
+    sync.state = { kind: 'snapshot', snapshot, deviceName: 'Studio' };
+    const onOpen = vi.fn();
+    const ui = renderUI(<DrawerUsage onOpen={onOpen} />);
+    expect(ui.container.textContent).toContain('33%');
+    expect(ui.container.textContent).not.toContain('Plan 1');
+    expect(ui.container.textContent).toContain('Today');
+    expect(ui.container.textContent).toContain('1K');
+
+    fireEvent.click(ui.getByTestId('home.chromeDrawer.usage.mode.all'));
+    expect(onOpen).not.toHaveBeenCalled();
+    for (let index = 1; index <= 4; index += 1) {
+      expect(ui.container.textContent).toContain(`Plan ${index}`);
+      expect(ui.container.textContent).toContain(`${index * 11}%`);
+    }
+    expect(ui.container.textContent).not.toContain('Plan 5');
+    expect(ui.container.textContent).not.toContain('Merged');
+    expect(ui.getByTestId('home.chromeDrawer.usage.page').textContent).toBe('1/2');
+
+    fireEvent.click(ui.getByTestId('home.chromeDrawer.usage.nextPage'));
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(ui.container.textContent).toContain('Plan 5');
+    expect(ui.container.textContent).toContain('55%');
+    expect(ui.container.textContent).not.toContain('Plan 1');
+    expect(ui.getByTestId('home.chromeDrawer.usage.page').textContent).toBe('2/2');
+    expect(ui.getByTestId('home.chromeDrawer.usage.nextPage').getAttribute('aria-label')).toBe('devices.usagePageFirst');
+
+    fireEvent.click(ui.getByTestId('home.chromeDrawer.usage.nextPage'));
+    expect(ui.container.textContent).toContain('Plan 1');
+    expect(ui.container.textContent).not.toContain('Plan 5');
+
+    fireEvent.click(ui.getByTestId('home.chromeDrawer.usage.mode.summary'));
+    expect(ui.container.textContent).toContain('Merged');
+    expect(ui.container.textContent).toContain('33%');
+    expect(ui.container.textContent).not.toContain('Plan 1');
+    expect(ui.container.textContent).toContain('Today');
+    fireEvent.click(ui.getByTestId('home.chromeDrawer.usage'));
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    ui.unmount();
+  });
+
+  it('reaches the fifth subscription without routing and keeps the old preview by default', () => {
+    const snapshot = drawerSnapshot([1, 2, 3, 4, 5].map(drawerPlan));
+    sync.state = { kind: 'snapshot', snapshot, deviceName: 'Studio' };
+    const ui = renderUI(<DrawerUsage onOpen={() => {}} />);
+    expect(ui.container.textContent).toContain('Plan 1');
+    expect(ui.container.textContent).toContain('Plan 4');
+    expect(ui.container.textContent).not.toContain('Plan 5');
+    expect(ui.container.textContent).toContain('+1');
+    fireEvent.click(ui.getByTestId('home.chromeDrawer.usage.mode.all'));
+    expect(ui.container.textContent).not.toContain('Plan 5');
+    fireEvent.click(ui.getByTestId('home.chromeDrawer.usage.nextPage'));
+    expect(ui.container.textContent).toContain('Plan 5');
+    expect(ui.container.textContent).toContain('55%');
+    ui.unmount();
+  });
+
+  it('keeps individual subscriptions hidden after switching back to the summary', () => {
+    const snapshot = drawerSnapshot([1, 2, 3, 4, 5].map(drawerPlan), {
+      routing: { defaultScope: 'routes', scopes: [{ id: 'routes', label: 'Routes', sources: [drawerAggregate] }] },
+    });
+    sync.state = { kind: 'snapshot', snapshot, deviceName: 'Studio' };
+    const ui = renderUI(<DrawerUsage onOpen={() => {}} />);
+    fireEvent.click(ui.getByTestId('home.chromeDrawer.usage.mode.all'));
+    fireEvent.click(ui.getByTestId('home.chromeDrawer.usage.mode.summary'));
+    expect(ui.container.textContent).not.toContain('Plan ');
+    expect(ui.container.textContent).toContain('Merged');
+    ui.unmount();
+  });
 });

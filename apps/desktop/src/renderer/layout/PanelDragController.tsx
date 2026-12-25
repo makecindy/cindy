@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 
 import { swapRootSplitChildrenByKind, type LayoutNode } from '../../shared/layoutTree';
+import { acquireDragSurface } from '@/lib/dragSurfaceLock';
 import { toast } from '@/lib/toast';
 
 const LONG_PRESS_MS = 600;
@@ -128,6 +129,9 @@ export function PanelDragController({
   const [drag, setDrag] = useState<DragRenderState | null>(null);
   const dragActiveRef = useRef(false);
   const cleanupRef = useRef<(() => void) | null>(null);
+  const longPressCancelRef = useRef<(() => void) | null>(null);
+  const longPressPointerIdRef = useRef<number | undefined>(undefined);
+  const activePointerIdRef = useRef<number | undefined>(undefined);
   const ghostRef = useRef<HTMLDivElement | null>(null);
   const pointRef = useRef({ x: 0, y: 0 });
   const geometryRef = useRef<DragGeometry | null>(null);
@@ -141,7 +145,12 @@ export function PanelDragController({
       if (node) node.style.transform = `translate3d(${x}px, ${y}px, 0)`;
     };
 
-    const activateDrag = (sourceKind: string, startX: number, startY: number) => {
+    const activateDrag = (
+      sourceKind: string,
+      startX: number,
+      startY: number,
+      activePointerId?: number,
+    ) => {
       const targets: DropTarget[] = [];
       let sourceRootIndex = -1;
       try {
@@ -201,20 +210,25 @@ export function PanelDragController({
       geometryRef.current = { targets };
 
       dragActiveRef.current = true;
+      activePointerIdRef.current = activePointerId;
       let targetKindNow: string | null = null;
       let targetIntentNow: PanelDropIntent | null = null;
       pointRef.current = { x: startX, y: startY };
       setDrag({ targetKind: null, zone: null });
-      document.body.classList.add('resizing-pane');
-      const prevUserSelect = document.body.style.userSelect;
-      const prevBodyPointerEvents = document.body.style.pointerEvents;
-      const prevRootCursor = document.documentElement.style.cursor;
-      document.body.style.userSelect = 'none';
-      document.body.style.pointerEvents = 'none';
-      document.documentElement.style.cursor = 'grabbing';
+      const dragSurface = acquireDragSurface();
       window.getSelection()?.removeAllRanges();
 
+      const isForeignPointer = (e: PointerEvent) =>
+        activePointerId !== undefined &&
+        typeof e.pointerId === 'number' &&
+        e.pointerId !== activePointerId;
+
       const onMove = (e: PointerEvent) => {
+        if (isForeignPointer(e)) return;
+        if (typeof e.buttons === 'number' && e.buttons === 0) {
+          finish({ commit: false, suppressClick: false });
+          return;
+        }
         moveGhost(e.clientX, e.clientY);
         const geo = geometryRef.current;
         if (!geo) return;
@@ -244,17 +258,20 @@ export function PanelDragController({
         }
       };
 
+      let finished = false;
       const finish = (opts: { commit: boolean; suppressClick: boolean }) => {
+        if (finished) return;
+        finished = true;
         dragActiveRef.current = false;
+        activePointerIdRef.current = undefined;
         geometryRef.current = null;
         setDrag(null);
-        document.body.classList.remove('resizing-pane');
-        document.body.style.userSelect = prevUserSelect;
-        document.body.style.pointerEvents = prevBodyPointerEvents;
-        document.documentElement.style.cursor = prevRootCursor;
+        dragSurface.release();
         document.removeEventListener('pointermove', onMove);
         document.removeEventListener('pointerup', onUp);
-        document.removeEventListener('pointercancel', onCancel);
+        document.removeEventListener('pointercancel', onPointerCancel);
+        document.removeEventListener('visibilitychange', onHidden);
+        window.removeEventListener('blur', onCancel);
         window.removeEventListener('keydown', onKey, true);
         cleanupRef.current = null;
         if (opts.commit && targetKindNow && targetIntentNow) {
@@ -290,20 +307,42 @@ export function PanelDragController({
           );
         }
       };
-      const onUp = () => finish({ commit: true, suppressClick: true });
+      const onUp = (e: PointerEvent) => {
+        if (isForeignPointer(e)) return;
+        finish({ commit: true, suppressClick: true });
+      };
+      const onPointerCancel = (e: PointerEvent) => {
+        if (isForeignPointer(e)) return;
+        finish({ commit: false, suppressClick: false });
+      };
       const onCancel = () => finish({ commit: false, suppressClick: false });
+      const onHidden = () => {
+        if (document.visibilityState === 'hidden') finish({ commit: false, suppressClick: false });
+      };
       const onKey = (e: KeyboardEvent) => {
         if (e.key === 'Escape') finish({ commit: false, suppressClick: false });
       };
       document.addEventListener('pointermove', onMove);
       document.addEventListener('pointerup', onUp);
-      document.addEventListener('pointercancel', onCancel);
+      document.addEventListener('pointercancel', onPointerCancel);
+      document.addEventListener('visibilitychange', onHidden);
+      window.addEventListener('blur', onCancel);
       window.addEventListener('keydown', onKey, true);
       cleanupRef.current = () => finish({ commit: false, suppressClick: false });
     };
 
     const onPointerDown = (e: PointerEvent) => {
-      if (dragActiveRef.current) return;
+      const pointerId = typeof e.pointerId === 'number' ? e.pointerId : undefined;
+      if (longPressCancelRef.current !== null) {
+        const pendingPointerId = longPressPointerIdRef.current;
+        if (pendingPointerId !== undefined && pointerId !== undefined && pointerId !== pendingPointerId) return;
+        longPressCancelRef.current();
+      }
+      if (dragActiveRef.current) {
+        const activePointerId = activePointerIdRef.current;
+        if (activePointerId !== undefined && pointerId !== undefined && pointerId !== activePointerId) return;
+        cleanupRef.current?.();
+      }
       if (e.button !== 0) return;
       const target = e.target as HTMLElement | null;
       if (!target) return;
@@ -319,15 +358,22 @@ export function PanelDragController({
       const onHandleSurface = !!target.closest('[data-panel-drag-handle]');
 
       if (onHandleSurface) {
-        if (target.closest('button, a, input, textarea, select, [role="menuitem"]')) return;
-        activateDrag(sourceKind, startX, startY);
+        if (
+          target.closest(
+            'button, a, input, textarea, select, [role="menuitem"], [role="tab"], [data-tab-pill]',
+          )
+        )
+          return;
+        activateDrag(sourceKind, startX, startY, pointerId);
         return;
       }
 
       if (target.closest(LONG_PRESS_EXEMPT_SELECTOR)) return;
       const timer = window.setTimeout(() => {
+        longPressCancelRef.current = null;
+        longPressPointerIdRef.current = undefined;
         stop();
-        activateDrag(sourceKind, startX, startY);
+        activateDrag(sourceKind, startX, startY, pointerId);
       }, LONG_PRESS_MS);
       const onMove = (me: PointerEvent) => {
         if (
@@ -339,10 +385,16 @@ export function PanelDragController({
       };
       const stop = () => {
         window.clearTimeout(timer);
+        if (longPressCancelRef.current === stop) {
+          longPressCancelRef.current = null;
+          longPressPointerIdRef.current = undefined;
+        }
         document.removeEventListener('pointermove', onMove);
         document.removeEventListener('pointerup', stop);
         document.removeEventListener('pointercancel', stop);
       };
+      longPressCancelRef.current = stop;
+      longPressPointerIdRef.current = pointerId;
       document.addEventListener('pointermove', onMove);
       document.addEventListener('pointerup', stop);
       document.addEventListener('pointercancel', stop);
@@ -350,6 +402,8 @@ export function PanelDragController({
 
     document.addEventListener('pointerdown', onPointerDown, true);
     return () => {
+      longPressCancelRef.current?.();
+      longPressCancelRef.current = null;
       document.removeEventListener('pointerdown', onPointerDown, true);
       cleanupRef.current?.();
     };
