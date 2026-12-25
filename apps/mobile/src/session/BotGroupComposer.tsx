@@ -593,7 +593,7 @@ export function BotGroupComposer({
   const trailing = <Pressable accessibilityRole="button"
     accessibilityLabel={showStop ? t('groupChat.composer.stop') : t('groupChat.composer.send')}
     accessibilityState={{ disabled: actionDisabled, busy: sending || stopping || stopPending || undefined }}
-    disabled={actionDisabled} hitSlop={CONTROL_HIT_SLOP} onPress={() => void (showStop ? stop() : send())}
+    disabled={actionDisabled} hitSlop={CONTROL_HIT_SLOP} onPress={() => void (showStop ? stop() : send(Platform.OS === 'android' && focused))}
     style={({ pressed }) => [styles.control, styles.send, actionDisabled && styles.sendInactive, pressed && mobileInteractionStyles.pressed]}
     testID={showStop ? 'botGroup.composer.stop' : 'botGroup.composer.send'}>
     {showStop

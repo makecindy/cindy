@@ -64,7 +64,7 @@ import { useBotGroupRoster } from '@/session/useBotGroupRoster';
 import { botGroupRoute } from '@/session/botGroupNavigation';
 import { mobileDurableOutbox } from '@/session/mobileDurableOutbox';
 import { createDurableOutbox } from '@/session/durableOutbox';
-import { enqueueChatMessage } from '@/chat/chatOutbox';
+import { enqueueChatMessage, pendingChatProjection } from '@/chat/chatOutbox';
 import { useChatOutboxDelivery } from '@/chat/useChatOutboxDelivery';
 import { createChatOutboxDelivery } from '@/chat/chatOutbox';
 import { useChatClient } from '@/chat/useChatServer';
@@ -3442,18 +3442,25 @@ describe('foreground group send fast path, concurrency, and backoff', () => {
       if (method === 'POST') return { id: sentId, seq: '2', revision: 1 } as T;
       throw new Error('Unexpected history request');
     });
-    const runner = createChatOutboxDelivery({ store, client, current: () => true, canRun: () => true, accessLost: forgetChatMessages });
+    const onPosted = vi.fn(() => store.getSnapshot()[0]?.chat?.messageId);
+    const runner = createChatOutboxDelivery({ store, client, current: () => true, canRun: () => true, accessLost: forgetChatMessages, onPosted });
     await enqueueChatMessage(store, account, id, { clientId: 'held-receipt', text: 'Sent', mentions: { all: false, botIds: [] } }, 0);
     const sending = runner.send(false);
     try {
       await writing;
+      expect(onPosted).not.toHaveBeenCalled();
+      const projection = pendingChatProjection(store.getSnapshot()[0]!);
+      expect(projection).toBeDefined();
       if (duringWrite === 'revocation') await forgetChatMessages(id);
       else await cacheChatMessages(id, { ...cache, page: {
         ...cache.page, snapshot: { ...cache.page.snapshot, cursor: '3' }, messages: [pushed, first],
       } });
       release();
       await sending;
+      await projection;
       const value = await readChatMessages(id);
+      expect(onPosted).toHaveBeenCalledTimes(duringWrite === 'revocation' ? 0 : 1);
+      if (duringWrite === 'newer page') expect(onPosted).toHaveReturnedWith(sentId);
       if (duringWrite === 'revocation') {
         expect(value).toBeNull();
         expect([...h.history.keys()].filter(key => key !== 'index.json')).toEqual([]);
