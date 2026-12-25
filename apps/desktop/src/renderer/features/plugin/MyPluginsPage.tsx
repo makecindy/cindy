@@ -6,7 +6,7 @@ import { PluginAuthorOverview, type AuthorPreferences } from './PluginAuthorOver
 import { Building2, ChevronRight, Globe, Info, Package, Plus, RotateCw, Store } from 'lucide-react';
 import { Select } from '@/components/ui/select';
 import { Tip } from '@/components/ui/tooltip';
-import type { GhostPluginListItem } from './lib/ghostPluginViewModel';
+import { ghostPluginIconSource, type GhostPluginListItem } from './lib/ghostPluginViewModel';
 import type { PluginMarketDetail } from '../../../shared/pluginMarket';
 import { AccountSwitcherDialog } from '@/components/sidebar/AccountSwitcherDialog';
 import { useSignInToCindy } from '@/hooks/useSignInToCindy';
@@ -693,8 +693,8 @@ export function MyPluginsPage({
     () =>
       new Map(
         localPlugins
-          .filter((item) => Boolean(item.iconDataUrl))
-          .map((item) => [item.id, item.iconDataUrl!] as const),
+          .map((item) => [item.id, ghostPluginIconSource(item.iconDataUrl)] as const)
+          .filter((entry): entry is readonly [string, string] => Boolean(entry[1])),
       ),
     [localPlugins],
   );

@@ -13,6 +13,7 @@ import type {
 } from '../../../../shared/pluginContributions';
 import type { PluginMarketDetail } from '../../../../shared/pluginMarket';
 import type { GhostPluginListItem } from '../lib/ghostPluginViewModel';
+import { LEGACY_SCAFFOLD_ICON_DATA_URL } from './fixtures/legacyScaffoldIcon';
 import { MyPluginsPage, type MyPluginsPageCache, type PluginSubmitOptions } from '../MyPluginsPage';
 import type { TeamPublishingOption } from '../PluginPublishDialog';
 
@@ -691,6 +692,32 @@ describe('My Plugins facts', () => {
     vi.mocked(api.detail).mockResolvedValueOnce(withIcon).mockResolvedValue(withoutIcon);
     const page = () => <StrictMode><MemoryRouter initialEntries={['/plugins?myPlugins=1&contribution=plugin-1']}>
       <MyPluginsPage localPlugins={[]} installedPluginCount={0} reader={api} cache={{}} onSubmitUpdate={vi.fn()} onViewLocal={vi.fn()} />
+    </MemoryRouter></StrictMode>;
+    const view = render(page());
+    await waitForManagement();
+    const heroImg = document.querySelector('.plugin-detail-identity-icon img');
+    expect(heroImg?.getAttribute('src')).toBe(iconUrl);
+    fireEvent.load(heroImg!);
+    const reads = vi.mocked(api.detail).mock.calls.length;
+    reviews.updates = [{ pluginId: 'plugin-1', key: 'review-key', status: 'approved', unread: false } as PluginReviewUpdate];
+    view.rerender(page());
+    await waitFor(() => expect(vi.mocked(api.detail).mock.calls.length).toBeGreaterThan(reads));
+    await waitFor(() => expect(document.querySelector('.plugin-detail-identity-icon img')).toBeNull());
+    expect(document.querySelector('.plugin-detail-identity-icon svg')).not.toBeNull();
+  });
+
+  it('ignores a legacy scaffold local icon when the refreshed publish detail has no remote icon', async () => {
+    const api = reader();
+    const iconUrl = 'https://oss.example.test/my-plugin-legacy-placeholder.png?sig=1';
+    const withIcon: MyPluginDetailView = {
+      ...detail,
+      plugin: { ...detail.plugin, iconUrl },
+    };
+    const withoutIcon: MyPluginDetailView = { ...withIcon, plugin: { ...withIcon.plugin, iconUrl: null } };
+    vi.mocked(api.detail).mockResolvedValueOnce(withIcon).mockResolvedValue(withoutIcon);
+    const localPlugins = [{ id: 'exact-instance', name: 'Local Plugin', iconDataUrl: LEGACY_SCAFFOLD_ICON_DATA_URL } as GhostPluginListItem];
+    const page = () => <StrictMode><MemoryRouter initialEntries={['/plugins?myPlugins=1&contribution=plugin-1']}>
+      <MyPluginsPage localPlugins={localPlugins} installedPluginCount={1} reader={api} cache={{}} onSubmitUpdate={vi.fn()} onViewLocal={vi.fn()} />
     </MemoryRouter></StrictMode>;
     const view = render(page());
     await waitForManagement();

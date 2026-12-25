@@ -317,6 +317,7 @@ function InstalledPluginDisclosure({
             >
               <GhostPluginIcon
                 iconDataUrl={item.iconDataUrl}
+                iconAbsent={!ghostPluginIconSource(item.iconDataUrl)}
                 iconId={item.id}
                 iconName={item.name}
                 onIconLoadError={onIconLoadError}

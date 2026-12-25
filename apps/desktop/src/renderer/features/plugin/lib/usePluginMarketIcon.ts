@@ -9,7 +9,7 @@ import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
-import { ghostPluginIconSource } from './ghostPluginViewModel';
+import { ghostPluginIconSource, isLegacyScaffoldIcon } from './ghostPluginViewModel';
 import {
   isPluginMarketCustomIconKey,
   pluginMarketCustomIconSourceToken,
@@ -616,14 +616,19 @@ export function usePluginMarketIcon(
     request ? undefined : iconSha256,
   );
 
-  const hasIconSource = Boolean(
-    request || item?.icon?.url || item?.icon?.thumbnailUrl || item?.icon?.sha256,
-  );
+  const legacyScaffoldIcon =
+    isLegacyScaffoldIcon(item?.icon?.url ?? undefined, iconSha256) ||
+    isLegacyScaffoldIcon(item?.icon?.thumbnailUrl ?? undefined);
+  const iconPending = request
+    ? current.status !== 'loaded' && current.status !== 'missing'
+    : !legacyScaffoldIcon &&
+      (serverLookupPending || (!remoteReady && Boolean(item?.icon?.url || item?.icon?.thumbnailUrl)));
+  const iconAbsent = !resolvedIconUrl && !iconPending;
   return {
     containerRef: setTarget,
     iconDataUrl: resolvedIconUrl,
     placeholderIconDataUrl,
-    iconAbsent: !hasIconSource,
+    iconAbsent,
     onIconLoad,
     onIconLoadError,
   };
