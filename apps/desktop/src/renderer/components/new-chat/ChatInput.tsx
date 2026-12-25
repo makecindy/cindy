@@ -17,9 +17,10 @@ import {
   type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { isScopedPeer, isSharedTaskPeer } from '@cindy/device-link';
+import { isScopedPeer, isSharedTaskPeer, readProviderShareGroupSize } from '@cindy/device-link';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { resolveVerifiedContextWindow } from '../../../shared/sessionContextWindow';
+import { normalizeContextWindowBudget } from '../../../shared/sessionContextWindowBudget';
 import { useNavigate } from 'react-router-dom';
 import { buildLocalSkillPathRoute } from '@/features/skillhub/lib/localRoutes';
 import { Folder, MessageSquarePlus, TriangleAlert, X } from 'lucide-react';
@@ -456,7 +457,7 @@ import { useProviders } from '@/hooks/useProviders';
 import { useSshCodexProviders } from '@/hooks/useSshCodexProviders';
 import { mergeSshCodexCatalog, type SshCodexCatalog } from '@/lib/sshCodexCatalog';
 import { useDeviceProviders } from '@/hooks/useDeviceProviders';
-import { chatEligibleSourcesForModel, effectiveSourceIdForModel } from '@cindy/model-providers';
+import { chatEligibleSourcesForModel, effectiveSourceIdForModel, remoteInvocationModels } from '@cindy/model-providers';
 import { resolveDraftEffectiveProviderId } from '@/lib/draftModelCalibration';
 import { resolveTaskModelSwitchDraftWrite } from '@/lib/taskModelSwitchDraft';
 import { isModelEnabled } from '@/state/modelVisibilityPrefs';
@@ -6739,61 +6740,93 @@ export function ChatInput({
         await (async (): Promise<number | undefined> => {
           if (targetProviderId === undefined) return getModelById(newModelId, remoteDeviceId)?.contextWindow;
           if (!targetRouteProviderId || !targetAgentKind) return undefined;
-          if (targetAgentKind === 'pi' || remoteDeviceId || remoteHostId) {
+          if (remoteDeviceId || remoteHostId) {
             return resolveProviderModelContextWindow({
               providers,
               providerId: targetRouteProviderId,
               modelId: newModelId,
               agentKind: targetAgentKind,
-              ...(remoteDeviceId || remoteHostId ? { effectiveWindow: false } : {}),
+              effectiveWindow: false,
             });
           }
           if (effectiveAgentDeviceId) {
+            const offeredProviders = providers
+              .filter((provider) => provider.remoteInvocationEnabled === true)
+              .map(remoteInvocationModels);
+            const selectedProviderId = targetProviderId ?? effectiveSourceIdForModel(
+              offeredProviders,
+              null,
+              newModelId,
+              targetAgentKind,
+            );
+            const selectedProvider = selectedProviderId
+              ? offeredProviders.find((provider) => provider.id === selectedProviderId)
+              : undefined;
+            const shareDeviceId = isProviderShareAgentDeviceId(effectiveAgentDeviceId)
+              ? effectiveAgentDeviceId
+              : null;
+            if (!selectedProvider || (shareDeviceId && readProviderShareGroupSize(selectedProvider) !== null)) {
+              return undefined;
+            }
             let workingBudget: number | null = null;
-            if (isProviderShareAgentDeviceId(effectiveAgentDeviceId)) {
+            if (shareDeviceId) {
               if (typeof window === 'undefined') return undefined;
-              let storedBudget: unknown;
+              let bounds: { budget?: unknown } | null | undefined;
               try {
-                storedBudget = (await window.electronAPI?.maker?.getSessionContextWindowBounds?.(sessionId, {
+                bounds = await window.electronAPI?.maker?.getSessionContextWindowBounds?.(sessionId, {
                   agent: targetAgentKind,
-                  providerId: targetRouteProviderId,
+                  providerId: selectedProvider.id,
                   model: newModelId,
-                }))?.budget;
+                });
               } catch (boundsError) {
                 if (typeof log !== 'undefined') {
                   log.warn('model switch context window bounds lookup failed:', boundsError);
                 }
                 return undefined;
               }
-              if (typeof storedBudget === 'number' && Number.isFinite(storedBudget) && storedBudget > 0) {
-                workingBudget = storedBudget;
+              if (!bounds || typeof bounds !== 'object') return undefined;
+              if (bounds.budget !== null) {
+                const normalizedBudget = normalizeContextWindowBudget(bounds.budget);
+                if (normalizedBudget === null) return undefined;
+                workingBudget = normalizedBudget;
               } else {
+                let limitView: { limit?: unknown } | null | undefined;
                 try {
-                  const limitView = await window.electronAPI?.maker?.getModelContextLimit?.({
+                  limitView = await window.electronAPI?.maker?.getModelContextLimit?.({
                     agent: targetAgentKind,
-                    providerId: targetRouteProviderId,
+                    providerId: selectedProvider.id,
                     modelId: newModelId,
-                    agentDeviceId: effectiveAgentDeviceId,
+                    agentDeviceId: shareDeviceId,
                   });
-                  const limit = limitView?.limit;
-                  if (typeof limit === 'number' && Number.isFinite(limit) && limit > 0) {
-                    workingBudget = limit;
-                  }
                 } catch (limitError) {
                   if (typeof log !== 'undefined') {
                     log.warn('model switch share context limit lookup failed:', limitError);
                   }
                   return undefined;
                 }
+                if (!limitView || typeof limitView !== 'object') return undefined;
+                if (limitView.limit !== null) {
+                  const normalizedLimit = normalizeContextWindowBudget(limitView.limit);
+                  if (normalizedLimit === null) return undefined;
+                  workingBudget = normalizedLimit;
+                }
               }
             }
             return resolveVerifiedContextWindow(
-              { providers },
+              { providers: offeredProviders },
               targetAgentKind,
-              targetRouteProviderId,
+              selectedProvider.id,
               newModelId,
               workingBudget,
             ) ?? undefined;
+          }
+          if (targetAgentKind === 'pi') {
+            return resolveProviderModelContextWindow({
+              providers,
+              providerId: targetRouteProviderId,
+              modelId: newModelId,
+              agentKind: targetAgentKind,
+            });
           }
           if (typeof window === 'undefined') return undefined;
           try {
