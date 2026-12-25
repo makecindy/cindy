@@ -60,6 +60,11 @@ import { MANAGED_LLAMACPP_PROVIDER_ID } from '../../../shared/llamaCpp';
 import { OAuthBrowserLink, OAuthDeviceCodeCard } from './OAuthDeviceCodeCard';
 import { SettingsTextInput } from './SettingsTextInput';
 import { modelsAfterProviderEndpointEdit } from '@/lib/customProviderEndpointEdit';
+import { parseContextTokenInput } from '../../../shared/modelContextLimit';
+import {
+  MAX_CONTEXT_WINDOW_BUDGET,
+  MIN_CONTEXT_WINDOW_BUDGET,
+} from '../../../shared/sessionContextWindowBudget';
 import type { DetectedProviderDraft } from '../../../shared/providerDetection';
 import { hasGlmFlashDiscovery, isGlmPresetRoute } from '../../../shared/glmRealtimeDiscovery';
 import { SpeechModelChoices } from './SpeechModelChoices';
@@ -358,6 +363,7 @@ export function AddProviderWizard({
   const [copilotHost, setCopilotHost] = useState<'github' | 'enterprise'>('github');
   const [copilotEnterpriseInput, setCopilotEnterpriseInput] = useState('');
   const copilotDomainFieldId = useId();
+  const manualContextFieldId = useId();
   const copilotSetup = sel?.kind === 'oauth' && !!sel.provider.auth.oauth && providerOAuthContract(sel.provider.auth.oauth) === 'copilot'
     && presets.some(p => p.id === sel.provider.id && providerPresetOAuth(p.id));
   const copilotEnterpriseDomain = copilotSetup && copilotHost === 'enterprise'
@@ -385,6 +391,8 @@ export function AddProviderWizard({
     | { status: 'done'; failed: boolean; empty: boolean }
   >({ status: 'idle' });
   const [manualModelIds, setManualModelIds] = useState<Partial<Record<AgentKind, string>>>({});
+  const [manualContextWindows, setManualContextWindows] = useState<Partial<Record<AgentKind, string>>>({});
+  const [manualContextErrors, setManualContextErrors] = useState<Partial<Record<AgentKind, string>>>({});
   const [localProbe, setLocalProbe] = useState<{
     ready: boolean;
     appInstalled: boolean;
@@ -413,6 +421,7 @@ export function AddProviderWizard({
         realtimeReference?: boolean;
         agents: AgentKind[];
         contextWindows?: Partial<Record<AgentKind, number>>;
+        manualContextWindows?: Partial<Record<AgentKind, number>>;
         discoveredCosts?: Partial<Record<AgentKind, import("@cindy/model-providers").ModelCost>>;
         discoveredSources?: Partial<Record<AgentKind, import('@cindy/model-providers').DiscoveredModelSource>>;
         discoverySnapshotIds?: Partial<Record<AgentKind, string>>;
@@ -1335,9 +1344,33 @@ export function AddProviderWizard({
       if (!sel || sel.kind !== 'preset' || !sel.preset.runtimes[agent]) return;
       const id = manualModelIds[agent]?.trim() ?? '';
       if (!id) return;
+      const trimmedContext = manualContextWindows[agent]?.trim() ?? '';
+      let parsedContextWindow: number | undefined;
+      if (trimmedContext !== '') {
+        const parsed = parseContextTokenInput(trimmedContext);
+        if (
+          parsed === null ||
+          parsed < MIN_CONTEXT_WINDOW_BUDGET ||
+          parsed > MAX_CONTEXT_WINDOW_BUDGET
+        ) {
+          setManualContextErrors((prev) => ({
+            ...prev,
+            [agent]: t('settings.providers.models.advanced.contextInvalid', {
+              min: MIN_CONTEXT_WINDOW_BUDGET.toLocaleString(i18n.language),
+              max: MAX_CONTEXT_WINDOW_BUDGET.toLocaleString(i18n.language),
+            }),
+          }));
+          return;
+        }
+        parsedContextWindow = parsed;
+      }
+      setManualContextErrors((prev) => ({ ...prev, [agent]: '' }));
       setPicks((prev) => {
         const next = new Map(prev);
         const existing = next.get(id);
+        const manualWindows = parsedContextWindow !== undefined
+          ? { ...existing?.manualContextWindows, [agent]: parsedContextWindow }
+          : existing?.manualContextWindows;
         next.set(
           id,
           existing
@@ -1347,19 +1380,22 @@ export function AddProviderWizard({
                 agents: existing.agents.includes(agent)
                   ? existing.agents
                   : [...existing.agents, agent],
+                ...(manualWindows ? { manualContextWindows: manualWindows } : {}),
               }
             : {
                 name: id,
                 checked: true,
                 recommended: false,
                 agents: [agent],
+                ...(manualWindows ? { manualContextWindows: manualWindows } : {}),
               },
         );
         return next;
       });
       setManualModelIds((prev) => ({ ...prev, [agent]: '' }));
+      setManualContextWindows((prev) => ({ ...prev, [agent]: '' }));
     },
-    [sel, manualModelIds],
+    [sel, manualModelIds, manualContextWindows, t, i18n.language],
   );
 
   const handleSaveBuiltinApiKey = useCallback(async () => {
@@ -1402,6 +1438,7 @@ export function AddProviderWizard({
         name: v.name,
         agents: v.agents,
         contextWindows: v.contextWindows,
+        manualContextWindows: v.manualContextWindows,
         discoveredMetadata: v.discoveredMetadata,
         discoveredCosts: v.discoveredCosts,
         discoveredSources: v.discoveredSources,
@@ -1457,6 +1494,9 @@ export function AddProviderWizard({
                 && m.interfaceIds?.[agent] ? { interfaceId: m.interfaceIds[agent] } : {}),
               id: m.id,
               name: m.name,
+              ...(m.manualContextWindows?.[agent] !== undefined
+                ? { contextWindow: m.manualContextWindows[agent] }
+                : {}),
               ...(!enabled ? { defaultEnabled: false } : {}),
               discoveredMetadata,
               discoveredSource: m.discoveredSources?.[agent],
@@ -2395,8 +2435,13 @@ export function AddProviderWizard({
                       style={{ borderColor: 'var(--border-default)' }}
                     >
                       <InfoLine text={t('settings.providers.wizard.manualModelHint')} />
-                      {presetAgents.map((agent) => (
-                        <label key={agent} className="flex flex-col gap-1.5">
+                      <InfoLine text={t('settings.providers.connection.manualContextWindowUnverifiedHint')} />
+                      {presetAgents.map((agent) => {
+                        const contextError = manualContextErrors[agent];
+                        const contextInputId = `${manualContextFieldId}-${agent}`;
+                        return (
+                        <div key={agent} className="flex flex-col gap-2">
+                        <label className="flex flex-col gap-1.5">
                           <span
                             className="text-12 font-medium"
                             style={{ color: 'var(--text-secondary)' }}
@@ -2442,7 +2487,59 @@ export function AddProviderWizard({
                             </Button>
                           </span>
                         </label>
-                      ))}
+                        <div className="flex flex-col gap-1.5">
+                          <label
+                            htmlFor={contextInputId}
+                            className="text-12 font-medium"
+                            style={{ color: 'var(--text-secondary)' }}
+                          >
+                            {t('settings.providers.connection.manualContextWindow')}
+                          </label>
+                          <input
+                            id={contextInputId}
+                            type="text"
+                            inputMode="text"
+                            maxLength={32}
+                            data-settings-search-action="Enter the optional context limit for a manually added wizard model"
+                            aria-invalid={contextError ? true : undefined}
+                            aria-describedby={`${contextInputId}-hint`}
+                            value={manualContextWindows[agent] ?? ''}
+                            onChange={(event) => {
+                              const value = event.target.value;
+                              setManualContextWindows((prev) => ({ ...prev, [agent]: value }));
+                              if (manualContextErrors[agent]) {
+                                setManualContextErrors((prev) => ({ ...prev, [agent]: '' }));
+                              }
+                            }}
+                            onKeyDown={(event) => {
+                              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                              if (event.key !== 'Enter') return;
+                              event.preventDefault();
+                              addManualModel(agent);
+                            }}
+                            className="h-9 min-w-0 rounded-full border px-4 text-12 outline-none focus:ring-2 focus:ring-[var(--focus-ring)]"
+                            style={{
+                              borderColor: contextError ? 'var(--error-fg)' : 'var(--border-default)',
+                              backgroundColor: 'var(--surface-elevated)',
+                              color: 'var(--settings-section-title)',
+                            }}
+                          />
+                          <span
+                            id={`${contextInputId}-hint`}
+                            className="text-11 leading-snug"
+                            style={{ color: 'var(--text-tertiary)' }}
+                          >
+                            {t('settings.providers.connection.manualContextWindowHint')}
+                          </span>
+                          {contextError && (
+                            <span role="alert" className="text-11 leading-snug" style={{ color: 'var(--error-fg)' }}>
+                              {contextError}
+                            </span>
+                          )}
+                        </div>
+                        </div>
+                        );
+                      })}
                     </div>
                   )}
                   {(generalPicks.length > 0 || showManualModelFallback) && (
@@ -2486,6 +2583,9 @@ export function AddProviderWizard({
                       return { ...(!selectedModel.interfaceId && !selectedModel.api && !selectedModel.piApi && !selectedModel.route
                         && model.interfaceIds?.[target] ? { interfaceId: model.interfaceIds[target] } : {}),
                         ...selectedModel, id, name: model.name,
+                        ...(model.manualContextWindows?.[target] !== undefined
+                          ? { contextWindow: model.manualContextWindows[target] }
+                          : {}),
                         discoveredMetadata: model.discoveredMetadata?.[target] ?? saved?.discoveredMetadata,
                         discoveredSource: model.discoveredSources?.[target],
                         discoverySnapshotId: model.discoverySnapshotIds?.[target],

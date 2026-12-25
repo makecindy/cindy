@@ -2914,6 +2914,31 @@ describe('general manual fallback beside speech suggestions', () => {
     await waitFor(() => expect(screen.queryByText('settings.providers.wizard.fetching')).toBeNull());
     expect(screen.queryByPlaceholderText('settings.providers.wizard.manualModelPlaceholder')).toBeNull();
   });
+  it('offers an optional context limit for a manually added fallback model and saves it as explicit', async () => {
+    renderWizard('litellm');
+    await waitFor(() => expect(screen.getByDisplayValue('LiteLLM Proxy')).not.toBeNull());
+    fireEvent.click(screen.getByText('settings.providers.wizard.next').closest('button') as HTMLButtonElement);
+    const modelInput = await screen.findByPlaceholderText('settings.providers.wizard.manualModelPlaceholder');
+    const contextInput = screen.getByLabelText('settings.providers.connection.manualContextWindow') as HTMLInputElement;
+    expect(screen.getByText('settings.providers.connection.manualContextWindowUnverifiedHint')).toBeTruthy();
+    fireEvent.change(modelInput, { target: { value: 'manual-chat' } });
+    fireEvent.change(contextInput, { target: { value: '500' } });
+    fireEvent.click(screen.getByText('settings.providers.wizard.addManualModel'));
+    expect(contextInput.getAttribute('aria-invalid')).toBe('true');
+    expect(screen.getByText('settings.providers.models.advanced.contextInvalid')).toBeTruthy();
+    expect(screen.queryByText('manual-chat')).toBeNull();
+    fireEvent.change(contextInput, { target: { value: '128K' } });
+    expect(contextInput.getAttribute('aria-invalid')).not.toBe('true');
+    fireEvent.click(screen.getByText('settings.providers.wizard.addManualModel'));
+    expect(screen.getByText('manual-chat')).not.toBeNull();
+    fireEvent.click(screen.getByText('settings.providers.wizard.finish'));
+    await waitFor(() => expect(createCustomProvider).toHaveBeenCalledOnce());
+    const saved = vi.mocked(createCustomProvider).mock.calls[0][0];
+    expect(saved.runtimes.codex!.models).toEqual([expect.objectContaining({ id: 'manual-chat', name: 'manual-chat', contextWindow: 128_000 })]);
+    const projected = buildUserProvider(saved, { modelRegistry: BUNDLED_CATALOG.modelRegistry, presets: BUNDLED_CATALOG.presets })
+      .models.codex?.find(model => model.id === 'manual-chat');
+    expect(projected).toMatchObject({ contextWindow: 128_000, contextWindowVerified: true, contextWindowExplicit: true });
+  });
 });
 
 
