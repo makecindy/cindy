@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { EFFORT, EXECUTION_MODE, SCHEDULE_AGENT_KIND, SCRIPT_CAPABILITY } from './_enums.js';
 import { assertCronAndTimezoneValid, buildJsonResult, resolveGroupDeliveryInput, withScheduler } from './_shared.js';
 import { classifySchedulerError } from './errors.js';
-import { isLocalDevice, runOnDevice, writeDeviceShape } from './_devices.js';
+import { deviceScope, isLocalDevice, remoteUnsupported, runOnDevice, writeDeviceShape } from './_devices.js';
 import { schedulePrTriggerSchema, assertWebhookReceiverAvailable, webhookSourceSchema } from './_webhook.js';
 import { LOCAL_SCHEDULE_AGENT_DEVICE } from './listModels.js';
 import { attachPrWarnings, attachRemotePrWarnings } from './_prSessionGuard.js';
@@ -21,7 +21,7 @@ export function registerScheduleUpdateTool(
     category: 'scheduler',
     description:
       '绑定插件引擎（ACP）伙伴主对话时不支持显式模型覆盖。修复已有绑定：modelAgentKind / model / providerId / effort / modelAgentDeviceId 设为 null，fastMode 设为 false，沿用伙伴当前模型；schedule_get / schedule_list 的 modelSelectionWarning 提示失效覆盖。普通桌面 ACP 任务仍支持临时模型选择。' +
-      '修改一条定时任务的部分字段（patch 形态）。默认改本机的；其它电脑上的任务传 device（此时不支持 bindToCurrentSession；null 可清空 intervalMs、groupDelivery，以及支持模型位置选择的目标电脑上的 modelAgentDeviceId / modelAgentKind / model / providerId / effort，其它字段暂不支持；改 preRunHook 必须显式带 timeoutMs（数值，或 null 表示不限时）；targetSessionId 可传该电脑的 deviceId::sessionId 或其本机 id，不能指向别的电脑）。改 cronExpr / timezone 时 nextFireAt 会自动重算。要暂停 / 恢复请用 schedule_pause / schedule_resume，不要直接 patch status。把任务改成跟进**当前对话**的 heartbeat 请传 bindToCurrentSession=true（代码自动绑定本会话,无需也不要自己查 / 传 session id）。' +
+      '修改一条定时任务的部分字段（patch 形态）。' + deviceScope(deps, '默认改本机的；其它电脑上的任务传 device（此时不支持 bindToCurrentSession；null 可清空 intervalMs、groupDelivery，以及支持模型位置选择的目标电脑上的 modelAgentDeviceId / modelAgentKind / model / providerId / effort，其它字段暂不支持；改 preRunHook 必须显式带 timeoutMs（数值，或 null 表示不限时）；targetSessionId 可传该电脑的 deviceId::sessionId 或其本机 id，不能指向别的电脑）') + '。改 cronExpr / timezone 时 nextFireAt 会自动重算。要暂停 / 恢复请用 schedule_pause / schedule_resume，不要直接 patch status。把任务改成跟进**当前对话**的 heartbeat 请传 bindToCurrentSession=true（代码自动绑定本会话,无需也不要自己查 / 传 session id）。' +
       '**目标值缺失时先问用户，禁止盲猜**：用户指令模糊（如"改一下时间"没说改到几点、"换个模型"没说换哪个）时，先用 AskUserQuestion（或一句话追问）确认目标值再 patch；只改用户点名的字段，不要顺手"优化"其它字段。',
     inputShape: {
       id: z.string().min(1).describe('Schedule id'),
@@ -172,9 +172,10 @@ export function registerScheduleUpdateTool(
         .optional()
         .describe('Cindy 群聊投递目标，语义见 schedule_create 同名字段。传 null = 清除显式群投递；省略 = 不修改。'),
       expireAt: z.number().int().nullable().optional().describe('Unix ms 截止时间戳；省略保留，null 清除。到期后不再自动触发，已开始的运行继续完成。'),
-      ...writeDeviceShape,
+      ...writeDeviceShape(deps),
     },
     handler: async ({ id, bindToCurrentSession, device, ...patch }) => {
+      if (!isLocalDevice(device) && !deps.remote) return remoteUnsupported();
       const expected = deps.getApprovedScheduleGuard?.();
       if (patch.groupDelivery) {
         try {

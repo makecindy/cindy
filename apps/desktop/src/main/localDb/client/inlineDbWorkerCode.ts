@@ -10,6 +10,7 @@ import { isPluginEngineProviderIdShape } from '../../../shared/subscriptionAccou
 import { createBotLanePermissionTransactions } from '../worker/opHandlers/botLanePermissionTx.js';
 import { createBotProfileTransactions } from '../worker/opHandlers/botCreateProfileTx.js';
 import { applyManualAcpRebuild, pendingAcpRebuild } from '../manualAcpRebuild.js';
+import { applyRestoredModelRoute } from '../restoreModelRouteCore.js';
 import { assertMemberFence, memberFenceVersion } from '../../device-link/memberWriteFence.js';
 import { updateOrcaIdentity, markOrcaMemberRole, promoteOrcaSideChatLead } from '../worker/opHandlers/orcaMemberTx.js';
 import { runReviewStartTransaction } from '../worker/opHandlers/reviewStartReceiptTx.js';
@@ -89,6 +90,7 @@ const { botsCreateProfile } = createBotProfileTransactions({
 });
 const pendingAcpRebuild = ${pendingAcpRebuild.toString()};
 const applyManualAcpRebuild = ${applyManualAcpRebuild.toString()};
+const applyRestoredModelRoute = ${applyRestoredModelRoute.toString()};
 const updateOrcaIdentity = ${updateOrcaIdentity.toString()};
 const markOrcaMemberRole = ${markOrcaMemberRole.toString()};
 const promoteOrcaSideChatLead = ${promoteOrcaSideChatLead.toString()};
@@ -1002,6 +1004,9 @@ function contextRebuild(readyDb, args) {
       const outcome = applyManualAcpRebuild(readyDb, sessionId, condition.sdkSessionId, expectedClearedAt, Math.max(markerCreatedAt, updatedAt));
       if (outcome.reused) return outcome;
       timestamp = outcome.updatedAt;
+    } else if (payload.restoredModelRoute !== undefined) {
+      timestamp = applyRestoredModelRoute(readyDb, sessionId, asRecord(payload.restoredModelRoute, 'restoredModelRoute'),
+        expectString(payload.expectedSdkSessionId, 'expectedSdkSessionId'), expectedClearedAt, Math.max(markerCreatedAt, updatedAt));
     } else {
       const replacement = payload.replacementRoute === undefined
         ? null : asRecord(payload.replacementRoute, 'replacementRoute');
@@ -1029,9 +1034,9 @@ function contextRebuild(readyDb, args) {
     readyDb.prepare(
       "INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at) VALUES (?, ?, ?, 'context_rebuild', ?, ?, ?)",
     ).run(markerId, markerClientId, sessionId, markerContent, timestamp, timestamp);
-    if (payload.manualAcp !== undefined) return { updatedAt: timestamp };
+    if (payload.manualAcp !== undefined || payload.restoredModelRoute !== undefined) return { updatedAt: timestamp };
   });
-  return payload.manualAcp !== undefined ? commit.immediate() : commit();
+  return payload.manualAcp !== undefined || payload.restoredModelRoute !== undefined ? commit.immediate() : commit();
 }
 
 // ⚠️ 与 worker/opHandlers/tx.ts 的同名事务保持一致。
@@ -1556,13 +1561,14 @@ function sessionsSetTerminalStatus(readyDb, args) {
     throw Object.assign(new Error('invalid archivedAt'), { code: 'INVALID_ARGS' });
   }
   return readyDb.transaction(() => {
+    const now = Date.now();
     const guard = payload.projectGuard;
     if (guard && !readyDb.prepare(PROJECT_ARCHIVE_GUARD_SQL).get(
       sessionId, guard.workingDir, guard.projectDir, guard.workspaceKind, guard.remoteHostId, 'active',
     )) throw Object.assign(new Error('Project task changed'), { code: 'PRECONDITION_FAILED' });
     if (payload.idleArchiveCutoff !== undefined && (status !== 'archived'
       || typeof payload.idleArchiveCutoff !== 'number' || !Number.isFinite(payload.idleArchiveCutoff)
-      || !readyDb.prepare(IDLE_ARCHIVE_GUARD_SQL).get(sessionId, payload.idleArchiveCutoff))) {
+      || !readyDb.prepare(IDLE_ARCHIVE_GUARD_SQL).get(sessionId, payload.idleArchiveCutoff, now))) {
       throw Object.assign(new Error('Task is no longer idle'), { code: 'PRECONDITION_FAILED' });
     }
     if (payload.botGroupIdleCutoff !== undefined && (status !== 'archived'
@@ -1593,7 +1599,6 @@ function sessionsSetTerminalStatus(readyDb, args) {
     if (existing.source === 'bot' && !readyDb.prepare(TASK_LIST_BOT_LANE_SQL).get(sessionId)) throw Object.assign(new Error('Bot sessions must use Bot lifecycle: ' + sessionId), { code: 'PRECONDITION_FAILED' });
     if ((status === 'archived' && readyDb.prepare(ACTIVE_REMOTE_WORKER_PROXY_SQL).get(sessionId))
         || readyDb.prepare(ATTACHED_OWNED_REMOTE_WORKER_SQL).get(sessionId)) throw activeRemoteWorkerArchiveError(sessionId);
-    const now = Date.now();
     if (existing.source === 'bot') {
       readyDb.prepare("UPDATE bot_session_links SET archived_at = COALESCE(archived_at, ?) WHERE session_id = ? AND role = 'group'").run(now, sessionId);
     }

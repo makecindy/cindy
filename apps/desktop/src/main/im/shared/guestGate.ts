@@ -56,15 +56,15 @@ export function ensureImChatMembersSeeded(channel: ImChatSettingsChannel, botId:
   return run;
 }
 
-export function imCompanionChatSettingsBotId(channel: ImChatSettingsChannel, botId: string): string {
+export function imCompanionChatSettingsBotId(channel: ImChatSettingsChannel, botId: string, rootPath?: string): string {
   if (!botId) return botId;
-  const companionId = readPersonalChannelChoice(channel).companionBotId;
+  const companionId = readPersonalChannelChoice(channel, rootPath).companionBotId;
   if (!companionId) return botId;
   return 'companion.' + createHash('sha256').update(JSON.stringify([botId, companionId])).digest('hex');
 }
 
-export function imChatMemberSettingsBotId(channel: ImChatSettingsChannel, botId: string): string {
-  return channel === 'telegram' || channel === 'dingtalk' ? botId : imCompanionChatSettingsBotId(channel, botId);
+export function imChatMemberSettingsBotId(channel: ImChatSettingsChannel, botId: string, rootPath?: string): string {
+  return channel === 'telegram' || channel === 'dingtalk' ? botId : imCompanionChatSettingsBotId(channel, botId, rootPath);
 }
 
 export interface PersonalGuestGate {

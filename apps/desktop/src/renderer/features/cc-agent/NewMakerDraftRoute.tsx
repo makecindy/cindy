@@ -132,6 +132,9 @@ import {
   type RemoteProjectTarget,
 } from '@/components/new-chat/AddRemoteProjectDialog';
 import { useHasAnyRemoteTarget } from '@/hooks/useHasAnyReadyRemoteHost';
+import { hostDraftTargetIssue, useHostClientTargets } from '@/hooks/useHostClientTargets';
+import { useLocalProviderGroups } from '@/features/provider-group/useLocalProviderGroups';
+import { hostRemoteTargetErrorI18nKey } from '../../../shared/hostRemoteTargets';
 import { useSelectableDevices, deviceLinkDisplayName } from '@/hooks/useControllableDevices';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { useModelRouteDevices } from '@/hooks/useModelRouteDevices';
@@ -984,7 +987,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     const code =
       (err as { code?: string } | null | undefined)?.code ??
       (createSessionErrorRef.current as { code?: string } | null)?.code;
-    const key =
+    const key = hostRemoteTargetErrorI18nKey(err ?? createSessionErrorRef.current) ?? (
       code === 'REMOTE_PROVIDER_UPDATING'
         ? 'ccAgent.draft.remoteProviderUpdating'
         : code === 'REMOTE_CODEX_SOURCE_UNSUPPORTED'
@@ -1005,11 +1008,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   ? 'logic.errors.remoteError.LOCAL_OLLAMA_NOT_READY'
                   : isDraftRemoteAccessDenied(err ?? createSessionErrorRef.current)
                     ? 'chat.remoteError.REMOTE_AGENT_ACCESS_DENIED'
-                    : 'ccAgent.draft.createSessionFailed';
+                    : 'ccAgent.draft.createSessionFailed');
     toast.error(t(key));
   };
 
   const hasAnyRemoteTarget = useHasAnyRemoteTarget();
+  const hostTargets = useHostClientTargets();
+  const localProviderGroups = useLocalProviderGroups();
   const { devices: selectableDevices, loaded: selectableDevicesLoaded } = useSelectableDevices();
   const deviceDirectory = useDeviceLinkDeviceList();
   const [addRemoteProjectOpen, setAddRemoteProjectOpen] = useState(false);
@@ -3482,7 +3487,15 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         providersLoadFailed: localProvidersLoadFailed,
       })
     : null;
-  const localModelIssueText = localModelIssue ? t(`ccAgent.draft.savedModel.${localModelIssue}`) : null;
+  const hostTargetIssueText = hostDraftTargetIssue(hostTargets, {
+    deviceLinkDeviceId: effectiveDeviceLinkDeviceId,
+    remoteHostId: effectiveRemoteHostId,
+    agentDeviceId: effectiveAgentDeviceId,
+    providerGroupSelected: !activePluginEngine && !effectiveDisplayModelGroup
+      && !!chatInitialProviderId && !!localProviderGroups[chatInitialProviderId],
+  });
+  const localModelIssueText = hostTargetIssueText
+    ?? (localModelIssue ? t(`ccAgent.draft.savedModel.${localModelIssue}`) : null);
 
   const canCheckSavedLocalDefault =
     inheritedRemoteAlternateActive &&
@@ -10167,7 +10180,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     effort: draftInitialEffort,
     fast: effectiveFastMode,
     providerId: chatInitialProviderId,
-    modelGroup: activeModelGroup?.type === 'route' && !activeModelGroup.deviceId ? activeModelGroup.id : null,
+    modelGroup: effectiveDisplayModelGroup?.type === 'route' && !effectiveDisplayModelGroup.deviceId ? effectiveDisplayModelGroup.id : null,
     agentDeviceId: effectiveAgentDeviceId,
   });
 
@@ -10434,8 +10447,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                     sendBlocked={directoryRecoverySelecting || wtCheckoutBusy || !!localModelIssueText ||
                       (!!effectiveRemoteHostId && pendingWorkdirModelRestore && !retryAvailableAgents)}
                     draftModelStatus={localModelIssueText}
-                    draftModelUnavailable={localModelIssue === 'source' || localModelIssue === 'engine' || localModelIssue === 'model'}
-                    preserveDraftModel={!!localModelIssue}
+                    draftModelUnavailable={!!hostTargetIssueText || localModelIssue === 'source' || localModelIssue === 'engine' || localModelIssue === 'model'}
+                    preserveDraftModel={!!hostTargetIssueText || !!localModelIssue}
                     settingsLocked={directoryRecoverySelecting}
                     onBeforeVoiceInputStart={handleBeforeVoiceInputStart}
                     externalDragOver={pageDragOver}
@@ -10785,6 +10798,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           onOpenChange={setAddRemoteProjectOpen}
           initialDeviceId={addRemoteProjectDeviceId}
           agentVendor={draft.vendor}
+          sshUnavailableReason={hostTargets.targetUnavailable('ssh')}
           onProjectAdded={handleRemoteProjectAdded}
         />
       </div>

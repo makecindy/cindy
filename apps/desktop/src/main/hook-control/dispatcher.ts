@@ -81,7 +81,9 @@ import {
   remoteAgentFailureLogReason,
 } from '../im/shared/turnRetryNotice.js';
 import type { TurnProgressMeta } from '../im/shared/turnPresenter.js';
-import { imText } from '../im/shared/imText.js';
+import { imText, imTextIn } from '../im/shared/imText.js';
+import { matchSystemLocaleTag } from '../../shared/locale.js';
+import { CompanionDispatchFailure, companionUnavailableSessionId } from './companionDispatchFailure.js';
 import { groupHistoryAccessForExternalKey } from './groupHistoryScope.js';
 import { isPathWithin } from './paths.js';
 import { registerImActivityProbe } from '../worktree/imActivity.js';
@@ -217,6 +219,12 @@ export type PrepareWorktreeResult =
   | { ok: false; message: string };
 
 const COMPANION_PROVIDERS = new Set(['slack', 'telegram', 'feishu', 'discord', 'x', 'wecom', 'dingtalk']);
+const COMPANION_FAILURE_NOTICE_PROVIDERS = new Set(['slack', 'telegram', 'feishu', 'discord']);
+const COMPANION_FAILURE_TEXT_KEYS = {
+  'model-unavailable': 'imBot.text.hook.dispatch.companionModelUnavailable',
+  'no-model': 'imBot.text.hook.dispatch.companionNoModel',
+  'companion-unavailable': 'imBot.text.hook.dispatch.companionUnavailable',
+} as const;
 const COMPANION_TOPIC_CHANNEL: Record<string, string> = {
   x: 'X', slack: 'Slack', telegram: 'Telegram', feishu: '飞书', discord: 'Discord', wecom: '企业微信', dingtalk: '钉钉',
 };
@@ -1409,13 +1417,50 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     inflightRequests.delete(key);
   }
 
-  function ackTaskOf(task: PendingTask): AckReactionTask {
+  function ackTaskOf(task: Pick<PendingTask, 'connectionId' | 'requestId' | 'externalKey'> & { run: Pick<HookRunRequest, 'source'> }): AckReactionTask {
     return {
       connectionId: task.connectionId,
       requestId: task.requestId,
       externalKey: task.externalKey,
       triggerMessageId: task.run.source?.im === 'telegram' ? task.run.source.triggerMessageId ?? null : null,
     };
+  }
+
+  function finishCompanionDispatchFailure(
+    connectionId: string,
+    send: (m: HookMessage) => boolean,
+    payload: TaskDispatchPayload,
+    source: TaskSource | undefined,
+    failure: CompanionDispatchFailure,
+  ): void {
+    const ownerLocale = payload.source?.ownerLocale;
+    const locale = typeof ownerLocale === 'string' ? matchSystemLocaleTag(ownerLocale) ?? undefined : undefined;
+    const ack: TaskAckPayload = {
+      requestId: payload.requestId,
+      result: 'accepted',
+      reason: null,
+      sessionId: companionUnavailableSessionId(payload.requestId),
+      queuePosition: null,
+    };
+    const turnEnd: TurnEndPayload = {
+      requestId: payload.requestId,
+      externalKey: payload.externalKey,
+      sessionId: null,
+      status: 'error',
+      finalText: '',
+      errorMessage: imTextIn(locale, COMPANION_FAILURE_TEXT_KEYS[failure.reason], { name: failure.companionName }),
+      usage: { durationMs: null },
+    };
+    const reactionTask = ackTaskOf({ connectionId, requestId: payload.requestId, externalKey: payload.externalKey, run: { source } });
+    reply(connectionId, send, ack);
+    ackReactions.onAccepted(reactionTask, send);
+    sendOrBuffer(connectionId, makeTurnEnd(turnEnd), {
+      connectionId,
+      requestId: payload.requestId,
+      ack,
+      turnEnd: durableTurnEnd(turnEnd),
+    });
+    ackReactions.onFinished(reactionTask, 'error', sendFns.get(connectionId) ?? OFFLINE_SEND);
   }
 
   function reply(
@@ -3112,6 +3157,15 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         if (!isCurrentGeneration(admittedGeneration) || admission.cancelled) return;
         log.warn(`handleDispatch failed: ${err instanceof Error ? err.message : String(err)}`);
         inflightAdmissions.delete(rKey);
+        if (
+          err instanceof CompanionDispatchFailure
+          && COMPANION_FAILURE_NOTICE_PROVIDERS.has(source?.im ?? '')
+          && getConnection(connectionId)?.companionBotId === config.companionBotId
+        ) {
+          if (durable && !await durable.settle()) return;
+          finishCompanionDispatchFailure(connectionId, send, payload, source, err);
+          return;
+        }
         await rejectDurable('invalid').catch(() => log.warn('hook inbox rejection unavailable'));
       } finally {
         if (inflightAdmissions.get(rKey) === admission) {
