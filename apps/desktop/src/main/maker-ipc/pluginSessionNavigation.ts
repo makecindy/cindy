@@ -12,6 +12,7 @@ interface NavigationPorts {
   readRemote(deviceId: string, sessionId: string, assertCurrent: () => void): Promise<InvokeResultPayload>;
   closeEpoch(deviceId: string): number | string;
   navigate(sessionId: string, deviceId?: string): void;
+  openInNewWindow?(sessionId: string, deviceId?: string): void;
 }
 
 function sessionTarget(
@@ -34,6 +35,7 @@ export async function openPluginSession(
   sessionId: string,
   device: string | undefined,
   assertAuthorized: () => void,
+  options?: { newWindow?: boolean },
 ): Promise<void> {
   const { deviceId, assertCurrent } = sessionTarget(ports, device, assertAuthorized);
   let value: unknown;
@@ -61,6 +63,10 @@ export async function openPluginSession(
     || row.hiddenAt != null || row.orcaRole === 'worker' || row.orcaRemoteLead != null
     || row.source === 'bot' || row.source === 'review' || row.companion) {
     throw new Error('TARGET_UNAVAILABLE');
+  }
+  if (options?.newWindow && ports.openInNewWindow) {
+    ports.openInNewWindow(sessionId, deviceId);
+    return;
   }
   ports.navigate(sessionId, deviceId ?? 'local');
 }
