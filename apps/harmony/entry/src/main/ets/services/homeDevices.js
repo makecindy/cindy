@@ -610,7 +610,9 @@ export class HomeDevices {
     const row = peer.rows.get(id);
     return !!row && !isExcludedHomeRow(row);
   }
-  refreshRemoteWorkersForLeadDevice(leadDeviceId, leadSessionId) {
+  refreshRemoteWorkersForLeadDevice(leadDeviceId, leadSessionId, visited) {
+    const seen = visited ?? new Set();
+    if (leadDeviceId && leadSessionId) seen.add(`${leadDeviceId}\0${leadSessionId}`);
     for (const peer of this.peers.values()) {
       if (!peer.loaded || !peer.rows) continue;
       for (const row of peer.rows.values()) {
@@ -618,14 +620,29 @@ export class HomeDevices {
         if (!remoteLead || remoteLead.releasedAt != null) continue;
         if (leadDeviceId && remoteLead.leadDeviceId !== leadDeviceId) continue;
         if (leadSessionId && remoteLead.leadSessionId !== leadSessionId) continue;
-        this.publishRow(peer, row.id);
+        seen.add(`${remoteLead.leadDeviceId}\0${remoteLead.leadSessionId}`);
+        this.publishRow(peer, row.id, seen);
+      }
+    }
+  }
+  refreshOwningOrcaLead(peer, id, raw, visited) {
+    if (raw?.orcaLeadSessionId && raw.orcaLeadSessionId !== id && peer.rows.has(raw.orcaLeadSessionId)) {
+      this.publishRow(peer, raw.orcaLeadSessionId, visited);
+    }
+    if (raw?.orcaRemoteLead && raw.orcaRemoteLead.releasedAt == null) {
+      const leadPeer = this.peers.get(raw.orcaRemoteLead.leadDeviceId);
+      if (leadPeer?.loaded && leadPeer.rows.has(raw.orcaRemoteLead.leadSessionId)) {
+        this.publishRow(leadPeer, raw.orcaRemoteLead.leadSessionId, visited);
       }
     }
   }
   cacheableRows(peer, tasks) {
     return tasks.filter(row => !peer.rows.has(row.id) || isHomeTaskListSession(peer.rows.get(row.id)));
   }
-  publishRow(peer, id) {
+  publishRow(peer, id, visited = new Set()) {
+    const visitKey = `${peer.id}\0${id}`;
+    if (visited.has(visitKey)) return;
+    visited.add(visitKey);
     const raw = peer.rows.get(id);
     const previous = (this.app.state.homeIndex || []).filter(row => row.host === peer.id);
     const index = previous.findIndex(row => row.id === id);
@@ -634,23 +651,16 @@ export class HomeDevices {
         previous.splice(index, 1);
         this.app.putHomeRows(peer.id, previous);
       }
-      if (raw?.orcaLeadSessionId && raw.orcaLeadSessionId !== id && peer.rows.has(raw.orcaLeadSessionId)) {
-        this.publishRow(peer, raw.orcaLeadSessionId);
-      }
-      if (raw?.orcaRemoteLead && raw.orcaRemoteLead.releasedAt == null) {
-        const leadPeer = this.peers.get(raw.orcaRemoteLead.leadDeviceId);
-        if (leadPeer?.loaded && leadPeer.rows.has(raw.orcaRemoteLead.leadSessionId)) {
-          this.publishRow(leadPeer, raw.orcaRemoteLead.leadSessionId);
-        }
-      }
-      if (raw?.orcaRole === 'lead' || index >= 0) this.refreshRemoteWorkersForLeadDevice(peer.id, id);
+      this.refreshOwningOrcaLead(peer, id, raw, visited);
+      if (raw?.orcaRole === 'lead' || index >= 0) this.refreshRemoteWorkersForLeadDevice(peer.id, id, visited);
       return;
     }
     const mapped = this.item(peer, raw);
     if (index >= 0) previous[index] = mapped;
     else previous.push(mapped);
     this.app.putHomeRows(peer.id, previous);
-    if (raw?.orcaRole === 'lead') this.refreshRemoteWorkersForLeadDevice(peer.id, id);
+    this.refreshOwningOrcaLead(peer, id, raw, visited);
+    if (raw?.orcaRole === 'lead') this.refreshRemoteWorkersForLeadDevice(peer.id, id, visited);
   }
   historicalWorkerRows(status, query, scope) {
     if (status !== 'all' || !query.trim()) return [];

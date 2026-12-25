@@ -1708,6 +1708,13 @@ test('keeps pending Harmony remote Workers reachable while their Lead is unavail
   receive('push', { channel: 'local-db:sessions:activity', payload: { sessionId: 'remote-worker', phase: 'error', attention: false } }, 'a');
   await until(() => !hasWorker());
 
+  receive('push', { channel: 'local-db:sessions:activity', payload: { sessionId: 'lead-b', phase: 'completed', attention: false, turnInboxPolicy: 'silent' } }, 'b');
+  await until(() => app.state.homeIndex.find(row => row.host === 'b' && row.id === 'lead-b')?.running === false);
+  receive('push', { channel: 'local-db:sessions:activity', payload: { sessionId: 'remote-worker', phase: 'running', attention: false } }, 'a');
+  await until(() => app.state.homeIndex.find(row => row.host === 'b' && row.id === 'lead-b')?.running === true);
+  receive('push', { channel: 'local-db:sessions:activity', payload: { sessionId: 'remote-worker', phase: 'completed', attention: false } }, 'a');
+  await until(() => app.state.homeIndex.find(row => row.host === 'b' && row.id === 'lead-b')?.running === false);
+
   const cachedA = saved.get(JSON.stringify(['owner', 'a', '', 'tasks-v2'])) || [];
   assert.equal(cachedA.some(row => row.id === 'remote-worker'), false);
 });
