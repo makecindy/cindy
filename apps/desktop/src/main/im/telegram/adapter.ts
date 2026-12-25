@@ -2,9 +2,10 @@ import { captureImContext } from '../../../shared/imMessageSource';
 
 import fs from 'node:fs';
 import type { TelegramIM } from '@cindy/im';
-import { decodeTelegramLaneUserId, decodeTelegramMessageId } from '@cindy/im';
+import { decodeTelegramLaneUserId, decodeTelegramMessageId, encodeTelegramLaneUserId } from '@cindy/im';
 
 import type { ImChannelAdapter, ImOrchestratorConfig } from '../shared/types';
+import { companionConnectionRouteKeyPrefix, parseLaneRouteKey } from '../shared/imBotBindingRoute';
 import { ownerScopedUserDataPath as ownerScopedImUserDataPath } from '../../appSessionState.js';
 import {
   buildTelegramGroupContextPrefix,
@@ -108,6 +109,15 @@ export function buildTelegramAdapter(
       const appId = owner ? connectedBotContext(botId) : null;
       return appId && direct?.companionId === botId && direct.botContextId === appId &&
         direct.userId === owner ? direct.userId : undefined;
+    },
+    connectedChatForLane(botId, routeKey) {
+      const appId = connectedBotContext(botId);
+      if (!appId) return undefined;
+      const prefix = companionConnectionRouteKeyPrefix('telegram', appId);
+      const lane = parseLaneRouteKey(prefix, routeKey);
+      if (!lane || lane.kind === 'guest-dm') return undefined;
+      if (!/^-?\d+$/.test(lane.chatId) || (lane.threadId !== null && !/^\d+$/.test(lane.threadId))) return undefined;
+      return encodeTelegramLaneUserId(lane.chatId, lane.threadId);
     },
     companionLane: (userId) => {
       const lane = decodeTelegramLaneUserId(userId);

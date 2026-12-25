@@ -121,6 +121,29 @@ describe('Telegram group history access scope', () => {
     }
   });
 
+  it('resolves connectedChatForLane only for the matching live companion bot group and topic routes', () => {
+    const status = vi.fn().mockReturnValue({ kind: 'connected', appId: '777' });
+    const adapter = buildTelegramAdapter(
+      { getStatus: status, getOwnerUserId: () => '123' } as never,
+      {} as never,
+      { companionBotId: 'bot-mimi' },
+    );
+    expect(adapter.connectedChatForLane?.('bot-mimi', 'im:telegram:777:g:-1001')).toBe('g/-1001');
+    expect(adapter.connectedChatForLane?.('bot-mimi', 'im:telegram:777:g:-1001:t:42')).toBe('g/-1001/42');
+    for (const [bot, key] of [
+      ['other', 'im:telegram:777:g:-1001'],
+      ['bot-mimi', 'im:telegram:778:g:-1001'],
+      ['bot-mimi', 'im:telegram:777:dm:555'],
+      ['bot-mimi', 'im:telegram:777:g:not-numeric'],
+      ['bot-mimi', 'im:telegram:777:g:-1001:t:x'],
+      ['bot-mimi', `im:telegram:official:${'a'.repeat(64)}`],
+    ] as const) {
+      expect(adapter.connectedChatForLane?.(bot, key)).toBeUndefined();
+    }
+    status.mockReturnValue({ kind: 'disconnected' });
+    expect(adapter.connectedChatForLane?.('bot-mimi', 'im:telegram:777:g:-1001')).toBeUndefined();
+  });
+
   it('keeps owner-triggered group turns unrestricted while enforcing policy on guests', () => {
     const groupEvent = {
       messageId: 'm-policy',

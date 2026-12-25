@@ -397,6 +397,59 @@ describe('background output route recovery', () => {
     }
   });
 
+  it.each(['group', 'topic'] as const)('restores only the originating Telegram companion %s lane for a task callback and rechecks before final delivery', async kind => {
+    const status = vi.fn().mockReturnValue({ kind: 'connected', appId: 'tg-bot-a' });
+    const adapter = buildTelegramAdapter(
+      { getStatus: status, getOwnerUserId: () => '1001' } as unknown as TelegramIM,
+      {} as ImChannelAdapter['config'],
+      { companionBotId: 'buddy' },
+    );
+    const output = createImOrchestrator(adapter, { instanceKey: `telegram#lane-${kind}` });
+    const request = { sessionId: session.id, clientId: 'tg-group-input' };
+    const routeKey = kind === 'topic' ? 'im:telegram:tg-bot-a:g:-100123:t:77' : 'im:telegram:tg-bot-a:g:-100123';
+    const chat = kind === 'topic' ? 'g/-100123/77' : 'g/-100123';
+    try {
+      mocks.replyInput.mockResolvedValue({ im: 'telegram' });
+      mocks.limit
+        .mockResolvedValueOnce([{ source: 'bot', status: 'active' }])
+        .mockResolvedValueOnce([{ botId: 'buddy', role: 'channel', routeKey }]);
+      await withChannelTurnSource(session.id, 'other-task', () => publishChannelTurn(session, 'starting'), request);
+      expect(mocks.attach).toHaveBeenCalledExactlyOnceWith(
+        session,
+        chat,
+        expect.objectContaining({ attached: false, companionChannel: true, finalRouteCurrent: expect.any(Function) }),
+        'other-task',
+      );
+      const { finalRouteCurrent } = mocks.attach.mock.lastCall![2] as { finalRouteCurrent: () => Promise<boolean> };
+      mocks.limit
+        .mockResolvedValueOnce([{ status: 'active' }])
+        .mockResolvedValueOnce([{ botId: 'buddy', role: 'channel', routeKey }]);
+      expect(await finalRouteCurrent()).toBe(true);
+
+      mocks.limit.mockResolvedValueOnce([{ status: 'active' }]).mockResolvedValueOnce([]);
+      expect(await finalRouteCurrent()).toBe(false);
+
+      mocks.limit
+        .mockResolvedValueOnce([{ status: 'active' }])
+        .mockResolvedValueOnce([{ botId: 'buddy', role: 'channel', routeKey }]);
+      status.mockReturnValueOnce({ kind: 'disconnected' });
+      expect(await finalRouteCurrent()).toBe(false);
+
+      mocks.attach.mockClear();
+      mocks.limit
+        .mockResolvedValueOnce([{ source: 'bot', status: 'active' }])
+        .mockResolvedValueOnce([{ botId: 'buddy', role: 'channel', routeKey: routeKey.replace('tg-bot-a', 'tg-bot-b') }]);
+      await expect(
+        withChannelTurnSource(session.id, 'other-task', () => publishChannelTurn(session, 'starting'), request),
+      ).resolves.toBeUndefined();
+      expect(mocks.attach).not.toHaveBeenCalled();
+    } finally {
+      mocks.limit.mockReset();
+      mocks.limit.mockResolvedValue([nativeRow]);
+      output.unregister();
+    }
+  });
+
   it('restores a dedicated companion output before the first incoming chat message', async () => {
     const output = createImOrchestrator({
       channel: 'imessage', im: { getStatus: mocks.status }, sessions: { source: 'imessage' },
