@@ -22,29 +22,76 @@ let ownerCounter = 0;
 
 interface TrackedTimer {
   readonly delay: number;
+  readonly source: 'guest-poll' | 'owned-lifecycle' | 'other';
   readonly fn: () => void;
 }
 
-function setupJoint(t: TestContext, options: { startReceived?: boolean; crossRegionConfirmed?: boolean } = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'group-share-lifecycle-'));
-  configureUserDataDir(root);
-  const initialOwner = 'joint-owner-' + ++ownerCounter;
-  commitVolatileAppSession('cloud', initialOwner, true);
+const GUEST_POLL_CALLER = /(?:^|[/\\])providerShareGuestCore\.[cm]?[jt]s\b/;
+const OWNED_LIFECYCLE_CALLER = /(?:^|[/\\])providerShareLifecycleCore\.[cm]?[jt]s\b/;
 
+function classifyTimerCaller(stack: string | undefined): TrackedTimer['source'] {
+  const caller = stack?.split('\n').slice(1).find(line =>
+    !line.includes('provider-group-share-read-lifecycle.test.') && !line.includes('node:internal/'));
+  if (!caller) return 'other';
+  if (GUEST_POLL_CALLER.test(caller)) return 'guest-poll';
+  if (OWNED_LIFECYCLE_CALLER.test(caller)) return 'owned-lifecycle';
+  return 'other';
+}
+
+function installGuestPollTimerTracker() {
   const realSetTimeout = globalThis.setTimeout;
   const realClearTimeout = globalThis.clearTimeout;
   const activeTimers = new Map<ReturnType<typeof setTimeout>, TrackedTimer>();
   globalThis.setTimeout = ((fn: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
-    const handle = realSetTimeout(fn, delay, ...args);
     if (typeof delay === 'number' && delay >= 1000) {
-      activeTimers.set(handle, { delay, fn: () => fn(...args) });
+      const source = classifyTimerCaller(new Error().stack);
+      let handle!: ReturnType<typeof setTimeout>;
+      handle = realSetTimeout(() => {
+        activeTimers.delete(handle);
+        fn(...args);
+      }, delay);
+      activeTimers.set(handle, { delay, source, fn: () => fn(...args) });
+      return handle;
     }
-    return handle;
+    return realSetTimeout(fn, delay, ...args);
   }) as typeof globalThis.setTimeout;
   globalThis.clearTimeout = ((handle?: ReturnType<typeof setTimeout>) => {
     if (handle !== undefined) activeTimers.delete(handle);
     return realClearTimeout(handle);
   }) as typeof globalThis.clearTimeout;
+  const receivedPollTimers = () => [...activeTimers.entries()]
+    .filter(([, timer]) => timer.source === 'guest-poll' && timer.delay === 60000);
+  const ownedLifecycleTimers = () => [...activeTimers.entries()]
+    .filter(([, timer]) => timer.source === 'owned-lifecycle' && timer.delay === 60000);
+  const fireReceivedPollTimers = () => {
+    for (const [handle, timer] of receivedPollTimers()) {
+      realClearTimeout(handle);
+      activeTimers.delete(handle);
+      timer.fn();
+    }
+  };
+  const restore = () => {
+    globalThis.setTimeout = realSetTimeout;
+    globalThis.clearTimeout = realClearTimeout;
+  };
+  return { receivedPollTimers, ownedLifecycleTimers, fireReceivedPollTimers, restore };
+}
+
+function setupJoint(
+  t: TestContext,
+  options: {
+    startReceived?: boolean;
+    crossRegionConfirmed?: boolean;
+    waitBeforeWriter?: () => Promise<void>;
+    onWriterDone?: () => void;
+  } = {},
+) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'group-share-lifecycle-'));
+  configureUserDataDir(root);
+  const initialOwner = 'joint-owner-' + ++ownerCounter;
+  commitVolatileAppSession('cloud', initialOwner, true);
+
+  const timers = installGuestPollTimerTracker();
 
   const server = createParityServer();
   const realBase = readAuthEndpoints('global').deviceLinkApiBaseUrl ?? '';
@@ -109,7 +156,14 @@ function setupJoint(t: TestContext, options: { startReceived?: boolean; crossReg
     async purgeControllers() {},
     async pruneReshares() {},
     async reconcileLinked() {},
-    async withWriter(work) { await work(() => {}); },
+    async withWriter(work) {
+      if (options.waitBeforeWriter) await options.waitBeforeWriter();
+      try {
+        await work(() => {});
+      } finally {
+        options.onWriterDone?.();
+      }
+    },
   };
 
   const lifecycle = createHostShareLifecycle({
@@ -188,14 +242,6 @@ function setupJoint(t: TestContext, options: { startReceived?: boolean; crossReg
   };
 
   const receivedCalls = () => calls.filter(entry => entry.includes('/received')).length;
-  const receivedPollTimers = () => [...activeTimers.entries()].filter(([, timer]) => timer.delay === 60000);
-  const fireReceivedPollTimers = () => {
-    for (const [handle, timer] of receivedPollTimers()) {
-      realClearTimeout(handle);
-      activeTimers.delete(handle);
-      timer.fn();
-    }
-  };
   const emitBoundary = () => {
     for (const listener of [...boundaries]) listener();
   };
@@ -203,8 +249,7 @@ function setupJoint(t: TestContext, options: { startReceived?: boolean; crossReg
   t.after(async () => {
     for (const view of views) view.close();
     await lifecycle.stop();
-    globalThis.setTimeout = realSetTimeout;
-    globalThis.clearTimeout = realClearTimeout;
+    timers.restore();
     commitVolatileAppSession('signed-out', null, true);
     fs.rmSync(root, { recursive: true, force: true });
   });
@@ -218,8 +263,9 @@ function setupJoint(t: TestContext, options: { startReceived?: boolean; crossReg
     makeLink,
     openGroupRead,
     receivedCalls,
-    receivedPollTimers,
-    fireReceivedPollTimers,
+    receivedPollTimers: timers.receivedPollTimers,
+    ownedLifecycleTimers: timers.ownedLifecycleTimers,
+    fireReceivedPollTimers: timers.fireReceivedPollTimers,
     emitBoundary,
   };
 }
@@ -459,20 +505,7 @@ test('B13/H3 real same-instance borrow on createHostProviderShareCommand covers 
   const initialOwner = 'b13h3-owner-' + ++ownerCounter;
   commitVolatileAppSession('cloud', initialOwner, true);
 
-  const realSetTimeout = globalThis.setTimeout;
-  const realClearTimeout = globalThis.clearTimeout;
-  const activeTimers = new Map<ReturnType<typeof setTimeout>, TrackedTimer>();
-  globalThis.setTimeout = ((fn: (...args: unknown[]) => void, delay?: number, ...args: unknown[]) => {
-    const handle = realSetTimeout(fn, delay, ...args);
-    if (typeof delay === 'number' && delay >= 1000) {
-      activeTimers.set(handle, { delay, fn: () => fn(...args) });
-    }
-    return handle;
-  }) as typeof globalThis.setTimeout;
-  globalThis.clearTimeout = ((handle?: ReturnType<typeof setTimeout>) => {
-    if (handle !== undefined) activeTimers.delete(handle);
-    return realClearTimeout(handle);
-  }) as typeof globalThis.clearTimeout;
+  const timers = installGuestPollTimerTracker();
 
   const server = createParityServer();
   const realBase = readAuthEndpoints('global').deviceLinkApiBaseUrl ?? '';
@@ -616,14 +649,13 @@ test('B13/H3 real same-instance borrow on createHostProviderShareCommand covers 
     return view;
   };
   const receivedCalls = () => calls.filter(entry => entry.includes('/received')).length;
-  const receivedPollTimers = () => [...activeTimers.entries()].filter(([, timer]) => timer.delay === 60000);
+  const receivedPollTimers = timers.receivedPollTimers;
   const emitBoundary = () => { for (const listener of [...boundaries]) listener(); };
 
   t.after(async () => {
     for (const view of views) view.close();
     await command.stop();
-    globalThis.setTimeout = realSetTimeout;
-    globalThis.clearTimeout = realClearTimeout;
+    timers.restore();
     commitVolatileAppSession('signed-out', null, true);
     fs.rmSync(root, { recursive: true, force: true });
   });
@@ -740,4 +772,45 @@ test('B13/H3 real same-instance borrow on createHostProviderShareCommand covers 
   assert.equal(receivedCalls(), 5, 'borrower never starts polling after H3 lifecycle stops');
   assert.equal(receivedPollTimers().length, 0);
   assert.deepEqual(state.warnings, []);
+});
+
+test('receivedPollTimers counts only guest poll timers while owned lifecycle prepareSnapshot holds a transient 60s timer after hold release', async t => {
+  let writerGate: PromiseWithResolvers<void> | null = null;
+  let writerDone: PromiseWithResolvers<void> | null = null;
+  const f = setupJoint(t, {
+    startReceived: true,
+    waitBeforeWriter: () => writerGate?.promise ?? Promise.resolve(),
+    onWriterDone: () => { writerDone?.resolve(); },
+  });
+  f.server.reply({ rows: ['s1'] });
+  await f.lifecycle.start();
+  const view = f.openGroupRead(true);
+  await settle();
+  assert.equal(f.receivedCalls(), 1);
+  assert.equal(f.receivedPollTimers().length, 1);
+  assert.equal(f.ownedLifecycleTimers().length, 0);
+
+  f.state.held = true;
+  f.state.hold++;
+  f.emitBoundary();
+  await settle();
+  assert.equal(f.receivedPollTimers().length, 0);
+
+  writerGate = Promise.withResolvers<void>();
+  writerDone = Promise.withResolvers<void>();
+  f.server.reply({ rows: ['s1', 's2'] });
+  f.state.held = false;
+  f.emitBoundary();
+  await settle();
+  assert.equal(f.receivedCalls(), 2);
+  assert.equal(f.ownedLifecycleTimers().length, 1, 'owned lifecycle transiently holds its own 60s timer while prepareSnapshot is in flight');
+  assert.equal(f.receivedPollTimers().length, 1, 'guest received-share poll timer count excludes owned lifecycle 60s timer');
+
+  writerGate.resolve();
+  writerGate = null;
+  await writerDone.promise;
+  await settle();
+  assert.equal(f.ownedLifecycleTimers().length, 0);
+  assert.equal(f.receivedPollTimers().length, 1);
+  assert.deepEqual(view.ports.receivedShares()!.list().map(row => row.shareId).sort(), ['s1', 's2']);
 });
