@@ -168,6 +168,7 @@
   "recovery": {
     "partial": "Não foi possível carregar algumas opções",
     "listFailed": "Não foi possível carregar a lista",
+    "projectFolderRequired": "Não é possível pesquisar nesta pasta pelo telemóvel. Abra uma tarefa numa pasta de projeto já adicionada e escreva @.",
     "checking": "A verificar a nova tentativa…",
     "followingPaused": "Envio das mensagens seguintes em pausa",
     "retained": "Não enviada · Mensagem guardada",
@@ -877,6 +878,7 @@
     "inputNotSupported": "Este computador não permite enviar este tipo de mensagem para a tarefa.",
     "invalidInput": "O computador rejeitou a mensagem porque o conteúdo é inválido.",
     "taskClearedBeforeSend": "A tarefa foi limpa ou está a ser limpa. A mensagem continua guardada neste dispositivo.",
+    "pluginEngineLeadOnly": "O outro computador só aceita mensagens para esta tarefa com motor de plugin enviadas a partir do computador do Lead.",
     "taskCleared": "Esta tarefa foi limpa depois de enviar a mensagem. A mensagem guardada foi mantida para que a possa rever.",
     "restoreFailed": "Não foi possível restaurar as mensagens guardadas. Não foram eliminadas. Reinicie a aplicação e tente novamente.",
     "recoveryTarget": "Mantenha o computador original durante a recuperação desta tarefa. As mensagens seguintes continuam guardadas.",

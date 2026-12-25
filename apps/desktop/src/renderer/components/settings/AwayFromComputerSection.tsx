@@ -12,7 +12,7 @@ import { SETTINGS_HINT, SettingsCard, SettingsRow, SettingsSection } from '@/com
 import { cn } from '@/lib/utils';
 import { useAwayGuardSetting } from '@/hooks/useAwayGuardSetting';
 import { useKeepAwakeSetting } from '@/hooks/useKeepAwakeSetting';
-import { isAwayGuardDelaySeconds } from '../../../shared/awayGuard';
+import { isAwayGuardAppearance, isAwayGuardDelaySeconds } from '../../../shared/awayGuard';
 import { awayFromComputerSettings } from './AwayFromComputerSection.settings-search';
 import { AwayGuardShortcutRow, useAwayGuardShortcutAvailable } from './AwayGuardShortcutRow';
 import { BehaviorRow } from './BehaviorRow';
@@ -255,6 +255,32 @@ export function AwayFromComputerSection() {
           />
         }
       />
+      {platform !== 'linux' && (
+        <SettingsRow
+          flush
+          className="cindy-segmented-row"
+          title={
+            <span id={awayFromComputerSettings.awayGuardAppearance.targetId}>
+              {t(awayFromComputerSettings.awayGuardAppearance.titleKey)}
+            </span>
+          }
+          hint={t(awayFromComputerSettings.awayGuardAppearance.descriptionKey!)}
+          trailing={
+            <SegmentedControl
+              data-setting-id={awayFromComputerSettings.awayGuardAppearance.id}
+              aria-label={t(awayFromComputerSettings.awayGuardAppearance.titleKey)}
+              value={awayGuard.state.appearance}
+              onValueChange={(value) => {
+                if (isAwayGuardAppearance(value)) void awayGuard.setAppearance(value);
+              }}
+              options={awayFromComputerSettings.awayGuardAppearance.options.map((option) => ({
+                value: option.value,
+                label: t(option.labelKey),
+              }))}
+            />
+          }
+        />
+      )}
       {shortcutAvailable && <AwayGuardShortcutRow flush />}
     </>
   ) : null;

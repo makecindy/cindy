@@ -46,8 +46,6 @@ import {
 } from '@/contexts/dataOwnerGeneration';
 import { useAttachments } from '@/hooks/useAttachments';
 import { useGroupAttachmentDrop } from '@/hooks/useGroupAttachmentDrop';
-import { useActiveLimitedAppearance } from '@/hooks/useLimitedAppearancePreference';
-import { WinterSnow } from '@/components/xmas/WinterDecor';
 import { STANDARD_CHAT_MESSAGE_WIDTH, useProportionalWidth } from '@/hooks/useProportionalWidth';
 import { useBotGroupQuoteDraft } from './useBotGroupQuoteDraft';
 import { BotGroupSelectionQuoteButton } from './BotGroupSelectionQuoteButton';
@@ -67,7 +65,7 @@ import type {
 } from '../../../shared/botGroupChat';
 import { botGroupQuoteFromMessage, isBotGroupMessageEditable, isBotGroupMessageQuotable, patchBotGroupMessageAttachments, resolveBotGroupQuote } from '../../../shared/botGroupChat';
 import { useBotGroupMessageEdit } from './useBotGroupMessageEdit';
-import { canMentionAllInBotGroup } from './botGroupPresentation';
+import { canMentionAllInBotGroup, type BotGroupMentionContextInput } from './botGroupPresentation';
 import { useSplitPaneFocus } from '../cc-agent/splitPaneFocus';
 import { BotChatContentActions } from './BotChatContentActions';
 import { useRegisterContentHeader } from '../feature-context';
@@ -118,7 +116,7 @@ import {
   type BotGroupFollowUpAction,
   type BotGroupPlanCardAction,
 } from './BotGroupPlan';
-import { canMentionBotGroupMember } from '@cindy/maker-shared/botGroupPresentation';
+import { botGroupRichAnswerMentions, canMentionBotGroupMember } from '@cindy/maker-shared/botGroupPresentation';
 import { BotGroupMemberContextMenu, type BotGroupMemberContextMenuState } from './BotGroupMemberContextMenu';
 import { useBotProfiles } from './botStore';
 import { BotGroupChatModeDivider, BotGroupDateDivider, BotGroupTimelineItem, BotGroupUnreadDivider } from './BotGroupTimelineItem';
@@ -296,7 +294,6 @@ export function BotGroupChatView() {
 function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boolean }) {
   const pluginUi = usePluginUiMessageCandidates();
   const { t, i18n } = useTranslation();
-  const christmasActive = useActiveLimitedAppearance() === 'christmas';
   const locale = i18n.language;
   const shareScope = `bot-group:${groupId}`;
   const focused = useSplitPaneFocus();
@@ -2054,12 +2051,13 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     if (start !== null) reading.showLatest();
     resumeBottomFollow();
   };
-  const sendRichAnswer = useCallback(async (text: string) => {
+  const sendRichAnswer = useCallback(async (text: string, sourceMessage?: Pick<BotGroupMessageView, 'authorKind' | 'authorBotId'>) => {
     const current = stateRef.current;
     if (current.kind !== 'ready' || current.group.archived || current.group.dissolvedAt
       || !isDataOwnerGenerationCurrent(readOwner.current)) return false;
     const input = { groupId: current.group.id, ...(direct ? { conversationKind: 'direct' as const } : {}),
-      text, clientId: crypto.randomUUID(), mentions: { all: false, botIds: [] } };
+      text, clientId: crypto.randomUUID(),
+      mentions: botGroupRichAnswerMentions({ direct, authorKind: sourceMessage?.authorKind, authorBotId: sourceMessage?.authorBotId, members: current.group.members }) };
     await enqueueBotGroupSend({ input, signature: botGroupSendSignature(input, ''), draft: text,
       tracked: [], quote: null, files: [], attachmentScope: botGroupAttachmentScope(current.group.id) });
     resumeBottomFollow();
@@ -2148,7 +2146,18 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
           executor: runsOn ? { deviceName, ...(runsOn.here ? { here: true } : {}), ...(runsOn.model ? { model: runsOn.model } : {}) } : undefined }] : [];
       })
     : []), [group, memberById, workTargets, remoteDevices]);
-  const speakers = allSpeakers.filter(speaker => speaker.threadRootId === null || (!speaker.sourceMessageId && !speaker.threadRootId));
+  const speakers = useMemo(
+    () => allSpeakers.filter(speaker => speaker.threadRootId === null || (!speaker.sourceMessageId && !speaker.threadRootId)),
+    [allSpeakers],
+  );
+  const mentionContext = useMemo<BotGroupMentionContextInput>(() => ({
+    mode: 'group',
+    messages: group?.messages ?? [],
+    quoteMessageId: quoteDraft?.messageId ?? null,
+    quoteAuthorName: quoteDraft?.authorName ?? null,
+    activeSpeakerIds: speakers.map(speaker => speaker.member.botId),
+    topicText: [group?.name, group?.topic].filter(Boolean).join(' '),
+  }), [group?.messages, group?.name, group?.topic, quoteDraft?.authorName, quoteDraft?.messageId, speakers]);
   const liveEntries = interleaveBotGroupWork(displayRows.map(row => row.outbox?.messageId
     ? { ...row, serverMessageId: row.outbox.messageId } : row), !separate && !accessRefused && !sharing && !group?.archived && !group?.dissolvedAt ? speakers : []);
   const viewportEntries = liveEntries.map(entry => {
@@ -2286,10 +2295,9 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     <div ref={threadLayoutRef} className={cn('flex h-full min-w-0 overflow-hidden', threadResize.isDragging && 'select-none [&_*]:cursor-col-resize')}>
     <BotGroupChatMain
       data-pet-bounds=""
-      className={cn(christmasActive && 'winter-panel', 'relative flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-[var(--surface)]')}
+      className="relative flex h-full min-w-0 flex-1 flex-col overflow-hidden bg-[var(--surface)]"
       {...dropHandlers}
     >
-      {christmasActive && <WinterSnow />}
       {contentActions && <BotChatContentActions>{contentActions}</BotChatContentActions>}
       {!direct && !sharing && !group.archived && !group.dissolvedAt && canPostTopic ? (
         <BotGroupSelectionQuoteButton draftKey={attachmentScope} containerRef={scrollRef} onAdd={pauseMentionReading} />
@@ -2478,7 +2486,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                   reactionReads={reactionReads}
                   reactionRevision={messageReactionRevision(group, message.id)}
                   readOnly={Boolean(group.archived || group.dissolvedAt)}
-                  onRichSend={sendRichAnswer}
+                  onRichSend={text => sendRichAnswer(text, message)}
                   quoteDisplay={quoteDisplays.get(message.id)?.display}
                   onLocateQuote={onLocateQuote}
                   onQuote={quotable ? onQuote : undefined}
@@ -2570,6 +2578,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                 />
               </div>
             ) : <BotGroupComposer ref={composerRef} assistantEnabled={group.assistantEnabled} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true}
+            mentionContext={mentionContext}
             groupId={group.id}
             conversationKind={direct ? 'direct' : undefined}
             topicMode={topicMode}
