@@ -5978,6 +5978,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     }): Promise<ReviewStageOperationResult> => ipcRenderer.invoke('git-review:discard-all', params),
     commit: (params: ReviewCommitRequest): Promise<ReviewCommitResult> =>
       ipcRenderer.invoke('git-review:commit', params),
+    previewLocalMerge: (params: import('../shared/gitReviewWire').LocalMergeRequest): Promise<import('../shared/gitReviewWire').LocalMergeResult> =>
+      ipcRenderer.invoke('git-review:preview-local-merge', params),
+    localMerge: (params: import('../shared/gitReviewWire').LocalMergeRequest & { lease: string }): Promise<import('../shared/gitReviewWire').LocalMergeResult> =>
+      ipcRenderer.invoke('git-review:local-merge', params),
     push: (params: {
       sessionId: string;
       confirmForce?: ReviewPushConfirmForce;

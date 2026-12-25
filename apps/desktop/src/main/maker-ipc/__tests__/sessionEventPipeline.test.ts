@@ -1227,6 +1227,23 @@ describe('production Session event pipeline', () => {
   });
 
   it.each([
+    ["en", "CINDY_EXPECTED_HELPER_UNAVAILABLE", "cindy_helper is enabled but unavailable in this session. Session result reporting may be unavailable."],
+    ["zh-CN", "CINDY_EXPECTED_HELPER_UNAVAILABLE", "此任务已启用 cindy_helper，但目前不可用，任务结果可能无法回传。"],
+  ] as const)('localizes Claude Code helper diagnostics in %s (%s)', async (locale, code, text) => {
+    setMainLocale(locale);
+    const h = harness();
+    h.deps.redactEventForRenderer.mockImplementation((value: AgentEvent) => value);
+    try {
+      const error = event('error', { code, message: 'technical fallback', isTerminal: false }, { source: 'claude-code' });
+      h.emit(error);
+      expect(JSON.stringify(h.deps.broadcastToAllWindows.mock.calls)).toContain(text);
+      const notice = event('text', { code, text: 'technical fallback', isFinal: true }, { source: 'claude-code', standaloneText: true });
+      h.emit(notice);
+      expect(effects.fn('onStandaloneTextEvent')).toHaveBeenCalledExactlyOnceWith('task', text, null);
+    } finally { await h.dispose(); }
+  });
+
+  it.each([
     { source: 'codex' as const, standalone: false },
     { source: 'pi' as const, standalone: true },
   ])('does not reinterpret model prose or another harness notice ($source, $standalone)', async ({ source, standalone }) => {

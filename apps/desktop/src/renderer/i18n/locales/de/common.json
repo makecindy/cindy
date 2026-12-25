@@ -1445,6 +1445,7 @@
     "disconnectRevokeHint": "Es kann sich nicht mehr mit diesem Computer verbinden, bis du den Zugriff unter Einstellungen → Remote-Verbindung wiederherstellst.",
     "back": "Zurück",
     "connect": "Verbinden",
+    "reconnect": "Erneut verbinden",
     "connecting": "Verbindung wird hergestellt…",
     "disconnected": "Getrennt",
     "compatibility": "Kompatibilitätsmodus · niedrigere Bildrate",
@@ -8806,6 +8807,11 @@
         "modelLabel": "Modell",
         "effortLabel": "Denkintensität",
         "permissionLabel": "Berechtigungsmodus",
+        "worktreeModeLabel": "Git-Worktree-Modus",
+        "worktreeModeOnDemand": "Worktree bei Bedarf",
+        "worktreeModeOnDemandHint": "Schreibgeschützt starten und erst bei Änderungen oder lokalen Befehlen einen isolierten Git-Worktree erstellen.",
+        "worktreeModeDirect": "Direkt im Projekt",
+        "worktreeModeDirectHint": "Schreibschutz und Worktree-Isolation überspringen; IM-Aufgaben direkt im Projektverzeichnis ausführen.",
         "providerSlack": "Slack",
         "providerTelegram": "Telegram",
         "providerX": "X",
@@ -9195,6 +9201,7 @@
         },
         "officialHint": "Keine eigene App nötig — verbindet sich direkt mit deinem Cindy-Konto.",
         "added": "Hinzugefügt",
+        "wechatOnlyOne": "Auf diesem Computer kannst du nur ein privates WeChat-Konto gleichzeitig verbinden. Geh nach dem Verbinden zurück, öffne „{{bot}}“ und wähle unter „{{target}}“ einen Freund aus, der antworten soll.",
         "personalOnlyOne": "Vorerst kannst du pro App nur einen eigenen Bot verbinden. Weitere fügst du einem Freund unter Messaging-Plattformen hinzu."
       },
       "rows": {
@@ -13825,6 +13832,22 @@
         "disabledWriteGate": "Der aktuelle Zustand erlaubt weder Committen noch Pushen.",
         "disabledWriteGateWithReasons": "Committen oder Pushen ist vorübergehend nicht verfügbar: {{reasons}}."
       },
+      "localMerge": {
+        "target": "In lokalen Branch übernehmen",
+        "preview": "Vorschau",
+        "confirm": "Fast-Forward bestätigen",
+        "summary": "Commits: {{commits}} · Dateien: {{files}}",
+        "excluded": "Nicht eingecheckte Änderungen bleiben außen vor.",
+        "merged": "Lokal zusammengeführt. Kein Push. Worktree bleibt erhalten.",
+        "stale": "Stand geändert. Vorschau erneuern.",
+        "blocked": "Branch und Rechte prüfen und Vorschau erneuern.",
+        "dirty": "Zielarbeitsbaum bereinigen und Vorschau erneuern.",
+        "operation": "Git-Vorgang abschließen und Vorschau erneuern.",
+        "diverged": "Branches ohne Konflikte auseinanderentwickelt. Rebase oder Merge manuell ausführen.",
+        "conflict": "Diese Konflikte zuerst manuell lösen.",
+        "current": "Keine neuen Commits.",
+        "running": "Auf das Aufgabenende warten."
+      },
       "push": {
         "submit": "Pushen",
         "ready_one": "{{count}} lokalen Commit pushen.",
@@ -17468,7 +17491,10 @@
           "dirUnmapped": "Das Verzeichnis dieser Aufgabe gehört zu keinem Projekt mehr, daher wurde diese Nachricht nicht ausgeführt. Füge das Verzeichnis in der Seitenleiste als Projekt hinzu und sende die Nachricht dann erneut.",
           "worktreeRetry": "Der isolierte Arbeitsbereich konnte nicht erstellt werden. Das Projekt blieb unverändert. Sende die Anfrage zum Wiederholen erneut.",
           "preparingWorktree": "Worktree wird vorbereitet…",
-          "preparingWorktreeProgress": "Worktree wird vorbereitet ({{percent}} %)…"
+          "preparingWorktreeProgress": "Worktree wird vorbereitet ({{percent}} %)…",
+          "companionModelUnavailable": "Das Modell von {{name}} ist gerade nicht verfügbar, daher wurde diese Nachricht nicht bearbeitet. Wähle in {{appName}} unter Einstellungen → Anbieter → Smartes Routing ein anderes Modell und sende die Nachricht dann erneut.",
+          "companionNoModel": "{{name}} hat noch kein nutzbares Modell, daher wurde diese Nachricht nicht bearbeitet. Wähle in {{appName}} unter Einstellungen → Anbieter → Smartes Routing ein Modell und sende die Nachricht dann erneut.",
+          "companionUnavailable": "Der zum Antworten festgelegte Freund ist gerade nicht verfügbar, daher wurde diese Nachricht nicht bearbeitet. Triff in {{appName}} unter Einstellungen → IM-Bots bei „Bei neuen Nachrichten“ eine neue Auswahl und sende die Nachricht dann erneut."
         }
       },
       "wecom": {
@@ -22530,6 +22556,9 @@
           "reviewRequired": "Review erforderlich"
         },
         "checksTotal": "Insgesamt {{count}}",
+        "cancelled": "Abgebrochen",
+        "timedOut": "Zeitüberschreitung",
+        "notPassed": "Nicht bestanden",
         "failed": "Fehlgeschlagen",
         "passed": "Bestanden",
         "pending": "Ausstehend",
@@ -22687,6 +22716,7 @@
         "menuInsertTable": "Tabelle einfügen",
         "externalChangeBlocked": "Die Datei wurde auf dem Datenträger geändert. Automatisches Speichern pausiert; speichere manuell, um sie zu überschreiben.",
         "targetChanged": "Die Datei verweist jetzt auf einen anderen Speicherort. Dein Entwurf ist noch im Editor. Kopiere ihn, bevor du die Datei erneut öffnest.",
+        "notUtf8": "Die Datei ist nicht UTF-8-kodiert und wurde nicht gespeichert, damit ihr Inhalt nicht beschädigt wird. Kopiere nur deine eigenen Änderungen und bearbeite die Datei in einem Editor, der ihre Kodierung unterstützt.",
         "tableMenu": {
           "addRowAbove": "Zeile darüber einfügen",
           "addRowBelow": "Zeile darunter einfügen",
@@ -24895,6 +24925,7 @@
       "visibilityPublicTitle": "Öffentlich",
       "visibilityPublicDesc": "Für alle Benutzer sichtbar · Standard",
       "versionLabel": "Version",
+      "numericVersionHint": "Die Version in SKILL.md ist eine Zahl; abschließende Nullen können verloren gehen. Prüfe und korrigiere die Version vor der Veröffentlichung. Anführungszeichen in SKILL.md erhalten den Originalwert.",
       "versionFormatHint": "Format: x.y.z (z. B. 1.0.1)",
       "categoryLabel": "Tags",
       "categoryPlaceholder": "Tags auswählen (optional)",
@@ -26353,8 +26384,9 @@
         "description": "Sende die folgenden Angaben per E-Mail an {{email}}, um eine Rechnung anzufordern.",
         "requiredInfo": "Gib in deiner E-Mail bitte Folgendes an:",
         "emailSubject": "Rechnungsanfrage für Bestellung {{orderId}}",
-        "personalInvoicePolicy": "Rechnungen für Cindy Personal-Aufladungen werden standardmäßig auf <strong>den Namen einer Privatperson</strong> ausgestellt. Du kannst deinen Namen oder „Privatperson“ als Rechnungsempfänger angeben. Wenn du für eine Kostenerstattung eine Rechnung auf den Namen deines Unternehmens benötigst, lege <strong>eine Kostenerstattungserklärung mit dem offiziellen Firmenstempel</strong> vor, in der der Rechnungsempfänger angegeben ist.",
-        "invoiceTitleHint": "Hinweise: Gib für eine Privatrechnung deinen Namen oder „Privatperson“ ein. Für eine Rechnung auf den Namen deines Unternehmens zur Kostenerstattung füge eine Kostenerstattungserklärung mit dem offiziellen Firmenstempel bei, in der der Rechnungsempfänger angegeben ist.",
+        "personalApplication": "Cindy Personal",
+        "invoiceTitleHint": "Geben Sie für eine private Rechnung Ihren Namen oder „Privatperson“ an. Geben Sie für eine Firmenrechnung den Firmennamen und die Steuernummer an.",
+        "overseasTitleHint": "Geben Sie für eine private Rechnung Ihren Namen oder „Privatperson“ an. Geben Sie für eine Firmenrechnung den Firmennamen, die Anschrift des Firmensitzes und, falls vorhanden, die Steuernummer an.",
         "emailBody": "Hallo,\n\nich möchte eine Rechnung für die folgende Bestellung anfordern:\n\n────────────────────\nBestell-ID: {{orderId}}\nTransaktions-ID des Zahlungsanbieters: {{providerTransactionId}}\nAnwendung: {{application}}\nZahlungsmethode: {{paymentMethod}}\nRechnungsbetrag: {{amount}}\nRechnungsempfänger: \n{{invoiceTitleHint}}\n\nKontaktperson: \nTelefonnummer: \nE-Mail: \n────────────────────\n\nVielen Dank.",
         "sendAction": "Rechnungsanfrage senden",
         "emailCopied": "Support-E-Mail-Adresse kopiert",
@@ -26370,6 +26402,8 @@
           "application": "Anwendung",
           "paymentMethod": "Zahlungsmethode",
           "amount": "Rechnungsbetrag",
+          "companyAddress": "Anschrift des Firmensitzes",
+          "taxId": "Steuernummer",
           "invoiceTitle": "Rechnungsempfänger",
           "contact": "Kontaktperson",
           "phone": "Telefonnummer",
@@ -26389,7 +26423,9 @@
           "phoneOptional": "Telefon (optional)",
           "phonePlaceholder": "Telefonnummer",
           "holdHint": "Anfragen werden 7 Tage nach Zahlung an die Buchhaltung gesendet und nach Ausstellung per E-Mail zugestellt.",
-          "companyMailHint": "Senden Sie den gestempelten Kostenerstattungsnachweis und die Bestelldaten an",
+          "companyName": "Firmenname",
+          "taxIdOptional": "Steuernummer (optional)",
+          "domesticInvoiceOnly": "Es sind nur reguläre Mehrwertsteuerrechnungen verfügbar.",
           "submitAction": "Anfrage senden",
           "submitting": "Wird gesendet…",
           "detailTitle": "Rechnungsstatus",
@@ -26410,7 +26446,7 @@
           },
           "statusHints": {
             "REQUESTED": "Wird 7 Tage nach Zahlung an die Buchhaltung übermittelt. Bis dahin können Sie die Anfrage zurückziehen.",
-            "SENT": "An die Buchhaltung übermittelt. Nach Ausstellung erhalten Sie die Rechnung per E-Mail.",
+            "SENT": "Die Anfrage liegt der Finanzabteilung vor. Die Rechnung wird voraussichtlich innerhalb von 3 Werktagen ausgestellt und an die angegebene E-Mail-Adresse gesendet.",
             "ISSUED": "Ihre Rechnung wurde ausgestellt und per E-Mail gesendet.",
             "VOID_REQUESTED": "Wartet auf Stornierung durch die Buchhaltung.",
             "VOIDED": "Diese Rechnung wurde storniert.",
@@ -26424,6 +26460,7 @@
             "numberCopyFailed": "Rechnungsnummer konnte nicht kopiert werden"
           },
           "errors": {
+            "taxIdInvalid": "Geben Sie eine Steuernummer mit 15 bis 20 Buchstaben oder Ziffern ein.",
             "titleRequired": "Bitte geben Sie einen Rechnungsempfänger ein.",
             "emailInvalid": "Bitte geben Sie eine gültige E-Mail-Adresse ein.",
             "invalidParams": "Bitte prüfen Sie Rechnungsempfänger und E-Mail-Adresse.",

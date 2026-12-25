@@ -1445,6 +1445,7 @@
     "disconnectRevokeHint": "It can no longer connect to this machine until you restore it under Settings → Remote Connection.",
     "back": "Back",
     "connect": "Connect",
+    "reconnect": "Reconnect",
     "connecting": "Connecting…",
     "disconnected": "Disconnected",
     "compatibility": "Compatibility mode · lower frame rate",
@@ -8805,6 +8806,11 @@
         "modelLabel": "Model",
         "effortLabel": "Reasoning Effort",
         "permissionLabel": "Permission mode",
+        "worktreeModeLabel": "Git worktree mode",
+        "worktreeModeOnDemand": "On-demand worktree",
+        "worktreeModeOnDemandHint": "Start read-only and create an isolated Git worktree only when edits or local tools are needed.",
+        "worktreeModeDirect": "Direct in project",
+        "worktreeModeDirectHint": "Skip read-only mode and worktree isolation; run IM sessions directly in the project directory.",
         "providerSlack": "Slack",
         "providerTelegram": "Telegram",
         "providerX": "X",
@@ -9194,6 +9200,7 @@
         },
         "officialHint": "No app setup required — connects directly to your Cindy account.",
         "added": "Added",
+        "wechatOnlyOne": "You can connect one personal WeChat account at a time on this computer. Once connected, go back, open “{{bot}}” and choose a buddy under “{{target}}” to reply.",
         "personalOnlyOne": "For now, each app can connect only one bot of your own. To add more, add them for a buddy under Messaging platforms."
       },
       "rows": {
@@ -13824,6 +13831,22 @@
         "disabledWriteGate": "The current state does not allow committing or pushing.",
         "disabledWriteGateWithReasons": "Committing or pushing is temporarily unavailable: {{reasons}}."
       },
+      "localMerge": {
+        "target": "Merge into local branch",
+        "preview": "Preview merge",
+        "confirm": "Fast-forward",
+        "summary": "Commits: {{commits}} · Files: {{files}}",
+        "excluded": "Uncommitted changes are excluded.",
+        "merged": "Merged locally. Nothing pushed. Worktree retained.",
+        "stale": "State changed. Preview again.",
+        "blocked": "Check the branch and permissions, then preview again.",
+        "dirty": "Clean the target working tree first, then preview again.",
+        "operation": "Finish the Git operation first, then preview again.",
+        "diverged": "Branches diverged without conflicts. Rebase or merge manually.",
+        "conflict": "Resolve these conflicts manually before retrying.",
+        "current": "No new commits to merge.",
+        "running": "Wait for the session to finish."
+      },
       "push": {
         "submit": "Push",
         "ready_one": "Push {{count}} local commit.",
@@ -17467,7 +17490,10 @@
           "dirUnmapped": "This session's directory no longer belongs to any project, so this message was not run. Add its directory as a project in the sidebar, then send it again.",
           "worktreeRetry": "Could not prepare an isolated worktree. The project is unchanged. Send the request again to retry.",
           "preparingWorktree": "Preparing worktree…",
-          "preparingWorktreeProgress": "Preparing worktree ({{percent}}%)…"
+          "preparingWorktreeProgress": "Preparing worktree ({{percent}}%)…",
+          "companionModelUnavailable": "{{name}}'s model is unavailable right now, so this message wasn't handled. In {{appName}}, go to Settings → Providers → Smart routing, pick another model for it, then send the message again.",
+          "companionNoModel": "{{name}} doesn't have a usable model yet, so this message wasn't handled. In {{appName}}, go to Settings → Providers → Smart routing, choose a model for it, then send the message again.",
+          "companionUnavailable": "The buddy set to reply is unavailable right now, so this message wasn't handled. In {{appName}}, go to Settings → IM bots and choose again under “When messages arrive”, then send the message again."
         }
       },
       "wecom": {
@@ -22528,6 +22554,9 @@
           "reviewRequired": "Review required"
         },
         "checksTotal": "{{count}} total",
+        "cancelled": "Cancelled",
+        "timedOut": "Timed out",
+        "notPassed": "Not passed",
         "failed": "Failed",
         "passed": "Passed",
         "pending": "Pending",
@@ -22685,6 +22714,7 @@
         "menuInsertTable": "Insert table",
         "externalChangeBlocked": "The file changed on disk. Autosave paused; save manually to overwrite.",
         "targetChanged": "The file now points to a different location. Your draft is still in the editor. Copy it before reopening the file.",
+        "notUtf8": "This file is not UTF-8 encoded, so it was not saved to avoid corrupting it. Copy only the text you added, then edit the file in an editor that supports its encoding.",
         "tableMenu": {
           "addRowAbove": "Add row above",
           "addRowBelow": "Add row below",
@@ -24893,6 +24923,7 @@
       "visibilityPublicTitle": "Public",
       "visibilityPublicDesc": "Visible to all users · Default",
       "versionLabel": "Version",
+      "numericVersionHint": "The version in SKILL.md is a number, so trailing zeros may be lost. Check and correct the version before publishing; quote it in SKILL.md to preserve it.",
       "versionFormatHint": "Format: x.y.z (e.g. 1.0.1)",
       "categoryLabel": "Tags",
       "categoryPlaceholder": "Select tags (optional)",
@@ -26351,8 +26382,9 @@
         "description": "Email the following information to {{email}} to request an invoice.",
         "requiredInfo": "Include these details in your email:",
         "emailSubject": "Invoice request for order {{orderId}}",
-        "personalInvoicePolicy": "Invoices for Cindy Personal top-ups are issued in <strong>an individual’s name</strong> by default. You can use your name or “Individual” as the invoice title. If you need an invoice in your company’s name for expense reimbursement, provide <strong>a reimbursement statement bearing the company’s official stamp</strong> and specifying the invoice title.",
-        "invoiceTitleHint": "Instructions: For an individual invoice, enter your name or “Individual”. For an invoice in your company’s name for expense reimbursement, attach a reimbursement statement bearing the company’s official stamp and specifying the invoice title.",
+        "personalApplication": "Cindy Personal",
+        "invoiceTitleHint": "For a personal invoice, enter your name or “Individual”. For a company invoice, enter the company name and tax ID.",
+        "overseasTitleHint": "For a personal invoice, enter your name or “Individual”. For a company invoice, include the company name, registered address and tax ID if available.",
         "emailBody": "Hello,\n\nI would like to request an invoice for the following order:\n\n────────────────────\nOrder ID: {{orderId}}\nProvider transaction ID: {{providerTransactionId}}\nApplication: {{application}}\nPayment method: {{paymentMethod}}\nInvoice amount: {{amount}}\nInvoice title: \n{{invoiceTitleHint}}\n\nContact person: \nPhone number: \nEmail: \n────────────────────\n\nThank you.",
         "sendAction": "Send Invoice Request",
         "emailCopied": "Support email copied",
@@ -26368,6 +26400,8 @@
           "application": "Application",
           "paymentMethod": "Payment method",
           "amount": "Invoice amount",
+          "companyAddress": "Registered address",
+          "taxId": "Tax ID",
           "invoiceTitle": "Invoice title",
           "contact": "Contact person",
           "phone": "Phone number",
@@ -26387,7 +26421,9 @@
           "phoneOptional": "Phone (optional)",
           "phonePlaceholder": "Phone number",
           "holdHint": "Requests are sent to finance 7 days after payment, and the invoice will be emailed once issued.",
-          "companyMailHint": "Send the stamped reimbursement statement and order details to",
+          "companyName": "Company name",
+          "taxIdOptional": "Tax ID (optional)",
+          "domesticInvoiceOnly": "Only standard VAT invoices are available.",
           "submitAction": "Submit Request",
           "submitting": "Submitting…",
           "detailTitle": "Invoice Status",
@@ -26408,7 +26444,7 @@
           },
           "statusHints": {
             "REQUESTED": "Will be submitted to finance 7 days after payment. You can withdraw it before then.",
-            "SENT": "Submitted to finance. The invoice will be emailed to you once issued.",
+            "SENT": "Submitted to finance. The invoice is expected to be issued and sent to the delivery email within 3 business days.",
             "ISSUED": "Your invoice has been issued and sent to the delivery email.",
             "VOID_REQUESTED": "Waiting for finance to void this invoice.",
             "VOIDED": "This invoice has been voided.",
@@ -26422,6 +26458,7 @@
             "numberCopyFailed": "Couldn’t copy the invoice number. Try again."
           },
           "errors": {
+            "taxIdInvalid": "Enter a 15–20 character tax ID using letters and numbers.",
             "titleRequired": "Enter an invoice title.",
             "emailInvalid": "Enter a valid delivery email.",
             "invalidParams": "Check the invoice title and email, then try again.",
