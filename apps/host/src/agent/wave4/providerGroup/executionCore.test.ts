@@ -45,6 +45,8 @@ import { createProviderGroupHostInputs, type ProviderGroupOwnerInputs, type Prov
 import { createProviderGroupShareHandoff, type ProviderGroupShareExecutor, type ProviderGroupShareGrant, type ProviderGroupShareTarget } from './shareHandoffCore.js';
 import { createHostProviderGroupDeviceDispatch } from '../../../assembly/provider-group-device-dispatch.js';
 import { createHostProviderGroupShare } from '../../../assembly/provider-group-share-handoff.js';
+import { createHostProviderGroupShareRoute } from '../../../assembly/provider-group-share-route.js';
+import type { CanStartShare } from './shareRouteReadyCore.js';
 import { createHostShareExecutorOutbound } from '../../../assembly/provider-share-executor-outbound.js';
 import { OWNER_DEVICE, SHARE as PEER_SHARE, sharePeers } from '../../../test-support/share-executor-peers.js';
 import { outboundPayload } from '../../../test-support/share-guest-outbound-owner.js';
@@ -150,6 +152,7 @@ interface Sources {
   shareExecutor?: 'none' | 'reachable' | 'real';
   routeReady?: false | ((target: ProviderGroupShareTarget, sessionId: string, executorDeviceId: string | null) => boolean);
   authorization?: boolean;
+  route?: { canStartShare?: CanStartShare; locates?: boolean };
 }
 
 async function fixture(t: TestContext, mixed = false, withGuest = false, sources: Sources = {}) {
@@ -296,7 +299,8 @@ async function fixture(t: TestContext, mixed = false, withGuest = false, sources
       };
     }) as ProviderExecutionSources['acquireAccount'],
   };
-  const peers = sources.shareExecutor === 'real' ? sharePeers(t, { executorDevice: 'exec-1' }) : null;
+  const peers = sources.shareExecutor === 'real' ? sharePeers(t, { executorDevice: 'exec-1',
+    ...sources.route ? { extraExecutors: ['exec-2'], locates: sources.route.locates !== false } : {} }) : null;
   const sys = peers ? createHostShareExecutorOutbound(peers.deps) : null;
   if (sys) t.after(() => sys.dispose());
   const fake: ProviderGroupShareExecutor = {
@@ -315,9 +319,13 @@ async function fixture(t: TestContext, mixed = false, withGuest = false, sources
     },
   };
   const readTask = (sessionId: string) => db.select().from(sessions).where(eq(sessions.id, sessionId)).get() ?? null;
+  const realRoute = peers && sys && sources.route ? createHostProviderGroupShareRoute({
+    held: () => state.held, holdGeneration: () => state.generation, executor: () => sys.executor, shareDirectory: () => peers.deps.shareDirectory(),
+    ...sources.route.canStartShare ? { canStartShare: sources.route.canStartShare } : {},
+  }) : null;
   const realShare = peers && sys ? createHostProviderGroupShare({
     writable: () => peers.share.writable, executor: () => sys.executor, shareDirectory: () => peers.deps.shareDirectory(), readTask, now: peers.deps.now,
-    ...sources.routeReady === false ? {} : { routeReady: sources.routeReady ?? (() => true) },
+    ...sources.routeReady === false ? {} : { routeReady: sources.routeReady ?? (() => true) }, ...realRoute ?? {},
   }) : null;
   const dispatch = realShare ? createHostProviderGroupDeviceDispatch({
     link: () => null, shareAccess: realShare.shareAccess, held: () => state.held, holdGeneration: () => state.generation, storage,
@@ -2303,4 +2311,99 @@ test('a failed turn skips a shared member it cannot hand off and moves to a memb
   await g.core.onTurnError(g.id, LIMIT, 7, lone.hooks);
   assert.deepEqual([lone.calls, g.state.relocations, g.state.recovery.armed, await g.where()],
     [['accountsExhausted 7', 'beforeFallback', 'fallback 7'], [], [], ON_MINI]);
+});
+
+const starts = { route: { canStartShare: () => true }, shareExecutor: 'real' } as const satisfies Sources;
+const nativeRow = (id: string, sdkSessionId: string | null, agentDeviceId: string | null = `share:${PEER_SHARE}`) =>
+  host.db.drizzle.update(sessions).set({ sdkSessionId, agentDeviceId }).where(eq(sessions.id, id)).run();
+async function historied(t: TestContext, sources: Sources = starts, members: readonly object[] = [SHARE_X]) {
+  const f = await sharedGroup(t, members, undefined, sources);
+  await f.storage.bindings.writeProviderGroupBinding(f.id, { providerId: 'anthropic', memberKey: SHARE_X.key }, Date.now(), host.lease.assertCurrent);
+  nativeRow(f.id, 'native-1');
+  f.peers!.ledger.locations.set(f.id, 'exec-1');
+  const next = async () => f.run({ ...f.turn, row: await f.row(), phase: 'continue' });
+  return { ...f, next, grant: () => f.sys!.executor.authorization(f.id, SHARE_X.key), ledger: f.peers!.ledger };
+}
+
+test('with the proven route a new task runs on the shared computer, keeps that lease once its native id is stored, and after the lease is lost is located first and goes back to the same computer', async t => {
+  const asked: unknown[] = [];
+  const f = await sharedGroup(t, [SHARE_X, LOCAL], undefined, { ...starts, route: { canStartShare: (target, sessionId) => { asked.push([target.agentDeviceId, sessionId]); return true; } } });
+  const peers = f.peers!, sys = f.sys!, ledger = peers.ledger;
+  const say = (runId: string, content: string) => sys.outbound.send(f.id, [{ type: 'user', content }], { runId });
+  const runId = await f.core.execute(f.turn, async (route, send) => {
+    const run = await sys.outbound.start(peers.startFor(PEER_SHARE, f.id, outboundPayload(f.id), route.memberKey));
+    host.db.drizzle.update(sessions).set({ sdkSessionId: 'native-1' }).where(eq(sessions.id, f.id)).run();
+    send();
+    await say(run.runId, 'first');
+    return accepted(run.runId);
+  });
+  assert.deepEqual([asked[0], (await f.row()).agentDeviceId, (await f.row()).sdkSessionId], [[`share:${PEER_SHARE}`, f.id], `share:${PEER_SHARE}`, 'native-1']);
+  assert.equal(await f.core.execute({ ...f.turn, row: await f.row(), phase: 'continue' }, async (_route, send) => {
+    send();
+    await say(runId, 'second');
+    return accepted('same conversation');
+  }), 'same conversation');
+  const there = peers.machines.get('exec-1')!.state;
+  assert.deepEqual([there.starts, there.sends.length, ledger.allocations.length, ledger.located, ledger.releases.length], [1, 2, 1, [], 0]);
+  await sys.outbound.close(f.id);
+
+  ledger.executorFor = 'exec-2';
+  peers.rebuild(peers.peerOf('exec-1', PEER_SHARE));
+  assert.equal(sys.executor.authorization(f.id, SHARE_X.key), null);
+  const back = await f.run({ ...f.turn, row: await f.row(), phase: 'continue' });
+  const grant = sys.executor.authorization(f.id, SHARE_X.key);
+  assert.deepEqual([back.error, back.routes, ledger.located, ledger.allocations.map(a => a.preferredExecutorDeviceId ?? null), grant?.executorDeviceId, grant?.nativeSessionId],
+    [null, [`${SHARE_X.key}@share:${PEER_SHARE}`], [f.id], [null, 'exec-1'], 'exec-1', 'native-1']);
+});
+
+test('with the proven route a task whose history the owner cannot place, or hands to another computer, is refused and nothing is dispatched or left allocated', async t => {
+  const cases: [string, Sources, (f: Awaited<ReturnType<typeof historied>>) => void, RegExp, number, number][] = [
+    ['another computer', starts, f => { f.ledger.movedTo = 'exec-2'; }, /RECOVERY_history/, 1, 1],
+    ['no record', starts, f => { f.ledger.locations.clear(); }, /RECOVERY_history/, 1, 0],
+    ['an owner too old to answer', { ...starts, route: { ...starts.route, locates: false } }, () => {}, /RECOVERY_unsupported/, 1, 0],
+    ['a link lost while asking', starts, f => { f.ledger.locateHook = async () => { f.peers!.rebuild(f.peers!.peerOf(OWNER_DEVICE, PEER_SHARE)); }; }, /RECOVERY_relay\] \[SHARED_TASK_STAGE_owner/, 1, 0],
+  ];
+  for (const [name, sources, change, expected, located, allocated] of cases) {
+    const f = await historied(t, sources);
+    change(f);
+    const ran = await f.next();
+    assert.match(ran.error!, expected, name);
+    assert.deepEqual([ran.routes, ran.binding, ran.device, ran.moves, f.ledger.located.length, f.ledger.allocations.length, f.ledger.slots.size, f.grant()],
+      [[], SHARE_X.key, `share:${PEER_SHARE}`, 0, located, allocated, 0, null], name);
+  }
+});
+
+test('with the proven route history that is not on this share, or no starter, keeps the owner unasked, and a mixed group runs a member that can', async t => {
+  for (const device of [null, 'mini', 'share:a']) {
+    const f = await historied(t);
+    nativeRow(f.id, 'native-1', device);
+    const ran = await f.next();
+    assert.ok(ran.error, String(device));
+    assert.deepEqual([ran.routes, f.peers!.wire.connects, f.ledger.located, f.ledger.allocations], [[], [], [], []], String(device));
+  }
+  for (const canStartShare of [undefined, () => false, () => { throw new Error('the starter is not built'); }] as (CanStartShare | undefined)[]) {
+    const f = await sharedGroup(t, [SHARE_X, LOCAL], undefined, { ...starts, route: canStartShare ? { canStartShare } : {} });
+    const ran = await f.run(f.turn);
+    assert.deepEqual([ran.error, ran.routes, ran.binding, ran.device, f.peers!.wire.connects], [null, ['local@here'], 'local', null, []]);
+  }
+});
+
+test('with the proven route a hold, another account, a replaced database or a changed task while the owner is being asked stops before the allocation', async t => {
+  type Historied = Awaited<ReturnType<typeof historied>>;
+  const changes: Record<string, (f: Historied) => void> = {
+    'a hold': f => { f.state.held = true; },
+    'another account': () => { configureHostOwner({ userDataDir: host.profile, ownerId: 'owner-other', mode: 'cloud' }); host.setDb('owner-other'); },
+    'the database of another account': () => { host.setDb('owner-other'); },
+    'another native id': f => { nativeRow(f.id, 'native-2'); },
+    'a revoked share': f => { f.peers!.share.shared = false; },
+    'another share member epoch': f => { f.peers!.share.epoch++; },
+  };
+  for (const [name, change] of Object.entries(changes)) {
+    const f = await historied(t);
+    f.ledger.locateHook = async () => { change(f); };
+    const ran = await f.next().catch((error: Error) => ({ error: error.message, routes: [] as string[] }));
+    f.state.held = false;
+    assert.ok(ran.error, name);
+    assert.deepEqual([ran.routes, f.ledger.located.length, f.ledger.allocations, f.grant()], [[], 1, [], null], name);
+  }
 });
