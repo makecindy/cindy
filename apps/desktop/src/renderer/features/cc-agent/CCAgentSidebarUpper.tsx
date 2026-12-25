@@ -1698,7 +1698,7 @@ function ExpandedView({
     () => hideEmptyProjectRows && taskListMode === 'inbox' ? pinnedProjectDisplaySessions(inboxSourceSessions, 'inbox') : null,
     [hideEmptyProjectRows, inboxSourceSessions, taskListMode],
   );
-  const reusableProjectGroups = hideEmptyProjectRows ? groups : canReuseAllGroups ? allProjectGroups : undefined;
+  const reusableProjectGroups = canReuseAllGroups ? allProjectGroups : undefined;
   const groupsWithPinnedProjects = useProjectGroups(
     inboxProjectSessions ?? activityFilteredSessions,
     projectAliases.aliases,
