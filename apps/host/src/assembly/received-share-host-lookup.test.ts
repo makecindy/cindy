@@ -24,6 +24,7 @@ import {
 } from '@cindy/device-link';
 import {
   DEVICE_LINK_REVOCATION_COUNTS_V1,
+  DeviceLinkRevocationError,
   deviceLinkRevocationKey,
 } from '@cindy/maker-shared/device-link-revocation';
 import Database from 'better-sqlite3';
@@ -58,6 +59,7 @@ import { createHostProviderShareGuest } from '../agent/provider-share-received.j
 import { createHostShareAccess, type ScopedShareRuntime } from '../agent/wave4/providerShareAccessCore.js';
 import { createHostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
 import { createHostDeviceLink } from '../device-link.js';
+import { captureDirIdentity } from '../device-link/fsDomainKey.ts';
 import { createHostConfirmations } from '../host-confirmations.js';
 import { hostOutbound } from '../outbound.mjs';
 import { resolveHostRegion } from '../profile-path.mjs';
@@ -343,7 +345,10 @@ async function startOwnerPeer(
   };
 }
 
-async function setupHarness(context: TestContext, options: { injectSession?: boolean; initialPassportId?: string } = {}) {
+async function setupHarness(
+  context: TestContext,
+  options: { injectSession?: boolean; initialPassportId?: string; prepareProfile?: (profile: string) => void } = {},
+) {
   const t = lifoCleanup(context);
   const priorAppData = process.env.CINDY_HOST_APP_DATA_DIR;
   const priorEndpoints = process.env.CINDY_HOST_ENDPOINT_DIR;
@@ -555,6 +560,7 @@ async function setupHarness(context: TestContext, options: { injectSession?: boo
 
   const refuseWrite = () => { throw new Error('unexpected write'); };
   const evidenceCounts: Record<string, number> = {};
+  options.prepareProfile?.(profile);
   const host = createHostDeviceLink({
     profileDir: profile,
     worktree: createHostWorktreeLifecycle(profile),
@@ -595,6 +601,7 @@ async function setupHarness(context: TestContext, options: { injectSession?: boo
   hostRef.current = host;
   t.after(() => host.stop());
   await until(() => host.state().status === 'online', 'host device-link online');
+  const trusted = captureDirIdentity(profile, { followSymlink: true }).kind === 'directory';
 
   const guestReads = createHostGuestShareReads({
     receivedShares: () => access.receivedShares(),
@@ -635,6 +642,7 @@ async function setupHarness(context: TestContext, options: { injectSession?: boo
 
   return {
     profile,
+    trusted,
     settings,
     writeSetting,
     host,
@@ -651,6 +659,19 @@ async function setupHarness(context: TestContext, options: { injectSession?: boo
     ownerPeerCross,
     wireDirectory: wireProviderDirectory(services),
     get directoryHits() { return directoryHits; },
+    async refusesUntrusted() {
+      assert.equal(trusted, false);
+      assert.equal(outboundLink.connectionStamp(PEER_A), null);
+      if (options.injectSession === false) {
+        await assert.rejects(readInsights(SHARE_ID, false), /PERMISSION_DENIED|DEVICE_LINK_REVOCATION_UNKNOWN/);
+      } else {
+        await assert.rejects(readInsights(SHARE_ID, false), DeviceLinkRevocationError);
+      }
+      await assert.rejects(outbound.start(remoteOwnerA.input(SHARE_ID)), DeviceLinkRevocationError);
+      await host.drainGuardedDeviceReads();
+      assert.equal(ownerPeerA.linkOpens.length, 0);
+      assert.equal(ownerPeerA.invokes.length, 0);
+    },
     async setServerRows(rows: ProviderShareReceived[]) {
       serverRows = rows;
       await receivedGuest.requests.refreshAfterCurrent('poll');
@@ -681,6 +702,7 @@ async function setupHarness(context: TestContext, options: { injectSession?: boo
 
 test('without shareSession injected, production behavior stays unchanged (insights and guest outbound fail before directory read)', { timeout: 30_000 }, async t => {
   const h = await setupHarness(t, { injectSession: false });
+  if (!h.trusted) return h.refusesUntrusted();
   await assert.rejects(
     h.readInsights(SHARE_ID, false),
     /PERMISSION_DENIED/,
@@ -695,6 +717,7 @@ test('without shareSession injected, production behavior stays unchanged (insigh
 
 test('with shareSession injected and without pre-reading directory, direct insights and guest conversation succeed over real two-peer loopback', { timeout: 60_000 }, async t => {
   const h = await setupHarness(t, { injectSession: true });
+  if (!h.trusted) return h.refusesUntrusted();
   assert.equal(h.directoryHits, 0);
 
   const insights = await h.readInsights(SHARE_ID, true);
@@ -716,6 +739,7 @@ test('with shareSession injected and without pre-reading directory, direct insig
 
 test('session fallback filters out cross-region, non-active, policy-disabled rows and immediately invalidates on account, hold, leave, host swap, and session stop', { timeout: 90_000 }, async t => {
   const h = await setupHarness(t, { injectSession: true });
+  if (!h.trusted) return h.refusesUntrusted();
   const initialInsights = await h.readInsights(SHARE_ID, false);
   assert.equal(initialInsights.status.quota, 'ready');
   assert.notEqual(h.outboundLink.connectionStamp(PEER_A), null);
@@ -820,6 +844,7 @@ test('session fallback filters out cross-region, non-active, policy-disabled row
 
 test('late passportId arrival (empty to real value) stays valid while real-to-different drift still fails closed', { timeout: 60_000 }, async t => {
   const h = await setupHarness(t, { injectSession: true, initialPassportId: '' });
+  if (!h.trusted) return h.refusesUntrusted();
   const beforeArrival = await h.readInsights(SHARE_ID, false);
   assert.equal(beforeArrival.status.quota, 'ready');
   assert.notEqual(h.outboundLink.connectionStamp(PEER_A), null);
@@ -839,6 +864,7 @@ test('late passportId arrival (empty to real value) stays valid while real-to-di
 
 test('when shareSession is injected, directory read snapshot stays isolated from ongoing conversation and insights (new share, directory abort, leave/host swap)', { timeout: 90_000 }, async t => {
   const h = await setupHarness(t, { injectSession: true });
+  if (!h.trusted) return h.refusesUntrusted();
   const rowA = shareRow(SHARE_ID, 'member-1', HOST_A, 'active');
   const rowSessionOnly = shareRow(SESSION_ONLY_SHARE_ID, 'member-2', HOST_B, 'active');
   await h.setServerRows([rowA]);
@@ -1000,6 +1026,7 @@ test('concurrent cold starts across directory, insights, and conversation share 
   for (const combo of combinations) {
     await t.test(combo.name, async sub => {
       const h = await setupHarness(sub, { injectSession: true });
+      if (!h.trusted) return h.refusesUntrusted();
       h.ownerPeerA.setLinkAcceptDelay(index => (index === 1 ? 300 : 320));
       h.ownerPeerA.setInvokeDelay(100);
       await combo.run(h);
@@ -1009,6 +1036,7 @@ test('concurrent cold starts across directory, insights, and conversation share 
 
 test('initiator abort during shared handshake does not affect other valid waiters and pre-send abort writes zero link-open frames', { timeout: 30_000 }, async t => {
   const h = await setupHarness(t, { injectSession: true });
+  if (!h.trusted) return h.refusesUntrusted();
   h.ownerPeerA.setHoldLinkAccept(true);
   try {
     const preAborted = new AbortController();
@@ -1049,6 +1077,7 @@ test('initiator abort during shared handshake does not affect other valid waiter
 test('hold change and revocation mid-handshake supersede stale flight without late accept breaking the fresh handshake', { timeout: 30_000 }, async t => {
   await t.test('hold change mid-handshake', async sub => {
     const h = await setupHarness(sub, { injectSession: true });
+    if (!h.trusted) return h.refusesUntrusted();
     h.ownerPeerA.setHoldLinkAccept(true);
     try {
       const stale = h.readInsights(SHARE_ID, false);
@@ -1081,6 +1110,7 @@ test('hold change and revocation mid-handshake supersede stale flight without la
 
   await t.test('revocation mid-handshake', async sub => {
     const h = await setupHarness(sub, { injectSession: true });
+    if (!h.trusted) return h.refusesUntrusted();
     h.ownerPeerA.setHoldLinkAccept(true);
     try {
       const stale = h.readInsights(SHARE_ID, false);
@@ -1109,4 +1139,24 @@ test('hold change and revocation mid-handshake supersede stale flight without la
       h.ownerPeerA.releaseAllLinkAccepts();
     }
   });
+});
+
+test('an untrusted profile directory refuses insights and guest conversation with zero link-open frames', { timeout: 30_000 }, async t => {
+  for (const injectSession of [true, false]) {
+    await t.test(`injectSession=${String(injectSession)}`, async sub => {
+      const h = await setupHarness(sub, {
+        injectSession,
+        prepareProfile(profile) {
+          const physicalProfile = fs.realpathSync.native(profile);
+          const realStatfs = fs.statfsSync;
+          sub.mock.method(fs, 'statfsSync', (...args: Parameters<typeof fs.statfsSync>) => {
+            const stats = realStatfs(...args);
+            return args[0] === physicalProfile ? { ...stats, type: args[1]?.bigint ? 0n : 0 } : stats;
+          });
+        },
+      });
+      assert.equal(h.trusted, false);
+      await h.refusesUntrusted();
+    });
+  }
 });
