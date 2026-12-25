@@ -286,8 +286,16 @@ export function classifyOllamaPullError(value: unknown, pullName?: string): Olla
   const kind = text.match(/ollama \/api\/pull failed \(\d+\): ([a-z-]+)$/)?.[1] ?? text;
   if (OLLAMA_PULL_ERROR_KINDS.has(kind as OllamaPullErrorKind)) return kind as OllamaPullErrorKind;
   if (text.includes('no such host') || /\benotfound\b/.test(text)) return 'generic';
-  if (/permission denied|\beacces\b/.test(text)) return 'permission-denied';
-  if (/no space left on device|\benospc\b|disk full/.test(text)) return 'disk-full';
+  if (/permission denied|\beacces\b|\beperm\b|operation not permitted|access is denied|being used by another process/.test(text)) {
+    return 'permission-denied';
+  }
+  if (
+    /no space left on device|\benospc\b|\bedquot\b|disk full|disk is full|not enough space on the disk|disk quota exceeded/.test(
+      text,
+    )
+  ) {
+    return 'disk-full';
+  }
   if (text.includes('manifest unknown')) return 'not-found';
   if (pullName && isHfMlxPullName(pullName)) return 'not-gguf';
   if (text.includes('not gguf') || text.includes('not compatible with llama.cpp')) {
@@ -307,7 +315,11 @@ export function classifyOllamaPullError(value: unknown, pullName?: string): Olla
   if (
     text.includes('not reachable') ||
     text.includes('econnrefused') ||
-    text.includes('connection refused')
+    text.includes('econnreset') ||
+    text.includes('connection refused') ||
+    text.includes('connection reset') ||
+    text.includes('socket hang up') ||
+    text.includes('ollama pull interrupted')
   ) {
     return 'refused';
   }

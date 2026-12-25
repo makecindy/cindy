@@ -110,7 +110,11 @@ describe('Ollama catalog download errors', () => {
     ['manifest unknown', 'settings.providers.local.pullError.not-found'],
     ['unauthorized', 'settings.providers.local.pullError.unauthorized'],
     ['no space left on device', 'bots.import.diskFull'],
+    ['There is not enough space on the disk.', 'bots.import.diskFull'],
+    ['The disk is full.', 'bots.import.diskFull'],
     ['permission denied', 'bots.import.permissionDenied'],
+    ['Access is denied.', 'bots.import.permissionDenied'],
+    ['read ECONNRESET', 'settings.providers.local.pullError.refused'],
     ['', 'settings.providers.local.pullError.generic'],
   ])('keeps the hint for %s until retry starts', async (message, hint) => {
     pull.mockRejectedValueOnce(new Error(message));
@@ -172,7 +176,11 @@ describe('Ollama failure reasons reported before a generic rejection', () => {
 
   it.each([
     ['write: no space left on device', diskFull],
+    ['write: There is not enough space on the disk.', diskFull],
     ['open: permission denied', 'bots.import.permissionDenied'],
+    ['open: Access is denied.', 'bots.import.permissionDenied'],
+    ['ollama pull interrupted', 'settings.providers.local.pullError.refused'],
+    ['read ECONNRESET', 'settings.providers.local.pullError.refused'],
     ['ollama /api/pull failed (404): not-found', 'settings.providers.local.pullError.not-found'],
   ])('shows %s on the card and in the toast', async (message, hint) => {
     const attempt = await begin();

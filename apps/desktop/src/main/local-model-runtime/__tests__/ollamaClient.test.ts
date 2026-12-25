@@ -84,6 +84,8 @@ describe('streamOllamaPull regression contract', () => {
     ['access denied', 'unauthorized'],
     ['open: permission denied', 'permission-denied'],
     ['no space left on device', 'disk-full'],
+    ['There is not enough space on the disk.', 'disk-full'],
+    ['Access is denied.', 'permission-denied'],
     ['lookup models404.example: no such host', 'generic'],
   ])('only propagates a controlled summary for HTTP errors containing %s', async (detail, kind) => {
     mockPull(['{"err', 'or":"' + detail + ' /private/path Bearer sensitive"}'], 500);
