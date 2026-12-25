@@ -41,6 +41,10 @@ export function isDrizzleOfClient(client: DbClient, db: DbClient['drizzle']): bo
   return client.drizzle === db || checkedViewClients.get(db) === client;
 }
 
+export function drizzleConnectionKey(db: DbClient['drizzle']): object {
+  return (checkedViewClients.get(db)?.drizzle ?? db)._;
+}
+
 export function createDrizzleProxy(transport: QueryTransport | (() => QueryTransport)) {
   const db = drizzle(fakeSqliteClient as unknown as Database.Database, { schema });
   return wrapDrizzleObject(db, transport);

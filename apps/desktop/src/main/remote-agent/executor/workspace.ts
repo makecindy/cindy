@@ -1383,6 +1383,7 @@ export class ExecutorWorkspace {
       pos: number;
       quote: QuoteState;
       innerQuote: InnerQuoteState;
+      payloadDoubleQuote: boolean;
       segmentStart: number;
       wordStart: number;
       commentStart?: number;
@@ -1467,7 +1468,19 @@ export class ExecutorWorkspace {
     const advanceState = (state: ScannerState, end: number): void => {
       for (let i = state.pos; i < end; i += 1) {
         const char = command[i];
-        if (state.escaped) { state.escaped = false; continue; }
+        if (state.escaped) {
+          if (dialect === 'bash' && char === '"' && state.quote === 'double' && state.payloadScript
+            && (state.payloadDoubleQuote || state.innerQuote === 'none') && state.commentStart === undefined) {
+            let slashes = 0;
+            for (let cursor = i - 1; cursor >= 0 && command[cursor] === '\\'; cursor -= 1) slashes += 1;
+            if (slashes % 4 === 1) {
+              state.payloadDoubleQuote = !state.payloadDoubleQuote;
+              if (!state.payloadDoubleQuote) state.innerQuote = 'none';
+            }
+          }
+          state.escaped = false;
+          continue;
+        }
         if (dialect === 'bash') {
           const outer = state.quote === 'none';
           const closesPayload = state.payloadScript && char === (state.quote === 'single' ? "'" : '"');
@@ -1479,7 +1492,7 @@ export class ExecutorWorkspace {
             if (char !== '\n' && !closesPayload) continue;
             state.commentStart = undefined;
           }
-          if (outer || (state.payloadScript && state.innerQuote === 'none')) {
+          if (outer || (state.payloadScript && state.innerQuote === 'none' && !state.payloadDoubleQuote)) {
             if (char === '#' && state.atWordStart) {
               state.commentStart = i;
               continue;
@@ -1511,6 +1524,7 @@ export class ExecutorWorkspace {
         if (dialect === 'bash' && state.quote === 'none' && char === "'") {
           state.quote = 'single';
           state.innerQuote = 'none';
+          state.payloadDoubleQuote = false;
           state.shellPayload = isSubshellPayloadQuote(state.segmentStart, i);
           state.payloadStart = state.shellPayload ? i + 1 : 0;
           state.payloadScript = state.shellPayload;
@@ -1520,6 +1534,7 @@ export class ExecutorWorkspace {
         } else if (state.quote === 'none' && char === '"') {
           state.quote = 'double';
           state.innerQuote = 'none';
+          state.payloadDoubleQuote = false;
           state.shellPayload = isSubshellPayloadQuote(state.segmentStart, i);
           state.payloadStart = state.shellPayload ? i + 1 : 0;
           state.payloadScript = state.shellPayload;
@@ -1529,6 +1544,7 @@ export class ExecutorWorkspace {
         } else if (state.quote === 'single' && char === "'") {
           state.quote = 'none';
           state.innerQuote = 'none';
+          state.payloadDoubleQuote = false;
           state.shellPayload = false;
           state.payloadScript = false;
           state.nestedBacktick = false;
@@ -1536,6 +1552,7 @@ export class ExecutorWorkspace {
         } else if (state.quote === 'double' && char === '"') {
           state.quote = 'none';
           state.innerQuote = 'none';
+          state.payloadDoubleQuote = false;
           state.shellPayload = false;
           state.payloadScript = false;
           state.nestedBacktick = false;
@@ -1577,6 +1594,7 @@ export class ExecutorWorkspace {
       pos: 0,
       quote: 'none',
       innerQuote: 'none',
+      payloadDoubleQuote: false,
       segmentStart: 0,
       wordStart: 0,
       atWordStart: true,
@@ -1603,6 +1621,7 @@ export class ExecutorWorkspace {
         pos: 0,
         quote: 'none',
         innerQuote: 'none',
+        payloadDoubleQuote: false,
         segmentStart: 0,
         wordStart: 0,
         atWordStart: true,
@@ -1657,7 +1676,7 @@ export class ExecutorWorkspace {
         return (index: number): number | undefined => {
           advanceState(scanner, index);
           const active = from
-            ? scanner.payloadStart === from && scanner.payloadScript && scanner.innerQuote === 'none'
+            ? scanner.payloadStart === from && scanner.payloadScript && scanner.innerQuote === 'none' && !scanner.payloadDoubleQuote
             : scanner.quote === 'none';
           if (!active || scanner.escaped) return undefined;
           if (scanner.commentStart !== undefined && text[index] !== '\n') return undefined;

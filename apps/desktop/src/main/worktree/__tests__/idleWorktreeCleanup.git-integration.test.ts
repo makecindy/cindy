@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -104,4 +105,36 @@ describe('listWorktreeCleanupCandidates & cleanupIdleWorktrees', () => {
       for (const value of ['SECRET', repo, root]) expect(logged).not.toContain(value);
     });
   });
+});
+
+describe('managed directory access during overview scans', () => {
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0 || process.getuid === undefined)(
+    'reports a selected project as incomplete when its managed directory cannot be entered',
+    async () => {
+      const repo = path.join(root, `denied-${++seq}`);
+      fs.mkdirSync(repo);
+      const git = (...args: string[]) => execFileSync('git', [
+        '-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture', ...args,
+      ], { cwd: repo, encoding: 'utf8' });
+      git('init', '-b', 'main');
+      git('commit', '--allow-empty', '-m', 'initial');
+      const managed = path.join(repo, '.cindy-worktrees');
+      fs.mkdirSync(managed);
+      const overview = () => listWorktreeStorageOverview({
+        probeScope: repo,
+        probeQueue: new WorktreeProbeQueue(() => false),
+        listKnownBaseRepos: async () => [repo],
+        readActiveSessionPaths: async () => [],
+        listFailedRecyclePaths: async () => [],
+        listKeptRecyclePaths: async () => [],
+      }, undefined, { includeSizeTimestamp: true, demand: new AbortController().signal, requestedRepo: repo });
+      expect((await overview()).unavailableCount).toBeUndefined();
+      fs.chmodSync(managed, 0);
+      try {
+        expect(await overview()).toMatchObject({ repos: [], unavailableCount: 1 });
+      } finally {
+        fs.chmodSync(managed, 0o700);
+      }
+    },
+  );
 });
