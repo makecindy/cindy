@@ -72,6 +72,7 @@ interface State {
   listSequence: number;
   live: Map<string, Live>; pins: Map<string, () => void>; connections: Map<string, DeviceLinkClient>;
   transportBackoff: Map<string, MobileTransportBackoff>;
+  retiredTaskRetries: Map<string, number>;
   parkedTransportSnapshots: Map<string, MobileParkedTransportSnapshot>;
   lastParkedListSequence: Map<string, number>;
   admissionEpoch: Map<string, number>;
@@ -268,7 +269,7 @@ function closeState(state: State): void {
   for (const connection of state.connections.values()) connection.stop();
   for (const { api, signer } of state.business.values()) { api.close(); void signer.destroy(); }
   for (const live of state.live.values()) { live.lease.close(); live.socket?.close(); void live.signer.destroy(); }
-  state.pins.clear(); state.connections.clear(); state.business.clear(); state.live.clear(); state.livePending.clear(); state.transportBackoff.clear(); state.parkedTransportSnapshots.clear(); state.lastParkedListSequence.clear(); state.admissionEpoch.clear();
+  state.pins.clear(); state.connections.clear(); state.business.clear(); state.live.clear(); state.livePending.clear(); state.transportBackoff.clear(); state.retiredTaskRetries.clear(); state.parkedTransportSnapshots.clear(); state.lastParkedListSequence.clear(); state.admissionEpoch.clear();
 }
 function dropLive(state: State, key: string): void {
   state.livePending.delete(key);
@@ -348,7 +349,7 @@ async function stateFor(context: MobileSharingContext): Promise<State> {
     if (!/^[A-Za-z0-9_-]{43}$/.test(seed)) throw new Error('AGENT_NET_SHARING_SEED_UNREADABLE');
     const state: State = { key, context, book, storage, seed, guard, business: new Map(), ownedPrivateTasks: new Map(), closedOrdinaryOwnedTaskSources: new Map(), activeListSequences: new Set(), ordinaryCloses: new Set(),
       ordinaryOwnedTaskSources: { sequence: 0, tasks: new Map() }, listSequence: 0,
-      live: new Map(), pins: new Map(), connections: new Map(), transportBackoff: new Map(), parkedTransportSnapshots: new Map(), lastParkedListSequence: new Map(), admissionEpoch: new Map(), unlistedGuestRoutes: new Set(), listedGuestTasks: new Map(), livePending: new Map(), writes: Promise.resolve() };
+      live: new Map(), pins: new Map(), connections: new Map(), transportBackoff: new Map(), retiredTaskRetries: new Map(), parkedTransportSnapshots: new Map(), lastParkedListSequence: new Map(), admissionEpoch: new Map(), unlistedGuestRoutes: new Set(), listedGuestTasks: new Map(), livePending: new Map(), writes: Promise.resolve() };
     guard(); current = state; return state;
   })();
   pending = { key, value }; try { return await value; } finally { if (pending?.value === value) pending = null; }
@@ -498,10 +499,14 @@ async function remember(
     const admissionChanged = !old || old.memberId !== route.memberId || old.seedId !== route.seedId || old.retired !== route.retired;
     if (admissionChanged) {
       const now = Date.now();
-      const prevServerRetryAt = !route.retired ? (state.transportBackoff.get(key)?.serverRetryAt ?? 0) : 0;
+      const serverRetryAt = state.transportBackoff.get(key)?.serverRetryAt ?? state.retiredTaskRetries.get(key) ?? 0;
+      state.retiredTaskRetries.delete(key);
       state.listedGuestTasks.delete(route.resourceId);
-      if (prevServerRetryAt > now) {
-        state.transportBackoff.set(key, { failures: 0, retryAt: prevServerRetryAt, serverRetryAt: prevServerRetryAt });
+      if (route.retired && route.kind === 'shared-task' && serverRetryAt > now) {
+        state.retiredTaskRetries.set(key, serverRetryAt);
+        state.transportBackoff.delete(key);
+      } else if (!route.retired && serverRetryAt > now) {
+        state.transportBackoff.set(key, { failures: 0, retryAt: serverRetryAt, serverRetryAt });
       } else {
         state.transportBackoff.delete(key);
       }
