@@ -8,8 +8,10 @@ import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
 import type { PendingPlanReview, PlanViewerState } from '@/lib/makerChatStore';
 import {
   createPlanAnnotationId,
+  EMPTY_PLAN_ANNOTATION_DRAFT,
   readPlanSelectionQuote,
   type PlanAnnotation,
+  type PlanAnnotationDraft,
 } from './planAnnotations';
 
 interface PlanViewerCardProps {
@@ -27,6 +29,9 @@ interface PlanViewerCardProps {
   ) => void;
   annotations?: PlanAnnotation[];
   onAnnotationsChange?: (annotations: PlanAnnotation[]) => void;
+  draft?: PlanAnnotationDraft;
+  onDraftChange?: (updater: (prev: PlanAnnotationDraft) => PlanAnnotationDraft) => void;
+  focusEditRequest?: number;
 }
 
 interface OutlineEntry {
@@ -45,6 +50,9 @@ export function PlanViewerCard({
   onPlanContentChange,
   annotations: annotationsProp,
   onAnnotationsChange,
+  draft: draftProp,
+  onDraftChange,
+  focusEditRequest = 0,
 }: PlanViewerCardProps) {
   const { t } = useTranslation();
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -85,10 +93,12 @@ export function PlanViewerCard({
   const annotations = annotationsProp ?? localAnnotations;
   const controlledAnnotations = annotationsProp !== undefined;
   const previewBodyRef = useRef<HTMLDivElement>(null);
-  const [selectionDraft, setSelectionDraft] = useState<{ quote: string; commenting: boolean } | null>(null);
-  const [newComment, setNewComment] = useState('');
-  const [editingAnnotationId, setEditingAnnotationId] = useState<string | null>(null);
-  const [editingComment, setEditingComment] = useState('');
+  const [localDraft, setLocalDraft] = useState<PlanAnnotationDraft>(EMPTY_PLAN_ANNOTATION_DRAFT);
+  const draft = draftProp ?? localDraft;
+  const updateDraft: (updater: (prev: PlanAnnotationDraft) => PlanAnnotationDraft) => void =
+    onDraftChange ?? setLocalDraft;
+  const { selectionDraft, newComment, editingAnnotationId, editingComment } = draft;
+  const editCommentRef = useRef<HTMLTextAreaElement>(null);
 
   const updateAnnotations = (next: PlanAnnotation[]) => {
     if (onAnnotationsChange) onAnnotationsChange(next);
@@ -96,34 +106,38 @@ export function PlanViewerCard({
   };
 
   useEffect(() => {
-    setSelectionDraft(null);
-    setNewComment('');
-    setEditingAnnotationId(null);
-    setEditingComment('');
+    updateDraft(() => EMPTY_PLAN_ANNOTATION_DRAFT);
     if (!controlledAnnotations) setLocalAnnotations([]);
-  }, [pending.requestId, controlledAnnotations]);
+  }, [pending.requestId, controlledAnnotations, updateDraft]);
 
   useEffect(() => {
     if (viewerState !== 'edit' && viewerState !== 'minimized') return;
-    setSelectionDraft(null);
-    setNewComment('');
-    setEditingAnnotationId(null);
-    setEditingComment('');
-  }, [viewerState]);
+    updateDraft((prev) =>
+      prev.selectionDraft && !prev.selectionDraft.commenting
+        ? { ...prev, selectionDraft: null }
+        : prev,
+    );
+  }, [viewerState, updateDraft]);
+
+  useEffect(() => {
+    if (!focusEditRequest || viewerState === 'edit' || viewerState === 'minimized') return;
+    editCommentRef.current?.focus();
+  }, [focusEditRequest, viewerState, editingAnnotationId]);
 
   const syncSelection = useCallback(() => {
     if (viewerState === 'edit' || viewerState === 'minimized') return;
     const quote = readPlanSelectionQuote(window.getSelection(), previewBodyRef.current);
-    if (quote) {
-      setSelectionDraft((prev) => {
-        if (prev?.commenting) return prev;
-        if (prev?.quote === quote) return prev;
-        return { quote, commenting: false };
-      });
-      return;
-    }
-    setSelectionDraft((prev) => (prev && !prev.commenting ? null : prev));
-  }, [viewerState]);
+    updateDraft((prev) => {
+      if (quote) {
+        if (prev.selectionDraft?.commenting) return prev;
+        if (prev.selectionDraft?.quote === quote) return prev;
+        return { ...prev, selectionDraft: { quote, commenting: false } };
+      }
+      return prev.selectionDraft && !prev.selectionDraft.commenting
+        ? { ...prev, selectionDraft: null }
+        : prev;
+    });
+  }, [viewerState, updateDraft]);
 
   useEffect(() => {
     if (viewerState === 'edit' || viewerState === 'minimized') return;
@@ -132,19 +146,25 @@ export function PlanViewerCard({
   }, [viewerState, syncSelection]);
 
   const handlePreviewScroll = () => {
-    setSelectionDraft((prev) => (prev && !prev.commenting ? null : prev));
+    updateDraft((prev) =>
+      prev.selectionDraft && !prev.selectionDraft.commenting
+        ? { ...prev, selectionDraft: null }
+        : prev,
+    );
   };
 
   const handleDismissSelection = () => {
-    setNewComment('');
-    setSelectionDraft(null);
+    updateDraft((prev) => ({ ...prev, newComment: '', selectionDraft: null }));
     window.getSelection()?.removeAllRanges();
   };
 
   const handleStartAnnotation = () => {
     if (!selectionDraft) return;
-    setNewComment('');
-    setSelectionDraft({ quote: selectionDraft.quote, commenting: true });
+    updateDraft((prev) => ({
+      ...prev,
+      newComment: '',
+      selectionDraft: { quote: selectionDraft.quote, commenting: true },
+    }));
   };
 
   const handleCancelNewAnnotation = () => {
@@ -163,13 +183,15 @@ export function PlanViewerCard({
   };
 
   const handleStartEditAnnotation = (annotation: PlanAnnotation) => {
-    setEditingAnnotationId(annotation.id);
-    setEditingComment(annotation.comment);
+    updateDraft((prev) => ({
+      ...prev,
+      editingAnnotationId: annotation.id,
+      editingComment: annotation.comment,
+    }));
   };
 
   const handleCancelEditAnnotation = () => {
-    setEditingAnnotationId(null);
-    setEditingComment('');
+    updateDraft((prev) => ({ ...prev, editingAnnotationId: null, editingComment: '' }));
   };
 
   const handleSaveEditAnnotation = () => {
@@ -181,16 +203,16 @@ export function PlanViewerCard({
         annotation.id === editingAnnotationId ? { ...annotation, comment } : annotation,
       ),
     );
-    setEditingAnnotationId(null);
-    setEditingComment('');
+    updateDraft((prev) => ({ ...prev, editingAnnotationId: null, editingComment: '' }));
   };
 
   const handleDeleteAnnotation = (id: string) => {
     updateAnnotations(annotations.filter((annotation) => annotation.id !== id));
-    if (editingAnnotationId === id) {
-      setEditingAnnotationId(null);
-      setEditingComment('');
-    }
+    updateDraft((prev) =>
+      prev.editingAnnotationId === id
+        ? { ...prev, editingAnnotationId: null, editingComment: '' }
+        : prev,
+    );
   };
 
   if (viewerState === 'minimized') {
@@ -455,7 +477,9 @@ export function PlanViewerCard({
                     <textarea
                       autoFocus
                       value={newComment}
-                      onChange={(e) => setNewComment(e.target.value)}
+                      onChange={(e) =>
+                        updateDraft((prev) => ({ ...prev, newComment: e.target.value }))
+                      }
                       onKeyDown={(e) => {
                         if (e.key === 'Escape') {
                           e.preventDefault();
@@ -531,8 +555,11 @@ export function PlanViewerCard({
                       {isEditingAnnotation ? (
                         <div className="flex flex-col gap-1.5">
                           <textarea
+                            ref={editCommentRef}
                             value={editingComment}
-                            onChange={(e) => setEditingComment(e.target.value)}
+                            onChange={(e) =>
+                              updateDraft((prev) => ({ ...prev, editingComment: e.target.value }))
+                            }
                             onKeyDown={(e) => {
                               if (e.key === 'Escape') {
                                 e.preventDefault();
