@@ -560,11 +560,11 @@ export function createChatOutboxDelivery(deps: {
           if (posted && deps.current()) {
             const sentScope = posted.threadRootId ? 'message' : (posted.entry_mode === 'topic' || row.chat?.input.title ? 'topic_post' : 'message');
             recordMobileBotGroupSlowmodeSent(room, sentScope, Date.parse(posted.createdAt) || Date.now());
-            deps.onPosted?.(room, posted);
           }
           row = await store.update(row, { state: 'confirming', chat: { ...row.chat!, messageId: receipt.id } });
           if (row.chat!.shareToMain?.state === 'pending') progressedItems.add(row.item);
           guard();
+          if (posted) deps.onPosted?.(room, posted);
           if (canDirectConfirm && posted) {
             const latest = peekChatMessages(room, threadRootId);
             const merged = latest ? mergePostedMessage(latest.page.messages, posted, threadRootId) : null;
