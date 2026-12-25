@@ -3864,6 +3864,10 @@ export async function readStartupInterruptedActivity(): Promise<StartupInterrupt
     }
     const targetId = worker && leadId && open && lead?.status === 'active' && lead.hiddenAt == null && !lead.remoteHostId
       && lead.workingDir && !isSessionSharedTaskActive(leadId) && !agentInputCoordinatorHolder?.isExecutionPaused(leadId) ? leadId : sessionId;
+    if (isSessionNotificationsMutedSync(targetId)) {
+      unresolved.delete(key);
+      continue;
+    }
     if (targetId === sessionId && !await canOpen(sessionId)) continue;
     const target = targetId === sessionId ? row : lead;
     const direct = row.orcaRole !== 'worker' && row.source !== 'scheduler' && row.userSendAt != null;

@@ -44,6 +44,7 @@ export function loadStartupInterruptedEntry(bindings: Record<string, unknown>): 
   const ports = {
     getDeviceLinkInvokeContext, isRemoteExecBackgroundWakeupClientId, isSyntheticTriggerText,
     refreshDeviceLinkTaskActivity: () => {},
+    isSessionNotificationsMutedSync: () => false,
     ...bindings,
   };
   return new Function(...Object.keys(ports), program)(...Object.values(ports)) as StartupInterruptedEntry;
