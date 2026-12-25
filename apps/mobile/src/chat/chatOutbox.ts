@@ -22,6 +22,12 @@ const MAX_CONCURRENT_CHAT_UPLOADS = 3;
 const RETRY_BACKOFF_MS = [500, 1_000, 2_000, 5_000];
 const ACCOUNT_COOLDOWN = Symbol('CHAT_ACCOUNT_COOLDOWN');
 
+const pendingProjections = new WeakMap<MobileOutboxItem, Promise<void>>();
+
+export function pendingChatProjection(row: DurableOutboxRecord) {
+  return pendingProjections.get(row.item);
+}
+
 export async function enqueueChatMessage(
   store: DurableOutboxStore,
   accountId: string,
@@ -560,11 +566,21 @@ export function createChatOutboxDelivery(deps: {
           if (posted && deps.current()) {
             const sentScope = posted.threadRootId ? 'message' : (posted.entry_mode === 'topic' || row.chat?.input.title ? 'topic_post' : 'message');
             recordMobileBotGroupSlowmodeSent(room, sentScope, Date.parse(posted.createdAt) || Date.now());
-            deps.onPosted?.(room, posted);
           }
-          row = await store.update(row, { state: 'confirming', chat: { ...row.chat!, messageId: receipt.id } });
-          if (row.chat!.shareToMain?.state === 'pending') progressedItems.add(row.item);
-          guard();
+          const item = row.item;
+          let finishProjection = () => {};
+          if (posted && deps.onPosted) {
+            pendingProjections.set(item, new Promise<void>(resolve => { finishProjection = resolve; }));
+          }
+          try {
+            row = await store.update(row, { state: 'confirming', chat: { ...row.chat!, messageId: receipt.id } });
+            if (row.chat!.shareToMain?.state === 'pending') progressedItems.add(row.item);
+            guard();
+            if (posted) deps.onPosted?.(room, posted);
+          } finally {
+            pendingProjections.delete(item);
+            finishProjection();
+          }
           if (canDirectConfirm && posted) {
             const latest = peekChatMessages(room, threadRootId);
             const merged = latest ? mergePostedMessage(latest.page.messages, posted, threadRootId) : null;

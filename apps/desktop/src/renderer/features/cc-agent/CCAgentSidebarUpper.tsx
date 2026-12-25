@@ -1966,7 +1966,6 @@ function ExpandedView({
 
   const trackRunningRecency =
     filter.sortBy !== 'created' ||
-    taskListMode === 'inbox' ||
     (dialogueSortBy === 'recency' && visibleDialogues.length > 0);
   const runningActivityAtByRow = useSidebarRunningActivity(trackRunningRecency);
 

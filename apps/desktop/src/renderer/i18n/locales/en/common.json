@@ -29449,7 +29449,8 @@
     "saveFailed": "Settings were not saved. Try again.",
     "archivedNotice": "Automatically archived idle sessions: {{count}}",
     "undo": "Undo",
-    "undoFailed": "Could not undo. Restore the sessions from Archived."
+    "undoFailed": "Could not undo. Restore the sessions from Archived.",
+    "undoPartial": "Restored {{restored}} of {{total}} sessions. Check Archived for the rest."
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",
