@@ -814,6 +814,7 @@
     "joinScopeOrgOnly": "Membres de l'organisation uniquement",
     "orgPolicyLockedHint": "Contrôlé par la politique de votre organisation.",
     "joinScopeOrgOnlyConfirmTitle": "Limiter les nouvelles adhésions à l'organisation ?",
+    "joinScopeOrgOnlyConfirm": "Continuer",
     "joinScopeOrgOnlyExistingExternal": "Il y a actuellement {{count}} membres externes dans ce groupe. Seules les nouvelles adhésions externes seront bloquées ; les membres existants ne seront pas retirés.",
     "joinScopeOrgOnlyDisablePublicAddress": "Le lien public du groupe sera désactivé lors du passage en accès réservé à l'organisation.",
     "joinVerification": "Validation d'adhésion",

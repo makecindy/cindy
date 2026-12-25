@@ -814,6 +814,7 @@
     "joinScopeOrgOnly": "Somente membros da organização",
     "orgPolicyLockedHint": "Controlado pela política da organização.",
     "joinScopeOrgOnlyConfirmTitle": "Limitar novas entradas à organização?",
+    "joinScopeOrgOnlyConfirm": "Continuar",
     "joinScopeOrgOnlyExistingExternal": "Atualmente há {{count}} membros externos neste grupo. A mudança bloqueia apenas novas entradas externas; os membros atuais não serão removidos.",
     "joinScopeOrgOnlyDisablePublicAddress": "O link público do grupo será desativado ao mudar para somente organização.",
     "joinVerification": "Verificação de entrada",

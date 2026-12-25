@@ -306,7 +306,7 @@ vi.mock('react-i18next', async (importOriginal) => {
 vi.mock('expo-crypto', () => ({ randomUUID: () => `uuid-${++h.uuid}` }));
 vi.mock('lucide-react-native', () => Object.fromEntries(
   ['Copy', 'Share', 'ArrowUpRight', 'CornerDownRight', 'Circle', 'CircleDot', 'GitPullRequest', 'Bell', 'BellRing', 'ChevronLeft', 'MessagesSquare', 'MessageSquare', 'Search', 'Settings2', 'Plus', 'Square', 'Users', 'X', 'Check', 'CircleAlert', 'CircleCheck', 'CircleDashed', 'FileText', 'Info', 'Sparkles', 'Folder', 'Camera', 'Image',
-    'Minus', 'ChevronUp', 'CircleMinus', 'Layers', 'ListChecks', 'ListTodo', 'Ellipsis', 'ChevronRight', 'ChevronDown', 'AtSign', 'Reply', 'SlidersHorizontal', 'UserPlus', 'SmilePlus', 'EyeOff', 'Trash2', 'Lock', 'Unlock']
+    'Minus', 'ChevronUp', 'CircleMinus', 'Layers', 'ListChecks', 'ListTodo', 'Ellipsis', 'ChevronRight', 'ChevronDown', 'AtSign', 'Reply', 'SlidersHorizontal', 'UserPlus', 'SmilePlus', 'EyeOff', 'Trash2', 'Lock', 'Unlock', 'UserCheck']
     .map((name) => [name, () => null]),
 ));
 vi.mock('@/theme', async () => {
@@ -8991,6 +8991,43 @@ describe('Topic Mode interactive UI flows', () => {
     await render(topicGroup, 'ready', undefined, '');
     expect(byId('botGroup.settings.topicPostPermission')).not.toBeNull();
     expect(byId('botGroup.settings.botReplyInThread')).toBeNull();
+  });
+
+  it('labels the organization-only confirmation as continuing and only updates after it is accepted', async () => {
+    h.chat.server = true;
+    const act = vi.fn(async () => ({ ok: true }));
+    const orgGroup = group({
+      serverBacked: true,
+      orgName: 'Acme',
+      supportsJoinControl: true,
+      joinScope: 'any',
+      joinVerification: 'external_approval',
+      publicAddress: 'team-room',
+      revision: 1,
+      members: [
+        { botId: 'u-self', actorId: 'u-self', actorKind: 'human', role: 'owner', isSelf: true, name: '我', avatar: '', avatarColor: '', status: 'active' },
+        { botId: 'u-guest', actorId: 'u-guest', actorKind: 'human', role: 'member', external: true, name: 'Leo', avatar: '', avatarColor: '', status: 'active' },
+      ],
+    });
+    h.management = { group: orgGroup, editable: true, loading: false, reason: 'editable', act, refresh: vi.fn() };
+    await render(orgGroup, 'ready', undefined, '');
+    await click('botGroup.settingsButton');
+    await click('botGroup.settings.manage');
+
+    h.confirm.mockResolvedValueOnce(false);
+    await click('botGroup.settings.joinScope.action.org_only');
+    expect(h.confirm).toHaveBeenCalledWith({
+      title: 'groupChat.groupSettings.joinScopeOrgOnlyConfirmTitle',
+      message: 'groupChat.groupSettings.joinScopeOrgOnlyExistingExternal(count=1)\n\ngroupChat.groupSettings.joinScopeOrgOnlyDisablePublicAddress',
+      cancelLabel: 'devices.common.cancel',
+      confirmLabel: 'groupChat.groupSettings.joinScopeOrgOnlyConfirm',
+    });
+    expect(act).not.toHaveBeenCalled();
+
+    await click('botGroup.settings.joinScope.action.org_only');
+    expect(act).toHaveBeenCalledWith('update', {
+      joinScope: 'org_only', joinVerification: 'open', disablePublicAddress: true,
+    });
   });
 
   it('renders legacy boundary divider, locked topic read-only unlock bar, and slowmode controls on Mobile', async () => {

@@ -804,6 +804,7 @@
     "joinScopeOrgOnly": "唯本組織成員",
     "orgPolicyLockedHint": "為組織章程所定，僅可查閱。",
     "joinScopeOrgOnlyConfirmTitle": "改限唯本組織成員可入乎？",
+    "joinScopeOrgOnlyConfirm": "善",
     "joinScopeOrgOnlyExistingExternal": "群內現有外賓 {{count}} 人。改後僅止新外賓入群，舊員不予移出。",
     "joinScopeOrgOnlyDisablePublicAddress": "改限本組織後，本群公開之鏈亦將同步撤止。",
     "joinVerification": "入群之法",

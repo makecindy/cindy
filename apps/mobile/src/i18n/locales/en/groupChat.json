@@ -804,6 +804,7 @@
     "joinScopeOrgOnly": "Organization members only",
     "orgPolicyLockedHint": "Controlled by your organization policy.",
     "joinScopeOrgOnlyConfirmTitle": "Limit new joins to organization members?",
+    "joinScopeOrgOnlyConfirm": "Continue",
     "joinScopeOrgOnlyExistingExternal": "There are currently {{count}} external members in this group. Switching will only block new external accounts from joining; existing members will not be removed.",
     "joinScopeOrgOnlyDisablePublicAddress": "The public group link will be disabled when switching to organization-only access.",
     "joinVerification": "Join verification",

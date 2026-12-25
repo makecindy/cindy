@@ -804,6 +804,7 @@
     "joinScopeOrgOnly": "組織メンバーのみ",
     "orgPolicyLockedHint": "組織ポリシーによって管理されています。",
     "joinScopeOrgOnlyConfirmTitle": "新規参加を組織メンバーのみに制限しますか？",
+    "joinScopeOrgOnlyConfirm": "続行",
     "joinScopeOrgOnlyExistingExternal": "現在 {{count}} 名の外部メンバーが参加しています。切り替えても既存メンバーは削除されず、新規の外部アカウントのみブロックされます。",
     "joinScopeOrgOnlyDisablePublicAddress": "組織メンバー限定に切り替えると、公開グループリンクは無効になります。",
     "joinVerification": "参加方法",

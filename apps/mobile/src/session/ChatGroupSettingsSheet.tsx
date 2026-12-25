@@ -646,7 +646,7 @@ function ManagePage({ k, group, owner, writable, online, busy, direct, settings,
             title: k('joinScopeOrgOnlyConfirmTitle'),
             message,
             cancelLabel: t('devices.common.cancel'),
-            confirmLabel: k('confirm'),
+            confirmLabel: k('joinScopeOrgOnlyConfirm'),
           })) return;
           await settings('update', {
             joinScope: nextScope,

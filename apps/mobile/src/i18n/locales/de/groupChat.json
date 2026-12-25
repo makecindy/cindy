@@ -804,6 +804,7 @@
     "joinScopeOrgOnly": "Nur Organisationsmitglieder",
     "orgPolicyLockedHint": "Durch Ihre Organisationsrichtlinie vorgegeben.",
     "joinScopeOrgOnlyConfirmTitle": "Neue Beitritte auf Organisationsmitglieder beschränken?",
+    "joinScopeOrgOnlyConfirm": "Weiter",
     "joinScopeOrgOnlyExistingExternal": "Derzeit sind {{count}} externe Mitglieder in dieser Gruppe. Es werden nur neue externe Konten blockiert; bestehende Mitglieder bleiben erhalten.",
     "joinScopeOrgOnlyDisablePublicAddress": "Der öffentliche Gruppenlink wird bei dieser Umstellung deaktiviert.",
     "joinVerification": "Beitrittsprüfung",

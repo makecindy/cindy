@@ -804,6 +804,7 @@
     "joinScopeOrgOnly": "仅本组织成员",
     "orgPolicyLockedHint": "受组织策略限制，仅可查看。",
     "joinScopeOrgOnlyConfirmTitle": "切换为仅本组织成员可加入？",
+    "joinScopeOrgOnlyConfirm": "继续",
     "joinScopeOrgOnlyExistingExternal": "当前群内已有 {{count}} 位外部成员。切换后仅阻止新的外部账号加入，已有成员不会被移出。",
     "joinScopeOrgOnlyDisablePublicAddress": "切换为仅本组织成员后，将同步停用此群的公开群链接。",
     "joinVerification": "入群方式",

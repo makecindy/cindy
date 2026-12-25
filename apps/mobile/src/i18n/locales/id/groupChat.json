@@ -804,6 +804,7 @@
     "joinScopeOrgOnly": "Khusus anggota organisasi",
     "orgPolicyLockedHint": "Dikendalikan oleh kebijakan organisasi Anda.",
     "joinScopeOrgOnlyConfirmTitle": "Batasi anggota baru hanya untuk organisasi?",
+    "joinScopeOrgOnlyConfirm": "Lanjutkan",
     "joinScopeOrgOnlyExistingExternal": "Saat ini ada {{count}} anggota eksternal di grup ini. Perubahan hanya memblokir akun eksternal baru; anggota yang ada tidak akan dikeluarkan.",
     "joinScopeOrgOnlyDisablePublicAddress": "Tautan publik grup akan dinonaktifkan saat beralih ke khusus organisasi.",
     "joinVerification": "Verifikasi bergabung",

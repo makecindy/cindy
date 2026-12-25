@@ -15492,7 +15492,7 @@
           "soleOwnerHint": "Tinggal kamu seorang di grup. Grup bisa diarsipkan untuk menyimpan riwayat dan dipulihkan nanti.",
           "archive": "Arsipkan grup",
           "archiveHint": "Pengarsipan menonaktifkan grup ini untuk semua anggota, menghentikan pesan baru dan kerja Rekan. Riwayat tetap disimpan; cari grup ini untuk melihat riwayat atau membatalkan pengarsipan.",
-          "confirm": "Izinkan alat",
+          "confirm": "Lanjutkan",
           "lastOwner": "Alihkan dulu kepemilikan grup ke anggota lain sebelum keluar atau mengeluarkan pemilik grup saat ini.",
           "conflict": "Pengaturan grup sudah diperbarui anggota lain. Muat ulang lalu coba lagi.",
           "unarchive": "Batalkan pengarsipan",
