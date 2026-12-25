@@ -397,6 +397,7 @@ import { watchQueuedSteer } from './lib/queuedSteerFeedback';
 import {
   buildCreateOptsForCurrentSession,
   builtinAgentSwitchIntent,
+  createRecoveredRemoteOptimisticFailureHandler,
   pluginEngineAgentSwitchIntent,
   remoteErrorMessageForBanner,
   makerChatStore,
@@ -6366,6 +6367,20 @@ function CCAgentSessionContent({
         const rejectTeamLeadInput = newTaskTeam
           ? orcaTeamEnableRuns.captureLeadInputRejection(sessionId)
           : undefined;
+        const onRemoteFirstMessageFailure = remoteDeviceId
+          ? createRecoveredRemoteOptimisticFailureHandler(
+              sessionId,
+              pending.text,
+              pending.files,
+              () => {
+                remoteProjectsStore.clearPendingTitlePreview(sessionId);
+                remoteProjectsStore.clearPendingFirstSend(sessionId);
+              },
+              pending.builtInSkillIntent
+                ? { builtInSkillIntent: pending.builtInSkillIntent }
+                : undefined,
+            )
+          : undefined;
         const delivered = await deliverRecoverableHandoff(sessionId, () =>
           sendMessage(
             pendingText,
@@ -6375,7 +6390,7 @@ function CCAgentSessionContent({
             workingDir,
             pending.files,
             pending.mentions,
-            (acceptTeamLeadInput && remoteDeviceId) || rejectTeamLeadInput || firstMessageIdentity || pending.vendorOptions ||
+            (acceptTeamLeadInput && remoteDeviceId) || rejectTeamLeadInput || onRemoteFirstMessageFailure || firstMessageIdentity || pending.vendorOptions ||
               pending.quotesEncoded ||
               pending.voiceDictation ||
               pendingAgentReferences?.length ||
@@ -6385,6 +6400,7 @@ function CCAgentSessionContent({
                   ...(acceptTeamLeadInput && remoteDeviceId ? { onRemoteAccepted: acceptTeamLeadInput } : {}),
                   ...(rejectTeamLeadInput && localTeamHandoff ? { onLocalInputRejected: rejectTeamLeadInput } : {}),
                   ...(rejectTeamLeadInput && remoteDeviceId ? { onRemoteInputRejected: rejectTeamLeadInput } : {}),
+                  ...(onRemoteFirstMessageFailure ? { onRemoteOptimisticFailure: onRemoteFirstMessageFailure } : {}),
                   ...(firstMessageIdentity ? { firstMessageIdentity } : {}),
                   ...(pending.vendorOptions ? { vendorOptions: pending.vendorOptions } : {}),
                   ...(pending.quotesEncoded ? { quotesEncoded: true } : {}),
@@ -6412,7 +6428,19 @@ function CCAgentSessionContent({
             toast.error(t('newChat.collaboration.assignmentFailed'));
           });
         } else {
-          await restoreBuiltInHandoff();
+          if (pending.builtInSkillIntent) {
+            await restoreBuiltInHandoff();
+          } else if (
+            !localTeamHandoff &&
+            (pending.text.trim().length > 0 || (pending.files?.length ?? 0) > 0)
+          ) {
+            restoreRemoteOptimisticDraft(sessionId, {
+              clientId: `pending-handoff:${pending.createdAt}`,
+              text: pending.text.trim().length > 0 ? plainTextToTiptapDoc(pending.text) : null,
+              attachments: pending.files ?? [],
+              browserComments: [],
+            });
+          }
           if (deferredUiAssignment) toast.error(t('newChat.collaboration.assignmentFailed'));
         }
       } catch (err) {

@@ -317,6 +317,153 @@ describe('materializeAnnotatedAttachmentsForSend', () => {
     expect(result.cacheUrlShared).toBeUndefined();
     expect(result.annotated).toBeUndefined();
   });
+
+  it('aborts instead of falling back when a cropped attachment fails to read, decode, encode, or has invalid bounds', async () => {
+    const croppedMarks = [
+      { kind: 'rect' as const, points: [{ x: 0.4, y: 0.4 }, { x: 0.5, y: 0.6 }] },
+      { kind: 'crop' as const, points: [{ x: 0.3, y: 0.2 }, { x: 0.7, y: 0.8 }] },
+    ];
+    const onFallback = vi.fn();
+
+    api.readCachedImageAsBase64.mockRejectedValueOnce(new Error('read failed'));
+    await expect(
+      materializeAnnotatedAttachmentsForSend([imageFile({ annotationStrokes: croppedMarks })], 's1', {
+        burnFailure: 'fallback',
+        onFallback,
+      }),
+    ).rejects.toBeInstanceOf(AnnotationBurnInError);
+    expect(onFallback).not.toHaveBeenCalled();
+    expect(api.cacheImageFromBuffer).not.toHaveBeenCalled();
+
+    Object.defineProperty(HTMLImageElement.prototype, 'decode', {
+      configurable: true,
+      value: () => Promise.reject(new Error('decode failed')),
+    });
+    await expect(
+      materializeAnnotatedAttachmentsForSend([imageFile({ annotationStrokes: croppedMarks })], 's1', { onFallback }),
+    ).rejects.toBeInstanceOf(AnnotationBurnInError);
+    Object.defineProperty(HTMLImageElement.prototype, 'decode', {
+      configurable: true,
+      value: () => Promise.resolve(),
+    });
+
+    vi.spyOn(HTMLImageElement.prototype, 'naturalWidth', 'get').mockReturnValue(2000);
+    vi.spyOn(HTMLImageElement.prototype, 'naturalHeight', 'get').mockReturnValue(1000);
+    vi.mocked(HTMLCanvasElement.prototype.getContext).mockImplementation(
+      () => ({ drawImage: vi.fn(), translate: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(), stroke: vi.fn(), fill: vi.fn() }) as never,
+    );
+    vi.stubGlobal('Path2D', class {});
+    try {
+      vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValueOnce(null);
+      await expect(
+        materializeAnnotatedAttachmentsForSend([imageFile({ annotationStrokes: croppedMarks })], 's1', { onFallback }),
+      ).rejects.toMatchObject({ name: 'AnnotationBurnInError', cause: expect.objectContaining({ message: 'canvas unavailable' }) });
+
+      vi.mocked(HTMLCanvasElement.prototype.toBlob).mockImplementationOnce((callback: BlobCallback) => callback(null));
+      await expect(
+        materializeAnnotatedAttachmentsForSend([imageFile({ annotationStrokes: croppedMarks })], 's1', { onFallback }),
+      ).rejects.toMatchObject({ name: 'AnnotationBurnInError', cause: expect.objectContaining({ message: 'encode failed' }) });
+
+      const zeroAreaCrop = [
+        { kind: 'rect' as const, points: [{ x: 0.4, y: 0.4 }, { x: 0.5, y: 0.6 }] },
+        { kind: 'crop' as const, points: [{ x: 0.5, y: 0.5 }, { x: 0.5, y: 0.5 }] },
+      ];
+      await expect(
+        materializeAnnotatedAttachmentsForSend([imageFile({ annotationStrokes: zeroAreaCrop })], 's1', { onFallback }),
+      ).rejects.toMatchObject({ name: 'AnnotationBurnInError', cause: expect.objectContaining({ message: 'invalid crop area' }) });
+
+      const orphanCrop = [
+        { kind: 'crop' as const, points: [{ x: 0.3, y: 0.2 }, { x: 0.7, y: 0.8 }] },
+      ];
+      await expect(
+        materializeAnnotatedAttachmentsForSend([imageFile({ annotationStrokes: orphanCrop })], 's1', { onFallback }),
+      ).rejects.toMatchObject({ name: 'AnnotationBurnInError', cause: expect.objectContaining({ message: 'invalid crop area' }) });
+
+      vi.spyOn(HTMLImageElement.prototype, 'naturalWidth', 'get').mockReturnValue(0);
+      vi.spyOn(HTMLImageElement.prototype, 'naturalHeight', 'get').mockReturnValue(0);
+      await expect(
+        materializeAnnotatedAttachmentsForSend([imageFile({ annotationStrokes: croppedMarks })], 's1', { onFallback }),
+      ).rejects.toMatchObject({ name: 'AnnotationBurnInError', cause: expect.objectContaining({ message: 'invalid image dimensions' }) });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(onFallback).not.toHaveBeenCalled();
+  });
+
+  it('aborts when a cropped mark has zero area at fractional pixel coordinates', async () => {
+    vi.spyOn(HTMLImageElement.prototype, 'naturalWidth', 'get').mockReturnValue(1001);
+    vi.spyOn(HTMLImageElement.prototype, 'naturalHeight', 'get').mockReturnValue(1001);
+    const degenerateCrop = [
+      { kind: 'rect' as const, points: [{ x: 0.4, y: 0.4 }, { x: 0.5, y: 0.6 }] },
+      { kind: 'crop' as const, points: [{ x: 0.5, y: 0.5 }, { x: 0.5, y: 0.5 }] },
+    ];
+    await expect(
+      materializeAnnotatedAttachmentsForSend(
+        [imageFile({ annotationStrokes: degenerateCrop })],
+        's1',
+      ),
+    ).rejects.toBeInstanceOf(AnnotationBurnInError);
+
+    vi.spyOn(HTMLImageElement.prototype, 'naturalWidth', 'get').mockReturnValue(1);
+    vi.spyOn(HTMLImageElement.prototype, 'naturalHeight', 'get').mockReturnValue(1);
+    await expect(
+      materializeAnnotatedAttachmentsForSend(
+        [imageFile({ annotationStrokes: degenerateCrop })],
+        's1',
+      ),
+    ).rejects.toBeInstanceOf(AnnotationBurnInError);
+  });
+
+  it('aborts when an attachment needing burn-in has no readable url or base64 source', async () => {
+    const croppedMarks = [
+      { kind: 'rect' as const, points: [{ x: 0.4, y: 0.4 }, { x: 0.5, y: 0.6 }] },
+      { kind: 'crop' as const, points: [{ x: 0.3, y: 0.2 }, { x: 0.7, y: 0.8 }] },
+    ];
+    const pathOnlyCropped = imageFile({ url: undefined, base64: undefined, annotationStrokes: croppedMarks });
+    await expect(
+      materializeAnnotatedAttachmentsForSend([pathOnlyCropped], 's1'),
+    ).rejects.toBeInstanceOf(AnnotationBurnInError);
+
+    const pathOnlyUncropped = imageFile({ url: undefined, base64: undefined, annotationStrokes: strokes });
+    await expect(
+      materializeAnnotatedAttachmentsForSend([pathOnlyUncropped], 's1', { burnFailure: 'abort' }),
+    ).rejects.toBeInstanceOf(AnnotationBurnInError);
+  });
+
+  it('cleans up sibling cached files when persisting a cropped attachment fails in fallback mode', async () => {
+    vi.spyOn(HTMLImageElement.prototype, 'naturalWidth', 'get').mockReturnValue(2000);
+    vi.spyOn(HTMLImageElement.prototype, 'naturalHeight', 'get').mockReturnValue(1000);
+    vi.mocked(HTMLCanvasElement.prototype.getContext).mockImplementation(
+      () => ({ drawImage: vi.fn(), translate: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(), stroke: vi.fn(), fill: vi.fn() }) as never,
+    );
+    vi.stubGlobal('Path2D', class {});
+    const croppedMarks = [
+      { kind: 'rect' as const, points: [{ x: 0.4, y: 0.4 }, { x: 0.5, y: 0.6 }] },
+      { kind: 'crop' as const, points: [{ x: 0.3, y: 0.2 }, { x: 0.7, y: 0.8 }] },
+    ];
+    const onFallback = vi.fn();
+    api.cacheImageFromBuffer
+      .mockResolvedValueOnce({ url: 'cindy-media://blobs/burned-sibling.png', filename: 'a.png' })
+      .mockRejectedValueOnce(new Error('disk full'));
+    try {
+      await expect(
+        materializeAnnotatedAttachmentsForSend(
+          [
+            imageFile({ id: 'a', annotationStrokes: strokes }),
+            imageFile({ id: 'b', annotationStrokes: croppedMarks }),
+          ],
+          's1',
+          { burnFailure: 'fallback', onFallback },
+        ),
+      ).rejects.toBeInstanceOf(AnnotationBurnInError);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(api.cleanupCachedImages).toHaveBeenCalledWith(['cindy-media://blobs/burned-sibling.png']);
+      expect(onFallback).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe('annotatedFileName', () => {

@@ -449,12 +449,29 @@ export function cropBox(
   size: ImageSize,
 ): AnnotationBox | null {
   const crop = annotationCropMark(marks);
-  if (!crop || annotationInkMarks(marks).length === 0) return null;
-  const box = pointsBox(crop.points.map((point) => toPixel(point, size)));
-  const x = Math.max(0, Math.floor(box.x));
-  const y = Math.max(0, Math.floor(box.y));
-  const width = Math.min(size.width, Math.ceil(box.x + box.width)) - x;
-  const height = Math.min(size.height, Math.ceil(box.y + box.height)) - y;
+  if (!crop || crop.points.length < 2 || annotationInkMarks(marks).length === 0) return null;
+  if (size.width < 1 || size.height < 1) return null;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const point of crop.points) {
+    if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return null;
+    minX = Math.min(minX, point.x * size.width);
+    minY = Math.min(minY, point.y * size.height);
+    maxX = Math.max(maxX, point.x * size.width);
+    maxY = Math.max(maxY, point.y * size.height);
+  }
+  if (
+    Math.min(size.width, maxX) <= Math.max(0, minX) ||
+    Math.min(size.height, maxY) <= Math.max(0, minY)
+  ) {
+    return null;
+  }
+  const x = Math.max(0, Math.floor(minX));
+  const y = Math.max(0, Math.floor(minY));
+  const width = Math.min(size.width, Math.ceil(maxX)) - x;
+  const height = Math.min(size.height, Math.ceil(maxY)) - y;
   if (width < 1 || height < 1 || (width >= size.width && height >= size.height)) return null;
   return { x, y, width, height };
 }
