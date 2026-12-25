@@ -566,7 +566,7 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
       }
     }
     return readPluginHarnessUsage(key, undefined, {
-      reportWorkerFailure: isRemote,
+      reportWorkerFailure: true,
       ...(isRemote && !forceRefresh ? { staleWhileRevalidate: true } : {}),
       ...(forceRefresh ? { force: true } : {}),
     });

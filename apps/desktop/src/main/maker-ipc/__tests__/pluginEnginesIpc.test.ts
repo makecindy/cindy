@@ -796,7 +796,7 @@ describe('plugin engines with accounts', () => {
     deviceLink = false;
     await usage({}, KEY);
     expect(readUsageSpy).toHaveBeenLastCalledWith(KEY, undefined, {
-      reportWorkerFailure: false,
+      reportWorkerFailure: true,
     });
     readUsageSpy.mockRestore();
   });

@@ -164,7 +164,7 @@ interface RuntimeState {
   status: Map<string, StatusSnapshot>;
   modelCatalogs: Map<string, { key?: string; pending?: CachedPluginEngineModel[] }>;
   statusFlights: Map<string, Promise<StatusSnapshot>>;
-  usage: Map<string, { usage: GhostHarnessUsage | null; at: number; timedOut?: boolean }>;
+  usage: Map<string, { usage: GhostHarnessUsage | null; at: number; timedOut?: boolean; failed?: boolean }>;
   usageFlights: Map<string, {
     complete: Promise<GhostHarnessUsage | null>;
     firstReading: Promise<GhostHarnessUsage | null>;
@@ -875,7 +875,7 @@ async function readUsage(
     }
     const readAt = Date.now();
     const previousUsage = state.usage.get(key)?.usage ?? null;
-    state.usage.set(key, { usage, at: failed ? cached?.at ?? 0 : readAt, timedOut });
+    state.usage.set(key, { usage, at: failed ? cached?.at ?? 0 : readAt, timedOut, failed });
     if (!failed) {
       void writePersistedUsageSnapshot(persistKey, usage, {
         isCurrent: () => runtime === state && state.owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending(),
@@ -1899,6 +1899,9 @@ export async function readPluginEngineTaskUsage(
   }
   const usage = await readUsage(state, ref, binding.accountId, options.forceRefresh === true, false, treatAsActive);
   assertOwner(state);
+  if (options.fallbackToOriginal !== true && state.usage.get(keyForAccount)?.failed) {
+    throw new Error('Plugin usage worker unavailable');
+  }
   return usage;
 }
 
