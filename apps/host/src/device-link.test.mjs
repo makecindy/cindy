@@ -4537,7 +4537,12 @@ test('Host device-link pushes session activity, turn-ended patches, and serves h
 
   await waitFor(() => !attached.at(-1).some(item => item.sessionId === 'task-1' && item.attention));
 
-  hub.publish({ sessionId: 'task-1', event: { type: 'status', data: { isRunning: true } } });
+  hub.publish({ sessionId: 'task-1', event: { type: 'status', data: { isRunning: true },
+    turnOrigin: { kind: 'scheduler', scheduleId: 'watch', runId: 'run-1' } } });
+  const activeRun = await c2.invoke('host', { channel: 'maker:list-active', args: [{ summary: true, snapshotVersion: 2 }] });
+  const runRow = activeRun.result.sessions.find(s => s.sessionId === 'task-1');
+  assert.equal(runRow?.activityPhase, 'running');
+  assert.ok(runRow?.activityAutoRunStartedAtMs > 0);
   hub.publish({ sessionId: 'task-1', event: { type: 'done', data: {} } });
   await waitFor(() => attached.at(-1)?.some(item => item.sessionId === 'task-1' && item.attention));
   const clearResponse = await fetch(`http://127.0.0.1:${server.address().port}/api/notifications/clear-session-attention`, {

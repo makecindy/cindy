@@ -12981,10 +12981,10 @@
       "sessionValueLabel": "Session value {{cost}}",
       "planCreditsLine": "{{plan}} · {{credits}} credits remaining",
       "planLine": "Plan {{plan}}",
-      "creditsLine": "{{credits}} credits remaining",
-      "balanceAvailable": "Balance available",
-      "balanceDepleted": "Balance depleted",
-      "balanceUnlimited": "Balance Unlimited",
+      "creditsLine": "{{credits}} extra credits left",
+      "balanceAvailable": "Extra credits available",
+      "balanceDepleted": "No extra credits available",
+      "balanceUnlimited": "Unlimited extra credits",
       "resetCreditsAvailableLine": "Available resets: {{count}}",
       "resetCreditEarliestExpiryLine": "Earliest expiry: {{at}}",
       "windowLine": "{{label}} {{remaining}} left ({{used}} used)",
@@ -22062,6 +22062,7 @@
         "openInFinder": "Open in Finder",
         "openInExplorer": "Open in File Explorer",
         "openInFileManager": "Open in file manager",
+        "showHiddenProject": "Show this project in the sidebar again?",
         "newInDirectory": "New session in this directory",
         "copyDeepLink": "Copy Project Link",
         "search": "Search sessions"
@@ -29448,7 +29449,8 @@
     "saveFailed": "Settings were not saved. Try again.",
     "archivedNotice": "Automatically archived idle sessions: {{count}}",
     "undo": "Undo",
-    "undoFailed": "Could not undo. Restore the sessions from Archived."
+    "undoFailed": "Could not undo. Restore the sessions from Archived.",
+    "undoPartial": "Restored {{restored}} of {{total}} sessions. Check Archived for the rest."
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",

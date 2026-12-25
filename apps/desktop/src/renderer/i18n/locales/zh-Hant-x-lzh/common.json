@@ -12918,10 +12918,10 @@
       "sessionValueLabel": "此差事價值 {{cost}}",
       "planCreditsLine": "{{plan}} · 餘 {{credits}} credits",
       "planLine": "所訂 {{plan}}",
-      "creditsLine": "餘 {{credits}} credits",
-      "balanceAvailable": "餘資可用",
-      "balanceDepleted": "餘資已罄",
-      "balanceUnlimited": "餘資無限",
+      "creditsLine": "額外 credits 餘 {{credits}}",
+      "balanceAvailable": "額外 credits 可用",
+      "balanceDepleted": "無可用之額外 credits",
+      "balanceUnlimited": "額外 credits 無上限",
       "resetCreditsAvailableLine": "可復初：{{count}} 次",
       "resetCreditEarliestExpiryLine": "最先逾期：{{at}}",
       "windowLine": "{{label}} 餘 {{remaining}} (已用 {{used}})",
@@ -21947,6 +21947,7 @@
         "openInFinder": "於 Finder 中啟之",
         "openInExplorer": "於檔案總管中啟之",
         "openInFileManager": "於卷管理器中啟之",
+        "showHiddenProject": "復顯此專案於側欄乎？",
         "newInDirectory": "於此目錄新開差事",
         "copyDeepLink": "錄案之連結",
         "search": "尋差事"
@@ -29273,7 +29274,8 @@
     "saveFailed": "規制未存，請重行之。",
     "archivedNotice": "已自動封存 {{count}} 件閒置差事",
     "undo": "復原",
-    "undoFailed": "未能復原，請於已封存差事中恢復。"
+    "undoFailed": "未能復原，請於已封存差事中恢復。",
+    "undoPartial": "僅復原 {{restored}} / {{total}} 件差事，餘者請於已封存差事中查看。"
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",

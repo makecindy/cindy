@@ -13090,10 +13090,10 @@
       "sessionValueLabel": "Valor da tarefa {{cost}}",
       "planCreditsLine": "{{plan}} · {{credits}} créditos restantes",
       "planLine": "Plano {{plan}}",
-      "creditsLine": "{{credits}} créditos restantes",
-      "balanceAvailable": "Saldo disponível",
-      "balanceDepleted": "Saldo esgotado",
-      "balanceUnlimited": "Saldo ilimitado",
+      "creditsLine": "{{credits}} créditos adicionais restantes",
+      "balanceAvailable": "Créditos adicionais disponíveis",
+      "balanceDepleted": "Sem créditos adicionais disponíveis",
+      "balanceUnlimited": "Créditos adicionais ilimitados",
       "resetCreditsAvailableLine": "Reposições disponíveis: {{count}}",
       "resetCreditEarliestExpiryLine": "Primeira expiração: {{at}}",
       "windowLine": "{{label}} {{remaining}} restantes ({{used}} utilizados)",
@@ -22303,6 +22303,7 @@
         "openInFinder": "Abrir no Finder",
         "openInExplorer": "Abrir no Explorador de Ficheiros",
         "openInFileManager": "Abrir no gestor de ficheiros",
+        "showHiddenProject": "Voltar a mostrar este projeto na barra lateral?",
         "newInDirectory": "Nova tarefa neste diretório",
         "copyDeepLink": "Copiar ligação do projeto",
         "search": "Pesquisar tarefas"
@@ -29805,7 +29806,8 @@
     "saveFailed": "As definições não foram guardadas. Tente novamente.",
     "archivedNotice": "Tarefas inativas arquivadas automaticamente: {{count}}",
     "undo": "Anular",
-    "undoFailed": "Não foi possível anular. Restaure as tarefas a partir do arquivo."
+    "undoFailed": "Não foi possível anular. Restaure as tarefas a partir do arquivo.",
+    "undoPartial": "{{restored}} de {{total}} tarefas restauradas. Consulte o restante no arquivo."
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",
