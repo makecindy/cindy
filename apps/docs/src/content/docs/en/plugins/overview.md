@@ -26,6 +26,8 @@ If the capability does not appear, check the extension type, current project, en
 
 On the computer that runs the tools, open **Settings → External tools**. Add or edit an HTTP or SSE service. Leave the token and headers blank and choose **Save and sign in with OAuth**. Complete authorization in your browser. The service must advertise OAuth resource metadata and support dynamic client registration. If access is revoked, repeat these steps.
 
+When Codex or Claude Code reports that a service you connected needs you to sign in, a notice appears in the desktop sidebar and in the affected session on your phone. Choose **Sign in**, then finish in the browser on the computer that runs the session. If the notice asks you to start a new session, start one to use the service.
+
 ## Import email addresses for an organization plugin
 
 When publishing a plugin on desktop or editing **Visibility** in a published plugin’s details, choose **Specific departments and members**. If you already have a selection, click **Add**. Choose **Import emails** and paste the addresses or select a CSV or XLSX file up to 1 MB. Only the first worksheet is read. If the file has multiple columns, name the target column **Email**.
