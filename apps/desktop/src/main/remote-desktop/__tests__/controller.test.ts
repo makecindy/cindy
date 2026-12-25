@@ -4707,52 +4707,58 @@ describe('multi-display concurrent leases', () => {
     },
   );
 
-  it('keeps the local privacy exit protection when remote lock fails first', async () => {
-    const h = harness();
-    let rejectRemote!: (error: Error) => void;
-    let entered!: () => void;
-    const enteredPromise = new Promise<void>((resolve) => { entered = resolve; });
-    const lockCalls: string[] = [];
-    h.deps.capabilities = vi.fn(async () => ({
-      version: 1 as const,
-      enabled: true,
-      canControl: true,
-      platform: 'win32' as const,
-      lockOnExit: true,
-      privacyScreen: true,
-      privacyScreenOnStart: true,
-      displays: [{ id: '1', name: 'Main', width: 1920, height: 1080 }],
-    }));
-    h.deps.privacyScreen = vi.fn(async () => {});
-    h.deps.stopPrivacyScreen = vi.fn(() => lockCalls.push('stopPrivacyScreen'));
-    h.deps.coverLockFailure = vi.fn(async () => { lockCalls.push('coverLockFailure'); });
-    h.deps.lockScreen = vi.fn(async () => {
-      if (lockCalls.length === 0) {
-        lockCalls.push('remoteLock');
-        entered();
-        return new Promise<void>((_resolve, reject) => { rejectRemote = reject; });
-      }
-      lockCalls.push('localLock');
-      throw new Error('DESKTOP_LOCK_UNAVAILABLE');
-    });
-    const { lease } = await h.controller.request('phone', {
-      op: 'start', displayId: '1', control: true, lockOnExit: true, privacyScreenOnStart: true,
-    }) as RemoteDesktopLease;
-    await h.controller.request('phone', { op: 'privacyScreen', lease, enabled: true });
+  it.each(['win32', 'darwin'] as const)(
+    'keeps the local privacy exit protection when remote lock fails first on %s',
+    async (platform) => {
+      const h = harness();
+      let rejectRemote!: (error: Error) => void;
+      let entered!: () => void;
+      const enteredPromise = new Promise<void>((resolve) => { entered = resolve; });
+      const lockCalls: string[] = [];
+      h.deps.capabilities = vi.fn(async () => ({
+        version: 1 as const,
+        enabled: true,
+        canControl: true,
+        platform,
+        lockOnExit: true,
+        privacyScreen: true,
+        privacyScreenOnStart: true,
+        displays: [{ id: '1', name: 'Main', width: 1920, height: 1080 }],
+      }));
+      h.deps.privacyScreen = vi.fn(async () => {});
+      h.deps.stopPrivacyScreen = vi.fn(() => lockCalls.push('stopPrivacyScreen'));
+      h.deps.coverLockFailure = vi.fn(async () => { lockCalls.push('coverLockFailure'); });
+      h.deps.lockScreen = vi.fn(async () => {
+        if (lockCalls.length === 0) {
+          lockCalls.push('remoteLock');
+          entered();
+          return new Promise<void>((_resolve, reject) => { rejectRemote = reject; });
+        }
+        lockCalls.push('localLock');
+        throw new Error('DESKTOP_LOCK_UNAVAILABLE');
+      });
+      const { lease } = await h.controller.request('phone', {
+        op: 'start', displayId: '1', control: true, lockOnExit: true,
+        ...(platform === 'win32' ? { privacyScreenOnStart: true } : {}),
+      }) as RemoteDesktopLease;
+      await h.controller.request('phone', { op: 'privacyScreen', lease, enabled: true });
 
-    const forceStop = h.controller.request('admin-peer', { op: 'forceStop', lockScreen: true });
-    await enteredPromise;
-    const localExit = h.controller.stopPrivacyByUser();
-    rejectRemote(new Error('DESKTOP_LOCK_UNAVAILABLE'));
-    await expect(forceStop).rejects.toThrow('DESKTOP_LOCK_UNAVAILABLE');
-    await localExit;
-    expect(lockCalls.indexOf('coverLockFailure')).toBeGreaterThanOrEqual(0);
-    expect(lockCalls.indexOf('coverLockFailure')).toBeLessThan(lockCalls.indexOf('stopPrivacyScreen'));
-    expect(h.controller.activeLeases).toEqual([]);
-    await expect(
-      h.controller.request('phone', { op: 'start', displayId: '1', resume: true }),
-    ).rejects.toThrow('DESKTOP_STOPPED');
-  });
+      const forceStop = h.controller.request('admin-peer', { op: 'forceStop', lockScreen: true });
+      await enteredPromise;
+      const normalStop = h.controller.request('phone', { op: 'stop', lease });
+      const localExit = h.controller.stopPrivacyByUser();
+      rejectRemote(new Error('DESKTOP_LOCK_UNAVAILABLE'));
+      await expect(forceStop).rejects.toThrow('DESKTOP_LOCK_UNAVAILABLE');
+      await expect(normalStop).resolves.toEqual({ ok: true });
+      await localExit;
+      expect(lockCalls.indexOf('coverLockFailure')).toBeGreaterThanOrEqual(0);
+      expect(lockCalls.indexOf('coverLockFailure')).toBeLessThan(lockCalls.indexOf('stopPrivacyScreen'));
+      expect(h.controller.activeLeases).toEqual([]);
+      await expect(
+        h.controller.request('phone', { op: 'start', displayId: '1', resume: true }),
+      ).rejects.toThrow('DESKTOP_STOPPED');
+    },
+  );
 
   it('blocks start during standalone lockScreen, aborts standalone lock on revocation, and cancels in-flight start on forceStop', async () => {
     const h = harness();

@@ -893,6 +893,9 @@ export class RemoteDesktopController {
         .then(() => {
           this.deferredLeaseStops.delete(active.lease);
           if (!this.hasActiveLease(active)) return;
+          const deferredStop = this.deferredStopPromise;
+          if (!deferredStop || !this.deferredStopPeer || this.deferredStopPeer === active.peer)
+            return deferredStop ?? this.stopLease(active, lockScreen, reason);
           return this.stopLease(active, lockScreen, reason);
         });
       void deferred.catch((error) => {
@@ -1018,7 +1021,7 @@ export class RemoteDesktopController {
       if (nextPriority >= currentPriority) {
         this.deferredStopReason = reason;
         this.deferredStopPeer = peer;
-        this.deferredStopLockScreen = lockScreen;
+        this.deferredStopLockScreen = this.deferredStopLockScreen || lockScreen;
       }
       if (FORCED_REVOCATION_REASONS.has(reason) && !this.stoppingControlRevoked) {
         this.stoppingControlRevoked = true;
