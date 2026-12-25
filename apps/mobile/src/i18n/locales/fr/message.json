@@ -237,6 +237,8 @@
     "statusStopped": "Arrêté",
     "statusBackgroundTaskFailed": "Échec de la tâche en arrière-plan",
     "toolUseCount": "{{n}} appels d'outils",
+    "backgroundCommand": "Commande en arrière-plan",
+    "workflow": "Workflow",
     "subagentTaskTitle": "Tâche de sous-Agent",
     "subagentRequestedCount_one": "{{count}} élément demandé",
     "subagentRequestedCount_other": "{{count}} éléments demandés",
