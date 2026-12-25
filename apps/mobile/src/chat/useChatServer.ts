@@ -22,7 +22,7 @@ import { enqueueChatMessage, enqueueChatShare, pendingChatProjection, settleChat
 import { BUILD_AUTH_REGION, getActiveMobileSessionRealm, getMobileEndpointForRealm, loadMobileEndpointsForRealm } from '@/config/env';
 import { createChatInviteShares } from './chatInviteShare';
 import { cacheChatRoster, forgetRemoteResource, hideCachedChatRooms, markRemoteResourceRead, peekCachedChatRoster, type ChatRosterRow, readCachedChatRoster } from '@/device-link/remoteResourceCache';
-import { useRemoteSyncCoordinator, waitForRemoteSync } from '@/device-link/remoteSyncTask';
+import { useRemoteSyncCoordinator } from '@/device-link/remoteSyncTask';
 import type { BotGroupChatState } from '@/session/useBotGroupChat';
 import { createChatOptimisticReadStore, type ChatOptimisticReadSendResult, type ChatOptimisticReadStore } from '@cindy/maker-shared/optimistic-read-state';
 import { chatAccessLost, chatCursor, chatGroupAssistantChanged, chatGroupManager, chatGroupView, chatId, chatThreadMetadata, chatHttpsUrl, chatRateLimitDeadline, chatRetryWaitMs, chatRoomRow, chatReadAt, chatReadSequence, chatLastReplyAt, chatLastReplySequence, createChatServerClient, type ChatAccountIdentity, type ChatActor, type ChatMessage, type ChatRoom, type ChatThreadListOptions, type ChatThreadListPage, type ThreadBackfill, type ChatPage, type ChatRequest, type ChatSnapshot, type ResolveChatServerMedia } from './chatServerClient';
@@ -596,7 +596,6 @@ export function useChatServerRoster(enabled: boolean) {
 const FULL_READ_REUSE_MS = 30_000;
 const METADATA_READS = ['connected', 'reads'];
 const GROUP_RECOVERY_BACKOFF_MS = [2_000, 4_000, 8_000, 15_000, 30_000];
-const GROUP_CONNECTION_INIT_TIMEOUT_MS = 120_000;
 
 function mergeTimelineMessages(
   existing: readonly ChatMessage[] | undefined,
@@ -740,7 +739,6 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
   const accessGeneration = useRef(0);
   const deferredMetadataVersion = useRef(0);
   const freshRead = useRef(false);
-  const connectionRead = useRef<{ identity: string; current: () => boolean; pending: boolean } | null>(null);
   const fullRead = useRef({ identity, at: 0 });
   const recoveryControl = useRef<{ identity: string; schedule: (retryAt?: number) => void; ensureScheduled: (retryAt?: number) => void; clear: () => void; reset: () => void } | null>(null);
   const actorsRead = useRef({ identity, ok: false });
@@ -901,10 +899,6 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
   const request = useRemoteSyncCoordinator(async run => {
     if (!enabled || !api.enabled) return;
     const generation = accessGeneration.current;
-    const connection = run.reasons.includes('connected') && connectionRead.current?.identity === identity && connectionRead.current.pending
-      ? connectionRead.current : null;
-    const current = () => !run.isStale() && valid() && generation === accessGeneration.current && (!connection || connection.current());
-    if (!current()) return;
     const requestNotification = notificationRef.current.key;
     const needsNotificationRefresh = !!requestNotification && notificationRef.current.verifiedKey !== requestNotification;
     if (needsNotificationRefresh) {
@@ -919,8 +913,8 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
     const started = Date.now();
     let stopTrackingPosts: (() => void) | undefined;
     try {
-      await waitForRemoteSync(run.signal, () => api.client.syncListState(run.reasons.some(reason => ['focus', 'visible', 'connected'].includes(reason)), { signal: run.signal }));
-      if (!current()) return;
+      await api.client.syncListState(run.reasons.some(reason => ['focus', 'visible', 'connected'].includes(reason)));
+      if (run.isStale() || !valid() || generation !== accessGeneration.current) return;
       if (api.client.personalList.hidden(groupId)) { loseAccess(); return; }
       const previousEntry = page.current?.identity === identity ? page.current : null;
       const previous = previousEntry?.page ?? null;
@@ -930,7 +924,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       const loadSeq = readingUpdateSeqRef.current;
       const postedDuringRead = new Map<string, string | undefined>();
       stopTrackingPosts = api.subscribePosted((roomId, message) => {
-        if (roomId === groupId && current()) {
+        if (roomId === groupId && !run.isStale() && valid() && generation === accessGeneration.current) {
           postedDuringRead.set(message.id, page.current?.page.historyRevision);
         }
       });
@@ -974,7 +968,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
         };
       };
       const onMessages = (partial: ChatPage) => {
-        if (!current()) return;
+        if (run.isStale() || !valid() || generation !== accessGeneration.current) return;
         api.optimisticReads.reconcileReads(groupId, partial.snapshot.reads);
         const selfId = previousEntry?.self ?? api.knownSelfId();
         if (!selfId) return;
@@ -985,15 +979,15 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       };
       const metadataVersionAtLoad = deferredMetadataVersion.current;
       const shownMessageIds = readingIdsRef.current.ids.size ? [...readingIdsRef.current.ids] : undefined;
-      const [loadedNext, self, actors] = await waitForRemoteSync(run.signal, () => Promise.all([
+      const [loadedNext, self, actors] = await Promise.all([
         api.client.load(groupId, oldest, threadRootId, 0, verified?.page, {
           previous: previous ?? undefined, skipMetadata, onMessages, ...(shownMessageIds ? { shownMessageIds } : {}),
         }),
         api.client.me(),
-        knownActors ?? api.client.actors().then(value => { if (current()) actorsRead.current = { identity, ok: true }; return value; },
-          (): ChatActor[] => { if (current()) actorsRead.current = { identity, ok: false }; return []; }),
-      ]));
-      if (!current()) return;
+        knownActors ?? api.client.actors().then(value => { actorsRead.current = { identity, ok: true }; return value; },
+          (): ChatActor[] => { actorsRead.current = { identity, ok: false }; return []; }),
+      ]);
+      if (run.isStale() || !valid() || generation !== accessGeneration.current) return;
       if (api.client.personalList.hidden(groupId)) { loseAccess(); return; }
       api.optimisticReads.reconcileReads(groupId, loadedNext.snapshot.reads);
       if (api.optimisticReads.hasPending(groupId)) void api.flushOptimisticReads(groupId);
@@ -1031,7 +1025,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
         else recoveryControl.current.schedule(next.metadataRetryAt);
       }
     } catch (error) {
-      if (!current()) return;
+      if (run.isStale() || !valid() || generation !== accessGeneration.current) return;
       if (chatAccessLost(error)) loseAccess();
       else {
         const rawCode = (error as { code?: unknown })?.code ?? (error instanceof Error ? error.message : undefined);
@@ -1055,8 +1049,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
   useFocusEffect(useCallback(() => {
     if (!enabled || !api.enabled || !groupId) return;
     let stop: (() => void) | undefined;
-    let socketState: 'endpoint' | 'connecting' | 'syncing' | 'retrying' | 'subscribed' | 'terminal' = 'endpoint';
-    let connectingSince = 0;
+    let subscribed = false;
     let recovery: ReturnType<typeof setInterval> | undefined;
     let backoffTimer: ReturnType<typeof setTimeout> | undefined;
     let backoffAttempts = 0;
@@ -1117,48 +1110,27 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
       }
     };
     const start = (opened = false) => {
-      stop?.(); socketState = 'endpoint'; clearInterval(recovery); control.reset();
+      stop?.(); subscribed = false; clearInterval(recovery); control.reset();
       if (AppState.currentState !== 'active') return;
       if (opened) void request({ reason: 'changed' }); else reload();
       recovery = setInterval(() => {
         if (api.optimisticReads.hasPending(groupId)) void api.flushOptimisticReads(groupId);
-        if (api.rateLimitRemainingMs() > 0) return;
-        if (socketState === 'endpoint' || socketState === 'terminal'
-          || socketState === 'connecting' && Date.now() - connectingSince >= 30_000) start();
-        else if (!backoffTimer && (socketState === 'connecting' || socketState === 'retrying'
-          || socketState === 'subscribed' && !freshRead.current)) reload();
+        if (!subscribed) start(); else if (!freshRead.current && !backoffTimer) reload();
       }, 30000);
       let cancelled = false;
       let disposeSocket: (() => void) | undefined;
       stop = () => { cancelled = true; disposeSocket?.(); };
-      const current = () => !cancelled && valid() && AppState.currentState === 'active';
       void api.endpoint().then(baseUrl => {
-        if (!current()) return;
-        disposeSocket = subscribeChatServer({ baseUrl, token: api.token, current,
-        socket: url => new WebSocket(url), readyTimeoutMs: GROUP_CONNECTION_INIT_TIMEOUT_MS,
-        connecting: () => { socketState = 'connecting'; connectingSince = Date.now(); },
-        ready: async (actorId, isCurrent) => {
-          if (!isCurrent()) throw new Error('CHAT_READ_FAILED');
-          socketState = 'syncing';
+        if (cancelled || !api.current() || active.current !== identity) return;
+        disposeSocket = subscribeChatServer({ baseUrl, token: api.token, current: () => api.current() && active.current === identity,
+        socket: url => new WebSocket(url), ready: async actorId => {
           const head = api.client.lifecycleCapabilities().supportsListRemoval ? await api.request<{ head: string }>(`/changes?scope=actor:${actorId}&after=0&limit=1`).then(value => chatCursor(value.head)).catch(error => {
             if ((error as { code?: string }).code !== 'RESET_REQUIRED') throw error;
             return '0';
           }) : null;
-          if (!isCurrent()) throw new Error('CHAT_READ_FAILED');
           if (api.optimisticReads.hasPending(groupId)) await api.flushOptimisticReads(groupId);
-          if (!isCurrent()) throw new Error('CHAT_READ_FAILED');
           api.client.invalidateHistory(groupId, true);
-          const previous = connectionRead.current;
-          const replacesAbandonedRead = previous?.identity === identity && previous.pending && !previous.current();
-          const connected = { identity, current: isCurrent, pending: true };
-          connectionRead.current = connected;
-          try {
-            await request({ reason: 'connected', ...(replacesAbandonedRead ? { replaceMessages: true } : {}) });
-          } finally {
-            connected.pending = false;
-            if (connectionRead.current === connected) connectionRead.current = null;
-          }
-          if (!isCurrent()) throw new Error('CHAT_READ_FAILED');
+          await request({ reason: 'connected' });
           const latest = page.current;
           if ((!freshRead.current && !latest?.page.metadataIncomplete) || !latest || latest.identity !== identity) throw new Error('CHAT_READ_FAILED');
           return head === null ? { scope: `conversation:${groupId}`, cursor: latest.page.snapshot.cursor }
@@ -1307,7 +1279,7 @@ export function useChatServerGroup(groupId: string, enabled: boolean, threadRoot
             throw error;
           }
           void request({ reason: 'changed' });
-        }, available: () => { socketState = 'subscribed'; }, unavailable: reason => { socketState = reason; freshRead.current = false; api.client.invalidateHistory(groupId); } });
+        }, available: () => { subscribed = true; }, unavailable: () => { subscribed = false; freshRead.current = false; api.client.invalidateHistory(groupId); } });
       }).catch(() => {});
     };
     start(true);
