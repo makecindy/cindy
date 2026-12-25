@@ -492,4 +492,58 @@ describe('agentSkillListCacheCore', () => {
       }
     }
   });
+
+  it('invalidates when a skill is added to an existing grouped folder, an ACP .pi skill root, or a Codex repository ancestor', async () => {
+    const root = await makeTempDir('cindy-skill-roots-');
+    const homeDir = path.join(root, 'home');
+    const userDataDir = path.join(root, 'userData');
+    const repo = path.join(root, 'repo');
+    const project = path.join(repo, 'packages', 'app');
+    const groupedSkillDir = path.join(homeDir, '.claude', 'skills', 'author', 'existing');
+    const piSkillDir = path.join(project, '.pi', 'skills', 'existing');
+    const codexSkillDir = path.join(repo, '.agents', 'skills', 'existing');
+    await Promise.all([
+      fsp.mkdir(groupedSkillDir, { recursive: true }),
+      fsp.mkdir(piSkillDir, { recursive: true }),
+      fsp.mkdir(codexSkillDir, { recursive: true }),
+      fsp.mkdir(path.join(repo, '.git'), { recursive: true }),
+      fsp.mkdir(userDataDir, { recursive: true }),
+    ]);
+    const groupedSkill = path.join(groupedSkillDir, 'SKILL.md');
+    const piSkill = path.join(piSkillDir, 'SKILL.md');
+    const codexSkill = path.join(codexSkillDir, 'SKILL.md');
+    await Promise.all([
+      fsp.writeFile(groupedSkill, '# grouped', 'utf8'),
+      fsp.writeFile(piSkill, '# pi', 'utf8'),
+      fsp.writeFile(codexSkill, '# codex', 'utf8'),
+    ]);
+    const h = createHarness({ homeDir, userDataDir });
+
+    const loadClaude = vi.fn(async () => ({
+      success: true as const,
+      skills: [{ name: 'existing', path: groupedSkill }],
+    }));
+    await h.cache.getOrLoad(h.request({ kind: 'claude-code', workingDir: project }), h.ports, loadClaude);
+    await fsp.mkdir(path.join(homeDir, '.claude', 'skills', 'author', 'added'), { recursive: true });
+    await h.cache.getOrLoad(h.request({ kind: 'claude-code', workingDir: project }), h.ports, loadClaude);
+    expect(loadClaude).toHaveBeenCalledTimes(2);
+
+    const loadAcp = vi.fn(async () => ({
+      success: true as const,
+      skills: [{ name: 'existing', path: piSkill }],
+    }));
+    await h.cache.getOrLoad(h.request({ kind: 'acp', workingDir: project }), h.ports, loadAcp);
+    await fsp.mkdir(path.join(project, '.pi', 'skills', 'added'), { recursive: true });
+    await h.cache.getOrLoad(h.request({ kind: 'acp', workingDir: project }), h.ports, loadAcp);
+    expect(loadAcp).toHaveBeenCalledTimes(2);
+
+    const loadCodex = vi.fn(async () => ({
+      success: true as const,
+      skills: [{ name: 'existing', path: codexSkill }],
+    }));
+    await h.cache.getOrLoad(h.request({ kind: 'codex', workingDir: project }), h.ports, loadCodex);
+    await fsp.mkdir(path.join(repo, '.agents', 'skills', 'added'), { recursive: true });
+    await h.cache.getOrLoad(h.request({ kind: 'codex', workingDir: project }), h.ports, loadCodex);
+    expect(loadCodex).toHaveBeenCalledTimes(2);
+  });
 });
