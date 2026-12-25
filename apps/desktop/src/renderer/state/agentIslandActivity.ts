@@ -15,6 +15,8 @@ let activityMap: ReadonlyMap<string, AgentIslandSessionActivity> = new Map();
 let actionableActivities: ReadonlyMap<string, AgentIslandSessionActivity> = new Map();
 type TurnInboxPolicy = NonNullable<AgentIslandSessionActivity['turnInboxPolicy']>;
 let inboxPolicies: ReadonlyMap<string, TurnInboxPolicy> = new Map();
+let autoRunStarts: ReadonlyMap<string, number> = new Map();
+const lastAutoRunStarts = new Map<string, number>();
 let localRunningActivityAt: ReadonlyMap<string, number> = EMPTY_RUNNING_ACTIVITY_AT;
 let localFirstRunningActivityAt = EMPTY_RUNNING_ACTIVITY_AT;
 const listeners = new Set<() => void>();
@@ -33,6 +35,7 @@ function sameActivity(a: AgentIslandSessionActivity, b: AgentIslandSessionActivi
   return (
     a.phase === b.phase &&
     a.turnInboxPolicy === b.turnInboxPolicy &&
+    a.autoRunStartedAtMs === b.autoRunStartedAtMs &&
     a.workingPhase === b.workingPhase &&
     a.recordStatus === b.recordStatus &&
     a.compactDetail === b.compactDetail &&
@@ -54,11 +57,20 @@ function applyList(list: AgentIslandSessionActivity[]): void {
   const next = new Map<string, AgentIslandSessionActivity>();
   const actionable = new Map<string, AgentIslandSessionActivity>();
   const policies = new Map<string, TurnInboxPolicy>();
+  const runStarts = new Map<string, number>();
   const nextRunningActivity = new Map<string, number>();
   const restarted = new Set<string>();
   let changed = list.length !== activityMap.size;
   for (const incoming of list) {
     if (incoming.turnInboxPolicy) policies.set(incoming.sessionId, incoming.turnInboxPolicy);
+    if (incoming.phase === 'running') {
+      if (incoming.autoRunStartedAtMs === undefined) {
+        lastAutoRunStarts.delete(incoming.sessionId);
+      } else {
+        runStarts.set(incoming.sessionId, incoming.autoRunStartedAtMs);
+        lastAutoRunStarts.set(incoming.sessionId, incoming.autoRunStartedAtMs);
+      }
+    }
     const prev = activityMap.get(incoming.sessionId);
     const chosen = prev && sameActivity(prev, incoming) ? prev : incoming;
     next.set(incoming.sessionId, chosen);
@@ -106,6 +118,9 @@ function applyList(list: AgentIslandSessionActivity[]): void {
   }
   if (policies.size !== inboxPolicies.size || [...policies].some(([id, policy]) => inboxPolicies.get(id) !== policy)) {
     inboxPolicies = policies;
+  }
+  if (runStarts.size !== autoRunStarts.size || [...runStarts].some(([id, at]) => autoRunStarts.get(id) !== at)) {
+    autoRunStarts = runStarts;
   }
   const runningActivityChanged =
     restarted.size > 0
@@ -233,6 +248,8 @@ export function __resetAgentIslandActivityForTests(): void {
   activityMap = new Map();
   actionableActivities = new Map();
   inboxPolicies = new Map();
+  autoRunStarts = new Map();
+  lastAutoRunStarts.clear();
   localRunningActivityAt = EMPTY_RUNNING_ACTIVITY_AT;
   localFirstRunningActivityAt = EMPTY_RUNNING_ACTIVITY_AT;
   emit();
@@ -295,4 +312,16 @@ function getLocalTurnInboxPolicies(): ReadonlyMap<string, TurnInboxPolicy> {
 
 export function useLocalTurnInboxPolicies(): ReadonlyMap<string, TurnInboxPolicy> {
   return useSyncExternalStore(subscribe, getLocalTurnInboxPolicies, getLocalTurnInboxPolicies);
+}
+
+function getLocalAutoRunStarts(): ReadonlyMap<string, number> {
+  return autoRunStarts;
+}
+
+export function useLocalAutoRunStarts(): ReadonlyMap<string, number> {
+  return useSyncExternalStore(subscribe, getLocalAutoRunStarts, getLocalAutoRunStarts);
+}
+
+export function getLastLocalAutoRunStart(sessionId: string): number | undefined {
+  return lastAutoRunStarts.get(sessionId);
 }

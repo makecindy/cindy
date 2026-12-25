@@ -503,7 +503,7 @@ export interface MakerSendTransactionDeps {
   previewUserPrompt?(
     session: { id: string; agentKind?: unknown; workDir?: unknown; workspaceKind?: unknown },
     content: unknown,
-    options: { source: string; clientId?: string },
+    options: { source: string; clientId?: string; origin?: MakerSendOptions['origin'] },
   ): void;
   dispatchUserPromptPreview?(sessionId: string, clientId: string | undefined): void;
   commitUserPromptPreview?(sessionId: string, clientId: string | undefined): void;
@@ -2655,6 +2655,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                   deps.previewUserPrompt?.(sess, persistUserMessage.content, {
                     source: 'maker_send:onPersisting',
                     clientId: persistUserMessage.clientId,
+                    ...(so.origin ? { origin: so.origin } : {}),
                   });
                   userPromptPreviewSessionId = sessionId;
                   userPromptPreviewClientId = persistUserMessage.clientId;

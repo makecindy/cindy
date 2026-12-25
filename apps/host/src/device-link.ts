@@ -2626,6 +2626,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         activityAttention: activity?.attention ?? false,
         ...(activity?.completionToken ? { activityCompletionToken: activity.completionToken } : {}),
         ...(activity?.lastActivityAtMs !== undefined ? { activityLastActivityAtMs: activity.lastActivityAtMs } : {}),
+        ...(activity?.autoRunStartedAtMs !== undefined ? { activityAutoRunStartedAtMs: activity.autoRunStartedAtMs } : {}),
         ...(typeof activity?.currentActionSummary === 'string' && activity.currentActionSummary.trim()
           ? { activityCurrentActionSummary: activity.currentActionSummary.trim() } : {}),
       };

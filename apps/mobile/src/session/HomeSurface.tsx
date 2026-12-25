@@ -3299,6 +3299,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           isDeviceOnline: (deviceId) => onlineDeviceIds.size === 0 || onlineDeviceIds.has(deviceId),
           isFollowing: (session) => scheduleIndex.get(session.id)?.hasActiveFollowUp === true,
           getAutoRuns: homeAutoRuns,
+          getScheduleInfo: (session) => scheduleIndex.get(session.id),
           inboxContext: { projectAliases, orcaLeadFollowingKeys },
         },
         nowMs: inboxNow,

@@ -75,6 +75,7 @@ const pendingScheduleIndexReads = new Map<string, {
 }>();
 const inflightRunsByDevice = new Map<string, Map<string, string>>();
 let runningScheduleRows: ReadonlySet<string> = new Set();
+let scheduleRunSeenAt: ReadonlyMap<string, number> = new Map();
 
 const runningScheduleListeners = new Set<() => void>();
 
@@ -90,6 +91,8 @@ function syncRunningScheduleRows(): void {
   }
   if (rows.size === runningScheduleRows.size && [...rows].every(key => runningScheduleRows.has(key))) return;
   runningScheduleRows = rows;
+  const now = Date.now();
+  scheduleRunSeenAt = new Map([...rows].map(key => [key, scheduleRunSeenAt.get(key) ?? now]));
   runningScheduleListeners.forEach(fn => fn());
 }
 
@@ -2118,6 +2121,10 @@ export function useRemoteScheduleIndex(): ReadonlyMap<string, AutomationSchedule
 
 export function useRemoteRunningScheduleRows(): ReadonlySet<string> {
   return useSyncExternalStore(subscribeRunningSchedules, () => runningScheduleRows, () => runningScheduleRows);
+}
+
+export function getRemoteScheduleRunSeenAt(rowKey: string): number | undefined {
+  return scheduleRunSeenAt.get(rowKey);
 }
 
 export function useRemoteUnreadScheduleRows(): ReadonlySet<string> {
