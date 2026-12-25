@@ -20,6 +20,15 @@
     "unavailable": "设置助手未能开启",
     "manual": "请核管理员已装同版 Cindy 后台服务于 /opt/cindy-host，且终端可用。亦可于已核之安装目录运行 {{command}}。"
   },
+  "hostClient": {
+    "remoteTarget": {
+      "device": "后台服务之时，暂不可于他机运行",
+      "share": "后台服务之时，暂不可用共享之模型",
+      "shareCrossRegion": "后台服务之时，暂不可用跨区共享之模型",
+      "ssh": "后台服务之时，暂不可用 SSH 远程项目"
+    },
+    "providerGroup": "后台服务之时，暂不可用电脑组"
+  },
   "profileHandover": {
     "SERVICE_CONNECTED": "已接本机 Cindy 后台",
     "SERVICE_HISTORY": "桌面与远端共用诸务。虽退桌面，后台仍行。旧录另存，停用开机服务，重启 Cindy 即可阅之。",
@@ -223,7 +232,9 @@
     "connectMessage": "许「{{app}}」用 Cindy 乎？",
     "connectDetail": "此应用程序可览模型与供方之目录、自立运行并供工具。原生运行可依今系统用户之权柄读写文件、运行命令；工作目录不限其访问之范围。供方凭证留于 Cindy。可于 规制 → 远程连接 → 此机应用程序之连接 中逐一撤其连接。",
     "cancel": "罢",
-    "allow": "许连",
+    "allowAlways": "永许",
+    "allowOnce": "暂许一次",
+    "deny": "却之",
     "revokeMessage": "撤所有此机应用程序之连接乎？",
     "revokeDetail": "此机应用程序之连接将尽失效，方行之接入差事将止。需时可再请连接。",
     "clientIdentity": "应用程序自报编号：{{id}}\n版本：{{version}}\n名与编号皆申请方自供，非 Cindy 已验其发行者。",
@@ -1422,6 +1433,7 @@
     "disconnectRevokeHint": "撤之则彼不能再远程连此机，须于「规制 → 远程连接」中复之。",
     "back": "归",
     "connect": "连",
+    "reconnect": "重连",
     "connecting": "方连…",
     "disconnected": "已断",
     "compatibility": "兼容之式 · 帧率稍低",
@@ -3516,6 +3528,10 @@
       "storage": {
         "dialogueDirectoryTitle": "言谈工作区",
         "dialogueDirectoryDescription": "仅用于新开差事，旧卷仍居原处。",
+        "engineRoot": "Claude Code 与 Codex 下载之所",
+        "engineRootHint": "重启乃效，旧档不移。",
+        "engineRootUnavailable": "引擎或其目录未能核验。请重接磁盘，或于「设置 → 关于」易其目录，再启应用。",
+        "engineRootError": "此处不可用，请择可写之空目录。",
         "projectsRootTitle": "新案存放处",
         "projectsRootInferred": "荐",
         "projectsRootDefault": "常例",
@@ -8942,7 +8958,7 @@
           "reasonExpired": "云主机期满，续费后方可更新。",
           "reasonReleaseUnavailable": "暂未能取新版，请稍后再试。",
           "reasonUnsupported": "此云主机暂不可于此更新。",
-          "reasonHostOutdated": "此云主机之 Cindy 后台服务版本过旧，不可在线更新。于网页控制台重装系统一次，即可在线更新；重装将清系统盘之环境与文档。",
+          "reasonHostOutdated": "此云主机之 Cindy 后台服务版本过旧，须重装系统方可在线更新。重装将清系统盘，请先于网页控制台查明所留，另存要件。",
           "outcomeUpdated": "已升至 {{version}}。",
           "outcomeAlreadyCurrent": "已臻最新，无须更新。",
           "outcomeBusy": "有差事方行，故未更新。",
@@ -10971,6 +10987,11 @@
         "uiHost": "于 Cindy 提供界面及宿主操作",
         "uiHostAccess": "{{subject}}：{{access}}",
         "hostUi": {
+          "messageAccess": {
+            "read": "点法器时，读此答。",
+            "append": "点法器时，读此答，旁附新文。",
+            "transform": "点法器时，读此答，可暂隐其文、易其次序或改其所示。"
+          },
           "composerPet": "置宠于输入框上，知指针相移、录入动静、光标所在与任务之态，不取文辞。",
           "viewScope": "提供法器页面（{{scope}}）",
           "view": "显示{{scope}}页面，使用资源「{{name}}」",
@@ -12061,7 +12082,14 @@
         "saveFailed": "未能存之，连接或已变更。请依今之清单重择。",
         "keepThis": "留此连接",
         "keepThese": "留此诸连接"
-      }
+      },
+      "oauthNotAuthorized": "未授权",
+      "oauthNeedsRelogin": "须复登入",
+      "oauthAuthorize": "授权",
+      "oauthRelogin": "复登入",
+      "oauthDisconnect": "断之",
+      "oauthDisconnected": "已断 OAuth 授权",
+      "oauthActionFailed": "OAuth 授权未成，请再试。"
     },
     "remotePermission": {
       "label": "权柄之式",
@@ -13733,6 +13761,22 @@
         "label": "提交或推送",
         "disabledWriteGate": "当前之态不许提交或推送。",
         "disabledWriteGateWithReasons": "此时暂不能提交或推送：{{reasons}}。"
+      },
+      "localMerge": {
+        "target": "合并到本地分支",
+        "preview": "预览合并",
+        "confirm": "确认快进",
+        "summary": "{{commits}} 个提交 · {{files}} 个文件",
+        "excluded": "未提交的改动不会合入。",
+        "merged": "已在本地合并，未推送远端，已保留 worktree。",
+        "stale": "状态已变化，请重新预览。",
+        "blocked": "请检查分支和读写权限后重新预览。",
+        "dirty": "请先处理目标工作区的改动，再重新预览。",
+        "operation": "请先结束正在进行的 Git 操作，再重新预览。",
+        "diverged": "分支已分叉，未检测到冲突。请手动变基或合并。",
+        "conflict": "请先手动解决以下冲突再重试。",
+        "current": "没有新提交需要合并。",
+        "running": "请等待任务结束。"
       },
       "push": {
         "submit": "推送",
@@ -17350,7 +17394,10 @@
           "dirUnmapped": "此差事所在之目录已不属任何一案，此讯未行。请于侧栏将其目录增为一案，再遣一次。",
           "worktreeRetry": "独立 worktree 未备，项目未改。可重发再试。",
           "preparingWorktree": "方备 worktree…",
-          "preparingWorktreeProgress": "方备 worktree（{{percent}}%）…"
+          "preparingWorktreeProgress": "方备 worktree（{{percent}}%）…",
+          "companionModelUnavailable": "{{name}} 之模型今不可用，此讯未行。请于 {{appName}} 之「规制 → 模型供方 → 智能路由」为其另择一模型，再遣一次。",
+          "companionNoModel": "{{name}} 尚无可用之模型，此讯未行。请于 {{appName}} 之「规制 → 模型供方 → 智能路由」为其择一模型，再遣一次。",
+          "companionUnavailable": "司答之同伴今不可用，此讯未行。请于 {{appName}} 之「规制 → IM 机器人」重择「得讯之后」所付，再遣一次。"
         }
       },
       "wecom": {
@@ -22361,6 +22408,9 @@
           "reviewRequired": "待审"
         },
         "checksTotal": "凡 {{count}} 项",
+        "cancelled": "已撤",
+        "timedOut": "逾时",
+        "notPassed": "未过",
         "failed": "未成",
         "passed": "已过",
         "pending": "方行",
@@ -24724,6 +24774,7 @@
       "visibilityPublicTitle": "公",
       "visibilityPublicDesc": "凡用户皆可见 · 预设",
       "versionLabel": "版号",
+      "numericVersionHint": "SKILL.md 版本号为数字，末尾零或失。发布前请核正版本号；于 SKILL.md 中为版本号加引号可保留原值。",
       "versionFormatHint": "格式：x.y.z (如 1.0.1)",
       "categoryLabel": "标签",
       "categoryPlaceholder": "请择标签（可略）",
@@ -26175,8 +26226,9 @@
         "description": "请将下列信息寄至客服信箱 {{email}}，以请开立发票。",
         "requiredInfo": "邮件中请具下列信息：",
         "emailSubject": "请开订单 {{orderId}} 之发票",
-        "personalInvoicePolicy": "Cindy 个人版储值，预设开立<strong>个人抬头发票</strong>，抬头可书姓名或「个人」。如需企业抬头发票以供公司报销，请具<strong>加盖公司公章之报销说明</strong>，并于说明中注明开票抬头。",
-        "invoiceTitleHint": "填写说明：个人抬头请书姓名或「个人」；如需企业抬头以供公司报销，请随邮件附加盖公司公章、注明开票抬头之报销说明。",
+        "personalApplication": "Cindy 个人版",
+        "invoiceTitleHint": "个人抬头，书姓名或“个人”；企业抬头，书企业名及税号。",
+        "overseasTitleHint": "个人抬头，书姓名或“个人”；企业抬头，书企业名、注册地址及税号（如有）。",
         "emailBody": "敬启者：\n\n欲请开立下列订单之发票：\n\n────────────────────\n订单号：{{orderId}}\n渠道交易号：{{providerTransactionId}}\n应用程序：{{application}}\n付款方式：{{paymentMethod}}\n开票金额：{{amount}}\n发票抬头：\n{{invoiceTitleHint}}\n\n联系人：\n联系电话：\n信箱：\n────────────────────\n\n谨谢。",
         "sendAction": "寄开票之请",
         "emailCopied": "客服信箱已录",
@@ -26192,6 +26244,8 @@
           "application": "应用",
           "paymentMethod": "支付方式",
           "amount": "开票金额",
+          "companyAddress": "注册地址",
+          "taxId": "税号",
           "invoiceTitle": "发票抬头",
           "contact": "联系人",
           "phone": "联系电话",
@@ -26211,7 +26265,9 @@
           "phoneOptional": "电话（可略）",
           "phonePlaceholder": "电话号码",
           "holdHint": "付款满七日，自呈司库开具，成则发至上列邮址。",
-          "companyMailHint": "请以钤盖公章之报销说明并单据寄至",
+          "companyName": "企业名称",
+          "taxIdOptional": "税号（可不填）",
+          "domesticInvoiceOnly": "惟开增值税普通发票。",
           "submitAction": "呈递开票",
           "submitting": "呈递中…",
           "detailTitle": "开票进度",
@@ -26232,7 +26288,7 @@
           },
           "statusHints": {
             "REQUESTED": "付款满七日自呈司库，未呈之前皆可撤回更易。",
-            "SENT": "已呈司库开具，成则径发至收票邮址。",
+            "SENT": "已交财务，预计三工作日内开具，寄至所指定之邮箱。",
             "ISSUED": "发票既成，已发至收票邮址。",
             "VOID_REQUESTED": "方候司库红冲作废。",
             "VOIDED": "此票已作废。",
@@ -26246,6 +26302,7 @@
             "numberCopyFailed": "誊录编号未成，请重试"
           },
           "errors": {
+            "taxIdInvalid": "请书十五至二十位字母或数字之纳税人识别号。",
             "titleRequired": "请填发票抬头",
             "emailInvalid": "请填有效之收票邮址",
             "invalidParams": "请核抬头与邮址后再试",
@@ -27639,6 +27696,7 @@
     }
   },
   "pluginUi": {
+    "restoreOriginal": "复原文",
     "settings": "法器设定",
     "save": "存定",
     "settingsFailed": "法器设定未能读取或存定，请重开此页。",
@@ -27695,7 +27753,11 @@
     "customMcp": "自定 MCP",
     "sourceLabel": "来源",
     "signatureLabel": "签名",
-    "fullscreen": "满屏"
+    "fullscreen": "满屏",
+    "unauthorized": "MCP 服务器须授权（HTTP 401）。请于设置中授之。",
+    "httpClientError": "MCP 服务器拒其请，请核其址与设置。",
+    "httpServerError": "MCP 服务器返服务器之谬，请稍后再试。",
+    "networkError": "未能达 MCP 服务器，请核其网而后试。"
   },
   "richAnswer": {
     "rejection": {
@@ -28608,6 +28670,10 @@
       "title": "Cindy 前次窗程为外所止",
       "description": "窗程为他程序或系统强止，致 Cindy 闭。欲究其因乎？将取退出之记与已隐敏文之日志，备为差事草稿，阅定乃发。"
     },
+    "rendererCrashed": {
+      "title": "Cindy 前次界面进程崩矣",
+      "description": "主窗界面进程崩，致 Cindy 闭。欲究其因乎？将取退出之记与已隐敏文之日志，备为差事草稿，阅定乃发。"
+    },
     "diagnose": "诊断其因",
     "later": "暂置",
     "logExcerpt": "相关日志（节录，或有未全）",
@@ -29472,7 +29538,7 @@
       "rebootTitle": "重启「{{name}}」乎？",
       "rebootDescription": "重启将暂断方行差事与连线，毕则自复在线。",
       "reinstallTitle": "重装「{{name}}」之系统乎？",
-      "reinstallDescription": "重装将清系统盘之环境与文档，复归初像。续行将赴网页控制台确认。",
+      "reinstallDescription": "重装将清系统盘。虽择保留数据，个人目录之外诸文件及 Docker 数据卷亦不复原。请先备份要件，再赴网页控制台确认。",
       "reinstallAction": "赴控制台重装"
     },
     "reconnect": {

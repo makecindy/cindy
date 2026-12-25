@@ -20,6 +20,15 @@
     "unavailable": "設定アシスタントを開けません",
     "manual": "管理者が同一バージョンの Cindy バックグラウンドサービスを /opt/cindy-host にインストール済みで、ターミナルを利用できることを確認してください。検証済みのインストール先で {{command}} を実行することもできます。"
   },
+  "hostClient": {
+    "remoteTarget": {
+      "device": "バックグラウンドサービスモードでは、他のコンピュータでの実行はまだ使えません",
+      "share": "バックグラウンドサービスモードでは、共有モデルはまだ使えません",
+      "shareCrossRegion": "バックグラウンドサービスモードでは、他リージョンの共有モデルはまだ使えません",
+      "ssh": "バックグラウンドサービスモードでは、SSH リモートプロジェクトはまだ使えません"
+    },
+    "providerGroup": "バックグラウンドサービスモードでは、コンピュータグループはまだ使えません"
+  },
   "profileHandover": {
     "SERVICE_CONNECTED": "このコンピューターの Cindy バックグラウンドサービスに接続しました",
     "SERVICE_HISTORY": "デスクトップとリモート端末で同じタスクを利用できます。デスクトップを終了してもバックグラウンドタスクは続行されます。以前の履歴は別に保存されています。確認するには起動時のサービスを無効にして Cindy を開き直してください。",
@@ -223,7 +232,9 @@
     "connectMessage": "「{{app}}」に Cindy の利用を許可しますか？",
     "connectDetail": "このアプリはモデルとプロバイダーの一覧を取得し、独自の実行を作成してツールを提供できます。ネイティブ実行では、現在の OS ユーザーの権限でファイルを読み書きし、コマンドを実行できます。作業ディレクトリはアクセス範囲を制限しません。認証情報は Cindy が保持します。設定 → リモート接続 → ローカルアプリの接続で個別に解除できます。",
     "cancel": "キャンセル",
-    "allow": "接続を許可",
+    "allowAlways": "常に許可",
+    "allowOnce": "今回のみ許可",
+    "deny": "拒否",
     "revokeMessage": "すべてのローカルアプリ接続を解除しますか？",
     "revokeDetail": "すべてのローカルアプリ接続が無効になり、実行中のタスクが停止します。必要に応じて再接続できます。",
     "clientIdentity": "アプリが申告した ID：{{id}}\nバージョン：{{version}}\n名前と ID は申請元の申告であり、Cindy が発行元を確認したことを意味しません。",
@@ -1422,6 +1433,7 @@
     "disconnectRevokeHint": "撤回すると本機に接続できなくなります。「設定 → リモート接続」で復元できます。",
     "back": "戻る",
     "connect": "接続",
+    "reconnect": "再接続",
     "connecting": "接続中…",
     "disconnected": "切断済み",
     "compatibility": "互換モード · 低フレームレート",
@@ -3516,6 +3528,10 @@
       "storage": {
         "dialogueDirectoryTitle": "チャットワークスペース",
         "dialogueDirectoryDescription": "新しいタスクにのみ適用されます。既存のファイルの場所は変わりません。",
+        "engineRoot": "Claude Code と Codex のダウンロード先",
+        "engineRootHint": "再起動後に反映されます。既存のファイルは移動しません。",
+        "engineRootUnavailable": "エンジンまたはフォルダーを確認できません。ドライブを再接続するか、「設定 → このアプリについて」でフォルダーを変更し、アプリを再起動してください。",
+        "engineRootError": "このフォルダは使えません。書き込み可能な空のフォルダを選択してください。",
         "projectsRootTitle": "新規プロジェクトの保存先",
         "projectsRootInferred": "推奨",
         "projectsRootDefault": "既定",
@@ -8942,7 +8958,7 @@
           "reasonExpired": "クラウドホストの利用期間が終了しています。延長すると更新できます。",
           "reasonReleaseUnavailable": "新しいバージョンを現在取得できません。しばらくしてから再試行してください。",
           "reasonUnsupported": "このクラウドホストはここではまだ更新できません。",
-          "reasonHostOutdated": "このクラウドホストの Cindy バックグラウンドサービスは古いため、オンラインで更新できません。Web コンソールで一度システムを再インストールすると、オンライン更新できるようになります。再インストールするとシステムディスクの環境とファイルは初期化されます。",
+          "reasonHostOutdated": "このクラウドホストの Cindy バックグラウンドサービスは古いため、オンライン更新にはシステムの再インストールが必要です。システムディスクが消去されるので、Web コンソールで復元範囲を確認し、重要なデータを事前にバックアップしてください。",
           "outcomeUpdated": "{{version}} に更新しました。",
           "outcomeAlreadyCurrent": "すでに最新です。",
           "outcomeBusy": "実行中のタスクがあったため、更新しませんでした。",
@@ -11005,6 +11021,11 @@
         "uiHost": "Cindy に画面とホスト操作を追加",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "messageAccess": {
+            "read": "プラグインのボタンを押したときに、この AI の返信を読み取ります。",
+            "append": "プラグインのボタンを押したときに、この AI の返信を読み取り、原文に内容を追加します。",
+            "transform": "プラグインのボタンを押したときに、この AI の返信を読み取り、表示内容を一時的に隠したり、並べ替えたり、置き換えたりできます。"
+          },
           "composerPet": "入力欄の上にペットを表示します。チャット内のポインターの相対移動、入力状況、カーソル位置、タスクの状態を受け取ります。メッセージ本文は含まれません。",
           "viewScope": "プラグインページを表示（{{scope}}）",
           "view": "リソース「{{name}}」で{{scope}}ページを表示する",
@@ -12061,7 +12082,14 @@
         "saveFailed": "保存できませんでした。接続が変更された可能性があります。現在の一覧から選び直してください。",
         "keepThis": "この接続を残す",
         "keepThese": "これらの接続を残す"
-      }
+      },
+      "oauthNotAuthorized": "未認可",
+      "oauthNeedsRelogin": "再ログインが必要",
+      "oauthAuthorize": "認可する",
+      "oauthRelogin": "再ログイン",
+      "oauthDisconnect": "切断",
+      "oauthDisconnected": "OAuth の認可を解除しました",
+      "oauthActionFailed": "OAuth 認可に失敗しました。再試行してください。"
     },
     "remotePermission": {
       "label": "権限モード",
@@ -13733,6 +13761,22 @@
         "label": "コミットまたはプッシュ",
         "disabledWriteGate": "現在の状態ではコミットまたはプッシュできません。",
         "disabledWriteGateWithReasons": "現在コミットまたはプッシュできません: {{reasons}}。"
+      },
+      "localMerge": {
+        "target": "ローカルブランチにマージ",
+        "preview": "プレビュー",
+        "confirm": "早送りを確定",
+        "summary": "コミット {{commits}} 件 · ファイル {{files}} 件",
+        "excluded": "未コミットの変更は含まれません。",
+        "merged": "ローカルでマージしました。プッシュせず、作業ツリーを保持しました。",
+        "stale": "状態が変わりました。再度プレビューしてください。",
+        "blocked": "ブランチと権限を確認して再度プレビューしてください。",
+        "dirty": "対象の作業ツリーをクリーンにして再度プレビューしてください。",
+        "operation": "Git 操作を終えて再度プレビューしてください。",
+        "diverged": "競合なしで分岐しています。手動でリベースまたはマージしてください。",
+        "conflict": "以下の競合を手動で解決して再試行してください。",
+        "current": "新しいコミットはありません。",
+        "running": "タスクの終了をお待ちください。"
       },
       "push": {
         "submit": "プッシュ",
@@ -17350,7 +17394,10 @@
           "dirUnmapped": "このタスクのディレクトリはどのプロジェクトにも属さなくなったため、このメッセージは実行されませんでした。サイドバーでそのディレクトリをプロジェクトとして追加してから、もう一度送信してください。",
           "worktreeRetry": "独立した作業環境を準備できませんでした。プロジェクトに変更はありません。再試行するにはリクエストを再送してください。",
           "preparingWorktree": "worktree を準備中…",
-          "preparingWorktreeProgress": "worktree を準備中（{{percent}}%）…"
+          "preparingWorktreeProgress": "worktree を準備中（{{percent}}%）…",
+          "companionModelUnavailable": "{{name}} のモデルが現在利用できないため、このメッセージは処理されませんでした。{{appName}} の「設定 → プロバイダー → スマートルーティング」で別のモデルを選んでから、もう一度送信してください。",
+          "companionNoModel": "{{name}} にはまだ利用できるモデルがないため、このメッセージは処理されませんでした。{{appName}} の「設定 → プロバイダー → スマートルーティング」でモデルを選んでから、もう一度送信してください。",
+          "companionUnavailable": "返信を担当する仲間が現在利用できないため、このメッセージは処理されませんでした。{{appName}} の「設定 → IM ボット」で「メッセージを受け取ったら」を選び直してから、もう一度送信してください。"
         }
       },
       "wecom": {
@@ -22361,6 +22408,9 @@
           "reviewRequired": "レビューが必要"
         },
         "checksTotal": "全 {{count}} 件",
+        "cancelled": "キャンセル済み",
+        "timedOut": "タイムアウト",
+        "notPassed": "未通過",
         "failed": "失敗",
         "passed": "成功",
         "pending": "進行中",
@@ -24724,6 +24774,7 @@
       "visibilityPublicTitle": "公開",
       "visibilityPublicDesc": "すべてのユーザーに公開 · デフォルト",
       "versionLabel": "バージョン",
+      "numericVersionHint": "SKILL.md のバージョンは数値のため、末尾のゼロが失われる場合があります。公開前にバージョンを確認して修正してください。SKILL.md で引用符を付けると元の値を保持できます。",
       "versionFormatHint": "形式：x.y.z（例：1.0.1）",
       "categoryLabel": "タグ",
       "categoryPlaceholder": "タグを選択（任意）",
@@ -26175,8 +26226,9 @@
         "description": "請求書の発行を申請するには、以下の情報を {{email}} までメールでお送りください。",
         "requiredInfo": "メールには以下の情報を記載してください：",
         "emailSubject": "注文 {{orderId}} の請求書発行申請",
-        "personalInvoicePolicy": "Cindy個人版へのチャージでは、原則として<strong>個人宛ての請求書</strong>を発行します。宛名には氏名または「個人」を記載できます。会社の経費精算のために企業名義の請求書が必要な場合は、<strong>会社の公印を押印した経費精算説明書</strong>をご提出いただき、説明書に請求書の宛名を明記してください。",
-        "invoiceTitleHint": "記入方法：個人宛ての場合は、氏名または「個人」を記載してください。会社の経費精算のために企業名義で発行する場合は、会社の公印を押印し、請求書の宛名を明記した経費精算説明書をメールに添付してください。",
+        "personalApplication": "Cindy 個人版",
+        "invoiceTitleHint": "個人宛ての場合は氏名または「個人」、法人宛ての場合は法人名と納税者番号を入力してください。",
+        "overseasTitleHint": "個人宛ての場合は氏名または「個人」、法人宛ての場合は法人名、登記住所、納税者番号（お持ちの場合）を入力してください。",
         "emailBody": "こんにちは。\n\n以下の注文について請求書の発行を申請します。\n\n────────────────────\n注文 ID：{{orderId}}\n決済取引ID：{{providerTransactionId}}\nアプリケーション：{{application}}\n支払い方法：{{paymentMethod}}\n請求金額：{{amount}}\n請求書宛名：\n{{invoiceTitleHint}}\n\n担当者名：\n電話番号：\nメールアドレス：\n────────────────────\n\nよろしくお願いいたします。",
         "sendAction": "請求書の申請を送信",
         "emailCopied": "サポートメールアドレスをコピーしました",
@@ -26192,6 +26244,8 @@
           "application": "アプリケーション",
           "paymentMethod": "支払い方法",
           "amount": "請求金額",
+          "companyAddress": "登記住所",
+          "taxId": "納税者番号",
           "invoiceTitle": "請求書宛名",
           "contact": "担当者名",
           "phone": "電話番号",
@@ -26211,7 +26265,9 @@
           "phoneOptional": "電話番号（任意）",
           "phonePlaceholder": "電話番号",
           "holdHint": "決済から 7 日後に経理へ自動連携され、発行後に上記メールへ送付されます。",
-          "companyMailHint": "公印押印済みの経費精算説明書と注文情報を以下へお送りください：",
+          "companyName": "法人名",
+          "taxIdOptional": "納税者番号（任意）",
+          "domesticInvoiceOnly": "発行できるのは普通増値税発票のみです。",
           "submitAction": "申請を送信",
           "submitting": "送信中…",
           "detailTitle": "請求書の状況",
@@ -26232,7 +26288,7 @@
           },
           "statusHints": {
             "REQUESTED": "決済から 7 日後に経理へ送付されます。それまでは取り下げ可能です。",
-            "SENT": "経理へ発行を依頼済みです。発行され次第メールで届きます。",
+            "SENT": "経理部門に提出済みです。通常は3営業日以内に発行し、受取先メールアドレスへ送信します。",
             "ISSUED": "請求書を発行し、送付先メールへ送信しました。",
             "VOID_REQUESTED": "経理による取消処理の完了を待っています。",
             "VOIDED": "この請求書は取り消されました。",
@@ -26246,6 +26302,7 @@
             "numberCopyFailed": "請求書番号のコピーに失敗しました"
           },
           "errors": {
+            "taxIdInvalid": "15〜20文字の英数字で納税者番号を入力してください。",
             "titleRequired": "請求書の宛名を入力してください",
             "emailInvalid": "有効な送付先メールアドレスを入力してください",
             "invalidParams": "宛名とメールアドレスを確認して再試行してください",
@@ -27639,6 +27696,7 @@
     }
   },
   "pluginUi": {
+    "restoreOriginal": "原文に戻す",
     "settings": "プラグイン設定",
     "save": "保存",
     "settingsFailed": "プラグイン設定を読み込むか保存できませんでした。このページを開き直してください。",
@@ -27695,7 +27753,11 @@
     "customMcp": "カスタム MCP",
     "sourceLabel": "提供元",
     "signatureLabel": "署名",
-    "fullscreen": "全画面"
+    "fullscreen": "全画面",
+    "unauthorized": "MCP サーバーには認可が必要です（HTTP 401）。設定で認可してください。",
+    "httpClientError": "MCP サーバーがリクエストを拒否しました。URL と設定を確認してください。",
+    "httpServerError": "MCP サーバーがサーバーエラーを返しました。しばらくしてから再試行してください。",
+    "networkError": "MCP サーバーに接続できませんでした。接続を確認して再試行してください。"
   },
   "richAnswer": {
     "rejection": {
@@ -28608,6 +28670,10 @@
       "title": "Cindy のウィンドウプロセスが外部から終了されました",
       "description": "別のプログラムまたはシステムによってウィンドウプロセスが強制終了され、Cindy が閉じました。原因を診断しますか？終了情報と機密情報を除いたログをタスクの下書きにまとめます。確認してから送信できます。"
     },
+    "rendererCrashed": {
+      "title": "Cindy の UI プロセスがクラッシュしました",
+      "description": "メインウィンドウの UI プロセスがクラッシュし、Cindy が閉じました。原因を診断しますか？終了情報と機密情報を除いたログをタスクの下書きにまとめます。確認してから送信できます。"
+    },
     "diagnose": "問題を診断",
     "later": "今はしない",
     "logExcerpt": "関連ログ（抜粋、不完全な場合があります）",
@@ -29472,7 +29538,7 @@
       "rebootTitle": "「{{name}}」を再起動しますか？",
       "rebootDescription": "再起動すると実行中のタスクとリモート接続が一時的に中断されます。起動後、自動でオンラインに復帰します。",
       "reinstallTitle": "「{{name}}」の OS を再インストールしますか？",
-      "reinstallDescription": "システムディスクの環境とファイルは初期化されます。続行すると Web コンソールで最終確認できます。",
+      "reinstallDescription": "再インストールするとシステムディスクは消去されます。データを保持する場合も、ホームディレクトリ外のファイルと Docker ボリュームは復元されません。重要なデータをバックアップしてから、Web コンソールで再インストールを確定してください。",
       "reinstallAction": "コンソールで再インストール"
     },
     "reconnect": {

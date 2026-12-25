@@ -442,7 +442,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     if (!lease?.bindWindow || lease.signal !== signal || (lease.validUntil !== undefined && Date.now() >= lease.validUntil))
       throw createIpcError('PERMISSION_DENIED', 'Original window expired');
   }
-  function openDocument(id: string, callerSignal: AbortSignal, instance: string, owner: HostIpcOwnerView, stream?: ModelPageConnection, original = false) {
+  function openDocument(id: string, callerSignal: AbortSignal, instance: string, owner: HostIpcOwnerView, stream?: ModelPageConnection, original = false, requireBinding = false) {
     callerSignal.throwIfAborted();
     const signal = deps.windows?.documentSignal?.(id) ?? callerSignal;
     signal.throwIfAborted();
@@ -454,6 +454,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         throw createIpcError('PERMISSION_DENIED', 'Original window changed');
     }
     if (old && !old.signal.aborted && old.instance === instance && old.stream === stream && matchesHostIpcOwnerStamp(old.owner, owner)) {
+      if (requireBinding && !old.bindWindow) throw createIpcError('PERMISSION_DENIED', 'Original Host window unavailable');
       return acquireDocument(old);
     }
     if (old) finishDocument(id, 'release', leases);
@@ -475,6 +476,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       : deps.windows?.open(wireId, signal, stream, owner, born, () =>
           generation === connectionGeneration && isSameScope() && !deps.isOwnerBoundaryPending?.() && deps.readOwner().canEnterApp, id));
     const binding = bindWindow(connectionGeneration);
+    if (requireBinding && !binding) throw createIpcError('PERMISSION_DENIED', 'Original Host window unavailable');
     const isCaptureTraffic = Boolean(binding && 'kind' in binding && binding.kind === 'capture-traffic');
     if (rotateCaptureWire && !isCaptureTraffic) {
       throw createIpcError('PERMISSION_DENIED', 'Capture traffic window binding unavailable');
@@ -1123,7 +1125,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
             target.contents.isDestroyed() || target.frame.isDestroyed() || target.frame.detached) deny();
       };
       valid();
-      const { ticket: documentTicket, binding } = await openDocument(id, signal, instance, owner, stream);
+      const { ticket: documentTicket, binding } = await openDocument(id, signal, instance, owner, stream, false, deps.windows !== undefined);
       if (binding && 'kind' in binding && binding.kind === 'capture-traffic') return deny();
       const lease = connectedLeases.get(id);
       if (!lease || lease.stream !== stream || lease.ticket !== documentTicket) return deny();

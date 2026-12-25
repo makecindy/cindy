@@ -20,6 +20,15 @@
     "unavailable": "無法開啟設定助手",
     "manual": "請確認管理員已將相同版本的 Cindy 背景服務安裝在 /opt/cindy-host，且本機有可用的終端機。也可在已驗證的安裝目錄中執行 {{command}}。"
   },
+  "hostClient": {
+    "remoteTarget": {
+      "device": "背景服務模式下暫不支援在其他電腦上執行",
+      "share": "背景服務模式下暫不支援使用共享模型",
+      "shareCrossRegion": "背景服務模式下暫不支援使用跨區共享模型",
+      "ssh": "背景服務模式下暫不支援 SSH 遠端專案"
+    },
+    "providerGroup": "背景服務模式下暫不支援使用電腦群組"
+  },
   "profileHandover": {
     "SERVICE_CONNECTED": "已連接本機的 Cindy 背景服務",
     "SERVICE_HISTORY": "桌面和遠端裝置現在使用同一批任務。退出桌面後，背景任務會繼續執行。原桌面記錄已另外保留，停用開機服務並重新開啟 Cindy 即可查看。",
@@ -223,7 +232,9 @@
     "connectMessage": "允許「{{app}}」使用 Cindy？",
     "connectDetail": "此應用程式可以查看模型與供應商目錄、建立自己的執行並提供工具。原生執行可以依目前系統使用者的權限讀寫檔案、執行命令；工作目錄不限制存取範圍。供應商憑證保留在 Cindy。可在設定 → 遠端連線 → 本機應用程式連線中個別撤銷連線。",
     "cancel": "取消",
-    "allow": "允許連線",
+    "allowAlways": "永久授權",
+    "allowOnce": "單次授權",
+    "deny": "拒絕授權",
     "revokeMessage": "撤銷所有本機應用程式連線？",
     "revokeDetail": "所有本機應用程式連線將失效，正在執行的接入任務會停止。需要時可重新申請連線。",
     "clientIdentity": "應用程式自報編號：{{id}}\n版本：{{version}}\n名稱與編號由申請方提供，不代表 Cindy 已驗證其發行者。",
@@ -1422,6 +1433,7 @@
     "disconnectRevokeHint": "撤銷後對方無法再遠端連線本機，需在「設定 → 遠端連線」中恢復。",
     "back": "返回",
     "connect": "連線",
+    "reconnect": "重新連線",
     "connecting": "連線中…",
     "disconnected": "已中斷",
     "compatibility": "相容模式 · 影格率較低",
@@ -3516,6 +3528,10 @@
       "storage": {
         "dialogueDirectoryTitle": "對話工作區",
         "dialogueDirectoryDescription": "僅用於新建任務，現有檔案保留原位置。",
+        "engineRoot": "Claude Code 和 Codex 下載目錄",
+        "engineRootHint": "重新啟動後生效，現有檔案保留在原處。",
+        "engineRootUnavailable": "無法驗證引擎或其資料夾。請重新連接磁碟，或在「設定 → 關於」更換資料夾，然後重新啟動應用程式。",
+        "engineRootError": "無法使用此目錄，請選擇可寫入的空目錄。",
         "projectsRootTitle": "新專案存放位置",
         "projectsRootInferred": "推薦",
         "projectsRootDefault": "預設",
@@ -8942,7 +8958,7 @@
           "reasonExpired": "雲主機已到期，續費後才能更新。",
           "reasonReleaseUnavailable": "暫時取不到新版本，請稍後再試。",
           "reasonUnsupported": "這台雲主機暫不支援在這裡更新。",
-          "reasonHostOutdated": "這台雲主機上的 Cindy 背景服務版本過舊，無法線上更新。在網頁控制台重裝一次系統後即可線上更新；重裝會清除系統碟中的環境與檔案。",
+          "reasonHostOutdated": "這台雲主機上的 Cindy 背景服務版本過舊，需重裝系統才能線上更新。重裝會清除系統碟，請先在網頁控制台確認保留範圍，另行備份重要資料。",
           "outcomeUpdated": "已更新至 {{version}}。",
           "outcomeAlreadyCurrent": "已是最新版本，無需更新。",
           "outcomeBusy": "有任務正在執行，這次沒有更新。",
@@ -11005,6 +11021,11 @@
         "uiHost": "在 Cindy 中提供介面與主機操作",
         "uiHostAccess": "{{subject}}：{{access}}",
         "hostUi": {
+          "messageAccess": {
+            "read": "按下插件按鈕時讀取這則 AI 回覆。",
+            "append": "按下插件按鈕時讀取這則 AI 回覆，並在原文旁加入內容。",
+            "transform": "按下插件按鈕時讀取這則 AI 回覆，並可暫時隱藏、重排或取代原文的顯示。"
+          },
           "composerPet": "在輸入框上方顯示寵物，接收對話區內的滑鼠相對移動、輸入狀態、游標位置和任務狀態，不含訊息內文。",
           "viewScope": "提供插件頁面（{{scope}}）",
           "view": "顯示{{scope}}頁面，使用資源「{{name}}」",
@@ -12061,7 +12082,14 @@
         "saveFailed": "未能儲存，連線可能已變更。請依目前清單重新選擇。",
         "keepThis": "保留此連線",
         "keepThese": "保留這些連線"
-      }
+      },
+      "oauthNotAuthorized": "未授權",
+      "oauthNeedsRelogin": "需重新登入",
+      "oauthAuthorize": "授權",
+      "oauthRelogin": "重新登入",
+      "oauthDisconnect": "中斷連線",
+      "oauthDisconnected": "已中斷 OAuth 授權",
+      "oauthActionFailed": "OAuth 授權失敗，請再試一次。"
     },
     "remotePermission": {
       "label": "權限模式",
@@ -13733,6 +13761,22 @@
         "label": "提交或推送",
         "disabledWriteGate": "當前狀態不允許提交或推送。",
         "disabledWriteGateWithReasons": "當前暫不能提交或推送：{{reasons}}。"
+      },
+      "localMerge": {
+        "target": "合併到本機分支",
+        "preview": "預覽合併",
+        "confirm": "確認快轉",
+        "summary": "{{commits}} 個提交 · {{files}} 個檔案",
+        "excluded": "未提交的變更不會合併。",
+        "merged": "已在本機合併，未推送到遠端，已保留 worktree。",
+        "stale": "狀態已變更，請重新預覽。",
+        "blocked": "請檢查分支和讀寫權限後重新預覽。",
+        "dirty": "請先處理目標工作區的變更，再重新預覽。",
+        "operation": "請先結束進行中的 Git 操作，再重新預覽。",
+        "diverged": "分支已分岔，未偵測到衝突。請手動變基或合併。",
+        "conflict": "請先手動解決以下衝突再重試。",
+        "current": "沒有新提交需要合併。",
+        "running": "請等待任務結束。"
       },
       "push": {
         "submit": "推送",
@@ -17350,7 +17394,10 @@
           "dirUnmapped": "這個任務所在的目錄已不屬於任何專案，本則訊息沒有執行。在側邊欄把它所在的目錄新增為專案後再傳一次。",
           "worktreeRetry": "無法準備獨立 worktree，專案未修改。可重新傳送請求再試。",
           "preparingWorktree": "正在準備 worktree…",
-          "preparingWorktreeProgress": "正在準備 worktree（{{percent}}%）…"
+          "preparingWorktreeProgress": "正在準備 worktree（{{percent}}%）…",
+          "companionModelUnavailable": "{{name}} 的模型目前無法使用，這則訊息沒有處理。請在 {{appName}} 的「設定 → 模型供應商 → 智慧路由」裡幫它換一個模型，再傳一次。",
+          "companionNoModel": "{{name}} 還沒有可用的模型，這則訊息沒有處理。請在 {{appName}} 的「設定 → 模型供應商 → 智慧路由」裡幫它選一個模型，再傳一次。",
+          "companionUnavailable": "負責回覆的夥伴目前無法使用，這則訊息沒有處理。請在 {{appName}} 的「設定 → IM 機器人」裡重新選擇「收到訊息後」交給誰，再傳一次。"
         }
       },
       "wecom": {
@@ -22361,6 +22408,9 @@
           "reviewRequired": "等待審核"
         },
         "checksTotal": "共 {{count}} 項",
+        "cancelled": "已取消",
+        "timedOut": "逾時",
+        "notPassed": "未通過",
         "failed": "失敗",
         "passed": "通過",
         "pending": "進行中",
@@ -24724,6 +24774,7 @@
       "visibilityPublicTitle": "公開",
       "visibilityPublicDesc": "所有使用者可見 · 預設",
       "versionLabel": "版本號",
+      "numericVersionHint": "SKILL.md 中的版本號是數字，末尾的零可能遺失。發布前請核對並修正版本號；在 SKILL.md 中為版本號加上引號可保留原值。",
       "versionFormatHint": "格式：x.y.z (例如 1.0.1)",
       "categoryLabel": "標籤",
       "categoryPlaceholder": "請選擇標籤（可選）",
@@ -26175,8 +26226,9 @@
         "description": "請將以下資訊寄送至客服信箱 {{email}}，以申請開立發票。",
         "requiredInfo": "郵件中請提供以下資訊：",
         "emailSubject": "申請開立訂單 {{orderId}} 的發票",
-        "personalInvoicePolicy": "Cindy 個人版儲值預設開立<strong>個人抬頭發票</strong>，抬頭可填寫姓名或「個人」。如需開立企業抬頭發票用於公司報銷，請提供<strong>加蓋公司公章的報銷說明</strong>，並在說明中註明開票抬頭。",
-        "invoiceTitleHint": "填寫說明：個人抬頭請填寫姓名或「個人」；如需企業抬頭用於公司報銷，請隨郵件附上加蓋公司公章、註明開票抬頭的報銷說明。",
+        "personalApplication": "Cindy 個人版",
+        "invoiceTitleHint": "個人抬頭請填寫姓名或「個人」，企業抬頭請填寫企業名稱和統一編號。",
+        "overseasTitleHint": "個人抬頭請填寫姓名或「個人」，企業抬頭請填寫企業名稱、登記地址和稅號（如有）。",
         "emailBody": "您好，\n\n我想申請開立以下訂單的發票：\n\n────────────────────\n訂單號：{{orderId}}\n渠道交易號：{{providerTransactionId}}\n應用程式：{{application}}\n付款方式：{{paymentMethod}}\n開票金額：{{amount}}\n發票抬頭：\n{{invoiceTitleHint}}\n\n聯絡人：\n聯絡電話：\n信箱：\n────────────────────\n\n謝謝。",
         "sendAction": "寄送開票申請",
         "emailCopied": "客服信箱已複製",
@@ -26192,6 +26244,8 @@
           "application": "應用程式",
           "paymentMethod": "付款方式",
           "amount": "開票金額",
+          "companyAddress": "登記地址",
+          "taxId": "統一編號",
           "invoiceTitle": "發票抬頭",
           "contact": "聯絡人",
           "phone": "聯絡電話",
@@ -26211,7 +26265,9 @@
           "phoneOptional": "聯絡電話（選填）",
           "phonePlaceholder": "手機或市話",
           "holdHint": "付款滿 7 天後將自動送交財務開票，開立後寄送至上述信箱。",
-          "companyMailHint": "請將加蓋公司公章的報銷說明與訂單資訊寄送至",
+          "companyName": "企業名稱",
+          "taxIdOptional": "稅號（選填）",
+          "domesticInvoiceOnly": "僅開立普通增值稅發票。",
           "submitAction": "提交開票申請",
           "submitting": "正在提交…",
           "detailTitle": "開票進度",
@@ -26232,7 +26288,7 @@
           },
           "statusHints": {
             "REQUESTED": "付款滿 7 天後將自動送交財務開票，在此之前可撤回修改。",
-            "SENT": "已送交財務開立，開立後將自動寄送至接收信箱。",
+            "SENT": "已提交財務，預計 3 個工作日內開立並寄至收件信箱。",
             "ISSUED": "發票已開立並寄送至接收信箱。",
             "VOID_REQUESTED": "正在等待財務作廢處理。",
             "VOIDED": "該發票已作廢。",
@@ -26246,6 +26302,7 @@
             "numberCopyFailed": "複製發票號碼失敗，請重試"
           },
           "errors": {
+            "taxIdInvalid": "請輸入由 15–20 個英文字母或數字組成的納稅人識別號。",
             "titleRequired": "請填寫發票抬頭",
             "emailInvalid": "請填寫有效的接收信箱",
             "invalidParams": "請檢查發票抬頭與接收信箱後重試",
@@ -27639,6 +27696,7 @@
     }
   },
   "pluginUi": {
+    "restoreOriginal": "還原原文",
     "settings": "插件設定",
     "save": "儲存",
     "settingsFailed": "無法讀取或儲存插件設定，請重新開啟此頁。",
@@ -27695,7 +27753,11 @@
     "customMcp": "自訂 MCP",
     "sourceLabel": "來源",
     "signatureLabel": "簽章",
-    "fullscreen": "全螢幕"
+    "fullscreen": "全螢幕",
+    "unauthorized": "MCP 伺服器需要授權（HTTP 401）。請在設定中完成授權。",
+    "httpClientError": "MCP 伺服器拒絕了請求，請檢查 URL 和設定。",
+    "httpServerError": "MCP 伺服器傳回伺服器錯誤，請稍後再試。",
+    "networkError": "無法連線至 MCP 伺服器，請檢查網路後再試。"
   },
   "richAnswer": {
     "rejection": {
@@ -28608,6 +28670,10 @@
       "title": "Cindy 上次的視窗處理程序被外部終止了",
       "description": "視窗處理程序被其他程式或系統強制結束，導致 Cindy 結束。要診斷原因嗎？我們會把結束資訊和去識別化日誌整理成任務草稿，供你檢查後傳送。"
     },
+    "rendererCrashed": {
+      "title": "Cindy 上次的介面處理程序崩潰了",
+      "description": "主視窗的介面處理程序崩潰，導致 Cindy 結束。要診斷原因嗎？我們會把結束資訊和去識別化日誌整理成任務草稿，供你檢查後傳送。"
+    },
     "diagnose": "診斷問題",
     "later": "暫不處理",
     "logExcerpt": "相關日誌（節錄，可能不完整）",
@@ -29467,7 +29533,7 @@
       "rebootTitle": "重啟「{{name}}」？",
       "rebootDescription": "重啟會短暫中斷正在執行的任務與遠端連線，完成後雲主機將自動重新上線。",
       "reinstallTitle": "重裝「{{name}}」的系統？",
-      "reinstallDescription": "重裝系統會清除系統碟中的環境與檔案並還原初始映像。點擊繼續將前往網頁控制台確認並完成重裝。",
+      "reinstallDescription": "重裝會清除系統碟。即使選擇保留資料，個人目錄以外的檔案和 Docker 資料卷也不會還原。請先備份重要資料，再到網頁控制台確認重裝。",
       "reinstallAction": "前往控制台重裝"
     },
     "reconnect": {
