@@ -22572,6 +22572,7 @@
         "selectFile": "擇一卷以先覽",
         "readFailed": "讀卷未成：{{message}}",
         "truncatedNotice": "卷頗大，僅截示前 2 MB —— 於系統中啟之以覽全文",
+        "notUtf8Notice": "此卷非 UTF-8 編碼，恐損其文，故僅可閱而不可改。部分字元或顯示有誤",
         "editLabel": "修",
         "editAriaLabel": "修卷",
         "saveLabel": "存之",

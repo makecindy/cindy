@@ -145,12 +145,9 @@ export function fileBrowserApiFor(
         acceptGzip: true,
       });
       if (res && res.ok) {
-        const data = res.data as typeof res.data & { contentEncoding?: 'gzip' };
-        if (data.contentEncoding === 'gzip') {
-          const rest = { ...data };
-          delete rest.contentEncoding;
-          return { ok: true, data: { ...rest, content: await gunzipBase64ToText(data.content) } };
-        }
+        const { contentEncoding, ...data } = res.data as typeof res.data & { contentEncoding?: 'gzip' };
+        const content = contentEncoding === 'gzip' ? await gunzipBase64ToText(data.content) : data.content;
+        return { ok: true, data: { ...data, content, notUtf8: data.notUtf8 ?? content.includes('\uFFFD') } };
       }
       return res;
     },

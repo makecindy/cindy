@@ -22672,6 +22672,7 @@
         "selectFile": "Pilih berkas untuk dipratinjau",
         "readFailed": "Gagal membaca berkas: {{message}}",
         "truncatedNotice": "Berkas berukuran besar, hanya 2 MB pertama yang ditampilkan — buka di aplikasi sistem untuk melihat isi lengkap",
+        "notUtf8Notice": "Berkas ini tidak menggunakan enkode UTF-8, jadi dibuka hanya-baca agar isinya tidak rusak. Beberapa karakter mungkin tidak tampil dengan benar",
         "editLabel": "Ubah",
         "editAriaLabel": "Ubah berkas",
         "saveLabel": "Simpan",

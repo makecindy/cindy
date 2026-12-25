@@ -22981,6 +22981,7 @@
         "selectFile": "Sélectionnez un fichier à prévisualiser",
         "readFailed": "Échec de la lecture du fichier : {{message}}",
         "truncatedNotice": "Fichier volumineux, seuls les 2 premiers Mo sont affichés : ouvrez-le avec le système pour voir l'intégralité du contenu",
+        "notUtf8Notice": "Ce fichier n’est pas encodé en UTF-8 : il est ouvert en lecture seule pour préserver son contenu. Certains caractères peuvent s’afficher incorrectement",
         "editLabel": "Modifier",
         "editAriaLabel": "Modifier le fichier",
         "saveLabel": "Enregistrer",

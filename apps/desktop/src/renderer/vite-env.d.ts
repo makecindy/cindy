@@ -3303,6 +3303,7 @@ interface ElectronAPI {
             size: number;
             mtimeMs: number;
             truncated: boolean;
+            notUtf8?: boolean;
             resolvedPath?: string;
           };
         }

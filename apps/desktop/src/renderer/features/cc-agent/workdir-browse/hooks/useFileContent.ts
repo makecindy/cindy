@@ -44,6 +44,7 @@ export type FileContent =
       size: number;
       mtimeMs: number;
       truncated: boolean;
+      notUtf8?: boolean;
       resolvedPath?: string;
     }
   | { kind: 'binary'; stat: FileStat }
@@ -260,6 +261,7 @@ export function useFileContent(
               size: result.data.size,
               mtimeMs: result.data.mtimeMs,
               truncated: true,
+              notUtf8: result.data.notUtf8,
               resolvedPath: result.data.resolvedPath,
             });
             return;
@@ -270,9 +272,10 @@ export function useFileContent(
             size: result.data.size,
             mtimeMs: result.data.mtimeMs,
             truncated: result.data.truncated,
+            notUtf8: result.data.notUtf8,
             resolvedPath: result.data.resolvedPath,
           });
-          if (remoteHostId || deviceId) {
+          if ((remoteHostId || deviceId) && !result.data.notUtf8) {
             void window.electronAPI.fileBrowser.cachePut({
               workdir,
               relPath,
@@ -293,6 +296,7 @@ export function useFileContent(
               size: result.data.size,
               mtimeMs: result.data.mtimeMs,
               truncated: result.data.truncated,
+              notUtf8: result.data.notUtf8,
               resolvedPath: result.data.resolvedPath,
             },
           });

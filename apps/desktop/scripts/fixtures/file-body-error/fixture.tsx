@@ -29,7 +29,11 @@ mountPage({
   },
   render: ctx => (
     <div className="flex h-screen min-w-0 flex-col overflow-hidden" data-error-viewport>
-      {ctx.case === 'target-changed' ? <RemotePreview /> : <FileBodyView
+      {ctx.case === 'target-changed' ? <RemotePreview /> : ctx.case === 'not-utf8' ? <FileBodyView
+        workdir="/fixture"
+        relPath="legacy.txt"
+        content={{ kind: 'text', relPath: 'legacy.txt', content: String(ctx.data.content), size: 48, mtimeMs: 0, truncated: false, notUtf8: true }}
+      /> : <FileBodyView
         workdir="/fixture"
         relPath="missing.txt"
         content={{ kind: 'error', message: String(ctx.data.message) }}

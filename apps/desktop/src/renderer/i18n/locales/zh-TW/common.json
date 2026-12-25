@@ -22572,6 +22572,7 @@
         "selectFile": "選擇一個檔案進行預覽",
         "readFailed": "讀取檔案失敗：{{message}}",
         "truncatedNotice": "檔案較大，已截斷顯示前 2 MB —— 在系統中開啟檢視完整內容",
+        "notUtf8Notice": "檔案不是 UTF-8 編碼，為避免損壞內容，已以唯讀方式開啟。部分字元可能顯示不正確",
         "editLabel": "編輯",
         "editAriaLabel": "編輯檔案",
         "saveLabel": "儲存",

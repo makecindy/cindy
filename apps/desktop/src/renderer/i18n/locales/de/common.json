@@ -22714,6 +22714,7 @@
         "selectFile": "Wähle eine Datei für die Vorschau aus",
         "readFailed": "Lesen der Datei fehlgeschlagen: {{message}}",
         "truncatedNotice": "Die Datei ist groß, nur die ersten 2 MB werden angezeigt — öffne sie im System, um den gesamten Inhalt zu sehen",
+        "notUtf8Notice": "Die Datei ist nicht UTF-8-codiert und wird schreibgeschützt geöffnet, damit ihr Inhalt erhalten bleibt. Einige Zeichen werden möglicherweise nicht richtig angezeigt",
         "editLabel": "Bearbeiten",
         "editAriaLabel": "Datei bearbeiten",
         "saveLabel": "Speichern",

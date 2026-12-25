@@ -22712,6 +22712,7 @@
         "selectFile": "Select a file to preview",
         "readFailed": "Read file failed: {{message}}",
         "truncatedNotice": "File is large, only the first 2 MB are shown — open in system to view the full content",
+        "notUtf8Notice": "This file isn't in UTF-8 encoding, so it's open as read-only to keep its content intact. Some characters may not display correctly",
         "editLabel": "Edit",
         "editAriaLabel": "Edit file",
         "saveLabel": "Save",

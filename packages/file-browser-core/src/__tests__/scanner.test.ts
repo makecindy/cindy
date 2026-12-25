@@ -472,6 +472,67 @@ describe('readFile binary detection', () => {
   });
 });
 
+describe('file-browser scanner text encodings', () => {
+  const MAX_BYTES = 2 * 1024 * 1024;
+
+  async function withFile(bytes: Uint8Array, run: (root: string, file: string) => Promise<void>) {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'xdt-file-browser-'));
+    const file = path.join(root, 'note.txt');
+    try {
+      await fsWriteFile(file, bytes);
+      await run(root, file);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+
+  it.each([
+    ['GBK', Buffer.from('c4e3bac3cac0bde70a61626364650a', 'hex')],
+    ['Big5', Buffer.from('a741a66ea540acc90a', 'hex')],
+    ['Latin-1', Buffer.from('café crème\n', 'latin1')],
+    ['Latin-1 past the binary probe', Buffer.concat([Buffer.alloc(8192, 'a'), Buffer.from([0xe9])])],
+    ['UTF-8 cut inside a character', Buffer.from('你好').subarray(0, 5)],
+  ])('marks %s text and refuses to overwrite it', async (_name, bytes) => {
+    await withFile(bytes, async (root, file) => {
+      const read = await readFile(root, 'note.txt');
+      expect(read).toMatchObject({ notUtf8: true, truncated: false });
+      await expect(writeFile(root, 'note.txt', `${read.content}x`)).rejects.toThrow('FILE_NOT_UTF8');
+      expect((await fsReadFile(file)).equals(bytes)).toBe(true);
+      expect(await fsReaddir(root)).toEqual(['note.txt']);
+    });
+  });
+
+  it.each([
+    ['plain UTF-8', '你好 café 😀\r\n'],
+    ['UTF-8 with a BOM', '\uFEFF你好\n'],
+    ['a literal replacement character', 'a\uFFFDb\n'],
+    ['an empty file', ''],
+  ])('round-trips %s byte for byte', async (_name, text) => {
+    await withFile(Buffer.from(text), async (root, file) => {
+      const read = await readFile(root, 'note.txt');
+      expect(read).toMatchObject({ content: text, notUtf8: false });
+      await writeFile(root, 'note.txt', `${read.content}x`);
+      expect((await fsReadFile(file)).equals(Buffer.from(`${text}x`))).toBe(true);
+    });
+  });
+
+  it.each([1, 2, 3])('accepts UTF-8 whose character is cut after %i bytes at the read limit', async (kept) => {
+    const head = 'a'.repeat(MAX_BYTES - kept);
+    await withFile(Buffer.from(`${head}😀tail`), async (root) => {
+      const read = await readFile(root, 'note.txt');
+      expect(read).toMatchObject({ truncated: true, notUtf8: false });
+      expect(read.content === head).toBe(true);
+    });
+  });
+
+  it('still marks other encodings when the read is truncated', async () => {
+    const bytes = Buffer.concat([Buffer.from('c4e3bac3', 'hex'), Buffer.alloc(MAX_BYTES, 'a')]);
+    await withFile(bytes, async (root) => {
+      expect(await readFile(root, 'note.txt')).toMatchObject({ truncated: true, notUtf8: true });
+    });
+  });
+});
+
 describe.skipIf(process.platform === 'win32')('file-browser scanner saved file permissions', () => {
   const permissions = async (file: string) => (await fsStat(file)).mode & 0o777;
 

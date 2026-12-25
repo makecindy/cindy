@@ -22981,6 +22981,7 @@
         "selectFile": "Selecciona un archivo para obtener una vista previa",
         "readFailed": "Error al leer el archivo: {{message}}",
         "truncatedNotice": "El archivo es grande; solo se muestran los primeros 2 MB. Ábrelo en el sistema para ver todo el contenido",
+        "notUtf8Notice": "El archivo no está codificado en UTF-8, así que se abre en modo de solo lectura para no dañar su contenido. Es posible que algunos caracteres no se muestren correctamente",
         "editLabel": "Editar",
         "editAriaLabel": "Editar archivo",
         "saveLabel": "Guardar",

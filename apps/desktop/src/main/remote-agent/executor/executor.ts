@@ -615,7 +615,7 @@ export class RemoteExecutor {
             new_source: args.new_source,
             cell_type: cellType,
             edit_mode: editMode,
-          }, this.readState, this.writeHooks, (source, original) => this.workspace.mapContentFromAgent(source, original)));
+          }, this.readState, this.writeHooks, (source, original) => this.workspace.mapContentFromAgent(source, original), this.workspace.toAgentPath(target)));
         }
         case 'WebFetch':
           if (!this.opts.webFetch) return textResult(`Unknown tool: ${name}`, true);
