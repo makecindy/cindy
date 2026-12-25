@@ -1,10 +1,11 @@
+import { isOrcaWorkerVendorOptions, ORCA_WORKER_USER_QUESTION_DENIAL } from '@cindy/maker-shared/session-identity';
 import { LIBRARY_READ_ROOT, withLibraryNativeReadContext } from '../shared/library-native-read.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT, type NativeSubscriptionAccount } from '../../interfaces/auth-adapter.js';
 import { claudeProfileSessionStore } from './profile-session-store.js';
 import { claudeToolLifecycleHooks } from './tool-lifecycle-hooks.js';
 import { claudeNativeRecoveryHooks } from './native-recovery-hooks.js';
 import { promises as fs } from 'node:fs';
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -67,6 +68,7 @@ import {
   type AgentSessionHandle,
   type AgentDeps,
   type ClaudeQueryCommandGateBinding,
+  type ModelCompactionPolicy,
   type StartSessionOptions,
   type OneShotOptions,
   type RefreshLocalModelsOptions,
@@ -142,6 +144,7 @@ import { normalizeClaudeContextUsage } from './context-usage.js';
 import { materializeClaudeFlagSettings } from './flag-settings-file.js';
 import {
   buildClaudeAskUserQuestionCallerProvenanceHooks,
+  isClaudeWorkerQuestionTool,
   buildClaudeDisallowedTools,
   buildClaudeOrcaCallerProvenanceHooks,
   buildClaudeLocalToolGuardHooks,
@@ -185,6 +188,7 @@ import {
   normalizedExistingPath,
   parseClaudeToolResultPath,
 } from './claude-projects-fs.js';
+import { cleanupClaudeSessionJsonlUnparsedToolBlocks } from './jsonl-unparsed-tool-cleanup.js';
 import { normalizeClaudeSessionJsonlToolIds } from './jsonl-tool-id-normalize.js';
 import { isClaudeResumeSessionNotFound } from './invalid-resume.js';
 import { claudeDoneUsageSnapshot, mapTaskUpdatedStatus, translateSdkMessage, newRuntimeState, tagClaudeUsageSegment, type TurnState, type RuntimeState } from './translator.js';
@@ -1104,7 +1108,9 @@ export class ClaudeCodeAgent extends BaseAgent {
     if (!opts.workingDir) return { skills: [] };
     let result: Awaited<ReturnType<typeof scanClaudeRuntimeSkills>>;
     try {
-      result = await scanClaudeRuntimeSkills(opts.workingDir, opts.runtimeConfigDir);
+      result = await scanClaudeRuntimeSkills(opts.workingDir, opts.runtimeConfigDir, {
+        bypassCache: true,
+      });
     } catch (error) {
       return {
         skills: [],
@@ -1665,12 +1671,22 @@ export class ClaudeCodeAgent extends BaseAgent {
       ? undefined
       : this.deps.runtimeConfig.systemPrompt;
     const imQuery = readOnlyTools && !reviewMode && !opts.botRuntimeProfile ? opts.imProjectQuery : undefined;
-    const localGhostRoster = () => this.deps.getGhostRosterPrompt?.({ workingDir: opts.workingDir }) ?? '';
+    const localGhostRoster = (): string => {
+      try {
+        return this.deps.getGhostRosterPrompt?.({ workingDir: opts.workingDir }) ?? '';
+      } catch (err) {
+        log.warn('claude ghost roster prompt failed; keeping MCP ghost_list fallback', {
+          errorType: err instanceof Error ? err.name : typeof err,
+        });
+        return '';
+      }
+    };
     const ghostRosterPrompt = opts.remoteHostId || (hardReadOnly && !imQuery) || isolatedBotProfile(opts.botRuntimeProfile)
       ? ''
       : hosted
         ? deviceHostedGhostRoster(hosted, opts.ghostRosterSnapshot, localGhostRoster)
         : localGhostRoster();
+    const systemGhostRosterPrompt = ghostRosterPrompt.trim() ? ghostRosterPrompt : undefined;
 
     const vo: Record<string, unknown> = { ...(opts.vendorOptions ?? {}) };
     const requireNativeResume = vo._cindyRequireNativeResume === true && !!opts.resumeSessionId;
@@ -1688,7 +1704,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       claudeCodePath: binaryPath ?? 'default',
       mcpProvidersCount: this.deps.mcpProviders?.length ?? 0,
       endpoint: env.ANTHROPIC_BASE_URL ?? '<sdk-default>',
-      debugNet: env.ANTHROPIC_LOG ? `on (ANTHROPIC_LOG=${env.ANTHROPIC_LOG})` : 'off',
+      debugNet: process.env.XDT_CC_DEBUG_NET === '1' ? 'on' : 'off',
     });
 
     let mutableModel = opts.model;
@@ -1714,29 +1730,46 @@ export class ClaudeCodeAgent extends BaseAgent {
         sessionId: opts.sessionId, providerId, wireModel,
       })) return `${selector}=-mid_conv_system`;
     };
+    let mutableCompactionPolicy: ModelCompactionPolicy | undefined = opts.compactionPolicy;
     const getAutoCompactThresholdPct = (
       model = mutableModel,
       provider = mutableProviderId,
-    ): number | undefined =>
-      this.deps.resolveModelCompactionPct?.(contextProviderFor(provider), model)
+      policy: ModelCompactionPolicy | null | undefined = mutableCompactionPolicy,
+    ): number | undefined => {
+      if (policy?.mode === 'native') return undefined;
+      if (policy?.mode === 'pct') return policy.pct;
+      return this.deps.resolveModelCompactionPct?.(contextProviderFor(provider), model)
         ?? this.deps.runtimeConfig.autoCompactThresholdPct;
+    };
     const autoCompactController =
-      getAutoCompactThresholdPct() === undefined
-        ? null
-        : new AutoCompactController({
+      this.deps.resolveModelCompactionPct !== undefined
+      || this.deps.runtimeConfig.autoCompactThresholdPct !== undefined
+      || mutableCompactionPolicy !== undefined
+        ? new AutoCompactController({
             logger: log.child('auto-compact'),
             workdir: opts.workingDir,
             agentKind: 'claude-code',
             getThresholdPct: getAutoCompactThresholdPct,
             compactWhenFull: Boolean(opts.remoteHostId),
-          });
+          })
+        : null;
 
     const imQueryAllowedMcpNames = imQuery?.allowGroupHistory === false
       ? ['cindy_memory', 'cindy']
       : ['cindy_group_history', 'cindy_memory', 'cindy'];
+    const allowImLazyCustomMcp = imQuery?.imLazyWorktree === true && !imQuery.snapshot;
     const mcpProviders = imQuery
-      ? (this.deps.mcpProviders ?? []).filter(p => imQueryAllowedMcpNames.includes(p.name))
+      ? (this.deps.mcpProviders ?? []).filter(
+          p => imQueryAllowedMcpNames.includes(p.name) || (allowImLazyCustomMcp && p.remoteCustomMcp === true),
+        )
       : hardReadOnly ? [] : this.deps.mcpProviders ?? [];
+    const imLazyCustomMcpServerNames = allowImLazyCustomMcp
+      ? new Set(
+          mcpProviders
+            .filter(p => p.remoteCustomMcp === true && !['cindy', 'cindy_memory', 'cindy_group_history', 'cindy_project'].includes(p.name))
+            .map(p => p.name),
+        )
+      : undefined;
     const claudeAllowedTools = hardReadOnly
       ? [...READ_ONLY_CLAUDE_TOOLS]
       : this.deps.claudeAllowedTools?.length
@@ -1749,17 +1782,21 @@ export class ClaudeCodeAgent extends BaseAgent {
     let registeredMcpServerNames: ReadonlySet<string> = new Set();
     let hostMcpServerNames: ReadonlySet<string> = new Set();
     let nonHarnessMcpServerNames: ReadonlySet<string> = new Set();
-    const noteSdkInitMcpServerNames = (message: unknown): boolean => {
-      if (!message || typeof message !== 'object') return false;
+    type ClaudeInitHelperState = 'connected' | 'pending' | 'needs-auth' | 'disabled' | 'failed' | 'not-mounted';
+    const noteSdkInitMcpServerNames = (
+      message: unknown,
+    ): { helperState?: ClaudeInitHelperState } | null => {
+      if (!message || typeof message !== 'object') return null;
       const record = message as Record<string, unknown>;
       if (
         record.type !== 'system' ||
         record.subtype !== 'init' ||
         !Array.isArray(record.mcp_servers)
       ) {
-        return false;
+        return null;
       }
-      const finalNames = record.mcp_servers
+      const entries = record.mcp_servers;
+      const finalNames = entries
         .map((server) => {
           if (!server || typeof server !== 'object') return undefined;
           const serverRecord = server as Record<string, unknown>;
@@ -1769,7 +1806,20 @@ export class ClaudeCodeAgent extends BaseAgent {
         })
         .filter((name): name is string => name !== undefined);
       registeredMcpServerNames = new Set(finalNames);
-      return true;
+      const helper = entries.find((server) =>
+        server !== null
+        && typeof server === 'object'
+        && (server as Record<string, unknown>).name === 'cindy_helper',
+      ) as Record<string, unknown> | undefined;
+      if (helper) {
+        const status = typeof helper.status === 'string' ? helper.status : 'failed';
+        if (status === 'connected') return { helperState: 'connected' };
+        if (status === 'pending' || status === 'starting') return { helperState: 'pending' };
+        if (status === 'needs-auth') return { helperState: 'needs-auth' };
+        if (status === 'disabled') return { helperState: 'disabled' };
+        return { helperState: 'failed' };
+      }
+      return { helperState: 'not-mounted' };
     };
     const refreshSdkMcpProvenance = async (currentQ: Query): Promise<void> => {
       const fallbackNames = new Set(hostMcpServerNames);
@@ -1858,8 +1908,12 @@ export class ClaudeCodeAgent extends BaseAgent {
         sessionId: opts.sessionId,
         mcpCallerKind: 'root',
         mcpCallerAttested: true,
+        ...(systemGhostRosterPrompt ? { systemGhostRosterPrompt } : {}),
         ...(opts.sessionInstanceId ? { sessionInstanceId: opts.sessionInstanceId } : {}),
-        getSessionContext: () => context,
+        getSessionContext: () => ({
+          ...context,
+          vendorOptions: { ...effectiveVendorOptions, orcaRole: vo.orcaRole, orcaRemoteWorker: vo.orcaRemoteWorker },
+        }),
       };
       return context;
     };
@@ -2103,7 +2157,8 @@ export class ClaudeCodeAgent extends BaseAgent {
       const projectQueryMatch = imQuery
         ? resolveProjectQueryToolInput(toolName, pre.tool_input, hostMcpServerNames, {
             allowGroupHistory: imQuery.allowGroupHistory,
-            imLazyWorktree: imQuery.imLazyWorktree === true && !imQuery.snapshot,
+            imLazyWorktree: allowImLazyCustomMcp,
+            ...(imLazyCustomMcpServerNames?.size ? { customMcpServerNames: imLazyCustomMcpServerNames } : {}),
           })
         : null;
       if (projectQueryMatch) {
@@ -2149,7 +2204,9 @@ export class ClaudeCodeAgent extends BaseAgent {
           permissionDecisionReason: reviewMode
             ? 'Cindy Review only permits read-only access to this task and its explicit artifacts.'
             : imQuery
-              ? 'Read-only project mode permits reading authorized project files and approved remote plugins/queries, but blocks local edits, shell commands, local-namespace plugins, and file downloads.'
+              ? allowImLazyCustomMcp
+                ? 'Read-only project mode permits reading authorized project files, approved remote plugins/queries, and configured remote custom MCP servers, but blocks local edits, shell commands, local-namespace plugins, local MCP servers, and file downloads. Call cindy_request_worktree if the user task requires local edits, builds, tests, local commands/scripts, local plugins, or local MCP servers.'
+                : 'Read-only project mode permits reading authorized project files and approved remote plugins/queries, but blocks local edits, shell commands, local-namespace plugins, and file downloads.'
               : 'Read-only project mode only permits reading files inside the authorized project directories.',
         },
       };
@@ -2252,7 +2309,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             resolveSubagentModelCapacity,
           ),
           buildClaudeOrcaCallerProvenanceHooks(),
-          buildClaudeAskUserQuestionCallerProvenanceHooks(),
+          buildClaudeAskUserQuestionCallerProvenanceHooks(() => isOrcaWorkerVendorOptions(vo)),
           nativeCliAuth ? workspaceSettingsConfigChangeHooks : undefined,
           this.deps.claudeHooks,
           { PreToolUse: [{ hooks: [nativeAutoPolicyHook] }] },
@@ -2283,6 +2340,20 @@ export class ClaudeCodeAgent extends BaseAgent {
       }
     };
     const eventQueue = createAsyncQueue<AgentEvent>();
+    let reportedClaudeHelperState: Exclude<ClaudeInitHelperState, 'connected' | 'pending'> | undefined;
+    const reportClaudeExpectedHelperAvailability = (state: ClaudeInitHelperState | undefined): void => {
+      if (!hostMcpServerNames.has('cindy_helper') || state === undefined || state === 'connected' || state === 'pending') {
+        if (state === 'connected' || !hostMcpServerNames.has('cindy_helper')) reportedClaudeHelperState = undefined;
+        return;
+      }
+      if (reportedClaudeHelperState === state) return;
+      reportedClaudeHelperState = state;
+      log.warn('Claude Code expected helper readiness check failed', { state });
+      const message = 'cindy_helper is enabled but unavailable in this task. Task result reporting may be unavailable.';
+      const code = 'CINDY_EXPECTED_HELPER_UNAVAILABLE';
+      eventQueue.push({ type: 'error', data: { code, message, isTerminal: false }, source: 'claude-code' });
+      eventQueue.push({ type: 'text', data: { code, text: message, isFinal: true }, standaloneText: true, source: 'claude-code' });
+    };
     const continuationTerminalBoundaryEvents = new WeakSet<AgentEvent>();
     let pendingContinuationTerminalBoundaries = 0;
 
@@ -2415,7 +2486,21 @@ export class ClaudeCodeAgent extends BaseAgent {
       return 'prompt-each-time';
     };
 
+    const toolApprovalLog = this.deps.logger.child('claude-code/approval');
+    const toolApprovalLogKey = randomBytes(32);
+    const approvedToolLogIds = new Set<string>();
+    const approvalLogId = (kind: 'tool' | 'request', id: string): string =>
+      createHmac('sha256', toolApprovalLogKey).update(kind).update(id).digest('hex').slice(0, 24);
+    const logToolApproval = (id: string, fields: Record<string, string | boolean>): void => {
+      if (!id) return;
+      toolApprovalLog.debug('Claude tool approval', { toolUseId: approvalLogId('tool', id), ...fields });
+    };
+    const approvalSdkMode = () => sdkInPlanMode ? 'plan' : currentTurnSdkPermissionMode();
+
     const canUseTool: CanUseTool = async (toolName, input, options) => {
+      if (isOrcaWorkerVendorOptions(vo) && isClaudeWorkerQuestionTool(toolName)) {
+        return { behavior: 'deny', message: ORCA_WORKER_USER_QUESTION_DENIAL };
+      }
       if (typeof options.toolUseID === 'string' && options.toolUseID.length > 0) {
         pendingToolIds.add(options.toolUseID);
         clearUpstreamResponseIdle();
@@ -2583,6 +2668,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           action.resolvedWritableRoots = resolvedWritableRoots;
           executionInput = bindClaudeFileWriteTarget(toolName, input, reviewedWritePath);
         }
+        const sdkModeBeforeReview = approvalSdkMode();
         const autoDecision = await reviewAutoAction(
           turnPolicyForcePrompt ? toolAutoReviewAction(toolName, reviewInput, undefined, action) : action,
           workspaceRoots,
@@ -2593,6 +2679,19 @@ export class ClaudeCodeAgent extends BaseAgent {
           { toolDescription: (input as { description?: unknown } | null)?.description, mainScope: !options.agentID },
         );
         const modeAfterReview = mutablePermissionMode as PermissionMode;
+        const sdkModeAfterReview = approvalSdkMode();
+        logToolApproval(options.toolUseID, {
+          stage: 'review',
+          modeBeforeReview: reviewPermissionMode,
+          modeAfterReview,
+          sdkModeBeforeReview,
+          sdkModeAfterReview,
+          modeChanged: modeAfterReview !== reviewPermissionMode || sdkModeAfterReview !== sdkModeBeforeReview,
+          outcome: autoDecision.unavailable ? 'unavailable' : autoDecision.verdict,
+          reasonCategory: autoDecision.unavailable
+            ? autoDecision.unavailableReason ?? 'reviewer_unavailable'
+            : autoDecision.policyReason ? 'policy' : 'review',
+        });
         if (isPlanToolBlocked(toolName)) {
           return { behavior: 'deny', message: 'The current Plan turn is read-only.' };
         }
@@ -2637,6 +2736,14 @@ export class ClaudeCodeAgent extends BaseAgent {
           ...(options.agentID ? { agentID: options.agentID } : {}),
         },
       };
+      const requestLogId = permissionRequest.requestId ? approvalLogId('request', permissionRequest.requestId) : '';
+      logToolApproval(options.toolUseID, {
+        stage: 'handoff',
+        requestId: requestLogId,
+        reasonCategory: unavailableHandoff ? 'reviewer_unavailable'
+          : mutablePermissionMode !== reviewPermissionMode ? 'mode_changed'
+          : forcePrompt ? 'confirmation_required' : 'permission_prompt',
+      });
       const decision = await dispatchInteraction(
         annotatePermissionRequestForAutoReview(permissionRequest, {
           unavailable: unavailableHandoff,
@@ -2644,6 +2751,13 @@ export class ClaudeCodeAgent extends BaseAgent {
         }),
         { directorySensitive: directorySensitivePermission },
       );
+      logToolApproval(options.toolUseID, {
+        stage: 'approval',
+        requestId: requestLogId,
+        outcome: decision.kind !== 'permission' ? 'mismatch'
+          : decision.behavior === 'deny' && isSystemPermissionDenialReason(decision.reason) ? 'system_denial'
+          : decision.behavior,
+      });
       notifyIfAutoReviewConfirmUndelivered(unavailableHandoff, decision);
       if (isPlanToolBlocked(toolName)) {
         return { behavior: 'deny', message: 'The current Plan turn is read-only.' };
@@ -2728,7 +2842,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         };
       });
     };
-    const sdkCanUseTool: CanUseTool = !hosted ? canUseTool : async (toolName, input, options) => {
+    const resolveSdkToolPermission: CanUseTool = !hosted ? canUseTool : async (toolName, input, options) => {
       const builtin = deviceHostedBuiltinToolName(toolName);
       if (!builtin) return canUseTool(toolName, input, options);
       const record = (input ?? {}) as Record<string, unknown>;
@@ -2746,6 +2860,21 @@ export class ClaudeCodeAgent extends BaseAgent {
       });
       if (result?.behavior === 'allow' && result.updatedPermissions) {
         result.updatedPermissions = remapHostedRules(result.updatedPermissions, builtin, toolName) as typeof result.updatedPermissions;
+      }
+      return result;
+    };
+
+    const sdkCanUseTool: CanUseTool = async (toolName, input, options) => {
+      const mode = mutablePermissionMode;
+      const sdkMode = approvalSdkMode();
+      const authority = currentAutoReviewAuthority?.requesterAuthority ?? 'owner';
+      const generation = turnState.generation;
+      const result = await resolveSdkToolPermission(toolName, input, options);
+      logToolApproval(options.toolUseID, {
+        stage: 'decision', mode, sdkMode, authority, outcome: result?.behavior ?? 'no_decision',
+      });
+      if (result?.behavior === 'allow' && options.toolUseID && !closed && generation === turnState.generation) {
+        approvedToolLogIds.add(approvalLogId('tool', options.toolUseID));
       }
       return result;
     };
@@ -3120,6 +3249,9 @@ export class ClaudeCodeAgent extends BaseAgent {
       turnState.rejectedSubscriptionWindows = undefined;
       turnState.lastAssistantRequestId = undefined;
       turnState.lastAssistantMsgHadSubstance = true;
+      turnState.sawUnparsedToolInput = undefined;
+      turnState.unparsedToolUseIds = undefined;
+      runtimeState.pendingStreamingToolStarts.clear();
       turnState.generation += 1;
     };
 
@@ -3157,6 +3289,10 @@ export class ClaudeCodeAgent extends BaseAgent {
     let upstreamResponseIdleRemainingMs = 0;
     let upstreamResponseIdleSliceStartedAt = 0;
     const pendingToolIds: Set<string> = new Set();
+    function clearPendingTools(): void {
+      pendingToolIds.clear();
+      approvedToolLogIds.clear();
+    }
     async function withRemoteApprovalIdleGuard(
       rawParams: unknown,
       approve: () => Promise<unknown>,
@@ -3273,7 +3409,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         recordCanceledQueryClose(q, 'upstream idle watchdog during bridge');
         turnInFlight = false;
         turnState.interruptRequested = false;
-        pendingToolIds.clear();
+        clearPendingTools();
         preserveBridgeRetryTarget(timedOutBridgeKind, timedOutRewindResumeAt);
         emitTurnBoundary('bridge_upstream_response_idle_timeout', suppressedDoneData);
         return;
@@ -3296,7 +3432,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       });
       cancelIdleHostAutoCompact('host_auto_compact_idle_timeout');
       turnInFlight = false;
-      pendingToolIds.clear();
+      clearPendingTools();
       turnState.interruptRequested = true;
       turnState.interruptGeneration = turnState.generation;
       void q.interrupt().catch((e) => {
@@ -3443,7 +3579,7 @@ export class ClaudeCodeAgent extends BaseAgent {
               { operation: z.enum(SNAPSHOT_QUERY_TOOL.inputSchema.properties.operation.enum), arguments_json: z.string() },
               async input => {
                 const policy = activeTurnPermissionPolicy;
-                const text = await runProjectQuery(input, {
+                const result = await runProjectQuery(input, {
                   query: imQuery, deps: this.deps, policy, resolve: interactionResolver,
                   context: buildMcpProviderContext(false), memoryEnabled: makerMemoryEnabled,
                   isCurrent: () => !closed && !activeToolsDisabled && policy === activeTurnPermissionPolicy,
@@ -3452,12 +3588,14 @@ export class ClaudeCodeAgent extends BaseAgent {
                 const unavailable = github
                   ? 'GitHub query unavailable. Check the arguments and whether cindy-github is installed, enabled and authorized. Respect any denial.'
                   : 'Project query unavailable';
-                return { content: [{ type: 'text' as const, text: text || unavailable }], isError: !text };
+                const success = typeof result === 'string' && !!result;
+                const text = typeof result === 'object' ? result.error : result || unavailable;
+                return { content: [{ type: 'text' as const, text }], isError: !success };
               })] : []),
             sdkTool('cindy_request_worktree',
             imQuery.snapshot
               ? 'Request an isolated checkout for edits, builds or local tests. All snapshot checkout requests require user confirmation. ' + snapshotCheckoutHint + ' After success end this turn immediately without replying. Normal tool permissions still apply.'
-              : 'Request an isolated Git checkout only when the task needs code edits, builds, or local tests in the current repository (never to bypass external plugin or web tool restrictions), then end this turn immediately without writing a reply.',
+              : 'Request an isolated Git checkout when the user task requires code edits, builds, local tests, local commands/scripts, local plugins, or local MCP servers in the current repository (never to bypass a user denial or retry an empty remote lookup), then end this turn immediately without writing a reply.',
             imQuery.snapshot ? { purpose: z.enum(['task', 'external_read']).optional() } : {}, async input => {
               const snapshot = imQuery.snapshot;
               const generation = turnState.generation;
@@ -3553,7 +3691,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         const remoteToolGuards = [
           ...buildClaudeRemoteToolGuards(capabilityRouting),
           ...buildClaudeRemoteRootOnlyToolGuards(),
-          ...buildClaudeRemoteOrcaCallerGuards(vo.orcaRole === 'worker'),
+          ...buildClaudeRemoteOrcaCallerGuards(isOrcaWorkerVendorOptions(vo)),
         ];
 
         activeQueryDirectoryGeneration = autoReviewDirectoryGeneration;
@@ -3678,6 +3816,9 @@ export class ClaudeCodeAgent extends BaseAgent {
               planFilePath?: string;
             };
             if (params.kind === 'ask_user_question') {
+              if (isOrcaWorkerVendorOptions(vo)) {
+                return { kind: 'ask_user_question', behavior: 'deny', answers: {}, dismissed: true, reason: ORCA_WORKER_USER_QUESTION_DENIAL };
+              }
               const askInput = (params.input ?? {}) as { questions?: unknown[] };
               const decision = await dispatchWithTimeout({
                 kind: 'ask_user_question',
@@ -3751,6 +3892,9 @@ export class ClaudeCodeAgent extends BaseAgent {
               };
             }
             const remoteToolName = params.toolName ?? '';
+            if (isOrcaWorkerVendorOptions(vo) && isClaudeWorkerQuestionTool(remoteToolName)) {
+              return { kind: 'permission', behavior: 'deny', reason: ORCA_WORKER_USER_QUESTION_DENIAL };
+            }
             const capabilityRoute = params.metadata?.capabilityRoutingChecked === true
               ? undefined
               : deniedCapabilityRoute(remoteToolName);
@@ -3979,6 +4123,16 @@ export class ClaudeCodeAgent extends BaseAgent {
                   path.join(claudeConfigDir, 'projects'),
                 );
                 if (transcriptFile) {
+                  const cleaned = await cleanupClaudeSessionJsonlUnparsedToolBlocks(transcriptFile);
+                  if (cleaned.changed) {
+                    log.info('resume transcript unparsed tool blocks removed', {
+                      resumeSdkSid,
+                      removedToolUses: cleaned.removedToolUseCount,
+                      removedToolResults: cleaned.removedToolResultCount,
+                      removedBlobs: cleaned.removedBlobCount,
+                      backupPath: cleaned.backupPath,
+                    });
+                  }
                   const normalized = await normalizeClaudeSessionJsonlToolIds(transcriptFile);
                   if (normalized.changed) {
                     log.info('resume transcript tool ids normalized', {
@@ -4425,7 +4579,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       continuationListeners.clear();
       turnInFlight = false;
       clearBridgeState();
-      pendingToolIds.clear();
+      clearPendingTools();
       runningBackgroundTasks.clear();
       clearPendingBashContinuations();
       terminalBackgroundTaskIds.clear();
@@ -5266,7 +5420,7 @@ export class ClaudeCodeAgent extends BaseAgent {
     const registerClaudeSubagentTask = this.deps.registerClaudeSubagentTask;
     const getClaudeSubagentTaskUsage = this.deps.getClaudeSubagentTaskUsage;
     function completeTranslatedTurnEnd(completedQuery?: Query): void {
-      pendingToolIds.clear();
+      clearPendingTools();
       const gateForTurn = completedQuery ? queryCommandGates.get(completedQuery) : undefined;
       if (gateForTurn) {
         const hasRunningSubagent = [...runningBackgroundTasks.values()].some(
@@ -5348,7 +5502,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         source: 'claude-code',
       });
       turnInFlight = false;
-      pendingToolIds.clear();
+      clearPendingTools();
       clearUpstreamResponseIdle();
       turnState.interruptRequested = true;
       turnState.interruptGeneration = turnState.generation;
@@ -5410,7 +5564,9 @@ export class ClaudeCodeAgent extends BaseAgent {
               });
               continue;
             }
-            if (noteSdkInitMcpServerNames(rawMsg)) {
+            const sdkInitObservation = noteSdkInitMcpServerNames(rawMsg);
+            if (sdkInitObservation) {
+              reportClaudeExpectedHelperAvailability(sdkInitObservation.helperState);
               if (
                 mutablePermissionMode === 'auto'
                 && !mutablePlanMode
@@ -5745,6 +5901,14 @@ export class ClaudeCodeAgent extends BaseAgent {
                   }
                 }
                 pendingToolIds.delete(id);
+                const toolUseId = approvalLogId('tool', id);
+                if (approvedToolLogIds.delete(toolUseId)) {
+                  toolApprovalLog.debug('Claude tool approval', {
+                    stage: 'execution',
+                    toolUseId,
+                    outcome: isError === true ? 'failure' : 'success',
+                  });
+                }
                 if (turnInFlight) {
                   const verdict = getToolLoopMonitor(parentToolUseId).onToolResult(
                     id,
@@ -5799,7 +5963,7 @@ export class ClaudeCodeAgent extends BaseAgent {
               clearBridgeState();
             }
             if (isCurrentQuery(currentQ)) {
-              pendingToolIds.clear();
+              clearPendingTools();
             }
           } else if (activeBridgeKind !== null) {
             log.warn('event loop ended unexpectedly during bridge turn');
@@ -5868,7 +6032,7 @@ export class ClaudeCodeAgent extends BaseAgent {
               clearBridgeState();
             }
             if (isCurrentQuery(currentQ)) {
-              pendingToolIds.clear();
+              clearPendingTools();
             }
           } else if (activeBridgeKind !== null) {
             flushDeferredResumeFailure();
@@ -5916,7 +6080,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           currentQueryGate?.retire('query-stream-ended');
           if (closed || isCurrentQuery(currentQ)) {
             clearUpstreamResponseIdle();
-            pendingToolIds.clear();
+            clearPendingTools();
           }
           if (closed) eventQueue.end();
         }
@@ -5984,7 +6148,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         },
       );
       clearUpstreamResponseIdle();
-      pendingToolIds.clear();
+      clearPendingTools();
       restoreBridgeAutoCompactSnapshot('invalid_resume_recovery');
       autoCompactController?.onCompactCanceled('invalid_resume_recovery');
       clearBridgeState();
@@ -6456,7 +6620,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             turnInFlight = false;
             sendInAcceptPhase = false;
             turnState.interruptRequested = false;
-            pendingToolIds.clear();
+            clearPendingTools();
             acceptingRebuiltSend = false;
             preserveBridgeRetryTarget(abandonedBridgeKind, abandonedRewindResumeAt);
             emitTurnBoundary('bridge_send_abandoned', suppressedDoneData);
@@ -6474,7 +6638,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           turnInFlight = false;
           sendInAcceptPhase = false;
           turnState.interruptRequested = false;
-          pendingToolIds.clear();
+          clearPendingTools();
           acceptingRebuiltSend = false;
           clearUpstreamResponseIdle();
           if (stopTerminalEmittedGeneration !== turnState.generation) {
@@ -6810,7 +6974,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         turnState.rejectedSubscriptionWindows = undefined;
         const bashStopGeneration = lastExplicitSendGeneration;
         clearUpstreamResponseIdle();
-        pendingToolIds.clear();
+        clearPendingTools();
         if (canceledBridgeQueries.has(q)) {
           log.debug('abort ignored because bridge query was already canceled');
           return;
@@ -6864,7 +7028,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         }
         const foregroundWasInFlight = turnInFlight;
         if (!sendInAcceptPhase) {
-          pendingToolIds.clear();
+          clearPendingTools();
         }
         const stopRequests = stopRunningWakeBackgroundTasks('user_stop');
         const hasPendingSteeredInput = lastSteerTurnGeneration !== null;
@@ -7091,7 +7255,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         discardDeferredResumeFailure();
         resetToolLoopGuards();
         continuationListeners.clear();
-        pendingToolIds.clear();
+        clearPendingTools();
         turnInFlight = false;
         clearBridgeState();
         closed = true;
@@ -7127,7 +7291,7 @@ export class ClaudeCodeAgent extends BaseAgent {
               discardDeferredResumeFailure();
               resetToolLoopGuards();
               continuationListeners.clear();
-              pendingToolIds.clear();
+              clearPendingTools();
               turnInFlight = false;
               clearBridgeState();
               closed = true;
@@ -7304,9 +7468,14 @@ export class ClaudeCodeAgent extends BaseAgent {
 
       requiresModelSwitchRebuild: async (model, target) => {
         const provider = target?.providerId !== undefined ? target.providerId : mutableProviderId;
-        const window = resolveModelContextWindow(model, provider);
+        const policy = target?.compactionPolicy !== undefined
+          ? (target.compactionPolicy ?? undefined)
+          : mutableCompactionPolicy;
+        const window = target?.contextWindowBudget !== undefined
+          ? (target.contextWindowBudget ?? resolveModelContextWindow(model, provider))
+          : resolveModelContextWindow(model, provider);
         const expected: Record<string, string> = {};
-        applyClaudeContextWindow(expected, window, getAutoCompactThresholdPct(model, provider));
+        applyClaudeContextWindow(expected, window, getAutoCompactThresholdPct(model, provider, policy));
         const liveEnv = opts.remoteHostId ? remoteEnv : env;
         return expected.CLAUDE_CODE_AUTO_COMPACT_WINDOW !== liveEnv?.CLAUDE_CODE_AUTO_COMPACT_WINDOW
           || expected.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE !== liveEnv?.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE
@@ -7323,12 +7492,16 @@ export class ClaudeCodeAgent extends BaseAgent {
           providerId?: string | null;
           effort?: Effort;
           contextWindowBudget?: number | null;
+          compactionPolicy?: ModelCompactionPolicy | null;
           [requireNativeModel]?: true;
         },
       ) {
         if (reviewMode) return;
         if (setModelOpts?.contextWindowBudget !== undefined) {
           mutableContextWindowBudget = setModelOpts.contextWindowBudget;
+        }
+        if (setModelOpts?.compactionPolicy !== undefined) {
+          mutableCompactionPolicy = setModelOpts.compactionPolicy ?? undefined;
         }
         const targetProviderId = setModelOpts?.providerId !== undefined
           ? setModelOpts.providerId

@@ -1,5 +1,6 @@
+import { reconcileOrcaRemoteWorkerBeforePublish } from '../../../desktop/src/main/maker-ipc/orcaSessionStartOptions.js';
 import { checkSshDispatch } from '../ssh/task-dispatch.js';
-import { applyProjectDirectoriesForTurn } from '../../../desktop/src/main/projectDirectoryRuntime.js';
+import { applyProjectDirectoriesForTurn, prepareClaudeWorkerProjectDirectories } from '../../../desktop/src/main/projectDirectoryRuntime.js';
 import { ensureBackgroundCheckoutReady } from '../../../desktop/src/main/worktree/WorktreeManager.js';
 import { createOneShotUsageRecorder } from '../../../desktop/src/main/usage/auxiliaryUsage.js';
 import { getDesktopClaudeReadOnlyAllowedTools, getDesktopMcpToolApprovalPolicy } from '../../../desktop/src/main/maker-host/mcp-tool-approval-policy.js';
@@ -119,6 +120,7 @@ export interface HostProviderRoute { anthropicBaseUrl: string; apiKey?: string |
 export type HostProviderRouteResolver = (providerId: string, agent: AgentKind) => Promise<HostProviderRoute | null>;
 
 import { createHostScheduleAgentStarter } from './scheduler-agent-starter.js';
+import { isHostGroupAssigned } from './wave4/providerGroup/groupAssignedCore.js';
 import type { createHostDeviceLink } from '../device-link.js';
 
 export interface HostAgentGraphOptions {
@@ -127,6 +129,7 @@ export interface HostAgentGraphOptions {
   providerConfig: HostProviderConfig;
   deviceLink?: () => ReturnType<typeof createHostDeviceLink> | null;
   readProviderGroupBinding?: Parameters<typeof createHostScheduleAgentStarter>[0]['readProviderGroupBinding'];
+  providerGroupDevices?: Pick<import('./wave4/providerGroup/deviceDispatchCore.js').ProviderGroupDeviceDispatch, 'admitsDevice' | 'guardStarter'>;
   mcpRuntime: ReturnType<typeof createHostMcpRuntime>;
   codexRuntime?: ReturnType<typeof createHostCodexRuntime> | null;
   sshCodex?: ReturnType<typeof createHostSshCodex>;
@@ -143,6 +146,7 @@ export interface HostAgentGraphOptions {
   orca?: Pick<import('./orca.js').HostOrca, 'prepareStart' | 'started'>;
   readSessionForRun?: ReturnType<typeof createHostSessionReader>;
   onSessionClose?: (id: string, close: { reason: string; transient: boolean }) => unknown;
+  onWorktreeChanged?: (sessionId: string) => void;
   isSessionInTurn?: (id: string) => boolean;
   resolveLocalMcpDuplicateChoices?: AgentDeps['resolveLocalMcpDuplicateChoices'];
   wakeSession?: (id: string, reason: string) => void;
@@ -533,17 +537,17 @@ export function createCodexLocalCliAuth(gateway: HostGateway | null | undefined,
 
 export function createHostMakerLifecycleHooks(
   startOptions: ReturnType<typeof createHostStartOptions>,
-  options: Pick<HostAgentGraphOptions, 'deviceLink' | 'orca' | 'companion' | 'claudeProxy' | 'codexRuntime' | 'onSessionClose' | 'readSessionForRun' | 'makerMemory'> & {
+  options: Pick<HostAgentGraphOptions, 'deviceLink' | 'orca' | 'companion' | 'claudeProxy' | 'codexRuntime' | 'onSessionClose' | 'readSessionForRun' | 'makerMemory' | 'providerGroupDevices'> & {
     modelContext?: Pick<ReturnType<typeof createHostModelContext>, 'getSelectableCatalog' | 'resolveContextProviderId'>;
   },
 ) {
   return explicitPorts<MakerDeps['lifecycleHooks']>({
-    beforeTurn: async (session, signal) => {
+    beforeTurn: async (session, signal, start) => {
       if (checkSshDispatch(session.id, session)) return;
       if (session.agentKind === 'acp' && !session.agentDeviceId && !session.remoteHostId) {
         await ensureBackgroundCheckoutReady(session.id, signal);
       }
-      await applyProjectDirectoriesForTurn(session);
+      await applyProjectDirectoriesForTurn(session, start);
     },
     assertUserInputSupported: (session, message) => {
       assertSessionImageInputSupported(session, message, {
@@ -560,9 +564,11 @@ export function createHostMakerLifecycleHooks(
       const ssh = checkSshDispatch(id, opts);
       if (row) assertHostTaskExecutionSupported(ssh && row.remoteHostId === ssh.remoteHostId
         ? { ...row, remoteHostId: null } : row, Boolean(options.orca), row.companionReady || row.groupReady,
-        Boolean(options.deviceLink) && isScheduledDeviceAgentTask(row) && row.agentDeviceId === opts.agentDeviceId, privateReviewer);
+        Boolean(options.deviceLink) && row.agentDeviceId === opts.agentDeviceId && (isScheduledDeviceAgentTask(row)
+          || options.providerGroupDevices?.admitsDevice(id, opts.agentDeviceId) === true), privateReviewer);
       await options.orca?.prepareStart(id, opts as import('../../../desktop/src/main/maker-ipc/sessionRequest.js').MakerSessionCreateOpts, row);
       await startOptions.prepareStartOptions(id, opts);
+      await prepareClaudeWorkerProjectDirectories(id, opts);
       if (options.makerMemory && !opts.makerMemorySwitchOwned && !opts.botRuntimeProfile) {
         const local = !opts.remoteHostId && !opts.agentDeviceId;
         opts.makerMemoryEnabled = !opts.reviewMode && (local || opts.makerMemoryEnabled !== false)
@@ -590,9 +596,15 @@ export function createHostMakerLifecycleHooks(
       try { await options.codexRuntime?.closeSession(id); }
       finally { await options.onSessionClose?.(id, close); }
     },
+    beforeSessionPublish: async (session, opts) => {
+      const createOpts = opts as import('../../../desktop/src/main/maker-ipc/sessionRequest.js').MakerSessionCreateOpts;
+      await reconcileOrcaRemoteWorkerBeforePublish(session.id, createOpts, session);
+      await options.orca?.started(session.id, createOpts);
+    },
     onStartSucceeded: options.orca || options.companion ? async (id, opts) => {
       await options.companion?.started(id);
-      await options.orca?.started(id, opts as import('../../../desktop/src/main/maker-ipc/sessionRequest.js').MakerSessionCreateOpts);
+      const createOpts = opts as import('../../../desktop/src/main/maker-ipc/sessionRequest.js').MakerSessionCreateOpts;
+      if (createOpts.vendorOptions?.orcaRemoteWorker !== true) await options.orca?.started(id, createOpts);
     } : undefined,
     isTransientCloseRequest: undefined,
   });
@@ -641,6 +653,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     codexAccountState: id => options.providerConfig.codexAccounts.codexAccountState(id),
   });
   const startOptions = createHostStartOptions({
+    onWorktreeChanged: options.onWorktreeChanged,
     assertWritable: options.assertWritable, profileHoldGeneration: options.profileHoldGeneration,
     modelContext, companion: options.companion, fastPolicies: options.codexRuntime?.fastPolicies ?? null, logger: LOGGER,
     ensureProviderCatalog: options.ensureProviderCatalog,
@@ -968,9 +981,11 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     agents,
     storage: options.storage,
     listFallbackPluginEngineSkills: undefined,
-    startDeviceAgentSession: options.deviceLink && createHostScheduleAgentStarter({
+    startDeviceAgentSession: options.deviceLink && (options.providerGroupDevices?.guardStarter ?? (starter => starter))(createHostScheduleAgentStarter({
       link: options.deviceLink,
       readProviderGroupBinding: options.readProviderGroupBinding,
+      ...(options.providerGroupDevices && options.readProviderGroupBinding
+        ? { isGroupAssigned: (sessionId: string) => isHostGroupAssigned(options.readProviderGroupBinding?.(sessionId)) } : {}),
       rgPath: runtimeConfigs.getRipgrepBinaryPath,
       codexPath: codexBinaryPath,
       mcpProviders,
@@ -979,7 +994,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
       managedSkills: options.getManagedSkills,
       disabledSkillPaths: readRuntimeDisabledSkillPaths,
       ghostRoster: options.getGhostRosterPrompt,
-    }),
+    })),
     lifecycleHooks: createHostMakerLifecycleHooks(startOptions, { ...options, modelContext }),
     logger: LOGGER,
     toolLoopReviewer: autoReview.toolLoopReviewer,

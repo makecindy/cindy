@@ -154,6 +154,7 @@ import {
 } from '@/hooks/useAgentCapabilities';
 import { useApiKey } from '@/hooks/useApiKey';
 import { useConnectedSource } from '@/hooks/useConnectedSource';
+import { useHostClientTargets } from '@/hooks/useHostClientTargets';
 import { useGatewayModelPricing, useReferenceModelPricing } from '@/hooks/useModelPricing';
 import {
   getDataOwnerGeneration,
@@ -712,6 +713,7 @@ export interface RemoteAgentSelectorOptions {
   catalogHostDeviceId?: string;
   homeDeviceName?: string;
   selfDeviceId?: string | null;
+  currentAgentDeviceId?: string | null;
   localModelMemory?: ModelMemoryAccessors;
   deviceModelMemory?: (deviceId: string) => ModelMemoryAccessors;
   onRelocate?: (selection: RemoteAgentRelocation) => Promise<boolean>;
@@ -1164,17 +1166,21 @@ function ModelSelectorContentView({
   const homeDeviceId = remoteAgent?.homeDeviceId;
   const rememberView = recordRecentUsage && !homeDeviceId && !deviceIdProp;
   const remoteAgentDevices = remoteAgent?.devices;
+  const currentProviderIsPluginEngine = pluginEngineKeyFromProviderId(currentProviderIdProp) !== null;
   const remoteProviderAgentDevices = useMemo(
     () => remoteAgentDevices?.filter((device) => !isPluginEngineShareDevice(device, receivedShares, pluginEngines?.engines)),
     [remoteAgentDevices, receivedShares, pluginEngines?.engines],
   );
-  const remoteAgentDeviceIsPluginShare = !!remoteAgentDeviceId && !!remoteAgentDevices?.some(
-    (device) => device.deviceId === remoteAgentDeviceId
-      && isPluginEngineShareDevice(device, receivedShares, pluginEngines?.engines),
+  const remoteAgentDeviceIsPluginShare = !!remoteAgentDeviceId && (
+    (isProviderShareAgentDeviceId(remoteAgentDeviceId) && currentProviderIsPluginEngine)
+    || !!remoteAgentDevices?.some(
+      (device) => device.deviceId === remoteAgentDeviceId
+        && isPluginEngineShareDevice(device, receivedShares, pluginEngines?.engines),
+    )
   );
   const selectionCatalogDeviceId = activeSourceRouteAtOpen || customModelGroupActiveAtOpen ? null : remoteAgentDeviceId;
   const preferredBrowseDeviceId =
-    pluginEngines?.active || remoteAgentDeviceIsPluginShare || activeSourceRouteAtOpen || customModelGroupActiveAtOpen
+    followSession?.active || pluginEngines?.active || remoteAgentDeviceIsPluginShare || activeSourceRouteAtOpen || customModelGroupActiveAtOpen
       ? null
       : remoteAgentDeviceId;
   const [remoteBrowse, setRemoteBrowse] = useState<{
@@ -1864,6 +1870,22 @@ function ModelSelectorContentView({
     [remoteAgentDevices, remoteAgentGroups, remoteProviderGroups, t],
   );
   const selfDeviceId = remoteAgent?.selfDeviceId ?? null;
+  const currentAgentDeviceId = remoteAgent?.currentAgentDeviceId ?? null;
+  const { clientMode: hostClientMode, agentDeviceUnavailable, providerGroupsUnavailable } = useHostClientTargets();
+  const sourceBlockedReason = useCallback(
+    (targetDeviceId: string | null, providerId: string): string | undefined => {
+      if (homeDeviceId) return undefined;
+      if (targetDeviceId) {
+        return targetDeviceId === selfDeviceId || targetDeviceId === currentAgentDeviceId
+          ? undefined
+          : agentDeviceUnavailable(targetDeviceId) ?? undefined;
+      }
+      return providerGroupsUnavailable && localGroupsApply && localProviderGroups[providerId]
+        ? providerGroupsUnavailable
+        : undefined;
+    },
+    [selfDeviceId, homeDeviceId, currentAgentDeviceId, agentDeviceUnavailable, providerGroupsUnavailable, localGroupsApply, localProviderGroups],
+  );
   const providerGroupUsage = useCallback<ProviderGroupUsageOf>(
     (directoryDeviceId, providerId) => {
       if (mixedCatalog) return null;
@@ -3576,6 +3598,7 @@ function ModelSelectorContentView({
             ].join('|')}
             query={query}
             narrowRows={narrowRows}
+            {...(hostClientMode && purpose === 'chat' ? { sourceBlockedReason } : {})}
             sizeFromCatalog={purpose !== 'chat' && !quickConfig}
             compactEffortLabelOf={unifiedCompactEffortLabel}
             selected={followSession?.active || pluginModels?.active
@@ -4204,13 +4227,15 @@ export function useTailCollapse(
     if (!enabled || typeof ResizeObserver === 'undefined') return;
     const initialComposer = composerRef?.current ?? null;
     const initialLabel = labelRef.current;
-    composerWidthRef.current = initialComposer ? initialComposer.clientWidth : 0;
+    composerWidthRef.current = 0;
     const observer = new ResizeObserver(() => {
       const label = labelRef.current;
       if (!label) return;
       const composer = observedComposerRef.current;
       const nextWidth = composer ? composer.clientWidth : composerWidthRef.current;
-      const widened = composer ? nextWidth - composerWidthRef.current >= TAIL_RETRY_WIDTH_DELTA : false;
+      const widened = composer && composerWidthRef.current > 0
+        ? nextWidth - composerWidthRef.current >= TAIL_RETRY_WIDTH_DELTA
+        : false;
       composerWidthRef.current = nextWidth;
       if (collapsedRef.current) {
         if (widened) setCollapsed(false);

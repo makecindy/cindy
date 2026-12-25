@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import path from 'node:path';
 import fs from 'node:fs';
 import { windowsRelativeFileScript } from '../cindy-brain/libraryDirFd.js';
@@ -45,19 +45,74 @@ try {
   exit $code
 } catch { exit 1 }`);
 
-export function windowsHookFile(volume: string, parts: string[], depth: number, anchor: string, mode: string, content?: string) {
+export async function windowsHookFile(
+  volume: string,
+  parts: string[],
+  depth: number,
+  anchor: string,
+  mode: string,
+  content?: string,
+): Promise<string | null> {
   if (!/^[A-Za-z]:\\$/.test(volume) && !/^\\\\[^?.\\][^\\]*\\[^\\]+\\$/.test(volume)) throw Error('Invalid hook volume');
   if (parts.some(p => /[:<>|"?*]|[. ]$/.test(p) || /^(?:con|nul|prn|aux|com[1-9]|lpt[1-9])(?:\.|$)/i.test(p))) throw Error('Invalid hook path');
   const executable = path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const request = JSON.stringify({ parts, depth, anchor, mode, content: Buffer.from(content ?? '').toString('base64') });
   const payload = Buffer.from(request).toString('base64') + '\n';
-  const volumeFd = fs.openSync(volume, 'r');
+  const volumeFd = await fs.promises.open(volume, 'r');
   try {
-    const result = spawnSync(executable, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {
-      stdio: ['pipe', 'pipe', volumeFd], windowsHide: true, timeout: 30000, input: payload, encoding: 'utf8',
+    return await new Promise<string | null>((resolve, reject) => {
+      let settled = false;
+      let stdout = '';
+      const child = spawn(
+        executable,
+        ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
+        {
+          stdio: ['pipe', 'pipe', volumeFd.fd],
+          windowsHide: true,
+        },
+      );
+      const finish = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        fn();
+      };
+      const timer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+        }
+        finish(() => reject(Error('Unsafe or unavailable hook file')));
+      }, 30_000);
+      timer.unref?.();
+      const stdoutStream = child.stdout;
+      const stdinStream = child.stdin;
+      if (!stdoutStream || !stdinStream) {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+        }
+        finish(() => reject(Error('Unsafe or unavailable hook file')));
+        return;
+      }
+      stdoutStream.setEncoding('utf8');
+      stdoutStream.on('data', (chunk: string) => {
+        stdout += chunk;
+      });
+      stdinStream.on('error', (error: NodeJS.ErrnoException) => {
+        if (error.code !== 'EPIPE') finish(() => reject(error));
+      });
+      child.once('error', (error) => finish(() => reject(error)));
+      child.once('close', (code) => {
+        finish(() => {
+          if (code === 20 || code === 21) resolve(null);
+          else if (code !== 0) reject(Error('Unsafe or unavailable hook file'));
+          else resolve(Buffer.from(stdout, 'base64').toString('utf8'));
+        });
+      });
+      stdinStream.end(payload, 'utf8');
     });
-    if (result.status === 20 || result.status === 21) return null;
-    if (result.status !== 0) throw result.error ?? Error('Unsafe or unavailable hook file');
-    return Buffer.from(result.stdout, 'base64').toString('utf8');
-  } finally { fs.closeSync(volumeFd); }
+  } finally {
+    await volumeFd.close().catch(() => undefined);
+  }
 }

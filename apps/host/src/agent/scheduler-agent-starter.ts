@@ -27,6 +27,7 @@ type Link = Pick<ReturnType<typeof createHostDeviceLink>, 'captureRemoteAgentAcc
 export function createHostScheduleAgentStarter(deps: {
   link(): Link | null;
   readProviderGroupBinding: StartRemoteAgentDeps['readProviderGroupBinding'];
+  isGroupAssigned?(sessionId: string): boolean;
   rgPath(): string;
   codexPath?: string;
   mcpProviders: McpProvider[];
@@ -77,9 +78,11 @@ export function createHostScheduleAgentStarter(deps: {
     await prepareRemoteMemorySnapshot(opts, () => deps.makerMemory, assertAccess, log);
     assertAccess();
     opts.ghostRosterSnapshot ??= deps.ghostRoster?.({ workingDir: opts.workingDir }) ?? '';
+    const groupAssigned = !!opts.sessionId && deps.isGroupAssigned?.(opts.sessionId) === true;
     return startRemoteAgentSession(agentKind, opts, {
       runtimeSelectionDeviceId: deviceId,
       readProviderGroupBinding: deps.readProviderGroupBinding,
+      ...(groupAssigned ? { groupAssigned: true } : {}),
       assertStartupCurrent: assertAccess,
       attachmentPreservation: sessionId => attachmentPreservation(sessionId, assertAccess),
       attachmentStorageRoots,

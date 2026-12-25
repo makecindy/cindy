@@ -7,6 +7,12 @@ export interface DeviceInformationNativeListProps {
   subtitle: string;
   statusText: string;
   power: { label: string; onBattery: boolean } | null;
+  remoteControl?: ReactElement | null;
+  remoteControlFooter?: string | null;
+  powerActions?: ReactElement | null;
+  powerActionsTitle?: string;
+  powerActionsFooter?: string | null;
+  powerActionsPlacement?: 'top' | 'bottom';
   onOpenRemoteTerminal?: (() => void) | null;
   onImportSessions: (() => void) | null;
   onOpenProviderShares: (() => void) | null;

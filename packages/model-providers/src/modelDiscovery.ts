@@ -145,27 +145,44 @@ function openCodeModelsChannel(value: string | undefined): "zen" | "go" | undefi
     const url = new URL(value);
     if (url.origin !== 'https://opencode.ai' || url.username || url.password) return;
     const path = url.pathname.replace(/\/+$/, '');
-    if (path === '/zen/go/v1/models' || path === '/inference/go/v1/models') return 'go';
-    if (path === '/zen/v1/models' || path === '/inference/v1/models') return 'zen';
+    if (path === '/zen/go/v1/models' || path === '/inference/go/v1/models' || path === '/inference/go/openai/v1/models') return 'go';
+    if (path === '/zen/v1/models' || path === '/inference/v1/models' || path === '/inference/openai/v1/models') return 'zen';
   } catch { return undefined; }
 }
 
-function openCodeModalities(value: unknown, declaredImageInput: unknown): unknown {
+const MAX_OPENCODE_RAW_MODALITIES = 128;
+
+function openCodeModalities(
+  value: unknown,
+  declaredImageInput: unknown,
+  declaredAudioInput?: unknown,
+): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
   const normalize = (list: unknown) => {
-    if (!Array.isArray(list) || list.length > 16 || !list.every(item => typeof item === 'string')) return list;
-    return [...new Set(list.flatMap((item: string) => {
+    if (
+      !Array.isArray(list) ||
+      list.length > MAX_OPENCODE_RAW_MODALITIES ||
+      !list.every(item => typeof item === 'string')
+    ) {
+      return undefined;
+    }
+    const folded = [...new Set(list.flatMap((item: string) => {
       const mime = /^(image|audio|video)\/[a-z0-9.+-]+$/.exec(item);
       if (mime) return [mime[1]];
       return /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(item) ? [] : [item];
     }))];
+    return folded.length <= 16 ? folded : undefined;
   };
   const record = value as Record<string, unknown>;
-  const input = normalize(record.input);
+  const normalizedInput = normalize(record.input);
+  const input = Array.isArray(normalizedInput)
+    ? normalizedInput.filter(modality =>
+      !(declaredImageInput === false && modality === 'image')
+      && !(declaredAudioInput === false && modality === 'audio'))
+    : normalizedInput;
   return {
     ...record,
-    input: declaredImageInput === false && Array.isArray(input)
-      ? input.filter(modality => modality !== 'image') : input,
+    input,
     output: normalize(record.output),
   };
 }
@@ -361,8 +378,19 @@ export function parseModelsListResponse(
         ? { input: architecture.input_modalities, output: architecture.output_modalities } : undefined);
     const declaredImageInput = record.supports_image_input ?? info.supports_vision ?? capabilities.vision ??
       (typeof anthropicImageInput === 'boolean' ? anthropicImageInput : undefined);
-    const modalities = openCode ? openCodeModalities(rawModalities, declaredImageInput) : rawModalities;
-    const inputModalities = (modalities as { input?: unknown } | undefined)?.input ?? record.input_modalities;
+    const declaredAudioInput = record.supports_audio_input ?? info.supports_audio_input;
+    const modalities = openCode
+      ? openCodeModalities(rawModalities, declaredImageInput, declaredAudioInput)
+      : rawModalities;
+    const hasRawModalitiesInput = Boolean(
+      rawModalities &&
+      typeof rawModalities === 'object' &&
+      !Array.isArray(rawModalities) &&
+      (rawModalities as { input?: unknown }).input !== undefined,
+    );
+    const inputModalities = hasRawModalitiesInput
+      ? (modalities as { input?: unknown }).input
+      : record.input_modalities;
     const contextWindowMax = contextTokens(record.max_context_window ?? record.contextWindowMax) ??
       (openCode ? nestedLimits.contextWindow : anthropicModels ? contextTokens(rec?.max_input_tokens) : undefined);
     const serviceTiers = Array.isArray(record.service_tiers) && record.service_tiers.every(tier =>
@@ -470,8 +498,7 @@ export function parseModelsListResponse(
           ? inputModalities.includes("image")
           : undefined),
       supportsAudioInput:
-        record.supports_audio_input ??
-        info.supports_audio_input ??
+        declaredAudioInput ??
         (Array.isArray(inputModalities) && inputModalities.every(value => typeof value === 'string')
           ? inputModalities.includes("audio")
           : undefined),

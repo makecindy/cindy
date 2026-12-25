@@ -7,6 +7,7 @@ import {
   projectKeyComparisonKey,
   type ProjectNode,
 } from '../../lib/projectGrouping';
+import type { ProjectKeyComparisonScope } from '../../../../../shared/projectKeys';
 
 export interface DocModeSwitchProject {
   projectKey: string;
@@ -17,9 +18,9 @@ export interface DocModeSwitchProject {
 
 export function buildDocModeSwitchProjects(
   sessions: readonly Session[],
+  scope: ProjectKeyComparisonScope = '',
 ): DocModeSwitchProject[] {
   const groups = new Map<string, Session[]>();
-  const workingDirByKey = new Map<string, string>();
 
   for (const session of sessions) {
     if (session.status !== 'active') continue;
@@ -29,26 +30,27 @@ export function buildDocModeSwitchProjects(
     if (!workingDir) continue;
     const projectKey = projectIdentityKeyForSession(session);
     if (!projectKey) continue;
-    const list = groups.get(projectKey);
+    const comparisonKey = projectKeyComparisonKey(projectKey, scope) ?? projectKey;
+    const list = groups.get(comparisonKey);
     if (list) list.push(session);
-    else groups.set(projectKey, [session]);
-    if (!workingDirByKey.has(projectKey)) {
-      workingDirByKey.set(projectKey, workingDir);
-    }
+    else groups.set(comparisonKey, [session]);
   }
 
-  const allWorkingDirs = Array.from(workingDirByKey.values());
-  return Array.from(groups.entries())
-    .map(([projectKey, projectSessions]) => {
-      const sortedSessions = projectSessions.slice().sort(compareSessionsBySortTimeDesc);
-      const workingDir = workingDirByKey.get(projectKey) ?? '';
-      return {
-        projectKey,
-        displayName: extractDisplayName(workingDir, allWorkingDirs).name,
-        sessionId: sortedSessions[0]?.id ?? '',
-        activeSessionCount: projectSessions.length,
-      };
-    })
+  const entries = Array.from(groups.entries()).map(([comparisonKey, projectSessions]) => {
+    const sortedSessions = projectSessions.slice().sort(compareSessionsBySortTimeDesc);
+    const representative = sortedSessions[0]!;
+    const workingDir = normalizeWorkingDir(representative.projectDir ?? representative.workingDir) ?? '';
+    const projectKey = projectIdentityKeyForSession(representative) ?? comparisonKey;
+    return { projectKey, sortedSessions, workingDir };
+  });
+  const allWorkingDirs = entries.map((entry) => entry.workingDir);
+  return entries
+    .map(({ projectKey, sortedSessions, workingDir }) => ({
+      projectKey,
+      displayName: extractDisplayName(workingDir, allWorkingDirs).name,
+      sessionId: sortedSessions[0]?.id ?? '',
+      activeSessionCount: sortedSessions.length,
+    }))
     .filter((project) => project.sessionId !== '');
 }
 
@@ -56,17 +58,22 @@ export function shouldIgnoreDocModeProjectSwitch(
   project: DocModeSwitchProject,
   currentProjectKey: string | null,
   currentSessionId: string,
+  scope: ProjectKeyComparisonScope = '',
 ): boolean {
-  return project.projectKey === currentProjectKey || project.sessionId === currentSessionId;
+  if (project.projectKey === currentProjectKey || project.sessionId === currentSessionId) return true;
+  const projectComparison = projectKeyComparisonKey(project.projectKey, scope);
+  const currentComparison = projectKeyComparisonKey(currentProjectKey, scope);
+  return projectComparison !== null && projectComparison === currentComparison;
 }
 
 export function hasSwitchableDocModeProject(
   projects: readonly DocModeSwitchProject[],
   currentProjectKey: string | null,
   currentSessionId: string,
+  scope: ProjectKeyComparisonScope = '',
 ): boolean {
   return projects.some(
-    (project) => !shouldIgnoreDocModeProjectSwitch(project, currentProjectKey, currentSessionId),
+    (project) => !shouldIgnoreDocModeProjectSwitch(project, currentProjectKey, currentSessionId, scope),
   );
 }
 

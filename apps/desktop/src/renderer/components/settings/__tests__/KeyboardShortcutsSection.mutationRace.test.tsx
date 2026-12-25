@@ -40,15 +40,12 @@ vi.mock('@/lib/logger', () => ({
 vi.mock('@/lib/appShortcutStore', () => ({
   getAppShortcutCombos: mocks.getCombos,
   getAppShortcutGlobalFailures: () => [],
+  getVoiceShortcutCombos: () => [],
   getAppShortcutOverrides: mocks.getOverrides,
   getAppShortcutPlatform: () => 'darwin',
   getAppShortcutLinuxX11: () => false,
   getWaylandGlobalShortcutsStatus: () => ({ isWayland: false, portalAvailable: false, triggers: {} }),
   subscribeAppShortcuts: () => () => {},
-}));
-
-vi.mock('@/hooks/useVoiceInputSettings', () => ({
-  getVoiceInputSettings: () => ({ shortcut: null }),
 }));
 
 vi.mock('@/hooks/useWorkLouderCodex', async () => {
