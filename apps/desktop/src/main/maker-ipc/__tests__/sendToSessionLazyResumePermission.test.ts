@@ -1383,6 +1383,45 @@ describe('external handoff to hidden group lanes', () => {
     push(undefined);
   });
 
+  it('treats an unconfirmed local plugin catalog as model unavailable for group fallback', async () => {
+    const owner = { dataOwnerId: 'user', ownerGeneration: 1 };
+    const providerId = 'acp-plugin:fixture:engine';
+    const selection = { providerId, modelId: 'chosen', permissionMode: 'plan' };
+    const engine = {
+      key: 'fixture:engine', providerId, name: 'Fixture Engine', availability: { state: 'available' },
+      models: [{ id: 'chosen' }], permissionModes: [{ id: 'plan' }, { id: 'ask' }], defaultPermissionMode: 'ask',
+    };
+    const localModel = { harness: 'codex', model: 'gpt-local', providerId: 'openai', effort: 'medium', fastMode: false };
+    const openSession = vi.fn(async () => ({ row: { id: 'created' } }));
+    const h = botTaskDispatchHarness({}, {}, {
+      captureSessionOwner: () => () => {}, activeOwnerScopeKey: () => 'user:1',
+      getGroupAssistantPluginSelection, getSelectedAppDefaultRoute, getSelectedNewMakerRoute,
+      admitPluginEngineSwitchTarget,
+      admitLocalPluginEngineSwitchTarget: async () => {
+        throw createIpcError('MODEL_CATALOG_UNCONFIRMED', 'The model list could not be confirmed. The saved model selection has been kept.');
+      },
+      SessionModelUnavailableError, PLUGIN_ENGINE_DEFAULT_MODEL, isIpcError,
+      listPluginEngineViews: () => [engine], teammatePluginEngineModelChoices: () => [],
+      inspectAppDefaultModel: vi.fn(async () => ({ available: [{ route: localModel }] })),
+      openSession, markGroupCindyTask: vi.fn(), broadcastSessionCreated: vi.fn(), agentSwitchDeps: {},
+      getRemoteNewMakerDefaults: () => ({ permissionMode: 'ask' }),
+      permissionModeOrAsk: (mode: string | undefined) => mode ?? 'ask', log: { warn: vi.fn() },
+      maker: { getSession: () => undefined, getSessionMeta: async () => ({ agentKind: 'acp' }) },
+    });
+    const push = (selectedPluginEngine: unknown) => syncNewMakerDraftCache({ ownerStamp: owner,
+      selectedPluginEngine, lastByVendor: {}, effortByModel: {}, fastModeByModel: {} }, owner, 'user:1', false);
+    expect(push(selection)).toBe(true);
+    try {
+      expect(await h.ensureGroupAssistantSession({ title: 'Group Cindy', projectDir: null }))
+        .toMatchObject({ ok: true, sessionId: 'created', created: true, modelFallback: { name: 'gpt-local' } });
+      expect(openSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: expect.objectContaining({
+        agentKind: 'codex', providerId: 'openai', model: 'gpt-local',
+      }) }));
+    } finally {
+      push(undefined);
+    }
+  });
+
   it.each(['provider missing', 'model missing', 'engine missing', 'no fallback', 'bad tuning'] as const)(
     'uses only an admitted local model for a built-in Cindy selection (%s)', async scenario => {
       const owner = { dataOwnerId: 'user', ownerGeneration: 1 };

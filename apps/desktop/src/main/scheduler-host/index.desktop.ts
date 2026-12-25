@@ -220,7 +220,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
           return admitPluginEngineSwitchTarget(target, await readRemotePluginEngines(deviceId, { forAdmission: true }));
         }
         return admitPluginEngineSwitchTarget(target, await listPluginEngineViewsForAdmission(target.providerId), readModelDisableOverrides(),
-          route.boundSession ? pluginEngineSettingsOf : undefined);
+          pluginEngineSettingsOf);
       },
       schedulerQueue: {
         getLastUserActionAt: getSessionLastUserActionAt,

@@ -40,6 +40,7 @@ const mocks = vi.hoisted(() => ({
   cancelPendingAgentSwitchForSession: vi.fn(),
   listPluginEngineViews: vi.fn<() => Array<Record<string, unknown>>>(() => []),
   listPluginEngineViewsForAdmission: vi.fn<(providerId?: string | null) => Promise<Array<Record<string, unknown>>>>(async () => []),
+  pluginEngineSettingsOf: vi.fn<(provider: { key: string }) => { disabledModels?: readonly string[] }>(() => ({})),
   withSendToSessionLock: vi.fn(async (_sessionId: string, task: () => Promise<unknown>) => task()),
   userDataDir: process.env.TMPDIR ?? process.env.TEMP ?? '/tmp',
 }));
@@ -118,7 +119,8 @@ vi.mock('../../../maker-ipc/sessionRuntimeControl', () => ({
 }));
 vi.mock('../../../maker-ipc/pluginEnginesIpc', () => ({
   listPluginEngineViews: mocks.listPluginEngineViews,
-  pluginEngineSettingsOf: () => ({}),
+  listPluginEngineViewsForAdmission: mocks.listPluginEngineViewsForAdmission,
+  pluginEngineSettingsOf: mocks.pluginEngineSettingsOf,
 }));
 vi.mock('../pendingInteractions', () => ({
   resolvePending: vi.fn(() => false),
@@ -256,6 +258,7 @@ beforeEach(() => {
   mocks.updatePermissionMode.mockResolvedValue(undefined);
   mocks.applyRuntimeSetModelChange.mockResolvedValue({ status: 'applied' });
   mocks.applyPiImModelSelectionUnderLock.mockResolvedValue({ status: 'applied' });
+  mocks.pluginEngineSettingsOf.mockReturnValue({});
   mocks.getMaker.mockReturnValue({
     createSession: vi.fn(async () => ({ id: 'sess-new' })),
     closeSession: mocks.closeSession,
@@ -1387,6 +1390,58 @@ describe('ACP 插件引擎 IM 卡片模型准入与权限模式 (PR #12927 P2 �
       'model-card',
       expect.objectContaining({ body: expect.stringContaining('关闭') }),
     );
+  });
+
+  it('keeps the ACP model with a localized notice when the local catalog cannot be confirmed', async () => {
+    mocks.readModelRouteSnapshot.mockResolvedValue({
+      model: 'deepseek-v4',
+      effort: 'high',
+      providerId: PLUGIN_PROVIDER,
+    });
+    const live = { agentKind: 'acp', setModel: vi.fn(async () => {}), setEffort: vi.fn(async () => {}) };
+    (turnRunner.getMakerSessionById as ReturnType<typeof vi.fn>).mockReturnValue(live);
+    mocks.pluginEngineSettingsOf.mockReturnValue({ disabledModels: ['gemini-no-levels'] });
+    mocks.listPluginEngineViewsForAdmission.mockResolvedValue([
+      {
+        key: '_ns__local__agy-acp:agy',
+        providerId: PLUGIN_PROVIDER,
+        name: 'Antigravity',
+        availability: { state: 'available' },
+        models: [],
+        defaultModelAllowed: false,
+        permissionModes: [{ id: 'default', displayName: 'Default', description: '' }],
+        defaultPermissionMode: 'default',
+      },
+    ]);
+
+    const im = makeIm();
+    const attach = createCardActionHandler(adapter, cards, turnRunner);
+    let handler: ((e: IMCardActionEvent) => Promise<void>) | null = null;
+    (im.onCardAction as ReturnType<typeof vi.fn>).mockImplementation((cb) => {
+      handler = cb;
+      return () => {};
+    });
+    attach(im)();
+    await registeredHandler(handler)({
+      messageId: 'model-card',
+      senderId: 'U_NEW',
+      buttonId: 'model:pick',
+      payload: {
+        sessionId: 'sess-acp',
+        modelId: 'deepseek-v4',
+        modelLabel: 'DeepSeek V4',
+        providerId: PLUGIN_PROVIDER,
+      },
+    } as unknown as IMCardActionEvent);
+
+    expect(mocks.updateModelEffort).not.toHaveBeenCalled();
+    expect(live.setModel).not.toHaveBeenCalled();
+    expect(im.updateInteractiveCard).toHaveBeenCalledWith(
+      'model-card',
+      expect.objectContaining({ body: expect.stringContaining('模型列表暂无法确认') }),
+    );
+    const body = (im.updateInteractiveCard as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[1]?.body as string;
+    expect(body).not.toContain('重新选择模型');
   });
 
   it('accepts engine-declared ACP permission modes such as acceptEdits via session-scoped getPermissionModes', async () => {

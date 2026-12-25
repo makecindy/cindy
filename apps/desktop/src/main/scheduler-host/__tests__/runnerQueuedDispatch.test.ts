@@ -1493,6 +1493,23 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(h.session.model).toBe(model);
   });
 
+  it('keeps the MODEL_CATALOG_UNCONFIRMED code for an unbound local plugin schedule', async () => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(h.session, { agentKind: 'acp', model: 'plugin-model' });
+    const queue = createQueueHarness({ busy: false });
+    const admitPluginEngine = vi.fn(() => {
+      throw Object.assign(
+        new Error('[MODEL_CATALOG_UNCONFIRMED] The model list could not be confirmed. The saved model selection has been kept.'),
+        { code: 'MODEL_CATALOG_UNCONFIRMED' },
+      );
+    });
+    const { runner } = createRunnerHarness(h.session, queue.deps, { admitPluginEngine });
+    await expect(runner.fire(heartbeatSchedule({
+      agentKind: 'acp', modelAgentKind: 'acp', targetSessionId: undefined, workingDir: '/work',
+      model: 'plugin-model', providerId: 'acp-plugin:test:engine',
+    }), createFireContext())).rejects.toMatchObject({ code: 'MODEL_CATALOG_UNCONFIRMED' });
+  });
+
   it.each([
     { recovered: false, liveModel: '', expected: 'plugin-model' },
     { recovered: true, liveModel: '  ', expected: 'plugin-model' },

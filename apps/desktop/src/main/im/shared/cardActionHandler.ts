@@ -13,6 +13,7 @@ import type {
 } from '@cindy/maker-core';
 
 import { createLogger } from '../../logger';
+import { isIpcError } from '../../../shared/ipc-errors';
 import { PluginEngineUnsupportedError } from '../../maker-host/engineKind';
 import {
   getSessionProvider,
@@ -320,6 +321,9 @@ export function createCardActionHandler(
               );
           admittedPluginTarget = { model: admitted.model, effort: admitted.effort };
         } catch (error) {
+          if (isIpcError(error) && error.code === 'MODEL_CATALOG_UNCONFIRMED') {
+            return '模型列表暂无法确认，已保留所选模型，稍后刷新重试。';
+          }
           return error instanceof Error ? error.message : String(error);
         }
       }
