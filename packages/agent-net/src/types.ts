@@ -253,13 +253,7 @@ export interface TransportOptions {
   stunServers?: string[];
   publicCandidatesOnly?: boolean;
   hasRoute?: (address: string) => boolean;
-  routeLookup?: (address: string) => boolean;
-  hasLocalRoute?: (address: string) => boolean;
-  canRoute?: (address: string) => boolean;
-  routeExists?: (address: string) => boolean;
   routes?: readonly string[];
-  localRoutes?: readonly string[];
-  routeTable?: readonly string[];
   identity?: KeyObject;
   module?: WebAssembly.Module;
   tap?(datagram: Uint8Array, via: 'udp' | 'relay'): void;

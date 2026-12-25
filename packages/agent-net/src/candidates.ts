@@ -3,7 +3,7 @@ import { PROBES_PER_ROUND, type DirectAddress } from './pathRouter.js';
 
 const BATCH_SIZE = 16;
 const MAX_BATCHES = 8;
-export type LocalCandidate = DirectAddress & { interfaceName?: string; netmask?: string; prefixLength?: number; cidr?: string };
+export type LocalCandidate = DirectAddress & { interfaceName?: string; netmask?: string };
 
 export function normalizeCandidates(found: LocalCandidate[], publicOnly: boolean): DirectAddress[] {
   const seen = new Set<string>();

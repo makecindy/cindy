@@ -22,6 +22,8 @@ export interface AgentNetSocketOptions extends Omit<PortableSocketOptions, 'clie
   stunServers?: string[];
   relayUdpServer?: string;
   publicCandidatesOnly?: boolean;
+  hasRoute?: TransportOptions['hasRoute'];
+  routes?: TransportOptions['routes'];
   tap?: TransportOptions['tap'];
   udpTraffic?: TransportOptions['udpTraffic'];
   native?: { binding: NodeNativeBinding | string; onFallback?(code: string): void };
@@ -120,6 +122,7 @@ export class AgentNetSocket extends PortableSocket {
           bindAddress: options.bindAddress, bindPort: options.bindPort, udp: options.udp, stunServers: options.stunServers, tap: options.tap,
           udpTraffic: options.udpTraffic, onLog: options.onLog, portMapping: options.portMapping,
           relayUdpServer: options.relayUdpServer, publicCandidatesOnly: options.publicCandidatesOnly,
+          hasRoute: options.hasRoute, routes: options.routes,
           webrtcRuntime: options.webrtcRuntime, webrtcRole: options.webrtcRole,
         });
       },
@@ -192,7 +195,8 @@ async function createNativeTransport(options: AgentNetSocketOptions, native: Non
   } catch (error) { await engine.destroy(); throw error; }
   const enablePortMap = options.udp !== false && !options.publicCandidatesOnly && options.portMapping !== false;
   return NativeTransport.create(engine, { ...request, stunServers: options.stunServers, relayUdpServer: options.relayUdpServer,
-    udpTraffic: options.udpTraffic, publicCandidatesOnly: options.publicCandidatesOnly, resolveUdpServer, resolveUdpServerCandidates, onLog: options.onLog,
+    udpTraffic: options.udpTraffic, publicCandidatesOnly: options.publicCandidatesOnly,
+    hasRoute: options.hasRoute, routes: options.routes, resolveUdpServer, resolveUdpServerCandidates, onLog: options.onLog,
     webrtcRuntime: options.webrtcRuntime, webrtcRole: options.webrtcRole,
     ...(enablePortMap ? { createPortMap: createPortMapSession } : {}) },
     interfaceAddresses, true);

@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { CandidateExchange, normalizeCandidates } from '../candidates.js';
-import { PathRouter, type DirectAddress, type LocalNetworkInput } from '../pathRouter.js';
+import { PathRouter, type DirectAddress, type LocalNetworkInfo } from '../pathRouter.js';
 import { isVpnCandidate } from '../types.js';
 
 const target = (address: string) => ({ address, port: 42000 });
@@ -58,7 +58,7 @@ it('keeps the third and fourth VPN ULAs in the first four probes across publicat
   expect(probes).toEqual(expect.arrayContaining(vpn));
 });
 
-function localRouter(localNetwork?: LocalNetworkInput | (() => LocalNetworkInput | undefined)) {
+function localRouter(localNetwork?: LocalNetworkInfo | (() => LocalNetworkInfo | undefined)) {
   const probes: DirectAddress[] = [];
   const router = new PathRouter<never>({
     closed: () => false, path: () => 'relay', directAddress: () => null,
@@ -113,7 +113,7 @@ it('keeps reachable VPN IPv4 and IPv6 in the first round across fourteen virtual
 });
 
 it('treats an injected route check as a reachable local route', () => {
-  const { probes, router } = localRouter((address: string) => address.startsWith('100.100.') || address.startsWith('fd7a:115c:a1e0:'));
+  const { probes, router } = localRouter({ hasRoute: (address: string) => address.startsWith('100.100.') || address.startsWith('fd7a:115c:a1e0:') });
   const vpn = [target('100.100.0.1'), target('fd7a:115c:a1e0::7')];
   router.setCandidates([...bridges.slice(0, 14), ...vpn]);
   expect(probes).toHaveLength(4);
@@ -210,4 +210,39 @@ it('reranks stored candidates when the local network changes', () => {
     expect(probes).toHaveLength(4);
     expect(probes).toContainEqual(vpn);
   } finally { router.stop(); vi.useRealTimers(); }
+});
+
+it('does not treat IPv4-only tailscale0 /32 as reaching IPv6 Tailscale addresses', () => {
+  const { probes, router } = localRouter({ interfaces: [
+    { address: '100.64.0.2', interfaceName: 'tailscale0', netmask: '255.255.255.255' },
+    { address: '192.168.1.10', interfaceName: 'en0', netmask: '255.255.255.0' },
+  ] });
+  const v6Vpn = ['fd7a:115c:a1e0::1', 'fd7a:115c:a1e0::2', 'fd7a:115c:a1e0::3', 'fd7a:115c:a1e0::4'].map(target);
+  const lan = target('192.168.1.25');
+  const pub = target('203.0.113.5');
+  router.setCandidates([...v6Vpn, lan, pub]);
+  expect(probes).toHaveLength(4);
+  expect(probes.slice(0, 2)).toEqual([lan, pub]);
+});
+
+it('enforces explicit subnet masks on non-host-mask VPN interfaces', () => {
+  const { probes, router } = localRouter({ interfaces: [
+    { address: '100.64.10.2', interfaceName: 'wg0', netmask: '255.255.255.0' },
+  ] });
+  const inside = target('100.64.10.5');
+  const outside = target('100.100.0.1');
+  router.setCandidates([...bridges.slice(0, 4), outside, inside]);
+  expect(probes).toHaveLength(4);
+  expect(probes).toContainEqual(inside);
+  expect(probes).not.toContainEqual(outside);
+});
+
+it('supports zero-arity route predicates without Function.length ambiguity', () => {
+  const check = vi.fn((address = '') => address.startsWith('100.100.') || address.startsWith('fd7a:115c:a1e0:'));
+  const { probes, router } = localRouter({ hasRoute: check });
+  const vpn = [target('100.100.0.1'), target('fd7a:115c:a1e0::7')];
+  router.setCandidates([...bridges.slice(0, 14), ...vpn]);
+  expect(probes).toHaveLength(4);
+  expect(probes).toEqual(expect.arrayContaining(vpn));
+  expect(check).toHaveBeenCalledWith('100.100.0.1');
 });

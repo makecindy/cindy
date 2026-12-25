@@ -6445,3 +6445,200 @@ it.each([true, false])('reranks stored peer candidates after network change refr
     expect(run.attempts.map((item) => item.address)).toContain('100.100.0.1');
   } finally { await run.close(); }
 });
+
+it('preserves RTT metrics and avoids spurious probes when refreshLocalCandidates returns unchanged addresses or fails', async () => {
+  vi.useFakeTimers();
+  const local = generateIdentity('local-refresh'), remote = generateIdentity('remote-refresh');
+  const key = Buffer.from(remote.transportKey, 'base64url').toString('hex');
+  const attempts: Array<{ address: string; port: number }> = [];
+  const chunks = [Buffer.from(`C${JSON.stringify({ candidates: [
+    { address: '192.168.1.25', port: 42000 },
+    { address: '203.0.113.5', port: 42000 },
+  ] })}\n`).toString('base64url')];
+  let incoming = true;
+  let nextStream = 0;
+  let pendingProbeRtts: Array<[{ address: string; port: number }, number]> = [
+    [{ address: '192.168.1.25', port: 42000 }, 12_000],
+  ];
+  let channel: PeerChannel | null = null;
+  let readImpl: () => Promise<Array<{ address: string; interfaceName: string; netmask: string }>> = async () => [
+    { address: '192.168.1.10', interfaceName: 'en0', netmask: '255.255.255.0' },
+  ];
+  const engine: NativeEnginePort = {
+    async command<T>(command: Record<string, unknown>): Promise<T> {
+      if (command.op === 'identity') return { ...local, udpPort: 41000, udpPortV6: 41006, features: ['path-routing', 'ipv6-udp'] } as T;
+      if (command.op === 'openStream') return ++nextStream as T;
+      if (command.op === 'write') return Buffer.from(command.data as string, 'base64url').length as T;
+      if (command.op === 'measure' || command.op === 'probe') {
+        const target = command.address as { address?: string; port?: number };
+        if (target?.address) attempts.push({ address: target.address, port: target.port ?? 0 });
+      }
+      if (command.op !== 'poll') return true as T;
+      const events = incoming ? [{ kind: 'open', stream: 99 }] : [];
+      const data = chunks.length ? [{ stream: 99, data: chunks.shift() }] : [];
+      const probeRtts = incoming ? [] : pendingProbeRtts.splice(0);
+      incoming = false;
+      return { packets: [], connections: [{
+        id: 1, established: true, dead: false, closedByPeer: false, unacked: false,
+        remoteKey: remote.transportKey, path: { link: 1 }, events, data, probeRtts,
+        rttUs: 45_000, sent: 1, received: 1, rotations: 0,
+      }] } as T;
+    },
+    async destroy() {},
+  };
+  const transport = await NativeTransport.create(engine, {
+    admit: () => true,
+    admittedPeers: () => [{ id: key, relayId: remote.deviceId }],
+    relayIdOf: () => remote.deviceId,
+    onIncoming: (ch) => { channel = ch; },
+  }, () => readImpl());
+  try {
+    await vi.advanceTimersByTimeAsync(100);
+    expect(channel).not.toBeNull();
+    expect(channel!.pathMetrics?.('passive').directRttMs).toBe(12);
+    attempts.length = 0;
+
+    transport.refreshLocalCandidates();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(channel!.pathMetrics?.('passive').directRttMs).toBe(12);
+    expect(attempts).toEqual([]);
+
+    readImpl = async () => { throw new Error('read failed'); };
+    transport.refreshLocalCandidates();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(channel!.pathMetrics?.('passive').directRttMs).toBe(12);
+    expect(attempts).toEqual([]);
+
+    readImpl = async () => [
+      { address: '192.168.1.10', interfaceName: 'en0', netmask: '255.255.255.0' },
+      { address: '100.64.0.2', interfaceName: 'wg0', netmask: '255.192.0.0' },
+    ];
+    transport.refreshLocalCandidates();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(channel!.pathMetrics?.('passive').directRttMs).toBe(12);
+    expect(attempts).toEqual([]);
+  } finally { await transport.close(); vi.useRealTimers(); }
+});
+
+it.each(['unchanged', 'reject'] as const)('wakes non-path-routing probing after async networkChanged when readAddresses is %s', async (mode) => {
+  vi.useFakeTimers();
+  const local = generateIdentity(`local-wake-${mode}`), remote = generateIdentity(`remote-wake-${mode}`);
+  const key = Buffer.from(remote.transportKey, 'base64url').toString('hex');
+  const attempts: Array<{ address: string; port: number }> = [];
+  const chunks = [Buffer.from(`C${JSON.stringify({ candidates: [
+    { address: '192.168.1.25', port: 42000 },
+    { address: '203.0.113.5', port: 42000 },
+  ] })}\n`).toString('base64url')];
+  let incoming = true;
+  let nextStream = 0;
+  let waitCalls = 0;
+  const initialAddresses = [{ address: '192.168.1.10', interfaceName: 'en0', netmask: '255.255.255.0' }];
+  let deferred: { resolve: (v: typeof initialAddresses) => void; reject: (err: Error) => void } | null = null;
+  let readCount = 0;
+  const engine: NativeEnginePort = {
+    async command<T>(command: Record<string, unknown>): Promise<T> {
+      if (command.op === 'identity') return { ...local, udpPort: 41000, udpPortV6: 41006, features: ['ipv6-udp', 'native-wait'] } as T;
+      if (command.op === 'openStream') return ++nextStream as T;
+      if (command.op === 'write') return Buffer.from(command.data as string, 'base64url').length as T;
+      if (command.op === 'probe') {
+        const target = command.address as { address?: string; port?: number };
+        if (target?.address) attempts.push({ address: target.address, port: target.port ?? 0 });
+      }
+      if (command.op !== 'poll') return true as T;
+      const events = incoming ? [{ kind: 'open', stream: 99 }] : [];
+      const data = chunks.length ? [{ stream: 99, data: chunks.shift() }] : [];
+      incoming = false;
+      return { packets: [], connections: [{
+        id: 1, established: true, dead: false, closedByPeer: false, unacked: false,
+        remoteKey: remote.transportKey, path: { link: 1 }, events, data,
+        rttUs: 45_000, sent: 1, received: 1, rotations: 0,
+      }] } as T;
+    },
+    wait(maxMs: number) {
+      waitCalls += 1;
+      return new Promise<boolean>((resolve) => { setTimeout(() => resolve(false), maxMs); });
+    },
+    async destroy() {},
+  };
+  const transport = await NativeTransport.create(engine, {
+    admit: () => true,
+    admittedPeers: () => [{ id: key, relayId: remote.deviceId }],
+    relayIdOf: () => remote.deviceId,
+    onIncoming: () => undefined,
+  }, () => {
+    readCount += 1;
+    if (readCount === 1) return Promise.resolve(initialAddresses);
+    return new Promise((resolve, reject) => { deferred = { resolve, reject }; });
+  });
+  try {
+    await vi.advanceTimersByTimeAsync(20);
+    expect(attempts).toHaveLength(2);
+    expect(waitCalls).toBeGreaterThan(0);
+
+    attempts.length = 0;
+    transport.networkChanged();
+    await vi.advanceTimersByTimeAsync(20);
+    expect(deferred).not.toBeNull();
+    expect(attempts).toEqual([]);
+
+    if (mode === 'unchanged') deferred!.resolve([...initialAddresses]);
+    else deferred!.reject(new Error('read failed'));
+
+    await vi.advanceTimersByTimeAsync(20);
+    expect(attempts.map((item) => item.address)).toEqual(['192.168.1.25', '203.0.113.5']);
+  } finally { await transport.close(); vi.useRealTimers(); }
+});
+
+it('forwards hasRoute and routes in createCoreTransport to CoreChannel path routing', async () => {
+  const { EventEmitter } = await import('node:events');
+  const { Endpoint } = await import('@cindy/agent-net-core/node');
+  const { createCoreTransport } = await import('../transport.js');
+  const fakeEndpoint = Object.assign(new EventEmitter(), {
+    publicKey: Buffer.alloc(32, 7),
+    address: () => ({ address: '127.0.0.1', port: 41000 }),
+    sendUdp: () => {},
+    localAddressChanged: () => {},
+    close: async () => {},
+  });
+  const spy = vi.spyOn(Endpoint, 'create').mockResolvedValue(fakeEndpoint as never);
+  const transport = await createCoreTransport({
+    admit: () => true,
+    onIncoming: () => {},
+    hasRoute: (address) => address === '100.100.0.1',
+    routes: ['10.147.20.0/24'],
+  });
+  try {
+    const probed: Array<{ address: string; port: number }> = [];
+    const fakeConn = Object.assign(new EventEmitter(), {
+      remotePublicKey: Buffer.alloc(32, 9),
+      closed: false,
+      peerAddress: () => ({ link: 1 }),
+      openStream: () => ({ id: 1, pendingBytes: 0, coreBufferedBytes: 0, handedOver: false, write: () => {}, finish: () => {}, abandon: () => null, onPartialRevoke: () => {} }),
+      probe: (addr: { address?: string; port?: number }) => { if (addr.address) probed.push({ address: addr.address, port: addr.port ?? 0 }); },
+      measure: (addr: { address?: string; port?: number }) => { if (addr.address) probed.push({ address: addr.address, port: addr.port ?? 0 }); },
+      setPreferRelay: () => {},
+      stats: () => null,
+      close: () => { fakeConn.closed = true; },
+    });
+    fakeEndpoint.emit('connection', fakeConn);
+    const controlStream = Object.assign(new EventEmitter(), { id: 2 });
+    fakeConn.emit('stream', controlStream);
+    const payload = Buffer.concat([
+      Buffer.from([0x43]),
+      Buffer.from(`${JSON.stringify({ candidates: [
+        ...Array.from({ length: 4 }, (_, i) => ({ address: `172.${16 + i}.0.1`, port: 42000 })),
+        { address: '100.100.0.1', port: 42000 },
+        { address: '10.147.20.5', port: 42000 },
+        { address: '100.96.0.1', port: 42000 },
+      ] })}\n`),
+    ]);
+    controlStream.emit('data', payload);
+    expect(probed).toHaveLength(4);
+    expect(probed.map((item) => item.address)).toEqual(expect.arrayContaining(['100.100.0.1', '10.147.20.5']));
+    expect(probed.map((item) => item.address)).not.toContain('100.96.0.1');
+    fakeConn.emit('close');
+  } finally {
+    await transport.close();
+    spy.mockRestore();
+  }
+});

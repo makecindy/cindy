@@ -902,7 +902,11 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
           }
         : undefined,
       options.onLog ? (event) => options.onLog!('info', formatPeerRouteEventLog(peerDeviceId ?? remoteId, event)) : undefined,
-      () => ({ interfaces: localInterfaces }),
+      () => ({
+        interfaces: localInterfaces,
+        ...(options.hasRoute ? { hasRoute: options.hasRoute } : {}),
+        ...(options.routes ? { routes: options.routes } : {}),
+      }),
     );
     channels.add(channel); connection.once('close', () => channels.delete(channel)); return channel;
   };
@@ -1010,7 +1014,7 @@ export async function createCoreTransport(options: TransportOptions): Promise<Tr
     stun = null;
     stunObservations = [];
     roundFound = localInterfaceCandidates(endpoint);
-    localInterfaces = roundFound;
+    localInterfaces = [...roundFound];
     publishCandidates();
     queryStunServers(round, activeStunServers);
     portMapper?.refresh(endpoint.address().port);

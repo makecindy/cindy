@@ -97,15 +97,23 @@ function readRoute(value: unknown): RelayRoute | null {
 }
 interface NativeIdentity { deviceId: string; transportKey: string; udpPort: number | null; udpPortV6?: number | null; features?: string[]; }
 interface Waiting { resolve(channel: PeerChannel): void; reject(error: Error): void; deadline: number; }
-type InterfaceAddress = string | {
-  address: string;
-  interfaceName?: string;
-  netmask?: string;
-  subnetMask?: string;
-  prefixLength?: number;
-  cidr?: string;
-};
+type InterfaceAddress = string | { address: string; interfaceName?: string; netmask?: string };
 export type NativeAddresses = InterfaceAddress[] | (() => Promise<InterfaceAddress[]>);
+function sameLocalAddresses(a: readonly InterfaceAddress[], b: readonly InterfaceAddress[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    const left = a[i];
+    const right = b[i];
+    if (typeof left === 'string' || typeof right === 'string') {
+      if (left !== right) return false;
+      continue;
+    }
+    if (left.address !== right.address
+      || (left.interfaceName ?? '') !== (right.interfaceName ?? '')
+      || (left.netmask ?? '') !== (right.netmask ?? '')) return false;
+  }
+  return true;
+}
 const MAX_PENDING = 16 * 1024 * 1024;
 const NATIVE_REPROBE_MS = 10_000;
 const MAX_STUN_SERVERS = 4;
@@ -183,6 +191,7 @@ export class NativeTransport implements Transport {
   private route: RelayRoute | null = null;
   private lastRebindGen = 0;
   private addressRefreshGeneration = 0;
+  private pendingNetworkChangeNotify = false;
   readonly webrtcOverlay: AgentNetWebRtcOverlay | null;
   private webrtcRevision = 0;
   private mirroredWebRtcRevision = 0;
@@ -310,20 +319,14 @@ export class NativeTransport implements Transport {
     this.options.onLog('info', formatPeerRouteEventLog(this.options.relayIdOf?.(remoteId) ?? remoteId, event));
   }
   localNetworkInfo(): LocalNetworkInfo {
-    const check = this.options.hasRoute ?? this.options.routeLookup ?? this.options.hasLocalRoute
-      ?? this.options.canRoute ?? this.options.routeExists;
-    const routes = this.options.routes ?? this.options.localRoutes ?? this.options.routeTable;
     return {
       interfaces: this.localAddresses.map((item) => typeof item === 'string' ? { address: item } : {
         address: item.address,
         ...(item.interfaceName ? { interfaceName: item.interfaceName } : {}),
         ...(item.netmask ? { netmask: item.netmask } : {}),
-        ...(item.subnetMask ? { subnetMask: item.subnetMask } : {}),
-        ...(typeof item.prefixLength === 'number' ? { prefixLength: item.prefixLength } : {}),
-        ...(item.cidr ? { cidr: item.cidr } : {}),
       }),
-      ...(typeof check === 'function' ? { hasRoute: check } : {}),
-      ...(Array.isArray(routes) ? { routes } : {}),
+      ...(this.options.hasRoute ? { hasRoute: this.options.hasRoute } : {}),
+      ...(this.options.routes ? { routes: this.options.routes } : {}),
     };
   }
   private computeCandidates(): Address[] {
@@ -619,7 +622,11 @@ export class NativeTransport implements Transport {
     }
     if (!this.readAddresses) {
       for (const channel of this.channels.values()) channel.onLocalNetworkChanged();
+      this.wake();
+      void this.refreshUdpServer(true);
+      return;
     }
+    this.pendingNetworkChangeNotify = true;
     this.wake();
     void this.refreshUdpServer(true);
     this.refreshLocalCandidates();
@@ -627,16 +634,25 @@ export class NativeTransport implements Transport {
   refreshLocalCandidates(): void {
     if (this.closed || !this.readAddresses) return;
     const generation = ++this.addressRefreshGeneration;
-    const notify = () => {
+    const flushPendingNetworkChange = () => {
+      if (!this.pendingNetworkChangeNotify) return;
+      this.pendingNetworkChangeNotify = false;
       for (const channel of this.channels.values()) channel.onLocalNetworkChanged();
     };
     void this.readAddresses().then(addresses => {
       if (this.closed || generation !== this.addressRefreshGeneration) return;
+      const changed = !sameLocalAddresses(this.localAddresses, addresses);
       this.localAddresses = addresses;
       this.updateCandidates();
-      notify();
+      if (this.pendingNetworkChangeNotify) {
+        flushPendingNetworkChange();
+      } else if (changed) {
+        for (const channel of this.channels.values()) channel.rerankCandidates();
+      }
     }).catch(() => {
-      if (!this.closed && generation === this.addressRefreshGeneration) notify();
+      if (!this.closed && generation === this.addressRefreshGeneration) {
+        flushPendingNetworkChange();
+      }
     });
   }
   reserve(bytes: number): void {
@@ -1218,6 +1234,15 @@ class NativeChannel implements PeerChannel {
     this.control.push(utf8(JSON.stringify({ candidates: this.exchange.start(this.owner.candidates()) }) + '\n'));
     this.owner.wake();
   }
+  rerankCandidates(): void {
+    if (this.router) {
+      this.router.rerankCandidates();
+      return;
+    }
+    if (this.candidates.length === 0) return;
+    this.candidates = prioritizeVpn(this.candidates, this.owner.localNetworkInfo());
+    this.candidateCursor = 0;
+  }
   onLocalNetworkChanged(): void {
     if (this.router) {
       this.router.onLocalNetworkChanged();
@@ -1227,6 +1252,7 @@ class NativeChannel implements PeerChannel {
     this.candidates = prioritizeVpn(this.candidates, this.owner.localNetworkInfo());
     this.candidateCursor = 0;
     this.nextProbe = 0;
+    this.owner.wake();
   }
   directStalled(): void {
     if (this.events.closed || this.disposed) return;
