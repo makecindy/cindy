@@ -962,7 +962,7 @@ export class RemoteDesktopController {
     else if (['authorization-lost', 'authentication-changed', 'user-stop', 'remote-force-stop', 'disabled', 'shutdown', 'takeover'].includes(reason)) {
       if (!(preserveOnLockFailure && lockScreen)) this.deps.files?.reset(true);
     }
-    if (reason === 'takeover' || reason === 'remote-force-stop') {
+    if (reason === 'takeover' || (reason === 'remote-force-stop' && !lockScreen)) {
       for (const item of allActive) this.markUserStopped(item.peer, item.lease);
     }
     for (const item of allActive) {
@@ -993,7 +993,7 @@ export class RemoteDesktopController {
           ? this.deps.lockScreen
           : this.deps.protectOnExit ?? this.deps.lockScreen;
     if (active && lockScreen && protect) {
-      if (allActive.some((item) => item.idleTimeoutMinutes || item.hostIdle)) {
+      if (!preserveOnLockFailure && allActive.some((item) => item.idleTimeoutMinutes || item.hostIdle)) {
         for (const item of allActive) this.markUserStopped(item.peer, item.lease);
       }
       let covered = false;
@@ -1044,9 +1044,6 @@ export class RemoteDesktopController {
           this.locking = false;
           if ((!preserveOnLockFailure || protectedSuccessfully) && allActive.some((item) => this.hasActiveLease(item)))
             await this.stop(active.peer, false, reason);
-          if (preserveOnLockFailure && !protectedSuccessfully && !this.deferredStopReason) {
-            for (const item of allActive) this.clearUserStopped(item.peer, item.lease);
-          }
           if (
             covered &&
             allowCoveredExit &&
@@ -1791,11 +1788,16 @@ export class RemoteDesktopController {
         (item) => !targetPeer || item.peer === targetPeer,
       );
       if (matched.length > 0) {
-        for (const item of matched) this.markUserStopped(item.peer, item.lease);
+        if (request.lockScreen !== true) {
+          for (const item of matched) this.markUserStopped(item.peer, item.lease);
+        }
         if (this.stopping) {
           const previousStoppingMode = this.stoppingMode;
           this.forceStopCancelledCover = true;
           await this.stopping.catch(() => {});
+          if (request.lockScreen === true && previousStoppingMode !== 'remote-force-stop' && this.stoppingLocked) {
+            for (const item of matched) this.markUserStopped(item.peer, item.lease);
+          }
           for (const item of matched) {
             const covers = this.coveredExits.get(item.peer);
             if (covers) {
@@ -1805,13 +1807,15 @@ export class RemoteDesktopController {
           }
           if (this.leases.size > 0) {
             if (request.lockScreen === true && previousStoppingMode === 'remote-force-stop') {
-              for (const item of matched) this.clearUserStopped(item.peer, item.lease);
               throw new Error('DESKTOP_LOCK_UNAVAILABLE');
             }
             await this.stop(targetPeer, false, 'remote-force-stop');
           }
           if (request.lockScreen === true && !this.stoppingLocked) {
             await this.lockStandalone(peer, session);
+            if (previousStoppingMode !== 'remote-force-stop') {
+              for (const item of matched) this.markUserStopped(item.peer, item.lease);
+            }
           }
         } else {
           await this.stop(

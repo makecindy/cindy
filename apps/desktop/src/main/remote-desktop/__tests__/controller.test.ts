@@ -4210,15 +4210,20 @@ describe('multi-display concurrent leases', () => {
 
     const first = h.controller.request('admin-peer', { op: 'forceStop', lockScreen: true });
     await enteredPromise;
+    await expect(h.controller.request('phone', { op: 'heartbeat', lease: lease.lease })).resolves.toMatchObject({
+      controlling: true,
+    });
     const second = h.controller.request('admin-peer', { op: 'forceStop', lockScreen: true });
+    h.controller.stopByUser();
     rejectFirst(new Error('DESKTOP_LOCK_UNAVAILABLE'));
     await expect(first).rejects.toThrow('DESKTOP_LOCK_UNAVAILABLE');
     await expect(second).rejects.toThrow('DESKTOP_LOCK_UNAVAILABLE');
     expect(lockScreen).toHaveBeenCalledOnce();
-    expect(h.controller.hasLease(lease.lease)).toBe(true);
-    expect(h.controller.state).toMatchObject({ peer: 'phone', controlling: true });
-    expect(h.deps.stopInput).not.toHaveBeenCalled();
-    expect(h.deps.stopVideo).not.toHaveBeenCalled();
+    expect(h.controller.hasLease(lease.lease)).toBe(false);
+    expect(h.deps.stopInput).toHaveBeenCalled();
+    await expect(
+      h.controller.request('phone', { op: 'start', displayId: '1', resume: true }),
+    ).rejects.toThrow('DESKTOP_STOPPED');
   });
 
   it('honors a local stop requested while remote forceStop lock is pending', async () => {
