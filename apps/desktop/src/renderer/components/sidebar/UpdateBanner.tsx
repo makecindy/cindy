@@ -46,7 +46,7 @@ export function UpdateBanner({
 }: UpdateBannerProps) {
   const { status, version, downloadingVersion, errorCode, download } = useUpdateStatus();
   const { effectiveLocale } = useLocale();
-  const { dismissed, dismiss, reason, revealRequested, pinnedByUser } = useUpdateBannerDismiss();
+  const { dismissed, dismiss, reason, isPinnedFor } = useUpdateBannerDismiss();
   const isDownloading = status === 'downloading';
   const downloadingTarget = isDownloading ? (downloadingVersion ?? version) : undefined;
   const statusVersion = isDownloading ? downloadingTarget : version;
@@ -76,7 +76,7 @@ export function UpdateBanner({
     status === 'ready' && errorCode === 'linux_installation_unsupported';
   const isPreparing = status === 'superseding';
   const isDownloadingRevealed =
-    isDownloading && !dismissed && (revealRequested || pinnedByUser);
+    isDownloading && !dismissed && isPinnedFor(downloadingTarget ?? null);
   const trustedDownload = download
     ? typeof download.total === 'number' && download.total > 0
       ? download
@@ -600,8 +600,11 @@ export function FloatingUpdateBanner({
   enabled: boolean;
   ownsPrerequisiteDialogs?: boolean;
 } & Pick<UpdateBannerProps, 'onOpenVersionNotice'>) {
-  const { revealRequested, pinnedByUser, dismissed } = useUpdateBannerDismiss();
-  if (!enabled || (!revealRequested && (!pinnedByUser || dismissed))) return null;
+  const { status, version, downloadingVersion } = useUpdateStatus();
+  const { revealRequested, dismissed, isPinnedFor } = useUpdateBannerDismiss();
+  const currentVersion =
+    status === 'downloading' ? (downloadingVersion ?? version ?? null) : (version ?? null);
+  if (!enabled || (!revealRequested && (!isPinnedFor(currentVersion) || dismissed))) return null;
   return (
     <div className="fixed bottom-4 left-4 z-float w-72 max-w-[calc(100vw-2rem)] rounded-xl border border-sidebar-border bg-sidebar empty:hidden">
       <UpdateBanner

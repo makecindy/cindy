@@ -14345,6 +14345,7 @@
       "regionCodeDev": "Dev",
       "viewReleaseNotes": "Versionshinweise ansehen",
       "reopenUpdateBanner": "Update bereit – zum Prüfen klicken",
+      "reopenDownloadingBanner": "Update wird heruntergeladen – zum Prüfen klicken",
       "downloadMobile": "Cindy Mobile herunterladen"
     },
     "accountSwitcher": {

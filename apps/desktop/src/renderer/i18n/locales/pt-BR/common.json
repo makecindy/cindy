@@ -14468,6 +14468,7 @@
       "regionCodeDev": "Dev",
       "viewReleaseNotes": "Ver notas da versão",
       "reopenUpdateBanner": "Atualização pronta — clique para revisar",
+      "reopenDownloadingBanner": "Baixando atualização — clique para revisar",
       "downloadMobile": "Baixar Cindy Mobile"
     },
     "accountSwitcher": {

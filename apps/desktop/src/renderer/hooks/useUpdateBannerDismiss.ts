@@ -64,16 +64,45 @@ function sameBusyDefer(status: string, version: string | null): boolean {
   );
 }
 
+function downloadingVersionFromBoundKey(boundKey: string | null): string | null {
+  if (!boundKey) return null;
+  const first = boundKey.indexOf(':');
+  const second = boundKey.indexOf(':', first + 1);
+  if (first < 0 || second < 0) return null;
+  if (boundKey.slice(first + 1, second) !== 'downloading') return null;
+  const version = boundKey.slice(second + 1);
+  return version === UNVERSIONED ? null : version;
+}
+
 export function dismissUpdateBanner(currentStatus: string, currentVersion: string | null) {
   if (state.dismissed && state.reason === 'user') return;
   state = {
     ...state,
+    revealRequested: false,
+    revealBoundKey: null,
     dismissed: true,
     reason: 'user',
     dismissedStatus: currentStatus,
     dismissedVersion: currentVersion,
     decidedVersion: state.decidedVersion,
     pinnedByUser: false,
+  };
+  emit();
+}
+
+export function clearUpdateBannerReveal() {
+  if (
+    !state.revealRequested
+    && state.revealBoundKey === null
+    && !state.pinnedByUser
+    && state.decidedVersion === null
+  ) return;
+  state = {
+    ...state,
+    revealRequested: false,
+    revealBoundKey: null,
+    pinnedByUser: false,
+    decidedVersion: null,
   };
   emit();
 }
@@ -143,6 +172,20 @@ export function revealRequestedUpdateBanner(
   if (!state.revealRequested) return;
   const key = `${state.revealSeq}:${status}:${updateBannerDecisionVersion(version)}`;
   if (state.revealBoundKey === key) return;
+  if (status === 'downloading' && version !== null) {
+    const boundDownloading = downloadingVersionFromBoundKey(state.revealBoundKey);
+    if (boundDownloading !== null && boundDownloading !== version) {
+      state = {
+        ...state,
+        revealRequested: false,
+        revealBoundKey: null,
+        pinnedByUser: false,
+        decidedVersion: null,
+      };
+      emit();
+      return;
+    }
+  }
   state = {
     ...INITIAL_STATE,
     revealSeq: state.revealSeq,
@@ -186,6 +229,8 @@ export function useUpdateBannerDismiss() {
     revealRequested: snap.revealRequested,
     revealSeq: snap.revealSeq,
     reason: snap.reason,
+    dismissedStatus: snap.dismissedStatus,
+    dismissedVersion: snap.dismissedVersion,
     dismiss: dismissUpdateBanner,
     restore: restoreUpdateBanner,
     pinnedByUser: snap.pinnedByUser,
@@ -193,6 +238,7 @@ export function useUpdateBannerDismiss() {
     markAutoShown: markUpdateBannerAutoShown,
     clearAutoDecision: clearUpdateBannerAutoDecision,
     isDecidedFor: isUpdateBannerDecidedFor,
+    isPinnedFor: isUpdateBannerPinnedFor,
     isNewUpdateAfterDismiss,
   };
 }

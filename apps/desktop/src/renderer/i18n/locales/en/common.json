@@ -14344,6 +14344,7 @@
       "regionCodeDev": "Dev",
       "viewReleaseNotes": "View release notes",
       "reopenUpdateBanner": "Update ready — click to review",
+      "reopenDownloadingBanner": "Update downloading — click to review",
       "downloadMobile": "Download Cindy Mobile"
     },
     "accountSwitcher": {

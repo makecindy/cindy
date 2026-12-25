@@ -100,12 +100,20 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
   const accountsReadyForOwner = savedAccountsOwnerKey === accountsOwnerKey;
   const remoteDeviceSummary = useRemoteDeviceSummary();
 
-  const { status } = useUpdateStatus();
-  const { dismissed, restore } = useUpdateBannerDismiss();
+  const { status, version, downloadingVersion } = useUpdateStatus();
+  const { dismissed, restore, reason, dismissedStatus, dismissedVersion } =
+    useUpdateBannerDismiss();
   const { state: betaChannelState } = useBetaChannelSettings();
-  const hasPendingUpdate =
-    status === 'ready' || status === 'superseding' || status === 'downloading';
-  const isFlameReopen = hasPendingUpdate && dismissed;
+  const isDownloading = status === 'downloading';
+  const downloadingTarget = isDownloading ? (downloadingVersion ?? version ?? null) : null;
+  const isDownloadingBannerDismissed =
+    isDownloading
+    && dismissed
+    && reason === 'user'
+    && dismissedStatus === 'downloading'
+    && dismissedVersion === downloadingTarget;
+  const hasPendingUpdate = status === 'ready' || status === 'superseding';
+  const isFlameReopen = isDownloadingBannerDismissed || (hasPendingUpdate && dismissed);
   const showBetaLabel = !betaChannelState.loading && betaChannelState.enableBeta;
 
   const isLocal = mode === 'local';
@@ -543,7 +551,11 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
           <Tip
             text={
               isFlameReopen
-                ? t('sidebar.user.reopenUpdateBanner')
+                ? t(
+                    isDownloadingBannerDismissed
+                      ? 'sidebar.user.reopenDownloadingBanner'
+                      : 'sidebar.user.reopenUpdateBanner',
+                  )
                 : t('sidebar.user.viewReleaseNotes')
             }
             side="right"
@@ -559,7 +571,11 @@ export function UserInfoSection({ isCollapsed, onOpenUpdateNotice }: UserInfoSec
               }}
               aria-label={
                 isFlameReopen
-                  ? t('sidebar.user.reopenUpdateBanner')
+                  ? t(
+                      isDownloadingBannerDismissed
+                        ? 'sidebar.user.reopenDownloadingBanner'
+                        : 'sidebar.user.reopenUpdateBanner',
+                    )
                   : t('sidebar.user.viewReleaseNotes')
               }
               className={cn(

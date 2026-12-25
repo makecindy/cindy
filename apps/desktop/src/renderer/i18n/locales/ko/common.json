@@ -14276,6 +14276,7 @@
       "regionCodeDev": "Dev",
       "viewReleaseNotes": "릴리스 노트 보기",
       "reopenUpdateBanner": "업데이트 준비됨 — 클릭하여 확인",
+      "reopenDownloadingBanner": "업데이트 다운로드 중 — 클릭하여 확인",
       "downloadMobile": "Cindy 모바일 다운로드"
     },
     "accountSwitcher": {

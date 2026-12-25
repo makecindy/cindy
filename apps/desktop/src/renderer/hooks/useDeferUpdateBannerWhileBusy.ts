@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
 
 import {
+  clearUpdateBannerReveal,
   deferUpdateBannerBecauseBusy,
   getUpdateBannerDismissState,
   isUpdateBannerPinnedFor,
@@ -42,6 +43,10 @@ export function useDeferUpdateBannerWhileBusy(
     && !dismissApi.isDecidedFor(versionOrNull);
 
   useEffect(() => {
+    if (status === 'idle' || status === 'error') {
+      clearUpdateBannerReveal();
+      return;
+    }
     if (!isRevealableUpdateStatus(status)) return;
 
     if (getUpdateBannerDismissState().revealRequested) {

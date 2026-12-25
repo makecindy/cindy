@@ -17,6 +17,7 @@ export function useUpdateStatus() {
     if (!api?.getUpdateStatus || !api.onUpdateStatus) return undefined;
     let cancelled = false;
     let liveEventSeq = 0;
+    let progressEventSeq = 0;
     let syncGen = 0;
     let checkingPollTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -34,6 +35,7 @@ export function useUpdateStatus() {
 
     const syncStatus = () => {
       const seqAtStart = liveEventSeq;
+      const progressSeqAtStart = progressEventSeq;
       const gen = ++syncGen;
       api.getUpdateStatus().then((snapshot) => {
         if (cancelled || liveEventSeq !== seqAtStart || gen !== syncGen) return;
@@ -52,7 +54,9 @@ export function useUpdateStatus() {
           }
           setErrorCode(snapshot.errorCode);
           if (nextStatus === 'downloading' || nextStatus === 'superseding') {
-            if (snapshot.download) setDownload(snapshot.download);
+            if (snapshot.download && progressEventSeq === progressSeqAtStart) {
+              setDownload(snapshot.download);
+            }
             if (snapshot.downloadingVersion) setDownloadingVersion(snapshot.downloadingVersion);
           } else {
             setProgress(undefined);
@@ -95,8 +99,12 @@ export function useUpdateStatus() {
     const unsubscribeProgress = api.onAppUpdateProgress?.((payload) => {
       if (cancelled) return;
       const failed = Boolean(payload?.failed) || payload?.download?.phase === 'failed';
-      if (payload?.download && !failed) setDownload(payload.download);
+      if (payload?.download && !failed) {
+        progressEventSeq += 1;
+        setDownload(payload.download);
+      }
       if (failed) {
+        progressEventSeq += 1;
         setDownload(undefined);
         syncStatus();
       }

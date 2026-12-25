@@ -14276,6 +14276,7 @@
       "regionCodeDev": "Dev",
       "viewReleaseNotes": "覽版本日誌",
       "reopenUpdateBanner": "有更新待重啟，點之以覽",
+      "reopenDownloadingBanner": "方取更新，點之以覽",
       "downloadMobile": "取 Cindy 手機端"
     },
     "accountSwitcher": {

@@ -3388,7 +3388,7 @@
         "downloadingTooltipVersion": "新版 {{version}} 方于后台取之，毕后可于主界面重启更新",
         "readyTooltip": "新版已就，可于主界面重启以竟更新",
         "readyTooltipVersion": "新版 {{version}} 已就，可于主界面重启以竟更新",
-        "downloadingProgressLabel": "更新取進",
+        "downloadingProgressLabel": "更新取进",
         "downloadingProgressLabelVersion": "方取新版 {{version}}"
       },
       "hostVersionLabel": "后台服务的 {{name}} 版本",
@@ -14132,8 +14132,8 @@
       "dismissAria": "阖更新之告，容后再定",
       "downloadingTitle": "方取新版 {{version}}",
       "downloadingTitleNoVersion": "方取新版",
-      "downloadingSubtitle": "取畢可重啟更新",
-      "downloadingLabel": "取進",
+      "downloadingSubtitle": "取毕可重启更新",
+      "downloadingLabel": "取进",
       "downloadingTooltip": "方取更新",
       "downloadingTooltipVersion": "方取更新 {{version}}"
     },
@@ -14276,6 +14276,7 @@
       "regionCodeDev": "Dev",
       "viewReleaseNotes": "览版本日志",
       "reopenUpdateBanner": "有更新待重启，点之以览",
+      "reopenDownloadingBanner": "方取更新，点之以览",
       "downloadMobile": "取 Cindy 手机端"
     },
     "accountSwitcher": {

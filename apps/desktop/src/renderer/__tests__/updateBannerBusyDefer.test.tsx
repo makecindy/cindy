@@ -484,4 +484,160 @@ describe('downloading update banner', () => {
     expect(screen.getByText('42%')).toBeTruthy();
     expect(bar.getAttribute('aria-valuetext')).toContain('downloadProgress.bytes');
   });
+
+  it('keeps a later background download quiet after a pinned ready banner is cleared to idle', async () => {
+    anyActivityBlockingRelaunch.mockResolvedValue(true);
+    const { rerender } = render(<UpdateBanner isCollapsed={false} />);
+    await waitFor(() => expect(getUpdateBannerDismissState().reason).toBe('busy'));
+    act(() => { restoreUpdateBanner(); });
+    rerender(<UpdateBanner isCollapsed={false} />);
+    expect(await screen.findByRole('button', { name: EXPANDED })).toBeTruthy();
+    expect(getUpdateBannerDismissState().pinnedByUser).toBe(true);
+
+    updateStatus.current = { status: 'idle', errorCode: null };
+    rerender(<UpdateBanner isCollapsed={false} />);
+    updateStatus.current = {
+      status: 'downloading',
+      version: '2.0.0',
+      downloadingVersion: '2.0.0',
+      download: download({ loaded: 10, percent: 10 }),
+      errorCode: null,
+    };
+    rerender(<UpdateBanner isCollapsed={false} />);
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    expect(screen.queryByText('update.banner.downloadingTitle')).toBeNull();
+    expect(getUpdateBannerDismissState().pinnedByUser).toBe(false);
+  });
+
+  it('keeps a later background download quiet after a manual check pinned an earlier ready version', async () => {
+    anyActivityBlockingRelaunch.mockResolvedValue(true);
+    updateStatus.current = { status: 'ready', version: '1.2.3', errorCode: null };
+    window.electronAPI.checkForUpdate = vi.fn().mockResolvedValue({ result: 'ready' });
+    const { rerender } = render(<UpdateBanner isCollapsed={false} />);
+    await act(async () => { await checkForUpdateWithToast((key) => key); });
+    await waitFor(() => expect(getUpdateBannerDismissState().pinnedByUser).toBe(true));
+    expect(getUpdateBannerDismissState().revealRequested).toBe(false);
+
+    updateStatus.current = { status: 'idle', errorCode: null };
+    rerender(<UpdateBanner isCollapsed={false} />);
+    updateStatus.current = {
+      status: 'downloading',
+      version: '2.0.0',
+      downloadingVersion: '2.0.0',
+      download: download(),
+      errorCode: null,
+    };
+    rerender(<UpdateBanner isCollapsed={false} />);
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    expect(screen.queryByText('update.banner.downloadingTitle')).toBeNull();
+  });
+
+  it('does not reveal a background download for a different version than the pinned ready update', async () => {
+    anyActivityBlockingRelaunch.mockResolvedValue(true);
+    const { rerender } = render(<UpdateBanner isCollapsed={false} />);
+    await waitFor(() => expect(getUpdateBannerDismissState().reason).toBe('busy'));
+    act(() => { restoreUpdateBanner(); });
+    rerender(<UpdateBanner isCollapsed={false} />);
+    expect(await screen.findByRole('button', { name: EXPANDED })).toBeTruthy();
+
+    updateStatus.current = {
+      status: 'downloading',
+      version: '2.0.0',
+      downloadingVersion: '2.0.0',
+      download: download(),
+      errorCode: null,
+    };
+    rerender(<UpdateBanner isCollapsed={false} />);
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    expect(screen.queryByText('update.banner.downloadingTitle')).toBeNull();
+  });
+
+  it('does not reveal a later background download after a manual-check download fails', async () => {
+    anyActivityBlockingRelaunch.mockResolvedValue(true);
+    updateStatus.current = {
+      status: 'downloading',
+      version: '1.2.4',
+      downloadingVersion: '1.2.4',
+      download: download(),
+      errorCode: null,
+    };
+    window.electronAPI.checkForUpdate = vi.fn().mockResolvedValue({ result: 'downloading' });
+    const { rerender } = render(<UpdateBanner isCollapsed={false} />);
+    await act(async () => { await checkForUpdateWithToast((key) => key); });
+    expect(await screen.findByRole('progressbar')).toBeTruthy();
+    expect(getUpdateBannerDismissState().pinnedByUser).toBe(true);
+
+    updateStatus.current = { status: 'error', errorCode: 'download_failed' };
+    rerender(<UpdateBanner isCollapsed={false} />);
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByRole('progressbar')).toBeNull();
+
+    updateStatus.current = {
+      status: 'downloading',
+      version: '1.2.5',
+      downloadingVersion: '1.2.5',
+      download: download({ loaded: 5, percent: 5 }),
+      errorCode: null,
+    };
+    rerender(<UpdateBanner isCollapsed={false} />);
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    expect(screen.queryByText('update.banner.downloadingTitle')).toBeNull();
+    expect(getUpdateBannerDismissState().revealRequested).toBe(false);
+  });
+
+  it('does not carry a manual reveal to a different downloading version', async () => {
+    anyActivityBlockingRelaunch.mockResolvedValue(true);
+    updateStatus.current = {
+      status: 'downloading',
+      version: '1.2.4',
+      downloadingVersion: '1.2.4',
+      download: download(),
+      errorCode: null,
+    };
+    window.electronAPI.checkForUpdate = vi.fn().mockResolvedValue({ result: 'downloading' });
+    const { rerender } = render(<UpdateBanner isCollapsed={false} />);
+    await act(async () => { await checkForUpdateWithToast((key) => key); });
+    expect(await screen.findByRole('progressbar')).toBeTruthy();
+
+    updateStatus.current = {
+      status: 'downloading',
+      version: '1.2.5',
+      downloadingVersion: '1.2.5',
+      download: download({ loaded: 12, percent: 12 }),
+      errorCode: null,
+    };
+    rerender(<UpdateBanner isCollapsed={false} />);
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    expect(screen.queryByText('update.banner.downloadingTitle')).toBeNull();
+  });
+
+  it('does not render the floating banner for a background download after a pin on an older ready version', async () => {
+    anyActivityBlockingRelaunch.mockResolvedValue(true);
+    const { container, rerender } = render(<FloatingUpdateBanner enabled />);
+    await act(async () => { await Promise.resolve(); });
+    act(() => { deferUpdateBannerBecauseBusy('ready', '1.2.3'); });
+    act(() => { restoreUpdateBanner(); });
+    updateStatus.current = {
+      status: 'downloading',
+      version: '2.0.0',
+      downloadingVersion: '2.0.0',
+      download: download(),
+      errorCode: null,
+    };
+    rerender(<FloatingUpdateBanner enabled />);
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+    expect(container.firstChild).toBeNull();
+    expect(screen.queryByRole('progressbar')).toBeNull();
+  });
 });

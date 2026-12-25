@@ -14276,6 +14276,7 @@
       "regionCodeDev": "Dev",
       "viewReleaseNotes": "リリースノートを表示",
       "reopenUpdateBanner": "更新の準備完了 — クリックして確認",
+      "reopenDownloadingBanner": "更新をダウンロード中 — クリックして確認",
       "downloadMobile": "Cindy モバイル版をダウンロード"
     },
     "accountSwitcher": {

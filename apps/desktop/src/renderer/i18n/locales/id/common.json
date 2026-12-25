@@ -14327,6 +14327,7 @@
       "regionCodeDev": "Dev",
       "viewReleaseNotes": "Lihat catatan rilis",
       "reopenUpdateBanner": "Ada pembaruan yang perlu mulai ulang; klik untuk melihat",
+      "reopenDownloadingBanner": "Pembaruan sedang diunduh; klik untuk melihat",
       "downloadMobile": "Unduh Cindy Mobile"
     },
     "accountSwitcher": {
