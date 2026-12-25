@@ -188,3 +188,197 @@ it('keeps the replacement socket subscribed when an old scope error finishes aft
     [JSON.stringify({ type: 'ack', scope, cursor: '1' })],
   ]);
 });
+
+it('ignores duplicate ready frames on the same socket before and after initialization', async () => {
+  let finish!: () => void;
+  const scope = `actor:${actorId}`;
+  const ready = vi.fn(async () => {
+    await new Promise<void>(resolve => { finish = resolve; });
+    return { scope, cursor: '10' };
+  });
+  const available = vi.fn(), changed = vi.fn();
+  stop = subscribeChatServer({ baseUrl: 'https://chat.example.invalid', token: async () => 'fixture', current: () => true,
+    socket, ready, changed, unavailable: vi.fn(), available });
+  await Promise.resolve();
+  const ws = sockets[0];
+  await receive(ws, { type: 'ready', actorId });
+  await receive(ws, { type: 'ready', actorId });
+  expect(ready).toHaveBeenCalledOnce();
+  finish();
+  await receive(ws, { type: 'changes', scope, cursor: '11', changes: [] });
+  await receive(ws, { type: 'ready', actorId });
+  expect(ready).toHaveBeenCalledOnce();
+  expect(available).toHaveBeenCalledOnce();
+  expect(changed).toHaveBeenCalledOnce();
+  expect(ws.send.mock.calls).toEqual([
+    [JSON.stringify({ type: 'subscribe', scope, after: '10' })],
+    [JSON.stringify({ type: 'ack', scope, cursor: '11' })],
+  ]);
+});
+
+it('bounds hung detail initialization, retries and rejects the late old completion', async () => {
+  vi.useFakeTimers();
+  let finish!: () => void;
+  let firstCurrent!: () => boolean;
+  const scope = `actor:${actorId}`;
+  const ready = vi.fn(async (_actor: string, current: () => boolean) => {
+    if (ready.mock.calls.length === 1) {
+      firstCurrent = current;
+      await new Promise<void>(resolve => { finish = resolve; });
+      return { scope, cursor: '1' };
+    }
+    return { scope, cursor: '2' };
+  });
+  const available = vi.fn(), unavailable = vi.fn(), connecting = vi.fn();
+  stop = subscribeChatServer({ baseUrl: 'https://chat.example.invalid', token: async () => 'fixture', current: () => true,
+    socket, ready, readyTimeoutMs: 120_000, changed: vi.fn(), unavailable, available, connecting });
+  await Promise.resolve();
+  const first = sockets[0];
+  await receive(first, { type: 'ready', actorId });
+  await vi.advanceTimersByTimeAsync(119_999);
+  expect(first.close).not.toHaveBeenCalled();
+  expect(sockets).toHaveLength(1);
+  expect(available).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(first.close).toHaveBeenCalledOnce();
+  expect(firstCurrent()).toBe(false);
+  expect(unavailable).toHaveBeenLastCalledWith('retrying');
+  await vi.advanceTimersByTimeAsync(999);
+  expect(sockets).toHaveLength(1);
+  expect(connecting).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(sockets).toHaveLength(2);
+  expect(connecting).toHaveBeenCalledTimes(2);
+  await receive(sockets[1], { type: 'ready', actorId });
+  expect(sockets[1].send).toHaveBeenLastCalledWith(JSON.stringify({ type: 'subscribe', scope, after: '2' }));
+  finish();
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(first.send).not.toHaveBeenCalled();
+  expect(available).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(sockets[1].close).not.toHaveBeenCalled();
+});
+
+it('does not let a superseded ready completion clear a replacement socket initialization deadline', async () => {
+  vi.useFakeTimers();
+  const finishes: Array<() => void> = [];
+  const currentChecks: Array<() => boolean> = [];
+  const ready = vi.fn(async (_actor: string, current: () => boolean) => {
+    currentChecks.push(current);
+    await new Promise<void>(resolve => { finishes.push(resolve); });
+    return { scope: `actor:${actorId}`, cursor: '1' };
+  });
+  const available = vi.fn();
+  stop = subscribeChatServer({ baseUrl: 'https://chat.example.invalid', token: async () => 'fixture', current: () => true,
+    socket, ready, readyTimeoutMs: 120_000, changed: vi.fn(), unavailable: vi.fn(), available });
+  await Promise.resolve();
+  const first = sockets[0];
+  await receive(first, { type: 'ready', actorId });
+  first.close();
+  await vi.advanceTimersByTimeAsync(1000);
+  const second = sockets[1];
+  await receive(second, { type: 'ready', actorId });
+  finishes[0]();
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(first.send).not.toHaveBeenCalled();
+  expect(currentChecks.map(check => check())).toEqual([false, true]);
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(second.close).toHaveBeenCalledOnce();
+  expect(currentChecks[1]()).toBe(false);
+  finishes[1]();
+  await Promise.resolve();
+  expect(available).not.toHaveBeenCalled();
+});
+
+it('preserves unbounded-by-default ready initialization for existing roster callers', async () => {
+  vi.useFakeTimers();
+  let finish!: () => void;
+  const scope = `actor:${actorId}`;
+  stop = subscribeChatServer({ baseUrl: 'https://chat.example.invalid', token: async () => 'fixture', current: () => true,
+    socket, ready: async () => { await new Promise<void>(resolve => { finish = resolve; }); return { scope, cursor: '1' }; },
+    changed: vi.fn(), unavailable: vi.fn() });
+  await Promise.resolve();
+  const ws = sockets[0];
+  await receive(ws, { type: 'ready', actorId });
+  await vi.advanceTimersByTimeAsync(150_000);
+  expect(ws.close).not.toHaveBeenCalled();
+  finish();
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(ws.send).toHaveBeenLastCalledWith(JSON.stringify({ type: 'subscribe', scope, after: '1' }));
+});
+it('reports terminal scope failure without another connecting attempt', async () => {
+  vi.useFakeTimers();
+  const unavailable = vi.fn(), connecting = vi.fn();
+  const scope = `actor:${actorId}`;
+  stop = subscribeChatServer({ baseUrl: 'https://chat.example.invalid', token: async () => 'fixture', current: () => true,
+    socket, ready: async () => ({ scope, cursor: '1' }), changed: vi.fn(), unavailable, connecting });
+  await Promise.resolve();
+  await receive(sockets[0], { type: 'ready', actorId });
+  await receive(sockets[0], { type: 'scope_error', scope, error: { code: 'NOT_MEMBER' } });
+  expect(unavailable).toHaveBeenCalledWith('terminal');
+  expect(connecting).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(sockets).toHaveLength(1);
+  expect(connecting).toHaveBeenCalledOnce();
+});
+
+
+it.each([1, 2, 3])('retries timed-out initialization when native close arrives late (socket state %i)', async readyState => {
+  vi.useFakeTimers();
+  const scope = `actor:${actorId}`;
+  const ready = vi.fn(async () => {
+    if (ready.mock.calls.length === 1) await new Promise<void>(() => {});
+    return { scope, cursor: '2' };
+  });
+  const unavailable = vi.fn();
+  stop = subscribeChatServer({ baseUrl: 'https://chat.example.invalid', token: async () => 'fixture', current: () => true,
+    socket, ready, readyTimeoutMs: 120_000, changed: vi.fn(), unavailable });
+  await Promise.resolve();
+  const first = sockets[0];
+  first.close.mockImplementationOnce(() => {});
+  await receive(first, { type: 'ready', actorId });
+  Object.defineProperty(first, 'readyState', { value: readyState });
+  await vi.advanceTimersByTimeAsync(121_000);
+  expect(sockets).toHaveLength(2);
+  await receive(sockets[1], { type: 'ready', actorId });
+  first.onclose?.({} as CloseEvent);
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(sockets).toHaveLength(2);
+  expect(unavailable).toHaveBeenCalledTimes(1);
+  expect(sockets[1].send).toHaveBeenLastCalledWith(JSON.stringify({ type: 'subscribe', scope, after: '2' }));
+});
+
+it.each(['resolved', 'rejected'] as const)('retires a closing socket whose pending initialization %s before the deadline', async outcome => {
+  vi.useFakeTimers();
+  let resolve!: () => void;
+  let reject!: (error: Error) => void;
+  const scope = `actor:${actorId}`;
+  const ready = vi.fn(async () => {
+    if (ready.mock.calls.length === 1) await new Promise<void>((done, fail) => { resolve = done; reject = fail; });
+    return { scope, cursor: '2' };
+  });
+  const unavailable = vi.fn();
+  stop = subscribeChatServer({ baseUrl: 'https://chat.example.invalid', token: async () => 'fixture', current: () => true,
+    socket, ready, readyTimeoutMs: 120_000, changed: vi.fn(), unavailable });
+  await Promise.resolve();
+  const first = sockets[0];
+  first.close.mockImplementationOnce(() => {});
+  await receive(first, { type: 'ready', actorId });
+  Object.defineProperty(first, 'readyState', { value: 2 });
+  if (outcome === 'resolved') resolve();
+  else reject(Object.assign(new Error('RATE_LIMITED'), { status: 429, retryAt: Date.now() + 60_000 }));
+  const wait = outcome === 'resolved' ? 1000 : 60_000;
+  await vi.advanceTimersByTimeAsync(wait - 1);
+  expect(sockets).toHaveLength(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(sockets).toHaveLength(2);
+  expect(unavailable).toHaveBeenCalledOnce();
+  expect(first.send).not.toHaveBeenCalled();
+  await receive(sockets[1], { type: 'ready', actorId });
+  first.onclose?.({} as CloseEvent);
+  expect(unavailable).toHaveBeenCalledOnce();
+  expect(sockets[1].send).toHaveBeenLastCalledWith(JSON.stringify({ type: 'subscribe', scope, after: '2' }));
+});
