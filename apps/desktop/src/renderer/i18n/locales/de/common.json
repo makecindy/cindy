@@ -1721,7 +1721,7 @@
     "INVALID_PARAMS": "Ungültige Eingabe. Überprüfe sie und versuch es erneut.",
     "PRECONDITION_FAILED": "Diese Aktion ist im aktuellen Zustand nicht verfügbar. Versuch es erneut.",
     "PROVIDER_GROUP_CHANGED": "Die Computergruppe wurde an anderer Stelle geändert, daher wurde diese Aktion nicht angewendet. Überprüfe die aktuellen Einstellungen und versuch es erneut.",
-    "MODEL_CONTEXT_USAGE_UNKNOWN": "Modell nicht gewechselt: Cindy kann nicht überprüfen, wie viel Kontext diese Aufgabe nutzt. Behalte das aktuelle Modell bei oder starte eine neue Aufgabe.",
+    "MODEL_CONTEXT_USAGE_UNKNOWN": "Modell nicht gewechselt. Cindy kann die bisherige Kontextnutzung nicht ermitteln und daher nicht prüfen, ob der Kontext in das Zielmodell passt. Behalte das aktuelle Modell bei oder starte eine neue Aufgabe.",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "Modell nicht gewechselt: Cindy kann das Kontextfenster des aktuellen Modells nicht überprüfen. Prüfe bei einem benutzerdefinierten Modell die Einstellung für das Kontextfenster. Falls sie sich nicht ändern lässt, behalte das aktuelle Modell bei oder starte eine neue Aufgabe.",
     "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Modell nicht gewechselt: Cindy kann das Kontextfenster des Zielmodells nicht überprüfen. Öffne bei einem benutzerdefinierten Modell auf dem Computer, auf dem die Verbindung eingerichtet ist, „Einstellungen → Anbieter“, wähle die Verbindung aus und trage beim Modell unter „Erweiterte Einstellungen“ als „Kontextlimit“ das tatsächliche Kontextfenster ein. Wähle das Modell dann erneut. Falls sich der Wert nicht ändern lässt, wähle ein anderes Modell oder starte eine neue Aufgabe.",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "Modell nicht gewechselt: Diese Remote-Aufgabe kann ihren Kontext nicht sicher für das kleinere Fenster vorbereiten. Behalte das aktuelle Modell bei oder wähle das Zielmodell in einer neuen Aufgabe.",
@@ -2797,7 +2797,18 @@
         "importWriteError": "Das Design konnte nicht gespeichert werden. Prüfe Speicherplatz und Berechtigungen.",
         "importInternalError": "Die Datei konnte nicht gelesen oder verarbeitet werden. Wähle sie erneut aus.",
         "openDirFailed": "Ordner konnte nicht geöffnet werden: {{error}}",
-        "refreshed": "Lokale Designs aktualisiert"
+        "refreshed": "Lokale Designs aktualisiert",
+        "installed": "Importierte Themes",
+        "installedNote": "Entferne Themes einzeln. Andere Themes desselben Pakets bleiben verfügbar; Paketdateien werden erst gelöscht, wenn kein Theme mehr aus dem Paket übrig ist.",
+        "remove": "{{name}} ({{type}}) entfernen",
+        "removeConfirm": "{{name}} ({{type}}) entfernen?",
+        "removeDetail": "Nur dieses Theme wird entfernt. Andere Themes desselben Pakets bleiben verfügbar; die Paketdateien werden gelöscht, sobald keine Themes daraus mehr übrig sind.",
+        "removeConfirmAction": "Theme entfernen",
+        "removeSuccess": "{{name}} ({{type}}) entfernt",
+        "removeFailed": "{{name}} ({{type}}) konnte nicht entfernt werden. Prüfe die Berechtigungen des Theme-Ordners und versuche es erneut.",
+        "removeNotFound": "{{name}} ({{type}}) ist nicht mehr installiert. Die Liste wurde aktualisiert.",
+        "removeBusy": "Eine andere Theme-Änderung läuft gerade. Versuche es gleich noch einmal.",
+        "removeInvalid": "Dieses Theme kann hier nicht entfernt werden."
       },
       "font": {
         "reset": "Auf Standard zurücksetzen",
@@ -6035,6 +6046,10 @@
         "reset": "Standard wiederherstellen",
         "unavailable": "Das ausgewählte Verzeichnis ist nicht verfügbar. Für neue Unterhaltungen wird vorübergehend ein von Cindy verwaltetes Verzeichnis verwendet."
       },
+      "syncDesktopReplies": {
+        "title": "Desktop-Antworten mit WeChat synchronisieren",
+        "hint": "Wenn aktiviert, werden abschließende Antworten auf Desktop-Runden in einer gebundenen persönlichen WeChat-Unterhaltung zusätzlich an den zugehörigen WeChat-Kontakt gesendet. Fortschritt, Tool-Aufrufe und Fehler werden nicht synchronisiert."
+      },
       "unbind": {
         "title": "Verknüpfung mit persönlichem WeChat aufheben?",
         "description": "Beim Aufheben der Verknüpfung wird die Nachrichtenübermittlung gestoppt, lokale WeChat-Anmeldeinformationen werden entfernt und nicht abgeschlossene Aufgaben gelöscht. Vorhandene Cindy-Aufgaben, der Verlauf und gespeicherte Anhänge bleiben erhalten.",
@@ -6048,7 +6063,8 @@
         "unbindFailed": "Die Verknüpfung konnte nicht aufgehoben werden. Versuche es später erneut.",
         "workingDirSaved": "Arbeitsverzeichnis für neue WeChat-Unterhaltungen aktualisiert",
         "workingDirReset": "Neue WeChat-Unterhaltungen verwenden jetzt das Standardverzeichnis",
-        "workingDirFailed": "Das Arbeitsverzeichnis konnte nicht aktualisiert werden. Wähle es erneut aus."
+        "workingDirFailed": "Das Arbeitsverzeichnis konnte nicht aktualisiert werden. Wähle es erneut aus.",
+        "syncDesktopRepliesFailed": "Die Synchronisierung der Desktop-Antworten konnte nicht aktualisiert werden. Versuche es erneut."
       },
       "companion": {
         "assigned": "Antworten kommen vom verknüpften Freund",
@@ -6582,6 +6598,27 @@
           "idle": "Keine Bereinigung erforderlich",
           "skipped": "Keine passenden Freunde zum Bereinigen",
           "failed": "Speicherbereinigung fehlgeschlagen"
+        },
+        "history": {
+          "title": "Letzte Durchläufe",
+          "empty": "Noch keine Durchläufe",
+          "period": "Beginn: {{start}}, Ende: {{end}}",
+          "triggers": {
+            "manual": "Manuell",
+            "scheduled": "Geplant"
+          },
+          "outcomes": {
+            "idle": "Keine Änderungen nötig",
+            "updated": "Aktualisiert",
+            "error": "Fehlgeschlagen"
+          },
+          "reasons": {
+            "usageLimited": "Das Nutzungslimit des Modells ist erreicht. Versuche es später erneut oder wähle ein anderes Modell.",
+            "timeout": "Der Durchlauf dauerte zu lange und wurde beendet. Versuche es später erneut.",
+            "notReady": "Cindy war noch nicht bereit. Versuche es gleich noch einmal.",
+            "noModel": "Kein Modell verfügbar. Prüfe die Modelleinstellungen und versuche es erneut.",
+            "failed": "Die Bereinigung wurde nicht abgeschlossen. Versuche es später erneut."
+          }
         }
       }
     },
@@ -8807,6 +8844,11 @@
         "modelLabel": "Modell",
         "effortLabel": "Denkintensität",
         "permissionLabel": "Berechtigungsmodus",
+        "worktreeModeLabel": "Git-Worktree-Modus",
+        "worktreeModeOnDemand": "Worktree bei Bedarf",
+        "worktreeModeOnDemandHint": "Schreibgeschützt starten und erst bei Änderungen oder lokalen Befehlen einen isolierten Git-Worktree erstellen.",
+        "worktreeModeDirect": "Direkt im Projekt",
+        "worktreeModeDirectHint": "Schreibschutz und Worktree-Isolation überspringen; IM-Aufgaben direkt im Projektverzeichnis ausführen.",
         "providerSlack": "Slack",
         "providerTelegram": "Telegram",
         "providerX": "X",
@@ -10721,7 +10763,6 @@
         "debugTitle": "Cindy-Debug-Identität bestätigen",
         "debugDescription": "Nach der Installation hängt diese Entwicklungskopie an Anfragen an die unten aufgeführten Domains ein Debug-Token an, das mit deiner aktuellen persönlichen Identität ausgestellt wird. Bestätige, dass dies das Plugin ist, das du gerade erstellt hast. Ohne Bestätigung wird das Plugin trotzdem installiert, nur ohne Debug-Identität.",
         "debugHostsLabel": "Domains, die das Debug-Token erhalten",
-        "typedIdLabel": "Zur Bestätigung die Plugin-ID <strong>{{id}}</strong> eingeben",
         "confirm": "Installieren und Tests erlauben",
         "cancel": "Abbrechen",
         "debugConfirm": "Installieren und Debug-Identität verwenden",
@@ -14453,6 +14494,7 @@
       "doneCount_one": "{{count}} erledigt",
       "doneCount_other": "{{count}} erledigt",
       "recentTasks": "Letzte Aufgaben",
+      "silentTasks": "Stille Aufgaben",
       "activeTasksHint": "Das Ansehen von Ergebnissen schließt die Aufgabe nicht ab.",
       "unread": "Ungelesenes Ergebnis",
       "outputs": "Ergebnisse",
@@ -15108,6 +15150,13 @@
         "lockTopic": "Thema sperren",
         "unlockTopic": "Thema entsperren",
         "lockTopicFailed": "Sperrstatus des Themas konnte nicht aktualisiert werden.",
+        "topicMoreActions": "Themenaktionen",
+        "renameTopic": "Thema umbenennen",
+        "renameTopicTitle": "Thema umbenennen",
+        "renameTopicHint": "Aktualisiert nur den Anzeigenamen. Nachrichten, Antworten und Verlauf bleiben unverändert.",
+        "renameTopicPlaceholder": "Themennamen eingeben",
+        "renameTopicEmpty": "Der Themenname darf nicht leer sein.",
+        "renameTopicFailed": "Thema konnte nicht umbenannt werden.",
         "chatModeSwitchedToTopic": "Ab hier gilt der Themenmodus",
         "chatModeSwitchedToStandard": "Ab hier gilt wieder der Standardchat",
         "chatModeSwitchedToTopicBy": "{{name}} hat den Themenmodus aktiviert · neue Nachrichten erscheinen als Themen",
@@ -15253,7 +15302,9 @@
         "messageDeleteForbidden": "Du kannst diese Nachricht nicht löschen.",
         "slowmodeLimited": "Der langsame Modus ist aktiv. Warte die Abkühlzeit ab.",
         "topicLocked": "Dieses Thema ist gesperrt und akzeptiert keine neuen Antworten.",
-        "topicLockForbidden": "Nur Gruppeninhaber oder Admins können Themen sperren oder entsperren."
+        "topicLockForbidden": "Nur Gruppeninhaber oder Admins können Themen sperren oder entsperren.",
+        "topicRenameForbidden": "Nur der Themenersteller, der Gruppeninhaber oder Admins können dieses Thema umbenennen.",
+        "topicTitleRequired": "Der Themenname darf nicht leer sein."
       },
       "organizer": "Organisator",
       "plan": {
@@ -15616,7 +15667,7 @@
           "manageHintOwner": "Antworten, Organisator, Arbeitsaufteilung, Archivieren und Auflösen",
           "manageHintAdmin": "Antworten, Organisator, Arbeitsaufteilung und Archivieren",
           "manageCaption": "Nur der Gruppeninhaber und Admins können diese Seite sehen.",
-          "hideHint": "Du bleibst in der Gruppe; sie wird nur aus deiner Liste ausgeblendet",
+          "hideHint": "Du bleibst in der Gruppe; sie wird auf allen Geräten aus deiner Liste entfernt",
           "leaveRowHint": "Deine Freunde verlassen die Gruppe mit dir",
           "leaveRowHintAlone": "Du erhältst keine Nachrichten mehr und verlierst den Zugriff auf den Verlauf",
           "leaveBlocked": "Übertrage die Inhaberschaft, bevor du die Gruppe verlässt",
@@ -19801,6 +19852,8 @@
       "failed": "Bild konnte nicht generiert werden – versuch es erneut"
     },
     "errorBanner": {
+      "currentModelLabel": "Aktuelles Modell: {{model}}",
+      "targetModelLabel": "Zielmodell: {{model}}",
       "companionModelRequired": "Wähle ein verfügbares Modell für diesen Chat oder richte das Modell deines Freundes unter Einstellungen → Modellanbieter → Intelligentes Routing auf seinem Hauptcomputer ein. Versuche dann die ursprüngliche Nachricht erneut.",
       "companionDefaultModelHint": "{{message}} Falls du gerade das Standardmodell der Freunde geändert hast, kannst du unter Anbieter → Smartes Routing wieder das vorherige wählen. Wenn der Wechsel weiterhin fehlschlägt, öffne die Einstellungen der Freunde und wähle „Freund neu starten“, um den Kontext neu aufzubauen (Gesprächsverlauf und ausstehende Nachrichten bleiben erhalten, die fehlgeschlagene ausstehende Modellauswahl wird entfernt); wähle danach ein verfügbares Modell oder eines mit kleinerem Kontextfenster und sende erneut.",
       "companionRequestTooLarge": "Diese Freund-Unterhaltung hat das lokale Proxy-Größenlimit überschritten. Komprimiere oder baue sie neu auf, um Textfortschritt und Warteschlange zu behalten.",
@@ -20649,6 +20702,11 @@
       "openInCurrentWindow": "Im aktuellen Fenster öffnen",
       "locateProject": "Projekt finden",
       "shiftClick": "Umschalt+Klick"
+    },
+    "draftFrame": {
+      "defaultTitle": "Entwurf",
+      "copy": "Kopieren",
+      "copied": "Kopiert"
     },
     "ghostSummon": {
       "directiveLabel": "Anweisung für das Modell angehängt",

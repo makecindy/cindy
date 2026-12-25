@@ -21,6 +21,7 @@ export type BotCapabilityEntry = {
 export type BotCapabilityCatalog = Partial<Record<BotCapabilityKind, BotCapabilityEntry[]>> & {
   personalFailed?: boolean;
   retriedPersonal?: BotCapabilityEntry[];
+  unconfirmed?: Partial<Record<BotCapabilityKind, boolean>>;
 };
 
 type Bots = NonNullable<Window['electronAPI']['localDb']>['bots'];

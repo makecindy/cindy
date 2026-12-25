@@ -1632,4 +1632,85 @@ describe('RemoteVoiceCallBridge', () => {
     });
     expect(pushed.map((entry) => entry.payload.event)).toEqual([{ type: 'ended' }]);
   });
+
+  it('returns the server-confirmed realtime model from remote start and forwards model updates', async () => {
+    const pushed: Array<{ channel: string; payload: RemoteVoiceCallPushPayload }> = [];
+    const realtimeModel: RealtimeVoiceModel = {
+      id: CINDY_REALTIME_MODEL_ID,
+      name: 'Cindy Realtime',
+      providerId: 'xd',
+      providerName: 'Cindy AI',
+      protocol: 'openai-realtime',
+      protocolLocked: true,
+      pickerVisible: true,
+      realtimeVoice: {
+        voices: [{ id: 'marin', name: 'Marin' }],
+        defaultVoiceId: 'marin',
+        tools: { supported: true },
+        inputTranscription: { supported: false },
+      },
+    };
+    const start = vi.fn(async () => ({
+      callId: 'call-model',
+      serverModel: 'gpt-realtime-2-2026-09-01',
+    }));
+    const service = {
+      isBusy: () => false,
+      start,
+      end: vi.fn(async () => {}),
+      audio: vi.fn(),
+      finishUtterance: vi.fn(),
+      setInputMuted: vi.fn(async () => ({ inputGeneration: 1 })),
+      setRealtimeQuestion: vi.fn(),
+      interrupt: vi.fn(),
+      models: () => [],
+      voices: vi.fn(async () => ({ source: 'reference' as const, voices: [] })),
+    } as unknown as VoiceConversationService;
+    const bridge = new RemoteVoiceCallBridge({
+      service,
+      assertCompanion: async () => {},
+      assertSession: async () => {},
+      isChangingAccount: () => false,
+      readPreference: () => ({ selection: null, customized: false, sentencePlayback: true }),
+      realtimeModels: () => [realtimeModel],
+      speechModels: () => [],
+    });
+    bridges.push(bridge);
+    const sendPush = (channel: typeof DL_VOICE_CALL_EVENT_CHANNEL, payload: RemoteVoiceCallPushPayload) => {
+      pushed.push({ channel, payload });
+    };
+
+    const started = await bridge.handleInvoke(
+      'mobile-1',
+      { op: 'start', callId: 'call-model', sessionId: 'sess-1' },
+      sendPush,
+    );
+    expect(started).toMatchObject({
+      callId: 'call-model',
+      mode: 'realtime',
+      serverModel: 'gpt-realtime-2-2026-09-01',
+    });
+
+    bridge.handleServiceEvent('remote:mobile-1', {
+      callId: 'call-model',
+      inputGeneration: 1,
+      event: { type: 'realtime-model', serverModel: 'gpt-realtime-2-2026-10-01' },
+    });
+    expect(pushed.at(-1)?.payload).toEqual({
+      callId: 'call-model',
+      inputGeneration: 1,
+      event: { type: 'realtime-model', serverModel: 'gpt-realtime-2-2026-10-01' },
+    });
+
+    bridge.handleServiceEvent('remote:mobile-1', {
+      callId: 'call-model',
+      inputGeneration: 2,
+      event: { type: 'realtime-model' },
+    });
+    expect(pushed.at(-1)?.payload).toEqual({
+      callId: 'call-model',
+      inputGeneration: 2,
+      event: { type: 'realtime-model' },
+    });
+  });
 });

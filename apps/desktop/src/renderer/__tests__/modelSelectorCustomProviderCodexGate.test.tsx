@@ -469,3 +469,112 @@ describe.each([true, false])('SSH model picker hints (unified = %s)', (unifiedPa
     }
   });
 });
+
+describe('SSH non-Codex model selector isolation (#25472)', () => {
+  const codeagentProvider = {
+    id: 'codeagent',
+    name: 'Remote Codeagent',
+    source: 'user',
+    agents: ['claude-code'],
+    auth: { method: 'api-key' },
+    routing: { 'claude-code': {} },
+    connected: true,
+    models: {
+      'claude-code': [
+        {
+          id: 'codeagent/maas-qwen4-max-aliyun-codeagent',
+          name: 'Qwen4 Max',
+          contextWindow: 200000,
+          efforts: ['low', 'medium', 'high'],
+          defaultEffort: 'high',
+        },
+        {
+          id: 'codeagent/claude-sonnet-4-6',
+          name: 'Claude Sonnet 4.6',
+          contextWindow: 200000,
+          efforts: ['low', 'medium', 'high'],
+          defaultEffort: 'high',
+        },
+      ],
+    },
+  };
+
+  it.each([
+    [true, ['claude-code'] as const],
+    [false, undefined],
+  ] as const)(
+    'skips remote Codex refresh and hides its error banner when Codex is not selectable (unified=%s)',
+    async (unifiedPanel, unifiedAgents) => {
+      const refresh = vi.fn();
+      const onProviderChange = vi.fn(async () => true);
+      providersRef.providers = [codeagentProvider];
+      try {
+        renderSelector({
+          modelId: 'codeagent/maas-qwen4-max-aliyun-codeagent',
+          vendorKey: 'cc',
+          currentProviderId: 'codeagent',
+          unifiedPanel,
+          ...(unifiedAgents ? { unifiedAgents: [...unifiedAgents] } : {}),
+          sshCodex: { providers: [], status: 'error', refresh },
+          onProviderChange,
+          actualRoute: true,
+        });
+        await openDropdown();
+        const popover = screen.getByTestId('model-options-popover');
+        expect(refresh).not.toHaveBeenCalled();
+        expect(within(popover).queryByRole('alert')).toBeNull();
+        const option = within(popover).getAllByRole('option').find((row) =>
+          within(row).queryByText('Claude Sonnet 4.6'),
+        );
+        expect(option).toBeTruthy();
+        expect(option?.getAttribute('aria-disabled')).not.toBe('true');
+        await act(async () => {
+          fireEvent.click(option!);
+        });
+        expect(onProviderChange).toHaveBeenCalledWith(
+          'codeagent',
+          'codeagent/claude-sonnet-4-6',
+          'high',
+          ...(unifiedPanel ? [false] : []),
+        );
+      } finally {
+        cleanup();
+      }
+    },
+  );
+
+  it('keeps Codex failure alert non-blocking and commits Claude Code selection when Codex is also in the unified picker', async () => {
+    const refresh = vi.fn();
+    const onUnifiedSelect = vi.fn(async () => true);
+    providersRef.providers = [codeagentProvider];
+    try {
+      renderSelector({
+        modelId: 'codeagent/maas-qwen4-max-aliyun-codeagent',
+        vendorKey: 'cc',
+        currentProviderId: 'codeagent',
+        unifiedPanel: true,
+        unifiedAgents: ['claude-code', 'codex', 'pi'],
+        sshCodex: { providers: [], status: 'error', refresh },
+        onUnifiedSelect,
+      });
+      await openDropdown();
+      const popover = screen.getByTestId('model-options-popover');
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(within(popover).getByRole('alert')).toBeTruthy();
+      const option = within(popover).getAllByRole('option').find((row) =>
+        within(row).queryByText('Claude Sonnet 4.6'),
+      );
+      expect(option).toBeTruthy();
+      await act(async () => {
+        fireEvent.click(option!);
+      });
+      expect(onUnifiedSelect).toHaveBeenCalledWith(expect.objectContaining({
+        providerId: 'codeagent',
+        modelId: 'codeagent/claude-sonnet-4-6',
+        engine: 'cc',
+      }));
+    } finally {
+      cleanup();
+    }
+  });
+});

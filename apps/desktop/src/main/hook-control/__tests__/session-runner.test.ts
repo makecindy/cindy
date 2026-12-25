@@ -7759,6 +7759,14 @@ describe('official hook external-IM cindy-ui degradation', () => {
 });
 
 describe('on-demand official project runner', () => {
+  const group = {
+    source: { im: 'feishu' },
+    laneKind: 'group',
+    workspaceAlias: 'repo',
+    origin: { connectionId: 'feishu', connectionName: 'Feishu', externalKey: 'feishu:topic:cli_app:oc_chat:om_root:ou_user:g1' },
+  } as const;
+  const fullAccess = { workspace: 'repo', model: null, agentKind: null, effort: null, permissionMode: 'bypassPermissions' };
+
   function access() {
     return {
       root: 'D:/repo', scratch: async () => 'D:/dialogue/2026-01-01/sess-new',
@@ -7791,6 +7799,95 @@ describe('on-demand official project runner', () => {
       imProjectQuery: expect.objectContaining({ allowGroupHistory: false, imLazyWorktree: true }),
     }));
     expect(projectAccess.prepare).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('starts a group with explicit project full access in an isolated checkout (shared provider %s)', async shared => {
+    h.useActualDefaults = true;
+    h.getWorkspacePref.mockReturnValue(fullAccess);
+    if (shared) {
+      h.readRemoteRoute.mockResolvedValue({ model: catalogModel('test-model') });
+      h.getWorkspaceProviderSource.mockReturnValue('owner-provider');
+      h.agentDeviceId = 'provider-share:owner';
+    }
+    const projectAccess = access();
+    const checkout = 'D:/repo/.cindy-worktrees/feature';
+    fakeMaker.createSession.mockImplementationOnce(async () => ({ ...makeFakeSession('sess-new'), workDir: checkout }));
+    const result = await createMakerHookSessionRunner({ log }).run(baseReq({ ...group, workingDir: projectAccess.root, projectAccess }));
+    expect(result.status).toBe('ok');
+    expect(projectAccess.prepare).toHaveBeenCalledTimes(1);
+    expect(projectAccess.activated).toHaveBeenCalledWith(checkout);
+    const options = fakeMaker.createSession.mock.calls[0]?.[0];
+    expect(options).toMatchObject({ workingDir: checkout, permissionMode: 'bypassPermissions' });
+    expect(options).not.toHaveProperty('readOnlyTools');
+    expect(options).not.toHaveProperty('imProjectQuery');
+    if (shared) expect(options).toMatchObject({ agentDeviceId: 'provider-share:owner' });
+  });
+
+  it.each(['implicit', 'dispatch', 'auto', 'ask', 'direct'] as const)('keeps the read-only start for %s permissions or chat', async scenario => {
+    h.useActualDefaults = true;
+    h.isWorkspacePrefsMigrated.mockReturnValue(scenario !== 'dispatch');
+    if (scenario === 'direct') h.getWorkspacePref.mockReturnValue(fullAccess);
+    if (scenario === 'auto' || scenario === 'ask') h.getWorkspacePref.mockReturnValue({ ...fullAccess, permissionMode: scenario });
+    const projectAccess = access();
+    querySession(false);
+    const result = await createMakerHookSessionRunner({ log }).run(baseReq({
+      ...group, workingDir: projectAccess.root, projectAccess,
+      ...(scenario === 'dispatch' ? { permissionMode: 'bypassPermissions' } : {}),
+      ...(scenario === 'direct' ? { laneKind: 'dm' as const, origin: { ...group.origin, externalKey: 'feishu:dm:cli_app:ou_user:g1' } } : {}),
+    }));
+    expect(result.status).toBe('ok');
+    expect(projectAccess.prepare).not.toHaveBeenCalled();
+    expect(fakeMaker.createSession).toHaveBeenCalledWith(expect.objectContaining({ readOnlyTools: true }));
+  });
+
+  it('never launches a group in the shared root if the explicit checkout fails', async () => {
+    h.getWorkspacePref.mockReturnValue(fullAccess);
+    const projectAccess = access();
+    projectAccess.prepare.mockRejectedValueOnce(new Error('checkout failed'));
+    await expect(createMakerHookSessionRunner({ log }).run(baseReq({ ...group, workingDir: projectAccess.root, projectAccess })))
+      .rejects.toThrow('checkout failed');
+    expect(fakeMaker.createSession).not.toHaveBeenCalled();
+    expect(projectAccess.activated).not.toHaveBeenCalled();
+  });
+
+  it('discards the checkout if the project permission is withdrawn during preparation', async () => {
+    h.getWorkspacePref.mockReturnValue(fullAccess);
+    const projectAccess = access();
+    const cleanup = vi.fn(async () => {});
+    projectAccess.prepare.mockImplementationOnce(async () => {
+      h.getWorkspacePref.mockReturnValue({ ...fullAccess, permissionMode: 'auto' });
+      return { path: 'D:/repo/.cindy-worktrees/feature', cleanup };
+    });
+    await expect(createMakerHookSessionRunner({ log }).run(baseReq({ ...group, workingDir: projectAccess.root, projectAccess })))
+      .rejects.toThrow(imText('imBot.text.hook.dispatch.worktreeRetry'));
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect(projectAccess.activated).not.toHaveBeenCalled();
+    expect(fakeMaker.createSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['slack:T1:C1:1700000000.000100', true],
+    ['team-slack:G1:1.1', true],
+    ['T1:C1:1.1', true],
+    ['slack:dm:T1:U1:g0', false],
+    ['slack:T1:D1:1.1', false],
+    ['slack:unknown', false],
+  ] as const)('only prepares explicitly authorized Slack channel threads for %s', async (externalKey, checkout) => {
+    h.getWorkspacePref.mockReturnValue(fullAccess);
+    const projectAccess = access();
+    if (checkout) {
+      fakeMaker.createSession.mockImplementationOnce(async () => ({
+        ...makeFakeSession('sess-new'), workDir: 'D:/repo/.cindy-worktrees/feature',
+      }));
+    } else {
+      querySession(false);
+    }
+    const result = await createMakerHookSessionRunner({ log }).run(baseReq({
+      workingDir: projectAccess.root, projectAccess, workspaceAlias: 'repo',
+      source: { im: 'slack', teamId: 'T1' }, origin: { connectionId: 'slack', connectionName: 'Slack', externalKey },
+    }));
+    expect(result.status).toBe('ok');
+    expect(projectAccess.prepare).toHaveBeenCalledTimes(checkout ? 1 : 0);
   });
 
   it('lets a read-only project task open the files and images sent with the message', async () => {
@@ -7899,15 +7996,56 @@ describe('on-demand official project runner', () => {
     }));
   });
 
-  async function persistedQuery() {
+  async function persistedQuery(permissionMode?: 'ask' | 'bypassPermissions') {
     const { getSessionRowSnapshot } = await import('../../localDb/sessionDispatchSnapshot.js');
     const workDir = 'D:/dialogue/2026-01-01/sess-new';
-    vi.mocked(getSessionRowSnapshot).mockResolvedValueOnce({
+    const row = {
       status: 'active', workingDir: workDir, workspaceKind: 'project', projectDir: 'D:/repo',
-      title: null, userSendAt: null, providerId: null,
-    });
-    fakeMaker.getSessionMeta.mockResolvedValueOnce({ ...await fakeMaker.getSessionMeta(), workDir });
+      title: null, userSendAt: null, providerId: null, permissionMode,
+    };
+    vi.mocked(getSessionRowSnapshot).mockResolvedValueOnce(row);
+    fakeMaker.getSessionMeta.mockResolvedValueOnce({ ...await fakeMaker.getSessionMeta(), workDir, permissionMode });
+    return row;
   }
+
+  it('keeps a more restrictive task read only despite full project access', async () => {
+    h.getWorkspacePref.mockReturnValue(fullAccess);
+    const projectAccess = access();
+    await persistedQuery('ask');
+    querySession(false);
+    const result = await createMakerHookSessionRunner({ log }).run(baseReq({ ...group, isNew: false, workingDir: projectAccess.root, projectAccess }));
+    expect(result.status).toBe('ok');
+    expect(projectAccess.prepare).not.toHaveBeenCalled();
+    expect(fakeMaker.createSession).toHaveBeenCalledWith(expect.objectContaining({ readOnlyTools: true, permissionMode: 'ask' }));
+  });
+
+  it.each([false, true])('rechecks an existing group task before binding its checkout (downgraded %s)', async downgraded => {
+    const { getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
+    const projectAccess = access();
+    const previous = dbAccount.current;
+    const set = vi.fn(() => ({ where: () => ({ run: async () => ({ changes: 1 }) }) }));
+    dbAccount.current = { client: { drizzle: { update: () => ({ set }) } } };
+    try {
+      h.getWorkspacePref.mockReturnValue(fullAccess);
+      const row = await persistedQuery('bypassPermissions');
+      vi.mocked(getSessionRowSnapshotStrict).mockResolvedValueOnce({ ...row, permissionMode: downgraded ? 'ask' : 'bypassPermissions' });
+      const checkout = 'D:/repo/.cindy-worktrees/feature';
+      if (!downgraded) fakeMaker.createSession.mockImplementationOnce(async () => ({ ...makeFakeSession('sess-new'), workDir: checkout }));
+      const run = createMakerHookSessionRunner({ log }).run(baseReq({ ...group, isNew: false, workingDir: projectAccess.root, projectAccess }));
+      if (downgraded) {
+        await expect(run).rejects.toThrow(imText('imBot.text.hook.dispatch.worktreeRetry'));
+        expect(set).not.toHaveBeenCalled();
+        expect(fakeMaker.createSession).not.toHaveBeenCalled();
+      } else {
+        await expect(run).resolves.toMatchObject({ status: 'ok' });
+        expect(set).toHaveBeenCalledWith(expect.objectContaining({ sdkSessionId: null, workingDir: checkout, worktreePath: checkout }));
+        expect(fakeMaker.createSession).toHaveBeenCalledWith(expect.objectContaining({ id: 'sess-new', workingDir: checkout, resumeSessionId: undefined }));
+      }
+      expect(projectAccess.prepare).toHaveBeenCalledTimes(1);
+    } finally {
+      dbAccount.current = previous;
+    }
+  });
 
   it('relaunches after a typed checkout request without replaying user history or acknowledging twice', async () => {
     const projectAccess = access();
