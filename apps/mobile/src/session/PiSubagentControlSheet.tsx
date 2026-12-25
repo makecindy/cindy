@@ -352,6 +352,8 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
   }, [visible, foreground, target.provider, target.deviceId, target.sessionId, target.runIdOrAlias, accountGeneration, read]);
 
   const child = run ? currentChild(run, selectedChildId) : undefined;
+  const recordedModel = run?.provider === 'pi' ? child?.model : undefined;
+  const childModel = typeof recordedModel === 'string' ? recordedModel.trim() : '';
   const actions = run?.provider === 'pi' ? piSubagentAvailableActions(run, child, parentIsPi) : null;
   const draftKey = child?.id ?? 'all';
   const draft = drafts[draftKey] ?? '';
@@ -424,6 +426,9 @@ export function PiSubagentControlSheet({ target, visible, parentIsPi, onClose, o
             onPress={() => setSelectedChildId(option.id)} testID="piSubagent.child" />)}
         </View> : null}
         {child ? <Text style={styles.note}>{t(child.status === 'unknown' ? 'settings.updateInfo.unknown' : `message.piSubagentControl.status.${child.status}`)}</Text> : null}
+        <Text selectable style={styles.note} testID="piSubagent.model">
+          {`${t('message.systemCard.modelLabel')}: ${childModel || t('message.usageCost.unknownModel')}`}
+        </Text>
         <SubagentConversation entries={visibleEntries} assignment={child?.task || run.description} result={result ?? undefined} renderMessage={renderMessage} />
         {hasMore ? <MainWindowActionButton action={{ label: t('devices.glance.showMore'), onPress: () => void read(true) }} /> : null}
         {actions?.followUp || actions?.resume ? <>
