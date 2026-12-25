@@ -1721,7 +1721,7 @@
     "INVALID_PARAMS": "Some input isn’t valid. Check it and try again.",
     "PRECONDITION_FAILED": "This action isn’t available in the current state.",
     "PROVIDER_GROUP_CHANGED": "The computer group changed elsewhere, so this action was not applied. Review the latest settings and try again.",
-    "MODEL_CONTEXT_USAGE_UNKNOWN": "Model not switched: Cindy can’t verify how much context this session uses. Keep the current model or start a new session.",
+    "MODEL_CONTEXT_USAGE_UNKNOWN": "Model not switched. Cindy can’t verify how much context this session uses, so it can’t tell whether the target model can fit it. Keep the current model or start a new session.",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "Model not switched: Cindy can’t verify the current model’s context window. Check the window setting for a custom model. If it can’t be changed, keep the current model or start a new session.",
     "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Model not switched: Cindy can’t verify the target model’s context window. For a custom model, on the computer where its connection is configured, go to Settings → Providers, select its connection, open the model’s “Advanced settings”, and set “Context limit” to the model’s actual window. Then select the model again. If it can’t be changed, choose another model or start a new session.",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "Model not switched: this remote session can’t safely prepare its context for the smaller window. Keep the current model, or choose the target model in a new session.",
@@ -2797,7 +2797,18 @@
         "importWriteError": "Could not save the theme. Check disk space and permissions.",
         "importInternalError": "The file could not be read or processed. Try selecting it again.",
         "openDirFailed": "Failed to open folder: {{error}}",
-        "refreshed": "Local themes refreshed"
+        "refreshed": "Local themes refreshed",
+        "installed": "Imported themes",
+        "installedNote": "Remove themes one at a time. Other themes in the same package stay available; package files are deleted only after the last theme from that package is removed.",
+        "remove": "Remove {{name}} ({{type}})",
+        "removeConfirm": "Remove {{name}} ({{type}})?",
+        "removeDetail": "Only this theme is removed. Other themes in the same package stay available; the package files are deleted when no themes from it remain.",
+        "removeConfirmAction": "Remove theme",
+        "removeSuccess": "Removed {{name}} ({{type}})",
+        "removeFailed": "Could not remove {{name}} ({{type}}). Check permissions for the themes folder and try again.",
+        "removeNotFound": "{{name}} ({{type}}) is no longer installed. The list has been refreshed.",
+        "removeBusy": "Another theme change is in progress. Try again in a moment.",
+        "removeInvalid": "This theme cannot be removed from here."
       },
       "font": {
         "reset": "Reset to default",
@@ -6581,6 +6592,27 @@
           "idle": "Nothing needed tidying",
           "skipped": "No eligible buddies to tidy",
           "failed": "Memory tidying failed"
+        },
+        "history": {
+          "title": "Recent runs",
+          "empty": "No runs yet",
+          "period": "Started {{start}}, ended {{end}}",
+          "triggers": {
+            "manual": "Manual",
+            "scheduled": "Scheduled"
+          },
+          "outcomes": {
+            "idle": "Nothing to change",
+            "updated": "Updated",
+            "error": "Failed"
+          },
+          "reasons": {
+            "usageLimited": "The model’s usage limit was reached. Try again later or choose another model.",
+            "timeout": "The run took too long and was stopped. Try again later.",
+            "notReady": "Cindy wasn’t ready to run. Try again in a moment.",
+            "noModel": "No model was available. Check your model settings, then try again.",
+            "failed": "Tidying didn’t finish. Try again later."
+          }
         }
       }
     },
@@ -15112,6 +15144,13 @@
         "lockTopic": "Lock topic",
         "unlockTopic": "Unlock topic",
         "lockTopicFailed": "Could not update topic lock status.",
+        "topicMoreActions": "Topic actions",
+        "renameTopic": "Rename topic",
+        "renameTopicTitle": "Rename topic",
+        "renameTopicHint": "Only updates the topic display name. Messages, replies, and history stay intact.",
+        "renameTopicPlaceholder": "Enter topic name",
+        "renameTopicEmpty": "Topic name cannot be empty.",
+        "renameTopicFailed": "Could not rename topic.",
         "chatModeSwitchedToTopic": "Topic mode starts here",
         "chatModeSwitchedToStandard": "Standard chat resumes here",
         "chatModeSwitchedToTopicBy": "{{name}} turned on topic mode · new messages appear as topics",
@@ -15257,7 +15296,9 @@
         "messageDeleteForbidden": "You cannot delete this message.",
         "slowmodeLimited": "Slowmode is active. Wait for the cooldown before sending again.",
         "topicLocked": "This topic is locked and no longer accepts replies.",
-        "topicLockForbidden": "Only the group owner or admins can lock or unlock topics."
+        "topicLockForbidden": "Only the group owner or admins can lock or unlock topics.",
+        "topicRenameForbidden": "Only the topic creator, group owner, or admins can rename this topic.",
+        "topicTitleRequired": "Topic name cannot be empty."
       },
       "organizer": "Organizer",
       "plan": {
@@ -15634,7 +15675,7 @@
           "manageHintOwner": "Replies, organizer, work splits, archive and dissolve",
           "manageHintAdmin": "Replies, organizer, work splits and archive",
           "manageCaption": "Only the owner and admins can see this page.",
-          "hideHint": "Stay in the group, just hide it from your list",
+          "hideHint": "Stay in the group, but remove it from your list on all devices",
           "leaveRowHint": "Your buddies leave with you",
           "leaveRowHintAlone": "You'll stop getting messages and lose access to the history",
           "leaveBlocked": "Transfer ownership before you leave",
@@ -19841,6 +19882,8 @@
       "failed": "Couldn't generate the image — try again"
     },
     "errorBanner": {
+      "currentModelLabel": "Current model: {{model}}",
+      "targetModelLabel": "Target model: {{model}}",
       "companionModelRequired": "Choose an available model for this conversation, or set up your buddy’s model in Settings → Model providers → Smart routing on its main computer, then retry the original message.",
       "companionDefaultModelHint": "{{message}} If you just changed the default model for your buddies, you can change it back in Providers → Smart routing. If switching still fails, open buddy settings and choose “Restart buddy” to rebuild the context (conversation history and pending messages are kept, and the failed pending model choice is cleared), then choose an available model or one with a smaller context window and send again.",
       "companionRequestTooLarge": "This buddy conversation exceeded the local proxy request size limit. Compact or rebuild this conversation to keep text progress and queued messages, then continue.",

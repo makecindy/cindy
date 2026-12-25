@@ -1721,7 +1721,7 @@
     "INVALID_PARAMS": "Ada masukan yang tidak valid. Periksa lalu coba lagi.",
     "PRECONDITION_FAILED": "Tindakan ini tidak bisa dijalankan dalam kondisi saat ini. Coba lagi nanti.",
     "PROVIDER_GROUP_CHANGED": "Grup penyedia diubah di tempat lain, jadi tindakan ini tidak dijalankan. Tinjau pengaturan terbaru lalu ulangi.",
-    "MODEL_CONTEXT_USAGE_UNKNOWN": "Model tidak diganti: Cindy tidak bisa memastikan pemakaian konteks tugas ini. Pertahankan model saat ini, atau buat tugas baru lalu pilih modelnya.",
+    "MODEL_CONTEXT_USAGE_UNKNOWN": "Model tidak diganti. Cindy tidak bisa mengukur pemakaian konteks sehingga tidak dapat memastikan apakah model tujuan bisa menampungnya. Pertahankan model saat ini atau buat tugas baru.",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "Model tidak diganti: Cindy tidak bisa memastikan jendela konteks model saat ini. Periksa pengaturan jendela untuk model kustom. Jika tidak bisa diubah, pertahankan model saat ini atau buat tugas baru.",
     "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Model tidak diganti: Cindy tidak bisa memastikan jendela konteks model tujuan. Untuk model kustom, di komputer tempat koneksinya dikonfigurasi, buka “Pengaturan → Penyedia model”, pilih koneksinya, buka “Pengaturan lanjutan” model tersebut, lalu isi “Batas konteks” dengan ukuran jendela sebenarnya. Setelah itu, pilih kembali modelnya. Jika tidak bisa diubah, pilih model lain atau buat tugas baru.",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "Model tidak diganti: tugas jarak jauh ini tidak bisa menyiapkan konteks dengan aman untuk jendela yang lebih kecil. Pertahankan model saat ini, atau pilih model tujuan di tugas baru.",
@@ -2794,7 +2794,18 @@
         "importWriteError": "Tidak dapat menyimpan tema. Periksa ruang disk dan izin.",
         "importInternalError": "Berkas tidak dapat dibaca atau diproses. Coba pilih lagi.",
         "openDirFailed": "Gagal membuka direktori: {{error}}",
-        "refreshed": "Tema lokal sudah disegarkan"
+        "refreshed": "Tema lokal sudah disegarkan",
+        "installed": "Tema yang diimpor",
+        "installedNote": "Hapus tema satu per satu. Tema lain dalam paket yang sama tetap tersedia; berkas paket baru dihapus setelah tema terakhir dari paket tersebut dihapus.",
+        "remove": "Hapus {{name}} ({{type}})",
+        "removeConfirm": "Hapus {{name}} ({{type}})?",
+        "removeDetail": "Hanya tema ini yang dihapus. Tema lain dalam paket yang sama tetap tersedia; berkas paket dihapus saat tidak ada lagi tema darinya yang tersisa.",
+        "removeConfirmAction": "Hapus tema",
+        "removeSuccess": "{{name}} ({{type}}) dihapus",
+        "removeFailed": "Tidak dapat menghapus {{name}} ({{type}}). Periksa izin folder tema lalu coba lagi.",
+        "removeNotFound": "{{name}} ({{type}}) sudah tidak terpasang. Daftar telah diperbarui.",
+        "removeBusy": "Perubahan tema lain sedang berlangsung. Coba lagi sebentar lagi.",
+        "removeInvalid": "Tema ini tidak dapat dihapus dari sini."
       },
       "font": {
         "reset": "Pulihkan default",
@@ -6567,6 +6578,27 @@
           "idle": "Tidak ada yang perlu dirapikan",
           "skipped": "Tidak ada rekan yang memenuhi syarat untuk dirapikan",
           "failed": "Perapian memori gagal"
+        },
+        "history": {
+          "title": "Riwayat perapian terbaru",
+          "empty": "Belum ada riwayat",
+          "period": "Mulai {{start}}, selesai {{end}}",
+          "triggers": {
+            "manual": "Manual",
+            "scheduled": "Terjadwal"
+          },
+          "outcomes": {
+            "idle": "Tidak perlu perubahan",
+            "updated": "Diperbarui",
+            "error": "Gagal"
+          },
+          "reasons": {
+            "usageLimited": "Batas penggunaan model telah tercapai. Coba lagi nanti atau pilih model lain.",
+            "timeout": "Perapian terlalu lama dan dihentikan. Coba lagi nanti.",
+            "notReady": "Cindy belum siap. Coba lagi sebentar lagi.",
+            "noModel": "Tidak ada model yang tersedia. Periksa pengaturan model, lalu coba lagi.",
+            "failed": "Perapian tidak selesai. Coba lagi nanti."
+          }
         }
       }
     },
@@ -15095,6 +15127,13 @@
         "lockTopic": "Kunci topik",
         "unlockTopic": "Buka kunci topik",
         "lockTopicFailed": "Gagal memperbarui status kunci topik.",
+        "topicMoreActions": "Tindakan topik",
+        "renameTopic": "Ganti nama topik",
+        "renameTopicTitle": "Ganti nama topik",
+        "renameTopicHint": "Hanya memperbarui nama tampilan topik. Pesan, balasan, dan riwayat tetap utuh.",
+        "renameTopicPlaceholder": "Masukkan nama topik",
+        "renameTopicEmpty": "Nama topik tidak boleh kosong.",
+        "renameTopicFailed": "Tidak dapat mengganti nama topik.",
         "chatModeSwitchedToTopic": "Mode topik dimulai di sini",
         "chatModeSwitchedToStandard": "Obrolan standar dilanjutkan di sini",
         "chatModeSwitchedToTopicBy": "{{name}} mengaktifkan mode topik · pesan baru tampil sebagai topik",
@@ -15240,7 +15279,9 @@
         "messageDeleteForbidden": "Anda tidak memiliki izin untuk menghapus pesan ini.",
         "slowmodeLimited": "Mode lambat aktif. Tunggu jeda selesai sebelum mengirim lagi.",
         "topicLocked": "Topik ini dikunci dan tidak menerima balasan baru.",
-        "topicLockForbidden": "Hanya pemilik grup atau admin yang dapat mengunci atau membuka topik."
+        "topicLockForbidden": "Hanya pemilik grup atau admin yang dapat mengunci atau membuka topik.",
+        "topicRenameForbidden": "Hanya pembuat topik, pemilik grup, atau admin yang dapat mengganti nama topik ini.",
+        "topicTitleRequired": "Nama topik tidak boleh kosong."
       },
       "organizer": "Koordinator",
       "plan": {
@@ -15614,7 +15655,7 @@
           "manageHintOwner": "Cara membalas, koordinator, pembagian kerja, arsip, dan pembubaran",
           "manageHintAdmin": "Cara membalas, koordinator, pembagian kerja, dan arsip",
           "manageCaption": "Halaman ini hanya bisa dilihat pemilik grup dan admin.",
-          "hideHint": "Tetap di grup, hanya disembunyikan dari daftarmu",
+          "hideHint": "Tetap di grup, tetapi hapus dari daftarmu di semua perangkat",
           "leaveRowHint": "Rekan-mu ikut keluar bersamamu",
           "leaveRowHintAlone": "Setelah keluar, kamu tidak lagi menerima pesan baru dan tidak bisa melihat riwayat grup",
           "leaveBlocked": "Alihkan dulu kepemilikan grup ke orang lain sebelum keluar",
@@ -19820,6 +19861,8 @@
       "failed": "Gagal membuat gambar, coba lagi"
     },
     "errorBanner": {
+      "currentModelLabel": "Model saat ini: {{model}}",
+      "targetModelLabel": "Model tujuan: {{model}}",
       "companionModelRequired": "Pilih model yang tersedia untuk obrolan ini, atau atur model rekan di Pengaturan → Penyedia model → Perutean cerdas pada komputer utamanya, lalu coba lagi pesan awal.",
       "companionDefaultModelHint": "{{message}} Jika Anda baru saja mengubah model default untuk rekan, Anda bisa mengembalikannya di Penyedia model → Grup model. Jika penggantian masih gagal, buka pengaturan rekan dan pilih “Mulai ulang Rekan” untuk membangun ulang konteks (riwayat obrolan dan pesan tertunda tetap disimpan, sedangkan pilihan model tertunda yang gagal akan dihapus); setelah itu pilih model yang tersedia atau dengan jendela konteks lebih kecil lalu kirim lagi.",
       "companionRequestTooLarge": "Percakapan rekan ini melebihi batas ukuran permintaan Proxy lokal. Kompres atau bangun ulang percakapan untuk mempertahankan progres teks dan antrean pesan.",
