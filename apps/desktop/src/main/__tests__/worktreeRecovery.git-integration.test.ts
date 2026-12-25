@@ -93,7 +93,7 @@ const exec = promisify(execFile);
 describe('worktree recovery with real Git', () => {
   let repo: string;
   const git = async (cwd: string, ...args: string[]) => (await exec('git', args, {
-    cwd, windowsHide: true, env: { ...process.env, GIT_CONFIG_GLOBAL: path.join(state.root, 'git-global'), GIT_CONFIG_NOSYSTEM: '1' },
+    cwd, windowsHide: true, env: { ...process.env, GIT_EDITOR: 'true', GIT_CONFIG_GLOBAL: path.join(state.root, 'git-global'), GIT_CONFIG_NOSYSTEM: '1' },
   })).stdout.trim();
   beforeAll(async () => {
     state.root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-recovery-git-')));

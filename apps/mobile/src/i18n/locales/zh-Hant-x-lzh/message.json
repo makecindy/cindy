@@ -235,6 +235,7 @@
     "statusCompleted": "已畢",
     "statusFailed": "未成",
     "statusStopped": "已止",
+    "statusBackgroundTaskFailed": "後臺差事未成",
     "toolUseCount": "{{n}} 次喚工具",
     "subagentTaskTitle": "Subagent 差事",
     "subagentRequestedCount_one": "所請 {{count}} 事",
@@ -751,6 +752,8 @@
     "redo": "復為",
     "wrap": "折行",
     "lineNumbers": "行號",
+    "copyCurrentPage": "錄此頁",
+    "copyCurrentPageDone": "已錄此頁（第 {{page}} / {{count}} 頁）",
     "rendered": "觀文"
   },
   "modelMismatch": {

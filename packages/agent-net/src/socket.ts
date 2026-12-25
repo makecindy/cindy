@@ -140,16 +140,17 @@ export class AgentNetSocket extends PortableSocket {
   }
 }
 
-async function interfaceAddresses(): Promise<string[]> {
-  const found: string[] = [];
-  for (const entries of Object.values(os.networkInterfaces())) {
+async function interfaceAddresses() {
+  const found: { address: string; interfaceName: string }[] = [];
+  for (const [interfaceName, entries] of Object.entries(os.networkInterfaces())) {
     for (const entry of entries ?? []) {
       if (entry.internal) continue;
-      if (entry.family === 'IPv4') found.push(entry.address);
-      else if (entry.family === 'IPv6' && isUsableIpv6Candidate(entry.address)) found.push(entry.address);
+      if (entry.family === 'IPv4' || (entry.family === 'IPv6' && isUsableIpv6Candidate(entry.address))) {
+        found.push({ address: entry.address, interfaceName });
+      }
     }
   }
-  return [...new Set(found)];
+  return found;
 }
 async function resolveUdpServer(server: string): Promise<string> {
   const [host, port] = splitHostPort(server);

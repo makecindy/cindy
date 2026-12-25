@@ -10,6 +10,7 @@ import { isPluginEngineProviderIdShape } from '../../../shared/subscriptionAccou
 import { createBotLanePermissionTransactions } from '../worker/opHandlers/botLanePermissionTx.js';
 import { createBotProfileTransactions } from '../worker/opHandlers/botCreateProfileTx.js';
 import { applyManualAcpRebuild, pendingAcpRebuild } from '../manualAcpRebuild.js';
+import { applyRestoredModelRoute } from '../restoreModelRouteCore.js';
 import { assertMemberFence, memberFenceVersion } from '../../device-link/memberWriteFence.js';
 import { updateOrcaIdentity, markOrcaMemberRole, promoteOrcaSideChatLead } from '../worker/opHandlers/orcaMemberTx.js';
 import { runReviewStartTransaction } from '../worker/opHandlers/reviewStartReceiptTx.js';
@@ -89,6 +90,7 @@ const { botsCreateProfile } = createBotProfileTransactions({
 });
 const pendingAcpRebuild = ${pendingAcpRebuild.toString()};
 const applyManualAcpRebuild = ${applyManualAcpRebuild.toString()};
+const applyRestoredModelRoute = ${applyRestoredModelRoute.toString()};
 const updateOrcaIdentity = ${updateOrcaIdentity.toString()};
 const markOrcaMemberRole = ${markOrcaMemberRole.toString()};
 const promoteOrcaSideChatLead = ${promoteOrcaSideChatLead.toString()};
@@ -686,6 +688,8 @@ function dispatchTransaction(readyDb, payload, admitted) {
       return compactSessionToolResults(readyDb, request.args);
     case 'session.agentSwitchFallback':
       return sessionAgentSwitchFallback(readyDb, request.args);
+    case 'session.agentSwitchWithBoundary':
+      return sessionAgentSwitchWithBoundary(readyDb, request.args);
     case 'context.rebuild':
       return contextRebuild(readyDb, request.args);
     case 'pluginTasks.createPage':
@@ -954,6 +958,33 @@ function sessionAgentSwitchFallback(readyDb, args) {
 }
 
 // ⚠️ 与 worker/opHandlers/tx.ts 的同名事务保持一致。
+function sessionAgentSwitchWithBoundary(readyDb, args) {
+  const payload = asRecord(args, 'session.agentSwitchWithBoundary args');
+  const sessionId = expectString(payload.sessionId, 'sessionId');
+  const row = asRecord(payload.row, 'row');
+  const rowSql = expectString(row.sql, 'row.sql');
+  if (!Array.isArray(row.params)) throw Object.assign(new Error('row.params must be an array'), { code: 'INVALID_PARAMS' });
+  const rowParams = row.params;
+  if (!/^update "sessions" set /.test(rowSql) || !rowSql.endsWith(' where "sessions"."id" = ?') || rowParams[rowParams.length - 1] !== sessionId) {
+    throw Object.assign(new Error('Agent switch row must update only its own session'), { code: 'INVALID_PARAMS' });
+  }
+  const boundary = asRecord(payload.boundary, 'boundary');
+  const boundaryId = expectString(boundary.id, 'boundary.id');
+  const boundaryClientId = expectString(boundary.clientId, 'boundary.clientId');
+  const boundaryContent = expectString(boundary.content, 'boundary.content');
+  const boundaryCreatedAt = expectNumber(boundary.createdAt, 'boundary.createdAt');
+  return readyDb.transaction(() => {
+    if (readyDb.prepare(rowSql).run(...rowParams).changes !== 1) {
+      throw Object.assign(new Error('Session 不存在: ' + sessionId), { code: 'NOT_FOUND' });
+    }
+    readyDb.prepare(
+      "INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, agent_kind, created_at) VALUES (?, ?, ?, 'agent_switch', ?, NULL, NULL, NULL, ?)",
+    ).run(boundaryId, boundaryClientId, sessionId, boundaryContent, boundaryCreatedAt);
+    readyDb.prepare('UPDATE sessions SET list_message_count = list_message_count + 1 WHERE id = ?').run(sessionId);
+  })();
+}
+
+// ⚠️ 与 worker/opHandlers/tx.ts 的同名事务保持一致。
 function contextRebuild(readyDb, args) {
   const payload = asRecord(args, 'context.rebuild args');
   const sessionId = expectString(payload.sessionId, 'sessionId');
@@ -973,6 +1004,9 @@ function contextRebuild(readyDb, args) {
       const outcome = applyManualAcpRebuild(readyDb, sessionId, condition.sdkSessionId, expectedClearedAt, Math.max(markerCreatedAt, updatedAt));
       if (outcome.reused) return outcome;
       timestamp = outcome.updatedAt;
+    } else if (payload.restoredModelRoute !== undefined) {
+      timestamp = applyRestoredModelRoute(readyDb, sessionId, asRecord(payload.restoredModelRoute, 'restoredModelRoute'),
+        expectString(payload.expectedSdkSessionId, 'expectedSdkSessionId'), expectedClearedAt, Math.max(markerCreatedAt, updatedAt));
     } else {
       const replacement = payload.replacementRoute === undefined
         ? null : asRecord(payload.replacementRoute, 'replacementRoute');
@@ -1000,9 +1034,9 @@ function contextRebuild(readyDb, args) {
     readyDb.prepare(
       "INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at) VALUES (?, ?, ?, 'context_rebuild', ?, ?, ?)",
     ).run(markerId, markerClientId, sessionId, markerContent, timestamp, timestamp);
-    if (payload.manualAcp !== undefined) return { updatedAt: timestamp };
+    if (payload.manualAcp !== undefined || payload.restoredModelRoute !== undefined) return { updatedAt: timestamp };
   });
-  return payload.manualAcp !== undefined ? commit.immediate() : commit();
+  return payload.manualAcp !== undefined || payload.restoredModelRoute !== undefined ? commit.immediate() : commit();
 }
 
 // ⚠️ 与 worker/opHandlers/tx.ts 的同名事务保持一致。
@@ -1274,6 +1308,7 @@ function messageDelete(readyDb, args) {
       }
       return target;
     });
+    const effectiveWindow = scoped ? proof?.roundWindow ?? null : subagentTurnWindow;
     const evidence = proof?.evidence ?? planMessageDelete(readyDb, sessionId, clientIds, hashTool, UI_ACTION_TRIGGER_PREFIX);
 
     for (const target of targets) {
@@ -1314,14 +1349,14 @@ function messageDelete(readyDb, args) {
         const linkedRows = selectLinkedSubagents.all(sessionId, toolUseId);
         for (const row of linkedRows) subagentRunIds.add(row.id);
       }
-      if (subagentTurnWindow) {
-        const parentlessRows = subagentTurnWindow.startedAtExclusive === undefined
+      if (effectiveWindow) {
+        const parentlessRows = effectiveWindow.startedAtExclusive === undefined
           ? readyDb.prepare(
               'SELECT id FROM subagent_runs WHERE session_id = ? AND parent_tool_use_id IS NULL AND rewind_at IS NULL AND deleted_at IS NULL AND started_at >= ?',
-            ).all(sessionId, subagentTurnWindow.startedAtInclusive)
+            ).all(sessionId, effectiveWindow.startedAtInclusive)
           : readyDb.prepare(
               'SELECT id FROM subagent_runs WHERE session_id = ? AND parent_tool_use_id IS NULL AND rewind_at IS NULL AND deleted_at IS NULL AND started_at >= ? AND started_at < ?',
-            ).all(sessionId, subagentTurnWindow.startedAtInclusive, subagentTurnWindow.startedAtExclusive);
+            ).all(sessionId, effectiveWindow.startedAtInclusive, effectiveWindow.startedAtExclusive);
         for (const row of parentlessRows) subagentRunIds.add(row.id);
       }
       const deleteTranscript = readyDb.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'subagent_transcript_entries'").get()
