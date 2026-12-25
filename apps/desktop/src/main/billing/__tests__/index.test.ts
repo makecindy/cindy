@@ -1074,6 +1074,40 @@ describe('gift card purchase IPC', () => {
       }),
     );
 
+    const overseasRequest = {
+      ...companyRequest,
+      extra: { companyAddress: ' 1 Test\nStreet\tSuite 2 ' },
+    };
+    const overseasInvoice = { ...companyInvoice, currency: 'usd' };
+    for (const overseasTaxId of [undefined, ' ab-123\t/\nUS ']) {
+      fetch.mockResolvedValueOnce({ invoice: overseasInvoice });
+      await expect(create(event, { ...overseasRequest, taxId: overseasTaxId }))
+        .resolves.toEqual({ ok: true, invoice: overseasInvoice });
+      expect(fetch).toHaveBeenLastCalledWith(
+        '/api/billing/tax-invoices',
+        expect.objectContaining({
+          body: {
+            ...companyRequest,
+            extra: { companyAddress: '1 Test Street Suite 2' },
+            ...(overseasTaxId ? { taxId: 'ab-123 / US' } : {}),
+          },
+        }),
+      );
+    }
+
+    for (const invalid of [
+      { ...overseasRequest, extra: { companyAddress: ' \n\t\x7f ' } },
+      { ...overseasRequest, extra: { companyAddress: 'a'.repeat(1001) } },
+      { ...overseasRequest, taxId: 'a'.repeat(65) },
+    ]) {
+      await expect(create(event, invalid)).resolves.toEqual({ ok: false, reason: 'INVALID_PARAMS' });
+    }
+    await expect(create(event, {
+      ...overseasRequest,
+      extra: { ...overseasRequest.extra, unknown: 'rejected' },
+    })).rejects.toThrow();
+    expect(fetch).toHaveBeenCalledTimes(4);
+
     fetch.mockRejectedValueOnce(new ServerApiError('NOT_FOUND', 404, 'not found'));
     await expect(create(event, companyWithTaxId)).resolves.toEqual({ ok: false, reason: 'UNSUPPORTED' });
 

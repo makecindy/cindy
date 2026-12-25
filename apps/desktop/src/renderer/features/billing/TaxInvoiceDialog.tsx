@@ -1,10 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { Copy, Mail } from 'lucide-react';
-import { Trans, useTranslation } from 'react-i18next';
+import { Copy } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 
 import { Button } from '@/components/ui/button';
-import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
 import { SegmentedControl } from '@/components/ui/segmented-control';
@@ -12,7 +11,10 @@ import { Tip } from '@/components/ui/tooltip';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import {
-  BILLING_SUPPORT_EMAIL,
+  BILLING_CNY_TAX_ID_PATTERN,
+  BILLING_MAX_INVOICE_COMPANY_ADDRESS_LENGTH,
+  BILLING_MAX_INVOICE_TAX_ID_LENGTH,
+  cleanBillingInvoiceField,
   type BillingPaymentHistoryRecord,
   type BillingTaxInvoice,
   type BillingTaxInvoiceStatus,
@@ -21,9 +23,7 @@ import {
 import { billingApi } from './api';
 import { formatBillingAmount as formatMoney } from './money';
 import { isSupportedBillingProvider } from './purchaseSupport';
-import { useBillingRequestEmail } from './useBillingRequestEmail';
 
-const GMAIL_COMPOSE_URL = 'https://mail.google.com/mail/?view=cm&fs=1';
 const SINGLE_EMAIL_PATTERN = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/;
 
 const ACTIVE_TAX_INVOICE_STATUSES = new Set<BillingTaxInvoiceStatus>([
@@ -168,11 +168,9 @@ function TaxInvoiceRequestForm({
   onFallbackToMail: (order: BillingPaymentHistoryRecord) => void;
 }) {
   const { t, i18n } = useTranslation();
-  const { confirm } = useConfirmDialog();
   const locale = i18n.resolvedLanguage ?? i18n.language;
   const titleInputRef = useRef<HTMLInputElement>(null);
   const emailInputRef = useRef<HTMLInputElement>(null);
-  const { send, sending } = useBillingRequestEmail();
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -184,10 +182,12 @@ function TaxInvoiceRequestForm({
 
   const [titleType, setTitleType] = useState<BillingTaxInvoiceTitleType>('personal');
   const isCompany = titleType === 'company';
-  const useCompanyMail = isCompany && order.sourceType !== 'CREDIT_TOPUP';
+  const isDomestic = order.currency?.toUpperCase() === 'CNY';
+  const needsCompanyAddress = isCompany && !isDomestic;
   const [personalTitle, setPersonalTitle] = useState('');
   const [companyTitle, setCompanyTitle] = useState('');
   const [taxId, setTaxId] = useState('');
+  const [companyAddress, setCompanyAddress] = useState('');
   const [taxIdError, setTaxIdError] = useState<string | undefined>();
   const taxIdInputRef = useRef<HTMLInputElement>(null);
   const title = isCompany ? companyTitle : personalTitle;
@@ -195,11 +195,9 @@ function TaxInvoiceRequestForm({
   const [deliveryEmail, setDeliveryEmail] = useState(() => defaultEmail.trim());
   const [contactName, setContactName] = useState('');
   const [contactPhone, setContactPhone] = useState('');
-  const [titleError, setTitleError] = useState<string | undefined>();
   const [emailError, setEmailError] = useState<string | undefined>();
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const busy = submitting || sending;
 
   const amount = order.amount == null
     ? t('billing.orders.history.unknownAmount')
@@ -207,7 +205,6 @@ function TaxInvoiceRequestForm({
   const paymentMethod = isSupportedBillingProvider(order.provider ?? undefined)
     ? t(`billing.providers.${order.provider}`)
     : t('billing.orders.invoice.notAvailable');
-  const providerTransactionId = order.providerTransactionId ?? t('billing.orders.invoice.notAvailable');
 
   const reportSubmitError = (message: string, refreshOrder = false) => {
     if (!mountedRef.current) return;
@@ -216,21 +213,21 @@ function TaxInvoiceRequestForm({
     if (refreshOrder) onRefresh();
   };
 
+  const cleanedTaxId = cleanBillingInvoiceField(taxId);
+  const cleanedCompanyAddress = cleanBillingInvoiceField(companyAddress);
+  const canSubmitInvoice = Boolean(
+    title.trim() && deliveryEmail.trim() && !submitting &&
+    (!isCompany || (isDomestic ? cleanedTaxId : cleanedCompanyAddress)),
+  );
+
   const submitInvoice = async () => {
-    if (busy) return;
+    if (!canSubmitInvoice) return;
     const trimmedTitle = title.trim();
     const trimmedEmail = deliveryEmail.trim();
-    const trimmedTaxId = taxId.trim();
+    const trimmedTaxId = cleanedTaxId;
     let hasError = false;
-    if (!trimmedTitle) {
-      setTitleError(t('billing.orders.invoice.selfService.errors.titleRequired'));
-      titleInputRef.current?.focus();
-      hasError = true;
-    } else {
-      setTitleError(undefined);
-    }
-    if (isCompany && !trimmedTaxId) {
-      setTaxIdError(t('billing.orders.invoice.selfService.errors.taxIdRequired'));
+    if (isCompany && isDomestic && !BILLING_CNY_TAX_ID_PATTERN.test(trimmedTaxId)) {
+      setTaxIdError(t('billing.orders.invoice.selfService.errors.taxIdInvalid'));
       if (!hasError) taxIdInputRef.current?.focus();
       hasError = true;
     }
@@ -251,7 +248,8 @@ function TaxInvoiceRequestForm({
         sourceId: order.sourceId,
         titleType,
         title: trimmedTitle,
-        ...(isCompany ? { taxId: trimmedTaxId } : {}),
+        ...(isCompany && trimmedTaxId ? { taxId: trimmedTaxId } : {}),
+        ...(needsCompanyAddress ? { extra: { companyAddress: cleanedCompanyAddress } } : {}),
         deliveryEmail: trimmedEmail,
         contactName: contactName.trim() || null,
         contactPhone: contactPhone.trim() || null,
@@ -280,51 +278,6 @@ function TaxInvoiceRequestForm({
     }
   };
 
-  const copySupportEmail = async () => {
-    try {
-      await navigator.clipboard.writeText(BILLING_SUPPORT_EMAIL);
-      toast.success(t('billing.orders.invoice.emailCopied'));
-    } catch {
-      toast.error(t('billing.orders.invoice.emailCopyFailed'));
-    }
-  };
-
-  const sendCompanyEmail = () => {
-    if (submitting) return;
-    const subject = t('billing.orders.invoice.emailSubject', { orderId: order.sourceId });
-    const body = t('billing.orders.invoice.emailBody', {
-      orderId: order.sourceId,
-      providerTransactionId,
-      application: 'Cindy',
-      paymentMethod,
-      amount,
-      invoiceTitleHint: t('billing.orders.invoice.invoiceTitleHint'),
-    });
-    const mailto = `mailto:${BILLING_SUPPORT_EMAIL}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-    const gmailComposeUrl = `${GMAIL_COMPOSE_URL}&${new URLSearchParams({
-      to: BILLING_SUPPORT_EMAIL,
-      su: subject,
-      body,
-    }).toString()}`;
-
-    void send({
-      mailto,
-      gmailComposeUrl,
-      confirmGmail: (signal) => confirm({
-        title: t('billing.orders.invoice.gmailFallbackTitle'),
-        description: t('billing.orders.invoice.gmailFallbackDescription'),
-        confirmText: t('billing.orders.invoice.gmailFallbackConfirm'),
-        cancelText: t('billing.actions.close'),
-        autoFocusConfirm: true,
-      }, signal),
-      onOpened: onClose,
-      onFailed: () => reportSubmitError(t('billing.orders.invoice.sendFailed', { email: BILLING_SUPPORT_EMAIL })),
-    });
-  };
-
-  const canSubmitInvoice =
-    title.trim().length > 0 && deliveryEmail.trim().length > 0 && !busy;
-
   return (
     <Dialog.Portal>
       <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal" />
@@ -332,7 +285,7 @@ function TaxInvoiceRequestForm({
         onCloseAutoFocus={onCloseAutoFocus}
         onPointerDownOutside={(event) => event.preventDefault()}
         onEscapeKeyDown={(event) => {
-          if (busy) event.preventDefault();
+          if (submitting) event.preventDefault();
         }}
         onOpenAutoFocus={(event) => {
           event.preventDefault();
@@ -350,11 +303,7 @@ function TaxInvoiceRequestForm({
           onSubmit={(event) => {
             event.preventDefault();
             if (onViewExistingInvoice) return;
-            if (useCompanyMail) {
-              sendCompanyEmail();
-            } else {
-              void submitInvoice();
-            }
+            void submitInvoice();
           }}
         >
           <TaxInvoiceDialogHeader
@@ -388,165 +337,152 @@ function TaxInvoiceRequestForm({
               value={titleType}
               onValueChange={(next) => {
                 setTitleType(next);
-                setTitleError(undefined);
+                setTaxIdError(undefined);
                 setSubmitError(null);
               }}
               aria-label={t('billing.orders.invoice.selfService.titleTypeLabel')}
               density="md"
               fullWidth
-              disabled={busy}
+              disabled={submitting}
               options={[
                 { value: 'personal', label: t('billing.orders.invoice.selfService.personalTab') },
                 { value: 'company', label: t('billing.orders.invoice.selfService.companyTab') },
               ]}
             />
 
-            {!useCompanyMail ? (
-              <>
-                <FormField
-                  label={t(isCompany
-                    ? 'billing.orders.invoice.selfService.companyName'
-                    : 'billing.orders.invoice.fields.invoiceTitle')}
-                  required
-                  error={titleError}
-                >
-                  {(control) => (
-                    <Input
-                      id={control.id}
-                      aria-describedby={control['aria-describedby']}
-                      aria-invalid={control['aria-invalid']}
-                      aria-required={control['aria-required']}
-                      error={control.error}
-                      inputRef={titleInputRef}
-                      maxLength={200}
-                      value={title}
-                      disabled={submitting}
-                      placeholder={isCompany ? undefined : t('billing.orders.invoice.selfService.titlePlaceholder')}
-                      onChange={(value) => {
-                        setTitle(value);
-                        if (titleError) setTitleError(undefined);
-                        if (submitError) setSubmitError(null);
-                      }}
-                    />
-                  )}
-                </FormField>
+            <FormField
+              label={t(isCompany
+                ? 'billing.orders.invoice.selfService.companyName'
+                : 'billing.orders.invoice.fields.invoiceTitle')}
+              required
+            >
+              {(control) => (
+                <Input
+                  id={control.id}
+                  aria-required={control['aria-required']}
+                  inputRef={titleInputRef}
+                  maxLength={200}
+                  value={title}
+                  disabled={submitting}
+                  placeholder={isCompany ? undefined : t('billing.orders.invoice.selfService.titlePlaceholder')}
+                  onChange={(value) => {
+                    setTitle(value);
+                    if (submitError) setSubmitError(null);
+                  }}
+                />
+              )}
+            </FormField>
 
-                {isCompany && (
-                  <FormField label={t('billing.orders.invoice.fields.taxId')} required error={taxIdError}>
-                    {(control) => (
-                      <Input
-                        id={control.id}
-                        aria-describedby={control['aria-describedby']}
-                        aria-invalid={control['aria-invalid']}
-                        aria-required={control['aria-required']}
-                        error={control.error}
-                        inputRef={taxIdInputRef}
-                        maxLength={20}
-                        autoComplete="off"
-                        spellCheck={false}
-                        value={taxId}
-                        disabled={submitting}
-                        onChange={(value) => {
-                          setTaxId(value);
-                          if (taxIdError) setTaxIdError(undefined);
-                          if (submitError) setSubmitError(null);
-                        }}
-                      />
-                    )}
-                  </FormField>
-                )}
-
-                <FormField
-                  label={t('billing.orders.invoice.selfService.deliveryEmail')}
-                  required
-                  error={emailError}
-                >
-                  {(control) => (
-                    <Input
-                      id={control.id}
-                      aria-describedby={control['aria-describedby']}
-                      aria-invalid={control['aria-invalid']}
-                      aria-required={control['aria-required']}
-                      error={control.error}
-                      inputRef={emailInputRef}
-                      type="email"
-                      inputMode="email"
-                      autoComplete="email"
-                      spellCheck={false}
-                      maxLength={254}
-                      value={deliveryEmail}
-                      disabled={submitting}
-                      placeholder={t('billing.orders.invoice.selfService.emailPlaceholder')}
-                      onChange={(value) => {
-                        setDeliveryEmail(value);
-                        if (emailError) setEmailError(undefined);
-                        if (submitError) setSubmitError(null);
-                      }}
-                    />
-                  )}
-                </FormField>
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <FormField label={t('billing.orders.invoice.selfService.contactOptional')}>
-                    {(control) => (
-                      <Input
-                        id={control.id}
-                        maxLength={100}
-                        value={contactName}
-                        disabled={submitting}
-                        placeholder={t('billing.orders.invoice.selfService.contactPlaceholder')}
-                        onChange={setContactName}
-                      />
-                    )}
-                  </FormField>
-                  <FormField label={t('billing.orders.invoice.selfService.phoneOptional')}>
-                    {(control) => (
-                      <Input
-                        id={control.id}
-                        type="tel"
-                        maxLength={40}
-                        value={contactPhone}
-                        disabled={submitting}
-                        placeholder={t('billing.orders.invoice.selfService.phonePlaceholder')}
-                        onChange={setContactPhone}
-                      />
-                    )}
-                  </FormField>
-                </div>
-
-                <p className="text-12 leading-[1.5] text-[var(--text-secondary)]">
-                  {t('billing.orders.invoice.selfService.holdHint')}
-                </p>
-              </>
-            ) : (
-              <div className="flex flex-col gap-3">
-                <p className="text-12 leading-[1.55] text-[var(--text-secondary)]">
-                  <Trans
-                    i18n={i18n}
-                    t={t}
-                    i18nKey="billing.orders.invoice.personalInvoicePolicy"
-                    components={{
-                      strong: <strong className="font-semibold text-[var(--text-primary)]" />,
+            {isCompany && (
+              <FormField
+                label={t(isDomestic ? 'billing.orders.invoice.fields.taxId' : 'billing.orders.invoice.selfService.taxIdOptional')}
+                required={isDomestic}
+                error={taxIdError}
+              >
+                {(control) => (
+                  <Input
+                    id={control.id}
+                    aria-describedby={control['aria-describedby']}
+                    aria-invalid={control['aria-invalid']}
+                    aria-required={control['aria-required']}
+                    error={control.error}
+                    inputRef={taxIdInputRef}
+                    maxLength={isDomestic ? 20 : BILLING_MAX_INVOICE_TAX_ID_LENGTH}
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={taxId}
+                    disabled={submitting}
+                    onChange={(value) => {
+                      setTaxId(value);
+                      if (taxIdError) setTaxIdError(undefined);
+                      if (submitError) setSubmitError(null);
                     }}
                   />
-                </p>
-                <p className="text-12 leading-[1.55] text-[var(--text-secondary)]">
-                  {t('billing.orders.invoice.selfService.companyMailHint')}{' '}
-                  <button
-                    type="button"
-                    onClick={() => void copySupportEmail()}
-                    className="font-mono text-[var(--text-primary)] underline decoration-[var(--border-default)] underline-offset-2 transition-colors hover:text-[var(--text-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
-                  >
-                    {BILLING_SUPPORT_EMAIL}
-                  </button>
-                </p>
-                <div className="divide-y divide-[var(--border-default)] overflow-hidden rounded-xl border border-[var(--border-default)]">
-                  <InvoiceInfoRow label={t('billing.orders.invoice.fields.orderId')} value={order.sourceId} mono />
-                  <InvoiceInfoRow label={t('billing.orders.invoice.fields.providerTransactionId')} value={providerTransactionId} mono />
-                  <InvoiceInfoRow label={t('billing.orders.invoice.fields.amount')} value={amount} />
-                </div>
-              </div>
+                )}
+              </FormField>
             )}
+
+            {needsCompanyAddress && (
+              <FormField label={t('billing.orders.invoice.fields.companyAddress')} required>
+                {(control) => (
+                  <Input
+                    id={control.id}
+                    aria-required={control['aria-required']}
+                    maxLength={BILLING_MAX_INVOICE_COMPANY_ADDRESS_LENGTH}
+                    autoComplete="street-address"
+                    value={companyAddress}
+                    disabled={submitting}
+                    onChange={(value) => {
+                      setCompanyAddress(value);
+                      if (submitError) setSubmitError(null);
+                    }}
+                  />
+                )}
+              </FormField>
+            )}
+
+            <FormField
+              label={t('billing.orders.invoice.selfService.deliveryEmail')}
+              required
+              error={emailError}
+            >
+              {(control) => (
+                <Input
+                  id={control.id}
+                  aria-describedby={control['aria-describedby']}
+                  aria-invalid={control['aria-invalid']}
+                  aria-required={control['aria-required']}
+                  error={control.error}
+                  inputRef={emailInputRef}
+                  type="email"
+                  inputMode="email"
+                  autoComplete="email"
+                  spellCheck={false}
+                  maxLength={254}
+                  value={deliveryEmail}
+                  disabled={submitting}
+                  placeholder={t('billing.orders.invoice.selfService.emailPlaceholder')}
+                  onChange={(value) => {
+                    setDeliveryEmail(value);
+                    if (emailError) setEmailError(undefined);
+                    if (submitError) setSubmitError(null);
+                  }}
+                />
+              )}
+            </FormField>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <FormField label={t('billing.orders.invoice.selfService.contactOptional')}>
+                {(control) => (
+                  <Input
+                    id={control.id}
+                    maxLength={100}
+                    value={contactName}
+                    disabled={submitting}
+                    placeholder={t('billing.orders.invoice.selfService.contactPlaceholder')}
+                    onChange={setContactName}
+                  />
+                )}
+              </FormField>
+              <FormField label={t('billing.orders.invoice.selfService.phoneOptional')}>
+                {(control) => (
+                  <Input
+                    id={control.id}
+                    type="tel"
+                    maxLength={40}
+                    value={contactPhone}
+                    disabled={submitting}
+                    placeholder={t('billing.orders.invoice.selfService.phonePlaceholder')}
+                    onChange={setContactPhone}
+                  />
+                )}
+              </FormField>
+            </div>
+
+            <p className="text-12 leading-[1.5] text-[var(--text-secondary)]">
+              {isDomestic && <>{t('billing.orders.invoice.selfService.domesticInvoiceOnly')}{' '}</>}
+              {t('billing.orders.invoice.selfService.holdHint')}
+            </p>
           </div>
 
           <div className="sr-only" role="alert">{submitError}</div>
@@ -555,7 +491,7 @@ function TaxInvoiceRequestForm({
               type="button"
               variant="secondary"
               palette="confirmation"
-              disabled={busy}
+              disabled={submitting}
               onClick={onClose}
             >
               {t('billing.actions.close')}
@@ -565,12 +501,12 @@ function TaxInvoiceRequestForm({
                 type="button"
                 variant="primary"
                 palette="confirmation"
-                disabled={busy}
+                disabled={submitting}
                 onClick={onViewExistingInvoice}
               >
                 {t('billing.orders.invoice.selfService.detailTitle')}
               </Button>
-            ) : !useCompanyMail ? (
+            ) : (
               <Button
                 type="submit"
                 variant="primary"
@@ -580,16 +516,6 @@ function TaxInvoiceRequestForm({
                 {submitting
                   ? t('billing.orders.invoice.selfService.submitting')
                   : t('billing.orders.invoice.selfService.submitAction')}
-              </Button>
-            ) : (
-              <Button
-                type="submit"
-                variant="primary"
-                palette="confirmation"
-                disabled={busy}
-              >
-                <Mail className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden />
-                {t('billing.orders.invoice.sendAction')}
               </Button>
             )}
           </div>

@@ -18,7 +18,7 @@ import {
   RefreshCcw,
   X,
 } from 'lucide-react';
-import { Trans, useTranslation } from 'react-i18next';
+import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
 
 import { Badge } from '@/components/ui/badge';
@@ -2257,7 +2257,7 @@ function PromotionalGrantStatus({ state }: { state: ModelAccessPromotionalGrantS
 }
 
 type BillingRequest = {
-  order: Pick<BillingPaymentHistoryRecord, 'amount' | 'currency' | 'provider' | 'providerTransactionId' | 'sourceType'> & {
+  order: Pick<BillingPaymentHistoryRecord, 'amount' | 'currency' | 'provider' | 'providerTransactionId'> & {
     orderId: string;
   };
 } & ({ kind: 'invoice' } | { kind: 'refund'; reason: string });
@@ -2344,7 +2344,7 @@ export function OrderHistoryCard({
     setRequest({
       ...draft,
       order: {
-        orderId: order.sourceId, sourceType: order.sourceType, amount: order.amount, currency: order.currency,
+        orderId: order.sourceId, amount: order.amount, currency: order.currency,
         provider: order.provider, providerTransactionId: order.providerTransactionId,
       },
     });
@@ -2598,8 +2598,10 @@ function BillingRequestDialog({
   const { send, isSending } = useBillingRequestEmail();
   const order = request?.order;
   const isRefund = request?.kind === 'refund';
-  const isTopUpInvoice = request?.kind === 'invoice' && order?.sourceType === 'CREDIT_TOPUP';
-  const application = isTopUpInvoice ? t('billing.orders.invoice.topUpApplication') : 'Cindy';
+  const application = isRefund ? 'Cindy' : t('billing.orders.invoice.personalApplication');
+  const invoiceTitleHint = t(order?.currency?.toUpperCase() === 'CNY'
+    ? 'billing.orders.invoice.invoiceTitleHint'
+    : 'billing.orders.invoice.overseasTitleHint');
   const translationPrefix = isRefund ? 'billing.orders.refund' : 'billing.orders.invoice';
   const recipient = isRefund ? BILLING_FEEDBACK_EMAIL : BILLING_SUPPORT_EMAIL;
   const paymentMethod = isSupportedBillingProvider(order?.provider ?? undefined)
@@ -2619,9 +2621,7 @@ function BillingRequestDialog({
       amount,
       ...(request.kind === 'refund'
         ? { reason: request.reason }
-        : { invoiceTitleHint: t(isTopUpInvoice
-          ? 'billing.orders.invoice.topUpTitleHint'
-          : 'billing.orders.invoice.invoiceTitleHint') }),
+        : { invoiceTitleHint }),
     });
     return { subject, body };
   };
@@ -2684,16 +2684,7 @@ function BillingRequestDialog({
       </p>
 
       {!isRefund && <p className="mt-3 text-12 leading-5 text-[var(--confirm-desc)]">
-        {isTopUpInvoice ? t('billing.orders.invoice.topUpTitleHint') : (
-          <Trans
-            i18n={i18n}
-            t={t}
-            i18nKey="billing.orders.invoice.personalInvoicePolicy"
-            components={{
-              strong: <strong className="font-semibold text-[var(--confirm-title)]" />,
-            }}
-          />
-        )}
+        {invoiceTitleHint}
       </p>}
 
       <div className="mt-4 divide-y divide-[var(--border-default)] overflow-hidden rounded-xl border border-[var(--border-default)]">

@@ -96,10 +96,9 @@ vi.mock('react-i18next', async (importOriginal) => ({
           'billing.providers.wechat_pay',
           'billing.settings.supportHint',
           'billing.usage.promotionalDetails.rolloverName',
-          'billing.orders.invoice.personalInvoicePolicy',
           'billing.orders.invoice.invoiceTitleHint',
-          'billing.orders.invoice.topUpTitleHint',
-          'billing.orders.invoice.topUpApplication',
+          'billing.orders.invoice.overseasTitleHint',
+          'billing.orders.invoice.personalApplication',
           'billing.orders.invoice.emailSubject',
           'billing.orders.invoice.emailBody',
           'billing.orders.refund.emailSubject',
@@ -4146,6 +4145,7 @@ describe('BillingPage order history', () => {
           listPurchasedGiftCards: vi.fn(async () => ({ cards: [], nextCursor: null, emailSupported: false })),
           openPaymentRedirect: vi.fn(async () => ({ success: true })),
           createRefundRequest: vi.fn(async () => ({ ok: false, reason: 'UNSUPPORTED' })),
+          createTaxInvoice: vi.fn(async () => ({ ok: false, reason: 'UNSUPPORTED' })),
           cancelRefundRequest: vi.fn(),
         },
         maker: {
@@ -4496,7 +4496,7 @@ describe('BillingPage order history', () => {
       .mockImplementationOnce(() => new Promise((resolve) => { finishPage = resolve; }));
     render(<BillingPage />);
     fireEvent.click(await screen.findByRole('button', { name: 'billing.orders.history.next' }));
-    await openBillingRequest('invoice');
+    fireEvent.click(await screen.findByRole('button', { name: 'billing.orders.invoice.action' }));
     const title = screen.getByLabelText('billing.orders.invoice.fields.invoiceTitle');
     fireEvent.change(title, { target: { value: 'Draft invoice title' } });
 
@@ -4891,32 +4891,32 @@ describe('BillingPage order history', () => {
   );
 
   it.each(Object.entries(invoiceLocales))(
-    'identifies the personal edition and includes company tax ID instructions in top-up mail for %s',
+    'identifies the personal edition and includes company address instructions in overseas mail for %s',
     async (locale, resources) => {
       await i18n.changeLanguage(locale);
-      install([order({ orderId: 'o-company-reimbursement' })]);
+      install([order({ orderId: 'o-company-reimbursement', currency: 'usd' })]);
       const openExternal = vi.mocked(window.electronAPI.openExternal);
       openExternal
         .mockResolvedValueOnce({ success: false })
         .mockResolvedValueOnce({ success: true });
       uiMocks.confirm.mockResolvedValueOnce(true);
-      const { fields, topUpApplication, topUpTitleHint, invoiceTitleHint } = resources.billing.orders.invoice;
+      const { fields, personalApplication, overseasTitleHint, invoiceTitleHint } = resources.billing.orders.invoice;
       render(<BillingPage />);
       fireEvent.click(await screen.findByRole('button', { name: 'billing.orders.invoice.action' }));
       const dialog = within(await screen.findByRole('alertdialog'));
-      expect(dialog.getByText(topUpTitleHint)).toBeTruthy();
-      expect(dialog.getByText(topUpApplication)).toBeTruthy();
+      expect(dialog.getByText(overseasTitleHint)).toBeTruthy();
+      expect(dialog.getByText(personalApplication)).toBeTruthy();
       fireEvent.click(dialog.getByRole('button', { name: 'billing.orders.invoice.sendAction' }));
 
       await waitFor(() => expect(openExternal).toHaveBeenCalledTimes(2));
       const mailto = new URL(openExternal.mock.calls[0][0] as string);
       const gmail = new URL(openExternal.mock.calls[1][0] as string);
       const body = mailto.searchParams.get('body');
-      expect(body).toContain(topUpApplication);
-      expect(body).toContain(`\n${topUpTitleHint}\n\n`);
+      expect(body).toContain(personalApplication);
+      expect(body).toContain(`\n${overseasTitleHint}\n\n`);
       expect(body).not.toContain(invoiceTitleHint);
       const titlePosition = body!.indexOf(fields.invoiceTitle);
-      const hintPosition = body!.indexOf(topUpTitleHint);
+      const hintPosition = body!.indexOf(overseasTitleHint);
       expect(titlePosition).toBeGreaterThan(body!.indexOf('o-company-reimbursement'));
       expect(hintPosition).toBeGreaterThan(titlePosition);
       expect(hintPosition).toBeLessThan(body!.indexOf(fields.contact));
@@ -4954,8 +4954,8 @@ describe('BillingPage order history', () => {
     fireEvent.click(dialog.getByRole('button', { name: 'billing.orders.invoice.selfService.submitAction' }));
 
     const fallback = within(await screen.findByRole('alertdialog'));
-    expect(fallback.getByText(i18n.t('billing.orders.invoice.topUpApplication'))).toBeTruthy();
-    expect(fallback.getByText(i18n.t('billing.orders.invoice.topUpTitleHint'))).toBeTruthy();
+    expect(fallback.getByText(i18n.t('billing.orders.invoice.personalApplication'))).toBeTruthy();
+    expect(fallback.getByText(i18n.t('billing.orders.invoice.invoiceTitleHint'))).toBeTruthy();
     expect(window.electronAPI.openExternal).not.toHaveBeenCalled();
   });
 
