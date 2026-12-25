@@ -21,6 +21,7 @@ import {
 } from './queuedInputOrigin.js';
 export { TRUSTED_DESKTOP_QUEUE_ORIGIN, TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT, stampTrustedDesktopQueuedOrigin, stampTrustedDeviceLinkQueuedOrigin, restoreTrustedDesktopQueuedOrigin, revokeTrustedDesktopQueuedOrigin } from './queuedInputOrigin.js';
 import { FORWARDED_REQUEST_RECEIPT } from '../../shared/forwardedRequest.js';
+import { ACP_TOOL_FREE_TURN_UNSUPPORTED_MESSAGE } from '../../shared/inputError.js';
 import { teammateRoutineReviewIntent } from '../../shared/botAutonomy.js';
 import { SnapshotOperationDeadlineError } from '../utils/operationBudget.js';
 import type { AutoReviewUserIntent, AutoReviewUserReferences } from '@cindy/maker-core';
@@ -1850,7 +1851,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       }
       if (requestedSendOpts.toolsDisabled && sess.agentKind === 'acp'
         && sess.capabilities?.turnPermissionPolicy?.supported.supported !== true) {
-        return toCompatibleMakerSendResult(createHostSendFailure('SEND_FAILED', 'The ACP engine cannot enforce a tool-free turn.'));
+        return toCompatibleMakerSendResult(createHostSendFailure('SEND_FAILED', ACP_TOOL_FREE_TURN_UNSUPPORTED_MESSAGE));
       }
       if (
         requestedSendOpts.ackInterruptedTurnOnDispatch !== undefined &&

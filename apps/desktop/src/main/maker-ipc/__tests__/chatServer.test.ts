@@ -5296,6 +5296,53 @@ describe('Chat Server result delivery and refresh', () => {
     }
   });
 
+  it.each(['conversation', 'work'] as const)('explains a chat-only engine refusal and settles %s', async kind => {
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+    deps.onStepSettled = vi.fn();
+    deps.dispatch = vi.fn(async input => {
+      await input.onAccepted?.();
+      return { ok: true as const, targetSessionId: input.targetSessionId, wakeKind: 'queued' };
+    });
+    if (kind !== 'conversation') {
+      const planId = '70000000-0000-4000-8000-000000000001';
+      const plan = { id: planId, kind, revision: 1, source_message_id: execution.source_message_id,
+        request_text: 'Draft the note', organizer_id: botId, creator_id: selfId, status: 'running', current_step: 0,
+        steps: [{ position: 0, botId, botName: 'Bot', task: 'Draft', status: 'running' }],
+        created_at: new Date().toISOString(), updated_at: new Date().toISOString() };
+      fixture.handle.mockImplementation((route, _method, body) => {
+        if (body?.action === 'fail') plan.status = 'waiting';
+        if (route === '/executions/claim') {
+          const next = claimed ? null : { ...execution, plan_id: planId, plan_step: 0 };
+          claimed = true;
+          return { body: { execution: next } };
+        }
+        if (route.includes('/plans')) return { body: [plan] };
+        if (route.endsWith(`/messages/${execution.source_message_id}`)) return { body: {
+          id: execution.source_message_id, seq: '1', authorId: selfId, author: { kind: 'human', name: 'Me' },
+          content: [{ type: 'text', text: 'Draft the note' }], deleted: false, threadRootId: null } };
+        return response(route);
+      });
+    }
+    await vi.advanceTimersByTimeAsync(2000);
+    const input = vi.mocked(deps.dispatch).mock.calls[0]![0];
+    expect(input.toolsDisabled).toBe(true);
+    expect(await settleUndispatchedBotGroupTurn(service, input.targetSessionId, input.clientId, 'failed',
+      'SEND_FAILED: The ACP engine cannot enforce a tool-free turn.')).toBe(true);
+    const notices = fixture.handle.mock.calls.filter(([route, method, body]) => route === `/conversations/${roomId}/messages` && method === 'POST'
+      && body?.content?.some((block: { namespace?: string }) => block.namespace === 'cindy.capability-notice'));
+    expect(notices).toHaveLength(1);
+    expect(notices[0]![2]).toMatchObject({
+      operationId: `capability:${execution.id}:${execution.epoch}:CHAT_ONLY_ENGINE_UNSUPPORTED`,
+      content: [{ type: 'card', namespace: 'cindy.capability-notice', data: { code: 'CHAT_ONLY_ENGINE_UNSUPPORTED' } }],
+    });
+    expect(JSON.stringify(fixture.handle.mock.calls)).not.toContain('tool-free turn');
+    const settlements = fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'fail' || body?.action === 'complete');
+    expect(settlements.map(([, , body]) => body.action)).toEqual([kind === 'conversation' ? 'complete' : 'fail']);
+    if (kind !== 'conversation') {
+      expect(deps.onStepSettled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ outcome: 'failed', planDone: false }), undefined);
+    }
+  });
+
   it.each(['failure', 'success'] as const)('starts attachment downloads only after lane preparation: %s', async (outcome) => {
     fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
     const files = Array.from({ length: 12 }, (_, n) => ({ type: 'media', mediaId: `60000000-0000-4000-8000-${String(n + 1).padStart(12, '0')}`, caption: `f${n}.pdf` }));
