@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { Maker } from '@cindy/maker-core';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
 import { eq } from 'drizzle-orm';
@@ -251,6 +252,11 @@ function createFakeMaker(
   return { maker, handles, kind };
 }
 
+const lifoTest = (name: string, fn: (t: TestContext) => Promise<void> | void) =>
+  test(name, t => fn(lifoCleanup(t) as TestContext));
+
+const openedDbsByRoot = new Map<string, Array<{ ownerId: string; db: { open: boolean } }>>();
+
 async function openTestOwnerDb(t: TestContext, root: string, ownerId: string) {
   const profile = path.join(root, `profile-${ownerId}`);
   mkdirSync(profile, { recursive: true });
@@ -262,6 +268,9 @@ async function openTestOwnerDb(t: TestContext, root: string, ownerId: string) {
     drizzleDir: layout.drizzleDir,
     sqliteVecExtPath: layout.sqliteVecPath,
   });
+  const tracked = openedDbsByRoot.get(root) ?? [];
+  tracked.push({ ownerId, db: opened.db });
+  openedDbsByRoot.set(root, tracked);
   const db = createDbClientForHandle({
     db: opened.db,
     drizzle: opened.drizzle,
@@ -308,6 +317,15 @@ async function setupLegacyEnv(t: TestContext, ownerId = 'owner-legacy-a') {
   const shared = process.env.XDT_OFFICIAL_SHARED_PROFILE;
   delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
   const root = mkdtempSync(path.join(tmpdir(), 'd2-legacy-queue-'));
+  t.after(() => {
+    const trackedDbs = openedDbsByRoot.get(root) ?? [];
+    openedDbsByRoot.delete(root);
+    assert.ok(trackedDbs.length > 0, `expected at least one tracked database under ${root}`);
+    for (const entry of trackedDbs) {
+      assert.equal(entry.db.open, false, `database ${entry.ownerId} must be closed before removing ${root}`);
+    }
+    rmSync(root, { recursive: true, force: true });
+  });
   const workDir = path.join(root, 'work');
   mkdirSync(workDir, { recursive: true });
   configureAppDataDir(path.join(root, 'app-data'));
@@ -327,7 +345,6 @@ async function setupLegacyEnv(t: TestContext, ownerId = 'owner-legacy-a') {
     }
     if (shared === undefined) delete process.env.XDT_OFFICIAL_SHARED_PROFILE;
     else process.env.XDT_OFFICIAL_SHARED_PROFILE = shared;
-    rmSync(root, { recursive: true, force: true });
   });
 
   insertSessionRow(opened.db, SENDER, workDir);
@@ -436,11 +453,12 @@ function createHostQueueForEnv(
       if (getCurrentDbClientSnapshot() === capturedOwner) await queue.dispose();
       else await queue.dispose().catch(() => {});
     } catch {}
+    await drainSessionActiveTurnWrites(TARGET).catch(() => {});
   });
   return { queue, markStartedCounts, markEndedCounts, events, pendingHandoff };
 }
 
-test('legacy-auth-1: legitimate legacy ordinary queued message upgrades cleanly, normalizes snapshot, and dispatches exactly once across restart', async (t) => {
+lifoTest('legacy-auth-1: legitimate legacy ordinary queued message upgrades cleanly, normalizes snapshot, and dispatches exactly once across restart', async (t) => {
   const env = await setupLegacyEnv(t);
   const item = makeLegacySessionQueuedItem('legacy-ok-1', 'Run upgraded task', SENDER, {
     workingDir: env.workDir,
@@ -513,7 +531,7 @@ test('legacy-auth-1: legitimate legacy ordinary queued message upgrades cleanly,
   assert.equal(thirdMaker.handles.length, 0, 'no replay after single dispatch');
 });
 
-test('legacy-auth-2: owner switch after restore or during snapshot load refuses legacy auth with zero cross-owner writes', async (t) => {
+lifoTest('legacy-auth-2: owner switch after restore or during snapshot load refuses legacy auth with zero cross-owner writes', async (t) => {
   const env = await setupLegacyEnv(t, 'owner-legacy-2a');
   const item = makeLegacySessionQueuedItem('legacy-owner-switch-1', 'Cross-owner must fail', SENDER, {
     workingDir: env.workDir,
@@ -554,7 +572,7 @@ test('legacy-auth-2: owner switch after restore or during snapshot load refuses 
   assert.equal(env.readMarker(TARGET, ownerB.db).activeTurnStartedAt, null, 'zero turn marker written to owner B DB');
 });
 
-test('legacy-auth-2b: owner switch mid-snapshot load fails expectedDb check before restoring legacy auth guard', async (t) => {
+lifoTest('legacy-auth-2b: owner switch mid-snapshot load fails expectedDb check before restoring legacy auth guard', async (t) => {
   const env = await setupLegacyEnv(t, 'owner-legacy-2c');
   const item = makeLegacySessionQueuedItem('legacy-mid-load-1', 'Mid-load owner switch', SENDER, {
     workingDir: env.workDir,
@@ -597,7 +615,7 @@ test('legacy-auth-2b: owner switch mid-snapshot load fails expectedDb check befo
 });
 
 for (const revocation of ['sender-deleted', 'sender-cleared', 'sender-became-group'] as const) {
-  test(`legacy-auth-3: pre-send check rejects revoked legacy auth (${revocation}) with zero sends`, async (t) => {
+  lifoTest(`legacy-auth-3: pre-send check rejects revoked legacy auth (${revocation}) with zero sends`, async (t) => {
     const env = await setupLegacyEnv(t, `owner-revoke-${revocation}`);
     const item = makeLegacySessionQueuedItem(`legacy-revoked-${revocation}`, 'Should be revoked', SENDER, {
       workingDir: env.workDir,
@@ -655,7 +673,7 @@ for (const revocation of ['sender-deleted', 'sender-cleared', 'sender-became-gro
 }
 
 for (const tamper of ['text-modified', 'target-swapped', 'group-field-injected'] as const) {
-  test(`legacy-auth-4: tampered legacy snapshot (${tamper}) does not restore authorization`, async (t) => {
+  lifoTest(`legacy-auth-4: tampered legacy snapshot (${tamper}) does not restore authorization`, async (t) => {
     const env = await setupLegacyEnv(t, `owner-tamper-${tamper}`);
     const otherTarget = 'legacy-target-other';
     insertSessionRow(env.db, otherTarget, env.workDir);
@@ -700,7 +718,7 @@ for (const tamper of ['text-modified', 'target-swapped', 'group-field-injected']
   });
 }
 
-test('legacy-auth-5: device-link persisted inputs and legacy session-origin inputs are never misclassified as local for ACP media recovery', async (t) => {
+lifoTest('legacy-auth-5: device-link persisted inputs and legacy session-origin inputs are never misclassified as local for ACP media recovery', async (t) => {
   const env = await setupLegacyEnv(t, 'owner-acp-device');
   const acpId = 'acp-device-origin-task';
   const oldNativeId = 'native-acp-1';
@@ -815,7 +833,7 @@ test('legacy-auth-5: device-link persisted inputs and legacy session-origin inpu
 });
 
 for (const mode of ['hold-before-dispatch', 'hold-during-send-to-agent', 'hold-after-start-valid-finishes-once', 'revoked-during-hold'] as const) {
-  test(`legacy-auth-6: Desktop hold/reopen intersection (${mode})`, async (t) => {
+  lifoTest(`legacy-auth-6: Desktop hold/reopen intersection (${mode})`, async (t) => {
     const env = await setupLegacyEnv(t, `owner-hold-${mode}`);
     const item = makeLegacySessionQueuedItem(`legacy-hold-${mode}`, `Hold race ${mode}`, SENDER, {
       workingDir: env.workDir,
