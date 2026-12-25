@@ -15,12 +15,14 @@ export async function applyScheduledRuntimeModelSelection(
   route: ScheduledModelSelection,
   signal?: AbortSignal,
   assertModelCurrent?: () => void,
+  options?: { restoring?: boolean },
 ): Promise<boolean | undefined> {
   if (signal?.aborted) throw new Error('Scheduled model selection aborted');
   const thinking = route.agentKind === 'pi' ? route.thinking : undefined;
   const result = await applyRuntimeSelection(sessionId, route.model, route.providerId,
     { effort: route.effort, fastMode: route.fastMode, ...(thinking !== undefined ? { thinking } : {}) },
-    { source: 'user', configStaged: true, sessionLockHeld: true, applyingUserSelectionOnSend: true, assertScheduledModelCurrent: assertModelCurrent }).catch(error => {
+    { source: 'user', configStaged: true, sessionLockHeld: true, applyingUserSelectionOnSend: true, assertScheduledModelCurrent: assertModelCurrent,
+      ...(!options?.restoring ? { routeChangeAttribution: { by: 'scheduler' as const, reason: 'scheduled' } } : {}) }).catch(error => {
     if (isCredentialModeSwitchBusyError(error)) {
       throw new ScheduledModelSelectionBusyError('Scheduled model selection deferred', { cause: error });
     }

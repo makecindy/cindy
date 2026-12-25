@@ -1989,7 +1989,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
           if (logicalPart !== id) await forgeInstall.revokeAutoConsent(logicalPart, revokeCheck);
         } catch { log.warn('plugin forge auto consent cleanup unavailable'); }
       }
-      try { recordGhostUpdated(installedGhostStoragePart(result.ghost)); refreshRoster(check); }
+      try { recordGhostUpdated(installedGhostStoragePart(result.ghost)); refreshRoster(stage5?.assertMutationCurrent ?? check); }
       catch { log.warn('ghost update history unavailable'); }
       if (result.ghost.namespaceState === 'unconfirmed') {
         check();
