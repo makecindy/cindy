@@ -368,7 +368,11 @@ async function markUpstreamCandidate(
   if (!upstreamRef || isDefaultBranchCandidateRef(upstreamRef, initDefaultBranchName, remoteDefaultRef)) return;
   const existing = map.get(upstreamRef);
   if (existing) {
-    map.set(upstreamRef, { ...existing, kind: 'upstream' });
+    map.set(upstreamRef, {
+      ...existing,
+      kind: 'upstream',
+      ...(existing.kind === 'local' ? { isLocalUpstream: true } : {}),
+    });
     return;
   }
   await addCandidate(repoRoot, map, { refName: upstreamRef, kind: 'upstream' });

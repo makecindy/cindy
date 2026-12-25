@@ -19,6 +19,8 @@ interface TaskContent {
   onQueueAcceptanceStarted(): void;
 }
 
+export type PluginTargetQueueDelivery = 'queue' | 'steer';
+
 type TaskInput = Pick<AgentInputQueuedMessage, 'clientId' | 'text' | 'persistedContent' | 'files' | 'contextFiles' | 'chatMessage'>;
 
 function taskInput(clientId: string, original: string, { context, files, contextFiles }: TaskContent): TaskInput {
@@ -53,6 +55,10 @@ interface TaskHandoff {
   onFirstGroupInputAccepted?(): void;
   handoffFirstInput?: true;
   taskActionDeliveryGuard(): Promise<void>;
+  delivery?: 'steer';
+  inheritTargetPlanMode?: true;
+  revalidatesOnAccept?: true;
+  onSteerAccepted?(turn: { session: object; turnGeneration: number } | null): void;
 }
 
 export interface PluginAgentInput {
@@ -67,7 +73,7 @@ export interface PluginAgentInput {
 
 interface PluginQueueOwner {
   coordinator: Pick<AgentInputCoordinator, 'getQueueControlSnapshot' | 'ensureQueueRestored' | 'remove'
-    | 'isQueueRestored' | 'getActiveInputClientIds' | 'discardRejectedInput'>;
+    | 'isQueueRestored' | 'getActiveInputClientIds' | 'discardRejectedInput' | 'getAcceptedInputProvenance'>;
   current(): boolean;
   command(id: string, work: () => Promise<void>): Promise<unknown>;
   withSessionLock(id: string, work: () => Promise<void>): Promise<void>;
@@ -82,6 +88,12 @@ export function pluginTaskOutcome(event: { type: string; data?: { status?: unkno
   const status = event.data?.status;
   if (event.type === 'done' && (status === 'cancelled' || status === 'interrupted')) return status;
   return !error && event.type === 'done' && isSuccessfulAssistantReplyDoneData(event.data) ? 'completed' : 'failed';
+}
+
+type TargetQueueOutcome = { ok?: boolean; errorCode?: string; wakeKind?: string; steerFallbackReason?: string } | undefined;
+
+function targetDeliveryError(code: string): Error & { code: string } {
+  return Object.assign(new Error(code), { code });
 }
 
 export function createPluginTaskQueue(owner: PluginQueueOwner) {
@@ -213,6 +225,59 @@ export function createPluginTaskQueue(owner: PluginQueueOwner) {
         },
       });
       return stopping ? 'stopping' : 'stale';
+    },
+    async enqueueTarget(id: string, clientId: string, text: string, sourcePlugin: { pluginId: string; name?: string },
+      delivery: PluginTargetQueueDelivery, validate: () => Promise<void>,
+      content: Omit<TaskContent, 'contextFiles'> & { onSteerAccepted(execution: SessionExecutionIdentity | null): void }): Promise<PluginTargetQueueDelivery> {
+      const guard = async () => {
+        check();
+        await validate();
+        check();
+      };
+      await guard();
+      const outcome: TargetQueueOutcome = await owner.enqueue(id, taskInput(clientId, text, { ...content, contextFiles: [] }), {
+        assertTaskPending: content.assertPending,
+        onQueueAcceptanceStarted: content.onQueueAcceptanceStarted,
+        requireDurable: true,
+        sourcePlugin,
+        autoReviewUserText: text,
+        inheritTargetPlanMode: true,
+        revalidatesOnAccept: true,
+        ...(delivery === 'steer' ? { delivery } : {}),
+        async validateTarget() {
+          await guard();
+          return { ok: true };
+        },
+        taskActionDeliveryGuard: guard,
+        onSteerAccepted(turn) {
+          const instanceId = (turn?.session as { instanceId?: unknown } | undefined)?.instanceId;
+          content.onSteerAccepted(turn && typeof instanceId === 'string' ? { instanceId, generation: turn.turnGeneration } : null);
+        },
+      });
+      check();
+      if (outcome?.ok === false) {
+        throw targetDeliveryError(delivery === 'steer' && outcome.errorCode === 'PERMISSION_DENIED' ? 'DELIVERY_REJECTED'
+          : outcome.errorCode === 'NOT_FOUND' ? 'TARGET_UNAVAILABLE' : outcome.errorCode ?? 'HOST_NOT_READY');
+      }
+      if (outcome?.ok !== true) throw targetDeliveryError('HOST_NOT_READY');
+      if (outcome.wakeKind === 'steered') return 'steer';
+      if (outcome.steerFallbackReason === 'STEER_UNCERTAIN') throw targetDeliveryError('DELIVERY_UNCERTAIN');
+      return 'queue';
+    },
+    async targetSettled(id: string, clientId: string, assertCurrent: () => void): Promise<boolean> {
+      const guard = () => { check(); assertCurrent(); };
+      guard();
+      await owner.command(id, async () => {
+        guard();
+        await coordinator.ensureQueueRestored(id);
+        guard();
+      });
+      guard();
+      if (!coordinator.isQueueRestored(id)) return false;
+      const queue = coordinator.getQueueControlSnapshot(id);
+      return !owner.readExecution(id) && !coordinator.getAcceptedInputProvenance(id)
+        && !queue.pendingQueue.some(item => item.clientId === clientId)
+        && !queue.steeringQueueClientIds.includes(clientId);
     },
   };
 }
