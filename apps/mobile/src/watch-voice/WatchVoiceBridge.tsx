@@ -305,7 +305,11 @@ export function WatchVoiceBridge({
     const inFlightInteractions = new Set<string>();
     let publishedApprovals: WatchApprovalItem[] = [];
     let publishedQuestions: WatchQuestionItem[] = [];
-    const submittedMessageClientIds = new Set<string>();
+    const submittedMessageClientIds = new Map<
+      string,
+      { state: 'in_flight' | 'delivered'; deviceId: string; sessionId: string }
+    >();
+    const MAX_SUBMITTED_REPLY_RECEIPTS = 256;
     const createdSessionRequests = new Map<string, DispatchEntry>();
     const dispatchOwner = () => {
       const { isAuthenticated, user, accountGeneration } = latestAuth.current;
@@ -1344,13 +1348,44 @@ export function WatchVoiceBridge({
       deliver: () => Promise<unknown>,
     ) => {
       if (!ownerCurrent() || !reachable) return;
-      if (submittedMessageClientIds.has(cmd.clientId)) return;
-      submittedMessageClientIds.add(cmd.clientId);
-      const releaseConn = latestLink.current.holdBackgroundConnection?.();
       const result = { type: 'session_message_result', clientId: cmd.clientId, sessionId: cmd.sessionId } as const;
+      const existing = submittedMessageClientIds.get(cmd.clientId);
+      if (existing) {
+        if (
+          existing.state === 'delivered' &&
+          existing.deviceId === cmd.deviceId &&
+          existing.sessionId === cmd.sessionId
+        ) {
+          void sendEvent({ ...result, ok: true });
+          invalidateFocusedDetail(cmd.deviceId, cmd.sessionId);
+        }
+        return;
+      }
+      submittedMessageClientIds.set(cmd.clientId, {
+        state: 'in_flight',
+        deviceId: cmd.deviceId,
+        sessionId: cmd.sessionId,
+      });
+      if (submittedMessageClientIds.size > MAX_SUBMITTED_REPLY_RECEIPTS) {
+        for (const [key, entry] of submittedMessageClientIds) {
+          if (entry.state === 'delivered') {
+            submittedMessageClientIds.delete(key);
+            if (submittedMessageClientIds.size <= MAX_SUBMITTED_REPLY_RECEIPTS) break;
+          }
+        }
+      }
+      const releaseConn = latestLink.current.holdBackgroundConnection?.();
       try {
         await deliver();
-        if (!ownerCurrent()) return;
+        if (!ownerCurrent()) {
+          submittedMessageClientIds.delete(cmd.clientId);
+          return;
+        }
+        submittedMessageClientIds.set(cmd.clientId, {
+          state: 'delivered',
+          deviceId: cmd.deviceId,
+          sessionId: cmd.sessionId,
+        });
         void sendEvent({ ...result, ok: true });
         invalidateFocusedDetail(cmd.deviceId, cmd.sessionId);
       } catch (err) {
