@@ -1240,6 +1240,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     await insert(id);
     assert.equal((await fromAgent(runtime.mcp, id, 'start_team', { worker_permission_mode: 'auto' })).ok, true);
     assert.deepEqual((await fromAgent(runtime.mcp, id, 'list_workers', {})).workers, []);
+    const beforeCreateSeq = runtime.eventsSince(0).at(-1)?.seq ?? 0;
     const byPhone = await call(phone, MAKER_INVOKE.WORKER_CREATE, {
       leadSessionId: id, agent: 'codex', model: model.id, providerId: provider.id, role: 'tester', label: 'phone-worker',
     });
@@ -1247,6 +1248,18 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       agent: 'codex', model: model.id, provider_id: provider.id, role: 'developer', label: 'tool-worker',
     });
     assert.equal(byTool.ok, true, JSON.stringify(byTool));
+    const createdEvents = runtime.eventsSince(beforeCreateSeq).filter(
+      event => event.sessionId === byPhone.workerSessionId || event.sessionId === byTool.worker_session_id,
+    );
+    assert.deepEqual(
+      createdEvents.filter(event => event.type === 'session_changed' && event.action === 'create')
+        .map(({ type, action, sessionId }) => ({ type, action, sessionId })),
+      [
+        { type: 'session_changed', action: 'create', sessionId: byPhone.workerSessionId },
+        { type: 'session_changed', action: 'create', sessionId: byTool.worker_session_id },
+      ],
+    );
+    assert.equal(createdEvents.some(event => event.type === 'session_created'), false);
     const send = async (clientId, text) => {
       const sent = Promise.withResolvers();
       const stop = runtime.maker.onSent(taskId => { if (taskId === id) sent.resolve(); });
@@ -3023,4 +3036,55 @@ test('Worker lifecycle commits, compensation and receipts stay with the issuing 
       assert.equal(Object.values(row).every(value => revoked ? value === null : value > 0), true);
     });
   }
+});
+
+test('Host release retries a still-bound Maker runtime during abort and leaves a reopened session alone', async t => {
+  const ownerId = 'orca-live-release-owner';
+  const sql = new Database(':memory:');
+  const db = orcaDatabase(sql);
+  setCurrentDbClient(db, ownerId);
+  const abort = Promise.withResolvers();
+  const attempts = [];
+  const maker = new Maker({
+    agents: { codex: { capabilities: { availableModels: [] }, async dispose() {}, async startSession() {
+      const closed = Promise.withResolvers();
+      return { id: '<pending>', setInteractionResolver() {}, async *events() { await closed.promise; },
+        async abort() { await abort.promise; }, async close() { closed.resolve(); },
+        async setVendorOptions(patch) {
+          attempts.push(patch);
+          if (attempts.length === 1) throw Error('patch unavailable');
+        } };
+    } } },
+    storage: new OwnerSessionStorage({ db: () => db }),
+    logger: { child() { return this; }, debug() {}, info() {}, warn() {}, error() {} },
+  });
+  t.after(async () => {
+    abort.resolve();
+    await maker.shutdown();
+    clearCurrentDbClient();
+    sql.close();
+  });
+  const opts = { id: 'live-release-worker', agentKind: 'codex', workingDir: '/repo', workspaceKind: 'project',
+    model: 'gpt-5.4', permissionMode: 'auto' };
+  const worker = await maker.createSession({ ...opts, vendorOptions: { orcaRemoteWorker: true } });
+  sql.prepare('UPDATE sessions SET orca_remote_lead=? WHERE id=?').run(JSON.stringify({
+    leadDeviceId: 'desktop', leadDeviceName: 'Desktop', leadSessionId: 'lead', leadTitle: 'Lead', workerLabel: 'review',
+  }), worker.id);
+  const remote = createHostRemoteWorker({
+    maker, input: { profileHoldGeneration: () => 0, assertOrcaDispatchAllowed() {} }, publish() {},
+  }, { caller: { controllerDeviceId: 'desktop', controllerName: 'Desktop' }, assertAccess() {}, onWriteStarted() {} });
+  const stopping = worker.abort();
+  assert.equal(worker.getStatus(), 'aborting');
+  await assert.rejects(remote.release({ sessionId: worker.id }), /patch unavailable/);
+  assert.equal(worker.blocksOrcaUserQuestions(), true);
+  assert.deepEqual(await remote.release({ sessionId: worker.id }), { released: true });
+  assert.equal(worker.blocksOrcaUserQuestions(), false);
+  assert.equal(maker.getSession(worker.id), worker);
+  abort.resolve();
+  await stopping;
+  await maker.closeSession(worker.id);
+  const ordinary = await maker.createSession(opts);
+  assert.deepEqual(await remote.release({ sessionId: ordinary.id }), { released: true });
+  assert.equal(maker.getSession(ordinary.id), ordinary);
+  assert.equal(attempts.length, 2);
 });

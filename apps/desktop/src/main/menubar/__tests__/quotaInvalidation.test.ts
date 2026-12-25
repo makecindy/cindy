@@ -19,13 +19,14 @@ const mocks = vi.hoisted(() => ({
   authListeners: new Set<(state: { isAuthenticated: boolean }) => void>(),
   usageListeners: new Set<() => void>(),
   sharedRead: vi.fn(), sharedChanged: null as null | (() => void), sharedAccessEpoch: 0, sharedProviderId: 'anthropic',
+  receivedNotes: {} as Record<string, string>, receivedNoteListeners: new Set<() => void>(),
   balanceFetch: vi.fn(),
   revision: 0, listeners: new Set<() => void>(), refresh: vi.fn(), collect: vi.fn(),
   quota: null as null | { spend: number; maxBudget: number; currency: string; fetchedAt: number; todaySpend: null },
   activities: [] as AgentIslandSessionSnapshot[], attentionListeners: new Set<() => void>(), publish: vi.fn(),
   openOverviewSession: vi.fn(), openLocalSession: vi.fn(),
   openDeviceManagement: vi.fn(), onHelperMessage: null as null | ((message: MenubarHelperMessage) => void),
-  pool: null as SubscriptionPoolView | null, poolRead: vi.fn(), poolRefresh: vi.fn(),
+  pool: null as SubscriptionPoolView | null, poolRead: vi.fn(), poolRefresh: vi.fn(), poolBackground: vi.fn(),
   poolListeners: new Set<() => void>(),
   pluginEngines: [] as import('../../../shared/pluginEngines').PluginEngineView[],
   pluginAccountListeners: new Set<() => void>(), pluginQuotaModelListeners: new Set<() => void>(), pluginPoolRead: vi.fn(),
@@ -79,6 +80,10 @@ vi.mock('../../device-link/providerShareGuest.js', () => ({
   getReceivedShares: () => [{ shareId: 'share-one', memberId: 'member', providerId: mocks.sharedProviderId, providerLabel: mocks.sharedProviderId === 'anthropic' ? 'Claude' : 'Google Gemini', owner: { displayName: 'Private sharer' }, status: 'active', hostOnline: true, hostCapable: true }],
   onProviderShareReceivedChanged: (callback: () => void) => { mocks.sharedChanged = callback; return () => { mocks.sharedChanged = null; }; },
 }));
+vi.mock('../../device-link/providerShareMemberNotes.js', () => ({ providerShareReceivedNotes: {
+  read: () => mocks.receivedNotes,
+  onChanged: (listener: () => void) => { mocks.receivedNoteListeners.add(listener); return () => mocks.receivedNoteListeners.delete(listener); },
+} }));
 vi.mock('../../device-link/providerShareRuntime.js', () => ({ readReceivedProviderShareQuota: (...args: unknown[]) => mocks.sharedRead(...args) }));
 vi.mock('../../device-link/index.js', () => ({
   getSelfDeviceId: () => 'self',
@@ -105,6 +110,10 @@ vi.mock('../../maker-host/provider-presentation-store.js', () => ({
 }));
 vi.mock('../../subscription-accounts/runtime.js', () => ({
   readSubscriptionPool: (...args: unknown[]) => mocks.poolRead(...args),
+  readSubscriptionPoolInBackground: (providerId: string, resetDue: boolean) => {
+    mocks.poolBackground(providerId, resetDue);
+    return resetDue ? mocks.poolRefresh(providerId, true) : mocks.poolRead(providerId);
+  },
   refreshSubscriptionPool: (...args: unknown[]) => mocks.poolRefresh(...args),
   onSubscriptionAccountsChanged: (listener: () => void) => { mocks.poolListeners.add(listener); return () => mocks.poolListeners.delete(listener); },
 }));
@@ -158,6 +167,14 @@ import { createLinuxQuotaPanelLifecycle } from '../../linuxTrayLifecycle';
 import { WindowsQuotaPanel } from '../../quota-overview/windowsPanel';
 import * as quotaOverview from '../../quota-overview/service';
 import { acceptMenubarDeviceIconPrefs, resetMenubarDeviceIconPrefsForTests } from '../deviceIcons';
+import {
+  resetProviderAccountUsageForTest, setAccountUsageFetch, setAccountUsageKeyReader,
+  setAccountUsageNow, setAccountUsageProviderReader,
+} from '../../maker-host/provider-account-usage';
+vi.mock('../../maker-host/remote-provider-access-store.js', () => ({
+  isRemoteProviderInvocationAllowed: (id: string) => id !== 'blocked',
+  remoteProviderAccessEpoch: () => 0,
+}));
 import { getQuotaOverviewService, QuotaOverviewService, readUsageWidgetSnapshot } from '../../quota-overview/service';
 import { beginAppSessionBoundary } from '../../appSessionState';
 import { registerMenubarRouteCatalogRefresh } from '../routeConfig';
@@ -168,6 +185,7 @@ beforeEach(() => {
   mocks.app.isPackaged = true;
   vi.useFakeTimers(); mocks.revision = 0; mocks.listeners.clear(); mocks.refresh.mockReset(); mocks.collect.mockReset();
   mocks.sharedRead.mockReset(); mocks.sharedChanged = null; mocks.sharedAccessEpoch = 0; mocks.sharedProviderId = 'anthropic';
+  mocks.receivedNotes = {}; mocks.receivedNoteListeners.clear();
   mocks.balanceFetch.mockReset(); mocks.auth.user.membershipKind = 'org';
   mocks.authRealm = 'global'; mocks.balanceEndpoint = 'https://credits.example.test';
   mocks.authListeners.clear(); mocks.usageListeners.clear();
@@ -175,7 +193,7 @@ beforeEach(() => {
   mocks.activities = []; mocks.attentionListeners.clear(); mocks.publish.mockReset();
   mocks.openOverviewSession.mockReset(); mocks.openLocalSession.mockReset();
   mocks.openDeviceManagement.mockReset(); mocks.onHelperMessage = null;
-  mocks.pool = null; mocks.poolRead.mockReset(); mocks.poolRefresh.mockReset(); mocks.poolListeners.clear();
+  mocks.pool = null; mocks.poolRead.mockReset(); mocks.poolRefresh.mockReset(); mocks.poolBackground.mockReset(); mocks.poolListeners.clear();
   mocks.pluginPoolRead.mockReset(); mocks.pluginAccountListeners.clear(); mocks.pluginQuotaModelListeners.clear(); mocks.pluginQuotaModels = [];
   mocks.pluginEngines = []; mocks.pluginUsageRead.mockReset(); mocks.pluginEngineListeners.clear();
   mocks.presentationListeners.clear(); mocks.providerName = 'OpenAI'; mocks.providerCustomName = false;
@@ -522,6 +540,65 @@ it('coalesces plugin model evidence notifications into one overview and widget u
   expect(mocks.pluginQuotaModelListeners.size).toBe(0);
 });
 
+it('reads pooled quota as unattended work unless someone is looking at it', async () => {
+  mocks.pool = { providerId: 'anthropic', kind: 'anthropic', configured: true, strategy: 'rotate', accounts: [] };
+  mocks.poolRead.mockImplementation(async () => mocks.pool);
+  mocks.collect.mockImplementation((deps: MenubarCollectDeps) => collectActual({ ...deps,
+    readUsage: async () => null, readBalance: async () => null, activities: () => [],
+  }));
+  const reads = () => [mocks.poolBackground.mock.calls.length, mocks.poolRead.mock.calls.length];
+  const release = overview.acquire();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads()).toEqual([1, 1]);
+    await vi.advanceTimersByTimeAsync(5 * 60_000 + 400);
+    expect(reads()).toEqual([2, 2]);
+
+    const requested = overview.fresh(1_000, { maxBuildAgeMs: 0 });
+    await vi.advanceTimersByTimeAsync(0);
+    await requested;
+    expect(reads()).toEqual([2, 3]);
+
+    overview.setInteractive(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads()).toEqual([2, 4]);
+    overview.setInteractive(false);
+
+    await vi.advanceTimersByTimeAsync(5 * 60_000 + 400);
+    expect(reads()[0]).toBe(3);
+  } finally { release(); }
+});
+
+it('uses reset mode instead of manual force when an attended quota window resets', async () => {
+  const resetsAtSec = Math.floor((Date.now() + 60_000) / 1000);
+  mocks.pool = { providerId: 'anthropic', kind: 'anthropic', configured: true, strategy: 'rotate', accounts: [{
+    id: 'default', paused: false, limit: 4, weight: 1, directory: '/fixture/claude', running: 0,
+    identity: 'claude@example.com', status: 'ready', usage: { claude: {
+      fiveHour: { utilization: 80, resetsAt: resetsAtSec },
+      sevenDay: null,
+      updatedAt: Date.now(),
+      source: 'cli-usage',
+    } },
+  }] };
+  mocks.poolRead.mockImplementation(async () => mocks.pool);
+  mocks.poolRefresh.mockImplementation(async () => mocks.pool);
+  mocks.collect.mockImplementation((deps: MenubarCollectDeps) => collectActual({ ...deps,
+    readUsage: async () => null, readBalance: async () => null, activities: () => [],
+  }));
+  const release = overview.acquire();
+  try {
+    overview.setInteractive(true);
+    await vi.advanceTimersByTimeAsync(0);
+    mocks.poolRefresh.mockClear();
+
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect(mocks.poolRefresh).toHaveBeenCalledWith('anthropic', 'reset');
+  } finally {
+    overview.setInteractive(false);
+    release();
+  }
+});
+
 it.each(['openai', 'legacy-target'])('refreshes the %s account pool through the native refresh button', async providerId => {
   mocks.pool = { providerId, kind: 'openai', configured: true, strategy: 'rotate', accounts: [{
     id: 'extra', paused: false, limit: 4, weight: 1, directory: '/fixture/extra', running: 0,
@@ -655,6 +732,20 @@ it('updates same-count unread content immediately and opens through the island h
   expect(mocks.openLocalSession).not.toHaveBeenCalled();
   mocks.onHelperMessage?.({ type: 'open-session', sessionId: 'usage-only' });
   expect(mocks.openLocalSession).toHaveBeenCalledWith('usage-only');
+  service.stop();
+});
+
+it('publishes the shared group chat label instead of the group name in privacy mode', async () => {
+  mocks.collect.mockResolvedValue(emptyMenubarInputs(Date.now(), 'Fixture'));
+  mocks.activities = [{ ...activity('chat-group:one'), title: 'Private group', groupChat: { avatars: [] } }, activity('task')];
+  const service = new MenubarService({ openNewTask() {}, overview });
+  service.init();
+  await vi.advanceTimersByTimeAsync(1500);
+  mocks.onHelperMessage?.({ type: 'settings', patch: { privacy: true } });
+  await vi.advanceTimersByTimeAsync(1500);
+  const view = mocks.publish.mock.calls.at(-1)?.[0] as MenubarView;
+  expect(view.activities?.map(row => row.title)).toEqual(['bots.groupChat.mask.catchup.main', 'menubar.tasks.private']);
+  expect(JSON.stringify(view)).not.toContain('Private group');
   service.stop();
 });
 
@@ -855,6 +946,54 @@ it('answers a widget request with no panel running and stops collecting when the
   expect(getQuotaOverviewService().latest()).toBeNull();
 });
 
+it('refreshes only allowed official balances independently of cached widget sources', async () => {
+  const now = Date.now();
+  const collected = emptyMenubarInputs(now, 'Fixture');
+  collected.sources.push(
+    { kind: 'balance', id: 'balance', logoSvg: '', available: 80, fullAmount: 100,
+      burnPerDay: 10, observedAtMs: now, currency: 'USD', quota: null },
+    { kind: 'subscription', id: 'plan', providerId: 'plan', family: 'codex', logoSvg: '', brand: 'Codex',
+      account: null, plan: null, credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: now,
+      windows: [{ kind: 'week', label: 'weekly', usedPercent: 20, resetsAtMs: now + 60_000, windowMinutes: 10080 }] },
+  );
+  for (const id of ['ds', 'blocked', 'proxy']) {
+    collected.sources.push({ kind: 'payg', id, providerId: id, name: 'DeepSeek', billing: 'api', logoSvg: '' });
+  }
+  mocks.collect.mockResolvedValue(collected);
+  setAccountUsageProviderReader(id => ({
+    id, name: 'DeepSeek', source: 'user', agents: ['codex'], auth: { method: 'apiKey' },
+    routing: { codex: { upstream: id === 'proxy' ? 'https://example.org' : 'https://api.deepseek.com', authStrategy: 'api-key-header' } },
+    models: {},
+  }));
+  setAccountUsageKeyReader(() => 'fixture-key');
+  setAccountUsageNow(() => Date.now());
+  const query = vi.fn().mockResolvedValueOnce(Response.json({ is_available: true, balance_infos: [
+    { currency: 'CNY', total_balance: '8.20', granted_balance: '2', topped_up_balance: '6.20' },
+    { currency: 'USD', total_balance: '0', granted_balance: '0', topped_up_balance: '0' },
+  ] })).mockRejectedValue(new Error('offline'));
+  setAccountUsageFetch(query);
+  try {
+    const pending = readUsageWidgetSnapshot();
+    await vi.advanceTimersByTimeAsync(0);
+    const first = await pending;
+    expect(first.ok && first.snapshot.providerBalances).toEqual([
+      { providerId: 'ds', name: 'DeepSeek', fetchedAtMs: now, currency: 'CNY', totalBalance: '8.20' },
+      { providerId: 'ds', name: 'DeepSeek', fetchedAtMs: now, currency: 'USD', totalBalance: '0' },
+    ]);
+    expect(query).toHaveBeenCalledOnce();
+    expect(String(query.mock.calls[0]![0])).toBe('https://api.deepseek.com/user/balance');
+    expect(JSON.stringify(first)).not.toContain('fixture-key');
+    await vi.advanceTimersByTimeAsync(16_000);
+    const next = await readUsageWidgetSnapshot();
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(next.ok && next.snapshot.providerBalances).toBeUndefined();
+    expect(next.ok && next.snapshot.sources.map(source => source.kind).sort()).toEqual(['balance', 'subscription']);
+  } finally {
+    resetProviderAccountUsageForTest();
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+  }
+});
+
 it('never serves a build read for the previous account', async () => {
   mocks.collect.mockResolvedValue(emptyMenubarInputs(Date.now(), 'Fixture'));
   const pending = readUsageWidgetSnapshot();
@@ -1033,9 +1172,9 @@ it('collects authorized shared quota into the overview for every consumer and dr
   await vi.advanceTimersByTimeAsync(0);
   expect(mocks.sharedRead).toHaveBeenCalledTimes(1);
   expect(overview.latest()?.input.sources).toContainEqual(expect.objectContaining({ id: 'share:share-one', providerId: 'anthropic' }));
-  expect(mocks.publish.mock.lastCall?.[0].sources).toContainEqual(expect.objectContaining({ id: 'share:share-one', value: '82' }));
+  expect(mocks.publish.mock.lastCall?.[0].sources).toContainEqual(expect.objectContaining({ id: 'share:share-one', value: '64', accountCount: 2 }));
   expect(mocks.publish.mock.lastCall?.[0].details['share:share-one']).toMatchObject({
-    plan: 'menubar.shared.highestWeekly', saySecondary: 'menubar.shared.highestWeeklyNote',
+    plan: 'menubar.routing.accounts_other', saySecondary: 'menubar.shared.note',
   });
   expect(buildUsageWidgetSnapshot(overview.latest()!.view, Date.now(), () => null)?.sources)
     .toContainEqual(expect.objectContaining({ id: 'share:share-one', logo: 'claude' }));
@@ -1067,6 +1206,40 @@ it('collects authorized shared quota into the overview for every consumer and dr
   const calls = mocks.sharedRead.mock.calls.length;
   await vi.advanceTimersByTimeAsync(10 * 60_000);
   expect(mocks.sharedRead).toHaveBeenCalledTimes(calls);
+});
+
+it('renames a received share in the menu bar and phone widget as soon as its private note changes', async () => {
+  mocks.sharedRead.mockResolvedValue({ version: 1, capabilities: { quota: true, usage: false },
+    status: { quota: 'ready', usage: 'disabled' }, usage: null,
+    quota: { group: false, partial: false, accounts: [{ state: 'ready', updatedAt: Date.now(), balance: null,
+      windows: [{ kind: 'week', remainingPercent: 46, resetsAt: Date.now() + 86_400_000, windowMinutes: 10080, label: null }] }] },
+  });
+  mocks.collect.mockResolvedValue(emptyMenubarInputs(Date.now(), 'Fixture'));
+  const service = new MenubarService({ openNewTask() {}, overview });
+  service.init();
+  await vi.advanceTimersByTimeAsync(0);
+  const names = () => [
+    mocks.publish.mock.lastCall?.[0].sources.find((source: { id: string }) => source.id === 'share:share-one')?.name,
+    buildUsageWidgetSnapshot(overview.latest()!.view, Date.now(), () => null)?.sources.find(source => source.id === 'share:share-one')?.name,
+  ];
+  const setNotes = (notes: Record<string, string>) => {
+    mocks.receivedNotes = notes;
+    for (const listener of mocks.receivedNoteListeners) listener();
+  };
+  expect(names()).toEqual(['Private sharer', 'Private sharer']);
+  setNotes({ 'share-one': 'Studio plan', 'share-two': 'Other plan' });
+  expect(names()).toEqual(['Studio plan', 'Studio plan']);
+  mocks.onHelperMessage?.({ type: 'settings', patch: { privacy: true } });
+  await vi.advanceTimersByTimeAsync(400);
+  expect(names()).toEqual(['Claude', 'Claude']);
+  mocks.onHelperMessage?.({ type: 'settings', patch: { privacy: false } });
+  await vi.advanceTimersByTimeAsync(400);
+  expect(names()).toEqual(['Studio plan', 'Studio plan']);
+  setNotes({ 'share-two': 'Other plan' });
+  expect(names()).toEqual(['Private sharer', 'Private sharer']);
+  expect(mocks.sharedRead).toHaveBeenCalledTimes(1);
+  service.stop();
+  expect(mocks.receivedNoteListeners.size).toBe(0);
 });
 
 it.each([[500, true], [5_000, false]])('waits for the share batch within the fresh() limit (reply %ims)', async (delayMs, included) => {

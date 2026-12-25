@@ -23,6 +23,11 @@ export function acknowledgeCurrentTerms(): void {
   acceptedThisSession = LEGAL_TERMS_VERSION;
 }
 
+export function hasCurrentLegalTermsInMemory(): boolean {
+  const saved = store.readCachedOverrides();
+  return acceptedThisSession === LEGAL_TERMS_VERSION || saved?.acceptedVersion === LEGAL_TERMS_VERSION;
+}
+
 export function readLegalTermsConsentStatus(): 'current' | 'outdated' | 'unknown' {
   settingsFilePath();
   if (acceptedThisSession === LEGAL_TERMS_VERSION) return 'current';

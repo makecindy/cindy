@@ -18,6 +18,7 @@ import {
 } from '../../../desktop/src/main/model-access/mediaModelsCore.js';
 import { broadcastSessionSpend } from '../../../desktop/src/main/sessionSpendBroadcasterCore.js';
 import { broadcastTurnCostPayload } from '../../../desktop/src/main/turnCostBroadcasterCore.js';
+import { rebroadcastTodaySpend } from '../../../desktop/src/main/usageBroadcasterCore.js';
 import { fetchGatewayVideoSettlementWith } from '../../../desktop/src/main/usage/gatewayVideoSettlementPollCore.js';
 import {
   createGatewayVideoSettlementService,
@@ -26,9 +27,11 @@ import {
 } from '../../../desktop/src/main/usage/gatewayVideoSettlementServiceCore.js';
 import { refreshMediaUserTurnCost } from '../../../desktop/src/main/usage/mediaTurnCost.js';
 import { captureHostMediaWriter } from '../agent/media-invocation-runtime.js';
+import { notifyHostScheduleChanged } from '../agent/schedule-changed.js';
 import { hostBlobStore } from '../media-store.js';
 import { hostOutbound } from '../outbound.mjs';
 import { hostPluginVideoCatalog, type HostPluginCindyVideoService } from '../plugins/pluginCindyVideoCore.js';
+import { createHostPluginMediaRequestPorts } from './plugin-cindy-media-requests.js';
 import { hostPluginModelAccess, type HostPluginModelAccessSource } from './plugin-model-access.js';
 
 const log = createLogger('plugin-cindy-videos');
@@ -100,12 +103,17 @@ export function createHostPluginCindyVideoPorts(sources: HostPluginCindyVideoSou
     },
     refreshMediaUserTurnCost: (db, sessionId, clientId, preSend) => refreshMediaUserTurnCost(db, sessionId, clientId, preSend),
     broadcastTurnCostPayload: (payload, scope) => broadcastTurnCostPayload(payload, scope),
-    broadcastSchedulerChanged: () => {},
+    broadcastSchedulerChanged: scheduleId => notifyHostScheduleChanged(scheduleId),
     broadcastSessionSpend: (payload, scope) => broadcastSessionSpend(payload, scope),
-    rebroadcastTodaySpend: () => {},
+    rebroadcastTodaySpend: scope => rebroadcastTodaySpend(scope),
     log,
   });
 
+  const captureWriter = () => captureHostMediaWriter(() => sources.holdGeneration(), () => sources.assertWritable());
+  const prepare = async () => {
+    settlement.start();
+    if (modelAccess.ready()) await listExecutableMediaModels([], { includeDisabled: true, includeSharedImages: false });
+  };
   return {
     ...hostPluginVideoCatalog({
       disableOverrides: () => readModelDisableOverrides(),
@@ -121,16 +129,19 @@ export function createHostPluginCindyVideoPorts(sources: HostPluginCindyVideoSou
         isCatalogMediaModelVisible(providerId, modelId, defaultEnabled, undefined, kind),
       warn: (message, meta) => log.warn(message, meta),
     }, videoRegistry),
-    prepare: async () => {
-      settlement.start();
-      if (modelAccess.ready()) await listExecutableMediaModels([], { includeDisabled: true, includeSharedImages: false });
-    },
+    prepare,
     registry: videoRegistry,
     invoke: (request, context, sessionId, observeResponse, observer) =>
       callCindyMedia(request, context, sessionId, observeResponse, observer),
     settlementObserver: () => settlement.observer,
-    captureWriter: () => captureHostMediaWriter(() => sources.holdGeneration(), () => sources.assertWritable()),
+    captureWriter,
     blobs: hostBlobStore,
     settlement,
+    mediaRequests: createHostPluginMediaRequestPorts({
+      gatewayConnection,
+      settlementObserver: () => settlement.observer,
+      captureWriter,
+      prepare,
+    }),
   };
 }

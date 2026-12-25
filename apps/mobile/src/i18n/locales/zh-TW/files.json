@@ -1,5 +1,7 @@
 {
   "browser": {
+    "shareAll": "全部分享 / 儲存",
+    "showAll": "查看所有檔案",
     "titleFallback": "遠端檔案",
     "workdirSuffix": " · 工作目錄",
     "footerOnline": "已連線 · 即時同步",

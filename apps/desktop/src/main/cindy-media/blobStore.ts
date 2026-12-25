@@ -730,21 +730,29 @@ export function createBlobStore(ports: BlobStorePaths) {
     return stale;
   }
 
-  async function cleanupTmpFiles(maxAgeMs: number, scope: BlobScope = 'blobs', assertStillValid?: () => void): Promise<number> {
+  async function cleanupTmpFiles(maxAgeMs: number, scope: BlobScope = 'blobs', assertStillValid?: () => void) {
     let removed = 0;
+    let skipped = 0;
+    let freedBytes = 0;
     for (const abs of await listStaleTmpFiles(maxAgeMs, scope)) {
       try {
         const verifiedPath = scope !== 'blobs' ? await assertBlobPathContained(abs, scope) : abs;
-        if (ports.pinnedMaintenance) await removePinnedMediaPath(getUserDataDir(), verifiedPath, false, assertStillValid ?? (() => {}));
-        else {
+        let stat;
+        if (ports.pinnedMaintenance) {
+          stat = await removePinnedMediaPath(getUserDataDir(), verifiedPath, false, assertStillValid ?? (() => {}));
+          if (!stat) { skipped++; continue; }
+        } else {
+          stat = await fs.lstat(verifiedPath, { bigint: true });
           assertStillValid?.();
-          await fs.rm(verifiedPath, { force: true });
+          await fs.unlink(verifiedPath);
         }
         removed++;
+        if (stat.isFile() && stat.nlink === 1n) freedBytes += Number(stat.size);
       } catch {
+        skipped++;
       }
     }
-    return removed;
+    return { removed, skipped, freedBytes };
   }
   return { getBlobsRoot, blobUrl, extForMime, supportedMime, mimeForExt, writeBlob, resolveSafe, resolveHashRef, parseBlobUrl, readFile, parseClientWallpaperUrl, readClientWallpaperFile, openClientWallpaperVideo, parseOrgSplashUrl, readOrgSplashFile, hasContainedBlobSync, openBlobFile, listBlobFiles, deleteBlobFile, listStaleTmpFiles, cleanupTmpFiles };
 }

@@ -27,6 +27,7 @@ import {
   workspaceJournalFiles,
   awaitFilePresent,
   awaitCondition,
+  publishProbeChallenge,
   writeEarlyDescendantProbe,
   scheduleWorkspaceRestartNow,
 } from '../test-support/workspace-maintenance-real-host-fixture.js';
@@ -117,7 +118,7 @@ test('continuous tree observation holds successor while early detached descendan
   assert.equal(fs.readFileSync(path.join(targetA, 'notes.txt'), 'utf8'), 'real-host-workspace-data');
 
   const nonceA = randomUUID();
-  fs.writeFileSync(challengeA, nonceA);
+  publishProbeChallenge(challengeA, nonceA);
   const lateReplyA = (await awaitFilePresent(answerA, 500))
     ? (JSON.parse(fs.readFileSync(answerA, 'utf8')) as { pid?: number; nonce?: string })
     : null;

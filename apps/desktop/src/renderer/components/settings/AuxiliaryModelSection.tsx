@@ -320,7 +320,8 @@ export function AuxiliaryModelSectionView({
                 >
                   {pending
                     ? t(`settings.auxiliaryModels.${statusKey}`)
-                    : t(saveState === 'failed' ? 'settings.auxiliaryModels.retryAction' : 'settings.auxiliaryModels.save')}
+                    : t(saveState === 'failed' ? 'settings.auxiliaryModels.retryAction'
+                      : needsRetest && !hasDraftChanges ? 'settings.auxiliaryModels.retestAndSave' : 'settings.auxiliaryModels.save')}
                 </Button>
               ) : null}
               <Select data-setting-id={personalizationDetailsSettings.auxiliaryModelsTitle.id}
@@ -431,6 +432,12 @@ export function AuxiliaryModelSectionView({
               <span className="mb-1 block">
                 {t('settings.auxiliaryModels.compatibilityHint')}
               </span>
+              <span className="mb-1 block">
+                {t('settings.auxiliaryModels.autoReviewBillingHint')}
+              </span>
+              <span className="mb-1 block">
+                {t('settings.auxiliaryModels.autoReviewDisableCindyHint')}
+              </span>
               {t('settings.auxiliaryModels.customHint')}
             </p>
           </>
@@ -444,6 +451,12 @@ export function AuxiliaryModelSectionView({
                 {t('settings.auxiliaryModels.signInHint')}
               </p>
             ) : null}
+            <p className="mt-1 text-12 leading-[1.5] text-[var(--text-tertiary)]">
+              {t('settings.auxiliaryModels.autoReviewBillingHint')}
+            </p>
+            <p className="mt-1 text-12 leading-[1.5] text-[var(--text-tertiary)]">
+              {t('settings.auxiliaryModels.autoReviewDisableCindyHint')}
+            </p>
           </SettingsBlock>
         )}
         {healthSnapshots.length > 0 && (
@@ -455,6 +468,7 @@ export function AuxiliaryModelSectionView({
                   rate: health.attemptCount ? Math.round((1 - health.failureRate) * 100) : '—',
                   status: health.status === 'isolated' ? t('settings.auxiliaryModels.healthPaused') : health.status === 'recovered' ? t('settings.auxiliaryModels.healthRecovered', { model: health.model }) : t('settings.auxiliaryModels.healthMonitoring'),
                 })}
+                {health.status === 'isolated' && <span className="block">{t('settings.auxiliaryModels.healthPausedRetry')}</span>}
                 <span className="block">{t('settings.auxiliaryModels.lastError')}</span>
                 <span className="block">{auxiliaryErrorSummary(health, t)}</span>
                 <AuxiliaryErrorDetail message={health.upstreamMessage} />

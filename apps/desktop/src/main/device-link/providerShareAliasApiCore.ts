@@ -45,6 +45,16 @@ function isSharingVaultUnreadable(error: unknown): boolean {
       || error.message === 'AGENT_NET_SHARING_VAULT_UNAVAILABLE');
 }
 
+export function addProviderShareAlias(
+  ports: Pick<ProviderShareAliasPorts, 'route' | 'rememberAliases'>,
+  route: AgentNetSharingRoute,
+  category: ProviderShareAliasCategory,
+  id: string,
+): void {
+  const latest = ports.route(route.resourceId) ?? route;
+  ports.rememberAliases(latest, { [category]: [...new Set([...(latest.aliases?.[category] ?? []), id])] });
+}
+
 export function createProviderShareAliasApi(ports: ProviderShareAliasPorts): ProviderShareAliasApi {
   function aliasApi(
     category: ProviderShareAliasCategory,
@@ -61,10 +71,8 @@ export function createProviderShareAliasApi(ports: ProviderShareAliasPorts): Pro
     }
     return { route, api: route ? ports.scoped(route) : ports.legacy };
   }
-  function addAlias(route: AgentNetSharingRoute, category: ProviderShareAliasCategory, id: string): void {
-    const latest = ports.route(route.resourceId) ?? route;
-    ports.rememberAliases(latest, { [category]: [...new Set([...(latest.aliases?.[category] ?? []), id])] });
-  }
+  const addAlias = (route: AgentNetSharingRoute, category: ProviderShareAliasCategory, id: string) =>
+    addProviderShareAlias(ports, route, category, id);
   function admitted(route: AgentNetSharingRoute, result: { shareId?: string; memberId?: string }) {
     if (result.shareId !== route.resourceId || !result.memberId) throw new Error('INVALID_AGENT_NET_SHARING_ADMISSION');
     const next = route.hostDeviceId !== ports.deviceId() ? ports.rememberGuest(route, result.memberId) : route;

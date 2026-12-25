@@ -32,11 +32,17 @@
   "usageOther": "其餘",
   "usageTitle": "用度總覽",
   "usageAutomatic": "自動",
+  "usageAutomaticAway": "暫不能通 {{name}}",
   "usageAllComputers": "諸電腦",
   "usageAllWaitingNotice": "尚未同步：{{names}}",
   "usageAllOutdatedNotice": "須更新 Cindy：{{names}}",
   "usageOnlyDevice": "唯 {{name}}",
   "usagePlans": "諸約餘量",
+  "usageSummary": "總覽",
+  "usageAllSubscriptions": "諸訂閱",
+  "usagePageNext": "次頁",
+  "usagePageFirst": "回初頁",
+  "usagePageProgress": "第 {{page}} 頁，共 {{count}} 頁",
   "usageBudget": "本期預算之餘",
   "usageWaiting": "既連電腦，諸約餘量及今日耗用當見於此",
   "usageUpdateDesktop": "更新電腦之 Cindy，即可觀耗用",
@@ -207,8 +213,36 @@
         "proxyUpdateRequired": "請先升級同一區域網路內上線電腦的 Cindy，再使用區域網路遠端喚醒。",
         "rateLimited": "操作過於頻繁，請稍後再試。",
         "noLanProxy": "目前同一區域網路內沒有可用的上線 Cindy 電腦可喚醒此裝置。",
-        "failed": "未能喚醒「{{name}}」。"
-      }
+        "failed": "未能喚醒「{{name}}」。",
+        "sent": "已向「{{name}}」發喚醒封包，候其上線…",
+        "timeout": "候之逾時，「{{name}}」猶未上線。或已閉機、未啟網路喚醒，抑或 {{appName}} 未隨系統自啟。",
+        "powerDisabled": "「{{name}}」未啟遠端電源控制。",
+        "powerUpdateRequired": "請先更新「{{name}}」之 {{appName}}，再行遠端休眠、重啟與關機。",
+        "sleepSent": "已向「{{name}}」傳送休眠指令。",
+        "sleepFailed": "未能讓「{{name}}」進入休眠。",
+        "restartSent": "已向「{{name}}」發重啟令。",
+        "restartFailed": "未能重啟「{{name}}」。",
+        "shutdownSent": "已向「{{name}}」發關機令。",
+        "shutdownFailed": "未能關閉「{{name}}」。"
+      },
+      "powerSectionTitle": "電源與鎖屏",
+      "sleepButton": "遠端休眠",
+      "sleepConfirmTitle": "讓「{{name}}」進入休眠？",
+      "sleepConfirmDescription": "「{{name}}」將立即進入休眠並暫停遠端連線，執行中的任務可能會被中斷。",
+      "sleepConfirmAction": "確認休眠",
+      "restartButton": "遠端重啟",
+      "restartConfirmTitle": "重啟「{{name}}」？",
+      "restartConfirmDescription": "「{{name}}」將即刻重啟，遠連與正行差事俱將中斷。",
+      "restartConfirmAction": "即刻重啟",
+      "shutdownButton": "遠端關機",
+      "shutdownConfirmTitle": "關閉「{{name}}」？",
+      "shutdownConfirmDescription": "「{{name}}」將即刻斷電關機，未存之稿恐有失。關機後（S5）若主機板未啟關機喚醒，將難再由區域網路遠端喚醒。",
+      "shutdownConfirmAction": "即刻關機",
+      "powerDisabledHint": "休眠、重啟與關機未啟。請於該機「本機」設定中啟之。",
+      "powerUpdateHint": "更新該機 {{appName}} 後，方可用休眠、重啟與關機。",
+      "sleepShort": "休眠",
+      "restartShort": "重啟",
+      "shutdownShort": "關機"
     },
     "iconEditor": {
       "title": "修器徽",
@@ -277,6 +311,28 @@
       "openedOnComputer": "已於「{{name}}」啟遠端連線之規制。",
       "openFailed": "未能遙啟規制，請於電腦自入「規制 → 遠端連線」。",
       "dismiss": "閉此示"
+    },
+    "control": {
+      "beingControlledShort": "正受控",
+      "controlledCount": "{{count}} 端控中",
+      "controlledByPeer": "正為「{{name}}」所控",
+      "viewedByPeer": "正為「{{name}}」所觀",
+      "controlledByMultiple": "正有 {{count}} 器相連",
+      "disconnectAll": "斷其控制",
+      "disconnectAndLockConfirmAction": "斷連並鎖屏",
+      "disconnected": "已斷「{{name}}」遠端桌面連線。",
+      "disconnectedAndLocked": "已斷「{{name}}」遠端桌面連線並鎖屏。",
+      "disconnectFailed": "未能斷去「{{name}}」遠端桌面連線。",
+      "upgradeRequired": "請更新「{{name}}」之 {{appName}} 以行遠端管控。",
+      "lockButton": "遠端鎖屏",
+      "locked": "已鎖「{{name}}」螢幕。",
+      "lockUnsupported": "「{{name}}」尚不支援遠端鎖屏，請更新其 {{appName}}。",
+      "lockFailed": "未能鎖定「{{name}}」螢幕。",
+      "disconnectShort": "斷開",
+      "disconnectActionSheetTitle": "欲斷「{{name}}」之遠控乎？",
+      "disconnectActionSheetDescription": "此舉即止今之遠控連結，亦可擇並鎖其屏。",
+      "disconnectOnlyAction": "僅斷遠控",
+      "lockShort": "鎖屏"
     }
   },
   "common": {
@@ -781,7 +837,9 @@
         "automations": "自動之務",
         "taskCreated": "他差事所立之務",
         "teammates": "同伴之務",
-        "im": "即時通訊之務"
+        "im": "即時通訊之務",
+        "taskSuggestions": "差事之薦",
+        "inboxClearedHint": "收件匣既清之示"
       },
       "taskInfoSection": {
         "identity": "差事之識",
@@ -854,6 +912,7 @@
     },
     "viewAllConversations": "盡覽差事 {{count}} 件",
     "viewAllRuns": "盡覽所行 {{count}} 次",
+    "viewAllRunsEntry": "盡覽所行",
     "preview": {
       "needAttention": "{{count}} 件須留意",
       "waiting": "待理 {{count}} 件",
@@ -990,6 +1049,13 @@
     },
     "child": {
       "openA11y": "啟自運所生之差事 {{title}}"
+    },
+    "earlierTasks": {
+      "load": "載更早差事",
+      "loading": "方載更早差事…",
+      "retry": "載之未成，點此再試",
+      "update": "欲載更早差事，請更新案頭之 Cindy。",
+      "moreOnDevice": "此機尚有更早差事"
     },
     "viewAllRuns": "盡覽所行 {{count}} 次"
   },
@@ -1148,6 +1214,7 @@
     "artifacts": "所成",
     "direct": "同伴往來",
     "settings": "模型與權柄",
+    "confirmToggleOff": "闔",
     "search": "尋訊",
     "models": "模型鏈",
     "permissions": "所為之權柄",

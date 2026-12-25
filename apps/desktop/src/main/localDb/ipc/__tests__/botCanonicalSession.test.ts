@@ -88,7 +88,11 @@ vi.mock('electron-store', () => ({ default: class {
 const pluginEngineViews = vi.hoisted(() => ({ list: null as null | (() => unknown[]) }));
 vi.mock('../../../maker-ipc/pluginEnginesIpc.js', async importOriginal => {
   const real = await importOriginal<typeof import('../../../maker-ipc/pluginEnginesIpc.js')>();
-  return { ...real, listPluginEngineViews: () => (pluginEngineViews.list ? pluginEngineViews.list() : real.listPluginEngineViews()) };
+  return {
+    ...real,
+    listPluginEngineViewsForAdmission: async (...args: Parameters<typeof real.listPluginEngineViewsForAdmission>) =>
+      pluginEngineViews.list?.() ?? real.listPluginEngineViewsForAdmission(...args),
+  };
 });
 vi.mock('../../../maker-ipc/appDefaultModelControl.js', async importOriginal => ({
   ...await importOriginal<typeof import('../../../maker-ipc/appDefaultModelControl.js')>(),
@@ -159,6 +163,7 @@ vi.mock('../../../maker-ipc/botDefaultProvisioning.js', () => ({
   },
 }));
 vi.mock('electron', () => ({
+  safeStorage: { isEncryptionAvailable: () => false },
   app: {
     getPath: vi.fn(() => h.userDataDir),
     getAppPath: () => resolve(__dirname, '../../../../..'),
@@ -2458,6 +2463,34 @@ describe('Bot canonical Session lifecycle', () => {
     expect(await invoke('local-db:bots:get', 'bot-1')).toEqual(before);
   });
 
+  it('prepares and saves an animated GIF buddy avatar with its original bytes', async () => {
+    h.ownerScopeKey = 'local:fixture:1';
+    const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
+    const filePath = join(h.userDataDir, 'companion-avatar.gif');
+    writeFileSync(filePath, gif);
+    try {
+      h.showOpenDialog.mockClear();
+      h.showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [filePath] });
+      const source = await invoke('local-db:bots:choose-avatar-source', undefined);
+      expect(h.showOpenDialog).toHaveBeenCalledWith(expect.objectContaining({
+        filters: [expect.objectContaining({ extensions: expect.arrayContaining(['png', 'jpg', 'jpeg', 'webp', 'gif']) })],
+      }));
+      expect(source).toEqual({ canceled: false, previewDataUrl: `data:image/gif;base64,${gif.toString('base64')}` });
+
+      h.showOpenDialog.mockClear();
+      h.showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [filePath] });
+      const saved = await invoke('local-db:bots:choose-avatar', { botId: 'bot-1' });
+      expect(h.showOpenDialog).toHaveBeenCalledWith(expect.objectContaining({
+        filters: [expect.objectContaining({ extensions: expect.arrayContaining(['png', 'jpg', 'jpeg', 'webp', 'gif']) })],
+      }));
+      expect(saved.canceled).toBe(false);
+      expect(saved.profile.avatar).toMatch(/\.gif$/);
+      expect(readFileSync(resolveSafe(saved.profile.avatar).absPath)).toEqual(gif);
+    } finally {
+      rmSync(filePath, { force: true });
+    }
+  });
+
   it('rejects an untrusted source chooser before opening a file dialog', async () => {
     h.showOpenDialog.mockClear();
     vi.mocked(assertTrustedAppRendererEvent).mockImplementationOnce(() => { throw new Error('untrusted'); });
@@ -2949,6 +2982,64 @@ describe('Bot canonical Session lifecycle', () => {
     expect(read(roLane.sessionId)).toMatchObject({ permission_mode: 'ask', status: 'active' });
   });
 
+  it('resolves modelGroup overrides dynamically and resets agentDeviceId and fastMode when returning to follow-buddy', async () => {
+    h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
+    h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'")
+      .run(JSON.stringify({ permissions: 'trusted', harness: 'codex', model: 'gpt-5-primary', providerId: 'openai' }));
+    const readFull = (id: string) => h.sqlite!
+      .prepare('SELECT model, agent_kind, provider_id, agent_device_id, fast_mode, status FROM sessions WHERE id = ?')
+      .get(id);
+    const resolved: BotModelRoute = {
+      harness: 'codex',
+      model: 'gpt-5-primary',
+      providerId: 'openai',
+      effort: 'high',
+      fastMode: true,
+      agentDeviceId: 'share:studio',
+    };
+    const preview = vi.fn(async (): Promise<BotModelRoute | null> => resolved);
+    modelSettings.setBotModelGroupPreview(preview);
+    try {
+      const overridden = await ensureBotGroupLaneSession({
+        botId: 'bot-1',
+        groupId: 'room',
+        title: 'Group',
+        chatAccess: { mode: 'owner', revision: 1 },
+        modelRoute: { agentKind: 'claude-code', model: 'placeholder', providerId: null, modelGroup: 'smart-auto' },
+      });
+      if (!overridden.ok) throw new Error(overridden.message);
+      expect(preview).toHaveBeenCalledWith('smart-auto', undefined);
+      expect(readFull(overridden.sessionId)).toMatchObject({
+        model: 'gpt-5-primary',
+        agent_kind: 'codex',
+        provider_id: 'openai',
+        agent_device_id: 'share:studio',
+        fast_mode: 1,
+        status: 'active',
+      });
+
+      const reset = await ensureBotGroupLaneSession({
+        botId: 'bot-1',
+        groupId: 'room',
+        title: 'Group',
+        chatAccess: { mode: 'owner', revision: 1 },
+        modelRoute: null,
+      });
+      if (!reset.ok) throw new Error(reset.message);
+      expect(reset.sessionId).not.toBe(overridden.sessionId);
+      expect(readFull(overridden.sessionId)).toMatchObject({ status: 'archived' });
+      expect(readFull(reset.sessionId)).toMatchObject({
+        model: 'gpt-5-primary',
+        agent_kind: 'codex',
+        agent_device_id: null,
+        fast_mode: 0,
+        status: 'active',
+      });
+    } finally {
+      modelSettings.setBotModelGroupPreview(null);
+    }
+  });
+
   it('picks a read-only guest lane model group route on this computer and moves a lane stranded elsewhere back', async () => {
     h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
     h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'").run(JSON.stringify({
@@ -2985,6 +3076,61 @@ describe('Bot canonical Session lifecycle', () => {
 
       const settled = await ensureBotGroupLaneSession({ botId: 'bot-1', groupId: 'room', title: 'Group RO', chatAccess: roAccess, projectDir: '/development' });
       expect(settled).toMatchObject({ ok: true, sessionId: moved.sessionId, created: false });
+    } finally {
+      modelSettings.setBotModelGroupPreview(null);
+    }
+  });
+
+  it('starts a source-routed group lane on the saved effort without replacing an existing lane', async () => {
+    h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
+    h.sqlite!.prepare("UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = 'bot-1'").run(JSON.stringify({
+      harness: 'codex', model: 'gpt', providerId: 'openai',
+      modelChain: [{ harness: 'codex', model: 'gpt', providerId: 'openai', effort: 'max', fastMode: false, modelGroup: 'src:openai' }],
+    }));
+    modelSettings.setBotModelGroupPreview(async (_groupId, pick) => (
+      { harness: 'codex', model: 'gpt', providerId: 'openai', effort: pick?.savedEffort ?? '', fastMode: false }));
+    const effort = (id: string) => (h.sqlite!.prepare('SELECT effort FROM sessions WHERE id = ?').get(id) as { effort: string | null }).effort;
+    const ensure = () => ensureBotGroupLaneSession({
+      botId: 'bot-1', groupId: 'room', title: 'Group', chatAccess: { mode: 'owner', revision: 1 }, modelRoute: null });
+    try {
+      const lane = await ensure();
+      if (!lane.ok) throw new Error(lane.message);
+      expect(effort(lane.sessionId)).toBe('max');
+      h.sqlite!.prepare("UPDATE sessions SET effort = 'low' WHERE id = ?").run(lane.sessionId);
+      expect(await ensure()).toMatchObject({ ok: true, sessionId: lane.sessionId, created: false });
+      expect(effort(lane.sessionId)).toBe('low');
+      h.sqlite!.prepare("UPDATE sessions SET model = 'old-model' WHERE id = ?").run(lane.sessionId);
+      const moved = await ensure();
+      if (!moved.ok) throw new Error(moved.message);
+      expect(moved.sessionId).not.toBe(lane.sessionId);
+      expect(effort(moved.sessionId)).toBe('max');
+    } finally {
+      modelSettings.setBotModelGroupPreview(null);
+    }
+  });
+
+  it.each([
+    { name: 'the chosen effort is used', supported: true, first: 'max', changed: 'low', second: 'low' },
+    { name: 'the source does not offer the chosen effort', supported: false, first: 'high', changed: 'low', second: 'high' },
+  ])('keeps one group lane across messages when $name on a source route', async ({ supported, first, changed, second }) => {
+    h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
+    modelSettings.setBotModelGroupPreview(async (_groupId, pick) => (
+      { harness: 'codex', model: 'gpt', providerId: 'openai', effort: supported ? pick?.savedEffort ?? '' : '', fastMode: false }));
+    const effort = (id: string) => (h.sqlite!.prepare('SELECT effort FROM sessions WHERE id = ?').get(id) as { effort: string | null }).effort;
+    const ensure = (chosen: string) => ensureBotGroupLaneSession({
+      botId: 'bot-1', groupId: 'room', title: 'Group', chatAccess: { mode: 'owner', revision: 1 },
+      modelRoute: { agentKind: 'codex', model: 'gpt', providerId: 'openai', effort: chosen, modelGroup: 'src:openai' },
+    });
+    try {
+      const lane = await ensure('max');
+      if (!lane.ok) throw new Error(lane.message);
+      expect(effort(lane.sessionId)).toBe(first);
+      expect(await ensure('max')).toMatchObject({ ok: true, sessionId: lane.sessionId, created: false });
+      expect(await ensure('max')).toMatchObject({ ok: true, sessionId: lane.sessionId, created: false });
+      const next = await ensure(changed);
+      if (!next.ok) throw new Error(next.message);
+      expect(next.created).toBe(supported);
+      expect(effort(next.sessionId)).toBe(second);
     } finally {
       modelSettings.setBotModelGroupPreview(null);
     }
@@ -6654,6 +6800,25 @@ describe('Teammate model selection shares profile persistence and route reconcil
       configureTaskModelGroupPreview(null);
       writeModelGroupsConfig(previous);
     }
+  });
+
+  it('saves a plugin model for an existing companion Lead', async () => {
+    const created = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+    });
+    const sessionId = created.session.id;
+    h.sqlite!.prepare("UPDATE sessions SET orca_role = 'lead' WHERE id = ?").run(sessionId);
+    const plugin: BotModelRoute = {
+      harness: 'acp', providerId: 'acp-plugin:fixture:echo', model: 'default', effort: '', fastMode: false,
+    };
+
+    await invoke('local-db:bots:update', { id: 'bot-1', capabilities: { modelChainOverride: [plugin] } });
+
+    expect(await invoke('local-db:bots:get', 'bot-1')).toMatchObject({
+      canonicalSessionId: sessionId,
+      capabilities: { modelChain: [plugin], modelChainOverride: [plugin] },
+    });
+    expect(h.requestRuntimeRefresh).toHaveBeenCalledWith(sessionId, 'model');
   });
 
   it('reaccepts the same model through the teammate tool without treating a rename as recovery', async () => {

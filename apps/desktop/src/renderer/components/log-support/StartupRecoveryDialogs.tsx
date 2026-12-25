@@ -128,6 +128,26 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
     setPendingAutoResumeToast(null);
   }, [dataOwnerId, hidden, pendingAutoResumeToast, t]);
 
+  const diagnosisCopy = (summary: CrashDiagnosisSummary | null) => {
+    switch (summary?.cause) {
+      case 'window-process-killed':
+        return {
+          title: t('crashDiagnosis.windowProcessKilled.title'),
+          description: t('crashDiagnosis.windowProcessKilled.description'),
+        };
+      case 'renderer-crashed':
+        return {
+          title: t('crashDiagnosis.rendererCrashed.title'),
+          description: t('crashDiagnosis.rendererCrashed.description'),
+        };
+      default:
+        return {
+          title: t('crashDiagnosis.title'),
+          description: t('crashDiagnosis.description'),
+        };
+    }
+  };
+
   const dismiss = () => {
     setPending(null);
     void window.electronAPI.dismissCrashDiagnosis().catch(() => {
@@ -143,7 +163,7 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
       if (!alive.current) return;
       if (!evidence) { dismiss(); return; }
       const state = prefillErrorDiagnosisDraft(buildErrorDiagnosisPrompt(t, null, {
-        message: t('crashDiagnosis.title'),
+        message: diagnosisCopy(pending).title,
         details: `${evidence.details}\n\n${t('crashDiagnosis.logExcerpt')}\n${evidence.logsUnavailable ? t('crashDiagnosis.logsUnavailable') : evidence.logs}`,
       }));
       dismiss();
@@ -156,12 +176,13 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
     }
   };
 
+  const copy = diagnosisCopy(pending);
   return <>
     <ConfirmDialog
       open={Boolean(pending) && !hidden && !resumePending}
       onOpenChange={(open) => { if (!open && !busy.current) dismiss(); }}
-      title={t('crashDiagnosis.title')}
-      description={t('crashDiagnosis.description')}
+      title={copy.title}
+      description={copy.description}
       confirmText={t('crashDiagnosis.diagnose')}
       cancelText={t('crashDiagnosis.later')}
       loading={loading}

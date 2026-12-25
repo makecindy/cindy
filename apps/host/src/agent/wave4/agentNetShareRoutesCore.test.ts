@@ -8,7 +8,7 @@ import type { AgentNetClient } from '@cindy/agent-net-relay/client';
 import type { ProviderShareApi } from '@cindy/device-link';
 import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
 import type { AgentNetSharingRoute } from '../../../../desktop/src/main/device-link/agentNetSharing.js';
-import { createProviderShareAliasApi } from '../../../../desktop/src/main/device-link/providerShareAliasApiCore.js';
+import { addProviderShareAlias, createProviderShareAliasApi } from '../../../../desktop/src/main/device-link/providerShareAliasApiCore.js';
 import { createHostSharedTaskApi } from '../../shared-tasks.js';
 import { createHostAgentNetShareRoutes, type HostAgentNetShareRoutesInput } from './agentNetShareRoutesCore.js';
 
@@ -197,4 +197,127 @@ test('shared tasks still refuse a retired route before any request', async t => 
   f.open().remember({ ...base, kind: 'shared-task', guest: true, memberId: 'member-1', seed, retired: true });
   await assert.rejects(f.sharedTasks().tasks.get('share-1'), /PERMISSION_DENIED/);
   assert.equal(f.requests(), 0);
+});
+
+const relayRoute: AgentNetSharingRoute = { ...base, v: 3, server: 'http://relay.lan:7300', networkId: 'private:relay-a' };
+const relayMember = { rootPublicKey: relayRoute.rootPublicKey, base: relayRoute.server,
+  certificate: { networkId: relayRoute.networkId } } as unknown as AgentNetClient;
+
+test('a provider-share route on a relay this command did not prefetch keeps the whole vault readable', async t => {
+  let pinned: AgentNetClient | null = relayMember;
+  const f = fixture({ member: () => pinned });
+  t.after(f.cleanup);
+  const writer = f.open();
+  writer.remember(relayRoute);
+  writer.rememberService({ ...relayRoute, resourceId: 'pending-resource' });
+  writer.remember({ ...base, kind: 'shared-task', resourceId: 'task-1' });
+
+  pinned = null;
+  const reader = f.open();
+  assert.deepEqual(reader.routes('provider-share'), [relayRoute]);
+  assert.equal(reader.route('shared-task', 'task-1')?.resourceId, 'task-1');
+  assert.equal(reader.services().length, 1);
+  assert.throws(() => reader.business(relayRoute), /AGENT_NET_SHARING_MEMBER_UNAVAILABLE/);
+  await assert.rejects(reader.request(relayRoute, '/api/device-link/provider-shares', { method: 'GET' } as never),
+    /AGENT_NET_SHARING_MEMBER_UNAVAILABLE/);
+  const before = fs.readFileSync(f.file(3), 'utf8');
+  assert.throws(() => reader.remember({ ...relayRoute, resourceId: 'share-2' }), /AGENT_NET_SHARING_MEMBER_UNAVAILABLE/);
+  assert.equal(fs.readFileSync(f.file(3), 'utf8'), before);
+  assert.equal(f.requests(), 0);
+});
+
+test('a plain-HTTP guest route without a member is still refused as unreadable', t => {
+  const f = fixture();
+  t.after(f.cleanup);
+  fs.mkdirSync(path.dirname(f.file(3)), { recursive: true });
+  const doc = { version: 3, seed, routes: [{ ...relayRoute, guest: true }] };
+  fs.writeFileSync(f.file(3), codec.encrypt(JSON.stringify(doc)));
+  assert.throws(() => f.open().routes('shared-task'), /AGENT_NET_SHARING_VAULT_UNREADABLE/);
+});
+
+test('a plain-HTTP guest or retired route is refused on write, so the vault stays readable', t => {
+  const f = fixture({ member: () => relayMember });
+  t.after(f.cleanup);
+  const routes = f.open();
+  routes.remember({ ...relayRoute, kind: 'shared-task', resourceId: 'task-1' });
+  const before = fs.readFileSync(f.file(3), 'utf8');
+  const guest = { ...relayRoute, kind: 'shared-task' as const, resourceId: 'task-2', guest: true as const };
+  assert.throws(() => routes.remember(guest), /AGENT_NET_SHARING_VAULT_UNREADABLE/);
+  assert.throws(() => routes.remember({ ...guest, guest: undefined, retired: true }), /AGENT_NET_SHARING_VAULT_UNREADABLE/);
+  assert.throws(() => routes.rememberGuest({ ...relayRoute, resourceId: 'share-9' }), /AGENT_NET_SHARING_VAULT_UNREADABLE/);
+  assert.equal(fs.readFileSync(f.file(3), 'utf8'), before);
+  assert.deepEqual(f.open().routes('shared-task').map(route => route.resourceId), ['task-1']);
+});
+
+test('joining a share hosted on another relay of this account is refused before any request', async t => {
+  const owned: string[] = [];
+  const f = fixture({ ownsPrivateRelay: route => { owned.push(route.networkId); return route.networkId === 'private:relay-a'; } });
+  t.after(f.cleanup);
+  const routes = f.open();
+  const providerLink = routes.linkFor({ ...base, v: 3, networkId: 'private:relay-a' }, 'B'.repeat(43));
+  assert.throws(() => routes.invitationRoute(providerLink, 'provider-share'), (error: { code?: string }) => error.code === 'PROVIDER_SHARE_SELF');
+  const taskLink = routes.linkFor({ ...base, kind: 'shared-task', v: 3, networkId: 'private:relay-a' }, 'B'.repeat(43));
+  assert.throws(() => routes.invitationRoute(taskLink, 'shared-task'), /SHARED_TASK_SELF_JOIN/);
+  await assert.rejects(f.sharedTasks().tasks.join(taskLink, 'Guest'), /SHARED_TASK_SELF_JOIN/);
+  const foreign = routes.linkFor({ ...base, v: 3, networkId: 'private:relay-b' }, 'B'.repeat(43));
+  assert.equal(routes.invitationRoute(foreign, 'provider-share')?.route.networkId, 'private:relay-b');
+  const legacyV2 = routes.linkFor({ ...base, networkId: 'private:relay-a' }, 'B'.repeat(43));
+  assert.equal(routes.invitationRoute(legacyV2, 'provider-share')?.route.v, 2);
+  assert.ok(owned.every(id => id.startsWith('private:')));
+  assert.equal(f.requests(), 0);
+  assert.equal(f.saved(2), null);
+  assert.equal(f.saved(3), null);
+});
+
+test('services refuse member routes and deduplicate by origin like the desktop', t => {
+  const f = fixture();
+  t.after(f.cleanup);
+  const routes = f.open();
+  assert.throws(() => routes.rememberService({ ...base, resourceId: 'pending-resource', memberId: 'member-1', seed }),
+    /INVALID_AGENT_NET_SHARING_SERVICE/);
+  assert.equal(f.saved(2), null);
+  routes.rememberService({ ...base, resourceId: 'pending-resource' });
+  routes.rememberService({ ...base, resourceId: 'pending-resource', region: 'cn' });
+  routes.rememberService({ ...base, resourceId: 'pending-resource', hostDeviceId: 'other-device' });
+  assert.equal(f.open().services().length, 1);
+  routes.rememberService({ ...base, resourceId: 'pending-resource', networkId: 'public:other' });
+  assert.equal(f.open().services().length, 2);
+});
+
+test('the shared alias helper merges into the latest stored route', t => {
+  const f = fixture();
+  t.after(f.cleanup);
+  const routes = f.open();
+  const ports = routes.providerShareAliasPorts({} as ProviderShareApi, { identityCard: async () => 'card', failed: error => { throw error; } });
+  routes.remember({ ...base, aliases: { invitations: ['inv-1'] } });
+  addProviderShareAlias(ports, base, 'invitations', 'inv-2');
+  addProviderShareAlias(ports, base, 'invitations', 'inv-2');
+  addProviderShareAlias(ports, base, 'members', 'member-1');
+  assert.deepEqual(f.open().route('provider-share', 'share-1')?.aliases, { invitations: ['inv-1', 'inv-2'], members: ['member-1'] });
+});
+
+test('a per-request send check runs right before the relay fetch, after the client prepared the request', async t => {
+  const log: string[] = [];
+  const f = fixture({ fetch: async () => { log.push('fetch'); throw new Error('network is not part of this fixture'); } });
+  t.after(f.cleanup);
+  const guest: AgentNetSharingRoute = { ...base, v: 3, networkId: 'private:relay-a', guest: true };
+  const routes = f.open();
+  await assert.rejects(routes.request(guest, '/api/device-link/provider-shares/preview', { method: 'POST', body: {} },
+    () => { log.push('check'); throw new Error('CALLER_CHANGED'); }), /CALLER_CHANGED/);
+  assert.deepEqual(log, ['check'], 'a caller change while the request was being prepared sends nothing');
+  await assert.rejects(routes.request(guest, '/api/device-link/provider-shares/preview', { method: 'POST', body: {} },
+    () => { log.push('check'); }), /network is not part of this fixture/);
+  assert.deepEqual(log, ['check', 'check', 'fetch']);
+});
+
+test('an alias written after the relay accepted is merged into a vault another instance changed meanwhile', t => {
+  const f = fixture();
+  t.after(f.cleanup);
+  const stale = f.open(), other = f.open();
+  stale.remember({ ...base, aliases: { invitations: ['inv-1'] } });
+  const ports = stale.providerShareAliasPorts({} as ProviderShareApi, { failed: error => { throw error; }, identityCard: async () => '' });
+  assert.equal(ports.route('share-1')?.aliases?.invitations?.length, 1);
+  other.remember({ ...other.route('provider-share', 'share-1')!, aliases: { invitations: ['inv-1', 'inv-2'], requests: ['req-0'] } });
+  addProviderShareAlias(ports, base, 'requests', 'req-1');
+  assert.deepEqual(f.open().route('provider-share', 'share-1')?.aliases, { invitations: ['inv-1', 'inv-2'], requests: ['req-0', 'req-1'] });
 });

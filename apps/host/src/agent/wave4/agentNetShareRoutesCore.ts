@@ -21,6 +21,7 @@ export interface HostSharingNetwork {
   displayName(): string | null;
   legacyRequest: SharedTaskApiOptions['request'];
   member(route: AgentNetSharingRoute): AgentNetClient | null;
+  ownsPrivateRelay?(route: AgentNetSharingRoute): boolean;
   identityCard(nonce: string, check: () => void): Promise<{ card: string; expiresAt: string }>;
   fetch: typeof fetch;
   createWebSocket: NonNullable<AgentNetClientTransport['createWebSocket']>;
@@ -52,6 +53,10 @@ export function agentNetShareOriginKey(route: AgentNetSharingRoute): string {
   return JSON.stringify([route.v, route.region, route.server, route.networkId, route.rootPublicKey]);
 }
 
+export function agentNetShareServiceKey(route: AgentNetSharingRoute): string {
+  return JSON.stringify([route.v, route.server, route.networkId, route.rootPublicKey]);
+}
+
 export function sameAgentNetShareOrigin(a: AgentNetSharingRoute, b: AgentNetSharingRoute): boolean {
   return agentNetShareOriginKey(a) === agentNetShareOriginKey(b) && a.hostDeviceId === b.hostDeviceId;
 }
@@ -67,8 +72,16 @@ export function createHostAgentNetShareRoutes(input: HostAgentNetShareRoutesInpu
     return member && member.rootPublicKey === route.rootPublicKey && member.certificate.networkId === route.networkId
       && member.base === route.server ? member : null;
   }
+  function readableRoute(route: AgentNetSharingRoute) {
+    return validSharingRoute(route, () => !route.guest && !route.retired);
+  }
   function guardRoute(route: AgentNetSharingRoute) {
-    if (!validSharingRoute(route, () => Boolean(pinnedMember(route)))) throw new Error('AGENT_NET_SHARING_VAULT_UNREADABLE');
+    if (!readableRoute(route)) throw new Error('AGENT_NET_SHARING_VAULT_UNREADABLE');
+    if (!validSharingRoute(route, () => Boolean(pinnedMember(route)))) throw new Error('AGENT_NET_SHARING_MEMBER_UNAVAILABLE');
+  }
+  function ownsRoute(route: AgentNetSharingRoute) {
+    const host = { ...route, memberId: undefined, seed: undefined, guest: undefined };
+    return route.v === 3 && (Boolean(pinnedMember(host)) || net.ownsPrivateRelay?.(host) === true);
   }
   function load(version: Version) {
     check();
@@ -76,8 +89,7 @@ export function createHostAgentNetShareRoutes(input: HostAgentNetShareRoutesInpu
     if (cached) return cached;
     const saved = readSharingVault(profile, paths(version), version, codec, cipher => ciphertexts.set(version, cipher));
     for (const route of [...saved.routes, ...saved.services ?? []]) {
-      if (!route || route.v !== version) throw new Error('AGENT_NET_SHARING_VAULT_UNREADABLE');
-      guardRoute(route);
+      if (!route || route.v !== version || !readableRoute(route)) throw new Error('AGENT_NET_SHARING_VAULT_UNREADABLE');
     }
     documents.set(version, saved);
     return saved;
@@ -122,10 +134,12 @@ export function createHostAgentNetShareRoutes(input: HostAgentNetShareRoutesInpu
     return merged;
   }
   function rememberService(selected: AgentNetSharingRoute) {
-    const doc = load(selected.v);
-    if (doc.services?.some(item => agentNetShareOriginKey(item) === agentNetShareOriginKey(selected))) return;
-    if ((doc.services?.length ?? 0) >= 1024) throw new Error('AGENT_NET_SHARING_SERVICE_LIMIT');
+    if (selected.memberId !== undefined)
+      throw new Error('INVALID_AGENT_NET_SHARING_SERVICE');
     guardRoute(selected);
+    const doc = load(selected.v);
+    if (doc.services?.some(item => agentNetShareServiceKey(item) === agentNetShareServiceKey(selected))) return;
+    if ((doc.services?.length ?? 0) >= 1024) throw new Error('AGENT_NET_SHARING_SERVICE_LIMIT');
     save({ ...doc, services: [...doc.services ?? [], selected] });
   }
   function rememberGuest(next: AgentNetSharingRoute, memberId?: string) {
@@ -138,10 +152,18 @@ export function createHostAgentNetShareRoutes(input: HostAgentNetShareRoutesInpu
     const previous = route(kind, resourceId);
     if (previous?.memberId && !previous.retired) remember({ ...previous, retired: true });
   }
+  function seedPersisted(version: Version) {
+    load(version);
+    return ciphertexts.get(version) !== null;
+  }
+  function persistSeed(version: Version) {
+    const doc = load(version);
+    if (ciphertexts.get(version) === null) save(doc);
+  }
   function identity(version: Version) {
     return identityFromSeed('cindy-agent-net/sharing-business/2', load(version).seed, device);
   }
-  function business(target: AgentNetSharingRoute, options: { refuseRetired?: boolean } = {}) {
+  function business(target: AgentNetSharingRoute, options: { refuseRetired?: boolean; beforeSend?: () => void } = {}) {
     guardRoute(target);
     if (options.refuseRetired && target.retired) throw new Error('PERMISSION_DENIED');
     const doc = load(target.v);
@@ -153,15 +175,15 @@ export function createHostAgentNetShareRoutes(input: HostAgentNetShareRoutesInpu
       base: target.server, networkId: target.networkId, rootPublicKey: target.rootPublicKey, privateSharing: target.v === 3,
       ownerPinnedHttp: Boolean(member), assertCurrent: check, hash: bytes => createHash('sha256').update(bytes).digest(),
       signer: { identity: signer, random: async () => randomBytes(18).toString('base64url'), sign: async data => signature(signer.signingPrivateKey, data) },
-      fetch: (...args) => { check(); return net.fetch(...args); },
+      fetch: (...args) => { check(); options.beforeSend?.(); return net.fetch(...args); },
       memberAuthorization: member ? (method, path, body) => { check(); return member.header(method, path, body); } : undefined,
       getIdentityCard: nonce => net.identityCard(nonce, check),
     });
     return { client, member, identity: signer };
   }
-  async function request(target: AgentNetSharingRoute, path: string, options: SharingRequestOptions) {
+  async function request(target: AgentNetSharingRoute, path: string, options: SharingRequestOptions, beforeSend?: () => void) {
     check();
-    const { client } = business(target);
+    const { client } = business(target, beforeSend ? { beforeSend } : {});
     try {
       const value = await client.request(path, options);
       check();
@@ -177,7 +199,7 @@ export function createHostAgentNetShareRoutes(input: HostAgentNetShareRoutesInpu
     if (pinned && (pinned.v !== target.v || pinned.server !== target.server || pinned.networkId !== target.networkId
       || pinned.rootPublicKey !== target.rootPublicKey || pinned.hostDeviceId !== target.hostDeviceId || pinned.region !== target.region))
       throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
-    if (target.v === 3 && pinnedMember(target))
+    if (ownsRoute(target))
       throw kind === 'shared-task' ? new Error('SHARED_TASK_SELF_JOIN')
         : createIpcError('PROVIDER_SHARE_SELF', 'This provider belongs to your own account');
     return { route: target, invitation };
@@ -187,6 +209,12 @@ export function createHostAgentNetShareRoutes(input: HostAgentNetShareRoutesInpu
       resourceId: target.resourceId, hostDeviceId: target.hostDeviceId, region: target.region, invitation }, target.server, net.app);
   }
 
+  function afterVaultChange<T>(write: () => T): T {
+    try { return write(); } catch (error) {
+      if (!(error instanceof Error && error.message === 'AGENT_NET_SHARING_VAULT_CHANGED')) throw error;
+      return write();
+    }
+  }
   function providerShareAliasPorts(legacy: ProviderShareApi, extra: HostProviderShareAliasExtras): ProviderShareAliasPorts {
     const kind = 'provider-share';
     const captureScope = extra.captureScope ?? (() => ({ isCurrent() {
@@ -207,11 +235,17 @@ export function createHostAgentNetShareRoutes(input: HostAgentNetShareRoutesInpu
       },
       alias: (category, id) => alias(kind, category, id),
       route: resourceId => route(kind, resourceId),
-      rememberService,
-      rememberHost: (resourceId, selected) => { remember({ ...selected, kind, resourceId, guest: undefined }); },
-      rememberAliases: (target, aliases: Aliases) => { remember({ ...target, aliases: { ...target.aliases, ...aliases } }); },
-      rememberGuest,
-      retireGuest: resourceId => retireGuest(kind, resourceId),
+      rememberService: selected => afterVaultChange(() => rememberService(selected)),
+      rememberHost: (resourceId, selected) => afterVaultChange(() => { remember({ ...selected, kind, resourceId, guest: undefined }); }),
+      rememberAliases: (target, aliases: Aliases) => afterVaultChange(() => {
+        const latest = route(kind, target.resourceId) ?? target;
+        const merged: Aliases = { ...latest.aliases };
+        for (const category of Object.keys(aliases) as (keyof Aliases)[])
+          merged[category] = [...new Set([...latest.aliases?.[category] ?? [], ...aliases[category] ?? []])];
+        remember({ ...latest, aliases: merged });
+      }),
+      rememberGuest: (target, memberId) => afterVaultChange(() => rememberGuest(target, memberId)),
+      retireGuest: resourceId => afterVaultChange(() => retireGuest(kind, resourceId)),
       forgetMember: (memberId, target) => extra.forgetMember?.(memberId, target),
       captureMemberCommit: (memberId, target) => {
         if (extra.captureMemberCommit) return extra.captureMemberCommit(memberId, target);
@@ -225,6 +259,6 @@ export function createHostAgentNetShareRoutes(input: HostAgentNetShareRoutesInpu
     };
   }
 
-  return { routes, route, alias, services, remember, rememberService, rememberGuest, retireGuest, pinnedMember,
-    identity, business, request, invitationRoute, linkFor, providerShareAliasPorts };
+  return { routes, route, alias, services, remember, rememberService, rememberGuest, retireGuest, pinnedMember, ownsRoute,
+    seedPersisted, persistSeed, identity, business, request, invitationRoute, linkFor, providerShareAliasPorts };
 }

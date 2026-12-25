@@ -47,7 +47,7 @@ const state = vi.hoisted(() => ({
   outboxListeners: new Set<() => void>(),
   companionHomeTarget: null as { deviceId: string; deviceName?: string; botId: string; sessionId?: string } | null,
   canonicalDeviceMap: {} as Record<string, string>,
-  sessions: [] as Array<{ id: string; deviceLinkDeviceId?: string; canonicalDeviceId?: string; source?: string }>,
+  sessions: [] as Array<{ id: string; deviceLinkDeviceId?: string; deviceLinkDeviceName?: string; canonicalDeviceId?: string; source?: string }>,
   gateCalls: [] as Array<{ sessionId: string; deviceId?: string }>,
   resolverCalls: [] as Array<{
     deviceId: string; deviceName: string; botId: string; onResolved: (sessionId: string) => void; onBack: () => void;
@@ -91,7 +91,7 @@ vi.mock('../session/remoteSessionStore', () => ({
   remoteSessionStore: {
     getSessions: () => state.sessions,
     getSessionDeviceId: (sessionId: string) =>
-      state.sessions.find((item) => item.id === sessionId)?.deviceLinkDeviceId ?? 'host',
+      state.sessions.find((item) => item.id === sessionId)?.deviceLinkDeviceId ?? state.route.deviceId,
     resolveCanonicalDeviceId: (deviceId: string | null | undefined) =>
       deviceId ? (state.canonicalDeviceMap[deviceId] ?? deviceId) : null,
     getCompanionHomeTarget: () => state.companionHomeTarget,
@@ -730,6 +730,23 @@ describe('side chat task lifecycle', () => {
     expect(state.gateCalls).toEqual([{ deviceId: 'old-mac', sessionId: 'topic-1' }]);
     expect(state.resolverCalls).toEqual([]);
     expect(state.setParams).not.toHaveBeenCalled();
+  });
+
+  it('fills in the discovered device once without replacing the task or its message anchor', () => {
+    state.route = { sessionId: 'linked', focusClientId: 'message' };
+    const renderLayout = () => act(() => root.render(
+      <SessionTaskLayout>{chrome => <span>{chrome.resolvedDeviceId}</span>}</SessionTaskLayout>,
+    ));
+    renderLayout();
+    expect(state.setParams).not.toHaveBeenCalled();
+    state.sessions = [{ id: 'linked', deviceLinkDeviceId: 'mac', deviceLinkDeviceName: 'Work Mac' }];
+    renderLayout();
+    expect(host.textContent).toContain('mac');
+    expect(state.setParams).toHaveBeenCalledExactlyOnceWith({ deviceId: 'mac', deviceName: 'Work Mac' });
+    Object.assign(state.route, state.setParams.mock.calls[0][0]);
+    renderLayout();
+    expect(state.setParams).toHaveBeenCalledOnce();
+    expect(state.replaceParams).not.toHaveBeenCalled();
   });
 
   it('passes both the new home device and new canonical session id to the gate before querying when both are cached', () => {

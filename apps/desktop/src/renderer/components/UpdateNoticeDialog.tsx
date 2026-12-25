@@ -1,3 +1,4 @@
+import { WINDOW_DRAG_STYLE, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { Button } from '@/components/ui/button';
 import * as AlertDialog from '@radix-ui/react-alert-dialog';
 import { Flame, Zap, Wrench, Flower, ChevronDown } from 'lucide-react';
@@ -299,6 +300,7 @@ export function VersionDropdown({
         <button
           type="button"
           className="inline-flex outline-none"
+          style={WINDOW_NO_DRAG_STYLE}
           aria-label={triggerAriaLabel}
         >
           <VersionBadge label={triggerLabel} clickable icon={false} />
@@ -711,78 +713,76 @@ export function UpdateNoticeDialog({
       onOpenChange={(v) => { if (!v) dismissIfDialogOnly(); }}
     >
       <AlertDialog.Portal>
-        <AlertDialog.Overlay
-          className={cn(
-            'modal-scrim fixed inset-0 z-modal',
-          )}
-          style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
-        />
+        <AlertDialog.Overlay className="modal-scrim fixed inset-0 z-modal" style={WINDOW_DRAG_STYLE}>
+          <AlertDialog.Content
+            className={cn(
+              'modal-panel fixed inset-0 z-modal m-auto',
+              'w-[920px] h-[838px] max-w-[95vw] max-h-[90vh] flex flex-col',
+            )}
+            style={WINDOW_NO_DRAG_STYLE}
+          >
+            <AlertDialog.Description className="sr-only">
+              {ariaDescription}
+            </AlertDialog.Description>
 
-        <AlertDialog.Content
-          className={cn(
-            'modal-panel fixed left-1/2 top-1/2 z-modal -translate-x-1/2 -translate-y-1/2',
-            'w-[920px] h-[838px] max-w-[95vw] max-h-[90vh] flex flex-col',
-          )}
-          style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
-        >
-          <AlertDialog.Description className="sr-only">
-            {ariaDescription}
-          </AlertDialog.Description>
-
-          <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 px-6 pt-4 pb-3.5">
-            <span aria-hidden />
-            <AlertDialog.Title className="text-20 leading-[1.4] font-medium text-[var(--msg-assistant-text)] justify-self-center whitespace-nowrap">
-              {t('update.notice.title')}
-            </AlertDialog.Title>
-            <div className="min-w-0 justify-self-end">
-              {isManual && allVersions && allVersions.length > 1 ? (
-                <VersionDropdown
-                  versions={allVersions}
-                  currentVersion={stickyVersion || newest.version}
-                  triggerLabel={`v${stickyVersion || newest.version}`}
-                  triggerAriaLabel={t('update.notice.versionJumpAria', {
-                    count: allVersions.length,
-                    version: stickyVersion || newest.version,
-                  })}
-                  onSelect={(v) => jumpRef.current?.(v)}
-                  onOpenChange={(dropOpen) => {
-                    dropdownOpenRef.current = dropOpen;
-                    if (!dropOpen) dropdownClosedAtRef.current = Date.now();
-                  }}
-                />
-              ) : (
-                <VersionBadge label={`v${stickyVersion || newest.version}`} />
-              )}
+            <div
+              className="mb-3.5 grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-3 px-6 pt-4"
+              style={WINDOW_DRAG_STYLE}
+            >
+              <span aria-hidden />
+              <AlertDialog.Title className="text-20 leading-[1.4] font-medium text-[var(--msg-assistant-text)] justify-self-center whitespace-nowrap">
+                {t('update.notice.title')}
+              </AlertDialog.Title>
+              <div className="min-w-0 justify-self-end">
+                {isManual && allVersions && allVersions.length > 1 ? (
+                  <VersionDropdown
+                    versions={allVersions}
+                    currentVersion={stickyVersion || newest.version}
+                    triggerLabel={`v${stickyVersion || newest.version}`}
+                    triggerAriaLabel={t('update.notice.versionJumpAria', {
+                      count: allVersions.length,
+                      version: stickyVersion || newest.version,
+                    })}
+                    onSelect={(v) => jumpRef.current?.(v)}
+                    onOpenChange={(dropOpen) => {
+                      dropdownOpenRef.current = dropOpen;
+                      if (!dropOpen) dropdownClosedAtRef.current = Date.now();
+                    }}
+                  />
+                ) : (
+                  <VersionBadge label={`v${stickyVersion || newest.version}`} />
+                )}
+              </div>
             </div>
-          </div>
 
-          <div className="h-px bg-[var(--cmd-palette-border)]" />
+            <div className="h-px bg-[var(--cmd-palette-border)]" />
 
-          {isManual && allVersions ? (
-            <ManualBody
-              allVersions={allVersions}
-              initialLoaded={initialLoaded}
-              loadVersion={loadVersion}
-              locale={i18n.language}
-              onStickyChange={setStickyVersion}
-              registerJump={registerJump}
-            />
-          ) : (
-            <AutoBody
-              releaseNotes={releaseNotes}
-              locale={i18n.language}
-              onStickyChange={setStickyVersion}
-            />
-          )}
+            {isManual && allVersions ? (
+              <ManualBody
+                allVersions={allVersions}
+                initialLoaded={initialLoaded}
+                loadVersion={loadVersion}
+                locale={i18n.language}
+                onStickyChange={setStickyVersion}
+                registerJump={registerJump}
+              />
+            ) : (
+              <AutoBody
+                releaseNotes={releaseNotes}
+                locale={i18n.language}
+                onStickyChange={setStickyVersion}
+              />
+            )}
 
-          <div className="h-px bg-[var(--cmd-palette-border)]" />
+            <div className="h-px bg-[var(--cmd-palette-border)]" />
 
-          <div className="flex justify-center px-7 pt-4 pb-5">
-            <Button variant="primary" size="lg" type="button" onClick={onDismiss}>
-              {t('update.notice.gotIt')}
-            </Button>
-          </div>
-        </AlertDialog.Content>
+            <div className="flex justify-center px-7 pt-4 pb-5">
+              <Button variant="primary" size="lg" type="button" onClick={onDismiss}>
+                {t('update.notice.gotIt')}
+              </Button>
+            </div>
+          </AlertDialog.Content>
+        </AlertDialog.Overlay>
       </AlertDialog.Portal>
     </AlertDialog.Root>
   );

@@ -1,3 +1,4 @@
+import { PI_GOOGLE_AI_ULTRA_PROVIDER } from '../../../shared/piGoogleAiUltra';
 import { GEMINI_API_PRESET_ID } from '../../../shared/geminiApiConnection';
 import { MANAGED_LLAMACPP_PROVIDER_ID } from '../../../shared/llamaCpp';
 import { PROVIDER_MEDIA_FIELDS, presetDisplayName, providerPresetOAuth, isMimoTokenPlanPreset, type ProviderPreset, type ProviderView } from '@cindy/model-providers';
@@ -15,6 +16,7 @@ export function hasRetainedBuiltinConnection(provider: ProviderView): boolean {
   return !provider.removed && (provider.connected || provider.removed === false);
 }
 export function isWizardOAuthChoice(p: ProviderView): boolean {
+  if (p.id === PI_GOOGLE_AI_ULTRA_PROVIDER) return p.source === 'builtin';
   return p.id !== 'xd' && p.source === 'builtin' &&
     (!hasRetainedBuiltinConnection(p) || ['anthropic', 'openai', 'xai'].includes(p.id)) &&
     (['anthropic', 'openai', 'xai'].includes(p.id) || (p.auth.method === 'oauth' && !!p.auth.oauth));

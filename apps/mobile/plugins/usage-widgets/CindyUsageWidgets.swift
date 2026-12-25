@@ -6,6 +6,11 @@ struct UsageEntry: TimelineEntry {
   let date: Date
   let state: WidgetState
   var pinnedCount = 0
+  var scope = ""
+  var path: [String] = []
+  var parent: WidgetSource? = nil
+  var page = 0
+  var allSubscriptions = false
 }
 
 struct UsageProvider<Configuration: UsageWidgetConfiguration>: AppIntentTimelineProvider {
@@ -23,19 +28,37 @@ struct UsageProvider<Configuration: UsageWidgetConfiguration>: AppIntentTimeline
     if let id = configuration.computerID, id != ComputerEntity.autoID { WidgetStore.recordPin(id) }
     let now = Date()
     let resolved = Self.resolveState(configuration)
-    let entries = (0..<24).map {
-      UsageEntry(
-        date: now.addingTimeInterval(Double($0) * 15 * 60),
-        state: resolved.state,
-        pinnedCount: resolved.pinnedCount
-      )
+    let allSubscriptions = configuration.allSubscriptions
+    let scope = WidgetExpansion.scope(computer: configuration.computerID ?? ComputerEntity.autoID, family: "\(context.family)",
+                                      pinned: configuration.pinnedAccounts, hidden: configuration.hiddenAccounts,
+                                      allSubscriptions: allSubscriptions)
+    let interactive = [WidgetFamily.systemSmall, .systemMedium, .systemLarge].contains(context.family)
+    let expansion = interactive ? WidgetExpansion.current(scope: scope, now: now) : nil
+    let expanded = expansion.flatMap { $0.path.isEmpty ? nil : resolved.state.expanded(path: $0.path) }
+    let topLevelPaging = allSubscriptions && expansion?.path.isEmpty == true
+    var dates = (0..<24).map { now.addingTimeInterval(Double($0) * 15 * 60) }
+    if let expansion, expanded != nil || topLevelPaging { dates = (dates + [expansion.until]).sorted() }
+    let entries = dates.map { date in
+      if let expansion, date < expansion.until {
+        if topLevelPaging {
+          return UsageEntry(date: date, state: resolved.state, pinnedCount: resolved.pinnedCount, scope: scope,
+                            page: expansion.page, allSubscriptions: true)
+        }
+        if let expanded {
+          return UsageEntry(date: date, state: expanded.state, scope: scope, path: expansion.path, parent: expanded.parent,
+                            page: expansion.page, allSubscriptions: allSubscriptions)
+        }
+      }
+      return UsageEntry(date: date, state: resolved.state, pinnedCount: resolved.pinnedCount, scope: scope,
+                        allSubscriptions: allSubscriptions)
     }
     return Timeline(entries: entries, policy: .atEnd)
   }
 
   private static func resolveState(_ configuration: Configuration) -> (state: WidgetState, pinnedCount: Int) {
     let state = WidgetState.load(computer: configuration.computerID)
-    if let arranged = state.arranged(pinned: configuration.pinnedAccounts, hidden: configuration.hiddenAccounts) {
+    if let arranged = state.arranged(pinned: configuration.pinnedAccounts, hidden: configuration.hiddenAccounts,
+                                     allSubscriptions: configuration.allSubscriptions) {
       return (arranged.state, arranged.pinnedCount)
     }
     return (state, 0)
@@ -43,7 +66,8 @@ struct UsageProvider<Configuration: UsageWidgetConfiguration>: AppIntentTimeline
 
   private static func entry(_ configuration: Configuration, at date: Date) -> UsageEntry {
     let resolved = Self.resolveState(configuration)
-    return UsageEntry(date: date, state: resolved.state, pinnedCount: resolved.pinnedCount)
+    return UsageEntry(date: date, state: resolved.state, pinnedCount: resolved.pinnedCount,
+                      allSubscriptions: configuration.allSubscriptions)
   }
 }
 
@@ -107,7 +131,9 @@ struct UsageWidgetRoot: View {
           .privacySensitive()
         #endif
       } else if quota {
-        QuotaWidgetView(state: entry.state, now: entry.date, pinnedCount: entry.pinnedCount)
+        QuotaWidgetView(state: entry.state, now: entry.date, pinnedCount: entry.pinnedCount,
+                        scope: entry.scope, path: entry.path, parent: entry.parent, page: entry.page,
+                        allSubscriptions: entry.allSubscriptions)
       } else {
         UsageWidgetView(state: entry.state, now: entry.date)
       }

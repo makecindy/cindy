@@ -1,12 +1,12 @@
 import { CONTROLLER_CAPABILITIES, openControllerLink } from './controllerLink';
 import { botGroupResourceRef, REMOTE_RESOURCE_PROTOCOL_VERSION, BOT_GROUP_CLIENT_PRIMITIVES } from './protocol.generated';
-import { HomeDeviceSyncLimiter, readHomeSessionList, isTransientRemoteError, isOptimisticConnectionError, buildSessionScheduleIndex, normalizeScheduleList, normalizeScheduleRuns, CINDY_MAKE_ENABLED, isCindyMakeSource, isTeammateTask, indexActiveOrcaWorkersByLead, getActiveOrcaWorkersForLead } from './protocol.generated';
+import { HomeDeviceSyncLimiter, readHomeSessionList, isTransientRemoteError, isOptimisticConnectionError, buildSessionScheduleIndex, normalizeScheduleList, normalizeScheduleRuns, CINDY_MAKE_ENABLED, isCindyMakeSource, isTeammateTask, indexActiveOrcaWorkersByLead, getActiveOrcaWorkersForLead, parseAutoRunStartedAt } from './protocol.generated';
 import { hostGroups, hostGroupHistory } from './groupChats';
 import { hostCompanions } from './companions';
 import { hasMessageContent, taskPage } from './taskModel';
 import { buildMobileVoiceDictionaryEntryViews, isFresherSameHostMobileVoiceDictionarySnapshot, DEVICE_LINK_VOICE_DICTIONARY_GET_CHANNEL, normalizeRemoteMoney, PROJECT_EMOJIS, parseProjectLetters, prNumberLabel, remotePrStatuses, prStatusQuery, PROJECT_ALIASES_GET_CHANNEL, parseHostProjectAliasesSnapshot, projectAliasComparisonKey, resolveProjectIcon, resolveProjectNotificationsMuted } from './protocol.generated';
 import { ProjectSettings } from './taskActions';
-import { homeTask } from './homeList';
+import { isHomeTaskListSession, homeTask, matchesHomeDisplay } from './homeList';
 
 function scheduleIndex(bindings, snapshot) {
   const schedules = new Map(normalizeScheduleList(bindings).map(row => [row.id, row]));
@@ -47,16 +47,35 @@ const sameScheduleInfo = (a, b) => a === b || (!!a && !!b &&
   (a.unreadRunIds || []).every((id, index) => id === b.unreadRunIds?.[index]));
 
 const isDetailOnlyRow = row => row.source === 'side-chat' || (row.source === 'bot' && !isTeammateTask(row));
-const isHiddenHomeRow = row => !row?.id || row.status === 'deleted' || !!row.hiddenAt ||
-  row.orcaRole === 'worker' || isDetailOnlyRow(row) || (!CINDY_MAKE_ENABLED && isCindyMakeSource(row.source));
+const isExcludedHomeRow = row => !row?.id || row.status === 'deleted' || !!row.hiddenAt ||
+  isDetailOnlyRow(row) || (!CINDY_MAKE_ENABLED && isCindyMakeSource(row.source));
 
 const LIST_LIMIT = 200;
 const rowStatus = row => row.status === 'archived' ? 'archived' : 'active';
+const VOICE_DICTIONARY_WAIT_MS = 5000;
+
+function waitAtMost(work, ms) {
+  let timer;
+  return Promise.race([work, new Promise(resolve => { timer = setTimeout(resolve, ms); })]).finally(() => clearTimeout(timer));
+}
+
+function normalizeVoiceDictionarySnapshot(reply) {
+  if (!reply?.ok || !Array.isArray(reply.entries)) return undefined;
+  const entries = reply.entries.filter(entry => typeof entry?.text === 'string' && entry.text.trim()).slice(0, 1000)
+    .map(entry => ({
+      text: entry.text.trim(),
+      frequency: entry.frequency,
+      aliases: Array.isArray(entry.aliases) ? entry.aliases.filter(alias => typeof alias?.text === 'string').slice(0, 8) : [],
+    }));
+  return { entries, stateVector: reply.stateVector, emittedAt: reply.emittedAt, fetchedAt: Date.now() };
+}
 
 export class HomeDevices {
   constructor(workspace) {
     this.app = workspace;
     this.peers = new Map();
+    this.dictionaryReads = new Map();
+    this.dictionarySaves = new Map();
     this.pool = new HomeDeviceSyncLimiter();
     this.scope = '';
     this.status = 'active';
@@ -78,6 +97,7 @@ export class HomeDevices {
     for (const list of [peer.bots, peer.groups]) clearTimeout(list?.timer);
     if (peer.bots || peer.groups) this.app.companions?.publish();
     if (close && peer.opened) peer.client.closeLink(id, 'user');
+    this.refreshRemoteWorkersForLeadDevice(id);
   }
   clear(close) {
     for (const id of this.peers.keys()) this.drop(id, close);
@@ -107,7 +127,9 @@ export class HomeDevices {
         return !isTransientRemoteError(reason) && !isOptimisticConnectionError(text);
       });
       if (unsyncedHosts.length || app.state.unsyncedHosts?.length || manualUnsyncedHosts.length || app.state.manualUnsyncedHosts?.length) {
+        const affected = new Set([...unsyncedHosts, ...(app.state.unsyncedHosts || [])]);
         app.show({ unsyncedHosts, manualUnsyncedHosts });
+        for (const id of affected) this.refreshRemoteWorkersForLeadDevice(id);
       }
     });
   }
@@ -200,8 +222,10 @@ export class HomeDevices {
         };
         peer.refreshProjects();
         peer.call = call;
-        peer.bots ??= this.collectionReader(peer, guard, () => hostCompanions(call, id, app.locale));
-        peer.groups ??= this.collectionReader(peer, guard, () => hostGroups(call, peer, app.locale));
+        peer.bots ??= this.collectionReader(peer, guard, () => hostCompanions(call, id, app.locale),
+          app.companions?.hosted.get(id)?.bots);
+        peer.groups ??= this.collectionReader(peer, guard, () => hostGroups(call, peer, app.locale),
+          app.companions?.hosted.get(id)?.groups);
         peer.recentCall = async sessionId => {
           const rows = await call('local-db:messages:list', [sessionId, { limit: 8 }]);
           const visible = rows.filter(row => row?.sessionId === sessionId && !row.rewindAt && !row.agentMeta?.autoResume &&
@@ -214,7 +238,10 @@ export class HomeDevices {
           primitives: BOT_GROUP_CLIENT_PRIMITIVES, locale: app.locale }, collectionId: 'bot-groups', actionId: 'send', resourceRef: botGroupResourceRef(groupId), input }]);
         peer.groupHistory = groupId => hostGroupHistory(call, groupId, app.locale);
         peer.bots.refresh();
-        peer.groups.refresh();
+        peer.groups.refresh().then(() => {
+          const room = app.companions?.open;
+          if (first && this.peers.get(id) === peer && room?.group && room.host === id) app.companions.readRoom();
+        });
       }
     }, id === app.state.device ? 'foreground' : 'background').catch(async error => {
       if (this.peers.get(id) === peer && ['ACCESS_REVOKED','REMOTE_DISABLED'].includes(error.code)) await app.forgetHost(id);
@@ -238,11 +265,19 @@ export class HomeDevices {
         const phase = ['running', 'needs-interaction', 'completed', 'error'].includes(s.activityPhase) ? s.activityPhase : undefined;
         const attention = s.activityAttention === true;
         const previous = peer.signals.get(s.sessionId);
+        const rawKind = typeof s.interactionKind === 'string' && s.interactionKind
+          ? s.interactionKind
+          : typeof s.activityInteractionKind === 'string' && s.activityInteractionKind ? s.activityInteractionKind : undefined;
+        const interactionKind = phase === 'needs-interaction'
+          ? rawKind ?? (previous?.activityPhase === 'needs-interaction' ? previous.interactionKind : undefined)
+          : undefined;
         const turnInboxPolicy = phase === 'completed' && (s.turnInboxPolicy === 'silent' || s.turnInboxPolicy === 'notify')
           ? s.turnInboxPolicy
           : phase === 'completed' && previous?.activityPhase === 'completed' ? previous.turnInboxPolicy : undefined;
         if (running || phase === 'running' || phase === 'needs-interaction' || (phase && (attention || turnInboxPolicy))) {
           signals.set(s.sessionId, { ...s, isTurnRunning: running, activityPhase: phase, activityAttention: attention,
+            autoRunStartedAtMs: phase === 'running' ? parseAutoRunStartedAt(s.activityAutoRunStartedAtMs) : undefined,
+            ...(interactionKind ? { interactionKind } : {}),
             ...(turnInboxPolicy ? { turnInboxPolicy } : {}) });
         }
       }
@@ -257,8 +292,8 @@ export class HomeDevices {
       if (this.peers.get(peer.id) === peer && ['ACCESS_REVOKED','REMOTE_DISABLED'].includes(error.code)) await this.app.forgetHost(peer.id);
     }).finally(() => { peer.activity = peer.activityFlight = null; });
   }
-  collectionReader(peer, guard, read) {
-    const list = { rows: [], error: false, dirty: false };
+  collectionReader(peer, guard, read, rows = []) {
+    const list = { rows, error: false, dirty: false };
     list.refresh = () => {
       if (list.flight) return list.flight;
       list.flight = this.pool.run(async () => {
@@ -340,6 +375,8 @@ export class HomeDevices {
       }, 250);
     } else if (channel === 'local-db:sessions:activity' && id && ['running','needs-interaction','completed','error','idle'].includes(payload.phase)) {
       const phase = payload.phase;
+      const interactionKind = phase === 'needs-interaction' && typeof payload.interactionKind === 'string' && payload.interactionKind
+        ? payload.interactionKind : undefined;
       const turnInboxPolicy = phase === 'completed' && (payload.turnInboxPolicy === 'silent' || payload.turnInboxPolicy === 'notify')
         ? payload.turnInboxPolicy : undefined;
       const keep = phase === 'running' || phase === 'needs-interaction' || (phase !== 'idle' && (payload.attention === true || turnInboxPolicy !== undefined));
@@ -347,6 +384,8 @@ export class HomeDevices {
         activityPhase: phase,
         activityAttention: payload.attention === true,
         isTurnRunning: ['running', 'needs-interaction'].includes(phase),
+        ...(phase === 'running' ? { autoRunStartedAtMs: parseAutoRunStartedAt(payload.autoRunStartedAtMs) } : {}),
+        ...(interactionKind ? { interactionKind } : {}),
         ...(turnInboxPolicy ? { turnInboxPolicy } : {}),
       } : null;
       const previous = peer.signals.get(id);
@@ -370,7 +409,7 @@ export class HomeDevices {
       const patch = payload.patch;
       this.metadata(host, id, patch);
       if (row) this.cacheSoon(peer);
-      const mayEnter = !row && !patch.hiddenAt && patch.status !== 'deleted' && patch.orcaRole !== 'worker' &&
+      const mayEnter = !row && !patch.hiddenAt && patch.status !== 'deleted' && isHomeTaskListSession(patch) &&
         !isDetailOnlyRow(patch) && (CINDY_MAKE_ENABLED || !isCindyMakeSource(patch.source)) &&
         (!patch.status || this.listStatus === 'all' || this.listStatus === patch.status) &&
         (patch.status || patch.updatedAt || patch.pinnedAt);
@@ -394,33 +433,49 @@ export class HomeDevices {
     this.patchRow(peer, id, patch);
     if (peer.loaded && peer.rows.has(id)) this.publishRow(peer, id);
   }
-  async voiceDictionary() {
+  readVoiceDictionary(owner, id) {
+    const app = this.app;
+    if (!app.available(id)) return;
+    const peer = this.peers.get(id);
+    const source = peer?.call ? peer : app.client;
+    const answer = flight => peer?.call ? flight : waitAtMost(flight, VOICE_DICTIONARY_WAIT_MS);
+    const running = this.dictionaryReads.get(id);
+    if (running?.owner === owner && running.source === source) return answer(running.flight);
+    const read = { owner, source };
+    this.dictionaryReads.set(id, read);
+    const load = async () => {
+      if (app.session?.id !== owner) return;
+      const args = [DEVICE_LINK_VOICE_DICTIONARY_GET_CHANNEL, []];
+      await this.saveVoiceDictionary(owner, id, await (peer?.call ? peer.call(...args) : app.settings.invokePeer(id, ...args)));
+    };
+    read.flight = (peer?.call ? this.pool.run(load) : load()).catch(() => {})
+      .finally(() => { if (this.dictionaryReads.get(id) === read) this.dictionaryReads.delete(id); });
+    return answer(read.flight);
+  }
+  async saveVoiceDictionary(owner, id, reply) {
+    const app = this.app;
+    const key = [owner, id, '', 'voice-dictionary'];
+    const fresh = normalizeVoiceDictionarySnapshot(reply);
+    const queue = JSON.stringify(key);
+    const save = (this.dictionarySaves.get(queue) ?? Promise.resolve()).catch(() => {}).then(async () => {
+      const cached = await app.cache.read(key).catch(() => undefined);
+      if (!fresh || app.session?.id !== owner || !app.state.devices.some(device => device.id === id)) return;
+      if (!cached || isFresherSameHostMobileVoiceDictionarySnapshot(fresh, cached)) await app.cache.write(key, fresh);
+    });
+    this.dictionarySaves.set(queue, save);
+    try { await save; }
+    finally { if (this.dictionarySaves.get(queue) === save) this.dictionarySaves.delete(queue); }
+  }
+  async voiceDictionary(updated) {
     const app = this.app;
     const owner = app.session?.id;
-    const devices = app.state.devices;
     if (!owner) return { rows: [], available: false };
-    const snapshots = await Promise.all(devices.map(async device => {
-      const peer = this.peers.get(device.id);
-      const cacheKey = [owner, device.id, '', 'voice-dictionary'];
-      const cached = await app.cache.read(cacheKey).catch(() => undefined);
-      if (!peer?.call || !app.available(device.id) || app.session?.id !== owner) return cached;
-      if (!peer.dictionaryFlight) {
-        peer.dictionaryFlight = this.pool.run(async () => {
-          const reply = await peer.call(DEVICE_LINK_VOICE_DICTIONARY_GET_CHANNEL, []);
-          if (this.peers.get(device.id) !== peer || app.session?.id !== owner || !reply?.ok || !Array.isArray(reply.entries)) return cached;
-          const entries = reply.entries.filter(entry => typeof entry?.text === 'string' && entry.text.trim()).slice(0, 1000)
-            .map(entry => ({ text: entry.text.trim(), frequency: entry.frequency,
-              aliases: Array.isArray(entry.aliases) ? entry.aliases.filter(alias => typeof alias?.text === 'string').slice(0, 8) : [] }));
-          const fresh = { entries, stateVector: reply.stateVector, emittedAt: reply.emittedAt, fetchedAt: Date.now() };
-          if (cached && !isFresherSameHostMobileVoiceDictionarySnapshot(fresh, cached)) return cached;
-          await app.cache.write(cacheKey, fresh);
-          return fresh;
-        }).catch(() => cached).finally(() => { peer.dictionaryFlight = undefined; });
-      }
-      return peer.dictionaryFlight;
-    }));
+    if (updated) await this.saveVoiceDictionary(owner, updated.id, updated.snapshot).catch(() => {});
+    else await Promise.all(app.state.devices.map(device => this.readVoiceDictionary(owner, device.id)));
+    const snapshots = await Promise.all(app.state.devices.map(device =>
+      app.cache.read([owner, device.id, '', 'voice-dictionary']).catch(() => undefined)));
     if (app.session?.id !== owner) return { rows: [], available: false };
-    const current = snapshots.filter((item, i) => item && app.state.devices.some(device => device.id === devices[i].id));
+    const current = snapshots.filter(Boolean);
     return { rows: buildMobileVoiceDictionaryEntryViews(current), available: current.length > 0 };
   }
   projectEditor(host, id) {
@@ -503,11 +558,69 @@ export class HomeDevices {
       if (current() && label!==entry.label) { entry.label=label; this.publishRow(peer,id); }
     }).catch(()=>{}).finally(()=>{ entry.flight=undefined; if (!current()) entry.checked=0; });
   }
+  remoteWorkerVisibility(peer, row) {
+    if (!row || isExcludedHomeRow(row) || row.status !== 'active') return 'hidden';
+    if (row.orcaRole === 'worker' || !row.orcaRemoteLead || row.orcaRemoteLead.releasedAt != null) return 'hidden';
+    const signal = peer.signals?.get(row.id);
+    if (signal?.activityPhase === 'error') return signal.activityAttention === true ? 'always' : 'hidden';
+    if (signal?.activityPhase === 'needs-interaction') {
+      if (signal.interactionKind === 'permission' || signal.interactionKind === 'plan_review' || signal.interactionKind === 'input_handoff') {
+        return 'always';
+      }
+      if (signal.interactionKind === 'ask_user_question' || !signal.interactionKind) return 'when-lead-unreachable';
+      return 'hidden';
+    }
+    return (!signal || signal.activityPhase === 'idle') && row.orcaHasPendingQuestion === true
+      ? 'when-lead-unreachable' : 'hidden';
+  }
+  isRemoteLeadReachable(remoteLead) {
+    const leadDeviceId = remoteLead?.leadDeviceId;
+    const leadSessionId = remoteLead?.leadSessionId;
+    if (!leadDeviceId || !leadSessionId) return false;
+    if (this.scope && this.scope !== leadDeviceId) return false;
+    if (!this.app.available(leadDeviceId)) return false;
+    const leadPeer = this.peers.get(leadDeviceId);
+    if (!leadPeer) return false;
+    if (!leadPeer.loaded) return !this.app.state.unsyncedHosts?.includes(leadDeviceId);
+    const leadRow = leadPeer.rows?.get(leadSessionId);
+    if (!leadRow || isExcludedHomeRow(leadRow) || leadRow.status !== 'active' || leadRow.orcaRole !== 'lead') return false;
+    const display = this.app.state.homeDisplay;
+    return !display || matchesHomeDisplay({ ...this.item(leadPeer, leadRow), host: leadDeviceId }, display, Date.now());
+  }
+  isHiddenRow(peer, row) {
+    if (!row || isExcludedHomeRow(row)) return true;
+    if (isHomeTaskListSession(row)) return false;
+    const visibility = this.remoteWorkerVisibility(peer, row);
+    if (visibility === 'always') return false;
+    return !(visibility === 'when-lead-unreachable' && !this.isRemoteLeadReachable(row.orcaRemoteLead));
+  }
+  canOpenRow(host, id) {
+    if (!host || !id) return false;
+    const peer = this.peers.get(host);
+    if (!peer || peer.owner !== this.app.session?.id) return false;
+    const row = peer.rows.get(id);
+    return !!row && !isExcludedHomeRow(row);
+  }
+  refreshRemoteWorkersForLeadDevice(leadDeviceId, leadSessionId) {
+    for (const peer of this.peers.values()) {
+      if (!peer.loaded || !peer.rows) continue;
+      for (const row of peer.rows.values()) {
+        const remoteLead = row.orcaRemoteLead;
+        if (!remoteLead || remoteLead.releasedAt != null) continue;
+        if (leadDeviceId && remoteLead.leadDeviceId !== leadDeviceId) continue;
+        if (leadSessionId && remoteLead.leadSessionId !== leadSessionId) continue;
+        this.publishRow(peer, row.id);
+      }
+    }
+  }
+  cacheableRows(peer, tasks) {
+    return tasks.filter(row => !peer.rows.has(row.id) || isHomeTaskListSession(peer.rows.get(row.id)));
+  }
   publishRow(peer, id) {
     const raw = peer.rows.get(id);
     const previous = (this.app.state.homeIndex || []).filter(row => row.host === peer.id);
     const index = previous.findIndex(row => row.id === id);
-    if (isHiddenHomeRow(raw)) {
+    if (this.isHiddenRow(peer, raw)) {
       if (index >= 0) {
         previous.splice(index, 1);
         this.app.putHomeRows(peer.id, previous);
@@ -515,17 +628,35 @@ export class HomeDevices {
       if (raw?.orcaLeadSessionId && raw.orcaLeadSessionId !== id && peer.rows.has(raw.orcaLeadSessionId)) {
         this.publishRow(peer, raw.orcaLeadSessionId);
       }
+      if (raw?.orcaRole === 'lead' || index >= 0) this.refreshRemoteWorkersForLeadDevice(peer.id, id);
       return;
     }
     const mapped = this.item(peer, raw);
     if (index >= 0) previous[index] = mapped;
     else previous.push(mapped);
     this.app.putHomeRows(peer.id, previous);
+    if (raw?.orcaRole === 'lead') this.refreshRemoteWorkersForLeadDevice(peer.id, id);
+  }
+  historicalWorkerRows(status, query, scope) {
+    if (status !== 'all' || !query.trim()) return [];
+    const rows = [];
+    for (const { id } of this.app.state.devices) {
+      if (scope && scope !== id) continue;
+      const peer = this.peers.get(id);
+      if (!peer) continue;
+      for (const row of peer.rows.values()) {
+        if (isExcludedHomeRow(row) || isHomeTaskListSession(row)) continue;
+        if (row.status === 'archived' || (row.orcaRole !== 'worker' && row.orcaRemoteLead?.releasedAt != null)) {
+          rows.push({ ...this.item(peer, row), host: id });
+        }
+      }
+    }
+    return rows;
   }
   mergeCached(peer, rows) {
     const other = rows.filter(row => !peer.fetched.has(rowStatus(row)) && !peer.rows.has(row.id));
     const workerIndex = this.activeWorkerIndex();
-    const current = [...peer.rows.values()].filter(row => !isHiddenHomeRow(row)).map(row => this.item(peer, row, workerIndex));
+    const current = [...peer.rows.values()].filter(row => !this.isHiddenRow(peer, row)).map(row => this.item(peer, row, workerIndex));
     return other.concat(current);
   }
   cacheSoon(peer) {
@@ -534,8 +665,8 @@ export class HomeDevices {
   flushRowCache(peer) {
     clearTimeout(peer.cacheTimer);
     peer.cacheTimer = null;
-    const tasks = this.app.state.homeIndex.filter(row => row.host === peer.id);
-    this.app.cache.write([peer.owner, peer.id, '', 'tasks'], tasks).catch(error => {
+    const tasks = this.cacheableRows(peer, this.app.state.homeIndex.filter(row => row.host === peer.id));
+    this.app.cache.write([peer.owner, peer.id, '', 'tasks-v2'], tasks).catch(error => {
       if (this.peers.get(peer.id) === peer) this.app.report(error);
     });
   }
@@ -543,6 +674,7 @@ export class HomeDevices {
     const cached = (this.app.state.homeIndex || []).filter(row => row.host === peer.id);
     const tasks = this.mergeCached(peer, cached);
     this.app.putHomeRows(peer.id, tasks);
-    return this.app.cache.write([peer.owner, peer.id, '', 'tasks'], tasks);
+    this.refreshRemoteWorkersForLeadDevice(peer.id);
+    return this.app.cache.write([peer.owner, peer.id, '', 'tasks-v2'], this.cacheableRows(peer, tasks));
   }
 }
