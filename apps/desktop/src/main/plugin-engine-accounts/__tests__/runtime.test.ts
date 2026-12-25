@@ -3589,3 +3589,45 @@ describe('legacy Antigravity quota pools named only by label', () => {
     expect(start).not.toHaveBeenCalled();
   });
 });
+
+describe('plugin engine account model snapshots', () => {
+  it('keeps previously cached defaultEffort and efforts when account status resolves after a session report was buffered', async () => {
+    h.status.set('default', { state: 'signed-in', identity: { email: 'default@example.com' } });
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: pool.accounts.filter(account => account.id === 'default'),
+    }));
+    const models = [
+      { id: 'flash', displayName: 'Flash', efforts: ['low', 'medium', 'high'], defaultEffort: 'high' },
+      { id: 'pro', displayName: 'Pro', efforts: ['low', 'high'], defaultEffort: 'low' },
+    ];
+    const first = await acquirePluginEngineAccount(PROVIDER, 'flash', [], {});
+    first!.observeModels(models);
+    first!.release();
+    expect(readPluginEnginePoolModels(PROVIDER)).toEqual(models);
+
+    resetPluginEngineAccountsRuntimeForTests();
+    let resolveStatus!: (value: unknown) => void;
+    vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus).mockImplementationOnce(
+      () => new Promise(resolve => { resolveStatus = resolve; }) as never,
+    );
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    const acquiring = acquirePluginEngineAccount(PROVIDER, 'flash', [], {});
+    await vi.advanceTimersByTimeAsync(2_001);
+    const lease = await acquiring;
+    vi.useRealTimers();
+    expect(lease).not.toBeNull();
+    lease!.observeModels([
+      { id: 'flash', displayName: 'Flash', efforts: ['low', 'medium', 'high'], defaultEffort: null, defaultEffortUnknown: true },
+      { id: 'pro', displayName: 'Pro', efforts: [], defaultEffort: null, effortsUnknown: true },
+    ]);
+    lease!.release();
+    const { getCachedPluginHarnessModels } = await import('../../maker-host/pluginEngineModelCache.js');
+    expect(getCachedPluginHarnessModels(ENGINE)).not.toEqual([]);
+    resolveStatus(h.status.get('default'));
+    await vi.waitFor(() => {
+      expect(getCachedPluginHarnessModels(ENGINE)).toEqual([]);
+    });
+    expect(readPluginEnginePoolModels(PROVIDER)).toEqual(models);
+  });
+});
