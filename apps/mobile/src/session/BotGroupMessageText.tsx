@@ -16,7 +16,7 @@ import { HighlightedCodeText } from './HighlightedCodeText';
 import { MarkdownBlockCopyButton } from './MarkdownBlockCopyButton';
 import { MermaidDiagramWebView } from './mermaidWebView';
 import { MathFormulaWebView } from './mathWebView';
-import { HorizontalSwipeScrollBlock } from './horizontalSwipeClaim';
+import { HorizontalSwipeClaimContext, HorizontalSwipeScrollBlock } from './horizontalSwipeClaim';
 import { SvgFenceBlock } from './SvgFenceBlock';
 import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
 import { botGroupMentionTone, type BotGroupTextSegment } from '@cindy/maker-shared/botGroupMentions';
@@ -281,10 +281,12 @@ function BotGroupMarkdownTable({ block, styles, options, context }: {
     () => wallpaperTableSurface(wallpaper, colors, mode, paperAppearance),
     [wallpaper, colors, mode, paperAppearance],
   );
+  const claimsHorizontalSwipe = useContext(HorizontalSwipeClaimContext) !== null;
   const [availableWidth, setAvailableWidth] = useState(0);
   const onLayout = useCallback((event: LayoutChangeEvent) => {
-    setAvailableWidth(event.nativeEvent.layout.width);
-  }, []);
+    const width = event.nativeEvent.layout.width;
+    setAvailableWidth(claimsHorizontalSwipe ? Math.max(0, width - StyleSheet.hairlineWidth * 2) : width);
+  }, [claimsHorizontalSwipe]);
   const measured = useMemo(() => {
     const measureCells = (cells: readonly MobileMarkdownInline[][]) => cells.map(cell => cell.map(
       (inline): MobileMarkdownInline => inline.type === 'image'
