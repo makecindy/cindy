@@ -13,7 +13,7 @@ import type { ClaimedOversizedInput } from './contextOverflowRollover.js';
 import { ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { dispatchReplyTargetOf } from './dispatchReceipt.js';
-import { FORWARDED_REQUEST_RECEIPT, verifiedOwnerRequestText, type ForwardedRequestSource } from '../../shared/forwardedRequest.js';
+import { FORWARDED_REQUEST_RECEIPT, readForwardedRequestSource, verifiedOwnerRequestText, type ForwardedRequestSource } from '../../shared/forwardedRequest.js';
 import { TELEGRAM_QUESTION_ORIGIN, telegramQuestionAnswerOrigin, inheritTelegramQuestionRetry } from './telegramQuestionReply.js';
 import { HOST_WAKE_ROUTE, hostWakeRouteOf, inheritHostWakeRetry, stampHostWakeInput, type HostWakeRoute } from './channelTurnSignal.js';
 import type { AgentEvent, Session } from '@cindy/maker-core';
@@ -240,6 +240,23 @@ function hasVerifiedAutoReviewInput(item: AgentInputQueuedMessage): boolean {
   return !isUntrustedInputSource(item)
     && typeof item.autoReviewUserText === 'string'
     && (item.autoReviewUserText.trim().length > 0 || isAttachmentOnlyContent(item.persistedContent));
+}
+
+function isSessionAgentRequestReceipt(item: AgentInputQueuedMessage, sessionId: string): boolean {
+  const receipt = item.autoReviewUserText;
+  const origin = item.origin;
+  if (!receipt || typeof receipt !== 'object'
+    || receipt.kind !== 'agent-request'
+    || origin?.kind !== 'session'
+    || !origin.dispatchReceipt
+    || isUntrustedInputSource(item)
+    || verifiedOwnerRequestText(receipt) !== undefined) return false;
+  const request = readForwardedRequestSource(receipt.request);
+  return !!request?.plainBody
+    && request.delegatedText === undefined
+    && request.sessionId === sessionId
+    && typeof request.clientId === 'string'
+    && request.clientId.length > 0;
 }
 
 function isMakerImageAttachment(file: Pick<QueuedAttachment, 'category' | 'ext'>): boolean {
@@ -3320,6 +3337,7 @@ export class AgentInputCoordinator {
           };
         }
       }
+      const taskReceiptContinuation = isSessionAgentRequestReceipt(item, sessionId);
       await this.deps.steerToAgent(sessionId, buildMakerUserMessage(item, referenceContexts, {
         sendToSession,
         sessionRead: this.deps.sessionReadHint?.(sessionId, 'live'),
@@ -3339,8 +3357,9 @@ export class AgentInputCoordinator {
         ...(verifiedOwnerRequestText(item.autoReviewUserText) !== undefined ? {
           [AUTO_REVIEW_USER_INTENT]: verifiedOwnerRequestText(item.autoReviewUserText),
           [FORWARDED_REQUEST_RECEIPT]: item.autoReviewUserText,
-        } : {}),
-        ...(item.autoReviewUserText && typeof item.autoReviewUserText === 'object' && item.autoReviewUserText.kind === 'delegated-continuation'
+        } : taskReceiptContinuation ? { [FORWARDED_REQUEST_RECEIPT]: item.autoReviewUserText } : {}),
+        ...(item.autoReviewUserText && typeof item.autoReviewUserText === 'object'
+          && (item.autoReviewUserText.kind === 'delegated-continuation' || taskReceiptContinuation)
           ? { [AUTO_REVIEW_DELEGATED_CONTINUATION]: true as const } : {}),
         ...(typeof item.autoReviewUserText !== 'object' && readAutoReviewUserText(item.persistedContent) === null
           && !hasVerifiedAutoReviewInput(item)
@@ -7492,6 +7511,7 @@ export class AgentInputCoordinator {
       const retryToken = head.autoResume ? head.autoResumeInfo?.sessionTotal : queueHeadAttemptToken;
       const retryRun = head.origin?.kind === 'scheduler' ? head.origin.runId : undefined;
       const codexReadRetryIdentity = this.codexAccountReadRetries.get(head);
+      const taskReceiptContinuation = isSessionAgentRequestReceipt(head, sessionId);
       const send = () => this.deps.sendToAgent(sessionId, wireUserMessage, head.createOpts, {
         ...(retryRun && retryToken !== undefined && this.deps.bindSchedulerRetryDispatch ? {
           onSchedulerRetryDispatching: turn => this.deps.bindSchedulerRetryDispatch?.(
@@ -7552,10 +7572,11 @@ export class AgentInputCoordinator {
         } : {}),
         ...(verifiedOwnerRequestText(head.autoReviewUserText) !== undefined
           ? { [AUTO_REVIEW_USER_INTENT]: verifiedOwnerRequestText(head.autoReviewUserText) } : {}),
-        ...(head.autoReviewUserText && typeof head.autoReviewUserText === 'object' && head.autoReviewUserText.kind === 'delegated-continuation'
+        ...(head.autoReviewUserText && typeof head.autoReviewUserText === 'object'
+          && (head.autoReviewUserText.kind === 'delegated-continuation' || taskReceiptContinuation)
           ? {
               [AUTO_REVIEW_DELEGATED_CONTINUATION]: true as const,
-              ...(head.autoReviewUserText.interrupted === true
+              ...(head.autoReviewUserText.kind === 'delegated-continuation' && head.autoReviewUserText.interrupted === true
                 ? { [AUTO_REVIEW_INTERRUPTED_CONTINUATION]: true as const }
                 : {}),
             }
