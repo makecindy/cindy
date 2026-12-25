@@ -3339,6 +3339,37 @@ describe('db worker tx handlers', () => {
     });
   });
 
+  it.each([false, true])('moves a restored cloud model and its handoff together (inline=%s)', async useInlineWorker => {
+    await withClient(async client => {
+      await seedSession(client, 's1', { contextTokens: 42_000 });
+      await client.exec("UPDATE sessions SET source='desktop', agent_kind='codex', sdk_session_id=?, agent_device_id=?, model=?, provider_id=? WHERE id=?",
+        ['native', 'retired', 'model', 'provider', 's1']);
+      const route = { from: 'retired', to: 'restored', agentKind: 'codex', model: 'model', providerId: 'provider' } as const;
+      const args = {
+        sessionId: 's1', markerId: 'move', markerClientId: 'move',
+        markerContent: JSON.stringify({ reason: 'native-session-recovery', handoff: 'context', consumed: false }),
+        markerCreatedAt: 1000, updatedAt: 1000, expectedSdkSessionId: 'native', expectedClearedAt: null,
+        restoredModelRoute: route,
+      };
+      const read = () => client.queryOne('SELECT agent_device_id, sdk_session_id, context_tokens FROM sessions WHERE id=?', ['s1']);
+      for (const stale of [
+        { expectedSdkSessionId: 'newer' }, { expectedClearedAt: 1 },
+        { restoredModelRoute: { ...route, from: 'other' } }, { restoredModelRoute: { ...route, model: 'other' } },
+        { restoredModelRoute: { ...route, providerId: 'other' } }, { restoredModelRoute: { ...route, to: 'share:other' } },
+      ]) {
+        await expect(client.tx('context.rebuild', { ...args, ...stale })).rejects.toThrow();
+      }
+      expect(await client.query('SELECT id FROM messages WHERE client_id=?', ['move'])).toEqual([]);
+      expect(await read()).toEqual({ agent_device_id: 'retired', sdk_session_id: 'native', context_tokens: 42_000 });
+      await client.tx('context.rebuild', args);
+      expect(await read()).toEqual({ agent_device_id: 'restored', sdk_session_id: null, context_tokens: 0 });
+      expect(await client.queryOne('SELECT content FROM messages WHERE client_id=?', ['move'])).toEqual({ content: args.markerContent });
+      await client.exec('UPDATE sessions SET sdk_session_id=?, agent_device_id=? WHERE id=?', ['native', 'retired', 's1']);
+      await expect(client.tx('context.rebuild', args)).rejects.toThrow();
+      expect(await read()).toMatchObject({ agent_device_id: 'retired', sdk_session_id: 'native' });
+    }, { useInlineWorker });
+  });
+
   it.each([false, true])('context recovery commits route and durable handoff atomically (inline=%s)', async (useInlineWorker) => {
     await withClient(async (client) => {
       await seedSession(client, 's1', { contextTokens: 90_000, contextWindow: 272_000 });

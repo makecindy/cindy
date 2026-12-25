@@ -2,6 +2,7 @@ import { botDmThreadAnchorVisibleSql, botDmThreadAuthoritySql, type BotDmThreadA
 import { createBotLanePermissionTransactions } from './botLanePermissionTx.js';
 import { createBotProfileTransactions } from './botCreateProfileTx.js';
 import { applyManualAcpRebuild } from '../../manualAcpRebuild.js';
+import { applyRestoredModelRoute } from '../../restoreModelRouteCore.js';
 import { updateOrcaIdentity, markOrcaMemberRole, promoteOrcaSideChatLead } from './orcaMemberTx.js';
 import { runReviewStartTransaction } from './reviewStartReceiptTx.js';
 import { REVIEW_SOURCE_LEASE_CLIENT_ID, reviewSourceLeaseToken } from '../../../reviewer/reviewSourceLease.js';
@@ -2350,6 +2351,9 @@ function contextRebuild(db: Database.Database, args: unknown, assertCommit?: () 
       const outcome = applyManualAcpRebuild(db, sessionId, condition.sdkSessionId, expectedClearedAt, Math.max(markerCreatedAt, updatedAt));
       if (outcome.reused) return outcome;
       timestamp = outcome.updatedAt;
+    } else if (payload.restoredModelRoute !== undefined) {
+      timestamp = applyRestoredModelRoute(db, sessionId, asRecord(payload.restoredModelRoute, 'restoredModelRoute'),
+        expectString(payload.expectedSdkSessionId, 'expectedSdkSessionId'), expectedClearedAt, Math.max(markerCreatedAt, updatedAt));
     } else {
       const replacement = payload.replacementRoute === undefined
         ? null : asRecord(payload.replacementRoute, 'replacementRoute');
@@ -2376,12 +2380,12 @@ function contextRebuild(db: Database.Database, args: unknown, assertCommit?: () 
     db.prepare(
       "INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at) VALUES (?, ?, ?, 'context_rebuild', ?, ?, ?)",
     ).run(markerId, markerClientId, sessionId, markerContent, timestamp, timestamp);
-    if (payload.manualAcp !== undefined) {
+    if (payload.manualAcp !== undefined || payload.restoredModelRoute !== undefined) {
       assertCommit?.();
       return { updatedAt: timestamp };
     }
   });
-  return payload.manualAcp !== undefined ? transaction.immediate() : transaction();
+  return payload.manualAcp !== undefined || payload.restoredModelRoute !== undefined ? transaction.immediate() : transaction();
 }
 
 function messageInsert(db: Database.Database, args: unknown): { changes: number } {
