@@ -204,7 +204,7 @@ await app.callServerTool({ name: 'cindy.ui.draft', arguments: {
 | `composer.toolbar` | 输入框内底部工具栏 |
 | `session.header` | 任务标题栏 |
 | `statusbar` | 输入框下方的任务状态栏，位于目录／对话标识与用量信息之间，Popover 采用紧凑触发按钮 |
-| `statusbar.trailing` | 已有本机任务的状态栏右侧，紧邻额度与上下文区域左边，Popover 贴紧凑按钮右边缘向上展开 |
+| `statusbar.trailing` | 已有任务的状态栏右侧，紧邻额度与上下文区域左边，Popover 贴紧凑按钮右边缘向上展开 |
 | `workdir.menu` | 本机任务输入框下方的工作目录菜单，可声明多个页面或工具动作 |
 | `message.actions` | 消息操作栏 |
 | `message.menu` | 消息「更多」菜单内部 |
@@ -223,6 +223,10 @@ await app.callServerTool({ name: 'cindy.ui.draft', arguments: {
 声明 `kind:"button"` 并指定 `view` 或 `tool`；示例的底部「示例已就绪」按钮会打开当前任务页。
 空闲时既无内容也无需保留手动入口的控件可用 `visible: false` 隐藏。用[按需状态更新](plugin-host-ui-sdk.md#原生小控件按需更新)
 在有值时发布 `visible: true`，清空后恢复隐藏，减少空态占位。
+
+本机插件已获 `agent.hostTools: ["history"]` 授权时，可在 `statusbar` 或 `statusbar.trailing` 的
+`kind:"status"` 条目加 `remoteSessions:true`，显示同账号已连接且允许远控的电脑上的任务、伙伴主聊和私聊话题状态。
+默认关闭。共享访客、SSH、按钮和选择框不支持。状态由查看端插件提供，不转发工具或补取远端数据。
 
 状态栏按钮默认使用与工作目录标签一致的 12 号字。`fontSize` 可设为数字 12、13 或 14，其他值沿用默认字号。
 

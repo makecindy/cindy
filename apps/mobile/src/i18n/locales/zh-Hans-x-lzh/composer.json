@@ -48,6 +48,9 @@
   },
   "upload": {
     "shareReceiveFailed": "未能收毕所分享之物，请重开此页再试。",
+    "shareReceiveBusy": "所分享之物暂为占用，请稍候片刻，重开此页再试。",
+    "shareReceiveDataLost": "所分享之物已损或失，请自来处应用重分享。",
+    "shareReceiveSystemCancelled": "系统已罢此次分享之收，请重开此页再试。",
     "emptyFile": "此卷为空，不可作附件遣之。",
     "fileTooLarge": "卷逾 {{limit}}，唯与电脑直连时可遣，今未能直连。请确认电脑端 Cindy 已更至最新版本，并令 App 留于前景后再试。",
     "cancelled": "附件上传已罢。",
@@ -130,7 +133,9 @@
     "retry": "部分内容未能读取，点此再试。",
     "noMatches": "无相合之去向",
     "clearSearch": "清除寻文",
-    "loadingDevices": "方读机录…"
+    "loadingDevices": "方读机录…",
+    "openFailedTitle": "未能接收分享",
+    "openFailedMessage": "请从原应用重新分享。"
   },
   "holdToTalk": {
     "releaseToSend": "释指 则发",

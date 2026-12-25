@@ -1,7 +1,7 @@
 import {
   DeviceLinkClient, DeviceLinkError, PROVIDER_SHARE_NEUTRAL_DEVICE_NAME, PROVIDER_SHARE_RELAY_CAPABILITY,
   normalizeAgentNetReportedName, parseProviderSharePeer, providerShareParsers,
-  type DeviceLinkClientOptions, type Envelope, type InvokeResultPayload, type ProviderShareReceived,
+  type DeviceLinkClientOptions, type Envelope, type InvokeResultPayload, type ProviderShareReceived, type WsLike,
 } from '@cindy/device-link';
 import { createPeerRestartClientObserver } from '../../../../desktop/src/main/device-link/peerRestartNotice.js';
 import {
@@ -59,7 +59,12 @@ export interface HostCrossRegionLiveTimers {
 export interface HostCrossRegionLinkClient {
   start(): void;
   stop(): void;
+  connectNow?(reason?: string, opts?: { overrideCongestionCooldown?: boolean; keepInFlightAttempt?: boolean }): void;
   getStatus(): string;
+  getConnectionEpoch?(): number;
+  getPeerLinkGeneration?(dst: string): number;
+  isOutboundExplicitlyClosed?(dst: string): boolean;
+  onStatusChange?(cb: (status: string) => void): () => void;
   onFrame(cb: (frame: Envelope) => void): () => void;
   onPeerStreamAccepted(cb: (peer: string, streamId: string) => void): () => void;
   isLinkReady(dst: string): boolean;
@@ -73,7 +78,8 @@ export interface HostCrossRegionLinkClient {
     timeoutMs?: number,
     options?: {
       preSend?: () => void; beforeDispatch?: () => void; onRequestWritten?: () => void;
-      assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal;
+      assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true;
+      cancelBeforeWrite?: AbortSignal; cancelWait?: AbortSignal;
     },
   ): Promise<InvokeResultPayload>;
 }
@@ -123,6 +129,7 @@ export interface HostCrossRegionPeerHandle {
   readonly peerKey: string;
   readonly shareId: string;
   readonly hostDeviceId: string;
+  readonly permissionEpoch: number;
   readonly client: HostCrossRegionLinkClient;
   readonly deviceName: string;
   readonly appVersion: string;
@@ -135,12 +142,16 @@ interface RegionState extends CrossRegionListState {
   apiBase: string;
   credential: string | null;
   expiresAt: number;
+  credentialGeneration: number;
+  credentialRevocations: number;
+  credentialRenewNotBeforeMono: number;
   directoryReadSupported: boolean;
   sessionRenewAt: { wall: number; mono: number };
   readingDirectory: boolean;
   client: HostCrossRegionLinkClient | null;
   clientCleanups: Array<() => void>;
   refreshing: Promise<void> | null;
+  queuedRenewal: Promise<void> | null;
   refreshingRevision: number;
   timer: unknown;
   failures: number;
@@ -205,6 +216,23 @@ function validateWsBase(apiBase: string): string {
   return url.origin.replace(/^https:/, 'wss:') + WS_PATH;
 }
 
+function extractGuestCredential(headers: Record<string, string>): string | null {
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() !== 'authorization') continue;
+    const match = /^ProviderShareGuest\s+(\S+)$/i.exec(value.trim());
+    return match?.[1] ?? null;
+  }
+  return null;
+}
+
+function isUpgrade401Error(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const row = error as { statusCode?: unknown; status?: unknown; httpStatus?: unknown; message?: unknown };
+  const status = row.statusCode ?? row.status ?? row.httpStatus;
+  if (typeof status === 'number') return status === 401;
+  return typeof row.message === 'string' && /\b401\b|unauthorized/i.test(row.message);
+}
+
 export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
   const clock = ports.clock ?? { wall: () => Date.now(), mono: () => performance.now() };
   const timers = ports.timers ?? NODE_TIMERS;
@@ -232,6 +260,15 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
   const sharePermissionEpochs = new WeakMap<ProviderShareReceived, number>();
   const shareHostOnline = new WeakMap<ProviderShareReceived, { sequence: number; online: boolean }>();
   const rateLimitCooldowns = new Map<string, RateLimitCooldown>();
+  const stateChangeListeners = new Set<() => void>();
+
+  function notifyStateChanged(): void {
+    for (const listener of [...stateChangeListeners]) {
+      try { listener(); } catch (error) {
+        ports.log?.warn('cross-region state listener failed', { code: safeErrorCode(error) });
+      }
+    }
+  }
 
   const markers = createSerializedCrossRegionMarkerStore({
     file: () => ports.markerFile(activeUserDataDir),
@@ -291,6 +328,12 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
     return baseMs + randomJitterMs(Math.round(baseMs * FAILURE_BACKOFF_JITTER_RATIO));
   }
 
+  function computeCredentialKickBackoffMs(streak: number): number {
+    if (streak <= 1) return 0;
+    const baseMs = Math.min(failureBackoffMaxMs, failureBackoffBaseMs * 2 ** Math.min(streak - 2, 5));
+    return baseMs + randomJitterMs(Math.round(baseMs * FAILURE_BACKOFF_JITTER_RATIO));
+  }
+
   function shareEpoch(share: ProviderShareReceived): number {
     const existing = sharePermissionEpochs.get(share);
     if (existing !== undefined) return existing;
@@ -334,7 +377,10 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
     for (const cleanup of state.clientCleanups.splice(0)) { try { cleanup(); } catch {} }
     const client = state.client;
     state.client = null;
-    if (client) { try { client.stop(); } catch {} }
+    if (client) {
+      try { client.stop(); } catch {}
+      notifyStateChanged();
+    }
   }
 
   function teardown(rt: Runtime): void {
@@ -349,8 +395,13 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
       stopRegionClient(state);
       state.credential = null;
       state.expiresAt = 0;
+      state.credentialGeneration += 1;
+      state.credentialRevocations = 0;
+      state.credentialRenewNotBeforeMono = 0;
+      state.queuedRenewal = null;
     }
     rt.abort.abort();
+    notifyStateChanged();
   }
 
   function current(rt: Runtime | null): rt is Runtime {
@@ -367,6 +418,7 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
 
   function emitChanged(rt: Runtime): void {
     if (!current(rt)) return;
+    notifyStateChanged();
     try {
       const pending = rt.events.changed();
       if (pending && typeof (pending as Promise<void>).catch === 'function') {
@@ -419,15 +471,91 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
     });
   }
 
+  function handleCredentialRejected(
+    rt: Runtime,
+    state: RegionState,
+    client: HostCrossRegionLinkClient,
+    socketCredential: string | null,
+    openedAtMono: number | null,
+    reason: 'ws_4401' | 'upgrade_401',
+  ): void {
+    if (!socketCredential || !current(rt) || rt.regions.get(state.region) !== state || state.client !== client || isClientStopped(client)) return;
+    if (state.credential !== socketCredential) return;
+    state.credential = null;
+    state.expiresAt = 0;
+    state.credentialGeneration += 1;
+    notifyStateChanged();
+    const sessionInFlight = state.refreshing !== null && !state.readingDirectory && state.refreshingRevision === state.requestRevision;
+    if (sessionInFlight) {
+      ports.log?.warn('cross-region guest credential revoked', { region: state.region, reason, joinedInFlight: true });
+      return;
+    }
+    const nowMono = clock.mono();
+    const stable = openedAtMono !== null && nowMono - openedAtMono >= failureBackoffBaseMs;
+    state.credentialRevocations = stable ? 1 : state.credentialRevocations + 1;
+    const delayMs = computeCredentialKickBackoffMs(state.credentialRevocations);
+    const cooldown = getActiveRateLimitCooldown(rt.account, state.region);
+    const effectiveDelayMs = cooldown ? Math.max(delayMs, cooldown.remainingMs) : delayMs;
+    ports.log?.warn('cross-region guest credential revoked', {
+      region: state.region,
+      reason,
+      streak: state.credentialRevocations,
+      retryInMs: effectiveDelayMs,
+    });
+    if (effectiveDelayMs > 0) {
+      state.credentialRenewNotBeforeMono = Math.max(state.credentialRenewNotBeforeMono, nowMono + effectiveDelayMs);
+      scheduleTimer(rt, state, effectiveDelayMs, true);
+      return;
+    }
+    state.credentialRenewNotBeforeMono = 0;
+    void refreshRegion(rt, state.region, { renewCredential: true });
+  }
+
   function createRegionClient(rt: Runtime, state: RegionState): HostCrossRegionLinkClient {
     const wsUrl = validateWsBase(state.apiBase);
     let client!: HostCrossRegionLinkClient;
+    const baseCreateWebSocket = ports.createWebSocket;
+    const createWebSocket: DeviceLinkClientOptions['createWebSocket'] | undefined = baseCreateWebSocket
+      ? async (url, headers) => {
+          const socketCredential = extractGuestCredential(headers);
+          let ws: WsLike;
+          try {
+            ws = await baseCreateWebSocket(url, headers);
+          } catch (error) {
+            if (isUpgrade401Error(error)) {
+              handleCredentialRejected(rt, state, client, socketCredential, null, 'upgrade_401');
+            }
+            throw error;
+          }
+          let opened = false;
+          let openedAtMono: number | null = null;
+          let handled = false;
+          ws.on('open', () => {
+            opened = true;
+            openedAtMono = clock.mono();
+          });
+          ws.on('error', err => {
+            if (handled || opened || !isUpgrade401Error(err)) return;
+            handled = true;
+            handleCredentialRejected(rt, state, client, socketCredential, openedAtMono, 'upgrade_401');
+          });
+          ws.on('close', code => {
+            if (handled || code !== 4401) return;
+            handled = true;
+            handleCredentialRejected(rt, state, client, socketCredential, openedAtMono, 'ws_4401');
+          });
+          return ws;
+        }
+      : undefined;
     client = buildClient({
       wsUrl,
       authorizationScheme: 'ProviderShareGuest',
       getToken: async () => {
         if (!current(rt) || state.client !== client) return null;
-        if (!state.credential || clock.wall() > state.expiresAt - credentialRefreshMarginMs) {
+        if (!state.credential) {
+          if (clock.mono() < state.credentialRenewNotBeforeMono) return null;
+          await refreshRegion(rt, state.region, { renewCredential: true });
+        } else if (clock.wall() > state.expiresAt - credentialRefreshMarginMs) {
           await refreshRegion(rt, state.region, { renewCredential: true });
         }
         return current(rt) && state.client === client ? state.credential : null;
@@ -444,7 +572,7 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
         };
       },
       pingIntervalMs: PING_INTERVAL_MS,
-      ...(ports.createWebSocket ? { createWebSocket: ports.createWebSocket } : {}),
+      ...(createWebSocket ? { createWebSocket } : {}),
     });
     const activeClient = () => current(rt) && state.client === client && !isClientStopped(client);
     const peerRestart = createPeerRestartClientObserver(event => {
@@ -452,8 +580,12 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
       try { rt.events.peerRestart?.(event); } catch (error) { ports.log?.warn('cross-region peer restart handler failed', { code: safeErrorCode(error) }); }
     }, activeClient);
     const offStream = client.onPeerStreamAccepted(peer => peerRestart.onPeerStreamAccepted(peer));
+    const offStatus = client.onStatusChange?.(() => {
+      if (state.client === client) notifyStateChanged();
+    });
     const offFrame = client.onFrame(frame => {
       if (!activeClient()) return;
+      if (frame.kind === 'link-close') notifyStateChanged();
       if (peerRestart.onFrame(frame)) return;
       if (frame.kind !== 'push') return;
       if (frame.src) noteHostOnline(rt, state, client, frame.src, true);
@@ -465,7 +597,7 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
         catch (error) { ports.log?.warn('cross-region catalog change handler failed', { code: safeErrorCode(error) }); }
       }
     });
-    state.clientCleanups.push(offFrame, offStream);
+    state.clientCleanups.push(offFrame, offStream, ...(offStatus ? [offStatus] : []));
     state.client = client;
     try {
       client.start();
@@ -481,16 +613,21 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
     return Math.max(0, state.credential ? Math.min(renewIn, state.expiresAt - credentialRefreshMarginMs - clock.wall()) : renewIn);
   }
 
-  function scheduleTimer(rt: Runtime, state: RegionState, delayMs: number): void {
+  function scheduleTimer(rt: Runtime, state: RegionState, delayMs: number, renewCredential = false): void {
     clearRegionTimer(state);
     if (!current(rt)) return;
     state.timer = timers.setTimeout(() => {
       state.timer = null;
-      if (current(rt)) void refreshRegion(rt, state.region);
+      if (current(rt)) void refreshRegion(rt, state.region, renewCredential ? { renewCredential: true } : undefined);
     }, Math.max(0, delayMs));
   }
 
   function scheduleRefresh(rt: Runtime, state: RegionState): void {
+    const renewRemainingMs = state.credentialRenewNotBeforeMono - clock.mono();
+    if (!state.credential && renewRemainingMs > 0) {
+      scheduleTimer(rt, state, renewRemainingMs, true);
+      return;
+    }
     const sessionDelay = Math.max(sessionRefreshDelay(state), state.sessionRenewAt.mono - sessionRefreshMs + sessionRetryMinMs - clock.mono());
     const baseDelay = state.shares.length > 0
       ? state.directoryReadSupported && state.viewAnchor
@@ -503,10 +640,11 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
 
   function initialRegionState(region: Region): RegionState {
     return {
-      region, apiBase: '', credential: null, expiresAt: 0, directoryReadSupported: false, sessionRenewAt: { wall: 0, mono: 0 },
-      readingDirectory: false, shares: [], client: null, clientCleanups: [], refreshing: null, refreshingRevision: 0,
-      timer: null, failures: 0, rateLimitFailures: 0, lastFailureWasNetwork: false, loaded: false, listConfirmed: false,
-      viewAnchor: null, requestRevision: 0,
+      region, apiBase: '', credential: null, expiresAt: 0, credentialGeneration: 0, credentialRevocations: 0,
+      credentialRenewNotBeforeMono: 0, directoryReadSupported: false, sessionRenewAt: { wall: 0, mono: 0 },
+      readingDirectory: false, shares: [], client: null, clientCleanups: [], refreshing: null, queuedRenewal: null,
+      refreshingRevision: 0, timer: null, failures: 0, rateLimitFailures: 0, lastFailureWasNetwork: false, loaded: false,
+      listConfirmed: false, viewAnchor: null, requestRevision: 0,
     };
   }
 
@@ -514,9 +652,21 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
     if (!current(rt)) return Promise.resolve();
     let state = rt.regions.get(region);
     if (state?.refreshing) {
-      return state.refreshingRevision === state.requestRevision && !(options?.renewCredential && state.readingDirectory)
-        ? state.refreshing
-        : state.refreshing.then(() => current(rt) ? refreshRegion(rt, region, options) : undefined);
+      if (state.refreshingRevision === state.requestRevision && !(options?.renewCredential && state.readingDirectory)) {
+        return state.refreshing;
+      }
+      if (options?.renewCredential && state.readingDirectory && state.refreshingRevision === state.requestRevision) {
+        if (!state.queuedRenewal) {
+          const target = state;
+          const queued = state.refreshing.then(() => {
+            if (target.queuedRenewal === queued) target.queuedRenewal = null;
+            return current(rt) ? refreshRegion(rt, region, { force: options.force, renewCredential: true }) : undefined;
+          });
+          state.queuedRenewal = queued;
+        }
+        return state.queuedRenewal;
+      }
+      return state.refreshing.then(() => current(rt) ? refreshRegion(rt, region, options) : undefined);
     }
     if (!state) { state = initialRegionState(region); rt.regions.set(region, state); }
     const target = state;
@@ -525,7 +675,12 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
       if (cooldown) {
         target.failures = Math.max(target.failures, cooldown.failures);
         target.rateLimitFailures = Math.max(target.rateLimitFailures, cooldown.failures);
-        scheduleTimer(rt, target, cooldown.remainingMs);
+        scheduleTimer(rt, target, cooldown.remainingMs, options?.renewCredential === true);
+        return Promise.resolve();
+      }
+      const renewRemainingMs = !target.credential ? Math.max(0, target.credentialRenewNotBeforeMono - clock.mono()) : 0;
+      if (renewRemainingMs > 0) {
+        scheduleTimer(rt, target, renewRemainingMs, true);
         return Promise.resolve();
       }
     }
@@ -534,6 +689,7 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
     target.refreshingRevision = revision;
     const directoryCredential = !options?.renewCredential && target.directoryReadSupported && target.apiBase && sessionRefreshDelay(target) > 0
       ? target.credential : null;
+    const startedCredentialGeneration = target.credentialGeneration;
     target.readingDirectory = directoryCredential !== null;
     const isCurrent = () => current(rt) && target.requestRevision === revision;
     const checkDispatch = () => {
@@ -544,6 +700,7 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
 
     const run = (async () => {
       const requestedWall = clock.wall(), requestedMono = clock.mono();
+      let sessionResponded = false;
       try {
         const device = ports.device();
         if (!device) return;
@@ -560,9 +717,16 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
               platform: device.platform,
             }, { beforeDispatch: checkDispatch, signal: rt.abort.signal });
         if (!isCurrent()) return;
+        if (!directoryCredential) sessionResponded = true;
         const shares = providerShareParsers.receivedList(value);
+        if (shares.some(share => share.owner.region !== region)) {
+          throwIpcError('INTERNAL', 'Cross-region share list contained mismatched owner region');
+        }
+        const keepDirectoryCredential = directoryCredential !== null
+          && target.credentialGeneration === startedCredentialGeneration
+          && target.credential === directoryCredential;
         const credential = directoryCredential
-          ? (shares.length > 0 ? directoryCredential : null)
+          ? (shares.length > 0 && keepDirectoryCredential ? directoryCredential : null)
           : value.credential === null || value.credential === undefined ? null : providerShareParsers.secret(value.credential);
         const expiresAt = directoryCredential
           ? (credential ? target.expiresAt : 0)
@@ -574,25 +738,37 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
           stopRegionClient(target);
         }
         target.apiBase = base;
-        target.credential = credential;
-        target.expiresAt = expiresAt;
+        const previousCredential = target.credential;
         if (!directoryCredential) {
+          target.credential = credential;
+          target.expiresAt = expiresAt;
+          target.credentialGeneration += 1;
+          target.credentialRenewNotBeforeMono = 0;
           target.directoryReadSupported = value.directoryReadSupported === true;
           target.sessionRenewAt = { wall: requestedWall + sessionRefreshMs, mono: requestedMono + sessionRefreshMs };
         }
         const previousShares = target.shares;
         applyCrossRegionListSuccess(target, preserveNewerHostOnline(previousShares, shares, requestedHostOnlineSequence));
         noteSharePermissions(previousShares, target.shares);
-        if (shares.length === 0 || !credential) {
+        if (shares.length === 0 || (!directoryCredential && !credential)) {
           stopRegionClient(target);
           target.credential = null;
           target.expiresAt = 0;
+          target.credentialGeneration += 1;
         }
-        await markers.write(rt.account, region, shares.length > 0 && !!credential, shares.length === 0, isCurrent)
-          .catch(error => ports.log?.warn('cross-region marker write failed', { code: safeErrorCode(error) }));
-        if (!isCurrent()) return;
+        if (!directoryCredential || shares.length === 0 || keepDirectoryCredential) {
+          await markers.write(rt.account, region, shares.length > 0 && !!credential, shares.length === 0, isCurrent)
+            .catch(error => ports.log?.warn('cross-region marker write failed', { code: safeErrorCode(error) }));
+          if (!isCurrent()) return;
+        }
         target.viewAnchor = viewAnchors.make(region, requestedWall, requestedMono);
-        if (shares.length > 0 && credential && !target.client) createRegionClient(rt, target);
+        if (shares.length > 0 && credential) {
+          if (!target.client) {
+            createRegionClient(rt, target);
+          } else if (!directoryCredential && previousCredential !== credential && !isClientStopped(target.client) && target.client.getStatus() !== 'online') {
+            target.client.connectNow?.('credential-renewed', { keepInFlightAttempt: true });
+          }
+        }
         scheduleRefresh(rt, target);
         emitChanged(rt);
       } catch (error) {
@@ -602,23 +778,35 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
         const nextRateLimitFailures = rateLimit.rateLimited ? target.rateLimitFailures + 1 : target.rateLimitFailures;
         const delayMs = computeFailureBackoffMs(target, rateLimit, clock.wall(), nextFailures, nextRateLimitFailures);
         if (rateLimit.rateLimited) recordRateLimitCooldown(rt.account, region, delayMs, nextRateLimitFailures);
-        const authoritativeDenial = isAuthoritativeCrossRegionListDenial(error);
+        const authoritativeDenial = isAuthoritativeCrossRegionListDenial(error)
+          && !(directoryCredential !== null && target.credentialGeneration !== startedCredentialGeneration);
         const { wasConfirmed } = applyCrossRegionListFailure(target, authoritativeDenial);
         const activeCooldown = getActiveRateLimitCooldown(rt.account, region);
         const effectiveDelayMs = activeCooldown ? Math.max(delayMs, activeCooldown.remainingMs) : delayMs;
-        ports.log?.warn('cross-region session refresh failed', { region, rateLimited: rateLimit.rateLimited, retryInMs: effectiveDelayMs, code: safeErrorCode(error) });
         if (authoritativeDenial) {
           stopRegionClient(target);
           target.credential = null;
           target.expiresAt = 0;
+          target.credentialGeneration += 1;
           emitChanged(rt);
-        } else if (wasConfirmed) {
-          emitChanged(rt);
+        } else {
+          if (sessionResponded && target.credential !== null) {
+            target.credential = null;
+            target.expiresAt = 0;
+            target.credentialGeneration += 1;
+          }
+          if (wasConfirmed) emitChanged(rt);
         }
+        const renewRemainingMs = !target.credential ? Math.max(0, target.credentialRenewNotBeforeMono - clock.mono()) : 0;
+        const scheduledDelayMs = Math.max(effectiveDelayMs, renewRemainingMs);
+        if (!authoritativeDenial && (!directoryCredential || !target.credential)) {
+          target.credentialRenewNotBeforeMono = Math.max(target.credentialRenewNotBeforeMono, clock.mono() + scheduledDelayMs);
+        }
+        ports.log?.warn('cross-region session refresh failed', { region, rateLimited: rateLimit.rateLimited, retryInMs: scheduledDelayMs, code: safeErrorCode(error) });
         target.lastFailureWasNetwork = !rateLimit.rateLimited && error instanceof Error && error.message.startsWith('[DEVICE_LINK_NOT_CONNECTED]');
         target.failures = nextFailures;
         target.rateLimitFailures = nextRateLimitFailures;
-        scheduleTimer(rt, target, effectiveDelayMs);
+        scheduleTimer(rt, target, scheduledDelayMs, !directoryCredential || !target.credential);
       } finally {
         target.refreshing = null;
         if (current(rt) && target.requestRevision !== revision) scheduleRefresh(rt, target);
@@ -710,7 +898,7 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
       const next = state.shares.filter(share => share.memberId !== memberId);
       noteSharePermissions(state.shares, next);
       state.shares = next;
-      if (next.length === 0) { stopRegionClient(state); state.credential = null; state.expiresAt = 0; }
+      if (next.length === 0) { stopRegionClient(state); state.credential = null; state.expiresAt = 0; state.credentialGeneration += 1; }
       onLeft();
       emitChanged(rt);
       await refreshRegion(rt, state.region, { force: true });
@@ -800,7 +988,7 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
     assertActive();
     const device = ports.device();
     return {
-      peerKey, shareId: peer.shareId, hostDeviceId: peer.deviceId, client,
+      peerKey, shareId: peer.shareId, hostDeviceId: peer.deviceId, permissionEpoch: epoch, client,
       deviceName: normalizeAgentNetReportedName(device?.name, PROVIDER_SHARE_NEUTRAL_DEVICE_NAME),
       appVersion: ports.appVersion(), onlineWaitMs, assertActive,
       noteOnline: online => noteHostOnline(rt, state, client, peerKey, online, epoch),
@@ -837,6 +1025,10 @@ export function createHostCrossRegionLiveCore(ports: HostCrossRegionLivePorts) {
     leave,
     invalidateRegion,
     markPresentAndRefresh,
+    onStateChanged(listener: () => void): () => void {
+      stateChangeListeners.add(listener);
+      return () => { stateChangeListeners.delete(listener); };
+    },
     hasShare: (shareId: string) => stateForShare(liveRuntime(), shareId) !== null,
     hasReadyLink(peerKey: string): boolean {
       const rt = liveRuntime();

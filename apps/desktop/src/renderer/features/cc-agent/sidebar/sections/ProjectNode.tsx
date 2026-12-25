@@ -498,7 +498,7 @@ const ProjectHeader = memo(function ProjectHeader({
         className={cn(
           'group flex h-8 w-full items-center gap-2.5 rounded-full pl-3',
           sessionVariant === 'list' ? 'pr-2.5' : 'pr-2',
-          'text-sm font-normal text-[var(--sidebar-list-muted)]',
+          'text-sm font-semibold text-[var(--sidebar-nav-text)]',
           isEditingName ? 'cursor-text' : 'cursor-pointer',
           'transition-colors',
           !isEditingName && 'hover:bg-sidebar-item-hover',

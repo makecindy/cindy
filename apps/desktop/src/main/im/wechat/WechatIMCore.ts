@@ -63,6 +63,10 @@ import { localizedReplyWords, matchesReplyWord, type ReplyWords } from '../share
 import { ui } from './uiText';
 import { runWechatWrite, countQueuedWechatTasks, WechatTaskStore, type WechatActiveBinding, type WechatTask } from './taskStore';
 import type { WechatExpiryHistoryRow } from '../../localDb/client/tx/types';
+import {
+  WECHAT_OUTBOX_AGE_LIMIT_MS,
+  WECHAT_OUTBOX_ATTEMPT_LIMIT,
+} from '../../localDb/client/tx/types';
 import type { DbClient } from '../../localDb/client/DbClient';
 import type { createWechatMediaStaging, WechatTaskAttachment } from './mediaStagingCore.js';
 
@@ -916,23 +920,23 @@ export class WechatIM extends BaseIM implements RichChannelIM {
       bindingEpoch: active.task.bindingEpoch,
       taskId: active.task.id,
       now: this.#now(),
-      outbox: chunks.map((chunk, index) => ({
-        id: randomUUID(),
-        clientId: randomUUID(),
-        kind,
-        chunkIndex: index,
-        text: chunk,
-        ...(index === 0 && mediaAbsPaths.length
-          ? {
-              mediaJson: JSON.stringify(
-                mediaAbsPaths.slice(0, MAX_REPLY_IMAGES).map((absPath) => ({
-                  absPath,
-                  clientId: randomUUID(),
-                })),
-              ),
-            }
-          : {}),
-      })),
+      outbox: [
+        ...chunks.map((chunk, index) => ({
+          id: randomUUID(),
+          clientId: randomUUID(),
+          kind,
+          chunkIndex: index,
+          text: chunk,
+        })),
+        ...mediaAbsPaths.slice(0, MAX_REPLY_IMAGES).map((absPath, index) => ({
+          id: randomUUID(),
+          clientId: randomUUID(),
+          kind,
+          chunkIndex: chunks.length + index,
+          text: '',
+          mediaJson: JSON.stringify([{ absPath, clientId: randomUUID() }]),
+        })),
+      ],
     });
     if (!result.committed) throw new Error('WECHAT_TERMINAL_COMMIT_REJECTED');
     active.terminalCommitted = true;
@@ -2014,6 +2018,21 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     const sentNotices = new Set<string>();
     for (const item of await store.listDueOutbox(bindingEpoch, this.#now())) {
       if (!this.#isSendEpochCurrent(bindingEpoch, signal)) return;
+      const nowBeforeSend = this.#now();
+      const attemptLimitReached = item.attempts >= WECHAT_OUTBOX_ATTEMPT_LIMIT;
+      const ageLimitReached = nowBeforeSend - item.createdAt >= WECHAT_OUTBOX_AGE_LIMIT_MS;
+      if (attemptLimitReached || ageLimitReached) {
+        await store.recordOutboxFailure({
+          bindingEpoch,
+          outboxId: item.id,
+          nextRetryAt: nowBeforeSend,
+          terminal: true,
+          errorCode: attemptLimitReached ? 'WECHAT_OUTBOX_ATTEMPTS_EXHAUSTED' : 'WECHAT_OUTBOX_EXPIRED',
+          now: nowBeforeSend,
+          fromPending: true,
+        });
+        continue;
+      }
       let retryWithFreshContext = false;
       for (let immediateAttempt = 0; immediateAttempt <= OUTBOX_ATTEMPTS_PER_ROUND; immediateAttempt += 1) {
         if (!this.#isSendEpochCurrent(bindingEpoch, signal)) return;
@@ -2026,6 +2045,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
             nextRetryAt: this.#now(),
             terminal: false,
             errorCode: 'ABORTED',
+            now: this.#now(),
           });
           return;
         }
@@ -2036,19 +2056,23 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         } catch (error) {
           const failure = classifyOutboxSendError(error);
           const attempts = priorAttempts + 1;
-          const retryNow = failure.retryable && !retryWithFreshContext && attempts % OUTBOX_ATTEMPTS_PER_ROUND !== 0;
           const now = this.#now();
-          const checkBlocking = failure.retryable && !retryNow && attempts >= BLOCKING_OUTBOX_ATTEMPT_LIMIT &&
+          const exhausted = attempts >= WECHAT_OUTBOX_ATTEMPT_LIMIT
+            || now - item.createdAt >= WECHAT_OUTBOX_AGE_LIMIT_MS;
+          const terminal = !failure.retryable || exhausted;
+          const retryNow = failure.retryable && !exhausted && !retryWithFreshContext && attempts % OUTBOX_ATTEMPTS_PER_ROUND !== 0;
+          const checkBlocking = failure.retryable && !exhausted && !retryNow && attempts >= BLOCKING_OUTBOX_ATTEMPT_LIMIT &&
             this.#isSendEpochCurrent(bindingEpoch, signal);
           const result = await store.recordOutboxFailure({
             bindingEpoch,
             outboxId: item.id,
-            nextRetryAt: !failure.retryable || retryNow ? now : now + retryDelay(attempts),
-            terminal: !failure.retryable,
+            nextRetryAt: terminal || retryNow ? now : now + retryDelay(attempts),
+            terminal,
+            errorCode: failure.code,
+            now,
             terminalIfBlocking: checkBlocking
               ? { now, contextNonce: retryWithFreshContext ? undefined : item.contextNonce }
               : undefined,
-            errorCode: failure.code,
           });
           if (failure.code === 'AUTH_REPLACED' || failure.code === 'AUTH_EXPIRED') {
             this.#setState({

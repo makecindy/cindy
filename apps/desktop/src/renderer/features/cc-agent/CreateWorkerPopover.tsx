@@ -1031,7 +1031,7 @@ function CreateWorkerPopoverForm({
       providersLoading,
       providersError,
       providersUnsupported: deviceId ? remoteProviders.unsupported : false,
-      selectedSource: !deviceId && !leadDeviceId && !sshRemote && providerSource
+      selectedSource: !deviceId && !workerHostDeviceId && !sshRemote && providerSource
         ? { providerId: providerSource, modelId: model }
         : undefined,
       excludeSubscriptionDirect: sshRemote === true,
@@ -1044,7 +1044,6 @@ function CreateWorkerPopoverForm({
     activeCaps,
     agent,
     deviceId,
-    leadDeviceId,
     model,
     providerSource,
     providers,
@@ -1053,6 +1052,7 @@ function CreateWorkerPopoverForm({
     remoteProviders.unsupported,
     sshRemote,
     visibilityVersion,
+    workerHostDeviceId,
   ]);
   const currentModel = activeModels.find((m) => m.id === model);
   const modelCatalogLoading = executionDeviceUnavailable || activeCapabilitiesState.loading || providersLoading;
@@ -2634,6 +2634,10 @@ function CreateWorkerPopoverForm({
       ? pickerPluginEngines.engines.find(({ providerId, deviceId }) => providerId === leadModel.providerId
         && (deviceId ?? null) === (leadAgentDeviceId ?? null))?.name
       : undefined,
+    providerId: leadModel?.providerId,
+    modelId: leadModel?.model,
+    agentDeviceId: leadAgentDeviceId,
+    modelGroup: leadModel?.modelGroup,
     modelLabel: teamLeadModelLabel,
     computer: {
       name: teamLeadName || leadComputerLabel,
@@ -2979,6 +2983,8 @@ function CreateWorkerPopoverForm({
         deviceId: executionDeviceId,
         loading: executionProjects.loading,
         rows: executionProjectRows,
+        failed: executionProjects.status === 'error',
+        onRetry: () => executionProjectSnapshot?.retry(),
       }}
       title={t('orca.createWorker.remoteDirLabel', { device: executionDevice?.name })}
       confirmText={t('newChat.folderPicker.selectFolder')}
@@ -3002,7 +3008,7 @@ const LocalExecutionAgentDevices = memo(function LocalExecutionAgentDevices({
   return null;
 });
 
-type ExecutionProjectSnapshot = ExecutionProjectRead & { scope: string };
+type ExecutionProjectSnapshot = ExecutionProjectRead & { scope: string; retry: () => void };
 
 function RemoteExecutionProjectReader({
   scope, deviceId, deviceName, onChange,
@@ -3016,9 +3022,9 @@ function RemoteExecutionProjectReader({
     remoteProjectsStore.subscribe,
     () => remoteProjectsStore.wasDeviceExplicitlyRemoved(deviceId),
   );
-  const { projects, status, loading } = useDeviceLinkProjects(deviceId, deviceName, !controlRemoved);
+  const { projects, status, loading, retry } = useDeviceLinkProjects(deviceId, deviceName, !controlRemoved);
   useEffect(() => {
-    onChange({ scope, projects, status, loading });
-  }, [scope, projects, status, loading, onChange]);
+    onChange({ scope, projects, status, loading, retry });
+  }, [scope, projects, status, loading, retry, onChange]);
   return null;
 }

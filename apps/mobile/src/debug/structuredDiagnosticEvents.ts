@@ -6,6 +6,7 @@ import {
   type StructuredDiagnosticEventInput,
   type StructuredDiagnosticMeta,
 } from '@cindy/maker-shared/diagnostic-events';
+import type { PeerPlaybackStage } from '@/device-link/peerPlaybackStart';
 import type { RuntimeHealthSignal } from './jsStallWatchdog';
 import type { LaunchJsCrashRecord, NativeCrashReason, NativeCrashRecord } from './nativeCrashDiagnostics';
 import type { HeapContext, JsStallContext } from './runtimePressure';
@@ -461,7 +462,12 @@ type MobileHealthSignal = (RuntimeHealthSignal & JsStallContext)
     action: string; phase: string; durationMs: number;
     engine?: string; retryCount?: number; capturedAudioMs?: number;
   }
-  | { code: 'MOBILE_LINK_TIMEOUT' | 'MOBILE_VIDEO_START_SLOW'; durationMs: number };
+  | { code: 'MOBILE_LINK_TIMEOUT'; durationMs: number }
+  | {
+    code: 'MOBILE_VIDEO_START_SLOW'; durationMs: number;
+    action: 'frame' | 'no_frame';
+    phase: PeerPlaybackStage;
+  };
 
 const HEALTH_EVENTS: Record<MobileHealthSignal['code'], { category: 'runtime-error' | 'sync-error'; message: string }> = {
   JS_STALL_BURST: { category: 'runtime-error', message: 'foreground runtime pressure' },
