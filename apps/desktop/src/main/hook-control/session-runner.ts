@@ -311,8 +311,7 @@ function hookSessionSource(
   }
 }
 
-function hookDefaultInputs(
-  overrides: HookDispatchOverrides,
+function hookWorkspacePreferences(
   sourceIm: string | null | undefined,
   workspaceCtx: HookWorkspaceCtx | undefined,
   sharedProject = false,
@@ -326,24 +325,29 @@ function hookDefaultInputs(
   const shared =
     sharedProject || sharedOnly || (prefsChannel !== null && isSharedPrefsAdopted(prefsChannel));
   const readsPrefs = prefsChannel !== null || sharedOnly;
-  const localPref =
+  const key: Parameters<typeof getWorkspacePref> | null =
     readsPrefs && workspaceAlias
       ? shared || prefsChannel === null
-        ? getWorkspacePref(SHARED_PREFS_CHANNEL, null, workspaceAlias)
-        : getWorkspacePref(prefsChannel, workspaceCtx.teamId, workspaceAlias)
+        ? [SHARED_PREFS_CHANNEL, null, workspaceAlias]
+        : [prefsChannel, workspaceCtx.teamId, workspaceAlias]
       : null;
+  return { prefsChannel, sharedOnly, key };
+}
+
+function hookDefaultInputs(
+  overrides: HookDispatchOverrides,
+  sourceIm: string | null | undefined,
+  workspaceCtx: HookWorkspaceCtx | undefined,
+  sharedProject = false,
+) {
+  const { prefsChannel, sharedOnly, key } = hookWorkspacePreferences(sourceIm, workspaceCtx, sharedProject);
   const mergedOverrides = resolveWorkspacePrefOverrides(
-    localPref,
+    key ? getWorkspacePref(...key) : null,
     overrides,
     sharedOnly ||
-      (prefsChannel !== null && workspaceAlias !== undefined && isWorkspacePrefsMigrated(prefsChannel)),
+      (prefsChannel !== null && workspaceCtx?.alias !== undefined && isWorkspacePrefsMigrated(prefsChannel)),
   );
-  const workdirRoute =
-    readsPrefs && workspaceAlias
-      ? shared || prefsChannel === null
-        ? getWorkspaceProviderRoute(SHARED_PREFS_CHANNEL, null, workspaceAlias)
-        : getWorkspaceProviderRoute(prefsChannel, workspaceCtx.teamId, workspaceAlias)
-      : null;
+  const workdirRoute = key ? getWorkspaceProviderRoute(...key) : null;
   const workdirProviderId = workdirRoute?.providerId ?? null;
   const imDefaults = readImRuntimePorts().readDefaults();
   return { channel: prefsChannel, mergedOverrides, workdirProviderId, workdirRoute, imDefaults };
@@ -1213,6 +1217,7 @@ export function createMakerHookSessionRunner(
       let effectiveAgentKind: EngineKind = resolved?.agentKind ?? 'claude-code';
       let permissionMode: PermissionMode = (resolved?.permissionMode ??
         'bypassPermissions') as PermissionMode;
+      let taskFullAccess = resolved?.permissionMode === 'bypassPermissions';
 
       let rowProviderId: string | null = null;
       let agentDeviceId = resolved?.agentDeviceId ?? null;
@@ -1239,6 +1244,7 @@ export function createMakerHookSessionRunner(
           setSessionFastMode(req.sessionId, companionFastMode ?? false);
         }
         permissionMode = meta?.permissionMode ?? 'bypassPermissions';
+        taskFullAccess = meta?.permissionMode === 'bypassPermissions' && row?.permissionMode === 'bypassPermissions' && !row.planModeEnabled;
         rowProviderId = row?.providerId ?? null;
         agentDeviceId = row?.agentDeviceId ?? meta?.agentDeviceId ?? null;
       }
@@ -1286,8 +1292,15 @@ export function createMakerHookSessionRunner(
 
       const providerId = req.isNew ? (resolved?.providerId ?? null) : rowProviderId;
       const access = req.projectAccess;
-      const projectQuery = access && !req.worktreeContinuation &&
-        effectiveAgentKind !== 'acp'
+      const slackGroup = req.source?.im === 'slack' &&
+        /^(?:(?:team-)?slack:)?(?:T[A-Z0-9]*:)?[CG][A-Z0-9]*:\d+(?:\.\d+)?$/.test(req.origin.externalKey);
+      const hasGroupProjectAccess = () => {
+        const { key } = hookWorkspacePreferences(req.source?.im, { alias: req.workspaceAlias, teamId: req.source?.teamId ?? null });
+        return key !== null && getWorkspacePref(...key)?.permissionMode === 'bypassPermissions';
+      };
+      const canStartReadOnly = access && !req.worktreeContinuation && effectiveAgentKind !== 'acp';
+      const checkoutForGroup = canStartReadOnly && (isOfficialGroupTurn || slackGroup) && taskFullAccess && hasGroupProjectAccess();
+      const projectQuery = canStartReadOnly && !checkoutForGroup
         ? queryTurn(access.root, {
             allowGroupHistory: Boolean(req.groupHistoryAccess),
             imLazyWorktree: true,
@@ -1352,6 +1365,13 @@ export function createMakerHookSessionRunner(
                 return sessionBusyBeforeDispatchOutcome(Date.now() - startedAt);
               }
               check();
+            }
+            if (checkoutForGroup) {
+              const row = req.isNew ? null : await getSessionRowSnapshotStrict(req.sessionId);
+              check();
+              if (!hasGroupProjectAccess() || (!req.isNew && (row?.permissionMode !== 'bypassPermissions' || row.planModeEnabled))) {
+                throw new Error(imText('imBot.text.hook.dispatch.worktreeRetry'));
+              }
             }
             if (!req.isNew) {
               await bindHookWorktree(req.sessionId, workingDir, access.root, prepared.path, check);
