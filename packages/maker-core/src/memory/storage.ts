@@ -480,7 +480,7 @@ export class MemoryStorage {
     let nextFrontmatter: MemoryFrontmatter;
     const mode = opts.mode ?? 'create';
 
-    const existing = await this.tryReadRaw(fullPath);
+    const existing = await this.tryReadRawWithStat(fullPath);
     if (mode === 'create') {
       if (existing) {
         throw new MemoryError(
@@ -498,7 +498,14 @@ export class MemoryStorage {
       if (!existing) {
         throw new MemoryError('not-found', `${filename} 不存在; 用 mode:'create' 新建`);
       }
-      const parsed = parseRawShard(existing, filename);
+      let parsed: ParsedShard;
+      try {
+        parsed = parseRawShard(existing.raw, filename);
+      } catch (error) {
+        if (!(error instanceof MemoryError && error.code === 'invalid-frontmatter')) throw error;
+        if (!this.nativeFileEdits && mode !== 'update') throw error;
+        parsed = parseFreeformShard(existing.raw, filename, existing.mtimeMs, this.config);
+      }
       preserveBody ||= parsed.frontmatter.bodyLength !== undefined;
       if (mode === 'append') {
         nextBody = `${parsed.body.trimEnd()}\n\n${opts.body}`;
@@ -836,9 +843,14 @@ interface ParsedShard {
 }
 
 function parseRawShard(raw: string, filenameForErr: string): ParsedShard {
-  const parsed = matter(raw);
+  let parsed: ReturnType<typeof matter>;
+  try {
+    parsed = matter(raw);
+  } catch {
+    throw new MemoryError('invalid-frontmatter', `${filenameForErr} frontmatter YAML 格式非法`);
+  }
   const data = parsed.data as Partial<MemoryFrontmatter>;
-  if (!data.title || !data.description || !isMemoryType(data.type)) {
+  if (typeof data.title !== 'string' || !data.title || typeof data.description !== 'string' || !data.description || !isMemoryType(data.type)) {
     throw new MemoryError(
       'invalid-frontmatter',
       `${filenameForErr} frontmatter 缺字段或 type 非法`,
