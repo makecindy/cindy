@@ -8,6 +8,9 @@ import { Keyboard, processColor, StyleSheet, type ViewProps } from 'react-native
 import { useTranslation } from 'react-i18next';
 import { playHaptic } from '@/platform/haptics';
 import { useTheme } from '@/theme';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
+import { DL_VOICE_CALL_CHANNEL, isScopedPeer } from '@cindy/device-link';
+import { parseRemoteVoiceSettingsResult } from '@/voice-call/mobileVoiceSettingsModel';
 import { mobileVoiceCallStore } from '@/voice-call/mobileVoiceCallStore';
 import { isMobileRealtimeAudioAvailable } from '@/session/mobileRealtimeAudio';
 import {
@@ -157,6 +160,14 @@ export function useComposerHoldToTalk({
 }: ComposerHoldToTalkOptions): ComposerHoldToTalk {
   const { t, i18n } = useTranslation();
   const { colors, mode } = useTheme();
+  const { invoke } = useDeviceLinkActions();
+  const readInteractionSound = useCallback(async (deviceId: string) => {
+    if (isScopedPeer(deviceId)) return undefined;
+    const raw = await invoke(deviceId, DL_VOICE_CALL_CHANNEL, [{ op: 'get-settings' }], {
+      noResultCache: true,
+    });
+    return parseRemoteVoiceSettingsResult(raw)?.playInteractionSound;
+  }, [invoke]);
   const [spokenLocaleVersion, setSpokenLocaleVersion] = useState(0);
   useEffect(() => {
     void hydrateMobileSpokenLocale();
@@ -335,7 +346,7 @@ export function useComposerHoldToTalk({
         capture(input);
         if (!released.current) overlaySink.update(input);
       },
-    }).then((earlyOutcome) => {
+    }, readInteractionSound).then((earlyOutcome) => {
       if (externalRunSeqRef.current !== seq || !earlyOutcome) return;
       onCleanup();
       deliverOutcome(earlyOutcome);
@@ -344,7 +355,7 @@ export function useComposerHoldToTalk({
       onCleanup();
       deliverOutcome({ kind: 'failed', reason: 'recognition' });
     });
-  }, [capture, deliverOutcome, released]);
+  }, [capture, deliverOutcome, readInteractionSound, released]);
 
   const finishHybridDriverRun = useCallback((
     seq: number,
