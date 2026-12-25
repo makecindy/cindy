@@ -2326,9 +2326,81 @@ describe('read-only subscription usage', () => {
           : { limitId: 'codex', primary: { usedPercent: 30, windowMinutes: 300, resetsAt: now / 1000 + 3600 } });
         h.usage.mockRejectedValue(new Error('endpoint unavailable'));
         const result = (await readSubscriptionUsage(provider)).accounts[0];
-        expect(result).toMatchObject({ usageStatus: 'stale', updatedAt: null });
+        const expectedUpdatedAt = provider === 'anthropic' ? now : null;
+        expect(result).toMatchObject({ usageStatus: 'stale', updatedAt: expectedUpdatedAt });
         expect(result.windows.find(window => window.id === (provider === 'anthropic' ? 'weekly:Sonnet' : 'codex:secondary')))
-          .toMatchObject({ usedPercent: 60, updatedAt: null });
+          .toMatchObject({ usedPercent: 60, updatedAt: expectedUpdatedAt });
+      } finally { lease.release(); }
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('keeps managed Claude accounts available with their original endpoint timestamp after partial SDK events within TTL', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const now = Date.now();
+    const reset5h = Math.floor(now / 1000) + 3600;
+    const reset7d = Math.floor(now / 1000) + 86400;
+    try {
+      h.pools.anthropic = { strategy: 'rotate', accounts: [account('second')] };
+      h.usage.mockResolvedValue({
+        claudeUsage: {
+          source: 'oauth-endpoint',
+          updatedAt: now,
+          fiveHour: { utilization: 20, resetsAt: reset5h },
+          sevenDay: { utilization: 45, resetsAt: reset7d },
+          scoped: [{ modelDisplayName: 'Sonnet', utilization: 60, resetsAt: reset7d }],
+        },
+      });
+      expect((await readSubscriptionUsage('anthropic')).accounts[0]).toMatchObject({
+        accountId: 'second', usageStatus: 'available', updatedAt: now,
+      });
+      const lease = (await acquireSubscriptionAccount('anthropic', undefined, []))!;
+      try {
+        vi.setSystemTime(now + 30_000);
+        observeSubscriptionAccountUsage(lease.account, {
+          status: 'allowed', rateLimitType: 'five_hour', utilization: 0.3, resetsAt: reset5h,
+        });
+        vi.setSystemTime(now + 60_000);
+        const withinTtl = (await readSubscriptionUsage('anthropic')).accounts[0];
+        expect(withinTtl).toMatchObject({
+          accountId: 'second',
+          usageStatus: 'available',
+          updatedAt: now,
+          windows: [
+            { id: 'five_hour', usedPercent: 20, updatedAt: now },
+            { id: 'seven_day', usedPercent: 45, updatedAt: now },
+            { id: 'weekly:Sonnet', usedPercent: 60, updatedAt: now },
+          ],
+        });
+        vi.setSystemTime(now + 180_000);
+        h.usage.mockRejectedValue(new Error('endpoint unavailable'));
+        const expired = (await readSubscriptionUsage('anthropic')).accounts[0];
+        expect(expired).toMatchObject({
+          accountId: 'second',
+          usageStatus: 'stale',
+          updatedAt: now,
+        });
+      } finally { lease.release(); }
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('keeps header-only managed Claude accounts stale with null updatedAt when no oauth-endpoint read succeeded', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const now = Date.now();
+    try {
+      h.pools.anthropic = { strategy: 'rotate', accounts: [account('second')] };
+      h.usage.mockRejectedValue(new Error('endpoint unavailable'));
+      const lease = (await acquireSubscriptionAccount('anthropic', undefined, []))!;
+      try {
+        observeSubscriptionAccountUsage(lease.account, {
+          status: 'allowed', rateLimitType: 'five_hour', utilization: 0.3, resetsAt: now / 1000 + 3600,
+        });
+        const result = (await readSubscriptionUsage('anthropic')).accounts[0];
+        expect(result).toMatchObject({
+          accountId: 'second',
+          usageStatus: 'stale',
+          updatedAt: null,
+          windows: [{ id: 'five_hour', usedPercent: 30, updatedAt: null }],
+        });
       } finally { lease.release(); }
     } finally { vi.useRealTimers(); }
   });
@@ -12915,6 +12987,124 @@ describe('pooled OpenAI passive quota snapshots', () => {
       expect(h.usage).toHaveBeenCalledTimes(3);
       expect(h.read.mock.calls.slice(2).map(([, directory]) => directory)).toEqual(['openai/second']);
     } finally {
+      clock.mockRestore();
+    }
+  });
+});
+
+describe('stale-while-revalidate remote pool reads', () => {
+  it('serves stale snapshots immediately within the SWR window, deduplicates background refresh, broadcasts usage updates, honors forceRefresh, and isolates owners', async () => {
+    let now = 1_900_000_000_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const changes: Array<{ providerId?: string; change?: string }> = [];
+    const unsubscribe = onSubscriptionAccountsChanged((providerId, _resetAccountId, change) => {
+      changes.push({ providerId, change });
+    });
+    const quota = (usedPercent: number) => ({
+      codexUsage: {
+        appServerBuckets: {
+          codex: {
+            limitId: 'codex',
+            updatedAt: now,
+            primary: null,
+            secondary: { usedPercent, windowMinutes: 10080, resetsAt: now / 1000 + 86400 },
+          },
+        },
+        webSnapshot: null,
+      },
+    });
+    const usedOf = (view: Awaited<ReturnType<typeof runSubscriptionAccountCommand>>) =>
+      view.accounts[0]?.usage?.codex?.buckets.codex.secondary?.usedPercent;
+    try {
+      h.pools.openai = { strategy: 'expiring', accounts: [account('default')] };
+      h.usage.mockResolvedValue(quota(10));
+
+      const cold = await runSubscriptionAccountCommand(
+        { action: 'read', providerId: 'openai' },
+        undefined,
+        undefined,
+        { staleWhileRevalidate: true },
+      );
+      expect(cold.accounts).toHaveLength(1);
+      expect(usedOf(cold)).toBe(10);
+      expect(h.read).toHaveBeenCalledTimes(1);
+      expect(h.usage).toHaveBeenCalledTimes(1);
+
+      now += 60_000;
+      const warm = await runSubscriptionAccountCommand(
+        { action: 'read', providerId: 'openai' },
+        undefined,
+        undefined,
+        { staleWhileRevalidate: true },
+      );
+      expect(usedOf(warm)).toBe(10);
+      expect(h.read).toHaveBeenCalledTimes(1);
+      expect(h.usage).toHaveBeenCalledTimes(1);
+
+      let finishRefresh!: (value: unknown) => void;
+      h.usage.mockImplementationOnce(() => new Promise(resolve => { finishRefresh = resolve; }));
+      now += 130_000;
+
+      const [stale1, stale2] = await Promise.all([
+        runSubscriptionAccountCommand({ action: 'read', providerId: 'openai' }, undefined, undefined, { staleWhileRevalidate: true }),
+        runSubscriptionAccountCommand({ action: 'read', providerId: 'openai' }, undefined, undefined, { staleWhileRevalidate: true }),
+      ]);
+      expect(usedOf(stale1)).toBe(10);
+      expect(usedOf(stale2)).toBe(10);
+      expect(h.read).toHaveBeenCalledTimes(2);
+      expect(h.usage).toHaveBeenCalledTimes(2);
+
+      await new Promise(resolve => setTimeout(resolve, 0));
+      const staggered = await runSubscriptionAccountCommand(
+        { action: 'read', providerId: 'openai' },
+        undefined,
+        undefined,
+        { staleWhileRevalidate: true },
+      );
+      expect(usedOf(staggered)).toBe(10);
+      expect(h.read).toHaveBeenCalledTimes(2);
+      expect(h.usage).toHaveBeenCalledTimes(2);
+
+      finishRefresh(quota(40));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      expect(changes.some(event => event.providerId === 'openai' && event.change === 'usage')).toBe(true);
+
+      const refreshed = await runSubscriptionAccountCommand(
+        { action: 'read', providerId: 'openai' },
+        undefined,
+        undefined,
+        { staleWhileRevalidate: true },
+      );
+      expect(usedOf(refreshed)).toBe(40);
+      expect(h.read).toHaveBeenCalledTimes(2);
+
+      h.usage.mockResolvedValueOnce(quota(70));
+      const forced = await runSubscriptionAccountCommand(
+        { action: 'read', providerId: 'openai', forceRefresh: true },
+        undefined,
+        undefined,
+        { staleWhileRevalidate: true },
+      );
+      expect(usedOf(forced)).toBe(70);
+      expect(h.read).toHaveBeenCalledTimes(3);
+      expect(h.usage).toHaveBeenCalledTimes(3);
+
+      h.owner = 'owner-b:2';
+      h.storedUsage.clear();
+      h.usage.mockResolvedValueOnce(quota(90));
+      const isolated = await runSubscriptionAccountCommand(
+        { action: 'read', providerId: 'openai' },
+        undefined,
+        undefined,
+        { staleWhileRevalidate: true },
+      );
+      expect(usedOf(isolated)).toBe(90);
+      expect(h.read).toHaveBeenCalledTimes(4);
+      expect(h.usage).toHaveBeenCalledTimes(4);
+    } finally {
+      unsubscribe();
       clock.mockRestore();
     }
   });

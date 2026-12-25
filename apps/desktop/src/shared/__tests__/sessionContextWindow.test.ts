@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Catalog, CatalogModel, Provider } from '@cindy/model-providers';
-import { projectSessionContextWindow, resolveRouteContextWindowBounds, resolveSessionContextWindow, resolveVerifiedContextWindow } from '../sessionContextWindow';
+import { projectSessionContextWindow, resolveShareClientDefaultWindow, resolveRouteContextWindowBounds, resolveSessionContextWindow, resolveVerifiedContextWindow } from '../sessionContextWindow';
 import { shouldRebuildForModelWindowSwitch } from '../../main/maker-ipc/contextOverflowRollover';
 
 const model: CatalogModel = {
@@ -208,5 +208,14 @@ describe('route context window bounds', () => {
     expect(resolveRouteContextWindowBounds(catalog, 'claude-code', 'openai', row.id, 'share')).toEqual({
       providerId: 'openai', defaultWindow: 300_000, maxWindow: 1_000_000,
     });
+  });
+});
+
+describe('share client default window', () => {
+  it('caps a configured limit only when a catalog maximum is known', () => {
+    expect(resolveShareClientDefaultWindow(1_200_000, 400_000, 1_000_000)).toBe(1_000_000);
+    expect(resolveShareClientDefaultWindow(600_000, 400_000, 1_000_000)).toBe(600_000);
+    expect(resolveShareClientDefaultWindow(1_200_000, 400_000, null)).toBe(1_200_000);
+    expect(resolveShareClientDefaultWindow(null, 400_000, 1_000_000)).toBe(400_000);
   });
 });

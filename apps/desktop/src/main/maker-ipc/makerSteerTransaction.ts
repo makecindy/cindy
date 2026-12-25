@@ -166,6 +166,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       typeof normalized === 'string' ? normalized : normalized.content,
       so,
       () => readAutoReviewHistory(sessionId),
+      sessionId,
     );
     sess = readCurrentSteerSession();
     if (sess !== authorizationSession || sess.getTurnGeneration() !== authorizationTurn) {

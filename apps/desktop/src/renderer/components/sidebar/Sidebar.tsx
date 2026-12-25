@@ -10,7 +10,10 @@ import { useMacFullscreen } from '@/hooks/useMacFullscreen';
 import { useSidebarMaterial } from '@/hooks/useSidebarMaterial';
 import { useFeatureSidebarUpper, useOwnsTopNavScrollableRows } from '@/features/feature-context';
 import { ConversationSearchProvider } from '@/features/cc-agent/sidebar/conversationSearchContext';
-import { isSecondaryWindow } from '@/lib/secondaryWindow';
+import {
+  settleUnfulfilledSidebarProjectRestoreRequests,
+  usePendingSidebarProjectRestore,
+} from '@/features/cc-agent/lib/sidebarProjectRestore';
 import { CHROME_ACTIONS_GEOMETRY } from '@/components/layout/chromeActionsGeometry';
 import { SidebarTopNav } from './SidebarTopNav';
 import { InboxUnreadReporter } from '@/hooks/useTaskListMode';
@@ -79,10 +82,22 @@ export function Sidebar({
   const headerProjectMenu = useHeaderProjectMenu();
   const projectSettings = useProjectSettings();
   const projectFolderRegistration = useProjectFolderRegistration();
+  const pendingProjectRestoreSeq = usePendingSidebarProjectRestore();
   useLayoutEffect(() => invalidateProjectFolderPick, []);
   const shouldMountFeatureContent =
-    forceMountFeatureContent || !!headerProjectMenu || !!projectSettings || !!projectFolderRegistration ||
-    !isSecondaryWindow() || !isCollapsed || isPeek;
+    forceMountFeatureContent ||
+    !!headerProjectMenu ||
+    !!projectSettings ||
+    !!projectFolderRegistration ||
+    pendingProjectRestoreSeq > 0 ||
+    !isCollapsed ||
+    isPeek;
+
+  useEffect(() => {
+    if (pendingProjectRestoreSeq > 0 && shouldMountFeatureContent) {
+      settleUnfulfilledSidebarProjectRestoreRequests();
+    }
+  }, [pendingProjectRestoreSeq, shouldMountFeatureContent]);
 
   const prevIsPeekRef = useRef(isPeek);
   const justLeftPeek = prevIsPeekRef.current && !isPeek;

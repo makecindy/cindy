@@ -1044,6 +1044,29 @@ describe('gitExec timeoutMs', () => {
     expect(mocks.killProcessTree).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps checkout progress alive beyond the idle budget and terminates a silent checkout', async () => {
+    setPlatform('win32');
+    const state = installExecFileMock();
+    state.psTable = [];
+    mocks.killProcessTree.mockImplementation((_pid, _child, done) => done?.());
+    const result = gitExec(
+      ['checkout', '--progress', '--no-recurse-submodules', '--force', 'HEAD'],
+      '/repo',
+      { idleTimeoutMs: 60_000 },
+    );
+    const rejected = expect(result).rejects.toMatchObject({ timedOut: true });
+    for (const percent of [10, 35, 60, 85]) {
+      await vi.advanceTimersByTimeAsync(50_000);
+      state.child.stderr.emit('data', Buffer.from(`Updating files: ${percent}% (${percent * 10}/1000)\r`));
+    }
+    await vi.advanceTimersByTimeAsync(50_000);
+    expect(mocks.killProcessTree).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(mocks.killProcessTree).toHaveBeenCalledTimes(1);
+    state.gitCb!(new Error('terminated'), '', '');
+    await rejected;
+  });
+
   it('cleans up an idle watchdog on success and still honors an explicit absolute deadline', async () => {
     setPlatform('win32');
     const state = installExecFileMock();

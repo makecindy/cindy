@@ -174,6 +174,8 @@ import {
   type MenubarState,
 } from '../shared/menubarQuota';
 import {
+  AWAY_GUARD_CHOOSE_CUSTOM_IMAGE_CHANNEL,
+  AWAY_GUARD_CLEAR_CUSTOM_IMAGE_CHANNEL,
   AWAY_GUARD_GET_STATE_CHANNEL,
   AWAY_GUARD_PREVIEW_CHANNEL,
   AWAY_GUARD_SET_APPEARANCE_CHANNEL,
@@ -1132,6 +1134,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
     answerConfirmation: (requestId: string, confirmed: boolean): Promise<boolean> =>
       ipcRenderer.invoke('local-agent:confirmation:answer', requestId, confirmed),
+    notifyConfirmationReady: (ready: boolean): void => {
+      ipcRenderer.send('local-agent:confirmation:ready', ready);
+    },
     developerConnection: (): Promise<import('../shared/localAgent').LocalAgentDeveloperConnection | null> => ipcRenderer.invoke('local-agent:developer-connection'),
     connections: (): Promise<import('../shared/localAgent').LocalAgentConnection[]> => ipcRenderer.invoke('local-agent:connections'),
     setCreateVisibleSessions: (connectionId: string, enabled: boolean): Promise<boolean> => ipcRenderer.invoke('local-agent:set-create-visible-sessions', connectionId, enabled),
@@ -2051,6 +2056,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke(AWAY_GUARD_SET_DELAY_CHANNEL, delaySeconds),
     setAwayGuardAppearance: (appearance: AwayGuardAppearance): Promise<AwayGuardState> =>
       ipcRenderer.invoke(AWAY_GUARD_SET_APPEARANCE_CHANNEL, appearance),
+    chooseAwayGuardCustomImage: (): Promise<AwayGuardState> =>
+      ipcRenderer.invoke(AWAY_GUARD_CHOOSE_CUSTOM_IMAGE_CHANNEL),
+    clearAwayGuardCustomImage: (): Promise<AwayGuardState> =>
+      ipcRenderer.invoke(AWAY_GUARD_CLEAR_CUSTOM_IMAGE_CHANNEL),
     previewAwayGuard: (): Promise<AwayGuardPreviewResult> => ipcRenderer.invoke(AWAY_GUARD_PREVIEW_CHANNEL),
     setSwallowActivationClick: (enabled: boolean): Promise<{ ok: true }> =>
       ipcRenderer.invoke(WINDOW_BEHAVIOR_SET_SWALLOW_ACTIVATION_CLICK_CHANNEL, enabled),
@@ -4419,8 +4428,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   listFileOpeners: (filePath: string) => ipcRenderer.invoke('shell:list-file-openers', filePath),
   openWithPlugin: (filePath: string, instanceId: string) =>
     ipcRenderer.invoke('shell:open-with-plugin', filePath, instanceId),
-  openPath: (filePathOrUrl: string) =>
-    invokeOpenPath(ipcRenderer.invoke.bind(ipcRenderer), filePathOrUrl),
+  openPath: (filePathOrUrl: string, editor?: import('../shared/openPathResult').TaskEditor) =>
+    invokeOpenPath(ipcRenderer.invoke.bind(ipcRenderer), filePathOrUrl, editor),
 
   listOpenWithApps: (params: {
     filePath: string;
@@ -4877,6 +4886,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     reset: (): Promise<BuddyWorkspaceSettingsState> =>
       ipcRenderer.invoke('buddy-workspace:reset'),
   },
+  engineRoot: {
+    get: (): Promise<string> => ipcRenderer.invoke('engine-root:get'),
+    choose: (): Promise<string> => ipcRenderer.invoke('engine-root:choose'),
+    reset: (): Promise<string> => ipcRenderer.invoke('engine-root:reset'),
+  },
   projectsRoot: {
     get: (): Promise<ProjectsRootState> => ipcRenderer.invoke('projects-root:get'),
     choose: (): Promise<ProjectsRootState> => ipcRenderer.invoke('projects-root:choose'),
@@ -5170,6 +5184,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     cloudComputerEntry: (): Promise<unknown> => ipcRenderer.invoke(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_ENTRY),
     cloudComputerList: (): Promise<import('../shared/cloudComputer').CloudComputerListResult> =>
       ipcRenderer.invoke(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_LIST),
+    cloudComputerRestoredModel: (previous: string): Promise<{ deviceId: string | null }> =>
+      ipcRenderer.invoke(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_RESTORED_MODEL, previous),
     cloudComputerPower: (
       request: import('../shared/cloudComputer').CloudComputerPowerRequest,
     ): Promise<import('../shared/cloudComputer').CloudComputerPowerResult> =>
@@ -7222,6 +7238,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         : ipcRenderer.invoke('maker:mcp:custom:list', context),
     authorizeCustomMcp: (config: Pick<import('../shared/customMcp').CustomMcpConfig, 'id' | 'url' | 'transport'>): Promise<boolean> =>
       ipcRenderer.invoke('desktop:mcp:authorize', config),
+    disconnectCustomMcp: (mcpId: string): Promise<boolean> =>
+      ipcRenderer.invoke('desktop:mcp:disconnect', mcpId),
     listMcpDuplicates: (): Promise<import('../shared/customMcp').McpDuplicateReport> =>
       ipcRenderer.invoke('maker:mcp:duplicates:list'),
     chooseMcpDuplicate: (input: { id: string; choice: import('../shared/customMcp').McpDuplicateChoice | null }): Promise<{ ok: true }> =>

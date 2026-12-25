@@ -22,6 +22,7 @@ vi.mock('../service/windowsMediaRuntime.js', () => ({ prepareWindowsMediaRuntime
 vi.mock('../service/windowsNodeRuntime.js', () => ({ syncWindowsDaemonSupervisor: vi.fn(async () => {}) }));
 
 import { runCli } from '../cli.js';
+import { createDefaultPlatformAdapter } from '../platform/defaultAdapter.js';
 import * as paths from '../paths.js';
 
 let root: string;
@@ -34,6 +35,7 @@ beforeEach(async () => {
   const { buildRemoteDaemonPaths } = paths;
   vi.spyOn(paths, 'buildRemoteDaemonPaths').mockImplementation((dir) => buildRemoteDaemonPaths(dir, platform));
   start.mockResolvedValue({ instanceId: 'private-instance' });
+  vi.mocked(createDefaultPlatformAdapter).mockClear();
 });
 
 afterEach(async () => {
@@ -87,3 +89,21 @@ it.each([['darwin', true], ['linux', true], ['win32', false]] as const)(
     await expect(fs.stat(logFile)).rejects.toMatchObject({ code: 'ENOENT' });
   },
 );
+
+it('passes the desktop installation directory from the recovery grant to the Windows adapter', async () => {
+  vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }));
+  const installDir = path.join(root, 'Cindy');
+  await fs.mkdir(path.join(root, 'state'), { recursive: true });
+  await fs.writeFile(path.join(root, 'state', 'grant.json'), JSON.stringify({
+    id: '00000000-0000-4000-8000-000000000000',
+    scope: 'a'.repeat(64),
+    installDir,
+    serviceName: 'cindy',
+  }));
+  const stop = new Error('start notification reached');
+  vi.spyOn(process.stdout, 'write').mockImplementationOnce(() => { throw stop; });
+  await expect(runCli(['start', '--managed', '--root', root, '--version', '1.2.3'])).rejects.toBe(stop);
+  expect(createDefaultPlatformAdapter).toHaveBeenCalledWith(expect.objectContaining({
+    windowsDesktopInstallDir: installDir,
+  }));
+});

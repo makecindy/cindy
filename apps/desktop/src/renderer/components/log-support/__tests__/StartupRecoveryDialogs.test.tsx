@@ -77,6 +77,47 @@ it('keeps the dialog open for retry when preparation fails', async () => {
   await waitFor(() => expect(mocks.prefill).toHaveBeenCalledTimes(1));
 });
 
+it('explains an externally killed window process while keeping diagnosis and dismissal available', async () => {
+  mocks.get.mockResolvedValue({ count: 1, details: 'exit summary', cause: 'window-process-killed' });
+  render(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
+  await screen.findByText(zhCN.crashDiagnosis.windowProcessKilled.title);
+  expect(screen.getByText(zhCN.crashDiagnosis.windowProcessKilled.description)).toBeTruthy();
+  expect(screen.queryByText(zhCN.crashDiagnosis.title)).toBeNull();
+  expect(screen.queryByText(zhCN.crashDiagnosis.description)).toBeNull();
+  expect(screen.getByRole('button', { name: '暂不处理' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '诊断问题' }));
+  await waitFor(() => expect(mocks.prefill).toHaveBeenCalledTimes(1));
+  expect(mocks.prefill.mock.calls[0][0]).toContain('redacted evidence');
+  expect(mocks.prefill.mock.calls[0][0]).toContain('exit summary');
+  expect(mocks.dismiss).toHaveBeenCalledTimes(1);
+});
+
+it('explains a main renderer crash while keeping diagnosis and dismissal available', async () => {
+  mocks.get.mockResolvedValue({ count: 1, details: 'exit summary', cause: 'renderer-crashed' });
+  render(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
+  await screen.findByText('Cindy 上次的界面进程崩溃了');
+  expect(screen.getByText('主窗口的界面进程崩溃，导致 Cindy 退出。要诊断原因吗？我们会把退出信息和脱敏日志整理成任务草稿，供你检查后发送。')).toBeTruthy();
+  expect(screen.queryByText(zhCN.crashDiagnosis.title)).toBeNull();
+  expect(screen.queryByText(zhCN.crashDiagnosis.description)).toBeNull();
+  expect(screen.queryByText(zhCN.crashDiagnosis.windowProcessKilled.title)).toBeNull();
+  expect(screen.getByRole('button', { name: '暂不处理' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '诊断问题' }));
+  await waitFor(() => expect(mocks.prefill).toHaveBeenCalledTimes(1));
+  expect(mocks.prefill.mock.calls[0][0]).toContain('Cindy 上次的界面进程崩溃了');
+  expect(mocks.prefill.mock.calls[0][0]).toContain('redacted evidence');
+  expect(mocks.dismiss).toHaveBeenCalledTimes(1);
+});
+
+it('keeps the generic unexpected exit copy for other exit reasons', async () => {
+  render(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
+  await screen.findByText(zhCN.crashDiagnosis.title);
+  expect(screen.getByText(zhCN.crashDiagnosis.description)).toBeTruthy();
+  expect(screen.queryByText(zhCN.crashDiagnosis.windowProcessKilled.title)).toBeNull();
+  expect(screen.queryByText(zhCN.crashDiagnosis.windowProcessKilled.description)).toBeNull();
+  expect(screen.getByRole('button', { name: '诊断问题' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: '暂不处理' })).toBeTruthy();
+});
+
 it('leaves ordinary startup alone when there is no unexpected exit', async () => {
   mocks.get.mockResolvedValue(null);
   render(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
