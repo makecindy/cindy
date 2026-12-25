@@ -2845,7 +2845,18 @@
         "importWriteError": "No se pudo guardar el tema. Revisa el espacio en disco y los permisos.",
         "importInternalError": "El archivo no se pudo leer ni procesar. Intenta seleccionarlo de nuevo.",
         "openDirFailed": "No se pudo abrir la carpeta: {{error}}",
-        "refreshed": "Temas locales actualizados"
+        "refreshed": "Temas locales actualizados",
+        "installed": "Temas importados",
+        "installedNote": "Elimina los temas de uno en uno. Los demás temas del mismo paquete siguen disponibles; los archivos del paquete se borran solo cuando no queda ningún tema de él.",
+        "remove": "Quitar {{name}} ({{type}})",
+        "removeConfirm": "¿Quitar {{name}} ({{type}})?",
+        "removeDetail": "Solo se quita este tema. Los demás temas del mismo paquete siguen disponibles; los archivos del paquete se borran cuando no queda ninguno de ese paquete.",
+        "removeConfirmAction": "Quitar tema",
+        "removeSuccess": "Se quitó {{name}} ({{type}})",
+        "removeFailed": "No se pudo quitar {{name}} ({{type}}). Revisa los permisos de la carpeta de temas e inténtalo de nuevo.",
+        "removeNotFound": "{{name}} ({{type}}) ya no está instalado. La lista se ha actualizado.",
+        "removeBusy": "Hay otro cambio de tema en curso. Inténtalo de nuevo en un momento.",
+        "removeInvalid": "Este tema no se puede quitar desde aquí."
       },
       "font": {
         "reset": "Restablecer los valores predeterminados",
@@ -6112,6 +6123,10 @@
         "reset": "Restaurar valor predeterminado",
         "unavailable": "El directorio seleccionado no está disponible. Las nuevas conversaciones utilizan temporalmente un directorio administrado por Cindy."
       },
+      "syncDesktopReplies": {
+        "title": "Sincronizar respuestas del escritorio con WeChat",
+        "hint": "Si está activado, las respuestas finales de los turnos iniciados en el escritorio dentro de una conversación personal de WeChat vinculada también se envían a su contacto de WeChat. No se sincronizan el progreso, las llamadas a herramientas ni los errores."
+      },
       "unbind": {
         "title": "¿Desvincular WeChat personal?",
         "description": "La desvinculación detiene la mensajería, elimina las credenciales locales de WeChat y borra las tareas sin terminar. Las tareas existentes de Cindy, el historial y los archivos adjuntos guardados permanecen.",
@@ -6125,7 +6140,8 @@
         "unbindFailed": "Error al desvincular. Vuelve a intentarlo más tarde.",
         "workingDirSaved": "Directorio de trabajo para nuevas conversaciones WeChat actualizado",
         "workingDirReset": "Las nuevas conversaciones WeChat ahora usan el directorio predeterminado",
-        "workingDirFailed": "No se pudo actualizar el directorio de trabajo. Selecciónelo nuevamente."
+        "workingDirFailed": "No se pudo actualizar el directorio de trabajo. Selecciónelo nuevamente.",
+        "syncDesktopRepliesFailed": "No se pudo actualizar la sincronización de respuestas del escritorio. Inténtalo de nuevo."
       },
       "companion": {
         "assigned": "Las respuestas provienen del amigo vinculado.",
@@ -6661,6 +6677,27 @@
           "idle": "No hizo falta limpiar nada",
           "skipped": "No hay amigos pendientes de limpieza",
           "failed": "Error al limpiar la memoria"
+        },
+        "history": {
+          "title": "Ejecuciones recientes",
+          "empty": "Aún no hay ejecuciones",
+          "period": "Inicio: {{start}}; fin: {{end}}",
+          "triggers": {
+            "manual": "Manual",
+            "scheduled": "Programada"
+          },
+          "outcomes": {
+            "idle": "Sin cambios necesarios",
+            "updated": "Actualizado",
+            "error": "Error"
+          },
+          "reasons": {
+            "usageLimited": "Se alcanzó el límite de uso del modelo. Inténtalo más tarde o elige otro modelo.",
+            "timeout": "La ejecución tardó demasiado y se detuvo. Inténtalo más tarde.",
+            "notReady": "Cindy aún no estaba lista. Inténtalo de nuevo en un momento.",
+            "noModel": "No había ningún modelo disponible. Revisa los ajustes de modelos e inténtalo de nuevo.",
+            "failed": "La limpieza no se completó. Inténtalo más tarde."
+          }
         }
       }
     },
@@ -10832,7 +10869,6 @@
         "debugTitle": "Confirmar identidad de depuración de Cindy",
         "debugDescription": "Después de la instalación, esta copia de desarrollo adjuntará un token de depuración emitido con tu identidad personal actual cuando envíe solicitudes a los dominios que aparecen abajo. Confirma que este es el complemento que acabas de compilar. Si no lo confirmas, se instalará igualmente, pero sin identidad de depuración.",
         "debugHostsLabel": "Dominios que reciben el token de depuración",
-        "typedIdLabel": "Ingresa el identificador del complemento <strong>{{id}}</strong> para confirmar",
         "confirm": "Instalar y permitir pruebas",
         "cancel": "Cancelar",
         "debugConfirm": "Instalar y usar identidad de depuración",
@@ -14583,6 +14619,7 @@
       "doneCount_one": "{{count}} completado",
       "doneCount_other": "{{count}} completados",
       "recentTasks": "Tareas recientes",
+      "silentTasks": "Tareas silenciosas",
       "activeTasksHint": "Ver el resultado no completa la tarea.",
       "unread": "Resultado no leído",
       "outputs": "Salidas",
@@ -20880,6 +20917,11 @@
       "locateProject": "Localizar proyecto",
       "shiftClick": "Shift+clic"
     },
+    "draftFrame": {
+      "defaultTitle": "Borrador",
+      "copy": "Copiar",
+      "copied": "Copiado"
+    },
     "ghostSummon": {
       "directiveLabel": "Directiva añadida para el modelo",
       "legend": "Resaltado = inyectado desde el manifiesto del complemento · el resto es la plantilla fija del sistema",
@@ -25857,6 +25899,8 @@
         "saveChanges": "Guardar cambios",
         "saving": "Guardando…",
         "saved": "Guardado",
+        "openSession": "Ir a la tarea",
+        "openSessionAria": "Ir a la tarea de {{name}}",
         "saveAndContinue": "Guardar y continuar",
         "editingMember": "Editando a {{name}}",
         "remainingChanges": "Se guardaron algunos cambios. Vuelve a intentar guardar los demás.",

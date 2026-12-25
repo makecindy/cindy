@@ -2845,7 +2845,18 @@
         "importWriteError": "Impossible d'enregistrer le thème. Vérifiez l'espace disque et les autorisations.",
         "importInternalError": "Impossible de lire ou de traiter le fichier. Essayez de le sélectionner à nouveau.",
         "openDirFailed": "Impossible d'ouvrir le dossier : {{error}}",
-        "refreshed": "Thèmes locaux actualisés"
+        "refreshed": "Thèmes locaux actualisés",
+        "installed": "Thèmes importés",
+        "installedNote": "Supprimez les thèmes un par un. Les autres thèmes du même paquet restent disponibles ; les fichiers du paquet ne sont supprimés qu’après le dernier thème de ce paquet.",
+        "remove": "Supprimer {{name}} ({{type}})",
+        "removeConfirm": "Supprimer {{name}} ({{type}}) ?",
+        "removeDetail": "Seul ce thème est supprimé. Les autres thèmes du même paquet restent disponibles ; les fichiers du paquet sont supprimés lorsqu’il n’en reste aucun.",
+        "removeConfirmAction": "Supprimer le thème",
+        "removeSuccess": "{{name}} ({{type}}) supprimé",
+        "removeFailed": "Impossible de supprimer {{name}} ({{type}}). Vérifiez les autorisations du dossier des thèmes puis réessayez.",
+        "removeNotFound": "{{name}} ({{type}}) n’est plus installé. La liste a été actualisée.",
+        "removeBusy": "Une autre modification de thème est en cours. Réessayez dans un instant.",
+        "removeInvalid": "Ce thème ne peut pas être supprimé ici."
       },
       "font": {
         "reset": "Réinitialiser",
@@ -6112,6 +6123,10 @@
         "reset": "Réinitialiser",
         "unavailable": "Le répertoire sélectionné est indisponible. Les nouvelles conversations utilisent temporairement un répertoire géré par Cindy."
       },
+      "syncDesktopReplies": {
+        "title": "Synchroniser les réponses du bureau vers WeChat",
+        "hint": "Une fois activé, les réponses finales des tours lancés depuis le bureau dans une conversation WeChat personnelle liée sont aussi envoyées au contact WeChat correspondant. La progression, les appels d’outils et les erreurs ne sont pas synchronisés."
+      },
       "unbind": {
         "title": "Dissocier WeChat personnel ?",
         "description": "La dissociation arrête la messagerie, supprime les identifiants WeChat locaux et efface les tâches inachevées. Les tâches Cindy existantes, l'historique et les pièces jointes enregistrées sont conservés.",
@@ -6125,7 +6140,8 @@
         "unbindFailed": "Échec de la dissociation. Réessayez plus tard.",
         "workingDirSaved": "Répertoire de travail des nouvelles conversations WeChat mis à jour",
         "workingDirReset": "Les nouvelles conversations WeChat utilisent désormais le répertoire par défaut",
-        "workingDirFailed": "Impossible de mettre à jour le répertoire de travail. Sélectionnez-le à nouveau."
+        "workingDirFailed": "Impossible de mettre à jour le répertoire de travail. Sélectionnez-le à nouveau.",
+        "syncDesktopRepliesFailed": "Impossible de mettre à jour la synchronisation des réponses du bureau. Réessayez."
       },
       "companion": {
         "assigned": "Les réponses proviennent de l’ami associé",
@@ -6661,6 +6677,27 @@
           "idle": "Aucun nettoyage nécessaire",
           "skipped": "Aucun ami éligible au nettoyage",
           "failed": "Échec du nettoyage de la mémoire"
+        },
+        "history": {
+          "title": "Exécutions récentes",
+          "empty": "Aucune exécution pour le moment",
+          "period": "Début : {{start}} ; fin : {{end}}",
+          "triggers": {
+            "manual": "Manuelle",
+            "scheduled": "Planifiée"
+          },
+          "outcomes": {
+            "idle": "Aucune modification nécessaire",
+            "updated": "Mis à jour",
+            "error": "Échec"
+          },
+          "reasons": {
+            "usageLimited": "La limite d’utilisation du modèle est atteinte. Réessayez plus tard ou choisissez un autre modèle.",
+            "timeout": "L’exécution a pris trop de temps et a été arrêtée. Réessayez plus tard.",
+            "notReady": "Cindy n’était pas encore prête. Réessayez dans un instant.",
+            "noModel": "Aucun modèle n’était disponible. Vérifiez les réglages des modèles, puis réessayez.",
+            "failed": "Le nettoyage n’a pas abouti. Réessayez plus tard."
+          }
         }
       }
     },
@@ -10832,7 +10869,6 @@
         "debugTitle": "Confirmer l'identité de débogage Cindy",
         "debugDescription": "Après l'installation, cette copie de développement joindra un jeton de débogage émis avec votre identité personnelle actuelle aux requêtes qu'elle envoie aux domaines ci-dessous. Confirmez qu'il s'agit bien du plugin que vous venez de créer. Sans confirmation, le plugin est tout de même installé, mais sans identité de débogage.",
         "debugHostsLabel": "Domaines qui reçoivent le jeton de débogage",
-        "typedIdLabel": "Saisissez l'ID du plugin <strong>{{id}}</strong> pour confirmer",
         "confirm": "Installer et autoriser le test",
         "cancel": "Annuler",
         "debugConfirm": "Installer et utiliser l'identité de débogage",
@@ -14583,6 +14619,7 @@
       "doneCount_one": "{{count}} terminée",
       "doneCount_other": "{{count}} terminées",
       "recentTasks": "Tâches récentes",
+      "silentTasks": "Tâches silencieuses",
       "activeTasksHint": "Consulter le résultat ne termine pas la tâche.",
       "unread": "Résultat non lu",
       "outputs": "Productions",
@@ -20880,6 +20917,11 @@
       "locateProject": "Localiser le projet",
       "shiftClick": "Maj+clic"
     },
+    "draftFrame": {
+      "defaultTitle": "Brouillon",
+      "copy": "Copier",
+      "copied": "Copié"
+    },
     "ghostSummon": {
       "directiveLabel": "Directive ajoutée pour le modèle",
       "legend": "En surbrillance = injecté depuis le manifeste du plugin · le reste est le modèle système fixe",
@@ -25857,6 +25899,8 @@
         "saveChanges": "Enregistrer les modifications",
         "saving": "Enregistrement…",
         "saved": "Enregistré",
+        "openSession": "Aller à la tâche",
+        "openSessionAria": "Aller à la tâche de {{name}}",
         "saveAndContinue": "Enregistrer et continuer",
         "editingMember": "Modification de {{name}}",
         "remainingChanges": "Certaines modifications ont été enregistrées. Réessayez pour les autres.",

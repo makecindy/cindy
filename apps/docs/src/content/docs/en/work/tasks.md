@@ -15,7 +15,7 @@ sources:
   - "apps/desktop/src/main/localDb/ipc/botRemoteResourceProvider.ts"
   - "apps/desktop/src/main/localDb/ipc/botRemoteResourceProjection.ts"
   - "apps/desktop/src/main/worktree/projectCheckoutCore.ts"
-  - "apps/desktop/src/main/worktree/turnCheckoutCore.ts"
+  - "apps/desktop/src/main/worktree/WorktreeManager.ts"
   - "apps/desktop/src/main/worktree/checkoutAdviceCore.ts"
   - "apps/desktop/src/main/worktree/hibernateWorktreeCore.ts"
   - "apps/desktop/src/main/maker-ipc/workingDirectoryPreflight.ts"
@@ -74,8 +74,8 @@ sources:
   - "packages/maker-core/src/agents/claude-code/translator.ts"
   - "apps/mobile/src/session/ComposerPalettePanel.tsx"
   - "apps/mobile/src/session/useAtResourcePalette.ts"
-verified: 2026-12-25
-verifiedRevision: a1d2cc913aaec56eddc91aa178456d0e03dd2151
+verified: 2026-12-26
+verifiedRevision: 1a2cafbabfe7baf03ef8898ccb6fdb80364d77a5
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.

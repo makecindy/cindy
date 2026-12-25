@@ -2845,7 +2845,18 @@
         "importWriteError": "Não foi possível salvar o tema. Verifique o espaço em disco e as permissões.",
         "importInternalError": "Não foi possível ler ou processar o arquivo. Tente selecioná-lo novamente.",
         "openDirFailed": "Falha ao abrir a pasta: {{error}}",
-        "refreshed": "Temas locais atualizados"
+        "refreshed": "Temas locais atualizados",
+        "installed": "Temas importados",
+        "installedNote": "Remova os temas um de cada vez. Os outros temas do mesmo pacote continuam disponíveis; os arquivos do pacote só são apagados depois que o último tema dele é removido.",
+        "remove": "Remover {{name}} ({{type}})",
+        "removeConfirm": "Remover {{name}} ({{type}})?",
+        "removeDetail": "Apenas este tema é removido. Os outros temas do mesmo pacote continuam disponíveis; os arquivos do pacote são apagados quando não resta nenhum tema dele.",
+        "removeConfirmAction": "Remover tema",
+        "removeSuccess": "{{name}} ({{type}}) removido",
+        "removeFailed": "Não foi possível remover {{name}} ({{type}}). Verifique as permissões da pasta de temas e tente novamente.",
+        "removeNotFound": "{{name}} ({{type}}) não está mais instalado. A lista foi atualizada.",
+        "removeBusy": "Outra alteração de tema está em andamento. Tente novamente em instantes.",
+        "removeInvalid": "Este tema não pode ser removido daqui."
       },
       "font": {
         "reset": "Restaurar padrão",
@@ -6112,6 +6123,10 @@
         "reset": "Restaurar padrão",
         "unavailable": "O diretório selecionado está indisponível. Novas conversas usam temporariamente um diretório gerenciado pelo Cindy."
       },
+      "syncDesktopReplies": {
+        "title": "Sincronizar respostas do desktop com o WeChat",
+        "hint": "Quando ativado, as respostas finais dos turnos iniciados no desktop em uma conversa pessoal do WeChat vinculada também são enviadas ao contato correspondente do WeChat. Progresso, chamadas de ferramentas e erros não são sincronizados."
+      },
       "unbind": {
         "title": "Desvincular WeChat pessoal?",
         "description": "Desvincular interrompe as mensagens, remove as credenciais locais do WeChat e limpa tarefas inacabadas. As tarefas existentes do Cindy, o histórico e os anexos salvos são mantidos.",
@@ -6125,7 +6140,8 @@
         "unbindFailed": "Falha ao desvincular. Tente novamente mais tarde.",
         "workingDirSaved": "Diretório de trabalho para novas conversas do WeChat atualizado",
         "workingDirReset": "Novas conversas do WeChat agora usam o diretório padrão",
-        "workingDirFailed": "Não foi possível atualizar o diretório de trabalho. Selecione-o novamente."
+        "workingDirFailed": "Não foi possível atualizar o diretório de trabalho. Selecione-o novamente.",
+        "syncDesktopRepliesFailed": "Não foi possível atualizar a sincronização de respostas do desktop. Tente novamente."
       },
       "companion": {
         "assigned": "As respostas vêm do amigo vinculado",
@@ -6661,6 +6677,27 @@
           "idle": "Nada precisava ser organizado",
           "skipped": "Nenhum amigo elegível para organização",
           "failed": "Falha ao organizar a memória"
+        },
+        "history": {
+          "title": "Execuções recentes",
+          "empty": "Nenhuma execução ainda",
+          "period": "Início: {{start}}; fim: {{end}}",
+          "triggers": {
+            "manual": "Manual",
+            "scheduled": "Agendada"
+          },
+          "outcomes": {
+            "idle": "Nenhuma alteração necessária",
+            "updated": "Atualizado",
+            "error": "Falhou"
+          },
+          "reasons": {
+            "usageLimited": "O limite de uso do modelo foi atingido. Tente mais tarde ou escolha outro modelo.",
+            "timeout": "A execução demorou demais e foi interrompida. Tente mais tarde.",
+            "notReady": "A Cindy ainda não estava pronta. Tente novamente em instantes.",
+            "noModel": "Nenhum modelo estava disponível. Verifique as configurações de modelos e tente novamente.",
+            "failed": "A organização não foi concluída. Tente mais tarde."
+          }
         }
       }
     },
@@ -10832,7 +10869,6 @@
         "debugTitle": "Confirmar identidade de depuração Cindy",
         "debugDescription": "Após a instalação, esta cópia de desenvolvimento anexará um token de depuração emitido com sua identidade pessoal atual às solicitações que enviar para os domínios abaixo. Confirme que este é o plugin que você acabou de criar. Se não confirmar, o plugin será instalado mesmo assim, só que sem identidade de depuração.",
         "debugHostsLabel": "Domínios que recebem o token de depuração",
-        "typedIdLabel": "Digite o ID do plugin <strong>{{id}}</strong> para confirmar",
         "confirm": "Instalar e permitir testes",
         "cancel": "Cancelar",
         "debugConfirm": "Instalar e usar identidade de depuração",
@@ -14583,6 +14619,7 @@
       "doneCount_one": "{{count}} concluída",
       "doneCount_other": "{{count}} concluídas",
       "recentTasks": "Tarefas recentes",
+      "silentTasks": "Tarefas silenciosas",
       "activeTasksHint": "Ver o resultado não conclui a tarefa.",
       "unread": "Resultado não lido",
       "outputs": "Resultados",
@@ -20880,6 +20917,11 @@
       "locateProject": "Localizar projeto",
       "shiftClick": "Shift+clique"
     },
+    "draftFrame": {
+      "defaultTitle": "Rascunho",
+      "copy": "Copiar",
+      "copied": "Copiado"
+    },
     "ghostSummon": {
       "directiveLabel": "Diretriz anexada para o modelo",
       "legend": "Em destaque = injetado pelo manifesto do plugin · o restante é o modelo fixo do sistema",
@@ -25857,6 +25899,8 @@
         "saveChanges": "Salvar alterações",
         "saving": "Salvando…",
         "saved": "Salvo",
+        "openSession": "Ir para a tarefa",
+        "openSessionAria": "Ir para a tarefa de {{name}}",
         "saveAndContinue": "Salvar e continuar",
         "editingMember": "Editando {{name}}",
         "remainingChanges": "Algumas alterações foram salvas. Tente salvar as restantes novamente.",

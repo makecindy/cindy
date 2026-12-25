@@ -1,5 +1,4 @@
 import { prepareProjectCheckout } from '../worktree/projectCheckoutCore.js';
-import { ensureLocalTurnCheckout } from '../worktree/turnCheckoutCore.js';
 import { broadcastWorktreeChanged } from '../localDb/ipc/sessions.js';
 import { applyProjectDirectoriesForTurn, prepareClaudeWorkerProjectDirectories } from '../projectDirectoryRuntime.js';
 import { createOneShotUsageRecorder } from '../usage/auxiliaryUsage.js';
@@ -2361,7 +2360,7 @@ export function getMaker(): Maker {
       toolLoopReviewer: reviewToolLoop,
       lifecycleHooks: {
         beforeTurn: async (session, signal, start) => {
-          await ensureLocalTurnCheckout(session, signal);
+          await WorktreeManager.ensureLocalTurnCheckoutReady(session, signal);
           await applyProjectDirectoriesForTurn(session, start);
         },
         assertUserInputSupported: (session, message) => {

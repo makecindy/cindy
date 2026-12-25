@@ -2759,7 +2759,18 @@
         "importWriteError": "テーマを保存できませんでした。ディスク容量と権限をご確認ください。",
         "importInternalError": "ファイルを読み込めませんでした。もう一度選択してください。",
         "openDirFailed": "フォルダを開けませんでした: {{error}}",
-        "refreshed": "ローカルテーマを更新しました"
+        "refreshed": "ローカルテーマを更新しました",
+        "installed": "インポート済みテーマ",
+        "installedNote": "テーマは 1 件ずつ削除できます。同じパッケージ内のほかのテーマは残り、そのパッケージの最後のテーマを削除したときだけパッケージのファイルを削除します。",
+        "remove": "{{name}}（{{type}}）を削除",
+        "removeConfirm": "{{name}}（{{type}}）を削除しますか？",
+        "removeDetail": "削除するのはこのテーマだけです。同じパッケージ内のほかのテーマは引き続き使えます。そのパッケージに残るテーマがなくなったとき、パッケージのファイルも削除します。",
+        "removeConfirmAction": "テーマを削除",
+        "removeSuccess": "{{name}}（{{type}}）を削除しました",
+        "removeFailed": "{{name}}（{{type}}）を削除できませんでした。テーマフォルダの権限を確認してから、もう一度お試しください。",
+        "removeNotFound": "{{name}}（{{type}}）はすでにインストールされていません。一覧を更新しました。",
+        "removeBusy": "別のテーマ操作が進行中です。しばらくしてからもう一度お試しください。",
+        "removeInvalid": "このテーマはここから削除できません。"
       },
       "font": {
         "reset": "デフォルトに戻す",
@@ -5973,6 +5984,10 @@
         "reset": "デフォルトに戻す",
         "unavailable": "選択したディレクトリにアクセスできません。新しい会話では一時的に Cindy 管理のディレクトリを使用します。"
       },
+      "syncDesktopReplies": {
+        "title": "PC 側の返信を WeChat に同期",
+        "hint": "オンにすると、連携済みの個人 WeChat 会話で PC から開始したターンの最終返信も、対応する WeChat 連絡先へ送信されます。進捗、ツール呼び出し、エラーは同期されません。"
+      },
       "unbind": {
         "title": "個人 WeChat の連携を解除しますか？",
         "description": "連携を解除するとメッセージ送受信を停止し、ローカルの WeChat 認証情報と未完了の作業を削除します。既存の Cindy タスク、履歴、保存済み添付ファイルは残ります。",
@@ -5986,7 +6001,8 @@
         "unbindFailed": "連携解除に失敗しました。しばらくしてからもう一度お試しください。",
         "workingDirSaved": "WeChat の新しい会話の作業ディレクトリを更新しました",
         "workingDirReset": "WeChat の新しい会話はデフォルトディレクトリを使用します",
-        "workingDirFailed": "作業ディレクトリを更新できませんでした。もう一度選択してください。"
+        "workingDirFailed": "作業ディレクトリを更新できませんでした。もう一度選択してください。",
+        "syncDesktopRepliesFailed": "PC 側の返信同期を更新できませんでした。もう一度お試しください。"
       },
       "companion": {
         "assigned": "連携した仲間が返信します",
@@ -6520,6 +6536,27 @@
           "idle": "整理が必要な項目はありませんでした",
           "skipped": "整理対象の仲間がありません",
           "failed": "メモリの整理に失敗しました"
+        },
+        "history": {
+          "title": "最近の実行履歴",
+          "empty": "実行履歴はまだありません",
+          "period": "開始：{{start}}、終了：{{end}}",
+          "triggers": {
+            "manual": "手動",
+            "scheduled": "定期"
+          },
+          "outcomes": {
+            "idle": "変更なし",
+            "updated": "更新済み",
+            "error": "失敗"
+          },
+          "reasons": {
+            "usageLimited": "モデルの使用量が上限に達しました。しばらくしてから再試行するか、別のモデルを選んでください。",
+            "timeout": "時間がかかりすぎたため停止しました。しばらくしてから再試行してください。",
+            "notReady": "Cindy の準備ができていませんでした。少し待ってから再試行してください。",
+            "noModel": "利用できるモデルがありません。モデルの設定を確認して再試行してください。",
+            "failed": "整理を完了できませんでした。しばらくしてから再試行してください。"
+          }
         }
       }
     },
@@ -10663,7 +10700,6 @@
         "debugTitle": "Cindy のデバッグ ID を確認",
         "debugDescription": "インストール後、この開発用コピーは以下のドメインにリクエストを送るとき、現在の個人 ID で発行されたデバッグ用トークンを添付します。今ビルドしたプラグインであることを確認してください。確認しなくてもインストールは行われますが、デバッグ ID は使用されません。",
         "debugHostsLabel": "デバッグ用トークンを受け取るドメイン",
-        "typedIdLabel": "確認するにはプラグイン id <strong>{{id}}</strong> を入力",
         "confirm": "インストールしてテストを許可",
         "cancel": "キャンセル",
         "debugConfirm": "インストールしてデバッグ ID を使用",
@@ -14387,6 +14423,7 @@
       "showLess": "閉じる",
       "doneCount_other": "完了 {{count}}",
       "recentTasks": "最近のタスク",
+      "silentTasks": "サイレントタスク",
       "activeTasksHint": "結果を見てもタスクは完了しません。",
       "unread": "未読の結果",
       "outputs": "成果物",
@@ -20595,6 +20632,11 @@
       "locateProject": "プロジェクトを表示",
       "shiftClick": "Shift+クリック"
     },
+    "draftFrame": {
+      "defaultTitle": "下書き",
+      "copy": "コピー",
+      "copied": "コピー済み"
+    },
     "ghostSummon": {
       "directiveLabel": "モデルに追加された指示",
       "legend": "ハイライト = プラグインのマニフェスト由来の注入値 · それ以外はシステム固定テンプレート",
@@ -25424,6 +25466,8 @@
         "saveChanges": "変更を保存",
         "saving": "保存中…",
         "saved": "保存済み",
+        "openSession": "タスクへ移動",
+        "openSessionAria": "{{name}} のタスクへ移動",
         "saveAndContinue": "保存して続行",
         "editingMember": "{{name}} を編集中",
         "remainingChanges": "一部の変更を保存しました。残りの変更を再試行してください。",

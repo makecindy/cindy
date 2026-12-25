@@ -7,8 +7,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { app } from 'electron';
 import { getBranchName } from '../../shared/managedWorktreeBranches';
 import { MANAGED_WORKTREE_DIR_NAME } from '../../shared/managedWorktreePaths';
-import { _resetInMemoryBackgroundCheckoutStateForTests, ensureBackgroundCheckoutReady } from '../worktree/WorktreeManager';
-import { ensureLocalTurnCheckout } from '../worktree/turnCheckoutCore';
+import {
+  _resetInMemoryBackgroundCheckoutStateForTests, ensureBackgroundCheckoutReady, ensureLocalTurnCheckoutReady,
+} from '../worktree/WorktreeManager';
 import { clearBackgroundCheckoutFailure, recordBackgroundCheckoutFailure } from '../worktree/backgroundCheckoutFailure';
 import * as gitCommands from '../worktree/gitExec';
 import { releaseWorktreeRuntimeLease } from '../worktree/runtimeLeases';
@@ -18,7 +19,6 @@ import type { WorktreeMeta } from '../worktree/types';
 const registry = vi.hoisted(() => new Map<string, WorktreeMeta>());
 vi.mock('../worktree/worktreeStore', () => ({
   get: (id: string) => registry.get(id),
-  getForRead: (id: string) => registry.get(id),
   captureOwnerStamp: () => ({ dataOwnerId: 'active', ownerGeneration: 1 }),
   set: async (id: string, meta: WorktreeMeta) => { registry.set(id, meta); },
 }));
@@ -97,11 +97,11 @@ it.each(['cached', 'restart'])('repairs only never-written long files after %s f
 
 it('allows a local turn after recovering missing long paths without overwriting edits', async () => {
   const local = { id, workDir: tree, agentKind: 'codex', agentDeviceId: null, remoteHostId: null } as const;
-  await ensureLocalTurnCheckout(local);
+  await ensureLocalTurnCheckoutReady(local);
   expect(registry.get(id)).not.toHaveProperty('backgroundCheckoutPending');
   expect(await fs.readFile(path.join(tree, longFile), 'utf8')).toBe('missing contents');
   expect(await fs.readFile(path.join(tree, 'short.txt'), 'utf8')).toBe('my edits');
-  await expect(ensureLocalTurnCheckout(local)).resolves.toBeUndefined();
+  await expect(ensureLocalTurnCheckoutReady(local)).resolves.toBeUndefined();
 });
 
 it('preserves a failed post-checkout hook after restart even when all long paths are present', async () => {
