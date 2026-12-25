@@ -14,6 +14,7 @@ import type {
 } from '../../../shared/subscriptionAccounts.js';
 import { modelGroupCandidateKey, type ModelGroupRoute } from '../../../shared/modelGroups.js';
 import { parseSubscriptionSessionAccountView } from '../../../shared/subscriptionAccounts.js';
+import { parseClaudeOAuthUsageResponse } from '../../../shared/claudeSubscriptionUsage.js';
 import {
   NATIVE_SUBSCRIPTION_ACCOUNT,
   resolveAgentCredentialMode,
@@ -2402,6 +2403,41 @@ describe('read-only subscription usage', () => {
           usageStatus: 'stale',
           updatedAt: null,
           windows: [{ id: 'five_hour', usedPercent: 30, updatedAt: null }],
+        });
+      } finally { lease.release(); }
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('keeps scoped windows of event-owned long-lived token accounts stale after partial SDK events', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const now = Date.now();
+    const reset7d = Math.floor(now / 1000) + 86400;
+    try {
+      h.pools.anthropic = { strategy: 'rotate', accounts: [account('second')] };
+      h.read.mockResolvedValue({
+        authenticated: true, identity: 'second@example.test',
+        longLivedToken: { source: 'descriptor', storedLogin: false, version: 'descriptor:v1' },
+      });
+      h.usage.mockResolvedValue({
+        claudeUsage: parseClaudeOAuthUsageResponse({
+          limits: [{ kind: 'weekly_scoped', percent: 60, resets_at: reset7d, scope: { model: { display_name: 'Sonnet' } } }],
+        }, now),
+      });
+      expect((await readSubscriptionUsage('anthropic')).accounts[0]).toMatchObject({
+        accountId: 'second', usageStatus: 'available', updatedAt: now,
+        windows: [{ id: 'weekly:Sonnet', usedPercent: 60, updatedAt: now }],
+      });
+      const lease = (await acquireSubscriptionAccount('anthropic', undefined, []))!;
+      try {
+        vi.setSystemTime(now + 30_000);
+        observeSubscriptionAccountUsage(lease.account, {
+          status: 'rejected', rateLimitType: 'seven_day', resetsAt: reset7d,
+        });
+        vi.setSystemTime(now + 60_000);
+        const afterEvent = (await readSubscriptionUsage('anthropic')).accounts[0];
+        expect(afterEvent).toMatchObject({
+          accountId: 'second', usageStatus: 'stale', updatedAt: null,
+          windows: [{ id: 'weekly:Sonnet', usedPercent: 60, updatedAt: null }],
         });
       } finally { lease.release(); }
     } finally { vi.useRealTimers(); }

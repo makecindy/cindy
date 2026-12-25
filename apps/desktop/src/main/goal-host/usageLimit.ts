@@ -3,6 +3,7 @@ import { ACP_ACTION_REQUIRED_REASON, isProviderSafetyRefusalError } from '@cindy
 import {
   extractUsageLimitRecoveryHint,
   isBillingDepletionError,
+  isChineseRateLimitMessage,
   isClaudeUsageLimitMessage,
   type UsageLimitRecoveryParseOptions,
 } from '../../shared/usageLimitRecovery.js';
@@ -40,7 +41,9 @@ export function classifyTurnUsageLimit(data: unknown): boolean {
   if (/\[1308\]\s*\[已达到\s*(?:5\s*小时|每周)的使用上限/.test(msg)) return true;
   if (d.usageLimit === true) return true;
   if (d.errorStatus === 429 || d.errorStatus === 529) return true;
-  return isClaudeUsageLimitMessage(msg) || /rate.?limit|usage.?limit|quota|too\s*many\s*requests/i.test(msg);
+  return isClaudeUsageLimitMessage(msg)
+    || isChineseRateLimitMessage(msg)
+    || /rate.?limit|usage.?limit|quota|too\s*many\s*requests/i.test(msg);
 }
 
 export function readStructuredUsageResetAt(data: unknown): number | null {

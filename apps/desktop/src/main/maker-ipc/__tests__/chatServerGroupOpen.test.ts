@@ -781,6 +781,129 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
   });
 
   it.each([
+    { scenario: 'untrusted bot requester', reason: 'guest-policy-trusted-requester',
+      settings: { whoCanAsk: 'trusted', trustedMemberIds: ['30000000-0000-4000-8000-000000000002'] },
+      runtime: { consecutiveGuestReplies: 0, guestPaused: false, lastOwnerSeq: '2' } },
+    { scenario: 'idle guest limit', reason: 'guest-policy-idle-limit',
+      settings: { whoCanAsk: 'all', idleGuestLimitEnabled: true, idleGuestLimitMax: 3 },
+      runtime: { consecutiveGuestReplies: 3, guestPaused: false, lastOwnerSeq: '2' } },
+  ])('logs the silent completion reason when a claimed teammate turn is skipped by $scenario', async ({ settings, runtime, reason }) => {
+    service.dispose();
+    const botActor = '20000000-0000-4000-8000-000000000001';
+    const requester = '20000000-0000-4000-8000-000000000002';
+    const otherMember = '30000000-0000-4000-8000-000000000002';
+    const source = { ...message, id: '50000000-0000-4000-8000-000000000002', seq: '2', authorId: requester,
+      author: { kind: 'bot', name: 'Nova' }, origin: 'bot' };
+    fixture.page = [source];
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+    fixture.companionSettings = JSON.stringify({
+      bots: { 'local-bot': { settings, runtime } },
+    });
+    const execution = {
+      id: '40000000-0000-4000-8000-000000000002', conversation_id: rooms[0], source_message_id: source.id,
+      bot_id: botActor, requester_id: requester, context_seq: source.seq, epoch: 1, status: 'running',
+      access_mode: 'chat', access_revision: 1,
+    };
+    const members = [
+      { id: botActor, kind: 'bot', name: 'Bot', state: 'joined', ownerActorId: selfId, ownerName: 'Me', role: 'member', guestAccess: 'chat', accessRevision: 1 },
+      { id: requester, kind: 'bot', name: 'Nova', state: 'joined', ownerActorId: selfId, ownerName: 'Me', role: 'member', guestAccess: 'chat', accessRevision: 1 },
+      { id: otherMember, kind: 'human', name: 'Other', state: 'joined', role: 'member' },
+      { id: selfId, kind: 'human', name: 'Me', state: 'joined', role: 'owner' },
+    ];
+    let queued = true;
+    fixture.handle.mockImplementation(route => {
+      if (route === '/actors') return { body: [{ id: botActor, kind: 'bot', externalId: 'local-bot', name: 'Bot' }] };
+      if (route.endsWith('/snapshot')) return { body: { room: room(rooms[0]), members, messages: [source], cursor: '57' } };
+      if (route.endsWith(`/messages/${source.id}`)) return { body: source };
+      if (route === '/executions/claim' && queued) { queued = false; return { body: { execution } }; }
+      return response(route);
+    });
+    const info = vi.fn(), warn = vi.fn();
+    const ensureLane = vi.fn(async () => ({ ok: true as const, sessionId: 'guest-lane' }));
+    const dispatch = vi.fn(async () => ({ ok: true as const }));
+    service = withChatServer(local as unknown as BotGroupChatService, {
+      onChanged, log: { info, warn }, validateProjectDir: async (dir: string) => ({ ok: true as const, dir }),
+      ensureLane, dispatch, abortLane: async () => {},
+    } as unknown as BotGroupChatServiceDeps);
+    try {
+      await vi.advanceTimersByTimeAsync(3000);
+    } finally {
+      fixture.companionSettings = null;
+    }
+    expect(ensureLane).not.toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(fixture.handle.mock.calls.filter(([route, method, body]) =>
+      route === `/conversations/${rooms[0]}/executions/${execution.id}` && method === 'POST' && body?.action === 'complete')).toHaveLength(1);
+    expect(info.mock.calls.filter(([text]) => text === 'Group execution completed without a reply'))
+      .toEqual([['Group execution completed without a reply', { stage: 'settlement', reason }]]);
+  });
+
+  it('logs a fixed settlement reason when a dispatched group turn ends with NO_REPLY', async () => {
+    service.dispose();
+    const botActor = '20000000-0000-4000-8000-000000000001';
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+    const execution = { id: '40000000-0000-4000-8000-000000000003', conversation_id: rooms[0],
+      source_message_id: message.id, bot_id: botActor, requester_id: selfId,
+      context_seq: message.seq, epoch: 1, status: 'running', access_mode: 'chat', access_revision: 1 };
+    let queued = true;
+    fixture.handle.mockImplementation(route => {
+      if (route === '/actors') return { body: [{ id: botActor, kind: 'bot', externalId: 'local-bot', name: 'Bot' }] };
+      if (route === '/executions/claim' && queued) { queued = false; return { body: { execution } }; }
+      return response(route);
+    });
+    const info = vi.fn(), warn = vi.fn();
+    const ensureLane = vi.fn(async () => ({ ok: true as const, sessionId: 'quiet-lane' }));
+    const dispatch = vi.fn(async (input: Parameters<BotGroupChatServiceDeps['dispatch']>[0]) => {
+      await input.onAccepted?.();
+      return { ok: true as const };
+    });
+    service = withChatServer(local as unknown as BotGroupChatService, {
+      onChanged, log: { info, warn }, validateProjectDir: async (dir: string) => ({ ok: true as const, dir }),
+      ensureLane, dispatch, abortLane: async () => {},
+    } as unknown as BotGroupChatServiceDeps);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(dispatch).toHaveBeenCalledOnce();
+    const input = dispatch.mock.calls[0]![0];
+    const settled = service.settleLaneTurn({ sessionId: input.targetSessionId, activeInputClientId: input.clientId,
+      outcome: 'done', resultText: 'NO_REPLY' });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(await settled).toBe(true);
+    expect(info.mock.calls.filter(([text]) => text === 'Group execution completed without a reply'))
+      .toEqual([['Group execution completed without a reply', { stage: 'settlement', reason: 'model-no-reply' }]]);
+  });
+
+  it('does not report an unsupported read-only engine notice as a model no-reply settlement', async () => {
+    service.dispose();
+    const botActor = '20000000-0000-4000-8000-000000000001';
+    fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
+    const execution = { id: '40000000-0000-4000-8000-000000000004', conversation_id: rooms[0],
+      source_message_id: message.id, bot_id: botActor, requester_id: selfId,
+      context_seq: message.seq, epoch: 1, status: 'running', access_mode: 'chat', access_revision: 1 };
+    let queued = true;
+    fixture.handle.mockImplementation(route => {
+      if (route === '/actors') return { body: [{ id: botActor, kind: 'bot', externalId: 'local-bot', name: 'Bot' }] };
+      if (route === '/executions/claim' && queued) { queued = false; return { body: { execution } }; }
+      return response(route);
+    });
+    const info = vi.fn(), warn = vi.fn();
+    const ensureLane = vi.fn(async () => ({ ok: false as const, errorCode: 'READ_ONLY_ENGINE_UNSUPPORTED' as const, message: 'engine detail' }));
+    const dispatch = vi.fn(async () => ({ ok: true as const }));
+    service = withChatServer(local as unknown as BotGroupChatService, {
+      onChanged, log: { info, warn }, validateProjectDir: async (dir: string) => ({ ok: true as const, dir }),
+      ensureLane, dispatch, abortLane: async () => {},
+    } as unknown as BotGroupChatServiceDeps);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(ensureLane).toHaveBeenCalledOnce();
+    expect(dispatch).not.toHaveBeenCalled();
+    const notices = fixture.handle.mock.calls.filter(([route, method, body]) => route === `/conversations/${rooms[0]}/messages` && method === 'POST'
+      && body?.content?.some((block: { namespace?: string }) => block.namespace === 'cindy.capability-notice'));
+    expect(notices).toHaveLength(1);
+    const settlements = fixture.handle.mock.calls.filter(([, , body]) => body?.action === 'complete' || body?.action === 'fail');
+    expect(settlements.map(([, , body]) => body.action)).toEqual(['complete']);
+    expect(info.mock.calls.filter(([text]) => text === 'Group execution completed without a reply')).toEqual([]);
+  });
+
+  it.each([
     { mode: 'follow', expectedDir: '/group/project' },
     { mode: 'none', expectedDir: undefined },
   ])('starts a claimed $mode turn after context, scoped failures and the final lease check', async ({ mode, expectedDir }) => {

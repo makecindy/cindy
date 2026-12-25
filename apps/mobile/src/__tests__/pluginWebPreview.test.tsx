@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { PluginWebPreview } from '@/plugins/PluginWebPreview';
 
 const retry = vi.fn();
-const served = vi.hoisted(() => ({ enabled: false, url: 'http://127.0.0.1:9988/__cindy/' + '1'.repeat(48) }));
+const served = vi.hoisted(() => ({ enabled: false, progress: undefined as undefined | { loaded: number; total: number; bytesPerSecond: number | null }, url: 'http://127.0.0.1:9988/__cindy/' + '1'.repeat(48) }));
 vi.mock('react-native-webview', () => ({
   WebView: ({ onMessage }: { onMessage(e: { nativeEvent: { data: string } }): void }) =>
     <div>{['ready','reload','close'].map(action => <button key={action}
@@ -22,7 +22,7 @@ vi.mock('@/session/useHtmlSnapshot', async () => {
       void prepare(url, controller.signal);
       return () => controller.abort();
     }, [url, enabled, prepare]);
-    return { retry, onReady: vi.fn(), preview: served.enabled ? { url: served.url } : undefined };
+    return { retry, onReady: vi.fn(), progress: served.progress, preview: served.enabled ? { url: served.url } : undefined };
   }};
 });
 vi.mock('@/session/HtmlFileReader', () => ({
@@ -43,7 +43,7 @@ vi.mock('react-native-safe-area-context', () => ({
   SafeAreaProvider: ({ children }: { children: ReactNode }) => <>{children}</>,
   useSafeAreaInsets: () => ({ top: 54, right: 0, bottom: 34, left: 0 }),
 }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('react-i18next', () => ({ initReactI18next: { type: '3rdParty', init: () => undefined }, useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('@/components/AppText', () => ({ Text: ({ children }: { children: ReactNode }) => <span>{children}</span> }));
 vi.mock('@/components/MobilePrimitives', () => ({ MainWindowActionButton: () => null }));
 vi.mock('lucide-react-native', () => ({ X: () => <>×</>, RotateCw: () => null }));
@@ -55,6 +55,7 @@ vi.mock('@/theme', async () => {
 afterEach(() => {
   cleanup();
   served.enabled = false;
+  served.progress = undefined;
   vi.unstubAllGlobals();
   vi.useRealTimers();
   vi.clearAllMocks();
@@ -94,6 +95,7 @@ it.each(['loading', 'failed', 'reconnecting'])('allows closing while %s', state 
 
 it('hands the controls to the App only after startup and returns to the original card', async () => {
   served.enabled = true;
+  served.progress = { loaded: 1024 * 1024, total: 4 * 1024 * 1024, bytesPerSecond: 512 * 1024 };
   vi.stubGlobal('fetch', vi.fn(async (url: string) => ({
     ok: true, url, headers: new Headers(),
     json: async () => ({ version: 1, feed: '<head></head>__STUDIO_CONFIG__' }),
@@ -101,7 +103,9 @@ it('hands the controls to the App only after startup and returns to the original
   const onClose = openPreview();
   const ready = await screen.findByText('ready');
   expect(screen.getByRole('button', { name: 'plugins.returnToPlugin' })).toBeTruthy();
+  expect(screen.getByText('25% · 512.0 KB/s · 1.0 MB / 4.0 MB')).toBeTruthy();
   fireEvent.click(ready);
+  expect(screen.queryByText(/25%/)).toBeNull();
   expect(screen.queryByRole('button', { name: 'plugins.returnToPlugin' })).toBeNull();
   fireEvent.click(screen.getByText('reload'));
   expect(retry).toHaveBeenCalledOnce();
