@@ -85,11 +85,15 @@ export function previewSourceName(source: string, fallback: string): string {
   if (/^(data|blob):/i.test(source)) return fallback;
   try {
     const url = new URL(source);
-    const path = ["xdt-file:", "xdt-audio:"].includes(url.protocol)
-      ? url.searchParams.get("path")
-      : url.pathname;
-    const name = path ? basenameRemotePath(path) : "";
-    return name ? decodeURIComponent(name) : fallback;
+    if (["xdt-file:", "xdt-audio:"].includes(url.protocol)) {
+      return basenameRemotePath(url.searchParams.get("path") ?? "") || fallback;
+    }
+    const name = basenameRemotePath(url.pathname);
+    try {
+      return decodeURIComponent(name) || fallback;
+    } catch {
+      return name;
+    }
   } catch {
     return basenameRemotePath(source) || fallback;
   }
