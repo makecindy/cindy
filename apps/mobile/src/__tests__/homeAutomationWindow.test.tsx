@@ -14,7 +14,7 @@ import {
   REORDER_DRAG_HOLD_MS,
 } from '@/session/dragOrHoldOptions';
 import { projectDropIndexFromY, resolveVirtualizedDropIndex } from '@/session/homeProjectOrder';
-import { reorderPinnedItemByDropIndex } from '@/session/homeSections';
+import { reorderPinnedEntryByDropIndex } from '@/session/homeSections';
 import { buildHomeProjectChildOffsets, resolveHomeProjectChildAnchor, resolveHomeProjectChildWindow, shouldWindowHomeProjectChildren } from '@/session/homeProjectChildWindow';
 import type { HomeActiveSelection } from '@/session/HomeActiveSelectionContext';
 import { i18n } from '@/i18n';
@@ -156,10 +156,10 @@ it('keeps task data out of the project drag worklet and requires long press befo
 
   projectPan.callbacks.onStart({ absoluteY: 140 });
   projectPan.callbacks.onUpdate({ absoluteY: 160 });
-  projectPan.callbacks.onFinalize();
+  projectPan.callbacks.onFinalize({}, true);
   expect(start).toHaveBeenCalledWith({ absoluteY: 140, count: 1, key: 'project', title: 'Project' });
   expect(move).toHaveBeenCalledWith(160);
-  expect(finish).toHaveBeenCalledOnce();
+  expect(finish).toHaveBeenCalledExactlyOnceWith(true);
 
   pinnedPan.callbacks.onStart({ absoluteY: 220 });
   pinnedPan.callbacks.onUpdate({ absoluteY: 260 });
@@ -182,12 +182,14 @@ it('discards a cancelled pinned drag and saves only the next successful drop', (
     useStableCallback: identity, useCallback: identity, useMemo: (factory: () => unknown) => factory(),
     Gesture: { Pan: () => pan }, runOnJS: identity, configureReorderDragPan,
     swipeRegistry: { closeOpenRow: vi.fn() }, playHaptic: vi.fn(),
-    pinnedSessionId: 'a', visiblePins: ['a', 'b'].map(id => ({ session: { id, pinnedAt: 't' } })),
+    pinnedSessionId: 'a',
+    visiblePinnedEntries: ['a', 'b'].map(id => ({ kind: 'session', id, item: { session: { id, pinnedAt: 't' } } })),
+    syncReorderedPinnedEntriesToHosts: vi.fn(),
     pinnedRowRefs: { current: new Map([['a', row(0)], ['b', row(50)]]) }, homeRootRef: { current: row(0) },
     pinnedDragHoldControllerRef: { current: createDragOrHoldOptionsController() },
     pinnedDragEpochRef: { current: 0 }, pinnedDragRef, pinnedDragY: { value: 0 }, setPinnedDrag,
     accountGeneration: 1, homeAccountGenerationRef: { current: 1 }, preferenceOwner: 'owner',
-    projectDropIndexFromY, resolveVirtualizedDropIndex, reorderPinnedItemByDropIndex,
+    projectDropIndexFromY, resolveVirtualizedDropIndex, reorderPinnedEntryByDropIndex,
     viewPrefsTouchedRef: { current: false }, pinnedOrder: [], setPinnedOrder, saveHomeViewPreferences,
   };
   const code = ts.transpileModule(`
@@ -211,12 +213,16 @@ it('discards a cancelled pinned drag and saves only the next successful drop', (
   expect(dependencies.viewPrefsTouchedRef.current).toBe(false);
   expect(setPinnedOrder).not.toHaveBeenCalled();
   expect(saveHomeViewPreferences).not.toHaveBeenCalled();
+  expect(dependencies.syncReorderedPinnedEntriesToHosts).not.toHaveBeenCalled();
 
   dragAcrossRow();
   callbacks.onFinalize({}, true);
   const keys = ['b\0t', 'a\0t'];
   expect(setPinnedOrder).toHaveBeenCalledExactlyOnceWith(keys);
   expect(saveHomeViewPreferences).toHaveBeenCalledExactlyOnceWith({ pinnedOrder: { owner: 'owner', keys } });
+  expect(dependencies.syncReorderedPinnedEntriesToHosts).toHaveBeenCalledExactlyOnceWith(
+    dependencies.visiblePinnedEntries, ['b', 'a'], 1,
+  );
 });
 
 function renderChildren(count: number, anchor: number, old = false, activeSelection: HomeActiveSelection = {}, entry: {
