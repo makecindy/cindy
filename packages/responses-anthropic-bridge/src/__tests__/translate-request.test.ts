@@ -165,6 +165,29 @@ describe('Responses → Anthropic request translation', () => {
     })).toThrowError('message.content');
   });
 
+  it('skips empty assistant messages with null content and end_turn metadata', () => {
+    const result = translateResponsesRequest({
+      model: 'claude',
+      input: [
+        {
+          type: 'message',
+          id: 'msg_empty',
+          role: 'assistant',
+          status: 'completed',
+          phase: 'final',
+          end_turn: true,
+          content: null,
+        },
+        { role: 'user', content: [{ type: 'input_text', text: 'continue' }] },
+      ],
+    });
+
+    expect(result.request.messages).toEqual([{
+      role: 'user',
+      content: [{ type: 'text', text: 'continue' }],
+    }]);
+  });
+
   it('keeps collab text inside a valid tool-use round', () => {
     const result = translateResponsesRequest({
       model: 'claude',
