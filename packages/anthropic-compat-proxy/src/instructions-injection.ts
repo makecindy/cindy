@@ -45,6 +45,39 @@ function countInputDeveloperMessages(body: unknown): number {
   return count;
 }
 
+function isDeveloperTextPart(part: unknown): part is { text: string } {
+  if (!isPlainObject(part) || typeof part.text !== 'string') return false;
+  return part.type === undefined
+    || part.type === 'input_text'
+    || part.type === 'text'
+    || part.type === 'output_text';
+}
+
+function inputHasDeveloperInstructions(body: unknown, productInstructions: string): boolean {
+  if (!productInstructions || !isPlainObject(body) || !Array.isArray(body.input)) return false;
+  for (const item of body.input) {
+    if (!isPlainObject(item) || item.role !== 'developer') continue;
+    if (typeof item.content === 'string') {
+      if (item.content.includes(productInstructions)) return true;
+      continue;
+    }
+    if (!Array.isArray(item.content)) continue;
+    const textParts: string[] = [];
+    for (const part of item.content) {
+      if (!isDeveloperTextPart(part)) continue;
+      if (part.text.includes(productInstructions)) return true;
+      textParts.push(part.text);
+    }
+    if (
+      textParts.length > 1
+      && (textParts.join('').includes(productInstructions) || textParts.join('\n').includes(productInstructions))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function instructionsText(body: unknown): string {
   if (!isPlainObject(body) || typeof body.instructions !== 'string') return '';
   return body.instructions;
@@ -159,7 +192,7 @@ export function createInstructionsInjectionTransform(
     }
 
     const productInstructions = opts.registry.get(selected.value);
-    if (productInstructions === undefined) {
+    if (!productInstructions) {
       logInjection(buildInjectionLog({
         selected, registryHit: false, beforeBytes, afterBytes: beforeBytes,
         inputDeveloperCount, appended: false, alreadyPresent: false,
@@ -188,7 +221,7 @@ export function createInstructionsInjectionTransform(
       return null;
     }
 
-    if (before.includes(productInstructions)) {
+    if (before.includes(productInstructions) || inputHasDeveloperInstructions(body, productInstructions)) {
       logInjection(buildInjectionLog({
         selected, registryHit: true, beforeBytes, afterBytes: beforeBytes,
         inputDeveloperCount, appended: false, alreadyPresent: true,
