@@ -612,6 +612,99 @@ describe('outbound invoke admission', () => {
     } finally { h.client.stop(); vi.useRealTimers(); }
   });
 
+  it('records why and since when a written poll waited on a down link until its deadline', async () => {
+    vi.useFakeTimers();
+    const info = vi.fn();
+    const h = makeHarness({ logger: { info, warn: vi.fn(), debug: vi.fn(), error: vi.fn() },
+      timing: { pingIntervalMs: 60_000, transportRetryIntervalMs: 60_000 } });
+    try {
+      await vi.advanceTimersByTimeAsync(5_000);
+      h.client.start(); await vi.advanceTimersByTimeAsync(0); h.current().ack();
+      const linked = establishInboundReliableLink(h, 'peer-stream');
+      await vi.advanceTimersByTimeAsync(0); await linked;
+      const poll = h.client.invoke('dev-b', { channel: REMOTE_AGENT_CHANNEL,
+        args: [{ op: 'poll', runs: [{ runId: 'run-1', cursor: 0 }], waitMs: REMOTE_AGENT_READ_WAIT_MS }] }, 30_000);
+      const rejected = expect(poll).rejects.toMatchObject({ code: 'INVOKE_TIMEOUT', inFlight: true });
+      const sent = h.current().sent.find(frame => frame.kind === 'invoke')!;
+      const { streamId, seq } = parseTransportPayload(sent.payload)!.meta;
+      await vi.advanceTimersByTimeAsync(1_000);
+      h.current().push({ v: 1, kind: 'push', src: 'dev-b', payload: {
+        channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL, payload: { streamId, ackSeq: seq },
+      } });
+      await vi.advanceTimersByTimeAsync(2_000);
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'relay-error', payload: {
+        code: 'DEVICE_OFFLINE', message: 'target device offline', dst: 'dev-b',
+      } });
+      await vi.advanceTimersByTimeAsync(4_000);
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'presence-changed',
+        payload: { deviceId: 'dev-b', online: true, remoteControlEnabled: true } });
+      await vi.advanceTimersByTimeAsync(23_000);
+      await rejected;
+      const record = info.mock.calls.filter(([line]) => line.startsWith('device-link diagnostic '))
+        .map(([line]) => JSON.parse(line.slice('device-link diagnostic '.length)))
+        .find(row => row.stage === 'request' && row.operation === 'poll' && row.outcome === 'timeout');
+      expect(record?.transport).toMatchObject({ peerKind: 'device', sendPhase: 'down', downReason: 'route-failure',
+        phaseMs: 27_000, relayInboundMs: 29_000, presenceAgeMs: 23_000, relayOnlineMs: 30_000 });
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
+  it('keeps the first down reason and its age until the link is ready again, then drops the reason', async () => {
+    vi.useFakeTimers();
+    const warn = vi.fn();
+    const h = makeHarness({ logger: { info: vi.fn(), warn, debug: vi.fn(), error: vi.fn() },
+      timing: { pingIntervalMs: 600_000, transportRetryIntervalMs: 60_000, stalledLinkPendingMaxAgeMs: 5_000 } });
+    const snapshot = () => (h.client as unknown as { transportDiagnostic(dst: string): Record<string, unknown> })
+      .transportDiagnostic('dev-b');
+    const open = async (streamId: string) => {
+      const linked = establishInboundReliableLink(h, streamId, 1, 'dev-b', [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT,
+        DEVICE_LINK_CAPABILITY_RELIABLE_LINK_CONFIRM, DEVICE_LINK_CAPABILITY_TRANSPORT_TIMEOUT_CLOSE]);
+      await vi.advanceTimersByTimeAsync(0); await linked;
+      return h.current().sent.filter(frame => frame.kind === 'link-accept').at(-1)!;
+    };
+    const confirm = (accept: Envelope) => {
+      const { transportStreamId, transportBaseSeq } = accept.payload as LinkAcceptPayload;
+      h.current().push({ v: PROTOCOL_VERSION, kind: 'push', src: 'dev-b', payload: {
+        channel: DEVICE_LINK_TRANSPORT_ACK_CHANNEL,
+        payload: { streamId: transportStreamId, ackSeq: (transportBaseSeq ?? 1) - 1, linkRequestId: accept.id },
+      } });
+    };
+    const online = () => h.current().push({ v: PROTOCOL_VERSION, kind: 'presence-changed',
+      payload: { deviceId: 'dev-b', online: true, remoteControlEnabled: true } });
+    const offline = () => h.current().push({ v: PROTOCOL_VERSION, kind: 'relay-error', payload: {
+      code: 'DEVICE_OFFLINE', message: 'target device offline', dst: 'dev-b',
+    } });
+    try {
+      h.client.start(); await vi.advanceTimersByTimeAsync(0); h.current().ack();
+      confirm(await open('peer-stream-1'));
+      expect(snapshot()).toMatchObject({ sendPhase: 'ready' });
+      const request = h.client.invoke('dev-b', { channel: 'maker:send', args: ['s1', 'hi'] }, 600_000);
+      const settled = expect(request).rejects.toBeInstanceOf(Error);
+      online();
+      await vi.advanceTimersByTimeAsync(1_000);
+      offline(); online();
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(warn.mock.calls.filter(([line]) => String(line).includes('ACK timeout; resetting'))).toHaveLength(1);
+      expect.soft(snapshot()).toMatchObject({ sendPhase: 'down', downReason: 'route-failure', phaseMs: 6_000 });
+
+      await open('peer-stream-2');
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect.soft(snapshot()).toMatchObject({ sendPhase: 'awaiting-confirm', downReason: 'route-failure', phaseMs: 1_000 });
+      offline();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect.soft(snapshot()).toMatchObject({ sendPhase: 'down', downReason: 'route-failure', phaseMs: 8_000 });
+
+      online();
+      confirm(await open('peer-stream-3'));
+      expect(snapshot()).toMatchObject({ sendPhase: 'ready' });
+      await open('peer-stream-4');
+      const reconfirming = snapshot();
+      expect(reconfirming).toMatchObject({ sendPhase: 'awaiting-confirm' });
+      expect.soft(reconfirming).not.toHaveProperty('downReason');
+      h.client.stop();
+      await settled;
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
   it('records split request timings and reply bytes at INFO without payloads', async () => {
     vi.useFakeTimers();
     const info = vi.fn();

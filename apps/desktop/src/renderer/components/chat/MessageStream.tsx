@@ -6728,7 +6728,7 @@ export function MessageStream({
     if (!onLoadMore || isLoadingMore || !hasMoreMessages) return;
     prevScrollHeightRef.current = el.scrollHeight;
     prevScrollTopAtLoadRef.current = el.scrollTop;
-    onLoadMore();
+    void onLoadMore().catch(() => false);
   }, [
     updateJumpDown,
     onLoadMore,
@@ -6813,6 +6813,9 @@ export function MessageStream({
   } | null>(null);
   const removedNavEntryIdsRef = useRef<Set<string>>(new Set());
   const hasUnloadedHistory = Boolean(hasMoreMessages) || Boolean(historyWindowHasIsland) || Boolean(section);
+  const showClearMarker = historyLoaded && historyCleared && windowAtTop && !hasUnloadedHistory
+    && !isLoadingMore && historyVisibleAfter === undefined && !historySnapshot?.hasMore
+    && !historySnapshot?.stale && !historySnapshot?.error;
   const hasUnloadedHistoryRef = useRef(hasUnloadedHistory);
   hasUnloadedHistoryRef.current = hasUnloadedHistory;
   const historyVisibleAfterRef = useRef(historyVisibleAfter);
@@ -7495,7 +7498,7 @@ export function MessageStream({
                 }}
               >
                 {header ? <div className="mb-3.5">{header}</div> : null}
-                {historyLoaded && historyCleared && <HistoryClearedMarker />}
+                {showClearMarker && <HistoryClearedMarker />}
                 {isLoadingMore && (
                   <div className="pointer-events-none absolute inset-x-0 top-1 flex items-center justify-center">
                     <Spinner size={20} className="text-[var(--msg-tool-text)]" />
