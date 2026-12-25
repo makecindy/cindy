@@ -581,6 +581,31 @@ describe('foreign source adapters', () => {
     }
   });
 
+  it('keeps Claude and Codex messages containing Unicode line separators', async () => {
+    const question = 'pasted\u2028from\u2029a web page';
+    const answer = 'reply\u2028kept';
+    const claudeId = '019dcd5a-6e54-7960-95e0-000000000101';
+    const codexId = '019dcd5a-6e54-7960-95e0-000000000102';
+    vi.stubEnv('CLAUDE_CONFIG_DIR', path.join(home, '.claude-separators'));
+    vi.stubEnv('CODEX_HOME', path.join(home, '.codex-separators'));
+    onTestFinished(() => { vi.unstubAllEnvs(); });
+    await put(path.join('.claude-separators', 'projects', '-work-my-app', `${claudeId}.jsonl`), [
+      { type: 'user', cwd: project(), sessionId: claudeId, timestamp: '2026-11-26T10:00:00Z', message: { role: 'user', content: question } },
+      { type: 'assistant', cwd: project(), sessionId: claudeId, timestamp: '2026-11-26T10:00:01Z', message: { role: 'assistant', content: [{ type: 'text', text: answer }] } },
+    ]);
+    await put(path.join('.codex-separators', 'sessions', '2026', '11', '26', `rollout-2026-11-26T10-00-00-${codexId}.jsonl`), [
+      { timestamp: '2026-11-26T10:00:00Z', type: 'session_meta', payload: { id: codexId, cwd: project(), timestamp: '2026-11-26T10:00:00Z', source: 'cli' } },
+      { timestamp: '2026-11-26T10:00:01Z', type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: question }] } },
+      { timestamp: '2026-11-26T10:00:02Z', type: 'response_item', payload: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: answer }] } },
+    ]);
+
+    const claude = await readAll(claudeAdapter);
+    const codex = await readAll(codexAdapter);
+
+    expect(claude.messages[claudeId]?.map((m) => m.content)).toEqual([question, answer]);
+    expect(codex.messages[codexId]?.map((m) => m.content)).toEqual([question, answer]);
+  });
+
   it('detects Cindy self-import signals across tool calls, Orca Worker prompts, Pi, and DB history', async () => {
     expect(isCindyToolName('mcp__cindy_orca__send_to_worker')).toBe(true);
     expect(isCindyToolName('mcp_cindy_memory_call_tool')).toBe(true);
