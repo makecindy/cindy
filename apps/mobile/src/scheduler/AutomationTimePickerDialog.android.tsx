@@ -8,9 +8,7 @@ import type { AutomationTimePickerDialogProps } from './AutomationTimePickerDial
 
 function clockToDate(clock: string): Date {
   const { hour, minute } = parseClockParts(clock);
-  const date = new Date();
-  date.setHours(Number(hour), Number(minute), 0, 0);
-  return date;
+  return new Date(2026, 0, 1, Number(hour), Number(minute), 0, 0);
 }
 
 function dateToClock(date: Date): string | null {

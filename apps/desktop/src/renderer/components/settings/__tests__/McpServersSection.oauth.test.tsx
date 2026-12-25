@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { McpServersSection } from '../McpServersSection';
 import { toast } from '@/lib/toast';
@@ -62,6 +62,19 @@ beforeEach(() => {
   });
 });
 afterEach(cleanup);
+
+it('updates the connected server in place when a background call requires login again', async () => {
+  let changed!: () => void;
+  window.electronAPI.maker.onMcpChanged = callback => { changed = callback; return () => {}; };
+  api.list.mockResolvedValueOnce([server('assets', 'Assets', 'connected')])
+    .mockResolvedValueOnce([server('assets', 'Assets', 'needs_relogin')]);
+  render(<McpServersSection />);
+  await screen.findByText('settings.mcp.oauthConnected');
+  act(() => changed());
+  await screen.findByText('settings.mcp.oauthNeedsRelogin');
+  expect(screen.queryByText('settings.mcp.oauthConnected')).toBeNull();
+  expect(api.list).toHaveBeenCalledTimes(2);
+});
 
 it('shows OAuth status and actions only for servers without static authorization', async () => {
   render(<McpServersSection />);

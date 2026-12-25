@@ -8,6 +8,7 @@ export function sharedTaskErrorKey(error: unknown, context: 'join' | 'operation'
   if (code === 'NOT_FOUND') return context === 'join' ? 'sharedTask.invitationUnavailable' : 'sharedTask.unavailable';
   if (code === 'PERMISSION_DENIED') return context === 'join' ? 'sharedTask.invitationRenew' : 'sharedTask.permissionDenied';
   if (code === 'DEVICE_LINK_ACCESS_REVOKED') return 'sharedTask.unavailable';
+  if (code === 'DEVICE_LINK_STANDBY') return 'settings.devices.standbyHint';
   if (code === 'DEVICE_LINK_NOT_CONNECTED') return 'sharedTask.connectionFailed';
   if (code === 'DEVICE_LINK_TIMEOUT') return 'sharedTask.requestTimedOut';
   if (code === 'DEVICE_LINK_REMOTE_DISABLED') return 'sharedTask.hostRemoteControlOff';

@@ -27,13 +27,16 @@ export interface MakerMemoryStoreDeps {
 
 export interface ConsolidateOptions {
   sources: string[];
+  sourceVersions?: ReadonlyMap<string, string>;
   target: WriteOptions;
+  targetMustBeNew?: boolean;
 }
 
 export interface ConsolidateResult {
   ok: true;
   filename: string;
   deletedSources: string[];
+  retainedSources?: string[];
   warning?: WriteResult['warning'];
   warningDetail?: WriteResult['warningDetail'];
 }
@@ -298,34 +301,41 @@ export class MakerMemoryStore {
       opts.target.type,
       opts.target.name,
     );
-    const sourcesToDelete = opts.sources.filter((s) => s !== targetFilename);
+    const sourcesToDelete = [...new Set(opts.sources)].filter((s) => s !== targetFilename);
 
     const writeOpts: WriteOptions = { ...opts.target };
-    const targetExists = await this.tryReadRaw(targetFilename);
+    const targetExists = !opts.targetMustBeNew && await this.tryReadRaw(targetFilename);
     if (targetExists) {
       writeOpts.mode = 'update';
     } else {
       writeOpts.mode = 'create';
     }
     this.assertScopeOk();
-    const writeRes = await this.storage.write(writeOpts, sourcesToDelete);
+    const writeRes = await this.storage.write(writeOpts, sourcesToDelete, opts.sourceVersions?.get(targetFilename));
 
     const deleted: string[] = [];
+    const retained: string[] = [];
     for (const src of sourcesToDelete) {
       if (src === writeRes.filename) continue;
       try {
         this.assertScopeOk();
-        await this.storage.delete(src);
+        await this.storage.deleteConsolidationSource(src, opts.sourceVersions?.get(src));
         this.assertScopeOk();
         deleted.push(src);
       } catch (e) {
         if (e instanceof MemoryError && e.code === 'not-ready') throw e;
         if (e instanceof MemoryError && e.code === 'not-found') continue;
-        this.logger.warn('consolidate: failed to delete source (continuing)', {
-          source: src,
-          error: String(e),
-        });
+        retained.push(src);
+        this.logger.warn('consolidate: source retained', { code: e instanceof MemoryError ? e.code : 'unknown' });
       }
+    }
+
+    this.assertScopeOk();
+    try {
+      await this.storage.repairIndexIfDirty();
+    } catch (e) {
+      if (e instanceof MemoryError && e.code === 'not-ready') throw e;
+      this.logger.warn('consolidate: index refresh failed', { code: e instanceof MemoryError ? e.code : 'unknown' });
     }
 
     this.assertScopeOk();
@@ -336,22 +346,24 @@ export class MakerMemoryStore {
       this.ftsRebuild(all);
     } catch (e) {
       if (e instanceof MemoryError && e.code === 'not-ready') throw e;
-      this.logger.warn('consolidate fts rebuild failed', { error: String(e) });
+      this.ftsStale = true;
+      this.logger.warn('consolidate fts rebuild failed', { code: e instanceof MemoryError ? e.code : 'unknown' });
     }
 
     let finalDetail = writeRes.warningDetail;
     try {
       finalDetail = await this.storage.assessWarning(writeRes.filename);
     } catch (e) {
-      this.logger.warn('consolidate: reassess warning failed, using write-time detail', {
-        error: String(e),
-      });
+      if (e instanceof MemoryError && e.code === 'not-ready') throw e;
+      this.logger.warn('consolidate: reassess warning failed', { code: e instanceof MemoryError ? e.code : 'unknown' });
     }
 
+    this.assertScopeOk();
     return {
       ok: true,
       filename: writeRes.filename,
       deletedSources: deleted,
+      ...(retained.length > 0 ? { retainedSources: retained } : {}),
       ...(finalDetail ? { warning: finalDetail.kind, warningDetail: finalDetail } : {}),
     };
   }
