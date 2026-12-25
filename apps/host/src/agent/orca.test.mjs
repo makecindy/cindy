@@ -1409,11 +1409,11 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       runtime.publish({ type: 'interaction_dismissed', sessionId, requestId });
       for (const name of ['worker_status', 'read_worker']) {
         const cleared = await read(name);
-        assert.equal(cleared.waiting_for_user, false);
+        assert.ok(!cleared.waiting_for_user);
         assert.equal(cleared.interaction_kind, null);
       }
       const cleared = (await fromAgent(runtime.mcp, 'lead', 'get_workspace_info', {})).workers.find(w => w.worker_id === first.workerId);
-      assert.equal(cleared.waiting_for_user, false);
+      assert.ok(!cleared.waiting_for_user);
       assert.equal(cleared.interaction_kind, null);
     }
     assert.deepEqual(await runtime.orca.getSessionQueueSnapshot(sessionId), queueBefore);

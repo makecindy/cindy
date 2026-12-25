@@ -1333,7 +1333,8 @@ export function useDeviceLinkRemoteProjects(
     const refreshDueSessions = limitReconcilerScope(periodicReconcile, () => {
       const selection = getEffectiveSelectedMachineId();
       return (id) => selection === MACHINE_ALL || selection.includes(id) || isDeviceSessionViewed(id)
-        || hasPendingRemoteReceiptRetry(id) || remoteProjectsStore.getPendingScheduleRunReads(id).length > 0;
+        || hasPendingRemoteReceiptRetry(id) || remoteProjectsStore.getPendingScheduleRunReads(id).length > 0
+        || (scheduleEventsMissed.get(id) ?? 0) > 0;
     });
     let scopedSelection = getEffectiveSelectedMachineId();
     let scopeCheckQueued = false;
