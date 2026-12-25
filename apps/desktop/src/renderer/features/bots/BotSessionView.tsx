@@ -309,7 +309,7 @@ function BotSessionGateView() {
     <main className="relative flex h-full min-w-0 overflow-hidden bg-[var(--surface)]">
       <BotDmThreadHost key={JSON.stringify([botId, sessionId])} enabled={gate.isCanonical && !readOnly} bot={identity ?? gate.identity}
         rootSessionId={sessionId} mentions={mentions}>
-        {shadowed && gate.isCanonical && botId ? <CompanionShadowBanner botId={botId} name={(identity ?? gate.identity).name} /> : null}
+        {shadowed && gate.isCanonical && botId ? <CompanionShadowBanner botId={botId} name={(identity ?? gate.identity).name} openSessionId={sessionId} /> : null}
         <div className="min-h-0 flex-1">
           <CCAgentSessionView
             searchJumpProp={threadJump ? null : undefined}
@@ -320,7 +320,7 @@ function BotSessionGateView() {
             botInvitationStage={gate.isCanonical ? liveInvitationStage : undefined}
             botUnreadBoundaryAt={gate.unreadBoundaryAt}
             onBotReadThrough={gate.verified && gate.isCanonical ? onReadThrough : undefined}
-            {...(readOnly ? { readOnly: true } : {})}
+            {...(readOnly ? { readOnly: true, allowQueueRemoveWhenReadOnly: gate.verified } : {})}
           />
         </div>
       </BotDmThreadHost>

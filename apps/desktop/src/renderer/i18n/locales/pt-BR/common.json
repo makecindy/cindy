@@ -16296,6 +16296,8 @@
       "shadowHint": "Este computador mantém sua conversa somente para leitura. Abra a conversa no computador principal para ver as mensagens seguintes.",
       "localRestorePendingTitle": "A restauração deste amigo neste computador ainda não terminou",
       "localRestorePendingHint": "Este computador mantém sua conversa somente para leitura. Tente concluir a restauração aqui para continuar.",
+      "localQueuedInput": "A conversa neste computador ainda tem mensagens não enviadas. Cancele o envio nessa conversa e depois continue neste computador.",
+      "openLocalChat": "Abrir a conversa neste computador",
       "openOnHome": "Abrir em “{{device}}”",
       "runsOn": "Executado em “{{device}}”",
       "runsHere": "Funciona neste computador",

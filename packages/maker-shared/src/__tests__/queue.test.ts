@@ -255,6 +255,18 @@ describe('shared queue presentation model', () => {
     expect(busyOrca.actions.remove.disabledReason).toBe('队列操作同步中，完成后再继续操作。');
   });
 
+  it('opens only cancellation on a read-only row that allows it', () => {
+    const row = buildQueueRowPresentation({
+      item: queued('q-2'), originalIndex: 1, queueLength: 3, readOnlyReason: 'read-only', allowRemoveWhenReadOnly: true,
+      projection: { queueEditLocks: [], steeringQueueClientIds: [], queueInteractionLocks: [], queueHoldPerMessage: true },
+    });
+    expect(row.actions.remove.disabled).toBe(false);
+    for (const action of ['edit', 'steer', 'moveUp', 'moveDown'] as const) {
+      expect(row.actions[action].disabledReason, action).toBe('read-only');
+    }
+    expect(row.holdAction?.disabledReason).toBe('read-only');
+  });
+
   it.each(['busy', 'read-only', 'steering', 'interaction'] as const)(
     'keeps cancellation blocked by %s even when the message is edit-locked', (block) => {
       const row = buildQueueRowPresentation({

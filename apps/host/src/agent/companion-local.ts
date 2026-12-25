@@ -71,6 +71,7 @@ interface HostCompanionLocalPorts {
   enqueue(id: string, item: InputOptions, assertHome: () => void): Promise<{ ok: true } | { ok: false; errorCode: string }>;
   readDelivery(id: string, clientId: string): Promise<boolean>;
   isTurnActive: NonNullable<CompanionCloudHostPorts['isTurnActive']>;
+  hasQueuedInput: NonNullable<CompanionCloudHostPorts['hasQueuedInput']>;
   coordination?: {
     hasClaimedInput(botId: string): boolean;
     stopTurn(sessionId: string): Promise<void>;
@@ -265,6 +266,7 @@ export function createHostCompanionLocal(ports: HostCompanionLocalPorts) {
     ...(ports.applySessionClearedAt ? { applySessionClearedAt: ports.applySessionClearedAt } : {}),
     rebuildContext: ports.rebuildContext,
     isTurnActive: ports.isTurnActive,
+    hasQueuedInput: ports.hasQueuedInput,
     hasClaimedInput: ports.coordination?.hasClaimedInput,
     stopTurn: ports.coordination?.stopTurn,
     listDevices: ports.coordination?.listDevices ?? (async () => []),

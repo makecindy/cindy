@@ -16074,6 +16074,8 @@
       "shadowHint": "这里保留着这台电脑的只读对话记录。请在主电脑上查看后续消息。",
       "localRestorePendingTitle": "这个伙伴的本机恢复尚未完成",
       "localRestorePendingHint": "这里保留着这台电脑的只读对话记录。点击右侧按钮继续在这台电脑恢复。",
+      "localQueuedInput": "这台电脑的对话里还有没发出的消息。请先在那里取消发送，再在这台电脑继续。",
+      "openLocalChat": "打开这台电脑的对话",
       "openOnHome": "打开「{{device}}」上的伙伴",
       "runsOn": "在「{{device}}」上运行",
       "runsHere": "在这台电脑上运行",

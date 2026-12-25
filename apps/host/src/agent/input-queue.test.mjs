@@ -12,6 +12,7 @@ import { test, after } from 'node:test';
 import { createInterface } from 'node:readline';
 import assert from 'node:assert/strict';
 import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
+import { ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX } from '@cindy/maker-shared/interaction';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT, INTERRUPTED_TOOL_RESULT_GUIDANCE } from '@cindy/maker-shared/synthetic-trigger';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
 import { createHostIpcBindings } from '../ipc-bindings/index.ts';
@@ -5096,6 +5097,98 @@ test('companion context rebuild refuses a running or stopped task with queued in
   h.queue.holdForDesktop('profile is held');
   await assert.rejects(h.queue.rebuildCompanionContext('companion-idle', () => {}), { code: 'PRECONDITION_FAILED' });
   assert.deepEqual(rebuilt, [['companion-idle', null]]);
+});
+
+test('a companion copy that moved away reports its unsent messages and withdraws one without sending the next', { timeout: 10_000 }, async t => {
+  let home = true;
+  const h = createHarness({ mayStartCompanionDispatch: () => home });
+  t.after(() => h.queue.dispose());
+  const id = 'companion-moved-away';
+  assert.equal(await h.queue.hasQueuedCompanionInput(id), false);
+  await enqueue(h, id, { clientId: 'running', text: 'work' });
+  assert.equal(await h.queue.hasQueuedCompanionInput(id), false);
+  for (const clientId of ['first', 'second']) await h.queue.enqueue(id, { clientId, text: clientId });
+  home = false;
+  await h.queue.stop(id);
+  assert.equal(await h.queue.hasQueuedCompanionInput(id), true);
+  const sent = [...h.maker.getSession(id)?.sent ?? []];
+  await h.queue.remove(id, 'first');
+  assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['second']);
+  assert.deepEqual(h.maker.getSession(id)?.sent ?? sent, sent);
+  await h.queue.remove(id, 'second');
+  assert.equal(await h.queue.hasQueuedCompanionInput(id), false);
+  assert.deepEqual(h.maker.getSession(id)?.sent ?? sent, sent);
+});
+
+for (const durableDelivery of [false, true]) {
+  test(`withdrawing a message on a read-only companion copy never sends the next one when it comes home (durable: ${durableDelivery})`, { timeout: 10_000 }, async t => {
+    let home = false;
+    const h = createHarness({ mayStartCompanionDispatch: () => home, isReadOnlyCompanionCopy: () => !home,
+      readSession: async id => ({ id, status: 'active', source: 'bot', botId: 'mia', companionEligible: true, companionReady: home,
+        agentKind: 'claude-code', model: 'stored-model', workingDir: '/tmp', providerId: 'xd', permissionMode: 'ask' }) });
+    t.after(() => h.queue.dispose());
+    const id = `companion-withdraw-${durableDelivery}`;
+    await unitDatabase.exec("INSERT INTO sessions(id,source,status,created_at,updated_at) VALUES (?,'bot','active',1,1)", [id]);
+    for (const clientId of ['first', 'second']) await h.queue.enqueue(id, { clientId, text: clientId });
+    assert.equal(h.queue.projection(id).queuePaused, false);
+    await h.queue.remove(id, 'first', durableDelivery ? { durableDelivery } : undefined);
+    home = true;
+    h.queue.wakeSession(id, 'companion-authority-refreshed');
+    await new Promise(resolve => setImmediate(resolve));
+    await h.queue.hasQueuedCompanionInput(id);
+    assert.deepEqual(h.maker.getSession(id)?.sent ?? [], []);
+    assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['second']);
+    assert.equal(h.queue.projection(id).queuePaused, true);
+  });
+}
+
+test('taking over keeps hidden messages, sends each once in order, and an ordinary rebuild still waits for them', { timeout: 10_000 }, async t => {
+  let home = false;
+  let rebuilds = 0;
+  const h = createHarness({ mayStartCompanionDispatch: () => home, isReadOnlyCompanionCopy: () => !home,
+    createContextRecoveryRollover: () => ({
+      claim: () => 'idle', tryRecover: async () => false, prepareUnhealthySession: async () => false, cancelRecovery() {},
+      async prepareNativeSessionRecovery() { rebuilds += 1; },
+    }) });
+  t.after(() => h.queue.dispose());
+  const id = 'companion-hidden-takeover';
+  const answered = `${ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX}request-1`;
+  await h.queue.enqueue(id, { clientId: 'remote-exec-bg:job', text: 'Background command exited.' });
+  await h.queue.enqueue(id, { clientId: answered, text: 'Use the blue one.' });
+  await h.queue.enqueue(id, { clientId: 'mine', text: 'my question' });
+  assert.equal(await h.queue.rebuildCompanionContext(id, () => {}, { takingOver: true }), 'busy');
+  await h.queue.remove(id, 'mine');
+  assert.equal(await h.queue.rebuildCompanionContext(id, () => {}), 'busy');
+  assert.equal(rebuilds, 0);
+  assert.equal(await h.queue.rebuildCompanionContext(id, () => {}, { takingOver: true }), 'rebuilt');
+  assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['remote-exec-bg:job', answered]);
+  assert.deepEqual(h.maker.getSession(id)?.sent ?? [], []);
+  home = true;
+  await h.queue.enqueue(id, { clientId: 'typed', text: 'after taking over' }, undefined, {}, undefined, () => {});
+  const sent = () => h.maker.getSession(id)?.sent ?? [];
+  for (const count of [1, 2, 3]) {
+    await waitFor(() => sent().length === count);
+    h.maker.getSession(id).emit({ type: 'done', data: {} });
+    await waitFor(() => sent().length > count || !h.queue.projection(id).turnInProgress);
+  }
+  assert.deepEqual(sent(), ['Background command exited.', 'Use the blue one.', 'after taking over']);
+  assert.deepEqual(h.queue.projection(id).pendingQueue, []);
+});
+
+test('a companion copy reports only the unsent messages its chat shows', { timeout: 10_000 }, async t => {
+  let home = true;
+  const h = createHarness({ mayStartCompanionDispatch: () => home });
+  t.after(() => h.queue.dispose());
+  const id = 'companion-hidden-queue';
+  await enqueue(h, id, { clientId: 'running', text: 'work' });
+  await h.queue.enqueue(id, { clientId: 'remote-exec-bg:job', text: 'Background command exited.' });
+  assert.equal(h.queue.projection(id).pendingQueue.length, 1);
+  assert.equal(await h.queue.hasQueuedCompanionInput(id), false);
+  await h.queue.enqueue(id, { clientId: 'mine', text: 'my question' });
+  assert.equal(await h.queue.hasQueuedCompanionInput(id), true);
+  home = false;
+  await h.queue.remove(id, 'mine');
+  assert.equal(await h.queue.hasQueuedCompanionInput(id), false);
 });
 
 test('companion context rebuild refuses a task while its context recovery rebuilds and replays, and leaves the recovery to finish on its own', { timeout: 30_000 }, async t => {

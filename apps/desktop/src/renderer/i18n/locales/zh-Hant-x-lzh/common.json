@@ -16074,6 +16074,8 @@
       "shadowHint": "此機舊談，僅可觀覽。後續消息，請至主機查看。",
       "localRestorePendingTitle": "此同伴本機復原未竟",
       "localRestorePendingHint": "此機舊談，僅可觀覽。可點右側之鈕，續於此機復原。",
+      "localQueuedInput": "此機之談尚有未遣之訊。請先於彼處罷遣，再於此機續之。",
+      "openLocalChat": "啟此機之談",
       "openOnHome": "啟「{{device}}」上之同伴",
       "runsOn": "行於「{{device}}」",
       "runsHere": "行於此機",

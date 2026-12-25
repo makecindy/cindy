@@ -81,7 +81,8 @@ export interface CompanionMaterializeHost {
     attachments?: CompanionHistoryAttachment[];
     expectedClearBoundaryMs?: number | null;
   }, fence: CompanionWriteFence) => Promise<void>;
-  rebuildContext: (sessionId: string, fence: CompanionWriteFence) => Promise<'rebuilt' | 'busy'>;
+  rebuildContext: (sessionId: string, fence: CompanionWriteFence, options?: { takingOver?: boolean }) => Promise<'rebuilt' | 'busy'>;
+  hasQueuedInput?: (sessionId: string) => Promise<boolean>;
   latestRows: (sessionId: string, limit: number, options?: { excludeClientIdPrefix?: string }) => Promise<CompanionMirrorRow[]>;
 }
 
@@ -455,7 +456,8 @@ export async function materializeCompanion(input: {
       delete entry.localPrunedBefore;
     }
   });
-  const rebuild = needsRebuild ? await rebuildPending({ state, host, botId, actorId: actor.id, sessionId, fence }) : 'skipped';
+  const rebuild = needsRebuild ? await rebuildPending({ state, host, botId, actorId: actor.id, sessionId, fence, takingOver: true }) : 'skipped';
+  if (await host.hasQueuedInput?.(sessionId)) throw new Error('LOCAL_QUEUED_INPUT');
   if (rebuild === 'busy') throw new Error('CONTEXT_REBUILD_PENDING');
   fence.assertCurrent();
   state.update(botId, actor.id, entry => {
@@ -678,10 +680,11 @@ export async function rebuildPending(input: {
   actorId: string;
   sessionId: string;
   fence?: CompanionWriteFence;
+  takingOver?: boolean;
 }): Promise<'rebuilt' | 'busy'> {
   const fence = input.fence ?? noFence;
   fence.assertCurrent();
-  const outcome = await input.host.rebuildContext(input.sessionId, fence);
+  const outcome = await input.host.rebuildContext(input.sessionId, fence, { takingOver: input.takingOver });
   fence.assertCurrent();
   if (outcome === 'rebuilt') input.state.update(input.botId, input.actorId, entry => { delete entry.pendingRebuild; });
   return outcome;

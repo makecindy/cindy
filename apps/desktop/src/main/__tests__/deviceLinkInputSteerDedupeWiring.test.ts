@@ -50,3 +50,23 @@ describe('device-link INPUT_STEER dedupe wiring', () => {
     );
   });
 });
+
+it('wires the cancel entry and the takeover rebuild of a companion that moved', () => {
+  const body = (from: string, to: string) => registerSource.slice(registerSource.indexOf(from), registerSource.indexOf(to, registerSource.indexOf(from)));
+  const entry = body('    MAKER_INVOKE.INPUT_REMOVE,', '\n  );');
+  const steps = [
+    'const owner = getCurrentDbClientSnapshot();\n      const [companionLink] = await',
+    'await assertRemoteInputControlBoundary(sid, remote, opts);\n      const cid',
+    'await inputCoordinator.ensureQueueRestored(sid);\n        await agentSwitchPending',
+    "if (!owner || owner !== getCurrentDbClientSnapshot()) {\n        throwIpcError('PRECONDITION_FAILED', 'Account changed while canceling queued input');",
+    'inputCoordinator.remove(sid, cid, { holdRest: isShadowedCompanionSession(companionLink, isCompanionShadowed) });',
+  ].map(step => entry.indexOf(step));
+  expect(steps).not.toContain(-1);
+  expect(steps).toEqual([...steps].sort((a, b) => a - b));
+  expect(entry.slice(steps[3], steps[4])).not.toContain('await');
+  const rebuild = body('      rebuildContext: (', '      isTurnActive:');
+  expect(rebuild).toContain('rebuildCompanionContext(sessionId, options?.takingOver, {');
+  expect(rebuild).toMatch(/restart: \(keepWakeups\) => .*restartBotCanonicalRuntime\(sessionId, .*, keepWakeups\);/);
+  expect(body('  async function restartBotCanonicalRuntime(', '  configureBotImLaneRuntime('))
+    .toContain('stop(id, { keepQueue: true, pauseQueue: true, resumeOnUserInput: true, keepWakeups });');
+});

@@ -23,7 +23,7 @@ import { BotSessionContentHeaderRegistration, type BotChatIdentity } from './Bot
 import { ensureBotProfilesLoaded } from './botStore';
 import { isCompanionOutcomeUnknown, companionCloudApi, refreshCompanionCloud, useCompanionCloud } from './companionCloudStore';
 import { localCompanionNeedsRecovery } from './companionCloudPresentation';
-import { CompanionShadowBanner } from './CompanionShadowBanner';
+import { CompanionShadowBanner, OpenLocalCompanionChat } from './CompanionShadowBanner';
 import { CompanionProfileRepairDialog } from './CompanionProfileRepairDialog';
 import { BotConfigSyncDialog } from './BotConfigSyncDialog';
 import { useRemoteControlConsent } from './useRemoteControlConsent';
@@ -187,6 +187,7 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
         : result.code === 'LOCAL_CINDY_CONFLICT' ? 'bots.cloud.localCindyConflict'
         : result.code === 'PROFILE_SNAPSHOT_MISSING' ? 'bots.cloud.missingProfileFailed'
         : result.code === 'MODEL_UNAVAILABLE' ? 'bots.cloud.modelSetupHint'
+        : result.code === 'LOCAL_QUEUED_INPUT' ? 'bots.cloud.localQueuedInput'
         : result.code === 'REMOTE_RESULT_UNKNOWN' ? 'bots.cloud.operationResultUnknown'
         : 'bots.cloud.takeOverFailed' });
     } catch (error) {
@@ -197,6 +198,7 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
 
   const sourceFailure = state.kind === 'profile' ? state.failure : profileFailure;
   const needsModelSetup = state.kind === 'error' && state.key === 'bots.cloud.modelSetupHint';
+  const queuedInput = state.kind === 'error' && state.key === 'bots.cloud.localQueuedInput';
   return (
     <main className="flex h-full min-h-0 flex-col bg-[var(--surface)]" data-testid="cloud-companion-offline">
       <BotSessionContentHeaderRegistration bot={identity} />
@@ -245,7 +247,7 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
         role="status"
         className="mx-4 mt-3 flex flex-wrap items-center gap-3 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] px-4 py-3"
       >
-        <div className={`flex min-w-0 flex-1 items-center gap-3${conflict.action ? ' basis-full' : ''}`}>
+        <div className={`flex min-w-0 flex-1 items-center gap-3${conflict.action || queuedInput ? ' basis-full' : ''}`}>
           <BotAvatar bot={identity} size="sm" />
           <div className="min-w-0 flex-1">
             <p className="text-14 font-medium text-[var(--text-primary)]">
@@ -267,6 +269,7 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
             {t('bots.model.openSettings')}
           </Button>
         ) : null}
+        {queuedInput ? <OpenLocalCompanionChat botId={botId} /> : null}
         {typeof companionCloudApi()?.deleteCompanion === 'function' ? (
           <Button
             variant="secondary"
@@ -303,7 +306,7 @@ function CloudCompanionOfflineContent({ botId, deviceId, name, avatar, avatarCol
           </Button>
         ) : null}
         <Button
-          variant={needsModelSetup || (controlOff && consent.available) ? 'secondary' : 'primary'}
+          variant={needsModelSetup || queuedInput || (controlOff && consent.available) ? 'secondary' : 'primary'}
           size="md"
           type="button"
           loading={state.kind === 'running'}

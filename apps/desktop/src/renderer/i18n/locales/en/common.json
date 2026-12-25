@@ -16148,6 +16148,8 @@
       "shadowHint": "This computer keeps a read-only copy of its conversation. Open the main computer to see later messages.",
       "localRestorePendingTitle": "This buddy hasn’t finished restoring on this computer",
       "localRestorePendingHint": "This computer keeps a read-only copy of its conversation. Retry restoring here to resume.",
+      "localQueuedInput": "The chat on this computer still has unsent messages. Cancel them there, then continue on this computer.",
+      "openLocalChat": "Open Chat on This Computer",
       "openOnHome": "Open on “{{device}}”",
       "runsOn": "Runs on “{{device}}”",
       "runsHere": "Runs on this computer",

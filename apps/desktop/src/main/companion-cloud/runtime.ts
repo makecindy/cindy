@@ -88,6 +88,7 @@ export interface CompanionCloudHost {
   };
   stopBotTurns?: (botId: string) => Promise<void>;
   isBotBusy?: (botId: string) => Promise<boolean>;
+  hasQueuedInput?: (botId: string) => Promise<boolean>;
   installationId?: () => string;
   shadows?: { read: () => string[]; write: (ids: string[]) => void };
   readCloudSync?: () => Promise<Map<string, CompanionCloudSyncSetting>>;
@@ -211,7 +212,7 @@ export async function writeCompanionDeletionMarker(
   });
 }
 
-type TakeOverFailureStage = 'actor-lookup' | 'profile-check' | 'home-cas' | 'local-demotion' | 'install-claim' | 'local-restore';
+type TakeOverFailureStage = 'actor-lookup' | 'profile-check' | 'queue-check' | 'home-cas' | 'local-demotion' | 'install-claim' | 'local-restore';
 
 let active: CompanionCloudRuntime | null = null;
 export function activeCompanionCloud(): CompanionCloudRuntime | null { return active; }
@@ -245,7 +246,7 @@ function actionFailure(error: unknown, fallback: 'FAILED' | 'OFFLINE' = 'FAILED'
   if (error instanceof CompanionProfileRepairError) return { ok: false, code: 'FAILED', profileRepairError: error.reason };
   if (error instanceof BotProfileSourceTooLong) return { ok: false, code: 'FAILED', profileFailure: error.failure };
   if (error instanceof CompanionIdentityConflict) return { ok: false, code: 'LOCAL_CINDY_CONFLICT' };
-  if (error instanceof Error && error.message === 'PROFILE_SNAPSHOT_MISSING') return { ok: false, code: 'PROFILE_SNAPSHOT_MISSING' };
+  if (error instanceof Error && (error.message === 'PROFILE_SNAPSHOT_MISSING' || error.message === 'LOCAL_QUEUED_INPUT')) return { ok: false, code: error.message };
   if (isCompanionModelUnavailableError(error)) return { ok: false, code: 'MODEL_UNAVAILABLE' };
   const conflict = chatRejection(error, 409, 'HOME_DEVICE_CONFLICT');
   if (conflict) return { ok: false, code: 'HOME_CONFLICT', homeDeviceId: typeof conflict.homeDeviceId === 'string' ? conflict.homeDeviceId : null };
@@ -649,6 +650,7 @@ export function startCompanionCloud(input: {
   const profileFailures = new Map<string, { actorId: string; failure: BotProfileSourceFailure }>();
   const repairDrafts = new Map<string, { token: string; actorId: string; home: string | null; version: string }>();
   const repairing = new Set<string>();
+  const takeOvers = new Map<string, Promise<CompanionCloudActionResult>>();
   function recordProfileFailure(actor: CompanionRuntimeActor, actorId: string, error: unknown): boolean {
     if (!(error instanceof BotProfileSourceTooLong)) return false;
     if (!live() || actorOf(actor.externalId)?.id !== actorId || actor.homeDeviceId !== input.selfDeviceId || !state.isDemoted(actor.externalId)) return true;
@@ -1865,6 +1867,13 @@ export function startCompanionCloud(input: {
         recordProfileFailure(actor, actorId, error);
         return homeActionFailure('takeOver', botId, error, { stage: 'profile-check' });
       }
+      try {
+        if (await input.host.hasQueuedInput?.(botId)) return { ok: false, code: 'LOCAL_QUEUED_INPUT' };
+        fence.assertCurrent();
+        assertRepairHome();
+      } catch (error) {
+        return homeActionFailure('takeOver', botId, error, { stage: 'queue-check' });
+      }
       uploader.invalidate(botId);
       try {
         await input.api(`/actors/${actor.id}`, 'PATCH', { homeDeviceId: self,
@@ -2447,6 +2456,14 @@ export function startCompanionCloud(input: {
       uploads.dispose(); mirrors.dispose(); roomClears.dispose(); hotWindowPruner?.dispose(); unsubscribe?.();
       if (active === runtime) active = null;
     },
+  };
+  const takeOver = runtime.takeOver;
+  runtime.takeOver = (botId, options) => {
+    const running = takeOvers.get(botId);
+    if (running) return options || repairing.has(botId) ? Promise.resolve({ ok: false, code: 'BUSY' }) : running;
+    const run = takeOver(botId, options).finally(() => { takeOvers.delete(botId); });
+    takeOvers.set(botId, run);
+    return run;
   };
   active = runtime;
   if (input.initialKick !== false) {

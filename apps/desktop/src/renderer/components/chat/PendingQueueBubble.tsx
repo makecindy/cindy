@@ -37,6 +37,7 @@ export interface PendingQueueBubbleProps {
   onHold?(clientId: string): void;
   onReleaseHold?(clientId: string): void;
   readOnly?: boolean;
+  allowRemoveWhenReadOnly?: boolean;
   retainedUnsent?: boolean;
   hideRetryDelivery?: boolean;
   localSend?: boolean;
@@ -117,6 +118,7 @@ export function PendingQueueBubble({
   onHold,
   onReleaseHold,
   readOnly,
+  allowRemoveWhenReadOnly,
   retainedUnsent,
   hideRetryDelivery,
   localSend,
@@ -155,6 +157,7 @@ export function PendingQueueBubble({
     queueLength: count,
     busy: Boolean(sending),
     readOnlyReason: readOnly ? t('newChat.pendingQueue.regionAria') : null,
+    allowRemoveWhenReadOnly,
     projection: {
       steeringQueueClientIds: steeringClientIds,
       queueEditLocks: editLocks,

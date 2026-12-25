@@ -215,6 +215,76 @@ describe('private report recovery', () => {
 });
 
 describe('take over', () => {
+  it('stops before changing the main computer while the local chat holds an unsent message', async () => {
+    const t = setup({ home: 'laptop' });
+    t.host.hasQueuedInput = vi.fn(async () => true);
+    expect(await t.runtime.takeOver('bot_mia')).toEqual({ ok: false, code: 'LOCAL_QUEUED_INPUT' });
+    expect(t.host.hasQueuedInput).toHaveBeenCalledWith('bot_mia');
+    expect(t.calls.filter(call => call.method === 'PATCH')).toEqual([]);
+    expect(t.actors[0]!.homeDeviceId).toBe('laptop');
+    expect(t.local.host.rebuildContext).not.toHaveBeenCalled();
+    expect(companionFailureCode('LOCAL_QUEUED_INPUT')).toBe('LOCAL_QUEUED_INPUT');
+  });
+
+  it('names the unsent message on a copy that is already stuck, then restores once it is withdrawn', async () => {
+    const t = setup({ home: 'laptop' });
+    let queued = true;
+    t.state.update('bot_mia', 'actor-1', entry => { entry.pendingRebuild = true; });
+    vi.mocked(t.local.host.rebuildContext).mockImplementation(async () => queued ? 'busy' : 'rebuilt');
+    expect(await t.runtime.takeOver('bot_mia')).toEqual({ ok: false, code: 'FAILED' });
+    expect(t.actors[0]!.homeDeviceId).toBe('desk');
+    expect(t.state.isDemoted('bot_mia')).toBe(true);
+    t.host.hasQueuedInput = async () => queued;
+    expect(await t.runtime.takeOver('bot_mia')).toEqual({ ok: false, code: 'LOCAL_QUEUED_INPUT' });
+    expect(t.state.isDemoted('bot_mia')).toBe(true);
+    queued = false;
+    expect(await t.runtime.takeOver('bot_mia')).toEqual({ ok: true });
+    expect(t.state.isDemoted('bot_mia')).toBe(false);
+  });
+
+  it('stays read-only when a message arrives while the main computer is changing, then recovers once it is withdrawn', async () => {
+    const t = setup({ home: 'laptop' });
+    let queued = false;
+    t.host.hasQueuedInput = async () => queued;
+    t.local.host.hasQueuedInput = async () => queued;
+    vi.mocked(t.local.host.ensureCanonicalSession).mockImplementationOnce(async () => { queued = true; return 'session-1'; });
+    expect(await t.runtime.takeOver('bot_mia')).toEqual({ ok: false, code: 'LOCAL_QUEUED_INPUT' });
+    expect(t.actors[0]!.homeDeviceId).toBe('desk');
+    expect(t.state.isDemoted('bot_mia')).toBe(true);
+    queued = false;
+    expect(await t.runtime.takeOver('bot_mia')).toEqual({ ok: true });
+    expect(t.state.isDemoted('bot_mia')).toBe(false);
+  });
+
+  it('runs one take-over at a time for a companion and ignores hidden messages only while taking over', async () => {
+    const t = setup({ home: 'laptop' });
+    t.state.update('bot_mia', 'actor-1', entry => { entry.pendingRebuild = true; });
+    vi.mocked(t.local.host.rebuildContext).mockRejectedValueOnce(new Error('REBUILD_FAILED'));
+    const both = [t.runtime.takeOver('bot_mia'), t.runtime.takeOver('bot_mia')];
+    expect(await t.runtime.takeOver('bot_mia', { allowMissingProfile: true })).toEqual({ ok: false, code: 'BUSY' });
+    expect(await Promise.all(both)).toEqual([{ ok: false, code: 'FAILED' }, { ok: false, code: 'FAILED' }]);
+    expect(t.calls.filter(call => call.method === 'PATCH' && (call.data as { expectedHomeDeviceId?: string }).expectedHomeDeviceId === 'laptop')).toHaveLength(1);
+    expect(await t.runtime.takeOver('bot_mia')).toEqual({ ok: true });
+    expect(vi.mocked(t.local.host.rebuildContext).mock.calls.map(call => call[2]?.takingOver)).toEqual([true, true]);
+    t.state.update('bot_mia', 'actor-1', entry => { entry.pendingRebuild = true; });
+    await t.runtime.syncNow();
+    expect(t.local.host.rebuildContext).toHaveBeenCalledTimes(3);
+    expect(vi.mocked(t.local.host.rebuildContext).mock.calls[2]![2]?.takingOver).toBeFalsy();
+  });
+
+  it('takes over as before when nothing is queued, and changes nothing when the queue cannot be read', async () => {
+    const idle = setup({ home: 'laptop' });
+    idle.host.hasQueuedInput = async () => false;
+    expect(await idle.runtime.takeOver('bot_mia')).toEqual({ ok: true });
+    expect(idle.calls.filter(call => call.method === 'PATCH').map(call => call.data))
+      .toContainEqual({ homeDeviceId: 'desk', expectedHomeDeviceId: 'laptop' });
+    idle.runtime.dispose();
+    const unreadable = setup({ home: 'laptop' });
+    unreadable.host.hasQueuedInput = async () => { throw new Error('snapshot unreadable'); };
+    expect(await unreadable.runtime.takeOver('bot_mia')).toEqual({ ok: false, code: 'FAILED' });
+    expect(unreadable.calls.filter(call => call.method === 'PATCH')).toEqual([]);
+  });
+
   it.each(['active', 'paused'] as const)('repairs only the rejected fields on the %s current home, preserving unsynced local edits', async status => {
     const original = { ...MIA, soul: 'x'.repeat(12001) };
     const t = setup({ home: 'desk', handler: route => route === '/preferences'

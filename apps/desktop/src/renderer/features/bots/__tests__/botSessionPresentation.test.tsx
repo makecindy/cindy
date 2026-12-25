@@ -43,11 +43,11 @@ vi.mock('react-i18next', async importOriginal => ({
 vi.mock('../useBotIslandVisibleSession', () => ({ useBotIslandVisibleSession: () => {} }));
 vi.mock('../BotDmThreadHost', () => ({ BotDmThreadHost: ({ children }: { children: import('react').ReactNode }) => <>{children}</> }));
 vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
-  CCAgentSessionView: ({ botIdentity, botInvitationStage, readOnly, botMentions, shortcutFocusKey }: { shortcutFocusKey?: string; botIdentity?: BotChatBinding; botInvitationStage?: string; readOnly?: boolean; botMentions?: Array<{ id: string }> }) => {
+  CCAgentSessionView: ({ botIdentity, botInvitationStage, readOnly, allowQueueRemoveWhenReadOnly, botMentions, shortcutFocusKey }: { allowQueueRemoveWhenReadOnly?: boolean; shortcutFocusKey?: string; botIdentity?: BotChatBinding; botInvitationStage?: string; readOnly?: boolean; botMentions?: Array<{ id: string }> }) => {
     const sessions = useRemoteProjectSessions();
     const identity = resolveBotChatIdentity(botIdentity, h.params.sessionId);
     if (h.params.deviceId && !sessions.some(row => row.id === h.params.sessionId)) return <div>metadata-loading</div>;
-    return <div data-shortcut-focus={shortcutFocusKey} data-name={identity?.name} data-avatar={identity?.avatar} data-device-id={identity?.deviceId} data-read-only={readOnly} data-invitation-stage={botInvitationStage ?? ''} data-mentions={(botMentions ?? []).map(item => item.id).join(',')}>{identity ? `companion:${identity.id}` : 'task controls'}</div>;
+    return <div data-shortcut-focus={shortcutFocusKey} data-name={identity?.name} data-avatar={identity?.avatar} data-device-id={identity?.deviceId} data-read-only={readOnly} data-queue-remove={allowQueueRemoveWhenReadOnly} data-invitation-stage={botInvitationStage ?? ''} data-mentions={(botMentions ?? []).map(item => item.id).join(',')}>{identity ? `companion:${identity.id}` : 'task controls'}</div>;
   },
 }));
 import { BotSessionView } from '../BotSessionView';
@@ -90,6 +90,26 @@ it('keeps a cached companion read-only while the layout waits for verification',
   await act(async () => { finish(profile); });
   expect(setCompanionVerificationPending).toHaveBeenLastCalledWith(false);
   expect(screen.getByText('companion:bot').getAttribute('data-read-only')).toBeNull();
+});
+
+it('lets only a verified copy of a companion that moved away cancel its unsent messages', async () => {
+  const profile = { id: 'bot', name: 'Melody', avatar: '', avatarColor: '', status: 'active',
+    sessions: [{ id: 'chat', kind: 'chat', status: 'active', role: 'canonical' }] };
+  h.profiles = [profile];
+  h.cloud = { enabled: true, selfDeviceId: 'desk', humanActorId: 'human', demotedBotIds: ['bot'], actors: [] };
+  let finish!: (value: unknown) => void;
+  h.get.mockReturnValue(new Promise(done => { finish = done; }));
+  const view = render(<BotSessionView />);
+  expect(screen.getByText('companion:bot').getAttribute('data-queue-remove')).toBe('false');
+  await act(async () => { finish(profile); });
+  expect(screen.getByText('companion:bot').getAttribute('data-read-only')).toBe('true');
+  expect(screen.getByText('companion:bot').getAttribute('data-queue-remove')).toBe('true');
+  expect(h.redirect).not.toHaveBeenCalled();
+  view.unmount();
+  h.cloud = null;
+  h.get.mockResolvedValue(profile);
+  await act(async () => { render(<BotSessionView />); });
+  expect(screen.getByText('companion:bot').getAttribute('data-queue-remove')).toBeNull();
 });
 
 it('arms focus only for the last shortcut after its canonical link is verified', async () => {

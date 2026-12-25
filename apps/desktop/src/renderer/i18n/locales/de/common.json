@@ -16149,6 +16149,8 @@
       "shadowHint": "Auf diesem Computer bleibt der bisherige Chat schreibgeschützt. Neuere Nachrichten findest du auf dem Hauptcomputer.",
       "localRestorePendingTitle": "Wiederherstellung dieses Freundes auf diesem Computer steht noch aus",
       "localRestorePendingHint": "Auf diesem Computer bleibt der bisherige Chat schreibgeschützt. Starte die Wiederherstellung rechts erneut, um fortzufahren.",
+      "localQueuedInput": "Im Chat auf diesem Computer gibt es noch nicht gesendete Nachrichten. Brich dort das Senden ab und fahre dann auf diesem Computer fort.",
+      "openLocalChat": "Chat auf diesem Computer öffnen",
       "openOnHome": "Auf „{{device}}“ öffnen",
       "runsOn": "Läuft auf „{{device}}“",
       "runsHere": "Läuft auf diesem Computer",

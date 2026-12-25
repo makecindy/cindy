@@ -16127,6 +16127,8 @@
       "shadowHint": "Riwayat percakapan di komputer ini hanya bisa dibaca. Buka percakapan di komputer utama untuk melihat pesan berikutnya.",
       "localRestorePendingTitle": "Pemulihan rekan ini di komputer ini belum selesai",
       "localRestorePendingHint": "Riwayat percakapan di komputer ini hanya bisa dibaca. Coba lanjutkan pemulihan di sini untuk meneruskan.",
+      "localQueuedInput": "Percakapan di komputer ini masih punya pesan yang belum terkirim. Batalkan pengirimannya di sana, lalu lanjutkan di komputer ini.",
+      "openLocalChat": "Buka Percakapan di Komputer Ini",
       "openOnHome": "Buka Rekan di “{{device}}”",
       "runsOn": "Berjalan di “{{device}}”",
       "runsHere": "Berjalan di komputer ini",

@@ -13,6 +13,7 @@ import { botProfiles, botSessionLinks, sessions } from '../../../desktop/src/mai
 import { loadAgentInputQueueSnapshotCounts, readInputDeliveryReceipts } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
 import { getDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { isCompanionShadowed } from '../../../desktop/src/main/companion-cloud/homes.js';
 import type { CompanionLog } from '../../../desktop/src/main/companion-cloud/types.js';
 import type { createInputQueue } from './input-queue.mjs';
 import type { createEventHub } from '../events.mjs';
@@ -57,14 +58,14 @@ export function subscribeHostCompanionAuth(hub: Pick<ReturnType<typeof createEve
 export function createHostCompanionAssembly(ports: {
   facts(): AuthorityFacts;
   input: Pick<InputQueue, 'enqueueCompanion' | 'stopCompanion' | 'isTurnRunning' | 'isTurnRecovering' | 'hasPendingQueuedWork'
-    | 'rebuildCompanionContext' | 'closeRuntime' | 'withTaskInputSuspended' | 'wakeSession' | 'profileHoldGeneration' | 'isHeldForDesktop'>
+    | 'hasQueuedCompanionInput' | 'rebuildCompanionContext' | 'closeRuntime' | 'withTaskInputSuspended' | 'wakeSession' | 'profileHoldGeneration' | 'isHeldForDesktop'>
     & Partial<Pick<InputQueue, 'applyCompanionClearBoundary'>>;
   entry: ReturnType<typeof createHostCompanionEntry>;
   request<T>(scope: Scope, ...args: Parameters<RuntimePorts['request']>): Promise<T>;
   openSocket(url: URL): Promise<WebSocket>;
   token(): string | null;
   refreshToken(): Promise<unknown>;
-  local(scope: Scope, current: () => boolean): Omit<LocalPorts, 'current' | 'captureDelivery' | 'enqueue' | 'readDelivery' | 'isTurnActive'
+  local(scope: Scope, current: () => boolean): Omit<LocalPorts, 'current' | 'captureDelivery' | 'enqueue' | 'readDelivery' | 'isTurnActive' | 'hasQueuedInput'
     | 'rebuildContext' | 'applySessionClearedAt' | 'closeSession' | 'stopRetiredTask' | 'withTaskInputSuspended' | 'selfDeviceId' | 'coordination'
     | 'onChanged' | 'localChanges' | 'log'>;
   coordination: Pick<NonNullable<LocalPorts['coordination']>, 'listDevices' | 'receiveVersion' | 'homeLink' | 'uploadAvatar'>;
@@ -170,6 +171,10 @@ export function createHostCompanionAssembly(ports: {
       const botId = knownSessions.get(id);
       return !botId || bound?.runtime.canRun(botId) === true;
     },
+    isReadOnlyCopy(id: string) {
+      const botId = knownSessions.get(id);
+      return !!botId && isCompanionShadowed(botId);
+    },
     refresh(authChanged = false) {
       const scope = capture();
       if (!scope) { if (!ports.input.isHeldForDesktop()) stop(); return; }
@@ -203,10 +208,16 @@ export function createHostCompanionAssembly(ports: {
           assertCurrent();
           return busy(id) || (snapshot[id] ?? 0) > 0;
         },
-        async rebuildContext(id, fence) {
+        async hasQueuedInput(id) {
+          assertCurrent();
+          const queued = await ports.input.hasQueuedCompanionInput(id);
+          assertCurrent();
+          return queued;
+        },
+        async rebuildContext(id, fence, options) {
           fence.assertCurrent();
           if (ports.input.isTurnRunning(id)) return 'busy';
-          return ports.input.rebuildCompanionContext(id, fence.assertCurrent);
+          return ports.input.rebuildCompanionContext(id, fence.assertCurrent, options);
         },
         ...(ports.input.applyCompanionClearBoundary ? {
           async applySessionClearedAt(id, clearedAtMs, fence) {

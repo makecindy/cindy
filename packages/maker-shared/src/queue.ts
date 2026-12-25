@@ -235,6 +235,7 @@ export function buildQueueRowPresentation(input: {
   projection: QueueRowProjectionLike;
   queueLength: number;
   readOnlyReason?: string | null;
+  allowRemoveWhenReadOnly?: boolean;
 }, localizer?: PresentationLocalizer): QueueRowPresentation {
   const steering = input.projection.steeringQueueClientIds.includes(input.item.clientId);
   const editLocked = input.projection.queueEditLocks.includes(input.item.clientId);
@@ -276,7 +277,7 @@ export function buildQueueRowPresentation(input: {
     busy: input.busy === true,
     editLocked: false,
     interactionLocked,
-    readOnlyReason: input.readOnlyReason,
+    readOnlyReason: input.allowRemoveWhenReadOnly ? null : input.readOnlyReason,
     steering,
   }, localizer);
 
@@ -290,7 +291,7 @@ export function buildQueueRowPresentation(input: {
     },
     held,
     holdAction: input.projection.queueHoldPerMessage === true
-      ? { kind: held ? 'release' : 'hold', ...queueRowAction(removeDisabledReason) }
+      ? { kind: held ? 'release' : 'hold', ...queueRowAction(input.readOnlyReason || removeDisabledReason) }
       : null,
     editLocked,
     hint: queueRowHint({

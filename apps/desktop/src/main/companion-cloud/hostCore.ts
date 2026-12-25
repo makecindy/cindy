@@ -103,6 +103,7 @@ export interface CompanionCloudHostPorts {
   discardInvitationWelcome?: (sessionId: string) => Promise<boolean>;
   rebuildContext: CompanionMaterializeHost['rebuildContext'];
   isTurnActive?: (sessionId: string) => boolean | Promise<boolean>;
+  hasQueuedInput?: (sessionId: string) => Promise<boolean>;
   listDevices: () => Promise<DeviceLinkDeviceView[]>;
   probeCompanionCloud?: (deviceId: string) => Promise<boolean>;
   receiveCompanionVersion?: CompanionCloudHost['receiveCompanionVersion'];
@@ -375,6 +376,7 @@ function createMaterializer(input: CompanionCloudHostPorts): MaterializeLocal {
       fence, row.expectedClearBoundaryMs ?? null);
     },
     rebuildContext: input.rebuildContext,
+    ...(input.hasQueuedInput ? { hasQueuedInput: input.hasQueuedInput } : {}),
   };
 }
 
@@ -543,6 +545,10 @@ export function createCompanionCloudHostCore(input: CompanionCloudHostPorts): Co
       if (input.hasClaimedInput?.(botId)) return true;
       const active = input.isTurnActive;
       return !!active && (await Promise.all((await companionSessionIds(botId)).map(active))).some(Boolean);
+    } } : {}),
+    ...(input.hasQueuedInput ? { hasQueuedInput: async (botId: string) => {
+      const resolved = await resolveBotCanonicalSession(botId);
+      return resolved.status === 'resolved' && await input.hasQueuedInput!(resolved.sessionId);
     } } : {}),
     ...(input.isTurnActive && input.stopTurn ? { stopBotTurns: async (botId: string) => {
       await Promise.all((await companionSessionIds(botId)).map(async sessionId => {

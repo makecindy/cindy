@@ -360,7 +360,7 @@ import type { BuiltinApiKeyBridgeDeps } from '../secrets/builtinApiKeyBridge.js'
 import { setBotInvitationRuntimeReady } from './botInvitation.js';
 import { createQueuedDispatchReceipts } from './queuedDispatchReceipts.js';
 import { toGroupTaskFile as toTaskFile } from './groupTaskFiles.js';
-import { discardQueuedInvitationWelcomes } from './queuedInvitationWelcome.js';
+import { discardQueuedInvitationWelcomes, hasQueuedCompanionInput, isCompanionTurnActive, rebuildCompanionContext } from './queuedInvitationWelcome.js';
 import type { TurnUsageContext } from './turnUsageContext.js';
 import { retainProviderPresentationAfterAuthChange } from '../maker-host/provider-presentation-store.js';
 import { registerPluginListHandler } from './pluginListHandler.js';
@@ -18051,7 +18051,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     git: async (args, cwd) => (await gitExec(args, cwd, { timeoutMs: 10_000 })).stdout,
     trashItem: (fullPath) => shell.trashItem(fullPath),
   });
-  async function restartBotCanonicalRuntime(sessionId: string, assertOwnerCurrent: () => void): Promise<void> {
+  async function restartBotCanonicalRuntime(sessionId: string, assertOwnerCurrent: () => void, keepWakeups = false): Promise<void> {
     const recovery = contextOverflowRolloverHolder;
     if (!recovery) throwIpcError('PRECONDITION_FAILED', 'Bot recovery is not ready');
     await restartBotRuntime(sessionId, assertOwnerCurrent, {
@@ -18060,7 +18060,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         flushOrphanToolResults(id, null);
         resetAutomaticRecoveryForExplicitStop(id);
         recovery.cancelRecovery(id);
-        agentInputCoordinatorHolder?.stop(id, { keepQueue: true, pauseQueue: true, resumeOnUserInput: true });
+        agentInputCoordinatorHolder?.stop(id, { keepQueue: true, pauseQueue: true, resumeOnUserInput: true, keepWakeups });
       },
       withSessionLock: withSessionRestartLock,
       rebuild: async (id, assertCurrent, signal) => {
@@ -18088,8 +18088,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       });
     },
   });
-  const companionTurnActive = (sessionId: string) => !!maker.getSession(sessionId)?.isTurnRunning?.()
-    || inputCoordinator.getQueueControlSnapshot(sessionId).pendingQueue.length > 0;
   desktopAccountPreferenceChanges.subscribe(notifyRelayAccountPreferenceChanged);
   desktopAccountPreferenceChanges.subscribe((key) => desktopProviderSync.notifyPreferenceChanged(key));
   startDesktopProviderUse();
@@ -18414,15 +18412,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         inputCoordinator.observeClearBoundary(sessionId, clearedAtMs);
       },
       discardInvitationWelcome: async (sessionId) => (await discardQueuedInvitationWelcomes(inputCoordinator, sessionId)) !== null,
-      rebuildContext: async (sessionId) => {
-        if (companionTurnActive(sessionId)) return 'busy';
-        const scope = captureDataOwnerBroadcastScope();
-        await restartBotCanonicalRuntime(sessionId, () => {
-          if (!isDataOwnerBroadcastScopeCurrent(scope)) throw new Error('OWNER_CHANGED');
-        });
-        return 'rebuilt';
-      },
-      isTurnActive: companionTurnActive,
+      rebuildContext: (sessionId, _fence, options) => rebuildCompanionContext(sessionId, options?.takingOver, {
+        isRunning: () => !!maker.getSession(sessionId)?.isTurnRunning?.(), queue: inputCoordinator,
+        restart: (keepWakeups) => { const scope = captureDataOwnerBroadcastScope(); return restartBotCanonicalRuntime(sessionId, () => { if (!isDataOwnerBroadcastScopeCurrent(scope)) throw new Error('OWNER_CHANGED'); }, keepWakeups); },
+      }),
+      isTurnActive: (sessionId) => isCompanionTurnActive(!!maker.getSession(sessionId)?.isTurnRunning?.(), inputCoordinator, sessionId),
+      hasQueuedInput: (sessionId) => hasQueuedCompanionInput(inputCoordinator, sessionId),
       stopTurn: stopSessionTurnExplicitly,
       listDevices: listCompanionDevices,
       probeCompanionCloud: async (deviceId) => (await companionCloudPeerVersion(deviceId, true)) >= COMPANION_CLOUD_RECEIVE_VERSION,
@@ -28507,15 +28502,18 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return inputCoordinator.mutateUnsentInput(sid, mutation);
       }
       const owner = getCurrentDbClientSnapshot();
+      const [companionLink] = await getDbClient().drizzle
+        .select({ role: botSessionLinks.role, botId: botSessionLinks.botId })
+        .from(botSessionLinks).where(eq(botSessionLinks.sessionId, sid)).limit(1);
       await assertRemoteInputControlBoundary(sid, remote, opts);
       const cid = requireClientId(clientId);
       const durable = !!opts && typeof opts === 'object' && (opts as { durableDelivery?: unknown }).durableDelivery === true;
       if (!remote) {
         await inputCoordinator.ensureQueueRestored(sid);
         await agentSwitchPending.restore?.(sid);
-        if (!owner || owner !== getCurrentDbClientSnapshot()) {
-          throwIpcError('PRECONDITION_FAILED', 'Account changed while canceling queued input');
-        }
+      }
+      if (!owner || owner !== getCurrentDbClientSnapshot()) {
+        throwIpcError('PRECONDITION_FAILED', 'Account changed while canceling queued input');
       }
       const before = inputCoordinator.getProjection(sid);
       if (durable && (before.steeringQueueClientIds.includes(cid)
@@ -28527,7 +28525,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         ? prepareFailedLocalModelChoiceWithdrawal(agentSwitchPending, sid, cid, before)
         : undefined;
       const cancellation = durable ? saveCancelledInputDelivery(sid, cid) : undefined;
-      const result = inputCoordinator.remove(sid, cid);
+      const result = inputCoordinator.remove(sid, cid, { holdRest: isShadowedCompanionSession(companionLink, isCompanionShadowed) });
       const inputDeliveryCancelled = await cancellation;
       await awaitAgentInputQueueSnapshotPersistence(sid);
       if (!inputCoordinator.hasPendingQueuedWork(sid)) {
