@@ -494,3 +494,21 @@ it('skips uncontrollable same-account hosts without RPC, uses sessionSource fast
     vi.useRealTimers();
   }
 });
+
+
+it('stops polling owned shared tasks while the sharing vault is unreadable', async () => {
+  vi.useFakeTimers();
+  try {
+    state.sessions = [];
+    state.account.mockRejectedValue(new Error("Error invoking remote method 'shared-task:account': Error: AGENT_NET_SHARING_VAULT_UNREADABLE"));
+    render(<SharedTasksSection onSelect={vi.fn()} />);
+    await act(async () => { await Promise.resolve(); });
+    const ownedCalls = () => state.account.mock.calls.filter(([command]) => command.action === 'owned').length;
+    expect(ownedCalls()).toBe(1);
+    await act(async () => { window.dispatchEvent(new Event('cindy:shared-task-owned-changed')); await Promise.resolve(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(4 * 60_000); });
+    expect(ownedCalls()).toBe(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});

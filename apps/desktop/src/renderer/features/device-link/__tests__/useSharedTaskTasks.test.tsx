@@ -6,6 +6,7 @@ import { sharedTaskHostPeer } from '@cindy/device-link';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { applySecondaryWindowAssignment } from '@/lib/secondaryWindow';
 import { clearSharedTaskHostRemoteDisabled } from '../sharedTaskVisibility';
+import { _resetRemoteConnectionV2ForTests } from '@/features/remote-connection-v2/useRemoteConnectionV2';
 import { notifySharedTaskMembershipChanged, useSharedTaskTasks } from '../useSharedTaskTasks';
 import { acknowledgeSharedTaskCompletion, applyRemoteSessionActivity, clearRemoteSessionActivity, getRemoteSessionActivity } from '../remoteSessionActivityStore';
 
@@ -33,6 +34,7 @@ function Probe() { useSharedTaskTasks(); return null; }
 async function render() { await act(async () => root.render(createElement(Probe))); }
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  _resetRemoteConnectionV2ForTests();
   vi.useFakeTimers(); vi.resetAllMocks(); setDataOwnerGeneration('guest');
   clearRemoteSessionActivity();
   state.account.mockImplementation(async command => command.action === 'list' ? [task] : {});
@@ -48,7 +50,7 @@ beforeEach(() => {
   } } });
   root = createRoot(document.createElement('div'));
 });
-afterEach(async () => { await act(async () => root.unmount()); vi.useRealTimers(); });
+afterEach(async () => { await act(async () => root.unmount()); _resetRemoteConnectionV2ForTests(); vi.useRealTimers(); });
 
 it.each(['cindy-make', 'cindy-make-merge'])('leaves a restored %s membership before publishing its session', async source => {
   state.invoke.mockResolvedValue({ id: task.sessionId, source });
@@ -400,4 +402,47 @@ it('does not poll shared tasks from a prewarmed window until it is assigned', as
   } finally {
     window.history.replaceState(null, '', original);
   }
+});
+
+
+it('stops polling shared-task:account while the sharing vault is unreadable and retries after the cooldown', async () => {
+  state.account.mockRejectedValue(new Error("Error invoking remote method 'shared-task:account': Error: AGENT_NET_SHARING_VAULT_UNREADABLE"));
+  await render();
+  await act(async () => {});
+  const lists = () => state.account.mock.calls.filter(([command]) => command.action === 'list').length;
+  expect(lists()).toBe(1);
+  await act(async () => { notifySharedTaskMembershipChanged(); });
+  await act(async () => { state.status?.({ status: 'online' }); });
+  await act(async () => vi.advanceTimersByTimeAsync(4 * 60_000));
+  expect(lists()).toBe(1);
+  await act(async () => vi.advanceTimersByTimeAsync(60_000));
+  expect(lists()).toBe(2);
+});
+
+it('resumes shared-task polling immediately when the sharing vault unreadable state clears', async () => {
+  let emitRelay: ((state: unknown) => void) | undefined;
+  const relayState = (sharingVault: boolean) => ({
+    agentNetEnabled: true,
+    agentNetOnlyEncrypted: false,
+    ...(sharingVault ? { agentNetLocalCredentialsUnreadable: { identity: false, sharingVault: true } } : {}),
+  });
+  Object.assign(window.electronAPI, {
+    selfHostedRelay: {
+      command: vi.fn(async () => ({ state: relayState(false) })),
+      onChanged: (callback: (state: unknown) => void) => {
+        emitRelay = callback;
+        return () => { emitRelay = undefined; };
+      },
+    },
+  });
+  state.account
+    .mockRejectedValueOnce(new Error("Error invoking remote method 'shared-task:account': Error: AGENT_NET_SHARING_VAULT_UNREADABLE"))
+    .mockResolvedValue([]);
+  await render();
+  await act(async () => {});
+  const lists = () => state.account.mock.calls.filter(([command]) => command.action === 'list').length;
+  expect(lists()).toBe(1);
+  await act(async () => { emitRelay?.(relayState(true)); });
+  await act(async () => { emitRelay?.(relayState(false)); });
+  expect(lists()).toBe(2);
 });

@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import {
   isDeterministicRemoteRefusalError,
   isTransientPeerUnreachableError,
@@ -27,6 +27,8 @@ import {
   subscribeSharedTaskPeerRecovery,
 } from './sharedTaskVisibility';
 import { forgetLegacySharedTaskCompletions } from './remoteSessionActivityStore';
+import { useRemoteConnectionV2 } from '@/features/remote-connection-v2/useRemoteConnectionV2';
+import { isSharedTaskVaultUnreadableError, SHARED_TASK_VAULT_UNREADABLE_RETRY_MS } from './sharedTaskVaultRetry';
 
 const membershipChangedEvent = 'cindy:shared-task-membership-changed';
 const accessEndedEvent = 'cindy:shared-task-access-ended';
@@ -39,9 +41,18 @@ export function useSharedTaskTasks(): void {
   const { isAuthenticated, dataOwnerId, dataOwnerRecoveryEpoch } = useAuth();
   const ownerGeneration = getDataOwnerGeneration().generation;
   const waitingForAssignment = useIsSecondaryWindowWaitingForAssignment();
+  const sharingVaultUnreadable = useRemoteConnectionV2().localCredentialsUnreadable?.sharingVault === true;
+  const sharingVaultUnreadableRef = useRef(sharingVaultUnreadable);
+  sharingVaultUnreadableRef.current = sharingVaultUnreadable;
+  const vaultRetryAtRef = useRef(0);
+  const pollerRefreshRef = useRef<(() => void) | null>(null);
+  const wasSharingVaultUnreadableRef = useRef(sharingVaultUnreadable);
   useEffect(() => {
     if (!isAuthenticated || waitingForAssignment) return;
     let disposed = false;
+    vaultRetryAtRef.current = sharingVaultUnreadableRef.current
+      ? Date.now() + SHARED_TASK_VAULT_UNREADABLE_RETRY_MS
+      : 0;
     const owner = getDataOwnerGeneration();
     const currentOwner = () => !disposed && isDataOwnerGenerationCurrent(owner);
     const linked = new Map<string, string>();
@@ -50,10 +61,12 @@ export function useSharedTaskTasks(): void {
       if (!currentOwner()) return null;
       const bypassAllCooldown = bypassNextPoll;
       bypassNextPoll = false;
+      if (Date.now() < vaultRetryAtRef.current) return null;
       try {
         const result = await window.electronAPI.sharedTask.account({
           action: 'list', includePendingGuests: true, ...(fresh ? { fresh: true } : {}),
         }) as SharedTaskGuestList | SharedTaskListItem[];
+        vaultRetryAtRef.current = 0;
         if (!currentOwner()) return null;
         const sharedTasks = Array.isArray(result) ? result : result.sharedTasks;
         const current = new Set(sharedTasks.map((sharedTask) => sharedTaskHostPeer(sharedTask.sharedTaskId, sharedTask.hostDeviceId)));
@@ -109,9 +122,15 @@ export function useSharedTaskTasks(): void {
           }
         }
         return sharedTasks.length;
-      } catch { return null; }
+      } catch (error) {
+        if (isSharedTaskVaultUnreadableError(error)) {
+          vaultRetryAtRef.current = Date.now() + SHARED_TASK_VAULT_UNREADABLE_RETRY_MS;
+        }
+        return null;
+      }
     };
     const poller = startSharedTaskListPoller({ poll, isVisible: () => document.visibilityState !== 'hidden' });
+    pollerRefreshRef.current = () => poller.refresh();
     const refresh = () => poller.refresh();
     const refreshMembershipChanged = () => {
       bypassNextPoll = true;
@@ -145,6 +164,7 @@ export function useSharedTaskTasks(): void {
     const offPeerReopened = window.electronAPI.deviceLink.onPeerLinkReopened?.(handlePeerReopened);
     return () => {
       disposed = true;
+      pollerRefreshRef.current = null;
       poller.dispose();
       document.removeEventListener('visibilitychange', visibilityChanged);
       window.removeEventListener(membershipChangedEvent, refreshMembershipChanged);
@@ -162,4 +182,19 @@ export function useSharedTaskTasks(): void {
       }
     };
   }, [dataOwnerId, ownerGeneration, dataOwnerRecoveryEpoch, isAuthenticated, waitingForAssignment]);
+  useEffect(() => {
+    if (sharingVaultUnreadable) {
+      wasSharingVaultUnreadableRef.current = true;
+      vaultRetryAtRef.current = Math.max(
+        vaultRetryAtRef.current,
+        Date.now() + SHARED_TASK_VAULT_UNREADABLE_RETRY_MS,
+      );
+      return;
+    }
+    const wasUnreadable = wasSharingVaultUnreadableRef.current;
+    wasSharingVaultUnreadableRef.current = false;
+    if (!wasUnreadable) return;
+    vaultRetryAtRef.current = 0;
+    pollerRefreshRef.current?.();
+  }, [sharingVaultUnreadable]);
 }
