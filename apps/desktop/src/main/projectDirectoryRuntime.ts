@@ -149,8 +149,9 @@ export async function applyProjectDirectoriesForTurn(session: Session, start?: R
   if (startOwner !== undefined && (startOwner !== getDataOwnerLifetime() || isAppSessionBoundaryPending()))
     throwIpcError('PRECONDITION_FAILED', 'Project account changed');
   const grants = await resolveSessionDirectories(session.id, startOwner !== undefined || inheritedSessions.has(session));
+  const startRole = start ? resumeRole(start) : null;
   if (startOwner !== undefined && (!grants || grants.row.remoteHostId || grants.row.agentDeviceId
-    || (grants.row.orcaRole ?? null) !== (start ? resumeRole(start) : null)
+    || (grants.row.orcaRole === 'worker') !== (startRole === 'worker')
     || grants.row.workingDir !== session.workDir))
     throwIpcError('PRECONDITION_FAILED', 'Project session changed');
   if (!grants) return;

@@ -287,6 +287,26 @@ it('resumes a regular local Claude session twice without forking on unchanged pr
     }
     expect(inputs).toEqual(['first wake', 'second wake']);
     expect(update.mock.calls.every(([, patch]) => !patch.sdkSessionId || patch.sdkSessionId === sdkSessionId)).toBe(true);
+
+    const live = await resume();
+    await live.send('as regular');
+    await vi.waitFor(() => expect(live.isTurnRunning()).toBe(false));
+    h.row = { ...h.row, orcaRole: 'lead' };
+    await live.setVendorOptions({ orcaRole: 'lead', orcaWorkflowId: 'team-1', orcaLeadSessionId: meta.id });
+    await live.send('as lead');
+    await vi.waitFor(() => expect(live.isTurnRunning()).toBe(false));
+    h.row = { ...h.row, orcaRole: null };
+    await live.setVendorOptions({ orcaRole: null, orcaWorkflowId: null, orcaLeadSessionId: null, initialWorker: null });
+    await live.send('after team end');
+    await vi.waitFor(() => expect(live.isTurnRunning()).toBe(false));
+    expect(sdk.query).toHaveBeenCalledTimes(3);
+    for (const [{ options }] of sdk.query.mock.calls) {
+      expect(options.resume).toBe(sdkSessionId);
+      expect(options.additionalDirectories).toEqual([reference]);
+      expect(options.forkSession).toBeUndefined();
+      expect(options.sessionId).toBeUndefined();
+    }
+    expect(inputs).toEqual(['first wake', 'second wake', 'as regular', 'as lead', 'after team end']);
   } finally {
     await maker.closeSession(meta.id);
     vi.unstubAllEnvs();
