@@ -208,8 +208,36 @@
         "proxyUpdateRequired": "Wake-on-LAN을 사용하려면 같은 LAN의 온라인 컴퓨터에서 Cindy를 업데이트하세요.",
         "rateLimited": "요청이 너무 많습니다. 잠시 후 다시 시도하세요.",
         "noLanProxy": "같은 LAN에서 이 기기를 깨울 수 있는 온라인 Cindy 컴퓨터가 없습니다.",
-        "failed": "“{{name}}”을(를) 깨우지 못했습니다."
-      }
+        "failed": "“{{name}}”을(를) 깨우지 못했습니다.",
+        "sent": "“{{name}}”에 Wake-on-LAN 패킷을 보냈습니다. 온라인 상태가 되기를 기다리는 중…",
+        "timeout": "“{{name}}”의 온라인 대기 시간이 초과되었습니다. 전원이 꺼져 있거나 Wake-on-LAN이 비활성화되었거나 {{appName}}이(가) 자동 실행되지 않았을 수 있습니다.",
+        "powerDisabled": "“{{name}}”에서 원격 전원 제어가 꺼져 있습니다.",
+        "powerUpdateRequired": "원격 절전, 다시 시작 및 시스템 종료를 사용하려면 “{{name}}”의 {{appName}}을(를) 업데이트하세요.",
+        "sleepSent": "“{{name}}”에 절전 명령을 보냈습니다.",
+        "sleepFailed": "“{{name}}”을(를) 절전 모드로 전환하지 못했습니다.",
+        "restartSent": "“{{name}}”에 재시작 명령을 보냈습니다.",
+        "restartFailed": "“{{name}}”을 재시작하지 못했습니다.",
+        "shutdownSent": "“{{name}}”에 종료 명령을 보냈습니다.",
+        "shutdownFailed": "“{{name}}” 전원을 끄지 못했습니다."
+      },
+      "powerSectionTitle": "전원 및 잠금",
+      "sleepButton": "원격 절전",
+      "sleepConfirmTitle": "“{{name}}”을(를) 절전 모드로 전환할까요?",
+      "sleepConfirmDescription": "“{{name}}”이(가) 절전 모드로 들어가고 원격 연결이 일시 중지됩니다. 실행 중인 작업이 중단될 수 있습니다.",
+      "sleepConfirmAction": "절전 모드로 전환",
+      "restartButton": "원격 재시작",
+      "restartConfirmTitle": "“{{name}}”을 재시작할까요?",
+      "restartConfirmDescription": "“{{name}}”이 즉시 재시작됩니다. 현재 원격 연결과 실행 중인 작업이 중단됩니다.",
+      "restartConfirmAction": "재시작",
+      "shutdownButton": "원격 종료",
+      "shutdownConfirmTitle": "“{{name}}” 전원을 끌까요?",
+      "shutdownConfirmDescription": "“{{name}}” 전원이 즉시 꺼지며 저장하지 않은 작업이 손실될 수 있습니다. 완전 종료(S5) 후에는 메인보드에서 종료 상태 Wake-on-LAN이 켜져 있지 않으면 원격으로 깨울 수 없을 수 있습니다.",
+      "shutdownConfirmAction": "전원 끄기",
+      "powerDisabledHint": "절전, 재시작 및 시스템 종료가 꺼져 있습니다. 해당 기기의 ‘이 기기’ 설정에서 켜세요.",
+      "powerUpdateHint": "이 기기의 {{appName}}를 업데이트하면 절전, 재시작 및 시스템 종료를 사용할 수 있습니다.",
+      "sleepShort": "절전",
+      "restartShort": "재시작",
+      "shutdownShort": "종료"
     },
     "iconEditor": {
       "title": "기기 아이콘 편집",
@@ -278,6 +306,28 @@
       "openedOnComputer": "\"{{name}}\"에서 원격 연결 설정을 열었습니다.",
       "openFailed": "설정을 열 수 없습니다. 컴퓨터에서 설정 → 원격 연결을 직접 열어 주세요.",
       "dismiss": "닫기"
+    },
+    "control": {
+      "beingControlledShort": "제어 중",
+      "controlledCount": "{{count}}대 연결 중",
+      "controlledByPeer": "“{{name}}”에서 제어 중",
+      "viewedByPeer": "“{{name}}”에서 보는 중",
+      "controlledByMultiple": "{{count}}대의 기기가 연결됨",
+      "disconnectAll": "제어 끊기",
+      "disconnectAndLockConfirmAction": "끊고 잠금",
+      "disconnected": "“{{name}}”의 원격 데스크톱 연결을 끊었습니다.",
+      "disconnectedAndLocked": "“{{name}}”의 연결을 끊고 화면을 잠갔습니다.",
+      "disconnectFailed": "“{{name}}”의 원격 데스크톱 연결을 끊지 못했습니다.",
+      "upgradeRequired": "원격 연결을 관리하려면 “{{name}}”의 {{appName}}를 업데이트하세요.",
+      "lockButton": "원격 잠금",
+      "locked": "“{{name}}” 화면을 잠갔습니다.",
+      "lockUnsupported": "“{{name}}”에서 원격 화면 잠금을 지원하지 않습니다. {{appName}}를 업데이트하세요.",
+      "lockFailed": "“{{name}}” 화면을 잠그지 못했습니다.",
+      "disconnectShort": "연결 끊기",
+      "disconnectActionSheetTitle": "‘{{name}}’의 원격 제어를 끊으시겠습니까?",
+      "disconnectActionSheetDescription": "현재 원격 데스크톱 연결을 즉시 종료합니다. 화면을 함께 잠글 수도 있습니다.",
+      "disconnectOnlyAction": "연결만 끊기",
+      "lockShort": "잠금"
     }
   },
   "common": {
@@ -994,6 +1044,13 @@
     },
     "child": {
       "openA11y": "자동화 작업 {{title}} 열기"
+    },
+    "earlierTasks": {
+      "load": "이전 작업 불러오기",
+      "loading": "이전 작업 불러오는 중…",
+      "retry": "작업을 불러오지 못했습니다. 탭하여 다시 시도",
+      "update": "이전 작업을 불러오려면 컴퓨터에서 Cindy를 업데이트하세요.",
+      "moreOnDevice": "이 컴퓨터에 더 이전 작업이 있습니다"
     },
     "viewAllRuns": "실행 {{count}}회 모두 보기"
   },

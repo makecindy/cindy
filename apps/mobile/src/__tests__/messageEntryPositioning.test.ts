@@ -117,6 +117,18 @@ describe('message entry lifecycle', () => {
     expect(h.state.revealed).toBe(true);
     expect(h.bindings.scrollToEndProgrammatically).toHaveBeenCalledTimes(1);
   });
+  it('shows a just-sent first message immediately but still covers a task that has history', () => {
+    const sent = { key: 'sent', type: 'pending_send' };
+    const fresh = fixture();
+    fresh.bindings.listData = [sent];
+    fresh.layout();
+    expect(fresh.state.revealed).toBe(true);
+    expect(fresh.bindings.scrollToEndProgrammatically).toHaveBeenCalledTimes(1);
+    const withHistory = fixture();
+    withHistory.bindings.listData = [{ key: 'older', type: 'message' }, sent];
+    withHistory.layout();
+    expect(withHistory.state.revealed).toBe(false);
+  });
   it.each([true, false])('ignores an old native animation after changing histories (finished=%s)', (finished) => {
     const h = fixture();
     let settle!: (result: { finished: boolean }) => void;
@@ -203,12 +215,19 @@ it('reconciles late attachment, composer and keyboard measurements through the p
         layoutSettleAt: 0, animatedScrollUntil: 0 }),
       seekEnd: vi.fn(), correctOffset: correct,
     });
-    const bindings = {
-      scrollMetricsRef: metrics, nearBottomRef: nearBottom, readingOlderRef: readingOlder,
-      focusedItemKeyRef: ref<string | null>(null),
+    const disclosure = {
+      nearBottomRef: nearBottom,
+      previousItemKeysRef: ref(['latest']), listDataRef: ref([{ key: 'latest' }]),
       disclosureResizePendingRef: ref(new Map<string, boolean>()),
+      disclosureViewportRef: ref(null),
+    };
+    const bindings = {
+      ...disclosure,
+      releaseDisclosureForNewTail: callback('const previousTail = previousItemKeysRef.current.at(-1)', disclosure),
+      scrollMetricsRef: metrics, readingOlderRef: readingOlder,
+      focusedItemKeyRef: ref<string | null>(null),
       disclosureFollowSuspendedRef: ref(false),
-      disclosureViewportRef: ref(null), listRef: ref(null),
+      listRef: ref(null),
       processViewport: { inspecting: ref(false) },
       clearProgrammaticScroll: vi.fn(), setIsAwayFromBottom: vi.fn(),
       scrollToOffsetProgrammatically: (offset: number) => correct(offset),
@@ -327,11 +346,11 @@ it('re-enables automatic ownership before checking turn-top anchor when a stale 
 
 describe('leaving a task after its older reading place was superseded', () => {
   function visitTask(store: { value?: any }, options: {
-    tail: string; turnTop?: boolean; missingRow?: boolean; tapBeforeSync?: boolean;
+    tail: string; precedingTail?: string; turnTop?: boolean; missingRow?: boolean; tapBeforeSync?: boolean;
   }) {
     const h = fixture();
     let fresh = false;
-    const tail = { clientId: options.tail };
+    const tail = { clientId: options.tail, ...(options.precedingTail ? { precedingClientId: options.precedingTail } : {}) };
     Object.assign(h.bindings, {
       historyActive: true, bookmarkHydrating: false, WAITING_FOR_ENTRY_BOOKMARK: Symbol('waiting'),
       readingPosition: { isHydrating: () => false, read: () => store.value, write: (next: object) => { store.value = next; } },
@@ -393,6 +412,17 @@ describe('leaving a task after its older reading place was superseded', () => {
     take();
     expect(write).not.toHaveBeenCalled();
     expect(entryBookmarkRef.current).toBeNull();
+  });
+
+  it('opens straight at the latest reply when the cached history already has one after the saved place', () => {
+    const store: { value?: any } = { value: olderPlace() };
+    expect(visitTask(store, { tail: 'new-reply', precedingTail: 'old-tail' }).openedAtOlder).toBe(false);
+    expect(store.value).toEqual({ anchor: null, atEnd: true });
+  });
+
+  it('keeps the saved place when the cached history is older than it', () => {
+    const store = { value: { ...olderPlace(), readingTail: { clientId: 'new-reply', precedingClientId: 'old-tail' } } };
+    expect(visitTask(store, { tail: 'old-tail' }).openedAtOlder).toBe(true);
   });
 
   it('still returns to a deliberate place while nothing new has arrived', () => {

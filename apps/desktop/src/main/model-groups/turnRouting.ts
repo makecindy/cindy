@@ -522,7 +522,8 @@ export async function evaluateModelGroupBeforeSend(
       : 'cache-expired';
   let picked: ReturnType<typeof pickModelGroupCandidate> | null = null;
   if (cause !== 'cache-expired') {
-    const sameExhaustedSource = cause === 'preflight-unavailable' && (isLimitedInTrace(currentTrace) || nativeAccountMismatch)
+    const sameExhaustedSource = cause === 'preflight-unavailable'
+      && ((currentFact?.available === true && isLimitedInTrace(currentTrace)) || nativeAccountMismatch)
       ? (c: ModelGroupCandidate) => c.providerId === current.providerId
         && (c.agentDeviceId || undefined) === currentLocation
         && (!currentAccountId || !c.accountId || c.accountId === currentAccountId)
