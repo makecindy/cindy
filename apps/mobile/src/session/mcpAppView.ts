@@ -241,6 +241,11 @@ export class McpAppView {
       } else this.changed();
     }
   }
+  adoptRememberedHeight(): void {
+    if (this.isPageSession || this.hasSize || this.disposed || !(this.width > 0)) return;
+    const remembered = this.heights.get(this.heightCacheKey, this.width);
+    if (remembered !== undefined) this.update({ height: remembered, unmeasured: undefined });
+  }
   setViewport(width: number, height: number): void {
     this.setWidth(width);
     if (this.isPageSession && Number.isFinite(height) && height > 0 && height !== this.state.height)

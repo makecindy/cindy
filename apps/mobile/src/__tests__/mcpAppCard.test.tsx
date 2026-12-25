@@ -1382,6 +1382,21 @@ it('keeps an unmeasured card compact with a loading status, then grows to the pa
   expect(frameHeight()).toBe('240');
 });
 
+it('adopts a remembered height that finishes loading after the card opened', async () => {
+  const frameHeight = () => container.querySelector('[data-slot]')!.parentElement!.getAttribute('data-height');
+  let loaded!: (value: string | null) => void;
+  const read = vi.spyOn(AsyncStorage, 'getItem').mockImplementationOnce(() => new Promise(resolve => { loaded = resolve; }));
+  try {
+    setMobileAuthOwner('late-height-read');
+    await act(async () => render(<McpAppCard deviceId="dev" sessionId="task" clientId="late" title="App" />));
+    await act(async () => state.cardLayout!({ nativeEvent: { layout: { width: 380 } } }));
+    expect(frameHeight()).toBe('80');
+    await act(async () => loaded(JSON.stringify([[JSON.stringify(['dev', 'task', 'late']), 380, 500]])));
+    expect(frameHeight()).toBe('500');
+    expect(state.props.style.height).toBe(500);
+  } finally { read.mockRestore(); }
+});
+
 it('shows the custom service snapshot and namespace-free organization history', async () => {
   await act(async () => render(<McpAppCard deviceId="device" sessionId="task" clientId="custom" title="Tool title" customMcp={{ name: 'Team reports' }} />));
   expect(container.textContent).toContain('Team reports');

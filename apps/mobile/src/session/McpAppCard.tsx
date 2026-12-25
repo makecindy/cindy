@@ -167,6 +167,10 @@ function InteractiveMcpAppCard({ deviceId, sessionId, clientId, title, active = 
     };
   }, [open, hasHost, foreground, deviceId, sessionId, clientId, attempt, surfaceActive, quotaOffscreen, isPlugin, declaredHeight, pageSession]);
   useEffect(() => { if (!view?.closing) void view?.controller.context(context).catch(() => {}); }, [view, context]);
+  const rememberedHeights = getLoadedMobileHeights();
+  useEffect(() => {
+    if (rememberedHeights) view?.adoptRememberedHeight();
+  }, [view, rememberedHeights]);
   const { error, loading, height, filesUnavailable } = state;
   const ready = pageSession === true && surfaceActive && foreground && state.ready === true
     && !!view?.nativeDocument && !view.closing;
