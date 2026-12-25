@@ -447,6 +447,7 @@ describe('direct-server group image previews', () => {
         await act(async () => undefined);
         expect(view.querySelector('img')?.getAttribute('src')).toBe('file:///cache/expo-image/photo.webp');
       });
+      expect(view.querySelector('img')?.getAttribute('data-cache-key')).toBe(diskKey);
       expect(resolveServerMedia).not.toHaveBeenCalled();
       await act(async () => view.querySelector<HTMLElement>('[data-testid="message.mediaPreviewButton"]')!.click());
       expect(resolveServerMedia).toHaveBeenCalledExactlyOnceWith('photo', expect.any(AbortSignal));
@@ -519,6 +520,25 @@ describe('direct-server group image previews', () => {
     expect(host.querySelector('img')?.getAttribute('src')).toBe(localUri);
     await act(async () => host!.querySelector<HTMLElement>('[data-testid="message.mediaPreviewButton"]')!.click());
     expect(host.querySelector('[data-testid="lightbox"]')?.getAttribute('data-url')).toBe(localUri);
+    expect(resolveServerMedia).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a queued group file', { id: 'pending:client-1:1', name: 'queued.pdf', category: 'file' as const, mimeType: 'application/pdf', size: 1_200, url: null, path: null }],
+    ['a queued group image without a local preview', { id: 'pending:client-1:2', name: 'queued.jpg', category: 'image' as const, mimeType: 'image/jpeg', size: 1_200, url: null, path: null }],
+  ])('does not resolve %s through server media', async (_label, queued) => {
+    const resolveServerMedia = vi.fn(async (id: string) => { throw new Error(`INVALID_CHAT_ID:${id}`); });
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root!.render(createElement(BotGroupMessageAttachments, {
+      messageId: 'local:client-1', roomId: 'room-pending', align: 'right',
+      onResolveRemoteMedia: resolveMedia, resolveServerMedia, attachments: [queued],
+    })));
+    expect(resolveServerMedia).not.toHaveBeenCalled();
+    const chip = host.querySelector<HTMLElement>('[data-testid^="message.filePreviewButton"]');
+    expect(chip).not.toBeNull();
+    await act(async () => chip!.click());
     expect(resolveServerMedia).not.toHaveBeenCalled();
   });
 });
