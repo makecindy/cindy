@@ -115,7 +115,7 @@ async function boot(preferencesReady = true, saved: Partial<cache.HomeListSnapsh
     homeCacheUserId: user, homeDeviceDirectoryScopeKey, homeRelayRouteGeneration: route.current,
     accountGeneration: 1, homeAccountGenerationRef: owner,
     getMobileAuthOwner, isMobileAuthOwnerCurrent, firstRemoteTaskPage,
-    getSelfHostedRelayRouteGeneration: routing.getSelfHostedRelayRouteGeneration, rosterVersionRef, directoryBudgetRef,
+    getSelfHostedRelayRouteGeneration: routing.getSelfHostedRelayRouteGeneration, getActiveSelfHostedRelay: routing.getActiveSelfHostedRelay, rosterVersionRef, directoryBudgetRef,
     deviceIdentityCacheReady: true, homeViewPreferencesHydrated: preferencesReady, homeListCacheHydrated: false,
     screenFocusedRef: ref(true), devicesRef: ref([]), deviceRosterStateRef: ref('none'),
     homeDeviceRosterPublisher: new HomeDeviceRosterPublisher(), selectedDeviceIdRef: ref(null),
@@ -158,6 +158,31 @@ async function boot(preferencesReady = true, saved: Partial<cache.HomeListSnapsh
     setDisplayOrderSeed, cancel, loadHome, deliver: () => read.resolve(original),
     finish: (rows = [row('new-a', 'a')]) => list.resolve(rows) };
 }
+
+it('reconciles a relay deletion marker against the active relay directory', async () => {
+  const relay = {
+    relayId: 'relay-home-marker',
+    name: 'Relay Home Marker',
+    baseUrl: 'https://relay-home-marker.example.invalid',
+    credential: null,
+    signing: null,
+  };
+  routing.setActiveSelfHostedRelay(relay);
+  try {
+    const app = await boot();
+    const scope = cache.getHomeDeviceDirectoryScopeKey(getMobileAuthOwner().accountKey);
+    await cache.removeDeletedHomeDevice(user, 'a', scope);
+    expect(cache.getHomeDeviceDeletions(scope).has('a')).toBe(true);
+    app.directory.accountDirectory = false;
+    app.deliver();
+    await advance();
+    app.finish();
+    await advance();
+    expect(cache.getHomeDeviceDeletions(scope).has('a')).toBe(false);
+  } finally {
+    routing.setActiveSelfHostedRelay(null);
+  }
+});
 
 afterEach(async () => {
   await cache.clearCachedHomeListSnapshot();

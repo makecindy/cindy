@@ -448,6 +448,48 @@ it('keeps a confirmed deletion scoped when a relay still authorizes the same dev
   }
 });
 
+it('cleans the active relay scope after a confirmed relay deletion', async () => {
+  const accountId = 'active-relay-delete-account';
+  setMobileAuthOwner(accountId, 'cn');
+  const accountKey = getMobileAuthOwner().accountKey;
+  setActiveSelfHostedRelay(null);
+  const officialScope = getHomeDeviceDirectoryScopeKey(accountKey);
+  await cacheHomeListSnapshot(accountId, [
+    cachedDeviceTask(accountId, device.deviceId, 'Official task'),
+  ], officialScope);
+  const relay = {
+    relayId: 'relay-active-delete',
+    name: 'Relay Active Delete',
+    baseUrl: 'https://relay-active-delete.example.invalid',
+    credential: null,
+    signing: null,
+  };
+  setActiveSelfHostedRelay(relay);
+  try {
+    const relayScope = getHomeDeviceDirectoryScopeKey(accountKey);
+    await cacheHomeListSnapshot(accountId, [
+      cachedDeviceTask(accountId, device.deviceId, 'Relay task'),
+      cachedDeviceTask(accountId, 'relay-offline', 'Relay offline task'),
+    ], relayScope);
+    await saveHomeViewPreferences({
+      selectedDevice: { deviceId: device.deviceId, name: device.name },
+      selectedDeviceOwner: accountKey,
+    });
+    await render();
+    act(() => state.openDelete(device));
+    apiFetch.mockResolvedValueOnce({ deviceId: device.deviceId, deleted: true });
+    await act(async () => { expect(await state.confirmDelete()).toBe(true); });
+
+    expect((await getCachedHomeListSnapshot(accountId, relayScope)).map(({ deviceId }) => deviceId))
+      .toEqual(['relay-offline']);
+    expect((await getCachedHomeListSnapshot(accountId, officialScope)).map(({ deviceId }) => deviceId))
+      .toEqual([device.deviceId]);
+    expect((await readHomeViewPreferences(accountId, accountKey)).selectedDevice).toBeNull();
+  } finally {
+    setActiveSelfHostedRelay(null);
+  }
+});
+
 it('keeps an authorized offline device in the home cache when a pre-delete write finishes late', async () => {
   const accountId = 'home-delete-account';
   const otherAccountId = 'other-home-account';
