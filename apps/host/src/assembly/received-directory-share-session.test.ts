@@ -808,7 +808,7 @@ async function setupJointFixture(context: TestContext, options: FixtureOptions =
             encryptedActive: () => false,
             allowLegacy: () => true,
             member: () => null,
-            realm: () => 'global',
+            realm: 'global',
             serverRoot: PARITY_ENDPOINT,
             app: 'cindy',
             displayName: () => null,
