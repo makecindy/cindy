@@ -4,35 +4,13 @@ import path from 'node:path';
 
 import type { MarketSource, MarketSourceConfig } from '../../../shared/pluginMarket.js';
 import { marketSourceKey } from '../../../shared/pluginMarket.js';
-import { atomicWriteFileSync, readAtomicFileSync } from '../../utils/atomicWriteFile.js';
+import {
+  atomicWriteFileSync,
+  readAtomicFileSync,
+  writeExclusiveFilesSync,
+} from '../../utils/atomicWriteFile.js';
 
 const SOURCES_SCHEMA_VERSION = 1;
-
-function writeExclusiveBackupSync(targetPath: string, bytes: Buffer): void {
-  const flags =
-    fs.constants.O_WRONLY |
-    fs.constants.O_CREAT |
-    fs.constants.O_EXCL |
-    (fs.constants.O_NOFOLLOW ?? 0);
-  const fd = fs.openSync(targetPath, flags, 0o600);
-  try {
-    fs.writeFileSync(fd, bytes);
-    fs.fsyncSync(fd);
-  } catch (error) {
-    try {
-      fs.closeSync(fd);
-    } catch (closeError) {
-      void closeError;
-    }
-    try {
-      fs.rmSync(targetPath, { force: true });
-    } catch (rmError) {
-      void rmError;
-    }
-    throw error;
-  }
-  fs.closeSync(fd);
-}
 
 function hasMatchingCorruptBackup(filePath: string, mainBytes: Buffer, bakBytes: Buffer | null): boolean {
   const dir = path.dirname(filePath);
@@ -68,23 +46,10 @@ function preserveCorruptFile(filePath: string): Buffer | null {
   }
   if (hasMatchingCorruptBackup(filePath, mainBytes, bakBytes)) return bakBytes;
   const aside = `${filePath}.corrupt-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
-  let wroteBackup = false;
-  if (bakBytes !== null) {
-    writeExclusiveBackupSync(`${aside}.bak`, bakBytes);
-    wroteBackup = true;
-  }
-  try {
-    writeExclusiveBackupSync(aside, mainBytes);
-  } catch (error) {
-    if (wroteBackup) {
-      try {
-        fs.rmSync(`${aside}.bak`, { force: true });
-      } catch (rmError) {
-        void rmError;
-      }
-    }
-    throw error;
-  }
+  const entries: Array<{ filePath: string; contents: Buffer }> = [];
+  if (bakBytes !== null) entries.push({ filePath: `${aside}.bak`, contents: bakBytes });
+  entries.push({ filePath: aside, contents: mainBytes });
+  writeExclusiveFilesSync(entries);
   return bakBytes;
 }
 
