@@ -163,6 +163,10 @@ On desktop, right-click a local file link in a message. Choose **Open with** fol
 
 Only enabled plugins with permission to open that file type appear. If the selected plugin can’t open it, choose another option from the menu. Files on another computer and cached attachments don’t offer plugin actions.
 
+## Open a side chat with a buddy
+
+After the first reply finishes in your main one-to-one chat with a buddy, use **+** in the right sidebar and select **New side chat**, select text in a reply and choose **Side chat**, or enter `/side`. Selected text becomes a quote, and text after `/side` becomes a draft question. The side chat uses earlier completed turns as context, and the main chat can keep running.
+
 ## Return to an earlier question
 
 In a desktop task or a private conversation with a buddy, tick marks appear to the left of the messages when at least four questions are loaded and there is room in the margin. Hover over a tick to preview the turn, or click it to jump to the original message. To hide the ticks in both places, search Settings for **Show question navigation rail** and turn it off.
