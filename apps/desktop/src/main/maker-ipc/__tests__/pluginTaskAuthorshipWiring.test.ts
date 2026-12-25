@@ -253,6 +253,7 @@ it.each(['codex', 'claude-code'] as const)(
       inputCoordinator: { ensureQueueRestored: async () => {}, setInteractionLock: vi.fn(), wakeSession: vi.fn() },
       handoffProvisioningHolder: null,
       enqueueSendToSessionMessage: enqueue,
+      awaitAgentInputQueueSnapshotPersistence: async () => {},
     };
     const start = source.indexOf('  async function sendToSessionInternal(params: {');
     const end = source.indexOf('  const welcomeDispatchReceipts', start);

@@ -258,6 +258,43 @@ describe('normalizeUserMessage — device-link 出方向 OSS 引用物化', () =
   });
 
   it.each([
+    ['undici network failure', Object.assign(new TypeError('fetch failed'), {
+      cause: Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }),
+    }), 'download_failed'],
+    ['request timeout', Object.assign(new TypeError('fetch failed'), {
+      cause: Object.assign(new Error('Connect Timeout Error'), { code: 'UND_ERR_CONNECT_TIMEOUT' }),
+    }), 'download_timeout'],
+    ['presign service unavailable', Object.assign(new Error('请求失败 (503)'), {
+      code: 'UNAVAILABLE', statusCode: 503,
+    }), 'download_http_503'],
+    ['presign network error', Object.assign(new Error('Network Error'), {
+      code: 'NETWORK_ERROR', statusCode: 0,
+    }), 'download_failed'],
+    ['media backend request failure', Object.assign(new Error('MEDIA_STORAGE_READ_FAILED'), {
+      code: 'MEDIA_STORAGE_READ_FAILED', status: 404,
+    }), 'download_http_404'],
+    ['local disk permission failure', Object.assign(new Error('EACCES: permission denied'), {
+      code: 'EACCES',
+    }), 'local_storage_failed'],
+    ['windows file lock failure', Object.assign(new Error('EBUSY: resource busy or locked'), {
+      code: 'EBUSY',
+    }), 'local_storage_failed'],
+  ] as const)('classifies %s as %s on both send paths', async (_label, error, reason) => {
+    const ref = buildAttachmentOssRef({ ossKey: 'k/file', size: 3, sha256: ATTACHMENT_SHA256 });
+    downloadToFile.mockRejectedValue(error);
+    const file = { type: 'file', path: ref };
+    await expect(normalizeUserMessage('sess-1', { type: 'user', content: [file] })).rejects.toMatchObject({
+      code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED',
+      message: `[DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed (${reason})`,
+    });
+    await expect(materializeQueuedOssAttachmentsDeferred('sess-1', { files: [file] })).rejects.toMatchObject({
+      code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED',
+      message: `[DEVICE_LINK_MEDIA_TRANSFER_FAILED] Attachment transfer failed (${reason})`,
+    });
+    expect(warn).toHaveBeenCalledWith('materialize queued oss attachment failed', { reason });
+  });
+
+  it.each([
     ['FILE_PEER_DENIED', 'peer_denied'],
     ['FILE_PEER_CANCELLED', 'peer_cancelled'],
     ['FILE_PEER_ATTACHMENT_UNAVAILABLE', 'peer_unavailable'],

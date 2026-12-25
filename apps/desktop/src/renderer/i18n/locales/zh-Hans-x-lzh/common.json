@@ -1708,7 +1708,7 @@
     "INVALID_PARAMS": "参数无效，请察之而后再试。",
     "PRECONDITION_FAILED": "今之状态下不能行此操作，请稍后再试。",
     "PROVIDER_GROUP_CHANGED": "机组已于他处修改，此番操作未行。请察最新设置而后重为之",
-    "MODEL_CONTEXT_USAGE_UNKNOWN": "模型未易：不能确知今差事已用之上下文。请留今模型，或新开差事后再择",
+    "MODEL_CONTEXT_USAGE_UNKNOWN": "模型未易：今差事已用上下文之长短未明，故不知所欲用者能否容之。请留今模型，或新开差事后再择",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "模型未易：不能确知今模型之上下文窗口。请察自订模型之窗口设置；若不能改，请留今模型或新开差事",
     "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "模型未易：不能确知目标模型之上下文窗口。若为自订模型，请于设此连接之机，往「规制 → 模型供方」，择其连接，于该模型之「高级之设」中，以模型实有之窗口填「上下文上限」，再择该模型。若不能改，请另择模型或新开差事",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "模型未易：远程差事不能为较小之上下文窗口安全整理上下文。请留今模型，或新开差事后择目标模型",
@@ -19735,6 +19735,8 @@
       "failed": "图生成未成，请再试"
     },
     "errorBanner": {
+      "currentModelLabel": "今用模型：{{model}}",
+      "targetModelLabel": "欲用模型：{{model}}",
       "companionModelRequired": "请为此言谈择可用模型，或于主力电脑「规制 → 模型供方 → 智能路由 → 同伴之模型」设定后，重试原消息。",
       "companionDefaultModelHint": "{{message}}。若方易同伴之默认模型，可于「模型供方 → 智能路由」复其原模型。若仍不能易，可至同伴之设置择「重启同伴」以重构上下文（言谈录与待发之讯皆存，败而待易之选则清），重启后再择可用或窗更小之模而发。",
       "companionRequestTooLarge": "此同伴之往来已逾本机 Proxy 所限。可压缩或重建当前对话，以留文字进度与待发队列而续之。",
