@@ -18,6 +18,7 @@ import type { ProviderGroupRemoteHandlerDeps } from '../../../desktop/src/main/p
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { createProviderPartyUsageStore, currentProviderPartyUsageStore } from '../../../desktop/src/main/usage/providerPartyUsageStore.js';
 import { getReferenceModelPricing, readModelPriceOverridesSnapshot } from '../../../desktop/src/main/usage/referenceModelPricingCore.js';
+import type { ProviderGroupInboundSources } from '../agent/wave4/providerGroup/inboundCore.js';
 import { createShareWriteAuthority, type ShareWriteLease } from '../agent/wave4/providerShareWriteAuthorityCore.js';
 import {
   createHostPartyUsageGrant, createHostShareAttribution, hostPartyUsageAccount, type HostShareAttribution, type HostShareAttributionPolicyInputs,
@@ -90,7 +91,7 @@ function harness(t: TestContext) {
     modelAvailable: () => true,
     async revalidateRemoteModelAccess(check) { check(); },
     ownedChanged() {}, catalogChanged() {}, providerChanged() {},
-    subscriptionLogin: () => null, standaloneLogin: () => 'not-applicable', accountKind: () => 'org',
+    prepareLogin: async () => {}, subscriptionLogin: () => null, subscriptionUsage: () => undefined, standaloneLogin: () => 'not-applicable', accountKind: () => 'org',
     deviceLinkApiBaseUrl: () => 'device', modelAccessApiBaseUrl: () => 'model', quotaGeneration: () => state.generation,
     usageService: { readClaudeSubscription: noNetwork, readXaiSubscription: noNetwork, readCodexRateLimits: noNetwork },
     serverApi: noNetwork,
@@ -389,7 +390,9 @@ test('an ordinary signed-in account with no share lifecycle or relay keeps booki
   assert.equal(await h.attribution.party.acceptReport('member-pc', { seq: 1, sinceDay: null, rows: [reported] }, () => {}), true);
   assert.deepEqual(party(h.rows()).filter(row => row[0] === 'reported'), [['reported', 'member-pc', 'device:member-pc:openai', 'openai', 300, 1]]);
   assert.equal(bundle.execution.readOwnerTokenLimitStatus(engine).usedTokens, 110);
-  // @ts-expect-error a report only counts once it is on disk, so the 7a inbound has to await acceptReport instead of its fire-and-forget void slot
+  const inbound: ProviderGroupInboundSources['acceptReportedUsage'] = h.attribution.party.acceptReport;
+  void inbound;
+  // @ts-expect-error a report only counts once it is on disk, so it cannot fill the desktop fire-and-forget void slot
   const replace: ProviderGroupRemoteHandlerDeps['replaceReportedUsage'] = h.attribution.party.acceptReport;
   void replace;
   h.state.connected = true;
@@ -471,7 +474,7 @@ test('the attribution shell stays dormant and is the only Host production code t
     /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support'));
   const read = (file: string) => fs.readFileSync(path.join(root, file), 'utf8');
   const users = files.filter(file =>
-    /provider-share-attribution|createHostShareAttribution|createHostPartyUsageGrant|providerSharePartyUsageCore|createSharePartyUsage|providerSharePartyGrantCore|createSharePartyGrant/.test(read(file)));
+    /['"/](?:provider-share-attribution|providerSharePartyUsageCore|providerSharePartyGrantCore)(?:\.[jt]s)?['"]|\b(?:createHostShareAttribution|createHostPartyUsageGrant|createSharePartyUsage|createSharePartyGrant)\b/.test(read(file)));
   assert.deepEqual(users.sort(), ['agent/wave4/providerSharePartyGrantCore.ts', 'agent/wave4/providerSharePartyUsageCore.ts', 'assembly/provider-share-attribution.ts'].map(file => path.normalize(file)));
   const writers = files.filter(file =>
     /createProviderPartyUsageStore|flushProviderPartyUsage|\.replaceReported\(|currentProviderPartyUsageStore\(\)\.(?:record|replaceReported|flush)/.test(read(file)));
