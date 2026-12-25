@@ -413,7 +413,14 @@ export function writePersistedRemoteComposerDraft(
 
 export function removePersistedRemoteComposerDraft(
   ownerScopedKey: string,
-  clear?: { deviceId: string; sessionKey: string; revision: number; clearedAt?: number },
+  clear?: {
+    deviceId: string;
+    sessionKey: string;
+    revision: number;
+    clearedAt?: number;
+    clearedRemovedIds?: readonly string[];
+    clearedRemovedAt?: number;
+  },
 ): void {
   const store = storage();
   if (!store) return;
@@ -427,10 +434,25 @@ export function removePersistedRemoteComposerDraft(
       if (clear.clearedAt !== undefined) {
         const newer = current.updatedAt > clear.clearedAt;
         if (current.dirtyText && newer) return;
-        if ((current.pendingRemovedAttachmentIds?.length && newer) ||
-            (current.pendingClear && current.pendingClear.clearedAt > clear.clearedAt)) {
-          if (!current.dirtyText && current.text && store.getItem(key) === raw) {
-            store.setItem(key, JSON.stringify({ ...current, text: null }));
+        const clearedIds =
+          clear.clearedRemovedIds?.length &&
+          clear.clearedRemovedAt !== undefined &&
+          current.updatedAt <= clear.clearedRemovedAt
+            ? new Set(clear.clearedRemovedIds)
+            : undefined;
+        const remainingRemovedIds = current.pendingRemovedAttachmentIds?.filter((id) => !clearedIds?.has(id));
+        const hasNewerRemoved = Boolean(remainingRemovedIds?.length && newer);
+        const hasNewerClear = Boolean(current.pendingClear && current.pendingClear.clearedAt > clear.clearedAt);
+        if (hasNewerRemoved || hasNewerClear) {
+          const removedChanged = remainingRemovedIds?.length !== current.pendingRemovedAttachmentIds?.length;
+          if (((!current.dirtyText && current.text) || removedChanged) && store.getItem(key) === raw) {
+            const next: PersistedRemoteComposerDraftSnapshot = {
+              ...current,
+              ...(!current.dirtyText && current.text ? { text: null } : {}),
+            };
+            if (remainingRemovedIds?.length) next.pendingRemovedAttachmentIds = remainingRemovedIds;
+            else delete next.pendingRemovedAttachmentIds;
+            store.setItem(key, JSON.stringify(next));
           }
           return;
         }

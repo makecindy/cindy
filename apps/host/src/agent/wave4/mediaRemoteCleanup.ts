@@ -173,7 +173,10 @@ export function createMediaRemoteCleanup(ports: Ports) {
               finally { cacheCurrent(); base.clearRemoteMediaMemory()?.(); }
             };
             return Object.assign(finishBeforeRemoval, {
-              drain: finish.drain?.bind(finish), assertDrained: finish.assertDrained?.bind(finish),
+              drain: finish.drain?.bind(finish),
+              assertDrained: finish.assertDrained
+                ? () => { if (!settled) finish.assertDrained!(); }
+                : undefined,
             });
           },
           recycler: {

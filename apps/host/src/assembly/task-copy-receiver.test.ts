@@ -291,6 +291,74 @@ test('Host receiver imports a move without auto-continue with its arrival divide
   assert.equal(f.count(), 1);
 });
 
+function movedBindings(sourceWorkingDir: string) {
+  return {
+    autoContinue: false, sourceWorkingDir,
+    bindings: {
+      schedules: [{ id: 'weekly', sessionId: 'original', paused: false, input: {
+        name: 'Weekly', prompt: 'check in', kind: 'cron', cronExpr: '0 9 * * 1', timezone: 'UTC', recurring: true, agentKind: 'acp',
+        useWorktree: false, workspaceKind: 'project', workingDir: sourceWorkingDir, notify: { desktop: false, feishu: false },
+      } }],
+      goals: [{ sessionId: 'original', objective: 'ship it', status: 'active', budgetTokens: null, maxTurns: 5, noProgressLimit: 3,
+        turnsUsed: 2, tokensUsed: 40, startedAt: 10 }],
+    },
+  };
+}
+
+test('Host receiver without binding owners refuses a move that carries schedules or a Goal before any write', async t => {
+  const f = await incomingCopy(t);
+  const manifest = await f.upload(Buffer.from(JSON.stringify({ ...f.workspace, move: movedBindings('/source/project') })));
+  await assert.rejects(f.invoke({ ...f.receive, files: { ...f.files, manifest } }), /MIGRATION_UNSUPPORTED/);
+  assert.deepEqual([f.count(), await f.leftovers()], [0, []]);
+  await absent(f.file);
+});
+
+test('Host receiver restores moved schedules and a Goal once with binding owners and reports them in every receipt', async t => {
+  const resources = { transferBytes: 1, unpackedBytes: 1, contextBytes: 1, manifestBytes: 1, repositoryBytes: 0, entries: 1 };
+  const f = await incomingCopy(t, { bindings: true });
+  assert.equal((await f.invoke({ action: 'preflight', targetProject: null, resources })).peerBindings, 1);
+  const moved = async (move: unknown) => ({ ...f.receive, files: { ...f.files,
+    manifest: await f.upload(Buffer.from(JSON.stringify({ ...f.workspace, move }))) } });
+  const valid = movedBindings('/source/project');
+  for (const move of [
+    { ...valid, sourceWorkingDir: 'relative' }, { ...valid, bindings: { schedules: [], goals: [] } },
+    { ...valid, bindings: { ...valid.bindings, goals: [{ ...valid.bindings.goals[0], sessionId: 'alien' }] } },
+  ]) await assert.rejects(f.invoke(await moved(move)), /MIGRATION_INVALID_MANIFEST/);
+  assert.equal(f.count(), 0);
+  const result = await f.invoke(await moved(valid));
+  assert.deepEqual([result.stage, result.restoredBindings], ['active', { schedules: ['weekly'], goals: ['original'] }]);
+  const record = f.journal.readIncoming(f.request.id)!;
+  assert.deepEqual(record.move, { ...valid, divided: true, restored: { schedules: ['weekly'], goals: ['original'] } });
+  const schedules = () => f.raw.prepare('SELECT name, status, target_session_id AS target, working_dir AS dir FROM schedules').all();
+  assert.deepEqual(schedules(), [{ name: 'Weekly', status: 'active', target: f.request.id, dir: record.workingDir }]);
+  assert.deepEqual(f.raw.prepare('SELECT session_id AS id, status, last_reason AS reason FROM session_goals').all(),
+    [{ id: f.request.id, status: 'paused', reason: 'paused: task moved to this computer' }]);
+  assert.deepEqual(await f.invoke(f.status), result);
+  assert.equal(schedules().length, 1);
+});
+
+test('Host receiver leaves a moved schedule whose folder climbs out of the moved project unrestored and maps the rest into the new folder', async t => {
+  const f = await incomingCopy(t, { bindings: true });
+  const valid = movedBindings('/source/project');
+  const [weekly] = valid.bindings.schedules;
+  const schedule = (id: string, name: string, dirs: Record<string, string>) => ({ ...weekly, id, input: { ...weekly.input, name, ...dirs } });
+  const move = { ...valid, bindings: { goals: [], schedules: [
+    weekly,
+    schedule('nested', 'Nested', { workingDir: '/source/project/a/../b' }),
+    schedule('escape', 'Escape', { workingDir: '/source/project/../../outside' }),
+    schedule('parent', 'Parent', { inheritedProjectDir: '/source/project/..' }),
+  ] } };
+  const manifest = await f.upload(Buffer.from(JSON.stringify({ ...f.workspace, move })));
+  const result = await f.invoke({ ...f.receive, files: { ...f.files, manifest } });
+  assert.deepEqual([result.stage, result.restoredBindings], ['active', { schedules: ['weekly', 'nested'], goals: [] }]);
+  const record = f.journal.readIncoming(f.request.id)!;
+  assert.deepEqual(f.raw.prepare('SELECT name, working_dir AS dir, inherited_project_dir AS inherited FROM schedules ORDER BY name').all(), [
+    { name: 'Nested', dir: record.workingDir + '/a/../b', inherited: null },
+    { name: 'Weekly', dir: record.workingDir, inherited: null },
+  ]);
+  assert.deepEqual(await f.invoke(f.status), result);
+});
+
 test('Host receiver delivers a journaled arrival continuation exactly once after its input queue restarts', async t => {
   const sent: string[] = [];
   let restart!: () => Promise<void>;

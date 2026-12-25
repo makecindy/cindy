@@ -100,6 +100,9 @@ import { disposeAndroidAdb } from './mcp-integrations/android';
 import { getGhostNodeRuntimeBroker } from './cindy-brain/index';
 import { prepareRemoteDaemonForDesktopUpgrade } from './remote-daemon-bridge/index.desktop.js';
 import { cleanOldUpdateFiles } from './updateArtifacts';
+import { handOffCompletedUnread } from './agent-island/completedUnreadHandoff.js';
+import { computeHash } from './downloader/integrity';
+import { deleteMeta, partPath, readMeta } from './downloader/resume';
 import {
   checkWindowsUpdaterPrerequisites,
   stageBundledWindowsUpdaterRuntime,
@@ -766,14 +769,47 @@ function readPatchInfo(updatesDir: string): PatchInfo | undefined {
   }
 }
 
-function restoreInterruptedMacUpdate(): void {
+function readInterruptedMacPatch(): { version: string; fileName: string; applyAttempts: number } | undefined {
   const patchInfo = readPatchInfo(path.join(app.getPath('userData'), 'updates'));
   const applyAttempts = patchInfo?.applyAttempts;
   if (!patchInfo || patchInfo.enableBeta !== observedEnableBeta
     || typeof applyAttempts !== 'number' || !Number.isSafeInteger(applyAttempts) || applyAttempts <= 0
-    || appUpdateRelation(patchInfo.version, patchInfo.targetArch) !== 'newer') return;
+    || appUpdateRelation(patchInfo.version, patchInfo.targetArch) !== 'newer') return undefined;
+  return { version: patchInfo.version, fileName: patchInfo.fileName, applyAttempts };
+}
 
-  rememberInterruptedMacUpdate(patchInfo.version, updateChannelEpoch, applyAttempts);
+function isInterruptedMacArchiveSetAside(archivePath: string): boolean {
+  return process.platform === 'darwin'
+    && fs.existsSync(partPath(archivePath))
+    && readInterruptedMacPatch()?.fileName === path.basename(archivePath);
+}
+
+function setAsideMacArchive(archivePath: string): boolean {
+  try {
+    deleteMeta(archivePath);
+    fs.renameSync(archivePath, partPath(archivePath));
+  } catch (err) {
+    log.warn('could not set aside the update archive (code=%s)', (err as NodeJS.ErrnoException)?.code ?? 'unknown');
+  }
+  return !fs.existsSync(archivePath);
+}
+
+async function reclaimMacArchive(archivePath: string, sha256: string): Promise<void> {
+  const setAside = partPath(archivePath);
+  if (process.platform !== 'darwin' || fs.existsSync(archivePath)
+    || !fs.existsSync(setAside) || readMeta(archivePath)) return;
+  try {
+    if (await computeHash(setAside) === sha256) fs.renameSync(setAside, archivePath);
+  } catch (err) {
+    log.warn('could not reclaim the update archive (code=%s)', (err as NodeJS.ErrnoException)?.code ?? 'unknown');
+  }
+}
+
+function restoreInterruptedMacUpdate(): void {
+  const patchInfo = readInterruptedMacPatch();
+  if (!patchInfo) return;
+
+  rememberInterruptedMacUpdate(patchInfo.version, updateChannelEpoch, patchInfo.applyAttempts);
   log.warn('macOS update v%s incomplete, waiting for explicit installation', patchInfo.version);
 }
 
@@ -789,7 +825,7 @@ function checkExistingPatch(): {
 
   const patchFilePath = path.join(updatesDir, patchInfo.fileName);
   if (!fs.existsSync(patchFilePath)) {
-    removePatchInfo();
+    if (!isInterruptedMacArchiveSetAside(patchFilePath)) removePatchInfo();
     return { action: 'check' };
   }
 
@@ -1308,6 +1344,7 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
   });
 
   try {
+    await reclaimMacArchive(destPath, asset.sha256.toLowerCase());
     const result = await download({
       url: downloadUrl,
       targetPath: destPath,
@@ -1433,10 +1470,19 @@ async function doCheckForUpdate(manifestOverride?: Manifest | null): Promise<Che
   }
 }
 
+function keepsInterruptedMacRecord(reason: string): boolean {
+  if (process.platform !== 'darwin' || reason !== 'subagent_reclaim_unconfirmed' || inFlightCheck || !readyFilePath
+    || getInterruptedMacApplyAttempts(readyVersion, readyChannelEpoch) === undefined) return false;
+  const patchInfo = readInterruptedMacPatch();
+  return patchInfo?.version === readyVersion
+    && patchInfo?.fileName === path.basename(readyFilePath)
+    && setAsideMacArchive(readyFilePath);
+}
+
 function handleApplyFailure(reason: string): void {
   cancelStartupUpdateMarkers();
   log.error('Update apply failed (reason=%s), notifying renderer', reason);
-  if (!reason.startsWith('mac_handoff_')) removePatchInfo();
+  if (!reason.startsWith('mac_handoff_') && !keepsInterruptedMacRecord(reason)) removePatchInfo();
   readyVersion = undefined;
   readyFilePath = undefined;
   readyChannelEpoch = undefined;
@@ -1570,6 +1616,7 @@ function forceQuit(): void {
     hostPid: process.pid,
   });
   try { getGhostNodeRuntimeBroker().destroyAll(); } catch { }
+  try { handOffCompletedUnread(); } catch { }
   for (const win of BrowserWindow.getAllWindows()) {
     try { if (!win.isDestroyed()) win.destroy(); } catch { }
   }

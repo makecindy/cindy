@@ -50,10 +50,11 @@ const TEST_PI_BINARY = path.join(
 
 function startFakeUpstream(
   handler: (reqIndex: number, body: string, res: ServerResponse) => void,
-): Promise<{ url: string; bodies: string[]; rawBodies: Buffer[]; headers: Array<Record<string, string>>; paths: string[]; close: () => Promise<void> }> {
+): Promise<{ url: string; bodies: string[]; rawBodies: Buffer[]; headers: Array<Record<string, string>>; rawHeaders: string[][]; paths: string[]; close: () => Promise<void> }> {
   const bodies: string[] = [];
   const rawBodies: Buffer[] = [];
   const headers: Array<Record<string, string>> = [];
+  const rawHeaders: string[][] = [];
   const paths: string[] = [];
   const server: Server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const chunks: Buffer[] = [];
@@ -67,6 +68,7 @@ function startFakeUpstream(
       const flat: Record<string, string> = {};
       for (const [k, v] of Object.entries(req.headers)) flat[k.toLowerCase()] = Array.isArray(v) ? v.join(', ') : String(v ?? '');
       headers.push(flat);
+      rawHeaders.push([...req.rawHeaders]);
       paths.push(req.url ?? '');
       handler(idx, body, res);
     });
@@ -76,6 +78,7 @@ function startFakeUpstream(
     bodies,
     rawBodies,
     headers,
+    rawHeaders,
     paths,
     close: () => new Promise<void>((r) => server.close(() => r())),
   }));
@@ -2593,6 +2596,107 @@ describe('anthropic-compat-proxy routingTransform', () => {
     expect(gateway.headers.at(-1)?.['anthropic-beta']).toBe('oauth-2025-04-20');
   });
 
+  it('replaces inbound headers case-insensitively on headerOverride without emitting duplicate wire headers while preserving post-merge headerDelete', async () => {
+    const gateway = await startFakeUpstream((_i, _b, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    upstreamClose = gateway.close;
+
+    proxy = await createAnthropicCompatProxy({
+      upstream: gateway.url,
+      transformRequest: [],
+      routingTransform: () => ({
+        headerOverride: {
+          Originator: 'codex_cli_rs',
+          'User-Agent': 'codex_cli_rs/0.118.0',
+          'Anthropic-Beta': 'must-still-delete',
+          Host: 'spoofed.invalid',
+          'Content-Length': '999999',
+          'Transfer-Encoding': 'chunked',
+          Connection: 'keep-alive',
+          'Keep-Alive': 'timeout=5',
+        },
+        headerDelete: ['anthropic-beta'],
+      }),
+    });
+
+    const response = await fetch(`${proxy.url}/v1/responses`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        originator: 'cindy',
+        'user-agent': 'cindy/0.1.200',
+        'anthropic-beta': 'oauth-2025-04-20',
+      },
+      body: JSON.stringify({ model: 'gpt-5.4', input: [] }),
+    });
+    expect(response.status).toBe(200);
+    await response.text();
+
+    const raw = gateway.rawHeaders.at(-1) ?? [];
+    const wireEntries = (target: string): string[] => {
+      const matched: string[] = [];
+      for (let i = 0; i < raw.length; i += 2) {
+        if (raw[i]!.toLowerCase() === target) matched.push(`${raw[i]}:${raw[i + 1]}`);
+      }
+      return matched;
+    };
+
+    expect(wireEntries('originator')).toEqual(['Originator:codex_cli_rs']);
+    expect(wireEntries('user-agent')).toEqual(['User-Agent:codex_cli_rs/0.118.0']);
+    expect(wireEntries('anthropic-beta')).toEqual([]);
+    expect(wireEntries('transfer-encoding')).toEqual([]);
+    expect(wireEntries('keep-alive')).toEqual([]);
+    expect(wireEntries('host')).toHaveLength(1);
+    expect(gateway.headers.at(-1)?.host).not.toBe('spoofed.invalid');
+    expect(wireEntries('content-length')).toHaveLength(1);
+    expect(gateway.headers.at(-1)?.['content-length']).toBe(String(gateway.rawBodies.at(-1)!.length));
+  });
+
+  it('keeps requestGuard accept-encoding=identity even when headerOverride or headerDelete targets Accept-Encoding', async () => {
+    const gateway = await startFakeUpstream((_i, _b, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    upstreamClose = gateway.close;
+
+    proxy = await createAnthropicCompatProxy({
+      upstream: gateway.url,
+      transformRequest: [],
+      requestGuard: () => ({
+        transformBody: (body) => body,
+        response: () => new Transform({ transform(chunk, _enc, cb) { cb(null, chunk); } }),
+      }),
+      routingTransform: () => ({
+        headerOverride: {
+          'Accept-Encoding': 'gzip, br',
+          Originator: 'codex_cli_rs',
+        },
+        headerDelete: ['Accept-Encoding'],
+      }),
+    });
+
+    const response = await fetch(`${proxy.url}/v1/responses`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'accept-encoding': 'gzip' },
+      body: JSON.stringify({ model: 'gpt-5.4', input: [] }),
+    });
+    expect(response.status).toBe(200);
+    await response.text();
+
+    const raw = gateway.rawHeaders.at(-1) ?? [];
+    const wireEntries = (target: string): string[] => {
+      const matched: string[] = [];
+      for (let i = 0; i < raw.length; i += 2) {
+        if (raw[i]!.toLowerCase() === target) matched.push(`${raw[i]}:${raw[i + 1]}`);
+      }
+      return matched;
+    };
+    expect(wireEntries('accept-encoding')).toEqual(['accept-encoding:identity']);
+    expect(wireEntries('originator')).toEqual(['Originator:codex_cli_rs']);
+  });
+
   it('routes by the ORIGINAL body even when a transform rewrites model', async () => {
     const gateway = await startFakeUpstream((_i, _b, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{}'); });
     const chatgpt = await startFakeUpstream((_i, _b, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{}'); });
@@ -4676,6 +4780,62 @@ describe('per-thread 已见 id 缓存(codex-connector P1:请求体缺席历史 i
     expect(r2).toMatch(/Bash_210_dup\d+/);
   });
 
+  it('非 Kimi 请求历史仅含 call_42 时不入线程缓存, 回退后上游重铸 call_42 原样透传', async () => {
+    const callSse =
+      'event: content_block_start\n' +
+      'data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call_42","name":"Bash","input":{}}}\n\n';
+    const upstream = await startFakeUpstream((_i, _b, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end(callSse);
+    });
+    upstreamClose = upstream.close;
+    proxy = await createAnthropicCompatProxy({ upstream: upstream.url, transformRequest: [] });
+
+    const r1 = await postAs('sess-call', {
+      model: 'claude-sonnet-4',
+      messages: [
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'call_42', name: 'Bash', input: {} }] },
+      ],
+    });
+    expect(r1).toBe(callSse);
+
+    const r2 = await postAs('sess-call', {
+      model: 'claude-sonnet-4',
+      messages: [{ role: 'user', content: '继续分析' }],
+    });
+    expect(r2).toBe(callSse);
+    expect(r2).not.toContain('call_42_dup2');
+  });
+
+  it.each([
+    ['kimi-k2', undefined],
+    ['future-catalog-model', ['kimi-tool-ids-v1']],
+  ] as const)('Kimi 请求(%s, profile=%s)历史仅含 call_42 时仍改名防重铸', async (model, profiles) => {
+    const callSse =
+      'event: content_block_start\n' +
+      'data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"call_42","name":"Bash","input":{}}}\n\n';
+    const upstream = await startFakeUpstream((_i, _b, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end(callSse);
+    });
+    upstreamClose = upstream.close;
+    proxy = await createAnthropicCompatProxy({
+      upstream: upstream.url,
+      transformRequest: [],
+      ...(profiles
+        ? { routingTransform: () => ({ upstreamOverride: upstream.url, compatibilityProfiles: [...profiles] }) }
+        : {}),
+    });
+
+    const r1 = await postAs('sess-kimi-call', {
+      model,
+      messages: [
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'call_42', name: 'Bash', input: {} }] },
+      ],
+    });
+    expect(r1).toContain('"id":"call_42_dup2"');
+  });
+
   it('不同 session 的缓存互不串扰', async () => {
     await setupSingleProxy();
     await postAs('sess-A', {
@@ -4842,7 +5002,37 @@ describe('streaming response validity gate (#2242)', () => {
   });
 
   it.each([
+    { kind: 'declared', headers: SSE_HEADERS, splitAt: 3 },
+    { kind: 'inferred', headers: undefined, splitAt: 1 },
+    { kind: 'inferred', headers: undefined, splitAt: 2 },
+  ])('forwards $kind SSE when the first chunk ends at UTF-8 BOM byte $splitAt', async ({ headers, splitAt }) => {
+    const body = Buffer.from('\uFEFFdata: {"type":"response.completed"}\n\n');
+    const firstChunk = Promise.withResolvers<void>();
+    const upstream = await startFakeUpstream(async (_idx, _body, res) => {
+      res.writeHead(200, headers);
+      res.write(body.subarray(0, splitAt));
+      await firstChunk.promise;
+      res.end(body.subarray(splitAt));
+    });
+    upstreamClose = upstream.close;
+    proxy = await createAnthropicCompatProxy({
+      upstream: upstream.url,
+      responseObserver: () => ({ onData: () => firstChunk.resolve() }),
+    });
+
+    const response = await fetch(`${proxy.url}/v1/responses`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'test-model', stream: true }),
+    });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe(headers?.['content-type'] ?? 'text/event-stream');
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(body);
+  });
+
+  it.each([
     { name: 'JSON without MIME', body: '{"ok":true}', headers: {} },
+    { name: 'two leading BOMs', body: '\uFEFF\uFEFFdata: {}\n\n', headers: {} },
     { name: 'HTML containing an SSE line', body: '<html>\ndata: fake\n</html>', headers: {} },
     { name: 'explicit HTML MIME with SSE bytes', body: SSE_BODY, headers: { 'content-type': 'text/html' } },
     { name: 'comment-only body without MIME', body: ': keepalive\n\n', headers: {} },

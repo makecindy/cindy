@@ -28,9 +28,9 @@ export async function openSystemPreview(absPath: string, errorMessage: string) {
   if (!(await window.electronAPI.openSystemPreview(absPath).catch(() => false))) toast.error(errorMessage);
 }
 
-export async function revealFileInFolder(absPath: string, t: TFunction) {
+export async function revealFileInFolder(params: { filePath: string; chatFile?: boolean }, t: TFunction) {
   try {
-    const result = await window.electronAPI.showItemInFolder({ filePath: absPath });
+    const result = await window.electronAPI.showItemInFolder(params);
     if (!result.success) toast.error(result.error || t('ccAgent.common.openFolderFailed'));
   } catch (err) {
     toast.error(
@@ -85,7 +85,7 @@ export function OpenInSystemActions({
         {t(isCindyPackage ? 'cindyFiles.installInCindy' : 'ccAgent.workdirBrowse.unrenderable.openInSystem')}
       </Button>
       {!primaryOnly && (
-        <Button variant="secondary" size="md" compact type="button" onClick={() => void revealFileInFolder(absPath, t)}>
+        <Button variant="secondary" size="md" compact type="button" onClick={() => void revealFileInFolder({ filePath: absPath }, t)}>
           <FolderOpen size={14} />
           {t('ccAgent.workdirBrowse.unrenderable.revealFolder')}
         </Button>

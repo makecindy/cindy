@@ -7,10 +7,14 @@ import { syntheticTriggerKind } from '@cindy/maker-shared/synthetic-trigger';
 import {
   isHookSchedulerOrigin,
   readMessageSourceDevice,
+  readMessageSourceGroupRequest,
+  readMessageSourceGroupThread,
   readMessageSourcePlugin,
+  sanitizeSourceMessageClientId,
   sanitizeSourceName,
   type MessageSourceDevice,
 } from '@cindy/maker-shared/message-source';
+import { sharedTaskAuthorAccountId, sharedTaskAuthorMemberId, sharedTaskAuthorName } from '@cindy/maker-shared';
 import {
   parseChatQuoteSegments,
   stripChatQuoteMarkerLines,
@@ -60,6 +64,12 @@ export interface MobilePendingSendSource {
 export type MobilePendingSendActions = QueueRowPresentation['actions'];
 export type MobilePendingSendHoldAction = NonNullable<QueueRowPresentation['holdAction']>;
 
+export interface MobilePendingTaskLetter {
+  senderSessionId?: string;
+  senderTitle: string | null;
+  senderMessageClientId?: string;
+}
+
 export interface MobilePendingSendItem {
   type: 'pending_send';
   key: string;
@@ -89,7 +99,9 @@ export interface MobilePendingSendItem {
   actions: MobilePendingSendActions | null;
   hint: string | null;
   source?: MobilePendingSendSource | null;
+  taskLetter?: MobilePendingTaskLetter;
   sourceDevice?: MessageSourceDevice;
+  sharedAuthorName?: string;
   waitingFor?: MobilePendingSendWaitingFor;
   sentAt?: number;
   replyQuote?: ChatReplyQuote;
@@ -351,6 +363,26 @@ function idTextField(item: unknown): { idText?: string } {
   return idText ? { idText } : {};
 }
 
+export function pendingTaskLetterOrigin(
+  item: Partial<Pick<QueuedRemoteMessage, 'origin'>> & { sourcePlugin?: unknown },
+): MobilePendingTaskLetter | undefined {
+  const origin = readRecord(item.origin);
+  if (origin?.kind !== 'session') return undefined;
+  if (readMessageSourceGroupRequest(origin) || readMessageSourceGroupThread(origin)) return undefined;
+  if (readMessageSourcePlugin(item)) return undefined;
+  if (origin.pluginReply) return undefined;
+  const senderSessionId = readNonEmptyString(origin.senderSessionId);
+  const senderBotName = readNonEmptyString(origin.senderBotId)
+    ? readNonEmptyString(origin.senderBotName) ?? readNonEmptyString(origin.senderBotId)
+    : undefined;
+  const senderMessageClientId = sanitizeSourceMessageClientId(origin.senderMessageClientId);
+  return {
+    ...(senderSessionId ? { senderSessionId } : {}),
+    senderTitle: senderBotName ?? readNonEmptyString(origin.senderSessionTitle) ?? null,
+    ...(senderMessageClientId ? { senderMessageClientId } : {}),
+  };
+}
+
 export function pendingSendSource(
   item: Partial<Pick<QueuedRemoteMessage, 'origin' | 'persistedContent'>> & { sourcePlugin?: unknown },
 ): MobilePendingSendSource | null {
@@ -464,6 +496,20 @@ export interface BuildPendingSendItemsInput {
 
 export type MobilePendingSendWaitingFor = 'network' | 'computer' | 'previous';
 
+const INVISIBLE_NAME_CHARACTERS = /[\u0080-\u009F\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u202A-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\u{E0000}-\u{E0FFF}]/gu;
+
+function visibleNameKey(value: string | undefined): string | undefined {
+  return sanitizeSourceName(value?.replace(INVISIBLE_NAME_CHARACTERS, ''));
+}
+
+function queuedSharedAuthorName(item: QueuedRemoteMessage): string | undefined {
+  const rawName = sharedTaskAuthorName(item);
+  const key = visibleNameKey(rawName);
+  if (!key || key === visibleNameKey(sharedTaskAuthorAccountId(item))
+    || key === visibleNameKey(sharedTaskAuthorMemberId(item))) return undefined;
+  return sanitizeSourceName(rawName);
+}
+
 export function buildPendingSendItems(input: BuildPendingSendItemsInput): MobilePendingSendItem[] {
   const items: MobilePendingSendItem[] = [];
   const seen = new Set<string>();
@@ -477,6 +523,7 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
     if ((!unsent && (outboxMatch?.historyConfirmation || outboxMatch?.failed)) || isHiddenPendingQueueClientId(item.clientId)
       || seen.has(item.clientId) || input.hiddenClientIds.has(item.clientId)) return;
     seen.add(item.clientId);
+    const sharedAuthorName = queuedSharedAuthorName(item);
     const attachments = queuedAttachmentThumbs(item, input.previewByOssRef, input.getImagePreview);
     const presentation = queueIndex === null
       ? null
@@ -484,6 +531,7 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
     const agentText = pendingSendAgentText(item);
     const synthetic = pendingSendSyntheticKind(item, agentText) !== null;
     const replyQuote = item.persistedContent ? queuedMessageReplyQuote({ persistedContent: item.persistedContent }) : undefined;
+    const taskLetter = pendingTaskLetterOrigin(item);
     const resolvedPhase = acceptedIds.has(item.clientId) && !input.steeringClientIds.has(item.clientId) && (phase === 'sending' || phase === 'settling') ? 'accepted' : phase;
     const carryAnchor = !unsent && outboxMatch !== undefined
       && (resolvedPhase === 'accepted' || resolvedPhase === 'settling' || Boolean(outboxMatch.historyAnchor));
@@ -517,7 +565,9 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
       actions: presentation?.actions ?? null,
       hint: presentation?.hint ?? null,
       source: pendingSendSource(item),
+      ...(taskLetter ? { taskLetter } : {}),
       ...(readMessageSourceDevice(item) ? { sourceDevice: readMessageSourceDevice(item) } : {}),
+      ...(sharedAuthorName ? { sharedAuthorName } : {}),
       ...(replyQuote ? { replyQuote } : {}),
     });
   };

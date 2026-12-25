@@ -237,6 +237,37 @@ describe('translateRequest', () => {
     expect(out.input).toEqual([{ type: 'function_call_output', call_id: 'c1', output: 'r1\nr2' }]);
   });
 
+  it('keeps explicit failures distinguishable from empty tool successes', () => {
+    for (const content of [undefined, '', []]) {
+      const base = { type: 'tool_result', ...(content === undefined ? {} : { content }) } as const;
+      const out = translateRequest({ model: 'example', messages: [{ role: 'user', content: [
+        { ...base, tool_use_id: 'a', is_error: true },
+        { ...base, tool_use_id: 'b', is_error: false },
+        { ...base, tool_use_id: 'c' },
+      ] }] }, { model: 'example' });
+      expect(out.input).toEqual([
+        { type: 'function_call_output', call_id: 'a', output: '[Tool reported an error without details.]' },
+        { type: 'function_call_output', call_id: 'b', output: '' },
+        { type: 'function_call_output', call_id: 'c', output: '' },
+      ]);
+    }
+  });
+
+  it('does not overwrite supplied failure output, even whitespace or a media-only result', () => {
+    const out = translateRequest({ model: 'example', messages: [{ role: 'user', content: [
+      { type: 'tool_result', tool_use_id: 'space', is_error: true, content: ' ' },
+      { type: 'tool_result', tool_use_id: 'text', is_error: true, content: [{ type: 'text', text: 'details' }] },
+      { type: 'tool_result', tool_use_id: 'image', is_error: true, content: [
+        { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AA==' } },
+      ] },
+    ] }] }, { model: 'example' });
+    expect(out.input).toEqual([
+      { type: 'function_call_output', call_id: 'space', output: ' ' },
+      { type: 'function_call_output', call_id: 'text', output: 'details' },
+      { type: 'function_call_output', call_id: 'image', output: [{ type: 'input_image', image_url: 'data:image/png;base64,AA==' }] },
+    ]);
+  });
+
   it('preserves base64 and URL images inside the original tool result', () => {
     const req: AnthropicMessagesRequest = {
       model: 'gpt-5.5',
@@ -296,6 +327,45 @@ describe('translateRequest', () => {
       output: 'screenshot\n[image omitted: missing or unsupported image source]' }]);
   });
 
+  it('replaces inline PDF bytes with an explicit omission in tool results and user messages', () => {
+    const pdf = { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: 'JVBERi0xLjQK' } };
+    const out = translateRequest({ model: 'chatgpt/gpt-5.5', messages: [{ role: 'user', content: [
+      { type: 'tool_result', tool_use_id: 'c1', content: [
+        { type: 'text', text: 'PDF file read: /tmp/report.pdf (9 bytes)' }, pdf,
+      ] },
+      pdf,
+      { type: 'text', text: 'Summarize it.' },
+    ] }] }, { model: 'gpt-5.5' });
+
+    expect(JSON.stringify(out.input)).not.toContain('JVBERi0xLjQK');
+    expect(out.input).toEqual([
+      { type: 'function_call_output', call_id: 'c1',
+        output: expect.stringMatching(/^PDF file read: \/tmp\/report\.pdf \(9 bytes\)\n\[document omitted: /) },
+      { type: 'message', role: 'user', content: [
+        { type: 'input_text', text: expect.stringMatching(/^\[document omitted: /) },
+        { type: 'input_text', text: 'Summarize it.' },
+      ] },
+    ]);
+  });
+
+  it('keeps readable document sources available to the model', () => {
+    const plain = { type: 'document', source: { type: 'text', media_type: 'text/plain', data: 'quarterly notes' } };
+    const linked = { type: 'document', source: { type: 'url', url: 'https://example.com/report.pdf' } };
+    const out = translateRequest({ model: 'chatgpt/gpt-5.5', messages: [{ role: 'user', content: [
+      { type: 'tool_result', tool_use_id: 'c1', content: [plain, linked] },
+      plain,
+      linked,
+    ] }] }, { model: 'gpt-5.5' });
+
+    expect(out.input).toEqual([
+      { type: 'function_call_output', call_id: 'c1', output: `quarterly notes\n${JSON.stringify(linked)}` },
+      { type: 'message', role: 'user', content: [
+        { type: 'input_text', text: 'quarterly notes' },
+        { type: 'input_text', text: JSON.stringify(linked) },
+      ] },
+    ]);
+  });
+
   it('serverSideTools 恒定追加在 function tools 之后(位置固定 → 前缀稳定)', () => {
     const req: AnthropicMessagesRequest = {
       model: 'xai/grok-4.5',
@@ -311,6 +381,45 @@ describe('translateRequest', () => {
     ]);
     expect(out.parallel_tool_calls).toBe(true);
     expect(out.tool_choice).toBe('auto');
+  });
+
+  it('preserves serial auto, any, and named tool choices without changing their selection', () => {
+    const basic = { model: 'bridge-model', messages: [], tools: [{ name: 'one' }, { name: 'two' }] };
+    const opts = { model: 'upstream-model' };
+    for (const choice of [{ type: 'auto' }, { type: 'any' }, { type: 'tool', name: 'two' }] as const) {
+      const expected = choice.type === 'any' ? 'required' : choice.type === 'auto' ? 'auto' : { type: 'function', name: 'two' };
+      const serial = translateRequest({ ...basic, tool_choice: { ...choice, disable_parallel_tool_use: true } }, opts);
+      expect(serial.parallel_tool_calls).toBe(false);
+      expect(serial.tool_choice).toEqual(expected);
+      const allowed = translateRequest({ ...basic, tool_choice: { ...choice, disable_parallel_tool_use: false } }, opts);
+      expect(allowed.parallel_tool_calls).toBe(true);
+      expect(translateRequest({ ...basic, tool_choice: choice }, opts).parallel_tool_calls).toBe(true);
+    }
+  });
+
+  it('does not change an invalid named choice or its existing parallel default', () => {
+    const opts = { model: 'upstream-model' };
+    for (const [requested, declared] of [
+      [undefined, 'one'], [42, 'one'], ['', 'one'], ['missing', 'one'], ['ONE', 'one'],
+      [' ', ' '], ['invalid.tool', 'invalid.tool'], ['a'.repeat(129), 'a'.repeat(129)],
+    ] as const) {
+      const choice = { type: 'tool' as const, name: requested, disable_parallel_tool_use: true };
+      const out = translateRequest({
+        model: 'bridge-model', messages: [], tools: [{ name: declared }],
+        tool_choice: choice as NonNullable<AnthropicMessagesRequest['tool_choice']>,
+      }, opts);
+      expect(out.parallel_tool_calls).toBe(true);
+      expect(out.tool_choice).toEqual({ type: 'function', name: requested });
+    }
+  });
+
+  it('keeps the serial flag on a narrowed single function choice, but omits it without functions', () => {
+    const base: AnthropicMessagesRequest = { model: 'bridge-model', messages: [], tool_choice: { type: 'any', disable_parallel_tool_use: true } };
+    const opts = { model: 'upstream-model', serverSideTools: [{ type: 'x_search' }] };
+    const one = translateRequest({ ...base, tools: [{ name: 'one' }] }, opts);
+    expect(one.tool_choice).toEqual({ type: 'function', name: 'one' });
+    expect(one.parallel_tool_calls).toBe(false);
+    expect(translateRequest(base, opts).parallel_tool_calls).toBeUndefined();
   });
 
   it('tool_choice:any + 唯一 function tool → 收窄成指名该 function,工具声明不动', () => {

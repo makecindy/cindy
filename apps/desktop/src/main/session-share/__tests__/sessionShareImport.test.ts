@@ -691,6 +691,58 @@ describe('sessionShareImport', () => {
     await expect(restore('b')).rejects.toMatchObject({ code: 'SHARE_CONFLICT' });
   });
 
+  it('resumes the second Codex transcript only after confirmed overwrite', async () => {
+    const storage = createCodexLocalSessions({ getUserDataDir: () => path.join(tmpRoot, 'overwrite') });
+    const home = storage.getDesktopCodexHome();
+    await fsp.mkdir(home, { recursive: true });
+    const db = new Database(path.join(home, 'state_5.sqlite'));
+    const lookup = (id: string) => db.prepare('SELECT rollout_path FROM threads WHERE id = ?').pluck().get(id) as string;
+    const importVersion = async (markers: string[], overwrite = false) => {
+      const zip = await JSZip.loadAsync(await buildBundle({ agentKind: 'codex' }));
+      const lines = [
+        { type: 'session_meta', payload: { id: SID, session_id: SID } },
+        ...markers.map(message => ({ type: 'event_msg', payload: { type: 'user_message', message } })),
+      ];
+      zip.file(`transcripts/codex/rollout-x-${SID}.jsonl`, lines.map(line => JSON.stringify(line)).join('\n') + '\n');
+      const draft = await inspectShareFile(await writeBundleFile(await zip.generateAsync({ type: 'nodebuffer' })));
+      if (draft.encrypted) throw Error('unexpected encrypted fixture');
+      await commitShareImport({ draftId: draft.draftId, workingDir: newWorkdir, projectsRootOverride: projectsRoot,
+        sharedMediaRootOverride: sharedMediaRoot, overwrite }, undefined, 'a'.repeat(20));
+      const tx = dbMock.txCalls.at(-1)!.args as { session: { sdkSessionId: string; shareOriginId?: string }; messages: { agentMeta: string }[] };
+      const params = codexMock.importCalls.at(-1) as ImportSharedCodexThreadParams;
+      await storage.importSharedCodexThread(params);
+      expect(JSON.parse(tx.messages[1].agentMeta).sdkSessionId).toBe(tx.session.sdkSessionId);
+      return tx.session;
+    };
+    try {
+      db.exec('CREATE TABLE threads (id TEXT PRIMARY KEY, cwd TEXT, rollout_path TEXT)');
+      const first = await importVersion(['first-marker']);
+      const original = lookup(first.sdkSessionId);
+      await fsp.appendFile(original, '{"type":"event_msg","payload":{"message":"receiver-only"}}\n');
+      dbMock.conflictForResumeId = first.sdkSessionId;
+      const second = ['first-marker', 'second-marker'];
+      await expect(importVersion(second)).rejects.toMatchObject({ code: 'SHARE_CONFLICT' });
+      expect(codexMock.importCalls).toHaveLength(1);
+      expect(await fsp.readFile(original, 'utf8')).toContain('receiver-only');
+      const replaced = await importVersion(second, true);
+      const resumed = await fsp.readFile(lookup(replaced.sdkSessionId), 'utf8');
+      expect(resumed).toContain('second-marker');
+      expect(resumed).toContain('first-marker');
+      expect(resumed).not.toContain('receiver-only');
+      expect(JSON.parse(resumed.split('\n')[0]).payload.id).toBe(replaced.sdkSessionId);
+      expect(replaced.shareOriginId).toBe(`codex:${first.sdkSessionId}`);
+      expect(await fsp.readFile(original, 'utf8')).toContain('receiver-only');
+      dbMock.conflictForResumeId = replaced.shareOriginId!;
+      await expect(importVersion(second)).rejects.toMatchObject({ code: 'SHARE_CONFLICT' });
+      const repeated = await importVersion(second, true);
+      expect(repeated.shareOriginId).toBe(replaced.shareOriginId);
+      expect(repeated.sdkSessionId).not.toBe(replaced.sdkSessionId);
+      expect(await fsp.readFile(lookup(repeated.sdkSessionId), 'utf8')).toContain('second-marker');
+    } finally {
+      db.close();
+    }
+  });
+
   it.each(['cc', 'codex', 'pi'] as const)('migration assigns an independent %s context without replacing the retained source', async agentKind => {
     const filePath = await writeBundleFile(await buildBundle({ agentKind }));
     const inspect = await inspectShareFile(filePath);
@@ -1459,7 +1511,7 @@ describe('sessionShareImport', () => {
       expectedSessionFile,
     );
     expect(codexMock.importCalls).toHaveLength(0);
-    expect(dbMock.queryCalls[0].params).toEqual(['pi', expectedSessionFile, path.join(piSessionsRoot, PI_SID), null, path.join(piSessionsRoot, PI_SID)]);
+    expect(dbMock.queryCalls[0].params).toEqual(['pi', expectedSessionFile, path.join(piSessionsRoot, PI_SID), `pi:${sharedId(PI_SID)}`, path.join(piSessionsRoot, PI_SID)]);
   });
 
   it.each(['cc', 'codex'] as const)('uses only the bundled messages for %s when native history is absent', async agentKind => {

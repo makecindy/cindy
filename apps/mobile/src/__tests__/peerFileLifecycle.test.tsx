@@ -3,6 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentNetSessionLinks, type SessionHandle } from "@cindy/agent-net/portable";
+import { BACKGROUND_STOP_GRACE_MS } from "@/device-link/backgroundConnection";
 import { PeerFileTransport } from "@/device-link/peerFileTransport";
 import { createMediaReadWindow } from "@/device-link/peerReadWindow";
 import { DirectLinkTransport } from "@/device-link/DirectLinkTransport";
@@ -327,14 +328,14 @@ it("opens lazily, keeps negotiated connection idle and releases the host on back
   expect(offers()).toHaveLength(1);
   act(() => { state.app = "inactive"; state.change("inactive"); });
   expect(await read()).toEqual({ ok: true, result: "preview" });
-  act(() => { state.app = "background"; state.change("background"); vi.advanceTimersByTime(2499); });
+  act(() => { state.app = "background"; state.change("background"); vi.advanceTimersByTime(BACKGROUND_STOP_GRACE_MS - 1); });
   act(() => { state.app = "active"; state.change("active"); });
   expect(await read()).toEqual({ ok: true, result: "preview" });
   expect(offers()).toHaveLength(1);
   act(() => {
     state.app = "background";
     state.change("background");
-    vi.advanceTimersByTime(2500);
+    vi.advanceTimersByTime(BACKGROUND_STOP_GRACE_MS);
   });
   expect(closes()).toHaveLength(1);
   expect(state.read).toBeUndefined();
@@ -418,7 +419,7 @@ it.each(["background", "reset", "owner-change", "abort"] as const)("guards a lat
     if (cause === "background") {
       state.app = "background";
       state.change("background");
-      vi.advanceTimersByTime(2500);
+      vi.advanceTimersByTime(BACKGROUND_STOP_GRACE_MS);
     } else if (cause === "owner-change") {
       state.accountGeneration++;
       root.render(createElement(PeerFileTransport));
@@ -464,7 +465,7 @@ it.each([
     if (cause === "background") {
       state.app = "background";
       state.change("background");
-      vi.advanceTimersByTime(2500);
+      vi.advanceTimersByTime(BACKGROUND_STOP_GRACE_MS);
     } else if (cause === "offline") {
       state.status = "reconnecting";
       root.render(createElement(PeerFileTransport));

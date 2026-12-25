@@ -44,7 +44,7 @@ const ENTRY = {
   canAdd: true, computer: { status: 'linked', internal: 'upstream-only' }, internal: 'upstream-only',
 };
 const MACHINE = {
-  id: 'request-a', computerId: COMPUTER_ID, deviceId: 'fixture-device', name: 'Fixture',
+  id: OPERATION_ID, computerId: COMPUTER_ID, deviceId: 'fixture-device', name: 'Fixture',
   runtime: 'host', region: 'test', timeZone: 'UTC',
   location: { id: 'test', name: 'Test', nameZh: '测试', country: 'Test', area: 'Test', timeZone: 'UTC' },
   specs: { cpu: 4, ramGb: 8, diskGb: 80, transferGb: 2000, publicIpv4: true, publicIpv6: false,
@@ -103,7 +103,8 @@ test('cloud computers use the Host bearer and keep each action within the curren
     const payload = {
       [PREFIX + '/entry']: ENTRY,
       [PREFIX + '/requests']: {
-        machines: [MACHINE, { ...MACHINE, id: 'deleted-machine', status: 'deleted' }],
+        machines: [{ ...MACHINE, modelSourceHashes: ['0edf7b53d8b2e069a181abc44ac9e66e168eb932488e99b0b131751894db260d'] },
+          { ...MACHINE, id: 'deleted-machine', status: 'deleted' }],
         maxComputers: 2, deliveryMode: 'fixture',
       },
       [PREFIX + '/computers/' + COMPUTER_ID + '/power']: { id: OPERATION_ID, status: 'accepted' },
@@ -166,6 +167,11 @@ test('cloud computers use the Host bearer and keep each action within the curren
   const list = { supported: true, machines: [MACHINE], maxComputers: 2, deliveryMode: 'fixture' };
   assert.deepEqual(await invoke('list'), list);
   assert.deepEqual(await embedded.list(), list);
+  const restored = { deviceId: MACHINE.deviceId };
+  assert.deepEqual(await invoke('restored-model', 'retired'), restored);
+  assert.deepEqual(await embedded.restoredModel('retired'), restored);
+  assert.deepEqual(await invoke('restored-model', 'unrelated'), { deviceId: null });
+  assert.equal(calls.some(call => call.url.includes('retired')), false);
   assert.deepEqual(await invoke('power', POWER), { id: OPERATION_ID, status: 'accepted' });
   assert.deepEqual(await invoke('reconnect', { computerId: COMPUTER_ID }), { expiresAt: EXPIRES_AT });
   assert.deepEqual(calls.slice(-2), [

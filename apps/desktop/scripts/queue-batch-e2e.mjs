@@ -206,7 +206,9 @@ function outputItem(action, n, body) {
   }
   if (action.calls) {
     const source = action.calls.map(({ server, name, args }) =>
-      `text(await tools.mcp__${server}__${name}(${JSON.stringify(args)}));`).join('\n');
+      server === 'cindy_orca' && !['list_tools', 'call_tool', 'update_worker', 'save_team', 'delete_saved_team'].includes(name)
+        ? `text(await tools.mcp__cindy_orca__call_tool(${JSON.stringify({ name, args })}));`
+        : `text(await tools.mcp__${server}__${name}(${JSON.stringify(args)}));`).join('\n');
     assert.ok(body.tools?.some(t => t.name === 'exec'), 'Native exec tool is not exposed');
     return { type: 'custom_tool_call', id: 'fc_' + n, call_id: 'call_' + n, name: 'exec', input: source };
   }

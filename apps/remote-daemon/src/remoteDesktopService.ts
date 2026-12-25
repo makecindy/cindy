@@ -4,6 +4,8 @@ import { desktopFileClipboard, fileClipboard, fileClipboardSupported } from '../
 import type { StandbyClipboard } from './platform/windowsClipboard.js';
 import {
   desktopStunServers,
+  isRemoteDesktopChannelRequest,
+  parseRemoteDesktopRequest,
   selectDesktopAnswerIce,
   type DesktopIceServer,
   type DesktopVideoIceConfig,
@@ -34,16 +36,21 @@ import {
 export const POST_UNLOCK_CAPTURE_SETTLE_MS = 750;
 const RECENT_UNLOCK_WINDOW_MS = 2500;
 const MAC_VIDEO_STARTUP_MS = 2500;
+const WINDOWS_CAPTURE_PASSTHROUGH_ERRORS = new Set([
+  'DESKTOP_AUDIO_UNAVAILABLE',
+  'DESKTOP_DISPLAY_MISSING',
+  'DESKTOP_LEASE_EXPIRED',
+  'DESKTOP_VIDEO_STOPPED',
+]);
 
 function nativeDesktopIceServers(config: DesktopVideoIceConfig, region?: string, route?: Parameters<typeof selectDesktopAnswerIce>[2]) {
   const { iceServers, iceTransportPolicy } = selectDesktopAnswerIce(config, region, route);
   const compatible = iceServers.flatMap((server) => {
-    const urls = server.urls.filter((url) => url.startsWith('stun:') ||
-      (url.startsWith('turn:') && !url.endsWith('?transport=tcp')));
+    const urls = server.urls.filter((url) => /^(?:stun|turns?):/.test(url));
     return urls.length ? [{ ...server, urls }] : [];
   });
   const relayOnly = route === 'relay' || iceTransportPolicy === 'relay';
-  if (relayOnly && !compatible.some(server => server.urls.some(url => url.startsWith('turn:')))) {
+  if (relayOnly && !compatible.some(server => server.urls.some(url => /^turns?:/.test(url)))) {
     throw new Error('DESKTOP_RELAY_UNAVAILABLE');
   }
   return { iceServers: compatible.length ? compatible : desktopStunServers(), relayOnly };
@@ -67,6 +74,10 @@ export interface PlatformDesktopAdapter {
   privacy?: SessionPrivacy;
   clipboard?: StandbyClipboard;
   canCapture?: () => Promise<boolean>;
+  readLockState?: () => Promise<'locked' | 'unlocked' | 'unavailable'>;
+  lockState?: () => Promise<'locked' | 'unlocked' | 'unavailable'>;
+  lockScreenServiceReady?: () => Promise<boolean>;
+  windowsSupport?: () => Promise<'ready' | 'missing' | 'installRequired' | 'unavailable'>;
   hostMute?: {
     available(): Promise<boolean>;
     set(enabled: boolean): Promise<void>;
@@ -74,14 +85,20 @@ export interface PlatformDesktopAdapter {
   readonly platform: NodeJS.Platform;
   listDisplays(): Promise<RemoteDesktopDisplay[]>;
   canControl(): Promise<boolean>;
-  readFrame?(displayId: string, cursorOverlay?: boolean, signal?: AbortSignal): Promise<string | RemoteDesktopCursorFrame | null>;
-  startInput?(displayId: string, onFailure?: () => void): Promise<void>;
+  readFrame?(
+    displayId: string,
+    cursorOverlay?: boolean,
+    signal?: AbortSignal,
+    lease?: string,
+  ): Promise<string | RemoteDesktopCursorFrame | null>;
+  startInput?(displayId: string, onFailure?: () => void, lease?: string): Promise<void>;
+  switchInput?(displayId: string, lease?: string): Promise<boolean>;
   editableAvailable?(): Promise<boolean>;
   editableAt?(displayId: string, x: number, y: number): Promise<boolean>;
   dropFolder?(displayId: string, point: { x: number; y: number }): Promise<string>;
   explorerFiles?: ExplorerFiles;
-  injectInput?(events: DesktopInput[]): void | Promise<boolean>;
-  stopInput?(): void;
+  injectInput?(events: DesktopInput[], displayId?: string): void | Promise<boolean>;
+  stopInput?(lease?: string, displayId?: string): void;
   releaseInput?(): Promise<void>;
   lockScreen?(isCurrent: () => boolean, signal: AbortSignal): Promise<void>;
   displayModesAvailable?(): Promise<boolean>;
@@ -122,6 +139,7 @@ export interface PlatformDesktopAdapter {
   stopVideoPump?(lease?: string): void;
   loadIceServers?(): Promise<DesktopIceServer[]>;
   requestKeyframe?(lease: string): void;
+  setDisplayAwake?(awake: boolean): void;
   isAwayPrivacyCoverActive?(): boolean;
 }
 
@@ -161,11 +179,12 @@ export class RemoteDesktopService {
   private readonly credentialProvider?: RemoteCredentialProvider;
   private readonly onActivityChanged?: (active: ActiveRemoteDesktopSummary | null) => void;
   private readonly now: () => number;
-  private pendingOffer: MediaOffer | null = null;
-  private mediaOffer: MediaOffer | null = null;
-  private stoppedOffer: MediaOffer | null = null;
-  private macSnapshot: AbortController | null = null;
+  private readonly pendingOffers = new Map<string, MediaOffer>();
+  private readonly mediaOffers = new Map<string, MediaOffer>();
+  private readonly stoppedOffers = new Map<string, MediaOffer>();
+  private readonly macSnapshots = new Map<string, AbortController>();
   private activeConnectedAt = 0;
+  private displayAwake = false;
   private pendingPermissions?: Promise<{ capture: boolean; control: boolean }>;
   private tickTimer: ReturnType<typeof setInterval> | null = null;
   private started = false;
@@ -200,15 +219,20 @@ export class RemoteDesktopService {
           onKeyframeNeeded: (lease) => {
             if (this.controller.hasLease(lease)) this.adapter.requestKeyframe?.(lease);
           },
-          onStopped: (lease) => {
-            const offer = this.mediaOffer;
-            if (offer?.lease === lease) {
-              this.stoppedOffer = offer;
+          onStopped: (lease, reason) => {
+            const offer = this.mediaOffers.get(lease);
+            if (offer) {
+              this.stoppedOffers.set(lease, offer);
               this.retireMedia(offer, false);
+            }
+            if (reason === 'capture-user-stopped') {
+              this.stopLeaseByUser(lease);
             }
           },
           onExit: () => {
-            if (this.mediaOffer) this.retireMedia(this.mediaOffer, false);
+            for (const offer of Array.from(this.mediaOffers.values())) {
+              this.retireMedia(offer, false);
+            }
           },
         },
       });
@@ -219,6 +243,7 @@ export class RemoteDesktopService {
       ? desktopFileClipboard(clipboard.ports.clipboardVersion, () => []) : undefined;
     let clipboardAvailable = false;
     this.controller = new RemoteDesktopController({
+      multiDisplay: true,
       directFiles: options.directFiles,
       files: fileClipboardSupported && this.adapter.platform === process.platform && this.adapter.injectInput
         ? new DesktopFileHost(
@@ -278,6 +303,7 @@ export class RemoteDesktopService {
           version: 1,
           enabled,
           canControl,
+          ...(canControl ? { extendedKeys: true } : {}),
           ...(displayModes ? { displayModes: true } : {}),
           ...(viewerDisplay ? { viewerDisplay: true, viewerDisplayRestore: true } : {}),
           ...(systemAudio ? { systemAudio: true } : {}),
@@ -313,19 +339,40 @@ export class RemoteDesktopService {
       },
       frame: async (displayId, cursorOverlay, lease) => {
         if (!this.adapter.readFrame) return null;
-        if (this.adapter.platform !== 'darwin') return this.adapter.readFrame(displayId, cursorOverlay);
-        const offer = this.mediaOffer;
-        if (offer && offer.lease === lease && offer.resumeSnapshotsAt && this.now() < offer.resumeSnapshotsAt) {
+        if (this.adapter.platform !== 'darwin') {
+          const frameCurrent = () => {
+            if (lease && !this.controller.hasLease(lease)) throw new Error('DESKTOP_LEASE_EXPIRED');
+          };
+          let frame: string | RemoteDesktopCursorFrame | null;
+          try {
+            frame = await this.adapter.readFrame(displayId, cursorOverlay, undefined, lease);
+          } catch (error) {
+            await this.diagnoseWindowsCaptureFailure('frame', error, frameCurrent);
+            throw error;
+          }
+          const empty = frame === null || frame === '' || (typeof frame === 'object' && !frame.jpeg);
+          if (this.adapter.platform === 'win32' && empty) {
+            await this.diagnoseWindowsCaptureFailure(
+              'frame',
+              new Error('DESKTOP_VIDEO_UNAVAILABLE'),
+              frameCurrent,
+            );
+          }
+          return frame;
+        }
+        const offer = lease ? this.mediaOffers.get(lease) : undefined;
+        if (offer && offer.resumeSnapshotsAt && this.now() < offer.resumeSnapshotsAt) {
           return null;
         }
-        this.macSnapshot?.abort();
+        const snapshotKey = lease ?? displayId;
+        this.macSnapshots.get(snapshotKey)?.abort();
         const snapshot = new AbortController();
-        this.macSnapshot = snapshot;
+        this.macSnapshots.set(snapshotKey, snapshot);
         try {
           const frame = await this.adapter.readFrame(displayId, cursorOverlay, snapshot.signal);
           return snapshot.signal.aborted ? null : frame;
         } finally {
-          if (this.macSnapshot === snapshot) this.macSnapshot = null;
+          if (this.macSnapshots.get(snapshotKey) === snapshot) this.macSnapshots.delete(snapshotKey);
         }
       },
       ...(this.adapter.hostMute ? {
@@ -334,19 +381,24 @@ export class RemoteDesktopService {
       } : {}),
       editableAvailable: this.adapter.editableAvailable,
       editableAt: this.adapter.editableAt,
-      startInput: async (displayId) => {
+      startInput: async (displayId, _window, lease) => {
         if (!this.adapter.startInput) return;
         await this.adapter.startInput(displayId, () => {
           void this.controller.releaseControl();
-        });
+        }, lease);
       },
-      input: (events) => {
+      ...(this.adapter.switchInput
+        ? {
+            switchInput: (displayId, lease) => this.adapter.switchInput!(displayId, lease),
+          }
+        : {}),
+      input: (events, _sequence, displayId) => {
         if (!this.adapter.injectInput) return;
-        return this.adapter.injectInput(events);
+        return this.adapter.injectInput(events, displayId);
       },
-      stopInput: () => {
-        clipboard?.stop();
-        this.adapter.stopInput?.();
+      stopInput: (lease, displayId) => {
+        if (!lease || !this.controller.state) clipboard?.stop();
+        this.adapter.stopInput?.(lease, displayId);
       },
       releaseInput: this.adapter.releaseInput
         ? () => this.adapter.releaseInput!()
@@ -372,12 +424,13 @@ export class RemoteDesktopService {
         ? { createViewerDisplay: this.adapter.createViewerDisplay }
         : {}),
       offer: async (lease, sdp, settings, cursorOverlay, attemptId, ice) => {
-        if (this.pendingOffer?.lease === lease.lease) throw new Error('DESKTOP_VIDEO_BUSY');
+        if (this.pendingOffers.has(lease.lease)) throw new Error('DESKTOP_VIDEO_BUSY');
         const offer: MediaOffer = { lease: lease.lease, attemptId };
-        this.pendingOffer = offer;
+        this.pendingOffers.set(lease.lease, offer);
         let replacedNativeLease: string | null = null;
+        let capturePhase = false;
         const requireCurrentLease = () => {
-          if (!this.controller.hasLease(offer.lease) || this.pendingOffer !== offer ||
+          if (!this.controller.hasLease(offer.lease) || this.pendingOffers.get(offer.lease) !== offer ||
             (ice && !this.isAuthorized(ice.peerDeviceId))) {
             throw new Error('DESKTOP_LEASE_EXPIRED');
           }
@@ -406,29 +459,36 @@ export class RemoteDesktopService {
             postUnlockDelayMs: recentlyUnlocked ? POST_UNLOCK_CAPTURE_SETTLE_MS : 0,
             ...(systemAudio ? { systemAudio: true } : {}),
           };
+          capturePhase = true;
           const videoSource = this.adapter.resolveVideoSource
             ? await this.adapter.resolveVideoSource(lease, settings, videoContext)
             : { kind: 'external' as const };
           requireCurrentLease();
-          if (this.mediaOffer?.lease === offer.lease && this.mediaOffer.retireSent) {
+          for (const [activeLease, activeOffer] of Array.from(this.mediaOffers.entries())) {
+            if (activeLease !== offer.lease && !this.controller.hasLease(activeLease)) {
+              this.retireMedia(activeOffer);
+            }
+          }
+          const existingOffer = this.mediaOffers.get(offer.lease);
+          if (existingOffer?.retireSent) {
             if (await this.media.ping() !== 'pong') throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
             requireCurrentLease();
           }
-          if (this.mediaOffer) {
-            replacedNativeLease = this.mediaOffer.lease;
-            this.retireMedia(this.mediaOffer, false);
+          if (existingOffer) {
+            replacedNativeLease = existingOffer.lease;
+            this.retireMedia(existingOffer, false);
           }
-          this.stoppedOffer = null;
-          this.mediaOffer = offer;
+          this.stoppedOffers.delete(offer.lease);
+          this.mediaOffers.set(offer.lease, offer);
           const protectMacCaptureStartup = () => {
             if (this.adapter.platform !== 'darwin' || videoSource.kind !== 'h264-command') return;
             offer.resumeSnapshotsAt = this.now() + MAC_VIDEO_STARTUP_MS + (videoContext.postUnlockDelayMs ?? 0);
-            this.macSnapshot?.abort();
+            this.macSnapshots.get(offer.lease)?.abort();
           };
           protectMacCaptureStartup();
           const requireCurrentMedia = () => {
             requireCurrentLease();
-            if (this.mediaOffer !== offer) throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
+            if (this.mediaOffers.get(offer.lease) !== offer) throw new Error('DESKTOP_VIDEO_UNAVAILABLE');
           };
           const offerSettings = settings ? { ...settings, audio: systemAudio } : settings;
           const answer = await this.media.offer({
@@ -445,7 +505,7 @@ export class RemoteDesktopService {
           protectMacCaptureStartup();
           if (videoSource.kind === 'external' && this.adapter.startVideoPump) {
             const current = (target: string) => target === offer.lease &&
-              this.mediaOffer === offer && this.controller.hasLease(target);
+              this.mediaOffers.get(target) === offer && this.controller.hasLease(target);
             const sink: ExternalVideoSink = {
               pushJpegFrame: (targetLease, jpegBase64, durationMs, cursor) =>
                 current(targetLease) && this.media.pushJpegFrame(targetLease, jpegBase64, durationMs, cursor),
@@ -461,12 +521,15 @@ export class RemoteDesktopService {
           return answer;
         } catch (error) {
           this.retireMedia(offer);
-          if (replacedNativeLease && replacedNativeLease !== offer.lease && this.mediaOffer === null) {
+          if (replacedNativeLease && replacedNativeLease !== offer.lease && !this.mediaOffers.has(replacedNativeLease)) {
             void this.media.stop(replacedNativeLease).catch(() => {});
+          }
+          if (capturePhase) {
+            await this.diagnoseWindowsCaptureFailure('offer', error, requireCurrentLease);
           }
           throw error;
         } finally {
-          if (this.pendingOffer === offer) this.pendingOffer = null;
+          if (this.pendingOffers.get(offer.lease) === offer) this.pendingOffers.delete(offer.lease);
         }
       },
       ice: async (request: RemoteDesktopIceRequest): Promise<RemoteDesktopIceReply> => {
@@ -478,7 +541,7 @@ export class RemoteDesktopService {
           after: request.after,
         });
       },
-      stopVideo: () => this.cancelVideo(),
+      stopVideo: (lease) => this.cancelVideo(lease),
       viewerHidden: async (lease, hidden) => {
         this.adapter.setVideoPumpHidden?.(lease, hidden);
         await this.media.setViewerHidden(lease, hidden);
@@ -494,10 +557,20 @@ export class RemoteDesktopService {
         } else if (!summary) {
           this.activeConnectedAt = 0;
         }
+        this.syncDisplayAwake(summary !== null);
         this.syncTickTimer();
         this.onActivityChanged?.(summary);
       },
     });
+  }
+
+  private syncDisplayAwake(active: boolean): void {
+    if (this.displayAwake === active) return;
+    this.displayAwake = active;
+    try {
+      this.adapter.setDisplayAwake?.(active);
+    } catch {
+    }
   }
 
   start(): void {
@@ -548,7 +621,15 @@ export class RemoteDesktopService {
       return;
     }
     try {
-      const result = await this.handleControllerRequest(state.peer, rawRequest, 'media');
+      const request = parseRemoteDesktopRequest(rawRequest);
+      if (
+        !('lease' in request) ||
+        request.lease !== lease ||
+        !isRemoteDesktopChannelRequest(request)
+      ) {
+        throw new Error('INVALID_REQUEST');
+      }
+      const result = await this.handleControllerRequest(state.peer, request, 'media');
       this.media.sendChannelReply(lease, {
         type: 'reply',
         id,
@@ -579,7 +660,7 @@ export class RemoteDesktopService {
       typeof result === 'object' &&
       typeof (result as { lease?: unknown }).lease === 'string'
     ) {
-      this.activeConnectedAt = this.now();
+      if (this.activeConnectedAt === 0) this.activeConnectedAt = this.now();
       this.syncTickTimer();
       this.onActivityChanged?.(this.getActiveSummary());
     }
@@ -627,37 +708,50 @@ export class RemoteDesktopService {
   }
 
   private async retireAttempt({ lease, attemptId }: RemoteDesktopIceRequest): Promise<RemoteDesktopIceReply> {
-    const offer = this.mediaOffer ?? this.stoppedOffer;
-    if (!offer || offer.lease !== lease || offer.attemptId !== attemptId || this.pendingOffer)
+    const active = this.mediaOffers.get(lease);
+    const offer = active ?? this.stoppedOffers.get(lease);
+    if (!offer || offer.lease !== lease || offer.attemptId !== attemptId || this.pendingOffers.has(lease))
       throw new Error('DESKTOP_VIDEO_STOPPED');
-    if (this.mediaOffer === offer) {
-      this.pendingOffer = offer;
+    if (active === offer) {
+      this.pendingOffers.set(lease, offer);
       try {
         await this.media.retire(lease, () => {
-          if (this.mediaOffer !== offer || this.pendingOffer !== offer || !this.controller.hasLease(lease))
+          if (this.mediaOffers.get(lease) !== offer || this.pendingOffers.get(lease) !== offer || !this.controller.hasLease(lease))
             throw new Error('DESKTOP_VIDEO_STOPPED');
           offer.retireSent = true;
         });
-        if (this.pendingOffer !== offer) throw new Error('DESKTOP_VIDEO_STOPPED');
+        if (this.pendingOffers.get(lease) !== offer) throw new Error('DESKTOP_VIDEO_STOPPED');
         this.retireMedia(offer, false);
-        this.stoppedOffer = offer;
+        this.stoppedOffers.set(lease, offer);
       } finally {
-        if (this.pendingOffer === offer) this.pendingOffer = null;
+        if (this.pendingOffers.get(lease) === offer) this.pendingOffers.delete(lease);
       }
     }
     return { attemptId, complete: true, next: 0, candidates: [] };
   }
 
-  private cancelVideo(): void {
-    this.macSnapshot?.abort();
-    this.pendingOffer = null;
-    this.stoppedOffer = null;
-    if (this.mediaOffer) this.retireMedia(this.mediaOffer);
+  private cancelVideo(lease?: string): void {
+    if (lease !== undefined) {
+      this.macSnapshots.get(lease)?.abort();
+      this.macSnapshots.delete(lease);
+      this.pendingOffers.delete(lease);
+      this.stoppedOffers.delete(lease);
+      const offer = this.mediaOffers.get(lease);
+      if (offer) this.retireMedia(offer);
+      else this.adapter.stopVideoPump?.(lease);
+      return;
+    }
+    for (const snapshot of this.macSnapshots.values()) snapshot.abort();
+    this.macSnapshots.clear();
+    this.pendingOffers.clear();
+    this.stoppedOffers.clear();
+    for (const offer of Array.from(this.mediaOffers.values())) this.retireMedia(offer);
+    this.adapter.stopVideoPump?.();
   }
 
   private retireMedia(offer: MediaOffer, stopNative = true): void {
-    if (this.mediaOffer !== offer) return;
-    this.mediaOffer = null;
+    if (this.mediaOffers.get(offer.lease) !== offer) return;
+    this.mediaOffers.delete(offer.lease);
     this.adapter.stopVideoPump?.(offer.lease);
     if (stopNative) void this.media.stop(offer.lease);
   }
@@ -669,9 +763,69 @@ export class RemoteDesktopService {
     });
   }
 
+  private async readAdapterLockState(): Promise<'locked' | 'unlocked' | 'unavailable'> {
+    if (this.adapter.platform !== 'win32') return 'unavailable';
+    const read = this.adapter.readLockState ?? this.adapter.lockState;
+    if (read) return read().catch(() => 'unavailable' as const);
+    if (this.credentialProvider) {
+      return this.credentialProvider.readLockState().catch(() => 'unavailable' as const);
+    }
+    return 'unavailable';
+  }
+
+  private async readLockScreenServiceReady(): Promise<boolean> {
+    if (this.adapter.platform !== 'win32') return false;
+    if (this.adapter.lockScreenServiceReady) {
+      return this.adapter.lockScreenServiceReady().catch(() => false);
+    }
+    if (this.adapter.windowsSupport) {
+      return (await this.adapter.windowsSupport().catch(() => 'unavailable' as const)) === 'ready';
+    }
+    if (this.adapter.canCapture) {
+      return this.adapter.canCapture().catch(() => false);
+    }
+    return false;
+  }
+
+  private async diagnoseWindowsCaptureFailure(
+    op: 'offer' | 'frame',
+    error: unknown,
+    ensureCurrent: () => void,
+  ): Promise<void> {
+    if (this.adapter.platform !== 'win32') return;
+    const message = error instanceof Error ? error.message : String(error ?? '');
+    if (
+      message === 'DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED' ||
+      WINDOWS_CAPTURE_PASSTHROUGH_ERRORS.has(message)
+    ) {
+      return;
+    }
+    const lockState = await this.readAdapterLockState();
+    ensureCurrent();
+    if (lockState !== 'locked') return;
+    const serviceReady = await this.readLockScreenServiceReady();
+    ensureCurrent();
+    if (serviceReady) return;
+    console.warn('[cindy-remote-daemon] Windows capture requires lock-screen service on locked desktop', {
+      op,
+      lockState,
+    });
+    throw new Error('DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED');
+  }
+
   private async probePermissions() {
     const [capture, control] = await Promise.all([this.adapter.canCapture?.() ?? true, this.adapter.canControl()]);
-    return { capture, control };
+    if (this.adapter.platform !== 'win32') return { capture, control };
+    const hasLockInfo =
+      typeof this.adapter.readLockState === 'function' ||
+      typeof this.adapter.lockState === 'function' ||
+      typeof this.adapter.lockScreenServiceReady === 'function' ||
+      typeof this.adapter.windowsSupport === 'function' ||
+      Boolean(this.credentialProvider);
+    if (!hasLockInfo) return { capture, control };
+    const lockState = await this.readAdapterLockState();
+    const lockScreenServiceReady = await this.readLockScreenServiceReady();
+    return { capture, control, lockState, lockScreenServiceReady };
   }
 
   hasActiveSession(): boolean {
@@ -691,8 +845,10 @@ export class RemoteDesktopService {
     const displayId = this.controller.displayId;
     const lease = this.controller.leaseId;
     if (!state || !displayId || !lease) return null;
+    const leases = this.controller.activeLeases.map((entry) => entry.lease);
     return {
       lease,
+      ...(leases.length > 1 ? { leases } : {}),
       peer: state.peer,
       displayId,
       controlling: state.controlling,
@@ -734,6 +890,7 @@ export class RemoteDesktopService {
       this.tickTimer = null;
     }
     this.controller.stop(undefined, undefined, 'shutdown');
+    this.syncDisplayAwake(false);
     this.cancelVideo();
     this.credentialProvider?.dispose();
     this.media.dispose();

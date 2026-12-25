@@ -4,6 +4,7 @@ import type { IMMessageEvent } from '@cindy/im';
 import {
   IM_CHAT_LEGACY_MEMBER_CHANNELS,
   IM_CHAT_MEMBER_BREAKER_LIMIT,
+  IM_CHAT_MEMBER_UNLIMITED,
   type ImChatSettingsChannel,
 } from '../../../shared/imChatSettings.js';
 import { createLogger } from '../../logger.js';
@@ -54,15 +55,15 @@ export function ensureImChatMembersSeeded(channel: ImChatSettingsChannel, botId:
   return run;
 }
 
-export function imCompanionChatSettingsBotId(channel: ImChatSettingsChannel, botId: string): string {
+export function imCompanionChatSettingsBotId(channel: ImChatSettingsChannel, botId: string, rootPath?: string): string {
   if (!botId) return botId;
-  const companionId = readPersonalChannelChoice(channel).companionBotId;
+  const companionId = readPersonalChannelChoice(channel, rootPath).companionBotId;
   if (!companionId) return botId;
   return 'companion.' + createHash('sha256').update(JSON.stringify([botId, companionId])).digest('hex');
 }
 
-export function imChatMemberSettingsBotId(channel: ImChatSettingsChannel, botId: string): string {
-  return channel === 'telegram' || channel === 'dingtalk' ? botId : imCompanionChatSettingsBotId(channel, botId);
+export function imChatMemberSettingsBotId(channel: ImChatSettingsChannel, botId: string, rootPath?: string): string {
+  return channel === 'telegram' || channel === 'dingtalk' ? botId : imCompanionChatSettingsBotId(channel, botId, rootPath);
 }
 
 export interface PersonalGuestGate {
@@ -78,13 +79,16 @@ export function createPersonalGuestGate(channel: ImChatSettingsChannel, pausedNo
       if (!chatId || !botId) return false;
       void ensureImChatMembersSeeded(channel, botId);
       if (!imChatMembersAllowed(channel, botId, chatId)) return false;
-      if (readImChatSettings(channel, botId, chatId)?.membersPaused) return false;
+      const settings = readImChatSettings(channel, botId, chatId);
+      if (settings?.membersPaused) return false;
+      const limit = settings?.memberLimit ?? IM_CHAT_MEMBER_BREAKER_LIMIT;
+      if (limit === IM_CHAT_MEMBER_UNLIMITED) return true;
       const key = streakKey(channel, botId, chatId);
       const prior = streaks.get(key) ?? 0;
-      if (prior >= IM_CHAT_MEMBER_BREAKER_LIMIT) return false;
+      if (prior >= limit) return false;
       const count = prior + 1;
       streaks.set(key, count);
-      if (count >= IM_CHAT_MEMBER_BREAKER_LIMIT) {
+      if (count >= limit) {
         try {
           writeImChatSettings(channel, botId, chatId, { membersPaused: true }, null);
           streaks.delete(key);

@@ -1,5 +1,7 @@
 {
   "browser": {
+    "shareAll": "모두 공유 / 저장",
+    "showAll": "모든 파일 보기",
     "titleFallback": "원격 파일",
     "workdirSuffix": " · 작업 디렉터리",
     "footerOnline": "연결됨 · 실시간 동기화",
@@ -106,6 +108,8 @@
     "videoControls": "재생 컨트롤 표시 또는 숨기기",
     "videoBuffering": "버퍼링 중…",
     "videoBufferingPercent": "버퍼링 중 {{percent}}%",
+    "videoBufferingEstimate": "버퍼링 중 {{percent}}% · 약 {{seconds}}초 후 재생",
+    "videoSwitchingToSmooth": "더 부드러운 화질로 전환 중…",
     "fetchAvFailed": "가져오기에 실패했습니다: {{detail}}",
     "fetchPdfFailed": "PDF 가져오기에 실패했습니다: {{detail}}",
     "fetchingPdf": "컴퓨터에서 PDF를 가져오는 중…",

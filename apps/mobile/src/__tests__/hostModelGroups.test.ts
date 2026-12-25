@@ -8,7 +8,9 @@ import { connectedProvidersForAgent } from '@cindy/model-providers/registry';
 
 import { __testing as authOwnerTesting, setMobileAuthOwner, getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { createDeviceCatalogRefresh } from '@/device-link/deviceCatalogRefresh';
+import { deviceDisplayName } from '@/device-link/deviceName';
 import { createMobileMakerTransport, type RemoteInvoke } from '@/device-link/mobileMakerTransport';
+import { MODEL_SELECTION_RETRY_DELAY_MS, modelSelectionCapabilityReader } from '@/session/modelSelectionCapabilities';
 import { createLatestWriteGuard, createPendingWriteTracker } from '@/session/swipeRowRegistry';
 import {
   applyHostModelGroupResult,
@@ -340,7 +342,7 @@ describe('the host computer\'s model groups over device-link', () => {
     });
     const t = ((key: string, values?: Record<string, unknown>) =>
       (values ? `${key}${JSON.stringify(values)}` : key)) as unknown as Parameters<typeof hostModelGroupUnavailableText>[2];
-    const text = hostModelGroupUnavailableText(unavailable, 'Fallback', t, (id) => `Device(${id})`);
+    const text = hostModelGroupUnavailableText(unavailable, 'Fallback', t, (id) => `Device(${id})`, 'en');
     expect(text.startsWith('models.modelGroups.picker.switchUnavailableWhy')).toBe(true);
     expect(text).toContain('Opus · Anthropic');
     expect(text).toContain('models.modelGroups.why.limited');
@@ -348,8 +350,28 @@ describe('the host computer\'s model groups over device-link', () => {
     expect(text).toContain('models.modelGroups.why.unavailable');
     expect(text).not.toContain('Future');
     expect(text).not.toContain('Kept');
-    expect(hostModelGroupUnavailableText(parseHostModelGroupResult({ outcome: 'unavailable', groupName: '', trace: [] }), 'Fallback', t, String))
+    expect(hostModelGroupUnavailableText(parseHostModelGroupResult({ outcome: 'unavailable', groupName: '', trace: [] }), 'Fallback', t, String, 'en'))
       .toBe('models.modelGroups.picker.switchUnavailable{"name":"Fallback"}');
+  });
+
+  it('tells the user when an exhausted source recovers', () => {
+    const until = Date.UTC(2026, 11, 26, 17);
+    const parsed = parseHostModelGroupResult({
+      outcome: 'unavailable', groupName: 'Anthropic', trace: [
+        { state: 'skipped', why: 'limited', limitedUntilMs: until, modelName: 'Opus', sourceName: 'Anthropic · first' },
+        { state: 'skipped', why: 'limited', limitedUntilMs: null, modelName: 'Opus', sourceName: 'Anthropic · second' },
+        { state: 'skipped', why: 'unavailable', limitedUntilMs: until, modelName: 'Opus', sourceName: 'Anthropic · third' },
+      ],
+    });
+    const t = ((key: string, values?: Record<string, unknown>) => (key === 'models.modelGroups.picker.skippedSource'
+      ? `${String(values?.source)}: ${String(values?.reason)}`
+      : `${key.split('.').at(-1)}${values ? `(${String(values.reset)})` : ''}`)) as unknown as Parameters<typeof hostModelGroupUnavailableText>[2];
+    const reset = new Intl.DateTimeFormat('en', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(until);
+    expect(hostModelGroupUnavailableText(parsed, 'Fallback', t, String, 'en', true).split('\n')).toEqual([
+      `Opus · Anthropic · first: limitedUntil(${reset})`,
+      'Opus · Anthropic · second: limited',
+      'Opus · Anthropic · third: unavailable',
+    ]);
   });
 
   it('records which source the task uses when the host picked one', () => {
@@ -623,6 +645,32 @@ describe('host model group strategies', () => {
     });
     expect(buildHostModelGroupRouteNote(routedRemote, 'Kept', t, 'en', () => 'Google Gemini · Bob')?.modelName)
       .toBe('Gemini 4 Neon · Google Gemini · Bob');
+  });
+
+  it('uses the first reliable name for the offered computer across catalogs and plugin engines', () => {
+    const t = ((key: string, values?: Record<string, unknown>) =>
+      key === 'models.modelGroups.sourceOnDevice' ? `${values?.provider} · ${values?.device}` : key) as never;
+    const deviceId = 'desk-b';
+    const offer = { modelName: 'GPT', sourceName: 'Work', agentDeviceId: deviceId };
+    const devices = [{ deviceId: 'desk-a', name: 'Studio' }, { deviceId, name: 'Studio' }];
+    const label = (sources: Parameters<typeof resolveHostModelGroupLocationName>[1]) =>
+      formatHostModelGroupSwitchOfferModel(offer, t, id => resolveHostModelGroupLocationName(id, sources, t));
+    const remoteAgentCatalogs = [{ deviceId, name: deviceDisplayName(deviceId) }];
+    const extraCatalogs = [{ deviceId, name: '另一台电脑 (2)' }];
+    const remotePluginEngines = [{ deviceId, deviceName: 'Unknown' }];
+
+    expect(label({ remoteAgentCatalogs, devices })).toBe('GPT · Work · Studio (2)');
+    expect(label({ extraCatalogs, devices })).toBe('GPT · Work · Studio (2)');
+    expect(label({ remotePluginEngines, devices })).toBe('GPT · Work · Studio (2)');
+    expect(label({ remoteAgentCatalogs, extraCatalogs, remotePluginEngines }))
+      .toBe('GPT · Work · models.modelGroups.anotherDevice');
+    expect(label({
+      remoteAgentCatalogs: [{ deviceId, name: deviceId }], extraCatalogs: [{ deviceId, name: 'Office' }], devices,
+    })).toBe('GPT · Work · Office');
+    expect(label({
+      remoteAgentCatalogs, extraCatalogs, remotePluginEngines: [...remotePluginEngines, { deviceId, deviceName: 'Lab' }], devices,
+    })).toBe('GPT · Work · Lab');
+    expect(label({ remoteAgentCatalogs: [{ deviceId, name: 'Office (2)' }], devices })).toBe('GPT · Work · Office (2)');
   });
 
   it('preserves route fastMode, parses sourceRoutes + expandedRoutes, and parses binding / switchOffer', async () => {
@@ -1300,10 +1348,11 @@ function existingTaskPicker(scenario: {
     pluginEngineTask: scenario.runningKind === 'acp', currentPluginEngineIsRemote: !!scenario.runningDevice && scenario.runningDevice !== 'desk',
     canUseRemoteSessionControls: true, controlBusy: false, sessionHostModelGroups: [], deviceId: 'desk',
     maker, nextAgentDeviceId: null, agentLocationMovable: true, selectComposerPluginEngine,
-    selectUnifiedComposerModel: vi.fn(), sessionId: 'task', showTransientNotice: vi.fn(), t: (key: string) => key,
+    selectUnifiedComposerModel: vi.fn(), modelSelectionCapabilityReader, loadComposerAgentCapabilities: vi.fn(), modelPickerAbortRef: { current: null as AbortController | null }, sessionId: 'task', showTransientNotice: vi.fn(), t: (key: string) => key,
     deviceIdRef: { current: 'desk' }, resolveHostModelGroup: async () => result, isPluginEngineEffort: () => false,
     stageHostSessionModelGroup, applyHostModelGroupResult, remoteAgentCatalogs: [], knownDevices: [], remotePluginEngines: { engines: [] },
     resolveHostModelGroupLocationName, getCachedProviderShareCatalogs: () => undefined,
+    i18nInstance: { language: 'en', resolvedLanguage: 'en' },
     getMobileAuthOwner, isMobileAuthOwnerCurrent,
     hostModelGroupUnavailableText, isHostModelGroupTaskMissing, humanizeRemoteError: String, ModelSwitchFailure,
     noteSafetyRefusalModelSwitched: vi.fn(),
@@ -1466,6 +1515,47 @@ it.each([
   }
 });
 
+it('switches an existing task on an older computer even when its first capability read is dropped', async () => {
+  vi.useFakeTimers();
+  try {
+    const { pick, bind, deps, result } = existingTaskPicker({
+      runningKind: 'codex', runningProvider: 'openai', runningDevice: null,
+      targetKind: 'codex', targetProvider: 'openai', targetDevice: 'studio',
+    });
+    result.supportsDeferredSessionSelection = false;
+    deps.loadComposerAgentCapabilities.mockRejectedValueOnce(new Error('NOT_CONNECTED')).mockResolvedValue({ hasFastMode: true });
+    deps.selectUnifiedComposerModel.mockImplementation(async (config, source, read) =>
+      !!(read ? await read(config.agent, source.deviceId) : await deps.loadComposerAgentCapabilities(config.agent, source.deviceId)));
+    const switching = pick('r').catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(MODEL_SELECTION_RETRY_DELAY_MS);
+    expect(await switching).toBe(true);
+    expect(deps.loadComposerAgentCapabilities).toHaveBeenCalledTimes(2);
+    expect(bind).toHaveBeenCalledWith(expect.objectContaining({ route: result.route }));
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('stops reading an existing task\'s model capabilities once the picker is closed', async () => {
+  const { pick, bind, deps, result } = existingTaskPicker({
+    runningKind: 'codex', runningProvider: 'openai', runningDevice: null,
+    targetKind: 'codex', targetProvider: 'openai', targetDevice: 'closing-laptop',
+  });
+  result.supportsDeferredSessionSelection = false;
+  const picker = new AbortController();
+  deps.modelPickerAbortRef.current = picker;
+  let release!: (value: unknown) => void;
+  deps.loadComposerAgentCapabilities.mockReturnValue(new Promise(done => { release = done; }));
+  deps.selectUnifiedComposerModel.mockImplementation(async (config, source, read) =>
+    !!(await read(config.agent, source.deviceId)));
+  const switching = pick('r');
+  await Promise.resolve();
+  picker.abort();
+  release({ hasFastMode: true });
+  expect(await switching).toBe(false);
+  expect(bind).not.toHaveBeenCalled();
+});
+
 it('sanitizes custom route note on mobile and includes flattened note in hostModelGroupHint', () => {
   const groups = parseCompanionModelGroups({
     routes: [
@@ -1507,6 +1597,14 @@ it('skips placeholders in source order and keeps numbered real names on Android 
     devices: [{ deviceId: 'backup', name: 'Office' }],
   };
   expect(resolveHostModelGroupLocationName('backup', sources, t)).toBe('Studio (2)');
+  expect(resolveHostModelGroupLocationName('backup', {
+    ...sources,
+    remoteAgentCatalogs: [
+      ...sources.remoteAgentCatalogs,
+      { deviceId: 'other', name: 'Other PC' },
+      { deviceId: 'backup', name: 'Lab (2)' },
+    ],
+  }, t)).toBe('Lab (2)');
   expect(resolveHostModelGroupLocationName('backup', { ...sources, extraCatalogs: [] }, t)).toBe('Office');
   expect(resolveHostModelGroupLocationName('share:s1', {
     requireKnownDeviceName: true,
@@ -1520,7 +1618,13 @@ it('formats mobile switch-offer labels with remote computer or share location na
     key === 'models.modelGroups.sourceOnDevice'
       ? `${values?.provider} · ${values?.device}`
       : key) as never;
-  const deviceName = (id: string) => (id === 'share:s1' ? '来自 Dash 的分享' : 'Mac mini');
+  const deviceName = (id: string) => resolveHostModelGroupLocationName(id, {
+    remoteAgentCatalogs: [
+      { deviceId: 'mac-mini', name: 'Mac mini' },
+      { deviceId: 'share:s1', name: '来自 Dash 的分享' },
+      { deviceId: 'share:s2', name: '来自 Dash 的分享 (2) · 离线' },
+    ],
+  }, t);
   expect(formatHostModelGroupSwitchOfferModel(
     { modelName: 'Fable 5.2', sourceName: 'Anthropic · sub2@huang.co' },
     t,
@@ -1536,6 +1640,11 @@ it('formats mobile switch-offer labels with remote computer or share location na
     t,
     deviceName,
   )).toBe('Fable 5.2 · Anthropic · 来自 Dash 的分享');
+  expect(formatHostModelGroupSwitchOfferModel(
+    { modelName: 'Fable 5.2', sourceName: 'Anthropic', agentDeviceId: 'share:s2' },
+    t,
+    deviceName,
+  )).toBe('Fable 5.2 · Anthropic · 来自 Dash 的分享 (2) · 离线');
 });
 
 it('preserves custom automatic smart provider names on mobile without scrubbing suffixes', () => {
@@ -1625,9 +1734,11 @@ it('clears staged safety-refusal model state when detaching a mobile Smart Routi
     agentLocationMovable: true,
     selectComposerPluginEngine: vi.fn(),
     selectUnifiedComposerModel: vi.fn(),
+    modelSelectionCapabilityReader, loadComposerAgentCapabilities: vi.fn(), modelPickerAbortRef: { current: null as AbortController | null },
     sessionId: 'task',
     showTransientNotice: vi.fn(),
     t: (key: string) => key,
+    i18nInstance: { language: 'en', resolvedLanguage: 'en' },
     deviceIdRef: { current: 'desk' },
     resolveHostModelGroup: async () => ({
       ...routed,
@@ -1721,7 +1832,7 @@ it('decodes pickWhy belowReserve and reservePercent for unavailable routes on mo
   });
   const t = ((key: string, values?: Record<string, unknown>) =>
     values ? `${key}(${Object.entries(values).map(([k, v]) => `${k}=${String(v)}`).join(',')})` : key) as never;
-  expect(hostModelGroupUnavailableText(parsed, 'Daily', t, (id) => id)).toContain(
+  expect(hostModelGroupUnavailableText(parsed, 'Daily', t, (id) => id, 'en')).toContain(
     'models.modelGroups.why.belowReservePercent(percent=15)',
   );
 });

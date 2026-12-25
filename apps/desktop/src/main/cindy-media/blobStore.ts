@@ -4,6 +4,7 @@ import { constants as fsConstants, lstatSync, realpathSync, type Stats } from 'n
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { assertSameMediaDirectory } from './mediaDirectory.js';
+import { SVG_MIME } from './svgDocument.js';
 export type BlobScope = 'blobs' | 'client-wallpaper' | 'org-splash';
 
 export interface WrittenBlob {
@@ -54,6 +55,7 @@ const MIME_BY_EXT: Record<string, string> = {
   '.m4a': 'audio/mp4',
   '.ogg': 'audio/ogg',
   '.glb': 'model/gltf-binary',
+  '.svg': SVG_MIME,
 };
 
 const EXT_BY_MIME: Record<string, string> = {
@@ -84,7 +86,7 @@ export function supportedMime(mimeType: string): boolean {
 }
 
 export function mimeForExt(ext: string): string | null {
-  return MIME_BY_EXT[ext] ?? null;
+  return ext === '.svg' ? null : MIME_BY_EXT[ext] ?? null;
 }
 
 export function createBlobStore(ports: BlobStorePaths) {
@@ -104,11 +106,12 @@ export function createBlobStore(ports: BlobStorePaths) {
 
   async function writeBlob(params: BlobSource & {
     mimeType: string;
+    vector?: true;
     assertStillValid?: () => void;
     scope?: BlobScope;
   }): Promise<WrittenBlob> {
     const { mimeType } = params;
-    const ext = EXT_BY_MIME[mimeType];
+    const ext = params.vector && mimeType === SVG_MIME ? '.svg' : EXT_BY_MIME[mimeType];
     if (!ext) throw new Error(`cindy-media: unsupported mime type: ${mimeType}`);
     const source = params.filePath !== undefined ? await fs.open(params.filePath, noFollowReadFlags()) : undefined;
     try {
@@ -733,20 +736,26 @@ export function createBlobStore(ports: BlobStorePaths) {
   async function cleanupTmpFiles(maxAgeMs: number, scope: BlobScope = 'blobs', assertStillValid?: () => void) {
     let removed = 0;
     let skipped = 0;
+    let freedBytes = 0;
     for (const abs of await listStaleTmpFiles(maxAgeMs, scope)) {
       try {
         const verifiedPath = scope !== 'blobs' ? await assertBlobPathContained(abs, scope) : abs;
-        if (ports.pinnedMaintenance) await removePinnedMediaPath(getUserDataDir(), verifiedPath, false, assertStillValid ?? (() => {}));
-        else {
+        let stat;
+        if (ports.pinnedMaintenance) {
+          stat = await removePinnedMediaPath(getUserDataDir(), verifiedPath, false, assertStillValid ?? (() => {}));
+          if (!stat) { skipped++; continue; }
+        } else {
+          stat = await fs.lstat(verifiedPath, { bigint: true });
           assertStillValid?.();
-          await fs.rm(verifiedPath, { force: true });
+          await fs.unlink(verifiedPath);
         }
         removed++;
+        if (stat.isFile() && stat.nlink === 1n) freedBytes += Number(stat.size);
       } catch {
         skipped++;
       }
     }
-    return { removed, skipped };
+    return { removed, skipped, freedBytes };
   }
   return { getBlobsRoot, blobUrl, extForMime, supportedMime, mimeForExt, writeBlob, resolveSafe, resolveHashRef, parseBlobUrl, readFile, parseClientWallpaperUrl, readClientWallpaperFile, openClientWallpaperVideo, parseOrgSplashUrl, readOrgSplashFile, hasContainedBlobSync, openBlobFile, listBlobFiles, deleteBlobFile, listStaleTmpFiles, cleanupTmpFiles };
 }

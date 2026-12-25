@@ -17,8 +17,12 @@ vi.mock('../providerShareUsageStore.js', async importOriginal => {
   return { ...actual, getProviderShareUsageStore: () => ({ memberTokenSnapshot: state.ledger }) };
 });
 vi.mock('../remoteModelAccess.js', () => ({ remoteModelAccess: { read: state.read, allows: () => true } }));
+vi.mock('../../usage/providerPartyUsageStore.js', () => ({
+  currentProviderPartyUsageStore: () => ({ tokenSnapshot: state.ledger }),
+}));
 import {
   assertMemberTokenLimit,
+  assertOwnerTokenLimit,
   memberBudgetAllows,
   memberBudgetAllowsCached,
   memberBudgetDenial,
@@ -51,6 +55,20 @@ beforeEach(() => {
   }));
 });
 afterEach(() => vi.restoreAllMocks());
+
+it('rechecks the owner limit on each request and releases it after an increase or disabling', () => {
+  const limit = { basis: 'member-input-output-30d', enabled: true, maxTokens: 100 };
+  state.read.mockReturnValue({ ownerTokenLimit: limit });
+  state.ledger.mockReturnValue({ available: true, models: [{ model: 'future-model', tokens: 100 }] });
+  expect(() => assertOwnerTokenLimit('p')).toThrow('[REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED]');
+  expect(state.ledger).toHaveBeenCalledWith('p', 30);
+  limit.maxTokens = 101;
+  expect(() => assertOwnerTokenLimit('p')).not.toThrow();
+  state.ledger.mockReturnValue({ available: false, models: [] });
+  expect(() => assertOwnerTokenLimit('p')).toThrow('[REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED]');
+  limit.enabled = false;
+  expect(() => assertOwnerTokenLimit('p')).not.toThrow();
+});
 
 it('never reads member rules or usage for owner and same-account admission even with broken storage', async () => {
   state.broken = true;

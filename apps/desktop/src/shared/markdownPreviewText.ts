@@ -22,7 +22,7 @@ const AUTOLINK_LITERAL_CONSTRUCT_NAMES = new Set([
 const BOUNDED_PREVIEW_INITIAL_SOURCE_CHARS = 4_096;
 const BOUNDED_PREVIEW_MAX_SOURCE_CHARS = 32_768;
 
-const disableGfmAutolinkLiterals: Plugin<[], string, Root> = function () {
+export const disableGfmAutolinkLiterals: Plugin<[], string, Root> = function () {
   const data = this.data();
   if (data.micromarkExtensions) {
     data.micromarkExtensions = data.micromarkExtensions.map((extension) => {
@@ -55,7 +55,8 @@ const disableGfmAutolinkLiterals: Plugin<[], string, Root> = function () {
 const previewParser = unified()
   .use(remarkParse)
   .use(remarkGfm)
-  .use(disableGfmAutolinkLiterals);
+  .use(disableGfmAutolinkLiterals)
+  .freeze();
 
 function sliceSafeCodeUnitPrefix(text: string, maxCodeUnits: number): string {
   if (text.length <= maxCodeUnits) return text;

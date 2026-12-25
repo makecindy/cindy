@@ -3,6 +3,7 @@ import type { AgentTaskUpdate } from '@cindy/maker-shared/agent-task';
 import { describe, expect, it, vi } from 'vitest';
 import { buildMobileMessageRenderItems, type MobileMessageRenderItem } from '@/session/messageRenderModel';
 import * as messageRenderModel from '@/session/messageRenderModel';
+import * as messageMarkdown from '@/session/messageMarkdown';
 import { reconcileMobileMessageRenderItems } from '@/session/messageRenderReconcile';
 import {
   buildMobileStreamingRenderWindow,
@@ -1426,6 +1427,63 @@ describe('message render performance', () => {
 
     expect(result.items).toEqual(buildMobileMessageRenderItems(messages, options));
     expect(result.items.some((item) => item.type === 'tool_media')).toBe(false);
+  });
+
+  it('parses a settled image reply before the split boundary once across truncated-turn prefix rebuilds', () => {
+    const imageUrl = 'xdt-image://lizi-art-media-images/cache-image-memo.png';
+    const user = message({
+      id: 'image-memo-user',
+      role: 'user',
+      content: 'Create an image',
+      createdAt: timestamp(1),
+    });
+    const imageAssistant = message({
+      id: 'image-memo-assistant',
+      role: 'assistant',
+      content: `![Preview](${imageUrl})`,
+      createdAt: timestamp(2),
+    });
+    const textBoundary = message({
+      id: 'image-memo-text-boundary',
+      role: 'assistant',
+      content: '## The first phase is complete.',
+      createdAt: timestamp(3),
+    });
+    const frames = ['Part', 'Partial update'].map((content, index) => [
+      user,
+      imageAssistant,
+      textBoundary,
+      message({
+        id: `image-memo-thinking-${index}`,
+        role: 'thinking',
+        content: { kind: 'thinking', text: 'Continuing', isStreaming: true },
+        createdAt: timestamp(4),
+      }),
+      message({
+        id: `image-memo-tail-${index}`,
+        role: 'assistant',
+        content,
+        agentMeta: { isStreaming: true },
+        createdAt: timestamp(5),
+      }),
+    ]);
+    const options = { isSessionStreaming: true, sessionId: 's1' } as const;
+    const expected = frames.map((messages) => buildMobileMessageRenderItems(messages, options));
+    const collect = vi.spyOn(messageMarkdown, 'collectMobileMarkdownImages');
+    try {
+      const results = frames.map((messages) => buildMobileStreamingRenderWindow({
+        cacheKey: 'en',
+        messages,
+        options,
+        prefixCache: { current: null },
+      }));
+      expect(results.map((result) => result.items)).toEqual(expected);
+      expect(results.map((result) => result.prefix?.mode)).toEqual(['truncated-turn', 'truncated-turn']);
+      expect(results.map((result) => [...(result.prefix?.markdownImageUrls ?? [])])).toEqual([[imageUrl], [imageUrl]]);
+      expect(collect.mock.calls.filter(([input]) => input === imageAssistant.content)).toHaveLength(1);
+    } finally {
+      collect.mockRestore();
+    }
   });
 });
 

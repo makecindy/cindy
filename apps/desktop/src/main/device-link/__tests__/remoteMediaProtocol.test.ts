@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Readable } from 'node:stream';
+import { MOBILE_MEDIA_FETCH_TRANSFER_TIMEOUT_MS, resolveRemoteInvokeTimeoutMs } from '@cindy/device-link';
 
 vi.mock('electron', () => ({
   protocol: { handle: vi.fn(), registerSchemesAsPrivileged: vi.fn() },
@@ -77,7 +78,8 @@ vi.mock('../../lightboxMediaActions', async (importOriginal) => {
   return { ...orig, REMOTE_IMAGE_MAX_BYTES: 16 };
 });
 
-import { __testing, fetchRemoteMediaImageBytes, openRemoteMediaForSave } from '../remoteMediaProtocol';
+import { protocol } from 'electron';
+import { __testing, fetchRemoteMediaImageBytes, openRemoteMediaForSave, registerRemoteMediaProtocolHandler } from '../remoteMediaProtocol';
 import {
   buildRemoteMediaUrl,
   parseRemoteMediaManualRetry,
@@ -386,6 +388,25 @@ describe('handleRemoteMedia', () => {
       expect(r.headers.get('content-range')).toBe('bytes 1-2/4');
       expect([...new Uint8Array(await r.arrayBuffer())]).toEqual([20, 30]);
       expect(remoteInvoke).not.toHaveBeenCalled();
+    });
+
+    it('媒体库里的 SVG 不论来自本机还是对端都禁用脚本和外部请求', async () => {
+      registerRemoteMediaProtocolHandler();
+      const serve = vi.mocked(protocol.handle).mock.lastCall![1];
+      const open = (url: string) => serve(new Request(buildRemoteMediaUrl({ kind: 'device', deviceId: 'dev-1' }, url)) as never);
+      const svg = `cindy-media://blobs/${'b'.repeat(64)}.svg`;
+      fsReadFile.mockResolvedValueOnce(Buffer.from('<svg/>'));
+      blobResolveSafe.mockReturnValueOnce({ absPath: '/blobs/original.svg', mimeType: 'image/svg+xml', hash: 'b'.repeat(64) });
+      const local = await open(svg);
+      expect(local.headers.get('content-security-policy')).toMatch(/^sandbox; default-src 'none';/);
+      expect(remoteInvoke).not.toHaveBeenCalled();
+
+      const remote = { bytes: Buffer.from('<svg/>'), mimeType: 'image/svg+xml' };
+      remoteInvoke.mockResolvedValue({ ok: true, result: { ossKey: 'oss/b.svg', mimeType: remote.mimeType, size: 6 } });
+      downloadToBuffer.mockResolvedValue({ bytes: remote.bytes, contentType: remote.mimeType });
+      recordLocal.mockReturnValue({ kind: 'local', ...remote });
+      expect((await open(svg)).headers.get('content-security-policy')).toMatch(/^sandbox; default-src 'none';/);
+      expect((await open('xdt-file://local/?path=%2Fwork%2Fown.svg')).headers.has('content-security-policy')).toBe(false);
     });
 
     it('本机无此 blob(ENOENT)→ 照常远程取件(发送端竞态之外的正常远端图)', async () => {
@@ -1087,8 +1108,10 @@ describe('handleRemoteMedia', () => {
       { url: 'xdt-image://s/a.png', prepareOnly: true, metadataOnly: true },
     ]);
     expect(remoteInvoke).toHaveBeenNthCalledWith(2, 'dev-1', 'device-link:media:fetch', [
-      { url: 'xdt-image://s/a.png', skipCache: true },
+      { url: 'xdt-image://s/a.png', prepareOnly: false, skipCache: true },
     ]);
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', remoteInvoke.mock.calls[1]?.[2], 'desktop'))
+      .toBe(MOBILE_MEDIA_FETCH_TRANSFER_TIMEOUT_MS);
     expect(downloadToBuffer).toHaveBeenNthCalledWith(2, 'oss/fresh.png');
     expect(removeRemote).toHaveBeenCalledWith('oss/stale.png');
     expect(removeRemote).toHaveBeenCalledWith('oss/fresh.png');
@@ -1160,8 +1183,10 @@ describe('handleRemoteMedia', () => {
 
     const r = await handleRemoteMedia(URL_IMG, null);
     expect(remoteInvoke).toHaveBeenNthCalledWith(2, 'dev-1', 'device-link:media:fetch', [
-      { url: 'xdt-image://s/a.png', skipCache: true },
+      { url: 'xdt-image://s/a.png', prepareOnly: false, skipCache: true },
     ]);
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', remoteInvoke.mock.calls[1]?.[2], 'desktop'))
+      .toBe(MOBILE_MEDIA_FETCH_TRANSFER_TIMEOUT_MS);
     expect(evictEntry).toHaveBeenCalledWith('dev-1', 'xdt-image://s/a.png', 'oss/stale.png');
     expect(openMediaStream).toHaveBeenNthCalledWith(2, 'oss/fresh.png', undefined, expect.any(AbortSignal));
     expect(r.status).toBe(200);
@@ -1203,7 +1228,7 @@ describe('handleRemoteMedia', () => {
 
     const r = await handleRemoteMedia(URL_CINDY, null);
     expect(remoteInvoke).toHaveBeenNthCalledWith(2, 'dev-1', 'device-link:media:fetch', [
-      { url: 'cindy-media://blobs/abcdef1234567890.png', skipCache: true },
+      { url: 'cindy-media://blobs/abcdef1234567890.png', prepareOnly: false, skipCache: true },
     ]);
     expect(evictEntry).toHaveBeenCalledWith(
       'dev-1',
@@ -1316,8 +1341,10 @@ describe('handleRemoteMedia', () => {
     const [r1, r2] = await Promise.all([p1, p2]);
     expect(remoteInvoke).toHaveBeenCalledTimes(2);
     expect(remoteInvoke).toHaveBeenNthCalledWith(2, 'dev-1', 'device-link:media:fetch', [
-      { url: 'xdt-image://s/a.png', skipCache: true },
+      { url: 'xdt-image://s/a.png', prepareOnly: false, skipCache: true },
     ]);
+    expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', remoteInvoke.mock.calls[1]?.[2], 'desktop'))
+      .toBe(MOBILE_MEDIA_FETCH_TRANSFER_TIMEOUT_MS);
     expect(r1.status).toBe(200);
     expect(r2.status).toBe(200);
   });
@@ -1632,6 +1659,11 @@ describe('fetchRemoteMediaImageBytes', () => {
       expect(Buffer.from(await seekRes.arrayBuffer())).toEqual(tailBytes.subarray(0, 8));
       expect(tryPeerFileRange).toHaveBeenCalledTimes(2);
       expect(remoteInvoke).toHaveBeenCalledTimes(2);
+      expect(remoteInvoke).toHaveBeenNthCalledWith(2, 'dev-1', 'device-link:media:fetch', [
+        { url: blobVideo, prepareOnly: false },
+      ]);
+      expect(resolveRemoteInvokeTimeoutMs('device-link:media:fetch', remoteInvoke.mock.calls[1]?.[2], 'desktop'))
+        .toBe(MOBILE_MEDIA_FETCH_TRANSFER_TIMEOUT_MS);
     } finally {
       readFileSpy.mockRestore();
     }
