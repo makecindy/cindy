@@ -19,6 +19,29 @@ export interface McpToolSchemaFootprint {
   totalBytes: number;
 }
 
+export type ContextSnapshotFallbackReason = 'unavailable' | 'unsupported' | 'empty' | 'over-budget';
+
+export interface ContextSnapshotFootprint {
+  version: 1;
+  negotiated: boolean;
+  source: 'snapshot' | 'legacy-briefing';
+  fallbackReason?: ContextSnapshotFallbackReason;
+  totalBytes?: number;
+  blocks?: Record<string, number>;
+}
+
+export interface ContextSnapshotFootprintInput {
+  version: 1;
+  negotiated: boolean;
+  source: 'snapshot' | 'legacy-briefing';
+  fallbackReason?: ContextSnapshotFallbackReason;
+  totalBytes?: number;
+  blocks?:
+    | ReadonlyArray<readonly [string, string | null | undefined]>
+    | Readonly<Record<string, string | null | undefined>>;
+  blockBytes?: Readonly<Record<string, number>>;
+}
+
 export interface StartupContextFootprint {
   engine: ContextFootprintEngine;
   sessionMode: ContextFootprintSessionMode;
@@ -29,6 +52,7 @@ export interface StartupContextFootprint {
   disabledMcpServerCount?: number;
   turnAttachmentTotalBytes?: number;
   turnAttachmentBlocks?: Record<string, number>;
+  contextSnapshot?: ContextSnapshotFootprint;
 }
 
 export function measureUtf8Bytes(text: string | null | undefined): number {
@@ -107,6 +131,7 @@ export function buildStartupContextFootprint(opts: {
   turnAttachmentBlocks?:
     | ReadonlyArray<readonly [string, string | null | undefined]>
     | Readonly<Record<string, string | null | undefined>>;
+  contextSnapshot?: ContextSnapshotFootprintInput;
 }): StartupContextFootprint {
   const system = measureContextBlocks(opts.systemBlocks);
   const footprint: StartupContextFootprint = {
@@ -127,6 +152,25 @@ export function buildStartupContextFootprint(opts: {
     const attachments = measureContextBlocks(opts.turnAttachmentBlocks);
     footprint.turnAttachmentTotalBytes = attachments.totalBytes;
     footprint.turnAttachmentBlocks = attachments.blocks;
+  }
+  if (opts.contextSnapshot) {
+    const snapshot = opts.contextSnapshot;
+    const measured = snapshot.blocks !== undefined ? measureContextBlocks(snapshot.blocks).blocks : {};
+    const extra = snapshot.blockBytes ?? {};
+    const keys = [...new Set([...Object.keys(measured), ...Object.keys(extra)])].sort();
+    const blocks: Record<string, number> = {};
+    for (const key of keys) {
+      const bytes = measured[key] ?? extra[key] ?? 0;
+      if (bytes > 0 || Object.prototype.hasOwnProperty.call(extra, key)) blocks[key] = bytes;
+    }
+    footprint.contextSnapshot = {
+      version: snapshot.version,
+      negotiated: snapshot.negotiated,
+      source: snapshot.source,
+      ...(snapshot.fallbackReason ? { fallbackReason: snapshot.fallbackReason } : {}),
+      ...(snapshot.totalBytes !== undefined ? { totalBytes: snapshot.totalBytes } : {}),
+      ...(keys.length > 0 ? { blocks } : {}),
+    };
   }
   return footprint;
 }

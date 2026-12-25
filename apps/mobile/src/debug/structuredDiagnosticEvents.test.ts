@@ -260,6 +260,15 @@ describe('structured diagnostic events', () => {
     ['connect-timeout', 'ICE_CONNECTION_FAILED', 'connect-timeout'],
     ['answer', 'RTC_SIGNALING_FAILED', 'answer'],
     ['offer', 'RTC_SIGNALING_FAILED', 'offer'],
+    ['transport', 'RTC_MEDIA_FALLBACK', 'transport'],
+    ['candidates', 'RTC_MEDIA_FALLBACK', 'candidates'],
+    ['answer-timeout', 'RTC_MEDIA_FALLBACK', 'answer-timeout'],
+    ['first-frame-timeout', 'RTC_MEDIA_FALLBACK', 'first-frame-timeout'],
+    ['setup', 'RTC_MEDIA_FALLBACK', 'setup'],
+    ['unsupported', 'RTC_MEDIA_FALLBACK', 'unsupported'],
+    ['capture-pending', 'RTC_MEDIA_FALLBACK', 'capture-pending'],
+    ['constructor', 'RTC_MEDIA_FALLBACK', 'other'],
+    [['transport'], 'RTC_MEDIA_FALLBACK', 'other'],
     ['/Users/alice/secret', 'RTC_MEDIA_FALLBACK', 'other'],
     [undefined, 'RTC_MEDIA_FALLBACK', 'other'],
   ])('classifies a remote desktop media fallback caused by %s', (reason, code, metaReason) => {
@@ -340,6 +349,7 @@ it('only sends bounded mobile health measurements through the existing structure
   }, 1);
   recordMobileHealth({
     code: 'MOBILE_RECOVERY_SLOW', action: 'subscribe', durationMs: 10000, connectMs: 2500.4, subscribeMs: 7500, contentMs: 0,
+    phase: 'write_reported', retryCount: 2,
   }, 2);
   recordMobileHealth({ code: 'MOBILE_LINK_TIMEOUT', durationMs: 12000 }, 3);
   const events = sink.mock.calls.map(([event]) => queued(event));
@@ -353,7 +363,10 @@ it('only sends bounded mobile health measurements through the existing structure
   });
   expect(events[2]).toMatchObject({
     category: 'sync-error',
-    meta: { appState: 'active', action: 'subscribe', durationMs: 10000, connectMs: 2500, subscribeMs: 7500, contentMs: 0 },
+    meta: {
+      appState: 'active', action: 'subscribe', durationMs: 10000, connectMs: 2500, subscribeMs: 7500, contentMs: 0,
+      phase: 'write_reported', retryCount: 2,
+    },
   });
   expect(JSON.stringify(events)).not.toContain('private');
 });
@@ -368,7 +381,11 @@ it('keeps every experience signal field through the sanitizer', () => {
       code: 'MOBILE_HEAP_GROWTH', heapGrowthMiBTotal: 420, heapMiBTotal: 910, foregroundElapsedMs: 900000,
       openedTaskCount: 9, ...heapContext,
     }, 'runtime-error', true],
-    [{ code: 'MOBILE_VOICE_CALL_DROPPED', action: 'host_offline', phase: 'reconnecting', durationMs: 65000 }, 'runtime-error', false],
+    [{
+      code: 'MOBILE_VOICE_CALL_DROPPED', action: 'microphone', phase: 'listening', durationMs: 3118,
+      stage: 'recovery_exhausted', reason: 'audio_session_failed', source: 'engine_configuration_changed',
+      capturedAudioMs: 0,
+    }, 'runtime-error', false],
     [{ code: 'MOBILE_VOICE_INPUT_FAILED', action: 'api_unauthenticated_401', phase: 'asr', durationMs: 800 }, 'runtime-error', false],
     [{ code: 'MOBILE_VOICE_RESULT_LOST', action: 'empty_transcript', phase: 'recognition', durationMs: 4200 }, 'runtime-error', false],
   ] as const;

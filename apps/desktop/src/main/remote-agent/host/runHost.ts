@@ -427,7 +427,8 @@ function groupUnavailableAfterStartup(
 ): Error {
   if (plan.cooling && failure instanceof Error) {
     const { code } = remoteAgentErrorInfo(failure);
-    if (code === 'REMOTE_AGENT_MEMBER_BUDGET_PAUSED' || code === 'REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED') return failure;
+    if (code === 'REMOTE_AGENT_MEMBER_BUDGET_PAUSED' || code === 'REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED'
+      || code === 'REMOTE_AGENT_OWNER_TOKEN_LIMIT_PAUSED') return failure;
   }
   const error = providerGroupUnavailableError(plan);
   return failure instanceof Error && (failure.name === 'AgentStartupStoppedError' || failure.name === 'AgentNotAuthenticatedError')
@@ -3991,7 +3992,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
       let targetProviderId: string | undefined;
       let runtimeAxes: ReturnType<typeof readRemoteRuntimeAxes>;
       const pluginEngineRun = run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND;
-      if (pluginEngineRun && (method === 'send' || method === 'steer' || method === 'setModel')) {
+      if (pluginEngineRun && (method === 'send' || method === 'steer' || method === 'setModel' || method === 'compactSession')) {
         const opts = method === 'setModel' ? args[1] : undefined;
         const requested = opts && typeof opts === 'object' && !Array.isArray(opts) && 'providerId' in opts
           ? (opts as { providerId?: unknown }).providerId : run.providerId;
