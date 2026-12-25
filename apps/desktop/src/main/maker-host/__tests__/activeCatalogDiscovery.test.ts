@@ -388,6 +388,83 @@ describe('active-catalog discovered augment', () => {
     }
   });
 
+  it('honors explicit MiniMax overrides in the published preset', () => {
+    const id = 'MiniMax-M2.7';
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
+    const config = {
+      id: 'minimax-plan-overrides', name: 'MiniMax',
+      auth: { method: 'oauth' as const, oauth: providerPresetOAuth(preset.id)! },
+      runtimes: providerPresetOAuthRuntimes(preset),
+    };
+    const projected = (model: Record<string, unknown>) => {
+      const catalog = parseCatalog({
+        ...BUNDLED_CATALOG,
+        presets: [{
+          ...preset,
+          runtimes: {
+            'claude-code': {
+              ...preset.runtimes['claude-code']!,
+              models: [{ id, name: id, ...model }],
+            },
+          },
+        }],
+      });
+      try {
+        setActiveCatalog(mergeWithBundled(catalog), { authorityCatalog: catalog });
+        setCustomProviderConfigs([config]);
+        return getActiveCatalog().providers.find(provider => provider.id === config.id)!
+          .models['claude-code']!.find(entry => entry.id === id)!;
+      } finally {
+        setCustomProviderConfigs([]);
+        setActiveCatalog(BUNDLED_CATALOG);
+      }
+    };
+    expect(projected({
+      contextWindow: 204_800, contextWindowMax: 262_144, supportsImageInput: false,
+    })).toMatchObject({
+      contextWindow: 204_800, contextWindowMax: 262_144, supportsImageInput: false,
+    });
+    expect(projected({
+      contextWindow: 204_800, supportsImageInput: true,
+      modalities: { input: ['text', 'image'], output: ['text'] },
+    })).toMatchObject({
+      contextWindow: 204_800, supportsImageInput: true,
+      modalities: { input: ['text', 'image'], output: ['text'] },
+    });
+    expect(projected({
+      contextWindow: 204_800, supportsImageInput: false, maxOutputTokens: 131_072,
+    })).toMatchObject({
+      contextWindow: 204_800, maxOutput: 131_072, supportsImageInput: false,
+    });
+  });
+
+  it('keeps a saved MiniMax context window when supportsImageInput is not declared', () => {
+    const id = 'MiniMax-M2.7';
+    const preset = BUNDLED_CATALOG.presets!.find(item => item.id === 'minimax-cn')!;
+    const runtime = providerPresetOAuthRuntimes(preset)['claude-code']!;
+    const config = {
+      id: 'minimax-plan-saved', name: 'MiniMax',
+      auth: { method: 'oauth' as const, oauth: providerPresetOAuth(preset.id)! },
+      runtimes: {
+        'claude-code': {
+          ...runtime, catalogPresetId: 'minimax-cn',
+          models: [{ id, name: id, api: 'anthropic-messages' as const, contextWindow: 204_800 }],
+        },
+      },
+    };
+    expect(buildUserProvider(config, {
+      presets: BUNDLED_CATALOG.presets,
+      modelRegistry: BUNDLED_CATALOG.modelRegistry,
+    }).models['claude-code']?.find(entry => entry.id === id)).toMatchObject({
+      contextWindow: 204_800, supportsImageInput: true,
+    });
+    const edited = structuredClone(config);
+    expect(applyCustomModelEdit(edited, 'claude-code', id, {
+      kind: 'interface', api: 'auto', profile: false,
+    })).toBe(true);
+    expect(edited.runtimes['claude-code']!.models[0]).toMatchObject({ contextWindow: 204_800 });
+  });
+
   it('keeps a future subscription model inherited window unverified', () => {
     setActiveCatalog(structuredClone(BUNDLED_CATALOG));
     setDiscoveredCodexModels([{ ...fake('gpt-7-sol'), discoveredMetadata: {}, contextWindowVerified: false }]);

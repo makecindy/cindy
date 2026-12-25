@@ -1,6 +1,7 @@
 import { withClaudeProviderRuntime } from "./piProviderPresets.js";
 
 import { BUNDLED_CATALOG, parseCatalog } from "./catalog.js";
+import { isMiniMaxChinaPlanModel } from "./miniMaxPlanModelMetadata.js";
 import {
   compareModelRegistryRevisions,
   decideModelRegistrySnapshot,
@@ -358,7 +359,8 @@ function backfillPresetMetadata(
     );
     let runtimeChanged = false;
     const models = runtime.models.map((model) => {
-      const bundledContextWindow = bundledModels.get(model.id)?.contextWindow;
+      const bundledModel = bundledModels.get(model.id);
+      const bundledContextWindow = bundledModel?.contextWindow;
       if (
         model.contextWindow !== undefined ||
         bundledContextWindow === undefined
@@ -366,7 +368,16 @@ function backfillPresetMetadata(
         return model;
       runtimeChanged = true;
       changed = true;
-      return { ...model, contextWindow: bundledContextWindow };
+      return {
+        ...model,
+        contextWindow: bundledContextWindow,
+        ...(primary.id === "minimax-cn" &&
+        model.supportsImageInput === undefined &&
+        bundledModel?.supportsImageInput !== undefined &&
+        isMiniMaxChinaPlanModel(model.id)
+          ? { supportsImageInput: bundledModel.supportsImageInput }
+          : {}),
+      };
     });
     runtimes[agent] = runtimeChanged ? { ...runtime, models } : runtime;
   }
