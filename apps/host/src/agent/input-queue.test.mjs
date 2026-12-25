@@ -55,6 +55,7 @@ import { withToolCallAuthority } from '../../../../packages/lizi-mcps/src/tool-c
 import { assertSshPlainContent } from '../ssh/task-dispatch.ts';
 import { collectQueuedAttachmentRefs } from '../../../desktop/src/shared/queuedAttachmentRefs.ts';
 import { attachMainOwnedInputBoundary } from '../../../desktop/src/main/maker-ipc/mobileClientPromptNote.ts';
+import { createProviderGroupSend } from './wave4/providerGroup/groupSendCore.ts';
 import { USAGE_LIMIT_RESET_AUTO_RESUME_REASON } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { createTurnExecutor } from './turn-executor.mjs';
@@ -13750,6 +13751,46 @@ test('scheduled remote device task auto-recovers once after transient cold-start
   }
 });
 
+for (const member of [true, false]) {
+  test(`provider group: the startup recovery retry ${member ? 'resends' : 'does not resend'} when the row ${member ? 'is' : 'is not'} a group device member`, async () => {
+    const row = {
+      id: 'group-device-restart', status: 'active', source: 'user', agentDeviceId: 'dev-group', remoteHostId: null,
+      agentKind: 'claude-code', model: 'stored-model', workingDir: os.tmpdir(), providerId: 'p-dev',
+      permissionMode: 'ask', planModeEnabled: false,
+    };
+    let retry = null;
+    let creates = 0;
+    const asked = [];
+    const h = createHarness({
+      supportsScheduledDeviceAgent: true,
+      remoteStartupRecoveryDelayMs: () => 0,
+      remoteStartupRecoverySetTimer: fn => { retry = fn; return setTimeout(() => {}, 0); },
+      readSession: async () => row,
+      admitsGroupDevice: () => true,
+      groupDeviceMember: (id, read) => { asked.push([id, read.agentDeviceId, read.providerId]); return member; },
+    });
+    const realCreate = h.maker.createSession.bind(h.maker);
+    h.maker.createSession = async opts => {
+      creates += 1;
+      if (creates === 1) throw new Error('[TIMEOUT] remote peer restarting');
+      return realCreate(opts);
+    };
+    try {
+      await h.queue.enqueue(row.id, { clientId: 'group-cold-1', text: 'hello group' });
+      await settleUntil(() => retry !== null, 'the cold start schedules a recovery');
+      assert.equal(h.queue.projection(row.id).autoResumePending?.reason, 'remote-startup-restart-recovery');
+      retry();
+      await settleUntil(() => !h.queue.projection(row.id).autoResumePending
+        && (!member || (h.maker.getSession(row.id)?.sent.length ?? 0) > 0), 'the recovery settles');
+      assert.equal(creates, member ? 2 : 1);
+      assert.deepEqual(h.maker.getSession(row.id)?.sent ?? [], member ? ['hello group'] : []);
+      assert.ok(asked.some(([id, device, provider]) => id === row.id && device === 'dev-group' && provider === 'p-dev'));
+    } finally {
+      await h.queue.dispose();
+    }
+  });
+}
+
 test('L342 controller bridge fixture', { timeout: 60_000, skip: process.env.CINDY_L342_TEST_BRIDGE !== '1' }, async t => {
   const agent = 'codex';
   const r = await modelChangeRuntime(t, { agent });
@@ -15266,3 +15307,631 @@ for (const boundary of ['logout', 'account switch']) {
     void other;
   });
 }
+
+const GROUP_REFUSAL = () => { throw new Error('[UNSUPPORTED_CAPABILITY] Host does not yet support provider groups'); };
+
+function groupRow(sessionId) {
+  return { id: sessionId, status: 'active', agentKind: 'claude-code', model: 'stored-model', workingDir: '/tmp',
+    providerId: 'xd', agentDeviceId: null, permissionMode: 'ask', planModeEnabled: false };
+}
+
+function groupRouteExecutor(routes, order, row) {
+  return {
+    async execute(turn, dispatch) {
+      order.push(`execute:${turn.phase}`);
+      let last;
+      for (const route of routes) {
+        row.providerId = route.providerId;
+        const settled = await dispatch(route, () => order.push(`before:${route.providerId}`));
+        if (settled.kind === 'completed') return settled.result;
+        order.push(`not-started:${route.providerId}:${settled.error?.sdkError ?? ''}`);
+        last = settled.error;
+      }
+      throw last;
+    },
+  };
+}
+
+function groupSend(executor, overrides = {}) {
+  return createProviderGroupSend({
+    executor: () => executor,
+    isGroupSession: () => true,
+    readRow: async () => ({ agentKind: 'claude-code', model: 'stored-model', providerId: 'xd', agentDeviceId: null,
+      remoteHostId: null, sdkSessionId: null }),
+    runReserved: () => assert.fail('a local route must not enter a device reservation'),
+    ...overrides,
+  });
+}
+
+test('provider group: a claimed send uses the executor route instead of the Host group refusal', async t => {
+  t = lifoCleanup(t);
+  const order = [], row = groupRow('group-send');
+  const h = createHarness({ providerGroupSend: groupSend(groupRouteExecutor([{ providerId: 'xd-member', agentDeviceId: null, memberKey: 'local' }], order, row)),
+    readSession: async () => ({ ...row }), assertProviderExecutionSupported: GROUP_REFUSAL });
+  t.after(() => h.queue.dispose());
+  await enqueue(h, 'group-send', { clientId: 'one', text: 'route me' });
+  const session = h.maker.getSession('group-send');
+  assert.deepEqual(session.sent, ['route me']);
+  assert.equal(session.options.providerId, 'xd-member');
+  assert.deepEqual(order, ['execute:first', 'before:xd-member']);
+});
+
+test('provider group: without an executor the session keeps the Host group refusal', async t => {
+  t = lifoCleanup(t);
+  const h = createHarness({ providerGroupSend: groupSend(null), assertProviderExecutionSupported: GROUP_REFUSAL });
+  t.after(() => h.queue.dispose());
+  await h.queue.enqueue('group-dormant', { clientId: 'one', text: 'stay refused' });
+  await waitFor(() => Boolean(h.queue.projection('group-dormant').error));
+  assert.match(h.queue.projection('group-dormant').error, /does not yet support provider groups/);
+  assert.equal(h.maker.getSession('group-dormant'), null);
+});
+
+test('provider group: a member that fails to start hands the turn to the next member once', async t => {
+  t = lifoCleanup(t);
+  const order = [], row = groupRow('group-switch');
+  const h = createHarness({ providerGroupSend: groupSend(groupRouteExecutor([
+    { providerId: 'down', agentDeviceId: null, memberKey: 'local' }, { providerId: 'up', agentDeviceId: null, memberKey: 'local' },
+  ], order, row)), readSession: async () => ({ ...row }), assertProviderExecutionSupported: GROUP_REFUSAL });
+  t.after(() => h.queue.dispose());
+  const create = h.maker.createSession;
+  const created = [];
+  h.maker.createSession = async opts => {
+    created.push(opts.providerId);
+    if (opts.providerId === 'down') throw Object.assign(new Error('rate limited'), { sdkError: 'rate_limit' });
+    return create(opts);
+  };
+  await enqueue(h, 'group-switch', { clientId: 'one', text: 'try again elsewhere' });
+  assert.deepEqual(created, ['down', 'up']);
+  assert.deepEqual(h.maker.getSession('group-switch').sent, ['try again elsewhere']);
+  assert.equal(h.maker.getSession('group-switch').options.providerId, 'up');
+  assert.deepEqual(order, ['execute:first', 'before:down', 'not-started:down:rate_limit', 'before:up']);
+});
+
+test('provider group: a failure after the vendor turn is reserved is not retried on another member', async t => {
+  t = lifoCleanup(t);
+  const order = [], row = groupRow('group-reserved');
+  const h = createHarness({ providerGroupSend: groupSend(groupRouteExecutor([
+    { providerId: 'first', agentDeviceId: null, memberKey: 'local' }, { providerId: 'second', agentDeviceId: null, memberKey: 'local' },
+  ], order, row)), readSession: async () => ({ ...row }), assertProviderExecutionSupported: GROUP_REFUSAL });
+  t.after(() => h.queue.dispose());
+  const create = h.maker.createSession;
+  h.maker.createSession = async opts => {
+    const session = await create(opts);
+    const send = session.send;
+    session.send = async (text, sendOpts = {}) => {
+      sendOpts.onTurnReserved?.(++session.generation);
+      throw new Error('stream dropped after reservation');
+    };
+    void send;
+    return session;
+  };
+  await h.queue.enqueue('group-reserved', { clientId: 'one', text: 'once only' });
+  await waitFor(() => Boolean(h.queue.projection('group-reserved').error) || order.length >= 3);
+  assert.deepEqual(order, ['execute:first', 'before:first']);
+});
+
+test('provider group: a group send that every member rejects before dispatch writes its error row and closes the marker, also right after a Desktop hold is released', async t => {
+  for (const mode of ['plain', 'after-hold-release']) {
+    const id = `group-rejected-error-row-${mode}`;
+    const order = [];
+    const task = await undispatchedMarkerTask(id);
+    const row = { ...groupRow(id) };
+    const { maker, handles } = createRealMarkerMaker(t, {
+      send: async (handle) => {
+        order.push(`send:${handle.id}`);
+        throw new TurnDispatchRejectedError('provider rejected the turn before dispatch');
+      },
+    });
+    const h = createHarness({
+      ...task.deps,
+      getMaker: () => maker,
+      providerGroupSend: groupSend(groupRouteExecutor([
+        { providerId: 'first', agentDeviceId: null, memberKey: 'local' }, { providerId: 'second', agentDeviceId: null, memberKey: 'local' },
+      ], order, row)),
+      readSession: async sessionId => ({ ...(await task.deps.readSession(sessionId)), ...row }),
+      assertProviderExecutionSupported: GROUP_REFUSAL,
+    });
+    t.after(() => h.queue.dispose());
+    if (mode === 'after-hold-release') {
+      h.queue.holdForDesktop('Desktop is using the profile');
+      assert.equal(await h.queue.releaseDesktopHold(), true);
+    }
+    await h.queue.enqueue(id, { clientId: 'a', text: 'route me' });
+    await waitFor(() => h.persisted.some(item => item.sessionId === id && item.role === 'error'));
+    await settle();
+    const errorRows = h.persisted.filter(item => item.sessionId === id && item.role === 'error');
+    assert.equal(h.persisted.filter(item => item.sessionId === id && item.role === 'user').length, 1, `mode=${mode}`);
+    assert.equal(errorRows.length, 1, `mode=${mode} one visible error, not dropped by the shutdown and hold guard`);
+    assert.match(String(errorRows[0].content?.message ?? ''), /rejected[^"]*before dispatch/i, `mode=${mode}`);
+    assert.equal(handles.reduce((sum, handle) => sum + handle.sent.length, 0), 0, `mode=${mode}`);
+    assert.equal(isMarkerOpen(await task.marker()), false, `mode=${mode} ${JSON.stringify(await task.marker())}`);
+    assert.equal(await task.restartContinuations(), 0, `mode=${mode}`);
+    await h.queue.dispose();
+  }
+});
+
+test('provider group: a marker left open by the previous turn is settled once by the next group turn, closed when every member is rejected before dispatch, kept while a later member runs, and kept when delivery is unknown', async t => {
+  for (const mode of ['all-rejected', 'second-dispatches', 'unknown-delivery']) {
+    const id = `group-carried-marker-${mode}`;
+    const order = [];
+    const created = [];
+    let failFirstMarkEnded = true;
+    let markEndedCalls = 0;
+    let turnNo = 0;
+    const task = await undispatchedMarkerTask(id, {
+      markEnded: async (sessionId, at, _admission, assertUndispatched) => {
+        markEndedCalls += 1;
+        if (failFirstMarkEnded) {
+          failFirstMarkEnded = false;
+          throw new Error('SQLITE_BUSY: transient end write failure');
+        }
+        return markSessionTurnEndedDurable(sessionId, at, assertUndispatched);
+      },
+    });
+    const row = { ...groupRow(id) };
+    const routes = [{ providerId: 'first', agentDeviceId: null, memberKey: 'local' }];
+    const { maker, handles } = createRealMarkerMaker(t, {
+      send: async (handle, msg) => {
+        order.push(`send:${turnNo}`);
+        if (turnNo === 2 && mode === 'second-dispatches') { handle.sent.push(msg); return; }
+        if (turnNo === 2 && mode === 'unknown-delivery') throw new Error('transport error after provider dispatch');
+        throw new TurnDispatchRejectedError(`provider rejected turn ${turnNo} before dispatch`);
+      },
+    });
+    const create = maker.createSession.bind(maker);
+    maker.createSession = async opts => {
+      created.push(`${turnNo}:${opts.providerId}`);
+      if (opts.providerId === 'down') throw Object.assign(new Error('rate limited'), { sdkError: 'rate_limit' });
+      return create(opts);
+    };
+    const h = createHarness({
+      ...task.deps,
+      getMaker: () => maker,
+      providerGroupSend: groupSend(groupRouteExecutor(routes, order, row)),
+      readSession: async sessionId => ({ ...(await task.deps.readSession(sessionId)), ...row }),
+      assertProviderExecutionSupported: GROUP_REFUSAL,
+    });
+    t.after(() => h.queue.dispose());
+    const errorRows = () => h.persisted.filter(item => item.sessionId === id && item.role === 'error');
+    turnNo = 1;
+    await h.queue.enqueue(id, { clientId: 'u-1', text: 'first never dispatched' });
+    await waitFor(() => errorRows().length === 1 && markEndedCalls === 1 && !h.queue.projection(id).turnInProgress);
+    await settle();
+    assert.equal(isMarkerOpen(await task.marker()), true, `mode=${mode} the failed close leaves the first marker open`);
+    turnNo = 2;
+    routes.splice(0, routes.length, { providerId: 'down', agentDeviceId: null, memberKey: 'local' },
+      { providerId: 'second', agentDeviceId: null, memberKey: 'local' });
+    await h.queue.enqueue(id, { clientId: 'u-2', text: 'second turn' });
+    if (mode === 'second-dispatches') {
+      await waitFor(() => handles.some(handle => handle.sent.length === 1));
+      await settle();
+      assert.equal(markEndedCalls, 1, `mode=${mode} the member that failed to start does not close the marker`);
+      assert.equal(isMarkerOpen(await task.marker()), true, `mode=${mode} the running turn keeps its marker`);
+      assert.equal(errorRows().length, 1, `mode=${mode} no error row for a member the group moved past`);
+      const live = handles.find(handle => handle.sent.length === 1);
+      assert.deepEqual(live.sent.map(item => item.content ?? item), ['second turn'], `mode=${mode} the second member gets the new message, not a resume of the old turn`);
+      live.emit({ type: 'done', data: {} });
+      await waitFor(() => !h.queue.projection(id).turnInProgress && markEndedCalls >= 2);
+      await settle();
+      assert.equal(markEndedCalls, 2, `mode=${mode} the whole turn settles once, when it finishes`);
+      assert.equal(isMarkerOpen(await task.marker()), false, `mode=${mode} ${JSON.stringify(await task.marker())}`);
+      assert.equal(await task.restartContinuations(), 0, `mode=${mode}`);
+      assert.equal(h.queue.projection(id).error ?? null, null, `mode=${mode}`);
+    } else {
+      await waitFor(() => !h.queue.projection(id).turnInProgress && order.includes('send:2'));
+      await settle();
+      if (mode === 'all-rejected') {
+        assert.match(String(h.queue.projection(id).error ?? ''), /rejected[^"]*before dispatch/i, `mode=${mode}`);
+        assert.equal(markEndedCalls, 2, `mode=${mode} the carried marker is closed once, after the last member`);
+        assert.equal(isMarkerOpen(await task.marker()), false, `mode=${mode} ${JSON.stringify(await task.marker())}`);
+        assert.equal(await task.restartContinuations(), 0, `mode=${mode} a restart does not resume a turn no member received`);
+      } else {
+        assert.equal(markEndedCalls, 1, `mode=${mode} an unknown delivery never closes the marker`);
+        assert.equal(isMarkerOpen(await task.marker()), true, `mode=${mode} ${JSON.stringify(await task.marker())}`);
+        assert.equal(await task.restartContinuations(), 1, `mode=${mode} a restart still resumes once`);
+      }
+    }
+    assert.deepEqual(created.filter(item => item.startsWith('2:')), ['2:down', '2:second'], `mode=${mode}`);
+    assert.ok(order.includes('not-started:down:rate_limit'), `mode=${mode} ${order.join(' ')}`);
+    assert.equal(order.filter(item => item === 'send:2').length, 1, `mode=${mode} ${order.join(' ')}`);
+    assert.equal(handles.reduce((sum, handle) => sum + handle.sent.length, 0), mode === 'second-dispatches' ? 1 : 0, `mode=${mode}`);
+    await h.queue.dispose();
+  }
+});
+
+test('provider group: when every member fails to start the original send failure is returned, not a new error', async t => {
+  t = lifoCleanup(t);
+  const order = [], row = groupRow('group-all-down');
+  const h = createHarness({ providerGroupSend: groupSend(groupRouteExecutor([{ providerId: 'down', agentDeviceId: null, memberKey: 'local' }],
+    order, row)), readSession: async () => ({ ...row }), assertProviderExecutionSupported: GROUP_REFUSAL });
+  t.after(() => h.queue.dispose());
+  h.maker.createSession = async () => { throw Object.assign(new Error('rate limited'), { sdkError: 'rate_limit' }); };
+  await h.queue.enqueue('group-all-down', { clientId: 'one', text: 'nowhere to run' });
+  await waitFor(() => Boolean(h.queue.projection('group-all-down').error));
+  assert.equal(h.queue.projection('group-all-down').error, 'LAZY_CREATE_FAILED: rate limited');
+  assert.equal(h.queue.projection('group-all-down').pendingQueue[0].clientId, 'one');
+  assert.deepEqual(order, ['execute:first', 'before:down', 'not-started:down:rate_limit']);
+});
+
+test('provider group: turn-executor settles an undispatched marker only once per send failure and never prematurely between member attempts', async t => {
+  for (const grouped of [false, true]) {
+    const id = `single-settle-undispatched-${grouped ? 'group' : 'plain'}`;
+    let markEndedCalls = 0;
+    let failFirstEnd = true;
+    const task = await undispatchedMarkerTask(id, {
+      markEnded: async (sessionId, at, _admission, assertUndispatched) => {
+        markEndedCalls += 1;
+        if (failFirstEnd) {
+          failFirstEnd = false;
+          throw new Error('disk full on first markEnded');
+        }
+        return markSessionTurnEndedDurable(sessionId, at, assertUndispatched);
+      },
+    });
+    const order = [];
+    const row = { ...groupRow(id) };
+    const { maker } = createRealMarkerMaker(t, {
+      send: async () => { throw new TurnDispatchRejectedError('provider rejected before dispatch'); },
+    });
+    const h = createHarness({
+      ...task.deps,
+      getMaker: () => maker,
+      ...(grouped
+        ? {
+            providerGroupSend: groupSend(groupRouteExecutor([
+              { providerId: 'first', agentDeviceId: null, memberKey: 'local' },
+              { providerId: 'second', agentDeviceId: null, memberKey: 'local' },
+            ], order, row)),
+            readSession: async sessionId => ({ ...(await task.deps.readSession(sessionId)), ...row }),
+            assertProviderExecutionSupported: GROUP_REFUSAL,
+          }
+        : {}),
+    });
+    t.after(() => h.queue.dispose());
+    await h.queue.enqueue(id, { clientId: 'once-only', text: 'must settle once' });
+    await waitFor(() => Boolean(h.queue.projection(id).error) && !h.queue.projection(id).turnInProgress);
+    await settle();
+    assert.equal(markEndedCalls, 1, `grouped=${grouped}: undispatched marker must be settled once, not twice`);
+    assert.equal(isMarkerOpen(await task.marker()), true, `grouped=${grouped}: marker stays open after its single failed end write`);
+    await h.queue.dispose();
+    assert.equal(markEndedCalls, 2, `grouped=${grouped}: Host shutdown closes the still-open marker once`);
+    assert.equal(isMarkerOpen(await task.marker()), false, `grouped=${grouped}: marker is closed after Host shutdown`);
+  }
+
+  const fallbackId = 'single-settle-group-fallback';
+  let fallbackMarkEnded = 0;
+  const fallbackTask = await undispatchedMarkerTask(fallbackId, {
+    markEnded: async (sessionId, at, _admission, assertUndispatched) => {
+      fallbackMarkEnded += 1;
+      return markSessionTurnEndedDurable(sessionId, at, assertUndispatched);
+    },
+  });
+  const fallbackOrder = [];
+  const fallbackRow = { ...groupRow(fallbackId) };
+  const { maker: fallbackMaker, handles: fallbackHandles } = createRealMarkerMaker(t);
+  const createFallback = fallbackMaker.createSession.bind(fallbackMaker);
+  fallbackMaker.createSession = async opts => {
+    if (opts.providerId === 'first') throw Object.assign(new Error('first member rate limited'), { sdkError: 'rate_limit' });
+    return createFallback(opts);
+  };
+  const fh = createHarness({
+    ...fallbackTask.deps,
+    getMaker: () => fallbackMaker,
+    providerGroupSend: groupSend(groupRouteExecutor([
+      { providerId: 'first', agentDeviceId: null, memberKey: 'local' },
+      { providerId: 'second', agentDeviceId: null, memberKey: 'local' },
+    ], fallbackOrder, fallbackRow)),
+    readSession: async sessionId => ({ ...(await fallbackTask.deps.readSession(sessionId)), ...fallbackRow }),
+    assertProviderExecutionSupported: GROUP_REFUSAL,
+  });
+  t.after(() => fh.queue.dispose());
+  await fh.queue.enqueue(fallbackId, { clientId: 'fallback-1', text: 'try second member' });
+  await waitFor(() => fallbackHandles.some(handle => handle.sent.length === 1));
+  await settle();
+  assert.equal(fallbackMarkEnded, 0, 'first member failure before dispatch must not settle the marker while second member runs');
+  assert.equal(isMarkerOpen(await fallbackTask.marker()), true);
+  const live = fallbackHandles.find(handle => handle.sent.length === 1);
+  live.emit({ type: 'done', data: {} });
+  await waitFor(() => !fh.queue.projection(fallbackId).turnInProgress && fallbackMarkEnded === 1);
+  await settle();
+  assert.equal(fallbackMarkEnded, 1, 'fallback turn settles its marker exactly once on completion');
+  assert.equal(isMarkerOpen(await fallbackTask.marker()), false);
+});
+
+test('provider group: a route rejection before dispatchTurn clears running state so Desktop hold can release', async t => {
+  for (const mode of ['executor-reject', 'before-send-throw']) {
+    const id = `group-pre-dispatch-reject-${mode}`;
+    const row = { ...groupRow(id) };
+    const executor = mode === 'executor-reject'
+      ? {
+          async execute() {
+            throw new Error('[MODEL_SELECTION_UNAVAILABLE] no member available');
+          },
+        }
+      : {
+          async execute(_turn, dispatch) {
+            row.providerId = 'first';
+            const first = await dispatch(
+              { providerId: 'first', agentDeviceId: null, memberKey: 'local' },
+              () => { throw new Error('route hook rejected before dispatchTurn'); },
+            );
+            throw first.error ?? new Error('unexpected completion');
+          },
+        };
+    const h = createHarness({
+      providerGroupSend: groupSend(executor),
+      readSession: async () => ({ ...row }),
+      assertProviderExecutionSupported: GROUP_REFUSAL,
+    });
+    t.after(() => h.queue.dispose());
+    await h.queue.enqueue(id, { clientId: `pre-${mode}`, text: 'must not stick running' });
+    await waitFor(() => Boolean(h.queue.projection(id).error) && !h.queue.projection(id).turnInProgress);
+    await settle();
+    assert.equal(h.queue.hasRunningTurns(), false, `mode=${mode}: turn.running must be cleared when dispatchSelected throws before dispatchTurn`);
+    h.queue.holdForDesktop('Desktop is using the profile');
+    assert.equal(await h.queue.releaseDesktopHold(), true, `mode=${mode}: Desktop hold must release cleanly after pre-dispatch group rejection`);
+    await h.queue.dispose();
+  }
+});
+
+test('turn-executor without providerGroupSend: send failure, beforeSend/prepare throw, user abort, and replay each settle undispatched marker once, clear running, and release Desktop hold', async t => {
+  for (const mode of ['send-failure', 'prepare-throw', 'before-send-throw', 'user-abort']) {
+    const id = `plain-turn-executor-${mode}`;
+    let markEndedCalls = 0;
+    let failFirstEnd = true;
+    const task = await undispatchedMarkerTask(id, {
+      markEnded: async (sessionId, at, _admission, assertUndispatched) => {
+        markEndedCalls += 1;
+        if (failFirstEnd) {
+          failFirstEnd = false;
+          throw new Error(`disk full on first markEnded (${mode})`);
+        }
+        return markSessionTurnEndedDurable(sessionId, at, assertUndispatched);
+      },
+    });
+    const beforeSendEntered = Promise.withResolvers();
+    const { maker } = createRealMarkerMaker(t, {
+      send: async (_handle, _msg, sendOpts) => {
+        if (mode === 'send-failure') throw new TurnDispatchRejectedError('plain send rejected before dispatch');
+        if (mode === 'user-abort') {
+          beforeSendEntered.resolve();
+          await new Promise((_resolve, reject) => {
+            sendOpts.signal.addEventListener('abort', () => {
+              reject(new TurnDispatchRejectedError('user aborted before vendor dispatch'));
+            }, { once: true });
+          });
+        }
+      },
+    });
+    const h = createHarness({
+      ...task.deps,
+      getMaker: () => maker,
+      ...(mode === 'prepare-throw'
+        ? {
+            assertProviderExecutionSupported: () => { throw new Error('provider preflight refused before dispatch'); },
+          }
+        : {}),
+      ...(mode === 'before-send-throw'
+        ? {
+            persistMessage: async (sessionId, input) => {
+              if (input.role === 'user') throw new Error('before-send persistence failed');
+              h.persisted.push({ sessionId, ...input });
+            },
+          }
+        : {}),
+    });
+    t.after(() => h.queue.dispose());
+    const enqueued = h.queue.enqueue(id, { clientId: `plain-${mode}`, text: `plain ${mode}` });
+    if (mode === 'user-abort') {
+      await enqueued;
+      await beforeSendEntered.promise;
+      await h.queue.stop(id);
+      await waitFor(() => !h.queue.projection(id).turnInProgress);
+    } else {
+      await enqueued;
+      await waitFor(() => Boolean(h.queue.projection(id).error) && !h.queue.projection(id).turnInProgress);
+    }
+    await settle();
+    assert.equal(h.queue.hasRunningTurns(), false, `mode=${mode}: running must reset without providerGroupSend`);
+    if (mode === 'prepare-throw') {
+      assert.equal(markEndedCalls, 0, 'prepare-throw fails before start marker is written');
+      assert.equal(isMarkerOpen(await task.marker()), false);
+    } else {
+      assert.equal(markEndedCalls, 1, `mode=${mode}: undispatched marker must settle once, not twice`);
+      assert.equal(isMarkerOpen(await task.marker()), true, `mode=${mode}: marker stays open after single failed end write`);
+    }
+    h.queue.holdForDesktop('Desktop is using the profile');
+    assert.equal(await h.queue.releaseDesktopHold(), true, `mode=${mode}: Desktop hold must release cleanly`);
+    await h.queue.dispose();
+    if (mode === 'send-failure' || mode === 'before-send-throw') {
+      assert.equal(markEndedCalls, 2, `mode=${mode}: runtime disposal closes the remaining undispatched marker once`);
+      assert.equal(isMarkerOpen(await task.marker()), false, `mode=${mode}: marker is closed after runtime disposal`);
+    } else if (mode === 'user-abort') {
+      assert.equal(markEndedCalls, 1, 'mode=user-abort: completed stop turn is not re-settled by undispatched cleanup');
+    }
+  }
+
+  const replayId = 'plain-turn-executor-replay';
+  let replayMarkEnded = 0;
+  let replayFailFirst = true;
+  const replayTask = await undispatchedMarkerTask(replayId, {
+    markEnded: async (sessionId, at, _admission, assertUndispatched) => {
+      replayMarkEnded += 1;
+      if (replayFailFirst) {
+        replayFailFirst = false;
+        throw new Error('disk full on replay markEnded');
+      }
+      return markSessionTurnEndedDurable(sessionId, at, assertUndispatched);
+    },
+  });
+  const { maker: replayMaker } = createRealMarkerMaker(t, {
+    send: async () => { throw new TurnDispatchRejectedError('replay rejected before dispatch'); },
+  });
+  const r = await assembledRecovery(t, {
+    getMaker: () => replayMaker,
+    markStarted: replayTask.deps.markStarted,
+    markEnded: replayTask.deps.markEnded,
+  });
+  await r.db.createTask(replayId);
+  const replayResult = await r.runtimes[0].replay(replayId, 'replay message', { agentKind: 'claude-code', workingDir: r.db.root });
+  assert.equal(replayResult.accepted, false, 'replay pre-dispatch rejection returns accepted=false');
+  await settle();
+  await drainSessionActiveTurnWrites(replayId);
+  const replayMarker = r.db.db.prepare(MARKER_COLUMNS).get(replayId);
+  assert.equal(replayMarkEnded, 1, 'replay failure settles undispatched marker once, not twice');
+  assert.equal(isMarkerOpen(replayMarker), true, 'replay marker stays open after single failed end write');
+  assert.equal(r.h.queue.hasRunningTurns(), false, 'replay failure resets running state');
+  r.h.queue.holdForDesktop('Desktop is using the profile');
+  assert.equal(await r.h.queue.releaseDesktopHold(), true, 'Desktop hold releases after failed replay');
+  await r.h.queue.dispose();
+});
+
+test('provider group: turn stays running across pre-reservation member failure barrier for hold, revoke, stop, abortSession, release, and single marker settlement', async t => {
+  for (const mode of ['hold-release', 'revoke-authority', 'user-stop', 'abort-session', 'switch-succeeds']) {
+    const id = `group-barrier-${mode}`;
+    let markEndedCalls = 0;
+    let failFirstEnd = mode === 'revoke-authority';
+    const task = await undispatchedMarkerTask(id, {
+      markEnded: async (sessionId, at, _admission, assertUndispatched) => {
+        markEndedCalls += 1;
+        if (failFirstEnd) {
+          failFirstEnd = false;
+          throw new Error(`disk full on first markEnded (${mode})`);
+        }
+        return markSessionTurnEndedDurable(sessionId, at, assertUndispatched);
+      },
+    });
+    const row = { ...groupRow(id) };
+    let authority = true;
+    let failSecondSend = false;
+    let member1Threw = false;
+    let member2Sent = 0;
+    let checkThrewCode = null;
+    let secondErrorCode = null;
+    const barrierEntered = Promise.withResolvers();
+    const releaseBarrier = Promise.withResolvers();
+    const { maker, handles } = createRealMarkerMaker(t, {
+      send: async (handle, msg) => {
+        if (failSecondSend) throw new TurnDispatchRejectedError('seed open undispatched marker');
+        member2Sent += 1;
+        handle.sent.push(msg);
+      },
+    });
+    const executor = {
+      async execute(turn, dispatch) {
+        const first = await dispatch({ providerId: 'first', agentDeviceId: null, memberKey: 'local' }, () => {});
+        assert.equal(first.kind, 'not-started', `mode=${mode}: first member must fail before reservation`);
+        barrierEntered.resolve();
+        await releaseBarrier.promise;
+        if (mode === 'abort-session') {
+          try { turn.assertSessionCurrent(); }
+          catch (error) { checkThrewCode = error?.code ?? 'NO_CODE'; }
+        }
+        const second = await dispatch({ providerId: 'second', agentDeviceId: null, memberKey: 'local' }, () => {});
+        if (second.kind === 'completed') return second.result;
+        secondErrorCode = second.error?.code ?? 'NO_CODE';
+        throw second.error;
+      },
+    };
+    let useGroup = mode !== 'revoke-authority';
+    const h = createHarness({
+      ...task.deps,
+      getMaker: () => maker,
+      readSession: async sessionId => ({ ...(await task.deps.readSession(sessionId)), ...row }),
+      assertProviderExecutionSupported: mode === 'revoke-authority'
+        ? (sessionId, providerId, sdkSessionId) => { if (useGroup) GROUP_REFUSAL(sessionId, providerId, sdkSessionId); }
+        : GROUP_REFUSAL,
+      statDirectory: async () => {
+        if (useGroup && !member1Threw) {
+          member1Threw = true;
+          throw new Error('first member pre-reservation send throw');
+        }
+        return { isDirectory: () => true };
+      },
+      providerGroupSend: groupSend(executor, {
+        executor: () => (useGroup && authority ? executor : null),
+      }),
+    });
+    t.after(() => h.queue.dispose());
+
+    if (mode === 'revoke-authority') {
+      failSecondSend = true;
+      await h.queue.enqueue(id, { clientId: 'seed-open-marker', text: 'seed open marker' });
+      await waitFor(() => Boolean(h.queue.projection(id).error) && !h.queue.projection(id).turnInProgress);
+      await settle();
+      assert.equal(markEndedCalls, 1, 'seed turn fails its first markEnded once');
+      assert.equal(isMarkerOpen(await task.marker()), true, 'seed turn leaves an unclosed undispatched marker to carry');
+      failSecondSend = false;
+      useGroup = true;
+      await maker.closeSession(id);
+    }
+    const baseMarkEnded = markEndedCalls;
+
+    await h.queue.enqueue(id, { clientId: `barrier-${mode}`, text: `barrier ${mode}` });
+    await Promise.race([
+      barrierEntered.promise,
+      waitFor(() => Boolean(h.queue.projection(id).error)).then(() => {
+        throw new Error(`mode=${mode}: failed before barrier: ${h.queue.projection(id).error}`);
+      }),
+    ]);
+    await settle();
+
+    assert.equal(h.queue.hasRunningTurns(), true, `mode=${mode}: turn must remain running between member 1 failure and member 2 dispatch`);
+    assert.equal(h.queue.projection(id).turnInProgress, true, `mode=${mode}: projection must stay busy across member switch barrier`);
+    assert.equal(markEndedCalls, baseMarkEnded, `mode=${mode}: undispatched marker must not settle mid-switch`);
+
+    if (mode === 'hold-release') {
+      h.queue.holdForDesktop('Desktop is using the profile');
+      assert.equal(await h.queue.releaseDesktopHold(), false, 'releaseDesktopHold must refuse to dispose runtime while group send is between members');
+      releaseBarrier.resolve();
+      await waitFor(() => !h.queue.hasRunningTurns());
+      await settle();
+      assert.equal(member2Sent, 0, 'held profile must refuse dispatching member 2');
+      assert.equal(markEndedCalls, baseMarkEnded, 'hold-release: no extra markEnded when no marker was written');
+      assert.equal(await h.queue.releaseDesktopHold(), true, 'releaseDesktopHold succeeds cleanly after group send exits');
+    } else if (mode === 'revoke-authority') {
+      authority = false;
+      releaseBarrier.resolve();
+      await waitFor(() => !h.queue.hasRunningTurns() && !h.queue.projection(id).turnInProgress);
+      await settle();
+      assert.equal(member2Sent, 0, 'revoked authority must refuse dispatching member 2');
+      assert.equal(h.queue.hasRunningTurns(), false);
+      assert.equal(markEndedCalls, baseMarkEnded + 1, 'revoke-authority: carried undispatched marker settles once on final group exit');
+      assert.equal(isMarkerOpen(await task.marker()), false, 'revoke-authority: carried marker is closed once');
+      h.queue.holdForDesktop('Desktop is using the profile');
+      assert.equal(await h.queue.releaseDesktopHold(), true, 'revoke-authority: Desktop hold releases after exit');
+    } else if (mode === 'user-stop' || mode === 'abort-session') {
+      if (mode === 'user-stop') await h.queue.stop(id);
+      else await h.queue.abortSession(id);
+      assert.equal(markEndedCalls, baseMarkEnded + 1, `${mode}: stop/abort settles marker once`);
+      releaseBarrier.resolve();
+      await waitFor(() => !h.queue.projection(id).turnInProgress);
+      await settle();
+      if (mode === 'abort-session') {
+        assert.equal(checkThrewCode, 'PRECONDITION_FAILED', 'abort-session: executionCore check must fail with PRECONDITION_FAILED before writing next route');
+        assert.equal(secondErrorCode, 'PRECONDITION_FAILED', 'abort-session: send refusal must carry PRECONDITION_FAILED so failurePolicy stays instead of penalizing members');
+      }
+      assert.equal(member2Sent, 0, `${mode}: stopped turn must not dispatch member 2`);
+      assert.equal(h.queue.hasRunningTurns(), false, `${mode}: member 2 must not resurrect turn.running`);
+      assert.equal(markEndedCalls, baseMarkEnded + 1, `${mode}: releasing barrier must not double-settle after stop/abort`);
+      h.queue.holdForDesktop('Desktop is using the profile');
+      assert.equal(await h.queue.releaseDesktopHold(), true, `${mode}: Desktop hold releases cleanly`);
+    } else {
+      releaseBarrier.resolve();
+      await waitFor(() => member2Sent === 1 && handles.some(handle => handle.sent.length === 1));
+      await settle();
+      assert.equal(h.queue.hasRunningTurns(), true, 'switch-succeeds: turn remains running while member 2 executes');
+      assert.equal(markEndedCalls, baseMarkEnded, 'switch-succeeds: marker stays open until member 2 finishes');
+      const live = handles.find(handle => handle.sent.length === 1);
+      live.emit({ type: 'done', data: {} });
+      await waitFor(() => !h.queue.projection(id).turnInProgress && markEndedCalls === baseMarkEnded + 1);
+      await settle();
+      assert.equal(h.queue.hasRunningTurns(), false);
+      assert.equal(markEndedCalls, baseMarkEnded + 1, 'switch-succeeds: marker closes exactly once on member 2 done');
+      assert.equal(isMarkerOpen(await task.marker()), false);
+      h.queue.holdForDesktop('Desktop is using the profile');
+      assert.equal(await h.queue.releaseDesktopHold(), true, 'switch-succeeds: Desktop hold releases after done');
+    }
+    await h.queue.dispose();
+  }
+});

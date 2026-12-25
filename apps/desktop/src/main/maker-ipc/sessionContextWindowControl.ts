@@ -8,7 +8,7 @@ import {
   resolveContextWindowBudgetTiers,
 } from '../../shared/sessionContextWindowBudget.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
-import { resolveRouteContextWindowBounds } from '../../shared/sessionContextWindow.js';
+import { resolveRouteContextWindowBounds, resolveShareClientDefaultWindow } from '../../shared/sessionContextWindow.js';
 import type { SessionContextWindowBounds } from '../../shared/sessionContextWindowBounds.js';
 import { readModelContextLimit } from '../maker-host/model-context-limit-store.js';
 
@@ -45,15 +45,14 @@ export async function resolveRemoteSessionContextWindowBounds(input: {
   const clientLimit = share
     ? readModelContextLimit(input.agent, remoteBounds.providerId, input.modelId, input.agentDeviceId)
     : null;
-  const clientDefaultWindow = typeof clientLimit === 'number' && Number.isFinite(clientLimit) && clientLimit > 0
-    ? Math.round(clientLimit)
-    : null;
   const budget = typeof input.budget === 'number' && Number.isFinite(input.budget) && input.budget > 0
     ? Math.round(input.budget)
     : null;
   return {
     providerId: remoteBounds.providerId,
-    defaultWindow: clientDefaultWindow ?? remoteBounds.defaultWindow,
+    defaultWindow: share
+      ? resolveShareClientDefaultWindow(clientLimit, remoteBounds.defaultWindow, remoteBounds.maxWindow)
+      : remoteBounds.defaultWindow,
     maxWindow: remoteBounds.maxWindow,
     modelLimit: null,
     budget,
