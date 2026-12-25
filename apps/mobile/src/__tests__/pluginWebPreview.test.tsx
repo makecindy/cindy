@@ -1,16 +1,35 @@
 // @vitest-environment jsdom
-import type { ReactNode } from 'react';
+import { useImperativeHandle, type ReactNode, type Ref } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { PluginWebPreview } from '@/plugins/PluginWebPreview';
 
 const retry = vi.fn();
 const served = vi.hoisted(() => ({ enabled: false, url: 'http://127.0.0.1:9988/__cindy/' + '1'.repeat(48) }));
-vi.mock('react-native-webview', () => ({
-  WebView: ({ onMessage }: { onMessage(e: { nativeEvent: { data: string } }): void }) =>
-    <div>{['ready','reload','close'].map(action => <button key={action}
-      onClick={() => onMessage({ nativeEvent: { data: 'preview:' + action } })}>{action}</button>)}</div>,
-}));
+const surface = vi.hoisted(() => ({ available: true, inject: vi.fn(), mounts: vi.fn() }));
+vi.mock('react-native-webview', async () => {
+  const { useEffect } = await import('react');
+  return { WebView: ({ ref, source, onMessage, onContentProcessDidTerminate }: {
+    ref: Ref<unknown>; source: { html: string };
+    onMessage(e: { nativeEvent: { data: string } }): void; onContentProcessDidTerminate(): void;
+  }) => {
+    useImperativeHandle(ref, () => ({ injectJavaScript: surface.inject }));
+    useEffect(() => { surface.mounts(); }, []);
+    return <div data-testid="player" data-html={source.html}>
+      {['ready','reload','close','minimize'].map(action => <button key={action}
+        onClick={() => onMessage({ nativeEvent: { data: 'preview:' + action } })}>{action}</button>)}
+      <button onClick={onContentProcessDidTerminate}>crash</button>
+    </div>;
+  } };
+});
+vi.mock('@/session/NativeMcpAppSurface', () => {
+  const Host = ({ surfaceId, children }: { surfaceId: string; children: ReactNode }) => <div data-host={surfaceId}>{children}</div>;
+  const Slot = ({ surfaceId }: { surfaceId: string }) => <div data-slot={surfaceId} />;
+  return {
+    get NativeMcpAppHost() { return surface.available ? Host : null; },
+    get NativeMcpAppSlot() { return surface.available ? Slot : null; },
+  };
+});
 vi.mock('@/plugins/pluginPreviewTransfer', () => ({ createPreviewTransfer: () => async () => ({ bytes: new TextEncoder().encode('{}') }) }));
 vi.mock('@/plugins/pluginLocalPreview', () => ({ preparePluginLocalPreview: async () => ({ url: served.url }) }));
 vi.mock('@/session/useHtmlSnapshot', async () => {
@@ -30,9 +49,11 @@ vi.mock('@/session/HtmlFileReader', () => ({
     <img alt="Game" onLoad={onReady} onError={onError} />,
 }));
 vi.mock('@/session/HtmlPreviewLoading', () => ({ HtmlPreviewLoading: () => null }));
-vi.mock('@/session/NativePreviewModal', () => ({ NativePreviewModal: ({ children }: { children: ReactNode }) => <section>{children}</section> }));
+vi.mock('@/session/NativePreviewModal', () => ({ NativePreviewModal: ({ children, visible = true }: { children: ReactNode; visible?: boolean }) =>
+  visible ? <section>{children}</section> : null }));
 vi.mock('react-native', () => ({
   Platform: { OS: 'ios' },
+  useWindowDimensions: () => ({ width: 390, height: 844 }),
   View: ({ children, onTouchStart }: { children: ReactNode; onTouchStart?(): void }) =>
     <div onTouchStart={onTouchStart}>{children}</div>,
   Pressable: ({ accessibilityLabel, children, onPress }: { accessibilityLabel: string; children: ReactNode; onPress(): void }) =>
@@ -55,10 +76,19 @@ vi.mock('@/theme', async () => {
 afterEach(() => {
   cleanup();
   served.enabled = false;
+  surface.available = true;
   vi.unstubAllGlobals();
   vi.useRealTimers();
   vi.clearAllMocks();
 });
+
+function serveShell() {
+  served.enabled = true;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => ({
+    ok: true, url, headers: new Headers(),
+    json: async () => ({ version: 1, feed: '<head></head>__STUDIO_CONFIG__' }),
+  })));
+}
 
 function openPreview(cover?: ReactNode) {
   const onClose = vi.fn();
@@ -93,11 +123,7 @@ it.each(['loading', 'failed', 'reconnecting'])('allows closing while %s', state 
 });
 
 it('hands the controls to the App only after startup and returns to the original card', async () => {
-  served.enabled = true;
-  vi.stubGlobal('fetch', vi.fn(async (url: string) => ({
-    ok: true, url, headers: new Headers(),
-    json: async () => ({ version: 1, feed: '<head></head>__STUDIO_CONFIG__' }),
-  })));
+  serveShell();
   const onClose = openPreview();
   const ready = await screen.findByText('ready');
   expect(screen.getByRole('button', { name: 'plugins.returnToPlugin' })).toBeTruthy();
@@ -107,4 +133,56 @@ it('hands the controls to the App only after startup and returns to the original
   expect(retry).toHaveBeenCalledOnce();
   fireEvent.click(screen.getByText('close'));
   expect(onClose).toHaveBeenCalledOnce();
+});
+
+function minimizable() {
+  const onMinimize = vi.fn(), onClose = vi.fn(), read = vi.fn();
+  const intent = { kind: 'preview' as const, id: '1', pluginId: 'taptap-play', ghostName: 'Play',
+    url: 'http://127.0.0.1:8792/_m/index.html?cindyView=immersive' };
+  const element = (minimized: boolean) => <PluginWebPreview intent={intent} deviceId="device" read={read}
+    onClose={onClose} minimized={minimized} onMinimize={onMinimize} />;
+  const view = render(element(false));
+  return { onMinimize, onClose, show: (minimized: boolean) => view.rerender(element(minimized)) };
+}
+
+it('keeps the same game page while minimized, pauses it, and resumes it', async () => {
+  serveShell();
+  const { onMinimize, onClose, show } = minimizable();
+  fireEvent.click(await screen.findByText('ready'));
+  const player = screen.getByTestId('player');
+  expect(player.dataset.html).toContain('plugins.minimizePlay');
+  expect(document.querySelector('section [data-slot]')?.getAttribute('data-slot'))
+    .toBe(document.querySelector('[data-host]')?.getAttribute('data-host'));
+  fireEvent.click(screen.getByText('minimize'));
+  expect(onMinimize).toHaveBeenCalledOnce();
+  show(true);
+  expect(document.querySelector('section')).toBeNull();
+  expect(screen.getByTestId('player')).toBe(player);
+  expect(surface.inject).toHaveBeenLastCalledWith(expect.stringContaining('setNativeCovered?.(true)'));
+  show(false);
+  expect(document.querySelector('section [data-slot]')).toBeTruthy();
+  expect(screen.getByTestId('player')).toBe(player);
+  expect(surface.inject).toHaveBeenLastCalledWith(expect.stringContaining('setNativeCovered?.(false)'));
+  expect(surface.mounts).toHaveBeenCalledOnce();
+  expect(onClose).not.toHaveBeenCalled();
+});
+
+it('reloads a minimized game whose page the system reclaimed', async () => {
+  serveShell();
+  const { show } = minimizable();
+  fireEvent.click(await screen.findByText('ready'));
+  show(true);
+  fireEvent.click(screen.getByText('crash'));
+  expect(retry).toHaveBeenCalledOnce();
+  expect(screen.getByTestId('player')).toBeTruthy();
+});
+
+it('does not offer minimizing when the phone cannot keep the page alive', async () => {
+  serveShell();
+  surface.available = false;
+  const { onMinimize } = minimizable();
+  fireEvent.click(await screen.findByText('ready'));
+  expect(screen.getByTestId('player').dataset.html).not.toContain('plugins.minimizePlay');
+  fireEvent.click(screen.getByText('minimize'));
+  expect(onMinimize).not.toHaveBeenCalled();
 });

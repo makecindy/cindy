@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Platform, Pressable, StyleSheet, View } from 'react-native';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { Platform, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { WebView } from 'react-native-webview';
-import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { SafeAreaProvider, useSafeAreaInsets, type EdgeInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { RotateCw, X, type LucideIcon } from 'lucide-react-native';
 import type { PluginNativeIntent } from '@cindy/device-link';
 import { Text } from '@/components/AppText';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
+import { NativeMcpAppHost, NativeMcpAppSlot } from '@/session/NativeMcpAppSurface';
 import { NativePreviewModal } from '@/session/NativePreviewModal';
 import { HtmlSnapshotReader } from '@/session/HtmlFileReader';
 import { HtmlPreviewLoading } from '@/session/HtmlPreviewLoading';
@@ -14,32 +15,40 @@ import { HTML_BROWSER_CONTROL_SIZE } from '@/session/HtmlBrowserChrome.types';
 import { useHtmlSnapshot } from '@/session/useHtmlSnapshot';
 import type { PrepareMobileHtmlPreview } from '@/session/mobileHtmlPreview';
 import { iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme } from '@/theme';
-import { allowPlayNavigation, isPlayPreview, preparePlayShell, playSource } from './tapTapPlayPreview';
+import { allowPlayNavigation, isPlayPreview, playCoveredScript, preparePlayShell, playSource } from './tapTapPlayPreview';
 import type { PreviewReader } from './pluginPreviewTransfer';
 
 interface PluginWebPreviewProps {
   intent: Extract<PluginNativeIntent, { kind: 'preview' }>;
   deviceId: string;
   read: PreviewReader;
-  cover?: React.ReactNode;
+  cover?: ReactNode;
+  minimized?: boolean;
+  onMinimize?(): void;
   onClose(): void;
 }
 
-export function PluginWebPreview(props: PluginWebPreviewProps) {
-  return <NativePreviewModal visible animationType="slide" onRequestClose={props.onClose}
-    supportedOrientations={['portrait', 'landscape-left', 'landscape-right']}>
-    <SafeAreaProvider>
-      <PluginWebPreviewBody {...props} />
-    </SafeAreaProvider>
-  </NativePreviewModal>;
+function PreviewSurface({ browser, children }: { browser?: RefObject<WebView | null>; children(insets: EdgeInsets): ReactNode }) {
+  const insets = useSafeAreaInsets();
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    browser?.current?.injectJavaScript(`
+      document.documentElement.style.setProperty('--xd-sat', '${Math.round(insets.top)}px');
+      document.documentElement.style.setProperty('--xd-sab', '${Math.round(insets.bottom)}px');
+      window.dispatchEvent(new Event('resize')); true;
+    `);
+  }, [browser, insets.top, insets.bottom]);
+  return children(insets);
 }
 
-function PluginWebPreviewBody({ intent, deviceId, read, onClose, cover }: PluginWebPreviewProps) {
+export function PluginWebPreview({ intent, deviceId, read, onClose, cover, minimized = false, onMinimize }: PluginWebPreviewProps) {
   const { t, i18n } = useTranslation();
   const lang = i18n?.language;
   const isPlay = isPlayPreview(intent.pluginId, intent.url);
   const { colors } = useTheme();
-  const insets = useSafeAreaInsets();
+  const viewport = useWindowDimensions();
+  const surfaceId = 'play-preview:' + useId();
+  const canMinimize = isPlay && !!onMinimize && !!NativeMcpAppHost && !!NativeMcpAppSlot;
   const browser = useRef<WebView>(null);
   const reader = useRef(read);
   reader.current = read;
@@ -73,29 +82,22 @@ function PluginWebPreviewBody({ intent, deviceId, read, onClose, cover }: Plugin
   const entry = snapshot.preview?.url;
   const closeLabel = t('plugins.returnToPlugin');
   const reloadLabel = t('files.preview.htmlReload');
-  const player = useMemo(() => shell && entry ? playSource(shell, entry,
-    { close: closeLabel, reload: reloadLabel }, lang, poster) : undefined, [shell, entry, closeLabel, reloadLabel, lang, poster]);
+  const minimizeLabel = canMinimize ? t('plugins.minimizePlay') : undefined;
+  const player = useMemo(() => shell && entry ? playSource(shell, entry, { close: closeLabel, reload: reloadLabel,
+    ...(minimizeLabel ? { minimize: minimizeLabel } : {}) }, lang, poster) : undefined,
+  [shell, entry, closeLabel, reloadLabel, minimizeLabel, lang, poster]);
   useEffect(() => {
     if (!player || ready) return;
     const timeout = setTimeout(() => setShell(undefined), 12000);
     return () => clearTimeout(timeout);
   }, [player, ready]);
   useEffect(() => {
-    if (!player || !ready || Platform.OS !== 'android') return;
-    browser.current?.injectJavaScript(`
-      document.documentElement.style.setProperty('--xd-sat', '${Math.round(insets.top)}px');
-      document.documentElement.style.setProperty('--xd-sab', '${Math.round(insets.bottom)}px');
-      window.dispatchEvent(new Event('resize')); true;
-    `);
-  }, [player, ready, insets.top, insets.bottom]);
+    if (player && ready && canMinimize) browser.current?.injectJavaScript(playCoveredScript(minimized));
+  }, [player, ready, canMinimize, minimized]);
   const failed = !!snapshot.error || failure !== undefined;
   const params = new URL(intent.url).searchParams;
   const immersive = params.get('cindyView') === 'immersive';
   const title = immersive ? params.get('cindyTitle')?.slice(0, 80) || intent.ghostName : undefined;
-  const controlsTop = insets.top + spacing.xs;
-  const viewportInsets = immersive
-    ? { ...insets, top: controlsTop + HTML_BROWSER_CONTROL_SIZE + spacing.xs }
-    : undefined;
   const button = (Icon: LucideIcon, label: string, action: () => void) => (
     <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={action}
       style={({ pressed }) => [styles.button, pressed && { backgroundColor: colors.surfaceChip }]}>
@@ -106,59 +108,79 @@ function PluginWebPreviewBody({ intent, deviceId, read, onClose, cover }: Plugin
   const close = button(X, closeLabel, onClose);
   const chrome = { backgroundColor: colors.surfaceElevated, borderColor: colors.borderTranslucent };
   const leavePlayer = () => setShell(undefined);
-  return (
-    <View style={[styles.fill, { backgroundColor: colors.surface }, !immersive && {
-      paddingTop: insets.top, paddingBottom: insets.bottom, paddingLeft: insets.left, paddingRight: insets.right,
-    }]}>
-      {!immersive && <View style={styles.header}>
-        <Text style={[styles.heading, { color: colors.textPrimary }]} numberOfLines={1}>{intent.ghostName}</Text>
-        {reload}{close}
-      </View>}
-      {failed ? <View style={styles.error}>
-        <Text style={[styles.message, { color: colors.textPrimary }]}>{t('plugins.previewFailed')}</Text>
-        {!!failure && <Text numberOfLines={1} style={{ color: colors.textSecondary }}>{failure}</Text>}
-        <MainWindowActionButton action={{ label: t('files.preview.htmlReload'), onPress: snapshot.retry }} />
-      </View> : player ? <WebView ref={browser} source={player} incognito
-        containerStyle={Platform.OS === 'android' ? { marginLeft: insets.left, marginRight: insets.right } : undefined}
-        originWhitelist={['*']} allowFileAccess={false} setSupportMultipleWindows={false}
-        mediaCapturePermissionGrantType="deny" automaticallyAdjustContentInsets={false} contentInsetAdjustmentBehavior="never"
-        onShouldStartLoadWithRequest={request => allowPlayNavigation(request, player.baseUrl, entry, Platform.OS)}
-        onHttpError={({ nativeEvent }) => {
-          if (entry && (nativeEvent.url === entry || nativeEvent.url === new URL('/_m/index.html', entry).href)) leavePlayer();
-        }}
-        onError={leavePlayer} onContentProcessDidTerminate={leavePlayer} onRenderProcessGone={leavePlayer}
-        onMessage={({ nativeEvent: { data } }) => {
-          if (data === 'preview:ready') { snapshot.onReady(); setReady(true); }
-          if (data === 'preview:close') onClose();
-          if (data === 'preview:reload') snapshot.retry();
-        }}
-      /> : <View style={styles.fill}>
-        <HtmlSnapshotReader preview={snapshot.preview}
-          onError={() => setFailure(old => old ?? '')} onReady={() => { snapshot.onReady(); setReady(true); }}
-          viewportInsets={viewportInsets} onNavigationStateChange={snapshot.onNavigationStateChange}
-          loading={<HtmlPreviewLoading title={title} poster={poster} progress={snapshot.progress} />} />
-      </View>}
-      {missing && !failed && <View style={[styles.notice, {
-        bottom: insets.bottom + spacing.sm, left: insets.left + spacing.md, right: insets.right + spacing.md,
-        backgroundColor: colors.surfaceElevated, borderColor: colors.border,
-      }]}>
-        <Text style={[styles.warning, { color: colors.errorText }]} numberOfLines={3}>{t('plugins.previewFailed') + '\n' + missing}</Text>
-        {button(RotateCw, t('files.preview.htmlReload'), snapshot.retry)}
-        {button(X, t('files.preview.done'), () => setMissing(undefined))}
-      </View>}
-      {cover && <View style={StyleSheet.absoluteFill} accessibilityViewIsModal={!immersive}>{cover}</View>}
-      {immersive && (!player || failed || !!cover || !ready) && <>
-        {isPlay && <View style={[styles.controls, chrome, { top: controlsTop, left: insets.left + spacing.sm }]}>{close}</View>}
-        {(!isPlay || reload) && <View style={[styles.controls, chrome, { top: controlsTop, right: insets.right + spacing.sm }]}>
-          {reload}{!isPlay && close}
-        </View>}
-      </>}
-    </View>
-  );
+  const Host = canMinimize ? NativeMcpAppHost : null;
+  const Slot = canMinimize ? NativeMcpAppSlot : null;
+  const playing = !failed && !!player;
+  const game = playing ? <WebView ref={browser} source={player} incognito
+    originWhitelist={['*']} allowFileAccess={false} setSupportMultipleWindows={false}
+    mediaCapturePermissionGrantType="deny" automaticallyAdjustContentInsets={false} contentInsetAdjustmentBehavior="never"
+    onShouldStartLoadWithRequest={request => allowPlayNavigation(request, player.baseUrl, entry, Platform.OS)}
+    onHttpError={({ nativeEvent }) => {
+      if (entry && (nativeEvent.url === entry || nativeEvent.url === new URL('/_m/index.html', entry).href)) leavePlayer();
+    }}
+    onError={leavePlayer} onContentProcessDidTerminate={minimized ? snapshot.retry : leavePlayer}
+    onRenderProcessGone={minimized ? snapshot.retry : leavePlayer}
+    onMessage={({ nativeEvent: { data } }) => {
+      if (data === 'preview:ready') { snapshot.onReady(); setReady(true); }
+      if (data === 'preview:close') onClose();
+      if (data === 'preview:reload') snapshot.retry();
+      if (data === 'preview:minimize' && canMinimize) onMinimize();
+    }}
+  /> : null;
+  return <>
+    {Host && game ? <Host surfaceId={surfaceId} pointerEvents="none"
+      accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+      style={[styles.offscreen, { width: viewport.width, height: viewport.height }]}>{game}</Host> : null}
+    <NativePreviewModal visible={!minimized} animationType="slide" onRequestClose={onClose}
+      supportedOrientations={['portrait', 'landscape-left', 'landscape-right']}>
+      <SafeAreaProvider>
+        <PreviewSurface browser={playing && ready ? browser : undefined}>{insets => {
+          const controlsTop = insets.top + spacing.xs;
+          const sides = Platform.OS === 'android' ? { marginLeft: insets.left, marginRight: insets.right } : undefined;
+          return <View style={[styles.fill, { backgroundColor: colors.surface }, !immersive && {
+            paddingTop: insets.top, paddingBottom: insets.bottom, paddingLeft: insets.left, paddingRight: insets.right,
+          }]}>
+            {!immersive && <View style={styles.header}>
+              <Text style={[styles.heading, { color: colors.textPrimary }]} numberOfLines={1}>{intent.ghostName}</Text>
+              {reload}{close}
+            </View>}
+            {failed ? <View style={styles.error}>
+              <Text style={[styles.message, { color: colors.textPrimary }]}>{t('plugins.previewFailed')}</Text>
+              {!!failure && <Text numberOfLines={1} style={{ color: colors.textSecondary }}>{failure}</Text>}
+              <MainWindowActionButton action={{ label: t('files.preview.htmlReload'), onPress: snapshot.retry }} />
+            </View> : playing ? Slot ? <Slot surfaceId={surfaceId} style={[styles.fill, sides]} />
+              : <View style={[styles.fill, sides]}>{game}</View> : <View style={styles.fill}>
+              <HtmlSnapshotReader preview={snapshot.preview}
+                onError={() => setFailure(old => old ?? '')} onReady={() => { snapshot.onReady(); setReady(true); }}
+                viewportInsets={immersive ? { ...insets, top: controlsTop + HTML_BROWSER_CONTROL_SIZE + spacing.xs } : undefined}
+                onNavigationStateChange={snapshot.onNavigationStateChange}
+                loading={<HtmlPreviewLoading title={title} poster={poster} progress={snapshot.progress} />} />
+            </View>}
+            {missing && !failed && <View style={[styles.notice, {
+              bottom: insets.bottom + spacing.sm, left: insets.left + spacing.md, right: insets.right + spacing.md,
+              backgroundColor: colors.surfaceElevated, borderColor: colors.border,
+            }]}>
+              <Text style={[styles.warning, { color: colors.errorText }]} numberOfLines={3}>{t('plugins.previewFailed') + '\n' + missing}</Text>
+              {button(RotateCw, t('files.preview.htmlReload'), snapshot.retry)}
+              {button(X, t('files.preview.done'), () => setMissing(undefined))}
+            </View>}
+            {cover && <View style={StyleSheet.absoluteFill} accessibilityViewIsModal={!immersive}>{cover}</View>}
+            {immersive && (!player || failed || !!cover || !ready) && <>
+              {isPlay && <View style={[styles.controls, chrome, { top: controlsTop, left: insets.left + spacing.sm }]}>{close}</View>}
+              {(!isPlay || reload) && <View style={[styles.controls, chrome, { top: controlsTop, right: insets.right + spacing.sm }]}>
+                {reload}{!isPlay && close}
+              </View>}
+            </>}
+          </View>;
+        }}</PreviewSurface>
+      </SafeAreaProvider>
+    </NativePreviewModal>
+  </>;
 }
 
 const styles = StyleSheet.create({
   fill: { flex: 1 },
+  offscreen: { position: 'absolute', left: -100_000, top: 0 },
   notice: { position: 'absolute', flexDirection: 'row', alignItems: 'center', padding: spacing.sm,
     borderRadius: radius.container, borderWidth: StyleSheet.hairlineWidth },
   warning: { flex: 1, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },

@@ -93,6 +93,8 @@ Keep your computer online. On your phone, open the task and tap **Play on phone*
 
 Games with a demo start playing automatically. Tap the game or **Play** to take over, then tap **For You** at the top to watch the demo again. For games without a demo, tap **Play** on the cover.
 
+To send a message without losing your place, tap the down arrow at the top right. The game pauses and **Keep playing** appears above the message box. Tap it to return to the same moment, or tap **×** beside it to end the session. Multiplayer rooms keep running while minimized. If you leave the task, stay in another app too long, or your phone reclaims the game page, the game starts over next time.
+
 Tap **×** at the top left to return to the Cindy card. After changing the code on your computer, tap the game title during the demo to open the details, then tap **Reload webpage**.
 
 The preview only shows your current game. Likes and follows stay local. If the TapTap Play interface is unavailable, the game opens directly with **×** at the top left and reload at the top right.

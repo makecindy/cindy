@@ -5,6 +5,7 @@ import { Keyboard } from 'react-native';
 import { GHOST_CARD_PENDING_UNCONFIRMED_MS } from '@cindy/maker-shared/ghost-card-action';
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { __resetTaskPluginShortcutsForTest, useTaskPluginShortcuts } from "../plugins/useTaskPluginShortcuts";
+import { OpenTaskPluginShortcut } from "../plugins/openTaskPluginShortcut";
 import { PluginCardActions } from "../plugins/PluginCardActions";
 import { pluginCardPlainText } from "../plugins/pluginCardText";
 import { pendingGhostCardFormDelivery } from "@cindy/maker-shared/ghost-card-form";
@@ -2202,4 +2203,135 @@ it('parses an unchanged card payload once across re-renders', async () => {
   await render();
   await render();
   expect(parseFormSpy.calls.filter(([form]) => form === data.form)).toHaveLength(1);
+});
+
+function MinimizableTask({ id = 'task', keep = true, card }: { id?: string; keep?: boolean; card?: unknown }) {
+  const { shortcuts, overlay, open, minimized } = useTaskPluginShortcuts({
+    deviceId: 'device', sessionId: id, enabled: true, keepMinimized: keep });
+  return <>
+    {shortcuts.map(s => <button key={s.id} data-shortcut={s.label} onClick={s.onPress}>{s.label}</button>)}
+    {card ? <OpenTaskPluginShortcut.Provider value={open}>
+      <div data-inline=""><PluginCardActions data={card} deviceId="device" sessionId={id} callId="call" /></div>
+    </OpenTaskPluginShortcut.Provider> : null}
+    {minimized ? <div data-bar={minimized.title}>
+      <button data-resume="" disabled={minimized.disabled} onClick={minimized.onResume}>resume</button>
+      <button data-end="" onClick={minimized.onClose}>end</button>
+    </div> : null}
+    {overlay}
+  </>;
+}
+
+function minimizeFixture() {
+  vi.useFakeTimers();
+  const container = document.createElement('div'), root = createRoot(container);
+  unmount = () => act(() => root.unmount());
+  const item = (id: string, title: string) => ({ id, label: 'Play', disabled: false, taskShortcut: { icon: 'gamepad', title } });
+  const card = (id: string, title: string) => ({ pluginId: 'studio', revision: 'rev', items: [item(id, title)] });
+  const block = (callId: string, id: string, title: string) => ({ id: callId, primitive: 'plugin-card-actions',
+    fallbackMarkdown: '', data: card(id, title) });
+  const state = { polls: 0, opened: [] as string[], closed: 0, missing: false };
+  h.invoke.mockImplementation(async (_device, _channel, [request]) => {
+    if (request.query === 'task-shortcuts') return { ref: request.ref, display: { title: 'Games' }, revision: '1',
+      blocks: [block('call', 'moon', 'Moon'), block('other', 'sun', 'Sun')] };
+    if (request.actionId === 'open-interaction') return { result: { pageId: 'page-' + state.opened.length } };
+    if (request.actionId === 'close-interaction') state.closed++;
+    if (request.actionId === 'poll') {
+      state.polls++;
+      if (state.missing) throw new Error('[NOT_FOUND] Page closed');
+      const id = state.opened.at(-1);
+      return { result: { confirms: [], intents: id ? [{ id: 'game-' + id, kind: 'preview', pluginId: 'studio',
+        ghostName: 'Studio', url: 'http://localhost:1234/' + id }] : [] } };
+    }
+    if (['moon', 'sun'].includes(request.actionId)) state.opened.push(request.actionId);
+    return { result: {} };
+  });
+  const show = (props: Parameters<typeof MinimizableTask>[0] = {}) =>
+    act(async () => root.render(<MinimizableTask {...props} />));
+  const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const click = (selector: string) => act(async () => container.querySelector<HTMLButtonElement>(selector)!.click());
+  const preview = () => container.querySelector('[data-testid="plugin-preview"]')?.textContent;
+  const bar = () => container.querySelector('[data-bar]')?.getAttribute('data-bar');
+  return { container, state, card, show, tick, click, preview, bar };
+}
+
+it('keeps a minimized game open while chatting and returns to the same game', async () => {
+  const { state, show, tick, click, preview, bar } = minimizeFixture();
+  await show();
+  await click('[data-shortcut="Play · Moon"]');
+  await tick(1100);
+  expect(preview()).toContain('/moon');
+  expect(bar()).toBeUndefined();
+  await act(async () => h.preview.onMinimize());
+  expect(bar()).toBe('Moon');
+  expect(h.preview.minimized).toBe(true);
+  await tick(100);
+  const polls = state.polls;
+  await tick(29_000);
+  expect(state.polls).toBe(polls);
+  await tick(62_000);
+  expect(state.polls).toBeGreaterThanOrEqual(polls + 2);
+  expect(state.polls).toBeLessThanOrEqual(polls + 4);
+  h.focused = false;
+  await show();
+  expect(preview()).toContain('/moon');
+  h.focused = true;
+  await show();
+  await click('[data-resume]');
+  expect(bar()).toBeUndefined();
+  expect(h.preview.minimized).toBe(false);
+  expect(state.opened).toEqual(['moon']);
+});
+
+it('returns to the minimized game from its shortcut and replaces it with another one', async () => {
+  const { state, show, tick, click, preview, bar } = minimizeFixture();
+  await show();
+  await click('[data-shortcut="Play · Moon"]');
+  await tick(1100);
+  await act(async () => h.preview.onMinimize());
+  await click('[data-shortcut="Play · Moon"]');
+  expect(bar()).toBeUndefined();
+  expect(state.opened).toEqual(['moon']);
+  await act(async () => h.preview.onMinimize());
+  await click('[data-shortcut="Play · Sun"]');
+  await tick(1100);
+  expect(state.opened).toEqual(['moon', 'sun']);
+  expect(preview()).toContain('/sun');
+  expect(bar()).toBeUndefined();
+});
+
+it.each(['end', 'page closed', 'task switch', 'unmounted overlay'])('ends a minimized game on %s', async reason => {
+  const { container, state, show, tick, click, preview, bar } = minimizeFixture();
+  const keep = reason !== 'unmounted overlay';
+  await show({ keep });
+  await click('[data-shortcut="Play · Moon"]');
+  await tick(1100);
+  await act(async () => h.preview.onMinimize());
+  expect(bar()).toBe('Moon');
+  if (reason === 'end') await click('[data-end]');
+  if (reason === 'page closed') {
+    state.missing = true;
+    await tick(31_000);
+  }
+  if (reason === 'task switch') await show({ id: 'another', keep });
+  if (reason === 'unmounted overlay') {
+    h.focused = false;
+    await show({ keep });
+  }
+  expect(preview()).toBeUndefined();
+  expect(bar()).toBeUndefined();
+  expect(container.querySelector('[role="dialog"]')).toBeNull();
+});
+
+it('opens a card game above the message list so the list can recycle its card', async () => {
+  const { container, state, card, show, tick, preview, bar } = minimizeFixture();
+  const data = card('moon', 'Moon');
+  await show({ card: data });
+  await act(async () => container.querySelector<HTMLButtonElement>('[data-inline] button')!.click());
+  await tick(1100);
+  expect(state.opened).toEqual(['moon']);
+  expect(container.querySelector('[data-inline] [data-testid="plugin-preview"]')).toBeNull();
+  await act(async () => h.preview.onMinimize());
+  await show();
+  expect(preview()).toContain('/moon');
+  expect(bar()).toBe('Moon');
 });

@@ -53,7 +53,7 @@ export async function preparePlayShell(source: string, read: PreviewReader, sign
 }
 
 export function playSource(shell: NonNullable<Awaited<ReturnType<typeof preparePlayShell>>>, entry: string,
-  labels: { close: string; reload: string }, lang?: string, cover?: string) {
+  labels: { close: string; reload: string; minimize?: string }, lang?: string, cover?: string) {
   const target = new URL(entry);
   if (target.hostname !== '127.0.0.1' || !target.port || target.protocol !== 'http:' || target.origin === new URL(baseUrl).origin ||
       !/^\/__cindy\/[a-f0-9]{48}$/.test(target.pathname)) return;
@@ -63,6 +63,10 @@ export function playSource(shell: NonNullable<Awaited<ReturnType<typeof prepareP
   const policy = '<meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="' + csp + '">';
   const html = shell.feed.replace('<head>', () => '<head>' + policy).replace(marker, () => config);
   return { html, baseUrl };
+}
+
+export function playCoveredScript(covered: boolean) {
+  return `window.__feed?.setNativeCovered?.(${covered}); true;`;
 }
 
 export function allowPlayNavigation(request: { url: string; isTopFrame?: boolean }, shellUrl: string, entry: string | undefined,
