@@ -444,7 +444,10 @@ export class RemoteDesktopController {
   private deferredStopLockScreen = false;
   private deferredStopPromise: Promise<void> | null = null;
   private readonly deferredLeaseStops = new Set<string>();
-  private readonly deferredLeaseControl = new Map<string, boolean>();
+  private readonly deferredLeaseControl = new Map<
+    string,
+    { controlling: boolean; lockScreen: boolean }
+  >();
   private deferredSafetyNeedsRestore = false;
   private deferredSafetyRestored = false;
   private startingPeer: string | null = null;
@@ -468,11 +471,16 @@ export class RemoteDesktopController {
     this.syncGeneration++;
     this.deps.stopClipboardVersion?.();
   }
-  private deferLeaseStop(active: ActiveLease): void {
-    if (!this.hasActiveLease(active) || this.deferredLeaseStops.has(active.lease)) return;
+  private deferLeaseStop(active: ActiveLease, lockScreen = false): void {
+    if (!this.hasActiveLease(active)) return;
+    const deferred = this.deferredLeaseControl.get(active.lease);
+    if (deferred) {
+      deferred.lockScreen ||= lockScreen;
+      return;
+    }
     if (this.deferredLeaseStops.size === 0) this.deferredSafetyRestored = false;
     this.deferredLeaseStops.add(active.lease);
-    this.deferredLeaseControl.set(active.lease, active.controlling);
+    this.deferredLeaseControl.set(active.lease, { controlling: active.controlling, lockScreen });
     if (active.controlling) this.deferredSafetyNeedsRestore = true;
     void this.revokeControl(true, true, active);
   }
@@ -887,16 +895,27 @@ export class RemoteDesktopController {
       const waiting = this.stopping;
       if (!waiting) return Promise.resolve();
       if (this.stoppingReason !== 'remote-force-stop') return waiting;
-      this.deferLeaseStop(active);
+      if (this.deferredStopPromise &&
+        (!this.deferredStopPeer || this.deferredStopPeer === active.peer)) {
+        this.deferLeaseStop(active, lockScreen);
+        if (lockScreen) this.deferredStopLockScreen = true;
+        return this.deferredStopPromise;
+      }
+      this.deferLeaseStop(active, lockScreen);
       const deferred = waiting
         .catch(() => {})
         .then(() => {
-          this.deferredLeaseStops.delete(active.lease);
-          if (!this.hasActiveLease(active)) return;
           const deferredStop = this.deferredStopPromise;
-          if (!deferredStop || !this.deferredStopPeer || this.deferredStopPeer === active.peer)
-            return deferredStop ?? this.stopLease(active, lockScreen, reason);
-          return this.stopLease(active, lockScreen, reason);
+          if (deferredStop && (!this.deferredStopPeer || this.deferredStopPeer === active.peer))
+            return deferredStop;
+          const deferredState = this.deferredLeaseControl.get(active.lease);
+          const deferredLockScreen = deferredState?.lockScreen ?? lockScreen;
+          this.deferredLeaseStops.delete(active.lease);
+          if (!this.hasActiveLease(active)) {
+            this.deferredLeaseControl.delete(active.lease);
+            return;
+          }
+          return this.stopLease(active, deferredLockScreen, reason);
         });
       void deferred.catch((error) => {
         log.warn('Deferred remote desktop lease stop failed', error);
@@ -925,7 +944,7 @@ export class RemoteDesktopController {
       }
     }
     const deferredControl = this.deferredLeaseControl.get(active.lease);
-    const wasControlling = active.controlling || deferredControl === true;
+    const wasControlling = active.controlling || deferredControl?.controlling === true;
     const wasDeferredStop = deferredControl !== undefined;
     this.deferredLeaseControl.delete(active.lease);
     const otherDeferredLease = this.deferredLeaseControl.size > 0;
@@ -1012,6 +1031,8 @@ export class RemoteDesktopController {
       if (!FORCED_REVOCATION_REASONS.has(reason)) {
         for (const item of this.leases.values()) this.deferLeaseStop(item);
       }
+      if ([...this.deferredLeaseControl.values()].some((item) => item.lockScreen))
+        this.deferredStopLockScreen = true;
       const currentPriority = this.deferredStopReason === 'privacy-exit'
         ? 3
         : this.deferredStopReason
@@ -1640,14 +1661,16 @@ export class RemoteDesktopController {
     }
     return this.stop(active.peer, terminateOnly ? false : undefined, 'privacy-failed');
   }
-  private require(peer: string, lease: string): ActiveLease {
+  private require(peer: string, lease: string, allowDeferredStop = false): ActiveLease {
     this.tick();
-    if (this.isUserStoppedLease(peer, lease))
+    if (!allowDeferredStop && this.isUserStoppedLease(peer, lease))
       throw new Error(this.idleStopped.has(peer) ? 'DESKTOP_IDLE_TIMEOUT' : 'DESKTOP_STOPPED');
     const active = this.leases.get(lease);
-    if (!active || active.peer !== peer || this.accessRevoked(active) ||
+    if (!active || active.peer !== peer || (!allowDeferredStop && this.accessRevoked(active)) ||
       (this.lockingForExit && active.privacyActive))
       throw new Error('DESKTOP_LEASE_EXPIRED');
+    if (allowDeferredStop && !this.authenticationCurrent(active.peer, active.authenticationSession))
+      throw new Error('DESKTOP_AUTHENTICATION_REQUIRED');
     return active;
   }
   viewHeartbeat(lease: string): void {
@@ -2560,7 +2583,11 @@ export class RemoteDesktopController {
     >,
     source: 'relay' | 'media',
   ): Promise<unknown> {
-    const active = this.require(peer, request.lease);
+    const active = this.require(
+      peer,
+      request.lease,
+      request.op === 'stop' && this.locking && this.stoppingReason === 'remote-force-stop',
+    );
     if (active.privacyActive && ['switchDisplay', 'viewerDisplay', 'restoreViewerDisplay', 'resolution'].includes(request.op))
       throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
     if (active.handoff && !HANDOFF_WINDOW_OPS.has(request.op) && !handoffPaste(request))

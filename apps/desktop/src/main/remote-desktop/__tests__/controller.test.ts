@@ -4760,6 +4760,73 @@ describe('multi-display concurrent leases', () => {
     },
   );
 
+  it.each([
+    'stopByUser',
+    'stopDisplay',
+    'signalingLost',
+    'privacy-exit',
+  ] as const)(
+    'merges explicit lock intent with %s after remote forceStop in both orders',
+    async (operation) => {
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+      process.on('unhandledRejection', onUnhandled);
+      try {
+        for (const order of ['explicit-first', 'global-first'] as const) {
+          const h = multiHarness([twoDisplays[0]]);
+        const lockCalls: string[] = [];
+        let rejectRemote!: (error: Error) => void;
+        let entered!: () => void;
+        const enteredPromise = new Promise<void>((resolve) => { entered = resolve; });
+        h.deps.lockScreen = vi.fn(async () => {
+          lockCalls.push(lockCalls.length === 0 ? 'remoteLock' : 'localLock');
+          if (lockCalls.length === 1) {
+            entered();
+            return new Promise<void>((_resolve, reject) => { rejectRemote = reject; });
+          }
+          throw new Error('DESKTOP_LOCK_UNAVAILABLE');
+        });
+        const lease = (await h.controller.request('phone', {
+          op: 'start', displayId: '1', control: true, lockOnExit: false,
+        })) as RemoteDesktopLease;
+        if (operation === 'privacy-exit') {
+          h.deps.privacyScreen = vi.fn(async () => {});
+          h.deps.coverLockFailure = vi.fn(async () => {});
+          await h.controller.request('phone', {
+            op: 'privacyScreen', lease: lease.lease, enabled: true, lockOnExit: true,
+          });
+        }
+        const forceStop = h.controller.request('admin-peer', { op: 'forceStop', lockScreen: true });
+        await enteredPromise;
+        const globalStop = () => {
+          if (operation === 'stopByUser') return h.controller.stopByUser();
+          if (operation === 'stopDisplay') return h.controller.stopDisplay('1', 'display-changed');
+          if (operation === 'signalingLost') return h.controller.signalingLost();
+          return h.controller.stopPrivacyByUser();
+        };
+        let explicitStop: Promise<unknown>;
+        let globalResult: void | Promise<void>;
+        if (order === 'explicit-first') {
+          explicitStop = h.controller.request('phone', { op: 'stop', lease: lease.lease, lockScreen: true });
+          globalResult = globalStop();
+        } else {
+          globalResult = globalStop();
+          explicitStop = h.controller.request('phone', { op: 'stop', lease: lease.lease, lockScreen: true });
+        }
+        rejectRemote(new Error('DESKTOP_LOCK_UNAVAILABLE'));
+        await expect(forceStop).rejects.toThrow('DESKTOP_LOCK_UNAVAILABLE');
+        await expect(explicitStop).rejects.toThrow('DESKTOP_LOCK_UNAVAILABLE');
+        if (globalResult) await globalResult.catch(() => {});
+        expect(lockCalls).toEqual(['remoteLock', 'localLock']);
+        expect(h.controller.activeLeases).toEqual([]);
+        }
+      } finally {
+        process.off('unhandledRejection', onUnhandled);
+      }
+      expect(unhandled).toEqual([]);
+    },
+  );
+
   it('blocks start during standalone lockScreen, aborts standalone lock on revocation, and cancels in-flight start on forceStop', async () => {
     const h = harness();
     let releaseLock!: () => void;
