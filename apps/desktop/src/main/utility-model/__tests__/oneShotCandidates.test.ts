@@ -6,7 +6,10 @@ vi.mock('../../cindyAiProviderName.js', () => ({ getCindyAiProviderName: () => '
 vi.mock('../oneshotProviderUsability.js', () => ({ hasOneshotProviderCredential: () => true }));
 vi.mock('../../security/trustedAppRenderer.js', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
 const writeChain = vi.hoisted(() => vi.fn());
-vi.mock('../auxiliary-model-settings-store.js', () => ({ writeAuxiliaryModelSettingsPatch: writeChain }));
+vi.mock('../auxiliary-model-settings-store.js', () => ({
+  writeAuxiliaryModelSettingsPatch: writeChain,
+  readAuxiliaryModelSettings: () => ({ models: writeChain.mock.lastCall?.[0]?.models ?? [] }),
+}));
 vi.mock('../../usage/auxiliaryUsage.js', () => ({
   createAuxiliaryUsageRecorder: (attribution: unknown) => {
     usageSink.begin(attribution);
@@ -738,7 +741,7 @@ describe('utility one-shot candidates', () => {
       expect(writeChain).toHaveBeenCalledExactlyOnceWith({ models }, expect.any(Function));
     });
 
-    it('keeps a rejected backup out of settings, then saves both tested routes after a retry', async () => {
+    it('keeps a rejected backup out of settings, then clears the old warning after both routes pass and save', async () => {
       const save = () => saveAuxiliaryModelSettings({ models: chainState.refs }, new Set(chainState.refs), new Set(), { maker: makerMock(true) });
       fetchMock.mockResolvedValueOnce(new Response('Denied', { status: 403 }) as never);
       fetchMock.mockResolvedValueOnce(response('Title'));
@@ -754,7 +757,7 @@ describe('utility one-shot candidates', () => {
       fetchMock.mockResolvedValue(response('Title'));
       expect(await save()).toEqual({ ok: true, tested: chainState.refs });
       expect(fetchMock).toHaveBeenCalledTimes(4);
-      expect(getAuxiliaryModelHealthSnapshot()[0].status).toBe('recovered');
+      expect(getAuxiliaryModelHealthSnapshot()).toEqual([]);
       expect(writeChain).toHaveBeenCalledExactlyOnceWith({ models: chainState.refs }, expect.any(Function));
     });
 
