@@ -95,6 +95,8 @@ export {
   shortenResponsesItemId,
   stripToolUseProviderSpecificFields,
   stripToolUseProviderSpecificFieldsFromBody,
+  stripUnparsedToolInput,
+  stripUnparsedToolInputFromBody,
 } from './transform.js';
 export {
   createXaiModelInputRecoveryRule,
