@@ -5099,10 +5099,10 @@ export function MessageStream({
         reconcileMessageViewport();
       }
     }
-    return () => {
-      activityDeactivatedRef.current = true;
-    };
   }, [scrollKey, sessionId, reconcileMessageViewport]);
+  useLayoutEffect(() => () => {
+    activityDeactivatedRef.current = true;
+  }, []);
 
   useLayoutEffect(() => {
     if (!entryTailReady || !activityTailValidationPendingRef.current) return;

@@ -829,6 +829,53 @@ describe('MessageStream follow-latest lifecycle', () => {
     }
   });
 
+  it('does not treat leaving a reading section as a reveal that jumps to the latest messages', async () => {
+    const sessionId = 'reading-section-join-keeps-viewport';
+    const rows = Array.from({ length: 16 }, (_, index): HistoryChatMessage => ({
+      id: `join-${index}`, clientId: `section-${index}`, role: 'user', content: `Question ${index}`,
+      createdAt: new Date(index + 1).toISOString(),
+    }));
+    const tail = new HistoryViewController<HistoryChatMessage>({
+      page: async before => ({
+        version: 1, nextCursor: null, hasMore: false,
+        items: projectHistoryView(before === 'first' ? rows.slice(0, 8) : [], false, true),
+      }),
+      details: vi.fn(), expanded: vi.fn(),
+    });
+    await tail.refresh();
+    const section = await tail.openReadingWindow('first', row => row.id === 'join-2', () => true);
+    if (!section) throw new Error('Missing projected section');
+    const history = vi.spyOn(makerChatModule, 'getRemoteHistoryView').mockReturnValue(tail);
+    saveSessionScroll(sessionId, {
+      windowAnchorKey: null, viewportTopKey: 'msg-section-7', offset: 0, isNearBottom: true,
+    });
+    const searchProps: Parameters<typeof mountStream>[4] = {
+      readingLocation: { tail, section }, onResumeTimeline: vi.fn(async () => {}),
+    };
+    const mounted = mountStream(sessionId, undefined, 'outline', [], searchProps);
+    const frames = async () => {
+      for (let index = 0; index < 6; index++) {
+        await act(async () => { await new Promise(resolve => requestAnimationFrame(() => resolve(undefined))); });
+      }
+    };
+    try {
+      await frames();
+      await act(async () => {
+        fireEvent.wheel(mounted.viewport, { deltaY: -600 });
+        mounted.viewport.scrollTop = 600;
+        fireEvent.scroll(mounted.viewport);
+      });
+      await frames();
+      searchProps!.readingLocation = null;
+      await act(async () => { mounted.renderStream(rows.map(({ id: _id, ...row }) => row), 'raw'); });
+      await frames();
+      expect(mounted.viewport.scrollTop).toBe(600);
+    } finally {
+      mounted.dispose();
+      history.mockRestore();
+    }
+  });
+
   it('switches from a historical section to the same session’s sidebar hit before focusing it', async () => {
     const sessionId = 'sidebar-hit-while-reading';
     const target = { ...older, id: 'stored-old', createdAt: new Date(1).toISOString() };
