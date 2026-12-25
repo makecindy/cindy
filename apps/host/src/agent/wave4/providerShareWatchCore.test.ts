@@ -4,7 +4,10 @@ import path from 'node:path';
 import test from 'node:test';
 import type { ProviderShareRequestItem } from '@cindy/device-link';
 import { PROVIDER_SHARE_IPC } from '../../../../desktop/src/shared/providerShare.ts';
-import type { ProviderShareApprovalWindows } from '../../../../desktop/src/main/device-link/providerShareApprovalWindows.ts';
+import {
+  PROVIDER_SHARE_REMOTE_LINK_WINDOW_MS,
+  type ProviderShareApprovalWindows,
+} from '../../../../desktop/src/main/device-link/providerShareApprovalWindows.ts';
 import type { ProviderShareWatchedSnapshot } from '../../../../desktop/src/main/device-link/providerShareHost.ts';
 import type { ProviderShareHostPush } from '../../../../desktop/src/main/host-window-adapters/providerShareWindowPushCore.ts';
 import { createShareEvents } from './providerShareEventsCore.ts';
@@ -920,5 +923,200 @@ test('rehydrates persisted watches after hold release and offline-to-online with
   assert.deepEqual(readHosts.sort(), ['desk-held', 'desk-offline']);
   assert.deepEqual(h.takeRequestIds(), [
     { requestId: 'w-offline', hostDeviceId: 'desk-offline', owner: OWNER_A, noticeKind: 'watched-request' },
+  ]);
+});
+
+test('unwatch while windows() is unreadable prevents resurrection on cold-start hydration, hold release, and offline-to-online without blocking newer or same-ms links', async () => {
+  const LINK_3 = 'c'.repeat(64);
+  const readHosts: string[] = [];
+  let readable = false;
+  let throwOnRead = true;
+  const untilBefore = BASE_NOW + PROVIDER_SHARE_REMOTE_LINK_WINDOW_MS;
+  const persisted: ProviderShareApprovalWindows = {
+    quietUntil: {},
+    watches: [
+      { hostDeviceId: 'desk-cold', providerId: 'anthropic', linkId: LINK_1, until: untilBefore },
+      { hostDeviceId: 'desk-hold', providerId: 'anthropic', linkId: LINK_1, until: untilBefore },
+      { hostDeviceId: 'desk-off', providerId: 'openai', linkId: LINK_2, until: untilBefore },
+    ],
+  };
+  const h = harness({
+    autoStart: false,
+    capturePeerAccess: () => () => {},
+    readWatchedShares: async hostDeviceId => {
+      readHosts.push(hostDeviceId);
+      if (hostDeviceId === 'desk-hold') return [snap('s-hold', 'anthropic', [reqItem('w-hold-new', LINK_2)])];
+      return [snap('s-unexpected', 'anthropic', [reqItem('w-unexpected', LINK_1)])];
+    },
+    windows() {
+      if (!readable) {
+        if (throwOnRead) throw new Error('windows temporarily unreadable');
+        return null;
+      }
+      return persisted;
+    },
+  });
+  h.state.windows = persisted;
+
+  h.watch.start();
+  assert.equal(h.watch.watchingCount(), 0);
+  h.watch.unwatch({ hostDeviceId: 'desk-cold' });
+
+  throwOnRead = false;
+  h.state.held = true;
+  h.state.holdGen++;
+  h.fireScope();
+  h.watch.unwatch({ hostDeviceId: 'desk-hold', providerId: 'anthropic' });
+
+  h.state.now = BASE_NOW + 1;
+  const newerUntil = h.state.now + PROVIDER_SHARE_REMOTE_LINK_WINDOW_MS;
+  persisted.watches.push({ hostDeviceId: 'desk-hold', providerId: 'anthropic', linkId: LINK_2, until: newerUntil });
+  assert.equal(h.watch.register({
+    hostDeviceId: 'desk-hold',
+    providerId: 'anthropic',
+    linkId: LINK_2,
+    until: newerUntil,
+    readShares: async () => [],
+  }), false, 'new link created during hold is refused by register and lives only in persisted windows');
+
+  h.state.held = false;
+  h.state.online = false;
+  h.fireScope();
+  h.watch.unwatch({ hostDeviceId: 'desk-off' });
+
+  let sameMsReads = 0;
+  h.state.online = true;
+  h.fireScope();
+  h.watch.unwatch({ hostDeviceId: 'desk-same-ms', providerId: 'anthropic' });
+  const sameMsUntil = h.state.now + PROVIDER_SHARE_REMOTE_LINK_WINDOW_MS;
+  persisted.watches.push(
+    { hostDeviceId: 'desk-same-ms', providerId: 'anthropic', linkId: LINK_1, until: sameMsUntil - 1000 },
+    { hostDeviceId: 'desk-same-ms', providerId: 'anthropic', linkId: LINK_3, until: sameMsUntil },
+  );
+  assert.equal(h.watch.register({
+    hostDeviceId: 'desk-same-ms',
+    providerId: 'anthropic',
+    linkId: LINK_3,
+    until: sameMsUntil,
+    readShares: async () => {
+      sameMsReads++;
+      return [snap('s-same', 'anthropic', [reqItem('w-old-cancelled', LINK_1), reqItem('w-same-ms', LINK_3)])];
+    },
+  }), true, 'explicit register at exact same millisecond succeeds even while windows() is still unreadable');
+
+  readable = true;
+  await h.watch.refresh('windows-now-readable');
+
+  assert.deepEqual(h.watch.activeHosts(), ['desk-hold', 'desk-same-ms']);
+  assert.deepEqual(readHosts, ['desk-hold'], 'cancelled desk-cold, desk-off, and old desk-hold link never trigger remote reads');
+  assert.equal(sameMsReads, 1, 'same-ms explicitly registered watch survives hydration and reads normally');
+  assert.deepEqual(h.takeRequestIds(), [
+    { requestId: 'w-same-ms', hostDeviceId: 'desk-same-ms', owner: OWNER_A, noticeKind: 'watched-request' },
+    { requestId: 'w-hold-new', hostDeviceId: 'desk-hold', owner: OWNER_A, noticeKind: 'watched-request' },
+  ]);
+});
+
+test('scoped unwatch while windows() is unreadable only cancels the matching providerId or linkId on the same host', async () => {
+  const LINK_3 = 'c'.repeat(64);
+  let readable = false;
+  const until = BASE_NOW + PROVIDER_SHARE_REMOTE_LINK_WINDOW_MS;
+  const persisted: ProviderShareApprovalWindows = {
+    quietUntil: {},
+    watches: [
+      { hostDeviceId: 'desk-1', providerId: 'anthropic', linkId: LINK_1, until },
+      { hostDeviceId: 'desk-1', providerId: 'anthropic', linkId: LINK_2, until },
+      { hostDeviceId: 'desk-1', providerId: 'openai', linkId: LINK_3, until },
+    ],
+  };
+  let readCount = 0;
+  const h = harness({
+    autoStart: false,
+    capturePeerAccess: () => () => {},
+    readWatchedShares: async () => {
+      readCount++;
+      return [
+        snap('s-1', 'anthropic', [reqItem('w-link1-cancelled', LINK_1), reqItem('w-link2-active', LINK_2)]),
+        snap('s-2', 'openai', [reqItem('w-openai-cancelled', LINK_3)]),
+      ];
+    },
+    windows: () => (readable ? persisted : null),
+  });
+  h.state.windows = persisted;
+
+  h.watch.start();
+  h.watch.unwatch({ hostDeviceId: 'desk-1', providerId: 'anthropic', linkId: LINK_1 });
+  h.watch.unwatch({ hostDeviceId: 'desk-1', providerId: 'openai' });
+
+  readable = true;
+  await h.watch.refresh('scoped-unwatch-hydration');
+  assert.equal(readCount, 1);
+  assert.equal(h.watch.watchingCount(), 1, 'only anthropic/LINK_2 hydrates on desk-1');
+  assert.deepEqual(h.takeRequestIds(), [
+    { requestId: 'w-link2-active', hostDeviceId: 'desk-1', owner: OWNER_A, noticeKind: 'watched-request' },
+  ]);
+});
+
+test('cancelled lines clear on account switch and expire cleanly without affecting the new account', async () => {
+  let readable = false;
+  const untilA = BASE_NOW + PROVIDER_SHARE_REMOTE_LINK_WINDOW_MS;
+  let persisted: ProviderShareApprovalWindows = {
+    quietUntil: {},
+    watches: [{ hostDeviceId: 'desk-shared', providerId: 'anthropic', linkId: LINK_1, until: untilA }],
+  };
+  let reads = 0;
+  const h = harness({
+    autoStart: false,
+    capturePeerAccess: () => () => {},
+    readWatchedShares: async () => {
+      reads++;
+      return [snap('s-shared', 'anthropic', [reqItem(`w-read-${reads}`, LINK_1)])];
+    },
+    windows: () => (readable ? persisted : null),
+  });
+  h.state.windows = persisted;
+
+  h.watch.start();
+  h.watch.unwatch({ hostDeviceId: 'desk-shared', providerId: 'anthropic' });
+  readable = true;
+  await h.watch.refresh('owner-a-blocked-by-cancelled-line');
+  assert.equal(reads, 0, 'owner-a cancelled line blocks desk-shared before account switch');
+
+  h.state.owner = OWNER_B;
+  h.state.generation = 'share-runtime:2';
+  h.fireScope();
+  await h.watch.refresh('owner-b-not-blocked-by-owner-a-cancelled-line');
+  assert.equal(reads, 1, 'account switch clears previous account cancelled lines');
+  assert.deepEqual(h.takeRequestIds(), [
+    { requestId: 'w-read-1', hostDeviceId: 'desk-shared', owner: OWNER_B, noticeKind: 'watched-request' },
+  ]);
+
+  readable = false;
+  h.watch.unwatch({ hostDeviceId: 'desk-shared', providerId: 'anthropic' });
+  h.watch.stop();
+  readable = true;
+  h.state.generation = 'share-runtime:3';
+  h.watch.start();
+  await h.watch.refresh('stop-clears-cancelled-lines');
+  assert.equal(reads, 2, 'stop() clears cancelled lines for next lifecycle');
+  assert.deepEqual(h.takeRequestIds(), [
+    { requestId: 'w-read-2', hostDeviceId: 'desk-shared', owner: OWNER_B, noticeKind: 'watched-request' },
+  ]);
+
+  readable = false;
+  h.watch.unwatch({ hostDeviceId: 'desk-shared', providerId: 'anthropic' });
+  h.state.now = BASE_NOW + PROVIDER_SHARE_REMOTE_LINK_WINDOW_MS + 1000;
+  const afterExpiryUntil = h.state.now + 60_000;
+  persisted = {
+    quietUntil: {},
+    watches: [{ hostDeviceId: 'desk-shared', providerId: 'anthropic', linkId: LINK_1, until: afterExpiryUntil }],
+  };
+  h.state.windows = persisted;
+  h.state.generation = 'share-runtime:4';
+  readable = true;
+  h.fireScope();
+  await h.watch.refresh('after-cancelled-line-expiry');
+  assert.equal(reads, 3, 'expired cancelled line is cleaned up and does not block later watches');
+  assert.deepEqual(h.takeRequestIds(), [
+    { requestId: 'w-read-3', hostDeviceId: 'desk-shared', owner: OWNER_B, noticeKind: 'watched-request' },
   ]);
 });
