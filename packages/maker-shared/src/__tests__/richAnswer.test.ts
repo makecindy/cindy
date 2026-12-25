@@ -1085,3 +1085,177 @@ describe('richAnswerText external IM degradation', () => {
     expect(richAnswerText(input)).toBe(expected);
   });
 });
+
+describe('multi-line JSON objects and unescaped string controls in RichAnswerStream', () => {
+  it('parses pretty-printed multi-line JSON objects alongside single-line NDJSON without issues', async () => {
+    const { richAnswerText, richSteps } = await import('../richAnswer');
+    const source = [
+      '{"version":1,"seq":1,"op":"create","id":"h1","kind":"heading","props":{"text":"会话时间线"}}',
+      '{',
+      '  "seq": 2,',
+      '  "op": "create",',
+      '  "id": "s1",',
+      '  "kind": "steps",',
+      '  "props": {"items": [{"label": "12-17 验证", "status": "done"}]}',
+      '}',
+      '{"seq":3,"op":"create","id":"t1","kind":"text","props":{"text":"后续结论"}}',
+      '',
+    ].join('\n');
+    const doc = new RichAnswerStream().update(source, true);
+    expect(doc.issues).toBe(0);
+    expect(doc.rejectedCount).toBe(0);
+    expect(doc.rejectedLines).toEqual([]);
+    expect(doc.roots).toEqual(['h1', 's1', 't1']);
+    expect(doc.nodes.get('h1')?.props.text).toBe('会话时间线');
+    expect(richSteps(doc.nodes.get('s1')!, {})).toEqual([{ label: '12-17 验证', status: 'done', detail: '' }]);
+    expect(doc.nodes.get('t1')?.props.text).toBe('后续结论');
+    const text = richAnswerText('```cindy-ui\n' + source + '```');
+    expect(text).toContain('### 会话时间线');
+    expect(text).toContain('12-17 验证');
+    expect(text).toContain('后续结论');
+  });
+
+  it('streams pretty-printed multi-line JSON char-by-char without premature errors and keeps physical line numbers', () => {
+    const heading = line(1, { version: 1, op: 'create', id: 'h1', kind: 'heading', props: { text: '进度' } });
+    const pretty = JSON.stringify({
+      seq: 2,
+      op: 'create',
+      id: 's1',
+      kind: 'steps',
+      props: { items: [{ label: 'Step A', status: 'done' }] },
+    }, null, 2) + '\n';
+    const invalidAfter = line(3, { op: 'create', id: 'bad id', kind: 'text' });
+    const full = heading + pretty;
+    const parser = new RichAnswerStream();
+    for (let length = 0; length <= full.length; length++) {
+      const doc = parser.update(full.slice(0, length), false);
+      expect(doc.issues).toBe(0);
+      expect(doc.rejectedLines).toEqual([]);
+      expect(doc.nodes.has('h1')).toBe(length >= heading.length);
+      expect(doc.nodes.has('s1')).toBe(length === full.length);
+    }
+    const withBad = parser.update(full + invalidAfter, true);
+    const expectedLine = heading.split('\n').length + pretty.split('\n').length - 1;
+    expect(withBad.rejectedLines).toEqual([{ line: expectedLine, seq: 3, reason: 'invalid', field: 'id' }]);
+    expect(withBad.issues).toBe(1);
+  });
+
+  it.each([false, true])('handles pretty-printed JSON without trailing newline and recovers premature finalization (newline=%s)', (newline) => {
+    const heading = line(1, { version: 1, op: 'create', id: 'h1', kind: 'heading', props: { text: '标题' } });
+    const pretty = JSON.stringify({
+      seq: 2,
+      op: 'create',
+      id: 'body',
+      kind: 'markdown',
+      props: { text: '正文内容' },
+    }, null, 2);
+    const full = heading + pretty + (newline ? '\n' : '');
+    const cut = heading.length + pretty.indexOf('"id"');
+    const parser = new RichAnswerStream();
+    const partial = parser.update(full.slice(0, cut), true);
+    expect(partial.roots).toEqual(['h1']);
+    expect(partial.issues).toBeGreaterThan(0);
+    expect(parser.update(full.slice(0, cut), true).issues).toBe(partial.issues);
+    const recovered = parser.update(full, true);
+    expect(recovered.roots).toEqual(['h1', 'body']);
+    expect(recovered.nodes.get('body')?.props.text).toBe('正文内容');
+    expect(recovered.issues).toBe(0);
+    expect(recovered.rejectedCount).toBe(0);
+    expect(recovered.rejectedLines).toEqual([]);
+  });
+
+  it('parses multi-line JSON with blank lines, CRLF, and reports semantic rejections on the opening physical line', () => {
+    const source = [
+      '{\r',
+      '  "seq": 1,\r',
+      '\r',
+      '  "op": "create",\r',
+      '  "id": "bad"\r',
+      '}\r',
+      line(2, { op: 'create', id: 'ok', kind: 'text', props: { text: 'Survived' } }).trimEnd() + '\r',
+      'bad json\r',
+      '',
+    ].join('\n');
+    const doc = new RichAnswerStream().update(source, true);
+    expect(doc.roots).toEqual(['ok']);
+    expect(doc.nodes.get('ok')?.props.text).toBe('Survived');
+    expect(doc.rejectedLines).toEqual([
+      { line: 1, seq: 1, id: 'bad', reason: 'missing', field: 'kind' },
+      { line: 8, reason: 'invalid', field: 'JSON' },
+    ]);
+    expect(doc.rejectedCount).toBe(2);
+  });
+
+  it('escapes unescaped literal newlines and tabs inside JSON string literals across lines and at EOF', () => {
+    const source = [
+      '{"version":1,"seq":1,"op":"create","id":"c1","kind":"code","props":{"language":"c","text":"int main() {\r',
+      '\tprintf(\\"ok\\");\r',
+      '  return 0;\r',
+      '}"}}',
+      '{"seq":2,"op":"create","id":"c2","kind":"code","props":{"text":"a\tb"}}',
+    ].join('\n');
+    const doc = new RichAnswerStream().update(source, true);
+    expect(doc.issues).toBe(0);
+    expect(doc.rejectedCount).toBe(0);
+    expect(doc.nodes.get('c1')?.props.text).toBe('int main() {\n\tprintf("ok");\n  return 0;\n}');
+    expect(doc.nodes.get('c2')?.props.text).toBe('a\tb');
+  });
+
+  it('rolls back truncated or unclosed brace lines without swallowing subsequent valid operations', () => {
+    const cases = [
+      ['{"seq":1,"op":"create","id":"a","kind":"text","props":{"text":"first"}}', '{"seq":2', '{"seq":3,"op":"create","id":"b","kind":"text","props":{"text":"second"}}'],
+      ['{"seq":1,"op":"create","id":"a","kind":"text","props":{"text":"first"}}', '{"seq":2,"props":{"text":"unterminated', '{"seq":3,"op":"create","id":"b","kind":"text","props":{"text":"second"}}'],
+      ['{"seq":1,"op":"create","id":"a","kind":"text","props":{"text":"first"}}', '{"seq":2,"props":', '{"seq":3,"op":"create","id":"b","kind":"text","props":{"text":"second"}}'],
+      ['{"seq":1,"op":"create","id":"a","kind":"text","props":{"text":"first"}}', '{"seq":2} trailing', '{"seq":3,"op":"create","id":"b","kind":"text","props":{"text":"second"}}'],
+    ];
+    for (const lines of cases) {
+      const doc = new RichAnswerStream().update(lines.join('\n') + '\n', true);
+      expect(doc.roots).toEqual(['a', 'b']);
+      expect(doc.nodes.get('b')?.props.text).toBe('second');
+      expect(doc.rejectedLines).toEqual([{ line: 2, reason: 'invalid', field: 'JSON' }]);
+      expect(doc.rejectedCount).toBe(1);
+    }
+  });
+
+  it('preserves a finalized multi-line tail and applies a later appended operation exactly once', () => {
+    const first = JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'body', kind: 'text', props: { text: 'one' } }, null, 2);
+    const second = JSON.stringify({ seq: 2, op: 'append', id: 'body', text: ' two' }, null, 2);
+    const parser = new RichAnswerStream();
+    expect(parser.update(first, true).nodes.get('body')?.props.text).toBe('one');
+    const next = parser.update(first + '\n' + second, true);
+    expect(next.nodes.get('body')?.props.text).toBe('one two');
+    expect(next.issues).toBe(0);
+    expect(parser.update(first + '\n' + second, true).nodes.get('body')?.props.text).toBe('one two');
+  });
+
+  it('handles nested literals, escapes, and rejects over-deep unclosed input without losing later operations', () => {
+    const complex = [
+      '{',
+      '  "version": 1,',
+      '  "seq": 1,',
+      '  "op": "create",',
+      '  "id": "chart1",',
+      '  "kind": "chart",',
+      '  "props": {',
+      '    "label": "C:\\\\path\\\\\\u4e2d",',
+      '    "includeZero": true,',
+      '    "showGrid": false,',
+      '    "empty": null,',
+      '    "data": [',
+      '      {"label": "A", "value": -1.25e+1},',
+      '      {"label": "B", "value": 0}',
+      '    ]',
+      '  }',
+      '}',
+      '{"a":'.repeat(70),
+      '{"seq":2,"op":"create","id":"after","kind":"text","props":{"text":"still here"}}',
+      '',
+    ].join('\n');
+    const doc = new RichAnswerStream().update(complex, true);
+    expect(doc.roots).toEqual(['chart1', 'after']);
+    expect(doc.nodes.get('chart1')?.props.label).toBe('C:\\path\\中');
+    expect(doc.nodes.get('after')?.props.text).toBe('still here');
+    expect(doc.rejectedLines).toEqual([{ line: 18, reason: 'invalid', field: 'JSON' }]);
+    expect(doc.rejectedCount).toBe(1);
+  });
+});

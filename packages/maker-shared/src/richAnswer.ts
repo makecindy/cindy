@@ -234,6 +234,339 @@ export function splitRichAnswer(source: string): RichPart[] {
 export const hasRichAnswer = (source: string): boolean =>
   splitRichAnswer(source).some((p) => p.kind === "rich");
 
+const MAX_PENDING_JSON_DEPTH = 64;
+const MAX_PENDING_JSON_LINES = 2048;
+const MAX_PENDING_JSON_CHARS = 262_144;
+const PARSE_FAILED = Symbol("rich-answer-json-parse-failed");
+
+type JsonExpect =
+  | "obj_key_or_end"
+  | "obj_key"
+  | "obj_colon"
+  | "value"
+  | "arr_value_or_end"
+  | "after_value"
+  | "done";
+
+interface PendingJsonObject {
+  startOffset: number;
+  startLineNumber: number;
+  firstLineEnd: number;
+  scanOffset: number;
+  currentLineNumber: number;
+  lineCount: number;
+  stack: Array<"{" | "[">;
+  expect: JsonExpect;
+  inString: boolean;
+  stringRole: "key" | "value";
+  escaped: boolean;
+  unicodeLeft: number;
+  needsStringEscape: boolean;
+}
+
+function tryParseJson(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return PARSE_FAILED;
+  }
+}
+
+function isHexDigitCode(code: number): boolean {
+  return (
+    (code >= 0x30 && code <= 0x39) ||
+    (code >= 0x41 && code <= 0x46) ||
+    (code >= 0x61 && code <= 0x66)
+  );
+}
+
+function scanJsonNumber(segment: string, start: number): number {
+  let i = start;
+  const len = segment.length;
+  if (i < len && segment[i] === "-") i++;
+  if (i >= len) return -1;
+  if (segment[i] === "0") {
+    i++;
+  } else if (segment.charCodeAt(i) >= 0x31 && segment.charCodeAt(i) <= 0x39) {
+    i++;
+    while (i < len && segment.charCodeAt(i) >= 0x30 && segment.charCodeAt(i) <= 0x39) i++;
+  } else {
+    return -1;
+  }
+  if (i < len && segment[i] === ".") {
+    i++;
+    const fracStart = i;
+    while (i < len && segment.charCodeAt(i) >= 0x30 && segment.charCodeAt(i) <= 0x39) i++;
+    if (i === fracStart) return -1;
+  }
+  if (i < len && (segment[i] === "e" || segment[i] === "E")) {
+    i++;
+    if (i < len && (segment[i] === "+" || segment[i] === "-")) i++;
+    const expStart = i;
+    while (i < len && segment.charCodeAt(i) >= 0x30 && segment.charCodeAt(i) <= 0x39) i++;
+    if (i === expStart) return -1;
+  }
+  return i;
+}
+
+function scanJsonSegment(
+  state: PendingJsonObject,
+  segment: string,
+  hasNewline: boolean,
+): "complete" | "incomplete" | "invalid" {
+  let i = 0;
+  const len = segment.length;
+  while (i < len) {
+    const ch = segment[i];
+    const code = segment.charCodeAt(i);
+    if (state.inString) {
+      if (state.unicodeLeft > 0) {
+        if (!isHexDigitCode(code)) return "invalid";
+        state.unicodeLeft--;
+        i++;
+        continue;
+      }
+      if (state.escaped) {
+        state.escaped = false;
+        if (ch === "u") {
+          state.unicodeLeft = 4;
+          i++;
+          continue;
+        }
+        if (
+          ch === '"' ||
+          ch === "\\" ||
+          ch === "/" ||
+          ch === "b" ||
+          ch === "f" ||
+          ch === "n" ||
+          ch === "r" ||
+          ch === "t"
+        ) {
+          i++;
+          continue;
+        }
+        return "invalid";
+      }
+      if (ch === "\\") {
+        state.escaped = true;
+        i++;
+        continue;
+      }
+      if (ch === '"') {
+        state.inString = false;
+        state.expect = state.stringRole === "key" ? "obj_colon" : "after_value";
+        i++;
+        continue;
+      }
+      if (code < 0x20) {
+        if (ch === "\r" || ch === "\t") {
+          state.needsStringEscape = true;
+          i++;
+          continue;
+        }
+        return "invalid";
+      }
+      i++;
+      continue;
+    }
+    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\n") {
+      i++;
+      continue;
+    }
+    if (state.expect === "done") return "invalid";
+    if (state.expect === "obj_key_or_end") {
+      if (ch === "}") {
+        state.stack.pop();
+        state.expect = state.stack.length === 0 ? "done" : "after_value";
+        i++;
+        continue;
+      }
+      if (ch === '"') {
+        state.inString = true;
+        state.stringRole = "key";
+        i++;
+        continue;
+      }
+      return "invalid";
+    }
+    if (state.expect === "obj_key") {
+      if (ch === '"') {
+        state.inString = true;
+        state.stringRole = "key";
+        i++;
+        continue;
+      }
+      return "invalid";
+    }
+    if (state.expect === "obj_colon") {
+      if (ch === ":") {
+        state.expect = "value";
+        i++;
+        continue;
+      }
+      return "invalid";
+    }
+    if (state.expect === "after_value") {
+      const top = state.stack[state.stack.length - 1];
+      if (ch === ",") {
+        state.expect = top === "{" ? "obj_key" : "value";
+        i++;
+        continue;
+      }
+      if (ch === "}" && top === "{") {
+        state.stack.pop();
+        state.expect = state.stack.length === 0 ? "done" : "after_value";
+        i++;
+        continue;
+      }
+      if (ch === "]" && top === "[") {
+        state.stack.pop();
+        state.expect = state.stack.length === 0 ? "done" : "after_value";
+        i++;
+        continue;
+      }
+      return "invalid";
+    }
+    if (state.expect === "arr_value_or_end" && ch === "]") {
+      state.stack.pop();
+      state.expect = state.stack.length === 0 ? "done" : "after_value";
+      i++;
+      continue;
+    }
+    if (ch === "{") {
+      if (state.stack.length >= MAX_PENDING_JSON_DEPTH) return "invalid";
+      state.stack.push("{");
+      state.expect = "obj_key_or_end";
+      i++;
+      continue;
+    }
+    if (ch === "[") {
+      if (state.stack.length >= MAX_PENDING_JSON_DEPTH) return "invalid";
+      state.stack.push("[");
+      state.expect = "arr_value_or_end";
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      state.inString = true;
+      state.stringRole = "value";
+      i++;
+      continue;
+    }
+    if (ch === "t") {
+      if (!segment.startsWith("true", i)) return "invalid";
+      i += 4;
+      state.expect = "after_value";
+      continue;
+    }
+    if (ch === "f") {
+      if (!segment.startsWith("false", i)) return "invalid";
+      i += 5;
+      state.expect = "after_value";
+      continue;
+    }
+    if (ch === "n") {
+      if (!segment.startsWith("null", i)) return "invalid";
+      i += 4;
+      state.expect = "after_value";
+      continue;
+    }
+    if (ch === "-" || (code >= 0x30 && code <= 0x39)) {
+      const next = scanJsonNumber(segment, i);
+      if (next === -1) return "invalid";
+      i = next;
+      state.expect = "after_value";
+      continue;
+    }
+    return "invalid";
+  }
+  if (state.inString) {
+    if (hasNewline) {
+      if (state.escaped || state.unicodeLeft > 0) return "invalid";
+      state.needsStringEscape = true;
+    }
+    return "incomplete";
+  }
+  return state.expect === "done" ? "complete" : "incomplete";
+}
+
+function startPendingJson(
+  rawLine: string,
+  startOffset: number,
+  startLineNumber: number,
+  firstLineEnd: number,
+  hasNewline: boolean,
+): { status: "complete" | "incomplete" | "invalid"; state: PendingJsonObject } | null {
+  if (rawLine.length > MAX_PENDING_JSON_CHARS) return null;
+  let first = 0;
+  while (
+    first < rawLine.length &&
+    (rawLine[first] === " " || rawLine[first] === "\t" || rawLine[first] === "\r")
+  )
+    first++;
+  if (rawLine[first] !== "{") return null;
+  const state: PendingJsonObject = {
+    startOffset,
+    startLineNumber,
+    firstLineEnd,
+    scanOffset: firstLineEnd + 1,
+    currentLineNumber: startLineNumber + 1,
+    lineCount: 1,
+    stack: [],
+    expect: "value",
+    inString: false,
+    stringRole: "value",
+    escaped: false,
+    unicodeLeft: 0,
+    needsStringEscape: false,
+  };
+  return { status: scanJsonSegment(state, rawLine, hasNewline), state };
+}
+
+function escapeJsonStringControls(raw: string): string {
+  let out = "";
+  let lastCopy = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (!inString) {
+      if (ch === '"') inString = true;
+      continue;
+    }
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\") {
+      escaped = true;
+      continue;
+    }
+    if (ch === '"') {
+      inString = false;
+      continue;
+    }
+    if (ch === "\r") {
+      out += raw.slice(lastCopy, i);
+      if (raw[i + 1] === "\n") {
+        out += "\\n";
+        i++;
+      } else {
+        out += "\\r";
+      }
+      lastCopy = i + 1;
+    } else if (ch === "\n") {
+      out += raw.slice(lastCopy, i) + "\\n";
+      lastCopy = i + 1;
+    } else if (ch === "\t") {
+      out += raw.slice(lastCopy, i) + "\\t";
+      lastCopy = i + 1;
+    }
+  }
+  return lastCopy === 0 ? raw : out + raw.slice(lastCopy);
+}
+
 export class RichAnswerStream {
   private source = "";
   private offset = 0;
@@ -246,7 +579,14 @@ export class RichAnswerStream {
   private lineNumber = 1;
   private rejectedLines: readonly RejectedLine[] = [];
   private rejectedCount = 0;
-  private failedFinalLine: { offset: number; seq: number; issues: number; rejectedCount: number } | null = null;
+  private failedFinalLine: {
+    offset: number;
+    lineNumber: number;
+    seq: number;
+    issues: number;
+    rejectedCount: number;
+  } | null = null;
+  private pendingJson: PendingJsonObject | null = null;
   private sourceTooLong = false;
   update(source: string, complete = false): RichDocument {
     if (!source.startsWith(this.source)) {
@@ -261,14 +601,17 @@ export class RichAnswerStream {
       this.rejectedLines = [];
       this.rejectedCount = 0;
       this.failedFinalLine = null;
+      this.pendingJson = null;
       this.revision++;
     } else if (this.failedFinalLine && source.length > this.source.length && source.length <= MAX_SOURCE) {
       this.offset = this.failedFinalLine.offset;
+      this.lineNumber = this.failedFinalLine.lineNumber;
       this.seq = this.failedFinalLine.seq;
       this.issues = this.failedFinalLine.issues;
       this.rejectedCount = this.failedFinalLine.rejectedCount;
       this.rejectedLines = this.rejectedLines.slice(0, this.rejectedCount);
       this.failedFinalLine = null;
+      this.pendingJson = null;
     }
     if (source.length > MAX_SOURCE) {
       this.sourceTooLong = true;
@@ -277,20 +620,194 @@ export class RichAnswerStream {
     this.sourceTooLong = false;
     this.source = source;
     this.nodes = new Map(this.nodes);
-    let end: number;
-    while ((end = source.indexOf("\n", this.offset)) !== -1) {
-      this.line(source.slice(this.offset, end));
+    let tailCheckpoint: {
+      offset: number;
+      lineNumber: number;
+      seq: number;
+      issues: number;
+      rejectedCount: number;
+      revision: number;
+    } | null = null;
+    while (true) {
+      while (true) {
+        if (this.pendingJson) {
+          const end = source.indexOf("\n", this.pendingJson.scanOffset);
+          if (end === -1) break;
+          const segment = source.slice(this.pendingJson.scanOffset, end);
+          this.pendingJson.scanOffset = end + 1;
+          this.pendingJson.currentLineNumber++;
+          this.pendingJson.lineCount++;
+          const tooBig =
+            this.pendingJson.lineCount > MAX_PENDING_JSON_LINES ||
+            end - this.pendingJson.startOffset > MAX_PENDING_JSON_CHARS;
+          const status = tooBig
+            ? "invalid"
+            : scanJsonSegment(this.pendingJson, segment, true);
+          if (status === "complete") {
+            const raw = source.slice(this.pendingJson.startOffset, end);
+            const candidate = this.pendingJson.needsStringEscape
+              ? escapeJsonStringControls(raw)
+              : raw;
+            const startLine = this.pendingJson.startLineNumber;
+            const nextLine = this.pendingJson.currentLineNumber;
+            this.pendingJson = null;
+            this.lineNumber = startLine;
+            this.line(candidate);
+            this.failedFinalLine = null;
+            this.offset = end + 1;
+            this.lineNumber = nextLine;
+          } else if (status === "invalid") {
+            this.rollbackPendingFirstLine(source);
+          }
+          continue;
+        }
+        const end = source.indexOf("\n", this.offset);
+        if (end === -1) break;
+        this.processCompleteLine(source.slice(this.offset, end), end);
+      }
+      if (!complete) break;
+      if (this.pendingJson) {
+        const pending = this.pendingJson;
+        if (
+          !tailCheckpoint &&
+          (pending.startOffset === 0 || source[pending.startOffset - 1] === "\n")
+        ) {
+          tailCheckpoint = {
+            offset: pending.startOffset,
+            lineNumber: pending.startLineNumber,
+            seq: this.seq,
+            issues: this.issues,
+            rejectedCount: this.rejectedCount,
+            revision: this.revision,
+          };
+        }
+        if (pending.scanOffset < source.length) {
+          const segment = source.slice(pending.scanOffset);
+          const tooBig =
+            pending.lineCount + 1 > MAX_PENDING_JSON_LINES ||
+            source.length - pending.startOffset > MAX_PENDING_JSON_CHARS;
+          const status = tooBig
+            ? "invalid"
+            : scanJsonSegment(pending, segment, false);
+          if (status === "complete") {
+            const raw = source.slice(pending.startOffset);
+            const candidate = pending.needsStringEscape
+              ? escapeJsonStringControls(raw)
+              : raw;
+            const checkpoint = {
+              offset: pending.startOffset,
+              lineNumber: pending.startLineNumber,
+              seq: this.seq,
+              issues: this.issues,
+              rejectedCount: this.rejectedCount,
+            };
+            this.pendingJson = null;
+            this.lineNumber = pending.startLineNumber;
+            const failed = !this.line(candidate);
+            this.failedFinalLine =
+              failed &&
+              (pending.startOffset === 0 || source[pending.startOffset - 1] === "\n")
+                ? checkpoint
+                : null;
+            this.offset = source.length;
+            this.lineNumber = pending.currentLineNumber;
+            tailCheckpoint = null;
+            break;
+          }
+        }
+        this.rollbackPendingFirstLine(source);
+        continue;
+      }
+      if (this.offset < source.length) {
+        const tail = source.slice(this.offset);
+        const checkpoint = {
+          offset: this.offset,
+          lineNumber: this.lineNumber,
+          seq: this.seq,
+          issues: this.issues,
+          rejectedCount: this.rejectedCount,
+        };
+        const failed = !this.applyTailLine(tail);
+        this.failedFinalLine =
+          failed && (this.offset === 0 || source[this.offset - 1] === "\n")
+            ? checkpoint
+            : null;
+        this.offset = source.length;
+      }
+      break;
+    }
+    if (tailCheckpoint && this.revision === tailCheckpoint.revision) {
+      this.failedFinalLine = {
+        offset: tailCheckpoint.offset,
+        lineNumber: tailCheckpoint.lineNumber,
+        seq: tailCheckpoint.seq,
+        issues: tailCheckpoint.issues,
+        rejectedCount: tailCheckpoint.rejectedCount,
+      };
+    }
+    return this.snapshot();
+  }
+  private processCompleteLine(rawLine: string, end: number): void {
+    if (!rawLine.trim()) {
       this.failedFinalLine = null;
       this.offset = end + 1;
       this.lineNumber++;
+      return;
     }
-    if (complete && this.offset < source.length) {
-      const checkpoint = { offset: this.offset, seq: this.seq, issues: this.issues, rejectedCount: this.rejectedCount };
-      const failed = !this.line(source.slice(this.offset));
-      this.failedFinalLine = failed && (this.offset === 0 || source[this.offset - 1] === "\n") ? checkpoint : null;
-      this.offset = source.length;
+    const parsed = tryParseJson(rawLine);
+    if (parsed !== PARSE_FAILED) {
+      this.applyParsed(parsed);
+      this.failedFinalLine = null;
+      this.offset = end + 1;
+      this.lineNumber++;
+      return;
     }
-    return this.snapshot();
+    const started = startPendingJson(rawLine, this.offset, this.lineNumber, end, true);
+    if (started?.status === "complete") {
+      const candidate = started.state.needsStringEscape
+        ? escapeJsonStringControls(rawLine)
+        : rawLine;
+      this.line(candidate);
+      this.failedFinalLine = null;
+      this.offset = end + 1;
+      this.lineNumber++;
+      return;
+    }
+    if (started?.status === "incomplete") {
+      this.failedFinalLine = null;
+      this.pendingJson = started.state;
+      return;
+    }
+    this.line(rawLine);
+    this.failedFinalLine = null;
+    this.offset = end + 1;
+    this.lineNumber++;
+  }
+  private rollbackPendingFirstLine(source: string): void {
+    const pending = this.pendingJson;
+    if (!pending) return;
+    this.pendingJson = null;
+    this.lineNumber = pending.startLineNumber;
+    this.line(source.slice(pending.startOffset, pending.firstLineEnd));
+    this.failedFinalLine = null;
+    this.offset = pending.firstLineEnd + 1;
+    this.lineNumber = pending.startLineNumber + 1;
+  }
+  private applyTailLine(tail: string): boolean {
+    if (!tail.trim()) return true;
+    const parsed = tryParseJson(tail);
+    if (parsed !== PARSE_FAILED) return this.applyParsed(parsed);
+    const started = startPendingJson(
+      tail,
+      this.offset,
+      this.lineNumber,
+      this.offset + tail.length,
+      false,
+    );
+    if (started?.status === "complete" && started.state.needsStringEscape) {
+      return this.line(escapeJsonStringControls(tail));
+    }
+    return this.line(tail);
   }
   private snapshot(): RichDocument {
     return {
@@ -304,9 +821,35 @@ export class RichAnswerStream {
   }
   private line(line: string): boolean {
     if (!line.trim()) return true;
-    let parsed: unknown;
+    const parsed = tryParseJson(line);
+    if (parsed === PARSE_FAILED) {
+      this.recordRejection(undefined, new RejectedOperation("invalid", "JSON"));
+      return false;
+    }
+    return this.applyParsed(parsed);
+  }
+  private recordRejection(parsed: unknown, error: unknown): void {
+    this.rejectedCount++;
+    if (this.rejectedLines.length < MAX_REJECTED_LINE_DETAILS) {
+      const fields = record(parsed) ? parsed : {};
+      this.rejectedLines = [
+        ...this.rejectedLines,
+        {
+          line: this.lineNumber,
+          seq: Number.isSafeInteger(fields.seq) ? Number(fields.seq) : undefined,
+          id:
+            typeof fields.id === "string" && ID.test(fields.id)
+              ? fields.id
+              : undefined,
+          reason: error instanceof RejectedOperation ? error.reason : "invalid",
+          field: error instanceof RejectedOperation ? error.message : "JSON",
+        },
+      ];
+    }
+    this.issues++;
+  }
+  private applyParsed(parsed: unknown): boolean {
     try {
-      parsed = JSON.parse(line);
       const op = parsed;
       if (!record(op)) throw new RejectedOperation("invalid", "JSON");
       if (!Number.isSafeInteger(op.seq) || Number(op.seq) < 1)
@@ -473,18 +1016,7 @@ export class RichAnswerStream {
       this.revision++;
       return true;
     } catch (error) {
-      this.rejectedCount++;
-      if (this.rejectedLines.length < MAX_REJECTED_LINE_DETAILS) {
-        const fields = record(parsed) ? parsed : {};
-        this.rejectedLines = [...this.rejectedLines, {
-          line: this.lineNumber,
-          seq: Number.isSafeInteger(fields.seq) ? Number(fields.seq) : undefined,
-          id: typeof fields.id === "string" && ID.test(fields.id) ? fields.id : undefined,
-          reason: error instanceof RejectedOperation ? error.reason : "invalid",
-          field: error instanceof RejectedOperation ? error.message : "JSON",
-        }];
-      }
-      this.issues++;
+      this.recordRejection(parsed, error);
       return false;
     }
   }
