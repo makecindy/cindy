@@ -10,7 +10,7 @@ import type { SubscriptionProvider } from '../../../desktop/src/shared/subscript
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { refuseApprovalWatch } from '../agent/wave4/providerGroup/groupCutoverGuardCore.js';
 import { createProviderGroupWriterSlot, type ProviderGroupWriterSlot } from '../agent/wave4/providerGroup/hostRuntimeCore.js';
-import type { GroupDeviceLink } from '../agent/wave4/providerGroup/deviceDispatchCore.js';
+import type { GroupDeviceAccess, GroupDeviceLink } from '../agent/wave4/providerGroup/deviceDispatchCore.js';
 import type { HostNativeHistoryLink } from '../agent/wave4/nativeHistoryRelocateCore.js';
 import {
   createHostProviderGroupExecution, HOST_PROVIDER_GROUP_DORMANT_PREREQUISITES, type HostProviderGroupExecutionPrerequisites,
@@ -80,6 +80,11 @@ export interface HostProviderGroupOwnerAccountAllocation {
   close(): void;
 }
 
+export interface HostProviderGroupShareExecutionPort {
+  readonly handoff: NonNullable<ProviderExecutionSources['shareHandoff']>;
+  shareAccess(shareId: string): GroupDeviceAccess | null;
+}
+
 export interface HostProviderGroupOwnerSources extends Pick<ProviderGroupWiringSources,
   'hostUsageService' | 'goal' | 'companionShadow' | 'withAvailabilityPolicyMutation'> {
   codexRuntime(): (NonNullable<ReturnType<ProviderGroupWiringSources['codexRuntime']>> & HostCodexHistorySource) | null;
@@ -96,6 +101,7 @@ export interface HostProviderGroupOwnerSources extends Pick<ProviderGroupWiringS
   accountFacts?: HostProviderGroupAccountFactsFactory;
   readonly executionPrerequisites?: Omit<HostProviderGroupExecutionPrerequisites, 'deviceAuthorization'>;
   readonly accounts?: HostProviderGroupOwnerAccountAllocation;
+  shareExecution?(): HostProviderGroupShareExecutionPort | null;
   readonly executionGate?: ProviderGroupExecutionGate;
 }
 
@@ -115,7 +121,7 @@ export function hostProviderGroupOwnerAccountSources<T extends AccountInjected>(
 }
 
 export function hostProviderGroupOwnerExecution(store: Pick<HostProviderGroupStore, 'execution'>,
-  sources: Pick<HostProviderGroupOwnerSources, 'executionPrerequisites' | 'isMakerTurnRunning' | 'deviceLink' | 'executionGate'>, pool: HostPoolSchedulingSources | null,
+  sources: Pick<HostProviderGroupOwnerSources, 'executionPrerequisites' | 'isMakerTurnRunning' | 'deviceLink' | 'executionGate' | 'shareExecution'>, pool: HostPoolSchedulingSources | null,
 ): () => ProviderExecutionSources | undefined {
   const current = createHostProviderGroupDeviceAuthorization({ deviceLink: () => sources.deviceLink() });
   const assertDeviceAuthorized: ProviderExecutionSources['assertDeviceAuthorized'] = (peer, channel, sessionId, source) => {
@@ -124,8 +130,11 @@ export function hostProviderGroupOwnerExecution(store: Pick<HostProviderGroupSto
     assert(peer, channel, sessionId, source);
   };
   const prerequisites = sources.executionPrerequisites ?? HOST_PROVIDER_GROUP_DORMANT_PREREQUISITES;
+  const shareHandoff = sources.shareExecution
+    ? () => sources.shareExecution!()?.handoff ?? null
+    : prerequisites.shareHandoff;
   return () => (providerGroupExecutionOpen(sources.executionGate)
-    ? store.execution.executionSources({ ...prerequisites, deviceAuthorization: () => assertDeviceAuthorized },
+    ? store.execution.executionSources({ ...prerequisites, ...(shareHandoff ? { shareHandoff } : {}), deviceAuthorization: () => assertDeviceAuthorized },
       sessionId => sources.isMakerTurnRunning(sessionId), pool?.readBoundSubscriptionBelowReserve)
     : undefined);
 }
@@ -267,6 +276,30 @@ export function wireHostProviderGroupOwner(services: HostProviderGroupOwnerServi
   });
   const detach = store.execution.attach({
     link: () => sources.deviceLink(),
+    shareAccess: shareId => {
+      if (!providerGroupExecutionOpen(sources.executionGate) || sources.isProfileHeld()
+        || services.taskWriteAdmission.isOwnerBoundaryPending() || isAppSessionBoundaryPending()) return null;
+      const bundle = wired.bundle();
+      const policy = writer.policy();
+      if (!bundle?.execution || !policy) return null;
+      try { policy.check(); } catch { return null; }
+      const ownerKey = activeOwnerScopeKey();
+      const holdGen = services.taskWriteAdmission.profileHoldGeneration();
+      const share = sources.shareExecution?.() ?? null;
+      const access = share?.shareAccess(shareId) ?? null;
+      if (!share || !access) return null;
+      return () => {
+        if (!providerGroupExecutionOpen(sources.executionGate) || sources.isProfileHeld()
+          || services.taskWriteAdmission.isOwnerBoundaryPending() || isAppSessionBoundaryPending()
+          || activeOwnerScopeKey() !== ownerKey || services.taskWriteAdmission.profileHoldGeneration() !== holdGen
+          || writer.policy() !== policy || wired.bundle() !== bundle
+          || sources.shareExecution?.()?.handoff !== share.handoff) {
+          throw new Error('[PERMISSION_DENIED] Provider group share access lost its owner');
+        }
+        policy.check();
+        access();
+      };
+    },
     held: () => sources.isProfileHeld(),
     holdGeneration: () => services.taskWriteAdmission.profileHoldGeneration(),
     current: () => wired.execution(),
