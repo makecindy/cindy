@@ -602,6 +602,28 @@ describe('subscription account startup guidance', () => {
     expect(raw).toMatch(/(?:^|: Error: )No subscription account is available$/);
     expect(parseAgentErrorCode(raw)?.code).toBe('PLUGIN_ENGINE_POOL_UNAVAILABLE');
   });
+  it('localizes specific plugin account startup failures', () => {
+    const pool = 'LAZY_CREATE_FAILED: [PLUGIN_ENGINE_POOL_UNAVAILABLE] ';
+    expect(localizeSubscriptionAccountError(pool + 'cooling+verification', t)).toBe(
+      'chat.subscriptionAccountError.poolCooling chat.subscriptionAccountError.poolVerification');
+    expect(localizeSubscriptionAccountError(pool + 'quota+cooling\nresetAtMs=1900000000000', t, 'en')).toMatch(
+      /^chat\.subscriptionAccountError\.poolModelLimited chat\.subscriptionAccountError\.poolCooling chat\.subscriptionAccountError\.poolRetryUntil/);
+    expect(localizeSubscriptionAccountError(pool + 'status-unavailable+signing-in', t)).toBe(
+      'chat.subscriptionAccountError.poolStatusUnavailable chat.subscriptionAccountError.signingIn');
+    expect(localizeSubscriptionAccountError(pool + 'bound-disabled', t)).toBe('chat.subscriptionAccountError.poolBoundDisabled');
+    for (const prefix of ['', '[MODEL_SELECTION_UNAVAILABLE] ', 'LAZY_CREATE_FAILED: [MODEL_SELECTION_UNAVAILABLE] ']) {
+      expect(localizeSubscriptionAccountError(
+        prefix + 'None of the signed-in accounts on this computer offer the selected model.', t,
+      )).toBe('chat.subscriptionAccountError.poolModelUnsupported');
+    }
+  });
+  it('keeps the legacy fallback for a combined pool rejection', () => {
+    const raw = 'LAZY_CREATE_FAILED: ' + pluginPoolUnavailableMessage(['cooling', 'verification']);
+    expect(parseAgentErrorCode(raw)).toEqual({
+      code: 'PLUGIN_ENGINE_POOL_UNAVAILABLE',
+      fallback: 'cooling+verification\nCause: Error: No subscription account is available',
+    });
+  });
   it('keeps old ambiguous failures cause-neutral and rejects unrelated messages', () => {
     const pool = 'LAZY_CREATE_FAILED: [PLUGIN_ENGINE_POOL_UNAVAILABLE] ';
     expect(localizeSubscriptionAccountError(pool + 'quota\nresetAtMs=100', t)).toBe('chat.subscriptionAccountError.poolModelLimited');

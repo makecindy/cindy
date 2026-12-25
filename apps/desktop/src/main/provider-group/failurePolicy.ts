@@ -200,6 +200,7 @@ const TASK_STATE_CODES = new Set([
   'WORKDIR_MISSING',
 ]);
 
+const MIXED_PLUGIN_POOL_REASONS = /(\[PLUGIN_ENGINE_POOL_UNAVAILABLE\]) [a-z-]+(?:\+[a-z-]+)+(?=\n|$)/;
 const HOST_SEND_PREFIX = /^\s*[A-Z][A-Z0-9_]+:\s+/;
 
 function errorCodeOf(message: string): string | null {
@@ -247,7 +248,9 @@ export function decideProviderGroupFailure(
 ): ProviderGroupFailureDecision {
   if (!signals) return { action: 'stay', why: 'no-signal' };
   if (signals.reason === ACP_ACTION_REQUIRED_REASON) return { action: 'stay', why: 'action-required' };
-  const message = typeof signals.message === 'string' ? signals.message : '';
+  const rawMessage = typeof signals.message === 'string' ? signals.message : '';
+  const message = rawMessage.replace(MIXED_PLUGIN_POOL_REASONS, '$1');
+  if (message !== rawMessage) signals = { ...signals, message };
   const reason = typeof signals.reason === 'string' ? signals.reason : '';
   if (!message && !reason && !signals.sdkError && signals.errorStatus === undefined
     && !signals.usageLimit && !signals.codexErrorInfo) {

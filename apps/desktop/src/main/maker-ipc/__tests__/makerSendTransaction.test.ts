@@ -1694,7 +1694,7 @@ describe('maker SEND transaction', () => {
       accepted: false,
       outcome: {
         code: stage === 'rehydrate' ? 'REHYDRATE_FAILED' : 'LAZY_CREATE_FAILED',
-        message: '[MODEL_SELECTION_UNAVAILABLE] No subscription account is available',
+        message: '[MODEL_SELECTION_UNAVAILABLE] None of the signed-in accounts on this computer offer the selected model.',
       },
     });
     expect(oldSession.send).not.toHaveBeenCalled();
