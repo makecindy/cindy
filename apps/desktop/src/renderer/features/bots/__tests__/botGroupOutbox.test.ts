@@ -2011,3 +2011,194 @@ describe('messages held behind a definite refusal', () => {
     } finally { stop(); vi.unstubAllGlobals(); vi.useRealTimers(); }
   });
 });
+
+describe('outbox stall diagnostics', () => {
+  const storedEntry = (patch: Record<string, unknown> = {}): BotGroupOutboxStoredEntry => ({
+    ...draft({ clientId: 'client-secret-99', text: 'private message body' }),
+    createdAt: 1, status: 'sending', after: 0, attachments: [],
+    coordinated: true, entryRevision: 1, queueOrdinal: 1, enqueueOperationId: 'enqueue-secret', ...patch,
+  }) as BotGroupOutboxStoredEntry;
+
+  function captureLogs() {
+    const logToMain = vi.fn();
+    vi.stubGlobal('window', Object.assign(new EventTarget(), { electronAPI: { logToMain } }));
+    const warnings = () => logToMain.mock.calls
+      .filter(([level, scope]) => level === 'warn' && scope === 'BotGroupOutbox')
+      .map(([, , message]) => message);
+    return { warnings };
+  }
+
+  const imageFile: AttachedFile = {
+    id: 'file-1', name: 'file.png', path: '/private/path/file.png', ext: '.png', size: 1,
+    category: 'image', mimeType: 'image/png',
+  };
+
+  it('logs a fixed stage and reason code once when a claim is refused', async () => {
+    vi.useFakeTimers();
+    const { warnings } = captureLogs();
+    const entry = storedEntry();
+    mocks.command = vi.fn(async (request: BotGroupOutboxCommandRequest): Promise<BotGroupOutboxCommandResult> => {
+      if (request.action === 'claim') throwIpcError('INVALID_PARAMS', 'OUTBOX_QUEUE_INVALID');
+      return { ok: true, owner: request.owner, instanceId: 'diagnostic-test', revision: 1, entries: [entry] };
+    });
+    const stop = startBotGroupOutbox();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(warnings()).toEqual(['stage=claim code=QUEUE_INVALID']);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(warnings()).toEqual(['stage=claim code=QUEUE_INVALID']);
+      expect(getBotGroupOutbox('g1').map(row => row.status)).toEqual(['sending']);
+    } finally {
+      stop();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('logs a snapshot failure with its fixed IPC code without error text', async () => {
+    vi.useFakeTimers();
+    const { warnings } = captureLogs();
+    mocks.command = vi.fn(async () => {
+      throwIpcError('INTERNAL', 'account-secret-7 private message body');
+    });
+    const stop = startBotGroupOutbox();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(warnings()).toEqual(['stage=snapshot code=INTERNAL']);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(warnings()).toEqual(['stage=snapshot code=INTERNAL']);
+    } finally {
+      stop();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('logs a prepared-save failure and leaves the entry sending', async () => {
+    vi.useFakeTimers();
+    const { warnings } = captureLogs();
+    coordinatedBridge();
+    const realCommand = mocks.command!;
+    mocks.command = async request => {
+      if (request.action === 'prepared') throwIpcError('PRECONDITION_FAILED', 'OUTBOX_STALE_EXECUTION');
+      return realCommand(request);
+    };
+    mocks.send.mockResolvedValue({ ok: true, messageId: 'unused' });
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: { messages: [] } });
+    const stop = startBotGroupOutbox();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(0);
+      await enqueueBotGroupSend(draft());
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(warnings()).toEqual(['stage=prepare code=STALE_EXECUTION']);
+      expect(getBotGroupOutbox('g1').map(row => row.status)).toEqual(['sending']);
+    } finally {
+      stop();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('logs the send stage code without leaking identifiers or message text', async () => {
+    vi.useFakeTimers();
+    const { warnings } = captureLogs();
+    coordinatedBridge();
+    mocks.mainSend = async (_input, execution) => {
+      if (execution) throwIpcError('RESULT_UNKNOWN', 'private message body group-secret-42 client-secret-99');
+      return { ok: true, messageId: 'unused' };
+    };
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: { messages: [] } });
+    const stop = startBotGroupOutbox();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(0);
+      await enqueueBotGroupSend(draft({ clientId: 'client-secret-99', text: 'private message body' }));
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(warnings()).toEqual(['stage=send code=RESULT_UNKNOWN']);
+      expect(getBotGroupOutbox('g1').map(row => row.status)).toEqual(['sending']);
+    } finally {
+      stop();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('logs UNKNOWN for an unrecognized send error without its text', async () => {
+    vi.useFakeTimers();
+    const { warnings } = captureLogs();
+    coordinatedBridge();
+    mocks.mainSend = async (_input, execution) => {
+      if (execution) throw new Error('private message body group-secret-42 client-secret-99');
+      return { ok: true, messageId: 'unused' };
+    };
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: { messages: [] } });
+    const stop = startBotGroupOutbox();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(0);
+      await enqueueBotGroupSend(draft());
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(warnings()).toEqual(['stage=send code=UNKNOWN']);
+    } finally {
+      stop();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('leaves materialize failures to the existing logs and failure transition', async () => {
+    vi.useFakeTimers();
+    const { warnings } = captureLogs();
+    coordinatedBridge();
+    mocks.materialize.mockRejectedValueOnce(new Error('materialize failed for /private/path/file.png'));
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: { messages: [] } });
+    const stop = startBotGroupOutbox();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(0);
+      await enqueueBotGroupSend(draft({}, { files: [imageFile] }));
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(warnings()).toEqual([]);
+      expect(getBotGroupOutbox('g1').map(row => row.status)).toEqual(['failed']);
+      expect(mocks.send).not.toHaveBeenCalled();
+    } finally {
+      stop();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('logs the fail stage when recording a materialize failure is refused', async () => {
+    vi.useFakeTimers();
+    const { warnings } = captureLogs();
+    coordinatedBridge();
+    const realCommand = mocks.command!;
+    mocks.command = async request => {
+      if (request.action === 'fail') throwIpcError('PRECONDITION_FAILED', 'OUTBOX_STALE_EXECUTION');
+      return realCommand(request);
+    };
+    mocks.materialize.mockRejectedValueOnce(new Error('materialize failed for /private/path/file.png'));
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: { messages: [] } });
+    const stop = startBotGroupOutbox();
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(0);
+      await enqueueBotGroupSend(draft({}, { files: [imageFile] }));
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(warnings()).toEqual(['stage=fail code=STALE_EXECUTION']);
+      expect(getBotGroupOutbox('g1').map(row => row.status)).toEqual(['sending']);
+    } finally {
+      stop();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+});

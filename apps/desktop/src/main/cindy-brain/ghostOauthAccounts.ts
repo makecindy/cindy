@@ -288,11 +288,20 @@ export class GhostOauthAccountManager {
     clientId: string,
     clientSecret?: string,
   ): boolean {
-    if (!this.deps.vault.store(instanceKey, clientIdKey(secretKey), clientId)) return false;
-    if (clientSecret !== undefined && clientSecret.length > 0) {
-      if (!this.deps.vault.store(instanceKey, clientSecretKey(secretKey), clientSecret)) return false;
-    } else {
-      this.deps.vault.remove(instanceKey, clientSecretKey(secretKey));
+    const read = this.deps.vault.readStrict ?? this.deps.vault.read;
+    const secretKeyName = clientSecretKey(secretKey);
+    const needsSecretRemoval = clientSecret === undefined || clientSecret.length === 0;
+    const previousSecret = needsSecretRemoval ? this.deps.vault.read(instanceKey, secretKeyName) : null;
+    if (needsSecretRemoval) {
+      this.deps.vault.remove(instanceKey, secretKeyName);
+      if (read(instanceKey, secretKeyName) !== null) return false;
+    }
+    if (!this.deps.vault.store(instanceKey, clientIdKey(secretKey), clientId)) {
+      if (previousSecret !== null) this.deps.vault.store(instanceKey, secretKeyName, previousSecret);
+      return false;
+    }
+    if (!needsSecretRemoval && clientSecret !== undefined) {
+      if (!this.deps.vault.store(instanceKey, secretKeyName, clientSecret)) return false;
     }
     for (const key of this.tokenCache.keys()) {
       if (key.startsWith(`${instanceKey} ${secretKey} `)) this.tokenCache.delete(key);
@@ -301,8 +310,11 @@ export class GhostOauthAccountManager {
   }
 
   clearClientConfig(instanceKey: string, secretKey: string): void {
-    this.deps.vault.remove(instanceKey, clientIdKey(secretKey));
-    this.deps.vault.remove(instanceKey, clientSecretKey(secretKey));
+    const read = this.deps.vault.readStrict ?? this.deps.vault.read;
+    for (const keyName of [clientSecretKey(secretKey), clientIdKey(secretKey)]) {
+      this.deps.vault.remove(instanceKey, keyName);
+      if (read(instanceKey, keyName) !== null) throw new Error('VAULT_WRITE_FAILED');
+    }
     for (const key of this.tokenCache.keys()) {
       if (key.startsWith(`${instanceKey} ${secretKey} `)) this.tokenCache.delete(key);
     }
@@ -793,7 +805,10 @@ export class GhostOauthAccountManager {
   disconnectAccount(instanceKey: string, secretKey: string, accountId: string): boolean {
     const manifest = parseManifest(this.deps.vault.read(instanceKey, accountsKey(secretKey)));
     const remaining = manifest.accounts.filter((a) => a.id !== accountId);
-    this.deps.vault.remove(instanceKey, refreshTokenKey(secretKey, accountId));
+    const tokenKey = refreshTokenKey(secretKey, accountId);
+    this.deps.vault.remove(instanceKey, tokenKey);
+    const read = this.deps.vault.readStrict ?? this.deps.vault.read;
+    if (read(instanceKey, tokenKey) !== null) return false;
     this.deps.vault.remove(instanceKey, avatarKey(secretKey, accountId));
     this.tokenCache.delete(this.cacheKey(instanceKey, secretKey, accountId));
     return this.deps.vault.store(

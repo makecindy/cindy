@@ -441,14 +441,15 @@ export function requiredOrcaMcpServers(role: unknown): readonly string[] {
   return role === 'worker' ? ['cindy_orca', 'orca_worker_bridge'] : role === 'lead' ? ['cindy_orca'] : [];
 }
 
-function isAcpInputTokenOverflow(message: string): boolean {
+function readAcpInputTokenOverflow(message: string): { contextTokens: number; contextWindow: number } | null {
   const match = /\binput token count exceeds the maximum number of tokens allowed \(([1-9]\d*)\)(?!\s+per\b)(?:;\s*input token count:\s*(-?\d+))?/i.exec(message);
-  if (!match) return false;
+  if (!match) return null;
   const limit = Number(match[1]);
-  if (!Number.isSafeInteger(limit)) return false;
-  if (match[2] === undefined) return true;
+  if (!Number.isSafeInteger(limit)) return null;
+  if (match[2] === undefined) return { contextTokens: limit, contextWindow: limit };
   const input = Number(match[2]);
-  return Number.isSafeInteger(input) && input > limit;
+  if (!Number.isSafeInteger(input) || input <= limit) return null;
+  return { contextTokens: input, contextWindow: limit };
 }
 
 function resumeRpcReason(error: AcpRpcError): string {
@@ -2616,7 +2617,7 @@ export class AcpSession {
     this.backgroundPermission = turn.cancelTimer || 'error' in outcome || outcome.stopReason === 'cancelled' || outcome.stopReason === 'refusal'
       ? null
       : { permissionTurnId: turn.permissionTurnId, gate: turn.gate };
-    const snapshot = 'stopReason' in outcome ? outcome.contextSnapshot : undefined;
+    const snapshot = outcome.contextSnapshot;
     const correctLiveReading = snapshot && (snapshot.contextTokens !== this.usage.contextTokens
       || snapshot.contextWindow !== this.usage.contextWindow || snapshot.contextTokens === 0);
     if (snapshot) this.usage = { ...this.usage, ...snapshot };
@@ -2711,8 +2712,14 @@ export class AcpSession {
           signals: { errorStatus: 400, usageLimit: false, unreadableMedia: true },
         };
       }
-      if (isAcpInputTokenOverflow(error.peerMessage)) {
-        return { error: error.message, reason: CONTEXT_OVERFLOW_REASON, signals: { usageLimit: false } };
+      const overflow = readAcpInputTokenOverflow(error.peerMessage);
+      if (overflow) {
+        return {
+          error: error.message,
+          reason: CONTEXT_OVERFLOW_REASON,
+          signals: { usageLimit: false },
+          contextSnapshot: overflow,
+        };
       }
     }
     return { error: error instanceof Error ? error.message : String(error), reason: 'acp-request-failed' };

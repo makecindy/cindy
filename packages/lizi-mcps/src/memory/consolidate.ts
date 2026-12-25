@@ -10,7 +10,7 @@ export function registerMemoryConsolidateTool(registry: MemoryToolRegistry, deps
     name: 'memory_consolidate',
     category: 'maintain',
     description:
-      '原子化合并多个 memory 分片 — 写一个新的 (或更新现有) + 删源 + 一次性重建索引/FTS。' +
+      '合并多个 memory 分片，先写入或更新目标，再清理来源。deletedSources 列出实际删除项，retainedSources 列出未能删除的来源（如有）。' +
       ' 用于 size warning 后的瘦身, 或 review 发现可合并冗余时。' +
       ' target 字段同 memory_write (含 type/name/title/description/body); sources 是要删的源 filename 列表。' +
       ' scope 是合并结果放哪一份 (规则同 memory_write); sources 可以来自另一份, 例如把项目里的通用偏好并进 user。',
@@ -48,42 +48,45 @@ export function registerMemoryConsolidateTool(registry: MemoryToolRegistry, deps
             throw e;
           }
         };
-        const own: string[] = [];
-        const foreign: Array<{ filename: string; expectedUpdatedAt: string }> = [];
-        const seenForeign = new Set<string>();
-        for (const source of sources) {
-          const inDest = dest ? await readIfPresent(dest, source) : null;
+        const own = new Map<string, string>();
+        const foreign = new Map<string, string>();
+        let targetMustBeNew = false;
+        for (const source of new Set(sources)) {
+          const isTarget = source === target.name || source === `${target.type}_${target.name}.md`;
+          let inDest = dest ? await readIfPresent(dest, source) : null;
           const inOther = other ? await readIfPresent(other, source) : null;
+          if (isTarget && dest && !inDest && !inOther) {
+            const resolved = await dest.resolveFilename(target.type, target.name);
+            if (resolved !== source) inDest = await readIfPresent(dest, resolved);
+          }
           if (inDest && inOther) {
             throw new MemoryError('ambiguous-address', `source ${source} exists in both memory scopes`);
           }
           if (inOther) {
-            if (!seenForeign.has(inOther.filename)) {
-              seenForeign.add(inOther.filename);
-              foreign.push({
-                filename: inOther.filename,
-                expectedUpdatedAt: inOther.frontmatter.updatedAt,
-              });
-            }
+            foreign.set(inOther.filename, inOther.frontmatter.updatedAt);
           } else if (inDest) {
-            own.push(inDest.filename);
-          } else if (source !== target.name && source !== `${target.type}_${target.name}.md`) {
+            if (!own.has(inDest.filename)) own.set(inDest.filename, inDest.frontmatter.updatedAt);
+          } else if (isTarget) {
+            targetMustBeNew = true;
+          } else {
             throw new MemoryError('not-found', `source not found: ${source}`);
           }
         }
         const targetStore = dest ?? (await ctx.open(destScope, { createIfMissing: true }))!;
-        const merged = await targetStore.consolidate({ sources: own, target: { ...target } });
+        const merged = await targetStore.consolidate({
+          sources: [...own.keys()], sourceVersions: own, target: { ...target }, targetMustBeNew,
+        });
         written = merged;
-        const retainedSources: string[] = [];
-        for (const source of foreign) {
+        const retainedSources = merged.retainedSources ?? [];
+        for (const [filename, expectedUpdatedAt] of foreign) {
           try {
-            await other!.delete(source.filename, source.expectedUpdatedAt);
-            merged.deletedSources.push(source.filename);
+            await other!.delete(filename, expectedUpdatedAt);
+            merged.deletedSources.push(filename);
           } catch (e) {
             if (e instanceof MemoryError && e.code === 'not-ready') throw e;
             if (e instanceof MemoryError && e.code === 'not-found') continue;
             if (e instanceof MemoryError && e.code === 'version-conflict') {
-              retainedSources.push(source.filename);
+              retainedSources.push(filename);
               continue;
             }
             throw e;
