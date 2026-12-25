@@ -271,8 +271,11 @@ export async function captureSetupExecution(root: () => string, current: () => v
           return entry;
         });
         if (replacement) {
+          const prior = [...replacement.entries].every(entry => entry.written)
+            ? [...new Set([...replacement.entries].flatMap(entry => entry.written!))].sort() : undefined;
           for (const old of history) old.effects = old.effects.filter(entry => !replacement.entries.has(entry));
           replacements.delete(keys[0]);
+          if (prior) for (const entry of entries) entry.written = prior;
         }
         run.effects.push(...entries);
         publish();
