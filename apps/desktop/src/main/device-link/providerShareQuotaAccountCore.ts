@@ -1,7 +1,12 @@
 import type { ProviderView } from '@cindy/model-providers';
 import { MetadataContinuityReader } from '@cindy/device-link';
 import { effectivePluginWindowMinutes } from '@cindy/maker-shared/plugin-engine-quota';
-import { hasResolvedPluginWindowModels, labelHasModelScope, scopedLabelAppliesToModel } from '@cindy/maker-shared/mixed-balance';
+import {
+  hasResolvedPluginWindowModels,
+  labelHasModelScope,
+  pluginWindowScopeAppliesToModel,
+  scopedLabelAppliesToModel,
+} from '@cindy/maker-shared/mixed-balance';
 import { capacityPlanTierKey } from '@cindy/maker-shared/subscription-capacity';
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
@@ -175,6 +180,27 @@ export interface ProviderShareQuotaScope {
   assertCurrent(): void;
 }
 
+function routingWindowNeedsSupportedModels(
+  window: ProviderShareQuotaAccount['windows'][number],
+  hasResolvedModelScopes: boolean,
+): boolean {
+  if (window.models === undefined) return true;
+  return !hasResolvedModelScopes
+    && window.models.length === 0
+    && labelHasModelScope(window.label);
+}
+
+function routingWindowAppliesToModel(
+  window: ProviderShareQuotaAccount['windows'][number],
+  model: string,
+  hasResolvedModelScopes: boolean,
+): boolean {
+  if (window.models === undefined) {
+    return !labelHasModelScope(window.label) || scopedLabelAppliesToModel(window.label, { id: model });
+  }
+  return pluginWindowScopeAppliesToModel(window, { id: model }, hasResolvedModelScopes);
+}
+
 export interface ProviderShareQuotaAccounts {
   captureScope(): ProviderShareQuotaScope;
   readonly reader: MetadataContinuityReader;
@@ -221,18 +247,22 @@ export function createProviderShareQuotaAccounts(ports: ProviderShareQuotaAccoun
     if (!isAntigravityProviderId(providerId)) return accounts;
     const models = [...new Set([
       ...accounts.flatMap(account => account.windows.flatMap(window => window.models ?? [])),
-      ...entries.flatMap((entry, index) => accounts[index]?.windows.some(window => !window.models?.length)
-        ? entry.routing?.supportedModels ?? [] : []),
+      ...entries.flatMap((entry, index) => {
+        const account = accounts[index];
+        if (!account) return [];
+        const hasResolvedModelScopes = hasResolvedPluginWindowModels(account.windows);
+        return account.windows.some(window => routingWindowNeedsSupportedModels(window, hasResolvedModelScopes))
+          ? entry.routing?.supportedModels ?? [] : [];
+      }),
     ])];
     if (models.length > MAX_WINDOW_MODELS) return accounts;
     return accounts.map((account, index) => {
       const routing = entries[index]?.routing;
       if (!routing || account.state !== 'ready' || account.balance) return account;
+      const hasResolvedModelScopes = hasResolvedPluginWindowModels(account.windows);
       const eligible = routing.admissible ? models.filter(model =>
         (!routing.supportedModels || routing.supportedModels.includes(model))
-        && account.windows.some(window => window.models?.length
-          ? window.models.includes(model)
-          : !labelHasModelScope(window.label) || scopedLabelAppliesToModel(window.label, { id: model }))) : [];
+        && account.windows.some(window => routingWindowAppliesToModel(window, model, hasResolvedModelScopes))) : [];
       const scopes = new Set(['', ...eligible.map(model => coolingScope(model))]);
       const coolingScopes = Object.fromEntries(Object.entries(routing.coolingScopes).filter(([scope, until]) =>
         scopes.has(scope) && validTimestamp(until) && until > now));
