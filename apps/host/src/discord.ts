@@ -8,6 +8,7 @@ import { createDiscordFinalTextStorage } from '../../desktop/src/main/im/discord
 import { openDiscordWebSocket } from '../../desktop/src/main/im/discord/gatewaySocket.js';
 import { createPersonalDiscordTransport } from '../../desktop/src/main/im/discord/personalTransport.js';
 import { imChatMembersAllowed } from '../../desktop/src/main/im/shared/chatSettingsStore.js';
+import { imChatMemberSettingsBotId } from '../../desktop/src/main/im/shared/guestGate.js';
 import type { ImChatEntry, ImChatSource } from '../../desktop/src/main/im/shared/chatSources.js';
 import { isDiscordLaneEnabled } from '@cindy/im';
 import { createOwnerScopedImSecretStore } from '../../desktop/src/main/im/ownerScopedSecretStore.js';
@@ -123,7 +124,8 @@ export function createHostDiscord(ports: HostDiscordPorts) {
   }, {
     resolveImageUrl: ports.resolveImageUrl,
     channelAccess: access.channelAccess,
-    admitMember: lane => imChatMembersAllowed('discord', im.botContextId, `${lane.guildId}/${lane.channelId}`, ports.ownerRoot),
+    admitMember: lane => imChatMembersAllowed(
+      'discord', imChatMemberSettingsBotId('discord', im.botContextId, ports.ownerRoot), `${lane.guildId}/${lane.channelId}`, ports.ownerRoot),
     expiredCardNotice: () => t('imBot.text.discord.expiredCardNotice'),
     ownerOnlyCardNotice: () => t('settings.discordBot.channels.ownerOnlyCardNotice'),
     lifecycleAnnouncementDefault: false,
