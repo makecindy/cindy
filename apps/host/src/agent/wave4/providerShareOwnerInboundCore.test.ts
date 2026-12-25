@@ -588,3 +588,59 @@ test('review regressions: remoteModels preserves null, purgeControllers forwards
   h.setBeforeReshareSync(null);
   h.state.held = false;
 });
+
+test('missing assertPluginEngineBudget blocks guest plugin engines without invalidating guest builtin or normal peers', async () => {
+  const h = createHarness();
+  const baseSession = h.makeSession('no-budget');
+  const sessionWithoutBudget = {
+    ...baseSession,
+    assertPluginEngineBudget: undefined as never,
+  };
+  h.setSession(sessionWithoutBudget);
+  const pluginPeer = providerShareGuestPeer('share-plugin', MEMBER_A, 'guest-dev-p');
+  h.state.ownedGrants.set(pluginPeer, { shareId: 'share-plugin', memberId: MEMBER_A, providerId: PLUGIN_PROVIDER });
+
+  assert.equal(h.inbound.isControllerAuthorized(PEER_A), true);
+  assert.equal(h.inbound.isControllerAuthorized(pluginPeer), true);
+  assert.equal(h.inbound.providerShareAccess.guestAccess(PEER_A)?.providerId, PROVIDER);
+
+  const pe = h.inbound.remoteAgentHostDeps.pluginEngines!;
+  assert.equal(pe.canUse!(pluginPeer), false);
+  assert.equal(pe.isOffered(PLUGIN_PROVIDER, pluginPeer, 'plugin-m1'), false);
+  assert.throws(() => pe.assertBudget!(PLUGIN_PROVIDER, pluginPeer), /REMOTE_AGENT_PROVIDER_NOT_ALLOWED|REMOTE_AGENT_BUDGET/);
+  await assert.rejects(
+    () => pe.start({
+      guest: true,
+      hostSessionId: 'hs-guest-plugin',
+      options: { providerId: PLUGIN_PROVIDER, model: 'plugin-m1' },
+    } as never),
+    /REMOTE_AGENT_PROVIDER_NOT_ALLOWED|REMOTE_AGENT_BUDGET/,
+  );
+
+  assert.equal(
+    await h.inbound.remoteAgentHostDeps.providerAccess!.resolve('claude-code', 'gpt-5', PROVIDER, PEER_A),
+    PROVIDER,
+  );
+  const guestBuiltin = await h.inbound.remoteAgentHostDeps.startHosted({
+    kind: 'claude-code',
+    guest: true,
+    hostSessionId: 'hs-guest-builtin',
+    options: { providerId: PROVIDER, model: 'gpt-5' },
+  } as never);
+  assert.equal(guestBuiltin.id, 'guest-hs-guest-builtin');
+
+  assert.equal(pe.canUse!(NORMAL_PEER), true);
+  assert.equal(pe.isOffered('plugin-normal', NORMAL_PEER, 'plugin-m1'), true);
+  assert.doesNotThrow(() => pe.assertBudget!('plugin-normal', NORMAL_PEER));
+  const normalPlugin = await pe.start({
+    hostSessionId: 'hs-normal-plugin',
+    options: { providerId: 'plugin-normal', model: 'plugin-m1' },
+  } as never);
+  assert.equal(normalPlugin.id, 'plugin-hs-normal-plugin');
+  const normalBuiltin = await h.inbound.remoteAgentHostDeps.startHosted({
+    kind: 'claude-code',
+    hostSessionId: 'hs-normal-builtin',
+    options: { providerId: 'provider-normal', model: 'normal-model' },
+  } as never);
+  assert.equal(normalBuiltin.id, 'builtin-hs-normal-builtin');
+});

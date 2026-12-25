@@ -851,6 +851,12 @@ async function createOwnerHarness(t: TestContext) {
       for (const listener of boundaryListeners) listener();
       if (!held) await lifecycle.refresh('hold-release');
     },
+    dropPluginBudgetPort: () => {
+      sessionObj = {
+        ...sessionObj,
+        assertPluginEngineBudget: undefined as never,
+      };
+    },
   };
 }
 
@@ -1323,4 +1329,64 @@ test('real two-ends normal non-share peer keeps full fidelity during share revoc
   await waitUntil(() => h.fakeMaker.runs.length === 3, 'normal plugin engine started while share live is null');
   assert.equal((await normal.client.invoke(normal.target, { channel: REMOTE_AGENT_CHANNEL, args: [{ op: 'close', runId: normalOpen.runId, mode: 'close', reason: 'navigation' }] }, 3_000)).ok, true);
   assert.equal((await normal.client.invoke(normal.target, { channel: REMOTE_AGENT_CHANNEL, args: [{ op: 'close', runId: normalPlugin.runId, mode: 'close', reason: 'navigation' }] }, 3_000)).ok, true);
+});
+
+test('real two-ends missing assertPluginEngineBudget denies guest plugin engine while guest builtin and normal peers continue working', async t => {
+  const h = await createOwnerHarness(t);
+  h.dropPluginBudgetPort();
+  const guestPlugin = await h.connectGuest(GUEST_DEV_A, PLUGIN_SHARE_ID, MEMBER_A);
+  const guestBuiltin = await h.connectGuest('guest-dev-builtin', SHARE_ID, MEMBER_A);
+  const normal = await h.connectNormal();
+
+  const deniedPlugin = await guestPlugin.client.invoke(guestPlugin.target, {
+    channel: REMOTE_AGENT_CHANNEL,
+    args: [h.openPayload({
+      sessionId: 'guest-plugin-no-budget',
+      agentKind: REMOTE_AGENT_PLUGIN_ENGINE_KIND,
+      providerId: PROVIDER_PLUGIN,
+      model: 'plugin-ok',
+    })],
+  }, 3_000);
+  assert.equal(deniedPlugin.ok, false);
+  assert.match(JSON.stringify(deniedPlugin), /REMOTE_AGENT_UNSUPPORTED|REMOTE_AGENT_PROVIDER_NOT_ALLOWED|REMOTE_AGENT_BUDGET/);
+  assert.equal(h.fakeMaker.runs.length, 0);
+
+  const guestBuiltinReq = h.openPayload({
+    sessionId: 'guest-builtin-no-plugin-budget',
+    agentKind: 'claude-code',
+    providerId: PROVIDER_BUILTIN,
+    model: 'model-allowed',
+  });
+  assert.equal((await guestBuiltin.client.invoke(guestBuiltin.target, { channel: REMOTE_AGENT_CHANNEL, args: [guestBuiltinReq] }, 3_000)).ok, true);
+  await waitUntil(() => h.fakeMaker.runs.length === 1, 'guest builtin started despite missing plugin budget port');
+  assert.equal((await guestBuiltin.client.invoke(guestBuiltin.target, {
+    channel: REMOTE_AGENT_CHANNEL,
+    args: [{ op: 'call', runId: guestBuiltinReq.runId, callId: randomUUID(), method: 'send', payload: { json: [{ type: 'user', content: 'builtin ok' }] } }],
+  }, 3_000)).ok, true);
+  await waitUntil(() => h.state.usageTransactCalls >= 1, 'guest builtin usage recorded');
+
+  const normalPluginReq = h.openPayload({
+    sessionId: 'normal-plugin-no-guest-budget',
+    agentKind: REMOTE_AGENT_PLUGIN_ENGINE_KIND,
+    providerId: PROVIDER_PLUGIN_NORMAL,
+    model: 'plugin-normal-ok',
+  });
+  assert.equal((await normal.client.invoke(normal.target, { channel: REMOTE_AGENT_CHANNEL, args: [normalPluginReq] }, 3_000)).ok, true);
+  await answerPluginPrewarm(normal.client, normal.target, normalPluginReq.runId);
+  await waitUntil(() => h.fakeMaker.runs.length === 2, 'normal plugin engine started despite missing guest plugin budget port');
+
+  const normalBuiltinReq = h.openPayload({
+    sessionId: 'normal-builtin-no-guest-budget',
+    agentKind: 'claude-code',
+    providerId: PROVIDER_NORMAL,
+    model: 'model-normal',
+  });
+  assert.equal((await normal.client.invoke(normal.target, { channel: REMOTE_AGENT_CHANNEL, args: [normalBuiltinReq] }, 3_000)).ok, true);
+  await waitUntil(() => h.fakeMaker.runs.length === 3, 'normal builtin started despite missing guest plugin budget port');
+
+  assert.equal((await guestBuiltin.client.invoke(guestBuiltin.target, { channel: REMOTE_AGENT_CHANNEL, args: [{ op: 'close', runId: guestBuiltinReq.runId, mode: 'close', reason: 'navigation' }] }, 3_000)).ok, true);
+  assert.equal((await normal.client.invoke(normal.target, { channel: REMOTE_AGENT_CHANNEL, args: [{ op: 'close', runId: normalPluginReq.runId, mode: 'close', reason: 'navigation' }] }, 3_000)).ok, true);
+  assert.equal((await normal.client.invoke(normal.target, { channel: REMOTE_AGENT_CHANNEL, args: [{ op: 'close', runId: normalBuiltinReq.runId, mode: 'close', reason: 'navigation' }] }, 3_000)).ok, true);
+  await h.drainUsage();
+  assert.ok(h.state.usageWritesCommitted >= 1);
 });

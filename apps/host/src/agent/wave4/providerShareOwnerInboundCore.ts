@@ -100,7 +100,7 @@ export interface OwnerInboundShareSession {
   readonly guest: ShareOwnerInboundGuestExecution;
   readonly pruneReshares: ShareMemberEffects['pruneReshares'];
   readonly models: ShareOwnerInboundModelAccess;
-  assertPluginEngineBudget?(providerId: string, memberId: string): void;
+  assertPluginEngineBudget(providerId: string, memberId: string): void;
   readonly delegation?: ShareOwnerInboundDelegationPort | null;
 }
 
@@ -563,6 +563,9 @@ export function createProviderShareOwnerInboundCore(
     },
   };
 
+  const hasPluginBudgetPort = (session: OwnerInboundShareSession): boolean =>
+    typeof session.assertPluginEngineBudget === 'function';
+
   const pluginEngines: NonNullable<RemoteAgentHostDeps['pluginEngines']> = {
     canUse(controller: string) {
       if (!isProviderSharePeer(controller)) return normal.isControllerAuthorized(controller);
@@ -570,6 +573,7 @@ export function createProviderShareOwnerInboundCore(
       const owned = pinned ? ownedGuestAccess(pinned, controller) : null;
       return !!pinned
         && !!owned
+        && hasPluginBudgetPort(pinned.session)
         && isControllerAuthorized(controller)
         && normal.pluginRemoteUse.isOfferedToGuests(owned.providerId);
     },
@@ -584,7 +588,7 @@ export function createProviderShareOwnerInboundCore(
       if (normal.pluginRemoteUse.isModelTurnedOff(providerId, model)) return false;
       const pinned = resolveActiveSession();
       const owned = pinned ? ownedGuestAccess(pinned, controller) : null;
-      if (!pinned || !owned || owned.providerId !== providerId) return false;
+      if (!pinned || !owned || owned.providerId !== providerId || !hasPluginBudgetPort(pinned.session)) return false;
       if (!normal.pluginRemoteUse.isOfferedToGuests(providerId)) return false;
       if (model === undefined) return true;
       const accessAllows = pinned.session.access.modelAllowed
@@ -599,7 +603,10 @@ export function createProviderShareOwnerInboundCore(
       if (!pinned || !owned || owned.providerId !== providerId) {
         throw new Error('[REMOTE_AGENT_PROVIDER_NOT_ALLOWED] Shared plugin engine access expired');
       }
-      pinned.session.assertPluginEngineBudget?.(providerId, owned.memberId);
+      if (!hasPluginBudgetPort(pinned.session)) {
+        throw new Error('[REMOTE_AGENT_PROVIDER_NOT_ALLOWED] Shared plugin engine budget check is unavailable');
+      }
+      pinned.session.assertPluginEngineBudget(providerId, owned.memberId);
     },
     async start(input) {
       normal.refuseWhileHeld();
@@ -607,6 +614,9 @@ export function createProviderShareOwnerInboundCore(
       if (!input.guest) return normal.pluginEngines.start(input);
       const pinned = resolveActiveSession();
       if (!pinned) throw new Error('[REMOTE_AGENT_UNAVAILABLE] Shared plugin engine session is unavailable');
+      if (!hasPluginBudgetPort(pinned.session)) {
+        throw new Error('[REMOTE_AGENT_PROVIDER_NOT_ALLOWED] Shared plugin engine budget check is unavailable');
+      }
       const writable = pinned.session.captureWritable();
       writable();
       input.assertStartupCurrent?.();
