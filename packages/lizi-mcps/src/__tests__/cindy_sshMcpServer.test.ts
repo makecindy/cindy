@@ -333,6 +333,39 @@ describe('ssh_exec', () => {
     expect(execCalls[0].opts?.input).toBe(input);
   });
 
+  it.each([
+    ['with cwd', { cwd: '/srv/app' }],
+    ['without cwd', {}],
+  ])('keeps literal CRLF inside quotes while normalizing command line breaks (%s)', async (_label, extra) => {
+    const { pool, execCalls } = makeFakePool([snapshot({ id: 'web-1' })]);
+    const { deps } = makeDeps(pool);
+    const command = [
+      "# don't touch quoted literals",
+      "printf '%s' 'A\r\nB' | od -An -tx1",
+      'printf "%s" "C\r\nD"',
+      "echo it\\'s ok",
+      '',
+    ].join('\r\n');
+    const expected = [
+      "# don't touch quoted literals",
+      "printf '%s' 'A\r\nB' | od -An -tx1",
+      'printf "%s" "C\r\nD"',
+      "echo it\\'s ok",
+      '',
+    ].join('\n');
+    const { payload, isError } = await callParsed(makeRegistry(deps), 'ssh_exec', {
+      host: 'web-1',
+      command,
+      ...extra,
+    });
+
+    expect(isError).toBe(false);
+    expect(payload).toMatchObject({ ok: true, exitCode: 0 });
+    expect(execCalls[0].cmd).toBe(
+      'cwd' in extra ? `cd '/srv/app' && (${expected}\n)` : expected,
+    );
+  });
+
   it('truncates oversized stdout head+tail and sets stdoutTruncated', async () => {
     const big = 'a'.repeat(OUTPUT_CAP_CHARS + 10_000);
     const { pool } = makeFakePool([snapshot({ id: 'web-1' })], async () => ({

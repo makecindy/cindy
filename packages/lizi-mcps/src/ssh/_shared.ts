@@ -141,6 +141,79 @@ function shellQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
+export function normalizeCommandLineEndings(command: string): string {
+  let normalized = '';
+  let quote: "'" | '"' | null = null;
+  let inComment = false;
+  for (let index = 0; index < command.length; index += 1) {
+    const character = command[index]!;
+    const next = command[index + 1];
+
+    if (inComment) {
+      if (character === '\r' && next === '\n') {
+        normalized += '\n';
+        index += 1;
+        inComment = false;
+      } else if (character === '\n') {
+        normalized += '\n';
+        inComment = false;
+      } else {
+        normalized += character;
+      }
+      continue;
+    }
+
+    if (quote === "'") {
+      normalized += character;
+      if (character === "'") quote = null;
+      continue;
+    }
+
+    if (quote === '"') {
+      if (character === '\\' && index + 1 < command.length) {
+        normalized += character + command[index + 1];
+        index += 1;
+        continue;
+      }
+      normalized += character;
+      if (character === '"') quote = null;
+      continue;
+    }
+
+    if (character === '\\' && index + 1 < command.length) {
+      if (next === '\r' && command[index + 2] === '\n') {
+        normalized += '\\\n';
+        index += 2;
+        continue;
+      }
+      normalized += character + next;
+      index += 1;
+      continue;
+    }
+
+    if (character === "'" || character === '"') {
+      quote = character;
+      normalized += character;
+      continue;
+    }
+
+    if (character === '#' && (index === 0 || /[\s;&|()]/.test(command[index - 1]!))) {
+      inComment = true;
+      normalized += character;
+      continue;
+    }
+
+    if (character === '\r' && next === '\n') {
+      normalized += '\n';
+      index += 1;
+      continue;
+    }
+
+    normalized += character;
+  }
+  return normalized;
+}
+
 export function wrapCwd(command: string, cwd?: string): string {
   if (!cwd) return command;
   return `cd ${shellQuote(cwd)} && (${command}\n)`;
