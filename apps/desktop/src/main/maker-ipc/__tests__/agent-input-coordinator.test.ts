@@ -38,7 +38,9 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import type { DbClient } from '../../localDb/client/DbClient.js';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current.js';
-import { saveAgentInputQueueSnapshot, awaitAgentInputQueueSnapshotPersistence, readInputDeliveryReceipts, loadAgentInputQueueSnapshot, loadAgentInputQueueSnapshotCounts, saveCancelledInputDelivery } from '../../localDb/agentInputQueueSnapshots.js';
+import { saveAgentInputQueueSnapshot, awaitAgentInputQueueSnapshotPersistence, readInputDeliveryReceipts, loadAgentInputQueueSnapshot, loadAgentInputQueueSnapshotCounts, loadAgentInputQueueSnapshotState, saveCancelledInputDelivery, snapshotLoadedDbClient } from '../../localDb/agentInputQueueSnapshots.js';
+import { createRestoredLocalTaskActionDeliveryGuard } from '../taskActionHost.js';
+import { taskInboxSection } from '@cindy/maker-shared/live-task-priority';
 import { createModelImageInputUnsupportedError } from '../../../shared/inputError.js';
 import { createSchedulerDispatchRecoveryHarness, createDirectSendHarness, createInputEnqueueHarness, type CodexImageRoute, createInputResumeHarness, createInputRetryHarness, createInputStopHarness, createRemoteCompactHarness, createSavedQuotaRestoreHarness } from './inputEnqueueHarness.js';
 import { applySessionExecutionPause, runSessionExecutionAction } from '../sessionExecutionActions.js';
@@ -505,6 +507,82 @@ describe('task action dispatch authorization', () => {
     );
     expect(h.coordinator.getProjection(sid)).toMatchObject({ error: null, pendingQueue: [] });
   });
+
+  it.each(['before group replies', 'inline group reply slot', 'current', 'revoked after restore'] as const)(
+    'keeps paused local task messages across upgrades and rechecks delivery (%s)', async version => {
+      const sid = 'target';
+      const item = makeItem('queued-before-upgrade', 'Approved body', {
+        origin: { kind: 'session', senderSessionId: 'sender-a', displayText: 'Approved body' },
+        taskActionRequiresAuthorization: true,
+      });
+      const baseline = { senderSessionId: 'sender-a', senderClearedAt: null, senderClearBoundaryMs: null };
+      const current = { ...baseline, textDigest: localTaskActionAuthDigest(sid, item, baseline) };
+      const sqlite = new Database(':memory:');
+      sqlite.exec(`
+        CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, cleared_at INTEGER);
+        CREATE TABLE bot_session_links (session_id TEXT, bot_id TEXT, role TEXT, archived_at INTEGER);
+        CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, status TEXT);
+        INSERT INTO sessions VALUES ('sender-a', 'active', NULL), ('target', 'active', NULL);
+      `);
+      setCurrentDbClient({ drizzle: drizzle(sqlite) } as unknown as DbClient, 'paused-upgrade');
+      const reopen = async () => {
+        const h = createHarness({
+          restoreLocalTaskActionGuard: (id, _item, auth, snapshot) =>
+            createRestoredLocalTaskActionDeliveryGuard(id, auth, {
+              getSenderClearBoundaryMs: () => null,
+              expectedDb: snapshotLoadedDbClient(snapshot),
+            }),
+        });
+        h.setLoadQueueSnapshot(loadAgentInputQueueSnapshotState);
+        h.persistQueueSnapshot.mockImplementation(saveAgentInputQueueSnapshot);
+        await h.coordinator.ensureQueueRestored(sid);
+        expect(h.coordinator.resumeRestoredQueueForStartup(sid)).toBe(false);
+        await flush();
+        expect(h.sendToAgent).not.toHaveBeenCalled();
+        expect(h.coordinator.getProjection(sid)).toMatchObject({
+          queuePaused: true, pendingQueue: [{ clientId: item.clientId }],
+        });
+        return h;
+      };
+      try {
+        if (version === 'current') {
+          await saveAgentInputQueueSnapshot(sid, [{ ...item, localTaskActionAuth: current }], false, true);
+        } else {
+          const textDigest = version === 'before group replies'
+            ? '230465bd26aa2574e82de82c24c9fe7035874d376177aa0ff5f88dacc7791cd7'
+            : 'fc0f729ee2db279bf4356713ccfa64a63a991726ab08794dd356843995e5830f';
+          sqlite.prepare('INSERT INTO agent_input_queue_snapshots VALUES (?, ?, 1)').run(sid, JSON.stringify([
+            item, { type: 'local-task-action-auth', version: 1, clientId: item.clientId, auth: { ...baseline, textDigest } },
+            { type: 'queue-user-paused', version: 1 },
+          ]));
+        }
+        const first = await reopen();
+        first.coordinator.refreshQueuedRoute(sid, { model: 'updated-model' });
+        await awaitAgentInputQueueSnapshotPersistence(sid);
+        const payload = sqlite.prepare('SELECT payload FROM agent_input_queue_snapshots WHERE session_id = ?').pluck().get(sid);
+        expect(JSON.parse(payload as string)).toContainEqual({
+          type: 'local-task-action-auth', version: 1, clientId: item.clientId, auth: current,
+        });
+        const second = await reopen();
+        if (version === 'revoked after restore') sqlite.exec("UPDATE sessions SET status = 'deleted' WHERE id = 'sender-a'");
+        second.coordinator.resume(sid);
+        await flush();
+        if (version === 'revoked after restore') {
+          expect(second.onDiscardedQueuedMessage).toHaveBeenCalledOnce();
+          expect(second.sendToAgent).not.toHaveBeenCalled();
+        } else {
+          expect(second.sendToAgent).toHaveBeenCalledOnce();
+          expect(second.sendToAgent.mock.calls[0]?.[3].persistUserMessage?.clientId).toBe(item.clientId);
+        }
+        await awaitAgentInputQueueSnapshotPersistence(sid);
+        expect((await loadAgentInputQueueSnapshotState(sid)).items).toEqual([]);
+      } finally {
+        clearCurrentDbClient();
+        sqlite.close();
+      }
+    },
+  );
 
   it('restores and dispatches local task action queued input across multiple restarts and strips auth from projections', async () => {
     const sid = 'task-action-restore-ok';
@@ -4179,8 +4257,9 @@ describe('agent-chosen control steering', () => {
       revoked = true;
       await sendOpts.beforeProviderStart?.();
     });
-    await expect(h.coordinator.steerControlInput(sid, { item: makeItem('report', 'context') },
+    await expect(h.coordinator.steerControlInput(sid, { item: makeItem('report', 'context'), touchUserSend: true },
       { ...expected(h), beforeMutation })).rejects.toThrow('PERMISSION_DENIED');
+    expect(mocks.touchUserSendInDb).not.toHaveBeenCalled();
     expect(h.coordinator.hasPendingQueueItem(sid, 'report')).toBe(false);
     expect(h.onSteerAccepted).not.toHaveBeenCalled();
     expect(h.sendToAgent).not.toHaveBeenCalled();
@@ -4227,6 +4306,18 @@ describe('agent-chosen control steering', () => {
       expect(h.coordinator.hasPendingQueueItem(sid, item.clientId)).toBe(source === 'queued');
     },
   );
+  it.each(['voice-task:c1:u2', 'question-reply:answered:q1:digest'])(
+    'records one user send for a persisted control steer %s',
+    async (clientId) => {
+      const h = createHarness();
+      h.setRunning(true);
+      const item = makeItem(clientId, 'more');
+      expect(await h.coordinator.steerControlInput(sid, { item, touchUserSend: true }, expected(h))).toBe('steered');
+      expect(mocks.touchUserSendInDb).toHaveBeenCalledOnce();
+      expect(mocks.touchUserSendInDb).toHaveBeenCalledWith(sid, undefined);
+      expect(h.coordinator.getLastUserActionAt(sid)).toBeNull();
+    },
+  );
   it('joins a running turn even though ordinary new turns must queue', async () => {
     const h = createHarness();
     h.setRunning(true);
@@ -4236,6 +4327,7 @@ describe('agent-chosen control steering', () => {
     expect(h.steerToAgent).toHaveBeenCalledOnce();
     expect(h.sendToAgent).not.toHaveBeenCalled();
     expect(h.coordinator.hasPendingQueueItem(sid, 'report')).toBe(false);
+    expect(mocks.touchUserSendInDb).not.toHaveBeenCalled();
     expect(h.onSteerAccepted).toHaveBeenCalledWith(sid, expect.objectContaining({ clientId: 'report' }));
   });
   it('persists channelGuestInput provenance when steerControlInput accepts a guest steer', async () => {
@@ -4372,8 +4464,10 @@ describe('agent-chosen control steering', () => {
     await h.coordinator.ensureQueueRestored(sid);
     h.coordinator.enqueue(sid, makeItem('human', 'user instruction'));
     h.coordinator.enqueue(sid, makeItem('report', 'worker result'));
+    mocks.touchUserSendInDb.mockClear();
     expect(await h.coordinator.steerControlInput(sid, { queuedClientId: 'report' }, expected(h)))
       .toBe('steered');
+    expect(mocks.touchUserSendInDb).not.toHaveBeenCalled();
     expect(h.steerToAgent).toHaveBeenCalledOnce();
     expect(h.coordinator.getQueueControlSnapshot(sid).pendingQueue.map((item) => item.clientId))
       .toEqual(['human']);
@@ -6719,6 +6813,24 @@ describe('AgentInputCoordinator send transaction', () => {
       clientId: 'q-orca',
       senderLabel: 'developer',
     });
+  });
+
+  it('does not count a delayed first dispatch or steer as a delivery when the turn ends silently', async () => {
+    const sent = 1_800_000_000_000;
+    const dispatched = sent + 5000;
+    let activity = sent;
+    const wiring = createSchedulerDispatchRecoveryHarness((_id, at = dispatched) => { activity = at; });
+    const section = () => taskInboxSection({
+      userSendAt: new Date(sent).toISOString(), lastActivityAt: new Date(activity).toISOString(), inboxHandledAt: null,
+    }, { waiting: false, running: false, turnInboxPolicy: 'silent', projectMuted: true }, dispatched + 1000);
+    await wiring.onDispatchedUserTurn('task', makeItem('first', 'hello'), dispatched);
+    expect(section()).toBeNull();
+    await wiring.onSteerAccepted('task', makeItem('steer', 'more'));
+    expect(section()).toBeNull();
+    await wiring.onDispatchedUserTurn('task', makeItem('handoff', 'work', {
+      origin: { kind: 'session', senderSessionId: 'other', displayText: 'work' },
+    }), dispatched);
+    expect(activity).toBe(dispatched);
   });
 
   it('persists a user bubble only after maker-core accepts the turn', async () => {

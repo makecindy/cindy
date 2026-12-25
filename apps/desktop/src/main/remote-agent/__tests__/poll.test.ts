@@ -1074,6 +1074,28 @@ describe('link errors', () => {
     expect(isRetryableLinkError(busy)).toBe(false);
   });
 
+  it.each([
+    'Transport disabled by current host policy',
+    'Encrypted transport required',
+    'Untrusted transport mode',
+  ])('keeps transport policy denial %s unavailable instead of calling the other computer outdated', async detail => {
+    const { remoteAgentInvoker } = await import('../controller/runClient');
+    const invoke = remoteAgentInvoker('d', async () => ({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: detail } }));
+    const error = await invoke([{ op: 'caps' }]).catch((e: unknown) => e);
+    expect(error).toMatchObject({ message: expect.stringMatching(/^\[REMOTE_AGENT_UNAVAILABLE\]/) });
+    expect((error as Error).message).toContain(detail);
+    expect((error as Error).message).not.toContain('REMOTE_AGENT_PEER_TOO_OLD');
+  });
+
+  it('keeps a thrown transport policy denial unavailable', async () => {
+    const invoke = remoteAgentInvoker('d', async () => {
+      throw Object.assign(new Error('Transport disabled by current host policy'), { code: 'CHANNEL_NOT_ALLOWED' });
+    });
+    const error = await invoke([{ op: 'caps' }]).catch((e: unknown) => e);
+    expect(error).toMatchObject({ message: expect.stringMatching(/^\[REMOTE_AGENT_UNAVAILABLE\]/) });
+    expect((error as Error).message).toContain('Transport disabled by current host policy');
+  });
+
   it('holds the 2-minute outage cutoff while the peer is actively delivering business frames, up to the 5-minute ceiling', async () => {
     vi.useFakeTimers();
     let clock = 0;
