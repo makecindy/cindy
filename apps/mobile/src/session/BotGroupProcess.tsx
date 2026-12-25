@@ -57,25 +57,6 @@ export function BotGroupProcess({ process, owned, deviceId }: { process: BotGrou
   return <BotGroupProcessHistory key={cacheKey} cacheKey={cacheKey} process={process} deviceId={executionDeviceId} />;
 }
 function BotGroupProcessHistory({ process, deviceId, cacheKey }: { process: BotGroupProcessRef; deviceId: string; cacheKey: string }) {
-  const cache = useContext(ProcessCache);
-  const cachedResult = cache?.get(cacheKey)?.result;
-  const cachedDurationMs = useMemo(
-    () => (cachedResult ? projectBotGroupProcess(cachedResult.messages, false).durationMs : undefined),
-    [cachedResult],
-  );
-  const [loadedDurationMs, setLoadedDurationMs] = useState<number | undefined>(cachedDurationMs);
-  const title = useTeammateElapsedTitle(false, undefined, process.durationMs ?? loadedDurationMs ?? cachedDurationMs);
-  return <View style={{ marginTop: 2, marginBottom: spacing.xs }}><TeammateProcess id={`group-process:${process.executionId}`} title={title} compact>
-    <BotGroupProcessBody process={process} deviceId={deviceId} cacheKey={cacheKey} onDurationMs={setLoadedDurationMs} />
-  </TeammateProcess></View>;
-}
-
-function BotGroupProcessBody({ process, deviceId, cacheKey, onDurationMs }: {
-  process: BotGroupProcessRef;
-  deviceId: string;
-  cacheKey: string;
-  onDurationMs: (durationMs: number | undefined) => void;
-}) {
   const { t } = useTranslation();
   const { colors } = useTheme();
   const link = useDeviceLink();
@@ -88,11 +69,9 @@ function BotGroupProcessBody({ process, deviceId, cacheKey, onDurationMs }: {
   const [result, setResult] = useState<ProcessResult | undefined>(() => cache?.get(cacheKey)?.result);
   const [attempt, retry] = useState(0);
   const [subscriptionFailed, setSubscriptionFailed] = useState(false);
-  const [loading, setLoading] = useState(() => !cache?.get(cacheKey)?.result);
+  const [loading, setLoading] = useState(true);
   const projection = useMemo(() => projectBotGroupProcess(result?.messages ?? [], false), [result]);
-  useEffect(() => {
-    if (projection.durationMs !== undefined) onDurationMs(projection.durationMs);
-  }, [onDurationMs, projection.durationMs]);
+  const title = useTeammateElapsedTitle(false, undefined, process.durationMs ?? projection.durationMs);
   useFocusEffect(useCallback(() => {
     let cancelled = false;
     let closed = false;
@@ -138,12 +117,12 @@ function BotGroupProcessBody({ process, deviceId, cacheKey, onDurationMs }: {
       reading = true;
       refreshPending = false;
       const atRead = snapshot();
-      const remember = (nextResult: ProcessResult) => {
-        latestResult = nextResult;
+      const remember = (result: ProcessResult) => {
+        latestResult = result;
         cache?.delete(cacheKey);
-        cache?.set(cacheKey, { ...atRead, result: nextResult, boundary: closed && !nextResult.failed });
+        cache?.set(cacheKey, { ...atRead, result, boundary: closed && !result.failed });
         while (cache && cache.size > 64) cache.delete(cache.keys().next().value!);
-        setResult(nextResult); setLoading(false);
+        setResult(result); setLoading(false);
       };
       const active = () => !cancelled;
       setLoading(true);
@@ -190,16 +169,17 @@ function BotGroupProcessBody({ process, deviceId, cacheKey, onDurationMs }: {
     }
   }, [subscriptionIdentity]);
   const failed = result?.failed || subscriptionFailed;
-  return <>
+  if (!result) return null;
+  return <View style={{ marginTop: 2, marginBottom: spacing.xs }}><TeammateProcess id={`group-process:${process.executionId}`} title={title} compact>
     {loading && <ActivityIndicator color={colors.textSecondary} />}
     {failed && !loading && <>
       <Text style={{ color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption }}>{t('chat.teammateProcess.unavailable')}</Text>
       <MainWindowActionButton action={{ label: t('chat.teammateProcess.retry'), onPress: () => retry(v => v + 1) }} />
     </>}
     {projection.segments.length
-      ? <BotGroupProcessEntries messages={result?.messages ?? []} id={`group-process:${process.executionId}`} deviceId={deviceId} sessionId={process.sessionId} />
+      ? <BotGroupProcessEntries messages={result.messages} id={`group-process:${process.executionId}`} deviceId={deviceId} sessionId={process.sessionId} />
       : !failed && !loading && <Text style={{ color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption }}>{t('chat.teammateProcess.empty')}</Text>}
-  </>;
+  </TeammateProcess></View>;
 }
 
 export function BotGroupProcessEntries({ messages, id, deviceId, sessionId, running = false }: { messages: readonly ProcessMessage[]; id: string; deviceId: string; sessionId: string; running?: boolean }) {
