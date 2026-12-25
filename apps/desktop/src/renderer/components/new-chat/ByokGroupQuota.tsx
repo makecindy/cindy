@@ -7,6 +7,7 @@ import { cn } from '@/lib/utils';
 import { ModelIconMark } from './ModelIconMark';
 import { groupQuotaAmount, groupQuotaMeter } from './byokGroupQuotaPresentation';
 import type { ByokGroupQuotaSnapshot, ByokQuotaGroup } from '../../../shared/modelAccess';
+import { isSourceRouteProviderId } from '../../../shared/modelGroups';
 
 const toneClass = {
   ok: 'bg-[var(--status-success)]',
@@ -14,11 +15,12 @@ const toneClass = {
   hot: 'bg-[var(--text-danger)]',
 };
 
-export function ByokGroupQuota({ group, currency, consoleUsageUrl, providers, measurementOnly }: {
+export function ByokGroupQuota({ group, currency, consoleUsageUrl, providers, rowSource, measurementOnly }: {
   group: ByokQuotaGroup;
   currency: ByokGroupQuotaSnapshot['currency'];
   consoleUsageUrl: string | null;
   providers: readonly ProviderView[];
+  rowSource: { providerId: string; modelId: string };
   measurementOnly?: boolean;
 }) {
   const { t, i18n } = useTranslation();
@@ -48,6 +50,8 @@ export function ByokGroupQuota({ group, currency, consoleUsageUrl, providers, me
   if (measurementOnly) return <span className={className} aria-hidden>{face}</span>;
 
   const reset = group.resetAt ? new Date(group.resetAt) : null;
+  const organizationProviders = providers.filter(provider =>
+    provider.source === 'organization' && !isSourceRouteProviderId(provider.id));
   return (
     <Popover modal={false} open={open} onOpenChange={value => { if (!value) close(); }}>
       <PopoverTrigger asChild>
@@ -112,8 +116,14 @@ export function ByokGroupQuota({ group, currency, consoleUsageUrl, providers, me
             <p className="text-[var(--text-secondary)]">{t('newChat.modelSelector.groupQuota.models')}</p>
             <ul className="mt-1 max-h-24 space-y-1 overflow-y-auto">
               {group.modelIds.map((id, index) => {
-                const provider = providers.find(item => Object.values(item.models).some(models => models.some(model => model.id === id)));
-                const model = provider && Object.values(provider.models).flat().find(item => item.id === id);
+                const matches = organizationProviders.flatMap(provider => {
+                  const model = Object.values(provider.models).flat().find(item => item.id === id);
+                  return model ? [{ provider, model }] : [];
+                });
+                const rowMatch = id === rowSource.modelId
+                  ? matches.find(({ provider }) => provider.id === rowSource.providerId)
+                  : undefined;
+                const { provider, model } = rowMatch ?? (matches.length === 1 ? matches[0] : undefined) ?? {};
                 const name = localizedModelName(model?.name ?? group.models[index] ?? id, t);
                 const label = provider ? provider.name + ' · ' + name : name;
                 return <li key={id} className="flex min-w-0 items-center gap-1.5" title={label}>

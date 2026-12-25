@@ -5618,7 +5618,7 @@ describe('GhostManager · list', () => {
     }).getGhostManager();
   }
 
-  it.each(['commit', 'rollback', 'post-commit-error'] as const)('keeps market update admission closed until %s, preserving sidebar policy and opt-out', async outcome => {
+  it.each(['commit', 'rollback', 'post-commit-error', 'receipt-install-revoked', 'receipt-review-revoked', 'receipt-review-other-supplier'] as const)('keeps market update admission closed until %s, preserving sidebar policy and opt-out', async outcome => {
     const owner = 'market-user';
     const pluginId = `c${'a'.repeat(24)}`;
     const namespace = 'acme';
@@ -5668,7 +5668,8 @@ describe('GhostManager · list', () => {
       getGhostOauthAccountManager: () => ({ prepareAccountsForChangedClients() {} }),
     });
     let installed: InstalledGhost | undefined;
-    for (const version of ['1.0.0', '2.0.0']) {
+    const versions = outcome === 'receipt-install-revoked' ? ['1.0.0'] : ['1.0.0', '2.0.0'];
+    for (const version of versions) {
       const mainView = { html: 'main.html', title: 'Hello' };
       const file = await makeCindy(`market-${version}.cindy`, {
         ...goodManifest(), slots: ['tool', 'main-view'], version, mainView,
@@ -5680,9 +5681,34 @@ describe('GhostManager · list', () => {
         updatedAt: '2026-01-01T00:00:00.000Z',
       };
       broadcast.mockClear();
+      const interceptReceipt = outcome === 'receipt-install-revoked' || (version === '2.0.0' && outcome.startsWith('receipt-review-'));
+      const remainingSuppliers = new Set(['byok-a', ...(outcome === 'receipt-review-other-supplier' ? ['byok-b'] : [])]);
+      const rejectReceipt = interceptReceipt && remainingSuppliers.size === 1;
+      let receiptWritten = false;
+      const receiptPath = path.join(manager.approvalStateRoot(), '_ns', namespace, 'hello.json');
+      const previousReceipt = fs.existsSync(receiptPath) ? await fs.promises.readFile(receiptPath, 'utf8') : undefined;
+      const inspected = interceptReceipt && installed ? await manager.inspect(file, 'stored-release') : undefined;
+      if (inspected && 'rejection' in inspected) throw new Error(inspected.rejection.reason);
+      const consent = inspected && installed ? await obtainGhostInstallConsent({
+        mode: 'prompt', initiator: 'user', origin: 'market', trust: inspected.trust.level,
+        force: true, prompt: async () => true,
+      }, installed, inspected.manifest, inspected.packageSha256) : { mode: 'exempt', reason: 'server-default-install' } as const;
+      const writeFile = fs.promises.writeFile;
+      const receiptWrite = interceptReceipt ? vi.spyOn(fs.promises, 'writeFile').mockImplementation(async (target, data, options) => {
+        await writeFile(target, data, options);
+        if (path.dirname(String(target)) !== manager.approvalStateRoot() || !path.basename(String(target)).startsWith('._ns.acme.hello-')) return;
+        const manifestFile = path.join(rootDir, '_ns', namespace, 'hello', 'ghost.json');
+        expect(JSON.parse(await fs.promises.readFile(manifestFile, 'utf8')).version).toBe(version);
+        expect(fs.existsSync(receiptPath) ? await fs.promises.readFile(receiptPath, 'utf8') : undefined).toBe(previousReceipt);
+        remainingSuppliers.delete('byok-a');
+        receiptWritten = true;
+      }) : undefined;
       const updating = installOrUpdateMarketGhostPackage(file, {
         ghostId: 'hello', pluginId, namespace, version, pendingMarketRecord: record,
-        consent: { mode: 'exempt', reason: 'server-default-install' },
+        consent,
+        ...(interceptReceipt ? { assertMutationCurrent() {
+          if (remainingSuppliers.size === 0) throw new Error('BYOK qualification revoked');
+        } } : {}),
         ...(installed ? { expectedInstalledApproval: ghostInstallApprovalToken(installed.approval) } : {}),
         afterCommitInLock: async () => {
           await Promise.resolve();
@@ -5692,14 +5718,27 @@ describe('GhostManager · list', () => {
           if (version === '2.0.0' && outcome === 'post-commit-error') throw new Error('after commit failed');
         },
       });
-      if (version === '2.0.0' && outcome !== 'commit') {
+      if (rejectReceipt) {
+        try {
+          await expect(updating).rejects.toThrow();
+          expect(receiptWritten).toBe(true);
+          expect(manager.list().map(ghost => ghost.manifest.version)).toEqual(installed ? ['1.0.0'] : []);
+          expect(fs.existsSync(receiptPath) ? await fs.promises.readFile(receiptPath, 'utf8') : undefined).toBe(previousReceipt);
+          expect(ledger.installationForPlugin({ ghostId: 'hello', namespace })?.version).toBe(installed?.manifest.version);
+        } finally { receiptWrite?.mockRestore(); }
+        if (!installed) return;
+        continue;
+      }
+      if (version === '2.0.0' && (outcome === 'rollback' || outcome === 'post-commit-error')) {
         await expect(updating).rejects.toThrow(outcome === 'rollback' ? 'rolled back' : 'after commit failed');
         const current = manager.list()[0]!;
         expect(current.manifest.version).toBe(outcome === 'rollback' ? '1.0.0' : '2.0.0');
         expect(gate.admit(installedGhostStoragePart(current))).toBeNull();
         continue;
       }
-      installed = await updating;
+      try { installed = await updating; }
+      finally { receiptWrite?.mockRestore(); }
+      if (interceptReceipt) expect(receiptWritten).toBe(true);
       expect(broadcast).toHaveBeenCalledExactlyOnceWith([
         expect.objectContaining({ manifest: expect.objectContaining({ version }), defaultSidebarPlacement: 'top' }),
       ]);

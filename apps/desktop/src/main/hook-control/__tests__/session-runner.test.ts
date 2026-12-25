@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import * as taskImages from '../../cindy-media/taskImageDelivery';
 import { materializeTaskImageMarkdown, rewriteTaskImageReferences } from '../../cindy-media/taskImageMarkdown';
-import type { AgentEvent, Effort, InteractionRequest, PermissionMode, PermissionModeState } from '@cindy/maker-core';
+import type { AgentEvent, Effort, InteractionRequest, PermissionMode, PermissionModeState, UserContentBlock, UserMessage } from '@cindy/maker-core';
 import type { CatalogModel, ProviderView } from '@cindy/model-providers';
 import { HOOK_SESSION_BUSY_BEFORE_DISPATCH, type HookRunOutcome } from '../dispatcher';
 import { imText } from '../../im/shared/imText';
@@ -152,6 +152,8 @@ vi.mock('@cindy/maker-core', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@cindy/maker-core')>();
   return {
     Session: actual.Session,
+    buildReviewReadGrants: actual.buildReviewReadGrants,
+    confineReadOnlyMessageContent: actual.confineReadOnlyMessageContent,
     withAsyncQuestionChannelReply: actual.withAsyncQuestionChannelReply,
     hasSessionPermissionUpdates: actual.hasSessionPermissionUpdates,
     isAutoReviewUnavailableNotice: actual.isAutoReviewUnavailableNotice,
@@ -468,7 +470,10 @@ vi.mock('../../im/shared/sessionProviderLabel.js', () => ({
 import { createDesktopHookSessionRunner as createSessionRunner, resolveSharedImProjectConfig } from '../session-runner.desktop.js';
 import { extractToolResultMediaUrls } from '../session-runner.js';
 import { resolveLenientSessionRoute } from '../../maker-host/model-route-guard-live.js';
-import { MAIN_OWNED_SEND_CONTEXT, Session, type AgentSessionHandle, type Capabilities } from '@cindy/maker-core';
+import {
+  MAIN_OWNED_SEND_CONTEXT, Session, buildReviewReadGrants, confineReadOnlyMessageContent,
+  type AgentSessionHandle, type Capabilities,
+} from '@cindy/maker-core';
 import { observeHookTurn } from '../turnObserver.js';
 import { buildHookPromptNote, SLACK_HOOK_PROMPT_NOTE } from '../outbound.js';
 import { resolveSafe as resolveXdtImage } from '../../imageCacheStore.desktop.js';
@@ -646,6 +651,7 @@ describe('hook task model selection on next send', () => {
           creditsExcludedSources: [{ providerId: 'openai', accountId: 'default', soleAccount: true }],
         },
       }),
+      retrySharedAcp: vi.fn(), discard: vi.fn(),
       attach: vi.fn(), dispatched: vi.fn(),
     };
     registerModelGroupStartBridge(bridge);
@@ -4444,7 +4450,7 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
     expect(multiHopOutcome.finalText).toContain('来源 C 接管成功');
   });
 
-  it('官方 Hook 零产出命中 acp-agent-exited 等已受理中断时强制发送续跑指令而不重放原文', async () => {
+  it.each(['remote_agent_lost', 'remote_agent_restarted'])('官方 Hook 零产出命中 %s 等已受理中断时强制发送续跑指令而不重放原文', async (reason) => {
     setMainLocale('zh-CN');
     const sentMessages: unknown[] = [];
     const firstSession = makeManualSession('sess-new');
@@ -4479,7 +4485,7 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
 
     h.eventCbs.get('sess-new')!({
       type: 'error',
-      data: { reason: 'remote_agent_lost', message: 'remote agent disconnected mid-turn', isTerminal: true },
+      data: { reason, message: 'remote agent disconnected mid-turn', isTerminal: true },
     });
     await vi.waitFor(() => expect(secondSession.send).toHaveBeenCalledTimes(1));
 
@@ -5353,6 +5359,7 @@ describe('providerId(来源/供应商)贯通 —— issue #854 回归', () => {
           creditsExcludedSources: [{ providerId: 'openai', accountId: 'default', soleAccount: true }],
         },
       }),
+      retrySharedAcp: vi.fn(), discard: vi.fn(),
       attach: vi.fn(), dispatched: vi.fn(),
     };
     registerModelGroupStartBridge(bridge);
@@ -5384,6 +5391,7 @@ describe('providerId(来源/供应商)贯通 —— issue #854 回归', () => {
           creditsExcludedSources: [{ providerId: 'openai', accountId: 'default', soleAccount: true }],
         },
       }),
+      retrySharedAcp: vi.fn(), discard: vi.fn(),
       attach: vi.fn(), dispatched: vi.fn(),
     };
     registerModelGroupStartBridge(bridge);
@@ -5416,6 +5424,7 @@ describe('providerId(来源/供应商)贯通 —— issue #854 回归', () => {
           }],
         },
       }),
+      retrySharedAcp: vi.fn(), discard: vi.fn(),
       attach: vi.fn(), dispatched: vi.fn(),
     };
     registerModelGroupStartBridge(bridge);
@@ -5439,6 +5448,7 @@ describe('providerId(来源/供应商)贯通 —— issue #854 回归', () => {
     const bridge = {
       resolve: vi.fn(),
       prepare: vi.fn(),
+      retrySharedAcp: vi.fn(), discard: vi.fn(),
       attach: vi.fn(),
       dispatched: vi.fn(),
     };
@@ -6627,6 +6637,147 @@ describe('official hook plugin engine (acp) sessions', () => {
     );
   });
 
+  describe('new IM tasks with ordered shared ACP sources', () => {
+    const providerId = 'acp-plugin:agy-acp:agy';
+    const model = 'gemini-4-neon';
+    const request = () => baseReq({ source: { im: 'feishu', channelId: 'channel' } as never });
+    const unavailable = () => new Error('No subscription account is available');
+
+    async function setup({ autoSwitch = true, generated = false } = {}) {
+      const { createModelGroupResolver } = await import('../../model-groups/resolver.js');
+      const { createModelGroupSessionStart } = await import('../../model-groups/sessionStart.js');
+      h.isWorkspacePrefsMigrated.mockReturnValue(false);
+      h.readImDefaultSettings.mockReturnValue({ ...IM_DEFAULT_SETTINGS, modelGroup: 'ordered' });
+      const devices = ['share:A', 'share:B'];
+      const resolver = createModelGroupResolver({
+        config: () => ({ routes: [{
+          id: 'ordered', name: 'Ordered', strategy: 'order', ...(!autoSwitch ? { autoSwitch: false as const } : {}),
+          ...(generated ? { parent: { id: 'auto:acp', name: 'ACP', model } } : {}),
+          candidates: devices.map(agentDeviceId => ({ agentKind: 'acp' as const, providerId, model, agentDeviceId })),
+        }] }),
+        views: async () => [], agents: () => [], harnessInstalled: async () => true,
+        quotaWindows: async () => new Map(), scope: () => 'owner', now: () => 1000,
+        locations: async () => ({ locations: devices.map(agentDeviceId => ({ agentDeviceId })) }),
+        remotePluginEngines: async () => [{
+          key: 'agy-acp:agy', providerId, ghostId: 'agy-acp', harnessId: 'agy', name: 'ACP',
+          availability: { state: 'available' }, remoteUse: { supported: true, enabled: true },
+          models: [{ id: model, displayName: 'Neon', efforts: ['high'] }],
+          permissionModes: [{ id: 'ask' }], defaultPermissionMode: 'ask',
+        } as never],
+      });
+      const bind = vi.fn();
+      const commit = vi.fn(resolver.commit);
+      const writeNote = vi.fn();
+      const start = createModelGroupSessionStart({
+        resolve: resolver.resolve, discardDecision: resolver.discard, commit, bind, writeNote,
+        t: key => key, locale: () => 'en', locationName: id => id,
+        now: () => 1000, createToken: () => 'prepared',
+      });
+      registerModelGroupStartBridge({ ...start, resolve: resolver.resolve });
+      return { runner: createMakerHookSessionRunner({ log }), bind, commit, writeNote, start, resolver };
+    }
+
+    afterEach(() => registerModelGroupStartBridge(null));
+
+    it.each(['legacy', 'remote'] as const)('starts on B after a %s rejection, dispatches once and keeps A first', async kind => {
+      const { runner, bind, commit, writeNote, resolver } = await setup();
+      const live = { ...makeFakeSession('sess-new'), agentKind: 'acp' as const };
+      const rejection = kind === 'legacy' ? unavailable() : Object.assign(unavailable(), {
+        phase: 'start', name: 'AgentStartupStoppedError',
+      });
+      fakeMaker.createSession.mockRejectedValueOnce(rejection).mockResolvedValueOnce(live);
+      const outcome = await runner.run(request());
+      expect(outcome.status).toBe('ok');
+      expect(fakeMaker.createSession.mock.calls.map(([opts]) => opts)).toEqual(
+        ['share:A', 'share:B'].map(agentDeviceId => expect.objectContaining({
+          id: 'sess-new', agentKind: 'acp', agentDeviceId, providerId, model,
+        })),
+      );
+      expect(live.send).toHaveBeenCalledOnce();
+      expect(h.calls.filter(call => call === 'created:sess-new')).toHaveLength(1);
+      expect(bind).toHaveBeenCalledExactlyOnceWith('sess-new', { type: 'route', id: 'ordered' }, expect.stringContaining('share:B'));
+      expect(commit).toHaveBeenCalledOnce();
+      expect(writeNote).toHaveBeenCalledOnce();
+      expect(await resolver.resolve({ selection: { type: 'route', id: 'ordered' } })).toMatchObject({
+        outcome: 'routed', route: { agentDeviceId: 'share:A' },
+      });
+    });
+
+    it.each([
+      { generated: true, client: null, workspace: 'high', expected: 'high' },
+      { generated: true, client: 'low', workspace: 'high', expected: 'high' },
+      { generated: true, client: 'low', workspace: null, expected: undefined },
+      { generated: false, client: null, workspace: 'low', expected: 'high' },
+    ] as const)('keeps the effective effort across shared sources %j', async ({ generated, client, workspace, expected }) => {
+      const { runner } = await setup({ generated });
+      const { openSession } = await import('../../localDb/sessionOpening.js');
+      h.isWorkspacePrefsMigrated.mockReturnValue(true);
+      h.getWorkspacePref.mockReturnValue({ workspace: 'repo', effort: workspace });
+      fakeMaker.createSession.mockRejectedValueOnce(unavailable());
+      const outcome = await runner.run({ ...request(), workspaceAlias: 'repo', effort: client });
+      expect(outcome.status).toBe('ok');
+      expect(vi.mocked(openSession).mock.calls.map(([input]) => input.body.effort)).toEqual([expected, expected]);
+      expect(fakeMaker.createSession.mock.calls.map(([opts]) => 'effort' in opts ? opts.effort : undefined))
+        .toEqual([expected, expected]);
+    });
+
+    it('reports each fallback failure stage once without exposing diagnostics or replaying the request', async () => {
+      const { runner, start, resolver, bind, commit } = await setup();
+      const retrySharedAcp = vi.fn(start.retrySharedAcp);
+      registerModelGroupStartBridge({ ...start, resolve: resolver.resolve, retrySharedAcp });
+      const { getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
+      const failure = Object.assign(new Error('private-detail'), { code: 'PRIVATE_CODE', cause: 'private-cause' });
+      for (const stage of ['abort', 'read', 'read', 'resolve', 'resolve']) {
+        fakeMaker.createSession.mockRejectedValueOnce(unavailable());
+        if (stage === 'read') vi.mocked(getSessionRowSnapshotStrict).mockRejectedValueOnce(failure);
+        else retrySharedAcp.mockRejectedValueOnce(stage === 'abort'
+          ? Object.assign(new Error('cancelled'), { name: 'AbortError' }) : 'private-route');
+        const outcome = await runner.run(request());
+        expect(outcome).toMatchObject({ status: 'error', errorMessage: imText('chat.subscriptionAccountError.poolUnavailable') });
+      }
+      expect(fakeMaker.createSession).toHaveBeenCalledTimes(5);
+      expect(bind).not.toHaveBeenCalled();
+      expect(commit).not.toHaveBeenCalled();
+      expect(h.createMessage).not.toHaveBeenCalled();
+      expect(log.warn.mock.calls.filter(([message]) => message.startsWith('hook shared ACP startup fallback'))).toEqual([
+        ['hook shared ACP startup fallback failed stage=read-session code=SESSION_SNAPSHOT_FAILED'],
+        ['hook shared ACP startup fallback failed stage=resolve-route code=ROUTE_RESOLUTION_FAILED'],
+      ]);
+      expect(JSON.stringify(log.warn.mock.calls)).not.toMatch(/private-|PRIVATE_CODE/);
+    });
+
+    it.each(['disabled', 'exhausted', 'cancelled', 'persisted', 'unknown', 'dispatched', 'unconfirmed', 'live', 'unsettled', 'race', 'timeout'] as const)(
+      'does not replay or bind a failed start when %s', async scenario => {
+        const { runner, bind, commit, start } = await setup({ autoSwitch: scenario !== 'disabled' });
+        const { getSessionRowSnapshotStrict } = await import('../../localDb/sessionDispatchSnapshot.js');
+        const controller = new AbortController();
+        fakeMaker.createSession.mockImplementationOnce(async () => {
+          if (scenario === 'cancelled') controller.abort();
+          if (scenario === 'persisted') vi.mocked(getSessionRowSnapshotStrict).mockResolvedValueOnce({ status: 'active' } as never);
+          if (scenario === 'unknown') vi.mocked(getSessionRowSnapshotStrict).mockRejectedValueOnce(new Error('unreadable'));
+          if (scenario === 'race') vi.mocked(getSessionRowSnapshotStrict).mockResolvedValueOnce(null)
+            .mockResolvedValueOnce({ status: 'active' } as never);
+          if (scenario === 'unsettled') throw Object.assign(unavailable(), { phase: 'start', name: 'AgentStartupCleanupPendingError' });
+          if (scenario === 'timeout') throw new Error('[REMOTE_AGENT_TIMEOUT] timed out');
+          if (scenario === 'dispatched') throw Object.assign(unavailable(), { dispatched: true });
+          if (scenario === 'unconfirmed') throw Object.assign(unavailable(), { name: 'TurnDispatchUnconfirmedError' });
+          if (scenario === 'live') fakeMaker.getSession.mockReturnValueOnce(makeFakeSession('sess-new'));
+          throw unavailable();
+        });
+        if (scenario === 'exhausted') fakeMaker.createSession.mockRejectedValueOnce(unavailable());
+        const outcome = await runner.run({ ...request(), cancelSignal: controller.signal });
+        expect(outcome.status).toBe('error');
+        expect(fakeMaker.createSession).toHaveBeenCalledTimes(scenario === 'exhausted' ? 2 : 1);
+        start.attach('sess-new', 'prepared');
+        start.dispatched('sess-new', 'message');
+        expect(bind).not.toHaveBeenCalled();
+        expect(commit).not.toHaveBeenCalled();
+        expect(h.createMessage).not.toHaveBeenCalled();
+        expect(h.tryChannelModelGroupOverloadFallback).not.toHaveBeenCalled();
+      },
+    );
+  });
+
   it('attaches Smart Routing modelGroupStart for new and createOnly acp hook sessions before startSession', async () => {
     const pluginProvider = 'acp-plugin:_root__cindy-antigravity-acp:agy';
     h.isWorkspacePrefsMigrated.mockReturnValue(false);
@@ -6638,6 +6789,7 @@ describe('official hook plugin engine (acp) sessions', () => {
     const bridge = {
       resolve: vi.fn(),
       prepare: vi.fn(),
+      retrySharedAcp: vi.fn(), discard: vi.fn(),
       attach: vi.fn((sessionId: string, token: string) => {
         order.push(`attach:${sessionId}:${token}`);
       }),
@@ -7615,11 +7767,11 @@ describe('on-demand official project runner', () => {
     };
   }
 
-  function querySession(requestCheckout: boolean) {
+  function querySession(requestCheckout: boolean, workDir = 'D:/dialogue/2026-01-01/sess-new') {
     fakeMaker.createSession.mockImplementationOnce(async opts => {
       const query = (opts as { imProjectQuery: { requested: boolean } }).imProjectQuery;
       const session = makeFakeSession('sess-new');
-      session.workDir = 'D:/dialogue/2026-01-01/sess-new';
+      session.workDir = workDir;
       const send = session.send.getMockImplementation()!;
       session.send.mockImplementation(async (...args) => {
         query.requested = requestCheckout;
@@ -7639,6 +7791,98 @@ describe('on-demand official project runner', () => {
       imProjectQuery: expect.objectContaining({ allowGroupHistory: false, imLazyWorktree: true }),
     }));
     expect(projectAccess.prepare).not.toHaveBeenCalled();
+  });
+
+  it('lets a read-only project task open the files and images sent with the message', async () => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-hook-readonly-')));
+    try {
+      const scratch = path.join(root, 'scratch');
+      const repo = path.join(root, 'repo');
+      const attachmentRoot = path.join(root, 'hook-attachments');
+      const otherTask = path.join(attachmentRoot, 'sess-other', 'private.md');
+      const blob = (char: string) => path.join(root, 'blobs', char.repeat(2), `${char.repeat(64)}.png`);
+      await Promise.all([scratch, repo, path.dirname(otherTask), path.dirname(blob('a')), path.dirname(blob('b'))]
+        .map((dir) => fs.mkdir(dir, { recursive: true })));
+      await Promise.all([otherTask, blob('a'), blob('b')].map((file) => fs.writeFile(file, 'fixture')));
+      cindyMock.resolveSafe.mockReturnValueOnce({ absPath: blob('a'), mimeType: 'image/png', hash: 'a'.repeat(64) });
+      const projectAccess = { ...access(), root: repo, scratch: async () => scratch };
+      querySession(false, scratch);
+
+      const result = await createSessionRunner({ log, attachmentRoot: () => attachmentRoot }).run(baseReq({
+        workingDir: repo,
+        projectAccess,
+        attachments: [
+          { name: 'plan.md', mimeType: 'text/markdown', dataBase64: Buffer.from('# plan').toString('base64') },
+          { name: 'shot.png', mimeType: 'image/png', dataBase64: Buffer.from('png').toString('base64') },
+        ],
+        contextImages: [{ absPath: blob('b'), originalName: 'earlier.png', mimeType: 'image/png', author: 'Tom' }],
+      }));
+
+      expect(result.status).toBe('ok');
+      const { extraDirs } = fakeMaker.createSession.mock.calls[0][0] as { extraDirs: string[] };
+      expect(extraDirs).toEqual([repo, path.join(attachmentRoot, 'sess-new')]);
+      const session = await fakeMaker.createSession.mock.results[0].value;
+      const { content } = session.send.mock.calls[0][0] as { content: UserMessage['content'] };
+      const grants = await buildReviewReadGrants(scratch, extraDirs);
+      const confined = await confineReadOnlyMessageContent(
+        [...(content as UserContentBlock[]), { type: 'file', path: otherTask }],
+        scratch,
+        grants,
+      ) as UserContentBlock[];
+      const files = confined.flatMap((block) => (block.type === 'file' ? [block.path] : []));
+      expect(files).toHaveLength(1);
+      expect(await fs.readFile(files[0]!, 'utf8')).toBe('# plan');
+      expect(confined.flatMap((block) => (block.type === 'image' ? [block.path] : []))).toEqual([blob('a'), blob('b')]);
+      expect(confined.at(-1)).toEqual({ type: 'text', text: expect.stringContaining('1 attachment(s) omitted') });
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('does not grant an attachment directory that points outside the attachment root', async () => {
+    const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-hook-readonly-')));
+    try {
+      const attachmentRoot = path.join(root, 'hook-attachments');
+      const elsewhere = path.join(root, 'elsewhere');
+      await fs.mkdir(attachmentRoot);
+      await fs.mkdir(elsewhere);
+      await fs.symlink(elsewhere, path.join(attachmentRoot, 'sess-new'));
+      const projectAccess = access();
+      querySession(false);
+
+      const result = await createSessionRunner({ log, attachmentRoot: () => attachmentRoot })
+        .run(baseReq({ workingDir: projectAccess.root, projectAccess }));
+
+      expect(result.status).toBe('ok');
+      expect(fakeMaker.createSession).toHaveBeenCalledWith(expect.objectContaining({
+        extraDirs: ['D:/repo'], readOnlyTools: true,
+      }));
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('starts a shared-provider project query read only in scratch without preparing a worktree', async () => {
+    h.useActualDefaults = true;
+    h.readRemoteRoute.mockResolvedValue({ model: catalogModel('test-model') });
+    h.readImDefaultSettings.mockReturnValue({
+      agentKind: 'claude-code', agents: {
+        'claude-code': {
+          providerId: 'owner-provider', model: 'test-model', effort: 'high',
+          agentDeviceId: 'provider-share:owner',
+        },
+      },
+    });
+    const projectAccess = access();
+    querySession(false);
+    const result = await createMakerHookSessionRunner({ log }).run(baseReq({ workingDir: projectAccess.root, projectAccess }));
+    expect(result.status).toBe('ok');
+    expect(projectAccess.prepare).not.toHaveBeenCalled();
+    expect(fakeMaker.createSession).toHaveBeenCalledWith(expect.objectContaining({
+      agentDeviceId: 'provider-share:owner',
+      workingDir: 'D:/dialogue/2026-01-01/sess-new', projectDir: 'D:/repo', extraDirs: ['D:/repo'], readOnlyTools: true,
+      imProjectQuery: expect.objectContaining({ imLazyWorktree: true }),
+    }));
   });
 
   it('enables group history in project query only when groupHistoryAccess is provided', async () => {

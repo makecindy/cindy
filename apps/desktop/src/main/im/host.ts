@@ -293,6 +293,13 @@ export const wechatCompatibilityPolicy = new WechatCompatibilityPolicyService({
   appVersion: () => app.getVersion(),
   fetch: (input, init) => net.fetch(input, init),
 });
+function withoutContentLength(init?: RequestInit): RequestInit | undefined {
+  if (!init?.headers) return init;
+  const headers = new Headers(init.headers);
+  if (!headers.has('content-length')) return init;
+  headers.delete('content-length');
+  return { ...init, headers };
+}
 export const wechatIm = new WechatIM({
   host,
   getDbClient,
@@ -306,7 +313,7 @@ export const wechatIm = new WechatIM({
           }
         : {}),
       botAgent: `Cindy/${app.getVersion()}`,
-      fetch: (input, init) => net.fetch(input instanceof URL ? input.toString() : input, init),
+      fetch: (input, init) => net.fetch(input instanceof URL ? input.toString() : input, withoutContentLength(init)),
       ...(onAuthorizationEvent
         ? {
             authorizationObserver: {

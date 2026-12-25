@@ -1,3 +1,4 @@
+import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Pressable, ScrollView, StyleSheet, Linking, View } from 'react-native';
 import { Check, ChevronDown, ChevronRight, ChevronUp, Monitor, ScanSearch, X } from 'lucide-react-native';
@@ -6,7 +7,9 @@ import type { BotDelegationListResult } from '@cindy/maker-shared/botDelegation'
 import { BOT_GROUP_REMOTE_COLLECTION_ID } from '@cindy/maker-shared/botGroupChat';
 import { prNumberLabel, prStatusKey, sessionPrUrl } from '@cindy/maker-shared';
 import { isAccessRevokedRemoteError } from '@cindy/maker-shared/device-link-contract';
+import { taskInboxWakeAt } from '@cindy/maker-shared/live-task-priority';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
+import { inboxAutoRuns } from '@cindy/maker-shared/session-list';
 import { teammateFolderName, teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import type { RemoteResource } from '@cindy/device-link';
@@ -277,7 +280,7 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
     const expectedFolder = teammateFolderName(botId);
     const { isExplicitPartnerSession } = createMobileTeammateKeyResolver({ teammates: roster, cloudIds, cindyIds });
     const eligible = sessions.filter(task =>
-      task.orcaRole !== 'worker' && task.id !== sessionId &&
+      isTaskListSession(task) && task.id !== sessionId &&
       (task.status === 'active' || task.status === 'archived'),
     );
     const { claimedByGroup } = collectMobileGroupAssistantSessions(eligible, groups, isExplicitPartnerSession);
@@ -320,9 +323,20 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
     remoteSessionStore.subscribeHomeStatus,
     () => (remoteSessionStore as { getHomeStatusVersion?: () => number }).getHomeStatusVersion?.() ?? 0,
   );
+  const getAutoRuns = useCallback((task: RemoteSession) =>
+    inboxAutoRuns(schedules.get(task.deviceLinkDeviceId ?? '')?.get(task.id)), [schedules]);
+  const [wakeRevision, setWakeRevision] = useState(0);
+  useEffect(() => {
+    const now = Date.now();
+    const next = Math.min(...tasks.map(task => taskInboxWakeAt(task, getAutoRuns(task), now)));
+    if (!Number.isFinite(next)) return;
+    const timer = setTimeout(() => setWakeRevision(revision => revision + 1), Math.min(2_147_483_647, Math.max(1, next - now)));
+    return () => clearTimeout(timer);
+  }, [tasks, getAutoRuns, wakeRevision]);
   const taskSummary = useMemo(
     () => {
       void statusVersion;
+      void wakeRevision;
       const runningIds = new Set<string>();
       const hasActiveFollowUp = (id: string, host?: string | null) => !!host && schedules.get(host)?.get(id)?.hasActiveFollowUp === true;
       const orcaLeadFollowingKeys = collectMobileOrcaLeadFollowingKeys([...cached, ...tasks], hasActiveFollowUp);
@@ -346,12 +360,13 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
             (storeWithRunning.getPendingInteractions?.(id)?.length ?? 0) > 0,
           isDeviceOnline,
           isFollowing: (task) => hasActiveFollowUp(task.id, task.deviceLinkDeviceId),
+          getAutoRuns,
           inboxContext: { projectAliases, orcaLeadFollowingKeys },
         },
         Date.now(),
       );
     },
-    [tasks, cached, statusVersion, schedules, projectAliases, isDeviceOnline],
+    [tasks, cached, statusVersion, schedules, getAutoRuns, wakeRevision, projectAliases, isDeviceOnline],
   );
   const [results, setResults] = useState<Record<string, HomeSessionPrInfo | null>>({});
   const receive = useCallback((id: string, value: HomeSessionPrInfo | null) =>

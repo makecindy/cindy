@@ -179,7 +179,7 @@ function setup(options: {
     sendMessage: storeSend, steerMessage: storeSend,
     dispatchDeferredUiAssignment: async () => undefined,
     dbToMakerAgentKind, isPluginEngineKind, CINDY_MAKE_ENABLED: true, isRemoteSession: false,
-    allCommandsRef: { current: options.cachedCommands ?? [] }, setAllCommands: vi.fn(),
+    allCommandsRef: { current: options.cachedCommands ?? [] }, allCommandsSessionIdRef: { current: 'session-1' }, setAllCommands: vi.fn(),
     loadAllCommands: vi.fn(async () => await (options.slashCatalog ?? Promise.resolve([]))),
     PI_RUNTIME_SKILL_RETRY_DELAYS_MS, leadingSlashInvocation,
     reconcilePiRuntimeCommandForDispatch, reconcilePiRuntimeCommandForSessionDispatch,

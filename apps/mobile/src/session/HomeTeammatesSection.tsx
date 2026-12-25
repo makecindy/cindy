@@ -1,5 +1,6 @@
 import { HomeReadingRow } from './HomeReadingRow';
 import { HiddenChatGroupsSheet } from './HiddenChatGroups';
+import { useHomePopupState } from './homePopupState';
 import {
   TEAMMATE_AVATAR,
   hasUnacknowledgedPartnerTaskDone,
@@ -11,6 +12,7 @@ import {
   useMobilePartnerTaskDoneAckMap,
 } from './partnerTaskDoneAckStore';
 import { comparePartnerActiveTasks } from '@cindy/maker-shared/partner-workspace-tasks';
+import { usePartnerConversationVisitAcknowledgements } from './partnerConversationVisits';
 import { TeammateStatusDot } from './TeammateStatusDot';
 import { useTeammateStatus, useRosterActivities, teammateAttention } from './useTeammateStatus';
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from 'react';
@@ -36,9 +38,10 @@ import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { useWallpaper } from '@/theme/wallpaper';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { BotGroupDuoAvatar, useBotGroupIdentities } from './BotGroupAvatars';
+import { botGroupAvatarMembers } from './botGroupRemote';
 import { botGroupPictureFromAvatar } from '@cindy/maker-shared/botGroupChat';
 import { OFFLINE_AVATAR_OPACITY } from './BotGroupList';
-import { botGroupMemberLinks } from './botGroupRemote';
+import { resolveMobileBotGroupOuterState } from './botGroupOuterStatus';
 import { botGroupRoute } from './botGroupNavigation';
 import { COMPANION_ROW_AVATAR_SIZE } from './CompanionListRow';
 import { CompanionPinContextMenu } from './CompanionPinContextMenu';
@@ -47,7 +50,7 @@ import {
   isTeammateRowActive,
   resolveSidebarActiveFill,
   teammateConversationSessionId,
-  useHomeActiveSelection,
+  useHighlightedHomeSelection,
 } from './HomeActiveSelectionContext';
 import { homeListStyles, SESSION_ROW_LONG_PRESS_MS } from './HomeListVisuals';
 import { HomeSectionOptionsSheet, type HomeSectionOptionsGroup } from './HomeSectionOptionsSheet';
@@ -141,7 +144,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
 }) {
   const { t, i18n } = useTranslation();
   const { colors } = useTheme();
-  const activeSelection = useHomeActiveSelection();
+  const activeSelection = useHighlightedHomeSelection();
   const styles = useThemedStyles(makeStyles);
   const list = useThemedStyles(homeListStyles);
   const guardedPush = useGuardedPush();
@@ -354,6 +357,9 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
       taskTeammateKey(row.item.ref.id, row.host.deviceId, effectiveCloudIds, effectiveCindyIds),
     [effectiveCloudIds, effectiveCindyIds],
   );
+  usePartnerConversationVisitAcknowledgements({
+    userId: user?.id ?? '', rows: items, summaries: activeTasksByTeammate, keyForRow: teammateKeyForRow,
+  });
   const openTeammate = (row: HostedRemoteCollectionItem) => {
     if (swipeRegistry?.closeOpenRow()) return;
     const ackKey = teammateKeyForRow(row);
@@ -399,11 +405,6 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     expanded: false,
   });
   const stripTasksExpanded = stripTasksState.owner === owner ? stripTasksState.expanded : false;
-  const [collapsedTasksState, setCollapsedTasksState] = useState<{ owner: string; expanded: boolean }>({
-    owner: '',
-    expanded: false,
-  });
-  const collapsedTasksExpanded = collapsedTasksState.owner === owner ? collapsedTasksState.expanded : false;
   const toggleTeammateTasks = useCallback((tmKey: string, currentExpanded: boolean) => {
     runDisclosure(() => {
       setNestedExpandState((prev) => ({
@@ -453,29 +454,36 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const extra = useMemo(() => search ? [] : entries.slice(HOME_TEAMMATE_PREVIEW_LIMIT), [entries, search]);
   const summaryOnHeader = collapsed || showStrip;
   const summaryEntries = summaryOnHeader ? entries : showAll ? null : extra;
-  const { unread, mentioned, hasNonGroupUnread, waiting, errorLabel } = useAttentionSummary(
+  const {
+    hasNonGroupUnread,
+    mentioned,
+    ordinaryGroupUnreadTotal,
+    waiting,
+    errorLabel,
+  } = useAttentionSummary(
     visible ? summaryEntries : null,
     activities,
     roster.isOnline,
     groups.isOnline,
     activeTasksByTeammate,
-    activeTasksByGroup,
     teammateKeyForRow,
   );
-  const attentionLabel = [
-    unread ? t('devices.companions.unread') : '',
+  const strongAttentionLabel = [
+    hasNonGroupUnread ? t('devices.companions.unread') : '',
     mentioned ? t('groupChat.thread.mentioned') : '',
     waiting ? t('devices.companions.awaiting') : errorLabel,
   ].filter(Boolean).join(', ');
+  const ordinaryGroupUnreadLabel = ordinaryGroupUnreadTotal > 0
+    ? `${t('devices.companions.unread')} ${ordinaryGroupUnreadTotal > 99 ? '99+' : ordinaryGroupUnreadTotal}`
+    : '';
+  const summaryA11yLabel = [strongAttentionLabel, ordinaryGroupUnreadLabel].filter(Boolean).join(', ');
   const attentionStyle = [
     styles.unreadDot,
     waiting
       ? styles.attentionDot
       : errorLabel
         ? styles.errorDot
-        : mentioned || hasNonGroupUnread
-          ? null
-          : styles.neutralUnreadDot,
+        : null,
   ];
   const setTeammatesCollapsed = navigation.setTeammatesCollapsed;
   const toggleCollapsed = useCallback(() => {
@@ -483,13 +491,19 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     const next = !stored;
     runDisclosure(() => {
       setLocal({ owner, collapsed: next });
-      if (next) {
-        setShowAll(false);
-        setCollapsedTasksState({ owner, expanded: false });
-      }
+      if (next) setShowAll(false);
     });
     void setTeammatesCollapsed(next);
   }, [stored, owner, runDisclosure, setTeammatesCollapsed, setShowAll, swipeRegistry]);
+  const expandAllForUnread = useCallback(() => {
+    if (swipeRegistry?.closeOpenRow()) return;
+    runDisclosure(() => {
+      if (stored) setLocal({ owner, collapsed: false });
+      setShowAll(true);
+    });
+    if (stored) void setTeammatesCollapsed(false);
+    if (viewMode === 'icons') onChangeViewMode?.('list');
+  }, [onChangeViewMode, owner, runDisclosure, setShowAll, setTeammatesCollapsed, stored, swipeRegistry, viewMode]);
   const createTargets = useStableValue(roster.createTargets, sameHosts);
   const groupCreateTargets = useStableValue(roster.groupTargets, sameHosts);
   const canCreate = createTargets.length > 0 || groupCreateTargets.length > 0;
@@ -513,8 +527,9 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     if (groups.error) void groups.refresh();
     if (cloud.error) void refreshCloud();
   }, [cloud.error, groups, refreshCloud, roster]);
-  const [optionsOpen, setOptionsOpen] = useState(false);
-  const [hiddenGroupsOwner, setHiddenGroupsOwner] = useState<string | null>(null);
+  const [optionsPresentation, setOptionsPresentation] = useHomePopupState<symbol | null>(null);
+  const optionsOpen = optionsPresentation !== null;
+  const [hiddenGroupsOwner, setHiddenGroupsOwner] = useHomePopupState<string | null>(null);
   const hiddenGroupsOpen = canRecoverGroups && hiddenGroupsOwner === owner;
   const openHiddenGroups = useCallback(() => {
     setHiddenGroupsOwner(owner);
@@ -529,10 +544,11 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   }, [owner, closeHiddenGroups]);
   const openOptions = useCallback(() => {
     swipeRegistry?.closeOpenRow();
-    setOptionsOpen(true);
+    pendingOptionsAction.current = null;
+    setOptionsPresentation(Symbol());
   }, [swipeRegistry]);
   const closeOptions = useCallback(() => {
-    setOptionsOpen(false);
+    setOptionsPresentation(null);
   }, []);
   const handleOptionsClosed = useCallback(() => {
     const action = pendingOptionsAction.current;
@@ -541,7 +557,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   }, []);
   const runAfterOptionsClose = useCallback((action: () => void) => {
     pendingOptionsAction.current = action;
-    setOptionsOpen(false);
+    setOptionsPresentation(null);
   }, []);
   const selectViewMode = useCallback((mode: HomeTeammatesViewMode) => {
     if (!onChangeViewMode) return;
@@ -590,6 +606,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
           sfSymbol: 'eye',
           icon: Eye,
           testID: 'home.teammatesOptions.hiddenGroups',
+          closesOnSelect: true,
           onPress: () => runAfterOptionsClose(openHiddenGroups),
         }],
       });
@@ -605,6 +622,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
           icon: RefreshCw,
           disabled: retrying,
           testID: 'home.teammatesOptions.retry',
+          closesOnSelect: true,
           onPress: () => runAfterOptionsClose(retry),
         }],
       });
@@ -693,25 +711,17 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     next.sort((a, b) => comparePartnerActiveTasks(a.item, b.item));
     return next;
   }, [activeTasksByGroup, activeTasksByTeammate, entries, groups, i18n.language, onOpenTask, roster, teammateKeyForRow]);
-  const renderStripActiveTasks = (isCollapsedSection: boolean) =>
-    onOpenTask && stripTaskEntries.length > 0 ? (
-      <HomeTeammatesStripActiveTasks
-        entries={stripTaskEntries}
-        expanded={isCollapsedSection ? collapsedTasksExpanded : stripTasksExpanded}
-        onToggleExpand={() => runDisclosure(() => (
-          isCollapsedSection
-            ? setCollapsedTasksState((prev) => ({
-                owner,
-                expanded: !(prev.owner === owner ? prev.expanded : false),
-              }))
-            : setStripTasksState((prev) => ({
-                owner,
-                expanded: !(prev.owner === owner ? prev.expanded : false),
-              }))
-        ))}
-        onOpenTask={onOpenTask}
-      />
-    ) : null;
+  const stripActiveTasks = !collapsed && onOpenTask && stripTaskEntries.length > 0 ? (
+    <HomeTeammatesStripActiveTasks
+      entries={stripTaskEntries}
+      expanded={stripTasksExpanded}
+      onToggleExpand={() => runDisclosure(() => setStripTasksState((prev) => ({
+        owner,
+        expanded: !(prev.owner === owner ? prev.expanded : false),
+      })))}
+      onOpenTask={onOpenTask}
+    />
+  ) : null;
   useLayoutEffect(() => {
     onNestedTaskKeys?.(new Set(JSON.parse(reachableTaskKeys) as string[]));
   }, [onNestedTaskKeys, reachableTaskKeys]);
@@ -734,25 +744,42 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
             if (event.nativeEvent.actionName === 'options') openOptions();
           } : undefined}
           accessibilityLabel={[t(collapsed ? 'devices.list.a11y.expand' : 'devices.list.a11y.collapse', { title }),
-            summaryOnHeader ? attentionLabel : ''].filter(Boolean).join(', ')}
+            summaryOnHeader ? summaryA11yLabel : ''].filter(Boolean).join(', ')}
           delayLongPress={SESSION_ROW_LONG_PRESS_MS}
           onLongPress={hasOptions ? openOptions : undefined}
           onPress={toggleCollapsed} onPressIn={prepareDisclosure}
-          rowStyle={[list.projectRow, styles.headerToggle]} style={({ pressed }) => pressed && mobileInteractionStyles.pressed} testID="home.teammatesHeader">
+          rowStyle={[list.projectRow, styles.headerToggle, summaryOnHeader && ordinaryGroupUnreadTotal > 0 && styles.headerToggleCompact]} style={({ pressed }) => pressed && mobileInteractionStyles.pressed} testID="home.teammatesHeader">
           {collapsed
             ? <ChevronRight color={colors.textSecondary} size={iconSize.xl} strokeWidth={iconStroke.regular} />
             : <ChevronDown color={colors.textSecondary} size={iconSize.xl} strokeWidth={iconStroke.regular} />}
           <Text style={list.projectTitle} numberOfLines={1}>{title}</Text>
           {(collapsed && !headerOnly) || !entries.length ? null : <Text style={list.projectCount} numberOfLines={1}>{entries.length}</Text>}
-          {summaryOnHeader && attentionLabel ? <View style={attentionStyle} testID="home.teammatesAttention" /> : null}
+          {summaryOnHeader && strongAttentionLabel ? <View style={attentionStyle} testID="home.teammatesAttention" /> : null}
         </HomeReadingRow>
+        {summaryOnHeader && ordinaryGroupUnreadTotal > 0 ? (
+          <HomeReadingRow
+            accessibilityRole="button"
+            accessibilityLabel={ordinaryGroupUnreadLabel}
+            onPress={expandAllForUnread}
+            onPressIn={prepareDisclosure}
+            rowStyle={styles.headerUnreadAction}
+            style={({ pressed }) => pressed && mobileInteractionStyles.pressed}
+            testID="home.teammatesHeaderUnread"
+          >
+            <View style={styles.unreadCountPill}>
+              <Text style={styles.unreadCountPillText} numberOfLines={1}>
+                {ordinaryGroupUnreadTotal > 99 ? '99+' : String(ordinaryGroupUnreadTotal)}
+              </Text>
+            </View>
+          </HomeReadingRow>
+        ) : null}
         {create(<HomeReadingRow accessibilityRole="button" accessibilityLabel={creator.label} onPress={creator.press}
           rowStyle={styles.headerAction} style={({ pressed }) => pressed && mobileInteractionStyles.pressed} testID="home.teammatesCreate">
           <Plus color={colors.textSecondary} size={iconSize.action} strokeWidth={iconStroke.regular} />
         </HomeReadingRow>)}
       </View>
     </SwipeableSectionHeader>
-    {headerOnly ? renderStripActiveTasks(true) : !entries.length ? null
+    {headerOnly || !entries.length ? null
       : showStrip ? <DisclosureItem exit>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.strip} testID="home.teammatesStrip">
           {entries.map(entry => <StripCell key={`${entry.kind}:${entry.row.key}`} entry={entry}
@@ -777,20 +804,27 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
             onBeforeMenuOpen={swipeRegistry ? () => { swipeRegistry.closeOpenRow(); } : undefined}
             onTogglePin={canTogglePin(entry) ? () => { void togglePin(entry); } : undefined} />)}
         </ScrollView>
-        {renderStripActiveTasks(collapsed)}
+        {stripActiveTasks}
       </DisclosureItem>
       : <DisclosureItem exit>
         {preview.map((entry, index) => renderRow(entry, !hasMore && index === preview.length - 1))}
         {hasMore && showAll ? <DisclosureItem exit>{extra.map(entry => renderRow(entry, false))}</DisclosureItem> : null}
         {hasMore ? <HomeReadingRow accessibilityRole="button" accessibilityState={{ expanded: showAll }}
           accessibilityLabel={showAll ? t('devices.companions.section.showLess') : [
-            t('devices.companions.section.showAllA11y', { count: entries.length }), attentionLabel,
+            t('devices.companions.section.showAllA11y', { count: entries.length }), summaryA11yLabel,
           ].filter(Boolean).join(', ')}
           onPress={() => runDisclosure(() => setShowAll(value => !value))} onPressIn={prepareDisclosure}
           rowStyle={styles.moreRow} style={({ pressed }) => pressed && mobileInteractionStyles.pressed} testID="home.teammatesShowAll">
           <Text style={styles.moreText} numberOfLines={1}>{t(showAll ? 'devices.companions.section.showLess' : 'devices.companions.section.showAll')}</Text>
           {showAll ? null : <Text style={styles.moreCount} numberOfLines={1}>{entries.length}</Text>}
-          {!showAll && attentionLabel ? <View style={attentionStyle} testID="home.teammatesMoreAttention" /> : null}
+          {!showAll && ordinaryGroupUnreadTotal > 0 ? (
+            <View style={styles.unreadCountPill} testID="home.teammatesMoreUnread">
+              <Text style={styles.unreadCountPillText} numberOfLines={1}>
+                {ordinaryGroupUnreadTotal > 99 ? '99+' : String(ordinaryGroupUnreadTotal)}
+              </Text>
+            </View>
+          ) : null}
+          {!showAll && strongAttentionLabel ? <View style={attentionStyle} testID="home.teammatesMoreAttention" /> : null}
           {showAll
             ? <ChevronUp color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.medium} />
             : <ChevronDown color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.medium} />}
@@ -808,6 +842,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
             title={title}
             sections={optionSections}
             testID="home.teammatesOptionsSheet"
+            presentationKey={optionsPresentation}
             onClose={closeOptions}
             onClosed={handleOptionsClosed}
           />
@@ -825,7 +860,6 @@ function useAttentionSummary(
   isOnline: (host: RemoteResourceHostTarget) => boolean,
   isGroupOnline: (host: RemoteResourceHostTarget) => boolean,
   activeTasksByTeammate?: ReadonlyMap<string, MobileTeammateTasksSummary>,
-  activeTasksByGroup?: ReadonlyMap<string, MobileTeammateTasksSummary>,
   teammateKeyForRow?: (row: HostedRemoteCollectionItem) => string,
 ) {
   const { user } = useAuth();
@@ -833,56 +867,46 @@ function useAttentionSummary(
   const taskDoneAckByKey = useMobilePartnerTaskDoneAckMap(userId);
   const { t, i18n } = useTranslation();
   const readUnreadKey = useCallback(() => {
-    let unread = false;
     let mentioned = false;
     let hasNonGroupUnread = false;
+    let ordinaryGroupUnreadTotal = 0;
     for (const entry of entries ?? []) {
       const { row } = entry;
-      const mainUnread = isRemoteResourceUnread(userId, row.host.deviceId, row.item.ref.id,
-        row.item.display.lastReplyAt, entry.kind === 'group' ? row.lastReplySequence : undefined);
       if (entry.kind === 'bot') {
+        const mainUnread = isRemoteResourceUnread(userId, row.host.deviceId, row.item.ref.id, row.item.display.lastReplyAt);
         const tmKey = teammateKeyForRow ? teammateKeyForRow(row) : undefined;
         const summary = activeTasksByTeammate && tmKey ? activeTasksByTeammate.get(tmKey) : undefined;
         const taskDoneAck = tmKey ? { partnerKey: tmKey, acknowledgements: taskDoneAckByKey } : undefined;
         if (mainUnread || hasUnacknowledgedPartnerTaskDone(summary, taskDoneAck)) {
-          unread = true;
           hasNonGroupUnread = true;
         }
         continue;
       }
-      const groupUnread = row.chatUnread
-        ? (mainUnread ? row.chatUnread.count : row.chatUnread.threadCount) > 0
-        : mainUnread;
-      if (groupUnread) {
-        unread = true;
-        if (row.chatUnread && (mainUnread ? row.chatUnread.mentioned : row.chatUnread.threadMentioned)) {
-          mentioned = true;
-        }
-      }
+      const outer = resolveMobileBotGroupOuterState(row, userId, isGroupOnline(row.host));
+      if (outer.mentioned) mentioned = true;
+      ordinaryGroupUnreadTotal += outer.ordinaryUnreadCount;
     }
-    return `${Number(unread)}:${Number(mentioned)}:${Number(hasNonGroupUnread)}`;
-  }, [activeTasksByTeammate, entries, taskDoneAckByKey, teammateKeyForRow, userId]);
+    return `${Number(hasNonGroupUnread)}:${Number(mentioned)}:${ordinaryGroupUnreadTotal}`;
+  }, [activeTasksByTeammate, entries, isGroupOnline, taskDoneAckByKey, teammateKeyForRow, userId]);
   const unreadKey = useSyncExternalStore(subscribeRemoteResourceCache, readUnreadKey);
-  const unread = unreadKey[0] === '1';
-  const mentioned = unreadKey[2] === '1';
-  const hasNonGroupUnread = unreadKey[4] === '1';
-  const unreadSummary = { unread, mentioned, hasNonGroupUnread };
+  const [nonGroupPart, mentionedPart, ordinaryPart] = unreadKey.split(':');
+  const hasNonGroupUnread = nonGroupPart === '1';
+  const mentioned = mentionedPart === '1';
+  const ordinaryGroupUnreadTotal = Number(ordinaryPart) || 0;
+  const unreadSummary = { hasNonGroupUnread, mentioned, ordinaryGroupUnreadTotal };
   let errorLabel = '';
   for (const { kind, row } of entries ?? []) {
-    const online = (kind === 'group' ? isGroupOnline : isOnline)(row.host);
+    if (kind === 'group') continue;
+    const online = isOnline(row.host);
     const { waiting, attention } = teammateAttention(row, online, activities, i18n.language);
     if (waiting) return { ...unreadSummary, waiting, errorLabel: '' };
-    const summary = kind === 'group'
-      ? activeTasksByGroup?.get(row.item.ref.id)
-      : activeTasksByTeammate && teammateKeyForRow
-        ? activeTasksByTeammate.get(teammateKeyForRow(row))
-        : undefined;
+    const summary = activeTasksByTeammate && teammateKeyForRow
+      ? activeTasksByTeammate.get(teammateKeyForRow(row))
+      : undefined;
     if (summary && summary.awaitingCount > 0) return { ...unreadSummary, waiting: true, errorLabel: '' };
-    const hasError = kind !== 'group' && (
-      (online && (row.item.display.teammateActivity?.phase === 'error' || activities.get(row.key) === 'error'))
-      || Boolean(summary && summary.errorCount > 0)
-    );
-    errorLabel ||= (kind !== 'group' ? attention : '') || (hasError ? t('devices.companions.avatarStatus.error') : '');
+    const hasError = (online && (row.item.display.teammateActivity?.phase === 'error' || activities.get(row.key) === 'error'))
+      || Boolean(summary && summary.errorCount > 0);
+    errorLabel ||= attention || (hasError ? t('devices.companions.avatarStatus.error') : '');
   }
   return { ...unreadSummary, waiting: false, errorLabel };
 }
@@ -1002,17 +1026,16 @@ function GroupStripCell({ entry, pinned, selected, online, connected, quiet, tas
   const { row } = entry;
   const display = row.item.display;
   const title = resolveRemoteText(display.title, i18n.language);
-  const mainUnread = isRemoteResourceUnread(user?.id ?? '', row.host.deviceId, row.item.ref.id, display.lastReplyAt,
-    entry.kind === 'group' ? row.lastReplySequence : undefined);
-  const unread = entry.kind === 'group' && row.chatUnread
-    ? (mainUnread ? row.chatUnread.count : row.chatUnread.threadCount) > 0 : mainUnread;
   const group = entry.kind === 'group';
-  const mentioned = Boolean(group && unread && row.chatUnread && (mainUnread ? row.chatUnread.mentioned : row.chatUnread.threadMentioned));
+  const groupOuter = group ? resolveMobileBotGroupOuterState(row, user?.id ?? '', online) : null;
+  const unread = groupOuter
+    ? groupOuter.unread
+    : isRemoteResourceUnread(user?.id ?? '', row.host.deviceId, row.item.ref.id, display.lastReplyAt);
+  const mentioned = groupOuter ? groupOuter.mentioned : false;
   const working = !group && online && !!display.generation;
-  const activity = group
-    ? (display.teammateActivity?.phase === 'needs-interaction' ? display.teammateActivity : undefined)
-    : display.teammateActivity;
-  const baseStatus = resolveTeammateStatus({ online, unread, working, activities: [activity] });
+  const baseStatus = groupOuter
+    ? groupOuter.status
+    : resolveTeammateStatus({ online, unread, working, activities: [display.teammateActivity] });
   const status = group ? mergeTeammateTaskStatus(baseStatus, taskSummary, 'group') : baseStatus;
   const dimmed = group ? !online : connected === false && !quiet;
   const offline = dimmed ? t('devices.resources.hostOffline') : '';
@@ -1027,8 +1050,7 @@ function GroupStripCell({ entry, pinned, selected, online, connected, quiet, tas
       <View style={dimmed ? { opacity: OFFLINE_AVATAR_OPACITY } : undefined}>
         {group
           ? <BotGroupDuoAvatar deviceId={row.host.deviceId} variant="strip" online={online} picture={{ name: title, url: botGroupPictureFromAvatar(display.avatar) }}
-            members={botGroupMemberLinks(row.item, i18n.language).map(member =>
-              identityFor(member.botId, member.label, row.groupMembers?.find(identity => identity.botId === member.botId)))} />
+            members={botGroupAvatarMembers(row, i18n.language, identityFor)} />
           : <RemoteCompanionAvatar avatar={display.avatar} deviceId={row.host.deviceId} name={title} online={connected === true} size={STRIP_AVATAR_SIZE} framed />}
       </View>
       <TeammateStatusDot status={status} group={group} mentioned={mentioned} cutoutColor={activeFill} />
@@ -1045,6 +1067,8 @@ function sameHosts(a: readonly RemoteResourceHostTarget[], b: readonly RemoteRes
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'center' },
   headerToggle: { flex: 1, backgroundColor: 'transparent' },
+  headerToggleCompact: { paddingRight: spacing.xs },
+  headerUnreadAction: { alignItems: 'center', justifyContent: 'center', minWidth: 44, minHeight: 44, paddingHorizontal: spacing.xs, backgroundColor: 'transparent' },
   headerAction: { alignItems: 'center', justifyContent: 'center', minWidth: 44, minHeight: 44, borderRadius: radius.pill, backgroundColor: 'transparent' },
   strip: { flexDirection: 'row', gap: spacing.sm, paddingHorizontal: spacing.lg, paddingBottom: spacing.md },
   cell: { width: STRIP_CELL_WIDTH, minHeight: TEAMMATE_AVATAR.stripTarget, alignItems: 'center', gap: spacing.xs,
@@ -1052,8 +1076,11 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   cellAvatar: { width: STRIP_AVATAR_SIZE, height: STRIP_AVATAR_SIZE },
   cellName: { width: STRIP_CELL_WIDTH, color: colors.textPrimary, fontSize: typeScale.caption, lineHeight: lineHeight.caption,
     fontWeight: fontWeight.medium, textAlign: 'center' },
+  unreadCountPill: { minWidth: 20, height: 20, paddingHorizontal: 6, borderRadius: radius.pill, alignItems: 'center', justifyContent: 'center',
+    backgroundColor: colors.surfaceChip },
+  unreadCountPillText: { color: colors.textPrimary, fontSize: typeScale.caption, lineHeight: lineHeight.micro,
+    fontWeight: fontWeight.medium, fontVariant: ['tabular-nums'] },
   unreadDot: { width: TEAMMATE_AVATAR.dot, height: TEAMMATE_AVATAR.dot, borderRadius: radius.pill, backgroundColor: colors.botUnread },
-  neutralUnreadDot: { backgroundColor: colors.textTertiary },
   attentionDot: { backgroundColor: colors.statusAwaiting },
   errorDot: { backgroundColor: colors.statusError },
   moreRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, height: SHOW_ALL_ROW_HEIGHT,

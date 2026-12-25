@@ -3,12 +3,13 @@ import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { isFirstHistoryDetailLoad } from '@cindy/maker-shared/message-window';
 import { pickLiveWorkPreview, projectWorkTimeline } from '@cindy/maker-shared/work-activity-projection';
 import { formatToolRowText } from '@cindy/maker-shared/message-presentation';
 import { WorkStepText, WorkTimelineHeading, WorkTimelineTrack, workStepLayout, workStepStatusKey } from '@/session/WorkTimeline';
 import { ToolActivityRow } from '@/session/ToolActivityRow';
 import { useTranslation } from 'react-i18next';
-import { generatedImageStepImages, readFailedImageDelivery, readToolProcessMedia, readToolProcessText } from '@cindy/maker-shared/tool-process-media';
+import { generatedImageStepImages, readFailedImageDelivery, readToolProcessText, toolStepPreviewMedia } from '@cindy/maker-shared/tool-process-media';
 import { formatCollabToolResultText } from '@cindy/maker-shared/tool-use-descriptor';
 import { i18n } from '@/i18n';
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
@@ -72,19 +73,19 @@ const mediaPreview = vi.fn(({ media, onOpen }: any) => React.createElement(
   'button', { 'data-testid': 'process-media', 'data-url': media.url, onClick: onOpen }, 'Open image',
 ));
 const source = ['ToolActionRow', 'ToolResultPreview', 'WorkToolActivityRow', 'WorkGroupCard', 'WorkLineRow', 'mediaLabel'].map(name => rendererFunction(name).getText(rendererSource)).join(String.fromCharCode(10));
-const components = executeRenderer<Record<string, React.ComponentType<any>>>(source + '; return { ToolActionRow, WorkGroupCard, WorkStepText };', {
+const components = executeRenderer<Record<string, React.ComponentType<any>>>(source + '; return { ToolActionRow, WorkToolActivityRow, WorkGroupCard, WorkStepText };', {
   useState: React.useState, useRef: React.useRef, useEffect: React.useEffect, useLayoutEffect: React.useLayoutEffect, useMemo: React.useMemo,
   useCallback: React.useCallback, useContext: React.useContext, TurnTopAnchorReleaseContext: React.createContext(null), CompanionChatContext: React.createContext({ active: false }),
   GeneratedImagesShownOutsideContext: React.createContext(false), generatedImageStepImages,
   useTranslation, useFoldableExpandedState, summarizeWorkGroupPresentation, summarizeToolRowPresentation, mobileToolRowWording,
   mobilePresentationLocalizer, buildMessageHierarchyLayout, buildMessageContentLayout,
-  readFailedImageDelivery, readToolProcessMedia, readToolProcessText, formatCollabToolResultText,
+  readFailedImageDelivery, readToolProcessText, toolStepPreviewMedia, formatCollabToolResultText,
   buildMediaPayload, buildToolResultPayload, summarizeMessagePayloadPreview,
   TOOL_RESULT_PREVIEW_MAX_CHARS: 520, GeneratedImageRetry: leaf, MediaPreview: mediaPreview,
   ToolActivityRow, View, Text: View, Pressable: View, useTheme: () => ({ colors: lightColors }),
   useThemedStyles: () => ({}), makeStyles: leaf, iconSize, iconStroke,
   ChevronDown: leaf, ChevronRight: leaf, Layers: leaf, ToolRowStatusIcon: leaf,
-  CompactActivityIndicator: leaf, WorkGroupElapsed: leaf, PluginInvocationHeader: leaf,
+  CompactActivityIndicator: () => React.createElement('progress'), isFirstHistoryDetailLoad, WorkGroupElapsed: leaf, PluginInvocationHeader: leaf,
   WorkRhythmBar: leaf, WorkOverviewLine: leaf,
   Rail: View, RenderItemView: child, ExpandedWorkThinkingRow: child,
   MessageContentOpenButton: View,
@@ -232,6 +233,21 @@ describe('message detail lifecycle', () => {
     expect(release).toHaveBeenCalledTimes(2);
   });
 
+  it('shows loading only until an expanded group has details, then refreshes them in place', () => {
+    const item = (deferred: object): any => ({ type: 'work_group', key: 'work-refresh', isStreaming: false, durationMs: 0,
+      children: [{ type: 'message', key: 'detail' }],
+      deferred: { owner: 'host', key: 'work-refresh', setVisible: () => undefined, ...deferred } });
+    const h = mount('WorkGroupCard', { item: item({ loading: true, awaitingDetails: true }), actions: {} });
+    try {
+      act(() => h.host.querySelector('button')!.click());
+      expect(h.host.querySelector('progress')).not.toBeNull();
+      h.update({ item: item({ loading: false, awaitingDetails: false }), actions: {} });
+      const settled = h.host.innerHTML;
+      h.update({ item: item({ loading: true, awaitingDetails: false }), actions: {} });
+      expect(h.host.innerHTML).toBe(settled);
+    } finally { h.unmount(); }
+  });
+
   it('reveals generic tool input when structured detail is absent and remembers row folding', () => {
     const props = { actions: {}, contentLayout: {}, row: { label: 'Custom tool', status: 'done', hasError: false },
       tool: { key: 'custom', body: 'original input summary' } };
@@ -246,6 +262,30 @@ describe('message detail lifecycle', () => {
     } finally { h.unmount(); }
     h = mount('ToolActionRow', props);
     try { expect(h.host.textContent).toContain('original input summary'); } finally { h.unmount(); }
+  });
+
+  it.each([
+    ['running', undefined, 'message.renderer.statusRunning'],
+    ['done', 'finished', 'message.renderer.statusCompleted'],
+    ['done', 'exit code: 1', 'message.renderer.statusFailed'],
+  ] as const)('exposes a standalone group tool row status: %s / %s', (status, result, expected) => {
+    const use: RemoteMessage = {
+      id: 'list-use', clientId: 'list-use', role: 'tool_use', sessionId: 'group-task',
+      toolUseId: 'list-tool', content: { toolName: 'Bash', input: { command: 'echo example' } },
+      agentMeta: null, createdAt: '2026-01-01T00:00:00.000Z',
+    };
+    const [normalized] = normalizeRemoteMessages(result === undefined ? [use] : [use, {
+      ...use, id: 'list-result', clientId: 'list-result', role: 'tool_result', content: result,
+    }]);
+    const props = { actions: { isSessionStreaming: status === 'running' }, contentLayout: {},
+      activity: { kind: 'tool', key: 'list-use', status, message: { normalized } } };
+    const h = mount('WorkToolActivityRow', props);
+    try {
+      const button = h.host.querySelector<HTMLButtonElement>('[data-testid="message.toolRowToggle"]')!;
+      expect(button.getAttribute('aria-valuetext')).toBe(i18n.t(expected));
+      act(() => button.click());
+      expect(button.getAttribute('aria-valuetext')).toBe(i18n.t(expected));
+    } finally { h.unmount(); }
   });
 
   it('offers the group full-input action only inside the expanded tool row', () => {

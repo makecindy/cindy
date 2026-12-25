@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { Modal, Platform, Pressable, ScrollView, StyleSheet, useWindowDimensions, View, type StyleProp, type ViewInstance, type ViewStyle } from 'react-native';
 import Animated, { Easing, Extrapolation, interpolate, runOnJS, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { GlassView } from 'expo-glass-effect';
@@ -15,11 +15,13 @@ import { playHaptic } from '@/platform/haptics';
 import { fontWeight, iconSize, iconStroke, lineHeight, motionDuration, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { BlurBackdrop } from './BlurBackdrop';
 import { BotGroupChildLongPressContext, BotGroupMessageLongPressTriggerContext, BotGroupSwipeSuppressionContext } from './botGroupMessageGestureContext';
+import { HorizontalSwipeClaimContext, type HorizontalSwipeClaimDetector } from './horizontalSwipeClaim';
 import { useQuickGroupReactions } from '@/chat/optimisticReactions';
 import type { ChatReaction } from '@cindy/maker-shared/optimistic-reactions';
 import { useNativeSheetPresentation } from './nativeModalPresentation';
 import { CompanionSheet } from './CompanionSheet';
 import { MarkdownSelectableText } from './MarkdownSelectableText';
+import { SelectionQuoteContext } from './selectionQuote';
 import { copyMessageText, type CopyMessageStatus } from './messageActions';
 import { useLiquidGlassAvailable } from './useLiquidGlassAvailable';
 
@@ -32,6 +34,9 @@ const OVERLAY_CLOSE_MS = 140;
 const SWIPE_RETURN_MS = 140;
 const SWIPE_ARM_MS = 110;
 const SWIPE_BADGE_SIZE = 36;
+const QUICK_REACTION_SIZE = 40;
+const QUICK_MORE_SIZE = 36;
+const ACTION_CARD_WIDTH = 236;
 
 export type BotGroupMessageAnchorRect = { x: number; y: number; width: number; height: number };
 
@@ -137,6 +142,13 @@ export function BotGroupPressableMessage({ variant = 'row', disabled = false, on
   );
 }
 
+function createScrollClaimDetector(swipe: ReturnType<typeof Gesture.Pan>): HorizontalSwipeClaimDetector {
+  return function ScrollClaimDetector({ claims, children }: { claims: boolean; children: ReactElement }) {
+    const gesture = useMemo(() => Gesture.Native().enabled(claims).blocksExternalGesture(swipe), [claims]);
+    return <GestureDetector gesture={gesture}>{children}</GestureDetector>;
+  };
+}
+
 export function BotGroupSwipeToReply({ enabled, onReply, children }: {
   enabled: boolean;
   onReply?: () => void;
@@ -204,6 +216,7 @@ export function BotGroupSwipeToReply({ enabled, onReply, children }: {
         }
       });
   }, [enabled, hasReply, translateX, crossed, armed, animateMotionSv]);
+  const ScrollClaimDetector = useMemo(() => (pan ? createScrollClaimDetector(pan) : null), [pan]);
 
   const rowStyle = useAnimatedStyle(() => ({ transform: [{ translateX: translateX.value }] }));
   const badgeStyle = useAnimatedStyle(() => {
@@ -216,17 +229,19 @@ export function BotGroupSwipeToReply({ enabled, onReply, children }: {
   if (!pan) return <>{children}</>;
   return (
     <BotGroupSwipeSuppressionContext.Provider value={suppressorsRef.current}>
-      <View style={styles.swipeContainer}>
-        <Animated.View pointerEvents="none" style={[styles.swipeBadge, badgeStyle]}>
-          <Reply size={iconSize.md} strokeWidth={iconStroke.medium} color={colors.textSecondary} />
-          <Animated.View style={[styles.swipeBadgeArmed, armedBadgeStyle]}>
-            <Reply size={iconSize.md} strokeWidth={iconStroke.medium} color={colors.swipeActionText} />
+      <HorizontalSwipeClaimContext.Provider value={ScrollClaimDetector}>
+        <View style={styles.swipeContainer}>
+          <Animated.View pointerEvents="none" style={[styles.swipeBadge, badgeStyle]}>
+            <Reply size={iconSize.md} strokeWidth={iconStroke.medium} color={colors.textSecondary} />
+            <Animated.View style={[styles.swipeBadgeArmed, armedBadgeStyle]}>
+              <Reply size={iconSize.md} strokeWidth={iconStroke.medium} color={colors.swipeActionText} />
+            </Animated.View>
           </Animated.View>
-        </Animated.View>
-        <GestureDetector gesture={pan}>
-          <Animated.View style={rowStyle}>{children}</Animated.View>
-        </GestureDetector>
-      </View>
+          <GestureDetector gesture={pan}>
+            <Animated.View style={rowStyle}>{children}</Animated.View>
+          </GestureDetector>
+        </View>
+      </HorizontalSwipeClaimContext.Provider>
     </BotGroupSwipeSuppressionContext.Provider>
   );
 }
@@ -281,7 +296,7 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
   reactions: readonly ChatReaction[] | undefined;
   onReact(messageId: string, emoji: string, nextPresent: boolean): void;
   onOpenEmojiPicker(messageId: string): void;
-  onSelectText(text: string): void;
+  onSelectText(text: string, authorName: string): void;
   onClose(): void;
 }) {
   const { t } = useTranslation();
@@ -385,7 +400,7 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
         : <Copy size={iconSize.md} strokeWidth={iconStroke.regular} color={copyDisabled ? colors.textTertiary : colors.textPrimary} />,
       onPress: handleCopy,
     },
-    ...(!copyDisabled ? [{ id: 'selectText', label: t('groupChat.thread.selectText'), icon: <FileText size={iconSize.md} strokeWidth={iconStroke.regular} color={colors.textPrimary} />, onPress: handoffAction(() => onSelectText(copyText)) }] : []),
+    ...(!copyDisabled ? [{ id: 'selectText', label: t('groupChat.thread.selectText'), icon: <FileText size={iconSize.md} strokeWidth={iconStroke.regular} color={colors.textPrimary} />, onPress: handoffAction(() => onSelectText(copyText, message.threadShare?.authorName ?? message.authorName)) }] : []),
     ...(onShare && !readOnly ? [{ id: 'share', label: t(shared?.bySelf ? 'groupChat.thread.showInGroup' : 'groupChat.thread.shareToGroup'), disabled: shareDisabled, icon: <CornerDownRight size={iconSize.md} strokeWidth={iconStroke.regular} color={shareDisabled ? colors.textTertiary : colors.textPrimary} />, onPress: runAction(() => (shared?.bySelf ? onReveal?.() : onShare())) }] : []),
     ...(onShareImage ? [{ id: 'image', label: t('session.shareImage.title'), icon: <Share size={iconSize.md} strokeWidth={iconStroke.regular} color={colors.textPrimary} />, onPress: runAction(onShareImage) }] : []),
     ...(onToggleLock && !readOnly ? [{
@@ -401,19 +416,67 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
   ];
 
   const showQuickBar = canReact && !readOnly;
+  const paneLeft = Math.max(0, pane.x) + spacing.lg;
+  const paneRight = Math.min(windowWidth, pane.x + pane.width) - spacing.lg;
+  const menuPaddingRight = Math.max(0, windowWidth - pane.x - pane.width) + spacing.lg;
+  const quickBarWidth = Math.max(0, paneRight - paneLeft - StyleSheet.hairlineWidth * 2);
+  const scrollQuickReactions = Platform.OS === 'android'
+    && quickBarWidth < spacing.sm * 2 + QUICK_MORE_SIZE + quickReactions.length * (QUICK_REACTION_SIZE + spacing.xs);
+  const quickBarNaturalWidth = spacing.sm * 2 + QUICK_MORE_SIZE + quickReactions.length * (QUICK_REACTION_SIZE + spacing.xs);
+  const paneWidth = Math.max(0, paneRight - paneLeft);
+  const menuWidth = Math.min(paneWidth, showQuickBar
+    ? (scrollQuickReactions ? quickBarWidth : Math.max(ACTION_CARD_WIDTH, quickBarNaturalWidth))
+    : ACTION_CARD_WIDTH);
+  const menuPaddingLeft = !alignRight && anchorRect && Number.isFinite(anchorRect.x)
+    ? Math.max(paneLeft, Math.min(anchorRect.x, Math.max(paneLeft, paneRight - menuWidth)))
+    : paneLeft;
+  const quickButtons = showQuickBar ? quickReactions.map(emoji => {
+    const selected = activeEmojis.has(emoji);
+    return (
+      <Pressable
+        key={emoji}
+        accessibilityRole="button"
+        accessibilityLabel={emoji}
+        accessibilityState={{ selected }}
+        hitSlop={2}
+        onPressIn={() => playHaptic('selection')}
+        onPress={() => { playHaptic('commit'); onReact(message.id, emoji, !selected); onClose(); }}
+        style={({ pressed }) => [styles.quickEmojiButton, selected && styles.quickEmojiSelected, pressed && styles.quickButtonPressed, pressed && !selected && styles.quickEmojiPressed]}
+        testID={`botGroup.messageMenu.react.${emoji}`}
+      >
+        <Text style={styles.quickEmoji}>{emoji}</Text>
+      </Pressable>
+    );
+  }) : null;
   const quickBarHeight = showQuickBar ? 56 : 0;
   const estimatedHeight = quickBarHeight + actions.length * 44;
   const minTop = Math.max(insets.top, spacing.xl) + spacing.sm;
   const bottom = windowHeight - Math.max(insets.bottom, spacing.xl) - spacing.sm;
   const maxTop = Math.max(minTop, bottom - estimatedHeight);
   let anchoredTop: number | null = null;
+  let anchoredMenuHeight: number | null = null;
   if (anchorRect) {
     const below = anchorRect.y + anchorRect.height + spacing.sm;
     const above = anchorRect.y - estimatedHeight - spacing.sm;
-    anchoredTop = below <= maxTop ? Math.max(minTop, below) : above >= minTop ? above : Math.min(maxTop, Math.max(minTop, anchorRect.y + spacing.md));
+    const spaceAbove = anchorRect.y - spacing.sm - minTop;
+    const spaceBelow = bottom - below;
+    const minimumAnchoredHeight = quickBarHeight + 44;
+    if (below <= maxTop) {
+      anchoredTop = Math.max(minTop, below);
+    } else if (above >= minTop) {
+      anchoredTop = Math.min(maxTop, above);
+    } else if (spaceBelow >= minimumAnchoredHeight && spaceBelow >= spaceAbove) {
+      anchoredTop = below;
+      anchoredMenuHeight = spaceBelow;
+    } else if (spaceAbove >= minimumAnchoredHeight) {
+      anchoredTop = Math.max(minTop, anchorRect.y - spacing.sm - Math.min(estimatedHeight, spaceAbove));
+      anchoredMenuHeight = spaceAbove;
+    } else {
+      anchoredTop = Math.min(maxTop, Math.max(minTop, anchorRect.y + spacing.md));
+    }
   }
 
-  const maxActionHeight = Math.max(0, bottom - (anchoredTop ?? minTop) - quickBarHeight);
+  const maxActionHeight = Math.max(0, (anchoredMenuHeight ?? bottom - (anchoredTop ?? minTop)) - quickBarHeight);
 
   return (
     <Modal visible transparent animationType="none" statusBarTranslucent onDismiss={presentation.markDismissed}
@@ -428,32 +491,20 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
           justifyContent: anchoredTop !== null ? 'flex-start' : 'center',
           paddingTop: anchoredTop ?? Math.max(insets.top, spacing.xl),
           paddingBottom: Math.max(insets.bottom, spacing.xl),
-          paddingLeft: Math.max(0, pane.x) + spacing.lg,
-          paddingRight: Math.max(0, windowWidth - pane.x - pane.width) + spacing.lg,
+          paddingLeft: menuPaddingLeft,
+          paddingRight: menuPaddingRight,
           alignItems: alignRight ? 'flex-end' : 'flex-start',
         }]}>
           <Animated.View style={[styles.overlayStack, alignRight && styles.overlayStackRight, panelStyle]}>
             {showQuickBar ? (
               <GlassCard pill style={styles.quickBarWrap} testID="botGroup.messageMenu.quickReactions">
-                <View style={styles.quickBar}>
-                  {quickReactions.map(emoji => {
-                    const selected = activeEmojis.has(emoji);
-                    return (
-                      <Pressable
-                        key={emoji}
-                        accessibilityRole="button"
-                        accessibilityLabel={emoji}
-                        accessibilityState={{ selected }}
-                        hitSlop={2}
-                        onPressIn={() => playHaptic('selection')}
-                        onPress={() => { playHaptic('commit'); onReact(message.id, emoji, !selected); onClose(); }}
-                        style={({ pressed }) => [styles.quickEmojiButton, selected && styles.quickEmojiSelected, pressed && styles.quickButtonPressed, pressed && !selected && styles.quickEmojiPressed]}
-                        testID={`botGroup.messageMenu.react.${emoji}`}
-                      >
-                        <Text style={styles.quickEmoji}>{emoji}</Text>
-                      </Pressable>
-                    );
-                  })}
+                <View style={[styles.quickBar, scrollQuickReactions && { width: quickBarWidth }]}>
+                  {scrollQuickReactions ? (
+                    <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" style={styles.quickBarScroll}
+                      contentContainerStyle={styles.quickBarScrollContent} testID="botGroup.messageMenu.quickReactionsScroll">
+                      {quickButtons}
+                    </ScrollView>
+                  ) : quickButtons}
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={t('groupChat.reactions.morePicker')}
@@ -503,9 +554,16 @@ export function BotGroupMessageContextOverlay({ target, reactions, onReact, onOp
   );
 }
 
-export function BotGroupSelectTextSheet({ text, onClose }: { text: string | null; onClose(): void }) {
+export function BotGroupSelectTextSheet({ text, onClose, onAddToChat }: {
+  text: string | null;
+  onClose(): void;
+  onAddToChat?: (selection: string) => void;
+}) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
+  const selectionMenu = useMemo(() => onAddToChat ? {
+    commitQuote: (selection: string) => { onAddToChat(selection); onClose(); },
+  } : null, [onAddToChat, onClose]);
   const copyAll = () => {
     if (!text) return;
     playHaptic('commit');
@@ -526,7 +584,9 @@ export function BotGroupSelectTextSheet({ text, onClose }: { text: string | null
       testID="botGroup.selectText.sheet"
     >
       <View style={styles.selectTextBody}>
-        <MarkdownSelectableText selectable style={styles.selectTextContent}>{text ?? ''}</MarkdownSelectableText>
+        <SelectionQuoteContext.Provider value={selectionMenu}>
+          <MarkdownSelectableText selectable style={styles.selectTextContent}>{text ?? ''}</MarkdownSelectableText>
+        </SelectionQuoteContext.Provider>
       </View>
     </CompanionSheet>
   );
@@ -550,13 +610,15 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   solidShell: { overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth, borderColor: colors.border },
   quickBarWrap: { maxWidth: '100%' },
   quickBar: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs, paddingHorizontal: spacing.sm, paddingVertical: spacing.xs },
-  quickEmojiButton: { width: 40, height: 40, borderRadius: radius.pill, borderWidth: 1, borderColor: 'transparent', alignItems: 'center', justifyContent: 'center' },
+  quickBarScroll: { flex: 1, minWidth: 0 },
+  quickBarScrollContent: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+  quickEmojiButton: { width: QUICK_REACTION_SIZE, height: QUICK_REACTION_SIZE, borderRadius: radius.pill, borderWidth: 1, borderColor: 'transparent', alignItems: 'center', justifyContent: 'center' },
   quickEmojiSelected: { backgroundColor: `${colors.botUnread}24`, borderColor: `${colors.botUnread}80` },
   quickEmojiPressed: { backgroundColor: colors.surfaceChip },
   quickButtonPressed: { transform: [{ scale: 0.9 }] },
   quickEmoji: { fontSize: typeScale.title, lineHeight: lineHeight.subtitle },
-  quickMoreButton: { width: 36, height: 36, borderRadius: radius.pill, backgroundColor: colors.surfaceChip, alignItems: 'center', justifyContent: 'center' },
-  actionCard: { width: 236, maxWidth: '100%' },
+  quickMoreButton: { width: QUICK_MORE_SIZE, height: QUICK_MORE_SIZE, borderRadius: radius.pill, backgroundColor: colors.surfaceChip, alignItems: 'center', justifyContent: 'center' },
+  actionCard: { width: ACTION_CARD_WIDTH, maxWidth: '100%' },
   separator: { height: StyleSheet.hairlineWidth, backgroundColor: colors.borderTranslucent },
   actionRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: spacing.md, paddingHorizontal: spacing.lg, paddingVertical: spacing.sm },
   actionIconSlot: { width: iconSize.lg, alignItems: 'center', justifyContent: 'center' },

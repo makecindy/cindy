@@ -278,11 +278,37 @@ it.each([
   expect(publicModel(raw)).toBe(expected);
 });
 
-it('uses public catalog refs and unambiguous groups to classify new model codenames', () => {
+it('keeps models listed only in the delivered recognition list public instead of reporting them as custom', () => {
+  const registry = BUNDLED_CATALOG.modelRegistry!;
+  const gated = {
+    ...BUNDLED_CATALOG,
+    modelRegistry: {
+      ...registry,
+      modelIdentity: {
+        ...registry.modelIdentity!,
+        models: [...(registry.modelIdentity!.models ?? []), { id: 'claude-opus-9-1', name: 'Opus 9.1' }],
+      },
+    },
+  };
+  expect(publicModel('claude-opus-9-1')).toBe('other');
+  expect(publicModel('claude-opus-9-1', gated)).toBe('claude-opus-9-1');
+  expect(publicModel('claude-opus-9-1[1m]', gated)).toBe('claude-opus-9-1');
+  expect(resolveModelFamily('claude-opus-9-1', publicModel('claude-opus-9-1', gated), undefined, gated)).toBe('anthropic');
+});
+
+it('classifies new model codenames from the model families delivered with the catalog', () => {
+  const registry = BUNDLED_CATALOG.modelRegistry!;
   const catalog = {
     ...BUNDLED_CATALOG,
     modelRegistry: {
-      ...BUNDLED_CATALOG.modelRegistry!,
+      ...registry,
+      modelIdentity: {
+        ...registry.modelIdentity!,
+        families: [
+          { id: 'newco', label: 'NewCo', vendors: ['new-vendor'], groups: ['new-group'] },
+          ...registry.modelIdentity!.families,
+        ],
+      },
       baseModels: [
         { id: 'new-vendor/codename', aliases: [], defaults: { group: 'new-group' } },
         { id: 'plain-codename', aliases: [], defaults: { group: 'new-group' } },
@@ -292,8 +318,9 @@ it('uses public catalog refs and unambiguous groups to classify new model codena
       ],
     },
   };
-  expect(resolveModelFamily('router/deployment', publicModel('router/deployment', catalog), undefined, catalog)).toBe('new-vendor');
-  expect(resolveModelFamily('plain-codename', publicModel('plain-codename', catalog), undefined, catalog)).toBe('new-vendor');
+  expect(resolveModelFamily('router/deployment', publicModel('router/deployment', catalog), undefined, catalog)).toBe('newco');
+  expect(resolveModelFamily('plain-codename', publicModel('plain-codename', catalog), undefined, catalog)).toBe('newco');
+  expect(resolveModelFamily('router/deployment', publicModel('router/deployment'))).toBe('other');
   expect(resolveModelFamily('private-route', 'other', undefined, catalog, 'my-private-org')).toBe('other');
 });
 
@@ -352,7 +379,15 @@ it('classifies closed modelFamily for Magpie owned_by, BYOK stems, and opaque ch
   });
   expect(resolveModelFamily('byok-kimi-org/claude-opus-4-7', 'other')).toBe('anthropic');
   expect(resolveModelFamily('byok-org1/internal-secret', 'other')).toBe('other');
-  expect(resolveModelFamily('gpt-6.2-sol', 'openai/gpt-6.2-sol', ['anthropic'])).toBe('anthropic');
+  expect(resolveModelFamily('gpt-6.2-sol', 'openai/gpt-6.2-sol', ['anthropic'])).toBe('openai');
+  expect(resolveModelFamily('deployment', 'other', ['team-claude'])).toBe('other');
+  expect(resolveModelFamily('deployment', 'other', ['anthropic-prod'])).toBe('anthropic');
+  expect(resolveModelFamily('deployment', 'other', ['other', 'anthropic'])).toBe('anthropic');
+  expect(resolveModelFamily('deployment', 'other', ['unknown-owner'], undefined, 'anthropic')).toBe('anthropic');
+  for (const [owner, family] of [['vertexai', 'google'], ['vertex_ai', 'google'], ['dashscope', 'qwen'], ['bailian', 'qwen'], ['bigmodel', 'glm'], ['volcengine', 'seed'], ['doubao', 'seed']] as const) {
+    expect(resolveModelFamily('deployment', 'other', [owner]), owner).toBe(family);
+  }
+  expect(resolveModelFamily('dashscope/kimi-k2.9-preview', 'other', ['dashscope'])).toBe('kimi');
   expect(resolveModelFamily('nvidia/llama-3.1-nemotron-70b-instruct', 'other')).toBe('nvidia');
   expect(resolveModelFamily('meta.llama3-1-70b-instruct-v1:0', 'other')).toBe('meta');
   expect(resolveModelFamily('us.meta.llama4-scout-17b-instruct-v1:0', 'other')).toBe('meta');

@@ -24,6 +24,7 @@ import {
   isPanelKindParked,
 } from '@/panels/registry';
 import { __resetGlobalTabsForTest, addGlobalPluginTab, removeGlobalTab } from '../globalTabs';
+import { setFileTabUnsaved } from '../lib/unsavedFileTabs';
 import { _resetStore } from '../store';
 import { useTabGroupPanes } from '../tabGroupPanes';
 import { __resetTabGroupsForTest, setTabGroup } from '../tabGroups';
@@ -144,6 +145,24 @@ describe('useTabGroupPanes', () => {
     expect(setLayout).toHaveBeenCalledTimes(1);
 
     rerender({ enabled: false });
+    expect(hasPanelKind('tab-group:left')).toBe(false);
+  });
+
+  it('组里没有当前页签但有未保存文件时停放，保存后注销', () => {
+    const tab = addGlobalPluginTab('alpha')!;
+    act(() => {
+      setTabGroup(tab.id, 'left');
+      setTabGroup('file-tab', 'left');
+    });
+    renderHook(() => useTabGroupPanes({ sessionId: null, enabled: true, remoteHostId: null }));
+    act(() => setFileTabUnsaved('file-tab', true));
+    expect(isPanelKindParked('tab-group:left')).toBe(false);
+
+    act(() => removeGlobalTab(tab.id));
+    expect(hasPanelKind('tab-group:left')).toBe(true);
+    expect(isPanelKindParked('tab-group:left')).toBe(true);
+
+    act(() => setFileTabUnsaved('file-tab', false));
     expect(hasPanelKind('tab-group:left')).toBe(false);
   });
 
