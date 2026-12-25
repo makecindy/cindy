@@ -3282,6 +3282,64 @@ it.each([
   }
 });
 
+describe('Antigravity shared Gemini cooldowns', () => {
+  const engine = 'antigravity:agy';
+  const first = 'gemini-4-hydrogen';
+  const sibling = 'gemini-4-neon';
+  const other = 'gemini-independent';
+
+  async function hitLimit(usage: GhostHarnessUsage, resetAt: number | undefined, key = engine) {
+    const provider = `acp-plugin:${key}`;
+    h.harnesses = [{ ...h.harnesses[0], key, reportsUsage: true }];
+    await updatePluginEnginePool(key, pool => ({
+      ...pool, strategy: 'order',
+      accounts: [A, B].map(id => ({ id, paused: false, limit: 4, weight: 1 })),
+    }));
+    h.usage.set(A, usage);
+    h.usage.set(B, usage);
+    const lease = await acquirePluginEngineAccount(provider, first, ['task:limited']);
+    expect(lease?.accountId).toBe(A);
+    lease!.observeFailure({ usageLimit: true, usageResetAt: resetAt }, first, 'run');
+    lease!.release();
+    expect(readPluginEngineAccountBlocked(key, A, first)).toBe(true);
+    return provider;
+  }
+
+  it('routes a sibling to a healthy account until a newer reading restores the shared window', async () => {
+    const now = Date.now();
+    const resetsAt = now + 3_600_000;
+    const shared = { label: '5h', models: [first, sibling, 'claude-opus-5'], windowMinutes: 300, resetsAt, remainingPercent: 0.2 };
+    const weekly = { label: 'Weekly', models: [first, sibling, other], resetsAt: now + 86_400_000, remainingPercent: 80 };
+    const provider = await hitLimit({ updatedAt: now, windows: [shared, weekly] }, resetsAt);
+    expect(readPluginEngineAccountBlocked(engine, A, sibling)).toBe(true);
+    expect(readPluginEngineAccountBlocked(engine, A, other)).toBe(false);
+    expect(h.cooling[engine]?.[A]).toEqual({ [`model:${first}`]: resetsAt, [`model:${sibling}`]: resetsAt });
+    const next = await acquirePluginEngineAccount(provider, sibling, ['task:next']);
+    expect(next?.accountId).toBe(B);
+    next!.release();
+    h.usage.set(A, { updatedAt: Date.now() + 1_000, windows: [{ ...shared, remainingPercent: 100 }, weekly] });
+    await readPluginEnginePoolView(provider, undefined, true);
+    expect(readPluginEngineAccountBlocked(engine, A, first)).toBe(false);
+    expect(readPluginEngineAccountBlocked(engine, A, sibling)).toBe(false);
+  });
+
+  it.each(['different reset', 'no reset', 'omitted models', 'other engine', 'ambiguous windows', 'oversized pool'])(
+    'preserves per-model cooling for %s', async scenario => {
+      const now = Date.now();
+      const resetsAt = now + 3_600_000;
+      const key = scenario === 'other engine' ? ENGINE : engine;
+      const models = scenario === 'omitted models' ? undefined : [first, sibling];
+      if (scenario === 'oversized pool') models!.push(...Array.from({ length: 64 }, (_, i) => `gemini-variant-${i}`));
+      const windows = [{ label: 'Gemini · 5h', models, resetsAt, remainingPercent: 10 }];
+      if (scenario === 'ambiguous windows') windows.push({ ...windows[0]!, models: [first, other] });
+      const reset = scenario === 'no reset' ? undefined : scenario === 'different reset' ? resetsAt + 60_000 : resetsAt;
+      await hitLimit({ updatedAt: now, windows }, reset, key);
+      expect(readPluginEngineAccountBlocked(key, A, sibling)).toBe(false);
+      expect(readPluginEngineAccountBlocked(key, A, other)).toBe(false);
+    },
+  );
+});
+
 describe('legacy Antigravity quota pools named only by label', () => {
   const AGY = 'antigravity:agy';
   const AGY_PROVIDER = `acp-plugin:${AGY}`;
