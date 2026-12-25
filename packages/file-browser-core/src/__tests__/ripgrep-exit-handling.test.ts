@@ -304,6 +304,23 @@ describe('RipgrepSearcher fatal exit handling', () => {
     expect(globs.flatMap(expandBraceGlob)).toEqual(['*.alpha', '*.bravo', '*.charlie', '*.delta']);
   });
 
+  it('emits only the startup error even when the child closes afterward', async () => {
+    const child = createSigtermIgnoringChild();
+    spawnHandler = () => child;
+    const RipgrepSearcher = await importSearcher();
+    const searcher = new RipgrepSearcher({ rgPath: '/fake/rg', logger: makeLogger() });
+    const events: unknown[] = [];
+    searcher.on('event', event => events.push(event));
+
+    const searchId = searcher.start({ query: 'needle', workdir: '/tmp/work', caseSensitive: false, maxMatches: 100 });
+    const failure = new Error('cannot enter working directory');
+    child.emit('error', failure);
+    finishFakeChild(child, -1);
+    searcher.cancel(searchId);
+
+    expect(events).toEqual([{ type: 'error', searchId, message: String(failure) }]);
+  });
+
   it('emits type:error when rg exits with code 2', async () => {
     spawnHandler = () => createFakeChild(2);
 
