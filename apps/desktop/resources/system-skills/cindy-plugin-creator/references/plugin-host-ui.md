@@ -264,6 +264,8 @@ await app.callServerTool({ name: 'cindy.ui.draft', arguments: {
 任务 view 只绑定实际本机任务，全局 view 不借用当前任务。分区沿原页面的主题、CSP 和小状态显隐，
 不接管内置任务列表与布局树，也不支持 `presentation:"popover"`。
 
+## 单条回复、输入框与插件设置
+
 ### 手动读取和扩展单条回复
 
 在已核实支持 `messageAccess` 的桌面版本上，可为本机任务的 AI 回复增加一个纯图标工具按钮。把已核实的最低客户端版本写入 `minCindyVersion`。作者声明版本 v3.15.0 和客户端版本号各自独立。旧客户端会忽略新字段，工具缺少 `cindy_ui.message` 时应直接结束，不能改为查找最新消息。
