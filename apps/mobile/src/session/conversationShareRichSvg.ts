@@ -331,7 +331,7 @@ export function layoutConversationShareRichBody(
       return;
     }
     for (const part of splitRichAnswer(source)) {
-      if (part.kind === "markdown") {
+      if (part.kind !== "rich") {
         parseMobileMarkdown(part.source).forEach(block);
         continue;
       }
