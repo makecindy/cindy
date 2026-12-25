@@ -664,6 +664,9 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
           daemonSnapshotKnown = true;
           const live = activeLeasesOf(status.activeRemoteDesktop);
           daemonBefore = live;
+        } else if (typeof service.fetchStatus === 'function') {
+          daemonBefore = null;
+          daemonSnapshotKnown = false;
         }
       }
       const embeddedTargetLeases = embeddedBeforeLeases.filter(
@@ -739,11 +742,18 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
         recordDaemonDisplaced(activeBefore ?? activeDaemonSession(service));
         return reply;
       };
+      const stopDaemonExactly = async (
+        active: { lease: string; peer: string; leases?: string[] },
+      ): Promise<void> => {
+        if (!service?.isDesktopStandby) return;
+        await stopDaemonForTakeover(service, active);
+        totalStopped += active.leases?.length ?? 1;
+      };
       const daemonSnapshotMatches = async (
         activeBefore: { lease: string; peer: string; leases?: string[] } | null,
-      ): Promise<boolean> => {
-        if (!service?.isDesktopStandby) return true;
-        if (!activeBefore) return !daemonSnapshotKnown;
+      ): Promise<'match' | 'mismatch' | 'unknown'> => {
+        if (!service?.isDesktopStandby) return 'match';
+        if (!activeBefore) return daemonSnapshotKnown ? 'mismatch' : 'match';
         const current = activeDaemonSession(service);
         const beforeLeases = activeBefore.leases?.length ? activeBefore.leases : [activeBefore.lease];
         const matches = (candidate: { lease: string; peer: string; leases?: string[] } | null) => {
@@ -751,9 +761,11 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
           const currentLeases = candidate.leases?.length ? candidate.leases : [candidate.lease];
           return beforeLeases.some((lease) => currentLeases.includes(lease));
         };
-        if (matches(current)) return true;
-        if (typeof service.fetchStatus !== 'function') return false;
-        return matches(activeLeasesOf((await fetchStatusBounded(service))?.activeRemoteDesktop));
+        if (matches(current)) return 'match';
+        if (typeof service.fetchStatus !== 'function') return 'mismatch';
+        const status = await fetchStatusBounded(service);
+        if (!status) return 'unknown';
+        return matches(activeLeasesOf(status.activeRemoteDesktop)) ? 'match' : 'mismatch';
       };
       const embeddedFirst = embeddedTargeted || !daemonCandidate;
 
@@ -815,19 +827,23 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
       if (service?.isDesktopStandby && daemonCandidate && !daemonLockedByForce) {
         if (daemonLegacyLockFailure) {
           const active = daemonBefore ?? await resolveActiveDaemonSession(service).catch(() => null);
-          if (active && await daemonSnapshotMatches(active) && (!targetPeer || active.peer === targetPeer)) {
-            await stopDaemonForTakeover(service, active);
-            totalStopped += active.leases?.length ?? 1;
+          const snapshotMatch = active ? await daemonSnapshotMatches(active) : 'mismatch';
+          if (active && (snapshotMatch === 'match' || snapshotMatch === 'unknown') &&
+            (!targetPeer || active.peer === targetPeer)) {
+            await stopDaemonExactly(active);
           }
         } else {
           try {
-            if (await daemonSnapshotMatches(daemonBefore)) await stopDaemon(stopPayload, daemonBefore);
+            const snapshotMatch = await daemonSnapshotMatches(daemonBefore);
+            if (snapshotMatch === 'match') await stopDaemon(stopPayload, daemonBefore);
+            else if (snapshotMatch === 'unknown' && daemonBefore) await stopDaemonExactly(daemonBefore);
           } catch (error) {
             if (!isLegacyUnsupportedDaemonOpError(error)) throw error;
             const active = daemonBefore ?? await resolveActiveDaemonSession(service).catch(() => null);
-            if (active && await daemonSnapshotMatches(active) && (!targetPeer || active.peer === targetPeer)) {
-              await stopDaemonForTakeover(service, active);
-              totalStopped += active.leases?.length ?? 1;
+            const snapshotMatch = active ? await daemonSnapshotMatches(active) : 'mismatch';
+            if (active && (snapshotMatch === 'match' || snapshotMatch === 'unknown') &&
+              (!targetPeer || active.peer === targetPeer)) {
+              await stopDaemonExactly(active);
             }
           }
         }

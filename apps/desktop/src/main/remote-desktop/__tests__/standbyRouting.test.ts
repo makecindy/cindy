@@ -1375,6 +1375,66 @@ describe('multi-display standby routing', () => {
   );
 
   it.each([true, false])(
+    'keeps a target forceStop eligible when the initial daemon status query fails (lock=%s)',
+    async (lockScreen) => {
+      const h = createStandbyHarness({ platform: 'linux' });
+      const daemon = createEmbeddedHarness({ platform: 'linux' });
+      const leaseB = await daemon.controller.request('viewer-b', {
+        op: 'start', displayId: '1', control: true,
+      }) as { lease: string };
+      h.setDaemonActive({ lease: 'stale-a', peer: 'viewer-a' });
+      h.setDaemonLiveStatus({ lease: leaseB.lease, peer: 'viewer-b' });
+      h.fetchStatus.mockRejectedValue(new Error('503'));
+      h.requestDesktop.mockImplementation((requestPeer, request) =>
+        daemon.controller.request(requestPeer, request));
+
+      const request = {
+        op: 'forceStop', peerDeviceId: 'viewer-b', ...(lockScreen ? { lockScreen: true } : {}),
+      };
+      await expect(h.route('admin', request, 'relay')).resolves.toMatchObject({
+        stopped: 1,
+        ...(lockScreen ? { locked: true } : {}),
+      });
+      await expect(daemon.controller.request('viewer-b', {
+        op: 'heartbeat', lease: leaseB.lease,
+      })).rejects.toThrow('DESKTOP_STOPPED');
+    },
+  );
+
+  it('stops the exact daemon lease when the second status query fails', async () => {
+    const h = createStandbyHarness({ platform: 'linux' });
+    const daemon = createEmbeddedHarness({ platform: 'linux' });
+    const leaseB = await daemon.controller.request('viewer-b', {
+      op: 'start', displayId: '1', control: true,
+    }) as { lease: string };
+    h.setDaemonActive({ lease: 'stale-a', peer: 'viewer-a' });
+    h.setDaemonLiveStatus({ lease: leaseB.lease, peer: 'viewer-b' });
+    h.fetchStatus
+      .mockResolvedValueOnce({ activeRemoteDesktop: { lease: leaseB.lease, peer: 'viewer-b' } })
+      .mockRejectedValueOnce(new Error('503'));
+    const ops: unknown[] = [];
+    h.requestDesktop.mockImplementation(async (requestPeer, request) => {
+      ops.push(request);
+      return daemon.controller.request(requestPeer, request);
+    });
+
+    await expect(h.route('admin', {
+      op: 'forceStop', peerDeviceId: 'viewer-b',
+    }, 'relay')).resolves.toEqual({ stopped: 1 });
+    expect(ops).toContainEqual({ op: 'stop', lease: leaseB.lease });
+    expect(ops).not.toContainEqual({ op: 'stop', lease: 'stale-a' });
+    await expect(h.route('viewer-b', {
+      op: 'heartbeat', lease: leaseB.lease,
+    })).rejects.toThrow('DESKTOP_STOPPED');
+    const replacement = await daemon.controller.request('viewer-b', {
+      op: 'start', displayId: '1', control: true,
+    }) as { lease: string };
+    await expect(daemon.controller.request('viewer-b', {
+      op: 'heartbeat', lease: replacement.lease,
+    })).resolves.toMatchObject({ controlling: true });
+  });
+
+  it.each([true, false])(
     'uses the live daemon peer for old daemon takeover when the bridge cache is stale (lock=%s)',
     async (lockScreen) => {
       const h = createStandbyHarness({ platform: 'linux' });
