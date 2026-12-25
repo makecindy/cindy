@@ -263,6 +263,52 @@ describe('redact', () => {
       expect(out).toContain('text/plain');
     });
   });
+  describe('⚠️ 带前缀的字段名、命令行参数与常见令牌', () => {
+    const SECRET = 'ZZfakeValue0123456789abcdefXY';
+    const FORMS = [
+      `ANTHROPIC_AUTH_TOKEN=${SECRET}`,
+      `OPENAI_API_KEY=${SECRET}`,
+      `export DB_PASSWORD=${SECRET}`,
+      `authToken: ${SECRET}`,
+      `ctx { botToken: '${SECRET}' }`,
+      `userPassword="${SECRET}"`,
+      `AWS_SECRET_ACCESS_KEY=${SECRET}`,
+      `PROXY_AUTHORIZATION=Bearer ${SECRET}`,
+      `--token ${SECRET}`,
+      `--token=${SECRET}`,
+      `cli --api-key ${SECRET} --verbose`,
+      `cli --password "${SECRET} tail"`,
+      `args: [ '--auth-token', '${SECRET}' ]`,
+      `args ["--token","${SECRET}"]`,
+      `args [\\"--token\\",\\"${SECRET}\\"]`,
+      `clone failed: ${['glpat', SECRET].join('-')}`,
+      `probe ${['ya29', SECRET].join('.')}`,
+      `publish ${['npm', SECRET + SECRET].join('_')}`,
+    ];
+
+    it.each(FORMS)('%s', (input) => {
+      expect(redact(input)).not.toContain(SECRET);
+    });
+
+    it('保留字段名和其余参数供排查', () => {
+      expect(redact(`OPENAI_API_KEY=${SECRET} region=us`)).toBe(
+        'OPENAI_API_KEY=<redacted:sensitive-field> region=us',
+      );
+      expect(redact(`cli --token ${SECRET} --verbose`)).toBe(
+        'cli --token <redacted:sensitive-field> --verbose',
+      );
+    });
+
+    it.each([
+      'auth state hasToken=true hasRefreshToken=false',
+      'usage totalTokens=1200 tokenCount: 88 maxOutputTokens=4096',
+      'env npm_config_registry=https://registry.npmjs.org',
+      'cli --token --verbose',
+      'monkey=1 keyboard: us',
+    ])('不误伤状态与计数：%s', (input) => {
+      expect(redact(input)).toBe(input);
+    });
+  });
 });
 
 describe('homeUserName', () => {

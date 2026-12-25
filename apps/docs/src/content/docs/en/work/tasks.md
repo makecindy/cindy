@@ -6,6 +6,7 @@ sidebar:
 sources:
   - "apps/desktop/src/renderer/features/bots/BotDmThreadHost.tsx"
   - "apps/desktop/src/renderer/components/chat/MessageActionBar.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/EmptyProjectsDialog.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/NewMakerDraftRoute.tsx"
   - "apps/desktop/src/renderer/state/newMakerDraft.ts"
   - "apps/desktop/src/renderer/features/bots/TeammatesSection.tsx"
@@ -105,6 +106,8 @@ With automatic cleanup enabled, an idle worktree used by one session may hiberna
 
 If an automation attached to a session will run again within 10 minutes, a new result first stays in **Working** in the inbox. The session moves to **Pending** if that run does not start on time. If a run fails or needs your answer, the session moves to **Pending** right away.
 
+At other times, an automation that runs in the background does not move the session. The row only shows that it is running. A session moves when you send a message, a new result arrives, or it needs you. Your phone and computer use the same order.
+
 In your phone’s inbox, swipe left on a pinned session, a session linked to a chat, or one with an active automation and tap **Done**. If the computer has newer activity, Cindy refreshes the list, keeps the session open and leaves new replies unread. A brief notice appears at the bottom of the list. Review the updates and tap **Done** again if you’re finished.
 
 You can also tap **Done** while disconnected. When you reconnect, Cindy keeps sessions with new activity open. If several sessions have updates, the notice shows the total.
@@ -133,7 +136,7 @@ If you enable automatic worktree cleanup, processed tasks may hibernate after yo
 
 Select a model beside the message box and send your next message. If the engine changes, select the switch notice in the conversation to inspect the handoff. If a work log count appears, select the heading below it for details. When you switch back, the notice distinguishes a resumed session with updates from one with condensed updates. You can still scroll up to read the original messages.
 
-On desktop, if Cindy can’t verify how much context your Pi task uses, your message stays in the queue. Click **Select a model and provider** and choose the original model or one with an equally large or larger context window. Retry the queued message when you’re ready. To use a smaller window, start a new task.
+On desktop, if Cindy can’t verify how much context your Pi task uses, your message stays in the queue. Click **Select a model and provider** and choose the original model or one with an equally large or larger context window. Retry the queued message when you’re ready. To use a smaller window, start a new task. A buddy’s main conversation is a long-lived shared session, so starting a new task is not a workaround; open buddy settings and choose **Restart buddy** to rebuild the context (conversation history and pending messages are kept, and the failed pending model switch is cleared), then choose an available model or one with a smaller context window and send again.
 
 If a model reaches its usage limit on your phone, the notice may show an automatic retry time. Wait until then or tap **Cancel Auto-Retry** to stop this retry. Tap the heading to see error details, retry manually, or open diagnostics.
 
@@ -161,6 +164,10 @@ Open the archived task and select **Restore worktree** in the banner. If another
 On desktop, right-click a local file link in a message. Choose **Open with** followed by the plugin name. If several plugins support the extension, you can choose one each time. This leaves your default and click behavior unchanged.
 
 Only enabled plugins with permission to open that file type appear. If the selected plugin can’t open it, choose another option from the menu. Files on another computer and cached attachments don’t offer plugin actions.
+
+## Open a side chat with a buddy
+
+After the first reply finishes in your main one-to-one chat with a buddy, use **+** in the right sidebar and select **New side chat**, select text in a reply and choose **Side chat**, or enter `/side`. Selected text becomes a quote, and text after `/side` becomes a draft question. The side chat uses earlier completed turns as context, and the main chat can keep running.
 
 ## Return to an earlier question
 
@@ -210,3 +217,9 @@ Click a thread reply link in a message to open the thread at that reply. Send yo
 ## Pin a buddy
 
 Right-click a buddy in the desktop sidebar and choose **Pin**. You can pin buddies on this computer or another connected computer. Your other devices show the same pin when they connect to the computer that runs the buddy. Unpin from any connected device to update the others.
+
+## Remove empty local projects
+
+Open any local project’s settings in the sidebar and choose **Remove empty local projects**. Each entry shows **No sessions** or **Archived sessions only**. Active sessions hidden by filters still count.
+
+Select projects and choose **Review selection**. Check the folder paths and choose **Remove project**. This clears each selected project’s alias, icon, pin and recent folder entry. Sessions and files are kept. If any projects remain listed after removal, check them for new active sessions and review their settings before trying again.

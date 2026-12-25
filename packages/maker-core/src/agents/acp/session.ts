@@ -30,6 +30,7 @@ import {
   ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE,
   ACP_SIGN_IN_REQUIRED_MESSAGE,
   ACP_ACTION_REQUIRED_REASON,
+  isAcpUnreadableMediaRejectionMessage,
 } from '@cindy/maker-shared/error-redaction';
 import { NotSupportedError, type Capabilities, type ManualCompactResult } from '../../types/capabilities.js';
 import type { Effort, PermissionMode, UserContentBlock, UserMessage } from '../../types/common.js';
@@ -65,6 +66,7 @@ import {
   buildStartupContextFootprint,
   deriveContextSessionMode,
 } from '../shared/context-footprint.js';
+import { isShellDesktopInputCommand, SHELL_DESKTOP_INPUT_DENIAL_REASON } from '../shared/desktop-input-shell.js';
 import { isNetworkishErrorMessage } from '../shared/network-error.js';
 import {
   assertReviewMessageContentPaths,
@@ -379,7 +381,10 @@ export class AcpAccountError extends Error {
         ? '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The plugin engine account requires login'
         : 'The plugin engine service is currently overloaded');
     this.name = 'AcpAccountError';
-    this.signals = acpCindyErrorSignals(classified);
+    this.signals = {
+      ...acpCindyErrorSignals(classified),
+      ...(classified.kind === 'usage-limit' && classified.model ? { model: classified.model } : {}),
+    };
   }
 }
 
@@ -442,10 +447,6 @@ function isAcpInputTokenOverflow(message: string): boolean {
   if (match[2] === undefined) return true;
   const input = Number(match[2]);
   return Number.isSafeInteger(input) && input > limit;
-}
-
-function isAcpUnreadableMediaRejection(message: string): boolean {
-  return /^(?:agent executor error: )?(?:generating and executing: )?INVALID_ARGUMENT \(code 400\): Unable to process input: the file or media data is empty, corrupted, or malformed\.?$/i.test(message);
 }
 
 function resumeRpcReason(error: AcpRpcError): string {
@@ -2680,6 +2681,7 @@ export class AcpSession {
         reason: classified.kind === 'usage-limit' ? 'acp-usage-limit' : 'acp-overloaded',
         signals: {
           ...acpCindyErrorSignals(classified),
+          ...(classified.kind === 'usage-limit' && classified.model ? { model: classified.model } : {}),
           ...(classified.kind === 'usage-limit' && this.providerId ? { providerId: this.providerId } : {}),
         },
       };
@@ -2692,8 +2694,12 @@ export class AcpSession {
           signals: { sdkError: 'invalid_request', usageLimit: false },
         };
       }
-      if (isAcpUnreadableMediaRejection(error.peerMessage)) {
-        return { error: error.message, reason: 'acp-request-failed', signals: { errorStatus: 400, usageLimit: false } };
+      if (isAcpUnreadableMediaRejectionMessage(error.peerMessage)) {
+        return {
+          error: error.message,
+          reason: 'acp-request-failed',
+          signals: { errorStatus: 400, usageLimit: false, unreadableMedia: true },
+        };
       }
       if (isAcpInputTokenOverflow(error.peerMessage)) {
         return { error: error.message, reason: CONTEXT_OVERFLOW_REASON, signals: { usageLimit: false } };
@@ -3366,6 +3372,11 @@ export class AcpSession {
         return rejectDecision(formatPermissionDenial('system', 'Read-only review mode does not allow this tool call.'));
       }
       return allowOnce ? selected(allowOnce) : rejectMissingAllowOption();
+    }
+    const shellCommand = toolCall.kind === 'execute' && !mcpTarget ? asRecord(toolCall.rawInput)?.command : undefined;
+    if (typeof shellCommand === 'string' && isShellDesktopInputCommand(shellCommand)) {
+      this.reportPermissionDenial({ source: 'system', cause: 'shell-desktop-input', logLevel: 'info' });
+      return rejectDecision(formatPermissionDenial('system', SHELL_DESKTOP_INPUT_DENIAL_REASON));
     }
     if (this.permissionMode === 'bypassPermissions') {
       return allowDecision();

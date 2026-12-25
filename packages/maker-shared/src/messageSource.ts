@@ -135,6 +135,7 @@ export interface MessageSourceGroupThread {
   speakerName?: string;
   messageId?: string;
   threadRootId?: string;
+  replyAsTeammate?: true;
 }
 
 export function readMessageSourceGroupThread(origin: unknown): MessageSourceGroupThread | undefined {
@@ -163,6 +164,7 @@ function readGroupSpeaker(origin: unknown, field: 'groupThread' | 'groupRequest'
     ...(speakerName ? { speakerName } : {}),
     ...(messageId ? { messageId } : {}),
     ...(threadRootId ? { threadRootId } : {}),
+    ...(field === 'groupThread' && raw.replyAsTeammate === true ? { replyAsTeammate: true as const } : {}),
   };
 }
 
@@ -636,15 +638,38 @@ function describePluginReply(reply: MessageSourcePluginReply): string {
   return `这个任务是你回答${request}时开的；这一轮最后的回答会由该插件发回那里${audience}。不需要让那边知道时，整条回答只写 ${PLUGIN_REPLY_NO_REPLY}。`;
 }
 
+function buildGroupThreadReplyHint(
+  thread: MessageSourceGroupThread,
+  hint: MessageSourceSendToSessionHint,
+): string {
+  const groupId = JSON.stringify(thread.groupId);
+  const target = JSON.stringify(thread.threadRootId);
+  const mentions = JSON.stringify([thread.speakerId]);
+  const tail = '这是回到原群话题并点名发送方伙伴的方式。只有用户要求你回复，或确实需要回复时才这样做；不要主动只为说“收到”或“好的”回复，避免会话来回刷屏。';
+  if (hint.agentKind === 'pi') {
+    return `需要回复时再用 cindy_mcp_call_tool，server="cindy_helper"，tool="call_tool"，args={"name":"reply_group_thread","args":{"group_id":${groupId},"target_message_id":${target},"as_teammate":true,"mention_actor_ids":${mentions},"text":"<回复内容>"}}。${tail}`;
+  }
+  return `需要回复时再用 cindy_helper 的 call_tool，name="reply_group_thread"，args 至少包含 group_id=${groupId}、target_message_id=${target}、as_teammate=true、mention_actor_ids=${mentions} 和 text="<回复内容>"。${tail}`;
+}
+
 export function buildMessageSourceReplyHint(
   sender: MessageSourceSender | undefined,
   hint: MessageSourceSendToSessionHint | undefined,
 ): string | null {
-  if (!sender || sender.kind !== 'session' || !sender.sessionId || !hint
-    || sender.groupThread || sender.groupRequest) return null;
+  if (!sender || sender.kind !== 'session' || !sender.sessionId || !hint || sender.groupRequest) return null;
+  if (sender.groupThread) {
+    const thread = sender.groupThread;
+    if (thread.replyAsTeammate !== true) return null;
+    if (!thread.threadRootId) {
+      return '这条消息来自群话题内部会话，回复不到原话题；把结果留在当前任务里。';
+    }
+    return buildGroupThreadReplyHint(thread, hint);
+  }
   const remote = isCrossDeviceSourceSessionId(sender.sessionId);
-  if (remote && sender.groupReplyUnavailable) {
-    return '这条消息来自另一台电脑上的群内部会话，回复到原群发不出去；把结果留在当前任务里。';
+  if (sender.groupReplyUnavailable) {
+    return remote
+      ? '这条消息来自另一台电脑上的群内部会话，回复到原群发不出去；把结果留在当前任务里。'
+      : '这条消息来自群内部会话，回复不到原会话；把结果留在当前任务里。';
   }
   if (remote && sender.replyUnavailable) {
     return '发来这条消息的电脑没有允许其他电脑控制它，回复发不过去；把结果留在当前任务里，对方会来读取。';

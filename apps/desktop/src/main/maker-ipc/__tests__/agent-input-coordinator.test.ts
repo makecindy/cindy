@@ -39,6 +39,7 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import type { DbClient } from '../../localDb/client/DbClient.js';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current.js';
 import { saveAgentInputQueueSnapshot, awaitAgentInputQueueSnapshotPersistence, readInputDeliveryReceipts, loadAgentInputQueueSnapshot, loadAgentInputQueueSnapshotCounts, saveCancelledInputDelivery } from '../../localDb/agentInputQueueSnapshots.js';
+import { taskInboxSection } from '@cindy/maker-shared/live-task-priority';
 import { createModelImageInputUnsupportedError } from '../../../shared/inputError.js';
 import { createSchedulerDispatchRecoveryHarness, createDirectSendHarness, createInputEnqueueHarness, type CodexImageRoute, createInputResumeHarness, createInputRetryHarness, createInputStopHarness, createRemoteCompactHarness, createSavedQuotaRestoreHarness } from './inputEnqueueHarness.js';
 import { applySessionExecutionPause, runSessionExecutionAction } from '../sessionExecutionActions.js';
@@ -63,7 +64,7 @@ import { resolve } from 'node:path';
 import { ScriptTarget, transpileModule } from 'typescript';
 import { AcpConnectionClosedError, AppServerResponseError, AgentStartupCleanupPendingError, AgentStartupStoppedError, ASYNC_QUESTION_ANSWER, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, appendAutoReviewUserIntent } from '@cindy/maker-core';
 import { REPLY_QUOTE_SOURCE_CONTENT } from '../chatReplyQuoteNote';
-import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreAutoReviewUserIntent, type AutoReviewHistoryMessage } from '../autoReviewUserIntent.js';
+import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreAutoReviewSteerIntent, restoreAutoReviewUserIntent, type AutoReviewHistoryMessage } from '../autoReviewUserIntent.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   admitTaskAction,
@@ -4179,8 +4180,9 @@ describe('agent-chosen control steering', () => {
       revoked = true;
       await sendOpts.beforeProviderStart?.();
     });
-    await expect(h.coordinator.steerControlInput(sid, { item: makeItem('report', 'context') },
+    await expect(h.coordinator.steerControlInput(sid, { item: makeItem('report', 'context'), touchUserSend: true },
       { ...expected(h), beforeMutation })).rejects.toThrow('PERMISSION_DENIED');
+    expect(mocks.touchUserSendInDb).not.toHaveBeenCalled();
     expect(h.coordinator.hasPendingQueueItem(sid, 'report')).toBe(false);
     expect(h.onSteerAccepted).not.toHaveBeenCalled();
     expect(h.sendToAgent).not.toHaveBeenCalled();
@@ -4227,6 +4229,18 @@ describe('agent-chosen control steering', () => {
       expect(h.coordinator.hasPendingQueueItem(sid, item.clientId)).toBe(source === 'queued');
     },
   );
+  it.each(['voice-task:c1:u2', 'question-reply:answered:q1:digest'])(
+    'records one user send for a persisted control steer %s',
+    async (clientId) => {
+      const h = createHarness();
+      h.setRunning(true);
+      const item = makeItem(clientId, 'more');
+      expect(await h.coordinator.steerControlInput(sid, { item, touchUserSend: true }, expected(h))).toBe('steered');
+      expect(mocks.touchUserSendInDb).toHaveBeenCalledOnce();
+      expect(mocks.touchUserSendInDb).toHaveBeenCalledWith(sid, undefined);
+      expect(h.coordinator.getLastUserActionAt(sid)).toBeNull();
+    },
+  );
   it('joins a running turn even though ordinary new turns must queue', async () => {
     const h = createHarness();
     h.setRunning(true);
@@ -4236,6 +4250,7 @@ describe('agent-chosen control steering', () => {
     expect(h.steerToAgent).toHaveBeenCalledOnce();
     expect(h.sendToAgent).not.toHaveBeenCalled();
     expect(h.coordinator.hasPendingQueueItem(sid, 'report')).toBe(false);
+    expect(mocks.touchUserSendInDb).not.toHaveBeenCalled();
     expect(h.onSteerAccepted).toHaveBeenCalledWith(sid, expect.objectContaining({ clientId: 'report' }));
   });
   it('persists channelGuestInput provenance when steerControlInput accepts a guest steer', async () => {
@@ -4372,8 +4387,10 @@ describe('agent-chosen control steering', () => {
     await h.coordinator.ensureQueueRestored(sid);
     h.coordinator.enqueue(sid, makeItem('human', 'user instruction'));
     h.coordinator.enqueue(sid, makeItem('report', 'worker result'));
+    mocks.touchUserSendInDb.mockClear();
     expect(await h.coordinator.steerControlInput(sid, { queuedClientId: 'report' }, expected(h)))
       .toBe('steered');
+    expect(mocks.touchUserSendInDb).not.toHaveBeenCalled();
     expect(h.steerToAgent).toHaveBeenCalledOnce();
     expect(h.coordinator.getQueueControlSnapshot(sid).pendingQueue.map((item) => item.clientId))
       .toEqual(['human']);
@@ -6719,6 +6736,24 @@ describe('AgentInputCoordinator send transaction', () => {
       clientId: 'q-orca',
       senderLabel: 'developer',
     });
+  });
+
+  it('does not count a delayed first dispatch or steer as a delivery when the turn ends silently', async () => {
+    const sent = 1_800_000_000_000;
+    const dispatched = sent + 5000;
+    let activity = sent;
+    const wiring = createSchedulerDispatchRecoveryHarness((_id, at = dispatched) => { activity = at; });
+    const section = () => taskInboxSection({
+      userSendAt: new Date(sent).toISOString(), lastActivityAt: new Date(activity).toISOString(), inboxHandledAt: null,
+    }, { waiting: false, running: false, turnInboxPolicy: 'silent', projectMuted: true }, dispatched + 1000);
+    await wiring.onDispatchedUserTurn('task', makeItem('first', 'hello'), dispatched);
+    expect(section()).toBeNull();
+    await wiring.onSteerAccepted('task', makeItem('steer', 'more'));
+    expect(section()).toBeNull();
+    await wiring.onDispatchedUserTurn('task', makeItem('handoff', 'work', {
+      origin: { kind: 'session', senderSessionId: 'other', displayText: 'work' },
+    }), dispatched);
+    expect(activity).toBe(dispatched);
   });
 
   it('persists a user bubble only after maker-core accepts the turn', async () => {
@@ -27414,6 +27449,191 @@ describe('teammate relay review intent', () => {
     await flush();
     expect(h.sendToAgent).toHaveBeenCalledTimes(1);
     expect(h.sendToAgent.mock.calls[0][3][AUTO_REVIEW_SOURCE_CONTENT]).toBe(expected);
+  });
+});
+
+describe('task receipt review intent', () => {
+  it('keeps the owner request intent when a task receipt starts the next turn', async () => {
+    const sid = 'buddy-task-receipt';
+    const ownerText = '把项目任务修好并跑通相关测试。';
+    const receiptText = '任务完成：已修复问题并跑通相关测试。';
+    const history: AutoReviewHistoryMessage[] = [{
+      clientId: 'owner-1', role: 'user', createdAt: 1, content: ownerText,
+      agentMeta: { delivery: 'turn', autoReviewUserText: ownerText },
+    }];
+    let sendOpts: Parameters<MakerSendTransactionSession['send']>[1];
+    const session: MakerSendTransactionSession = {
+      id: sid, instanceId: 'runtime', agentKind: 'codex', workDir: '/answer', remoteHostId: null, isTurnRunning: () => false,
+      send: vi.fn(async (_message, opts) => {
+        sendOpts = opts;
+        await opts?.onAccepted?.();
+        return { accepted: true as const };
+      }),
+    };
+    const transaction = createMakerSendTransaction({
+      planOrcaRosterNote: async () => null,
+      getMainClassicalStyle, getResolvedMainLocale, readMcpAppModelContext: id => mcpAppModelContext(id),
+      statDirectory: async () => ({ isDirectory: () => true }),
+      getSession: () => session, closeSession: async () => {}, closeSessionIfCurrent: async () => {},
+      preflightBotRuntimeResources: async () => {},
+      getSessionMeta: async () => ({}), ensureRemoteReadyForSessionStart: async () => {}, checkWorkDirExists: async () => true,
+      isOrcaMcpHydrated: () => true, buildCreateOptsWithStderr: x => x, synthesizeOrcaVendorOptionsFromDb: async () => false,
+      readSessionExtraDirsFromDb: async () => [], readSessionWorkingDirFromDb: async () => '/answer',
+      readWorkingDirectoryRecoveryCreateOpts: async () => ({ agentKind: 'codex', workingDir: '/answer', model: 'm' }),
+      withRehydrateCloseSuppressed: async (_id, fn) => fn(),
+      bootstrapSession: async () => ({ session, didInjectOrcaInstructions: false, didInjectProjectContext: false }),
+      markOrcaRoleIfNeeded: async () => {}, broadcastSessionCreated: () => {}, prepareSendUserMessage: async (_id, m) => m as string,
+      createDbMessage: async (_id, row) => {
+        history.push(JSON.parse(JSON.stringify({ ...row, createdAt: history.length + 1 })));
+      },
+      readAutoReviewHistory: async () => history, isSessionRunningError: () => false,
+      log: { info: () => {}, warn: () => {} },
+    });
+    const h = createHarness();
+    h.sendToAgent.mockImplementation(async (...args) => {
+      const result = await transaction.sendToAgentAccepted(...args);
+      expect(result.accepted).toBe(true);
+      return sendSuccess();
+    });
+    h.coordinator.enqueue(sid, makeItem('receipt-turn-1', receiptText, {
+      origin: { kind: 'session', senderSessionId: 'child-task', displayText: receiptText, dispatchReceipt: { status: 'done' } },
+      autoReviewUserText: { kind: 'agent-request', request: { sessionId: sid, clientId: 'owner-1', plainBody: true } },
+    }));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    await h.sendToAgent.mock.results[0]?.value;
+    expect(sendOpts?.[AUTO_REVIEW_USER_INTENT]).toBe(ownerText);
+    expect(appendAutoReviewUserIntent(ownerText, receiptText, sendOpts)).toBe(ownerText);
+    expect(restoreAutoReviewUserIntent(history)).toBe(ownerText);
+  });
+
+  it('keeps the owner request intent when a task receipt steers a running turn', async () => {
+    const sid = 'buddy-task-receipt-steer';
+    const ownerText = '把项目任务修好并跑通相关测试。';
+    const receiptText = '任务完成：已修复问题并跑通相关测试。';
+    const h = createHarness();
+    h.sendToAgent.mockImplementationOnce(async () => { h.setRunning(true); return sendSuccess(); });
+    h.coordinator.enqueue(sid, makeItem('owner-turn', ownerText, { autoReviewUserText: ownerText }));
+    await flush();
+    const history: AutoReviewHistoryMessage[] = [{
+      clientId: 'owner-turn', role: 'user', createdAt: 1, content: ownerText,
+      agentMeta: { delivery: 'turn', autoReviewUserText: ownerText },
+    }];
+    await h.coordinator.steer(sid, makeItem('receipt-steer', receiptText, {
+      origin: { kind: 'session', senderSessionId: 'child-task', displayText: receiptText, dispatchReceipt: { status: 'done' } },
+      autoReviewUserText: { kind: 'agent-request', request: { sessionId: sid, clientId: 'owner-turn', plainBody: true } },
+    }));
+    expect(h.steerToAgent).toHaveBeenCalledOnce();
+    const opts = h.steerToAgent.mock.calls[0]![2];
+    expect(opts[AUTO_REVIEW_DELEGATED_CONTINUATION]).toBe(true);
+    expect(await restoreAutoReviewSteerIntent(receiptText, opts, async () => history, sid)).toBe(ownerText);
+  });
+
+  const rejectedReceiptCases = [
+    {
+      label: 'without a dispatch receipt',
+      rejectedAtCoordinator: true,
+      origin: (text: string) => ({ kind: 'session' as const, senderSessionId: 'child-task', displayText: text }),
+      request: (sid: string) => ({ sessionId: sid, clientId: 'owner-1', plainBody: true as const }),
+    },
+    {
+      label: 'with an unrelated request session and message',
+      rejectedAtCoordinator: true,
+      origin: (text: string) => ({ kind: 'session' as const, senderSessionId: 'child-task', displayText: text, dispatchReceipt: { status: 'done' as const } }),
+      request: () => ({ sessionId: 'other-session', clientId: 'other-message', plainBody: true as const }),
+    },
+    {
+      label: 'with an unrelated request message',
+      rejectedAtCoordinator: false,
+      origin: (text: string) => ({ kind: 'session' as const, senderSessionId: 'child-task', displayText: text, dispatchReceipt: { status: 'done' as const } }),
+      request: (sid: string) => ({ sessionId: sid, clientId: 'other-message', plainBody: true as const }),
+    },
+  ];
+
+  it.each(rejectedReceiptCases)('does not continue the previous grant when a session agent-request starts the next turn $label', async ({ origin, request, rejectedAtCoordinator }) => {
+    const sid = 'buddy-task-receipt-untrusted';
+    const ownerText = '把项目任务修好并跑通相关测试。';
+    const receiptText = '任务完成：已修复问题并跑通相关测试。';
+    const history: AutoReviewHistoryMessage[] = [{
+      clientId: 'owner-1', role: 'user', createdAt: 1, content: ownerText,
+      agentMeta: { delivery: 'turn', autoReviewUserText: ownerText },
+    }];
+    let sendOpts: Parameters<MakerSendTransactionSession['send']>[1];
+    const session: MakerSendTransactionSession = {
+      id: sid, instanceId: 'runtime', agentKind: 'codex', workDir: '/answer', remoteHostId: null, isTurnRunning: () => false,
+      send: vi.fn(async (_message, opts) => {
+        sendOpts = opts;
+        await opts?.onAccepted?.();
+        return { accepted: true as const };
+      }),
+    };
+    const transaction = createMakerSendTransaction({
+      planOrcaRosterNote: async () => null,
+      getMainClassicalStyle, getResolvedMainLocale, readMcpAppModelContext: id => mcpAppModelContext(id),
+      statDirectory: async () => ({ isDirectory: () => true }),
+      getSession: () => session, closeSession: async () => {}, closeSessionIfCurrent: async () => {},
+      preflightBotRuntimeResources: async () => {},
+      getSessionMeta: async () => ({}), ensureRemoteReadyForSessionStart: async () => {}, checkWorkDirExists: async () => true,
+      isOrcaMcpHydrated: () => true, buildCreateOptsWithStderr: x => x, synthesizeOrcaVendorOptionsFromDb: async () => false,
+      readSessionExtraDirsFromDb: async () => [], readSessionWorkingDirFromDb: async () => '/answer',
+      readWorkingDirectoryRecoveryCreateOpts: async () => ({ agentKind: 'codex', workingDir: '/answer', model: 'm' }),
+      withRehydrateCloseSuppressed: async (_id, fn) => fn(),
+      bootstrapSession: async () => ({ session, didInjectOrcaInstructions: false, didInjectProjectContext: false }),
+      markOrcaRoleIfNeeded: async () => {}, broadcastSessionCreated: () => {}, prepareSendUserMessage: async (_id, m) => m as string,
+      createDbMessage: async (_id, row) => {
+        history.push(JSON.parse(JSON.stringify({ ...row, createdAt: history.length + 1 })));
+      },
+      readAutoReviewHistory: async () => history, isSessionRunningError: () => false,
+      log: { info: () => {}, warn: () => {} },
+    });
+    const h = createHarness();
+    h.sendToAgent.mockImplementation(async (...args) => {
+      const result = await transaction.sendToAgentAccepted(...args);
+      expect(result.accepted).toBe(true);
+      return sendSuccess();
+    });
+    h.coordinator.enqueue(sid, makeItem('receipt-turn-untrusted', receiptText, {
+      origin: origin(receiptText),
+      autoReviewUserText: { kind: 'agent-request', request: request(sid) },
+    }));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    await h.sendToAgent.mock.results[0]?.value;
+    if (rejectedAtCoordinator) {
+      expect(sendOpts?.[AUTO_REVIEW_DELEGATED_CONTINUATION]).toBeUndefined();
+      expect(sendOpts?.[AUTO_REVIEW_USER_INTENT]).toBeUndefined();
+    } else {
+      expect(sendOpts?.[AUTO_REVIEW_DELEGATED_CONTINUATION]).toBe(true);
+      expect(sendOpts?.[AUTO_REVIEW_USER_INTENT]).toBe('');
+    }
+  });
+
+  it.each(rejectedReceiptCases)('does not continue the previous grant when a session agent-request steers a turn $label', async ({ origin, request, rejectedAtCoordinator }) => {
+    const sid = 'buddy-task-receipt-steer-untrusted';
+    const ownerText = '把项目任务修好并跑通相关测试。';
+    const receiptText = '任务完成：已修复问题并跑通相关测试。';
+    const h = createHarness();
+    h.sendToAgent.mockImplementationOnce(async () => { h.setRunning(true); return sendSuccess(); });
+    h.coordinator.enqueue(sid, makeItem('owner-turn', ownerText, { autoReviewUserText: ownerText }));
+    await flush();
+    const history: AutoReviewHistoryMessage[] = [{
+      clientId: 'owner-turn', role: 'user', createdAt: 1, content: ownerText,
+      agentMeta: { delivery: 'turn', autoReviewUserText: ownerText },
+    }];
+    await h.coordinator.steer(sid, makeItem('receipt-steer-untrusted', receiptText, {
+      origin: origin(receiptText),
+      autoReviewUserText: { kind: 'agent-request', request: request(sid) },
+    }));
+    expect(h.steerToAgent).toHaveBeenCalledOnce();
+    const opts = h.steerToAgent.mock.calls[0]![2];
+    if (rejectedAtCoordinator) {
+      expect(opts[AUTO_REVIEW_DELEGATED_CONTINUATION]).toBeUndefined();
+      expect(opts[FORWARDED_REQUEST_RECEIPT]).toBeUndefined();
+    } else {
+      expect(opts[AUTO_REVIEW_DELEGATED_CONTINUATION]).toBe(true);
+      expect(opts[FORWARDED_REQUEST_RECEIPT]).toEqual({ kind: 'agent-request', request: request(sid) });
+    }
+    expect(await restoreAutoReviewSteerIntent(receiptText, opts, async () => history, sid)).toBe('');
   });
 });
 
