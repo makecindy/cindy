@@ -12,6 +12,7 @@ import { HtmlSnapshotReader } from '@/session/HtmlFileReader';
 import { HtmlPreviewLoading } from '@/session/HtmlPreviewLoading';
 import { HTML_BROWSER_CONTROL_SIZE } from '@/session/HtmlBrowserChrome.types';
 import { useHtmlSnapshot } from '@/session/useHtmlSnapshot';
+import { formatTransferProgress, formatTransferSize } from '@/session/transferProgress';
 import type { PrepareMobileHtmlPreview } from '@/session/mobileHtmlPreview';
 import { iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme } from '@/theme';
 import { allowPlayNavigation, isPlayPreview, preparePlayShell, playSource } from './tapTapPlayPreview';
@@ -106,6 +107,7 @@ function PluginWebPreviewBody({ intent, deviceId, read, onClose, cover }: Plugin
   const close = button(X, closeLabel, onClose);
   const chrome = { backgroundColor: colors.surfaceElevated, borderColor: colors.borderTranslucent };
   const leavePlayer = () => setShell(undefined);
+  const starting = player && !ready && !failed && !cover && snapshot.progress?.loaded ? snapshot.progress : undefined;
   return (
     <View style={[styles.fill, { backgroundColor: colors.surface }, !immersive && {
       paddingTop: insets.top, paddingBottom: insets.bottom, paddingLeft: insets.left, paddingRight: insets.right,
@@ -138,6 +140,13 @@ function PluginWebPreviewBody({ intent, deviceId, read, onClose, cover }: Plugin
           viewportInsets={viewportInsets} onNavigationStateChange={snapshot.onNavigationStateChange}
           loading={<HtmlPreviewLoading title={title} poster={poster} progress={snapshot.progress} />} />
       </View>}
+      {starting && !missing && <View pointerEvents="none" style={[styles.progressRow, {
+        bottom: insets.bottom + spacing.lg, left: insets.left + spacing.md, right: insets.right + spacing.md,
+      }]}>
+        <Text numberOfLines={1} style={[styles.progress, chrome, { color: colors.textSecondary }]}>
+          {(starting.total > 0 ? formatTransferProgress(starting) + ' · ' : '') + formatTransferSize(starting)}
+        </Text>
+      </View>}
       {missing && !failed && <View style={[styles.notice, {
         bottom: insets.bottom + spacing.sm, left: insets.left + spacing.md, right: insets.right + spacing.md,
         backgroundColor: colors.surfaceElevated, borderColor: colors.border,
@@ -161,6 +170,10 @@ const styles = StyleSheet.create({
   fill: { flex: 1 },
   notice: { position: 'absolute', flexDirection: 'row', alignItems: 'center', padding: spacing.sm,
     borderRadius: radius.container, borderWidth: StyleSheet.hairlineWidth },
+  progressRow: { position: 'absolute', alignItems: 'center' },
+  progress: { maxWidth: '100%', overflow: 'hidden', paddingHorizontal: spacing.md, paddingVertical: spacing.xs,
+    borderRadius: radius.pill, borderWidth: StyleSheet.hairlineWidth, textAlign: 'center',
+    fontSize: typeScale.caption, lineHeight: lineHeight.caption, fontVariant: ['tabular-nums'] },
   warning: { flex: 1, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
   controls: { position: 'absolute', flexDirection: 'row', borderRadius: radius.pill, borderWidth: StyleSheet.hairlineWidth },
   header: { flexDirection: 'row', alignItems: 'center', paddingLeft: spacing.lg, paddingRight: spacing.sm },

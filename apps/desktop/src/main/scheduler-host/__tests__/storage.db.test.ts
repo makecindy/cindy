@@ -31,6 +31,7 @@ import { createScheduleOperations } from '../../maker-ipc/scheduleOperationsCore
 import { DrizzleScheduleStorage, type SchedulerDrizzleDb } from '../storage.desktop';
 import { failureRecoveredSql, scheduleUnreadSessionStatus } from '../scheduleUnread.js';
 import { queryAutoRunTimings } from '../../localDb/autoRunTimings';
+import { installScheduleIndexWriteCounters } from '../../localDb/scheduleIndexWrites';
 
 function actualMoneyFromLegacyUsd(amountUsd: number) {
   return {
@@ -1796,7 +1797,14 @@ describe('DrizzleScheduleStorage (in-memory)', () => {
           status: 'failed',
           firedAt: 3,
         });
-        postWriteRuns = await storage.listSidebarIndexRuns();
+        const callsBeforeQueue = rawAllCalls;
+        const postWriteReads = Array.from({ length: 4 }, () => storage.listSidebarIndexRuns());
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(rawAllCalls).toBe(callsBeforeQueue);
+        releaseOldRows.resolve();
+        postWriteRuns = await postWriteReads[0];
+        for (const read of postWriteReads) expect(await read).toBe(postWriteRuns);
+        expect(rawAllCalls - callsBeforeQueue).toBeLessThanOrEqual(2 * singlePassCalls);
         expect(postWriteRuns.some((r) => r.runId === 'run-sf-2')).toBe(true);
       } finally {
         releaseOldRows.resolve();
@@ -3980,6 +3988,7 @@ it('excludes internal routine rows in SQLite before materializing the public sid
       await harness.storage.insertRun({ id: `${id}-failed`, scheduleId: id, sessionId: id, firedAt: 1, status: 'failed', readAt: 2 });
       await harness.storage.insertRun({ id: `${id}-running`, scheduleId: id, sessionId: id, firedAt: 2, status: 'running' });
       await harness.storage.insertRun({ id: `${id}-latest`, scheduleId: id, sessionId: id, firedAt: 3, status: 'success', readAt: 4 });
+      await harness.storage.insertRun({ id: `${id}-interrupted`, scheduleId: id, sessionId: id, firedAt: 200, status: 'interrupted', readAt: 201 });
     }
     harness.db.run(sql`UPDATE schedules SET source = NULL WHERE id = 'legacy'`);
     for (let i = 0; i < 128; i++) {
@@ -3992,12 +4001,12 @@ it('excludes internal routine rows in SQLite before materializing the public sid
     const indexQueries = queries.filter(({ query }) =>
       query.startsWith('select "schedule_runs"."id", "schedules"."id",'),
     );
-    expect(indexQueries).toHaveLength(5);
+    expect(indexQueries).toHaveLength(4);
     for (const { query, params } of indexQueries) {
       const rows = harness.sqlite.prepare(query).all(...params) as { source: string | null }[];
       expect(rows.every((row) => row.source !== 'bot')).toBe(true);
     }
-    expect(await harness.storage.listRuns('routine-owned', 131)).toHaveLength(131);
+    expect(await harness.storage.listRuns('routine-owned', 133)).toHaveLength(132);
   } finally {
     harness.close();
   }
@@ -4790,6 +4799,215 @@ it('rechecks compact legacy bindings after restore, archive and deletion without
     expect(await load()).toEqual([]);
   } finally {
     harness.close();
+  }
+});
+
+it('keeps the sidebar index cached across writes that cannot change it', async () => {
+  const queries: { query: string; params: unknown[] }[] = [];
+  const h = createStorageHarness(queries);
+  try {
+    installScheduleIndexWriteCounters(h.sqlite);
+    h.sqlite.exec("INSERT INTO sessions (id, title, source) VALUES ('task', '[Schedule] daily standup', 'scheduler')");
+    await h.storage.insert(baseSchedule());
+    await h.storage.insertRun({ id: 'run', scheduleId: 'sch-1', sessionId: 'task', status: 'running', firedAt: 1 });
+    const full = await h.storage.listSidebarIndexRuns();
+    const compact = await h.storage.listSidebarIndexRuns({ compact: true });
+
+    h.sqlite.exec(`
+      INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES ('m', 'm', 'task', 'user', 'x', 1);
+      UPDATE messages SET content = 'y';
+      UPDATE sessions SET updated_at = 9, context_tokens = 5;
+      UPDATE schedules SET last_fired_at = 9, last_finished_at = 9, updated_at = 9;
+      UPDATE schedule_runs SET cost_amount = 1, status = status;
+    `);
+    await h.storage.touchRunHeartbeats(['run'], 10);
+    queries.length = 0;
+    expect(await h.storage.listSidebarIndexRuns()).toBe(full);
+    expect(await h.storage.listSidebarIndexRuns({ compact: true })).toBe(compact);
+    expect(queries.filter(({ query }) => /schedule_runs|"schedules"|"sessions"/.test(query))).toEqual([]);
+  } finally {
+    h.close();
+  }
+});
+
+it('rebuilds both sidebar index views after every write that can change them', async () => {
+  const h = createStorageHarness();
+  try {
+    installScheduleIndexWriteCounters(h.sqlite);
+    await h.storage.insert(baseSchedule({ id: 'legacy', name: 'Legacy', workingDir: '/repo' }));
+    enableLegacySessionFallback(h, 'legacy');
+    await h.storage.insert(baseSchedule({ id: 'bot', source: 'bot' }));
+    await h.storage.insert(baseSchedule({ id: 'plain', name: 'Plain' }));
+    const views = async (storage: DrizzleScheduleStorage) => ({
+      full: await storage.listSidebarIndexRuns(),
+      compact: await storage.listSidebarIndexRuns({ compact: true }),
+    });
+    const legacyTask = (id: string) => `INSERT INTO sessions (id, title, source, working_dir, updated_at)
+      VALUES ('${id}', '[Schedule] Legacy', 'scheduler', '/repo', 1)`;
+    const run = (id: string, schedule: string, task: string | null, status: string, firedAt: number) =>
+      `INSERT INTO schedule_runs (id, schedule_id, session_id, status, fired_at, read_at)
+       VALUES ('${id}', '${schedule}', ${task ? `'${task}'` : 'NULL'}, '${status}', ${firedAt}, 1)`;
+    let previous = await views(h.storage);
+    for (const write of [
+      legacyTask('task'),
+      "UPDATE sessions SET updated_at = 2 WHERE id = 'task'",
+      "INSERT OR REPLACE INTO sessions (id, title, source) VALUES ('task', 'Chat', 'desktop')",
+      legacyTask('task').replace('INSERT', 'INSERT OR REPLACE'),
+      run('public-run', 'legacy', 'task', 'success', 10),
+      run('bot-run', 'bot', 'task', 'success', 20),
+      "UPDATE sessions SET updated_at = 3 WHERE id = 'task'",
+      "UPDATE sessions SET title = '[Schedule] Other' WHERE id = 'task'",
+      "UPDATE sessions SET title = '[Schedule] Legacy' WHERE id = 'task'",
+      "UPDATE sessions SET source = 'desktop' WHERE id = 'task'",
+      "UPDATE sessions SET source = 'scheduler', updated_at = 4 WHERE id = 'task'",
+      "UPDATE sessions SET working_dir = '/else' WHERE id = 'task'",
+      "DELETE FROM schedules WHERE id = 'bot'",
+      legacyTask('plain-task'),
+      run('plain-run', 'plain', 'plain-task', 'running', 30),
+      "UPDATE schedule_runs SET status = 'failed', finished_at = 31, error_msg = 'boom' WHERE id = 'plain-run'",
+      "UPDATE schedule_runs SET error_msg = 'other' WHERE id = 'plain-run'",
+      "UPDATE schedule_runs SET read_at = NULL WHERE id = 'plain-run'",
+      "UPDATE schedules SET next_fire_at = 77 WHERE id = 'plain'",
+      "UPDATE schedules SET name = 'Renamed' WHERE id = 'plain'",
+      run('recovery', 'plain', null, 'success', 40),
+      "DELETE FROM schedule_runs WHERE id = 'recovery'",
+      "UPDATE sessions SET status = 'archived' WHERE id = 'plain-task'",
+      "DELETE FROM sessions WHERE id = 'plain-task'",
+      "DELETE FROM schedules WHERE id = 'plain'",
+    ]) {
+      h.sqlite.exec(write);
+      const next = await views(h.storage);
+      expect(next, write).toEqual(await views(new DrizzleScheduleStorage(() => h.db)));
+      expect(next, write).not.toEqual(previous);
+      previous = next;
+    }
+  } finally {
+    h.close();
+  }
+});
+
+it('does not reuse a sidebar index snapshot across database connections that count the same writes', async () => {
+  const [a, b] = [createStorageHarness(), createStorageHarness()];
+  try {
+    for (const [h, name] of [[a, 'first'], [b, 'second']] as const) {
+      installScheduleIndexWriteCounters(h.sqlite);
+      await h.storage.insert(baseSchedule());
+      await h.storage.insertRun({ id: name, scheduleId: 'sch-1', status: 'success', firedAt: 1 });
+    }
+    let current = a.db;
+    const storage = new DrizzleScheduleStorage(() => current);
+    const ids = async () => (await storage.listSidebarIndexRuns()).map((run) => run.runId);
+    expect(await ids()).toEqual(['first']);
+    current = b.db;
+    expect(await ids()).toEqual(['second']);
+
+    current = a.db;
+    const reads = [ids(), ids()];
+    current = b.db;
+    reads.push(ids());
+    expect(await Promise.all(reads)).toEqual([['first'], ['first'], ['second']]);
+
+    let sqlite = a.sqlite;
+    const restarting = createDrizzleProxy({
+      async send<R>(_op: string, args: unknown): Promise<R> {
+        const { sql: text, params } = args as { sql: string; params: unknown[] };
+        return sqlite.prepare(text).raw().all(...params) as R;
+      },
+    }) as SchedulerDrizzleDb;
+    const restarted = new DrizzleScheduleStorage(() => restarting);
+    expect((await restarted.listSidebarIndexRuns()).map((run) => run.runId)).toEqual(['first']);
+    sqlite = b.sqlite;
+    expect((await restarted.listSidebarIndexRuns()).map((run) => run.runId)).toEqual(['second']);
+  } finally {
+    a.close();
+    b.close();
+  }
+});
+
+it('runs the queued sidebar index read after the one before it fails', async () => {
+  const h = createStorageHarness();
+  try {
+    await h.storage.insert(baseSchedule());
+    await h.storage.insertRun({ id: 'run', scheduleId: 'sch-1', status: 'success', firedAt: 1 });
+    let fail = true;
+    const db = new Proxy(h.db, { get(target, prop) {
+      if (prop === 'select' && fail) {
+        fail = false;
+        throw new Error('read failed');
+      }
+      return Reflect.get(target, prop);
+    } });
+    const storage = new DrizzleScheduleStorage(() => db);
+    const [first, queued] = await Promise.allSettled([storage.listSidebarIndexRuns(), storage.listSidebarIndexRuns()]);
+    expect(first).toMatchObject({ status: 'rejected', reason: expect.objectContaining({ message: 'read failed' }) });
+    expect(queued).toMatchObject({ status: 'fulfilled', value: [expect.objectContaining({ runId: 'run' })] });
+  } finally {
+    h.close();
+  }
+});
+
+it.each([undefined, { compact: true }])('never lists a settled interruption as history when it settles between index queries: %o', async (options) => {
+  for (let settleAfter = 1, queries = Infinity; settleAfter <= queries; settleAfter++) {
+    const h = createStorageHarness();
+    try {
+      await h.storage.insert(baseSchedule());
+      h.sqlite.exec("INSERT INTO sessions (id, title, source) VALUES ('task', 'task', 'scheduler')");
+      for (const [id, status, firedAt] of [['settling', 'interrupted', 1], ['latest', 'aborted', 2]] as const) {
+        await h.storage.insertRun({ id, scheduleId: 'sch-1', sessionId: 'task', status, firedAt, finishedAt: firedAt, readAt: firedAt });
+      }
+      let sent = 0;
+      const db = createDrizzleProxy({
+        async send<R>(_op: string, args: unknown): Promise<R> {
+          const { sql: text, params } = args as { sql: string; params: unknown[] };
+          const rows = h.sqlite.prepare(text).raw().all(...params);
+          if (++sent === settleAfter) h.sqlite.exec("UPDATE schedule_runs SET status = 'success' WHERE id = 'settling'");
+          return rows as R;
+        },
+      }) as SchedulerDrizzleDb;
+      const storage = new DrizzleScheduleStorage(() => db);
+      const during = (await storage.listSidebarIndexRuns(options)).map(({ runId, status }) => `${runId}:${status}`);
+      queries = sent;
+      expect(during, `settled after query ${settleAfter}`).not.toContain('settling:success');
+      expect((await storage.listSidebarIndexRuns(options)).map((run) => run.runId)).toEqual(['latest']);
+    } finally {
+      h.close();
+    }
+  }
+});
+
+it('keeps the failure behind an interruption visible, in task order, without reading internal rows', async () => {
+  const queries: { query: string; params: unknown[] }[] = [];
+  const h = createStorageHarness(queries);
+  try {
+    for (const id of ['a', 'b', 'c']) await h.storage.insert(baseSchedule({ id }));
+    await h.storage.insert(baseSchedule({ id: 'bot', source: 'bot' }));
+    for (const id of ['failed-only', 'interrupted', 'bot-interrupted']) {
+      h.sqlite.prepare("INSERT INTO sessions (id, title, source) VALUES (?, ?, 'scheduler')").run(id, id);
+    }
+    const add = (id: string, scheduleId: string, sessionId: string, status: 'failed' | 'interrupted' | 'aborted', firedAt: number) =>
+      h.storage.insertRun({ id, scheduleId, sessionId, status, firedAt, finishedAt: firedAt, readAt: firedAt });
+    await add('a-failed', 'a', 'failed-only', 'failed', 1);
+    await add('a-latest', 'a', 'failed-only', 'aborted', 9);
+    await add('b-failed', 'b', 'interrupted', 'failed', 1);
+    await add('b-interrupted', 'b', 'interrupted', 'interrupted', 2);
+    await add('b-latest', 'b', 'interrupted', 'aborted', 9);
+    await add('c-failed', 'c', 'bot-interrupted', 'failed', 1);
+    await add('c-bot', 'bot', 'bot-interrupted', 'interrupted', 2);
+    for (const options of [undefined, { compact: true }]) {
+      queries.length = 0;
+      const ids = (await h.storage.listSidebarIndexRuns(options)).map((run) => run.runId);
+      expect(ids).toEqual(['a-failed', 'b-interrupted', 'c-failed', 'b-failed', 'a-latest', 'b-latest']);
+      for (const { query, params } of queries.filter(({ query }) => query.includes('"schedule_runs"."error_msg"'))) {
+        const rows = h.sqlite.prepare(query).raw().all(...params) as unknown[][];
+        expect(rows.some((row) => row.includes('c-bot'))).toBe(false);
+      }
+      for (const { query, params } of queries.filter(({ query }) => query.includes('AS failure'))) {
+        const plan = h.sqlite.prepare(`EXPLAIN QUERY PLAN ${query}`).all(...params) as { detail: string }[];
+        expect(plan.map(({ detail }) => detail).filter((detail) => /^SCAN (schedule_runs|newest)/.test(detail))).toEqual([]);
+      }
+    }
+  } finally {
+    h.close();
   }
 });
 

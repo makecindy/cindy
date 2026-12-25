@@ -344,6 +344,16 @@ describe('sanitizeGhostCardHtml · 交互卡按钮(v2,data-ghost-action)', () =>
     expect(out).not.toContain('class=');
   });
 
+  it('data-ghost-restore-workspace 只在有合法动作的 button 上保留,值一律清空', () => {
+    expect(ok('<button data-ghost-action="play" data-ghost-restore-workspace="x">玩</button>'))
+      .toBe('<button data-ghost-action="play" data-ghost-restore-workspace="" type="button">玩</button>');
+    for (const html of [
+      '<div data-ghost-action="play" data-ghost-restore-workspace="">玩</div>',
+      '<button data-ghost-restore-workspace="">玩</button>',
+      '<button data-ghost-action="bad id" data-ghost-restore-workspace="">玩</button>',
+    ]) expect(ok(html), html).not.toContain('data-ghost-restore-workspace');
+  });
+
   it('普通 data-* 属性仍被剥(只放行 data-ghost-action)', () => {
     const out = ok('<div data-foo="bar" data-ghost-action="ok">x</div>');
     expect(out).toContain('data-ghost-action="ok"');
