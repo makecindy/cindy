@@ -335,7 +335,7 @@ test('Host plugin usage reporting rides the plugin domain invocation assembly on
   const runtime = read(host + 'plugins/runtime.ts');
   assert.match(runtime, /\n {4}desktopPause = pause;\n {4}options\.cindyVideos\?\.settlement\.stop\(\);\n {4}invocations\.invalidateReporting\(\);\n {4}taskOrigins\.reset\(false\);\n/);
   assert.match(runtime, /\n {4}reportRecordedUsage\(usage: HostPluginRecordedUsage\) \{\n {6}if \(current\(\) && !pausedReason\(\)\) invocations\.reportRecorded\(usage\);\n {4}\},\n/);
-  const callers = fs.readdirSync(new URL(`../../${host}`, import.meta.url), { recursive: true }).map(String)
+  const callers = fs.readdirSync(new URL(`../../${host}`, import.meta.url), { recursive: true }).map(file => posixPath(String(file)))
     .filter(file => /\.[cm]?[jt]s$/.test(file) && !file.includes('.test.') && !file.startsWith('test-support')
       && /\.reportRecordedUsage\?\.\(/.test(read(host + file)))
     .sort();

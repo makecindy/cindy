@@ -3216,13 +3216,14 @@ test('targets-request opens a project task on its route and permission, delivers
 function targetRepository(f: Awaited<ReturnType<typeof boundTargetQueue>>) {
   const root = path.join(f.profile, 'target-repositories');
   const origin = path.join(root, 'origin.git');
-  const repo = path.join(root, 'app');
+  const repo = normalizeWorkingDirForStorage(path.join(root, 'app'))!;
   mkdirSync(repo, { recursive: true });
   const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'user.name=Test',
     '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args],
   { cwd, encoding: 'utf8', stdio: 'pipe' }).trim();
   git(root, 'init', '-q', '--bare', '-b', 'main', origin);
   git(repo, 'init', '-q', '-b', 'main');
+  git(repo, 'config', 'core.autocrlf', 'false');
   writeFileSync(path.join(repo, 'app.txt'), 'main\n');
   git(repo, 'add', '.');
   git(repo, 'commit', '-q', '-m', 'main');
@@ -3276,7 +3277,7 @@ test('targets-request opens each project task in its own managed worktree from t
   assert.equal((await r.send('fresh', { useWorktree: false })).error?.code, 'REQUEST_KEY_CONFLICT');
   assert.equal(r.trees().length, 1);
 
-  const nested = path.join(r.repo, 'packages', 'web');
+  const nested = normalizeWorkingDirForStorage(path.join(r.repo, 'packages', 'web'))!;
   mkdirSync(nested, { recursive: true });
   f.db.prepare('INSERT INTO recent_workdirs (path, last_used_at) VALUES (?, ?)').run(nested, 7000);
   const inner = await r.send('nested', { target: { kind: 'project', id: nested } });
@@ -3306,7 +3307,7 @@ test('targets-request opens each project task in its own managed worktree from t
 test('targets-request reports a worktree it cannot create and never starts the task in the project folder', async t => {
   const f = await boundTargetQueue(t, { worktrees: lifecycle => lifecycle });
   const r = targetRepository(f);
-  const plain = path.join(f.profile, 'plain-project');
+  const plain = normalizeWorkingDirForStorage(path.join(f.profile, 'plain-project'))!;
   await fs.mkdir(plain);
   f.db.prepare('INSERT INTO recent_workdirs (path, last_used_at) VALUES (?, ?)').run(plain, 9000);
   const opened = f.db.prepare('SELECT count(*) AS n FROM sessions').get();
