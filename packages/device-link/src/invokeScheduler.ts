@@ -439,7 +439,12 @@ export class InvokeScheduler {
           }
         }
         if (hasSlowBg) {
-          index = state.jobs.findIndex((job) => job.priority === 'foreground' && !job.file);
+          const hasRunningLatestPage = [...state.running].some(job => job.latestPage);
+          if (!hasRunningLatestPage) {
+            index = state.jobs.findIndex((job) =>
+              job.priority === 'foreground' && !job.file && !job.latestPage,
+            );
+          }
         }
       }
       if (index < 0) break;

@@ -539,6 +539,44 @@ it.each(['mobile', 'renderer'] as const)('lets %s switch tasks past an old lates
   }
 });
 
+it.each(['mobile', 'renderer'] as const)('keeps the latest-page slot for a task switch after slow-background wake on %s', async source => {
+  vi.useFakeTimers();
+  const scheduler = new InvokeScheduler();
+  const gate = deferred();
+  const started: string[] = [];
+  const background = scheduler.run('host', 'background', 30_000,
+    () => { started.push('background'); return gate.promise; }, { channel: 'maker:slow-read', request: 'slow-read' });
+  const ordinary = Array.from({ length: 10 }, (_, index) => scheduler.run('host', 'foreground', 30_000,
+    () => { started.push(`ordinary-${index}`); return gate.promise; }));
+  const page = (name: string, task: string) => scheduler.run('host', 'foreground', 30_000,
+    () => { started.push(name); return gate.promise; },
+    { channel: 'local-db:messages:view', request: name, source, latestHistory: true }, undefined, task);
+  const oldLatest = page('latest-A', 'A');
+  const duplicate = page('duplicate-A', 'A');
+  let current: Promise<void> | undefined;
+  let send: Promise<void> | undefined;
+  let timersRemaining = 0;
+  try {
+    expect(started).toHaveLength(12);
+    await vi.advanceTimersByTimeAsync(1_001);
+    expect(started).not.toContain('duplicate-A');
+
+    current = page('latest-B', 'B');
+    send = scheduler.run('host', 'interactive', 30_000, () => {
+      started.push('send');
+      return gate.promise;
+    });
+    expect(started.slice(-2)).toEqual(['latest-B', 'send']);
+    expect(scheduler.snapshot('host')).toMatchObject({ active: 14, queued: 1 });
+  } finally {
+    gate.resolve();
+    await Promise.all([background, ...ordinary, oldLatest, duplicate, ...(current ? [current] : []), ...(send ? [send] : [])]);
+    timersRemaining = vi.getTimerCount();
+    vi.useRealTimers();
+  }
+  expect(timersRemaining).toBe(0);
+});
+
 it('rescues a waiting foreground detail only after the latest page gets first choice, keeping a send slot', async () => {
   vi.useFakeTimers();
   const scheduler = new InvokeScheduler();
