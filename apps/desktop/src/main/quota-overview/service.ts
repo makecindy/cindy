@@ -662,7 +662,7 @@ export class QuotaOverviewService {
         if (force) return refreshSubscriptionPool(providerId, true);
         const resetDue = resetReads?.providers.has(providerId) === true;
         if (background) return readSubscriptionPoolInBackground(providerId, resetDue);
-        return resetDue ? refreshSubscriptionPool(providerId, true) : readSubscriptionPool(providerId);
+        return resetDue ? refreshSubscriptionPool(providerId, 'reset') : readSubscriptionPool(providerId);
       },
       readKimi: (providerId, agent) => readKimiCodingAccountUsage({ providerId, agent, forceRefresh: forceProvider(providerId) }),
       readQianfanPersonal: (providerId) => readProviderAccountUsage({ providerId, forceRefresh: forceProvider(providerId) }),

@@ -296,6 +296,55 @@ describe('createClaudeSubscriptionUsageReader', () => {
     expect(deps.fetchSnapshot).toHaveBeenCalledTimes(2);
   });
 
+  it('登录失效后有新 Claude 活动立即恢复,不等退避到期', async () => {
+    const { deps, reader, state } = setup();
+    deps.fetchSnapshot.mockRejectedValueOnce(new Error('claude get_usage failed: Request failed with status code 401'));
+    await reader.read({ background: true });
+    await flush();
+    expect(deps.fetchSnapshot).toHaveBeenCalledTimes(1);
+
+    state.now += 1_000;
+    reader.markActivity();
+    await reader.read({ background: true });
+    await flush();
+    expect(deps.fetchSnapshot).toHaveBeenCalledTimes(2);
+  });
+
+  it('探测进行期间发生的 Claude 活动也能解除本次 401 暂停', async () => {
+    const { deps, reader, state } = setup();
+    let failInFlight: (err: Error) => void = () => {};
+    deps.fetchSnapshot.mockImplementationOnce(() => new Promise((_, reject) => { failInFlight = reject; }));
+    await reader.read({ background: true });
+    reader.markActivity();
+    failInFlight(new Error('claude get_usage failed: Request failed with status code 401'));
+    await flush();
+
+    state.now += 1_000;
+    await reader.read({ background: true });
+    await flush();
+    expect(deps.fetchSnapshot).toHaveBeenCalledTimes(2);
+  });
+
+  it('同账号重新登录期间旧探测报 401 不覆盖新登录状态并补拉一次', async () => {
+    const { deps, reader, state } = setup();
+    let failInFlight: (err: Error) => void = () => {};
+    deps.fetchSnapshot.mockImplementationOnce(() => new Promise((_, reject) => { failInFlight = reject; }));
+    await reader.read({ background: true });
+
+    const synced = reader.syncForCredentialChange();
+    await synced;
+    failInFlight(new Error('claude get_usage failed: Request failed with status code 401'));
+    await flush();
+    await flush();
+    expect(deps.fetchSnapshot).toHaveBeenCalledTimes(2);
+    expect(state.cached).toMatchObject({ accountFingerprint: 'acct-a' });
+
+    state.now += 1_001;
+    await reader.read({ background: true });
+    await flush();
+    expect(deps.fetchSnapshot).toHaveBeenCalledTimes(3);
+  });
+
   it.each(['manual', 'relogin'] as const)('登录失效暂停后可由 %s 立即恢复', async (recovery) => {
     const { deps, reader, state } = setup();
     deps.fetchSnapshot.mockRejectedValueOnce(new Error('claude get_usage failed: invalid_grant'));
@@ -359,6 +408,7 @@ describe('createClaudeSubscriptionUsageReader', () => {
     state.presence = 'asleep';
     await reader.read();
     await reader.read({ background: true });
+    await reader.read({ fresh: true });
     reader.triggerRefresh();
     await flush();
     expect(deps.fetchSnapshot).not.toHaveBeenCalled();

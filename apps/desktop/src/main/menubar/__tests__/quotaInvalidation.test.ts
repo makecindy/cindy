@@ -569,6 +569,36 @@ it('reads pooled quota as unattended work unless someone is looking at it', asyn
   } finally { release(); }
 });
 
+it('uses reset mode instead of manual force when an attended quota window resets', async () => {
+  const resetsAtSec = Math.floor((Date.now() + 60_000) / 1000);
+  mocks.pool = { providerId: 'anthropic', kind: 'anthropic', configured: true, strategy: 'rotate', accounts: [{
+    id: 'default', paused: false, limit: 4, weight: 1, directory: '/fixture/claude', running: 0,
+    identity: 'claude@example.com', status: 'ready', usage: { claude: {
+      fiveHour: { utilization: 80, resetsAt: resetsAtSec },
+      sevenDay: null,
+      updatedAt: Date.now(),
+      source: 'cli-usage',
+    } },
+  }] };
+  mocks.poolRead.mockImplementation(async () => mocks.pool);
+  mocks.poolRefresh.mockImplementation(async () => mocks.pool);
+  mocks.collect.mockImplementation((deps: MenubarCollectDeps) => collectActual({ ...deps,
+    readUsage: async () => null, readBalance: async () => null, activities: () => [],
+  }));
+  const release = overview.acquire();
+  try {
+    overview.setInteractive(true);
+    await vi.advanceTimersByTimeAsync(0);
+    mocks.poolRefresh.mockClear();
+
+    await vi.advanceTimersByTimeAsync(65_000);
+    expect(mocks.poolRefresh).toHaveBeenCalledWith('anthropic', 'reset');
+  } finally {
+    overview.setInteractive(false);
+    release();
+  }
+});
+
 it.each(['openai', 'legacy-target'])('refreshes the %s account pool through the native refresh button', async providerId => {
   mocks.pool = { providerId, kind: 'openai', configured: true, strategy: 'rotate', accounts: [{
     id: 'extra', paused: false, limit: 4, weight: 1, directory: '/fixture/extra', running: 0,

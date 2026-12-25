@@ -12934,6 +12934,119 @@ describe('pooled Claude shared quota throttling and live-window retention', () =
     }
   });
 
+  it('keeps attended quota resets from bypassing Claude 429 stop, 401 hold, and sleep pause', async () => {
+    let now = 1_900_000_000_000;
+    const listeners = new Map<string, Set<() => void>>();
+    const emit = (event: 'suspend' | 'resume' | 'lock-screen' | 'unlock-screen') => {
+      for (const listener of listeners.get(event) ?? []) listener();
+    };
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const stopSleepAware = installSleepAware({
+      platform: 'darwin',
+      subscribe: (event, listener) => {
+        const set = listeners.get(event) ?? new Set<() => void>();
+        set.add(listener);
+        listeners.set(event, set);
+        return () => { set.delete(listener); };
+      },
+      now: () => now,
+      getSystemIdleTime: () => 0,
+      startSampling: () => () => {},
+      log: () => {},
+    });
+    try {
+      h.pools.anthropic = { strategy: 'expiring', accounts: [account('default')] };
+      h.read.mockResolvedValue({ authenticated: true, identity: 'shared@example.test', plan: 'max' });
+      h.usage.mockRejectedValueOnce(new Error('claude get_usage failed: Request failed with status code 429'));
+      await readSubscriptionPool('anthropic');
+      expect(h.usage).toHaveBeenCalledTimes(1);
+
+      now += 10 * 60_000;
+      await refreshSubscriptionPool('anthropic', 'reset');
+      expect(h.usage).toHaveBeenCalledTimes(1);
+
+      now += 2 * 60 * 60_000;
+      h.usage.mockRejectedValueOnce(new Error('claude get_usage failed: Request failed with status code 401'));
+      await refreshSubscriptionPool('anthropic', 'reset');
+      expect(h.usage).toHaveBeenCalledTimes(2);
+
+      now += 2 * 60 * 60_000;
+      await refreshSubscriptionPool('anthropic', 'reset');
+      expect(h.usage).toHaveBeenCalledTimes(2);
+
+      resetDefaultSubscriptionClaudeDiscovery(true);
+      h.usage.mockImplementation(async () => claudeQuota(now, 40));
+      emit('suspend');
+      await refreshSubscriptionPool('anthropic', 'reset');
+      await readSubscriptionPool('anthropic');
+      expect(h.usage).toHaveBeenCalledTimes(2);
+
+      emit('resume');
+      emit('unlock-screen');
+      now += 30_000;
+      await refreshSubscriptionPool('anthropic', 'reset');
+      expect(h.usage).toHaveBeenCalledTimes(3);
+    } finally {
+      stopSleepAware();
+      clock.mockRestore();
+    }
+  });
+
+  it('preserves background Claude policy when a due reset waits on an in-flight read', async () => {
+    const now = 1_900_000_000_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      h.pools.anthropic = { strategy: 'expiring', accounts: [account('default')] };
+      h.read.mockResolvedValue({ authenticated: true, identity: 'shared@example.test', plan: 'max' });
+      let rejectFirst!: (err: Error) => void;
+      h.usage.mockImplementationOnce(() => new Promise((_, reject) => { rejectFirst = reject; }));
+
+      const first = readSubscriptionPoolInBackground('anthropic');
+      await vi.waitFor(() => expect(h.usage).toHaveBeenCalledTimes(1));
+      const waitingReset = readSubscriptionPoolInBackground('anthropic', true);
+
+      rejectFirst(new Error('claude get_usage failed: Request failed with status code 401'));
+      await Promise.all([first, waitingReset]);
+      expect(h.usage).toHaveBeenCalledTimes(1);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('recovers a pooled Claude 401 immediately after overlapping or later Claude activity', async () => {
+    let now = 1_900_000_000_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      h.pools.anthropic = { strategy: 'expiring', accounts: [account('default')] };
+      h.read.mockResolvedValue({ authenticated: true, identity: 'shared@example.test', plan: 'max' });
+      h.usage.mockResolvedValueOnce(claudeQuota(now, 15));
+      const lease = await acquireSubscriptionAccount('anthropic', 'claude-sonnet-5', []);
+      expect(lease).not.toBeNull();
+      expect(h.usage).toHaveBeenCalledTimes(1);
+
+      now += 60 * 60_000;
+      let rejectInFlight!: (err: Error) => void;
+      h.usage.mockImplementationOnce(() => new Promise((_, reject) => { rejectInFlight = reject; }));
+      const pending = readSubscriptionPoolInBackground('anthropic');
+      await vi.waitFor(() => expect(h.usage).toHaveBeenCalledTimes(2));
+
+      observeSubscriptionAccountUsage(lease!.account, {
+        status: 'allowed', rateLimitType: 'five_hour', utilization: 0.25,
+      });
+      rejectInFlight(new Error('claude get_usage failed: Request failed with status code 401'));
+      await pending;
+
+      now += 60_000;
+      h.usage.mockResolvedValueOnce(claudeQuota(now, 30));
+      const recovered = await readSubscriptionPoolInBackground('anthropic');
+      expect(h.usage).toHaveBeenCalledTimes(3);
+      expect(recovered.accounts[0].usage?.claude?.fiveHour?.utilization).toBe(30);
+      lease!.running(false);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it.each([false, true])('retries an empty Claude quota after backoff (expired prior window: %s)', async hasExpiredWindow => {
     let now = 1_900_000_000_000;
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);

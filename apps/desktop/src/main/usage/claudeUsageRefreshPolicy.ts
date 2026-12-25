@@ -48,6 +48,16 @@ export function isClaudeUsageAuthHeld(authFailedSeq: number | undefined, activit
   return authFailedSeq !== undefined && activitySeq <= authFailedSeq;
 }
 
+export function effectiveClaudeUsageBackoffUntil(input: {
+  authFailedSeq: number | undefined;
+  activitySeq: number;
+  backoffUntil: number;
+}): number {
+  return input.authFailedSeq !== undefined && input.activitySeq > input.authFailedSeq
+    ? 0
+    : input.backoffUntil;
+}
+
 export function isClaudeUsageHeldByPresence(input: {
   presence: SystemPresence;
   background: boolean;

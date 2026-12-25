@@ -10,6 +10,7 @@ import {
 } from './adaptiveQuotaRefresh.js';
 import {
   classifyClaudeUsageFailure,
+  effectiveClaudeUsageBackoffUntil,
   isClaudeUsageAuthHeld,
   isClaudeUsageHeldByPresence,
   jitterClaudeUsageTiming,
@@ -87,6 +88,8 @@ export function createClaudeSubscriptionUsageReader(
 
   let inFlight: Promise<void> | null = null;
   let inFlightAccount: string | null = null;
+  let inFlightEpoch = 0;
+  let credentialEpoch = 0;
   let stateAccount: string | null = null;
   let lastRefreshAt = 0;
   let lastAttemptAt = 0;
@@ -99,6 +102,7 @@ export function createClaudeSubscriptionUsageReader(
   let jitteredTiming = timing;
 
   function resetState(account: string | null): void {
+    credentialEpoch += 1;
     stateAccount = account;
     lastRefreshAt = 0;
     lastAttemptAt = 0;
@@ -122,7 +126,7 @@ export function createClaudeSubscriptionUsageReader(
     if (opts.manual) return shouldAllowManualQuotaRefresh({ now, lastAttemptAt, cooldownMs: manualCooldownMs });
     if (isClaudeUsageAuthHeld(authFailedSeq, activitySeq)) return false;
     const hasActivity = activitySeq > refreshedActivitySeq;
-    if (!opts.treatAsActive && isClaudeUsageHeldByPresence({
+    if (isClaudeUsageHeldByPresence({
       presence: deps.presence?.() ?? 'active',
       background: opts.background === true,
       hasActivity,
@@ -132,7 +136,7 @@ export function createClaudeSubscriptionUsageReader(
       lastRefreshAt,
       hasActivitySinceRefresh: hasActivity,
       resetsAtMs,
-      backoffUntil,
+      backoffUntil: effectiveClaudeUsageBackoffUntil({ authFailedSeq, activitySeq, backoffUntil }),
       timing: jitteredTiming,
       treatAsActive: opts.treatAsActive,
     });
@@ -169,8 +173,11 @@ export function createClaudeSubscriptionUsageReader(
     opts: { treatAsActive?: boolean; manual?: boolean; background?: boolean; resetsAtMs?: number[] } = {},
   ): Promise<void> {
     if (inFlight) {
-      if (inFlightAccount !== account) {
-        return inFlight.then(() => {
+      if (inFlightAccount !== account || inFlightEpoch !== credentialEpoch) {
+        const waitFor = inFlight;
+        const queuedEpoch = credentialEpoch;
+        return waitFor.then(() => {
+          if (queuedEpoch !== credentialEpoch) return;
           const current = readAccountSafe();
           if (current !== null) return refreshFor(current, opts);
         });
@@ -186,18 +193,20 @@ export function createClaudeSubscriptionUsageReader(
     }
 
     const attemptSeq = activitySeq;
+    const attemptEpoch = credentialEpoch;
     const prevLastRefreshAt = lastRefreshAt;
     lastRefreshAt = now;
     lastAttemptAt = now;
     jitteredTiming = jitterClaudeUsageTiming(timing, random());
     inFlightAccount = account;
+    inFlightEpoch = attemptEpoch;
     inFlight = (async () => {
       try {
         const result = await deps.fetchSnapshot();
+        if (attemptEpoch !== credentialEpoch || readAccountSafe() !== account) return;
         backoffMs = 0;
         backoffUntil = 0;
         authFailedSeq = undefined;
-        if (readAccountSafe() !== account) return;
         refreshedActivitySeq = Math.max(refreshedActivitySeq, attemptSeq);
         if (result === 'empty') {
           lastKnownResetsAtMs = [];
@@ -210,16 +219,19 @@ export function createClaudeSubscriptionUsageReader(
           ...(account ? { accountFingerprint: account } : {}),
         });
       } catch (err) {
-        const kind = classifyClaudeUsageFailure(err);
-        const next = nextClaudeUsageBackoff({ kind, backoffMs, timing, sample: random() });
-        backoffMs = next.backoffMs;
-        backoffUntil = deps.now() + next.delayMs;
-        authFailedSeq = kind === 'auth' ? activitySeq : undefined;
-        if (backoffMs > 0) lastRefreshAt = prevLastRefreshAt;
+        if (attemptEpoch === credentialEpoch && readAccountSafe() === account) {
+          const kind = classifyClaudeUsageFailure(err);
+          const next = nextClaudeUsageBackoff({ kind, backoffMs, timing, sample: random() });
+          backoffMs = next.backoffMs;
+          backoffUntil = deps.now() + next.delayMs;
+          authFailedSeq = kind === 'auth' ? attemptSeq : undefined;
+          if (backoffMs > 0) lastRefreshAt = prevLastRefreshAt;
+        }
         deps.onRefreshError(err);
       } finally {
         inFlight = null;
         inFlightAccount = null;
+        inFlightEpoch = 0;
       }
     })();
     return inFlight;
@@ -263,6 +275,12 @@ export function createClaudeSubscriptionUsageReader(
     },
 
     async syncForCredentialChange(): Promise<void> {
+      const shouldClearRefresh = authFailedSeq !== undefined || backoffUntil > 0 || inFlight !== null;
+      credentialEpoch += 1;
+      const syncEpoch = credentialEpoch;
+      authFailedSeq = undefined;
+      backoffMs = 0;
+      backoffUntil = 0;
       const account = readAccountSafe();
       if (account === null) {
         resetState(null);
@@ -270,13 +288,10 @@ export function createClaudeSubscriptionUsageReader(
         return;
       }
       const cached = await deps.readCachedSnapshot();
-      if (readAccountSafe() !== account) return;
+      if (syncEpoch !== credentialEpoch || readAccountSafe() !== account) return;
       if (belongsToOtherAccount(cached, account)) await clearSnapshotSafe();
-      if (authFailedSeq !== undefined) {
-        authFailedSeq = undefined;
-        backoffMs = 0;
-        backoffUntil = 0;
-      }
+      if (syncEpoch !== credentialEpoch || readAccountSafe() !== account) return;
+      if (shouldClearRefresh) lastRefreshAt = 0;
       void refreshFor(account);
     },
   };
