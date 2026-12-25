@@ -6760,8 +6760,8 @@ describe('maker SEND transaction', () => {
     }
   });
 
-  it('keeps a live ACP Lead that already mounted Orca tools across Worker report auto-bridge', async () => {
-    const id = 'acp-mounted-lead';
+  it.each(['ordinary send', 'Worker report'] as const)('keeps a live ACP session with cindy_orca mounted and injects the Lead briefing before %s', async entry => {
+    const id = entry === 'ordinary send' ? 'acp-mounted-lead-send' : 'acp-mounted-lead-report';
     const workDir = path.join(os.tmpdir(), 'acp-mounted-lead-fixture');
     const nativeId = 'native-history-id';
     const history: unknown[] = [];
@@ -6843,31 +6843,35 @@ describe('maker SEND transaction', () => {
       });
       const tx = createMakerSendTransaction(deps);
       const report = { source: 'worker' as const, rawContent: 'finished', workerId: 'worker-1', reportClientId: 'report-1', autoBridge: true as const };
-      const createDbMessage = vi.fn(async () => {});
-      const buildCreateOptsForQueuedSession = async () => ({
-        agentKind: 'claude-code' as const, workingDir: workDir, model: opts.model, orcaRole: 'lead' as const,
-      });
-      const dispatcher = createOrcaInterAgentDispatcher({
-        createId: () => 'generated-id',
-        getSessionMeta: async () => opts,
-        getSessionRowSnapshot: async () => ({ title: null, status: 'active', userSendAt: null }),
-        getLiveSession: () => live,
-        shouldQueueNewTurn: () => false, hasSendToSessionLock: () => false,
-        buildCreateOptsForQueuedSession,
-        hydrateOrcaSessionIfNeeded: async sessionId => {
-          await tx.hydrateActiveOrcaSession(sessionId, await buildCreateOptsForQueuedSession());
-        },
-        enqueueQueuedMessage: () => { throw new Error('unexpected queue'); },
-        reserveNextQueuedMessage: async () => false,
-        sendToSessionInternal: async () => { throw new Error('unexpected cold send'); },
-        createDbMessage, planOrcaRosterNote: async () => null,
-        beginDirectTurnChangeSet: async () => {}, abortDirectTurnChangeSet: () => {},
-        resolveWorkerSenderLabel: async (_workerId, fallback) => fallback,
-        isSessionRunningError: () => false,
-      });
-      await expect(dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
-        ...report, targetSessionId: id, senderLabel: 'Worker', meta: { source: 'orca', context: 'report' },
-      })).resolves.toMatchObject({ ok: true, mode: 'dispatched', agentKind: 'acp' });
+      if (entry === 'ordinary send') {
+        await expect(tx.sendToAgentAccepted(id, 'continue', opts)).resolves.toMatchObject({ accepted: true });
+      } else {
+        const createDbMessage = vi.fn(async () => {});
+        const buildCreateOptsForQueuedSession = async () => ({
+          agentKind: 'claude-code' as const, workingDir: workDir, model: opts.model, orcaRole: 'lead' as const,
+        });
+        const dispatcher = createOrcaInterAgentDispatcher({
+          createId: () => 'generated-id',
+          getSessionMeta: async () => opts,
+          getSessionRowSnapshot: async () => ({ title: null, status: 'active', userSendAt: null }),
+          getLiveSession: () => live,
+          shouldQueueNewTurn: () => false, hasSendToSessionLock: () => false,
+          buildCreateOptsForQueuedSession,
+          hydrateOrcaSessionIfNeeded: async sessionId => {
+            await tx.hydrateActiveOrcaSession(sessionId, await buildCreateOptsForQueuedSession());
+          },
+          enqueueQueuedMessage: () => { throw new Error('unexpected queue'); },
+          reserveNextQueuedMessage: async () => false,
+          sendToSessionInternal: async () => { throw new Error('unexpected cold send'); },
+          createDbMessage, planOrcaRosterNote: async () => null,
+          beginDirectTurnChangeSet: async () => {}, abortDirectTurnChangeSet: () => {},
+          resolveWorkerSenderLabel: async (_workerId, fallback) => fallback,
+          isSessionRunningError: () => false,
+        });
+        await expect(dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+          ...report, targetSessionId: id, senderLabel: 'Worker', meta: { source: 'orca', context: 'report' },
+        })).resolves.toMatchObject({ ok: true, mode: 'dispatched', agentKind: 'acp' });
+      }
       expect(warn).not.toHaveBeenCalled();
       expect(clearHydrated).not.toHaveBeenCalled();
       expect(closed).toBe(0);
@@ -6880,8 +6884,9 @@ describe('maker SEND transaction', () => {
       expect(history[0]).toEqual([{ type: 'text', text: 'original native transcript' }]);
       expect(history[1]).toEqual([
         { type: 'text', text: briefing },
-        { type: 'text', text: formatOrcaAgentText({ ...report, reportId: report.reportClientId }) },
+        { type: 'text', text: entry === 'Worker report' ? formatOrcaAgentText({ ...report, reportId: report.reportClientId }) : 'continue' },
       ]);
+      expect(isOrcaMcpHydrated(id)).toBe(true);
       await live!.send(ordinaryUserMessage('next'));
       expect(history[2]).toEqual([{ type: 'text', text: 'next' }]);
     } finally {
