@@ -987,7 +987,14 @@ function compactWorkingCopy(
       before: beforeDiagnostics,
       after: afterDiagnostics,
     });
-    return targetCounts;
+    return {
+      ...targetCounts,
+      messageCount:
+        targetCounts.messageCount
+        + clearedChatCacheRows
+        + compactedToolResultRows
+        + prunedSubagentTranscriptRows,
+    };
   } catch (error) {
     if (error instanceof DbSlimmingMaintenanceError) throw error;
     throw new DbSlimmingMaintenanceError('cleanup-failed', 'database cleanup failed', true, {
