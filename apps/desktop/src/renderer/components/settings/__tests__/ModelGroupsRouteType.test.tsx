@@ -122,7 +122,7 @@ vi.mock('@/features/model-groups/modelGroupsClient', async () => {
 });
 
 import { refreshModelGroups, saveModelGroups } from '@/features/model-groups/modelGroupsClient';
-import { ReservePercentRow } from '../ModelGroupRowControls';
+import { ReservePercentRow, RouteNoteRow } from '../ModelGroupRowControls';
 import { ModelGroupsSection } from '../ModelGroupsSection';
 
 beforeEach(() => {
@@ -1157,5 +1157,77 @@ describe('ModelGroupsSection route type selector', () => {
 
     const slider = within(autoDetail).getByRole('slider', { name: 'modelGroups.settings.reservePercent.sliderAria' });
     expect(slider.getAttribute('aria-valuenow')).toBe('21');
+  });
+});
+
+describe('Model route note save failures', () => {
+  function renderNote(value: string) {
+    const resolvers: Array<(saved: boolean) => void> = [];
+    const onCommit = vi.fn((_next: string | undefined) => new Promise<boolean>((resolve) => {
+      resolvers.push(resolve);
+    }));
+    const row = (current: string) => (
+      <RouteNoteRow value={current} label="note" hint="hint" placeholder="placeholder" onCommit={onCommit} />
+    );
+    const view = render(row(value));
+    return {
+      onCommit,
+      input: screen.getByRole('textbox', { name: 'note' }) as HTMLTextAreaElement,
+      settle: (index: number, saved: boolean) => act(async () => { resolvers[index]!(saved); }),
+      setValue: (next: string) => view.rerender(row(next)),
+    };
+  }
+
+  it('keeps the typed note after a rejected save and stores it when the unchanged text is submitted again', async () => {
+    h.useRealSaveQueue = true;
+    h.config = { routes: [{ id: 'r-1', name: 'Route', strategy: 'order', note: 'old note', candidates: [] }] };
+    await refreshModelGroups();
+    const set = vi.mocked(window.electronAPI.modelGroups.set);
+    set.mockRejectedValueOnce(new Error('write failed'));
+    render(<ModelGroupsSection />);
+    openUserRoute('r-1');
+    const detail = within(await screen.findByTestId('model-group-route-detail'));
+    const input = detail.getByRole('textbox', { name: 'modelGroups.settings.note' }) as HTMLTextAreaElement;
+
+    fireEvent.change(input, { target: { value: 'new note' } });
+    await act(async () => { fireEvent.blur(input); });
+    await waitFor(() => expect(h.toastError).toHaveBeenCalledWith('modelGroups.settings.saveFailed'));
+    expect(input.value).toBe('new note');
+    expect(h.config.routes[0]?.note).toBe('old note');
+
+    await act(async () => { fireEvent.blur(input); });
+    await waitFor(() => expect(h.config.routes[0]?.note).toBe('new note'));
+    expect(set).toHaveBeenCalledTimes(2);
+    expect(input.value).toBe('new note');
+    expect(h.toastError).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps edits made while a save is pending when that save fails', async () => {
+    const { input, onCommit, settle } = renderNote('old note');
+    fireEvent.change(input, { target: { value: 'first draft' } });
+    fireEvent.blur(input);
+    fireEvent.change(input, { target: { value: 'second draft' } });
+    await settle(0, false);
+    expect(input.value).toBe('second draft');
+
+    fireEvent.blur(input);
+    expect(onCommit).toHaveBeenCalledTimes(2);
+    expect(onCommit).toHaveBeenLastCalledWith('second draft');
+  });
+
+  it('keeps a failed draft until the stored note changes and then follows the stored note', async () => {
+    const { input, onCommit, settle, setValue } = renderNote('old note');
+    fireEvent.change(input, { target: { value: 'failed draft' } });
+    fireEvent.blur(input);
+    fireEvent.blur(input);
+    expect(onCommit).toHaveBeenCalledTimes(1);
+    await settle(0, false);
+    setValue('old note');
+    expect(input.value).toBe('failed draft');
+
+    setValue('external note');
+    expect(input.value).toBe('external note');
+    fireEvent.blur(input);
+    expect(onCommit).toHaveBeenCalledTimes(1);
   });
 });
