@@ -2346,6 +2346,204 @@ describe('多实例共库的 RT 轮换竞态(invalid_grant 防误删)', () => {
     expect(onAccountStatusChanged).not.toHaveBeenCalled();
   });
 
+  function clientChangeSetup(options: {
+    decl?: GhostOauthDecl;
+    seed?: Record<string, string | null>;
+    onSleep?: (ctx: { mgr: GhostOauthAccountManager; vault: ReturnType<typeof memoryVault> }) => void | Promise<void>;
+    onRefreshTokenRead?: (vault: ReturnType<typeof memoryVault>) => void;
+    accepted?: string;
+  }) {
+    const vault = seededVault('rt-old');
+    for (const [key, value] of Object.entries(options.seed ?? {})) {
+      if (value === null) vault.remove(GHOST, key);
+      else vault.store(GHOST, key, value);
+    }
+    const readFailures = new Set<string>();
+    const sent: string[] = [];
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const onAccountStatusChanged = vi.fn();
+    let refreshTokenRead = false;
+    const mgr: GhostOauthAccountManager = new GhostOauthAccountManager({
+      vault: {
+        ...vault,
+        read: (ghostId, key) => {
+          if (readFailures.has(key)) return null;
+          const value = vault.read(ghostId, key);
+          if (key === `${KEY}-rt-acc-1` && !refreshTokenRead) {
+            refreshTokenRead = true;
+            options.onRefreshTokenRead?.(vault);
+          }
+          return value;
+        },
+        readStrict: (ghostId, key) => {
+          if (readFailures.has(key)) throw new Error(`cannot decrypt ${key} csec-sensitive`);
+          return vault.read(ghostId, key);
+        },
+      },
+      fetchImpl: (async (input, init) => {
+        if (String(input).includes('/userinfo')) return jsonResponse({ email: 'a@b.com' });
+        const form = new URLSearchParams(String(init?.body ?? ''));
+        if (form.get('grant_type') === 'authorization_code') {
+          return jsonResponse({ access_token: 'at-reconnect', refresh_token: 'rt-new', expires_in: 3600 });
+        }
+        const attempt = [form.get('client_id'), form.get('client_secret') ?? '-', form.get('refresh_token')].join(':');
+        sent.push(attempt);
+        return attempt === options.accepted
+          ? jsonResponse({ access_token: 'at-next', expires_in: 3600 })
+          : jsonResponse({ error: 'invalid_grant' }, 400);
+      }) as typeof fetch,
+      openExternal: autoBrowser(),
+      sleep: async () => options.onSleep?.({ mgr, vault }),
+      logger,
+      onAccountStatusChanged,
+    });
+    const next = () => {
+      mgr.invalidateAccessToken(GHOST, KEY, 'acc-1');
+      return mgr.getFreshAccessToken(GHOST, KEY, options.decl ?? DECL);
+    };
+    return { mgr, vault, sent, readFailures, logger, onAccountStatusChanged, next, decl: options.decl ?? DECL };
+  }
+
+  it('复读等待期间更换客户端并重连同一身份 → 旧配置不带新 RT 重试,下次用新配置续期', async () => {
+    const { mgr, vault, sent, onAccountStatusChanged, next } = clientChangeSetup({
+      onSleep: async ({ mgr: manager }) => {
+        expect(manager.setClientConfig(GHOST, KEY, 'cid-new', 'csec-new')).toBe(true);
+        await expect(manager.connectAccount(GHOST, KEY, DECL)).resolves.toMatchObject({
+          ok: true,
+          account: { id: 'acc-1' },
+        });
+      },
+      accepted: 'cid-new:csec-new:rt-new',
+    });
+    await expect(mgr.getFreshAccessToken(GHOST, KEY, DECL)).resolves.toEqual({
+      ok: false,
+      error: 'REFRESH_FAILED',
+    });
+    expect(sent).toEqual(['cid:csec:rt-old']);
+    expect(vault.read(GHOST, `${KEY}-rt-acc-1`)).toBe('rt-new');
+    expect(mgr.listAccounts(GHOST, KEY)[0]?.status).toBe('connected');
+    expect(onAccountStatusChanged).not.toHaveBeenCalled();
+    await expect(next()).resolves.toMatchObject({ ok: true, accessToken: 'at-next' });
+    expect(sent).toEqual(['cid:csec:rt-old', 'cid-new:csec-new:rt-new']);
+  });
+
+  it.each([
+    ['只换 client secret', DECL, (mgr: GhostOauthAccountManager) => {
+      mgr.setClientConfig(GHOST, KEY, 'cid', 'csec-new');
+    }],
+    ['清除自填后回落内置客户端', { ...DECL, clientId: 'builtin-cid' }, (mgr: GhostOauthAccountManager) => {
+      mgr.clearClientConfig(GHOST, KEY);
+    }],
+    ['清除自填且没有内置客户端', DECL, (mgr: GhostOauthAccountManager) => {
+      mgr.clearClientConfig(GHOST, KEY);
+    }],
+  ] as const)('复读等待期间%s → 不带新 RT 重试,不改账号', async (_name, decl, change) => {
+    const { mgr, vault, sent, onAccountStatusChanged } = clientChangeSetup({
+      decl,
+      onSleep: ({ mgr: manager, vault: shared }) => {
+        change(manager);
+        shared.store(GHOST, `${KEY}-rt-acc-1`, 'rt-new');
+      },
+    });
+    await expect(mgr.getFreshAccessToken(GHOST, KEY, decl)).resolves.toEqual({
+      ok: false,
+      error: 'REFRESH_FAILED',
+    });
+    expect(sent).toEqual(['cid:csec:rt-old']);
+    expect(vault.read(GHOST, `${KEY}-rt-acc-1`)).toBe('rt-new');
+    expect(mgr.listAccounts(GHOST, KEY)[0]?.status).toBe('connected');
+    expect(onAccountStatusChanged).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['换客户端并写入新 RT', (vault: ReturnType<typeof memoryVault>) => {
+      vault.store(GHOST, `${KEY}-client-id`, 'cid-new');
+      vault.store(GHOST, `${KEY}-client-secret`, 'csec-new');
+      vault.store(GHOST, `${KEY}-rt-acc-1`, 'rt-new');
+    }, 'rt-new'],
+    ['清除自填客户端', (vault: ReturnType<typeof memoryVault>) => {
+      vault.remove(GHOST, `${KEY}-client-secret`);
+      vault.remove(GHOST, `${KEY}-client-id`);
+    }, 'rt-old'],
+  ] as const)('首轮读取 RT 时另一实例%s → 不发请求,不改账号', async (_name, change, remaining) => {
+    const decl = { ...DECL, clientId: 'builtin-cid' };
+    const { mgr, vault, sent, onAccountStatusChanged } = clientChangeSetup({
+      decl,
+      onRefreshTokenRead: change,
+    });
+    await expect(mgr.getFreshAccessToken(GHOST, KEY, decl)).resolves.toEqual({
+      ok: false,
+      error: 'REFRESH_FAILED',
+    });
+    expect(sent).toEqual([]);
+    expect(vault.read(GHOST, `${KEY}-rt-acc-1`)).toBe(remaining);
+    expect(mgr.listAccounts(GHOST, KEY)[0]?.status).toBe('connected');
+    expect(onAccountStatusChanged).not.toHaveBeenCalled();
+  });
+
+  it.each([`${KEY}-client-id`, `${KEY}-client-secret`])(
+    '首轮读取 %s 失败 → 不当成内置客户端发请求,恢复读取后可续期',
+    async (failingKey) => {
+      const decl = { ...DECL, clientId: 'cid' };
+      const { mgr, vault, sent, readFailures, logger, onAccountStatusChanged, next } = clientChangeSetup({
+        decl,
+        accepted: 'cid:csec:rt-old',
+      });
+      readFailures.add(failingKey);
+      await expect(mgr.getFreshAccessToken(GHOST, KEY, decl)).resolves.toEqual({
+        ok: false,
+        error: 'REFRESH_FAILED',
+      });
+      expect(sent).toEqual([]);
+      expect(vault.read(GHOST, `${KEY}-rt-acc-1`)).toBe('rt-old');
+      expect(onAccountStatusChanged).not.toHaveBeenCalled();
+      expect(logger.warn).toHaveBeenCalledTimes(1);
+      expect(JSON.stringify(logger.warn.mock.calls)).not.toMatch(/csec|rt-old|a@b\.com/);
+      readFailures.clear();
+      await expect(next()).resolves.toMatchObject({ ok: true, accessToken: 'at-next' });
+    },
+  );
+
+  it('换客户端并重连后读取新客户端配置失败 → 不当成内置客户端带新 RT 重试', async () => {
+    const decl = { ...DECL, clientId: 'builtin-cid' };
+    const setup = clientChangeSetup({
+      decl,
+      seed: { [`${KEY}-client-id`]: null, [`${KEY}-client-secret`]: null },
+      onSleep: ({ mgr: manager, vault: shared }) => {
+        manager.setClientConfig(GHOST, KEY, 'cid-new', 'csec-new');
+        shared.store(GHOST, `${KEY}-rt-acc-1`, 'rt-new');
+        setup.readFailures.add(`${KEY}-client-id`);
+      },
+      accepted: 'cid-new:csec-new:rt-new',
+    });
+    await expect(setup.mgr.getFreshAccessToken(GHOST, KEY, decl)).resolves.toEqual({
+      ok: false,
+      error: 'REFRESH_FAILED',
+    });
+    expect(setup.sent).toEqual(['builtin-cid:-:rt-old']);
+    expect(setup.vault.read(GHOST, `${KEY}-rt-acc-1`)).toBe('rt-new');
+    expect(setup.mgr.listAccounts(GHOST, KEY)[0]?.status).toBe('connected');
+    setup.readFailures.clear();
+    await expect(setup.next()).resolves.toMatchObject({ ok: true, accessToken: 'at-next' });
+  });
+
+  it('客户端配置与 RT 同时缺失 → NO_CLIENT_CONFIG,不改账号', async () => {
+    const { mgr, sent, onAccountStatusChanged } = clientChangeSetup({
+      seed: {
+        [`${KEY}-client-id`]: null,
+        [`${KEY}-client-secret`]: null,
+        [`${KEY}-rt-acc-1`]: null,
+      },
+    });
+    await expect(mgr.getFreshAccessToken(GHOST, KEY, DECL)).resolves.toEqual({
+      ok: false,
+      error: 'NO_CLIENT_CONFIG',
+    });
+    expect(sent).toEqual([]);
+    expect(mgr.listAccounts(GHOST, KEY)[0]?.status).toBe('connected');
+    expect(onAccountStatusChanged).not.toHaveBeenCalled();
+  });
+
   it('broker 模式同一套竞态语义:invalid_grant 后发现轮换 → 用新 RT 重试', async () => {
     const vault = memoryVault({
       [`${KEY}-accounts`]: JSON.stringify({
