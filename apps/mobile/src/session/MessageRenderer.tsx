@@ -148,9 +148,11 @@ import {
   Smartphone,
   Split,
   Sparkles,
+  SquareTerminal,
   Timer,
   Trash2,
   Undo2,
+  Workflow,
   X,
 } from 'lucide-react-native';
 import {
@@ -6764,9 +6766,10 @@ function AgentTaskStatusIcon({ status, size = iconSize.md }: { status: AgentTask
   );
 }
 
-function buildAgentTaskMeta(model: AgentTaskCardModel, modelLabel: string): string[] {
+function buildAgentTaskMeta(model: AgentTaskCardModel, sourceLabel: string, modelLabel?: string): string[] {
   const reported = subagentActivityLabelKey(model.reportedActivity);
-  const parts: string[] = [AGENT_TASK_PROVIDER_LABEL[model.provider], reported ? i18n.t(reported) : agentTaskStatusLabel(model.status), modelLabel];
+  const parts: string[] = [sourceLabel, reported ? i18n.t(reported) : agentTaskStatusLabel(model.status)];
+  if (modelLabel) parts.push(modelLabel);
   if (typeof model.totalTokens === 'number') parts.push(`${formatCompactTokens(model.totalTokens)} tokens`);
   if (typeof model.toolUses === 'number') parts.push(i18n.t('message.renderer.toolUseCount', { n: model.toolUses }));
   if (typeof model.durationMs === 'number') parts.push(formatLocalizedDuration(model.durationMs));
@@ -6830,10 +6833,18 @@ function AgentTaskCard({
   const modelName = !requestedTaskCount && !hasMultipleReceivers
     && typeof reportedModel === 'string' ? reportedModel.trim() : '';
   const modelLabel = modelName ? `${t('message.systemCard.modelLabel')}: ${modelName}` : t('message.usageCost.unknownModel');
-  const title = model.title
-    ? `${t('message.renderer.subagent')} · ${model.title}`
-    : t('message.renderer.subagentTaskTitle');
-  const subtitle = buildAgentTaskMeta(model, modelLabel).join(' · ');
+  const isCommand = item.update?.taskType === 'local_bash';
+  const isWorkflow = item.update?.taskType === 'local_workflow';
+  const isSubagent = !isCommand && !isWorkflow;
+  const sourceLabel = isCommand ? t('message.renderer.backgroundCommand')
+    : isWorkflow ? t('message.renderer.workflow') : AGENT_TASK_PROVIDER_LABEL[model.provider];
+  const title = !isSubagent
+    ? (isWorkflow ? item.update?.workflowName : undefined) ?? model.title ?? sourceLabel
+    : model.title
+      ? `${t('message.renderer.subagent')} · ${model.title}`
+      : t('message.renderer.subagentTaskTitle');
+  const subtitle = buildAgentTaskMeta(model, sourceLabel, isSubagent ? modelLabel : undefined).join(' · ');
+  const LeadingIcon = isCommand ? SquareTerminal : isWorkflow ? Workflow : Bot;
   const layout = useMemo(
     () => buildMessageHierarchyLayout({ screenWidth, summaryCount: 0 }),
     [screenWidth],
@@ -6879,11 +6890,11 @@ function AgentTaskCard({
       ) : undefined}
       chevronPosition="trailing"
       chevronSize={14}
-      leadingIcon={<Bot color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />}
+      leadingIcon={<LeadingIcon color={colors.textSecondary} size={iconSize.md} strokeWidth={iconStroke.regular} />}
       trailingMeta={subagentActivityLabelKey(model.reportedActivity) ? undefined : <AgentTaskStatusIcon status={model.status} />}
       layout={layout}
       variant="card"
-      footer={detailProvider && runAlias && actions.onOpenSubagent ? (
+      footer={isSubagent && detailProvider && runAlias && actions.onOpenSubagent ? (
         <MessageListActionButton
           accessibilityLabel={openLabel}
           onPress={() => actions.onOpenSubagent?.(detailProvider, runAlias)}
@@ -6895,7 +6906,7 @@ function AgentTaskCard({
       ) : null}
       testID="message.agentTaskToggle"
     >
-      <Text selectable style={styles.detailText} testID="message.agentTaskModel">{modelLabel}</Text>
+      {isSubagent ? <Text selectable style={styles.detailText} testID="message.agentTaskModel">{modelLabel}</Text> : null}
       {hasDetails ? (
         <View style={[styles.stackSmall, { gap: layout.stackSmallGap }]}>
           {requestedTaskCount ? (
