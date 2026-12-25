@@ -1578,6 +1578,7 @@ interface ElectronAPI {
         purpose?: 'debug';
       }) => void,
     ) => () => void;
+    onForgeOidcInstallConfirmDismissed: (callback: (payload: { requestId: string }) => void) => () => void;
     resolveForgeOidcInstallConfirm: (
       requestId: string,
       confirmed: boolean,
