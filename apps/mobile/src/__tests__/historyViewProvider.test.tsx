@@ -2601,6 +2601,32 @@ describe('pending catalog recovery', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('keeps refreshing the catalog through a ready fallback link while the session link recovers', async () => {
+    vi.useFakeTimers();
+    try {
+      await act(async () => { await setMobileAgentNetPreferences({ enabled: true }); });
+      const client = transport.clients.at(-1)!;
+      const peer = 'catalog-fallback';
+      client.needsLinkRecovery = id => id === peer;
+      client.isLinkReady = id => id === peer;
+      client.invoke.mockImplementation(async (_id, { channel }, _timeout, options) => {
+        options?.preSend?.();
+        return { ok: true, result: channel === 'maker:provider:list' ? { providers: [] } : null };
+      });
+      const channels = () => client.invoke.mock.calls.filter(([dst]) => dst === peer).map(([, payload]) => payload.channel);
+      await act(async () => {
+        client.frame({ v: 1, kind: 'push', src: peer, dst: 'mobile',
+          payload: { channel: 'maker:provider:changed', payload: {} } } as Parameters<typeof client.frame>[0]);
+        await vi.advanceTimersByTimeAsync(10_050);
+      });
+      expect(channels().filter(channel => channel === 'maker:provider:list')).toHaveLength(1);
+      expect(channels().filter(channel => channel === 'maker:get-capabilities')).toHaveLength(3);
+    } finally {
+      await act(async () => { await setMobileAgentNetPreferences({ enabled: false }); });
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['relay reconnect', 'peer timeout'] as const)('refreshes mounted model groups after %s without clearing them', async (recovery) => {
     vi.useFakeTimers();
     const deviceId = 'model-groups-' + recovery.replace(' ', '-');
