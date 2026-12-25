@@ -1323,6 +1323,34 @@ describe('reusing the schedule list while only runs change', () => {
     expect([...(await load()).keys()]).toEqual(['task-2']);
     expect(list).toHaveBeenCalledTimes(1);
   });
+
+  it('keeps the next run time when an archived run row also describes the schedule', async () => {
+    resetScheduleIndexThrottleForTesting();
+    const device = 'archived-row-overlay';
+    let runs: unknown[] = [];
+    const listSidebarIndexRuns = vi.fn(async () => ({ runs }));
+    const maker = {
+      schedule: {
+        list: async () => [{ id: 's1', name: 'Follow PR', status: 'active', nextFireAt: 5_000 }],
+        listSidebarIndexRuns,
+        get: async (id: string) => ({ id, name: 'Follow PR', status: 'active', nextFireAt: 5_000 }),
+      },
+    } as unknown as Pick<MobileMakerTransport, 'schedule'>;
+    await loadSessionScheduleIndex(maker, { definitionsDeviceId: device });
+    runs = [
+      {
+        runId: 'r-old', scheduleId: 's1', scheduleName: 'Follow PR', scheduleStatus: 'active',
+        sessionId: 'old-archive', status: 'success', firedAt: 100, readAt: 100,
+      },
+      {
+        runId: 'r-new', scheduleId: 's1', scheduleName: 'Follow PR', scheduleStatus: 'active',
+        sessionId: 'task-1', status: 'success', firedAt: 200, nextFireAt: 5_000,
+      },
+    ];
+    const index = await loadSessionScheduleIndex(maker, { definitionsDeviceId: device });
+    expect(index.get('task-1')?.nextFireAt).toBe(5_000);
+    expect(index.get('old-archive')?.nextFireAt).toBe(5_000);
+  });
 });
 
 it('throttles repeated link-recovery invalidations within the cooldown while preserving real reconnects and transient-failure recovery', async () => {

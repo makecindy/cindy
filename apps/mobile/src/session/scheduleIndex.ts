@@ -196,7 +196,7 @@ function overlayScheduleRowFacts(
   schedules: RemoteSchedule[],
   snapshot: LightweightScheduleSnapshot,
 ): RemoteSchedule[] {
-  const facts = new Map<string, Pick<RemoteSchedule, 'name' | 'status' | 'nextFireAt'>>();
+  const facts = new Map<string, Partial<Pick<RemoteSchedule, 'name' | 'status' | 'nextFireAt'>>>();
   for (const value of Array.isArray(snapshot?.runs) ? snapshot.runs : []) {
     if (!value || typeof value !== 'object') continue;
     const row = value as Record<string, unknown>;
@@ -204,7 +204,12 @@ function overlayScheduleRowFacts(
     const schedule = normalizeScheduleList([{
       id: row.scheduleId, name: row.scheduleName, status: row.scheduleStatus, nextFireAt: row.nextFireAt,
     }])[0];
-    if (schedule) facts.set(row.scheduleId, { name: schedule.name, status: schedule.status, nextFireAt: schedule.nextFireAt });
+    if (schedule) facts.set(row.scheduleId, {
+      name: schedule.name,
+      status: schedule.status,
+      ...(row.nextFireAt != null ? { nextFireAt: schedule.nextFireAt }
+        : schedule.status !== 'active' ? { nextFireAt: undefined } : {}),
+    });
   }
   return schedules.map(schedule => {
     const fact = facts.get(schedule.id);
