@@ -716,12 +716,22 @@ export function useAskUserDictation(
     const stopping = (async () => {
       try {
         const completion = completionRef.current;
+        const stopSettled = async (): Promise<boolean | null> => {
+          if (attemptRef.current !== attempt) return false;
+          const currentState = stateRef.current;
+          if (currentState === 'done') return completion ? await completion.promise : true;
+          if (currentState === 'error' || currentState === 'idle') return false;
+          return null;
+        };
         await stopEngine();
         await (completion ? Promise.race([startReadyRef.current, completion.promise]) : startReadyRef.current);
-        if (attemptRef.current !== attempt) return false;
+        const settledAfterStart = await stopSettled();
+        if (settledAfterStart !== null) return settledAfterStart;
         const settings = getVoiceInputSettings();
         if (settings.playInteractionSound) playVoiceInputEndCue();
         await stopEngine();
+        const settledAfterDrain = await stopSettled();
+        if (settledAfterDrain !== null) return settledAfterDrain;
         if (runIdRef.current) {
           const silentAudioMs = silentAudioMsRef.current;
           const shouldPromptLongSilence = !hasRecordingContentRef.current
