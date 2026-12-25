@@ -124,6 +124,7 @@ function isComposingKey(event: KeyboardEvent): boolean {
 export type BotGroupComposerAttachments = Pick<
   UseAttachmentsReturn,
   | 'attachments'
+  | 'pendingImages'
   | 'addFiles'
   | 'addClipboardImage'
   | 'rejections'
@@ -383,9 +384,15 @@ export function BotGroupComposer({
   const focusInputOnMenuCloseRef = useRef(false);
   const sendingRef = useRef(false);
   const stoppingRef = useRef(false);
-  const inputSnapshot = { text, topicTitle, files: attachmentState.attachments, division, quote: quoteView, selectionQuotes };
+  const pendingImages = attachmentState.pendingImages;
+  const pendingAttachmentCount = pendingImages?.length ?? 0;
+  const hasPendingAttachments = pendingAttachmentCount > 0;
+  const pendingAttachmentsRef = useRef(hasPendingAttachments);
+  pendingAttachmentsRef.current = hasPendingAttachments;
+  const inputSnapshot = { text, topicTitle, files: attachmentState.attachments, pendingImages, division, quote: quoteView, selectionQuotes };
   const inputVersion = useRef({ ...inputSnapshot, revision: 0 });
   if (inputVersion.current.topicTitle !== topicTitle || inputVersion.current.text !== text || inputVersion.current.files !== attachmentState.attachments
+    || inputVersion.current.pendingImages !== pendingImages
     || inputVersion.current.division !== division || inputVersion.current.quote !== quoteView
     || inputVersion.current.selectionQuotes !== selectionQuotes) {
     inputVersion.current = { ...inputSnapshot, revision: inputVersion.current.revision + 1 };
@@ -404,11 +411,12 @@ export function BotGroupComposer({
   const tooLong = outgoingText.length > BOT_GROUP_MESSAGE_MAX_CHARS;
   const hasMembers = thread || activeMembers.length > 0;
   const attachmentCount = attachmentState.attachments.length;
-  const previousAttachmentCount = useRef(attachmentCount);
+  const totalAttachmentCount = attachmentCount + pendingAttachmentCount;
+  const previousAttachmentCount = useRef(totalAttachmentCount);
   useEffect(() => {
-    if (topicMode && !thread && attachmentCount > previousAttachmentCount.current) setTopicComposerOpen(true);
-    previousAttachmentCount.current = attachmentCount;
-  }, [attachmentCount, thread, topicMode]);
+    if (topicMode && !thread && totalAttachmentCount > previousAttachmentCount.current) setTopicComposerOpen(true);
+    previousAttachmentCount.current = totalAttachmentCount;
+  }, [totalAttachmentCount, thread, topicMode]);
   const effectiveSlowmodeScope: BotGroupSlowmodeScope = slowmodeScope ?? (topicMode && !thread ? 'topic_post' : 'message');
   const slowmodeCooldown = useBotGroupSlowmodeCooldown({
     groupId,
@@ -418,8 +426,8 @@ export function BotGroupComposer({
   });
   const tooManyAttachments = attachmentCount > BOT_GROUP_ATTACHMENTS_MAX;
   const canSend =
-    !disabled && !voice.isBusy && !slowmodeCooldown.active && (outgoingText.length > 0 || attachmentCount > 0) && !tooLong && !tooManyAttachments && hasMembers;
-  const showStop = !voice.isBusy && !thread && canStop && running && outgoingText.length === 0 && attachmentCount === 0;
+    !disabled && !hasPendingAttachments && !voice.isBusy && !slowmodeCooldown.active && (outgoingText.length > 0 || attachmentCount > 0) && !tooLong && !tooManyAttachments && hasMembers;
+  const showStop = !voice.isBusy && !thread && canStop && running && outgoingText.length === 0 && attachmentCount === 0 && !hasPendingAttachments;
 
   useEffect(() => {
     if (quoteView && topicMode && !thread) openTopicComposer();
@@ -472,7 +480,7 @@ export function BotGroupComposer({
   useRefitBotGroupComposerInputOnResize(textareaRef);
 
   const sendThreadReply = async () => {
-    if (!canSend || sendingRef.current || getBotGroupThreadReplyAttempt(draftKey)?.sending || !sendReply) return;
+    if (!canSend || pendingAttachmentsRef.current || sendingRef.current || getBotGroupThreadReplyAttempt(draftKey)?.sending || !sendReply) return;
     const files = attachmentState.attachments;
     const attachmentSignature = botGroupAttachmentSignature(files);
     const previous = getBotGroupThreadReplyAttempt(draftKey);
@@ -537,7 +545,7 @@ export function BotGroupComposer({
         return !sent || !areAttachedFileSnapshotsEqual(file, sent);
       };
       const remaining = attachmentsRef.current.filter(keepFile);
-      attachmentState.clearFiles();
+      attachmentState.clearFiles({ keepPending: true });
       if (remaining.length) attachmentState.restoreFiles(remaining);
       const saved = getDraft(draftKey);
       if (saved && isDraftDiscardTokenCurrent(discardTokenRef.current)) {
@@ -575,13 +583,13 @@ export function BotGroupComposer({
     () => thread ? undefined :
       registerBotGroupComposer(groupId, {
         prepareRestore: () => {
-          if (ownsVoiceDraft() || textRef.current || topicTitleRef.current || attachmentsRef.current.length > 0 || divisionRef.current || selectionQuotesRef.current.length > 0) return null;
+          if (ownsVoiceDraft() || textRef.current || topicTitleRef.current || attachmentsRef.current.length > 0 || pendingAttachmentsRef.current || divisionRef.current || selectionQuotesRef.current.length > 0) return null;
           const revision = inputVersion.current.revision;
           return () => !ownsVoiceDraft() && revision === inputVersion.current.revision && !textRef.current && !topicTitleRef.current
-            && attachmentsRef.current.length === 0 && !divisionRef.current;
+            && attachmentsRef.current.length === 0 && !pendingAttachmentsRef.current && !divisionRef.current;
         },
         restore: (entry) => {
-          if (ownsVoiceDraft() || textRef.current || topicTitleRef.current || attachmentsRef.current.length > 0 || divisionRef.current || selectionQuotesRef.current.length > 0) return false;
+          if (ownsVoiceDraft() || textRef.current || topicTitleRef.current || attachmentsRef.current.length > 0 || pendingAttachmentsRef.current || divisionRef.current || selectionQuotesRef.current.length > 0) return false;
           groupAttemptRef.current = { clientId: entry.input.clientId, signature: entry.signature,
             ...(entry.editHold ? { editSource: { groupId: entry.input.groupId, clientId: entry.input.clientId,
               revision: entry.editHold.revision } } : {}) };
@@ -612,7 +620,7 @@ export function BotGroupComposer({
 
   const send = async () => {
     if (thread) { void sendThreadReply(); return; }
-    if (!canSend || sendingRef.current || textRef.current !== text || attachmentsRef.current !== attachmentState.attachments) return;
+    if (!canSend || pendingAttachmentsRef.current || sendingRef.current || textRef.current !== text || attachmentsRef.current !== attachmentState.attachments) return;
     if (!botGroupApi()) {
       toast.error(t('bots.groupChat.composer.sendFailed'));
       return;
@@ -1019,9 +1027,10 @@ export function BotGroupComposer({
               </button>
             </div>
           ) : null}
-          {attachmentCount > 0 ? (
+          {attachmentCount > 0 || hasPendingAttachments ? (
             <ThumbnailStrip
               attachments={attachmentState.attachments}
+              pendingImages={pendingImages}
               onRemove={sending ? noop : (id) => { attachmentState.removeFile(id); }}
               onUpdate={sending ? noop : (id, update) => { attachmentState.updateFile(id, update); }}
             />
