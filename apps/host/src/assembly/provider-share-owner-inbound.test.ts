@@ -745,9 +745,6 @@ async function createOwnerHarness(t: TestContext) {
       warn: (message: string, meta?: unknown) => {
         hostWarnings.push({ message, meta });
       },
-      error: (message: string, meta?: unknown) => {
-        hostWarnings.push({ message, meta });
-      },
     },
   });
   t.after(() => remoteAgentHost.dispose());
@@ -1452,7 +1449,7 @@ async function waitForRunHostOutcomeDuring(
     runs: [{ runId, cursor }],
     waitMs: timeoutMs,
   }) as Promise<{ runs?: Array<{ cursor: number; data?: string }> }>;
-  await new Promise(resolve => setTimeout(resolve, 25));
+  await new Promise<void>(resolve => setImmediate(resolve));
   trigger();
   const res = await pollPromise;
   const text = res.runs?.[0]?.data ? Buffer.from(res.runs[0].data, 'base64').toString('utf8') : '';

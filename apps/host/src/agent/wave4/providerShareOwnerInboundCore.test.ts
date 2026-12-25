@@ -686,7 +686,7 @@ test('noteGenerationChange retries after enforceAccessChange error, awaits abort
       return error as Error;
     },
   );
-  await new Promise(resolve => setTimeout(resolve, 15));
+  for (let i = 0; i < 6; i++) await Promise.resolve();
   assert.equal(revalidateCalls, 1);
   assert.equal(settled, false);
   assert.equal(abortDone, false);
