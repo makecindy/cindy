@@ -337,6 +337,13 @@ export function isAcpPluginUpdateInterruption(message: string, reason?: unknown)
 const ACP_TRANSIENT_EXECUTOR_STEP_ERROR_RE =
   /\bagent executor error:\s*expected tool step at index \d+,\s*got CORTEX_STEP_TYPE_UNSPECIFIED\b/;
 
+const ACP_UNREADABLE_MEDIA_REJECTION_RE =
+  /^(?:agent executor error: )?(?:generating and executing: )?INVALID_ARGUMENT \(code 400\): Unable to process input: the file or media data is empty, corrupted, or malformed\.?$/i;
+
+export function isAcpUnreadableMediaRejectionMessage(message: string): boolean {
+  return ACP_UNREADABLE_MEDIA_REJECTION_RE.test(message);
+}
+
 export function isAcpTransientExecutorStepErrorMessage(message: string, reason?: unknown): boolean {
   if (typeof reason === 'string' && reason.length > 0 && reason !== 'acp-request-failed') {
     return false;

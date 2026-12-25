@@ -321,4 +321,15 @@ describe('bridge closure reason is not re-attributed', () => {
     expect(screen.getByText('chat.errorBanner.replyFailed')).toBeTruthy();
     expect(screen.queryByText(/chat\.errorBanner\.upstreamStatusError/)).toBeNull();
   });
+
+  it('continues a dismissed interrupted reply whose text was saved', async () => {
+    const onRetry = vi.fn(async () => undefined);
+    render(<ErrorMessageCard message={STREAM_RAW} reason={UPSTREAM_STREAM_INTERRUPTED_REASON} savedInterruptedReply onRetry={onRetry} />);
+
+    expect(screen.getByText('chat.errorBanner.streamInterruptedSavedReply')).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'chat.interruptedBanner.continueAction' }));
+    });
+    expect(onRetry).toHaveBeenCalledOnce();
+  });
 });

@@ -6,6 +6,7 @@ import { isTeammateTask } from './teammateTaskSource';
 import { cacheConfirmedHomeSessionStatus, getHomeDeviceDirectoryScopeKey } from './mobileHomeListCache';
 import { isFocusedRecoverySession } from '@/device-link/foregroundRecovery';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
+import type { RemoteTaskPages } from './remoteTaskPages';
 import { readCachedCompanionHomeTarget, type ResolvedCompanionHomeTarget } from './companionHomeResolution';
 import { isMobileOverloadError } from './chatErrorExplain';
 import type { MobileLinkedTaskStatus } from './companionStartedTasks';
@@ -55,6 +56,7 @@ import {
   type RemoteSessionLiveActivity,
 } from '@cindy/maker-shared/session-list';
 import { reconcileLegacySessionErrorDeadline, resolveSessionErrorAttentionDeadline } from '@cindy/maker-shared/session-activity';
+import { parseAutoRunStartedAt } from '@cindy/maker-shared/live-task-priority';
 import { buildDeviceIdentity, resolveCanonicalDeviceId } from '@cindy/maker-shared/mobile-home';
 import {
   isProductTurnDoneEvent,
@@ -113,6 +115,7 @@ import { sessionAgentSwitchIntentPatch } from '@/session/sessionAgentSwitch';
 import { clampLiveRowCreatedAt, compareMessageOrder, MESSAGE_PAGE_SIZE } from '@/session/messagePaging';
 import { normalizeRemoteMoney } from '@/session/remoteMoney';
 import { projectLargeSettledToolInputs } from '@/session/messageToolPayloadProjection';
+import { timedStallWork } from '@/debug/stallWork';
 import { setRemoteSessionStoreSizeSource } from '@/debug/jankMetrics';
 import {
   projectSessionWithOfflineInboxIntent,
@@ -134,6 +137,7 @@ interface DeviceShard {
   deviceName: string;
   sessions: RemoteSession[];
   activeListSubscription?: number;
+  pages?: RemoteTaskPages;
 }
 
 export interface RemoteNewMakerWorktreePreference {
@@ -193,6 +197,7 @@ export type RemoteSessionReconnectAttempt = {
   attempt?: number;
   maxAttempts?: number;
   kind?: 'reconnect' | 'overload' | 'rate-limit' | 'retry';
+  providerGuidance?: string;
 };
 
 interface SessionMessageSyncMarker {
@@ -2149,6 +2154,9 @@ let conversationSearchDeviceModels: readonly {
 }[] = [];
 
 const HOME_LIST_BACKGROUND_WINDOW_MS = 200;
+const HOME_LIST_RESUME_WINDOW_MS = 800;
+const HOME_LIST_RESUME_SETTLE_MS = 4_000;
+let homeListSettlesAt = 0;
 const homeListSubs = new Set<() => void>();
 let homeListUpdates: (() => void)[] = [];
 let homeListPublishTimer: ReturnType<typeof setTimeout> | null = null;
@@ -2156,7 +2164,7 @@ let publishedHomeSessions = homeSessions;
 let publishedHomeStatusVersion = homeStatusVersion;
 let backgroundUpdateDepth = 0;
 
-function publishHomeList(): void {
+const publishHomeList = timedStallWork('storeNotifyMs', () => {
   if (homeListPublishTimer !== null) {
     clearTimeout(homeListPublishTimer);
     homeListPublishTimer = null;
@@ -2167,10 +2175,11 @@ function publishHomeList(): void {
   homeListUpdates = [];
   for (const update of updates) update();
   for (const sub of homeListSubs) sub();
-}
+});
 
 function publishHomeListSoon(): void {
-  homeListPublishTimer ??= setTimeout(publishHomeList, HOME_LIST_BACKGROUND_WINDOW_MS);
+  homeListPublishTimer ??= setTimeout(publishHomeList,
+    Date.now() < homeListSettlesAt ? HOME_LIST_RESUME_WINDOW_MS : HOME_LIST_BACKGROUND_WINDOW_MS);
 }
 
 function updateInBackground<T>(work: () => T): T {
@@ -2182,7 +2191,7 @@ function updateInBackground<T>(work: () => T): T {
   }
 }
 
-function emitNow(): void {
+const emitNow = timedStallWork('storeNotifyMs', () => {
   if (runningActivityEmitTimer !== null) {
     clearTimeout(runningActivityEmitTimer);
     runningActivityEmitTimer = null;
@@ -2283,7 +2292,7 @@ function emitNow(): void {
     }
   }
   for (const sub of previewCallbacks) sub();
-}
+});
 
 function emit(): void {
   if (emitBatchDepth > 0) {
@@ -2523,7 +2532,7 @@ function mergeSessionSource(
   return { merged, same };
 }
 
-function recomputeSessions(): void {
+const recomputeSessions = timedStallWork('storeRebuildMs', () => {
   const previousRetention = new Map(
     mergedSessions.map((session) => [session.id, retentionForSession(session.id)] as const),
   );
@@ -2668,7 +2677,7 @@ function recomputeSessions(): void {
   }
   if (liveRowsReanchored) bumpMessageVersion();
   emit();
-}
+});
 
 function sameElementRefs<T>(a: readonly T[], b: readonly T[]): boolean {
   if (a.length !== b.length) return false;
@@ -2696,6 +2705,26 @@ function reconcileVisibleSessions(): void {
 
 function stamp(session: RemoteSession, deviceId: string, deviceName: string): RemoteSession {
   return { ...session, deviceLinkDeviceId: deviceId, deviceLinkDeviceName: deviceName };
+}
+
+function retainUnqueriedSessions(
+  shard: DeviceShard,
+  deviceName: string,
+  incoming: RemoteSession[],
+  status: 'active' | 'archived',
+): RemoteSession[] {
+  const other = status === 'active' ? 'archived' : 'active';
+  const received = new Set(incoming.map(row => row.id));
+  const merged: RemoteSession[] = [];
+  let index = 0;
+  for (const row of shard.sessions) {
+    if (row.status === other && !row.cacheSeeded && !row.creationPreviewOnly && !received.has(row.id)) {
+      merged.push(shard.deviceName === deviceName ? row : stamp(row, shard.deviceId, deviceName));
+    } else if (index < incoming.length) {
+      merged.push(incoming[index++]);
+    }
+  }
+  return merged.concat(incoming.slice(index));
 }
 
 function resolveStoredDeviceName(deviceId: string, incoming: string, existing?: string): string {
@@ -4160,6 +4189,13 @@ function sweepDevicesOffline(deviceIds: readonly string[]): boolean {
   let changed = false;
   const idSet = new Set(deviceIds);
   if (idSet.size === 0) return false;
+  for (const deviceId of idSet) {
+    const shard = shards.get(deviceId);
+    if (shard?.pages) {
+      delete shard.pages;
+      changed = true;
+    }
+  }
   for (const [sessionId, batch] of [...pendingTextDeltaBatches]) {
     if (batch.deviceId === undefined || !idSet.has(batch.deviceId)) continue;
     changed = flushAndFinalizeRemoteStreamingMessages(sessionId) || changed;
@@ -4258,6 +4294,10 @@ export const remoteSessionStore = {
   updateWithHomeList(update: () => void): void {
     homeListUpdates.push(update);
     publishHomeListSoon();
+  },
+
+  settleHomeListAfterResume(): void {
+    homeListSettlesAt = Date.now() + HOME_LIST_RESUME_SETTLE_MS;
   },
 
   flushHomeList(): void {
@@ -4472,13 +4512,42 @@ export const remoteSessionStore = {
     recomputeSessions();
   },
 
+  getDeviceTaskPages(deviceId: string): RemoteTaskPages | undefined {
+    return shards.get(deviceId)?.pages;
+  },
+
+  appendDeviceTaskPage(
+    deviceId: string, expected: RemoteTaskPages, pages: RemoteTaskPages, rows: readonly RemoteSession[],
+  ): boolean {
+    const shard = shards.get(deviceId);
+    if (!shard || shard.pages !== expected) return false;
+    const ids = new Set(shard.sessions.map(row => row.id));
+    const additions: RemoteSession[] = [];
+    for (const row of rows) {
+      if (ids.has(row.id) || sessionPendingWrites.pendingFields(row.id).length) continue;
+      ids.add(row.id);
+      additions.push(stamp(row, deviceId, shard.deviceName));
+    }
+    shard.pages = pages;
+    if (additions.length) {
+      shard.sessions = [...shard.sessions, ...additions];
+      sessionCatalogNotifyPending = true;
+      recomputeSessions();
+    } else {
+      emit();
+    }
+    return true;
+  },
+
   setDeviceSessions(
     deviceId: string,
     deviceName: string,
     rawSessions: readonly RemoteSession[],
     list?: { status: 'active' | 'archived' | 'all'; subscription: number | null | undefined },
+    pages?: RemoteTaskPages,
   ): void {
-    const activeListSubscription = list?.status === 'archived' ? undefined : list?.subscription ?? undefined;
+    const status = list?.status ?? 'all';
+    const activeListSubscription = status === 'archived' ? undefined : list?.subscription ?? undefined;
     if (!sessionListRefreshSeen.has(deviceId) || sessionListRefreshArmed.has(deviceId)) {
       sessionListRefreshSeen.add(deviceId);
       sessionListRefreshArmed.delete(deviceId);
@@ -4527,15 +4596,22 @@ export const remoteSessionStore = {
           || (isDetailOnlySession(row) && (row.status === 'active' || row.status === 'archived'))));
       if (pendingStatusRows.length > 0) nextSessions = [...pendingStatusRows, ...nextSessions];
     }
+    if (existing && status !== 'all') {
+      nextSessions = retainUnqueriedSessions(existing, resolvedDeviceName, nextSessions, status);
+    }
     if (
       existing
       && existing.deviceName === resolvedDeviceName
       && existing.activeListSubscription === activeListSubscription
       && remoteSessionListsEqual(existing.sessions, nextSessions)
     ) {
+      if (existing.pages !== pages) {
+        existing.pages = pages;
+        emit();
+      }
       return;
     }
-    shards.set(deviceId, { deviceId, deviceName: resolvedDeviceName, sessions: nextSessions, activeListSubscription });
+    shards.set(deviceId, { deviceId, deviceName: resolvedDeviceName, sessions: nextSessions, activeListSubscription, pages });
     if (existing?.activeListSubscription !== activeListSubscription) bumpHomeStatusVersion();
     sessionCatalogNotifyPending = true;
     recomputeSessions();
@@ -6002,6 +6078,7 @@ export const remoteSessionStore = {
       activityAttention: unknown;
       activityLastActivityAtMs: unknown;
       activityStartedAtMs: unknown;
+      activityAutoRunStartedAtMs: unknown;
       activityCompletionToken: string | null;
     }>();
     for (const item of list) {
@@ -6016,12 +6093,13 @@ export const remoteSessionStore = {
           activityAttention: item.activityAttention,
           activityLastActivityAtMs: item.worktreeProvisioningStatus === 'failed' ? undefined : item.activityLastActivityAtMs,
           activityStartedAtMs: item.activityStartedAtMs,
+          activityAutoRunStartedAtMs: item.activityAutoRunStartedAtMs,
           activityCompletionToken: readString(item, 'activityCompletionToken') ?? readString(item, 'completionToken'),
         });
       }
     }
     let changed = false;
-    for (const [sessionId, { running, activityPhase, activityAttention, activityCompletionToken, activityLastActivityAtMs, activityStartedAtMs }] of snapshotStates) {
+    for (const [sessionId, { running, activityPhase, activityAttention, activityCompletionToken, activityLastActivityAtMs, activityStartedAtMs, activityAutoRunStartedAtMs }] of snapshotStates) {
       const hasNewerMakerActivity = (sessionMakerActivityEpochs.get(sessionId) ?? 0)
         > activityEpochAtFetchStart;
       const hasNewerTurnBoundary = (sessionTurnBoundaryEpochs.get(sessionId) ?? 0)
@@ -6038,7 +6116,9 @@ export const remoteSessionStore = {
         if (activityPhase === 'running' || activityPhase === 'needs-interaction') {
           suppressedSessionActivity.delete(sessionId);
           const previous = sessionLiveActivity.get(sessionId);
+          const autoRunStartedAtMs = activityPhase === 'running' ? parseAutoRunStartedAt(activityAutoRunStartedAtMs) : undefined;
           const activityChanged = writeSessionLiveActivity(sessionId, {
+            ...(autoRunStartedAtMs !== undefined ? { autoRunStartedAtMs } : {}),
             sessionId,
             phase: activityPhase,
             compactDetail: previous?.phase === activityPhase ? previous.compactDetail : '',
@@ -6086,11 +6166,16 @@ export const remoteSessionStore = {
         }
       }
       if (!skipRunStatus) {
+        const keepProviderGuidance = current.isRunning
+          && activityPhase !== 'needs-interaction'
+          && Boolean(current.reconnectAttempt?.providerGuidance);
         const next = clearLiveGenerationOnWideRunStart(current, {
           ...current,
           isRunning: running,
           runtimeTurnRunning: running,
-          reconnectAttempt: running && hasNewerMakerActivity ? current.reconnectAttempt : null,
+          reconnectAttempt: running && (hasNewerMakerActivity || keepProviderGuidance)
+            ? current.reconnectAttempt
+            : null,
           sideTaskRunning: running ? current.sideTaskRunning : false,
           startedAt: running ? (current.startedAt ?? Date.now()) : null,
         });
@@ -6607,8 +6692,10 @@ export const remoteSessionStore = {
     changed = releaseInboxSignals(sessionId) || changed;
     if (phase === 'running' || phase === 'needs-interaction') {
       suppressedSessionActivity.delete(sessionId);
+      const autoRunStartedAtMs = phase === 'running' ? parseAutoRunStartedAt(payload.autoRunStartedAtMs) : undefined;
       const next: RemoteSessionLiveActivity = {
         ...(completionToken ? { completionToken } : {}),
+        ...(autoRunStartedAtMs !== undefined ? { autoRunStartedAtMs } : {}),
         sessionId,
         phase,
         compactDetail,
@@ -6860,7 +6947,7 @@ export const remoteSessionStore = {
         if (hostTurnReset || textFlushed) emit();
         return;
       }
-      const retry = readModelRequestRetry(data);
+      const retry = readModelRequestRetry(data, event.source);
       const counts = modelRetryCounts(retry?.attempt, retry?.maxAttempts);
       const reconnectAttempt = data?.willRetry === true
         ? parseReconnectAttemptMessage(readString(data, 'message') ?? '', readString(data, 'reason'), counts)
@@ -7046,7 +7133,8 @@ export const remoteSessionStore = {
         runtimeTurnRunning: typeof data?.isRunning === 'boolean' ? data.isRunning : current.runtimeTurnRunning,
         ...(current.hasTerminalError !== undefined ? { hasTerminalError: current.hasTerminalError } : {}),
         ...(current.terminalError !== undefined ? { terminalError: current.terminalError } : {}),
-        reconnectAttempt: null,
+        reconnectAttempt: isRunning && !isTurnStart && current.reconnectAttempt?.providerGuidance
+          ? current.reconnectAttempt : null,
         sideTaskRunning: isRunning ? data?.skipTurnReset === true : false,
         startedAt: isRunning ? (current.startedAt ?? Date.now()) : null,
         status: rawStatus ?? current.status,
@@ -7262,6 +7350,7 @@ export const remoteSessionStore = {
     deviceList = null;
     deviceDirectory = null;
     pinnedLegacyHistorySessions.clear();
+    homeListSettlesAt = 0;
     lastSessionPatchEmitAt = Number.NEGATIVE_INFINITY;
     bumpMessageVersion();
     emit();
@@ -8148,6 +8237,10 @@ export function useRemoteSessionStoreVisibility(): {
     isActive: () => (gate ? gate.enabled : true),
     onResume: (callback: () => void) => (gate ? gate.subscribe(NOOP_SUBSCRIBE, callback) : () => undefined),
   }), [gate]);
+}
+
+export function useDeviceTaskPages(deviceId: string) {
+  return usePausableRemoteSessionStoreSnapshot(deviceId, () => remoteSessionStore.getDeviceTaskPages(deviceId));
 }
 
 function usePausableRemoteSessionStoreSnapshot<T>(

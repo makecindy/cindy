@@ -241,6 +241,42 @@ describe('companion group failover eligibility', () => {
     expect(h.router.coolingUntil('anthropic', LOCAL.key, MODEL)).toBeNull();
   });
 
+  it('keeps a result-only Claude sign-in refusal on the original session', async () => {
+    const h = companionHarness();
+    const queue = createAsyncQueue<AgentEvent>();
+    const ctx = {
+      rt: newRuntimeState(), tracker: new UsageTracker(),
+      turn: {
+        text: '', toolUses: 0, apiCalls: 0, sawCompactBoundary: false, hasEmittedText: false, uiEmittedText: '',
+        pendingApiError: null, interruptRequested: false, generation: 0, interruptGeneration: 0, lastAssistantMsgHadSubstance: true,
+      },
+      log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn() }, getModel: () => MODEL, getEffort: () => 'high',
+      getPermissionMode: () => 'auto', onSessionId: vi.fn(), getSdkSessionId: () => undefined, getLogTitle: () => undefined,
+    };
+    translateSdkMessage({
+      type: 'result', is_error: true,
+      result: "Nothing was sent: this session can't continue on your current sign-in. To continue it here, sign in again with the account or API key it began with. To keep your current sign-in, start a new session.",
+    }, queue, ctx);
+    queue.end();
+    const relayed = [];
+    for await (const event of queue) {
+      const failure = relayRunFailureOf(event);
+      if (failure) relayed.push(failure);
+    }
+    expect(relayed).toEqual([{
+      reason: 'claude-session-login-mismatch', sdkError: 'invalid_request', message: expect.stringContaining('new session'),
+    }]);
+    const failure = relayed[0]!;
+    expect(decideProviderGroupFailure(failure, 'run')).toEqual({ action: 'stay', why: 'session-login-mismatch' });
+    expect(mixedPoolRecoveryDisposition(failure, false)).toBeNull();
+    expect(h.service.mayHandleTurnError('s1', failure)).toBe(false);
+    await h.service.onTurnError('s1', failure, 1);
+    expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+    expect(h.deps.continueSession).not.toHaveBeenCalled();
+    expect(h.deps.writeBinding).not.toHaveBeenCalled();
+    expect(h.router.coolingUntil('anthropic', LOCAL.key, MODEL)).toBeNull();
+  });
+
   it.each(['canonical', 'thread'])('relocates a failed %s input once without scheduling quota recovery', async role => {
     const h = companionHarness(role);
     await h.service.onTurnError('s1', { message: "You've hit your usage limit", sdkError: 'rate_limit' }, 1);

@@ -1,3 +1,4 @@
+import { isOrcaWorkerVendorOptions } from '@cindy/maker-shared/session-identity';
 import { readModelGroupReserveForDispatch } from '../../model-groups/sessionBindings.js';
 import type { ProviderGroupBinding } from '../../provider-group/bindings.js';
 import type { RemoteRunEndedClaim, RemoteRunReadPosition } from './readRecovery';
@@ -763,8 +764,8 @@ async function prepareAndStartRemoteAgentSession(
         workspace,
         authorize: (action) => executor.check(action),
         confirm: (...args) => executor.confirm(...args),
-        push: async (frames) => {
-          await active?.push(frames);
+        push: async (frames, timing) => {
+          await active?.push(frames, timing);
         },
         log: deps.log,
         onProcessesEnded: () => touch(),
@@ -1718,6 +1719,7 @@ async function prepareAndStartRemoteAgentSession(
         },
         workspace,
         getExecutorCwd: () => executor.getCwd(),
+        isOrcaWorker: () => isOrcaWorkerVendorOptions(vendorOptions),
         recordApproval: (action) => executor.recordApproval(action),
         cancelPendingConfirmations: () => executor.cancelPendingConfirmations(),
         onAbort: () => {

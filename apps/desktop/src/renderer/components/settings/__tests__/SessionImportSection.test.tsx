@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { ImportJobView } from '../../../../shared/sessionImport';
+import type { ImportCandidate, ImportJobView } from '../../../../shared/sessionImport';
 import { SessionImportSection } from '../SessionImportSection';
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
@@ -24,7 +24,7 @@ function job(requestId: string, status: ImportJobView['status']): ImportJobView 
   };
 }
 
-async function showSection(status: () => Promise<ImportJobView | null>) {
+async function showSection(status: () => Promise<ImportJobView | null>, candidates: (force: boolean) => ImportCandidate[] = () => []) {
   let progress!: (view: ImportJobView) => void;
   const off = vi.fn();
   const start = vi.fn(async () => {
@@ -33,7 +33,7 @@ async function showSection(status: () => Promise<ImportJobView | null>) {
     return job('retry', 'running');
   });
   vi.stubGlobal('electronAPI', { localDb: { sessionImport: {
-    status, start, scan: async () => ({ candidates: [], sources: [], sourceErrors: [],
+    status, start, scan: async ({ force }: { force: boolean }) => ({ candidates: candidates(force), sources: [], sourceErrors: [],
       hiddenCounts: { cindy: 0, temp: 0, internal: 0, imported: 0 } }),
     onProgress(cb: typeof progress) { progress = cb; return off; },
   } } });
@@ -41,6 +41,27 @@ async function showSection(status: () => Promise<ImportJobView | null>) {
   await act(async () => {});
   return { progress, start, off, view };
 }
+
+it('shows unconfirmed and missing folders separately and selects a slow project only after rescan confirms it', async () => {
+  const project = (id: string, missingDir: boolean | null): ImportCandidate => ({
+    key: 'claude:' + id, source: 'claude', id, title: 'Task ' + id, cwd: id, groupKey: id, groupName: id, groupPath: id,
+    dialogue: false, updatedAt: 1, archived: false, sizeBytes: 0, missingDir, hidden: null, unsupportedVersion: null,
+  });
+  await showSection(async () => null, force => [
+    project('share', force ? false : null), project('gone', true), project('local', false),
+  ]);
+  const selectExisting = () => fireEvent.click(screen.getByText('settings.sessionImport.quickSelectExistingDir'));
+  const checked = () => screen.getAllByRole<HTMLInputElement>('checkbox', { name: 'settings.sessionImport.selectGroup' })
+    .map(input => input.checked);
+  expect(screen.getByTitle('share').textContent).toContain('settings.sessionImport.directoryUnconfirmed');
+  expect(screen.getByTitle('gone').textContent).toContain('settings.sessionImport.missingDir');
+  selectExisting();
+  expect(checked()).toEqual([false, false, true]);
+  await act(async () => { fireEvent.click(screen.getByLabelText('settings.sessionImport.rescan')); });
+  expect(screen.getByTitle('share').textContent).toBe('share');
+  selectExisting();
+  expect(checked()).toEqual([true, false, true]);
+});
 
 it('keeps the matching early terminal event on retry and ignores late running and unrelated jobs', async () => {
   const { progress, start, off, view } = await showSection(async () => job('first', 'running'));

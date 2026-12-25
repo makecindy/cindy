@@ -48,7 +48,8 @@ vi.mock('expo-modules-core', () => ({
 vi.mock('@/session/NativeVideoPlayer', () => ({ NativeVideoPlayer: () => null }));
 vi.mock('@/session/NativePreviewModal', () => ({ NativePreviewModal: ({ children }: { children: ReactNode }) => children }));
 vi.mock('@/session/SheetModal', () => ({ SheetModal: () => null }));
-vi.mock('@/session/PiSubagentControlSheet', () => ({ PiSubagentControlSheet: () => null }));
+const subagentSheet = vi.hoisted(() => vi.fn(() => null));
+vi.mock('@/session/PiSubagentControlSheet', () => ({ PiSubagentControlSheet: subagentSheet }));
 vi.mock('@/plugins/PluginNativeIntent', () => ({ PluginNativeIntent: () => null }));
 vi.mock('@/plugins/PluginModelPicker', () => ({ PluginModelPicker: () => null }));
 
@@ -91,6 +92,10 @@ vi.mock("react-native", async () => {
         "data-min-height": layoutStyle.minHeight,
         "data-frame-height": layoutStyle.height,
         "data-padding-left": layoutStyle.paddingLeft,
+        "data-margin-horizontal": layoutStyle.marginHorizontal,
+        "data-margin-bottom": layoutStyle.marginBottom,
+        "data-padding-horizontal": layoutStyle.paddingHorizontal,
+        "data-padding-bottom": layoutStyle.paddingBottom,
         ...(testID === "message.audioAttachmentCard" ? {
           "data-set-width": layoutStyle.width,
           "data-align": layoutStyle.alignSelf,
@@ -444,6 +449,7 @@ import { buildQueuedMessageForEngine } from "@/session/inputProjection";
 import { buildMessageEditAttachments } from "@/session/messageEdit";
 import { buildFilePayload, buildMediaPayload } from "@/session/messagePayload";
 import { buildMessageContentLayout } from "@/session/messageContentLayout";
+import { buildMessageHierarchyLayout } from "@/session/messageHierarchyLayout";
 import { clearAttachmentIntrinsicSizes } from "@/session/attachmentIntrinsicSizeCache";
 import { copyMessageText, writeClipboardText } from "@/session/messageActions";
 import { buildMobileMessageRenderItems } from "@/session/messageRenderModel";
@@ -724,9 +730,45 @@ it('rescales native Markdown text in place across body, heading, quote, list and
 });
 
 it.each([
+  [320, 12], [393, 16],
+] as const)('keeps subagent details inset through disclosure and live updates at %d pt', (width, inset) => {
+  const previous = viewportHarness.window;
+  const tool = { ...msg('spawn', { toolUseId: 'spawn', toolName: 'Task', input: { description: 'Audit', prompt: 'Check files' } }, null),
+    role: 'tool_use' as const };
+  const items = (active: boolean) => buildMobileMessageRenderItems([tool], { isSessionStreaming: true },
+    active ? new Map([['spawn', { provider: 'claude-code', taskId: 'child', parentToolUseId: 'spawn',
+      status: 'running', lastToolName: 'Read', lastToolSummary: 'report.md' }]]) : undefined);
+  viewportHarness.window = { ...previous, width };
+  const mounted = mount([], { items: items(false), sessionId: 's', remoteDeviceId: 'owner-device' });
+  const checkButton = () => {
+    const button = mounted.host.querySelector<HTMLElement>('[data-testid="message.subagentDetailOpen"]')!;
+    const wrapper = button.parentElement!;
+    expect(Number(wrapper.dataset.paddingHorizontal) + Number(button.dataset.marginHorizontal ?? 0)).toBe(inset);
+    expect(Number(wrapper.dataset.paddingBottom) + Number(button.dataset.marginBottom ?? 0)).toBe(inset);
+    expect(Number(button.dataset.minHeight)).toBeGreaterThanOrEqual(44);
+  };
+  const toggle = () => act(() => mounted.host.querySelector<HTMLElement>('[data-testid="message.agentTaskToggle"]')!.click());
+  try {
+    checkButton();
+    toggle();
+    expect(mounted.host.textContent).toContain('Check files');
+    checkButton();
+    toggle();
+    expect(mounted.host.textContent).not.toContain('Check files');
+    checkButton();
+    mounted.rerender({ items: items(true) });
+    expect(mounted.host.textContent).toContain('report.md');
+    checkButton();
+  } finally {
+    mounted.unmount();
+    viewportHarness.window = previous;
+  }
+});
+
+it.each([
   ['pi', 'subagent'],
   ['codex', 'collab:spawnAgent'],
-] as const)('offers %s detail only for a same-account remote task', (provider, toolName) => {
+] as const)('offers %s detail only for a same-account remote task', async (provider, toolName) => {
   const tool = { ...msg(provider + '-spawn', { toolUseId: provider + '-spawn', toolName, input: { task: 'Check' } }, null),
     role: 'tool_use' as const };
   const items = buildMobileMessageRenderItems([tool], { isSessionStreaming: true });
@@ -739,13 +781,42 @@ it.each([
     const toggle = host.querySelector<HTMLElement>('[data-testid="message.agentTaskToggle"]');
     expect(toggle).toBeTruthy();
     act(() => toggle?.click());
-    expect(host.querySelector('[data-testid="message.subagentDetailOpen"]')).toBeTruthy();
+    const details = host.querySelector<HTMLElement>('[data-testid="message.subagentDetailOpen"]');
+    expect(details).toBeTruthy();
+    subagentSheet.mockClear();
+    await act(async () => details?.click());
+    expect(subagentSheet).toHaveBeenCalledWith(expect.objectContaining({
+      visible: true, target: { provider, runIdOrAlias: provider + '-spawn', sessionId: 's', deviceId: 'owner-device' },
+    }), undefined);
     act(() => root.render(<MessageRenderer items={items} sessionId="s"
       remoteDeviceId={sharedTaskGuestPeer('shared-task', 'guest', 'owner-device')} parentIsPi />));
     expect(host.querySelector('[data-testid="message.subagentDetailOpen"]')).toBeNull();
     act(() => root.render(<MessageRenderer items={items} sessionId="s"
       remoteDeviceId={providerShareHostPeer('provider-share', 'owner-device')} parentIsPi />));
     expect(host.querySelector('[data-testid="message.subagentDetailOpen"]')).toBeNull();
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it('pads the subagent detail action with the fold body padding', () => {
+  const tool = { ...msg('codex-spawn', { toolUseId: 'codex-spawn', toolName: 'collab:spawnAgent', input: { task: 'Check' } }, null),
+    role: 'tool_use' as const };
+  const items = buildMobileMessageRenderItems([tool], { isSessionStreaming: true });
+  const layout = buildMessageHierarchyLayout({ screenWidth: 402, summaryCount: 0 });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  try {
+    act(() => root.render(<MessageRenderer items={items} sessionId="s" remoteDeviceId="owner-device" parentIsPi />));
+    const toggle = host.querySelector<HTMLElement>('[data-testid="message.agentTaskToggle"]');
+    expect(toggle).toBeTruthy();
+    for (const expanded of [false, true]) {
+      const action = host.querySelector<HTMLElement>('[data-testid="message.subagentDetailOpen"]');
+      expect(action?.parentElement?.getAttribute('data-padding-horizontal')).toBe(String(layout.foldBodyPaddingHorizontal));
+      expect(action?.parentElement?.getAttribute('data-padding-bottom')).toBe(String(layout.foldBodyPaddingBottom));
+      if (!expanded) act(() => toggle?.click());
+    }
   } finally {
     act(() => root.unmount());
   }
@@ -1830,6 +1901,10 @@ describe("message body selection actions", () => {
 it.each([
   ['styled quote', '> ' + Array.from({ length: 11 }, (_, i) => '**词' + i + '**').join(' ') + '\n\n尾文', '词0', '词10'],
   ['short paragraphs', ['> 引用', ...Array.from({ length: 12 }, (_, i) => '段落' + (i + 1))].join('\n\n'), '段落11', '段落12'],
+  ['styled quote before a code block', '> ' + Array.from({ length: 11 }, (_, i) => '**词' + i + '**').join(' ') + '\n\n尾文\n\n```js\nconst a = 1;\n```', '词0', '词10'],
+  ['short styled quote directly before a code block', '> ' + Array.from({ length: 11 }, (_, i) => '**词' + i + '**').join(' ') + '\n\n```js\nconst a = 1;\n```', '词0', '词10'],
+  ['short styled quote directly after a code block', '```js\nconst a = 1;\n```\n\n> ' + Array.from({ length: 11 }, (_, i) => '**词' + i + '**').join(' '), '词0', '词10'],
+  ['multi-line styled quote', '> ' + Array.from({ length: 6 }, (_, i) => '**词' + i + '**').join(' ') + '\n> ' + Array.from({ length: 5 }, (_, i) => '**词' + (i + 6) + '**').join(' ') + '\n\n尾文', '词0', '词10'],
 ])('renders the selected endpoints of the Android %s in one selectable text view', (_name, source, start, end) => {
   const originalPlatform = Platform.OS;
   Platform.OS = 'android';
@@ -2012,6 +2087,41 @@ describe("queued message text while an ask card blocks the composer", () => {
       expect(runs.every(node => (node.textContent?.length ?? 0) <= 1800)).toBe(true);
       expect(runs.map(node => node.textContent).join('')).toBe(longQueuedText);
     } finally { h.unmount(); }
+  });
+
+  it('insets queued task letters by the companion avatar width like consumed task letters', () => {
+    const pendingSend = {
+      selectedClientId: null, onSelect: vi.fn(), onRemove: vi.fn(), onBeginEdit: vi.fn(),
+      onSteer: vi.fn(), onMove: vi.fn(), onRetryOutbox: vi.fn(), onRemoveOutbox: vi.fn(),
+    };
+    const renderItem = (taskLetter: { senderSessionId: string; senderTitle: string } | undefined, options: { companion: boolean; avatar: boolean }) => {
+      const item = {
+        type: 'pending_send', key: 'message-queued-letter', clientId: 'queued-letter', text: '胶囊正文',
+        sentInlineTokens: [], phase: 'queued', queueIndex: 1, thumbs: [], fileCount: 0, fileNames: [],
+        attachmentCount: 0, uploadedCount: 0, errorText: null, actions: null, hint: null,
+        ...(taskLetter ? { taskLetter } : {}),
+      };
+      Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+      const host = document.createElement('div');
+      const root = createRoot(host);
+      act(() => root.render(<MessageRenderer items={[item as any]} pendingSend={pendingSend}
+        companion={options.companion} companionAvatar={options.avatar ? <div data-testid="avatar" /> : undefined} />));
+      return { host, unmount: () => act(() => root.unmount()) };
+    };
+    const insetOf = (host: HTMLElement) =>
+      host.querySelector<HTMLElement>('[data-testid="pendingSend.body.queued-letter"]')?.parentElement?.getAttribute('data-padding-left') ?? null;
+    const letter = renderItem({ senderSessionId: 'dev-1::task-1', senderTitle: '豆包' }, { companion: true, avatar: true });
+    try {
+      expect(insetOf(letter.host)).toBe(String(COMPANION_AVATAR_SIZE + 10));
+    } finally { letter.unmount(); }
+    const plain = renderItem(undefined, { companion: true, avatar: true });
+    try {
+      expect(insetOf(plain.host)).toBeNull();
+    } finally { plain.unmount(); }
+    const nonCompanion = renderItem({ senderSessionId: 'dev-1::task-1', senderTitle: '豆包' }, { companion: false, avatar: true });
+    try {
+      expect(insetOf(nonCompanion.host)).toBeNull();
+    } finally { nonCompanion.unmount(); }
   });
 
   it('keeps the real Copy action reachable while the ask card locks the composer', async () => {

@@ -20,6 +20,7 @@ import {
   isAcpTransientExecutorStepError,
   isAcpTransientInvalidArgumentError,
   isAcpTransientModelCatalogError,
+  isAcpUnreadableMediaError,
   isRemoteAgentRouteLostReason,
   type InterruptedTurnErrorSignals,
 } from './interruptedTurnAutoResume.js';
@@ -155,6 +156,7 @@ const CLASSIFIED_INLINE_MEDIA_BUDGET_INDEX_RE =
 
 export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals): boolean {
   if (signals.reason === ACP_ACTION_REQUIRED_REASON || isGatewayBudgetRejection(signals)) return false;
+  if (isAcpUnreadableMediaError(signals)) return false;
   if (isAcpTransientModelCatalogError(signals)) return false;
   if (isRemoteAgentRouteLostReason(signals.reason)) return true;
   const reason = signals.reason ?? '';
@@ -269,6 +271,7 @@ function withoutCoolingDetails(signals: InterruptedTurnErrorSignals): Interrupte
 
 export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): ModelGroupFailureScope | null {
   if (input.reason === ACP_ACTION_REQUIRED_REASON || isGatewayBudgetRejection(input)) return null;
+  if (isAcpUnreadableMediaError(input)) return null;
   if (isAcpTransientModelCatalogError(input)) return null;
   input = withoutCoolingDetails(input);
   const reason = input.reason ?? '';

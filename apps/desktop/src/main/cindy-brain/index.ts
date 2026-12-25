@@ -158,7 +158,7 @@ import {
   isPluginRouteHarnessInstalled,
   type RemotePluginRouteAgentStatus,
 } from './ghostModelPicker.js';
-import type { PluginEngineView } from '../../shared/pluginEngines.js';
+import { pluginEngineHostProviderIdFromProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { createGhostNewTaskRouter } from './ghostNewTaskRouteCore.js';
 import { installGhostPageModelPicker } from './ghostPageModelPicker.js';
 import {
@@ -172,6 +172,7 @@ import { PluginDownloadSlot } from './downloadSlot.js';
 import { createDownloader } from '../downloader/index.js';
 import { handlePluginTaskRequest, type PluginTaskHandler } from './taskSlot.js';
 import { PluginTargetSlot, type PluginTargetAdapter } from './pluginTargetSlot.js';
+import { notePluginTargetFailure, pluginTargetRequestStage } from './pluginTargetDiagnostics.js';
 import { handlePluginObserveRequest, type PluginObserveAdapter } from './pluginObserveSlot.js';
 import { createCompanionWatchHub, handlePluginCompanionRequest, type CompanionWatchHub, type PluginCompanionAdapter } from './pluginCompanionSlot.js';
 import { ensurePluginTaskApproval, hasPluginCompanionsApproval, hasPluginTaskApproval, hasPluginTargetApproval, hasPluginDelegationApproval, hasPluginObserveApproval, hasPluginHostToolGroupApproval, pluginCapabilityApproval, PluginTaskApprovalGate, type PluginTaskCapability } from './taskCapability.js';
@@ -2925,6 +2926,7 @@ export function observePluginEngineTurn(id: string, sessionId?: string): ((sourc
 }
 
 const pluginRetirement = new PluginRetirement({
+  log,
   scopeOwner: () => isAppSessionBoundaryPending() ? null : JSON.stringify([activeOwnerScopeKey(), getActiveDataOwnerPushStamp().ownerGeneration]),
   identity: id => {
     const facts = managerSingleton?.readInstalledInstanceTarget(id);
@@ -5318,7 +5320,10 @@ export function getGhostModelPicker(): GhostModelPicker {
         const engines = route.agentDeviceId
           ? await readGhostAgentRemotePluginEngines?.(route.agentDeviceId).catch(() => []) ?? []
           : await getPluginModelPickerPluginEngines(route.providerId);
-        return owner === activeOwnerScopeKey() && isPluginEngineModelRouteAvailable(route, engines);
+        const views = !route.agentDeviceId && pluginEngineHostProviderIdFromProviderId(route.providerId)
+          ? await getDesktopProviderService({ allowSideEffects: false }).listProviders({ allowSideEffects: false, snapshotOnly: true })
+          : undefined;
+        return owner === activeOwnerScopeKey() && isPluginEngineModelRouteAvailable(route, engines, views);
       }
       const { views, agents } = await readPluginModelRouteCatalog(route, {
         local: () => getDesktopProviderService({ allowSideEffects: false }).listProviders({ allowSideEffects: false, snapshotOnly: true }),
@@ -10398,7 +10403,10 @@ export function registerGhostIpc(
       const response = await getGhostNodeRuntimeBroker().handleRequest(ghostId, {
         type: 'node-request', method, params, ...timing,
       });
-      return response.ok && isDataOwnerBroadcastScopeCurrent(owner) ? response.result : null;
+      if (!isDataOwnerBroadcastScopeCurrent(owner)) return null;
+      if (response.ok) return response.result;
+      if (method === 'accountLogin' && response.errorCode === 'TIMEOUT') return { ok: false, error: 'timeout' };
+      return null;
     },
     accountRoot: pluginEngineAccountRoot,
     usagePersistence: createPluginHarnessUsagePersistence(),
@@ -10473,7 +10481,7 @@ export function registerGhostIpc(
           return stored;
         },
         remove: (id, key) => {
-          removeGhostSecret(id, key);
+          removeGhostSecret(id, key, { strict: true });
           getGhostSetupChangeBus().emit(id, { source: 'secret', ref: key });
         },
       },
@@ -10994,14 +11002,19 @@ export function registerGhostIpc(
         return owner.dataOwnerId === current.dataOwnerId && owner.ownerGeneration === current.ownerGeneration &&
           !event.sender.isDestroyed() && ghostIdForLogicWebContents(event.sender.id) === id && (!pageCurrent || pageCurrent());
       };
-      if (type === 'targets-request' && pageId !== undefined) throw new Error('UNSUPPORTED_CAPABILITY');
+      if (type === 'targets-request' && pageId !== undefined) {
+        notePluginTargetFailure(pluginTargetRequestStage((payload as { kind?: unknown })?.kind), 'UNSUPPORTED_CAPABILITY', log);
+        throw new Error('UNSUPPORTED_CAPABILITY');
+      }
       if (type === 'targets-request' && findGhostForInstanceId(id)?.manifest.agent?.targets !== true) {
+        notePluginTargetFailure('capability', 'PERMISSION_DENIED', log);
         return { ok: false, error: { code: 'PERMISSION_DENIED', message: 'PERMISSION_DENIED', retryable: false } };
       }
       const wantsDelegation = type === 'targets-request' &&
         (payload as { kind?: unknown })?.kind === 'send' &&
         (payload as { delegation?: unknown })?.delegation !== undefined;
       if (wantsDelegation && !pluginTargetSlot.supportsDelegationExecution()) {
+        notePluginTargetFailure('delegation', 'UNSUPPORTED_CAPABILITY', log);
         return { ok: false, error: { code: 'UNSUPPORTED_CAPABILITY', message: 'UNSUPPORTED_CAPABILITY', retryable: false } };
       }
       const confirmCapability = (facts: GhostInstallConsentFacts) => {
@@ -11024,20 +11037,28 @@ export function registerGhostIpc(
         ensureAuthorized: () => requestPluginTaskApproval(id, isCurrent, confirmCapability),
         ensureTargetsAuthorized: () => requestPluginTaskApproval(id, isCurrent, confirmCapability, false, 'targets'),
       });
-      if (type !== 'targets-request' || !result.ok) return result;
+      if (type !== 'targets-request') return result;
+      if (!result.ok) {
+        notePluginTargetFailure('authorization', result.error.code, log);
+        return result;
+      }
       try {
         if (!await requestPluginTaskApproval(id, isCurrent, confirmCapability, false, 'targets')) {
+          notePluginTargetFailure('authorization', 'PERMISSION_DENIED', log);
           return { ok: false, error: { code: 'PERMISSION_DENIED', message: 'PERMISSION_DENIED', retryable: false } };
         }
       } catch {
+        notePluginTargetFailure('authorization', 'PERMISSION_DENIED', log);
         return { ok: false, error: { code: 'PERMISSION_DENIED', message: 'PERMISSION_DENIED', retryable: false } };
       }
       if (wantsDelegation) {
         try {
           if (!await requestPluginTaskApproval(id, isCurrent, confirmCapability, false, 'delegation')) {
+            notePluginTargetFailure('delegation', 'PERMISSION_DENIED', log);
             return { ok: false, error: { code: 'PERMISSION_DENIED', message: 'PERMISSION_DENIED', retryable: false } };
           }
         } catch {
+          notePluginTargetFailure('delegation', 'PERMISSION_DENIED', log);
           return { ok: false, error: { code: 'PERMISSION_DENIED', message: 'PERMISSION_DENIED', retryable: false } };
         }
       }
@@ -11049,7 +11070,8 @@ export function registerGhostIpc(
       try { return { ok: true, data: await pluginTargetSlot.handle(id, payload, assertAuthorized) }; }
       catch (error) {
         const rawCode = (error as { code?: unknown })?.code ?? (error instanceof Error ? error.message : '');
-        const code = ['PERMISSION_DENIED', 'UNSUPPORTED_CAPABILITY', 'HOST_NOT_READY', 'INVALID_PARAMS', 'INVALID_ATTACHMENTS', 'INVALID_INVOCATION', 'TASK_BUSY', 'TARGET_UNAVAILABLE', 'SUPERSEDED', 'REQUEST_KEY_CONFLICT', 'DELIVERY_UNCERTAIN', 'DELIVERY_REJECTED', 'STALE_REVISION', 'ROUTE_UNAVAILABLE'].includes(String(rawCode)) ? String(rawCode) : 'HOST_NOT_READY';
+        const code = ['PERMISSION_DENIED', 'UNSUPPORTED_CAPABILITY', 'HOST_NOT_READY', 'INVALID_PARAMS', 'INVALID_ATTACHMENTS', 'INVALID_INVOCATION', 'TASK_BUSY', 'TARGET_UNAVAILABLE', 'SUPERSEDED', 'REQUEST_KEY_CONFLICT', 'DELIVERY_UNCERTAIN', 'DELIVERY_REJECTED', 'STALE_REVISION', 'ROUTE_UNAVAILABLE', 'WORKTREE_UNAVAILABLE'].includes(String(rawCode)) ? String(rawCode) : 'HOST_NOT_READY';
+        notePluginTargetFailure(pluginTargetRequestStage((payload as { kind?: unknown })?.kind), code, log);
         return { ok: false, error: { code, message: code, retryable: code === 'TASK_BUSY' } };
       }
     }

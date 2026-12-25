@@ -235,7 +235,10 @@
     "statusCompleted": "Concluído",
     "statusFailed": "Falhou",
     "statusStopped": "Interrompido",
+    "statusBackgroundTaskFailed": "Falha na tarefa em segundo plano",
     "toolUseCount": "{{n}} chamadas de ferramenta",
+    "backgroundCommand": "Comando em segundo plano",
+    "workflow": "Fluxo de trabalho",
     "subagentTaskTitle": "Tarefa do Subagent",
     "subagentRequestedCount_one": "{{count}} item solicitado",
     "subagentRequestedCount_other": "{{count}} itens solicitados",
@@ -432,6 +435,7 @@
     "attachmentMessage": "Mensagem com anexo",
     "steeringLabel": "Intervindo: {{text}}",
     "queuedMessageLabel": "Mensagem na fila {{index}}: {{text}}",
+    "letterSending": "Enviando…",
     "editingInComposer": "Editando na caixa de entrada abaixo…",
     "cancel": "Cancelar",
     "edit": "Editar",
@@ -754,6 +758,8 @@
     "redo": "Refazer",
     "wrap": "Quebra de linha",
     "lineNumbers": "Números de linha",
+    "copyCurrentPage": "Copiar página atual",
+    "copyCurrentPageDone": "Página atual copiada ({{page}} de {{count}})",
     "rendered": "Ver documento"
   },
   "modelMismatch": {

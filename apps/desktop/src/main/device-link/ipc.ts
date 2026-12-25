@@ -587,8 +587,8 @@ export async function handleRemotePowerDevice(
   if (typeof targetDeviceId !== 'string' || !targetDeviceId.trim()) {
     throwIpcError('INVALID_PARAMS', 'targetDeviceId is required');
   }
-  if (action !== 'sleep' && action !== 'restart') {
-    throwIpcError('INVALID_PARAMS', 'action must be sleep or restart');
+  if (action !== 'sleep' && action !== 'restart' && action !== 'shutdown') {
+    throwIpcError('INVALID_PARAMS', 'action must be sleep, restart, or shutdown');
   }
   const result = await desktopWolService.requestRemotePowerFromController(
     targetDeviceId.trim(),
@@ -2470,6 +2470,10 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
     assertTrustedAppRendererEvent(event);
     return desktopCloudComputerClient.list();
   });
+  ipcMain.handle(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_RESTORED_MODEL, async (event, previous: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    return desktopCloudComputerClient.restoredModel(previous);
+  });
   ipcMain.handle(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_POWER, async (event, payload: unknown) => {
     assertTrustedAppRendererEvent(event);
     return desktopCloudComputerClient.power(payload);
@@ -2581,7 +2585,15 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps(), v
       assertTrustedAppRendererEvent(e);
       if (!Array.isArray(p.args) || p.args.length !== 1) throwIpcError('INVALID_PARAMS', 'Invalid viewer probe');
       const probe = parseRemoteDesktopRequest(p.args[0]);
-      if (probe.op !== 'capabilities' && probe.op !== 'screens') throwIpcError('PERMISSION_DENIED', 'Viewer window required');
+      if (
+        probe.op !== 'capabilities'
+        && probe.op !== 'screens'
+        && probe.op !== 'sessions'
+        && probe.op !== 'forceStop'
+        && probe.op !== 'lockScreen'
+      ) {
+        throwIpcError('PERMISSION_DENIED', 'Viewer window required');
+      }
       const scoped = invokeDepsForWindow(e.sender);
       return handleInvoke({ ...scoped, invoke: (peer, _channel, _args, options) =>
         viewerRelay(e.sender, peer, probe, () => {
