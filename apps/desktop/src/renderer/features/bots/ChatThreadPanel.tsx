@@ -1,7 +1,6 @@
 import { activeBotGroupSlowmodeSeconds, canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
 import { botGroupRichAnswerMentions, canMentionBotGroupMember, chatGroupOwnedCompanionLabels, interleaveBotGroupWork, type BotGroupMentionContextInput } from '@cindy/maker-shared/botGroupPresentation';
 import { useSplitPaneFocus } from '../cc-agent/splitPaneFocus';
-import { canResumeGroupMentionReading, claimGroupMentionPaneReading, invalidateGroupMentionReadingIntent, useGroupMentionPaneFocus, useGroupMentionReadingPreviewGuard } from './useGroupMentionPaneFocus';
 import { acknowledgeVisibleGroupTaskResults } from './botGroupTaskResultRead';
 import { BotGroupProgressStrip, BotGroupSpeakerInteraction, botGroupAutoOpenSpeaker, type BotGroupLiveSpeaker } from './BotGroupLiveStatus';
 import { copyChatSelection } from '@/components/chat/chatSelectionClipboard';
@@ -205,7 +204,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   stopping?: boolean;
   group: BotGroupDetail; rootId: string; quoteSources?: readonly BotGroupMessageView[];
   timelineDay?: number;
-  focus?: { messageId: string; nonce: number; personalMention?: boolean; readingIntent?: number } | null;
+  focus?: { messageId: string; nonce: number; personalMention?: boolean } | null;
   sharedReplies?: BotGroupSharedReplies;
   onPostPending?: (source: BotGroupMessageView) => (messageId: string | null) => void;
   onRevealShare?: (messageId: string) => boolean;
@@ -247,14 +246,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     processScroll.resumeFollow();
   }, [processScroll.resumeFollow]);
   const panelRef = useRef<HTMLElement>(null);
-  const threadMentionPaneFocused = useGroupMentionPaneFocus(panelRef, 'aside', visible ? rootId : null);
   const composerRef = useRef<BotGroupComposerHandle>(null);
-  const [mentionReading, setMentionReading] = useState(false);
-  const pauseMentionReading = useCallback(() => {
-    invalidateGroupMentionReadingIntent();
-    setMentionReading(false);
-  }, []);
-  useGroupMentionReadingPreviewGuard();
 
   const [memberContextMenu, setMemberContextMenu] = useState<BotGroupMemberContextMenuState | null>(null);
   const closeMemberContextMenu = useCallback(() => setMemberContextMenu(null), []);
@@ -744,13 +736,8 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
       mentionPositionLocked.current = false;
       return false;
     }
-    if (personalMention) {
-      if (!canResumeGroupMentionReading(focus?.readingIntent)) return true;
-      claimGroupMentionPaneReading(target);
-    }
-    setMentionReading(true);
     return true;
-  }, [focus?.personalMention, focus?.readingIntent, mentionHistory, rootId]);
+  }, [focus?.personalMention, mentionHistory, rootId]);
 
   async function postToMain(messageId: string, fromComposer: boolean, acceptedSource?: BotGroupMessageView) {
     if (readOnly || postingRef.current.has(messageId)) return false;
@@ -810,7 +797,6 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     attachmentsCount: attachmentState.attachments.length,
     getAttachmentsCount: attachmentState.getAttachmentsCount,
     addFiles: attachmentState.addFiles,
-    onBeforeAttach: pauseMentionReading,
   });
   const { quoteDraft, setQuoteDraft, acceptQuote } = useBotGroupQuoteDraft(attachmentScope);
   const sendReply = async (input: Omit<Parameters<ChatServerApi['reply']>[0], 'groupId' | 'rootId'>) => {
@@ -925,7 +911,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     const rowMenuActions = [postAction, deleteAction].filter((item): item is NonNullable<typeof item> => Boolean(item));
     return (
       <BotGroupTimelineItem
-        mentionReadGroupId={mentionReading && !editingMessageId && paneFocused && visible && threadMentionPaneFocused && hasRead && !sharing && isDataOwnerGenerationCurrent(windowOwner.current) ? group.id : undefined}
+        mentionReadGroupId={!editingMessageId && paneFocused && visible && hasRead && !sharing && isDataOwnerGenerationCurrent(windowOwner.current) ? group.id : undefined}
         mentionReadThreadRootId={isRoot ? undefined : rootId}
         firstRow={isRoot}
         presentation="thread"
@@ -1122,9 +1108,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     }
     return lockControl ?? followControl;
   };
-  return <ThreadPanel inlineActions={false} embedded={embedded} onFocusCapture={event => {
-    if ((event.target as HTMLElement | null)?.closest('input,textarea,[contenteditable="true"]')) pauseMentionReading();
-  }} {...dropHandlers} panelRef={panelRef} resize={resize} onClose={onClose}
+  return <ThreadPanel inlineActions={false} embedded={embedded} {...dropHandlers} panelRef={panelRef} resize={resize} onClose={onClose}
     leading={onBack ? (
       <Tip text={t(key('thread.backToList'))}>
         <Button variant="secondary" tone="quiet" size="md"
@@ -1142,15 +1126,13 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
             </div>
           ) : null}
           {!sharing && !readOnly && root && !root.deleted && !root.locked ? (
-            <BotGroupSelectionQuoteButton draftKey={attachmentScope} containerRef={scrollRef} onAdd={pauseMentionReading} />
+            <BotGroupSelectionQuoteButton draftKey={attachmentScope} containerRef={scrollRef} />
           ) : null}
           <div ref={scrollRef} data-group-mention-viewport="" onCopy={copyChatSelection}
-            onPointerDownCapture={event => {
-              if (!(event.target as HTMLElement).closest('input,textarea,[contenteditable="true"]')) setMentionReading(true);
-            }} className="min-h-0 flex-1 overflow-y-auto px-5 pb-5 pt-3"
+            className="min-h-0 flex-1 overflow-y-auto px-5 pb-5 pt-3"
             onClickCapture={processScroll.onClickCapture}
-            onWheel={event => { mentionPositionLocked.current = false; if (!(event.target as HTMLElement).closest('input,textarea,[contenteditable="true"]')) setMentionReading(true); navigateTimeline(() => processScroll.onWheel(event)); }}
-            onKeyDown={event => { if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key) && !(event.target as HTMLElement).closest('input,textarea,[contenteditable="true"]')) { mentionPositionLocked.current = false; setMentionReading(true); } navigateTimeline(() => processScroll.onKeyDown(event)); }}
+            onWheel={event => { mentionPositionLocked.current = false; navigateTimeline(() => processScroll.onWheel(event)); }}
+            onKeyDown={event => { if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key) && !(event.target as HTMLElement).closest('input,textarea,[contenteditable="true"]')) { mentionPositionLocked.current = false; } navigateTimeline(() => processScroll.onKeyDown(event)); }}
             onPointerDown={event => { mentionPositionLocked.current = false; processScroll.onPointerDown(event); }}
             onPointerUp={processScroll.onPointerUp}
             onPointerCancel={processScroll.onPointerUp}
@@ -1299,7 +1281,6 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
                 <label className={cn('inline-flex min-h-7 min-w-0 select-none items-center gap-2 text-13 text-[var(--text-secondary)] transition-colors duration-[var(--motion-fast)]',
                   sending || readOnly ? 'opacity-50' : 'cursor-pointer hover:text-[var(--text-primary)]')}>
                   <Checkbox checked={alsoSend} disabled={sending || readOnly} onChange={event => {
-                    pauseMentionReading();
                     setAlsoSend(event.currentTarget.checked);
                   }} />
                   <span className="min-w-0 truncate" title={t(key('thread.alsoSend'))}>{t(key('thread.alsoSend'))}</span>
@@ -1312,7 +1293,6 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
               onSendStart={onSendStart}
               onSendSettled={onSendSettled}
               onSent={onSent}
-              onDraftEditing={pauseMentionReading}
             />
           )}
         </>}
