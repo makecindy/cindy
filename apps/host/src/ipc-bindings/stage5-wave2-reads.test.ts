@@ -196,6 +196,20 @@ test('messages:nav-index reads paginated nav index from the owner database and s
     [['c-u1', 'prompt u1', undefined]],
   );
 
+  h.db.insert(messages).values([
+    row('img-only', 500, { content: JSON.stringify({ text: '', images: [{ mediaId: 'img-1' }], files: [] }) }),
+    row('file-only', 510, { content: JSON.stringify({ text: '', images: [], files: [{ name: 'notes.pdf', path: '/tmp/notes.pdf' }] }) }),
+  ]).run();
+  const legacyPage = ok(await h.invoke(navIndex, 's-nav', { limit: 10 })) as { entries: Array<Record<string, unknown>> };
+  const v2Page = ok(await h.invoke(`${navIndex}:v2`, 's-nav', { limit: 10 })) as { entries: Array<Record<string, unknown>> };
+  const byId = (page: typeof legacyPage, id: string) => page.entries.find(entry => entry.id === id)!;
+  assert.equal(byId(legacyPage, 'c-img-only').attachmentKind, undefined);
+  assert.equal(byId(legacyPage, 'c-file-only').attachmentKind, undefined);
+  assert.equal(byId(v2Page, 'c-img-only').attachmentKind, 'image');
+  assert.equal(byId(v2Page, 'c-file-only').attachmentKind, 'file');
+  assert.equal(checkHostIpcValue(findHostIpcEntry(navIndex)!.result, legacyPage), null);
+  assert.equal(checkHostIpcValue(findHostIpcEntry(`${navIndex}:v2`)!.result, v2Page), null);
+
   const emptyMissing = ok(await h.invoke(navIndex, 'missing-session')) as typeof page1;
   assert.deepEqual(emptyMissing, { entries: [], hasMore: false, nextCursor: null, clearedAtMs: null });
   assert.deepEqual(code(await h.invoke(navIndex, ' ')), [400, 'INVALID_PARAMS']);
