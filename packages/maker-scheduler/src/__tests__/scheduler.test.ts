@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   Scheduler,
   DEFAULT_MAX_CONCURRENT_RUNS,
@@ -856,6 +856,220 @@ function makeHarness(opts?: {
   });
   return { scheduler, storage, clock, runner, fireCalls };
 }
+
+describe('one-time schedules that still have a run ahead', () => {
+  const at = (hour: number, minute = 0, day = 1) => Date.UTC(2026, 0, day, hour, minute);
+  const once = { ...baseInput, cronExpr: '0 11 * * *', recurring: false };
+  const outcomes = {
+    success: async () => ({ sessionId: 'run-task' }),
+    failure: async (): Promise<FireResult> => { throw new Error('provider failed'); },
+    cancel: async (): Promise<FireResult> => { throw new Error('The operation was aborted'); },
+  };
+  const opened: Harness[] = [];
+
+  function open(previous?: Harness, runnerImpl?: (schedule: Schedule, ctx: FireContext) => Promise<FireResult>) {
+    const harness = makeHarness({ storage: previous?.storage, clock: previous?.clock, runnerImpl });
+    opened.push(harness);
+    return harness;
+  }
+
+  async function restart(previous: Harness, options?: { interrupted?: boolean }) {
+    await previous.scheduler.stop(options);
+    const restarted = open(previous);
+    await restarted.scheduler.start();
+    return restarted;
+  }
+
+  async function firesAt(harness: Harness, time: number) {
+    const before = harness.fireCalls.length;
+    harness.clock.setTo(time);
+    await harness.scheduler.tick();
+    return harness.fireCalls.length - before;
+  }
+
+  async function startRun(ranEarly = false) {
+    let settle!: (outcome: keyof typeof outcomes) => void;
+    const settled = new Promise<keyof typeof outcomes>((resolve) => { settle = resolve; });
+    const harness: Harness = open(undefined, async (schedule, ctx) => {
+      if (harness.fireCalls.length !== (ranEarly ? 2 : 1)) return { sessionId: 'other-task' };
+      await ctx.onSessionBound?.('run-task');
+      ctx.onTurnActive?.('run-task');
+      return outcomes[await settled]();
+    });
+    await harness.scheduler.start();
+    const schedule = await harness.scheduler.create(once);
+    if (ranEarly) {
+      harness.clock.setTo(at(10));
+      await harness.scheduler.runNow(schedule.id);
+    }
+    harness.clock.setTo(at(11));
+    const run = harness.scheduler.tick();
+    await vi.waitFor(async () => expect((await harness.storage.listRuns(schedule.id))[0]?.sessionId).toBe('run-task'));
+    return { harness, id: schedule.id, async finish(outcome: keyof typeof outcomes) { settle(outcome); await run; } };
+  }
+
+  afterEach(async () => {
+    for (const harness of opened.splice(0)) await harness.scheduler.stop();
+  });
+
+  it.each([
+    ['Run now', async (harness: Harness) => {
+      const schedule = await harness.scheduler.create(once);
+      harness.clock.setTo(at(10));
+      await harness.scheduler.runNow(schedule.id);
+      return schedule.id;
+    }, at(11)],
+    ['a repeating schedule became one-time', async (harness: Harness) => {
+      const schedule = await harness.scheduler.create({ ...once, cronExpr: '0 * * * *', recurring: true });
+      expect(await firesAt(harness, at(1))).toBe(1);
+      await harness.scheduler.update(schedule.id, { cronExpr: once.cronExpr, recurring: false });
+      return schedule.id;
+    }, at(11)],
+    ['a finished one-time schedule was resumed', async (harness: Harness) => {
+      const schedule = await harness.scheduler.create(once);
+      expect(await firesAt(harness, at(11))).toBe(1);
+      await harness.scheduler.resume(schedule.id);
+      return schedule.id;
+    }, at(11, 0, 2)],
+  ])('runs once at the saved time after a restart when %s', async (_label, prepare, dueAt) => {
+    const original = open();
+    await original.scheduler.start();
+    const id = await prepare(original);
+    const restarted = await restart(original);
+    expect(await restarted.scheduler.get(id)).toMatchObject({ status: 'active', nextFireAt: dueAt });
+    expect(await firesAt(restarted, dueAt - 1)).toBe(0);
+    expect(await firesAt(restarted, dueAt)).toBe(1);
+    const again = await restart(restarted);
+    expect(await firesAt(again, dueAt + 24 * 60 * 60_000)).toBe(0);
+    expect(await again.scheduler.get(id)).toMatchObject({ status: 'expired', nextFireAt: undefined });
+  });
+
+  it.each([
+    ['inside', at(11, 5), at(11)],
+    ['outside', at(11, 6), at(11, 0, 2)],
+  ])('treats a time missed while closed like an untouched one-time schedule (%s the catch-up window)', async (_label, openedAt, expected) => {
+    const original = open();
+    await original.scheduler.start();
+    const untouched = await original.scheduler.create(once);
+    const ranEarly = await original.scheduler.create(once);
+    original.clock.setTo(at(10));
+    await original.scheduler.runNow(ranEarly.id);
+    await original.scheduler.stop();
+    original.clock.setTo(openedAt);
+    const restarted = await restart(original);
+    expect((await restarted.scheduler.get(untouched.id))?.nextFireAt).toBe(expected);
+    expect((await restarted.scheduler.get(ranEarly.id))?.nextFireAt).toBe(expected);
+  });
+
+  it('does not run again after a restart when Run now came after the missed time', async () => {
+    const original = open();
+    await original.scheduler.start();
+    const schedule = await original.scheduler.create(once);
+    original.clock.setTo(at(11, 1));
+    await original.scheduler.runNow(schedule.id);
+    const restarted = await restart(original);
+    expect(await firesAt(restarted, at(11, 2))).toBe(0);
+    expect(await firesAt(restarted, at(11, 0, 2))).toBe(0);
+  });
+
+  it.each((['success', 'failure', 'cancel'] as const).flatMap((outcome) =>
+    [false, true].map((restarts) => ({ outcome, restarts })),
+  ))('runs at the later time saved during a run ($outcome, restart=$restarts)', async ({ outcome, restarts }) => {
+    const { harness, id, finish } = await startRun();
+    await harness.scheduler.update(id, { cronExpr: '0 15 * * *' });
+    harness.clock.setTo(at(11, 10));
+    await finish(outcome);
+    expect(await harness.scheduler.get(id)).toMatchObject({ status: 'active', nextFireAt: at(15) });
+    const current = restarts ? await restart(harness) : harness;
+    expect(await firesAt(current, at(15) - 1)).toBe(0);
+    expect(await firesAt(current, at(15))).toBe(1);
+    expect(await firesAt(current, at(15, 0, 2))).toBe(0);
+    expect(await current.scheduler.get(id)).toMatchObject({ status: 'expired', nextFireAt: undefined });
+  });
+
+  it.each([false, true])('keeps the later time when the app restarts during the run (continued=%s)', async (continued) => {
+    const { harness, id, finish } = await startRun();
+    await harness.scheduler.update(id, { cronExpr: '0 15 * * *' });
+    const restarted = await restart(harness, { interrupted: true });
+    await finish('failure');
+    if (continued) {
+      harness.storage.claimInterruptedRun = async () =>
+        harness.storage.updateRun(harness.fireCalls[0]!.ctx.runId, { status: 'running', errorMsg: undefined });
+      restarted.clock.setTo(at(11, 10));
+      await (await restarted.scheduler.resumeInterruptedRun('run-task'))!.completion;
+      restarted.fireCalls.length = 0;
+    }
+    expect(await restarted.scheduler.get(id)).toMatchObject({ status: 'active', nextFireAt: at(15) });
+    expect(await firesAt(restarted, at(15))).toBe(1);
+    expect(await restarted.scheduler.get(id)).toMatchObject({ status: 'expired', nextFireAt: undefined });
+  });
+
+  it.each([false, true])('does not add a run when the same time is saved again during a run (continued after restart=%s)', async (continued) => {
+    const { harness, id, finish } = await startRun();
+    const save = { name: 'Renamed', cronExpr: once.cronExpr, timezone: once.timezone, intervalMs: undefined, recurring: false, manual: false };
+    let current = harness;
+    if (continued) {
+      current = await restart(harness, { interrupted: true });
+      await finish('failure');
+      await current.scheduler.update(id, save);
+      harness.storage.claimInterruptedRun = async () =>
+        harness.storage.updateRun(harness.fireCalls[0]!.ctx.runId, { status: 'running', errorMsg: undefined });
+      await (await current.scheduler.resumeInterruptedRun('run-task'))!.completion;
+    } else {
+      await harness.scheduler.update(id, save);
+      await finish('success');
+    }
+    expect(await current.scheduler.get(id)).toMatchObject({ name: 'Renamed', status: 'expired', nextFireAt: undefined });
+    expect(await firesAt(current, at(11, 0, 2))).toBe(0);
+  });
+
+  it.each(['another process', 'a restart'] as const)('does not add a run when the same time is saved from %s after an earlier Run now', async (from) => {
+    const { harness, id, finish } = await startRun(true);
+    let current: Harness;
+    if (from === 'a restart') {
+      current = await restart(harness, { interrupted: true });
+      await finish('failure');
+      await current.scheduler.update(id, { cronExpr: once.cronExpr });
+      harness.storage.claimInterruptedRun = async () =>
+        harness.storage.updateRun(harness.fireCalls[1]!.ctx.runId, { status: 'running', errorMsg: undefined });
+      await (await current.scheduler.resumeInterruptedRun('run-task'))!.completion;
+    } else {
+      current = open(harness);
+      await current.scheduler.start();
+      await current.scheduler.update(id, { cronExpr: once.cronExpr });
+      await finish('success');
+    }
+    expect(await current.scheduler.get(id)).toMatchObject({ status: 'expired', nextFireAt: undefined });
+    expect(await firesAt(current, at(11, 0, 2))).toBe(0);
+  });
+
+  it('schedules the same time again when only a Run now was interrupted and the time was already lost', async () => {
+    const harness = open();
+    await harness.scheduler.start();
+    const schedule = await harness.scheduler.create(once);
+    harness.clock.setTo(at(10));
+    const { runId } = await harness.scheduler.runNow(schedule.id);
+    await harness.storage.updateRun(runId, { status: 'interrupted' });
+    await harness.storage.update(schedule.id, { nextFireAt: undefined });
+    await harness.scheduler.update(schedule.id, { cronExpr: once.cronExpr });
+    expect((await harness.scheduler.get(schedule.id))?.nextFireAt).toBe(at(11));
+  });
+
+  it.each(['pause', 'delete', 'deadline'] as const)('does not wake a schedule after %s, even with a later time saved during the run', async (action) => {
+    const { harness, id, finish } = await startRun();
+    const exemptRunId = harness.fireCalls[0]!.ctx.runId;
+    await harness.scheduler.update(id, { cronExpr: '0 15 * * *', ...(action === 'deadline' ? { expireAt: at(12) } : {}) });
+    if (action === 'pause') await harness.scheduler.pause(id, { exemptRunId });
+    if (action === 'delete') await harness.scheduler.delete(id, { exemptRunId });
+    await finish('success');
+    const restarted = await restart(harness);
+    expect(await firesAt(restarted, at(15))).toBe(0);
+    expect(await firesAt(restarted, at(15, 0, 2))).toBe(0);
+    expect((await restarted.scheduler.get(id))?.status).toBe(
+      action === 'pause' ? 'paused' : action === 'delete' ? undefined : 'expired',
+    );
+  });
+});
 
 describe('Scheduler', () => {
   let h: Harness;

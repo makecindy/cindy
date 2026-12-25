@@ -789,6 +789,15 @@ export class Scheduler extends EventEmitter {
       schedule.lastFiredAt === undefined && await this.storage.hasUnfinishedRuns(schedule.id);
   }
 
+  private async hasStartedOnceRun(schedule: Schedule): Promise<boolean> {
+    if (schedule.status !== 'active' || schedule.recurring || schedule.manual || schedule.nextFireAt !== undefined) return false;
+    if ([...this.automaticDispatchSchedules.values()].some((dispatched) => dispatched.id === schedule.id)) return true;
+    if (!await this.storage.hasUnfinishedRuns(schedule.id)) return false;
+    const { lastFiredAt } = schedule;
+    return lastFiredAt === undefined || (await this.storage.listRuns(schedule.id)).some((run) =>
+      (run.status === 'running' || run.status === 'interrupted') && run.firedAt > lastFiredAt);
+  }
+
   async stop(options?: { interrupted?: boolean }): Promise<void> {
     this.stopRequested = true;
     if (this.tickHandle) {
@@ -2177,7 +2186,7 @@ export class Scheduler extends EventEmitter {
             }
           }
           patch.nextFireAt = beforeDeadline(current, nextAt);
-        } else if (current.status !== 'paused') {
+        } else if (current.status !== 'paused' && current.nextFireAt === undefined) {
           patch.status = 'expired';
           patch.nextFireAt = undefined;
         }
@@ -2719,13 +2728,18 @@ export class Scheduler extends EventEmitter {
     ) {
       nextCronOrMonthlyFire(candidate.cronExpr, now, candidate.timezone);
     }
-    const needsRecompute =
+    const keepsStartedOnce = !candidate.recurring && !candidate.manual &&
+      candidate.cronExpr === existing.cronExpr &&
+      candidate.timezone === existing.timezone &&
+      (candidate.intervalMs ?? undefined) === existing.intervalMs &&
+      await this.hasStartedOnceRun(existing);
+    const needsRecompute = !keepsStartedOnce && (
       (expiryChanged && existing.nextFireAt === undefined && !this.inflightByschedule.has(id)) ||
       patch.cronExpr !== undefined ||
       patch.timezone !== undefined ||
       patch.manual !== undefined ||
       intervalKeyPresent ||
-      shouldReactivateExpired;
+      shouldReactivateExpired);
     let recomputeFromTo: { from: number | undefined; to: number | undefined } | null = null;
     if (needsRecompute) {
       const merged: Schedule = { ...existing, ...updates };
@@ -4806,7 +4820,8 @@ function computeNextFireAt(
 ): number | undefined {
   if (hasExpired(schedule, fromMs)) return undefined;
   if (schedule.manual) return undefined;
-  if (!schedule.recurring && schedule.lastFiredAt !== undefined) return undefined;
+  if (!schedule.recurring && schedule.lastFiredAt !== undefined &&
+    (schedule.nextFireAt === undefined || schedule.nextFireAt <= schedule.lastFiredAt)) return undefined;
   const nextCronAt = nextCronOrMonthlyFire(schedule.cronExpr, fromMs, schedule.timezone);
   const persistedNextAt = options?.ignorePersistedNextFireAt ? undefined : beforeDeadline(schedule, schedule.nextFireAt);
   if (
