@@ -190,6 +190,7 @@ export function registerSubscriptionAccountsIpc(): void {
     } catch (error) {
       const reason = error instanceof Error ? error.message : '';
       const unreachable = isAccountServiceUnreachable(error) && !(error instanceof CodexAccountReadClosedError);
+      const pluginStage = error instanceof PluginAccountLoginError ? error.stage : undefined;
       if (reason !== 'login_cancelled')
         log.warn('subscription account command failed', {
           action: command.action,
@@ -197,6 +198,7 @@ export function registerSubscriptionAccountsIpc(): void {
           reason: unreachable ? 'account_service_unreachable'
             : KNOWN_FAILURE_REASONS.has(reason) ? reason
               : error instanceof Error ? error.name : typeof error,
+          ...(pluginStage ? { stage: pluginStage } : {}),
         });
       if (reason === 'Account not found') throwIpcError('NOT_FOUND', 'Subscription account not found');
       if (!context && isPluginEngineProviderIdShape(command.providerId)
