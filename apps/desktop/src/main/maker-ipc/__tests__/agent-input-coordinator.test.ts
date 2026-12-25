@@ -3835,6 +3835,7 @@ function createHarness(opts?: {
   sendToSessionHint?: AgentInputCoordinatorDeps['sendToSessionHint'];
   supportsSameTurnSteer?: AgentInputCoordinatorDeps['supportsSameTurnSteer'];
   isAwaitingBackgroundTasks?: AgentInputCoordinatorDeps['isAwaitingBackgroundTasks'];
+  hasPendingAgentSwitch?: AgentInputCoordinatorDeps['hasPendingAgentSwitch'];
   remoteStartupRecovery?: AgentInputCoordinatorDeps['remoteStartupRecovery'];
   onPersistedSendRejected?: AgentInputCoordinatorDeps['onPersistedSendRejected'];
   restoreLocalTaskActionGuard?: AgentInputCoordinatorDeps['restoreLocalTaskActionGuard'];
@@ -4016,6 +4017,7 @@ function createHarness(opts?: {
     isTurnRunning: () => running,
     ...(opts?.supportsSameTurnSteer ? { supportsSameTurnSteer: opts.supportsSameTurnSteer } : {}),
     ...(opts?.isAwaitingBackgroundTasks ? { isAwaitingBackgroundTasks: opts.isAwaitingBackgroundTasks } : {}),
+    ...(opts?.hasPendingAgentSwitch ? { hasPendingAgentSwitch: opts.hasPendingAgentSwitch } : {}),
     ...(opts?.remoteStartupRecovery ? { remoteStartupRecovery: opts.remoteStartupRecovery } : {}),
     isLiveTurnRunning: () => {
       if (liveRunningOverride === 'unknown') return undefined;
@@ -12926,6 +12928,22 @@ describe('AgentInputCoordinator input while only background tasks run', () => {
       expect(h.steerToAgent).not.toHaveBeenCalled();
       expect(queuedIds(h)).toEqual(['follow-up']);
     });
+
+  it('keeps a message queued while a model switch is pending', async () => {
+    let pendingSwitch = true;
+    const { h, setAwaiting } = await waitingHarness({ hasPendingAgentSwitch: () => pendingSwitch });
+    setAwaiting(true);
+    h.coordinator.enqueue(sid, makeItem('follow-up', 'follow up'));
+    await flush();
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(queuedIds(h)).toEqual(['follow-up']);
+
+    pendingSwitch = false;
+    h.coordinator.wakeSession(sid, 'pending-switch-cleared');
+    await flush();
+    expect(h.steerToAgent).toHaveBeenCalledTimes(1);
+    expect(queuedIds(h)).toEqual([]);
+  });
 
   it('keeps a rejected message queued without retrying until the turn ends', async () => {
     const { h, setAwaiting } = await waitingHarness();
