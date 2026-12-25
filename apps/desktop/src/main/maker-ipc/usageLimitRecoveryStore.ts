@@ -29,6 +29,7 @@ export interface SavedUsageLimitWait extends UsageLimitRecoverySnapshot {
   resumeAt: number;
   attempts: number;
   groupQuota?: boolean;
+  accountSwitch?: boolean;
   savedAt: number;
   route: string;
 }
