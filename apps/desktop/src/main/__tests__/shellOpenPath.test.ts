@@ -6,6 +6,7 @@ vi.mock('electron', () => ({
 }));
 
 const {
+  canRevealChatFile,
   isLocalOriginalForPluginOpen,
   openTaskDirectoryInEditor,
   resolveLocalCindyPackageForOpen,
@@ -127,6 +128,73 @@ describe('resolveShellOpenPathTarget', () => {
     expect(() => resolveShellOpenPathTarget('cindy-media://blobs/../../secret.ogg')).toThrow(
       'invalid url',
     );
+  });
+});
+
+describe('canRevealChatFile', () => {
+  const mac = '/Users/a/Library/Application Support/Cindy';
+  const win = 'C:\\Users\\a\\AppData\\Roaming\\Cindy';
+  const isolated = '/Volumes/External/profiles/isolated-dev';
+
+  it.each([
+    [mac, '/private/tmp/work/remote-file-cache/archive.zip', true],
+    [mac, '/private/tmp/work/chat-attachment-cache/archive.zip', true],
+    [mac, '/private/tmp/Cindy/Remote-File-Cache/chat-attachment-cache/archive.zip', true],
+    [mac, `${mac}/work/remote-file-cache/archive.zip`, true],
+    [mac, `${mac}/remote-file-cache-old/archive.zip`, true],
+    [mac, `${mac}/remote-file-cache/a.dmg`, false],
+    [mac, `${mac}/chat-attachment-cache/owner/abc.dmg`, false],
+    [mac, `${mac.toUpperCase()}/Remote-File-Cache/nested/archive.zip`, false],
+    [mac, `${mac}/work/../CHAT-ATTACHMENT-CACHE/owner/a.zip`, false],
+    [isolated, `${isolated}/remote-file-cache/nested/archive.zip`, false],
+    [isolated, `${isolated}/chat-attachment-cache/owner/a.zip`, false],
+    [isolated, `${isolated}/work/chat-attachment-cache/archive.zip`, true],
+  ] as const)('checks the macOS profile %s for %s', async (profile, filePath, expected) => {
+    const roots = [`${profile}/remote-file-cache`, `${profile}/chat-attachment-cache`];
+    await expect(canRevealChatFile(filePath, roots, {
+      platform: 'darwin', isPathAllowed: () => true, realpath: async (entry) => entry,
+    })).resolves.toBe(expected);
+  });
+
+  it.each([
+    ['C:\\Users\\a\\work\\Remote-File-Cache\\archive.zip', true],
+    ['C:\\Users\\a\\work\\chat-attachment-cache\\owner\\archive.zip', true],
+    [`${win}\\remote-file-cache-old\\启动台+.dmg`, true],
+    [`${win}\\Remote-File-Cache\\hash-启动台+.dmg`, false],
+    ['c:/users/a/appdata/roaming/cindy/chat-attachment-cache/owner/archive.zip', false],
+  ] as const)('checks Windows cache boundaries for %s', async (filePath, expected) => {
+    const roots = [`${win}\\remote-file-cache`, `${win}\\chat-attachment-cache`];
+    await expect(canRevealChatFile(filePath, roots, {
+      platform: 'win32', isPathAllowed: () => true, realpath: async (entry) => entry,
+    })).resolves.toBe(expected);
+  });
+
+  it('allows local files before the cache directories have been created', async () => {
+    const file = path.resolve('project', 'remote-file-cache', 'archive.zip');
+    const root = path.resolve('profile', 'remote-file-cache');
+    await expect(canRevealChatFile(file, [root], {
+      isPathAllowed: () => true,
+      realpath: async (entry) => {
+        if (entry === root) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+        return entry;
+      },
+    })).resolves.toBe(true);
+  });
+
+  it('rejects a blocked path before reading the file system', async () => {
+    const realpath = vi.fn();
+    await expect(canRevealChatFile(path.resolve('blocked.zip'), [], {
+      isPathAllowed: () => false, realpath,
+    })).resolves.toBe(false);
+    expect(realpath).not.toHaveBeenCalled();
+  });
+
+  it('blocks an alias of a cache copy even when the profile itself is relocated', async () => {
+    const root = `${isolated}/remote-file-cache`;
+    await expect(canRevealChatFile('/work/link.zip', [root], {
+      platform: 'darwin', isPathAllowed: () => true,
+      realpath: async (entry) => entry === root ? '/data/cache' : '/data/cache/archive.zip',
+    })).resolves.toBe(false);
   });
 });
 

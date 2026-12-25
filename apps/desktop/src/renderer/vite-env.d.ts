@@ -3948,6 +3948,8 @@ interface ElectronAPI {
   ) => Promise<string>;
   cancelCindyMakeTask: (runId: string) => Promise<{ success: boolean }>;
 
+  canRevealChatFile: (filePath: string) => Promise<boolean>;
+
   /**
    * Reveal a file in the OS file manager (Explorer / Finder). Accepts either
    * an `xdt-image://` URL (resolved on the main side) or an absolute file

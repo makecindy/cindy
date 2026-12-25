@@ -38,6 +38,7 @@ const CACHE_PATH = '/tmp/cindy-cache/notes.txt';
 const chatFetch = vi.fn();
 const readFile = vi.fn();
 const openPath = vi.fn();
+const canRevealChatFile = vi.fn();
 const showItemInFolder = vi.fn();
 const openCindyFile = vi.fn();
 const inspectGhost = vi.fn();
@@ -129,6 +130,7 @@ beforeEach(() => {
   chatFetch.mockReset();
   chatFetch.mockResolvedValue({ ok: true, cachePath: CACHE_PATH, size: 2, stale: false });
   openPath.mockReset();
+  canRevealChatFile.mockReset().mockResolvedValue(true);
   showItemInFolder.mockReset();
   showItemInFolder.mockResolvedValue({ success: true });
   openCindyFile.mockReset();
@@ -150,6 +152,7 @@ beforeEach(() => {
     value: {
       platform: 'darwin',
       openPath,
+      canRevealChatFile,
       showItemInFolder,
       cindyFiles: { open: openCindyFile },
       ghosts: {
@@ -342,25 +345,45 @@ it('allows revealing a local .dmg file in the file manager while keeping direct 
   expect(showItemInFolder).toHaveBeenCalledExactlyOnceWith({ filePath: '/workdir/启动台+.dmg' });
 });
 
+it.each(['remote-file-cache', 'chat-attachment-cache', 'remote-file-cache-old'])(
+  'reveals an ordinary local archive in a directory named %s',
+  async (directory) => {
+    const filePath = `/private/tmp/work/${directory}/archive.zip`;
+    readFile.mockResolvedValue({ ok: false, code: 'BINARY_FILE' });
+    render(<LocalPreview filePath={filePath} />);
+    await screen.findByText(i18n.t('ccAgent.workdirBrowse.unrenderable.notSupported'));
+
+    const revealItem = await openMoreMenuAndFindRevealItem();
+    expect(revealItem.getAttribute('aria-disabled')).not.toBe('true');
+    expect(revealItem.hasAttribute('data-disabled')).toBe(false);
+    await act(async () => fireEvent.click(revealItem));
+
+    expect(canRevealChatFile).toHaveBeenCalledExactlyOnceWith(filePath);
+    expect(showItemInFolder).toHaveBeenCalledExactlyOnceWith({ filePath });
+    expect(openPath).not.toHaveBeenCalled();
+  },
+);
+
 it.each([
   {
     label: 'downgraded .bin cache copy',
     filePath: '/cache/random.bin',
-    fileName: '启动台+.dmg',
+    managed: false,
   },
   {
     label: 'chat-attachment-cache copy',
     filePath: '/Users/a/Library/Application Support/Cindy/chat-attachment-cache/owner/installer.dmg',
-    fileName: '启动台+.dmg',
+    managed: true,
   },
   {
     label: 'remote-file-cache copy',
     filePath: '/Users/a/Library/Application Support/Cindy/remote-file-cache/hash-installer.dmg',
-    fileName: '启动台+.dmg',
+    managed: true,
   },
-])('keeps open in file manager disabled for a local $label', async ({ filePath, fileName }) => {
+])('keeps open in file manager disabled for a local $label', async ({ filePath, managed }) => {
   readFile.mockResolvedValue({ ok: false, code: 'BINARY_FILE' });
-  render(<FileLightbox filePath={filePath} fileName={fileName} onClose={() => {}} />);
+  canRevealChatFile.mockResolvedValue(!managed);
+  render(<FileLightbox filePath={filePath} fileName="启动台+.dmg" onClose={() => {}} />);
   await screen.findByText(i18n.t('ccAgent.workdirBrowse.unrenderable.notSupported'));
 
   const revealItem = await openMoreMenuAndFindRevealItem();
@@ -369,6 +392,28 @@ it.each([
 
   await act(async () => fireEvent.click(revealItem));
 
+  if (managed) expect(canRevealChatFile).toHaveBeenCalledExactlyOnceWith(filePath);
+  else expect(canRevealChatFile).not.toHaveBeenCalled();
+  expect(showItemInFolder).not.toHaveBeenCalled();
+});
+
+it.each(['replacement', 'refresh'])('invalidates the reveal check on preview %s', async (change) => {
+  const original = '/private/tmp/work/remote-file-cache/archive.zip';
+  const next = change === 'refresh' ? original : '/isolated/profile/remote-file-cache/archive.zip';
+  const pending = Promise.withResolvers<boolean>();
+  readFile.mockResolvedValue({ ok: false, code: 'BINARY_FILE' });
+  canRevealChatFile.mockResolvedValueOnce(true).mockReturnValueOnce(pending.promise);
+  const { rerender } = render(<FileLightbox filePath={original} onClose={() => {}} />);
+  await screen.findByText(i18n.t('ccAgent.workdirBrowse.unrenderable.notSupported'));
+  const revealItem = await openMoreMenuAndFindRevealItem();
+  expect(revealItem.hasAttribute('data-disabled')).toBe(false);
+
+  rerender(<FileLightbox filePath={next} refreshToken={change === 'refresh' ? 1 : 0} onClose={() => {}} />);
+  await waitFor(() => expect(canRevealChatFile).toHaveBeenCalledTimes(2));
+  expect(canRevealChatFile).toHaveBeenLastCalledWith(next);
+  expect(revealItem.hasAttribute('data-disabled')).toBe(true);
+  await act(async () => pending.resolve(false));
+  await act(async () => fireEvent.click(revealItem));
   expect(showItemInFolder).not.toHaveBeenCalled();
 });
 
@@ -401,6 +446,7 @@ it.each(['/remote/workdir/启动台+.dmg', '/remote/workdir/archive.zip'])(
 
     await act(async () => fireEvent.click(revealItem));
 
+    expect(canRevealChatFile).not.toHaveBeenCalled();
     expect(showItemInFolder).not.toHaveBeenCalled();
   },
 );

@@ -2,7 +2,9 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { stripWinNamespace } from './filePathPolicy.js';
+import { isPathAllowedAgainst, stripWinNamespace } from './filePathPolicy.js';
+import { createLogger } from './logger.js';
+import { resolveRealpathWithPercentFallback } from './percentEncodedPathCore.js';
 
 import type { CindyPackageOpenResolution } from './cindy-brain/openFileInstallCore.js';
 import * as cindyMediaBlobStore from './cindy-media/blobStore.desktop.js';
@@ -77,6 +79,48 @@ export function isLocalOriginalForPluginOpen(
   });
 }
 
+function resolveManagedCopyRoots(roots: readonly string[], realpath: (path: string) => Promise<string>) {
+  return Promise.all(roots.filter(Boolean).map(async (root) => {
+    try {
+      return await realpath(root);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return root;
+      throw error;
+    }
+  }));
+}
+
+export async function canRevealChatFile(
+  filePath: string,
+  managedCopyRoots: readonly string[],
+  deps: {
+    isPathAllowed(path: string): boolean;
+    platform?: NodeJS.Platform;
+    realpath?(path: string): Promise<string>;
+  },
+): Promise<boolean> {
+  const platform = deps.platform ?? process.platform;
+  const pathApi = platform === 'win32' ? path.win32 : path.posix;
+  const realpath = deps.realpath ?? fs.realpath;
+  const fold = (value: string) => platform === 'darwin' ? value.toLowerCase() : value;
+  const isAllowed = (value: string, roots = managedCopyRoots) =>
+    deps.isPathAllowed(value) && isPathAllowedAgainst(fold(value), roots.map(fold), platform);
+  const target = await resolveRealpathWithPercentFallback(pathApi.normalize(filePath), {
+    isAllowed, realpathFn: realpath,
+  });
+  if (!target.ok) return false;
+  try {
+    const roots = await resolveManagedCopyRoots(managedCopyRoots, realpath);
+    return isAllowed(target.realPath, [...managedCopyRoots, ...roots]);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    createLogger('shell:can-reveal-chat-file').warn('Cache root check failed', {
+      code: code === 'EACCES' || code === 'EPERM' || code === 'ELOOP' ? code : 'UNKNOWN',
+    });
+    return false;
+  }
+}
+
 export async function resolveLocalOriginalForPluginOpen(
   input: string,
   filePath: string,
@@ -89,16 +133,9 @@ export async function resolveLocalOriginalForPluginOpen(
 ): Promise<string | null> {
   if (!isLocalOriginalForPluginOpen(input, filePath, managedCopyRoots)) return null;
   try {
-    const [target, ...roots] = await Promise.all([
+    const [target, roots] = await Promise.all([
       files.realpath(filePath),
-      ...managedCopyRoots.filter(Boolean).map(async (root) => {
-        try {
-          return await files.realpath(root);
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return root;
-          throw error;
-        }
-      }),
+      resolveManagedCopyRoots(managedCopyRoots, (root) => files.realpath(root)),
     ]);
     if (!isPathAllowed(target) || !isLocalOriginalForPluginOpen(input, target, [...managedCopyRoots, ...roots])) {
       return null;

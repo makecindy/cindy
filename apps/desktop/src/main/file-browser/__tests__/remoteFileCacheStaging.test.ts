@@ -24,6 +24,7 @@ const {
   cleanupOwnedUnpersistedStagedChatAttachments,
   getChatAttachmentCacheRoot,
   getChatAttachmentOwnerCacheRoot,
+  getChatFileRevealCacheRoots,
   getRemoteFileCacheRoot,
   stageLocalFileToCache,
   sweepCacheOnStartup,
@@ -34,6 +35,17 @@ afterEach(async () => {
 });
 
 describe('chat attachment staging cache', () => {
+  it('protects caches in both Electron userData and the attached service profile from reveal', () => {
+    const profile = path.join(os.tmpdir(), 'attached-profile');
+    const local = [getRemoteFileCacheRoot(), getChatAttachmentCacheRoot()];
+    expect(getChatFileRevealCacheRoots()).toEqual(local);
+    expect(getChatFileRevealCacheRoots(profile)).toEqual([
+      ...local,
+      path.join(profile, 'remote-file-cache'),
+      path.join(profile, 'chat-attachment-cache'),
+    ]);
+  });
+
   it('stores persisted chat attachments outside the disposable remote-file LRU', async () => {
     const payload = Buffer.from('installer-bytes');
     const stagedPath = await stageLocalFileToCache({
