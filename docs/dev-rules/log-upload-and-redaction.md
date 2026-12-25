@@ -50,9 +50,9 @@
 
 - `meta.reason/status` 记录退出原因和系统状态，`signaled` 且状态为 9 表示 SIGKILL。单凭信号不能推断谁终止了进程。`foreground` 由系统进程重要性推断，`sizeBucket` 优先取 PSS，缺失时取 RSS。新原生包在 `low_memory`、`signaled` 与 `native_crash` 的 `meta.stage` 附带固定枚举的进程分类 `process=main|webview|other|unknown`（`signaled` 含信号名时拼为 `SIGSEGV|process=main` / `SIGKILL|process=webview`）。
 - `meta.kind` 区分 `java_frames`、`anr_frames`、`anr_native_frames`、`native_frames`、`native_tokens`、`unavailable` 以及原生 trace 状态 `native_trace_<state>`（`missing`、`failed`、`truncated`、`mismatch`、`no_frames`、旧包 `invalid` 及细分枚举 `invalid_gzip`/`invalid_text`/`invalid_wire`/`invalid_pid`/`invalid_tid`/`invalid_signal`）。查看 `stack` 中的类、方法、行号或信号、库、符号。原生符号仅为线索，没有调用顺序保证。`_truncated` 表示上传投影已截断，最多 16 行、1200 字符。缺少栈不能排除崩溃。
-- 对 `native_crash` 和 `signaled(11)`，首次为 `native_trace_missing` 时，退出后 72 小时内最多补读 3 次，间隔至少 60 秒，每次刷新最多补读 4 条。Android 开启自动诊断且隐私授权允许时，前台持续使用约 150 秒后检查一次，回到前台也检查到期记录。后台不跑定时器。换账号、关闭自动诊断、撤回授权或销毁控制器时取消检查。没有补报不能证明系统没有生成 trace。
-- 只有拿到帧或允许的 token 才提前结束补读。仅有失败标记时，本地保留最近一次具体失败，后续空流不会将它清掉。剩余次数或时间窗用完后，下次读取可报出保留的失败原因。已自动上报为 missing 的退出用相同 `meta.code` 补报一次 `level=info`、`code=NATIVE_EXIT_TRACE`、`message='android process exit trace'`，不增加自动上报的崩溃计数。手动上传仍可包含已报退出。
-- GZIP 压缩输入和解压输出各限 4 MiB，校验到流末尾后才使用结果。SIGSEGV 回退在原始解压前缀（最多 8 KiB）检查 ANR 头、冲突 PID 和其他致命信号，命中任一项就丢弃 token。Kotlin 与 JS 只保留白名单内的信号、库名和符号。缺少 PID 且没有冲突的二进制片段可保留带 SIGSEGV 线索的 token，**进程归属未经验证，只用于识别格式，不能据此定责**。
+- `native_crash` 和 `signaled(11)` 首次为 `native_trace_missing` 时，原生在退出后 72 小时内最多补读 3 次，间隔至少 60 秒，每次刷新最多补读 4 条。Android 自动诊断已开启且隐私授权允许时，前台按原生返回的最近到期时间安排单次检查，读取后按新时间重排。后台暂停，回前台检查是否到期，换账号、关闭自动诊断、撤权或销毁控制器会取消检查。时钟回拨时重新计时，授权暂时未知时延后复核。没有补报不能证明系统没有生成 trace。
+- 只有 JS 能保留的帧或白名单 token 才提前结束补读。只有失败标记时，本地保留最近一次具体原因，后续空流不会清掉它。原生返回的时间没有推进时，避免重复扫描，改在窗口结束后同步一次。前台定时器晚到或后台跨过截止时间后回前台，也能拿到保留的原因。已自动上报为 missing 的退出用同一 `meta.code` 补报一次 `level=info`、`code=NATIVE_EXIT_TRACE`，不增加自动上报的崩溃计数。手动上传仍可包含已报退出。
+- GZIP 压缩输入和解压输出各限 4 MiB，校验到流末尾后才使用结果。SIGSEGV 仅在同一 protobuf 记录里确认 PID 与退出进程匹配、信号为 11，且原始前缀没有 ANR 头、冲突 PID 或其他致命信号时允许 token 回退。纯文本、无 PID、无信号等未确认归属的情况只报固定失败标记。两种原生退出在提取 token 前都按完整可打印串检查凭证和边界，含凭证特征、超过 512 字符或被 8 KiB 前缀截断的串整段丢弃。库名和符号只能作排查线索。
 - `meta.action` 如 `active>background|home>session|heap=high|age=4s`，依次为最近三次应用状态、四个页面类别、Java 堆已用占上限比例和样本距退出秒数。内存分档 low、mid、high、critical 的下界分别为 0%、50%、75%、90%。状态和页面各自按时间排序，不能逐项配对。缺少字段表示无可用样本，不能用重启后的页面补齐。若墙钟回拨或时间无效，无法确定的年龄标为 age=u，无法确认的 start 或 sample 分别标 u；仍保留同一进程摘要中可验证的版本、OTA、现场和资源线索。
 - 自动诊断与隐私同意均开启后采样。前台每 30 秒刷新，页面变化合并到至少 5 秒一次，状态变化至少间隔 1 秒，后台停止周期采样，实际工作触发的刷新至少间隔 10 秒。Android 11 起通过系统进程摘要关联，Java 未捕获异常另随本进程待处理记录保存。系统查询与本地历史分别最多 24 条，本地保留 7 天，系统实际返回可能更少。
 

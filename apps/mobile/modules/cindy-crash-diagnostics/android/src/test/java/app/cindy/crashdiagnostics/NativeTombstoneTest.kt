@@ -196,7 +196,7 @@ class NativeTombstoneTest {
 
     val missingSignal = number(5, 42) + number(6, 71) + text(14, "libhermes.so")
     assertEquals(
-      "native-trace: invalid_signal\nnative-tombstone-libs: libhermes.so",
+      "native-trace: invalid_signal",
       NativeTombstone.read(42, 11) { missingSignal.inputStream() },
     )
     val missingSignalConflict = number(5, 42) + number(6, 71) + text(14, "SIGABRT libhermes.so")
@@ -217,7 +217,7 @@ class NativeTombstoneTest {
       "  #00 pc 0000000000000100 /data/app/~~abc/lib/arm64/libhermes.so\n"
     ).toByteArray()
     assertEquals(
-      "native-trace: invalid_text\nnative-tombstone-signals: SIGSEGV, SEGV_MAPERR\nnative-tombstone-libs: libhermes.so",
+      "native-trace: invalid_text",
       NativeTombstone.read(42, 11) {
         object : ByteArrayInputStream(textTombstone) {
           override fun read(b: ByteArray, off: Int, len: Int): Int = super.read(b, off, minOf(len, 64))
@@ -232,7 +232,7 @@ class NativeTombstoneTest {
 
     val binarySegv = byteArrayOf(0) + "SIGSEGV /data/app/libhermes.so".toByteArray()
     assertEquals(
-      "native-trace: invalid_wire\nnative-tombstone-signals: SIGSEGV\nnative-tombstone-libs: libhermes.so",
+      "native-trace: invalid_wire",
       NativeTombstone.read(42, 11) { binarySegv.inputStream() },
     )
     val binaryNoSig = byteArrayOf(0) + "/data/app/libhermes.so".toByteArray()
@@ -312,5 +312,59 @@ class NativeTombstoneTest {
         if (key == "allow") assertEquals(token, result?.substringAfter(": ")) else assertNull(token, result)
       }
     }
+  }
+
+  private val identified = number(5, 42) + message(10, number(1, 11))
+
+  private fun checkCredentialRuns(signal: Int?) {
+    for (suffix in listOf("_Z9FakeOnlyEv", "Java_app_cindy_FakeOnly")) {
+      for (run in listOf("""{\"token\":\"$suffix\"}""", "ghp_FAKE_ONLY$suffix", "sk-FAKE_ONLY$suffix", "Bearer FAKE_ONLY$suffix",
+        "api_key=FAKE_ONLY$suffix", "libhermes.so $suffix ghp_FAKE_ONLY", "prefix$suffix",
+        "libhermes.so $suffix " + "x".repeat(512) + " ghp_FAKE_ONLY")) {
+        val raw = identified + text(14, "\u0000$run\u0000libc.so")
+        val result = NativeTombstone.read(42, signal) { raw.inputStream() }
+        assertEquals("native-trace: invalid_tid\nnative-tombstone-system: libc.so", result)
+      }
+    }
+  }
+
+  @Test
+  fun dropsEntireCredentialRunsBeforeTokenizingSignaled() = checkCredentialRuns(11)
+
+  @Test
+  fun dropsEntireCredentialRunsBeforeTokenizingNativeCrash() = checkCredentialRuns(null)
+
+  @Test
+  fun rejectsRunsCutByPrefixLimitAndKeepsCompleteNeighbors() {
+    val head = "\u0000libart.so\u0000".toByteArray()
+    val tail = "Java_app_cindy_FakeOnly ".toByteArray()
+    val cut = head + ByteArray(8192 - head.size - tail.size) + tail + "ghp_FAKE_ONLY".toByteArray()
+    assertEquals("native-trace: invalid_wire\nnative-tombstone-system: libart.so",
+      NativeTombstone.read(42, null) { cut.inputStream() })
+  }
+
+  @Test
+  fun requiresMatchingStructuredPidAndSignalInsteadOfRawHints() {
+    val hints = text(14, "\u0000pid: 42 signal 11 SIGSEGV libhermes.so")
+    for (bytes in listOf(byteArrayOf(0) + hints, number(5, 42) + hints, message(10, number(1, 11)) + hints,
+      number(5, 43) + identified + hints, message(10, number(1, 6)) + identified + hints)) {
+      assertFalse(NativeTombstone.read(42, 11) { bytes.inputStream() }.contains('\n'))
+    }
+    assertTrue(NativeTombstone.read(42, 11) { (identified + hints).inputStream() }.contains("libhermes.so"))
+  }
+
+  @Test
+  fun neverEmitsFramesThatJavaScriptWouldRejectAsCredentials() {
+    val bad = number(5, 42) + number(6, 71) + message(10, number(1, 11)) +
+      thread(71, frame(256, "libhermesghp_FAKE_ONLY.so", ""))
+    assertEquals("native-trace: no_frames", NativeTombstone.read(42, 11) { bad.inputStream() })
+  }
+
+  @Test
+  fun splitsLongTokenBucketsIntoCompleteProjectableLines() {
+    val libs = (1..16).map { "libhermes" + "x".repeat(40) + it + ".so" }
+    val tokens = CrashDiagnosticsLogic.extractNativeBinaryTokens(libs.joinToString("\u0000").toByteArray())!!
+    assertTrue(tokens.lines().all { it.length <= 512 })
+    assertTrue(libs.all { it in tokens })
   }
 }

@@ -500,4 +500,42 @@ class CrashDiagnosticsLogicTest {
       }
     }
   }
+
+  @Test
+  fun ignoresUnprojectableEvidenceUntilANativeFrameOrTokenSurvives() {
+    val now = 1_750_000_000_000L
+    val exit = HistoricalExitSnapshot(now - 1_000, 42, 2, 11, 100, 0, 0, "native-trace: missing")
+    val fresh = CrashDiagnosticsLogic.mergeCrashHistory(CrashHistoryState(), emptyList(), listOf(exit), now)
+    for (trace in listOf("native-trace: invalid_wire\nnative-tombstone-symbols: Java_private_Test",
+      "native-trace: invalid_signal\nnative-tombstone-libs: libhermes.so",
+      "native-trace: no_frames\n[redacted]",
+      "native-fault: tid=42 signal=11 code=1\n#0 pc 100 libhermesghp_FAKE_ONLY.so (BuildId: -)")) {
+      val first = CrashDiagnosticsLogic.mergeCrashHistory(fresh, emptyList(),
+        listOf(exit.copy(traceRetry = true, traceSummary = trace)), now + 60_000)
+      val record = first.records.single()
+      assertTrue(CrashDiagnosticsLogic.shouldRetryMissingTrace(record, now + 120_000))
+      assertFalse(record.detailTrace!!.contains('\n'))
+    }
+  }
+
+  @Test
+  fun schedulesRemainingDueRecordsAfterAFullRetryBatchButDoesNotPollAbsentRecords() {
+    val start = 1_750_000_000_000L
+    val exits = (1..5).map { HistoricalExitSnapshot(start - 1000, it, 2, 11, 100, 0, 0, "native-trace: missing") }
+    val stored = CrashDiagnosticsLogic.mergeCrashHistory(CrashHistoryState(), emptyList(), exits, start)
+    val now = start + 60_000
+    val retries = exits.take(4).map {
+      it.copy(traceRetry = true, traceSummary = "native-fault: tid=1 signal=11 code=1\n#0 pc 100 libhermes.so (BuildId: -)")
+    }
+    val updated = CrashDiagnosticsLogic.mergeCrashHistory(stored, emptyList(), retries, now)
+    val remaining = updated.records.single { it.pid == 5 }
+    assertEquals(0, remaining.traceRetries)
+    fun due(at: Long): Long {
+      val rows = org.json.JSONArray(CrashDiagnosticsLogic.encodeRecordsForBridge(updated.records, at))
+      return (0 until rows.length()).map { rows.getJSONObject(it) }.single { it.getInt("pid") == 5 }
+        .getLong("traceRetryAtMs")
+    }
+    assertTrue(due(now) > now)
+    assertTrue(due(now + 60_000) <= now + 60_000)
+  }
 }

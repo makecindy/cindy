@@ -54,7 +54,7 @@ internal object Api30ExitReasonReader {
           continue
         }
         retries++
-        val expected = info.status.takeIf { info.reason == ApplicationExitInfo.REASON_SIGNALED }
+        val expected = 11.takeIf { cached.reason == "signaled" || info.reason == ApplicationExitInfo.REASON_SIGNALED }
         val summary = NativeTombstone.read(info.pid, expected) { info.traceInputStream }
         val process = try { info.processName } catch (_: RuntimeException) { null }
         val processClass = CrashDiagnosticsLogic.sanitizeProcessClass(

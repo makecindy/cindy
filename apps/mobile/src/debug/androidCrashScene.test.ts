@@ -251,13 +251,13 @@ it('preserves app, graphics and WebView modules without allowing arbitrary libra
 it('accepts granular native trace sub-reasons, allowlisted SIGSEGV fallback tokens, and reason-gated processClass', () => {
   const tokens = 'native-tombstone-signals: SIGSEGV\nnative-tombstone-libs: libhermes.so, /private/user.so';
   const expectedStack = 'native-tombstone-signals: SIGSEGV\nnative-tombstone-libs: libhermes.so';
-  for (const state of ['truncated', 'no_frames', 'invalid_wire', 'invalid_text', 'invalid_tid', 'invalid_signal']) {
+  for (const state of ['truncated', 'no_frames', 'invalid_wire', 'invalid_tid']) {
     expect(crashEvidence('signaled', `native-trace: ${state}\n${tokens}`, undefined, 11)).toEqual({
       kind: `native_trace_${state}`,
       stack: expectedStack,
     });
   }
-  for (const blocked of ['missing', 'failed', 'mismatch', 'invalid_pid', 'invalid_gzip', 'invalid']) {
+  for (const blocked of ['missing', 'failed', 'mismatch', 'invalid_pid', 'invalid_gzip', 'invalid_text', 'invalid_signal', 'invalid']) {
     expect(crashEvidence('signaled', `native-trace: ${blocked}\n${tokens}`, undefined, 11)).toEqual({
       kind: `native_trace_${blocked}`,
       stack: undefined,

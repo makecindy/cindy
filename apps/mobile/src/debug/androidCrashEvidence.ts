@@ -54,9 +54,7 @@ const segvFallbackStates = new Set([
   'truncated',
   'no_frames',
   'invalid_wire',
-  'invalid_text',
   'invalid_tid',
-  'invalid_signal',
 ]);
 
 export function crashEvidence(reason: unknown, raw: unknown, anr?: string, status?: unknown) {

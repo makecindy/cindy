@@ -43,10 +43,12 @@ function memoryStorage(initial: Record<string, string> = {}) {
 
 function manualScheduler() {
   let now = 1_700_000_000_000;
+  let offset = 0;
   let nextId = 0;
   const tasks = new Map<number, { due: number; run: () => void }>();
   return {
-    now: () => now,
+    now: () => now + offset,
+    shiftClock(ms: number) { offset += ms; },
     schedule(callback: () => void, delayMs: number) {
       const id = ++nextId;
       tasks.set(id, { due: now + delayMs, run: callback });
@@ -1634,7 +1636,7 @@ describe('Android foreground trace retry', () => {
   ])('automatically backfills once in the same process for %s', async detailTrace => {
     const env = await launch();
     expect(env.read).toHaveBeenCalledTimes(1);
-    await env.scheduler.advance(117_999);
+    await env.scheduler.advance(57_999);
     expect(env.read).toHaveBeenCalledTimes(1);
     env.replace([{ ...missing, traceRetryAtMs: undefined, detailTrace, tracePendingReport: true, autoReported: true }]);
     await env.scheduler.advance(60_000);
@@ -1697,7 +1699,75 @@ describe('Android foreground trace retry', () => {
     expect(env.read).toHaveBeenCalledTimes(2);
     env.resume();
     await flushPromises();
-    expect(env.read).toHaveBeenCalledTimes(3);
+    expect(env.read).toHaveBeenCalledTimes(2);
+    env.diagnostics.dispose();
+  });
+
+  it('uses each native deadline to reach the third opportunity without polling past the budget', async () => {
+    const env = await launch();
+    const stack = 'native-fault: tid=42 signal=11 code=1\n#0 pc 100 libhermes.so (BuildId: aabbccdd)';
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const next = attempt < 3
+        ? { traceRetryAtMs: start + (attempt + 1) * 60_000 }
+        : { traceRetryAtMs: undefined, detailTrace: stack, tracePendingReport: true };
+      env.replace([{ ...missing, ...next, autoReported: true }]);
+      await env.scheduler.advance(attempt === 1 ? 57_999 : 59_999);
+      expect(env.read).toHaveBeenCalledTimes(attempt);
+      await env.scheduler.advance(1);
+      expect(env.read).toHaveBeenCalledTimes(attempt + 1);
+    }
+    await env.scheduler.advance(300_000);
+    expect(env.read).toHaveBeenCalledTimes(4);
+    const events = env.bodies().flatMap(body => body.__logs__).map(log => JSON.parse(log.msg));
+    expect(events.filter(event => event.code === 'NATIVE_EXIT_TRACE')).toMatchObject([{ stack }]);
+    env.diagnostics.dispose();
+  });
+
+  it.each(['late timer', 'resume', 'stale native deadline'])('delivers the retained failure at window end on %s', async mode => {
+    const row = { ...missing, timestampMs: start - 72 * 3600_000 + 70_000 };
+    const env = await launch({}, [row]);
+    if (mode === 'resume') env.diagnostics.handleAppStateChange('background');
+    if (mode === 'stale native deadline') {
+      await env.scheduler.advance(58_000);
+      expect(env.read).toHaveBeenCalledTimes(2);
+    }
+    env.replace([{ ...row, traceRetryAtMs: undefined, autoReported: true, tracePendingReport: true,
+      detailTrace: 'native-trace: invalid_gzip' }]);
+    await env.scheduler.advance(70_001);
+    if (mode === 'resume') {
+      expect(env.read).toHaveBeenCalledTimes(1);
+      env.diagnostics.handleAppStateChange('active');
+      await flushPromises();
+    }
+    await env.scheduler.advance(30_000);
+    const logs = env.bodies().flatMap(body => body.__logs__).map(log => JSON.parse(log.msg));
+    expect(logs.filter(event => event.code === 'NATIVE_EXIT_TRACE')).toMatchObject([{ meta: { kind: 'native_trace_invalid_gzip' } }]);
+    env.diagnostics.dispose();
+  });
+
+  it('reschedules the native deadline after a wall clock rollback', async () => {
+    const env = await launch();
+    env.scheduler.shiftClock(-120_000);
+    await env.scheduler.advance(150_000);
+    expect(env.read).toHaveBeenCalledTimes(1);
+    await env.scheduler.advance(28_000);
+    expect(env.read).toHaveBeenCalledTimes(2);
+    env.diagnostics.dispose();
+  });
+
+  it.each(['before', 'after'])('preserves the check when consent is temporarily unknown %s reading', async phase => {
+    let checksUntilUnknown = 0;
+    const env = await launch({
+      readUploadPermission: async () => --checksUntilUnknown === 0 ? 'unknown' : 'allowed',
+    });
+    checksUntilUnknown = phase === 'before' ? 1 : 2;
+    env.replace([{ ...missing, autoReported: true, tracePendingReport: true, traceRetryAtMs: undefined,
+      detailTrace: 'native-trace: no_frames' }]);
+    await env.scheduler.advance(150_000);
+    expect(env.read).toHaveBeenCalledTimes(phase === 'before' ? 1 : 2);
+    await env.scheduler.advance(60_000);
+    await env.scheduler.advance(30_000);
+    expect(env.acknowledge).toHaveBeenCalledWith({ nativeIds: ['trace:' + id], jsIds: [] });
     env.diagnostics.dispose();
   });
 

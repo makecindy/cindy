@@ -16,7 +16,6 @@ internal object NativeTombstone {
   private val tombstonePidHeader = Regex("""pid:\s*(\d+)""")
   private val anrDumpHeader = Regex("""-----\s+pid\b""")
   private val textSignalNumber = Regex("""signal\s+(\d+)\b""")
-  private val segvTextMarker = Regex("""\b(?:signal\s+11|SIGSEGV)\b""")
   private val conflictingFatalSignal = Regex(
     """(?:SIGABRT|SIGBUS|SIGFPE|SIGILL|SIGTRAP|SIGKILL|SIGSYS|SIGPIPE|SIGTERM|SIGSTKFLT|SIGQUIT|SIGXCPU|SIGXFSZ|(?:BUS|FPE|ILL|ABRT)_[A-Z0-9_]+)""",
   )
@@ -28,6 +27,11 @@ internal object NativeTombstone {
     "invalid_tid",
     "invalid_signal",
   )
+
+  fun acceptsTokens(header: String, signaled: Boolean): Boolean {
+    val state = header.removePrefix("native-trace: ")
+    return state in fallbackAllowedFailures && (!signaled || (state != "invalid_text" && state != "invalid_signal"))
+  }
 
   fun shouldRead(reason: Int, status: Int) =
     reason == CrashDiagnosticsLogic.EXIT_REASON_CRASH_NATIVE ||
@@ -105,35 +109,17 @@ internal object NativeTombstone {
       "failed"
     }
     val marker = "native-trace: $failure"
-    if (failure !in fallbackAllowedFailures || prefix.isEmpty()) return marker
+    if (!acceptsTokens(marker, expectedSignal != null) || prefix.isEmpty()) return marker
     if (snapshot.pid != 0L && snapshot.pid != pid.toLong()) return marker
+    if (expectedSignal != null) {
+      if (expectedSignal != 11 || pid <= 0 || snapshot.pid != pid.toLong() || snapshot.signal != 11L) return marker
+      val text = String(prefix, Charsets.ISO_8859_1)
+      if (anrDumpHeader.containsMatchIn(text) || conflictingFatalSignal.containsMatchIn(text)) return marker
+      if (tombstonePidHeader.findAll(text).any { it.groupValues[1].toLongOrNull() != pid.toLong() }) return marker
+      if (textSignalNumber.findAll(text).any { it.groupValues[1].toIntOrNull() != expectedSignal }) return marker
+    }
     val tokens = CrashDiagnosticsLogic.extractNativeBinaryTokens(prefix) ?: return marker
-    if (expectedSignal != null && !allowSignaledFallback(failure, snapshot, pid, expectedSignal, prefix, tokens)) {
-      return marker
-    }
     return "$marker\n$tokens"
-  }
-
-  private fun allowSignaledFallback(
-    failure: String,
-    snapshot: Snapshot,
-    pid: Int,
-    expectedSignal: Int,
-    prefix: ByteArray,
-    tokens: String,
-  ): Boolean {
-    if (expectedSignal != 11 || pid <= 0) return false
-    val text = String(prefix, Charsets.ISO_8859_1)
-    if (anrDumpHeader.containsMatchIn(text) || conflictingFatalSignal.containsMatchIn(text)) return false
-    if (tombstonePidHeader.findAll(text).any { it.groupValues[1].toLongOrNull() != pid.toLong() }) return false
-    if (textSignalNumber.findAll(text).any { it.groupValues[1].toIntOrNull() != expectedSignal }) return false
-    if (failure == "invalid_text") {
-      return tombstonePidHeader.containsMatchIn(text) && segvTextMarker.containsMatchIn(text)
-    }
-    if (snapshot.signal != 0L && snapshot.signal != expectedSignal.toLong()) return false
-    if (snapshot.pid == pid.toLong()) return true
-    val signals = tokens.substringBefore('\n').substringAfter("native-tombstone-signals: ", "")
-    return signals.split(", ").any { it == "SIGSEGV" || it.startsWith("SEGV_") }
   }
 
   private fun isPlainTextPrefix(bytes: ByteArray): Boolean {
@@ -313,11 +299,11 @@ internal object NativeTombstone {
     fun scan(wire: Wire): Boolean {
       wire.fields(Long.MAX_VALUE) { tag, value ->
         when (tag) {
-          40 -> pid = value
+          40 -> pid = if (pid == 0L || pid == value) value else -1L
           48 -> tid = value
           82 -> wire.fields(value) { key, number ->
             when (key) {
-              8 -> signal = number
+              8 -> signal = if (signal == 0L || signal == number) number else -1L
               24 -> code = number.toInt()
             }
           }
@@ -357,8 +343,8 @@ internal object NativeTombstone {
       wire.fields(end) { tag, value ->
         when (tag) {
           8 -> pc = value
-          50 -> module = wire.text(value, 1024).substringAfterLast('/').substringAfterLast('!')
-            .takeIf { CrashDiagnosticsLogic.NATIVE_PRIORITY_LIBRARY.matches(it) || CrashDiagnosticsLogic.SYSTEM_LIBRARY.matches(it) } ?: "unknown"
+          50 -> module = wire.text(value, 1024).takeUnless(CrashDiagnosticsLogic::containsNativeCredential)
+            ?.substringAfterLast('/')?.substringAfterLast('!')?.takeIf(CrashDiagnosticsLogic::isNativeLibrary) ?: "unknown"
           66 -> id = wire.text(value, 128).takeIf { buildId.matches(it) }?.lowercase() ?: "-"
         }
       }

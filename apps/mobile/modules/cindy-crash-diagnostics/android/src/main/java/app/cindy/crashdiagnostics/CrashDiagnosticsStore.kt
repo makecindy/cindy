@@ -129,7 +129,7 @@ object CrashDiagnosticsStore {
         Log.w(TAG, "stage=pending-delete error=${error.javaClass.simpleName}")
       }
     }
-    CrashDiagnosticsLogic.encodeRecordsForBridge(merged.records)
+    CrashDiagnosticsLogic.encodeRecordsForBridge(merged.records, nowMs)
   }
 
   fun acknowledgeAutoReported(context: Context, ids: List<String>) {
