@@ -444,14 +444,33 @@ async function withPrecreatedWorktreeOperationQueue<T>(
 
 export async function listBranches(baseRepo: string, exec = gitExec): Promise<ListBranchesResp> {
   const { stdout } = await exec(['branch', '--format=%(refname:short)'], baseRepo);
-  const branches = stdout
+  let branches = stdout
     .split(/\r?\n/)
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
+  if (branches.some((branch) => branch.startsWith('heads/'))) {
+    const { stdout: full } = await exec(['branch', '--format=%(refname)'], baseRepo);
+    branches = full
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter((s) => s.startsWith('refs/heads/'))
+      .map((s) => s.slice('refs/heads/'.length));
+  }
   let current = '';
   try {
     const { stdout: cur } = await exec(['rev-parse', '--abbrev-ref', 'HEAD'], baseRepo);
-    current = cur.trim();
+    const branch = cur.trim();
+    if (branch.startsWith('heads/')) {
+      try {
+        const { stdout: full } = await exec(['symbolic-ref', '--quiet', 'HEAD'], baseRepo);
+        const ref = full.trim();
+        current = ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : branch;
+      } catch {
+        current = branch;
+      }
+    } else {
+      current = branch;
+    }
   } catch {
   }
   return { branches, current };

@@ -95,6 +95,19 @@ describe('resolveFreshSourceBranch', () => {
     expect(res.fetched).toBe(true);
   });
 
+  it('ls-remote 失败且本地 remote HEAD 短名有歧义时按完整引用解析默认分支', async () => {
+    mocks.impl = (args) => {
+      const key = args.join(' ');
+      if (key === 'remote get-url origin') return 'git@github.com:me/repo.git';
+      if (key === 'symbolic-ref --short refs/remotes/origin/HEAD') return 'remotes/origin/main';
+      if (key === 'fetch --quiet origin +refs/heads/main:refs/remotes/origin/main') return '';
+      if (key === 'rev-parse --verify refs/remotes/origin/main') return 'abc123';
+      return undefined;
+    };
+    const res = await resolveFreshSourceBranch(REPO, 'feature-x');
+    expect(res).toEqual({ sourceBranch: 'refs/remotes/origin/main', fetched: true, reason: undefined });
+  });
+
   it('ls-remote 与 symbolic-ref 都缺 → 探测 refs/remotes/origin/main', async () => {
     mocks.impl = (args) => {
       const key = args.join(' ');

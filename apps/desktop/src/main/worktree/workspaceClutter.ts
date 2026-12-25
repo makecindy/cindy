@@ -124,7 +124,7 @@ export async function readWorkspaceClutterSummary(
   const repoRootKey = normalizePathKey(physicalRepo);
 
   const [branchesRes, worktreesRes, activePathsRaw, failedRecyclePathsRaw] = await Promise.all([
-    exec(['for-each-ref', '--format=%(refname:short)', 'refs/heads'], physicalRepo, {
+    exec(['for-each-ref', '--format=%(refname)', 'refs/heads'], physicalRepo, {
       timeoutMs: 5_000,
     }),
     exec(['worktree', 'list', '--porcelain', ...(deps?.resolveCheckout ? ['-z'] : [])], physicalRepo, {
@@ -137,7 +137,8 @@ export async function readWorkspaceClutterSummary(
   const branchNames = branchesRes.stdout
     .split(/\r?\n/)
     .map((line) => line.trim())
-    .filter(Boolean);
+    .filter(Boolean)
+    .map((ref) => (ref.startsWith('refs/heads/') ? ref.slice('refs/heads/'.length) : ref));
   const localBranchCount = branchNames.length;
   const cindyBranchCount = branchNames.filter((name) => CINDY_BRANCH_PATTERN.test(name)).length;
 

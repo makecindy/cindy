@@ -320,6 +320,24 @@ function headContentMatchesResp(headContent: string, resp: DetectCwdResp): boole
   return false;
 }
 
+async function readCanonicalBranchName(
+  branch: string,
+  cwd: string,
+  probeGit: (args: readonly string[], dir?: string) => Promise<{ stdout: string }>,
+): Promise<string | undefined> {
+  const short = branch.trim();
+  if (!short || short === 'HEAD') return undefined;
+  if (!short.startsWith('heads/')) return short;
+  try {
+    const { stdout } = await probeGit(['symbolic-ref', '--quiet', 'HEAD'], cwd);
+    const ref = gitPathOutput(stdout).trim();
+    if (ref.startsWith('refs/heads/')) return ref.slice('refs/heads/'.length) || short;
+  } catch (err) {
+    if (isUncertainGitProbe(err)) throw err;
+  }
+  return short;
+}
+
 async function captureRepoValidation(
   physicalCwd: string,
   repoRoot: string,
@@ -577,7 +595,14 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult =
       recordGitAvailable();
       const lines = gitPathOutput(stdout).split(process.platform === 'win32' ? /\r?\n/ : /\n/);
       if (lines.length === 4 && lines.every((line) => line.trim().length > 0)) {
-        const [root, branch, gitDir, commonDir] = lines;
+        const [root, rawBranch, gitDir, commonDir] = lines;
+        const shortBranch = rawBranch.trim();
+        let currentBranch: string | undefined;
+        if (shortBranch !== 'HEAD') {
+          currentBranch = shortBranch.startsWith('heads/')
+            ? await readCanonicalBranchName(shortBranch, cwd, probeGit)
+            : shortBranch;
+        }
         const repoRoot = path.resolve(root);
         const resolvedGitDir = path.resolve(cwd, gitDir);
         const resp: DetectCwdResp = {
@@ -587,7 +612,7 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult =
           supportsRecoveryKeyDiscard: true,
           supportsCheckout: true,
           repoRoot,
-          ...(branch !== 'HEAD' ? { currentBranch: branch.trim() } : {}),
+          ...(currentBranch ? { currentBranch } : {}),
         };
         if (cacheResult && gitEnvKey === EMPTY_GIT_DISCOVERY_ENV_KEY) {
           const validation = await captureRepoValidation(cwd, repoRoot, resolvedGitDir, resp, deadline);
@@ -700,7 +725,12 @@ async function detectCwdOnce(cwd: string, opts?: DetectCwdOptions, cacheResult =
   try {
     const { stdout } = await probeGit(['rev-parse', '--abbrev-ref', 'HEAD'], cwd);
     const branch = stdout.trim();
-    if (branch && branch !== 'HEAD') out.currentBranch = branch;
+    if (branch.startsWith('heads/')) {
+      const currentBranch = await readCanonicalBranchName(branch, cwd, probeGit);
+      if (currentBranch) out.currentBranch = currentBranch;
+    } else if (branch && branch !== 'HEAD') {
+      out.currentBranch = branch;
+    }
   } catch (err) {
     if (isUncertainGitProbe(err)) throw err;
   }
