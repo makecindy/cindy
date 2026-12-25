@@ -30,6 +30,24 @@ export function createDeviceHostConfigCore(profile: string, home: string, ports:
     if (error.code === 'ENOENT') return false;
     throw error;
   });
+  async function saveDisplayName(spec: Parameters<Ports['upsertHost']>[0], assertCurrent: Check): Promise<void> {
+    let before: ReturnType<typeof readSshHostPrefsSnapshot>;
+    try { before = readSshHostPrefsSnapshot(profile, ports, true); }
+    catch (error) {
+      ports.warn(`device SSH host name was not saved: ${error instanceof Error ? error.name : 'unknown'}`);
+      return;
+    }
+    const currentName = before.prefs[spec.alias]?.displayName;
+    if (spec.displayName === currentName || (currentName !== undefined && currentName !== spec.previousDisplayName)) return;
+    assertCurrent();
+    try {
+      await commitSshHostPrefs(profile, { type: 'patch', hostId: spec.alias, patch: { displayName: spec.displayName } }, ports,
+        { expectedRevision: before.revision, assertWritable: assertCurrent });
+    } catch (error) {
+      assertCurrent();
+      ports.warn(`device SSH host name was not saved: ${error instanceof Error ? error.name : 'unknown'}`);
+    }
+  }
   return {
     keyFileExists,
     async hostAliases() {
@@ -112,6 +130,8 @@ export function createDeviceHostConfigCore(profile: string, home: string, ports:
           actual.user !== spec.user || actual.strictHostKeyChecking !== true || actual.userKnownHostsFile !== spec.userKnownHostsFile)
         throwIpcError('SSH_CONFIG_CONCURRENT_MODIFICATION', 'Device SSH configuration changed');
       const current = () => { check(); ports.current(); published.verify(); };
+      current();
+      await saveDisplayName(spec, current);
       current();
       return previous ? same ? 'unchanged' : 'updated' : 'created';
     },
