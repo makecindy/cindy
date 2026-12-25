@@ -4005,7 +4005,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           remoteDefaultBranch: preserved?.remoteDefaultBranch,
           remoteBranches: preserved?.remoteBranches,
           loading: false,
-          failed: !(preserved && preserved.branches.length > 0),
+          failed: true,
         });
       });
   }, [
@@ -7994,8 +7994,8 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         remoteDefaultBranch={worktreeBranchListMatchesTarget ? worktreeBranchList?.remoteDefaultBranch : undefined}
         remoteBranches={worktreeBranchListMatchesTarget && branchSelectsWorktreeSource ? worktreeBranchList.remoteBranches : undefined}
         branches={worktreeBranchListMatchesTarget ? worktreeBranchList.branches : []}
-        loading={Boolean(worktreeBranchList?.loading)}
-        failed={Boolean(worktreeBranchList?.failed)}
+        loading={Boolean(worktreeBranchListMatchesTarget && worktreeBranchList?.loading)}
+        failed={Boolean(worktreeBranchListMatchesTarget && worktreeBranchList?.failed)}
         disabled={creating || pendingCheckoutHandoff}
         canUseWorktree={!worktreeToggleEffectiveDisabled && !worktreeChecked && !worktreeCheckout.busy}
         sync={worktreeBranchSync}
