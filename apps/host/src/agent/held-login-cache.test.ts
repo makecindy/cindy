@@ -11,17 +11,21 @@ import { dataOwnerStorageKey } from '../../../desktop/src/main/dataOwnerPath.js'
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
+import { createGenericOAuthService } from '../../../desktop/src/main/maker-host/generic-oauth.js';
+import { createGrokOAuthService } from '../../../desktop/src/main/maker-host/grok-oauth-login.js';
 import { bindNativeProviderAuth, isNativeProviderAuthBound, unbindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { providerOAuthStorageKey, providerSecretStorageKey } from '../../../desktop/src/shared/providerSecrets.js';
 import { createCredentialStore } from '../credentials/store.mjs';
 import { hostOutbound } from '../outbound.mjs';
+import { createHeldLoginCache } from './heldLoginCacheCore.js';
 import { createHostProviderConfig } from './provider-config.js';
 
 const OWNER = 'held-login-owner';
 const HOUR = 3_600_000;
 const EXPIRING = 60_000;
 const DESCRIPTOR = { tokenUrl: 'https://oauth.example.test/token', clientId: 'fixture-client' } as never;
+const DEVICE_DESCRIPTOR = { ...DESCRIPTOR as object, flow: 'device-code', deviceAuthorizationUrl: 'https://oauth.example.test/device' } as never;
 const LOGINS = ['xai', 'xai-second', 'cprov-fixture'] as const;
 const XAI_LOGINS = ['xai', 'xai-second'] as const;
 type LoginId = typeof LOGINS[number];
@@ -47,14 +51,23 @@ async function world(t: TestContext, id: LoginId) {
   const key = `owner_${dataOwnerStorageKey(OWNER)}_${id === 'xai' ? providerSecretStorageKey('xai') : providerOAuthStorageKey(id)}`;
   const file = path.join(root, 'safe-storage', key + '.enc');
   const sent: string[] = [];
-  const state = { held: false, hold: 0, reply: async (_token: string | null): Promise<Response> => { throw new Error('unexpected request'); } };
+  const state = { held: false, hold: 0, unwritable: false, reply: async (_token: string | null): Promise<Response> => { throw new Error('unexpected request'); } };
   t.mock.method(hostOutbound, 'outboundFetch', async (_url: unknown, init?: RequestInit) => {
     const token = new URLSearchParams(String(init?.body)).get('refresh_token');
     sent.push(token ?? 'sign-in');
     return state.reply(token);
   });
-  const config = createHostProviderConfig({ profileDir: root, ownerId: OWNER, credentials,
-    openExternal: async () => { throw new Error('unexpected browser'); }, isProfileHeld: () => state.held, profileHoldGeneration: () => state.hold });
+  const openExternal = async () => { throw new Error('unexpected browser'); };
+  const config = createHostProviderConfig({ profileDir: root, ownerId: OWNER, openExternal, credentials: { ...credentials, write(...args: Parameters<typeof credentials.write>) {
+    if (state.unwritable) throw new Error('disk full');
+    return credentials.write(...args);
+  } }, isProfileHeld: () => state.held, profileHoldGeneration: () => state.hold });
+  const desktopStorage = { read: () => desktop.read(key), readStrict: () => desktop.read(key),
+    write(_id: string, value: string) { desktop.write(key, value); return true; }, remove() { desktop.remove(key); return true; } };
+  const desktopOAuth = createGenericOAuthService({ fetchImpl: hostOutbound.outboundFetch as typeof fetch });
+  desktopOAuth.configureGenericOAuth({ storage: desktopStorage, openExternal });
+  const desktopGrok = createGrokOAuthService({ outboundFetch: hostOutbound.outboundFetch as typeof fetch, openExternal, genericOAuthSecretIo: desktopStorage,
+    getProviderSecretStore: () => ({ get: desktopStorage.read, set: desktopStorage.write, remove: () => ({ success: desktopStorage.remove() }) }) });
   t.after(async () => {
     await config.close();
     clearCurrentDbClient(client);
@@ -82,12 +95,22 @@ async function world(t: TestContext, id: LoginId) {
     hold() { state.held = true; state.hold++; },
     release() { state.held = false; },
     token: (): Promise<string | null> => generic ? oauth.readGenericOAuthAccessToken(id, DESCRIPTOR) : grok.getGrokAccessToken(id),
+    desktopToken: (): Promise<string | null> => generic
+      ? desktopOAuth.readGenericOAuthAccessToken(id, DESCRIPTOR) : desktopGrok.getGrokAccessToken(id),
+    renewInBackground: (token: string): Promise<unknown> => generic
+      ? oauth.refreshGenericOAuthIfNeeded(id, DESCRIPTOR) : grok.recoverGrokAuthAfterRejection(token, id),
     peek: () => generic ? oauth.readCachedGenericOAuthAccessToken(id, DESCRIPTOR) : grok.peekGrokAccessToken(id),
     signedIn: () => generic ? oauth.hasGenericOAuthLogin(id) : grok.hasGrokOAuthLogin(id),
+    signIn: (shown: () => void) => generic
+      ? oauth.runGenericOAuthLogin({ id, name: id }, DEVICE_DESCRIPTOR,
+        { window: { check() {}, open: async () => {}, device: async () => shown() } })
+      : grok.runGrokOAuthLogin({ method: 'device', onDeviceCode: shown }, id),
     signOut: (): unknown => generic ? oauth.logoutGenericOAuth(id) : grok.logoutGrok(id),
     generation: () => generic ? oauth.getGenericOAuthLoginGeneration(id) : grok.getGrokOAuthCredentialGeneration(id),
   };
 }
+
+type World = Awaited<ReturnType<typeof world>>;
 
 function reply() {
   const sent = Promise.withResolvers<void>();
@@ -95,6 +118,11 @@ function reply() {
   return { sent: sent.promise, answer: (value: Response | Promise<Response>) => answer.resolve(value), wait: () => { sent.resolve(); return answer.promise; } };
 }
 const settled = <T>(work: Promise<T>) => work.then(value => value, () => 'refused' as const);
+
+const WHILE_IT_CANNOT_BE_SAVED: Record<string, (w: World, broken: boolean) => void> = {
+  'while the login on disk cannot be read': (w, broken) => { if (broken) fs.writeFileSync(w.file, 'unreadable'); },
+  'while the disk cannot be written': (w, broken) => { w.state.unwritable = broken; },
+};
 
 for (const id of LOGINS) {
   test('a login the desktop renewed during a hold is used as it is, not renewed from the old one: ' + id, async t => {
@@ -173,8 +201,40 @@ for (const id of LOGINS) {
     assert.equal(await settled(w.token()), 'at-again');
   });
 
-  test('a renewal answered during a hold is written only after it, and only over the login it renewed: ' + id, async t => {
-    for (const changed of [false, true]) {
+  test('a renewal answered during a hold is saved at once, so the desktop that just opened can use it: ' + id, async t => {
+    const w = await world(t, id);
+    const pending = reply();
+    w.state.reply = pending.wait;
+    w.desktopWrites(login('a', EXPIRING));
+    const first = settled(w.token());
+    await pending.sent;
+    w.hold();
+    pending.answer(renewed('a2'));
+    await first;
+    assert.deepEqual([w.stored(), w.peek(), w.bound()], ['at-a2', 'at-a2', true]);
+    w.state.reply = async () => refused();
+    assert.equal(await settled(w.desktopToken()), 'at-a2');
+    w.release();
+    assert.equal(await settled(w.token()), 'at-a2');
+    assert.deepEqual([w.sent, w.stored(), w.bound()], [['rt-a'], 'at-a2', true]);
+  });
+
+  test('a renewal nobody is waiting for is saved during a hold without another read: ' + id, async t => {
+    const w = await world(t, id);
+    const pending = reply();
+    w.state.reply = pending.wait;
+    w.desktopWrites(login('a', EXPIRING));
+    assert.equal(w.peek(), 'at-a');
+    const work = w.renewInBackground('at-a');
+    await pending.sent;
+    w.hold();
+    pending.answer(renewed('a2'));
+    await work;
+    assert.equal(w.stored(), 'at-a2');
+  });
+
+  test('a renewal answered during a hold leaves a login the desktop has replaced or signed out: ' + id, async t => {
+    for (const replaced of [true, false]) {
       const w = await world(t, id);
       const pending = reply();
       w.state.reply = pending.wait;
@@ -182,20 +242,49 @@ for (const id of LOGINS) {
       const first = settled(w.token());
       await pending.sent;
       w.hold();
-      const before = fs.readFileSync(w.file, 'utf8');
+      if (replaced) w.desktopSignsIn(login('b', HOUR));
+      else w.desktopSignsOut();
       pending.answer(renewed('a2'));
       await first;
-      assert.equal(w.peek(), 'at-a2');
-      assert.equal(fs.readFileSync(w.file, 'utf8'), before);
-      if (changed) w.desktopWrites(login('b', HOUR));
+      const expected = replaced ? 'at-b' : null;
+      assert.deepEqual([w.stored(), w.peek(), w.signedIn()], [expected, expected, replaced]);
       w.release();
-      const expected = changed ? 'at-b' : 'at-a2';
-      assert.equal(await settled(w.token()), expected);
+      assert.equal(await settled(w.token()), expected ?? (id === 'cprov-fixture' ? null : 'refused'));
       assert.deepEqual([w.sent, w.stored()], [['rt-a'], expected]);
-      if (id === 'xai') assert.equal(isNativeProviderAuthBound('xai'), true);
       t.mock.restoreAll();
     }
   });
+
+  for (const [what, breaks] of Object.entries(WHILE_IT_CANNOT_BE_SAVED)) {
+    test(`a renewal answered during a hold ${what} is kept and saved as soon as it can be: ${id}`, async t => {
+      for (const then of ['still held', 'after the hold', 'replaced', 'signed out'] as const) {
+        const w = await world(t, id);
+        const pending = reply();
+        w.state.reply = pending.wait;
+        w.desktopWrites(login('a', EXPIRING));
+        const original = fs.readFileSync(w.file, 'utf8');
+        const first = settled(w.token());
+        await pending.sent;
+        w.hold();
+        breaks(w, true);
+        pending.answer(renewed('a2'));
+        await first;
+        assert.equal(w.peek(), 'at-a2');
+        assert.equal(fs.readFileSync(w.file, 'utf8'), w.state.unwritable ? original : 'unreadable');
+        if (then === 'after the hold') w.release();
+        fs.writeFileSync(w.file, original);
+        if (then === 'replaced') w.desktopSignsIn(login('b', HOUR));
+        if (then === 'signed out') w.desktopSignsOut();
+        breaks(w, false);
+        const expected = then === 'replaced' ? 'at-b' : then === 'signed out' ? null : 'at-a2';
+        assert.deepEqual([w.peek(), w.stored()], [expected, expected]);
+        w.release();
+        assert.equal(await settled(w.token()), expected ?? (id === 'cprov-fixture' ? null : 'refused'));
+        assert.deepEqual([w.sent, w.stored()], [['rt-a'], expected]);
+        t.mock.restoreAll();
+      }
+    });
+  }
 
   test('a renewal answered after a hold leaves the login the desktop wrote meanwhile: ' + id, async t => {
     for (const answer of [refused, () => renewed('a2'), () => Promise.reject(new Error('offline'))]) {
@@ -388,6 +477,40 @@ for (const id of XAI_LOGINS) {
 }
 
 for (const id of LOGINS) {
+  test('signing in during a hold is refused and leaves the login the desktop is using: ' + id, async t => {
+    for (const starts of ['before the sign-in', 'while waiting for approval', 'while the token is on its way'] as const) for (const passes of [false, true]) {
+      if (starts === 'before the sign-in' && passes) continue;
+      const w = await world(t, id);
+      w.desktopWrites(login('a', HOUR));
+      assert.equal(w.peek(), 'at-a');
+      const before = fs.readFileSync(w.file, 'utf8');
+      const hold = () => { w.hold(); if (passes) { w.desktopSignsIn(login('b', HOUR)); w.release(); } };
+      if (starts === 'before the sign-in') hold();
+      const token = reply();
+      const answers = [...id === 'cprov-fixture' ? [] : [{}],
+        { device_code: 'fixture-device', user_code: 'fixture-user', verification_uri: 'https://auth.x.ai/device', expires_in: 600 }];
+      w.state.reply = async () => answers.length ? Response.json(answers.shift()) : token.wait();
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const shown = Promise.withResolvers<void>();
+      const signIn = w.signIn(() => shown.resolve()).then(result => result.ok, () => false);
+      await Promise.race([shown.promise, signIn]);
+      await new Promise(resolve => setImmediate(resolve));
+      if (starts === 'while waiting for approval') hold();
+      t.mock.timers.tick(5_000);
+      await Promise.race([token.sent, signIn]);
+      if (starts === 'while the token is on its way') hold();
+      token.answer(Response.json({ access_token: 'at-mine', refresh_token: 'rt-mine', expires_in: 3600 }));
+      const expected = passes ? 'at-b' : 'at-a';
+      assert.equal(await signIn, false);
+      assert.deepEqual([w.stored(), w.peek(), w.bound()], [expected, expected, true]);
+      if (!passes) assert.equal(fs.readFileSync(w.file, 'utf8'), before);
+      w.release();
+      assert.deepEqual([await settled(w.token()), w.stored()], [expected, expected]);
+      t.mock.timers.reset();
+      t.mock.restoreAll();
+    }
+  });
+
   test('a login that cannot be read after a hold is neither renewed nor removed, and works again once readable: ' + id, async t => {
     const w = await world(t, id);
     w.desktopWrites(login('a', EXPIRING));
@@ -415,6 +538,49 @@ for (const id of LOGINS) {
   });
 }
 
+for (const id of XAI_LOGINS) {
+  test('a renewal kept in memory is saved before that login is renewed again: ' + id, async t => {
+    const w = await world(t, id);
+    const pending = reply();
+    w.state.reply = pending.wait;
+    w.desktopWrites(login('a', EXPIRING));
+    const first = settled(w.token());
+    await pending.sent;
+    w.hold();
+    w.state.unwritable = true;
+    pending.answer(Response.json({ access_token: 'at-a2', refresh_token: 'rt-a2', expires_in: 60 }));
+    await first;
+    w.release();
+    w.state.reply = async () => renewed('a3');
+    await settled(w.token());
+    assert.deepEqual([w.sent, w.stored(), w.peek()], [['rt-a'], 'at-a', 'at-a2']);
+    w.state.unwritable = false;
+    assert.deepEqual([await settled(w.token()), w.stored(), w.sent], ['at-a3', 'at-a3', ['rt-a', 'rt-a2']]);
+  });
+}
+
+test('a renewed login the store reports as not saved is kept and saved during the same hold', () => {
+  for (const failure of ['returns false', 'throws'] as const) {
+    let disk: string | null = 'old';
+    let broken = true;
+    const cache = createHeldLoginCache({ isProfileHeld: () => true, holdGeneration: () => 1, forget() { assert.fail('the login was forgotten'); }, storage: {
+      read: () => disk, readStrict: () => disk, remove: () => assert.fail('the login was removed'),
+      write(_id, value) {
+        if (broken && failure === 'throws') throw new Error('disk full');
+        if (!broken) disk = value;
+        return !broken;
+      },
+    } });
+    const current = () => cache.current('fixture')?.refresh_token;
+    cache.storage.read('fixture');
+    assert.equal(cache.storage.write('fixture', JSON.stringify({ refresh_token: 'new' })), true);
+    assert.deepEqual([current(), disk], ['new', 'old']);
+    broken = false;
+    assert.equal(cache.settle('fixture'), true);
+    assert.deepEqual([current(), disk], ['new', JSON.stringify({ refresh_token: 'new' })]);
+  }
+});
+
 test('undoing a removal after a hold brings back the login the desktop wrote, not the one from before', async t => {
   const w = await world(t, 'cprov-fixture');
   w.desktopWrites(login('a', HOUR));
@@ -441,7 +607,6 @@ test('one unreadable xAI login does not keep another revoked one signed in', asy
   assert.deepEqual([w.sent, w.stored(), isNativeProviderAuthBound('xai')], [['rt-a'], null, false]);
 });
 
-type World = Awaited<ReturnType<typeof world>>;
 const WHILE_A_REFUSAL_IS_HANDLED: Record<string, (w: World, k: number) => void> = {
   'the desktop signs in to another account': (w, k) => { w.hold(); w.desktopSignsIn(login('b' + k, HOUR)); w.release(); },
   'a hold starts': w => w.hold(),

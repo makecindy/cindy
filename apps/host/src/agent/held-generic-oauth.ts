@@ -1,4 +1,4 @@
-import { holdCredentialFetch } from './held-credentials.js';
+import { heldCredentialError, holdCredentialFetch } from './held-credentials.js';
 import { createHeldLoginCache } from './heldLoginCacheCore.js';
 import { createGenericOAuthService, type GuardedOAuthStorage } from '../../../desktop/src/main/maker-host/generic-oauth.js';
 
@@ -40,8 +40,14 @@ export function createHeldGenericOAuth(ports: {
     discoverGenericOAuthModels: async (providerId, ...rest) =>
       cache.settle(providerId) ? service.discoverGenericOAuthModels(providerId, ...rest) : null,
     async runGenericOAuthLogin(provider, oauth, options) {
+      const window = options?.window;
+      const check = () => {
+        if (ports.isProfileHeld()) throw heldCredentialError('this provider sign-in is not replaced');
+        window?.check();
+      };
+      check();
       cache.settleOrForget(provider.id);
-      return service.runGenericOAuthLogin(provider, oauth, options);
+      return service.runGenericOAuthLogin(provider, oauth, window ? { ...options, window: { ...window, check } } : options);
     },
     removeGenericOAuthCredentialsReversibly: settled(service.removeGenericOAuthCredentialsReversibly),
     resetGenericOAuthMemoryCache(providerId) {

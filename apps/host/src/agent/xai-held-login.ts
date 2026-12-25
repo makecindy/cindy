@@ -69,8 +69,13 @@ export function createHeldGrokLogins(ports: {
       service.logoutGrok(providerId, assertCurrent);
     },
     async runGrokOAuthLogin(opts, providerId = 'xai') {
+      const assertCurrent = () => {
+        if (held()) throw heldCredentialError('the SuperGrok sign-in is not replaced');
+        opts?.assertCurrent?.();
+      };
+      assertCurrent();
       cache.settleOrForget(providerId);
-      return service.runGrokOAuthLogin(opts, providerId);
+      return service.runGrokOAuthLogin({ ...opts, assertCurrent }, providerId);
     },
     getGrokAccessToken: (providerId = 'xai') => accessToken(providerId, 2),
     async recoverGrokAuthAfterRejection(rejectedAccessToken: string, providerId = 'xai') {
