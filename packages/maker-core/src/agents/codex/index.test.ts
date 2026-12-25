@@ -19270,6 +19270,14 @@ describe('CodexAgent MCP thread context hooks', () => {
     ['no_interaction_route', 'Cindy could not approve this tool call: no_interaction_route'],
     ['owner_changed', 'Cindy could not approve this tool call: owner_changed'],
     ['session_replaced', 'Cindy could not approve this tool call: session_replaced'],
+    ['dingtalk_interaction_timeout_or_cancelled', 'Cindy could not approve this tool call: dingtalk_interaction_timeout_or_cancelled'],
+    ['desktop_confirmation_not_installed', 'Cindy could not approve this tool call: desktop_confirmation_not_installed'],
+    ['imessage_owner_not_connected', 'Cindy could not approve this tool call: imessage_owner_not_connected'],
+    ['interaction_unavailable', 'Cindy could not approve this tool call: interaction_unavailable'],
+    ['host_interaction_unavailable', 'Cindy could not approve this tool call: host_interaction_unavailable'],
+    ['overload_retry', 'Cindy could not approve this tool call: overload_retry'],
+    ['maintenance_claim_expired', 'Cindy could not approve this tool call: maintenance_claim_expired'],
+    ['user_stop', 'Cindy could not approve this tool call: user_stop'],
     ['unknown_code', 'User denied this tool call via Cindy: unknown_code'],
     [undefined, 'User denied this tool call via Cindy.'],
     ['User denied', 'User denied this tool call via Cindy.'],
@@ -40712,6 +40720,50 @@ describe.each(['cindy_helper', 'cindy'])('failed expected %s recovery', serverNa
     expect(host.request.mock.calls.some(([method]) => method === Method.TurnStart)).toBe(false);
     await handle.close();
     await agent.dispose();
+  });
+});
+
+describe.each(['cindy', 'cindy_helper'])('fresh task failed expected %s recovery', serverName => {
+  it('replaces the fresh thread before its first turn', async () => {
+    const agent = new CodexAgent(createDeps());
+    let starts = 0;
+    let state = 'failed';
+    const host = installFakeHost(agent, (method, params) => {
+      if (method === Method.ThreadStart) {
+        starts++;
+        state = starts === 1 ? 'failed' : 'connected';
+        return { thread: { id: `fresh-thread-${starts}` }, model: 'gpt-5.4', cwd: '/repo' };
+      }
+      if (method === Method.ThreadBackgroundTerminalsList) return { data: [], nextCursor: null };
+      if (method === Method.McpServerStatusList) {
+        const name = (params as { serverName: string }).serverName;
+        return { data: [{
+          name,
+          runtimeStatus: name === serverName ? state : 'connected',
+          tools: name === 'cindy' ? { ghost_info: {}, ghost_call: {} } : { list_tools: {}, call_tool: {} },
+        }], nextCursor: null };
+      }
+      if (method === Method.TurnStart) return { turn: { id: 'fresh-turn' } };
+      return undefined;
+    }, { buildSessionMcpConfig: () => ({
+      ...(serverName === 'cindy' ? { 'mcp_servers.cindy_helper.command': 'healthy-helper' } : {}),
+      [`mcp_servers.${serverName}.command`]: 'fixture-gateway',
+    }) });
+    const handle = await agent.startSession({ sessionId: 'fresh-recovery', sessionInstanceId: 'fresh-instance',
+      model: 'gpt-5.4', workingDir: '/repo' });
+    try {
+      expect(handle.id).toBe('fresh-thread-1');
+      await handle.send({ type: 'user', content: 'open the canvas' });
+      expect(starts).toBe(2);
+      expect(handle.id).toBe('fresh-thread-2');
+      expect(host.request.mock.calls.filter(([method]) => method === Method.TurnStart).map(([, params]) => params))
+        .toMatchObject([{ threadId: 'fresh-thread-2', input: [{ type: 'text', text: 'open the canvas' }] }]);
+      expect(host.request.mock.calls.filter(([method]) => method === Method.ThreadResume)).toHaveLength(0);
+      expect((await handle.readMcpServerTools?.(serverName))?.state).toBe('connected');
+    } finally {
+      await handle.close();
+      await agent.dispose();
+    }
   });
 });
 
