@@ -7770,6 +7770,7 @@ interface ElectronAPI {
       expectedAgentSwitchRevision?: number,
       selection?: { effort: string | null; fastMode: boolean | 'ultrafast'; thinking?: boolean; taskChoice?: true },
     ) => Promise<{ deferred: boolean; superseded?: boolean } | undefined>;
+    withdrawFailedAgentSwitch: (sessionId: string, token: string) => Promise<boolean>;
     /**
      * session-agent-switch:同一会话切换 agent 引擎(claude-code ↔ codex)。
      * 同引擎换模型走 setModel;跨引擎必须走本方法。意图制:本调用只登记切换

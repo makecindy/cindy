@@ -2359,6 +2359,7 @@ function unmarkRemoteOptimisticLocallyRemoved(sessionId: string, clientId: strin
 export type MessageDeliveryMode = 'queue' | 'steer';
 
 export interface AgentSwitchIntentRecord {
+  withdrawalToken?: string;
   preparation?: 'preparing' | 'failed';
   preparationError?: string;
   target: 'claude-code' | 'codex' | 'pi' | 'acp';
@@ -19185,6 +19186,7 @@ function normalizeAgentSwitchIntent(value: unknown): AgentSwitchIntentRecord | n
       : undefined;
   return {
     target: item.targetAgentKind,
+    ...(typeof item.withdrawalToken === 'string' ? { withdrawalToken: item.withdrawalToken } : {}),
     ...(item.preparation === 'preparing' || item.preparation === 'failed' ? { preparation: item.preparation } : {}),
     ...(typeof item.preparationError === 'string' ? { preparationError: item.preparationError.slice(0, 4000) } : {}),
     model: item.model,
@@ -19209,7 +19211,8 @@ function agentSwitchIntentEquals(
     a.fastMode === b.fastMode &&
     a.agentDeviceId === b.agentDeviceId &&
     a.preparation === b.preparation &&
-    a.preparationError === b.preparationError
+    a.preparationError === b.preparationError &&
+    a.withdrawalToken === b.withdrawalToken
   );
 }
 

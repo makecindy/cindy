@@ -7946,6 +7946,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         expectedAgentSwitchRevision,
         selection,
       ),
+    withdrawFailedAgentSwitch: (sessionId: string, token: string): Promise<boolean> =>
+      ipcRenderer.invoke('maker:withdraw-failed-agent-switch', sessionId, token),
     switchSessionAgent: (
       sessionId: string,
       targetAgentKind: 'claude-code' | 'codex' | 'pi' | 'acp',

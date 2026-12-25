@@ -19079,6 +19079,7 @@
         "overflowDescriptionRemote": "Esta tarea remota ya utiliza {{used}} / {{total}} del contexto del modelo más pequeño (aproximadamente {{pct}}%), por lo que Cindy no puede cambiar de forma segura. Mantén el modelo actual o inicia una nueva tarea antes de elegir este modelo."
       },
       "agentSwitch": {
+        "keepCurrentModel": "Mantener el modelo actual",
         "engineNotReady": "Se cambió el motor, pero el nuevo motor no pudo iniciarse; se reintentará cuando envíes un mensaje",
         "waitingForCompaction": "Esperando a que termine la compactación del contexto para cambiar de modelo…",
         "failed": "Falló el cambio de motor; no se aplicó",
