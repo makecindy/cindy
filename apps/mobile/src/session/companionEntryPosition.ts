@@ -77,14 +77,16 @@ export function useCompanionEntry(
     companionEntryVisits += 1;
     visitRef.current = {
       scope: visitScope,
-      settled: readMarkSettled,
+      settled: readMarkSettled && readAt !== undefined,
       entry: { visit: `${visitScope}:${companionEntryVisits}`, ...(readAt !== undefined ? { readAt } : {}) },
     };
     return visitRef.current.entry;
   }
-  if ((!current.settled || current.entry.readAt === undefined) && readAt !== undefined && readAt !== current.entry.readAt) {
-    current.entry = { visit: current.entry.visit, readAt };
+  if (!current.settled) {
+    if (readAt !== undefined && readAt !== current.entry.readAt) {
+      current.entry = { visit: current.entry.visit, readAt };
+    }
+    if (readMarkSettled && current.entry.readAt !== undefined) current.settled = true;
   }
-  if (readMarkSettled) current.settled = true;
   return current.entry;
 }
