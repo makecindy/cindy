@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -25,12 +26,14 @@ import { OwnerSessionStorage } from '../../../desktop/src/main/localDb/sessionSt
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { configureSqliteVecExtPath } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { resolveProjectsRoot } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { admitHostProfile } from '../agent/handover-admission.js';
 import { createInputQueue } from '../agent/input-queue.mjs';
 import { createInteractionBroker } from '../agent/interactions.mjs';
 import { createHostOrca } from '../agent/orca.js';
 import { createHostTaskBusy } from '../agent/session-close.js';
+import { createHostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
 import { createHostPluginWindowPrompts } from '../agent/wave4/pluginConfirmationsCore.js';
 import { createWave4RuntimeOwners, createWave4WindowRegistrar } from '../agent/wave4/runtimeOwners.js';
 import { createEventHub } from '../events.mjs';
@@ -43,13 +46,14 @@ import { createHostService } from '../service.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createHostAssemblyContext } from './context.js';
 import { assembleHostFamilies, createHostReplyScopes, HOST_FAMILY_ASSEMBLY } from './manifest.js';
+import { startHostProductionOwner } from './production-owner-startup.js';
 import { hostAssemblySources } from './wiring/index.js';
-import { batchTwoSources } from './wiring/services.js';
+import { batchTwoSources, createSessionControlAdmission } from './wiring/services.js';
 
 const entries = HOST_IPC_FAMILIES['wave4-task-sharing'];
 const byChannel = (channel: string) => entries.find(entry => entry.channel === channel)!;
 
-async function fixture(context: TestContext) {
+async function fixture(context: TestContext, options: { attached?: boolean } = {}) {
   const t = lifoCleanup(context);
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'wave4-task-sharing-')));
   const previous = process.env.CINDY_HOST_APP_DATA_DIR;
@@ -75,16 +79,22 @@ async function fixture(context: TestContext) {
       status: string; revision: number; title: string; guests: unknown[];
     }>,
   };
-  const occupancy = await admitHostProfile(profile, root, {
-    target: profile,
-    importSource,
-    assertCurrent() {},
-    verifyRetirement: async dir => ({
-      profile: dir, inventory: 'complete', writerPids: [], telegram: 'unused', discord: 'unused', feishu: 'unused',
-    }),
-  }, () => state.held);
-  assert.ok(occupancy.admission);
-  const lease = occupancy.admission;
+  const occupancy = options.attached
+    ? await admitHostProfile(profile, root, undefined, () => state.held)
+    : await admitHostProfile(profile, root, {
+        target: profile,
+        importSource,
+        assertCurrent() {},
+        verifyRetirement: async dir => ({
+          profile: dir, inventory: 'complete', writerPids: [], telegram: 'unused', discord: 'unused', feishu: 'unused',
+        }),
+      }, () => state.held);
+  if (options.attached) {
+    assert.equal(occupancy.admission, null);
+  } else {
+    assert.ok(occupancy.admission);
+  }
+  const lease = options.attached ? occupancy.attachedAdmission! : occupancy.admission!;
   t.after(occupancy.release);
   configureUserDataDir(profile);
   configureAppDataDir(root);
@@ -103,6 +113,7 @@ async function fixture(context: TestContext) {
   const client = createDbClientForHandle(opened);
   setCurrentDbClient(client, ownerId);
   t.after(async () => { clearCurrentDbClient(client); await client.dispose(); opened.db.close(); });
+  createHostWorktreeLifecycle(profile);
 
   const storage = new OwnerSessionStorage({ db: () => client });
   const model = { id: 'gpt-5', name: 'GPT-5', displayName: 'GPT-5', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' };
@@ -138,11 +149,17 @@ async function fixture(context: TestContext) {
     agentKind: 'codex', model: model.id, providerId: provider.id, permissionMode: 'auto',
   });
   const eventHub = createEventHub();
+  const sessionControlAdmission = createSessionControlAdmission(
+    lease,
+    () => state.pending ? null : getActiveDataOwnerPushStamp(),
+    () => () => {},
+  );
+  t.after(() => sessionControlAdmission?.dispose());
   const queue = createInputQueue({
     getMaker: () => maker,
     getOwner: getCurrentDbClientSnapshot,
     hub: eventHub,
-    sessionControlAdmission: { profile, current: () => lease },
+    sessionControlAdmission: sessionControlAdmission ?? { profile, current: () => lease },
     loadQueueSnapshot: loadAgentInputQueueSnapshot,
     persistQueueSnapshot: saveAgentInputQueueSnapshot,
     readOwnerStamp: getActiveDataOwnerPushStamp,
@@ -274,11 +291,13 @@ async function fixture(context: TestContext) {
     isAvailable: () => current(),
   });
   t.after(() => { unbindPrompts(); windowPrompts.close(); });
+  const agentGraph = { maker };
   const services = {
     eventHub, account: { realm: 'global', authenticated: true }, accountUser: { id: ownerId, name: 'Owner' },
-    agentGraph: { maker }, currentGateway: () => ({ endpoint: '', credential: '' }), listProviders: async () => ({ providers: [provider] }),
+    agentGraph, currentGateway: () => ({ endpoint: '', credential: '' }), listProviders: async () => ({ providers: [provider] }),
     layout: { configDir: layout.configDir }, captureWave4: owners.capture, currentDeviceId: 'host-self',
     runtime: { state: 'ready', owner: ownerId }, profileDir: profile, admission: lease,
+    sessionControlAdmission,
     taskWriteAdmission: authority, assertHostIpcWritable: assertWritable,
     inputQueue: queue, hostSessionStop: { busy, ipc: {} }, hostAuxiliaryModels: { ipc: {} },
     hostLog: { warn() {} }, generatedImages: {}, interactionBroker, profileHolds: {},
@@ -286,6 +305,10 @@ async function fixture(context: TestContext) {
     targetedConfirmations: confirmations,
     pluginWindowPrompts: windowPrompts,
     readSessionOwnerStamp: getActiveDataOwnerPushStamp,
+    captureDocument(context: Parameters<typeof confirmations.captureDocument>[0]) {
+      const currentLease = sessionControlAdmission?.current();
+      return currentLease && !state.held ? confirmations.captureDocument(context, getActiveDataOwnerPushStamp, currentLease) ?? null : null;
+    },
     captureOwnerCredentials: (grant: string) => (grant === 'codec' ? codec : null),
   };
   const second = batchTwoSources(services as unknown as Parameters<typeof batchTwoSources>[0], {
@@ -309,7 +332,34 @@ async function fixture(context: TestContext) {
   } as unknown as Parameters<typeof batchTwoSources>[1]);
 
   const complete = await owners.beginStartup();
-  complete({ current, rotate: async () => ({ changed: false, models: 0 }) as never, im: { official: () => null }, second });
+  if (options.attached) {
+    const startupQueue = { profileHoldGeneration: () => state.generation };
+    startHostProductionOwner(complete, {
+      current, rotate: async () => ({ changed: false, models: 0 }) as never, im: { official: () => null }, second,
+      batch: { realm: () => 'global' } as never,
+    }, {
+      ownerId, accountEpoch: owner.ownerGeneration, accountRealm: 'global', fallbackRegion: resolveHostRegion,
+      startupLease: lease, originalDatabase: getCurrentDbClientSnapshot(), originalGraph: agentGraph,
+      readCurrent: () => ({ graph: agentGraph, lease }),
+      queue: startupQueue as never,
+      worktrees: () => ({}) as never,
+      assertWritable,
+      registerWave4OwnerPorts: owners.registerOwnerPorts,
+      captureWave4: owners.capture,
+      onCompensationError: () => {},
+      iconPartition: undefined as never,
+      orca: orca as never,
+      drainHistories: async () => {},
+      closeRuntime: async () => {},
+      disposeSession: async () => {},
+      clearSessionIntent: () => {},
+      pinned: () => [] as never,
+      markManuallyRenamed: () => {},
+      acknowledgeSessionRead: async () => {},
+    });
+  } else {
+    complete({ current, rotate: async () => ({ changed: false, models: 0 }) as never, im: { official: () => null }, second });
+  }
   const sharingFamily = HOST_FAMILY_ASSEMBLY.find(item => item.family === 'wave4-task-sharing')!;
   const pluginConfirmFamily = HOST_FAMILY_ASSEMBLY.find(item => item.family === 'wave4-plugin-confirmations')!;
   assert.ok(sharingFamily);
@@ -394,7 +444,7 @@ async function fixture(context: TestContext) {
   const docAbort = new AbortController();
   const doc = { id: randomUUID(), signal: docAbort.signal };
   return {
-    root, profile, ownerDir, workDir, storage, settings, proxy, doc, docAbort,
+    root, profile, ownerDir, workDir, storage, settings, proxy, doc, docAbort, db: opened.db, client, lease,
     baseUrl, token, state, interactionBroker, second, service, pluginEntries,
   };
 }
@@ -643,4 +693,278 @@ test('wave4-task-sharing and wave4-plugin-confirmations mount simultaneously wit
     f.proxy.invoke(formResolveEntry, [{ requestId: 'unknown-form', answer: { status: 'cancelled' } }], f.doc),
     /AbortError|aborted|PRECONDITION_FAILED|PERMISSION_DENIED/,
   );
+});
+
+function git(cwd: string, ...args: string[]) {
+  return execFileSync('git', ['--no-optional-locks', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+}
+
+function insertDialogueMessage(f: Awaited<ReturnType<typeof fixture>>, sessionId: string, content: string) {
+  f.db.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(`msg-${randomUUID()}`, randomUUID(), sessionId, 'user', content, Date.now());
+}
+
+function sessionRow(f: Awaited<ReturnType<typeof fixture>>, sessionId: string) {
+  return f.db.prepare('SELECT status, workspace_kind, working_dir, project_dir, worktree_path, orca_role FROM sessions WHERE id = ?')
+    .get(sessionId) as { status: string; workspace_kind: string; working_dir: string | null; project_dir: string | null;
+      worktree_path: string | null; orca_role: string | null } | undefined;
+}
+
+test('attached profile without handover enables collaboration and creates the first worker over real HTTP', async t => {
+  const f = await fixture(t, { attached: true });
+  git(f.workDir, 'init', '-q', '-b', 'main');
+  git(f.workDir, 'config', 'user.email', 'fixture@example.invalid');
+  git(f.workDir, 'config', 'user.name', 'fixture');
+  git(f.workDir, 'config', 'commit.gpgsign', 'false');
+  git(f.workDir, 'commit', '-q', '--allow-empty', '-m', 'seed');
+  await f.storage.create({
+    id: 'lead-worktree', title: 'Worktree Lead', workDir: f.workDir, workspaceKind: 'project',
+    agentKind: 'codex', model: 'gpt-5', providerId: 'openai', permissionMode: 'auto',
+  });
+  const otherDir = path.join(f.root, 'other-lead');
+  fs.mkdirSync(otherDir);
+  await f.storage.create({
+    id: 'lead-picked', title: 'Picked Lead', workDir: otherDir, workspaceKind: 'project',
+    agentKind: 'codex', model: 'gpt-5', providerId: 'openai', permissionMode: 'auto',
+  });
+
+  const keep = await f.proxy.invoke(
+    byChannel('maker:session:enable-orca'),
+    ['lead-http', { workerAgent: 'codex', role: 'developer' }],
+    f.doc,
+  ) as { teamId: string; workerSessionId: string; workerId: string };
+  assert.ok(keep.teamId && keep.workerSessionId && keep.workerId);
+  const keepTeam = f.db.prepare('SELECT lead_session_id, status FROM orca_teams WHERE id = ?').get(keep.teamId) as
+    { lead_session_id: string; status: string } | undefined;
+  assert.deepEqual(keepTeam, { lead_session_id: 'lead-http', status: 'active' });
+  const keepWorker = f.db.prepare('SELECT team_id, session_id, worktree_branch FROM orca_workers WHERE id = ?').get(keep.workerId) as
+    { team_id: string; session_id: string; worktree_branch: string | null } | undefined;
+  assert.deepEqual(keepWorker, { team_id: keep.teamId, session_id: keep.workerSessionId, worktree_branch: null });
+  assert.deepEqual(sessionRow(f, keep.workerSessionId), {
+    status: 'active', workspace_kind: 'project', working_dir: f.workDir, project_dir: null,
+    worktree_path: null, orca_role: 'worker',
+  });
+  assert.equal(sessionRow(f, 'lead-http')?.orca_role, 'lead');
+
+  const repoPick = await captureProjectRoot(f.workDir);
+  const worktree = await f.proxy.invoke(
+    byChannel('maker:session:enable-orca'),
+    ['lead-worktree', { workerAgent: 'codex', workingDir: f.workDir, worktree: { sourceBranch: 'main' } }],
+    { ...f.doc, pickedProject: repoPick },
+  ) as { teamId: string; workerSessionId: string; workerId: string };
+  const worktreeWorker = f.db.prepare('SELECT team_id, session_id FROM orca_workers WHERE id = ?').get(worktree.workerId) as
+    { team_id: string; session_id: string } | undefined;
+  assert.deepEqual(worktreeWorker, { team_id: worktree.teamId, session_id: worktree.workerSessionId });
+  const worktreeSession = sessionRow(f, worktree.workerSessionId);
+  assert.ok(worktreeSession?.working_dir);
+  assert.notEqual(worktreeSession.working_dir, f.workDir);
+  assert.equal(worktreeSession.worktree_path, worktreeSession.working_dir);
+  assert.equal(fs.existsSync(worktreeSession.working_dir), true);
+  assert.equal(fs.existsSync(path.join(worktreeSession.working_dir, '.git')), true);
+  const branch = git(worktreeSession.working_dir, 'rev-parse', '--abbrev-ref', 'HEAD');
+  assert.ok(branch && branch !== 'main');
+  assert.equal(git(f.workDir, 'rev-parse', '--verify', `refs/heads/${branch}`), git(worktreeSession.working_dir, 'rev-parse', 'HEAD'));
+  assert.equal(worktreeSession.orca_role, 'worker');
+
+  const selectedDir = path.join(f.root, 'selected-repo');
+  fs.mkdirSync(selectedDir);
+  const selectedPick = await captureProjectRoot(selectedDir);
+  const picked = await f.proxy.invoke(
+    byChannel('maker:session:enable-orca'),
+    ['lead-picked', { workerAgent: 'codex', workingDir: selectedDir }],
+    { ...f.doc, pickedProject: selectedPick },
+  ) as { teamId: string; workerSessionId: string; workerId: string };
+  const pickedWorker = f.db.prepare('SELECT worktree_branch FROM orca_workers WHERE id = ?').get(picked.workerId) as
+    { worktree_branch: string | null } | undefined;
+  assert.equal(pickedWorker?.worktree_branch, null);
+  assert.equal(sessionRow(f, picked.workerSessionId)?.working_dir, selectedDir);
+  const history = JSON.parse(fs.readFileSync(path.join(f.profile, 'orca-worker-projects.json'), 'utf8')) as
+    { byOwner?: Record<string, string[]> };
+  assert.ok(history.byOwner?.['http-sharing-owner']?.includes(selectedDir));
+});
+
+test('attached profile creates projects from dialogue tasks at the default and a picked location', async t => {
+  const f = await fixture(t, { attached: true });
+  const home = path.join(f.root, 'home');
+  fs.mkdirSync(home);
+  const previousHome = process.env.HOME;
+  process.env.HOME = home;
+  t.after(() => { if (previousHome === undefined) delete process.env.HOME; else process.env.HOME = previousHome; });
+  const defaultRoot = await resolveProjectsRoot(getCurrentDbClientSnapshot()!.client);
+  assert.equal(defaultRoot.source, 'default');
+  assert.ok(defaultRoot.path.startsWith(f.root));
+
+  const defaultDlg = 'attached-default-dlg';
+  const defaultDialogueDir = buildDialogueWorkspaceDir(defaultDlg, Date.now());
+  fs.mkdirSync(defaultDialogueDir, { recursive: true });
+  fs.writeFileSync(path.join(defaultDialogueDir, 'marker.txt'), 'default-marker');
+  fs.writeFileSync(path.join(defaultDialogueDir, '.dialogue-marker'), 'hidden-marker');
+  await f.storage.create({
+    id: defaultDlg, title: 'Default Dialogue', workDir: defaultDialogueDir, workspaceKind: 'dialogue',
+    agentKind: 'codex', model: 'gpt-5', providerId: 'openai', permissionMode: 'auto',
+  });
+  insertDialogueMessage(f, defaultDlg, 'default-history');
+  const defaultCreated = await f.proxy.invoke(
+    byChannel('create-project-from-task:create'),
+    [{ sessionId: defaultDlg, name: 'DefaultProject', parentDir: defaultRoot.path }],
+    f.doc,
+  ) as { movedEntries: number; workingDir: string; session: { workingDir: string; projectDir: string | null } };
+  const expectedDefault = path.join(defaultRoot.path, 'DefaultProject');
+  assert.equal(defaultCreated.movedEntries, 2);
+  assert.equal(defaultCreated.workingDir, expectedDefault);
+  assert.equal(defaultCreated.session.workingDir, expectedDefault);
+  assert.equal(defaultCreated.session.projectDir, null);
+  assert.equal(fs.readFileSync(path.join(expectedDefault, 'marker.txt'), 'utf8'), 'default-marker');
+  assert.equal(fs.readFileSync(path.join(expectedDefault, '.dialogue-marker'), 'utf8'), 'hidden-marker');
+  assert.equal(fs.existsSync(path.join(defaultDialogueDir, 'marker.txt')), false);
+  assert.deepEqual(sessionRow(f, defaultDlg), {
+    status: 'active', workspace_kind: 'project', working_dir: expectedDefault, project_dir: null,
+    worktree_path: null, orca_role: null,
+  });
+  const defaultMessages = f.db.prepare('SELECT content FROM messages WHERE session_id = ?').all(defaultDlg) as Array<{ content: string }>;
+  assert.deepEqual(defaultMessages.map(row => row.content), ['default-history']);
+
+  const customDlg = 'attached-custom-dlg';
+  const customDialogueDir = buildDialogueWorkspaceDir(customDlg, Date.now());
+  fs.mkdirSync(customDialogueDir, { recursive: true });
+  fs.writeFileSync(path.join(customDialogueDir, 'notes.md'), 'custom-content');
+  fs.writeFileSync(path.join(customDialogueDir, 'marker.json'), JSON.stringify({ marker: true }));
+  await f.storage.create({
+    id: customDlg, title: 'Custom Dialogue', workDir: customDialogueDir, workspaceKind: 'dialogue',
+    agentKind: 'codex', model: 'gpt-5', providerId: 'openai', permissionMode: 'auto',
+  });
+  insertDialogueMessage(f, customDlg, 'custom-history');
+  const parentDir = path.join(f.root, 'attached-projects');
+  fs.mkdirSync(parentDir);
+  const parentPick = await captureProjectRoot(parentDir);
+  const created = await f.proxy.invoke(
+    byChannel('create-project-from-task:create'),
+    [{ sessionId: customDlg, name: 'CustomProject', parentDir, remember: true }],
+    { ...f.doc, pickedProject: parentPick },
+  ) as { movedEntries: number; workingDir: string; session: { workingDir: string; projectDir: string | null } };
+  const expectedCustom = path.join(parentDir, 'CustomProject');
+  assert.equal(created.movedEntries, 2);
+  assert.equal(created.workingDir, expectedCustom);
+  assert.equal(created.session.workingDir, expectedCustom);
+  assert.equal(created.session.projectDir, null);
+  assert.equal(fs.readFileSync(path.join(expectedCustom, 'notes.md'), 'utf8'), 'custom-content');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(expectedCustom, 'marker.json'), 'utf8')), { marker: true });
+  assert.equal(fs.existsSync(path.join(customDialogueDir, 'notes.md')), false);
+  assert.deepEqual(sessionRow(f, customDlg), {
+    status: 'active', workspace_kind: 'project', working_dir: expectedCustom, project_dir: null,
+    worktree_path: null, orca_role: null,
+  });
+  const customMessages = f.db.prepare('SELECT content FROM messages WHERE session_id = ?').all(customDlg) as Array<{ content: string }>;
+  assert.deepEqual(customMessages.map(row => row.content), ['custom-history']);
+  const rootSetting = JSON.parse(fs.readFileSync(path.join(f.ownerDir, 'projects-root-settings.json'), 'utf8')) as { directory?: string };
+  assert.equal(rootSetting.directory, parentDir);
+});
+
+test('attached profile rejects collaboration and project creation without a current writable window or picked directory', async t => {
+  const f = await fixture(t, { attached: true });
+  const rejectedDir = path.join(f.root, 'rejected-repo');
+  fs.mkdirSync(rejectedDir);
+  const stalePick = await captureProjectRoot(rejectedDir);
+  fs.renameSync(rejectedDir, rejectedDir + '-old');
+  fs.mkdirSync(rejectedDir);
+  await assert.rejects(
+    f.proxy.invoke(byChannel('maker:session:enable-orca'), ['lead-http', { workingDir: rejectedDir, workerAgent: 'codex' }], f.doc),
+    /PERMISSION_DENIED/,
+  );
+  await assert.rejects(
+    f.proxy.invoke(
+      byChannel('maker:session:enable-orca'),
+      ['lead-http', { workingDir: rejectedDir, workerAgent: 'codex' }],
+      { ...f.doc, pickedProject: stalePick },
+    ),
+    /PERMISSION_DENIED/,
+  );
+
+  const dlgId = 'attached-reject-dlg';
+  const dialogueDir = buildDialogueWorkspaceDir(dlgId, Date.now());
+  fs.mkdirSync(dialogueDir, { recursive: true });
+  fs.writeFileSync(path.join(dialogueDir, 'keep.txt'), 'keep');
+  await f.storage.create({
+    id: dlgId, title: 'Reject Dialogue', workDir: dialogueDir, workspaceKind: 'dialogue',
+    agentKind: 'codex', model: 'gpt-5', providerId: 'openai', permissionMode: 'auto',
+  });
+  const parentDir = path.join(f.root, 'rejected-parent');
+  fs.mkdirSync(parentDir);
+  const staleParentPick = await captureProjectRoot(parentDir);
+  fs.renameSync(parentDir, parentDir + '-old');
+  fs.mkdirSync(parentDir);
+  await assert.rejects(
+    f.proxy.invoke(byChannel('create-project-from-task:create'), [{ sessionId: dlgId, name: 'Unpicked', parentDir }], f.doc),
+    /INVALID_PARAMS/,
+  );
+  assert.equal(fs.existsSync(path.join(parentDir, 'Unpicked')), false);
+  await assert.rejects(
+    f.proxy.invoke(
+      byChannel('create-project-from-task:create'),
+      [{ sessionId: dlgId, name: 'Stale', parentDir, remember: true }],
+      { ...f.doc, pickedProject: staleParentPick },
+    ),
+    /PERMISSION_DENIED/,
+  );
+  assert.equal(fs.existsSync(path.join(parentDir, 'Stale')), false);
+
+  const writableParent = path.join(f.root, 'writable-parent');
+  fs.mkdirSync(writableParent);
+  const writablePick = await captureProjectRoot(writableParent);
+  const teamCount = () => (f.db.prepare('SELECT count(*) AS count FROM orca_teams').get() as { count: number }).count;
+  assert.equal(teamCount(), 0);
+
+  f.state.held = true;
+  f.state.generation++;
+  await assert.rejects(
+    f.proxy.invoke(byChannel('maker:session:enable-orca'), ['lead-http', { workerAgent: 'codex' }], f.doc),
+    /PRECONDITION_FAILED|WRITER_STILL_RUNNING/,
+  );
+  await assert.rejects(
+    f.proxy.invoke(
+      byChannel('create-project-from-task:create'),
+      [{ sessionId: dlgId, name: 'Held', parentDir: writableParent, remember: true }],
+      { ...f.doc, pickedProject: writablePick },
+    ),
+    /PRECONDITION_FAILED|WRITER_STILL_RUNNING/,
+  );
+  assert.equal(fs.existsSync(path.join(writableParent, 'Held')), false);
+  assert.equal(teamCount(), 0);
+  f.state.held = false;
+  f.state.generation++;
+
+  f.state.pending = true;
+  await assert.rejects(
+    f.proxy.invoke(byChannel('maker:session:enable-orca'), ['lead-http', { workerAgent: 'codex' }], f.doc),
+    /OWNER_CHANGED|PRECONDITION_FAILED|PERMISSION_DENIED/,
+  );
+  await assert.rejects(
+    f.proxy.invoke(
+      byChannel('create-project-from-task:create'),
+      [{ sessionId: dlgId, name: 'Pending', parentDir: writableParent, remember: true }],
+      { ...f.doc, pickedProject: writablePick },
+    ),
+    /OWNER_CHANGED|PRECONDITION_FAILED|PERMISSION_DENIED/,
+  );
+  assert.equal(fs.existsSync(path.join(writableParent, 'Pending')), false);
+  assert.equal(teamCount(), 0);
+  f.state.pending = false;
+
+  f.docAbort.abort();
+  await assert.rejects(
+    f.proxy.invoke(byChannel('maker:session:enable-orca'), ['lead-http', { workerAgent: 'codex' }], f.doc),
+    /AbortError|aborted|PRECONDITION_FAILED|PERMISSION_DENIED/,
+  );
+  await assert.rejects(
+    f.proxy.invoke(
+      byChannel('create-project-from-task:create'),
+      [{ sessionId: dlgId, name: 'Lost', parentDir: writableParent, remember: true }],
+      { ...f.doc, pickedProject: writablePick },
+    ),
+    /AbortError|aborted|PRECONDITION_FAILED|PERMISSION_DENIED/,
+  );
+  assert.equal(fs.existsSync(path.join(writableParent, 'Lost')), false);
+  assert.equal(teamCount(), 0);
+  assert.equal(fs.readFileSync(path.join(dialogueDir, 'keep.txt'), 'utf8'), 'keep');
+  assert.equal(sessionRow(f, dlgId)?.workspace_kind, 'dialogue');
 });
