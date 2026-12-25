@@ -36,7 +36,7 @@ import {
 import { parseRemoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
 import { clearNewTaskWorkerTeamDraftMemory } from '@/features/cc-agent/workerTeamDraftMemory';
 import { isRemoteMediaUrl } from '../../shared/remoteMediaUrl';
-import type { ComposerDraftClearReason } from '@cindy/device-link';
+import { isValidComposerDraftBlobUrl, type ComposerDraftClearReason } from '@cindy/device-link';
 
 const log = createLogger('ComposerDraftStore');
 
@@ -119,6 +119,8 @@ const SYNCED_ATTACHED_FILE_REMOTE_KEYS = [
 export function areAttachedFileSnapshotsEqual(left: AttachedFile, right: AttachedFile): boolean {
   return (
     ATTACHED_FILE_SNAPSHOT_KEYS.every((key) => left[key] === right[key]) &&
+    left.annotationImageSize?.width === right.annotationImageSize?.width &&
+    left.annotationImageSize?.height === right.annotationImageSize?.height &&
     JSON.stringify(left.annotationStrokes ?? null) ===
       JSON.stringify(right.annotationStrokes ?? null)
   );
@@ -366,7 +368,10 @@ export function mergeIncomingAttachments(
       spill.confirm();
     }
     const keepLocalInlineImage = !targetDeviceId && prev.base64 && !prev.url && !item.base64 && !item.url && sameStagedImage(prev, item);
-    const merged = keepLocalInlineImage ? { ...item, base64: prev.base64 } : item;
+    const keepClipboardPath = !targetDeviceId && prev.path.startsWith('clipboard://') &&
+      isValidComposerDraftBlobUrl(prev.url) && prev.url === item.url && item.path === item.url;
+    const merged = keepLocalInlineImage ? { ...item, base64: prev.base64 }
+      : keepClipboardPath ? { ...item, path: prev.path } : item;
     const sameUnderlying =
       (Boolean(prev.remoteMediaUrl) && prev.remoteMediaUrl === item.remoteMediaUrl) ||
       (Boolean(prev.url) && prev.url === item.url) ||
@@ -387,6 +392,7 @@ export function mergeIncomingAttachments(
       return {
         ...merged,
         annotationStrokes: prev.annotationStrokes,
+        ...(prev.annotationImageSize ? { annotationImageSize: prev.annotationImageSize } : {}),
         ...(prev.annotationSourceUrl ? { annotationSourceUrl: prev.annotationSourceUrl } : {}),
         ...(prev.annotationRegions ? { annotationRegions: prev.annotationRegions } : {}),
         ...(prev.annotationCrop ? { annotationCrop: prev.annotationCrop } : {}),

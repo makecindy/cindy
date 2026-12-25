@@ -77,6 +77,21 @@ afterEach(() => {
 });
 
 describe('disclosure height compensation', () => {
+  it('pins the visible original paragraph when a message extension fills earlier blocks in batches', () => {
+    const view = setup({ nearBottom: false });
+    const root = view.button.parentElement!.appendChild(document.createElement('div'));
+    root.className = 'msg-markdown';
+    const paragraph = root.appendChild(document.createElement('p'));
+    paragraph.getBoundingClientRect = view.button.getBoundingClientRect;
+    paragraph.dispatchEvent(new CustomEvent('xdt-card-expand-toggle', { bubbles: true }));
+    view.moveButton(145);
+    view.resize();
+    expect(view.container.scrollTop).toBe(745);
+    view.moveButton(80);
+    view.resize();
+    expect(view.container.scrollTop).toBe(825);
+  });
+
   it.each([false, true])('does not chase a long-message footer after expanding (near bottom: %s)', (nearBottom) => {
     const view = setup({ nearBottom });
     view.icon.click();

@@ -315,8 +315,14 @@ async function doStart(
     if (!toClaudeSdkConfig) continue;
 
     const createServer = (startup?: LiziMcpSessionContext): McpServer => {
+      const startupAgentKind = provider.name === 'cindy_orca'
+        && (startup?.agentKind === 'claude-code'
+          || startup?.agentKind === 'codex'
+          || startup?.agentKind === 'pi')
+        ? startup.agentKind
+        : ctx.agentKind;
       const cfg = toClaudeSdkConfig.call(provider, startup
-        ? { ...ctx, ...startup, agentKind: ctx.agentKind, getSessionContext: ctx.getSessionContext }
+        ? { ...ctx, ...startup, agentKind: startupAgentKind, getSessionContext: ctx.getSessionContext }
         : ctx) as
         | { type?: string; name?: string; instance?: unknown }
         | null;

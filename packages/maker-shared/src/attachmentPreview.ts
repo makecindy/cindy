@@ -81,15 +81,25 @@ export function attachmentPreviewKind(
   return "file";
 }
 
+function decodeRemoteName(name: string): string {
+  return name.replace(/(?:%[0-9A-Fa-f]{2})+/g, (run) => {
+    try {
+      return decodeURIComponent(run);
+    } catch {
+      return run;
+    }
+  });
+}
+
 export function previewSourceName(source: string, fallback: string): string {
   if (/^(data|blob):/i.test(source)) return fallback;
   try {
     const url = new URL(source);
-    const path = ["xdt-file:", "xdt-audio:"].includes(url.protocol)
-      ? url.searchParams.get("path")
-      : url.pathname;
-    const name = path ? basenameRemotePath(path) : "";
-    return name ? decodeURIComponent(name) : fallback;
+    if (["xdt-file:", "xdt-audio:"].includes(url.protocol)) {
+      return basenameRemotePath(url.searchParams.get("path") ?? "") || fallback;
+    }
+    const name = basenameRemotePath(url.pathname);
+    return decodeRemoteName(name) || fallback;
   } catch {
     return basenameRemotePath(source) || fallback;
   }
