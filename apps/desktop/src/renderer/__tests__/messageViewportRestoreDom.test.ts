@@ -306,7 +306,8 @@ describe('MessageStream follow-latest lifecycle', () => {
 
   function mountStream(sessionId: string, focusMessageClientId?: string,
     initialReadSource?: makerChatModule.HistoryReadSource, initialMessages = [recent],
-    searchProps: Pick<React.ComponentProps<typeof MessageStream>, 'readingLocation' | 'onResumeTimeline' | 'onExitReadingLocation' | 'historyVisibleAfter'> = {},
+    searchProps: Pick<React.ComponentProps<typeof MessageStream>, 'readingLocation' | 'onResumeTimeline' | 'onExitReadingLocation' | 'historyVisibleAfter'
+      | 'historyCleared' | 'isLoadingMore' | 'hasMoreMessages' | 'historyWindowHasIsland' | 'onLoadMore'> = {},
     retainInActivity = false) {
     const container = document.body.appendChild(document.createElement('div'));
     const root = createRoot(container);
@@ -387,6 +388,46 @@ describe('MessageStream follow-latest lifecycle', () => {
       throw error;
     }
   }
+
+  it('lets an upward gesture retry after the top scroll request rejects', async () => {
+    let attempts = 0;
+    const onLoadMore = async () => {
+      if (++attempts === 1) throw new Error('temporary failure');
+      return true;
+    };
+    const view = mountStream('retry-top', undefined, 'raw', [recent], { hasMoreMessages: true, onLoadMore });
+    try {
+      view.viewport.scrollTop = 0;
+      await act(async () => { view.viewport.dispatchEvent(new Event('scroll')); });
+      expect(attempts).toBe(1);
+      await act(async () => { view.viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: -40 })); });
+      expect(attempts).toBe(2);
+    } finally {
+      view.dispose();
+    }
+  });
+
+  it('only shows the clear marker at the beginning of the loaded timeline', () => {
+    const paging = { historyCleared: true, hasMoreMessages: false, isLoadingMore: false, historyWindowHasIsland: false };
+    const view = mountStream('clear-marker', undefined, 'raw', [recent], paging);
+    try {
+      const marker = () => view.viewport.querySelector(':scope > div > [role="status"]');
+      expect(marker()).not.toBeNull();
+      for (const flag of ['hasMoreMessages', 'isLoadingMore', 'historyWindowHasIsland'] as const) {
+        paging[flag] = true;
+        act(() => view.renderStream([recent]));
+        expect(marker(), flag).toBeNull();
+        paging[flag] = false;
+      }
+      act(() => view.renderStream([older, recent]));
+      expect(marker()).not.toBeNull();
+      paging.historyCleared = false;
+      act(() => view.renderStream([older, recent]));
+      expect(marker()).toBeNull();
+    } finally {
+      view.dispose();
+    }
+  });
 
   function hardwareRig(sessionId: string, initialMessages = [older, recent], onLocateNavTarget?: () => Promise<void>) {
     let now = 0;
