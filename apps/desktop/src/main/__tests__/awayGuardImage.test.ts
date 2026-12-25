@@ -63,10 +63,10 @@ describe('away guard custom cover image', () => {
     const dataUrl = await readAwayGuardCustomImageDataUrl(AWAY_GUARD_CUSTOM_IMAGE_FILE);
     expect(dataUrl).toMatch(/^data:image\/webp;base64,/);
     expect(encodeURIComponent(privacyScreenHtml('', '', 'custom', dataUrl)).length).toBeLessThan(2 * 1024 * 1024);
-    const stored = await sharp(storedPath()).metadata();
+    const stored = await sharp(fs.readFileSync(storedPath())).metadata();
     expect(stored.width! / stored.height!).toBeCloseTo(width / height, 2);
 
-    await detailed.clone().webp({ quality: 90 }).toFile(storedPath());
+    fs.writeFileSync(storedPath(), await detailed.clone().webp({ quality: 90 }).toBuffer());
     expect(await resolveAwayGuardCover({
       awayGuardAppearance: 'custom',
       awayGuardCustomImage: AWAY_GUARD_CUSTOM_IMAGE_FILE,
