@@ -6582,6 +6582,27 @@
           "idle": "Keine Bereinigung erforderlich",
           "skipped": "Keine passenden Freunde zum Bereinigen",
           "failed": "Speicherbereinigung fehlgeschlagen"
+        },
+        "history": {
+          "title": "Letzte Durchläufe",
+          "empty": "Noch keine Durchläufe",
+          "period": "Beginn: {{start}}, Ende: {{end}}",
+          "triggers": {
+            "manual": "Manuell",
+            "scheduled": "Geplant"
+          },
+          "outcomes": {
+            "idle": "Keine Änderungen nötig",
+            "updated": "Aktualisiert",
+            "error": "Fehlgeschlagen"
+          },
+          "reasons": {
+            "usageLimited": "Das Nutzungslimit des Modells ist erreicht. Versuche es später erneut oder wähle ein anderes Modell.",
+            "timeout": "Der Durchlauf dauerte zu lange und wurde beendet. Versuche es später erneut.",
+            "notReady": "Cindy war noch nicht bereit. Versuche es gleich noch einmal.",
+            "noModel": "Kein Modell verfügbar. Prüfe die Modelleinstellungen und versuche es erneut.",
+            "failed": "Die Bereinigung wurde nicht abgeschlossen. Versuche es später erneut."
+          }
         }
       }
     },
