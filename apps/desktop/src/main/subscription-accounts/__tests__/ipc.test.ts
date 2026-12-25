@@ -631,6 +631,18 @@ describe('subscription management boundary', () => {
       .rejects.toThrow('[SUBSCRIPTION_ACCOUNT_FAILED] codex_cli_exited');
   });
 
+  it.each(['codex_config_invalid', 'codex_rpc_error', 'codex_cli_exited', 'codex_auth_mode_apikey', 'codex_binary_missing'])(
+    'reports the fixed Codex failure %s for a separate OpenAI provider', async reason => {
+      const accountId = `cindy-${accountOwnerPrefix()}-11111111-1111-4111-8111-111111111111`;
+      const providerId = await createSubscriptionProvider('openai', accountId, 'OpenAI second', () => '12345678');
+      h.execute.mockRejectedValue(new Error(reason));
+      await expect(invoke({ action: 'login', providerId, accountId, loginKey: 'retry' }))
+        .rejects.toThrow(`[SUBSCRIPTION_ACCOUNT_FAILED] ${reason}`);
+      await expect(invoke({ action: 'add', providerId, loginKey: 'new' }))
+        .rejects.toThrow(`[SUBSCRIPTION_ACCOUNT_FAILED] ${reason}`);
+    },
+  );
+
   it('does not forward an unrecognized reason that resembles a known Codex failure', async () => {
     h.execute.mockRejectedValue(new Error('Codex account request failed: fixture-detail'));
     const command = { action: 'add', providerId: 'openai', loginKey: 'new' };

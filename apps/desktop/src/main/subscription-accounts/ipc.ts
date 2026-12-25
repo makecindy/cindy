@@ -39,6 +39,7 @@ import {
 import { broadcast } from '../device-link/index.js';
 import { setRemoteSubscriptionPoolQuotaReader } from '../device-link/dispatch.desktop.js';
 import { readLegacySubscriptionQuota } from './legacyQuota.js';
+import { resolveSubscriptionPoolProvider } from './placement.js';
 import { CodexAccountReadClosedError, isAccountServiceUnreachable, PluginAccountLoginError } from './accountServiceError.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 
@@ -190,6 +191,7 @@ export function registerSubscriptionAccountsIpc(): void {
     } catch (error) {
       const reason = error instanceof Error ? error.message : '';
       const unreachable = isAccountServiceUnreachable(error) && !(error instanceof CodexAccountReadClosedError);
+      const openaiProvider = resolveSubscriptionPoolProvider(command.providerId)?.kind === 'openai';
       if (error instanceof PluginAccountLoginError) {
         log.warn('plugin account login failed',
           error.stage === 'login'
@@ -216,12 +218,12 @@ export function registerSubscriptionAccountsIpc(): void {
           'SUBSCRIPTION_ACCOUNT_UNREACHABLE',
           'The account service could not be reached; the sign-in could not be confirmed',
         );
-      if (!context && command.providerId === 'openai') {
+      if (!context && openaiProvider) {
         if (reason === 'Codex CLI unavailable')
           throwIpcError('SUBSCRIPTION_ACCOUNT_FAILED', 'codex_binary_missing');
         if (codexAccountErrorKeys.has(reason)) throwIpcError('SUBSCRIPTION_ACCOUNT_FAILED', reason);
       }
-      if (!context && command.providerId === 'openai'
+      if (!context && openaiProvider
         && ['login', 'add', 'create', 'connect'].includes(command.action)) {
         if (reason === 'Codex account request failed' || reason === 'not_a_subscription')
           throwIpcError('SUBSCRIPTION_ACCOUNT_FAILED', 'codex_login_unconfirmed');
