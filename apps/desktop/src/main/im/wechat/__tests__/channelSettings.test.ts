@@ -13,6 +13,7 @@ import {
   resolveWechatWorkingDir,
   writeWechatWorkingDir,
   writeWechatCompanionBinding,
+  writeWechatSyncDesktopReplies,
 } from '../channelSettings';
 
 let root = '';
@@ -162,6 +163,7 @@ describe('personal WeChat channel settings', () => {
     expect(resetWechatWorkingDir(root)).toEqual({
       version: 1,
       workingDir: null,
+      syncDesktopReplies: false,
       workingDirAvailable: true,
     });
     expect(resolveWechatWorkingDir('bot-2', root)).toBe(
@@ -174,5 +176,45 @@ describe('personal WeChat channel settings', () => {
     const file = path.join(root, 'file.txt');
     fs.writeFileSync(file, 'x');
     expect(() => writeWechatWorkingDir(file, root)).toThrow('WECHAT_WORKING_DIR_NOT_DIRECTORY');
+  });
+});
+
+describe('personal WeChat desktop reply sync switch', () => {
+  it('defaults to off for missing files, old files and non-boolean values', () => {
+    expect(readWechatChannelSettings(root).syncDesktopReplies).toBe(false);
+    fs.writeFileSync(path.join(root, 'wechat-channel.json'), JSON.stringify({ version: 1, workingDir: null }));
+    expect(readWechatChannelSettings(root).syncDesktopReplies).toBe(false);
+    fs.writeFileSync(path.join(root, 'wechat-channel.json'), JSON.stringify({
+      version: 1, workingDir: null, syncDesktopReplies: 'yes',
+    }));
+    expect(readWechatChannelSettings(root).syncDesktopReplies).toBe(false);
+  });
+
+  it('persists the switch without dropping existing settings and rejects non-boolean updates', () => {
+    const selected = path.join(root, 'project');
+    fs.mkdirSync(selected);
+    writeWechatWorkingDir(selected, root);
+    writeWechatCompanionBinding('bot-cindy', root);
+
+    const enabled = writeWechatSyncDesktopReplies(true, root);
+    expect(enabled.syncDesktopReplies).toBe(true);
+    expect(enabled.companionBotId).toBe('bot-cindy');
+    expect(enabled.workingDir).toBe(fs.realpathSync.native(selected).replace(/\\/g, '/'));
+
+    expect(writeWechatWorkingDir(selected, root).syncDesktopReplies).toBe(true);
+    expect(resetWechatWorkingDir(root).syncDesktopReplies).toBe(true);
+    expect(writeWechatCompanionBinding(null, root).syncDesktopReplies).toBe(true);
+    expect(readWechatChannelSettings(root).syncDesktopReplies).toBe(true);
+
+    expect(writeWechatSyncDesktopReplies(false, root).syncDesktopReplies).toBe(false);
+    expect(readWechatChannelSettings(root).syncDesktopReplies).toBe(false);
+    expect(() => writeWechatSyncDesktopReplies('yes' as unknown as boolean, root)).toThrow('WECHAT_SYNC_DESKTOP_REPLIES_INVALID');
+  });
+
+  it('rejects a stale snapshot when another window changes the switch first', () => {
+    const snapshot = captureWechatSettings(root);
+    writeWechatSyncDesktopReplies(true, root);
+    expect(() => writeWechatSyncDesktopReplies(false, root, undefined, snapshot)).toThrow('WECHAT_SETTINGS_CHANGED');
+    expect(readWechatChannelSettings(root).syncDesktopReplies).toBe(true);
   });
 });

@@ -6018,6 +6018,10 @@
         "reset": "Restore default",
         "unavailable": "The selected directory is unavailable. New conversations temporarily use a Cindy-managed directory."
       },
+      "syncDesktopReplies": {
+        "title": "Sync desktop replies to WeChat",
+        "hint": "When on, final replies to desktop-local turns in a bound personal WeChat conversation are also sent to its WeChat contact. Progress, tool calls, and errors are not synced."
+      },
       "unbind": {
         "title": "Unbind personal WeChat?",
         "description": "Unbinding stops messaging, removes local WeChat credentials, and clears unfinished tasks. Existing Cindy sessions, history, and saved attachments remain.",
@@ -6031,7 +6035,8 @@
         "unbindFailed": "Unbind failed. Try again later.",
         "workingDirSaved": "Working directory for new WeChat conversations updated",
         "workingDirReset": "New WeChat conversations now use the default directory",
-        "workingDirFailed": "Could not update the working directory. Select it again."
+        "workingDirFailed": "Could not update the working directory. Select it again.",
+        "syncDesktopRepliesFailed": "Could not update desktop reply sync. Try again."
       },
       "companion": {
         "assigned": "Replies come from the linked buddy",

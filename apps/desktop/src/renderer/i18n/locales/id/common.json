@@ -6004,6 +6004,10 @@
         "reset": "Pulihkan default",
         "unavailable": "Direktori yang dipilih tidak dapat diakses; obrolan baru sementara memakai direktori khusus yang dikelola Cindy."
       },
+      "syncDesktopReplies": {
+        "title": "Sinkronkan balasan desktop ke WeChat",
+        "hint": "Saat aktif, balasan akhir dari giliran yang dimulai di desktop dalam percakapan WeChat pribadi yang tertaut juga dikirim ke kontak WeChat-nya. Kemajuan, pemanggilan alat, dan kesalahan tidak disinkronkan."
+      },
       "unbind": {
         "title": "Lepas ikatan WeChat Pribadi?",
         "description": "Melepas ikatan akan menghentikan kirim-terima, menghapus kredensial WeChat di komputer ini, dan membersihkan eksekusi yang belum selesai. Tugas Cindy yang sudah dibuat, riwayat pesan, dan lampiran tersimpan tetap ada.",
@@ -6017,7 +6021,8 @@
         "unbindFailed": "Gagal memutus tautan. Coba lagi nanti.",
         "workingDirSaved": "Direktori kerja obrolan baru WeChat diperbarui",
         "workingDirReset": "Obrolan baru WeChat kembali memakai direktori bawaan",
-        "workingDirFailed": "Gagal memperbarui direktori kerja. Pilih ulang."
+        "workingDirFailed": "Gagal memperbarui direktori kerja. Pilih ulang.",
+        "syncDesktopRepliesFailed": "Gagal memperbarui sinkronisasi balasan desktop. Coba lagi."
       },
       "companion": {
         "assigned": "Dibalas oleh Rekan yang tertaut",

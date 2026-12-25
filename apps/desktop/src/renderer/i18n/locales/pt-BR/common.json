@@ -6096,6 +6096,10 @@
         "reset": "Restaurar padrão",
         "unavailable": "O diretório selecionado está indisponível. Novas conversas usam temporariamente um diretório gerenciado pelo Cindy."
       },
+      "syncDesktopReplies": {
+        "title": "Sincronizar respostas do desktop com o WeChat",
+        "hint": "Quando ativado, as respostas finais dos turnos iniciados no desktop em uma conversa pessoal do WeChat vinculada também são enviadas ao contato correspondente do WeChat. Progresso, chamadas de ferramentas e erros não são sincronizados."
+      },
       "unbind": {
         "title": "Desvincular WeChat pessoal?",
         "description": "Desvincular interrompe as mensagens, remove as credenciais locais do WeChat e limpa tarefas inacabadas. As tarefas existentes do Cindy, o histórico e os anexos salvos são mantidos.",
@@ -6109,7 +6113,8 @@
         "unbindFailed": "Falha ao desvincular. Tente novamente mais tarde.",
         "workingDirSaved": "Diretório de trabalho para novas conversas do WeChat atualizado",
         "workingDirReset": "Novas conversas do WeChat agora usam o diretório padrão",
-        "workingDirFailed": "Não foi possível atualizar o diretório de trabalho. Selecione-o novamente."
+        "workingDirFailed": "Não foi possível atualizar o diretório de trabalho. Selecione-o novamente.",
+        "syncDesktopRepliesFailed": "Não foi possível atualizar a sincronização de respostas do desktop. Tente novamente."
       },
       "companion": {
         "assigned": "As respostas vêm do amigo vinculado",

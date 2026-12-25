@@ -5957,6 +5957,10 @@
         "reset": "復常例",
         "unavailable": "所擇目錄今不可達；新言談暫用 Cindy 所掌之專用目錄。"
       },
+      "syncDesktopReplies": {
+        "title": "同步電腦端之覆於微信",
+        "hint": "開之，則所繫個人微信言談中自電腦端所起之輪，助手終稿亦送達對應微信聯絡人；惟不並傳中間進度、工具呼叫及誤。"
+      },
       "unbind": {
         "title": "解繫個人微信？",
         "description": "解繫則止收遣、刪此機微信憑證，並清未竟之行。已立之 Cindy 差事、舊訊與已存附件皆留。",
@@ -5970,7 +5974,8 @@
         "unbindFailed": "解繫未成，請稍後再試",
         "workingDirSaved": "微信新言談之工作目錄已更",
         "workingDirReset": "微信新言談已復用常例目錄",
-        "workingDirFailed": "工作目錄更之未成，請重擇"
+        "workingDirFailed": "工作目錄更之未成，請重擇",
+        "syncDesktopRepliesFailed": "電腦端回覆同步之開關未成，請重試"
       },
       "companion": {
         "assigned": "由所繫同伴應答",

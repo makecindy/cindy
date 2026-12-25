@@ -1,5 +1,6 @@
 import { imBotSettings } from './ImBotSection.settings-search';
 import { Button } from '@/components/ui/button';
+import { Switch } from '@/components/ui/switch';
 import { Check, FolderOpen, Loader2, RotateCw, Trash2, Unplug } from 'lucide-react';
 import { useCallback, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -89,12 +90,21 @@ export function WechatBotSection({
         <ImDefaultSettingsSection channel="wechat" embedded onSummaryChange={setRouteSummary} />
       }
       workingDirectory={
-        <WechatWorkingDirectory
-          settings={controller.channelSettings}
-          pending={controller.isUpdatingWorkingDir}
-          onChoose={() => void controller.chooseWorkingDirectory()}
-          onReset={() => void controller.resetWorkingDirectory()}
-        />
+        <>
+          <WechatWorkingDirectory
+            settings={controller.channelSettings}
+            pending={controller.isUpdatingWorkingDir}
+            onChoose={() => void controller.chooseWorkingDirectory()}
+            onReset={() => void controller.resetWorkingDirectory()}
+          />
+          {!host && typeof controller.channelSettings?.syncDesktopReplies === 'boolean' && (
+            <WechatSyncDesktopRepliesSetting
+              checked={controller.channelSettings?.syncDesktopReplies === true}
+              pending={controller.isUpdatingSyncDesktopReplies}
+              onChange={(enabled) => void controller.setSyncDesktopReplies(enabled)}
+            />
+          )}
+        </>
       }
     />
   );
@@ -120,6 +130,7 @@ export function WechatBotSectionView({
   controller: Omit<
     ReturnType<typeof useWechatBot>,
     'isUpdatingWorkingDir' | 'chooseWorkingDirectory' | 'resetWorkingDirectory'
+    | 'isUpdatingSyncDesktopReplies' | 'setSyncDesktopReplies'
   >;
   routeSummary: import('./ImDefaultSettingsSection').ImDefaultSettingsSummary | null;
   defaultSettings: React.ReactNode;
@@ -445,6 +456,35 @@ export function WechatWorkingDirectory({
   );
 }
 
+export function WechatSyncDesktopRepliesSetting({
+  checked,
+  pending,
+  onChange,
+}: {
+  checked: boolean;
+  pending: boolean;
+  onChange: (enabled: boolean) => void;
+}) {
+  const { t } = useTranslation();
+  const title = t('settings.wechatBot.syncDesktopReplies.title');
+  return (
+    <section className="flex items-start justify-between gap-3" aria-label={title}>
+      <div className="min-w-0">
+        <h3 className="text-13 font-medium text-[var(--settings-section-title)]">{title}</h3>
+        <p className="mt-1 text-12 leading-[1.55] text-[var(--settings-section-desc)]">
+          {t('settings.wechatBot.syncDesktopReplies.hint')}
+        </p>
+      </div>
+      <Switch data-setting-id={imBotSettings.wechat.id}
+        checked={checked}
+        onCheckedChange={onChange}
+        disabled={pending}
+        aria-label={title}
+      />
+    </section>
+  );
+}
+
 const STATUS_TONE: Record<WechatBotPhase, ImBotStatusTone> = {
   disconnected: 'off',
   authorizing: 'progress',
@@ -483,8 +523,9 @@ export function WechatBotSettings() {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const wechat = useWechatBot();
-  const { state, channelSettings, isAuthorizing, isUnbinding, isUpdatingWorkingDir, authorize, cancelAuthorization,
-    unbind, chooseWorkingDirectory, resetWorkingDirectory, isUpdatingCompanion } = wechat;
+  const { state, channelSettings, isAuthorizing, isUnbinding, isUpdatingWorkingDir, isUpdatingSyncDesktopReplies,
+    authorize, cancelAuthorization, unbind, chooseWorkingDirectory, resetWorkingDirectory, setSyncDesktopReplies,
+    isUpdatingCompanion } = wechat;
 
   const authorizationSteps = (
     <ol className="mt-1 grid gap-2 rounded-xl border border-[var(--border-default)] bg-[var(--surface-chip)] px-4 py-3 text-12 leading-[1.55] text-[var(--text-secondary)]">
@@ -587,6 +628,17 @@ export function WechatBotSettings() {
                   pending={isUpdatingWorkingDir}
                   onChoose={() => void chooseWorkingDirectory()}
                   onReset={() => void resetWorkingDirectory()}
+                />
+              </SettingsBlock>
+            </SettingsCard>
+          )}
+          {typeof channelSettings?.syncDesktopReplies === 'boolean' && (
+            <SettingsCard>
+              <SettingsBlock>
+                <WechatSyncDesktopRepliesSetting
+                  checked={channelSettings?.syncDesktopReplies === true}
+                  pending={isUpdatingSyncDesktopReplies}
+                  onChange={(enabled) => void setSyncDesktopReplies(enabled)}
                 />
               </SettingsBlock>
             </SettingsCard>

@@ -1,6 +1,6 @@
 import { mp4Metadata, readMovieMetadata } from '@cindy/im/media';
 import type { DomesticWechatPorts } from '../domesticImOperationsCore.js';
-import { captureWechatSettings, readWechatChannelSettings, resetWechatWorkingDir, writeWechatCompanionBinding, writeWechatWorkingDir } from './channelSettings.js';
+import { captureWechatSettings, readWechatChannelSettings, resetWechatWorkingDir, writeWechatCompanionBinding, writeWechatSyncDesktopReplies, writeWechatWorkingDir } from './channelSettings.js';
 import type { DomesticImScope } from '../domesticImOwnershipCore.js';
 import { wechatActivateBindingEpoch, wechatCloseBindingEpoch, wechatCommitPollBatch, wechatStopAll, wechatUnbindCleanup } from '../../localDb/worker/opHandlers/wechatTx.js';
 import { getCurrentDbClientSnapshot } from '../../localDb/client/current.js';
@@ -2841,12 +2841,34 @@ export function createDomesticWechatOperations(im: WechatIM, deps: {
     deliver();
     return result;
   }
+  async function setSyncDesktopReplies(request: DomesticImScope, enabled: boolean) {
+    const scope = im.operationScope(request)!;
+    const check = () => scope.assertCurrent();
+    const deliver = () => {
+      if (deps.committed) deps.committed();
+      if (!deps.committed || scope !== request) (scope.assertDelivery ?? scope.assertCurrent).call(scope);
+    };
+    check();
+    const root = deps.ownerRoot(scope.owner);
+    const original = captureWechatSettings(root);
+    const previous = original.state.companionBotId;
+    const result = await deps.withLocks(previous ? [previous] : [], async () => {
+      check();
+      original.check();
+      return im.resetWorkingDirectory(() => writeWechatSyncDesktopReplies(enabled, root, check, original));
+    });
+    deliver();
+    deps.changed(scope.owner, result);
+    deliver();
+    return result;
+  }
   return {
     state: () => im.getState(),
     authorize: (scope, openUrl) => im.authorize(scope.signal, { scope, openUrl, ownerRoot: deps.ownerRoot(scope.owner) }),
     cancel: scope => im.cancelAuthorization(scope),
     unbind: scope => im.unbind(scope, deps.ownerRoot(scope.owner), deps.committed),
     setCompanion: (botId, allowReassign, scope) => change(scope, botId, allowReassign),
+    setSyncDesktopReplies: (enabled, scope) => Promise.resolve().then(() => setSyncDesktopReplies(scope, enabled)),
     resetWorkingDirectory: scope => Promise.resolve().then(() => change(scope)),
     setWorkingDirectory: (selected, scope) => Promise.resolve().then(() => change(scope, undefined, false, selected)),
   };

@@ -196,7 +196,10 @@ export const imBotSettings = defineSettings({
     targetId: 'personal-im-wechat',
     titleKey: 'settings.wechatBot.title',
     sectionKey: 'settings.imBot.groups.personal',
-    keywordKeys: ['settings.wechatBot.unbind.title', 'settings.wechatBot.unbind.description'],
+    keywordKeys: [
+      'settings.wechatBot.unbind.title', 'settings.wechatBot.unbind.description',
+      'settings.wechatBot.syncDesktopReplies.title', 'settings.wechatBot.syncDesktopReplies.hint',
+    ],
     aliases: ['WeChat', '微信', '个人微信'],
   },
   wecom: {

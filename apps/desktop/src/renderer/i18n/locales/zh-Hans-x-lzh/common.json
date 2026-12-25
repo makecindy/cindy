@@ -5957,6 +5957,10 @@
         "reset": "复常例",
         "unavailable": "所择目录今不可达；新言谈暂用 Cindy 所掌之专用目录。"
       },
+      "syncDesktopReplies": {
+        "title": "同步电脑端之覆于微信",
+        "hint": "开之，则所系个人微信言谈中自电脑端所起之轮，助手终稿亦送达对应微信联系人；惟不并传中间进度、工具调用及误。"
+      },
       "unbind": {
         "title": "解系个人微信？",
         "description": "解系则止收遣、删此机微信凭证，并清未竟之行。已立之 Cindy 差事、旧讯与已存附件皆留。",
@@ -5970,7 +5974,8 @@
         "unbindFailed": "解系未成，请稍后再试",
         "workingDirSaved": "微信新言谈之工作目录已更",
         "workingDirReset": "微信新言谈已复用常例目录",
-        "workingDirFailed": "工作目录更之未成，请重择"
+        "workingDirFailed": "工作目录更之未成，请重择",
+        "syncDesktopRepliesFailed": "电脑端回复同步之开关未成，请重试"
       },
       "companion": {
         "assigned": "由所系同伴应答",

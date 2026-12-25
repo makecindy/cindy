@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   botContextId: vi.fn(),
   attach: vi.fn(),
   note: vi.fn(),
+  pendingInput: vi.fn(() => false),
+  mirrorLocalTurns: vi.fn(() => false),
   replyInput: vi.fn(),
   hasFeishuAssociation: vi.fn(),
   resolveReplyInput: vi.fn(),
@@ -39,7 +41,11 @@ vi.mock('../channelDefaultRouteSync', () => ({ createImChannelDefaultRouteSync: 
 vi.mock('../sessionRepo', () => ({ createImSessionRepo: () => ({}) }));
 vi.mock('../cardBuilders', () => ({ createCardBuilders: () => ({}) }));
 vi.mock('../turnRunner', () => ({
-  createTurnRunner: () => ({ attachSessionOutput: mocks.attach, noteChannelTurnSource: mocks.note }),
+  createTurnRunner: () => ({
+    attachSessionOutput: mocks.attach,
+    noteChannelTurnSource: mocks.note,
+    hasPendingSessionInput: mocks.pendingInput,
+  }),
 }));
 vi.mock('../slashCommands', () => ({ createSlashHandlers: () => ({}) }));
 vi.mock('../messageHandler', () => ({ createMessageHandler: () => vi.fn(() => () => {}) }));
@@ -96,6 +102,7 @@ beforeEach(() => {
   mocks.hasFeishuAssociation.mockResolvedValue(false);
   mocks.resolveReplyInput.mockResolvedValue(null);
   mocks.note.mockReturnValue(true);
+  mocks.pendingInput.mockReturnValue(false);
   mocks.deliveryFailure.mockResolvedValue(undefined);
 });
 
@@ -763,4 +770,160 @@ it('clears background reply authority when provider dispatch is rejected', async
   await publishChannelTurn(session, 'undispatched');
   expect(mocks.note).toHaveBeenCalledWith(session, undefined);
   expect(mocks.attach).not.toHaveBeenCalled();
+});
+
+describe('personal WeChat desktop reply mirroring', () => {
+  const wechatRow = { source: 'wechat', status: 'active', imBotContextId: 'bot', imUserId: 'wx-peer' };
+  function createMirrorOrchestrator() {
+    return createImOrchestrator({
+      channel: 'wechat', im: { getStatus: mocks.status }, sessions: { source: 'wechat' },
+      output: { kind: 'chunked-text' },
+    } as unknown as ImChannelAdapter, {
+      instanceKey: 'wechat-local-mirror', mirrorLocalTurns: mocks.mirrorLocalTurns,
+    });
+  }
+
+  it('attaches the bound peer for a local turn when enabled and rechecks the route before sending', async () => {
+    const output = createMirrorOrchestrator();
+    try {
+      mocks.mirrorLocalTurns.mockReturnValue(true);
+      mocks.limit.mockResolvedValue([wechatRow]);
+      await publishChannelTurn(session, 'starting');
+      expect(mocks.attach).toHaveBeenCalledExactlyOnceWith(session, 'wx-peer', expect.objectContaining({
+        attached: false, nativeChannel: true, mirrorLocal: true, finalRouteCurrent: expect.any(Function),
+      }), undefined);
+      const { finalRouteCurrent } = mocks.attach.mock.calls.at(-1)![2];
+      await expect(finalRouteCurrent()).resolves.toBe(true);
+
+      mocks.mirrorLocalTurns.mockReturnValue(false);
+      await expect(finalRouteCurrent()).resolves.toBe(false);
+      mocks.mirrorLocalTurns.mockReturnValue(true);
+      mocks.status.mockReturnValue({ kind: 'disconnected' });
+      await expect(finalRouteCurrent()).resolves.toBe(false);
+      mocks.status.mockReturnValue({ kind: 'connected', appId: 'bot' });
+      mocks.current.mockReturnValue(false);
+      await expect(finalRouteCurrent()).resolves.toBe(false);
+      mocks.current.mockReturnValue(true);
+      mocks.limit.mockResolvedValue([{ ...wechatRow, imUserId: 'another-peer' }]);
+      await expect(finalRouteCurrent()).resolves.toBe(false);
+    } finally {
+      output.unregister();
+    }
+  });
+
+  it('keeps local turns silent when the switch is off or the route is not a personal WeChat session', async () => {
+    const output = createMirrorOrchestrator();
+    try {
+      mocks.mirrorLocalTurns.mockReturnValue(false);
+      mocks.limit.mockResolvedValue([wechatRow]);
+      await publishChannelTurn(session, 'starting');
+      expect(mocks.attach).not.toHaveBeenCalled();
+      expect(mocks.note).toHaveBeenCalledWith(session, undefined);
+
+      mocks.note.mockClear();
+      mocks.attach.mockClear();
+      mocks.mirrorLocalTurns.mockReturnValue(true);
+      for (const row of [
+        undefined,
+        { ...wechatRow, source: 'desktop' },
+        { ...wechatRow, status: 'deleted' },
+        { ...wechatRow, imBotContextId: undefined },
+        { ...wechatRow, imUserId: undefined },
+        { ...wechatRow, imBotContextId: 'other-bot' },
+      ]) {
+        mocks.limit.mockResolvedValue(row ? [row] : []);
+        await publishChannelTurn(session, 'starting');
+      }
+      mocks.status.mockReturnValue({ kind: 'disconnected' });
+      mocks.limit.mockResolvedValue([wechatRow]);
+      await publishChannelTurn(session, 'starting');
+      mocks.status.mockReturnValue({ kind: 'connected', appId: 'bot' });
+      mocks.current.mockReturnValue(false);
+      await publishChannelTurn(session, 'starting');
+      expect(mocks.attach).not.toHaveBeenCalled();
+      expect(mocks.note.mock.calls.length).toBeGreaterThan(0);
+      expect(mocks.note.mock.calls.every(call => call[0] === session && call[1] === undefined)).toBe(true);
+    } finally {
+      output.unregister();
+    }
+  });
+
+  it.each(['other-task', 'scheduled-followup', 'provider-wake', 'provider-wake-local', 'local-only'] as const)(
+    'does not mirror %s turns', async (source) => {
+      const output = createMirrorOrchestrator();
+      try {
+        mocks.mirrorLocalTurns.mockReturnValue(true);
+        mocks.limit.mockResolvedValue([wechatRow]);
+        await publishChannelTurn(session, 'starting', source);
+        expect(mocks.attach.mock.calls.some(call => call[2]?.mirrorLocal === true)).toBe(false);
+      } finally {
+        output.unregister();
+      }
+    },
+  );
+
+  it('does not mirror undispatched local turns', async () => {
+    const output = createMirrorOrchestrator();
+    try {
+      mocks.mirrorLocalTurns.mockReturnValue(true);
+      mocks.limit.mockResolvedValue([wechatRow]);
+      await publishChannelTurn(session, 'undispatched');
+      expect(mocks.attach).not.toHaveBeenCalled();
+      expect(mocks.note).toHaveBeenCalledWith(session, undefined);
+    } finally {
+      output.unregister();
+    }
+  });
+
+  it('ignores non-WeChat orchestrators', async () => {
+    const telegram = createImOrchestrator({
+      channel: 'telegram', im: { getStatus: mocks.status }, sessions: { source: 'telegram' },
+      output: { kind: 'chunked-text' },
+    } as unknown as ImChannelAdapter, {
+      instanceKey: 'telegram-local-mirror', mirrorLocalTurns: mocks.mirrorLocalTurns,
+    });
+    try {
+      mocks.mirrorLocalTurns.mockReturnValue(true);
+      mocks.limit.mockResolvedValue([wechatRow]);
+      await publishChannelTurn(session, 'starting');
+      expect(mocks.attach).not.toHaveBeenCalled();
+      expect(mocks.note).toHaveBeenCalledWith(session, undefined);
+    } finally {
+      telegram.unregister();
+    }
+  });
+
+  it('refuses more than one matching WeChat orchestrator', async () => {
+    const output = createMirrorOrchestrator();
+    const second = createImOrchestrator({
+      channel: 'wechat', im: { getStatus: mocks.status }, sessions: { source: 'wechat' },
+      output: { kind: 'chunked-text' },
+    } as unknown as ImChannelAdapter, {
+      instanceKey: 'wechat-local-mirror-2', mirrorLocalTurns: mocks.mirrorLocalTurns,
+    });
+    try {
+      mocks.mirrorLocalTurns.mockReturnValue(true);
+      mocks.limit.mockResolvedValue([wechatRow]);
+      await publishChannelTurn(session, 'starting');
+      expect(mocks.attach).not.toHaveBeenCalled();
+      expect(mocks.note).toHaveBeenCalledWith(session, undefined);
+    } finally {
+      second.unregister();
+      output.unregister();
+    }
+  });
+
+  it('leaves an in-flight session to its existing output route', async () => {
+    const output = createMirrorOrchestrator();
+    try {
+      mocks.mirrorLocalTurns.mockReturnValue(true);
+      mocks.pendingInput.mockReturnValue(true);
+      mocks.limit.mockResolvedValue([wechatRow]);
+      await publishChannelTurn(session, 'starting');
+      expect(mocks.attach).not.toHaveBeenCalled();
+      expect(mocks.note).toHaveBeenCalledWith(session, undefined);
+    } finally {
+      output.unregister();
+    }
+  });
 });

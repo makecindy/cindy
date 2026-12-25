@@ -2419,3 +2419,125 @@ describe('notification replies reuse the originating session without takeover', 
     expect(harnesses.size).toBe(0);
   });
 });
+
+describe('mirroring desktop local turns to a personal WeChat peer', () => {
+  let wechatRunner: ImTurnRunner;
+  const commitFinal = vi.fn(async (_output: unknown) => undefined);
+
+  beforeEach(() => {
+    commitFinal.mockClear();
+    wechatRunner = createTurnRunner({
+      ...fakeAdapter,
+      channel: 'wechat',
+      output: { kind: 'chunked-text', im: mocks.slackIm as unknown as ChannelIM, commitFinal },
+    }, fakeRepo, fakeCards);
+  });
+
+  afterEach(async () => {
+    await wechatRunner.disposeAllSessions();
+  });
+
+  function attachMirror(h: SessionHarness, current: () => Promise<boolean> = async () => true) {
+    wechatRunner.attachSessionOutput(h.session, 'wx-peer', {
+      attached: false, nativeChannel: true, mirrorLocal: true, finalRouteCurrent: current,
+    }, undefined);
+  }
+
+  it('sends only the assistant final text to the bound peer once', async () => {
+    const h = makeSessionHarness('wechat-mirror-final');
+    attachMirror(h);
+    h.emit({ type: 'thinking', data: { text: 'private thought' } } as AgentEvent);
+    h.emit({ type: 'tool_use', data: { toolName: 'Read', input: { file_path: '/x/a.ts' } } } as AgentEvent);
+    h.emit({ type: 'tool_result_full', data: { fullText: 'tool output' } } as AgentEvent);
+    h.emit({ type: 'text', data: { text: 'final answer', isFinal: true } } as AgentEvent);
+    h.emit({ type: 'done', data: {} } as AgentEvent);
+    await vi.waitFor(() => expect(mocks.slackIm.sendMarkdownText).toHaveBeenCalledExactlyOnceWith(
+      'wx-peer', 'final answer', { threadTs: undefined },
+    ));
+    expect(commitFinal).not.toHaveBeenCalled();
+    expect(mocks.slackIm.sendFile).not.toHaveBeenCalled();
+  });
+
+  it('does not send when the route is no longer current', async () => {
+    const h = makeSessionHarness('wechat-mirror-stale');
+    attachMirror(h, async () => false);
+    h.emit({ type: 'text', data: { text: 'final answer', isFinal: true } } as AgentEvent);
+    h.emit({ type: 'done', data: {} } as AgentEvent);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(mocks.slackIm.sendMarkdownText).not.toHaveBeenCalled();
+    expect(commitFinal).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['aborted', { type: 'done', data: { cancelled: true } }],
+    ['error', { type: 'error', data: { message: 'boom', isTerminal: true } }],
+    ['silent stop', { type: 'done', data: { silentStop: true } }],
+  ] as const)('skips %s turns', async (_name, terminal) => {
+    const h = makeSessionHarness(`wechat-mirror-${_name.replace(' ', '-')}`);
+    attachMirror(h);
+    h.emit({ type: 'text', data: { text: 'partial answer', isFinal: true } } as AgentEvent);
+    h.emit(terminal as AgentEvent);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(mocks.slackIm.sendMarkdownText).not.toHaveBeenCalled();
+    expect(commitFinal).not.toHaveBeenCalled();
+  });
+
+  it('logs send failures without the reply text or peer id and does not throw', async () => {
+    const h = makeSessionHarness('wechat-mirror-failure');
+    mocks.slackIm.sendMarkdownText.mockRejectedValueOnce(new Error('network failed for wx-peer: secret reply'));
+    attachMirror(h);
+    h.emit({ type: 'text', data: { text: 'secret reply', isFinal: true } } as AgentEvent);
+    h.emit({ type: 'done', data: {} } as AgentEvent);
+    await vi.waitFor(() => expect(mocks.logger.warn).toHaveBeenCalledWith(expect.stringContaining('mirrored local reply send failed')));
+    const logged = mocks.logger.warn.mock.calls.map((call) => String(call[0])).join('\n');
+    expect(logged).not.toContain('wx-peer');
+    expect(logged).not.toContain('secret reply');
+  });
+
+  it('does not mirror toggled-off or non-mirrored turns and resets after completion', async () => {
+    const h = makeSessionHarness('wechat-mirror-reset');
+    attachMirror(h);
+    wechatRunner.noteChannelTurnSource(h.session, undefined);
+    h.emit({ type: 'text', data: { text: 'hidden answer', isFinal: true } } as AgentEvent);
+    h.emit({ type: 'done', data: {} } as AgentEvent);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(mocks.slackIm.sendMarkdownText).not.toHaveBeenCalled();
+
+    attachMirror(h);
+    h.emit({ type: 'text', data: { text: 'first mirror', isFinal: true } } as AgentEvent);
+    h.emit({ type: 'done', data: {} } as AgentEvent);
+    await vi.waitFor(() => expect(mocks.slackIm.sendMarkdownText).toHaveBeenCalledTimes(1));
+    h.emit({ type: 'text', data: { text: 'later local turn', isFinal: true } } as AgentEvent);
+    h.emit({ type: 'done', data: {} } as AgentEvent);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(mocks.slackIm.sendMarkdownText).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips a mirror send when the adapter reports a non-throwing failure', async () => {
+    const h = makeSessionHarness('wechat-mirror-unsent');
+    mocks.slackIm.sendMarkdownText.mockResolvedValueOnce({ ok: false, reason: 'SEND_FAIL' });
+    attachMirror(h);
+    h.emit({ type: 'text', data: { text: 'final answer', isFinal: true } } as AgentEvent);
+    h.emit({ type: 'done', data: {} } as AgentEvent);
+    await vi.waitFor(() => expect(mocks.slackIm.sendMarkdownText).toHaveBeenCalledTimes(1));
+    expect(mocks.logger.warn.mock.calls.map(call => String(call[0])).join('\n'))
+      .not.toContain('final answer');
+  });
+
+  it('keeps an inbound WeChat turn on the outbox path without sending a duplicate', async () => {
+    const h = makeSessionHarness('slack_T1_wx-peer');
+    harnesses.set(h.session.id, h);
+    attachMirror(h);
+    await wechatRunner.runAgentTurn({
+      botContextId: 'T1', userId: 'wx-peer', userMessageId: 'wx-input-1',
+      text: 'hello', attachments: [],
+    });
+    h.emit({ type: 'text', data: { text: 'inbound reply', isFinal: true } } as AgentEvent);
+    h.emit({ type: 'done', data: {} } as AgentEvent);
+    await vi.waitFor(() => expect(commitFinal).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      userId: 'wx-peer', text: 'inbound reply', terminal: 'done',
+    })));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(mocks.slackIm.sendMarkdownText).not.toHaveBeenCalled();
+  });
+});

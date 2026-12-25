@@ -2912,22 +2912,32 @@ contextBridge.exposeInMainWorld('electronAPI', {
     cancelAuthorization: (): Promise<{ ok: true }> =>
       ipcRenderer.invoke('wechatBot:cancel-authorization'),
     unbind: (): Promise<{ ok: true }> => ipcRenderer.invoke('wechatBot:unbind'),
-    getChannelSettings: (): Promise<{
+    getChannelSettings: async (): Promise<{
       version: 1;
       workingDir: string | null;
-      workingDirAvailable: boolean; companionBotId?: string;
-    }> => ipcRenderer.invoke('wechatBot:get-channel-settings'),
+      workingDirAvailable: boolean; companionBotId?: string; syncDesktopReplies?: boolean;
+    }> => {
+      try {
+        return await ipcRenderer.invoke('wechatBot:get-channel-settings:v2');
+      } catch (error) {
+        if (extractIpcError(error)?.code !== 'UNSUPPORTED_CAPABILITY') throw error;
+        return ipcRenderer.invoke('wechatBot:get-channel-settings');
+      }
+    },
     setCompanion: (botId: string | null, options?: { allowReassign?: boolean }): Promise<{
-      version: 1; workingDir: string | null; workingDirAvailable: boolean; companionBotId?: string;
+      version: 1; workingDir: string | null; workingDirAvailable: boolean; companionBotId?: string; syncDesktopReplies?: boolean;
     }> => ipcRenderer.invoke('wechatBot:set-companion', botId, options),
+    setSyncDesktopReplies: (enabled: boolean): Promise<{
+      version: 1; workingDir: string | null; workingDirAvailable: boolean; companionBotId?: string; syncDesktopReplies?: boolean;
+    }> => ipcRenderer.invoke('wechatBot:set-sync-desktop-replies', enabled),
     chooseWorkingDirectory: (): Promise<{
       canceled: boolean;
-      state: { version: 1; workingDir: string | null; workingDirAvailable: boolean; companionBotId?: string };
+      state: { version: 1; workingDir: string | null; workingDirAvailable: boolean; companionBotId?: string; syncDesktopReplies?: boolean };
     }> => ipcRenderer.invoke('wechatBot:choose-working-directory'),
     resetWorkingDirectory: (): Promise<{
       version: 1;
       workingDir: string | null;
-      workingDirAvailable: boolean; companionBotId?: string;
+      workingDirAvailable: boolean; companionBotId?: string; syncDesktopReplies?: boolean;
     }> => ipcRenderer.invoke('wechatBot:reset-working-directory'),
     onStateChange: fanOutWechatBotStateChange,
     onChannelSettingsChange: fanOutWechatChannelSettingsChange,

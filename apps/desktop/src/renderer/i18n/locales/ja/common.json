@@ -5957,6 +5957,10 @@
         "reset": "デフォルトに戻す",
         "unavailable": "選択したディレクトリにアクセスできません。新しい会話では一時的に Cindy 管理のディレクトリを使用します。"
       },
+      "syncDesktopReplies": {
+        "title": "PC 側の返信を WeChat に同期",
+        "hint": "オンにすると、連携済みの個人 WeChat 会話で PC から開始したターンの最終返信も、対応する WeChat 連絡先へ送信されます。進捗、ツール呼び出し、エラーは同期されません。"
+      },
       "unbind": {
         "title": "個人 WeChat の連携を解除しますか？",
         "description": "連携を解除するとメッセージ送受信を停止し、ローカルの WeChat 認証情報と未完了の作業を削除します。既存の Cindy タスク、履歴、保存済み添付ファイルは残ります。",
@@ -5970,7 +5974,8 @@
         "unbindFailed": "連携解除に失敗しました。しばらくしてからもう一度お試しください。",
         "workingDirSaved": "WeChat の新しい会話の作業ディレクトリを更新しました",
         "workingDirReset": "WeChat の新しい会話はデフォルトディレクトリを使用します",
-        "workingDirFailed": "作業ディレクトリを更新できませんでした。もう一度選択してください。"
+        "workingDirFailed": "作業ディレクトリを更新できませんでした。もう一度選択してください。",
+        "syncDesktopRepliesFailed": "PC 側の返信同期を更新できませんでした。もう一度お試しください。"
       },
       "companion": {
         "assigned": "連携した仲間が返信します",

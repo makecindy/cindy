@@ -34,7 +34,9 @@ function installWechatApi(initial: WechatBotState = disconnectedState()) {
     version: 1,
     workingDir: null,
     workingDirAvailable: true,
+    syncDesktopReplies: false,
   };
+  const settingsListeners = new Set<(state: WechatChannelSettingsState) => void>();
   const api = {
     getState: vi.fn(async () => initial),
     authorize: vi.fn(async () => ({ started: true as const })),
@@ -47,9 +49,14 @@ function installWechatApi(initial: WechatBotState = disconnectedState()) {
     })),
     resetWorkingDirectory: vi.fn(async () => channelState),
     setCompanion: vi.fn(async (botId: string | null) => ({ ...channelState, companionBotId: botId })),
+    setSyncDesktopReplies: vi.fn(async (enabled: boolean) => ({ ...channelState, syncDesktopReplies: enabled })),
     onStateChange: vi.fn((callback: (state: WechatBotState) => void) => {
       listeners.add(callback);
       return () => listeners.delete(callback);
+    }),
+    onChannelSettingsChange: vi.fn((callback: (state: WechatChannelSettingsState) => void) => {
+      settingsListeners.add(callback);
+      return () => settingsListeners.delete(callback);
     }),
   };
   (
@@ -61,6 +68,9 @@ function installWechatApi(initial: WechatBotState = disconnectedState()) {
     api,
     push(state: WechatBotState) {
       for (const listener of listeners) listener(state);
+    },
+    pushSettings(state: WechatChannelSettingsState) {
+      for (const listener of settingsListeners) listener(state);
     },
   };
 }
@@ -167,6 +177,33 @@ describe('useWechatBot', () => {
     });
     expect(result.current.channelSettings?.workingDir).toBeNull();
     expect(api.resetWorkingDirectory).toHaveBeenCalledTimes(1);
+  });
+
+  it('toggles desktop reply sync and keeps it across legacy write responses', async () => {
+    const { api, pushSettings } = installWechatApi();
+    const { result } = renderHook(() => useWechatBot());
+    await waitFor(() => expect(result.current.channelSettings?.syncDesktopReplies).toBe(false));
+
+    await act(async () => {
+      expect(await result.current.setSyncDesktopReplies(true)).toBe(true);
+    });
+    expect(api.setSyncDesktopReplies).toHaveBeenCalledWith(true);
+    expect(result.current.channelSettings?.syncDesktopReplies).toBe(true);
+
+    api.setCompanion.mockResolvedValueOnce({ version: 1, workingDir: null, workingDirAvailable: true, companionBotId: 'bot-1' });
+    await act(async () => {
+      expect(await result.current.setCompanion('bot-1')).toBe(true);
+    });
+    expect(result.current.channelSettings).toMatchObject({ companionBotId: 'bot-1', syncDesktopReplies: true });
+
+    api.resetWorkingDirectory.mockResolvedValueOnce({ version: 1, workingDir: null, workingDirAvailable: true });
+    await act(async () => {
+      await result.current.resetWorkingDirectory();
+    });
+    expect(result.current.channelSettings?.syncDesktopReplies).toBe(true);
+
+    act(() => pushSettings({ version: 1, workingDir: 'D:/pushed', workingDirAvailable: true }));
+    expect(result.current.channelSettings).toMatchObject({ workingDir: 'D:/pushed', syncDesktopReplies: true });
   });
 
   it('isolates cached settings and late mutations across account switches', async () => {

@@ -6019,6 +6019,10 @@
         "reset": "Standard wiederherstellen",
         "unavailable": "Das ausgewählte Verzeichnis ist nicht verfügbar. Für neue Unterhaltungen wird vorübergehend ein von Cindy verwaltetes Verzeichnis verwendet."
       },
+      "syncDesktopReplies": {
+        "title": "Desktop-Antworten mit WeChat synchronisieren",
+        "hint": "Wenn aktiviert, werden abschließende Antworten auf Desktop-Runden in einer gebundenen persönlichen WeChat-Unterhaltung zusätzlich an den zugehörigen WeChat-Kontakt gesendet. Fortschritt, Tool-Aufrufe und Fehler werden nicht synchronisiert."
+      },
       "unbind": {
         "title": "Verknüpfung mit persönlichem WeChat aufheben?",
         "description": "Beim Aufheben der Verknüpfung wird die Nachrichtenübermittlung gestoppt, lokale WeChat-Anmeldeinformationen werden entfernt und nicht abgeschlossene Aufgaben gelöscht. Vorhandene Cindy-Aufgaben, der Verlauf und gespeicherte Anhänge bleiben erhalten.",
@@ -6032,7 +6036,8 @@
         "unbindFailed": "Die Verknüpfung konnte nicht aufgehoben werden. Versuche es später erneut.",
         "workingDirSaved": "Arbeitsverzeichnis für neue WeChat-Unterhaltungen aktualisiert",
         "workingDirReset": "Neue WeChat-Unterhaltungen verwenden jetzt das Standardverzeichnis",
-        "workingDirFailed": "Das Arbeitsverzeichnis konnte nicht aktualisiert werden. Wähle es erneut aus."
+        "workingDirFailed": "Das Arbeitsverzeichnis konnte nicht aktualisiert werden. Wähle es erneut aus.",
+        "syncDesktopRepliesFailed": "Die Synchronisierung der Desktop-Antworten konnte nicht aktualisiert werden. Versuche es erneut."
       },
       "companion": {
         "assigned": "Antworten kommen vom verknüpften Freund",

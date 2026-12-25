@@ -5957,6 +5957,10 @@
         "reset": "恢复默认",
         "unavailable": "已选目录当前不可访问；新对话将暂时使用 Cindy 管理的专用目录。"
       },
+      "syncDesktopReplies": {
+        "title": "同步电脑端回复到微信",
+        "hint": "开启后，绑定的个人微信对话中由电脑端发起的轮次，助手终稿也会发送给对应的微信联系人；不同步中间进度、工具调用或错误。"
+      },
       "unbind": {
         "title": "解绑个人微信？",
         "description": "解绑会停止收发、删除本机微信凭证并清理未完成的执行。已创建的 Cindy 任务、历史消息和已保存附件会保留。",
@@ -5970,7 +5974,8 @@
         "unbindFailed": "解绑失败，请稍后重试",
         "workingDirSaved": "微信新对话工作目录已更新",
         "workingDirReset": "微信新对话已恢复使用默认目录",
-        "workingDirFailed": "更新工作目录失败，请重新选择"
+        "workingDirFailed": "更新工作目录失败，请重新选择",
+        "syncDesktopRepliesFailed": "更新电脑端回复同步开关失败，请重试"
       },
       "companion": {
         "assigned": "由绑定的伙伴回复",
