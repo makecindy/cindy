@@ -15,6 +15,7 @@ import { configureSqliteVecExtPath } from '../../../desktop/src/main/localDb/sql
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
+import { publishHostComposerDraftChanges } from '../agent/composer-drafts.js';
 import { admitHostProfile } from '../agent/handover-admission.js';
 import { createWave4RuntimeOwners } from '../agent/wave4/runtimeOwners.js';
 import { createEventHub } from '../events.mjs';
@@ -79,10 +80,9 @@ async function fixture(context: TestContext) {
     captureDocument: (req, lease) => confirmations.captureDocument(req, readOwner, lease),
   });
   const confirmations = owners.bindConfirmations(original);
-  const hub = createEventHub();
   const services = { profileDir: profile, captureWave4: owners.capture, admission: occupancy.admission,
     taskWriteAdmission: authority, generatedImages: {}, hostAutoTitle: {}, hostSessionStop: { ipc: {} },
-    hostAuxiliaryModels: { ipc: {} }, inputQueue: {}, profileHolds: {}, hostLog: { warn: (message: string) => context.diagnostic(message) }, ownerBoundary: {}, interactionBroker: {}, eventHub: hub };
+    hostAuxiliaryModels: { ipc: {} }, inputQueue: {}, profileHolds: {}, hostLog: { warn: (message: string) => context.diagnostic(message) }, ownerBoundary: {}, interactionBroker: {} };
   const source = { current };
   const start = await owners.beginStartup();
   start({ ...source, rotate: async () => assert.fail(), im: { official: () => null },
@@ -95,6 +95,8 @@ async function fixture(context: TestContext) {
     log: (record: { outcome: string }) => { if (record.outcome === 'result_mismatch') mismatches.push(record); },
     assertWritable: authority.assertWritable, bindings: wave4SessionRecords.bind(assembly) });
   const token = randomUUID();
+  const hub = createEventHub();
+  t.after(publishHostComposerDraftChanges(hub.publish));
   const server = createHostServer({ token, instanceId, ipcRoute: route, events: hub, isOwnerReady: () => true,
     requiresNativeOwnerEvent, readSessionOwnerStamp: readOwner, connectController(caller: string, send: () => boolean) {
       const stop = confirmations.connect(caller, send), register = stop.registerDocument;

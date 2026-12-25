@@ -1,13 +1,5 @@
-import { publishHostComposerDraftChanges } from '../../agent/composer-drafts.js';
 import type { HostAssemblySources } from '../context.js';
 import type { SharedWiringServices } from './services.js';
-
-function registerComposerDraftPush(eventHub: CoreServices['eventHub']) {
-  if (typeof eventHub?.publish === 'function' && typeof eventHub?.subscribe === 'function') {
-    publishHostComposerDraftChanges(event => eventHub.publish(event));
-  }
-  return eventHub;
-}
 
 export interface CoreServices extends Pick<SharedWiringServices,
   'account' | 'accountUser' | 'eventHub' | 'inputQueue' | 'profileDir' | 'runtime' | 'taskWriteAdmission'
@@ -31,7 +23,7 @@ export function wireCore(ports: CoreServices) {
       token: ports.currentSessionToken,
       device: ports.currentDeviceId,
     }),
-    eventHub: registerComposerDraftPush(ports.eventHub),
+    eventHub: ports.eventHub,
     assertWritable: ports.assertHostIpcWritable,
     localDbAdmission: ports.taskWriteAdmission,
     profileHoldGeneration: () => ports.inputQueue.profileHoldGeneration(),
