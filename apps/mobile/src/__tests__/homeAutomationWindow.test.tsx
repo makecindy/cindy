@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
 import * as jsxRuntime from 'react/jsx-runtime';
-import { act, Children, createContext, forwardRef, Fragment, isValidElement, useContext, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { act, Children, createContext, forwardRef, Fragment, isValidElement, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
@@ -21,6 +21,7 @@ import { i18n } from '@/i18n';
 import { SUPPORTED_LOCALES } from '@/i18n/locale';
 import { automationGroupPreview } from '@/session/automationGroupPreview';
 import { buildMobileHomePresentation } from '@/session/mobileHome';
+import { resolveMobileCollapsedGroupStatus } from '@/session/sessionRightStatus';
 import type { RemoteAutomationSessionGroup } from '@/session/sessionList';
 
 const source = ts.createSourceFile('HomeSurface.tsx', readFileSync(resolve(process.cwd(), 'src/session/HomeSurface.tsx'), 'utf8'),
@@ -496,4 +497,402 @@ it('connects native layout and scroll measurements through the real tracker to r
       .reduce((sum, node) => sum + Number(node.dataset.spacer), 0);
     expect(spacers + rows().length * 60).toBe(12000);
   } finally { act(() => root.unmount()); }
+});
+
+function createProjectRowHarness(options: {
+  initialRunningIds: readonly string[];
+  initialOrcaLeadRunningIds?: readonly string[];
+  projectMuted?: boolean;
+}) {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const runningIds = new Set(options.initialRunningIds);
+  const statusListeners = new Set<() => void>();
+  let isSessionRunningCalls = 0;
+  let collapsedStatusCalls = 0;
+  let previewCollapseCalls = 0;
+  let estimateHeightCalls = 0;
+  let buildOffsetsCalls = 0;
+  let renderCalls = 0;
+  let lastWindowStart = -1;
+  let lastLeadingSpacerHeight = -1;
+  let lastHeaderProps: Record<string, any> | null = null;
+  let lastCollapsedDotTestID: string | null = null;
+  let lastPulseRunning: boolean | null = null;
+  let triggerWindowAnchor: ((anchor: number) => void) | null = null;
+  let lastWindowingEnabled = false;
+  let lastChildOffsets: readonly number[] = [];
+
+  const projectRowDecls = source.statements.filter((node): node is ts.FunctionDeclaration | ts.VariableStatement => {
+    if (ts.isFunctionDeclaration(node)) {
+      return node.name?.text === 'ProjectRow' || node.name?.text === 'parseCollapsedProjectStatusKey' || node.name?.text === 'useStableNumberArray';
+    }
+    if (ts.isVariableStatement(node)) {
+      return node.declarationList.declarations.some((decl) =>
+        ts.isIdentifier(decl.name) && (decl.name.text === 'EMPTY_PROJECT_PREVIEW' || decl.name.text === 'EMPTY_NUMBER_ARRAY'));
+    }
+    return false;
+  });
+  const projectRowCode = ts.transpileModule(
+    projectRowDecls.map((node) => node.getText(source)).join('\n'),
+    { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } },
+  ).outputText;
+
+  const OrcaLeadRunningSessions = createContext<ReadonlySet<string>>(new Set(options.initialOrcaLeadRunningIds ?? []));
+  const remoteSessionStore = {
+    isSessionRunning: (sessionId: string) => {
+      isSessionRunningCalls += 1;
+      return runningIds.has(sessionId);
+    },
+    subscribeHomeStatus: (listener: () => void) => {
+      statusListeners.add(listener);
+      return () => { statusListeners.delete(listener); };
+    },
+  };
+  const CaptureHeader = (props: Record<string, any>) => {
+    lastHeaderProps = props;
+    renderCalls += 1;
+    return <div data-header="true">{props.children}</div>;
+  };
+  const CapturePulse = ({ running, children }: { running: boolean; children?: ReactNode }) => {
+    lastPulseRunning = running;
+    return <>{children}</>;
+  };
+  const CaptureDot = ({ testID }: { testID?: string }) => {
+    if (testID?.startsWith('home.projectCollapsedStatus.')) lastCollapsedDotTestID = testID;
+    return null;
+  };
+  const CaptureTracker = ({ childOffsets, onAnchorChange }: { childOffsets: readonly number[]; onAnchorChange: (next: number) => void }) => {
+    lastChildOffsets = childOffsets;
+    triggerWindowAnchor = onAnchorChange;
+    return null;
+  };
+  const CaptureChildren = ({ children }: { children?: ReactNode }) => {
+    lastLeadingSpacerHeight = 0;
+    lastWindowStart = 0;
+    const list = Children.toArray(children).filter(isValidElement) as ReactElement<Record<string, any>>[];
+    const spacer = list.find((node) => node.type === CaptureDot && node.props.pointerEvents === 'none' && typeof node.props.style?.height === 'number');
+    if (spacer) lastLeadingSpacerHeight = spacer.props.style.height;
+    const firstRow = list.find((node) => node.props.nested && isValidElement(node.props.children) && (node.props.children as ReactElement<Record<string, any>>).props?.item);
+    if (firstRow) {
+      const inner = firstRow.props.children as ReactElement<Record<string, any>>;
+      lastWindowStart = Number(inner.props.item.session.id.slice(1));
+    }
+    return <>{children}</>;
+  };
+  const CaptureGroup = ({ children }: { children?: ReactNode }) => {
+    lastWindowingEnabled = Children.toArray(children).some((child) => isValidElement(child) && child.type === CaptureTracker);
+    return <>{children}</>;
+  };
+  const ProjectRow = new Function(
+    'exports', 'require', 'useState', 'useMemo', 'useCallback', 'useEffect', 'useContext', 'useRef', 'useSyncExternalStore',
+    'useHomePopupState', 'useRemoteDeviceProjectAliasSnapshot', 'resolveProjectNotificationsMuted',
+    'HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED', 'useHomeStyles', 'useTheme', 'useTranslation',
+    'OrcaLeadRunningSessions', 'remoteSessionStore', 'resolveMobileCollapsedGroupStatus',
+    'getRemoteSessionPreviewCollapse', 'PROJECT_PREVIEW_LIMIT', 'HOME_PROJECT_HEADER_HEIGHT',
+    'useSharedValue', 'useHomeRowDisplay', 'useAnimatedRef', 'useDisclosurePrepare', 'useHighlightedHomeSessionId',
+    'estimateHomeProjectChildHeight', 'buildHomeProjectChildOffsets', 'shouldWindowHomeProjectChildren',
+    'PROJECT_CHILD_WINDOW_THRESHOLD', 'resolveHomeProjectChildWindow', 'PROJECT_CHILD_WINDOW_OVERSCAN',
+    'PROJECT_CHILD_WINDOW_SIZE', 'isHomeProjectMachineLabelVisible', 'configureReorderDragPan',
+    'Gesture', 'runOnJS', 'SESSION_ROW_LONG_PRESS_MS', 'conversationSearchAllowsLocalWrites',
+    'HomeReadingRow', 'DisclosureChevron', 'SessionStatusPulse', 'MessagesSquare', 'Hammer', 'Timer',
+    'MessageCircle', 'Folder', 'FolderOpen', 'BellOff', 'HomeProjectMachineLabel', 'StatusSwap',
+    'DisclosureGroupView', 'DisclosureItem', 'ProjectSettingsSheet', 'HomeProjectWindowAnchorTracker',
+    'SwipeableProjectHeader', 'GestureDetector', 'HomeSessionRow', 'SwipeableSessionRow',
+    'View', 'Text', 'iconSize', 'iconStroke',
+    `${projectRowCode}; return ProjectRow;`,
+  )(
+    {},
+    () => jsxRuntime,
+    useState,
+    useMemo,
+    useCallback,
+    useEffect,
+    useContext,
+    useRef,
+    useSyncExternalStore,
+    (initial: boolean) => useState(initial),
+    () => ({ ownerStamp: 'owner', settingsVersion: 1 }),
+    () => options.projectMuted === true,
+    1,
+    () => ({}),
+    () => ({ colors: {} }),
+    () => ({ t: (key: string) => key }),
+    OrcaLeadRunningSessions,
+    remoteSessionStore,
+    (items: unknown, isRunning: (id: string) => boolean) => {
+      collapsedStatusCalls += 1;
+      return resolveMobileCollapsedGroupStatus(items as never, isRunning);
+    },
+    (items: unknown, opts: unknown) => {
+      previewCollapseCalls += 1;
+      return getRemoteSessionPreviewCollapse(items as never, opts as never);
+    },
+    5,
+    56,
+    (value: number) => useRef({ value }).current,
+    () => ({ viewMode: 'list', taskInfoFields: ['time'] }),
+    () => useRef(null),
+    () => () => {},
+    () => undefined,
+    () => {
+      estimateHeightCalls += 1;
+      return 60;
+    },
+    (heights: readonly number[]) => {
+      buildOffsetsCalls += 1;
+      return buildHomeProjectChildOffsets(heights);
+    },
+    shouldWindowHomeProjectChildren,
+    20,
+    resolveHomeProjectChildWindow,
+    4,
+    15,
+    () => false,
+    (pan: unknown) => pan,
+    { Pan: () => ({ onStart: () => ({ onUpdate: () => ({ onFinalize: () => ({}) }) }) }) },
+    (fn: unknown) => fn,
+    500,
+    () => false,
+    CaptureHeader,
+    () => null,
+    CapturePulse,
+    () => null,
+    () => null,
+    () => null,
+    () => null,
+    () => null,
+    () => null,
+    () => null,
+    () => null,
+    ({ children }: { children?: ReactNode }) => {
+      lastCollapsedDotTestID = null;
+      return <>{children}</>;
+    },
+    CaptureGroup,
+    ({ testID, children }: { testID?: string; children?: ReactNode }) =>
+      testID === 'home.projectChildren' ? <CaptureChildren>{children}</CaptureChildren> : <>{children}</>,
+    () => null,
+    CaptureTracker,
+    ({ children }: { children?: ReactNode }) => <>{children}</>,
+    ({ children }: { children?: ReactNode }) => <>{children}</>,
+    () => null,
+    ({ children }: { children?: ReactNode }) => <>{children}</>,
+    CaptureDot,
+    ({ children }: { children?: ReactNode }) => <>{children}</>,
+    {},
+    {},
+  );
+
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  const resetCounters = () => {
+    isSessionRunningCalls = 0;
+    collapsedStatusCalls = 0;
+    previewCollapseCalls = 0;
+    estimateHeightCalls = 0;
+    buildOffsetsCalls = 0;
+    renderCalls = 0;
+  };
+  const render = (props: {
+    sessions: ReturnType<typeof toRemoteSessionListItem>[];
+    collapsed: boolean;
+    showAll?: boolean;
+    orcaLeadRunningIds?: readonly string[];
+  }) => {
+    const project = {
+      key: 'proj-1',
+      title: 'Project 1',
+      workingDir: '/repo',
+      deviceId: 'dev-1',
+      deviceName: 'Mac',
+      sessions: props.sessions,
+      sessionCount: props.sessions.length,
+    };
+    act(() => {
+      root.render(
+        <OrcaLeadRunningSessions.Provider value={new Set(props.orcaLeadRunningIds ?? options.initialOrcaLeadRunningIds ?? [])}>
+          <ProjectRow
+            collapsed={props.collapsed}
+            expandedAutomationGroups={[]}
+            homeScrollY={{ value: 0 }}
+            kind="project"
+            onNewTask={() => {}}
+            onOpenAutomationGroup={() => {}}
+            onOpenProject={() => {}}
+            onOpenSession={() => {}}
+            onSearchProject={() => {}}
+            onToggle={() => {}}
+            onToggleAutomationGroup={() => {}}
+            project={project}
+            showAll={props.showAll ?? false}
+            viewportHeight={800}
+          />
+        </OrcaLeadRunningSessions.Provider>,
+      );
+    });
+  };
+  const notifyStatus = () => {
+    act(() => {
+      for (const listener of statusListeners) listener();
+    });
+  };
+  const setRunning = (id: string, running: boolean) => {
+    if (running) runningIds.add(id);
+    else runningIds.delete(id);
+  };
+  const setWindowAnchor = (anchor: number) => {
+    act(() => {
+      triggerWindowAnchor?.(anchor);
+    });
+  };
+  return {
+    render,
+    notifyStatus,
+    setRunning,
+    setWindowAnchor,
+    resetCounters,
+    unmount: () => act(() => root.unmount()),
+    counts: () => ({ isSessionRunningCalls, collapsedStatusCalls, previewCollapseCalls, estimateHeightCalls, buildOffsetsCalls, renderCalls }),
+    state: () => ({
+      accessibilityValue: lastHeaderProps?.accessibilityValue?.text ?? null,
+      dotTestID: lastCollapsedDotTestID,
+      pulseRunning: lastPulseRunning,
+      windowingEnabled: lastWindowingEnabled,
+      windowStart: lastWindowStart,
+      leadingSpacerHeight: lastLeadingSpacerHeight,
+      childOffsetsLength: lastChildOffsets.length,
+    }),
+  };
+}
+
+function makePlainSessions(count: number) {
+  const now = Date.now();
+  return Array.from({ length: count }, (_, i) => toRemoteSessionListItem({
+    id: `s${i}`,
+    title: `Task ${i}`,
+    status: 'active',
+    agentKind: 'codex',
+    model: 'model',
+    workingDir: '/repo',
+    createdAt: new Date(now - i * 1000).toISOString(),
+    updatedAt: new Date(now - i * 1000).toISOString(),
+  }, now));
+}
+
+it('reads only aggregated status once and skips hidden child layout when a project group is collapsed', () => {
+  const sessions = makePlainSessions(500);
+  const harness = createProjectRowHarness({ initialRunningIds: ['s0'] });
+  try {
+    harness.render({ sessions, collapsed: true });
+    const mountCounts = harness.counts();
+    expect(mountCounts.collapsedStatusCalls).toBeGreaterThan(0);
+    expect(mountCounts.isSessionRunningCalls).toBe(mountCounts.collapsedStatusCalls * 500);
+    expect(mountCounts.previewCollapseCalls).toBe(0);
+    expect(mountCounts.estimateHeightCalls).toBe(0);
+    expect(mountCounts.buildOffsetsCalls).toBe(0);
+    expect(mountCounts.renderCalls).toBe(1);
+    expect(harness.state().pulseRunning).toBe(true);
+    expect(harness.state().dotTestID).toBeNull();
+    expect(harness.state().windowingEnabled).toBe(false);
+
+    harness.resetCounters();
+    harness.setRunning('s0', false);
+    harness.setRunning('s250', true);
+    harness.notifyStatus();
+    expect(harness.counts()).toEqual({
+      isSessionRunningCalls: 500,
+      collapsedStatusCalls: 1,
+      previewCollapseCalls: 0,
+      estimateHeightCalls: 0,
+      buildOffsetsCalls: 0,
+      renderCalls: 0,
+    });
+  } finally {
+    harness.unmount();
+  }
+});
+
+it('preserves automation, orca lead, mute masking, and dot priority when collapsed', () => {
+  const base = makePlainSessions(3);
+  const completedUnread = { ...base[0], liveActivity: { sessionId: base[0].session.id, phase: 'completed' as const, compactDetail: '', attention: true } };
+  const awaiting = { ...base[1], pendingInteractionCount: 1 };
+  const errorRun = { ...base[2], scheduleInfo: { unreadCount: 1, hasUnreadFailedRun: true, running: false } as typeof base[2]['scheduleInfo'] };
+  const automationParent = {
+    ...makePlainSessions(1)[0],
+    automationGroup: { key: 'auto-g', items: [errorRun, base[2]], sessionCount: 2 },
+  };
+
+  const priorityHarness = createProjectRowHarness({ initialRunningIds: ['s0'] });
+  try {
+    priorityHarness.render({ sessions: [completedUnread, awaiting, automationParent], collapsed: true });
+    expect(priorityHarness.state().pulseRunning).toBe(true);
+    expect(priorityHarness.state().dotTestID).toBe('home.projectCollapsedStatus.error.proj-1');
+    expect(priorityHarness.state().accessibilityValue).toBe('devices.list.a11y.running, devices.list.a11y.taskError');
+
+    priorityHarness.render({ sessions: [completedUnread, awaiting], collapsed: true });
+    expect(priorityHarness.state().dotTestID).toBe('home.projectCollapsedStatus.awaiting.proj-1');
+
+    priorityHarness.render({ sessions: [completedUnread], collapsed: true, orcaLeadRunningIds: [completedUnread.session.id] });
+    expect(priorityHarness.state().pulseRunning).toBe(true);
+    expect(priorityHarness.state().dotTestID).toBeNull();
+
+    priorityHarness.setRunning('s0', false);
+    priorityHarness.render({ sessions: [completedUnread], collapsed: true, orcaLeadRunningIds: [] });
+    expect(priorityHarness.state().pulseRunning).toBe(false);
+    expect(priorityHarness.state().dotTestID).toBe('home.projectCollapsedStatus.done.proj-1');
+  } finally {
+    priorityHarness.unmount();
+  }
+
+  const mutableDone = {
+    ...base[0],
+    liveActivity: { sessionId: base[0].session.id, phase: 'completed' as const, compactDetail: '', attention: true },
+  };
+  const mutedHarness = createProjectRowHarness({ initialRunningIds: [], projectMuted: true });
+  try {
+    mutedHarness.render({ sessions: [mutableDone], collapsed: true });
+    expect(mutedHarness.state().dotTestID).toBeNull();
+    expect(mutedHarness.state().accessibilityValue).toBeNull();
+    mutedHarness.resetCounters();
+    mutableDone.liveActivity = { sessionId: base[0].session.id, phase: 'completed' as const, compactDetail: '', attention: false };
+    mutedHarness.notifyStatus();
+    expect(mutedHarness.counts().renderCalls).toBe(0);
+
+    mutedHarness.render({ sessions: [mutableDone, awaiting], collapsed: true });
+    expect(mutedHarness.state().dotTestID).toBe('home.projectCollapsedStatus.awaiting.proj-1');
+  } finally {
+    mutedHarness.unmount();
+  }
+});
+
+it('keeps the window anchor and restores child offsets after collapsing and re-expanding', () => {
+  const sessions = makePlainSessions(40);
+  const harness = createProjectRowHarness({ initialRunningIds: [] });
+  try {
+    harness.render({ sessions, collapsed: false, showAll: true });
+    expect(harness.state().windowingEnabled).toBe(true);
+    expect(harness.state().childOffsetsLength).toBe(41);
+    harness.setWindowAnchor(20);
+    expect(harness.state().windowStart).toBe(16);
+    expect(harness.state().leadingSpacerHeight).toBe(16 * 60);
+
+    harness.resetCounters();
+    harness.render({ sessions, collapsed: true, showAll: true });
+    expect(harness.state().windowingEnabled).toBe(false);
+    expect(harness.counts().previewCollapseCalls).toBe(0);
+    expect(harness.counts().estimateHeightCalls).toBe(0);
+    expect(harness.counts().buildOffsetsCalls).toBe(0);
+
+    harness.resetCounters();
+    harness.render({ sessions, collapsed: false, showAll: true });
+    expect(harness.state().windowingEnabled).toBe(true);
+    expect(harness.state().childOffsetsLength).toBe(41);
+    expect(harness.state().windowStart).toBe(16);
+    expect(harness.state().leadingSpacerHeight).toBe(16 * 60);
+    expect(harness.counts().previewCollapseCalls).toBe(1);
+    expect(harness.counts().estimateHeightCalls).toBe(40);
+    expect(harness.counts().buildOffsetsCalls).toBe(1);
+  } finally {
+    harness.unmount();
+  }
 });

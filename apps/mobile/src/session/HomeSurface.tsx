@@ -456,6 +456,7 @@ import {
   resolveMobileCollapsedGroupStatus,
   resolveMobileSessionRowRightSlots,
   resolveMobileSessionRowStatus,
+  type MobileCollapsedGroupStatus,
 } from '@/session/sessionRightStatus';
 import { SessionRightSpinner } from '@/session/SessionRightSpinner';
 import { AutomationTimerIcon } from '@/session/AutomationTimerIcon';
@@ -6078,6 +6079,23 @@ function HomeProjectWindowAnchorTracker({
   return null;
 }
 
+const EMPTY_PROJECT_PREVIEW: { visibleItems: RemoteSessionListItem[]; hiddenCount: number } = {
+  visibleItems: [],
+  hiddenCount: 0,
+};
+const EMPTY_NUMBER_ARRAY: readonly number[] = [];
+
+function parseCollapsedProjectStatusKey(key: string): MobileCollapsedGroupStatus | null {
+  if (!key.startsWith('collapsed|')) return null;
+  const body = key.slice('collapsed|'.length);
+  const colonIndex = body.indexOf(':');
+  if (colonIndex < 0) return null;
+  const running = body.slice(0, colonIndex) === '1';
+  const rawDot = body.slice(colonIndex + 1);
+  const dot = rawDot === 'error' || rawDot === 'awaiting' || rawDot === 'done' ? rawDot : null;
+  return { running, dot };
+}
+
 function ProjectRow({
   collapsed,
   dragging = false,
@@ -6167,14 +6185,19 @@ function ProjectRow({
   const { t } = useTranslation();
   const orcaLeadRunningIds = useContext(OrcaLeadRunningSessions);
   const readProjectStatusKey = () => {
+    const collapsedRaw = collapsed
+      ? resolveMobileCollapsedGroupStatus(project.sessions, (sessionId) =>
+          remoteSessionStore.isSessionRunning(sessionId) || orcaLeadRunningIds.has(sessionId))
+      : null;
+    if (collapsedRaw) {
+      const dot = projectMuted && collapsedRaw.dot === 'done' ? null : collapsedRaw.dot;
+      return `collapsed|${collapsedRaw.running ? '1' : '0'}:${dot ?? ''}`;
+    }
     let runningMask = '';
     for (let i = 0; i < project.sessions.length; i += 1) {
       if (remoteSessionStore.isSessionRunning(project.sessions[i]!.session.id)) runningMask += `${i},`;
     }
-    if (!collapsed) return runningMask;
-    const raw = resolveMobileCollapsedGroupStatus(project.sessions, (sessionId) =>
-      remoteSessionStore.isSessionRunning(sessionId) || orcaLeadRunningIds.has(sessionId));
-    return `${runningMask}|${raw.running ? '1' : '0'}:${raw.dot ?? ''}`;
+    return runningMask;
   };
   const projectStatusKey = useSyncExternalStore(
     remoteSessionStore.subscribeHomeStatus,
@@ -6187,19 +6210,18 @@ function ProjectRow({
   );
   const { visibleItems: visibleSessions, hiddenCount: hiddenRowCount } = useMemo(
     () =>
-      getRemoteSessionPreviewCollapse(project.sessions, {
-        limit: showAll ? project.sessions.length : PROJECT_PREVIEW_LIMIT,
-        isSessionRunning: (sessionId) => remoteSessionStore.isSessionRunning(sessionId),
-      }),
-    [project.sessions, projectStatusKey, showAll],
+      collapsed
+        ? EMPTY_PROJECT_PREVIEW
+        : getRemoteSessionPreviewCollapse(project.sessions, {
+            limit: showAll ? project.sessions.length : PROJECT_PREVIEW_LIMIT,
+            isSessionRunning: (sessionId) => remoteSessionStore.isSessionRunning(sessionId),
+          }),
+    [collapsed, project.sessions, projectStatusKey, showAll],
   );
-  const collapsedStatus = useMemo(() => {
-    const raw = collapsed
-      ? resolveMobileCollapsedGroupStatus(project.sessions, (sessionId) =>
-          remoteSessionStore.isSessionRunning(sessionId) || orcaLeadRunningIds.has(sessionId))
-      : null;
-    return raw && projectMuted && raw.dot === 'done' ? { ...raw, dot: null } : raw;
-  }, [collapsed, projectStatusKey, orcaLeadRunningIds, project.sessions, projectMuted]);
+  const collapsedStatus = useMemo(
+    () => (collapsed ? parseCollapsedProjectStatusKey(projectStatusKey) : null),
+    [collapsed, projectStatusKey],
+  );
   const groupIconColor = collapsedStatus?.running ? colors.statusAccent : colors.textSecondary;
   const collapsedStatusA11y = [
     collapsedStatus?.running ? t('devices.list.a11y.running') : null,
@@ -6221,12 +6243,13 @@ function ProjectRow({
   const projectLayoutRevision = useSharedValue(0);
   const activeAutomationSessionId = useHighlightedHomeSessionId();
   const estimatedChildHeights = useMemo(() => {
+    if (collapsed) return EMPTY_NUMBER_ARRAY;
     const expandedKeys = new Set(expandedAutomationGroups);
     return visibleSessions.map((item) => estimateHomeProjectChildHeight(item, expandedKeys, textMode, showAutomation, activeAutomationSessionId));
-  }, [activeAutomationSessionId, expandedAutomationGroups, projectStatusKey, showAutomation, textMode, visibleSessions]);
+  }, [activeAutomationSessionId, collapsed, expandedAutomationGroups, projectStatusKey, showAutomation, textMode, visibleSessions]);
   const rawEstimatedChildOffsets = useMemo(
-    () => buildHomeProjectChildOffsets(estimatedChildHeights),
-    [estimatedChildHeights],
+    () => (collapsed ? EMPTY_NUMBER_ARRAY : buildHomeProjectChildOffsets(estimatedChildHeights)),
+    [collapsed, estimatedChildHeights],
   );
   const estimatedChildOffsets = useStableNumberArray(rawEstimatedChildOffsets);
   const windowingEnabled = shouldWindowHomeProjectChildren({
