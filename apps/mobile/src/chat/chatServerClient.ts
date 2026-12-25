@@ -1596,6 +1596,7 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
     },
     async list(): Promise<ChatRoom[]> {
       const rooms = new Map<string, ChatRoom>();
+      const cursors = new Set<string>();
       let after: string | undefined;
       do {
         const page = await request<ChatRoom[]>(`/conversations?limit=100${after ? `&after=${after}` : ''}`);
@@ -1606,7 +1607,10 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
           if (room.state === 'joined' && room.kind === 'group' && !personalList.hidden(room.id)) rooms.set(room.id, room);
         }
         const next = page.length === 100 ? chatId(page.at(-1)!.id) : undefined;
-        if (next && next === after) throw new Error('INVALID_CHAT_PAGE');
+        if (next) {
+          if (cursors.has(next)) throw new Error('INVALID_CHAT_PAGE');
+          cursors.add(next);
+        }
         after = next;
       } while (after);
       return [...rooms.values()].filter(room => !personalList.hidden(room.id));
