@@ -32,7 +32,10 @@ export type OpenMcpAuthRuntime = (context: McpAuthRuntimeContext) => McpAuthRunt
 
 export const MCP_AUTH_LOGIN_TIMEOUT_MS = 5 * 60_000;
 
-const PLAIN_CONNECTION_FIELDS = new Set(['type', 'url', 'enabled', 'scopes', 'startup_timeout_sec', 'tool_timeout_sec', 'timeout']);
+const PLAIN_CONNECTION_FIELDS = new Set([
+  'type', 'url', 'enabled', 'required', 'scopes', 'timeout', 'startup_timeout_sec', 'startup_timeout_ms', 'tool_timeout_sec',
+  'enabled_tools', 'disabled_tools', 'default_tools_approval_mode', 'tools', 'supports_parallel_tool_calls',
+]);
 
 function hasValue(value: unknown): boolean {
   if (value === undefined || value === null) return false;

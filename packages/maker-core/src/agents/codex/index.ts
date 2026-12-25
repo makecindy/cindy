@@ -6697,9 +6697,15 @@ assertRouteCurrent();
     let reconnectStallTimeoutBudgetMs = CODEX_RECONNECT_STALL_TIMEOUT_MS;
     let reconnectStallRemainingMs = 0;
     let reconnectStallSliceStartedAt = 0;
+    let mcpAuthRuntime: McpAuthRuntime | undefined;
+    const closeMcpAuthRuntime = (): void => {
+      mcpAuthRuntime?.close();
+      mcpAuthRuntime = undefined;
+    };
     const terminateHandleAfterThreadCleanupFailure = (reason: string): void => {
       if (closed) return;
       closed = true;
+      closeMcpAuthRuntime();
       mcpRecoveryAbort?.abort();
       finishManualCompact(new Error(reason));
       cancelInteractionContinuation(reason);
@@ -12385,7 +12391,6 @@ assertRouteCurrent();
       }
     };
 
-    let mcpAuthRuntime: McpAuthRuntime | undefined;
     const observesMcpAuth = !!opts.sessionId && !hardReadOnly && !hosted && !opts[LOCAL_AGENT_CLIENT]
       && !isolatedBotProfile(opts.botRuntimeProfile);
     const reportMcpAuth = (serverName: string, state: McpAuthServerState): void => {
@@ -12418,6 +12423,7 @@ assertRouteCurrent();
       },
       hostForcedRetire: ({ reason }) => {
         sessionHostForceRetired = true;
+        closeMcpAuthRuntime();
         subscriptionInvalidatedByTransport = false;
         mcpRecoveryAbort?.abort();
         finishManualCompact(new Error(`app-server force-retired: ${reason}`));
@@ -13528,6 +13534,7 @@ assertRouteCurrent();
         return;
       }
       closed = true;
+      closeMcpAuthRuntime();
       mcpRecoveryAbort?.abort();
       finishManualCompact(new Error('Codex session closed during compaction'));
       cancelInteractionContinuation('session_closed', true);
@@ -14562,7 +14569,6 @@ assertRouteCurrent();
       },
 
       async close() {
-        mcpAuthRuntime?.close();
         await closeSessionHandle();
         await retireSingleSessionHost();
       },

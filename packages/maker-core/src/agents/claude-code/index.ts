@@ -1844,12 +1844,16 @@ export class ClaudeCodeAgent extends BaseAgent {
         while (Date.now() < deadline) {
           await new Promise<void>(resolve => { setTimeout(resolve, MCP_AUTH_LOGIN_POLL_MS).unref?.(); });
           if (signal.aborted || closed || currentQ !== q) return false;
-          const server = (await currentQ.mcpServerStatus()).find(item => item.name === name);
+          const statuses = await currentQ.mcpServerStatus().catch(() => {
+            log.debug('MCP login status check failed');
+            return [];
+          });
+          const server = statuses.find(item => item.name === name);
           if (server?.status === 'connected') return currentQ === q && !closed;
         }
         return false;
       };
-      return { authorizationUrl: authUrl, completed: waitForConnection().catch(() => false) };
+      return { authorizationUrl: authUrl, completed: waitForConnection() };
     };
     const refreshSdkMcpProvenance = async (currentQ: Query): Promise<void> => {
       const fallbackNames = new Set(hostMcpServerNames);
@@ -4573,6 +4577,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       runningBackgroundTasks.clear();
       clearPendingBashContinuations();
       terminalBackgroundTaskIds.clear();
+      mcpAuthRuntime?.close();
       closed = true;
       try { dismissAllPending('session_closed', 'deny'); } catch (e) {
         log.warn(`${logLabel}: dismissAllPending threw`, { error: String(e) });
@@ -7284,6 +7289,7 @@ export class ClaudeCodeAgent extends BaseAgent {
               clearPendingTools();
               turnInFlight = false;
               clearBridgeState();
+              mcpAuthRuntime?.close();
               closed = true;
               try {
                 dismissAllPending('session_closed', 'deny');

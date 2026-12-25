@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type {
   McpAuthConnection,
+  McpAuthLogin,
   McpAuthRuntime,
   McpAuthRuntimeContext,
   McpAuthServerState,
@@ -14,6 +15,7 @@ import type {
 const MAX_SESSIONS_PER_NOTICE = 64;
 const MAX_SERVICE_NAME = 80;
 const REOPEN_SUFFIX = ':reopen';
+const LOGIN_START_TIMEOUT_MS = 30_000;
 
 export type DismissedMcpAuth = Readonly<Record<string, string>>;
 
@@ -104,7 +106,10 @@ export function createEngineMcpAuth(ports: EngineMcpAuthPorts) {
   };
 
   const resolveIdentity = async (runtime: Runtime, serverName: string): Promise<string> =>
-    identify(runtime, serverName, await runtime.context.resolveConnection(serverName).catch(() => null));
+    identify(runtime, serverName, await runtime.context.resolveConnection(serverName).catch(() => {
+      ports.warn('resolve-connection');
+      return null;
+    }));
 
   const confirmLogin = (identity: string, source: Runtime) => {
     settleIdentity(identity);
@@ -156,7 +161,7 @@ export function createEngineMcpAuth(ports: EngineMcpAuthPorts) {
     runtime: Runtime, serverName: string, reason: Mark['reason'], revision: number,
   ): Promise<void> => {
     const existing = runtime.marks.get(serverName);
-    if (existing?.state === 'needs-login') return;
+    if (existing && (existing.state === 'needs-login' || reason === 'required')) return;
     const identity = existing?.identity ?? await resolveIdentity(runtime, serverName);
     if (!isCurrent(runtime) || runtime.revisions.get(serverName) !== revision) return;
     runtime.marks.set(serverName, {
@@ -255,8 +260,9 @@ export function createEngineMcpAuth(ports: EngineMcpAuthPorts) {
     const scope = ports.captureScope();
     const attempt: Attempt = { controller: new AbortController() };
     const active = () => attempts.get(id) === attempt && scope.isCurrent() && isCurrent(runtime);
-    const fail = (status: EngineMcpAuthLoginStatus) => {
+    const fail = (status: EngineMcpAuthLoginStatus, operation: string) => {
       if (attempts.get(id) !== attempt) return { status: hasMark(id) ? status : 'unavailable' as const };
+      ports.warn(operation);
       attempts.delete(id);
       attempt.controller.abort();
       if (hasMark(id)) failedLogins.add(id);
@@ -266,24 +272,33 @@ export function createEngineMcpAuth(ports: EngineMcpAuthPorts) {
     attempts.set(id, attempt);
     failedLogins.delete(id);
     ports.publish();
-    let started: Awaited<ReturnType<NonNullable<McpAuthRuntimeContext['startLogin']>>>;
+    let started: McpAuthLogin;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      started = await runtime.context.startLogin!(mark.serverName, attempt.controller.signal);
+      started = await Promise.race([
+        runtime.context.startLogin!(mark.serverName, attempt.controller.signal),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => reject(new Error('MCP login did not start in time')), LOGIN_START_TIMEOUT_MS);
+          timer.unref?.();
+        }),
+      ]);
     } catch {
-      return fail('unavailable');
+      return fail('unavailable', 'login-start');
+    } finally {
+      clearTimeout(timer);
     }
     const url = browserUrl(started.authorizationUrl);
-    if (!url || !active()) return fail('unavailable');
+    if (!url || !active()) return fail('unavailable', 'login-start');
     try {
       await ports.openExternal(url);
     } catch {
-      return fail('open-failed');
+      return fail('open-failed', 'open-browser');
     }
     void started.completed.then(success => {
-      if (!active()) return;
-      if (success) confirmLogin(id, runtime);
-      else fail('unavailable');
-    }, () => { if (active()) fail('unavailable'); });
+      if (attempts.get(id) !== attempt) return;
+      if (success && scope.isCurrent()) confirmLogin(id, runtime);
+      else fail('unavailable', 'login-complete');
+    }, () => { fail('unavailable', 'login-complete'); });
     return { status: 'opened' };
   };
 

@@ -55,7 +55,9 @@ export function EngineMcpAuthNotice({ deviceId, deviceName, sessionId, online }:
     refreshRef.current = refresh;
     void refresh();
     const unsubscribe = subscribeRemoteEngineMcpAuthChanged(source => {
-      if (source === deviceId) void refresh();
+      if (source !== deviceId) return;
+      setRequestFailed(false);
+      void refresh();
     });
     return () => {
       disposed = true;
@@ -86,7 +88,7 @@ export function EngineMcpAuthNotice({ deviceId, deviceName, sessionId, online }:
   const title = notice.state === 'reopen-task' ? 'reopenTitle'
     : notice.reason === 'expired' ? 'expiredTitle' : 'requiredTitle';
   const description = [
-    t(`session.engineMcpAuth.${requestFailed ? 'requestFailed' : `${engineMcpAuthTextKey(notice)}On`}`, {
+    t(`session.engineMcpAuth.${requestFailed && notice.state === 'needs-login' ? 'requestFailed' : `${engineMcpAuthTextKey(notice)}On`}`, {
       engine: ENGINE_NAMES[notice.engine],
       computer: notice.computer ?? deviceName,
     }),

@@ -2390,6 +2390,18 @@ describe('CodexAgent MCP authorization', () => {
     expect(report).toHaveBeenCalledTimes(2);
   });
 
+  it('stops offering login when the task gives up its thread by itself', async () => {
+    const close = vi.fn();
+    const agent = new CodexAgent({ ...createDeps(), openMcpAuthRuntime: () => ({ report: vi.fn(), close }) });
+    const host = installFakeHost(agent);
+    const handle = await agent.startSession({ sessionId: 'task', model: 'gpt-5.5', workingDir: '/repo' });
+    const handlers = host.getThreadHandlers()!;
+    handlers.mcpServerStartupStatus!(status('start-thread-id', 'docs', 'failed'));
+    handlers.hostForcedRetire!({ reason: 'test' } as never);
+    await vi.waitFor(() => expect(close).toHaveBeenCalled());
+    await handle.close();
+  });
+
   it('cannot start login for a task on an SSH computer', async () => {
     const openMcpAuthRuntime = vi.fn((_context: McpAuthRuntimeContext) => ({ report: vi.fn(), close: vi.fn() }));
     const agent = new CodexAgent({ ...createDeps(), openMcpAuthRuntime });

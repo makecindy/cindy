@@ -166,6 +166,58 @@ describe('engine MCP authorization notices', () => {
     expect(auth.list()).toEqual([]);
   });
 
+  it('keeps the new-task advice, and its dismissal, while an open task still cannot connect', async () => {
+    const { auth, open } = setup();
+    const { startLogin, completed } = loginPort();
+    open('source', { startLogin }).report('docs', 'required');
+    const other = open('other', { startLogin });
+    other.report('docs', 'required');
+    await flush();
+    const { id } = auth.list()[0]!;
+    await auth.login(id, 'source');
+    completed.resolve(true);
+    await flush();
+    other.report('docs', 'required');
+    await flush();
+    expect(auth.list()).toMatchObject([{ state: 'reopen-task', sessionIds: ['other'] }]);
+    await auth.dismiss(`${id}:reopen`);
+    other.report('docs', 'required');
+    await flush();
+    expect(auth.list()).toEqual([]);
+    other.report('docs', 'expired');
+    await flush();
+    expect(auth.list()).toMatchObject([{ state: 'needs-login', reason: 'expired' }]);
+  });
+
+  it.each([
+    [true, { state: 'reopen-task', action: 'none' }],
+    [false, { state: 'needs-login', action: 'login', loginFailed: true }],
+  ])('settles a login whose task was removed while another task waits (success %s)', async (success, expected) => {
+    const { auth, open } = setup();
+    const { startLogin, completed } = loginPort();
+    open('source', { startLogin }).report('docs', 'expired');
+    open('other', { startLogin }).report('docs', 'expired');
+    await flush();
+    await auth.login(auth.list()[0]!.id, 'source');
+    auth.forgetSession('source');
+    completed.resolve(success);
+    await flush();
+    expect(auth.list()).toMatchObject([{ ...expected, sessionIds: ['other'] }]);
+  });
+
+  it('gives up on an engine that never answers the login request', async () => {
+    vi.useFakeTimers();
+    try {
+      const { auth, open } = setup();
+      open('one', { startLogin: () => new Promise(() => {}) }).report('docs', 'expired');
+      await vi.advanceTimersByTimeAsync(0);
+      const pending = auth.login(auth.list()[0]!.id);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await expect(pending).resolves.toEqual({ status: 'unavailable' });
+      expect(auth.list()).toMatchObject([{ state: 'needs-login', loginFailed: true }]);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('offers a retry after a failed login and drops the failure on recovery', async () => {
     const { auth, open } = setup();
     const { startLogin, completed } = loginPort();

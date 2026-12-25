@@ -41,18 +41,20 @@ export function useEngineMcpAuthNotices(enabled: boolean, sessions: readonly Ses
     if (!enabled || !local) return;
     let disposed = false;
     const revisions = new Map<string, number>();
+    const show = (source: string, notices: EngineMcpAuthNotice[]) => setBySource(previous => {
+      if (notices.length === 0 && !previous.get(source)?.length) return previous;
+      return new Map(previous).set(source, notices);
+    });
     const refresh = (source: string) => {
       const revision = (revisions.get(source) ?? 0) + 1;
       revisions.set(source, revision);
       const apply = (notices: EngineMcpAuthNotice[]) => {
-        if (disposed || revisions.get(source) !== revision) return;
-        setBySource(previous => {
-          if (notices.length === 0 && !previous.get(source)?.length) return previous;
-          return new Map(previous).set(source, notices);
-        });
+        if (!disposed && revisions.get(source) === revision) show(source, notices);
       };
       void (source === LOCAL ? local.list() : remote.invoke(source, ENGINE_MCP_AUTH_LIST_CHANNEL, []))
-        .then(raw => apply(parseEngineMcpAuthNotices(raw)), () => apply([]));
+        .then(raw => apply(parseEngineMcpAuthNotices(raw)), error => {
+          if (String(error).includes('CHANNEL_NOT_ALLOWED')) apply([]);
+        });
     };
     refreshRef.current = refresh;
     refresh(LOCAL);
@@ -68,7 +70,12 @@ export function useEngineMcpAuthNotices(enabled: boolean, sessions: readonly Ses
     const offPresence = devices.size === 0 ? undefined : remote?.onPresenceChanged?.(presence => {
       if (!devices.has(presence.deviceId) || online.get(presence.deviceId) === presence.online) return;
       online.set(presence.deviceId, presence.online);
-      refresh(presence.deviceId);
+      if (presence.online) {
+        refresh(presence.deviceId);
+        return;
+      }
+      revisions.set(presence.deviceId, (revisions.get(presence.deviceId) ?? 0) + 1);
+      show(presence.deviceId, []);
     });
     return () => {
       disposed = true;

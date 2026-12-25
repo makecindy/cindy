@@ -32,7 +32,8 @@ afterEach(async () => {
 async function start(initial: ReturnType<typeof server>[]) {
   let statuses = initial;
   let release!: () => void;
-  const done = new Promise<void>(resolve => { release = resolve; });
+  let crash!: (error: Error) => void;
+  const done = new Promise<void>((resolve, reject) => { release = resolve; crash = reject; });
   const mcpAuthenticate = vi.fn(async (_name: string) => ({ authUrl: 'https://login.example/authorize' }));
   query.mockReturnValue({
     setMcpServers: vi.fn(async () => ({ added: [], removed: [], errors: {} })),
@@ -57,7 +58,7 @@ async function start(initial: ReturnType<typeof server>[]) {
   };
   handle = await new ClaudeCodeAgent(deps).startSession({ sessionId: 'task', workingDir, model: 'claude-sonnet-4-6' });
   void (async () => { for await (const _event of handle!.events()) void _event; })().catch(() => {});
-  return { report, close, openMcpAuthRuntime, mcpAuthenticate, setStatuses: (next: typeof statuses) => { statuses = next; } };
+  return { report, close, crash, openMcpAuthRuntime, mcpAuthenticate, setStatuses: (next: typeof statuses) => { statuses = next; } };
 }
 
 it('reports only servers from the user settings that need login or are connected', async () => {
@@ -73,6 +74,13 @@ it('reports only servers from the user settings that need login or are connected
   await expect(context.resolveConnection('docs')).resolves.toMatchObject({ url: 'https://docs.example/mcp', isolated: false });
   await handle!.close();
   expect(close).toHaveBeenCalled();
+});
+
+it('stops offering login once the Claude process has died by itself', async () => {
+  const { report, close, crash } = await start([server('docs', 'needs-auth')]);
+  await vi.waitFor(() => expect(report).toHaveBeenCalled());
+  crash(new Error('process exited'));
+  await vi.waitFor(() => expect(close).toHaveBeenCalled());
 });
 
 it('returns the login address and finishes only once the service is connected', async () => {
