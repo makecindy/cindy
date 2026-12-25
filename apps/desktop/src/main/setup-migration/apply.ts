@@ -72,6 +72,7 @@ export interface SetupApplyInput {
   keys: ReadonlySet<string>;
   approvedPluginKeys: ReadonlySet<string>;
   emit(progress: SetupMigrationProgress): void;
+  signal?: AbortSignal;
 }
 
 export function isRendererOwnedKey(key: string): boolean {
@@ -144,6 +145,7 @@ export async function applySetupPlan(
             input.emit({ planId: plan.planId, key, phase: 'running', completed, total, confirmCode, confirmDeadlineAt }),
           onCodeCleared: (key) =>
             input.emit({ planId: plan.planId, key, phase: 'running', completed, total }),
+          signal: input.signal,
         },
         transferDeps,
         (key, task) => run(key, task),

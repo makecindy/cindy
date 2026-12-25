@@ -29,7 +29,7 @@ export interface SetupHostExecutionPorts {
   admission(): void;
   accept?(continues: boolean): void;
   retain?(retire: SetupWriterRetire): void;
-  window(op: Record<string, unknown>): Promise<Reply>;
+  window(op: Record<string, unknown>, signal?: AbortSignal): Promise<Reply>;
   service(writer: () => void): Pick<SetupMigrationService, 'buildPreview' | 'apply'>;
 }
 
@@ -66,6 +66,7 @@ export async function runSetupHostExecution(
   const maxVersion = ports.maxVersion ?? SETUP_HOST_EXECUTION_VERSION;
   const capabilities = await ports.window({ action: 'capabilities', maxVersion });
   const version = capabilities?.setupHostExecution;
+  const supportsCancel = capabilities?.cancelApproval === true;
   if (typeof version !== 'number' || !Number.isInteger(version) || version < 1 || version > maxVersion) unsupported();
   ports.admission();
   const offered = await ports.window({ action: 'handoff', planId, version,
@@ -81,9 +82,9 @@ export async function runSetupHostExecution(
   ports.accept?.(continues);
   const lease = await claimSetupApplyWriter(ports.root, ports.binding, token, ports.admission);
   const current = () => { ports.admission(); lease.assertCurrent(); };
-  const window = async (op: Record<string, unknown>) => {
+  const window = async (op: Record<string, unknown>, signal?: AbortSignal) => {
     current();
-    const reply = await ports.window({ ...op, planId, offer });
+    const reply = await ports.window({ ...op, planId, offer }, signal);
     current();
     if (reply?.planId !== planId) expired();
     return reply!;
@@ -143,8 +144,27 @@ export async function runSetupHostExecution(
       const item = plan.plugins.find(candidate => candidate.key === entry.key);
       return item?.consent && consentFingerprint(item.consent) === entry.consent ? [entry.key] : [];
     });
-    const applied = await service.apply({ planId: plan.planId, keys: planned, approvedPluginKeys },
-      ports.senderId, consent, progress);
+    const transferCancel = new AbortController();
+    const cancelWatchStop = new AbortController();
+    const hasTransferItems =
+      planned.includes(SETUP_MIGRATION_SECRETS_KEY) ||
+      planned.some(key => key.startsWith('ssh:')) ||
+      plan.skills.some(item => item.localTransfer === true && planned.includes(item.key));
+    if (supportsCancel && hasTransferItems) {
+      void window({ action: 'wait-cancel' }, cancelWatchStop.signal).then(
+        (reply) => {
+          if (reply?.cancelled === true) transferCancel.abort();
+        },
+        () => {},
+      );
+    }
+    let applied: SetupMigrationApplyResponse;
+    try {
+      applied = await service.apply({ planId: plan.planId, keys: planned, approvedPluginKeys },
+        ports.senderId, consent, progress, undefined, transferCancel.signal);
+    } finally {
+      cancelWatchStop.abort();
+    }
     const idle = (keys as string[]).filter(key => (satisfied.has(key) || isSetupHostSettingsKey(key, version) ||
       key === SETUP_MIGRATION_SECRETS_KEY || key.startsWith('plugin:') || key.startsWith('ssh:')) &&
       !applied.results.some(result => result.key === key));

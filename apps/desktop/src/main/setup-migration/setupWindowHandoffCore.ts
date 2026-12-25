@@ -89,6 +89,7 @@ export function createSetupWindowHandoff(input: {
   sameRoot(root: unknown, profile: unknown): void;
   progress(progress: SetupMigrationProgress): void;
   consent?: GhostInstallConsentPrompt;
+  cancelSignal?: AbortSignal;
 }) {
   const { request } = input;
   if (!request.keys.length || new Set(request.keys).size !== request.keys.length ||
@@ -105,7 +106,7 @@ export function createSetupWindowHandoff(input: {
     get results() { return finished; },
     get skipped() { return version !== undefined && version < 6 ? profileKeys : []; },
     get offer() { return offer; },
-    async answer(op: Op): Promise<unknown> {
+    async answer(op: Op, signal?: AbortSignal): Promise<unknown> {
       input.current();
       switch (op.action) {
         case 'capabilities': {
@@ -119,7 +120,7 @@ export function createSetupWindowHandoff(input: {
             }
             if (!request.keys.some(key => !moving.has(key) && supportedAt(key, maximum))) {
               version = SETUP_HOST_EXECUTION_VERSION;
-              return { setupHostExecution: version };
+              return { setupHostExecution: version, ...(input.cancelSignal ? { cancelApproval: true } : {}) };
             }
             input.deferToDesktop(request.keys.filter(key => moving.has(key)));
           }
@@ -137,7 +138,7 @@ export function createSetupWindowHandoff(input: {
             : keys.some(isSetupHostTransferItemKey) ? 7
             : keys.some(key => PROFILE_WRITER_KEYS.has(key)) ? 6
             : keys.some(key => HOST_V5_SETTINGS_KEYS.has(key)) ? 5 : 4;
-          return { setupHostExecution: version };
+          return { setupHostExecution: version, ...(input.cancelSignal ? { cancelApproval: true } : {}) };
         }
         case 'handoff': {
           if (!version || offer || op.planId !== request.planId || op.version !== version ||
@@ -164,6 +165,27 @@ export function createSetupWindowHandoff(input: {
         case 'check':
           offered(op);
           return { planId: request.planId };
+        case 'wait-cancel': {
+          offered(op);
+          const cancelSignal = input.cancelSignal;
+          if (!cancelSignal) return { planId: request.planId, cancelled: false };
+          if (cancelSignal.aborted) return { planId: request.planId, cancelled: true };
+          if (signal?.aborted) return { planId: request.planId, cancelled: false };
+          return new Promise((resolve) => {
+            let done = false;
+            const settle = (cancelled: boolean) => {
+              if (done) return;
+              done = true;
+              cancelSignal.removeEventListener('abort', onCancel);
+              signal?.removeEventListener('abort', onDone);
+              resolve({ planId: request.planId, cancelled });
+            };
+            const onCancel = () => settle(true);
+            const onDone = () => settle(false);
+            cancelSignal.addEventListener('abort', onCancel, { once: true });
+            signal?.addEventListener('abort', onDone, { once: true });
+          });
+        }
         case 'progress': {
           offered(op);
           const progress = op.progress as SetupMigrationProgress;

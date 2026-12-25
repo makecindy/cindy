@@ -1185,6 +1185,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     sources: () => ipcRenderer.invoke(SETUP_MIGRATION_IPC.SOURCES),
     preview: (deviceId, options) => ipcRenderer.invoke(SETUP_MIGRATION_IPC.PREVIEW, deviceId, options),
     apply: (request) => ipcRenderer.invoke(SETUP_MIGRATION_IPC.APPLY, request),
+    cancel: (planId) => ipcRenderer.invoke(SETUP_MIGRATION_IPC.CANCEL, planId),
     state: () => ipcRenderer.invoke(SETUP_MIGRATION_IPC.STATE),
     dismiss: (request) => ipcRenderer.invoke(SETUP_MIGRATION_IPC.DISMISS, request),
     firstRunGuide: (options) => ipcRenderer.invoke(SETUP_MIGRATION_IPC.FIRST_RUN_GUIDE, options),

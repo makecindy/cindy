@@ -115,4 +115,31 @@ describe('confirmSetupTransfer', () => {
     expect(mocks.confirmInWindow).not.toHaveBeenCalled();
     expect(mocks.showLocalDesktopNotification).toHaveBeenCalledOnce();
   });
+
+  it('aborts an active in-window confirmation immediately when the external signal cancels it', async () => {
+    let capturedSignal: AbortSignal | undefined;
+    mocks.confirmInWindow.mockImplementationOnce(
+      (_win: BrowserWindow, _opts: unknown, signal?: AbortSignal) =>
+        new Promise<boolean>((resolve) => {
+          capturedSignal = signal;
+          signal?.addEventListener('abort', () => resolve(false), { once: true });
+        }),
+    );
+
+    const external = new AbortController();
+    const pending = confirmSetupTransfer(promptFixture, 30_000, makeWindow(true), external.signal);
+    await Promise.resolve();
+    expect(capturedSignal?.aborted).toBe(false);
+    external.abort();
+    expect(await pending).toBe(false);
+    expect(capturedSignal?.aborted).toBe(true);
+  });
+
+  it('returns false immediately without showing a prompt when the external signal is already aborted', async () => {
+    const external = new AbortController();
+    external.abort();
+    expect(await confirmSetupTransfer(promptFixture, 30_000, makeWindow(true), external.signal)).toBe(false);
+    expect(mocks.confirmInWindow).not.toHaveBeenCalled();
+    expect(mocks.showMessageBox).not.toHaveBeenCalled();
+  });
 });

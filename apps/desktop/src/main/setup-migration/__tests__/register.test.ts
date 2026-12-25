@@ -149,6 +149,7 @@ vi.mock('../setupApplyWriterCore.js', () => ({
   createSetupApplyFence: () => ({
     admit: (work: () => Promise<unknown>) => work(),
     seal: h.seal,
+    withdraw: vi.fn(async () => {}),
     settled: vi.fn(),
   }),
 }));
@@ -187,7 +188,7 @@ beforeAll(async () => {
   expect(h.deps).toBeDefined();
   expect(h.snapshotHandler).toHaveBeenCalledTimes(1);
   expect(h.transferHandler).toHaveBeenCalledTimes(1);
-  expect(h.ipcHandle).toHaveBeenCalledTimes(7);
+  expect(h.ipcHandle).toHaveBeenCalledTimes(8);
   expect(h.blocked).not.toHaveBeenCalled();
 });
 beforeEach(() => {
@@ -878,4 +879,58 @@ it('sends a client configuration import to the Host with the selected installati
   await expect(deps().apply.setPluginEnabled(ghost, true)).resolves.toBeUndefined();
   expect(send).toHaveBeenCalledExactlyOnceWith(ghost, true);
   expect(h.blocked).not.toHaveBeenCalled();
+});
+
+it('cancels an active Host-routed approval wait via setup-migration:cancel only for the originating sender', async () => {
+  const { registerSetupMigration } = await import('../register.js');
+  registerSetupMigration({
+    hostClient: true, getMaker: h.blocked, getManagedSkillRoots: h.blocked,
+    getBuiltInSkills: h.blocked, getMainWindow: h.blocked, getLegacyMigrated: h.blocked,
+  });
+  const plan = { planId: 'plan-cancel-1', source: { deviceId: 'dev-src', name: 'Source Mac', platform: 'darwin' }, skills: [], settings: [] };
+  const hosted = {
+    planId: plan.planId, deviceId: 'dev-src', name: 'Source Mac',
+    snapshot: { version: 1, createdAt: 1, platform: 'darwin', plugins: [], marketSources: [], skills: [], settings: [], rendererPrefs: {}, mcpServers: [], providers: [], builtinTools: [], access: { remoteControlEnabled: false, keepAwake: false, remoteDesktopEnabled: false }, hints: { builtinKeys: [], imChannels: [], sshHostCount: 0 }, sshHosts: [], transfer: 2, unavailable: [] },
+    keys: ['secrets'], approvedPlugins: [], transferKeys: ['secrets'], continues: false,
+  };
+  const settle = vi.fn();
+  h.reserveHostPlan.mockReturnValueOnce({
+    request: hosted, rest: null, deferToDesktop: vi.fn(), check: vi.fn(), settle,
+  });
+  const document = { id: 'cancel-doc', signal: new AbortController().signal };
+  const cancelHandle = h.ipcHandle.mock.calls.filter(([channel]) => channel === SETUP_MIGRATION_IPC.CANCEL).at(-1)![1];
+  const applyHandle = h.ipcHandle.mock.calls.filter(([channel]) => channel === SETUP_MIGRATION_IPC.APPLY).at(-1)![1];
+  let waitCancelReady: () => void = () => {};
+  const waitReady = new Promise<void>((resolve) => { waitCancelReady = resolve; });
+  installSetupHostApply({
+    instance: 'host-instance', document: () => document,
+    async call(_document, { ticket }) {
+      const ask = (action: string, fields: Record<string, unknown> = {}) => answerSetupWindow({
+        action, channel: SETUP_HOST_EXECUTION_CHANNEL, ticket, document: document.id, deviceId: hosted.deviceId, ...fields,
+      }, document.signal);
+      const capability = await ask('capabilities', { maxVersion: 8 }) as { setupHostExecution: number; cancelApproval?: boolean };
+      expect(capability.cancelApproval).toBe(true);
+      await ask('handoff', {
+        planId: plan.planId, version: capability.setupHostExecution, selection: SETUP_HOST_EXECUTION_SELECTION,
+        root: ownerScopedPath('/profile', 'owner-a'), profile: 'profile-identity',
+      });
+      const waitPromise = ask('wait-cancel', { offer: 'offer', planId: plan.planId }) as Promise<{ cancelled: boolean }>;
+      waitCancelReady();
+      const waited = await waitPromise;
+      expect(waited).toEqual({ planId: plan.planId, cancelled: true });
+      throw Object.assign(new Error('[SETUP_TRANSFER_CANCELLED] Migration cancelled'), { code: 'SETUP_TRANSFER_CANCELLED' });
+    },
+  });
+  const frame = { parent: null, detached: false, isDestroyed: () => false };
+  const caller = { id: 42, mainFrame: frame, isDestroyed: () => false, send: vi.fn() };
+  try {
+    const applying = applyHandle({ sender: caller, senderFrame: frame }, { planId: plan.planId, keys: ['secrets'], approvedPluginKeys: [] });
+    await waitReady;
+    expect(cancelHandle({ sender: { id: 99 } }, plan.planId)).toBe(false);
+    expect(cancelHandle({ sender: caller }, plan.planId)).toBe(true);
+    await expect(applying).rejects.toThrow('SETUP_TRANSFER_CANCELLED');
+    expect(settle).toHaveBeenCalledWith(true);
+  } finally {
+    installSetupHostApply(undefined);
+  }
 });

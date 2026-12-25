@@ -117,6 +117,7 @@ function installApi() {
       ],
       handledKeys: [],
     })),
+    cancel: vi.fn(async (_planId: string) => true),
     state: vi.fn(),
     reloadResume: vi.fn<(generation: number) => Promise<SetupMigrationReloadResume | null>>(async () => null),
     dismiss: vi.fn(),
@@ -886,4 +887,113 @@ it('skips listDevices when Device Link getState reports stopped', async () => {
   act(() => openSetupMigration());
   await screen.findByText('Mac mini');
   expect(deviceLink.listDevices).not.toHaveBeenCalled();
+});
+
+it('enables cancel while waiting for the other computer to allow and closes without applying renderer items', async () => {
+  createCustomProvider.mockClear();
+  const { setupMigration } = installApi();
+  const progressListeners: Array<(progress: SetupMigrationProgress) => void> = [];
+  setupMigration.onProgress.mockImplementation((listener) => {
+    progressListeners.push(listener);
+    return () => {
+      const idx = progressListeners.indexOf(listener);
+      if (idx >= 0) progressListeners.splice(idx, 1);
+    };
+  });
+  let rejectApply: (error: Error) => void = () => {};
+  const secretPlan: SetupMigrationPlan = {
+    ...plan,
+    plugins: [],
+    secrets: { key: 'secrets', state: 'ready', items: [{ kind: 'provider', ref: 'or', name: 'OpenRouter' }] },
+  };
+  setupMigration.preview.mockResolvedValueOnce(secretPlan);
+  setupMigration.apply.mockImplementationOnce(
+    () =>
+      new Promise<SetupMigrationApplyResponse>((_resolve, reject) => {
+        rejectApply = reject;
+      }),
+  );
+  setupMigration.cancel.mockImplementationOnce(async () => {
+    rejectApply(new Error('[SETUP_TRANSFER_CANCELLED] Migration cancelled'));
+    return true;
+  });
+
+  render(<SetupMigrationDialog />);
+  act(() => openSetupMigration({ initialDeviceId: 'd1', initialSourceName: 'Mac mini', autoPreview: true }));
+  fireEvent.click(await screen.findByRole('button', { name: 'setupMigration.review.start' }));
+
+  const cancelButton = await screen.findByRole('button', { name: 'setupMigration.cancel' }) as HTMLButtonElement;
+  expect(cancelButton.disabled).toBe(true);
+
+  act(() => {
+    for (const listener of progressListeners) {
+      listener({
+        planId: secretPlan.planId,
+        key: 'secrets',
+        phase: 'running',
+        completed: 0,
+        total: 2,
+        confirmCode: '482910',
+        confirmDeadlineAt: Date.now() + 120_000,
+      });
+    }
+  });
+  expect(await screen.findByText('482910')).toBeTruthy();
+  expect(cancelButton.disabled).toBe(false);
+
+  fireEvent.click(cancelButton);
+  await waitFor(() => expect(setupMigration.cancel).toHaveBeenCalledWith(secretPlan.planId));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  expect(createCustomProvider).not.toHaveBeenCalled();
+});
+
+it('triggers approval cancel on Escape while waiting for remote confirmation', async () => {
+  const { setupMigration } = installApi();
+  const progressListeners: Array<(progress: SetupMigrationProgress) => void> = [];
+  setupMigration.onProgress.mockImplementation((listener) => {
+    progressListeners.push(listener);
+    return () => {
+      const idx = progressListeners.indexOf(listener);
+      if (idx >= 0) progressListeners.splice(idx, 1);
+    };
+  });
+  let rejectApply: (error: Error) => void = () => {};
+  const secretPlan: SetupMigrationPlan = {
+    ...plan,
+    plugins: [],
+    secrets: { key: 'secrets', state: 'ready', items: [{ kind: 'provider', ref: 'or', name: 'OpenRouter' }] },
+  };
+  setupMigration.preview.mockResolvedValueOnce(secretPlan);
+  setupMigration.apply.mockImplementationOnce(
+    () =>
+      new Promise<SetupMigrationApplyResponse>((_resolve, reject) => {
+        rejectApply = reject;
+      }),
+  );
+  setupMigration.cancel.mockImplementationOnce(async () => {
+    rejectApply(new Error('[SETUP_TRANSFER_CANCELLED] Migration cancelled'));
+    return true;
+  });
+
+  render(<SetupMigrationDialog />);
+  act(() => openSetupMigration({ initialDeviceId: 'd1', initialSourceName: 'Mac mini', autoPreview: true }));
+  fireEvent.click(await screen.findByRole('button', { name: 'setupMigration.review.start' }));
+
+  act(() => {
+    for (const listener of progressListeners) {
+      listener({
+        planId: secretPlan.planId,
+        key: 'secrets',
+        phase: 'running',
+        completed: 0,
+        total: 2,
+        confirmCode: '112233',
+        confirmDeadlineAt: Date.now() + 120_000,
+      });
+    }
+  });
+  await screen.findByText('112233');
+  fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
+  await waitFor(() => expect(setupMigration.cancel).toHaveBeenCalledWith(secretPlan.planId));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
 });

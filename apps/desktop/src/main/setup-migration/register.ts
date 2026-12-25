@@ -1,4 +1,4 @@
-import { dispatchSetupApply, installSetupWindow, type SetupApplyContinuation } from './setupWindowCore.js';
+import { cancelSetupApply, dispatchSetupApply, installSetupWindow, type SetupApplyContinuation } from './setupWindowCore.js';
 import {
   setupGlobalSkills, setupLocalSkillImporter, setupLocalSkillState, setupSkillEnabledSetter, setupSkillLookup, setupTransferClient,
 } from './setupLocalSkillPortsCore.js';
@@ -913,7 +913,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
       return { buffer: packed.buffer, sha256: packed.sha256 };
     },
     sshKeyFingerprint: sshPublicKeyFingerprint,
-    confirm: (prompt, timeoutMs) => confirmSetupTransfer(prompt, timeoutMs, options.getMainWindow()),
+    confirm: (prompt, timeoutMs, signal) => confirmSetupTransfer(prompt, timeoutMs, options.getMainWindow(), signal),
     collectSecrets: collectSetupSecrets,
     authorizeSsh: (request) => authorizeSetupSshKey(request.hosts, request.publicKey),
   });
@@ -949,14 +949,22 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
       if (!sender.isDestroyed()) sender.send(SETUP_MIGRATION_IPC.PROGRESS, item);
     };
     const consent = createWindowGhostInstallConsentPrompt(sender);
-    const local = (continuation?: SetupApplyContinuation) => applyFence.admit(() => service.applyWindowRequest(
+    const local = (continuation?: SetupApplyContinuation, signal?: AbortSignal) => applyFence.admit(() => service.applyWindowRequest(
       continuation?.request ?? raw,
       sender.id,
       consent,
       progress,
       continuation?.token,
+      signal,
     ));
     return dispatchSetupApply(event, raw, progress, local, consent);
+  });
+  ipcMain.handle(SETUP_MIGRATION_IPC.CANCEL, (event, planId: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    if (typeof planId !== 'string' || planId.length === 0 || planId.length > 64) {
+      throwIpcError('INVALID_PARAMS', 'planId required');
+    }
+    return cancelSetupApply(planId, event.sender.id);
   });
   ipcMain.handle(SETUP_MIGRATION_IPC.STATE, (event) => {
     assertTrustedAppRendererEvent(event);

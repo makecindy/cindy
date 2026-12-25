@@ -698,7 +698,8 @@ async function setupWindows(t: TestContext, port: Partial<Pick<SetupTransferPort
         assert.deepEqual(plan.skills.map(item => item.key), ['skill:sample']);
         return { planId: plan.planId, keys: ['skill:sample'], approvedPluginKeys: [] };
       },
-      apply: (request: unknown) => service.applyWindowRequest(request, id, unused, () => state.progress.push(api.doc)),
+      apply: (request: unknown, signal?: AbortSignal) =>
+        service.applyWindowRequest(request, id, unused, () => state.progress.push(api.doc), undefined, signal),
     };
   }
   return { ...f, restart, openSettings, settings, settingsPath, openLayout, layoutFile, layoutPath, ledger: path.join(f.account, 'setup-migration-apply.json'), disconnect, a: await window(1), b: await window(2), effects: state };
@@ -1753,6 +1754,7 @@ async function peerTransferWindows(t: TestContext) {
   await fs.writeFile(path.join(source, 'sample', 'SKILL.md'), '---\nname: sample\ndescription: Synthetic\n---\nSynthetic sample\n');
   const wire = {
     allow: false, confirms: 0, packs: 0, requests: 0, installs: [] as string[],
+    confirm: undefined as undefined | ((signal?: AbortSignal) => Promise<boolean>),
     fail: undefined as undefined | ((action: string, reply: () => Promise<unknown>) => Promise<unknown>),
   };
   const peer = createSetupTransferSource({
@@ -1763,9 +1765,9 @@ async function peerTransferWindows(t: TestContext) {
       return packSkillZip(path.join(source, name), { timeoutMs: 30_000 });
     },
     sshKeyFingerprint: () => null,
-    async confirm() {
+    async confirm(_prompt, _timeoutMs, signal) {
       wire.confirms++;
-      return wire.allow;
+      return wire.confirm ? wire.confirm(signal) : wire.allow;
     },
     collectSecrets: async () => assert.fail('Unexpected secrets'), authorizeSsh: async () => assert.fail('Unexpected SSH'),
   });
@@ -1864,6 +1866,37 @@ test('setup a refusal while fetching an allowed Skill does not reuse the old app
   const retry = await f.b.apply(again);
   assert.deepEqual(retry.results, [{ key: 'skill:sample', outcome: 'done' }]);
   assert.deepEqual([f.wire.requests, f.wire.confirms], [2, 2]);
+  assert.deepEqual(f.wire.installs, ['sample']);
+});
+
+test('setup cancelling while waiting for remote approval aborts the source prompt, settles the ledger, and allows retry', async t => {
+  const f = await peerTransferWindows(t);
+  let promptAborted = false;
+  let promptEntered: () => void = () => {};
+  const entered = new Promise<void>(resolve => { promptEntered = resolve; });
+  f.wire.confirm = (signal) => new Promise<boolean>(resolve => {
+    promptEntered();
+    signal?.addEventListener('abort', () => {
+      promptAborted = true;
+      resolve(false);
+    }, { once: true });
+  });
+  const cancel = new AbortController();
+  const first = await f.a.plan();
+  const pending = f.a.apply(first, cancel.signal);
+  await entered;
+  cancel.abort();
+  await assert.rejects(pending, /SETUP_TRANSFER_CANCELLED/);
+  assert.equal(promptAborted, true);
+  assert.equal(await f.step(), 'returned');
+  assert.equal((await f.ledger()).current.settled, true);
+  assert.deepEqual(f.wire.installs, []);
+
+  f.wire.confirm = undefined;
+  f.wire.allow = true;
+  const again = await f.b.plan();
+  const retry = await f.b.apply(again);
+  assert.deepEqual(retry.results, [{ key: 'skill:sample', outcome: 'done' }]);
   assert.deepEqual(f.wire.installs, ['sample']);
 });
 

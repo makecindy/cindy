@@ -11,6 +11,8 @@ import {
 import {
   SetupTransferBox,
   createSetupTransferSource,
+  isSetupTransferCancelled,
+  isSetupTransferCancelledConfirmed,
   requestSetupTransfer,
   type SetupTransferPrompt,
   type SetupTransferSourceDeps,
@@ -278,5 +280,77 @@ describe('setup transfer', () => {
         'dev-new',
       ),
     ).rejects.toThrow('SETUP_TRANSFER_DECLINED');
+  });
+
+  it('cancels an active confirmation remotely, frees the source for retry, and ignores cancel from other devices', async () => {
+    const collectSecrets = vi.fn(async () => BUNDLE);
+    let activeSignal: AbortSignal | undefined;
+    let firstPromptReady: () => void = () => {};
+    const promptShown = new Promise<void>((resolve) => {
+      firstPromptReady = resolve;
+    });
+    const confirm = vi.fn((_prompt: SetupTransferPrompt, _timeoutMs: number, signal?: AbortSignal) => {
+      activeSignal = signal;
+      if (confirm.mock.calls.length === 1) {
+        firstPromptReady();
+        return new Promise<boolean>((resolve) => {
+          signal?.addEventListener('abort', () => resolve(false), { once: true });
+        });
+      }
+      return Promise.resolve(true);
+    });
+    const harness = source({ confirm, collectSecrets });
+    const cancelController = new AbortController();
+    const pending = requestSetupTransfer(client(harness.handle), {
+      deviceId: 'dev-old',
+      secrets: { providers: ['or'], mcpServers: [], builtinKeys: [], plugins: [] },
+      ssh: null,
+      onCode: () => {},
+      signal: cancelController.signal,
+    });
+    await promptShown;
+
+    await expect(harness.handle({ action: 'cancel', requestId: 'request-0001' }, 'dev-other')).resolves.toEqual({ ok: true });
+    await expect(harness.handle({ action: 'cancel', requestId: 'request-other' }, 'dev-new')).resolves.toEqual({ ok: true });
+    expect(activeSignal?.aborted).toBe(false);
+
+    cancelController.abort();
+    const error = await pending.catch((err: unknown) => err);
+    expect(isSetupTransferCancelled(error)).toBe(true);
+    expect(isSetupTransferCancelledConfirmed(error)).toBe(true);
+    expect(activeSignal?.aborted).toBe(true);
+    expect(collectSecrets).not.toHaveBeenCalled();
+
+    const retry = await requestSetupTransfer(client(harness.handle), {
+      deviceId: 'dev-old',
+      secrets: { providers: ['or'], mcpServers: [], builtinKeys: [], plugins: [] },
+      ssh: null,
+      onCode: () => {},
+    });
+    expect(retry.secrets).toEqual(BUNDLE);
+  });
+
+  it('still cancels locally without hanging when an older source rejects the cancel action', async () => {
+    const cancelController = new AbortController();
+    const sent: SetupTransferRequest[] = [];
+    const invoke = vi.fn((_deviceId: string, request: SetupTransferRequest) => {
+      sent.push(request);
+      if (request.action === 'caps') return Promise.resolve({ setupTransfer: 2 });
+      if (request.action === 'cancel') return Promise.reject(new Error('SETUP_TRANSFER_INVALID'));
+      return new Promise(() => {});
+    });
+    const pending = requestSetupTransfer({ invoke, randomId: () => 'request-old-1' }, {
+      deviceId: 'dev-old',
+      secrets: { providers: ['or'], mcpServers: [], builtinKeys: [], plugins: [] },
+      ssh: null,
+      onCode: () => {},
+      signal: cancelController.signal,
+    });
+    await vi.waitFor(() => expect(sent.some((req) => req.action === 'transfer')).toBe(true));
+    cancelController.abort();
+    const error = await pending.catch((err: unknown) => err);
+    expect(isSetupTransferCancelled(error)).toBe(true);
+    expect(isSetupTransferCancelledConfirmed(error)).toBe(false);
+    expect(sent.some((req) => req.action === 'cancel' && req.requestId === 'request-old-1')).toBe(true);
   });
 });

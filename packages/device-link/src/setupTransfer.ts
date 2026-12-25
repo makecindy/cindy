@@ -53,6 +53,10 @@ export type SetupTransferRequest =
   | {
       action: 'skill-done';
       requestId: string;
+    }
+  | {
+      action: 'cancel';
+      requestId: string;
     };
 
 export interface SetupTransferCaps {
@@ -166,6 +170,12 @@ export function parseSetupTransferRequest(value: unknown): SetupTransferRequest 
       throw new Error('SETUP_TRANSFER_INVALID');
     }
     return { action: 'skill-done', requestId: value.requestId };
+  }
+  if (value.action === 'cancel') {
+    if (typeof value.requestId !== 'string' || !REQUEST_ID_RE.test(value.requestId)) {
+      throw new Error('SETUP_TRANSFER_INVALID');
+    }
+    return { action: 'cancel', requestId: value.requestId };
   }
   if (value.action !== 'transfer') throw new Error('SETUP_TRANSFER_INVALID');
   if (typeof value.requestId !== 'string' || !REQUEST_ID_RE.test(value.requestId)) {
