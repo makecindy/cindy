@@ -1625,6 +1625,60 @@ describe('plugin engine account pool', () => {
     }
   });
 
+  it('attributes a resume usage limit to the model the plugin reports instead of the newly requested model', async () => {
+    const oldModel = 'claude-opus-5-5';
+    const newModel = 'gemini-4-neon';
+    const resetsAt = Date.now() + 3_600_000;
+    await updatePluginEnginePool(ENGINE, pool => ({ ...pool, strategy: 'order' }));
+    await writePluginEngineBindings(ENGINE, ['task:model-attribution', 'native:old-native'], A, PROVIDER);
+    const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger };
+    const agent = withPluginEngineAccounts(new AcpAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: {}, binaryPath: '', logger,
+      clientInfo: { name: 'cindy', version: 'test' },
+      endpoints: { connect: async () => {
+        const lineListeners = new Set<(line: string) => void>();
+        const emit = (message: object) => {
+          const line = JSON.stringify(message);
+          for (const listener of [...lineListeners]) listener(line);
+        };
+        return {
+          onLine(listener) { lineListeners.add(listener); return () => lineListeners.delete(listener); },
+          onClose: () => () => {},
+          close: async () => {},
+          write(line: string) {
+            const message = JSON.parse(line) as { id?: number; method?: string };
+            if (typeof message.id !== 'number') return;
+            if (message.method === 'initialize') {
+              queueMicrotask(() => emit({ jsonrpc: '2.0', id: message.id, result: {
+                protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } }, authMethods: [],
+              } }));
+            } else if (message.method === 'session/resume') {
+              queueMicrotask(() => emit({ jsonrpc: '2.0', id: message.id, error: {
+                code: -32603, message: 'quota', data: { _meta: { cindy: { kind: 'usage-limit', resetsAt, model: oldModel } } },
+              } }));
+            }
+          },
+        };
+      } },
+    }));
+    const failure = await agent.startSession({
+      providerId: PROVIDER, sessionId: 'model-attribution', resumeSessionId: 'old-native',
+      model: newModel, workingDir: '/w',
+    } as StartSessionOptions).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(AgentStartupStoppedError);
+    expect((failure as AgentStartupStoppedError).cause).toBeInstanceOf(AcpAccountError);
+    expect(h.cooling[ENGINE]?.[A]).toEqual({ 'claude:opus': resetsAt });
+    expect(readPluginEngineAccountBlocked(ENGINE, A, newModel)).toBe(false);
+    expect(readPluginEngineAccountBlocked(ENGINE, A, oldModel)).toBe(true);
+    const nextNewModel = await acquirePluginEngineAccount(PROVIDER, newModel, ['task:next-new-model']);
+    expect(nextNewModel?.accountId).toBe(A);
+    nextNewModel?.release();
+    const nextOldModel = await acquirePluginEngineAccount(PROVIDER, oldModel, ['task:next-old-model']);
+    expect(nextOldModel?.accountId).toBe(B);
+    nextOldModel?.release();
+  });
+
   it('moves a new task to the next account when its account refuses to start, and cools that account', async () => {
     await updatePluginEnginePool(ENGINE, pool => ({ ...pool, strategy: 'order' }));
     const starts: Array<string | undefined> = [];

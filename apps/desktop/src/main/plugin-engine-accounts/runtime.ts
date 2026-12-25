@@ -1509,7 +1509,10 @@ export async function acquirePluginEngineAccount(
       const now = Date.now();
       const usageLimit = decision.cause === 'usage-limit';
       const resetAt = usageLimit ? readTurnUsageResetAt(signals, now) : null;
-      const scope = usageLimit ? coolingScope(failedModel) : '';
+      const reportedModel = (signals as { model?: unknown }).model;
+      const scope = usageLimit
+        ? coolingScope(typeof reportedModel === 'string' && reportedModel.length > 0 ? reportedModel : failedModel)
+        : '';
       const until = !usageLimit
         ? now + PROVIDER_GROUP_FAILURE_COOLDOWN_MS
         : resetAt !== null && resetAt > now ? resetAt : now + PROVIDER_GROUP_DEFAULT_COOLDOWN_MS;
