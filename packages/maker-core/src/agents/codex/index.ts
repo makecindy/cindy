@@ -19,7 +19,7 @@ import {
 import { LIBRARY_READ_ROOT, withLibraryNativeReadContext } from '../shared/library-native-read.js';
 import os from 'node:os';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { structuredPatch } from 'diff';
 import { syncCodexArchiveState } from './archive-state.js';
@@ -1071,7 +1071,9 @@ function stableCodexToolSignatureValue(value: unknown): string | null {
       return val;
     });
     if (typeof text !== 'string') return null;
-    return text.length > 4096 ? `${text.slice(0, 4096)}:${text.length}` : text;
+    return text.length > 4096
+      ? `sha256:${createHash('sha256').update(text).digest('hex')}`
+      : text;
   } catch {
     return null;
   }
@@ -1114,16 +1116,27 @@ function codexCompletedToolSignature(item: unknown): string | null {
         ? rec.receiverThreadIds.filter((id): id is string => typeof id === 'string').join(',')
         : '';
       const model = typeof rec.model === 'string' ? rec.model : '';
-      return `collabAgentToolCall:${tool}:${receivers}:${model}`;
+      const prompt = typeof rec.prompt === 'string' ? rec.prompt : '';
+      const payload = stableCodexToolSignatureValue({ tool, receivers, model, prompt });
+      return payload ? `collabAgentToolCall:${payload}` : null;
     }
     case 'webSearch': {
-      if (rec.action === undefined || rec.action === null) return null;
-      const action = stableCodexToolSignatureValue(rec.action);
-      return action ? `webSearch:${action}` : null;
+      const query = requiredString(rec.query) ?? '';
+      if (!query && (rec.action === undefined || rec.action === null)) return null;
+      const payload = stableCodexToolSignatureValue({ query, action: rec.action ?? null });
+      return payload ? `webSearch:${payload}` : null;
     }
     case 'imageGeneration': {
-      const target = requiredString(rec.savedPath) ?? requiredString(rec.revisedPrompt);
-      return target ? `imageGeneration:${target}` : null;
+      const savedPath = requiredString(rec.savedPath);
+      const revisedPrompt = requiredString(rec.revisedPrompt);
+      const result = requiredString(rec.result);
+      if (!savedPath && !revisedPrompt && !result) return null;
+      const payload = stableCodexToolSignatureValue({
+        savedPath: savedPath ?? '',
+        revisedPrompt: revisedPrompt ?? '',
+        result: result ?? '',
+      });
+      return payload ? `imageGeneration:${payload}` : null;
     }
     case 'imageView': {
       const path = requiredString(rec.path);
@@ -1131,7 +1144,7 @@ function codexCompletedToolSignature(item: unknown): string | null {
     }
     case 'fileChange': {
       if (!Array.isArray(rec.changes)) return null;
-      const parts: string[] = [];
+      const changes: Array<{ path: string; kind: string; diff?: string }> = [];
       for (const change of rec.changes) {
         if (!change || typeof change !== 'object') continue;
         const entry = change as Record<string, unknown>;
@@ -1140,9 +1153,15 @@ function codexCompletedToolSignature(item: unknown): string | null {
         const kind = entry.kind && typeof entry.kind === 'object'
           ? (entry.kind as Record<string, unknown>).type
           : null;
-        parts.push(`${path}:${typeof kind === 'string' ? kind : 'update'}`);
+        changes.push({
+          path,
+          kind: typeof kind === 'string' ? kind : 'update',
+          ...(typeof entry.diff === 'string' ? { diff: entry.diff } : {}),
+        });
       }
-      return parts.length ? `fileChange:${parts.join(',')}` : null;
+      if (changes.length === 0) return null;
+      const payload = stableCodexToolSignatureValue(changes);
+      return payload ? `fileChange:${payload}` : null;
     }
     default:
       return null;
