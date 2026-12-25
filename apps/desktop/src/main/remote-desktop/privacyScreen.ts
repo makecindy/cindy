@@ -278,23 +278,34 @@ export class PrivacyScreen {
         });
       const windowsShell = process.platform === 'win32' ? await loadWindowsTaskbarNative() : null;
       if (!current() || generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
-      let ids = this.windows.map((window) => Number(window.getMediaSourceId().split(':')[1]));
-      if (!ids.length || ids.some((id) => !Number.isSafeInteger(id) || id <= 0))
-        throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
-      const { monitor } = await this.watch(generation, ids);
-      try {
-        if (!current() || generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
+      let monitor: PrivacyInputMonitor | undefined;
+      let ids: number[] = [];
+      for (let pass = 0; ; pass++) {
         await this.reconcileMacMasks(generation, html, windowGeneration, taskbar, created);
         if (!current() || generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
+        if (this.windows.some((window) => window.isDestroyed()))
+          throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
         ids = this.windows.map((window) => Number(window.getMediaSourceId().split(':')[1]));
         if (!ids.length || ids.some((id) => !Number.isSafeInteger(id) || id <= 0))
           throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
-        if (this.windows.some((window) => window.isDestroyed()))
+        const watched = await this.watch(generation, ids);
+        if (!current() || !watched.current() || generation !== this.generation) {
+          watched.monitor.stop();
+          throw new Error('DESKTOP_LEASE_EXPIRED');
+        }
+        if (this.windows.some((window) => window.isDestroyed())) {
+          watched.monitor.stop();
           throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
-      } catch (error) {
-        monitor.stop();
-        throw error;
+        }
+        if (this.macCoverageCurrent()) {
+          monitor = watched.monitor;
+          break;
+        }
+        this.inputGeneration++;
+        void Promise.resolve(watched.monitor.stop()).catch(() => {});
+        if (pass >= MAX_MASK_LAYOUT_PASSES) throw new Error('DESKTOP_DISPLAY_BUSY');
       }
+      if (!monitor) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
       this.monitor = monitor;
       this.excluded(ids);
       setLocalPrivacyScreenActive(this, true);
@@ -364,6 +375,18 @@ export class PrivacyScreen {
         if (generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
       }
     }
+  }
+  private macCoverageCurrent(): boolean {
+    if (!this.macSession) return true;
+    const displays = screen.getAllDisplays();
+    if (!displays.length) return false;
+    for (const display of displays)
+      if (!this.windows.some((window) =>
+        !window.isDestroyed() && this.maskDisplays.get(window) === display.id)) return false;
+    return this.windows.every((window) => {
+      const id = this.maskDisplays.get(window);
+      return !window.isDestroyed() && displays.some((display) => display.id === id);
+    });
   }
   private sessionPartition(): Electron.Session {
     const partition = session.fromPartition('cindy-desktop-privacy', { cache: false });
