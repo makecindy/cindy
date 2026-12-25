@@ -527,6 +527,7 @@ import { createHostModelGroups } from './agent/model-groups.ts';
 import { installTaskTitleWriter } from '../../desktop/src/main/maker-ipc/createdTaskTitles.js';
 import { initializeHostTelegramRuntime, type createHostTelegramRuntime } from './telegram-runtime.js';
 import type { ImControlScope } from './im-control.js';
+import { HOOK_CONTROL_EVENT } from '../../desktop/src/shared/hookControlIpc.js';
 import { HOST_IM_STATUS_INVALIDATED } from '../../desktop/src/shared/imClientControl.js';
 import { runTelegramCommand } from './telegram-cli.mjs';
 import { runFeishuCommand } from './feishu-cli.mjs';
@@ -2599,6 +2600,10 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       ...(telegramStorage && officialIdentity && { official: {
         admission: officialLease ?? undefined,
         isCurrent: officialCurrent,
+        onStatusChanged: view => eventHub.publish({
+          type: 'plugin_push', channel: HOOK_CONTROL_EVENT.STATUS_CHANGED,
+          ownerStamp: getActiveDataOwnerPushStamp(), payload: view,
+        }),
         accountFingerprint: dataOwnerStorageKey(ownerId),
         getTelegramUrl: () => readOfficialEndpoints().telegramHookWsUrl ?? '',
         getFeishuUrl: () => readOfficialEndpoints().feishuHookWsUrl ?? '',
