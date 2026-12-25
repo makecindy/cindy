@@ -49,6 +49,7 @@ import type { ExecutorCaptureHooks, ExecutorTaskMedia } from '../executor/execut
 import type { PdfTextExtractor } from '../executor/files';
 import type { GuardedFetch } from '../executor/webFetch';
 import { RemoteConnectionPool } from './connectionPool';
+import { ControllerPersonalFileCache } from './personalFileCache.js';
 import { createDirectStatusBatcher } from './directStatusBatch.js';
 import { clearAgentNetStandbyPlacement, readAgentNetStandbyPlacement, rememberAgentNetStandbyPlacement, type AgentNetStandbyPlacement } from './agentNetStandbyPlacement.js';
 import { isRetryableLinkError, isSharedTaskAuthorizationDenied, remoteAgentErrorFrom, type RemoteAgentInvoke } from './poller';
@@ -220,6 +221,24 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     }
   };
   const pools = new Map<string, RemoteConnectionPool>();
+  const personalFileCaches = new Map<string, ControllerPersonalFileCache>();
+  const personalFileCacheFor = (scope: string, deviceId: string, identity: string | undefined): ControllerPersonalFileCache => {
+    const cacheKey = JSON.stringify([scope, deviceId, identity ?? '']);
+    const existing = personalFileCaches.get(cacheKey);
+    if (existing) {
+      personalFileCaches.delete(cacheKey);
+      personalFileCaches.set(cacheKey, existing);
+      return existing;
+    }
+    const created = new ControllerPersonalFileCache();
+    personalFileCaches.set(cacheKey, created);
+    while (personalFileCaches.size > 64) {
+      const oldest = personalFileCaches.keys().next().value;
+      if (oldest === undefined) break;
+      personalFileCaches.delete(oldest);
+    }
+    return created;
+  };
   const directTasks = new Map<string, { target: string; agentKind: AgentKind; model: string; reused?: boolean;
     availability?: boolean; standby?: boolean; directStatusBatch?: boolean; linkedShareExecutor?: boolean; linkedShareExecutorRequested?: boolean; until: number; authorizedUntil: number; leaseDeadline: number; wallDeadline: number; renewAt: number; accessEpoch: number; generation?: string }>();
   type StandbySource = Omit<AgentNetStandbyPlacement, 'admissionId'> & { scope: string; accessEpoch: number; closeEpoch: number;
@@ -924,6 +943,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       invoke: poller.invoke,
       poller,
       pool: poolFor(target),
+      personalFileCache: personalFileCacheFor(ownerScope, target, shareIdentity),
       rgPath: deps.rgPath(),
       codexPath: () => deps.codexPath?.(),
       ...(pluginGroupAssigned && target === input.deviceId && !handoffPlacement ? { groupAssigned: true } : {}),

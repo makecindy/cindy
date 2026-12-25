@@ -497,3 +497,10 @@ iOS 消息内和全屏播放的开头按近 1.5 秒与全程中较快的速度�
 
 - `RemoteDesktopCapabilities` 追加可选 append-only 字段 `extendedKeys?: boolean` 与 `switchInputSource?: boolean`；`DESKTOP_KEY_CODES` 追加 `DESKTOP_EXTENDED_KEY_CODES`（`CapsLock`、`ShiftRight`、`ControlRight`、`AltRight`、`MetaRight`）；`RemoteDesktopRequest` 与 `REMOTE_DESKTOP_CHANNEL_OPS` 追加 `{ op: "switchInputSource", lease }`（归入既有 `device-link:remote-desktop:v1` 通道与数据通道，不进入原始 `DesktopInput` 事件联合类型，不新增 relay 帧）。`handoffWindowCapabilities` 透传两项能力，`liveScreenCapabilities` 不声明这两项。
 - 新控制端连接旧被控端（未声明 `extendedKeys: true`）时：桌面物理键直通仅发送原有基础键位，仍将 `*Right` 折叠为 `*Left` 且不发送 `CapsLock`；未声明 `switchInputSource: true` 时，「切换远端输入法」动作按被控端平台回退发送标准快捷键（Windows 为 `MetaLeft+Space`，macOS/Linux 为 `ControlLeft+Space`），不发新 op。旧控制端安全忽略新增能力字段，行为不变。
+
+## 远程 Agent 个人与托管 Skill 文件增量缓存
+
+- 执行端在既有 `maker:remote-agent:v1` 的 `op: 'caps'` 响应中追加可选 `personalFileCache: { version: 1, maxBytes, bucketId?, evictionSeq? }`，无缓存桶时不分配内存、仅声明 `version` 与 `maxBytes`，不暴露文件名、路径或摘要。
+- 控制端仅在检测到 `caps.personalFileCache?.version === 1` 时在 `open` 的 `personal` 载荷内追加可选 `fileCache: { version: 1, bucketId?, files?, managedFiles? }`：冷启动发送完整内联文件与 `{ version: 1 }`，热启动在本地 `bucketId` 与 `evictionSeq` 与 `caps` 一致时以 `{ kind: 'ref', path, sha256, bytes }` 引用未变化文件、仅内联变化或新增文件。执行端在接收 `open` 后通过响应附加可选 `personalFileCache: { version: 1, bucketId?, evictionSeq, complete }` 回执确认已缓存。
+- 缓存按已认证控制端与当前账号隔离、按内容摘要与路径双重绑定并受单控制端（20 MiB）/ 全局（64 MiB）/ 空闲 30 分钟淘汰上限约束，不落盘，账号切换、设备撤权、清理或宿主释放时立即清空。执行端先完成授权检查再做只读还原，在产生任何会话副作用前对缺失引用返回 `REMOTE_AGENT_PERSONAL_CACHE_MISS`，控制端清理本地状态后最多全量回退重试一次；访客清洗仍在还原后的完整原始字节上执行，供应商组中继转发（带 `relay`）禁用该缓存。
+- 滚动兼容：新控制端连旧执行端缺少 `caps.personalFileCache` 时沿用原有全量载荷；旧控制端连新执行端省略 `personal.fileCache` 时沿用原流程且不占用执行端缓存内存。无新增通道、服务端接口或中转帧改动。

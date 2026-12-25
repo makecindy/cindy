@@ -6,6 +6,7 @@ import {
   type PiExtraSpawnConfig,
 } from '@cindy/maker-core';
 import { RemoteConnectionPool } from '../../../desktop/src/main/remote-agent/controller/connectionPool.js';
+import { ControllerPersonalFileCache } from '../../../desktop/src/main/remote-agent/controller/personalFileCache.js';
 import { remoteAgentEventMapper } from '../../../desktop/src/main/remote-agent/controller/eventMap.js';
 import { isGitRepo, mcpTargets, prepareRemoteMemorySnapshot } from '../../../desktop/src/main/remote-agent/controller/localEnvironment.js';
 import {
@@ -55,7 +56,8 @@ export function createHostScheduleAgentStarter(deps: {
     });
     const poller = new RemoteAgentPoller(invoke, log);
     const pool = new RemoteConnectionPool({ log, readCaps: () => RemoteAgentRunClient.caps(invoke) });
-    return { link, assertAccess, poller, pool };
+    const personalFileCache = new ControllerPersonalFileCache();
+    return { link, assertAccess, poller, pool, personalFileCache };
   }
 
   return async ({ deviceId, agentKind, options }) => {
@@ -73,7 +75,7 @@ export function createHostScheduleAgentStarter(deps: {
       peer = connect(deviceId, link);
       peers.set(deviceId, peer);
     }
-    const { assertAccess, poller, pool } = peer;
+    const { assertAccess, poller, pool, personalFileCache } = peer;
     const opts = { ...options, makerMemoryEnabled: options.makerMemoryEnabled ?? deps.makerMemory?.isEnabled() ?? false };
     await prepareRemoteMemorySnapshot(opts, () => deps.makerMemory, assertAccess, log);
     assertAccess();
@@ -89,6 +91,7 @@ export function createHostScheduleAgentStarter(deps: {
       invoke: poller.invoke,
       poller,
       pool,
+      personalFileCache,
       rgPath: deps.rgPath(),
       codexPath: () => deps.codexPath,
       nativeHistoryBackup: true,

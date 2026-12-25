@@ -77,6 +77,7 @@ export const REMOTE_AGENT_ERROR_CODES = [
   'REMOTE_AGENT_RESHARE_NOT_ALLOWED',
   'REMOTE_AGENT_FORK_FAILED',
   'REMOTE_AGENT_WORKER_UNCLOSED',
+  'REMOTE_AGENT_PERSONAL_CACHE_MISS',
 ] as const;
 export type RemoteAgentErrorCode = (typeof REMOTE_AGENT_ERROR_CODES)[number];
 
@@ -288,6 +289,14 @@ export interface RemoteAgentCaps {
   reshareBatch?: boolean;
   idleReclaimMinutes?: number;
   managedSkills?: { digests: Record<string, string> };
+  personalFileCache?: RemoteAgentPersonalFileCacheCaps;
+}
+
+export interface RemoteAgentPersonalFileCacheCaps {
+  version: 1;
+  bucketId?: string;
+  evictionSeq?: number;
+  maxBytes: number;
 }
 
 export const REMOTE_AGENT_MAX_MANAGED_SKILLS = 512;
@@ -304,6 +313,37 @@ function parseManagedSkillCaps(value: unknown): { managedSkills?: { digests: Rec
     }
   }
   return { managedSkills: { digests: out } };
+}
+
+function parsePersonalFileCacheCaps(value: unknown): { personalFileCache?: RemoteAgentPersonalFileCacheCaps } {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const recordValue = value as Record<string, unknown>;
+  if (recordValue.version !== 1) return {};
+  const maxBytes = recordValue.maxBytes;
+  if (!Number.isSafeInteger(maxBytes) || (maxBytes as number) < 1 || (maxBytes as number) > REMOTE_AGENT_MAX_PAYLOAD_BYTES) {
+    return {};
+  }
+  const hasBucket = recordValue.bucketId !== undefined;
+  const hasSeq = recordValue.evictionSeq !== undefined;
+  if (hasBucket || hasSeq) {
+    if (
+      typeof recordValue.bucketId !== 'string'
+      || !ID.test(recordValue.bucketId)
+      || !Number.isSafeInteger(recordValue.evictionSeq)
+      || (recordValue.evictionSeq as number) < 0
+    ) {
+      return {};
+    }
+    return {
+      personalFileCache: {
+        version: 1,
+        bucketId: recordValue.bucketId,
+        evictionSeq: recordValue.evictionSeq as number,
+        maxBytes: maxBytes as number,
+      },
+    };
+  }
+  return { personalFileCache: { version: 1, maxBytes: maxBytes as number } };
 }
 
 export interface RemoteAgentReadResult {
@@ -932,6 +972,7 @@ export function parseRemoteAgentCaps(value: unknown): RemoteAgentCaps {
     ...(v.subscriptionFastPolicy === true ? { subscriptionFastPolicy: true as const } : {}),
     ...(v.subscriptionFastPolicyCache === true ? { subscriptionFastPolicyCache: true as const } : {}),
     ...parseManagedSkillCaps(v.managedSkills),
+    ...parsePersonalFileCacheCaps(v.personalFileCache),
   };
   if (caps.version < 1 || caps.maxRuns < 1 || caps.uploadChunkBytes < 1) invalid();
   return caps;

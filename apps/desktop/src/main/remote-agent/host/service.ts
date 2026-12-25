@@ -876,6 +876,7 @@ export function installRemoteAgentHost(options: {
   });
   stopDirectSettingsWatch = onDeviceLinkSettingChanged((changed) => {
     if (changed !== 'remoteControlEnabled' && changed !== 'revokedControllers') return;
+    host?.evictPersonalFileCache((controller) => !isControllerAuthorized(controller));
     const settings = readDeviceLinkSettings();
     for (const [key, route] of directRoutes) {
       if (!settings.remoteControlEnabled || settings.revokedControllers.includes(route.executorDeviceId)) {
@@ -2040,6 +2041,7 @@ export function installRemoteAgentHost(options: {
     abortAll: (reason) => {
       void current.abortAll(reason);
     },
+    evictPersonalFileCache: (match) => current.evictPersonalFileCache(match),
     abortControllers: (match) => current.abortControllers(match),
     revalidateModelAccess: () => current.revalidateModelAccess(),
     abortReshare: (match, reshareKey) => current.abortReshare(match, reshareKey),

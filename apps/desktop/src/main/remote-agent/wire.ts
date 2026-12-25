@@ -32,6 +32,7 @@ import {
 import { sanitizeModelGroupReservePercent } from '../../shared/modelGroups.js';
 import { normalizeContextWindowBudget } from '../../shared/sessionContextWindowBudget';
 
+export const REMOTE_AGENT_INLINE_PAYLOAD_BYTES = 64 * 1024;
 export const REMOTE_AGENT_MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 const MAX_PROJECT_FILES = 512;
 export const REMOTE_AGENT_MAX_PERSONAL_FILES = MAX_PROJECT_FILES;
@@ -139,6 +140,24 @@ export interface RemoteAgentWireImportFile {
   data: string;
 }
 
+export type RemoteAgentWirePersonalFileEntry =
+  | { kind: 'inline'; index: number }
+  | { kind: 'ref'; path: string; sha256: string; bytes: number };
+
+export interface RemoteAgentWirePersonalFileCache {
+  version: 1;
+  bucketId?: string;
+  files?: RemoteAgentWirePersonalFileEntry[];
+  managedFiles?: RemoteAgentWirePersonalFileEntry[];
+}
+
+export interface RemoteAgentPersonalFileCacheReceipt {
+  version: 1;
+  bucketId?: string;
+  evictionSeq: number;
+  complete: boolean;
+}
+
 export interface RemoteAgentWirePersonal {
   memory?: string;
   files: RemoteAgentWireFile[];
@@ -146,6 +165,7 @@ export interface RemoteAgentWirePersonal {
   instructions?: string;
   managedSkills?: RemoteAgentWireManagedSkill[];
   managedFiles?: RemoteAgentWireFile[];
+  fileCache?: RemoteAgentWirePersonalFileCache;
 }
 
 export interface RemoteAgentWireManagedSkill {
@@ -473,12 +493,97 @@ function decodeImportFiles(value: unknown): { importFiles?: RemoteAgentWireImpor
   return importFiles.length ? { importFiles } : {};
 }
 
+const CACHE_BUCKET_ID = /^[0-9a-f-]{36}$/;
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+
+export function parseOpenPersonalFileCacheReceipt(reply: unknown): RemoteAgentPersonalFileCacheReceipt | undefined {
+  if (!isRecord(reply) || !isRecord(reply.personalFileCache)) return undefined;
+  const raw = reply.personalFileCache;
+  if (raw.version !== 1 || typeof raw.complete !== 'boolean') return undefined;
+  if (!Number.isSafeInteger(raw.evictionSeq) || (raw.evictionSeq as number) < 0) return undefined;
+  let bucketId: string | undefined;
+  if (raw.bucketId !== undefined) {
+    if (typeof raw.bucketId !== 'string' || !CACHE_BUCKET_ID.test(raw.bucketId)) return undefined;
+    bucketId = raw.bucketId;
+  }
+  if (raw.complete && !bucketId) return undefined;
+  return {
+    version: 1,
+    ...(bucketId ? { bucketId } : {}),
+    evictionSeq: raw.evictionSeq as number,
+    complete: raw.complete,
+  };
+}
+
+function decodePersonalFileCacheManifest(
+  rawManifest: unknown,
+  rawInlineCount: number,
+  inlineFiles: readonly RemoteAgentWireFile[],
+  maxFiles: number,
+  maxTotalBytes: number,
+  bucketId: string | undefined,
+  allowPath: (filePath: string) => boolean,
+): RemoteAgentWirePersonalFileEntry[] {
+  if (rawInlineCount !== inlineFiles.length) throw new Error('REMOTE_AGENT_INVALID');
+  if (!Array.isArray(rawManifest) || rawManifest.length > maxFiles) throw new Error('REMOTE_AGENT_INVALID');
+  const usedInline = new Set<number>();
+  const seenPaths = new Set<string>();
+  const manifest: RemoteAgentWirePersonalFileEntry[] = [];
+  let totalBytes = 0;
+  for (const item of rawManifest) {
+    if (!isRecord(item) || typeof item.kind !== 'string') throw new Error('REMOTE_AGENT_INVALID');
+    if (item.kind === 'inline') {
+      if (
+        typeof item.index !== 'number'
+        || !Number.isSafeInteger(item.index)
+        || item.index < 0
+        || item.index >= inlineFiles.length
+        || usedInline.has(item.index)
+      ) {
+        throw new Error('REMOTE_AGENT_INVALID');
+      }
+      const inlineFile = inlineFiles[item.index]!;
+      if (seenPaths.has(inlineFile.path)) throw new Error('REMOTE_AGENT_INVALID');
+      const rawBytes = Buffer.byteLength(inlineFile.data, 'base64');
+      if (rawBytes > REMOTE_AGENT_SYNC_FILE_BYTES) throw new Error('REMOTE_AGENT_INVALID');
+      usedInline.add(item.index);
+      seenPaths.add(inlineFile.path);
+      totalBytes += rawBytes;
+      manifest.push({ kind: 'inline', index: item.index });
+    } else if (item.kind === 'ref') {
+      if (
+        !bucketId
+        || typeof item.path !== 'string'
+        || !isSafeProjectFilePath(item.path)
+        || !allowPath(item.path)
+        || seenPaths.has(item.path)
+        || typeof item.sha256 !== 'string'
+        || !SHA256_HEX.test(item.sha256)
+        || typeof item.bytes !== 'number'
+        || !Number.isSafeInteger(item.bytes)
+        || item.bytes < 0
+        || item.bytes > REMOTE_AGENT_SYNC_FILE_BYTES
+      ) {
+        throw new Error('REMOTE_AGENT_INVALID');
+      }
+      seenPaths.add(item.path);
+      totalBytes += item.bytes;
+      manifest.push({ kind: 'ref', path: item.path, sha256: item.sha256, bytes: item.bytes });
+    } else {
+      throw new Error('REMOTE_AGENT_INVALID');
+    }
+    if (totalBytes > maxTotalBytes) throw new Error('REMOTE_AGENT_INVALID');
+  }
+  if (usedInline.size !== inlineFiles.length) throw new Error('REMOTE_AGENT_INVALID');
+  return manifest;
+}
+
 function decodePersonal(value: unknown): RemoteAgentWirePersonal {
   if (!isRecord(value)) return { files: [] };
-  const files = Array.isArray(value.files) ? value.files : [];
-  if (files.length > MAX_PROJECT_FILES) throw new Error('REMOTE_AGENT_INVALID');
+  const rawFiles = Array.isArray(value.files) ? value.files : [];
+  if (rawFiles.length > MAX_PROJECT_FILES) throw new Error('REMOTE_AGENT_INVALID');
   const personal: RemoteAgentWirePersonal = {
-    files: files.flatMap((item): RemoteAgentWireFile[] => {
+    files: rawFiles.flatMap((item): RemoteAgentWireFile[] => {
       if (!isRecord(item) || typeof item.path !== 'string' || typeof item.data !== 'string') return [];
       const filePath = item.path;
       return isSafeProjectFilePath(filePath) && PERSONAL_PREFIXES.some((prefix) => filePath.startsWith(prefix))
@@ -495,6 +600,8 @@ function decodePersonal(value: unknown): RemoteAgentWirePersonal {
     const permissions = { allow: rules('allow'), deny: rules('deny'), ask: rules('ask') };
     if (permissions.allow.length || permissions.deny.length || permissions.ask.length) personal.permissions = permissions;
   }
+  let rawManagedFilesCount = 0;
+  let managedDirs: string[] = [];
   if (Array.isArray(value.managedSkills)) {
     if (value.managedSkills.length > MAX_MANAGED_SKILLS) throw new Error('REMOTE_AGENT_INVALID');
     const seen = new Set<string>();
@@ -504,20 +611,62 @@ function decodePersonal(value: unknown): RemoteAgentWirePersonal {
       const valid = parts && isSafeProjectFilePath(item.dir) && item.dir.split('/').length === 3
         && (item.dir.startsWith('.claude/skills/') || item.dir.startsWith('.agents/skills/'));
       if (!valid || seen.has(item.command) || seen.has(item.dir)) return [];
-      const digest = typeof item.digest === 'string' && /^[0-9a-f]{64}$/.test(item.digest) ? item.digest : undefined;
+      const digest = typeof item.digest === 'string' && SHA256_HEX.test(item.digest) ? item.digest : undefined;
       if (item.reuse === true && !digest) return [];
       seen.add(item.command).add(item.dir);
       return [{ command: item.command, dir: item.dir, ...(digest ? { digest } : {}), ...(item.reuse === true ? { reuse: true as const } : {}) }];
     });
     const managedFiles = Array.isArray(value.managedFiles) ? value.managedFiles : [];
+    rawManagedFilesCount = managedFiles.length;
     if (managedFiles.length > MAX_MANAGED_SKILL_FILES) throw new Error('REMOTE_AGENT_INVALID');
-    const dirs = personal.managedSkills.filter((skill) => !skill.reuse).map((skill) => `${skill.dir}/`);
+    managedDirs = personal.managedSkills.filter((skill) => !skill.reuse).map((skill) => `${skill.dir}/`);
     const files = managedFiles.flatMap((item): RemoteAgentWireFile[] => {
       if (!isRecord(item) || typeof item.path !== 'string' || typeof item.data !== 'string') return [];
       const filePath = item.path;
-      return isSafeProjectFilePath(filePath) && dirs.some((dir) => filePath.startsWith(dir)) ? [{ path: filePath, data: item.data }] : [];
+      return isSafeProjectFilePath(filePath) && managedDirs.some((dir) => filePath.startsWith(dir)) ? [{ path: filePath, data: item.data }] : [];
     });
     if (files.length) personal.managedFiles = files;
+  }
+  if (value.fileCache !== undefined) {
+    if (!isRecord(value.fileCache) || value.fileCache.version !== 1) throw new Error('REMOTE_AGENT_INVALID');
+    let bucketId: string | undefined;
+    if (value.fileCache.bucketId !== undefined) {
+      if (typeof value.fileCache.bucketId !== 'string' || !CACHE_BUCKET_ID.test(value.fileCache.bucketId)) {
+        throw new Error('REMOTE_AGENT_INVALID');
+      }
+      bucketId = value.fileCache.bucketId;
+    }
+    const decodedCache: RemoteAgentWirePersonalFileCache = {
+      version: 1,
+      ...(bucketId ? { bucketId } : {}),
+    };
+    if (value.fileCache.files !== undefined) {
+      if (value.files !== undefined && !Array.isArray(value.files)) throw new Error('REMOTE_AGENT_INVALID');
+      decodedCache.files = decodePersonalFileCacheManifest(
+        value.fileCache.files,
+        rawFiles.length,
+        personal.files,
+        MAX_PROJECT_FILES,
+        REMOTE_AGENT_SYNC_TOTAL_BYTES,
+        bucketId,
+        (filePath) => PERSONAL_PREFIXES.some((prefix) => filePath.startsWith(prefix)),
+      );
+    }
+    if (value.fileCache.managedFiles !== undefined) {
+      if (!personal.managedSkills || (value.managedFiles !== undefined && !Array.isArray(value.managedFiles))) {
+        throw new Error('REMOTE_AGENT_INVALID');
+      }
+      decodedCache.managedFiles = decodePersonalFileCacheManifest(
+        value.fileCache.managedFiles,
+        rawManagedFilesCount,
+        personal.managedFiles ?? [],
+        MAX_MANAGED_SKILL_FILES,
+        MAX_MANAGED_SKILL_BYTES,
+        bucketId,
+        (filePath) => managedDirs.some((dir) => filePath.startsWith(dir)),
+      );
+    }
+    personal.fileCache = decodedCache;
   }
   return personal;
 }

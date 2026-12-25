@@ -21,6 +21,7 @@ import {
   REMOTE_AGENT_GROUP_SWITCH_STATE_KEY,
   REMOTE_AGENT_PLUGIN_ENGINE_KIND,
   REMOTE_AGENT_RELAY_KEY_PATTERN,
+  remoteAgentErrorCode,
   type RemoteAgentCaps,
   type RemoteAgentEngineKind,
   type RemoteAgentKind,
@@ -70,7 +71,7 @@ import {
 } from '../execMcpHandshake';
 import { MCP_PREWARM_PATH, prewarmedHandshakes, prewarmStartupMcp } from '../mcpStartupPrewarm';
 import { CINDY_EXEC_MCP_SERVER, PROTOCOL_VERSIONS as EXEC_MCP_PROTOCOL_VERSIONS } from '../executor/ccMcp';
-import { remoteAgentStartupTiming } from '../startupTiming';
+import { remoteAgentStartupTiming, type StartupPersonalCacheStats } from '../startupTiming';
 import { RelaySwitchTrace, relaySwitchReason, type RelaySwitchLog } from '../relaySwitchLogging';
 import { PROVIDER_GROUP_SWITCH_OFFER_TTL_MS } from '../../provider-group/guestSwitch';
 import { isUnexpectedRelayClose, relayRunFailureOf } from '../host/groupRelay';
@@ -85,6 +86,7 @@ import type {
 import { assertRemoteRuntimeSelectionReceipt, encodeStartOptions, MAX_ANCESTOR_LEVELS } from '../wire';
 import { twinWorkspaceDir } from '../workspaceNames';
 import { isRemoteRunLimitError, type PooledRemoteConnection, type RemoteConnectionPool } from './connectionPool';
+import { ControllerPersonalFileCache } from './personalFileCache.js';
 import { RemoteExecBackgroundNotifier, type RemoteExecBackgroundContinuation } from './backgroundJobWakeup';
 import {
   createRemoteAgentHandle,
@@ -195,6 +197,7 @@ export interface StartRemoteAgentDeps {
   invoke: RemoteAgentInvoke;
   poller?: RemoteAgentPoller;
   pool?: RemoteConnectionPool;
+  personalFileCache?: ControllerPersonalFileCache;
   rgPath: string;
   prepareMcp(input: { kind: RemoteAgentKind; opts: StartSessionOptions; vendorOptions: Record<string, unknown> }): Promise<PreparedRemoteMcp>;
   fetchMcp?: typeof fetch;
@@ -875,6 +878,11 @@ async function prepareAndStartRemoteAgentSession(
   };
 
   const poller = deps.poller ?? new RemoteAgentPoller(deps.invoke, deps.log);
+  const personalFileCache = deps.personalFileCache ?? new ControllerPersonalFileCache();
+  const isPersonalFileCacheMissError = (error: unknown): boolean => {
+    const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+    return remoteAgentErrorCode(message) === 'REMOTE_AGENT_PERSONAL_CACHE_MISS';
+  };
 
   async function openRun(
     payload: RemoteAgentOpenPayload,
@@ -882,6 +890,10 @@ async function prepareAndStartRemoteAgentSession(
     onOpened: (started: RemoteStartedInfo, runId: string) => void,
     reporting: boolean,
     runId: string,
+    openOptions?: {
+      onOpenAccepted?: (reply: unknown) => void;
+      personalCacheStats?: StartupPersonalCacheStats;
+    },
   ): Promise<RemoteAgentRunClient> {
     let projectionReady = false;
     let opened = false;
@@ -1170,7 +1182,8 @@ async function prepareAndStartRemoteAgentSession(
           deps.onStartupOpenRequest?.();
           offerTrace.handoffTo(replacementTrace);
         } : deps.onStartupOpenRequest, !!assertOffer,
-        assertOffer ? { signal, assertCurrent: () => assertOffer(payload.groupSwitchToken) } : undefined);
+        assertOffer ? { signal, assertCurrent: () => assertOffer(payload.groupSwitchToken) } : undefined,
+        openOptions);
       remoteStarted = true;
       if (!reconnect) requireOpen();
       if (quotaProbe) throw new Error('Shared quota probe opened without a switch offer');
@@ -1513,20 +1526,55 @@ async function prepareAndStartRemoteAgentSession(
         return id;
       };
       const firstRun = reserveRun();
-      const payload = await buildPayload(reconnect, timing, caps);
+      const fullPayload = await buildPayload(reconnect, timing, caps);
       requireOpen();
+      const extraPayloadBytes = Math.max(
+        0,
+        Buffer.byteLength(JSON.stringify({ ...fullPayload, personal: { files: [] } }), 'utf8') - 12,
+      );
+      let preparedCache = await personalFileCache.prepare(fullPayload.personal, caps.personalFileCache, {
+        extraPayloadBytes,
+      });
+      requireOpen();
+      let payload: RemoteAgentOpenPayload = preparedCache.personal === fullPayload.personal
+        ? fullPayload
+        : { ...fullPayload, personal: preparedCache.personal };
       let retriedRunLimit = false;
       let retriedMcpUnready = false;
+      let retriedPersonalCacheMiss = false;
       let runId = firstRun;
       for (;;) {
         try {
           openDispatched = true;
+          const activeCache = preparedCache;
           const client = await timing.measure('remote-open', () =>
-            openRun(payload, reconnect, onOpened, reporting, runId),
+            openRun(payload, reconnect, onOpened, reporting, runId, {
+              onOpenAccepted: (reply) => activeCache.commit(reply),
+              ...(activeCache.stats ? { personalCacheStats: activeCache.stats } : {}),
+            }),
           );
           status = 'ok';
           return client;
         } catch (error) {
+          if (!retriedPersonalCacheMiss && preparedCache.usedRefs && linkState !== 'closed' && isPersonalFileCacheMissError(error)) {
+            retriedPersonalCacheMiss = true;
+            requireOpen();
+            personalFileCache.invalidate(caps.personalFileCache?.bucketId);
+            preparedCache = await personalFileCache.prepare(fullPayload.personal, caps.personalFileCache, {
+              fallback: true,
+              extraPayloadBytes,
+            });
+            requireOpen();
+            payload = preparedCache.personal === fullPayload.personal
+              ? fullPayload
+              : { ...fullPayload, personal: preparedCache.personal };
+            deps.log?.info('remote agent: retrying open once with full personal files after cache miss', {
+              kind,
+              reconnect,
+            });
+            runId = reserveRun();
+            continue;
+          }
           if (pluginEngine && !retriedMcpUnready && linkState !== 'closed' && isRemoteExecMcpUnreadyError(error)) {
             retriedMcpUnready = true;
             requireOpen();
