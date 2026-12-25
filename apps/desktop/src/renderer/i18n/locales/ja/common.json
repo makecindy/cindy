@@ -18210,11 +18210,14 @@
         "action": "支払い方法を見る"
       },
       "groupQuota": {
-        "short": "残り {{amount}}",
+        "dailyExhausted": "本日の上限に到達",
+        "dailyUsed": "本日の使用量 / 1日の上限",
+        "dailyShared": "グループ内のモデルで1日の利用枠を共有します",
+        "dailyShort": "本日残り {{amount}}",
+        "short": "今月残り {{amount}}",
         "exhausted": "今月のクォータを使い切りました",
         "details": "グループのクォータの詳細",
         "remainingAmount": "残り {{amount}}",
-        "remainingPercent": "今月は残り {{percent}}",
         "usedTotal": "今月の使用分 / 総額",
         "models": "グループ内のモデル",
         "reset": "リセット：{{at}}",

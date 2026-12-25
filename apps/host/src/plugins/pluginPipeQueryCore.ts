@@ -15,6 +15,7 @@ import type {
   PluginCompanionReply,
 } from '../../../desktop/src/shared/pluginCompanions.js';
 import type { PluginObserveTask, PluginSessionStatus } from '../../../desktop/src/shared/pluginObserve.js';
+import { pluginTargetWorktreeStatus } from '../../../desktop/src/shared/pluginTargets.js';
 import type {
   PluginTargetCandidate,
   PluginTargetKind,
@@ -555,6 +556,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
           taskId: receipt.taskId,
           status: receipt.status,
           delivery: receipt.delivery,
+          ...pluginTargetWorktreeStatus(receipt.worktreeBaseStaleReason),
           settled,
           ...(receipt.terminal ? { result: receipt.terminal } : {}),
         },
