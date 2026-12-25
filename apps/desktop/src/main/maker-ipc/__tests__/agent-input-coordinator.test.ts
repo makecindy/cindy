@@ -21730,6 +21730,21 @@ describe('Orca report durable recovery', () => {
     expect(h.sendToAgent).not.toHaveBeenCalled();
   });
 
+  it('re-checks a restored account-switch wait with its marker and passes it back to the timer', async () => {
+    const h = createHarness();
+    const record = { id: 'switch-wait', sessionId: 'lead', resumeAt: 9_000_000, attempts: 0,
+      savedAt: 1_000, route: 'route', kind: 'active-turn' as const, accountSwitch: true,
+      item: makeItem('old-quota', 'Old quota input'), error: 'weekly limit' };
+    const isEligible = vi.fn(async (_sessionId: string, options?: { accountSwitch?: boolean }) =>
+      options?.accountSwitch === true);
+    const restore = vi.fn(() => true);
+    await createSavedQuotaRestoreHarness(h.coordinator, {
+      readAll: () => [record], validate: async () => true, isEligible, restore,
+    })('lead');
+    expect(isEligible).toHaveBeenCalledWith('lead', { accountSwitch: true });
+    expect(restore).toHaveBeenCalledWith('lead', expect.any(Number), record.resumeAt, 0, false, false, true);
+  });
+
   it.each(['ack', 'persistence'])('preserves a newer Stop when a previous user steer completes after %s', async stage => {
     const h = createHarness({ awaitQueuePersistence: async () => {}, canRestoreOrcaReport: async () => true });
     await h.coordinator.ensureQueueRestored('lead');

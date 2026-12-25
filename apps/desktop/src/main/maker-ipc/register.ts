@@ -2550,12 +2550,16 @@ async function restoreSavedUsageLimitWait(sessionId: string): Promise<void> {
   const token = coordinator.restoreUsageLimitRecovery(sessionId, record, generation);
   if (token === null) { forgetSavedUsageLimitWait(sessionId); return; }
   pending.token = token;
-  if (!await isUsageLimitAutoResumeEligible(sessionId) || scope !== activeOwnerScopeKey()
+  const accountSwitch = record.accountSwitch === true;
+  const eligible = accountSwitch
+    ? await isUsageLimitAutoResumeEligible(sessionId, { accountSwitch: true })
+    : await isUsageLimitAutoResumeEligible(sessionId);
+  if (!eligible || scope !== activeOwnerScopeKey()
     || usageLimitRecoverySuspended || savedUsageLimitWaits.get(sessionId) !== pending) {
     coordinator.cancelUsageLimitWait(sessionId, token);
     return;
   }
-  if (!usageLimitAutoResume.restore(sessionId, token, record.resumeAt, record.attempts, record.groupQuota === true, !record.groupQuota && parseGeminiInputRateLimit(record.error) !== null)) {
+  if (!usageLimitAutoResume.restore(sessionId, token, record.resumeAt, record.attempts, record.groupQuota === true, !record.groupQuota && parseGeminiInputRateLimit(record.error) !== null, accountSwitch)) {
     coordinator.cancelUsageLimitWait(sessionId, token);
     settleTerminalChildTaskFailure(sessionId);
   }
@@ -2666,7 +2670,7 @@ const usageLimitAutoResume = new UsageLimitAutoResume({
     agentInputCoordinatorHolder?.armUsageLimitWait(sessionId, token, resumeAt) ?? false,
   isCurrent: (sessionId, token) =>
     !usageLimitRecoverySuspended && (agentInputCoordinatorHolder?.isUsageLimitWaitCurrent(sessionId, token) ?? false),
-  saveWait: async (sessionId, token, resumeAt, attempts, groupQuota) => {
+  saveWait: async (sessionId, token, resumeAt, attempts, groupQuota, accountSwitch) => {
     const scope = activeOwnerScopeKey();
     const snapshot = agentInputCoordinatorHolder?.snapshotUsageLimitRecovery(sessionId, token);
     if (!snapshot || usageLimitRecoverySuspended) return false;
@@ -2675,6 +2679,7 @@ const usageLimitAutoResume = new UsageLimitAutoResume({
       !agentInputCoordinatorHolder?.isUsageLimitWaitCurrent(sessionId, token)) return false;
     const prior = savedUsageLimitWaits.get(sessionId);
     const record: SavedUsageLimitWait = { ...snapshot, sessionId, resumeAt, attempts, groupQuota,
+      ...(accountSwitch ? { accountSwitch: true } : {}),
       id: prior?.token === token ? prior.record.id : randomUUID(),
       savedAt: prior?.token === token ? prior.record.savedAt : Date.now(), route: usageLimitSavedRoute(row) };
     savedUsageLimitWaits.set(sessionId, { token, record });
