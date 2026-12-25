@@ -325,6 +325,8 @@ import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
 import { canAccessBillingSettings } from '@/components/settings/billingVisibility';
 import { useDeviceProviders } from '@/hooks/useDeviceProviders';
 import { useSelectableDevices, deviceLinkDisplayName } from '@/hooks/useControllableDevices';
+import { canShowRemotePluginStatus } from './remotePluginStatus';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import { useModelRouteDevices } from '@/hooks/useModelRouteDevices';
 import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
@@ -1124,8 +1126,6 @@ function CCAgentSessionContent({
   const { t, i18n } = useTranslation();
   const uiLocale = i18n.resolvedLanguage ?? i18n.language;
   const hasWorkdirMenu = usePluginUiHas('workdir.menu');
-  const hasPluginStatusbar = usePluginUiHas('statusbar');
-  const hasTrailingPluginStatusbar = usePluginUiHas('statusbar.trailing');
   const composerSnapshotSubscribers = usePluginComposerSnapshotSubscribers();
   const hasComposerHeader = usePluginUiHas('composer.header');
   const [composerHeaderTarget, setComposerHeaderTarget] = useState<HTMLDivElement | null>(null);
@@ -1287,11 +1287,6 @@ function CCAgentSessionContent({
       : null;
   const readOnly = readOnlyProp || !!session?.taskMove || session?.status === 'deleted' || (!!session && isOrcaWorkerHistory(session));
   const isOrcaLeadSessionView = session?.orcaRole === 'lead';
-  useEffect(() => {
-    if (!sessionId || !session || !canNavigateSession || readOnly
-      || ['side-chat', 'bot', 'review'].includes(session.source ?? '')) return;
-    return watchSideChatTabs(sessionId);
-  }, [sessionId, session?.id, session?.source, session?.deviceLinkDeviceId, session?.deviceLinkConnectionStatus, canNavigateSession, readOnly]);
 
   const voiceCall = useVoiceCallSummary();
   const voiceQuestionBridge = useRef<VoiceQuestionTarget | null>(null);
@@ -1396,7 +1391,6 @@ function CCAgentSessionContent({
   );
   const localTaskComposer = !!confirmedSessionId && session?.id === confirmedSessionId &&
     !remoteDeviceId && !session.remoteHostId && !session.deviceLinkDeviceId;
-  const showTrailingPluginStatusbar = localTaskComposer && hasTrailingPluginStatusbar;
   const voiceTargetDeviceId = remoteDeviceId ?? botChatIdentity?.deviceId ?? undefined;
   const voiceCallMatchesSession =
     voiceCall.sessionId === sessionId &&
@@ -1414,8 +1408,15 @@ function CCAgentSessionContent({
     session?.remoteHostId,
     botMentions,
   );
-  const sideChatBlockedKey = sideChatUnavailableKey(session, rightSidebarDeviceLinkDeviceId)
+  const sideChatUnavailable = sideChatUnavailableKey(session, rightSidebarDeviceLinkDeviceId);
+  const sideChatBlockedKey = sideChatUnavailable
     ?? (canNavigateSession ? null : 'chat.sideChat.mainTaskOnly');
+  const canRestoreSideChats = canNavigateSession && !readOnly
+    && (sideChatUnavailable === null || sideChatUnavailable === 'chat.sideChat.archivedTask');
+  useEffect(() => {
+    if (!sessionId || !canRestoreSideChats) return;
+    return watchSideChatTabs(sessionId);
+  }, [sessionId, canRestoreSideChats, rightSidebarDeviceLinkDeviceId, session?.deviceLinkConnectionStatus]);
   const subagentRunStatuses = useSubagentRunStatusIndex({
     sessionId: confirmedSessionId,
     deviceId: rightSidebarDeviceLinkDeviceId,
@@ -2367,6 +2368,14 @@ function CCAgentSessionContent({
   const agentDeviceId = remoteDeviceId ? undefined : (session?.agentDeviceId ?? undefined);
   const { devices: selectableDevices } = useSelectableDevices();
   const deviceDirectory = useDeviceLinkDeviceList();
+  const statusDeviceId = remoteDeviceId ?? session?.deviceLinkDeviceId ?? botChatIdentity?.deviceId ?? undefined;
+  const statusRevoked = useSyncExternalStore(revokedDevicesStore.subscribe, () => !!statusDeviceId && revokedDevicesStore.has(statusDeviceId));
+  const remoteStatus = canShowRemotePluginStatus(statusDeviceId, confirmedSessionId, session,
+    botChatIdentity?.deviceId, statusRevoked, deviceDirectory);
+  const hasPluginStatusbar = usePluginUiHas('statusbar', !!statusDeviceId) && (!statusDeviceId || remoteStatus);
+  const hasTrailingPluginStatusbar = usePluginUiHas('statusbar.trailing', !!statusDeviceId);
+  const showTrailingPluginStatusbar = hasTrailingPluginStatusbar && (statusDeviceId ? remoteStatus : localTaskComposer);
+  const statusTarget = { sessionId, deviceId: statusDeviceId, disabled: statusDeviceId ? !remoteStatus : !!session?.remoteHostId };
   const deviceDirectoryRef = useRef(deviceDirectory);
   deviceDirectoryRef.current = deviceDirectory;
   const pendingAgentDeviceId = storedAgentSwitchIntent?.agentDeviceId;
@@ -5470,7 +5479,7 @@ function CCAgentSessionContent({
       const pluginEngineRoute = deliveryMode === 'steer'
         ? pluginEngineTask
         : (pluginEngineTask && !agentSwitchIntent) || !!pluginEngineSwitchIntent;
-      const waitForAssignedCodex = deliveryMode !== 'steer' && authVendor === 'codex' &&
+      const assignedDeviceRoute = deliveryMode !== 'steer' &&
         !!session?.agentDeviceId && session.agentDeviceId === authCatalogDeviceId &&
         !agentSwitchIntent && !session.runtimePending && !session.remoteHostId &&
         dbToMakerAgentKind(session.agentKind) === authAgentKind &&
@@ -5478,7 +5487,10 @@ function CCAgentSessionContent({
       const passesVendorAuthGate = async () => pluginEngineRoute || managedNextTurn || (await vendorAuthGate.checkAndConfirm(authVendor, {
         ...(authCatalogDeviceId ? { deviceId: authCatalogDeviceId } : {}),
         existingSessionRoute: true,
-        ...(waitForAssignedCodex ? { allowRemoteRestartWait: true } : {}),
+        ...(assignedDeviceRoute && authVendor === 'codex' ? { allowRemoteRestartWait: true } : {}),
+        ...(assignedDeviceRoute && session?.sdkSessionId && session.providerId &&
+          session.status === 'active' && session.source === 'desktop' && !session.orcaRole
+          ? { checkRestoredModel: true } : {}),
         ...(session?.remoteHostId ? { remoteHostId: session.remoteHostId } : {}),
       })).proceed;
       const deferVendorAuthGate = Boolean(session?.workingDir) && !opts?.builtInSkillIntent &&
@@ -7704,6 +7716,12 @@ function CCAgentSessionContent({
               ) : <ComposerCenterGroup>{composerCenter}</ComposerCenterGroup>}
             </div>
 
+            {viewVisible && activeReconnect?.providerGuidance && (
+              <div role="status" className="text-12 text-muted-foreground" style={{ width: inputWidth }}>
+                {activeReconnect.providerGuidance}
+              </div>
+            )}
+
             {viewVisible && session && !readOnlyProp && (
               <TaskMoveBanner session={session} style={{ width: inputWidth }} />
             )}
@@ -8251,13 +8269,13 @@ function CCAgentSessionContent({
                   {hasPluginStatusbar && (
                     <div className="min-w-0 flex-1 overflow-x-auto">
                       <div className="w-max">
-                        <PluginUiSlot position="statusbar" sessionId={sessionId} disabled={!!session?.remoteHostId || !!session?.deviceLinkDeviceId} />
+                        <PluginUiSlot position="statusbar" {...statusTarget} />
                       </div>
                     </div>
                   )}
 
                   <div className={cn('flex min-w-0 max-w-full items-center gap-3', showTrailingPluginStatusbar && 'ml-auto')}>
-                    {showTrailingPluginStatusbar && <PluginUiSlot key={sessionId} position="statusbar.trailing" sessionId={sessionId} />}
+                    {showTrailingPluginStatusbar && <PluginUiSlot key={sessionId} position="statusbar.trailing" {...statusTarget} />}
                     {session?.usedProjectContext && (
                       <Tip text={t('ccAgent.layout.projectContextLoaded')} side="top">
                         <Brain
@@ -8346,7 +8364,10 @@ function CCAgentSessionContent({
                   </div>
                 </div>
               ) : (
-                <PluginUiSlot position="statusbar" sessionId={sessionId} disabled={!!session?.remoteHostId || !!session?.deviceLinkDeviceId} />
+                <>
+                  <PluginUiSlot position="statusbar" {...statusTarget} />
+                  {remoteStatus && showTrailingPluginStatusbar && <PluginUiSlot position="statusbar.trailing" {...statusTarget} />}
+                </>
               )}
             </div>
           </div>

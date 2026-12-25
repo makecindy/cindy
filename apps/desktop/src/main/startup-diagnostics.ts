@@ -26,6 +26,8 @@ const BENIGN_FSYNC_ERROR_CODES = new Set([
   'EPERM',
 ]);
 const TRANSIENT_READ_ERROR_CODES = new Set(['EBUSY', 'EACCES', 'EPERM', 'EAGAIN']);
+const WINDOWS_TRANSIENT_RENAME_ERROR_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const WINDOWS_RENAME_RETRY_DELAYS_MS = [20, 50, 100];
 
 let _sleepScratch: Int32Array | null = null;
 function defaultSleepSync(ms: number): void {
@@ -234,6 +236,24 @@ export class RunMarkerStore {
     return path.join(this.dir, `run-${this.pid}.json`);
   }
 
+  private renameMarkerIntoPlace(tmp: string): void {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        fs.renameSync(tmp, this.markerPath);
+        return;
+      } catch (err) {
+        if (
+          this.platform !== 'win32' ||
+          attempt >= WINDOWS_RENAME_RETRY_DELAYS_MS.length ||
+          !WINDOWS_TRANSIENT_RENAME_ERROR_CODES.has(extractErrnoCode(err))
+        ) {
+          throw err;
+        }
+        this.sleepSync(WINDOWS_RENAME_RETRY_DELAYS_MS[attempt]!);
+      }
+    }
+  }
+
   private persist(): void {
     if (!this.current) return;
     this.persistSeq += 1;
@@ -254,7 +274,7 @@ export class RunMarkerStore {
       const handle = fd;
       fd = null;
       fs.closeSync(handle);
-      fs.renameSync(tmp, this.markerPath);
+      this.renameMarkerIntoPlace(tmp);
       tmpCreated = false;
       this.writeFailureLogged = false;
       syncDirBestEffort(this.dir, this.platform);
@@ -309,7 +329,7 @@ export class RunMarkerStore {
         tmpCreated = false;
         return;
       }
-      fs.renameSync(tmp, this.markerPath);
+      this.renameMarkerIntoPlace(tmp);
       tmpCreated = false;
       this.writeFailureLogged = false;
       await syncDirBestEffortAsync(this.dir, this.platform);

@@ -31,6 +31,7 @@ export function privacyScreenHtml(
   status: string,
   hint: string,
   appearance: AwayGuardAppearance = 'default',
+  customImageDataUrl: string | null = null,
 ): string {
   if (appearance === 'black') {
     return `<!doctype html><html><head><meta charset="utf-8">
@@ -40,6 +41,16 @@ export function privacyScreenHtml(
 *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#000}
 body{cursor:none}
 </style></head><body></body></html>`;
+  }
+  if (appearance === 'custom' && customImageDataUrl) {
+    return `<!doctype html><html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'">
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#000}
+body{cursor:none}
+img{display:block;width:100%;height:100%;object-fit:cover;user-select:none;-webkit-user-drag:none}
+</style></head><body><img src="${escapeHtml(customImageDataUrl)}" alt=""></body></html>`;
   }
   const brightS = PRIVACY_SCREEN_BRIGHT_MS / 1000;
   return `<!doctype html><html><head><meta charset="utf-8">

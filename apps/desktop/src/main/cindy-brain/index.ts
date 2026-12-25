@@ -2925,6 +2925,7 @@ export function observePluginEngineTurn(id: string, sessionId?: string): ((sourc
 }
 
 const pluginRetirement = new PluginRetirement({
+  log,
   scopeOwner: () => isAppSessionBoundaryPending() ? null : JSON.stringify([activeOwnerScopeKey(), getActiveDataOwnerPushStamp().ownerGeneration]),
   identity: id => {
     const facts = managerSingleton?.readInstalledInstanceTarget(id);

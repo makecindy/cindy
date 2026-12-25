@@ -6,7 +6,7 @@ import { parseChineseTimeOfDayResetAt } from '@cindy/maker-shared/usage-limit-re
 import { nativeToolMediaFields } from '@cindy/maker-shared/tool-process-media';
 
 import { randomUUID } from 'node:crypto';
-import { modelRetryCounts } from '@cindy/maker-shared/agent-input-projection';
+import { modelRetryCounts, OPEN_CODE_GO_REGION_GUIDANCE } from '@cindy/maker-shared/agent-input-projection';
 import { formatTerminalRateLimitRetryMessage, TERMINAL_RATE_LIMIT_RETRY_REASON } from '../codex/terminal-rate-limit-retry.js';
 import { PI_NATIVE_SUBAGENT_DISPLAY_NAME } from './session-tree.js';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
@@ -827,6 +827,20 @@ function isPiInvalidRequestEnvelope(rawError: string): boolean {
   }
 }
 
+function isOpenCodeGoRegionRejection(error: string): boolean {
+  if (error.length > 64 * 1024) return false;
+  const prefix = /^(?:400(?::\s*|\s+)|opencode-go API error \(400\):\s*)(?=\{)/.exec(error);
+  if (!prefix) return false;
+  try {
+    const body = JSON.parse(error.slice(prefix[0].length));
+    const detail = body?.error ?? body;
+    return detail?.type === 'invalid_request_error' && typeof detail.message === 'string'
+      && detail.message.replace(/^Upstream request failed: /, '').startsWith(OPEN_CODE_GO_REGION_GUIDANCE);
+  } catch {
+    return false;
+  }
+}
+
 function isPiConcurrencyLimit(message: string): boolean {
   return /^(?:(?:1302|429|concurrency_limit_exceeded|rate_limit_exceeded):|.{1,128} API error \(429\):)/i.test(message)
     && /并发.{0,12}(?:超限|过高|达到上限)|too many concurrent requests|concurrency limit exceeded/i.test(message)
@@ -1623,6 +1637,18 @@ function translatePiEventInternal(
       if (isCurrentTurnHostAbortRequested(ctx)) return;
       const progress = modelRetryCounts(event.attempt, event.maxAttempts);
       const rawRetryError = typeof event.errorMessage === 'string' ? event.errorMessage.trim() : '';
+      if (isOpenCodeGoRegionRejection(rawRetryError || ctx.pendingAssistantError?.message || '')) {
+        queue.push({
+          type: 'error',
+          source: 'pi',
+          data: {
+            message: JSON.stringify({ message: OPEN_CODE_GO_REGION_GUIDANCE }),
+            errorStatus: 400, isTerminal: false, willRetry: true,
+            ...(progress ? { retryAttempt: progress.attempt, maxRetries: progress.maxAttempts } : {}),
+          },
+        });
+        return;
+      }
       const sdkError = typeof event.errorMessage === 'string' ? redactSensitiveText(event.errorMessage) : undefined;
       const pendingError = rawRetryError ? null : ctx.pendingAssistantError;
       const rawMessage = rawRetryError || pendingError?.message || '';

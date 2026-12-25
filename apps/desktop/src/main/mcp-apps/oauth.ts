@@ -7,6 +7,7 @@ import {
   extractWWWAuthenticateParams, refreshAuthorization, type OAuthClientProvider,
 } from '@modelcontextprotocol/sdk/client/auth.js';
 import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport.js';
+import type { CustomMcpOAuthState } from '../../shared/customMcp.js';
 
 export interface McpOAuth {
   login: typeof login;
@@ -15,6 +16,8 @@ export interface McpOAuth {
   write(value: string): void;
   open(url: URL): Promise<void>;
   now(): number;
+  state?(): CustomMcpOAuthState;
+  markRelogin?(): void;
 }
 
 type Grant = {
@@ -142,7 +145,13 @@ export async function login(server: URL, ports: McpOAuth, challenge: ReturnType<
   }
 }
 
-const renewing = new WeakMap<McpOAuth, Promise<void>>();
+function requireRelogin(ports: McpOAuth, raw: string) {
+  if (ports.read() !== raw) return;
+  if (ports.markRelogin) ports.markRelogin();
+  else ports.write('');
+}
+
+const renewing = new WeakMap<McpOAuth, { raw: string; promise: Promise<void> }>();
 async function renew(server: URL, ports: McpOAuth, raw: string, grant: Grant) {
   try {
     requireValid(grant.tokens.refresh_token);
@@ -152,9 +161,27 @@ async function renew(server: URL, ports: McpOAuth, raw: string, grant: Grant) {
     });
     if (ports.read() === raw) save(ports, { ...grant, tokens });
   } catch {
-    if (ports.read() === raw) ports.write('');
+    requireRelogin(ports, raw);
     throw new Error('MCP_OAUTH_REQUIRED');
   }
+}
+
+function refreshOnce(server: URL, ports: McpOAuth, raw: string, grant: Grant): Promise<void> {
+  const existing = renewing.get(ports);
+  if (existing?.raw === raw) return existing.promise;
+  const entry = { raw, promise: Promise.resolve() };
+  const promise = renew(server, ports, raw, grant).finally(() => {
+    if (renewing.get(ports) === entry) renewing.delete(ports);
+  });
+  entry.promise = promise;
+  renewing.set(ports, entry);
+  return promise;
+}
+
+function sendAuthorized(input: Parameters<FetchLike>[0], init: RequestInit | undefined, grant: Grant) {
+  const headers = new Headers(init?.headers);
+  headers.set('Authorization', 'Bearer ' + grant.tokens.access_token);
+  return fetch(input, { ...init, headers, redirect: 'error' });
 }
 
 export async function authorizedFetch(server: URL, ports: McpOAuth, input: Parameters<FetchLike>[0], init?: RequestInit) {
@@ -163,19 +190,37 @@ export async function authorizedFetch(server: URL, ports: McpOAuth, input: Param
   let grant: Grant = JSON.parse(raw);
   requireValid(new URL(String(input)).origin === server.origin);
   if (grant.expires && grant.expires <= ports.now()) {
-    let pending = renewing.get(ports);
-    if (!pending) {
-      pending = renew(server, ports, raw, grant).finally(() => renewing.delete(ports));
-      renewing.set(ports, pending);
+    try {
+      await refreshOnce(server, ports, raw, grant);
+    } catch (error) {
+      const latest = ports.read();
+      if (!latest || latest === raw) throw error;
     }
-    await pending;
     raw = ports.read();
     requireValid(raw);
     grant = JSON.parse(raw);
   }
-  const headers = new Headers(init?.headers);
-  headers.set('Authorization', 'Bearer ' + grant.tokens.access_token);
-  const response = await fetch(input, { ...init, headers, redirect: 'error' });
-  if (response.status === 401 && ports.read() === raw) ports.write('');
+  let response = await sendAuthorized(input, init, grant);
+  if (response.status !== 401) return response;
+  const after401 = ports.read();
+  if (after401 !== raw) {
+    if (!after401) return response;
+    grant = JSON.parse(after401);
+    raw = after401;
+    response = await sendAuthorized(input, init, grant);
+    if (response.status === 401) requireRelogin(ports, raw);
+    return response;
+  }
+  try {
+    await refreshOnce(server, ports, raw, grant);
+  } catch {
+    return response;
+  }
+  const refreshed = ports.read();
+  if (!refreshed) return response;
+  raw = refreshed;
+  grant = JSON.parse(raw);
+  response = await sendAuthorized(input, init, grant);
+  if (response.status === 401) requireRelogin(ports, raw);
   return response;
 }

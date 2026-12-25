@@ -204,6 +204,7 @@ export async function materializeAnnotatedAttachmentsForSend(
           annotated: undefined,
           annotationSourceUrl: undefined,
           annotationStrokes: undefined,
+          annotationImageSize: undefined,
           annotationRegions: undefined,
           annotationCrop: undefined,
         };
@@ -279,7 +280,7 @@ async function persistBurnedAttachment(
       remoteMaterializedSourcePath: undefined,
       ...annotationRegions,
       ...(opts?.stripAnnotationMeta
-        ? { annotationSourceUrl: undefined, annotationStrokes: undefined }
+        ? { annotationSourceUrl: undefined, annotationStrokes: undefined, annotationImageSize: undefined }
         : { annotationSourceUrl: f.url }),
     };
   }

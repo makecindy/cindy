@@ -503,7 +503,7 @@ export interface MakerSendTransactionDeps {
   previewUserPrompt?(
     session: { id: string; agentKind?: unknown; workDir?: unknown; workspaceKind?: unknown },
     content: unknown,
-    options: { source: string; clientId?: string },
+    options: { source: string; clientId?: string; origin?: MakerSendOptions['origin'] },
   ): void;
   dispatchUserPromptPreview?(sessionId: string, clientId: string | undefined): void;
   commitUserPromptPreview?(sessionId: string, clientId: string | undefined): void;
@@ -2652,9 +2652,11 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                     : trustedUserText;
                 if (!recovery && !alreadyPersistedUserMessage) persistUserMessage.onPersisting?.();
                 if (!persistUserMessage.botTaskCoordination) {
+                  const previewOrigin = persistUserMessage.origin ?? so.origin;
                   deps.previewUserPrompt?.(sess, persistUserMessage.content, {
                     source: 'maker_send:onPersisting',
                     clientId: persistUserMessage.clientId,
+                    ...(previewOrigin?.kind === 'scheduler' ? { origin: previewOrigin as NonNullable<MakerSendOptions['origin']> } : {}),
                   });
                   userPromptPreviewSessionId = sessionId;
                   userPromptPreviewClientId = persistUserMessage.clientId;
