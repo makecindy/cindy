@@ -91,6 +91,8 @@ vi.mock("react-native", async () => {
         "data-min-height": layoutStyle.minHeight,
         "data-frame-height": layoutStyle.height,
         "data-padding-left": layoutStyle.paddingLeft,
+        "data-padding-horizontal": layoutStyle.paddingHorizontal,
+        "data-padding-bottom": layoutStyle.paddingBottom,
         ...(testID === "message.audioAttachmentCard" ? {
           "data-set-width": layoutStyle.width,
           "data-align": layoutStyle.alignSelf,
@@ -444,6 +446,7 @@ import { buildQueuedMessageForEngine } from "@/session/inputProjection";
 import { buildMessageEditAttachments } from "@/session/messageEdit";
 import { buildFilePayload, buildMediaPayload } from "@/session/messagePayload";
 import { buildMessageContentLayout } from "@/session/messageContentLayout";
+import { buildMessageHierarchyLayout } from "@/session/messageHierarchyLayout";
 import { clearAttachmentIntrinsicSizes } from "@/session/attachmentIntrinsicSizeCache";
 import { copyMessageText, writeClipboardText } from "@/session/messageActions";
 import { buildMobileMessageRenderItems } from "@/session/messageRenderModel";
@@ -746,6 +749,29 @@ it.each([
     act(() => root.render(<MessageRenderer items={items} sessionId="s"
       remoteDeviceId={providerShareHostPeer('provider-share', 'owner-device')} parentIsPi />));
     expect(host.querySelector('[data-testid="message.subagentDetailOpen"]')).toBeNull();
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it('pads the subagent detail action with the fold body padding', () => {
+  const tool = { ...msg('codex-spawn', { toolUseId: 'codex-spawn', toolName: 'collab:spawnAgent', input: { task: 'Check' } }, null),
+    role: 'tool_use' as const };
+  const items = buildMobileMessageRenderItems([tool], { isSessionStreaming: true });
+  const layout = buildMessageHierarchyLayout({ screenWidth: 402, summaryCount: 0 });
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  try {
+    act(() => root.render(<MessageRenderer items={items} sessionId="s" remoteDeviceId="owner-device" parentIsPi />));
+    const toggle = host.querySelector<HTMLElement>('[data-testid="message.agentTaskToggle"]');
+    expect(toggle).toBeTruthy();
+    for (const expanded of [false, true]) {
+      const action = host.querySelector<HTMLElement>('[data-testid="message.subagentDetailOpen"]');
+      expect(action?.parentElement?.getAttribute('data-padding-horizontal')).toBe(String(layout.foldBodyPaddingHorizontal));
+      expect(action?.parentElement?.getAttribute('data-padding-bottom')).toBe(String(layout.foldBodyPaddingBottom));
+      if (!expanded) act(() => toggle?.click());
+    }
   } finally {
     act(() => root.unmount());
   }
@@ -1810,6 +1836,10 @@ describe("message body selection actions", () => {
 it.each([
   ['styled quote', '> ' + Array.from({ length: 11 }, (_, i) => '**词' + i + '**').join(' ') + '\n\n尾文', '词0', '词10'],
   ['short paragraphs', ['> 引用', ...Array.from({ length: 12 }, (_, i) => '段落' + (i + 1))].join('\n\n'), '段落11', '段落12'],
+  ['styled quote before a code block', '> ' + Array.from({ length: 11 }, (_, i) => '**词' + i + '**').join(' ') + '\n\n尾文\n\n```js\nconst a = 1;\n```', '词0', '词10'],
+  ['short styled quote directly before a code block', '> ' + Array.from({ length: 11 }, (_, i) => '**词' + i + '**').join(' ') + '\n\n```js\nconst a = 1;\n```', '词0', '词10'],
+  ['short styled quote directly after a code block', '```js\nconst a = 1;\n```\n\n> ' + Array.from({ length: 11 }, (_, i) => '**词' + i + '**').join(' '), '词0', '词10'],
+  ['multi-line styled quote', '> ' + Array.from({ length: 6 }, (_, i) => '**词' + i + '**').join(' ') + '\n> ' + Array.from({ length: 5 }, (_, i) => '**词' + (i + 6) + '**').join(' ') + '\n\n尾文', '词0', '词10'],
 ])('renders the selected endpoints of the Android %s in one selectable text view', (_name, source, start, end) => {
   const originalPlatform = Platform.OS;
   Platform.OS = 'android';

@@ -36,6 +36,7 @@ export async function decodeZstdJsonRequest(options: {
   filePath: string;
   bytes: number;
   maxBodyBytes: number;
+  onInvalidJson?: (body: Buffer, parseable: boolean) => Promise<void>;
   signal: AbortSignal;
 }): Promise<{ body: Buffer; parsed: Record<string, unknown> } | ZstdRequestSkipReason> {
   const { headers, filePath, bytes, signal } = options;
@@ -72,8 +73,13 @@ export async function decodeZstdJsonRequest(options: {
   if (!isUtf8(body)) return 'encoded-invalid';
   let parsed: unknown;
   try { parsed = JSON.parse(body.toString('utf8')); }
-  catch { return 'encoded-invalid'; }
-  return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-    ? { body: length <= REPLAY_SOURCE_SPOOL_THRESHOLD_BYTES ? Buffer.from(body) : body, parsed: parsed as Record<string, unknown> }
-    : 'encoded-invalid';
+  catch {
+    await options.onInvalidJson?.(body, false);
+    return 'encoded-invalid';
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    await options.onInvalidJson?.(body, true);
+    return 'encoded-invalid';
+  }
+  return { body: length <= REPLAY_SOURCE_SPOOL_THRESHOLD_BYTES ? Buffer.from(body) : body, parsed: parsed as Record<string, unknown> };
 }
