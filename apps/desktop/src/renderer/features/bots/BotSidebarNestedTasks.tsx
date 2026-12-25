@@ -184,7 +184,7 @@ function NestedTaskRow({
     >
       <button
         type="button"
-        aria-label={title}
+        aria-label={groupName ? `${title}, ${groupName}` : title}
         aria-description={statusLabel}
         onFocus={event => setStatusFocused(event.currentTarget.matches(':focus-visible'))}
         onBlur={() => setStatusFocused(false)}
