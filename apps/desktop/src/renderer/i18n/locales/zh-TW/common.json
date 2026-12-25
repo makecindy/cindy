@@ -26175,6 +26175,8 @@
         "description": "請將以下資訊寄送至客服信箱 {{email}}，以申請開立發票。",
         "requiredInfo": "郵件中請提供以下資訊：",
         "emailSubject": "申請開立訂單 {{orderId}} 的發票",
+        "topUpApplication": "Cindy 個人版",
+        "topUpTitleHint": "個人抬頭請填寫姓名或「個人」，企業抬頭請填寫企業名稱和統一編號。",
         "personalInvoicePolicy": "Cindy 個人版儲值預設開立<strong>個人抬頭發票</strong>，抬頭可填寫姓名或「個人」。如需開立企業抬頭發票用於公司報銷，請提供<strong>加蓋公司公章的報銷說明</strong>，並在說明中註明開票抬頭。",
         "invoiceTitleHint": "填寫說明：個人抬頭請填寫姓名或「個人」；如需企業抬頭用於公司報銷，請隨郵件附上加蓋公司公章、註明開票抬頭的報銷說明。",
         "emailBody": "您好，\n\n我想申請開立以下訂單的發票：\n\n────────────────────\n訂單號：{{orderId}}\n渠道交易號：{{providerTransactionId}}\n應用程式：{{application}}\n付款方式：{{paymentMethod}}\n開票金額：{{amount}}\n發票抬頭：\n{{invoiceTitleHint}}\n\n聯絡人：\n聯絡電話：\n信箱：\n────────────────────\n\n謝謝。",
@@ -26192,6 +26194,7 @@
           "application": "應用程式",
           "paymentMethod": "付款方式",
           "amount": "開票金額",
+          "taxId": "統一編號",
           "invoiceTitle": "發票抬頭",
           "contact": "聯絡人",
           "phone": "聯絡電話",
@@ -26211,6 +26214,7 @@
           "phoneOptional": "聯絡電話（選填）",
           "phonePlaceholder": "手機或市話",
           "holdHint": "付款滿 7 天後將自動送交財務開票，開立後寄送至上述信箱。",
+          "companyName": "企業名稱",
           "companyMailHint": "請將加蓋公司公章的報銷說明與訂單資訊寄送至",
           "submitAction": "提交開票申請",
           "submitting": "正在提交…",
@@ -26246,6 +26250,7 @@
             "numberCopyFailed": "複製發票號碼失敗，請重試"
           },
           "errors": {
+            "taxIdRequired": "請輸入企業統一編號。",
             "titleRequired": "請填寫發票抬頭",
             "emailInvalid": "請填寫有效的接收信箱",
             "invalidParams": "請檢查發票抬頭與接收信箱後重試",

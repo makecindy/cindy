@@ -26623,6 +26623,8 @@
         "description": "Envie as informações abaixo para {{email}} para solicitar uma nota fiscal.",
         "requiredInfo": "Inclua estes dados no seu e-mail:",
         "emailSubject": "Solicitação de nota fiscal para o pedido {{orderId}}",
+        "topUpApplication": "Cindy Pessoal",
+        "topUpTitleHint": "Para uma nota fiscal de pessoa física, informe seu nome ou “Pessoa física”. Para uma nota fiscal de empresa, informe a razão social e o número de identificação fiscal.",
         "personalInvoicePolicy": "As notas fiscais de recargas do Cindy Personal são emitidas <strong>em nome de uma pessoa física</strong> por padrão. Você pode usar seu nome ou “Pessoa física” como nome do destinatário da nota. Se precisar de uma nota fiscal em nome da sua empresa para reembolso de despesas, forneça <strong>uma declaração de reembolso com o carimbo oficial da empresa</strong> e especificando o nome do destinatário da nota.",
         "invoiceTitleHint": "Instruções: Para uma nota fiscal de pessoa física, informe seu nome ou “Pessoa física”. Para uma nota fiscal em nome da sua empresa para reembolso de despesas, anexe uma declaração de reembolso com o carimbo oficial da empresa e especificando o nome do destinatário da nota.",
         "emailBody": "Olá,\n\nGostaria de solicitar uma nota fiscal para o seguinte pedido:\n\n────────────────────\nID do pedido: {{orderId}}\nID da transação do provedor: {{providerTransactionId}}\nAplicativo: {{application}}\nForma de pagamento: {{paymentMethod}}\nValor da nota fiscal: {{amount}}\nNome do destinatário da nota: \n{{invoiceTitleHint}}\n\nPessoa de contato: \nTelefone: \nE-mail: \n────────────────────\n\nAgradeço.",
@@ -26640,6 +26642,7 @@
           "application": "Aplicativo",
           "paymentMethod": "Forma de pagamento",
           "amount": "Valor da nota fiscal",
+          "taxId": "Número de identificação fiscal",
           "invoiceTitle": "Nome do destinatário da nota",
           "contact": "Pessoa de contato",
           "phone": "Telefone",
@@ -26659,6 +26662,7 @@
           "phoneOptional": "Telefone (opcional)",
           "phonePlaceholder": "Número de telefone",
           "holdHint": "A solicitação é enviada ao financeiro 7 dias após o pagamento e a nota fiscal será enviada por e-mail assim que emitida.",
+          "companyName": "Razão social",
           "companyMailHint": "Envie a declaração de reembolso carimbada pela empresa e os dados do pedido para",
           "submitAction": "Enviar solicitação",
           "submitting": "Enviando…",
@@ -26694,6 +26698,7 @@
             "numberCopyFailed": "Não foi possível copiar o número da nota"
           },
           "errors": {
+            "taxIdRequired": "Informe o número de identificação fiscal da empresa.",
             "titleRequired": "Informe o titular da nota fiscal.",
             "emailInvalid": "Informe um e-mail válido.",
             "invalidParams": "Verifique o titular e o e-mail e tente novamente.",

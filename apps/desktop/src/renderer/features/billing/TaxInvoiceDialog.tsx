@@ -183,7 +183,15 @@ function TaxInvoiceRequestForm({
   }, []);
 
   const [titleType, setTitleType] = useState<BillingTaxInvoiceTitleType>('personal');
-  const [title, setTitle] = useState('');
+  const isCompany = titleType === 'company';
+  const useCompanyMail = isCompany && order.sourceType !== 'CREDIT_TOPUP';
+  const [personalTitle, setPersonalTitle] = useState('');
+  const [companyTitle, setCompanyTitle] = useState('');
+  const [taxId, setTaxId] = useState('');
+  const [taxIdError, setTaxIdError] = useState<string | undefined>();
+  const taxIdInputRef = useRef<HTMLInputElement>(null);
+  const title = isCompany ? companyTitle : personalTitle;
+  const setTitle = isCompany ? setCompanyTitle : setPersonalTitle;
   const [deliveryEmail, setDeliveryEmail] = useState(() => defaultEmail.trim());
   const [contactName, setContactName] = useState('');
   const [contactPhone, setContactPhone] = useState('');
@@ -208,10 +216,11 @@ function TaxInvoiceRequestForm({
     if (refreshOrder) onRefresh();
   };
 
-  const submitPersonal = async () => {
+  const submitInvoice = async () => {
     if (busy) return;
     const trimmedTitle = title.trim();
     const trimmedEmail = deliveryEmail.trim();
+    const trimmedTaxId = taxId.trim();
     let hasError = false;
     if (!trimmedTitle) {
       setTitleError(t('billing.orders.invoice.selfService.errors.titleRequired'));
@@ -219,6 +228,11 @@ function TaxInvoiceRequestForm({
       hasError = true;
     } else {
       setTitleError(undefined);
+    }
+    if (isCompany && !trimmedTaxId) {
+      setTaxIdError(t('billing.orders.invoice.selfService.errors.taxIdRequired'));
+      if (!hasError) taxIdInputRef.current?.focus();
+      hasError = true;
     }
     if (!trimmedEmail || trimmedEmail.length > 254 || !SINGLE_EMAIL_PATTERN.test(trimmedEmail)) {
       setEmailError(t('billing.orders.invoice.selfService.errors.emailInvalid'));
@@ -235,8 +249,9 @@ function TaxInvoiceRequestForm({
       const result = await billingApi.createTaxInvoice({
         sourceType: order.sourceType,
         sourceId: order.sourceId,
-        titleType: 'personal',
+        titleType,
         title: trimmedTitle,
+        ...(isCompany ? { taxId: trimmedTaxId } : {}),
         deliveryEmail: trimmedEmail,
         contactName: contactName.trim() || null,
         contactPhone: contactPhone.trim() || null,
@@ -307,7 +322,7 @@ function TaxInvoiceRequestForm({
     });
   };
 
-  const canSubmitPersonal =
+  const canSubmitInvoice =
     title.trim().length > 0 && deliveryEmail.trim().length > 0 && !busy;
 
   return (
@@ -335,10 +350,10 @@ function TaxInvoiceRequestForm({
           onSubmit={(event) => {
             event.preventDefault();
             if (onViewExistingInvoice) return;
-            if (titleType === 'personal') {
-              void submitPersonal();
-            } else {
+            if (useCompanyMail) {
               sendCompanyEmail();
+            } else {
+              void submitInvoice();
             }
           }}
         >
@@ -373,6 +388,7 @@ function TaxInvoiceRequestForm({
               value={titleType}
               onValueChange={(next) => {
                 setTitleType(next);
+                setTitleError(undefined);
                 setSubmitError(null);
               }}
               aria-label={t('billing.orders.invoice.selfService.titleTypeLabel')}
@@ -385,10 +401,12 @@ function TaxInvoiceRequestForm({
               ]}
             />
 
-            {titleType === 'personal' ? (
+            {!useCompanyMail ? (
               <>
                 <FormField
-                  label={t('billing.orders.invoice.fields.invoiceTitle')}
+                  label={t(isCompany
+                    ? 'billing.orders.invoice.selfService.companyName'
+                    : 'billing.orders.invoice.fields.invoiceTitle')}
                   required
                   error={titleError}
                 >
@@ -403,7 +421,7 @@ function TaxInvoiceRequestForm({
                       maxLength={200}
                       value={title}
                       disabled={submitting}
-                      placeholder={t('billing.orders.invoice.selfService.titlePlaceholder')}
+                      placeholder={isCompany ? undefined : t('billing.orders.invoice.selfService.titlePlaceholder')}
                       onChange={(value) => {
                         setTitle(value);
                         if (titleError) setTitleError(undefined);
@@ -412,6 +430,31 @@ function TaxInvoiceRequestForm({
                     />
                   )}
                 </FormField>
+
+                {isCompany && (
+                  <FormField label={t('billing.orders.invoice.fields.taxId')} required error={taxIdError}>
+                    {(control) => (
+                      <Input
+                        id={control.id}
+                        aria-describedby={control['aria-describedby']}
+                        aria-invalid={control['aria-invalid']}
+                        aria-required={control['aria-required']}
+                        error={control.error}
+                        inputRef={taxIdInputRef}
+                        maxLength={20}
+                        autoComplete="off"
+                        spellCheck={false}
+                        value={taxId}
+                        disabled={submitting}
+                        onChange={(value) => {
+                          setTaxId(value);
+                          if (taxIdError) setTaxIdError(undefined);
+                          if (submitError) setSubmitError(null);
+                        }}
+                      />
+                    )}
+                  </FormField>
+                )}
 
                 <FormField
                   label={t('billing.orders.invoice.selfService.deliveryEmail')}
@@ -527,12 +570,12 @@ function TaxInvoiceRequestForm({
               >
                 {t('billing.orders.invoice.selfService.detailTitle')}
               </Button>
-            ) : titleType === 'personal' ? (
+            ) : !useCompanyMail ? (
               <Button
                 type="submit"
                 variant="primary"
                 palette="confirmation"
-                disabled={!canSubmitPersonal}
+                disabled={!canSubmitInvoice}
               >
                 {submitting
                   ? t('billing.orders.invoice.selfService.submitting')

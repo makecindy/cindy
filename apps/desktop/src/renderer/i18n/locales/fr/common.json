@@ -26623,6 +26623,8 @@
         "description": "Veuillez envoyer les informations suivantes par e-mail à {{email}} pour demander une facture.",
         "requiredInfo": "Veuillez inclure ces informations dans votre e-mail :",
         "emailSubject": "Demande de facture pour la commande {{orderId}}",
+        "topUpApplication": "Cindy Personnel",
+        "topUpTitleHint": "Pour une facture personnelle, indiquez votre nom ou « Particulier ». Pour une facture professionnelle, indiquez la raison sociale et le numéro fiscal.",
         "personalInvoicePolicy": "Les factures des recharges Cindy Personal sont émises par défaut <strong>au nom d'un particulier</strong>. Vous pouvez indiquer votre nom ou « Particulier » comme intitulé de facture. Si vous avez besoin d'une facture au nom de votre entreprise pour un remboursement de frais, fournissez <strong>une attestation de remboursement portant le cachet officiel de l'entreprise</strong> et précisant l'intitulé de la facture.",
         "invoiceTitleHint": "Instructions : pour une facture au nom d'un particulier, indiquez votre nom ou « Particulier ». Pour une facture au nom de votre entreprise en vue d'un remboursement de frais, joignez une attestation de remboursement portant le cachet officiel de l'entreprise et précisant l'intitulé de la facture.",
         "emailBody": "Bonjour,\n\nJe souhaite demander une facture pour la commande suivante :\n\n────────────────────\nID de commande : {{orderId}}\nIdentifiant de transaction du prestataire : {{providerTransactionId}}\nApplication : {{application}}\nMoyen de paiement : {{paymentMethod}}\nMontant de la facture : {{amount}}\nIntitulé de la facture : \n{{invoiceTitleHint}}\n\nPersonne à contacter : \nNuméro de téléphone : \nE-mail : \n────────────────────\n\nMerci.",
@@ -26640,6 +26642,7 @@
           "application": "Application",
           "paymentMethod": "Moyen de paiement",
           "amount": "Montant de la facture",
+          "taxId": "Numéro fiscal",
           "invoiceTitle": "Intitulé de la facture",
           "contact": "Personne à contacter",
           "phone": "Numéro de téléphone",
@@ -26659,6 +26662,7 @@
           "phoneOptional": "Téléphone (facultatif)",
           "phonePlaceholder": "Numéro de téléphone",
           "holdHint": "La demande est transmise au service financier 7 jours après le paiement et la facture vous est envoyée par e-mail.",
+          "companyName": "Raison sociale",
           "companyMailHint": "Envoyez l’attestation de remboursement tamponnée et les détails de la commande à",
           "submitAction": "Envoyer la demande",
           "submitting": "Envoi…",
@@ -26694,6 +26698,7 @@
             "numberCopyFailed": "Impossible de copier le numéro de facture"
           },
           "errors": {
+            "taxIdRequired": "Saisissez le numéro fiscal de l’entreprise.",
             "titleRequired": "Veuillez saisir l’intitulé de la facture.",
             "emailInvalid": "Veuillez saisir une adresse e-mail valide.",
             "invalidParams": "Vérifiez l’intitulé et l’adresse e-mail puis réessayez.",

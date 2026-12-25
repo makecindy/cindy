@@ -2257,7 +2257,7 @@ function PromotionalGrantStatus({ state }: { state: ModelAccessPromotionalGrantS
 }
 
 type BillingRequest = {
-  order: Pick<BillingPaymentHistoryRecord, 'amount' | 'currency' | 'provider' | 'providerTransactionId'> & {
+  order: Pick<BillingPaymentHistoryRecord, 'amount' | 'currency' | 'provider' | 'providerTransactionId' | 'sourceType'> & {
     orderId: string;
   };
 } & ({ kind: 'invoice' } | { kind: 'refund'; reason: string });
@@ -2344,7 +2344,7 @@ export function OrderHistoryCard({
     setRequest({
       ...draft,
       order: {
-        orderId: order.sourceId, amount: order.amount, currency: order.currency,
+        orderId: order.sourceId, sourceType: order.sourceType, amount: order.amount, currency: order.currency,
         provider: order.provider, providerTransactionId: order.providerTransactionId,
       },
     });
@@ -2598,6 +2598,8 @@ function BillingRequestDialog({
   const { send, isSending } = useBillingRequestEmail();
   const order = request?.order;
   const isRefund = request?.kind === 'refund';
+  const isTopUpInvoice = request?.kind === 'invoice' && order?.sourceType === 'CREDIT_TOPUP';
+  const application = isTopUpInvoice ? t('billing.orders.invoice.topUpApplication') : 'Cindy';
   const translationPrefix = isRefund ? 'billing.orders.refund' : 'billing.orders.invoice';
   const recipient = isRefund ? BILLING_FEEDBACK_EMAIL : BILLING_SUPPORT_EMAIL;
   const paymentMethod = isSupportedBillingProvider(order?.provider ?? undefined)
@@ -2612,12 +2614,14 @@ function BillingRequestDialog({
     const body = t(`${translationPrefix}.emailBody`, {
       orderId: order.orderId,
       providerTransactionId,
-      application: 'Cindy',
+      application,
       paymentMethod,
       amount,
       ...(request.kind === 'refund'
         ? { reason: request.reason }
-        : { invoiceTitleHint: t('billing.orders.invoice.invoiceTitleHint') }),
+        : { invoiceTitleHint: t(isTopUpInvoice
+          ? 'billing.orders.invoice.topUpTitleHint'
+          : 'billing.orders.invoice.invoiceTitleHint') }),
     });
     return { subject, body };
   };
@@ -2680,14 +2684,16 @@ function BillingRequestDialog({
       </p>
 
       {!isRefund && <p className="mt-3 text-12 leading-5 text-[var(--confirm-desc)]">
-        <Trans
-          i18n={i18n}
-          t={t}
-          i18nKey="billing.orders.invoice.personalInvoicePolicy"
-          components={{
-            strong: <strong className="font-semibold text-[var(--confirm-title)]" />,
-          }}
-        />
+        {isTopUpInvoice ? t('billing.orders.invoice.topUpTitleHint') : (
+          <Trans
+            i18n={i18n}
+            t={t}
+            i18nKey="billing.orders.invoice.personalInvoicePolicy"
+            components={{
+              strong: <strong className="font-semibold text-[var(--confirm-title)]" />,
+            }}
+          />
+        )}
       </p>}
 
       <div className="mt-4 divide-y divide-[var(--border-default)] overflow-hidden rounded-xl border border-[var(--border-default)]">
@@ -2701,7 +2707,7 @@ function BillingRequestDialog({
           value={providerTransactionId}
           mono
         />
-        <BillingRequestInfoRow label={t('billing.orders.invoice.fields.application')} value="Cindy" />
+        <BillingRequestInfoRow label={t('billing.orders.invoice.fields.application')} value={application} />
         <BillingRequestInfoRow
           label={t('billing.orders.invoice.fields.paymentMethod')}
           value={paymentMethod}

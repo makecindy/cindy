@@ -201,6 +201,41 @@ describe('TaxInvoiceDialog', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it('requires a tax ID before submitting a company top-up invoice', async () => {
+    const invoice = sampleInvoice({ titleType: 'company', title: '测试企业' });
+    mocks.createTaxInvoice.mockResolvedValue({ ok: true, invoice });
+    const onInvoiceChange = vi.fn();
+    render(
+      <TaxInvoiceDialog
+        order={sampleOrder()}
+        defaultEmail="invoice@example.com"
+        onClose={vi.fn()}
+        onInvoiceChange={onInvoiceChange}
+        onRefresh={vi.fn()}
+        onFallbackToMail={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('radio', { name: '企业抬头' }));
+    fireEvent.change(screen.getByLabelText('企业名称'), { target: { value: ' 测试企业 ' } });
+    const taxId = screen.getByLabelText('税号');
+    const submit = screen.getByRole('button', { name: '提交开票申请' });
+    fireEvent.click(submit);
+    expect(screen.getByText('请输入企业税号。')).toBeTruthy();
+    expect(document.activeElement).toBe(taxId);
+    expect(mocks.createTaxInvoice).not.toHaveBeenCalled();
+
+    fireEvent.change(taxId, { target: { value: '91310000MA1K4ABC2X' } });
+    fireEvent.click(submit);
+    await waitFor(() => expect(onInvoiceChange).toHaveBeenCalledWith('CREDIT_TOPUP:ord_1', invoice));
+    expect(mocks.createTaxInvoice).toHaveBeenCalledWith(expect.objectContaining({
+      titleType: 'company',
+      title: '测试企业',
+      taxId: '91310000MA1K4ABC2X',
+      deliveryEmail: 'invoice@example.com',
+    }));
+  });
+
   it('falls back to legacy mail dialog when server returns UNSUPPORTED', async () => {
     mocks.createTaxInvoice.mockResolvedValue({ ok: false, reason: 'UNSUPPORTED' });
     const onFallbackToMail = vi.fn();
@@ -229,7 +264,7 @@ describe('TaxInvoiceDialog', () => {
   ])('shows the %s payment method and the company reimbursement mail action', async (provider, label) => {
     render(
       <TaxInvoiceDialog
-        order={sampleOrder({ provider })}
+        order={sampleOrder({ sourceType: 'SUBSCRIPTION_INVOICE', provider })}
         defaultEmail="user@example.com"
         onClose={vi.fn()}
         onInvoiceChange={vi.fn()}
@@ -320,7 +355,7 @@ describe('TaxInvoiceDialog', () => {
 
     render(
       <TaxInvoiceDialog
-        order={sampleOrder()}
+        order={sampleOrder({ sourceType: 'SUBSCRIPTION_INVOICE' })}
         defaultEmail="user@example.com"
         onClose={onClose}
         onInvoiceChange={vi.fn()}
@@ -359,7 +394,7 @@ describe('TaxInvoiceDialog', () => {
       const onClose = vi.fn();
       render(
         <TaxInvoiceDialog
-          order={sampleOrder()}
+          order={sampleOrder({ sourceType: 'SUBSCRIPTION_INVOICE' })}
           defaultEmail="user@example.com"
           onClose={onClose}
           onInvoiceChange={vi.fn()}
@@ -395,7 +430,7 @@ describe('TaxInvoiceDialog', () => {
     const onClose = vi.fn();
     const { unmount } = render(
       <TaxInvoiceDialog
-        order={sampleOrder()}
+        order={sampleOrder({ sourceType: 'SUBSCRIPTION_INVOICE' })}
         defaultEmail="user@example.com"
         onClose={onClose}
         onInvoiceChange={vi.fn()}

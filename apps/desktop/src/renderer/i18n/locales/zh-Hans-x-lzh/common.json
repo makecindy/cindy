@@ -26175,6 +26175,8 @@
         "description": "请将下列信息寄至客服信箱 {{email}}，以请开立发票。",
         "requiredInfo": "邮件中请具下列信息：",
         "emailSubject": "请开订单 {{orderId}} 之发票",
+        "topUpApplication": "Cindy 个人版",
+        "topUpTitleHint": "个人抬头，书姓名或“个人”；企业抬头，书企业名及税号。",
         "personalInvoicePolicy": "Cindy 个人版储值，预设开立<strong>个人抬头发票</strong>，抬头可书姓名或「个人」。如需企业抬头发票以供公司报销，请具<strong>加盖公司公章之报销说明</strong>，并于说明中注明开票抬头。",
         "invoiceTitleHint": "填写说明：个人抬头请书姓名或「个人」；如需企业抬头以供公司报销，请随邮件附加盖公司公章、注明开票抬头之报销说明。",
         "emailBody": "敬启者：\n\n欲请开立下列订单之发票：\n\n────────────────────\n订单号：{{orderId}}\n渠道交易号：{{providerTransactionId}}\n应用程序：{{application}}\n付款方式：{{paymentMethod}}\n开票金额：{{amount}}\n发票抬头：\n{{invoiceTitleHint}}\n\n联系人：\n联系电话：\n信箱：\n────────────────────\n\n谨谢。",
@@ -26192,6 +26194,7 @@
           "application": "应用",
           "paymentMethod": "支付方式",
           "amount": "开票金额",
+          "taxId": "税号",
           "invoiceTitle": "发票抬头",
           "contact": "联系人",
           "phone": "联系电话",
@@ -26211,6 +26214,7 @@
           "phoneOptional": "电话（可略）",
           "phonePlaceholder": "电话号码",
           "holdHint": "付款满七日，自呈司库开具，成则发至上列邮址。",
+          "companyName": "企业名称",
           "companyMailHint": "请以钤盖公章之报销说明并单据寄至",
           "submitAction": "呈递开票",
           "submitting": "呈递中…",
@@ -26246,6 +26250,7 @@
             "numberCopyFailed": "誊录编号未成，请重试"
           },
           "errors": {
+            "taxIdRequired": "请书企业税号。",
             "titleRequired": "请填发票抬头",
             "emailInvalid": "请填有效之收票邮址",
             "invalidParams": "请核抬头与邮址后再试",

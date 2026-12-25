@@ -26326,6 +26326,8 @@
         "description": "Sende die folgenden Angaben per E-Mail an {{email}}, um eine Rechnung anzufordern.",
         "requiredInfo": "Gib in deiner E-Mail bitte Folgendes an:",
         "emailSubject": "Rechnungsanfrage für Bestellung {{orderId}}",
+        "topUpApplication": "Cindy Personal",
+        "topUpTitleHint": "Geben Sie für eine private Rechnung Ihren Namen oder „Privatperson“ an. Geben Sie für eine Firmenrechnung den Firmennamen und die Steuernummer an.",
         "personalInvoicePolicy": "Rechnungen für Cindy Personal-Aufladungen werden standardmäßig auf <strong>den Namen einer Privatperson</strong> ausgestellt. Du kannst deinen Namen oder „Privatperson“ als Rechnungsempfänger angeben. Wenn du für eine Kostenerstattung eine Rechnung auf den Namen deines Unternehmens benötigst, lege <strong>eine Kostenerstattungserklärung mit dem offiziellen Firmenstempel</strong> vor, in der der Rechnungsempfänger angegeben ist.",
         "invoiceTitleHint": "Hinweise: Gib für eine Privatrechnung deinen Namen oder „Privatperson“ ein. Für eine Rechnung auf den Namen deines Unternehmens zur Kostenerstattung füge eine Kostenerstattungserklärung mit dem offiziellen Firmenstempel bei, in der der Rechnungsempfänger angegeben ist.",
         "emailBody": "Hallo,\n\nich möchte eine Rechnung für die folgende Bestellung anfordern:\n\n────────────────────\nBestell-ID: {{orderId}}\nTransaktions-ID des Zahlungsanbieters: {{providerTransactionId}}\nAnwendung: {{application}}\nZahlungsmethode: {{paymentMethod}}\nRechnungsbetrag: {{amount}}\nRechnungsempfänger: \n{{invoiceTitleHint}}\n\nKontaktperson: \nTelefonnummer: \nE-Mail: \n────────────────────\n\nVielen Dank.",
@@ -26343,6 +26345,7 @@
           "application": "Anwendung",
           "paymentMethod": "Zahlungsmethode",
           "amount": "Rechnungsbetrag",
+          "taxId": "Steuernummer",
           "invoiceTitle": "Rechnungsempfänger",
           "contact": "Kontaktperson",
           "phone": "Telefonnummer",
@@ -26362,6 +26365,7 @@
           "phoneOptional": "Telefon (optional)",
           "phonePlaceholder": "Telefonnummer",
           "holdHint": "Anfragen werden 7 Tage nach Zahlung an die Buchhaltung gesendet und nach Ausstellung per E-Mail zugestellt.",
+          "companyName": "Firmenname",
           "companyMailHint": "Senden Sie den gestempelten Kostenerstattungsnachweis und die Bestelldaten an",
           "submitAction": "Anfrage senden",
           "submitting": "Wird gesendet…",
@@ -26397,6 +26401,7 @@
             "numberCopyFailed": "Rechnungsnummer konnte nicht kopiert werden"
           },
           "errors": {
+            "taxIdRequired": "Geben Sie die Steuernummer des Unternehmens ein.",
             "titleRequired": "Bitte geben Sie einen Rechnungsempfänger ein.",
             "emailInvalid": "Bitte geben Sie eine gültige E-Mail-Adresse ein.",
             "invalidParams": "Bitte prüfen Sie Rechnungsempfänger und E-Mail-Adresse.",

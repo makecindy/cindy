@@ -26279,6 +26279,8 @@
         "description": "Silakan kirim informasi berikut ke email dukungan {{email}} untuk mengajukan faktur.",
         "requiredInfo": "Sertakan detail berikut di email:",
         "emailSubject": "Permintaan faktur untuk pesanan {{orderId}}",
+        "topUpApplication": "Cindy Personal",
+        "topUpTitleHint": "Untuk faktur pribadi, masukkan nama Anda atau “Perorangan”. Untuk faktur perusahaan, masukkan nama perusahaan dan nomor identitas pajak.",
         "personalInvoicePolicy": "Untuk isi ulang di Cindy Versi pribadi, faktur secara default diterbitkan <strong>atas nama pribadi</strong>; kolom nama bisa diisi namamu atau “Pribadi”. Untuk faktur atas nama perusahaan sebagai penggantian biaya kantor, sertakan <strong>surat keterangan penggantian biaya yang dibubuhi cap resmi perusahaan</strong> dan cantumkan nama pada faktur di surat itu.",
         "invoiceTitleHint": "Petunjuk pengisian: untuk faktur atas nama pribadi, isi namamu atau “Pribadi”; untuk faktur atas nama perusahaan sebagai penggantian biaya kantor, lampirkan surat keterangan penggantian biaya yang dibubuhi cap resmi perusahaan dan mencantumkan nama pada faktur.",
         "emailBody": "Halo,\n\nMohon dibuatkan faktur untuk pesanan berikut:\n\n────────────────────\nID pesanan: {{orderId}}\nID transaksi penyedia: {{providerTransactionId}}\nAplikasi: {{application}}\nMetode pembayaran: {{paymentMethod}}\nJumlah faktur: {{amount}}\nNama pada faktur: \n{{invoiceTitleHint}}\n\nKontak: \nNomor telepon: \nEmail: \n────────────────────\n\nTerima kasih.",
@@ -26296,6 +26298,7 @@
           "application": "Aplikasi",
           "paymentMethod": "Metode pembayaran",
           "amount": "Jumlah faktur",
+          "taxId": "Nomor identitas pajak",
           "invoiceTitle": "Nama pada faktur",
           "contact": "Kontak",
           "phone": "Nomor telepon",
@@ -26315,6 +26318,7 @@
           "phoneOptional": "Telepon (opsional)",
           "phonePlaceholder": "Nomor telepon",
           "holdHint": "Permintaan dikirim ke keuangan 7 hari setelah pembayaran dan faktur akan dikirim melalui email setelah terbit.",
+          "companyName": "Nama perusahaan",
           "companyMailHint": "Kirim surat pernyataan penggantian biaya berstempel perusahaan dan detail pesanan ke",
           "submitAction": "Kirim Permintaan",
           "submitting": "Mengirim…",
@@ -26350,6 +26354,7 @@
             "numberCopyFailed": "Gagal menyalin nomor faktur"
           },
           "errors": {
+            "taxIdRequired": "Masukkan nomor identitas pajak perusahaan.",
             "titleRequired": "Masukkan nama faktur.",
             "emailInvalid": "Masukkan alamat email yang valid.",
             "invalidParams": "Periksa nama faktur dan email lalu coba lagi.",

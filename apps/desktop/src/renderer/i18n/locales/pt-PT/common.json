@@ -26623,6 +26623,8 @@
         "description": "Envie as seguintes informações por e-mail para {{email}} para pedir uma fatura.",
         "requiredInfo": "Inclua estes dados no seu e-mail:",
         "emailSubject": "Pedido de fatura da encomenda {{orderId}}",
+        "topUpApplication": "Cindy Pessoal",
+        "topUpTitleHint": "Para uma fatura particular, indique o seu nome ou «Particular». Para uma fatura empresarial, indique a denominação social e o número de identificação fiscal.",
         "personalInvoicePolicy": "As faturas de carregamentos do Cindy Personal são emitidas, por predefinição, em <strong>nome de uma pessoa singular</strong>. Pode usar o seu nome ou «Particular» como nome na fatura. Se precisar de uma fatura em nome da sua empresa para reembolso de despesas, forneça <strong>uma declaração de reembolso com o carimbo oficial da empresa</strong> que indique o nome a constar na fatura.",
         "invoiceTitleHint": "Instruções: Para uma fatura individual, introduza o seu nome ou «Particular». Para uma fatura em nome da sua empresa para reembolso de despesas, anexe uma declaração de reembolso com o carimbo oficial da empresa e que indique o nome a constar na fatura.",
         "emailBody": "Olá,\n\nGostaria de pedir uma fatura para a seguinte encomenda:\n\n────────────────────\nID da encomenda: {{orderId}}\nID de transação do prestador: {{providerTransactionId}}\nAplicação: {{application}}\nMétodo de pagamento: {{paymentMethod}}\nMontante da fatura: {{amount}}\nNome na fatura: \n{{invoiceTitleHint}}\n\nPessoa de contacto: \nNúmero de telefone: \nE-mail: \n────────────────────\n\nObrigado.",
@@ -26640,6 +26642,7 @@
           "application": "Aplicação",
           "paymentMethod": "Método de pagamento",
           "amount": "Montante da fatura",
+          "taxId": "Número de identificação fiscal",
           "invoiceTitle": "Nome na fatura",
           "contact": "Pessoa de contacto",
           "phone": "Número de telefone",
@@ -26659,6 +26662,7 @@
           "phoneOptional": "Telefone (opcional)",
           "phonePlaceholder": "Número de telefone",
           "holdHint": "O pedido é enviado à contabilidade 7 dias após o pagamento e a fatura será enviada por e-mail assim que emitida.",
+          "companyName": "Denominação social",
           "companyMailHint": "Envie a declaração de reembolso carimbada pela empresa e os dados da encomenda para",
           "submitAction": "Submeter pedido",
           "submitting": "A submeter…",
@@ -26694,6 +26698,7 @@
             "numberCopyFailed": "Não foi possível copiar o número da fatura"
           },
           "errors": {
+            "taxIdRequired": "Introduza o número de identificação fiscal da empresa.",
             "titleRequired": "Introduza o titular da fatura.",
             "emailInvalid": "Introduza um endereço de e-mail válido.",
             "invalidParams": "Verifique o titular e o e-mail e tente novamente.",

@@ -98,6 +98,8 @@ vi.mock('react-i18next', async (importOriginal) => ({
           'billing.usage.promotionalDetails.rolloverName',
           'billing.orders.invoice.personalInvoicePolicy',
           'billing.orders.invoice.invoiceTitleHint',
+          'billing.orders.invoice.topUpTitleHint',
+          'billing.orders.invoice.topUpApplication',
           'billing.orders.invoice.emailSubject',
           'billing.orders.invoice.emailBody',
           'billing.orders.refund.emailSubject',
@@ -4641,7 +4643,11 @@ describe('BillingPage order history', () => {
     const [firstAction] = await screen.findAllByRole('button', { name: 'billing.orders.invoice.action' });
     fireEvent.click(firstAction);
     const dialog = within(screen.getByRole('dialog'));
-    const title = dialog.getByLabelText('billing.orders.invoice.fields.invoiceTitle');
+    fireEvent.click(dialog.getByRole('radio', { name: 'billing.orders.invoice.selfService.companyTab' }));
+    const title = dialog.getByLabelText('billing.orders.invoice.selfService.companyName');
+    fireEvent.change(dialog.getByLabelText('billing.orders.invoice.fields.taxId'), {
+      target: { value: '91310000MA1K4ABC2X' },
+    });
     fireEvent.change(title, { target: { value: 'Draft invoice title' } });
     fireEvent.change(dialog.getByLabelText('billing.orders.invoice.selfService.deliveryEmail'), {
       target: { value: 'draft@example.com' },
@@ -4652,7 +4658,7 @@ describe('BillingPage order history', () => {
       fireEvent.click(dialog.getByRole('button', { name: submitLabel }));
     });
     expect(title).toHaveProperty('value', 'Draft invoice title');
-    expect(dialog.getByLabelText('billing.orders.invoice.fields.invoiceTitle')).toBe(title);
+    expect(dialog.getByLabelText('billing.orders.invoice.selfService.companyName')).toBe(title);
     expect(history).toHaveBeenCalledTimes(2);
 
     if (matchesOrder) {
@@ -4885,7 +4891,7 @@ describe('BillingPage order history', () => {
   );
 
   it.each(Object.entries(invoiceLocales))(
-    'shows the policy in the dialog and places title instructions beside the email field for %s',
+    'identifies the personal edition and includes company tax ID instructions in top-up mail for %s',
     async (locale, resources) => {
       await i18n.changeLanguage(locale);
       install([order({ orderId: 'o-company-reimbursement' })]);
@@ -4894,47 +4900,26 @@ describe('BillingPage order history', () => {
         .mockResolvedValueOnce({ success: false })
         .mockResolvedValueOnce({ success: true });
       uiMocks.confirm.mockResolvedValueOnce(true);
-      const policy = resources.billing.orders.invoice.personalInvoicePolicy.replace(
-        /<\/?strong>/g,
-        '',
-      );
-      if (locale === 'zh-CN') {
-        expect(policy).toBe(
-          'Cindy 个人版充值默认开具个人抬头发票，抬头可填写姓名或“个人”。如需开具企业抬头发票用于公司报销，请提供加盖公司公章的报销说明，并在说明中注明开票抬头。',
-        );
-      }
-
+      const { fields, topUpApplication, topUpTitleHint, invoiceTitleHint } = resources.billing.orders.invoice;
       render(<BillingPage />);
       fireEvent.click(await screen.findByRole('button', { name: 'billing.orders.invoice.action' }));
-      const dialog = await screen.findByRole('alertdialog');
-      const policyParagraph = within(dialog).getByText(
-        (_, element) => element?.tagName === 'P' && element.textContent === policy,
-      );
-      expect(policyParagraph.querySelectorAll('strong')).toHaveLength(2);
-      if (locale === 'zh-CN') {
-        expect(
-          Array.from(policyParagraph.querySelectorAll('strong'), (node) => node.textContent),
-        ).toEqual(['个人抬头发票', '加盖公司公章的报销说明']);
-      }
-      fireEvent.click(screen.getByRole('button', { name: 'billing.orders.invoice.sendAction' }));
+      const dialog = within(await screen.findByRole('alertdialog'));
+      expect(dialog.getByText(topUpTitleHint)).toBeTruthy();
+      expect(dialog.getByText(topUpApplication)).toBeTruthy();
+      fireEvent.click(dialog.getByRole('button', { name: 'billing.orders.invoice.sendAction' }));
 
       await waitFor(() => expect(openExternal).toHaveBeenCalledTimes(2));
       const mailto = new URL(openExternal.mock.calls[0][0] as string);
       const gmail = new URL(openExternal.mock.calls[1][0] as string);
       const body = mailto.searchParams.get('body');
-      const { fields, invoiceTitleHint } = resources.billing.orders.invoice;
-      expect(body).toContain(`\n${invoiceTitleHint}\n\n`);
-      expect(body).not.toContain(policy);
+      expect(body).toContain(topUpApplication);
+      expect(body).toContain(`\n${topUpTitleHint}\n\n`);
+      expect(body).not.toContain(invoiceTitleHint);
       const titlePosition = body!.indexOf(fields.invoiceTitle);
-      const hintPosition = body!.indexOf(invoiceTitleHint);
+      const hintPosition = body!.indexOf(topUpTitleHint);
       expect(titlePosition).toBeGreaterThan(body!.indexOf('o-company-reimbursement'));
       expect(hintPosition).toBeGreaterThan(titlePosition);
       expect(hintPosition).toBeLessThan(body!.indexOf(fields.contact));
-      if (locale === 'zh-CN') {
-        expect(body).toContain(
-          '发票抬头：\n填写说明：个人抬头请填写姓名或“个人”；如需企业抬头用于公司报销，请随邮件附上加盖公司公章、注明开票抬头的报销说明。',
-        );
-      }
       expect(body).toContain('o-company-reimbursement');
       expect(body).not.toContain('{{');
       expect(body).not.toContain('<strong>');
@@ -4945,6 +4930,34 @@ describe('BillingPage order history', () => {
       expect(gmail.searchParams.get('su')).toBe(subject);
     },
   );
+
+  it('returns a company top-up to the legacy mail dialog when the create route is unavailable', async () => {
+    const history = install([order()]);
+    const [record] = (await history()).records;
+    history.mockResolvedValueOnce({ records: [{ ...record, taxInvoice: null }], nextCursor: null, taxInvoiceSupported: true });
+    const submit = vi.fn().mockResolvedValue({ ok: false, reason: 'UNSUPPORTED' });
+    window.electronAPI.billing.createTaxInvoice = submit;
+
+    render(<BillingPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'billing.orders.invoice.action' }));
+    const dialog = within(screen.getByRole('dialog'));
+    fireEvent.click(dialog.getByRole('radio', { name: 'billing.orders.invoice.selfService.companyTab' }));
+    fireEvent.change(dialog.getByLabelText('billing.orders.invoice.selfService.companyName'), {
+      target: { value: 'Example Test Company' },
+    });
+    fireEvent.change(dialog.getByLabelText('billing.orders.invoice.fields.taxId'), {
+      target: { value: '91310000MA1K4ABC2X' },
+    });
+    fireEvent.change(dialog.getByLabelText('billing.orders.invoice.selfService.deliveryEmail'), {
+      target: { value: 'invoice@example.com' },
+    });
+    fireEvent.click(dialog.getByRole('button', { name: 'billing.orders.invoice.selfService.submitAction' }));
+
+    const fallback = within(await screen.findByRole('alertdialog'));
+    expect(fallback.getByText(i18n.t('billing.orders.invoice.topUpApplication'))).toBeTruthy();
+    expect(fallback.getByText(i18n.t('billing.orders.invoice.topUpTitleHint'))).toBeTruthy();
+    expect(window.electronAPI.openExternal).not.toHaveBeenCalled();
+  });
 
   it('opens a prefilled Gmail compose page when the mail app cannot be opened', async () => {
     install([order({ orderId: 'o-gmail-fallback' })]);

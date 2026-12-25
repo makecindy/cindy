@@ -1052,14 +1052,30 @@ describe('gift card purchase IPC', () => {
       }),
     );
 
-    fetch.mockRejectedValueOnce(new ServerApiError('NOT_FOUND', 404, 'not found'));
-    await expect(create(event, {
+    const companyRequest = {
       sourceType: 'CREDIT_TOPUP',
       sourceId: 'order_1',
-      titleType: 'personal',
-      title: '张三',
-      deliveryEmail: 'user@example.com',
-    })).resolves.toEqual({ ok: false, reason: 'UNSUPPORTED' });
+      titleType: 'company',
+      title: '测试企业',
+      deliveryEmail: 'invoice@example.com',
+    };
+    await expect(create(event, companyRequest)).resolves.toEqual({ ok: false, reason: 'INVALID_PARAMS' });
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    const companyInvoice = { ...invoice, titleType: 'company', title: companyRequest.title, deliveryEmail: companyRequest.deliveryEmail };
+    const companyWithTaxId = { ...companyRequest, taxId: ' 91310000ma1k4abc2x ' };
+    fetch.mockResolvedValueOnce({ invoice: companyInvoice });
+    await expect(create(event, companyWithTaxId)).resolves.toEqual({ ok: true, invoice: companyInvoice });
+    expect(fetch).toHaveBeenLastCalledWith(
+      '/api/billing/tax-invoices',
+      expect.objectContaining({
+        method: 'POST',
+        body: { ...companyRequest, taxId: '91310000MA1K4ABC2X' },
+      }),
+    );
+
+    fetch.mockRejectedValueOnce(new ServerApiError('NOT_FOUND', 404, 'not found'));
+    await expect(create(event, companyWithTaxId)).resolves.toEqual({ ok: false, reason: 'UNSUPPORTED' });
 
     fetch.mockRejectedValueOnce(new ServerApiError('TAX_INVOICE_NOT_AVAILABLE', 409, 'conflict'));
     await expect(create(event, {
