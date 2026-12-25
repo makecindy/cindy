@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createBackgroundConnection } from '@/device-link/backgroundConnection';
+import {
+  BACKGROUND_STOP_GRACE_MS,
+  BACKGROUND_SHORT_KEEPALIVE_MS,
+  createBackgroundConnection,
+  type BackgroundKeepAliveLease,
+} from '@/device-link/backgroundConnection';
 import { createRemoteSyncCoordinator, retryRemoteSyncRead } from '@/device-link/remoteSyncTask';
 import { readProgressiveMessageWindow, settleProgressiveSnapshot, runSessionMessagesSnapshotSingleFlight } from '@/device-link/sessionSnapshotSingleFlight';
 import { notificationRecoveryRoute } from '@/notifications/pushRegistrationModel';
@@ -201,6 +206,368 @@ describe('background push recovery', () => {
     expect(g.stop).toHaveBeenCalledTimes(1);
     expect(g.report).toHaveBeenLastCalledWith({ phase: 'stop', generation: 1, elapsedMs: 3500, reason: 'grace', releaseOutcome: 'timed-out' });
     g.lifecycle.dispose();
+  });
+
+  function keepAliveFixture(options?: {
+    canKeepAlive?: () => boolean;
+    budgetMs?: number;
+    granted?: boolean;
+    deferGrant?: boolean;
+    releaseTopics?: () => Promise<void>[];
+    pendingTransitions?: () => Promise<void>[];
+  }) {
+    let background = true;
+    let holds = 0;
+    const stop = vi.fn();
+    const connect = vi.fn();
+    const report = vi.fn();
+    const releaseTopics = vi.fn(options?.releaseTopics ?? (() => []));
+    const leaseEnds: ReturnType<typeof vi.fn>[] = [];
+    const expiringCallbacks: Array<() => void> = [];
+    const pendingGrants: Array<ReturnType<typeof deferred<BackgroundKeepAliveLease>>> = [];
+    const beginKeepAliveLease = vi.fn(
+      (maxMs: number, leaseOptions: { onExpiring: () => void }) => {
+        expiringCallbacks.push(leaseOptions.onExpiring);
+        const end = vi.fn();
+        leaseEnds.push(end);
+        const lease: BackgroundKeepAliveLease = {
+          granted: options?.granted ?? true,
+          budgetMs: options?.budgetMs ?? maxMs,
+          end,
+        };
+        if (options?.deferGrant) {
+          const pending = deferred<BackgroundKeepAliveLease>();
+          pendingGrants.push(pending);
+          return pending.promise;
+        }
+        return Promise.resolve(lease);
+      },
+    );
+    const lifecycle = createBackgroundConnection({
+      isBackground: () => background,
+      isHeld: () => holds > 0,
+      canKeepAlive: options?.canKeepAlive ?? (() => true),
+      shortKeepAliveMs: BACKGROUND_SHORT_KEEPALIVE_MS,
+      beginKeepAliveLease,
+      releaseTopics,
+      pendingTransitions: options?.pendingTransitions,
+      stop,
+      connect,
+      report,
+      graceMs: 2_500,
+      releaseWaitMs: 1_000,
+      suspendMs: 10_000,
+    });
+    const hold = () => {
+      holds += 1;
+      lifecycle.held();
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        holds -= 1;
+        if (holds === 0) lifecycle.unheld();
+      };
+    };
+    return {
+      lifecycle,
+      hold,
+      stop,
+      connect,
+      report,
+      releaseTopics,
+      beginKeepAliveLease,
+      leaseEnds,
+      expiringCallbacks,
+      pendingGrants,
+      enterBackground: (allowShortKeepAlive = true) => {
+        background = true;
+        lifecycle.background({ allowShortKeepAlive });
+      },
+      active: () => {
+        background = false;
+        lifecycle.active();
+      },
+    };
+  }
+
+  it('keeps the underlying link alive up to 12s while releasing session topics at t=0 and avoids the 10s suspend reset when JS stays alive', async () => {
+    const f = keepAliveFixture();
+    f.enterBackground(true);
+    expect(f.releaseTopics).toHaveBeenCalledTimes(1);
+    expect(f.beginKeepAliveLease).toHaveBeenCalledTimes(1);
+    expect(f.beginKeepAliveLease.mock.calls[0][0]).toBe(13_000);
+
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(f.stop).not.toHaveBeenCalled();
+    expect(f.leaseEnds[0]).not.toHaveBeenCalled();
+
+    f.active();
+    expect(f.stop).not.toHaveBeenCalled();
+    expect(f.leaseEnds[0]).toHaveBeenCalledTimes(1);
+    expect(f.connect).toHaveBeenCalledExactlyOnceWith('active');
+    expect(f.report).toHaveBeenCalledWith(expect.objectContaining({
+      phase: 'active',
+      keepAlive: true,
+    }));
+    f.lifecycle.dispose();
+  });
+
+  it('keeps the original grace retry when the initial topic release rejects', async () => {
+    let releaseCalls = 0;
+    const f = keepAliveFixture({
+      releaseTopics: () => {
+        releaseCalls += 1;
+        return [releaseCalls === 1 ? Promise.reject(new Error('unsubscribe failed')) : Promise.resolve()];
+      },
+    });
+    f.enterBackground(true);
+    await Promise.resolve();
+    expect(f.beginKeepAliveLease).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(f.releaseTopics).toHaveBeenCalledTimes(2);
+    expect(f.stop).toHaveBeenCalledTimes(1);
+    f.lifecycle.dispose();
+  });
+
+  it('keeps the original grace timeout when the initial topic release never settles', async () => {
+    const pending = deferred<void>();
+    let releaseCalls = 0;
+    const f = keepAliveFixture({
+      releaseTopics: () => {
+        releaseCalls += 1;
+        return [releaseCalls === 1 ? pending.promise : new Promise<void>(() => {})];
+      },
+    });
+    f.enterBackground(true);
+    await Promise.resolve();
+    expect(f.beginKeepAliveLease).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(f.releaseTopics).toHaveBeenCalledTimes(2);
+    expect(f.stop).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(999);
+    expect(f.stop).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.stop).toHaveBeenCalledTimes(1);
+
+    pending.resolve();
+    await vi.runAllTimersAsync();
+    expect(f.beginKeepAliveLease).not.toHaveBeenCalled();
+    expect(f.stop).toHaveBeenCalledTimes(1);
+    f.lifecycle.dispose();
+  });
+
+  it('ends a late keepalive grant after the grace shutdown has already started', async () => {
+    const transitions = deferred<void>();
+    const f = keepAliveFixture({
+      deferGrant: true,
+      pendingTransitions: () => [transitions.promise],
+    });
+    f.enterBackground(true);
+    expect(f.beginKeepAliveLease).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(f.stop).not.toHaveBeenCalled();
+
+    const staleEnd = vi.fn();
+    f.pendingGrants[0].resolve({ granted: true, budgetMs: 13_000, end: staleEnd });
+    await Promise.resolve();
+    expect(staleEnd).toHaveBeenCalledOnce();
+    expect(f.report).not.toHaveBeenCalledWith(expect.objectContaining({ phase: 'keepalive-granted' }));
+
+    transitions.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(f.stop).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(f.stop).toHaveBeenCalledTimes(1);
+    f.lifecycle.dispose();
+  });
+
+  it('stops cleanly at 12s, releases the native lease, and triggers suspend reset when returning later', async () => {
+    const f = keepAliveFixture();
+    f.enterBackground(true);
+    await vi.advanceTimersByTimeAsync(11_999);
+    expect(f.stop).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.stop).toHaveBeenCalledTimes(1);
+    expect(f.leaseEnds[0]).toHaveBeenCalledTimes(1);
+    expect(f.report).toHaveBeenLastCalledWith(expect.objectContaining({
+      phase: 'stop',
+      reason: 'grace',
+    }));
+
+    vi.setSystemTime(Date.now() + 30_000);
+    f.active();
+    expect(f.stop).toHaveBeenCalledTimes(2);
+    expect(f.report).toHaveBeenLastCalledWith(expect.objectContaining({
+      phase: 'stop',
+      reason: 'suspended',
+    }));
+    expect(f.connect).toHaveBeenLastCalledWith('active');
+    f.lifecycle.dispose();
+  });
+
+  it('stops immediately without waiting releaseWaitMs when iOS fires onExpiring early', async () => {
+    const f = keepAliveFixture();
+    f.enterBackground(true);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(f.stop).not.toHaveBeenCalled();
+
+    f.expiringCallbacks[0]();
+    expect(f.stop).toHaveBeenCalledTimes(1);
+    expect(f.leaseEnds[0]).toHaveBeenCalledTimes(1);
+    expect(f.report).toHaveBeenLastCalledWith(expect.objectContaining({
+      phase: 'stop',
+      reason: 'lease-expiring',
+    }));
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(f.stop).toHaveBeenCalledTimes(1);
+    f.lifecycle.dispose();
+  });
+
+  it('lets native expiry interrupt a pending graceful shutdown', async () => {
+    const transitions = deferred<void>();
+    const f = keepAliveFixture({
+      pendingTransitions: () => [transitions.promise],
+    });
+    f.enterBackground(true);
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(f.stop).not.toHaveBeenCalled();
+
+    f.expiringCallbacks[0]();
+    expect(f.stop).toHaveBeenCalledTimes(1);
+    expect(f.leaseEnds[0]).toHaveBeenCalledTimes(1);
+    expect(f.report).toHaveBeenLastCalledWith(expect.objectContaining({
+      phase: 'stop',
+      reason: 'lease-expiring',
+    }));
+
+    transitions.resolve();
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(f.stop).toHaveBeenCalledTimes(1);
+    expect(f.leaseEnds[0]).toHaveBeenCalledTimes(1);
+    f.lifecycle.dispose();
+  });
+
+  it('detects real OS suspend wall-clock drift at 0ms even before 10s and forces suspend reset', async () => {
+    const f = keepAliveFixture();
+    f.enterBackground(true);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(f.stop).not.toHaveBeenCalled();
+
+    vi.setSystemTime(Date.now() + 5_000);
+    f.active();
+    expect(f.stop).toHaveBeenCalledTimes(1);
+    expect(f.leaseEnds[0]).toHaveBeenCalledTimes(1);
+    expect(f.report).toHaveBeenCalledWith(expect.objectContaining({
+      phase: 'stop',
+      reason: 'suspended',
+    }));
+    expect(f.connect).toHaveBeenLastCalledWith('active');
+    f.lifecycle.dispose();
+  });
+
+  it('never requests short keepalive on cold background wakes or offline entries and falls back to 2.5s when lease is too short', async () => {
+    const cold = keepAliveFixture();
+    cold.enterBackground(false);
+    expect(cold.beginKeepAliveLease).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(cold.stop).toHaveBeenCalledTimes(1);
+    cold.lifecycle.dispose();
+
+    const offline = keepAliveFixture({ canKeepAlive: () => false });
+    offline.enterBackground(true);
+    expect(offline.beginKeepAliveLease).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(offline.stop).toHaveBeenCalledTimes(1);
+    offline.lifecycle.dispose();
+
+    const shortLease = keepAliveFixture({ budgetMs: 3_000 });
+    shortLease.enterBackground(true);
+    await Promise.resolve();
+    expect(shortLease.leaseEnds[0]).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(shortLease.stop).toHaveBeenCalledTimes(1);
+    shortLease.lifecycle.dispose();
+  });
+
+  it('releases late native grants across rapid foreground cycling and cancels keepalive when connection drops', async () => {
+    const f = keepAliveFixture({ deferGrant: true });
+    f.enterBackground(true);
+    f.active();
+    const staleEnd = vi.fn();
+    f.pendingGrants[0].resolve({ granted: true, budgetMs: 13_000, end: staleEnd });
+    await Promise.resolve();
+    expect(staleEnd).toHaveBeenCalledTimes(1);
+    expect(f.stop).not.toHaveBeenCalled();
+
+    const dropping = keepAliveFixture();
+    dropping.enterBackground(true);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(dropping.stop).not.toHaveBeenCalled();
+    dropping.lifecycle.noteConnectionLost();
+    expect(dropping.stop).toHaveBeenCalledTimes(1);
+    expect(dropping.leaseEnds[0]).toHaveBeenCalledTimes(1);
+    expect(dropping.report).toHaveBeenLastCalledWith(expect.objectContaining({
+      phase: 'stop',
+      reason: 'connection-lost',
+    }));
+
+    const heldDropping = keepAliveFixture();
+    const releaseHold = heldDropping.hold();
+    heldDropping.enterBackground(true);
+    await vi.advanceTimersByTimeAsync(4_000);
+    heldDropping.lifecycle.noteConnectionLost();
+    expect(heldDropping.stop).not.toHaveBeenCalled();
+    expect(heldDropping.leaseEnds[0]).toHaveBeenCalledTimes(1);
+    releaseHold();
+    expect(heldDropping.stop).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(heldDropping.stop).toHaveBeenCalledTimes(1);
+    heldDropping.lifecycle.dispose();
+    f.lifecycle.dispose();
+    dropping.lifecycle.dispose();
+  });
+
+  it('stops on mid-background suspend drift without duplicate suspend stop on immediate foreground return, and hands off keepalive lease to active hold at 12s', async () => {
+    const drifting = keepAliveFixture();
+    drifting.enterBackground(true);
+    await vi.advanceTimersByTimeAsync(2_000);
+    vi.setSystemTime(Date.now() + 5_000);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(drifting.stop).toHaveBeenCalledTimes(1);
+    expect(drifting.leaseEnds[0]).toHaveBeenCalledTimes(1);
+    expect(drifting.report).toHaveBeenLastCalledWith(expect.objectContaining({
+      phase: 'stop',
+      reason: 'suspended',
+    }));
+
+    drifting.active();
+    expect(drifting.stop).toHaveBeenCalledTimes(1);
+    expect(drifting.connect).toHaveBeenLastCalledWith('active');
+    drifting.lifecycle.dispose();
+
+    const handedOff = keepAliveFixture();
+    handedOff.enterBackground(true);
+    const releaseHold = handedOff.hold();
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(handedOff.stop).not.toHaveBeenCalled();
+    expect(handedOff.leaseEnds[0]).toHaveBeenCalledTimes(1);
+    expect(handedOff.report).toHaveBeenLastCalledWith(expect.objectContaining({
+      phase: 'grace-fired',
+      held: true,
+    }));
+
+    releaseHold();
+    expect(handedOff.stop).toHaveBeenCalledTimes(1);
+    expect(handedOff.report).toHaveBeenLastCalledWith(expect.objectContaining({
+      phase: 'stop',
+      reason: 'hold-released',
+    }));
+    handedOff.lifecycle.dispose();
   });
 });
 
@@ -468,5 +835,79 @@ describe('superseded recovery reads', () => {
     history.resolve();
     await vi.advanceTimersByTimeAsync(0);
     expect(committed).not.toHaveBeenCalled();
+  });
+
+  it.each([1_000, 2_500, 5_000, 10_000])('keeps connection alive across a %i ms short background switch with an explicit keepalive lease', async (awayMs) => {
+    let background = false;
+    const stop = vi.fn();
+    const connect = vi.fn();
+    const leaseEnd = vi.fn();
+    const beginKeepAliveLease = vi.fn(async (maxMs: number) => ({
+      granted: true,
+      budgetMs: maxMs,
+      end: leaseEnd,
+    }));
+    const lifecycle = createBackgroundConnection({
+      isBackground: () => background,
+      releaseTopics: () => [],
+      stop,
+      connect,
+      shortKeepAliveMs: BACKGROUND_SHORT_KEEPALIVE_MS,
+      beginKeepAliveLease,
+      graceMs: BACKGROUND_STOP_GRACE_MS,
+      releaseWaitMs: 1_000,
+      suspendMs: 18_000,
+    });
+    expect(BACKGROUND_STOP_GRACE_MS).toBe(2_500);
+    background = true;
+    lifecycle.background({ allowShortKeepAlive: true });
+    await vi.advanceTimersByTimeAsync(awayMs);
+    expect(stop).not.toHaveBeenCalled();
+    background = false;
+    lifecycle.active();
+    expect(stop).not.toHaveBeenCalled();
+    expect(beginKeepAliveLease).toHaveBeenCalledOnce();
+    expect(leaseEnd).toHaveBeenCalledOnce();
+    expect(connect).toHaveBeenCalledExactlyOnceWith('active');
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(stop).not.toHaveBeenCalled();
+    lifecycle.dispose();
+  });
+
+  it('cleanly stops after long background exceeding grace and stops as suspended after OS freeze', async () => {
+    let background = true;
+    const stop = vi.fn();
+    const connect = vi.fn();
+    const report = vi.fn();
+    const lifecycle = createBackgroundConnection({
+      isBackground: () => background,
+      releaseTopics: () => [],
+      stop,
+      connect,
+      report,
+      graceMs: BACKGROUND_STOP_GRACE_MS,
+      releaseWaitMs: 1_000,
+      suspendMs: 18_000,
+    });
+
+    lifecycle.background();
+    await vi.advanceTimersByTimeAsync(BACKGROUND_STOP_GRACE_MS - 100);
+    expect(stop).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(report).toHaveBeenCalledWith(expect.objectContaining({ phase: 'stop', reason: 'grace' }));
+
+    background = false;
+    lifecycle.active();
+    expect(connect).toHaveBeenLastCalledWith('active');
+
+    background = true;
+    lifecycle.background();
+    vi.setSystemTime(Date.now() + 25_000);
+    background = false;
+    lifecycle.active();
+    expect(stop).toHaveBeenCalledTimes(2);
+    expect(report).toHaveBeenCalledWith(expect.objectContaining({ phase: 'stop', reason: 'suspended' }));
+    lifecycle.dispose();
   });
 });

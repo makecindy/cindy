@@ -9004,7 +9004,7 @@
           "reasonExpired": "The cloud computer’s paid term has ended. Renew it to update it.",
           "reasonReleaseUnavailable": "The new version isn’t available right now. Try again later.",
           "reasonUnsupported": "This cloud computer can’t be updated here yet.",
-          "reasonHostOutdated": "The Cindy background service on this cloud computer is too old to update online. Reinstall it once from the web console to enable online updates. Reinstalling wipes the system disk.",
+          "reasonHostOutdated": "The Cindy background service on this cloud computer needs a system reinstall to enable online updates. Reinstalling erases the system disk. Check what the web console can restore and back up important data first.",
           "outcomeUpdated": "Updated to {{version}}.",
           "outcomeAlreadyCurrent": "Already up to date.",
           "outcomeBusy": "A session was running, so it wasn’t updated.",
@@ -18300,11 +18300,14 @@
         "action": "View Billing Options"
       },
       "groupQuota": {
-        "short": "{{amount}} left",
+        "dailyExhausted": "Daily limit reached",
+        "dailyUsed": "Used today / Daily limit",
+        "dailyShared": "Models in this group share the daily quota",
+        "dailyShort": "Today · {{amount}} left",
+        "short": "Month · {{amount}} left",
         "exhausted": "This month’s quota used up",
         "details": "Group quota details",
         "remainingAmount": "{{amount}} remaining",
-        "remainingPercent": "{{percent}} remaining",
         "usedTotal": "Used this month / total",
         "models": "Models in this group",
         "reset": "Resets {{at}}",
@@ -28768,6 +28771,10 @@
       "title": "Cindy’s window process was terminated externally",
       "description": "The window process was forcibly ended by another program or the system, which closed Cindy. Would you like to diagnose what happened? We’ll prepare a session draft with exit details and redacted logs for you to review before sending."
     },
+    "rendererCrashed": {
+      "title": "Cindy’s UI process crashed",
+      "description": "The main window’s UI process crashed, which closed Cindy. Would you like to diagnose what happened? We’ll prepare a session draft with exit details and redacted logs for you to review before sending."
+    },
     "diagnose": "Diagnose problem",
     "later": "Not now",
     "logExcerpt": "Relevant logs (excerpt; may be incomplete)",
@@ -29449,7 +29456,8 @@
     "saveFailed": "Settings were not saved. Try again.",
     "archivedNotice": "Automatically archived idle sessions: {{count}}",
     "undo": "Undo",
-    "undoFailed": "Could not undo. Restore the sessions from Archived."
+    "undoFailed": "Could not undo. Restore the sessions from Archived.",
+    "undoPartial": "Restored {{restored}} of {{total}} sessions. Check Archived for the rest."
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",
@@ -29643,7 +29651,7 @@
       "rebootTitle": "Reboot “{{name}}”?",
       "rebootDescription": "Rebooting briefly interrupts running sessions and remote connections. The cloud computer will reconnect automatically once started.",
       "reinstallTitle": "Reinstall OS on “{{name}}”?",
-      "reinstallDescription": "Reinstalling wipes the system disk and restores the initial image. Continue to open the web console to confirm.",
+      "reinstallDescription": "Reinstalling erases the system disk. Even if you choose to keep your data, files outside your home folder and Docker volumes won’t be restored. Back up important data before confirming in the web console.",
       "reinstallAction": "Open console to reinstall"
     },
     "reconnect": {
