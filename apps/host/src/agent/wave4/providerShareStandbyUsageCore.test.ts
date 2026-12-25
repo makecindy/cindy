@@ -17,11 +17,11 @@ const key = (model = 'm1', shareId = 'share', generation = 'g1') => standbyUsage
 function memory(initial: string | Buffer | null = null) {
   let bytes: Buffer | null = initial === null ? null : Buffer.from(initial);
   let revision = 0;
-  const hooks = { afterWrite: () => {} };
+  const hooks = { afterWrite: () => {}, write: async () => {}, beforePublish: () => {} };
   const io: StandbyFileIo = {
     stamp: () => bytes === null ? null : `${revision}:${bytes.length}`,
     read: () => bytes === null ? null : new Uint8Array(bytes),
-    async write(next, before) { before(); bytes = Buffer.from(next); revision += 1; hooks.afterWrite(); },
+    async write(next, before) { await hooks.write(); hooks.beforePublish(); before(); bytes = Buffer.from(next); revision += 1; hooks.afterWrite(); },
   };
   return {
     io, hooks,
@@ -703,4 +703,79 @@ test('a send port that swallows a pre-send refusal cannot mark the row sent, and
   assert.equal(next.sent, 1);
   assert.deepEqual(f.state.sends.map(item => item.row.sequence), [1]);
   assert.equal(f.disk.rows()[key()].sent, 1);
+});
+
+test('non-encodable peer fields are refused as identity on record and skipped as invalid-row on flush without blocking or deleting rows', async () => {
+  const f = fixture();
+  const badIdentities: StandbyUsageIdentity[] = [
+    { ...identity, shareId: 'bad share' },
+    { ...identity, memberId: 'bad/member' },
+    { ...identity, guestDeviceId: 'g'.repeat(129) },
+  ];
+  for (const bad of badIdentities) {
+    await assert.rejects(f.core.record(bad, [sample()]), (error: unknown) =>
+      error instanceof StandbyUsageRefusedError && error.reason === 'identity');
+  }
+  assert.equal(f.disk.text(), null);
+
+  await f.core.record(identity, [sample('good')]);
+  const rows = f.disk.rows();
+  const badKeys: string[] = [];
+  for (const [idx, bad] of badIdentities.entries()) {
+    const badModel = `bad-${idx}`;
+    const badKey = standbyUsageKey(bad, DAY, badModel);
+    badKeys.push(badKey);
+    rows[badKey] = {
+      ...bad, day: DAY, model: badModel, sequence: 1, id: '', kind: '', providerId: '', executorDeviceId: '',
+      totals: { turns: 1, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheCreateTokens: 0, sdkCostUsd: 0 },
+    };
+  }
+  const ordered: Record<string, StandbyUsageRow> = {};
+  for (const badKey of badKeys) ordered[badKey] = rows[badKey];
+  ordered[key('good')] = rows[key('good')];
+  f.disk.outside(JSON.stringify({ entries: ordered }));
+
+  const result = await f.core.flush();
+  assert.deepEqual({ sent: result.sent, failed: result.failed, complete: result.complete }, { sent: 1, failed: 0, complete: true });
+  assert.deepEqual(f.state.sends.map(item => item.row.model), ['good']);
+  assert.deepEqual(result.skipped, badKeys.map(k => ({ key: k, reason: 'invalid-row' })));
+  const after = f.disk.rows();
+  for (const badKey of badKeys) {
+    assert.deepEqual(after[badKey], ordered[badKey]);
+    assert.equal(after[badKey].sent, undefined);
+  }
+  assert.equal(after[key('good')].sent, 1);
+});
+
+test('record rechecks executor evidence before writing when queued behind an earlier write or before publish', async () => {
+  for (const nextEvidence of [() => 'not-executor', () => 'unknown', () => { throw Error('ledger'); }] as (() => StandbyExecutorEvidence)[]) {
+    const f = fixture();
+    let releaseFirst = () => {};
+    let blockedFirst = false;
+    f.disk.hooks.write = () => {
+      if (blockedFirst) return Promise.resolve();
+      blockedFirst = true;
+      return new Promise<void>(resolve => { releaseFirst = resolve; });
+    };
+
+    const other = { ...identity, sessionId: 'other' };
+    const first = f.core.record(other, [sample('first')]);
+    await new Promise(resolve => setImmediate(resolve));
+    const queued = f.core.record(identity, [sample('queued')]);
+    await new Promise(resolve => setImmediate(resolve));
+
+    f.scope.executor = id => (id.sessionId === 'other' ? 'executor' : nextEvidence());
+    releaseFirst();
+
+    await first;
+    await assert.rejects(queued, (error: unknown) =>
+      error instanceof StandbyUsageRefusedError && error.reason === 'not-executor');
+    assert.deepEqual(Object.keys(f.disk.rows()), [key('first')]);
+  }
+
+  const f2 = fixture();
+  f2.disk.hooks.beforePublish = () => { f2.state.evidence = () => 'not-executor'; };
+  await assert.rejects(f2.core.record(identity, [sample('mid-write')]), (error: unknown) =>
+    error instanceof StandbyUsageRefusedError && error.reason === 'not-executor');
+  assert.equal(f2.disk.text(), null);
 });

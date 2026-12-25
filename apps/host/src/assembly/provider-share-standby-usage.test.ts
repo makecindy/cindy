@@ -531,3 +531,106 @@ test('a persisted row is blocked during flush only when executor explicitly answ
     assert.equal(replay.sent.length, 1);
   } finally { p.done(); }
 });
+
+test('queued record with real lease rechecks the same receipt before persisting: allows within grace, refuses after grace expiry or abort', async () => {
+  const p = profile();
+  try {
+    const file = p.file('provider-share-standby-usage.json');
+    const lf = leaseFixture('worker', 'owner-pc');
+    const receipts = createStandbyReceipts('worker', lf.lease);
+    const peer = providerShareGuestPeer('share', 'member', 'guest-pc');
+    const gen1 = randomUUID();
+    const gen2 = randomUUID();
+    await lf.grantAvailability(peer, 'main', gen1);
+    const key1 = receipts.capture(peer, 'main')!;
+    assert.ok(key1);
+
+    const baseIo = createNodeStandbyFileIo(() => file);
+    let gate: (() => Promise<void>) | null = null;
+    const io = {
+      stamp: () => baseIo.stamp(),
+      read: (maxBytes: number) => baseIo.read(maxBytes),
+      async write(bytes: Uint8Array, beforePublish: () => void) {
+        if (gate) {
+          const wait = gate;
+          gate = null;
+          await wait();
+        }
+        return baseIo.write(bytes, beforePublish);
+      },
+    };
+    const { scope, sent } = usageScope(file, { executor: receipts.executor, io });
+    const usage = createHostStandbyUsage(scope, () => scope, () => lf.state.wall);
+
+    let release1 = () => {};
+    gate = () => new Promise<void>(resolve => { release1 = resolve; });
+    const w1 = usage.record(key1, [{ ...sample, model: 'm1' }]);
+    await new Promise(resolve => setImmediate(resolve));
+    const w2 = usage.record(key1, [{ ...sample, model: 'm2-in-grace' }]);
+    await new Promise(resolve => setImmediate(resolve));
+
+    await lf.grantAvailability(peer, 'main', gen2);
+    const key2 = receipts.capture(peer, 'main')!;
+    assert.ok(key2);
+    lf.state.wall += 299_000;
+    lf.state.mono += 299_000;
+    assert.equal(receipts.executor(key1), 'executor');
+    release1();
+    await w1;
+    await w2;
+
+    const afterGraceWrite = JSON.parse(fs.readFileSync(file, 'utf8')).entries as Record<string, StandbyUsageRow>;
+    assert.deepEqual(Object.values(afterGraceWrite).map(r => r.model).sort(), ['m1', 'm2-in-grace']);
+
+    let release3 = () => {};
+    gate = () => new Promise<void>(resolve => { release3 = resolve; });
+    const w3 = usage.record(key2, [{ ...sample, model: 'm3-gen2' }]);
+    await new Promise(resolve => setImmediate(resolve));
+    const w4 = usage.record(key1, [{ ...sample, model: 'm4-past-grace' }]);
+    await new Promise(resolve => setImmediate(resolve));
+
+    lf.state.wall += 1_000;
+    lf.state.mono += 1_000;
+    assert.equal(receipts.executor(key1), 'not-executor');
+    release3();
+    await w3;
+    await assert.rejects(w4, (error: unknown) =>
+      error instanceof StandbyUsageRefusedError && error.reason === 'not-executor');
+
+    const afterExpiry = JSON.parse(fs.readFileSync(file, 'utf8')).entries as Record<string, StandbyUsageRow>;
+    assert.deepEqual(Object.values(afterExpiry).map(r => r.model).sort(), ['m1', 'm2-in-grace', 'm3-gen2']);
+
+    let release5 = () => {};
+    gate = () => new Promise<void>(resolve => { release5 = resolve; });
+    const w5 = usage.record(key2, [{ ...sample, model: 'm5-before-abort' }]);
+    await new Promise(resolve => setImmediate(resolve));
+    const w6 = usage.record(key2, [{ ...sample, model: 'm6-after-abort' }]);
+    await new Promise(resolve => setImmediate(resolve));
+
+    lf.controller.abort();
+    assert.equal(receipts.executor(key2), 'not-executor');
+    release5();
+    await assert.rejects(w5, (error: unknown) =>
+      error instanceof StandbyUsageRefusedError && error.reason === 'not-executor');
+    await assert.rejects(w6, (error: unknown) =>
+      error instanceof StandbyUsageRefusedError && error.reason === 'not-executor');
+
+    const afterAbort = JSON.parse(fs.readFileSync(file, 'utf8')).entries as Record<string, StandbyUsageRow>;
+    assert.deepEqual(Object.values(afterAbort).map(r => r.model).sort(), ['m1', 'm2-in-grace', 'm3-gen2']);
+
+    const badShare = 'bad share';
+    const badKey = JSON.stringify([badShare, gen2, Object.values(afterAbort)[0].day, 'bad-peer']);
+    const badRow: StandbyUsageRow = {
+      ...Object.values(afterAbort)[0], shareId: badShare, model: 'bad-peer', sequence: 1,
+    };
+    delete badRow.sent;
+    fs.writeFileSync(file, JSON.stringify({ entries: { [badKey]: badRow, ...afterAbort } }));
+
+    const result = await usage.flush();
+    assert.deepEqual({ sent: result.sent, failed: result.failed, complete: result.complete }, { sent: 3, failed: 0, complete: true });
+    assert.deepEqual(result.skipped, [{ key: badKey, reason: 'invalid-row' }]);
+    assert.deepEqual(sent.map(r => r.model).sort(), ['m1', 'm2-in-grace', 'm3-gen2']);
+    const finalEntries = JSON.parse(fs.readFileSync(file, 'utf8')).entries as Record<string, StandbyUsageRow>;
+    assert.deepEqual(finalEntries[badKey], badRow);
+  } finally { p.done(); }
+});

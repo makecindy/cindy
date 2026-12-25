@@ -121,10 +121,14 @@ export function createStandbyUsageCore(scope: StandbyUsageScope, live: () => Sta
   function peer(identity: StandbyUsageIdentity) {
     const { shareId, memberId, guestDeviceId } = identity;
     if (![shareId, memberId, guestDeviceId, identity.sessionId, identity.generation].every(identifier)) return null;
-    const id = providerShareGuestPeer(shareId, memberId, guestDeviceId);
-    const parsed = parseProviderSharePeer(id);
-    return parsed?.role === 'guest' && parsed.shareId === shareId && parsed.memberId === memberId &&
-      parsed.deviceId === guestDeviceId && guestDeviceId !== device ? id : null;
+    try {
+      const id = providerShareGuestPeer(shareId, memberId, guestDeviceId);
+      const parsed = parseProviderSharePeer(id);
+      return parsed?.role === 'guest' && parsed.shareId === shareId && parsed.memberId === memberId &&
+        parsed.deviceId === guestDeviceId && guestDeviceId !== device ? id : null;
+    } catch {
+      return null;
+    }
   }
 
   function invalid(key: string, row: StandbyUsageRow): boolean {
@@ -169,6 +173,12 @@ export function createStandbyUsageCore(scope: StandbyUsageScope, live: () => Sta
     try { return scope.executor?.(row) === 'not-executor' ? 'not-executor' : null; } catch { return null; }
   }
 
+  function assertExecutor(identity: StandbyUsageIdentity) {
+    let proof: StandbyExecutorEvidence | undefined;
+    try { proof = scope.executor?.(identity); } catch { proof = undefined; }
+    if (proof !== 'executor') throw new StandbyUsageRefusedError('not-executor');
+  }
+
   async function record(identity: StandbyUsageIdentity, samples: readonly StandbyUsageSample[]) {
     const guard = scope.guard();
     assertLive(guard);
@@ -176,10 +186,8 @@ export function createStandbyUsageCore(scope: StandbyUsageScope, live: () => Sta
     if (samples.some(sample => !identifier(sample.model) || !validCounters(sample))) {
       throw new StandbyUsageRefusedError('sample');
     }
-    let proof: StandbyExecutorEvidence | undefined;
-    try { proof = scope.executor?.(identity); } catch { proof = undefined; }
-    if (proof !== 'executor') throw new StandbyUsageRefusedError('not-executor');
-    const check = () => { guard.check(); assertLive(guard); };
+    assertExecutor(identity);
+    const check = () => { guard.check(); assertLive(guard); assertExecutor(identity); };
     for (let attempt = 0; ; attempt++) {
       check();
       const view = file.ready();
