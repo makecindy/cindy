@@ -6561,8 +6561,8 @@ describe('quote locate cancellation', () => {
     });
     await render(parseBotGroupChatData(data)!);
     expect(all('botGroup.quote')).toHaveLength(2);
-    await act(async () => { all('botGroup.quote')[0]!.click(); });
-    await act(async () => { all('botGroup.quote')[1]!.click(); });
+    await act(async () => { (all('botGroup.quote')[0] as HTMLElement).click(); });
+    await act(async () => { (all('botGroup.quote')[1] as HTMLElement).click(); });
     h.scrollTo.mockClear();
     if (order === 'a layout first') {
       await layout(targetA, 158);
