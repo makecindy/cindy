@@ -53,6 +53,7 @@ import { buildSessionDeepLink } from '@/lib/deepLink';
 import { createLogger } from '@/lib/logger';
 import { buildSessionInfoPieces, SessionInfoMeta } from './SessionInfoMeta';
 import { useTaskInfoWorktree } from './sessionWorktreeInfo';
+import { useSessionUnmerged } from './useSessionUnmerged';
 import { useTaskInfoFields } from '../hooks/useTaskInfoFields';
 import { highlightSegments } from '../lib/highlightSegments';
 import { useScrollActiveRowIntoView } from '../lib/scrollIntoNearestView';
@@ -659,6 +660,10 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   });
 
   const rowRef = useRef<HTMLDivElement>(null);
+  const unmerged = useSessionUnmerged(session, rowRef, {
+    hasPrRef: prRefs.length > 0,
+    isRunning: sessionActivity.currentTurnActive === true,
+  });
   const { onClick: trackPointerNavigation, cancel: cancelPointerNavigation } =
     usePointerNavigationFocus(rowRef, isNavigationActive);
   const dragStartTargetRef = useRef<Element | null>(null);
@@ -993,6 +998,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
     sourceLabel,
     hasAutomation: boundSchedules.length > 0 || isAutomationGenerated,
     followerNames: followers.length > 0 ? followers.map((bot) => bot.name) : undefined,
+    unmerged,
   };
 
   return (
@@ -1255,6 +1261,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
                   pieces={infoPieces}
                   prRef={infoPrRef}
                   worktree={infoWorktree ?? undefined}
+                  unmerged={unmerged}
                   isActive={isActive}
                 />
               )}

@@ -21772,6 +21772,11 @@
         "tokens": "Tokens gesamt",
         "cost": "Gesamtkosten"
       },
+      "unmergedChanges": {
+        "label": "Nicht gemergt",
+        "uncommitted": "Enthält nicht committete Änderungen",
+        "unmerged": "Committet, aber noch nicht in den Ziel-Branch gemergt"
+      },
       "dateGroup": {
         "today": "Heute",
         "yesterday": "Gestern",

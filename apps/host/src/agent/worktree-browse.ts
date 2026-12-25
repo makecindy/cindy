@@ -1,5 +1,7 @@
 import type { CurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { readSessionWorktreeSize } from '../../../desktop/src/main/worktree/sessionWorktreeSizeCore.js';
+import { readSessionUnmergedStatus } from '../../../desktop/src/main/worktree/sessionUnmergedCore.js';
+import type { WorktreeUnmergedStatusRequest } from '../../../desktop/src/shared/worktreeUnmerged.js';
 import type { WorktreeStoragePageRequest } from '../../../desktop/src/shared/worktreeWorkspaceClutter.js';
 import path from 'node:path';
 import { lstat, realpath } from 'node:fs/promises';
@@ -12,7 +14,7 @@ import {
   listWorktreeStorageOverview,
   type IdleCleanupDeps,
 } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
-import { assertReadOnlyGitReady, READ_ONLY_GIT_TIMEOUT_MS, readOnlyGitExec, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
+import { assertReadOnlyGitReady, READ_ONLY_GIT_TIMEOUT_MS, readOnlyGitExec, readOnlyStatusArgs, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
 import { listRecycleRecords } from '../../../desktop/src/main/worktree/recycleJournal.js';
 import { readWorktreesForRead } from '../../../desktop/src/main/worktree/worktreeStore.js';
 import type { WorktreeSizeMode } from '../../../desktop/src/main/worktree/worktreeSizeQueue.js';
@@ -161,6 +163,11 @@ export function createWorktreeBrowseReads(profileDir: string) {
     },
     currentSize(sessionId: string, input: BrowseScope & { client: CurrentDbClientSnapshot }, signal: AbortSignal, isCurrent: () => boolean) {
       return readSessionWorktreeSize(input.client, sessionId, signal, () => registry(input), isCurrent);
+    },
+    unmergedStatus(request: WorktreeUnmergedStatusRequest, input: BrowseScope & { client: CurrentDbClientSnapshot }, signal: AbortSignal, isCurrent: () => boolean) {
+      return readSessionUnmergedStatus(input.client, request, signal, {
+        readRegistry: () => registry(input), isCurrent, statusArgs: readOnlyStatusArgs,
+      });
     },
     async registeredClutter(repo: string, input: BrowseScope, registeredProjects: readonly string[]) {
       const entries = readWorktreesForRead(profileDir);

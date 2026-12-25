@@ -16,7 +16,7 @@ import { LEGACY_MANAGED_WORKTREE_DIR_NAME } from '@cindy/maker-shared/worktree-p
 import { findHostIpcEntry, HOST_IPC_FAMILIES, hostIpcFingerprint, hostIpcPath } from '@cindy/maker-shared/host-ipc-registry';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
-import { recentWorkdirs, sessions } from '../../../desktop/src/main/localDb/schema.ts';
+import { recentWorkdirs, sessionPrRefs, sessions } from '../../../desktop/src/main/localDb/schema.ts';
 import { flushMainLogSync, getCurrentMainLogPath, initLogger } from '../../../desktop/src/main/logger.ts';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { runBoundedWorkdirOperation } from '../../../desktop/src/main/workdir-probe-host/index.ts';
@@ -136,6 +136,8 @@ async function fixture(context: TestContext, { nonRepoRoots = 0 } = {}) {
   db.exec('CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT)');
   db.exec('CREATE TABLE ' + getTableName(sessions) + ' (' + Object.values(getTableColumns(sessions))
     .map(column => column.name + ' ' + column.getSQLType() + (column.primary ? ' PRIMARY KEY' : '')).join(',') + ')');
+  db.exec('CREATE TABLE ' + getTableName(sessionPrRefs) + ' (' + Object.values(getTableColumns(sessionPrRefs))
+    .map(column => column.name + ' ' + column.getSQLType()).join(',') + ')');
   db.exec('CREATE TABLE ' + getTableName(recentWorkdirs) + ' (path TEXT PRIMARY KEY, last_used_at INTEGER NOT NULL)');
   const insertSession = db.prepare('INSERT INTO sessions (id, source, status, workspace_kind, working_dir, project_dir, worktree_path) VALUES (?, ?, ?, ?, ?, ?, ?)');
   for (let i = 0; i < nonRepoRoots; i++) {
@@ -797,6 +799,47 @@ test('Host measures only the registered local session worktree and shares the si
   db.prepare("UPDATE sessions SET remote_host_id = 'host-a' WHERE id = 'session-a'").run();
   assert.equal((await request('session-a', 'remote-size')).body.result, null);
   assert.equal((await invoke('worktree:current-size:v1', [{ sessionId: 'session-a', viewId: 'with-path', path: foreign }])).status, 400);
+});
+
+test('unmerged status answers only for local tasks without a pull request and leaves the repository unchanged', { timeout: 20_000 }, async t => {
+  const { db, git, repo, linked, idle, invoke } = await fixture(t);
+  const read = async (...sessionIds: string[]) => {
+    const response = await invoke('worktree:unmerged-status:v1', [{ sessionIds }]);
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    return Object.fromEntries(response.body.result.items.map((item: { sessionId: string; state: string }) => [item.sessionId, item.state]));
+  };
+  assert.deepEqual(await read('session-a', 'session-idle', 'session-b', 'missing'),
+    { 'session-a': 'none', 'session-idle': 'none', 'session-b': 'none', missing: 'none' });
+
+  fs.writeFileSync(path.join(linked, 'feature.txt'), 'feature');
+  git('-C', linked, 'add', 'feature.txt');
+  const metadata = path.join(repo, '.git');
+  const staged = fingerprint(metadata, true);
+  assert.deepEqual(await read('session-a'), { 'session-a': 'uncommitted' });
+  assert.deepEqual(fingerprint(metadata, true), staged);
+  git('-C', linked, '-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture', 'commit', '-m', 'feature');
+  const committed = fingerprint(metadata);
+  assert.deepEqual(await read('session-a'), { 'session-a': 'unmerged' });
+  assert.deepEqual(fingerprint(metadata), committed);
+
+  worktreeProbeMetrics.reset();
+  const addRef = db.prepare(`INSERT INTO session_pr_refs (id, session_id, provider, host, owner, repo, pr_number, url, association_source, removed_at)
+    VALUES (?, ?, 'github', 'github.com', 'example', 'demo', ?, 'https://example.invalid/pr', ?, ?)`);
+  addRef.run('legacy', 'session-a', 1, 'legacy', null);
+  addRef.run('removed', 'session-a', 2, 'explicit', 1);
+  assert.deepEqual(await read('session-a'), { 'session-a': 'unmerged' });
+  addRef.run('shown', 'session-idle', 3, 'explicit', null);
+  assert.deepEqual(await read('session-a'), { 'session-a': 'unmerged' });
+  db.prepare("UPDATE sessions SET worktree_path = ? WHERE id = 'session-idle'").run(linked);
+  assert.deepEqual(await read('session-a'), { 'session-a': 'none' });
+  db.exec("DELETE FROM session_pr_refs; UPDATE sessions SET remote_host_id = 'host-a' WHERE id = 'session-a'");
+  assert.deepEqual(await read('session-a'), { 'session-a': 'none' });
+  assert.deepEqual(worktreeProbeMetrics.snapshot(), []);
+  assert.equal(fs.existsSync(idle), true);
+
+  for (const input of [{ sessionIds: Array(9).fill('session-a') }, { sessionIds: [''] }, { sessionIds: ['session-a'], path: linked }]) {
+    assert.equal((await invoke('worktree:unmerged-status:v1', [input])).status, 400);
+  }
 });
 
 test('current size shares the registered checkout cache with a local borrower', { timeout: 15_000 }, async t => {

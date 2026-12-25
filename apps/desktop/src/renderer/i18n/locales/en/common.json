@@ -21770,6 +21770,11 @@
         "tokens": "Total tokens",
         "cost": "Total cost"
       },
+      "unmergedChanges": {
+        "label": "Unmerged",
+        "uncommitted": "Has uncommitted changes",
+        "unmerged": "Committed, but not merged into the target branch yet"
+      },
       "dateGroup": {
         "today": "Today",
         "yesterday": "Yesterday",

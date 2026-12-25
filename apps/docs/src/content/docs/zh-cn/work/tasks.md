@@ -65,6 +65,7 @@ sources:
   - "apps/desktop/src/main/task-migration/service.ts"
   - "apps/desktop/src/renderer/components/chat/errorReasonI18n.ts"
   - "apps/desktop/src/main/task-migration/moveBindings.ts"
+  - "apps/desktop/src/main/worktree/sessionUnmergedCore.ts"
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "apps/desktop/help-knowledge/voice-input.md"
@@ -160,6 +161,12 @@ verifiedRevision: 1f5c4c3a79f0886b5f9fc1d3f6d1957f62e98368
 - 自动化报错时，点 **查看自动化** 核对最近的运行记录。如果上一次点 **立即运行** 后没有收到回执，确认任务没有启动后再试，以免重复执行。
 
 如果 Claude Code 提示当前登录无法继续任务，请在运行任务的电脑上切回创建任务时用的账号或 API 密钥，再重试。如果任务是换过电脑后才出现提示，也可以在桌面端点**换回**按钮，回到原来的电脑继续。要保留当前登录，请点**用当前账号在副本里继续**，确认后副本会用当前账号发送此前的对话，原任务不变；也可以新建任务。Cindy 不会把这条消息自动转发给其他账号。
+
+## 找回还没合入的改动
+
+在桌面端，本机的独立副本任务如果没有关联 PR，又留有未提交的改动，或有提交还没合入目标主分支，任务列表会在时间旁显示 **未合入**。归档后仍会显示。把鼠标移到任务上，可以看到是哪一种情况。
+
+Cindy 只比较本机已有的 Git 记录，不会联网。改动在 GitHub 等网站上合入后，先在项目里拉取一次最新代码，标记稍后会消失。压缩合并（squash）也能识别。判断不了时不显示标记。
 
 ## 恢复已归档任务的 worktree
 

@@ -21749,6 +21749,11 @@
         "tokens": "Total token",
         "cost": "Total biaya"
       },
+      "unmergedChanges": {
+        "label": "Belum digabung",
+        "uncommitted": "Ada perubahan yang belum di-commit",
+        "unmerged": "Sudah di-commit, tetapi belum digabung ke branch tujuan"
+      },
       "dateGroup": {
         "today": "Hari ini",
         "yesterday": "Kemarin",

@@ -80,7 +80,7 @@ async function readGitMetadataPath(gitDir: string, name: 'gitdir' | 'commondir',
   return target ? fs.realpath(path.resolve(gitDir, target)) : null;
 }
 
-async function matchesRegisteredGitCheckout(directory: string, baseRepo: string, signal: AbortSignal): Promise<boolean> {
+export async function matchesRegisteredGitCheckout(directory: string, baseRepo: string, signal: AbortSignal): Promise<boolean> {
   const base = await fs.realpath(baseRepo);
   const [gitDir, baseGitDir] = await Promise.all([resolveWorktreeGitDirFast(directory), resolveWorktreeGitDirFast(base)]);
   if (!gitDir || !baseGitDir || path.relative(path.join(baseGitDir, 'worktrees'), path.dirname(gitDir)) !== '') return false;

@@ -21655,6 +21655,11 @@
         "tokens": "累计 Token",
         "cost": "累计费用"
       },
+      "unmergedChanges": {
+        "label": "未合入",
+        "uncommitted": "有未提交的改动",
+        "unmerged": "已提交，还没有合入目标主分支"
+      },
       "dateGroup": {
         "today": "今天",
         "yesterday": "昨天",

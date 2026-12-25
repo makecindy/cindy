@@ -22002,6 +22002,11 @@
         "tokens": "Total de tokens",
         "cost": "Custo total"
       },
+      "unmergedChanges": {
+        "label": "Não mesclado",
+        "uncommitted": "Há alterações sem commit",
+        "unmerged": "Com commit, mas ainda não mesclado na branch de destino"
+      },
       "dateGroup": {
         "today": "Hoje",
         "yesterday": "Ontem",

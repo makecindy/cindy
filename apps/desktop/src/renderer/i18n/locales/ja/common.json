@@ -21655,6 +21655,11 @@
         "tokens": "累計トークン",
         "cost": "累計コスト"
       },
+      "unmergedChanges": {
+        "label": "未マージ",
+        "uncommitted": "コミットしていない変更があります",
+        "unmerged": "コミット済みですが、対象のメインブランチにはまだマージされていません"
+      },
       "dateGroup": {
         "today": "今日",
         "yesterday": "昨日",

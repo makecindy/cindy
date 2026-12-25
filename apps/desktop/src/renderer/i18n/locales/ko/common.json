@@ -21655,6 +21655,11 @@
         "tokens": "누적 토큰",
         "cost": "누적 비용"
       },
+      "unmergedChanges": {
+        "label": "미병합",
+        "uncommitted": "커밋하지 않은 변경 사항이 있습니다",
+        "unmerged": "커밋했지만 아직 대상 기본 브랜치에 병합되지 않았습니다"
+      },
       "dateGroup": {
         "today": "오늘",
         "yesterday": "어제",

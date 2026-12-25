@@ -22002,6 +22002,11 @@
         "tokens": "Total des jetons",
         "cost": "Coût total"
       },
+      "unmergedChanges": {
+        "label": "Non fusionné",
+        "uncommitted": "Contient des modifications non commitées",
+        "unmerged": "Commité, mais pas encore fusionné dans la branche cible"
+      },
       "dateGroup": {
         "today": "Aujourd'hui",
         "yesterday": "Hier",

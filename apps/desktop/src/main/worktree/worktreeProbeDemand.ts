@@ -38,7 +38,7 @@ export function cancelWorktreeProbeDemand(owner: string, viewId: string): void {
   views.get(key)?.abort();
 }
 
-type ProbeEntry = 'candidates' | 'overview' | 'clutter' | 'current-size' | 'auto-cleanup' | 'removal';
+type ProbeEntry = 'candidates' | 'overview' | 'clutter' | 'current-size' | 'unmerged-status' | 'auto-cleanup' | 'removal';
 const entryScope = new AsyncLocalStorage<ProbeEntry>();
 const totals = new Map<string, { count: number; elapsedMs: number }>();
 

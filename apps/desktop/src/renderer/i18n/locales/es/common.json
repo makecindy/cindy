@@ -22002,6 +22002,11 @@
         "tokens": "Tokens totales",
         "cost": "Costo total"
       },
+      "unmergedChanges": {
+        "label": "Sin fusionar",
+        "uncommitted": "Hay cambios sin confirmar",
+        "unmerged": "Confirmado, pero aún sin fusionar en la rama de destino"
+      },
       "dateGroup": {
         "today": "Hoy",
         "yesterday": "Ayer",
