@@ -4492,6 +4492,58 @@ test('Host device-link pushes session activity, turn-ended patches, and serves h
   await waitFor(() => c1Pushes.some(p => p.ch === SESSION_ACTIVITY_CHANNEL && p.payload?.phase === 'needs-interaction' && p.payload?.interactionKind === 'permission'));
 
   hub.publish({ type: 'interaction_dismissed', sessionId: 'task-1', requestId: 'perm-1', reason: 'resolved' });
+  const beforeWithdrawn = c1Pushes.length;
+  hub.publish({
+    type: 'interaction_dismissed',
+    sessionId: 'task-1',
+    requestId: 'ask-withdrawn-1',
+    reason: 'question_withdrawn',
+    resolvedAs: 'deny',
+    withdrawalReason: '已从日志确认',
+    decision: { kind: 'ask_user_question', answers: { q1: 'private-draft' } },
+  });
+  hub.publish({
+    type: 'interaction_dismissed',
+    sessionId: 'task-1',
+    requestId: 'ask-withdrawn-empty',
+    reason: 'question_withdrawn',
+    withdrawalReason: '',
+  });
+  hub.publish({
+    type: 'interaction_dismissed',
+    sessionId: 'task-1',
+    requestId: 'ask-withdrawn-nonstring',
+    reason: 'question_withdrawn',
+    withdrawalReason: 123,
+  });
+  await waitFor(() => c1Pushes.slice(beforeWithdrawn).some(
+    p => p.ch === 'maker:interaction-dismissed' && p.payload?.requestId === 'ask-withdrawn-nonstring',
+  ));
+  assert.deepEqual(
+    c1Pushes.slice(beforeWithdrawn)
+      .filter(p => p.ch === 'maker:interaction-dismissed' && p.payload?.requestId?.startsWith('ask-withdrawn-'))
+      .map(p => p.payload),
+    [
+      {
+        sessionId: 'task-1',
+        requestId: 'ask-withdrawn-1',
+        reason: 'question_withdrawn',
+        resolvedAs: 'deny',
+        withdrawalReason: '已从日志确认',
+      },
+      {
+        sessionId: 'task-1',
+        requestId: 'ask-withdrawn-empty',
+        reason: 'question_withdrawn',
+        withdrawalReason: '',
+      },
+      {
+        sessionId: 'task-1',
+        requestId: 'ask-withdrawn-nonstring',
+        reason: 'question_withdrawn',
+      },
+    ],
+  );
   hub.publish({ sessionId: 'task-1', event: { type: 'done', data: {} } });
   await waitFor(() => c1Pushes.some(p => p.ch === SESSION_ACTIVITY_CHANNEL && p.payload?.phase === 'completed' && p.payload?.attention === true));
 

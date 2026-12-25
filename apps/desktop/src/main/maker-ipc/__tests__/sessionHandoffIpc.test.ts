@@ -817,7 +817,7 @@ describe('maker:session:handoff sessionControlVersion: 1 (receiving computer)', 
     const stopSessionTurn = vi.fn(async () => ({ ok: true as const, status: 'waiting-for-safe-point' as const, turnGeneration: 3 }));
     const controlSession = vi.fn(async () => ({ ok: true as const, result: { executionPaused: true } }));
     const listSessionQueue = vi.fn(async () => ({ ok: true as const, messages: [] }));
-    const steerSession = vi.fn(async () => ({ ok: true as const, queuedMessageId: 'remote-task-action:r-steer' }));
+    const steerSession = vi.fn(async (_params: { remoteSender?: Record<string, unknown> }) => ({ ok: true as const, queuedMessageId: 'remote-task-action:r-steer' }));
     const updateQueuedMessage = vi.fn(async () => ({ ok: true as const, queuedMessageId: 'q-1' }));
     const cancelQueuedMessage = vi.fn(async () => ({ ok: true as const, queuedMessageId: 'q-1' }));
     const steerQueuedMessage = vi.fn(async () => ({ ok: true as const, queuedMessageId: 'q-1', delivery: 'steered' as const }));
@@ -893,6 +893,13 @@ describe('maker:session:handoff sessionControlVersion: 1 (receiving computer)', 
         remoteSender: expect.objectContaining({ kind: 'session', senderSessionId: 'macbook-1::lead-1', senderSessionTitle: 'Main' }),
       }));
       expect(validate).toHaveBeenCalledWith('macbook-1', expect.objectContaining({ receiptId: 'r-steer', operation: 'steer', release: true }), undefined);
+      expect(await within({ ...steerReq, taskActionReceipt: 'r-steer-group',
+        sender: { sessionId: 'group-lane', title: 'Group', groupReplyUnavailable: true } })).toMatchObject({ ok: true });
+      expect(steerSession).toHaveBeenLastCalledWith(expect.objectContaining({
+        remoteSender: expect.objectContaining({ kind: 'session', senderSessionId: 'macbook-1::group-lane',
+          groupReplyUnavailable: true }),
+      }));
+      expect(steerSession.mock.calls.at(-1)![0].remoteSender).not.toHaveProperty('sessionRole');
 
       expect(await within({
         action: 'queue-update', sessionId: 's1', queuedMessageId: 'q-1', message: 'revised',

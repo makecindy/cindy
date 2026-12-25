@@ -55,9 +55,11 @@ overrides:
   prosemirror-transform@^1.0.0: ^1.13.0
   source-map-js@^1.0.0: ^1.2.2
   unzipper@^0.10.0: ^0.12.4
-  hono@^4.0.0: ^4.13.16
+  hono@^4.0.0: ^4.13.26
+  es-toolkit@^1.0.0: ^1.53.1
   baseline-browser-mapping@^2.0.0: ^2.11.0
   postcss-selector-parser@^6.0.0: ^6.1.5
+  react-native-svg>css-select: ^7.0.0
   css-what@<8.1.0: ^8.1.0
   katex@^0.16.0: ^0.18.2
   glob@^10.0.0: ^14.0.9
