@@ -52,6 +52,22 @@ describe('isolated profile identity at Desktop startup', () => {
   }
 });
 
+it('buffers macOS open-url during managed release verification and replays it once', () => {
+  const profile = mkdtempSync(path.join(tmpdir(), 'cindy-open-url-'));
+  const receipt = path.join(profile, 'delivered.json');
+  try {
+    const child = spawnSync(process.execPath, [
+      '--require', localRequire.resolve('tsx/cjs'),
+      path.join(__dirname, 'devKeychainStartup.fixture.cjs'), path.join(mainDir, 'index.ts'), profile, receipt, 'open-url',
+    ], { encoding: 'utf8' });
+    if (child.error) throw child.error;
+    expect(child.status, child.stderr).toBe(0);
+    expect(JSON.parse(readFileSync(receipt, 'utf8'))).toEqual(['cindy://session/task-1?device=desktop&message=m%202']);
+  } finally {
+    rmSync(profile, { recursive: true, force: true });
+  }
+});
+
 describe('default Desktop profile rejection', () => {
   it.each([
     ['service', 'handover', 'discovery', 'service-registration-identity', ''],

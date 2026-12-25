@@ -62,6 +62,33 @@ describe('Windows input target probe', () => {
     await expect(probeWindowsInputTarget(123, 7, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
   });
 
+  const edit = {
+    pid: 123, parentPid: 123, parentHandle: 7, handle: 0, edit: true,
+    enabled: true, focused: true, password: false, readOnly: false, id: [42, 9],
+  };
+
+  it.each([
+    [{}, 'ordinary'],
+    [{ edit: false }, 'unavailable'],
+    [{ password: true }, 'password'],
+    [{ password: null }, 'unavailable'],
+    [{ readOnly: true }, 'unavailable'],
+    [{ readOnly: undefined }, 'unavailable'],
+    [{ enabled: false }, 'unavailable'],
+    [{ focused: false }, 'unavailable'],
+    [{ pid: 456 }, 'unavailable'],
+    [{ parentPid: 456 }, 'unavailable'],
+    [{ parentHandle: 8 }, 'unavailable'],
+    [{ handle: 8 }, 'unavailable'],
+    [{ id: [] }, 'unavailable'],
+    [{ id: [42, 10] }, 'unavailable'],
+  ] as const)('checks both virtual focus samples with %j', async (change, expected) => {
+    for (const samples of [[edit, { ...edit, ...change }], [{ ...edit, ...change }, edit]]) {
+      execute.mockResolvedValueOnce({ stdout: JSON.stringify(samples) });
+      expect(await probeWindowsInputTarget(123, 7)).toBe(expected);
+    }
+  });
+
   it('keeps every refusal guard before the ordinary verdict and exits unsuccessfully', async () => {
     execute.mockResolvedValueOnce({ stdout: 'ordinary' });
     await probeWindowsInputTarget(123, 7);
@@ -79,6 +106,18 @@ describe('Windows input target probe', () => {
       "if ($password -is [bool] -and $password) { 'password'; exit }",
       "if ($native -ne 'ordinary') {",
       "if ($password -isnot [bool]) { 'password-property-unsupported'; exit 1 }",
+      "if ($focus -eq $window -and $element.Current.ControlType -eq [Windows.Automation.ControlType]::Window) {",
+      "if ([InputTarget]::GetForegroundWindow() -ne $window) { 'focus-unconfirmed'; exit 1 }",
+      "$first = [Windows.Automation.AutomationElement]::FocusedElement",
+      "$before = Read-VirtualFocus $first",
+      "$last = [Windows.Automation.AutomationElement]::FocusedElement",
+      "if (![Windows.Automation.Automation]::Compare($first, $last)) { 'focus-unconfirmed'; exit 1 }",
+      "$after = Read-VirtualFocus $last",
+      "if ([InputTarget]::Resolve($targetPid, $window) -ne $focus -or [InputTarget]::GetForegroundWindow() -ne $window) { 'focus-unconfirmed'; exit 1 }",
+      "if (![Windows.Automation.Automation]::Compare($last, [Windows.Automation.AutomationElement]::FocusedElement)) { 'focus-unconfirmed'; exit 1 }",
+      "ConvertTo-Json -InputObject @($before, $after) -Compress",
+      "exit",
+      "}",
       "if (!$element.Current.HasKeyboardFocus) { 'focus-unconfirmed'; exit 1 }",
       '$type = $element.Current.ControlType',
       "if ($type -ne [Windows.Automation.ControlType]::Edit -and $type -ne [Windows.Automation.ControlType]::Document) { 'control-type-unsupported'; exit 1 }",

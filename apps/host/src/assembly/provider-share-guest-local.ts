@@ -19,6 +19,7 @@ import {
   type ProviderShareGuestLocalCrossRegion,
   type ProviderShareGuestLocalNetwork,
   type ProviderShareGuestLocalPrefs,
+  type ProviderShareGuestLocalVault,
 } from '../agent/wave4/providerShareGuestLocalCore.js';
 import type { HostReceivedSharesDeps } from '../agent/provider-share-received.js';
 import type { createHostServerApi } from '../server-api.js';
@@ -38,6 +39,7 @@ export interface HostProviderShareGuestLocalDeps {
   receivedShares(): HostReceivedShareAccess | null;
   serverApi?: ReturnType<typeof createHostServerApi>;
   agentNet?(): HostProviderShareGuestAgentNetContext | null;
+  vault?(): ProviderShareGuestLocalVault | null;
   crossRegion?(): ProviderShareGuestLocalCrossRegion | null;
   forgetMember?(memberId: string, route: AgentNetSharingRoute | null): void;
   endpoint(): string;
@@ -106,7 +108,29 @@ export function createHostProviderShareGuestLocal(deps: HostProviderShareGuestLo
     last = { key, network: next };
     return next;
   };
+  const throughWriter = (vault: ProviderShareGuestLocalVault): ProviderShareGuestLocalAgentNet => {
+    const generation = deps.holdGeneration();
+    const admitted = (check: () => void) => () => {
+      deps.writable();
+      if (deps.holdGeneration() !== generation) refused();
+      check();
+    };
+    return {
+      allowLegacy: () => vault.open(() => {}).allowsLegacy(),
+      ...deps.forgetMember ? { forgetMember: deps.forgetMember } : {},
+      routes: () => throwIpcError('PRECONDITION_FAILED', 'Provider share routes are written through the share writer'),
+      vault: {
+        open: check => vault.open(admitted(check)),
+        commit: (check, change) => vault.commit(admitted(check), change),
+        withRoutes: (check, use) => vault.withRoutes(admitted(check), use),
+      },
+    };
+  };
   const agentNet = (): ProviderShareGuestLocalAgentNet | null => {
+    if (deps.vault) {
+      const vault = deps.vault();
+      return vault ? throughWriter(vault) : null;
+    }
     const context = deps.agentNet?.();
     if (!context) return null;
     const generation = deps.holdGeneration();
