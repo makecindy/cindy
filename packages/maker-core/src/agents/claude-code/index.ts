@@ -1759,17 +1759,21 @@ export class ClaudeCodeAgent extends BaseAgent {
     let registeredMcpServerNames: ReadonlySet<string> = new Set();
     let hostMcpServerNames: ReadonlySet<string> = new Set();
     let nonHarnessMcpServerNames: ReadonlySet<string> = new Set();
-    const noteSdkInitMcpServerNames = (message: unknown): boolean => {
-      if (!message || typeof message !== 'object') return false;
+    type ClaudeInitHelperState = 'connected' | 'pending' | 'needs-auth' | 'disabled' | 'failed' | 'not-mounted';
+    const noteSdkInitMcpServerNames = (
+      message: unknown,
+    ): { helperState?: ClaudeInitHelperState } | null => {
+      if (!message || typeof message !== 'object') return null;
       const record = message as Record<string, unknown>;
       if (
         record.type !== 'system' ||
         record.subtype !== 'init' ||
         !Array.isArray(record.mcp_servers)
       ) {
-        return false;
+        return null;
       }
-      const finalNames = record.mcp_servers
+      const entries = record.mcp_servers;
+      const finalNames = entries
         .map((server) => {
           if (!server || typeof server !== 'object') return undefined;
           const serverRecord = server as Record<string, unknown>;
@@ -1779,7 +1783,21 @@ export class ClaudeCodeAgent extends BaseAgent {
         })
         .filter((name): name is string => name !== undefined);
       registeredMcpServerNames = new Set(finalNames);
-      return true;
+      const helper = entries.find((server) =>
+        server !== null
+        && typeof server === 'object'
+        && (server as Record<string, unknown>).name === 'cindy_helper',
+      ) as Record<string, unknown> | undefined;
+      if (helper) {
+        const status = typeof helper.status === 'string' ? helper.status : 'failed';
+        if (status === 'connected') return { helperState: 'connected' };
+        if (status === 'pending' || status === 'starting') return { helperState: 'pending' };
+        if (status === 'needs-auth') return { helperState: 'needs-auth' };
+        if (status === 'disabled') return { helperState: 'disabled' };
+        return { helperState: 'failed' };
+      }
+      if (entries.length > 0) return { helperState: 'not-mounted' };
+      return {};
     };
     const refreshSdkMcpProvenance = async (currentQ: Query): Promise<void> => {
       const fallbackNames = new Set(hostMcpServerNames);
@@ -2293,6 +2311,20 @@ export class ClaudeCodeAgent extends BaseAgent {
       }
     };
     const eventQueue = createAsyncQueue<AgentEvent>();
+    let reportedClaudeHelperState: Exclude<ClaudeInitHelperState, 'connected' | 'pending'> | undefined;
+    const reportClaudeExpectedHelperAvailability = (state: ClaudeInitHelperState | undefined): void => {
+      if (!hostMcpServerNames.has('cindy_helper') || state === undefined || state === 'connected' || state === 'pending') {
+        if (state === 'connected' || !hostMcpServerNames.has('cindy_helper')) reportedClaudeHelperState = undefined;
+        return;
+      }
+      if (reportedClaudeHelperState === state) return;
+      reportedClaudeHelperState = state;
+      log.warn('Claude Code expected helper readiness check failed', { state });
+      const message = 'cindy_helper is enabled but unavailable in this task. Task result reporting may be unavailable.';
+      const code = 'CINDY_EXPECTED_HELPER_UNAVAILABLE';
+      eventQueue.push({ type: 'error', data: { code, message, isTerminal: false }, source: 'claude-code' });
+      eventQueue.push({ type: 'text', data: { code, text: message, isFinal: true }, standaloneText: true, source: 'claude-code' });
+    };
     const continuationTerminalBoundaryEvents = new WeakSet<AgentEvent>();
     let pendingContinuationTerminalBoundaries = 0;
 
@@ -5481,7 +5513,9 @@ export class ClaudeCodeAgent extends BaseAgent {
               });
               continue;
             }
-            if (noteSdkInitMcpServerNames(rawMsg)) {
+            const sdkInitObservation = noteSdkInitMcpServerNames(rawMsg);
+            if (sdkInitObservation) {
+              reportClaudeExpectedHelperAvailability(sdkInitObservation.helperState);
               if (
                 mutablePermissionMode === 'auto'
                 && !mutablePlanMode
