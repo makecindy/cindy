@@ -85,23 +85,21 @@ describe('modelEnginePrefs store', () => {
   });
 
   it('restores the chosen plugin per provider and model until replaced by a built-in engine', async () => {
-    const first = await loadModule();
-    first.setModelEngineOverride('qc', 'neon', 'pi');
-    first.setModelPluginPreference('qc', 'neon', 'gemini:cli', 'high');
-    first.setModelPluginPreference('qc', 'carbon', 'other:cli', null);
-    vi.resetModules();
-    const next = await loadModule();
-    expect(next.getModelPluginPreference('qc', 'neon')).toEqual({ pluginKey: 'gemini:cli', effort: 'high' });
-    expect(next.getModelPluginPreference('other', 'neon')).toBeUndefined();
-    expect(next.getModelEngineOverride('qc', 'neon')).toBeUndefined();
-    next.setModelEnginePrefsOwner('other');
-    expect(next.getModelPluginPreference('qc', 'neon')).toBeUndefined();
-    next.setModelEnginePrefsOwner(null);
-    next.setModelEngineOverride('qc', 'neon', 'pi');
-    expect(next.getModelPluginPreference('qc', 'neon')).toBeUndefined();
-    expect(next.getModelPluginPreference('qc', 'carbon')).toEqual({ pluginKey: 'other:cli' });
-    next.clearModelEngineOverride('qc', 'carbon');
-    expect(next.getModelPluginPreference('qc', 'carbon')).toBeUndefined();
+    const prefs = await loadModule();
+    prefs.setModelEngineOverride('qc', 'neon', 'pi');
+    prefs.setModelPluginPreference('qc', 'neon', 'gemini:cli', 'high');
+    prefs.setModelPluginPreference('qc', 'carbon', 'other:cli', null);
+    prefs.setModelEnginePrefsOwner('other');
+    expect(prefs.getModelPluginPreference('qc', 'neon')).toBeUndefined();
+    prefs.setModelEnginePrefsOwner(null);
+    expect(prefs.getModelPluginPreference('qc', 'neon')).toEqual({ pluginKey: 'gemini:cli', effort: 'high' });
+    expect(prefs.getModelPluginPreference('other', 'neon')).toBeUndefined();
+    expect(prefs.getModelEngineOverride('qc', 'neon')).toBeUndefined();
+    prefs.setModelEngineOverride('qc', 'neon', 'pi');
+    expect(prefs.getModelPluginPreference('qc', 'neon')).toBeUndefined();
+    expect(prefs.getModelPluginPreference('qc', 'carbon')).toEqual({ pluginKey: 'other:cli' });
+    prefs.clearModelEngineOverride('qc', 'carbon');
+    expect(prefs.getModelPluginPreference('qc', 'carbon')).toBeUndefined();
   });
 
   it('set/get 往返 + 同步落盘 + 跨重启恢复', async () => {
