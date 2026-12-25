@@ -362,10 +362,15 @@ describe('Desktop remote-daemon-bridge lifecycle', () => {
       const warning = 'could not update the Windows remote desktop task action';
       if (writable) {
         const log = await fs.readFile(path.join(logs, 'task-migration.log'), 'utf8');
-        expect(JSON.parse(log)).toEqual({ operation: 'taskMigration', ...failure });
+        const record = JSON.parse(log) as Record<string, unknown>;
+        expect(Object.keys(record)).toEqual(['stage', 'code']);
+        expect(record).toEqual(failure);
         expect(desktopLog.warn.mock.calls.filter(([message]) => message === warning)).toEqual([]);
       } else {
         expect(desktopLog.warn).toHaveBeenCalledWith(warning, failure);
+        const warnings = desktopLog.warn.mock.calls.filter(([message]) => message === warning);
+        expect(warnings).toHaveLength(1);
+        expect(Object.keys(warnings[0]![1] as Record<string, unknown>)).toEqual(['stage', 'code']);
       }
     } finally {
       platform.mockRestore();

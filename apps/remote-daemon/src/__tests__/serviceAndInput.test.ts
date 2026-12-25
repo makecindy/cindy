@@ -398,7 +398,7 @@ describe('OS service manager & NativeInputBridge', () => {
       const lines = log.trim().split('\n');
       expect(lines).toHaveLength(1);
       const record = JSON.parse(lines[0]) as Record<string, unknown>;
-      expect(Object.hasOwn(record, 'code')).toBe(true);
+      expect(Object.keys(record)).toEqual(['stage', 'code']);
       expect(log).not.toContain(daemonRoot);
       return { log, record };
     };
@@ -418,7 +418,7 @@ describe('OS service manager & NativeInputBridge', () => {
       const daemonRoot = path.join(tmpRoot, `action-${index}`);
       const observation = observe(windowsTaskFor(daemonRoot));
       const { log, record } = await run(daemonRoot, `${index === 0 ? 'banner\r\n' : ''}${JSON.stringify(observation)}\r\n`);
-      expect(record).toEqual({ operation: 'taskMigration', stage: 'result', code });
+      expect(record).toEqual({ stage: 'result', code });
       if (observation.state === 'single') {
         expect(log).not.toContain(observation.execute);
         expect(log).not.toContain(observation.arguments);
@@ -438,7 +438,7 @@ describe('OS service manager & NativeInputBridge', () => {
     for (const [index, [stdout, code]] of rawCases.entries()) {
       const daemonRoot = path.join(tmpRoot, `raw-${index}`);
       const { record } = await run(daemonRoot, stdout);
-      expect(record).toEqual({ operation: 'taskMigration', stage: 'result', code });
+      expect(record).toEqual({ stage: 'result', code });
     }
   });
 
@@ -446,9 +446,10 @@ describe('OS service manager & NativeInputBridge', () => {
     const sourceDir = path.join(tmpRoot, 'bundle');
     const state = path.join(tmpRoot, 'state');
     const logFile = path.join(tmpRoot, 'logs', 'task-migration.log');
-    const readCodes = async () => (await fs.readFile(logFile, 'utf8')).trim().split('\n').map(line => {
-      const { stage, code } = JSON.parse(line) as { stage: string; code: string };
-      return [stage, code];
+    const readRecords = async () => (await fs.readFile(logFile, 'utf8')).trim().split('\n').map(line => {
+      const record = JSON.parse(line) as Record<string, unknown>;
+      expect(Object.keys(record)).toEqual(['stage', 'code']);
+      return record;
     });
     await fs.mkdir(state);
     await fs.mkdir(path.join(sourceDir, 'native'), { recursive: true });
@@ -481,11 +482,11 @@ describe('OS service manager & NativeInputBridge', () => {
     } finally {
       vi.useRealTimers();
     }
-    expect(await readCodes()).toEqual([
-      ['authorize', 'ABORTED'],
-      ['launcher', 'DIGEST_MISMATCH'],
-      ['command', 'COMMAND_FAILED'],
-      ['command', 'RETRY_EXHAUSTED'],
+    expect(await readRecords()).toEqual([
+      { stage: 'authorize', code: 'ABORTED' },
+      { stage: 'launcher', code: 'DIGEST_MISMATCH' },
+      { stage: 'command', code: 'COMMAND_FAILED' },
+      { stage: 'command', code: 'RETRY_EXHAUSTED' },
     ]);
     const content = await fs.readFile(logFile, 'utf8');
     expect(content).not.toContain(tmpRoot);

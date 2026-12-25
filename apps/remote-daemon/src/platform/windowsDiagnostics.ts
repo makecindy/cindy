@@ -45,7 +45,7 @@ export interface WindowsTaskMigrationFailure {
 export function createWindowsTaskMigrationLog(logsDir: string) {
   const append = createDiagnosticWriter(logsDir, 'task-migration.log');
   return (stage: WindowsTaskMigrationStage, code: WindowsTaskMigrationCode, onWritten?: () => void) =>
-    append({ operation: 'taskMigration', stage, code }, onWritten);
+    append({ stage, code }, onWritten);
 }
 
 type WindowsStartupEvent =
