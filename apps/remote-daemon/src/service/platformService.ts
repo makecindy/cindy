@@ -156,15 +156,18 @@ $action = New-ScheduledTaskAction -Execute ${psSingleQuote(launcher, 'launcher')
 if ($MigrateOnly) {
   try {
     $task = Get-ScheduledTask -TaskPath '\\' -TaskName ${psSingleQuote(serviceName, 'serviceName')} -ErrorAction Stop
-    if (!$task -or @($task.Actions).Count -ne 1) { return }
+    if (!$task -or @($task.Actions).Count -ne 1) { Write-Output 'TASK_UNEXPECTED'; return }
     $current = $task.Actions[0]
     $directNode = $current.Execute -eq ${psSingleQuote(nodeExecutable, 'nodeExecutable')} -and $current.Arguments -eq ${psSingleQuote(taskArg, 'taskArg')}
     $previousLauncher = $current.Execute -eq ${psSingleQuote(previousLauncher, 'previousLauncher')} -and $current.Arguments -eq $action.Arguments
     if ($directNode -or $previousLauncher) {
       Set-ScheduledTask -TaskName $task.TaskName -TaskPath $task.TaskPath -Action $action | Out-Null
+      if ($directNode) { Write-Output 'MIGRATED_LEGACY_NODE' } else { Write-Output 'MIGRATED_PREVIOUS_LAUNCHER' }
+    } else {
+      Write-Output 'TASK_CURRENT'
     }
   } catch {
-    if ($_.FullyQualifiedErrorId -like 'CmdletizationQuery_NotFound*,Get-ScheduledTask') { return }
+    if ($_.FullyQualifiedErrorId -like 'CmdletizationQuery_NotFound*,Get-ScheduledTask') { Write-Output 'TASK_MISSING'; return }
     if ($_.CategoryInfo.Category -in 'PermissionDenied', 'SecurityError', 'ObjectNotFound') { throw }
     exit ${WINDOWS_TASK_RETRY_EXIT_CODE}
   }

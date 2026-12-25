@@ -22,6 +22,27 @@ const LOG_FILES: Record<keyof WindowsDiagnosticFailure, string> = {
   nodeRuntime: 'node-runtime.log',
 };
 
+export type WindowsTaskMigrationStage = 'launcher' | 'authorize' | 'command' | 'result' | 'registration';
+export type WindowsTaskMigrationCode =
+  | 'DIGEST_MISMATCH'
+  | 'LAUNCHER_INVALID'
+  | 'IO_ERROR'
+  | 'ABORTED'
+  | 'COMMAND_FAILED'
+  | 'RETRY_EXHAUSTED'
+  | 'MIGRATED_LEGACY_NODE'
+  | 'MIGRATED_PREVIOUS_LAUNCHER'
+  | 'TASK_CURRENT'
+  | 'TASK_MISSING'
+  | 'TASK_UNEXPECTED'
+  | 'UNKNOWN';
+
+export function createWindowsTaskMigrationLog(logsDir: string) {
+  const append = createDiagnosticWriter(logsDir, 'task-migration.log');
+  return (stage: WindowsTaskMigrationStage, code: WindowsTaskMigrationCode) =>
+    append({ operation: 'taskMigration', stage, code });
+}
+
 type WindowsStartupEvent =
   | { event: 'started'; version: string; pid: number }
   | { event: 'startup_failed'; code: 'DAEMON_START_FAILED' | 'NODE_RUNTIME_FAILED' | 'SPAWN_FAILED' }

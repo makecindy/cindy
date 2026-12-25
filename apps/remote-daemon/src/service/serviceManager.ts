@@ -7,6 +7,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { installMacSupervisor, macSupervisorExecutable, type MacStandbyRecovery } from './macStandby.js';
 import { buildRemoteDaemonPaths } from '../paths.js';
+import { createWindowsTaskMigrationLog, type WindowsTaskMigrationCode } from '../platform/windowsDiagnostics.js';
 import {
   computeDirectorySha256,
   VersionedDaemonStore,
@@ -155,6 +156,31 @@ async function installWindowsLauncher(store: VersionedDaemonStore, release?: Ins
   }
 }
 
+const WINDOWS_TASK_MIGRATION_TOKENS: Record<string, WindowsTaskMigrationCode> = {
+  MIGRATED_LEGACY_NODE: 'MIGRATED_LEGACY_NODE',
+  MIGRATED_PREVIOUS_LAUNCHER: 'MIGRATED_PREVIOUS_LAUNCHER',
+  TASK_CURRENT: 'TASK_CURRENT',
+  TASK_MISSING: 'TASK_MISSING',
+  TASK_UNEXPECTED: 'TASK_UNEXPECTED',
+};
+
+function classifyTaskMigrationOutput(stdout: string): WindowsTaskMigrationCode {
+  const lines = stdout.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  return WINDOWS_TASK_MIGRATION_TOKENS[lines.at(-1) ?? ''] ?? 'UNKNOWN';
+}
+
+function classifyLauncherError(error: unknown): WindowsTaskMigrationCode {
+  if (error instanceof Error) {
+    if (error.message === 'REMOTE_DAEMON_RELEASE_DIGEST_MISMATCH') return 'DIGEST_MISMATCH';
+    if (error.message === 'REMOTE_DAEMON_LAUNCHER_INVALID') return 'LAUNCHER_INVALID';
+  }
+  return 'IO_ERROR';
+}
+
+function isWindowsTaskRetryExit(error: unknown): boolean {
+  return error instanceof Error && 'code' in error && error.code === WINDOWS_TASK_RETRY_EXIT_CODE;
+}
+
 export async function migrateWindowsDaemonTask(options: {
   daemonRoot: string;
   brandSlug?: string;
@@ -163,30 +189,65 @@ export async function migrateWindowsDaemonTask(options: {
   runCommand?: ServiceCommandRunner;
 }) {
   const store = new VersionedDaemonStore(options.daemonRoot);
+  const report = createWindowsTaskMigrationLog(store.paths.logsDir);
   const spec = buildPlatformServiceSpec({
     platform: 'win32', homeDir: os.homedir(), daemonRoot: options.daemonRoot,
     nodeExecutable: path.join(store.paths.stateDir, 'node.exe'), brandSlug: options.brandSlug,
   });
-  if (!options.authorized()) return;
-  await installWindowsLauncher(store, options.release);
-  if (!options.authorized()) return;
+  if (!options.authorized()) {
+    await report('authorize', 'ABORTED');
+    return;
+  }
+  try {
+    await installWindowsLauncher(store, options.release);
+  } catch (error) {
+    await report('launcher', classifyLauncherError(error));
+    throw error;
+  }
+  if (!options.authorized()) {
+    await report('authorize', 'ABORTED');
+    return;
+  }
   const unitPath = toHostFsPath(spec.unitPath, 'win32');
   const temporary = path.join(store.paths.stateDir, randomUUID() + '.ps1');
   try {
     await fs.writeFile(temporary, spec.content, { flag: 'wx' });
-    if (!options.authorized()) return;
+    if (!options.authorized()) {
+      await report('authorize', 'ABORTED');
+      return;
+    }
     const migrate = () => (options.runCommand ?? runServiceCommand)('powershell.exe', [
       '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', temporary, '-MigrateOnly',
     ]);
+    let result: { stdout: string; stderr: string };
     try {
-      await migrate();
+      result = await migrate();
     } catch (error) {
-      if (!(error instanceof Error) || !('code' in error) || error.code !== WINDOWS_TASK_RETRY_EXIT_CODE) throw error;
+      if (!isWindowsTaskRetryExit(error)) {
+        await report('command', 'COMMAND_FAILED');
+        throw error;
+      }
       await new Promise(resolve => setTimeout(resolve, WINDOWS_TASK_RETRY_DELAY_MS));
-      if (!options.authorized()) return;
-      await migrate();
+      if (!options.authorized()) {
+        await report('authorize', 'ABORTED');
+        return;
+      }
+      try {
+        result = await migrate();
+      } catch (retryError) {
+        await report('command', isWindowsTaskRetryExit(retryError) ? 'RETRY_EXHAUSTED' : 'COMMAND_FAILED');
+        throw retryError;
+      }
     }
-    if (options.authorized()) await fs.rename(temporary, unitPath);
+    await report('result', classifyTaskMigrationOutput(result.stdout));
+    if (options.authorized()) {
+      try {
+        await fs.rename(temporary, unitPath);
+      } catch (error) {
+        await report('registration', 'IO_ERROR');
+        throw error;
+      }
+    }
   } finally {
     await fs.rm(temporary, { force: true });
   }

@@ -313,6 +313,78 @@ describe('OS service manager & NativeInputBridge', () => {
     else await expect(result).rejects.toMatchObject({ code });
   });
 
+  it.each([
+    ['MIGRATED_LEGACY_NODE\n', 'MIGRATED_LEGACY_NODE'],
+    ['MIGRATED_PREVIOUS_LAUNCHER\r\n', 'MIGRATED_PREVIOUS_LAUNCHER'],
+    ['TASK_CURRENT\n', 'TASK_CURRENT'],
+    ['TASK_MISSING\n', 'TASK_MISSING'],
+    ['TASK_UNEXPECTED\n', 'TASK_UNEXPECTED'],
+    ['unrecognized output\n', 'UNKNOWN'],
+  ] as const)('records the Windows task migration outcome code: %j', async (stdout, expectedCode) => {
+    const sourceDir = path.join(tmpRoot, 'bundle');
+    const state = path.join(tmpRoot, 'state');
+    await fs.mkdir(state);
+    await fs.mkdir(path.join(sourceDir, 'native'), { recursive: true });
+    await fs.writeFile(path.join(sourceDir, 'native', 'cindy-remote-launcher.exe'), 'launcher');
+    const runCommand = vi.fn(async () => ({ stdout, stderr: '' }));
+    await migrateWindowsDaemonTask({
+      daemonRoot: tmpRoot, release: { version: '0.2.0', sourceDir },
+      authorized: () => true, runCommand,
+    });
+    const log = await fs.readFile(path.join(tmpRoot, 'logs', 'task-migration.log'), 'utf8');
+    expect(log.trim().split('\n').map(line => JSON.parse(line))).toEqual([
+      { operation: 'taskMigration', stage: 'result', code: expectedCode },
+    ]);
+    expect(log).not.toContain(tmpRoot);
+    expect(log).not.toContain(sourceDir);
+  });
+
+  it('records fixed Windows task migration failure stages and reason codes', async () => {
+    const sourceDir = path.join(tmpRoot, 'bundle');
+    const state = path.join(tmpRoot, 'state');
+    const logFile = path.join(tmpRoot, 'logs', 'task-migration.log');
+    const readCodes = async () => (await fs.readFile(logFile, 'utf8')).trim().split('\n').map(line => {
+      const { stage, code } = JSON.parse(line) as { stage: string; code: string };
+      return [stage, code];
+    });
+    await fs.mkdir(state);
+    await fs.mkdir(path.join(sourceDir, 'native'), { recursive: true });
+    await fs.writeFile(path.join(sourceDir, 'native', 'cindy-remote-launcher.exe'), 'launcher');
+    const release = { version: '0.2.0', sourceDir };
+
+    await migrateWindowsDaemonTask({ daemonRoot: tmpRoot, release, authorized: () => false });
+    await expect(migrateWindowsDaemonTask({
+      daemonRoot: tmpRoot, release: { ...release, sha256: 'bad' }, authorized: () => true,
+    })).rejects.toThrow('REMOTE_DAEMON_RELEASE_DIGEST_MISMATCH');
+    const failed = Object.assign(new Error('script failed'), { code: 1 });
+    await expect(migrateWindowsDaemonTask({
+      daemonRoot: tmpRoot, release, authorized: () => true, runCommand: vi.fn(async () => { throw failed; }),
+    })).rejects.toBe(failed);
+    const busy = Object.assign(new Error('scheduler busy'), { code: WINDOWS_TASK_RETRY_EXIT_CODE });
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    try {
+      const retry = migrateWindowsDaemonTask({
+        daemonRoot: tmpRoot, release, authorized: () => true,
+        runCommand: vi.fn(async () => { throw busy; }),
+      }).catch(error => error);
+      await vi.waitFor(() => expect(vi.getTimerCount()).toBe(1));
+      await vi.runAllTimersAsync();
+      await expect(retry).resolves.toBe(busy);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(await readCodes()).toEqual([
+      ['authorize', 'ABORTED'],
+      ['launcher', 'DIGEST_MISMATCH'],
+      ['command', 'COMMAND_FAILED'],
+      ['command', 'RETRY_EXHAUSTED'],
+    ]);
+    const content = await fs.readFile(logFile, 'utf8');
+    expect(content).not.toContain(tmpRoot);
+    expect(content).not.toContain('script failed');
+    expect(content).not.toContain('scheduler busy');
+  });
+
   it('unregisters before the managed Windows process exits but stops the tree on an external uninstall', async () => {
     const runCommand = vi.fn(async (_file: string, _args: string[]) => ({ stdout: '', stderr: '' }));
     const options = { daemonRoot: tmpRoot, platform: 'win32' as const, brandSlug: 'cindycn', runCommand };
