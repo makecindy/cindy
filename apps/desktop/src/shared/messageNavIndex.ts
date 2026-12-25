@@ -137,7 +137,7 @@ function hasUnclosedLinkBeforeCut(raw: string, cut: number): boolean {
 function excerptPrefix(raw: string): string | null {
   const cut = raw.lastIndexOf('\n', EXCERPT_PREFIX_FAST_THRESHOLD);
   if (cut < 0) {
-    const prefix = raw.slice(0, EXCERPT_PREFIX_FAST_THRESHOLD);
+    const prefix = clipPreviewText(raw, EXCERPT_PREFIX_FAST_THRESHOLD);
     return prefix.includes('[') || /[<\r\u2028\u2029]/.test(prefix) ? null : prefix;
   }
   if (cut < NAV_RAIL_EXCERPT_MAX_CHARS || raw.includes('<!--') || hasUnclosedLinkBeforeCut(raw, cut)) {

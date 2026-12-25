@@ -644,6 +644,14 @@ describe('normalizeExcerpt', () => {
     expect(normalizeExcerpt(`${prefix}😀 后面`)).toBe(prefix);
     expect(normalizeExcerpt(`${prefix}😀${'x'.repeat(2000)}`)).toBe(prefix);
   });
+
+  it('长回答超过快路径阈值且 emoji 跨在阈值边界时不留半个字符', () => {
+    const prefix = '字'.repeat(NAV_RAIL_EXCERPT_MAX_CHARS - 1);
+    expect(normalizeExcerpt(' '.repeat(824) + prefix + '😀' + 'x'.repeat(50))).toBe(prefix);
+    expect(normalizeExcerpt('a'.repeat(198) + ' '.repeat(825) + '😀' + 'x'.repeat(50)))
+      .toBe(`${'a'.repeat(198)} `);
+    expect(normalizeExcerpt('*'.repeat(824) + prefix + '😀' + 'x'.repeat(50))).toBe(prefix);
+  });
 });
 
 describe('shouldBackfillForNavRail', () => {
