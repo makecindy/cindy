@@ -211,7 +211,7 @@ const bundle = await build({
       export { resolveTeammateStatus } from './packages/maker-shared/src/teammateStatus.ts';
       export { isTeammateTask } from './apps/mobile/src/session/teammateTaskSource.ts';
       export { taskInboxSection, taskSnoozeUntil, isTeammateOwnInboxTask, liveTaskPriorityRank, parseAutoRunStartedAt } from './packages/maker-shared/src/liveTaskPriority.ts';
-      export { remoteSessionDisplayTitle, formatRemoteSessionSidebarTime, buildSessionScheduleIndex, automationGroupKey, inboxAutoRunStartedAt } from './packages/maker-shared/src/sessionList.ts';
+      export { remoteSessionDisplayTitle, formatRemoteSessionSidebarTime, buildSessionScheduleIndex, automationGroupKey, inboxAutoRunStartedAt, inboxAutoRuns } from './packages/maker-shared/src/sessionList.ts';
       export { normalizeScheduleList, normalizeScheduleRuns } from './packages/maker-shared/src/scheduleModel.ts';
       export { historyAfter } from './packages/maker-shared/src/historyAfter.ts';
       export { HistoryViewController } from './packages/maker-shared/src/historyViewController.ts';

@@ -4803,6 +4803,69 @@ test('hold a home result in Working until its next automatic run is overdue', as
   assert.deepEqual(ids('inbox-inbox', delivered + 6 * 60_000), ['held']);
 });
 
+test('put a home result in Pending when a bound schedule failed even if another will run again soon', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace, inboxGroups } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#auto-run-failed');
+  const host = 'mac-auto-failed';
+  const delivered = Date.parse('2026-12-24T12:00:00.000Z');
+  const nextFireAt = delivered + 5 * 60_000;
+  const failedAt = delivered - 10 * 60_000;
+  const app = new Workspace(() => {}, true);
+  app.session = { id: 'owner' };
+  app.directoryReady = true;
+  app.state.homeDisplay = { ...app.state.homeDisplay, inbox: true };
+  app.state.devices = [{ id: host, title: 'Mac' }];
+  app.cache = { read: async () => undefined, write: async () => {}, draftTasks: async () => new Set() };
+  app.client = {
+    openLink: async () => ({ capabilities: [] }),
+    closeLink() {},
+    async invoke(_host, { channel, args }, _timeout, options) {
+      options?.beforeDispatch?.();
+      if (channel === 'local-db:sessions:list') {
+        const rows = [{
+          id: 'held', title: 'Watched task', status: 'active', workingDir: '/repo', inboxHandledAt: null,
+          lastActivityAt: new Date(delivered).toISOString(), userSendAt: new Date(delivered - 60_000).toISOString(),
+          createdAt: new Date(delivered - 3_600_000).toISOString(), updatedAt: new Date(delivered).toISOString(),
+        }];
+        return { ok: true, result: rows.filter(row => args[1] === 'all' || row.status === args[1]).slice(0, args[0]) };
+      }
+      if (channel === 'maker:list-active') {
+        return { ok: true, result: { format: 'active-sessions-v2', sessions: [] } };
+      }
+      if (channel === 'maker:schedule:list') {
+        return { ok: true, result: [
+          { id: 'watch', name: 'Watch', status: 'active', targetSessionId: 'held',
+            cronExpr: '*/5 * * * *', manual: false, recurring: true, nextFireAt, summaryOnly: true },
+          { id: 'flaky', name: 'Flaky', status: 'active', targetSessionId: 'held',
+            cronExpr: '0 * * * *', manual: false, recurring: true, nextFireAt: delivered + 3_600_000, summaryOnly: true },
+        ] };
+      }
+      if (channel === 'maker:schedule:list-sidebar-index-runs') {
+        return { ok: true, result: { runs: [
+          { scheduleId: 'watch', scheduleName: 'Watch', scheduleStatus: 'active', nextFireAt,
+            runId: 'r-1', sessionId: 'held', status: 'success', firedAt: delivered, readAt: null },
+          { scheduleId: 'flaky', scheduleName: 'Flaky', scheduleStatus: 'active', nextFireAt: delivered + 3_600_000,
+            runId: 'r-2', sessionId: 'held', status: 'failed', firedAt: failedAt, readAt: failedAt + 60_000, errorMsg: 'failed' },
+        ] } };
+      }
+      if (channel === 'sidebar-settings:get-project-aliases') {
+        return { ok: true, result: { aliases: [], mutedProjects: [], platform: 'darwin', ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 } } };
+      }
+      return { ok: true, result: [] };
+    },
+  };
+  app.show({ relay: 'online' });
+  await app.home.sync(true, true);
+  await until(() => app.state.homeIndex.find(row => row.id === 'held')?.scheduleNextFireAt === nextFireAt);
+  const held = app.state.homeIndex.find(row => row.id === 'held');
+  assert.equal(held.rightStatus, 'done');
+  assert.equal(held.scheduleHasUnreadFailedRun, undefined);
+  const ids = (key, now) => inboxGroups(app.state.homeIndex, now).find(section => section.key === key).rows.map(row => row.id);
+  assert.deepEqual(ids('inbox-inbox', delivered), ['held']);
+  assert.deepEqual(ids('inbox-working', delivered), []);
+});
+
 test('read the voice dictionary from its Host and reject a late reply after switching accounts', async t => {
   globalThis.harmonyPorts = {};
   t.after(() => { delete globalThis.harmonyPorts; });
