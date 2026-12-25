@@ -421,6 +421,7 @@
     "codexResumeNotReady": "Codex belum bisa melanjutkan tugas ini saat ini. Coba lagi nanti.",
     "targetModelWindowUnverified": "Jendela konteks model tujuan belum dapat diverifikasi saat ini, jadi model tidak diganti. Pilih model yang tersedia dari daftar model, lalu lanjutkan pengiriman antrean.",
     "acpModelNotOffered": "Mesin plugin tidak menyediakan model yang dipilih. Pemilik tugas dapat mencoba memilih model lain di samping kotak pesan, lalu mencoba lagi. Jika tidak ada model yang tersedia, periksa koneksi mesin.",
+    "workdirMissing": "Direktori kerja tugas ini sudah tidak ada, sehingga pesanmu tidak terkirim. Pulihkan direktori lalu coba lagi, atau mulai tugas baru.",
     "credentialSwitchWait": "Menunggu tugas Codex lain selesai; pesan akan dikirim otomatis setelahnya",
     "aborting": "Menghentikan; pesan dalam antrean akan tetap di sini",
     "paused": "Antrean dijeda; pesan dalam antrean tidak dikirim otomatis",
@@ -750,6 +751,8 @@
     "redo": "Ulangi",
     "wrap": "Bungkus baris otomatis",
     "lineNumbers": "Nomor baris",
+    "copyCurrentPage": "Salin halaman saat ini",
+    "copyCurrentPageDone": "Halaman saat ini disalin ({{page}} dari {{count}})",
     "rendered": "Lihat dokumen"
   },
   "modelMismatch": {

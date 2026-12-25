@@ -47,6 +47,12 @@ export function createModelImageInputUnsupportedError(): Error & { code: typeof 
   );
 }
 
+export function isAcpInlineMediaLimit(message: unknown, reason?: unknown): boolean {
+  if (reason && reason !== 'acp-request-failed') return false;
+  return typeof message === 'string'
+    && /^ACP session\/prompt failed \(-32603\):.*\brequest inline media budget exceeded\b/is.test(message);
+}
+
 export function isPiPromptRpcTimeoutError(data: unknown): boolean {
   if (!data || typeof data !== 'object') return false;
   const rec = data as { message?: unknown; sdkError?: unknown };

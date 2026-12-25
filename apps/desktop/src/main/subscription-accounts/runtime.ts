@@ -44,11 +44,13 @@ import {
 import { clearSubscriptionAccountCooling, readSubscriptionAccountCooling, writeSubscriptionAccountCooling } from '../provider-group/coolingStore.js';
 import { PROVIDER_GROUP_DEFAULT_COOLDOWN_MS, PROVIDER_GROUP_LOCAL_PROVISIONAL_MS } from '../provider-group/router.js';
 import { decideProviderGroupFailure, providerGroupFailureSignals } from '../provider-group/failurePolicy.js';
+import { readProviderInsufficientQuotaResetAt } from '../../shared/usageLimitRecovery.js';
 import { readTurnUsageResetAt } from '../goal-host/usageLimit.js';
 import { providerGroupCodexUsageFromReads } from '../provider-group/usage.js';
 import { providerGroupCodexUsageSnapshot } from '../provider-group/usage.js';
 import { codexLimitBucketKey, GENERIC_BUCKET_KEYS, matchCodexBucketEntryForModel } from '@cindy/maker-shared/codex-usage-buckets';
 import {
+  hasLiveClaudeQuotaWindow,
   mergeClaudeSubscriptionUsageSnapshot,
   mergeClaudeSubscriptionUsageDuringRead,
   parseClaudeSdkRateLimitInfo,
@@ -70,6 +72,7 @@ import {
   SUBSCRIPTION_ACCOUNTS_CHANNEL,
   CODEX_POOL_RESET_PREFIX,
   codexResetScope,
+  codexAccountErrorKeys,
 } from '../../shared/subscriptionAccounts.js';
 import type { CodexRateLimitResetServiceDeps } from '../usage/codexRateLimitReset.js';
 import {
@@ -125,7 +128,7 @@ import {
 } from './nativeCli.js';
 import { claudeQuotaWindowResets, compareClaudeQuotaWindows, type ClaudeQuotaWindowResets } from './claudeTokenAccountCheck.js';
 import {
-  CodexAccountReadDeferred, AccountServiceUnreachableError, isAccountServiceUnreachable,
+  CodexAccountReadDeferred, AccountServiceUnreachableError, CodexAccountReadClosedError, isAccountServiceUnreachable,
   codexAccountReadRetryAttempt, codexAccountReadRetryIdentityChanged, type CodexAccountReadRetryIdentity,
 } from './accountServiceError.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
@@ -153,7 +156,7 @@ import {
   apiKeyMemberForConnection, apiKeyPoolAllowsAutoSwitch, apiKeyPoolMember, apiKeyPoolMembers, poolSessionAccountNumber,
   clearLegacyApiKeyPoolBinding, legacyApiKeyPoolBinding, poolDispatchOrder, restoreStandaloneApiKeyMember, saveApiKeyPoolMembers,
 } from './apiKeyMembers.js';
-import { poolAccountModelAvailable, poolCoolingFor, poolProfileGroups, summarizePoolScheduling } from './poolSchedulingCore.js';
+import { poolAccountModelAvailable, poolBoundBelowReserve, poolCoolingFor, poolProfileGroups, summarizePoolScheduling } from './poolSchedulingCore.js';
 import { hasOpenAiGroupApiModel, isLocalOpenAiGroupAccountUsable, isOpenAiGroupAccountUnavailable, openAiGroupAccountResult } from '../provider-group/localOpenAiAccounts.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { getProviderRouteCredentialRevision, hasCustomProviderKey } from '../maker-host/provider-route.js';
@@ -206,9 +209,17 @@ type Usage = {
   codexResetCreditExpiries?: readonly number[];
   codexPlan?: string;
 };
+function codexAccountErrorReason(error: unknown): string | undefined {
+  if (isAccountServiceUnreachable(error) && !(error instanceof CodexAccountReadClosedError)) return 'codex_unreachable';
+  if (!(error instanceof Error)) return undefined;
+  if (error.message === 'Codex CLI unavailable') return 'codex_binary_missing';
+  return codexAccountErrorKeys.has(error.message) ? error.message : undefined;
+}
+
 interface AccountSnapshot {
   accountKey?: string;
   codexImageAuth?: true;
+  codexErrorReason?: string;
   auth: NativeAccountState;
   usage?: Usage;
   storedLoginResets?: ClaudeQuotaWindowResets;
@@ -1372,16 +1383,6 @@ function claudeUsageResetTimesMs(snapshot: Usage['claudeUsage'] | null | undefin
   return out;
 }
 
-function hasLiveClaudeQuotaWindow(snapshot: Usage['claudeUsage'] | null | undefined, nowMs: number): boolean {
-  if (!snapshot) return false;
-  const live = (w: { utilization?: unknown; resetsAt?: number | null } | null | undefined) =>
-    typeof w?.utilization === 'number'
-    && Number.isFinite(w.utilization)
-    && (w.resetsAt == null || !Number.isFinite(w.resetsAt) || w.resetsAt <= 0 || w.resetsAt * 1000 > nowMs);
-  return live(snapshot.fiveHour) || live(snapshot.sevenDay)
-    || (snapshot.scoped ?? []).some((w) => live(w));
-}
-
 function claudeUsageThrottleFor(state: OwnerRuntime, key: string, identity: string | undefined) {
   const existing = state.claudeUsageThrottle.get(key);
   if (existing && existing.identity === identity) return existing;
@@ -1479,7 +1480,8 @@ async function snapshot(
           auth = {
             authenticated: false,
             identity: expectedIdentity,
-            ...(auth.authenticated ? { errorReason: 'account_mismatch' } : {}),
+            ...(auth.authenticated ? { errorReason: 'account_mismatch' }
+              : auth.errorReason === 'codex_auth_mode_apikey' ? { errorReason: auth.errorReason } : {}),
           };
         }
         if (provider === 'anthropic') {
@@ -1583,12 +1585,17 @@ async function snapshot(
         let storedLoginResets = sameAccount(current) ? current?.storedLoginResets : undefined;
         let storedLoginResetsSeq = sameAccount(current) ? current?.storedLoginResetsSeq : undefined;
         let usage: Usage | undefined;
+        let codexErrorReason: string | undefined;
         if (auth.authenticated) {
           if (reuseUsage) {
             usage = current?.usage;
+            codexErrorReason = current?.codexErrorReason;
           } else {
             usageReadStartedAt = Date.now();
-            usage = await readNativeAccountUsage(provider, directory).catch(() => undefined).then(value => {
+            usage = await readNativeAccountUsage(provider, directory).catch((error: unknown) => {
+              if (provider === 'openai') codexErrorReason = codexAccountErrorReason(error);
+              return undefined;
+            }).then(value => {
                 if (!value || (provider === 'anthropic' && value.claudeUsage === null)) {
                   if (claudeThrottle) {
                     const failedNow = Date.now();
@@ -1681,6 +1688,7 @@ async function snapshot(
         result = {
           ...(accountKey ? { accountKey } : {}),
           ...(codexImageAuth ? { codexImageAuth } : {}),
+          ...(codexErrorReason ? { codexErrorReason } : {}),
           auth: earlySnapshot?.auth ?? { ...auth, plan, ...(provider === 'openai' ? { planType } : {}) },
           usage: provider === 'openai' && usage ? { ...usage, codexPlan: planType } : usage,
           ...(storedLoginResets ? { storedLoginResets } : {}),
@@ -1711,8 +1719,10 @@ async function snapshot(
           : lastRead ? (lastRead.unavailable ? lastRead.lastConfirmed
             : lastRead.auth.authenticated ? { auth: lastRead.auth, accountKey: lastRead.accountKey } : undefined)
           : provider === 'openai' ? await savedCodexSignIn(id, identity) : undefined;
+        const errorReason = provider === 'openai' ? codexAccountErrorReason(error) : undefined;
         result = {
           auth: { authenticated: false, ...(identity ? { identity } : {}) },
+          ...(errorReason ? { codexErrorReason: errorReason } : {}),
           unavailable: true,
           ...(isAccountServiceUnreachable(error) ? {
             unreachable: true,
@@ -2741,9 +2751,7 @@ export async function readBoundSubscriptionBelowReserve(
     sessionId, nativeSessionId, providerId,
   }, { boundOnly: true });
   if (!usage) return undefined;
-  const nativeModel = ref.kind === 'openai' ? model.replace(/^chatgpt\//, '') : model;
-  const facts = providerGroupMemberUsageState(usage, nativeModel, Date.now(), ref.kind === 'openai' ? 'codex' : 'claude-code');
-  return facts.limited || (facts.minWindowLeft != null ? facts.minWindowLeft <= reservePercent : undefined);
+  return poolBoundBelowReserve(ref.kind, usage, model, reservePercent, Date.now());
 }
 
 function runtimeWithSwitchableSibling(provider: SubscriptionProvider, accountId: string): OwnerRuntime | null {
@@ -3313,7 +3321,10 @@ async function readSubscriptionPoolView(
               : readNativeAccount(provider, directoryFor(provider, 'default'))
           )
             .then((auth) => ({ auth, at: Date.now() }))
-            .catch(() => ({ auth: { authenticated: false }, unavailable: true, at: Date.now() }))
+            .catch((error: unknown) => {
+              const errorReason = provider === 'openai' ? codexAccountErrorReason(error) : undefined;
+              return { auth: { authenticated: false }, codexErrorReason: errorReason, unavailable: true, at: Date.now() };
+            })
         : await snapshot(state, provider, account.id, forceUsage, forceUsage);
       const usage = providerGroupMemberUsageState(
         info.usage ?? {},
@@ -3323,6 +3334,7 @@ async function readSubscriptionPoolView(
       );
       const { lastConfirmedIdentity: _lastIdentity, reloginIdentity: _renewalIdentity, linkedLogin: _linkedLogin, longLivedToken: tokenRecord, ...visibleAccount } = account;
       const customLabel = !preview ? readSubscriptionAccountName(provider, account.id) : undefined;
+      const codexErrorReason = info.codexErrorReason ?? info.auth.errorReason;
       return {
         ...visibleAccount,
         directory: directoryFor(provider, account.id),
@@ -3352,6 +3364,9 @@ async function readSubscriptionPoolView(
             : info.auth.errorReason === 'token_account_mismatch'
               ? { authIssue: 'claude-token-account-mismatch' as const }
               : {}),
+        ...(provider === 'openai' && (preview || !disconnectedFor(pool, provider, account.id))
+          && codexErrorReason && codexAccountErrorKeys.has(codexErrorReason)
+          ? { codexErrorReason } : {}),
         status:
           disconnectedFor(pool, provider, account.id) && !preview
             ? ('signed-out' as const)
@@ -4226,7 +4241,9 @@ export async function acquireSubscriptionAccount(
       if (!decision.cool) return true;
       const now = Date.now();
       const usageLimit = decision.cause === 'usage-limit';
-      const resetAt = usageLimit ? readTurnUsageResetAt(signals, now) : null;
+      const resetAt = usageLimit
+        ? readTurnUsageResetAt(signals, now) ?? readProviderInsufficientQuotaResetAt(signals.message, signals.errorStatus, now)
+        : null;
       const scope = usageLimit
         ? coolingScope(provider === 'openai' ? failedModel?.replace(/^chatgpt\//, '') : failedModel)
         : '';
@@ -4733,10 +4750,11 @@ export async function runSubscriptionAccountCommand(
       assertOwner(state);
       if (abort.signal.aborted) throw new Error('login_cancelled');
       if (verified.unavailable)
-        throw verified.unreachable
+        throw verified.unreachable && (!verified.codexErrorReason || verified.codexErrorReason === 'codex_unreachable')
           ? new AccountServiceUnreachableError('Sign-in could not be confirmed')
-          : new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
-      if (verified.auth.errorReason === 'account_mismatch') throw new Error('account_mismatch');
+          : new Error(verified.codexErrorReason ?? '[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
+      if (verified.auth.errorReason === 'account_mismatch' || verified.auth.errorReason === 'codex_auth_mode_apikey')
+        throw new Error(verified.auth.errorReason);
       if (!verified.auth.authenticated) throw new Error('login_failed');
       previousInvalidation = undefined;
       if (expectedEmail) {

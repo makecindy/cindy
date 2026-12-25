@@ -163,6 +163,7 @@ vi.mock('../../../maker-ipc/botDefaultProvisioning.js', () => ({
   },
 }));
 vi.mock('electron', () => ({
+  safeStorage: { isEncryptionAvailable: () => false },
   app: {
     getPath: vi.fn(() => h.userDataDir),
     getAppPath: () => resolve(__dirname, '../../../../..'),
@@ -2462,6 +2463,34 @@ describe('Bot canonical Session lifecycle', () => {
     expect(await invoke('local-db:bots:get', 'bot-1')).toEqual(before);
   });
 
+  it('prepares and saves an animated GIF buddy avatar with its original bytes', async () => {
+    h.ownerScopeKey = 'local:fixture:1';
+    const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64');
+    const filePath = join(h.userDataDir, 'companion-avatar.gif');
+    writeFileSync(filePath, gif);
+    try {
+      h.showOpenDialog.mockClear();
+      h.showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [filePath] });
+      const source = await invoke('local-db:bots:choose-avatar-source', undefined);
+      expect(h.showOpenDialog).toHaveBeenCalledWith(expect.objectContaining({
+        filters: [expect.objectContaining({ extensions: expect.arrayContaining(['png', 'jpg', 'jpeg', 'webp', 'gif']) })],
+      }));
+      expect(source).toEqual({ canceled: false, previewDataUrl: `data:image/gif;base64,${gif.toString('base64')}` });
+
+      h.showOpenDialog.mockClear();
+      h.showOpenDialog.mockResolvedValueOnce({ canceled: false, filePaths: [filePath] });
+      const saved = await invoke('local-db:bots:choose-avatar', { botId: 'bot-1' });
+      expect(h.showOpenDialog).toHaveBeenCalledWith(expect.objectContaining({
+        filters: [expect.objectContaining({ extensions: expect.arrayContaining(['png', 'jpg', 'jpeg', 'webp', 'gif']) })],
+      }));
+      expect(saved.canceled).toBe(false);
+      expect(saved.profile.avatar).toMatch(/\.gif$/);
+      expect(readFileSync(resolveSafe(saved.profile.avatar).absPath)).toEqual(gif);
+    } finally {
+      rmSync(filePath, { force: true });
+    }
+  });
+
   it('rejects an untrusted source chooser before opening a file dialog', async () => {
     h.showOpenDialog.mockClear();
     vi.mocked(assertTrustedAppRendererEvent).mockImplementationOnce(() => { throw new Error('untrusted'); });
@@ -3075,6 +3104,33 @@ describe('Bot canonical Session lifecycle', () => {
       if (!moved.ok) throw new Error(moved.message);
       expect(moved.sessionId).not.toBe(lane.sessionId);
       expect(effort(moved.sessionId)).toBe('max');
+    } finally {
+      modelSettings.setBotModelGroupPreview(null);
+    }
+  });
+
+  it.each([
+    { name: 'the chosen effort is used', supported: true, first: 'max', changed: 'low', second: 'low' },
+    { name: 'the source does not offer the chosen effort', supported: false, first: 'high', changed: 'low', second: 'high' },
+  ])('keeps one group lane across messages when $name on a source route', async ({ supported, first, changed, second }) => {
+    h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
+    modelSettings.setBotModelGroupPreview(async (_groupId, pick) => (
+      { harness: 'codex', model: 'gpt', providerId: 'openai', effort: supported ? pick?.savedEffort ?? '' : '', fastMode: false }));
+    const effort = (id: string) => (h.sqlite!.prepare('SELECT effort FROM sessions WHERE id = ?').get(id) as { effort: string | null }).effort;
+    const ensure = (chosen: string) => ensureBotGroupLaneSession({
+      botId: 'bot-1', groupId: 'room', title: 'Group', chatAccess: { mode: 'owner', revision: 1 },
+      modelRoute: { agentKind: 'codex', model: 'gpt', providerId: 'openai', effort: chosen, modelGroup: 'src:openai' },
+    });
+    try {
+      const lane = await ensure('max');
+      if (!lane.ok) throw new Error(lane.message);
+      expect(effort(lane.sessionId)).toBe(first);
+      expect(await ensure('max')).toMatchObject({ ok: true, sessionId: lane.sessionId, created: false });
+      expect(await ensure('max')).toMatchObject({ ok: true, sessionId: lane.sessionId, created: false });
+      const next = await ensure(changed);
+      if (!next.ok) throw new Error(next.message);
+      expect(next.created).toBe(supported);
+      expect(effort(next.sessionId)).toBe(second);
     } finally {
       modelSettings.setBotModelGroupPreview(null);
     }

@@ -3,12 +3,13 @@ import * as React from 'react';
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { isFirstHistoryDetailLoad } from '@cindy/maker-shared/message-window';
 import { pickLiveWorkPreview, projectWorkTimeline } from '@cindy/maker-shared/work-activity-projection';
 import { formatToolRowText } from '@cindy/maker-shared/message-presentation';
 import { WorkStepText, WorkTimelineHeading, WorkTimelineTrack, workStepLayout, workStepStatusKey } from '@/session/WorkTimeline';
 import { ToolActivityRow } from '@/session/ToolActivityRow';
 import { useTranslation } from 'react-i18next';
-import { generatedImageStepImages, readFailedImageDelivery, readToolProcessMedia, readToolProcessText } from '@cindy/maker-shared/tool-process-media';
+import { generatedImageStepImages, readFailedImageDelivery, readToolProcessText, toolStepPreviewMedia } from '@cindy/maker-shared/tool-process-media';
 import { formatCollabToolResultText } from '@cindy/maker-shared/tool-use-descriptor';
 import { i18n } from '@/i18n';
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
@@ -78,13 +79,13 @@ const components = executeRenderer<Record<string, React.ComponentType<any>>>(sou
   GeneratedImagesShownOutsideContext: React.createContext(false), generatedImageStepImages,
   useTranslation, useFoldableExpandedState, summarizeWorkGroupPresentation, summarizeToolRowPresentation, mobileToolRowWording,
   mobilePresentationLocalizer, buildMessageHierarchyLayout, buildMessageContentLayout,
-  readFailedImageDelivery, readToolProcessMedia, readToolProcessText, formatCollabToolResultText,
+  readFailedImageDelivery, readToolProcessText, toolStepPreviewMedia, formatCollabToolResultText,
   buildMediaPayload, buildToolResultPayload, summarizeMessagePayloadPreview,
   TOOL_RESULT_PREVIEW_MAX_CHARS: 520, GeneratedImageRetry: leaf, MediaPreview: mediaPreview,
   ToolActivityRow, View, Text: View, Pressable: View, useTheme: () => ({ colors: lightColors }),
   useThemedStyles: () => ({}), makeStyles: leaf, iconSize, iconStroke,
   ChevronDown: leaf, ChevronRight: leaf, Layers: leaf, ToolRowStatusIcon: leaf,
-  CompactActivityIndicator: leaf, WorkGroupElapsed: leaf, PluginInvocationHeader: leaf,
+  CompactActivityIndicator: () => React.createElement('progress'), isFirstHistoryDetailLoad, WorkGroupElapsed: leaf, PluginInvocationHeader: leaf,
   WorkRhythmBar: leaf, WorkOverviewLine: leaf,
   Rail: View, RenderItemView: child, ExpandedWorkThinkingRow: child,
   MessageContentOpenButton: View,
@@ -230,6 +231,21 @@ describe('message detail lifecycle', () => {
       expect(h.host.textContent).toContain('detail'); expect(h.host.textContent).not.toContain('Reading');
     } finally { h.unmount(); }
     expect(release).toHaveBeenCalledTimes(2);
+  });
+
+  it('shows loading only until an expanded group has details, then refreshes them in place', () => {
+    const item = (deferred: object): any => ({ type: 'work_group', key: 'work-refresh', isStreaming: false, durationMs: 0,
+      children: [{ type: 'message', key: 'detail' }],
+      deferred: { owner: 'host', key: 'work-refresh', setVisible: () => undefined, ...deferred } });
+    const h = mount('WorkGroupCard', { item: item({ loading: true, awaitingDetails: true }), actions: {} });
+    try {
+      act(() => h.host.querySelector('button')!.click());
+      expect(h.host.querySelector('progress')).not.toBeNull();
+      h.update({ item: item({ loading: false, awaitingDetails: false }), actions: {} });
+      const settled = h.host.innerHTML;
+      h.update({ item: item({ loading: true, awaitingDetails: false }), actions: {} });
+      expect(h.host.innerHTML).toBe(settled);
+    } finally { h.unmount(); }
   });
 
   it('reveals generic tool input when structured detail is absent and remembers row folding', () => {
