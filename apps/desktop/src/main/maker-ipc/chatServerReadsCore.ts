@@ -55,8 +55,23 @@ export const inviteTokenValue = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const inviteExpiry = z.string().refine(value => Number.isFinite(Date.parse(value))).nullable();
 export const inviteFields = { expiresAt: inviteExpiry, reusable: z.boolean().optional() };
 export const validInvite = (value: { expiresAt: string | null; reusable?: boolean }) => value.expiresAt !== null || value.reusable === true;
-const tokenPreview = z.object({ groupId: id, name: z.string(), inviterName: z.string(), ...inviteFields, joined: z.boolean() }).refine(validInvite);
-const addressPreview = z.object({ groupId: id, name: z.string(), joined: z.boolean() });
+const pendingRequestSummary = z.object({
+  id: z.string().min(1),
+  status: z.literal('pending'),
+  note: z.string().nullable().optional(),
+  createdAt: z.string(),
+  expiresAt: inviteExpiry,
+});
+const previewJoinFields = {
+  joinScope: z.enum(['any', 'org_only']).optional(),
+  joinVerification: z.enum(['open', 'external_approval', 'approval_required', 'closed']).optional(),
+  requiresApproval: z.boolean().optional(),
+  orgName: z.string().nullable().optional(),
+  externalNotice: z.boolean().optional(),
+  pendingRequest: pendingRequestSummary.nullable().optional(),
+};
+const tokenPreview = z.object({ groupId: id, name: z.string(), inviterName: z.string(), ...inviteFields, joined: z.boolean(), ...previewJoinFields }).refine(validInvite);
+const addressPreview = z.object({ groupId: id, name: z.string(), joined: z.boolean(), ...previewJoinFields });
 const readersReply = z.object({
   messageId: id, eligibleCount: z.number().int().min(0),
   readCount: z.number().int().min(0).optional(), listed: z.boolean().optional(),
@@ -325,57 +340,114 @@ export function createMessageReaders(ports: MessageReadersPorts) {
   };
 }
 
+const THREAD_FAILURE_SOURCE_CACHE_LIMIT = 2048;
+
 export function createThreadFailureCache(now: () => number = Date.now) {
-  const settled = new Map<string, { room: string; at: number; value: BotGroupExecutionFailureView[] }>();
-  const inFlight = new Map<string, Promise<BotGroupExecutionFailureView[]>>();
+  const settledBySource = new Map<string, { room: string; at: number; value: BotGroupExecutionFailureView[] }>();
+  const inFlightBySource = new Map<string, Promise<BotGroupExecutionFailureView[]>>();
   const roomEpochs = new Map<string, number>();
   let globalEpoch = 0;
+  const sourceKey = (room: string, revision: string, sourceId: string) => `${room}\0${revision}\0${sourceId}`;
+  const isFresh = (entry: { at: number } | undefined) => Boolean(entry && now() - entry.at < THREAD_FAILURES_TTL_MS);
   function read(
     room: string,
     revision: string | undefined,
     sourceIds: readonly string[],
-    fetch: () => Promise<BotGroupExecutionFailureView[]>,
+    fetch: (missingIds: readonly string[]) => Promise<BotGroupExecutionFailureView[]>,
   ): Promise<BotGroupExecutionFailureView[]> {
-    if (!revision) return fetch();
-    const key = JSON.stringify([room, revision, [...new Set(sourceIds)].sort()]);
-    const known = settled.get(key);
-    if (known && now() - known.at < THREAD_FAILURES_TTL_MS) {
-      settled.delete(key);
-      settled.set(key, known);
-      return Promise.resolve(known.value);
-    }
-    const existing = inFlight.get(key);
-    if (existing) return existing;
-    const startedGlobal = globalEpoch;
-    const startedRoom = roomEpochs.get(room) ?? 0;
-    const pending = fetch().then(value => {
-      if (inFlight.get(key) === pending) inFlight.delete(key);
-      if (startedGlobal === globalEpoch && startedRoom === (roomEpochs.get(room) ?? 0)) {
-        settled.delete(key);
-        settled.set(key, { room, at: now(), value });
-        while (settled.size > THREAD_FAILURES_CACHE_LIMIT) settled.delete(settled.keys().next().value!);
+    const unique = [...new Set(sourceIds)];
+    if (!unique.length) return Promise.resolve([]);
+    if (!revision) return fetch(unique);
+    const cached: BotGroupExecutionFailureView[] = [];
+    const waiting = new Map<Promise<BotGroupExecutionFailureView[]>, string[]>();
+    const missing: string[] = [];
+    for (const id of unique) {
+      const key = sourceKey(room, revision, id);
+      const known = settledBySource.get(key);
+      if (isFresh(known)) {
+        settledBySource.delete(key);
+        settledBySource.set(key, known!);
+        cached.push(...known!.value);
+        continue;
       }
-      return value;
-    }, error => {
-      if (inFlight.get(key) === pending) inFlight.delete(key);
-      throw error;
+      const existing = inFlightBySource.get(key);
+      if (existing) {
+        const list = waiting.get(existing) ?? [];
+        list.push(id);
+        waiting.set(existing, list);
+        continue;
+      }
+      missing.push(id);
+    }
+    if (!missing.length && !waiting.size) return Promise.resolve(cached);
+    let pending: Promise<BotGroupExecutionFailureView[]> | undefined;
+    if (missing.length) {
+      const startedGlobal = globalEpoch;
+      const startedRoom = roomEpochs.get(room) ?? 0;
+      const missingSet = new Set(missing);
+      pending = fetch(missing).then(value => {
+        const grouped = new Map<string, BotGroupExecutionFailureView[]>();
+        for (const id of missing) grouped.set(id, []);
+        for (const failure of value) {
+          if (!missingSet.has(failure.sourceMessageId)) continue;
+          const bucket = grouped.get(failure.sourceMessageId);
+          if (bucket) bucket.push(failure);
+        }
+        const at = now();
+        const stillCurrent = startedGlobal === globalEpoch && startedRoom === (roomEpochs.get(room) ?? 0);
+        for (const id of missing) {
+          const key = sourceKey(room, revision, id);
+          if (inFlightBySource.get(key) === pending) inFlightBySource.delete(key);
+          if (stillCurrent) {
+            settledBySource.delete(key);
+            settledBySource.set(key, { room, at, value: grouped.get(id) ?? [] });
+          }
+        }
+        while (settledBySource.size > THREAD_FAILURE_SOURCE_CACHE_LIMIT) {
+          settledBySource.delete(settledBySource.keys().next().value!);
+        }
+        return value;
+      }, error => {
+        for (const id of missing) {
+          const key = sourceKey(room, revision, id);
+          if (inFlightBySource.get(key) === pending) inFlightBySource.delete(key);
+        }
+        throw error;
+      });
+      for (const id of missing) inFlightBySource.set(sourceKey(room, revision, id), pending);
+    }
+    const promises = [...waiting.keys(), ...(pending ? [pending] : [])];
+    return Promise.all(promises).then(results => {
+      const collected = [...cached];
+      for (const [index, ids] of [...waiting.values()].entries()) {
+        const allowed = new Set(ids);
+        for (const failure of results[index]!) {
+          if (allowed.has(failure.sourceMessageId)) collected.push(failure);
+        }
+      }
+      if (pending) collected.push(...results[results.length - 1]!);
+      return collected;
     });
-    inFlight.set(key, pending);
-    return pending;
   }
   function peek(room: string, revision: string | undefined, sourceIds: readonly string[]): BotGroupExecutionFailureView[] | undefined {
     if (!revision) return undefined;
-    const key = JSON.stringify([room, revision, [...new Set(sourceIds)].sort()]);
-    const known = settled.get(key);
-    return known && now() - known.at < THREAD_FAILURES_TTL_MS ? known.value : undefined;
+    const unique = [...new Set(sourceIds)];
+    if (!unique.length) return [];
+    const collected: BotGroupExecutionFailureView[] = [];
+    for (const id of unique) {
+      const known = settledBySource.get(sourceKey(room, revision, id));
+      if (!isFresh(known)) return undefined;
+      collected.push(...known!.value);
+    }
+    return collected;
   }
   function forget(room: string) {
     roomEpochs.set(room, (roomEpochs.get(room) ?? 0) + 1);
-    for (const [key, entry] of settled) if (entry.room === room) settled.delete(key);
-    const prefix = `${JSON.stringify([room]).slice(0, -1)},`;
-    for (const key of inFlight.keys()) if (key.startsWith(prefix)) inFlight.delete(key);
+    for (const [key, entry] of settledBySource) if (entry.room === room) settledBySource.delete(key);
+    const prefix = `${room}\0`;
+    for (const key of inFlightBySource.keys()) if (key.startsWith(prefix)) inFlightBySource.delete(key);
   }
-  const reset = () => { globalEpoch++; roomEpochs.clear(); settled.clear(); inFlight.clear(); };
+  const reset = () => { globalEpoch++; roomEpochs.clear(); settledBySource.clear(); inFlightBySource.clear(); };
   return {
     read,
     peek,

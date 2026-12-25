@@ -7,6 +7,7 @@ import type { ContextRebuildArgs } from '../client/tx/types.js';
 import { commitContextRebuildWithPorts } from '../contextRebuildPersistence.js';
 import { botDelegations, sessions } from '../schema.js';
 import { and, inArray } from 'drizzle-orm';
+import { ACTIVE_BOT_TOOL_RESULT_COMPACT_MIN_BYTES } from '../worker/opHandlers/toolResultCompactionTx.js';
 import {
   BOT_CANONICAL_ROTATION_STATS_SQL,
   evaluateBotCanonicalRotation,
@@ -110,11 +111,22 @@ export interface BotSessionSlimmingPorts extends BotCanonicalRotationPorts {
   groupSublaneIdleArchiveMs?: number;
   maxGroupSublaneArchivesPerSweep?: number;
   activePrefixCompactionMinAgeMs?: number;
+  activePrefixMinBytes?: number;
   maxCompactionBatchesPerSession?: number;
   compactionScanBatchSize?: number;
   compactionRowsBatchSize?: number;
   transcriptDeleteBatchSize?: number;
 }
+
+export interface BotActivePrefixCompactionCursor {
+  completedCutoffAt: number;
+  inFlightCutoffAt: number;
+  afterCreatedAt: number;
+  afterRowid: number;
+  skipMessageScan: boolean;
+}
+
+export type BotActivePrefixCompactionWatermark = number | BotActivePrefixCompactionCursor;
 
 export interface BotGroupSublaneArchiveOutcome {
   botId: string;
@@ -504,11 +516,12 @@ export async function archiveIdleBotGroupSubLanes(
 
 export async function compactBotActiveSessionPrefixes(
   ports: BotSessionSlimmingPorts,
-  watermarks?: Map<string, number>,
+  watermarks?: Map<string, BotActivePrefixCompactionWatermark>,
 ): Promise<BotActivePrefixCompactionOutcome[]> {
   ports.assertCurrent();
   const now = (ports.now ?? Date.now)();
   const minAgeMs = ports.activePrefixCompactionMinAgeMs ?? BOT_ACTIVE_PREFIX_COMPACTION_MIN_AGE_MS;
+  const minBytes = Math.max(0, Math.floor(ports.activePrefixMinBytes ?? ACTIVE_BOT_TOOL_RESULT_COMPACT_MIN_BYTES));
   const maxBatches = Math.max(1, Math.floor(ports.maxCompactionBatchesPerSession ?? PREFIX_COMPACT_MAX_BATCHES_PER_SESSION));
   const maxScanRows = ports.compactionScanBatchSize ?? PREFIX_COMPACT_MAX_SCAN_ROWS;
   const maxCompactRows = ports.compactionRowsBatchSize ?? PREFIX_COMPACT_MAX_ROWS;
@@ -537,17 +550,37 @@ export async function compactBotActiveSessionPrefixes(
     const cutoffAt = Math.min(latestBoundaryAt, now - minAgeMs);
     if (!Number.isFinite(cutoffAt) || cutoffAt <= 0) continue;
 
-    const previousWatermark = watermarks?.get(row.sessionId) ?? 0;
-    if (previousWatermark >= cutoffAt) continue;
+    const previousEntry = watermarks?.get(row.sessionId);
+    const completedWatermark = typeof previousEntry === 'number'
+      ? previousEntry
+      : (previousEntry?.completedCutoffAt ?? 0);
+    if (completedWatermark >= cutoffAt) continue;
 
     let compactedRows = 0;
     let originalBytes = 0;
     let deletedSubagentTranscriptRows = 0;
     let batches = 0;
     let completed = false;
-    let afterCreatedAt = previousWatermark > 0 ? previousWatermark - 1 : -1;
+    let afterCreatedAt = completedWatermark > 0 ? completedWatermark - 1 : -1;
     let afterRowid = 0;
     let skipMessageScan = false;
+
+    if (previousEntry && typeof previousEntry === 'object' && previousEntry.inFlightCutoffAt <= cutoffAt) {
+      if (previousEntry.skipMessageScan) {
+        if (previousEntry.inFlightCutoffAt === cutoffAt) {
+          skipMessageScan = true;
+          afterCreatedAt = previousEntry.afterCreatedAt;
+          afterRowid = previousEntry.afterRowid;
+        } else {
+          afterCreatedAt = Math.max(-1, previousEntry.inFlightCutoffAt - 1);
+          afterRowid = 0;
+          skipMessageScan = false;
+        }
+      } else {
+        afterCreatedAt = previousEntry.afterCreatedAt;
+        afterRowid = previousEntry.afterRowid;
+      }
+    }
 
     try {
       for (let batch = 0; batch < maxBatches; batch += 1) {
@@ -564,6 +597,7 @@ export async function compactBotActiveSessionPrefixes(
             afterRowid,
             maxScanRows,
             maxCompactRows,
+            minBytes,
             skipMessageScan,
             pruneSubagentTranscripts: true,
             maxDeleteTranscriptRows,
@@ -588,6 +622,14 @@ export async function compactBotActiveSessionPrefixes(
       }
       if (completed) {
         watermarks?.set(row.sessionId, cutoffAt);
+      } else {
+        watermarks?.set(row.sessionId, {
+          completedCutoffAt: completedWatermark,
+          inFlightCutoffAt: cutoffAt,
+          afterCreatedAt,
+          afterRowid,
+          skipMessageScan,
+        });
       }
       if (compactedRows > 0 || deletedSubagentTranscriptRows > 0) {
         ports.log?.info?.('Compacted active bot session historical prefix', {
@@ -625,7 +667,7 @@ export async function compactBotActiveSessionPrefixes(
 
 export async function maintainBotSessionsSlimming(
   ports: BotSessionSlimmingPorts,
-  watermarks?: Map<string, number>,
+  watermarks?: Map<string, BotActivePrefixCompactionWatermark>,
 ): Promise<BotSessionsSlimmingOutcome> {
   const rotatedGroupMainLanes = await rotateOversizedBotGroupMainLanes(ports);
   const archivedGroupSubLanes = await archiveIdleBotGroupSubLanes(ports);

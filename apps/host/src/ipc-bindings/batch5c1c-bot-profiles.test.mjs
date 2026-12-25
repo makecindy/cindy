@@ -15,6 +15,7 @@ import { createDbClientForHandle } from '../../../desktop/src/main/localDb/clien
 import { botProfiles, botProfileVersions, botSessionLinks, botRuntimeSnapshots, messages, sessions } from '../../../desktop/src/main/localDb/schema.ts';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
 import { botProfileDir } from '../../../desktop/src/main/maker-ipc/botProfileFolder.ts';
+import { withCrossProcessLock } from '../../../desktop/src/main/device-link/crossProcessLock.ts';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createHostBotDirectory } from '../agent/bot-directory.ts';
 import { holdError } from '../agent/profile-hold.ts';
@@ -313,4 +314,70 @@ test('directory reads straddling a switch are refused by the real route with HTT
       status: 409, body: { ok: false, error: { code: 'owner_scope_changed', message: 'Active account changed' } },
     }]);
   });
+});
+
+async function holdInitialCompanionLock(t, h) {
+  const bots = path.join(h.ownerRoot, 'bots');
+  fs.mkdirSync(bots, { recursive: true });
+  const released = Promise.withResolvers();
+  const held = Promise.withResolvers();
+  const holding = withCrossProcessLock(path.join(bots, '.initial-companion.lock'), { label: 'initial-companion-fixture' }, async status => {
+    assert.equal(status.held, true);
+    held.resolve();
+    await released.promise;
+  });
+  t.after(async () => { released.resolve(); await holding; });
+  await held.promise;
+  return async () => { released.resolve(); await holding; };
+}
+
+const companionRows = h => h.db.select({ id: botProfiles.id }).from(botProfiles).all();
+
+test('retiring the directory collects a preparation replaced in its slot by the next hold and seals new ones', async t => {
+  const h = await fixture(t);
+  const release = await holdInitialCompanionLock(t, h);
+  const settled = [];
+  const replaced = h.botDirectory.prepareDefault();
+  assert.ok(replaced);
+  replaced.then(() => settled.push('replaced'));
+  h.hold(false);
+  const current = h.botDirectory.prepareDefault();
+  assert.ok(current && current !== replaced);
+  current.then(() => settled.push('current'));
+  await h.botDirectory.drain();
+  assert.deepEqual(settled.sort(), ['current', 'replaced'], 'shutdown waits for every preparation it started, not only the newest');
+  assert.equal(h.botDirectory.prepareDefault(), undefined, 'a retired directory starts no new preparation');
+  await release();
+  assert.deepEqual(companionRows(h), []);
+  assert.equal(fs.existsSync(botProfileDir(h.ownerRoot, 'cindy-default')), false);
+  assert.equal(fs.existsSync(path.join(h.ownerRoot, 'bots', '.initial-companion')), false);
+});
+
+test('a preparation retired while waiting for the companion lock never writes, and the next generation prepares the default', async t => {
+  const h = await fixture(t);
+  const release = await holdInitialCompanionLock(t, h);
+  const retired = h.botDirectory.prepareDefault();
+  assert.ok(retired);
+  await h.botDirectory.drain();
+  assert.deepEqual(companionRows(h), [], 'the lock is still held, so the retired preparation settled without writing');
+  h.botDirectory.open();
+  const next = h.botDirectory.prepareDefault();
+  assert.ok(next && next !== retired);
+  await release();
+  await next;
+  assert.deepEqual(companionRows(h), [{ id: 'cindy-default' }]);
+  assert.deepEqual(h.changes, ['cindy-default']);
+  assert.equal(fs.readFileSync(path.join(h.ownerRoot, 'bots', '.initial-companion'), 'utf8'), '1\n');
+});
+
+test('a preparation whose owner lost write authority is refused and still drains', async t => {
+  const h = await fixture(t);
+  const release = await holdInitialCompanionLock(t, h);
+  const flight = h.botDirectory.prepareDefault();
+  assert.ok(flight);
+  h.changeOwner();
+  await h.botDirectory.drain();
+  await release();
+  assert.deepEqual(companionRows(h), []);
+  assert.equal(fs.existsSync(botProfileDir(h.ownerRoot, 'cindy-default')), false);
 });

@@ -1,3 +1,4 @@
+import { telegramKind } from '@cindy/im/media';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -62,6 +63,7 @@ import {
   officialChannelFormatting,
   type OutboundFileStream,
   type ImOutboundAdapter,
+  type FeishuOutboundPlacement,
   type ImOutboundChannel,
   type ImOutboundChannelStatus,
   type ImOutboundDeleteOutcome,
@@ -334,10 +336,6 @@ function extractTelegramNativeIdForChat(expectedChatId: string, raw: string): st
   return msgPart;
 }
 
-function isSendPhotoMime(mimeType: string): boolean {
-  return mimeType === 'image/png' || mimeType === 'image/jpeg' || mimeType === 'image/webp';
-}
-
 function mapLocalGroupMessages(rows: readonly ChannelGroupRecentMessage[]): ImOutboundReadMessageItem[] {
   return rows.map((row) => ({
     messageId: row.messageId,
@@ -494,6 +492,21 @@ function defaultOfficialCapabilities(
     readMessages: true,
     sendPoll: true,
   };
+}
+
+function feishuPlacementArgs(
+  target: ParsedImTargetId,
+  { feishuPlacement: placement, threadId, replyToMessageId }: {
+    feishuPlacement?: FeishuOutboundPlacement;
+    threadId: string | null;
+    replyToMessageId?: string;
+  },
+) {
+  if (!placement || threadId || replyToMessageId || target.channel !== 'feishu' ||
+    target.kind !== 'group' || target.chatId !== placement.chatId) return {};
+  const binding = getImOutboundBridge()?.availability().feishu.bindings.find(row => row.bindingId === target.scopeId);
+  return binding?.scopeId === placement.appId && binding.principalId === placement.openId
+    ? { feishuPlacementRequestId: placement.requestId } : {};
 }
 
 export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImOutboundAdapter {
@@ -1453,9 +1466,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
           case 'telegram': {
             const resolved = resolvePersonalTelegramLane(target, params.threadId, assertCurrent);
             if (!resolved.ok) return resolved;
-            const kind = params.asDocument ? 'document'
-              : params.mimeType === 'video/mp4' ? 'video'
-              : isSendPhotoMime(params.mimeType) ? 'photo' : 'document';
+            const kind = params.asDocument ? 'document' : telegramKind(params.mimeType, params.bytes);
             const sent = await withTempFile(
               params.bytes,
               params.fileName,
@@ -2471,6 +2482,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
             bindingId: target.scopeId,
             chatId: target.chatId,
             kind: target.kind,
+            ...feishuPlacementArgs(target, params),
             ...(params.threadId ? { threadId: params.threadId } : {}),
             ...(params.replyToMessageId ? { replyToMessageId: params.replyToMessageId } : {}),
             ...(params.silent !== undefined ? { silent: params.silent } : {}),
@@ -2512,6 +2524,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
             bindingId: target.scopeId,
             chatId: target.chatId,
             kind: target.kind,
+            ...feishuPlacementArgs(target, params),
             ...(params.threadId ? { threadId: params.threadId } : {}),
             ...(params.replyToMessageId ? { replyToMessageId: params.replyToMessageId } : {}),
             ...(params.asDocument !== undefined ? { asDocument: params.asDocument } : {}),
@@ -2519,7 +2532,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
             fileName: params.fileName,
             mimeType: params.mimeType,
             ...(target.channel === 'telegram' || target.channel === 'feishu' || target.channel === 'discord'
-              ? { attachmentBytes: params.bytes, checkUpload: assertCurrent }
+              ? { attachmentBytes: params.fileStream ?? params.bytes, checkUpload: assertCurrent }
               : { dataBase64: params.bytes.toString('base64') }),
             ...(params.caption ? { caption: params.caption } : {}),
             idempotencyKey: params.idempotencyKey,

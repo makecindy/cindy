@@ -1,8 +1,10 @@
+import { captureLinuxPluginRetirement } from './linuxPluginRetirementCore.js';
+import type { readLinuxCutover, LinuxPaths } from '../../../../desktop/src/main/linuxCutoverBinding.js';
 import type { DatabaseSync } from 'node:sqlite';
 import type { HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import type { DomainAdmissionLease } from '../../assembly/domain-admission.js';
 
-function hasPluginTaskRetirement(db: DatabaseSync, owner: string) {
+export function hasPluginTaskRetirement(db: DatabaseSync, owner: string) {
   try {
     const table = db.prepare("SELECT type FROM sqlite_schema WHERE name='plugin_task_retirement'").get();
     if (table?.type !== 'table') return false;
@@ -36,6 +38,21 @@ export function admitRetiredPluginWriter(lease: DomainAdmissionLease, db: Databa
   admitted.set(lease, { owner, assertCurrent() {
     verifyReceipt();
     if (!hasPluginTaskRetirement(db, owner)) deny();
+  } });
+}
+
+export function admitImportedPluginWriter(lease: DomainAdmissionLease, paths: LinuxPaths,
+  receipt: ReturnType<typeof readLinuxCutover>, sealedAt: string, verifyReceipt: () => void) {
+  if (lease.profile !== paths.target || !receipt.plugin || !receipt.owner) return;
+  let verifyImport;
+  try { verifyImport = captureLinuxPluginRetirement(paths, receipt, sealedAt); }
+  catch { return; }
+  if (!verifyImport) return;
+  if (admitted.has(lease)) deny();
+  admitted.set(lease, { owner: receipt.owner, assertCurrent() {
+    verifyReceipt();
+    if (lease.profile !== paths.target) deny();
+    verifyImport();
   } });
 }
 

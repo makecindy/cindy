@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import v8 from 'node:v8';
 import vm from 'node:vm';
 import { setImmediate as nextEventLoopTurn } from 'node:timers/promises';
+import { messageReadingPosition } from '@/session/messageReadingPosition';
 import { MAX_RECENT_TASKS, rememberRecentTask } from '@/session/recentTasks';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HistoryViewController, nextHistoryCacheReceipt, projectHistoryView, type HistoryViewSnapshot, type HistoryWorkSummary } from '@cindy/maker-shared/message-window';
@@ -62,7 +63,7 @@ const snapshot = (text: string): HistoryViewSnapshot<RemoteMessage> => ({
   loading: false, error: null,
 });
 const releases: Array<() => void> = [];
-function mount(entry: ReturnType<typeof getRemoteHistoryView>, source: ReturnType<typeof transport>, onCacheSettled?: () => void) {
+function mount(entry: ReturnType<typeof getRemoteHistoryView>, source: Parameters<typeof mountRemoteHistoryView>[1], onCacheSettled?: () => void) {
   rememberRecentTask({ pathname: '/sessions/[sessionId]', params: { deviceId: entry.deviceId, sessionId: entry.sessionId, deviceName: 'PC' } });
   const release = mountRemoteHistoryView(entry, source, true, onCacheSettled);
   releases.push(release);
@@ -381,6 +382,33 @@ describe('persistent history integration', () => {
     }
   });
 
+  it('saves the open task and registered caches while Android holds JS timers in the background', async () => {
+    setMobileAuthOwner('paused-timers');
+    const source = transport();
+    const entry = getRemoteHistoryView('d', 'paused-task', source);
+    mount(entry, source);
+    await entry.view.refresh();
+    const extraFlushed = vi.fn();
+    const unregisterExtra = registerBackgroundCacheFlusher('paused-extra', extraFlushed);
+    const end = vi.fn();
+    const stop = startHistoryDiskBackgroundFlush({ beginWork: async () => ({ budgetMs: 10_000, end }) });
+    const page = (state: string) => { if (state !== 'active') findRemoteHistoryView('d', 'paused-task')?.setActive(false); };
+    appState.add(page);
+    vi.useFakeTimers();
+    try {
+      for (const listener of [...appState]) listener('background');
+      for (let turn = 0; turn < 20 && !end.mock.calls.length; turn += 1) await nextEventLoopTurn();
+      expect(JSON.stringify(await readHistoryDisk(historyDiskAuthority('d', 'paused-task')))).toContain('network');
+      expect(extraFlushed).toHaveBeenCalledTimes(1);
+      expect(end).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+      appState.delete(page);
+      unregisterExtra();
+      stop();
+    }
+  });
+
   it('skips background disk flush on resume transition background -> inactive -> active', async () => {
     vi.useFakeTimers();
     setMobileAuthOwner('resume-no-flush');
@@ -444,6 +472,8 @@ describe('persistent history integration', () => {
     const entry = getRemoteHistoryView('d', 'task', source);
     const leave = mount(entry, source);
     await entry.view.refresh();
+    const bookmark = { anchor: { key: entry.view.getSnapshot().items[0]!.key, viewportOffset: -36 }, atEnd: false };
+    messageReadingPosition('d', 'task').write(bookmark);
     leave();
     releaseDetachedRemoteHistoryViews();
     if (mode === 'overflow') {
@@ -456,6 +486,9 @@ describe('persistent history integration', () => {
       releases.push(mountRemoteHistoryView(reopened, source, true, resolve));
     });
     expect(JSON.stringify(reopened.view.getSnapshot().items)).toContain('network');
+    expect(messageReadingPosition('d', 'task').read()).toEqual(bookmark);
+    expect(reopened.view.getSnapshot().items[0]?.key).toBe(bookmark.anchor.key);
+    expect(source.readHistoryView).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(await readHistoryDisk(authority))).toContain('old disk');
     await vi.advanceTimersByTimeAsync(1);
     expect(JSON.stringify(await readHistoryDisk(authority))).toContain('network');
@@ -755,7 +788,7 @@ describe('persistent history integration', () => {
       setMobileDebugSink(undefined);
     }
   });
-  it('enables two-phase latest-first gap bridging on getRemoteHistoryView and preserves prior disk cache across debounce and unmount until stitched', async () => {
+  it('enables two-phase latest-first gap bridging on getRemoteHistoryView, keeps the prior disk cache while reading, saves the latest page on leave, and stitches both on return', async () => {
     vi.useFakeTimers();
     try {
       setMobileAuthOwner('two-phase-prod');
@@ -821,12 +854,15 @@ describe('persistent history integration', () => {
       expect(entry.view.isBridgingGap()).toBe(true);
 
       await vi.advanceTimersByTimeAsync(2_000);
-      release1();
-      expect(detachedRemoteHistorySnapshot('host-gap', 's-gap')).toBeNull();
-      await flushParkedHistoryDiskWrites();
       const diskMidGap = await readHistoryDisk(auth);
       expect(diskMidGap?.items).toHaveLength(40);
       expect(diskMidGap?.items[0]?.key).toBe('m-1');
+      release1();
+      expect(detachedRemoteHistorySnapshot('host-gap', 's-gap')).toBeNull();
+      await flushParkedHistoryDiskWrites();
+      const diskAfterLeave = await readHistoryDisk(auth);
+      expect(diskAfterLeave?.items).toHaveLength(20);
+      expect(diskAfterLeave?.items.at(-1)?.key).toBe('m-65');
       releaseFirstGap({ version: 1, items: projectHistoryView(bridgeRows, false), hasMore: true, nextCursor: 'm-40' });
 
       const release2 = mountRemoteHistoryView(entry, reader, true);
@@ -844,6 +880,45 @@ describe('persistent history integration', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+  it.each(['leaving the task', 'backgrounding the app'])('reopens on the latest replies after %s before a long gap is filled', async (exit) => {
+    setMobileAuthOwner('gap-left-early');
+    const device = 'host';
+    const session = 'busy-task';
+    const authority = historyDiskAuthority(device, session);
+    const rows = (from: number, to: number): RemoteMessage[] => Array.from({ length: to - from + 1 }, (_, index) => {
+      const id = from + index;
+      return { id: 'row-' + id, clientId: 'row-' + id, sessionId: session, role: 'user', content: String(id),
+        toolUseId: null, agentMeta: null, createdAt: new Date(1_700_000_000_000 + id * 1_000).toISOString() };
+    });
+    const page = (from: number, to: number) => ({
+      version: 1 as const, items: projectHistoryView(rows(from, to), false), hasMore: true, nextCursor: 'row-' + from,
+    });
+    await writeHistoryDisk(authority, { ...snapshot('prior'), items: page(1, 4).items, hasMore: false, nextCursor: null });
+    const source = {
+      ...transport(),
+      readHistoryView: vi.fn(async (_session: string, before?: string) =>
+        before ? new Promise<ReturnType<typeof page>>(() => undefined) : page(90, 99)),
+    };
+    const entry = getRemoteHistoryView(device, session, source);
+    let settleCache!: () => void;
+    const cacheSettled = new Promise<void>(resolve => { settleCache = resolve; });
+    const leave = mount(entry, source, settleCache);
+    await cacheSettled;
+    expect(entry.view.getSnapshot().items.at(-1)?.key).toBe('row-4');
+    await entry.view.refresh();
+    expect(entry.view.isBridgingGap()).toBe(true);
+    expect(entry.view.getSnapshot().items.at(-1)?.key).toBe('row-99');
+
+    if (exit === 'leaving the task') leave();
+    else entry.view.setActive(false);
+    await flushParkedHistoryDiskWrites();
+    releaseDetachedRemoteHistoryViews();
+
+    const reopened = await readHistoryDisk(authority);
+    expect(reopened?.items.at(-1)?.key).toBe('row-99');
+    expect(reopened?.nextCursor).toBe('row-90');
+    expect(reopened?.hasMore).toBe(true);
   });
   it('commits the fresh latest page to disk once bounded gap-bridge retries exhaust on a quiet task', async () => {
     vi.useFakeTimers();

@@ -1,0 +1,6 @@
+{
+  "kind": "event",
+  "channel": "local-agent:confirmation:ready",
+  "row": "| `local-agent:confirmation:ready` | event | B（本机连接确认宿主在渲染进程挂载就绪的窗口本地信号，仅解除当前窗口等待中的弹窗投递，不写业务状态） | 两次快照都未注册（按需注册或未走到） | 0 | `local-agent/confirmation.ts` |",
+  "retiredDebt": false
+}

@@ -138,6 +138,58 @@ it('publishes the automatic reading to the active account only', async () => {
 });
 
 describe('usage page computer selection', () => {
+  it.each([undefined, 'auto', 'all', { deviceId: 'mac' }] as const)(
+    'keeps the last reading through incomplete directories and reconciles verified changes in %j',
+    async scope => {
+      clearUsageWidgetState();
+      const mac = device('mac', { name: 'Studio' });
+      const readDeviceList = vi.fn()
+        .mockResolvedValueOnce({ devices: [mac], accountDirectory: true })
+        .mockResolvedValueOnce({ devices: [], partial: true })
+        .mockResolvedValueOnce({ devices: [], stale: true })
+        .mockResolvedValueOnce({ devices: [] })
+        .mockResolvedValueOnce({ devices: [mac], accountDirectory: true })
+        .mockResolvedValueOnce({ devices: [], accountDirectory: true });
+      const invoke = vi.fn(async () => ({ ok: true, snapshot }));
+      const latest = { current: { readDeviceList, invoke: invoke as never, accountGeneration: 1, userId: 'user' } };
+      await refreshUsageWidgets(latest, 1, () => true, { scope: 'auto', nowMs: () => 10 });
+      const cached = readUsageWidgetStore();
+      expect(cached).toMatchObject({
+        autoDeviceId: 'mac', computers: [{ id: 'mac', name: 'Studio' }],
+        states: { mac: { kind: 'snapshot', deviceName: 'Studio', receivedAtMs: 10, snapshot } },
+      });
+      for (let i = 0; i < 3; i++) {
+        await refreshUsageWidgets(latest, 1, () => true, { scope });
+        expect(readUsageWidgetStore()).toBe(cached);
+      }
+      expect(invoke).toHaveBeenCalledOnce();
+      await refreshUsageWidgets(latest, 1, () => true, { scope, nowMs: () => 20 });
+      expect(readUsageWidgetStore()?.states.mac?.receivedAtMs).toBe(20);
+      await refreshUsageWidgets(latest, 1, () => true, { scope });
+      expect(readUsageWidgetStore()).toEqual({
+        version: 2, accountId: 'user', autoDeviceId: null, computers: [], states: {},
+      });
+      expect(invoke).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it('updates listed computers without requesting missing or disabled computers in a partial directory', async () => {
+    clearUsageWidgetState();
+    const readDeviceList = vi.fn()
+      .mockResolvedValueOnce({ devices: [device('mac'), device('pc')], accountDirectory: true })
+      .mockResolvedValueOnce({ devices: [device('pc', { remoteControlEnabled: false }), device('new')], partial: true });
+    const invoke = vi.fn(async (_id: string) => ({ ok: true, snapshot }));
+    const latest = { current: { readDeviceList, invoke: invoke as never, accountGeneration: 1, userId: 'user' } };
+    await refreshUsageWidgets(latest, 1, () => true, { scope: 'auto' });
+    await refreshUsageWidgets(latest, 1, () => true, { scope: 'all' });
+    expect(invoke.mock.calls.map(([id]) => id)).toEqual(['mac', 'pc', 'new']);
+    const store = readUsageWidgetStore();
+    expect(store?.computers.map(c => c.id).sort()).toEqual(['mac', 'new']);
+    expect(store?.autoDeviceId).toBe('mac');
+    expect(store?.states.mac?.kind).toBe('snapshot');
+    expect(store?.states.new?.kind).toBe('snapshot');
+  });
+
   it('tries the usual automatic computer first, requests only the selected computer and leaves widget pins alone', async () => {
     clearUsageWidgetState();
     const devices = [device('a'), device('b'), device('c', { platform: 'win32' }), device('sleep', { online: false })];
@@ -150,6 +202,8 @@ describe('usage page computer selection', () => {
     writeUsageWidgetStore({
       version: 2, accountId: 'user', autoDeviceId: 'c', computers: [], states: {},
     });
+    await refreshUsageWidgets(latest, 1, () => true, { scope: 'auto' });
+    expect(calls.splice(0)).toEqual(['c', 'a', 'b']);
     await refreshUsageWidgets(latest, 1, () => true, { scope: 'auto' });
     expect(calls.splice(0)).toEqual(['c']);
     expect(readUsageWidgetStore()?.computers.map(item => item.id)).toEqual(['a', 'b', 'c', 'sleep']);
@@ -185,7 +239,7 @@ describe('usage page computer selection', () => {
     expect(readUsageWidgetStore()?.autoDeviceId).toBeNull();
     expect(readUsageWidgetStore()?.states.pc?.kind).toBe('snapshot');
     await refreshUsageWidgets(latest, 1, () => true, { scope: 'auto' });
-    expect(calls).toEqual(['pc', 'mac', 'mini']);
+    expect(calls).toEqual(['pc', 'mac', 'mini', 'pc']);
     expect(readUsageWidgetStore()?.autoDeviceId).toBe('mini');
     expect(readUsageWidgetStore()?.states.pc?.kind).toBe('snapshot');
   });
@@ -492,6 +546,59 @@ describe('refreshSelectedUsageWidgetStore', () => {
     expect(finalStore?.states.a).toEqual({ kind: 'update-desktop', receivedAtMs: 50 });
     expect(finalStore?.states.b).toMatchObject({ kind: 'snapshot', deviceName: 'Fresh PC B', receivedAtMs: 50 });
     expect(finalStore?.autoDeviceId).toBe('b');
+  });
+
+  it('does not let an empty partial refresh mask a pending verified removal or a late peer undo it', async () => {
+    clearUsageWidgetState();
+    const removal = deferred<{ devices: DeviceView[]; accountDirectory: true }>();
+    const peer = deferred<{ ok: boolean; snapshot: typeof snapshot }>();
+    const readDeviceList = vi.fn()
+      .mockResolvedValueOnce({ devices: [device('mac')], accountDirectory: true })
+      .mockResolvedValueOnce({ devices: [device('mac')], partial: true })
+      .mockReturnValueOnce(removal.promise)
+      .mockResolvedValueOnce({ devices: [], partial: true });
+    const invoke = vi.fn().mockResolvedValueOnce({ ok: true, snapshot }).mockReturnValueOnce(peer.promise);
+    const latest = { current: { readDeviceList, invoke, accountGeneration: 1, userId: 'user' } };
+    await refreshUsageWidgets(latest, 1, () => true);
+    const pendingPeer = refreshUsageWidgets(latest, 1, () => true, { scope: 'all' });
+    const pendingRemoval = refreshUsageWidgets(latest, 1, () => true);
+    await refreshUsageWidgets(latest, 1, () => true, { scope: 'auto' });
+    expect(readUsageWidgetStore()?.states.mac?.kind).toBe('snapshot');
+    removal.resolve({ devices: [], accountDirectory: true });
+    await pendingRemoval;
+    expect(readUsageWidgetStore()?.states).toEqual({});
+    peer.resolve({ ok: true, snapshot });
+    await pendingPeer;
+    expect(readUsageWidgetStore()?.computers).toEqual([]);
+    expect(readUsageWidgetStore()?.states).toEqual({});
+  });
+
+  it('applies verified removals around newer partial results without reverting the devices they reported', async () => {
+    clearUsageWidgetState();
+    const slowPeer = deferred<{ ok: boolean; snapshot: typeof snapshot }>();
+    const readDeviceList = vi.fn()
+      .mockResolvedValueOnce({ devices: [device('a')], accountDirectory: true })
+      .mockResolvedValueOnce({ devices: [device('b')], accountDirectory: true })
+      .mockResolvedValueOnce({
+        devices: [device('b', { online: false, name: 'Renamed' }), device('c')], partial: true,
+      });
+    const invoke = vi.fn()
+      .mockResolvedValueOnce({ ok: true, snapshot })
+      .mockReturnValueOnce(slowPeer.promise)
+      .mockResolvedValueOnce({ ok: true, snapshot });
+    const latest = { current: { readDeviceList, invoke, accountGeneration: 1, userId: 'user' } };
+    await refreshUsageWidgets(latest, 1, () => true);
+    const bridge = refreshUsageWidgets(latest, 1, () => true);
+    await Promise.resolve();
+    await refreshUsageWidgets(latest, 1, () => true, { scope: 'all', nowMs: () => 20 });
+    expect(readUsageWidgetStore()?.autoDeviceId).toBe('a');
+    slowPeer.reject(new Error('timeout'));
+    await bridge;
+    const store = readUsageWidgetStore();
+    expect(store?.computers).toEqual([{ id: 'b', name: 'Renamed' }, { id: 'c', name: 'c' }]);
+    expect(store?.states.a).toBeUndefined();
+    expect(store?.states.c?.receivedAtMs).toBe(20);
+    expect(store?.autoDeviceId).toBe('c');
   });
 
   it('preserves a newer roster and snapshots when an earlier readDeviceList resolves late', async () => {

@@ -9,6 +9,7 @@ import { resetSharedQuotaReadsForTest } from '@/features/model-groups/providerAc
 import { resetPluginEnginesStoreForTests } from '@/hooks/usePluginEngines';
 import { beginProvidersRefresh, commitProvidersSnapshot, invalidateProvidersSnapshot } from '@/lib/providersSnapshotStore';
 import { __testing as localGroups } from '@/features/provider-group/useLocalProviderGroups';
+import type { SubscriptionAccountView, SubscriptionPoolView } from '../../../../shared/subscriptionAccounts';
 import type { LocalProviderKeyChecks } from '../../../../shared/providerGroup';
 import type { ModelSelectorProps } from '@/components/new-chat/ModelSelector';
 import type { ModelGroupResolveResult, ModelGroupsConfig } from '../../../../shared/modelGroups';
@@ -64,6 +65,7 @@ import type { SourceOption } from '../ModelGroupsAutoRoutes';
 import { ModelGroupsOverview as Overview, useModelGroupsOverviewData } from '../ModelGroupsOverview';
 import { RoutingPrivacy, useRoutingAliases } from '../routingPrivacy';
 import { ModelGroupsSection } from '../ModelGroupsSection';
+import { ProviderOpenerContext } from '../ProviderLink';
 import { SettingsEscapeHarness } from './SettingsEscapeHarness';
 
 function ModelGroupsOverview({ hidden = false, ...props }: Omit<React.ComponentProps<typeof Overview>, 'data'> & { hidden?: boolean }) {
@@ -1322,6 +1324,126 @@ describe('local subscription accounts that ran out of quota', () => {
       expect(cell().querySelector('[data-model-group-node-left]')?.textContent).toMatch(/quotaReset/);
     } finally {
       cleanup();
+    }
+  });
+});
+
+describe('ModelGroupsOverview local single-account badges', () => {
+  const local = { ...SOL, model: 'gpt-5.3-codex' };
+  const spark = { ...local, model: 'gpt-5.3-codex-spark', allowCredits: true as const };
+  const anchor = { ...SOL, providerId: 'demo-pool' };
+  const makeAccount = (id: string, primary: number, spark: number, accountKey = id): SubscriptionAccountView => {
+    const now = Date.now();
+    const reset = Math.floor((now + 3_600_000) / 1000);
+    return {
+      id, identity: `${id}@example.com`, accountKey, paused: false, directory: id, status: 'ready', running: 0, weight: 1, limit: 1,
+      usage: { codex: {
+        buckets: {
+          codex: { limitId: 'codex', limitName: null, updatedAt: now,
+            primary: { usedPercent: primary, windowMinutes: 300, resetsAt: reset },
+            secondary: { usedPercent: 20, windowMinutes: 10_080, resetsAt: reset } },
+          spark: { limitId: 'spark', limitName: 'GPT-5.3-Codex-Spark', updatedAt: now,
+            primary: { usedPercent: spark, windowMinutes: 10_080, resetsAt: reset }, secondary: null },
+        },
+        credits: { hasCredits: true, unlimited: false, balance: '19000' },
+      } },
+    };
+  };
+  const renderGraph = (
+    routes: ModelGroupsConfig['routes'],
+    accounts: Record<string, SubscriptionAccountView[]>,
+    providerGroups: ReturnType<typeof useModelGroupsOverviewData>['graph']['providerGroups'] = {},
+  ) => {
+    const testConfig = { routes };
+    const opened = vi.fn();
+    const pools = new Map<string, SubscriptionPoolView>(Object.entries({
+      ...accounts, [anchor.providerId]: [makeAccount('pool-a', 10, 10), makeAccount('pool-b', 20, 20)],
+    }).map(([providerId, accounts]) => [providerId, { providerId, accounts, strategy: 'weighted', configured: true }]));
+    function Graph() {
+      const data = useModelGroupsOverviewData(testConfig, undefined, false);
+      return <ProviderOpenerContext.Provider value={({ providerId }) => () => opened(providerId)}>
+        <Overview config={testConfig} data={{ ...data, graph: { ...data.graph, pools, providerGroups } }}
+          onOpenRoute={vi.fn()} />
+      </ProviderOpenerContext.Provider>;
+    }
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const view = render(<Graph />);
+    const nodes = (prefix: string) => [...screen.getByTestId('model-groups-map')
+      .querySelectorAll<HTMLButtonElement>(`[data-model-group-node^="${prefix}:"]`)];
+    return { view, nodes, opened };
+  };
+
+  it.each([
+    { primary: 100, sparkUsed: 75, standardLeft: 0, sparkLeft: 25 },
+    { primary: 90, sparkUsed: 100, standardLeft: 10, sparkLeft: 0 },
+  ])('uses the hovered bucket for both remaining quota and credits tone ($primary / $sparkUsed)',
+    ({ primary, sparkUsed, standardLeft, sparkLeft }) => {
+      const { view, nodes } = renderGraph([
+        { id: 'base', name: 'Base route', strategy: 'weighted', candidates: [{ ...local, allowCredits: true }, anchor] },
+        { id: 'spark', name: 'Spark route', strategy: 'weighted', candidates: [spark] },
+      ], { openai: [makeAccount('demo', primary, sparkUsed)] });
+      try {
+        const account = nodes('account').find(node => node.textContent?.includes('demo@example.com'))!;
+        const expectBadge = (left: number) => {
+          expect(account.querySelector('[data-source-quota-percent]')?.textContent).toBe(`${left}%`);
+          expect(account.querySelector('[data-source-credits-balance]')?.className)
+            .toContain(left === 0 ? '--quota-bar-warn' : '--text-secondary');
+        };
+        expectBadge(standardLeft);
+        for (const trigger of [nodes('source').find(node => node.textContent?.includes(spark.model))!, within(screen.getByTestId('model-groups-map')).getByText('Spark route')]) {
+          fireEvent.mouseEnter(trigger.closest('button')!);
+          expectBadge(sparkLeft);
+          fireEvent.mouseLeave(trigger.closest('button')!);
+          expectBadge(standardLeft);
+        }
+        const baseSource = nodes('source').find(node => node.textContent?.includes(local.model) && !node.textContent?.includes(spark.model))!;
+        const baseRoute = within(screen.getByTestId('model-groups-map')).getByText('Base route');
+        for (const trigger of [baseSource, baseRoute]) {
+          fireEvent.mouseEnter(trigger.closest('button')!);
+          expectBadge(standardLeft);
+          fireEvent.mouseLeave(trigger.closest('button')!);
+        }
+      } finally {
+        view.unmount();
+        vi.unstubAllGlobals();
+      }
+    });
+
+  it.each([false, true])('picks the active shared-login card and keeps unapproved credits visible (reversed: %s)', (reversed) => {
+    const disabled = { ...local, off: true, allowCredits: true };
+    const active = { ...local, providerId: 'demo-active' };
+    const candidates = reversed ? [active, disabled] : [disabled, active];
+    const { view, nodes, opened } = renderGraph([
+      { id: 'shared', name: 'Shared login', strategy: 'weighted', candidates: [...candidates, anchor] },
+    ], { openai: [makeAccount('off-account', 90, 75, 'same-login')], 'demo-active': [makeAccount('active-account', 90, 75, 'same-login')] });
+    try {
+      const cards = nodes('account').filter(node => node.textContent?.includes('-account@example.com'));
+      expect(cards).toHaveLength(1);
+      const [account] = cards;
+      expect(account?.getAttribute('data-model-group-node')).toBe('account:demo-active\u0000active-account');
+      expect(account?.querySelector('[data-model-group-node-credits]')?.textContent)
+        .toContain('modelGroups.overview.balance.creditsAmountDisabled');
+      fireEvent.click(account!);
+      expect(opened).toHaveBeenCalledExactlyOnceWith('demo-active');
+    } finally {
+      view.unmount();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([false, true])('only dims a grouped local account when the account itself is paused (%s)', (paused) => {
+    const { view, nodes } = renderGraph([
+      { id: 'local', name: 'Local route', strategy: 'weighted', candidates: [local, anchor] },
+    ], { openai: [{ ...makeAccount('demo', 90, 75), paused }] }, { openai: { strategy: 'weighted', autoSwitch: true,
+      members: [{ key: 'local', kind: 'local', providerId: 'openai', agentDeviceId: null, paused: true, weight: 1, limit: 4 }] } });
+    try {
+      expect(nodes('source').find(node => node.textContent?.includes(local.model))?.className).not.toContain('opacity-60');
+      const account = nodes('account').find(node => node.textContent?.includes('demo@example.com'))!;
+      expect(account.className.includes('opacity-60')).toBe(paused);
+      expect(account.getAttribute('aria-label')?.includes('settings.remoteControl.v2.providers.status.paused')).toBe(paused);
+    } finally {
+      view.unmount();
+      vi.unstubAllGlobals();
     }
   });
 });

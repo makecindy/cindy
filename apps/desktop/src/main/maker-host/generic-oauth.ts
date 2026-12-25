@@ -77,6 +77,7 @@ export interface GenericOAuthLoginOptions {
     device(code: GenericOAuthDeviceCodeProgress): Promise<void>;
     beforeCommit?(): Promise<void>;
   };
+  assertCurrent?(): void;
   onProgress?: (progress: GenericOAuthDeviceCodeProgress) => void;
   onCredentialPersisted?: (rollback: () => boolean) => void;
 }
@@ -221,7 +222,12 @@ function removeGenericOAuthCredentialsReversibly(
   };
 }
 
-function resetGenericOAuthMemoryCache(): void {
+function resetGenericOAuthMemoryCache(providerId?: string): void {
+  if (providerId !== undefined) {
+    blobCache.delete(providerId);
+    loginGenerations.set(providerId, ++nextLoginGeneration);
+    return;
+  }
   blobCache.clear();
   refreshInFlight.clear();
   cacheGeneration = ++nextLoginGeneration;
@@ -767,6 +773,7 @@ async function runGenericOAuthLogin(
     if (options?.window?.beforeCommit) await options.window.beforeCommit();
     assertManagementAuthorizationCurrent();
     options?.window?.check();
+    options?.assertCurrent?.();
     const persistedBlob = blobFromTokenResponse(tok);
     loginGenerations.set(provider.id, ++nextLoginGeneration);
     if (!writeBlob(provider.id, persistedBlob, options?.window?.check)) {
@@ -822,8 +829,10 @@ async function discoverGenericOAuthModels(
   oauth: OAuthProviderDescriptor,
   discoveryUrl?: string,
   agent?: AgentKind,
-  isCurrent: () => boolean = () => true,
+  isOwnerCurrent: () => boolean = () => true,
 ): Promise<DiscoveredModel[] | null> {
+  const login = getGenericOAuthLoginGeneration(providerId);
+  const isCurrent = () => isOwnerCurrent() && getGenericOAuthLoginGeneration(providerId) === login;
   const configuredUrl = discoveryUrl ?? oauth.modelsDiscoveryUrl;
   if (!configuredUrl || !isCurrent()) return null;
   let token: string | null;

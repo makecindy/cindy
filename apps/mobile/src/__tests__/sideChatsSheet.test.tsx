@@ -13,8 +13,7 @@ import { revokedDevicesStore } from '../device-link/revokedDevicesStore';
 import { setActiveSelfHostedRelay } from '../device-link/selfHostedRelayRouting';
 import { captureSideChatsCacheScope, getCachedSideChats, putCachedSideChats, sideChatsCache } from '../session/sideChatsCache';
 import { useSideChatCount } from '../session/useSideChatCount';
-import { summarizeSessionOverview } from '../session/sessionOverview';
-import { projectMobileSessionActions } from '../session/sessionActionProjection';
+import { shortcutTestId } from '../session/taskShortcuts';
 import { sessionNavigationTitleMaxWidth } from '../platform/chrome/navigationTitleWidth';
 import type { RemoteSession } from '../session/types';
 
@@ -68,15 +67,12 @@ const main = { id: 'main', status: 'active' };
 const child = { id: 'child', source: 'side-chat', parentSessionId: main.id, status: 'active' };
 
 const headerSource = ts.createSourceFile('session.tsx', readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-const headerFunctions = ['SessionHeaderBar', 'SessionHeaderIconButton', 'sessionHeaderActionIcon'];
+const headerFunctions = ['SessionHeaderBar', 'SessionHeaderIconButton'];
 const headerCode = headerFunctions.map(name => {
   const node = headerSource.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
   if (!node) throw new Error(`Missing production component: ${name}`);
   return node.getText(headerSource);
 }).join('\n');
-const actionIds = headerSource.statements.find(node => ts.isVariableStatement(node)
-  && node.declarationList.declarations.some(declaration => declaration.name.getText(headerSource) === 'SESSION_ACTION_TEST_IDS'));
-if (!actionIds) throw new Error('Missing header action IDs');
 const headerPlatform = { OS: 'android' };
 const icon = () => null;
 const nativeActions = vi.fn((_props: unknown) => null);
@@ -85,13 +81,15 @@ const toolbar = Object.assign(native, { View: native });
 const headerBindings = {
   sessionNavigationTitleMaxWidth,
   resolveProjectNotificationsMuted,
-  ...bindings, isSharedTaskPeer: () => false, useRemoteProjectAliases: () => new Map(), projectDirectoryName: (s: string) => s.split("/").pop(), deviceDisplayName: () => "PC", ProjectSettingsSheet: icon, sessionProjectDirectory, ProjectPickerIcon: icon, MessagesSquare: icon, summarizeSessionOverview, projectMobileSessionActions, Platform: headerPlatform,
+  ...bindings, isSharedTaskPeer: () => false, useRemoteProjectAliases: () => new Map(), projectDirectoryName: (s: string) => s.split("/").pop(), deviceDisplayName: () => "PC", ProjectSettingsSheet: icon, sessionProjectDirectory, ProjectPickerIcon: icon, MessagesSquare: icon, shortcutTestId, taskShortcutIcon: () => icon, Platform: headerPlatform,
   Pressable: native,
   useAdaptiveWindow: () => ({ width: 400, height: 800, insets: { top: 0, bottom: 0, left: 0, right: 0 } }),
   Stack: { Screen: () => null, Toolbar: toolbar },
   compactSessionHeaderNotice: () => null, useDoubleTap: () => undefined,
   useSystemNavigationBack: () => false, ScreenBackButton: () => null,
   SystemNavigationBack: () => null, SessionHeaderNativeBack: () => null,
+  SessionSidebarToggleButton: ({ collapsed, onPress, testID }: any) =>
+    <button data-testid={testID} data-collapsed={String(collapsed)} onClick={onPress} />,
   SessionHeaderNativeTitle: nativeTitle, SessionHeaderNativeActions: nativeActions,
   SessionStackHeader: (props: unknown) => { nativeTitle(props); return nativeActions(props); },
   TaskTagDots: () => null, QuietSyncIndicator: () => null,
@@ -100,7 +98,7 @@ const headerBindings = {
   RouteActionButton: ({ children, testID, onPress, disabled }: any) =>
     <button data-testid={testID} onClick={onPress} disabled={disabled}>{children}</button>,
 };
-const compiledHeader = ts.transpileModule(`${actionIds.getText(headerSource)}\n${headerCode}\nreturn SessionHeaderBar;`, {
+const compiledHeader = ts.transpileModule(`${headerCode}\nreturn SessionHeaderBar;`, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
 }).outputText;
 const Header = new Function(...Object.keys(headerBindings), compiledHeader)(...Object.values(headerBindings));
@@ -112,7 +110,7 @@ describe('Worker and side-chat task headers', () => {
     const root = createRoot(document.createElement('div'));
     const tags = [{ id: 'tag', name: 'Tag', color: 'red' }];
     const onOpenSettings = vi.fn();
-    const props = { horizontalSystemHeader, onOpenSettings, title: 'Task', messageCount: 1,
+    const props = { horizontalSystemHeader, onOpenSettings, title: 'Task', shortcuts: [],
       currentSession: { id: 'task', status: 'active', workingDir: '/repo', tags } };
     try {
       act(() => root.render(<Header {...props} />));
@@ -129,7 +127,7 @@ describe('Worker and side-chat task headers', () => {
     const host = document.createElement('div'), root = createRoot(host);
     const onOpenSettings = vi.fn();
     const props = { horizontalSystemHeader, onOpenSettings, title: 'Task', noticeOverride: '',
-      onOpenFiles: vi.fn(), onOpenRemoteDesktop: vi.fn(), messageCount: 1, pendingCount: 0, queueCount: 0 };
+      shortcuts: [{ id: 'desktop', icon: 'desktop', onPress: vi.fn() }, { id: 'files', icon: 'files', onPress: vi.fn() }], pendingCount: 0, queueCount: 0 };
     try {
       for (const kind of ['task', 'worker', 'side-chat'] as const) {
         const currentSession = { id: kind, status: 'active', workingDir: '/repo',
@@ -336,7 +334,7 @@ describe('side chat picker', () => {
         expect(onSelect).toHaveBeenCalledExactlyOnceWith(draft);
       } else {
         expect(draftEntry).toBeNull();
-        expect(host.querySelector<HTMLButtonElement>('[data-testid="session.sideChat.create"]')?.disabled).toBe(true);
+        expect(host.querySelector('[data-testid="session.sideChat.create"]')).toBeNull();
         expect(readPending).not.toHaveBeenCalled();
       }
       expect(maker.listSideChats).toHaveBeenCalledTimes(remoteAvailable ? 1 : 0);
@@ -418,6 +416,26 @@ describe('side chat picker', () => {
       expect(onClose).not.toHaveBeenCalled();
       expect(host.querySelector('[data-testid="session.sideChat.open.child"]')).toBeNull();
       expect(host.querySelector('[data-testid="session.sideChat.open.child-2"]')).not.toBeNull();
+    } finally { act(() => root.unmount()); }
+  });
+
+  it('lists only follow-ups to switch to when opened inside a side chat', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    const maker = {
+      listSideChats: vi.fn(async () => [child]),
+      getSession: vi.fn(async (id: string) => id === main.id ? main : child),
+    };
+    const host = document.createElement('div'), root = createRoot(host);
+    const render = async (session: typeof main) => act(async () => root.render(
+      <Picker key={session.id} visible session={session} maker={maker} onClose={() => {}} onSelect={() => {}} onCreate={async () => null} />,
+    ));
+    const actionIds = () => [...host.querySelectorAll('[data-testid^="session.sideChat."]')]
+      .map(node => node.getAttribute('data-testid')).filter(id => id !== 'session.sideChat.sheet');
+    try {
+      await render(child);
+      expect(actionIds()).toEqual(['session.sideChat.open.child']);
+      await render(main);
+      expect(actionIds()).toEqual(['session.sideChat.create', 'session.sideChat.open.child']);
     } finally { act(() => root.unmount()); }
   });
 
@@ -846,6 +864,20 @@ describe('side chat summary count', () => {
       listSideChats.mockResolvedValue([]);
       await ui.render({ refreshKey: 'picker-closed' }); expect(ui.count()).toBe(0);
     } finally { ui.close(); }
+  });
+
+  it('prepares unseen rows in the background so entering needs no extra wait', async () => {
+    const previousOwner = getMobileAuthOwner().accountKey;
+    setMobileAuthOwner('prefetch-user');
+    const getSession = vi.fn(async () => child as unknown as RemoteSession);
+    const ui = mount({ listSideChats: vi.fn(async () => [{ id: 'child' }]), getSession });
+    try {
+      await ui.render();
+      expect(getSession).toHaveBeenCalledExactlyOnceWith('child');
+      expect(getCachedSideChats('device', 'main')?.rows.map(row => row.id)).toEqual(['child']);
+      await ui.render({ refreshKey: 'again' });
+      expect(getSession).toHaveBeenCalledOnce(); expect(ui.count()).toBe(1);
+    } finally { ui.close(); sideChatsCache.clear(); setMobileAuthOwner(previousOwner); }
   });
 
   it('updates on child membership changes, but does not query on unrelated store notifications', async () => {

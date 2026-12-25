@@ -1,4 +1,4 @@
-import { isHandledImTask } from '@cindy/maker-shared/live-task-priority';
+import { isHandledCompletedTask } from '@cindy/maker-shared/live-task-priority';
 import { usePointerNavigationFocus } from './usePointerNavigationFocus';
 import { LIVE_TASK_PRIORITY } from '@cindy/maker-shared/live-task-priority';
 import { ResolvedProjectIcon } from './ResolvedProjectIcon';
@@ -6,6 +6,7 @@ import { SessionSnoozeAction, useSessionSnooze } from './SessionSnoozeAction';
 import { SessionTaskMenu } from './SessionTaskMenu';
 import {
   getSessionArchivedActivityAt,
+  getSessionInboxActivityAt,
   getSessionListActivityAt,
 } from '@cindy/maker-shared/session-activity';
 import { resolvePluginPageListActivity } from '@cindy/maker-shared/session-list';
@@ -55,6 +56,8 @@ import { useTaskInfoWorktree } from './sessionWorktreeInfo';
 import { useTaskInfoFields } from '../hooks/useTaskInfoFields';
 import { highlightSegments } from '../lib/highlightSegments';
 import { useScrollActiveRowIntoView } from '../lib/scrollIntoNearestView';
+import { sessionRowKey } from './sessionRowKey';
+import { SIDEBAR_LOCATED_ROW_CLASS } from './listRowStyle';
 import { isAutomationGeneratedSession } from '../lib/scheduledSessionGrouping';
 import {
   canHighlightSessionDisplayTitle,
@@ -102,6 +105,7 @@ import { useRemoteLeadWorkerRunning } from '../lib/sessionLampAggregation';
 import { useAgentIslandActivity } from '@/state/agentIslandActivity';
 import {
   isSessionAutoContinueWaiting,
+  isSidebarRightStatusUnreadOrBusy,
   projectSidebarSessionActivity,
   resolveSessionRowRightStatus,
 } from './sidebarRightStatus';
@@ -457,9 +461,11 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
   const canOpenTaskMenu = !navigationOnly || isSharedTaskPeer(session.deviceLinkDeviceId ?? '');
   const isPinned = session.pinnedAt != null;
   const isEmpty = isEmptyDraftSession(session);
-  const activityIso = inboxMode && session.status === 'archived'
-    ? getSessionArchivedActivityAt(session)
-    : getSessionListActivityAt(session);
+  const activityIso = !inboxMode
+    ? getSessionListActivityAt(session)
+    : session.status === 'archived'
+      ? getSessionArchivedActivityAt(session)
+      : getSessionInboxActivityAt(session);
   const infoPrRef = taskInfoFields.includes('pr') ? prRefs[0] : undefined;
   const infoWorktree = useTaskInfoWorktree(session, taskInfoFields.includes('worktree'));
   const infoPieces = buildSessionInfoPieces(
@@ -539,6 +545,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
     isSessionAutoContinueWaiting(session),
   );
   const showRightStatus = rightStatusKind !== 'time';
+  const emphasizeTitle = isSidebarRightStatusUnreadOrBusy(rightStatusKind);
   const [tagEditorOpen, setTagEditorOpen] = useState(false);
   const renderTagMenu = (shortcut: string | undefined) => (
     <TaskTagMenuSection
@@ -616,7 +623,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
           ),
         })
       : displayTitle;
-  const isArchived = session.status === 'archived' || (inboxMode && isHandledImTask(session));
+  const isArchived = session.status === 'archived' || (inboxMode && isHandledCompletedTask(session));
   const inboxActionsEnabled = inboxMode && (!navigationOnly || allowInboxActions);
   const offlineInboxIntent = useOfflineInboxIntent(session.deviceLinkDeviceId, session.id);
   const canOfflineInboxQueue =
@@ -1004,6 +1011,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
       suppressContent={menuPos !== null}
       rowRef={rowRef}
       data-session-id={session.id}
+      data-sidebar-session-key={navigationOnly ? undefined : sessionRowKey(session)}
       data-sidebar-session-row={navigationOnly ? undefined : 'true'}
       data-scroll-key={scrollAnchorKey ?? (navigationOnly ? undefined : `t:${session.id}`)}
       data-sidebar-navigation-row={navigationOnly ? 'true' : undefined}
@@ -1082,6 +1090,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
                 menuPos !== null && 'bg-sidebar-item-hover',
               ),
         isSelected && 'ring-1 ring-inset ring-[var(--focus-ring-soft)]',
+        SIDEBAR_LOCATED_ROW_CLASS,
       )}
       aria-current={isActive ? 'page' : undefined}
       aria-pressed={isSelected || undefined}
@@ -1158,7 +1167,10 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
           ) : null}
           <SidebarTitleMarquee
             title={displayTitle}
-            className={isActive ? 'text-sidebar-item-active-foreground' : 'text-foreground'}
+            className={cn(
+              isActive ? 'text-sidebar-item-active-foreground' : 'text-foreground',
+              emphasizeTitle && 'font-semibold',
+            )}
           >
             {titleContent}
           </SidebarTitleMarquee>
@@ -1364,12 +1376,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
             openInNewWindowShortcut={t(getSidebarNewWindowShortcutKey())}
             showActiveTaskShortcuts={isActive}
             archiveShortcutEnabled={!inboxMode}
-            hasUnreadOrBusyState={
-              rightStatusKind === 'done' ||
-              rightStatusKind === 'awaiting' ||
-              rightStatusKind === 'error' ||
-              rightStatusKind === 'running'
-            }
+            hasUnreadOrBusyState={emphasizeTitle}
             move={moveToProjectSubmenu} tags={renderTagMenu} copy={renderCopySessionIdSubmenu} exportShare={exportShareMenuItem}
           />
         </DropdownMenu>

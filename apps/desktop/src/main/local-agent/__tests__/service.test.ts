@@ -3,16 +3,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../remoteCatalog.js', () => ({ remoteLocalAgentModels: vi.fn(async () => []) }));
 
 const mock = vi.hoisted(() => ({
+  boundaries: new Set<() => void>(),
   deps: undefined as any,
   owner: 'owner-a',
   generation: 1,
+  extra: false,
   startupError: undefined as Error | undefined,
   confirm: vi.fn(async (..._args: any[]) => true),
   window: undefined as any,
   handlers: new Map<string, (...args: any[]) => any>(),
+  listeners: new Map<string, Set<(...args: any[]) => any>>(),
   revoke: vi.fn(async (_id: string) => true),
   revokeAll: vi.fn(async () => {}),
-  setVisible: vi.fn(async (_id: string, _enabled: boolean) => true),
+  setVisible: vi.fn(async (_id: string, _enabled: boolean, check: () => void) => { check(); return true; }),
   close: vi.fn(async () => {}),
   send: vi.fn(),
   trusted: true,
@@ -38,7 +41,21 @@ vi.mock('electron', () => ({
     getAllWindows: () => [mock.window],
     fromWebContents: (contents: any) => contents === mock.window.webContents ? mock.window : null,
   },
-  ipcMain: { handle: (channel: string, handler: (...args: any[]) => any) => mock.handlers.set(channel, handler) },
+  ipcMain: {
+    handle: (channel: string, handler: (...args: any[]) => any) => mock.handlers.set(channel, handler),
+    removeHandler: (channel: string) => mock.handlers.delete(channel),
+    on: (channel: string, listener: (...args: any[]) => any) => {
+      let set = mock.listeners.get(channel);
+      if (!set) {
+        set = new Set();
+        mock.listeners.set(channel, set);
+      }
+      set.add(listener);
+    },
+    removeListener: (channel: string, listener: (...args: any[]) => any) => {
+      mock.listeners.get(channel)?.delete(listener);
+    },
+  },
 }));
 vi.mock('../../../shared/brandRegion.js', () => ({
   get CURRENT_CINDY_REGION() {
@@ -62,6 +79,10 @@ vi.mock('../../device-link/crossProcessLock.js', () => ({
 }));
 vi.mock('../../appSessionState.js', () => ({
   getDataOwnerLifetime: () => 0,
+  onAppSessionInvalidated: (listener: () => void) => {
+    mock.boundaries.add(listener);
+    return () => { mock.boundaries.delete(listener); };
+  },
   getActiveAppSession: () => ({ mode: 'local', dataOwnerId: mock.owner }),
   activeOwnerScopeKey: () => `local:${mock.owner}:${mock.generation}`,
   isAppSessionBoundaryPending: () => false,
@@ -90,9 +111,14 @@ vi.mock('../server.js', () => ({
     if (mock.startupError) throw mock.startupError;
     return {
       rpc: { protocol: 1, port: 12345, instance: 'n'.repeat(42) + (++mock.nonce % 10) },
+      captureGrantAuthority: () => {
+        const generation = mock.generation;
+        return () => generation === mock.generation;
+      },
       connections: () => [
         { id: 'grant-a', name: 'Notes', clientId: 'notes' },
         { id: 'grant-b', name: 'Board', clientId: 'board' },
+        ...(mock.extra ? [{ id: 'next', name: 'Next', clientId: 'next' }] : []),
       ],
       revoke: mock.revoke,
       revokeAll: mock.revokeAll,
@@ -109,6 +135,8 @@ function answer(requestId: string, value: unknown, event?: any) {
 }
 
 import {
+  captureLocalAgentInstallation,
+  localAgentServiceStamp,
   disposeLocalAgentHost,
   installLocalAgentHost,
   localAgentConnections,
@@ -130,6 +158,7 @@ beforeEach(async () => {
   });
   mock.owner = 'owner-a';
   mock.generation = 1;
+  mock.extra = false;
   mock.trusted = true;
   mock.lockHeld = true;
   mock.packaged = false;
@@ -152,7 +181,7 @@ afterEach(async () => {
 describe('generic local app Cindy authorization', () => {
   it('changes only the requested connection and rejects malformed or stale-owner settings writes', async () => {
     expect(await setLocalAgentCreateVisibleSessions('grant-a', true)).toBe(true);
-    expect(mock.setVisible).toHaveBeenCalledWith('grant-a', true);
+    expect(mock.setVisible).toHaveBeenCalledExactlyOnceWith('grant-a', true, expect.any(Function));
     await expect(setLocalAgentCreateVisibleSessions('grant-a', 'true')).rejects.toThrow('[INVALID_PARAMS]');
     mock.setVisible.mockClear();
     const pending = setLocalAgentCreateVisibleSessions('grant-a', false);
@@ -452,4 +481,277 @@ describe('generic local app Cindy authorization', () => {
     expect(await localAgentDeveloperConnection()).toEqual({ state: 'stopped' });
     expect(mock.close).toHaveBeenCalled();
   });
+});
+
+describe('local agent installation ownership', () => {
+  it.each(['window', 'frame', 'owner', 'boundary'] as const)('retires confirmation on %s replacement', async loss => {
+    mock.confirm.mockImplementationOnce(() => new Promise<boolean>(() => {}));
+    const decision = mock.deps.approve(new AbortController().signal, { id: 'a', name: 'Notes' });
+    const id = mock.confirm.mock.calls[0][0].requestId;
+    if (loss === 'window') mock.window = { ...mock.window, webContents: { ...mock.window.webContents } };
+    if (loss === 'frame') mock.window.webContents.mainFrame = { ...mock.window.webContents.mainFrame };
+    if (loss === 'owner') mock.generation++;
+    if (loss === 'boundary') for (const invalidate of mock.boundaries) invalidate();
+    expect(answer(id, true)).toBe(false);
+    expect(await decision).toBe(false);
+  });
+
+  it('cannot admit a new prompt through a disposed installation or expose its connections', async () => {
+    const old = mock.deps;
+    const read = localAgentConnections();
+    const check = expect(read).rejects.toThrow('[PERMISSION_DENIED]');
+    await disposeLocalAgentHost();
+    installLocalAgentHost({} as Parameters<typeof installLocalAgentHost>[0]);
+    await localAgentConnections();
+    await check;
+    expect(await old.approve(new AbortController().signal, { id: 'old', name: 'Old' })).toBe(false);
+    expect(mock.confirm).not.toHaveBeenCalled();
+  });
+
+  it('will not prompt on an expired service or list rows after a generation change', async () => {
+    mock.generation++;
+    await expect(localAgentConnections()).rejects.toThrow('[PERMISSION_DENIED]');
+    expect(await revokeLocalAgentConnections()).toBe(false);
+    expect(await setLocalAgentCreateVisibleSessions('grant-a', true)).toBe(false);
+    expect(mock.confirm).not.toHaveBeenCalled();
+    expect(mock.revokeAll).not.toHaveBeenCalled();
+    expect(mock.setVisible).not.toHaveBeenCalled();
+  });
+
+  it('does not revoke a successor arriving while the revoke-all question is visible', async () => {
+    mock.confirm.mockImplementationOnce(async () => { mock.extra = true; return true; });
+    expect(await revokeLocalAgentConnections()).toBe(false);
+    expect(mock.revokeAll).not.toHaveBeenCalled();
+  });
+});
+
+it('invalidates both a captured installation and queued writer during a completed account boundary', async () => {
+  const original = captureLocalAgentInstallation();
+  const queued = original.settings.setLocalAgentCreateVisibleSessions('grant-a', true);
+  for (const invalidate of mock.boundaries) invalidate();
+  expect(await queued).toBe(false);
+  expect(original.current()).toBe(false);
+  expect(mock.setVisible).not.toHaveBeenCalled();
+  expect(await original.settings.revokeLocalAgentConnections()).toBe(false);
+  expect(mock.confirm).not.toHaveBeenCalled();
+  expect(await setLocalAgentCreateVisibleSessions('grant-a', true)).toBe(true);
+});
+
+it('changes the service stamp on reinstall without exposing the live connection code', async () => {
+  const before = localAgentServiceStamp();
+  const captured = captureLocalAgentInstallation();
+  await disposeLocalAgentHost();
+  expect(captured.current()).toBe(false);
+  installLocalAgentHost({} as Parameters<typeof installLocalAgentHost>[0]);
+  await localAgentConnections();
+  const after = localAgentServiceStamp();
+  expect(after.serviceInstance).not.toBe(before.serviceInstance);
+  expect(after.serviceGeneration).toBeGreaterThan(before.serviceGeneration);
+  expect(await captured.settings.setLocalAgentCreateVisibleSessions('grant-a', true)).toBe(false);
+  expect(mock.setVisible).not.toHaveBeenCalled();
+  expect(Object.keys(after).sort()).toEqual(['serviceGeneration', 'serviceInstance']);
+});
+
+it.each(['navigation', 'close', 'account'])('cancels a prompt on %s between answer and acceptance', async loss => {
+  mock.confirm.mockImplementationOnce(() => new Promise<boolean>(() => {}));
+  const pending = mock.deps.approve(new AbortController().signal, { id: 'a', name: 'Notes' });
+  const id = mock.confirm.mock.calls[0][0].requestId;
+  expect(answer(id, true)).toBe(true);
+  if (loss === 'account') for (const invalidate of mock.boundaries) invalidate();
+  if (loss === 'navigation') mock.window.webContents.emit('did-start-navigation', {}, '', false, true);
+  if (loss === 'close') mock.window.emit('close');
+  expect(await pending).toBe(false);
+});
+
+it.each(['frame', 'reinstall', 'navigation', 'account'])('rechecks %s at the pairing commit point', async loss => {
+  const register = vi.fn<(check: () => boolean) => void>();
+  const approved = await mock.deps.approve(new AbortController().signal, { id: 'a', name: 'Notes' }, register);
+  expect(approved).toBe(true);
+  expect(register).toHaveBeenCalledOnce();
+  const check = register.mock.calls[0][0];
+  expect(check()).toBe(true);
+  if (loss === 'frame') mock.window.webContents.mainFrame = { ...mock.window.webContents.mainFrame };
+  if (loss === 'navigation') mock.window.webContents.emit('did-start-navigation', {}, '', false, true);
+  if (loss === 'account') for (const invalidate of mock.boundaries) invalidate();
+  if (loss === 'reinstall') {
+    await disposeLocalAgentHost();
+    installLocalAgentHost({} as Parameters<typeof installLocalAgentHost>[0]);
+    await localAgentConnections();
+  }
+  expect(check()).toBe(false);
+});
+
+it('refuses a replacement frame with the same webContents id and consumes only the original decision', async () => {
+  mock.confirm.mockImplementationOnce(() => new Promise<boolean>(() => {}));
+  const pending = revokeLocalAgentConnections('grant-b');
+  await Promise.resolve();
+  const id = mock.confirm.mock.calls[0][0].requestId;
+  const contents = mock.window.webContents;
+  const frame = contents.mainFrame;
+  contents.mainFrame = { ...frame };
+  expect(answer(id, true)).toBe(false);
+  cancelLocalAgentConfirmations();
+  expect(await pending).toBe(false);
+  expect(mock.revoke).not.toHaveBeenCalled();
+});
+
+it('wakes a hidden or minimized main window before prompting for local app authorization', async () => {
+  let visible = false;
+  let minimized = true;
+  const events: string[] = [];
+  const focusWindow = vi.fn((win: any) => {
+    events.push('focus');
+    win.show();
+    win.restore();
+    return true;
+  });
+  mock.window.isVisible = () => visible;
+  mock.window.isMinimized = () => minimized;
+  mock.window.show = vi.fn(() => {
+    events.push('show');
+    visible = true;
+  });
+  mock.window.restore = vi.fn(() => {
+    events.push('restore');
+    minimized = false;
+  });
+  registerLocalAgentConfirmationIpc(() => mock.window, { focusWindow });
+  const approved = await mock.deps.approve(new AbortController().signal, { id: 'cn.taptap.pc', name: 'TapTap PC' });
+  expect(approved).toBe(true);
+  expect(focusWindow).toHaveBeenCalledExactlyOnceWith(mock.window);
+  expect(events).toEqual(['focus', 'show', 'restore']);
+  expect(mock.confirm).toHaveBeenCalledOnce();
+});
+
+it('creates a missing main window and waits for confirmation host readiness before prompting', async () => {
+  let currentWindow: any = null;
+  let visible = false;
+  const focusWindow = vi.fn(() => {
+    visible = true;
+    return true;
+  });
+  const ensureWindow = vi.fn(() => {
+    const contents = Object.assign(new EventEmitter(), {
+      id: 42,
+      send: mock.send,
+      isDestroyed: () => false,
+      mainFrame: { url: 'http://localhost:5173', parent: null },
+    });
+    currentWindow = Object.assign(new EventEmitter(), {
+      webContents: contents,
+      isVisible: () => visible,
+      isMinimized: () => false,
+      isDestroyed: () => false,
+    });
+    mock.window = currentWindow;
+    return currentWindow;
+  });
+  registerLocalAgentConfirmationIpc(() => currentWindow, { focusWindow, ensureWindow });
+  const pending = mock.deps.approve(new AbortController().signal, { id: 'cn.taptap.pc', name: 'TapTap PC' });
+  await Promise.resolve();
+  expect(ensureWindow).toHaveBeenCalledOnce();
+  expect(mock.confirm).not.toHaveBeenCalled();
+  const readyListeners = [...(mock.listeners.get('local-agent:confirmation:ready') ?? [])];
+  expect(readyListeners).toHaveLength(1);
+  readyListeners[0]({ sender: currentWindow.webContents, senderFrame: currentWindow.webContents.mainFrame }, true);
+  expect(await pending).toBe(true);
+  expect(focusWindow).toHaveBeenCalledExactlyOnceWith(currentWindow);
+  expect(mock.confirm).toHaveBeenCalledOnce();
+});
+
+it('rejects cleanly when a recreated main window is aborted before becoming ready', async () => {
+  let currentWindow: any = null;
+  const ensureWindow = vi.fn(() => {
+    const contents = Object.assign(new EventEmitter(), {
+      id: 43,
+      send: mock.send,
+      isDestroyed: () => false,
+      mainFrame: { url: 'http://localhost:5173', parent: null },
+    });
+    currentWindow = Object.assign(new EventEmitter(), {
+      webContents: contents,
+      isVisible: () => false,
+      isMinimized: () => false,
+      isDestroyed: () => false,
+    });
+    mock.window = currentWindow;
+    return currentWindow;
+  });
+  registerLocalAgentConfirmationIpc(() => currentWindow, { ensureWindow });
+  const controller = new AbortController();
+  const pending = mock.deps.approve(controller.signal, { id: 'cn.taptap.pc', name: 'TapTap PC' });
+  await Promise.resolve();
+  controller.abort();
+  expect(await pending).toBe(false);
+  expect(mock.confirm).not.toHaveBeenCalled();
+});
+
+it('holds concurrent approval requests until a recreated window reports confirmation host readiness', async () => {
+  let currentWindow: any = null;
+  let visible = false;
+  const focusWindow = vi.fn(() => {
+    visible = true;
+    return true;
+  });
+  const ensureWindow = vi.fn(() => {
+    const contents = Object.assign(new EventEmitter(), {
+      id: 44,
+      send: mock.send,
+      isDestroyed: () => false,
+      mainFrame: { url: 'http://localhost:5173', parent: null },
+    });
+    currentWindow = Object.assign(new EventEmitter(), {
+      webContents: contents,
+      isVisible: () => visible,
+      isMinimized: () => false,
+      isDestroyed: () => false,
+    });
+    mock.window = currentWindow;
+    return currentWindow;
+  });
+  registerLocalAgentConfirmationIpc(() => currentWindow, { focusWindow, ensureWindow });
+  const first = mock.deps.approve(new AbortController().signal, { id: 'cn.taptap.pc', name: 'TapTap PC' });
+  const second = mock.deps.approve(new AbortController().signal, { id: 'org.example.notes', name: 'Notes' });
+  await Promise.resolve();
+  expect(ensureWindow).toHaveBeenCalledOnce();
+  expect(focusWindow).not.toHaveBeenCalled();
+  expect(mock.confirm).not.toHaveBeenCalled();
+  const readyListeners = [...(mock.listeners.get('local-agent:confirmation:ready') ?? [])];
+  readyListeners[0]({ sender: currentWindow.webContents, senderFrame: currentWindow.webContents.mainFrame }, true);
+  expect(await Promise.all([first, second])).toEqual([true, true]);
+  expect(mock.confirm).toHaveBeenCalledTimes(2);
+});
+
+it('does not wake a hidden or minimized window for revoke confirmations', async () => {
+  const focusWindow = vi.fn(() => true);
+  mock.window.isVisible = () => false;
+  mock.window.isMinimized = () => true;
+  registerLocalAgentConfirmationIpc(() => mock.window, { focusWindow });
+  expect(await revokeLocalAgentConnections('grant-a')).toBe(false);
+  expect(focusWindow).not.toHaveBeenCalled();
+  expect(mock.confirm).not.toHaveBeenCalled();
+  expect(mock.revoke).not.toHaveBeenCalled();
+});
+
+it('keeps readiness across window hide and same-document navigation but resets on cross-document navigation', async () => {
+  let visible = true;
+  const focusWindow = vi.fn(() => {
+    visible = true;
+    return true;
+  });
+  mock.window.isVisible = () => visible;
+  registerLocalAgentConfirmationIpc(() => mock.window, { focusWindow });
+  const readyListeners = [...(mock.listeners.get('local-agent:confirmation:ready') ?? [])];
+  readyListeners[0]({ sender: mock.window.webContents, senderFrame: mock.window.webContents.mainFrame }, true);
+  visible = false;
+  mock.window.emit('close');
+  mock.window.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true });
+  expect(await mock.deps.approve(new AbortController().signal, { id: 'cn.taptap.pc', name: 'TapTap PC' })).toBe(true);
+  mock.window.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+  const pending = mock.deps.approve(new AbortController().signal, { id: 'cn.taptap.pc', name: 'TapTap PC' });
+  await Promise.resolve();
+  expect(mock.confirm).toHaveBeenCalledTimes(1);
+  readyListeners[0]({ sender: mock.window.webContents, senderFrame: mock.window.webContents.mainFrame }, true);
+  expect(await pending).toBe(true);
+  expect(mock.confirm).toHaveBeenCalledTimes(2);
 });

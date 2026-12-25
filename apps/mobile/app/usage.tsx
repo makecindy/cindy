@@ -5,6 +5,7 @@ import { ChevronDown } from 'lucide-react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/auth/AuthContext';
+import { RecapTicket } from '@/recap/RecapTicket';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import {
   AllComputersUsageDashboard,
@@ -18,9 +19,11 @@ import {
   refreshUsageWidgets,
   usageWidgetsSupported,
 } from '@/widgets/usageWidgetSync';
+import { automaticUsageComputers } from '@/widgets/usageWidgetAutomatic';
 import { UsageWidgetGuide } from '@/widgets/UsageWidgetGuide';
 import { Text } from '@/components/AppText';
-import { MainWindowEmptyState } from '@/components/MobilePrimitives';
+import { ErrorNotice } from '@/components/ErrorNotice';
+import { MainWindowActionButton, MainWindowEmptyState } from '@/components/MobilePrimitives';
 import { AnchoredPullDownMenu } from '@/platform/chrome/AnchoredPullDownMenu';
 import { NativePullDownMenu, usesNativePullDownMenu, type NativePullDownAction } from '@/platform/chrome/NativePullDownMenu';
 import { SimpleStackHeader, simpleScrollInsetProps, simpleScrollScreenSafeAreaEdges } from '@/platform/chrome';
@@ -80,6 +83,7 @@ export default function UsageScreen() {
   const scope = showScopeSwitcher && (typeof selectedScope === 'string'
     || computers.some(computer => computer.id === selectedScope.deviceId)) ? selectedScope : 'auto';
   const [refreshing, setRefreshing] = useState(false);
+  const [refreshFailed, setRefreshFailed] = useState(false);
   const [appActive, setAppActive] = useState(() => AppState.currentState === 'active');
 
   const mountedRef = useRef(true);
@@ -144,14 +148,18 @@ export default function UsageScreen() {
     const generation = current.accountGeneration;
     const seq = ++refreshSeqRef.current;
     if (showSpinner) setRefreshing(true);
+    const failed = new Set<string>();
     try {
       await refreshUsageWidgets(
         latestRef,
         generation,
         () => mountedRef.current && seq === refreshSeqRef.current,
         { scope },
+        failed,
       );
+      if (mountedRef.current && seq === refreshSeqRef.current) setRefreshFailed(failed.size > 0);
     } catch {
+      if (mountedRef.current && seq === refreshSeqRef.current) setRefreshFailed(true);
     } finally {
       if (showSpinner && mountedRef.current && seq === refreshSeqRef.current) {
         setRefreshing(false);
@@ -174,10 +182,13 @@ export default function UsageScreen() {
     return () => {
       refreshSeqRef.current += 1;
       setRefreshing(false);
+      setRefreshFailed(false);
     };
   }, [isAuthenticated, accountGeneration, userId, status, screenFocused, appActive, runRefresh]);
 
+  const [recapRefresh, setRecapRefresh] = useState(0);
   const handlePullRefresh = useCallback(() => {
+    setRecapRefresh(n => n + 1);
     void runRefresh(true);
   }, [runRefresh]);
 
@@ -186,6 +197,7 @@ export default function UsageScreen() {
   const autoState = autoId ? store?.states[autoId] : undefined;
   const autoName = computers.find(computer => computer.id === autoId)?.name
     ?? (autoState?.kind === 'snapshot' ? autoState.deviceName : undefined);
+  const standsInFor = scope === 'auto' ? automaticUsageComputers(store).standsInFor : undefined;
   const singleId = typeof scope === 'object' ? scope.deviceId : autoId;
   const singleState = singleId ? store?.states[singleId] : undefined;
   const singleName = typeof scope === 'object'
@@ -216,6 +228,7 @@ export default function UsageScreen() {
           />
         );
       }
+      if (refreshFailed) return refreshFailureNotice();
       return (
         <MainWindowEmptyState
           testID="usage.waiting"
@@ -236,6 +249,7 @@ export default function UsageScreen() {
         />
       );
     }
+    if (refreshFailed) return refreshFailureNotice();
     return (
       <MainWindowEmptyState
         testID="usage.waiting"
@@ -244,6 +258,24 @@ export default function UsageScreen() {
       />
     );
   };
+
+  const refreshFailureNotice = () => (
+    <ErrorNotice
+      accessibilityRole="alert"
+      testID="usage.refreshError"
+      message={t('devices.list.syncFailed')}
+      actions={(
+        <MainWindowActionButton
+          action={{
+            busy: refreshing,
+            label: t('devices.resources.retry'),
+            onPress: () => { void runRefresh(true); },
+            testID: 'usage.retry',
+          }}
+        />
+      )}
+    />
+  );
 
   return (
     <SafeAreaView edges={simpleScrollScreenSafeAreaEdges()} style={{ flex: 1, backgroundColor: colors.surface }}>
@@ -272,6 +304,12 @@ export default function UsageScreen() {
           : singleName && singleState?.kind === 'snapshot'
             ? <Text style={[styles.computerName, { color: colors.textPrimary }]} numberOfLines={1}>{singleName}</Text>
             : null}
+        {standsInFor ? (
+          <Text testID="usage.standsInFor" style={[styles.standsInFor, { color: colors.textSecondary }]}>
+            {t('devices.usageAutomaticAway', { name: standsInFor })}
+          </Text>
+        ) : null}
+        <RecapTicket device={typeof scope === 'object' ? scope.deviceId : undefined} refresh={recapRefresh} />
         {renderBody()}
       </ScrollView>
       {canShowWidgetGuide && <UsageWidgetGuide visible={guideVisible} instructions={instructions}
@@ -287,5 +325,6 @@ const styles = StyleSheet.create({
   },
   menu: { alignSelf: 'flex-start', maxWidth: '100%', marginVertical: -spacing.sm },
   trigger: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+  standsInFor: { ...textStyles.caption, marginTop: -spacing.md },
   computerName: { ...textStyles.body, fontWeight: fontWeight.semibold, flexShrink: 1 },
 });

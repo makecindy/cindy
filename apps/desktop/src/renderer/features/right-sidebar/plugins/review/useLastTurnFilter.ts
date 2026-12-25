@@ -49,7 +49,14 @@ export function useLastTurnFilter(
   const [reloadingHistory, setReloadingHistory] = useState<string | null>(null);
   useEffect(() => {
     if (!historySession) return;
-    if (!makerChatStore.getSnapshot(historySession).historyLoaded) {
+    return makerChatStore.enterView(historySession);
+  }, [historySession]);
+  useEffect(() => {
+    if (!historySession) return;
+    if (
+      !makerChatStore.getSnapshot(historySession).historyLoaded
+      && !makerChatStore.isInitialHistoryLoading(historySession)
+    ) {
       makerChatStore.ensureInitialMessages(historySession);
     }
     setRequestedHistory(historySession);
@@ -75,19 +82,21 @@ export function useLastTurnFilter(
     return JSON.stringify([[...paths].sort(), [...anchors], history]);
   }, [enabled, repoRoot, sessionId, historySession, requestedHistory, reloadingHistory]);
   const snapshot = useSyncExternalStore(subscribe, getSnapshot);
-  const { paths, truncated, history } = useMemo(() => {
+  const { paths, truncated, history, outsideWorkspace } = useMemo(() => {
     const [toolPaths, anchorIds, history] = JSON.parse(snapshot) as [string[], string[], 'ready' | 'loading' | 'failed'];
     const anchors = new Set(anchorIds);
     const paths = new Set(toolPaths);
     const missing: string[] = [];
+    let outsideWorkspace = false;
     if (repoRoot && activeSession) {
       for (const summary of changeSets) {
         if (!anchors.has(summary.anchorClientId)) continue;
         addFilePaths(paths, summary.files, summary.cwd, repoRoot);
         if (summary.fileCount > summary.files.length) missing.push(summary.id);
+        if (summary.incompleteReasons.includes('outside-workspace')) outsideWorkspace = true;
       }
     }
-    return { paths, history, truncated: missing.sort().join('\0') };
+    return { paths, history, truncated: missing.sort().join('\0'), outsideWorkspace };
   }, [snapshot, changeSets, repoRoot, activeSession]);
 
   useEffect(() => {
@@ -102,12 +111,13 @@ export function useLastTurnFilter(
       || reloadingHistory === historySession
       || !loadedHistorySessions.current.has(historySession)
       || makerChatStore.getSnapshot(historySession).historyLoaded
-      || makerChatStore.isInitialHistoryLoading(historySession)
     ) {
       return;
     }
     setReloadingHistory(historySession);
-    makerChatStore.ensureInitialMessages(historySession);
+    if (!makerChatStore.isInitialHistoryLoading(historySession)) {
+      makerChatStore.ensureInitialMessages(historySession);
+    }
   }, [history, historySession, reloadingHistory]);
 
   const owner = getDataOwnerGeneration();
@@ -166,6 +176,7 @@ export function useLastTurnFilter(
     paths: merged,
     loading: status === 'loading' || history === 'loading' || loading,
     partial: status === 'failed' || history === 'failed' || Boolean(loaded?.failed.length),
+    outsideWorkspace,
     refresh,
   };
 }

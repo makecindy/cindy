@@ -144,6 +144,7 @@ describe('auxiliary model settings IPC helpers', () => {
     state.mockReturnValue(saved);
     write.mockImplementation(async () => {
       store.mockReturnValue({ models: [PIN] });
+      return true;
     });
     catalogRead.mockReturnValue(catalog());
     credentials.mockReturnValue(true);

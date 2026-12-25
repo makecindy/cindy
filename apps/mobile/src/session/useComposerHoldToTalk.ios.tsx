@@ -1,3 +1,4 @@
+import { useMinimizedVoiceOverlay } from './useMinimizedVoiceOverlay';
 import { useVoiceSendPreview } from './useVoiceSendPreview';
 import { requireNativeView, requireOptionalNativeModule } from 'expo';
 import type { EventSubscription } from 'expo-modules-core';
@@ -14,6 +15,8 @@ import {
   parseHoldToTalkOutcome,
   resolveHoldToTalkAction,
   type HoldToTalkNotice,
+  type HoldToTalkExternalActionKind,
+  type HoldToTalkOverlayAction,
   type HoldToTalkOutcome,
 } from './composerHoldToTalk';
 import {
@@ -27,12 +30,15 @@ import {
   presentMobileVoiceOverlay,
   updateMobileVoiceOverlay,
 } from './mobileVoiceOverlayStore';
+import { diagnosticHoldId } from '@/debug/holdToTalkDiagnostics';
 import { logMobileVoice } from './mobileVoiceDiagnostics';
+import { composeVoiceOverlayText } from './voiceDraftText';
 import type {
   ComposerHoldToTalk,
   ComposerHoldToTalkOptions,
   HoldToTalkHybridDriver,
   HoldToTalkOverlaySink,
+  OpenTapOverlayOptions,
 } from './useComposerHoldToTalk';
 
 type NativeEvent<T> = { nativeEvent: T };
@@ -55,15 +61,19 @@ type NativeProps = ViewProps & {
 };
 
 type NativeHoldToTalkBridge = {
+  voiceKeyboardTrace?: boolean;
+  markVoiceKeyboard?(round: string, stage: string): void;
   supported?: boolean;
   externalOverlaySupported?: boolean;
   tapOverlaySupported?: boolean;
+  tapOverlayMinimizeSupported?: boolean;
   availability(locale: string): Promise<string>;
   presentExternalTapOverlay?(
     sessionId: string,
     limitSeconds: number,
     strings: Record<string, string>,
     palette: Record<string, number | boolean>,
+    elapsedSeconds?: number,
   ): Promise<boolean>;
   updateExternalOverlay?(settled: string, pending: string, level: number, phase: string, sessionId?: string): void;
   dismissExternalOverlay?(sessionId?: string): void;
@@ -74,7 +84,7 @@ type NativeHoldToTalkBridge = {
 };
 
 const NOTICE_MS = 5000;
-const HYBRID_HOLD_LIMIT_SECONDS = 180;
+const UNLIMITED_NATIVE_OVERLAY_SECONDS = 10 * 365 * 24 * 60 * 60;
 
 let nextTapOverlaySessionId = 0;
 
@@ -91,6 +101,7 @@ const nativeTapOverlayCapable = Boolean(
   && typeof nativeModule.presentExternalTapOverlay === 'function'
   && typeof nativeModule.addListener === 'function',
 );
+const tapMinimizeCapable = nativeModule?.tapOverlayMinimizeSupported === true;
 const NativeTarget = (nativeModule?.supported === true || externalOverlayCapable)
   ? requireNativeView<NativeProps>('CindyHoldToTalk')
   : null;
@@ -141,6 +152,7 @@ export function useComposerHoldToTalk({
   onHoldStart,
   onHoldActiveChange,
   hybridDriver,
+  draftSnapshotRef,
   testID,
 }: ComposerHoldToTalkOptions): ComposerHoldToTalk {
   const { t, i18n } = useTranslation();
@@ -164,7 +176,12 @@ export function useComposerHoldToTalk({
     () => NativeTarget != null && (useExternalHybrid || availabilityResults.get(locale) === true),
   );
   const callActive = useSyncExternalStore(mobileVoiceCallStore.subscribe, voiceCallActive, voiceCallActive);
-  const { pendingSend, capture, release, clear, released } = useVoiceSendPreview();
+  const { pendingSend, finishingEdit, capture, release, finishEdit, clear, released } = useVoiceSendPreview();
+  const {
+    minimized, keepCardOpen, setKeepCardOpen, current: minimizedRef, latest: latestOverlayRef,
+    enter: enterMinimized, leave: leaveMinimized, reset: resetMinimized, update: updateMinimized,
+  } = useMinimizedVoiceOverlay();
+  const closeCard = useCallback(() => setKeepCardOpen(false), [setKeepCardOpen]);
   const [notice, setNotice] = useState<HoldToTalkNotice | null>(null);
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onActionRef = useRef(onAction);
@@ -178,11 +195,20 @@ export function useComposerHoldToTalk({
   const activeDriverRef = useRef<HoldToTalkHybridDriver | null>(null);
   const activeRunKindRef = useRef<'hold' | 'nativeTap' | 'fallbackTap' | null>(null);
   const activeNativeSessionIdRef = useRef<string | undefined>(undefined);
+  const pendingInlineDismiss = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    const round = pendingInlineDismiss.current;
+    if (round && !minimized) {
+      pendingInlineDismiss.current = undefined;
+      nativeModule?.markVoiceKeyboard?.(round, 'inlineDismissCommit');
+    }
+  }, [minimized]);
   const externalRunSeqRef = useRef(0);
   const finishingSeqRef = useRef(-1);
   const activeTapSubscriptionRef = useRef<EventSubscription | null>(null);
   const activeFallbackOverlayIdRef = useRef<string | null>(null);
   const runStartedAtRef = useRef(0);
+  const holdIdRef = useRef<string | undefined>(undefined);
   const runTargetDetachedRef = useRef(false);
 
   useEffect(() => {
@@ -221,14 +247,13 @@ export function useComposerHoldToTalk({
     releaseToSend: t('composer.holdToTalk.releaseToSend'),
     releaseToCancel: t('composer.holdToTalk.releaseToCancel'),
     releaseToEdit: t('composer.holdToTalk.releaseToEdit'),
-    secondsLeft: t('composer.holdToTalk.secondsLeft', { seconds: '{count}' }),
     tapToSend: t('composer.holdToTalk.tapToSend'),
-    tapLimitReached: t('composer.holdToTalk.tapLimitReached', { seconds: '{count}' }),
     cancel: t('composer.holdToTalk.cancel'),
     edit: t('composer.holdToTalk.edit'),
     send: t('composer.holdToTalk.send'),
     listening: t('composer.holdToTalk.listening'),
     preparing: t('composer.holdToTalk.preparing'),
+    ...(tapMinimizeCapable ? { minimize: t('composer.holdToTalk.minimize') } : {}),
     accessibilityAction: t('composer.holdToTalk.accessibilityAction'),
   }), [t, i18n.language]);
   const stringsRef = useRef(strings);
@@ -258,6 +283,7 @@ export function useComposerHoldToTalk({
   const activeHold = useRef<ComposerHoldToTalkOptions['onHoldActiveChange']>(undefined);
   const endHold = useCallback(() => {
     clear();
+    holdIdRef.current = undefined;
     const notify = activeHold.current;
     activeHold.current = undefined;
     notify?.(false);
@@ -268,11 +294,12 @@ export function useComposerHoldToTalk({
     activeTapSubscriptionRef.current = null;
   }, []);
 
-  const deliverOutcome = useCallback((outcome: HoldToTalkOutcome) => {
+  const deliverOutcome = useCallback((outcome: HoldToTalkOutcome, round?: string) => {
     logMobileVoice(outcome.kind === 'failed' ? 'warn' : 'info', 'hold-to-talk outcome', {
       kind: outcome.kind,
       reason: outcome.kind === 'failed' ? outcome.reason : undefined,
       hasText: 'text' in outcome ? outcome.text.trim().length > 0 : undefined,
+      holdId: holdIdRef.current,
       elapsedMs: elapsedSince(runStartedAtRef.current),
     });
     try {
@@ -282,7 +309,9 @@ export function useComposerHoldToTalk({
       }
       const action = resolveHoldToTalkAction(outcome);
       if (action.type === 'notice') showNotice(action.notice);
-      else if (action.type !== 'none') onActionRef.current(action);
+      else if (action.type === 'edit' && round && nativeModule?.voiceKeyboardTrace) {
+        onActionRef.current(action, { round, mark: stage => nativeModule.markVoiceKeyboard?.(round, stage) });
+      } else if (action.type !== 'none') onActionRef.current(action);
     } finally {
       endHold();
     }
@@ -319,39 +348,61 @@ export function useComposerHoldToTalk({
 
   const finishHybridDriverRun = useCallback((
     seq: number,
-    kind: NonNullable<ReturnType<typeof parseHoldToTalkExternalAction>>,
+    kind: HoldToTalkExternalActionKind,
     onCleanup: () => void,
+    options?: { preserveWithoutFocus?: boolean; inlineRound?: string },
   ) => {
+    if (externalRunSeqRef.current !== seq || finishingSeqRef.current === seq) return;
     const driver = activeDriverRef.current ?? hybridDriverRef.current;
     if (!driver) {
       onCleanup();
       endHold();
       return;
     }
-    if (kind === 'limitReached') {
-      void driver.pauseForLimit?.().catch(() => undefined);
-      return;
-    }
-    if (finishingSeqRef.current === seq) return;
     finishingSeqRef.current = seq;
+    const wasMinimized = minimizedRef.current !== null;
+    const actsWithoutSpeech = wasMinimized || Boolean(draftSnapshotRef?.current?.initialDraft.trim());
+    const preserveWithoutFocus = options?.preserveWithoutFocus === true;
     if (kind === 'send') {
       release();
+      leaveMinimized();
       if (activeFallbackOverlayIdRef.current) {
         dismissMobileVoiceOverlay(activeFallbackOverlayIdRef.current);
-      } else {
+      } else if (!wasMinimized) {
         nativeModule?.dismissExternalOverlay?.(activeNativeSessionIdRef.current);
       }
-    }
+    } else if (kind === 'edit') finishEdit();
+    const round = activeRunKindRef.current === 'nativeTap' ? activeNativeSessionIdRef.current : options?.inlineRound;
     void driver.finish(kind).then((outcome) => {
       if (externalRunSeqRef.current !== seq) return;
       onCleanup();
-      deliverOutcome(outcome);
+      const restored = wasMinimized && (kind === 'interrupted' || preserveWithoutFocus);
+      if (restored && outcome.kind !== 'failed') {
+        setKeepCardOpen(true);
+      }
+      if (restored && preserveWithoutFocus) {
+        if (outcome.kind === 'edit' || outcome.kind === 'send') {
+          deliverOutcome({ kind: 'interrupted', text: outcome.text });
+          return;
+        }
+        if (outcome.kind === 'empty') {
+          deliverOutcome({ kind: 'cancelled' });
+          return;
+        }
+      }
+      if (actsWithoutSpeech && !preserveWithoutFocus && (kind === 'edit' || kind === 'send')
+        && (outcome.kind === 'empty' || outcome.kind === 'cancelled')) {
+        onActionRef.current({ type: kind, text: '' });
+        endHold();
+        return;
+      }
+      deliverOutcome(outcome, round);
     }, () => {
       if (externalRunSeqRef.current !== seq) return;
       onCleanup();
       deliverOutcome({ kind: 'failed', reason: 'recognition' });
     });
-  }, [deliverOutcome, endHold, release]);
+  }, [deliverOutcome, draftSnapshotRef, endHold, leaveMinimized, minimizedRef, release, setKeepCardOpen]);
 
   const cleanupNativeHold = useCallback((seq: number) => {
     if (externalRunSeqRef.current !== seq || activeRunKindRef.current !== 'hold') return;
@@ -385,14 +436,22 @@ export function useComposerHoldToTalk({
     activeNativeSessionIdRef.current = sessionId;
     runStartedAtRef.current = Date.now();
     runTargetDetachedRef.current = false;
-    logMobileVoice('info', 'hold-to-talk started', { tapMode });
+    holdIdRef.current = diagnosticHoldId(sessionId);
+    const diagnosticsActive = event.nativeEvent?.interruptionDiagnosticsActive;
+    logMobileVoice('info', 'hold-to-talk started', {
+      tapMode,
+      holdId: holdIdRef.current,
+      nativeDiagnostics: typeof diagnosticsActive !== 'boolean' ? 'unsupported' : diagnosticsActive ? 'active' : 'inactive',
+    });
     const cleanupHold = () => cleanupNativeHold(seq);
+    const draftSnapshot = draftSnapshotRef?.current;
     const overlaySink: HoldToTalkOverlaySink = {
       update: (input) => {
         if (externalRunSeqRef.current !== seq) return;
+        const text = composeVoiceOverlayText(input, draftSnapshot);
         nativeModule?.updateExternalOverlay?.(
-          input.settled,
-          input.pending,
+          text.settled,
+          text.pending,
           Number.isFinite(input.level) ? Math.max(0, Math.min(1, input.level)) : 0,
           input.phase,
           sessionId,
@@ -404,7 +463,7 @@ export function useComposerHoldToTalk({
       },
     };
     startHybridDriverRun(seq, driver, overlaySink, cleanupHold);
-  }, [cleanupNativeHold, clearNotice, clearTapOverlaySubscription, released, startHybridDriverRun, useExternalHybrid]);
+  }, [cleanupNativeHold, clearNotice, clearTapOverlaySubscription, draftSnapshotRef, released, startHybridDriverRun, useExternalHybrid]);
 
   const handleOutcome = useCallback((event: NativeEvent<unknown>) => {
     const outcome = parseHoldToTalkOutcome(event.nativeEvent);
@@ -417,21 +476,34 @@ export function useComposerHoldToTalk({
 
   const handleExternalAction = useCallback((event: NativeEvent<NativeOverlayActionEvent>) => {
     if (activeRunKindRef.current !== 'hold' || event.nativeEvent?.sessionId !== activeNativeSessionIdRef.current) return;
+    if (finishingSeqRef.current === externalRunSeqRef.current) return;
     const kind = parseHoldToTalkExternalAction(event.nativeEvent);
     logMobileVoice(kind === 'interrupted' ? 'warn' : 'info', 'hold-to-talk overlay action', {
       kind: kind ?? 'unknown',
+      holdId: holdIdRef.current,
       elapsedMs: elapsedSince(runStartedAtRef.current),
       targetDetached: runTargetDetachedRef.current,
     });
     const seq = externalRunSeqRef.current;
     const cleanupHold = () => cleanupNativeHold(seq);
+    if (kind === 'minimize') return;
     if (!kind) {
+      activeDriverRef.current?.cancel();
       cleanupHold();
       endHold();
       return;
     }
     finishHybridDriverRun(seq, kind, cleanupHold);
   }, [cleanupNativeHold, endHold, finishHybridDriverRun]);
+
+  useLayoutEffect(() => {
+    if (!useExternalHybrid || !nativeModule?.addListener) return;
+    const subscription = nativeModule.addListener('onOverlayAction', (event) => {
+      if (!event.sessionId || event.kind === 'minimize') return;
+      handleExternalAction({ nativeEvent: event });
+    });
+    return () => subscription.remove();
+  }, [handleExternalAction, useExternalHybrid]);
 
   const tapOverlayAvailable = Boolean(
     tapEnabled
@@ -440,201 +512,212 @@ export function useComposerHoldToTalk({
     && isMobileRealtimeAudioAvailable(),
   );
 
-  const openTapOverlay = useCallback((): boolean => {
+  const openTapOverlay = useCallback((options?: OpenTapOverlayOptions): boolean => {
     if (!tapEnabled || voiceCallActive() || !isMobileRealtimeAudioAvailable() || activeRunKindRef.current !== null) {
       return false;
     }
     const driver = hybridDriverRef.current;
     if (!driver) return false;
 
-    if (nativeTapOverlayCapable && nativeModule?.presentExternalTapOverlay && nativeModule.addListener) {
-      clearTapOverlaySubscription();
-      const seq = ++externalRunSeqRef.current;
-      const overlaySessionId = `ios-tap-${++nextTapOverlaySessionId}`;
-      activeRunKindRef.current = 'nativeTap';
-      activeNativeSessionIdRef.current = overlaySessionId;
-      runStartedAtRef.current = Date.now();
-      runTargetDetachedRef.current = false;
-      activeHold.current = onHoldActiveChangeRef.current;
-      onHoldActiveChangeRef.current?.(true);
-      clearNotice();
-      onHoldStartRef.current?.({ tapMode: true });
+    const inline = options?.startsMinimized === true;
+    const useNative = !inline && nativeTapOverlayCapable;
+    if (!useNative && isMobileVoiceOverlayActive()) return false;
 
-      let closed = false;
-      let presented = false;
-      let bufferedUpdate: Parameters<HoldToTalkOverlaySink['update']>[0] | null = null;
-
-      const sendNativeOverlayUpdate = (input: Parameters<HoldToTalkOverlaySink['update']>[0]) => {
-        nativeModule.updateExternalOverlay?.(
-          input.settled,
-          input.pending,
-          Number.isFinite(input.level) ? Math.max(0, Math.min(1, input.level)) : 0,
-          input.phase,
-          overlaySessionId,
-        );
-      };
-
-      const cleanupNativeTap = () => {
-        if (closed) return;
-        closed = true;
-        bufferedUpdate = null;
-        if (externalRunSeqRef.current === seq) {
-          externalRunSeqRef.current += 1;
-        }
-        if (activeRunKindRef.current === 'nativeTap') {
-          activeNativeSessionIdRef.current = undefined;
-          activeRunKindRef.current = null;
-        }
-        if (activeDriverRef.current === driver) {
-          activeDriverRef.current = null;
-        }
-        clearTapOverlaySubscription();
-        if (presented && !released.current) {
-          nativeModule.dismissExternalOverlay?.(overlaySessionId);
-        }
-      };
-
-      activeTapSubscriptionRef.current = nativeModule.addListener('onOverlayAction', (event) => {
-        if (event.sessionId !== overlaySessionId || externalRunSeqRef.current !== seq) return;
-        const kind = parseHoldToTalkExternalAction(event);
-        if (!kind) {
-          cleanupNativeTap();
-          endHold();
-          return;
-        }
-        if (kind !== 'limitReached') {
-          clearTapOverlaySubscription();
-        }
-        finishHybridDriverRun(seq, kind, cleanupNativeTap);
-      });
-
-      const overlaySink: HoldToTalkOverlaySink = {
-        update: (input) => {
-          if (closed || externalRunSeqRef.current !== seq) return;
-          if (!presented) {
-            bufferedUpdate = input;
-            return;
-          }
-          sendNativeOverlayUpdate(input);
-        },
-        dismiss: () => {
-          if (externalRunSeqRef.current !== seq) return;
-          cleanupNativeTap();
-        },
-      };
-
-      const limitSeconds = driver.limitSeconds ?? HYBRID_HOLD_LIMIT_SECONDS;
-      void nativeModule.presentExternalTapOverlay(
-        overlaySessionId,
-        limitSeconds,
-        stringsRef.current,
-        paletteRef.current,
-      ).then((didPresent) => {
-        if (closed || externalRunSeqRef.current !== seq) {
-          if (didPresent) nativeModule.dismissExternalOverlay?.(overlaySessionId);
-          return;
-        }
-        if (!didPresent) {
-          driver.cancel();
-          cleanupNativeTap();
-          endHold();
-          return;
-        }
-        presented = true;
-        if (bufferedUpdate) {
-          const latest = bufferedUpdate;
-          bufferedUpdate = null;
-          sendNativeOverlayUpdate(latest);
-        }
-      }, () => {
-        if (closed || externalRunSeqRef.current !== seq) return;
-        driver.cancel();
-        cleanupNativeTap();
-        endHold();
-      });
-
-      startHybridDriverRun(seq, driver, overlaySink, cleanupNativeTap);
-      return true;
-    }
-
-    if (isMobileVoiceOverlayActive()) return false;
+    resetMinimized();
     const seq = ++externalRunSeqRef.current;
-    const overlaySessionId = `ios-fallback-tap-${++nextTapOverlaySessionId}`;
-    activeRunKindRef.current = 'fallbackTap';
-    activeFallbackOverlayIdRef.current = overlaySessionId;
-    runStartedAtRef.current = Date.now();
+    const startedAtMs = Date.now();
+    const inlineRound = inline && nativeModule?.voiceKeyboardTrace ? `ios-tap-${++nextTapOverlaySessionId}` : undefined;
+    if (inlineRound) nativeModule?.markVoiceKeyboard?.(inlineRound, 'beforeTap');
+    activeRunKindRef.current = inline ? 'fallbackTap' : useNative ? 'nativeTap' : 'fallbackTap';
+    runStartedAtRef.current = startedAtMs;
     runTargetDetachedRef.current = false;
     activeHold.current = onHoldActiveChangeRef.current;
     onHoldActiveChangeRef.current?.(true);
     clearNotice();
-    Keyboard.dismiss();
-    playHaptic('commit');
+    if (!useNative) {
+      Keyboard.dismiss();
+      if (inlineRound) nativeModule?.markVoiceKeyboard?.(inlineRound, 'afterKeyboardDismiss');
+      playHaptic('commit');
+    }
     onHoldStartRef.current?.({ tapMode: true });
+    const draftSnapshot = draftSnapshotRef?.current;
 
-    const cleanupFallbackTap = () => {
-      if (externalRunSeqRef.current === seq) {
-        externalRunSeqRef.current += 1;
+    let presentedNativeId: string | undefined;
+
+    const cleanupTap = () => {
+      if (externalRunSeqRef.current !== seq) return;
+      externalRunSeqRef.current += 1;
+      activeRunKindRef.current = null;
+      activeDriverRef.current = null;
+      clearTapOverlaySubscription();
+      if (presentedNativeId && !released.current) {
+        nativeModule?.dismissExternalOverlay?.(presentedNativeId);
       }
-      if (activeRunKindRef.current === 'fallbackTap') {
-        activeRunKindRef.current = null;
-      }
-      if (activeDriverRef.current === driver) {
-        activeDriverRef.current = null;
-      }
-      if (activeFallbackOverlayIdRef.current === overlaySessionId) {
+      activeNativeSessionIdRef.current = undefined;
+      if (activeFallbackOverlayIdRef.current) {
+        dismissMobileVoiceOverlay(activeFallbackOverlayIdRef.current);
         activeFallbackOverlayIdRef.current = null;
       }
-      dismissMobileVoiceOverlay(overlaySessionId);
+      if (inlineRound && minimizedRef.current) {
+        pendingInlineDismiss.current = inlineRound;
+        nativeModule?.markVoiceKeyboard?.(inlineRound, 'inlineDismissRequest');
+      }
+      leaveMinimized();
     };
 
-    const presented = presentMobileVoiceOverlay({
-      sessionId: overlaySessionId,
-      tapMode: true,
-      limitSeconds: driver.limitSeconds ?? HYBRID_HOLD_LIMIT_SECONDS,
-      strings: stringsRef.current,
-      onAction: (kind) => {
-        if (externalRunSeqRef.current !== seq) return;
-        finishHybridDriverRun(seq, kind, cleanupFallbackTap);
+    const sendNativeUpdate = (sessionId: string, input: Parameters<HoldToTalkOverlaySink['update']>[0]) => {
+      const text = composeVoiceOverlayText(input, draftSnapshot);
+      nativeModule?.updateExternalOverlay?.(
+        text.settled,
+        text.pending,
+        Number.isFinite(input.level) ? Math.max(0, Math.min(1, input.level)) : 0,
+        input.phase,
+        sessionId,
+      );
+    };
+
+    const updateFallback = (input: Parameters<HoldToTalkOverlaySink['update']>[0]) => {
+      const overlayId = activeFallbackOverlayIdRef.current;
+      if (overlayId) updateMobileVoiceOverlay(overlayId, { ...input, ...composeVoiceOverlayText(input, draftSnapshot) });
+    };
+
+    const enter = () => enterMinimized({
+      startedAtMs,
+      expandable: !inline,
+      expand: () => {
+        if (inline || externalRunSeqRef.current !== seq || finishingSeqRef.current === seq
+          || !minimizedRef.current || activeNativeSessionIdRef.current) return;
+        if (present(true) && activeFallbackOverlayIdRef.current) {
+          leaveMinimized();
+          updateFallback(latestOverlayRef.current);
+        }
       },
+      stop: () => finishHybridDriverRun(seq, 'edit', cleanupTap, { preserveWithoutFocus: true }),
+      interrupt: () => finishHybridDriverRun(seq, 'interrupted', cleanupTap),
+      edit: () => finishHybridDriverRun(seq, 'edit', cleanupTap, { inlineRound }),
+      cancel: () => finishHybridDriverRun(seq, 'cancel', cleanupTap),
+      send: () => finishHybridDriverRun(seq, 'send', cleanupTap),
     });
-    if (!presented) {
-      activeRunKindRef.current = null;
-      activeFallbackOverlayIdRef.current = null;
+
+    const handleAction = (kind: HoldToTalkOverlayAction) => {
+      if (externalRunSeqRef.current !== seq || finishingSeqRef.current === seq) return;
+      if (kind === 'minimize') {
+        if (!tapMinimizeCapable) return;
+        clearTapOverlaySubscription();
+        activeNativeSessionIdRef.current = undefined;
+        activeFallbackOverlayIdRef.current = null;
+        presentedNativeId = undefined;
+        enter();
+        return;
+      }
+      clearTapOverlaySubscription();
+      finishHybridDriverRun(seq, kind, cleanupTap);
+    };
+
+    const present = (reopening: boolean) => {
+      const sessionId = `ios-${useNative ? 'tap' : 'fallback-tap'}-${++nextTapOverlaySessionId}`;
+      if (!useNative) {
+        const didPresent = presentMobileVoiceOverlay({
+          sessionId,
+          tapMode: true,
+          minimizeSupported: tapMinimizeCapable,
+          strings: stringsRef.current,
+          onAction: handleAction,
+        });
+        if (didPresent) {
+          activeFallbackOverlayIdRef.current = sessionId;
+          updateFallback(latestOverlayRef.current);
+        }
+        return didPresent;
+      }
+
+      activeNativeSessionIdRef.current = sessionId;
+      activeTapSubscriptionRef.current = nativeModule!.addListener!('onOverlayAction', (event) => {
+        if (event.sessionId !== sessionId || activeNativeSessionIdRef.current !== sessionId
+          || externalRunSeqRef.current !== seq) return;
+        const kind = parseHoldToTalkExternalAction(event);
+        if (kind) {
+          handleAction(kind);
+        } else {
+          driver.cancel();
+          cleanupTap();
+          endHold();
+        }
+      });
+      const nativeArgs = [
+        sessionId, UNLIMITED_NATIVE_OVERLAY_SECONDS, stringsRef.current, paletteRef.current,
+      ] as const;
+      const presentation = tapMinimizeCapable
+        ? nativeModule!.presentExternalTapOverlay!(...nativeArgs, Math.max(0, (Date.now() - startedAtMs) / 1000))
+        : nativeModule!.presentExternalTapOverlay!(...nativeArgs);
+      void presentation.catch(() => false).then((didPresent) => {
+        if (externalRunSeqRef.current !== seq || activeNativeSessionIdRef.current !== sessionId
+          || (finishingSeqRef.current === seq && (reopening || released.current))) {
+          if (didPresent) nativeModule?.dismissExternalOverlay?.(sessionId);
+          return;
+        }
+        if (didPresent) {
+          presentedNativeId = sessionId;
+          if (reopening) leaveMinimized();
+          if (latestOverlayRef.current !== initialUpdate || draftSnapshot?.initialDraft.trim()) sendNativeUpdate(sessionId, latestOverlayRef.current);
+          return;
+        }
+        clearTapOverlaySubscription();
+        activeNativeSessionIdRef.current = undefined;
+        if (!reopening) {
+          driver.cancel();
+          cleanupTap();
+          endHold();
+        }
+      });
+      return true;
+    };
+
+    const initialUpdate = latestOverlayRef.current;
+    if (inline) {
+      enter();
+    } else if (!present(false)) {
+      cleanupTap();
       endHold();
       return false;
     }
 
-    const overlaySink: HoldToTalkOverlaySink = {
+    startHybridDriverRun(seq, driver, {
       update: (input) => {
-        if (externalRunSeqRef.current !== seq) return;
-        updateMobileVoiceOverlay(overlaySessionId, input);
+        if (minimizedRef.current && finishingSeqRef.current === seq) return;
+        updateMinimized(input);
+        if (presentedNativeId) {
+          sendNativeUpdate(presentedNativeId, input);
+        } else {
+          updateFallback(input);
+        }
       },
-      dismiss: () => {
-        if (externalRunSeqRef.current !== seq) return;
-        cleanupFallbackTap();
-      },
-    };
-    startHybridDriverRun(seq, driver, overlaySink, cleanupFallbackTap);
+      dismiss: cleanupTap,
+    }, cleanupTap);
     return true;
-  }, [clearNotice, clearTapOverlaySubscription, endHold, finishHybridDriverRun, released, startHybridDriverRun, tapEnabled]);
+  }, [clearNotice, clearTapOverlaySubscription, draftSnapshotRef, endHold, enterMinimized, finishHybridDriverRun,
+    latestOverlayRef, leaveMinimized, minimizedRef, released, resetMinimized, startHybridDriverRun,
+    tapEnabled, updateMinimized]);
 
   const cancelActiveRun = useCallback((reason: 'unmount' | 'unavailable') => {
     if (activeRunKindRef.current !== null) {
       logMobileVoice('warn', 'hold-to-talk run cancelled', {
         reason,
         runKind: activeRunKindRef.current,
+        holdId: holdIdRef.current,
         elapsedMs: elapsedSince(runStartedAtRef.current),
         targetDetached: runTargetDetachedRef.current,
       });
     }
-    const hadNativeOverlay = activeRunKindRef.current === 'hold' || activeRunKindRef.current === 'nativeTap';
+    const wasNativeTap = activeRunKindRef.current === 'nativeTap';
+    const hadNativeOverlay = activeRunKindRef.current === 'hold' || wasNativeTap;
     externalRunSeqRef.current += 1;
     activeRunKindRef.current = null;
     clearTapOverlaySubscription();
     const activeDriver = activeDriverRef.current;
     activeDriverRef.current = null;
     activeDriver?.cancel();
-    if (hadNativeOverlay && externalOverlayCapable && !released.current) {
+    if (hadNativeOverlay && (activeNativeSessionIdRef.current || !wasNativeTap) && !released.current) {
       nativeModule?.dismissExternalOverlay?.(activeNativeSessionIdRef.current);
       activeNativeSessionIdRef.current = undefined;
     }
@@ -642,15 +725,16 @@ export function useComposerHoldToTalk({
       dismissMobileVoiceOverlay(activeFallbackOverlayIdRef.current);
       activeFallbackOverlayIdRef.current = null;
     }
+    resetMinimized();
     endHold();
-  }, [clearTapOverlaySubscription, endHold, released]);
+  }, [clearTapOverlaySubscription, endHold, released, resetMinimized]);
 
   const usable = NativeTarget != null && available && !callActive;
   useEffect(() => {
-    if (!usable && !tapOverlayAvailable) {
+    if ((!usable && !tapOverlayAvailable) || (!tapOverlayAvailable && minimizedRef.current)) {
       cancelActiveRun('unavailable');
     }
-  }, [cancelActiveRun, tapOverlayAvailable, usable]);
+  }, [cancelActiveRun, minimizedRef, tapOverlayAvailable, usable]);
 
   useEffect(() => () => cancelActiveRun('unmount'), [cancelActiveRun]);
 
@@ -665,7 +749,7 @@ export function useComposerHoldToTalk({
       <NativeTarget
         enabled={enabled && pendingSend === null}
         {...(useExternalHybrid ? { externalEngine: true } : {})}
-        limitSeconds={useExternalHybrid ? (hybridDriver?.limitSeconds ?? HYBRID_HOLD_LIMIT_SECONDS) : undefined}
+        limitSeconds={useExternalHybrid ? UNLIMITED_NATIVE_OVERLAY_SECONDS : undefined}
         locale={locale}
         onExternalAction={useExternalHybrid ? handleExternalAction : undefined}
         onHoldStart={handleHoldStart}
@@ -686,6 +770,10 @@ export function useComposerHoldToTalk({
     openTapOverlay,
     element,
     pendingSend,
+    finishingEdit,
+    minimized,
+    keepCardOpen,
+    closeCard,
     notice,
     noticeText: notice
       ? (notice === 'rateLimited' ? t('composer.voice.rateLimited') : t(`composer.holdToTalk.notice.${notice}`))

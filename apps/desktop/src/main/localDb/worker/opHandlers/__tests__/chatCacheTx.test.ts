@@ -1,9 +1,13 @@
 import Database from 'better-sqlite3';
+import fs from 'node:fs';
 import { readFileSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { tx } from '../tx.js';
 import type { ChatCacheTransaction } from '../chatCacheTx.js';
-import type { DbClient } from '../../../client/DbClient.js';
+import { createDbClient, type DbClient } from '../../../client/DbClient.js';
+import { createMigratedSmokeDb } from '../../../__tests__/dbWorkerTestUtils.js';
 import {
   createSqliteChatHistoryStore,
   pruneSqliteChatHistoryCache,
@@ -369,4 +373,54 @@ it('keeps writeDelta O(delta) latency under budget on a 5,000-message room', asy
   const elapsedMs = performance.now() - started;
   expect(elapsedMs).toBeLessThan(100);
   expect(db.prepare('SELECT count(*) AS n FROM chat_cache_messages WHERE room_id = ?').get('big-room')).toEqual({ n: 5001 });
+});
+
+it('executes chatCache.execute write, writeDelta, read, and prune in inline DB worker mode', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-chat-cache-inline-'));
+  const drizzleDir = path.join(dir, 'drizzle');
+  fs.mkdirSync(drizzleDir);
+  fs.writeFileSync(path.join(drizzleDir, '0000_init.sql'), 'CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);');
+  const dbPath = path.join(dir, 'inline.db');
+  createMigratedSmokeDb(dbPath);
+  const seed = new Database(dbPath);
+  try {
+    seed.exec(readFileSync(new URL('../../../../../../drizzle/0133_chat_history_cache.sql', import.meta.url), 'utf8'));
+  } finally {
+    seed.close();
+  }
+
+  const inlineClient = await createDbClient({
+    dbPath,
+    drizzleDir,
+    useInlineWorker: true,
+    betterSqliteModulePath: require.resolve('better-sqlite3'),
+  });
+  try {
+    const inlineStore = createSqliteChatHistoryStore(inlineClient, 'https://chat.example', 'human', 'human', () => true, () => 1_000);
+    await inlineStore.read('room-inline');
+    await inlineStore.write('room-inline', state('10', false));
+    await inlineStore.write('room-inline', state('11', true), {
+      fullReplace: false,
+      upsertedIds: ['m'],
+      removedIds: [],
+    });
+    expect(await inlineStore.read('room-inline')).toEqual(state('11', true));
+
+    const pruned = await pruneSqliteChatHistoryCache(inlineClient, {
+      endpoint: 'https://chat.example',
+      humanActorId: 'human',
+      activeReaderIds: ['human'],
+      protectedRooms: [],
+      current: () => true,
+      now: () => 2_000,
+      maxRooms: 0,
+      maxMessages: 0,
+    });
+    expect(pruned.completed).toBe(true);
+    expect(pruned.evictedRooms).toBe(1);
+    expect(await inlineStore.read('room-inline')).toBeUndefined();
+  } finally {
+    await inlineClient.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

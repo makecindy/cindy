@@ -297,7 +297,7 @@ test('25b: serve refuses to publish the projection owner and writes no state', a
   assert.equal(fs.existsSync(boundary.__testing.quarantinePath()), false);
 });
 
-async function fakeLoginAuth({ region = 'global', discoveryStatus = 404, social = ['google'] } = {}) {
+async function fakeLoginAuth({ region = 'global', discoveryStatus = 404, social = ['google'], phone = false } = {}) {
   const { createServer } = await import('node:http');
   const hits = [];
   let member = 'member-a';
@@ -306,7 +306,8 @@ async function fakeLoginAuth({ region = 'global', discoveryStatus = 404, social 
     hits.push(request.url);
     const json = (value) => response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(value));
     const membership = { id: member, kind, role: 'owner', displayName: 'Fixture', email: null, orgId: null, orgName: null };
-    if (request.url === '/api/auth/providers') return json({ region, attribution: 'email', email: true, phone: false, social });
+    if (request.url === '/api/auth/providers') return json({ region, attribution: 'email', email: true, phone, social });
+    if (request.url === '/api/auth/phone/request-code') return json({ status: 'sent' });
     if (request.url === '/api/auth/sso/discovery') {
       if (discoveryStatus === 404) {
         return response.writeHead(404, { 'content-type': 'application/json' })
@@ -317,7 +318,7 @@ async function fakeLoginAuth({ region = 'global', discoveryStatus = 404, social 
         connections: [{ protocol: 'oidc', connectionId: `sso-${region}`, connectionName: 'SSO' }] });
     }
     if (request.url === '/api/auth/desktop/callback/poll') return json({ status: 'ok', code: 'fixture-code' });
-    if (request.url === '/api/auth/token') return json({ status: 'ok', accessToken: 'fixture-access', refreshToken: `fixture-refresh-${member}`, membership });
+    if (request.url === '/api/auth/token' || request.url === '/api/auth/phone/verify-code') return json({ status: 'ok', accessToken: 'fixture-access', refreshToken: `fixture-refresh-${member}`, membership });
     if (request.url === '/api/auth/logout') return json({ status: 'ok' });
     return response.writeHead(404).end('{}');
   });
@@ -354,6 +355,77 @@ async function loginEnvironment(t, root, profile, port) {
     ...deps } });
   return { login, records, diagnostics };
 }
+
+function phoneTerminal(answers, lines) {
+  const stdin = new PassThrough();
+  const stdoutStream = new PassThrough();
+  stdin.isTTY = stdoutStream.isTTY = true;
+  stdoutStream.on('data', chunk => {
+    lines.push(chunk.toString());
+    if (/Select a method|Phone number|Verification URL|SMS code/.test(chunk.toString())) {
+      const answer = answers.shift();
+      queueMicrotask(() => stdin.write(answer === undefined ? '\x03' : answer + '\r'));
+    }
+  });
+  return { stdin, stdoutStream };
+}
+
+test('phone CLI login saves a reusable session without browser authorization or echo', async t => {
+  const { root, profile, observer } = await skillBoundaryProfile(t);
+  const auth = await fakeLoginAuth({ social: [], phone: true });
+  t.after(auth.close);
+  const { login, records, diagnostics } = await loginEnvironment(t, root, profile, auth.port);
+  const { AUTH_SESSION_KEY } = await import('../../desktop/src/main/authCredentialKeys.ts');
+  const { parseAuthSessionRecord } = await import('@cindy/auth-client');
+  const lines = [];
+  const result = await login({}, line => lines.push(line), ['--method=phone'],
+    phoneTerminal(['13800138000', '012345'], lines));
+  assert.equal(result.method, 'phone');
+  assert.deepEqual(auth.hits, ['/api/auth/providers', '/api/auth/phone/request-code', '/api/auth/phone/verify-code']);
+  assert.equal(observer.readSkillProjectionBoundaryStatus('member-a'), 'stable');
+  assert.equal(parseAuthSessionRecord(records.get(AUTH_SESSION_KEY)).refreshToken, 'fixture-refresh-member-a');
+  const { projectAdoptedSession } = await import('./credentials/session.mjs');
+  assert.deepEqual(projectAdoptedSession({ read: key => records.get(key) }), { authenticated: true, realm: result.realm });
+  const saved = new Map(records);
+  auth.setMember('member-b');
+  await assert.rejects(login({ readStatus: async () => ({ running: true, runtime: { owner: 'member-a' } }) },
+    undefined, [], phoneTerminal(['13800138000', '012345'], lines)), /running another account/);
+  assert.equal(auth.hits.at(-1), '/api/auth/logout');
+  assert.deepEqual(records, saved);
+  assert.doesNotMatch([...lines, ...diagnostics].join(''), /13800138000|012345|fixture-access|fixture-refresh/);
+});
+
+test('phone CLI gates SMS on a valid challenge and handles cancellation and service errors', async t => {
+  const { root, profile } = await skillBoundaryProfile(t);
+  const auth = await fakeLoginAuth();
+  t.after(auth.close);
+  const { login, records } = await loginEnvironment(t, root, profile, auth.port);
+  const lines = [];
+  const calls = [];
+  const client = {
+    getProviders: async () => ({ social: ['apple', 'google'], phone: true, captcha: { requiredFor: ['phone_request_code'] } }),
+    requestCode: async (...args) => calls.push(args),
+    verifyCode: async () => { throw Object.assign(new Error('private 012345'), { code: 'INVALID_CODE' }); },
+  };
+  const run = answers => login({ createAuthClient: () => client }, line => lines.push(line), [], phoneTerminal(answers, lines));
+  const url = 'https://127.0.0.1:' + auth.port + '/captcha/turnstile';
+  await assert.rejects(run(['3', '13800138000']), /cancelled/i);
+  await assert.rejects(run(['3', '13800138000', 'https://wrong.invalid/captcha/turnstile#cindy-captcha=ok.secret']), /challenge/i);
+  assert.equal(calls.length, 0);
+  await assert.rejects(run(['3', '13800138000', url + '#cindy-captcha=ok.secret%2Bvalue', '012345']), /INVALID_CODE/);
+  assert.deepEqual(calls, [['phone', '13800138000', { captchaToken: 'secret+value' }]]);
+  client.getProviders = async () => ({ social: ['apple', 'google'], phone: true });
+  client.requestCode = async (_kind, _phone, options) => {
+    if (!options.captchaToken) throw Object.assign(new Error(), { code: 'CAPTCHA_REQUIRED' });
+    calls.push(options);
+  };
+  await assert.rejects(run(['3', '13800138000', url + '#cindy-captcha=ok.secret', '012345']), /INVALID_CODE/);
+  assert.deepEqual(calls[1], { captchaToken: 'secret' });
+  assert.ok(lines.join('').includes(url));
+  assert.doesNotMatch(lines.join(''), /secret|012345|13800138000/);
+  assert.equal(records.size, 0);
+  await assert.rejects(login({}, undefined, ['--method=phone']), /unsupported login method/);
+});
 
 test('personal CLI login chooses in a TTY and gives a method code outside one', async (t) => {
   const { root, profile } = await skillBoundaryProfile(t);
@@ -704,5 +776,188 @@ test('25b: a login whose commit failed releases every lock, and the next login g
     assert.equal(linkExists(links.shared), false);
   } finally {
     await auth.close();
+  }
+});
+test('25b: draining shared Skill preparation seals new work, waits for the in-flight projection to release its locks, and reopens for the next owner', async (t) => {
+  const { root, appData, profile, commitOwner, boundary } = await skillBoundaryProfile(t);
+  const { createHostSharedGlobalSkills } = await import('./agent/shared-global-skills.ts');
+  const { configureHostOwner } = await import('./agent/claude-auth.mjs');
+  const bundle = path.join(srcDir, '../../desktop/resources/system-skills');
+  const manifest = path.join(appData, 'Cindy', 'shared-system-skills', '.cindy-system-skills.json');
+  const projectionLock = path.join(profile, 'ghost-skill-projection-boundary.json.lock');
+  configureHostOwner({ userDataDir: profile, ownerId: 'owner-a' });
+  await commitOwner('owner-a');
+  const skills = createHostSharedGlobalSkills({ isProfileHeld: () => false, bundledSystemSkillsRoot: () => bundle });
+
+  await skills.drain();
+  const sealed = snapshotTree(root);
+  await skills.ensureSharedGlobalSkills();
+  assert.deepEqual(snapshotTree(root), sealed, 'sealed: no shared Skill writes are admitted');
+
+  skills.open();
+  const roots = Promise.withResolvers();
+  const holding = boundary.withSharedSkillRootsLock(() => roots.promise);
+  const inFlight = skills.ensureSharedGlobalSkills();
+  let drained = false;
+  const draining = skills.drain().then(() => { drained = true; });
+  await skills.ensureSharedGlobalSkills();
+  assert.equal(drained, false, 'drain returned while the admitted projection was still waiting on the shared roots lock');
+  roots.resolve();
+  await holding;
+  await draining;
+  assert.ok(fs.existsSync(manifest), 'drain resolved before the in-flight projection published');
+  assert.equal(fs.existsSync(projectionLock), false, 'drain resolved while the profile projection lock was still held');
+  await inFlight;
+});
+
+async function preparedProjection(t, { cnLayout = false } = {}) {
+  const fixture = await skillBoundaryProfile(t);
+  const { root, appData, commitOwner } = fixture;
+  let profile = fixture.profile;
+  if (cnLayout) {
+    profile = path.join(appData, 'Cindy');
+    fs.mkdirSync(profile, { recursive: true });
+    const { configureUserDataDir } = await import('../../desktop/src/main/userDataPath.ts');
+    configureUserDataDir(profile);
+  }
+  const { createHostSharedGlobalSkills } = await import('./agent/shared-global-skills.ts');
+  const { configureHostOwner } = await import('./agent/claude-auth.mjs');
+  const { sharedProfileFingerprint } = await import('./agent/retirement-coordinator.ts');
+  const { builtInSkillDescriptors } = await import('../../desktop/src/main/maker-host/built-in-skills.ts');
+  configureHostOwner({ userDataDir: profile, ownerId: 'owner-a' });
+  await commitOwner('owner-a');
+  const bundle = path.join(srcDir, '../../desktop/resources/system-skills');
+  const skills = createHostSharedGlobalSkills({ isProfileHeld: () => false, bundledSystemSkillsRoot: () => bundle });
+  assert.equal(typeof await sharedProfileFingerprint(profile), 'string', 'a profile without a projection fingerprints');
+  await skills.ensureSharedGlobalSkills();
+  const descriptors = builtInSkillDescriptors(profile, appData);
+  assert.ok(descriptors.length > 0);
+  for (const descriptor of descriptors) {
+    assert.ok(fs.lstatSync(descriptor.nativeClaudePath).isSymbolicLink());
+    assert.equal(fs.readlinkSync(descriptor.nativeClaudePath), descriptor.absolutePath);
+  }
+  const skillsDir = path.join(profile, 'managed-agent-skills', 'cindy', 'skills');
+  return { ...fixture, profile, bundle, descriptors, skillsDir, sharedProfileFingerprint };
+}
+
+const handoverUnverified = { code: 'HANDOVER_UNVERIFIED' };
+const directoryLinkType = process.platform === 'win32' ? 'junction' : 'dir';
+
+test('25b: a prepared built-in Skill projection fingerprints stably, and each committed link is accepted on its own', async (t) => {
+  const { root, profile, descriptors, skillsDir, sharedProfileFingerprint } = await preparedProjection(t);
+  const prepared = await sharedProfileFingerprint(profile);
+  assert.equal(await sharedProfileFingerprint(profile), prepared);
+  const held = fs.mkdtempSync(path.join(root, 'held-'));
+  const pairs = descriptors.map(({ nativeClaudePath }) => {
+    assert.equal(path.dirname(nativeClaudePath), skillsDir);
+    return [nativeClaudePath, path.join(held, path.basename(nativeClaudePath))];
+  });
+  for (const [from, to] of pairs) fs.renameSync(from, to);
+  const bare = await sharedProfileFingerprint(profile);
+  assert.notEqual(bare, prepared);
+  for (const [from, to] of pairs) {
+    fs.renameSync(to, from);
+    const single = await sharedProfileFingerprint(profile);
+    assert.notEqual(single, bare, `${path.basename(from)} must enter the fingerprint`);
+    fs.renameSync(from, to);
+  }
+  for (const [from, to] of pairs) fs.renameSync(to, from);
+  assert.equal(await sharedProfileFingerprint(profile), prepared);
+});
+
+test('25b: the Cindy profile layout that holds the shared bundle accepts its committed active pointer', async (t) => {
+  const { profile, appData, sharedProfileFingerprint } = await preparedProjection(t, { cnLayout: true });
+  const active = path.join(appData, 'Cindy', 'shared-system-skills', '.active');
+  assert.ok(fs.lstatSync(active).isSymbolicLink());
+  const prepared = await sharedProfileFingerprint(profile);
+  assert.equal(await sharedProfileFingerprint(profile), prepared);
+  const stray = path.join(appData, 'Cindy', 'shared-system-skills', '.active.next-stray');
+  fs.symlinkSync(fs.readlinkSync(active), stray, directoryLinkType);
+  await assert.rejects(sharedProfileFingerprint(profile), handoverUnverified);
+});
+
+test('25b: a normal shared bundle version update keeps the projection fingerprint and its links verifiable', async (t) => {
+  const { profile, appData, home, bundle, sharedProfileFingerprint } = await preparedProjection(t);
+  const { prepareBuiltInSkills, readBuiltInSkillsBundleVersion } = await import('../../desktop/src/main/maker-host/built-in-skills.ts');
+  const manifestPath = path.join(appData, 'Cindy', 'shared-system-skills', '.cindy-system-skills.json');
+  const before = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  const prepared = await sharedProfileFingerprint(profile);
+  const update = await prepareBuiltInSkills({
+    bundledRoot: bundle, userDataDir: profile, appDataDir: appData, homeDir: home,
+    bundleVersion: await readBuiltInSkillsBundleVersion(bundle) + 1,
+    replaceDirectoryEntryAtomically: process.platform === 'win32' ? async (replacement, destination) => {
+      assert.equal(destination, path.join(path.dirname(manifestPath), '.active'));
+      const previousTarget = await fs.promises.readlink(destination);
+      await fs.promises.unlink(destination);
+      try {
+        await fs.promises.rename(replacement, destination);
+      } catch (error) {
+        await fs.promises.symlink(previousTarget, destination, 'junction');
+        throw error;
+      }
+    } : undefined,
+  });
+  assert.equal(update.projectionSafe, true);
+  assert.equal(update.changed, true, update.warnings.join('\n'));
+  const after = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  assert.equal(after.bundleVersion, before.bundleVersion + 1);
+  assert.notEqual(after.activeBundle, before.activeBundle);
+  assert.equal(path.basename(fs.realpathSync(path.join(path.dirname(manifestPath), '.active'))), after.activeBundle);
+  assert.equal(await sharedProfileFingerprint(profile), prepared);
+});
+
+test('25b: unknown, retargeted, redirected, broken or replaced Skill links still refuse the handover', async (t) => {
+  const { root, appData, profile, descriptors, skillsDir, sharedProfileFingerprint } = await preparedProjection(t);
+  const { readManagedSkillLinks } = await import('./agent/managedSkillLinksCore.ts');
+  const [first] = descriptors;
+  const committedTarget = fs.readlinkSync(first.nativeClaudePath);
+  const realTarget = fs.realpathSync(first.nativeClaudePath);
+  const prepared = await sharedProfileFingerprint(profile);
+  const refused = async (label, mutate, restore) => {
+    mutate();
+    try { await assert.rejects(sharedProfileFingerprint(profile), handoverUnverified, label); }
+    finally { restore(); }
+    assert.equal(await sharedProfileFingerprint(profile), prepared, `${label} restored`);
+  };
+  const unknown = path.join(skillsDir, 'not-a-built-in');
+  await refused('unknown link', () => fs.symlinkSync(committedTarget, unknown, directoryLinkType), () => fs.unlinkSync(unknown));
+  let replacement = 0;
+  const relink = (target) => {
+    fs.renameSync(first.nativeClaudePath, path.join(root, `previous-link-${++replacement}`));
+    fs.symlinkSync(target, first.nativeClaudePath, directoryLinkType);
+  };
+  const original = fs.lstatSync(first.nativeClaudePath, { bigint: true });
+  const restoreLink = () => relink(committedTarget);
+  const decoy = fs.mkdtempSync(path.join(root, 'decoy-'));
+  fs.writeFileSync(path.join(decoy, 'SKILL.md'), 'decoy');
+  await assert.rejects((async () => { relink(decoy); await sharedProfileFingerprint(profile); })(), handoverUnverified, 'retargeted link');
+  restoreLink();
+  await assert.rejects((async () => { relink(realTarget); await sharedProfileFingerprint(profile); })(), handoverUnverified, 'same destination, different target');
+  restoreLink();
+  const relinked = await sharedProfileFingerprint(profile);
+  assert.notEqual(relinked, prepared, 'a recreated link is a different profile entry');
+  assert.notEqual(fs.lstatSync(first.nativeClaudePath, { bigint: true }).ino, original.ino);
+
+  const parked = `${skillsDir}.parked`;
+  fs.renameSync(skillsDir, parked);
+  fs.symlinkSync(parked, skillsDir, directoryLinkType);
+  await assert.rejects(sharedProfileFingerprint(profile), handoverUnverified, 'redirected skills directory');
+  fs.unlinkSync(skillsDir);
+  fs.renameSync(parked, skillsDir);
+
+  const bundleDir = fs.realpathSync(path.join(appData, 'Cindy', 'shared-system-skills', '.active'));
+  fs.renameSync(bundleDir, `${bundleDir}.gone`);
+  await assert.rejects(sharedProfileFingerprint(profile), handoverUnverified, 'broken link');
+  fs.renameSync(`${bundleDir}.gone`, bundleDir);
+  assert.equal(await sharedProfileFingerprint(profile), relinked);
+
+  const links = await readManagedSkillLinks(profile, appData);
+  const stale = fs.lstatSync(first.nativeClaudePath, { bigint: true });
+  assert.equal(await links.verify(first.nativeClaudePath, stale), committedTarget);
+  restoreLink();
+  await assert.rejects(links.verify(first.nativeClaudePath, stale), handoverUnverified, 'link replaced during the scan');
+  for (const untrusted of ['', path.relative(process.cwd(), appData)]) {
+    const unconfigured = await readManagedSkillLinks(profile, untrusted);
+    assert.equal(await unconfigured.verify(first.nativeClaudePath, fs.lstatSync(first.nativeClaudePath, { bigint: true })), null);
   }
 });

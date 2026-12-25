@@ -46,6 +46,7 @@ export interface WorkerTeamExistingMember {
   projectLabel?: string;
   projectPath?: string;
   worktreeBranch?: string;
+  worktreePath?: string;
   status?: OrcaWorkerStatus;
   avatar?: BotAvatarProps['bot'];
 }
@@ -61,6 +62,10 @@ export interface WorkerTeamCanvas {
     name: string;
     agent?: CreateWorkerForm['agent'];
     engineName?: string;
+    providerId?: string | null;
+    modelId?: string;
+    agentDeviceId?: string | null;
+    modelGroup?: string | null;
     modelLabel?: string;
     computer?: { name: string; platform: string | null; isCurrent: boolean; nameIsFallback?: boolean };
   };

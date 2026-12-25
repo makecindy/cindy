@@ -38,7 +38,7 @@ import * as store from './worktreeStore';
 import { physicalWorktreeKey, withWorktreeResourceLock, withWorktreeResourceLocks } from './resourceLock';
 import {
   assertManagedResourcePath, assertWorktreeGitIdentity, isUnprovableLegacyDirectoryIdentity, WorktreeGitLockError,
-  detectWorktreeGitLock, formatDirectoryIdentity, gitMetadataUsable, isSameDirectoryIdentity,
+  detectWorktreeGitLock, formatDirectoryIdentity, gitMetadataStatus, isSameDirectoryIdentity,
 } from './resourceSafety';
 import { subscribeWorktreeRecycleEvents } from './recycleEvents';
 import { reapAbandonedWorktreeRuntimeLeases, retryPendingWorktreeRuntimeLeaseReleases } from './runtimeLeases';
@@ -116,11 +116,12 @@ function candidateForGitLockRelabel(record: WorktreeRecycleRecord): boolean {
     && typeof record.directoryIdentity === 'string';
 }
 
-async function isSparseOrSubmoduleWorktree(worktreePath: string): Promise<boolean> {
+async function isSparseOrSubmoduleWorktree(meta: WorktreeMeta): Promise<boolean> {
+  const worktreePath = meta.path;
   try {
     const stat = await fs.lstat(worktreePath);
     if (!stat.isDirectory() || stat.isSymbolicLink()) return false;
-    await fs.lstat(path.join(worktreePath, '.git'));
+    if (await gitMetadataStatus(worktreePath, { baseRepo: meta.baseRepo, linkOnly: true }) !== 'present') return false;
   } catch {
     return false;
   }
@@ -244,17 +245,27 @@ export class WorktreeRecycleMaintenance {
 
   private async ensureWatcher(): Promise<void> {
     if (this.stopWatching || this.watchFailures >= MAX_ATTEMPTS || this.watchRetryAt > Date.now()) return;
+    let close: (() => void) | null = null;
+    let closed = false;
+    let watcherFailed = false;
+    const closeWatcher = () => {
+      if (closed || !close) return;
+      closed = true;
+      close();
+    };
     const failed = (error: unknown) => {
-      this.stopWatching?.();
+      if (watcherFailed) return;
+      watcherFailed = true;
+      closeWatcher();
       this.stopWatching = null;
       log.warn('worktree journal watch postponed', { code: (error as NodeJS.ErrnoException).code ?? 'unavailable' });
       this.watchRetryAt = Date.now() + retryDelay(++this.watchFailures);
       if (this.watchFailures < MAX_ATTEMPTS) this.schedule(this.watchRetryAt);
     };
     try {
-      const close = await watchRecycleJournal(() => this.changed(), failed);
-      if (this.stopped) close();
-      else { this.stopWatching = close; this.watchFailures = 0; this.watchRetryAt = 0; }
+      close = await watchRecycleJournal(() => this.changed(), failed);
+      if (this.stopped || watcherFailed) closeWatcher();
+      else { this.stopWatching = closeWatcher; this.watchFailures = 0; this.watchRetryAt = 0; }
     } catch (error) { failed(error); }
   }
 
@@ -358,7 +369,7 @@ export class WorktreeRecycleMaintenance {
           const record = await readRecycleRecord(candidate.meta.path);
           if (!record || record.id !== candidate.id || record.generation !== candidate.generation
             || !candidateForSparseOrSubmoduleRetry(record)) return;
-          if (!(await isSparseOrSubmoduleWorktree(record.meta.path))) return;
+          if (!(await isSparseOrSubmoduleWorktree(record.meta))) return;
           record.retryPolicy = { state: 'retrying', failures: 0, failedWorkMs: 0 };
           record.reason = undefined;
           record.attempts = 0;
@@ -450,7 +461,8 @@ export class WorktreeRecycleMaintenance {
             record.attempts = 0;
             record.nextAttemptAt = 0;
             record.emptiedTreeRetry = true;
-          } else if (hasGenericRecycleFailure(record) && !(await gitMetadataUsable(record.meta.path))) {
+          } else if (hasGenericRecycleFailure(record) &&
+            await gitMetadataStatus(record.meta.path, { baseRepo: record.meta.baseRepo }) === 'missing') {
             record.reason = 'git-metadata-missing';
           } else return;
           await writeRecycleRecord(record);
@@ -534,6 +546,7 @@ export class WorktreeRecycleMaintenance {
       if (await this.reconcileMissingGitPauses(records)) records = await listRecycleRecords();
     }
     if (this.initialPass) await this.releaseObsoleteSnapshots();
+    if (await this.reconcileReleasedReservations(records)) records = await listRecycleRecords();
     const wakeIds = new Set(this.wakeIds);
     this.wakeIds.clear();
     if (this.initialPass) {
@@ -593,13 +606,14 @@ export class WorktreeRecycleMaintenance {
             this.attempts.set(this.key(latest), { count: 0, checks: 0, notBefore: Infinity });
             continue;
           }
+          if (currentRow?.status === 'deleted' && latest.phase === 'pending' && !store.get(latest.meta.sessionId)
+            && ownerRows.every(row => row.status === 'deleted') && await this.finishReleasedRecord(latest, db)) {
+            attempted = true;
+            continue;
+          }
           if (currentRow?.status === 'deleted' && latest.phase === 'pending' && latest.meta.pendingCommit
             && !store.get(latest.meta.sessionId)) {
-            if (ownerRows.every(row => row.status === 'deleted') && await this.finishReleasedReservation(latest, db)) {
-              attempted = true;
-            } else {
-              this.chargeAttempt(record);
-            }
+            this.chargeAttempt(record);
             continue;
           }
           this.chargeAttempt(record);
@@ -632,15 +646,78 @@ export class WorktreeRecycleMaintenance {
     }
   }
 
-  private async finishReleasedReservation(candidate: WorktreeRecycleRecord, db: ReturnType<typeof getDbClient>): Promise<boolean> {
+  private async reconcileReleasedReservations(records: readonly WorktreeRecycleRecord[]): Promise<boolean> {
+    const candidates = records.filter((record) => record.phase === 'pending'
+      && !record.snapshot && !record.archive && !record.discardRecovery && !record.discardUnmerged
+      && record.retryPolicy?.state !== 'kept' && record.reason !== 'user-kept' && record.reason !== 'keep-sentinel'
+      && (recyclePolicy(record).state === 'paused' || this.isRetrySuspended(record)));
+    if (!candidates.length) return false;
+    const db = getDbClient();
+    if (!db.readLocalWorktreeReferences) return false;
+    let changed = false;
+    try {
+      const rows = await db.readLocalWorktreeReferences();
+      const rowsByOwner = new Map<string, LocalWorktreeReference[]>();
+      let scanned = 0;
+      for (const row of rows) {
+        let owned = rowsByOwner.get(row.id);
+        if (!owned) { owned = []; rowsByOwner.set(row.id, owned); }
+        owned.push(row);
+        if (++scanned % 128 === 0) await setImmediate();
+      }
+      for (const candidate of candidates) {
+        if (this.stopped || !this.options.isReady() || getDbClient() !== db) break;
+        const ownerRows = rowsByOwner.get(candidate.meta.sessionId) ?? [];
+        if (!ownerRows.length || ownerRows.some((row) => row.source === 'bot'
+          || (row.status !== 'archived' && row.status !== 'deleted'))) continue;
+        const currentRow = ownerRows.find((row) => row.currentDatabase);
+        if (currentRow?.status !== 'deleted' || !ownerRows.every((row) => row.status === 'deleted')) continue;
+        try {
+          if (await this.finishReleasedRecord(candidate, db, true)) changed = true;
+        } catch (error) {
+          log.warn('worktree released reservation reconciliation postponed', {
+            resourceId: candidate.id,
+            code: (error as NodeJS.ErrnoException).code ?? 'unavailable',
+          });
+        }
+      }
+    } catch (error) {
+      log.warn('worktree references postponed', { code: (error as NodeJS.ErrnoException).code ?? 'unavailable' });
+    }
+    if (changed && !this.stopped) await this.options.onAttemptComplete?.();
+    return changed;
+  }
+
+  private async finishReleasedRecord(
+    candidate: WorktreeRecycleRecord,
+    db: ReturnType<typeof getDbClient>,
+    allowPaused = false,
+  ): Promise<boolean> {
     const { meta } = candidate;
     const check = () => {
       if (this.stopped || !this.options.isReady() || getDbClient() !== db) throw new Error('Worktree maintenance stopped');
     };
     return withWorktreeResourceLock(meta.path, async () => {
       const record = await readRecycleRecord(meta.path);
-      if (!isPendingReservationRecycle(record, meta) || record.id !== candidate.id || !this.eligible(record, true)
-        || store.get(meta.sessionId) || await hasOtherGeneration(meta) || !(await isReservationReleased(meta, check))) return false;
+      if (!record || record.id !== candidate.id || record.generation !== candidate.generation
+        || record.phase !== 'pending' || record.snapshot || record.archive || record.discardRecovery || record.discardUnmerged
+        || record.retryPolicy?.state === 'kept' || record.reason === 'user-kept' || record.reason === 'keep-sentinel'
+        || record.meta.sessionId !== meta.sessionId || record.meta.path !== meta.path || record.meta.baseRepo !== meta.baseRepo
+        || record.meta.generation !== meta.generation || record.meta.pendingCommit !== meta.pendingCommit
+        || record.generation !== worktreeGeneration(meta)
+        || record.meta.ownerStamp?.dataOwnerId !== meta.ownerStamp?.dataOwnerId || record.meta.ephemeral
+        || store.get(meta.sessionId) || await hasOtherGeneration(meta)) return false;
+      if (meta.pendingCommit) {
+        if (!isPendingReservationRecycle(record, meta)
+          || (!allowPaused && !this.eligible(record, true)) || !(await isReservationReleased(meta, check))) return false;
+      } else {
+        try {
+          await fs.lstat(meta.path);
+          return false;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        }
+      }
       await writeRecycleRecord({ ...record, phase: 'removed', reason: undefined }, undefined, check);
       return true;
     }, undefined, check);
@@ -1381,7 +1458,7 @@ async function classifyRecycleFailure(meta: WorktreeMeta, record: WorktreeRecycl
   const reason = recycleFailureReason(error);
   if (record.phase === 'removing' || (reason !== 'ENOENT' && reason !== 'recycle-failed')) return reason;
   try {
-    return await gitMetadataUsable(meta.path) ? reason : 'git-metadata-missing';
+    return await gitMetadataStatus(meta.path, { baseRepo: meta.baseRepo }) === 'missing' ? 'git-metadata-missing' : reason;
   } catch {
     return reason;
   }

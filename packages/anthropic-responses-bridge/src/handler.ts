@@ -143,13 +143,15 @@ async function readBodyWithLimit(response: Response, limitBytes: number): Promis
 
 function parseSsePayloads(body: string): unknown[] {
   const payloads: unknown[] = [];
-  for (const block of body.split(/\r?\n\r?\n/)) {
-    const data: string[] = [];
-    for (const line of block.split(/\r?\n/)) {
-      if (line.startsWith('data:')) data.push(line.slice(5).trimStart());
-    }
-    if (data.length === 0) continue;
+  const data: string[] = [];
+  let start = 0;
+  for (const ending of body.matchAll(/\r\n|[\r\n]/g)) {
+    const line = body.slice(start, ending.index);
+    start = ending.index + ending[0].length;
+    if (line.startsWith('data:')) data.push(line.slice(5).trimStart());
+    if (line !== '' || data.length === 0) continue;
     const payload = data.join('\n').trim();
+    data.length = 0;
     if (!payload || payload === '[DONE]') continue;
     payloads.push(JSON.parse(payload) as unknown);
   }

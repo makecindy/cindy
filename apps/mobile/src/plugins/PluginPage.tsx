@@ -48,6 +48,8 @@ import { PluginModelPicker } from './PluginModelPicker';
 import { pluginPageHtml } from "./pluginPageHtml";
 import { softFocusRingColor } from "./pluginFocusRing";
 
+export const PLUGIN_PAGE_LOAD_TIMEOUT_MS = 30_000;
+
 function pageColors(colors: ThemeColors) {
   const focusRingSoft = softFocusRingColor(colors.inputCaret);
   return {
@@ -102,6 +104,8 @@ export function PluginPage({
   const [content, setContent] = useState<{
     document: PluginPageDocument;
     assets: Record<string, PluginPageAsset>;
+    dispose(): void;
+    current(): boolean;
   }>();
   const [error, setError] = useState(false);
   const [nativeIntent, setNativeIntent] = useState<NativeIntent>();
@@ -145,12 +149,27 @@ export function PluginPage({
     let started = false;
     let disposed = false,
       timer: ReturnType<typeof setTimeout> | undefined;
+    let loadTimer: ReturnType<typeof setTimeout> | undefined;
+    let loadAbandoned = false;
     let page: PluginPageDocument | undefined;
     let generation = 0;
     let polling: number | undefined;
     const current = () => !disposed && isMobileAuthOwnerCurrent(owner);
     const visible = () =>
       current() && focusedRef.current && AppState.currentState === "active";
+    const clearLoadDeadline = () => {
+      if (loadTimer) clearTimeout(loadTimer);
+      loadTimer = undefined;
+    };
+    const armLoadDeadline = () => {
+      clearLoadDeadline();
+      loadTimer = setTimeout(() => {
+        loadTimer = undefined;
+        if (!visible()) return;
+        loadAbandoned = true;
+        setError(true);
+      }, PLUGIN_PAGE_LOAD_TIMEOUT_MS);
+    };
     const close = (document: PluginPageDocument) => {
       if (isMobileAuthOwnerCurrent(owner))
         void invokePlugin(invoke, deviceId, pluginId, "close", {
@@ -197,6 +216,7 @@ export function PluginPage({
     setContent(undefined);
     setError(false);
     setConfirm(undefined);
+    setAnswering(false);
     setDirectoryRequest(undefined);
     setModelPicker(undefined);
     completedModelPickers.current.clear();
@@ -247,24 +267,32 @@ export function PluginPage({
       }
     };
     const load = async () => {
+      armLoadDeadline();
       try {
         const opened = await call<PluginPageDocument>(`open:${surface}`, { modelPickerRemoteSources: true });
-        if (!current()) {
+        if (!current() || loadAbandoned) {
           close(opened);
           return;
         }
         page = opened;
+        armLoadDeadline();
         const assets = await loadPluginPageAssets(
           page,
-          (path, offset) => call("asset", { path, offset }),
-          visible,
+          async (path, offset) => {
+            const chunk = await call<PluginPageAsset>("asset", { path, offset });
+            if (current() && !loadAbandoned) armLoadDeadline();
+            return chunk;
+          },
+          () => visible() && !loadAbandoned,
         );
-        if (!visible()) return;
+        if (!visible() || loadAbandoned) return;
+        clearLoadDeadline();
         documentRef.current = page;
-        setContent({ document: page, assets });
+        setContent({ document: page, assets, dispose, current });
         loadedCallback.current?.();
       } catch {
-        if (visible()) setError(true);
+        clearLoadDeadline();
+        if (visible() && !loadAbandoned) setError(true);
       }
     };
     const sync = () => {
@@ -298,15 +326,20 @@ export function PluginPage({
       });
       sync();
     });
-    sync();
-    return () => {
+    const dispose = () => {
+      if (request.current !== call) return;
       disposed = true;
+      loadAbandoned = true;
+      clearLoadDeadline();
+      documentRef.current = undefined;
       request.current = null;
       syncPage.current = null;
       if (timer) clearTimeout(timer);
       foreground.remove();
       if (page) close(page);
     };
+    sync();
+    return dispose;
   }, [deviceId, pluginId, surface, attempt, invoke, send, draftOwner]);
   useEffect(() => {
     send({
@@ -375,7 +408,8 @@ export function PluginPage({
     () =>
       content
         ? pluginPageHtml({
-            ...content,
+            document: content.document,
+            assets: content.assets,
             theme: appearance.current.mode,
             colors: pageColors(appearance.current.colors),
           })
@@ -408,7 +442,7 @@ export function PluginPage({
     }
   };
   const onMessage = async (event: WebViewMessageEvent) => {
-    if (!request.current || !isMobileAuthOwnerCurrent(draftOwner)) return;
+    if (!content?.current() || !request.current) return;
     let message: Record<string, unknown>;
     try {
       if (event.nativeEvent.data.length > 65_536) return;
@@ -562,7 +596,7 @@ export function PluginPage({
               text: t("plugins.open"),
               onPress: () => {
                 if (!current()) return;
-                void Linking.openURL(url.href).catch(() => setError(true));
+                void Linking.openURL(url.href).catch(() => { if (current()) setError(true); });
               },
             },
           ]);
@@ -627,7 +661,16 @@ export function PluginPage({
             onMessage={(event) => {
               void onMessage(event);
             }}
-            onError={() => setError(true)}
+            onError={() => { if (content?.current()) setError(true); }}
+            onRenderProcessGone={() => {
+              if (!content?.current()) return;
+              content.dispose();
+              registerBack?.(null);
+              setContent(undefined);
+              setNativeIntent(undefined);
+              setAnswering(false);
+              setError(true);
+            }}
             onContentProcessDidTerminate={() => setError(true)}
           />
         </View>

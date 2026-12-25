@@ -1,9 +1,11 @@
-import { useState, type ComponentProps } from 'react';
+import { useMemo, useState, type ComponentProps } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Tip } from '@/components/ui/tooltip';
 import { useCodexContextWindow } from '@/hooks/useCodexContextWindow';
 import { getModelsForVendor } from '@/lib/modelDefinitions';
 import { resolveDisplayContextWindow } from '@/lib/contextWindow';
+import { CODEX_MAX_COMPACTION_PCT, codexAutoCompactCeiling } from '../../../shared/modelContextLimit';
+import { resolveRouteContextWindowBounds } from '../../../shared/sessionContextWindow';
 import { ContextWindowBudgetChip } from './ContextWindowBudgetChip';
 import { ContextBreakdownSection } from './ContextBreakdownSection';
 import appI18n from 'i18next';
@@ -41,6 +43,7 @@ export function ContextCapacityRing({
   reportedOnly = false,
   verifiedContextWindow,
   deviceId,
+  agentDeviceId,
   remoteHostId,
   onCompact,
   providers,
@@ -57,6 +60,7 @@ export function ContextCapacityRing({
   reportedOnly?: boolean;
   verifiedContextWindow?: number | null;
   deviceId?: string;
+  agentDeviceId?: string;
   remoteHostId?: string | null;
   onCompact?: () => void;
   providers?: ComponentProps<typeof ContextWindowBudgetChip>['providers'];
@@ -71,15 +75,21 @@ export function ContextCapacityRing({
     sessionId,
     deviceId,
     reportedWindow: sdkContextWindow,
-    refreshKey: `${isRunning}:${contextInspection}`,
+    refreshKey: `${agentDeviceId ?? ''}:${isRunning}:${contextInspection}`,
   });
+  const executionModelWindow = useMemo(() => {
+    if (!agentDeviceId || !providers || reportedOnly || vendorKey === 'codex') return undefined;
+    return resolveRouteContextWindowBounds(
+      providers, vendorKey === 'cc' ? 'claude-code' : vendorKey, providerId, model, 'remote',
+    )?.defaultWindow;
+  }, [agentDeviceId, providers, reportedOnly, vendorKey, providerId, model]);
   const contextWindow = reportedOnly ? sdkContextWindow : resolveDisplayContextWindow({
     sdkContextWindow,
-    verifiedContextWindow,
+    verifiedContextWindow: agentDeviceId ? undefined : verifiedContextWindow,
     runtimeWindowAuthoritative: vendorKey === 'codex',
     nativeContextWindow: codexContext?.contextWindow,
     nativeContextPending: codexContext?.pendingApply,
-    modelContextWindow: getModelContextWindow(model, vendorKey, deviceId),
+    modelContextWindow: agentDeviceId ? executionModelWindow : getModelContextWindow(model, vendorKey, deviceId),
   });
   const hasUsage = contextWindow > 0 && Number.isFinite(contextTokens)
     && (contextTokens > 0 || (reportedOnly && contextTokens === 0));
@@ -226,6 +236,11 @@ export function ContextCapacityRing({
                   })
                 : t('settings.providers.models.advanced.codexContextUnknown')}
             </p>
+            {codexContext && codexContext.autoCompactTokenLimit === codexAutoCompactCeiling(codexContext.contextWindow) && (
+              <p className="mt-1 leading-relaxed">
+                {t('settings.providers.models.advanced.compaction.codexCeiling', { max: CODEX_MAX_COMPACTION_PCT })}
+              </p>
+            )}
           </details>
         </div>
       )}
@@ -252,6 +267,7 @@ export function ContextCapacityRing({
         agentKind={vendorKey}
         providers={providers}
         deviceId={deviceId}
+        agentDeviceId={agentDeviceId}
         disabled={disabled}
         details={details}
         onInspect={() => setContextInspection((n) => n + 1)}

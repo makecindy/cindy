@@ -105,7 +105,7 @@ async function fixture(t: TestContext) {
     hasRunningGhostCindyWork: denied, hasRunningGhostErrand: denied, installOrUpdateMarketGhostPackage: denied,
     isBuiltinGhostRemovedByUser: denied, refreshPluginUsageBindings: denied, republishGhostRoster: denied,
     packCustomMarketPlugin: denied, commitCustomMarketPlugin: denied, tempRoot: denied, selectDirectory: denied,
-    downloadVerifiedPlugin: denied, capturePluginUsageOperationReporter: denied,
+    downloadVerifiedPlugin: denied, capturePluginInstallationReporter: denied,
   };
   const ports: PluginMarketServicePorts = {
     endpoint, getAuthState: () => ({ ...owner, mode: 'cloud', isAuthenticated: true, user: null }),

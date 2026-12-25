@@ -1,4 +1,24 @@
 {
+  "recap": {
+    "title": "Resumen del año",
+    "poster": "Póster",
+    "share": "Compartir vídeo",
+    "templates": "Plantillas",
+    "done": "Listo",
+    "saved": "Guardado en Fotos",
+    "connect": "Conecta un ordenador para sincronizar el historial",
+    "partial": "Sincronización parcial",
+    "retry": "Reintentar",
+    "failed": "Revisa los permisos o prueba sin música.",
+    "hint": "Desliza arriba para ver plantillas y a los lados para cambiar de capítulo. Mantén pulsado para pausar.",
+    "single": "Equipo seleccionado",
+    "invite": "Tu resumen de {{year}}",
+    "daysTogether": "{{days}} días con Cindy",
+    "oneDay": "Un día con Cindy",
+    "save": "Guardar vídeo",
+    "empty": "Sin uso",
+    "watch": "Resumen de {{year}}"
+  },
   "widgetGuideAction": "Añadir widget",
   "widgetGuideIntro": "Los widgets son tarjetas en la pantalla de inicio. Puedes ver tu cuota restante y los tokens usados hoy sin abrir Cindy.",
   "widgetGuideExample": "Un widget de Cindy junto a los iconos de las apps en la pantalla de inicio.",
@@ -12,6 +32,7 @@
   "usageOther": "Otros",
   "usageTitle": "Resumen de uso",
   "usageAutomatic": "Automático",
+  "usageAutomaticAway": "No se puede conectar con {{name}} por ahora",
   "usageAllComputers": "Todas las computadoras",
   "usageAllWaitingNotice": "Esperando datos: {{names}}",
   "usageAllOutdatedNotice": "Actualiza Cindy en: {{names}}",
@@ -188,8 +209,36 @@
         "proxyUpdateRequired": "Actualiza Cindy en un equipo en línea de la misma LAN para usar Wake-on-LAN.",
         "rateLimited": "Demasiadas solicitudes de activación. Espera un momento e inténtalo de nuevo.",
         "noLanProxy": "No hay ningún equipo con Cindy en línea en la misma LAN capaz de activar este dispositivo.",
-        "failed": "No se pudo activar “{{name}}”."
-      }
+        "failed": "No se pudo activar “{{name}}”.",
+        "sent": "Paquete Wake-on-LAN enviado a “{{name}}”. Esperando a que vuelva a estar en línea…",
+        "timeout": "Se agotó el tiempo de espera para que “{{name}}” volviera a estar en línea. Puede estar apagado, tener Wake-on-LAN desactivado o {{appName}} no iniciarse automáticamente.",
+        "powerDisabled": "Los controles de energía remotos están desactivados en “{{name}}”.",
+        "powerUpdateRequired": "Actualiza {{appName}} en “{{name}}” para usar la suspensión, el reinicio y el apagado remotos.",
+        "sleepSent": "Comando de suspensión enviado a “{{name}}”.",
+        "sleepFailed": "No se pudo suspender “{{name}}”.",
+        "restartSent": "Orden de reinicio enviada a “{{name}}”.",
+        "restartFailed": "No se pudo reiniciar “{{name}}”.",
+        "shutdownSent": "Orden de apagado enviada a “{{name}}”.",
+        "shutdownFailed": "No se pudo apagar “{{name}}”."
+      },
+      "powerSectionTitle": "Energía y bloqueo",
+      "sleepButton": "Suspender",
+      "sleepConfirmTitle": "¿Suspender “{{name}}”?",
+      "sleepConfirmDescription": "“{{name}}” entrará en suspensión y se pausarán las conexiones remotas activas. Las tareas en ejecución podrían interrumpirse.",
+      "sleepConfirmAction": "Suspender",
+      "restartButton": "Reiniciar",
+      "restartConfirmTitle": "¿Reiniciar “{{name}}”?",
+      "restartConfirmDescription": "“{{name}}” se reiniciará de inmediato. Se interrumpirán las conexiones remotas y tareas en curso.",
+      "restartConfirmAction": "Reiniciar",
+      "shutdownButton": "Apagar",
+      "shutdownConfirmTitle": "¿Apagar “{{name}}”?",
+      "shutdownConfirmDescription": "“{{name}}” se apagará de inmediato y podría perderse el trabajo no guardado. Tras un apagado completo (S5), Wake-on-LAN podría no activarlo salvo que esté habilitado en el firmware.",
+      "shutdownConfirmAction": "Apagar",
+      "powerDisabledHint": "La suspensión, el reinicio y el apagado están desactivados. Actívalos en los ajustes de «Este dispositivo» en ese equipo.",
+      "powerUpdateHint": "Actualiza {{appName}} en este dispositivo para usar la suspensión, el reinicio y el apagado.",
+      "sleepShort": "Suspender",
+      "restartShort": "Reiniciar",
+      "shutdownShort": "Apagar"
     },
     "iconEditor": {
       "title": "Editar icono del dispositivo",
@@ -258,6 +307,28 @@
       "openedOnComputer": "Se abrieron los ajustes de «Conexión remota» en «{{name}}».",
       "openFailed": "No se pudieron abrir los ajustes. Ve a Configuración → Conexión remota en ese ordenador.",
       "dismiss": "Descartar"
+    },
+    "control": {
+      "beingControlledShort": "En control",
+      "controlledCount": "{{count}} activas",
+      "controlledByPeer": "Controlado por “{{name}}”",
+      "viewedByPeer": "Visto por “{{name}}”",
+      "controlledByMultiple": "Conectado desde {{count}} dispositivos",
+      "disconnectAll": "Desconectar",
+      "disconnectAndLockConfirmAction": "Desconectar y bloquear",
+      "disconnected": "Escritorio remoto desconectado en “{{name}}”.",
+      "disconnectedAndLocked": "Escritorio remoto desconectado y “{{name}}” bloqueado.",
+      "disconnectFailed": "No se pudo desconectar el escritorio remoto en “{{name}}”.",
+      "upgradeRequired": "Actualiza {{appName}} en “{{name}}” para gestionar las conexiones remotas.",
+      "lockButton": "Bloquear pantalla",
+      "locked": "Pantalla de “{{name}}” bloqueada.",
+      "lockUnsupported": "“{{name}}” aún no admite el bloqueo remoto. Actualiza {{appName}} en ese dispositivo.",
+      "lockFailed": "No se pudo bloquear la pantalla de “{{name}}”.",
+      "disconnectShort": "Desconectar",
+      "disconnectActionSheetTitle": "¿Desconectar el control remoto en {{name}}?",
+      "disconnectActionSheetDescription": "La conexión de escritorio remoto activa finalizará de inmediato. También puedes bloquear la pantalla al mismo tiempo.",
+      "disconnectOnlyAction": "Solo desconectar",
+      "lockShort": "Bloquear"
     }
   },
   "common": {
@@ -769,7 +840,9 @@
         "automations": "Tareas automatizadas",
         "taskCreated": "Tareas creadas por otras tareas",
         "teammates": "Tareas de amigos",
-        "im": "Tareas de IM"
+        "im": "Tareas de IM",
+        "taskSuggestions": "Sugerencias de tareas",
+        "inboxClearedHint": "Aviso de bandeja de entrada vacía"
       },
       "taskInfoSection": {
         "identity": "Identificadores de la tarea",
@@ -842,6 +915,7 @@
     },
     "viewAllConversations": "Ver las {{count}} tareas",
     "viewAllRuns": "Ver las {{count}} ejecuciones",
+    "viewAllRunsEntry": "Ver todas las ejecuciones",
     "preview": {
       "needAttention": "{{count}} necesitan atención",
       "waiting": "{{count}} esperando",
@@ -978,6 +1052,13 @@
     },
     "child": {
       "openA11y": "Abrir tarea de automatización {{title}}"
+    },
+    "earlierTasks": {
+      "load": "Cargar tareas anteriores",
+      "loading": "Cargando tareas anteriores…",
+      "retry": "No se pudieron cargar las tareas. Toca para volver a intentarlo",
+      "update": "Si necesitas cargar tareas anteriores, actualiza Cindy en el ordenador.",
+      "moreOnDevice": "Hay tareas anteriores en este ordenador"
     },
     "viewAllRuns": "Ver las {{count}} ejecuciones"
   },
@@ -1140,6 +1221,7 @@
     "artifacts": "Artefactos",
     "direct": "Mensajes de amigos",
     "settings": "Modelos y permisos",
+    "confirmToggleOff": "Desactivar",
     "search": "Buscar mensajes",
     "models": "Cadena de modelos",
     "permissions": "Permisos de operación",

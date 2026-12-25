@@ -169,8 +169,9 @@ async function setupBatch3Harness(t, opts = {}) {
     fetchedAt: 1_700_000_100_000,
   };
   const claudeSubSnapshot = {
-    fiveHour: { utilization: 25, resetsAt: 1_900_000_000 },
-    sevenDay: { utilization: 40, resetsAt: 1_900_500_000 },
+    fiveHour: { utilization: 25, resetsAt: 1_900_000_000, updatedAt: 1_700_000_200_000 },
+    sevenDay: { utilization: 40, resetsAt: 1_900_500_000, updatedAt: 1_700_000_200_000 },
+    scoped: [{ modelDisplayName: 'Sonnet', utilization: 15, resetsAt: 1_900_500_000, updatedAt: 1_700_000_200_000 }],
     updatedAt: 1_700_000_200_000,
   };
   const xaiSubSnapshot = {
@@ -784,6 +785,9 @@ test('maker-usage: all 10 usage channels over real SQLite + held read-only + tru
 
   const claudeSub = await h.invoke('maker:usage:claude-subscription');
   assert.equal(claudeSub?.fiveHour?.utilization, 25);
+  assert.equal('updatedAt' in (claudeSub?.fiveHour ?? {}), false);
+  assert.equal('updatedAt' in (claudeSub?.sevenDay ?? {}), false);
+  assert.equal('updatedAt' in (claudeSub?.scoped?.[0] ?? {}), false);
   const xaiSub = await h.invoke('maker:usage:xai-subscription');
   assert.equal(xaiSub?.planLabel, 'SuperGrok');
 
@@ -841,6 +845,9 @@ test('maker-usage: all 10 usage channels over real SQLite + held read-only + tru
   assert.equal(history.todayKey, today);
   assert.ok(Array.isArray(history.days));
   assert.ok(history.totals.todayTokens >= 1800);
+  assert.equal(history.providersByYear, undefined);
+  const annual = await h.invoke('maker:usage:history', { days: 'all', modelDays: 'all' });
+  assert.deepEqual(annual.providersByYear, { [today.slice(0, 4)]: { count: 0, partial: true } });
 
   const capacity = await h.invoke('maker:usage:subscription-capacity', {
     providerId: 'openai',

@@ -1,0 +1,8 @@
+{
+  "replyChannels": [
+    "device-terminal:open",
+    "device-terminal:resize",
+    "device-terminal:start",
+    "device-terminal:write"
+  ]
+}

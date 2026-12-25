@@ -1,0 +1,302 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+
+import {
+  MP4,
+  SPEECH,
+  gatewayImage,
+  gatewaySpeech,
+  gatewayTranscribe,
+  gatewayVideo,
+  gatewayVideoPro,
+  imageFixture,
+  otherPlugin,
+  ownImage,
+  plugin,
+  unapprovedPlugin,
+} from './pluginCindyImage.fixture.js';
+
+const mediaFixture = (t: Parameters<typeof imageFixture>[0]) => imageFixture(t, { video: ['generate', 'edit'], mediaRequest: true });
+type Fixture = Awaited<ReturnType<typeof mediaFixture>>;
+
+const direct = (f: Fixture, request: Record<string, unknown>, id = plugin) => f.sendAs(id, { kind: 'media_request', ...request });
+const drawImage = { operation: 'image.generate', model: gatewayImage, body: { prompt: 'a lighthouse' } };
+const makeVideo = { operation: 'video.generate', model: gatewayVideo, body: { content: [{ type: 'text', text: 'waves' }] } };
+const SLOT_DENIED = { ok: false, errorCode: 'PERMISSION_DENIED', message: '插件或账号未获准直接调用 Cindy AI 媒体能力' };
+const DENIED = { ok: false, errorCode: 'PERMISSION_DENIED', message: '插件或账号未获准调用此媒体操作或模型' };
+const JOB_UNAVAILABLE = { ok: false, errorCode: 'JOB_UNAVAILABLE', message: '视频任务引用无效或已过期' };
+
+const askingTask = (f: Fixture) => f.inFlight.set('call-1', { ghostId: plugin, sessionId: 'task-1', remoteHostId: null });
+
+const nothingSent = (f: Fixture) => {
+  assert.equal(f.gw.posts, 0);
+  assert.equal(f.a.charged(), 0);
+  assert.deepEqual(f.a.settlements(), []);
+};
+
+const turn = () => new Promise<void>(resolve => setImmediate(resolve));
+
+const WAIT_BUDGET_MS = 60_000;
+
+async function until(check: () => boolean, label: string) {
+  const started = performance.now();
+  while (performance.now() - started < WAIT_BUDGET_MS) {
+    if (check()) return;
+    await turn();
+  }
+  assert.fail(`no progress while waiting for ${label}`);
+}
+
+async function quiet(turns = 500) {
+  for (let attempt = 0; attempt < turns; attempt += 1) await turn();
+}
+
+test('the Host claims media_request only where gateway video is connected', async t => {
+  const f = await mediaFixture(t);
+  assert.equal(f.requests.handles({ kind: 'media_request' }), true);
+});
+
+test('without gateway video the Host leaves media_request unclaimed', async t => {
+  const f = await imageFixture(t);
+  assert.equal(f.requests.handles({ kind: 'media_request' }), false);
+});
+
+test('an approved plugin draws a gateway image directly and the asking task is charged once', async t => {
+  const f = await mediaFixture(t);
+  askingTask(f);
+  const result = await direct(f, { ...drawImage, callId: 'call-1' });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.status, 200);
+  assert.equal(result.encoding, 'utf8');
+  assert.equal(typeof JSON.parse(String(result.body)).image, 'string');
+  assert.deepEqual(f.gw.paths, ['/images/generations']);
+  assert.deepEqual(f.gw.bodies, [{ prompt: 'a lighthouse', model: gatewayImage }]);
+  assert.equal(f.a.charged(), 0.25);
+  assert.equal(f.a.sessionCost('task-1'), 0.25);
+  assert.equal(f.a.gallery(), 0);
+});
+
+test('a direct video is polled and downloaded through its job reference, and its final settlement is charged once', async t => {
+  const f = await mediaFixture(t);
+  askingTask(f);
+  const accepted = await direct(f, { ...makeVideo, callId: 'call-1' });
+  assert.equal(accepted.ok, true, JSON.stringify(accepted));
+  assert.equal(typeof accepted.jobRef, 'string');
+  assert.deepEqual(JSON.parse(String(accepted.body)), { task_id: 'video-task-1' });
+  assert.deepEqual(f.a.settlements(), [{ taskId: 'video-task-1', state: 'pending', charged: null, sessionId: 'task-1' }]);
+  assert.equal(f.a.charged(), 0);
+
+  const polled = await direct(f, { operation: 'video.poll', model: gatewayVideo, jobRef: accepted.jobRef });
+  assert.equal(polled.ok, true, JSON.stringify(polled));
+  assert.equal(JSON.parse(String(polled.body)).status, 'succeeded');
+  const content = await direct(f, { operation: 'video.content', model: gatewayVideo, jobRef: accepted.jobRef });
+  assert.equal(content.ok, true, JSON.stringify(content));
+  assert.equal(content.encoding, 'base64');
+  assert.equal(content.body, MP4.toString('base64'));
+  await until(() => f.a.settlements()[0]?.state === 'complete', 'the settlement carried by the content response');
+  assert.equal(f.a.charged(), 1.5);
+  assert.equal(f.a.sessionCost('task-1'), 1.5);
+
+  assert.equal(f.a.makeSettlementsDue(), 0);
+  f.videos!.settlement.start();
+  await quiet();
+  assert.equal(f.a.charged(), 1.5);
+  assert.equal(f.gw.posts, 1);
+});
+
+test('a job reference answers only the plugin, model and account that created it', async t => {
+  const f = await mediaFixture(t);
+  const accepted = await direct(f, makeVideo);
+  assert.equal(accepted.ok, true, JSON.stringify(accepted));
+  const poll = { operation: 'video.poll', model: gatewayVideo, jobRef: accepted.jobRef };
+  const pollsBefore = f.gw.polls.length;
+  assert.deepEqual(await direct(f, poll, otherPlugin), JOB_UNAVAILABLE);
+  assert.deepEqual(await direct(f, { ...poll, model: gatewayVideoPro }), JOB_UNAVAILABLE);
+  assert.deepEqual(await direct(f, { ...poll, jobRef: 'made-up' }), JOB_UNAVAILABLE);
+  const b = await f.switchDatabase();
+  assert.deepEqual(await direct(f, poll), SLOT_DENIED);
+  assert.equal(f.gw.polls.length, pollsBefore);
+  assert.deepEqual(b.settlements(), []);
+  assert.equal(b.charged(), 0);
+});
+
+test('speech comes back as audio bytes and transcription reads only audio this plugin owns; neither is billed', async t => {
+  const f = await mediaFixture(t);
+  const speech = await direct(f, { operation: 'audio.speech', model: gatewaySpeech, body: { input: 'hello', voice: 'alloy' } });
+  assert.equal(speech.ok, true, JSON.stringify(speech));
+  assert.equal(speech.encoding, 'base64');
+  assert.equal(speech.body, SPEECH.toString('base64'));
+  assert.deepEqual(f.gw.audio.map(call => call.path), ['/v1/audio/speech']);
+  assert.deepEqual(JSON.parse(f.gw.audio[0]!.raw.toString('utf8')), { input: 'hello', voice: 'alloy', model: gatewaySpeech });
+
+  const own = await f.audioOf(plugin);
+  const others = await f.audioOf(otherPlugin);
+  const transcribe = { operation: 'audio.transcribe', model: gatewayTranscribe, body: { language: 'en' } };
+  const refused = await direct(f, { ...transcribe, audioHash: others });
+  assert.equal(refused.errorCode, 'INVALID_INPUT', JSON.stringify(refused));
+  assert.equal(f.gw.audio.length, 1);
+
+  const text = await direct(f, { ...transcribe, audioHash: own });
+  assert.equal(text.ok, true, JSON.stringify(text));
+  assert.deepEqual(JSON.parse(String(text.body)), { text: 'hello' });
+  const form = f.gw.audio[1]!;
+  assert.equal(form.path, '/v1/audio/transcriptions');
+  assert.match(form.contentType, /^multipart\/form-data; boundary=/);
+  assert.ok(form.raw.includes(Buffer.concat([SPEECH, Buffer.from(plugin)])));
+  assert.ok(!form.raw.includes(Buffer.from(otherPlugin)));
+
+  const theirs = await direct(f, { ...transcribe, audioHash: others }, otherPlugin);
+  assert.equal(theirs.ok, true, JSON.stringify(theirs));
+  assert.equal(f.a.charged(), 0);
+});
+
+test('an unapproved plugin, a model outside the gateway or an unknown operation is refused before any gateway call', async t => {
+  const f = await mediaFixture(t);
+  assert.deepEqual(await direct(f, drawImage, unapprovedPlugin), SLOT_DENIED);
+  assert.deepEqual(await direct(f, { ...drawImage, model: ownImage }), DENIED);
+  assert.deepEqual(await direct(f, { ...drawImage, model: gatewaySpeech }), DENIED);
+  assert.deepEqual(await direct(f, { ...drawImage, model: gatewayVideo }), DENIED);
+  assert.equal((await direct(f, { ...drawImage, operation: 'image.edit' })).errorCode, 'INVALID_INPUT');
+  nothingSent(f);
+  assert.deepEqual(f.gw.audio, []);
+});
+
+test('a closed page, an owner write drain or a profile hold refuses the request without reaching the gateway', async t => {
+  const f = await mediaFixture(t);
+  f.setLive(false);
+  const closed = await direct(f, drawImage);
+  assert.equal(closed.errorCode, 'UNAVAILABLE');
+  assert.match(String(closed.message), /插件页面已不可用/);
+  f.setLive(true);
+  f.drainOwnerWrites();
+  const drained = await direct(f, drawImage);
+  assert.equal(drained.errorCode, 'UNAVAILABLE');
+  assert.match(String(drained.message), /本机资料正由桌面端处理/);
+  f.holdProfile();
+  assert.deepEqual(await direct(f, drawImage), SLOT_DENIED);
+  nothingSent(f);
+
+  f.releaseProfile();
+  f.endOwnerWriteDrain();
+  assert.equal((await direct(f, drawImage)).ok, true);
+  assert.equal(f.gw.posts, 1);
+  assert.equal(f.a.charged(), 0.25);
+});
+
+test('an owner write drain while the gateway draws records no charge, and the next request is charged once', async t => {
+  const f = await mediaFixture(t);
+  askingTask(f);
+  const gateway = f.holdGateway();
+  const pending = direct(f, { ...drawImage, callId: 'call-1' });
+  await f.reachedGateway(pending);
+  f.drainOwnerWrites();
+  gateway.open();
+  assert.deepEqual(await pending, DENIED);
+  assert.equal(f.gw.posts, 1);
+  assert.equal(f.a.charged(), 0);
+  assert.equal(f.a.sessionCost('task-1'), 0);
+
+  f.endOwnerWriteDrain();
+  assert.equal((await direct(f, { ...drawImage, callId: 'call-1' })).ok, true);
+  assert.equal(f.gw.posts, 2);
+  assert.equal(f.a.charged(), 0.25);
+  assert.equal(f.a.sessionCost('task-1'), 0.25);
+});
+
+test('a profile hold that starts and ends while the gateway draws still records nothing', async t => {
+  const f = await mediaFixture(t);
+  const gateway = f.holdGateway();
+  const pending = direct(f, drawImage);
+  await f.reachedGateway(pending);
+  f.holdProfile();
+  f.releaseProfile();
+  gateway.open();
+  assert.deepEqual(await pending, DENIED);
+  assert.equal(f.gw.posts, 1);
+  assert.equal(f.a.charged(), 0);
+});
+
+test('an account switch while the gateway draws writes the charge into neither database', async t => {
+  const f = await mediaFixture(t);
+  askingTask(f);
+  const gateway = f.holdGateway();
+  const pending = direct(f, { ...drawImage, callId: 'call-1' });
+  await f.reachedGateway(pending);
+  const b = await f.switchDatabase();
+  gateway.open();
+  assert.deepEqual(await pending, SLOT_DENIED);
+  assert.equal(f.a.charged(), 0);
+  assert.equal(f.a.sessionCost('task-1'), 0);
+  assert.equal(b.charged(), 0);
+});
+
+test('approval withdrawn while the gateway draws hides the result, keeps the one charge the gateway made and refuses the next request', async t => {
+  const f = await mediaFixture(t);
+  askingTask(f);
+  const gateway = f.holdGateway();
+  const pending = direct(f, { ...drawImage, callId: 'call-1' });
+  await f.reachedGateway(pending);
+  f.revokeApproval();
+  gateway.open();
+  assert.deepEqual(await pending, SLOT_DENIED);
+  assert.equal(f.gw.posts, 1);
+  assert.equal(f.a.charged(), 0.25);
+  assert.equal(f.a.sessionCost('task-1'), 0.25);
+
+  assert.deepEqual(await direct(f, { ...drawImage, callId: 'call-1' }), SLOT_DENIED);
+  assert.equal(f.gw.posts, 1);
+  assert.equal(f.a.charged(), 0.25);
+});
+
+test('an owner write drain while the gateway accepts the video registers no settlement and charges nothing', async t => {
+  const f = await mediaFixture(t);
+  askingTask(f);
+  const gateway = f.holdGateway();
+  const pending = direct(f, { ...makeVideo, callId: 'call-1' });
+  await f.reachedGateway(pending);
+  f.drainOwnerWrites();
+  gateway.open();
+  assert.deepEqual(await pending, DENIED);
+  assert.deepEqual(f.a.settlements(), []);
+  f.endOwnerWriteDrain();
+  f.gw.tasks.get('video-task-1')!.settled = true;
+  f.videos!.settlement.start();
+  await quiet();
+  assert.equal(f.a.charged(), 0);
+});
+
+test('approval withdrawn while the gateway accepts the video registers no settlement for that plugin, as on Desktop', async t => {
+  const f = await mediaFixture(t);
+  askingTask(f);
+  const gateway = f.holdGateway();
+  const pending = direct(f, { ...makeVideo, callId: 'call-1' });
+  await f.reachedGateway(pending);
+  f.revokeApproval();
+  gateway.open();
+  assert.deepEqual(await pending, SLOT_DENIED);
+  assert.deepEqual(f.a.settlements(), []);
+  f.gw.tasks.get('video-task-1')!.settled = true;
+  f.videos!.settlement.start();
+  await quiet();
+  assert.equal(f.a.charged(), 0);
+});
+
+test('a page closed while the gateway accepts the video still registers its settlement and charges the asking task once', async t => {
+  const f = await mediaFixture(t);
+  askingTask(f);
+  const gateway = f.holdGateway();
+  const pending = direct(f, { ...makeVideo, callId: 'call-1' });
+  await f.reachedGateway(pending);
+  f.setLive(false);
+  gateway.open();
+  assert.equal((await pending).ok, true);
+  assert.deepEqual(f.a.settlements(), [{ taskId: 'video-task-1', state: 'pending', charged: null, sessionId: 'task-1' }]);
+  assert.equal(f.a.charged(), 0);
+
+  f.gw.tasks.get('video-task-1')!.settled = true;
+  assert.equal(f.a.makeSettlementsDue(), 1);
+  f.videos!.settlement.start();
+  await until(() => f.a.settlements()[0]!.state === 'complete', 'the settlement of the accepted task');
+  assert.equal(f.a.charged(), 1.5);
+  assert.equal(f.a.sessionCost('task-1'), 1.5);
+});

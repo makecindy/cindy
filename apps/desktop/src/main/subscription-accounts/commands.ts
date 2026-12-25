@@ -95,7 +95,12 @@ export function parseSubscriptionAccountCommand(raw: unknown, localSettings = fa
   if (value.action === 'read' && value.taskId !== undefined) {
     if (typeof value.taskId !== 'string' || !/^[A-Za-z0-9_-]{1,256}$/.test(value.taskId))
       throwIpcError('INVALID_PARAMS', 'Invalid task');
-    return { action: 'read', providerId, taskId: value.taskId };
+    return {
+      action: 'read',
+      providerId,
+      taskId: value.taskId,
+      ...(value.forceRefresh === true ? { forceRefresh: true } : {}),
+    };
   }
   if (value.action === 'read') {
     if (value.refreshUsageAccountId !== undefined) {
@@ -107,7 +112,11 @@ export function parseSubscriptionAccountCommand(raw: unknown, localSettings = fa
       && (value.retryStatus === true || accountIdValid(value.retryStatus))) {
       return { action: 'read', providerId, retryStatus: value.retryStatus };
     }
-    return { action: 'read', providerId };
+    return {
+      action: 'read',
+      providerId,
+      ...(value.forceRefresh === true ? { forceRefresh: true } : {}),
+    };
   }
   if (value.action === 'preview' && isSubscriptionProvider(providerId)) return { action: 'preview', providerId };
   if (
@@ -120,7 +129,6 @@ export function parseSubscriptionAccountCommand(raw: unknown, localSettings = fa
   if (value.action === 'create' && (isSubscriptionProvider(providerId) || isPluginEngineProviderIdShape(providerId)) && validLoginKey)
     return { action: 'create', providerId, loginKey, ...pluginLoginFields(value, providerId) };
   if (value.action === 'place' && accountIdValid(accountId)
-    && (accountId !== 'default' || isPluginEngineProviderIdShape(providerId))
     && (value.target === null || isAccountProviderIdShape(value.target)))
     return { action: 'place', providerId, accountId, target: value.target };
   if (value.action === 'merge' && isAccountProviderIdShape(value.target) && value.target !== providerId)

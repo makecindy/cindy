@@ -2,6 +2,7 @@ import { performance } from 'node:perf_hooks';
 import { describe, expect, it } from 'vitest';
 import fc from 'fast-check';
 import {
+  applyAutoRunTimings,
   compareSessionListStrings,
   buildRemoteSessionListContext,
   buildRemoteSessionCardPreview,
@@ -11,6 +12,8 @@ import {
   deviceSessionEmptyState,
   getImSidebarSessionChannel,
   getRemoteSessionPreviewCollapse,
+  inboxAutoRuns,
+  inboxAutoRunStartedAt,
   isAutomationHiddenSidebarSession,
   isImSidebarSession,
   remoteSessionControlsSummary,
@@ -1367,4 +1370,39 @@ describe('isAutomationHiddenSidebarSession', () => {
     expect(isAutomationHiddenSidebarSession({ source: 'desktop', title: '#1961' })).toBe(false);
     expect(isAutomationHiddenSidebarSession({ source: 'bot', title: 'Cindy', companion: { role: 'canonical' } })).toBe(false);
   });
+});
+
+it('lists the timed automations bound to a task and drops them while a failure is unresolved', () => {
+  const bound = [
+    schedule('soon', { targetSessionId: 's1', nextFireAt: 5_000 }),
+    schedule('unknown', { targetSessionId: 's1' }),
+    schedule('manual', { targetSessionId: 's1', manual: true, nextFireAt: 1_000 }),
+    schedule('paused', { targetSessionId: 's1', status: 'paused', nextFireAt: 1_000 }),
+    schedule('elsewhere', { targetSessionId: 's2', nextFireAt: 1_000 }),
+  ].map(row => ({ ...row, nextFireAt: row.id === 'unknown' ? undefined : row.nextFireAt }));
+  const info = buildSessionScheduleIndex(bound, new Map()).get('s1');
+  expect(info?.autoRuns).toEqual([{ scheduleId: 'soon', nextFireAt: 5_000 }, { scheduleId: 'unknown' }]);
+  expect(inboxAutoRuns(info)).toBe(info?.autoRuns);
+  expect(inboxAutoRuns({ ...info, hasUnreadFailedRun: true })).toBeUndefined();
+  expect(inboxAutoRuns({ ...info, latestFailedRun: { runId: 'r', firedAt: 1 } })).toBeUndefined();
+  expect(inboxAutoRuns(null)).toBeUndefined();
+
+  const headless = buildSessionScheduleIndex(bound, new Map([
+    ['soon', [run('lost', 'soon', { sessionId: undefined, status: 'failed' })]],
+  ])).get('s1');
+  expect(headless?.autoRuns).toEqual([{ scheduleId: 'unknown' }]);
+
+  const later = applyAutoRunTimings(info?.autoRuns, new Map([['soon', { nextFireAt: 9_000 }], ['other', { nextFireAt: 1 }]]));
+  expect(later).toEqual([{ scheduleId: 'soon', nextFireAt: 9_000 }, { scheduleId: 'unknown' }]);
+  expect(applyAutoRunTimings(later, new Map([['soon', { nextFireAt: 7_000 }]]))).toBe(later);
+});
+
+it('reads an automatic run start from live activity, then the disconnected copy, then the run record', () => {
+  const schedule = { running: true, latestRunAt: 100 };
+  expect(inboxAutoRunStartedAt(schedule, { phase: 'running', autoRunStartedAtMs: 300 }, { running: true, autoRunStartedAtMs: 200 })).toBe(300);
+  expect(inboxAutoRunStartedAt(schedule, { phase: 'running' }, { running: true, autoRunStartedAtMs: 200 })).toBeUndefined();
+  expect(inboxAutoRunStartedAt(schedule, null, { running: true, autoRunStartedAtMs: 200 })).toBe(200);
+  expect(inboxAutoRunStartedAt(schedule, { phase: 'completed' })).toBe(100);
+  expect(inboxAutoRunStartedAt({ running: false, runningBeforeOffline: true, latestRunAt: 100 }, undefined)).toBe(100);
+  expect(inboxAutoRunStartedAt({ running: false, latestRunAt: 100 }, undefined)).toBeUndefined();
 });
