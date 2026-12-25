@@ -108,6 +108,14 @@ export async function manageAppModels(input: AppModelsRequest, assertCurrent: ()
               }] } }),
         };
       }
+      if (change.action === 'clear') {
+        await guard();
+        if (providerMediaGuideScope(target) !== connectionScope) throw new Error('CONNECTION_CHANGED');
+        localMediaGuides.clear(target, connectionScope, change.expectedRevision);
+        resetExecutableMediaModelCache();
+        return { scope: 'local', target, cleared: true, customRevision: null,
+          message: '已清除自定义 Guide；之后 get/prepare 默认按官方 Guide 解析，已有调用快照不受影响。' };
+      }
       const parsed = parseMediaInvocationGuide(change.guide, { strict: true });
       if (!parsed.ok) return { ok: false, errorCode: 'GUIDE_INVALID', message: parsed.error };
       if (Buffer.byteLength(JSON.stringify(parsed.value)) > 512 * 1024) return { ok: false, errorCode: 'GUIDE_TOO_LARGE' };

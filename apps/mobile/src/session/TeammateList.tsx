@@ -21,7 +21,7 @@ import { useWallpaper } from '@/theme/wallpaper';
 import { BotGroupListRow, OFFLINE_AVATAR_OPACITY } from './BotGroupList';
 import { resolveMobileBotGroupOuterState } from './botGroupOuterStatus';
 import { orderedBotGroups } from './botGroupRemote';
-import { CompanionListRow, COMPANION_ROW_AVATAR_SIZE } from './CompanionListRow';
+import { CompanionListRow, COMPANION_ROW_AVATAR_SIZE, COMPANION_TRAILING_ACTION_STYLE } from './CompanionListRow';
 import {
   isBotGroupRowActive,
   isTeammateRowActive,
@@ -264,7 +264,7 @@ export function useTeammateRowRenderer({
                       accessibilityState={{ expanded: groupTasksExpanded }}
                       accessibilityLabel={`${groupTitle}, ${groupTasksExpanded ? t('devices.glance.showLess') : t('devices.glance.showMore')} (${groupSummary!.sidebarTasks.length})`}
                       onPress={() => onToggleTeammateTasks(groupTaskKey, groupTasksExpanded)}
-                      style={{ minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' }}
+                      style={COMPANION_TRAILING_ACTION_STYLE}
                       testID={`botGroups.tasksToggle.${entry.row.host.deviceId}.${groupId}`}
                     >
                       {groupTasksExpanded
@@ -384,7 +384,7 @@ const TeammateRow = memo(function TeammateRow({ rowKey, deviceId, botId, title, 
               accessibilityState={{ expanded: nestedTasksExpanded }}
               accessibilityLabel={`${title}, ${nestedTasksExpanded ? t('devices.glance.showLess') : t('devices.glance.showMore')} (${nestedTasksCount})`}
               onPress={toggleNested}
-              style={{ minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' }}
+              style={COMPANION_TRAILING_ACTION_STYLE}
               testID={`teammates.tasksToggle.${deviceId}.${botId}`}
             >
               {nestedTasksExpanded

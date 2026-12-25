@@ -13,7 +13,7 @@ describe('mobile message media thumbnail wiring', () => {
 
   it('seeds restored outbox identities before visible rows and authoritative queue captures', () => {
     const pendingItems = screenSource.slice(
-      screenSource.indexOf('const pendingSendItems = useMemo('),
+      screenSource.indexOf('const projectedSendItems = useMemo('),
       screenSource.indexOf('const messageListItems = useMemo('),
     );
     const seed = pendingItems.indexOf('rememberOutboxImagePreviews(');

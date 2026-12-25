@@ -165,6 +165,7 @@
   "recovery": {
     "partial": "部分选项暂时无法加载",
     "listFailed": "暂时无法加载列表",
+    "projectFolderRequired": "手机无法搜索此文件夹。请在已添加的项目文件夹中打开任务，再输入 @。",
     "checking": "正在确认重试状态…",
     "followingPaused": "后续消息已暂停发送",
     "retained": "未发送，消息已保留",
@@ -871,6 +872,7 @@
     "inputNotSupported": "这台电脑暂不支持向这个任务发送这类消息。",
     "invalidInput": "这条消息有无效内容，电脑未接收。",
     "taskClearedBeforeSend": "任务已清空或正在清空，消息仍保存在本机。",
+    "pluginEngineLeadOnly": "那台电脑只接收 Lead 所在电脑发给这个插件引擎任务的消息。",
     "taskCleared": "发送后，这个任务已被清空。消息仍保存在手机上，请核对后处理。",
     "restoreFailed": "暂时无法恢复待发消息，已保存的内容没有删除。请重启 App 后重试。",
     "recoveryTarget": "恢复这个任务时请保留原来的电脑，后续消息仍保存在手机上。",

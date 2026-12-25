@@ -128,13 +128,12 @@ function resolveBillingUsage(
 ): BillingUsage {
   const resolved: BillingUsage = { ...total, ...confirmedPrompt };
   if (
-    confirmedPrompt.cacheCreate1hTokens === undefined &&
-    confirmedPrompt.cache_creation_input_tokens !== undefined &&
-    resolved.cacheCreate1hTokens !== undefined
+    resolved.cacheCreate1hTokens !== undefined &&
+    resolved.cache_creation_input_tokens !== undefined
   ) {
     resolved.cacheCreate1hTokens = Math.min(
       resolved.cacheCreate1hTokens,
-      confirmedPrompt.cache_creation_input_tokens,
+      resolved.cache_creation_input_tokens,
     );
   }
   return resolved;
