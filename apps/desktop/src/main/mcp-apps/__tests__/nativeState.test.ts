@@ -13,6 +13,28 @@ function fixture() {
 }
 const interest = { instanceId: 'plugin', id: 'progress', sessionId: 'task-a' };
 
+it('requires the exact reply target and the matching display grant for inline content', () => {
+  const access = vi.fn<() => 'read' | 'append' | 'transform'>(() => 'read');
+  const state = new NativePluginUiState({ owner: () => 'a', authority: () => entry, send: vi.fn(), demand: vi.fn(),
+    messageHost: () => ({ contributions: [{ id: interest.id, tool: 'run', title: 'Notes', position: 'message.actions', messageAccess: access() }] }) });
+  const entry = { ...interest, clientId: 'reply' };
+  state.subscribe('window', 'one', [entry]);
+  const item = { block: '0.0', text: 'Note', position: 'after' as const };
+  const message = { version: 'a'.repeat(64), items: [item] };
+  const publish = (target?: typeof entry, content = message) => state.publish('plugin', 'progress', target, () => ({ message: content }));
+  expect(() => publish(entry)).toThrow('MCP_APP_INVALID_CONTROL_STATE');
+  access.mockReturnValue('append');
+  expect(() => publish()).toThrow('MCP_APP_INVALID_CONTROL_STATE');
+  const replacement = { ...message, items: [{ ...item, position: 'replace' as const }] };
+  expect(() => state.publish('plugin', 'progress', entry, () => ({ message: replacement }))).toThrow('MCP_APP_INVALID_CONTROL_STATE');
+  expect(publish(entry)).toBe(true);
+  expect(state.snapshot('window', entry)?.message).toEqual(message);
+  expect(state.snapshot('window', { ...entry, clientId: 'another' })).toBeUndefined();
+  access.mockReturnValue('transform');
+  expect(state.publish('plugin', 'progress', entry, () => ({ message: replacement }))).toBe(true);
+  expect(state.snapshot('window', entry)?.message).toEqual(replacement);
+});
+
 it('publishes actual item lists and exposes them only to the current subscribed caller', async () => {
   const f = fixture();
   f.state.subscribe('window-a', 'one', [interest]);

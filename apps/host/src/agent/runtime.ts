@@ -1,5 +1,6 @@
+import { reconcileOrcaRemoteWorkerBeforePublish } from '../../../desktop/src/main/maker-ipc/orcaSessionStartOptions.js';
 import { checkSshDispatch } from '../ssh/task-dispatch.js';
-import { applyProjectDirectoriesForTurn } from '../../../desktop/src/main/projectDirectoryRuntime.js';
+import { applyProjectDirectoriesForTurn, prepareClaudeWorkerProjectDirectories } from '../../../desktop/src/main/projectDirectoryRuntime.js';
 import { ensureBackgroundCheckoutReady } from '../../../desktop/src/main/worktree/WorktreeManager.js';
 import { createOneShotUsageRecorder } from '../../../desktop/src/main/usage/auxiliaryUsage.js';
 import { getDesktopClaudeReadOnlyAllowedTools, getDesktopMcpToolApprovalPolicy } from '../../../desktop/src/main/maker-host/mcp-tool-approval-policy.js';
@@ -541,12 +542,12 @@ export function createHostMakerLifecycleHooks(
   },
 ) {
   return explicitPorts<MakerDeps['lifecycleHooks']>({
-    beforeTurn: async (session, signal) => {
+    beforeTurn: async (session, signal, start) => {
       if (checkSshDispatch(session.id, session)) return;
       if (session.agentKind === 'acp' && !session.agentDeviceId && !session.remoteHostId) {
         await ensureBackgroundCheckoutReady(session.id, signal);
       }
-      await applyProjectDirectoriesForTurn(session);
+      await applyProjectDirectoriesForTurn(session, start);
     },
     assertUserInputSupported: (session, message) => {
       assertSessionImageInputSupported(session, message, {
@@ -567,6 +568,7 @@ export function createHostMakerLifecycleHooks(
           || options.providerGroupDevices?.admitsDevice(id, opts.agentDeviceId) === true), privateReviewer);
       await options.orca?.prepareStart(id, opts as import('../../../desktop/src/main/maker-ipc/sessionRequest.js').MakerSessionCreateOpts, row);
       await startOptions.prepareStartOptions(id, opts);
+      await prepareClaudeWorkerProjectDirectories(id, opts);
       if (options.makerMemory && !opts.makerMemorySwitchOwned && !opts.botRuntimeProfile) {
         const local = !opts.remoteHostId && !opts.agentDeviceId;
         opts.makerMemoryEnabled = !opts.reviewMode && (local || opts.makerMemoryEnabled !== false)
@@ -594,9 +596,15 @@ export function createHostMakerLifecycleHooks(
       try { await options.codexRuntime?.closeSession(id); }
       finally { await options.onSessionClose?.(id, close); }
     },
+    beforeSessionPublish: async (session, opts) => {
+      const createOpts = opts as import('../../../desktop/src/main/maker-ipc/sessionRequest.js').MakerSessionCreateOpts;
+      await reconcileOrcaRemoteWorkerBeforePublish(session.id, createOpts, session);
+      await options.orca?.started(session.id, createOpts);
+    },
     onStartSucceeded: options.orca || options.companion ? async (id, opts) => {
       await options.companion?.started(id);
-      await options.orca?.started(id, opts as import('../../../desktop/src/main/maker-ipc/sessionRequest.js').MakerSessionCreateOpts);
+      const createOpts = opts as import('../../../desktop/src/main/maker-ipc/sessionRequest.js').MakerSessionCreateOpts;
+      if (createOpts.vendorOptions?.orcaRemoteWorker !== true) await options.orca?.started(id, createOpts);
     } : undefined,
     isTransientCloseRequest: undefined,
   });

@@ -435,6 +435,7 @@
     "attachmentMessage": "Mensagem com anexo",
     "steeringLabel": "Intervindo: {{text}}",
     "queuedMessageLabel": "Mensagem na fila {{index}}: {{text}}",
+    "letterSending": "Enviando…",
     "editingInComposer": "Editando na caixa de entrada abaixo…",
     "cancel": "Cancelar",
     "edit": "Editar",

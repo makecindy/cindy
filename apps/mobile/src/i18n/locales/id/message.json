@@ -434,6 +434,7 @@
     "attachmentMessage": "Pesan lampiran",
     "steeringLabel": "Mengirim sisipan: {{text}}",
     "queuedMessageLabel": "Pesan antrean {{index}}: {{text}}",
+    "letterSending": "Mengirim…",
     "editingInComposer": "Sedang diubah di kotak input di bawah…",
     "cancel": "Batal",
     "edit": "Ubah",

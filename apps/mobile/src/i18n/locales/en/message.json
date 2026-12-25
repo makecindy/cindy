@@ -434,6 +434,7 @@
     "attachmentMessage": "Attachment message",
     "steeringLabel": "Interjecting: {{text}}",
     "queuedMessageLabel": "Queued message {{index}}: {{text}}",
+    "letterSending": "Sending…",
     "editingInComposer": "Editing in the input box below…",
     "cancel": "Cancel",
     "edit": "Edit",

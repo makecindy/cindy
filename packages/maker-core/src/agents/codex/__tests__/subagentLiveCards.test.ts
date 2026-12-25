@@ -83,6 +83,19 @@ describe('Cindy call_tool live cards', () => {
     } });
     expect(update?.recentActivities?.at(-1)?.toolName).toBe(expectedName);
   });
+
+  it.each([
+    [{ name: 'send_to_worker', args: { target_session_id: 'w-1', message: 'hi' } }, 'mcp:cindy_orca:send_to_worker'],
+    [{ name: ' send_to_worker', args: {} }, 'mcp:cindy_orca:call_tool'],
+    [{ name: 'send_to_worker', args: {}, extra: true }, 'mcp:cindy_orca:call_tool'],
+  ] as const)('unwraps only strict cindy_orca call_tool envelopes', (arguments_, expectedName) => {
+    const tracker = createSubagentLiveCardTracker({ now: () => 0 });
+    tracker.noteSpawnItem(v2SpawnItem('card', 'child'));
+    const update = tracker.handleDescendantNotification('child', 'item/started', { item: {
+      id: 'mcp-orca', type: 'mcpToolCall', server: 'cindy_orca', tool: 'call_tool', arguments: arguments_,
+    } });
+    expect(update?.recentActivities?.at(-1)?.toolName).toBe(expectedName);
+  });
 });
 
 describe('createSubagentLiveCardTracker', () => {
