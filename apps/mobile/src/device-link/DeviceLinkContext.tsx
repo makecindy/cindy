@@ -668,7 +668,7 @@ function subscribeRemoteResourceChanged(
 }
 
 const BACKGROUND_FINAL_UNSUBSCRIBE_WAIT_MS = 1_000;
-const BACKGROUND_SUSPEND_SUSPECT_MS = 10_000;
+const BACKGROUND_SUSPEND_SUSPECT_MS = 18_000;
 
 const PRESENCE_OFFLINE_WIPE_GRACE_MS = 5_000;
 
@@ -2436,6 +2436,10 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         if (updatedLatestPresence) queuePresencePublish({ bumpPresence: true });
       };
     };
+    const notifyProviderGroupsChanged = (deviceId: string) => {
+      if (!isScopedPeer(deviceId) && scopeCurrent() && !revokedDevicesStore.has(deviceId)
+        && presenceUnavailableVerdictsRef.current.get(deviceId)?.kind !== 'disabled') catalogRefresh.notify(deviceId, 'groups');
+    };
     const offFrame = client.onFrame((env) => {
       if (env.kind === 'push' && env.src) lowPriorityReadGates.get(client)?.notePeerPush(env.src);
       if (env.kind === 'push' && env.src && (env.payload as { channel?: unknown } | undefined)?.channel === 'maker:new-maker-draft:changed') {
@@ -2521,10 +2525,10 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         const topicFreeLink = !isScopedPeer(deviceId) && openLinkInFlightRef.current.has(deviceId)
           && !registryRef.current.hasTopic(deviceId, 'sessions');
         catalogRefresh.notify(deviceId, topicFreeLink ? 'observed' : 'catalog', 'provider-push');
+        notifyProviderGroupsChanged(deviceId);
       },
       onProviderGroupChanged: (deviceId) => {
-        if (scopeCurrent() && !revokedDevicesStore.has(deviceId)
-          && presenceUnavailableVerdictsRef.current.get(deviceId)?.kind !== 'disabled') catalogRefresh.notify(deviceId, 'groups');
+        notifyProviderGroupsChanged(deviceId);
       },
       onProviderShareCatalogChanged: (deviceId) => {
         setProviderShareCatalogVersions((versions) => ({

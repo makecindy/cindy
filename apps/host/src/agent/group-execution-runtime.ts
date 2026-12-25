@@ -9,7 +9,7 @@ import { ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionSta
 import { listPrRefs } from '../../../desktop/src/main/git-context/prRefsStore.js';
 import { ensureDialogueWorkspaceDir } from '../../../desktop/src/main/localDb/dialogueWorkspace.js';
 import { sessions } from '../../../desktop/src/main/localDb/schema.js';
-import { recordSessionTurnInboxPolicy } from '../../../desktop/src/main/localDb/sessionActiveTurn.js';
+import { recordSessionTurnDeliveredElsewhere } from '../../../desktop/src/main/localDb/sessionActiveTurn.js';
 import { openSession, type SessionOpenBody } from '../../../desktop/src/main/localDb/sessionOpening.js';
 import { getSessionProvider } from '../../../desktop/src/main/maker-host/session-provider-store.js';
 import { createBotGroupWorkDir } from '../../../desktop/src/main/maker-ipc/botGroupWorkDir.js';
@@ -135,9 +135,10 @@ export function bindHostGroupExecutionRuntime(scope: HostGroupExecutionScope, po
       ) {
         return;
       }
+      const handledAt = Date.now();
       await ports.acknowledgeAttention?.(sessionId).catch(() => undefined);
       assertCurrent();
-      await recordSessionTurnInboxPolicy(sessionId, 'silent');
+      await recordSessionTurnDeliveredElsewhere(sessionId, handledAt);
     },
     projectOfWorkDir: async dir => (await projectForNewTask(dir)).projectDir,
     async ensureGroupAssistantSession({ sessionId, title, projectDir }) {

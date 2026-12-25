@@ -18279,11 +18279,14 @@
         "action": "Lihat opsi pembayaran"
       },
       "groupQuota": {
-        "short": "Sisa {{amount}}",
+        "dailyExhausted": "Batas harian tercapai",
+        "dailyUsed": "Terpakai hari ini / Batas harian",
+        "dailyShared": "Model dalam grup ini berbagi kuota harian",
+        "dailyShort": "Sisa hari ini {{amount}}",
+        "short": "Sisa bulan ini {{amount}}",
         "exhausted": "Kuota bulan ini habis",
         "details": "Rincian kuota grup",
         "remainingAmount": "Tersisa {{amount}}",
-        "remainingPercent": "Tersisa {{percent}}",
         "usedTotal": "Terpakai bulan ini / total",
         "models": "Model dalam grup ini",
         "reset": "Diatur ulang pada {{at}}",

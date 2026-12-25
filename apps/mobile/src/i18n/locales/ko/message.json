@@ -235,6 +235,7 @@
     "statusCompleted": "완료됨",
     "statusFailed": "실패",
     "statusStopped": "중지됨",
+    "statusBackgroundTaskFailed": "백그라운드 작업 실패",
     "toolUseCount": "도구 호출 {{n}}회",
     "subagentTaskTitle": "하위 에이전트 작업",
     "subagentRequestedCount_one": "요청 {{count}}건",
