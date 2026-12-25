@@ -34,31 +34,40 @@ describe('fixed project snapshot', () => {
     }
     git('add', '-f', '.');
     git('commit', '-qm', 'snapshot');
+    git('branch', 'previous');
+    await fs.appendFile(path.join(repo, 'src', 'test.ts'), 'second\n');
+    git('commit', '-qam', 'second');
     commit = git('rev-parse', 'HEAD');
     await fs.writeFile(path.join(repo, 'src', 'one [a].ts'), 'uncommitted\n');
   });
   afterAll(async () => { if (repo) await fs.rm(repo, { recursive: true, force: true }); });
 
-  it.each([
-    ['.cargo', '', 'credentials.toml'],
-    ['.config', 'gh', 'hosts.yml'],
-  ])('filters repository credentials inside a %s snapshot', async (projectSubdir, directory, name) => {
-    const folder = path.join(repo, projectSubdir, directory);
-    await fs.mkdir(folder, { recursive: true });
-    await fs.writeFile(path.join(folder, name), 'fixture-match');
-    await fs.writeFile(path.join(repo, projectSubdir, 'safe.txt'), 'fixture-match');
-    git('add', '-f', projectSubdir);
-    git('commit', '-qm', 'synthetic subproject');
-    const revision = git('rev-parse', 'HEAD');
-    const snapshot = async (operation: string, args: Record<string, unknown>) => JSON.parse(
-      await readProjectSnapshot(repo, revision, operation, args, { projectSubdir, sourceBranch: 'fixture' }));
-    const safe = 'safe.txt';
-    expect.soft((await snapshot('snapshot_list', {})).items).toEqual([{ path: safe, kind: 'file' }]);
-    if (directory) await expect(snapshot('snapshot_list', { path: directory })).rejects.toThrow();
-    expect.soft((await snapshot('snapshot_search', { query: 'fixture-match' })).items).toEqual([
-      { path: safe, line: 1, text: 'fixture-match' },
-    ]);
-    await expect(snapshot('snapshot_read', { path: path.posix.join(directory, name) })).rejects.toThrow();
+  it('pages local history and safe changes without checking out or touching dirty files', async () => {
+    const state = () => [git('worktree', 'list', '--porcelain'), git('status', '--porcelain'), git('diff')];
+    const before = state();
+    const previous = git('rev-parse', 'HEAD^');
+    const log = await read('log', { limit: 1 });
+    expect(log.items).toEqual([expect.objectContaining({ sha: commit, subject: 'second' })]);
+    expect(log.nextOffset).toBe(1);
+    expect((await read('log', { offset: log.nextOffset })).items[0]).toMatchObject({ sha: previous, subject: 'snapshot' });
+    const changes = await read('show', { sha: previous });
+    expect(changes.items.map((item: { path: string }) => item.path)).toEqual(['binary', 'src/one [a].ts', 'src/test.ts', 'wide']);
+    expect(JSON.stringify(changes)).not.toMatch(/restricted|\.env/);
+    expect((await read('show', {})).items).toEqual([{ path: 'src/test.ts', status: 'M' }]);
+    expect((await read('branches', { sha: previous })).items).toContainEqual({ branch: 'previous' });
+    expect((await read('branches', {})).items).not.toContainEqual({ branch: 'previous' });
+    expect(state()).toEqual(before);
+  });
+
+  it('limits history to exact ancestor commits and keeps file reads pinned', async () => {
+    const previous = git('rev-parse', 'HEAD^');
+    for (const operation of ['snapshot_log', 'snapshot_show', 'snapshot_branches']) {
+      for (const sha of [commit, 'HEAD', previous.slice(0, 8), previous + '^', [previous], git('rev-parse', 'HEAD^{tree}')]) {
+        await expect(readProjectSnapshot(repo, previous, operation, { sha })).rejects.toThrow();
+      }
+      await expect(readProjectSnapshot(repo, previous, operation, { args: '--all' })).rejects.toThrow();
+    }
+    await expect(read('read', { path: 'src/test.ts', sha: previous })).rejects.toThrow();
   });
 
   it('lists only readable entries and reads committed lines with a literal path', async () => {
@@ -135,5 +144,30 @@ describe('fixed project snapshot', () => {
     await expect(read('search', { query: 'needle', path: '.env' })).rejects.toThrow();
     await expect(read('list', { path: '', ref: 'HEAD' })).rejects.toThrow();
     await expect(read('list', { offset: -1 })).rejects.toThrow();
+  });
+
+  it.each([
+    ['.cargo', '', 'credentials.toml'],
+    ['.config', 'gh', 'hosts.yml'],
+  ])('filters repository credentials inside a %s snapshot', async (projectSubdir, directory, name) => {
+    const folder = path.join(repo, projectSubdir, directory);
+    await fs.mkdir(folder, { recursive: true });
+    await fs.writeFile(path.join(folder, name), 'fixture-match');
+    await fs.writeFile(path.join(repo, projectSubdir, 'safe.txt'), 'fixture-match');
+    const sibling = path.posix.join('src', 'sibling-' + projectSubdir.slice(1) + '.txt');
+    await fs.writeFile(path.join(repo, sibling), 'fixture-match');
+    git('add', '-f', projectSubdir, sibling);
+    git('commit', '-qm', 'synthetic subproject');
+    const revision = git('rev-parse', 'HEAD');
+    const snapshot = async (operation: string, args: Record<string, unknown>) => JSON.parse(
+      await readProjectSnapshot(repo, revision, operation, args, { projectSubdir, sourceBranch: 'fixture' }));
+    const safe = 'safe.txt';
+    expect.soft((await snapshot('snapshot_list', {})).items).toEqual([{ path: safe, kind: 'file' }]);
+    if (directory) await expect(snapshot('snapshot_list', { path: directory })).rejects.toThrow();
+    expect.soft((await snapshot('snapshot_search', { query: 'fixture-match' })).items).toEqual([
+      { path: safe, line: 1, text: 'fixture-match' },
+    ]);
+    expect.soft((await snapshot('snapshot_show', {})).items).toEqual([{ path: safe, status: 'A' }]);
+    await expect(snapshot('snapshot_read', { path: path.posix.join(directory, name) })).rejects.toThrow();
   });
 });

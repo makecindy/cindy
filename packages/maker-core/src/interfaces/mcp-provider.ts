@@ -11,6 +11,7 @@ export interface McpProviderContext {
   sessionInstanceId?: string;
   mcpCallerKind?: McpCallerKind;
   mcpCallerAttested?: boolean;
+  systemGhostRosterPrompt?: string;
   getSessionContext?: () => McpProviderContext | undefined;
 }
 

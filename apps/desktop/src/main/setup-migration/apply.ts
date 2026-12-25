@@ -13,6 +13,7 @@ import type {
   SetupMigrationResult,
 } from '../../shared/setupMigration.js';
 import type { GhostInstallConsentPrompt } from '../cindy-brain/ghostInstallConsent.js';
+import { ShortcutReservationError } from '../app-shortcuts/ShortcutReservationError.js';
 import type { PortableOverrideSettings } from '../maker-host/override-settings-file.js';
 import type { SetupExecution, SetupWriter } from './setupExecutionCore.js';
 import { reconcileSetupSelection } from './setupReconciliationCore.js';
@@ -261,7 +262,7 @@ export async function applySetupPlan(
       if (!group || !values) return 'skipped';
       const readBack = resumedSettings.get(item.key);
       const previous = Object.keys(readBack ?? {});
-      const written = await effect(item.key, async (...writer) => {
+      const outcome = await effect(item.key, async (...writer) => {
         let accepted: readonly string[] | undefined;
         let changedSinceReadback = false;
         const changed = await group.applyPatch(customizedHere => {
@@ -273,12 +274,17 @@ export async function applySetupPlan(
           const { apply } = splitSettingsValues(values, customizedHere);
           writer[0]?.recordWritten([...previous, ...Object.keys(apply)]);
           return apply;
-        }, deps.assertCurrent, writer[0]?.publishLocked, names => { accepted = names; });
+        }, deps.assertCurrent, writer[0]?.publishLocked, names => { accepted = names; }).catch((error: unknown) => {
+          if (item.id !== 'appShortcuts' || !(error instanceof ShortcutReservationError)) throw error;
+          accepted = [];
+          return error;
+        });
         if (changedSinceReadback) throw createIpcError('PRECONDITION_FAILED', 'Previously migrated setting changed');
         if (accepted) writer[0]?.recordWritten([...previous, ...accepted]);
         return changed;
       });
-      return written ? 'done' : 'skipped';
+      if (outcome instanceof ShortcutReservationError) throw outcome;
+      return outcome ? 'done' : 'skipped';
     });
   }
 

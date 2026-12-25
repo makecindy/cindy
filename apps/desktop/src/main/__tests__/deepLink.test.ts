@@ -1198,3 +1198,33 @@ describe('ask deep links', () => {
     expect(argv[1]).toBe('cindy://consumed');
   });
 });
+
+describe('topic reply links', () => {
+  const [groupId, threadRootId, messageId] = [1, 2, 3].map(n => `12345678-1234-4234-8234-12345678900${n}`);
+  const url = `cindy://group-thread/${groupId}/${threadRootId}/${messageId}`;
+  it('dispatches the exact group reply from an authorized app and drops stale navigation', () => {
+    const target = { type: 'chat-message', groupId, threadRootId, messageId };
+    expect(parseDeepLink(url)).toEqual(target);
+    const link = parseMcpAppCindyLink(url);
+    expect(link).toEqual({ target, url });
+    setDeepLinkMainWindow(null);
+    openMcpAppCindyLink(link!);
+    expect(takePendingDeepLink()).toEqual(target);
+    openMcpAppCindyLink(link!);
+    owner.generation++;
+    expect(takePendingDeepLink()).toBeNull();
+  });
+
+  it.each([url + '?device=x', url + '#fragment', url + '/', url.replace(groupId!, 'bad'),
+    url.replace(threadRootId!, 'bad'), url.replace(messageId!, threadRootId!), url.slice(0, -1)])('rejects %s', value => {
+    expect(parseDeepLink(value)).toBeNull();
+    expect(parseMcpAppCindyLink(value)).toBeNull();
+  });
+
+  it('preserves app session message and device', () => {
+    const link = parseMcpAppCindyLink('cindy://session/topic?message=second&device=desk');
+    setDeepLinkMainWindow(null);
+    openMcpAppCindyLink(link!, 'other');
+    expect(takePendingDeepLink()).toEqual({ type: 'session', id: 'topic', messageClientId: 'second', deviceId: 'desk' });
+  });
+});
