@@ -26,7 +26,7 @@ function fixture(windowAtTop: boolean) {
     chipJumpInProgressRef: { current: false }, SCROLL_DIRECTION_DEAD_ZONE_PX: 2,
     TOP_HISTORY_TRIGGER_PX: 50, windowAtTop, prevScrollHeightRef: { current: 0 },
     prevScrollTopAtLoadRef: { current: 0 }, expandWindow: vi.fn(),
-    isLoadingMore: false, onLoadMore: vi.fn(), hasMoreMessages: true,
+    isLoadingMore: false, onLoadMore: vi.fn(async () => true), hasMoreMessages: true,
   };
   const scroll = new Function(...Object.keys(bindings), code)(...Object.values(bindings)) as () => void;
   return { ...bindings, scroll };
