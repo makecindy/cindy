@@ -762,6 +762,27 @@ async function consentFixture(context: TestContext) {
 
 const observeTasks = { type: 'observe-request', kind: 'project-tasks', project: 'consent-project' };
 
+test('a capability declined from plugin settings stays quiet when the plugin page later asks', async context => {
+  const { f, id, ghost, errorCode, prompt, prompts } = await consentFixture(context);
+  const main = await f.openWindow('main');
+  const settings = main.call('ghosts:request-task-approval', id, 'observe');
+  const settingsPrompt = await prompt(main, settings);
+  assert.deepEqual(settingsPrompt.added, ['agent:observe']);
+  assert.deepEqual((await main.resolveInstallConsent({ requestId: settingsPrompt.requestId, confirmed: false })).body, { handled: true });
+  assert.deepEqual((await settings).body.result, { granted: false });
+  assert.equal(ghost()?.observeCapabilityApproved, undefined);
+  const shown = prompts(main);
+  const observing = f.sendFrom(id, observeTasks);
+  const outcome = await Promise.race([
+    main.waitPrompt('ghosts:install-consent:request',
+      p => p.purpose === 'task-capability' && p.requestId !== settingsPrompt.requestId).then(() => 're-prompted'),
+    observing.then(result => `result:${errorCode(result)}`),
+  ]);
+  assert.equal(outcome, 'result:PERMISSION_DENIED');
+  assert.equal(prompts(main), shown);
+  assert.equal(ghost()?.observeCapabilityApproved, undefined);
+});
+
 test('a plugin page asks the main window before first use of each agent capability, in Desktop order, and keeps a decline quiet', async context => {
   const { f, id, ghost, errorCode, prompt, prompts } = await consentFixture(context);
 

@@ -18,7 +18,7 @@ import { installedGhostMutationTargetToken, installedGhostStoragePart, isGhostIn
 import type { DomainAdmissionLease } from '../../../assembly/domain-admission.js';
 import type { DocumentRegistration, RequestDocumentScope } from '../../../assembly/request-document.js';
 import type { createHostPluginRuntime } from '../../../plugins/runtime.js';
-import { pluginTaskApprovalGate } from '../../../plugins/pluginTaskApprovalGates.js';
+import { pluginTaskApprovalGate, pluginTaskApprovalIdentity } from '../../../plugins/pluginTaskApprovalGates.js';
 import { assertHostTaskOwner, captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps } from '../../provisional-session-commit.js';
 
 type Plugins = Awaited<ReturnType<typeof createHostPluginRuntime>>;
@@ -177,7 +177,7 @@ export function createPluginApprovalRuntime(ports: Ports) {
       projectionOnly = false;
       return true;
     });
-    const granted = approved(ghost) || await pluginTaskApprovalGate(manager).request(`${capability}:${id}`, token, true, async () => {
+    const granted = approved(ghost) || await pluginTaskApprovalGate(manager).request(`${capability}:${id}`, pluginTaskApprovalIdentity(owner, ghost.approval), true, async () => {
       if (capability !== 'ui') return ensurePluginTaskApproval(id, {
         getGhost: () => ghost, isCurrent: () => { write(); return true; },
         confirm: facts => review({ purpose: 'task-capability', initiator: 'user', origin: 'local-file', facts }),

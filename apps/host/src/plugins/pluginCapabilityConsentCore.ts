@@ -6,6 +6,7 @@ import {
 } from '../../../desktop/src/main/cindy-brain/taskCapability.js';
 import { ghostInstallApprovalToken, type InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import type { GhostInstallConsentFacts } from '../../../desktop/src/shared/ghostInstallConsent.js';
+import { pluginTaskApprovalIdentity } from './pluginTaskApprovalGates.js';
 
 export type HostPluginCapabilityAnswer = 'granted' | 'declined' | 'withdrawn';
 
@@ -47,7 +48,7 @@ export function createHostPluginCapabilityConsent(ports: HostPluginCapabilityCon
     const consent = { granted: false, declined: false };
     await ports.gate().request(
       `${capability}:${id}`,
-      JSON.stringify([owner.dataOwnerId, owner.ownerGeneration, revision]),
+      pluginTaskApprovalIdentity(owner, ghost.approval),
       false,
       async () => {
         try {
