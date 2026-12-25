@@ -2825,6 +2825,18 @@ describe('microphone-only mute', () => {
     f.controller.end();
   });
 
+  it('shows the connection error when speech input fails to restart after dictation', async () => {
+    const f = fixture();
+    await f.controller.start(selection);
+    f.emit({ type: 'dictation-suspended', suspended: true }, 'call-1', 1);
+    f.emit({ type: 'error', text: '' }, 'call-1', 0);
+    expect(f.controller.getSnapshot().phase).not.toBe('error');
+    f.emit({ type: 'error', text: '' }, 'call-1', 2);
+    expect(f.controller.getSnapshot()).toMatchObject({ phase: 'error', error: 'connection' });
+    expect(f.api.end).toHaveBeenCalledExactlyOnceWith('call-1');
+    expect(f.createMicrophone).toHaveBeenCalledOnce();
+  });
+
   it('plays entry cue without restarting mic, gates uplink PCM during echo tail, and triggers opening greeting strictly after chime', async () => {
     vi.useFakeTimers();
     try {

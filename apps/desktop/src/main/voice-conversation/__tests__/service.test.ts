@@ -762,6 +762,106 @@ describe('input-only mute', () => {
   );
 });
 
+describe('speech input after dictation', () => {
+  const eventsOf = (f: ReturnType<typeof fixture>, type: string) =>
+    f.deps.emit.mock.calls.map(([, e]) => e).filter((e) => e.event.type === type);
+  const suspended = async () => {
+    const f = fixture();
+    await f.service.start(1, selection);
+    expect(await f.service.suspendForDictation()).toBe(true);
+    f.deps.emit.mockClear();
+    return f;
+  };
+  const pendingRestart = async () => {
+    const f = await suspended();
+    let fail!: (error: Error) => void;
+    let markStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      markStarted = resolve;
+    });
+    f.provider.start.mockImplementationOnce(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          fail = reject;
+          markStarted();
+        }),
+    );
+    const resuming = f.service.resumeFromDictation();
+    await started;
+    return { ...f, resuming, fail: () => fail(new Error('private upstream response')) };
+  };
+
+  it('restores a live input and reports the resume once restarted', async () => {
+    const f = await suspended();
+    await f.service.resumeFromDictation();
+    const resumed = eventsOf(f, 'dictation-suspended');
+    expect(resumed).toEqual([
+      {
+        callId: selection.callId,
+        inputGeneration: 2,
+        event: { type: 'dictation-suspended', suspended: false },
+      },
+    ]);
+    expect(eventsOf(f, 'error')).toEqual([]);
+    const pcm = new ArrayBuffer(2);
+    f.service.audio(1, selection.callId, pcm, undefined, resumed[0].inputGeneration);
+    expect(f.provider.appendAudio).toHaveBeenCalledExactlyOnceWith(pcm, undefined);
+  });
+
+  it.each(['allocation', 'start'] as const)(
+    'reports the existing input error instead of a resume when provider %s fails',
+    async (stage) => {
+      const f = await suspended();
+      const error = new Error('private upstream response');
+      if (stage === 'allocation') f.deps.createProvider.mockRejectedValueOnce(error);
+      else f.provider.start.mockRejectedValueOnce(error);
+      await f.service.resumeFromDictation();
+      expect(eventsOf(f, 'dictation-suspended')).toEqual([]);
+      expect(eventsOf(f, 'error')).toEqual([
+        { callId: selection.callId, inputGeneration: 2, event: { type: 'error', text: '' } },
+      ]);
+      expect(f.provider.dispose).toHaveBeenCalledTimes(stage === 'start' ? 2 : 1);
+      expect(JSON.stringify([f.deps.emit.mock.calls, f.deps.log.warn.mock.calls])).not.toContain(
+        'private upstream response',
+      );
+    },
+  );
+
+  it('does not report a resume when the provider signals an error before its start settles', async () => {
+    const f = await pendingRestart();
+    f.provider.onEvent.mock.calls.at(-1)![0]({ type: 'error', message: 'offline', at: 0 });
+    f.fail();
+    await f.resuming;
+    expect(eventsOf(f, 'dictation-suspended')).toEqual([]);
+    expect(eventsOf(f, 'error').length).toBeGreaterThan(0);
+  });
+
+  it.each(['end', 'suspend', 'owner', 'mute'] as const)(
+    'does not report an input error when %s interrupts the restart',
+    async (action) => {
+      const f = await pendingRestart();
+      if (action === 'end') await f.service.end(1, selection.callId);
+      else if (action === 'suspend') await f.service.suspendForDictation();
+      else if (action === 'mute') await f.service.setInputMuted(1, selection.callId, true);
+      else f.deps.owner.mockReturnValue('owner-b');
+      f.fail();
+      await f.resuming;
+      expect(eventsOf(f, 'error')).toEqual([]);
+      expect(eventsOf(f, 'dictation-suspended').map((e) => e.event.suspended)).toEqual(
+        action === 'suspend' ? [true] : action === 'mute' ? [false] : [],
+      );
+    },
+  );
+
+  it('stays silent when the call ends normally during dictation', async () => {
+    const f = await suspended();
+    await f.service.end(1, selection.callId);
+    await f.service.resumeFromDictation();
+    expect(f.deps.emit.mock.calls.map(([, e]) => e.event)).toEqual([{ type: 'ended' }]);
+    expect(f.deps.createProvider).toHaveBeenCalledOnce();
+  });
+});
+
 it.each(['startPreview', 'start', 'startPlayback'] as const)(
   'keeps a hidden saved speech route usable through %s, but rejects a disabled route',
   async (method) => {

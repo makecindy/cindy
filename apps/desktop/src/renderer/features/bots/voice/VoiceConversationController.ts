@@ -619,6 +619,10 @@ export class VoiceConversationController {
           this.capturedQuestion = input.question;
           event = { type: 'utterance', id: event.itemId, text: event.text };
         }
+        if (event.type === 'error' && this.suspendedForDictation && inputGeneration > this.inputGeneration) {
+          this.fail('connection', event.text);
+          return;
+        }
         if (inputGeneration !== this.inputGeneration) return;
         if (this.state.muted) {
           if (event.type === 'error' && this.resumingInput) this.patch({ microphoneError: true });

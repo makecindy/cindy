@@ -1638,7 +1638,22 @@ export class VoiceConversationService {
       try {
         await call.inputReady;
       } catch {
+        const restartFailed =
+          this.call === call &&
+          this.deps.owner() === call.owner &&
+          !call.suspendedForDictation &&
+          !call.speechMuted &&
+          (!call.input || call.input === input);
+        if (restartFailed) {
+          this.deps.log?.warn('call resume after dictation failed', { callId: call.id });
+          this.deps.emit(call.sender, {
+            callId: call.id,
+            inputGeneration: call.inputGeneration,
+            event: { type: 'error', text: '' },
+          });
+        }
         if (call.input === input) await this.stopInput(call);
+        if (restartFailed) return;
       }
     }
     if (this.call === call && this.deps.owner() === call.owner && !call.suspendedForDictation) {
