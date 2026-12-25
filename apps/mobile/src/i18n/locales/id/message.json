@@ -425,6 +425,7 @@
     "targetModelWindowUnverified": "Jendela konteks model tujuan belum dapat diverifikasi saat ini, jadi model tidak diganti. Pilih model yang tersedia dari daftar model, lalu lanjutkan pengiriman antrean.",
     "acpModelNotOffered": "Mesin plugin tidak menyediakan model yang dipilih. Pemilik tugas dapat mencoba memilih model lain di samping kotak pesan, lalu mencoba lagi. Jika tidak ada model yang tersedia, periksa koneksi mesin.",
     "workdirMissing": "Direktori kerja tugas ini sudah tidak ada, sehingga pesanmu tidak terkirim. Pulihkan direktori lalu coba lagi, atau mulai tugas baru.",
+    "workdirMissingStatus": "Tidak terkirim, folder kerja tidak ditemukan",
     "credentialSwitchWait": "Menunggu tugas Codex lain selesai; pesan akan dikirim otomatis setelahnya",
     "aborting": "Menghentikan; pesan dalam antrean akan tetap di sini",
     "paused": "Antrean dijeda; pesan dalam antrean tidak dikirim otomatis",
