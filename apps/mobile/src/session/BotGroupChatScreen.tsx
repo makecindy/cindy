@@ -196,6 +196,20 @@ import {
   type BotGroupMessageOverlayTarget,
 } from './BotGroupMessageGestures';
 import { compactMessageBubble, messageBubbleBase, userMessageBubble } from './messageBubbleStyles';
+import { botGroupErrorCode } from './botGroupRemote';
+import { isTransientRemoteError } from '@/device-link/remoteRetry';
+
+const TRANSIENT_UNREAD_READ_ERRORS = new Set(['REQUEST_TIMEOUT', 'SERVICE_ERROR', 'CHAT_UNAVAILABLE', 'HOST_NOT_READY', 'INTERNAL']);
+
+function isTransientUnreadReadError(error: unknown): boolean {
+  const code = botGroupErrorCode(error);
+  if (code !== null) return TRANSIENT_UNREAD_READ_ERRORS.has(code);
+  if (isTransientRemoteError(error)) return true;
+  const status = error && typeof error === 'object'
+    ? (error as { status?: unknown; statusCode?: unknown }).status ?? (error as { status?: unknown; statusCode?: unknown }).statusCode
+    : undefined;
+  return status === 0 || status === 429 || (typeof status === 'number' && status >= 500 && status < 600);
+}
 
 function isMobileGroupMessageQuotable(message: BotGroupMessageView, rootId?: string): boolean {
   if (isBotGroupMessageQuotable(message, rootId)) return true;
@@ -416,6 +430,8 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
     return win;
   }, [readingVisitScope, latestGroup?.historyRevision]);
   const page = useSyncExternalStore(reading.subscribe, reading.getSnapshot);
+  const readingRef = useRef(reading);
+  readingRef.current = reading;
   const tailFloor = latestGroup?.hasMoreBefore ? latestGroup.pageOldestSequence : (latestGroup ? null : undefined);
   const candidateStart = chat.loadReadingPage && !threadRootId && !messageId && latestGroup?.conversationKind !== 'direct'
     ? reading.start(latestGroup, chat.threadMeta?.readSeq ?? latestGroup?.readSequence, chat.verified !== false, tailFloor) : null;
@@ -423,11 +439,25 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const start = offlineFallbackLatched ? null : candidateStart;
   readingModeRef.current = start !== null;
   const separate = start !== null && !reading.reachesTail(latestGroup?.messages ?? [], tailFloor);
+  const [tailFallback, setTailFallback] = useState<{ reading: BotGroupUnreadWindow; allowed: boolean } | null>(null);
   const loadForward = useCallback(() => {
     if (start === null || !chat.loadReadingPage) return;
-    if (chat.verified === false) reading.prefetch(start, chat.loadReadingPage);
-    else void reading.load(start, chat.loadReadingPage);
+    const fetchPage = chat.loadReadingPage;
+    if (chat.verified === false) { reading.prefetch(start, fetchPage); return; }
+    void reading.load(start, async after => {
+      try {
+        return await fetchPage(after);
+      } catch (error) {
+        if (readingRef.current === reading) {
+          const transient = isTransientUnreadReadError(error);
+          setTailFallback(previous => ({ reading, allowed: transient && (previous?.reading !== reading || previous.allowed) }));
+        }
+        throw error;
+      }
+    });
   }, [reading, start, chat.loadReadingPage, chat.verified]);
+  const showTail = separate && page.failed && !page.loaded && tailFallback?.reading === reading && tailFallback.allowed;
+  const readingFailedUnloaded = separate && page.failed && !page.loaded;
   useEffect(() => {
     if (separate && !page.failed && !page.messages.length) loadForward();
   }, [separate, page, loadForward]);
@@ -491,14 +521,14 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       return changed ? next : messages;
     });
   }, [latestGroup, reading, start]);
-  const group = useMemo(() => !latestGroup || start === null ? latestGroup : {
+  const group = useMemo(() => !latestGroup || start === null || showTail ? latestGroup : {
     ...latestGroup, hasMoreBefore: reading.before !== null,
     messages: separate ? page.messages : mergeReadingMessages(page.messages, latestGroup.messages),
     plans: [...new Map([...page.plans, ...latestGroup.plans].map(plan => [plan.id, plan])).values()],
     ...(latestGroup.executionFailures !== undefined || page.executionFailures?.length
       ? { executionFailures: mergeBotGroupReadingFailures(latestGroup.messages, latestGroup.executionFailures, page.executionFailures) }
       : {}),
-  }, [latestGroup, page, start, separate, reading]);
+  }, [latestGroup, page, start, separate, reading, showTail]);
   const mask = useGroupPersonalMask(groupId, deviceId, !!group?.serverBacked && group.conversationKind !== 'direct' && (!deviceId || group.supportsPersonalMask === true), chat.act, group);
   const replyControls = BOT_GROUP_PERSONAL_REPLIES_ENABLED && mask.state ? mask : null;
   const [foreground, setForeground] = useState(() => AppState.currentState === 'active');
@@ -2009,9 +2039,9 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
               importantForAccessibility={isReading ? 'auto' : 'no-hide-descendants'}
             >
               <FrozenPane frozen={!isReading}>
-                {separate && page.failed && !page.loaded ? <MainWindowActionButton action={{ label: t('groupChat.thread.retryOlder'), onPress: loadForward }} />
-                  : (separate && !page.loaded || waitingForEntryPosition) ? <ActivityIndicator color={colors.textSecondary} />
-                  : <MessageListVisibilityContext.Provider value={readingPreviewVisibility}>
+                {readingFailedUnloaded ? <MainWindowActionButton action={{ label: t('groupChat.thread.retryOlder'), onPress: loadForward, testID: 'botGroup.unreadRetry' }} /> : null}
+                {!readingFailedUnloaded && !showTail && ((separate && !page.loaded) || waitingForEntryPosition) ? <ActivityIndicator color={colors.textSecondary} /> : null}
+                {showTail || !(readingFailedUnloaded || (separate && !page.loaded) || waitingForEntryPosition) ? <MessageListVisibilityContext.Provider value={readingPreviewVisibility}>
                   <GroupTimelineScrollContext.Provider value={readingTimelineScroll}>
                     <BotGroupTimeline
                       key={viewportOwner + '/reading/' + (visit.entryMessageId ?? '')}
@@ -2023,11 +2053,11 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
                       pending={separate ? undefined : chat.pending}
                       onMessageLayout={messageLayout}
                       onOriginalLayout={readingOriginalLayout}
-                      loadOlder={threadRootId ? loadOlderReplies : chat.loadOlder || start !== null ? loadOlderMessages : undefined}
+                      loadOlder={threadRootId ? loadOlderReplies : showTail ? chat.loadOlder : chat.loadOlder || start !== null ? loadOlderMessages : undefined}
                       loadingOlder={page.loadingBefore || chat.loadingOlder}
                     />
                   </GroupTimelineScrollContext.Provider>
-                  </MessageListVisibilityContext.Provider>}
+                  </MessageListVisibilityContext.Provider> : null}
               </FrozenPane>
             </View>
           ) : null}

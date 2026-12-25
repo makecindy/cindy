@@ -6581,6 +6581,43 @@ describe('main group timeline unread divider', () => {
   const inReadingTimeline = (testId: string) =>
     [...node.querySelectorAll('[data-testid="botGroup.timeline"]')].at(-1)?.querySelector(`[data-testid="${testId}"]`) ?? null;
 
+  it('keeps the verified latest messages when the first unread page fails transiently, then opens the unread page on retry', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const loadForward = vi.fn()
+      .mockRejectedValueOnce(new Error('REQUEST_TIMEOUT'))
+      .mockResolvedValueOnce({ messages: rows(201, 50), plans: [], next: '250' });
+    const markRead = vi.fn();
+    Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, markRead, threadMeta: { shares: {}, readSeq: '200' } });
+    await render(group({ serverBacked: true, messages: rows(1101, 20), hasMoreBefore: true, pageOldestSequence: 1101 }), 'ready', undefined, '');
+    expect(loadForward).toHaveBeenCalledWith('200');
+    expect(inReadingTimeline('botGroup.row.msg1120')).not.toBeNull();
+    expect(inReadingTimeline('botGroup.row.msg1101')).not.toBeNull();
+    expect(byId('botGroup.unreadRetry')).not.toBeNull();
+    expect(markRead).not.toHaveBeenCalled();
+    expect(loadForward).toHaveBeenCalledTimes(1);
+    await click('botGroup.unreadRetry');
+    expect(loadForward).toHaveBeenLastCalledWith('200');
+    expect(inReadingTimeline('botGroup.row.msg201')).not.toBeNull();
+    expect(inReadingTimeline('botGroup.row.msg1120')).toBeNull();
+    expect(byId('botGroup.unreadRetry')).toBeNull();
+  });
+
+  it('hides the fallback when a later retry fails with a non-transient error', async () => {
+    const rows = (start: number, n: number) => Array.from({ length: n }, (_, i) =>
+      message('msg' + (start + i), start + i, { content: 'Seq ' + (start + i), serverSequence: String(start + i) }));
+    const loadForward = vi.fn()
+      .mockRejectedValueOnce(new Error('REQUEST_TIMEOUT'))
+      .mockRejectedValueOnce(new Error('INVALID_PARAMS'));
+    Object.assign(h.chat, { server: true, verified: true, loadReadingPage: loadForward, markRead: vi.fn(), threadMeta: { shares: {}, readSeq: '200' } });
+    await render(group({ serverBacked: true, messages: rows(1101, 20), hasMoreBefore: true, pageOldestSequence: 1101 }), 'ready', undefined, '');
+    expect(inReadingTimeline('botGroup.row.msg1120')).not.toBeNull();
+    await click('botGroup.unreadRetry');
+    expect(loadForward).toHaveBeenCalledTimes(2);
+    expect(inReadingTimeline('botGroup.row.msg1120')).toBeNull();
+    expect(byId('botGroup.unreadRetry')).not.toBeNull();
+  });
+
   it('shows a running thread from the latest snapshot while reading an earlier unread window', async () => {
     const history = Array.from({ length: 50 }, (_, i) => message('old' + i, 201 + i, { serverSequence: String(201 + i) }));
     Object.assign(h.chat, { server: true, verified: true, threadMeta: { shares: {}, readSeq: '200' },
