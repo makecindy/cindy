@@ -57,6 +57,7 @@ export interface FileLockOptions {
 
 export interface SecurityBoundaryLockOptions extends FileLockOptions {
   onFailure?: (failure: { reason: 'busy' | 'unavailable'; code: LockFailureCode }) => void;
+  reclaimFreshDeadOwner?: boolean;
 }
 
 interface LockRecord {
@@ -257,7 +258,7 @@ export async function withSecurityBoundaryLock<T>(
   for (;;) {
     opts.beforeAttempt?.();
     await recoverPendingOwnRecord(lockPath);
-    if (await reclaimInProgress(lockPath, true, opts.beforeAttempt)) {
+    if (await reclaimInProgress(lockPath, true, opts.beforeAttempt, opts.reclaimFreshDeadOwner === true)) {
       reason = 'busy';
       failureCode = 'reclaim-in-progress';
       if (Date.now() >= deadline) break;
@@ -314,6 +315,7 @@ export async function withSecurityBoundaryLock<T>(
           (observed) => {
             observation = observed;
           },
+          opts.reclaimFreshDeadOwner === true,
         );
         if (stale) {
           opts.beforeAttempt?.();
@@ -323,6 +325,7 @@ export async function withSecurityBoundaryLock<T>(
             stale,
             true,
             opts.beforeAttempt,
+            opts.reclaimFreshDeadOwner === true,
           );
           if (takeover === 'taken') {
             takeovers += 1;
@@ -360,7 +363,7 @@ export async function withSecurityBoundaryLock<T>(
       const { nonce } = publishedLock;
       const [published, reclaiming] = await Promise.all([
         readLockRecord(lockPath, true),
-        reclaimInProgress(lockPath, true, opts.beforeAttempt),
+        reclaimInProgress(lockPath, true, opts.beforeAttempt, opts.reclaimFreshDeadOwner === true),
       ]);
       if (reclaiming || typeof published === 'string' || published.nonce !== nonce) {
         await cleanupPublishedLock(lockPath, opts.label, publishedLock);
@@ -406,6 +409,7 @@ async function inspectStaleLock(
   allowMalformedTakeover = false,
   requireCompleteRecord = false,
   observe?: (code: LockFailureCode) => void,
+  allowFreshDeadOwner = false,
 ): Promise<StaleLockCandidate | null> {
   let stat: Awaited<ReturnType<typeof fsp.stat>>;
   try {
@@ -421,15 +425,20 @@ async function inspectStaleLock(
   if (typeof record !== 'string' && record.state === 'released') {
     return { kind: 'record', record };
   }
-  if (Date.now() - stat.mtimeMs <= LOCK_STALE_MS) {
-    observe?.('lock-fresh');
-    return null;
-  }
+  const fresh = Date.now() - stat.mtimeMs <= LOCK_STALE_MS;
   if (record === 'malformed') {
+    if (fresh) {
+      observe?.('lock-fresh');
+      return null;
+    }
     if (allowMalformedTakeover) {
       return { kind: 'malformed', identity: malformedLockIdentity(stat) };
     }
     observe?.('lock-record-invalid');
+    return null;
+  }
+  if (fresh && !allowFreshDeadOwner) {
+    observe?.('lock-fresh');
     return null;
   }
   const createdAtMs = Number.isFinite(stat.birthtimeMs) && stat.birthtimeMs > 0
@@ -898,6 +907,7 @@ async function quarantineStaleLock(
   expected: StaleLockCandidate,
   requireCompleteRecord = false,
   beforeAttempt?: () => void,
+  allowFreshDeadOwner = false,
 ): Promise<'taken' | 'reclaiming' | 'changed' | 'retry' | 'failed'> {
   beforeAttempt?.();
   const gate = await acquireReclaimGate(lockPath, 0, true, beforeAttempt);
@@ -910,6 +920,8 @@ async function quarantineStaleLock(
       lockPath,
       expected.kind === 'malformed',
       requireCompleteRecord,
+      undefined,
+      allowFreshDeadOwner,
     );
     beforeAttempt?.();
     if (!sameStaleCandidate(current, expected)) return 'changed';
@@ -936,12 +948,14 @@ async function reclaimInProgress(
   lockPath: string,
   requireProcessIdentity = true,
   beforeAttempt?: () => void,
+  allowFreshDeadOwner = false,
 ): Promise<boolean> {
   if (await legacyReclaimInProgress(lockPath, beforeAttempt)) return true;
   return (await findActiveReclaimGate(
     reclaimGateDirPath(lockPath),
     requireProcessIdentity,
     beforeAttempt,
+    allowFreshDeadOwner,
   )) !== null;
 }
 
@@ -1005,6 +1019,7 @@ async function findActiveReclaimGate(
   dirPath: string,
   requireProcessIdentity = true,
   beforeAttempt?: () => void,
+  allowFreshDeadOwner = false,
 ): Promise<string | null> {
   let entries: string[];
   try {
@@ -1055,7 +1070,7 @@ async function findActiveReclaimGate(
     const createdAtMs = Number.isFinite(stat.birthtimeMs) && stat.birthtimeMs > 0
       ? stat.birthtimeMs
       : (Number.isFinite(stat.mtimeMs) && stat.mtimeMs > 0 ? stat.mtimeMs : null);
-    if (fresh || await isRecordOwnerActive(record, createdAtMs)) {
+    if ((fresh && !allowFreshDeadOwner) || await isRecordOwnerActive(record, createdAtMs)) {
       active.push({ filePath, record });
     } else {
       beforeAttempt?.();

@@ -52,6 +52,7 @@ function open(file: string, side: Side, epoch: string, current: () => void): Wri
     finished: withSecurityBoundaryLock(file, {
       label: 'subscription-writer', waitMs: 0,
       beforeAttempt() { current(); parent(); },
+      reclaimFreshDeadOwner: true,
     }, async status => {
       if (!status.held) unavailable();
       current();
