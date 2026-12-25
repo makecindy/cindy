@@ -265,3 +265,38 @@ it('reads again when durable interruptions were temporarily filtered out', async
   expect(load).toHaveBeenCalledTimes(2);
   expect(reader.cached()?.tasks[0].sessionId).toBe('visible-again');
 });
+
+const awaiting = (sessionId: string, ...sources: string[]): StartupInterruptedTask => ({
+  sessionId, title: `${sessionId} question`, startedAt: 1, direct: true,
+  interruptions: (sources.length ? sources : [sessionId]).map((id): [string, number] => [id, 1]),
+});
+
+it('counts a task stopped on a startup question as waiting and selects it for attention', () => {
+  expect(projectHostTaskActivity([], { awaitingAnswer: [awaiting('asked')] })).toMatchObject({
+    waitingCount: 1, unreadCount: 0, selected: { sessionId: 'asked', title: 'asked question', status: 'attention' },
+  });
+});
+
+it('counts a startup question and a separate interruption once each', () => {
+  expect(projectHostTaskActivity([], {
+    interrupted: [startupActivity('broken').tasks[0]], awaitingAnswer: [awaiting('asked')],
+  }).waitingCount).toBe(2);
+});
+
+it('counts a startup question once when the same task is waiting live or also interrupted', () => {
+  expect(projectHostTaskActivity([row('asked', 'needs-interaction')], { awaitingAnswer: [awaiting('asked')] })
+    .waitingCount).toBe(1);
+  expect(projectHostTaskActivity([], {
+    interrupted: [startupActivity('asked').tasks[0]], awaitingAnswer: [awaiting('asked')],
+  }).waitingCount).toBe(1);
+});
+
+it('counts a Worker question under its Lead without hiding the Lead unread result', () => {
+  const summary = projectHostTaskActivity(
+    [row('lead', 'completed', true), row('worker', 'completed', true)],
+    { awaitingAnswer: [awaiting('lead', 'worker')] },
+  );
+  expect(summary).toMatchObject({ waitingCount: 1, unreadCount: 1, selected: { sessionId: 'lead', status: 'attention' } });
+  expect(projectHostTaskActivity([row('lead', 'completed')], { awaitingAnswer: [awaiting('lead', 'worker')] }))
+    .toMatchObject({ waitingCount: 1, unreadCount: 0 });
+});

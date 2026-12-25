@@ -5371,6 +5371,31 @@ describe('AgentIslandService native publishing', () => {
     }
   });
 
+  it('reports a task stopped on a startup question as waiting in the foreground phone summary', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const service = new AgentIslandService({
+      getMainWindow: () => null,
+      nativeHost: { failed: false, headless: true, publish: () => true, suspend: () => undefined },
+    });
+    const overview = vi.fn();
+    service.subscribeTaskOverview(overview);
+    try {
+      const question = { sessionId: 'lead-1', title: 'Lead', startedAt: 1, direct: false, interruptions: [['worker-1', 1]] as [string, number][] };
+      service.setStartupInterruptedTasks([], [question]);
+      expect(overview).toHaveBeenCalled();
+      expect(service.getForegroundTaskActivity()).toMatchObject({
+        waitingCount: 1, selected: { sessionId: 'lead-1', title: 'Lead', status: 'attention' },
+      });
+      overview.mockClear();
+      service.handleSessionInboxFactsChanged('lead-1');
+      expect(overview).toHaveBeenCalledTimes(1);
+      service.setStartupInterruptedTasks([], []);
+      expect(service.getForegroundTaskActivity()).toMatchObject({ waitingCount: 0, selected: null });
+    } finally {
+      service.resetRuntimeState();
+    }
+  });
+
   it('does not play a completion sound or reveal card for a silenced scheduler completion', async () => {
     vi.useFakeTimers();
     try {
