@@ -5653,6 +5653,7 @@
         "manualAdd": "モデルを手動で追加",
         "manualId": "モデル ID",
         "saveProvider": "プロバイダーを保存",
+        "piOnlyHint": "この接続はまず Pi でのみ使用されます。保存後、「{{edit}}」で Claude Code または Codex を設定できます。",
         "removeModel": "モデルを削除",
         "manualContextWindow": "コンテキスト上限（任意）",
         "manualContextWindowHint": "モデルの実際の容量に応じてトークン数、または K・M を入力してください。不明な場合は空欄のままで構いません。",
@@ -7615,6 +7616,7 @@
           "NOT_OWNER": "このリレーを管理できるのは、デプロイまたは開始したコンピュータだけです。",
           "BUSY": "デプロイ中です。しばらくお待ちください。",
           "INVALID_ADDRESS": "グローバル IP またはドメインを、http:// やポートを付けずに入力してください。",
+          "BOOTSTRAP_SAVE_FAILED": "保存できませんでした。書き込み可能な場所を選んでください。",
           "NO_DEPLOYMENT": "まだサーバーにデプロイしていません。",
           "OWNER_MISMATCH": "リレーから返された証明書は、共有リンクの所有者が発行したものではありません。偽のリレーに接続している可能性があるため、参加を中止しました。",
           "OWNER_UNAVAILABLE": "「{{device}}」から応答がありません。そのコンピュータで Cindy が起動していてオンラインか確認するか、共有リンクを送ってもらってください。",
@@ -7777,6 +7779,7 @@
           "version": "リレーのバージョン",
           "latest": "最新",
           "remove": "このリレーを削除",
+          "exportBootstrap": "Agent-Net 初期化ファイルをエクスポート",
           "protocolsBoth": "Device Link と Agent-Net に対応",
           "protocolsLegacy": "Device Link のみ対応",
           "upgradeForSharing": "更新するとほかのアカウントと共有できます",
@@ -11977,6 +11980,12 @@
       "subtitle": "独自のリモート MCP サーバーを接続します。HTTP / Streamable HTTP サーバーは Claude と Codex の両方で利用できます。SSE は Claude 専用です。",
       "cancel": "キャンセル",
       "save": "保存",
+      "initialize": {
+        "oauth": "Bearer 認証が必要です。OAuth トークンを確認してください。",
+        "unauthorized": "認証に失敗しました。認証情報を確認してください。",
+        "server": "サーバーエラーです。後でもう一度お試しください。",
+        "network": "接続できません。ネットワークと URL を確認してください。"
+      },
       "editAria": "編集",
       "deleteAria": "削除",
       "addCustom": {
@@ -14448,14 +14457,14 @@
     "profile": {
       "title": "プロフィール",
       "changeAvatar": "アバターを変更",
-      "avatarFailed": "アバターを変更できませんでした。5 MB未満のPNG、JPEG、WebP画像を選択してください。",
+      "avatarFailed": "アバターを変更できませんでした。5 MB未満のPNG、JPEG、WebP、GIF画像を選択してください。",
       "summary": "自己紹介",
       "summaryPlaceholder": "例：連載小説を書くのが大好きな小説家。少しユーモアがあり、登場人物の心の動きを考えるのが好き。",
       "keepAnimation": "アニメーションを保持",
-      "avatarOriginal": "アニメーション全体を切り抜かずに保存し、EXIF と XMP のメタデータを削除します。",
+      "avatarOriginal": "アニメーション全体を切り抜かずに保存します。",
       "avatarStaticCrop": "切り抜くと 1 フレームだけが残り、アバターは静止画になります。",
       "avatarAnimationTooLarge": "アニメーションが 5 MB を超えています。静止画としてのみ切り抜けます。",
-      "avatarSelectionFailed": "画像を読み込めませんでした。5 MB 以下の PNG、JPEG、WebP 画像を選んでください。",
+      "avatarSelectionFailed": "画像を読み込めませんでした。5 MB 以下の PNG、JPEG、WebP、GIF 画像を選んでください。",
       "personality": "性格と話し方",
       "sourceLength": "{{length}} / {{limit}} UTF-16 コード単位（前後の空白を除く）。",
       "sourceExcess": "上限を {{excess}} 単位超えています。保存するには文章を短くしてください。",
@@ -15512,6 +15521,11 @@
           "accessChatHint": "グループのメッセージだけを元に答えます。あなたの記憶や個人情報は読まず、ツールも使いません。",
           "accessToolsTitle": "ツールと情報も使える",
           "accessToolsHint": "{{name}} の既存ツールとあなたの個人情報を使えます。結果は全員に表示されます。既存の承認ルールは有効で、取り消しても完了した操作は元に戻せません。",
+          "ownedMemberAccessChatHint": "他のメンバーが尋ねたときは、グループのメッセージだけを元に答えます。あなたの記憶や個人情報は読まず、ツールも使いません。",
+          "ownedMemberAccessToolsHint": "他のメンバーが尋ねたときは、{{name}} の既存ツールとあなたの個人情報を使えます。結果は全員に表示されます。既存の承認ルールは有効で、取り消しても完了した操作は元に戻せません。",
+          "memberAccessNoneHint": "このグループで応答を求められるのは所有者のみです。",
+          "memberAccessChatHint": "他のメンバーが尋ねたときは、グループのメッセージだけを元に答えます。所有者の記憶や個人情報は読まず、ツールも使いません。",
+          "memberAccessToolsHint": "他のメンバーが尋ねたときは、既存ツールと所有者の個人情報を使えます。結果は全員に表示されます。既存の承認ルールは引き続き適用されます。",
           "capabilitiesRow": "{{name}} のツールと権限",
           "accessMenu": "このグループでの権限",
           "botControls": {
@@ -16677,6 +16691,8 @@
       "nestedCount_other": "タスク {{count}} 件",
       "viewAllTasks_other": "全 {{count}} 件を見る",
       "collapseNested": "タスクを折りたたむ",
+      "needsResponse_other": "{{count}} 件が対応待ち",
+      "expandNested": "タスクを表示",
       "separateWindowNotice": "リアルタイムの進捗はメインウィンドウで確認してください。",
       "addAutomation": "新規",
       "noAutomations": "関連する自動化はありません",
@@ -19657,7 +19673,7 @@
     },
     "errorBanner": {
       "companionModelRequired": "このチャットで利用できるモデルを選ぶか、メインのコンピューターで「設定 → モデルプロバイダー → スマートルーティング」から仲間のモデルを設定し、元のメッセージを再試行してください。",
-      "companionDefaultModelHint": "{{message}}仲間のデフォルトモデルを変更したばかりの場合は、「プロバイダー → スマートルーティング」で元のモデルに戻せます。",
+      "companionDefaultModelHint": "{{message}}仲間のデフォルトモデルを変更したばかりの場合は、「プロバイダー → スマートルーティング」で元のモデルに戻せます。それでも切り替えられない場合は、仲間の設定で「仲間を再起動」を選んでコンテキストを再構築してください（会話履歴と送信待ちのメッセージは保持され、失敗した切り替え待ちのモデル選択は削除されます）。再起動後は、利用可能なモデルか、より小さいコンテキストウィンドウのモデルを選んで再送信してください。",
       "companionRequestTooLarge": "この相棒との会話がローカルプロキシのリクエストサイズ上限を超えました。テキストの進捗と待機キューを保持したまま圧縮または再構築して続行できます。",
       "requestStillTooLarge": "圧縮または再構築後もリクエストがサイズ上限を超えています。再送信は行っていません。内容を短くするか大きな添付ファイルを外してからお試しください。",
       "compactAndRecoverCompanion": "圧縮して相棒の会話を再開",
@@ -19912,6 +19928,7 @@
       "enablePlugin": "プラグインを有効にする",
       "dismissTitle": "過去の失敗通知を閉じる"
     },
+    "worktreeCheckoutPending": "チェックアウト待ちです。予約済みのブランチ {{branch}} は、タスクの作業領域をチェックアウトすると作成されます。それまではプラグインの呼び出しと外部アクセスが制限されます。この状態でツールが表示されなくても、プラグインのインストール状況、認可、ゲートウェイの状態は判断できません。",
     "worktreeRestoreBanner": {
       "text": "このタスクの worktree「{{name}}」は回収されました（ディレクトリが存在しません）。",
       "textAutoRestoreFailed": "メッセージ送信時に worktree「{{name}}」を自動で復元できませんでした：{{message}}。",
@@ -25310,6 +25327,7 @@
     },
     "teamView": {
       "existingEdit": {
+        "identity": "ロールと識別子",
         "customRole": "カスタム",
         "roleName": "カスタムロール名",
         "customRoleRequired": "カスタムロール名を入力してください",

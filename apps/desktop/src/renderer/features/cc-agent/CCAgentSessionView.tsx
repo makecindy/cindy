@@ -211,6 +211,7 @@ import { GoalIndicator } from '@/components/new-chat/GoalIndicator';
 import { PinnedPlanPanel } from '@/components/new-chat/PinnedPlanPanel';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { useClaudeSessionOwnerRecovery } from './hooks/useClaudeSessionOwnerRecovery';
+import { useSessionDwellPrewarm } from './hooks/useSessionDwellPrewarm';
 import { useStopOrcaCollab } from './hooks/useStopOrcaCollab';
 import { useWorkerProjection, useWorkerProjectionOwner } from './hooks/workerProjectionStore';
 import type { CreateWorkerForm } from './CreateWorkerPopover';
@@ -284,6 +285,7 @@ import { CLAUDE_SUBSCRIPTION_OPUS_PLAN_MISMATCH_REASON } from '../../../shared/c
 import { refreshPendingAlerts, useInterruptedAskClientId } from '@/hooks/usePendingAlertAttention';
 import { CredentialSwitchWaitBanner } from '@/components/chat/CredentialSwitchWaitBanner';
 import { UpgradeBanner } from '@/components/chat/UpgradeBanner';
+import { WorktreeCheckoutNotice } from '@/components/chat/WorktreeCheckoutNotice';
 import { WorktreeRestoreBanner } from '@/components/chat/WorktreeRestoreBanner';
 import { TaskMoveBanner } from './TaskMoveBanner';
 import { ConnectProviderBanner } from '@/components/onboarding/ConnectProviderBanner';
@@ -5120,6 +5122,18 @@ function CCAgentSessionContent({
   const deferredCreationSendDispatchingRef = useRef(false);
   const typedWhileAwaitingCreationRef = useRef(false);
 
+  useSessionDwellPrewarm({
+    sessionId: confirmedSessionId,
+    session,
+    remoteDeviceId,
+    viewVisible,
+    paneFocused,
+    readOnly,
+    cindyMakeInputLocked,
+    worktreePreparing,
+    awaitingCreation,
+  });
+
   const handleComposerTyping = useCallback(() => {
     if (readOnly || cindyMakeInputLocked || worktreePreparing) return;
     if (awaitingCreation) {
@@ -7692,6 +7706,10 @@ function CCAgentSessionContent({
 
             {viewVisible && session && !readOnlyProp && (
               <TaskMoveBanner session={session} style={{ width: inputWidth }} />
+            )}
+
+            {viewVisible && !readOnly && sessionId && localTaskComposer && !session?.agentDeviceId && (
+              <WorktreeCheckoutNotice sessionId={sessionId} style={{ width: inputWidth }} />
             )}
 
             {viewVisible && !readOnly && sessionId && rightSidebarDeviceLinkDeviceId !== undefined && !isStreaming && !agentStatus.isRunning && (

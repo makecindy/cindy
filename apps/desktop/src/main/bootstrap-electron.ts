@@ -610,6 +610,7 @@ import { createHostPluginPickDialog } from './host-window-adapters/hostPluginPic
 import { createHostPluginTaskFocus } from './host-window-adapters/hostPluginTaskFocusCore.js';
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxy } from './host-ipc-proxy';
 import { createSetupHostApplyPort } from './setup-migration/setupHostApplyPort';
+import { createHostSetupSkillPorts } from './setup-migration/setupHostSkillPortsCore';
 import { installSetupHostApply } from './setup-migration/setupWindowCore';
 import { createHostGitWatchClient } from './host-git-watch';
 import { createPinnedCardModeRelay, SET_PINNED_CARD_SUMMARIES_CHANNEL } from './hostPinnedCardModeRelay.js';
@@ -973,6 +974,7 @@ import {
 import { createViewerUpgradeResumeAttempt } from './remote-daemon-bridge/viewerUpgradeResume.js';
 import { configureSharedImageAccess } from './cindy-media/sharedImageCatalog.js';
 import { configureRemoteDecisionsAccess } from './cindy-evaluate/remoteDecisions.js';
+import { createProviderShareDesktopCutover } from './host-window-adapters/providerShareCutover.desktop.js';
 import { listWorkerAgentLocations } from './maker-ipc/workerAgentLocations.js';
 import { closeSharedTasksBeforeLogout } from './device-link/sharedTaskRuntime.js';
 import { closeSharedTasksBeforeAccountHandover } from './device-link/sharedTaskAccountBoundary.js';
@@ -1913,6 +1915,10 @@ function projectWindowOwnerStamp() {
   const { dataOwnerId, ownerGeneration } = authManager.getAuthState();
   return { dataOwnerId, ownerGeneration };
 }
+const providerShare = createProviderShareDesktopCutover({
+  hostClientMode,
+  currentOwner: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending ? null : projectWindowOwnerStamp(),
+});
 if (hostClientMode) {
   console.log('[bootstrap-electron] client mode requested at startup');
 }
@@ -1956,6 +1962,8 @@ export function openRegionalClientWindow(sender: Electron.WebContents) {
 }
 
 let scanHostSkillsForSetup: RegisterSetupMigrationOptions['scanHostSkills'];
+let installHostSkillForImport: RegisterSetupMigrationOptions['installHostSkill'];
+let setHostSkillEnabledForImport: RegisterSetupMigrationOptions['setHostSkillEnabled'];
 let setHostPluginEnabledForImport: RegisterSetupMigrationOptions['setHostPluginEnabled'];
 
 const ownerLocationPickerTitles = {
@@ -2203,6 +2211,19 @@ function installHostClientMode(): boolean {
     check();
     return result;
   };
+  const hostSetupSkillPorts = createHostSetupSkillPorts({
+    findEntry: channel => findHostIpcEntry(channel),
+    readWindow: () => mainWindowRef,
+    isTrustedWindow: window => !window.isDestroyed() && isTrustedAppRendererWindow(window),
+    readDocument: window => capturePickerDocument?.(window.webContents) ?? null,
+    readOwner: () => projectWindowOwnerStamp(),
+    boundaryPending: () => isAppSessionBoundaryPending(),
+    ownerBoundaryPending: () => authManager.getAuthState().ownerBoundaryPending === true,
+    matchesOwner: (expected, current) => matchesHostIpcOwnerStamp(expected, current),
+    invoke: (entry, args, document) => ipcProxy.invoke(entry, args, document),
+  });
+  installHostSkillForImport = hostSetupSkillPorts.installHostSkill;
+  setHostSkillEnabledForImport = hostSetupSkillPorts.setHostSkillEnabled;
   hostManagementIpcProxy = ipcProxy;
   const gitWatchClient = createHostGitWatchClient(ipcProxy, projectWindowOwnerStamp, () => eventBridge.reconnect());
   const pinnedCardMode = createPinnedCardModeRelay({
@@ -2434,6 +2455,9 @@ function installHostClientMode(): boolean {
         return deliverPluginRead(document.signal, () =>
           isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending ? null : projectWindowOwnerStamp(),
         () => ipcProxy.invoke(entry, args, document));
+      }
+      if (providerShare.handles(entry.channel)) {
+        return providerShare.proxy.invoke(event, entry.channel, args, document, wireArgs => ipcProxy.invoke(entry, wireArgs, document));
       }
       if (entry.channel === 'analytics:settings-set-enabled' || entry.channel === 'analytics:settings-reset-enabled') {
         return invokeAnalyticsPreference({ scope: readMemberOwner, connection: () => modelConnection },
@@ -3226,6 +3250,7 @@ function installHostClientMode(): boolean {
     onPluginUiState: frame => { relayPluginUiState(frame); },
     onPluginPush: (channel, payload, ownerStamp) => {
       if (relayHost.receive(channel, payload, ownerStamp)) return;
+      if (providerShare.windows.route(channel, payload, ownerStamp)) return;
       if (isDocumentScopedImPushChannel(channel)) {
         feishuRegistrationPush.receive(channel, payload, ownerStamp);
         return;
@@ -9276,6 +9301,8 @@ const registerIpcHandlers = () => {
   registerSetupMigration({
     hostClient: hostClientMode, setHostPluginEnabled: setHostPluginEnabledForImport,
     scanHostSkills: scanHostSkillsForSetup,
+    installHostSkill: installHostSkillForImport,
+    setHostSkillEnabled: setHostSkillEnabledForImport,
     getMaker: getMakerCore,
     getManagedSkillRoots: () => getGhostManager().managedRootDirs(),
     getBuiltInSkills: () => builtInSkillDescriptors(
@@ -12200,24 +12227,26 @@ async function initializeReadyDesktop(): Promise<void> {
   );
   installTaskMoveHost();
   registerSharedTaskIpc(isSharedTaskAvailable, isSharedTaskRelayOnline, waitForSharedTaskRelay);
-  registerProviderShareIpc({ hostClientMode });
-  configureSharedImageAccess({
-    getReceivedShares, findReceivedShare, invoke: remoteBackgroundInvoke,
-    captureOwner: () => {
-      const owner = activeOwnerScopeKey();
-      return () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner;
-    },
-  });
-  configureRemoteDecisionsAccess({
-    listLocations: listWorkerAgentLocations,
-    findReceivedShare,
-    readDisableOverrides: readModelDisableOverrides,
-    invoke: remoteBackgroundInvoke,
-    captureOwner: () => {
-      const owner = activeOwnerScopeKey();
-      return () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner;
-    },
-  });
+  registerProviderShareIpc({ hostClientMode, legacyRetired: providerShare.legacyRetired });
+  if (!providerShare.legacyRetired) {
+    configureSharedImageAccess({
+      getReceivedShares, findReceivedShare, invoke: remoteBackgroundInvoke,
+      captureOwner: () => {
+        const owner = activeOwnerScopeKey();
+        return () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner;
+      },
+    });
+    configureRemoteDecisionsAccess({
+      listLocations: listWorkerAgentLocations,
+      findReceivedShare,
+      readDisableOverrides: readModelDisableOverrides,
+      invoke: remoteBackgroundInvoke,
+      captureOwner: () => {
+        const owner = activeOwnerScopeKey();
+        return () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner;
+      },
+    });
+  }
   onQuit('self-hosted-relay', registerSelfHostedRelayIpc(), 'async');
   setAgentNetSwitchRemoteHandler(agentNetSwitchRemoteHandler());
   const peerAppUpdateHandler = getDesktopPeerAppUpdateHandler();
@@ -12284,7 +12313,7 @@ async function initializeReadyDesktop(): Promise<void> {
   });
 
   const recoverReceivedShares = () => {
-    if (process.platform === 'darwin') wakeReceivedShareRefresh(() => !getPowerSleepTime().suspended && net.isOnline());
+    if (process.platform === 'darwin' && !providerShare.legacyRetired) wakeReceivedShareRefresh(() => !getPowerSleepTime().suspended && net.isOnline());
   };
   const stopShareSleepWake = subscribeSleepState(state => {
     if (state === 'awake') recoverReceivedShares();
@@ -12629,7 +12658,7 @@ onQuit('git-context', () => disposeGitContext(), 'async');
 
 const stopPiUsageRecovery = onUsagePricingChanged(() => { void retryPendingPiUsageReceipts(); });
 onQuit('pi-usage-recovery', stopPiUsageRecovery, 'sync');
-onQuit('provider-share-usage', flushProviderShareUsageStore, 'post-async');
+if (!providerShare.legacyRetired) onQuit('provider-share-usage', flushProviderShareUsageStore, 'post-async');
 onQuit('message-persistence', drainPersistQueue, 'post-async');
 onQuit('db-client', async () => {
   await flushPluginTaskLifecycle();

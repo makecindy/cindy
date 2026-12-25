@@ -145,8 +145,9 @@ test('the guest request actions are assembled but no production module loads the
         if (text.includes('provider-share-guest-local') || (text.includes('providerShareGuestLocalCore') && !file.endsWith('provider-share-guest-local.ts'))) {
           importers.push(rel);
         }
-        if (text.includes('provider-share-command') || text.includes('provider-share-guest-cross-region-live')
-          || (text.includes('provider-share-guest-cross-region') && rel !== liveAssembly)) {
+        if (text.includes('provider-share-command') || text.includes('provider-share-guest-joint')
+          || (text.includes('provider-share-guest-cross-region-live') && rel !== path.join('assembly', 'provider-share-guest-joint.ts'))
+          || (text.includes('provider-share-guest-cross-region') && rel !== liveAssembly && rel !== path.join('assembly', 'provider-share-guest-joint.ts'))) {
           externalDormantImporters.push(rel);
         }
       }

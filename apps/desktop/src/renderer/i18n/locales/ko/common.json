@@ -5653,6 +5653,7 @@
         "manualAdd": "모델 직접 추가",
         "manualId": "모델 ID",
         "saveProvider": "제공자 저장",
+        "piOnlyHint": "이 연결은 우선 Pi에서만 사용됩니다. 저장한 후 “{{edit}}”에서 Claude Code 또는 Codex를 설정하세요.",
         "removeModel": "모델 제거",
         "manualContextWindow": "컨텍스트 상한 (선택 사항)",
         "manualContextWindowHint": "모델이 실제로 지원하는 용량에 따라 토큰 수 또는 K, M을 입력하세요. 모르면 비워 두세요.",
@@ -7615,6 +7616,7 @@
           "NOT_OWNER": "이 중계는 배포하거나 시작한 컴퓨터에서만 관리할 수 있습니다.",
           "BUSY": "배포가 진행 중입니다. 잠시 기다려 주세요.",
           "INVALID_ADDRESS": "http://와 포트 없이 공인 IP 또는 도메인을 입력하세요.",
+          "BOOTSTRAP_SAVE_FAILED": "파일을 저장할 수 없습니다. 쓰기 가능한 폴더를 선택하세요.",
           "NO_DEPLOYMENT": "아직 서버에 배포하지 않았습니다.",
           "OWNER_MISMATCH": "중계가 보낸 인증서를 공유 링크의 소유자가 발급하지 않았습니다. 가짜 중계에 연결되었을 수 있어 참여를 중단했습니다.",
           "OWNER_UNAVAILABLE": "'{{device}}'에서 응답이 없습니다. 그 컴퓨터에서 Cindy가 켜져 있고 온라인인지 확인하거나 공유 링크를 받아 주세요.",
@@ -7777,6 +7779,7 @@
           "version": "중계 버전",
           "latest": "최신 버전",
           "remove": "이 중계 제거",
+          "exportBootstrap": "Agent-Net 초기화 파일 내보내기",
           "protocolsBoth": "Device Link와 Agent-Net 지원",
           "protocolsLegacy": "Device Link만 지원",
           "upgradeForSharing": "업그레이드하면 다른 계정과 공유할 수 있습니다",
@@ -11977,6 +11980,12 @@
       "subtitle": "직접 만든 원격 MCP 서버를 연결합니다. HTTP / Streamable HTTP 서버는 Claude와 Codex 모두에서 사용 가능하며, SSE는 Claude 전용입니다.",
       "cancel": "취소",
       "save": "저장",
+      "initialize": {
+        "oauth": "Bearer 인증이 필요합니다. OAuth 토큰을 확인하세요.",
+        "unauthorized": "인증에 실패했습니다. 자격 증명을 확인하세요.",
+        "server": "서버 오류입니다. 나중에 다시 시도하세요.",
+        "network": "연결에 실패했습니다. 네트워크와 URL을 확인하세요."
+      },
       "editAria": "편집",
       "deleteAria": "삭제",
       "addCustom": {
@@ -14448,14 +14457,14 @@
     "profile": {
       "title": "프로필",
       "changeAvatar": "아바타 변경",
-      "avatarFailed": "아바타를 변경할 수 없습니다. 5MB 미만의 PNG, JPEG 또는 WebP 이미지를 선택하세요.",
+      "avatarFailed": "아바타를 변경할 수 없습니다. 5MB 미만의 PNG, JPEG, WebP 또는 GIF 이미지를 선택하세요.",
       "summary": "자기소개",
       "summaryPlaceholder": "예: 웹소설 쓰기를 사랑하는 소설가. 유머가 있고 등장인물의 속마음을 상상하는 것을 좋아해요.",
       "keepAnimation": "애니메이션 유지",
-      "avatarOriginal": "자르지 않고 애니메이션 전체를 저장하며 EXIF 및 XMP 메타데이터는 삭제합니다.",
+      "avatarOriginal": "자르지 않고 애니메이션 전체를 저장합니다.",
       "avatarStaticCrop": "자르면 한 프레임만 남아 프로필 사진이 움직이지 않습니다.",
       "avatarAnimationTooLarge": "애니메이션이 5 MB를 초과합니다. 정지 이미지로만 자를 수 있습니다.",
-      "avatarSelectionFailed": "이미지를 읽지 못했어요. 5 MB 이하의 PNG, JPEG, WebP 이미지를 선택해 주세요.",
+      "avatarSelectionFailed": "이미지를 읽지 못했어요. 5 MB 이하의 PNG, JPEG, WebP, GIF 이미지를 선택해 주세요.",
       "personality": "성격과 대화 방식",
       "sourceLength": "{{length}} / {{limit}} UTF-16 코드 단위(앞뒤 공백 제외).",
       "sourceExcess": "한도를 {{excess}}단위 초과했습니다. 내용을 줄여야 저장할 수 있습니다.",
@@ -15512,6 +15521,11 @@
           "accessChatHint": "그룹 메시지만 보고 답해요. 내 기억과 개인 정보를 읽지 않고 도구도 쓰지 않아요.",
           "accessToolsTitle": "도구와 정보도 사용",
           "accessToolsHint": "{{name}}의 기존 도구와 내 개인 정보를 쓸 수 있고 결과는 모두에게 보여요. 기존 승인 규칙은 그대로이며, 권한을 거둬도 이미 끝난 작업은 되돌릴 수 없어요.",
+          "ownedMemberAccessChatHint": "다른 멤버가 요청할 때는 그룹 메시지만 보고 답해요. 내 기억과 개인 정보를 읽지 않고 도구도 쓰지 않아요.",
+          "ownedMemberAccessToolsHint": "다른 멤버가 요청할 때는 {{name}}의 기존 도구와 내 개인 정보를 쓸 수 있고 결과는 모두에게 보여요. 기존 승인 규칙은 그대로이며, 권한을 거둬도 이미 끝난 작업은 되돌릴 수 없어요.",
+          "memberAccessNoneHint": "이 그룹에서는 소유자만 응답을 요청할 수 있어요.",
+          "memberAccessChatHint": "다른 멤버가 요청할 때는 그룹 메시지만 보고 답해요. 소유자의 기억과 개인 정보를 읽지 않고 도구도 쓰지 않아요.",
+          "memberAccessToolsHint": "다른 멤버가 요청할 때는 기존 도구와 소유자의 개인 정보를 쓸 수 있고 결과는 모두에게 보여요. 기존 승인 규칙은 그대로 적용돼요.",
           "capabilitiesRow": "{{name}}의 도구와 권한",
           "accessMenu": "이 그룹 권한",
           "botControls": {
@@ -16677,6 +16691,8 @@
       "nestedCount_other": "작업 {{count}}개",
       "viewAllTasks_other": "전체 {{count}}개 보기",
       "collapseNested": "작업 접기",
+      "needsResponse_other": "{{count}}건 응답 필요",
+      "expandNested": "작업 펼치기",
       "separateWindowNotice": "실시간 진행 상황은 메인 창에서 확인해 주세요.",
       "addAutomation": "새로 만들기",
       "noAutomations": "연결된 자동화가 없습니다",
@@ -19657,7 +19673,7 @@
     },
     "errorBanner": {
       "companionModelRequired": "이 채팅에 사용 가능한 모델을 선택하거나, 주 컴퓨터의 설정 → 모델 제공자 → 스마트 라우팅에서 동반자의 모델을 설정한 뒤 원래 메시지를 다시 시도하세요.",
-      "companionDefaultModelHint": "{{message}} 방금 동반자들의 기본 모델을 변경했다면 「제공자 → 스마트 라우팅」에서 원래 모델로 되돌릴 수 있습니다.",
+      "companionDefaultModelHint": "{{message}} 방금 동반자들의 기본 모델을 변경했다면 「제공자 → 스마트 라우팅」에서 원래 모델로 되돌릴 수 있습니다. 그래도 전환되지 않으면 동반자 설정에서 「동반자 다시 시작」을 선택해 컨텍스트를 다시 준비하세요(대화 기록과 대기 중인 메시지는 유지되고, 실패한 대기 중 모델 선택은 정리됩니다). 다시 시작한 뒤 사용 가능한 모델이나 더 작은 컨텍스트 창의 모델을 다시 선택해 보내세요.",
       "companionRequestTooLarge": "이 동반자 대화가 로컬 프록시 요청 크기 한도를 초과했습니다. 텍스트 진행 상황과 대기열을 유지한 채 압축하거나 재구성해 이어갈 수 있습니다.",
       "requestStillTooLarge": "압축 또는 재구성 후에도 요청이 크기 한도를 초과합니다. 다시 전송하지 않았습니다. 메시지를 줄이거나 큰 첨부 파일을 제거한 뒤 다시 시도해 주세요.",
       "compactAndRecoverCompanion": "압축하고 동반자 대화 복구",
@@ -19912,6 +19928,7 @@
       "enablePlugin": "플러그인 켜기",
       "dismissTitle": "이전 실패 알림 닫기"
     },
+    "worktreeCheckoutPending": "체크아웃 대기 중입니다. 예약된 브랜치 {{branch}}는 작업 공간을 체크아웃할 때 생성됩니다. 그 전에는 플러그인 호출과 외부 접근이 제한됩니다. 이 상태에서 도구가 보이지 않아도 플러그인 설치, 권한 또는 게이트웨이 상태를 판단할 수 없습니다.",
     "worktreeRestoreBanner": {
       "text": "이 작업의 worktree({{name}})가 정리되었습니다(디렉터리가 존재하지 않음).",
       "textAutoRestoreFailed": "메시지를 보낼 때 worktree({{name}})를 자동으로 복원하지 못했습니다: {{message}}.",
@@ -25310,6 +25327,7 @@
     },
     "teamView": {
       "existingEdit": {
+        "identity": "역할 및 식별자",
         "customRole": "사용자 지정",
         "roleName": "사용자 지정 역할 이름",
         "customRoleRequired": "사용자 지정 역할 이름을 입력하세요",

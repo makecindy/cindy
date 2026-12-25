@@ -87,11 +87,30 @@ function readGhostSecretTail(instanceKey: string, secretKey: string): string | n
   return readGhostSecretTailFromIo(io, instanceKey, secretKey);
 }
 
-function removeGhostSecret(instanceKey: string, secretKey: string): void {
+function removeGhostSecret(instanceKey: string, secretKey: string, options?: { strict?: boolean }): void {
+  const keys = [
+    ghostSecretStorageKey(instanceKey, secretKey),
+    ghostSecretHintStorageKey(instanceKey, secretKey),
+    'ghost_hint__local__' + instanceKey + '_' + secretKey,
+  ];
+  if (options?.strict) {
+    for (const key of keys) {
+      let result: { success: boolean };
+      try {
+        result = io.remove(key);
+      } catch {
+        log.warn({ ghostId: instanceKey, secretKey, reason: 'remove threw' }, 'remove ghost secret failed');
+        throw new Error('Ghost secret removal failed');
+      }
+      if (!result.success) {
+        log.warn({ ghostId: instanceKey, secretKey, reason: 'remove failed' }, 'remove ghost secret failed');
+        throw new Error('Ghost secret removal failed');
+      }
+    }
+    return;
+  }
   try {
-    io.remove(ghostSecretStorageKey(instanceKey, secretKey));
-    io.remove(ghostSecretHintStorageKey(instanceKey, secretKey));
-    io.remove('ghost_hint__local__' + instanceKey + '_' + secretKey);
+    for (const key of keys) io.remove(key);
   } catch (err) {
     log.warn(
       { ghostId: instanceKey, secretKey, err: err instanceof Error ? err.message : String(err) },

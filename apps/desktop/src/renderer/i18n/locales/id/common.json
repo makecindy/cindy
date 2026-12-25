@@ -5701,6 +5701,7 @@
         "manualAdd": "Tambah model secara manual",
         "manualId": "Model ID",
         "saveProvider": "Simpan penyedia",
+        "piOnlyHint": "Koneksi ini awalnya hanya digunakan oleh Pi. Setelah disimpan, gunakan “{{edit}}” untuk menyiapkan Claude Code atau Codex.",
         "removeModel": "Hapus model",
         "manualContextWindow": "Batas konteks (opsional)",
         "manualContextWindowHint": "Masukkan jumlah token, K, atau M sesuai kapasitas asli model. Biarkan kosong jika tidak diketahui.",
@@ -7662,6 +7663,7 @@
           "NOT_OWNER": "Hanya komputer yang men-deploy atau menyalakan relay ini yang dapat mengelolanya.",
           "BUSY": "Deploy sedang berjalan. Tunggu hingga selesai.",
           "INVALID_ADDRESS": "Isi IP publik atau domain, tanpa http:// dan port.",
+          "BOOTSTRAP_SAVE_FAILED": "Gagal menyimpan berkas. Pilih folder yang dapat ditulisi.",
           "NO_DEPLOYMENT": "Belum ada yang di-deploy ke server.",
           "OWNER_MISMATCH": "Sertifikat yang dikembalikan relay tidak diterbitkan oleh pemilik di tautan berbagi. Koneksi mungkin mengarah ke relay palsu, jadi proses gabung dihentikan.",
           "OWNER_UNAVAILABLE": "“{{device}}” tidak merespons. Pastikan Cindy terbuka dan online di sana, atau minta tautan berbagi.",
@@ -7824,6 +7826,7 @@
           "version": "Versi relay",
           "latest": "Sudah terbaru",
           "remove": "Hapus relay ini",
+          "exportBootstrap": "Ekspor berkas inisialisasi Agent-Net",
           "protocolsBoth": "Mendukung Device Link dan Agent-Net",
           "protocolsLegacy": "Hanya mendukung Device Link",
           "upgradeForSharing": "Perbarui agar bisa dibagikan ke akun lain",
@@ -12024,6 +12027,12 @@
       "subtitle": "Hubungkan server MCP jarak jauh milikmu sendiri. Server HTTP / Streamable HTTP bisa dipanggil oleh Claude maupun Codex; SSE hanya mendukung Claude.",
       "cancel": "Batal",
       "save": "Simpan",
+      "initialize": {
+        "oauth": "Otorisasi Bearer diperlukan. Periksa token OAuth.",
+        "unauthorized": "Akses ditolak. Periksa kredensial.",
+        "server": "Kesalahan server. Coba lagi nanti.",
+        "network": "Koneksi gagal. Periksa jaringan dan URL."
+      },
       "editAria": "Ubah",
       "deleteAria": "Hapus",
       "addCustom": {
@@ -14501,14 +14510,14 @@
     "profile": {
       "title": "Profil",
       "changeAvatar": "Ganti avatar",
-      "avatarFailed": "Avatar tidak dapat diubah. Pilih gambar PNG, JPEG, atau WebP di bawah 5 MB.",
+      "avatarFailed": "Avatar tidak dapat diubah. Pilih gambar PNG, JPEG, WebP, atau GIF di bawah 5 MB.",
       "summary": "Perkenalan diri",
       "summaryPlaceholder": "Contoh: novelis yang suka menulis fiksi berseri, sedikit humoris, dan gemar menelaah pikiran kecil para tokohnya.",
       "keepAnimation": "Pertahankan animasi",
-      "avatarOriginal": "Animasi lengkap akan disimpan tanpa dipotong. Metadata EXIF dan XMP akan dihapus.",
+      "avatarOriginal": "Animasi lengkap akan disimpan tanpa dipotong.",
       "avatarStaticCrop": "Pemotongan hanya menyimpan satu bingkai. Avatar tidak akan bergerak.",
       "avatarAnimationTooLarge": "Animasi melebihi 5 MB. Anda hanya dapat memotongnya menjadi gambar diam.",
-      "avatarSelectionFailed": "Gambar tidak dapat dibaca. Pilih gambar PNG, JPEG, atau WebP maksimal 5 MB",
+      "avatarSelectionFailed": "Gambar tidak dapat dibaca. Pilih gambar PNG, JPEG, WebP, atau GIF maksimal 5 MB",
       "personality": "Kepribadian & cara bicara",
       "sourceLength": "{{length}} / {{limit}} unit UTF-16 (tidak termasuk spasi di awal dan akhir).",
       "sourceExcess": "Melebihi {{excess}} unit; persingkat dulu sebelum bisa disimpan.",
@@ -15565,6 +15574,11 @@
           "accessChatHint": "Menjawab hanya dari pesan di grup, tidak membaca memori dan info pribadimu, dan tidak memanggil alat.",
           "accessToolsTitle": "Bisa memakai alat dan info",
           "accessToolsHint": "Bisa memakai alat yang sudah dimiliki {{name}} dan info pribadimu; hasilnya terlihat oleh seluruh grup. Persetujuan tindakan tetap berlaku; setelah dicabut, tindakan yang sudah selesai tidak bisa dibatalkan.",
+          "ownedMemberAccessChatHint": "Saat anggota lain bertanya, menjawab hanya dari pesan di grup, tidak membaca memori dan info pribadimu, dan tidak memanggil alat.",
+          "ownedMemberAccessToolsHint": "Saat anggota lain bertanya, bisa memakai alat yang sudah dimiliki {{name}} dan info pribadimu; hasilnya terlihat oleh seluruh grup. Persetujuan tindakan tetap berlaku; setelah dicabut, tindakan yang sudah selesai tidak bisa dibatalkan.",
+          "memberAccessNoneHint": "Hanya pemiliknya yang bisa memintanya membalas di sini.",
+          "memberAccessChatHint": "Saat anggota lain bertanya, menjawab hanya dari pesan di grup, tidak membaca memori dan info pribadi pemiliknya, dan tidak memanggil alat.",
+          "memberAccessToolsHint": "Saat anggota lain bertanya, bisa memakai alat yang sudah dimilikinya dan info pribadi pemiliknya; hasilnya terlihat oleh seluruh grup. Aturan persetujuan yang ada tetap berlaku.",
           "capabilitiesRow": "Alat dan izin {{name}}",
           "accessMenu": "Izin di grup ini",
           "botControls": {
@@ -16737,6 +16751,9 @@
       "viewAllTasks_one": "Lihat semua ({{count}})",
       "viewAllTasks_other": "Lihat semua ({{count}})",
       "collapseNested": "Ciutkan tugas",
+      "needsResponse_one": "{{count}} tugas menunggu tanggapan Anda",
+      "needsResponse_other": "{{count}} tugas menunggu tanggapan Anda",
+      "expandNested": "Tampilkan tugas",
       "separateWindowNotice": "Buka tugas ini di jendela utama untuk melihat progres langsung.",
       "addAutomation": "Baru",
       "noAutomations": "Belum ada otomatisasi",
@@ -19741,7 +19758,7 @@
     },
     "errorBanner": {
       "companionModelRequired": "Pilih model yang tersedia untuk obrolan ini, atau atur model rekan di Pengaturan → Penyedia model → Perutean cerdas pada komputer utamanya, lalu coba lagi pesan awal.",
-      "companionDefaultModelHint": "{{message}} Jika Anda baru saja mengubah model default para rekan, Anda bisa mengembalikannya di Penyedia model → Grup model.",
+      "companionDefaultModelHint": "{{message}} Jika Anda baru saja mengubah model default untuk rekan, Anda bisa mengembalikannya di Penyedia model → Grup model. Jika penggantian masih gagal, buka pengaturan rekan dan pilih “Mulai ulang Rekan” untuk membangun ulang konteks (riwayat obrolan dan pesan tertunda tetap disimpan, sedangkan pilihan model tertunda yang gagal akan dihapus); setelah itu pilih model yang tersedia atau dengan jendela konteks lebih kecil lalu kirim lagi.",
       "companionRequestTooLarge": "Percakapan rekan ini melebihi batas ukuran permintaan Proxy lokal. Kompres atau bangun ulang percakapan untuk mempertahankan progres teks dan antrean pesan.",
       "requestStillTooLarge": "Permintaan masih melebihi batas ukuran setelah dikompres atau dibangun ulang. Tidak ada yang dikirim ulang; persingkat pesan atau hapus lampiran besar lalu coba lagi.",
       "compactAndRecoverCompanion": "Kompres dan lanjutkan rekan",
@@ -19996,6 +20013,7 @@
       "enablePlugin": "Aktifkan Plugin",
       "dismissTitle": "Tutup pemberitahuan kegagalan sebelumnya"
     },
+    "worktreeCheckoutPending": "Checkout tertunda. Cabang yang dicadangkan, {{branch}}, akan dibuat saat ruang kerja tugas di-checkout. Hingga saat itu, pemanggilan plugin dan akses eksternal terbatas. Alat yang tidak muncul dalam keadaan ini tidak dapat digunakan untuk menilai pemasangan plugin, otorisasi, atau status gateway.",
     "worktreeRestoreBanner": {
       "text": "worktree “{{name}}” untuk tugas ini sudah dibersihkan (direktori tidak ada).",
       "textAutoRestoreFailed": "Worktree “{{name}}” tidak bisa dipulihkan otomatis saat pesan dikirim: {{message}}.",
@@ -25410,6 +25428,7 @@
     },
     "teamView": {
       "existingEdit": {
+        "identity": "Peran dan ID",
         "customRole": "Kustom",
         "roleName": "Nama peran khusus",
         "customRoleRequired": "Masukkan nama peran khusus",

@@ -5653,6 +5653,7 @@
         "manualAdd": "手動新增模型",
         "manualId": "模型 ID",
         "saveProvider": "儲存供應商",
+        "piOnlyHint": "此連線將先用於 Pi。儲存後，可在「{{edit}}」中設定 Claude Code 或 Codex。",
         "removeModel": "移除模型",
         "manualContextWindow": "上下文上限（選填）",
         "manualContextWindowHint": "依模型實際支援的容量填寫 token 數，或使用 K、M、萬；未知可留空。",
@@ -7615,6 +7616,7 @@
           "NOT_OWNER": "只有部署或開啟這個中繼的電腦才能管理它。",
           "BUSY": "正在部署，請稍候。",
           "INVALID_ADDRESS": "請填寫公網 IP 或網域，不含 http:// 和連接埠。",
+          "BOOTSTRAP_SAVE_FAILED": "無法儲存初始化檔案，請選擇可寫入的位置再試。",
           "NO_DEPLOYMENT": "還沒有部署到伺服器。",
           "OWNER_MISMATCH": "中繼回傳的憑證不是分享連結裡的分享者簽發的，可能連到了別人偽造的中繼，已停止加入。",
           "OWNER_UNAVAILABLE": "「{{device}}」沒有回應。請確認它開著 Cindy 並已連網，或請它分享連結給你。",
@@ -7777,6 +7779,7 @@
           "version": "中繼版本",
           "latest": "已是最新",
           "remove": "移除這個中繼",
+          "exportBootstrap": "匯出 Agent-Net 初始化檔案",
           "protocolsBoth": "支援 Device Link 和 Agent-Net",
           "protocolsLegacy": "只支援 Device Link",
           "upgradeForSharing": "升級後可分享給其他帳號",
@@ -11977,6 +11980,12 @@
       "subtitle": "接入你自己的遠端 MCP 伺服器。HTTP / Streamable HTTP 伺服器 Claude 和 Codex 均可呼叫；SSE 僅支援 Claude。",
       "cancel": "取消",
       "save": "儲存",
+      "initialize": {
+        "oauth": "需要 Bearer 授權，請檢查 OAuth 權杖。",
+        "unauthorized": "未授權，請檢查憑證。",
+        "server": "伺服器出錯，請稍後再試。",
+        "network": "連線失敗，請檢查網路與網址。"
+      },
       "editAria": "編輯",
       "deleteAria": "刪除",
       "addCustom": {
@@ -14448,14 +14457,14 @@
     "profile": {
       "title": "資料",
       "changeAvatar": "更換頭像",
-      "avatarFailed": "無法更換頭像，請選擇小於 5 MB 的 PNG、JPEG 或 WebP 圖片。",
+      "avatarFailed": "無法更換頭像，請選擇小於 5 MB 的 PNG、JPEG、WebP 或 GIF 圖片。",
       "summary": "自我介紹",
       "summaryPlaceholder": "例如：一位熱愛寫小說的作家，有點幽默，喜歡琢磨人物的小心思。",
       "keepAnimation": "保留動畫",
-      "avatarOriginal": "動畫會完整保留，不會裁切，並移除 EXIF 和 XMP 附加資訊。",
+      "avatarOriginal": "動畫會完整保留，不會裁切。",
       "avatarStaticCrop": "裁切後只保留一個影格，頭像將不再播放。",
       "avatarAnimationTooLarge": "動畫超過 5 MB，只能裁切為靜態頭像。",
-      "avatarSelectionFailed": "無法讀取頭像，請選擇 5 MB 以內的 PNG、JPEG 或 WebP 圖片",
+      "avatarSelectionFailed": "無法讀取頭像，請選擇 5 MB 以內的 PNG、JPEG、WebP 或 GIF 圖片",
       "personality": "個性與說話習慣",
       "sourceLength": "{{length}} / {{limit}} 個 UTF-16 單元（不計首尾空白）。",
       "sourceExcess": "超出 {{excess}} 個單元，縮短後才能儲存。",
@@ -15512,6 +15521,11 @@
           "accessChatHint": "只根據群組裡的訊息回答，不讀你的記憶和私人資料，也不呼叫工具。",
           "accessToolsTitle": "可以用工具和資料",
           "accessToolsHint": "可以使用 {{name}} 已有的工具和你的私人資料，結果全群可見。原有的操作審批照常；撤回後，已經完成的操作無法撤銷。",
+          "ownedMemberAccessChatHint": "其他成員提問時，只根據群組裡的訊息回答，不讀你的記憶和私人資料，也不呼叫工具。",
+          "ownedMemberAccessToolsHint": "其他成員提問時，可以使用 {{name}} 已有的工具和你的私人資料，結果全群可見。原有的操作審批照常；撤回後，已經完成的操作無法撤銷。",
+          "memberAccessNoneHint": "群組裡只有所屬成員能讓它回應。",
+          "memberAccessChatHint": "其他成員提問時，只根據群組裡的訊息回答，不讀所屬成員的記憶和私人資料，也不呼叫工具。",
+          "memberAccessToolsHint": "其他成員提問時，可以使用它已有的工具和所屬成員的私人資料，結果全群可見。原有的操作審批照常。",
           "capabilitiesRow": "{{name}} 的工具與授權",
           "accessMenu": "在本群的權限",
           "botControls": {
@@ -16677,6 +16691,8 @@
       "nestedCount_other": "{{count}} 個任務",
       "viewAllTasks_other": "查看全部 {{count}} 個",
       "collapseNested": "收合夥伴任務",
+      "needsResponse_other": "{{count}} 項需回應",
+      "expandNested": "展開夥伴任務",
       "separateWindowNotice": "請在主視窗中查看即時任務進度。",
       "addAutomation": "新增",
       "noAutomations": "目前沒有關聯的自動化任務",
@@ -19656,7 +19672,7 @@
     },
     "errorBanner": {
       "companionModelRequired": "為此對話選擇可用模型，或到主力電腦的「設定 → 模型供應商 → 智慧路由 → 夥伴的模型」設定後重試原訊息。",
-      "companionDefaultModelHint": "{{message}}。如果剛改過夥伴的預設模型，可在「模型供應商 → 智慧路由」裡改回原模型。",
+      "companionDefaultModelHint": "{{message}}。如果剛改過夥伴的預設模型，可在「模型供應商 → 智慧路由」裡改回原模型。若仍無法切換，請到夥伴設定裡選擇「重新啟動夥伴」重建上下文（對話記錄與待發訊息會保留，失敗的待切換模型選擇會被清除），重新啟動後重新選擇可用或上下文視窗較小的模型再傳送。",
       "companionRequestTooLarge": "目前夥伴對話的歷史請求超過本機 Proxy 大小限制。可壓縮或重建目前對話以保留文字進度與待發佇列，再繼續對話。",
       "requestStillTooLarge": "壓縮或重建後請求仍超過大小限制，請精簡目前訊息或移除大附件後再試，已避免重複傳送。",
       "compactAndRecoverCompanion": "壓縮並恢復目前夥伴對話",
@@ -19911,6 +19927,7 @@
       "enablePlugin": "啟用插件",
       "dismissTitle": "關閉歷史失敗提示"
     },
+    "worktreeCheckoutPending": "工作區等待簽出。正式簽出時才會建立預留分支 {{branch}}。簽出前，插件呼叫和外部存取受限。此時缺少工具入口，無法據此判斷插件是否已安裝、是否已獲授權或閘道是否正常。",
     "worktreeRestoreBanner": {
       "text": "該任務的 worktree「{{name}}」已被回收（目錄不存在）。",
       "textAutoRestoreFailed": "傳送訊息時未能自動恢復 worktree「{{name}}」：{{message}}。",
@@ -25310,6 +25327,7 @@
     },
     "teamView": {
       "existingEdit": {
+        "identity": "角色與標識",
         "customRole": "自訂",
         "roleName": "自訂角色名稱",
         "customRoleRequired": "請輸入自訂角色名稱",
