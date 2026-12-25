@@ -2,6 +2,7 @@ import { heldCredentialError } from './held-credentials.js';
 import { createHeldLoginCache } from './heldLoginCacheCore.js';
 import type { GuardedOAuthStorage } from '../../../desktop/src/main/maker-host/generic-oauth.js';
 import { createGrokOAuthService } from '../../../desktop/src/main/maker-host/grok-oauth-login.js';
+import { isNativeProviderAuthBound } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
 
 type GrokService = ReturnType<typeof createGrokOAuthService>;
 
@@ -18,7 +19,7 @@ export function createHeldGrokLogins(ports: {
   const cache = createHeldLoginCache({ ...ports, forget: id => service.resetGrokOAuthMemoryCache(id) });
   const { storage } = cache;
   const service = createGrokOAuthService({
-    outboundFetch: cache.guardFetch(ports.outboundFetch, 'the SuperGrok sign-in is not renewed'),
+    outboundFetch: ports.outboundFetch,
     openExternal: ports.openExternal,
     genericOAuthSecretIo: storage,
     getProviderSecretStore: () => ({
@@ -26,6 +27,7 @@ export function createHeldGrokLogins(ports: {
       set: (id, value) => storage.write(id, value),
       remove: id => ({ success: storage.remove(id) }),
     }),
+    confirmStoredLogin: id => cache.confirm(id) && (id !== 'xai' || isNativeProviderAuthBound('xai', { repair: false })),
   });
   const rejected = new Map<string, string>();
   const settled = <R>(read: (providerId: string) => R) => (providerId = 'xai'): R => {

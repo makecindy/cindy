@@ -70,6 +70,11 @@ async function world(t: TestContext, id: LoginId) {
     fileOf: (other: string) => path.join(root, 'safe-storage', `owner_${dataOwnerStorageKey(OWNER)}_${providerOAuthStorageKey(other)}.enc`),
     stored: () => { const raw = desktop.read(key); return raw === null ? null : JSON.parse(raw).access_token as string; },
     desktopWrites: (value: string) => desktop.write(key, value),
+    desktopSignsIn(value: string) {
+      desktop.write(key, value);
+      if (id === 'xai') bindNativeProviderAuth('xai');
+    },
+    bound: () => id !== 'xai' || isNativeProviderAuthBound('xai'),
     desktopSignsOut() {
       desktop.remove(key);
       if (id === 'xai') unbindNativeProviderAuth('xai', { revoked: true });
@@ -312,6 +317,7 @@ for (const id of XAI_LOGINS) {
     assert.equal(await w.token(), 'at-a');
     w.hold();
     w.desktopWrites(login('b', HOUR));
+    assert.equal(await w.config.grok.recoverGrokAuthAfterRejection('at-a', id), 'superseded');
     w.release();
     w.state.reply = async () => refused();
     assert.equal(await w.config.grok.recoverGrokAuthAfterRejection('at-a', id), 'superseded');
@@ -433,4 +439,159 @@ test('one unreadable xAI login does not keep another revoked one signed in', asy
   w.state.reply = async () => refused();
   assert.equal(await settled(w.token()), 'refused');
   assert.deepEqual([w.sent, w.stored(), isNativeProviderAuthBound('xai')], [['rt-a'], null, false]);
+});
+
+type World = Awaited<ReturnType<typeof world>>;
+const WHILE_A_REFUSAL_IS_HANDLED: Record<string, (w: World, k: number) => void> = {
+  'the desktop signs in to another account': (w, k) => { w.hold(); w.desktopSignsIn(login('b' + k, HOUR)); w.release(); },
+  'a hold starts': w => w.hold(),
+  'the login becomes unreadable': w => { w.hold(); if (fs.existsSync(w.file)) fs.writeFileSync(w.file, 'unreadable'); w.release(); },
+};
+
+for (const id of XAI_LOGINS) for (const [what, change] of Object.entries(WHILE_A_REFUSAL_IS_HANDLED)) {
+  test(`at no point while a refused renewal is handled is a login cleared after ${what}: ${id}`, async t => {
+    const w = await world(t, id);
+    const onDisk = () => [fs.existsSync(w.file) && fs.readFileSync(w.file, 'utf8'), w.bound()].join();
+    const lost: number[] = [];
+    for (let step = 0; step < 24; step++) {
+      w.hold();
+      w.desktopSignsIn(login('a' + step, EXPIRING));
+      w.release();
+      const pending = reply();
+      w.state.reply = pending.wait;
+      const first = settled(w.token());
+      await pending.sent;
+      pending.answer(refused());
+      for (let passed = 0; passed < step; passed++) await Promise.resolve();
+      change(w, step);
+      const before = onDisk();
+      await first;
+      if (onDisk() !== before) lost.push(step);
+      w.release();
+    }
+    assert.deepEqual(lost, []);
+  });
+}
+
+for (const id of XAI_LOGINS) {
+  test('a renewal answered before this computer notices the desktop leaves the login the desktop wrote: ' + id, async t => {
+    for (const answer of [refused, () => renewed('a2')]) {
+      const w = await world(t, id);
+      const pending = reply();
+      w.state.reply = pending.wait;
+      w.desktopWrites(login('a', EXPIRING));
+      const first = settled(w.token());
+      await pending.sent;
+      w.desktopSignsIn(login('b', HOUR));
+      pending.answer(answer());
+      assert.deepEqual([await first, w.stored(), w.bound()], ['at-b', 'at-b', true]);
+      t.mock.restoreAll();
+    }
+  });
+
+  test('a renewal answered while the login on disk cannot be read neither replaces nor clears it: ' + id, async t => {
+    for (const answer of [refused, () => renewed('a2')]) {
+      const w = await world(t, id);
+      const pending = reply();
+      w.state.reply = pending.wait;
+      w.desktopWrites(login('a', EXPIRING));
+      const first = settled(w.token());
+      await pending.sent;
+      fs.writeFileSync(w.file, 'unreadable');
+      pending.answer(answer());
+      await first;
+      assert.deepEqual([fs.readFileSync(w.file, 'utf8'), w.bound()], ['unreadable', true]);
+      t.mock.restoreAll();
+    }
+  });
+
+  test('a login without a renewal token is not cleared once the desktop has replaced it: ' + id, async t => {
+    const w = await world(t, id);
+    const lost: number[] = [];
+    for (let k = 0; k < 12; k++) {
+      w.hold();
+      w.desktopSignsIn(JSON.stringify({ access_token: 'at-a' + k, expires_at: Date.now() + HOUR }));
+      w.release();
+      assert.equal(w.peek(), 'at-a' + k);
+      const recovering = w.config.grok.recoverGrokAuthAfterRejection('at-a' + k, id);
+      for (let step = 0; step < k; step++) await Promise.resolve();
+      w.hold();
+      w.desktopSignsIn(login('b' + k, HOUR));
+      w.release();
+      await recovering;
+      if (w.stored() !== 'at-b' + k || !w.bound()) lost.push(k);
+    }
+    assert.deepEqual([lost, w.sent], [[], []]);
+  });
+
+  test('a refusal that arrives during a hold signs the login out afterwards, unless the desktop has replaced it: ' + id, async t => {
+    for (const replaced of [false, true]) {
+      const w = await world(t, id);
+      const pending = reply();
+      w.state.reply = pending.wait;
+      w.desktopWrites(login('a', EXPIRING));
+      const first = settled(w.token());
+      await pending.sent;
+      w.hold();
+      pending.answer(refused());
+      await first;
+      assert.deepEqual([w.stored(), w.bound()], ['at-a', true]);
+      if (replaced) w.desktopSignsIn(login('b', HOUR));
+      w.release();
+      w.state.reply = async () => refused();
+      assert.equal(await settled(w.token()), replaced ? 'at-b' : 'refused');
+      assert.deepEqual([w.stored(), w.bound()], replaced ? ['at-b', true] : [null, id !== 'xai']);
+      t.mock.restoreAll();
+    }
+  });
+}
+
+test('a refused renewal leaves the default login alone once its authorization was withdrawn', async t => {
+  const w = await world(t, 'xai');
+  const pending = reply();
+  w.state.reply = pending.wait;
+  w.desktopWrites(login('a', EXPIRING));
+  const first = settled(w.token());
+  await pending.sent;
+  unbindNativeProviderAuth('xai', { revoked: true });
+  pending.answer(refused());
+  await first;
+  assert.deepEqual([w.stored(), w.signedIn()], ['at-a', false]);
+});
+
+test('two logins with the same renewal token are judged one by one', async t => {
+  const shared = (name: string, expiresIn: number) => JSON.stringify({ ...JSON.parse(login(name, expiresIn)), refresh_token: 'rt-shared' });
+  const encoded = (value: string) => Buffer.from(value).toString('base64');
+  for (const unreadable of ['the refused one', 'the other one'] as const) {
+    const w = await world(t, 'xai');
+    const second = w.fileOf('xai-second');
+    const pending = reply();
+    w.state.reply = pending.wait;
+    w.desktopWrites(shared('a', EXPIRING));
+    fs.writeFileSync(second, encoded(shared('b', HOUR)));
+    assert.deepEqual([w.peek(), w.config.grok.peekGrokAccessToken('xai-second')], ['at-a', 'at-b']);
+    const first = settled(w.token());
+    await pending.sent;
+    w.hold();
+    fs.writeFileSync(unreadable === 'the refused one' ? w.file : second, 'unreadable');
+    if (unreadable === 'the refused one') fs.writeFileSync(second, encoded(login('c', HOUR)));
+    w.release();
+    pending.answer(refused());
+    await first;
+    assert.deepEqual([fs.existsSync(w.file), w.bound(), fs.existsSync(second)], unreadable === 'the refused one' ? [true, true, true] : [false, false, true]);
+    t.mock.restoreAll();
+  }
+});
+
+test('a login is still renewed while another one with the same renewal token cannot be read', async t => {
+  const w = await world(t, 'xai');
+  const second = w.fileOf('xai-second');
+  w.desktopWrites(login('a', EXPIRING));
+  fs.writeFileSync(second, Buffer.from(login('a', HOUR)).toString('base64'));
+  assert.deepEqual([w.peek(), w.config.grok.peekGrokAccessToken('xai-second')], ['at-a', 'at-a']);
+  w.hold();
+  fs.writeFileSync(second, 'unreadable');
+  w.release();
+  w.state.reply = async () => renewed('a2');
+  assert.deepEqual([await settled(w.token()), w.stored(), w.sent], ['at-a2', 'at-a2', ['rt-a']]);
 });
