@@ -11,7 +11,6 @@ vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: { closeSessionQuery: vi
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 const cleanupAttachments = vi.fn();
 const deleteSchedule = vi.fn();
-// Opaque IPC fixture: no file exists or is deleted at this path.
 const stagedPath = 'synthetic-9794-schedule.bin';
 const draft = { text: plainTextToTiptapDoc('unsent schedule text'), attachments: [{
   id: 'attachment', name: 'notes.txt', path: stagedPath, ext: 'txt', size: 5,
@@ -34,10 +33,6 @@ beforeEach(() => {
 });
 afterEach(() => { discardDraft('generated'); cleanup(); });
 
-// Issue 9794: the existing source-text guard never executed this hook's confirm path.
-// Unit, real composerDraftStore; one generated task with text + staged attachment
-// is the minimal failure input. Exercise the real returned dialog callbacks,
-// not a duplicate of the disposition algorithm or a fake draft store.
 describe('deleting automation with generated drafts', () => {
   it.each(['archive', 'delete', 'keep', 'failed archive'] as const)(
     'preserves drafts except on confirmed session deletion: %s', async (choice) => {

@@ -1,13 +1,18 @@
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Navigate, useLocation, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import { SessionEntryError, sessionEntryFailure } from '@/features/cc-agent/SessionEntryError';
+import { RemoteQueueStatus } from '@/components/chat/PendingQueueBubble';
+import { makerChatStore } from '@/lib/makerChatStore';
 import { Spinner } from '@/components/ui/spinner';
+import { useTabGroupHost } from '@/features/right-sidebar/tabGroupHost';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
+import { companionCopyIsReadOnly } from '../../../shared/companionCloud';
 import { useCompanionCloud } from './companionCloudStore';
-import { withoutShadowedBots } from './companionCloudPresentation';
+import { cloudCompanionAt, localCompanionNeedsRecovery, withoutShadowedBots } from './companionCloudPresentation';
+import { remoteProjectsStore, useStickyRemoteSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
 import { useCompanionArrivalNotice } from './useCompanionArrivalNotice';
 import { CompanionShadowBanner } from './CompanionShadowBanner';
 import type { ComposerBotMention } from '@/lib/fileTypes';
@@ -27,9 +32,7 @@ type BotSessionGate =
       kind: 'ready';
       mentions: ComposerBotMention[];
       identity: BotChatBinding;
-      /** True only for the Bot's own canonical chat (not a mounted channel route). */
       isCanonical: boolean;
-      /** Read position captured before opening advances it; null when entry had no unread replies. */
       unreadBoundaryAt: number | null;
       verified: boolean;
     }
@@ -75,14 +78,50 @@ function readBotMention(value: unknown, currentBotId: string): ComposerBotMentio
   };
 }
 
-/**
- * A Bot URL is a navigation projection, not authority to adopt an arbitrary
- * Cindy task. Check the durable Bot link before mounting the writable chat.
- */
+function sameBotIdentity(a: BotChatBinding, b: BotChatBinding): boolean {
+  return (
+    a.id === b.id &&
+    a.sessionId === b.sessionId &&
+    a.templateId === b.templateId &&
+    a.name === b.name &&
+    a.avatar === b.avatar &&
+    a.avatarColor === b.avatarColor
+  );
+}
+
+function sameBotMentions(
+  a: readonly ComposerBotMention[],
+  b: readonly ComposerBotMention[],
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i].id !== b[i].id || a[i].name !== b[i].name || a[i].description !== b[i].description) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function BotSessionView() {
   const { botId, sessionId } = useParams();
   const owner = getDataOwnerGeneration();
   return <BotSessionGateView key={JSON.stringify([owner.dataOwnerId, owner.generation, botId, sessionId])} />;
+}
+
+function UnconfirmedOutboxMessages({ sessionId, deviceId }: { sessionId: string; deviceId: string }) {
+  const pending = useSyncExternalStore(
+    useCallback(notify => makerChatStore.subscribe(sessionId, notify), [sessionId]),
+    () => makerChatStore.getSnapshot(sessionId).pendingQueue,
+  );
+  return pending.map(entry => entry.remoteDelivery?.state === 'unconfirmed'
+    && remoteProjectsStore.hasUnverifiedOutboxOrigin(sessionId, deviceId, entry.clientId) ? (
+    <div key={entry.clientId} className="mt-3 border-t border-[var(--border-default)] pt-3 text-13 text-[var(--text-secondary)]">
+      <p className="mb-1 line-clamp-3 select-text text-left whitespace-pre-wrap break-all">{entry.text}</p>
+      <RemoteQueueStatus entry={entry} readOnly={false} hideRetryDelivery onDiscardDelivery={(clientId, delivery) => {
+        makerChatStore.discardRemotePendingMessage(sessionId, clientId, delivery, deviceId);
+      }} />
+    </div>
+  ) : null);
 }
 
 function BotSessionGateView() {
@@ -96,25 +135,41 @@ function BotSessionGateView() {
     const profile = profiles.find(bot => bot.id === botId && bot.status === 'active');
     const projection = profile ? canonicalBotSession(profile) : undefined;
     if (!profile || !projection || projection.id !== sessionId || projection.status !== 'active' || !sessionId) return { kind: 'loading' };
-    // The already-read local roster selects a display; fresh validation still
-    // controls writes and read receipts. Mount the existing message cache now.
     return { kind: 'ready', verified: false, identity: { ...readBotChatIdentity(profile, profile.id), sessionId },
       isCanonical: projection.role === 'canonical', unreadBoundaryAt: projection.role === 'canonical' && (getBotUnreadCounts()[profile.id] ?? 0) > 0 ? getBotLastReadAt(profile.id) : null,
       mentions: profiles.map(bot => readBotMention(bot, profile.id)).filter((bot): bot is ComposerBotMention => bot !== null) };
   });
-  // The companion now runs on its main computer: this copy's main task is read only.
   const cloud = useCompanionCloud();
-  const shadowed = cloud.demotedBotIds.includes(botId ?? '');
-  // The send / delegate choices leave out copies that run on another computer or were retired
-  // there, like the roster (cloud-companions.md §6); read live, the gate's list is a one-off.
+  const shadowed = !!botId && companionCopyIsReadOnly(cloud, botId);
+  const canonicalHomeHere = gate.kind === 'ready' && gate.isCanonical && !shadowed
+    && !!cloudCompanionAt(cloud, cloud.selfDeviceId ?? undefined, botId)
+    && !localCompanionNeedsRecovery(cloud, botId);
+  const verifiedLocalHome = canonicalHomeHere && gate.verified;
+  const setCompanionVerificationPending = useTabGroupHost()?.setCompanionVerificationPending;
+  const verifying = !shadowed && (gate.kind === 'loading' || (gate.kind === 'ready' && !gate.verified));
+  useLayoutEffect(() => {
+    if (!verifying || !setCompanionVerificationPending) return;
+    setCompanionVerificationPending(true);
+    return () => setCompanionVerificationPending(false);
+  }, [setCompanionVerificationPending, verifying]);
+  const remoteOrigin = useStickyRemoteSessionDeviceId(canonicalHomeHere ? sessionId : undefined);
+  const outboxConflict = useSyncExternalStore(remoteProjectsStore.subscribe, () =>
+    canonicalHomeHere && sessionId && botId ? remoteProjectsStore.getCompanionOutboxConflict(sessionId, botId) : undefined);
+  const oldRemoteOrigin = outboxConflict ?? remoteOrigin;
+  useLayoutEffect(() => {
+    if (verifiedLocalHome && sessionId && botId) {
+      remoteProjectsStore.claimLocalCompanionSessionOrigin(sessionId, { companionId: botId, owner: readOwner.current });
+    }
+  }, [verifiedLocalHome, sessionId, botId, remoteOrigin, outboxConflict]);
+  const homeActor = shadowed && cloud.enabled
+    ? cloud.actors.find(actor => actor.externalId === botId && actor.homeDeviceId && actor.homeDeviceId !== cloud.selfDeviceId)
+    : undefined;
   const readyMentions = gate.kind === 'ready' ? gate.mentions : null;
   const mentions = useMemo(() => (readyMentions ? withoutShadowedBots(readyMentions, cloud) : []), [readyMentions, cloud]);
-  const ownedSessionId = gate.kind === 'ready' ? sessionId ?? null : null;
+  const ownedSessionId = gate.kind === 'ready' && !oldRemoteOrigin ? sessionId ?? null : null;
   useBotPluginFocusedSession(ownedSessionId);
-  // The gate proves ownership once; name and avatar edited in settings must
-  // still reach the open chat's header and composer.
   const liveProfile = useBotProfiles().find((profile) => profile.id === botId);
-  const liveName = liveProfile?.name;
+  const liveName = homeActor?.name || liveProfile?.name;
   const liveAvatar = liveProfile?.avatar;
   const liveAvatarColor = liveProfile?.avatarColor;
   const liveInvitationStage = liveProfile?.invitation?.stage;
@@ -132,7 +187,6 @@ function BotSessionGateView() {
         : gateIdentity,
     [gateIdentity, liveName, liveAvatar, liveAvatarColor],
   );
-  // A read-only demoted copy offers no add-to-group entry, like its settings.
   const canonicalChat = gate.kind === 'ready' && gate.verified && gate.isCanonical && !shadowed;
   const chatIdentity = useMemo(
     () => (gateIdentity ? { ...(identity ?? gateIdentity), canonicalChat } : null),
@@ -156,11 +210,6 @@ function BotSessionGateView() {
         if (sessionEntryFailure(error) === 'missing') return null;
         throw error;
       }),
-      // Unread count and @ candidates come from the shared roster projection
-      // (same read positions as the sidebar badge) instead of a second full
-      // `bots.list`. A loaded roster is used as is: waiting for in-flight
-      // refreshes could keep the gate unverified while notifications keep
-      // queueing them. Only an unloaded roster is read, shared with the sidebar.
       hasLoadedBotProfiles()
         ? Promise.resolve(getBotProfiles())
         : ensureBotProfilesLoaded().then((profiles) => {
@@ -180,26 +229,30 @@ function BotSessionGateView() {
           ? canonicalBotSession({ sessions: sessions.filter((row) => row && typeof row === 'object') })
           : undefined;
         if (profileStatus !== 'active' || activeProjection?.id !== sessionId || activeProjection?.status !== 'active') {
-          // The URL is an old presentation, not evidence that the task disappeared.
-          // Ordinary task access still passes through the host's authorization checks.
           setGate({ kind: 'ordinary' });
           return;
         }
         const unreadCount = getBotUnreadCounts()[botId] ?? 0;
+        const nextIdentity: BotChatBinding = { ...readBotChatIdentity(bot, botId), sessionId };
+        const nextMentions = bots
+          .map((candidate) => readBotMention(candidate, botId))
+          .filter((candidate): candidate is ComposerBotMention => candidate !== null);
         readOwner.current = owner;
-        setGate({
+        setGate((previous) => ({
           kind: 'ready',
           verified: true,
-          // 欢迎语只属于主任务:渠道路由任务是「别处的对话被接进来」,
-          // 在那里冒出一句自我介绍是插话,不是打招呼。
           isCanonical: activeProjection?.role === 'canonical',
           unreadBoundaryAt:
             activeProjection?.role === 'canonical' && unreadCount > 0 ? lastReadAt : null,
-          identity: { ...readBotChatIdentity(bot, botId), sessionId },
-          mentions: bots
-            .map((candidate) => readBotMention(candidate, botId))
-            .filter((candidate): candidate is ComposerBotMention => candidate !== null),
-        });
+          identity:
+            previous.kind === 'ready' && sameBotIdentity(previous.identity, nextIdentity)
+              ? previous.identity
+              : nextIdentity,
+          mentions:
+            previous.kind === 'ready' && sameBotMentions(previous.mentions, nextMentions)
+              ? previous.mentions
+              : nextMentions,
+        }));
       })
       .catch((error: unknown) => {
         if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;
@@ -219,15 +272,16 @@ function BotSessionGateView() {
     if (isDataOwnerGenerationCurrent(readOwner.current) && gate.kind === 'ready' && gate.verified && gate.isCanonical && botId && gate.identity.sessionId === sessionId) markBotRead(botId, at);
   }, [botId, gate, sessionId]);
 
+  if (gate.kind === 'ordinary' && location.state?.companionShortcut === true) {
+    return <SessionEntryError reason="missing" onRetry={() => setReloadVersion(value => value + 1)} />;
+  }
   if (gate.kind === 'ordinary' && botId && isBotDirectEntryState(location.state)) {
-    // The sidebar skipped the Bot page on a roster that looked healthy; the fresh
-    // read disagrees, so let that page validate and repair the main chat.
     return <Navigate to={`/bots/${encodeURIComponent(botId)}`} replace />;
   }
   if (gate.kind === 'ordinary' && sessionId) {
     return <Navigate to={`${standardSessionRoute(sessionId)}${location.search ?? ''}`} state={location.state} replace />;
   }
-  if (gate.kind === 'loading') {
+  if (gate.kind === 'loading' || (oldRemoteOrigin && !verifiedLocalHome)) {
     return (
       <main className="flex h-full items-center justify-center bg-[var(--surface)]">
         <Spinner
@@ -239,19 +293,28 @@ function BotSessionGateView() {
       </main>
     );
   }
+  if (oldRemoteOrigin) {
+    return <SessionEntryError reason="failed" onRetry={() => setReloadVersion((value) => value + 1)}>
+      {verifiedLocalHome && sessionId && <UnconfirmedOutboxMessages sessionId={sessionId} deviceId={oldRemoteOrigin} />}
+    </SessionEntryError>;
+  }
   if (gate.kind !== 'ready' || !sessionId) {
     return <SessionEntryError reason={gate.kind === 'error' ? gate.reason : 'missing'}
       onRetry={() => setReloadVersion((value) => value + 1)} />;
   }
+  const threadId = new URLSearchParams(location.search).get('thread');
+  const threadJump = threadId && location.state?.searchJump?.sessionId === threadId;
   const readOnly = !gate.verified || (shadowed && gate.isCanonical);
   return (
     <main className="relative flex h-full min-w-0 overflow-hidden bg-[var(--surface)]">
-      {/* 私聊话题只属于本机的伙伴主对话；只读副本没有话题。 */}
-      <BotDmThreadHost enabled={gate.isCanonical && !readOnly} bot={identity ?? gate.identity}
+      <BotDmThreadHost key={JSON.stringify([botId, sessionId])} enabled={gate.isCanonical && !readOnly} bot={identity ?? gate.identity}
         rootSessionId={sessionId} mentions={mentions}>
         {shadowed && gate.isCanonical && botId ? <CompanionShadowBanner botId={botId} name={(identity ?? gate.identity).name} /> : null}
         <div className="min-h-0 flex-1">
           <CCAgentSessionView
+            searchJumpProp={threadJump ? null : undefined}
+            shortcutFocusKey={!readOnly && gate.isCanonical && location.state?.companionShortcut === true
+              ? location.key : undefined}
             botMentions={mentions}
             botIdentity={chatIdentity ?? gate.identity}
             botInvitationStage={gate.isCanonical ? liveInvitationStage : undefined}

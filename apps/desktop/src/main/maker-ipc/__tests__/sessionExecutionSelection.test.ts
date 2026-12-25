@@ -44,6 +44,26 @@ describe('ordinary Session model selection', () => {
     expect(await resolve({})).toEqual(panel);
     expect(deps.readCaller).not.toHaveBeenCalled();
   });
+  it('resolves from catalog alone when sourceSessionId is null without inheriting the local draft', async () => {
+    const customDraft = { agentKind: 'claude-code' as const, model: panel.model, providerId: 'custom-draft', effort: 'high' as const, fastMode: false };
+    const { deps, resolve } = setup({
+      readDefault: vi.fn(() => customDraft),
+      readProviderRouting: async () => ({
+        ...routing,
+        availability: {
+          ...routing.availability,
+          'claude-code': [
+            { id: 'xd', name: 'Cindy AI', models: [panel.model] },
+            { id: 'custom-draft', name: 'Custom Draft', models: [panel.model] },
+          ],
+        },
+        resolveDefaultProviderIdForModel: () => 'xd',
+      }),
+    });
+    await expect(resolve({ agentKind: 'cc', model: panel.model }, null))
+      .resolves.toMatchObject({ agentKind: 'claude-code', model: panel.model, providerId: 'xd', effort: 'medium' });
+    expect(deps.readDefault).not.toHaveBeenCalled();
+  });
   it('an explicit plugin selection works independently of a missing caller', async () => {
     const { deps, resolve } = setup({ readCaller: vi.fn(async () => { throw Error('gone'); }) });
     expect(await resolve(caller, 'caller')).toEqual(caller);
@@ -67,6 +87,56 @@ describe('ordinary Session model selection', () => {
   it('does not borrow credentials from an unrelated model/provider route', async () => {
     await expect(setup().resolve({ agentKind: 'cc', model: panel.model, providerId: 'glm' })).rejects.toThrow('不再为');
   });
+
+  it('admits an explicit provider from the fast snapshot without calling the full routing reader', async () => {
+    const readProviderRouting = vi.fn(async () => routing);
+    const readFastProviderRouting = vi.fn(async () => routing);
+    const { resolve } = setup({ readProviderRouting, readFastProviderRouting });
+    expect(await resolve({ agentKind: 'codex', model: caller.model, providerId: 'openai', effort: 'high' })).toEqual(caller);
+    expect(readFastProviderRouting).toHaveBeenCalledTimes(1);
+    expect(readProviderRouting).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the full routing reader when the fast snapshot cannot admit the selection yet', async () => {
+    const emptySnapshot = {
+      availability: { codex: [], pi: [], 'claude-code': [] },
+      resolveDefaultProviderIdForModel: () => null,
+    };
+    const readProviderRouting = vi.fn(async () => routing);
+    const readFastProviderRouting = vi.fn(async () => emptySnapshot);
+    const { resolve } = setup({ readProviderRouting, readFastProviderRouting });
+    expect(await resolve({ agentKind: 'codex', model: caller.model, providerId: 'openai', effort: 'high' })).toEqual(caller);
+    expect(readFastProviderRouting).toHaveBeenCalledTimes(1);
+    expect(readProviderRouting).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips the fast snapshot when providerId is omitted so first-claim provider priority is preserved', async () => {
+    const readProviderRouting = vi.fn(async () => routing);
+    const readFastProviderRouting = vi.fn(async () => routing);
+    const { resolve } = setup({ readProviderRouting, readFastProviderRouting });
+    expect(await resolve({ agentKind: 'cc', model: 'glm-5.3' }, null))
+      .toMatchObject({ agentKind: 'claude-code', model: 'glm-5.3', providerId: 'glm' });
+    expect(readFastProviderRouting).not.toHaveBeenCalled();
+    expect(readProviderRouting).toHaveBeenCalledTimes(1);
+  });
+
+  it('propagates owner-change errors from captureOwner during fast snapshot admission instead of falling back', async () => {
+    let checks = 0;
+    const readProviderRouting = vi.fn(async () => routing);
+    const readFastProviderRouting = vi.fn(async () => routing);
+    const { resolve } = setup({
+      captureOwner: () => () => {
+        checks += 1;
+        if (checks >= 2) throw new Error('账号已变化，请重新发起任务');
+      },
+      readProviderRouting,
+      readFastProviderRouting,
+    });
+    await expect(resolve({ agentKind: 'codex', model: caller.model, providerId: 'openai', effort: 'high' }))
+      .rejects.toThrow('账号已变化');
+    expect(readFastProviderRouting).toHaveBeenCalledTimes(1);
+    expect(readProviderRouting).not.toHaveBeenCalled();
+  });
   it('rejects disconnected saved routes and unavailable Agents', async () => {
     const disconnected = setup({ readProviderRouting: async () => ({ ...routing, availability: { ...routing.availability, codex: [] } }) });
     await expect(disconnected.resolve({}, 'caller')).rejects.toThrow('没有已连接');
@@ -85,7 +155,6 @@ describe('ordinary Session model selection', () => {
     expect(await resolve({ agentKind: 'cc', model: 'glm-5.3', providerId: 'glm' })).toMatchObject({ effort: undefined });
   });
   it('creates a task on an undeclared custom Anthropic Messages model when the draft carries medium (#5535)', async () => {
-    // 复现 #5535:自定义来源模型只有 id/name,草稿 effort 预填 medium,之前被当成 valid: none 拒绝。
     const model = 'custom/step-5-preview';
     const custom = {
       availability: {
@@ -105,10 +174,8 @@ describe('ordinary Session model selection', () => {
     });
     await expect(resolve({ agentKind: 'cc', model, providerId: 'custom-anthropic', effort: 'medium' }))
       .resolves.toEqual({ agentKind: 'claude-code', model, providerId: 'custom-anthropic', effort: 'medium', fastMode: false });
-    // 重启后草稿还在:同一选择重复提交仍可创建,模型与来源都不被替换。
     await expect(resolve({ agentKind: 'cc', model, providerId: 'custom-anthropic', effort: 'medium' }))
       .resolves.toMatchObject({ model, providerId: 'custom-anthropic', effort: 'medium' });
-    // 已声明的空档位(reasoning:false)仍拒绝显式 medium,不被「未知」放行误伤。
     const { resolve: resolveDeclared } = setup({
       availableModels: () => [{ id: model, efforts: [], defaultEffort: null }],
       readProviderRouting: async () => ({
@@ -131,9 +198,6 @@ describe('ordinary Session model selection', () => {
   });
 });
 
-// #9489: existing selection tests never exercised the production plugin runner.
-// A remote-only provider was rejected before delivery. These unit cases execute
-// the runner with real local admission, observing delivery/results without a live Agent.
 describe('plugin runner execution location admission (#9489)', () => {
   function runnerFixture(location: 'local' | 'device' | 'share' | 'ssh', busy = false) {
     const source = {
@@ -145,7 +209,9 @@ describe('plugin runner execution location admission (#9489)', () => {
     const { resolve } = setup({ readCaller: async () => source });
     const deps: GhostAgentTurnRunnerDeps = {
       readSessionMeta: vi.fn(async () => source),
-      admitLocalSession: vi.fn(id => resolve({}, id)),
+      admitLocalSession: vi.fn(async id => {
+        await resolve({}, id);
+      }),
       readPluginName: () => 'GitHub',
       send: vi.fn<GhostAgentTurnRunnerDeps['send']>(async params => ({ ok: true, targetSessionId: params.targetSessionId ?? 'new-task',
         wakeKind: busy ? 'queued' : params.targetSessionId ? 'resumed' : 'created' })),
@@ -213,10 +279,24 @@ describe('plugin runner execution location admission (#9489)', () => {
       dispatcherSessionId: 'original-task', message: f.request.prompt, persistedContent: f.request.persistedContent,
       inheritSourcePermissionMode: true, title: 'Draft PR' });
     expect(await f.runner({ ...f.request, mode: 'fork' })).toEqual({ ok: true, sessionId: 'forked-task', disposition: 'forked' });
-    expect(f.deps.forkSessionAtMessage).toHaveBeenCalledExactlyOnceWith('original-task', 'last-assistant');
+    expect(f.deps.forkSessionAtMessage).toHaveBeenCalledExactlyOnceWith('original-task', 'last-assistant', undefined);
     expect(f.deps.send).toHaveBeenLastCalledWith({ sourcePlugin: { pluginId: 'github', name: 'GitHub' },
       targetSessionId: 'forked-task', message: f.request.prompt, persistedContent: f.request.persistedContent,
       resumeWithStoredPermissionMode: true });
+  });
+
+  it('passes the fallback binding into a plugin fork before dispatching the child', async () => {
+    const f = runnerFixture('local');
+    const binding = { selection: { type: 'route' as const, id: 'route' }, pickedKey: 'old-source', at: 1 };
+    vi.mocked(f.deps.admitLocalSession).mockResolvedValueOnce(binding);
+    vi.mocked(f.deps.forkSessionAtMessage).mockImplementationOnce(async (_source, _anchor, acceptedBinding) => {
+      expect(acceptedBinding).toEqual(binding);
+      expect(f.deps.send).not.toHaveBeenCalled();
+      return { id: 'forked-task' };
+    });
+
+    expect(await f.runner({ ...f.request, mode: 'fork' })).toMatchObject({ ok: true, sessionId: 'forked-task' });
+    expect(f.deps.send).toHaveBeenCalledWith(expect.objectContaining({ targetSessionId: 'forked-task' }));
   });
 });
 
@@ -368,5 +448,31 @@ describe('plugin runner local plugin-engine (ACP) admission', () => {
     });
     expect(f.admitBuiltinSession).toHaveBeenCalledExactlyOnceWith('acp-task');
     expect(f.send).not.toHaveBeenCalled();
+  });
+
+  it('defers failed local admission when the task has an available smart route fallback', async () => {
+    const binding = { selection: { type: 'route' as const, id: 'route' }, pickedKey: 'old-source', at: 1 };
+    let canFallback = true;
+    const admit = createLocalGhostSessionAdmission({
+      captureOwner: () => () => {},
+      readSessionMeta: async () => ({
+        agentKind: 'codex',
+        model: 'gpt-6-astra',
+        providerId: 'openai',
+        effort: 'high',
+      }),
+      hasPendingAgentSwitch: () => false,
+      admitBuiltinSession: async () => {
+        throw new Error('当前本地来源已断开');
+      },
+      admitPluginEngineSession: () => {
+        throw new Error('ACP 不可用');
+      },
+      readSmartRouteFallback: async () => canFallback ? binding : null,
+    });
+    await expect(admit('routed-task')).resolves.toEqual(binding);
+
+    canFallback = false;
+    await expect(admit('routed-task')).rejects.toThrow('当前本地来源已断开');
   });
 });

@@ -1,16 +1,24 @@
 import fs from "node:fs";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import path from "node:path";
 
 import {
   DWClient,
+  TOPIC_CARD,
   TOPIC_ROBOT,
   type DWClientDownStream,
 } from "dingtalk-stream";
 
+import { socketClosed, TransportDrain, type DrainableClient } from "../createIM.js";
 import { BaseIM } from "../BaseIM.js";
 import { ConnectionRetry } from "../connectionRetry.js";
-import type { ChannelIM, ImFinalOutput } from "../channelIM.js";
+import { sendTextChunks } from "../sendTextChunks.js";
+import { splitMarkdownForCards } from "../feishu/cardSplit.js";
+import type { ImFinalOutput, RichChannelIM } from "../channelIM.js";
+import { tt } from "../transportText.js";
 import type {
+  IMAttachment,
   IMCardActionEvent,
   IMHost,
   IMMessageEvent,
@@ -19,19 +27,41 @@ import type {
   SendFileResult,
   StreamingTextHandle,
 } from "../types.js";
+import { stripXdtForStreaming } from "../xdtRefs.js";
 import {
   DingTalkApiClient,
+  MAX_DINGTALK_FILE_BYTES,
   MAX_DINGTALK_IMAGE_BYTES,
   type DingTalkFetch,
   type DingTalkOutboundTarget,
 } from "./api.js";
+import {
+  AI_CARD_CONTENT_KEY,
+  aiCardParams,
+  cardChoiceOptions,
+  cardMarkdown,
+  matchTextChoice,
+  newOutTrackId,
+  normalizeCardMarkdown,
+  parseCardCallback,
+  questionAnswerOf,
+  questionCardParams,
+  questionCardExpired,
+  questionCardResolved,
+  questionCardText,
+  resolveDingTalkCardTemplates,
+  textChoicePrompt,
+  type DingTalkCardTemplates,
+} from "./cards.js";
 import { decodeLaneUserId, encodeLaneUserId } from "./codec.js";
 import {
   imageAttachment,
   parseInboundContent,
   parseInboundEnvelope,
   type DingTalkInboundEnvelope,
+  type DingTalkInboundFile,
 } from "./inbound.js";
+import { DingTalkFileError, readDingTalkOutboundFile } from "./media.js";
 import {
   collectRemoteMarkdownImages,
   replaceUploadedRemoteImages,
@@ -46,6 +76,11 @@ const STATUS_POLL_MS = 2_000;
 const INTERACTION_TIMEOUT_MS = 30 * 60 * 1_000;
 const OUTBOUND_CHUNK_SIZE = 3_500;
 const MAX_OUTBOUND_IMAGES = 4;
+const AI_CARD_MAX_CHARS = 5_000;
+const AI_CARD_SPLIT_CHARS = 4_000;
+const STREAM_THROTTLE_MS = 1_000;
+const STREAM_UNCLAIMED_CLOSE_GRACE_MS = 5_000;
+const MAX_CARD_RECORDS = 256;
 const CONNECTION_ERROR_CODES = [
   "DINGTALK_AUTH_FAILED",
   "DINGTALK_NETWORK_FAILED",
@@ -54,9 +89,10 @@ const CONNECTION_ERROR_CODES = [
 
 type MessageHandler = (event: IMMessageEvent) => void;
 type StatusHandler = (status: IMStatus) => void;
+type CardActionHandler = (event: IMCardActionEvent) => void;
 type DingTalkConnectionErrorCode = (typeof CONNECTION_ERROR_CODES)[number];
 
-export interface DingTalkStreamClient {
+export interface DingTalkStreamClient extends DrainableClient {
   readonly connected: boolean;
   readonly registered: boolean;
   readonly config: { autoReconnect?: boolean };
@@ -65,20 +101,26 @@ export interface DingTalkStreamClient {
     callback: (message: DWClientDownStream) => void,
   ): DingTalkStreamClient;
   connect(): Promise<void>;
+  waitForRegistration?(): Promise<void>;
   disconnect(): void;
   socketCallBackResponse(messageId: string, result: unknown): void;
 }
 
+type DingTalkLease = {
+  signal: AbortSignal;
+  assertCurrent(): void;
+  reserveCredential?(identity: string | null): () => void;
+};
 export interface DingTalkIMOptions {
-  /** 凭证键名前缀(伙伴自有连接各一个, 缺省空 = 设置页那份)。 */
+  captureOwnership?(bot: string): DingTalkLease;
   secretKeyPrefix?: string;
-  /** 是否注册 `dingtalkBot:*` 设置卡 IPC 并广播状态(缺省 true; 伙伴连接关掉)。 */
   ipc?: boolean;
   fetcher?: DingTalkFetch;
   clientFactory?: (credentials: {
     appKey: string;
     appSecret: string;
   }) => DingTalkStreamClient;
+  cardTemplates?: Partial<DingTalkCardTemplates>;
 }
 
 export interface DingTalkPublicState {
@@ -94,22 +136,60 @@ interface Credentials {
 }
 
 interface PendingReply<T = unknown> {
-  parse(text: string): T | null;
+  parse(text: string, isOwner?: boolean): T | null;
   resolve(value: T): void;
   reject(error: Error): void;
   timer: ReturnType<typeof setTimeout>;
 }
 
-export class DingTalkIM extends BaseIM implements ChannelIM {
+interface CardRecord {
+  mode: "question" | "ai" | "text";
+  lane: string;
+  replyLane: string;
+  chatId: string;
+  target: DingTalkOutboundTarget;
+  questionId: string | null;
+  ownerDmNote: string | null;
+  deliveredToOwnerDm: boolean;
+  questionRespondentId: string | null;
+  spec: InteractiveCardSpec;
+  closed: boolean;
+}
+
+interface StreamState {
+  userId: string;
+  api: DingTalkApiClient;
+  outTrackId: string;
+  buffer: string;
+  sent: string;
+  inputing: boolean;
+  extraImageAbsPaths: string[];
+  timer: ReturnType<typeof setTimeout> | null;
+  closeTimer: ReturnType<typeof setTimeout> | null;
+  finalized: boolean;
+  closed: boolean;
+  tail: Promise<void>;
+}
+
+export class DingTalkIM extends BaseIM implements RichChannelIM {
   private readonly messageHandlers = new Set<MessageHandler>();
   private readonly statusHandlers = new Set<StatusHandler>();
   private readonly targetByUserId = new Map<string, DingTalkOutboundTarget>();
+  private readonly drain = new TransportDrain();
   private readonly laneQueues = new Map<string, Promise<void>>();
   private readonly seenMessageIds = new Map<string, number>();
   private readonly pendingReplies = new Map<string, PendingReply>();
+  private readonly cardActionHandlers = new Set<CardActionHandler>();
+  private readonly cardRecords = new Map<string, CardRecord>();
+  private readonly textChoices = new Map<string, string>();
+  private readonly streams = new Map<string, StreamState>();
+  private readonly templates: DingTalkCardTemplates;
+  private cardsUnavailable = false;
 
   private status: IMStatus = { kind: "idle" };
   private client: DingTalkStreamClient | null = null;
+  private connectionOwnership?: { appKey: string; lease: DingTalkLease };
+  private releaseLeaseListener?: () => void;
   private api: DingTalkApiClient | null = null;
   private appKey = "";
   private ownerUserId = "";
@@ -122,53 +202,60 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     private readonly options: DingTalkIMOptions = {},
   ) {
     super("dingtalk", host);
+    this.templates = resolveDingTalkCardTemplates(options.cardTemplates);
   }
 
-  async init(): Promise<void> {
+  initStrict() { return this.init(true); }
+
+  async init(strict = false): Promise<void> {
+    this.drain.start(strict);
     const credentials = this.readCredentials();
     this.ownerUserId =
       this.host.secrets.read(this.key(OWNER_USER_ID_SECRET))?.trim() ?? "";
     if (!credentials) {
+      if (strict) await this.drain.waitForPrevious(this.client);
       this.setStatus({ kind: "idle" });
       return;
     }
     try {
-      await this.connect(credentials);
-    } catch {
-      // connect publishes the failure and schedules recovery for saved credentials.
+      await this.connect(credentials, false, undefined, strict);
+    } catch (error) {
+      if (strict) throw error;
     }
   }
 
-  async dispose(): Promise<void> {
+  async dispose(strict = false): Promise<void> {
+    if (strict) return this.drain.finish(() => this.stopTransport());
+    this.stopTransport();
+  }
+
+  private stopTransport() {
+    this.releaseLeaseListener?.();
+    this.releaseLeaseListener = undefined;
+    this.connectionOwnership = undefined;
     this.connectionRetry.reset();
     this.connectionVersion += 1;
     this.stopStatusMonitor();
-    this.client?.disconnect();
+    if (this.client) this.drain.retire(this.client);
     this.client = null;
     this.api?.close();
     this.api = null;
     this.targetByUserId.clear();
     this.laneQueues.clear();
     this.seenMessageIds.clear();
+    this.clearCardState();
     this.rejectPendingReplies("DINGTALK_DISCONNECTED");
     this.setStatus({ kind: "idle" });
   }
 
-  /** 本实例的 secret 键名(见 DingTalkIMOptions.secretKeyPrefix)。 */
   private key(base: string): string {
     return `${this.options.secretKeyPrefix ?? ""}${base}`;
   }
 
-  /** TOFU 认定的主人(首个私聊发言人); 还没人私聊过时为空串。 */
   getOwnerUserId(): string {
     return this.ownerUserId;
   }
 
-  /**
-   * 直接认定主人(不等首个私聊): 宿主把设置页那份个人 bot 移给伙伴时带上原主人,
-   * 避免 TOFU 在迁移后换人。须在 saveCredentials 之后调用(换 AppKey 会清主人)。
-   * 写不进安全存储时返回 false, 内存态不变。
-   */
   presetOwnerUserId(ownerUserId: string): boolean {
     const next = ownerUserId.trim();
     if (!next) return false;
@@ -177,10 +264,6 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     return true;
   }
 
-  /**
-   * 保存凭证并建连(设置卡与伙伴连接共用): 先连通再落盘, 连不上抛错并回滚到
-   * 之前的凭证。
-   */
   saveCredentials(credentials: {
     appKey: string;
     appSecret: string;
@@ -193,13 +276,11 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     return this.runInAccountScope(() => this.saveAndConnect({ appKey, appSecret }));
   }
 
-  /** 断开并清掉本实例的全部凭证(含 TOFU 主人)。 */
   clearCredentials(): Promise<void> {
     return this.clearAndDisconnect();
   }
 
   registerIpc(): void {
-    // 伙伴自有连接不注册设置卡 IPC(通道名固定, 第二份实例会重复注册)。
     if (this.options.ipc === false) return;
     this.host.ipc.handle("dingtalkBot:get-state", () => this.getPublicState());
     this.host.ipc.handle("dingtalkBot:save", async (payload) => {
@@ -244,9 +325,9 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     return () => this.statusHandlers.delete(handler);
   }
 
-  onCardAction(handler: (event: IMCardActionEvent) => void): () => void {
-    void handler;
-    return () => undefined;
+  onCardAction(handler: CardActionHandler): () => void {
+    this.cardActionHandlers.add(handler);
+    return () => this.cardActionHandlers.delete(handler);
   }
 
   getStatus(): IMStatus {
@@ -263,70 +344,302 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     };
   }
 
-  async sendText(userId: string, text: string): Promise<{ messageId: string }> {
+  async sendText(
+    userId: string,
+    text: string,
+    opts?: NonNullable<Parameters<RichChannelIM["sendText"]>[2]> & { assertCurrent?: () => void },
+  ): Promise<{ messageId: string }> {
     const api = this.requireApi();
     const target = this.resolveTarget(userId);
     const chunks = chunkText(text);
-    for (const chunk of chunks) {
-      await api.sendText(target, chunk);
-    }
+    const assertDelivery = () => {
+      opts?.assertCurrent?.();
+      if (this.api !== api) throw new Error("DINGTALK_NOT_CONNECTED");
+    };
+    await sendTextChunks(chunks, (chunk) => api.sendText(target, chunk, assertDelivery));
     return { messageId: `out:${Date.now().toString(36)}` };
   }
 
-  sendMarkdownText(
+  async sendMarkdownText(
     userId: string,
     markdown: string,
+    opts?: Parameters<DingTalkIM["sendText"]>[2],
   ): Promise<{ messageId: string }> {
-    return this.sendText(userId, markdown);
+    const text = markdown.trim();
+    const chunks = hasSupportedMarkdown(text) ? chunkMarkdownText(text) : null;
+    if (!chunks) return this.sendText(userId, markdown, opts);
+    const api = this.requireApi();
+    const target = this.resolveTarget(userId);
+    const assertDelivery = () => {
+      opts?.assertCurrent?.();
+      if (this.api !== api) throw new Error("DINGTALK_NOT_CONNECTED");
+    };
+    await sendTextChunks(chunks, (chunk) => api.sendMarkdown(target, chunk, assertDelivery));
+    return { messageId: `out:${Date.now().toString(36)}` };
   }
 
   async sendFile(
     userId: string,
     absPath: string,
     displayName?: string,
+    opts?: { threadTs?: string; deliveryCurrent?: () => boolean },
   ): Promise<SendFileResult> {
-    void userId;
-    void absPath;
-    void displayName;
-    return { ok: false, reason: "SEND_FAIL" };
+    let uploaded = false;
+    try {
+      const api = this.requireApi();
+      const target = this.resolveTarget(userId);
+      const current = () => this.api === api && (opts?.deliveryCurrent?.() ?? true);
+      const assertDelivery = () => {
+        if (!current()) throw new Error("DINGTALK_NOT_CONNECTED");
+      };
+      const file = await readDingTalkOutboundFile(absPath, displayName);
+      if (!current()) return { ok: false, reason: "SEND_FAIL" };
+      const messageId = `file:${randomUUID()}`;
+      if (file.kind === "image") {
+        const mediaId = await api.uploadImage(file.bytes, file.filename);
+        uploaded = true;
+        await api.sendMessage(target, "sampleImageMsg", { photoURL: `@${mediaId}` }, assertDelivery);
+        return { ok: true, messageId };
+      }
+      if (file.kind === "video" || file.kind === "voice") {
+        try {
+          const mediaId = withMediaPrefix(await api.uploadMedia(file.kind, file.bytes, file.filename, file.mimeType));
+          uploaded = true;
+          await api.sendMessage(target, file.kind === "video" ? "sampleVideo" : "sampleAudio", file.kind === "video"
+            ? { duration: String(file.durationMs), videoMediaId: mediaId, videoType: file.fileType, picMediaId: "" }
+            : { mediaId, duration: String(file.durationMs) }, assertDelivery);
+          return { ok: true, messageId };
+        } catch (error) {
+          if (!current()) throw error;
+          this.log.warn(`dingtalk native ${file.kind} send failed; sending as a file`);
+        }
+      }
+      const mediaId = withMediaPrefix(await api.uploadMedia("file", file.bytes, file.filename, "application/octet-stream"));
+      uploaded = true;
+      await api.sendMessage(target, "sampleFile", { mediaId, fileName: file.filename, fileType: file.fileType }, assertDelivery);
+      return { ok: true, messageId };
+    } catch (error) {
+      if (error instanceof DingTalkFileError) return { ok: false, reason: error.code };
+      if (!(error instanceof Error && error.message === "DINGTALK_NOT_CONNECTED")) {
+        this.log.warn(`dingtalk file send failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      return { ok: false, reason: uploaded ? "SEND_FAIL" : "UPLOAD_FAIL" };
+    }
   }
 
-  sendInteractiveCard(
+  routesOwnerDmCard(userId: string): boolean {
+    return Boolean(this.ownerUserId && decodeLaneUserId(userId));
+  }
+
+  async sendInteractiveCard(
     userId: string,
     spec: InteractiveCardSpec,
+    opts?: Parameters<RichChannelIM["sendInteractiveCard"]>[2],
   ): Promise<{ messageId: string }> {
-    void userId;
-    void spec;
-    return Promise.reject(new Error("DINGTALK_RICH_OUTPUT_UNSUPPORTED"));
+    const api = this.requireApi();
+    const lane = decodeLaneUserId(userId);
+    const deliveredToOwnerDm = Boolean(opts?.deliverToOwnerDm && lane && this.ownerUserId);
+    const replyLane = deliveredToOwnerDm ? this.ownerUserId : userId;
+    const ownerDmNote = deliveredToOwnerDm && opts?.ownerDmNote?.trim() ? opts.ownerDmNote.trim() : null;
+    const visible = withOwnerDmNote(spec, ownerDmNote);
+    const record: Omit<CardRecord, "mode" | "questionId"> = {
+      lane: userId,
+      replyLane,
+      chatId: lane?.conversationId ?? userId,
+      target: this.resolveTarget(replyLane),
+      ownerDmNote,
+      deliveredToOwnerDm,
+      questionRespondentId: opts?.questionRespondentId?.trim() || null,
+      spec: visible,
+      closed: false,
+    };
+    const options = cardChoiceOptions(visible);
+    let bodySent = false;
+    if (visible.buttons.length > 0 && options && this.templates.question && !this.cardsUnavailable) {
+      const outTrackId = newOutTrackId("q");
+      const questionId = `q_${randomUUID().replace(/-/g, "")}`;
+      try {
+        const text = questionCardText(visible);
+        if (text.overflow) {
+          await this.sendMarkdownTo(api, record.target, text.overflow);
+          bodySent = true;
+        }
+        await api.createAndDeliverCard(record.target, {
+          templateId: this.templates.question,
+          outTrackId,
+          params: questionCardParams({ questionId, title: text.title, desc: text.desc, options }),
+          callback: true,
+        });
+        this.rememberCard(outTrackId, { ...record, mode: "question", questionId });
+        return { messageId: outTrackId };
+      } catch (error) {
+        this.noteCardFailure(error);
+      }
+    }
+    if (visible.buttons.length === 0 && this.templates.ai && !this.cardsUnavailable) {
+      const outTrackId = newOutTrackId("ai");
+      try {
+        await api.createAndDeliverCard(record.target, {
+          templateId: this.templates.ai,
+          outTrackId,
+          params: aiCardParams(cardContent(cardMarkdown(visible)), "finished"),
+          callback: false,
+        });
+        this.rememberCard(outTrackId, { ...record, mode: "ai", questionId: null });
+        return { messageId: outTrackId };
+      } catch (error) {
+        this.noteCardFailure(error);
+      }
+    }
+    const messageId = newOutTrackId("t");
+    await this.sendMarkdownTo(api, record.target, visible.buttons.length > 0
+      ? textChoicePrompt(bodySent ? { ...visible, body: "" } : visible)
+      : cardMarkdown(visible));
+    this.rememberCard(messageId, { ...record, mode: "text", questionId: null });
+    if (visible.buttons.length > 0) this.textChoices.set(replyLane, messageId);
+    return { messageId };
   }
 
-  updateInteractiveCard(
+  async updateInteractiveCard(
     messageId: string,
     spec: InteractiveCardSpec,
+    opts?: { questionRespondentId?: string; questionClosed?: boolean },
   ): Promise<void> {
-    void messageId;
-    void spec;
-    return Promise.reject(new Error("DINGTALK_RICH_OUTPUT_UNSUPPORTED"));
+    const record = this.cardRecords.get(messageId);
+    const api = this.api;
+    if (!record || !api) return;
+    const previous = record.spec;
+    const visible = withOwnerDmNote(spec, record.ownerDmNote);
+    record.spec = visible;
+    if (opts?.questionRespondentId !== undefined) {
+      record.questionRespondentId = opts.questionRespondentId.trim() || null;
+    }
+    const closing = visible.buttons.length === 0 || opts?.questionClosed === true;
+    if (closing) {
+      record.closed = true;
+      if (this.textChoices.get(record.replyLane) === messageId) this.textChoices.delete(record.replyLane);
+    }
+    if (record.mode === "question") {
+      const text = questionCardText(visible);
+      const options = cardChoiceOptions(visible);
+      try {
+        await api.updateCard(messageId, closing || !options
+          ? questionCardResolved(opts?.questionClosed && visible.buttons.length > 0 ? "expired" : "submitted", text.title, text.desc)
+          : questionCardParams({ questionId: record.questionId ?? messageId, title: text.title, desc: text.desc, options }));
+        return;
+      } catch (error) {
+        this.log.warn(`dingtalk question card update failed: ${error instanceof Error ? error.message : String(error)}`);
+        if (!closing) record.mode = "text";
+      }
+    } else if (record.mode === "ai") {
+      try {
+        await api.updateCard(messageId, aiCardParams(cardContent(cardMarkdown(visible)), "finished"));
+        return;
+      } catch (error) {
+        this.log.warn(`dingtalk card update failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+    const notice = closing ? changedTail(previous, visible) : textChoicePrompt(visible);
+    if (notice && (closing || notice !== textChoicePrompt(previous))) await this.sendMarkdownTo(api, record.target, notice);
+    if (!closing && record.mode === "text") this.textChoices.set(record.replyLane, messageId);
   }
 
-  patchMarkdownCard(messageId: string, markdown: string): Promise<void> {
-    void messageId;
-    void markdown;
-    return Promise.reject(new Error("DINGTALK_RICH_OUTPUT_UNSUPPORTED"));
+  async patchMarkdownCard(messageId: string, markdown: string): Promise<void> {
+    const stream = this.streams.get(messageId);
+    if (stream && !stream.finalized) {
+      stream.buffer = markdown;
+      this.flushStream(stream);
+      await stream.tail;
+      return;
+    }
+    await this.updateInteractiveCard(messageId, { body: markdown, buttons: [] });
   }
 
-  startStreamingText(
+  async startStreamingText(
     userId: string,
     initial?: string,
-    opts?: { threadTs?: string },
   ): Promise<StreamingTextHandle> {
-    void userId;
-    void initial;
-    void opts;
-    return Promise.reject(new Error("DINGTALK_RICH_OUTPUT_UNSUPPORTED"));
+    const api = this.requireApi();
+    const target = this.resolveTarget(userId);
+    let state: StreamState | null = null;
+    if (this.templates.ai && !this.cardsUnavailable) {
+      const outTrackId = newOutTrackId("ai");
+      const preview = cardContent(stripXdtForStreaming(initial ?? "").trim()
+        || tt("imBot.text.transport.dingtalk.thinking", "思考中…"));
+      try {
+        await api.createAndDeliverCard(target, {
+          templateId: this.templates.ai,
+          outTrackId,
+          params: aiCardParams(preview, "processing"),
+          callback: false,
+        });
+        state = {
+          userId, api, outTrackId, buffer: initial ?? "", sent: "", inputing: false,
+          extraImageAbsPaths: [], timer: null, closeTimer: null, finalized: false, closed: false,
+          tail: Promise.resolve(),
+        };
+        this.streams.set(outTrackId, state);
+      } catch (error) {
+        this.noteCardFailure(error);
+      }
+    }
+    if (!state) return this.bufferedStreamingHandle(userId, initial);
+    const stream = state;
+    const schedule = () => {
+      if (stream.finalized || stream.closed || stream.timer) return;
+      stream.timer = setTimeout(() => {
+        stream.timer = null;
+        if (!stream.finalized && !stream.closed) this.flushStream(stream);
+      }, STREAM_THROTTLE_MS);
+      stream.timer.unref?.();
+    };
+    return {
+      messageId: stream.outTrackId,
+      append: (delta: string) => {
+        if (stream.finalized || stream.closed || !delta) return;
+        stream.buffer += delta;
+        schedule();
+      },
+      replace: (fullText: string) => {
+        if (stream.finalized || stream.closed) return;
+        stream.buffer = fullText;
+        schedule();
+      },
+      addExtraImageAbsPath: (absPath: string) => {
+        if (absPath && !stream.extraImageAbsPaths.includes(absPath)) stream.extraImageAbsPaths.push(absPath);
+      },
+      finalize: async (finalText: string) => {
+        if (!this.claimStream(stream)) return;
+        await this.deliverFinal({
+          userId,
+          text: finalText,
+          terminal: "done",
+          ...(stream.extraImageAbsPaths.length > 0 ? { mediaAbsPaths: [...stream.extraImageAbsPaths] } : {}),
+        }, stream);
+      },
+      close: () => {
+        if (stream.closed || stream.finalized) return;
+        stream.closed = true;
+        if (stream.timer) clearTimeout(stream.timer);
+        stream.timer = null;
+        stream.closeTimer = setTimeout(() => {
+          stream.closeTimer = null;
+          if (!this.claimStream(stream)) return;
+          const content = cardContent(stripXdtForStreaming(stream.buffer).trim()) || stream.sent;
+          void this.finishCard(stream, content).catch(() => undefined);
+        }, STREAM_UNCLAIMED_CLOSE_GRACE_MS);
+        stream.closeTimer.unref?.();
+      },
+    };
   }
 
-  async commitFinal(output: ImFinalOutput): Promise<void> {
+  async commitFinal(output: ImFinalOutput & { progressMessageId?: string }): Promise<void> {
+    const stream = output.progressMessageId ? this.streams.get(output.progressMessageId) : undefined;
+    const claimed = stream && stream.userId === output.userId && this.claimStream(stream) ? stream : null;
+    await this.deliverFinal(output, claimed);
+  }
+
+  private async deliverFinal(output: ImFinalOutput, stream: StreamState | null): Promise<void> {
     const api = this.requireApi();
     const target = this.resolveTarget(output.userId);
     const uploadedMedia: Array<{ mediaId: string; fallbackUrl?: string }> = [];
@@ -375,7 +688,19 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       output.text,
       uploadedRemoteUrls,
     );
-    await this.sendText(output.userId, normalizeFinalText(finalText));
+    const text = finalText.trim();
+    const remainder = stream && stream.api === api
+      ? await this.finishStreamWithFinal(stream, text, output.terminal === "error" ? "failed" : "finished")
+      : text;
+    if (remainder) {
+      const chunks = output.terminal === "done" && hasSupportedMarkdown(remainder)
+        ? chunkMarkdownText(remainder) : null;
+      if (chunks) {
+        for (const chunk of chunks) await api.sendMarkdown(target, chunk);
+      } else {
+        await this.sendText(output.userId, remainder);
+      }
+    }
     const failedRemoteUrls: string[] = [];
     for (const media of uploadedMedia) {
       try {
@@ -390,10 +715,215 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     }
   }
 
+  private async finishStreamWithFinal(
+    stream: StreamState,
+    text: string,
+    status: "finished" | "failed",
+  ): Promise<string | null> {
+    const parts = text.length > AI_CARD_SPLIT_CHARS
+      ? splitMarkdownForCards(text, (chunk) => chunk.length <= AI_CARD_SPLIT_CHARS)
+      : [text];
+    const head = parts[0] ?? "";
+    const fits = head.length <= AI_CARD_SPLIT_CHARS;
+    const finished = await this.finishCard(stream, fits && head ? cardContent(head) : stream.sent, status);
+    if (!finished || !fits) return text;
+    return parts.slice(1).join("\n\n").trim() || null;
+  }
+
+  private async finishCard(
+    stream: StreamState,
+    content: string,
+    status: "finished" | "failed" = "finished",
+  ): Promise<boolean> {
+    await stream.tail.catch(() => undefined);
+    if (this.api !== stream.api) return false;
+    try {
+      await stream.api.streamCard(stream.outTrackId, AI_CARD_CONTENT_KEY, content, true);
+    } catch (error) {
+      this.log.warn(`dingtalk card stream finalize failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    try {
+      await stream.api.updateCard(stream.outTrackId, aiCardParams(content, status));
+      return true;
+    } catch (error) {
+      this.log.warn(`dingtalk card finish failed: ${error instanceof Error ? error.message : String(error)}`);
+      return false;
+    }
+  }
+
+  private claimStream(stream: StreamState): boolean {
+    if (stream.finalized) return false;
+    stream.finalized = true;
+    if (stream.timer) clearTimeout(stream.timer);
+    if (stream.closeTimer) clearTimeout(stream.closeTimer);
+    stream.timer = null;
+    stream.closeTimer = null;
+    this.streams.delete(stream.outTrackId);
+    return true;
+  }
+
+  private flushStream(stream: StreamState): void {
+    const content = cardContent(stripXdtForStreaming(stream.buffer).trim());
+    if (!content || content === stream.sent) return;
+    stream.sent = content;
+    stream.tail = stream.tail.catch(() => undefined).then(async () => {
+      if (this.api !== stream.api) return;
+      try {
+        if (!stream.inputing) {
+          await stream.api.updateCard(stream.outTrackId, aiCardParams(content, "inputing"));
+          stream.inputing = true;
+        }
+        await stream.api.streamCard(stream.outTrackId, AI_CARD_CONTENT_KEY, content, false);
+      } catch (error) {
+        this.log.warn(`dingtalk card stream update failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    });
+  }
+
+  private bufferedStreamingHandle(userId: string, initial?: string): StreamingTextHandle {
+    let buffer = initial ?? "";
+    let done = false;
+    const extraImageAbsPaths: string[] = [];
+    return {
+      messageId: `stream:${randomUUID()}`,
+      append: (delta: string) => {
+        if (!done) buffer += delta;
+      },
+      replace: (fullText: string) => {
+        if (!done) buffer = fullText;
+      },
+      addExtraImageAbsPath: (absPath: string) => {
+        if (absPath && !extraImageAbsPaths.includes(absPath)) extraImageAbsPaths.push(absPath);
+      },
+      finalize: async (finalText: string) => {
+        if (done) return;
+        done = true;
+        await this.deliverFinal({
+          userId,
+          text: finalText || buffer,
+          terminal: "done",
+          ...(extraImageAbsPaths.length > 0 ? { mediaAbsPaths: [...extraImageAbsPaths] } : {}),
+        }, null);
+      },
+      close: () => {
+        done = true;
+      },
+    };
+  }
+
+  private async sendMarkdownTo(
+    api: DingTalkApiClient,
+    target: DingTalkOutboundTarget,
+    markdown: string,
+  ): Promise<void> {
+    const text = markdown.trim();
+    if (!text) return;
+    const chunks = hasSupportedMarkdown(text) ? chunkMarkdownText(text) : null;
+    if (chunks) {
+      await sendTextChunks(chunks, (chunk) => api.sendMarkdown(target, chunk));
+      return;
+    }
+    await sendTextChunks(chunkText(text), (chunk) => api.sendText(target, chunk));
+  }
+
+  private rememberCard(messageId: string, record: CardRecord): void {
+    this.cardRecords.set(messageId, record);
+    while (this.cardRecords.size > MAX_CARD_RECORDS) {
+      const oldest = this.cardRecords.keys().next().value;
+      if (!oldest) break;
+      this.cardRecords.delete(oldest);
+    }
+  }
+
+  private noteCardFailure(error: unknown): void {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/\bHTTP 4(?!29)\d\d\b/.test(message) || message === "dingtalk card delivery was rejected") {
+      this.cardsUnavailable = true;
+    }
+    this.log.warn(`dingtalk card unavailable, using a Markdown fallback: ${message}`);
+  }
+
+  private mayAnswer(record: CardRecord, actorId: string): boolean {
+    if (this.ownerUserId && actorId === this.ownerUserId) return true;
+    return !record.deliveredToOwnerDm && record.questionRespondentId !== null && actorId === record.questionRespondentId;
+  }
+
+  private emitCardAction(record: CardRecord, messageId: string, actorId: string, index: number): void {
+    const button = record.spec.buttons[index];
+    if (!button) return;
+    const event: IMCardActionEvent = {
+      actorId,
+      actorIsOwner: Boolean(this.ownerUserId && actorId === this.ownerUserId),
+      channelName: this.name,
+      senderId: record.lane,
+      chatId: record.chatId,
+      messageId,
+      buttonId: button.id,
+      payload: { ...(button.payload ?? {}) },
+    };
+    for (const handler of this.cardActionHandlers) {
+      try {
+        handler(event);
+      } catch (error) {
+        this.log.warn(`dingtalk card action handler failed: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+  }
+
+  private async acceptCardCallback(message: DWClientDownStream, accountToken: unknown): Promise<void> {
+    const callback = parseCardCallback(message.data);
+    if (!callback) return;
+    const record = this.cardRecords.get(callback.outTrackId);
+    if (!record) {
+      const api = this.api;
+      if (api && callback.outTrackId.startsWith("cindy_q_") && this.ownerUserId && callback.userId === this.ownerUserId) {
+        await api.updateCard(callback.outTrackId, questionCardExpired());
+      }
+      return;
+    }
+    if (record.mode !== "question" || record.closed) return;
+    if (record.questionId && callback.actionIds.length > 0 && !callback.actionIds.includes(record.questionId)) return;
+    if (!this.mayAnswer(record, callback.userId)) return;
+    const answer = questionAnswerOf(callback.params);
+    if (answer.kind !== "choice" || !/^\d{1,2}$/.test(answer.value)) return;
+    const index = Number.parseInt(answer.value, 10);
+    await this.runInCapturedAccountScope(accountToken, async () => {
+      this.emitCardAction(record, callback.outTrackId, callback.userId, index);
+    });
+  }
+
+  private tryResolveTextChoice(lane: string, senderId: string, text: string): boolean {
+    const messageId = this.textChoices.get(lane);
+    if (!messageId) return false;
+    const record = this.cardRecords.get(messageId);
+    if (!record || record.closed || record.mode !== "text") {
+      this.textChoices.delete(lane);
+      return false;
+    }
+    if (!this.mayAnswer(record, senderId)) return false;
+    const index = matchTextChoice(record.spec, text);
+    if (index === null) return false;
+    this.textChoices.delete(lane);
+    this.emitCardAction(record, messageId, senderId, index);
+    return true;
+  }
+
+  private clearCardState(): void {
+    for (const stream of this.streams.values()) {
+      stream.finalized = true;
+      if (stream.timer) clearTimeout(stream.timer);
+      if (stream.closeTimer) clearTimeout(stream.closeTimer);
+    }
+    this.streams.clear();
+    this.cardRecords.clear();
+    this.textChoices.clear();
+    this.cardsUnavailable = false;
+  }
+
   async requestTextReply<T>(
     userId: string,
     prompt: string,
-    parse: (text: string) => T | null,
+    parse: (text: string, isOwner?: boolean) => T | null,
     timeoutMs = INTERACTION_TIMEOUT_MS,
     shared?: { result: Promise<T>; decide(value: T): boolean },
   ): Promise<T> {
@@ -442,12 +972,24 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       throw new Error("DINGTALK_SECURE_STORAGE_UNAVAILABLE");
     }
 
+    const lease = this.options.captureOwnership?.(credentials.appKey);
+    lease?.assertCurrent();
     const previous = this.readCredentials();
-    const previousOwner = this.host.secrets.read(this.key(OWNER_USER_ID_SECRET));
+    const previousLease = this.client && this.connectionOwnership?.appKey === previous?.appKey
+      ? this.connectionOwnership?.lease : undefined;
+    const accountScope = this.host.accountScope;
+    const accountToken = accountScope?.capture();
+    const isSameAccount = () => !accountScope || (accountToken !== null && accountScope.isCurrent(accountToken));
     const version = this.connectionVersion + 1;
+    const canRollback = () => version === this.connectionVersion && isSameAccount();
+    const assertSaveCurrent = () => {
+      lease?.assertCurrent();
+      if (!canRollback()) throw new Error("DINGTALK_CONNECTION_REPLACED");
+    };
     try {
-      await this.connect(credentials);
-      if (!this.writeCredentials(credentials)) {
+      await this.connect(credentials, false, lease);
+      assertSaveCurrent();
+      if (!this.writeCredentials(credentials, assertSaveCurrent, canRollback)) {
         throw new Error("DINGTALK_CREDENTIAL_SAVE_FAILED");
       }
       if (previous?.appKey !== credentials.appKey) {
@@ -457,18 +999,18 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       return this.getPublicState();
     } catch (error) {
       if (version !== this.connectionVersion) throw error;
-      this.restoreSecret(this.key(APP_KEY_SECRET), previous?.appKey ?? null);
-      this.restoreSecret(this.key(APP_SECRET_SECRET), previous?.appSecret ?? null);
-      this.restoreSecret(this.key(OWNER_USER_ID_SECRET), previousOwner);
-      this.ownerUserId = previousOwner?.trim() ?? "";
-      if (previous) {
+      if (previous && isSameAccount() && (!lease || previousLease)) {
         try {
-          await this.connect(previous);
+          previousLease?.assertCurrent();
+          await this.connect(previous, false, previousLease);
         } catch {
-          // The original error is more useful to the Settings surface.
+          if (version === this.connectionVersion) {
+            void this.stopConnection();
+            this.setStatus({ kind: "idle" });
+          }
         }
       } else {
-        await this.stopConnection();
+        void this.stopConnection();
         this.setStatus({ kind: "idle" });
       }
       throw error;
@@ -476,9 +1018,22 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
   }
 
   private async clearAndDisconnect(): Promise<void> {
+    const lease = this.options.captureOwnership?.(this.appKey);
+    lease?.assertCurrent();
+    const confirmClosed = lease?.reserveCredential?.(null);
+    const version = this.connectionVersion + 1;
     await this.stopConnection();
+    if (confirmClosed) {
+      await this.drain.waitForPrevious();
+      if (version !== this.connectionVersion) throw new Error("DINGTALK_CONNECTION_REPLACED");
+      this.drain.start(true);
+      confirmClosed();
+    }
+    lease?.assertCurrent();
     this.host.secrets.remove(this.key(APP_KEY_SECRET));
+    lease?.assertCurrent();
     this.host.secrets.remove(this.key(APP_SECRET_SECRET));
+    lease?.assertCurrent();
     this.host.secrets.remove(this.key(OWNER_USER_ID_SECRET));
     this.ownerUserId = "";
     this.targetByUserId.clear();
@@ -487,35 +1042,60 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     this.setStatus({ kind: "idle" });
   }
 
-  private async connect(credentials: Credentials, retrying = false): Promise<void> {
+  private async connect(credentials: Credentials, retrying = false, lease = this.options.captureOwnership?.(credentials.appKey), strictStartup = false): Promise<void> {
+    this.drain.assertActive();
+    lease?.assertCurrent();
+    const accountToken = this.host.accountScope?.capture();
+    const confirmClosed = lease?.reserveCredential?.(credentials.appKey);
     const version = this.connectionVersion + (retrying ? 0 : 1);
-    await this.stopConnection(!retrying);
-    if (version !== this.connectionVersion) throw new Error("DINGTALK_CONNECTION_REPLACED");
+    await this.stopConnection(retrying ? "retry" : "replace");
+    if (this.drain.strict || confirmClosed) await this.drain.waitForPrevious();
+    this.drain.assertActive();
+    if (version !== this.connectionVersion || !this.accountCurrent(accountToken)) throw new Error("DINGTALK_CONNECTION_REPLACED");
+    confirmClosed?.();
+    let rejectRevocation: ((reason: unknown) => void) | undefined;
+    let didRevoke = false;
+    const revoke = () => {
+      if (version !== this.connectionVersion || didRevoke) return;
+      didRevoke = true;
+      void this.stopConnection("revoke");
+      this.setStatus({ kind: "idle" });
+      rejectRevocation?.(lease?.signal.reason);
+    };
+    lease?.signal.addEventListener("abort", revoke, { once: true });
+    this.releaseLeaseListener = () => lease?.signal.removeEventListener("abort", revoke);
     try {
-      await this.openConnection(credentials, version);
+      lease?.assertCurrent();
+      const revoked = lease && new Promise<never>((_resolve, reject) => { rejectRevocation = reject; });
+      const opening = this.drain.track(this.openConnection(credentials, version, accountToken, lease));
+      await (revoked ? Promise.race([opening, revoked]) : opening);
+      lease?.assertCurrent();
       if (version !== this.connectionVersion) throw new Error("DINGTALK_CONNECTION_REPLACED");
       this.connectionRetry.reset();
     } catch (error) {
-      if (version !== this.connectionVersion) throw error;
+      if (version !== this.connectionVersion || !this.accountCurrent(accountToken)) throw error;
+      try { lease?.assertCurrent(); } catch (revoked) { revoke(); throw revoked; }
       const reason = safeConnectionError(error);
       this.setStatus({ kind: "error", reason });
       const saved = this.readCredentials();
-      if (reason !== "DINGTALK_AUTH_FAILED" && saved?.appKey === credentials.appKey
+      if (!strictStartup && reason !== "DINGTALK_AUTH_FAILED" && saved?.appKey === credentials.appKey
         && saved?.appSecret === credentials.appSecret) {
-        this.scheduleReconnect(credentials, version);
+        this.scheduleReconnect(credentials, version, accountToken, lease);
       }
       throw error;
+    } finally {
+      rejectRevocation = undefined;
     }
   }
 
-  private scheduleReconnect(credentials: Credentials, version: number): void {
+  private scheduleReconnect(credentials: Credentials, version: number, accountToken: unknown, lease?: DingTalkLease): void {
     this.connectionRetry.schedule(() => {
-      if (version !== this.connectionVersion) return;
-      void this.connect(credentials, true).catch(() => undefined);
+      if (version !== this.connectionVersion || !this.accountCurrent(accountToken)) return;
+      void this.connect(credentials, true, lease).catch(() => undefined);
     });
   }
 
-  private async openConnection(credentials: Credentials, version: number): Promise<void> {
+  private async openConnection(credentials: Credentials, version: number, accountToken: unknown, lease?: DingTalkLease): Promise<void> {
     this.setStatus({ kind: "connecting" });
     const api = new DingTalkApiClient(
       credentials.appKey,
@@ -532,77 +1112,109 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
           : "DINGTALK_NETWORK_FAILED",
       );
     }
-    if (version !== this.connectionVersion) {
+    if (version !== this.connectionVersion || !this.accountCurrent(accountToken)) {
       api.close();
-      return;
+      throw new Error("DINGTALK_CONNECTION_REPLACED");
     }
-    const client = (this.options.clientFactory ?? defaultClientFactory)(
+    try { lease?.assertCurrent(); } catch (error) { api.close(); throw error; }
+    const client = (this.options.clientFactory ?? createDefaultDingTalkStreamClient)(
       credentials,
     );
     this.client = client;
+    this.api = api;
+    this.connectionOwnership = lease ? { appKey: credentials.appKey, lease } : undefined;
     const closeAttempt = () => {
-      if (this.client === client) this.client = null;
-      client.disconnect();
+      if (this.client === client) {
+        this.client = null;
+        this.connectionOwnership = undefined;
+      }
+      if (this.api === api) this.api = null;
+      this.drain.retire(client);
       api.close();
     };
     client.config.autoReconnect = false;
     client.registerCallbackListener(TOPIC_ROBOT, (message) => {
+      try { lease?.assertCurrent(); } catch { return; }
+      if (version !== this.connectionVersion || this.client !== client || !this.accountCurrent(accountToken)) return;
       this.ackDownstream(client, message);
-      if (version !== this.connectionVersion || this.client !== client) return;
-      const accountToken = this.host.accountScope?.capture();
-      if (this.host.accountScope && accountToken === null) return;
-      void this.acceptDownstream(message, version, accountToken);
+      void this.drain.track(this.acceptDownstream(message, version, accountToken));
+    });
+    client.registerCallbackListener(TOPIC_CARD, (message) => {
+      try { lease?.assertCurrent(); } catch { return; }
+      if (version !== this.connectionVersion || this.client !== client || !this.accountCurrent(accountToken)) return;
+      this.ackDownstream(client, message);
+      void this.drain.track(this.acceptCardCallback(message, accountToken).catch((error) => {
+        this.log.warn(`dingtalk card callback failed: ${error instanceof Error ? error.message : String(error)}`);
+      }));
     });
     try {
+      lease?.assertCurrent();
       await client.connect();
+      if (this.drain.strict && client.connected && !client.registered && version === this.connectionVersion) {
+        await client.waitForRegistration?.();
+        if (!client.registered) throw new Error("DINGTALK_STREAM_CONNECTION_FAILED");
+      }
     } catch {
-      closeAttempt();
+      if (this.client === client || client.connected) closeAttempt();
       throw createConnectionError("DINGTALK_STREAM_CONNECTION_FAILED");
     }
-    if (version !== this.connectionVersion) {
-      closeAttempt();
+    if (version !== this.connectionVersion || !this.accountCurrent(accountToken)) {
+      const late = this.client !== client && client.connected;
+      if (this.client === client || late) closeAttempt();
+      if (late && client.connected) client.disconnect();
       throw new Error("DINGTALK_CONNECTION_REPLACED");
     }
+    try { lease?.assertCurrent(); } catch (error) {
+      if (this.client === client || client.connected) closeAttempt();
+      throw error;
+    }
     if (!client.connected) {
-      closeAttempt();
+      if (this.client === client) closeAttempt();
       throw createConnectionError("DINGTALK_STREAM_CONNECTION_FAILED");
     }
-    // Own retries here: the SDK retries every second with uncancellable timers.
     this.client = client;
     this.appKey = credentials.appKey;
-    this.api = api;
     this.setStatus({ kind: "connected", appId: credentials.appKey });
-    this.startStatusMonitor(version, credentials);
+    this.startStatusMonitor(version, credentials, accountToken, lease);
   }
 
-  private async stopConnection(resetRetry = true): Promise<void> {
-    if (resetRetry) this.connectionRetry.reset();
-    if (resetRetry) this.connectionVersion += 1;
+  private async stopConnection(mode: "replace" | "retry" | "revoke" = "replace"): Promise<void> {
+    this.releaseLeaseListener?.();
+    this.releaseLeaseListener = undefined;
+    this.connectionOwnership = undefined;
+    if (mode !== "retry") this.connectionRetry.reset();
+    if (mode === "replace") this.connectionVersion += 1;
     this.stopStatusMonitor();
     const client = this.client;
     this.client = null;
     this.api?.close();
     this.api = null;
-    client?.disconnect();
-    if (resetRetry) {
+    if (client) this.drain.retire(client);
+    if (mode !== "retry") {
       this.targetByUserId.clear();
       this.laneQueues.clear();
       this.seenMessageIds.clear();
+      this.clearCardState();
       this.rejectPendingReplies("DINGTALK_CONNECTION_REPLACED");
     }
   }
 
-  private startStatusMonitor(version: number, credentials: Credentials): void {
+  private startStatusMonitor(version: number, credentials: Credentials, accountToken: unknown, lease?: DingTalkLease): void {
     this.stopStatusMonitor();
     this.statusTimer = setInterval(() => {
       if (version !== this.connectionVersion || !this.client) return;
+      try { lease?.assertCurrent(); } catch {
+        void this.stopConnection();
+        this.setStatus({ kind: "idle" });
+        return;
+      }
       if (this.client.connected) {
         if (this.status.kind !== "connected") {
           this.setStatus({ kind: "connected", appId: this.appKey });
         }
       } else {
         if (this.status.kind === "connected") this.setStatus({ kind: "connecting" });
-        this.scheduleReconnect(credentials, version);
+        this.scheduleReconnect(credentials, version, accountToken, lease);
       }
     }, STATUS_POLL_MS);
   }
@@ -684,7 +1296,8 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     const content = parseInboundContent(envelope);
     if (
       content.text &&
-      this.tryResolvePendingReply(userId, envelope.senderId, content.text)
+      (this.tryResolveTextChoice(userId, envelope.senderId, content.text) ||
+        this.tryResolvePendingReply(userId, envelope.senderId, content.text))
     ) {
       return;
     }
@@ -705,6 +1318,18 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       });
       if (attachment) attachments.push(attachment);
       else unsupported.push({ type: "picture", label: "图片（下载失败）" });
+    }
+    for (const file of content.files) {
+      const attachment = await this.resolveInboundFile(file, connectionVersion).catch((error) => {
+        this.log.warn(
+          `dingtalk file download failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        return null;
+      });
+      if (attachment) attachments.push(attachment);
+      else unsupported.push(file.video
+        ? { type: "video", label: "视频（下载失败）" }
+        : { type: "file", label: `文件（下载失败）：${file.fileName}` });
     }
     if (connectionVersion !== this.connectionVersion) return;
 
@@ -728,6 +1353,7 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
               isOwner: envelope.senderId === this.ownerUserId,
             },
           }
+        : envelope.senderId === this.ownerUserId ? { verifiedOwnerRespondentId: envelope.senderId }
         : {}),
       attachments,
       unsupported,
@@ -736,7 +1362,6 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       try {
         handler(event);
       } catch {
-        // One consumer must not prevent the remaining subscribers from receiving the message.
       }
     }
   }
@@ -766,18 +1391,47 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     return imageAttachment(stored.absPath, stored.url, stored.mimeType ?? downloaded.mimeType);
   }
 
+  private async resolveInboundFile(
+    file: DingTalkInboundFile,
+    connectionVersion: number,
+  ): Promise<IMAttachment | null> {
+    if (connectionVersion !== this.connectionVersion) return null;
+    const files = this.host.files;
+    if (!files) return null;
+    const media = this.host.media;
+    const bytes = await this.requireApi().downloadFile(
+      file.downloadCode,
+      MAX_DINGTALK_FILE_BYTES,
+      media?.fetchRemoteImage
+        ? (url, maxBytes) => media.fetchRemoteImage!(url, maxBytes)
+        : undefined,
+    );
+    if (connectionVersion !== this.connectionVersion) return null;
+    const staged = await files.stage({ integration: "dingtalk", buffer: bytes, fileName: file.fileName });
+    if (connectionVersion !== this.connectionVersion) {
+      await staged.discard().catch(() => undefined);
+      return null;
+    }
+    const extension = path.extname(file.fileName).slice(1).toLowerCase();
+    return {
+      kind: "file",
+      absPath: staged.absPath,
+      originalName: file.fileName,
+      mimeType: file.video ? `video/${/^[a-z0-9]{1,8}$/.test(extension) ? extension : "mp4"}` : "application/octet-stream",
+    };
+  }
+
   private tryResolvePendingReply(
     userId: string,
     senderId: string,
     text: string,
   ): boolean {
-    // Explicit ordinary-question answers are handled by the shared Host gate, not a pending permission.
     if (/^\s*\[?Q[0-9a-f]{8}\]?\s+/i.test(text)) return false;
     const pending = this.pendingReplies.get(userId);
     if (!pending) return false;
     const lane = decodeLaneUserId(userId);
     if (lane && senderId !== this.ownerUserId) return true;
-    const value = pending.parse(text);
+    const value = pending.parse(text, this.ownerUserId ? senderId === this.ownerUserId : undefined);
     if (value === null) return true;
     this.pendingReplies.delete(userId);
     clearTimeout(pending.timer);
@@ -787,6 +1441,7 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
 
   private claimOwner(senderId: string): boolean {
     if (!this.host.secrets.isAvailable()) return false;
+    this.connectionOwnership?.lease.assertCurrent();
     if (!this.host.secrets.write(this.key(OWNER_USER_ID_SECRET), senderId)) return false;
     this.ownerUserId = senderId;
     if (this.options.ipc !== false) {
@@ -855,7 +1510,6 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       try {
         handler(status);
       } catch {
-        // Status fan-out is best effort.
       }
     }
   }
@@ -866,19 +1520,32 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
     return appKey && appSecret ? { appKey, appSecret } : null;
   }
 
-  private writeCredentials(credentials: Credentials): boolean {
-    const previousKey = this.host.secrets.read(this.key(APP_KEY_SECRET));
-    const previousSecret = this.host.secrets.read(this.key(APP_SECRET_SECRET));
-    if (!this.host.secrets.write(this.key(APP_KEY_SECRET), credentials.appKey))
-      return false;
-    if (this.host.secrets.write(this.key(APP_SECRET_SECRET), credentials.appSecret))
-      return true;
-    this.restoreSecret(this.key(APP_KEY_SECRET), previousKey);
-    this.restoreSecret(this.key(APP_SECRET_SECRET), previousSecret);
-    return false;
+  private writeCredentials(credentials: Credentials, assertCurrent: () => void, canRollback: () => boolean): boolean {
+    const appKey = this.key(APP_KEY_SECRET);
+    const secretKey = this.key(APP_SECRET_SECRET);
+    const previousKey = this.host.secrets.read(appKey);
+    const previousSecret = this.host.secrets.read(secretKey);
+    let writingSecret = false;
+    let saved = false;
+    try {
+      const wroteKey = this.host.secrets.write(appKey, credentials.appKey);
+      assertCurrent();
+      if (!wroteKey) return false;
+      writingSecret = true;
+      const written = this.host.secrets.write(secretKey, credentials.appSecret);
+      assertCurrent();
+      saved = written;
+      return saved;
+    } finally {
+      if (!saved && canRollback()) {
+        this.restoreSecret(appKey, credentials.appKey, previousKey);
+        if (writingSecret && canRollback()) this.restoreSecret(secretKey, credentials.appSecret, previousSecret);
+      }
+    }
   }
 
-  private restoreSecret(key: string, value: string | null): void {
+  private restoreSecret(key: string, attempted: string, value: string | null): void {
+    if (attempted === value || this.host.secrets.read(key) !== attempted) return;
     if (value === null) this.host.secrets.remove(key);
     else this.host.secrets.write(key, value);
   }
@@ -894,6 +1561,11 @@ export class DingTalkIM extends BaseIM implements ChannelIM {
       pending.reject(new Error(code));
     }
     this.pendingReplies.clear();
+  }
+
+  private accountCurrent(token: unknown): boolean {
+    const scope = this.host.accountScope;
+    return !scope || (token !== null && scope.isCurrent(token));
   }
 
   private async runInAccountScope<T>(operation: () => Promise<T>): Promise<T> {
@@ -925,8 +1597,42 @@ export function createDingTalkIM(
   return new DingTalkIM(host, options);
 }
 
-function defaultClientFactory(credentials: Credentials): DingTalkStreamClient {
-  return new DWClient({
+class ClosingDWClient extends DWClient {
+  private readonly stopSignal = new AbortController();
+  private attemptedSocket = false;
+
+  override _connect(): Promise<void> {
+    if (this.stopSignal.signal.aborted) return Promise.reject(new Error("DINGTALK_CONNECTION_REPLACED"));
+    this.attemptedSocket = true;
+    return super._connect();
+  }
+
+  override onSystem(message: DWClientDownStream) {
+    super.onSystem(message);
+    if (this.registered) this.emit("registered-for-handover");
+  }
+
+  async waitForRegistration() {
+    if (!this.registered) await once(this, "registered-for-handover", {
+      signal: AbortSignal.any([this.stopSignal.signal, AbortSignal.timeout(15_000)]),
+    });
+  }
+
+  async disconnectAndWait() {
+    this.stopSignal.abort();
+    this.config.autoReconnect = false;
+    const socket = Reflect.get(this, "socket");
+    if (!socket) {
+      this.disconnect();
+      if (this.attemptedSocket) throw new Error("IM_TRANSPORT_CLOSE_UNCONFIRMED");
+      return;
+    }
+    await Promise.all([socketClosed(socket), (async () => this.disconnect())()]);
+  }
+}
+
+export function createDefaultDingTalkStreamClient(credentials: Credentials): DingTalkStreamClient {
+  return new ClosingDWClient({
     clientId: credentials.appKey,
     clientSecret: credentials.appSecret,
     keepAlive: true,
@@ -955,8 +1661,47 @@ function chunkText(text: string): string[] {
   return chunks;
 }
 
-function normalizeFinalText(text: string): string {
-  return text.trim();
+function hasSupportedMarkdown(text: string): boolean {
+  return (
+    /^[ \t]{0,3}(?:#{1,6}|>|[-+*]|\d+\.)[ \t]+\S/m.test(text) ||
+    /(\*\*|__)(?=\S).+?\1/.test(text) ||
+    /(?:^|\s)(?:\*[^*\s][^*\n]*\*|_[^_\s][^_\n]*_)/.test(text) ||
+    /(?<![!\\])\[[^[\]\r\n]{1,512}\]\(https?:\/\/[^\s)]{1,2048}\)/.test(text)
+  );
+}
+
+function hasUnuploadedImage(text: string): boolean {
+  return /!\[|<(?:[\w-]+:)?(?:img|image)\b/i.test(text);
+}
+
+function chunkMarkdownText(text: string): string[] | null {
+  if (hasUnuploadedImage(text)) return null;
+  const maxChunks = Math.max(2, Math.ceil(text.length / OUTBOUND_CHUNK_SIZE) * 2);
+  const chunks = splitMarkdownForCards(text, (chunk, index) =>
+    index < maxChunks && chunk.length <= OUTBOUND_CHUNK_SIZE);
+  return chunks.length <= maxChunks && chunks.every((chunk) =>
+    chunk.length <= OUTBOUND_CHUNK_SIZE && !hasUnuploadedImage(chunk)) ? chunks : null;
+}
+
+function withMediaPrefix(mediaId: string): string {
+  return mediaId.startsWith("@") ? mediaId : `@${mediaId}`;
+}
+
+function withOwnerDmNote(spec: InteractiveCardSpec, note: string | null): InteractiveCardSpec {
+  return note ? { ...spec, body: `${note}\n\n${spec.body}` } : spec;
+}
+
+function cardContent(markdown: string): string {
+  const normalized = normalizeCardMarkdown(markdown.trim());
+  const chars = Array.from(normalized);
+  return chars.length > AI_CARD_MAX_CHARS ? `${chars.slice(0, AI_CARD_MAX_CHARS - 1).join("")}…` : normalized;
+}
+
+function changedTail(previous: InteractiveCardSpec, next: InteractiveCardSpec): string {
+  const before = previous.body.trim();
+  const after = next.body.trim();
+  if (before && after.startsWith(before)) return after.slice(before.length).trim();
+  return cardMarkdown(next);
 }
 
 function safeConnectionError(error: unknown): string {

@@ -18,8 +18,6 @@ describe('verifiedInboundMediaMime', () => {
     expect(() => verifiedInboundMediaMime(PDF, 'video/mp4', 'av')).toThrow();
   });
 
-  // Tier 1, #9250: HEIC is classified as image but not accepted by the media store.
-  // The transport needs a permanent rejection signal distinct from disk/network failures.
   it('identifies unsupported HEIC bytes as a permanent rejection', () => {
     const heic = Uint8Array.from([0, 0, 0, 16, ...new TextEncoder().encode('ftypheic'), 0, 0, 0, 0]);
     expect(() => verifiedInboundMediaMime(heic, 'image/heic', 'image')).toThrow(UnsupportedInboundMediaError);

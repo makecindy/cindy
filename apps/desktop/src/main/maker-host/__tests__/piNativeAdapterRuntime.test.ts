@@ -9,8 +9,6 @@ import { it, expect } from 'vitest';
 import { PI_NATIVE_PROVIDER_ADAPTER_SOURCE } from '../../../../../../packages/maker-core/src/agents/pi/native-provider-adapter-source.js';
 
 const binary = resolve('../../apps/pi-bin', `${process.platform}-${process.arch}`, process.platform === 'win32' ? 'pi.exe' : 'pi');
-// #6454: the existing keyed cases missed host-authenticated aliases without keyEnv.
-// This runtime smoke checks an actual request/reply and proxy header forwarding, not source text.
 it.skipIf(!existsSync(binary)).each(['github-copilot', 'cloudflare-ai-gateway', 'minimax-cn'])('uses %s native auth with an independent connection ID in the actual Pi runtime', async adapterProvider => {
   const proxyAuthenticated = adapterProvider === 'minimax-cn';
   const directory = await mkdtemp(join(tmpdir(), 'cindy-pi-provider-test-'));
@@ -38,7 +36,7 @@ it.skipIf(!existsSync(binary)).each(['github-copilot', 'cloudflare-ai-gateway', 
   let child: ReturnType<typeof spawn> | undefined;
   try {
     const baseUrl = `http://127.0.0.1:${(server.address() as import('node:net').AddressInfo).port}`;
-    await writeFile(join(directory, 'adapter.ts'), PI_NATIVE_PROVIDER_ADAPTER_SOURCE + '\nexport default async function(pi: any) { await registerCindyNativeProviderAdapters(pi); }');
+    await writeFile(join(directory, 'adapter.ts'), 'const CINDY_HOSTED = null;\n' + PI_NATIVE_PROVIDER_ADAPTER_SOURCE + '\nexport default async function(pi: any) { await registerCindyNativeProviderAdapters(pi); }');
     await writeFile(join(directory, 'auth.json'), '{}');
     await writeFile(join(directory, 'models.json'), JSON.stringify({ providers: { 'fixture-connection': {
       baseUrl, api: 'anthropic-messages', apiKey: proxyAuthenticated ? 'pi-native-keyless' : '$CINDY_FIXTURE_API_KEY',

@@ -1,5 +1,6 @@
-import type {
-  NormalizedAttachment,
+import type { FilePeerVideoCompat } from '@cindy/device-link';
+import { attachmentPreviewKind, previewSourceName } from '@cindy/maker-shared/attachment-preview';
+import type { NormalizedAttachment,
   NormalizedRemoteMessage,
   NormalizedToolDiff,
   NormalizedToolMedia,
@@ -46,43 +47,63 @@ import type { ResolvedPreviewFile } from './RemoteAttachmentPreview';
 export type AudioAttachmentPhase = 'idle' | 'loading' | 'ready' | 'error';
 
 export type MessagePayload = SharedMessagePayload<NormalizedToolDiff, NormalizedToolMedia> & {
-  /** Mobile 查看器内的附件身份，不参与跨端传输；地址变化时仍能定位同一页。 */
+  galleryMedia?: readonly NormalizedToolMedia[];
   galleryImageKey?: string;
-  /** 待发送图片条中的位置（含未就绪格），仅在打开前附件被替换、身份失效时兜底。 */
   galleryImageSlot?: number;
   onAudioPhaseChange?: (phase: AudioAttachmentPhase) => void;
   preparedAudioSource?: ResolvedPreviewFile;
 };
 
-/** Windows drive letters resemble URI schemes; recognize paths before preserving real URIs. */
 export function toRemoteAttachmentUrl(source: string): string {
   return /^[A-Za-z]:[\\/]/.test(source) || !/^[a-z][a-z0-9+.-]*:/i.test(source)
     ? `xdt-file://open?path=${encodeURIComponent(source)}`
     : source;
 }
 
-/** Direct media already has playable bytes; only host-owned references need fetching. */
+type AttachmentPayload = Extract<MessagePayload, { kind: 'file' | 'media' }>;
+
+function attachmentRemoteUrl(payload: AttachmentPayload): string {
+  return toRemoteAttachmentUrl(payload.kind === 'file' ? payload.sourcePath! : payload.media.url);
+}
+
+function attachmentSourceKind(payload: AttachmentPayload): 'audio' | 'video' | 'file' {
+  if (payload.kind === 'media') return payload.media.kind === 'audio' || payload.media.kind === 'video' ? payload.media.kind : 'file';
+  const kinds = [attachmentPreviewKind(payload.title), attachmentPreviewKind(previewSourceName(attachmentRemoteUrl(payload), ''))];
+  return kinds.find(kind => kind === 'audio' || kind === 'video') as 'audio' | 'video' | undefined ?? 'file';
+}
+
+export function attachmentFileForShare(
+  payload: AttachmentPayload,
+  resolve: ResolveRemoteMediaFn | undefined,
+): ((signal: AbortSignal) => ReturnType<ResolveRemoteMediaFn>) | undefined {
+  const url = attachmentRemoteUrl(payload);
+  if (!resolve || attachmentSourceKind(payload) !== 'audio' || isDirectPreviewableMediaUrl(url)) return undefined;
+  return signal => resolve({ kind: 'file', url, previewable: false }, { front: true, signal });
+}
+
 export async function resolveAttachmentPreviewSource(
-  payload: Extract<MessagePayload, { kind: 'file' | 'media' }>,
+  payload: AttachmentPayload,
   resolve: ResolveRemoteMediaFn | undefined,
   signal: AbortSignal,
   forceRefresh = false,
+  videoCompat?: FilePeerVideoCompat,
 ) {
-  const audio = payload.kind === 'media' && payload.media.kind === 'audio';
+  const kind = attachmentSourceKind(payload);
+  const audio = kind === 'audio';
   if (payload.kind === 'media' && (audio
     ? isDirectPreviewableMediaUrl(payload.media.url)
     : payload.media.previewable && isPayloadDirectPreviewableUrl(payload.media.url))) {
     return { url: payload.media.url, mimeType: payload.media.mimeType };
   }
   if (!resolve) throw new Error('MEDIA_SOURCE_MISSING');
-  const source = payload.kind === 'file' ? payload.sourcePath! : payload.media.url;
-  const url = toRemoteAttachmentUrl(source);
-  const kind = audio ? 'audio' : 'file';
-  return resolve({ kind, url, previewable: false }, {
-    front: true,
-    signal,
-    ...(forceRefresh ? { forceRefresh: true } : {}),
-  });
+  return resolve(
+    { kind, url: attachmentRemoteUrl(payload), previewable: false, ...(videoCompat ? { videoCompat } : {}) },
+    {
+      front: true,
+      signal,
+      ...(forceRefresh ? { forceRefresh: true } : {}),
+    },
+  );
 }
 
 export {

@@ -6,6 +6,9 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { javaRuntimeDetail, resolveJavaRuntimeEnv } from './java-runtime-env.mjs';
 import { resolveMobileE2eProfile } from './mobile-e2e-profile.mjs';
+import { resolvePnpmInvocation, usablePnpmExecPath } from '../../../scripts/shared/pnpm-invocation.mjs';
+import { extractSimWhoamiUdidArgs } from './lib/sim-whoami.mjs';
+import { checkBootedTarget, pinnedIosPlatform } from './lib/maestro-ios-target.mjs';
 
 const scriptDir = resolve(fileURLToPath(import.meta.url), '..');
 const mobileRoot = resolve(scriptDir, '..');
@@ -16,7 +19,8 @@ loadEnvFile(resolve(mobileRoot, '.env'));
 
 const options = parseArgs(process.argv.slice(2));
 const profile = resolveMobileE2eProfile(options.profile ?? process.env.XDT_MOBILE_E2E_PROFILE);
-const platform = options.platform ?? process.env.XDT_MOBILE_E2E_PLATFORM ?? profile?.platform ?? 'auto';
+const requestedPlatform = options.platform ?? process.env.XDT_MOBILE_E2E_PLATFORM ?? profile?.platform ?? 'auto';
+const platform = options.simulatorUdid ? pinnedIosPlatform(requestedPlatform) : requestedPlatform;
 const appId = options.appId ?? process.env.XDT_MOBILE_E2E_APP_ID ?? profile?.appId ?? defaultAppId;
 const expoUrl = options.expoUrl ?? process.env.XDT_MOBILE_E2E_EXPO_URL ?? profile?.expoUrl;
 const apiBase = normalizeBaseUrl(
@@ -25,8 +29,6 @@ const apiBase = normalizeBaseUrl(
 const appConfiguredApiBase = normalizeBaseUrl(process.env.EXPO_PUBLIC_XDT_API_BASE_URL);
 const toolEnv = resolveJavaRuntimeEnv(process.env);
 
-// 用 IIFE 构建正则——RegExp 对象切断 CodeQL 对 env 值的 taint 追踪链。
-// 必须在 scrubSecretsFromText 首次调用前初始化(干运行路径会用到)。
 const _secretScrubRe = (() => {
   const pats = [];
   for (const [name, value] of Object.entries(process.env)) {
@@ -58,7 +60,7 @@ if (options.dryRun) {
 const checks = [];
 const maestro = checkMaestro();
 const ios = checkIosSimulator();
-const android = checkAndroidDevice();
+const android = options.simulatorUdid ? null : checkAndroidDevice();
 const expo = checkExpoCli();
 
 addCheck({
@@ -170,11 +172,17 @@ function checkMaestro() {
 }
 
 function checkExpoCli() {
-  const result = spawnSync(pnpmBin(), ['--filter', 'mobile', 'exec', 'expo', '--version'], {
+  const invocation = resolvePnpmInvocation(['--filter', 'mobile', 'exec', 'expo', '--version'], {
+    npmExecPath: usablePnpmExecPath(process.env.npm_execpath, existsSync),
+  });
+  const result = spawnSync(invocation.command, invocation.args, {
     cwd: repoRoot,
     encoding: 'utf8',
+    env: invocation.env ? { ...process.env, ...invocation.env } : process.env,
+    shell: invocation.shell,
+    ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
   });
-  if (result.error) return { ok: false, detail: `${pnpmBin()} command not found` };
+  if (result.error) return { ok: false, detail: `${invocation.command} command not found` };
   if (result.status !== 0) {
     return { ok: false, detail: result.stderr?.trim() || result.stdout?.trim() || `exit ${result.status}` };
   }
@@ -183,6 +191,13 @@ function checkExpoCli() {
 
 function checkIosSimulator() {
   if (process.platform !== 'darwin') return { ok: false, detail: 'iOS Simulator is only available on macOS' };
+  if (options.simulatorUdid) {
+    try {
+      return { ok: true, detail: checkBootedTarget(options.simulatorUdid) };
+    } catch (error) {
+      return { ok: false, detail: error.message };
+    }
+  }
   const xcrun = spawnSync('xcrun', ['simctl', 'list', 'devices', 'booted'], { encoding: 'utf8' });
   if (xcrun.error) return { ok: false, detail: 'xcrun command not found' };
   if (xcrun.status !== 0) {
@@ -213,8 +228,6 @@ function addCheck({ label, ok, detail, fix, required }) {
   checks.push({ label, ok, detail, fix, required });
 }
 
-// 日志脱敏(CodeQL js/clear-text-logging):URL 只留 protocol+host+path,去掉
-// userinfo / query 可能携带的凭证;诊断文本若意外携带秘密类 env 值,输出前抹掉。
 function safeUrlForLog(value) {
   try {
     const u = new URL(String(value));
@@ -234,13 +247,15 @@ function printChecks(items) {
   console.log('native-e2e-doctor');
   for (const item of items) {
     const status = item.ok ? 'pass' : item.required ? 'fail' : 'warn';
-    console.log(`[${status}] ${item.label}: ${scrubSecretsFromText(item.detail)}`); // lgtm[js/clear-text-logging]
+    console.log(`[${status}] ${item.label}: ${scrubSecretsFromText(item.detail)}`);
     if (!item.ok && item.fix) console.log(`       ${item.fix}`);
   }
 }
 
-function parseArgs(args) {
+function parseArgs(argv) {
+  const { simulatorUdid, passthrough: args } = extractSimWhoamiUdidArgs(argv);
   const parsed = {
+    simulatorUdid,
     apiBase: undefined,
     appId: undefined,
     dryRun: false,
@@ -305,10 +320,6 @@ function validatePlatform(value) {
 
 function normalizeBaseUrl(value) {
   return value?.trim().replace(/\/$/, '') || null;
-}
-
-function pnpmBin() {
-  return process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
 }
 
 function loadEnvFile(path) {

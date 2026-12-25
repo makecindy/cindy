@@ -7,10 +7,17 @@ const bootstrapSource = readFileSync(
   resolve(__dirname, '..', 'bootstrap-electron.ts'),
   'utf8',
 ).replace(/\r\n?/g, '\n');
-const attachmentIpcSource = bootstrapSource.slice(
-  bootstrapSource.indexOf('const stageChatAttachment = createChatAttachmentStageHandler'),
-  bootstrapSource.indexOf('// Settings → About:'),
+const attachmentIpcStart = bootstrapSource.indexOf(
+  'const stageChatAttachment = createChatAttachmentStageHandler',
 );
+const attachmentIpcEnd = bootstrapSource.indexOf(
+  "ipcMain.handle('app:open-logs-dir'",
+  attachmentIpcStart,
+);
+if (attachmentIpcStart < 0 || attachmentIpcEnd <= attachmentIpcStart) {
+  throw new Error('chat attachment IPC source block not found');
+}
+const attachmentIpcSource = bootstrapSource.slice(attachmentIpcStart, attachmentIpcEnd);
 
 describe('chat attachment IPC owner boundary', () => {
   it('stages against the active app data owner, including local mode', () => {

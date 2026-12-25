@@ -1,4 +1,3 @@
-/** Frozen v2 wire IDs shared by contract with CIS. Native read additions need a separately negotiated wire version. */
 import type { SettingsSnapshotFieldId } from "./settingsReadCatalog.js";
 
 export const SETTINGS_SNAPSHOT_V2_FIELD_IDS = [

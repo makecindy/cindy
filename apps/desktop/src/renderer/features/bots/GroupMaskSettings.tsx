@@ -11,16 +11,11 @@ import { useGroupMaskControls, type GroupMaskTrigger } from './groupMaskPresenta
 import { SETTINGS_DIVIDER, SETTINGS_HINT, SettingsCard, SettingsNotice, SettingsRow, SettingsRowIcon } from '@/components/ui/settings-rows';
 import { Reply } from 'lucide-react';
 
-/** A setting row whose choice sits on the right, in the group settings' row look. */
 function SelectRow(props: SelectProps) {
   return <SettingsRow wrap title={props.label} trailing={<Select {...props} size="compact" />} />;
 }
 
 const key = (name: string) => `bots.groupChat.mask.${name}`;
-/**
- * AI 代答: your own setting in this group, one card per concern (who, when, to-dos). A change shows at
- * once and saves in order behind it, so the controls stay usable while an earlier change is saving.
- */
 export function GroupMaskSettings({ groupId }: { groupId: string }) {
   const mask = useGroupMaskControls(groupId);
   const { t } = useTranslation();
@@ -55,8 +50,6 @@ export function GroupMaskSettings({ groupId }: { groupId: string }) {
               description: t('bots.groupChat.server.settings.toolsHint'), confirmText: t('bots.groupChat.server.settings.confirm'),
               cancelText: t('bots.cancel'), confirmVariant: 'destructive' })) return;
             if (mounted.current && isDataOwnerGenerationCurrent(owner) && current.current?.groupId === groupId && current.current.settings.companionId === companionId)
-              // Bound to the companion the choice was confirmed for: if an earlier switch to it has not
-              // saved (or failed), this save still targets that companion, never the previously saved one.
               current.current.update({ access: access as 'chat' | 'tools', companionId });
           }} />}
       </SettingsCard>

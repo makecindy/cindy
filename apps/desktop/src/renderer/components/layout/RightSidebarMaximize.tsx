@@ -1,15 +1,3 @@
-/**
- * RightSidebarMaximize —— Mac 端 MainLayout 浮层里的"最大化 RightSidebar"按钮。
- *
- * 与 RightSidebarToggle 配对:toggle 负责"折叠/展开",maximize 负责"接管整个内容区"
- * (Phase 6 真实现 — RSB 撑满 availableWidth,主聊天区隐藏;再次点击恢复)。
- * Phase 1 仅渲染,onMaximize 占位 no-op,Phase 6 接真行为。
- *
- * 视觉与 RightSidebarToggle 一致:无底无边、hover 才出底色;用于
- * Mac 浮层(h-7 / 图标 14 / 圆形),与 ChromeActions 左簇的 28px 规格族对齐
- * (2026-07 随左簇一起从 36px 缩到 28px,左右对称)。
- */
-
 import { Maximize2, Minimize2 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -18,8 +6,6 @@ import { cn } from '@/lib/utils';
 
 interface RightSidebarMaximizeProps {
   onMaximize: () => void;
-  /** 当前是否处于 maximize 态(Phase 6)。true → 显示 Minimize2 + 切 aria 文案,
-   *  让用户知道按一下是"退出最大化"。 */
   isMaximized?: boolean;
 }
 

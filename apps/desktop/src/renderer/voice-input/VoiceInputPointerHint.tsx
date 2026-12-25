@@ -12,10 +12,6 @@ interface VoiceInputPointerHintProps {
   state: VoiceInputState;
 }
 
-// Voice input temporarily makes the hovered text non-selectable/non-editable.
-// The pointer hint explains that state without using the generic disabled
-// cursor; during refinement, the spinner also gives the user a small piece of
-// motion to make the wait feel less static.
 export function VoiceInputPointerHint({
   visible,
   x,

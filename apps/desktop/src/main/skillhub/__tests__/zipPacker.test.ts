@@ -1,14 +1,3 @@
-/**
- * skillhub/zipPacker.test.ts — zip 打包测试 (F-pub-5, M3)
- *
- * 验证：
- *   - pack 返回 buffer / sha256 / size / manifest
- *   - sha256 与 buffer 内容一致
- *   - 排除规则（高风险 / 平台噪声路径）
- *   - manifest 包含正确的 relPath + size + sha256
- *   - zip 根直接是文件（无顶层目录包裹）
- */
-
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -16,8 +5,6 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { PackCancelledError, PackTimeoutError, pack } from '../zipPacker';
 import JSZip from 'jszip';
-
-// ── Helpers ────────────────────────────────────────────────────────────────────
 
 function makeTmpDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'skillzip-test-'));
@@ -33,11 +20,8 @@ function rmDir(dir: string): void {
   try {
     fs.rmSync(dir, { recursive: true, force: true });
   } catch {
-    /* best-effort */
   }
 }
-
-// ── Tests ─────────────────────────────────────────────────────────────────────
 
 let tmpDir: string;
 
@@ -223,7 +207,6 @@ describe('skillhub/zipPacker.pack', () => {
     const result = await pack(dir);
     const zip = await JSZip.loadAsync(result.buffer);
 
-    // SKILL.md should be at root, not under a folder named after dir
     expect(zip.file('SKILL.md')).not.toBeNull();
     expect(zip.file('scripts/run.sh')).not.toBeNull();
   });
@@ -248,14 +231,10 @@ describe('skillhub/zipPacker.pack', () => {
 
     const r1 = await pack(dir1);
     const r2 = await pack(dir2);
-    // Same content, different path → only content matters → same sha256
     expect(r1.sha256).toBe(r2.sha256);
   });
 
   it('打包时刻不进 zip 字节:跨秒界两次 pack 仍同 sha256(条目时间戳已固定)', async () => {
-    // 回归背景:JSZip 缺省给条目盖打包瞬间墙钟(DOS 2 秒精度),两次 pack 跨过
-    // 秒界即 sha 漂移,上面的 determinism 用例在 CI 上随机红。用假时钟制造
-    // 远大于精度的墙钟差,锁住"时间不参与包字节";带子目录层级,覆盖 walk 递归路径。
     const dir1 = path.join(tmpDir, 'clock1');
     const dir2 = path.join(tmpDir, 'clock2');
     for (const dir of [dir1, dir2]) {
@@ -277,10 +256,6 @@ describe('skillhub/zipPacker.pack', () => {
   });
 
   it('时区不进 zip 字节:不同 TZ 下两次 pack 仍同 sha256(本地分量构造的条目时间戳)', async () => {
-    // zip 的 DOS 时间字段无时区,JSZip 用本地 getters 写分量——固定 UTC 瞬间在
-    // 不同时区会写出不同分量。锁住"本地分量构造"后任何时区字节一致。
-    // (POSIX Node 运行中改 process.env.TZ 即生效;不生效的平台上两次 pack
-    // 同时区,断言退化为原确定性语义,仍成立。)
     const dir1 = path.join(tmpDir, 'tz1');
     const dir2 = path.join(tmpDir, 'tz2');
     for (const dir of [dir1, dir2]) {

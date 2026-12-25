@@ -225,11 +225,6 @@ describe('createWorkLouderCodexSystemFrontmostInput', () => {
     }
   });
 
-  // Production entry: createWorkLouderCodexSystemFrontmostInput default Linux runner (postKey & postScroll).
-  // Basis: external binaries on Linux must only run from fixed absolute paths, never via PATH lookup.
-  // Gap: existing tests injected a fake runner and never exercised the Linux xdotool execution path.
-  // Minimal failing input: Linux platform with composer.submit or scroll action when xdotool is at /bin/xdotool or absent.
-  // Tier: unit (child_process.execFile & fs/promises.access mocked; never spawns xdotool).
   describe('Linux xdotool fixed-path resolution', () => {
     const originalPlatform = process.platform;
 

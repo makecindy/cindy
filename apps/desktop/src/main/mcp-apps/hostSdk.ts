@@ -3,8 +3,6 @@ import viewStateSource from './viewStateSdk.js?raw';
 import viewStateReactSource from './viewStateSdkReact.js?raw';
 import composerAttachmentSource from './composerAttachmentSdk.js?raw';
 
-// Vite embeds the same pinned dependency as AppBridge. Only transient View
-// documents carry these bytes when they fit the remote budget, never persisted cards.
 export const hostAppSdkAsset = {
   source,
   addons: {

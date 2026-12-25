@@ -7,18 +7,15 @@ vi.mock('node:child_process', async (original) => ({
   execFile: childProcess.execFile,
 }));
 
-/** In-memory sound server: wpctl node ids and PulseAudio sink names. */
 function soundServer(options: { wpctl?: boolean; pactl?: boolean } = {}) {
   const state = {
     defaultId: '52',
     defaultName: 'alsa_output.usb',
-    /** PipeWire node id -> node.name; a missing id means the device is unplugged. */
     nodes: new Map<string, string>([
       ['52', 'alsa_output.usb'],
       ['60', 'alsa_output.hdmi'],
     ]),
     pulseSinks: ['alsa_output.usb'],
-    /** Next set-mute applies, then reports failure (e.g. killed on timeout). */
     failAfterWrite: false,
     muted: new Map<string, boolean>([
       ['52', false],
@@ -75,7 +72,6 @@ beforeEach(() => {
   vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
 });
 afterEach(async () => {
-  // The tool runner is the module's only per-test state; reset it instead of reloading the module.
   (await import('../SystemAudioMuteGuard')).setLinuxAudioToolRunnerForTesting(null);
   vi.restoreAllMocks();
 });
@@ -110,7 +106,6 @@ it('leaves an output the user had already muted muted', async () => {
   await guard.mute(1);
   await guard.restore(1);
   expect(server.state.muted.get('52')).toBe(true);
-  // Restoring writes back the original state: never an unmute.
   expect(server.state.calls).not.toContain('wpctl set-mute 52 0');
 });
 
@@ -142,8 +137,6 @@ it('reports a missing sound server instead of pretending to mute', async () => {
   expect(guard.hasPendingOrActiveMute).toBe(false);
 });
 
-// Review P1: the mute reached the OS but the command reported failure (killed
-// on timeout). The original state is recorded first, so restore still unmutes.
 it('restores a mute that took effect even though the command reported failure', async () => {
   const server = soundServer();
   server.state.failAfterWrite = true;
@@ -155,9 +148,6 @@ it('restores a mute that took effect even though the command reported failure', 
   expect(guard.hasPendingOrActiveMute).toBe(false);
 });
 
-// Review P1: headphones unplugged during dictation. Restoring the vanished
-// output fails; the next dictation must mute the new default instead of
-// retrying the removed device forever.
 it('forgets an unplugged output and mutes the new default next time', async () => {
   const server = soundServer();
   const guard = await loadGuard(server);
@@ -179,7 +169,6 @@ it('treats a reused PipeWire id that now names another device as removed', async
   server.state.nodes.set('52', 'bluez_output.headset');
   server.state.muted.set('52', true);
   await guard.restore(1);
-  // The new device keeps its own state; the old snapshot is dropped.
   expect(server.state.calls).not.toContain('wpctl set-mute 52 0');
   expect(guard.hasPendingOrActiveMute).toBe(false);
 });
@@ -209,11 +198,6 @@ it('forgets an unplugged PulseAudio sink', async () => {
   expect(server.state.calls).not.toContain('pactl set-sink-mute alsa_output.usb 0');
 });
 
-// Production entry: the real wpctl/pactl runner used by SystemAudioMuteGuard on Linux.
-// Basis: external programs run only from fixed absolute paths, never a PATH lookup.
-// Gap: the runner called execFile('wpctl') / execFile('pactl') and resolved them through PATH.
-// Minimal failing input: mute(1) with the default runner restored.
-// Tier: unit (execFile mocked; never touches the real sound server).
 it('runs wpctl and pactl only from fixed system paths', async () => {
   const module = await import('../SystemAudioMuteGuard');
   module.setLinuxAudioToolRunnerForTesting(null);

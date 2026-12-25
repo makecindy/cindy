@@ -1,0 +1,15 @@
+import { validateAdditionalSettingsOverrides } from '../../shared/settingsEditableCatalog.js';
+import { collaborationSettingsDefaults, normalizeCollaborationSettings, type CollaborationSettings } from './collaborationSettingsCore.js';
+import { createOverrideSettingsFile } from './override-settings-file.js';
+
+export function createCollaborationSettingsStore(
+  filePath: () => string,
+  log: Parameters<typeof createOverrideSettingsFile>[0]['log'],
+) {
+  return createOverrideSettingsFile<CollaborationSettings>({
+    filePath, log, label: 'collaboration',
+    defaults: collaborationSettingsDefaults,
+    normalize: normalizeCollaborationSettings,
+    validateOverrides: raw => validateAdditionalSettingsOverrides('collaboration', raw),
+  });
+}

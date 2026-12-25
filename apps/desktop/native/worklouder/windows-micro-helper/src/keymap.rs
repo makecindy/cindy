@@ -1,14 +1,9 @@
-//! Keymap occupancy, mirroring the utility host in `protocol.ts`: Cindy replaces the
-//! active layer with one `KV_OAI_*` grid so every task key has its own AG thread,
-//! snapshots the board before the first rewrite and restores it on release.
 use serde_json::{json, Value};
 
 pub const FILE: &str = "keymap.json";
-/// Firmware live-reloads after `fs.write`; lighting waits for it like the utility host.
 pub const RELOAD_MS: u64 = 2_500;
 const BACKUP_ID_MAX: usize = 64;
 
-/// `fs.read` answers with the file text, `{data}` or an already parsed document.
 pub fn text(result: &Value) -> Option<String> {
     let text = match result {
         Value::String(text) => text.clone(),
@@ -28,7 +23,6 @@ pub fn parse(text: &str) -> Option<Value> {
     (!first.get("layers")?.as_array()?.is_empty()).then_some(document)
 }
 
-/// `device.status` profile is 0-based and layer 1-based; both clamp to the document.
 pub fn active_layer(document: &Value, status: &Value) -> (usize, usize) {
     let profiles = document["profiles"].as_array().map_or(0, Vec::len);
     let profile = status["profile_index"]
@@ -46,7 +40,6 @@ pub fn active_layer(document: &Value, status: &Value) -> (usize, usize) {
     (profile, layer)
 }
 
-/// A full `KV_OAI_*` grid that includes AG00 is Cindy's own occupancy, not a user layout.
 pub fn is_cindy_layer(layer: &Value) -> bool {
     let codes: Vec<&str> = layer["layout"]["keymap"]
         .as_array()
@@ -68,11 +61,8 @@ pub fn is_cindy_keymap(text: &str, profile: usize, layer: usize) -> bool {
 
 #[derive(Debug, PartialEq)]
 pub enum Bind {
-    /// The active layer already carries this grid.
     AlreadyBound,
-    /// No such layer; leave the board alone.
     Unchanged,
-    /// Write this document.
     Write(String),
 }
 
@@ -100,7 +90,6 @@ pub fn bind(document: &Value, profile: usize, layer: usize, keymap: &Value) -> B
     Bind::Write(next.to_string())
 }
 
-/// Same names as the utility host's Codex Micro backups, so both hosts restore one snapshot.
 pub fn backup_files(serial: Option<&str>) -> (String, String) {
     let serial = serial.map(str::trim).unwrap_or_default();
     let raw = if serial.is_empty() {
@@ -108,7 +97,6 @@ pub fn backup_files(serial: Option<&str>) -> (String, String) {
     } else {
         format!("codex-micro-{serial}")
     };
-    // Same as `replace(/[^A-Za-z0-9._-]+/g, '-')`: each run of other chars becomes one dash.
     let mut id = String::new();
     let mut replacing = false;
     for char in raw.chars() {
@@ -127,15 +115,10 @@ pub fn backup_files(serial: Option<&str>) -> (String, String) {
     )
 }
 
-/// Whether to snapshot the live document before rewriting it. A snapshot still on disk
-/// belongs to an occupancy that was never released, so it is kept when the layer already
-/// looks like Cindy's grid. Codex Micro's factory layer looks the same, so without a
-/// leftover snapshot the live document is the layout to hand back.
 pub fn should_save_session(live_layer_is_cindy: bool, session_exists: bool) -> bool {
     !live_layer_is_cindy || !session_exists
 }
 
-/// A layer of `KV_OAI_*` codes, as the main process sends it.
 pub fn requested(value: &Value) -> Option<Value> {
     let rows = value.as_array().filter(|rows| !rows.is_empty())?;
     let valid = rows.iter().all(|row| {

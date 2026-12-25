@@ -10,6 +10,8 @@ import type { LedgerDb } from './ledger';
 import { createLogger } from '../logger';
 
 const log = createLogger('tool-process-media');
+const MAX_COMMAND_IMAGES = 6;
+const MAX_COMMAND_IMAGE_BYTES = 32 * 1024 * 1024;
 export interface ToolMediaOrigin {
   workdir: string;
   remoteHostId: string | null;
@@ -18,19 +20,27 @@ export interface ToolMediaOrigin {
 export interface ToolMediaPorts {
   ingestMedia: ReturnType<typeof createMediaIngest>['ingestMedia'];
   materializeSshRemoteMedia: typeof materializeSshRemoteMedia;
+  shrinkCommandImage: (buffer: Buffer, mimeType: string) => Promise<{ bytes: Buffer; contentType: string } | null>;
 }
 export function createToolProcessMedia(ports: ToolMediaPorts) {
-  const { ingestMedia, materializeSshRemoteMedia } = ports;
-  /** Native bytes never enter chat history. Store one managed copy for all clients. */
+  const { ingestMedia, materializeSshRemoteMedia, shrinkCommandImage } = ports;
   return async function materializeToolProcessMedia(
     items: NativeToolMedia[],
     db: LedgerDb,
     assertStillValid: () => void,
     origin?: ToolMediaOrigin,
+    onStoredFromBytes?: (url: string) => void,
   ): Promise<ProcessMediaRef[]> {
     const result: ProcessMediaRef[] = [];
+    const commandImages = new Set<string>();
     for (const item of items) {
       assertStillValid();
+      if (item.createdAfter !== undefined) {
+        if (!item.path || origin?.remoteHostId || commandImages.size >= MAX_COMMAND_IMAGES) continue;
+        const stat = await fs.stat(item.path).catch(() => null);
+        assertStillValid();
+        if (!stat?.isFile() || stat.mtimeMs < item.createdAfter || stat.size > MAX_COMMAND_IMAGE_BYTES) continue;
+      }
       try {
         if (item.url && isProcessMediaUrl(item.url)) {
           result.push({ kind: item.kind, url: item.url });
@@ -65,10 +75,15 @@ export function createToolProcessMedia(ports: ToolMediaPorts) {
         assertStillValid();
         const mimeType = sniffMediaMime(buffer, item.mimeType ?? dataUrl?.header[1]);
         if (!mimeType?.startsWith(item.kind + '/')) continue;
-        const media = await ingestMedia({ buffer, mimeType, refs: [], assertStillValid }, db);
+        const preview = item.createdAfter === undefined ? null : await shrinkCommandImage(buffer, mimeType);
+        assertStillValid();
+        const media = await ingestMedia({
+          buffer: preview?.bytes ?? buffer, mimeType: preview?.contentType ?? mimeType, refs: [], assertStillValid,
+        }, db);
+        if (encoded) onStoredFromBytes?.(media.url);
         result.push({ kind: item.kind, url: media.url });
+        if (item.createdAfter !== undefined) commandImages.add(media.url);
       } catch {
-        // One unavailable attachment must not hide the rest; owner changes still abort.
         assertStillValid();
         log.warn('Native tool attachment could not be stored', { kind: item.kind });
       }

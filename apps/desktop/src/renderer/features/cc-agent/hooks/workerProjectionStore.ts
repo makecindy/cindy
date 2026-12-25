@@ -1,5 +1,13 @@
-import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import { isScopedPeer, readOrcaWorkerModelIdentity } from '@cindy/device-link';
+import { classifySyncErrorCode } from '@cindy/maker-shared/diagnostic-events';
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+  type DataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
 import { createLogger } from '@/lib/logger';
 import {
@@ -8,35 +16,48 @@ import {
   orcaWorkflowsForDevice,
   subscribeOrcaWorkerChanged,
 } from '@/lib/makerTransport';
+import { extractIpcError } from '@/utils/ipcError';
 import { isActiveWorkerStatus, type OrcaWorkerStatus } from '../../../../shared/orca-worker-status';
+import { isOrcaWorkerPermissionMode, type OrcaWorkerPermissionMode } from '../../../../shared/orca-worker-permission-mode';
 
 const log = createLogger('workerProjectionStore');
 
+export interface WorkerBotIdentity {
+  id: string;
+  name: string;
+  avatar: string;
+  avatarColor: string;
+}
+
 export interface WorkerInfo {
   workerId: string;
+  createdAt?: string;
+  teamId?: string;
+  leadSessionId?: string;
   sessionId: string;
+  workingDir?: string;
+  worktreeBranch?: string;
   role: string;
-  /** 'acp' = 插件引擎 Worker(docs/plans/acp-plugin-bridge.md)；providerId 指出是哪一个引擎。 */
+  bot?: WorkerBotIdentity;
   agent: 'claude-code' | 'codex' | 'pi' | 'acp';
   providerId?: string;
-  model: string;
+  modelGroupRouteName?: string;
+  model?: string;
+  permissionMode?: OrcaWorkerPermissionMode;
   effort: string | null;
   label: string | null;
   status: OrcaWorkerStatus;
   focused: boolean;
   idleSince: string | null;
-  /** Worker 的 Agent 在另一台电脑或分享上运行(远程供应商)；Agent 在任务所在电脑时无此字段。 */
   agentDeviceId?: string;
-  /** 在同账号另一台电脑运行的 Worker；本机 Worker 无此字段。 */
   executionDevice?: WorkerExecutionDevice;
+  executionDeviceUnresolved?: true;
 }
 
 export interface WorkerExecutionDevice {
   deviceId: string;
-  /** 运行设备上的真实任务 id；sessionId 是本机不跑 Agent 的代理任务。 */
   remoteSessionId: string;
   deviceName: string | null;
-  /** false = 暂时无法获取状态；null = 尚未探测。 */
   reachable: boolean | null;
   workingDir: string | null;
 }
@@ -58,7 +79,6 @@ function mapExecutionDevice(raw: unknown): WorkerExecutionDevice | undefined {
 
 export interface WorkersSnapshot {
   workers: WorkerInfo[];
-  /** Device that supplied these workers, even if a Worker runs elsewhere. */
   leadDeviceId?: string;
   softLimit: number;
   hardLimit: number;
@@ -78,6 +98,7 @@ export interface WorkerCreationRefreshResult {
   status: 'applied' | 'failed';
   workers: WorkerInfo[];
   hardLimit: number | null;
+  softLimit?: number;
 }
 
 const DEFAULT_SOFT_LIMIT = 5;
@@ -93,6 +114,228 @@ const DEFAULT_SNAPSHOT: WorkersSnapshot = {
 const DEFAULT_COALESCE_MS = 100;
 const ACTIVE_REVALIDATE_FRESH_MS = 1_000;
 const LOCAL_BATCH_CHUNK_SIZE = 200;
+const MAX_SETTINGS_PEER_STATES = 256;
+export const SETTINGS_DENIAL_COOLDOWN_MS = 5 * 60_000;
+const DETERMINISTIC_SETTINGS_DENIAL_CODES: ReadonlySet<string> = new Set([
+  'PERMISSION_DENIED',
+  'ACCESS_REVOKED',
+  'DEVICE_LINK_ACCESS_REVOKED',
+  'CHANNEL_NOT_ALLOWED',
+  'DEVICE_LINK_CHANNEL_NOT_ALLOWED',
+  'UNSUPPORTED_CAPABILITY',
+]);
+
+const deniedSettingsUntil = new Map<string, number>();
+interface SettingsSettlement {
+  ticket: number;
+  barrier: number;
+}
+
+const settledSettingsTicket = new Map<string, SettingsSettlement>();
+const lastSettingsFailureTag = new Map<string, string>();
+const settingsReadsInFlight = new Map<string, number>();
+let settingsTicketCounter = 0;
+let settledSettingsFloor: SettingsSettlement = { ticket: 0, barrier: 0 };
+let observedSettingsDeviceLink: unknown;
+let detachSettingsLinkWatch: (() => void) | null = null;
+
+function setBoundedPeerEntry<T>(
+  map: Map<string, T>,
+  deviceId: string,
+  value: T,
+  canEvict?: (evictedDeviceId: string) => boolean,
+): void {
+  if (map.has(deviceId)) {
+    map.delete(deviceId);
+  } else if (map.size >= MAX_SETTINGS_PEER_STATES) {
+    for (const key of map.keys()) {
+      if (canEvict && !canEvict(key)) continue;
+      map.delete(key);
+      break;
+    }
+  }
+  map.set(deviceId, value);
+}
+
+function getSettingsSettlement(deviceId: string): SettingsSettlement {
+  return settledSettingsTicket.get(deviceId) ?? settledSettingsFloor;
+}
+
+function settleSettingsPeer(deviceId: string, ticket: number, blocksOlderSuccess: boolean): void {
+  const current = getSettingsSettlement(deviceId);
+  const next: SettingsSettlement = {
+    ticket: Math.max(current.ticket, ticket),
+    barrier: blocksOlderSuccess ? Math.max(current.barrier, ticket) : current.barrier,
+  };
+  setBoundedPeerEntry(
+    settledSettingsTicket,
+    deviceId,
+    next,
+    (candidate) => !settingsReadsInFlight.has(candidate),
+  );
+}
+
+function invalidateSettingsPeer(deviceId: string): void {
+  if (!deviceId) return;
+  settingsTicketCounter += 1;
+  settleSettingsPeer(deviceId, settingsTicketCounter, true);
+  deniedSettingsUntil.delete(deviceId);
+  lastSettingsFailureTag.delete(deviceId);
+}
+
+function resetAllSettingsPeers(): void {
+  settingsTicketCounter += 1;
+  settledSettingsFloor = { ticket: settingsTicketCounter, barrier: settingsTicketCounter };
+  settledSettingsTicket.clear();
+  deniedSettingsUntil.clear();
+  lastSettingsFailureTag.clear();
+}
+
+function resetSettingsPeerWatch(): void {
+  detachSettingsLinkWatch?.();
+  detachSettingsLinkWatch = null;
+  observedSettingsDeviceLink = undefined;
+  resetAllSettingsPeers();
+}
+
+function syncSettingsLinkWatch(): void {
+  const api = typeof window !== 'undefined' ? window.electronAPI?.deviceLink : undefined;
+  if (observedSettingsDeviceLink === api) return;
+  detachSettingsLinkWatch?.();
+  detachSettingsLinkWatch = null;
+  observedSettingsDeviceLink = api;
+  if (!api) return;
+  const offs = [
+    api.onPeerLinkReopened?.((payload) => {
+      if (observedSettingsDeviceLink !== api) return;
+      if (payload?.deviceId) invalidateSettingsPeer(payload.deviceId);
+    }),
+    api.onPeerLinkReset?.((payload) => {
+      if (observedSettingsDeviceLink !== api) return;
+      if (payload?.deviceId) invalidateSettingsPeer(payload.deviceId);
+    }),
+    api.onControlTargetChanged?.((payload) => {
+      if (observedSettingsDeviceLink !== api) return;
+      if (payload?.deviceId) invalidateSettingsPeer(payload.deviceId);
+    }),
+    api.onStatusChanged?.((payload) => {
+      if (observedSettingsDeviceLink !== api) return;
+      if (payload?.status !== 'online') resetAllSettingsPeers();
+    }),
+    api.onOwnershipChanged?.(() => {
+      if (observedSettingsDeviceLink !== api) return;
+      resetAllSettingsPeers();
+    }),
+  ];
+  detachSettingsLinkWatch = () => {
+    for (const off of offs) off?.();
+  };
+}
+
+subscribeDataOwnerGeneration(() => {
+  resetAllSettingsPeers();
+});
+
+function isSettingsPeerCoolingDown(deviceId: string): boolean {
+  const until = deniedSettingsUntil.get(deviceId);
+  if (until === undefined) return false;
+  if (nowMs() >= until) {
+    deniedSettingsUntil.delete(deviceId);
+    return false;
+  }
+  return true;
+}
+
+function isSettingsSuccessCurrent(
+  deviceId: string,
+  ownerGen: DataOwnerGeneration,
+  ticket: number,
+): boolean {
+  return isDataOwnerGenerationCurrent(ownerGen) && ticket > getSettingsSettlement(deviceId).barrier;
+}
+
+function isSettingsDenialCurrent(
+  deviceId: string,
+  ownerGen: DataOwnerGeneration,
+  ticket: number,
+): boolean {
+  return isDataOwnerGenerationCurrent(ownerGen) && ticket > getSettingsSettlement(deviceId).ticket;
+}
+
+function classifySettingsError(error: unknown): { code: string; denied: boolean } {
+  const ipcCode = extractIpcError(error)?.code;
+  const objCode =
+    typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string'
+      ? error.code
+      : undefined;
+  const rawCode = ipcCode ?? objCode;
+  const denied = rawCode !== undefined && DETERMINISTIC_SETTINGS_DENIAL_CODES.has(rawCode);
+  const rawText = error instanceof Error ? error.message : typeof error === 'string' ? error : undefined;
+  const code = rawCode ?? classifySyncErrorCode(rawText, rawCode);
+  return { code, denied };
+}
+
+function markSettingsPeerSucceeded(deviceId: string, ticket: number): void {
+  if (ticket > getSettingsSettlement(deviceId).ticket) {
+    deniedSettingsUntil.delete(deviceId);
+    lastSettingsFailureTag.delete(deviceId);
+  }
+  settleSettingsPeer(deviceId, ticket, false);
+}
+
+export async function readCollaborationSettingsForDevice(
+  deviceId: string | null | undefined,
+  read: () => Promise<unknown>,
+  options?: { respectDenialCooldown?: boolean },
+): Promise<unknown> {
+  if (deviceId && isScopedPeer(deviceId)) return null;
+  if (deviceId) {
+    syncSettingsLinkWatch();
+    if (options?.respectDenialCooldown && isSettingsPeerCoolingDown(deviceId)) return null;
+  }
+  const ownerGen = getDataOwnerGeneration();
+  const ticket = deviceId ? (settingsTicketCounter += 1) : 0;
+  const failureKey = deviceId ?? '__local__';
+  if (deviceId) settingsReadsInFlight.set(deviceId, (settingsReadsInFlight.get(deviceId) ?? 0) + 1);
+  try {
+    const result = await read();
+    if (deviceId) {
+      if (!isSettingsSuccessCurrent(deviceId, ownerGen, ticket)) return null;
+      markSettingsPeerSucceeded(deviceId, ticket);
+      return result;
+    }
+    if (!isDataOwnerGenerationCurrent(ownerGen)) return null;
+    lastSettingsFailureTag.delete(failureKey);
+    return result;
+  } catch (error) {
+    const { code, denied } = classifySettingsError(error);
+    const shouldRecord = !deviceId
+      ? isDataOwnerGenerationCurrent(ownerGen)
+      : isSettingsDenialCurrent(deviceId, ownerGen, ticket);
+    if (shouldRecord) {
+      if (deviceId && denied) {
+        settleSettingsPeer(deviceId, ticket, true);
+        setBoundedPeerEntry(deniedSettingsUntil, deviceId, nowMs() + SETTINGS_DENIAL_COOLDOWN_MS);
+      }
+      const failureTag = `${denied ? 'denied' : 'transient'}:${code}`;
+      if (lastSettingsFailureTag.get(failureKey) !== failureTag) {
+        setBoundedPeerEntry(lastSettingsFailureTag, failureKey, failureTag);
+        log.warn('getCollaborationSettings failed', {
+          ...(deviceId ? { deviceId } : {}),
+          code,
+          denied: Boolean(deviceId && denied),
+        });
+      }
+    }
+    return null;
+  } finally {
+    if (deviceId) {
+      const remaining = (settingsReadsInFlight.get(deviceId) ?? 1) - 1;
+      if (remaining > 0) settingsReadsInFlight.set(deviceId, remaining);
+      else settingsReadsInFlight.delete(deviceId);
+    }
+  }
+}
 
 interface LeadEntry {
   snapshot: WorkersSnapshot;
@@ -101,14 +344,20 @@ interface LeadEntry {
   unsubscribe: (() => void) | null;
   requestSeq: number;
   settingsSeq: number;
+  settingsEpoch: number;
+  settingsAppliedSeq: number;
   inFlight: Promise<WorkersRefreshResult> | null;
   queuedRefresh: QueuedRefresh | null;
   authoritativeWaiters: Set<(value: WorkersRefreshResult) => void>;
   settingsInFlight: Promise<WorkerSettingsRefreshResult> | null;
+  settingsInFlightPassive: boolean;
+  settingsDeviceId: string | undefined;
+  workersUpdatedAt: number;
   settingsUpdatedAt: number;
 }
 
 interface QueuedRefresh {
+  current?: () => boolean;
   promise: Promise<WorkersRefreshResult>;
   resolve: (value: WorkersRefreshResult) => void;
   timer: number | null;
@@ -118,9 +367,11 @@ interface QueuedRefresh {
 interface WorkerSettingsRefreshResult {
   status: 'applied' | 'failed';
   hardLimit: number | null;
+  softLimit?: number;
 }
 
 interface LocalBatchItem {
+  current?: () => boolean;
   leadSessionId: string;
   requestId: number;
   entry: LeadEntry;
@@ -174,10 +425,15 @@ function getEntry(leadSessionId: string): LeadEntry {
       unsubscribe: null,
       requestSeq: 0,
       settingsSeq: 0,
+      settingsEpoch: 0,
+      settingsAppliedSeq: 0,
       inFlight: null,
       queuedRefresh: null,
       authoritativeWaiters: new Set(),
       settingsInFlight: null,
+      settingsInFlightPassive: false,
+      settingsDeviceId: undefined,
+      workersUpdatedAt: 0,
       settingsUpdatedAt: 0,
     };
     entries.set(leadSessionId, entry);
@@ -185,32 +441,121 @@ function getEntry(leadSessionId: string): LeadEntry {
   return entry;
 }
 
+function mapWorkerBot(raw: unknown): WorkerBotIdentity | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const value = raw as Record<string, unknown>;
+  if (typeof value.id !== 'string' || !value.id || typeof value.name !== 'string' || !value.name) {
+    return undefined;
+  }
+  return {
+    id: value.id,
+    name: value.name,
+    avatar: typeof value.avatar === 'string' ? value.avatar : '🤖',
+    avatarColor: typeof value.avatarColor === 'string' ? value.avatarColor : 'violet',
+  };
+}
+
 function mapWorkerRecord(raw: Record<string, unknown>): WorkerInfo {
   const session = raw.session as Record<string, unknown> | undefined;
+  const identity = readOrcaWorkerModelIdentity(raw.modelIdentity);
+  const model = identity ?? session;
+  const routeName = typeof model?.modelGroupRouteName === 'string' ? model.modelGroupRouteName : undefined;
+  const modelId = typeof model?.model === 'string' ? model.model : undefined;
+  const bot = mapWorkerBot(raw.bot);
+  const executionDevice = mapExecutionDevice(raw.executionDevice);
+  const permissionMode = !raw.executionDevice && isOrcaWorkerPermissionMode(session?.permissionMode)
+    ? session.permissionMode : undefined;
   return {
     workerId: raw.id as string,
+    ...(typeof raw.createdAt === 'string' ? { createdAt: raw.createdAt } : {}),
+    ...(typeof raw.teamId === 'string' && raw.teamId ? { teamId: raw.teamId } : {}),
+    ...(typeof raw.leadSessionId === 'string' && raw.leadSessionId ? { leadSessionId: raw.leadSessionId } : {}),
     sessionId: raw.sessionId as string,
+    ...(typeof session?.workingDir === 'string' && session.workingDir ? { workingDir: session.workingDir } : {}),
+    ...(typeof raw.worktreeBranch === 'string' && raw.worktreeBranch ? { worktreeBranch: raw.worktreeBranch } : {}),
     role: (raw.role as string) ?? 'developer',
+    ...(bot ? { bot } : {}),
     agent:
-      session?.agentKind === 'codex' ? 'codex'
-        : session?.agentKind === 'pi' ? 'pi'
-          : session?.agentKind === 'acp' ? 'acp' : 'claude-code',
-    ...(session?.agentKind === 'acp' && typeof session.providerId === 'string'
-      ? { providerId: session.providerId }
+      model?.agentKind === 'codex' ? 'codex'
+        : model?.agentKind === 'pi' ? 'pi'
+          : model?.agentKind === 'acp' ? 'acp' : 'claude-code',
+    ...(typeof model?.providerId === 'string'
+      ? { providerId: model.providerId }
       : {}),
-    model: (session?.model as string) ?? 'claude-sonnet-4-6',
-    effort: (session?.effort as string | null) ?? null,
+    ...(routeName ? { modelGroupRouteName: routeName } : {}),
+    model: routeName && !modelId?.trim() ? undefined : modelId ?? 'claude-sonnet-4-6',
+    ...(permissionMode ? { permissionMode } : {}),
+    effort: (model?.effort as string | null) ?? null,
     label: (raw.label as string | null) ?? null,
     status: (raw.status as WorkerInfo['status']) ?? 'idle',
     focused: (raw.focused as boolean) ?? false,
     idleSince: (raw.idleSince as string | null) ?? null,
-    ...(typeof session?.agentDeviceId === 'string' && session.agentDeviceId
-      ? { agentDeviceId: session.agentDeviceId }
+    ...(typeof model?.agentDeviceId === 'string' && model.agentDeviceId
+      ? { agentDeviceId: model.agentDeviceId }
       : {}),
-    ...(mapExecutionDevice(raw.executionDevice)
-      ? { executionDevice: mapExecutionDevice(raw.executionDevice) }
-      : {}),
+    ...(executionDevice ? { executionDevice } : raw.executionDevice ? { executionDeviceUnresolved: true as const } : {}),
   };
+}
+
+function sameWorkerBot(
+  a: WorkerBotIdentity | undefined,
+  b: WorkerBotIdentity | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.id === b.id &&
+    a.name === b.name &&
+    a.avatar === b.avatar &&
+    a.avatarColor === b.avatarColor
+  );
+}
+
+function sameExecutionDevice(
+  a: WorkerExecutionDevice | undefined,
+  b: WorkerExecutionDevice | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.deviceId === b.deviceId &&
+    a.remoteSessionId === b.remoteSessionId &&
+    a.deviceName === b.deviceName &&
+    a.reachable === b.reachable &&
+    a.workingDir === b.workingDir
+  );
+}
+
+function sameWorkerInfo(a: WorkerInfo, b: WorkerInfo): boolean {
+  return (
+    a.workerId === b.workerId &&
+    a.teamId === b.teamId &&
+    a.leadSessionId === b.leadSessionId &&
+    a.sessionId === b.sessionId &&
+    a.role === b.role &&
+    sameWorkerBot(a.bot, b.bot) &&
+    a.agent === b.agent &&
+    a.providerId === b.providerId &&
+    a.modelGroupRouteName === b.modelGroupRouteName &&
+    a.model === b.model &&
+    a.permissionMode === b.permissionMode &&
+    a.effort === b.effort &&
+    a.label === b.label &&
+    a.status === b.status &&
+    a.focused === b.focused &&
+    a.idleSince === b.idleSince &&
+    a.agentDeviceId === b.agentDeviceId &&
+    a.executionDeviceUnresolved === b.executionDeviceUnresolved &&
+    sameExecutionDevice(a.executionDevice, b.executionDevice)
+  );
+}
+
+function sameWorkerList(a: readonly WorkerInfo[], b: readonly WorkerInfo[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (!sameWorkerInfo(a[i], b[i])) return false;
+  }
+  return true;
 }
 
 function writeWorkersSnapshot(
@@ -221,13 +566,28 @@ function writeWorkersSnapshot(
   workers: WorkerInfo[],
   leadDeviceId?: string,
 ): WorkersRefreshResult {
+  const nextLeadDeviceId = status === 'applied' ? leadDeviceId : entry.snapshot.leadDeviceId;
+  const timestamp = nowMs();
+  entry.workersUpdatedAt = timestamp;
+  if (
+    entry.snapshot.workerStatus === status &&
+    entry.snapshot.leadDeviceId === nextLeadDeviceId &&
+    sameWorkerList(entry.snapshot.workers, workers)
+  ) {
+    return {
+      leadSessionId,
+      requestId,
+      status: status === 'applied' ? 'applied' : 'failed',
+      workers: entry.snapshot.workers,
+    };
+  }
   entry.snapshot = {
     ...entry.snapshot,
     workers,
-    leadDeviceId: status === 'applied' ? leadDeviceId : entry.snapshot.leadDeviceId,
+    leadDeviceId: nextLeadDeviceId,
     workerStatus: status,
     requestId,
-    updatedAt: nowMs(),
+    updatedAt: timestamp,
   };
   emitEntry(entry);
   return { leadSessionId, requestId, status: status === 'applied' ? 'applied' : 'failed', workers };
@@ -254,7 +614,11 @@ function maybeStartQueuedRefresh(leadSessionId: string, entry: LeadEntry): void 
   if (!queued?.ready || entry.inFlight) return;
   entry.queuedRefresh = null;
   if (queued.timer !== null) clearTimer(queued.timer);
-  const request = startLeadRequest(leadSessionId, entry);
+  if (queued.current && !queued.current()) {
+    queued.resolve(failedWorkersResult(leadSessionId, entry));
+    return;
+  }
+  const request = startLeadRequest(leadSessionId, entry, queued.current);
   void request.then(queued.resolve);
 }
 
@@ -315,7 +679,11 @@ async function listLocalWorkersByLeads(
 
 function flushLocalBatch(): void {
   localBatchTimer = null;
-  const batch = [...localBatchQueue.values()];
+  const batch = [...localBatchQueue.values()].filter(item => {
+    if (!item.current || item.current()) return true;
+    item.resolve(failedWorkersResult(item.leadSessionId, item.entry));
+    return false;
+  });
   localBatchQueue.clear();
   if (batch.length === 0) return;
   const leadSessionIds = batch.map((item) => item.leadSessionId);
@@ -324,7 +692,7 @@ function flushLocalBatch(): void {
     .then((raw) => {
       const grouped = normalizeBatchResponse(raw);
       for (const item of batch) {
-        if (item.entry.requestSeq !== item.requestId) {
+        if (item.entry.requestSeq !== item.requestId || (item.current && !item.current())) {
           item.resolve({
             leadSessionId: item.leadSessionId,
             requestId: item.entry.requestSeq,
@@ -379,9 +747,10 @@ function enqueueLocalBatch(
   leadSessionId: string,
   entry: LeadEntry,
   requestId: number,
+  current?: () => boolean,
 ): Promise<WorkersRefreshResult> {
   const request = new Promise<WorkersRefreshResult>((resolve) => {
-    localBatchQueue.set(leadSessionId, { leadSessionId, requestId, entry, resolve });
+    localBatchQueue.set(leadSessionId, { leadSessionId, requestId, entry, resolve, current });
     if (localBatchTimer === null) {
       localBatchTimer = scheduleTimer(flushLocalBatch, 0);
     }
@@ -397,6 +766,14 @@ function startRemoteLeadRequest(
   requestId: number,
 ): Promise<WorkersRefreshResult> {
   const leadDeviceId = getStickySessionDeviceId(leadSessionId);
+  if (isScopedPeer(leadDeviceId)) {
+    const unavailable = Promise.resolve().then(() => entry.requestSeq === requestId
+      ? writeWorkersSnapshot(leadSessionId, entry, requestId, 'failed', entry.snapshot.workers)
+      : failedWorkersResult(leadSessionId, entry));
+    entry.inFlight = unavailable;
+    finishLeadRequest(leadSessionId, entry, unavailable);
+    return unavailable;
+  }
   const request = projectionWorkflowsFor(leadSessionId, leadDeviceId)
     .listWorkersByLead(leadSessionId)
     .then((records) => {
@@ -448,7 +825,7 @@ function requestWorkersProjection(
     mode === 'active' &&
     minFreshMs > 0 &&
     entry.snapshot.workerStatus === 'applied' &&
-    nowMs() - entry.snapshot.updatedAt <= minFreshMs
+    nowMs() - entry.workersUpdatedAt <= minFreshMs
   ) {
     return Promise.resolve({
       leadSessionId,
@@ -483,9 +860,11 @@ function queueWorkersRefresh(
   leadSessionId: string,
   entry: LeadEntry,
   delayMs: number,
+  current?: () => boolean,
 ): Promise<WorkersRefreshResult> {
   const existing = entry.queuedRefresh;
   if (existing) {
+    existing.current = existing.current && current;
     if (delayMs === 0 && !existing.ready) {
       if (existing.timer !== null) clearTimer(existing.timer);
       existing.timer = null;
@@ -504,6 +883,7 @@ function queueWorkersRefresh(
 
   let resolveQueued!: (value: WorkersRefreshResult) => void;
   const queued: QueuedRefresh = {
+    current,
     promise: new Promise<WorkersRefreshResult>((resolve) => {
       resolveQueued = resolve;
     }),
@@ -526,19 +906,20 @@ function queueWorkersRefresh(
 function startLeadRequest(
   leadSessionId: string,
   entry: LeadEntry,
+  current?: () => boolean,
 ): Promise<WorkersRefreshResult> {
   const requestId = entry.requestSeq + 1;
   entry.requestSeq = requestId;
-  if (isRemoteSessionSticky(leadSessionId)) {
+  if (isScopedPeer(getStickySessionDeviceId(leadSessionId)) || isRemoteSessionSticky(leadSessionId)) {
     return startRemoteLeadRequest(leadSessionId, entry, requestId);
   }
-  return enqueueLocalBatch(leadSessionId, entry, requestId);
+  return enqueueLocalBatch(leadSessionId, entry, requestId, current);
 }
 
-function invalidateLead(leadSessionId: string): void {
+function invalidateLead(leadSessionId: string, current?: () => boolean): void {
   const entry = getEntry(leadSessionId);
   if (entry.ownerCount <= 0) return;
-  void requestWorkersProjection(leadSessionId, { mode: 'event' });
+  void queueWorkersRefresh(leadSessionId, entry, coalesceMs, current && (() => entry.ownerCount > 0 && current()));
 }
 
 export function retainWorkerProjection(leadSessionId: string | undefined): () => void {
@@ -546,7 +927,7 @@ export function retainWorkerProjection(leadSessionId: string | undefined): () =>
   const entry = getEntry(leadSessionId);
   entry.ownerCount += 1;
   if (entry.ownerCount === 1) {
-    entry.unsubscribe = subscribeOrcaWorkerChanged(leadSessionId, () => invalidateLead(leadSessionId));
+    entry.unsubscribe = subscribeOrcaWorkerChanged(leadSessionId, current => invalidateLead(leadSessionId, current), sessionId => entry.snapshot.workers.some(worker => !worker.executionDevice && worker.sessionId === sessionId));
     void requestWorkersProjection(leadSessionId);
   }
   return () => {
@@ -559,7 +940,6 @@ export function retainWorkerProjection(leadSessionId: string | undefined): () =>
       entry.queuedRefresh.resolve(failedWorkersResult(leadSessionId, entry));
       entry.queuedRefresh = null;
     }
-    // 无人持有后快照不再刷新;按持有范围派生的整表视图(listRetainedWorkerProjections)要随之收敛。
     emitGlobal();
   };
 }
@@ -617,12 +997,30 @@ export function subscribeWorkerProjection(
   };
 }
 
-export function useWorkerProjection(leadSessionId: string | undefined): WorkersSnapshot {
-  return useSyncExternalStore(
-    (listener) => subscribeWorkerProjection(leadSessionId, listener),
-    () => getWorkerProjectionSnapshot(leadSessionId),
-    () => getWorkerProjectionSnapshot(leadSessionId),
+export function subscribeWorkerProjections(
+  leadSessionIds: readonly string[],
+  listener: () => void,
+): () => void {
+  const ids = stableLeadSessionIds(leadSessionIds);
+  if (ids.length === 0) return () => undefined;
+  const unsubscribes = ids.map((leadSessionId) =>
+    subscribeWorkerProjection(leadSessionId, listener),
   );
+  return () => {
+    for (const unsubscribe of unsubscribes) unsubscribe();
+  };
+}
+
+export function useWorkerProjection(leadSessionId: string | undefined): WorkersSnapshot {
+  const subscribe = useCallback(
+    (listener: () => void) => subscribeWorkerProjection(leadSessionId, listener),
+    [leadSessionId],
+  );
+  const getSnapshot = useCallback(
+    () => getWorkerProjectionSnapshot(leadSessionId),
+    [leadSessionId],
+  );
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
 export function subscribeAllWorkerProjections(listener: () => void): () => void {
@@ -636,11 +1034,6 @@ export function getAllWorkerProjectionVersion(): number {
   return globalVersion;
 }
 
-/**
- * 当前有人持有的 Lead 投影。无人持有的条目不再订阅 Worker 变化(如协同已结束、Lead 已
- * 不在任何列表里),快照可能过期,不能作为跨 Lead 派生的依据。变化随
- * subscribeAllWorkerProjections / getAllWorkerProjectionVersion 广播。
- */
 export function listRetainedWorkerProjections(): Array<readonly [string, WorkersSnapshot]> {
   const result: Array<readonly [string, WorkersSnapshot]> = [];
   for (const [leadSessionId, entry] of entries) {
@@ -672,20 +1065,62 @@ export function revalidateActiveWorkersProjection(leadSessionId: string): Promis
 
 function requestWorkerSettings(
   leadSessionId: string,
-  minFreshMs = 0,
+  options: { minFreshMs?: number; respectDenialCooldown?: boolean } = {},
 ): Promise<WorkerSettingsRefreshResult> {
+  const minFreshMs = options.minFreshMs ?? 0;
+  const respectDenialCooldown = options.respectDenialCooldown === true;
   const entry = getEntry(leadSessionId);
+  const leadDeviceId = getStickySessionDeviceId(leadSessionId);
+  if (entry.settingsDeviceId !== leadDeviceId) {
+    entry.settingsDeviceId = leadDeviceId;
+    entry.settingsInFlight = null;
+    entry.settingsInFlightPassive = false;
+    entry.settingsUpdatedAt = 0;
+    entry.settingsAppliedSeq = 0;
+    if (
+      entry.snapshot.hardLimit !== DEFAULT_SNAPSHOT.hardLimit ||
+      entry.snapshot.softLimit !== DEFAULT_SNAPSHOT.softLimit
+    ) {
+      entry.snapshot = {
+        ...entry.snapshot,
+        hardLimit: DEFAULT_SNAPSHOT.hardLimit,
+        softLimit: DEFAULT_SNAPSHOT.softLimit,
+      };
+      emitEntry(entry);
+    }
+  }
+  if (isScopedPeer(leadDeviceId)) {
+    return Promise.resolve({ status: 'failed', hardLimit: null });
+  }
+  if (leadDeviceId) {
+    syncSettingsLinkWatch();
+    if (respectDenialCooldown && isSettingsPeerCoolingDown(leadDeviceId)) {
+      return Promise.resolve({ status: 'failed', hardLimit: null });
+    }
+  }
   if (minFreshMs > 0 && nowMs() - entry.settingsUpdatedAt <= minFreshMs) {
     return Promise.resolve({ status: 'applied', hardLimit: entry.snapshot.hardLimit });
   }
-  if (entry.settingsInFlight) return entry.settingsInFlight;
+  if (entry.settingsInFlight && (respectDenialCooldown || !entry.settingsInFlightPassive)) {
+    return entry.settingsInFlight;
+  }
 
   const requestId = entry.settingsSeq + 1;
   entry.settingsSeq = requestId;
-  const request = projectionWorkflowsFor(leadSessionId, getStickySessionDeviceId(leadSessionId))
-    .getCollaborationSettings()
-    .then((settings) => {
-      if (entry.settingsSeq !== requestId) return { status: 'failed' as const, hardLimit: null };
+  const epoch = entry.settingsEpoch;
+  const workflows = projectionWorkflowsFor(leadSessionId, leadDeviceId);
+  const request = readCollaborationSettingsForDevice(
+    leadDeviceId,
+    () => workflows.getCollaborationSettings(),
+    { respectDenialCooldown },
+  ).then((settings) => {
+      if (
+        entry.settingsEpoch !== epoch ||
+        entry.settingsAppliedSeq > requestId ||
+        getStickySessionDeviceId(leadSessionId) !== leadDeviceId
+      ) {
+        return { status: 'failed' as const, hardLimit: null };
+      }
       const raw = settings as Record<string, unknown> | null;
       const rawHardLimit = raw?.workerHardLimit;
       const rawSoftLimit = raw?.workerSoftLimit;
@@ -698,19 +1133,29 @@ function requestWorkerSettings(
           ? rawSoftLimit
           : null;
       if (hardLimit === null) return { status: 'failed' as const, hardLimit: null };
-      entry.snapshot = {
-        ...entry.snapshot,
-        hardLimit,
-        ...(softLimit !== null ? { softLimit } : {}),
-      };
+      const nextSoftLimit = softLimit !== null ? softLimit : entry.snapshot.softLimit;
+      entry.settingsAppliedSeq = requestId;
       entry.settingsUpdatedAt = nowMs();
-      emitEntry(entry);
-      return { status: 'applied' as const, hardLimit };
-    })
-    .catch(() => ({ status: 'failed' as const, hardLimit: null }));
+      if (
+        entry.snapshot.hardLimit !== hardLimit ||
+        entry.snapshot.softLimit !== nextSoftLimit
+      ) {
+        entry.snapshot = {
+          ...entry.snapshot,
+          hardLimit,
+          softLimit: nextSoftLimit,
+        };
+        emitEntry(entry);
+      }
+      return { status: 'applied' as const, hardLimit, ...(softLimit !== null ? { softLimit } : {}) };
+    });
   entry.settingsInFlight = request;
+  entry.settingsInFlightPassive = respectDenialCooldown;
   void request.finally(() => {
-    if (entry.settingsInFlight === request) entry.settingsInFlight = null;
+    if (entry.settingsInFlight === request) {
+      entry.settingsInFlight = null;
+      entry.settingsInFlightPassive = false;
+    }
   });
   return request;
 }
@@ -718,7 +1163,10 @@ function requestWorkerSettings(
 export function revalidateActiveWorkerSettings(
   leadSessionId: string,
 ): Promise<WorkerSettingsRefreshResult> {
-  return requestWorkerSettings(leadSessionId, ACTIVE_REVALIDATE_FRESH_MS);
+  return requestWorkerSettings(leadSessionId, {
+    minFreshMs: ACTIVE_REVALIDATE_FRESH_MS,
+    respectDenialCooldown: true,
+  });
 }
 
 export async function refreshWorkerCreationState(
@@ -726,7 +1174,7 @@ export async function refreshWorkerCreationState(
 ): Promise<WorkerCreationRefreshResult> {
   const [workersResult, settingsResult] = await Promise.all([
     requestWorkersProjection(leadSessionId, { mode: 'authoritative' }),
-    requestWorkerSettings(leadSessionId),
+    requestWorkerSettings(leadSessionId, { respectDenialCooldown: false }),
   ]);
   if (workersResult.status !== 'applied' || settingsResult.status !== 'applied') {
     return {
@@ -739,6 +1187,7 @@ export async function refreshWorkerCreationState(
     status: 'applied',
     workers: workersResult.workers,
     hardLimit: settingsResult.hardLimit,
+    ...(settingsResult.softLimit !== undefined ? { softLimit: settingsResult.softLimit } : {}),
   };
 }
 
@@ -749,9 +1198,11 @@ export function getActiveWorkerCount(workers: readonly WorkerInfo[]): number {
 export function clearWorkerProjectionStore(leadSessionId?: string): void {
   const clearEntry = (id: string, entry: LeadEntry) => {
     entry.requestSeq += 1;
-    entry.settingsSeq += 1;
+    entry.settingsEpoch += 1;
+    entry.settingsAppliedSeq = 0;
     entry.inFlight = null;
     entry.settingsInFlight = null;
+    entry.settingsInFlightPassive = false;
     const failed = failedWorkersResult(id, entry);
     const queuedBatchItem = localBatchQueue.get(id);
     if (queuedBatchItem?.entry === entry) {
@@ -768,11 +1219,12 @@ export function clearWorkerProjectionStore(leadSessionId?: string): void {
     entry.unsubscribe?.();
     entry.unsubscribe = null;
     entry.snapshot = { ...DEFAULT_SNAPSHOT };
+    entry.workersUpdatedAt = 0;
     entry.settingsUpdatedAt = 0;
     emitEntry(entry);
 
     if (entry.ownerCount > 0) {
-      entry.unsubscribe = subscribeOrcaWorkerChanged(id, () => invalidateLead(id));
+      entry.unsubscribe = subscribeOrcaWorkerChanged(id, current => invalidateLead(id, current), sessionId => entry.snapshot.workers.some(worker => !worker.executionDevice && worker.sessionId === sessionId));
       void requestWorkersProjection(id);
     } else if (entry.listeners.size === 0) {
       entries.delete(id);
@@ -782,6 +1234,7 @@ export function clearWorkerProjectionStore(leadSessionId?: string): void {
     const entry = entries.get(leadSessionId);
     if (entry) clearEntry(leadSessionId, entry);
   } else {
+    resetSettingsPeerWatch();
     for (const [id, entry] of entries) clearEntry(id, entry);
   }
   if (localBatchQueue.size === 0 && localBatchTimer !== null) {

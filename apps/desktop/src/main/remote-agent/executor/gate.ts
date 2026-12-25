@@ -1,54 +1,33 @@
-/**
- * 远程 Agent 执行器的权限上限(控制端)。
- *
- * 分工：Agent 所在电脑上的 Cindy 用与本机任务完全相同的权限逻辑决定「问不问」(权限档、
- * 自动审查、会话内允许规则)，需要问的都弹到本机界面上让用户点。执行器在本机这一侧再守一道
- * 上限，保证另一台电脑无论如何不能越过本机用户：
- *  - 全权：一律放行(用户在本机为这个任务选了全权)；
- *  - 凭证类路径、静态可证的高危命令：本机任务这类操作总是逐次问用户，执行器只认本机用户
- *    刚批准过的同一操作；
- *  - 可写根外的写与工作区外的递归读：本机任务同样必问(auto-review 对区外写返回 prompt)，
- *    执行器只认本机用户批准过的同一操作 —— 反向请求按本机策略与规范批准重建，发起方那台
- *    电脑不可信时也不能绕过本机用户的目录授权；
- *  - 抓取网页：本机地址、内网与云 metadata 这类地址(与本机任务里 WebFetch / curl 同一判定)
- *    只认本机用户刚批准过的同一地址；批准过的地址抓取时放开内网(域名也可能解析到内网)；
- *  - 计划模式：只允许读取、抓取网页和静态可证只读的命令，其余同样要本机用户批准过；
- *  - 供应商分享的受邀者任务：内容会经过分享者的电脑，凭证类的读写与读取凭证的命令即使在全权下
- *    也要本机用户确认；用户可明确允许当前任务后续的凭证操作(credentials.ts)。
- * Agent 所在电脑不一定会先问本机用户：「自动」档下它的自动审查可能已经放行(本机任务同样只经自动审查)。
- * 所以上限拦下的操作由执行器在本机补弹确认卡(executor.ts)，不能没有卡就拒绝。
- * 批准记录只在短时间内有效；命令与抓取的批准用一次即失效，路径批准在有效期内覆盖同一路径的读写
- * (编辑会先读后写)。
- */
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { classifyShellCommand, reviewAction, type GitRead } from '@cindy/maker-core';
+import {
+  classifyShellCommand,
+  findCatastrophicDeleteTarget,
+  reviewAction,
+  type CatastrophicDeleteMatch,
+  type CatastrophicDeleteShell,
+  type GitRead,
+} from '@cindy/maker-core';
 
 import { isShareCredentialCommand, isShareCredentialPath, shareCredentialGitReads } from '../credentials';
+import { resolveExecutorShell } from './shell';
 import { realPathOrAncestor, type ExecutorWorkspace } from './workspace';
 
-/**
- * 与本机任务权限对应的上限档位：`full` = 全权；`plan` = 计划模式；其余权限档统一为 `normal`
- * (问不问由 Agent 侧的权限逻辑决定，这里只守高危上限)。
- */
-export type ExecutorGateMode = 'full' | 'plan' | 'normal';
+export type ExecutorGateMode = 'full' | 'plan' | 'normal' | 'readonly';
 
 export type ExecutorAction =
   | { kind: 'read'; path: string; scope?: 'tree'; exactFileApproval?: true }
   | { kind: 'write'; path: string }
-  | { kind: 'exec'; command: string; cwd: string }
+  | { kind: 'exec'; command: string; cwd: string; shell?: CatastrophicDeleteShell }
   | { kind: 'fetch'; url: string };
 
 export interface ExecutorGateDecision {
   ok: boolean;
-  /** 拒绝时给 Agent 看的原因。 */
   reason?: string;
-  /** 放行来自全权或本机用户的批准，而不只是普通上限之内(抓取网页据此决定能否访问内网)。 */
   elevated?: boolean;
 }
 
-/** 批准记录的有效期：覆盖「确认后到真正执行」之间的间隔，过期须重新确认。 */
 export const EXECUTOR_APPROVAL_TTL_MS = 2 * 60_000;
 const MAX_APPROVALS = 256;
 
@@ -65,6 +44,7 @@ interface Approval {
   key: string;
   expiresAt: number;
   credential: boolean;
+  catastrophic?: boolean;
   pathAccess?: PathAccess;
   oneShotAction?: ExecutorAction;
 }
@@ -105,11 +85,9 @@ function approvalOf(action: ExecutorAction): { kind: Approval['kind']; key: stri
 }
 
 export interface ExecutorGateOptions {
-  /**
-   * 供应商分享的受邀者任务：凭证类操作不论权限档都要本机用户确认。传函数时每次操作都重新问一遍
-   * (受邀者在设置里把这个分享切成「信任 {分享者}」后，运行中的任务下一步就不再问)。
-   */
   confirmCredentials?: boolean | (() => boolean);
+  homeDir?: string;
+  shell?: CatastrophicDeleteShell | (() => CatastrophicDeleteShell);
 }
 
 export class ExecutorGate {
@@ -128,26 +106,21 @@ export class ExecutorGate {
   }
 
   setMode(mode: ExecutorGateMode): void {
+    if (this.mode === 'readonly' && mode !== 'readonly') return;
     this.credentialsAllowedForSession = false;
     this.credentialExemptions = [];
-    // 权限变化使待执行的补弹批准与临时凭证批准失效。
-    this.approvals = this.approvals.filter((approval) => !approval.credential && !approval.oneShotAction);
+    this.approvals = this.approvals.filter((approval) => !approval.credential && !approval.catastrophic && !approval.oneShotAction);
     this.mode = mode;
   }
 
-  /** 本机用户在凭证确认卡上选择了「本任务总是允许」。 */
   allowCredentialsForSession(): void {
     if (this.confirmsCredentials()) this.credentialsAllowedForSession = true;
   }
 
-  /** 新执行器按任务级记录恢复「本任务总是允许」；不受当前分享级信任开关影响。 */
   restoreCredentialsForSession(): void {
-    // 任务级记录的恢复与当前分享级信任开关独立：信任开启时暂时不需要确认，
-    // 但关闭后仍应保留已经明确授予的任务级授权。
     this.credentialsAllowedForSession = true;
   }
 
-  /** 这个任务此刻要不要把凭证类操作交给本机用户确认。 */
   private confirmsCredentials(): boolean {
     const option = this.options.confirmCredentials;
     return typeof option === 'function' ? option() : option === true;
@@ -157,22 +130,24 @@ export class ExecutorGate {
     return this.mode;
   }
 
-  /** 本机用户在确认卡上允许了一个操作后调用。 */
   recordApproval(action: ExecutorAction): void {
     this.addApproval(action, this.isCredentialAction(action), {
       pathAccess: action.kind === 'read' && action.exactFileApproval ? 'read' : undefined,
     });
   }
 
-  /** 补弹卡只批准本次调用；执行器和中继在复查时传回同一个 action。 */
-  recordLocalConfirmation(action: ExecutorAction, credential: boolean): void {
-    this.addApproval(action, credential, { pathAccess: pathAccess(action), oneShotAction: action });
+  recordLocalConfirmation(action: ExecutorAction, credential: boolean, catastrophic = false): void {
+    this.addApproval(action, credential, {
+      ...(catastrophic ? { catastrophic: true } : {}),
+      pathAccess: pathAccess(action),
+      oneShotAction: action,
+    });
   }
 
   private addApproval(
     action: ExecutorAction,
     credential: boolean,
-    scope: Pick<Approval, 'pathAccess' | 'oneShotAction'>,
+    scope: Pick<Approval, 'catastrophic' | 'pathAccess' | 'oneShotAction'>,
   ): void {
     this.prune();
     this.approvals.push({
@@ -198,10 +173,6 @@ export class ExecutorGate {
     }
   }
 
-  /**
-   * 这个操作是否要按「凭证类」由本机用户确认(只在供应商分享的受邀者任务里)：读写凭证类路径(链接按
-   * 真实目标再判一次)、目录级读取的根本身是凭证目录，或命令读取 / 打出凭证。
-   */
   needsCredentialConsent(action: ExecutorAction): boolean {
     return !this.credentialsAllowedForSession && this.isCredentialAction(action);
   }
@@ -219,10 +190,6 @@ export class ExecutorGate {
     return isShareCredentialPath(path.resolve(action.path)) || isShareCredentialPath(realPathOrAncestor(action.path));
   }
 
-  /**
-   * 命令要按凭证确认、但只是因为 git 查看内容或打出 git 配置时，返回这些 git 调用(执行器在本机核实读不到
-   * 凭证后可以不问)；其余情况返回 null。
-   */
   credentialGitReads(action: ExecutorAction): GitRead[] | null {
     if (!this.confirmsCredentials() || action.kind !== 'exec') return null;
     return shareCredentialGitReads(action.command, this.workspace.allRoots(), {
@@ -232,28 +199,73 @@ export class ExecutorGate {
     });
   }
 
+  private execShell(action: Extract<ExecutorAction, { kind: 'exec' }>): CatastrophicDeleteShell {
+    if (action.shell) return action.shell;
+    const option = this.options.shell;
+    if (typeof option === 'function') return option();
+    if (option) return option;
+    return resolveExecutorShell().dialect === 'cmd' ? 'cmd' : 'posix';
+  }
+
+  catastrophicDeleteTarget(action: ExecutorAction): CatastrophicDeleteMatch | null {
+    if (action.kind !== 'exec') return null;
+    return findCatastrophicDeleteTarget(action.command, this.workspace.allRoots(), {
+      cwd: action.cwd,
+      platform: process.platform,
+      shell: this.execShell(action),
+      ...(this.options.homeDir !== undefined ? { homeDir: this.options.homeDir } : {}),
+    });
+  }
+
   authorize(action: ExecutorAction): ExecutorGateDecision {
     return this.evaluate(action, true);
   }
 
-  /** 预判是否需要弹卡，不消耗批准；刚核实的 Git 豁免可在这里试算，不用先登记。 */
   wouldAllow(action: ExecutorAction, gitVerified = false): boolean {
     return this.evaluate(action, false, gitVerified).ok;
   }
 
-  private evaluate(action: ExecutorAction, take: boolean, gitVerified = false): ExecutorGateDecision {
-    const credential = !gitVerified && this.needsCredentialConsent(action)
-      && !(this.consumeCredentialExemption(action, take) && this.credentialGitReads(action) !== null);
-    if (this.mode === 'full' && !credential) return { ok: true, elevated: true };
-    // 抓取网页：本机用户批准过这个地址就放开内网。公网样式的域名也可能解析到内网(公司内网域名)，
-    // 只看地址文本判定为不必问，但抓取时会按 DNS 结果被拦下。
-    if (action.kind === 'fetch' && this.consume(action, false, take)) return { ok: true, elevated: true };
-    if (!credential && !this.requiresApproval(action)) return { ok: true };
-    if (this.consume(action, credential, take)) return { ok: true, elevated: true };
-    return { ok: false, reason: this.deniedReason(action) };
+  private evaluateReadOnly(action: ExecutorAction): ExecutorGateDecision {
+    if (action.kind === 'fetch') {
+      return this.requiresApproval(action)
+        ? { ok: false, reason: this.deniedReason(action) }
+        : { ok: true };
+    }
+    if (action.kind !== 'read') {
+      return {
+        ok: false,
+        reason: 'This is a read-only project query on this computer: writes and commands are not allowed. '
+          + 'Call cindy_request_worktree only if the task needs an isolated checkout for edits, builds or local tests.',
+      };
+    }
+    if (this.workspace.isSensitive(action.path) || this.needsCredentialConsent(action)
+      || !this.workspace.contains(action.path)) {
+      return {
+        ok: false,
+        reason: 'This is a read-only project query on this computer: only authorized project files can be read, '
+          + 'and sensitive files are not available in this mode.',
+      };
+    }
+    return { ok: true };
   }
 
-  private deniedReason(action: ExecutorAction): string {
+  private evaluate(action: ExecutorAction, take: boolean, gitVerified = false): ExecutorGateDecision {
+    if (this.mode === 'readonly') return this.evaluateReadOnly(action);
+    const catastrophicMatch = this.catastrophicDeleteTarget(action);
+    const catastrophic = catastrophicMatch !== null;
+    const credential = !gitVerified && this.needsCredentialConsent(action)
+      && !(this.consumeCredentialExemption(action, take) && this.credentialGitReads(action) !== null);
+    if (this.mode === 'full' && !credential && !catastrophic) return { ok: true, elevated: true };
+    if (action.kind === 'fetch' && this.consume(action, false, take)) return { ok: true, elevated: true };
+    if (!credential && !catastrophic && !this.requiresApproval(action)) return { ok: true };
+    if (this.consume(action, credential, take, catastrophic)) return { ok: true, elevated: true };
+    return { ok: false, reason: this.deniedReason(action, catastrophicMatch) };
+  }
+
+  private deniedReason(action: ExecutorAction, catastrophic: CatastrophicDeleteMatch | null = null): string {
+    if (catastrophic) {
+      return `Blocked recursive delete targeting protected path "${catastrophic.resolvedPath}" on the computer where the task runs. The user did not allow this command.`;
+    }
     return action.kind === 'exec'
       ? 'The user did not allow this command on the computer where the task runs. No confirmation is waiting there now.'
       : action.kind === 'fetch'
@@ -263,7 +275,6 @@ export class ExecutorGate {
 
   private requiresApproval(action: ExecutorAction): boolean {
     if (action.kind === 'fetch') {
-      // 只读的网络请求，计划模式也可以；本机、内网与 metadata 地址按本机任务的同一判定必问。
       return reviewAction({ kind: 'network', target: action.url }, this.workspace.allRoots()) === 'prompt-each-time';
     }
     if (action.kind === 'exec') {
@@ -276,23 +287,19 @@ export class ExecutorGate {
     }
     if (this.workspace.isSensitive(action.path)) return true;
     if (action.kind === 'write') {
-      // 本机任务里「可写根外的写必问用户」(auto-review 对区外写返回 prompt)：反向请求不能
-      // 只信发起方(同账号电脑也可能被攻破)的权限逻辑代答，区外写只认本机用户刚批准过的同一
-      // 操作，否则对方可在 Ask / Auto / accept-edits 下覆盖本机任意非凭证路径。
       return this.mode === 'plan' || !this.workspace.contains(action.path);
     }
-    // 目录级递归读(搜索 / 列举)的根在工作区外 → 能遍历到区外的凭证子路径(如在 ~ 上 grep
-    // 密钥)，与本机任务同样升级为必问；单文件读仍按本机语义放行。
     return action.scope === 'tree' && !this.workspace.contains(action.path);
   }
 
-  private consume(action: ExecutorAction, credential = false, take = true): boolean {
+  private consume(action: ExecutorAction, credential = false, take = true, catastrophic = false): boolean {
     this.prune();
     const { kind, key } = approvalOf(action);
     const index = this.approvals.findIndex((approval) => approval.kind === kind && approval.key === key
       && (!approval.oneShotAction || approval.oneShotAction === action)
       && (!approval.pathAccess || approval.pathAccess === pathAccess(action))
-      && (!credential || approval.credential));
+      && (!credential || approval.credential)
+      && (!catastrophic || approval.catastrophic === true));
     if (index < 0) return false;
     if (take && (kind !== 'path' || this.approvals[index].oneShotAction)) this.approvals.splice(index, 1);
     return true;

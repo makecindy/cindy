@@ -11,6 +11,7 @@ vi.mock('../../appSessionState.js', () => ({
 }));
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ info() {}, warn() {}, error() {} }) }));
 import { onRemoteAgentLimitsChanged, readRemoteAgentLimitsState, saveRemoteAgentLimits } from '../host/limitsStore';
+import { withCrossProcessLock } from '../../device-link/crossProcessLock';
 import {
   DEFAULT_REMOTE_AGENT_LIMITS,
   effectiveGuestHomeRetentionDays,
@@ -67,8 +68,6 @@ describe('remote task limit overrides', () => {
     await saveRemoteAgentLimits(null);
     expect(readRemoteAgentLimitsState()).toMatchObject({ isCustomized: false, value: DEFAULT_REMOTE_AGENT_LIMITS });
   });
-  // provider-sharing.md §3「闲置收回由提供方决定」：旧版写下的设置文件没有这一项时按默认 30 读；
-  // 0 是有效的「不收回」，只存用户改过的这一项，不改动另外两项的覆盖。
   it('reads idle reclaim minutes from files written before the setting existed and stores 0 as an explicit choice', async () => {
     await fs.mkdir(path.join(state.root, 'a'), { recursive: true });
     await fs.writeFile(path.join(state.root, 'a', 'remote-agent-limits.json'), JSON.stringify({ perDevice: 24 }));
@@ -85,8 +84,6 @@ describe('remote task limit overrides', () => {
       .toEqual({ perDevice: 24, idleMinutes: 0 });
   });
 
-  // 依据：本机 guest-homes 按天淘汰默认关闭且默认天数 -1（双重保险防误删），
-  // 启用时必须提供正整数天数；改动写入后通过订阅通知宿主清扫器。
   it('defaults guest-home retention to disabled (-1), enforces positive days when enabled, and notifies listeners', async () => {
     const onChanged = vi.fn();
     const off = onRemoteAgentLimitsChanged(onChanged);
@@ -97,7 +94,6 @@ describe('remote task limit overrides', () => {
       });
       expect(effectiveGuestHomeRetentionDays(readRemoteAgentLimitsState().value)).toBeNull();
 
-      // 仅勾选而不提供正整数天数（当前默认 -1）必须被拒绝。
       await expect(saveRemoteAgentLimits({ guestHomeRetentionEnabled: true })).rejects.toThrow('INVALID_PARAMS');
       expect(onChanged).not.toHaveBeenCalled();
 
@@ -132,6 +128,41 @@ describe('remote task limit overrides', () => {
   ])('rejects invalid settings %j', async value => {
     expect(isRemoteAgentLimits(value)).toBe(false);
     await expect(saveRemoteAgentLimits(value)).rejects.toThrow('INVALID_PARAMS');
+    expect(readRemoteAgentLimitsState().isCustomized).toBe(false);
+  });
+  it.each([
+    ['update', { perDevice: 4 }],
+    ['reset', null],
+  ] as const)('refuses a %s whose caller is revoked while it waits for the file lock', async (_kind, value) => {
+    await saveRemoteAgentLimits({ perDevice: 24 });
+    const file = state.root + '/a/remote-agent-limits.json';
+    const before = await fs.readFile(file);
+    const changed = vi.fn();
+    const off = onRemoteAgentLimitsChanged(changed);
+    const locked = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    const holder = withCrossProcessLock(file + '.lock', { label: 'test-limits', waitMs: 10_000 }, async () => {
+      locked.resolve();
+      await release.promise;
+    });
+    await locked.promise;
+    let checks = 0, revoked = false;
+    const refused = expect(saveRemoteAgentLimits(value, () => {
+      checks++;
+      if (revoked) throw new Error('caller revoked');
+    })).rejects.toThrow('caller revoked');
+    await vi.waitFor(() => expect(checks).toBeGreaterThanOrEqual(3));
+    revoked = true;
+    await refused;
+    release.resolve();
+    await holder;
+    expect(await fs.readFile(file)).toEqual(before);
+    expect(changed).not.toHaveBeenCalled();
+    off();
+  });
+  it('keeps the unchecked call unchanged when no caller check is supplied', async () => {
+    await saveRemoteAgentLimits({ perDevice: 24 }, undefined);
+    expect(readRemoteAgentLimitsState().value.perDevice).toBe(24);
+    await saveRemoteAgentLimits(null);
     expect(readRemoteAgentLimitsState().isCustomized).toBe(false);
   });
   it('rejects writes during account teardown', async () => {

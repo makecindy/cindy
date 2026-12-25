@@ -1,6 +1,5 @@
 import { forwardRef, type ReactNode, type ComponentPropsWithoutRef } from 'react';
 
-/** Presentational row shared by local providers and explicit cloud authorization. */
 type Props = Omit<ComponentPropsWithoutRef<'button'>, 'title' | 'onSelect'> & {
   title: string;
   icon: ReactNode;

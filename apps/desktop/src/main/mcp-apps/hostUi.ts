@@ -1,4 +1,5 @@
-import { BrowserWindow, webContents } from 'electron';
+import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
+import { pluginViewControllerWindow } from './pluginWindowContext.desktop.js';
 import { MCP_APP_COMPOSER_ATTACHMENT_EVENT } from '../../shared/mcpApps.js';
 import { randomUUID } from 'node:crypto';
 import type { Tool, CallToolResult } from '@modelcontextprotocol/sdk/types.js';
@@ -18,7 +19,6 @@ import { manageAppSettings } from '../app-settings/sections.js';
 type Reply = { caller: string; finish(value: unknown, error?: string): void };
 const replies = new Map<string, Reply>();
 
-/** Only the trusted owning renderer can acknowledge an actual editor/layout operation. */
 export function finishPluginUiAction(caller: string, id: string, result: unknown, error?: string): void {
   const pending = replies.get(id);
   if (!pending || pending.caller !== caller) throw new Error('MCP_APP_ACTION_UNAVAILABLE');
@@ -26,10 +26,8 @@ export function finishPluginUiAction(caller: string, id: string, result: unknown
 }
 
 function callerWindow(caller: string) {
-  const match = /^renderer:(\d+)$/.exec(caller);
-  const contents = match ? webContents.fromId(Number(match[1])) : undefined;
-  const window = contents && !contents.isDestroyed() ? BrowserWindow.fromWebContents(contents) : null;
-  if (!window || window.isDestroyed()) throw new Error('MCP_APP_OWNER_ONLY');
+  const window = pluginViewControllerWindow(caller);
+  if (!window) throw new Error('MCP_APP_OWNER_ONLY');
   return window;
 }
 
@@ -38,12 +36,11 @@ async function rendererAction(caller: string, input: Record<string, unknown>, si
   await assertCurrent();
   signal.throwIfAborted();
   const source = callerWindow(caller);
-  // Layout commands use the existing main-window sidebar controller. Full App
-  // windows own their drafts; only sidebar-only windows need the main editor.
   const composerQuery = input.kind === 'contains';
   const window = !composerQuery && (input.kind === 'open' || isRsbWindowWebContentsId(source.webContents.id))
     ? getDeepLinkMainWindow() : source;
   if (!window || window.isDestroyed()) throw new Error('MCP_APP_ACTION_UNAVAILABLE');
+  const contents = window.webContents;
   const requestId = randomUUID();
   const ownerStamp = getSafeDataOwnerPushStamp();
   const result = await new Promise<unknown>((resolve, reject) => {
@@ -51,12 +48,12 @@ async function rendererAction(caller: string, input: Record<string, unknown>, si
     const cleanup = () => {
       if (!active) return;
       active = false;
+      replies.delete(requestId);
       clearTimeout(timer);
       signal.removeEventListener('abort', abort);
-      window.webContents.removeListener('destroyed', abort);
-      replies.delete(requestId);
-      if (observe && !window.isDestroyed() && !window.webContents.isDestroyed()) {
-        try { window.webContents.send('plugin-ui:action', { kind: 'draft-unwatch', requestId, ownerStamp }); } catch { /* Window closed. */ }
+      offDestroyed();
+      if (observe && !window.isDestroyed() && !contents.isDestroyed()) {
+        try { contents.send('plugin-ui:action', { kind: 'draft-unwatch', requestId, ownerStamp }); } catch { }
       }
     };
     const finish = (value: unknown, error?: string) => {
@@ -70,10 +67,10 @@ async function rendererAction(caller: string, input: Record<string, unknown>, si
     const abort = () => finish(undefined, 'MCP_APP_ACTION_CANCELLED');
     const timer = setTimeout(() => finish(undefined, 'MCP_APP_ACTION_TIMEOUT'), 30_000);
     timer.unref();
-    replies.set(requestId, { caller: `renderer:${window.webContents.id}`, finish });
+    replies.set(requestId, { caller: `renderer:${contents.id}`, finish });
     signal.addEventListener('abort', abort, { once: true });
-    window.webContents.once('destroyed', abort);
-    try { window.webContents.send(composerQuery ? MCP_APP_COMPOSER_ATTACHMENT_EVENT : 'plugin-ui:action', { ...input, requestId, ownerStamp }); }
+    const offDestroyed = onceWebContentsEvent(contents, 'destroyed', abort);
+    try { contents.send(composerQuery ? MCP_APP_COMPOSER_ATTACHMENT_EVENT : 'plugin-ui:action', { ...input, requestId, ownerStamp }); }
     catch (failure) { cleanup(); reject(failure); }
   });
   await assertCurrent();
@@ -96,7 +93,6 @@ const tool = (name: string, description: string, properties: Record<string, obje
   name: `cindy.ui.${name}`, description, inputSchema: { type: 'object', properties, required, additionalProperties: false },
 });
 
-/** Resolve declarations in Main. A page never chooses an instance, task or resource. */
 export function bindPluginUiResource(caller: string, sessionId: string | null, instance: string, viewId: string,
   revision: (config: NonNullable<ReturnType<typeof readPluginHostUi>>['config']) => string,
   assertScope?: () => Promise<void>, task?: Record<string, unknown>,
@@ -104,24 +100,24 @@ export function bindPluginUiResource(caller: string, sessionId: string | null, i
   const entry = readPluginHostUi(instance);
   const view = entry?.host.views?.find(view => view.id === viewId);
   if (!entry || !view || view.scope === 'task' && sessionId === null) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
-  // Global resources have genuinely global scope, even when opened beside a task.
   if (view.scope !== 'task' && sessionId !== null) throw new Error('MCP_APP_INVALID_SCOPE');
   const window = callerWindow(caller);
   if (inlineAction && (sessionId === null || isRsbWindowWebContentsId(window.webContents.id) ||
     !entry.host.contributions?.some(item => item.id === inlineAction.contributionId && item.view === viewId &&
       isInlineComposerAction(item, entry.host.views)))) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
-  // Only the trusted open-resource request supplies this binding. Context and
-  // page tool arguments cannot provide or change the occurrence identifier.
   const composerAction = inlineAction ? { ...inlineAction, instanceId: instance } : undefined;
   const owner = activeOwnerScopeKey();
   const capabilities = entry.host.capabilities ?? [];
   const watching = sessionId !== null && (capabilities.includes('draft') || capabilities.includes('context'))
     ? new AbortController() : undefined;
-  const assertCurrent = () => {
+  const assertBindingCurrent = () => {
     if (watching?.signal.aborted) throw new Error('MCP_APP_SESSION_UNAVAILABLE');
     if (owner !== activeOwnerScopeKey() || readPluginHostUi(instance) !== entry) throw new Error('MCP_APP_SOURCE_UNAVAILABLE');
-    entry.config.plugin!.assertCurrent(sessionId ?? undefined);
     callerWindow(caller);
+  };
+  const assertCurrent = () => {
+    assertBindingCurrent();
+    entry.config.plugin!.assertCurrent(sessionId ?? undefined);
   };
   assertCurrent();
   const assertOperation = async () => { assertCurrent(); await assertScope?.(); assertCurrent(); };
@@ -149,7 +145,7 @@ export function bindPluginUiResource(caller: string, sessionId: string | null, i
   }));
   return {
     config: entry.config, id: `${instance}:${viewId}`, title: view.title, serverId: entry.config.id,
-    serverRevision: revision(entry.config), resourceUri: view.resourceUri, assertCurrent, assertOperation, hostTools: tools,
+    serverRevision: revision(entry.config), resourceUri: view.resourceUri, assertCurrent, assertBindingCurrent, assertOperation, hostTools: tools,
     ...(watching ? {
       async observeContext(changed: () => void, signal: AbortSignal) {
         const stop = () => { signal.removeEventListener('abort', stop); unlistenSession(); watching.abort(); };

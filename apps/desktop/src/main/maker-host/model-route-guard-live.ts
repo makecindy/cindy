@@ -1,16 +1,3 @@
-/**
- * model-route-guard-live —— 停用轴裁决的**桌面接线壳**:现读 provider 视图后调
- * model-route-guard 的纯判定。判定逻辑本体在 model-route-guard.ts(可单测);本壳
- * 依赖 getDesktopProviderService(Electron),消费方按需选择:
- *   - register.ts(create / set-model / agent-switch)直接调;
- *   - scheduler runner 经 deps 注入(测试最小 harness 不接线 = 不裁决);
- *   - help / sessionTaskSummary 的 agent one-shot 兜底用 isAgentOneShotRouteDisabled。
- * 目录读取失败降级为 override-only 保守裁决(见 overrideOnlyVerdict)——不把目录
- * 故障升级成全体用户的功能不可用,也不给配置过停用的用户开绕过口。普通裁决纯读
- * (allowSideEffects 缺省 false)；scheduler 默认来源解析是可信主进程业务入口，
- * 会显式允许认领已有原生订阅凭证。
- */
-
 import {
   type AgentKind,
   type ProviderView,
@@ -33,24 +20,12 @@ import { getNewTaskDraftSelection } from './newMakerDefaultsCache.js';
 import { resolveDefaultScheduleRouteFromProviders, readScheduleRouteCopyCapabilities } from './schedulerModelRouteCore.js';
 import type { ModelRouteVerdict } from './model-route-guard.js';
 
-/**
- * Route admission must retain capability entries that selectable build-region
- * projections intentionally hide. Otherwise an old controller can name a
- * hidden media model and make checkModelRoute treat it as catalog-unknown.
- */
 async function listRouteGuardProviders(
   catalog = getActiveCatalog(),
 ): Promise<ProviderView[]> {
   return getDesktopProviderService().listProviders({ catalog });
 }
 
-// tombstoneGuardOptions, staticNativeDefaults and overrideOnlyVerdict moved to model-route-guard-catalog.ts.
-
-/**
- * Headless defaults are trusted main-process operations, not untrusted status projections.
- * Allow the provider service to claim an existing native subscription before materializing
- * the route; otherwise legacy/local owners can look disconnected until another UI read heals it.
- */
 function listTrustedDefaultRouteProviders(): Promise<ProviderView[]> {
   return getDesktopProviderService().listProviders({
     allowSideEffects: true,
@@ -59,13 +34,6 @@ function listTrustedDefaultRouteProviders(): Promise<ProviderView[]> {
   });
 }
 
-/**
- * Headless 调度的实时来源快照：
- * - 给定 modelId 时按模型选择器同一 rail 物化实际 provider；
- * - 未给 modelId 时按新建任务口径(resolveNewTaskDefaultRoute)挑默认模型，并把
- *   providerId/model 成对返回；一个可用来源都没有 → null。
- * 这样 spawn 凭证、proxy endpoint 与会话持久化不会各自重新猜一次默认来源。
- */
 export async function resolveDefaultScheduleRoute(
   agent: AgentKind,
   preferredProviderId?: string | null,
@@ -81,10 +49,6 @@ export async function resolveDefaultScheduleRoute(
   );
 }
 
-/**
- * 没指定模型的无人值守入口(/learn、IM 新建任务等)按新建任务口径解析 (模型, 来源);
- * 一个可用来源都没有 → null,调用方明确失败。
- */
 export async function resolveNewTaskDefaultModelRoute(
   agent: AgentKind,
   requiredProviderId?: string | null,
@@ -105,7 +69,6 @@ export async function verdictForModelRoute(
   return verdictForModelRouteWithProviders(listRouteGuardProviders, agent, model, providerId);
 }
 
-/** Resume 旧会话:只钉死独占来源,不把停用轴 reject 套到已在跑的会话上。 */
 export async function pinExclusiveSessionProvider(
   agent: AgentKind,
   model: string,
@@ -114,13 +77,8 @@ export async function pinExclusiveSessionProvider(
   return pinExclusiveSessionProviderWithProviders(listRouteGuardProviders, agent, model, providerId);
 }
 
-// Moved to model-route-guard-catalog.ts, which does not load Electron (the Node Host imports it).
 export { shouldApplyExclusiveProviderRerouteLive } from './model-route-guard-catalog.js';
 
-/**
- * resolveLenientRoute 的桌面接线壳(语义见 model-route-guard.ts 头注):IM control:new /
- * learn 蒸馏等自动化直建会话入口用。目录读取失败按「原样放行」处理。
- */
 export async function resolveLenientSessionRoute(
   agent: AgentKind,
   model: string | undefined,
@@ -131,17 +89,11 @@ export async function resolveLenientSessionRoute(
   providerId: string | null;
   degraded: boolean;
   effort?: string;
-  /** 仅 desiredFastMode=true 且路由被本解析改动时给出:落地拷贝不支持 Fast ⇒ false。 */
   fastMode?: boolean | 'ultrafast';
 }> {
   return resolveLenientSessionRouteWithProviders(listRouteGuardProviders, agent, model, providerId, opts);
 }
 
-/**
- * Resolve one provider-specific snapshot after route admission for fresh and bound sends.
- * An Agent on another computer resolves against that computer's authorized catalog and
- * never falls back to a local provider with the same id.
- */
 export async function resolveScheduledModelSelectionLive(
   selection: ScheduledModelSelection,
   readRemoteProviders?: (agentDeviceId: string) => Promise<ProviderView[]>,
@@ -172,12 +124,6 @@ export async function resolveScheduledModelSelectionLive(
   });
 }
 
-/**
- * 某 (来源, 模型, agent) 拷贝的能力快照(efforts / Fast)。scheduler runner 在停用轴
- * 隐式改道后按落地拷贝 reconcile effort/fastMode 用(merged capability 分辨不出来源
- * 差异,PR #744 review 第二十七轮)。查不到 / 目录故障返回 null = 调用方保持既有
- * merged 口径,不阻断 headless 运行。
- */
 export async function resolveRouteCopyCapabilities(
   agent: AgentKind,
   providerId: string,

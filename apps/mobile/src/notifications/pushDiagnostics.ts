@@ -2,7 +2,6 @@ import { requireOptionalNativeModule } from 'expo-modules-core';
 import Notifications from './nativeNotifications';
 import { readIosPushEnvironment } from './nativePushEnvironment';
 
-/** expo-notifications IosAuthorizationStatus.PROVISIONAL; the SDK enum stays behind the adapter. */
 const IOS_STATUS_PROVISIONAL = 3;
 
 export interface PushDiagnostic {
@@ -16,8 +15,6 @@ export interface PushDiagnostic {
   token: string | null;
 }
 
-/** Explicit local inspection only. Never persist, log, upload or request permission.
- * Reading APNs may emit the normal token event; the registration bridge deduplicates it. */
 export async function readIosPushDiagnostic(isCurrent: () => boolean): Promise<PushDiagnostic | null> {
   if (!isCurrent()) return null;
   const application = requireOptionalNativeModule<{ applicationId?: string; nativeBuildVersion?: string }>('ExpoApplication');
@@ -37,7 +34,6 @@ export async function readIosPushDiagnostic(isCurrent: () => boolean): Promise<P
     notificationCenter: permission.ios?.allowsDisplayInNotificationCenter ?? null,
     token: null,
   };
-  // A diagnostic must not open system permission prompts or enable notifications.
   if (permission.status !== 'granted') return diagnostic;
   const token = await Notifications.getDevicePushTokenAsync();
   if (!isCurrent()) return null;

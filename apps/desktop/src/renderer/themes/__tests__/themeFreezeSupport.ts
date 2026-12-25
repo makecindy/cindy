@@ -1,6 +1,3 @@
-/**
- * DS-2b 快照守卫共用文案与读盘。测试专用，不进入产品代码。
- */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 

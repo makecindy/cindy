@@ -13,20 +13,20 @@ import { useAuth } from '@/auth/AuthContext';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import type { RemoteSession } from '@/session/types';
-import { useDeviceLink } from './DeviceLinkContext';
+import { useDeviceLinkSharedTaskState } from './deviceLinkStateStore';
+import { useDeviceLinkActions } from './useDeviceLinkActions';
 import { useSharedTaskApi } from './useSharedTaskApi';
 import { filterVisibleSharedTasks, leaveHiddenSharedTask } from './sharedTaskVisibility';
 import { onSharedTaskMembershipChanged } from './sharedTaskMembershipSignal';
 
-/** Shared tasks have their own account authority list, separate from paired devices. */
 export function useSharedTasks(): readonly SharedTaskListItem[] {
   const { accountGeneration, isAuthenticated } = useAuth();
   const api = useSharedTaskApi();
-  const { openLink, closeLink, invoke, status: primaryStatus, sharedTaskAvailable, sharedTaskConnection, getPresenceAvailability } = useDeviceLink();
+  const { openLink, closeLink, invoke, getPresenceAvailability } = useDeviceLinkActions();
+  const { status: primaryStatus, sharedTaskAvailable, sharedTaskConnection } = useDeviceLinkSharedTaskState();
   const status = sharedTaskConnection?.status ?? primaryStatus;
   const [owned, setOwned] = useState<{ owner: ReturnType<typeof getMobileAuthOwner>; tasks: SharedTaskListItem[] } | null>(null);
   useEffect(() => {
-    // Reconnecting reruns this effect, which reads immediately.
     if (!isAuthenticated || status !== 'online' || sharedTaskAvailable !== true) return;
     const owner = getMobileAuthOwner();
     let disposed = false;
@@ -57,7 +57,7 @@ export function useSharedTasks(): readonly SharedTaskListItem[] {
         const peers = new Set(tasks.map((task) => sharedTaskHostPeer(task.sharedTaskId, task.hostDeviceId)));
         for (const task of remoteSessionStore.getSessions()) {
           const peer = task.deviceLinkDeviceId;
-          if (peer && isSharedTaskPeer(peer) && !peers.has(peer)) {
+          if (peer && isSharedTaskPeer(peer) && !peers.has(peer) && !all.pendingGuestPeers?.has(peer)) {
             closeLink(peer);
             remoteSessionStore.removeDevice(peer);
           }
@@ -93,11 +93,10 @@ export function useSharedTasks(): readonly SharedTaskListItem[] {
             if (current() && isDeterministicRemoteRefusalError(error)) {
               remoteDisabledCooldown.recordDisabled(peer);
             }
-            /* Keep offline history; only the authority list removes membership. */
           }
         }
         return all.length;
-      } catch { return null; /* A transient authority failure is not evidence of departure. */ }
+      } catch { return null; }
     };
     const poller = startSharedTaskListPoller({ poll, isVisible: () => AppState.currentState === 'active' });
     const offMembership = onSharedTaskMembershipChanged(() => poller.refresh());

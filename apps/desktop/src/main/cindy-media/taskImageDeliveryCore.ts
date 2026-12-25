@@ -5,7 +5,9 @@ import os from 'node:os';
 import { createHash } from 'node:crypto';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current';
+import { drizzleForWrite } from '../localDb/client/drizzleProxy.js';
 import type { DbClient } from '../localDb/client/DbClient';
+import { DB_RPC_CANCELLED, DB_TRANSPORT_NOT_SENT } from '../localDb/client/DbTransport.js';
 import { messages, sessions } from '../localDb/schema';
 import type { createMediaIngest } from './ingestCore.js';
 import { hasRef, removeRefById, withSessionMediaRefLock } from './ledger';
@@ -16,13 +18,12 @@ import {
   isPathWithin,
   materializeTaskImageMarkdown,
 } from './taskImageMarkdown';
+import { resolveRealpathWithPercentFallback } from '../percentEncodedPathCore.js';
 
-/** 导入本机图片时单个文件的大小上限; 超过的不入库, 调用方据此向用户说明原因。 */
 export const TASK_IMAGE_MAX_BYTES = 20 * 1024 * 1024;
 const MAX_IMAGE_BYTES = TASK_IMAGE_MAX_BYTES;
 
 export function claudeScratchpadTempBase(platform: NodeJS.Platform = process.platform): string {
-  // Claude uses /tmp on Unix, including macOS where os.tmpdir() differs.
   return process.env.CLAUDE_CODE_TMPDIR || (platform === 'win32' ? os.tmpdir() : '/tmp');
 }
 type SessionImageScope = Pick<
@@ -34,9 +35,6 @@ type ImageMessage = Pick<
   'id' | 'sessionId' | 'role' | 'content' | 'createdAt' | 'rewindAt'
 >;
 
-/** CC 2.1.280's scratchpad layout. Identity comes from the Host session, never the URL.
- * Long project keys use a native hash; do not guess that hash or scan other tasks.
- */
 export function claudeScratchpadPath(
   session: Pick<SessionImageScope, 'workingDir' | 'sdkSessionId' | 'agentKind'>,
   tempBase = claudeScratchpadTempBase(),
@@ -65,39 +63,39 @@ export async function taskImageRoots(session: SessionImageScope): Promise<string
   try {
     roots.push(await fs.realpath(session.workingDir));
   } catch {
-    /* missing workdir */
   }
   const configuredTempBase = claudeScratchpadTempBase();
   const scratchpad = claudeScratchpadPath(session, configuredTempBase);
   if (scratchpad) {
     try {
-      // /tmp may itself alias /private/tmp. No task-owned path component may redirect elsewhere.
       const tempBase = await fs.realpath(configuredTempBase);
       const expected = path.join(tempBase, path.relative(configuredTempBase, scratchpad));
       const actual = await fs.realpath(scratchpad);
       if (actual === expected) roots.push(actual);
     } catch {
-      /* native scratchpad has not been created (or was cleaned) */
     }
   }
   return roots;
 }
 
-/** Read through one handle, rejecting escapes and replacement during validation.
- * `roots: null` accepts any local path; channel delivery uses it because the
- * desktop chat already shows any local image the Agent references.
- */
 export async function readTaskImage(
   source: string,
   roots: readonly string[] | null,
 ): Promise<{ buffer: Buffer; mimeType: string }> {
   const withinRoots = (target: string): boolean =>
     roots === null || roots.some((root) => isPathWithin(root, target));
-  // Reject Windows UNC / WebDAV / device namespaces before realpath can contact
-  // a remote server. Apply to decoded paths too, independent of the host OS.
   if (/^[\\/]{2}|^[\\/]\?\?[\\/]/.test(source))
     throw new Error('task-image: network or device path');
-  const real = await fs.realpath(source);
+  const resolved = await resolveRealpathWithPercentFallback(source, {
+    validateFallback: (candidate) => !/^[\\/]{2}|^[\\/]\?\?[\\/]/.test(candidate),
+    realpathFn: fs.realpath,
+  });
+  if (!resolved.ok) {
+    if (resolved.reason === 'invalid') throw new Error('task-image: network or device path');
+    throw resolved.error;
+  }
+  const effectiveSource = resolved.absPath;
+  const real = resolved.realPath;
   if (!withinRoots(real)) throw new Error('task-image: outside task');
   const handle = await fs.open(
     real,
@@ -107,7 +105,7 @@ export async function readTaskImage(
     const before = await handle.stat();
     if (!before.isFile() || before.size <= 0 || before.size > MAX_IMAGE_BYTES)
       throw new Error('task-image: invalid file');
-    const checked = await fs.realpath(source);
+    const checked = await fs.realpath(effectiveSource);
     const named = await fs.stat(checked);
     if (
       checked !== real ||
@@ -151,13 +149,15 @@ export function createTaskImageDelivery({
   async function captureTaskImages(
     sessionId: string,
     client?: DbClient,
-    options: { anyLocalPath?: boolean } = {},
+    options: { anyLocalPath?: boolean; requireWorkingDir?: boolean; guard?: () => void } = {},
   ) {
     const snapshot = getCurrentDbClientSnapshot();
     if (!snapshot || (client && client !== snapshot.client)) return null;
-    const db = snapshot.client.drizzle;
+    options.guard?.();
+    const db = drizzleForWrite(snapshot.client, options.guard);
     const journal = captureMediaRefCompensationScope();
     const assertStillValid = () => {
+      options.guard?.();
       journal.assertStillValid();
       if (getCurrentDbClientSnapshot() !== snapshot) throw new Error('task-image: owner changed');
     };
@@ -175,7 +175,7 @@ export function createTaskImageDelivery({
       .where(eq(sessions.id, sessionId))
       .limit(1);
     assertStillValid();
-    if (!session || session.remoteHostId || session.status === 'deleted') return null;
+    if (!session || session.remoteHostId || session.status === 'deleted' || (options.requireWorkingDir && !session.workingDir)) return null;
     const roots = options.anyLocalPath ? null : await taskImageRoots(session);
     assertStillValid();
     const newRefs: string[] = [];
@@ -185,11 +185,8 @@ export function createTaskImageDelivery({
       assertStillValid,
       rollback: async () => {
         if (!newRefs.length) return;
-        const remove = (id: string) => removeRefById(id, db);
+        const remove = (id: string) => removeRefById(id, snapshot.client.drizzle);
         await withMediaRefCompensation({
-          // Rollback must remain possible AFTER an owner switch. Only these exact
-          // newly created ids are removed, using the captured owner's directory
-          // and DB; never resolve either against the now-active account.
           scope: { ...journal, assertStillValid: () => {} },
           refIds: newRefs,
           perform: async () => {
@@ -235,22 +232,21 @@ export function createTaskImageDelivery({
     };
   }
 
-  /** Channel adapter: same file validation/import as durable chat, but any local path. Never rewrites Agent history. */
   async function materializeTaskImageText(sessionId: string, text: string): Promise<string> {
     return (await materializeTaskImageTextResult(sessionId, text)).text;
   }
 
-  /** Keep the existing replacement table so projections share the same imported bytes. */
   async function materializeTaskImageTextResult(
     sessionId: string,
     text: string,
     log?: { warn(msg: string): void },
+    options: { requireWorkingDir?: boolean } = {},
   ) {
     const client = getCurrentDbClientSnapshot()?.client;
     const unchanged = { text, replacements: new Map<string, string>(), failures: [] as string[] };
     if (!client || !hasLocalTaskImages(text)) return unchanged;
     return withSessionMediaRefLock(client.drizzle, sessionId, () =>
-      materializeTaskImageTextUnlocked(client, sessionId, unchanged, log),
+      materializeTaskImageTextUnlocked(client, sessionId, unchanged, log, options),
     );
   }
 
@@ -262,10 +258,11 @@ export function createTaskImageDelivery({
     sessionId: string,
     unchanged: Awaited<ReturnType<typeof materializeTaskImageMarkdown>>,
     log?: { warn(msg: string): void },
+    options: { requireWorkingDir?: boolean } = {},
   ) {
     let scope: Awaited<ReturnType<typeof captureTaskImages>> = null;
     try {
-      scope = await captureTaskImages(sessionId, client, { anyLocalPath: true });
+      scope = await captureTaskImages(sessionId, client, { anyLocalPath: true, ...options });
       if (!scope) {
         log?.warn('task image import skipped: task is unavailable on this host');
         return unchanged;
@@ -303,12 +300,10 @@ export function createTaskImageDelivery({
     }
   }
 
-  /** Only completed, durable assistant rows are eligible. CAS protects edits, rewind and clear.
-   * Called on publication and the existing history read path, never on token deltas or a timer.
-   */
   async function restoreTaskImageRows<T extends ImageMessage>(
     client: DbClient,
     rows: T[],
+    guard?: () => void,
   ): Promise<T[]> {
     const output: T[] = [];
     for (const row of rows) {
@@ -318,7 +313,7 @@ export function createTaskImageDelivery({
       }
       output.push(
         ...(await withSessionMediaRefLock(client.drizzle, row.sessionId, () =>
-          restoreTaskImageRowsUnlocked(client, [row]),
+          restoreTaskImageRowsUnlocked(client, [row], guard),
         )),
       );
     }
@@ -328,6 +323,7 @@ export function createTaskImageDelivery({
   async function restoreTaskImageRowsUnlocked<T extends ImageMessage>(
     client: DbClient,
     rows: T[],
+    guard?: () => void,
   ): Promise<T[]> {
     const output: T[] = [];
     for (const row of rows) {
@@ -338,9 +334,11 @@ export function createTaskImageDelivery({
         continue;
       }
       let scope: Awaited<ReturnType<typeof captureTaskImages>> = null;
+      let dispatchedUpdate = false;
       let publicationMayHaveCommitted = false;
       try {
-        scope = await captureTaskImages(row.sessionId, client);
+        guard?.();
+        scope = await captureTaskImages(row.sessionId, client, { guard });
         if (
           !scope ||
           (scope.session.clearedAt !== null && row.createdAt <= scope.session.clearedAt)
@@ -355,10 +353,7 @@ export function createTaskImageDelivery({
           continue;
         }
         const content = parsed.serialize(result.text);
-        // A disposed worker can lose the ACK after committing. Until a definite
-        // CAS miss is returned, preserve pins rather than risk breaking history.
-        publicationMayHaveCommitted = true;
-        const updated = await scope.db
+        const update = scope.db
           .update(messages)
           .set({ content })
           .where(
@@ -376,15 +371,34 @@ export function createTaskImageDelivery({
             ),
           )
           .returning({ id: messages.id });
-        if (!updated.length) {
-          publicationMayHaveCommitted = false;
+        let changed: number;
+        if (guard) {
+          const { sql, params } = update.toSQL();
+          const saved = await client.exec(sql, params, () => {
+            guard();
+            dispatchedUpdate = true;
+          });
+          changed = saved.changes;
+        } else {
+          dispatchedUpdate = true;
+          changed = (await update).length;
+        }
+        if (!changed) {
+          dispatchedUpdate = false;
           throw new Error('task-image: message changed');
         }
+        publicationMayHaveCommitted = true;
         scope.assertStillValid();
         output.push({ ...row, content });
-      } catch {
-        // Preserve the readable original on failure. Never claim the bytes were deleted.
-        if (!publicationMayHaveCommitted) await scope?.rollback().catch(() => {});
+      } catch (error) {
+        const code = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined;
+        const definitelyNotCommitted =
+          code === DB_TRANSPORT_NOT_SENT ||
+          code === DB_RPC_CANCELLED ||
+          (typeof code === 'string' && code.startsWith('SQLITE_'));
+        const keepRefs = publicationMayHaveCommitted || (dispatchedUpdate && !definitelyNotCommitted);
+        if (!keepRefs) await scope?.rollback().catch(() => {});
+        guard?.();
         output.push(row);
       }
     }

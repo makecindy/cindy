@@ -1,8 +1,6 @@
 import Foundation
 import Security
 
-/// Native installation identity. The installation UUID must come from the
-/// host's non-migrating installation marker, not a peer or a device display ID.
 public enum InstallationIdentity {
   public static func loadOrCreate(installation: UUID, realm: IdentityRealm) throws -> IdentityKey {
     #if os(macOS)
@@ -25,12 +23,9 @@ public enum InstallationIdentity {
       guard let value, CFGetTypeID(value) == SecKeyGetTypeID() else { throw CredentialError.unavailable }
       return try IdentityKey(key: value as! SecKey)
     }
-    // A locked/unavailable key is not a missing key. Never silently replace it.
     #if os(iOS) && !targetEnvironment(simulator)
     let flags: SecAccessControlCreateFlags = .privateKeyUsage
     #else
-    // privateKeyUsage is a Secure Enclave constraint; Security rejects it for
-    // software keys (including macOS and the iOS Simulator).
     let flags: SecAccessControlCreateFlags = []
     #endif
     guard result == errSecItemNotFound,
@@ -46,8 +41,6 @@ public enum InstallationIdentity {
     attributes[kSecAttrTokenID] = kSecAttrTokenIDSecureEnclave
     #endif
     #if os(macOS)
-    // A standalone signed helper uses the login Keychain. Restrict signing to
-    // this executable; no all-app ACL and no extractable private key.
     var trusted: SecTrustedApplication?
     var keyAccess: SecAccess?
     guard SecTrustedApplicationCreateFromPath(nil, &trusted) == errSecSuccess,
@@ -62,7 +55,6 @@ public enum InstallationIdentity {
     #endif
     var error: Unmanaged<CFError>?
     guard let key = SecKeyCreateRandomKey(attributes as CFDictionary, &error) else {
-      // Another native initialization may have created the exact same tag.
       if let error, CFErrorGetCode(error.takeRetainedValue()) == errSecDuplicateItem,
         SecItemCopyMatching(query as CFDictionary, &value) == errSecSuccess,
         let value, CFGetTypeID(value) == SecKeyGetTypeID() {

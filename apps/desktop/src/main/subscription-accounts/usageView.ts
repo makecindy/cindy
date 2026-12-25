@@ -2,7 +2,6 @@ import type { SubscriptionAccountUsage, SubscriptionProvider } from '../../share
 
 export const SUBSCRIPTION_USAGE_TTL_MS = 180_000;
 
-/** Public quota projection. Never spread native account/usage objects across the plugin boundary. */
 export function subscriptionUsageView(input: {
   providerId: string;
   provider: SubscriptionProvider;
@@ -25,26 +24,28 @@ export function subscriptionUsageView(input: {
   const windows: { id: string; usedPercent: number | null; windowMinutes: number | null; resetsAt: number | null; updatedAt: number | null }[] = [];
   const usage = input.authenticated && !input.unavailable ? input.usage : undefined;
   const claude = usage?.claude;
-  // Headers can retain endpoint percentages/scoped windows while advancing only
-  // the snapshot clock. Without per-window provenance that clock proves no age.
   const updatedAt = claude?.source === 'oauth-endpoint' ? timestamp(claude.updatedAt) : null;
+  const claudeWindowAt = (window: { utilizationSource?: string; updatedAt?: number | null }) =>
+    window.utilizationSource === 'unified-headers'
+      ? null
+      : window.utilizationSource === 'oauth-endpoint' || claude?.source === 'oauth-endpoint'
+        ? (timestamp(window.updatedAt) ?? updatedAt)
+        : null;
   const add = (id: string, used: unknown, minutes: number | null, reset: unknown, observedAt: unknown) => {
     const percent = number(used);
     windows.push({ id, usedPercent: percent === null ? null : Math.min(100, Math.max(0, percent)),
       windowMinutes: number(minutes), resetsAt: timestamp(reset), updatedAt: timestamp(observedAt) });
   };
   if (claude) {
-    if (claude.fiveHour) add('five_hour', claude.fiveHour.utilization, 300, claude.fiveHour.resetsAt, updatedAt);
-    if (claude.sevenDay) add('seven_day', claude.sevenDay.utilization, 10080, claude.sevenDay.resetsAt, updatedAt);
+    if (claude.fiveHour) add('five_hour', claude.fiveHour.utilization, 300, claude.fiveHour.resetsAt, claudeWindowAt(claude.fiveHour));
+    if (claude.sevenDay) add('seven_day', claude.sevenDay.utilization, 10080, claude.sevenDay.resetsAt, claudeWindowAt(claude.sevenDay));
     for (const window of claude.scoped ?? []) {
-      add(`weekly:${window.modelId || window.modelDisplayName}`, window.utilization, 10080, window.resetsAt, updatedAt);
+      add(`weekly:${window.modelId || window.modelDisplayName}`, window.utilization, 10080, window.resetsAt, claudeWindowAt(window));
     }
   }
   for (const [id, bucket] of Object.entries(usage?.codex?.buckets ?? {})) {
     const bucketAt = timestamp(bucket.updatedAt);
     const readAt = timestamp(input.updatedAt);
-    // A later bucket event may have omitted either window. Until the next full
-    // read, do not use that event's time for a retained primary/secondary window.
     const observedAt = bucketAt !== null && readAt !== null && bucketAt <= readAt ? bucketAt : null;
     for (const key of ['primary', 'secondary'] as const) {
       const window = bucket[key];

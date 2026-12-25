@@ -1,32 +1,35 @@
-/**
- * 文件预览里的视频播放:系统原生播放器(iOS AVPlayerViewController / Android ExoPlayer)。
- * 控件、全屏、旋转都交给系统,随系统版本自动是当代样式;本组件只补两件事:
- * 缓冲时显示已加载百分比,所在页失活(翻页 / 压栈)时暂停,回到本页不代用户续播。
- */
+import { VideoPreviewControls, type VideoPreviewOptions } from './VideoPreviewControls';
 import { useEvent } from "expo";
 import { GlassView } from "expo-glass-effect";
 import { useVideoPlayer, VideoView } from "expo-video";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ActivityIndicator,
+  AppState,
+  Platform,
   StyleSheet,
   View,
   type StyleProp,
   type ViewStyle,
 } from "react-native";
-import { Text } from "@/components/AppText";
 import { mobileDebugLog } from "@/debug/mobileDebugLog";
-import { sanitizeDiagnosticText } from "@/debug/fileDiagnostics";
+import { createForegroundWait } from "@/debug/foregroundWait";
+import { recordMobileHealth } from "@/debug/structuredDiagnosticEvents";
+import { watchPeerPlaybackStart } from "@/device-link/peerPlaybackStart";
+import type { MessageImageOpen } from "./messageImageOpen";
+import { nextFileTrace, sanitizeDiagnosticText } from "@/debug/fileDiagnostics";
 import { createMediaPlayerWebViewLifecycle } from "@/session/mediaPlayerWebViewLifecycle";
-import { transferPercent } from "@/session/transferProgress";
 import { useLiquidGlassAvailable } from "@/session/useLiquidGlassAvailable";
-import { lineHeight, radius, spacing, typeScale } from "@/theme/tokens";
+import { radius, spacing } from "@/theme/tokens";
 
-/** 每次起播 AVPlayer 都会短暂进入 loading 评估缓冲,短于此时长不打扰。 */
 const BUFFERING_HINT_DELAY_MS = 400;
-const BUFFER_SAMPLE_MS = 500;
 const HINT_SPINNER = "#FFFFFF";
+
+export interface SlowVideoStart {
+  needed(): boolean;
+  playRequested(): boolean;
+}
 
 export function NativeVideoPlayer({
   onError,
@@ -37,44 +40,128 @@ export function NativeVideoPlayer({
   autoPlay = false,
   nativeControls = true,
   onVideoSize,
+  onFullscreenChange,
+  onSlowStart,
+  preview,
+  timing,
 }: {
+  timing?: MessageImageOpen;
   onError(detail: string): void;
   style?: StyleProp<ViewStyle>;
   testID?: string;
   url: string;
-  /** 所在页是否为当前可见页:可见 → 失活沿暂停一次。 */
   visible: boolean;
-  /** Only true after an explicit play action in the message stream. */
   autoPlay?: boolean;
-  /** A message cover hides controls until the user starts inline playback. */
   nativeControls?: boolean;
-  /** Intrinsic display size, available once the native track renders. */
+  onFullscreenChange?(active: boolean): void;
+  onSlowStart?(start: SlowVideoStart): void;
+  preview?: VideoPreviewOptions;
   onVideoSize?: (size: { width: number; height: number }) => void;
 }) {
   const { t } = useTranslation();
   const liquidGlass = useLiquidGlassAvailable();
+  const [session] = useState(() => ({ id: nextFileTrace(), start: performance.now() }));
+  const video = useRef<VideoView>(null);
+  const [systemFullscreen, setSystemFullscreen] = useState(false);
+  useEffect(() => {
+    if (!systemFullscreen) return;
+    const frame = requestAnimationFrame(() => {
+      void video.current?.enterFullscreen().catch(() => setSystemFullscreen(false));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [systemFullscreen]);
+  const displayed = useRef(false);
+  const active = useRef(false);
+  useLayoutEffect(() => {
+    active.current = visible;
+    return () => { active.current = false; };
+  }, [visible]);
+  const localStream = /^http:\/\/127\.0\.0\.1:\d+\/[A-Za-z0-9_-]{43}$/.test(url);
   const player = useVideoPlayer(url, player => {
-    // Local seekable bridges fetch remote bytes on demand. Avoid the system's
-    // whole-short-clip read-ahead competing with a later seek over the file lane.
-    if (/^http:\/\/127\.0\.0\.1:\d+\/[A-Za-z0-9_-]{43}$/.test(url))
+    if (localStream)
       player.bufferOptions = { preferredForwardBufferDuration: 5 };
   });
   const pendingPlay = useRef(false);
-  useEffect(() => { pendingPlay.current = autoPlay; }, [autoPlay, player]);
+  const playRequested = useRef(false);
+  const fullscreen = useRef(false);
+  const slowStart = useRef(onSlowStart);
+  slowStart.current = onSlowStart;
+  const previewing = !!preview;
+  const checkStart = useRef<(() => void) | undefined>(undefined);
+  useLayoutEffect(() => { displayed.current = false; }, [player]);
+  useLayoutEffect(() => {
+    pendingPlay.current = autoPlay;
+    playRequested.current = autoPlay;
+  }, [autoPlay, player]);
+  useLayoutEffect(() => {
+    if (!visible || (!autoPlay && !previewing)) return;
+    const waiting = () => active.current && !player.playing && AppState.currentState === "active"
+      && player.status === "loading" && player.currentTime === 0;
+    const start = localStream && Platform.OS === "ios" ? watchPeerPlaybackStart(url, () => player.duration, () => {
+      if (!playRequested.current || !displayed.current || !waiting()) return false;
+      player.bufferOptions = { preferredForwardBufferDuration: 5, waitsToMinimizeStalling: false };
+      try {
+        if (pendingPlay.current) {
+          pendingPlay.current = false;
+          player.play();
+        }
+      } finally {
+        player.bufferOptions = { preferredForwardBufferDuration: 5, waitsToMinimizeStalling: true };
+      }
+      return true;
+    }, () => {
+      if (!waiting() || fullscreen.current) return false;
+      slowStart.current?.({
+        needed: () => waiting() && !fullscreen.current && !!start?.waitingLong(),
+        playRequested: () => playRequested.current,
+      });
+      return true;
+    }) : undefined;
+    checkStart.current = start?.check;
+    const wait = localStream && autoPlay ? createForegroundWait(10_000, durationMs => {
+      if (active.current && player.status === "loading" && !player.playing && player.currentTime === 0) {
+        recordMobileHealth({
+          code: "MOBILE_VIDEO_START_SLOW",
+          durationMs,
+          action: displayed.current ? "frame" : "no_frame",
+          phase: start?.stage() ?? "unwatched",
+        });
+      }
+    }) : undefined;
+    wait?.sync(AppState.currentState === "active");
+    start?.sync(AppState.currentState === "active");
+    const lifecycle = wait || start ? AppState.addEventListener("change", next => {
+      wait?.sync(next === "active");
+      start?.sync(next === "active");
+      if (next === "active") start?.check();
+    }) : undefined;
+    const subscription = player.addListener("playingChange", event => {
+      if (event.isPlaying && active.current) {
+        start?.stop();
+        wait?.dispose();
+        pendingPlay.current = false;
+        if (autoPlay) timing?.playing();
+      }
+    });
+    return () => {
+      checkStart.current = undefined;
+      wait?.dispose();
+      lifecycle?.remove();
+      start?.stop();
+      subscription.remove();
+    };
+  }, [autoPlay, localStream, player, previewing, timing, url, visible]);
   const { status, error } = useEvent(player, "statusChange", {
     status: player.status,
   });
   useEffect(() => {
     if (!visible) pendingPlay.current = false;
-    // A network source may not accept play() before it is ready. Consume the
-    // explicit play intent once; buffering or returning onscreen never resumes it.
     if (pendingPlay.current && visible && status === 'readyToPlay') {
       pendingPlay.current = false;
       player.play();
     }
   }, [autoPlay, player, status, visible]);
   const [buffering, setBuffering] = useState(false);
-  const [bufferedPercent, setBufferedPercent] = useState<number | null>(null);
 
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
@@ -85,50 +172,30 @@ export function NativeVideoPlayer({
       "native video state",
       {
         state: status,
+        playerId: session.id,
+        openId: timing?.openId,
+        elapsedMs: Math.round(performance.now() - session.start),
         mediaError: error?.message
           ? sanitizeDiagnosticText(error.message)
           : null,
       },
     );
     if (status === "error") onErrorRef.current(error?.message ?? "media error");
-  }, [error, status]);
+  }, [error, session, status, timing]);
 
   useEffect(() => {
-    if (status !== "loading") {
+    if (!visible || status !== "loading") {
       setBuffering(false);
       return undefined;
     }
     const timer = setTimeout(() => setBuffering(true), BUFFERING_HINT_DELAY_MS);
     return () => clearTimeout(timer);
-  }, [status]);
+  }, [status, visible]);
 
-  // 缓冲期间 AVPlayer 不发 timeUpdate(暂停时也不发),主动采样已加载到的位置。
-  useEffect(() => {
-    if (!buffering) return undefined;
-    const sample = () => {
-      const duration = player.duration;
-      const loaded = player.bufferedPosition;
-      setBufferedPercent(
-        duration > 0 && loaded >= 0
-          ? transferPercent({ loaded, total: duration })
-          : null,
-      );
-    };
-    sample();
-    const timer = setInterval(sample, BUFFER_SAMPLE_MS);
-    return () => clearInterval(timer);
-  }, [buffering, player]);
-
-  // 与 WebView 播放器共用同一判据:只在「可见 → 失活」沿暂停一次。
   const lifecycleRef = useRef(createMediaPlayerWebViewLifecycle());
   useEffect(() => {
     if (lifecycleRef.current.onVisibilityChange(visible)) player.pause();
   }, [player, visible]);
-
-  const label =
-    bufferedPercent === null
-      ? t("files.preview.videoBuffering")
-      : t("files.preview.videoBufferingPercent", { percent: bufferedPercent });
 
   return (
     <View style={[styles.stage, style]} testID={testID}>
@@ -136,8 +203,22 @@ export function NativeVideoPlayer({
         allowsPictureInPicture={false}
         contentFit="contain"
         fullscreenOptions={{ enable: nativeControls, orientation: "default" }}
-        nativeControls={nativeControls}
+        ref={video}
+        nativeControls={nativeControls && (!preview || systemFullscreen)}
+        onFullscreenEnter={() => { fullscreen.current = true; onFullscreenChange?.(true); }}
+        onFullscreenExit={() => { fullscreen.current = false; setSystemFullscreen(false); onFullscreenChange?.(false); }}
         onFirstFrameRender={() => {
+          if (!active.current) return;
+          if (!displayed.current) {
+            displayed.current = true;
+            mobileDebugLog("debug", "files", "native video first frame", {
+              playerId: session.id,
+              openId: timing?.openId,
+              elapsedMs: Math.round(performance.now() - session.start),
+            });
+            timing?.record("firstFrame");
+          }
+          checkStart.current?.();
           const size = player.videoTrack?.size;
           if (size && Number.isFinite(size.width) && Number.isFinite(size.height)
             && size.width > 0 && size.height > 0) onVideoSize?.(size);
@@ -145,10 +226,16 @@ export function NativeVideoPlayer({
         player={player}
         style={StyleSheet.absoluteFill}
       />
-      {buffering ? (
+      {preview && visible ? <VideoPreviewControls {...preview} player={player}
+        onPlay={() => { playRequested.current = true; checkStart.current?.(); }}
+        fullscreen={() => setSystemFullscreen(true)} /> : null}
+      {visible && buffering ? (
         <View
+          accessible
+          accessibilityRole="progressbar"
+          accessibilityLabel={t("files.preview.videoBuffering")}
           pointerEvents="none"
-          style={styles.hintAnchor}
+          style={[styles.hintAnchor, preview && styles.previewHint]}
           testID="filePreview.videoBuffering"
         >
           {liquidGlass ? (
@@ -158,12 +245,10 @@ export function NativeVideoPlayer({
               style={styles.hintPill}
             >
               <ActivityIndicator color={HINT_SPINNER} size="small" />
-              <Text style={styles.hintText}>{label}</Text>
             </GlassView>
           ) : (
             <View style={[styles.hintPill, styles.hintPillFallback]}>
               <ActivityIndicator color={HINT_SPINNER} size="small" />
-              <Text style={styles.hintText}>{label}</Text>
             </View>
           )}
         </View>
@@ -172,10 +257,9 @@ export function NativeVideoPlayer({
   );
 }
 
-// 视频画布双模式恒深(与图片 lightbox 同一做法):系统播放控件按深底设计,
-// 叠在上面的提示也按恒深配色,不随主题反相。
 const styles = StyleSheet.create({
   stage: { backgroundColor: "#000000", flex: 1, overflow: "hidden" },
+  previewHint: { top: '40%' },
   hintAnchor: {
     alignItems: "center",
     left: 0,
@@ -186,21 +270,12 @@ const styles = StyleSheet.create({
   hintPill: {
     alignItems: "center",
     borderRadius: radius.pill,
-    flexDirection: "row",
-    gap: spacing.sm,
     overflow: "hidden",
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
+    padding: spacing.sm,
   },
   hintPillFallback: {
     backgroundColor: "rgba(0, 0, 0, 0.6)",
     borderColor: "rgba(255, 255, 255, 0.22)",
     borderWidth: StyleSheet.hairlineWidth,
-  },
-  hintText: {
-    color: "rgba(255, 255, 255, 0.85)",
-    fontSize: typeScale.footnote,
-    fontVariant: ["tabular-nums"],
-    lineHeight: lineHeight.caption,
   },
 });

@@ -1,14 +1,3 @@
-/**
- * Gemini CLI 来源适配器（换引擎续做）。
- *
- * - 根目录：`$GEMINI_CLI_HOME/.gemini`，缺省 `~/.gemini`；
- * - 历史：`tmp/<项目目录名>/chats/session-*.jsonl`（新版逐行追加）或 `session-*.json`（旧版整份）；
- *   子 Agent 记在 `chats/<父会话>/` 下，只计数；
- * - 逐行记录按顺序折叠：同一 id 的消息后写覆盖先写；`$set` 合并元数据（summary 即标题），
- *   `$patch` 改内容或删除/重排消息，`$rewindTo` 撤回到某条之前；
- * - 记录里没有工作目录：按 `projects.json`（路径 → 目录名）与目录里的 `.project_root` 还原。
- */
-
 import { createHash } from 'node:crypto';
 import { promises as fsp } from 'node:fs';
 import path from 'node:path';
@@ -32,7 +21,6 @@ function geminiRoot(homeDir: string): string {
   return path.join(home, '.gemini');
 }
 
-/** 目录名 → 项目路径：projects.json 的反查，以及旧版按 sha256(路径) 命名的目录。 */
 async function projectRoots(root: string): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   try {
@@ -42,7 +30,7 @@ async function projectRoots(root: string): Promise<Map<string, string>> {
       if (typeof slug === 'string') out.set(slug, projectPath);
       out.set(createHash('sha256').update(projectPath).digest('hex'), projectPath);
     }
-  } catch { /* 没有映射：退回 .project_root */ }
+  } catch { }
   return out;
 }
 
@@ -88,7 +76,6 @@ function applyPatch(state: Folded, patch: Record<string, unknown>): void {
   }
 }
 
-/** 折叠整份历史。maxBytes 只用于扫描时读标题。 */
 async function fold(file: string, opts: { maxBytes?: number; signal?: AbortSignal; onBytes?: (n: number) => void } = {}): Promise<Folded> {
   const state: Folded = { header: null, meta: {}, messages: [] };
   if (file.endsWith('.json')) {
@@ -157,7 +144,6 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
     (name, full) => /^session-.*\.jsonl?$/.test(name) || (full.includes(`${path.sep}chats${path.sep}`) && name.endsWith('.jsonl')),
     { maxDepth: 4 },
   );
-  // 同名的 .json 已被迁移成 .jsonl 时只算新的那份。
   const jsonl = new Set(files.filter((f) => f.file.endsWith('.jsonl')).map((f) => f.file.slice(0, -1)));
   const sessions: SourceSession[] = [];
   let internalCount = 0;
@@ -168,7 +154,6 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
     const chatsAt = f.file.lastIndexOf(`${path.sep}chats${path.sep}`);
     if (chatsAt < 0) continue;
     const chatsDir = f.file.slice(0, chatsAt + 1 + 'chats'.length);
-    // chats/ 下再深一层的是子 Agent 记录。
     if (path.dirname(f.file) !== chatsDir) {
       internalCount += 1;
       continue;
@@ -210,7 +195,6 @@ async function list(ctx: ScanContext): Promise<SourceListResult> {
   return { sessions, internalCount, unreadableCount };
 }
 
-/** 一条 Gemini CLI 消息 → 统一消息。 */
 export function parseGeminiMessage(m: GeminiMessage): NormalizedMessage[] {
   const createdAt = toMs(m.timestamp);
   const key = m.id;

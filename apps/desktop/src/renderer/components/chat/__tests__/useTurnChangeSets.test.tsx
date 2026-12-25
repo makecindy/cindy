@@ -6,7 +6,7 @@ import type {
   TurnChangeSetSummary,
   TurnChangeSetUpdatedPayload,
 } from '../../../../shared/turnChangeSet';
-import { useTurnChangeSets } from '../useTurnChangeSets';
+import { useTurnChangeSetList, useTurnChangeSets } from '../useTurnChangeSets';
 
 const transport = vi.hoisted(() => ({
   remote: new Set<string>(),
@@ -148,6 +148,8 @@ describe('turn change card cache', () => {
     setDataOwnerGeneration(`owner-${ownerNumber}`, 2);
     view.rerender();
     expect(view.result.current).toEqual([summary()]);
+    await act(async () => {});
+    expect(view.result.current).toEqual([]);
   });
 
   it('uses authoritative refreshes to remove old cards and update undo state', async () => {
@@ -251,8 +253,6 @@ describe('turn change card cache', () => {
     const old = deferred(), fresh = deferred();
     transport.remoteList.mockReturnValueOnce(old.promise).mockReturnValueOnce(fresh.promise);
     const views = Array.from({ length: panes }, () => renderHook(() => useTurnChangeSets('a', null)));
-    // Each root can observe the connection transition separately while another
-    // pane still holds a subscription to the same cached entry.
     transport.connected = false;
     for (const notify of [...transport.originListeners]) act(() => notify());
     transport.connected = true;
@@ -265,6 +265,58 @@ describe('turn change card cache', () => {
     await act(async () => fresh.resolve([summary()]));
     for (const view of views) expect(view.result.current).toEqual([updated]);
     expect(transport.list).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes a failed read from a successful empty inventory', async () => {
+    transport.list.mockImplementationOnce(() => { throw new Error('unavailable'); });
+    const view = renderHook(() => useTurnChangeSetList('a', null));
+    await act(async () => {});
+    expect(view.result.current.status).toBe('failed');
+    await act(async () => view.result.current.retry());
+    expect(view.result.current.status).toBe('ready');
+    expect(view.result.current.summaries).toEqual([]);
+    act(() => view.result.current.retry());
+    expect(transport.list).toHaveBeenCalledTimes(2);
+  });
+
+  it('shares one retry after a list failure and keeps newer pushes until recovery', async () => {
+    const retry = deferred();
+    transport.list.mockRejectedValueOnce(new Error('offline')).mockReturnValueOnce(retry.promise);
+    const first = renderHook(() => useTurnChangeSetList('a', null));
+    const second = renderHook(() => useTurnChangeSetList('a', null));
+    await act(async () => {});
+    expect(first.result.current.status).toBe('failed');
+    expect(second.result.current.summaries).toEqual([]);
+    act(() => transport.updates.get('a')?.({ sessionId: 'a', summary: summary() }));
+    expect(second.result.current.status).toBe('failed');
+    act(() => {
+      first.result.current.retry();
+      second.result.current.retry();
+    });
+    expect(transport.list).toHaveBeenCalledTimes(2);
+    expect(second.result.current.status).toBe('loading');
+    expect(first.result.current.summaries).toEqual([summary()]);
+    act(() => transport.updates.get('a')?.({ sessionId: 'a', summary: summary('change', 9) }));
+    await act(async () => retry.resolve([summary()]));
+    expect(first.result.current.status).toBe('ready');
+    expect(second.result.current.summaries).toEqual([summary('change', 9)]);
+  });
+
+  it('rejects a stale failure after switching sessions and retries a remote list on its device', async () => {
+    transport.remote.add('b');
+    let rejectOld!: (reason: Error) => void;
+    transport.list.mockReturnValueOnce(new Promise((_, reject) => { rejectOld = reject; }));
+    transport.remoteList.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce([]);
+    const view = renderHook((id: string) => useTurnChangeSetList(id, null), { initialProps: 'a' });
+    view.rerender('b');
+    await act(async () => {});
+    expect(view.result.current.status).toBe('failed');
+    await act(async () => view.result.current.retry());
+    expect(view.result.current.status).toBe('ready');
+    await act(async () => rejectOld(new Error('old')));
+    expect(view.result.current.status).toBe('ready');
+    expect(transport.list).toHaveBeenCalledTimes(1);
+    expect(transport.remoteList).toHaveBeenCalledTimes(2);
   });
 
   it('keeps cached cards on refresh failure and shares live state across split panes', async () => {

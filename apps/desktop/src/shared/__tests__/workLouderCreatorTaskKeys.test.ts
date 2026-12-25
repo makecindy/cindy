@@ -42,7 +42,6 @@ describe('Creator Micro 2 task keys', () => {
   it('assigns AG codes in board order so lighting follows the task keys', () => {
     const taskKeys = ['ACT06', 'ACT07', 'AG00'] as const;
     const hid = assignCreatorHidCodes(taskKeys);
-    // Board order among the three: AG00, then ACT06, then ACT07.
     expect(hid.get('AG00')).toBe('AG00');
     expect(hid.get('ACT06')).toBe('AG01');
     expect(hid.get('ACT07')).toBe('AG02');
@@ -91,7 +90,6 @@ describe('Creator Micro 2 task keys', () => {
     expect(new Set(hid.values()).size).toBe(WORKLOUDER_CREATOR_PROGRAMMABLE_KEYS.length);
   });
 
-  // Creator Micro 2 firmware 0.6.2 lights AG06–AG12 on hardware; every task key gets its own thread.
   it('binds every task key to its own AG code so all thirteen can light', () => {
     const taskKeys = [...WORKLOUDER_CREATOR_PROGRAMMABLE_KEYS];
     expect(buildCreatorMicro2AgentKeymap(taskKeys)).toEqual([

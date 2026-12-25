@@ -15,13 +15,11 @@ import { ProjectSettingsDialog } from '../../../src/renderer/features/cc-agent/s
 import { setDataOwnerGeneration } from '../../../src/renderer/contexts/dataOwnerGeneration';
 import { remoteProjectsStore } from '../../../src/renderer/features/device-link/remoteProjectsStore';
 import { recentWorkdirsStore } from '../../../src/renderer/lib/recentWorkdirsStore';
-// This isolated HTTP fixture lacks secure-context UUID support. Production uses Chromium's crypto.
 if (!crypto.randomUUID) {
   let sequence = 0;
   crypto.randomUUID = () => `00000000-0000-4000-8000-${String(++sequence).padStart(12, '0')}`;
 }
 setDataOwnerGeneration('fixture', 1);
-// Only the intro case starts as someone who has no project yet and has not seen the introduction.
 if (!page.data.intro) localStorage.setItem('featureIntro.project.seen', '1');
 const writes: unknown[] = [];
 const pickerScopes: unknown[] = [];
@@ -79,10 +77,8 @@ function DeviceEntry({ enabled, children }: { enabled: boolean; children: (close
   const [open, setOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
   const { t } = useTranslation();
-  // The sidebar keeps this computer's project list loaded; the introduction reads it.
   useEffect(() => {
     if (page.data.intro) {
-      // This isolated fixture has no remote devices; discovery has completed.
       const settleDiscovery = remoteProjectsStore.beginInitialDiscovery();
       settleDiscovery();
       void recentWorkdirsStore.ensure();
@@ -152,12 +148,16 @@ mountPage({
       },
       recentWorkdirs: { list: async () => [] },
       projectAliases: {
-        snapshot: async () => ({
+        snapshot: async (input?: { previewName?: string }) => ({
+          ...(input?.previewName && { folderAvailability: {
+            requestedPath: '/Projects/Demo', existingKind: 'directory', availablePath: '/Projects/Demo-3',
+          } }),
           aliases: [{ projectKey: 'local:/Projects/Cindy', alias: 'Cindy' }],
           icons: ctx.data.automatic ? {} : { 'local:/Projects/Cindy': '🚀' },
           platform: 'darwin',
           settingsSupported: true,
           creationRoot: '/Projects',
+          ...(ctx.case === 'create-device' && { creationRootSource: 'default' }),
           settingsVersion: ctx.data.version ?? 7,
           directories: ctx.data.directories
             ? { 'local:/Projects/Cindy': [{ path: '/Projects/Reference', access: 'read' }] }
@@ -205,6 +205,7 @@ mountPage({
       <DeviceEntry enabled={ctx.case === 'create-device' || !!ctx.data.intro}>
       {(close) => <ProjectSettingsDialog
         create={!!ctx.data.create}
+        navigate={(path) => { Object.assign(window, { projectSettingsRoute: path }); }}
         onClose={close}
         onCreated={(path) => Object.assign(window, { projectCreatedPath: path })}
         project={{

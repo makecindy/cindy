@@ -1,5 +1,3 @@
-/** Settings → Personalization → Auxiliary models: why no auxiliary model can run, and how to fix it. */
-
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 
@@ -14,7 +12,6 @@ export function AuxiliaryModelHealthNotice({
   onCustomize,
 }: {
   health: UnavailableHealth;
-  /** Absent while the custom chain is already shown. */
   onCustomize?: () => void;
 }) {
   const { t } = useTranslation();
@@ -34,6 +31,7 @@ export function AuxiliaryModelHealthNotice({
               ? 'settings.auxiliaryModels.health.configDescription'
               : 'settings.auxiliaryModels.health.runtimeDescription')}
           </span>
+          <span className="block">{t('settings.auxiliaryModels.health.loopReviewUnavailable')}</span>
           {health.fallbackModel ? (
             <span className="mt-1 block">
               {t('settings.auxiliaryModels.health.fallback', { model: health.fallbackModel })}

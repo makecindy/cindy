@@ -1,3 +1,4 @@
+import { readToLength } from '../utils/readBoundedFile.js';
 import { createHash } from 'node:crypto';
 import { constants, promises as fs, type Stats } from 'node:fs';
 import os from 'node:os';
@@ -143,10 +144,6 @@ function snapshotIsExpired(
   return now - lastKnownActiveAt >= maxAgeMs;
 }
 
-/**
- * Reclaims snapshot roots left by a terminated Cindy process. The versioned,
- * PID-scoped name and ownership checks deliberately avoid broad temp cleanup.
- */
 export async function cleanupOrphanedReviewArtifactSnapshots(options: {
   currentOwner: ReviewRunOwner;
   tempRoot?: string;
@@ -208,8 +205,6 @@ export async function cleanupOrphanedReviewArtifactSnapshots(options: {
     await fs.rm(snapshotOwnerPath(candidate), { force: true });
   }
 
-  // A crash between root removal and sidecar removal must not leave the exact
-  // liveness challenge behind indefinitely in the shared temp directory.
   for (const entry of entries) {
     if (!entry.isFile() || !entry.name.endsWith(SNAPSHOT_OWNER_SUFFIX)) continue;
     const rootName = entry.name.slice(0, -SNAPSHOT_OWNER_SUFFIX.length);
@@ -236,7 +231,6 @@ async function removeSnapshotRoot(snapshotRoot: string, ownerPath: string): Prom
   ACTIVE_SNAPSHOT_ROOTS.delete(snapshotRoot);
 }
 
-/** Remove every private snapshot still owned by this Main process on clean exit. */
 export async function cleanupActiveReviewArtifactSnapshots(): Promise<void> {
   const failures: unknown[] = [];
   await Promise.all(
@@ -258,12 +252,14 @@ function safeSnapshotExtension(sourcePath: string): string {
   return /^\.[a-z0-9]{1,12}$/.test(extension) ? extension : '';
 }
 
+type ConsumeSnapshot = (read: () => Promise<Buffer>) => Promise<void>;
+
 async function copyOpenFile(
   sourcePath: string,
   destinationPath: string,
   expectedIdentity: ReviewArtifactPathIdentity,
   canonicalWorkingDir: string | null,
-  openFile: ReviewArtifactFileOpener,
+  openFile: ReviewArtifactFileOpener, consume?: ConsumeSnapshot,
 ): Promise<number> {
   const source = await openFile(sourcePath, constants.O_RDONLY | NOFOLLOW_FLAG).catch((error) => {
     throw new ReviewArtifactAuthorizationError(
@@ -299,15 +295,17 @@ async function copyOpenFile(
 
     destination = await fs.open(
       destinationPath,
-      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL,
+      (consume ? constants.O_RDWR : constants.O_WRONLY) | constants.O_CREAT | constants.O_EXCL | NOFOLLOW_FLAG,
       0o600,
     );
     const buffer = Buffer.allocUnsafe(COPY_BUFFER_BYTES);
+    const hash = consume && createHash('sha256');
     let sourceOffset = 0;
     while (sourceOffset < before.size) {
       const requested = Math.min(buffer.length, before.size - sourceOffset);
       const { bytesRead } = await source.read(buffer, 0, requested, sourceOffset);
       if (bytesRead === 0) break;
+      hash?.update(buffer.subarray(0, bytesRead));
       let written = 0;
       while (written < bytesRead) {
         const result = await destination.write(buffer, written, bytesRead - written, null);
@@ -340,6 +338,26 @@ async function copyOpenFile(
     }
     await destination.sync();
     await destination.chmod(0o600);
+    if (consume && hash) {
+      const handle = destination;
+      const identity = await handle.stat({ bigint: true });
+      const digest = hash.digest('hex');
+      const verify = async () => {
+        const named = await fs.lstat(destinationPath, { bigint: true });
+        if (!named.isFile() || !named.ino || named.nlink !== 1n || named.dev !== identity.dev ||
+          named.ino !== identity.ino || named.size !== BigInt(before.size)) {
+          throw new ReviewArtifactAuthorizationError('Private review snapshot changed');
+        }
+      };
+      await consume(async () => {
+        await verify();
+        const bytes = await readToLength(handle, before.size);
+        await verify();
+        if (bytes.length !== before.size || createHash('sha256').update(bytes).digest('hex') !== digest)
+          throw new ReviewArtifactAuthorizationError('Private review snapshot content changed');
+        return bytes;
+      });
+    }
     return before.size;
   } finally {
     await destination?.close().catch(() => undefined);
@@ -347,17 +365,12 @@ async function copyOpenFile(
   }
 }
 
-/**
- * Copies every explicitly granted file to a per-run private directory. The
- * reviewer and provider receive only these immutable paths, so replacing an
- * approved path after consent cannot change the bytes sent to the model.
- */
 export async function materializeReviewArtifactSnapshots(input: {
   workingDir: string | null;
   grant: ReviewExplicitArtifactGrant;
   owner: ReviewRunOwner;
-  /** Test seam for deterministic lstat/open replacement coverage. */
   openFile?: ReviewArtifactFileOpener;
+  consume?: ConsumeSnapshot;
 }): Promise<MaterializedReviewArtifacts> {
   if (
     !readReviewRunOwner(input.owner) ||
@@ -466,7 +479,7 @@ export async function materializeReviewArtifactSnapshots(input: {
         destinationPath,
         expectedIdentity,
         canonicalWorkingDir,
-        input.openFile ?? ((filePath, flags) => fs.open(filePath, flags)),
+        input.openFile ?? ((filePath, flags) => fs.open(filePath, flags)), input.consume,
       );
       if (totalBytes > MAX_SNAPSHOT_TOTAL_BYTES) {
         throw new ReviewArtifactAuthorizationError(
@@ -490,11 +503,6 @@ export async function materializeReviewArtifactSnapshots(input: {
   }
 }
 
-/**
- * Fingerprints live files before snapshotting and again after evidence has
- * been extracted from the private copies. This prevents a stale snapshot from
- * being paired with a newer publish baseline.
- */
 export async function prepareStableReviewArtifactSnapshots<T>(input: {
   workingDir: string;
   grant: ReviewExplicitArtifactGrant;

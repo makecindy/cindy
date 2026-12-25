@@ -18,13 +18,6 @@ import androidx.core.content.IntentCompat
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
-/**
- * Translucent receiver for Android ACTION_SEND / ACTION_SEND_MULTIPLE shares.
- *
- * Runs outside MainActivity's task stack so Cindy never opens trapped inside the source
- * app's task. Copies shared content into app-private storage while temporary URI read
- * grants are active, persists the atomic version-1 snapshot, and hands off via deep link.
- */
 class IncomingShareActivity : Activity() {
   companion object {
     private const val TAG = "CindyShare"
@@ -41,7 +34,7 @@ class IncomingShareActivity : Activity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     val incoming = intent
-    if (incoming == null || (incoming.action != Intent.ACTION_SEND && incoming.action != Intent.ACTION_SEND_MULTIPLE)) {
+    if (incoming == null || !IncomingShareIntake.isSupportedAction(incoming.action)) {
       finish()
       return
     }
@@ -77,41 +70,57 @@ class IncomingShareActivity : Activity() {
   )
 
   private fun extractIntentInputs(intent: Intent): ExtractedInputs {
-    val uris = LinkedHashSet<Uri>()
-    when (intent.action) {
-      Intent.ACTION_SEND -> {
-        IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let {
-          uris.add(it)
-        }
-      }
-      Intent.ACTION_SEND_MULTIPLE -> {
-        IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.forEach {
-          if (it != null) uris.add(it)
-        }
-      }
+    val action = intent.action
+    val singleStreamUri = if (action == Intent.ACTION_SEND) {
+      IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+    } else {
+      null
+    }
+    val multipleStreamUris = if (action == Intent.ACTION_SEND_MULTIPLE) {
+      IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.filterNotNull()
+    } else {
+      null
     }
 
+    val clipUris = mutableListOf<Uri>()
     var clipText: String? = null
     val clipData = intent.clipData
     if (clipData != null) {
       for (index in 0 until clipData.itemCount) {
         val item = clipData.getItemAt(index) ?: continue
         if (item.uri != null) {
-          uris.add(item.uri)
+          clipUris.add(item.uri)
         } else if (clipText == null && !item.text.isNullOrBlank()) {
           clipText = item.text.toString()
         }
       }
     }
 
-    val extraText = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
-      ?: intent.getStringExtra(Intent.EXTRA_TEXT)
-      ?: clipText
-    val extraSubject = intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT)?.toString()
-      ?: intent.getStringExtra(Intent.EXTRA_SUBJECT)
+    val uris = IncomingShareIntake.collectActionUris(
+      action = action,
+      dataUri = intent.data,
+      singleStreamUri = singleStreamUri,
+      multipleStreamUris = multipleStreamUris,
+      clipUris = clipUris,
+    )
+
+    val isViewAction = action == Intent.ACTION_VIEW
+    val extraText = if (isViewAction) {
+      null
+    } else {
+      intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+        ?: intent.getStringExtra(Intent.EXTRA_TEXT)
+        ?: clipText
+    }
+    val extraSubject = if (isViewAction) {
+      null
+    } else {
+      intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT)?.toString()
+        ?: intent.getStringExtra(Intent.EXTRA_SUBJECT)
+    }
 
     return ExtractedInputs(
-      uris = uris.toList(),
+      uris = uris,
       intentMimeType = intent.type,
       extraText = extraText,
       extraSubject = extraSubject,
@@ -139,7 +148,6 @@ class IncomingShareActivity : Activity() {
           }
         }
       } catch (_: Exception) {
-        // Fallback to lastPathSegment below.
       }
     }
     return uri.lastPathSegment
@@ -150,26 +158,44 @@ class IncomingShareActivity : Activity() {
     val sources = inputs.uris.map { uri ->
       val scheme = uri.scheme?.lowercase() ?: ""
       val allowedScheme = scheme == "content" || scheme == "file"
-      val privateFile = scheme == "file" && (
-        uri.path.isNullOrBlank() || IncomingShareIntake.isInsidePrivateDirs(File(uri.path!!), privateDirs)
-        )
+      val ownContentAuthority = if (scheme == "content") {
+        val bareAuthority = uri.authority?.substringAfterLast('@')?.trim()
+        val providerPackage = if (!bareAuthority.isNullOrEmpty()) {
+          try {
+            packageManager.resolveContentProvider(bareAuthority, 0)?.packageName
+          } catch (_: Exception) {
+            null
+          }
+        } else {
+          null
+        }
+        IncomingShareIntake.isOwnContentAuthority(uri.authority, packageName, providerPackage)
+      } else {
+        false
+      }
+      val fileTarget = if (scheme == "file" && !uri.path.isNullOrBlank()) File(uri.path!!) else null
+      val privateFile = ownContentAuthority || (scheme == "file" && (
+        fileTarget == null ||
+          !fileTarget.isFile ||
+          IncomingShareIntake.isInsidePrivateDirs(fileTarget, privateDirs)
+        ))
       val resolvedMime = try {
-        if (scheme == "content") contentResolver.getType(uri) else null
+        if (scheme == "content" && !ownContentAuthority) contentResolver.getType(uri) else null
       } catch (_: Exception) {
         null
       } ?: inputs.intentMimeType
       IncomingShareStreamSource(
         uriString = uri.toString(),
-        displayName = resolveDisplayName(uri),
+        displayName = if (ownContentAuthority) null else resolveDisplayName(uri),
         mimeType = resolvedMime,
         isAllowedScheme = allowedScheme,
         isPrivateFile = privateFile,
         openStream = {
           try {
-            if (scheme == "content") {
+            if (scheme == "content" && !ownContentAuthority) {
               contentResolver.openInputStream(uri)
-            } else if (scheme == "file" && !privateFile && !uri.path.isNullOrBlank()) {
-              File(uri.path!!).inputStream()
+            } else if (scheme == "file" && !privateFile && fileTarget != null) {
+              fileTarget.inputStream()
             } else {
               null
             }
@@ -252,7 +278,6 @@ class IncomingShareActivity : Activity() {
       finish()
     } catch (error: Exception) {
       Log.w(TAG, "Could not launch host app via deep link", error)
-      // Snapshot remains in IncomingShareSlot for the user to open Cindy manually.
       showFeedbackDialog(prefix = "received")
     }
   }
@@ -317,7 +342,6 @@ class IncomingShareActivity : Activity() {
     try {
       activeDialog?.dismiss()
     } catch (_: Exception) {
-      // Activity window may already be torn down.
     }
     activeDialog = null
   }

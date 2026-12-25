@@ -14,6 +14,7 @@ export type NativeWatchVoice = {
   getStatus(): Promise<WatchReachabilityStatus>;
   sendEvent(payload: Record<string, unknown>): Promise<boolean>;
   updateApplicationContext(payload: Record<string, unknown>): Promise<boolean>;
+  transferUserInfo?(payload: Record<string, unknown>): Promise<boolean>;
   sendAudioFrame(base64Frame: string): Promise<boolean>;
   addListener(
     event: 'reachability',
@@ -29,8 +30,6 @@ export type NativeWatchVoice = {
   ): { remove(): void };
 };
 
-// Keep Expo's native module lookup out of Android/Web and gracefully degrade to
-// null on older iOS binaries installed before CindyWatchVoice shipped.
 export const native: NativeWatchVoice | null =
   Platform.OS === 'ios'
     ? (require('expo-modules-core') as typeof import('expo-modules-core')).requireOptionalNativeModule<NativeWatchVoice>(

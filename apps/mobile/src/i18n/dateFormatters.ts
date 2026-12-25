@@ -1,14 +1,16 @@
-// DateTimeFormat construction is expensive on large history lists. Retain only
-// the current locale; never cache formatted dates (relative dates keep advancing).
 let locale: string | undefined;
 let dateFormatter: Intl.DateTimeFormat | undefined;
 let timeFormatter: Intl.DateTimeFormat | undefined;
+let monthDayFormatter: Intl.DateTimeFormat | undefined;
+let monthDayTimeFormatter: Intl.DateTimeFormat | undefined;
 const dateTimeFormatters = new Map<boolean, Intl.DateTimeFormat>();
 
 export function clearPresentationDateFormatters(): void {
   locale = undefined;
   dateFormatter = undefined;
   timeFormatter = undefined;
+  monthDayFormatter = undefined;
+  monthDayTimeFormatter = undefined;
   dateTimeFormatters.clear();
 }
 
@@ -30,7 +32,17 @@ export function formatPresentationTime(date: Date, language: string): string {
   return timeFormatter.format(date);
 }
 
-/** A call has its own timestamp in the card header, including today's date. */
+export function formatShortMonthDay(date: Date): string {
+  monthDayFormatter ??= new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
+  return monthDayFormatter.format(date);
+}
+
+export function formatShortMonthDayTime(date: Date, language: string): string {
+  selectLocale(language);
+  monthDayTimeFormatter ??= new Intl.DateTimeFormat(language, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  return monthDayTimeFormatter.format(date);
+}
+
 export function formatShortDateTime(timestamp: number, language: string): string {
   selectLocale(language);
   const includeYear = new Date(timestamp).getFullYear() !== new Date().getFullYear();

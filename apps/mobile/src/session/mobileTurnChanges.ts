@@ -20,7 +20,6 @@ function count(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
-/** Keep only the information used by the timeline. Host paths never enter render state. */
 export function parseMobileTurnChanges(value: unknown, sessionId: string): MobileTurnChanges | null {
   const summary = record(value);
   if (!summary || summary.sessionId !== sessionId) return null;
@@ -63,8 +62,6 @@ export function insertMobileTurnChanges(
     if (item.type === 'message' && item.message.kind === 'user') {
       const { source, isSyntheticTrigger } = item.message;
       const anchored = byAnchor.get(source.clientId);
-      // Match ordinary turns and recovery by the host's exact dispatch ID. A hidden
-      // continuation still ends the preceding attempt, even without a summary.
       if (source.agentMeta?.delivery !== 'steer' &&
         (!isSyntheticTrigger || anchored || isContinuationMessage(source))) {
         finishTurn();

@@ -1,23 +1,40 @@
 import type { Effort } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
 import { isPluginEngineKind } from '../../shared/agentKindConversion.js';
-import type { GhostErrandPermissionMode } from '../../shared/ghost.js';
-import type { PluginEngineView } from '../../shared/pluginEngines.js';
+import { GHOST_ERRAND_PERMISSION_MODES, type GhostErrandPermissionMode } from '../../shared/ghost.js';
+import { isIpcErrorCode } from '../../shared/ipc-errors.js';
+import { PLUGIN_ENGINE_DEFAULT_MODEL, type PluginEngineView } from '../../shared/pluginEngines.js';
+import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import type { PluginTaskRoute } from '../../shared/pluginTasks.js';
 import {
   isPluginEngineModelRouteAvailable,
   isPluginModelPickerRouteAvailable,
 } from '../cindy-brain/ghostModelPicker.js';
 import { GHOST_REMOTE_AGENT_MODELS } from '../cindy-brain/ghostAgentModels.js';
+import { isDeviceLinkDiagnosticCode } from '../log-upload/diagnosticSink.js';
+import { createLogger } from '../logger.js';
+import { extractSafeTransportErrorCode } from '../utils/errorChain.js';
+import { isDisallowedPluginEngineDeviceId } from './pluginEngineSessionAdmission.js';
 import { PluginTaskError } from './pluginTaskService.js';
-import type { PendingAgentSwitchIntent } from './sessionAgentSwitchHandler.js';
+import { isUserPendingAgentSwitchIntent, type PendingAgentSwitchIntent } from './sessionAgentSwitchHandler.js';
+import { stagedSelectionProfile } from './sessionRuntimeHarnessSelection.js';
 import type { SessionRuntimeProfile } from './sessionRuntimeControl.js';
 
-/** The caller supplies the ordinary authenticated remote catalog reader, never picker caches.
- * Revalidate on create, setModel and send/accept; a revoked source cannot borrow local namesakes. */
+const log = createLogger('maker-ipc:plugin-task-model-route');
+
+function warnRemoteCatalogReadFailure(stage: 'read-engines' | 'read-providers', error: unknown): void {
+  if (error instanceof Error && error.name === 'AbortError') return;
+  const code = (error as { code?: unknown } | null)?.code;
+  log.warn('remote plugin task model route read failed %j', {
+    stage,
+    code: typeof code === 'string' && (isIpcErrorCode(code) || isDeviceLinkDiagnosticCode(code))
+      ? code : extractSafeTransportErrorCode(error),
+  });
+}
+
 export async function resolveRemotePluginTaskRoute(route: PluginTaskRoute, deps: {
   readProviders(deviceId: string): Promise<ProviderView[]>;
-  readPluginEngines?: (deviceId: string) => Promise<readonly PluginEngineView[]>;
+  readPluginEngines?: (deviceId: string, options: { forAdmission: true }) => Promise<readonly PluginEngineView[]>;
   assertCurrent(): void;
 }): Promise<PluginTaskRoute> {
   const selection = { ...route };
@@ -28,9 +45,10 @@ export async function resolveRemotePluginTaskRoute(route: PluginTaskRoute, deps:
     }
     let engines: readonly PluginEngineView[];
     try {
-      engines = await deps.readPluginEngines(selection.agentDeviceId!);
-    } catch {
+      engines = await deps.readPluginEngines(selection.agentDeviceId!, { forAdmission: true });
+    } catch (error) {
       deps.assertCurrent();
+      warnRemoteCatalogReadFailure('read-engines', error);
       throw new PluginTaskError('ROUTE_UNAVAILABLE', '远程插件引擎不可用，请恢复连接或重新选择模型');
     }
     deps.assertCurrent();
@@ -42,8 +60,9 @@ export async function resolveRemotePluginTaskRoute(route: PluginTaskRoute, deps:
   let providers: ProviderView[];
   try {
     providers = await deps.readProviders(selection.agentDeviceId!);
-  } catch {
+  } catch (error) {
     deps.assertCurrent();
+    warnRemoteCatalogReadFailure('read-providers', error);
     throw new PluginTaskError('ROUTE_UNAVAILABLE', '远程模型来源不可用，请恢复连接或重新选择模型');
   }
   deps.assertCurrent();
@@ -53,11 +72,6 @@ export async function resolveRemotePluginTaskRoute(route: PluginTaskRoute, deps:
   return selection;
 }
 
-/**
- * The plugin's saved "Model & tasks" choice with a run location, as the same complete
- * route an explicit request carries. null = no saved location (the local resolver applies).
- * Empty effort leaves the remote catalog default, exactly like an explicit route with ''.
- */
 export function savedPluginTaskRemoteRoute(config: {
   agentKind?: PluginTaskRoute['agentKind'] | 'claude-code';
   providerId?: string | null;
@@ -83,67 +97,24 @@ export interface PluginTaskSessionRouteRow {
 
 export interface PluginTaskRuntimeProfileSnapshot {
   effective: SessionRuntimeProfile;
-  pendingMutation: { profile: SessionRuntimeProfile } | null;
+  pendingMutation: { profile: import('@cindy/mcps').SessionRuntimeProfile<import('@cindy/maker-core').EngineKind> } | null;
 }
 
-/**
- * Projects a plugin task's effective next-send route for `readSession`.
- *
- * Built-in runtime projections intentionally omit plugin-engine (`acp`) sessions and
- * pending switches targeting `acp`. When a plugin task has an agent-staged switch
- * crossing an `acp` boundary, project that pending intent directly so `tasks.setModel`
- * and `tasks.send` agree on the route before and after the switch lands on send.
- */
 export function resolvePluginTaskReadRoute(input: {
   row: PluginTaskSessionRouteRow;
   runtime: PluginTaskRuntimeProfileSnapshot | null;
   pendingSwitch: PendingAgentSwitchIntent | undefined;
 }): { resolvedConfig: PluginTaskRoute; hasPendingRoute: boolean } {
   const { row, runtime, pendingSwitch } = input;
-  const pendingAcpIntent =
-    pendingSwitch && !pendingSwitch.resumeFallbackRecovery && pendingSwitch.runtimeSource === 'agent'
-      ? pendingSwitch
-      : undefined;
-
-  if (runtime?.pendingMutation?.profile) {
-    const selected = runtime.pendingMutation.profile;
-    return {
-      hasPendingRoute: true,
-      resolvedConfig: {
-        agentKind: selected.agentKind === 'claude-code' ? 'cc' : selected.agentKind,
-        ...(selected.agentDeviceId ? { agentDeviceId: selected.agentDeviceId } : {}),
-        providerId: selected.providerId ?? '',
-        model: selected.model,
-        effort: selected.effort ?? '',
-        fastMode: selected.fastMode,
-      },
-    };
-  }
-
-  if (pendingAcpIntent && (isPluginEngineKind(row.agentKind) || pendingAcpIntent.targetAgentKind === 'acp')) {
-    const agentDeviceId = pendingAcpIntent.targetAgentDeviceId === undefined
-      ? (row.agentDeviceId ?? null)
-      : pendingAcpIntent.targetAgentDeviceId;
-    const isTargetAcp = pendingAcpIntent.targetAgentKind === 'acp';
-    return {
-      hasPendingRoute: true,
-      resolvedConfig: {
-        agentKind: pendingAcpIntent.targetAgentKind === 'claude-code' ? 'cc' : pendingAcpIntent.targetAgentKind,
-        ...(agentDeviceId ? { agentDeviceId } : {}),
-        providerId: pendingAcpIntent.providerId ?? '',
-        model: pendingAcpIntent.model,
-        effort: pendingAcpIntent.effort ?? '',
-        fastMode: isTargetAcp
-          ? false
-          : (pendingAcpIntent.fastMode === 'ultrafast' ? 'ultrafast' : pendingAcpIntent.fastMode === true),
-      },
-    };
-  }
-
-  const selected = runtime?.effective;
+  const projectSwitch = pendingSwitch?.runtimeSource === 'agent'
+    ? isPluginEngineKind(row.agentKind) || pendingSwitch.targetAgentKind === 'acp'
+    : isUserPendingAgentSwitchIntent(pendingSwitch);
+  const pending = runtime?.pendingMutation?.profile
+    ?? (projectSwitch ? stagedSelectionProfile(pendingSwitch, row.agentDeviceId) : null);
+  const selected = pending ?? runtime?.effective;
   if (selected) {
     return {
-      hasPendingRoute: false,
+      hasPendingRoute: !!pending,
       resolvedConfig: {
         agentKind: selected.agentKind === 'claude-code' ? 'cc' : selected.agentKind,
         ...(selected.agentDeviceId ? { agentDeviceId: selected.agentDeviceId } : {}),
@@ -199,7 +170,7 @@ export interface PluginTaskModelRouteWriterDeps {
         runtime: {
           runtimeGeneration: number;
           effectiveProfile: SessionRuntimeProfile;
-          pendingMutation: { profile: SessionRuntimeProfile } | null;
+          pendingMutation: { profile: import('@cindy/mcps').SessionRuntimeProfile<import('@cindy/maker-core').EngineKind> } | null;
         };
       }
     | { ok: false; message: string }
@@ -227,15 +198,6 @@ export interface PluginTaskModelRouteWriterDeps {
   applyPendingSwitchIfIdle(taskId: string): Promise<void>;
 }
 
-/**
- * Applies a plugin task `setModel` update across built-in and plugin-engine (`acp`) routes:
- * - Same `acp` engine on the same computer: clears any pending cross-engine switch, then
- *   applies the new model/effort directly through the `acp` SET_MODEL path.
- * - Cross-engine or cross-location transition involving `acp`: stages a deferred switch via
- *   `performSessionAgentSwitch`.
- * - Built-in to built-in: reuses `sessionControlService.setSessionRuntime`, forcing
- *   `harness` selection when superseding a staged `acp` switch.
- */
 export async function applyPluginTaskModelRoute(
   deps: PluginTaskModelRouteWriterDeps,
   taskId: string,
@@ -260,7 +222,15 @@ export async function applyPluginTaskModelRoute(
   const commitPermissionIfNeeded = async () => {
     if (permissionMode === undefined) return;
     await assertUnchanged();
-    await deps.commitPermissionMode(taskId, permissionMode, assertUnchanged);
+    try {
+      await deps.commitPermissionMode(taskId, permissionMode, assertUnchanged);
+    } catch (error) {
+      if (error instanceof PluginTaskError) throw error;
+      if (error instanceof Error && error.name === 'NotSupportedError') {
+        throw new PluginTaskError('UNSUPPORTED_CAPABILITY', error.message);
+      }
+      throw error;
+    }
   };
 
   if (samePluginEngine) {
@@ -363,4 +333,111 @@ export async function applyPluginTaskModelRoute(
     return { status: permission.status };
   }
   return { status: result.status };
+}
+
+export function normalizeImProjectPermissionMode(
+  mode: string | null | undefined,
+): GhostErrandPermissionMode {
+  const resolved = mode === 'default' ? 'ask' : (mode ?? 'bypassPermissions');
+  if (!(GHOST_ERRAND_PERMISSION_MODES as readonly string[]).includes(resolved)) {
+    throw new PluginTaskError('ROUTE_UNAVAILABLE', 'The selected project permission is unavailable');
+  }
+  return resolved as GhostErrandPermissionMode;
+}
+
+export interface SharedImProjectConfigLike {
+  agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
+  model: string;
+  effort?: string | null;
+  permissionMode: string;
+  providerId: string | null;
+  agentDeviceId?: string | null;
+  modelGroup?: string | null;
+}
+
+export interface ResolveSharedImProjectPluginRouteDeps {
+  assertCurrent(): void;
+  admitLocalPluginEngine(selection: {
+    providerId: string;
+    model: string;
+    effort: string;
+    fastMode: false;
+  }): PluginTaskRoute | Promise<PluginTaskRoute>;
+  readProviders(deviceId: string): Promise<ProviderView[]>;
+  readPluginEngines(deviceId: string, options: { forAdmission: true }): Promise<readonly PluginEngineView[]>;
+  isRemotePluginEngineDisabled?(deviceId: string, providerId: string): boolean;
+}
+
+export async function resolveSharedImProjectPluginRoute(
+  config: SharedImProjectConfigLike,
+  deps: ResolveSharedImProjectPluginRouteDeps,
+): Promise<{ route: PluginTaskRoute; permissionMode: GhostErrandPermissionMode }> {
+  deps.assertCurrent();
+  const providerId = typeof config.providerId === 'string' ? config.providerId.trim() : '';
+  const normalizedPermission = config.permissionMode === 'default' ? 'ask' : config.permissionMode;
+  if (!providerId || !(GHOST_ERRAND_PERMISSION_MODES as readonly string[]).includes(normalizedPermission)) {
+    throw new PluginTaskError('ROUTE_UNAVAILABLE', 'The selected project configuration is unavailable');
+  }
+  const permissionMode = normalizedPermission as GhostErrandPermissionMode;
+  const agentDeviceId = config.agentDeviceId?.trim() || undefined;
+  const modelGroup = config.modelGroup?.trim() || undefined;
+  if (config.agentKind === 'acp') {
+    const model = config.model.trim() || PLUGIN_ENGINE_DEFAULT_MODEL;
+    const effort = config.effort ?? '';
+    if (agentDeviceId) {
+      if (
+        isDisallowedPluginEngineDeviceId(agentDeviceId) ||
+        (!isProviderShareAgentDeviceId(agentDeviceId) &&
+          deps.isRemotePluginEngineDisabled?.(agentDeviceId, providerId))
+      ) {
+        throw new PluginTaskError('ROUTE_UNAVAILABLE', 'The selected project configuration is unavailable');
+      }
+      const route = await resolveRemotePluginTaskRoute(
+        {
+          agentKind: 'acp',
+          providerId,
+          model,
+          effort,
+          fastMode: false,
+          agentDeviceId,
+        },
+        {
+          readProviders: deps.readProviders,
+          readPluginEngines: deps.readPluginEngines,
+          assertCurrent: deps.assertCurrent,
+        },
+      );
+      deps.assertCurrent();
+      return { permissionMode, route: modelGroup ? { ...route, modelGroup } : route };
+    }
+    let route: PluginTaskRoute;
+    try {
+      route = await deps.admitLocalPluginEngine({
+        providerId,
+        model,
+        effort,
+        fastMode: false,
+      });
+    } catch (error) {
+      if (error instanceof PluginTaskError) throw error;
+      throw new PluginTaskError(
+        'ROUTE_UNAVAILABLE',
+        error instanceof Error ? error.message : 'The selected project configuration is unavailable',
+      );
+    }
+    deps.assertCurrent();
+    return { permissionMode, route: modelGroup ? { ...route, modelGroup } : route };
+  }
+  return {
+    permissionMode,
+    route: {
+      agentKind: config.agentKind === 'claude-code' ? 'cc' : config.agentKind,
+      model: config.model,
+      providerId,
+      effort: config.effort ?? '',
+      fastMode: false,
+      ...(agentDeviceId ? { agentDeviceId } : {}),
+      ...(modelGroup ? { modelGroup } : {}),
+    },
+  };
 }

@@ -1,10 +1,3 @@
-/**
- * SessionTransientNotice —— 会话页顶部的短暂提示(如「已复制路径」)。
- *
- * 会话页没有文件浏览器那样的底栏提示位,这里用一个不拦截触摸的浮层胶囊,
- * 显示约 1.5s 后自动消失。入场 / 退场走 motion token;系统开启「减弱动态效果」
- * (或偏好尚未查询到)时直接显示 / 隐藏,不播淡入淡出。
- */
 import { useEffect, useRef, useState } from 'react';
 import { Animated, Easing, StyleSheet, View } from 'react-native';
 
@@ -24,7 +17,6 @@ import {
 const SESSION_TRANSIENT_NOTICE_MS = 1500;
 
 export interface SessionTransientNoticeValue {
-  /** 每次提示递增,同文案连续触发也会重新计时。 */
   id: number;
   message: string;
 }

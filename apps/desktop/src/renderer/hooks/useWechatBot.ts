@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerIdCurrent } from '@/contexts/dataOwnerGeneration';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  isDataOwnerIdCurrent,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { createLogger } from '@/lib/logger';
 import { toast } from '@/lib/toast';
 
@@ -15,11 +20,17 @@ const EMPTY_STATE: WechatBotState = {
 
 let cachedState: WechatBotState | null = null;
 let cachedChannelSettings: WechatChannelSettingsState | null = null;
-let cacheOwnerId = getDataOwnerGeneration().dataOwnerId;
+let cacheOwner = getDataOwnerGeneration();
+subscribeDataOwnerGeneration(() => {
+  cacheOwner = getDataOwnerGeneration();
+  cachedState = null;
+  cachedChannelSettings = null;
+});
 
 export interface UseWechatBotReturn {
   state: WechatBotState;
   channelSettings: WechatChannelSettingsState | null;
+  unread?: 'pending' | 'failed';
   isAuthorizing: boolean;
   isUnbinding: boolean;
   isUpdatingWorkingDir: boolean;
@@ -34,18 +45,12 @@ export interface UseWechatBotReturn {
 
 type WechatBotApi = Window['electronAPI']['wechatBot'];
 
-/**
- * `override` serves personal WeChat of another computer (a teammate's settings on a remote Desktop). Its
- * state is that computer's, so it neither reads nor writes the module caches of this window's own.
- */
 export function useWechatBot(override?: WechatBotApi): UseWechatBotReturn {
   const { t } = useTranslation();
-  // Resolved at use, as before: a window API object is not a render-stable identity.
   const api = () => override ?? window.electronAPI.wechatBot;
   const [owner] = useState(getDataOwnerGeneration);
-  // ProtectedRoute remounts on owner changes; module caches survive that remount.
-  if (cacheOwnerId !== getDataOwnerGeneration().dataOwnerId) {
-    cacheOwnerId = getDataOwnerGeneration().dataOwnerId;
+  if (cacheOwner !== getDataOwnerGeneration()) {
+    cacheOwner = getDataOwnerGeneration();
     cachedState = null;
     cachedChannelSettings = null;
   }
@@ -53,6 +58,7 @@ export function useWechatBot(override?: WechatBotApi): UseWechatBotReturn {
   const [channelSettings, setChannelSettings] = useState<WechatChannelSettingsState | null>(
     () => (override ? null : cachedChannelSettings),
   );
+  const [unread, setUnread] = useState<UseWechatBotReturn['unread']>(override && 'pending');
   const [isAuthorizing, setIsAuthorizing] = useState(false);
   const [isUnbinding, setIsUnbinding] = useState(false);
   const [isUpdatingWorkingDir, setIsUpdatingWorkingDir] = useState(false);
@@ -68,6 +74,7 @@ export function useWechatBot(override?: WechatBotApi): UseWechatBotReturn {
       pushVersionRef.current += 1;
       if (!override) cachedState = next;
       setState(next);
+      setUnread(undefined);
     });
     const unsubscribeSettings = api().onChannelSettingsChange?.((settings) => {
       if (cancelled || !isDataOwnerIdCurrent(owner)) return;
@@ -83,11 +90,11 @@ export function useWechatBot(override?: WechatBotApi): UseWechatBotReturn {
       api().getChannelSettings(),
     ])
       .then(([nextState, nextChannelSettings]) => {
-        // Same-owner repair keeps this page mounted and these read-only settings valid.
         if (cancelled || !isDataOwnerIdCurrent(requestOwner)) return;
         if (pushVersionRef.current === initialPushVersion) {
           if (!override) cachedState = nextState;
           setState(nextState);
+          setUnread(undefined);
         }
         if (settingsVersionRef.current === initialSettingsVersion) {
           if (!override) cachedChannelSettings = nextChannelSettings;
@@ -96,6 +103,7 @@ export function useWechatBot(override?: WechatBotApi): UseWechatBotReturn {
       })
       .catch(() => {
         if (cancelled) return;
+        if (override && pushVersionRef.current === initialPushVersion) setUnread('failed');
         log.error('failed to load personal WeChat state');
       });
     return () => {
@@ -207,6 +215,7 @@ export function useWechatBot(override?: WechatBotApi): UseWechatBotReturn {
   return {
     state,
     channelSettings,
+    unread,
     isAuthorizing,
     isUnbinding,
     isUpdatingWorkingDir,
@@ -224,7 +233,7 @@ export const __testing = {
   resetCache(): void {
     cachedState = null;
     cachedChannelSettings = null;
-    cacheOwnerId = getDataOwnerGeneration().dataOwnerId;
+    cacheOwner = getDataOwnerGeneration();
   },
   getCache(): {
     state: WechatBotState | null;

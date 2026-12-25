@@ -257,8 +257,6 @@ describe('WorkLouderCodexHostClient', () => {
       log: logger(),
     });
 
-    // Nothing running yet: probing must not spin up the host, or merely opening
-    // settings would start it on a machine with no such keyboard.
     client.probe();
     expect(fork).not.toHaveBeenCalled();
 

@@ -1,15 +1,14 @@
 import { useTranslation } from 'react-i18next';
 import { Pressable, StyleSheet, View } from 'react-native';
-import { ChevronDown, ChevronRight, Layers, RefreshCw, Target } from 'lucide-react-native';
+import { ChevronDown, ChevronRight, Layers, MonitorUp, RefreshCw, Target } from 'lucide-react-native';
 import { useRecyclingState } from '@legendapp/list/react-native';
 import { Text } from '@/components/AppText';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale } from '@/theme/tokens';
 import { formatMobileSystemCard } from '@/session/systemCard';
 
-export type MobileBoundaryNoticeType = 'compact' | 'goal-complete' | 'goal-resumed' | 'context-rebuild';
+export type MobileBoundaryNoticeType = 'compact' | 'goal-complete' | 'goal-resumed' | 'context-rebuild' | 'task-move';
 
-/** Quiet transcript markers; long reasons and handoffs stay available on demand. */
 export function MobileBoundaryNotice({ type, data }: {
   type: MobileBoundaryNoticeType;
   data?: Record<string, unknown>;
@@ -20,7 +19,7 @@ export function MobileBoundaryNotice({ type, data }: {
   const [expanded, setExpanded] = useRecyclingState(false);
   const card = formatMobileSystemCard(type, data);
   const hasDetail = !!card.body?.trim();
-  const Icon = type === 'compact' ? Layers : type === 'context-rebuild' ? RefreshCw : Target;
+  const Icon = type === 'compact' ? Layers : type === 'context-rebuild' ? RefreshCw : type === 'task-move' ? MonitorUp : Target;
   const label = type === 'compact'
     ? `${t('message.systemCard.compact.aria')} · ${card.title}`
     : card.title;
@@ -66,7 +65,6 @@ export function MobileBoundaryNotice({ type, data }: {
 const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   container: { paddingVertical: spacing.xs },
   row: { alignItems: 'center', flexDirection: 'row', gap: spacing.md },
-  // Native hitSlop cannot extend beyond the parent; leave room around the small pill.
   interactiveRow: { minHeight: 44 },
   divider: { backgroundColor: colors.border, flex: 1, height: StyleSheet.hairlineWidth },
   pill: {

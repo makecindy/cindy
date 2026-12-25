@@ -1,6 +1,3 @@
-// Guard tier: native transport, memory safety and packaged helper contracts
-// span Swift/C, Forge and the JS host; JS host fakes cannot execute these APIs.
-// Keep real host lifecycle behavior in host.test.ts.
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 

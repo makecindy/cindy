@@ -45,7 +45,6 @@ describe('group task card (bot-group-chat.md §10)', () => {
   });
 
   it('clips a title or summary before an emoji rather than through it', () => {
-    // 118 characters then an emoji: a cut at 119 UTF-16 units would keep only its high surrogate.
     const title = `${'a'.repeat(118)}😀 and more`;
     const card = buildBotGroupTaskCard({ meta, state: 'waiting', title, summary: `${'b'.repeat(398)}😀 tail` }, en);
     expect(card.data.title).toBe(`${'a'.repeat(118)}…`);
@@ -59,15 +58,12 @@ describe('group task card (bot-group-chat.md §10)', () => {
   });
 });
 
-// 2026-11-11 acceptance: a task that ended its turn asking the owner to confirm showed 「已完成」.
 describe('live group task card (revision 2)', () => {
   it.each([['running', 'running'], ['needs-interaction', 'waiting'], ['completed', 'idle'], ['error', 'failed'], ['idle', undefined]] as const)(
     'shows a task whose phase is %s as %s, never as done', (phase, state) => {
       expect(botGroupLiveTaskStateOfPhase(phase)).toBe(state);
     });
 
-  // 2026-11-11 owner decision: the card says where the task stopped after its state. The line is
-  // optional data in revision 2, so cards posted before it and clients that ignore it still read.
   it('carries where the task stopped after the state, and reads cards without it', () => {
     const labels = { task: 'Task', untitled: 'Untitled task', states: { running: 'In progress', waiting: 'Waiting for a reply', idle: 'Idle', failed: 'Failed' } };
     const view = { taskId: 'task-1', deviceId: null, title: 'Fix login', state: 'idle' as const, requesterName: 'Ann', botName: 'Cindy',

@@ -20,8 +20,6 @@ describe('classifySchedulerError utility model diagnostics', () => {
   });
 });
 
-// CodeQL's unbounded-error-text finding: this public MCP classifier must keep
-// the structured refusal and fallbacks while a long whitespace suffix stays cheap.
 describe('classifySchedulerError invalid parameter diagnostics', () => {
   it.each([
     ['[INVALID_PARAMS]  The chosen folder does not exist', 'INVALID_PARAMS', 'The chosen folder does not exist'],

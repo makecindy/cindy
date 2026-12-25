@@ -30,8 +30,6 @@ describe('Desktop disabled cursor visual contract', () => {
     expect(globalsSource).not.toContain("html[data-platform='win32'] .cursor-not-allowed");
     expect(makerExperimentalSource).not.toContain('var(--cursor-not-allowed');
     expect(makerExperimentalSource).not.toContain("window.electronAPI.platform === 'win32'");
-    // The migrated picker inherits the shared disabled cursor instead of
-    // duplicating an inline cursor expression in the diagnostic page.
     const directoryPicker = makerExperimentalSource
       .match(/<Button\b[\s\S]*?<\/Button>/g)
       ?.find((button) => button.includes('showOpenDirectory'));

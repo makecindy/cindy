@@ -1,73 +1,23 @@
 import { forwardedRequestDisplayText } from '@cindy/maker-shared/message-source';
-import type {
-  ConversationSearchContentHit,
-  ConversationSearchResultItem,
-  ConversationSearchSessionSummary,
-  ConversationSearchSortBy,
+import {
+  foldConversationSearchCase,
+  parseConversationSearchQuery,
+} from '@cindy/maker-shared/conversation-search';
+import {
+  extractCompoundSearchTokens,
+  type ConversationSearchContentHit,
+  type ConversationSearchResultItem,
+  type ConversationSearchSessionSummary,
+  type ConversationSearchSortBy,
 } from '../../shared/conversationSearch.js';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
+import { fuzzyMatch, type FuzzyMatchResult } from '../../shared/fuzzyMatch.js';
 import { isSyntheticTriggerText } from '../../shared/interruptedTurn.js';
 
-const Bonus = {
-  WORD_BOUNDARY: 15,
-  CONSECUTIVE: 20,
-  EXACT_CASE: 1,
-  TRUE_PREFIX: 2,
-} as const;
-
-const NON_LETTER_NUMBER_RE = /[^\p{L}\p{N}]/u;
-
-function isWordBoundary(text: string, i: number): boolean {
-  if (i === 0) return true;
-  if (NON_LETTER_NUMBER_RE.test(text[i - 1])) return true;
-  const prev = text.charCodeAt(i - 1);
-  const curr = text.charCodeAt(i);
-  return prev >= 97 && prev <= 122 && curr >= 65 && curr <= 90;
-}
-
-export interface FuzzyTitleMatch {
-  score: number;
-  indices: number[];
-}
+export type FuzzyTitleMatch = FuzzyMatchResult;
 
 export function fuzzyTitleMatch(title: string, query: string): FuzzyTitleMatch | null {
-  const trimmed = query.trim();
-  if (!trimmed) return { score: 0, indices: [] };
-  if (!title) return null;
-
-  const tLower = title.toLowerCase();
-  const qLower = trimmed.toLowerCase();
-  const tLen = title.length;
-  const qLen = trimmed.length;
-  if (qLen > tLen) return null;
-
-  const indices: number[] = [];
-  let score = 0;
-  let lastMatchIdx = -2;
-  let ti = 0;
-
-  for (let qi = 0; qi < qLen; qi += 1) {
-    const qc = qLower.charCodeAt(qi);
-    while (ti < tLen && tLower.charCodeAt(ti) !== qc) ti += 1;
-    if (ti >= tLen) return null;
-
-    indices.push(ti);
-    let chScore = 1;
-    const consecutive = ti === lastMatchIdx + 1;
-    if (consecutive) chScore += Bonus.CONSECUTIVE;
-    else if (isWordBoundary(title, ti)) chScore += Bonus.WORD_BOUNDARY;
-    if (title.charCodeAt(ti) === trimmed.charCodeAt(qi)) chScore += Bonus.EXACT_CASE;
-    if (qi === 0) {
-      chScore *= 2;
-      if (ti === 0) chScore += Bonus.TRUE_PREFIX;
-    }
-    score += chScore;
-    lastMatchIdx = ti;
-    ti += 1;
-  }
-
-  score += 16 / (tLen + 16);
-  return { score, indices };
+  return fuzzyMatch(title, query.trim());
 }
 
 export interface MergeConversationSearchArgs {
@@ -159,6 +109,11 @@ export function mergeConversationSearchResults({
       if (existing.titleScore !== null) {
         existing.matchKind = 'both';
         existing.rankScore += 50_000 + hit.score * 10;
+      } else {
+        const candidateRankScore = 1_000_000 + hit.score * 10 - i;
+        if (candidateRankScore > existing.rankScore) {
+          existing.rankScore = candidateRankScore;
+        }
       }
       continue;
     }
@@ -247,12 +202,12 @@ export function normalizeConversationContentPreview(
   agentMeta?: string | null,
 ): NormalizedConversationContentPreview {
   const visibleText = visibleMessageTextForConversationSearch(role, content, agentMeta);
-  const ranges = keywordRanges(visibleText, query);
-  const snippet = ranges.length > 0 ? visibleSnippet(visibleText, ranges[0], max) : null;
+  const anchor = primaryKeywordRange(visibleText, query);
+  const snippet = anchor ? visibleSnippet(visibleText, anchor, max) : null;
   return {
     preview: textPreview(visibleText, max),
     snippet,
-    keywordMatchedVisibleText: ranges.length > 0,
+    keywordMatchedVisibleText: anchor !== null,
   };
 }
 
@@ -264,7 +219,6 @@ export function visibleMessageTextForConversationSearch(role: string, content: u
   return displayText.replace(/\s+/g, ' ').trim();
 }
 
-/** Full visible content for result rendering; only search previews flatten Markdown. */
 export function visibleMessageText(role: string, content: unknown, options?: { preserveWhitespace?: boolean }): string {
   const parsed = typeof content === 'string' ? tryParseJsonLike(content) : content;
   const rawText = roleVisibleText(role, parsed);
@@ -282,10 +236,6 @@ function roleVisibleText(role: string, content: unknown): string {
 
 function userVisibleText(content: unknown): string {
   const text = userVisibleTextRaw(content);
-  // 合成 UI 指令行(隐藏续跑指令等)对用户不可见,全文检索/learn-host 证据链
-  // 同样不可见:返回空串 → keywordMatchedVisibleText=false → 命中被上游丢弃。
-  // 与 mapper(sidebar 预览)/任务摘要/embedder 的排除口径一致,防隐藏英文指令
-  // 经搜索 preview/snippet 泄漏给用户。
   return isSyntheticTriggerText(text) ? '' : text;
 }
 
@@ -371,29 +321,41 @@ function preferredObjectText(obj: Record<string, unknown>): string {
     .join(' ');
 }
 
-function keywordRanges(text: string, query: string): Array<{ start: number; end: number }> {
-  const tokens = [...new Set(query.match(/[\p{L}\p{N}]+/gu) ?? [])]
-    .map((token) => token.trim())
-    .filter((token) => token.length > 0)
-    .sort((a, b) => b.length - a.length);
-  if (tokens.length === 0 || !text) return [];
+function origEndLen(text: string, pos: number): number {
+  const ch = text.codePointAt(pos) ?? 0;
+  return ch > 0xffff ? 2 : 1;
+}
 
-  // 不能先 toLocaleLowerCase() 再用折叠串的下标切原文：大小写折叠会改变长度
-  // （如 U+0130「İ」折叠为 i + U+0307），emoji 等多单元字符也会让两套下标失配。
-  // 为折叠串的每个 UTF-16 单元记录「折叠偏移 → 原文 UTF-16 偏移」的映射，
-  // 命中偏移经映射换算回原文坐标后再切，切片恒落在码点边界。
+function foldWithOrigMap(text: string): { lowerText: string; foldOffsetToOrig16: number[] } {
+  const foldOffsetToOrig16: number[] = [];
+  let orig16 = 0;
+  for (const ch of text) {
+    const foldedLen = foldConversationSearchCase(ch).length;
+    for (let k = 0; k < foldedLen; k += 1) {
+      foldOffsetToOrig16.push(orig16);
+    }
+    orig16 += ch.length;
+  }
+  return { lowerText: foldConversationSearchCase(text), foldOffsetToOrig16 };
+}
+
+function findRangesForTokens(
+  text: string,
+  tokens: readonly string[],
+): Array<{ start: number; end: number }> {
+  if (tokens.length === 0 || !text) return [];
   const { lowerText, foldOffsetToOrig16 } = foldWithOrigMap(text);
   const ranges: Array<{ start: number; end: number }> = [];
   for (const token of tokens) {
-    const lowerToken = token.toLowerCase();
+    const lowerToken = foldConversationSearchCase(token);
+    if (!lowerToken) continue;
     let index = lowerText.indexOf(lowerToken);
     while (index >= 0) {
-      const endUnit = index + lowerToken.length - 1;
-      if (index >= foldOffsetToOrig16.length || endUnit >= foldOffsetToOrig16.length) break;
-      const next = {
-        start: foldOffsetToOrig16[index]!,
-        end: foldOffsetToOrig16[endUnit]! + codePointLenAt(text, foldOffsetToOrig16[endUnit]!),
-      };
+      const start = foldOffsetToOrig16[index];
+      const endRaw = foldOffsetToOrig16[index + lowerToken.length - 1];
+      if (start === undefined || endRaw === undefined) break;
+      const end = endRaw + origEndLen(text, endRaw);
+      const next = { start, end };
       if (next.end > next.start && !ranges.some((range) => rangesOverlap(range, next))) {
         ranges.push(next);
       }
@@ -403,29 +365,24 @@ function keywordRanges(text: string, query: string): Array<{ start: number; end:
   return ranges.sort((a, b) => a.start - b.start);
 }
 
-/** 求原文在 UTF-16 偏移 pos 处的码点长度（1 或 2），用于把起始偏移换算成结束偏移。 */
-function codePointLenAt(text: string, pos: number): number {
-  return (text.codePointAt(pos) ?? 0) > 0xffff ? 2 : 1;
-}
-
-/**
- * 一次折叠同时产出小写串和「折叠 UTF-16 偏移 → 原文 UTF-16 偏移」映射。
- * 不用 toLocaleLowerCase()：lt/tr 等 locale 有上下文相关规则，逐码点折叠
- * 与整串折叠可能不等长，后面的 ASCII 会漏匹配。
- */
-function foldWithOrigMap(text: string): { lowerText: string; foldOffsetToOrig16: number[] } {
-  const foldOffsetToOrig16: number[] = [];
-  let lowerText = '';
-  let orig16 = 0;
-  for (const ch of text) {
-    const folded = ch.toLowerCase();
-    lowerText += folded;
-    for (let k = 0; k < folded.length; k += 1) {
-      foldOffsetToOrig16.push(orig16);
-    }
-    orig16 += ch.length;
+function primaryKeywordRange(text: string, query: string): { start: number; end: number } | null {
+  if (!text) return null;
+  const parsed = parseConversationSearchQuery(query);
+  if (parsed.explicit) {
+    const explicitTokens = [
+      ...new Set(parsed.terms.map((term) => term.text).filter((termText) => termText.length > 0)),
+    ].sort((a, b) => b.length - a.length);
+    return findRangesForTokens(text, explicitTokens)[0] ?? null;
   }
-  return { lowerText, foldOffsetToOrig16 };
+  const tokens = extractCompoundSearchTokens(query)
+    .sort((a, b) => b.length - a.length);
+  if (tokens.length === 0) return null;
+  const trimmed = query.trim();
+  if (trimmed && !tokens.includes(trimmed)) {
+    const exactHit = findRangesForTokens(text, [trimmed])[0];
+    if (exactHit) return exactHit;
+  }
+  return findRangesForTokens(text, tokens)[0] ?? null;
 }
 
 function visibleSnippet(text: string, range: { start: number; end: number }, max: number): string {
@@ -443,7 +400,6 @@ function visibleSnippet(text: string, range: { start: number; end: number }, max
   return `${prefix}${chars.slice(start, end).join('').trim()}${suffix}`;
 }
 
-/** UTF-16 偏移 → 码点下标；落在低代理上时算到该码点。 */
 function utf16ToCodePointIndex(text: string, utf16: number): number {
   let i = 0;
   let cp = 0;

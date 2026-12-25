@@ -3,7 +3,7 @@ import { DEFAULT_MOBILE_VOICE_LITELLM_BASE_URL } from '@/config/env';
 import { i18n } from '@/i18n';
 import { setMobileDebugSink } from '@/debug/mobileDebugLog';
 import { serializeMobileDebugRecord } from '@/debug/mobileDebugRecord';
-import { VoiceInputController, VoiceTimelineLogger } from '@cindy/voice-input-core';
+import { BufferedAsrProvider, VoiceInputController, VoiceTimelineLogger } from '@cindy/voice-input-core';
 
 const GW_PROXY = `${DEFAULT_MOBILE_VOICE_LITELLM_BASE_URL}/proxy`;
 const GW_PROXY_WSS = GW_PROXY.replace(/^https/, 'wss');
@@ -16,7 +16,6 @@ import {
   createMobileAsrProvider,
 } from '@/session/mobileRealtimeAsrProvider';
 
-// 文案已 i18n 化;固定 zh-CN 让字面量断言与语言环境解耦(全局 mock 默认 en-US)。
 beforeAll(async () => {
   await i18n.changeLanguage('zh-CN');
 });
@@ -132,8 +131,6 @@ function credential(overrides: Partial<StoredMobileVoiceCredential> = {}): Store
   };
 }
 
-// 托管票据建连:direct-dial(credential key 直拨上游)已删除,测试用一个从
-// credential 派生等价 URL/token 的 connectionProvider 模拟 voice-server 票据。
 function managedWsUrl(cred: StoredMobileVoiceCredential): string {
   const base = new URL(cred.proxyBaseUrl);
   const endpoint = new URL(cred.asr.endpointPath ?? '', 'https://placeholder.invalid');
@@ -183,9 +180,6 @@ function volcengineProvider(options: VolcengineProviderOptions): MobileVolcengin
 }
 
 describe('mobileRealtimeAsrProvider', () => {
-  // Empty completions used to discard PCM in both fallback protocols. Exercise
-  // the controller/provider boundary, including Qwen's bound, young unbound,
-  // and missing-commit paths, so reconnecting alone cannot pass this test.
   it.each(['openai', 'qwen_bound', 'qwen_unbound', 'qwen_no_commit'] as const)(
     'replays audio after an empty fallback completion and recovers text: %s', async (scenario) => {
       vi.useFakeTimers();
@@ -285,7 +279,7 @@ describe('mobileRealtimeAsrProvider', () => {
       const retry = FakeSocket.instances[1];
       retry.open();
       await vi.advanceTimersByTimeAsync(0);
-      expect(retry.sent).toHaveLength(3); // initial request, original PCM, final silence
+      expect(retry.sent).toHaveLength(3);
       expect(retry.sent[1]).toEqual(first.sent[1]);
       retry.rawMessage(volcengineTranscriptPacket('找回这句话', true, true));
       await stopping;
@@ -353,6 +347,86 @@ describe('mobileRealtimeAsrProvider', () => {
       }
     },
   );
+
+  it('forwards cancellation and detaches old parents without AbortSignal.any', async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(AbortSignal, 'any');
+    const previous = new AbortController();
+    const current = new AbortController();
+    const removed = vi.spyOn(previous.signal, 'removeEventListener');
+    const detached = vi.spyOn(current.signal, 'removeEventListener');
+    FakeSocket.instances = [];
+    const provider = realtimeProvider({ credential: credential(), websocketFactory: FakeSocket });
+    Object.defineProperty(AbortSignal, 'any', { configurable: true, value: undefined });
+    try {
+      const first = expect(provider.start({ signal: previous.signal })).rejects.toThrow('Realtime ASR connection stopped.');
+      await waitForFakeSocketCount(1);
+      const second = expect(provider.start({ signal: current.signal })).rejects.toThrow('Realtime ASR connection stopped.');
+      await first;
+      expect(removed).toHaveBeenCalledWith('abort', expect.any(Function));
+      await waitForFakeSocketCount(2);
+      previous.abort();
+      expect(FakeSocket.instances[1].readyState).not.toBe(3);
+      current.abort();
+      expect(FakeSocket.instances[1].readyState).toBe(3);
+      await second;
+      await provider.stop();
+      expect(detached).toHaveBeenCalledWith('abort', expect.any(Function));
+      await expect(provider.start({ signal: current.signal })).rejects.toThrow('Realtime ASR connection stopped.');
+      expect(FakeSocket.instances).toHaveLength(2);
+    } finally {
+      if (descriptor) Object.defineProperty(AbortSignal, 'any', descriptor);
+      else Reflect.deleteProperty(AbortSignal, 'any');
+      await provider.stop();
+    }
+  });
+
+  it.each([true, false])('aborts a buffered handshake without opening another candidate (volc=%s)', async volc => {
+    vi.useFakeTimers();
+    FakeSocket.instances = [];
+    const first = volc ? {
+      ...credential().asr, provider: 'litellm-volcengine-sauc-asr', mode: 'provider-native-websocket' as const,
+      protocolProfile: 'volcengine-sauc-duration' as const, resourceId: 'volc.seedasr.sauc.duration',
+    } : credential().asr;
+    const cred = credential({ asrProviderChain: [first, { ...credential().asr, provider: 'litellm-qwen3-asr-flash-realtime' }] });
+    const connectionProvider = vi.fn(managedChainConnection(cred));
+    const provider = new BufferedAsrProvider(createMobileAsrProvider(cred, {
+      connectionProvider, websocketFactory: FakeSocket,
+    }));
+    const events = vi.fn();
+    provider.onEvent(events);
+    try {
+      const settled = vi.fn();
+      const started = provider.start().then(settled, settled);
+      await waitForFakeSocketCount(1);
+      const socket = FakeSocket.instances[0];
+      provider.appendAudio(new Int16Array(1600).buffer);
+      await provider.stop();
+      const stateAtStop = socket.readyState;
+      await vi.advanceTimersByTimeAsync(0);
+      const settledAtStop = settled.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(5_001);
+      expect(connectionProvider).toHaveBeenCalledTimes(1);
+      expect(stateAtStop).toBe(3);
+      expect(settledAtStop).toBe(1);
+      await started;
+      const next = provider.start();
+      await waitForFakeSocketCount(2);
+      socket.open();
+      socket.onerror?.({ message: 'late' });
+      expect(socket.readyState).toBe(3);
+      expect(socket.sent).toEqual([]);
+      expect(events).not.toHaveBeenCalled();
+      const fresh = FakeSocket.instances[1];
+      fresh.open();
+      if (!volc) fresh.message({ type: 'session.updated' });
+      await next;
+      expect(provider.activeProviderKind).toBe(first.provider);
+      expect(events).toHaveBeenCalledOnce();
+    } finally {
+      await provider.stop();
+      vi.useRealTimers();
+    }
+  });
 
   it('cancels an in-flight fallback candidate before it can open a managed socket', async () => {
     FakeSocket.instances = [];
@@ -1007,6 +1081,7 @@ describe('mobileRealtimeAsrProvider', () => {
     });
     const events: string[] = [];
     provider.onEvent((event) => {
+      if (event.type === 'connected') events.push('connected');
       if (event.type === 'partial') events.push(`partial:${event.text}`);
     });
 
@@ -1034,7 +1109,7 @@ describe('mobileRealtimeAsrProvider', () => {
         sample_rate: 16000,
       },
     });
-    expect(events).toEqual(['partial:fallback text']);
+    expect(events).toEqual(['connected', 'partial:fallback text']);
   });
 
   it('uses the websocket close status when a generic RN connect error is followed by 403', async () => {
@@ -1938,7 +2013,7 @@ describe('mobileRealtimeAsrProvider', () => {
     await runScenario('hello', 'hello', 'hello', 'hello hello');
   });
 
-  it('forwards personal dictionary hotwords and recent context to Qwen, OpenAI, and Volcengine mobile providers', async () => {
+  it('forwards dictionary hotwords to Qwen/OpenAI and adds dialog context for Volcengine mobile providers', async () => {
     const hints = {
       hotwords: ['PostgreSQL', 'Cindy'],
       recentContext: ['排查线上数据库'],
@@ -1953,8 +2028,18 @@ describe('mobileRealtimeAsrProvider', () => {
     );
     expect((qwenUpdate.session as { input_audio_transcription: Record<string, unknown> }).input_audio_transcription).toEqual({
       language: 'zh',
-      corpus: { text: 'PostgreSQL, Cindy\n排查线上数据库' },
+      corpus: { text: 'PostgreSQL, Cindy' },
     });
+
+    const qwenHistoryOnly = buildSessionUpdateMessage(
+      'qwen3-asr-flash-realtime',
+      'zh-CN',
+      16000,
+      'qwen-asr-server-vad',
+      { hotwords: [], recentContext: ['排查线上数据库'] },
+    );
+    expect((qwenHistoryOnly.session as { input_audio_transcription: Record<string, unknown> }).input_audio_transcription)
+      .toEqual({ language: 'zh' });
 
     const openAiUpdate = buildSessionUpdateMessage(
       'gpt-4o-transcribe',
@@ -2118,7 +2203,6 @@ describe('mobileRealtimeAsrProvider', () => {
     await expect(started).rejects.toThrow('session rejected upstream');
     expect(socket.readyState).toBe(3);
 
-    // If a fallback retry without prompt also fails with an error, start rejects instead of looping.
     FakeSocket.instances = [];
     const retryFailsProvider = realtimeProvider({
       credential: credential({

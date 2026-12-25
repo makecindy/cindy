@@ -1,4 +1,3 @@
-/** Shared publication status semantics for comparison and presentation. */
 export type SpecialPublishedStatus = 'pending' | 'scanning' | 'quarantine' | 'rejected';
 
 export interface PublishedStatusSource {

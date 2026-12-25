@@ -1,8 +1,5 @@
 import assert from 'node:assert/strict';
 
-// Regression: the production MessageStream used to leave navigation highlights
-// on forever. Existing scroll tests only cover landing/cancellation, not painted
-// lifetime. One click is the minimal failing input; this is a real-renderer check.
 export default {
   name: 'message-focus',
   entry: './focus-fixture.tsx',
@@ -30,9 +27,6 @@ export default {
         return node && getComputedStyle(node).backgroundColor !== 'rgba(0, 0, 0, 0)';
       }, id);
     };
-    // Install before navigation: screenshot/audit latency must not eat the fade.
-    // Only record transitions whose destination is the original unlit style,
-    // so entrance frames cannot satisfy an exit assertion.
     await target('first').evaluate((node) => {
       const properties = { 'background-color': 'backgroundColor', 'box-shadow': 'boxShadow' };
       const baseline = Object.fromEntries(
@@ -49,19 +43,15 @@ export default {
         if (!animation || animation.effect.getKeyframes().at(-1)[key] !== baseline[key]) return;
         const elapsed = animation.currentTime;
         const duration = animation.effect.getComputedTiming().duration;
-        // Sample the real CSS transition at exact progress points. This avoids
-        // depending on renderer frame rate during a short, token-based exit.
         animation.pause();
-        animation.currentTime = 0;
-        const start = getComputedStyle(node)[key];
-        animation.currentTime = duration / 2;
-        const middle = getComputedStyle(node)[key];
-        animation.currentTime = duration;
-        const end = getComputedStyle(node)[key];
+        const samples = Array.from({ length: 9 }, (_, index) => {
+          animation.currentTime = (duration * index) / 8;
+          return getComputedStyle(node)[key];
+        });
         animation.currentTime = elapsed;
         animation.play();
         animation.finished.then(() => {
-          exits[key] = { start, middle, end, final: getComputedStyle(node)[key] };
+          exits[key] = { samples, final: getComputedStyle(node)[key] };
           if (Object.keys(exits).length === 2)
             node.removeEventListener('transitionrun', recordExit);
         });
@@ -69,7 +59,6 @@ export default {
       node.addEventListener('transitionrun', recordExit);
     });
     await locate('first');
-    // Update while the locator is active, before any potentially slow capture.
     await page.getByTestId('update').click();
     await ui.capture('highlight');
     await page.waitForFunction(() => Object.keys(window.__messageFocusFade.exits).length === 2);
@@ -80,17 +69,14 @@ export default {
       'Navigation highlight expires despite content updates',
     );
     for (const key of ['backgroundColor', 'boxShadow']) {
-      assert.notEqual(
-        exits[key].middle,
-        exits[key].start,
-        `${key} leaves its lit value during exit`,
-      );
-      assert.notEqual(exits[key].middle, exits[key].end, `${key} has an intermediate exit value`);
-      assert.equal(exits[key].final, baseline[key], `${key} returns to its unlit value`);
+      const { samples, final } = exits[key];
+      assert.notEqual(samples[0], samples.at(-1), `${key} leaves its lit value during exit`);
+      assert.ok(new Set(samples).size >= 4, `${key} has at least two distinct intermediate values`);
+      assert.equal(final, baseline[key], `${key} returns to its unlit value`);
     }
     await ui.capture('faded');
-    await locate('first'); // Repeat the same target after its previous expiry.
-    await locate('second'); // Replace a still-visible target.
+    await locate('first');
+    await locate('second');
     await page.waitForFunction(
       () =>
         getComputedStyle(document.querySelector('[data-message-client-id="first"]'))

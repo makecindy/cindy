@@ -298,8 +298,8 @@ describe('MessageStream focus cancellation wiring', () => {
 
   it('cancels the old focus before the portaled previous-message chip starts smooth scrolling', () => {
     const previousMessageJump = sourceBetween(
-      'const handleJumpToPrevUserMsg = useCallback(() => {',
-      'const prevPreview =',
+      'const handlePrevUserMsgJump = useCallback((clientId: string) => {',
+      'const navRailEntries = useMemo(',
     );
     const cancelIndex = previousMessageJump.indexOf(
       'cancelFocusJump({ consumeDeferredDelete: true });',
@@ -313,7 +313,7 @@ describe('MessageStream focus cancellation wiring', () => {
     expect(smoothScrollIndex).toBeGreaterThanOrEqual(0);
     expect(cancelIndex).toBeLessThan(beginIndex);
     expect(beginIndex).toBeLessThan(smoothScrollIndex);
-    expect(previousMessageJump).toContain('clientId: prevUserMsgId');
+    expect(previousMessageJump).toContain('data-user-msg-id=');
     expect(previousMessageJump).toContain("selector: 'user-message'");
   });
 
@@ -323,19 +323,24 @@ describe('MessageStream focus cancellation wiring', () => {
       'useLayoutEffect(() => {\n    if (!railJumpRequest) return;',
     );
     const cancelIndex = railJump.indexOf('cancelFocusJump();');
-    const requestIndex = railJump.indexOf(
-      'setRailJumpRequest({ id: clientId, seq: railJumpSeqRef.current });',
+    const unloadedRequestIndex = railJump.indexOf(
+      'setRailJumpRequest({ id: clientId, seq, loading: true });',
+    );
+    const loadedRequestIndex = railJump.indexOf(
+      'setRailJumpRequest({ id: clientId, seq, loading: false });',
     );
     expect(cancelIndex).toBeGreaterThanOrEqual(0);
     expect(railJump).not.toContain('consumeDeferredDelete: true');
-    expect(requestIndex).toBeGreaterThanOrEqual(0);
-    expect(cancelIndex).toBeLessThan(requestIndex);
+    expect(unloadedRequestIndex).toBeGreaterThanOrEqual(0);
+    expect(loadedRequestIndex).toBeGreaterThanOrEqual(0);
+    expect(cancelIndex).toBeLessThan(unloadedRequestIndex);
+    expect(cancelIndex).toBeLessThan(loadedRequestIndex);
   });
 
   it('tracks the message navigation rail smooth scroll before moving to its target', () => {
     const railJumpEffect = sourceBetween(
       'useLayoutEffect(() => {\n    if (!railJumpRequest) return;',
-      '// 第一条 user 消息没有',
+      'const firstUserMessageClientId = useMemo(',
     );
     const beginIndex = railJumpEffect.indexOf('beginChipJump({');
     const smoothScrollIndex = railJumpEffect.indexOf(
@@ -354,11 +359,25 @@ describe('MessageStream focus cancellation wiring', () => {
       'useLayoutEffect(() => {\n    if (!railJumpRequest) return;',
     );
     const unpinIndex = railJump.indexOf('isNearBottomRef.current = false;');
-    const requestIndex = railJump.indexOf(
-      'setRailJumpRequest({ id: clientId, seq: railJumpSeqRef.current });',
+    const unloadedRequestIndex = railJump.indexOf(
+      'setRailJumpRequest({ id: clientId, seq, loading: true });',
+    );
+    const loadedRequestIndex = railJump.indexOf(
+      'setRailJumpRequest({ id: clientId, seq, loading: false });',
     );
     expect(unpinIndex).toBeGreaterThanOrEqual(0);
-    expect(requestIndex).toBeGreaterThan(unpinIndex);
+    expect(unloadedRequestIndex).toBeGreaterThan(unpinIndex);
+    expect(loadedRequestIndex).toBeGreaterThan(unpinIndex);
+  });
+
+  it('invalidates the nav index via makerChatStore.subscribeToMessageRemovals', () => {
+    const navIndexBlock = sourceBetween(
+      'const [navIndexRefreshTick, setNavIndexRefreshTick] = useState(0);',
+      'const navRailEntries = useMemo(',
+    );
+    expect(navIndexBlock).toContain('makerChatStore.subscribeToMessageRemovals(sessionId');
+    expect(navIndexBlock).toContain('setIndexedNavRailEntries');
+    expect(navIndexBlock).toContain('setNavIndexRefreshTick');
   });
 
   it('re-resolves the saved target before consuming an earlier deferred deletion', () => {
@@ -442,8 +461,8 @@ describe('MessageStream focus cancellation wiring', () => {
 
   it("uses message-level neighbors only when the deleted child's render item survives", () => {
     const compensation = sourceBetween(
-      '// ── 删除靠前 message 后的视口保位（#2289）──',
-      '// ── post-load auto-expand ──',
+      'useLayoutEffect(() => {\n    const prevVisibleItems = prevVisibleItemsRef.current;',
+      'const prevIsLoadingMoreRef = useRef<boolean>(false);',
     );
     expect(compensation).toContain(
       'if (anchor.messageClientId && snapshotMessageGone && anchorItemStillVisible)',
@@ -458,8 +477,8 @@ describe('MessageStream focus cancellation wiring', () => {
 
   it('uses the auto-follow decision as a hard return before viewport compensation', () => {
     const compensation = sourceBetween(
-      '// ── 删除靠前 message 后的视口保位（#2289）──',
-      '// ── post-load auto-expand ──',
+      'useLayoutEffect(() => {\n    const prevVisibleItems = prevVisibleItemsRef.current;',
+      'const prevIsLoadingMoreRef = useRef<boolean>(false);',
     );
     const guardStart = compensation.indexOf('consumePendingReanchorForAutoFollow({');
     const guardEnd = compensation.indexOf(
@@ -479,7 +498,7 @@ describe('MessageStream focus cancellation wiring', () => {
   it('finishes an older chip or rail navigation before starting a jump to bottom', () => {
     const jumpToBottom = sourceBetween(
       'const scrollToBottomSmooth = useCallback(() => {',
-      '// F2: messages diff',
+      'useEffect(() => {\n    const prev = prevMessageIdsRef.current;',
     );
     const settleIndex = jumpToBottom.indexOf(
       'finishChipJump(chipJumpGeneration, { consumeDeferredDelete: true });',
@@ -536,8 +555,8 @@ describe('MessageStream focus cancellation wiring', () => {
 
   it('defers recovered grouping-key restoration while programmatic navigation is in flight', () => {
     const compensation = sourceBetween(
-      '// ── 删除靠前 message 后的视口保位（#2289）──',
-      '// ── post-load auto-expand ──',
+      'useLayoutEffect(() => {\n    const prevVisibleItems = prevVisibleItemsRef.current;',
+      'const prevIsLoadingMoreRef = useRef<boolean>(false);',
     );
     const recoveredStart = compensation.indexOf(
       'if (snapshot && recoveredKey && !snapshotMessageGone)',

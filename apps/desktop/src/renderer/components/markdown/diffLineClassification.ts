@@ -1,9 +1,8 @@
-/** Unified hunk context shared by diff-file previews and Markdown fences. */
 export type DiffLineType = 'add' | 'del' | 'ctx';
 
 export function* classifyDiffLines(
   lines: Iterable<string>,
-): Generator<{ text: string; type: DiffLineType }> {
+): Generator<{ text: string; type: DiffLineType; inHunk: boolean }> {
   let oldRemaining = 0;
   let newRemaining = 0;
   for (const text of lines) {
@@ -11,14 +10,12 @@ export function* classifyDiffLines(
     if (hunk) {
       oldRemaining = Number(hunk[1] ?? 1);
       newRemaining = Number(hunk[2] ?? 1);
-      yield { text, type: 'ctx' };
+      yield { text, type: 'ctx', inHunk: false };
       continue;
     }
-    // Metadata ends an incomplete hunk. No-newline markers consume no rows.
     if (!/^[ +\\-]/.test(text)) oldRemaining = newRemaining = 0;
     const inHunk = oldRemaining > 0 || newRemaining > 0;
     let type: DiffLineType = 'ctx';
-    // Outside a hunk +++ / --- are file headers; inside they may be changes.
     if (text.startsWith('+') && (inHunk || !text.startsWith('+++'))) type = 'add';
     else if (text.startsWith('-') && (inHunk || !text.startsWith('---'))) type = 'del';
     if (inHunk) {
@@ -27,6 +24,6 @@ export function* classifyDiffLines(
       if (text.startsWith('+') || text.startsWith(' '))
         newRemaining = Math.max(0, newRemaining - 1);
     }
-    yield { text, type };
+    yield { text, type, inHunk };
   }
 }

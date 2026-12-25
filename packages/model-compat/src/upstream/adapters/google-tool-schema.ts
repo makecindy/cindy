@@ -1,11 +1,7 @@
 type Schema = Record<string, unknown>;
 
-// Google documents this function-schema subset: type, nullable, required, format, description,
-// properties, items, enum, anyOf, $ref, and $defs. We inline local refs and normalize anyOf, so
-// only the eight scalar/container keywords below are ever emitted. Building from an allowlist
-// prevents new MCP/JSON-Schema annotations from turning into provider-wide 400 responses.
 const ALLOWED_TYPES = new Set(["string", "integer", "number", "boolean", "array", "object"]);
-const MAX_SCHEMA_DEPTH = 24; // Google's documented nesting limit is 32; leave headroom for CCA.
+const MAX_SCHEMA_DEPTH = 24;
 const MAX_DEREF_DEPTH = 16;
 const MAX_SCHEMA_NODES = 1_024;
 const BUDGET_EXHAUSTED = Symbol("schema-budget-exhausted");
@@ -34,7 +30,6 @@ function isRecord(value: unknown): value is Schema {
 }
 
 function resolveRef(ref: string, defs: Map<string, unknown>): unknown {
-  // Only local pointers into the schema's own $defs/definitions are safe to inline.
   const match = /^#\/(?:\$defs|definitions)\/(.+)$/.exec(ref);
   if (!match) return undefined;
   try {
@@ -128,8 +123,6 @@ function normalizeAnyOf(
     if (values) return { ...(typeof type === "string" ? { type } : {}), enum: values };
   }
 
-  // CCA's Claude bridge turns typed anyOf branches into an invalid input_schema. Widen only this
-  // node when a union cannot be collapsed losslessly; parent annotations and structure survive.
   return {};
 }
 
@@ -145,7 +138,6 @@ function sanitizeProperties(
   for (const name in value) {
     if (!Object.hasOwn(value, name)) continue;
     if (state.remainingNodes <= 0) break;
-    // Property names form a name bag and must never be interpreted as schema keywords.
     const schema = sanitizeSchema(value[name], defs, depth + 1, refDepth, false, state);
     if (schema === BUDGET_EXHAUSTED) break;
     properties[name] = schema;
@@ -170,8 +162,6 @@ function sanitizeSchema(
     if (isRecord(target)) {
       if (state.activeRefs.has(node.$ref)) return {};
       state.activeRefs.add(node.$ref);
-      // Select only inputs the sanitizer can consume. Spreading an untrusted definition here would
-      // enumerate and allocate every unsupported annotation before the node budget can stop work.
       const merged = mergeRefTarget(target, node);
       try {
         return sanitizeSchema(merged, defs, depth, refDepth + 1, preserveNullType, state);
@@ -226,13 +216,10 @@ export function sanitizeGeminiToolParameters(parameters: unknown): Record<string
     const sanitized = sanitizeSchema(parameters, defs, 0, 0, false, state);
     const root = sanitized === BUDGET_EXHAUSTED ? {} : sanitized;
 
-    // Function arguments are always an object. Claude additionally rejects root composition and a
-    // missing root type even when those forms are valid general-purpose JSON Schema.
     root.type = "object";
     if (!isRecord(root.properties)) root.properties = {};
     return root;
   } catch {
-    // Last-resort containment: no third-party schema may break every tool in the request.
     return { type: "object", properties: {} };
   }
 }

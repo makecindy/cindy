@@ -23,23 +23,18 @@ it('loads all ten immutable recipes with complete skills, knowledge, portraits, 
     const manifest = JSON.parse(await fs.readFile(path.join(root, id, version, 'manifest.json'), 'utf8'));
     expect(pkg.identity.packageHash).toBe(createHash('sha256').update(canonicalPackageJson(manifest)).digest('hex'));
     expect('author' in pkg.entry).toBe(false);
-    // The detail-page bubble is authored per language and travels with the catalog entry.
     expect(pkg.entry.bubble).toBe(manifest.presentation.bubbleZh);
     for (const [locale, copy] of Object.entries(pkg.entry.locales)) expect(copy.bubble, `${id}: ${locale}`).toBe(manifest.presentation.i18n[locale].bubble);
-    // Chinese is the base copy and every language carries its own authored name.
     expect(pkg.entry.name).toBe(manifest.presentation.displayNameZh);
     for (const [locale, copy] of Object.entries(pkg.entry.locales)) expect(copy.name, `${id}: ${locale}`).toBe(manifest.presentation.i18n[locale].displayName);
     expect(pkg.entry.avatar.startsWith('data:image/webp;base64,')).toBe(true);
     expect(pkg.entry.capabilities).toHaveLength(3);
     expect(pkg.entry.welcome).toBe(manifest.firstUse.welcome);
-    // The opening travels with the import so the greeting and onboarding Skill come from this package.
     expect(pkg.snapshot.nativePackage?.opening).toEqual({ welcome: manifest.firstUse.welcome,
       capabilities: manifest.presentation.capabilitiesZh.map((item: { label: string }) => item.label), onboardingSkill: `${id}-getting-started`, starterOptions: expect.any(Array) });
     expect(pkg.snapshot.items.some(item => item.view.name === `${id}-getting-started` && item.files?.some(file => file.name === 'SKILL.md'))).toBe(true);
-    // Every import entry has a display name, so a partial save can say which item failed.
     for (const item of pkg.snapshot.items) expect(pkg.entry.itemNames[item.view.id]).toBeTruthy();
     expect(pkg.snapshot.items.filter(item => item.automation).every(item => pkg.entry.itemNames[item.view.id] === item.view.name)).toBe(true);
-    // The opening shows the Skill's own starter list, so the Skill must list the same options the host shows.
     const onboarding = await fs.readFile(path.join(root, id, version, 'skills', `${id}-getting-started`, 'SKILL.md'), 'utf8');
     const options = pkg.snapshot.nativePackage?.opening?.starterOptions ?? [];
     expect(options.length).toBeGreaterThanOrEqual(3);
@@ -86,8 +81,6 @@ it('rejects unbound extra files, even in a skill subtree', async () => {
 });
 it('refuses symlinks rather than following package paths outside the trusted directory', async () => {
   const dir = await fixture();
-  // Unit: exercise the same lstat rejection with an unprivileged Windows junction,
-  // as in files.test.ts, rather than failing to create the fixture before validation.
   const relative = process.platform === 'win32' ? 'knowledge' : path.join('knowledge', 'method.md');
   const link = path.join(dir, 'engineer-bot', version, relative);
   await fs.rm(link, { recursive: true });
@@ -116,7 +109,6 @@ it('reads the detail page fields from the authored detailZh copy, not from Skill
   const detail = manifest.presentation.detailZh;
   type Titled = { title: string; summary: string };
   const cooper = (await readNativeBotPackage(root, 'cooper')).entry;
-  // The onboarding Skill is the host's opening pipeline (the greeting bubble), so the page lists only the other Skills.
   expect(cooper.skills).toEqual(detail.skills.map(({ title, summary }: Titled) => ({ name: title, description: summary })));
   expect(cooper.knowledge).toEqual(detail.memory.knowledge.map(({ title, summary }: Titled) => ({ title, summary })));
   expect(cooper.remembers).toEqual(detail.memory.remembers);
@@ -127,7 +119,6 @@ it('reads the detail page fields from the authored detailZh copy, not from Skill
 });
 it('ships authored copy within the field limits for all ten packages, with public-market plugins only', async () => {
   const wording = /配方|本包|离线示例|UTC|原作者|USER\.md|脚本|\.py\b|水位|游标|字段名/;
-  // Public-market plugins only (never organisation-only xd-* ones); the page lists representative ones, teammates use whatever the user has.
   const publicPlugins = new Set(['cindy-github', 'cindy-gitlab', 'cindy-notion', 'google-sheets', 'google-gmail', 'outlook-mail', 'google-drive',
     'cindy-web-search', 'x-manager', 'cindy-art', 'opendesign-trial', 'baguette-simulator']);
   const shape: Record<string, number[]> = {};
@@ -139,13 +130,11 @@ it('ships authored copy within the field limits for all ten packages, with publi
     for (const routine of entry.routines) { expect(routine.name.length).toBeLessThanOrEqual(12); expect(routine.summary.length).toBeLessThanOrEqual(40); }
     expect(entry.remembers.length).toBeLessThanOrEqual(8);
     for (const item of entry.remembers) expect(item.length).toBeLessThanOrEqual(10);
-    // The bubble is one short line (zh ≤ 20), never a greeting.
     expect(entry.bubble.length).toBeLessThanOrEqual(20);
     expect(entry.bubble).not.toMatch(/你好|您好|Hello|Hi\b/);
     const shown = [...entry.skills.flatMap(skill => [skill.name, skill.description]), ...entry.knowledge.flatMap(reference => [reference.title, reference.summary]),
       ...entry.remembers, ...entry.tools.map(tool => tool.purpose), ...entry.routines.flatMap(routine => [routine.name, routine.summary])];
     for (const text of shown) expect(text, `${id}: ${text}`).not.toMatch(wording);
-    // Authored copy covers every non-onboarding Skill, every plugin dependency and every routine of the manifest.
     expect(entry.skills).toHaveLength(manifest.skills.length - 1);
     expect(entry.tools.map(tool => tool.id)).toEqual(manifest.dependencies.plugins.map((plugin: { id: string }) => plugin.id));
     for (const tool of entry.tools) expect(publicPlugins.has(tool.id), `${id}: ${tool.id}`).toBe(true);
@@ -156,7 +145,6 @@ it('ships authored copy within the field limits for all ten packages, with publi
     expect(entry.remembers.length).toBeGreaterThan(0);
     shape[id] = [entry.skills.length, entry.knowledge.length, entry.remembers.length, entry.tools.length, entry.routines.length];
   }
-  // [skills, knowledge, remembers, tools, routines] per package.
   expect(shape).toEqual({
     'cooper': [2, 1, 6, 2, 3], 'engineer-bot': [2, 1, 7, 3, 1], 'nightly-audit-engineer': [2, 1, 6, 2, 1], 'proto-bot': [2, 1, 5, 4, 2],
     'seo-aeo-desk': [2, 1, 8, 3, 3], 'startup-qa-bot': [2, 1, 7, 3, 1], 'video-editor': [2, 1, 7, 2, 0],
@@ -236,11 +224,10 @@ it('ships a WebP avatar that every consumer on the way accepts: bounded size, st
   for (const id of BOT_PACKAGE_IDS) {
     const bytes = await shippedAvatar(id);
     expect(bytes.length, id).toBeLessThan(20_000);
-    expect(bytes.toString('latin1', 12, 16), id).toBe('VP8 '); // one lossy image chunk, so no ICC, EXIF, XMP or animation
+    expect(bytes.toString('latin1', 12, 16), id).toBe('VP8 ');
     const meta = await sharp(bytes).metadata();
     expect({ format: meta.format, width: meta.width, height: meta.height, pages: meta.pages ?? 1, icc: meta.icc === undefined, exif: meta.exif === undefined }, id)
       .toEqual({ format: 'webp', width: 256, height: 256, pages: 1, icc: true, exif: true });
-    // The same bytes pass the avatar allow-list and the HDR→SDR step leaves SDR WebP untouched, so the stored blob is the shipped file.
     expect(sniffImageMime(bytes), id).toBe('image/webp');
     const sdr = await toSdrAvatarImage({ buffer: bytes, mimeType: 'image/webp' });
     expect(sdr.buffer.equals(bytes), id).toBe(true);
@@ -262,11 +249,10 @@ it('ships only what the client reads: the manifest, the avatar, the knowledge bo
     for (const audit of ['PACKAGE.md', 'profile/adaptation.json', 'profile/asset-binding.json', 'profile/authorship.json', 'profile/behavior-evaluation.json',
       'profile/identity.md', 'profile/source-evidence.json', 'routines/selection.json']) expect(files, `${id}: ${audit}`).not.toContain(audit);
     const raw = await fs.readFile(path.join(root, id, version, 'manifest.json'), 'utf8');
-    expect(raw, id).toBe(JSON.stringify(JSON.parse(raw))); // no indentation or other whitespace
+    expect(raw, id).toBe(JSON.stringify(JSON.parse(raw)));
     const manifest = JSON.parse(raw);
     expect(Object.keys(manifest.integrity.files).sort(), id).toEqual(files.filter(name => name !== 'manifest.json'));
     expect(manifest.routines.every((routine: Record<string, unknown>) => !('sourcePaths' in routine)), id).toBe(true);
-    // The Chinese personality text is read from the manifest, never from a file next to it.
     expect(typeof manifest.profile.identitySource).toBe('string');
   }
 });
@@ -288,7 +274,6 @@ it('carries authored copy in all ten languages for every package, mirroring the 
         ...copy.skills.flatMap(skill => [skill.name, skill.description]), ...copy.knowledge.flatMap(doc => [doc.title, doc.summary]),
         ...copy.remembers, ...copy.tools.map(tool => tool.purpose), ...copy.routines.flatMap(routine => [routine.name, routine.summary]), ...Object.values(copy.itemNames)];
       for (const text of texts) expect(text, `${label}: ${text}`).toMatch(SCRIPT[locale] ?? SCRIPT.en!);
-      // Traditional Chinese never carries Simplified-only forms or kana/Hangul; no language carries maintainer wording.
       for (const text of texts) expect(text, `${label}: ${text}`).not.toMatch(/配方|本包|UTC|脚本|腳本|\.py\b|\bscripts?\b|\brecipes?\b/i);
       if (locale === 'zh-TW') for (const text of texts) expect(text, `${label}: ${text}`).not.toMatch(/[们这为开关与对会时书产价优体兴写决别务动区华单发变号员图场处备实导层师带帮并应总战择报据显权气汇济满灯热爱状独现环离稳竞笔点标样构条档检设确码积种称简类级纪约组经结给绝统继续维绿网罗职联脑艺观览规视计订认让训议记许论访评识证词诉译试话该询语误说请读课调谈谢谱贝负财责败货质购费资赛赶车转轮软轻载较输边达迁过运还进远连迟选递逻钱铁银错键长门闭问间阅队际随隐难页项顺须预领题颜风飞馆驱验鱼鸟齐齿]|[\u3040-\u30ff\uac00-\ud7af]/);
     }
@@ -321,7 +306,6 @@ it('shapes the import snapshot for the invite language and leaves it alone witho
   expect(routine.view.name).toBe(routineTitle('ja'));
   expect(routine.automation!.input!.name).toBe(routineTitle('ja'));
   expect(ja.snapshot.items.find(item => item.view.id === 'package-identity')!.view.name).toBe(authored.ja!.displayName);
-  // Package identity and the routine fingerprints (receipt identity) do not depend on the language.
   expect(ja.identity).toEqual(base.identity);
   expect(routine.automation!.fingerprint).toBe(base.snapshot.items.find(item => item.automation)!.automation!.fingerprint);
   expect(routine.automation!.original).toEqual(base.snapshot.items.find(item => item.automation)!.automation!.original);
@@ -344,8 +328,6 @@ it('shapes the import snapshot for the invite language and leaves it alone witho
   }
 });
 
-// Compatibility: older packages omit the optional Latin-language copies. Their
-// production import path must still succeed and choose the English fallback.
 it('imports a legacy package without the five optional translations', async () => {
   const dir = await edit('engineer-bot', manifest => {
     for (const locale of ['fr', 'es', 'de', 'pt-PT', 'pt-BR']) delete manifest.presentation.i18n[locale];

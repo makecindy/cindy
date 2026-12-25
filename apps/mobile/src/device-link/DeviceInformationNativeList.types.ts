@@ -1,41 +1,44 @@
 import type { ReactElement } from 'react';
-import type { PeerUpdateEntry } from './peerAppUpdateStore';
+import type { MobilePeerUpdatePolicy, MobilePeerUpdatePolicyPatch, PeerUpdateEntry } from './peerAppUpdateStore';
 
 export interface DeviceInformationNativeListProps {
-  /** 设备图标块(含状态点),由 React Native 绘制。 */
   glyph: ReactElement;
   title: string;
   subtitle: string;
   statusText: string;
   power: { label: string; onBattery: boolean } | null;
-  /** 可远程打开时的两个主操作;不可打开时为 null。 */
-  actions: { onOpenTasks(): void; onOpenRemoteDesktop(): void } | null;
-  /** 远程更新;设备不支持远程更新时为 null。 */
+  remoteControl?: ReactElement | null;
+  remoteControlFooter?: string | null;
+  powerActions?: ReactElement | null;
+  powerActionsTitle?: string;
+  powerActionsFooter?: string | null;
+  powerActionsPlacement?: 'top' | 'bottom';
+  onOpenRemoteTerminal?: (() => void) | null;
+  onImportSessions: (() => void) | null;
+  onOpenProviderShares: (() => void) | null;
+  onOpenMcpServers?: (() => void) | null;
   update: {
     entry: PeerUpdateEntry | undefined;
     feedback: string | null;
-    /** 已确认、等待目标电脑接受更新期间为 true。 */
     submitting: boolean;
+    blocked: string | null;
+    onCheckAgain?(): void;
+    policy?: MobilePeerUpdatePolicy;
+    onSavePolicy(patch: MobilePeerUpdatePolicyPatch): Promise<boolean>;
     onRequestUpdate(): void;
   } | null;
-  /** 实时负载仪表(卡片由 React Native 绘制,分组标题与刷新按钮由原生列表提供);不支持时为 null。 */
-  liveStatus: {
-    content: ReactElement;
-    canRefresh: boolean;
-    refreshing: boolean;
-    onRefresh(): void;
-  } | null;
+  agentNetUpgrade?: ReactElement | null;
+  liveStatus: ReactElement | null;
   appVersion: {
     value: string;
     eligible: boolean;
     entry: PeerUpdateEntry | undefined;
-    onCheckAgain(): void;
     onRequestUpdate(): void;
   };
   fields: Array<{ key: string; label: string; value: string }>;
   busy: boolean;
+  onEditIcon?: () => void;
   onRename(): void;
   onDelete(): void;
-  /** 下拉刷新;Promise 在刷新结束后 resolve。 */
   onRefresh(): Promise<void>;
 }

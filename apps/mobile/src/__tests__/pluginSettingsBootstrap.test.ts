@@ -6,14 +6,6 @@ import {
   settingsBridgeAsset,
 } from "../plugins/pluginSettingsHtml";
 
-/* 测试价值
- * 生产入口与可观察结果：settingsBridgeAsset 的实际预编译脚本；原页fetch/XHR、动态频道、主题和离页取消。
- * Bug／规则依据：plugin-mobile-implementation「入口与页面」；protocol-compatibility「同账号远程插件管理」。
- * 现有覆盖缺口：pluginPage只支持声明频道/Blob资源，不承载存量settingsHtml的独立同源桥。
- * 最小失败输入：嵌套页面相对XHR、运行时频道、换主题时保留输入、超时后迟到回执。
- * tier：unit；只有DOM执行需要JSDOM，不创建socket或原生WebView。
- * 实测耗时：单文件墙钟 2.42s。
- */
 const document = {
   pageId: "settings",
   pluginId: "_ns__example__test",
@@ -71,8 +63,6 @@ function fixture(body = '<input id="field">') {
   return { dom, window: dom.window, messages, reply, localFetch };
 }
 describe("original settings generated bridge", () => {
-  // 用户实测：13px原页输入框聚焦触发iOS自动zoom并裁切卡片；现有主题测试不覆盖字号。
-  // unit最小输入：继承13px的文本控件、大字号/非文本控件，以及DOM-ready后新增子树。
   it("raises only small editable control fonts while preserving drafts and disconnecting on close", async () => {
     const f = fixture(`<style>body{font-size:13px}.input{font:inherit}</style>
       <input id="small" class="input" value="unsaved draft">

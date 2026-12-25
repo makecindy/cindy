@@ -1,15 +1,33 @@
+import { createHostProviderSettings, type HostProviderSettingsCommands } from '../assembly/provider-settings.js';
+import { buildSessionDeepLink } from '../../../desktop/src/main/sessionDeepLink.js';
+import { captureFeishuPlanOwner } from '../../../desktop/src/main/scheduler-host/feishuDelivery.js';
+import {
+  captureCindyGroupPlanOwner,
+  resolveActiveCompanionBotIdForSession,
+} from '../../../desktop/src/main/scheduler-host/cindyGroupDelivery.js';
+import { runFeishuCard } from '../../../desktop/src/main/im/feishu/personalCards.js';
 import { holdError, holdRefusal, type ProfileHold } from './profile-hold.js';
 import type { createHostSessionControl } from './session-control.js';
-import { createLiziMcpProviders, type OrcaMcpDeps, type SchedulerMcpDeps, type ToolCallAuthorizer } from '@cindy/mcps';
+import { createLiziMcpProviders, createSendToSessionCreateBreaker, createSendToSessionCreateDeduplicator, type HostDiagnosticsToolCallbacks, type OrcaMcpDeps, type SchedulerMcpDeps, type ToolCallAuthorizer, type TurnNotificationCallbacks, type XdtHelperMcpDeps } from '@cindy/mcps';
+import { createLogger } from '../../../desktop/src/main/logger.js';
+import { readSessionDelegationDepth } from '../../../desktop/src/main/maker-ipc/sessionDelegationDepthCore.js';
+import { activeOwnerScopeKey } from '../../../desktop/src/main/appSessionState.js';
 import type { Session } from '@cindy/maker-core';
 import type { DataOwnerPushStamp } from '../../../desktop/src/shared/dataOwnerPush.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
-import { handlePluginHostToolRequest, resolvePendingGhostCallSessionIds } from '../../../desktop/src/main/cindy-brain/hostToolSlot.js';
+import { handlePluginHostToolRequest, resolvePendingGhostCallSessionIds, type PluginHostToolGhost } from '../../../desktop/src/main/cindy-brain/hostToolSlot.js';
+import { withPluginSchedulerApproval } from '../../../desktop/src/main/cindy-brain/pluginSchedulerApproval.js';
+import { getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
 import { createProviderHostToolRuntime, authorizePluginHostToolCall, getPluginHostToolCaller } from '../../../desktop/src/main/mcp-integrations/hostToolCaller.js';
 import { createTaskToolCallAuthorizer } from '../../../desktop/src/main/maker-ipc/taskToolCallAuthorizer.js';
 import { createDesktopTaskActionAuthorizer } from '../../../desktop/src/main/maker-ipc/taskActionHost.js';
 import { createTaskActionConfirmation } from '../../../desktop/src/main/maker-ipc/taskActionConfirmation.js';
 import { createHistoryToolCallbacks } from '../../../desktop/src/main/mcp-integrations/historyToolCallbacks.js';
+import type { CompanionCloudHistoryDeps } from '../../../desktop/src/main/mcp-integrations/companionCloudHistory.js';
+import { createSessionActivityReader } from '../../../desktop/src/main/maker-ipc/sessionActivityReader.js';
+import { isSessionProjectMutedSync } from '../../../desktop/src/main/projectNotificationMuteStore.js';
+import { createGroupChatToolCallbacks, type GroupChatToolCallbackDeps } from '../../../desktop/src/main/mcp-integrations/groupChatToolCallbacks.js';
+import type { GroupChatAgentService } from '../../../desktop/src/main/maker-ipc/chatServerAgentTools.js';
 import { createProjectToolCallbacks, type ProjectToolPorts } from '../../../desktop/src/main/mcp-integrations/projectToolCallbacks.js';
 import { createProject } from '../../../desktop/src/main/mcp-integrations/createProjectCore.js';
 import { readCurrentSessionProject, renameProject, removeProject } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
@@ -32,7 +50,7 @@ import type { createHostConfirmations } from '../host-confirmations.js';
 import { parseTypedError } from '../typed-error.mjs';
 import { HOST_PROFILE_IN_USE_BY_DESKTOP } from './profile-coexistence.js';
 
-const PROJECT_WRITE_TOOLS = new Set(['create_project', 'update_project_info', 'rename_project', 'remove_project']);
+const PROFILE_WRITE_TOOLS = new Set(['ensure_dm_thread', 'create_project', 'update_project_info', 'rename_project', 'remove_project', 'hibernate_task_worktree']);
 
 interface Options {
   profileDir: string;
@@ -40,31 +58,67 @@ interface Options {
   owner(): DataOwnerPushStamp;
   current(): boolean;
   profileHold?(): ProfileHold | null;
+  hasFeishuConnection?(): boolean;
   deviceId?(): string;
   onProjectsChanged?(catalogChanged: boolean): void;
   getGhost(id: string): InstalledGhost | null;
+  getHostToolGhost?(id: string): PluginHostToolGhost | null;
   getSession(id: string): Session | undefined;
   confirmations: ReturnType<typeof createHostConfirmations>;
+  learn?: ReturnType<typeof import('./learn-runtime.js').createHostLearnRuntime>['tools'];
   scheduler?: Pick<SchedulerMcpDeps, 'getScheduler' | 'listModels' | 'supportsScheduleDesktopNotification' | 'hookScript' | 'provisionDedicatedSession'>;
   getPluginPendingCallLookup?: () => {
     pendingCallSessionIdFor(ghostId: string, callId: string): string | null;
     pendingCallSessionIdsFor(ghostId: string): readonly string[];
   } | null;
   terminal?: HostTerminalService;
+  assertNewWork?: () => void;
   files?: () => GhostFsSlot;
   storage?: () => HostStorageService;
   invokeRemote?: ChatHistoryReaderDeps['invokeRemote'];
+  isSessionCallerBlocked?: (sessionId: string) => boolean;
+  companionHistory?: Pick<CompanionCloudHistoryDeps, 'getRuntime' | 'isCallerBlocked' | 'authorizeGroupOwner'>;
   orca?: OrcaMcpDeps;
+  providerSettings?: HostProviderSettingsCommands;
+  taskModels?: NonNullable<XdtHelperMcpDeps['listAvailableModels']>;
   taskActions?: Omit<Parameters<typeof createDesktopTaskActionAuthorizer>[0], 'getSession' | 'confirm'>;
   sessionControl?: ReturnType<typeof createHostSessionControl>;
+  turnNotification?: TurnNotificationCallbacks;
+  hostDiagnostics?: HostDiagnosticsToolCallbacks;
+  withInputAttempt?<T>(run: () => Promise<T>): Promise<T>;
   groupTasks?: ReturnType<typeof import('./group-task-tool.js').createHostGroupTaskTool>;
+  listActiveSessionIds?: () => Iterable<string>;
+  groupChat?: Omit<GroupChatToolCallbackDeps, 'withAccountDataAccess'> | GroupChatAgentService;
+  botDmThreads?: XdtHelperMcpDeps['botDmThreads'];
+  hibernateTaskWorktree?: XdtHelperMcpDeps['hibernateTaskWorktree'];
   t(key: string): string;
 }
 
-/** Pure Node assembly of the shared MCP providers, gateway and terminal service.
- * Agent tools and plugin calls receive the same provider objects and handlers. */
 export function createHostToolService(options: Options) {
-  const terminal = options.terminal ?? new HostTerminalService();
+  const sendToSessionCreateDeduplicator = createSendToSessionCreateDeduplicator({
+    getScopeKey: () => activeOwnerScopeKey(),
+  });
+  const createBreakerLogger = createLogger('host-tools:create-breaker');
+  const sendToSessionCreateBreaker = createSendToSessionCreateBreaker({
+    getScopeKey: () => activeOwnerScopeKey(),
+    listActiveSessionIds: options.listActiveSessionIds,
+    readDelegationDepth: (sessionId, maxHops) => {
+      const db = current() ? tryGetDbClient() : null;
+      return readSessionDelegationDepth(db, sessionId, maxHops);
+    },
+    onCheckDegraded: (event) => createBreakerLogger.warn('send_to_session create circuit breaker check degraded', { ...event }),
+    onTripped: (event) => {
+      createBreakerLogger.warn('send_to_session create circuit breaker tripped', {
+        reason: event.reason,
+        callerKey: event.callerKey,
+        current: event.current,
+        limit: event.limit,
+        isLocalTarget: event.isLocalTarget,
+        ...(event.retryAfterSeconds !== undefined ? { retryAfterSeconds: event.retryAfterSeconds } : {}),
+      });
+    },
+  });
+  const terminal = options.terminal ?? new HostTerminalService({ assertNewWork: options.assertNewWork, trackDisposedExits: true });
   let closed = false;
   const current = () => !closed && options.current();
   const authorizeTaskCall = createTaskToolCallAuthorizer({
@@ -77,7 +131,7 @@ export function createHostToolService(options: Options) {
   });
   const authorizeCall: ToolCallAuthorizer = async call => {
     const writesProfile = call.server === 'cindy_scheduler' ||
-      (call.server === 'cindy_helper' && PROJECT_WRITE_TOOLS.has(call.tool));
+      (call.server === 'cindy_helper' && PROFILE_WRITE_TOOLS.has(call.tool));
     const profileHold = () => writesProfile ? options.profileHold?.() : null;
     let held = profileHold();
     if (held) {
@@ -88,7 +142,6 @@ export function createHostToolService(options: Options) {
     const database = getCurrentDbClientSnapshot();
     const decision = await authorizeTaskCall(call);
     if (!decision.ok) return decision;
-    // Task authorization can wait for a confirmation while the desktop takes the profile.
     held = profileHold();
     if (held) {
       const { code: errorCode, ...detail } = holdRefusal(held);
@@ -115,23 +168,36 @@ export function createHostToolService(options: Options) {
   const withAccountDataAccess: ProjectToolPorts['withAccountDataAccess'] = async (sessionId, operation) => {
     const database = current() ? getCurrentDbClientSnapshot() : null;
     const plugin = sessionId ? undefined : getPluginHostToolCaller();
+    const assertScopeCurrent = () => {
+      if (!current() || !database || database !== getCurrentDbClientSnapshot()) throw new Error('OWNER_SCOPE_CHANGED');
+    };
     const assertCurrentSync = () => {
       plugin?.assertCurrent();
-      if (!current() || !database || database !== getCurrentDbClientSnapshot()) throw new Error('OWNER_SCOPE_CHANGED');
+      assertScopeCurrent();
     };
     const assertCurrent = async () => {
       assertCurrentSync();
       const db = tryGetDbClient();
-      if (!db || (!sessionId && !plugin) || (sessionId && await resolveHelperSurface(db, sessionId) === 'restricted'))
+      if (!db || (!sessionId && !plugin))
         throw new Error('Account data is unavailable for this task');
-      assertCurrentSync();
+      if (sessionId) {
+        if (await resolveHelperSurface(db, sessionId) === 'restricted')
+          throw new Error('Account data is unavailable for this task');
+        assertCurrentSync();
+      }
     };
-    await assertCurrent();
+    if (sessionId) {
+      await assertCurrent();
+    } else {
+      assertScopeCurrent();
+      if (!tryGetDbClient() || !plugin) throw new Error('Account data is unavailable for this task');
+    }
     const result = await operation(assertCurrent, assertCurrentSync);
     await assertCurrent();
     return result;
   };
   const projectTools = createProjectToolCallbacks({
+    beginProjectImportWait: id => options.getSession(id)?.beginProjectImportWait(),
     deviceId: () => options.deviceId?.() ?? 'local',
     withAccountDataAccess,
     invokeRemote: async (device, channel, args, request) => {
@@ -182,11 +248,31 @@ export function createHostToolService(options: Options) {
       return { ok: false, errorCode: refusal.code, message: refusal.message };
     }
   };
-  // Node plugin installation and connection lifecycles are not connected yet.
-  // Agent providers remain unchanged; plugins fail before setup.
   const supportsPluginServer = (server: string) => server !== 'cindy_computer';
   const providers = createLiziMcpProviders({
+    feishuInteractiveCardEnabled: () => current() && options.hasFeishuConnection?.() === true,
+    feishuInteractiveCard: (input, session) => {
+      if (!current() || options.profileHold?.() || !session.sessionId || !session.sessionInstanceId ||
+          options.getSession(session.sessionId)?.instanceId !== session.sessionInstanceId) throw new Error('CARD_SCOPE_UNAVAILABLE');
+      return runFeishuCard(input, session);
+    },
     ...(options.scheduler ? { scheduler: {
+      captureFeishuDeliveryOwner: context => captureFeishuPlanOwner(context, () => current() && !options.profileHold?.()),
+      captureCindyGroupDeliveryOwner: context => {
+        const groupChat = options.groupChat;
+        const getService = () =>
+          !groupChat ? undefined : 'getService' in groupChat ? groupChat.getService() : groupChat;
+        const readLiveGroupSource =
+          groupChat && 'readLiveGroupSource' in groupChat ? groupChat.readLiveGroupSource : undefined;
+        return captureCindyGroupPlanOwner(context, {
+          getService,
+          readLiveGroupSource,
+          getInputState: options.taskActions ? sessionId => options.taskActions!.input(sessionId) : undefined,
+          getSessionInstanceId: sessionId => options.getSession(sessionId)?.instanceId,
+          isCurrent: () => current() && !options.profileHold?.(),
+        });
+      },
+      resolveCallerCompanionBotId: resolveActiveCompanionBotIdForSession,
       ...options.scheduler,
       ...(options.getPluginPendingCallLookup ? {
         getPluginPendingCallSessionIds: (pluginId: string) => {
@@ -195,14 +281,36 @@ export function createHostToolService(options: Options) {
           return resolvePendingGhostCallSessionIds(pluginId, getPluginHostToolCaller()?.callId, lookup);
         },
       } : {}),
+      getLocalDeviceId: options.deviceId,
+      getApprovedScheduleGuard: () => getPluginHostToolCaller()?.scheduleGuard,
       describeUnsupportedReason: reason => scheduleRefusalLabel(reason, options.t),
       authorizeCall,
       withAccountDataAccess,
       getSessionProject: readCurrentSessionProject,
     } } : {}),
     ...(options.orca ? { orca: { ...options.orca, authorizeCall } } : {}),
-    xdtHelper: { authorizeCall, ...projectTools,
-      ...(options.groupTasks ? { sendToSession: options.groupTasks } : {}),
+    xdtHelper: { authorizeCall, withInputAttempt: options.withInputAttempt, ...projectTools, ...options.learn,
+      ...(options.providerSettings ? { providerSettings: createHostProviderSettings(options.providerSettings, options, withAccountDataAccess) } : {}),
+      ...(options.taskModels ? { listAvailableModels: params => withAccountDataAccess(params.callerSessionId,
+        () => options.taskModels!(params)) } : {}),
+      ...(options.hibernateTaskWorktree ? { hibernateTaskWorktree: options.hibernateTaskWorktree } : {}),
+      ...(options.groupTasks
+        ? {
+            sendToSession: options.groupTasks,
+            sendToSessionCreateDeduplicator,
+            sendToSessionCreateBreaker,
+            ...(options.deviceId ? { isLocalTaskDevice: (device: string) => device === options.deviceId?.() } : {}),
+          }
+        : {}),
+      ...(options.groupChat
+        ? {
+            groupChat: createGroupChatToolCallbacks(
+              'getService' in options.groupChat
+                ? { ...options.groupChat, withAccountDataAccess }
+                : { getService: () => options.groupChat as GroupChatAgentService, withAccountDataAccess },
+            ),
+          }
+        : {}),
       ...(options.sessionControl ? { sessionControl: options.sessionControl,
         sessionQueue: {
           listSessionQueue: (id: string) => options.sessionControl!.listSessionQueue(id),
@@ -216,15 +324,90 @@ export function createHostToolService(options: Options) {
           },
         },
       } : {}),
-      hostServices: createHostServiceToolExecutor(services, { pluginCall: getPluginHostToolCaller, getGhost: options.getGhost, supportsPluginServer }),
-      // The product help the desktop gives get_capabilities({ scope: 'help' }) (mcp-providers.ts productHelpDocs).
+      ...(options.turnNotification ? { turnNotification: options.turnNotification } : {}),
+      hostServices: createHostServiceToolExecutor(services, {
+        pluginCall: getPluginHostToolCaller,
+        getGhost: options.getGhost,
+        supportsPluginServer,
+        listDevices: async (context) => {
+          const assertNotBlocked = () => {
+            if (
+              context.sessionId
+              && (options.isSessionCallerBlocked?.(context.sessionId)
+                || options.companionHistory?.isCallerBlocked?.(context.sessionId))
+            ) {
+              throw new Error('PERMISSION_DENIED');
+            }
+          };
+          try {
+            return await withAccountDataAccess(context.sessionId, async (assertCurrent) => {
+              await assertCurrent();
+              assertNotBlocked();
+              return {
+                devices: [{ deviceId: 'local', deviceName: 'Local', local: true, online: true, available: true }],
+                crossDeviceAvailable: false,
+              };
+            });
+          } catch (error) {
+            const message = error instanceof Error ? error.message : '';
+            if (
+              message === 'PERMISSION_DENIED'
+              || message === 'OWNER_SCOPE_CHANGED'
+              || message === 'Account data is unavailable for this task'
+            ) {
+              throw new Error('PERMISSION_DENIED');
+            }
+            throw error;
+          }
+        },
+      }),
+      ...(options.hostDiagnostics ? { hostDiagnostics: options.hostDiagnostics } : {}),
+      botDmThreads: options.botDmThreads && {
+        ...options.botDmThreads,
+        sessionUrl: (id: string) => buildSessionDeepLink(id, { deviceId: options.deviceId?.() }),
+      },
       productHelpDocs: HELP_KNOWLEDGE,
       resolveSurface: async ({ sessionId }) => {
         const db = current() ? tryGetDbClient() : null;
         return db ? resolveHelperSurface(db, sessionId) : 'restricted';
       },
-      history: createHistoryToolCallbacks({ authorizeCall,
-        invokeRemote: options.invokeRemote ?? (async () => { throw new DeviceLinkError('NOT_CONNECTED', 'Device Link is unavailable'); }) }),
+      history: createHistoryToolCallbacks({
+        authorizeCall,
+        invokeRemote: options.invokeRemote ?? (async () => { throw new DeviceLinkError('NOT_CONNECTED', 'Device Link is unavailable'); }),
+        ...(options.companionHistory ? {
+          companionCloud: {
+            ...options.companionHistory,
+            getDb: () => current() ? tryGetDbClient() : null,
+            isScopeCurrent: db => current() && db === tryGetDbClient(),
+          },
+        } : {}),
+        taskInbox: {
+          createActivityReader: (persisted, rows) => {
+            const terminalErrors = new Map(rows.map((row) => [row.id, row.terminalErrorAt]));
+            return createSessionActivityReader({
+              getLiveSnapshot: (sessionId) => options.sessionControl?.getLiveActivity?.(sessionId) ?? null,
+              getPersistedFacts: async (sessionId) => persisted.get(sessionId) ?? null,
+              getLatestTerminal: async (sessionId) => {
+                const createdAt = terminalErrors.get(sessionId);
+                return createdAt == null ? undefined : { status: 'error', createdAt };
+              },
+              isTurnRunning: (sessionId) => options.getSession(sessionId)?.isTurnRunning() === true,
+            });
+          },
+          getLiveSession: options.getSession,
+          isProjectMuted: isSessionProjectMutedSync,
+          listQueuedCounts: options.sessionControl?.listQueuedCounts
+            ? async (sessionIds) => {
+                try {
+                  return await options.sessionControl!.listQueuedCounts!(sessionIds);
+                } catch {
+                  return null;
+                }
+              }
+            : undefined,
+          getUserDataDir: () => ownerScopedPath(options.profileDir, options.ownerId),
+        },
+      }),
       ...(options.files ? { files: createFileToolExecutor(options.files, getPluginHostToolCaller) } : {}),
       ...(options.storage ? { storage: createStorageToolExecutor(options.storage, getPluginHostToolCaller) } : {}),
       terminal: createTerminalToolExecutor({ service: terminal, owner: options.owner,
@@ -236,26 +419,31 @@ export function createHostToolService(options: Options) {
   services.replace(providers);
   return {
     providers, terminal, services,
-    /**
-     * Whether a task's history reads may cover every task: the cindy_helper history decision
-     * (historyToolCallbacks.ts resolveSessionScope, through the same authorizer), which the desktop's
-     * session_search shares (mcp-providers.ts botReadsAccountHistory).
-     */
+    catalogServicesForCapabilities: () => services.projectForCapabilities(supportsPluginServer),
+    hasScheduler: Boolean(options.scheduler),
+    hasModelRegistry: () => (getActiveCatalog().modelRegistry ?? null) !== null,
     async readsAccountHistory(sessionId: string | undefined): Promise<boolean> {
       if (!sessionId && getPluginHostToolCaller()) return true;
       return (await authorizeCall({ sessionId, server: 'cindy_helper', tool: 'history', args: {} })).ok;
     },
     request(id: string, payload: unknown, pageCurrent: () => boolean) {
-      return handlePluginHostToolRequest(id, payload, () => current() && pageCurrent(), {
-        owner: options.owner, getGhost: options.getGhost,
+      return handlePluginHostToolRequest(id, payload, () => current() && pageCurrent(), withPluginSchedulerApproval(id, {
+        owner: options.owner, getGhost: options.getHostToolGhost ?? options.getGhost,
+        modelRegistry: () => getActiveCatalog().modelRegistry ?? null,
         createRuntime: (server, caller) => supportsPluginServer(server) ? createProviderHostToolRuntime(providers, server, caller) : null,
         unavailableRuntimeError: { errorCode: 'UNSUPPORTED_CAPABILITY',
           message: payload && typeof payload === 'object' && 'server' in payload && payload.server === 'cindy_computer'
             ? 'Computer control is not connected to this Node plugin runtime.'
             : 'This execution environment does not support the requested Host service.' },
-      });
+      }));
     },
     stopPlugin(id: string) { options.confirmations.cancelPlugin(id); terminal.disposePlugin(id); },
-    close() { closed = true; services.replace([]); terminal.disposeScoped(); },
+    close() {
+      closed = true;
+      sendToSessionCreateDeduplicator.clear();
+      sendToSessionCreateBreaker.clear();
+      services.replace([]);
+      terminal.disposeScoped();
+    },
   };
 }

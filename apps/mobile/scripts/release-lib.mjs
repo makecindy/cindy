@@ -1,20 +1,3 @@
-// =============================================================================
-// release-lib.mjs —— 纯构建脚本共用的参数解析 / git 闸门 / 公开 env 校验与展示
-//
-// 公开版说明:内部发布线(release-*.mjs:OTA 判定、OSS/CDN 上传、商店分发)不随
-// 开源仓发布,原 release-lib 中的发布专用函数(computeFingerprint、版本基线拉取等)
-// 也随之移除。本文件只保留 build-android.mjs / build-ios.mjs 这两个「本机纯构建」
-// 脚本仍需要的通用工具,全部离线、零机密:
-//   - parseArgs                  通用 CLI 参数解析(kebab-case 自动转 camelCase)
-//   - assertProductionGitGate    main / clean / 与 origin/main 一致 三项闸门
-//   - SELF_HOST_PUBLIC_ENV_KEYS  自建构建必须齐全的公开 EXPO_PUBLIC_ 键
-//   - assertPublicEnv            构建 env 的公开键完整性 + variant 防呆校验
-//   - formatBakedEnvLines        dry-run 计划里展示 baked 公开变量(过滤非公开键)
-//
-// ⚠️ ci-fingerprint.mjs 会被单文件复制到 RUNNER_TEMP 运行,不得 import 本文件
-// (它自带 parseFingerprintArgs);同理本文件不 import 仓内其他模块,保持自包含。
-// =============================================================================
-
 import { spawnSync } from 'node:child_process';
 
 /**
@@ -50,7 +33,6 @@ export function parseArgs(argv) {
   return args;
 }
 
-/** 默认 git 执行器(可注入替身供单测)。失败即抛错,stderr 带回原因。 */
 function runGit(gitArgs, cwd) {
   const r = spawnSync('git', gitArgs, { cwd, encoding: 'utf8' });
   if (r.status !== 0) {
@@ -85,11 +67,6 @@ export function assertProductionGitGate({ cwd = process.cwd(), git = runGit } = 
   return { branch, head };
 }
 
-/**
- * 自建纯构建必须齐全的公开构建变量:region 身份、本区/对端清单自举基址、
- * 自建门控标志。
- * 值全部来自仓内 config/endpoint*.json 与脚本字面量(见 build 脚本的 selfhostEnv)。
- */
 export const SELF_HOST_PUBLIC_ENV_KEYS = Object.freeze([
   'EXPO_PUBLIC_CINDY_AUTH_REGION',
   'EXPO_PUBLIC_ENDPOINT_MANIFEST_BASE_URL',

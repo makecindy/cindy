@@ -1,9 +1,13 @@
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
+import type { MediaResultExtractor, PreparedMediaInvocationGuide } from '../../shared/mediaInvocation.js';
 import type { CustomMediaConnection } from '../cindy-brain/customMediaConnection.js';
 import type { ProviderVideoApi } from '@cindy/model-providers';
 
-/** Bind persisted tasks to their exact connection across restarts, without persisting a key. */
 export function videoConnectionRevision(providerId: string, modelId: string, binding: CustomMediaConnection): string {
+  if (binding.mediaProtocol) {
+    return 'preset-media:1:' + createHash('sha256')
+      .update(JSON.stringify([providerId, modelId, binding.agent, binding.baseUrl, binding.mediaProtocol])).digest('hex');
+  }
   const { authorization, ...headers } = binding.headers;
   return `1:${createHmac('sha256', authorization ?? 'loopback-no-auth')
     .update(JSON.stringify([providerId, modelId, binding.agent, binding.baseUrl,
@@ -12,7 +16,6 @@ export function videoConnectionRevision(providerId: string, modelId: string, bin
     .digest('hex')}`;
 }
 
-/** Validate at the paid boundary; a Guide shown to an agent is not enforcement. */
 export function isXaiVideo15(modelId: string): boolean {
   return modelId.slice(modelId.lastIndexOf('/') + 1) === 'grok-imagine-video-1.5';
 }
@@ -30,7 +33,6 @@ export function validateCustomVideoBody(body: Record<string, unknown>, image: bo
   if (image) {
     const ref = body.image as Record<string, unknown> | undefined;
     if (!ref || Array.isArray(ref) || Object.keys(ref).length !== 1 || typeof ref.url !== 'string' || !ref.url) throw new Error('图生视频必须提供一张图片: image: {url}');
-    // Local managed refs are expanded after this check, through the media store.
     if (!/^(cindy-media:\/\/blobs\/|xdt-image:\/\/|data:image\/(png|jpeg|webp);base64,|https:\/\/)/.test(ref.url)) throw new Error('图生视频需要有效的图片引用');
   }
 }
@@ -78,10 +80,34 @@ function validateXaiVideo15Body(body: Record<string, unknown>, image: boolean): 
   }
 }
 
-/** A configured relay's public result host is execution policy, not Guide data. */
 export function videoRelayResultHosts(baseUrl: string): string[] {
   const host = new URL(baseUrl).hostname.toLowerCase();
   return /^(?=.*[a-z])[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(host) && !host.endsWith('.local') ? [host] : [];
+}
+
+const TOKEN_PLAN_ORIGIN = 'https://token-plan.cn-beijing.maas.aliyuncs.com';
+const HAPPY_WAN_ROUTE = {
+  baseUrl: TOKEN_PLAN_ORIGIN + '/api/v1',
+  submitPath: '/services/aigc/video-generation/video-synthesis',
+  pollPath: '/tasks/{taskId}',
+  resultOrigin({ kind, path }: MediaResultExtractor) {
+    if (kind === 'video' && path.length === 2 && path[0] === 'output' && path[1] === 'video_url')
+      return 'https://dashscope-result-bj.oss-cn-beijing.aliyuncs.com';
+  },
+} as const;
+
+export function happyWanTokenPlanRoute(guide: PreparedMediaInvocationGuide, baseUrl: string) {
+  if (guide.binding.executor !== 'provider-http' || guide.binding.guideSource !== 'official' ||
+      guide.modelId !== 'happywan' || !guide.capability.startsWith('video.') ||
+      guide.request.method !== 'POST' || guide.response.mode !== 'async') return;
+  const { poll } = guide.response;
+  if (poll.method !== 'GET' || poll.contentPath) return;
+  const base = baseUrl.replace(/\/+$/, '');
+  if (!['', '/compatible-mode/v1', '/apps/anthropic', '/api/v1'].some(path => base === TOKEN_PLAN_ORIGIN + path)) return;
+  const prefixes = ['/dashscope/api/v1', '/api/v1'];
+  if (base === HAPPY_WAN_ROUTE.baseUrl) prefixes.push('');
+  if (prefixes.some(prefix => guide.request.path === prefix + HAPPY_WAN_ROUTE.submitPath &&
+      poll.path === prefix + HAPPY_WAN_ROUTE.pollPath)) return HAPPY_WAN_ROUTE;
 }
 
 const MINIMAX_RESOLUTIONS = ['480P', '768P', '2K'];
@@ -98,7 +124,6 @@ function validateMinimaxVideoBody(body: Record<string, unknown>, image: boolean)
   validateMinimaxContent(body.content, image);
 }
 
-/** Frozen transport support: one text, optionally one first and one last frame. */
 function validateMinimaxContent(content: unknown, image: boolean): void {
   if (!Array.isArray(content) || !content.every(plainObject)) throw new Error('视频请求必须提供 content 数组');
   const texts = content.filter(item => item.type === 'text');

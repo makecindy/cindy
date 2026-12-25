@@ -6,30 +6,76 @@ import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 
 const log = createLogger('telegram-question');
 
-// The capability belongs to the live turn. A session binding or a client-supplied
-// question id alone must never make ordinary App input public.
 interface QuestionRoute {
-  activate(session: object): void;
+  kind: 'telegram' | 'channel' | 'guest-im';
+  activate(session: object, clientId?: string): void | (() => void);
+  source?: SendOrigin;
   answerOrigin: SendOrigin;
   permissions?: { session: Session; policy: TurnPermissionPolicy };
+  guest?: boolean;
 }
 const routes = new WeakMap<SendOrigin, QuestionRoute>();
 export const TELEGRAM_QUESTION_ORIGIN = Symbol('telegram-question-origin');
 
-export function telegramQuestionOrigin(activate: (session: object) => void, permissions?: QuestionRoute['permissions']): SendOrigin {
+export function telegramQuestionOrigin(
+  activate: (session: object) => void,
+  permissions?: QuestionRoute['permissions'],
+  options?: { guest?: boolean },
+): SendOrigin {
   const origin: SendOrigin = { kind: 'user', surface: 'im' };
-  const route: QuestionRoute = { activate, answerOrigin: { kind: 'user' }, permissions };
+  const route: QuestionRoute = {
+    kind: 'telegram',
+    activate,
+    answerOrigin: { kind: 'user' },
+    permissions,
+    ...(options?.guest ? { guest: true } : {}),
+  };
   routes.set(origin, route);
   routes.set(route.answerOrigin, route);
   return origin;
 }
 
-export function hasTelegramQuestionRoute(origin?: SendOrigin | null): origin is SendOrigin {
+export function guestImQuestionOrigin(
+  permissions?: QuestionRoute['permissions'],
+): SendOrigin {
+  const origin: SendOrigin = { kind: 'user', surface: 'im' };
+  const route: QuestionRoute = {
+    kind: 'guest-im',
+    activate: () => {},
+    answerOrigin: { kind: 'user' },
+    permissions,
+    guest: true,
+  };
+  routes.set(origin, route);
+  routes.set(route.answerOrigin, route);
+  return origin;
+}
+
+export function channelQuestionAnswerOrigin(source: SendOrigin, activate: QuestionRoute['activate']): SendOrigin {
+  const answerOrigin: SendOrigin = { kind: 'user' };
+  routes.set(answerOrigin, { kind: 'channel', activate, answerOrigin, source });
+  return answerOrigin;
+}
+
+export function questionSourceTurn(origin: SendOrigin): SendOrigin {
+  return routes.get(origin)?.source ?? origin;
+}
+
+export function hasChannelQuestionRoute(origin?: SendOrigin | null): origin is SendOrigin {
   return !!origin && routes.has(origin);
 }
 
-export function activateTelegramQuestionReply(origin: SendOrigin | undefined, session: object): void {
-  if (origin) routes.get(origin)?.activate(session);
+export function hasTelegramQuestionRoute(origin?: SendOrigin | null): origin is SendOrigin {
+  return hasChannelQuestionRoute(origin) && routes.get(origin)?.kind === 'telegram';
+}
+
+export function isGuestChannelQuestionOrigin(origin?: SendOrigin | null): boolean {
+  return !!origin && routes.get(origin)?.guest === true;
+}
+
+export function activateTelegramQuestionReply(origin: SendOrigin | undefined, session: object, clientId?: string) {
+  const route = origin && routes.get(origin);
+  if (route) return route.source ? route.activate(session, clientId) : route.activate(session);
 }
 
 type QueuedAnswer = AgentInputQueuedMessage & {
@@ -38,6 +84,9 @@ type QueuedAnswer = AgentInputQueuedMessage & {
 
 export function stampTelegramQuestionAnswer(item: QueuedAnswer, origin: SendOrigin): void {
   item[TELEGRAM_QUESTION_ORIGIN] = { origin, clientId: item.clientId, text: item.text, persistedContent: item.persistedContent };
+  if (isGuestChannelQuestionOrigin(origin)) {
+    item.channelGuestInput = true;
+  }
 }
 
 export function telegramQuestionAnswerOrigin(item: QueuedAnswer): SendOrigin | undefined {
@@ -48,15 +97,12 @@ export function telegramQuestionAnswerOrigin(item: QueuedAnswer): SendOrigin | u
   return routes.get(receipt.origin)?.answerOrigin;
 }
 
-// Only the coordinator's explicit retry boundary may transfer this capability
-// to a freshly generated input identity or a host-generated continuation.
 export function inheritTelegramQuestionRetry(previous: QueuedAnswer, retry: QueuedAnswer): void {
+  if (previous.channelGuestInput) retry.channelGuestInput = true;
   const origin = telegramQuestionAnswerOrigin(previous);
   if (origin) stampTelegramQuestionAnswer(retry, origin);
 }
 
-// Policy and destination share the same host-only capability across answers and retries.
-// Session reservations serialize the temporary mode change with other sends.
 export async function withTelegramQuestionPolicy(
   origin: SendOrigin | undefined,
   session: object,
@@ -65,6 +111,13 @@ export async function withTelegramQuestionPolicy(
   const permissions = origin && routes.get(origin)?.permissions;
   if (!permissions) return send({});
   if (permissions.session !== session) throw new Error('Question runtime changed');
+  return withImTurnPermissions(permissions, send);
+}
+
+export async function withImTurnPermissions<Result extends SessionSendResult>(
+  permissions: { session: Session; policy: TurnPermissionPolicy },
+  send: (options: Partial<SessionSendOptions>) => Promise<Result>,
+): Promise<Result> {
   let restore = () => {};
   let unsubscribe = () => {};
   let unsubscribeStatus = () => {};
@@ -82,8 +135,6 @@ export async function withTelegramQuestionPolicy(
         await beginTemporaryImPermission(permissions.session, cleanup => { restore = cleanup; },
           () => log.warn('temporary question permission cleanup failed'));
         unsubscribe = permissions.session.onEvent(event => {
-          // Session owns terminal attribution. Origins are shared across answers and
-          // cannot prove that a late terminal belongs to this send's reservation.
           const terminal = permissions.session.getObservedCurrentTurnTerminal();
           if (permissions.session.getTurnGeneration() === generation &&
               event.sessionInstanceId === permissions.session.instanceId &&

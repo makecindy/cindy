@@ -31,7 +31,6 @@ export function eligiblePluginDevices(
       d.platform !== 'android',
   );
 }
-/** Presence is independent of where the page-heading picker is mounted. */
 export function usePluginDeviceDirectory(selected: { deviceId: string; name: string } | null) {
   const devices = useDeviceLinkDeviceList();
   const revoked = useSyncExternalStore(
@@ -39,28 +38,47 @@ export function usePluginDeviceDirectory(selected: { deviceId: string; name: str
     revokedDevicesStore.getSnapshot,
   );
   const [relayOnline, setRelayOnline] = useState(false);
+  const [directDataDeviceIds, setDirectDataDeviceIds] = useState<ReadonlySet<string>>(() => new Set());
   useEffect(() => {
     let disposed = false,
       revision = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
     const off = window.electronAPI.deviceLink.onStatusChanged((state) => {
       revision++;
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
       setRelayOnline(state.status === 'online');
+      setDirectDataDeviceIds(new Set(state.directDataDeviceIds ?? []));
     });
-    const start = revision;
-    void window.electronAPI.deviceLink
-      .getState()
-      .then((state) => {
-        if (!disposed && revision === start) setRelayOnline(state.linkStatus === 'online');
-      })
-      .catch(() => {});
+    const loadState = (attempt: number) => {
+      const start = revision;
+      void window.electronAPI.deviceLink
+        .getState()
+        .then((state) => {
+          if (disposed || revision !== start) return;
+          setRelayOnline(state.linkStatus === 'online');
+          setDirectDataDeviceIds(new Set(state.directDataDeviceIds ?? []));
+        })
+        .catch(() => {
+          if (disposed || revision !== start || attempt >= 3) return;
+          retryTimer = setTimeout(() => {
+            retryTimer = null;
+            if (!disposed && revision === start) loadState(attempt + 1);
+          }, 500 * 2 ** attempt);
+        });
+    };
+    loadState(0);
     return () => {
       disposed = true;
+      if (retryTimer) clearTimeout(retryTimer);
       off();
     };
   }, []);
   const candidates = eligiblePluginDevices(devices ?? [], revoked);
   const target = candidates.find((d) => d.deviceId === selected?.deviceId);
-  const online = !!target?.online && relayOnline;
+  const online = !!target?.online && (relayOnline || directDataDeviceIds.has(target.deviceId));
   return { candidates, target, online: !selected || online, relayOnline };
 }
 
@@ -68,11 +86,9 @@ export type CatalogDeviceControl = {
   selected: { deviceId: string; name: string } | null;
   onSelect(device: { deviceId: string; name: string } | null): void;
   directory: ReturnType<typeof usePluginDeviceDirectory>;
-  /** The page belongs to this one computer: the menu offers no computers, only the project scope. */
   fixed?: boolean;
 };
 
-/** One host menu owns its optional project submenu. Presence never rewrites the selection. */
 export function PluginDevicePicker({
   selected,
   onSelect,
@@ -87,7 +103,6 @@ export function PluginDevicePicker({
     ? (target?.name ?? selected.name)
     : t('settings.ghosts.remote.thisComputer');
   const scopeLabel = projectLabel ?? t('settings.ghosts.scopePicker.globalScope');
-  // A fixed page already names its computer; the button then only says which scope is shown.
   const label = projectMenu ? (fixed ? scopeLabel : `${computerName} / ${scopeLabel}`) : computerName;
   const offlineLabel = selected && !online ? t('settings.ghosts.remote.offline') : undefined;
   const [trigger, iconOnly] = useCompactPluginControl(360, '.plugin-management-content-frame');

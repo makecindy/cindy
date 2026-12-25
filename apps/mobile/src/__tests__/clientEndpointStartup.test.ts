@@ -1,11 +1,3 @@
-/**
- * 远程端点清单启动解析(clientEndpointStartup)+ env live binding 回写单测。
- *
- * 关键覆盖:
- *  - 自定义源无官方随包兜底；字段缺失/空白不阻断，配置错误仍阻断；
- *  - 官方源的缓存/随包恢复见 endpointManifestLoader.test.ts，不做字段合并;
- *  - applyResolvedClientEndpoints 重赋值后,跨模块 ESM live binding 立即可见。
- */
 import { describe, expect, it, vi } from 'vitest';
 
 import type { ManifestFetchResult } from '@/config/clientEndpointStartup';
@@ -25,7 +17,6 @@ async function freshModules() {
 
 const FULL_MANIFEST_OBJECT = {
   schemaVersion: 1,
-  // apiBaseUrl 已退役出 parser:留在 fixture 里覆盖"未知字段向前兼容忽略"。
   apiBaseUrl: 'https://api-next.example.com',
   authApiBaseUrl: 'https://auth-next.example.com',
   deviceLinkApiBaseUrl: 'https://relay-next.example.com',
@@ -50,7 +41,6 @@ const failFetch = (detail: string) => async () => ({
   ok: false as const,
   detail,
 });
-/** 关掉自动重试预算,测"单次尝试"原语义(不然失败路径会白等真实 backoff)。 */
 const NO_AUTO_RETRY = { autoRetryDelaysMs: [] as readonly number[] };
 
 describe('runStartupEndpointResolve(CDN 解析)', () => {
@@ -68,11 +58,9 @@ describe('runStartupEndpointResolve(CDN 解析)', () => {
       'https://oauth-next.example.com',
     );
     expect(env.DEVICE_LINK_API_BASE_URL).toBe('https://relay-next.example.com');
-    // 语音网关地址与清单解耦(xdGatewayBaseUrl 已退役):保持构建期 env 值不动。
     expect(env.MOBILE_VOICE_LITELLM_BASE_URL).toBe(
       'https://gateway.example.invalid',
     );
-    // 非自建变体(IS_OTA_SELFHOST=false):mobileUpdateBaseUrl 不覆写,恒空串。
     expect(env.OTA_SERVER_BASE_URL).toBe('');
     expect(env.REVIEW_MODE).toBe(false);
   });
@@ -418,7 +406,7 @@ describe('runStartupEndpointResolve(CDN 解析)', () => {
         sleep: async () => {},
       });
 
-      expect(fetchManifest).toHaveBeenCalledTimes(3); // 首发 + 2 次自动重试
+      expect(fetchManifest).toHaveBeenCalledTimes(3);
       expect(outcome).toEqual({
         ok: false,
         reason: 'fetch-failed:timeout-10000ms',
@@ -510,7 +498,7 @@ describe('runStartupEndpointResolve(CDN 解析)', () => {
       });
 
       expect(outcome).toEqual({ ok: false, reason: 'fetch-failed:http-502' });
-      expect(fetchManifest).toHaveBeenCalledTimes(3); // 首发 + 2 次自动重试
+      expect(fetchManifest).toHaveBeenCalledTimes(3);
       expect(sleep).toHaveBeenCalledTimes(2);
     });
   });
@@ -555,19 +543,15 @@ describe('isReviewModeActive(送审版本号匹配纯函数)', () => {
     expect(env.isReviewModeActive(null, '1.4.0')).toBe(false);
     expect(env.isReviewModeActive(undefined, '1.4.0')).toBe(false);
     expect(env.isReviewModeActive('', '1.4.0')).toBe(false);
-    // 拿不到二进制版本号(空串)时宁可不进审核模式。
     expect(env.isReviewModeActive('1.4.0', '')).toBe(false);
     expect(env.isReviewModeActive('', '')).toBe(false);
   });
 
   it('android 恒 false:清单 review 命中同版本号也不冻结安卓的更新检查', async () => {
     const { env } = await freshModules();
-    // iOS 保持原语义(命中即进审核模式),android 在同样输入下豁免。
     expect(env.isReviewModeActive('0.1.0', '0.1.0', false, 'ios')).toBe(true);
     expect(env.isReviewModeActive('0.1.0', '0.1.0', false, 'android')).toBe(false);
-    // TestFlight 豁免与平台豁免互不干扰。
     expect(env.isReviewModeActive('0.1.0', '0.1.0', true, 'android')).toBe(false);
-    // 平台未知(内联缺失且 Constants.platform 无平台段)时不弱化 iOS 送审合规。
     expect(env.isReviewModeActive('0.1.0', '0.1.0', false, '')).toBe(true);
   });
 
@@ -576,7 +560,6 @@ describe('isReviewModeActive(送审版本号匹配纯函数)', () => {
     try {
       const { env } = await freshModules();
       expect(env.APP_PLATFORM).toBe('android');
-      // 平台默认参数走 APP_PLATFORM,安卓 bundle 下审核模式恒关。
       expect(env.isReviewModeActive('0.1.0', '0.1.0')).toBe(false);
     } finally {
       delete process.env.EXPO_OS;
@@ -585,13 +568,10 @@ describe('isReviewModeActive(送审版本号匹配纯函数)', () => {
   });
 
   it('EXPO_OS 内联缺失时回落 Constants.platform 平台段(安卓豁免不靠单一信号)', async () => {
-    // 这条兜底是「安卓被审核模式误冻结热更」的最后一道防线:babel 内联一旦失效
-    // (自定义 babel 配置等),没有它就会静默回归高代价故障,故单独断言。
     delete process.env.EXPO_OS;
     const platformCases = [
       { manifest: { android: { versionCode: 12 } }, expected: 'android' },
       { manifest: { ios: { buildNumber: '12' } }, expected: 'ios' },
-      // 无平台段(web / 结构变化)→ 空串,走平台未知语义。
       { manifest: {}, expected: '' },
     ];
     for (const { manifest, expected } of platformCases) {
@@ -602,7 +582,6 @@ describe('isReviewModeActive(送审版本号匹配纯函数)', () => {
         vi.resetModules();
         const env = await import('@/config/env');
         expect(env.APP_PLATFORM).toBe(expected);
-        // 兜底判出 android 时同样恒豁免审核模式。
         expect(env.isReviewModeActive('0.1.0', '0.1.0')).toBe(expected !== 'android');
       } finally {
         vi.doUnmock('expo-constants');
@@ -612,8 +591,6 @@ describe('isReviewModeActive(送审版本号匹配纯函数)', () => {
   });
 
   it('APP_PLATFORM 只认 ios / android:其余内联值收敛为空串,不逸出取值域', async () => {
-    // web / 未来新平台 / 被改写成意外值时都按「拿不到平台」处理(此处
-    // Constants.platform 亦无平台段),而不是把原值透传给平台门控。
     for (const value of ['web', 'ANDROID_TV', 'unknown']) {
       process.env.EXPO_OS = value;
       try {
@@ -681,8 +658,6 @@ describe('applyResolvedClientEndpoints', () => {
     expect(env.AUTH_API_BASE_URL).toBe('');
   });
 
-  // 自建中转(docs/self-hosted-relay-plan.md §5.3):中转地址必须扛过之后的每一次区域写入,
-  // 而推送注册直接读的 realm 缓存要一直是官方地址(否则会把推送登记发到自建中转)。
   it('自建中转地址覆盖在区域写入后仍生效,realm 缓存保持官方地址', async () => {
     const { env, startup } = await freshModules();
     await expect(

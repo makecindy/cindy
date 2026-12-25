@@ -2,12 +2,11 @@ import { readFileSync } from 'node:fs';
 import { ScriptTarget, transpileModule } from 'typescript';
 import { expect, it, vi } from 'vitest';
 
-// Execute the production callback without loading Electron's complete IPC registry.
 const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
-const callback = source.slice(
-  source.indexOf('writeModelContextLimit: async (targets, limit) => {'),
-  source.indexOf('    // 通用 OAuth（目录 auth.oauth'),
-);
+const start = source.indexOf('writeModelContextLimit: async (targets, limit) => {');
+const end = source.indexOf('    oauthLogin: async (', start);
+if (start < 0 || end <= start) throw new Error('writeModelContextLimit callback not found');
+const callback = source.slice(start, end);
 const js = transpileModule(`return ({ ${callback} }).writeModelContextLimit;`, {
   compilerOptions: { target: ScriptTarget.ES2022 },
 }).outputText;

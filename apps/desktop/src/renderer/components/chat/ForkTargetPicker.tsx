@@ -8,7 +8,6 @@ import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '@/lib/pluginEngineSelection';
 import type { Effort } from '@/lib/userPreferences.types';
 
-/** Draft-only selection. Uses the task host's ordinary model/location catalog. */
 export function ForkTargetPicker({ deviceId, onChange }: {
   deviceId?: string;
   onChange(target: ForkTarget): void;

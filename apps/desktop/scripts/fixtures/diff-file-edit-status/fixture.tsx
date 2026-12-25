@@ -63,7 +63,6 @@ mountPage({
       getState: () => ({ platform: ctx.platform, overrides: {}, globalFailures: [] }),
       onChanged: subscription('shortcuts'),
     },
-    // Hold an in-memory save open to observe the delayed saving status. No disk IO.
     fileBrowser: { writeFile: () => new Promise(() => {}) },
   }),
   render: (ctx) => ctx.case === 'patch-fence' || ctx.case === 'diff-fence'

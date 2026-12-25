@@ -1,14 +1,7 @@
-/**
- * loggerDevTerminal.test.ts — dev 终端镜像的限长规则(2026-07 卡顿修复)。
- *
- * 背景:dev 日志级别默认 trace,agent 高并发时超长 debug 行(曾经的每请求
- * 64KiB body dump)会整行镜像到终端,Windows console 消费极慢导致内核缓冲
- * 持续堆积、util.format/拷贝压满 main event loop。修复后镜像行截断到 8KiB
- * (文件日志不受影响),write() 背压时暂停镜像等 drain。
- * 背压状态机依赖真实 stream 的 drain 事件,不适合脱离进程单测;这里锁死
- * 可纯化的截断规则。
- */
-import { describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('electron', () => ({
   app: {
@@ -18,7 +11,7 @@ vi.mock('electron', () => ({
   },
 }));
 
-import { truncateDevTerminalLine } from '../logger';
+import { resolveInitialLogLevel, truncateDevTerminalLine } from '../logger';
 
 describe('truncateDevTerminalLine(dev 终端镜像限长)', () => {
   it('短行原样透传(不加任何后缀)', () => {
@@ -38,5 +31,35 @@ describe('truncateDevTerminalLine(dev 终端镜像限长)', () => {
     expect(out.startsWith('y'.repeat(8 * 1024))).toBe(true);
     expect(out).toContain(`terminal mirror truncated, ${line.length} chars`);
     expect(out.endsWith('\n')).toBe(true);
+  });
+});
+
+describe('resolveInitialLogLevel(启动日志级别)', () => {
+  const dirs: string[] = [];
+  const dirWith = (level?: string): string => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-log-level-'));
+    dirs.push(dir);
+    if (level) fs.writeFileSync(path.join(dir, 'log-config.json'), JSON.stringify({ level }));
+    return dir;
+  };
+  afterEach(() => {
+    for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it.each([
+    { name: 'dev 只有数据目录配置 → 用数据目录的', checkout: undefined, userData: 'info', env: undefined, expected: 'info' },
+    { name: 'dev checkout 配置优先于数据目录', checkout: 'debug', userData: 'info', env: undefined, expected: 'debug' },
+    { name: 'LOG_LEVEL 仍最优先', checkout: 'debug', userData: 'info', env: 'warn', expected: 'warn' },
+    { name: 'dev 两处都没有 → trace', checkout: undefined, userData: undefined, env: undefined, expected: 'trace' },
+  ])('$name', ({ checkout, userData, env, expected }) => {
+    expect(resolveInitialLogLevel({
+      envLevel: env,
+      isDev: true,
+      configDirs: [dirWith(checkout), dirWith(userData)],
+    })).toBe(expected);
+  });
+
+  it('packaged 只读数据目录，默认 info', () => {
+    expect(resolveInitialLogLevel({ envLevel: undefined, isDev: false, configDirs: [dirWith()] })).toBe('info');
   });
 });

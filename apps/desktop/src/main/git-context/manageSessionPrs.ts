@@ -2,7 +2,6 @@ import { parseGithubPr, type SessionPrRef, type SessionPrRefAction } from '@cind
 import { managePrRefs } from './prRefsStore';
 import type { PrRef } from './prRefExtractor';
 
-/** Public identities resolve to existing row IDs; no second association store. */
 export async function manageSessionPrs(
   sessionId: string,
   args: Record<string, unknown>,

@@ -1,11 +1,3 @@
-/**
- * 最小 ACME 客户端(RFC 8555),只做中转需要的一件事:用 http-01 验证给一个域名或 IP 申请证书。
- *
- * - 账户密钥 ECDSA P-256(ES256);证书私钥每次新生成,不复用。
- * - IP 证书使用 Let's Encrypt 的 `shortlived` 配置(有效期约 6 天,由证书管理定时续期);
- *   域名证书用 CA 默认配置。
- * - 验证文件由调用方经 80 端口提供(`challenges`:token → key authorization)。
- */
 import { createHash, generateKeyPairSync, sign, X509Certificate, type KeyObject } from 'node:crypto';
 import { buildCsr, type CertificateIdentifier } from './csr';
 
@@ -14,7 +6,6 @@ export const LETS_ENCRYPT_DIRECTORY = 'https://acme-v02.api.letsencrypt.org/dire
 const VALIDATION_TIMEOUT_MS = 3 * 60 * 1000;
 const POLL_INTERVAL_MS = 2_000;
 const REQUEST_TIMEOUT_MS = 30_000;
-/** 单个请求遇到网络中断、超时或 CA 临时不可用时,先短暂重试再放弃。 */
 const NETWORK_RETRY_DELAYS_MS = [2_000, 5_000];
 
 export class AcmeError extends Error {
@@ -24,7 +15,6 @@ export class AcmeError extends Error {
   }
 }
 
-/** 连不上证书机构(断网、超时、连接被重置、CA 临时 5xx):稍后可以重试,与 CA 拒绝验证区分开。 */
 export class AcmeNetworkError extends AcmeError {
   readonly transient = true;
   constructor(message: string) {
@@ -33,7 +23,6 @@ export class AcmeNetworkError extends AcmeError {
   }
 }
 
-/** fetch 的网络失败只有笼统的 `fetch failed`;取出底层原因(ECONNRESET、ETIMEDOUT…)便于排查。 */
 function networkFailureReason(error: unknown): string | null {
   if (error instanceof AcmeError || !(error instanceof Error)) return null;
   if (error.name === 'TimeoutError' || error.name === 'AbortError') return 'timed out';
@@ -67,7 +56,6 @@ export interface IssuedCertificate {
 export interface AcmeClientOptions {
   directoryUrl: string;
   accountKey: KeyObject;
-  /** 上次注册得到的账户地址;没有时自动注册(同一密钥重复注册会拿回同一账户)。 */
   accountUrl?: string | null;
   fetchImpl?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
@@ -123,13 +111,11 @@ export class AcmeClient {
     return this.kid;
   }
 
-  /** RFC 7638 JWK 指纹:验证文件内容 = token + "." + 指纹。 */
   get thumbprint(): string {
     const { crv, kty, x, y } = this.jwk;
     return b64url(createHash('sha256').update(JSON.stringify({ crv, kty, x, y })).digest());
   }
 
-  /** 发一个请求并读完响应体;网络失败与 CA 的 5xx 先重试,仍不行时抛 AcmeNetworkError。 */
   private async send(url: string, init: RequestInit = {}): Promise<{ res: Response; text: string }> {
     for (let attempt = 0; ; attempt++) {
       let reason: string;
@@ -179,7 +165,6 @@ export class AcmeClient {
     return nonce;
   }
 
-  /** 带 JWS 签名的 POST;payload 为 undefined 时是 POST-as-GET。 */
   private async post(url: string, payload: unknown, options: { useJwk?: boolean; accept?: string } = {}): Promise<AcmeResponse> {
     for (let attempt = 0; attempt < 3; attempt++) {
       const header = {
@@ -194,7 +179,6 @@ export class AcmeClient {
         key: this.options.accountKey,
         dsaEncoding: 'ieee-p1363',
       });
-      // 网络重试可能把同一个 nonce 再发一次;CA 已用掉它时回 badNonce,下面换新 nonce 重签。
       const { res, text } = await this.send(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/jose+json', ...(options.accept ? { Accept: options.accept } : {}) },

@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { discardDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
+import {
+  discardDraft,
+  getDraft,
+  hasComposerVoiceDictation,
+  plainTextToTiptapDoc,
+  saveDraft,
+} from '@/lib/composerDraftStore';
 
 import {
   applyRefinementToSerializedText,
@@ -193,9 +199,6 @@ describe('detached voice draft persist across unmount', () => {
     expect(hasArmedDetachedVoiceDraft()).toBe(false);
   });
 
-  // Plugin creation keeps its verified built-in choice while delayed ASR
-  // appends/refines requirements after navigation. Normal silent saves alone
-  // did not cover this notifying save path (PR #6433, unit).
   it('preserves the built-in creator identity when detached voice text settles', () => {
     const intent = { name: 'cindy-plugin-creator', commandName: 'cindy-plugin-creator' };
     saveDraft('__new_maker_draft__', {
@@ -208,6 +211,16 @@ describe('detached voice draft persist across unmount', () => {
     expect(getDraft('__new_maker_draft__')?.text).toEqual(
       plainTextToTiptapDoc('/cindy-plugin-creator Make a plugin\nAdd a panel.'),
     );
+  });
+
+  it('marks the source draft as dictated only when voice text actually lands', () => {
+    armDetachedVoiceDraftPersist('__new_maker_draft__', '');
+    settleArmedDetachedVoiceDraft('');
+    expect(hasComposerVoiceDictation('__new_maker_draft__')).toBe(false);
+    armDetachedVoiceDraftPersist('__new_maker_draft__', 'asr draft');
+    expect(hasComposerVoiceDictation('__new_maker_draft__')).toBe(true);
+    discardDraft('__new_maker_draft__');
+    expect(hasComposerVoiceDictation('__new_maker_draft__')).toBe(false);
   });
 
   it('does not let another composer key settle the armed persist', () => {

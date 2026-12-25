@@ -24,7 +24,6 @@ export const makeToolProbe: Record<MakeToolId, [string, string[]]> = {
 export interface MakeToolchainEnvironment extends MakeDoctorEnvironment {
   useTool: (id: MakeToolId, executable: string) => void;
   validateTool: (id: MakeToolId, executable: string, signal: AbortSignal) => Promise<boolean>;
-  /** Available to subsequent source/build steps, without process.env mutation. */
   processEnvironment: () => NodeJS.ProcessEnv;
 }
 
@@ -55,7 +54,6 @@ export async function resolveMakeToolEnvironment(
   return env.processEnvironment();
 }
 
-/** Prefer working system tools, then reuse an already installed managed tool. This is read-only. */
 export function selectMakeToolchainEnvironment(
   factory: (paths: MakeToolPaths) => MakeDoctorEnvironment,
   installed: MakeToolPaths,
@@ -90,8 +88,6 @@ export function selectMakeToolchainEnvironment(
       const result = await factory(selected).probe(command, args, signal);
       if (!id) return result;
       if (checkMakeToolVersion(id, result, base.platform).status === 'passed') {
-        // `git lfs version` may resolve through Git's exec-path, and py is a launcher.
-        // Do not mistake their executable paths for standalone LFS/Python interpreters.
         if (result.path && id !== 'gitLfs' && command !== 'py') selected[id] = result.path;
         if (id === 'python' && command === 'py' && !selected.python) {
           const interpreter = await factory(selected).probe(

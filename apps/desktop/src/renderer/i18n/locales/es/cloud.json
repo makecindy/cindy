@@ -90,12 +90,6 @@
     "authTrial": "Solo es una demostración interactiva. No se abre ningún sitio de terceros ni se conecta ninguna cuenta real.",
     "authConnected": "Conectado",
     "authDisconnected": "No conectado",
-    "cliDetect": {
-      "groupLabel": "CLI en Cloud Cindy",
-      "action": "Usar su cuenta",
-      "hintLoggedIn": "{{cli}} tiene la sesión iniciada en Cloud Cindy. Puedes conectarte con esa cuenta",
-      "hintInstalled": "{{cli}} está instalado en Cloud Cindy"
-    },
     "mcpCredentials": "Autenticación",
     "mcpCredentialsAfterSave": "Después de guardar, agrega las credenciales en «Autenticación».",
     "mcpClearCredentialsBeforeUrl": "Quita el token y los encabezados guardados antes de cambiar la URL.",
@@ -222,7 +216,8 @@
       "offeredScheduledOnly": "Actual: {{version}}. Se actualizará automáticamente durante el horario de actualización.",
       "badgeScheduled": "Programada",
       "sleepAfterUpdate": "Se podrá suspender tras la actualización",
-      "wakeAfterUpdate": "Se podrá reactivar tras la actualización"
+      "wakeAfterUpdate": "Se podrá reactivar tras la actualización",
+      "retiredBadge": "Ya no se emite"
     },
     "onboarding": {
       "subtitle": "Obtén y administra tu Cloud Cindy",

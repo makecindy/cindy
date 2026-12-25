@@ -1,13 +1,3 @@
-/**
- * Persisted ACP compaction watermarks (`owners/<account>/plugin-engine-briefing-watermarks.json`).
- *
- * Tracks only `{ peakContextTokens, contextWindow, briefingRefreshPending }` per ACP native session id
- * (no messages, prompts, file paths, or credentials), bounded to 512 LRU entries. Disk flushes are
- * milestone-gated (pending flag flips or >= 25k token progression) to avoid frequent disk writes while
- * still surviving 90-minute idle releases and app restarts so compacted sessions recover their durable
- * Cindy briefing on cold resume without busting KV cache on uncompacted sessions.
- */
-
 import type { AcpContextWatermarkState, AcpContextWatermarkStore } from '@cindy/maker-core';
 import { isOwnerBoundaryPending, ownerScopedPath } from '../ownerContext.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
@@ -74,7 +64,6 @@ function load(resolveFilePath: () => string | null): boolean {
       });
     }
   } catch {
-    // Unreadable or malformed: start empty; subsequent usage updates repopulate.
     entries.clear();
   }
   return true;
@@ -97,7 +86,6 @@ function save(): void {
       entry.flushedPending = entry.briefingRefreshPending;
     }
   } catch {
-    // Best-effort cache only: a failed write never blocks ACP turns.
   }
 }
 
@@ -154,7 +142,6 @@ export function createPluginEngineContextWatermarkStore(options?: {
   };
 }
 
-/** Tests only: clear in-memory watermarks so reload semantics can be tested cleanly. */
 export function resetPluginEngineContextWatermarkStoreForTests(): void {
   entries.clear();
   loadedFile = null;

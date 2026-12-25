@@ -8,6 +8,7 @@ import {
   isInvokeResultReachabilityEvidence,
   isPresenceAvailabilityEpochCurrent,
   isPresenceEligibleForRemoteRequest,
+  keepPendingOpenOnInitialPresence,
   markPresenceAvailabilityEpoch,
   PRESENCE_WIPE_MAX_LIFETIME_MS,
   reconcileAvailabilityAfterInboundFrame,
@@ -122,6 +123,7 @@ describe('unavailable mirror wipe timer', () => {
       clearTimer: clearTimeout,
       wipe,
       isConfirmationInFlight: undefined as (() => boolean) | undefined,
+      isReconnectPending: undefined as (() => boolean) | undefined,
     };
     schedulePresenceWipeTimer(timers, states, 'dev-1', 5_000, deps);
     return { deps, states, timers, wipe };
@@ -131,15 +133,10 @@ describe('unavailable mirror wipe timer', () => {
     const { states, timers, wipe } = timerHarness();
     vi.advanceTimersByTime(2_000);
 
-    // 收到 transport-timeout:可达性冲销回 unknown(非明确 true)+ 同步清
-    // 掉此前 unavailable 建的 wipe timer(context 分支调 clearPresenceWipeTimer)。
     reconcileAvailabilityAfterInboundFrame(states, new Set(), new Map(), 'dev-1');
     clearPresenceWipeTimer(timers, 'dev-1', clearTimeout);
-    expect(states.has('dev-1')).toBe(false); // unknown,不是明确 true
+    expect(states.has('dev-1')).toBe(false);
 
-    // 随后 open/subscribe/rehydrate 瞬时失败、没有任何恢复进展——旧 timer
-    // 若未被清除,到点时 availability 仍非明确 true,会把刚被直接证明可达
-    // 的设备镜像误删。
     vi.advanceTimersByTime(60_000);
     expect(wipe).not.toHaveBeenCalled();
     vi.useRealTimers();
@@ -248,6 +245,26 @@ describe('unavailable mirror wipe timer', () => {
     vi.useRealTimers();
   });
 
+  it('defers cleanup while the connection is being redialed, up to the first-offline lifetime', () => {
+    const { deps, wipe } = timerHarness();
+    let redialing = true;
+    deps.isReconnectPending = () => redialing;
+    vi.advanceTimersByTime(5_000);
+    expect(wipe).not.toHaveBeenCalled();
+    redialing = false;
+    vi.advanceTimersByTime(1_000);
+    expect(wipe).toHaveBeenCalledWith('dev-1');
+
+    wipe.mockClear();
+    const second = timerHarness();
+    second.deps.isReconnectPending = () => true;
+    vi.advanceTimersByTime(PRESENCE_WIPE_MAX_LIFETIME_MS - 1);
+    expect(second.wipe).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1_000);
+    expect(second.wipe).toHaveBeenCalledWith('dev-1');
+    vi.useRealTimers();
+  });
+
   it('allows only an active confirmation to cross the maximum lifetime', () => {
     const { deps, states, timers, wipe } = timerHarness();
     let confirming = true;
@@ -294,17 +311,12 @@ describe('invoke reachability evidence', () => {
 
 describe('inbound frame availability reconciliation (transport-timeout)', () => {
   it('无 verdict 的 stale presence=false 被入站帧直接冲销,设备重新可发起远程请求', () => {
-    // 场景:增量 presence 漏掉恢复边,availability 遗留 false 但没有任何
-    // verdict——reconcileOfflineVerdictAfterResponse 对此无能为力(要求 verdict
-    // 存在),而收到 transport-timeout 本身已证明对端可达。
     const states = new Map<string, boolean>([['dev-1', false]]);
     const pendingRecovery = new Set<string>();
     const verdicts = new Map<string, PresenceUnavailableVerdict>();
 
     expect(isPresenceEligibleForRemoteRequest(states, 'dev-1')).toBe(false);
     expect(reconcileAvailabilityAfterInboundFrame(states, pendingRecovery, verdicts, 'dev-1')).toBe(true);
-    // 回到 unknown 乐观补齐 → 本轮 rehydrate 的 availablePlans 不再排除它,
-    // link-open/订阅恢复得以发起
     expect(isPresenceEligibleForRemoteRequest(states, 'dev-1')).toBe(true);
     expect(pendingRecovery).toEqual(new Set(['dev-1']));
   });
@@ -321,7 +333,6 @@ describe('inbound frame availability reconciliation (transport-timeout)', () => 
       expect(isPresenceEligibleForRemoteRequest(states, 'dev-1')).toBe(true);
     }
 
-    // disabled 与可达性无关(被控开关关闭),只能由权威 presence 恢复
     const states = new Map<string, boolean>([['dev-1', false]]);
     const pendingRecovery = new Set<string>();
     const verdicts = new Map<string, PresenceUnavailableVerdict>([
@@ -572,6 +583,46 @@ describe('presence availability epochs', () => {
     expect(create).toHaveBeenCalledTimes(2);
   });
 
+  it('fast-fails via rejectBeforeReuse without joining or cancelling an in-flight probe', async () => {
+    const epochs = createPresenceAvailabilityEpochs();
+    const responseEvidenceEpochs = createPresenceAvailabilityEpochs();
+    const tracked = new Map();
+    let resolveProbe!: (value: string) => void;
+    const createProbe = vi.fn(() => new Promise<string>((resolve) => {
+      resolveProbe = resolve;
+    }));
+    const createBlocked = vi.fn(() => Promise.resolve('should-not-run'));
+
+    const probe = getOrCreatePresenceTrackedRequest(
+      tracked,
+      epochs,
+      responseEvidenceEpochs,
+      'dev-1',
+      createProbe,
+      { retainSuccessful: true },
+    );
+    const rejected = getOrCreatePresenceTrackedRequest(
+      tracked,
+      epochs,
+      responseEvidenceEpochs,
+      'dev-1',
+      createBlocked,
+      {
+        retainSuccessful: true,
+        rejectBeforeReuse: () => new Error('DEVICE_UNRESPONSIVE'),
+      },
+    );
+
+    expect(rejected).not.toBe(probe);
+    expect(rejected.pending).toBe(false);
+    expect(createBlocked).not.toHaveBeenCalled();
+    expect(tracked.get('dev-1')).toBe(probe);
+    await expect(rejected.request).rejects.toThrow('DEVICE_UNRESPONSIVE');
+
+    resolveProbe('probe-accepted');
+    await expect(probe.request).resolves.toBe('probe-accepted');
+  });
+
   it('resets epochs on logout or account change', () => {
     const epochs = createPresenceAvailabilityEpochs();
     markPresenceAvailabilityEpoch(epochs, 'dev-1');
@@ -582,13 +633,20 @@ describe('presence availability epochs', () => {
   });
 });
 
-// 测试价值
-// - 生产入口与可观察结果：shouldAdvanceDeviceAvailabilityEpoch 决定 DeviceLinkContext.getDevicePresenceEpoch 是否推进，
-//   从而控制新建任务页是否触发 worktree 重探与分支偏好缓存清空。
-// - Bug／规则依据：2026-11-29 手机新建页分支来回跳动；快速换连的 hello 可能只改变 busy。
-// - 现有覆盖缺口：在线 WS 快照没有连接代次，不能可靠区分普通更新和快速换连。
-// - 最小失败输入：已在线设备的快速换连只改变 busy，旧逻辑未重探。
-// - tier：unit（纯函数表驱动，零 I/O）。
+describe('preserving a pending open while the first roster arrives', () => {
+  const initial = { previousAvailable: undefined, available: true, recovered: false,
+    wasDisabledVerdict: false, wasRetained: false, pending: true };
+  it('preserves only the first positive observation of a pending open', () => {
+    expect(keepPendingOpenOnInitialPresence(initial)).toBe(true);
+  });
+  it.each([{ available: false }, { previousAvailable: false }, { previousAvailable: true },
+    { recovered: true }, { wasDisabledVerdict: true }, { wasRetained: true }, { pending: false }])(
+    'invalidates the old open for %j', change => {
+      expect(keepPendingOpenOnInitialPresence({ ...initial, ...change })).toBe(false);
+    },
+  );
+});
+
 describe('shouldAdvanceDeviceAvailabilityEpoch', () => {
   it.each([
     {

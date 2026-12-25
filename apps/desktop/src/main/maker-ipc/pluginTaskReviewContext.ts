@@ -1,4 +1,8 @@
-import { createAutoReviewIntentProjection } from '@cindy/maker-shared/auto-review-intent';
+import {
+  createAutoReviewIntentProjection,
+  splitAutoReviewUserReferences,
+  withAutoReviewUserReferences,
+} from '@cindy/maker-shared/auto-review-intent';
 import { createHash } from 'node:crypto';
 import {
   normalizeAutoReviewUserIntent,
@@ -26,13 +30,11 @@ export interface PluginReviewSnapshot {
   projection?: StoredAutoReviewProjection;
 }
 
-/** Only Host-captured authored text counts. Missing legacy receipts never imply missing restrictions. */
 const intentProjection = createAutoReviewIntentProjection();
 export function pluginReviewUserIntent(snapshot: PluginReviewSnapshot): AutoReviewUserIntent {
   return intentProjection.review(snapshot.history, snapshot.historyComplete);
 }
 
-/** Scope comes from the authenticated plugin receipt, never Lead/Worker prose or tool arguments. */
 export function createPluginTaskReviewResolver(
   load: (sessionId: string) => Promise<PluginReviewSnapshot | null>,
 ) {
@@ -41,17 +43,17 @@ export function createPluginTaskReviewResolver(
     if (!request.sessionId) return base;
     const snapshot = await load(request.sessionId);
     if (!snapshot) return base;
-    const userIntent = snapshot.projection?.reviewIntent ?? pluginReviewUserIntent(snapshot);
+    const current = splitAutoReviewUserReferences(normalizeAutoReviewUserIntent(request.userIntent));
+    const userIntent = withAutoReviewUserReferences(
+      snapshot.projection?.reviewIntent ?? pluginReviewUserIntent(snapshot),
+      current.references,
+    );
     const denied = (reason: string): AutoReviewRequest => ({
       ...base,
       userIntent,
       authorizationError: reason,
     });
-    // Accepted steer can precede (or outlive failure of) its transcript write.
-    // Compare the same session projection used by dispatch, before merging Lead
-    // restrictions. Preserve order/repetition and empty resource resets; text
-    // membership cannot distinguish a repeated revocation from an older grant.
-    if (JSON.stringify(normalizeAutoReviewUserIntent(request.userIntent)) !==
+    if (JSON.stringify(current.intent) !==
       JSON.stringify(snapshot.projection?.sessionIntent ?? restoreAutoReviewUserIntent(snapshot.sessionHistory))) {
       return denied('Current user instructions are not synchronized with task history; automatic authorization is blocked.');
     }
@@ -89,10 +91,8 @@ export function createPluginTaskReviewResolver(
     }
     if (request.workspaceRoots[0] !== snapshot.session.workingDir)
       return denied('Task working directory changed.');
-    // Missing scope does not turn a recognized plugin task into an ordinary task.
     if (typeof task !== 'string' || !task.trim() || task.length > 8000)
       return denied('Host-registered delegated task scope is missing or invalid.');
-    // Hash includes both scope and live ownership facts; cached decisions cannot cross a change.
     const authorizationRevision = createHash('sha256')
       .update(
         JSON.stringify([

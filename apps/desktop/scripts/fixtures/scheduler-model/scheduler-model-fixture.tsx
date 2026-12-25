@@ -5,16 +5,13 @@ import { ctx, mountPage, subscription } from '../../ui-page/harness';
 import { ModelEffortChip } from '../../../src/renderer/features/scheduler/components/ScheduleChips';
 import { ScheduleFormDialog } from '../../../src/renderer/features/scheduler/components/ScheduleFormDialog';
 
-// UI integration: exercise the real editor and picker, including the modal's
-// stacking context. The fixture save boundary round-trips the submitted JSON;
-// it deliberately does not write to the user's scheduler or execute a task.
 let reviewConfig: Partial<ProjectScheduleConfig> = { id: 'future-default-task', model: 'gpt-6.1-sol', providerId: 'openai' };
 function SpeedEditor() {
   const buddy = ctx.case === 'buddy';
   const [saved, setSaved] = useState<Schedule>({
     id: 'speed-fixture', name: '自动化速度验证', prompt: '总结项目动态。',
     agentKind: 'codex', modelAgentKind: 'codex', model: 'gpt-6.1-sol', providerId: 'openai',
-    modelAgentDeviceId: ctx.case === 'shared-speed' ? 'shared:fixture' : '',
+    modelAgentDeviceId: ctx.case === 'shared-speed' ? 'share:models' : '',
     effort: 'high', fastMode: false, manual: true, recurring: true,
     cronExpr: '0 9 * * *', timezone: 'Asia/Shanghai', workspaceKind: 'dialogue',
     useWorktree: false, notify: { desktop: false, feishu: false },

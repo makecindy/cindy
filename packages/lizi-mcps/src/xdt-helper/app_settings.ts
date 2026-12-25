@@ -12,7 +12,6 @@ export interface AppSettingsCallbacks {
     section?: string; query?: string; patch?: Record<string, unknown> }): Promise<Record<string, unknown>>;
 }
 
-/** Discover schemas on demand; never expose arbitrary files, IPC channels or credentials. */
 export function registerAppSettingsTools(registry: XdtHelperToolRegistry,
   callbacks: AppSettingsCallbacks, context: () => LiziMcpSessionContext): void {
   if (callbacks.navigationDeviceId) registry.register({ name: 'get_settings_link', category: 'settings',

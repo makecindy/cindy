@@ -1,5 +1,3 @@
-/** Standard tier: exercise the production image reader at cache/network boundaries.
- * Missing coverage: cached reuse, account/turn revocation during awaits, and MIME rejection. */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 const f = vi.hoisted(() => ({
   snapshot: { client: { drizzle: {} }, userId: 'u', clientEpoch: 1 } as object | null,
@@ -103,8 +101,6 @@ describe('history image bytes and account cache', () => {
     expect(input.scope.readImage).not.toHaveBeenCalled();
     expect(f.put).not.toHaveBeenCalled();
   });
-  // #7756 review: eviction between cache lookup and stat/read must be a miss, not
-  // IMAGE_READ_FAILED. Existing reuse coverage has no disappearing file. Tier: unit.
   it.each(['stat', 'read'] as const)('redownloads when eviction races cached %s', async (stage) => {
     f.get.mockResolvedValue({ absPath: '/cache/image', mimeType: 'image/png' });
     f[stage].mockRejectedValueOnce(Object.assign(new Error('missing'), { code: 'ENOENT' }));

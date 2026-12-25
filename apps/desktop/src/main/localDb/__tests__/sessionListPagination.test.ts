@@ -1,20 +1,21 @@
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { eq, getTableColumns, getTableName } from 'drizzle-orm';
-import { expect, it } from 'vitest';
-import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles } from '../schema';
-import { selectSessionListRows, selectOrdinarySessionListRows, flattenSessionReadRow, projectSessionReadResult } from '../sessionQueries';
+import * as groupStore from '../../scheduler-host/cindyGroupDeliveryStore';
+import * as current from '../client/current';
+import { createReadMessagesList } from '../ipc/localHistoryViewReader';
+import { expect, it, vi } from 'vitest';
+import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, pluginTaskRequests, schedules, scheduleRuns, scheduleSessionLatestRuns } from '../schema';
+import { selectSessionListRows, selectOrdinarySessionListRows, selectSessionsByIds, flattenSessionReadRow, projectSessionReadResult } from '../sessionQueries';
 import type { DbClient } from '../client/DbClient';
 
-// Unit: actual list SQL and mapper; imported tasks end with an empty, display-only marker row.
 it.each([
   { stored: null, storedRole: null, role: 'assistant', content: JSON.stringify('last real reply'), preview: 'last real reply' },
-  // An earlier backfill stored '' with the marker's role; the task may really end on a user message.
   { stored: '', storedRole: 'assistant', role: 'user', content: JSON.stringify({ text: 'last question' }), preview: 'last question' },
 ])('previews the last real message of an imported task (stored=$stored)', async ({ stored, storedRole, role, content, preview }) => {
   const sqlite = new Database(':memory:');
   try {
-    for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks]) {
+    for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, pluginTaskRequests]) {
       sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table))
         .map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
     }
@@ -35,8 +36,7 @@ it.each([
 it('pages the actual list query across tied timestamps without skipping or repeating rows', async () => {
   const sqlite = new Database(':memory:');
   try {
-    // Derive columns from production schema; no account DB or migrations are touched.
-    for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles]) {
+    for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, pluginTaskRequests]) {
       sqlite.exec(
         `CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table))
           .map((column) => `"${column.name}" ${column.getSQLType()}`)
@@ -55,6 +55,19 @@ it('pages the actual list query across tied timestamps without skipping or repea
     sqlite.exec(`UPDATE sessions SET orca_role='worker' WHERE id='active';
       INSERT INTO orca_teams(id,lead_session_id,status) VALUES ('team','lead','active');
       INSERT INTO orca_workers(session_id,team_id) VALUES ('active','team');`);
+    for (const table of [schedules, scheduleRuns, scheduleSessionLatestRuns]) {
+      sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table))
+        .map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
+    }
+    sqlite.exec(`UPDATE sessions SET source='scheduler' WHERE id IN ('s0506','s0505');
+      INSERT INTO schedules(id,name,source) VALUES ('weekly','Weekly','user'),('private','Weekly','bot');
+      INSERT INTO schedule_runs(id,schedule_id,session_id) VALUES ('latest','weekly','s0506'),('hidden','private','s0505');
+      INSERT INTO schedule_session_latest_runs(session_id,run_id) VALUES ('s0506','latest'),('s0505','hidden');`);
+    const page = await selectOrdinarySessionListRows(db, { cap: 2, statusFilter: 'archived' });
+    expect(page.map(row => projectSessionReadResult(flattenSessionReadRow(row)))).toMatchObject([
+      { id: 's0506', archivedSchedule: { id: 'weekly', name: 'Weekly' } },
+      { id: 's0505', archivedSchedule: null },
+    ]);
     const [workerRow] = await selectOrdinarySessionListRows(db, { cap: 1, statusFilter: 'active' });
     expect(projectSessionReadResult(flattenSessionReadRow(workerRow)).orcaLeadSessionId).toBe('lead');
     const first = await selectSessionListRows(db, eq(sessions.status, 'archived'), 1);
@@ -81,11 +94,10 @@ it('pages the actual list query across tied timestamps without skipping or repea
   }
 });
 
-// Unit: actual list SQL and attribution projection, including previously hidden existing lanes.
 it('lists existing group lanes in their companion project including private digests without moving execution', async () => {
   const sqlite = new Database(':memory:');
   try {
-    for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles]) {
+    for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, pluginTaskRequests]) {
       sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table))
         .map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
     }
@@ -95,7 +107,6 @@ it('lists existing group lanes in their companion project including private dige
     for (const role of ['routine', 'channel', 'canonical', 'group', 'thread']) {
       insert.run(role, 'bot', role === 'routine' ? 'archived' : 'active');
       link.run('owner', role, role, role === 'channel' ? 'im:feishu:chat'
-        // 「每次新建任务」的例行任务专线在规则 id 后追加 `:<uuid>`。
         : role === 'routine' ? 'routine:daily-1:3f2b8c1e-9a4d-4e7f-8b6a-1c2d3e4f5a6b' : null);
     }
     sqlite.exec("UPDATE sessions SET working_dir='/buddy/workspace', workspace_kind='project' WHERE id='canonical'; UPDATE sessions SET working_dir='/group/repository', project_dir='/group/repository', workspace_kind='project' WHERE id='group'");
@@ -121,10 +132,136 @@ it('lists existing group lanes in their companion project including private dige
     expect(group.companion).toMatchObject({ id: 'owner', role: 'group', taskProjectDir: '/group/repository' });
     expect(group.workingDir).toBe('/group/repository');
     expect(group.projectDir).toBe('/group/repository');
-    // 两种运行方式都投影出同一条规则 id，侧栏据此把同规则的运行收进一个文件夹。
     for (const id of ['routine', 'routine-persistent']) {
       expect(flattenSessionReadRow(rows.find(row => row.session.id === id)!).companion)
         .toEqual({ id: 'owner', role: 'routine', routineId: 'daily-1' });
     }
   } finally { sqlite.close(); }
+});
+
+it('omits only confirmed silent group finals in previews and fills history pages across tied timestamps', async () => {
+  const sqlite = new Database(':memory:');
+  const db = drizzle(sqlite) as unknown as DbClient['drizzle'];
+  const client = vi.spyOn(current, 'getDbClient').mockReturnValue({ drizzle: db } as DbClient);
+  const delivery = vi.spyOn(groupStore, 'readGroupRunDeliveries').mockReturnValue(id =>
+    id === 'quiet' ? { text: 'SILENT' } : undefined);
+  try {
+    for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, pluginTaskRequests]) {
+      sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table))
+        .map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
+    }
+    sqlite.exec("INSERT INTO sessions (id,status,updated_at,created_at,list_preview,list_preview_role) VALUES ('task','active',1,1,'NO_REPLY','assistant')");
+    const insert = sqlite.prepare("INSERT INTO messages (id,client_id,session_id,role,content,agent_meta,created_at) VALUES (?,?,'task',?,?,?,1)");
+    const meta = (runId: string) => JSON.stringify({ origin: { kind: 'scheduler', scheduleId: 'automation', runId }, turnCompleted: true });
+    insert.run('input', 'input', 'user', '"NO_REPLY"', meta('quiet'));
+    insert.run('code', 'code', 'assistant', '"`NO_REPLY`"', meta('quiet'));
+    insert.run('normal', 'normal', 'assistant', '"NO_REPLY"', meta('ordinary'));
+    insert.run('progress', 'progress', 'assistant', '"CI passed"', null);
+    insert.run('final', 'final', 'assistant', ' NO_REPLY ', meta('quiet'));
+    sqlite.exec(`
+      INSERT INTO sessions (id,source,status,updated_at,created_at,list_preview,list_preview_role,pinned_at) VALUES
+        ('uncached','desktop','active',5,1,NULL,NULL,NULL),
+        ('no-role','desktop','active',4,1,'NO_REPLY',NULL,NULL),
+        ('ordinary','desktop','active',3,1,'NO_REPLY','assistant',NULL),
+        ('user-text','desktop','active',2,1,'NO_REPLY','user',NULL),
+        ('progress','desktop','active',1,1,'CI passed','assistant',NULL);
+      UPDATE sessions SET pinned_at=1, updated_at=0, source='desktop' WHERE id='task';
+    `);
+    const insertPreview = sqlite.prepare("INSERT INTO messages (id,client_id,session_id,role,content,agent_meta,created_at) VALUES (?,?,?,?,?,?,1)");
+    for (const [id, role, run] of [
+      ['uncached', 'assistant', 'quiet'], ['no-role', 'assistant', 'quiet'],
+      ['ordinary', 'assistant', 'ordinary'], ['user-text', 'user', 'quiet'], ['progress', 'assistant', 'quiet'],
+    ]) {
+      insertPreview.run(id, id, id, role, id === 'progress' ? '"CI passed"' : '"NO_REPLY"', meta(run));
+    }
+    const ids = ['uncached', 'no-role', 'ordinary', 'user-text', 'progress', 'task'];
+    const rows = await selectOrdinarySessionListRows(db, { cap: 5, statusFilter: 'active', includePinned: true });
+    expect(rows.map(row => [row.session.id, projectSessionReadResult(flattenSessionReadRow(row)).preview]))
+      .toEqual(ids.map((id, index) => [id, [null, null, 'NO_REPLY', 'NO_REPLY', 'CI passed', null][index]]));
+    expect(rows[0].latestMessageExtract).toBeNull();
+    expect(delivery).toHaveBeenCalledTimes(1);
+    const details = await selectSessionsByIds(db, ids);
+    expect(details.map(row => projectSessionReadResult(row).preview)).toEqual([null, null, 'NO_REPLY', 'NO_REPLY', 'CI passed', null]);
+    expect(delivery).toHaveBeenCalledTimes(2);
+    const read = createReadMessagesList({});
+    const page = await read('task', { limit: 2, beforeTs: 2 });
+    expect(page.map(m => m.id)).toEqual(['progress', 'normal']);
+    expect((await read('task', { before: 'normal' })).map(m => m.id)).toEqual(['code', 'input']);
+    expect((await read('task', { after: 'normal' })).map(m => m.id)).toEqual(['progress']);
+    expect(sqlite.prepare('SELECT count(*) AS n FROM messages WHERE session_id = ?').get('task')).toEqual({ n: 5 });
+  } finally {
+    delivery.mockRestore();
+    client.mockRestore();
+    sqlite.close();
+  }
+});
+
+
+it('refills both history directions in batches across many hidden finals', async () => {
+  const sqlite = new Database(':memory:');
+  const sqlReads: string[] = [];
+  const db = drizzle(sqlite, { logger: { logQuery: query => sqlReads.push(query) } }) as unknown as DbClient['drizzle'];
+  const client = vi.spyOn(current, 'getDbClient').mockReturnValue({ drizzle: db } as DbClient);
+  const delivery = vi.spyOn(groupStore, 'readGroupRunDeliveries').mockReturnValue(id =>
+    id === 'quiet' ? { text: 'SILENT' } : undefined);
+  try {
+    for (const table of [sessions, messages]) {
+      sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table))
+        .map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
+    }
+    sqlite.exec("INSERT INTO sessions (id,status,updated_at,created_at) VALUES ('task','active',1,1)");
+    const insert = sqlite.prepare("INSERT INTO messages (id,client_id,session_id,role,content,agent_meta,created_at) VALUES (?,?,'task',?,?,?,1)");
+    const user = (id: string) => insert.run(id, id, 'user', JSON.stringify(id), null);
+    user('start');
+    user('left');
+    const meta = JSON.stringify({ origin: { kind: 'scheduler', scheduleId: 'check', runId: 'quiet' } });
+    for (let i = 0; i < 126; i++) {
+      const id = `silent-${i}`;
+      insert.run(id, id, 'assistant', 'NO_REPLY', meta);
+    }
+    user('right');
+    user('end');
+    const read = createReadMessagesList({});
+    for (const opts of [{ before: 'end' }, { after: 'start' }]) {
+      sqlReads.length = 0;
+      expect((await read('task', { limit: 2, ...opts })).map(row => row.id)).toEqual(['right', 'left']);
+      expect(sqlReads.filter(query => query.includes('order by')).length).toBe(4);
+    }
+  } finally {
+    delivery.mockRestore();
+    client.mockRestore();
+    sqlite.close();
+  }
+});
+
+it('evaluates the ordinary task bot visibility filter only once inside the picked CTE', async () => {
+  const sqlite = new Database(':memory:');
+  const queries: Array<{ sql: string; params: unknown[] }> = [];
+  const db = drizzle(sqlite, {
+    logger: { logQuery: (query, params) => queries.push({ sql: query, params }) },
+  }) as unknown as DbClient['drizzle'];
+  try {
+    for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, pluginTaskRequests]) {
+      sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table))
+        .map((column) => `"${column.name}" ${column.getSQLType()}`)
+        .join(',')})`);
+    }
+    sqlite.exec('CREATE INDEX idx_sessions_updated_at ON sessions (updated_at)');
+    sqlite.exec('CREATE UNIQUE INDEX uniq_bot_session_links_session ON bot_session_links (session_id)');
+    sqlite.exec("INSERT INTO bot_profiles(id,status) VALUES ('bot-1','active')");
+    sqlite.exec("INSERT INTO sessions(id,source,status,updated_at,created_at,list_preview,list_message_count) VALUES ('s1','desktop','active',2,1,'hi',1),('b1','bot','active',1,1,'hi',1)");
+    sqlite.exec("INSERT INTO bot_session_links(bot_id,session_id,role) VALUES ('bot-1','b1','routine')");
+
+    const rows = await selectOrdinarySessionListRows(db, { cap: 20, statusFilter: 'active' });
+    expect(rows.map((row) => row.session.id)).toEqual(['s1', 'b1']);
+    const listSql = queries.find((entry) => /with\s+["`]?picked["`]?\s+as/i.test(entry.sql));
+    expect(listSql).toBeDefined();
+    const plan = sqlite
+      .prepare(`EXPLAIN QUERY PLAN ${listSql!.sql}`)
+      .all(...listSql!.params) as Array<{ detail: string }>;
+    const botProfileScans = plan.filter((step) => /\btask_bot\b|\bbot_profiles\b/.test(step.detail));
+    expect(botProfileScans).toHaveLength(1);
+  } finally {
+    sqlite.close();
+  }
 });

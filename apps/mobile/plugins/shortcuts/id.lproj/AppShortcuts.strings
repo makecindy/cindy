@@ -1,0 +1,14 @@
+"Start a voice task in ${applicationName}" = "Mulai tugas suara di ${applicationName}";
+"Voice task in ${applicationName}" = "Tugas suara di ${applicationName}";
+"Dictate a task in ${applicationName}" = "Diktekan tugas di ${applicationName}";
+"Talk to ${applicationName}" = "Bicara dengan ${applicationName}";
+"Start a voice call in ${applicationName}" = "Mulai panggilan suara di ${applicationName}";
+"Call my Buddy in ${applicationName}" = "Telepon Rekan di ${applicationName}";
+"Send a task to ${applicationName}" = "Kirim tugas ke ${applicationName}";
+"Ask ${applicationName} to work on something" = "Minta ${applicationName} mengerjakan tugas";
+"Check task status in ${applicationName}" = "Cek status tugas di ${applicationName}";
+"What is ${applicationName} working on" = "Apa yang sedang dikerjakan ${applicationName}";
+"Check subscription quota in ${applicationName}" = "Cek kuota langganan di ${applicationName}";
+"How much quota is left in ${applicationName}" = "Berapa sisa kuota di ${applicationName}";
+"Open pending tasks in ${applicationName}" = "Buka tugas tertunda di ${applicationName}";
+"Show ${destination} in ${applicationName}" = "Tampilkan ${destination} di ${applicationName}";

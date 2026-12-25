@@ -8,6 +8,7 @@ import { cn } from '@/lib/utils';
 import { isLightboxCovered } from '@/lib/lightboxLayer';
 import { useAppShortcut } from '@/hooks/useAppShortcut';
 import { WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
+import { BOT_GROUP_MENTION_FORMATTING_TAGS } from '@/components/chat/rehypeBotGroupMentions';
 import { getTextPreviewSearchHost, isFindInPageClaimed, isPreviewPopupKeyEvent } from './findInPageOwnership';
 import { acquirePageTextAccess, requestPageTextNavigation } from '@/lib/pageTextAccess';
 
@@ -112,9 +113,6 @@ function findMatchOffsets(
 }
 
 function unicodeCaseFold(value: string): string {
-  // Keep case-insensitive matching locale-independent without maintaining a
-  // second Unicode full-fold table. Final sigma is the one contextual form
-  // that JavaScript lower-casing does not make equivalent in both directions.
   return value.toLowerCase().replace(/\u03c2/g, '\u03c3');
 }
 
@@ -295,6 +293,40 @@ function getCachedComputedStyle(
   return style;
 }
 
+function isElementExcluded(
+  element: HTMLElement,
+  excludedRoot: HTMLElement | null,
+  visibilityCache: WeakMap<HTMLElement, boolean>,
+  styleCache: WeakMap<HTMLElement, CSSStyleDeclaration>,
+): boolean {
+  if (element === excludedRoot || element.hidden) return true;
+  const tagName = element.tagName.toLowerCase();
+  if (
+    tagName === 'script' ||
+    tagName === 'style' ||
+    tagName === 'noscript' ||
+    tagName === 'template'
+  ) {
+    return true;
+  }
+  if (tagName === 'option') {
+    const select = element.closest('select');
+    const option = element as HTMLOptionElement;
+    if (select && !select.multiple && select.size <= 1 && !option.selected) return true;
+  }
+  const cachedHidden = visibilityCache.get(element);
+  if (cachedHidden !== undefined) return cachedHidden;
+  const style = getCachedComputedStyle(element, styleCache);
+  const hiddenByStyle =
+    style.display === 'none' ||
+    style.visibility === 'hidden' ||
+    style.visibility === 'collapse' ||
+    style.opacity === '0' ||
+    isVisuallyClipped(style);
+  visibilityCache.set(element, hiddenByStyle);
+  return hiddenByStyle;
+}
+
 function isExcludedTextNode(
   node: Text,
   excludedRoot: HTMLElement | null,
@@ -303,45 +335,122 @@ function isExcludedTextNode(
 ): boolean {
   let element = node.parentElement;
   while (element) {
-    if (element === excludedRoot) return true;
-    const tagName = element.tagName.toLowerCase();
-    if (
-      tagName === 'script' ||
-      tagName === 'style' ||
-      tagName === 'noscript' ||
-      tagName === 'template'
-    ) {
-      return true;
-    }
-    if (tagName === 'option') {
-      const select = element.closest('select');
-      const option = element as HTMLOptionElement;
-      if (select && !select.multiple && select.size <= 1 && !option.selected) return true;
-    }
-    if (tagName === 'details' && !element.hasAttribute('open')) {
+    if (isElementExcluded(element, excludedRoot, visibilityCache, styleCache)) return true;
+    if (element.tagName.toLowerCase() === 'details' && !element.hasAttribute('open')) {
       const summary = Array.from(element.children).find(
         (child) => child.tagName.toLowerCase() === 'summary',
       );
       if (!summary || !summary.contains(node)) return true;
     }
-    if (element.hidden) return true;
-    const cachedHidden = visibilityCache.get(element);
-    if (cachedHidden !== undefined) {
-      if (cachedHidden) return true;
-    } else {
-      const style = getCachedComputedStyle(element, styleCache);
-      const hiddenByStyle =
-        style.display === 'none' ||
-        style.visibility === 'hidden' ||
-        style.visibility === 'collapse' ||
-        style.opacity === '0' ||
-        isVisuallyClipped(style);
-      visibilityCache.set(element, hiddenByStyle);
-      if (hiddenByStyle) return true;
-    }
     element = element.parentElement;
   }
   return false;
+}
+
+const GROUP_MENTION_SELECTOR = '[data-bot-group-mention]';
+const GROUP_MENTION_BARRIER_SELECTOR = '[data-math-block], .katex, .katex-display';
+
+function isMentionSpan(element: HTMLElement): boolean {
+  return element.matches(GROUP_MENTION_SELECTOR);
+}
+
+function isInlineFormattingWrapper(
+  element: HTMLElement,
+  styleCache: WeakMap<HTMLElement, CSSStyleDeclaration>,
+): boolean {
+  if (
+    !BOT_GROUP_MENTION_FORMATTING_TAGS.has(element.tagName.toLowerCase()) ||
+    element.matches(GROUP_MENTION_BARRIER_SELECTOR)
+  ) {
+    return false;
+  }
+  const display = getCachedComputedStyle(element, styleCache).display;
+  return display === '' || display === 'inline';
+}
+
+function isMentionRunElement(
+  element: HTMLElement,
+  excludedRoot: HTMLElement | null,
+  visibilityCache: WeakMap<HTMLElement, boolean>,
+  styleCache: WeakMap<HTMLElement, CSSStyleDeclaration>,
+): boolean {
+  if (isElementExcluded(element, excludedRoot, visibilityCache, styleCache)) return false;
+  return isMentionSpan(element) || isInlineFormattingWrapper(element, styleCache);
+}
+
+function findMentionRunContainer(
+  node: Text,
+  searchRoot: Node,
+  excludedRoot: HTMLElement | null,
+  visibilityCache: WeakMap<HTMLElement, boolean>,
+  styleCache: WeakMap<HTMLElement, CSSStyleDeclaration>,
+): HTMLElement | null {
+  let container = node.parentElement;
+  while (
+    container &&
+    container !== searchRoot &&
+    container.parentElement &&
+    isMentionRunElement(container, excludedRoot, visibilityCache, styleCache)
+  ) {
+    container = container.parentElement;
+  }
+  return container;
+}
+
+function indexContainerMentionRuns(
+  container: HTMLElement,
+  excludedRoot: HTMLElement | null,
+  visibilityCache: WeakMap<HTMLElement, boolean>,
+  styleCache: WeakMap<HTMLElement, CSSStyleDeclaration>,
+  runsByNode: WeakMap<Text, Text[]>,
+): void {
+  const containerIsMention = isMentionSpan(container);
+  if (!containerIsMention && !container.querySelector(GROUP_MENTION_SELECTOR)) return;
+  let current: Text[] = [];
+  let hasMention = containerIsMention;
+  const flush = () => {
+    if (hasMention && current.length > 0) {
+      for (const text of current) runsByNode.set(text, current);
+    }
+    current = [];
+    hasMention = containerIsMention;
+  };
+  const visit = (parent: Node) => {
+    for (let child = parent.firstChild; child; child = child.nextSibling) {
+      if (child instanceof Text) {
+        current.push(child);
+      } else if (
+        child instanceof HTMLElement &&
+        isMentionRunElement(child, excludedRoot, visibilityCache, styleCache)
+      ) {
+        const before = current.length;
+        visit(child);
+        if (isMentionSpan(child) && current.length > before) hasMention = true;
+      } else if (child.nodeType === Node.ELEMENT_NODE) {
+        flush();
+      }
+    }
+  };
+  visit(container);
+  flush();
+}
+
+function appendTextRunMatches(matches: TextMatch[], run: readonly Text[], query: string, whiteSpace: string): void {
+  let offset = 0;
+  const parts = run.map(node => {
+    const start = offset;
+    offset += node.length;
+    return { node, start, end: offset };
+  });
+  for (const [start, end] of findMatchOffsets(run.map(node => node.data).join(''), query, whiteSpace)) {
+    const first = parts.find(part => part.end > start);
+    const last = parts.find(part => part.end >= end);
+    if (!first || !last) continue;
+    const range = document.createRange();
+    range.setStart(first.node, start - first.start);
+    range.setEnd(last.node, end - last.start);
+    matches.push({ range });
+  }
 }
 
 function collectTextMatches(query: string, excludedRoot: HTMLElement | null): TextMatch[] {
@@ -350,9 +459,9 @@ function collectTextMatches(query: string, excludedRoot: HTMLElement | null): Te
   const matches: TextMatch[] = [];
   const visibilityCache = new WeakMap<HTMLElement, boolean>();
   const styleCache = new WeakMap<HTMLElement, CSSStyleDeclaration>();
-  // Keep off-screen and scrollable content searchable. Geometry-based clipping
-  // guesses cannot distinguish a closed drawer from history outside a scroll
-  // viewport, so only explicit hidden styles are excluded here.
+  const matchedRunNodes = new WeakSet<Text>();
+  const scannedContainers = new WeakSet<HTMLElement>();
+  const mentionRunsByNode = new WeakMap<Text, Text[]>();
   const preview = getTextPreviewSearchHost();
   const searchRoot = preview
     ? preview.querySelector('[data-text-lightbox-search-root]')
@@ -362,15 +471,26 @@ function collectTextMatches(query: string, excludedRoot: HTMLElement | null): Te
   let node = walker.nextNode();
   while (node) {
     const textNode = node as Text;
-    if (!isExcludedTextNode(textNode, excludedRoot, visibilityCache, styleCache)) {
-      const parentElement = textNode.parentElement;
+    if (!matchedRunNodes.has(textNode) && !isExcludedTextNode(textNode, excludedRoot, visibilityCache, styleCache)) {
+      const container = findMentionRunContainer(textNode, searchRoot, excludedRoot, visibilityCache, styleCache);
+      if (container && !scannedContainers.has(container)) {
+        scannedContainers.add(container);
+        indexContainerMentionRuns(container, excludedRoot, visibilityCache, styleCache, mentionRunsByNode);
+      }
+      const run = mentionRunsByNode.get(textNode);
+      const parentElement = run ? container : textNode.parentElement;
       const parentStyle = parentElement ? getCachedComputedStyle(parentElement, styleCache) : null;
       const whiteSpace = parentStyle?.whiteSpace || 'normal';
-      for (const [start, end] of findMatchOffsets(textNode.data, query, whiteSpace)) {
-        const range = document.createRange();
-        range.setStart(textNode, start);
-        range.setEnd(textNode, end);
-        matches.push({ range });
+      if (run) {
+        run.forEach(part => matchedRunNodes.add(part));
+        appendTextRunMatches(matches, run, query, whiteSpace);
+      } else {
+        for (const [start, end] of findMatchOffsets(textNode.data, query, whiteSpace)) {
+          const range = document.createRange();
+          range.setStart(textNode, start);
+          range.setEnd(textNode, end);
+          matches.push({ range });
+        }
       }
     }
     node = walker.nextNode();
@@ -383,25 +503,10 @@ function isInsideRoot(node: Node, root: HTMLElement | null): boolean {
 }
 
 
-/**
- * F-FIP-1 — Find in Page overlay (Ctrl/Cmd+F).
- *
- * Searches renderer text nodes directly, excluding this bar's subtree and
- * hidden/non-content nodes. Matches are painted with CSS Custom Highlight so
- * the query input stays a normal editable control throughout the search.
- * Enter / Shift+Enter and the arrow buttons walk the collected ranges.
- *
- * Search intentionally does not join text across element boundaries. That
- * keeps matching synchronous and avoids the native find-in-page focus and
- * font-metric races that made CJK/proportional-font input unreliable.
- */
 export function FindInPageBar() {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [previewHost, setPreviewHost] = useState<HTMLElement | null>(null);
-  // Text ranges must cover the logical page, including virtualized row bodies.
-  // Hold them mounted while highlights refer to their text nodes; release on
-  // close/unmount without changing the message store or pagination cursor.
   useLayoutEffect(
     () => open && !previewHost ? acquirePageTextAccess() : undefined,
     [open, previewHost],
@@ -515,9 +620,6 @@ export function FindInPageBar() {
       : host?.querySelector<HTMLElement>('button:not(:disabled)') ?? null;
   }, []);
 
-  // Keep the single search UI in the foreground document's stacking context.
-  // Observe only while searching, including previews opened after the bar;
-  // dismissal must discard the document query rather than search the chat.
   useLayoutEffect(() => {
     if (!open) return;
     const syncPreview = () => {
@@ -549,8 +651,6 @@ export function FindInPageBar() {
     if (open) inputRef.current?.focus();
   }, [open, previewHost]);
 
-  // Capture Escape even after the reader clicks back into the document. The
-  // lightbox's document-level Escape handler sees only the next Escape.
   useEffect(() => {
     if (!open || !previewHost) return;
     let fullscreen = previewHost.contains(document.fullscreenElement);
@@ -569,21 +669,13 @@ export function FindInPageBar() {
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || isLightboxCovered(previewHost)) return;
-      // Menus own Escape whether portaled to the body or inside fullscreen media.
-      // Tooltips keep focus on their trigger, including when only hovered.
-      // Follow the preview's active descriptions instead of treating a covered
-      // page's unrelated tooltip as the foreground owner.
       if (isPreviewPopupKeyEvent(event, previewHost)) return;
       if (event.isComposing || event.keyCode === 229) {
-        // Leave the IME's default cancellation intact, without dismissing the
-        // search or the preview through a later Escape listener.
         event.stopImmediatePropagation();
         return;
       }
       event.preventDefault();
       event.stopImmediatePropagation();
-      // Chromium can exit native fullscreen before delivering that same Esc.
-      // Consume either ordering without closing find; a fresh press still works.
       const ownsNativeFullscreen = previewHost.contains(document.fullscreenElement);
       if (fullscreen || ownsNativeFullscreen || performance.now() - exitedFullscreenAt < 250) {
         exitedFullscreenAt = -Infinity;
@@ -593,7 +685,6 @@ export function FindInPageBar() {
         }
         return;
       }
-      // One physical press may cancel IME composition before repeats arrive.
       if (!event.repeat) close();
     };
     document.addEventListener('fullscreenchange', onFullscreenChange);
@@ -613,8 +704,6 @@ export function FindInPageBar() {
 
     const refreshSearch = () => {
       if (isComposingRef.current) return;
-      // A query entered before the preview body loads must reveal its first
-      // result when it arrives. Later refreshes preserve the reader's scroll.
       const revealLoadedMatch = Boolean(getTextPreviewSearchHost()) && rangesRef.current.length === 0;
       applySearch(text, activeRef.current, revealLoadedMatch);
     };
@@ -673,8 +762,6 @@ export function FindInPageBar() {
     document.addEventListener('mouseout', handlePotentialVisibilityChange);
     document.addEventListener('focusin', handlePotentialVisibilityChange);
     document.addEventListener('focusout', handlePotentialVisibilityChange);
-    // Watch the host before its body mounts, but do not let covered chat
-    // streaming continuously postpone the document's trailing refresh.
     observer?.observe(previewHost ?? document.body, {
       childList: true,
       characterData: true,
@@ -699,14 +786,18 @@ export function FindInPageBar() {
     };
   }, [applySearch, open, previewHost, text]);
 
-  // Global find-in-page shortcut (registry 默认 Ctrl/Cmd+F, 用户可改绑) →
-  // open + focus. Capture phase means editable page controls do not swallow
-  // the chord before the global bar sees it.
   useAppShortcut('find-in-page', () => {
-    // 局部接管者(如 doc 模式的 FileBodyView)存在时让位。
     const preview = getTextPreviewSearchHost();
     if (preview && (isLightboxCovered(preview) || preview.contains(document.fullscreenElement))) return false;
     if (!preview && isFindInPageClaimed()) return false;
+    const sessionSearch = !preview && Array.from(document.querySelectorAll<HTMLElement>('[data-session-history-search]')).find(
+      (host) => !host.closest('[data-split-pane-owner="false"]') && host.getClientRects().length > 0,
+    );
+    if (sessionSearch && !isLightboxCovered(sessionSearch) && !document.querySelector('[aria-modal="true"]')) {
+      if (open) close();
+      sessionSearch.dispatchEvent(new Event('open-session-history-search'));
+      return true;
+    }
     if (!open || previewHost !== preview) rememberPreviewOpener(preview);
     setPreviewHost(preview);
     setOpen(true);
@@ -723,7 +814,6 @@ export function FindInPageBar() {
     <div
       ref={rootRef}
       className={cn(
-        // Stay below the window title bar or the foreground document toolbar.
         previewHost ? 'absolute right-3 top-16 z-raised' : 'fixed right-4 top-[54px] z-float',
         'flex items-center gap-1',
         'rounded-lg border border-border',
@@ -731,15 +821,8 @@ export function FindInPageBar() {
         'shadow-[shadow:var(--shadow-menu)]',
         'px-2 py-1.5',
         previewHost ? 'w-80 max-w-[calc(100%-24px)]' : 'min-w-[280px]',
-        // mount-only 入场:Cmd+F 呼出时从右上角(标题栏方向)轻长出;
-        // 关闭走 unmount 直接消失(查找栏关闭要"立即让路",不做 exit)。
         'origin-top-right animate-float-in',
       )}
-      // 页面顶行的窗口拖拽区(新建草稿页的 InvisibleWindowDragStrip、插件页
-      // 页头等)与本栏几何重叠;拖拽区不看 z-index,会把关闭 / 翻页按钮上的
-      // 点击当成拖窗吞掉(#3908)。自身标 no-drag 挖洞。
-      // ⚠️ 挖洞成立依赖布局树顺序(规则见 windowDrag.tsx 头注):本栏在 App.tsx
-      // 里必须排在承载页面路由的 LoginHandoffHost 之后,别把它挪到路由前面。
       style={WINDOW_NO_DRAG_STYLE}
       role="dialog"
       aria-label={t('findInPage.dialogAriaLabel')}

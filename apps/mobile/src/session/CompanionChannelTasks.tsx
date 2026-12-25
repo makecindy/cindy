@@ -25,9 +25,8 @@ function requiresHostUpgrade(error: unknown): boolean {
   return code === 'UNSUPPORTED_CAPABILITY' || code === 'CHANNEL_NOT_ALLOWED' || code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED';
 }
 
-/** Read existing channel tasks; opening one never resets its context or starts a turn. */
-export function CompanionChannelTasks({ deviceId, botId, online, onOpenTask }: {
-  deviceId: string; botId: string; online: boolean; onOpenTask(id: string): void;
+export function CompanionChannelTasks({ deviceId, deviceName, botId, online, onOpenTask }: {
+  deviceId: string; deviceName: string; botId: string; online: boolean; onOpenTask(id: string): void;
 }) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
@@ -42,7 +41,7 @@ export function CompanionChannelTasks({ deviceId, botId, online, onOpenTask }: {
   const retry = () => { caps.refresh(); connections.refresh(); lanes.refresh(); };
   return <View style={styles.content}>
     {!online ? <Text style={styles.note}>{t('devices.resources.hostOffline')}</Text>
-      : unsupported ? <Text style={styles.note}>{t('devices.companionProfile.hostUpgrade')}</Text> : failed ? <>
+      : unsupported ? <Text style={styles.note}>{t('devices.companionProfile.hostUpgrade', { deviceName })}</Text> : failed ? <>
       <Text style={styles.note}>{t('devices.companionProfile.readFailed')}</Text>
       <MainWindowActionButton action={{ label: t('devices.resources.retry'), onPress: retry }} />
     </> : !connections.value ? <Text style={styles.note}>{t('devices.resources.loading')}</Text>

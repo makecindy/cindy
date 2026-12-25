@@ -34,4 +34,7 @@ TimeoutStopSec=30
 # Environment=CINDY_AGENT_NET_UDP_PORT=41641
 
 [Install]
+# Autostart depends on the user manager, which without linger starts only at first
+# login: on headless hosts run `loginctl enable-linger <user>` or this unit never
+# starts after a reboot (#13531). See docs/host/systemd.md.
 WantedBy=default.target

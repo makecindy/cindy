@@ -1,10 +1,3 @@
-/**
- * 伙伴自有飞书连接的扫码授权会话。
- *
- * 协议与 设置 → IM 机器人 相同(device-code), 但成功的凭证直接落成一条伙伴连接,
- * 不经过 renderer。轮次语义也与设置页一致: 每次 begin 推进 runId, 旧轮次的结果
- * 一律丢弃; cancel 广播 cancelled 并让在途轮次失效。
- */
 import type {
   FeishuAppRegistrationBegin,
   FeishuAppRegistrationPoll,
@@ -16,44 +9,65 @@ import type {
   BotImFeishuRegistrationStatus,
 } from '../../../shared/botImConnection';
 
+export interface FeishuRegistrationScope {
+  owner: string;
+  lease: object;
+}
+
 export interface FeishuConnectionRegistrationOptions {
+  scope?: FeishuRegistrationScope;
   service: 'feishu' | 'lark';
+  validate?(): Promise<void>;
   request: (service: 'feishu' | 'lark') => Promise<FeishuAppRegistrationBegin>;
   poll: (
     service: 'feishu' | 'lark',
     deviceCode: string,
     interval: number,
   ) => Promise<FeishuAppRegistrationPoll>;
-  /** 授权成功后落成连接; 抛错即按失败收口。 */
   commit: (success: FeishuAppRegistrationSuccess, isCurrent: () => boolean) => Promise<void>;
-  /** 轮次之外仍然有效的条件(账号未切换、伙伴仍可用)。 */
   isCurrent: () => boolean;
   onStatus: (status: BotImFeishuRegistrationStatus) => void;
 }
 
 interface ActiveSession {
   id: number;
+  scope?: FeishuRegistrationScope;
+  isCurrent: () => boolean;
   onStatus: (status: BotImFeishuRegistrationStatus) => void;
 }
 
 let nextRunId = 0;
 let active: ActiveSession | null = null;
 
-export function cancelFeishuConnectionRegistration(runId?: number): void {
+export function cancelFeishuConnectionRegistration(runId?: number, scope?: FeishuRegistrationScope): boolean {
   const cancelled = active;
-  // 旧窗口只允许取消自己那一轮: 不知道 runId 或对不上时不能误杀当前轮次。
-  if (!cancelled || (runId !== undefined && cancelled.id !== runId)) return;
+  if (!cancelled || (runId !== undefined && cancelled.id !== runId)) return true;
+  if (scope?.owner !== cancelled.scope?.owner || scope?.lease !== cancelled.scope?.lease) return false;
+  if (scope && !cancelled.isCurrent()) return false;
   active = null;
   cancelled.onStatus({ status: 'cancelled', runId: cancelled.id });
+  return true;
 }
 
 export async function startFeishuConnectionRegistration(
   options: FeishuConnectionRegistrationOptions,
 ): Promise<BotImFeishuRegistrationBeginResult> {
-  cancelFeishuConnectionRegistration();
+  if (!options.isCurrent()) return { ok: false, error: 'CANCELLED' };
+  if (active && !active.isCurrent()) active = null;
+  if (!cancelFeishuConnectionRegistration(undefined, options.scope)) return { ok: false, error: 'CANCELLED' };
   const id = ++nextRunId;
-  active = { id, onStatus: options.onStatus };
+  active = { id, scope: options.scope, isCurrent: options.isCurrent, onStatus: options.onStatus };
   const isCurrent = () => active?.id === id && options.isCurrent();
+
+  if (options.validate) {
+    try {
+      await options.validate();
+    } catch (error) {
+      if (active?.id === id) active = null;
+      throw error;
+    }
+    if (!isCurrent()) return { ok: false, error: 'CANCELLED' };
+  }
 
   let begin: FeishuAppRegistrationBegin;
   try {
@@ -85,7 +99,6 @@ async function poll(
   begin: FeishuAppRegistrationBegin,
 ): Promise<void> {
   const finish = (status: BotImFeishuRegistrationStatus) => {
-    // 账号切换等失效条件不再广播; 但本轮的模块状态必须清掉, 不能留着当幽灵轮次。
     const stillCurrent = isCurrent();
     if (active?.id === id) active = null;
     if (stillCurrent) options.onStatus(status);
@@ -93,7 +106,6 @@ async function poll(
 
   const deadline = Date.now() + begin.expiresIn * 1000;
   let interval = Math.max(begin.interval, 1);
-  // device_code 一律由飞书端点签发: 必须先在飞书轮询, 收到 tenantBrand 后再切 Lark。
   let pollBrand: 'feishu' | 'lark' = 'feishu';
   let immediate = false;
 

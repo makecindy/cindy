@@ -5,7 +5,6 @@ import type {
   ProviderRuntimeModelConfig,
 } from '@cindy/model-providers';
 
-/** Shared by the add wizard and import: keep defaults linked to the live preset. */
 export function presetConnectionRuntime(
   preset: ProviderPreset,
   agent: AgentKind,
@@ -17,7 +16,6 @@ export function presetConnectionRuntime(
     catalogPresetId: preset.id,
     baseUrl,
     models: models.map(model => {
-      // Import-time interface defaults remain references, not manual overrides.
       if (!rt.models.some(candidate => candidate.id === model.id)) return model;
       const { api: _api, piApi: _piApi, route: _route, ...stored } = model;
       return stored;

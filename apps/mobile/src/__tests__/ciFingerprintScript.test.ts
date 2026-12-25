@@ -86,7 +86,6 @@ describe('ci-fingerprint script', () => {
       ),
     );
     expect(comment.startsWith(GUARD_COMMENT_MARKER)).toBe(true);
-    // 第二行是 review 侧读的机器可读结论,格式变了会让冷更识别漏判
     expect(comment.split('\n')[1]).toBe(guardChangedMarker(true));
     expect(comment).toContain('会改变 mobile 原生 runtime fingerprint');
     expect(comment).toContain('COLD_BUILD_REQUIRED');

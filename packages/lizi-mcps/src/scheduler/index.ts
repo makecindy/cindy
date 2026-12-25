@@ -1,11 +1,3 @@
-/**
- * scheduler/index.ts
- *
- * Bundle export for the scheduler tool family. The MCP server factory
- * (cindy_schedulerMcpServer.ts) imports from here and registers everything
- * in one go.
- */
-
 export { registerScheduleListTool } from './list.js';
 export { registerScheduleGetTool } from './get.js';
 export { registerScheduleWebhookTools } from './webhook.js';

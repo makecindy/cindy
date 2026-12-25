@@ -1,9 +1,3 @@
-/**
- * 供应商「运行于」：同账号另一台电脑也提供这个供应商时，本机新任务在哪台电脑运行。
- *
- * 每台电脑、每个 Cindy 账号各自保存一份，只记用户改选过的供应商（覆盖值）：值是那台电脑的 deviceId，
- * 或 'local' 表示固定在本机。没有记录时按默认：本机能用就在本机，用不了时用一台在线、已开放的电脑。
- */
 import { ownerScopedPath as ownerScopedUserDataPath } from '../ownerContext.js';
 import { createOverrideSettingsFile } from './override-settings-file.js';
 import { desktopMakerLogger } from './logger-adapter.js';
@@ -47,7 +41,6 @@ export function readProviderRunLocation(providerId: string): string | undefined 
   return store.read().locations[providerId];
 }
 
-/** `null` 回到默认(删除覆盖)。 */
 export function setProviderRunLocation(providerId: string, location: string | null): void {
   if (!providerId || providerId.length > MAX_ID_LENGTH) throw new Error('invalid providerId');
   if (location !== null && (!location || location.length > MAX_ID_LENGTH)) throw new Error('invalid location');

@@ -1,19 +1,14 @@
-/**
- * 伙伴的「主力电脑」入口（docs/product-rules/cloud-companions.md §3.1）：伙伴设置里的一行，以及聊天
- * 头部近况浮层的「电脑」块（BotGlancePopover）。任何一台电脑上都能看到伙伴在哪里运行，点开列出可以换去的电脑：
- * 本机是主力电脑时由本机交出；主力电脑在线时请它交出；主力电脑连不上时只能在这台电脑继续。
- * 确认后打开换过去的伙伴。服务器不支持云端伙伴时不出现。
- */
 import { useRef, useState } from 'react';
 import { ChevronRight, Monitor } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { isCloudDeviceId } from '@cindy/device-link';
 
-import { CompanionCindyConflictAction, useCompanionCindyConflictAction } from './CompanionCindyConflictAction';
+import { useCompanionCindyConflictAction } from './CompanionCindyConflictAction';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { Button } from '@/components/ui/button';
 import { CompanionProfileRepairDialog } from './CompanionProfileRepairDialog';
+import { BotCloudSyncRow } from './BotCloudSyncRow';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -30,7 +25,7 @@ import type {
   CompanionTransferTarget,
 } from '../../../shared/companionCloud';
 import { ensureBotProfilesLoaded, useBotProfiles } from './botStore';
-import {
+import { isCompanionOutcomeUnknown,
   companionCloudApi,
   getCompanionCloudSnapshot,
   refreshCompanionCloud,
@@ -38,6 +33,7 @@ import {
 } from './companionCloudStore';
 
 const SWITCH_ERROR_KEYS: Record<CompanionCloudFailureCode, string> = {
+  REMOTE_RESULT_UNKNOWN: 'bots.cloud.operationResultUnknown',
   HOME_CONFLICT: 'bots.cloud.switchConflict',
   LOCAL_CINDY_CONFLICT: 'bots.cloud.localCindyConflict',
   OFFLINE: 'bots.cloud.switchOffline',
@@ -50,6 +46,7 @@ const SWITCH_ERROR_KEYS: Record<CompanionCloudFailureCode, string> = {
   TARGET_OUTDATED: 'bots.cloud.projectMoveRefused',
   SKILL_TARGET_OUTDATED: 'bots.cloud.skillTargetOutdated',
   PROFILE_SNAPSHOT_MISSING: 'bots.cloud.missingProfileFailed',
+  MODEL_UNAVAILABLE: 'bots.cloud.modelSetupHint',
 };
 
 const DESKTOP_TARGET_ERROR_KEYS: Partial<Record<CompanionCloudFailureCode, string>> = {
@@ -57,25 +54,21 @@ const DESKTOP_TARGET_ERROR_KEYS: Partial<Record<CompanionCloudFailureCode, strin
   SKILL_TARGET_OUTDATED: 'bots.cloud.desktopSkillTargetOutdated',
 };
 
-/** How long a companion moved here from its online home may take to be built on this computer. */
 const ARRIVAL_TIMEOUT_MS = 2 * 60_000;
 const ARRIVAL_POLL_MS = 1_500;
 
 export interface CompanionHomeBot {
   id: string;
   name: string;
-  /** Local profile status; absent for companions read from another computer. */
   status?: string;
 }
 
-/** This computer runs the companion now: home here, the local copy built and no longer demoted. */
 export function companionArrivedHere(cloud: CompanionCloudSnapshot, botId: string, localBotIds: readonly string[]): boolean {
   if (!cloud.enabled || !cloud.selfDeviceId || cloud.demotedBotIds.includes(botId)) return false;
   const actor = cloud.actors.find((candidate) => candidate.externalId === botId);
   return actor?.homeDeviceId === cloud.selfDeviceId && localBotIds.includes(botId);
 }
 
-/** Wait until the automatic take-over here finished (or time out). */
 async function waitForArrival(botId: string, isCurrent: () => boolean): Promise<boolean | NonNullable<CompanionCloudSnapshot['actors'][number]['profileFailure']>> {
   const deadline = Date.now() + ARRIVAL_TIMEOUT_MS;
   while (isCurrent() && Date.now() < deadline) {
@@ -91,7 +84,6 @@ async function waitForArrival(botId: string, isCurrent: () => boolean): Promise<
   return false;
 }
 
-/** `inline`: the settings row shows failures under itself; `toast`: the 近况 popover has no room. */
 export function useCompanionHomeSwitch(bot: CompanionHomeBot, failures: 'inline' | 'toast') {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -100,21 +92,20 @@ export function useCompanionHomeSwitch(bot: CompanionHomeBot, failures: 'inline'
   const [choices, setChoices] = useState<CompanionHomeChoices | null>(null);
   const [choicesFailed, setChoicesFailed] = useState(false);
   const [pending, setPending] = useState<CompanionTransferTarget | null>(null);
-  /** The companion was still working when asked to move there: wait for it, or stop it. */
   const [busyTarget, setBusyTarget] = useState<CompanionTransferTarget | null>(null);
-  /** Another computer never uploaded a profile snapshot: ask before starting fresh here. */
   const [missingProfileTarget, setMissingProfileTarget] = useState<CompanionTransferTarget | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [inlineError, setError] = useState<{ message: string; action: ToastAction | undefined } | null>(null);
   const [repairOpen, setRepairOpen] = useState(false);
-  const [repairAvailable, setRepairAvailable] = useState(false);
   const inFlight = useRef(false);
-  const report = (message: string, action?: ToastAction) => { if (failures === 'toast') toast.error(message, { action }); else setError(message); };
+  const report = (message: string, action?: ToastAction) => {
+    if (failures === 'toast') toast.error(message, { action });
+    else setError({ message, action });
+  };
   const actor = cloud.enabled ? cloud.actors.find((candidate) => candidate.externalId === bot.id) : undefined;
   const home = actor?.homeDeviceId ?? null;
   const homeHere = !!home && home === cloud.selfDeviceId;
   const localStatus = useBotProfiles().find((profile) => profile.id === bot.id)?.status;
-  // Only a running companion syncs (and so can move); a paused one is resumed first.
   const status = bot.status ?? (homeHere ? localStatus : undefined);
   const movable = status === undefined || status === 'active';
   const targetName = (target: CompanionTransferTarget) =>
@@ -140,7 +131,6 @@ export function useCompanionHomeSwitch(bot: CompanionHomeBot, failures: 'inline'
     inFlight.current = true;
     setBusy(true);
     setError(null);
-    setRepairAvailable(false);
     conflict.clear();
     const device = targetName(target);
     const owner = getDataOwnerGeneration();
@@ -152,7 +142,6 @@ export function useCompanionHomeSwitch(bot: CompanionHomeBot, failures: 'inline'
       setPending(null);
       setBusyTarget(null);
       setMissingProfileTarget(null);
-      // Still working and nothing chosen yet: offer to wait for the turn or stop it.
       if (!result.ok && result.code === 'BUSY' && !options?.whenBusy) {
         setBusyTarget(target);
         return;
@@ -162,13 +151,19 @@ export function useCompanionHomeSwitch(bot: CompanionHomeBot, failures: 'inline'
         return;
       }
       if (!result.ok) {
-        setRepairAvailable(!!result.profileFailure);
+        const action = result.profileFailure
+          ? { label: t('bots.cloud.repair.action'), onClick: () => setRepairOpen(true) }
+          : result.code === 'MODEL_UNAVAILABLE' && target.isSelf
+            ? { label: t('bots.model.openSettings'), onClick: () => {
+              if (current()) navigate('/settings?tab=model-groups&section=buddies');
+            } }
+            : conflict.report(result);
         const targetErrorKey = isCloudDeviceId(target.deviceId) ? undefined : DESKTOP_TARGET_ERROR_KEYS[result.code];
         report(result.profileFailure ? t(result.profileFailure.field === 'identitySource' ? 'bots.cloud.profileIdentityTooLong' : 'bots.cloud.profileUserTooLong', { limit: result.profileFailure.maxLength })
           : t(targetErrorKey ?? SWITCH_ERROR_KEYS[result.code] ?? 'bots.cloud.switchFailed', {
             name: bot.name, device, context: result.oversizedSkill ? 'skill' : undefined, ...result.oversizedSkill,
           }),
-          result.profileFailure ? { label: t('bots.cloud.repair.action'), onClick: () => setRepairOpen(true) } : conflict.report(result));
+          action);
         refreshCompanionCloud();
         return;
       }
@@ -177,7 +172,6 @@ export function useCompanionHomeSwitch(bot: CompanionHomeBot, failures: 'inline'
         navigate(`/bots/remote/${encodeURIComponent(target.deviceId)}/${encodeURIComponent(bot.id)}`);
         return;
       }
-      // Asked from another computer: this one builds the companion once the move reaches it.
       if (choices?.mode === 'remote') {
         toast.info(t('bots.cloud.takingOver', { name: bot.name }));
         const arrival = await waitForArrival(bot.id, current);
@@ -197,12 +191,14 @@ export function useCompanionHomeSwitch(bot: CompanionHomeBot, failures: 'inline'
       if (!current()) return;
       refreshCompanionCloud();
       navigate(`/bots/${encodeURIComponent(bot.id)}`);
-    } catch {
+    } catch (error) {
       if (!current()) return;
       setPending(null);
       setBusyTarget(null);
       setMissingProfileTarget(null);
-      report(t('bots.cloud.switchFailed', { name: bot.name, device }));
+      report(t(isCompanionOutcomeUnknown(error) ? 'bots.cloud.operationResultUnknown' : 'bots.cloud.switchFailed',
+        { name: bot.name, device }));
+      if (isCompanionOutcomeUnknown(error)) refreshCompanionCloud();
     } finally {
       inFlight.current = false;
       setBusy(false);
@@ -214,7 +210,7 @@ export function useCompanionHomeSwitch(bot: CompanionHomeBot, failures: 'inline'
     : actor?.homeDevice?.name?.trim() || t('bots.cloud.unknownDevice');
   return { actor, home, homeHere, homeName, movable, choices, choicesFailed, pending, setPending, busyTarget, setBusyTarget,
     missingProfileTarget, setMissingProfileTarget, busy,
-    error, setError, inFlight, load, confirm, targetName, conflictAction: conflict.action, repairOpen, setRepairOpen, repairAvailable };
+    inlineError, setError, inFlight, load, confirm, targetName, repairOpen, setRepairOpen };
 }
 
 export type HomeSwitch = ReturnType<typeof useCompanionHomeSwitch>;
@@ -306,37 +302,50 @@ export function HomeSwitchConfirm({ bot, state }: { bot: CompanionHomeBot; state
   );
 }
 
-/** The 「主力电脑」 row in a companion's settings, on any computer. */
-export function BotHomeComputerSetting({ bot, className = 'mt-3' }: { bot: CompanionHomeBot; className?: string }) {
+export function BotHomeComputerSetting({ bot, className = 'mt-3', cloudSync = false }: { bot: CompanionHomeBot; className?: string; cloudSync?: boolean }) {
   const { t } = useTranslation();
+  const cloud = useCompanionCloud();
   const state = useCompanionHomeSwitch(bot, 'inline');
-  if (!state.actor || !state.home) return null;
+  const localOnly = cloud.localOnly?.find((entry) => entry.botId === bot.id);
+  const showHome = !!state.actor && !!state.home && !localOnly;
+  const showSync = cloudSync && cloud.enabled && (!!localOnly || state.homeHere);
+  if (!showHome && !showSync) return null;
   return (
     <div className={className}>
       <div className="overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]">
-        <DropdownMenu onOpenChange={(open) => { if (open) state.load(); }}>
-          <DropdownMenuTrigger asChild>
-            <button
-              type="button"
-              data-testid="bot-home-computer-row"
-              className="flex min-h-12 w-full items-center gap-3 px-4 py-3 text-left text-14 text-[var(--text-primary)] outline-none hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
-            >
-              <Monitor size={18} className="shrink-0 text-[var(--text-secondary)]" />
-              <span className="min-w-0 flex-1">{t('bots.cloud.homeLabel')}</span>
-              <span className="min-w-0 max-w-48 truncate text-13 text-[var(--text-secondary)]">{state.homeName}</span>
-              <ChevronRight size={14} className="shrink-0 text-[var(--text-tertiary)]" />
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="min-w-56 max-w-80">
-            <HomeMenuItems bot={bot} state={state} />
-          </DropdownMenuContent>
-        </DropdownMenu>
+        {showHome ? (
+          <DropdownMenu onOpenChange={(open) => { if (open) state.load(); }}>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                data-testid="bot-home-computer-row"
+                className="flex min-h-12 w-full items-center gap-3 px-4 py-3 text-left text-14 text-[var(--text-primary)] outline-none hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring)]"
+              >
+                <Monitor size={18} className="shrink-0 text-[var(--text-secondary)]" />
+                <span className="min-w-0 flex-1">{t('bots.cloud.homeLabel')}</span>
+                <span className="min-w-0 max-w-48 truncate text-13 text-[var(--text-secondary)]">{state.homeName}</span>
+                <ChevronRight size={14} className="shrink-0 text-[var(--text-tertiary)]" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="min-w-56 max-w-80">
+              <HomeMenuItems bot={bot} state={state} />
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : null}
+        {showSync ? (
+          <div className={showHome ? 'border-t border-[var(--border-default)]' : undefined}>
+            <BotCloudSyncRow bot={{ id: bot.id, name: bot.name }} localOnly={localOnly} />
+          </div>
+        ) : null}
       </div>
-      {state.error ? (
-        <p role="alert" className="mt-2 px-1 text-12 text-[var(--text-danger)]">{state.error}</p>
+      {state.inlineError ? (
+        <p role="alert" className="mt-2 px-1 text-12 text-[var(--text-danger)]">{state.inlineError.message}</p>
       ) : null}
-      {state.error ? <CompanionCindyConflictAction action={state.conflictAction} /> : null}
-      {state.repairAvailable && state.error && <Button variant="secondary" size="md" className="mt-2" onClick={() => state.setRepairOpen(true)}>{t('bots.cloud.repair.action')}</Button>}
+      {state.inlineError?.action ? (
+        <Button type="button" variant="secondary" size="md" className="mt-2" onClick={() => state.inlineError?.action?.onClick()}>
+          {state.inlineError.action.label}
+        </Button>
+      ) : null}
       <HomeSwitchConfirm bot={bot} state={state} />
     </div>
   );

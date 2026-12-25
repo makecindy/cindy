@@ -3,8 +3,6 @@ import path from 'node:path';
 import { stripTrailingSlashes } from '@cindy/agent-net-protocol';
 import type { RelayOptions } from './server.js';
 export interface NotificationBridgeConfig { url: string; secretFile: string; }
-/** Shared Node-host configuration for embedded and CLI relays. The secret is
- * read from an operator file, never from a relay request or a public snapshot. */
 export function readNotificationBridgeConfig(env: NodeJS.ProcessEnv = process.env): NotificationBridgeConfig | undefined {
   const url = env.AGENT_NET_NOTIFICATION_URL?.trim(), secretFile = env.AGENT_NET_NOTIFICATION_SECRET_FILE?.trim();
   if (!url && !secretFile) return undefined;
@@ -18,7 +16,6 @@ export function readNotificationBridgeConfig(env: NodeJS.ProcessEnv = process.en
 export async function createNotificationBridge(config: NotificationBridgeConfig | undefined,
   options: { fetch?: typeof fetch; readSecret?: (file: string) => Promise<string> } = {}): Promise<RelayOptions['notify']> {
   if (!config) return undefined;
-  // Validate injected configuration just as strictly as environment input.
   config = readNotificationBridgeConfig({ AGENT_NET_NOTIFICATION_URL: config.url, AGENT_NET_NOTIFICATION_SECRET_FILE: config.secretFile })!;
   let secret: string;
   try { secret = (await (options.readSecret ?? (async file => {

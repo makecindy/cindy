@@ -15,11 +15,6 @@ export interface DirectoryDisplayBudget {
   expired: boolean;
 }
 
-/**
- * Sticky observation for a directory display budget. A missing deadline (old
- * endpoint) keeps the legacy lifecycle; once either absolute clock reaches its
- * deadline the source stays expired until a fresh read replaces the budget.
- */
 export function observeDirectoryBudgetExpiry(
   budget: DirectoryDisplayBudget,
   wallNow = Date.now(),
@@ -32,7 +27,6 @@ export function observeDirectoryBudgetExpiry(
   return true;
 }
 
-/** Defer render-time retirement until after render. */
 export function scheduleDirectoryBudgetRetirement(
   budget: DirectoryDisplayBudget & { token: number; owner: number; retired: boolean; retireScheduled: boolean },
   retire: (token: number, owner: number) => void,

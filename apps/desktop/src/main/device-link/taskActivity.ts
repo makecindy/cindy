@@ -8,14 +8,6 @@ import { resolveTeammateStatus } from '@cindy/maker-shared/teammate-status';
 import type { AgentIslandSessionSnapshot } from '../../shared/agentIsland.js';
 import type { SessionInboxFacts } from '../localDb/sessionInboxFacts.js';
 
-/**
- * The phone counts only what the app shows and lets the user clear. Tasks follow the inbox
- * rules: a snoozed task, or a teammate's own task with nothing but a result, is not in the inbox
- * and cannot be cleared from it, so it does not count. A teammate's main conversation is not an
- * inbox row (2026-11-28): the teammate section shows its waiting, error, running and unread
- * states, there is no snooze for it, and opening it clears them, so it counts unless idle.
- * A row whose facts are not loaded yet keeps counting; the loader republishes once they arrive.
- */
 export function keepInboxCountedTasks(
   rows: readonly AgentIslandSessionSnapshot[],
   factsFor: (sessionId: string) => SessionInboxFacts | null | undefined,
@@ -32,19 +24,63 @@ export function keepInboxCountedTasks(
     if (facts.kind === 'canonical') {
       return resolveTeammateStatus({ waiting, failed, working: running, unread }) !== 'idle';
     }
-    const section = taskInboxSection(facts, { waiting: waiting || failed, running, unread, teammate: facts.kind === 'teammate-task' }, now);
-    return section === 'inbox' || section === 'working';
+    const section = taskInboxSection(facts, { waiting: waiting || failed, running, unread, teammate: facts.kind === 'teammate-task', autoRuns: facts.autoRuns }, now);
+    return section === 'inbox' || (section === 'working' && running);
   });
 }
 
-/**
- * Execution-host counts from the island overview (not Home pagination), so the phone matches this computer.
- * `includeCompanion` adds the selected task's companion identity for the same-account
- * device-link snapshot. The official task-activity upload keeps its documented body.
- */
+export interface StartupInterruptedTask {
+  sessionId: string;
+  title: string;
+  startedAt: number;
+  direct: boolean;
+  interruptions: [sessionId: string, startedAt: number][];
+}
+
+export interface StartupInterruptedActivity {
+  waiting: boolean;
+  unresolved: string[] | null;
+  exhausted?: boolean;
+  tasks: StartupInterruptedTask[];
+}
+
+export function createStartupInterruptedActivityReader(
+  scope: () => string | null,
+  read: () => Promise<StartupInterruptedActivity>,
+  changed: (activity: StartupInterruptedActivity) => void,
+) {
+  let entry: { key: string; cached?: StartupInterruptedActivity; reading?: object } | undefined;
+  const current = () => {
+    const key = scope();
+    if (key !== entry?.key) entry = key === null ? undefined : { key };
+    return entry;
+  };
+  return {
+    cached: () => current()?.cached,
+    invalidate() {
+      if (entry) entry.reading = undefined;
+    },
+    async refresh(replace = false) {
+      const state = current();
+      if (!state || state.cached?.exhausted || (state.reading && !replace)) return;
+      const request = {};
+      state.reading = request;
+      try {
+        const activity = await read();
+        if (state !== current() || state.reading !== request) return;
+        if (activity.unresolved !== null) state.cached = activity;
+        changed(activity);
+        return activity;
+      } finally {
+        if (state.reading === request) state.reading = undefined;
+      }
+    },
+  };
+}
+
 export function projectHostTaskActivity(
   snapshots: readonly AgentIslandSessionSnapshot[],
-  options: { includeCompanion?: boolean } = {},
+  options: { includeCompanion?: boolean; interrupted?: readonly StartupInterruptedTask[] } = {},
 ): HostTaskActivity {
   const candidates = snapshots.filter(
     (row) =>
@@ -53,17 +89,30 @@ export function projectHostTaskActivity(
   );
   const rank = { 'needs-interaction': 0, completed: 1, error: 1, running: 2 };
   candidates.sort((a, b) => rank[a.phase] - rank[b.phase]);
+  const interrupted = options.interrupted ?? [];
+  const waiting = candidates.filter(row => row.phase === 'needs-interaction');
+  const interruptedIds = new Set(interrupted.map(task => task.sessionId));
+  for (const row of waiting) interruptedIds.delete(row.sessionId);
   const first = candidates[0];
+  const interruptedFirst = first?.phase !== 'needs-interaction' ? interrupted[0] : undefined;
   const companion = options.includeCompanion && first && first.phase !== 'running'
     ? hostTaskActivityCompanion(first.companion)
     : undefined;
+  const waitingCount = waiting.length + interruptedIds.size;
+  const interruptedSources = new Set(interrupted.flatMap(task => task.interruptions.map(([id]) => id)));
+  const unreadCount = candidates.filter(row => !interruptedSources.has(row.sessionId) && (row.phase === 'completed' || row.phase === 'error')).length;
+  const runningCount = candidates.filter((row) => row.phase === 'running').length;
+  const ongoingRow = waitingCount === 0 && unreadCount > 0 && runningCount > 0
+    ? candidates.find((row) => row.phase === 'running')
+    : undefined;
   return {
     schemaVersion: 1 as const,
-    waitingCount: candidates.filter((row) => row.phase === 'needs-interaction').length,
-    unreadCount: candidates.filter((row) => row.phase === 'completed' || row.phase === 'error')
-      .length,
-    runningCount: candidates.filter((row) => row.phase === 'running').length,
-    selected: first
+    waitingCount,
+    unreadCount,
+    runningCount,
+    selected: interruptedFirst
+      ? { sessionId: interruptedFirst.sessionId, title: [...interruptedFirst.title].slice(0, 100).join(''), status: 'attention' }
+      : first
       ? {
           sessionId: first.sessionId,
           title: [...first.title].slice(0, 100).join(''),
@@ -71,10 +120,18 @@ export function projectHostTaskActivity(
           ...(companion ? { companion } : {}),
         }
       : null,
+    ...(ongoingRow
+      ? {
+          ongoingSelected: {
+            sessionId: ongoingRow.sessionId,
+            title: [...ongoingRow.title].slice(0, 100).join(''),
+            status: 'running' as const,
+          },
+        }
+      : {}),
   };
 }
 
-/** Same identity and thumbnail bound as the macOS Live Activity companion. */
 function hostTaskActivityCompanion(
   companion: AgentIslandSessionSnapshot['companion'],
 ): HostTaskActivityCompanion | undefined {
@@ -90,9 +147,12 @@ function hostTaskActivityCompanion(
   };
 }
 
-/** One outstanding whole snapshot, with a bounded trailing flush for event bursts.
- * Heartbeats refresh server freshness; no per-task polling or notification fanout. */
-export function createTaskActivityPublisher(send: (signal: AbortSignal) => Promise<void>) {
+const PUSH_UPDATE_SPACING_MS = 2_500;
+
+export function createTaskActivityPublisher(
+  send: (signal: AbortSignal) => Promise<void>,
+  lastUploadAt?: () => number | undefined,
+) {
   let active = false;
   let disposed = false;
   let request: AbortController | undefined;
@@ -110,7 +170,6 @@ export function createTaskActivityPublisher(send: (signal: AbortSignal) => Promi
     try {
       await send(controller.signal);
     } catch {
-      /* best effort; next state/heartbeat re-sends the full snapshot */
     } finally {
       if (captured === generation) {
         request = undefined;
@@ -121,10 +180,12 @@ export function createTaskActivityPublisher(send: (signal: AbortSignal) => Promi
   const schedule = () => {
     if (!active || disposed) return;
     pending = true;
-    if (!request && !timer)
-      timer = setTimeout(() => {
-        void flush();
-      }, 1_000);
+    if (request || timer) return;
+    const uploaded = lastUploadAt?.();
+    const elapsed = uploaded === undefined ? Infinity : Math.max(0, Date.now() - uploaded);
+    timer = setTimeout(() => {
+      void flush();
+    }, Math.max(1_000, PUSH_UPDATE_SPACING_MS - elapsed));
   };
   const setOnline = (online: boolean) => {
     generation += 1;

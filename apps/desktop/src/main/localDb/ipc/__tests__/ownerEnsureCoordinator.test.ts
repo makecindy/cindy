@@ -32,8 +32,6 @@ describe('createOwnerEnsureCoordinator', () => {
     expect(ensure).toHaveBeenCalledOnce();
   });
 
-  // #9555 / unit: the same queued readiness entry must reject an old recovery
-  // generation before touching a DB, including an owner change during preflight.
   it('fences explicit recovery across same-owner generations and keeps ordinary readiness passive', async () => {
     let generation = 1;
     const preflight = deferred<void>();
@@ -54,8 +52,26 @@ describe('createOwnerEnsureCoordinator', () => {
     await expect(passive).resolves.toEqual({ ready: true });
     expect(ensure).toHaveBeenCalledOnce();
     expect(prepare.mock.calls).toEqual([
-      ['owner-a', { dataOwnerId: 'owner-a', ownerGeneration: 1 }], ['owner-a', undefined],
+      ['owner-a', { dataOwnerId: 'owner-a', ownerGeneration: 1 }, undefined], ['owner-a', undefined, undefined],
     ]);
+  });
+
+  it('returns a preflight block without opening the owner and forwards the user decision', async () => {
+    const offer = { counts: { tasks: 2, projects: 0, schedules: 0, memory: 0, partners: 0, customProviders: 0, nativeSubscriptions: 0 } };
+    const ensure = vi.fn(async () => ({ ready: true as const }));
+    const prepare = vi.fn(async (_id: string, _recovery?: unknown, request?: { guestAdoption?: unknown }) =>
+      request?.guestAdoption ? undefined : { ready: false as const, guestAdoption: offer });
+    const run = createOwnerEnsureCoordinator({
+      isOwnerCurrent: () => true, beforeEnsureReady: prepare, ensureReady: ensure, discardReadyOwner: vi.fn(),
+    });
+
+    await expect(run('cloud-a')).resolves.toEqual({ ready: false, guestAdoption: offer });
+    expect(ensure).not.toHaveBeenCalled();
+
+    const decision = { accept: false as const };
+    await expect(run('cloud-a', undefined, { guestAdoption: decision })).resolves.toEqual({ ready: true });
+    expect(prepare).toHaveBeenLastCalledWith('cloud-a', undefined, { guestAdoption: decision });
+    expect(ensure).toHaveBeenCalledOnce();
   });
 
   it.each([false, true])('keeps a corrupt client quarantined when the ready hook encounters corruption (wrapped=%s)', async wrapped => {
@@ -90,7 +106,7 @@ describe('createOwnerEnsureCoordinator', () => {
     await expect(stale).resolves.toMatchObject({ ready: false });
     await expect(local).resolves.toEqual({ ready: true });
     expect(ensure).toHaveBeenCalledTimes(1);
-    expect(ensure).toHaveBeenCalledWith('local-v1');
+    expect(ensure).toHaveBeenCalledWith('local-v1', expect.any(Function));
     expect(discard).not.toHaveBeenCalled();
   });
 

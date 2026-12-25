@@ -1,4 +1,3 @@
-/** Integration-only complete documents: no SDK bundling, credentials, or external network. */
 export function hostSdkFixture(assets) {
   function generated(page) {
     return '<!doctype html><html><head><title>Generated App</title></head><body><h1>Page '+page+'</h1><button id="next">Next page</button><form id="bridged"><input name="text"><button type="submit">Send</button></form><form id="native" method="post"><button type="submit">Native</button></form><script type="module">'+

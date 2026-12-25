@@ -3,7 +3,6 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { atomicWriteFileSync } from './utils/atomicWriteFile.js';
 
-/** Consume launcher-only routing before Main can spawn agents or other dev apps. */
 export function consumePersonalMonitorEnvironment(env: NodeJS.ProcessEnv) {
   const directory = env.CINDY_PERSONAL_MONITOR_DIR;
   const generation = env.CINDY_PERSONAL_GENERATION;
@@ -17,8 +16,6 @@ export const personalMonitorEnvironment = consumePersonalMonitorEnvironment(proc
 let monitorOwned = false;
 export function ownsPersonalBuildMonitor() { return monitorOwned; }
 
-/** A BrowserWindow also exists for Chromium's error page. Probe the document
- * actually displayed, without queuing more evaluations behind a hung renderer. */
 export function createPersonalRendererProbe<W extends {
   isDestroyed(): boolean;
   webContents: {
@@ -70,18 +67,13 @@ export interface PersonalBuildMonitorDeps {
   updateLocalPlugins?(): Promise<unknown>;
 }
 
-/** Explicit developer launcher only. This is a local, generation-bound graceful-quit handoff;
- * Local plugin updates use the Host's existing installer only after supervisor promotion. */
 export function createPersonalBuildMonitor(d: PersonalBuildMonitorDeps) {
   if (!path.isAbsolute(d.directory) || !/^[a-f0-9-]{36}$/.test(d.generation))
     throw new Error('Invalid personal build monitor identity');
   const st = fs.lstatSync(d.directory);
   if (!st.isDirectory() || st.isSymbolicLink() || (st.mode & 0o077) !== 0)
     throw new Error('Personal build monitor needs a private directory');
-  // A pre-owner-file host may already be writing here. Do not adopt its generation either.
   if (fs.existsSync(path.join(d.directory, 'heartbeat.json'))) return async () => {};
-  // A generation is single-use. Never reclaim it, even when its original PID has exited.
-  // Older hosts can still leak routing to a child; that child must not overwrite health evidence.
   try {
     fs.writeFileSync(path.join(d.directory, 'host-owner.json'), JSON.stringify({ pid: d.pid, generation: d.generation }),
       { flag: 'wx', mode: 0o600 });
@@ -98,7 +90,7 @@ export function createPersonalBuildMonitor(d: PersonalBuildMonitorDeps) {
     active = true;
     try {
       let busy = true;
-      try { busy = await d.busy(); } catch { /* Unknown activity is busy. */ }
+      try { busy = await d.busy(); } catch { }
       const interactive = d.interactive ? await d.interactive() : undefined;
       const interfaceFailure = d.interfaceFailure?.();
       const ready = d.ready() && interactive !== false && interfaceFailure === undefined, remoteReady = d.remoteReady(), idle = d.idle();
@@ -112,13 +104,10 @@ export function createPersonalBuildMonitor(d: PersonalBuildMonitorDeps) {
       const r = quitRequest.action === 'quit' ? quitRequest : read(pluginRequest);
       if ((r.action !== 'quit' && (r.action !== 'update-local-plugins' || !d.updateLocalPlugins)) || r.generation !== d.generation || r.pid !== d.pid ||
         !Number.isFinite(r.expiresAt) || r.expiresAt! < d.now() || r.expiresAt! > d.now() + 30_000) return;
-      // Refresh all gates after the asynchronous activity query, immediately before normal quit.
       if (await d.busy() || !d.ready() || !d.idle() || d.quitting()
         || d.now() > r.expiresAt! || r.requireRemote === true && !d.remoteReady()) return;
       if (r.action === 'quit') { fs.unlinkSync(request); d.quit(); return; }
       const resultFile = path.join(d.directory, 'plugins-result.json');
-      // Persist started before consumption; a crash is visible and never causes
-      // an automatic repeat of a mutation whose outcome is unknown.
       const result = { generation: d.generation, pid: d.pid, at: d.now() };
       atomicWriteFileSync(resultFile, JSON.stringify({ ...result, phase: 'applying' }));
       fs.unlinkSync(pluginRequest);

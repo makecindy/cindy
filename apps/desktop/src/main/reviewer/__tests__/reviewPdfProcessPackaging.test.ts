@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
+import { loadConfigFromFile } from 'vite';
 import { describe, expect, it } from 'vitest';
 
 import { reviewPdfRuntimePackages } from '../reviewPdfRuntimeDeps';
@@ -35,12 +36,14 @@ describe('Review PDF utility process packaging contract', () => {
 
     expect(forge).toContain("entry: 'src/main/reviewer/reviewPdfUtilityProcess.ts'");
     expect(forge).toContain("config: 'vite.review-pdf-process.config.ts'");
+    expect(forge).toContain("entry: 'src/main/spreadsheetPreviewUtilityProcess.ts'");
+    expect(forge).toContain("config: 'vite.spreadsheet-preview-process.config.ts'");
     expect(forge).toContain('[FuseV1Options.RunAsNode]: false');
     expect(controller).toContain("path.join(__dirname, 'reviewPdfUtilityProcess.js')");
     expect(controller).toContain('utilityProcess.fork');
     expect(controller).not.toContain('ELECTRON_RUN_AS_NODE');
     expect(controller).not.toContain('process.execPath');
-    expect(worker.indexOf("import './pdfNodeDomPolyfills.js'")).toBeLessThan(
+    expect(worker.indexOf("import './pdfNodeDomPolyfills.ts'")).toBeLessThan(
       worker.indexOf("import 'pdfjs-dist/legacy/build/pdf.worker.mjs'"),
     );
     expect(worker).toContain("import 'pdfjs-dist/legacy/build/pdf.worker.mjs'");
@@ -50,6 +53,18 @@ describe('Review PDF utility process packaging contract', () => {
     expect(viteConfig).toContain("external: ['@napi-rs/canvas']");
     expect(viteConfig).toContain('inlineDynamicImports: true');
     expect(forge).toContain('...reviewPdfRuntimePackages(targetPlatform, targetArch)');
+  });
+
+  it('builds the spreadsheet preview utility entry with external workbook dependencies in one bundle', async () => {
+    const loaded = await loadConfigFromFile(
+      { command: 'build', mode: 'production' },
+      path.join(desktopRoot, 'vite.spreadsheet-preview-process.config.ts'),
+      desktopRoot,
+    );
+    expect(loaded?.config.build?.rollupOptions?.external).toEqual(['exceljs', 'jszip']);
+    expect(loaded?.config.build?.rollupOptions?.output).toMatchObject({
+      inlineDynamicImports: true,
+    });
   });
 
   it('staged canvas wrapper and current-platform binding load without workspace node_modules', async () => {
@@ -86,9 +101,6 @@ process.stdout.write(canvas.createCanvas(1, 1).toBuffer('image/png').subarray(1,
         {
           cwd: temp,
           encoding: 'utf8',
-          // This contract probes packaging and PNG encoding, neither of which
-          // needs the host's installed fonts. Keep native loading real while
-          // excluding machine-dependent system/user font enumeration.
           env: { ...process.env, DISABLE_SYSTEM_FONTS_LOAD: '1' },
           timeout: 15_000,
           killSignal: 'SIGKILL',
@@ -105,9 +117,6 @@ process.stdout.write(canvas.createCanvas(1, 1).toBuffer('image/png').subarray(1,
       console.info('[review-pdf-package] cleanup after ' + phase);
       await fs.promises.rm(temp, { recursive: true, force: true });
     }
-    // Keep real staging/loading and the existing IO budget, but yield while copying
-    // and probing: synchronous IO took 64s on Windows CI and can starve Vitest 3 RPC
-    // responses past their independent 60s deadline. execFile rejects nonzero exits.
   }, 120_000);
 
   it('maps every packaged Desktop target to its canvas binding', () => {

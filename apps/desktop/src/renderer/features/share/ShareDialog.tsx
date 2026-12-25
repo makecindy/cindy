@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useTranslation } from 'react-i18next';
 import { Copy, Download, X } from 'lucide-react';
@@ -14,7 +14,6 @@ import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
 import type { ShareContent, ShareOptions, SharePreparation } from '../../../shared/share';
 
-/** Manual link + image output, independent of the business and future platform SDKs. */
 export function ShareDialog({
   load,
   onClose,
@@ -24,6 +23,7 @@ export function ShareDialog({
   onPreparingChange,
   loadingLabel,
   recipientHint,
+  footer,
 }: {
   load: (options: ShareOptions, uploadConfirmed: boolean) => Promise<SharePreparation>;
   onClose: () => void;
@@ -33,6 +33,7 @@ export function ShareDialog({
   onPreparingChange?: (preparing: boolean) => void;
   loadingLabel?: string;
   recipientHint?: string;
+  footer?: ReactNode;
 }) {
   const { t } = useTranslation();
   const changedErrorKey = confirmation ? 'sharing.localChanged' : 'settings.ghosts.remote.changed';
@@ -83,7 +84,6 @@ export function ShareDialog({
         image.src = imageUrl;
         let failed = false;
         try {
-          // Keep the displayed image until its replacement is ready to paint.
           await image.decode?.();
         } catch {
           failed = true;
@@ -169,7 +169,7 @@ export function ShareDialog({
             ref={contentRef}
             tabIndex={-1}
             aria-describedby={undefined}
-            className="modal-panel fixed inset-0 z-modal m-auto flex h-fit max-h-[85vh] w-[min(460px,calc(100vw-32px))] flex-col overflow-y-auto overscroll-contain p-4 text-[var(--text-primary)]"
+            className="modal-panel group/share fixed inset-0 z-modal m-auto flex h-fit max-h-[85vh] w-[min(460px,calc(100vw-32px))] flex-col overflow-y-auto overscroll-contain scroll-pb-4 p-4 text-[var(--text-primary)] has-[[data-share-footer]:not(:empty)]:max-h-[calc(100vh_-_32px)] has-[[data-share-footer]:not(:empty)]:[scrollbar-gutter:stable_both-edges]"
             style={WINDOW_NO_DRAG_STYLE}
             onPointerDownOutside={(event) => event.preventDefault()}
             onInteractOutside={(event) => event.preventDefault()}
@@ -184,20 +184,22 @@ export function ShareDialog({
               }
             }}
           >
-            <Dialog.Title className="pr-10 text-18 font-medium text-[var(--confirm-title)]">
-              {t('sharing.title')}
-            </Dialog.Title>
-            <Tip text={t('sharing.close')}>
-              <Button
-                variant="secondary"
-                tone="quiet"
-                aria-label={t('sharing.close')}
-                className="absolute right-3 top-3 w-8 px-0"
-                onClick={close}
-              >
-                <X size={16} aria-hidden />
-              </Button>
-            </Tip>
+            <div className="sticky -top-4 z-10 -m-4 contents shrink-0 bg-[var(--confirm-bg)] p-4 group-has-[[data-share-footer]:not(:empty)]/share:block">
+              <Dialog.Title className="pr-10 text-18 font-medium text-[var(--confirm-title)]">
+                {t('sharing.title')}
+              </Dialog.Title>
+              <Tip text={t('sharing.close')}>
+                <Button
+                  variant="secondary"
+                  tone="quiet"
+                  aria-label={t('sharing.close')}
+                  className="absolute right-3 top-3 w-8 px-0"
+                  onClick={close}
+                >
+                  <X size={16} aria-hidden />
+                </Button>
+              </Tip>
+            </div>
             {allowAttribution && !confirmationRequired ? (
               <div className="mt-4 flex items-center justify-between gap-4">
                 <label htmlFor={attributionId} className="text-13 text-[var(--text-secondary)]">
@@ -329,6 +331,7 @@ export function ShareDialog({
                 </p>
               </>
             ) : null}
+            {footer ? <div data-share-footer="" className="mt-3 empty:hidden">{footer}</div> : null}
           </Dialog.Content>
         </Dialog.Overlay>
       </Dialog.Portal>

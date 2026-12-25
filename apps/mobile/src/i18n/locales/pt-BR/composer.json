@@ -15,7 +15,10 @@
     "removeFailed": "Remover anexo com falha {{name}}",
     "cancelUpload": "Cancelar envio de {{name}}",
     "uploadFailed": "{{name}} · Falha no envio",
-    "uploadInProgressHint": "Envio em andamento. Sair desta conversa, trocar de aplicativo ou bloquear a tela vai interromper o envio.",
+    "preparing": "Preparando…",
+    "uploadingPercent": "Enviando {{percent}}%",
+    "uploadPercent": "{{percent}}%",
+    "processing": "Processando…",
     "collapsedBadge": "{{count}} anexos, toque para expandir",
     "imageNotAnnotatable": "Não é possível adicionar anotações nem encaminhar esta imagem.",
     "downloadOriginalFailed": "Não foi possível baixar a imagem original. Tente novamente mais tarde (HTTP {{status}}).",
@@ -34,7 +37,7 @@
     "mediaFetchCancelled": "Busca de mídia remota cancelada",
     "fileMenu": {
       "openBrowser": "Abrir explorador de arquivos",
-      "sendToSession": "Enviar para a sessão",
+      "sendToSession": "Enviar para a tarefa",
       "copyPath": "Copiar caminho",
       "quickPreview": "Prévia rápida",
       "revealInBrowser": "Mostrar no explorador de arquivos",
@@ -44,7 +47,10 @@
     }
   },
   "upload": {
-    "shareReceiveFailed": "Não foi possível concluir o recebimento dos arquivos compartilhados. Libere espaço de armazenamento e reabra esta tela para tentar novamente.",
+    "shareReceiveFailed": "Não foi possível concluir o recebimento do conteúdo compartilhado. Reabra esta tela para tentar novamente.",
+    "shareReceiveBusy": "O conteúdo compartilhado está temporariamente ocupado. Aguarde um momento e reabra esta tela para tentar novamente.",
+    "shareReceiveDataLost": "O conteúdo compartilhado está corrompido ou não está mais disponível. Compartilhe novamente pelo aplicativo de origem.",
+    "shareReceiveSystemCancelled": "O sistema cancelou o recebimento do conteúdo compartilhado. Reabra esta tela para tentar novamente.",
     "emptyFile": "Este arquivo está vazio e não pode ser enviado como anexo.",
     "fileTooLarge": "O arquivo excede {{limit}}, por isso só pode ser enviado por uma conexão direta com o computador, que não está disponível no momento. Verifique se o Cindy do computador está atualizado, mantenha este aplicativo aberto e tente novamente.",
     "cancelled": "Envio do anexo cancelado.",
@@ -72,7 +78,8 @@
     "simulatorNoCamera": "O simulador não tem câmera. Use “Fotos e vídeos” para escolher na galeria.",
     "cameraPermission": "O acesso à câmera está desativado. Permita que {{appName}} use a câmera nas configurações do sistema.",
     "photoPermission": "O acesso às fotos está desativado. Permita que {{appName}} acesse as fotos nas configurações do sistema.",
-    "noFileRead": "Nenhum arquivo que possa ser enviado foi lido."
+    "noFileRead": "Nenhum arquivo que possa ser enviado foi lido.",
+    "copyFailed": "Não foi possível copiar o anexo. Selecione o arquivo novamente e tente de novo."
   },
   "voice": {
     "cancelled": "Entrada por voz cancelada.",
@@ -103,7 +110,6 @@
     "missingRefinerTargetProvider": "O refinamento de voz está indisponível. Entre novamente em {{appName}} e tente de novo.",
     "emptyTranscript": "O reconhecimento de fala não retornou texto. Grave novamente.",
     "speakerFiltered": "Voz de outra pessoa ignorada",
-    "undoRefinement": "Restaurar original",
     "connectionInterrupted": "A conexão de voz foi interrompida. Verifique sua rede e tente novamente.",
     "recognitionStalled": "O reconhecimento de voz parou de retornar resultados. Tente novamente.",
     "transcriptKept": "{{message}} O texto reconhecido até agora foi mantido — você pode editá-lo diretamente.",
@@ -127,6 +133,28 @@
     "retry": "Não foi possível carregar tudo. Toque para tentar novamente.",
     "noMatches": "Nenhum destino correspondente",
     "clearSearch": "Limpar pesquisa",
-    "loadingDevices": "Carregando computadores…"
+    "loadingDevices": "Carregando computadores…",
+    "openFailedTitle": "Não foi possível receber o compartilhamento",
+    "openFailedMessage": "Tente compartilhar novamente a partir do aplicativo de origem."
+  },
+  "holdToTalk": {
+    "releaseToSend": "Solte para enviar",
+    "releaseToCancel": "Solte para cancelar",
+    "releaseToEdit": "Solte para editar",
+    "tapToSend": "Quando terminar, toque em “Enviar”",
+    "minimize": "Recolher",
+    "expand": "Expandir",
+    "listeningInComposer": "Ouvindo…",
+    "cancel": "Cancelar",
+    "edit": "Editar",
+    "send": "Enviar",
+    "listening": "Ouvindo",
+    "preparing": "Preparando o reconhecimento de voz…",
+    "accessibilityAction": "Segurar para falar",
+    "notice": {
+      "micDenied": "Permita o acesso ao microfone primeiro",
+      "unsupported": "O reconhecimento de voz no dispositivo não está disponível aqui",
+      "failed": "Não foi possível começar a ouvir. Segure de novo"
+    }
   }
 }

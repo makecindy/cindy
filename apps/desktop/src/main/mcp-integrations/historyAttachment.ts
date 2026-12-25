@@ -4,7 +4,6 @@ import type { ReadSessionAttachmentArgs } from '@cindy/mcps';
 
 export interface HistoryAttachmentSource { url: string; name: string; originKind: 'user' | 'tool' }
 
-/** Locates managed media; persisted file paths do not prove read authority. */
 export function historyAttachmentSource(content: unknown, role: string, index: number): HistoryAttachmentSource | null {
   let parsed = content;
   if (typeof parsed === 'string') { try { parsed = JSON.parse(parsed); } catch { return null; } }
@@ -23,7 +22,6 @@ export async function readHistoryAttachment(args: ReadSessionAttachmentArgs, por
   assertCurrent(): void;
   source(): Promise<HistoryAttachmentSource | null>;
   read(source: HistoryAttachmentSource): Promise<{ bytes: Buffer; mimeType: string }>;
-  /** Present only for a Host-attested plugin caller. */
   transfer?: (source: HistoryAttachmentSource, file: { bytes: Buffer; mimeType: string }) => Promise<{ attachment_ref?: string; mediaHash?: string }>;
   handoff?: (ref: string, offset: number, length: number) => Promise<{ bytes: Buffer; name: string; mimeType: string; size: number; sha256: string } | null>;
   media?: (hash: string, offset: number, length: number) => Promise<{ bytes: Buffer; size: number; mimeType: string } | null>;

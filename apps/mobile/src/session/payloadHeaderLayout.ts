@@ -8,7 +8,6 @@ export interface PayloadHeaderLayoutInput {
 
 export interface PayloadModalSafeAreaInput {
   androidStatusBarHeight?: number;
-  /** 横屏时 iOS 状态栏隐藏、刘海在侧边,顶部 fallback 收紧,不浪费纵向空间。 */
   landscape?: boolean;
   platform: string;
   safeAreaBottom: number;
@@ -19,7 +18,6 @@ export interface PayloadHeaderLayout {
   actionButtonMinWidth: number;
   actionGap: number;
   actionsAlignItems: 'center' | 'flex-end' | 'flex-start';
-  /** 竖屏 actions 竖排(copy 行在上、关闭在下);横屏收成单行。 */
   actionsDirection: 'row' | 'column';
   actionsWidth: 'auto' | '100%';
   closeButtonMinWidth: number;
@@ -27,12 +25,10 @@ export interface PayloadHeaderLayout {
   galleryButtonMinWidth: number;
   headerDirection: 'row' | 'column';
   headerGap: number;
-  /** header 最小高度:横屏压成紧凑单行,纵向空间全部让给 body。 */
   headerMinHeight: number;
   headerPaddingHorizontal: number;
   landscape: boolean;
   primaryActionsJustifyContent: 'flex-end' | 'flex-start';
-  /** 横屏隐藏副标题(信息常与标题重复,纵向空间优先给内容)。 */
   showSubtitle: boolean;
   titleNumberOfLines: number;
 }

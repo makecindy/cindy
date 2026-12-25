@@ -1,19 +1,3 @@
-/**
- * Controls for a device screen that fills the phone: one movable glass button
- * and the panel it opens beside itself.
- *
- * The button rests against the nearer side and, left alone, tucks half of
- * itself past the edge; its touches never reach the device. The panel holds
- * the device's own buttons, how the picture is turned and sized, volume,
- * settings and going back. Glass is never faded (UIGlassEffect hollows out when
- * its opacity animates), so idle and opening use movement and scale only.
- *
- * With Liquid Glass the panel is laid out like Control Center: the screen
- * behind blurs and darkens, and every control is its own interactive glass
- * piece (one container, so neighbours blend) instead of flat fills on a glass
- * slab, which would put glass on glass. It is always dark there, like the
- * scrim under it. Without Liquid Glass it stays a frosted card.
- */
 import SegmentedControl from "@expo/ui/community/segmented-control";
 import { GlassContainer, GlassView } from "expo-glass-effect";
 import {
@@ -35,6 +19,7 @@ import {
 } from "react";
 import {
   Animated,
+  BackHandler,
   PanResponder,
   Pressable,
   StyleSheet,
@@ -57,6 +42,7 @@ import {
   useThemedStyles,
   type ThemeColors,
 } from "@/theme";
+import { liveScreenBackAction } from "./liveScreen";
 
 export interface LiveScreenAction {
   key: string;
@@ -70,40 +56,30 @@ export type LiveScreenPicture = "fit" | "fill" | "zoom";
 export interface LiveScreenControlsProps {
   platform?: string;
   name: string;
-  status: { text: string; tone: "live" | "connecting" | "failed" };
-  /** The device's own buttons, in the plugin's order (Home, App Switcher…). */
+  status: {
+    text: string;
+    tone: "live" | "connecting" | "failed";
+    accessibilityLabel?: string;
+  };
   actions: LiveScreenAction[];
-  /** Volume down / up, when the device has them. */
   volume?: { down: LiveScreenAction; up: LiveScreenAction };
-  /**
-   * Turning the device a quarter at a time; absent when it cannot turn.
-   * `follow` (when the device takes an absolute pose) turns it with the
-   * phone; turning it by hand stops following.
-   */
-  /** A foldable's postures (closed, half open, flat), when the device has a hinge. */
   posture?: LiveScreenAction[];
   orientation?: {
     following?: boolean;
     onFollow?(): void;
     rotate: { left: LiveScreenAction; right: LiveScreenAction };
   };
-  /**
-   * How the picture is sized. While `editing` a zoom, fingers zoom and pan
-   * the picture instead of touching the device; `onDone` keeps that zoom.
-   */
   picture: {
     value: LiveScreenPicture;
     editing: boolean;
     onChange(value: LiveScreenPicture): void;
     onDone(): void;
   };
-  /** The device ignores input (view only, or not connected yet). */
   inputDisabled: boolean;
   onSettings(): void;
-  /** Leave the full screen for the page before it; the device keeps running. */
   onBack(): void;
   insets: { top: number; bottom: number; left: number; right: number };
-  /** Another panel is showing: step aside until it closes. */
+  focused: boolean;
   hidden?: boolean;
   labels: {
     menu: string;
@@ -122,14 +98,12 @@ export interface LiveScreenControlsProps {
 
 const BUTTON = 48;
 const EDGE = spacing.sm;
-/** Movement below this is a tap, not a drag. */
 const TAP_SLOP = 6;
-/** Left alone this long, the button tucks half of itself past the edge. */
 const TUCK_MS = 2500;
+const TUCK_REACH = BUTTON / 2;
 const PANEL_WIDTH = 296;
 const ACTION = 52;
 const PICTURES: LiveScreenPicture[] = ["fit", "fill", "zoom"];
-/** The device's buttons, this many to a row; more start another row. */
 const ACTIONS_PER_ROW = 4;
 
 function chunk<T>(items: T[], size: number): T[][] {
@@ -141,12 +115,11 @@ function chunk<T>(items: T[], size: number): T[][] {
 
 type Side = "left" | "right";
 
-/** Whether the open panel draws its controls as separate Liquid Glass. */
 const PanelGlass = createContext(false);
 type Bounds = { left: number; right: number; top: number; bottom: number };
 
 export function LiveScreenControls(props: LiveScreenControlsProps) {
-  const { insets, hidden, labels } = props;
+  const { focused, insets, hidden, labels } = props;
   const window = useWindowDimensions();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -171,9 +144,8 @@ export function LiveScreenControls(props: LiveScreenControlsProps) {
   );
   const boundsRef = useRef(bounds);
   boundsRef.current = bounds;
-  // Where the button rests: a side and a fraction of the usable height, so a
-  // rotation keeps it on the same side at the same relative place.
   const rest = useRef<{ side: Side; y: number }>({ side: "right", y: 0.62 });
+  const [tuckedSide, setTuckedSide] = useState<Side | null>(null);
   const [anchor, setAnchor] = useState(rest.current);
   const position = useRef(
     new Animated.ValueXY(restPoint(rest.current, bounds, false)),
@@ -193,8 +165,10 @@ export function LiveScreenControls(props: LiveScreenControlsProps) {
   const wake = () => {
     if (tuckTimer.current) clearTimeout(tuckTimer.current);
     tuckTimer.current = setTimeout(
-      () =>
-        animateRef.current(restPoint(rest.current, boundsRef.current, true)),
+      () => {
+        setTuckedSide(rest.current.side);
+        animateRef.current(restPoint(rest.current, boundsRef.current, true));
+      },
       TUCK_MS,
     );
   };
@@ -208,6 +182,7 @@ export function LiveScreenControls(props: LiveScreenControlsProps) {
   }, []);
   useEffect(() => {
     position.setValue(restPoint(rest.current, bounds, false));
+    setTuckedSide(null);
     wakeRef.current();
   }, [bounds, position]);
 
@@ -216,12 +191,11 @@ export function LiveScreenControls(props: LiveScreenControlsProps) {
     return PanResponder.create({
       onStartShouldSetPanResponder: () => true,
       onMoveShouldSetPanResponder: () => true,
-      // The button keeps its gesture: nothing underneath may take it over.
       onPanResponderTerminationRequest: () => false,
       onPanResponderGrant: () => {
         if (tuckTimer.current) clearTimeout(tuckTimer.current);
         position.stopAnimation();
-        // A tucked button comes fully back out under the finger.
+        setTuckedSide(null);
         start = restPoint(rest.current, boundsRef.current, false);
         position.setValue(start);
       },
@@ -261,6 +235,25 @@ export function LiveScreenControls(props: LiveScreenControlsProps) {
     wakeRef.current();
   };
   const zooming = props.picture.editing;
+  const closeRef = useRef(close);
+  closeRef.current = close;
+  const zoomDoneRef = useRef(props.picture.onDone);
+  zoomDoneRef.current = props.picture.onDone;
+  const backAction = liveScreenBackAction({
+    focused,
+    hidden: Boolean(hidden),
+    open,
+    zooming,
+  });
+  useEffect(() => {
+    if (!backAction) return;
+    const listener = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (backAction === "panel") closeRef.current();
+      else zoomDoneRef.current();
+      return true;
+    });
+    return () => listener.remove();
+  }, [backAction]);
   const DeviceIcon =
     props.platform === "ipados"
       ? Tablet
@@ -308,6 +301,8 @@ export function LiveScreenControls(props: LiveScreenControlsProps) {
           testID="liveScreen.controls"
           style={[
             styles.button,
+            tuckedSide === "left" && styles.buttonTuckedLeft,
+            tuckedSide === "right" && styles.buttonTuckedRight,
             { transform: position.getTranslateTransform() },
           ]}
         >
@@ -375,14 +370,11 @@ function LiveScreenPanel({
         tension: 120,
       }).start();
   }, [animated, scale]);
-  // A phone on its side has too little height for one column: the device
-  // controls move beside the summary instead of below it.
   const wide = window.width > window.height;
   const width = Math.min(
     wide ? PANEL_WIDTH * 2 : PANEL_WIDTH,
     window.width - insets.left - insets.right - spacing.lg * 2,
   );
-  // Beside the button, on the side it rests against, at its height.
   const button = restPoint(anchor, bounds, false);
   const left = clamp(
     anchor.side === "right"
@@ -429,7 +421,6 @@ function LiveScreenPanel({
 
   return (
     <Pressable
-      // Tapping outside closes; VoiceOver uses its escape gesture.
       accessible={false}
       onPress={onClose}
       style={StyleSheet.absoluteFill}
@@ -443,15 +434,12 @@ function LiveScreenPanel({
           {
             width,
             left,
-            // Off screen until measured, so it never shows at the wrong
-            // height (glass must not be faded in instead).
             top: height ? top : -window.height,
             transform: [{ scale }],
           },
         ]}
       >
         <Pressable
-          // Taps between the controls must not close the panel.
           onPress={() => undefined}
           accessible={false}
           accessibilityViewIsModal
@@ -459,8 +447,6 @@ function LiveScreenPanel({
           testID="liveScreen.panel"
         >
           <Slab
-            // Glass pieces moved by a relayout (one column to two) can lose
-            // their effect: build them afresh for each shape instead.
             key={wide ? "wide" : "tall"}
             spacing={spacing.sm}
             style={[
@@ -475,7 +461,11 @@ function LiveScreenPanel({
                   <Text numberOfLines={1} style={styles.name}>
                     {name}
                   </Text>
-                  <Text numberOfLines={1} style={styles.status}>
+                  <Text
+                    accessibilityLabel={status.accessibilityLabel}
+                    numberOfLines={1}
+                    style={styles.status}
+                  >
                     {status.text}
                   </Text>
                 </View>
@@ -492,7 +482,6 @@ function LiveScreenPanel({
                           onPress={run(action.onPress)}
                         />
                       ))}
-                      {/* Keep a short last row on the same columns as the rows above. */}
                       {actions.length > ACTIONS_PER_ROW &&
                         Array.from(
                           { length: ACTIONS_PER_ROW - row.length },
@@ -557,7 +546,6 @@ function LiveScreenPanel({
                   onChange={({ nativeEvent }) => {
                     const value = PICTURES[nativeEvent.selectedSegmentIndex];
                     if (!value) return;
-                    // Zooming takes over the fingers: close so they reach the picture.
                     if (value === "zoom") onClose();
                     picture.onChange(value);
                   }}
@@ -628,7 +616,6 @@ function ActionButton({
   );
 }
 
-/** A pill that keeps the panel open, for presses that repeat. */
 function ChipButton({
   action,
   disabled,
@@ -650,11 +637,6 @@ function ChipButton({
   );
 }
 
-/**
- * One control: a glass piece of its own with Liquid Glass (the system lights
- * and stretches it under the finger), a filled pill otherwise. `on` marks a
- * switch that is on with the prominent fill.
- */
 function Tile({
   icon: Icon,
   label,
@@ -719,7 +701,6 @@ function Tile({
   );
 }
 
-/** The fill under one control: interactive Liquid Glass, or a chip fill. */
 function Surface({
   on,
   style,
@@ -762,7 +743,6 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
   );
 }
 
-/** System Liquid Glass where available; otherwise the app's blurred sheet. */
 function Glass({
   interactive = false,
   style,
@@ -802,7 +782,6 @@ function restPoint(
   b: Bounds,
   tucked: boolean,
 ) {
-  // Tucked, half the button sits past the screen edge.
   const tuck = tucked ? BUTTON / 2 + EDGE : 0;
   return {
     x: rest.side === "left" ? b.left - tuck : Math.max(b.left, b.right) + tuck,
@@ -819,8 +798,20 @@ const makeStyles = (colors: ThemeColors) =>
       width: BUTTON,
       height: BUTTON,
     },
+    buttonTuckedLeft: {
+      flexDirection: "row",
+      justifyContent: "flex-start",
+      width: BUTTON + TUCK_REACH,
+    },
+    buttonTuckedRight: {
+      flexDirection: "row",
+      justifyContent: "flex-end",
+      left: -TUCK_REACH,
+      width: BUTTON + TUCK_REACH,
+    },
     buttonGlass: {
-      flex: 1,
+      width: BUTTON,
+      height: BUTTON,
       borderRadius: radius.pill,
       overflow: "hidden",
       alignItems: "center",
@@ -840,7 +831,6 @@ const makeStyles = (colors: ThemeColors) =>
       paddingHorizontal: spacing.lg,
       gap: spacing.md,
     },
-    // Liquid Glass: no slab, only the pieces over the blurred screen.
     panelOpen: { paddingVertical: spacing.sm, gap: spacing.md },
     panelWide: { flexDirection: "row", gap: spacing.lg },
     stack: { gap: spacing.md },

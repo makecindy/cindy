@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AudioAttachmentPlayer } from '@/session/AudioAttachmentPlayer';
 import { RemoteAttachmentPreview } from '@/session/RemoteAttachmentPreview';
+import { hasActiveNativeModal } from '@/session/nativeModalPresentation';
 import type { AudioPlaybackControls } from '@/session/mediaPlayerWebView';
 import type { MobileMediaPlayerStatus } from '@/session/mediaPlayerWebViewHtml';
 
@@ -167,15 +168,58 @@ describe('full-screen audio attachment controls', () => {
     expect(runtime.player.seek).not.toHaveBeenCalled();
     act(() => node('audioProgress').onResponderRelease(touch(156)));
     expect(runtime.player.seek).toHaveBeenNthCalledWith(1, 75);
+    expect(node('audioElapsed').children).toBe('01:15');
+    emit('paused', { currentTime: 22, duration: 100, canSeek: true });
+    expect(node('audioElapsed').children).toBe('01:15');
     emit('paused', { currentTime: 75, duration: 100, canSeek: true });
+    expect(node('audioElapsed').children).toBe('01:15');
+    emit('playing', { currentTime: 76, duration: 100, canSeek: true });
+    expect(node('audioElapsed').children).toBe('01:16');
     act(() => node('audioProgress').onResponderGrant(touch(25)));
     act(() => node('audioProgress').onResponderRelease(touch(-10)));
     expect(runtime.player.seek).toHaveBeenNthCalledWith(2, 0);
     act(() => node('audioProgress').onResponderGrant(touch(25)));
     act(() => node('audioProgress').onResponderTerminate());
     expect(runtime.player.seek).toHaveBeenCalledTimes(2);
-    node('audioProgress').onAccessibilityAction({ nativeEvent: { actionName: 'increment' } });
-    expect(runtime.player.seek).toHaveBeenNthCalledWith(3, 85);
+    act(() => node('audioProgress').onAccessibilityAction({ nativeEvent: { actionName: 'increment' } }));
+    expect(runtime.player.seek).toHaveBeenNthCalledWith(3, 10);
+  });
+
+  it('drops the requested position when a skip button is pressed before the transport reports it', () => {
+    render();
+    act(() => node('audioProgress').onLayout({ nativeEvent: { layout: { width: 212 } } }));
+    emit('paused', { currentTime: 22, duration: 100, canSeek: true });
+    act(() => node('audioProgress').onResponderGrant(touch(156)));
+    act(() => node('audioProgress').onResponderRelease(touch(156)));
+    expect(node('audioElapsed').children).toBe('01:15');
+    act(() => node('audioForwardTen').onPress());
+    expect(runtime.player.skip.mock.calls).toEqual([[10]]);
+    expect(node('audioElapsed').children).toBe('00:22');
+    act(() => node('audioProgress').onResponderGrant(touch(156)));
+    act(() => node('audioProgress').onResponderRelease(touch(156)));
+    expect(node('audioElapsed').children).toBe('01:15');
+    act(() => node('audioBackTen').onPress());
+    expect(runtime.player.skip.mock.calls).toEqual([[10], [-10]]);
+    expect(node('audioElapsed').children).toBe('00:22');
+  });
+
+  it('drops the requested position when the transport never reports it', () => {
+    vi.useFakeTimers();
+    try {
+      render();
+      act(() => node('audioProgress').onLayout({ nativeEvent: { layout: { width: 212 } } }));
+      emit('paused', { currentTime: 22, duration: 100, canSeek: true });
+      act(() => node('audioProgress').onResponderGrant(touch(156)));
+      act(() => node('audioProgress').onResponderRelease(touch(156)));
+      expect(runtime.player.seek).toHaveBeenLastCalledWith(75);
+      expect(node('audioElapsed').children).toBe('01:15');
+      act(() => vi.advanceTimersByTime(1499));
+      expect(node('audioElapsed').children).toBe('01:15');
+      act(() => vi.advanceTimersByTime(1));
+      expect(node('audioElapsed').children).toBe('00:22');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('distinguishes file-read and playback failures, then returns to real readiness on retry', () => {
@@ -264,5 +308,60 @@ describe('full-screen audio attachment controls', () => {
     runtime.mode = 'dark';
     await renderPreview();
     expect(runtime.statusBar).toHaveBeenLastCalledWith({ barStyle: 'light-content' });
+  });
+
+  it.each([
+    { os: 'ios', name: 'Remote.pdf', mimeType: 'application/pdf' },
+    { os: 'android', name: 'Remote.mp4', mimeType: 'video/mp4' },
+  ])('keeps the timeline covered while $name is mounted on $os', async ({ os, name, mimeType }) => {
+    runtime.os = os;
+    const resolve = vi.fn(async () => ({ url: 'file:///fixture/' + name, mimeType }));
+    expect(hasActiveNativeModal()).toBe(false);
+    act(() => root.render(<RemoteAttachmentPreview name={name} resolve={resolve} onClose={vi.fn()} />));
+    expect(resolve).toHaveBeenCalledOnce();
+    expect(hasActiveNativeModal()).toBe(true);
+    await act(async () => {});
+    expect(hasActiveNativeModal()).toBe(true);
+    act(() => root.render(null));
+    expect(hasActiveNativeModal()).toBe(false);
+  });
+
+  it('uses resolveForShare to export original .webm bytes instead of transcoded MP4 playback bytes', async () => {
+    runtime.os = 'ios';
+    const releaseOriginal = vi.fn();
+    const resolve = vi.fn(async () => ({
+      url: 'https://cdn.example/compat.mp4',
+      mimeType: 'video/mp4',
+      size: 50_000,
+    }));
+    const resolveForShare = vi.fn(async () => ({
+      url: 'https://cdn.example/original.webm',
+      mimeType: 'video/webm',
+      size: 40_000,
+      protectLocalFile: () => releaseOriginal,
+    }));
+    runtime.shareCopy.mockResolvedValue('file:///tmp/clip.webm');
+
+    await act(async () =>
+      root.render(
+        <RemoteAttachmentPreview
+          name="clip.webm"
+          resolve={resolve}
+          resolveForShare={resolveForShare}
+          onClose={vi.fn()}
+        />,
+      ),
+    );
+    await act(async () => runtime.nodes.get('preview.header')!.actions[0].onPress());
+
+    expect(resolveForShare).toHaveBeenCalledTimes(1);
+    expect(runtime.shareCopy).toHaveBeenCalledWith(
+      'https://cdn.example/original.webm',
+      'video/webm',
+      'clip.webm',
+      expect.any(AbortSignal),
+    );
+    expect(runtime.share).toHaveBeenCalledWith('file:///tmp/clip.webm', { mimeType: 'video/webm' });
+    expect(releaseOriginal).toHaveBeenCalledTimes(1);
   });
 });

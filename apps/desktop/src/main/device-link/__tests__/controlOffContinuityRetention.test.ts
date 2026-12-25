@@ -1,10 +1,3 @@
-/** Integration (unit tier): real Main metadata capture + real group continuity C client and M executor.
- * Rule: a fresh, online control-off ends that target's bounded routing retention without
- *       clearing a healthy neighbour or breaking the existing bounded offline fallback.
- * Gap: continuityRouting/continuityRuntime fixtures never observe the presence control-off,
- *      while device-link presence tests do not carry an acknowledged C/M route.
- * Minimal input: one O/M acknowledged row; O is unreachable after the control-off.
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { PROVIDER_GROUP_REMOTE_CHANNEL } from '@cindy/device-link';
 import { normalizeProviderGroupConfig, parseProviderGroupRemotePick } from '../../../shared/providerGroup.js';
@@ -144,7 +137,6 @@ describe('explicit control-off continuity retention', () => {
     await expect(f.pick('task-2')).rejects.toThrow('owner offline');
     f.clock.ownerReachable = true;
     await expect(f.pick('task-3')).resolves.toMatchObject({ kind: 'member', member: { agentDeviceId: 'M' } });
-    // task-2 still probed the owner once before failing; the fenced row itself was not used.
     expect(f.livePick).toHaveBeenCalledTimes(3);
     f.clock.ownerReachable = false;
     await expect(f.pick('task-4')).resolves.toMatchObject({ kind: 'member', member: { agentDeviceId: 'M' } });

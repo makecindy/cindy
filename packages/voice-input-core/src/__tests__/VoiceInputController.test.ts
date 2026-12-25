@@ -26,8 +26,6 @@ class FakeAsrProvider implements AsrProvider {
     this.callback({ type: 'connected', at: Date.now() });
   }
 
-  // Real providers await an in-flight recover() inside stop() (swallowing its
-  // rejection), so stop() is another window where a failure can land.
   public stopHook: () => Promise<void> = async () => {};
 
   async stop(): Promise<void> {
@@ -53,8 +51,6 @@ class FakeAsrProvider implements AsrProvider {
   }
 }
 
-// A host that takes the text: salvage treats the returned range as the
-// acceptance signal, so stubs that mean "accepted" must return one.
 function acceptSubmission(text: string, segment: SpeechSegment): EditableRange {
   return {
     id: `range-${segment.id}`,
@@ -74,9 +70,6 @@ function pcmChunk(amplitude: number): ArrayBuffer {
 describe('VoiceInputController', () => {
   afterEach(() => vi.useRealTimers());
 
-  // #10105: a refiner can remain pending while its transport receives only
-  // heartbeats. Existing tests settle every refinement; exercise stop() itself
-  // with a pending refiner and fake time, including late results (unit tier).
   it('finishes with the submitted original when refinement makes no progress', async () => {
     vi.useFakeTimers();
     const asr = new FakeAsrProvider();
@@ -108,6 +101,60 @@ describe('VoiceInputController', () => {
     expect(preview).not.toHaveBeenCalled();
     expect(applyRefinement).not.toHaveBeenCalled();
     expect(controller.currentState).toBe('done');
+  });
+
+  it.each(['accepted', 'unchanged', 'failed', 'cancelled', 'restarted'] as const)('hands over a refinement that outlives the stop deadline (%s)', async (outcome) => {
+    vi.useFakeTimers();
+    const asr = new FakeAsrProvider();
+    const applyRefinement = vi.fn(() => true);
+    const onRefinementOverdue = vi.fn<(refinedText: Promise<string | undefined>) => void>();
+    let finish!: (result: RefinementResult) => void;
+    let fail!: (error: Error) => void;
+    const controller = new VoiceInputController({
+      asr, logger: new VoiceTimelineLogger(),
+      refiner: { refine: () => new Promise((resolve, reject) => { finish = resolve; fail = reject; }) },
+      callbacks: { onDraftChanged: () => {}, onSubmitted: acceptSubmission, applyRefinement, onRefinementOverdue },
+    });
+    await controller.start();
+    asr.emit({ type: 'stable', text: 'Original words', at: Date.now() });
+    await controller.stop({ refinementDeadlineMs: 2_000 });
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(controller.currentState).toBe('refining');
+    expect(onRefinementOverdue).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(controller.currentState).toBe('done');
+    expect(onRefinementOverdue).toHaveBeenCalledOnce();
+    if (outcome === 'cancelled') await controller.cancel();
+    if (outcome === 'restarted') await controller.start();
+    if (outcome === 'failed') fail(new Error('refiner offline'));
+    else finish({ accepted: outcome !== 'unchanged', basedOnText: 'Original words', refinedText: 'Polished words', sourceSegmentIds: [], elapsedMs: 2_500 });
+    await expect(onRefinementOverdue.mock.calls[0]![0]).resolves.toBe(outcome === 'accepted' ? 'Polished words' : undefined);
+    expect(applyRefinement).not.toHaveBeenCalled();
+    await controller.cancel();
+  });
+
+  it.each(['accepted', 'failed'] as const)('settles a refinement that answers before the stop deadline itself (%s)', async (outcome) => {
+    vi.useFakeTimers();
+    const asr = new FakeAsrProvider();
+    const applyRefinement = vi.fn(() => true);
+    const onRefinementOverdue = vi.fn();
+    let finish!: (result: RefinementResult) => void;
+    let fail!: (error: Error) => void;
+    const controller = new VoiceInputController({
+      asr, logger: new VoiceTimelineLogger(),
+      refiner: { refine: () => new Promise((resolve, reject) => { finish = resolve; fail = reject; }) },
+      callbacks: { onDraftChanged: () => {}, onSubmitted: acceptSubmission, applyRefinement, onRefinementOverdue },
+    });
+    await controller.start();
+    asr.emit({ type: 'stable', text: 'Original words', at: Date.now() });
+    await controller.stop({ refinementDeadlineMs: 2_000 });
+    await vi.advanceTimersByTimeAsync(1_999);
+    if (outcome === 'failed') fail(new Error('refiner offline'));
+    else finish({ accepted: true, basedOnText: 'Original words', refinedText: 'Polished words', sourceSegmentIds: [], elapsedMs: 1_999 });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(controller.currentState).toBe('done');
+    expect(applyRefinement).toHaveBeenCalledTimes(outcome === 'accepted' ? 1 : 0);
+    expect(onRefinementOverdue).not.toHaveBeenCalled();
   });
 
   it.each([false, true])('extends the refinement wait only for changed text (repeated: %s)', async (repeated) => {
@@ -170,8 +217,6 @@ describe('VoiceInputController', () => {
     await controller.cancel();
   });
 
-  // The new wait must preserve host edits both when refinement wins the race
-  // and when its idle budget expires. No existing case edits the accepted range.
   it.each([false, true])('keeps edits made during pending refinement (timeout: %s)', async (timeout) => {
     vi.useFakeTimers();
     const asr = new FakeAsrProvider();
@@ -523,7 +568,6 @@ describe('VoiceInputController', () => {
       push: (chunk, trace) => {
         held.push({ chunk: new Int16Array(chunk.byteLength / 2).buffer, trace });
       },
-      // Releases only while stop() awaits it, like the speaker gate's flush.
       finish: async () => {
         held.splice(0).forEach(({ chunk, trace }) => emit?.(chunk, trace));
       },
@@ -654,7 +698,6 @@ describe('VoiceInputController', () => {
     asr.emit({ type: 'stable', text: 'ordering matters', at: Date.now() });
     asr.emit({ type: 'disconnected', at: Date.now() });
 
-    // Hosts drop their draft on 'error', so the text has to land first.
     expect(calls).toEqual(['state:listening', 'submitted', 'state:error', 'error']);
   });
 
@@ -760,8 +803,6 @@ describe('VoiceInputController', () => {
     });
 
     await controller.start();
-    // Providers emit both lanes as the full aggregate transcript, so the partial
-    // for the utterance in progress already contains the completed one.
     asr.emit({ type: 'stable', text: 'first sentence.', at: Date.now() });
     asr.emit({ type: 'partial', text: 'first sentence. second sen', at: Date.now() });
     asr.emit({ type: 'disconnected', at: Date.now() });
@@ -813,8 +854,6 @@ describe('VoiceInputController', () => {
     expect(submitted).toEqual(['only once']);
     expect(controller.currentState).toBe('error');
 
-    // Providers await an in-flight recover() during flushAudio() but swallow its
-    // rejection, so stop() resumes on an already-failed run.
     releaseFlush?.();
     await stopPromise;
 
@@ -860,8 +899,6 @@ describe('VoiceInputController', () => {
     const stopPromise = controller.stop();
     await new Promise((resolve) => setTimeout(resolve, 0));
 
-    // The run fails while stop() is parked on the provider's stop(), i.e. after
-    // the flush window has already closed.
     rejectRecover?.(new Error('network down'));
     await new Promise((resolve) => setTimeout(resolve, 0));
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -887,7 +924,6 @@ describe('VoiceInputController', () => {
       callbacks: {
         onDraftChanged: () => {},
         onSubmitted: () => {
-          // e.g. the composer's window was destroyed while stop() was in flight
           submitAttempts += 1;
           throw new Error('editor is gone');
         },
@@ -899,11 +935,8 @@ describe('VoiceInputController', () => {
     asr.emit({ type: 'partial', text: 'nowhere to go', at: Date.now() });
     await expect(controller.stop()).resolves.toBeUndefined();
 
-    // A terminal state is what lets the next dictation start at all.
     expect(controller.currentState).toBe('error');
     expect(errors).toEqual([{ message: 'editor is gone', code: undefined, kept: false }]);
-    // Exactly one attempt: a callback that threw part-way has already run an
-    // unknown share of its side effects, so salvage must not run it again.
     expect(submitAttempts).toBe(1);
     await expect(controller.start()).resolves.toMatch(/./);
   });
@@ -917,8 +950,6 @@ describe('VoiceInputController', () => {
       logger: new VoiceTimelineLogger((event) => timeline.push(event)),
       callbacks: {
         onDraftChanged: () => {},
-        // Mobile refuses writes once the user has edited the voice insertion,
-        // so the salvaged text never lands in the composer.
         onSubmitted: () => undefined,
         onError: (message, code, details) => errors.push({ message, code, kept: details?.transcriptKept }),
       },
@@ -941,8 +972,6 @@ describe('VoiceInputController', () => {
 
   it('logs an interrupted stop as cancelled when the user cancelled', async () => {
     const asr = new FakeAsrProvider();
-    // stop() and cancel() each await the provider's stop(); hold both and
-    // release them together, otherwise the first one never settles.
     const stopResolvers: Array<() => void> = [];
     asr.stopHook = () => new Promise<void>((resolve) => {
       stopResolvers.push(resolve);
@@ -1030,7 +1059,6 @@ describe('VoiceInputController', () => {
     await controller.stop();
     expect(controller.currentState).toBe('refining');
 
-    // Recovery gives up while refinement is still running.
     rejectRecover?.(new Error('network down'));
     await new Promise((resolve) => setTimeout(resolve, 0));
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -1045,8 +1073,6 @@ describe('VoiceInputController', () => {
     });
     await new Promise((resolve) => setTimeout(resolve, 0));
 
-    // The user was already told the run failed; refinement must not rewrite
-    // their text nor flip the run back to a success state.
     expect(applied).toEqual([]);
     expect(controller.currentState).toBe('error');
     expect(states.at(-1)).toBe('error');
@@ -1067,8 +1093,6 @@ describe('VoiceInputController', () => {
 
     await controller.start();
     asr.emit({ type: 'partial', text: 'said something', at: Date.now() });
-    // An auth/quota failure must not be flattened into "the connection dropped":
-    // retention rides along as a detail so hosts can show both.
     asr.emit({ type: 'error', message: 'Voice credential expired.', at: Date.now() });
 
     expect(errors).toEqual([{ message: 'Voice credential expired.', code: undefined, kept: true }]);
@@ -1370,7 +1394,6 @@ describe('VoiceInputController', () => {
 
     await controller.start();
     asr.emit({ type: 'disconnected', at: Date.now() });
-    // Let the recover().then chain settle.
     await new Promise((resolve) => setTimeout(resolve, 0));
     await new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -1431,7 +1454,7 @@ describe('VoiceInputController', () => {
     }
   });
 
-  it('caps network recover attempts per run', async () => {
+  it('caps network recover attempts in a short burst', async () => {
     const asr = new FakeAsrProvider();
     let recoverCalls = 0;
     asr.recover = async () => {
@@ -1460,6 +1483,38 @@ describe('VoiceInputController', () => {
     expect(recoverCalls).toBe(3);
     expect(controller.currentState).toBe('error');
     expect(errors).toEqual(['Voice input connection was interrupted. Please try again.']);
+  });
+
+  it('keeps recovering a long recording whose connection drops every few minutes', async () => {
+    vi.useFakeTimers();
+    try {
+      const asr = new FakeAsrProvider();
+      const recover = vi.fn(async () => {});
+      asr.recover = recover;
+      const errors: string[] = [];
+      const controller = new VoiceInputController({
+        asr,
+        logger: new VoiceTimelineLogger(),
+        callbacks: {
+          onDraftChanged: () => {},
+          onSubmitted: acceptSubmission,
+          onError: (message) => errors.push(message),
+        },
+      });
+
+      await controller.start();
+      for (let drop = 1; drop <= 20; drop += 1) {
+        await vi.advanceTimersByTimeAsync(3 * 60_000);
+        asr.emit({ type: 'disconnected', at: Date.now() });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(recover).toHaveBeenCalledTimes(drop);
+      }
+      expect(controller.currentState).toBe('listening');
+      expect(errors).toEqual([]);
+      await controller.cancel();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('falls through to fail when recover throws after disconnect', async () => {
@@ -1546,11 +1601,6 @@ describe('VoiceInputController', () => {
     expect(states.at(-1)).toBe('listening');
   });
 
-  // 测试价值：验证长语音主动无感会话轮换在 180s 上限前自动触发（静默软轮换/硬兜底）、不消耗网络恢复预算、且软轮换瞬态失败不中断录音。
-  // 依据：语音输入优化 ⑤ 要求突破 voice-server 180s 会话硬上限，支持 3 分钟以上连续口述不中断且不耗尽 3 次断连恢复预算。
-  // 缺口：既有 VoiceInputController.test.ts 仅覆盖被动 disconnected 恢复，未覆盖主动 rotateSession 调度与预算隔离。
-  // 最小输入：maxSessionMs=10_000 的短周期模拟 4 次连续轮换 + 1 次软轮换失败不终止会话。
-  // tier: unit，假时钟纯内存执行，耗时 <50ms。
   it('proactively rotates long sessions across multiple cycles without consuming network recovery budget', async () => {
     vi.useFakeTimers();
     try {
@@ -1579,7 +1629,6 @@ describe('VoiceInputController', () => {
       });
 
       await controller.start();
-      // Simulate 4 full session lifetimes (> 3x MAX_NETWORK_RECOVERY_ATTEMPTS).
       for (let cycle = 1; cycle <= 4; cycle += 1) {
         await vi.advanceTimersByTimeAsync(32_000);
         expect(rotateCalls).toBe(cycle);
@@ -1629,7 +1678,6 @@ describe('VoiceInputController', () => {
         type: 'asr_session_rotation_failed',
       }));
 
-      // After backoff (5s), the second attempt succeeds before the hard deadline.
       await vi.advanceTimersByTimeAsync(7_000);
       expect(attempts).toBe(2);
       expect(timeline).toContainEqual(expect.objectContaining({
@@ -1665,5 +1713,68 @@ describe('VoiceInputController', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('waits until asr.start resolves before emitting asr_stall_warning', async () => {
+    vi.useFakeTimers();
+    try {
+      let releaseStart!: () => void;
+      const asr = new FakeAsrProvider();
+      asr.start = async () => {
+        await new Promise<void>((resolve) => {
+          releaseStart = resolve;
+        });
+      };
+      const timeline: VoiceTimelineEvent[] = [];
+      const controller = new VoiceInputController({
+        asr,
+        logger: new VoiceTimelineLogger((event) => timeline.push(event)),
+        stableWaitMs: 0,
+        callbacks: { onDraftChanged: () => {}, onSubmitted: () => undefined },
+      });
+
+      const starting = controller.start();
+      const voicedChunk = new Int16Array(320).fill(1_000).buffer;
+      for (let i = 0; i < 60; i += 1) {
+        controller.appendAudio(voicedChunk, {
+          capturedAt: Date.now(),
+          convertedAt: Date.now(),
+          chunkIndex: i,
+          sampleRate: 16_000,
+          durationMs: 40,
+        });
+      }
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(timeline).not.toContainEqual(expect.objectContaining({ type: 'asr_stall_warning' }));
+
+      releaseStart();
+      await starting;
+      await vi.advanceTimersByTimeAsync(3_500);
+      expect(timeline).not.toContainEqual(expect.objectContaining({ type: 'asr_stall_warning' }));
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(timeline).toContainEqual(expect.objectContaining({ type: 'asr_stall_warning' }));
+      await controller.cancel();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('deduplicates repeated cancel calls on the same run', async () => {
+    const asr = new FakeAsrProvider();
+    const stopSpy = vi.spyOn(asr, 'stop');
+    const timeline: VoiceTimelineEvent[] = [];
+    const controller = new VoiceInputController({
+      asr,
+      logger: new VoiceTimelineLogger((event) => timeline.push(event)),
+      callbacks: { onDraftChanged: () => {}, onSubmitted: () => undefined },
+    });
+
+    await controller.start();
+    await controller.cancel();
+    await controller.cancel();
+
+    expect(timeline.filter((event) => event.type === 'cancelled')).toHaveLength(1);
+    expect(stopSpy).toHaveBeenCalledTimes(1);
   });
 });

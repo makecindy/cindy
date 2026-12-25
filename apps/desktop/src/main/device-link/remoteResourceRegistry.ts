@@ -12,9 +12,7 @@ import type {
 import { REMOTE_RESOURCE_PROTOCOL_VERSION } from '@cindy/device-link';
 
 export interface RemoteResourceHostContext {
-  /** Server-stamped device id. Providers may use it for per-controller view state, never auth. */
   controllerDeviceId: string;
-  /** Internal host guard rechecked immediately before a provider commits a write. */
   assertWrite?: () => void;
 }
 
@@ -37,6 +35,7 @@ export interface RemoteResourceProvider {
 export type RemoteResourceRegistryErrorCode =
   | 'INVALID_PARAMS'
   | 'ALREADY_EXISTS'
+  | 'MODEL_VISIBILITY_NOT_READY'
   | 'NOT_FOUND'
   | 'UNSUPPORTED_CAPABILITY'
   | 'INTERNAL';
@@ -68,10 +67,6 @@ function assertProviderResult(
   }
 }
 
-/**
- * Host-side hypermedia registry. Modules depend on this narrow connection point;
- * the device-link IPC adapter does not import their databases or services.
- */
 export class RemoteResourceRegistry {
   private readonly providers = new Map<string, RemoteResourceProvider>();
 

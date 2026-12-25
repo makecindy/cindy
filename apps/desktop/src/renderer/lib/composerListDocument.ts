@@ -17,7 +17,6 @@ interface ComposerLine {
 }
 
 const BULLET_RE = /^([-+*•])([ \t]+)/;
-// Markdown only: the CJK ordinal is not list syntax for stored or pasted text.
 const ORDERED_RE = /^([1-9]\d{0,8})([.)])([ \t]+)/;
 
 function inlineNodeText(node: JSONContent): string {
@@ -64,9 +63,6 @@ function splitParagraphLines(paragraph: JSONContent): ComposerLine[] {
 }
 
 function parseListMarker(text: string): ListMarker | null {
-  // Only unindented rows are promoted here. Indented rows may be nested
-  // Markdown, and the visual fallback remains responsible for those until
-  // their parent item is also represented structurally.
   if (/^[ \t]/.test(text)) return null;
 
   const bullet = text.match(BULLET_RE);
@@ -173,9 +169,16 @@ function isFenceClosing(text: string, state: FenceState): boolean {
   return pattern.test(text);
 }
 
+export function composerListIndent(prefix: string): string {
+  let width = 0;
+  for (const character of prefix) width += character === '\t' ? 4 - (width % 4) : 1;
+  return ' '.repeat(width);
+}
+
 function paragraphToBlocks(
   paragraph: JSONContent,
   initialFence: FenceState | null,
+  listContinuations: boolean,
 ): { blocks: JSONContent[]; fence: FenceState | null } {
   const lines = splitParagraphLines(paragraph);
   let scannedFence: FenceState | null = initialFence;
@@ -197,6 +200,7 @@ function paragraphToBlocks(
   let plainLines: ComposerLine[] = [];
   let listLines: ComposerLine[] = [];
   let listMarker: ListMarker | null = null;
+  let continuationIndent = '';
   let fence = initialFence;
 
   const flushPlain = () => {
@@ -209,6 +213,7 @@ function paragraphToBlocks(
     blocks.push(listFromLines(listLines, listMarker, paragraph.attrs));
     listLines = [];
     listMarker = null;
+    continuationIndent = '';
   };
 
   for (const line of lines) {
@@ -217,6 +222,13 @@ function paragraphToBlocks(
       plainLines.push(line);
       if (isFenceClosing(line.text, fence)) fence = null;
       continue;
+    }
+    if (continuationIndent && line.text.startsWith(continuationIndent)) {
+      const continuation = stripPrefix(line.content, continuationIndent.length);
+      if (continuation) {
+        listLines.at(-1)!.content.push({ type: 'hardBreak' }, ...continuation);
+        continue;
+      }
     }
     const opening = fenceOpening(line.text);
     if (opening) {
@@ -241,6 +253,7 @@ function paragraphToBlocks(
     flushPlain();
     listMarker ??= marker;
     listLines.push(line);
+    if (listContinuations) continuationIndent = composerListIndent(line.text.slice(0, marker.prefixLength));
   }
   flushList();
   flushPlain();
@@ -274,22 +287,14 @@ function mergeLists(left: JSONContent, right: JSONContent): JSONContent {
   };
 }
 
-/**
- * Promote plain Markdown list rows at composer document boundaries to the
- * structured list nodes used by the editor.
- *
- * This is deliberately a one-way normalization: malformed rows, indented
- * nested rows, and paragraphs containing inline atoms that obscure the marker
- * remain plain text and can still use the compatibility renderer.
- */
-export function normalizeComposerDocumentJSON(document: JSONContent): JSONContent {
+export function normalizeComposerDocumentJSON(document: JSONContent, { listContinuations = false } = {}): JSONContent {
   if (document.type !== 'doc' || !Array.isArray(document.content)) return document;
 
   const normalized: JSONContent[] = [];
   let fence: FenceState | null = null;
   for (const node of stripHostCapabilityChips(document).content!) {
     const result: { blocks: JSONContent[]; fence: FenceState | null } =
-      node.type === 'paragraph' ? paragraphToBlocks(node, fence) : { blocks: [node], fence };
+      node.type === 'paragraph' ? paragraphToBlocks(node, fence, listContinuations) : { blocks: [node], fence };
     fence = result.fence;
     for (const block of result.blocks) {
       const previous = normalized.at(-1);
@@ -303,7 +308,6 @@ export function normalizeComposerDocumentJSON(document: JSONContent): JSONConten
   return { ...document, content: normalized };
 }
 
-/** Drop retired routing atoms from old drafts, retaining text, files and other mentions. */
 export function stripHostCapabilityChips(document: JSONContent): JSONContent {
   if (!document || typeof document !== 'object' || !Array.isArray(document.content)) {
     return document;
@@ -329,15 +333,6 @@ function emptyComposerParagraph(): JSONContent {
   return { type: 'paragraph' };
 }
 
-/**
- * Insert one failed optimistic send at a stable top-level block cursor.
- *
- * Each failed document contributes a trailing empty paragraph. It is the
- * structural equivalent of Mobile's `\n\n` recovery separator and prevents a
- * later editor hydration/normalization pass from merging compatible lists
- * across FIFO message boundaries. When there is no newer draft, keep one extra
- * empty tail paragraph so the user can type without mutating that separator.
- */
 export function insertComposerDocumentForRestore(
   failedSendDocument: JSONContent,
   currentDraftDocument: JSONContent,
@@ -371,7 +366,6 @@ export function insertComposerDocumentForRestore(
   };
 }
 
-/** Build a normalized composer document from plain clipboard/history text. */
 export function plainTextToComposerDocument(text: string): JSONContent {
   const content = text
     .split('\n')
@@ -390,4 +384,65 @@ export function composerDocumentContainsList(document: JSONContent): boolean {
       (node) => node.type === 'bulletList' || node.type === 'orderedList',
     )
   );
+}
+
+function serializeInlineContent(nodes: readonly JSONContent[] | undefined): string {
+  if (!nodes || nodes.length === 0) return '';
+  let out = '';
+  for (const node of nodes) {
+    if (node.type === 'text') {
+      out += node.text ?? '';
+    } else if (node.type === 'hardBreak') {
+      out += '\n';
+    } else if (node.type === 'mentionChip') {
+      const attrs = node.attrs as { label?: unknown; raw?: unknown } | undefined;
+      if (typeof attrs?.raw === 'string' && attrs.raw.length > 0) out += attrs.raw;
+      else if (typeof attrs?.label === 'string' && attrs.label.length > 0) out += attrs.label;
+    } else if (node.type === 'pastedTextChip') {
+      const attrs = node.attrs as { content?: unknown; text?: unknown } | undefined;
+      if (typeof attrs?.content === 'string') out += attrs.content;
+      else if (typeof attrs?.text === 'string') out += attrs.text;
+    } else if (node.type === 'composerQuote') {
+      const attrs = node.attrs as { text?: unknown } | undefined;
+      if (typeof attrs?.text === 'string') out += attrs.text;
+    } else if (Array.isArray(node.content)) {
+      out += serializeInlineContent(node.content);
+    }
+  }
+  return out;
+}
+
+export function composerDocumentToPlainText(document: JSONContent | null | undefined): string {
+  if (!document || document.type !== 'doc' || !Array.isArray(document.content)) return '';
+  const lines: string[] = [];
+  for (const block of document.content) {
+    if (block.type === 'paragraph' || block.type === 'heading') {
+      lines.push(serializeInlineContent(block.content));
+    } else if (block.type === 'bulletList') {
+      const marker = typeof block.attrs?.marker === 'string' ? block.attrs.marker : '-';
+      const sep = typeof block.attrs?.separator === 'string' ? block.attrs.separator : ' ';
+      for (const item of block.content ?? []) {
+        const text = (item.content ?? [])
+          .map((child) => serializeInlineContent(child.content))
+          .join('\n');
+        lines.push(`${marker}${sep}${text}`);
+      }
+    } else if (block.type === 'orderedList') {
+      const start = typeof block.attrs?.start === 'number' ? block.attrs.start : 1;
+      const marker = typeof block.attrs?.marker === 'string' ? block.attrs.marker : '.';
+      const sep = typeof block.attrs?.separator === 'string' ? block.attrs.separator : ' ';
+      (block.content ?? []).forEach((item, index) => {
+        const text = (item.content ?? [])
+          .map((child) => serializeInlineContent(child.content))
+          .join('\n');
+        lines.push(`${start + index}${marker}${sep}${text}`);
+      });
+    } else if (block.type === 'codeBlock') {
+      lines.push(serializeInlineContent(block.content));
+    } else {
+      const text = serializeInlineContent(block.content);
+      if (text) lines.push(text);
+    }
+  }
+  return lines.join('\n');
 }

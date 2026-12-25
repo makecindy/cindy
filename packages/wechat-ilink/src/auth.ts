@@ -55,7 +55,6 @@ interface ActiveAuthorization {
 
 const AUTHORIZATION_TTL_MS = 5 * 60_000;
 
-/** QR authorization state machine with host-injected verification-code UX. */
 export class IlinkAuthorization {
   private readonly active = new Map<string, ActiveAuthorization>();
 

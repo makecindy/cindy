@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { sharedSettingsModelCatalog, withSharedSettingsModelCatalog } from '../catalogScope.js';
 import { readSettingsBatch } from '../webBatch.js';
 
-// Unit: the six IM groups of one batch read the model catalog once, and only within that batch.
 describe('model catalog shared by one settings batch', () => {
   it('reads the catalog once for all domains of a batch', async () => {
     const read = vi.fn(async () => ({ providers: [] }));

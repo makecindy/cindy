@@ -21,15 +21,11 @@ function connection(presetId: string, modelId: string): CustomProviderConfig {
   ) };
 }
 
-// Chris 2026-10-30: an API the supplier offers is used as is and enabled by default; only
-// engines that need Cindy's local conversion stay off. Recommendation, not visibility, picks the engine.
 const harnessApi = { 'claude-code': 'anthropic-messages', codex: 'openai-responses' } as const;
 const usesOfferedApi = (agent: (typeof agents)[number], api: string | undefined) =>
   agent === 'pi' || api === harnessApi[agent] || (agent === 'codex' && api === 'azure-openai-responses');
 
 describe('supplier import enables engines that use an offered API', () => {
-  // Chris 2026-10-30: DeepSeek follows the community/Pi default (Chat Completions), so the
-  // catalog lists no rule for it and the real bundled directory must still recommend Pi.
   it('recommends Pi for the official DeepSeek connection from the bundled directory', () => {
     const provider = buildUserProvider(connection('deepseek', 'deepseek-v4-pro'), options);
     expect(pickRecommendedAgent(provider, 'deepseek-v4-pro', provider.agents)).toBe('pi');
@@ -49,8 +45,8 @@ describe('supplier import enables engines that use an offered API', () => {
     for (const agent of agents) expect(current.models[agent]![0].supportsImageInput).toBe(agent !== 'codex');
   });
 
-  // #7005: route context overrides must also bound the inherited output sent to Pi adapters.
   it.each([
+    ['moonshot-kimi-code', 'k3.2-flash', 1_048_576],
     ['moonshot-kimi-code', 'k3.1-pro', 262_144],
     ['moonshot-kimi-code', 'k3', 262_144],
     ['moonshot-kimi-code', 'k3-256k', 262_144],
@@ -106,7 +102,7 @@ describe('supplier import enables engines that use an offered API', () => {
     for (const agent of agents) expect(provider.models[agent]![0]).toMatchObject({
       api: 'openai-completions', nativeApi: 'google-generative-ai', defaultEnabled: agent === 'pi',
       contextWindow: 1_048_576, maxOutput: 65_536, supportsImageInput: true,
-      efforts: ['low', 'medium', 'high'], defaultEffort: 'medium',
+      efforts: ['low', 'medium', 'high'], defaultEffort: 'high',
     });
   });
 
@@ -159,27 +155,24 @@ describe('supplier import enables engines that use an offered API', () => {
     ) }, options);
   }
 
-  // Each supplier gets its own test budget and failure report as the catalog grows.
   it.each(options.presets!)('$id enables engines on an offered API and leaves local conversion off', preset => {
     const provider = auditProvider(preset);
     let checked = 0;
-    // Registry-classified media, live and research models keep their preset slot but are
-    // not conversational, so the engine default below does not apply to them.
     let nonChat = 0;
     for (const agent of agents) for (const model of provider.models[agent] ?? []) {
       if (model.mode && !['chat', 'responses'].includes(model.mode)) { nonChat++; continue; }
       checked++;
       const message = `${preset.id}/${agent}/${model.id}`;
-      // Without a declared API, a fixed-protocol engine sends its own format to the configured endpoint.
       const wire = model.route?.wireProtocol ?? provider.routing[agent]?.wireProtocol;
       const api = model.api ?? (agent === 'pi' ? model.piApi : undefined) ??
         (wire === 'openai-chat' ? 'openai-completions' : wire) ?? (agent === 'pi' ? undefined : harnessApi[agent]);
       expect(model.defaultEnabled, message).toBe(usesOfferedApi(agent, api));
     }
-    expect(checked + nonChat).toBe(agents.reduce((total, agent) => total + (preset.runtimes[agent]?.models.length ?? 0), 0));
+    const injected = preset.runtimes.pi?.media?.models ?? [];
+    expect(provider.models.pi?.filter(model => model.presetMedia).map(model => model.id) ?? []).toEqual(injected.map(model => model.id));
+    expect(checked + nonChat).toBe(agents.reduce((total, agent) => total + (preset.runtimes[agent]?.models.length ?? 0), injected.length));
   });
 
-  // Each supplier case above verifies that every input model was actually audited.
   it('audits more than 4000 conversational models across all presets', () => {
     const count = options.presets!.reduce((total, preset) => total + agents.reduce(
       (subtotal, agent) => subtotal + (preset.runtimes[agent]?.models.length ?? 0), 0,

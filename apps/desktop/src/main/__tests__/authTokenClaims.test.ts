@@ -27,9 +27,18 @@ describe('decodeAccessTokenOrgSlug', () => {
     expect(decodeAccessTokenOrgSlug('not-a-jwt')).toBeNull();
     expect(decodeAccessTokenOrgSlug('a.@@invalid-base64@@.c')).toBeNull();
   });
+
+  it('memoizes repeated lookups and updates when the token changes', () => {
+    const first = fakeJwt({ orgSlug: 'alpha' });
+    const second = fakeJwt({ orgSlug: 'beta' });
+    expect(decodeAccessTokenOrgSlug(first)).toBe('alpha');
+    expect(decodeAccessTokenOrgSlug(first)).toBe('alpha');
+    expect(decodeAccessTokenOrgSlug(second)).toBe('beta');
+    expect(decodeAccessTokenOrgSlug(null)).toBeNull();
+    expect(decodeAccessTokenOrgSlug(first)).toBe('alpha');
+  });
 });
 
-// The desktop's scheduleRefresh and the Node Host both schedule the runtime refresh with this.
 describe('accessTokenRefreshDelayMs', () => {
   it('lands the next refresh 300 s before the token expires', () => {
     const exp = 1_800_000_000;

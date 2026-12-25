@@ -1,17 +1,12 @@
-/**
- * Synchronous ingress gate for the current authenticated account boundary.
- * Transport shutdown may await network I/O, but no newly delivered event may
- * enter account-scoped orchestration after logout has started.
- */
 export type ImAccountGeneration = number;
 
 let active = true;
+let ownership: { key: string; holders: Set<symbol>; releasePorts?: () => void } | undefined;
 let generation: ImAccountGeneration = 0;
 const inFlightByGeneration = new Map<ImAccountGeneration, Set<Promise<unknown>>>();
 
 const ACCOUNT_SCOPE_CLOSED_CODE = 'IM_ACCOUNT_SCOPE_CLOSED';
 
-/** Error used to silently discard work invalidated by logout/account replacement. */
 export class ImAccountScopeClosedError extends Error {
   readonly code = ACCOUNT_SCOPE_CLOSED_CODE;
 
@@ -29,21 +24,38 @@ export function activateImAccountBoundary(): void {
 
 export function deactivateImAccountBoundary(): void {
   if (!active) return;
+  const releasePorts = ownership?.releasePorts;
+  ownership = undefined;
   active = false;
   generation += 1;
+  releasePorts?.();
 }
 
-/** Capture the active account generation at synchronous event ingress. */
+export function releaseImPortsWhenUnowned(key: string, release: () => void) {
+  if (ownership?.key === key) ownership.releasePorts = release;
+  else release();
+}
+
+export function acquireImAccountBoundary(key: string) {
+  if (ownership && ownership.key !== key) deactivateImAccountBoundary();
+  activateImAccountBoundary();
+  ownership ??= { key, holders: new Set() };
+  const holder = Symbol();
+  ownership.holders.add(holder);
+  function release() {
+    if (ownership?.holders.delete(holder) && !ownership.holders.size) deactivateImAccountBoundary();
+  }
+  return { generation, release };
+}
+
 export function captureImAccountGeneration(): ImAccountGeneration | null {
   return active ? generation : null;
 }
 
-/** Reject queued work captured by a logged-out or replaced account. */
 export function isImAccountGenerationCurrent(token: ImAccountGeneration): boolean {
   return active && token === generation;
 }
 
-/** Keep a complete async handler attached to the account generation that admitted it. */
 export function runInImAccountGeneration<T>(
   token: ImAccountGeneration,
   operation: () => Promise<T>,
@@ -63,7 +75,6 @@ export function runInImAccountGeneration<T>(
   return tracked;
 }
 
-/** Wait until every handler admitted by this account has crossed its final async boundary. */
 export async function waitForImAccountGenerationIdle(token: ImAccountGeneration): Promise<void> {
   while (true) {
     const inFlight = inFlightByGeneration.get(token);
@@ -72,7 +83,6 @@ export async function waitForImAccountGenerationIdle(token: ImAccountGeneration)
   }
 }
 
-/** Identify the expected rejection used when queued work loses its account generation. */
 export function isImAccountScopeClosedError(error: unknown): boolean {
   return (
     error instanceof ImAccountScopeClosedError ||

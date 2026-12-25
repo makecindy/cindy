@@ -1,4 +1,6 @@
+import { PI_REQUEST_BODY_LIMIT_400 } from './upstream-status.js';
 import { PI_SUBAGENT_TOOL_NAME } from '@cindy/maker-shared/agent-task';
+import { isInputItemLimitRejection } from '@cindy/maker-shared/context-overflow-error';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import type {
   SessionTreeEntryKind,
@@ -175,19 +177,24 @@ export function normalizePiSessionTree(data: unknown): SessionTreeSnapshot {
   return { roots, leafId, activePathIds: activePathIds(leafId, id => parents.get(id)) };
 }
 
-/** Retry empty failures, allowing model/effort changes and omission-only context edits that do not produce output. */
 export function piRetryBranch(data: unknown, entryId: string): {
   parentId: string | null; requestTooLarge: boolean;
 } | null {
   const tree = normalizePiSessionTree(data);
   const entries = rawNodeMap(data);
-  return piRetryActiveBranch(tree.activePathIds.map(id => entries.get(id)!), entryId, PI_NATIVE_SUBAGENT_CALL_ENTRY);
+  return piRetryActiveBranch(
+    tree.activePathIds.map(id => entries.get(id)!),
+    entryId,
+    PI_NATIVE_SUBAGENT_CALL_ENTRY,
+    isInputItemLimitRejection,
+    PI_REQUEST_BODY_LIMIT_400,
+  );
 }
 
-// Also embedded in the Pi bridge. Inspect references to native branch entries
-// in place so no message or tool result is serialized into the RPC response.
 export function piRetryActiveBranch(
   branch: readonly UnknownRecord[], entryId: string, hiddenCustomType: string,
+  inputItemLimit: (error: string, provider?: string) => boolean,
+  bodyLimit400: RegExp,
 ): { parentId: string | null; requestTooLarge: boolean } | null {
   const index = branch.findIndex(entry => entry.id === entryId);
   if (index < 0) return null;
@@ -195,16 +202,11 @@ export function piRetryActiveBranch(
   if (entry?.type !== 'message' || (entry.message as UnknownRecord | null)?.role !== 'user') return null;
   const tail = branch.slice(index + 1).filter(item => item.type !== 'custom' || item.customType !== hiddenCustomType);
   if (!tail.length) return null;
+  const selectedProvider = tail.filter(item => item.type === 'model_change').at(-1)?.provider;
   let requestTooLarge = false;
   let hasFailedResponse = false;
   for (const item of tail) {
-    // Native navigateTree replaces messages only; it keeps the currently selected
-    // model and thinking level. Their history entries are not generated output.
     if (item?.type === 'model_change' || item?.type === 'thinking_level_change') continue;
-    // Pi appends context_edit(replacement=null) after an empty failed reply so the
-    // next automatic attempt omits it. That edit is not output: raw history stays,
-    // and navigating before it restores the original target. A content replacement
-    // is session state and must still block retry.
     if (item?.type === 'context_edit' && item.replacement === null) continue;
     const message = item?.message as UnknownRecord | undefined;
     if (item?.type !== 'message' || message?.role !== 'assistant' ||
@@ -212,9 +214,14 @@ export function piRetryActiveBranch(
       throw new Error('Pi retry would discard output or session state');
     }
     hasFailedResponse = true;
-    requestTooLarge ||= /(?:\b413\b|Failed to buffer the request body:\s*length limit exceeded|BadRequest\.TooLarge|Exceeded limit on max bytes to request body)/i.test(
-      typeof message.errorMessage === 'string' ? message.errorMessage : '',
-    );
+    const errorMessage = typeof message.errorMessage === 'string' ? message.errorMessage : '';
+    requestTooLarge ||= bodyLimit400.test(errorMessage)
+      || /(?:\b413\b|Failed to buffer the request body:\s*length limit exceeded|BadRequest\.TooLarge|Exceeded limit on max bytes to request body)/i.test(
+        errorMessage,
+      )
+      || inputItemLimit(errorMessage,
+        typeof message.provider === 'string' && (selectedProvider ?? message.provider) === message.provider
+          ? message.provider : undefined);
   }
   if (!hasFailedResponse) throw new Error('Pi retry has no failed response');
   return { parentId: typeof entry.parentId === 'string' ? entry.parentId : null, requestTooLarge };
@@ -271,7 +278,6 @@ function finiteNonNegative(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;
 }
 
-/** Pi usage.input 是未命中缓存输入；cacheRead/cacheWrite 同样占据当前 context。 */
 export function piContextTokensFromTree(
   data: unknown,
   snapshot: SessionTreeSnapshot = normalizePiSessionTree(data),
@@ -296,9 +302,6 @@ export function activePiHistoryFromTree(
   data: unknown,
   snapshot: SessionTreeSnapshot = normalizePiSessionTree(data),
 ): SessionTreeHistoryMessage[] {
-  // A tool result's provenance can be below the selected branch tip. Associate
-  // it with the originating assistant entry so rewinding past the result keeps
-  // the tool's identity, even when a different turn reuses its call ID.
   const nativeCalls = new Map<string, Set<string>>();
   const entries = rawNodeMap(data, nativeCalls);
   const out: SessionTreeHistoryMessage[] = [];
@@ -319,9 +322,6 @@ export function activePiHistoryFromTree(
       push({
         clientId: `pi-tree-${entryId}-user`,
         role: 'user',
-        // Pi 的树只保存模型可消费的 content block，不保存 Cindy 托管附件 URL。
-        // 这里不要伪造空数组覆盖 DB 里原用户消息的 images/files；Desktop 的
-        // treeRehydrate 会按 entry uuid/稳定 clientId 合并回原附件元数据。
         content: { text: textFromContent(message.content) },
         agentMeta: { uuid: entryId },
       }, baseTs);

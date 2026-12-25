@@ -1,8 +1,5 @@
 import assert from 'node:assert/strict';
 
-// Reasoning effort + speed from one small menu, reached two ways: the effort button beside the
-// composer model pill, and the trailing effort mark of every row in the model panel. Clicking a
-// row selects it and closes the panel; the panel footer only keeps its left entry.
 export default {
   name: 'model-quick-config',
   entry: './fixture.tsx',
@@ -16,6 +13,10 @@ export default {
   },
   cases: {
     default: { about: 'Codex model with Ultrafast: effort button opens the slider + three speeds; row marks open the same menu' },
+    'glm-codex': { about: '百炼 GLM-5.4 · Codex 推理档位', data: { providerId: 'token-plan', modelId: 'glm-5.4', engine: 'codex', effort: 'high' }, viewport: { width: 440, height: 320 } },
+    'glm-claude': { about: '百炼 GLM-5.4 · Claude Code 推理档位', data: { providerId: 'token-plan', modelId: 'glm-5.4', engine: 'cc', effort: 'high' }, viewport: { width: 440, height: 320 } },
+    'glm-codex-disabled': { about: '百炼 GLM-5.4 · Codex 上游明确不支持推理', data: { providerId: 'token-plan', modelId: 'glm-5.4', engine: 'codex', effort: 'high', noReasoning: true }, viewport: { width: 440, height: 320 } },
+    'glm-claude-disabled': { about: '百炼 GLM-5.4 · Claude Code 上游明确不支持推理', data: { providerId: 'token-plan', modelId: 'glm-5.4', engine: 'cc', effort: 'high', noReasoning: true }, viewport: { width: 440, height: 320 } },
     narrow: { about: 'Narrowest window (348px): both menus stay inside the window', viewport: { width: 348, height: 620 } },
     'fast-only': { about: 'A model with plain Fast: two speeds', data: { providerId: 'openai', modelId: 'gpt-5.5', effort: 'high' } },
     'max-tier': { about: 'Opus 5 at max: the purple top tier, no speed row', data: { providerId: 'anthropic', modelId: 'claude-opus-5', engine: 'cc', effort: 'max' } },
@@ -33,8 +34,25 @@ export default {
         `${what} ${JSON.stringify(box)} leaves the window`);
     };
 
-    // ── Effort button beside the model pill ──────────────────────────────────
-    // Remote control in this fixture has no local effort button; the panel part still applies.
+    if (ui.data.providerId === 'token-plan') {
+      await modelTrigger.waitFor();
+      if (ui.data.noReasoning && ui.role !== 'before') {
+        assert.equal(await effortTrigger.count(), 0);
+        return;
+      }
+      if (ui.role !== 'before' || await effortTrigger.isVisible()) {
+        await effortTrigger.click();
+        await inWindow(menu, 'GLM effort menu');
+        const slider = menu.getByRole('slider');
+        assert.equal(await slider.getAttribute('aria-valuemax'), '2');
+        for (const [key, value] of [['Home', 'low'], ['ArrowRight', 'high'], ['End', 'max']]) {
+          await slider.press(key);
+          await menu.locator(`[data-effort-quick-value="${value}"]`).waitFor();
+        }
+      }
+      return;
+    }
+
     if (!ui.data.device) {
       await effortTrigger.click();
       await menu.waitFor();
@@ -63,7 +81,6 @@ export default {
       await menu.waitFor({ state: 'detached' });
     }
 
-    // ── Model panel ──────────────────────────────────────────────────────────
     await modelTrigger.click();
     await panel.waitFor();
     const footer = page.locator('[data-model-quick-config]');
@@ -74,7 +91,10 @@ export default {
       await ui.capture('remote');
       return;
     }
-    // A row's trailing effort mark opens the same menu without selecting the row or closing the panel.
+    const allTab = panel.locator('[data-rail-item="all"]');
+    if ((await allTab.count()) > 0 && (await allTab.getAttribute('aria-pressed')) !== 'true') {
+      await allTab.click();
+    }
     const row = page.locator('[data-unified-anchor="model::relay::gpt-5.6"]');
     await row.hover();
     await ui.capture('row-hover');
@@ -92,11 +112,26 @@ export default {
     });
     assert.ok(await panel.isVisible(), 'changing a row level keeps the panel open');
     await ui.capture('row-menu');
-    // Escape closes the small menu first, the panel stays.
     await page.keyboard.press('Escape');
     await menu.waitFor({ state: 'detached' });
     assert.ok(await panel.isVisible(), 'Escape closes only the row menu');
-    // The row's settings flyout carries the same slider + speed control.
+    const rowQuickBtn = row.locator('[data-row-quick-config]');
+    const btnBox = await rowQuickBtn.boundingBox();
+    assert.ok(btnBox, 'row quick config button should have a bounding box');
+    const startX = btnBox.x + btnBox.width / 2;
+    const startY = btnBox.y + btnBox.height / 2;
+    await page.mouse.move(startX, startY);
+    await page.mouse.down();
+    await page.waitForTimeout(230);
+    await menu.waitFor();
+    assert.equal(await rowQuickBtn.getAttribute('data-scrubbing'), 'true', 'row button enters scrubbing on long-press');
+    await page.mouse.move(startX - 96, startY, { steps: 6 });
+    const draggedVal = await menu.locator('[data-effort-quick-value]').getAttribute('data-effort-quick-value');
+    assert.ok(draggedVal && draggedVal !== 'high', `expected scrubbing left to change effort preview, got ${draggedVal}`);
+    await page.mouse.up();
+    await menu.waitFor({ state: 'detached' });
+    assert.ok(await panel.isVisible(), 'releasing row effort drag keeps the model panel open');
+    assert.notEqual(await row.getAttribute('data-model-selected'), 'true', 'releasing row effort drag does not select the row');
     await row.hover();
     await row.locator('[data-row-customize]').click();
     const flyout = page.locator('[data-testid="unified-model-config-flyout"]');
@@ -110,7 +145,6 @@ export default {
     await ui.capture('row-settings');
     await page.keyboard.press('Escape');
     await flyout.waitFor({ state: 'detached' });
-    // One click on a row selects it and closes the panel.
     await row.getByText('GPT-5.6', { exact: true }).click();
     await panel.waitFor({ state: 'detached' });
     await ui.capture('picked');

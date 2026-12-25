@@ -6,6 +6,7 @@
   "offline": "オフライン",
   "searchPlaceholder": "自動化を検索",
   "partialLoadError": "{{devices}} から自動化を読み込めませんでした。",
+  "expiredRetention": "期限切れから7日後に、この自動化と実行履歴を削除します。未読の失敗通知がある場合は削除を延期します。関連タスクは残ります。",
   "projectManagedHint": "リポジトリのプロジェクト設定で管理されています。コンピュータ上の設定ファイルで編集してください。",
   "a11y": {
     "chooseComputer": "コンピュータで絞り込み",
@@ -52,7 +53,11 @@
     "expandPrompt": "全文を表示",
     "collapsePrompt": "折りたたむ",
     "loadMoreRuns": "さらに履歴を読み込む",
-    "loadConfigError": "自動化の詳細設定を読み込めませんでした。もう一度お試しください。"
+    "runsCapped": "直近 {{count}} 件の実行のみ表示します。",
+    "loadConfigError": "自動化の詳細設定を読み込めませんでした。もう一度お試しください。",
+    "groupDelivery": "グループに送信",
+    "groupSenderAssistant": "@{{appName}}",
+    "groupSenderBot": "仲間"
   },
   "form": {
     "createTitle": "新規自動化",
@@ -85,11 +90,15 @@
     "workingDirPlaceholder": "/path/to/project",
     "options": "動作設定",
     "persistentSession": "同じタスクを再利用する",
-    "silentWhenIdle": "変化がないときは静かに完了",
-    "optionsHint": "同じタスクを再利用すると履歴を引き継ぎます。変化なし静音モードは不要な通知を減らします。",
+    "silentWhenIdle": "サイレント実行",
+    "optionsHint": "同じタスクを再利用すると履歴を引き継ぎます。サイレント実行では、正常に完了した結果はデフォルトで通知も転送もしません。AI は通知をリクエストできます。",
     "save": "変更を保存",
     "create": "自動化を作成",
     "saving": "保存中…",
+    "unsavedTitle": "変更を破棄しますか？",
+    "unsavedBody": "変更はまだ保存されていません。",
+    "keepEditing": "編集を続ける",
+    "discard": "変更を破棄",
     "selectComputerRequired": "オンラインのコンピュータを選択してください。",
     "invalidTime": "HH:MM 形式で有効な時刻を入力してください。",
     "selectTime": "実行時刻",

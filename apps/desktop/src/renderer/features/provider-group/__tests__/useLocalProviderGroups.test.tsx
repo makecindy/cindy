@@ -1,8 +1,4 @@
 // @vitest-environment jsdom
-/**
- * 本机供应商组快照按账号隔离：换账号后不沿用旧账号的组，旧账号迟到的读取结果丢弃。
- * `ready` 区分「还没读到」与「没有组」，供应商详情据此不先显示「没有组」再跳成组。
- */
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -131,6 +127,26 @@ describe('useLocalProviderGroups', () => {
     });
     await waitFor(() => expect(reopened.result.current.failed).toBe(false));
     expect(reopened.result.current.groups.anthropic?.members[0].label).toBe('A');
+  });
+
+  it('shares a read across group and provider notifications and refreshes once after an in-flight change', async () => {
+    let groupsChanged!: () => void;
+    let providersChanged!: () => void;
+    Object.assign(window, { electronAPI: {
+      providerGroup: { command, onChanged: (fn: () => void) => { groupsChanged = fn; return () => {}; } },
+      maker: { onProvidersChanged: (fn: () => void) => { providersChanged = fn; return () => {}; } },
+    } });
+    const pending = deferred<Record<string, ProviderGroupConfig>>();
+    command.mockResolvedValueOnce(group('initial')).mockReturnValueOnce(pending.promise).mockResolvedValueOnce(group('latest'));
+    const view = renderHook(() => useLocalProviderGroupsState());
+    await waitFor(() => expect(view.result.current.ready).toBe(true));
+    await act(async () => { groupsChanged(); providersChanged(); });
+    expect(command).toHaveBeenCalledTimes(2);
+    await act(async () => { providersChanged(); groupsChanged(); providersChanged(); });
+    expect(command).toHaveBeenCalledTimes(2);
+    await act(async () => { pending.resolve(group('intermediate')); });
+    expect(command).toHaveBeenCalledTimes(3);
+    expect(view.result.current.groups.anthropic?.members[0].label).toBe('latest');
   });
 
   it('forgets readiness after switching accounts', async () => {

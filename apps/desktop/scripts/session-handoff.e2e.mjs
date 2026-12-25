@@ -1,21 +1,3 @@
-// E2E, 11/19 discovery regression. The original Chinese query returned runtime
-// settings. Unit tests stop at the host callback. Exercise the real Desktop,
-// Claude subprocess, MCP discovery, task delivery and persisted recipient history
-// with a scripted Anthropic upstream and two ordinary tasks in a test profile.
-// macOS, run from the repo root.
-//   sandbox="handoff-e2e-$(date +%s)"
-//   profile="$(node -p "require('path').join(require('os').homedir(),'Library/Application Support','CindyGlobal-dev2-'+process.argv[1])" "$sandbox")"
-//   runDir="$(mktemp -d /tmp/cindy-handoff.XXXXXXXX)"
-//   cdpPort="$(node -e 'const s=require("node:net").createServer().listen(0,"127.0.0.1",()=>{console.log(s.address().port);s.close()})')"
-//   mkdir -p "$runDir/cli-home" "$runDir/electron/Electron.app/Contents/MacOS"
-//   printf '#!/bin/sh\nexec "%s" --use-mock-keychain "$@"\n' "$(node -p 'require("electron")')" > "$runDir/electron/Electron.app/Contents/MacOS/Electron"
-//   chmod +x "$runDir/electron/Electron.app/Contents/MacOS/Electron"
-//   env -u CODEX_HOME -u OPENAI_API_KEY -u CODEX_API_KEY -u CLAUDE_CONFIG_DIR -u CLAUDE_CODE_OAUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN HOME="$runDir/cli-home" USERPROFILE="$runDir/cli-home" COREPACK_ENABLE_DOWNLOAD_PROMPT=0 XDT_USER_DATA_DIR="$profile" XDT_USER_DATA_DIR_EPOCH=1 XDT_ISOLATED_NAME="$sandbox" XDT_CDP_PORT="$cdpPort" XDT_DISABLE_MODELS_FETCH=1 ELECTRON_OVERRIDE_DIST_PATH="$runDir/electron" node scripts/restart-desktop-remote.mjs --region=global --isolated --passive --refuse-running --reuse-terminal --wait-ready
-// Keep the launch terminal open. After DESKTOP_DEV_VERDICT=ready, open a second
-// terminal in this checkout and set profile, runDir and cdpPort to the same values:
-//   CINDY_HANDOFF_E2E_PROFILE="$profile" CINDY_HANDOFF_E2E_CLI_HOME="$runDir/cli-home" CINDY_HANDOFF_E2E_CDP_PORT="$cdpPort" node apps/desktop/scripts/session-handoff.e2e.mjs
-// Quit that test Desktop before removing the runDir created above. Its local
-// tasks and delivery history remain available in the dedicated profile.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -54,8 +36,6 @@ assert.equal(pids.length, 1, 'CDP must identify one test Desktop process');
 const pid = Number(pids[0].slice(1));
 const record = JSON.parse(await fs.readFile(path.join(profile, '.dev-instances', `${pid}.json`), 'utf8'));
 assert.equal(record.pid, pid);
-// With an independent CLI home the app may classify the explicit path as a
-// custom profile. Only the dedicated named path above is accepted in either case.
 assert.equal(record.isolationIntent, true);
 assert.ok(['isolated-sandbox', 'custom'].includes(record.profileKind));
 assert.equal(record.passive, true);
@@ -69,8 +49,6 @@ const processInfo = /^(\w{3}\s+\w{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+(.
 assert.ok(processInfo && record.processIdentity, 'Desktop process identity is unavailable');
 assert.equal(Date.parse(`${processInfo[1]} UTC`), record.processIdentity.startedAtMs);
 assert.equal(processInfo[2], record.processIdentity.executablePath);
-// Never log the process environment. Verify the launcher isolated the HOME
-// inherited by Claude before letting the renderer submit any task.
 const { stdout: desktopEnvironment } = await run('ps', ['eww', '-p', String(pid), '-o', 'command='], { timeout: 5000 })
   .catch(() => { throw new Error('Could not verify the isolated Desktop environment'); });
 assert.ok(desktopEnvironment.includes(` HOME=${cliHome} `), 'Desktop did not inherit the isolated CLI home');
@@ -163,9 +141,6 @@ function nextFixtureBlock(body) {
   const message = messageText(lastUser(body)?.content);
   const prompt = messageText(latestUserPrompt(body)?.content);
   if (message.includes(marker)) {
-    // Claude Code can make a second provider request while finalizing one
-    // deferred turn. Count the persisted handoff payload once while checking
-    // the same prompt and reply guidance on every request.
     if (!received.some(content => content.includes(`\n\n${marker}`))) received.push(message);
     console.log('receiver model input', JSON.stringify(message));
     expectFixtureHint(message, /需要回复时再用 cindy_helper 的 call_tool[\s\S]*name="send_to_session"[\s\S]*只有用户要求你回复，或确实需要回复时才这样做[\s\S]*不要主动只为说“收到”或“好的”回复/, 'message source reply guidance');
@@ -187,18 +162,10 @@ function nextFixtureBlock(body) {
     const expectedPrompt = { discover: discoveryPrompt, renameLookup: renameLookupPrompt, rename: renamePrompt, dispatch: dispatchPrompt }[phase];
     assert.ok(prompt.includes(expectedPrompt), `Unexpected source prompt in ${phase}`);
     const listTool = describeTool(body, list);
-    // Claude Code may defer MCP tool disclosure until after the first request.
-    // The fixture drives the same production tool calls from the transcript, so
-    // absence of the direct listing is evidence of delayed loading, not a failure.
     if (listTool) assert.match(listTool.description, /send_to_session/, 'MCP list_tools does not advertise send_to_session');
     assert.ok(!body.tools?.some(tool => tool.name === prefix + 'send_to_session'));
     console.log('Claude tool discovery', JSON.stringify({ phase, entry: list, nativeSearch: false }));
   }
-  // Claude Code 2.1.x executes the first MCP lookup internally when the
-  // provider advertises no tools. The following request is the real model
-  // request with the helper server loaded, but that internal lookup is not
-  // echoed as a tool_result. Only return the loader call here. Every call
-  // below is exposed to the model and must come back with a real tool_result.
   if (initial && !(body.tools?.length)) {
     return toolUse(list, phase === 'discover' ? { name: 'send_to_session' } : { query: '把这个会话改名' });
   }
@@ -455,5 +422,4 @@ try {
 } finally {
   upstream.closeAllConnections();
   await new Promise(resolve => upstream.close(resolve));
-  // The profile is disposable. Preserve its test records for inspection.
 }

@@ -1,7 +1,3 @@
-/**
- * sections 单测 —— 「按供应商分段」列表派生 + 可见性决策(renderer 与 IM /model 共享的 SSoT)。
- */
-
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -69,7 +65,6 @@ describe('buildProviderSections', () => {
       isVisible: () => true,
     });
     expect(sections.map((s) => s.provider.id)).toEqual(['anthropic', 'xd']);
-    // Opus 在 anthropic + xd 各出现一次
     expect(sections[0].models.map((m) => m.id)).toEqual(['claude-opus-4-8']);
     expect(sections[1].models.map((m) => m.id)).toEqual(['claude-opus-4-8', 'gpt-5.5']);
   });
@@ -93,9 +88,8 @@ describe('buildProviderSections', () => {
       agent: 'claude-code',
       selectedModelId: 'gpt-5.5',
       selectedProviderId: 'xd',
-      isVisible: () => false, // 全部隐藏
+      isVisible: () => false,
     });
-    // 仅保留当前选中那行
     expect(sections).toHaveLength(1);
     expect(sections[0].models.map((m) => m.id)).toEqual(['gpt-5.5']);
   });
@@ -114,7 +108,7 @@ describe('buildProviderSections', () => {
     const sections = buildProviderSections({
       providers: [anthropic, xd],
       agent: 'claude-code',
-      isVisible: (pid) => pid === 'xd', // 只放行 xd
+      isVisible: (pid) => pid === 'xd',
     });
     expect(sections.map((s) => s.provider.id)).toEqual(['xd']);
   });
@@ -219,6 +213,13 @@ describe('resolveModelIconKind', () => {
     expect(resolveModelIconKind('grok')).toBeNull();
     expect(resolveModelIconKind('https://evil.example/icon.svg')).toBeNull();
   });
+  it('连接标记优先于模型图标，普通供应商标记照常解析模型图标', () => {
+    expect(resolveModelIconKind('gpt', 'openai-spectrum')).toBe('codex');
+    expect(resolveModelIconKind('claude', 'anthropic')).toBe('claude');
+    expect(resolveModelIconKind('claude', 'work')).toBeNull();
+    expect(resolveModelIconKind('claude', 'personal')).toBeNull();
+    expect(resolveModelIconKind('codex', 'mark-openai')).toBeNull();
+  });
 });
 
 describe('visibleModelUnion', () => {
@@ -247,7 +248,6 @@ describe('visibleModelUnion', () => {
       'claude-code',
       (pid, m) => !(pid === 'anthropic' && m.id === 'claude-opus-4-8'),
     );
-    // anthropic 下被隐藏, 但 xd 下可见 -> 仍在清单里
     expect(out.map((m) => m.id)).toEqual(['claude-opus-4-8', 'codex/gpt-5.5', 'gpt-5.5']);
   });
 

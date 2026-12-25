@@ -23,20 +23,23 @@ export function useMobileTurnChanges({
     key: string;
     summaries: readonly MobileTurnChanges[];
   }>();
-  const key = enabled && syncKey && owner.accountKey && !isScopedPeer(deviceId)
-    ? JSON.stringify([owner.accountKey, owner.generation, deviceId, sessionId, syncKey]) : null;
+  const key = enabled && owner.accountKey && !isScopedPeer(deviceId)
+    ? JSON.stringify([owner.accountKey, owner.generation, deviceId, sessionId]) : null;
 
   useFocusEffect(useCallback(() => {
-    if (!key) return;
+    if (!key || !syncKey) return;
     let active = true;
-    let history: MobileTurnChanges[] = [];
+    let history: readonly MobileTurnChanges[] | null = null;
     const updates = new Map<string, MobileTurnChanges>();
     const current = () => active && isMobileAuthOwnerCurrent(owner);
     const publish = () => {
       if (!current()) return;
-      const merged = new Map(history.map((summary) => [summary.id, summary]));
-      for (const [id, summary] of updates) merged.set(id, summary);
-      setSnapshot({ key, summaries: [...merged.values()] });
+      setSnapshot((previous) => {
+        const base = history ?? (previous?.key === key ? previous.summaries : EMPTY);
+        const merged = new Map(base.map((summary) => [summary.id, summary]));
+        for (const [id, summary] of updates) merged.set(id, summary);
+        return { key, summaries: [...merged.values()] };
+      });
     };
     const listen = (source: string, payload: unknown) => {
       if (!current() || source !== deviceId || !payload || typeof payload !== 'object') return;
@@ -62,14 +65,12 @@ export function useMobileTurnChanges({
         return summary ? [summary] : [];
       });
       publish();
-    }).catch(() => {
-      // Older hosts and disconnected peers keep the message timeline usable.
-    });
+    }).catch(() => {});
     return () => {
       active = false;
       unsubscribe();
     };
-  }, [deviceId, invoke, key, owner, sessionId]));
+  }, [deviceId, invoke, key, owner, sessionId, syncKey]));
 
   return key && snapshot?.key === key ? snapshot.summaries : EMPTY;
 }

@@ -180,7 +180,6 @@ describe('resolveAndroidSigningEnv（path/alias 来自 region JSON,两口令来�
   });
 });
 
-// Expo prebuild(SDK 56 / RN 0.85)android/app/build.gradle 的代表性片段。
 const TEMPLATE_GRADLE = `android {
     ndkVersion rootProject.ext.ndkVersion
     signingConfigs {
@@ -208,14 +207,10 @@ const TEMPLATE_GRADLE = `android {
 describe('patchBuildGradleSigning', () => {
   it('注入 release signingConfig 且把 release buildType 切到 .release', () => {
     const out = patchBuildGradleSigning(TEMPLATE_GRADLE);
-    // 注入了 env 驱动的 release 签名块
     expect(out).toContain('storeFile file(System.getenv("XDT_ANDROID_KEYSTORE_PATH"))');
     expect(out).toContain('keyPassword System.getenv("XDT_ANDROID_KEY_PASSWORD")');
-    // release buildType 现在用 signingConfigs.release
     expect(out).toMatch(/release\s*\{[\s\S]*?signingConfig signingConfigs\.release/);
-    // debug buildType 仍用 signingConfigs.debug(未误伤)
     expect(out).toMatch(/debug\s*\{\s*signingConfig signingConfigs\.debug/);
-    // 注入的 release 签名块口令走 getenv,不出现明文赋值(如 storePassword 'xxx')
     expect(out).toContain('storePassword System.getenv("XDT_ANDROID_KEYSTORE_PASSWORD")');
     expect(out).not.toContain('storePassword System.getenv("XDT_ANDROID_KEYSTORE_PASSWORD") \'');
   });

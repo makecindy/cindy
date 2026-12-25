@@ -46,8 +46,6 @@ function setup(
   };
 }
 describe('native mobile task preferences', () => {
-  // unit: the remote user settings use the same choices as the local picker;
-  // saving full access keeps the Host-owned directory and returns the saved mode.
   it('offers the ordinary three modes and persists an explicit full-access choice', async () => {
     const h = setup(), before = h.service.read('plugin', 'installed-1');
     expect(before.permissionModes).toEqual(['ask', 'auto', 'bypassPermissions']);
@@ -140,9 +138,6 @@ describe('native mobile task preferences', () => {
     ).rejects.toThrow('OWNER_CHANGED');
     expect(h.write).not.toHaveBeenCalled();
   });
-  // Rule (2026-11-16, model-selector-unified.md): plugin task settings list other computers
-  // and shares like an ordinary task. The location is saved with the model and checked
-  // against that location's catalog, never this Host's; a Host model clears it. tier: unit.
   it('saves a remote run location without the Host catalog and clears it for a Host model', async () => {
     const validate = vi.fn(async (_config: PluginTaskConfig) => {});
     const h = setup(validate),
@@ -166,8 +161,6 @@ describe('native mobile task preferences', () => {
       { expectedRevision: restored.revision, model: null }, () => {});
     expect(reset.config).toEqual({ permissionMode: 'plan' });
   });
-  // Old Desktop controllers resend the complete model while changing permissions or tuning.
-  // That echo must not replace a remote source with the Host's same-named provider. tier: unit.
   it('preserves the remote source in legacy model echoes and accepts an explicit same-named Host choice', async () => {
     const h = setup(), remote = { ...route, agentDeviceId: 'share:abc' };
     const saved = await h.service.update('plugin', 'installed-1',
@@ -182,6 +175,24 @@ describe('native mobile task preferences', () => {
     const local = await h.service.update('plugin', 'installed-1',
       { expectedRevision: tuned.revision, model: { ...route, agentDeviceId: null } }, () => {});
     expect(local.config).toEqual({ ...route, agentDeviceId: null, permissionMode: 'auto' });
+  });
+
+  it('validates the local host catalog before saving plugin task models', async () => {
+    const h = setup(undefined, [{
+      key: 'engine:test', providerId: 'acp-plugin:engine:test', availability: { state: 'available' },
+      hostModelRouting: { protocols: ['openai-responses'] }, models: [],
+    }]);
+    const expectedRevision = h.service.read('plugin', 'installed-1').revision;
+    const model = { ...route, agentKind: 'acp', providerId: 'acp-plugin:engine:test@selected', fastMode: false };
+    const save = (input: typeof model & { agentDeviceId?: string }) =>
+      h.service.update('plugin', 'installed-1', { expectedRevision, model: input }, () => {});
+    h.providers.mockResolvedValueOnce([]);
+    await expect(save(model)).rejects.toThrow('PLUGIN_MODEL_UNAVAILABLE');
+    await expect(save({ ...model, model: 'deleted' })).rejects.toThrow('PLUGIN_MODEL_UNAVAILABLE');
+    await expect(save({ ...model, agentDeviceId: 'mac-2' })).rejects.toThrow('PLUGIN_MODEL_UNAVAILABLE');
+    expect(h.write).not.toHaveBeenCalled();
+    expect((await save(model)).config).toMatchObject(model);
+    expect(h.providers).toHaveBeenCalledTimes(3);
   });
 
   it('saves validated plugin-engine (acp) routes and rejects invalid fastMode or provider prefix', async () => {
@@ -208,8 +219,7 @@ describe('native mobile task preferences', () => {
     const saved = await h.service.update('plugin', 'installed-1',
       { expectedRevision: before.revision, model: acp }, () => {});
     expect(saved.config).toEqual({ ...acp, permissionMode: 'plan' });
-    // Smart route previewing to a plugin engine keeps modelGroup alongside the acp fallback.
-    // tier: unit, regression (2026-11-29).
+    expect(h.providers).not.toHaveBeenCalled();
     const grouped = await h.service.update('plugin', 'installed-1',
       { expectedRevision: saved.revision, model: { ...acp, modelGroup: 'dashen' } }, () => {});
     expect(grouped.config).toEqual({ ...acp, modelGroup: 'dashen', permissionMode: 'plan' });

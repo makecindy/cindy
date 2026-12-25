@@ -1,18 +1,3 @@
-/**
- * prPublishFallback.test.ts — Turn-end fallback for missed `cindy-github` `pr_card(published: true)`.
- *
- * 测试价值
- * - 生产入口与可观察结果：调用 isGhPrCreateCommand、TurnPrPublishTracker 与 runPublishedPrCardFallback；
- *   验证正常完成且通过 `gh pr create` 创建了 GitHub PR 却漏调 `pr_card` 的轮次会补调
- *   `cindy-github` `pr_card(published: true)`（附带 session_context 与 cardService 登记/收口），
- *   而普通 PR 链接、已调 `pr_card`、失败/中断轮次、远程会话、插件未就绪或切号后均不误触发。
- * - Bug／规则依据：真实长轮次任务创建 PR #12736 后跳过 `pr_card(published: true)` 导致自动跟进未启动。
- * - 现有覆盖缺口：相邻测试（assistantReplyHook.test.ts、prRefsStore.test.ts）只测回复重写与链接提取，
- *   未覆盖 `gh pr create` 强信号追踪与漏调 `pr_card` 的 turn-end 兜底编排。
- * - 最小失败输入：轮次内 exec 执行 `gh pr create` 输出 PR URL 后直接 `done`，不调 `pr_card`。
- * - tier：unit（纯内存依赖注入，无真实网络/子进程/Electron）。
- */
-
 import { describe, it, expect, vi } from 'vitest';
 import {
   isGhPrCreateCommand,
@@ -120,7 +105,6 @@ describe('TurnPrPublishTracker', () => {
         url: 'https://github.com/makecindy/cindy/pull/12736',
       },
     ]);
-    // Subsequent turn starts clean.
     expect(tracker.finishTurn(true)).toEqual([]);
   });
 
@@ -189,7 +173,6 @@ describe('TurnPrPublishTracker', () => {
   it('ignores non-create commands, failed creates, failed pr_card, and interrupted turns', () => {
     const tracker = new TurnPrPublishTracker();
     tracker.beginTurn();
-    // Ordinary gh pr view is not creation
     tracker.handleEvent({
       type: 'tool_use',
       data: { toolUseId: 'v1', toolName: 'Bash', input: { command: 'gh pr view 12736' } },
@@ -198,7 +181,6 @@ describe('TurnPrPublishTracker', () => {
       type: 'tool_result',
       data: { toolUseIds: ['v1'], summary: 'https://github.com/makecindy/cindy/pull/12736' },
     });
-    // Failed gh pr create
     tracker.handleEvent({
       type: 'tool_use',
       data: { toolUseId: 'c-err', toolName: 'Bash', input: { command: 'gh pr create --fill' } },
@@ -213,7 +195,6 @@ describe('TurnPrPublishTracker', () => {
     });
     expect(tracker.finishTurn(true)).toEqual([]);
 
-    // Interrupted turn discards created PR
     tracker.beginTurn();
     tracker.handleEvent({
       type: 'tool_use',
@@ -225,7 +206,6 @@ describe('TurnPrPublishTracker', () => {
     });
     expect(tracker.finishTurn(false)).toEqual([]);
 
-    // Failed pr_card after create does NOT mask fallback
     tracker.beginTurn();
     tracker.handleEvent({
       type: 'tool_use',
@@ -253,7 +233,6 @@ describe('TurnPrPublishTracker', () => {
   it('tracks PowerShell tool creations and preserves tool_result_full failure over follow-up summary', () => {
     const tracker = new TurnPrPublishTracker();
     tracker.beginTurn();
-    // Claude Code on Windows emits toolName: "PowerShell" with input.command
     tracker.handleEvent({
       type: 'tool_use',
       source: 'claude-code',
@@ -272,7 +251,6 @@ describe('TurnPrPublishTracker', () => {
         isError: false,
       },
     });
-    // Codex emits tool_result_full(isError: true) followed by a plain summary tool_result("failed"/"completed")
     tracker.handleEvent({
       type: 'tool_use',
       source: 'codex',
@@ -303,7 +281,6 @@ describe('TurnPrPublishTracker', () => {
         summary: 'completed',
       },
     });
-    // Failed gh pr create followed by a summary with a PR URL must also stay failed
     tracker.handleEvent({
       type: 'tool_use',
       source: 'codex',
@@ -323,9 +300,6 @@ describe('TurnPrPublishTracker', () => {
     expect(tracker.finishTurn(true).map((r) => r.prNumber)).toEqual([202]);
   });
 
-  // 回归依据：PR #14054 / #14011 轮次内执行 gh pr create 后误传 pr_card(published: false) 且未交接，
-  // 回执 auto_follow=true 却无 follow_state/follow_handoff/existing_task/todo，旧追踪器直接静默抑制兜底。
-  // 最小失败输入：gh pr create 成功 + pr_card(published: false) 返回 auto_follow:true 无跟进态且无交接 → finishTurn 应返回该 PR。
   it('triggers fallback when post-create pr_card omitted published=true and left auto_follow unhandled without handoff', () => {
     const unhandledReceipt = JSON.stringify({
       ok: true,
@@ -389,7 +363,6 @@ describe('TurnPrPublishTracker', () => {
       },
     });
 
-    // 1. Handed off via cindy_helper send_to_session or scheduled via cindy_scheduler schedule_create for the same PR
     for (const handoffEvent of [
       {
         toolName: 'mcp:cindy_helper:call_tool',
@@ -414,7 +387,6 @@ describe('TurnPrPublishTracker', () => {
       expect(tracker.finishTurn(true)).toEqual([]);
     }
 
-    // 2. Card already reports auto_follow off, draft, existing_task, follow_state, or follow_handoff
     for (const resultOverrides of [
       { settings: { auto_follow: false } },
       { stage: 'draft', pr: { number: 14054, draft: true, state: 'open' } },
@@ -451,9 +423,6 @@ describe('TurnPrPublishTracker', () => {
     }
   });
 
-  // 回归依据：同一轮内无关的 send_to_session / schedule_create、指向其他 PR 或失败的交接调用，
-  // 不能抑制当前新创建 PR 的自动跟进兜底；多 PR 同轮创建时也必须按 PR 粒度判定。
-  // 最小失败输入：gh pr create #14054 + unhandled pr_card(published: false) + 无关 send_to_session/schedule_create → finishTurn 仍应返回 #14054。
   it('does not let unrelated, other-PR, or failed handoffs suppress fallback and scopes multi-PR handling per PR', () => {
     const unhandledReceipt = (num: number) =>
       JSON.stringify({
@@ -514,7 +483,6 @@ describe('TurnPrPublishTracker', () => {
       expect(tracker.finishTurn(true).map((r) => r.prNumber)).toEqual([14054]);
     }
 
-    // Two PRs created in one turn: handing off #14054 leaves #14055 eligible for fallback.
     const multiHandoff = new TurnPrPublishTracker();
     multiHandoff.beginTurn();
     multiHandoff.handleEvent({ type: 'tool_use', data: { toolUseId: 'c1', toolName: 'Bash', input: { command: 'gh pr create --fill' } } });
@@ -538,7 +506,6 @@ describe('TurnPrPublishTracker', () => {
     multiHandoff.handleEvent({ type: 'tool_result_full', data: { toolUseId: 'h1', fullText: '{"ok":true}', isError: false } });
     expect(multiHandoff.finishTurn(true).map((r) => r.prNumber)).toEqual([14055]);
 
-    // Two PRs created in one turn: calling pr_card(published: true) for #14054 must not hide missed #14055.
     const multiCard = new TurnPrPublishTracker();
     multiCard.beginTurn();
     multiCard.handleEvent({ type: 'tool_use', data: { toolUseId: 'c1', toolName: 'Bash', input: { command: 'gh pr create --fill' } } });
@@ -555,12 +522,9 @@ describe('TurnPrPublishTracker', () => {
     });
     expect(multiCard.finishTurn(true).map((r) => r.prNumber)).toEqual([14055]);
   });
-  // 回归（makecindy/cindy#13988）：Antigravity ACP 把命令串当作 toolName、acpKind='execute'、入参键为 CommandLine，
-  // 且 git push + gh pr create 输出超长被截断到文件（tool_result 不含 PR URL），PR 链接只在后续助手回复中出现。
   it('detects ACP execute tool with CommandLine input and resolves truncated PR URL from post-create reply', () => {
     const tracker = new TurnPrPublishTracker();
     tracker.beginTurn();
-    // Unrelated earlier PR lookup must not be mistaken for a newly created PR.
     tracker.handleEvent({
       type: 'tool_use',
       source: 'acp',
@@ -580,7 +544,6 @@ describe('TurnPrPublishTracker', () => {
         isError: false,
       },
     });
-    // ACP emits command title as toolName + acpKind='execute' + PascalCase CommandLine
     const createCmd =
       'cd /repo && git push -u origin feat/realtime-voice-harness && gh pr create -R makecindy/cindy --base main --head feat/realtime-voice-harness --title "feat"';
     tracker.handleEvent({
@@ -593,7 +556,6 @@ describe('TurnPrPublishTracker', () => {
         input: { CommandLine: createCmd, WaitMsBeforeAsync: 10000 },
       },
     });
-    // Truncated git push output without the trailing PR URL
     tracker.handleEvent({
       type: 'tool_result_full',
       source: 'acp',
@@ -649,7 +611,6 @@ describe('TurnPrPublishTracker', () => {
   it('recognizes ACP mcpToolName for pr_card suppression and falls back to toolName when execute input is empty', () => {
     const tracker = new TurnPrPublishTracker();
     tracker.beginTurn();
-    // Initial ACP tool_use may carry command only in toolName (or arrive via acpInputPatch)
     tracker.handleEvent({
       type: 'tool_use',
       source: 'acp',
@@ -669,7 +630,6 @@ describe('TurnPrPublishTracker', () => {
         isError: false,
       },
     });
-    // ACP pr_card may show a display title as toolName while placing canonical name in mcpToolName
     tracker.handleEvent({
       type: 'tool_use',
       source: 'acp',
@@ -715,7 +675,6 @@ describe('TurnPrPublishTracker', () => {
       source: 'acp',
       data: { toolUseId: 'ambig-1', fullText: 'truncated output...', isError: false },
     });
-    // Two brand-new PR URLs in the same repo -> ambiguous, must not guess
     tracker.handleEvent({
       type: 'done',
       source: 'acp',
@@ -725,7 +684,6 @@ describe('TurnPrPublishTracker', () => {
     });
     expect(tracker.finishTurn(true)).toEqual([]);
 
-    // Failed create with reply mentioning a PR URL must not trigger
     tracker.beginTurn();
     tracker.handleEvent({
       type: 'tool_use',
@@ -750,10 +708,6 @@ describe('TurnPrPublishTracker', () => {
     expect(tracker.finishTurn(true)).toEqual([]);
   });
 
-  // 回归依据：PR #14180 在 ACP 会话中经 cindy-github call_tool(create_pull_request) 建 PR 且漏调 pr_card，
-  // 原 TurnPrPublishTracker 只识别 shell `gh pr create`，导致漏卡兜底不触发。
-  // 覆盖缺口：缺少插件 create_pull_request 完整 JSON、PR 正文含其他 PR 链接、ACP 截断回退、错误返回与非 /bin shell 路径测试。
-  // 最小失败输入：cindy-github call_tool(name: 'create_pull_request') 返回新 PR 后直接 done，不调 pr_card（tier: unit）。
   it('tracks cindy-github call_tool(create_pull_request), including PR body links, ACP truncation, and error payloads', () => {
     const tracker = new TurnPrPublishTracker();
     tracker.beginTurn();
@@ -801,7 +755,6 @@ describe('TurnPrPublishTracker', () => {
       },
     ]);
 
-    // Truncated ACP tool_result falls back cleanly to assistant final reply scoped by targetRepo
     tracker.beginTurn();
     tracker.handleEvent({
       type: 'tool_use',
@@ -843,7 +796,6 @@ describe('TurnPrPublishTracker', () => {
       },
     ]);
 
-    // Plugin error payload (`ok: false`) must NOT trigger fallback even if reply mentions a PR URL
     tracker.beginTurn();
     tracker.handleEvent({
       type: 'tool_use',
@@ -916,9 +868,6 @@ describe('TurnPrPublishTracker', () => {
     ]);
   });
 
-  // 回归依据：ACP 会话中以 `bash -euo pipefail <<'BASH'` 包裹 `PR_URL="$(gh pr create --repo ... --body "$(cat <<'EOF'...)")"`
-  // 建 PR 后未调 `pr_card`，旧解析器把 shell stdin heredoc 整段跳过且未剥离双引号赋值 `VAR="$(`，导致漏卡兜底静默失效。
-  // 最小失败输入：execute 工具运行 `bash -euo pipefail <<'BASH'` 内嵌 `PR_URL="$(gh pr create ...)"` 并直接结束轮次（tier: unit）。
   it('tracks gh pr create inside executable shell heredocs and double-quoted command substitutions with targetRepo', () => {
     const cmd = [
       "bash -euo pipefail <<'BASH'",
@@ -968,7 +917,6 @@ describe('TurnPrPublishTracker', () => {
       },
     ]);
 
-    // Truncated stdout falls back cleanly using targetRepo extracted from inside heredoc + "$(...)"
     tracker.beginTurn();
     tracker.handleEvent({
       type: 'tool_use',
@@ -1115,8 +1063,6 @@ describe('runPublishedPrCardFallback', () => {
     expect(deps.log?.warn).toHaveBeenCalled();
   });
 
-  // 回归依据：兜底补调 pr_card 后原先仅入 ghost_cards 无消息流锚点，聊天区看不到 PR 卡片。
-  // 最小失败输入：finalizeCardCall 返回 true 时必须调用 anchorFallbackCard；未出卡或切号时不调用（tier: unit）。
   it('anchors the fallback PR card into chat only when pr_card succeeded with a rendered card', async () => {
     const anchorFallbackCard = vi.fn(async () => undefined);
     const withCard = makeDeps({

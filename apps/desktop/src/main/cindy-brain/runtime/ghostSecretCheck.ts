@@ -1,4 +1,4 @@
-import type { GhostSecretDecl } from '../../../shared/ghost.js';
+import { ghostNetworkTargetMatches, ghostSecretInjections, type GhostSecretDecl } from '../../../shared/ghost.js';
 
 const activeChecks = new Map<string, number>();
 const LIMIT = 64 * 1024;
@@ -26,7 +26,6 @@ async function jsonBody(response: Response): Promise<unknown> {
   } finally { await reader.cancel(); }
 }
 
-/** Candidate checks never write the vault or reuse the network slot's token cache. */
 export async function checkGhostSecret(args: {
   instanceKey: string;
   secret: GhostSecretDecl;
@@ -67,10 +66,13 @@ export async function checkGhostSecret(args: {
       token = exchanged;
     }
     const check = secret.check;
-    const data = await post(check.url, check.bodyFormat.replace('{value}', () => JSON.stringify(value).slice(1, -1)), {
-      'Content-Type': 'application/json',
-      [secret.inject.header]: secret.inject.format.replace('{value}', () => token),
-    });
+    const checkUrl = new URL(check.url);
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    for (const inject of ghostSecretInjections(secret.inject)) {
+      if (inject.hosts && !inject.hosts.some(pattern => ghostNetworkTargetMatches(pattern, checkUrl))) continue;
+      headers[inject.header] = inject.format.replace('{value}', () => token);
+    }
+    const data = await post(check.url, check.bodyFormat.replace('{value}', () => JSON.stringify(value).slice(1, -1)), headers);
     const valid = atPath(data, check.validPath);
     if (typeof valid !== typeof check.validValue) throw new Error('shape');
     const result: { valid: boolean; expiresAt?: string } = { valid: valid === check.validValue };
@@ -90,8 +92,6 @@ export async function checkGhostSecret(args: {
       }
     }
     const body = JSON.stringify(result);
-    // Only locally constructed boolean/ISO fields leave this boundary. Substring
-    // matching credentials against that JSON rejects valid short keys (e.g. 'true').
     return { status: 200, body };
   } catch {
     return { status: !isCurrent() ? 403 : controller.signal.aborted ? 504 : 502,

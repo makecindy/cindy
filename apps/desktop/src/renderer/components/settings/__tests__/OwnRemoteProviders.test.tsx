@@ -25,6 +25,7 @@ import {
   prefetchRemotePluginEngines,
   resetPluginEnginesStoreForTests,
 } from '@/hooks/usePluginEngines';
+import { evictDeviceProviders } from '@/hooks/useDeviceProviders';
 import { useControllableDevices } from '@/hooks/useControllableDevices';
 
 vi.mock('react-i18next', () => ({
@@ -45,6 +46,19 @@ vi.mock('@/hooks/useDevicesProviders', () => ({
     return catalogs.value;
   },
 }));
+
+const refresh = vi.hoisted(() => ({
+  catalog: vi.fn(),
+  error: vi.fn(),
+}));
+vi.mock('@/lib/remoteCatalogSnapshot', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/remoteCatalogSnapshot')>();
+  return { ...actual, refreshRemoteCatalogSnapshot: refresh.catalog };
+});
+vi.mock('@/lib/toast', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/toast')>();
+  return { ...actual, toast: { ...actual.toast, error: refresh.error } };
+});
 
 const usage = vi.hoisted(() => ({
   localClaude: vi.fn(),
@@ -100,10 +114,6 @@ beforeEach(() => {
 
 afterEach(() => cleanup());
 
-// Test value: settings used to mix shared-out providers with ordinary groups. Exercise the real
-// classification hook through local/manage-share summaries; existing row tests have no sharing state.
-// Minimal input: two host summaries, a late old-account response, hidden events and an old host.
-// Tier: unit; in-memory responses and fake timers, with no network or real waiting.
 describe('useOwnedProviderShares', () => {
   let originalApi: Window['electronAPI'];
   let changed: () => void;
@@ -169,7 +179,6 @@ describe('useOwnedProviderShares', () => {
     expect([...result.current.get(null)!]).toEqual([]);
   });
 
-  // Greptile discussion_r4408622288: OWNED_CHANGED previously kept querying while hidden.
   it('pauses event and timer reads while hidden, then refreshes the visible classification', async () => {
     vi.useFakeTimers();
     const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
@@ -306,8 +315,6 @@ describe('useOwnRemoteProviders', () => {
     }
   });
 
-  // Settings list regression: existing group tests only cover explicit group members. A merged
-  // Claude entry can still be in the host catalog alongside its Anthropic pool. Unit, in memory.
   it('hides merged entries unless the host still shares them or they represent a group', async () => {
     devices.value = [{ deviceId: 'mini-a', name: 'Mac Mini', platform: 'darwin' }];
     const group = { strategy: 'expiring', members: [{ kind: 'local' }, { kind: 'device', agentDeviceId: 'mini-b', providerId: 'anthropic' }] };
@@ -366,8 +373,6 @@ describe('OwnRemoteProviderRows / OwnRemoteProviderDetail', () => {
     expect(onSelect).toHaveBeenCalledWith(entry.key);
   });
 
-  // PR #9941 review, unit: a same-account computer's enterprise provider arrives as an opaque
-  // byok-<uuid> with display-only routing; the host-supplied logoKind must still win over a monogram.
   it('renders the host-supplied enterprise artwork for a remote organization provider', () => {
     const enterprise: OwnRemoteProvider = {
       ...entry,
@@ -408,10 +413,95 @@ describe('OwnRemoteProviderRows / OwnRemoteProviderDetail', () => {
     expect(screen.getByRole('button', { name: 'settings.providers.detail.moreActionsAria' })).toBeTruthy();
   });
 
-  // 测试价值：通过真实详情、订阅 hook 与额度卡验证 provider-sharing.md §5.2 的只读远程额度。
-  // 现有测试只覆盖模型列表，hook 测试不能发现详情漏接额度；最小输入是一台电脑上的 OAuth 连接。
-  // tier: unit，隔离底层用量读取，不依赖网络；切换到无快照的电脑还应移除上一台的额度。
-  // 单独运行本文件：3.62s 墙钟（Vitest 2.43s，2026-10-22）。
+  it('refreshes the selected computer once and shows the updated models in place', async () => {
+    const { useDevicesProviders } = await vi.importActual<typeof import('@/hooks/useDevicesProviders')>(
+      '@/hooks/useDevicesProviders',
+    );
+    const { refreshRemoteCatalogSnapshot } = await vi.importActual<typeof import('@/lib/remoteCatalogSnapshot')>(
+      '@/lib/remoteCatalogSnapshot',
+    );
+    const deviceId = 'refresh-computer';
+    const remoteCatalog = (id: string, name: string) => ({
+      providers: [provider('anthropic', {
+        models: { 'claude-code': [{ id, name, contextWindow: 200_000, efforts: [] }] },
+      })],
+    });
+    const initial = remoteCatalog('opus', 'Opus 5.5');
+    const updated = remoteCatalog('new-opus', 'New Opus');
+    let resolveRefresh!: (value: typeof updated) => void;
+    const list = vi.fn().mockResolvedValueOnce(initial).mockImplementationOnce(() => new Promise((resolve) => {
+      resolveRefresh = resolve;
+    }));
+    const originalApi = window.electronAPI;
+    window.electronAPI = {
+      ...originalApi,
+      deviceLink: {
+        invoke: async (id: string, channel: string) => channel === 'maker:provider:list' ? list(id) : {},
+      },
+    } as unknown as Window['electronAPI'];
+    refresh.catalog.mockReset().mockImplementationOnce(refreshRemoteCatalogSnapshot);
+
+    function Detail() {
+      const snapshot = useDevicesProviders([deviceId], { retainDisplaySnapshot: true }).get(deviceId);
+      const current = snapshot?.providers[0];
+      return current && snapshot ? <OwnRemoteProviderDetail entry={{
+        ...entry, key: ownRemoteProviderKey(deviceId, current.id), deviceId, provider: current,
+        modelVisibilityOverrides: snapshot.modelVisibilityOverrides,
+      }} /> : null;
+    }
+
+    try {
+      render(<Detail />);
+      expect(await screen.findByText('Opus 5.5')).toBeTruthy();
+      const button = screen.getByRole('button', { name: 'settings.providers.models.refreshBuiltinAria' }) as HTMLButtonElement;
+      act(() => {
+        button.click();
+        button.click();
+      });
+      expect(refresh.catalog).toHaveBeenCalledExactlyOnceWith(deviceId);
+      expect(button.disabled).toBe(true);
+      expect(button.getAttribute('aria-busy')).toBe('true');
+      await waitFor(() => expect(list.mock.calls).toEqual([[deviceId], [deviceId]]));
+      await act(async () => resolveRefresh(updated));
+      expect(await screen.findByText('New Opus')).toBeTruthy();
+      expect(screen.queryByText('Opus 5.5')).toBeNull();
+      expect(button.disabled).toBe(false);
+      expect(button.getAttribute('aria-busy')).toBe('false');
+    } finally {
+      cleanup();
+      evictDeviceProviders(deviceId);
+      window.electronAPI = originalApi;
+    }
+  });
+
+  it('offers a retry after a failed refresh and suppresses a late failure after the owner changes', async () => {
+    refresh.error.mockClear();
+    refresh.catalog.mockReset().mockImplementationOnce(async (deviceId: string) => {
+      evictDeviceProviders(deviceId, { error: 'offline', keepIdle: true });
+    });
+    const { unmount } = render(<OwnRemoteProviderDetail entry={entry} />);
+    const button = screen.getByRole('button', { name: 'settings.providers.models.refreshBuiltinAria' });
+    await act(async () => fireEvent.click(button));
+    expect(refresh.error).toHaveBeenCalledWith('settings.providers.models.refreshFailed', {
+      action: { label: 'settings.providers.button.retry', onClick: expect.any(Function) },
+    });
+
+    let rejectRefresh!: (error: Error) => void;
+    refresh.catalog.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => {
+      rejectRefresh = reject;
+    }));
+    act(() => refresh.error.mock.calls[0][1].action.onClick());
+    expect(refresh.catalog.mock.calls).toEqual([['mini-a'], ['mini-a']]);
+    setDataOwnerGeneration('new-owner', 1);
+    try {
+      await act(async () => rejectRefresh(new Error('offline')));
+      expect(refresh.error).toHaveBeenCalledTimes(1);
+    } finally {
+      unmount();
+      setDataOwnerGeneration(null, 0);
+    }
+  });
+
   it('shows the selected computer’s subscription quota without management actions and clears it on switching', () => {
     const subscription = {
       ...entry,
@@ -421,7 +511,10 @@ describe('OwnRemoteProviderRows / OwnRemoteProviderDetail', () => {
     expect(screen.getByRole('progressbar').getAttribute('aria-valuetext')).toBe('quotaCard.remainingPercent:{"percent":63}');
     expect(usage.remoteClaude).toHaveBeenCalledWith('mini-a', 'anthropic', { live: false });
     expect(usage.localClaude.mock.calls.every(([enabled]) => !enabled)).toBe(true);
-    expect(screen.getAllByRole('button')).toEqual([screen.getByRole('button', { name: 'settings.providers.detail.moreActionsAria' })]);
+    expect(screen.getAllByRole('button')).toEqual([
+        screen.getByRole('button', { name: 'settings.providers.detail.moreActionsAria' }),
+        screen.getByRole('button', { name: 'settings.providers.models.refreshBuiltinAria' }),
+      ]);
     expect(screen.queryByRole('link')).toBeNull();
 
     rerender(<OwnRemoteProviderDetail entry={{ ...subscription, key: ownRemoteProviderKey('mini-b', 'anthropic'), deviceId: 'mini-b' }} />);
@@ -455,11 +548,6 @@ describe('OwnRemoteProviderRows / OwnRemoteProviderDetail', () => {
     expect(screen.queryByText('quotaCard.noWindows')).toBeNull();
   });
 
-  // Test value: OwnRemoteProviderDetail previously called only the default-account quota reader and
-  // dropped additional accounts in a remote computer's subscription pool. Exercise the real detail,
-  // useGroupMemberAccounts, and QuotaHoverCard together; existing tests only stub the legacy single card.
-  // Minimal input: two accounts in one remote pool, a split pool push, an old-host rejection, and an all-paused pool.
-  // Tier: unit; in-memory deviceLink mocks without network or real waiting.
   describe('remote subscription account pools', () => {
     let originalApi: Window['electronAPI'];
     const invoke = vi.fn();
@@ -553,10 +641,12 @@ describe('OwnRemoteProviderRows / OwnRemoteProviderDetail', () => {
       expect(rows[1].textContent).toContain('second@example.com');
       expect(within(rows[1]).getByTestId('quota-plan-badge').textContent).toBe('Max 5×');
       expect(screen.queryByText('paused@example.com')).toBeNull();
-      expect(screen.getAllByRole('button')).toEqual([screen.getByRole('button', { name: 'settings.providers.detail.moreActionsAria' })]);
+      expect(screen.getAllByRole('button')).toEqual([
+        screen.getByRole('button', { name: 'settings.providers.detail.moreActionsAria' }),
+        screen.getByRole('button', { name: 'settings.providers.models.refreshBuiltinAria' }),
+      ]);
       expect(screen.queryByRole('link')).toBeNull();
 
-      // All-paused / empty pool on another computer clears accounts without falling back to the legacy card.
       rerender(<OwnRemoteProviderDetail entry={{ ...subscription, key: ownRemoteProviderKey('mini-b', 'anthropic'), deviceId: 'mini-b' }} />);
       await waitFor(() => expect(invoke).toHaveBeenCalledWith('mini-b', 'maker:subscription-accounts', [{ action: 'read', providerId: 'anthropic' }]));
       expect(screen.queryByTestId('provider-usage-module')).toBeNull();
@@ -628,15 +718,6 @@ describe('OwnRemoteProviderRows / OwnRemoteProviderDetail', () => {
   });
 });
 
-// 测试价值：「设置 → 模型供应商」此前只列本机插件引擎和其他电脑的普通供应商，同账号另一台电脑开放的
-// 插件引擎在新建任务的模型列表里能选，在设置页却看不到。
-// 生产入口：真实 useOwnRemotePluginEngines + 按电脑的引擎目录缓存 + 行与详情，只替换在线电脑列表和
-// Device Link invoke。最小失败输入：一台在线电脑回一个已开放的引擎和一个未开放的引擎。
-// 第二条守住读取次数：在线电脑列表变化时只读新出现的电脑，不把已读过的电脑再读一遍。
-// 用量(2026-11-23 用户反馈：详情看不到那台电脑的用量，而 provider-sharing.md 2026-10-22 裁决要求只读显示)：
-// 最小失败输入是那台电脑回一个 reportsUsage 的引擎、用量读取回一个窗口；修复前详情没有用量块、也不读。
-// 不上报用量的引擎不读，由第一条守住。
-// tier: unit(jsdom，内存 invoke，不联网)。
 describe('plugin engines my other computers open for remote use', () => {
   const invoke = vi.fn();
   let originalApi: Window['electronAPI'];
@@ -662,7 +743,6 @@ describe('plugin engines my other computers open for remote use', () => {
   }
 
   function Page({ active = true }: { active?: boolean }) {
-    // 与设置页相同：电脑列表来自 useOwnRemoteProviderList 用的那份(这里由文件顶部的 mock 提供)。
     const entries = useOwnRemotePluginEngines(useControllableDevices(), active);
     const [selected, setSelected] = useState<string | null>(null);
     const entry = entries.find((item) => item.key === selected);
@@ -708,24 +788,21 @@ describe('plugin engines my other computers open for remote use', () => {
     const row = await screen.findByTestId('own-remote-plugin-engine-row');
     expect(screen.getAllByTestId('own-remote-plugin-engine-row')).toHaveLength(1);
     expect(row.getAttribute('aria-label')).toBe(
-      'settings.providers.remote.rowLabel:{"provider":"Antigravity","device":"Studio Desktop"}',
+      'settings.providers.remote.rowLabel:{"provider":"Google Gemini","device":"Studio Desktop"}',
     );
     fireEvent.click(row);
     const detail = screen.getByTestId('own-remote-plugin-engine-detail');
+    expect(within(detail).getByText('Google Gemini')).toBeTruthy();
+    expect(within(detail).getByText('Antigravity')).toBeTruthy();
     expect(within(detail).getByText('Studio Desktop')).toBeTruthy();
     expect(within(detail).getByText('Gemini 3 Pro')).toBeTruthy();
     expect(within(detail).getByRole('button', { name: 'settings.providers.detail.moreActionsAria' })).toBeTruthy();
     expect(listCalls()).toEqual(['studio-desktop']);
-    // This engine does not report usage: no read and no empty usage block.
     await act(async () => { await Promise.resolve(); });
     expect(usageCalls()).toEqual([]);
     expect(within(detail).queryByTestId('provider-usage-module')).toBeNull();
   });
 
-  // 测试价值(2026-11-27 用户反馈：同账号其他电脑开放的插件引擎应与普通远程供应商显示和操作一致)：
-  // 生产入口：OwnRemotePluginEngineRows + OwnRemotePluginEngineDetail；验证停用态收起模型与用量并展示停用横幅，
-  // 传入 onManage 时提供「远程与分享」入口并触发管理回调。现有测试只覆盖未停用、无分享入口的只读态。
-  // 最小失败输入：一个带 onManage 和 suspended=true 的远程插件引擎条目。tier: unit(jsdom，内存态)。
   it('matches own remote provider detail for share management and suspended state', () => {
     const onManage = vi.fn();
     const base: OwnRemotePluginEngine = {
@@ -775,11 +852,6 @@ describe('plugin engines my other computers open for remote use', () => {
     expect(usageCalls()).toEqual([['studio-desktop', 'maker:get-plugin-engine-usage', ['agy:antigravity']]]);
   });
 
-  // 测试价值(2026-11-27 用户反馈：远端电脑的插件引擎开了 2 个账号，另一台电脑的详情只显示了 1 个号)：
-  // 生产入口：真实 OwnRemotePluginEngineDetail + useGroupMemberAccounts + QuotaHoverCard。
-  // 现有覆盖缺口：上面的单账号用例没有 `engine.accounts`，不走 maker:subscription-accounts 也不展示多账号列表。
-  // 最小失败输入：远端引擎带 `accounts` 且返回 2 个活跃账号和 1 个暂停账号；另覆盖旧宿主拒绝时回退单账号读取。
-  // tier: unit(jsdom，内存 deviceLink invoke)。
   it('lists every active account of a remote multi-account plugin engine and falls back on older hosts', async () => {
     devices.value = [{ deviceId: 'xdmacs', name: 'XDMacS', platform: 'darwin' }];
     const multiEngine = engine('antigravity', {
@@ -829,7 +901,6 @@ describe('plugin engines my other computers open for remote use', () => {
     expect(within(detail).queryByText('paused@example.com')).toBeNull();
     view.unmount();
 
-    // Older host rejects subscription-accounts for acp-plugin:* → fall back to single-account usage.
     invoke.mockImplementation(async (_deviceId: string, channel: string) => {
       if (channel === 'maker:subscription-accounts') throw new Error('Account not found');
       if (channel === 'maker:get-plugin-engine-usage') {
@@ -851,7 +922,6 @@ describe('plugin engines my other computers open for remote use', () => {
     expect(usageCalls()).toEqual([['legacy-mac', 'maker:get-plugin-engine-usage', ['agy:antigravity']]]);
     cleanup();
 
-    // Balance-only account (empty windows, non-empty details) still renders its usage card.
     invoke.mockImplementation(async (_deviceId: string, channel: string) => {
       if (channel === 'maker:subscription-accounts') {
         return {
@@ -884,7 +954,6 @@ describe('plugin engines my other computers open for remote use', () => {
   });
 
   it('reads only a computer that comes online while the page stays open', async () => {
-    // 时钟照常走，只在电脑列表变化前跳过 15 秒的复读间隔，证明不是靠这个间隔才没有重读。
     const realNow = Date.now.bind(Date);
     let skipped = 0;
     vi.spyOn(Date, 'now').mockImplementation(() => realNow() + skipped);
@@ -909,7 +978,6 @@ describe('plugin engines my other computers open for remote use', () => {
     expect(screen.queryByTestId('own-remote-plugin-engine-row')).toBeNull();
 
     await act(async () => {
-      // The remote bootstrap only prefetches for a live subscriber.
       if (hasRemotePluginEngineSubscribers(deviceId)) await prefetchRemotePluginEngines(deviceId);
     });
     expect(await screen.findByTestId('own-remote-plugin-engine-row')).toBeTruthy();

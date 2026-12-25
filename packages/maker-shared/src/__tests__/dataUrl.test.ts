@@ -12,7 +12,7 @@ import {
   replaceInlineBase64DataUrls,
 } from '../dataUrl.js';
 
-const LARGE_BASE64_CHARS = 4_500_000; // > 2^22 (~3.375 MiB raw), above V8 Irregexp stack threshold
+const LARGE_BASE64_CHARS = 4_500_000;
 
 describe('dataUrl linear helpers', () => {
   it('parseBase64DataUrl handles > 2^22 char payloads and preserves header/line-terminator rules', () => {
@@ -25,7 +25,6 @@ describe('dataUrl linear helpers', () => {
     expect(parsed!.header[1]).toBe('Image/PNG');
     expect(parsed!.payload).toHaveLength(LARGE_BASE64_CHARS);
 
-    // Default single-line semantics reject CR/LF/U+2028/U+2029 unless opted in
     expect(parseBase64DataUrl('data:image/png;base64,AA\nAA', /^data:(image\/png);base64$/i)).toBeNull();
     expect(parseBase64DataUrl('data:image/png;base64,AA\u2028AA', /^data:(image\/png);base64$/i)).toBeNull();
     expect(
@@ -34,7 +33,6 @@ describe('dataUrl linear helpers', () => {
       })?.payload,
     ).toBe('AA\nAA');
 
-    // Empty payload rejected unless allowEmpty is true
     expect(parseBase64DataUrl('data:image/png;base64,', /^data:(image\/png);base64$/i)).toBeNull();
     expect(
       parseBase64DataUrl('data:image/png;base64,', /^data:(image\/png);base64$/i, {
@@ -42,7 +40,6 @@ describe('dataUrl linear helpers', () => {
       })?.payload,
     ).toBe('');
 
-    // Oversized header rejected before touching the header regex
     expect(
       parseBase64DataUrl(`data:image/${'a'.repeat(3000)};base64,AAAA`, /^data:(image\/[a-z]+);base64$/i),
     ).toBeNull();
@@ -76,7 +73,6 @@ describe('dataUrl linear helpers', () => {
       expect(isCanonicalBase64(sample), `sample=${JSON.stringify(sample)}`).toBe(quartetRef.test(sample));
     }
 
-    // 8 MB blows V8's default regex stack under the repeating quartet regex.
     const eightMb = 'A'.repeat(8 * 1024 * 1024);
     expect(isCanonicalBase64(eightMb)).toBe(true);
     expect(isCanonicalBase64(`${eightMb.slice(0, -2)}==`)).toBe(true);
@@ -117,7 +113,6 @@ describe('dataUrl linear helpers', () => {
     );
     expect(replaced).toBe('prefix [omitted] trailing data:image/png;base64,=== keep');
 
-    // Stops after at most two '=' padding chars under strict-padding
     expect(
       replaceInlineBase64DataUrls(
         'x data:image/png;base64,AAA===y',
@@ -126,7 +121,6 @@ describe('dataUrl linear helpers', () => {
       ),
     ).toBe('x [img]=y');
 
-    // Case-insensitive loose-whitespace with nested bogus `data:` prefix
     expect(
       replaceInlineBase64DataUrls(
         'err: data:bad DATA:image/jpeg;BASE64,AA BB==!end',
@@ -140,7 +134,6 @@ describe('dataUrl linear helpers', () => {
       ),
     ).toBe('err: data:bad [redacted]!end');
 
-    // No-op returns exact input reference
     const clean = 'plain text without data urls';
     expect(
       replaceInlineBase64DataUrls(

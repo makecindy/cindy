@@ -1,14 +1,3 @@
-/*
- * 测试价值（放行表第 24 行，Host 的 Codex 回环代理要求入站凭据）
- * - 可观察结果：门只认本运行时发给自家 Codex 的令牌头（常量时间比较），认过就把这个头从同一个
- *   请求头对象里删掉；没带、带错、只带网关 key、只带 OAuth token、只带公开占位常量，一律 403
- *   （不是 401），且门从不抛异常；owner 变了就全部拒绝。启动参数里只有 base_url 指向本运行时
- *   正在运行的代理的 provider 才带上这个头，命令行上只有环境变量名，令牌只在环境变量里；
- *   代理没就绪时回落的网关地址、别的本机地址都不带。每个运行时的令牌不同，至少 32 字节。
- * - 规则依据：评审批准的 Codex 入站门清单（只认令牌头，拒绝回 403）。
- * - 最小失败输入：放行网关 key 或占位常量；认过不删头；回 401；给网关回落地址也加头；令牌出现在命令行上。
- * - tier：unit（不起进程、不起端口）。
- */
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CODEX_PROVIDER_OAUTH_PLACEHOLDER_KEY } from '../../../desktop/src/main/maker-host/codex-gateway-config.ts';
@@ -42,10 +31,8 @@ test('only the runtime token is admitted, and it is removed before forwarding', 
     assert.equal(rejection?.status, 403, JSON.stringify(headers));
     assert.equal(rejection?.code, 'inbound_credentials_required');
   }
-  // A check that would otherwise throw still answers 403, not the package's 401.
   const hostile = new Proxy({}, { get() { throw new Error('hostile headers'); } });
   assert.equal(inbound.authorizeInbound(ctx(hostile))?.status, 403);
-  // After an owner change nothing is admitted, not even the token.
   current = false;
   assert.equal(inbound.authorizeInbound(ctx({ [CODEX_PROXY_TOKEN_HEADER]: token }))?.status, 403);
 });
@@ -81,7 +68,6 @@ test('only providers pointing at a running proxy of this runtime carry the heade
   assert.deepEqual(out.extraEnv, { EXISTING: '1', [CODEX_PROXY_TOKEN_ENV]: inbound.token() });
   assert.equal(out.other, 'kept');
   assert.ok(out.extraArgs.every(arg => !arg.includes(inbound.token())), 'the token is never on the command line');
-  // A spawn that points nowhere near our proxies (proxy not ready) gets neither the header nor the variable.
   const direct = { extraArgs: ['-c', `model_providers.cindy_gateway.base_url="${fallbackGateway}"`], extraEnv: {} };
   assert.equal(inbound.withToken(direct), direct);
 });

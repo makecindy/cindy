@@ -20,7 +20,6 @@ export interface ViewStateRow {
   serverRevision: string | null;
   pluginInstance: string | null;
 }
-// These functions are also embedded in the legacy inline worker.
 export function viewStateCardSql(): string {
   return `SELECT m.id, m.content, m.agent_meta AS meta, s.remote_host_id AS remoteHostId,
     v.state_json AS stateJson, v.byte_length AS byteLength, v.server_id AS serverId,
@@ -44,7 +43,7 @@ export function assertViewStateCard(row: ViewStateRow | undefined, binding: View
       !(binding.pluginInstance && row.remoteHostId) &&
       (row.stateJson === null || (row.serverId === binding.serverId &&
         row.serverRevision === binding.serverRevision && row.pluginInstance === binding.pluginInstance));
-  } catch { /* Invalid or replaced cards cannot expose saved drafts. */ }
+  } catch { }
   if (!valid) throw Object.assign(new Error('MCP_APP_CARD_UNAVAILABLE'), { code: 'MCP_APP_CARD_UNAVAILABLE' });
 }
 export function saveMcpAppViewState(db: Database.Database, args: unknown): void {
@@ -65,7 +64,6 @@ export function saveMcpAppViewState(db: Database.Database, args: unknown): void 
   })();
 }
 
-/** Call inside the transaction that marks these tasks deleted; archived tasks retain state. */
 export function deleteDeletedSessionViewStates(db: Database.Database, sessionIds: string[]): void {
   if (!sessionIds.length) return;
   const remove = db.prepare(`DELETE FROM mcp_app_view_states WHERE session_id = ?
@@ -75,7 +73,6 @@ export function deleteDeletedSessionViewStates(db: Database.Database, sessionIds
   for (const sessionId of sessionIds) {
     remove.run(sessionId, sessionId);
     if (!isDeletedPage.get(sessionId)) continue;
-    // Keep the registration for idempotent retries, and clear its task-list text.
     clearPageDisplay ??= db.prepare(`UPDATE plugin_task_requests SET payload = json_remove(payload, '$.hoverText', '$.phase')
       WHERE id = ? AND operation = 'createPage' AND json_valid(payload)`);
     clearPageDisplay.run(sessionId);

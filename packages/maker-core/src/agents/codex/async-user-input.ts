@@ -1,6 +1,5 @@
 import type { ItemEnvelope, ToolRequestUserInputQuestion } from './app-server/protocol.js';
 
-/** Codex 0.159 async questions arrive as messages, not server requests. */
 export function asyncUserInputQuestions(item: ItemEnvelope): ToolRequestUserInputQuestion[] | null {
   if (item.type !== 'agentMessage' || item.delivery !== 'async' || !item.id?.trim()
     || !Array.isArray(item.questions) || item.questions.length === 0) return null;

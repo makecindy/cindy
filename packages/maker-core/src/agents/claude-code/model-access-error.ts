@@ -1,4 +1,3 @@
-/** Recognize model authorization failures without treating every 403 as one. */
 export function isModelAccessDenied(message: string, errorStatus?: number): boolean {
   const jsonStart = message.indexOf('{');
   if (jsonStart >= 0) {
@@ -12,8 +11,6 @@ export function isModelAccessDenied(message: string, errorStatus?: number): bool
         }
       }
     } catch {
-      // SDKs may flatten or truncate an upstream JSON error. Only the specific
-      // denial phrase paired with an HTTP status is a safe textual fallback.
     }
   }
   const forbidden = errorStatus === 403

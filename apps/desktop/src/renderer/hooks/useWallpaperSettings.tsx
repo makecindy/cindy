@@ -42,6 +42,7 @@ import { AppearanceMotionContext } from '../appearance/AppearanceMotionContext';
 import type { DownloadRetryReason } from '@/../shared/downloadProgress';
 
 export interface WallpaperSettings {
+  singleWallpaperUrlDuringPlaylist?: string;
   customizedKeys?: readonly string[];
   motion?: number;
   wallpaperId: WallpaperId;
@@ -59,11 +60,9 @@ export interface WallpaperSettingsContextValue extends WallpaperSettings {
   downloadPending: boolean;
   downloadFailed: boolean;
   downloadProgress: number;
-  /** Why the selected wallpaper's transfer restarted, while Main waits to retry. */
   downloadRetryReason?: DownloadRetryReason;
   retryDownload: () => void;
   visibility: number;
-  /** Last nonzero saved blur; survives settings-section remounts (default 10). */
   lastBlur: number;
   setWallpaper: (id: WallpaperId) => void;
   setVisibility: (value: number) => void;
@@ -75,7 +74,6 @@ export interface WallpaperSettingsContextValue extends WallpaperSettings {
 }
 
 export interface CompanionWallpaperControllerValue extends WallpaperSettingsContextValue {
-  /** True when this buddy has no independent wallpaper and follows the app wallpaper. */
   isFollowingApp: boolean;
   appWallpaperId: WallpaperId;
   appCustomWallpaperUrl?: string;
@@ -141,6 +139,7 @@ function getInitialCompanionWallpapers(): CompanionWallpaperMap {
 
 function pickWallpaperSettings(settings: AppearanceSettings): WallpaperSettings {
   return {
+    ...(settings.singleWallpaperUrlDuringPlaylist !== undefined ? { singleWallpaperUrlDuringPlaylist: settings.singleWallpaperUrlDuringPlaylist } : {}),
     ...(settings.customizedKeys ? { customizedKeys: settings.customizedKeys } : {}),
     ...(settings.motion !== 1 ? { motion: settings.motion } : {}),
     wallpaperId: settings.wallpaperId,
@@ -182,8 +181,6 @@ function companionEntryToWallpaperSettings(
   };
 }
 
-/** `desktopBackground={false}` is for windows without the native backdrop bridge: with no
- * wallpaper they keep their opaque themed canvas instead of mixing with a fixed window backing. */
 export function WallpaperSettingsProvider({
   children,
   desktopBackground = true,
@@ -205,7 +202,6 @@ export function WallpaperSettingsProvider({
   const [visibilityPreview, setVisibilityPreview] = useState<number | null>(null);
   const [failedUrl, setFailedUrl] = useState('');
 
-  // Clear stale drag previews when switching between app and buddy contexts.
   useEffect(() => {
     setBlurPreview(null);
     setVisibilityPreview(null);
@@ -268,8 +264,6 @@ export function WallpaperSettingsProvider({
         : getBuiltinWallpaperBackground(effectiveSettings.wallpaperId);
   useWallpaperBackground({
     background,
-    // 0% keeps the original window backdrop (frosted sidebar over the theme material)
-    // until opt-in; above it, the sidebar tint follows the same transparency.
     desktopBackground:
       desktopBackground && effectiveSettings.wallpaperId === 'none' && effectiveVisibility > 0,
     visibility: effectiveVisibility,
@@ -281,7 +275,6 @@ export function WallpaperSettingsProvider({
         : undefined,
   });
 
-  // Global app wallpaper persistence queue
   const settingsRef = useRef(settings);
   const confirmedRef = useRef(settings);
   const pendingRef = useRef<Array<{ id: number; patch: Partial<WallpaperSettings> }>>([]);
@@ -333,7 +326,6 @@ export function WallpaperSettingsProvider({
     };
   }, [onAppearanceChange]);
 
-  // Per-buddy wallpaper persistence queue
   const companionMapRef = useRef(companionWallpapers);
   const confirmedCompanionRef = useRef(companionWallpapers);
   const pendingCompanionRef = useRef<
@@ -523,8 +515,6 @@ export function WallpaperSettingsProvider({
   );
   const previewVisibility = useCallback((value: number | null) => {
     const next = value === null ? null : clampAppearanceWallpaperVisibility(value);
-    // Keyboard commit precedes change in Radix. Read the optimistic committed
-    // value synchronously so a failed save cannot leave a stale preview behind.
     setVisibilityPreview(
       next === getBackgroundVisibility(settingsRef.current, isDarkRef.current) ? null : next,
     );
@@ -542,8 +532,6 @@ export function WallpaperSettingsProvider({
   );
   const previewBlur = useCallback((value: number | null) => {
     const blur = value === null ? null : clampAppearanceWallpaperBlur(value);
-    // Radix keyboard input commits before its change callback. Do not recreate
-    // a preview for the value already queued for saving (or the unchanged value).
     setBlurPreview(blur === (settingsRef.current.wallpaperBlur ?? 0) ? null : blur);
   }, []);
   const resetWallpaper = useCallback(() => {
@@ -627,7 +615,6 @@ export function WallpaperSettingsProvider({
     ],
   );
 
-  // Stable action callbacks so preview/route hooks and slider effects never churn on state updates.
   const companionActions = useMemo<CompanionWallpaperActionsContextValue>(
     () => ({
       setRouteCompanionKey,
@@ -710,7 +697,6 @@ export function useWallpaperSettings(): WallpaperSettingsContextValue {
   return context;
 }
 
-/** Bind the active window route's buddy key so entering a buddy switches the whole window wallpaper. */
 export function useSetRouteCompanionWallpaper(key: string | null): void {
   const actions = useContext(CompanionWallpaperActionsContext);
   useLayoutEffect(() => {
@@ -722,7 +708,6 @@ export function useSetRouteCompanionWallpaper(key: string | null): void {
   }, [actions, key]);
 }
 
-/** Temporarily preview a buddy's wallpaper while its settings page is open (e.g. from a group chat). */
 export function usePreviewCompanionWallpaper(key: string | null): void {
   const actions = useContext(CompanionWallpaperActionsContext);
   useLayoutEffect(() => {

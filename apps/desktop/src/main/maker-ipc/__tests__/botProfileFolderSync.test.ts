@@ -1,11 +1,3 @@
-/**
- * 文件 → 冻结快照的对账。
- *
- * 最要紧的一条是**不能无限派生**:文件和快照在两边的形状不一样(用户画像在数据库
- * 里躺在 config 里,在磁盘上是独立的 USER.md),比对时没拉回同一个形状的话,每次
- * 对账都判成「变了」,伙伴的版本号会一路涨上去,每开一个任务就换一次版本。
- */
-
 import { describe, expect, it, vi } from 'vitest';
 
 import type { BotProfileFolderContent } from '../botProfileFolder';
@@ -55,7 +47,6 @@ function harness(over: { folder?: BotProfileFolderContent; snapshot?: BotProfile
 
 describe('文件与快照是不是同一份', () => {
   it('两边形状不同但内容相同时判为一致 —— 否则会无限派生新版本', () => {
-    // 用户画像:数据库在 config 里,磁盘上是独立文件。
     expect(botProfileFolderMatchesSnapshot(folder(), snapshot())).toBe(true);
   });
 
@@ -95,7 +86,6 @@ describe('对账', () => {
     expect(h.deriveVersion).toHaveBeenCalledWith({
       botId: 'bot-a',
       identitySource: '我改成了别的',
-      // 写回数据库时用户画像塞回 config —— 那是数据库这边的形状。
       config: {
         model: 'claude-sonnet-4-6',
         harness: 'claude',
@@ -113,7 +103,6 @@ describe('对账', () => {
       userContextSource: 'Chris 住在上海。',
       config: { model: 'claude-sonnet-4-6', harness: 'claude' },
     });
-    // 不能顺手派生版本:什么都没变,只是把文件补回去。
     expect(h.deriveVersion).not.toHaveBeenCalled();
   });
 
@@ -148,7 +137,6 @@ describe('对账', () => {
   });
 
   it('派生一次之后就稳定下来,不会每次对账都涨版本', async () => {
-    // 派生完数据库会跟上文件;下一次对账两边一致。
     const changed = folder({ identitySource: '改过的' });
     const first = harness({ folder: changed });
     expect(await syncBotProfileFromFolder('bot-a', first.deps)).toBe('derived');

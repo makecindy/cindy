@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef, useState, useSyncExternalStore } from "react";
 import {
   StyleSheet,
   View,
@@ -8,7 +8,6 @@ import {
 import Svg, { Defs, LinearGradient, Rect, Stop } from "react-native-svg";
 import { useThemedStyles, type ThemeColors } from "@/theme";
 
-/** 种子色的饱和度与亮度固定,用户只挑色相;浅深模式的明暗由共享解析统一处理。 */
 const SATURATION = 0.75;
 const VALUE = 0.9;
 const TRACK = 10;
@@ -40,29 +39,54 @@ export function hexToHue(hex: string): number {
 
 const STOPS = Array.from({ length: 13 }, (_, i) => i * 30);
 
-/**
- * 彩虹色带:外形对齐 iOS 滑块(细轨道 + 圆形滑块),左右点按或拖动选色相。
- * iOS 没有比系统 ColorPicker 更轻的自由选色组件,这里只保留一维选择。
- */
+export interface HueDraft {
+  getSnapshot(): string | null;
+  set(hex: string | null): void;
+  subscribe(listener: () => void): () => void;
+}
+
+export function createHueDraft(): HueDraft {
+  let hex: string | null = null;
+  const listeners = new Set<() => void>();
+  return {
+    getSnapshot() {
+      return hex;
+    },
+    set(next) {
+      if (next === hex) return;
+      hex = next;
+      for (const listener of listeners) listener();
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+}
+
+export function useHueDraft(draft: HueDraft): string | null {
+  return useSyncExternalStore(draft.subscribe, draft.getSnapshot);
+}
+
 export function UserBubbleHueSlider({
   value,
   label,
-  onChange,
+  draft,
   onChangeEnd,
   onDragChange,
 }: {
   value: string;
   label: string;
-  /** 拖动中逐帧回调,只用于本页预览;不要在这里写全局偏好。 */
-  onChange(hex: string): void;
-  /** 松手或读屏增减时回调一次,宿主在这里保存。 */
+  draft: HueDraft;
   onChangeEnd(hex: string): void;
-  /** 按下/松开时通知宿主,宿主据此暂停外层列表滚动,避免拖动被滚动抢走。 */
   onDragChange?(dragging: boolean): void;
 }) {
   const styles = useThemedStyles(makeStyles);
   const [width, setWidth] = useState(0);
-  const hue = hexToHue(value);
+  const shown = useHueDraft(draft) ?? value;
+  const hue = hexToHue(shown);
   const usable = Math.max(1, width - THUMB);
   const last = useRef(value);
   const pick = (event: GestureResponderEvent) => {
@@ -70,14 +94,18 @@ export function UserBubbleHueSlider({
     const next = hueToHex((x / usable) * 359);
     if (next !== last.current) {
       last.current = next;
-      onChange(next);
+      draft.set(next);
     }
   };
   const step = (event: AccessibilityActionEvent) => {
     const delta = event.nativeEvent.actionName === "increment" ? 10 : -10;
     const next = hueToHex(Math.min(359, Math.max(0, hue + delta)));
-    onChange(next);
     onChangeEnd(next);
+  };
+  const end = () => {
+    draft.set(null);
+    onDragChange?.(false);
+    onChangeEnd(last.current);
   };
   return (
     <View
@@ -97,14 +125,8 @@ export function UserBubbleHueSlider({
         pick(event);
       }}
       onResponderMove={pick}
-      onResponderRelease={() => {
-        onDragChange?.(false);
-        onChangeEnd(last.current);
-      }}
-      onResponderTerminate={() => {
-        onDragChange?.(false);
-        onChangeEnd(last.current);
-      }}
+      onResponderRelease={end}
+      onResponderTerminate={end}
       style={styles.hit}
       testID="settings.userBubble.hue"
     >
@@ -134,7 +156,7 @@ export function UserBubbleHueSlider({
             pointerEvents="none"
             style={[styles.thumb, { left: Math.min(1, hue / 359) * usable }]}
           >
-            <View style={[styles.thumbFill, { backgroundColor: value }]} />
+            <View style={[styles.thumbFill, { backgroundColor: shown }]} />
           </View>
         </>
       ) : null}
@@ -146,7 +168,6 @@ const makeStyles = (colors: ThemeColors) =>
   StyleSheet.create({
     hit: { height: HIT, justifyContent: "center" },
     track: { marginHorizontal: THUMB / 2 },
-    // 外圈细描边 + 内圈浅色环,在任意色相上都看得清,不用阴影。
     thumb: {
       position: "absolute",
       top: (HIT - THUMB) / 2,

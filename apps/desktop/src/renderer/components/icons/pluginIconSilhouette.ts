@@ -1,30 +1,12 @@
-/**
- * Plugin icons where idle task identity is monochrome (sidebar rows, task lists).
- *
- * Built-in Agent marks are single-colour glyphs that take the row's state colour: grey when idle,
- * the selected row's foreground, Thinking Orange while running. A plugin's own icon keeps its own
- * colours while running and breathing, and turns monochrome only when not running (2026-11-19 user
- * decisions: idle tasks should be grey rather than a blue whale, while running tasks should breathe
- * in the plugin's own colours). An idle icon whose shape sits on a transparent background is drawn
- * as a silhouette filled with the surrounding neutral text colour; an icon with an opaque
- * background would turn into a filled block, so it is shown in greyscale instead. Each icon is
- * measured once and remembered.
- */
 import { useEffect, useReducer } from 'react';
 
 const SAMPLE_SIZE = 32;
-/** Share of fully transparent pixels from which the icon reads as a shape on a clear background. */
 const MIN_TRANSPARENT_SHARE = 0.3;
-/** Share of solid pixels needed for the silhouette to show anything. */
 const MIN_SOLID_SHARE = 0.05;
 
 const measured = new Map<string, boolean>();
 const waiting = new Map<string, Set<() => void>>();
 
-/**
- * Whether RGBA pixels (4 values per pixel) describe a shape on a transparent background. A
- * rounded-square app icon is transparent only in its corners and stays a greyscale image.
- */
 export function isSilhouetteIcon(rgba: ArrayLike<number>): boolean {
   const pixels = Math.floor(rgba.length / 4);
   if (pixels === 0) return false;
@@ -66,7 +48,6 @@ function measure(dataUrl: string): Promise<boolean> {
   });
 }
 
-/** true = draw as a silhouette; false = greyscale image; null = not measured yet (greyscale meanwhile). */
 export function usePluginIconSilhouette(dataUrl: string | undefined): boolean | null {
   const [, rerender] = useReducer((count: number) => count + 1, 0);
   useEffect(() => {
@@ -93,7 +74,6 @@ export function usePluginIconSilhouette(dataUrl: string | undefined): boolean | 
   return dataUrl ? (measured.get(dataUrl) ?? null) : null;
 }
 
-/** Tests only: record a measurement (jsdom cannot decode images or read canvas pixels). */
 export function rememberPluginIconSilhouetteForTests(dataUrl: string, silhouette: boolean): void {
   measured.set(dataUrl, silhouette);
 }

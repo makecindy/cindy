@@ -1,12 +1,9 @@
-// #10142, unit: real bridge at its native IO port. Existing integration only
-// covered fast HTTP reads. Minimal input is a queued/partial read with a live
-// poll; observe ABI updates and cancellation, without real sockets or waits.
 import { afterEach, expect, it, vi } from 'vitest';
 import { openNativeByteStream, type NativeByteReader } from '../nativeMediaStream.js';
 import type { NativeEnginePort } from '../nativeTransport.js';
 const streams: Array<Awaited<ReturnType<typeof openNativeByteStream>>> = [];
 afterEach(async () => { for (const stream of streams.splice(0)) await stream.close(); vi.useRealTimers(); });
-async function setup(read: NativeByteReader['read'], progress = true) {
+async function setup(read: NativeByteReader['read'], progress = true, extra: { served?: NativeByteReader['served']; accept?: (id: number) => boolean } = {}) {
   vi.useFakeTimers();
   let requests: Array<{ id: number; start: number; end: number }> = [];
   const active = new Set<number>();
@@ -19,10 +16,13 @@ async function setup(read: NativeByteReader['read'], progress = true) {
       const pending = requests; requests = [];
       return (command.progress ? { requests: pending, active: [...active] } : pending) as T;
     }
-    if (command.op === 'httpMediaReply') active.delete(command.id);
+    if (command.op === 'httpMediaReply') {
+      active.delete(command.id);
+      return (extra.accept?.(command.id) ?? true) as T;
+    }
     return true as T;
   } };
-  const stream = await openNativeByteStream(engine, 'video/mp4', async () => ({ size: 16, read, close: closed }));
+  const stream = await openNativeByteStream(engine, 'video/mp4', async () => ({ size: 16, read, close: closed, served: extra.served }));
   streams.push(stream);
   const request = async (id: number) => { active.add(id); requests.push({ id, start: 0, end: 15 }); await vi.advanceTimersByTimeAsync(25); };
   return { stream, commands, request, active, closed, destroy };
@@ -57,6 +57,20 @@ it('cancels only a retired player read and keeps concurrent healthy requests usa
   await h.request(2);
   expect(h.commands.some(c => c.op === 'httpMediaReply' && c.id === 2)).toBe(true);
   expect(h.commands.some(c => c.op === 'httpMediaReply' && c.id === 1)).toBe(false);
+});
+it('tells the reader a range was forwarded only when the native side accepted a reply for a live request', async () => {
+  const served = vi.fn();
+  let count = 0;
+  const h = await setup(async (_start, _end, write, activity) => {
+    if (count++ === 2) await new Promise<void>((_, reject) => activity!.signal!.addEventListener('abort', () => reject(new Error('cancelled'))));
+    else await write(new Uint8Array(16), 0);
+  }, true, { served, accept: id => id !== 2 });
+  await h.request(1);
+  expect(served).toHaveBeenCalledExactlyOnceWith(0, 15);
+  await h.request(2);
+  await h.request(3); h.active.delete(3); await vi.advanceTimersByTimeAsync(10);
+  expect(h.commands.some(c => c.op === 'httpMediaReply' && c.id === 3)).toBe(false);
+  expect(served).toHaveBeenCalledOnce();
 });
 it('preserves legacy native commands when progress capability is absent', async () => {
   const h = await setup(async (_s, _e, write, activity) => { activity?.('active', 8); await write(new Uint8Array(16), 0); }, false);

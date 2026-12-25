@@ -1,7 +1,3 @@
-/**
- * Positive evidence that may move an unconfirmed instance back to confirmed.
- * Receipt rewrites are not evidence. Callers pass market rows they already trust.
- */
 import { hasDeliveryNamespace } from '../../shared/pluginIdentity.js';
 import type { GhostInstallReceipt, GhostInstallReceiptReadResult } from './ghostInstallReceipt.js';
 import {
@@ -83,7 +79,6 @@ interface UnconfirmedConfirmationHost {
   writeRegistry(registry: PluginInstanceRegistry): void;
 }
 
-/** Confirm unconfirmed rows only when the caller supplies positive evidence. */
 export async function confirmUnconfirmedInstances(host: UnconfirmedConfirmationHost, instanceKey?: string, replacementPluginId?: string): Promise<{ unresolvedPending: number; mutationFailures: number }> {
   const readEvidence = host.readEvidence;
   if (host.isBlocked()) return { unresolvedPending: 0, mutationFailures: 0 };
@@ -108,12 +103,8 @@ export async function confirmUnconfirmedInstances(host: UnconfirmedConfirmationH
     const evidenceSnapshot = namespaceCommitReceiptSnapshot(initialApproval);
     const target = orphan ? host.orphanPendingNamespace?.(record, initialApproval) : record;
     if (!target) continue;
-    // This is a candidate for evidence checking, not a persisted state change or
-    // an expansion of the frozen upgrade allowlist. Receipt fields alone never confirm it.
     let candidate: PluginInstanceRecord = orphan
       ? { ...record, namespace: target.namespace, namespaceState: 'unconfirmed' } : record;
-    // Main may bind a newly committed market route after explicit source replacement.
-    // The original record is still rechecked below; namespace/owner/package evidence is unchanged.
     if (record.instanceKey === instanceKey && replacementPluginId !== undefined) {
       candidate = { ...candidate, pluginId: replacementPluginId, source: 'market' };
     }
@@ -128,8 +119,6 @@ export async function confirmUnconfirmedInstances(host: UnconfirmedConfirmationH
       continue;
     }
     if (!evidence) continue;
-    // Forge self-tests only restore an already-known namespace. An orphan has
-    // no such history and cannot acquire the census-only Forge exception.
     const decision = confirmUnconfirmedInstance(candidate, orphan ? { ...evidence, forgeSelfTest: false } : evidence);
     if (!decision) continue;
     try {

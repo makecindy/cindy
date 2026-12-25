@@ -6,12 +6,16 @@ import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOr
 import { turnChangeReadApiFor } from '@/lib/gitReviewTransport';
 import type { TurnChangeSetSummary } from '../../../shared/turnChangeSet';
 
-const EMPTY: TurnChangeSetSummary[] = [];
+interface ListSnapshot {
+  summaries: TurnChangeSetSummary[];
+  status: 'loading' | 'ready' | 'failed';
+}
+
+const EMPTY: ListSnapshot = { summaries: [], status: 'ready' };
 const MAX_CACHED_SESSIONS = 24;
 
-/** Rebuildable, owner-scoped summaries only; exact patches remain in Main. */
 interface Entry {
-  summaries: TurnChangeSetSummary[];
+  snapshot: ListSnapshot;
   listeners: Set<() => void>;
   pending: Promise<void> | null;
   generation: number;
@@ -23,8 +27,6 @@ const cache = new Map<string, Entry>();
 let cacheOwner = getDataOwnerGeneration();
 
 function entryFor(sessionId: string): Entry {
-  // Same-owner repairs advance generation without changing the storage
-  // namespace. Keep already rendered cards until the owner actually changes.
   if (!isDataOwnerIdCurrent(cacheOwner)) {
     for (const entry of cache.values()) entry.unsubscribe?.();
     cache.clear();
@@ -33,7 +35,7 @@ function entryFor(sessionId: string): Entry {
   let entry = cache.get(sessionId);
   if (!entry) {
     entry = {
-      summaries: EMPTY,
+      snapshot: EMPTY,
       listeners: new Set(),
       pending: null,
       generation: 0,
@@ -41,7 +43,6 @@ function entryFor(sessionId: string): Entry {
       unsubscribe: null,
     };
   }
-  // LRU eviction never disconnects a mounted view (split panes may share an entry).
   cache.delete(sessionId);
   cache.set(sessionId, entry);
   for (const [key, value] of cache) {
@@ -51,13 +52,16 @@ function entryFor(sessionId: string): Entry {
   return entry;
 }
 
-function publish(entry: Entry, summaries: TurnChangeSetSummary[]) {
-  entry.summaries = summaries.sort((a, b) => a.createdAt - b.createdAt);
+function publish(entry: Entry, status: ListSnapshot['status'], summaries?: TurnChangeSetSummary[]) {
+  if (!summaries && entry.snapshot.status === status) return;
+  entry.snapshot = {
+    status,
+    summaries: summaries?.sort((a, b) => a.createdAt - b.createdAt) ?? entry.snapshot.summaries,
+  };
   for (const listener of entry.listeners) listener();
 }
 
-/** Show cached cards on the first message paint, then refresh from authoritative data. */
-export function useTurnChangeSets(
+function useTurnChangeSetStore(
   sessionId: string | undefined,
   remoteHostId: string | null | undefined,
 ) {
@@ -77,20 +81,51 @@ export function useTurnChangeSets(
     () => false,
   );
   const owner = getDataOwnerGeneration();
-  const store = useMemo(() => {
-    if (!enabled || !sessionId) return { getSnapshot: () => EMPTY, subscribe: () => () => {} };
+  return useMemo(() => {
+    if (!enabled || !sessionId) {
+      return { getSnapshot: () => EMPTY, subscribe: () => () => {}, retry: () => {} };
+    }
     const cacheKey = JSON.stringify([deviceId ?? null, sessionId]);
     const entry = entryFor(cacheKey);
     const current = () =>
       isDataOwnerIdCurrent(owner) &&
       cache.get(cacheKey) === entry &&
       getStickySessionDeviceId(sessionId) === deviceId;
+    const load = () => {
+      if (!current() || !entry.listeners.size || entry.pending) return;
+      const api = turnChangeReadApiFor(deviceId);
+      if (!connected || typeof api?.listTurnChangeSets !== 'function') {
+        publish(entry, 'failed');
+        return;
+      }
+      entry.updates.clear();
+      const generation = ++entry.generation;
+      const valid = () => current() && generation === entry.generation;
+      const read = async () => api.listTurnChangeSets(sessionId);
+      entry.pending = read()
+        .then((summaries) => {
+          if (!valid()) return;
+          const merged = new Map(summaries.map((item) => [item.id, item]));
+          for (const [id, summary] of entry.updates) merged.set(id, summary);
+          publish(entry, 'ready', [...merged.values()]);
+        })
+        .catch(() => {
+          if (valid()) publish(entry, 'failed');
+        })
+        .finally(() => {
+          if (generation !== entry.generation) return;
+          entry.pending = null;
+          entry.updates.clear();
+        });
+      publish(entry, 'loading');
+    };
     return {
-      getSnapshot: () => (current() ? entry.summaries : EMPTY),
+      getSnapshot: () => (current() ? entry.snapshot : EMPTY),
+      retry: () => {
+        if (entry.snapshot.status === 'failed') load();
+      },
       subscribe: (listener: () => void) => {
         entry.listeners.add(listener);
-        // Invalidate on disconnect even while another pane keeps this entry subscribed.
-        // A late pre-disconnect reply must neither publish nor clear the new request.
         if (!connected && entry.pending) {
           entry.generation += 1;
           entry.pending = null;
@@ -101,42 +136,20 @@ export function useTurnChangeSets(
           const off = subscribeTurnChangeSetUpdated(sessionId, ({ summary }) => {
             if (!subscribed || !current()) return;
             if (entry.pending) entry.updates.set(summary.id, summary);
-            publish(entry, [...entry.summaries.filter((item) => item.id !== summary.id), summary]);
+            const { status, summaries } = entry.snapshot;
+            publish(entry, status, [...summaries.filter((item) => item.id !== summary.id), summary]);
           });
           entry.unsubscribe = () => {
             subscribed = false;
             off();
           };
         }
-        if (connected && !entry.pending && current()) {
-          entry.updates.clear();
-          const generation = ++entry.generation;
-          entry.pending = turnChangeReadApiFor(deviceId)
-            .listTurnChangeSets(sessionId)
-            .then((summaries) => {
-              if (!current() || generation !== entry.generation) return;
-              // Only pushes received during this request override the response. Old cached
-              // summaries must not resurrect deleted cards or an outdated undo/reapply state.
-              const merged = new Map(summaries.map((item) => [item.id, item]));
-              for (const [id, summary] of entry.updates) merged.set(id, summary);
-              publish(entry, [...merged.values()]);
-            })
-            .catch(() => {
-              // A failed refresh keeps the last successful snapshot visible.
-            })
-            .finally(() => {
-              if (generation !== entry.generation) return;
-              entry.pending = null;
-              entry.updates.clear();
-            });
-        }
+        load();
         return () => {
           entry.listeners.delete(listener);
           if (entry.listeners.size === 0) {
             entry.unsubscribe?.();
             entry.unsubscribe = null;
-            // Once push observation stops, an in-flight list is no longer a safe
-            // baseline for a later mount. Late replies must not overwrite it.
             entry.generation += 1;
             entry.pending = null;
             entry.updates.clear();
@@ -145,5 +158,21 @@ export function useTurnChangeSets(
       },
     };
   }, [enabled, sessionId, owner, deviceId, connected]);
-  return useSyncExternalStore(store.subscribe, store.getSnapshot, () => EMPTY);
+}
+
+export function useTurnChangeSets(
+  sessionId: string | undefined,
+  remoteHostId: string | null | undefined,
+) {
+  const store = useTurnChangeSetStore(sessionId, remoteHostId);
+  return useSyncExternalStore(store.subscribe, () => store.getSnapshot().summaries, () => EMPTY.summaries);
+}
+
+export function useTurnChangeSetList(
+  sessionId: string | undefined,
+  remoteHostId: string | null | undefined,
+) {
+  const store = useTurnChangeSetStore(sessionId, remoteHostId);
+  const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, () => EMPTY);
+  return { ...snapshot, retry: store.retry };
 }

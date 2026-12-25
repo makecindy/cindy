@@ -3,9 +3,6 @@ import { resolve } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-// Guard tier, orca-team-architecture.md: desktop close and the shared service
-// must clear a stranded Lead and release hidden Workers even after a partial close.
-// orcaStrandedLeadReconcile.test.ts covers the role predicate in isolation.
 const registerSource = readFileSync(resolve(__dirname, '..', 'maker-ipc', 'register.ts'), 'utf8');
 const closeSource = readFileSync(resolve(__dirname, '..', 'maker-ipc', 'orcaTeamEnd.ts'), 'utf8');
 
@@ -16,14 +13,11 @@ describe('disableOrcaInternal stranded-lead recovery', () => {
   });
 
   it('reconciles a stranded lead in the "no active team" branch instead of plain no-op', () => {
-    // The branch must consult the persisted role and clear it when still 'lead'.
     expect(closeSource).toContain('const role = await getSessionOrcaRole(leadSessionId);');
     expect(closeSource).toContain("if (role === 'lead') {");
   });
 
   it('also archives orphaned workers from non-active teams in the recovery branch', () => {
-    // If the prior disable was interrupted before archiveWorkersByTeam, the lead's worker
-    // sessions stay active+hidden+unreachable; the recovery must reconcile them too.
     const reconcileIndex = closeSource.indexOf(
       'await reconcileInactiveTeamWorkersForLead(leadSessionId, assertCurrent)',
     );
@@ -71,8 +65,6 @@ describe('disableOrcaInternal stranded-lead recovery', () => {
     expect(scopeIndex).toBeLessThan(archiveIndex);
     expect(archiveIndex).toBeGreaterThanOrEqual(0);
     expect(blockEnd).toBeGreaterThan(archiveIndex);
-    // Like ordinary archive, the reply must not wait for quiesce + git worktree removal.
-    // Awaiting here would also self-wait on the send lock held by plugin releaseWorker.
     expect(block).toContain(
       "scheduleWorktreeRecycleForStatusChange(sessionId, 'archived', workerRecycleScope);",
     );

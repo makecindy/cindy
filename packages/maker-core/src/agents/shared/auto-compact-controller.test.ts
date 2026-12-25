@@ -89,11 +89,9 @@ describe('AutoCompactController', () => {
   it('recomputes ratio when the context window changes (large → small model switch)', () => {
     const controller = makeController(() => 75);
 
-    // 150K / 1M = 15% — 远低于阈值
     controller.onUsageUpdate(150_000, 1_000_000);
     expect(controller.shouldCompactNow()).toBe(false);
 
-    // 切到 200K 窗口模型: 150K / 200K = 75% — 立即可触发
     controller.onContextWindowChanged(200_000);
     expect(controller.shouldCompactNow()).toBe(true);
   });
@@ -121,8 +119,8 @@ describe('AutoCompactController', () => {
   it('window change can also lower the ratio (small → large model switch)', () => {
     const controller = makeController(() => 75);
 
-    controller.onUsageUpdate(150_000, 200_000); // 75%
-    controller.onContextWindowChanged(1_000_000); // 15%
+    controller.onUsageUpdate(150_000, 200_000);
+    controller.onContextWindowChanged(1_000_000);
 
     expect(controller.shouldCompactNow()).toBe(false);
   });
@@ -171,6 +169,108 @@ describe('AutoCompactController', () => {
     controller.markNeedsRollover('empty-summary');
     expect(controller.needsRollover()).toBe(true);
     expect(controller.shouldCompactNow()).toBe(false);
+  });
+
+  it('latches after two consecutive ineffective auto-compactions reported via postTokens', () => {
+    const controller = makeController(() => 80);
+
+    controller.onUsageUpdate(340_000, 400_000);
+    expect(controller.shouldCompactNow()).toBe(true);
+    controller.onCompactBoundary(330_000);
+
+    controller.onUsageUpdate(345_000, 400_000);
+    expect(controller.shouldCompactNow()).toBe(true);
+    controller.onCompactBoundary(335_000);
+
+    controller.onUsageUpdate(350_000, 400_000);
+    expect(controller.shouldCompactNow()).toBe(false);
+  });
+
+  it('latches after two consecutive ineffective auto-compactions when postTokens is omitted', () => {
+    const controller = makeController(() => 80);
+
+    controller.onUsageUpdate(340_000, 400_000);
+    expect(controller.shouldCompactNow()).toBe(true);
+    controller.onCompactBoundary();
+
+    controller.onUsageUpdate(335_000, 400_000);
+    expect(controller.shouldCompactNow()).toBe(true);
+    controller.onCompactBoundary();
+
+    controller.onUsageUpdate(330_000, 400_000);
+    expect(controller.shouldCompactNow()).toBe(false);
+  });
+
+  it('resets the non-converging latch when usage drops below threshold, window widens, or manual compact runs', () => {
+    const byUsage = makeController(() => 80);
+    byUsage.onUsageUpdate(340_000, 400_000);
+    expect(byUsage.shouldCompactNow()).toBe(true);
+    byUsage.onCompactBoundary(330_000);
+    byUsage.onUsageUpdate(345_000, 400_000);
+    expect(byUsage.shouldCompactNow()).toBe(true);
+    byUsage.onCompactBoundary(335_000);
+    byUsage.onUsageUpdate(350_000, 400_000);
+    expect(byUsage.shouldCompactNow()).toBe(false);
+
+    byUsage.onUsageUpdate(200_000, 400_000);
+    byUsage.onUsageUpdate(350_000, 400_000);
+    expect(byUsage.shouldCompactNow()).toBe(true);
+
+    const byWindow = makeController(() => 80);
+    byWindow.onUsageUpdate(340_000, 400_000);
+    expect(byWindow.shouldCompactNow()).toBe(true);
+    byWindow.onCompactBoundary(330_000);
+    byWindow.onUsageUpdate(345_000, 400_000);
+    expect(byWindow.shouldCompactNow()).toBe(true);
+    byWindow.onCompactBoundary(335_000);
+    byWindow.onUsageUpdate(350_000, 400_000);
+    expect(byWindow.shouldCompactNow()).toBe(false);
+
+    byWindow.onContextWindowChanged(1_000_000);
+    byWindow.onUsageUpdate(850_000, 1_000_000);
+    expect(byWindow.shouldCompactNow()).toBe(true);
+
+    const byManual = makeController(() => 80);
+    byManual.onUsageUpdate(340_000, 400_000);
+    expect(byManual.shouldCompactNow()).toBe(true);
+    byManual.onCompactBoundary(330_000);
+    byManual.onUsageUpdate(345_000, 400_000);
+    expect(byManual.shouldCompactNow()).toBe(true);
+    byManual.onCompactBoundary(335_000);
+    byManual.onCompactBoundary(325_000);
+    byManual.onUsageUpdate(350_000, 400_000);
+    expect(byManual.shouldCompactNow()).toBe(true);
+  });
+
+  it('does not latch when a compaction meaningfully shrinks context by at least 10 percent', () => {
+    const controller = makeController(() => 80);
+
+    controller.onUsageUpdate(380_000, 400_000);
+    expect(controller.shouldCompactNow()).toBe(true);
+    controller.onCompactBoundary(330_000);
+
+    controller.onUsageUpdate(380_000, 400_000);
+    expect(controller.shouldCompactNow()).toBe(true);
+    controller.onCompactBoundary(330_000);
+
+    controller.onUsageUpdate(380_000, 400_000);
+    expect(controller.shouldCompactNow()).toBe(true);
+  });
+
+  it('invalidates deferred convergence measurement when new user input is accepted', () => {
+    const controller = makeController(() => 80);
+
+    controller.onUsageUpdate(340_000, 400_000);
+    expect(controller.shouldCompactNow()).toBe(true);
+    controller.onCompactBoundary();
+    controller.onUserInputAccepted();
+    controller.onUsageUpdate(330_000, 400_000);
+    expect(controller.shouldCompactNow()).toBe(true);
+
+    controller.onCompactBoundary();
+    controller.onUserInputAccepted();
+    controller.onUsageUpdate(335_000, 400_000);
+    expect(controller.shouldCompactNow()).toBe(true);
   });
 });
 

@@ -30,7 +30,6 @@ function setup(reviewer?: ToolLoopReviewer, reviewBudget?: ToolLoopReviewBudget)
     logger,
   });
   let n = 0;
-  // varyOutput: 同一调用、输出每次不同 → 只由窗口层(pingpong)命中,不触及完全相同上限。
   const repeat = (varyOutput = false): ToolLoopGuardVerdict => {
     const id = String(n++);
     monitor.onToolUse(id, 'read', { path: 'same.ts' });
@@ -49,6 +48,159 @@ function deferredReviewer() {
 }
 
 describe('ToolLoopMonitor', () => {
+  it.each([
+    ['continue', 'reviewer', 'continue'], ['stop', 'reviewer', 'stop'],
+    ['no_candidate', 'no_candidate', 'stop'], ['request_failed', 'request_failed', 'stop'],
+    ['unparseable', 'unparseable', 'stop'], ['pending', 'timeout', 'stop'],
+    ['none', 'no_reviewer', 'stop'], ['spent', 'budget_exhausted', 'stop'],
+  ] as const)('settles repeated schema rejections with %s', async (result, outcome, decision) => {
+    const info = vi.spyOn(logger, 'info');
+    const reviewer: ToolLoopReviewer = async () => {
+      if (result === 'pending') return new Promise(() => {});
+      if (result === 'request_failed') throw new Error('offline');
+      if (result === 'none' || result === 'spent') throw new Error('unexpected review');
+      return result;
+    };
+    try {
+      const t = setup(result === 'none' ? undefined : reviewer, { used: result === 'spent' ? 3 : 0 });
+      const receipt = JSON.stringify({ ok: false, errorCode: 'INVALID_ARGS',
+        data: { validation_errors: [{ path: ['id'] }], schema: 'x'.repeat(5_000) } });
+      let last: ToolLoopGuardVerdict = { kind: 'ok' };
+      for (let i = 1; i <= 4; i++) {
+        t.monitor.onToolUse(String(i), 'mcp__cindy_scheduler__call_tool', { name: 'schedule_get' });
+        last = t.monitor.onToolResult(String(i), receipt, true);
+        if (i < 4) expect(last.kind).toBe('ok');
+      }
+      await vi.advanceTimersByTimeAsync(20_000);
+      const event = result === 'none' || result === 'spent' ? 'tool loop review skipped' : 'tool loop review settled';
+      expect(info).toHaveBeenCalledWith(event, expect.objectContaining({
+        decision, outcome, reason: 'consecutive', count: 4,
+      }));
+      expect(last.kind === 'hard' || t.stops.length === 1).toBe(decision === 'stop');
+    } finally {
+      info.mockRestore();
+    }
+  });
+
+  it('allows repeated transient scheduler errors when no model is available', async () => {
+    const reviewer = vi.fn<ToolLoopReviewer>(async () => 'no_candidate');
+    const t = setup(reviewer);
+    for (let i = 0; i < 24; i++) {
+      t.monitor.onToolUse(String(i), 'mcp__cindy_scheduler__call_tool', { name: 'schedule_get', args: { id: 'job' } });
+      expect(t.monitor.onToolResult(String(i), '{"ok":false,"errorCode":"DEVICE_OFFLINE"}', true).kind).toBe('ok');
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(reviewer).toHaveBeenCalledOnce();
+    expect(t.stops).toHaveLength(0);
+  });
+
+  it.each([
+    ['read', { path: 'missing.ts' }, 'ENOENT: no such file or directory', 'continue', 'reviewer', 'continue'],
+    ['read', { path: 'missing.ts' }, 'ENOENT: no such file or directory', 'stop', 'reviewer', 'stop'],
+    ['read', { path: 'missing.ts' }, 'ENOENT: no such file or directory', 'no_candidate', 'no_candidate', 'stop'],
+    ['read', { path: 'missing.ts' }, 'ENOENT: no such file or directory', 'request_failed', 'request_failed', 'stop'],
+    ['read', { path: 'missing.ts' }, 'ENOENT: no such file or directory', 'unparseable', 'unparseable', 'stop'],
+    ['read', { path: 'missing.ts' }, 'ENOENT: no such file or directory', 'pending', 'timeout', 'stop'],
+    ['read', { path: 'missing.ts' }, 'ENOENT: no such file or directory', 'none', 'no_reviewer', 'stop'],
+    ['read', { path: 'missing.ts' }, 'ENOENT: no such file or directory', 'spent', 'budget_exhausted', 'stop'],
+    ['mcp__other__call_tool', { id: 'x' }, '{"ok":false,"error":"permission denied"}', 'no_candidate', 'no_candidate', 'stop'],
+    ['mcp__other__call_tool', { id: 'x' }, '{"ok":false,"error":"permission denied"}', 'none', 'no_reviewer', 'stop'],
+  ] as const)('settles repeated identical errors for %s with %s', async (toolName, input, output, result, outcome, decision) => {
+    const info = vi.spyOn(logger, 'info');
+    const reviewer = vi.fn<ToolLoopReviewer>(async () => {
+      if (result === 'pending') return new Promise(() => {});
+      if (result === 'request_failed') throw new Error('offline');
+      if (result === 'none' || result === 'spent') throw new Error('unexpected review');
+      return result;
+    });
+    try {
+      const t = setup(result === 'none' ? undefined : reviewer, { used: result === 'spent' ? 3 : 0 });
+      let last: ToolLoopGuardVerdict = { kind: 'ok' };
+      for (let i = 1; i <= 4; i++) {
+        t.monitor.onToolUse(String(i), toolName, input);
+        last = t.monitor.onToolResult(String(i), output, true);
+        if (i < 4) expect(last.kind).toBe('ok');
+      }
+      await vi.advanceTimersByTimeAsync(20_000);
+      const event = result === 'none' || result === 'spent' ? 'tool loop review skipped' : 'tool loop review settled';
+      expect(info).toHaveBeenCalledWith(event, expect.objectContaining({
+        decision, outcome, reason: 'consecutive', count: 4, toolName,
+      }));
+      if (result === 'none' || result === 'spent') {
+        expect(last).toMatchObject({ kind: 'hard', reason: 'consecutive', count: 4, toolName, final: false });
+        expect(t.stops).toHaveLength(0);
+      } else {
+        expect(last.kind).toBe('ok');
+        expect(t.stops.length).toBe(decision === 'stop' ? 1 : 0);
+      }
+      if (decision === 'continue') {
+        for (let i = 5; i <= 24; i++) {
+          t.monitor.onToolUse(String(i), toolName, input);
+          expect(t.monitor.onToolResult(String(i), output, true).kind).toBe('ok');
+        }
+        expect(reviewer).toHaveBeenCalledTimes(1);
+        t.monitor.onToolUse('25', toolName, input);
+        expect(t.monitor.onToolResult('25', output, true).kind).toBe('ok');
+        expect(reviewer).toHaveBeenCalledTimes(2);
+      } else if (result === 'no_candidate' || result === 'request_failed' || result === 'unparseable' || result === 'pending') {
+        t.monitor.onToolUse('5', toolName, input);
+        expect(t.monitor.onToolResult('5', output, true).kind).toBe('ok');
+        expect(reviewer).toHaveBeenCalledTimes(2);
+      }
+    } finally {
+      info.mockRestore();
+    }
+  });
+
+  it('allows varying error outputs when no model is available', async () => {
+    const reviewer = vi.fn<ToolLoopReviewer>(async () => 'no_candidate');
+    const t = setup(reviewer);
+    for (let i = 0; i < 24; i++) {
+      t.monitor.onToolUse(String(i), 'mcp__other__call_tool', { id: 'x' });
+      expect(t.monitor.onToolResult(String(i), `error ${i}`, true).kind).toBe('ok');
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(reviewer).toHaveBeenCalledOnce();
+    expect(t.stops).toHaveLength(0);
+  });
+
+  it('restarts an in-flight review when identical calls flip between ok and error streaks', async () => {
+    const { reviewer, pending } = deferredReviewer();
+    const t = setup(reviewer);
+    for (let i = 0; i < 4; i++) {
+      t.monitor.onToolUse(`ok-${i}`, 'read', { path: 'flaky.ts' });
+      expect(t.monitor.onToolResult(`ok-${i}`, 'same output', false).kind).toBe('ok');
+    }
+    expect(reviewer).toHaveBeenCalledTimes(1);
+    for (let i = 0; i < 3; i++) {
+      t.monitor.onToolUse(`err-${i}`, 'read', { path: 'flaky.ts' });
+      expect(t.monitor.onToolResult(`err-${i}`, 'same output', true).kind).toBe('ok');
+      expect(pending[0]?.signal.aborted).toBe(false);
+    }
+    t.monitor.onToolUse('err-3', 'read', { path: 'flaky.ts' });
+    expect(t.monitor.onToolResult('err-3', 'same output', true).kind).toBe('ok');
+    expect(pending[0]?.signal.aborted).toBe(true);
+    expect(reviewer).toHaveBeenCalledTimes(2);
+    pending[1]?.resolve('no_candidate' as ToolLoopReviewDecision);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t.stops).toHaveLength(1);
+
+    const reverse = deferredReviewer();
+    const t2 = setup(reverse.reviewer);
+    for (let i = 0; i < 4; i++) {
+      t2.monitor.onToolUse(`err-${i}`, 'read', { path: 'flaky.ts' });
+      expect(t2.monitor.onToolResult(`err-${i}`, 'same output', true).kind).toBe('ok');
+    }
+    expect(reverse.reviewer).toHaveBeenCalledTimes(1);
+    t2.monitor.onToolUse('ok-0', 'read', { path: 'flaky.ts' });
+    expect(t2.monitor.onToolResult('ok-0', 'same output', false).kind).toBe('ok');
+    expect(reverse.pending[0]?.signal.aborted).toBe(true);
+    expect(reverse.reviewer).toHaveBeenCalledTimes(2);
+    reverse.pending[1]?.resolve('no_candidate' as ToolLoopReviewDecision);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(t2.stops).toHaveLength(0);
+  });
+
   it('allows suspicion without a reviewer but retains the final limit', () => {
     const t = setup();
     const verdicts = t.repeatTimes(30);
@@ -60,7 +212,6 @@ describe('ToolLoopMonitor', () => {
     const { reviewer, pending } = deferredReviewer();
     const t = setup(reviewer);
     expect(t.repeatTimes(6).every((verdict) => verdict.kind === 'ok')).toBe(true);
-    // 复核进行中再命中不重复发起。
     expect(reviewer).toHaveBeenCalledTimes(1);
     expect(reviewer.mock.calls[0]?.[0]).toMatchObject({
       sessionId: 's1', agentKind: 'codex', model: 'm1',
@@ -101,7 +252,6 @@ describe('ToolLoopMonitor', () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(slow.stops).toHaveLength(0);
     expect(pending[0]?.signal.aborted).toBe(true);
-    // 超时后迟到的 STOP 不能误停仍在继续的任务。
     pending[0]?.resolve('stop');
     await vi.advanceTimersByTimeAsync(0);
     expect(slow.stops).toHaveLength(0);
@@ -124,11 +274,9 @@ describe('ToolLoopMonitor', () => {
     const { reviewer, pending } = deferredReviewer();
     const t = setup(reviewer);
     t.repeatTimes(4);
-    // 等待/轮询工具不打破模式,复核仍在进行。
     t.monitor.onToolUse('wait', 'TaskOutput', { task_id: 'x' });
     t.monitor.onToolResult('wait', 'running');
     expect(pending[0]?.signal.aborted).toBe(false);
-    // 一次正常的编辑打破了重复模式。
     t.monitor.onToolUse('edit', 'Edit', { file_path: 'a.ts', old_string: 'a', new_string: 'b' });
     expect(t.monitor.onToolResult('edit', 'updated').kind).toBe('ok');
     expect(pending[0]?.signal.aborted).toBe(true);
@@ -137,7 +285,6 @@ describe('ToolLoopMonitor', () => {
     expect(t.stops).toEqual([]);
   });
 
-  // greptile P1(#6388):突发重复不计数,但也不能当作「模式已打破」取消进行中的复核。
   it('keeps a pending review when a burst repeat is ignored', async () => {
     vi.useFakeTimers();
     const { reviewer, pending } = deferredReviewer();
@@ -163,17 +310,14 @@ describe('ToolLoopMonitor', () => {
   it('discards a pending review once a different call replaces the flagged pattern', async () => {
     const { reviewer, pending } = deferredReviewer();
     const t = setup(reviewer);
-    // 同一 Read、输出各不相同:第 12 次由窗口层判 pingpong 并发起复核。
     t.repeatTimes(12, true);
     expect(reviewer).toHaveBeenCalledTimes(1);
-    // 一次成功的编辑:窗口仍只有两种调用(仍 hard),但已不是被复核的模式。
     t.monitor.onToolUse('edit', 'Edit', { file_path: 'a.ts', old_string: 'a', new_string: 'b' });
     t.monitor.onToolResult('edit', 'updated');
     expect(pending[0]?.signal.aborted).toBe(true);
     pending[0]?.resolve('stop');
     await vi.advanceTimersByTimeAsync(0);
     expect(t.stops).toEqual([]);
-    // 新模式另行复核。
     expect(reviewer).toHaveBeenCalledTimes(2);
   });
 
@@ -181,7 +325,6 @@ describe('ToolLoopMonitor', () => {
     const { reviewer, pending } = deferredReviewer();
     const t = setup(reviewer);
     t.repeatTimes(4);
-    // 一个不同的长时调用已开始、结果未到时结论到达:不适用于它,丢弃。
     t.monitor.onToolUse('build', 'exec', { cmd: 'pnpm build' });
     pending[0]?.resolve('stop');
     await vi.advanceTimersByTimeAsync(0);
@@ -192,7 +335,6 @@ describe('ToolLoopMonitor', () => {
     const { reviewer, pending } = deferredReviewer();
     const t = setup(reviewer);
     t.repeatTimes(4);
-    // Claude 流式:先以空参数开始,完整参数随后补齐为同一被复核调用;等待工具不算。
     t.monitor.onToolUse('again', 'read', {});
     t.monitor.onToolUse('again', 'read', { path: 'same.ts' });
     t.monitor.onToolUse('wait', 'TaskOutput', { task_id: 'x' });
@@ -223,7 +365,6 @@ describe('ToolLoopMonitor', () => {
     const reviewer = vi.fn<ToolLoopReviewer>(async () => 'continue');
     const t = setup(reviewer);
     for (let review = 0; review < 3; review++) {
-      // 窗口在第 12 次填满并报疑似;每次放行 20 次后,下一次结果重新报疑似并复核。
       t.repeatTimes(review === 0 ? 12 : 21, true);
       await vi.advanceTimersByTimeAsync(0);
     }
@@ -244,7 +385,6 @@ describe('ToolLoopMonitor', () => {
       t.repeatTimes(21, true);
     }
     expect(reviewer).toHaveBeenCalledTimes(3);
-    // 第三次复核进行中,后续疑似命中不因次数用完而提前中断或取消它。
     expect(t.repeatTimes(5, true).every((verdict) => verdict.kind === 'ok')).toBe(true);
     expect(pending[2]?.signal.aborted).toBe(false);
     pending[2]?.resolve('continue');
@@ -269,7 +409,6 @@ describe('ToolLoopMonitor', () => {
     expect(reviewer).toHaveBeenCalledTimes(3);
   });
 
-  // 流式说明属于本轮本 scope，工具后新说明应替换旧说明；缺失时不得带上一轮理由。
   it('captures the latest streamed explanation with bounded evidence and clears it on a new turn', async () => {
     const reviewer = vi.fn<ToolLoopReviewer>(async () => 'continue');
     const t = setup(reviewer);

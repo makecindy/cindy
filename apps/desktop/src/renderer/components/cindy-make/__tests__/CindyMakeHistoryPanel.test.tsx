@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { HIDDEN_ANIMATION_ATTR } from '@/lib/hiddenAnimationGate';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -140,9 +141,35 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  document.documentElement.removeAttribute(HIDDEN_ANIMATION_ATTR);
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 describe('Make history controls', () => {
+  it('suspends polling for a hidden native window and resumes without replaying missed ticks', async () => {
+    vi.useFakeTimers();
+    expect(document.visibilityState).toBe('visible');
+    const { read, historyChanged } = harness([]);
+    const panel = render(<CindyMakeHistoryPanel />);
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(read).toHaveBeenCalled();
+    read.mockClear();
+    await act(async () => document.documentElement.setAttribute(HIDDEN_ANIMATION_ATTR, 'true'));
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(read).not.toHaveBeenCalled();
+    fireEvent(window, new Event('focus'));
+    expect(read).not.toHaveBeenCalled();
+    await act(async () => historyChanged());
+    expect(read).toHaveBeenCalledTimes(1);
+    read.mockClear();
+    await act(async () => document.documentElement.removeAttribute(HIDDEN_ANIMATION_ATTR));
+    expect(read).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(read).toHaveBeenCalledTimes(2);
+    panel.unmount();
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(read).toHaveBeenCalledTimes(2);
+  });
   it('does not restore an old failed build banner when opening an empty history', async () => {
     const f = harness([]);
     f.set({
@@ -764,7 +791,6 @@ describe('pending history selection', () => {
     }) as HTMLInputElement[];
     expect(checks.map((checkbox) => checkbox.checked)).toEqual([true, true, false]);
     expect(checks[2].disabled).toBe(true);
-    // Multi-select can also remove and re-add one entry without losing the others.
     fireEvent.click(checks[0]);
     expect(checks[1].checked).toBe(true);
     fireEvent.click(checks[0]);

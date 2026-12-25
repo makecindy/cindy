@@ -5,10 +5,8 @@ import { Check } from 'lucide-react';
 import { groupMcpDuplicateConnections, type McpDuplicateChoice, type McpDuplicateConnection, type McpDuplicateReport } from '@/../shared/customMcp';
 import { SETTINGS_HINT, SettingsBlock, SettingsCard } from '@/components/ui/settings-rows';
 
-/** 来源行与操作行是自定义多项内容，不套 SettingsRow；分割线跟随卡片内的可见行。 */
 const ROW_CLASS = 'flex flex-wrap items-center justify-between gap-3';
 
-/** Advisory only: dismissing Settings never changes which connections are loaded. */
 export function McpDuplicateNotice() {
   const { t } = useTranslation();
   const [report, setReport] = useState<McpDuplicateReport>();

@@ -1,8 +1,3 @@
-/**
- * localCliDetect 单测 —— 纯函数 + 注入 deps,不碰真实 home / Keychain(规则 23:
- * 全内存 stub 零落盘)。claude 走跨平台 hasClaudeLogin,codex 走文件 stat。
- */
-
 import { describe, expect, it } from 'vitest';
 import { join } from 'node:path';
 
@@ -45,8 +40,6 @@ describe('scanLocalCliAuth', () => {
   });
 
   it('claude 走 Keychain 登录但无 ~/.claude 目录 → 仍判已安装已登录(macOS 场景)', async () => {
-    // 关键回归:Mac 用户经 Keychain 登录 Claude Code,可能没有 ~/.claude 目录,
-    // 只 stat 文件会漏报;hasClaudeLogin=true 时 installed 也应为 true。
     const r = await scanLocalCliAuth(depsWith([], [], true));
     const claude = r.find((d) => d.cli === 'claude-cli');
     expect(claude).toMatchObject({ installed: true, loggedIn: true });
@@ -70,8 +63,6 @@ describe('scanLocalCliAuth', () => {
     expect(codex).toMatchObject({ installed: true, loggedIn: true });
   });
 
-  // #8258: CODEX_HOME 指向别处时,codex 的安装目录与登录态文件都在那里,
-  // 扫描不能只认 home 下的 `.codex`(否则设置页把 Codex 行藏起来,用户以为没装)。
   it('codex 的探测跟随 CODEX_HOME 指定的主目录', async () => {
     const custom = join('/tmp', 'cli-detect-codex-home');
     const deps: LocalCliScanDeps = {
@@ -113,8 +104,6 @@ describe('scanLocalCliAuth', () => {
   });
 
   it('已登录但 Cindy 用的是另一份凭证 → sharedWithCindy=false', async () => {
-    // 回归 PR #1076 review:本机 codex 登录着账号 A、Cindy 的 codex-home 显式登录账号 B 时,
-    // installed/loggedIn 都为 true,但 reconcile 刻意让两份凭证各管各 —— 不能据此说「已继承」。
     const r = await scanLocalCliAuth(
       depsWith(['.codex'], [join('.codex', 'auth.json')], false, (cli) => cli !== 'codex-cli'),
     );
@@ -123,11 +112,6 @@ describe('scanLocalCliAuth', () => {
   });
 
   it('deps 判定为「自己在 Cindy 里授权过」时不算继承', async () => {
-    // 回归 PR #1076 review 第三轮：用户在 Cindy 里亲自完成 Claude.ai 授权后，token 写进
-    // 与本机 CLI 相同的凭证库。共用存储只证明账号相同，证不出凭证先于 Cindy 存在 ——
-    // 此时说「已沿用本机登录、无需额外授权」，而那次授权正是他刚做的。
-    // 生产判据在 createLocalCliScanDeps（isNativeProviderAuthSelfAuthorized）；这里断言
-    // 纯函数如实透传 deps 的结论。
     const r = await scanLocalCliAuth(depsWith(['.claude'], [], true, () => false));
     expect(r.find((d) => d.cli === 'claude-cli')).toMatchObject({
       loggedIn: true,

@@ -1,8 +1,3 @@
-/**
- * 本地 ChatInput 切换来源时的 effort 能力必须按 `(provider, agent, model)` 解析。
- * picker 的模型清单是跨来源 first-wins；同 id 的内置 Pi 与 BYOM 能力不同时，不能把
- * 内置档位误当成 BYOM 可发送档位。
- */
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -73,7 +68,6 @@ describe('resolveProviderModelEfforts', () => {
     expect(
       resolveProviderSwitchEffort({
         ...target!,
-        // 模拟来自同 id 内置来源的旧记忆/当前档；二者都不得进入 BYOM 请求。
         providerEffort: 'high',
         preferred: 'high',
         fallbackEffort: 'high',
@@ -108,7 +102,6 @@ describe('resolveProviderModelEfforts', () => {
     expect(
       resolveEffort({
         ...target!,
-        // 内置来源支持的 medium 不能穿进 BYOM；null 默认应回落到 BYOM 首个显式档位。
         activeEffort: 'medium',
         providerEffort: 'medium',
         rememberedEffort: 'medium',
@@ -198,19 +191,15 @@ describe('resolveProviderModelEfforts', () => {
       'resolveModelEfforts(\n          newModelId,\n          providerId,\n          targetAgentKind,\n        )',
     );
     expect(source.slice(agentSwitchStart, agentSwitchEnd)).toContain('resolveRequestedEffort({');
-    // 速度 override 的目标能力门由 resolveFastSupported.test.ts 执行生产分支验证。
     expect(source.slice(modelChangeStart, modelChangeEnd)).toContain(
       'intent.effort ? { effort: intent.effort as Effort }',
     );
     expect(source.slice(providerChangeStart, providerChangeEnd)).toContain(
       'resolveIntentReselectEffort(reconciledEffort, intent.effort)',
     );
-    // Pending engine-switch reselect must preserve an explicit false as well as true.
     expect(source.slice(providerChangeStart, providerChangeEnd)).toContain(
       '...(reconciledFast !== undefined ? { fastMode: reconciledFast } : {}),',
     );
-    // Returning to the running engine must carry the complete favorite configuration
-    // into SET_MODEL instead of restoring that model's unrelated saved Fast preset.
     expect(source.slice(agentSwitchStart, agentSwitchEnd)).toMatch(
       /sameEngineReselectRef\.current\.byProvider\(\s*providerId,\s*newModelId,\s*result\.sameEngineRevision,\s*newEffort,\s*targetFast,/,
     );

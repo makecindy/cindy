@@ -1,8 +1,3 @@
-/**
- * xdt-helper/idle_worker.ts —— 主动将 worker 设为 idle 状态。
- * Idle worker 不占用 SDK 进程内存, 可被后台 idle watcher 自动释放或手动唤醒。
- */
-
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import { z } from 'zod';
 
@@ -17,8 +12,13 @@ export interface IdleWorkerDeps {
   idleWorker: (params: {
     callerLeadSessionId: string;
     workerId: string;
-  }) => Promise<ControlResult<{ workerId: string }, 'WORKER_NOT_FOUND' | 'ALREADY_IDLE'>>;
+  }) => Promise<ControlResult<{ workerId: string; remoteRuntimeRetained?: true }, 'WORKER_NOT_FOUND' | 'ALREADY_IDLE'>>;
 }
+
+const LOCAL_IDLE_INSTRUCTION = 'Worker is now idle. SDK 进程已关闭, 内存已释放。';
+const REMOTE_IDLE_INSTRUCTION =
+  'Worker is now idle. 它在另一台电脑上运行：只停止了当前一轮，那台电脑上的运行实例没有释放（session_status 可能仍为 idle）。' +
+  '后续 send_to_worker 仍可派活；不再需要时用 archive_worker 确认停机并释放。';
 
 const DESCRIPTION =
   '将 worker 设为 idle(释放进程, 后续 switch_focus 可唤醒)。' +
@@ -55,7 +55,8 @@ export function registerIdleWorkerTool(
       }
       return okPayload({
         worker_id: result.workerId,
-        instruction: 'Worker is now idle. SDK 进程已关闭, 内存已释放。',
+        ...(result.remoteRuntimeRetained ? { remote_runtime_released: false } : {}),
+        instruction: result.remoteRuntimeRetained ? REMOTE_IDLE_INSTRUCTION : LOCAL_IDLE_INSTRUCTION,
       });
     },
   });

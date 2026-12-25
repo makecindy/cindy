@@ -1,20 +1,3 @@
-//! agent-net 核心的 WebAssembly 接口，给 Node 这类自己有事件循环的宿主用。
-//!
-//! 宿主管套接字、时钟和加密算法，这里只把核心的 [`Endpoint`] 按 C 调用约定暴露出去：
-//!
-//! - 一个实例就是一个本地端口。数据报、地址和其他变长数据都经两块固定缓冲交换：`io`（64 KiB）和 `addr`（24 字节），
-//!   指针由 [`io_ptr`]、[`addr_ptr`] 给出。宿主在调用前写入、调用后读出。
-//! - 时间是宿主单调时钟的微秒数，用 `f64` 传（2^53 微秒约 285 年，不会丢精度）。
-//! - 加密算法从 `host` 模块导入，套件固定为 X25519、AES-256-GCM 和 SHA-256。长期私钥只在宿主手里，
-//!   这里只拿得到公钥；一次性私钥和对称密钥也只是宿主那边的句柄，用完就通知宿主丢掉。
-//! - 握手请求是否接受由宿主的 `admit` 回答。回答时不能回调这个实例。
-//!
-//! 地址的 24 字节：`[族 4 或 6][0][端口 2，小端][IPv6 作用域 4，小端][地址 16，IPv4 只用前 4 字节]`。
-//! 族是 `L`（0x4C）时是宿主自己编号的通道（经中继转发等），`[L][代价][0 0][通道号 4，小端][0 …]`：
-//! 发往它的数据报由宿主送进那个通道，代价见 `SecureConnection::set_path_cost`，UDP 地址的代价是 0。
-//!
-//! 只在 wasm32 上编译；别的目标上这个 crate 是空的。
-
 #![cfg(target_arch = "wasm32")]
 
 use std::cell::{RefCell, UnsafeCell};
@@ -27,14 +10,9 @@ use agent_net_core::{
 const IO_LEN: usize = 65_536;
 const ADDR_LEN: usize = 24;
 const LINK_FAMILY: u8 = b'L';
-/// 在途分片数和每条流发送缓冲的上限，按内存定，见 `init`。实际在途量由拥塞控制按实测「带宽 × 往返」决定，
-/// 发送缓冲跟着拥塞窗口放大（两倍窗口，至少 1 MiB）。8192 个满长分片约 11.5 MB：1 Gbit/s 往返 90 毫秒、
-/// 100 Mbit/s 往返 0.9 秒以内都不会卡在窗口上；缓冲上限是两倍满窗口。一条连接最坏占用：发送缓冲两条流合计 48 MiB
-/// （只在线路快而远、应用一直在写时），接收端乱序 11.5 MB，应用不读时未读数据最多四个窗口。
 const SEND_WINDOW: u32 = 8192;
 const SEND_BUFFER_BYTES: usize = 24 << 20;
 
-/// UDP 地址，或者宿主编号的通道。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Address {
     Udp(SocketAddr),
@@ -64,23 +42,18 @@ impl PathAddress for Address {
     }
 }
 
-/// 和宿主交换数据的固定缓冲。
 struct Exchange<const N: usize>(UnsafeCell<[u8; N]>);
 
-// SAFETY: wasm 实例单线程。
 unsafe impl<const N: usize> Sync for Exchange<N> {}
 
 static IO: Exchange<IO_LEN> = Exchange(UnsafeCell::new([0; IO_LEN]));
 static ADDR: Exchange<ADDR_LEN> = Exchange(UnsafeCell::new([0; ADDR_LEN]));
 
-/// 每个导出函数只取一次：宿主只在两次调用之间读写这两块缓冲。
 fn io() -> &'static mut [u8; IO_LEN] {
-    // SAFETY: wasm 实例单线程，导出函数不重入（宿主的回调不能调回来），同一时刻只有这一个引用。
     unsafe { &mut *IO.0.get() }
 }
 
 fn addr() -> &'static mut [u8; ADDR_LEN] {
-    // SAFETY: 同上。
     unsafe { &mut *ADDR.0.get() }
 }
 
@@ -105,27 +78,22 @@ mod host {
     }
 }
 
-/// 宿主那边的一次性私钥。
 struct Ephemeral(u32);
 
 impl Drop for Ephemeral {
     fn drop(&mut self) {
-        // SAFETY: 句柄由宿主发出，只丢一次。
         unsafe { host::ephemeral_drop(self.0) }
     }
 }
 
-/// 宿主那边的对称密钥。
 struct Key(u32);
 
 impl Drop for Key {
     fn drop(&mut self) {
-        // SAFETY: 同上。
         unsafe { host::key_drop(self.0) }
     }
 }
 
-/// 拼起来交给宿主算哈希的数据可能含链式密钥，用完清零。
 struct Joined(Vec<u8>);
 
 impl Joined {
@@ -158,27 +126,23 @@ impl Crypto for HostCrypto {
 
     fn generate_ephemeral(&self) -> (Ephemeral, [u8; PUBLIC_KEY_LEN]) {
         let mut public = [0; PUBLIC_KEY_LEN];
-        // SAFETY: 宿主往 `public` 写 32 字节。
         let handle = unsafe { host::ephemeral_new(public.as_mut_ptr()) };
         (Ephemeral(handle), public)
     }
 
     fn dh_static(&self, peer: &[u8; PUBLIC_KEY_LEN]) -> Option<[u8; PUBLIC_KEY_LEN]> {
         let mut out = [0; PUBLIC_KEY_LEN];
-        // SAFETY: 宿主读 32 字节、写 32 字节。
         (unsafe { host::dh_static(peer.as_ptr(), out.as_mut_ptr()) } != 0).then_some(out)
     }
 
     fn dh_ephemeral(&self, secret: &Ephemeral, peer: &[u8; PUBLIC_KEY_LEN]) -> Option<[u8; PUBLIC_KEY_LEN]> {
         let mut out = [0; PUBLIC_KEY_LEN];
-        // SAFETY: 同上。
         (unsafe { host::dh_ephemeral(secret.0, peer.as_ptr(), out.as_mut_ptr()) } != 0).then_some(out)
     }
 
     fn hash(&self, parts: &[&[u8]]) -> [u8; HASH_LEN] {
         let joined = Joined::new(parts);
         let mut out = [0; HASH_LEN];
-        // SAFETY: 宿主读 `len` 字节、写 32 字节。
         unsafe { host::sha256(joined.0.as_ptr(), joined.0.len(), out.as_mut_ptr()) };
         out
     }
@@ -186,19 +150,16 @@ impl Crypto for HostCrypto {
     fn hmac(&self, key: &[u8; HASH_LEN], parts: &[&[u8]]) -> [u8; HASH_LEN] {
         let joined = Joined::new(parts);
         let mut out = [0; HASH_LEN];
-        // SAFETY: 同上，另读 32 字节的密钥。
         unsafe { host::hmac_sha256(key.as_ptr(), joined.0.as_ptr(), joined.0.len(), out.as_mut_ptr()) };
         out
     }
 
     fn key(&self, bytes: &[u8; HASH_LEN]) -> Key {
-        // SAFETY: 宿主读 32 字节。
         Key(unsafe { host::key_new(bytes.as_ptr()) })
     }
 
     fn seal(&self, key: &Key, nonce: u64, ad: &[u8], buffer: &mut [u8]) -> [u8; TAG_LEN] {
         let mut tag = [0; TAG_LEN];
-        // SAFETY: 宿主原地加密 `buffer`，写 16 字节的标签。
         unsafe {
             host::seal(key.0, (nonce >> 32) as u32, nonce as u32, ad.as_ptr(), ad.len(), buffer.as_mut_ptr(), buffer.len(), tag.as_mut_ptr())
         };
@@ -206,7 +167,6 @@ impl Crypto for HostCrypto {
     }
 
     fn open(&self, key: &Key, nonce: u64, ad: &[u8], buffer: &mut [u8], tag: &[u8; TAG_LEN]) -> bool {
-        // SAFETY: 宿主原地解密 `buffer`，读 16 字节的标签。
         unsafe { host::open(key.0, (nonce >> 32) as u32, nonce as u32, ad.as_ptr(), ad.len(), buffer.as_mut_ptr(), buffer.len(), tag.as_ptr()) != 0 }
     }
 }
@@ -270,7 +230,6 @@ fn encode_addr(address: Address, out: &mut [u8; ADDR_LEN]) {
 
 fn random_id() -> u32 {
     let mut bytes = [0; 4];
-    // SAFETY: 宿主写 4 字节。
     unsafe { host::random(bytes.as_mut_ptr(), bytes.len()) };
     u32::from_le_bytes(bytes)
 }
@@ -285,13 +244,10 @@ pub extern "C" fn addr_ptr() -> *mut u8 {
     addr().as_mut_ptr()
 }
 
-/// 建立端点。io 里放本机长期公钥（32 字节）。`max_packet_size` 是收包上限、`send_packet_size` 是发包上限（见 `Config`）；
-/// `recovery`：0 自动、1 省流、2 偏速度；`share`：0 全速、1 让路。成功返回 0。
 #[unsafe(no_mangle)]
 pub extern "C" fn init(max_packet_size: u32, send_packet_size: u32, recovery: u32, share: u32) -> i32 {
     std::panic::set_hook(Box::new(|info| {
         let message = info.to_string();
-        // SAFETY: 宿主读 `len` 字节。
         unsafe { host::panic(message.as_ptr(), message.len()) };
     }));
     let recovery_policy = match recovery {
@@ -309,13 +265,6 @@ pub extern "C" fn init(max_packet_size: u32, send_packet_size: u32, recovery: u3
         return -1;
     }
     let public: [u8; PUBLIC_KEY_LEN] = io()[..PUBLIC_KEY_LEN].try_into().expect("32 bytes");
-    // 窗口与缓冲按内存定上限，实际用多少由拥塞控制按实测「带宽 × 往返」决定（见 SEND_WINDOW）。默认的 128 个分片
-    // （约 179 KB）在长往返、高带宽的路径上就是限速：100 Mbit/s、30 毫秒只能跑到约 6 MB/s，往返 200 毫秒只有约 0.9 MB/s。
-    // 2026-11-14 对比：1024 比 128 用时几何平均少 45%；8192 比 1024 再少 6.9%，20 MiB 在 1 Gbit/s、20 毫秒上从线路的
-    // 54% 到 95%，慢线路上发送缓冲仍只占约 1 MB（packages/agent-net-core/sim/results/2026-11-14-auto-window）。
-    // 和旧版（窗口 128）互通靠核心：所有流的新分片、在途分片和拥塞窗口都按对端确认里说出的窗口限着（说出来之前按 128），
-    // 新流的额度两端都从 128 起算、收到新流就放宽到自己的窗口。2026-11-17 以前只有默认流按对端的窗口限，别的流按 8192 发，
-    // 旧版接收端把越过它窗口的分片丢掉（packages/agent-net-core/sim/results/2026-11-17-window-interop）。
     let config = Config {
         max_packet_size: max_packet_size as usize,
         send_packet_size: send_packet_size as usize,
@@ -330,7 +279,6 @@ pub extern "C" fn init(max_packet_size: u32, send_packet_size: u32, recovery: u3
     0
 }
 
-/// 接受别人发起的连接。io：`[前言][回复里附带的数据]`。每个握手请求都会问宿主的 `admit`。
 #[unsafe(no_mangle)]
 pub extern "C" fn listen(prologue_len: u32, payload_len: u32) -> i32 {
     let io = io();
@@ -343,14 +291,12 @@ pub extern "C" fn listen(prologue_len: u32, payload_len: u32) -> i32 {
             let mut encoded = [0; ADDR_LEN];
             encode_addr(from, &mut encoded);
             let payload = incoming.payload();
-            // SAFETY: 宿主只读这些字节，回答期间不调回这个实例。
             unsafe { host::admit(incoming.remote_static().as_ptr(), payload.as_ptr(), payload.len(), encoded.as_ptr()) != 0 }
         });
         0
     })
 }
 
-/// 发起连接。io：`[对端长期公钥 32][前言][附带数据]`，addr：对端地址。返回连接号，失败返回 0。
 #[unsafe(no_mangle)]
 pub extern "C" fn connect(now: f64, prologue_len: u32, payload_len: u32) -> u32 {
     let io = io();
@@ -365,7 +311,6 @@ pub extern "C" fn connect(now: f64, prologue_len: u32, payload_len: u32) -> u32 
     })
 }
 
-/// 收到一个数据报。io：数据报，addr：来源。
 #[unsafe(no_mangle)]
 pub extern "C" fn datagram(now: f64, len: u32) {
     let Some(packet) = io().get(..len as usize) else { return };
@@ -373,7 +318,6 @@ pub extern "C" fn datagram(now: f64, len: u32) {
     with((), |state| state.endpoint.on_datagram(micros(now), from, packet));
 }
 
-/// 取下一个要发的数据报：写进 io，目的地址写进 addr，返回长度。没有要发的返回 -1。
 #[unsafe(no_mangle)]
 pub extern "C" fn transmit(now: f64) -> i32 {
     let io = io();
@@ -394,51 +338,43 @@ pub extern "C" fn tick(now: f64) {
     with((), |state| state.endpoint.tick(micros(now)));
 }
 
-/// 下一次要调 [`tick`] 的时间；没有计时器时返回 -1。
 #[unsafe(no_mangle)]
 pub extern "C" fn next_wake() -> f64 {
     with(-1.0, |state| state.endpoint.next_wake().map_or(-1.0, |at| at as f64))
 }
 
-/// 计时器只能按 `granularity` 微秒醒的驱动问：有没有连接现在不能晚一个周期（是返回 1），见 `Connection::needs_fine_timer`。
 #[unsafe(no_mangle)]
 pub extern "C" fn fine_timer(granularity: f64) -> u32 {
     with(0, |state| state.endpoint.needs_fine_timer(micros(granularity)) as u32)
 }
 
-/// 新接受的连接号，没有返回 0。
 #[unsafe(no_mangle)]
 pub extern "C" fn accept() -> u32 {
     with(0, |state| state.endpoint.accept().unwrap_or(0))
 }
 
-/// 关掉一条连接。连接不存在返回 0。已建立的连接会先排好告诉对端的关闭包，之后照常用 `transmit` 取出发掉。
 #[unsafe(no_mangle)]
 pub extern "C" fn close(id: u32) -> i32 {
     with(0, |state| state.endpoint.close(id).is_some() as i32)
 }
 
-/// 主动验证连接 `id` 到 addr 里那个地址的路径（打洞、退回中继），见 `Endpoint::probe`。开始了新一轮验证时返回 1。
 #[unsafe(no_mangle)]
 pub extern "C" fn probe(id: u32, now: f64) -> i32 {
     let Some(address) = decode_addr(addr()) else { return 0 };
     with(0, |state| state.endpoint.probe(micros(now), id, address) as i32)
 }
 
-/// 仅测速验证连接 `id` 到 addr 里那个地址的路径（不切换数据路径），见 `Endpoint::measure`。开始了新一轮验证时返回 1。
 #[unsafe(no_mangle)]
 pub extern "C" fn measure_probe(id: u32, now: f64) -> i32 {
     let Some(address) = decode_addr(addr()) else { return 0 };
     with(0, |state| state.endpoint.measure(micros(now), id, address) as i32)
 }
 
-/// 切换连接 `id` 是否优先走中继路径（`prefer != 0` 时中继代价 0、直连代价 2），见 `Endpoint::set_prefer_relay`。
 #[unsafe(no_mangle)]
 pub extern "C" fn conn_set_prefer_relay(id: u32, prefer: u32) -> i32 {
     with(0, |state| state.endpoint.set_prefer_relay(id, prefer != 0) as i32)
 }
 
-/// 取出连接 `id` 一条路径测速结果：把地址写进 addr 并返回往返微秒数；没有返回 -1。
 #[unsafe(no_mangle)]
 pub extern "C" fn conn_poll_probe_rtt(id: u32) -> f64 {
     with(-1.0, |state| match state.endpoint.poll_probe_rtt(id) {
@@ -450,13 +386,11 @@ pub extern "C" fn conn_poll_probe_rtt(id: u32) -> f64 {
     })
 }
 
-/// 这一端换了网络，见 `Endpoint::on_local_address_change`。
 #[unsafe(no_mangle)]
 pub extern "C" fn local_address_change(now: f64) {
     with((), |state| state.endpoint.on_local_address_change(micros(now)));
 }
 
-/// 连接状态：0 不存在；否则 1 加上“已建立”2、“已放弃”4、“还有数据没被对端确认”8、“对端发来了关闭包”16。
 #[unsafe(no_mangle)]
 pub extern "C" fn conn_state(id: u32) -> i32 {
     with(0, |state| match state.endpoint.connection(id) {
@@ -470,7 +404,6 @@ pub extern "C" fn conn_state(id: u32) -> i32 {
     })
 }
 
-/// 对端长期公钥写进 io，返回 32；连接不存在返回 -1。
 #[unsafe(no_mangle)]
 pub extern "C" fn conn_remote_static(id: u32) -> i32 {
     let io = io();
@@ -483,7 +416,6 @@ pub extern "C" fn conn_remote_static(id: u32) -> i32 {
     })
 }
 
-/// 对端握手时附带的数据写进 io，返回长度；还没有返回 -1。
 #[unsafe(no_mangle)]
 pub extern "C" fn conn_remote_payload(id: u32) -> i32 {
     let io = io();
@@ -496,7 +428,6 @@ pub extern "C" fn conn_remote_payload(id: u32) -> i32 {
     })
 }
 
-/// 数据现在发往的地址写进 addr，返回 1；不知道返回 0。
 #[unsafe(no_mangle)]
 pub extern "C" fn conn_peer(id: u32) -> i32 {
     with(0, |state| match state.endpoint.peer_addr(id) {
@@ -508,7 +439,6 @@ pub extern "C" fn conn_peer(id: u32) -> i32 {
     })
 }
 
-/// 开一条发往对端的流。`priority`：0 交互、1 普通、2 后台。返回流号，失败返回 0（0 是默认流，不会是新开的流）。
 #[unsafe(no_mangle)]
 pub extern "C" fn conn_open_stream(id: u32, priority: u32) -> u32 {
     let priority = match priority {
@@ -520,7 +450,6 @@ pub extern "C" fn conn_open_stream(id: u32, priority: u32) -> u32 {
     with(0, |state| state.endpoint.connection_mut(id).and_then(|connection| connection.open_stream(priority)).unwrap_or(0))
 }
 
-/// 写入一条流。io：数据。返回接受的字节数，缓冲满时小于 `len`；连接不存在返回 -1。
 #[unsafe(no_mangle)]
 pub extern "C" fn conn_send(id: u32, now: f64, stream: u32, len: u32) -> i32 {
     let Some(data) = io().get(..len as usize) else { return -1 };
@@ -530,35 +459,28 @@ pub extern "C" fn conn_send(id: u32, now: f64, stream: u32, len: u32) -> i32 {
     })
 }
 
-/// 一条流还在发送缓冲里的字节（没发出的加上没确认的），见 `Connection::stream_buffered`；连接不存在返回 -1。
 #[unsafe(no_mangle)]
 pub extern "C" fn conn_stream_buffered(id: u32, stream: u32) -> f64 {
     with(-1.0, |state| state.endpoint.connection(id).map_or(-1.0, |connection| connection.stream_buffered(stream) as f64))
 }
 
-/// 这条流不再写了，见 `SecureConnection::finish_stream`。成功返回 1。
 #[unsafe(no_mangle)]
 pub extern "C" fn conn_finish(id: u32, stream: u32) -> i32 {
     with(0, |state| state.endpoint.connection_mut(id).is_some_and(|connection| connection.finish_stream(stream)) as i32)
 }
 
-/// 开一条发往对端的流，`level` 是八档优先级里的第几档（0 最急；原来的交互、普通、后台是 1、3、6，见 `Priority`）。
-/// 返回流号，失败返回 0。
 #[unsafe(no_mangle)]
 pub extern "C" fn conn_open_stream_level(id: u32, level: u32) -> u32 {
     let Some(priority) = u8::try_from(level).ok().and_then(Priority::level) else { return 0 };
     with(0, |state| state.endpoint.connection_mut(id).and_then(|connection| connection.open_stream(priority)).unwrap_or(0))
 }
 
-/// 把一条流调到第 `level` 档，下一个分片起生效。成功返回 1。
 #[unsafe(no_mangle)]
 pub extern "C" fn conn_set_level(id: u32, stream: u32, level: u32) -> i32 {
     let Some(priority) = u8::try_from(level).ok().and_then(Priority::level) else { return 0 };
     with(0, |state| state.endpoint.connection_mut(id).is_some_and(|connection| connection.set_priority(stream, priority)) as i32)
 }
 
-/// 放弃一条流，见 `Connection::abandon_stream`：返回丢掉的、还没发出的字节数；默认流、不存在或已经结束的流返回 -1，
-/// 连接不存在返回 -2。
 #[unsafe(no_mangle)]
 pub extern "C" fn conn_abandon(id: u32, stream: u32) -> f64 {
     with(-2.0, |state| match state.endpoint.connection_mut(id) {
@@ -567,8 +489,6 @@ pub extern "C" fn conn_abandon(id: u32, stream: u32) -> f64 {
     })
 }
 
-/// 一条流的进展按顺序写成 `f64` 数组放进 io：累计被确认的字节、还在缓冲里的字节、停顿的微秒（见 `StreamProgress`），返回 3；
-/// 流不在了（没开过，或写完并全部被确认）返回 0，连接不存在返回 -1。
 #[unsafe(no_mangle)]
 pub extern "C" fn conn_stream_progress(id: u32, now: f64, stream: u32) -> i32 {
     let io = io();
@@ -579,8 +499,6 @@ pub extern "C" fn conn_stream_progress(id: u32, now: f64, stream: u32) -> i32 {
     })
 }
 
-/// 发送方向的进展写成 `f64` 数组放进 io：八档各自还在缓冲里的字节（第 0 档在前），再加停顿的微秒（见 `SendProgress`），
-/// 返回 9；连接不存在返回 -1。
 #[unsafe(no_mangle)]
 pub extern "C" fn conn_send_progress(id: u32, now: f64) -> i32 {
     let io = io();
@@ -596,7 +514,6 @@ pub extern "C" fn conn_send_progress(id: u32, now: f64) -> i32 {
     })
 }
 
-/// 按序读出一条流已到达的数据，写进 io，返回长度；连接不存在返回 -1。
 #[unsafe(no_mangle)]
 pub extern "C" fn conn_recv(id: u32, now: f64, stream: u32) -> i32 {
     let io = io();
@@ -606,7 +523,6 @@ pub extern "C" fn conn_recv(id: u32, now: f64, stream: u32) -> i32 {
     })
 }
 
-/// 取下一个流事件：对端开了流 `s` 返回 `s`，对端写完了返回 `s + 2^32`，没有返回 -1。
 #[unsafe(no_mangle)]
 pub extern "C" fn conn_poll_event(id: u32) -> f64 {
     with(-1.0, |state| match state.endpoint.connection_mut(id).and_then(|connection| connection.poll_event()) {
@@ -616,11 +532,6 @@ pub extern "C" fn conn_poll_event(id: u32) -> f64 {
     })
 }
 
-/// 连接的计数按下面的顺序写成 `f64` 数组放进 io，返回个数；连接不存在返回 -1。
-/// 往返（微秒）、最小往返、带宽估计（字节/秒）、发出包数、收到包数、线上发出字节、线上收到字节、重传分片、
-/// 握手往返（微秒）、认证失败丢掉的包、重放丢掉的包、开始验证新路径的次数、换过去的次数、
-/// 这一端主动验证路径的次数、其中数据路径断了退回备用路径的次数、验证通过但留作备用的次数、收到 cookie 的次数。
-/// 之后追加：换连接号次数、缺备用号次数、作废本地号数、交号／确认包数、交号快照重发次数。
 #[unsafe(no_mangle)]
 pub extern "C" fn conn_stats(id: u32) -> i32 {
     let io = io();
@@ -657,7 +568,6 @@ pub extern "C" fn conn_stats(id: u32) -> i32 {
     })
 }
 
-/// 端点的计数按 `EndpointStats` 的字段顺序写成 `f64` 数组放进 io，返回个数。
 #[unsafe(no_mangle)]
 pub extern "C" fn stats() -> i32 {
     let io = io();

@@ -20,28 +20,20 @@ function normalizeHiddenProjectKeys(rawKeys: readonly string[]): Set<string> {
 
 export interface UseHiddenProjectsReturn {
   hiddenProjectKeys: ReadonlySet<string>;
-  /** Initial snapshot for the current same-account generation. */
   initialSnapshot: SidebarSettingsSnapshot;
-  /** Resolves true only when the latest main-process snapshot changed. */
   setProjectHidden: (projectKey: string, hidden: boolean) => Promise<boolean>;
 }
 
-/**
- * Synchronously hydrates sidebar visibility before the first paint, then keeps
- * every renderer window in sync with the main-process preference store.
- */
 export function useHiddenProjects(): UseHiddenProjectsReturn {
   const { dataOwnerGeneration } = useAuth();
   const [mountedOwner] = useState(getDataOwnerGeneration);
-  // Same-account repairs keep this tree mounted but advance Main's write fence.
-  // Rehydrate the snapshot and its consumers (including pinned order) for that
-  // generation. A real account switch must never rebind this old tree to B.
   const initialSnapshot = useMemo<SidebarSettingsSnapshot>(() => {
     const currentOwner = getDataOwnerGeneration();
     const owner =
       currentOwner.dataOwnerId === mountedOwner.dataOwnerId ? currentOwner : mountedOwner;
-    const snapshot = window.electronAPI.sidebarSettings.loadSnapshot();
+    const snapshot = window.electronAPI?.sidebarSettings?.loadSnapshot?.();
     if (
+      snapshot &&
       snapshot.dataOwnerId === mountedOwner.dataOwnerId &&
       snapshot.ownerGeneration === dataOwnerGeneration &&
       isDataOwnerPushStampCurrent(snapshot)
@@ -88,17 +80,18 @@ export function useHiddenProjects(): UseHiddenProjectsReturn {
         return current;
       });
     };
-    const unsubscribe = window.electronAPI.sidebarSettings.onHiddenProjectKeysChanged(reconcile);
-    // Subscribe before the second read so a change between render and effect
-    // is either delivered by the listener or recovered from this snapshot.
-    const latest = window.electronAPI.sidebarSettings.loadSnapshot();
+    const api = window.electronAPI?.sidebarSettings;
+    if (!api) return;
+    const unsubscribe = api.onHiddenProjectKeysChanged(reconcile);
+    const latest = api.loadSnapshot();
     reconcile(latest.hiddenProjectKeys, latest);
     return unsubscribe;
   }, [isBoundOwnerStampCurrent]);
 
   const setProjectHidden = useCallback(
     (projectKey: string, hidden: boolean) =>
-      window.electronAPI.sidebarSettings.setProjectHidden(projectKey, hidden, ownerStamp),
+      window.electronAPI?.sidebarSettings?.setProjectHidden(projectKey, hidden, ownerStamp)
+        ?? Promise.resolve(false),
     [ownerStamp],
   );
 

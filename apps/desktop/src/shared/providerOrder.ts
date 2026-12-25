@@ -1,14 +1,6 @@
-/**
- * Provider display-order helpers shared by Main and Renderer.
- *
- * The persisted value is an override, not a catalog snapshot: known ids follow the
- * user's explicit order and providers introduced later append in catalog order.
- */
-
 export const MAX_PROVIDER_ORDER_ITEMS = 4096;
 export const MAX_PROVIDER_ORDER_ID_LENGTH = 256;
 
-/** Normalize untrusted persisted data without allowing duplicate or unbounded ids. */
 export function normalizeProviderOrder(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   const order: string[] = [];
@@ -29,7 +21,6 @@ export function normalizeProviderOrder(raw: unknown): string[] {
   return order;
 }
 
-/** Apply an explicit display order while appending unseen providers in source order. */
 export function applyProviderOrder<T extends { id: string }>(
   providers: readonly T[],
   order: readonly string[],
@@ -51,7 +42,6 @@ export function applyProviderOrder<T extends { id: string }>(
   return result;
 }
 
-/** Id-only variant of applyProviderOrder for callers that hold plain provider ids. */
 export function applyProviderOrderIds(
   ids: readonly string[],
   order: readonly string[],
@@ -62,10 +52,6 @@ export function applyProviderOrderIds(
   ).map((item) => item.id);
 }
 
-/**
- * Replace only the visible providers' slots in a full catalog order. This keeps
- * currently hidden/disconnected providers stable when the settings list is reordered.
- */
 export function mergeVisibleProviderOrder(
   currentOrder: readonly string[],
   reorderedVisibleIds: readonly string[],
@@ -82,10 +68,6 @@ export function mergeVisibleProviderOrder(
   );
 }
 
-/**
- * Add providers the first time they appear, then apply the visible-list order while
- * retaining previously observed providers that are currently hidden.
- */
 export function mergeObservedProviderOrder(
   currentOrder: readonly string[],
   reorderedVisibleIds: readonly string[],

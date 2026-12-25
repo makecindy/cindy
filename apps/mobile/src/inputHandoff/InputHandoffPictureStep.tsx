@@ -1,9 +1,3 @@
-/**
- * 代输入 step answered on a screenshot of the target window. The picture
- * arrives only inside the sealed per-step offer and lives in this component's
- * state for one revision; the owner's tap (as a fraction of the picture) or
- * typing goes back on the same exchange.
- */
 import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
@@ -28,10 +22,8 @@ import { useTheme, useThemedStyles } from "@/theme";
 import { makeInputHandoffStyles } from "./inputHandoffStyles";
 import { nativeTextInputProps } from "./inputHandoffNative";
 
-/** Requests whose picture the owner opened on this phone; later steps open by themselves. Ids only. */
 const openedHere = new Set<string>();
 
-/** The owner asked for the picture on this phone: show it without another tap. */
 export function rememberInputHandoffPictureOpened(requestId: string): void {
   if (openedHere.size > 64) openedHere.clear();
   openedHere.add(requestId);
@@ -110,7 +102,6 @@ export function InputHandoffPictureStep({
       });
   };
 
-  // One picture per revision: the card remounts this step for every new one.
   useEffect(() => {
     mounted.current = true;
     if (!blocked && openedHere.has(snapshot.requestId)) load();

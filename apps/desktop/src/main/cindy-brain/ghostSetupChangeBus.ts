@@ -1,11 +1,3 @@
-/**
- * GhostSetupChangeBus is the process-local wake-up channel for plugin setup.
- *
- * Events deliberately contain only identity and revision metadata. Consumers
- * must re-read the manifest and credential stores after every event instead
- * of treating a successful write as proof that the whole setup is ready.
- */
-
 export type GhostSetupChangeSource =
   | 'oauth'
   | 'kv'
@@ -28,6 +20,7 @@ export type GhostSetupChangeListener = (event: GhostSetupChangeEvent) => void;
 export class GhostSetupChangeBus {
   private readonly revisions = new Map<string, number>();
   private readonly listeners = new Map<string, Set<GhostSetupChangeListener>>();
+  private readonly anyListeners = new Set<GhostSetupChangeListener>();
 
   constructor(
     private readonly logger?: {
@@ -54,12 +47,6 @@ export class GhostSetupChangeBus {
     return event;
   }
 
-  /**
-   * Re-assess one pending plugin without claiming that configuration changed.
-   * This is for external-completion probes such as returning focus after an
-   * OAuth flow. The current revision is preserved so an accepted setup plan
-   * does not become stale merely because the app regained focus.
-   */
   wake(
     ghostId: string,
     change: { source: GhostSetupChangeSource; ref?: string },
@@ -74,11 +61,6 @@ export class GhostSetupChangeBus {
     return event;
   }
 
-  /**
-   * Wake every currently waiting plugin after a shared Host configuration
-   * change. Subscribers re-assess their own manifest-declared requirements;
-   * the event carries no plugin/provider routing table.
-   */
   emitAll(change: { source: GhostSetupChangeSource; ref?: string }): GhostSetupChangeEvent[] {
     return Array.from(this.listeners.keys()).map((ghostId) => this.emit(ghostId, change));
   }
@@ -96,14 +78,31 @@ export class GhostSetupChangeBus {
     };
   }
 
+  subscribeAny(listener: GhostSetupChangeListener): () => void {
+    this.anyListeners.add(listener);
+    return () => {
+      this.anyListeners.delete(listener);
+    };
+  }
+
   private notify(event: GhostSetupChangeEvent): void {
     for (const listener of this.listeners.get(event.ghostId) ?? []) {
       try {
         listener(event);
       } catch (error) {
-        // A wake follows either an already committed write or a metadata-only
-        // probe. A broken waiter must not affect other subscribers.
         this.logger?.warn('ghost setup change listener failed', {
+          ghostId: event.ghostId,
+          source: event.source,
+          revision: event.revision,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    for (const listener of this.anyListeners) {
+      try {
+        listener(event);
+      } catch (error) {
+        this.logger?.warn('ghost setup global change listener failed', {
           ghostId: event.ghostId,
           source: event.source,
           revision: event.revision,

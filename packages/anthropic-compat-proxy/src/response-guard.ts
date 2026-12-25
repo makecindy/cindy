@@ -1,7 +1,6 @@
 import type { OutgoingHttpHeaders, OutgoingHttpHeader, ServerResponse } from 'node:http';
 import type { Transform } from 'node:stream';
 
-/** Validate every response path, including local protocol adapters, before client delivery. */
 export function installResponseGuard(
   res: ServerResponse,
   create: () => Transform,
@@ -12,7 +11,6 @@ export function installResponseGuard(
   const writeHead = res.writeHead.bind(res);
   res.writeHead = ((...args: [number, (string | OutgoingHttpHeaders | OutgoingHttpHeader[])?, (OutgoingHttpHeaders | OutgoingHttpHeader[])?]) => {
     const headers = typeof args[1] === 'string' ? args[2] : args[1];
-    // writeHead's direct headers are otherwise absent from getHeaders().
     if (Array.isArray(headers)) {
       for (let i = 0; i < headers.length; i += 2) res.setHeader(String(headers[i]), String(headers[i + 1]));
     } else if (headers) {

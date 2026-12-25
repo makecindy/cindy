@@ -1,11 +1,9 @@
-/** Codex-bound hooks use the same compatibility plan for detection and writing.
- * The reverse import retains its event-level merge and no-overwrite script copies.
- */
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { planCodexHooks } from '../codexHookPlan.js';
+import { replacePinnedSibling } from '../../utils/pinnedDirectory.js';
 import { replaceFile } from '../../utils/replaceFile.js';
 import { readBoundedFileNoFollow } from '../../utils/readBoundedFile.js';
 
@@ -29,13 +27,13 @@ async function exists(p: string): Promise<boolean> {
   }
 }
 
-/** 复制 srcDir 下所有文件到 dstDir（不递归子目录的子目录是 OK 的：hooks 默认平铺）。已存在文件跳过。 */
-async function copyHookScripts(srcDir: string, dstDir: string): Promise<{ copied: number; skipped: number }> {
+async function copyHookScripts(srcDir: string, dstDir: string, assertBeforeWrite?: () => void): Promise<{ copied: number; skipped: number }> {
   let copied = 0;
   let skipped = 0;
   if (!(await exists(srcDir))) return { copied, skipped };
   const entries = await fs.readdir(srcDir, { withFileTypes: true });
   if (!entries.some((entry) => entry.isFile())) return { copied, skipped };
+  assertBeforeWrite?.();
   await fs.mkdir(dstDir, { recursive: true });
   for (const ent of entries) {
     if (!ent.isFile()) continue;
@@ -45,6 +43,7 @@ async function copyHookScripts(srcDir: string, dstDir: string): Promise<{ copied
       skipped += 1;
       continue;
     }
+    assertBeforeWrite?.();
     try {
       await fs.copyFile(srcPath, dstPath, fs.constants.COPYFILE_EXCL);
       copied += 1;
@@ -60,15 +59,19 @@ async function copyHookScripts(srcDir: string, dstDir: string): Promise<{ copied
   return { copied, skipped };
 }
 
-/** A sibling hard link publishes complete bytes and fails if the user already owns the name. */
-async function publishNewFile(staged: string, file: string): Promise<boolean> {
+async function publishNewFile(staged: string, file: string, assertBeforeWrite?: () => void): Promise<boolean> {
+  assertBeforeWrite?.();
   try {
-    try {
-      await fs.link(staged, file);
-    } catch (error) {
-      if (!['ENOTSUP', 'EPERM', 'ENOSYS'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
-      await fs.copyFile(staged, file, fs.constants.COPYFILE_EXCL);
-    }
+    await fs.link(staged, file);
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'EEXIST') return false;
+    if (!['ENOTSUP', 'EPERM', 'ENOSYS'].includes(code ?? '')) throw error;
+  }
+  assertBeforeWrite?.();
+  try {
+    await fs.copyFile(staged, file, fs.constants.COPYFILE_EXCL);
     return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
@@ -76,7 +79,7 @@ async function publishNewFile(staged: string, file: string): Promise<boolean> {
   }
 }
 
-async function convertToCodex(item: MigrationItem): Promise<ConvertOutcome> {
+async function convertToCodex(item: MigrationItem, assertBeforeWrite?: () => void): Promise<ConvertOutcome> {
   const wd = path.dirname(path.dirname(path.resolve(item.source)));
   const target = path.join(wd, '.codex', 'hooks.json');
   if (target !== path.resolve(item.target) || path.join(wd, '.claude', 'hooks') !== path.resolve(item.source)) {
@@ -88,12 +91,14 @@ async function convertToCodex(item: MigrationItem): Promise<ConvertOutcome> {
   for (const script of plan.scripts.values()) {
     if (!script.missing) continue;
     const dir = path.join(wd, '.codex', 'hooks');
+    assertBeforeWrite?.();
     await fs.mkdir(dir, { recursive: true });
     const file = path.join(dir, script.name);
     const staged = path.join(dir, randomUUID() + '.tmp');
+    assertBeforeWrite?.();
     try {
       await fs.writeFile(staged, script.bytes, { flag: 'wx', mode: script.mode });
-      if (!await publishNewFile(staged, file)) {
+      if (!await publishNewFile(staged, file, assertBeforeWrite)) {
         const copy = await readBoundedFileNoFollow(file, script.bytes.length, { nonBlocking: true });
         if (!copy?.equals(script.bytes)) return { status: 'skipped' };
       }
@@ -102,19 +107,28 @@ async function convertToCodex(item: MigrationItem): Promise<ConvertOutcome> {
     }
   }
   if (!isDeepStrictEqual(plan.previous, plan.next)) {
+    assertBeforeWrite?.();
     await fs.mkdir(path.dirname(target), { recursive: true });
     const staged = target + '.' + randomUUID() + '.tmp';
+    assertBeforeWrite?.();
     try {
       await fs.writeFile(staged, JSON.stringify(plan.next, null, 2) + '\n', {
         flag: 'wx', mode: plan.targetMode === undefined ? 0o600 : plan.targetMode & 0o777,
       });
       if (plan.targetMode === undefined) {
-        if (!await publishNewFile(staged, target)) return { status: 'skipped' };
+        if (!await publishNewFile(staged, target, assertBeforeWrite)) return { status: 'skipped' };
       } else {
         if (!(await fs.lstat(target)).isFile() || !isDeepStrictEqual(plan.previous, await readHookJson(target))) {
           return { status: 'skipped' };
         }
-        await replaceFile(staged, target);
+        if (assertBeforeWrite && process.platform === 'win32') {
+          const { ino } = await fs.lstat(staged, { bigint: true });
+          assertBeforeWrite();
+          await replacePinnedSibling(staged, target, ino, true);
+        } else {
+          assertBeforeWrite?.();
+          await replaceFile(staged, target);
+        }
       }
     } finally {
       await fs.rm(staged, { force: true });
@@ -123,14 +137,12 @@ async function convertToCodex(item: MigrationItem): Promise<ConvertOutcome> {
   return { status: 'success' };
 }
 
-/** to-claude: 读 Codex JSON / TOML hooks + 复制脚本 → merge 进 settings.json hooks 段 */
-async function convertToClaude(item: MigrationItem): Promise<ConvertOutcome> {
-  const codexHooksJson = item.source; // <wd>/.codex/hooks.json
+async function convertToClaude(item: MigrationItem, assertBeforeWrite?: () => void): Promise<ConvertOutcome> {
+  const codexHooksJson = item.source;
   const codexHooksDir = path.join(path.dirname(codexHooksJson), 'hooks');
-  const claudeSettingsPath = item.target; // <wd>/.claude/settings.json
+  const claudeSettingsPath = item.target;
   const claudeHooksDir = path.join(path.dirname(claudeSettingsPath), 'hooks');
 
-  // 先解析 codex hooks.json
   let codexHooks: Record<string, unknown> = {};
   try {
     const parsed = await readHookJson(codexHooksJson);
@@ -142,7 +154,6 @@ async function convertToClaude(item: MigrationItem): Promise<ConvertOutcome> {
   const tomlEvents = await readCodexTomlHooks(path.dirname(codexHooksJson));
   codexHooks = appendHookEvents(codexHooks, missingHookEvents(tomlEvents, [codexHooks]));
 
-  // merge 到 settings.json hooks 段
   let settings: Record<string, unknown> = {};
   const hadSettings = await exists(claudeSettingsPath);
   if (hadSettings) {
@@ -151,16 +162,15 @@ async function convertToClaude(item: MigrationItem): Promise<ConvertOutcome> {
       settings = parsed as Record<string, unknown>;
     }
   }
-  // 存量错误嵌套 settings.hooks.hooks 一并拍平修复
   const rawHooks = isPlainObject(settings.hooks) ? settings.hooks : {};
   const existingHooks = unwrapNestedClaudeHooks(rawHooks);
   const repaired = existingHooks !== rawHooks;
 
-  // 配置解析成功后才复制脚本，语法错误不能留下部分写入
   let scriptResult = { copied: 0, skipped: 0 };
   try {
-    scriptResult = await copyHookScripts(codexHooksDir, claudeHooksDir);
+    scriptResult = await copyHookScripts(codexHooksDir, claudeHooksDir, assertBeforeWrite);
   } catch (err) {
+    if (err instanceof WriteDenied) throw err;
     return { status: 'failed', detail: `脚本复制失败: ${err instanceof Error ? err.message : String(err)}` };
   }
 
@@ -173,7 +183,9 @@ async function convertToClaude(item: MigrationItem): Promise<ConvertOutcome> {
 
   if (added > 0 || repaired) {
     settings.hooks = appendHookEvents(existingHooks, additions);
+    assertBeforeWrite?.();
     await fs.mkdir(path.dirname(claudeSettingsPath), { recursive: true });
+    assertBeforeWrite?.();
     await fs.writeFile(claudeSettingsPath, JSON.stringify(settings, null, 2), 'utf8');
   }
 
@@ -185,10 +197,20 @@ async function convertToClaude(item: MigrationItem): Promise<ConvertOutcome> {
   return { status: 'success', detail: parts.join(', ') };
 }
 
-export async function convertHooks(item: MigrationItem): Promise<ConvertOutcome> {
+class WriteDenied {
+  constructor(readonly cause: unknown) {}
+}
+
+export async function convertHooks(item: MigrationItem, assertBeforeWrite?: () => void): Promise<ConvertOutcome> {
+  let denial: WriteDenied | undefined;
+  const check = assertBeforeWrite && (() => {
+    try { assertBeforeWrite(); }
+    catch (error) { denial = new WriteDenied(error); throw denial; }
+  });
   try {
-    return await (item.direction === 'to-codex' ? convertToCodex(item) : convertToClaude(item));
+    return await (item.direction === 'to-codex' ? convertToCodex(item, check) : convertToClaude(item, check));
   } catch (err) {
+    if (denial) throw denial.cause;
     return { status: 'failed', detail: err instanceof Error ? err.message : String(err) };
   }
 }

@@ -1,34 +1,22 @@
-/**
- * RemoteConnectionV2Section —— 「远程连接」页打开「Agent-Net (Beta)」后多出来的拓扑区块。
- * ---------------------------------------------------------------------------
- * 自上而下:一行数字(几台在线、几台直连 / 经中转 / 要处理 / 离线)+ 右边与中转的连接状态和「最近活动」
- * 图标(点开是最近上下线的弹出层)→ 拓扑图(离线多时底下一行显示 / 收起离线设备)。没有单独的「需要处理」
- * 卡片(用户裁决 2026-11-07):有问题的设备在拓扑里是红色,点开卡片就写着原因;总开关和连接问题在上方本机卡片。
- * 拓扑图只管拓扑(用户裁决 2026-11-07):外层页面在它上面放「我的设备」的本机卡片(改名、开关、远程桌面),
- * 其它设备不再列出。设备深链(消息上的设备标签等)指向
- * 其它设备时,在这里打开那台设备的卡片,离线折叠着就先展开。
- *
- * 数据:设备目录与开关来自 useDeviceLinkSettings(与「我的设备」同一份);本机已建链对端的路径 / 往返 /
- * 最近业务收发来自 usePeerLinks(新 IPC);中转名来自 useSelfHostedRelayState;无响应熔断来自
- * unresponsiveDevicesStore。拓扑只画真实存在的数据:消息流动只在这台电脑与那台设备之间真有业务消息时出现,
- * 本机连接流量来自同一份快照。第三方之间的链路不画。
- */
-
 import { Suspense, lazy, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
-import { History } from 'lucide-react';
+import { History, RefreshCw } from 'lucide-react';
 import { useDeleteDeviceDialog } from '@/components/settings/useDeleteDeviceDialog';
 import { deviceLabel } from '@/components/settings/deviceLabels';
 
+import { Button } from '@/components/ui/button';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { ErrorNotice } from '@/components/ui/error-notice';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { SettingsCard } from '@/components/ui/settings-rows';
+import { Spinner } from '@/components/ui/spinner';
 import type { SelfHostedRelayController } from '@/components/settings/RelayServicePanel';
 import { resolveActiveConnectionIssue } from '@/components/settings/myDevicesModel';
 import type { RemoteDevicesDeepLink } from '@/components/settings/useRemoteDevicesDeepLink';
 import type { DeviceLinkSettings } from '@/hooks/useDeviceLinkSettings';
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
+import { untrustedTransportDevicesStore } from '@/features/device-link/untrustedTransportDevicesStore';
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
 
@@ -39,7 +27,7 @@ import { ConnectionTraffic } from './ConnectionTraffic';
 import { RemoteSwitchBatch } from './RemoteSwitchBatch';
 import { buildTopology, type TopologyModel, type TopologyNode } from './topologyModel';
 import { relativeTime } from './topologyPresentation';
-import { usePeerLinks } from './usePeerLinks';
+import type { PeerLinksState } from './usePeerLinks';
 import { useRecentPresence, type PresenceEvent } from './useRecentPresence';
 
 const LazyRemoteProviderTopologyPanel = lazy(() =>
@@ -59,7 +47,6 @@ function statsLine(model: TopologyModel, t: (k: string, o?: Record<string, unkno
   return parts.join(' · ');
 }
 
-/** 拓扑右上角的「最近活动」:一个图标,点开是最近上下线的弹出层(用户要求 2026-11-07:不必单独一张卡片)。 */
 function RecentActivity({ events }: { events: readonly PresenceEvent[] }) {
   const { t } = useTranslation();
   const label = t('settings.remoteControl.v2.recent.title');
@@ -103,22 +90,40 @@ export function RemoteConnectionV2Section({
   s,
   relay,
   deepLink,
+  peerLinks,
+  showProviderTab = true,
+  showRecentActivity = true,
 }: {
   s: DeviceLinkSettings;
   relay: SelfHostedRelayController;
   deepLink: RemoteDevicesDeepLink;
+  peerLinks: PeerLinksState;
+  showProviderTab?: boolean;
+  showRecentActivity?: boolean;
 }) {
   const { t } = useTranslation();
   const { requestDelete, dialog } = useDeleteDeviceDialog(s.remove);
-  const peerLinks = usePeerLinks(true);
-  const recent = useRecentPresence(true);
-  const unresponsive = useSyncExternalStore(unresponsiveDevicesStore.subscribe, unresponsiveDevicesStore.getSnapshot);
+  const recent = useRecentPresence(showRecentActivity);
+  const unresponsive = useSyncExternalStore(
+    unresponsiveDevicesStore.subscribe,
+    unresponsiveDevicesStore.getSnapshot,
+    unresponsiveDevicesStore.getSnapshot,
+  );
+  const untrustedTransport = useSyncExternalStore(
+    untrustedTransportDevicesStore.subscribe,
+    untrustedTransportDevicesStore.getSnapshot,
+    untrustedTransportDevicesStore.getSnapshot,
+  );
   const [showOffline, setShowOffline] = useState(false);
   const [activeTab, setActiveTab] = useState<'devices' | 'providers'>('devices');
   const [updateTarget, setUpdateTarget] = useState<PeerUpdateConfirmTarget | null>(null);
   const [updateSubmitting, setUpdateSubmitting] = useState(false);
-  const remoteSwitch = useSyncExternalStore(remoteSwitchStore.subscribe, remoteSwitchStore.getSnapshot);
-  const providerTabEnabled = peerLinks.relayProtocol !== 'device-link';
+  const remoteSwitch = useSyncExternalStore(
+    remoteSwitchStore.subscribe,
+    remoteSwitchStore.getSnapshot,
+    remoteSwitchStore.getSnapshot,
+  );
+  const providerTabEnabled = showProviderTab && peerLinks.relayProtocol !== 'device-link';
   const effectiveTab = providerTabEnabled ? activeTab : 'devices';
 
   const relayName =
@@ -139,15 +144,15 @@ export function RemoteConnectionV2Section({
         selfHosted: relay.state?.mode === 'self-hosted',
         controlledBy: s.controlledBy.map((c) => c.deviceId),
         unresponsive: Array.from(unresponsive),
+        untrustedTransport: Array.from(untrustedTransport),
         showOffline,
       }),
-    [s.devices, s.controlledBy, peerLinks, relayName, relay.state?.mode, unresponsive, showOffline],
+    [s.devices, s.controlledBy, peerLinks, relayName, relay.state?.mode, unresponsive, untrustedTransport, showOffline],
   );
 
   const self = (s.devices ?? []).find((d) => d.isSelf) ?? null;
   const activeIssue = resolveActiveConnectionIssue(s.linkStatus, s.connectionIssue);
 
-  // 深链指向其它设备:切回设备连接视图并打开它在拓扑里的卡片;离线折叠着就先展开。本机由上面的本机卡片接住。
   const focusDeviceId =
     deepLink.focusDeviceId && deepLink.focusDeviceId !== self?.deviceId ? deepLink.focusDeviceId : null;
   const focusOffline = focusDeviceId ? model.byId.get(focusDeviceId)?.status === 'offline' : false;
@@ -248,6 +253,10 @@ export function RemoteConnectionV2Section({
 
   const linkStatusText = t(`settings.devices.linkStatus.${s.linkStatus}`);
   const offlineToggleVisible = model.stats.offline >= 2;
+  const hasListError = Boolean(s.listError);
+  const loadingDevices = !hasListError && s.devices === null && s.linkStatus !== 'stopped';
+  const showEmpty = !hasListError && !loadingDevices && s.devices !== null && model.nodes.length === 0;
+  const showTopology = s.devices !== null || (!hasListError && !loadingDevices);
 
   const tabControl = providerTabEnabled ? (
     <SegmentedControl<'devices' | 'providers'>
@@ -265,7 +274,6 @@ export function RemoteConnectionV2Section({
 
   const statusRight = (
     <span className="flex items-center gap-1.5">
-      {/* 与中转的连接:连着绿、出问题红、其它(连接中 / 已停)灰,和拓扑同一套颜色 */}
       <span
         className={
           s.connectionIssue
@@ -277,7 +285,7 @@ export function RemoteConnectionV2Section({
       >
         {linkStatusText}
       </span>
-      <RecentActivity events={recent} />
+      {showRecentActivity ? <RecentActivity events={recent} /> : null}
     </span>
   );
 
@@ -310,34 +318,65 @@ export function RemoteConnectionV2Section({
             <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 text-12">
               <span className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
                 {tabControl}
-                <span className="text-[var(--text-secondary)]">{statsLine(model, t)}</span>
+                {s.devices !== null ? (
+                  <span className="text-[var(--text-secondary)]">{statsLine(model, t)}</span>
+                ) : null}
                 <RemoteSwitchBatch nodes={model.nodes} entries={remoteSwitch.entries} />
               </span>
               {statusRight}
             </div>
             <SettingsCard>
               <div className="px-2 py-3">
-                {model.nodes.length === 0 ? (
+                {hasListError ? (
+                  <div className={showTopology ? 'mb-3 px-1' : 'px-1 py-2'}>
+                    <ErrorNotice
+                      role="alert"
+                      message={s.listError}
+                      actions={
+                        <Button
+                          size="sm"
+                          compact
+                          type="button"
+                          disabled={s.refreshing}
+                          onClick={() => void s.refresh(true)}
+                        >
+                          {s.refreshing ? <Spinner icon={RefreshCw} size={12} /> : <RefreshCw size={12} />}
+                          {t('commonUi.retry')}
+                        </Button>
+                      }
+                    />
+                  </div>
+                ) : loadingDevices ? (
+                  <div
+                    role="status"
+                    className="flex items-center justify-center gap-2 px-2 py-8 text-13 text-[var(--text-secondary)]"
+                  >
+                    <Spinner size={14} />
+                    <span>{t('ccAgent.common.loading')}</span>
+                  </div>
+                ) : showEmpty ? (
                   <p className="px-2 py-6 text-center text-13 text-[var(--text-secondary)]">
                     {t('settings.remoteControl.v2.empty')}
                   </p>
                 ) : null}
-                <RemoteConnectionTopology
-                  model={model}
-                  linkStatus={s.linkStatus}
-                  issue={activeIssue ? t(`settings.devices.connectionIssue.${activeIssue.kind}`) : null}
-                  standby={s.standby}
-                  onToggleOffline={() => setShowOffline((v) => !v)}
-                  onRemoteDesktop={onRemoteDesktop}
-                  onDelete={(node, restoreFocus) => requestDelete({ deviceId: node.id, name: deviceLabel(node, t) }, restoreFocus)}
-                  focusDeviceId={focusDeviceId}
-                  focusRequestKey={deepLink.focusRequestKey}
-                  ready={s.devices !== null && peerLinks.takenAt > 0}
-                  switches={remoteSwitch.entries}
-                  onSwitch={onSwitch}
-                  onPathPreferenceChange={onPathPreferenceChange}
-                  onUpdate={setUpdateTarget}
-                />
+                {showTopology ? (
+                  <RemoteConnectionTopology
+                    model={model}
+                    linkStatus={s.linkStatus}
+                    issue={activeIssue ? t(`settings.devices.connectionIssue.${activeIssue.kind}`) : null}
+                    standby={s.standby}
+                    onToggleOffline={() => setShowOffline((v) => !v)}
+                    onRemoteDesktop={onRemoteDesktop}
+                    onDelete={(node, restoreFocus) => requestDelete({ deviceId: node.id, name: deviceLabel(node, t) }, restoreFocus)}
+                    focusDeviceId={focusDeviceId}
+                    focusRequestKey={deepLink.focusRequestKey}
+                    ready={s.devices !== null && peerLinks.takenAt > 0}
+                    switches={remoteSwitch.entries}
+                    onSwitch={onSwitch}
+                    onPathPreferenceChange={onPathPreferenceChange}
+                    onUpdate={setUpdateTarget}
+                  />
+                ) : null}
               </div>
               {offlineToggleVisible ? (
                 <div className="flex justify-end border-t border-[var(--settings-theme-card-border)] px-3 py-1.5">

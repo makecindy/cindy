@@ -23,7 +23,6 @@ class CindyAppInstallerModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("CindyAppInstaller")
 
-    // Check the installed manifest, never a mutable OTA extra or JS flag.
     Function("isSupported") {
       Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && declaresInstallPermission()
     }
@@ -66,7 +65,6 @@ class CindyAppInstallerModule : Module() {
       if (result.requestCode == permissionRequestCode) {
         val pending = permissionPromise
         permissionPromise = null
-        // RESULT_OK is not reliable for settings activities; read the actual permission.
         pending?.resolve(canInstall())
       }
     }
@@ -97,8 +95,6 @@ class CindyAppInstallerModule : Module() {
         (archive.versionCode > installed.versionCode)
       }
       require(newer) { "APK is not a newer build" }
-      // Android's package installer verifies the APK signature against the installed app,
-      // including signing-key rotation. It owns the final user confirmation and replacement.
       val contentUri = FileProvider.getUriForFile(context, "${context.packageName}.cindy.updates", file)
       val intent = Intent(Intent.ACTION_VIEW).apply {
         setDataAndType(contentUri, "application/vnd.android.package-archive")
@@ -106,7 +102,6 @@ class CindyAppInstallerModule : Module() {
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
       }
       context.startActivity(intent)
-      // Do not delete the file here: the system installer still needs to read it.
     }
   }
 

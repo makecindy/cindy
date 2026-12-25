@@ -1,14 +1,3 @@
-/**
- * Adopt the account-free local profile database for the first verified cloud
- * owner on this installation.
- *
- * The local and cloud sessions intentionally use different database filenames.
- * On the first local → cloud transition, copying the local database before the
- * cloud DbClient opens preserves the user's conversations and projects without
- * weakening the normal per-owner database boundary. Existing cloud data is
- * never overwritten; a later, explicit merge can handle that conflict.
- */
-
 import fs from 'original-fs';
 import { randomUUID } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
@@ -29,6 +18,10 @@ import {
   freezeLocalProviderKeys,
 } from './secrets/localProviderKeyAdoption.js';
 import { recordModelVisibilityAdoption } from './localDb/modelVisibilityAdoption.js';
+import {
+  pruneGuestAdoptionSnapshot,
+  type GuestAdoptionDbSelection,
+} from './localDb/guestAdoptionSnapshot.js';
 
 export const LOCAL_PROFILE_MIGRATION_TMP_SUFFIX = '.local-profile-migration-tmp';
 export const LOCAL_PROFILE_MIGRATION_MARKER_SUFFIX = '.local-profile-migration.json';
@@ -40,28 +33,38 @@ const LOCAL_PROFILE_MIGRATION_LOCK_TIMEOUT_MS = 30_000;
 const LOCAL_PROFILE_MIGRATION_LOCK_RETRY_MS = 25;
 
 const DB_SIDECAR_SUFFIXES = ['-wal', '-shm'] as const;
+const BACKUP_PAGES_PER_STEP = 1_024;
 
 export interface LocalProfileDataMigrationFs {
   pathExists(file: string): Promise<boolean>;
   readFile(file: string): Promise<string>;
   readDir(directory: string): Promise<string[]>;
-  backupDatabase(source: string, target: string): Promise<void>;
+  backupDatabase(source: string, target: string, onProgress?: (fraction: number) => void): Promise<void>;
   link(source: string, target: string): Promise<void>;
-  /** Publish a complete snapshot without replacing an existing target. */
   copyNoReplace(source: string, target: string, providerKeyBatch?: string): Promise<void>;
   removeIfExists(file: string): Promise<void>;
+  pruneDatabase?(
+    file: string,
+    selection: GuestAdoptionDbSelection,
+    onProgress?: (fraction: number) => void,
+  ): Promise<void>;
+  consolidateDatabase?(file: string): Promise<void>;
+  rename?(source: string, target: string): Promise<void>;
+}
+
+export type LocalProfileDatabaseAdoptionPhase = 'copying' | 'pruning' | 'publishing';
+
+export interface LocalProfileDatabaseAdoptionOptions {
+  selection?: GuestAdoptionDbSelection;
+  replaceEmptyTarget?: (targetDb: string) => boolean | Promise<boolean>;
+  onProgress?: (phase: LocalProfileDatabaseAdoptionPhase, fraction: number) => void;
 }
 
 export interface LocalProfileDataMigrationDeps {
   userDataDir: string;
   dbFilePrefix: string;
   fs: LocalProfileDataMigrationFs;
-  /** True only while no other live process can keep writing the local-v1 source. */
   hasExclusiveSourceAccess?: () => boolean;
-  /**
-   * Optional OS-level startup barrier held across snapshot publication. Windows
-   * uses it to exclude packaged builds that predate the runtime registry.
-   */
   acquireSourcePublicationBarrier?: () => Promise<{
     isHeld(): boolean;
     release(): Promise<void>;
@@ -87,14 +90,17 @@ const realFs: LocalProfileDataMigrationFs = {
   },
   readFile: (file) => fs.promises.readFile(file, 'utf8'),
   readDir: (directory) => fs.promises.readdir(directory),
-  backupDatabase: async (source, target) => {
-    // Restrict the destination before SQLite starts its potentially long
-    // online backup; chmod-after-backup leaves a readable snapshot window.
+  backupDatabase: async (source, target, onProgress) => {
     const handle = fs.openSync(target, 'w', 0o600);
     fs.closeSync(handle);
     const db = createBetterSqliteDatabase(source, { readonly: true, fileMustExist: true });
     try {
-      await db.backup(target);
+      await db.backup(target, {
+        progress: ({ totalPages, remainingPages }) => {
+          if (totalPages > 0) onProgress?.(1 - remainingPages / totalPages);
+          return BACKUP_PAGES_PER_STEP;
+        },
+      });
       restrictDbFilePermissions(target);
     } finally {
       db.close();
@@ -114,13 +120,7 @@ const realFs: LocalProfileDataMigrationFs = {
     try {
       sourceHandle = await fs.promises.open(source, 'r');
       try {
-        // O_EXCL is the no-replace claim. Keep the marker in `claiming` until
-        // wx succeeds; before that point it is only an intention and must not
-        // authorize recovery to delete a target created by another process.
         targetHandle = await fs.promises.open(target, 'wx', 0o600);
-        // A durable `copying` marker now proves that this process obtained the
-        // exclusive target claim. Recovery may remove only targets with that
-        // proof after an interrupted copy.
         updatePendingDatabaseCopyMarker(pending, {
           version: DB_COPY_PENDING_VERSION,
           attemptId,
@@ -128,9 +128,6 @@ const realFs: LocalProfileDataMigrationFs = {
         });
       } catch (error) {
         if ((error as NodeJS.ErrnoException | null)?.code === 'EEXIST') {
-          // The target is authoritative when another initializer won the
-          // no-replace claim. Persist that outcome before best-effort cleanup
-          // so a restart can never treat this marker as our partial target.
           try {
             updatePendingDatabaseCopyMarker(pending, {
               version: DB_COPY_PENDING_VERSION,
@@ -138,11 +135,10 @@ const realFs: LocalProfileDataMigrationFs = {
               phase: 'raced',
             });
           } catch {
-            // Keep the original EEXIST as the authoritative result.
           }
-          // Cleanup is best effort and must never hide the original EEXIST,
-          // because the existing target is authoritative.
-          await fs.promises.rm(pending, { force: true }).catch(() => undefined);
+          await removePendingDatabaseCopyMarker(pending, realFs.removeIfExists).catch(
+            () => undefined,
+          );
         }
         throw error;
       }
@@ -169,8 +165,6 @@ const realFs: LocalProfileDataMigrationFs = {
       targetHandle = undefined;
       await sourceHandle.close();
       sourceHandle = undefined;
-      // The open target handle was synced immediately before close; only the
-      // parent directory entry still needs an explicit barrier here.
       syncMarkerDirectory(target);
       recordModelVisibilityAdoption(target, target, providerKeyBatch);
       updatePendingDatabaseCopyMarker(pending, {
@@ -178,24 +172,66 @@ const realFs: LocalProfileDataMigrationFs = {
         attemptId,
         phase: 'published',
       });
-      await fs.promises.rm(pending, { force: true }).catch(() => undefined);
+      await removePendingDatabaseCopyMarker(pending, realFs.removeIfExists).catch(() => undefined);
     } finally {
       await targetHandle?.close().catch(() => undefined);
       await sourceHandle?.close().catch(() => undefined);
     }
   },
   removeIfExists: (file) => fs.promises.rm(file, { force: true }),
+  pruneDatabase: (file, selection, onProgress) => pruneGuestAdoptionSnapshot(file, selection, onProgress),
+  consolidateDatabase: async (file) => {
+    const db = createBetterSqliteDatabase(file, { fileMustExist: true });
+    try {
+      const [checkpoint] = db.pragma('wal_checkpoint(TRUNCATE)') as { busy: number }[];
+      if (checkpoint && checkpoint.busy !== 0) throw new Error('database log is still in use');
+      if (db.pragma('journal_mode = DELETE', { simple: true }) !== 'delete') {
+        throw new Error('database could not leave WAL mode');
+      }
+    } finally {
+      db.close();
+    }
+  },
+  rename: (source, target) => fs.promises.rename(source, target),
 };
 
 function dbPath(deps: LocalProfileDataMigrationDeps, ownerId: string): string {
+  return localProfileDatabasePath(deps, ownerId);
+}
+
+export function localProfileDatabasePath(
+  deps: Pick<LocalProfileDataMigrationDeps, 'userDataDir' | 'dbFilePrefix'>,
+  ownerId: string,
+): string {
   return path.join(deps.userDataDir, `${deps.dbFilePrefix}-${ownerId}.db`);
 }
 
-function migrationMarkerPath(deps: LocalProfileDataMigrationDeps): string {
+function migrationMarkerPath(
+  deps: Pick<LocalProfileDataMigrationDeps, 'userDataDir' | 'dbFilePrefix'>,
+): string {
   return path.join(
     deps.userDataDir,
     `${deps.dbFilePrefix}-${LOCAL_PROFILE_DATA_OWNER_ID}${LOCAL_PROFILE_MIGRATION_MARKER_SUFFIX}`,
   );
+}
+
+export type LocalProfileDataOwnerRead =
+  | { status: 'unclaimed' }
+  | { status: 'claimed'; ownerId: string }
+  | { status: 'unreadable' };
+
+export function readLocalProfileDataOwner(
+  deps: Pick<LocalProfileDataMigrationDeps, 'userDataDir' | 'dbFilePrefix'>,
+): LocalProfileDataOwnerRead {
+  let raw: string | null;
+  try {
+    raw = readAtomicFileSync(migrationMarkerPath(deps), { repair: false });
+  } catch {
+    return { status: 'unreadable' };
+  }
+  if (raw === null) return { status: 'unclaimed' };
+  const claim = parseLocalProfileMigrationMarker(raw);
+  return claim ? { status: 'claimed', ownerId: claim.ownerId } : { status: 'unreadable' };
 }
 
 type LocalProfileMigrationLockDb = ReturnType<typeof createBetterSqliteDatabase>;
@@ -228,7 +264,6 @@ function tryAcquireLocalProfileMigrationLock(marker: string): LocalProfileMigrat
     try {
       db?.close();
     } catch {
-      // Preserve the acquisition error; close is best effort on a failed open.
     }
     const code = (error as { code?: string } | null)?.code;
     return code === 'SQLITE_BUSY' || code === 'SQLITE_LOCKED'
@@ -241,7 +276,6 @@ function releaseLocalProfileMigrationLock(db: LocalProfileMigrationLockDb): void
   try {
     db.exec('ROLLBACK');
   } catch {
-    // Closing the connection still releases SQLite's OS-level lock.
   }
   db.close();
 }
@@ -279,13 +313,6 @@ async function acquireLocalProfileMigrationLock(
   }
 }
 
-/**
- * Serialize process registration with local-profile adoption. Adoption already
- * holds this same crash-released SQLite writer lock through snapshot publication;
- * a new process must publish its runtime record under the lock so it either
- * becomes visible before adoption's exclusivity check or starts after the cloud
- * target is durable.
- */
 export async function withLocalProfileMigrationStartupBarrier<T>(
   userDataDir: string,
   dbFilePrefix: string,
@@ -308,7 +335,6 @@ export type LocalProfileMigrationReservation =
 
 export interface LocalProfileMigrationReservationDetails {
   status: LocalProfileMigrationReservation;
-  /** The durable namespace owner observed or created by this attempt. */
   ownerId?: string;
   claimToken?: string;
 }
@@ -348,9 +374,6 @@ function syncMarkerDirectory(marker: string): void {
     dirFd = fs.openSync(path.dirname(marker), 'r');
     fs.fsyncSync(dirFd);
   } catch (error) {
-    // Directory handles are not supported by every Windows filesystem. The
-    // final-file flush remains the durability barrier there; POSIX errors are
-    // surfaced because the directory entry is otherwise not durable.
     if (process.platform !== 'win32') throw error;
   } finally {
     if (dirFd !== undefined) fs.closeSync(dirFd);
@@ -395,6 +418,14 @@ function updatePendingDatabaseCopyMarker(
   syncMarkerDirectory(pending);
 }
 
+async function removePendingDatabaseCopyMarker(
+  pending: string,
+  removeIfExists: LocalProfileDataMigrationFs['removeIfExists'],
+): Promise<void> {
+  await removeIfExists(`${pending}.bak`);
+  await removeIfExists(pending);
+}
+
 function parsePendingDatabaseCopyMarker(raw: string): PendingDatabaseCopyMarker | null {
   try {
     const parsed = JSON.parse(raw) as Partial<PendingDatabaseCopyMarker>;
@@ -420,8 +451,6 @@ function parsePendingDatabaseCopyMarker(raw: string): PendingDatabaseCopyMarker 
 }
 
 function flushPublishedDatabase(targetDb: string): void {
-  // Hard-link publication is not durable until the published inode and its
-  // containing directory have both crossed their filesystem barriers.
   flushFile(targetDb);
   syncMarkerDirectory(targetDb);
 }
@@ -450,11 +479,6 @@ function publishLocalProfileMigrationMarker(
     } catch (error) {
       const code = (error as NodeJS.ErrnoException | null)?.code;
       if (code === 'EEXIST') return 'exists';
-      // A few supported userData filesystems do not implement hard links.
-      // Copy into a private pending path first. The canonical marker must not
-      // become visible until the complete payload is durable; COPYFILE_EXCL
-      // directly on the canonical path can leave a truncated marker after a
-      // process or machine interruption.
       if (!['EXDEV', 'EPERM', 'EOPNOTSUPP', 'ENOTSUP', 'ENOSYS'].includes(code ?? '')) {
         throw error;
       }
@@ -481,8 +505,6 @@ function publishLocalProfileMigrationMarker(
           try {
             fs.unlinkSync(pending);
           } catch {
-            // The canonical marker is authoritative; leave a complete pending
-            // copy for the next recovery pass if cleanup is temporarily busy.
           }
         }
       }
@@ -500,21 +522,17 @@ function publishLocalProfileMigrationMarker(
       try {
         fs.closeSync(handle);
       } catch {
-        // Best-effort close before removing the private candidate.
       }
     }
     try {
       fs.unlinkSync(tmp);
     } catch {
-      // A random private candidate cannot affect ownership decisions.
     }
   }
 }
 
 function replaceLocalProfileMigrationMarker(marker: string, contents: string): void {
   atomicWriteFileSync(marker, contents);
-  // Windows requires a writable handle for FlushFileBuffers. The marker is
-  // created with owner-only permissions, so r+ is safe on POSIX as well.
   const finalHandle = fs.openSync(marker, 'r+');
   try {
     fs.fsyncSync(finalHandle);
@@ -526,17 +544,11 @@ function replaceLocalProfileMigrationMarker(marker: string, contents: string): v
 
 function restoreClaimedLocalProfileMarker(candidate: string, marker: string): boolean {
   try {
-    // Restore only into an absent canonical path; never overwrite a newer
-    // reservation that may have appeared after this process claimed candidate.
     if (fs.existsSync(marker)) return false;
-    // rename is available on all supported userData filesystems, including
-    // those without hard-link support, and publishes the complete candidate
-    // in one atomic operation while the migration lock is held.
     fs.renameSync(candidate, marker);
     syncMarkerDirectory(marker);
     return true;
   } catch {
-    // Keeping the claimed candidate is safer than deleting ownership evidence.
     return false;
   }
 }
@@ -547,9 +559,6 @@ function recoverReleasedLocalProfileMigrationMarker(
 ): Exclude<PendingLocalProfileReservationRecovery, 'none'> | null {
   const candidate = `${marker}.release`;
   if (!fs.existsSync(candidate)) return null;
-  // A release candidate is created by renaming the canonical marker while the
-  // migration lock is held. Seeing another canonical/pending marker beside it
-  // is not a state we can attribute safely, so preserve all evidence.
   if (fs.existsSync(marker) || fs.existsSync(`${marker}.pending`)) return 'failed';
 
   let parsed: LocalProfileMigrationMarker | null = null;
@@ -560,9 +569,6 @@ function recoverReleasedLocalProfileMigrationMarker(
   }
   if (!parsed) return 'failed';
 
-  // Tokenless markers are already committed ownership records. A release call
-  // can only have moved one here before it verified a stale/wrong claim token;
-  // restore it regardless of the current account rather than deleting it.
   if (!parsed.claimToken) {
     return restoreClaimedLocalProfileMarker(candidate, marker) ? null : 'failed';
   }
@@ -592,7 +598,6 @@ function recoverPendingLocalProfileMigrationMarker(marker: string): void {
       fs.unlinkSync(pending);
       syncMarkerDirectory(marker);
     } catch {
-      // The canonical marker is authoritative; a later pass can retry cleanup.
     }
     return;
   }
@@ -631,9 +636,6 @@ function reserveLocalProfileDataOwnerWhileLocked(
   } catch {
     return { status: 'failed' };
   }
-  // A previous release may have moved the canonical marker to this candidate
-  // and failed to restore it. Treat that stranded ownership evidence as busy;
-  // never let a later owner claim the namespace while it is unresolved.
   if (fs.existsSync(`${marker}.release`)) return { status: 'failed' };
   const claimToken = provisional ? randomUUID() : undefined;
   const contents = `${JSON.stringify({
@@ -644,8 +646,6 @@ function reserveLocalProfileDataOwnerWhileLocked(
   })}\n`;
   for (let attempt = 0; attempt < 4; attempt += 1) {
     try {
-      // Restore an atomic-write backup before deciding that the namespace is
-      // unclaimed. A stranded `.bak` is still a valid ownership snapshot.
       const raw = readAtomicFileSync(marker);
       if (raw === null) throw Object.assign(new Error('marker is absent'), { code: 'ENOENT' });
       const parsed = parseLocalProfileMigrationMarker(raw);
@@ -661,9 +661,6 @@ function reserveLocalProfileDataOwnerWhileLocked(
         }
         return { status: 'already-owned', ownerId: normalizedOwnerId };
       }
-      // A malformed marker is not evidence of an unused namespace. It may be
-      // a damaged committed owner record, so preserve it and fail closed rather
-      // than allowing a later account to adopt the retained local database.
       return { status: 'failed' };
     } catch (error) {
       if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') {
@@ -685,11 +682,6 @@ function reserveLocalProfileDataOwnerWhileLocked(
   return { status: 'failed' };
 }
 
-/**
- * Reserve local-v1 synchronously at the cloud-owner commit edge. This is a
- * machine-level marker, not user content, so the auth commit can persist the
- * ownership decision before any later renderer/database hook runs.
- */
 export function reserveLocalProfileDataOwnerDetailed(
   ownerId: string,
   userDataDir: string,
@@ -709,7 +701,6 @@ export function reserveLocalProfileDataOwnerDetailed(
   );
 }
 
-/** Reserve or finalize ownership for an owner whose cloud session is already durable. */
 export function reserveCommittedLocalProfileDataOwnerDetailed(
   ownerId: string,
   userDataDir: string,
@@ -761,8 +752,6 @@ export function releaseLocalProfileDataOwner(
   return withLocalProfileMigrationLock(marker, false, () => {
     const candidate = `${marker}.release`;
     try {
-      // Atomically claim the exact marker before checking the token. This
-      // prevents a stale read from unlinking another reservation.
       fs.renameSync(marker, candidate);
       const parsed = parseLocalProfileMigrationMarker(fs.readFileSync(candidate, 'utf8'));
       if (!parsed || parsed.ownerId !== normalizedOwnerId || parsed.claimToken !== claimToken) {
@@ -779,12 +768,6 @@ export function releaseLocalProfileDataOwner(
   });
 }
 
-/**
- * Settle a durable pre-commit claim before another cloud-owner transition.
- * A token belonging to the currently committed owner is finalized in place;
- * any other token is an interrupted reservation and is released. Markers
- * without a token are already committed and are never changed here.
- */
 export function recoverPendingLocalProfileDataOwner(
   committedOwnerId: string | null,
   userDataDir: string,
@@ -806,9 +789,6 @@ export function recoverPendingLocalProfileDataOwner(
         );
         if (releasedMarkerRecovery) return releasedMarkerRecovery;
         recoverPendingLocalProfileMigrationMarker(marker);
-        // atomicWriteFileSync may leave the only valid snapshot in .bak after
-        // an interrupted Windows backup exchange. Restore it before deciding
-        // whether a pending claim exists.
         const raw = readAtomicFileSync(marker);
         if (raw === null) return 'none';
         const parsed = parseLocalProfileMigrationMarker(raw);
@@ -874,14 +854,7 @@ function readPendingDatabaseCopyMarkerForPassivePreflight(
       return { status: 'present', raw: fs.readFileSync(pending, 'utf8') };
     } catch (error) {
       if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw error;
-      // Passive preflight is deliberately read-only. During atomicWriteFileSync's
-      // Windows backup exchange the canonical marker can be absent while .bak is
-      // the writer's only valid snapshot. Restoring it here would race the writer
-      // outside the migration lock, so leave both paths untouched and fail closed.
       if (fs.existsSync(`${pending}.bak`)) return { status: 'recovery-required' };
-      // The writer may have completed the exchange and removed .bak between the
-      // failed read and the backup check. Re-read canonical once before deciding
-      // that no publication marker exists.
       if (attempt === 1) return { status: 'absent' };
     }
   }
@@ -893,6 +866,8 @@ async function recoverIncompleteDatabasePublication(
   targetDb: string,
 ): Promise<DatabasePublicationRecovery> {
   const pending = `${targetDb}${DB_COPY_PENDING_SUFFIX}`;
+  const removePending = (): Promise<void> =>
+    removePendingDatabaseCopyMarker(pending, deps.fs.removeIfExists);
   const raw = readAtomicFileSync(pending);
   if (raw === null) return 'clean';
   const marker = parsePendingDatabaseCopyMarker(raw);
@@ -900,44 +875,53 @@ async function recoverIncompleteDatabasePublication(
 
   const targetState = await databaseFileGroupState(deps, targetDb);
   if (marker.phase === 'claiming') {
-    // A competing cloud initializer may have won after our marker was
-    // persisted. An ambiguous marker must never authorize deleting or opening
-    // that target; leave both files in place and fail closed.
     if (targetState.mainExists || targetState.sidecarExists) return 'ambiguous';
-    await deps.fs.removeIfExists(pending);
+    await removePending();
     return 'clean';
   }
   if (marker.phase === 'published') {
-    // The snapshot was fully flushed before marker cleanup. Preserve the
-    // target and retire only the bookkeeping marker. Its adoption receipt was
-    // persisted before `published`: leave it intact so readModelVisibilityAdoption
-    // can reject a replacement file. Older publications without a receipt must
-    // not acquire new permission to import local model preferences here.
     if (!targetState.mainExists) {
       for (const suffix of DB_SIDECAR_SUFFIXES) {
         await deps.fs.removeIfExists(`${targetDb}${suffix}`);
       }
     }
-    await deps.fs.removeIfExists(pending);
+    await removePending();
     return 'clean';
   }
 
   if (marker.phase === 'raced') {
-    // Another initializer won the no-replace claim. Never remove its target;
-    // retire only this process's bookkeeping marker.
-    await deps.fs.removeIfExists(pending).catch(() => undefined);
+    await removePending().catch(() => undefined);
     return 'clean';
   }
 
-  // Only the explicit copying phase proves that this process won the target's
-  // O_EXCL claim. It is therefore the only state allowed to remove a partial
-  // target and retry adoption after a crash.
   await deps.fs.removeIfExists(targetDb);
   for (const suffix of DB_SIDECAR_SUFFIXES) {
     await deps.fs.removeIfExists(`${targetDb}${suffix}`);
   }
-  await deps.fs.removeIfExists(pending);
+  await removePending();
   return 'clean';
+}
+
+export function hasPendingLocalProfileDatabasePublication(
+  ownerId: string,
+  deps: Pick<LocalProfileDataMigrationDeps, 'userDataDir' | 'dbFilePrefix'>,
+): boolean {
+  const normalizedOwnerId = ownerId.trim();
+  if (!normalizedOwnerId || normalizedOwnerId === LOCAL_PROFILE_DATA_OWNER_ID) return false;
+  const pending = `${localProfileDatabasePath(deps, normalizedOwnerId)}${DB_COPY_PENDING_SUFFIX}`;
+  return fs.existsSync(pending) || fs.existsSync(`${pending}.bak`);
+}
+
+export async function recoverLocalProfileDatabasePublication(
+  ownerId: string,
+  deps: LocalProfileDataMigrationDeps,
+): Promise<boolean> {
+  const lockDb = await acquireLocalProfileMigrationLock(migrationMarkerPath(deps));
+  try {
+    return (await recoverIncompleteDatabasePublication(deps, dbPath(deps, ownerId.trim()))) === 'clean';
+  } finally {
+    releaseLocalProfileMigrationLock(lockDb);
+  }
 }
 
 export type PassiveLocalProfileAdoptionPreflight =
@@ -945,11 +929,6 @@ export type PassiveLocalProfileAdoptionPreflight =
   | { status: 'required' }
   | { status: 'failed'; error: string };
 
-/**
- * Read-only guard for a passive shared-userData process. Passive instances must
- * not claim or copy local-v1, but they also must not create an empty cloud target
- * while the authoritative owner still needs to adopt the retained source.
- */
 export async function inspectPassiveLocalProfileAdoption(
   ownerId: string,
   deps: LocalProfileDataMigrationDeps,
@@ -1025,8 +1004,6 @@ export async function inspectPassiveLocalProfileAdoption(
       }
     } catch (error) {
       if ((error as NodeJS.ErrnoException | null)?.code !== 'ENOENT') throw error;
-      // A missing marker can be repaired only by the primary instance. Until
-      // then, preserve the source by keeping this create-capable path closed.
     }
     return { status: 'required' };
   } catch (error) {
@@ -1037,8 +1014,6 @@ export async function inspectPassiveLocalProfileAdoption(
   }
 }
 
-// Only the verified local → cloud transition can mint this one-shot grant.
-// An older committed reservation, even for the same owner, carries no grant.
 function providerKeyGrant(marker: string, owner: string, consume = false): string | undefined {
   const raw = readAtomicFileSync(marker);
   const claim = raw && parseLocalProfileMigrationMarker(raw);
@@ -1063,32 +1038,35 @@ async function copyDatabaseAtomically(
   sourceDb: string,
   targetDb: string,
   owner: string,
+  options: LocalProfileDatabaseAdoptionOptions = {},
 ): Promise<boolean> {
+  const { selection, onProgress } = options;
   await cleanupTemps(deps, targetDb);
   const attemptId = randomUUID();
   const dbTmp = `${targetDb}${LOCAL_PROFILE_MIGRATION_TMP_SUFFIX}.${attemptId}`;
   let published = false;
   let providerKeyBatch: string | undefined;
   try {
-    // SQLite's online backup API takes one coherent snapshot even while another
-    // process is writing the WAL. The resulting standalone database therefore
-    // needs no source -wal/-shm files and can be published as one atomic entry.
-    await deps.fs.backupDatabase(sourceDb, dbTmp);
+    onProgress?.('copying', 0);
+    await deps.fs.backupDatabase(sourceDb, dbTmp, (fraction) => onProgress?.('copying', fraction));
     if (deps.hasExclusiveSourceAccess && !deps.hasExclusiveSourceAccess()) {
       throw new Error('local profile database adoption deferred: concurrent live instance');
     }
-    // Claim the target with a no-replace filesystem primitive. Never use
-    // rename here: a later initializer must lose with EEXIST rather than
-    // overwrite the database already published by the first initializer.
+    if (selection) {
+      if (!deps.fs.pruneDatabase) throw new Error('guest adoption snapshot pruning is unavailable');
+      await deps.fs.pruneDatabase(dbTmp, selection, (fraction) => onProgress?.('pruning', fraction));
+    }
+    onProgress?.('publishing', 0);
     try {
-      const grant = providerKeyGrant(migrationMarkerPath(deps), owner);
+      const grant = selection?.customProviders === false
+        ? undefined
+        : providerKeyGrant(migrationMarkerPath(deps), owner);
+      if (selection?.customProviders === false) discardProviderKeyGrant(migrationMarkerPath(deps), owner);
       if (grant) {
         providerKeyBatch = freezeLocalProviderKeys(dbTmp, targetDb, owner, grant);
         if (!providerKeyBatch) discardProviderKeyGrant(migrationMarkerPath(deps), owner);
       }
     } catch {
-      // A later attempt may replay a frozen batch, but must not mint a batch
-      // from a local profile that has changed since this first publication.
       discardProviderKeyGrant(migrationMarkerPath(deps), owner);
       createLogger('localProfileDataMigration').warn('custom provider snapshot unavailable');
     }
@@ -1104,10 +1082,6 @@ async function copyDatabaseAtomically(
     }
     published = true;
     flushPublishedDatabase(targetDb);
-    // Both publication paths already have a durable receipt: hard links retain
-    // the snapshot identity; exclusive copy records its own before publication.
-    // Do not rewrite it here: a Windows backup exchange interrupted after
-    // publication could leave only a .bak and block catalog initialization.
     if (deps.hasExclusiveSourceAccess && !deps.hasExclusiveSourceAccess()) {
       throw new Error('local profile database adoption deferred: concurrent live instance');
     }
@@ -1151,15 +1125,27 @@ async function claimDatabaseTargetWithoutReplacement(
   }
 }
 
-/**
- * Snapshot local-v1's database into the verified cloud owner's database.
- * This function is deliberately pure with respect to application state: the
- * caller must invoke it after owner verification and before opening the target
- * DbClient. It never deletes or overwrites the local source.
- */
+async function setAsideEmptyTargetDatabase(
+  deps: LocalProfileDataMigrationDeps,
+  targetDb: string,
+): Promise<void> {
+  if (!deps.fs.rename || !deps.fs.consolidateDatabase) {
+    throw new Error('empty target database replacement is unavailable');
+  }
+  await deps.fs.consolidateDatabase(targetDb);
+  if (await deps.fs.pathExists(`${targetDb}-wal`)) {
+    throw new Error('empty target database still has a write-ahead log');
+  }
+  await deps.fs.removeIfExists(`${targetDb}-shm`);
+  const backup = `${targetDb}.before-guest-adoption-${Date.now()}-${randomUUID().slice(0, 8)}`;
+  await deps.fs.rename(targetDb, backup);
+  syncMarkerDirectory(targetDb);
+}
+
 export async function adoptLocalProfileDatabase(
   ownerId: string,
   deps: LocalProfileDataMigrationDeps,
+  options: LocalProfileDatabaseAdoptionOptions = {},
 ): Promise<LocalProfileDataMigrationResult> {
   const normalizedOwnerId = ownerId.trim();
   if (!normalizedOwnerId || normalizedOwnerId === LOCAL_PROFILE_DATA_OWNER_ID) {
@@ -1187,16 +1173,15 @@ export async function adoptLocalProfileDatabase(
         error: 'database copy publication has an unproven target owner',
       };
     }
-    // Reserve the local namespace even when it is currently empty. Otherwise a
-    // later account could create or adopt local content after the first account
-    // has already crossed the login boundary.
-    // Check the target first: an existing cloud database remains authoritative
-    // and must open even while another live instance shares userData.
     const targetState = await databaseFileGroupState(deps, targetDb);
     if (targetState.sidecarExists && !targetState.mainExists) {
       throw new Error('target database sidecar exists without its main database');
     }
-    if (targetState.mainExists || targetState.sidecarExists) {
+    const replaceEmptyTarget =
+      targetState.mainExists &&
+      options.replaceEmptyTarget !== undefined &&
+      (await options.replaceEmptyTarget(targetDb));
+    if (!replaceEmptyTarget && (targetState.mainExists || targetState.sidecarExists)) {
       await cleanupTemps(deps, targetDb);
       discardProviderKeyGrant(marker, normalizedOwnerId);
       try {
@@ -1233,19 +1218,19 @@ export async function adoptLocalProfileDatabase(
       discardProviderKeyGrant(marker, normalizedOwnerId);
       return { status: 'no-local-db' };
     }
-    // The same crash-released SQLite writer lock serializes marker repair and
-    // the complete snapshot publication. No PID identity or reclaimable lease
-    // file is involved, so a crashed process cannot block adoption forever.
     if (guardedDeps.hasExclusiveSourceAccess && !guardedDeps.hasExclusiveSourceAccess()) {
       throw new Error('local profile database adoption deferred: concurrent live instance');
     }
-    const adopted = await copyDatabaseAtomically(guardedDeps, sourceDb, targetDb, normalizedOwnerId);
+    if (replaceEmptyTarget) await setAsideEmptyTargetDatabase(deps, targetDb);
+    const adopted = await copyDatabaseAtomically(
+      guardedDeps,
+      sourceDb,
+      targetDb,
+      normalizedOwnerId,
+      options,
+    );
     return adopted ? { status: 'adopted', sourceDb, targetDb } : { status: 'target-exists' };
   } catch (error) {
-    // Migration snapshots are shared across processes. Only the SQLite writer
-    // lock owner may classify matching UUID files as stale; a contender that
-    // timed out before acquiring the lock must not unlink the active holder's
-    // snapshot while SQLite is still writing it.
     if (lockDb) await cleanupTemps(deps, targetDb).catch(() => undefined);
     return {
       status: 'failed',

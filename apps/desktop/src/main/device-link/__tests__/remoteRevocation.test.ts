@@ -1,0 +1,373 @@
+import { readFileSync } from 'node:fs';
+import { NativePluginUiState } from '../../mcp-apps/nativeState';
+import ts from 'typescript';
+import { expect, it, vi } from 'vitest';
+import * as deviceLink from '@cindy/device-link';
+import { DeviceLinkError, providerShareHostPeer, type InvokeResultPayload } from '@cindy/device-link';
+import { routeLinkCloseForReopen } from '../transportTimeoutReopen';
+import { ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isMemberLinkInvoke, recoverMemberInboundLink, requiresSessionLink, MEMBER_LINK_NOT_OPEN_MESSAGE } from '../linkRecovery';
+
+const source = ts.createSourceFile('index.ts', readFileSync(new URL('../index.ts', import.meta.url), 'utf8'), ts.ScriptTarget.Latest, true);
+const entries = new Set([
+  'remoteInvoke', 'remoteInvokeLive', 'remoteBackgroundInvoke', 'backgroundInvokeDevice', 'backgroundInvokeDeviceLive',
+  'openRemoteLink', 'remoteSubscribe', 'remoteUnsubscribe', 'assertRemoteControlTargetEnabled', 'assertRemoteControlTargetEnabledAfterReopen',
+  'getRemoteLinkCloseEpoch', 'noteRemoteAccessRevoked', 'hasOutboundControlIntent',
+]);
+const functions = source.statements.filter(node => ts.isFunctionDeclaration(node) && entries.has(node.name?.text ?? ''));
+let inbound!: ts.VariableDeclaration;
+function findInbound(node: ts.Node): void {
+  if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'handleInboundControlFrame') inbound = node;
+  ts.forEachChild(node, findInbound);
+}
+findInbound(source);
+const compiled = ts.transpileModule(functions.map(node => node.getText(source).replace(/^export /, ''))
+  .concat('const ' + inbound.getText(source)).join('\n'), {
+  compilerOptions: { target: ts.ScriptTarget.ES2022 },
+}).outputText;
+
+function setup(daemon: boolean, supportsOutboundPreSendCheck = true) {
+  const revoked = new Set<string>();
+  const epochs = new Map<string, number>();
+  const settings = { disabledControlDeviceIds: [] as string[], revokedControllers: ['reverse'] };
+  const open = vi.fn(async (_peer: string, _payload: unknown, _timeout?: number, options?: { preSend?: () => void }) => {
+    options?.preSend?.();
+    return { appVersion: '1', allowlistHash: 'test' };
+  });
+  const invoke = vi.fn(async (_peer: string, _payload: unknown, _timeout?: number, options?: { preSend?: () => void }): Promise<InvokeResultPayload> => {
+    options?.preSend?.();
+    return { ok: true, result: null };
+  });
+  const online = vi.fn(async () => {});
+  const bridge = { supportsOutboundPreSendCheck, currentConnectionEpoch: 1 };
+  const deps = {
+    ...deviceLink,
+    routeLinkCloseForReopen, primaryPeerRestartObserver: { onLinkClose() {} }, handleProviderMetadataSourcePush() {},
+    ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isMemberLinkInvoke, recoverMemberInboundLink, requiresSessionLink,
+    readDeviceLinkSettings: () => settings, activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false,
+    acceptedHandshakeByPeer: new Map(), openLinkCloseEpochs: epochs, revokedByRemote: revoked, openLinkInFlight: new Map(), peerAccessRevision: 0,
+    daemonOutboundLinks: new Set(), isDelegatedToLiveDaemon: () => daemon,
+    getActiveRemoteDaemonBridge: () => bridge,
+    openOutboundLinkViaRemoteDaemon: open, invokeOutboundViaRemoteDaemon: invoke, closeOutboundLinkViaRemoteDaemon: vi.fn(),
+    client: { openLink: open, invoke, isLinkReady: () => false, needsLinkRecovery: () => false, isOutboundExplicitlyClosed: () => false },
+    ensureOnlineForRequest: online, assertNotStandby() {}, assertBackgroundLinkAccepted() {}, responsivenessTracker: null,
+    invokeProviderMetadataContinuity: (_id: string, _channel: string, _args: unknown[], run: () => unknown) => run(),
+    resolveRemoteAgentTargetWhenReady: async (id: string) => id, tryPeerInvoke: async () => null,
+    isShareAvailabilityRead: () => false, resolveRemoteInvokeTimeoutMs: () => undefined,
+    snapshotSubscriptions: (deviceId: string) => [{ deviceId, topics: ['sessions', 'session:detail'] }],
+    sharedTaskTopics: (_id: string, topics: string[]) => topics, replayActiveSubscriptions: vi.fn(), shortDeviceRef: String,
+    deviceName: () => 'test', app: { getVersion: () => '1' }, linkOpenCapabilities: () => [], CONTROLLER_CAPABILITIES: [],
+    invalidateProviderMetadataContinuity() {}, remoteControlConsent: { peerRevoked() {} },
+    remotePluginCallService: { onPeerRevoked() {} }, linkedShareUpgrade: null,
+    sshAccessController: null, pluginSyncAccess: { invalidate() {} }, notifyRemotePushChannel() {}, refreshRemoteStatus: vi.fn(), broadcast: vi.fn(),
+    DEVICE_LINK_PUSH: { PEER_LINK_REOPENED: 'device-link:peer-link-reopened' }, notifyRemoteLinkClosed() {}, transportTimeoutReopen: { cancel: vi.fn() }, cancelSubscriptionReplay() {},
+  };
+  const api = new Function(...Object.keys(deps), compiled + ';return { remoteBackgroundInvoke, remoteInvoke, remoteSubscribe, remoteUnsubscribe, openRemoteLink, hasOutboundControlIntent, handleInboundControlFrame };')(...Object.values(deps));
+  const read = (id = 'host') => api.remoteBackgroundInvoke(id, 'local-db:sessions:list', []);
+  const subscribe = (id = 'host', topics = ['sessions']) => api.remoteSubscribe(id, topics);
+  const revoke = () => api.handleInboundControlFrame({ kind: 'link-close', src: 'host', payload: { reason: 'revoked' } });
+  return { api, read, subscribe, revoke, revoked, open, invoke, online, settings, deps };
+}
+
+it.each(['subscribe', 'invoke'])('retires remote status when daemon %s loses the link without a close event', async operation => {
+  const h = setup(true);
+  const authority = {}, send = vi.fn();
+  const state = new NativePluginUiState({
+    owner: () => 'owner', authority: () => authority, send, demand: vi.fn(),
+    remoteAvailable: id => h.deps.daemonOutboundLinks.has(id),
+  });
+  h.deps.refreshRemoteStatus.mockImplementation(() => state.refreshRemote());
+  await h.api.openRemoteLink('host');
+  const interest = { instanceId: 'plugin', id: 'progress', sessionId: 'task', deviceId: 'host' };
+  state.subscribe('view', '1', [interest]);
+  const old = state.consumers('plugin')![0];
+  expect(state.publish('plugin', interest.id, old, () => ({ title: 'Old' }))).toBe(true);
+  await Promise.resolve();
+  expect(state.snapshot('view', interest)?.title).toBe('Old');
+  h.invoke.mockRejectedValueOnce(Object.assign(new DeviceLinkError('LINK_NOT_OPEN', 'closed'), { inFlight: true }));
+  await expect(operation === 'subscribe' ? h.subscribe() : h.api.remoteInvoke('host', 'maker:session:handoff', [{}]))
+    .rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+  expect(send).toHaveBeenLastCalledWith('view', '1', [expect.objectContaining({ state: { visible: false } })]);
+  await h.subscribe();
+  const current = state.consumers('plugin')![0];
+  expect(current.subscriptionId).not.toBe(old.subscriptionId);
+  expect(state.snapshot('view', interest)).toBeUndefined();
+  expect(state.publish('plugin', interest.id, old, () => ({ title: 'Late' }))).toBe(false);
+  expect(state.publish('plugin', interest.id, current, () => ({ title: 'New' }))).toBe(true);
+});
+
+const denied = { ok: false, error: { code: 'ACCESS_REVOKED', message: 'revoked' } } as const;
+
+it.each([false, true])('stops new automatic work after remote revocation, retaining explicit and reverse access (daemon=%s)', async daemon => {
+  const h = setup(daemon);
+  h.revoke();
+  for (let i = 0; i < 3; i++) await expect(h.read()).rejects.toMatchObject({ code: 'ACCESS_REVOKED' });
+  await expect(h.api.remoteInvoke('host', 'local-db:sessions:list', [])).rejects.toMatchObject({ code: 'ACCESS_REVOKED' });
+  await expect(h.subscribe('host', ['session:detail'])).rejects.toMatchObject({ code: 'ACCESS_REVOKED' });
+  await expect(h.api.remoteUnsubscribe('host', ['sessions'])).resolves.toMatchObject({ ok: true });
+  expect(h.api.hasOutboundControlIntent('host')).toBe(false);
+  expect(h.open).not.toHaveBeenCalled();
+  expect(h.invoke).not.toHaveBeenCalled();
+  expect(h.online).not.toHaveBeenCalled();
+  await expect(h.read('reverse')).resolves.toMatchObject({ ok: true });
+  h.settings.disabledControlDeviceIds.push('host');
+  await expect(h.api.openRemoteLink('host', { explicit: true })).rejects.toThrow('DEVICE_LINK_CONTROL_DISABLED');
+  h.settings.disabledControlDeviceIds.length = 0;
+  await h.api.openRemoteLink('host', { explicit: true });
+  expect(h.revoked.has('host')).toBe(false);
+  await expect(h.read()).resolves.toMatchObject({ ok: true });
+});
+
+it.each([false, true])('does not reopen for a late member recovery reply after revocation (daemon=%s)', async daemon => {
+  const h = setup(daemon);
+  await h.api.openRemoteLink('host');
+  h.open.mockClear();
+  h.invoke.mockImplementationOnce(async () => {
+    h.revoke();
+    return { ok: false, error: { code: 'LINK_NOT_OPEN', message: MEMBER_LINK_NOT_OPEN_MESSAGE } };
+  });
+
+  await expect(h.api.remoteInvoke('host', 'maker:worker:update', ['worker']))
+    .rejects.toMatchObject({ code: 'ACCESS_REVOKED' });
+  expect(h.open).not.toHaveBeenCalled();
+  expect(h.invoke).toHaveBeenCalledOnce();
+});
+
+it.each([false, true])('only accepts a current sessions grant and cancels retries on denial (daemon=%s)', async daemon => {
+  const h = setup(daemon);
+  h.invoke.mockResolvedValueOnce(denied);
+  await expect(h.subscribe()).resolves.toEqual(denied);
+  expect(h.revoked.has('host')).toBe(true);
+  expect(h.deps.transportTimeoutReopen.cancel).toHaveBeenCalledWith('host');
+  h.open.mockClear();
+  await expect(h.read()).rejects.toMatchObject({ code: 'ACCESS_REVOKED' });
+  h.invoke.mockImplementationOnce(async () => { h.revoke(); return { ok: true, result: null }; });
+  await expect(h.subscribe()).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+  expect(h.revoked.has('host')).toBe(true);
+  expect(h.open).not.toHaveBeenCalled();
+  await expect(h.subscribe()).resolves.toMatchObject({ ok: true });
+  expect(h.open).toHaveBeenCalledOnce();
+  expect(h.revoked.has('host')).toBe(false);
+  expect(h.deps.replayActiveSubscriptions).toHaveBeenCalledWith(daemon ? 'daemon-link-accepted:host' : 'access-restored', 'host');
+  await expect(h.read()).resolves.toMatchObject({ ok: true });
+});
+
+const missingRoute = { ok: false, error: {
+  code: 'NOT_CONNECTED', message: '[NOT_CONNECTED] no current Device Link subscription route',
+} } as const;
+
+it.each([false, true])('restores a daemon subscription only after an accepted handshake (daemon=%s)', async daemon => {
+  const h = setup(daemon);
+  h.revoke();
+  h.invoke.mockResolvedValueOnce(missingRoute);
+  h.open.mockImplementationOnce(async () => {
+    expect(h.revoked.has('host')).toBe(true);
+    return { appVersion: '1', allowlistHash: 'test' };
+  });
+  await expect(h.subscribe()).resolves.toMatchObject({ ok: true });
+  expect(h.open).toHaveBeenCalledOnce();
+  expect(h.invoke).toHaveBeenCalledTimes(2);
+  expect(h.revoked.has('host')).toBe(false);
+  const refused = setup(daemon);
+  refused.revoke();
+  refused.invoke.mockResolvedValueOnce(missingRoute);
+  refused.open.mockRejectedValueOnce(new DeviceLinkError('ACCESS_REVOKED', 'revoked'));
+  await expect(refused.subscribe()).rejects.toMatchObject({ code: 'ACCESS_REVOKED' });
+  expect(refused.invoke).toHaveBeenCalledOnce();
+  expect(refused.revoked.has('host')).toBe(true);
+});
+
+it.each([false, true])('rejects a malformed reply after restoring a daemon route (daemon=%s)', async daemon => {
+  const h = setup(daemon);
+  h.revoke();
+  h.invoke.mockResolvedValueOnce(missingRoute).mockResolvedValueOnce({ ok: true, result: { ok: false } });
+  await expect(h.subscribe()).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+  expect(h.open).toHaveBeenCalledOnce();
+  expect(h.invoke).toHaveBeenCalledTimes(2);
+  expect(h.revoked.has('host')).toBe(false);
+});
+
+it.each([false, true])('does not restore access on malformed or unrelated replies (daemon=%s)', async daemon => {
+  const h = setup(daemon);
+  h.revoke();
+  for (const result of [[], { ok: false }, 'unexpected', undefined]) {
+    h.invoke.mockResolvedValueOnce({ ok: true, result });
+    await expect(h.subscribe()).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+  }
+  const offline = { ok: false, error: { code: 'NOT_CONNECTED', message: 'offline' } } as const;
+  h.invoke.mockResolvedValueOnce(offline);
+  await expect(h.subscribe()).resolves.toEqual(offline);
+  expect(h.open).not.toHaveBeenCalled();
+  expect(h.revoked.has('host')).toBe(true);
+});
+
+it.each([false, true])('accepts concurrent successful sessions probes without losing a registration (daemon=%s)', async daemon => {
+  const h = setup(daemon);
+  h.revoke();
+  const delayed = Promise.withResolvers<InvokeResultPayload>();
+  const sent = Promise.withResolvers<void>();
+  h.invoke.mockImplementationOnce(() => { sent.resolve(); return delayed.promise; });
+  const first = h.subscribe();
+  await sent.promise;
+  await expect(h.subscribe()).resolves.toMatchObject({ ok: true });
+  delayed.resolve({ ok: true, result: { ok: true } });
+  await expect(first).resolves.toMatchObject({ ok: true });
+  expect(h.open).toHaveBeenCalledOnce();
+});
+
+it.each([false, true])('does not join or close a newer handshake after revocation (daemon=%s)', async daemon => {
+  const h = setup(daemon);
+  const delayed = Promise.withResolvers<{ appVersion: string; allowlistHash: string }>();
+  const sent = Promise.withResolvers<void>();
+  h.open.mockImplementationOnce(() => { sent.resolve(); return delayed.promise; });
+  const previous = h.api.openRemoteLink('host').catch((e: DeviceLinkError) => e.code);
+  await sent.promise;
+  h.revoke();
+  const next = h.api.openRemoteLink('host', { explicit: true }).catch((e: DeviceLinkError) => e.code);
+  await Promise.resolve();
+  delayed.resolve({ appVersion: '1', allowlistHash: 'old' });
+  await expect(previous).resolves.toBe('LINK_NOT_OPEN');
+  await expect(next).resolves.toMatchObject({ allowlistHash: 'test' });
+  expect(h.deps.closeOutboundLinkViaRemoteDaemon).not.toHaveBeenCalled();
+  expect(h.revoked.has('host')).toBe(false);
+});
+
+it('ignores an old daemon route after reconnect during a probe', async () => {
+  const h = setup(true);
+  h.revoke();
+  h.invoke.mockImplementationOnce(async () => {
+    h.deps.getActiveRemoteDaemonBridge().currentConnectionEpoch++;
+    return missingRoute;
+  });
+  await expect(h.subscribe()).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+  expect(h.open).not.toHaveBeenCalled();
+  expect(h.revoked.has('host')).toBe(true);
+});
+
+it.each([false, true])('only applies listing denials from the current handshake (daemon=%s)', async daemon => {
+  for (const path of ['ordinary', 'retry', 'other peer', 'failed open', 'current retry']) {
+    const h = setup(daemon);
+    const retry = path === 'retry' || path === 'current retry';
+    if (retry) {
+      h.revoke();
+      h.invoke.mockResolvedValueOnce(missingRoute);
+    }
+    h.invoke.mockImplementationOnce(async () => {
+      if (path === 'failed open') {
+        h.open.mockRejectedValueOnce(new DeviceLinkError('NOT_CONNECTED', 'offline'));
+        await expect(h.api.openRemoteLink('host', { explicit: true })).rejects.toMatchObject({ code: 'NOT_CONNECTED' });
+      } else if (path !== 'current retry') {
+        await h.api.openRemoteLink(path === 'other peer' ? 'other' : 'host', { explicit: true });
+      }
+      return denied;
+    });
+    if (path === 'ordinary' || path === 'retry') {
+      await expect(h.subscribe()).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+      expect(h.revoked.has('host')).toBe(false);
+      await expect(h.read()).resolves.toMatchObject({ ok: true });
+    } else {
+      await expect(h.subscribe()).resolves.toEqual(denied);
+      expect(h.revoked.has('host')).toBe(true);
+    }
+  }
+});
+
+it.each([false, true])('ignores a delayed probe denial after a newer grant (daemon=%s)', async daemon => {
+  for (const grant of ['explicit', 'probe']) {
+    const h = setup(daemon);
+    h.revoke();
+    h.invoke.mockImplementationOnce(async () => {
+      if (grant === 'explicit') await h.api.openRemoteLink('host', { explicit: true });
+      else await h.subscribe();
+      return denied;
+    });
+    await expect(h.subscribe()).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+    expect(h.revoked.has('host')).toBe(false);
+    await expect(h.read()).resolves.toMatchObject({ ok: true });
+  }
+});
+
+it.each([false, true])('rejects stale grants and queued writes after revocation (daemon=%s)', async daemon => {
+  const h = setup(daemon);
+  h.open.mockImplementationOnce(async () => { h.revoke(); return { appVersion: '1', allowlistHash: 'test' }; });
+  await expect(h.api.openRemoteLink('host', { explicit: true })).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+  expect(h.revoked.has('host')).toBe(true);
+  await h.api.openRemoteLink('host', { explicit: true });
+  h.invoke.mockImplementationOnce(async (_peer, _payload, _timeout, options) => {
+    h.revoke();
+    options?.preSend?.();
+    return { ok: true, result: null };
+  });
+  await expect(h.api.remoteInvoke('host', 'local-db:sessions:list', [])).rejects.toMatchObject({ code: 'ACCESS_REVOKED' });
+  expect(h.invoke).toHaveBeenCalledOnce();
+});
+
+it('retains the bridge capability boundary for older daemons', async () => {
+  const legacy = setup(true, false);
+  await legacy.read();
+  expect(legacy.open.mock.calls[0]?.[3]?.preSend).toBeUndefined();
+  expect(legacy.invoke.mock.calls[0]?.[3]?.preSend).toBeUndefined();
+  legacy.revoke();
+  await expect(legacy.read()).rejects.toMatchObject({ code: 'ACCESS_REVOKED' });
+  expect(legacy.open).toHaveBeenCalledOnce();
+});
+
+it('does not turn unrelated denials into device revocations', async () => {
+  const h = setup(false);
+  h.invoke.mockResolvedValue(denied);
+  await h.subscribe(providerShareHostPeer('share', 'host'));
+  await h.api.remoteInvoke('host', 'maker:remote-agent:v1', []);
+  expect(h.revoked.size).toBe(0);
+});
+
+it.each([false, true])('broadcasts peer-link-reopened only when openRemoteLink clears remote revocation (daemon=%s)', async (daemon) => {
+  const h = setup(daemon);
+  await h.api.openRemoteLink('host', { explicit: true });
+  expect(h.deps.broadcast).not.toHaveBeenCalledWith(h.deps.DEVICE_LINK_PUSH.PEER_LINK_REOPENED, { deviceId: 'host' });
+
+  h.revoke();
+  expect(h.revoked.has('host')).toBe(true);
+  h.deps.broadcast.mockClear();
+
+  await h.api.openRemoteLink('host', { explicit: true });
+  expect(h.revoked.has('host')).toBe(false);
+  expect(h.deps.broadcast).toHaveBeenCalledWith(h.deps.DEVICE_LINK_PUSH.PEER_LINK_REOPENED, { deviceId: 'host' });
+});
+
+function compileRestoredHook() {
+  let hook: ts.Node | undefined;
+  const visit = (node: ts.Node): void => {
+    if (ts.isPropertyAssignment(node) && node.name.getText(source) === 'onPeerRemoteAccessRestored') hook = node.initializer;
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  if (!hook) throw new Error('onPeerRemoteAccessRestored hook not found');
+  const output = ts.transpileModule(`const hook = ${hook.getText(source)};`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  return (deps: Record<string, unknown>) =>
+    new Function(...Object.keys(deps), `${output};return hook;`)(...Object.values(deps)) as (deviceId: string) => void;
+}
+
+it('notifies the renderer and replays subscriptions when a plugin handshake restores remote access', () => {
+  const build = compileRestoredHook();
+  const revokedByRemote = new Set(['host']);
+  const broadcast = vi.fn();
+  const replayActiveSubscriptions = vi.fn();
+  const hook = build({
+    revokedByRemote, peerAccessRevision: 0, broadcast, replayActiveSubscriptions,
+    DEVICE_LINK_PUSH: { PEER_LINK_REOPENED: 'device-link:peer-link-reopened' },
+  });
+
+  hook('other');
+  expect(broadcast).not.toHaveBeenCalled();
+  expect(replayActiveSubscriptions).not.toHaveBeenCalled();
+
+  hook('host');
+  expect(revokedByRemote.has('host')).toBe(false);
+  expect(broadcast).toHaveBeenCalledOnce();
+  expect(broadcast).toHaveBeenCalledWith('device-link:peer-link-reopened', { deviceId: 'host' });
+  expect(replayActiveSubscriptions).toHaveBeenCalledWith('access-restored', 'host');
+
+  hook('host');
+  expect(broadcast).toHaveBeenCalledOnce();
+});

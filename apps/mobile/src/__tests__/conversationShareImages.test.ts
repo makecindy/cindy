@@ -12,10 +12,6 @@ const image = {
 };
 
 describe("conversation share images", () => {
-  // Unit #8085 review r4429685137: live video-site previews are web pages,
-  // not native media bytes. Exercise the export queue and HTML fallback; the
-  // existing media tests only cover direct files. One page plus one MP4 proves
-  // that skipping web decoding preserves both the placeholder and file covers.
   it("keeps a YouTube placeholder without sending the page to the video decoder", async () => {
     const page = "https://youtu.be/glW1pXWebnY";
     const clip = "https://media.invalid/clip.mp4";
@@ -35,8 +31,6 @@ describe("conversation share images", () => {
     expect(html).not.toContain(page);
     expect(html).toContain(image.uri);
   });
-  // Unit regression #8085: image Markdown parsing drops the supported xdt-video
-  // scheme. A visible legacy video must reach the video decoder directly.
   it("loads legacy video sources without the image protocol whitelist", async () => {
     const url = "xdt-video://open?path=%2Fwork%2Fclip.mp4";
     const body = "```cindy-ui\n" + JSON.stringify({ version: 1, seq: 1, op: "create", id: "v", kind: "video", props: { src: url } }) + "\n```";
@@ -45,8 +39,6 @@ describe("conversation share images", () => {
     expect(load).toHaveBeenCalledExactlyOnceWith(url, "video");
     expect(message?.images?.get(url)).toEqual(image);
   });
-  // PR #14435, unit: an invisible repeated portrait could exhaust the budget before
-  // a selected attachment. A skipped row must still reserve a second visible portrait.
   it("budgets avatars at speaker run starts and preserves selected attachments", async () => {
     const avatar = "https://cdn.example/portrait.png";
     const photo = "https://cdn.example/photo.png";
@@ -63,8 +55,6 @@ describe("conversation share images", () => {
     expect(load).toHaveBeenCalledTimes(2);
   });
 
-  // Unit: repeated video frames consume the same per-occurrence bitmap budget
-  // as images, even though their decoder request is deduplicated by URL.
   it("charges every occurrence of a repeated video cover", async () => {
     const url = "xdt-video://open?path=%2Fwork%2Fclip.mp4";
     const body = "```cindy-ui\n" + [0, 1, 2].map(index => JSON.stringify({ version: 1, seq: index + 1, op: "create", id: `v${index}`, kind: "video", props: { src: url } })).join("\n") + "\n```";
@@ -73,8 +63,6 @@ describe("conversation share images", () => {
     expect(load).toHaveBeenCalledExactlyOnceWith(url, "video");
     expect(message?.images?.size).toBe(0);
   });
-  // Unit regression: sharing a visible cindy-ui video used to export only its alt
-  // text. Exercise preparation and both real exporters, including hidden tabs.
   it.each([lightColors, darkColors])(
     "keeps visible video covers and play marks in both exporters",
     async (theme) => {
@@ -292,7 +280,6 @@ describe("conversation share images", () => {
     );
     expect(result.map((m) => m.images!.size)).toEqual([1, 0, 1]);
     expect(load).toHaveBeenCalledTimes(1);
-    // A rejected oversized occurrence group must not poison a later smaller group.
     const retry = await prepareConversationShareImages(
       [
         { ...message, secondaryBody: `![a](${url})![b](${url})![c](${url})` },
@@ -481,9 +468,6 @@ describe("conversation share images", () => {
   });
 });
 
-// Regression: assistant components were exported as JSON and their images were never loaded.
-// Production entry: prepareConversationShareImages → HTML/native SVG builders (unit tier).
-// Existing cases only exercised Markdown image syntax, not component media or local view state.
 it("exports composed images, values, charts and vectors on both capture paths without operation text", async () => {
   const ops = [
     {
@@ -613,11 +597,9 @@ it("exports composed images, values, charts and vectors on both capture paths wi
     [{ clientId: "example", kind: "user", body }],
     load,
   );
-  expect(user[0]!.images!.size).toBe(0); // User-authored examples remain code.
+  expect(user[0]!.images!.size).toBe(0);
 });
 
-// Regression: trimming before splitting shifted local-state keys in the iOS exporter.
-// The real media preparation and both output builders must agree on visible content (unit).
 it("keeps leading-whitespace component keys aligned with edited values and image visibility", async () => {
   const nodes = [
     {
@@ -680,7 +662,6 @@ it("keeps leading-whitespace component keys aligned with edited values and image
   expect(layout.images).toHaveLength(1);
 });
 
-// Regression: a legal name-only icon disappeared from both export paths (unit).
 it("exports icon names as fallback titles and preserves explicit labels and text", async () => {
   const nodes = [
     { id: "named", kind: "icon", props: { name: "Info" } },
@@ -719,8 +700,6 @@ it("exports icon names as fallback titles and preserves explicit labels and text
   }
 });
 
-// A selected option label is visible output, even though its stored value is harmless.
-// Regression guard for the new component projection crossing the existing redaction boundary.
 it("redacts resolved component content before either capture path renders it", () => {
   const body =
     "```cindy-ui\n" +

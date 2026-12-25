@@ -27,8 +27,6 @@ final class MacCredentialSecretTests: XCTestCase {
   }
   func testHardwareEnvelopeRoundTripAndBindingAuthentication() throws {
     guard SecureEnclave.isAvailable else { throw XCTSkip("Secure Enclave unavailable") }
-    // A transient test-only key without biometric gating lets CI exercise the
-    // same envelope decoding and ECDH path without displaying an OS prompt.
     let access = try XCTUnwrap(SecAccessControlCreateWithFlags(nil,
       kSecAttrAccessibleWhenUnlockedThisDeviceOnly, .privateKeyUsage, nil))
     let recipient = try SecureEnclave.P256.KeyAgreement.PrivateKey(accessControl: access)

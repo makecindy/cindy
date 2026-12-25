@@ -1,22 +1,8 @@
 // @vitest-environment jsdom
 
-/**
- * rsbBrowserBridge (renderer helper) — verifies the glue between the
- * BrowserWebviewPool and the preload-exposed IPC surface:
- *  - initRsbBrowserBridge binds pool.onRelease → ipc.release
- *  - initRsbBrowserBridge binds ipc.onPin / onUnpin → pool pin/unpin
- *  - reportRsbBrowserTab forwards to ipc.report
- *  - snapshotRsbBrowserTabs forwards to ipc.snapshot
- *  - All API call failures are swallowed (resolve undefined) so the renderer
- *    never crashes on transient IPC issues
- *  - When window.electronAPI is missing (SSR / preload-not-ready), all
- *    helpers no-op without throwing
- *  - init() is idempotent on repeat
- */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { browserWebviewPool } from '../browserWebviewPool';
+import { BROWSER_WEBVIEW_POOL_CAPACITY, browserWebviewPool } from '../browserWebviewPool';
 import {
   _resetRsbBrowserBridgeForTests,
   consumePendingKillCause,
@@ -33,10 +19,12 @@ import { _resetPopupTabsForTests, markPopupSpawnedTab } from '../popupTabs';
 import {
   _resetStore,
   addTab,
+  closeTab,
   ensureHydrated,
   getBucket,
   setTabCloseInterceptor,
 } from '../../store';
+import { onRequestRightSidebarVisibility } from '../sidebarCommands';
 
 interface FakeIpcApi {
   report: ReturnType<typeof vi.fn>;
@@ -49,8 +37,6 @@ interface FakeIpcApi {
   setForeground: ReturnType<typeof vi.fn>;
   forceKill: ReturnType<typeof vi.fn>;
   onResourceEvent: ReturnType<typeof vi.fn>;
-  // Captured callbacks the bridge registered via onPin / onUnpin / onTabOpRequest /
-  // onResourceEvent.
   pinCb: ((p: { tabId: string }) => void) | null;
   unpinCb: ((p: { tabId: string }) => void) | null;
   tabOpCb: ((req: unknown) => void) | null;
@@ -119,7 +105,6 @@ afterEach(() => {
   _resetPopupTabsForTests();
   _resetStore();
   clearIpc();
-  // Drain the pool — tests share the singleton.
   for (const tabId of browserWebviewPool.inspectTabIds()) {
     browserWebviewPool.release(tabId);
   }
@@ -174,7 +159,6 @@ describe('rsbBrowserBridge — report / release / snapshot forwarding', () => {
 
   it('snapshot swallows malformed response (missing pinnedTabIds)', async () => {
     const api = installFakeIpc();
-    // Defensive: if main returns a partial shape, no throw and no pool mutation.
     api.snapshot.mockResolvedValueOnce({ ok: true, dropped: [], kept: 0 } as unknown as never);
     await expect(snapshotRsbBrowserTabs(['t-x'])).resolves.toBeUndefined();
     expect(browserWebviewPool.isPinnedForAutomation('t-x')).toBe(false);
@@ -226,28 +210,21 @@ describe('rsbBrowserBridge — initialization & teardown', () => {
     installFakeIpc();
     initRsbBrowserBridge();
 
-    // memory-only store 路径:无持久化 IPC,addTab 直接写 cache。
     await ensureHydrated('sess-oauth');
     const tab = await addTab('sess-oauth', 'web-browser', { url: 'https://cb.example' });
     markPopupSpawnedTab(tab.id);
     const entry = browserWebviewPool.acquire(tab.id);
 
-    // OAuth callback 页授权完成后的标准收尾:window.close() → webview 'close' 事件。
     entry.webview.dispatchEvent(new Event('close'));
 
     await vi.waitFor(() => {
       expect(getBucket('sess-oauth').tabs).toHaveLength(0);
-      // 后台自关没有 BrowserTabBody unmount cleanup 兜底,bridge 必须显式释放
-      // pool entry(销毁 guest webContents + 同步 main 端 registry)。放进
-      // waitFor:closeTab 的乐观更新先于 release 落地,分开断言会撞时序。
       expect(browserWebviewPool.peek(tab.id)).toBeNull();
     });
   });
 
   it('guest 自关对 closeTab 瞬态失败按延迟重试,不静默丢弃关闭意图', async () => {
     installFakeIpc();
-    // 装 localDb stub 让 store 走持久化路径 —— memory-only 下 closeTab 不会失败,
-    // 测不到重试分支。close 事件不重发,首次 overload 若被吞掉 = 空 tab 复活。
     const tabsIpc = {
       list: vi.fn(async () => ({ tabs: [], activeTabId: null })),
       upsert: vi.fn(async () => ({ ok: true })),
@@ -274,7 +251,6 @@ describe('rsbBrowserBridge — initialization & teardown', () => {
       },
       { timeout: 2000 },
     );
-    // 首次失败 + 重试成功 = 恰好 2 次。
     expect(tabsIpc.close).toHaveBeenCalledTimes(2);
   });
 
@@ -287,12 +263,9 @@ describe('rsbBrowserBridge — initialization & teardown', () => {
     markPopupSpawnedTab(tab.id);
     browserWebviewPool.acquire(tab.id);
 
-    // 模拟 LRU 淘汰:webview 实例销毁,但 tab 仍在 store bucket 里。
     browserWebviewPool.release(tab.id);
     expect(getBucket('sess-lru').tabs).toHaveLength(1);
 
-    // 用户切回该 tab → webview 重建,callback 页重新加载后 window.close()。
-    // 若 release 误清了标记,这次自关会被忽略、空 tab 再次残留。
     const revived = browserWebviewPool.acquire(tab.id);
     revived.webview.dispatchEvent(new Event('close'));
 
@@ -312,9 +285,6 @@ describe('rsbBrowserBridge — initialization & teardown', () => {
     markPopupSpawnedTab(second.id);
     const firstEntry = browserWebviewPool.acquire(first.id);
     const secondEntry = browserWebviewPool.acquire(second.id);
-    // close interceptor 让 closeTab 在"抓完 bucket 快照"和"写回 cache"之间真的
-    // 让出一次 microtask —— 真实场景里这个让出点来自 interceptor /
-    // plugin.onBeforeClose / 持久化 IPC,并发窗口就开在这里。
     for (const id of [first.id, second.id]) {
       setTabCloseInterceptor(id, async () => {
         await Promise.resolve();
@@ -322,15 +292,12 @@ describe('rsbBrowserBridge — initialization & teardown', () => {
       });
     }
 
-    // 两个 OAuth 流几乎同时收尾。closeTab 在入口抓 bucket 快照、await 后才落盘,
-    // 并发跑会让后完成的那条把对方已删的 tab 写回 cache(或回滚掉两次删除)。
     firstEntry.webview.dispatchEvent(new Event('close'));
     secondEntry.webview.dispatchEvent(new Event('close'));
 
     await vi.waitFor(() => {
       expect(getBucket('sess-both').tabs).toHaveLength(0);
     });
-    // 复活检测:再多跑几个 microtask/timer tick,确认没有 tab 被写回。
     await new Promise((r) => setTimeout(r, 10));
     expect(getBucket('sess-both').tabs).toHaveLength(0);
   });
@@ -345,7 +312,6 @@ describe('rsbBrowserBridge — initialization & teardown', () => {
 
     entry.webview.dispatchEvent(new Event('close'));
 
-    // 恶意 / 意外的 window.close() 不得关掉用户自己开的 tab。
     await new Promise((r) => setTimeout(r, 10));
     expect(getBucket('sess-user').tabs).toHaveLength(1);
   });
@@ -354,7 +320,6 @@ describe('rsbBrowserBridge — initialization & teardown', () => {
     const api = installFakeIpc();
     initRsbBrowserBridge();
 
-    // Simulate main pushing a pin.
     api.pinCb?.({ tabId: 'tab-a' });
     expect(browserWebviewPool.isPinnedForAutomation('tab-a')).toBe(true);
 
@@ -370,7 +335,6 @@ describe('rsbBrowserBridge — initialization & teardown', () => {
     browserWebviewPool.acquire('tab-a');
     browserWebviewPool.release('tab-a');
 
-    // If bound twice, release would be called twice for one release.
     expect(api.release).toHaveBeenCalledTimes(1);
   });
 
@@ -422,18 +386,10 @@ describe('rsbBrowserBridge — initialization & teardown', () => {
     const api = installFakeIpc();
     initRsbBrowserBridge();
 
-    // Spy on pool.acquire so we can intercept the returned entry and drive a
-    // synthetic dom-ready. jsdom's <webview> is a generic HTMLElement, not a
-    // real Electron guest, so we override the entry's webview methods.
     const realAcquire = browserWebviewPool.acquire.bind(browserWebviewPool);
     const acquireSpy = vi.spyOn(browserWebviewPool, 'acquire').mockImplementation(
       (tabId) => {
         const real = realAcquire(tabId);
-        // Override the webview to behave like a real Electron <webview>:
-        //   - setAttribute('src') is fine on a vanilla HTMLElement, no extra
-        //     work needed.
-        //   - addEventListener('dom-ready') needs to fire synthetically.
-        //   - getWebContentsId must return a stable number.
         const synthetic = real.webview as unknown as {
           addEventListener: (event: string, cb: () => void) => void;
           removeEventListener: (event: string, cb: () => void) => void;
@@ -452,9 +408,6 @@ describe('rsbBrowserBridge — initialization & teardown', () => {
           }
         };
         synthetic.setAttribute = vi.fn(() => {
-          // Simulate async dom-ready firing on the next microtask. The real
-          // Electron <webview> fires it once the guest WebContents has
-          // attached + initial navigation begins.
           queueMicrotask(() => {
             for (const l of synthetic._domReadyListeners.slice()) l();
           });
@@ -466,20 +419,14 @@ describe('rsbBrowserBridge — initialization & teardown', () => {
 
     api.tabOpCb?.({ reqId: 'r-open-1', op: 'open', sessionId: 's-A', url: 'https://example.test' });
 
-    // Wait for the entire eager-spawn promise chain to settle:
-    // queueMicrotask → addEventListener → resolve → outer await → ack.
     await new Promise<void>((resolve) => setTimeout(resolve, 5));
 
-    // The acquire MUST have happened (eager-spawn fired).
     expect(acquireSpy).toHaveBeenCalled();
-    // webContentsId MUST have been reported BEFORE the ack — that's the whole
-    // point of the fix. We assert by call order on the same fake IPC.
     expect(api.report).toHaveBeenCalledWith({
       sessionId: 's-A',
       tabId: expect.any(String),
       webContentsId: 4242,
     });
-    // And the ack went out with the tab id.
     expect(api.tabOpResult).toHaveBeenCalledWith(
       expect.objectContaining({ reqId: 'r-open-1', ok: true }),
     );
@@ -491,9 +438,6 @@ describe('rsbBrowserBridge — initialization & teardown', () => {
     const api = installFakeIpc();
     initRsbBrowserBridge();
 
-    // Trigger a close for a session that hasn't been hydrated — store.closeTab
-    // resolves silently (idx<0 path) so we expect ok:true with the same tabId.
-    // The store's behavior is the truth here; the renderer just forwards.
     api.tabOpCb?.({ reqId: 'r-close-1', op: 'close', sessionId: 'unknown', tabId: 't1' });
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
 
@@ -531,7 +475,6 @@ describe('rsbBrowserBridge — initialization & teardown', () => {
       ok: false,
       error: expect.stringContaining('t-ghost'),
     });
-    // ensure 不该带 visibility / report 副作用
     expect(api.report).not.toHaveBeenCalled();
   });
 
@@ -545,7 +488,6 @@ describe('rsbBrowserBridge — initialization & teardown', () => {
     });
 
     initRsbBrowserBridge();
-    // Wait for the snapshot promise chain to settle.
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
 
     expect(browserWebviewPool.isPinnedForAutomation('t-from-main')).toBe(true);
@@ -571,7 +513,6 @@ describe('rsbBrowserBridge — resource watchdog events', () => {
     api.resourceCb?.({ tabId: 'tab-k', kind: 'kill-notice', cause: 'memory' });
 
     expect(consumePendingKillCause('tab-k')).toBe('memory');
-    // 第二次取应为空 —— cause 只对紧随其后的那次 render-process-gone 生效。
     expect(consumePendingKillCause('tab-k')).toBeNull();
   });
 
@@ -581,8 +522,6 @@ describe('rsbBrowserBridge — resource watchdog events', () => {
     vi.useFakeTimers();
     try {
       api.resourceCb?.({ tabId: 'tab-k', kind: 'kill-notice', cause: 'memory' });
-      // kill 在 main 侧失败 / guest 已死时 crash 事件永远不来 —— 超窗后残留的
-      // cause 不能错标下一次无关崩溃。
       vi.advanceTimersByTime(PENDING_KILL_CAUSE_TTL_MS + 1);
       expect(consumePendingKillCause('tab-k')).toBeNull();
     } finally {
@@ -615,14 +554,12 @@ describe('rsbBrowserBridge — resource watchdog events', () => {
     setForegroundBrowserTab('tab-a', true);
     expect(api.setForeground).toHaveBeenLastCalledWith({ tabId: 'tab-a' });
 
-    // tab-b 接管前台后,tab-a 的 unmount(false)不能把 tab-b 的声明冲掉。
     setForegroundBrowserTab('tab-b', true);
     expect(api.setForeground).toHaveBeenLastCalledWith({ tabId: 'tab-b' });
     api.setForeground.mockClear();
     setForegroundBrowserTab('tab-a', false);
     expect(api.setForeground).not.toHaveBeenCalled();
 
-    // 当前 claimant 自己退场才发 null。
     setForegroundBrowserTab('tab-b', false);
     expect(api.setForeground).toHaveBeenLastCalledWith({ tabId: null });
   });
@@ -634,5 +571,243 @@ describe('rsbBrowserBridge — resource watchdog events', () => {
 
     api.forceKill.mockRejectedValueOnce(new Error('boom'));
     await expect(forceKillBrowserTab('tab-x')).resolves.toBeUndefined();
+  });
+});
+
+describe('rsbBrowserBridge — read-only logical tab list (Issue #16277)', () => {
+  it('lists evicted logical web-browser tabs after pool LRU overflow and watchdog evict-request without creating guests', async () => {
+    const api = installFakeIpc();
+    initRsbBrowserBridge();
+    const visibilityEvents: unknown[] = [];
+    const unsubVisibility = onRequestRightSidebarVisibility((cmd) => visibilityEvents.push(cmd));
+
+    try {
+      await ensureHydrated('s1');
+      await ensureHydrated('s2');
+      const orig = await addTab('s1', 'web-browser', {
+        url: 'https://orig.example/page',
+        title: 'Original Page',
+        favicon: 'https://orig.example/favicon.ico',
+        isAudible: false,
+        nativePopupSurfaceId: 'surf-secret',
+        pluginPreview: { instanceId: 'p1', dataOwnerId: 'u1' },
+      });
+      await addTab('s1', 'file-browser', { path: '/workspace' });
+      const foreign = await addTab('s2', 'web-browser', {
+        url: 'https://other-session.example',
+        title: 'Foreign Session',
+        favicon: null,
+        isAudible: false,
+      });
+
+      const pageA = await addTab('s1', 'web-browser', {
+        url: 'https://a.example/static',
+        title: 'Page A',
+        favicon: null,
+        isAudible: false,
+      });
+      const pageB = await addTab('s1', 'web-browser', {
+        url: 'https://b.example/static',
+        title: 'Page B',
+        favicon: null,
+        isAudible: false,
+      });
+
+      browserWebviewPool.acquire(orig.id);
+      browserWebviewPool.acquire(pageA.id);
+      browserWebviewPool.acquire(pageB.id);
+      for (let i = 0; i < BROWSER_WEBVIEW_POOL_CAPACITY - 2; i += 1) {
+        browserWebviewPool.acquire(`other-filler-${i}`);
+      }
+      expect(browserWebviewPool.peek(orig.id)).toBeNull();
+      expect(api.release).toHaveBeenCalledWith({ tabId: orig.id });
+
+      api.resourceCb?.({ tabId: pageA.id, kind: 'evict-request' });
+      expect(browserWebviewPool.peek(pageA.id)).toBeNull();
+      expect(api.release).toHaveBeenCalledWith({ tabId: pageA.id });
+
+      const poolBeforeList = browserWebviewPool.inspectTabIds();
+      visibilityEvents.length = 0;
+
+      api.tabOpCb?.({ reqId: 'r-list-1', op: 'list', sessionId: 's1' });
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+      expect(api.tabOpResult).toHaveBeenLastCalledWith({
+        reqId: 'r-list-1',
+        ok: true,
+        tabs: [
+          { tabId: orig.id, url: 'https://orig.example/page', title: 'Original Page' },
+          { tabId: pageA.id, url: 'https://a.example/static', title: 'Page A' },
+          { tabId: pageB.id, url: 'https://b.example/static', title: 'Page B' },
+        ],
+      });
+      expect(browserWebviewPool.inspectTabIds()).toEqual(poolBeforeList);
+      expect(browserWebviewPool.peek(orig.id)).toBeNull();
+      expect(browserWebviewPool.peek(pageA.id)).toBeNull();
+      expect(visibilityEvents).toEqual([]);
+      expect(getBucket('s2').tabs.map((t) => t.id)).toEqual([foreign.id]);
+
+      await closeTab('s1', orig.id);
+      api.tabOpCb?.({ reqId: 'r-list-2', op: 'list', sessionId: 's1' });
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+      expect(api.tabOpResult).toHaveBeenLastCalledWith({
+        reqId: 'r-list-2',
+        ok: true,
+        tabs: [
+          { tabId: pageA.id, url: 'https://a.example/static', title: 'Page A' },
+          { tabId: pageB.id, url: 'https://b.example/static', title: 'Page B' },
+        ],
+      });
+    } finally {
+      unsubVisibility();
+    }
+  });
+
+  it('reads an unhydrated persisted session via localDb without mutating store cache or creating guests', async () => {
+    const api = installFakeIpc();
+    const listMock = vi.fn(async () => ({
+      tabs: [
+        {
+          id: 't-persisted-1',
+          kind: 'web-browser',
+          state: {
+            url: 'https://user:pass@persisted.example/auth',
+            title: 'Persisted Auth',
+            favicon: 'https://persisted.example/icon.png',
+          },
+        },
+        {
+          id: 't-persisted-file',
+          kind: 'file-browser',
+          state: { root: '/tmp' },
+        },
+      ],
+      activeTabId: 't-persisted-1',
+      persistable: true,
+    }));
+    (
+      window as unknown as {
+        electronAPI: {
+          rsbBrowserBridge: FakeIpcApi;
+          localDb?: { rightSidebarTabs: { list: typeof listMock } };
+        };
+      }
+    ).electronAPI.localDb = {
+      rightSidebarTabs: { list: listMock },
+    };
+
+    initRsbBrowserBridge();
+    expect(getBucket('s-cold').hydrated).toBe(false);
+
+    api.tabOpCb?.({ reqId: 'r-list-cold', op: 'list', sessionId: 's-cold' });
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    expect(listMock).toHaveBeenCalledWith({ sessionId: 's-cold' });
+    expect(api.tabOpResult).toHaveBeenLastCalledWith({
+      reqId: 'r-list-cold',
+      ok: true,
+      tabs: [
+        {
+          tabId: 't-persisted-1',
+          url: 'https://persisted.example/auth',
+          title: 'Persisted Auth',
+        },
+      ],
+    });
+    expect(getBucket('s-cold').hydrated).toBe(false);
+    expect(browserWebviewPool.inspectTabIds()).toEqual([]);
+  });
+
+  it('in a popped-out SidebarTabWindow, op:list reports only hosted web-browser tabs (including evicted ones)', async () => {
+    const api = installFakeIpc();
+    const { setHostedTabIds, __resetTabHostingForTest } = await import('../tabHosting');
+    const prevSearch = window.location.search;
+    window.history.replaceState({}, '', '?sidebarWindow=1&sidebarTabWindow=1');
+    try {
+      initRsbBrowserBridge();
+      await ensureHydrated('s-pop');
+      const hostedEvicted = await addTab('s-pop', 'web-browser', {
+        url: 'https://popout-created.example/page',
+        title: 'Popout Created',
+      });
+      const nonHostedStale = await addTab('s-pop', 'web-browser', {
+        url: 'https://main-only.example/stale',
+        title: 'Main Only Stale',
+      });
+      setHostedTabIds([hostedEvicted.id]);
+
+      expect(browserWebviewPool.peek(hostedEvicted.id)).toBeNull();
+      expect(browserWebviewPool.peek(nonHostedStale.id)).toBeNull();
+
+      api.tabOpCb?.({ reqId: 'r-list-popout', op: 'list', sessionId: 's-pop' });
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+      expect(api.tabOpResult).toHaveBeenLastCalledWith({
+        reqId: 'r-list-popout',
+        ok: true,
+        tabs: [
+          {
+            tabId: hostedEvicted.id,
+            url: 'https://popout-created.example/page',
+            title: 'Popout Created',
+          },
+        ],
+      });
+    } finally {
+      __resetTabHostingForTest();
+      window.history.replaceState({}, '', prevSearch || '/');
+    }
+  });
+
+  it('returns ok:false for an unhydrated memory-only session instead of an authoritative empty list', async () => {
+    const api = installFakeIpc();
+    const listMock = vi.fn(async () => ({
+      tabs: [],
+      activeTabId: null,
+      persistable: false,
+    }));
+    (
+      window as unknown as {
+        electronAPI: {
+          rsbBrowserBridge: FakeIpcApi;
+          localDb?: { rightSidebarTabs: { list: typeof listMock } };
+        };
+      }
+    ).electronAPI.localDb = {
+      rightSidebarTabs: { list: listMock },
+    };
+
+    initRsbBrowserBridge();
+    api.tabOpCb?.({ reqId: 'r-list-mem-cold', op: 'list', sessionId: 's-mem-cold' });
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    expect(listMock).toHaveBeenCalledWith({ sessionId: 's-mem-cold' });
+    expect(api.tabOpResult).toHaveBeenLastCalledWith({
+      reqId: 'r-list-mem-cold',
+      ok: false,
+      error: 'logical tab list unavailable',
+    });
+
+    await ensureHydrated('s-mem-cold');
+    api.tabOpCb?.({ reqId: 'r-list-mem-hydrated', op: 'list', sessionId: 's-mem-cold' });
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    expect(api.tabOpResult).toHaveBeenLastCalledWith({
+      reqId: 'r-list-mem-hydrated',
+      ok: true,
+      tabs: [],
+    });
+
+    const { invalidateSessionCaches } = await import('../../store');
+    invalidateSessionCaches();
+    api.tabOpCb?.({ reqId: 'r-list-mem-invalidated', op: 'list', sessionId: 's-mem-cold' });
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    expect(api.tabOpResult).toHaveBeenLastCalledWith({
+      reqId: 'r-list-mem-invalidated',
+      ok: false,
+      error: 'logical tab list unavailable',
+    });
   });
 });

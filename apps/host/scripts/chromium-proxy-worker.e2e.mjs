@@ -1,13 +1,3 @@
-// Acceptance for the Chromium proxy helper (release table row 28, 28c) with the repository's real Electron:
-// src/chromium-proxy-worker.cjs and its Host side, src/chromium-proxy.ts. macOS and Windows only (the platforms
-// whose Host release carries Electron); elsewhere it says so and exits 0.
-//
-// Changes no system settings and reads none: every helper started here uses a PAC script served from loopback
-// (CINDY_PROXY_WORKER_TEST_CONFIG, session.setProxy) and Chromium's --no-proxy-server, plus --use-mock-keychain.
-// Those are test switches; the production launcher passes none of them (guarded in
-// hostDesktopSourceContracts.guard.test.ts), and the macOS comparison workflow starts it the production way.
-//
-// usage (from apps/host): node --import tsx --import ./src/loaders/register-raw.mjs scripts/chromium-proxy-worker.e2e.mjs
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -38,7 +28,6 @@ const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const STDERR_MODE = 'pipe';
 const TAIL_LINES = 50;
 
-// The PAC file arrives after 400 ms, so a helper that answered before loading it would answer DIRECT.
 const PAC = 'function FindProxyForURL(url, host) { if (dnsDomainIs(host, ".intranet.test")) return "DIRECT"; return "PROXY 127.0.0.1:9"; }';
 const pacServer = createServer((_request, response) => setTimeout(() => {
   response.writeHead(200, { 'content-type': 'application/x-ns-proxy-autoconfig' });
@@ -46,7 +35,6 @@ const pacServer = createServer((_request, response) => setTimeout(() => {
 }, 400));
 let testConfig;
 
-/** The production launcher's spawn, with the test configuration and switches added. */
 const testSpawn = (binary, args, options) => spawn(binary, [...args, ...TEST_ARGS],
   { ...options, env: { ...options.env, CINDY_PROXY_WORKER_TEST_CONFIG: testConfig } });
 
@@ -85,8 +73,6 @@ function trackChild(child) {
     stderrClosed = true;
     resolve();
   }));
-  // Node can omit ChildProcess 'close' after a parent-side IPC disconnect even after the child and
-  // its streams close (nodejs/node#65646). For IPC, any stderr pipe must close on its own after exit.
   const cleanedUp = (ipc ? Promise.all([exited, stderrDone]) : closed).then(() => { cleanupComplete = true; });
   return { child, exited, cleanedUp, observation: () => ({ exit, stdioClosed, stderrClosed, cleanupComplete }) };
 }
@@ -160,7 +146,6 @@ async function checkStartupRound(run) {
   let readyAt = null;
   let id = 0;
   transport.listen((line) => {
-    // The stream transport's stdout may also contain non-protocol lines.
     let value;
     try { value = JSON.parse(line); } catch { return; }
     if (!value || typeof value !== 'object') return;
@@ -231,16 +216,12 @@ try {
   });
   testConfig = JSON.stringify({ mode: 'pac_script', pacScript: `http://127.0.0.1:${pacServer.address().port}/proxy.pac` });
 
-  // The Electron the Host release copies (scripts/build.mjs) is this one: cookie encryption must be off, so that the
-  // helper's Chromium never sets up Safe Storage (a keychain item on macOS).
   await check('the Electron the Host ships has cookie encryption off', async () => {
     const fuses = createRequire(path.join(hostDir, '../desktop/package.json'))('@electron/fuses');
     const wire = await fuses.getCurrentFuseWire(process.platform === 'darwin' ? path.resolve(electron, '../../..') : electron);
     assert.equal(String.fromCharCode(wire[fuses.FuseV1Options.EnableCookieEncryption]), '0');
   });
 
-  // The helper's own promise, asked over its line protocol from the moment it starts: before it is ready every
-  // answer is not_ready, never DIRECT, and once ready it answers what the PAC script says.
   await check('20 starts: no answer before ready, never DIRECT, then the PAC result', async () => {
     const failed = [];
     for (let run = 1; run <= 20; run++) {
@@ -268,7 +249,6 @@ try {
       assert.equal(await helper.resolveProxy('https://api.example.test/v1'), 'PROXY 127.0.0.1:9');
       assert.equal(await helper.resolveProxy('https://wiki.intranet.test/'), 'DIRECT');
       assert.equal(helper.state(), 'ready');
-      // In memory: no cookie store or partition on disk under the helper's own directory.
       const files = fs.readdirSync(path.join(root, 'host-side', 'proxy-helper'), { recursive: true }).map(String);
       assert.ok(!files.some(file => /(^|[\\/])Cookies$/.test(file) || file.includes('cindy-proxy-helper')), files.join(', '));
     } finally { await closeTestHelper(helper, children); }
@@ -346,7 +326,6 @@ try {
     pacServer.closeAllConnections();
     await closed;
   }
-  // On Windows, Chromium file handles can outlast the helper process briefly.
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 250 });
 }
 

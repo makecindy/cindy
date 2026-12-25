@@ -36,9 +36,6 @@ class RnWsLike implements WsLike {
     };
     this.ws.onclose = (event) => this.emit('close', event.code, event.reason);
     this.ws.onerror = (event) => {
-      // RN 的 error 事件带 message(如升级失败的 "Expected HTTP 101 response but
-      // was '401 Unauthorized'"),是 401 等握手失败唯一可辨因的信息,必须透传——
-      // client 侧 classifyConnectionIssue 靠它区分鉴权失败与普通网络断线。
       const message = readErrorMessage(event) ?? 'WebSocket error';
       this.emit('error', new Error(message));
     };
@@ -53,14 +50,10 @@ class RnWsLike implements WsLike {
     this.ws.close(code, reason);
   }
 
-  // RN 的 WebSocket 没有 Node ws 的 terminate(硬断);client 侧半开死链回收
-  // (心跳僵死 / 握手超时)依赖本方法存在,这里用 close 尽力等价实现——
-  // 死链上 close 帧发不出去也无妨,RN 侧会直接释放本地资源。
   terminate(): void {
     try {
       this.ws.close();
     } catch {
-      // 已断开的 socket close 可能抛,忽略
     }
   }
 

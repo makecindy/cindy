@@ -1,21 +1,3 @@
-/**
- * generatedMedia.ts — AI 生成产物(art / mivo / codex 生成图)的媒体总仓存储适配器。
- * ---------------------------------------------------------------------------
- * 契约:docs/dev-rules/media-storage-and-protocols.md。
- *
- * 形状对齐 @cindy/mcps 的 art 存储契约(`storage.saveImage/resolveImageRef`、
- * `videoStorage.saveVideo`),替换 `createArtMediaStore/createArtVideoStore`
- * 的文件目录实现——mivo 与 MJ 按钮链路复用 art 注入的同一套存储,换这一处
- * 三条链全切。返回字段名(`xdtImageUrl`/`xdtVideoUrl`)保持不变,值变为
- * `cindy-media://blobs/<hash>.<ext>`;tool result JSON 的 `xdt_image_url(s)`
- * 等**字段名**由 @cindy/mcps 拼装,不受影响(renderer 按字段名提取)。
- *
- * 记账口径:生成时**零引用入仓**(art service 是无会话上下文的单例,拿不到
- * sessionId)——归属在消息落库的唯一汇聚点(localDb createMessage)由
- * commitChatImageUrls 统一挂 session-attachment 引用;落库前的零引用窗口受
- * recycler.ts 的「零引用≠无主」不变量保护。
- */
-
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
@@ -24,7 +6,6 @@ import { ingestMedia } from './ingest';
 import type { LedgerDb } from './ledger';
 import { generatedImageBytes, type GeneratedImageSource } from './generatedImageBytes';
 
-/** 与 @cindy/mcps SavedImage 结构对齐(structural typing,不 import 包内类型)。 */
 export interface SavedBlobImage {
   fileId: string;
   filename: string;
@@ -50,14 +31,8 @@ async function assertOnDisk(absPath: string, ref: string): Promise<void> {
   }
 }
 
-/**
- * 图片存储适配器:saveImage 入总仓(零引用),resolveImageRef 三分支——
- * 媒体总仓 blob 地址 / 历史 xdt-image 地址(改图的源图可能是历史图)/
- * 绝对路径(用户 @ 的本地图)。
- */
 export function createBlobImageStorage(
   opts: {
-    /** 历史 xdt-image:// 地址 → 绝对路径(真身 imageCacheStore.resolveSafe;只读兼容层)。 */
     resolveLegacyImageRef: (ref: string) => { absPath: string };
   },
   db?: LedgerDb,
@@ -115,20 +90,12 @@ export function createBlobImageStorage(
   return { saveImage, resolveImageRef };
 }
 
-/**
- * 生成视频的 mime 归一化(review P1):video provider 把上游 HTTP 头的
- * content-type 原样透传——OSS 签名 URL 常见 `application/octet-stream`、或带
- * `; charset=` 参数,老实现(createVideoFilename)对未知 mime 兜底 .mp4。
- * writeBlob 是精确白名单会硬抛,长任务(2-10 分钟、钱已花)在最后一步失败
- * 不可接受,这里对齐老容错:剥参数 + 小写;非白名单视频 mime 兜底 video/mp4。
- */
 export function normalizeGeneratedVideoMime(raw: string): string {
   const m = raw.split(';')[0].trim().toLowerCase();
   if (m.startsWith('video/') && blobStore.supportedMime(m)) return m;
   return 'video/mp4';
 }
 
-/** 视频存储适配器:saveVideo 入总仓(零引用),字段形状对齐 @cindy/mcps SavedVideo。 */
 export function createBlobVideoStorage(db?: LedgerDb): {
   saveVideo(buffer: Buffer, mime: string): Promise<SavedBlobVideo>;
 } {
@@ -156,8 +123,6 @@ export function createBlobVideoStorage(db?: LedgerDb): {
   return { saveVideo };
 }
 
-// ── codex 生成图物化(register.ts 的 thin adapter 调用,规则 14:逻辑在此可测)──
-
 export {
   MAX_GENERATED_IMAGE_BYTES,
   generatedImageBytes,
@@ -165,7 +130,6 @@ export {
   type GeneratedImageSource,
 } from './generatedImageBytes';
 
-/** 从 URL / 路径推导展示文件名;推不出兜底 generated-image.png。 */
 export function safeGeneratedImageFilename(raw: string): string {
   try {
     const parsed =
@@ -175,17 +139,10 @@ export function safeGeneratedImageFilename(raw: string): string {
     const base = path.basename(decodeURIComponent(parsed));
     if (base && path.extname(base)) return base;
   } catch {
-    // fall through
   }
   return 'generated-image.png';
 }
 
-/**
- * codex 生成图 → 总仓物化:托管地址先核验当前 Host 的文件，再复用;
- * 本地路径 / data: base64 入仓(零引用,合成 tool_result 落库时挂账)。
- * 形状不认识返回 null;入仓失败(白名单外 mime / 读盘失败)向上抛,由调用方
- * 决定丢图语义。
- */
 export async function materializeGeneratedImage(
   data: GeneratedImageSource,
   deps: {
@@ -196,13 +153,11 @@ export async function materializeGeneratedImage(
 ): Promise<{ url: string; filename: string } | null> {
   const bytes = generatedImageBytes(data);
   if (bytes) return deps.ingestBuffer(bytes);
-  // A remote path is recovery metadata, never permission to read this Host's filesystem.
   if (data.pathOrigin === 'remote-agent') throw new Error('REMOTE_SOURCE_REQUIRED');
   if (data.url?.startsWith('xdt-image://') || data.url?.startsWith('cindy-media://')) {
     try {
       await deps.verifyManagedUrl(data.url);
     } catch (error) {
-      // Some harnesses supply both a stale reference and the actual generated file.
       if (!data.path) throw error;
       return deps.ingestFromPath({ sourcePath: data.path, originalName: safeGeneratedImageFilename(data.path) });
     }

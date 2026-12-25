@@ -1,8 +1,3 @@
-/**
- * 目录模型来源偏好(纯本地)的行为锁:键语义(channel + teamId + workspace)、
- * teamId 的 null 兜底(与 prefsFor 的 multi-team 宽松语义一致)、null 写清除、
- * 损坏文件宽容为空表。
- */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const tmp = vi.hoisted(() => ({ dir: '' }));
 
-// owner-scoped 路径打桩到临时目录(真实实现依赖 electron app 与登录态)。
 vi.mock('../../appSessionState.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../appSessionState.js')>(),
   ownerScopedUserDataPath: (...parts: string[]) => path.join(tmp.dir, ...parts),
@@ -59,7 +53,6 @@ describe('workspaceProviderSourceStore', () => {
     setWorkspaceProviderSource('telegram', null, 'chat', 'anthropic');
     setWorkspaceProviderSource('slack', null, 'chat', 'openai');
     setWorkspaceProviderSource('x', null, 'chat', 'google');
-    // 读侧白名单漏了渠道时, 写进去的条目会在读回时被静默过滤(X 接入时踩过)。
     setWorkspaceProviderSource('feishu', null, 'chat', 'deepseek');
     expect(getWorkspaceProviderSource('telegram', null, 'chat')).toBe('anthropic');
     expect(getWorkspaceProviderSource('slack', null, 'chat')).toBe('openai');

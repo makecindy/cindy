@@ -11,10 +11,6 @@ import type { CustomModelEdit } from '../../../shared/customModelEdit';
 
 type Maker = Window['electronAPI']['maker'];
 
-/**
- * Model settings of another device (the cloud instance settings page). Absent on the local
- * page, where the model list, model panel and price dialog use this device's stores.
- */
 export interface ModelSettingsSource {
   visibilityVersion: number;
   isModelEnabled: typeof isModelEnabled;
@@ -23,16 +19,13 @@ export interface ModelSettingsSource {
   resetModelVisibilities: typeof resetModelVisibilities;
   setModelDisable(input: Parameters<Maker['setModelDisable']>[0]): Promise<unknown>;
   getEffort(agent: AgentKind, providerId: string, modelId: string): Effort | undefined;
-  /** null clears the remembered effort, as the panel's reset does. */
   setEffort(agent: AgentKind, providerId: string, modelId: string, effort: Effort | null): void;
-  /** Resolves false when the device did not save the edit. */
   editModel(
     provider: ProviderView,
     agent: AgentKind,
     modelId: string,
     edit: CustomModelEdit,
   ): Promise<boolean>;
-  /** Context limit and price override calls, in the local preload shapes. */
   maker: Pick<
     Maker,
     | 'getModelContextLimit'
@@ -43,7 +36,6 @@ export interface ModelSettingsSource {
     | 'setModelPriceOverride'
     | 'resetModelPriceOverride'
   > &
-    /** Absent when the device's runtime predates the image-input override. */
     Partial<Pick<Maker, 'getModelImageInputOverride' | 'setModelImageInputOverride'>>;
 }
 

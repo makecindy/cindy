@@ -1,5 +1,7 @@
 import type {
   DesktopInput,
+  RemoteDesktopCursor,
+  RemoteWindowDisplay,
   RemoteDesktopCursorFrame,
   DesktopPermission,
   RemoteDesktopVideoSettings,
@@ -7,8 +9,9 @@ import type {
   RemoteDesktopIceCandidate,
   RemoteDesktopIceReply,
   DesktopIceServer,
+  DesktopIceTransportPolicy,
 } from '@cindy/device-link';
-// Initial capture plus three lease-scoped audio retries; also bounds Main's grant.
+import type { DesktopHostDiagnostic } from './remoteDesktopDiagnostics';
 export const DESKTOP_AUDIO_RETRY_MS = [3_000, 10_000, 30_000] as const;
 export const DESKTOP_LOCAL = {
   STATE: 'remote-desktop:state',
@@ -21,16 +24,22 @@ export const DESKTOP_LOCAL = {
   INPUT: 'remote-desktop:host-input',
   CHANNEL_REQUEST: 'remote-desktop:channel-request',
   VIEW_HEARTBEAT: 'remote-desktop:view-heartbeat',
+  DIAGNOSTIC: 'remote-desktop:host-diagnostic',
   NATIVE_FRAME: 'remote-desktop:native-frame',
   NATIVE_AUDIO: 'remote-desktop:native-audio',
   LIVE_SCREEN_FRAMES: 'remote-desktop:live-screen-frames',
+  GPU_CAPTURE: 'remote-desktop:gpu-capture',
   WINDOWS_SUPPORT: 'remote-desktop:windows-support',
   PERMISSIONS: 'remote-desktop:permissions',
   OPEN_PERMISSION: 'remote-desktop:open-permission',
   DISMISS_GUIDE: 'remote-desktop:dismiss-permission-guide',
+  GUIDE_CHANGED: 'remote-desktop:permission-guide-changed',
 } as const;
+export const DESKTOP_GPU_CAPTURE_CANVAS = 'cindy-gpu-capture';
+export const DESKTOP_GPU_CAPTURE_FRAME = 'cindy-gpu-capture-frame';
 export interface DesktopHostCommand {
   iceServers?: DesktopIceServer[];
+  iceTransportPolicy?: DesktopIceTransportPolicy;
   id: string;
   op:
     | 'offer'
@@ -38,28 +47,28 @@ export interface DesktopHostCommand {
     | 'capture-reset'
     | 'display-hold'
     | 'display-swap'
+    | 'window-display'
     | 'viewer-hidden'
     | 'background-viewing'
     | 'ice'
     | 'prepare'
     | 'frame';
-  /** Local-only: retain the system-selected Wayland stream for this lease. */
+  windowDisplay?: RemoteWindowDisplay;
   portalCapture?: boolean;
   attemptId?: string;
+  retire?: true;
   candidates?: RemoteDesktopIceCandidate[];
   after?: number;
   nativeCapture?: boolean;
-  /** Local-only: persistent Linux capture follows the negotiated video rate. */
+  preferNativeVideo?: boolean;
   continuousNativeCapture?: boolean;
-  /** Local-only output monitor, enabled only by the main process audio grant. */
+  gpuCapture?: boolean;
+  gpuFallback?: boolean;
+  restoreDisplayCapture?: boolean;
   nativeAudio?: boolean;
   cursorOverlay?: boolean;
-  /** offer: the video is a plugin live screen whose messages come from `liveScreenFrames`. */
   liveScreen?: boolean;
-  /** viewer-hidden: stop sending video while the viewer is hidden. */
   hidden?: boolean;
-  /** offer / background-viewing: the viewer is view-only in the background
-   * (phone picture-in-picture), so the encoder uses the saver ceilings. */
   background?: boolean;
   lease?: string;
   sourceId?: string;
@@ -70,11 +79,11 @@ export interface DesktopLocalState {
   enabled: boolean;
   permissionGuide?: boolean;
   windowsSupport?: WindowsDesktopSupport;
+  backgroundService?: boolean;
+  daemonSession?: 'viewing' | 'controlling';
 }
 export type DesktopHostReply =
   | string
-  /** display-swap: true only when native capture kept a live stream;
-   * viewer-hidden: true once the video encoder applied the change. */
   | boolean
   | RemoteDesktopIceReply
   | {
@@ -85,16 +94,25 @@ export type DesktopHostReply =
         | 'DESKTOP_VIDEO_STOPPED';
     }
   | null;
-export type WindowsDesktopSupport = 'ready' | 'missing' | 'installRequired' | 'unavailable';
-/** Only the local settings renderer receives an installation path. */
+export type WindowsDesktopSupport =
+  | 'ready'
+  | 'missing'
+  | 'stopped'
+  | 'mismatch'
+  | 'refused'
+  | 'installRequired'
+  | 'unavailable';
 export type LocalDesktopPermissions = RemoteDesktopPermissions & {
   appBundlePath?: string;
+  permissionAppName?: string;
+  macSystemVersion?: string;
+  permissionAppIcon?: string;
   separateWindowRetries?: DesktopPermission[];
-  /** macOS 27.3+: Cindy may control chosen apps only; remote keyboard and mouse need the whole Mac. */
   accessibilityChosenAppsOnly?: true;
 };
 export interface RemoteDesktopApi {
   state(checkWindowsSupport?: boolean): Promise<DesktopLocalState>;
+  onPermissionGuideChanged(listener: () => void): () => void;
   enable(enabled: boolean): Promise<void>;
   windowsSupport(enabled: boolean): Promise<void>;
   stop(): Promise<void>;
@@ -102,23 +120,49 @@ export interface RemoteDesktopApi {
   openPermission(permission: DesktopPermission): Promise<void>;
   dismissPermissionGuide(): Promise<void>;
 }
-/** Narrow bridge exposed only to the dedicated capture surface. */
+export interface NativeCaptureFrame extends RemoteDesktopCursorFrame {
+  change?: number;
+}
+export interface NativeBinaryFrame extends Omit<NativeCaptureFrame, 'jpeg'> {
+  jpegBytes: Uint8Array<ArrayBuffer>;
+  pacedFps?: number;
+}
+export interface NativeUnchangedFrame {
+  unchanged: true;
+  coalescing?: true;
+  cursor: RemoteDesktopCursor | null;
+}
+export interface NativeTextureFrame extends Omit<NativeCaptureFrame, 'jpeg'> {
+  textureId: string;
+  width: number;
+  height: number;
+  pacedFps: number;
+}
+export type NativeVideoFrame =
+  | string
+  | NativeCaptureFrame
+  | NativeBinaryFrame
+  | NativeTextureFrame
+  | NativeUnchangedFrame
+  | null;
 export interface DesktopCaptureApi {
   stop(): Promise<void>;
   registerHost(): Promise<void>;
   onCommand(listener: (command: DesktopHostCommand) => void): () => void;
   reply(id: string, result: DesktopHostReply): Promise<void>;
   viewHeartbeat(lease: string): Promise<void>;
-  nativeFrame(lease: string): Promise<string | RemoteDesktopCursorFrame | null>;
+  diagnostic?(lease: string, entry: DesktopHostDiagnostic): Promise<void>;
+  nativeFrame(
+    lease: string,
+    keyframe?: boolean,
+  ): Promise<NativeVideoFrame>;
+  drawNativeTexture?(textureId: string, canvasId: string): boolean;
   nativeAudio?(lease: string): Promise<Uint8Array>;
-  /**
-   * A live screen lease's next frame-stream messages (`[type][payload]`), `[]`
-   * after a quiet second, null once the stream ended. `keyframe` asks for a new
-   * keyframe after the decoder lost its state.
-   */
   liveScreenFrames?(lease: string, keyframe: boolean): Promise<Uint8Array[] | null>;
-  input(lease: string, sequence: number, events: DesktopInput[]): Promise<void>;
-  /** A control request the viewer sent over `input-v1`; Main authorizes it. */
+  gpuCapture?(lease: string): Promise<boolean>;
+  stopGpuCapture?(lease: string, offerId: string): Promise<boolean>;
+  gpuFallback?(lease: string): Promise<string | null>;
+  input(lease: string, sequence: number, events: DesktopInput[], unordered?: boolean): Promise<void>;
   request?(lease: string, request: unknown): Promise<DesktopChannelResult>;
 }
 export type DesktopChannelResult = { ok: true; result: unknown } | { ok: false; error: string };

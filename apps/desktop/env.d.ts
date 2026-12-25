@@ -1,10 +1,16 @@
 declare const MAIN_WINDOW_VITE_DEV_SERVER_URL: string;
 declare const MAIN_WINDOW_VITE_NAME: string;
+declare const __CINDY_MANAGED_RELEASE__: import('./src/main/releaseHandoverCore.js').ReleasePin | null;
 
 declare module 'electron-squirrel-startup' {
   const started: boolean;
   export default started;
 }
+
+// Side-effect font CSS packages (required by TS 7 noUncheckedSideEffectImports default).
+declare module '@fontsource-variable/inter';
+declare module '@fontsource-variable/jetbrains-mono';
+declare module 'harmonyos-sans-sc-webfont-splitted';
 
 interface ElectronAPI {
   platform: string;

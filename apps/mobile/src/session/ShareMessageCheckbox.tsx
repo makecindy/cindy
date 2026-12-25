@@ -36,7 +36,6 @@ interface ShareSelectionRowGesture {
 }
 
 const ShareSelectionRowInteractionContext = createContext<(() => void) | null>(null);
-// Queued bubbles and share rows use the same child-interaction cancellation channel.
 export const MessageBodyTapBoundary = ShareSelectionRowInteractionContext.Provider;
 
 export function MessageBodyText(props: ComponentProps<typeof Text>) {
@@ -111,8 +110,6 @@ export function ShareMessageCheckbox({
             start: tapPoint(event),
             startedAt: Date.now(),
           };
-          // Keep native descendants (selectable text, scroll views) eligible
-          // to own their gestures while this row observes a plain short tap.
           return false;
         }}
         onResponderMove={(event) => {
@@ -132,8 +129,6 @@ export function ShareMessageCheckbox({
               moved: gesture.moved || shareSelectionTapMoved(gesture.start, tapPoint(event)),
             })
           ) {
-            // UITextView child links emit their native onPress after responder release.
-            // Wait through the native event turn so that handler can consume this gesture.
             pendingCommitFrameRef.current = requestAnimationFrame(() => {
               pendingCommitFrameRef.current = null;
               if (rowGestureRef.current === gesture) rowGestureRef.current = null;

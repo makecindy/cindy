@@ -63,10 +63,6 @@ const PRESERVE_REASON_FALLBACK_TEXT: Record<PrecreatedWorktreePreserveReason, st
   'remove-failed': 'git worktree remove 拒绝删除该目录',
 };
 
-/**
- * Encode a structured preserve reason into the PRECONDITION_FAILED IPC message.
- * Keeps wire compatibility with older controllers that only inspect the IPC code.
- */
 export function formatPrecreatedWorktreePreservedMessage(
   reason?: PrecreatedWorktreePreserveReason,
 ): string {
@@ -74,7 +70,6 @@ export function formatPrecreatedWorktreePreservedMessage(
   return `WORKTREE_PRECREATED_PRESERVED:${reason}: ${PRESERVE_REASON_FALLBACK_TEXT[reason]}`;
 }
 
-/** Parse a structured preserve reason from a PRECONDITION_FAILED IPC message, if present. */
 export function parsePrecreatedWorktreePreserveReasonFromMessage(
   message: string,
 ): PrecreatedWorktreePreserveReason | null {
@@ -90,35 +85,22 @@ interface PendingRemotePrecreatedWorktreeBase {
   deviceId: string;
   sessionId: string;
   createdAt: number;
-  /** Missing legacy values normalize to retain-only session-create-started. */
   phase: 'reserved' | 'precreated' | 'session-create-started';
-  /**
-   * Cindy account/local-data owner that created the obligation.
-   *
-   * Optional only for the one-time migration of records written by older
-   * renderers. New records must carry this field before Main persists them.
-   */
   dataOwnerId?: string;
-  /** Optional display name of the target device captured for recovery UI. */
   deviceName?: string;
-  /** Optional last recovery failure category observed for this obligation. */
   lastFailureKind?: RemotePrecreatedWorktreeFailureKind;
-  /** Optional structured remote preserve reason from the last refusal. */
   lastFailureReason?: PrecreatedWorktreePreserveReason;
-  /** Optional timestamp (ms) of the last recovery failure. */
   lastFailureAt?: number;
 }
 
 export type PendingRemotePrecreatedWorktree =
   PendingRemotePrecreatedWorktreeBase & (
     | {
-        /** worktree:create 回包后可用；旧账本只有该定位符。 */
         path: string;
         recoveryKey?: string;
       }
     | {
         path?: never;
-        /** worktree:create 前持久化的新定位符。 */
         recoveryKey: string;
       }
   );
@@ -275,14 +257,6 @@ export function coercePendingRemotePrecreatedWorktree(
   return { ...base, recoveryKey };
 }
 
-/**
- * Strictly parse records read from durable storage.
- *
- * Old-but-well-formed records may be expired by normalizePending... below, but
- * an unknown/malformed record makes the whole snapshot unreadable. Silently
- * dropping a malformed cleanup obligation would allow the next remote create
- * to proceed without proving that the prior worktree is safe.
- */
 export function parsePersistedPendingRemotePrecreatedWorktreeRecords(
   value: unknown,
   now = Date.now(),

@@ -12,7 +12,7 @@ const state = vi.hoisted(() => ({
   accountId: 'owner', region: 'global', authenticated: true,
   session: { mode: 'cloud', dataOwnerId: 'owner', generation: 1 }, boundary: false,
   db: { client: { query: vi.fn(), exec: vi.fn() }, clientEpoch: 1 },
-  hosts: [] as HostRecord[], dispatch: vi.fn(), forgetList: vi.fn(),
+  hosts: [] as HostRecord[], dispatch: vi.fn(), forgetList: vi.fn(), logWarn: vi.fn(), logDebug: vi.fn(),
   captureClose: vi.fn(), close: vi.fn(), journalClose: vi.fn(), journalPrepare: vi.fn(), journalRollback: vi.fn(), journalFinalize: vi.fn(),
 }));
 vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: () => state.db }));
@@ -31,29 +31,34 @@ vi.mock('../../authManager.js', () => ({
   getAuthState: () => ({ isAuthenticated: state.authenticated }), getCurrentUserId: () => state.accountId,
   getDeviceId: () => 'host-device', getActiveAuthRealm: () => state.region,
 }));
-vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn(), debug: vi.fn() }) }));
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: state.logWarn, debug: state.logDebug }) }));
 vi.mock('../sharedTaskApi.js', () => ({ sharedTaskApi: {}, captureSharedTaskBoundaryClose: state.captureClose, forgetSharedTaskList: state.forgetList }));
 vi.mock('../sharedTaskDispatch.js', () => ({ setSharedTaskDispatchHost: state.dispatch }));
 vi.mock('../sharedTaskHost.js', () => ({
   SharedTaskHost: class {
     restore = vi.fn(async () => undefined);
     needsAuthorityRefresh = vi.fn(() => false);
+    detail = vi.fn(() => null);
+    refresh = vi.fn(async () => undefined);
+    authorize = vi.fn(() => ({ allowed: false }));
     closeLocallyForBoundary = vi.fn(async () => ['sharedTask-a', 'sharedTask-b']);
-    // The real Host disposes each existing grant through this callback.
     dispose = vi.fn(async () => { this.options.revoke('sharedTask-a'); });
     constructor(readonly options: HostRecord['options']) { state.hosts.push(this); }
   },
 }));
 
 import {
+  authorizeSharedTaskTransportRequest,
   closeSharedTaskForTask,
   closeSharedTasksBeforeLogout,
   prepareSharedTaskClosureForTask,
+  requestSharedTaskAuthoritySync,
   requireSharedTaskHost,
   rollbackPreparedSharedTaskClosure,
   startSharedTaskRuntime,
   stopSharedTaskRuntime,
 } from '../sharedTaskRuntime';
+import { classifyAgentNetSharingError } from '../agentNetSharingDiagnostics';
 
 function start() {
   const client = { hasServerCapability: () => true, getStatus: () => 'online', getConnectionEpoch: () => 1,
@@ -69,7 +74,7 @@ beforeEach(async () => {
   state.accountId = 'owner'; state.region = 'global'; state.authenticated = true; state.boundary = false;
   state.session = { mode: 'cloud', dataOwnerId: 'owner', generation: 1 };
   state.db = { client: { query: vi.fn(), exec: vi.fn() }, clientEpoch: 1 };
-  state.hosts.length = 0; state.dispatch.mockClear();
+  state.hosts.length = 0; state.dispatch.mockClear(); state.logWarn.mockClear(); state.logDebug.mockClear();
   state.captureClose.mockReset().mockReturnValue(state.close);
   state.close.mockReset().mockResolvedValue({ status: 'closed' });
   state.journalClose.mockReset().mockResolvedValue(['sharedTask-a']);
@@ -137,7 +142,6 @@ describe('shared runtime stable owner recommit', () => {
     await closeSharedTaskForTask('session', {});
     expect(state.journalClose).toHaveBeenCalledOnce();
   });
-  // Every online Desktop runs this; idle hosts must not read the server each tick.
   it('reads the server once per start or reconnect, then only while the host needs authority', async () => {
     const relay = start();
     const host = state.hosts[0];
@@ -149,27 +153,21 @@ describe('shared runtime stable owner recommit', () => {
     await vi.advanceTimersByTimeAsync(35_000);
     expect(serverReads()).toBe(3);
     host.needsAuthorityRefresh.mockReturnValue(false);
-    // A reconnect that finished between ticks is never observed offline.
     relay.getConnectionEpoch = () => 2;
     host.restore.mockRejectedValueOnce(new Error('offline'));
     state.forgetList.mockClear();
     await vi.advanceTimersByTimeAsync(5_000);
     expect(serverReads()).toBe(4);
-    // The reconnect sync must not reuse a list cached before the reconnect.
     expect(state.forgetList).toHaveBeenCalledOnce();
-    // Fault radius: a reconnect, even with a failed sync, is answered by an HTTP
-    // read only; no relay restart and no peer/share revocation.
     expect(relay.start).not.toHaveBeenCalled();
     expect(relay.stop).not.toHaveBeenCalled();
     expect(relay.revoke).not.toHaveBeenCalled();
-    // A failed sync retries after the server interval, not on every local tick.
     await vi.advanceTimersByTimeAsync(25_000);
     expect(serverReads()).toBe(4);
     await vi.advanceTimersByTimeAsync(5_000);
     expect(serverReads()).toBe(5);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(serverReads()).toBe(5);
-    // A clock set back an hour must not postpone the next needed read.
     host.needsAuthorityRefresh.mockReturnValue(true);
     vi.setSystemTime(Date.now() - 3_600_000);
     await vi.advanceTimersByTimeAsync(5_000);
@@ -202,7 +200,6 @@ describe('shared runtime stable owner recommit', () => {
     const closing = closeSharedTasksBeforeLogout();
     expect(state.captureClose).toHaveBeenCalledExactlyOnceWith('owner', 'global');
     expect(state.close).not.toHaveBeenCalled();
-    // Another binding cannot change which host/journal this cleanup stops.
     finish();
     await closing;
     expect(outgoing.dispose).toHaveBeenCalledOnce();
@@ -289,5 +286,59 @@ describe('shared runtime stable owner recommit', () => {
     expect(() => requireSharedTaskHost()).toThrow('PRECONDITION_FAILED');
     await vi.advanceTimersByTimeAsync(10_000);
     expect(state.hosts).toHaveLength(1);
+  });
+
+  it('logs deduplicated sanitized warnings when authority restore fails and triggers immediate resync on demand', async () => {
+    start();
+    const host = state.hosts[0];
+    host.needsAuthorityRefresh.mockReturnValue(true);
+    host.restore.mockRejectedValue(new Error('Conflicting sharedTask revision'));
+    state.logWarn.mockClear();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(state.logWarn).toHaveBeenCalledWith('sharedTask authority refresh failed', {
+      code: 'SHARED_TASK_CONFLICTING_REVISION',
+    });
+    state.logWarn.mockClear();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(state.logWarn).not.toHaveBeenCalled();
+    host.restore.mockResolvedValue(undefined);
+    state.forgetList.mockClear();
+    requestSharedTaskAuthoritySync();
+    await Promise.resolve();
+    expect(state.forgetList).toHaveBeenCalledOnce();
+    expect(host.restore).toHaveBeenLastCalledWith(true);
+  });
+
+  it('logs sanitized denial reasons and classifies sharedTask and ServerApiError failures', async () => {
+    start();
+    const denied = await authorizeSharedTaskTransportRequest({
+      id: 'req-1',
+      kind: 'shared-task',
+      resourceId: 'secret-task-id',
+      hostDeviceId: 'host-device',
+      networkId: 'account:test',
+      guestDeviceId: 'guest-device',
+      guestSigningKey: 'k',
+      guestTransportKey: 't',
+      requestedAt: 1,
+      expiresAt: 1000,
+      scope: { memberId: 'member-1', guestSubject: 'guest-1', memberVersion: 1 },
+    });
+    expect(denied).toBe(false);
+    expect(state.logWarn).toHaveBeenCalledWith('sharedTask transport authorization denied', expect.objectContaining({
+      reason: 'not-admitted',
+      memberVersion: 1,
+    }));
+    expect(JSON.stringify(state.logWarn.mock.calls)).not.toContain('secret-task-id');
+    expect(classifyAgentNetSharingError(new Error('Conflicting sharedTask revision'))).toEqual({
+      code: 'SHARED_TASK_CONFLICTING_REVISION',
+    });
+    expect(classifyAgentNetSharingError(Object.assign(new Error('请求失败 (503)'), { code: 'SERVER_ERROR', statusCode: 503 }))).toEqual({
+      code: 'SERVER_ERROR',
+      status: 503,
+    });
+    expect(classifyAgentNetSharingError(Object.assign(new Error('Shared task service unreachable'), { code: 'DEVICE_LINK_NOT_CONNECTED' }))).toEqual({
+      code: 'DEVICE_LINK_NOT_CONNECTED',
+    });
   });
 });

@@ -2,16 +2,26 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-/**
- * isolated 身份落在正式 profile 上必须在换目录 / 换 deviceId 之前拒绝启动。
- * 2026-08-16：cindy-pi-live-model-catalog 自称 isolated、目录仍是正式 Cindy，
- * DEVICE_MISMATCH 后清掉正式版 refresh token。
- */
 describe('isolated-on-production-profile startup refuse', () => {
   const indexSource = readFileSync(resolve(process.cwd(), 'src/main/index.ts'), 'utf8').replace(
     /\r\n/g,
     '\n',
   );
+
+  it('checks the version launch and resolved writer profile before Desktop starts its services', () => {
+    const entry = indexSource.slice(indexSource.indexOf('function acquireStartupProfile('), indexSource.indexOf('  initLogger({'));
+    expect(entry).toContain("if (desktopRuntimeKind(process.env) !== 'embedded' || occupied.has(directory)) return;");
+    const acquire = entry.slice(0, entry.indexOf('prepareCindyVersionStartup(acquireStartupProfile)'));
+    expect(acquire).toMatch(/enterLegacyWriter\(directory, admission\.record\)[\s\S]+?if \(!\(error instanceof AdmissionError\)\) throw error;[\s\S]+?admission\.reject\(error\);[\s\S]+?const message = recoveryMessage\(error, t\);/);
+    expect(acquire.replace(/\s+/g, ' ')).toContain([
+      'const message = recoveryMessage(error, t);',
+      'stderr.write(`[cindy] ${message}\\n`);',
+      "dialog.showErrorBox('Cindy', message);",
+      'exit(1);',
+    ].join(' '));
+    expect(acquire).not.toContain('error.message');
+    expect(entry).toMatch(/prepareCindyVersionStartup\(acquireStartupProfile\)[\s\S]+?acquireStartupProfile\(devFlags\.userDataDirOverride \?\? app\.getPath\('userData'\)\)/);
+  });
 
   it('main process fail-closes before applying userData or isolated deviceId', () => {
     const refuseIdx = indexSource.indexOf('if (devFlags.isolatedOnProductionProfile)');

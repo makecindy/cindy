@@ -1,0 +1,23 @@
+{
+  "maker:bot-group:continue": "2f1a85ed6e6ca83c",
+  "maker:bot-group:create": "ddd76cd13bca6eed",
+  "maker:bot-group:delete": "dfbd66273fe29bbe",
+  "maker:bot-group:get": "9836083a616608f8",
+  "maker:bot-group:plan-continue": "1a48041e289e4de6",
+  "maker:bot-group:plan-dismiss": "618fef7e07d2d267",
+  "maker:bot-group:plan-edit": "ff8e16c1a9bf23c1",
+  "maker:bot-group:plan-retry": "f241c976cf296815",
+  "maker:bot-group:plan-start": "95092ec6b5ab3c4f",
+  "maker:bot-group:set-members": "95b2021b9438a3c9",
+  "maker:bot-group:stop": "0991d79772bebc1a",
+  "maker:bot-group:update": "6425f456da971a8f",
+  "maker:chat-server:followThread": "425a157bca827496",
+  "maker:chat-server:listThreads": "055f3f6838b6f735",
+  "maker:chat-server:previewInvite": "21b651b58fcc64f8",
+  "maker:chat-server:reactors": "18dd1aff072730cd",
+  "maker:chat-server:reactors-page": "a0e674e6b731f7e9",
+  "maker:chat-server:readers": "63fe3ba30068d146",
+  "maker:chat-server:reply": "91c17d15471bcd59",
+  "maker:chat-server:shareToMain": "951fa0b84a76cbf8",
+  "maker:chat-server:thread": "c5f6f03be04a7aac"
+}

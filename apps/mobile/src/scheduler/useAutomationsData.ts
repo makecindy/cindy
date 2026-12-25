@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { withTransientRemoteRetry } from '@cindy/maker-shared/device-link-contract';
 import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 import {
   DELETE_PREVIEW_RUN_LIMIT,
@@ -21,61 +22,85 @@ import type {
   RemoteScheduleWriteInput,
 } from '@cindy/maker-shared/schedule-types';
 import { useAuth } from '@/auth/AuthContext';
-import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
+import {
+  getMobileAuthOwner,
+  isMobileAuthOwnerCurrent,
+  type MobileAuthOwnerGeneration,
+} from '@/auth/authOwnerGeneration';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { startFocusedTopicSubscription } from '@/device-link/focusedTopicSubscription';
 import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
-import { formatRemoteError } from '@/device-link/remoteStatus';
+import { isTransientRemoteError } from '@cindy/maker-shared/device-link-contract';
+import { formatRemoteError, humanizeRemoteError } from '@/device-link/remoteStatus';
+import {
+  getActiveSelfHostedRelay,
+  getSelfHostedRelayRouteGeneration,
+} from '@/device-link/selfHostedRelayRouting';
 import { useDeviceManagement } from '@/device-link/useDeviceManagement';
+import { normalizeMobileAgentCapabilities } from '@/session/agentCapabilities';
+import {
+  buildAgentCapabilitiesCacheKey,
+  commitAgentCapabilities,
+  getAgentCapabilitiesGeneration,
+  getCachedAgentCapabilities,
+  isAgentCapabilitiesFresh,
+} from '@/session/agentCapabilitiesCache';
+import { coldStartRelayKey } from '@/session/mobileColdStartCache';
 import { automationsPresentationLocalizer } from './automationsLocalizer';
 import {
+  applyScheduleDesktopNotificationCapability,
   applyTimingPatchToSchedule,
   automationItemKey,
   type AutomationHostTarget,
   type HostedAutomationItem,
 } from './automationsModel';
+import {
+  activateAutomationsCacheScope,
+  clearAutomationsCacheAccount,
+  clearAutomationsMemoryCache,
+  clearPersistedAutomationsCache,
+  deleteDetailRunsCacheKey,
+  flushAutomationsCache,
+  getAutomationsCacheVersion,
+  installAutomationsCacheStorage,
+  readAutomationsMemoryCache,
+  readDetailRunsCache,
+  subscribeAutomationsCache,
+  syncAutomationsMemoryCache,
+  writeDetailRunsCache,
+  type AutomationDetailState,
+  type AutomationRunsState,
+  type AutomationsCacheStoragePort,
+  type AutomationsDetailAndRunsCache,
+  type AutomationsMemoryCache,
+  type DeviceAutomationsState,
+} from './automationsCacheStore';
 import { remoteScheduleEventStore, type RemoteScheduleTimingPatch } from './remoteScheduleEvents';
 
-/** Keep initial run-history fetch compact for high-frequency heartbeat automations. */
+export {
+  activateAutomationsCacheScope,
+  clearAutomationsCacheAccount,
+  clearAutomationsMemoryCache,
+  clearPersistedAutomationsCache,
+  deleteDetailRunsCacheKey,
+  flushAutomationsCache,
+  installAutomationsCacheStorage,
+  type AutomationDetailState,
+  type AutomationRunsState,
+  type AutomationsCacheStoragePort,
+  type DeviceAutomationsState,
+};
+
 export const INITIAL_RUNS_LIMIT = 15;
 export const RUNS_PAGE_STEP = 25;
 export const MAX_RUNS_LIMIT = 100;
 
-/** Bound per-session detail and run-history caches so browsing 1,000+ automations stays O(1) memory. */
 const MAX_CACHED_DETAILS = 24;
 const MAX_CACHED_RUN_HISTORIES = 16;
 
-/** Coalesce bursty per-device schedule list mutation events (e.g. concurrent PR heartbeats). */
 const EVENT_LIST_REFRESH_DEBOUNCE_MS = 1_200;
 
-/**
- * Cap how long the pull-to-refresh spinner waits on slow devices.
- * Fast devices paint immediately; slow devices continue syncing non-blockingly in the
- * background via `loadingDevices` once the spinner retracts.
- */
 export const REFRESH_SPINNER_MAX_MS = 2_000;
-
-export interface DeviceAutomationsState {
-  schedules: RemoteSchedule[];
-  loading: boolean;
-  loadedOnce: boolean;
-  error: string | null;
-}
-
-export interface AutomationDetailState {
-  schedule: RemoteSchedule | null;
-  loading: boolean;
-  error: string | null;
-}
-
-export interface AutomationRunsState {
-  runs: RemoteScheduleRun[];
-  loading: boolean;
-  loadingMore: boolean;
-  error: string | null;
-  limit: number;
-  hasMore: boolean;
-}
 
 export interface AutomationDeletePreviewResult {
   target: ScheduleDeleteTarget;
@@ -92,6 +117,22 @@ interface CachedDeviceItemsEntry {
   schedules: RemoteSchedule[];
   timings: ReadonlyMap<string, RemoteScheduleTimingPatch>;
   items: HostedAutomationItem[];
+}
+
+function snapshotByDeviceForCache(
+  byDevice: Record<string, DeviceAutomationsState>,
+): Record<string, DeviceAutomationsState> {
+  const snapshot: Record<string, DeviceAutomationsState> = {};
+  for (const [deviceId, entry] of Object.entries(byDevice)) {
+    if (!entry.loadedOnce) continue;
+    snapshot[deviceId] = {
+      schedules: entry.schedules,
+      loading: false,
+      loadedOnce: true,
+      error: null,
+    };
+  }
+  return snapshot;
 }
 
 const timingsMapIds = new WeakMap<ReadonlyMap<string, RemoteScheduleTimingPatch>, number>();
@@ -148,22 +189,6 @@ function normalizeSingleSchedule(raw: unknown): RemoteSchedule | null {
   return full;
 }
 
-/**
- * Multi-computer automations data & mutations controller.
- *
- * - Reads `maker:schedule:list` with opt-in `{ summaryOnly: true }` in parallel across online
- *   controllable computers so thousands of automations stay well below the 4 MiB tunnel frame
- *   limit (older desktop hosts ignore the option and return full schedules transparently).
- * - Progressive non-blocking multi-device loading: fast devices render immediately without
- *   waiting for slow/unreachable peers; pull-to-refresh releases within `REFRESH_SPINNER_MAX_MS`
- *   while slow devices keep syncing in the background and failed devices can be retried individually.
- * - Hydrates full schedule configuration (`prompt`, `preRunHook`, `notify`, etc.) on demand via
- *   `maker:schedule:get` when opening detail or editing a projected summary item.
- * - Coalesces bursty `remoteScheduleEventStore` list events per device and deduplicates
- *   overlapping silent loads so high-frequency PR heartbeat schedules never flood the tunnel.
- * - Loads run history on demand with incremental pagination (`INITIAL_RUNS_LIMIT` -> `MAX_RUNS_LIMIT`).
- * - Guards every async continuation with auth owner + generation checks.
- */
 export function useAutomationsData(focused: boolean) {
   const auth = useAuth();
   const {
@@ -175,10 +200,44 @@ export function useAutomationsData(focused: boolean) {
     presenceVersion,
     connectionEpoch,
   } = useDeviceLink();
+  const cacheVersion = useSyncExternalStore(
+    subscribeAutomationsCache,
+    getAutomationsCacheVersion,
+    getAutomationsCacheVersion,
+  );
   const devicesState = useDeviceManagement(auth.apiFetch, focused);
+  const relayKey = coldStartRelayKey(getActiveSelfHostedRelay());
+  const relayGeneration = getSelfHostedRelayRouteGeneration();
+  const initialOwnerRef = useRef<MobileAuthOwnerGeneration | null>(null);
+  if (initialOwnerRef.current === null) {
+    initialOwnerRef.current = getMobileAuthOwner();
+  }
+  const initialCacheRef = useRef<AutomationsMemoryCache | null | undefined>(undefined);
+  if (initialCacheRef.current === undefined) {
+    initialCacheRef.current = readAutomationsMemoryCache(initialOwnerRef.current, relayKey, relayGeneration);
+  }
+  const initialDetailRunsRef = useRef<AutomationsDetailAndRunsCache | null | undefined>(undefined);
+  if (initialDetailRunsRef.current === undefined) {
+    initialDetailRunsRef.current = readDetailRunsCache(initialOwnerRef.current, relayKey, relayGeneration);
+  }
+  const cachedTargetsRef = useRef<AutomationHostTarget[]>(
+    initialCacheRef.current?.targets ?? [],
+  );
 
   const targets = useMemo<AutomationHostTarget[]>(() => {
-    return devicesState.devices
+    const directoryPendingOrFailed = devicesState.loading || Boolean(devicesState.error);
+    const useCachedTargets =
+      directoryPendingOrFailed &&
+      devicesState.devices.length === 0 &&
+      cachedTargetsRef.current.length > 0;
+    if (useCachedTargets) {
+      return cachedTargetsRef.current.map((target) => {
+        const presence = getPresenceAvailability(target.deviceId);
+        const online = presence === null ? target.online : presence;
+        return online === target.online ? target : { ...target, online };
+      });
+    }
+    const next = devicesState.devices
       .filter((device) => device.remoteControlEnabled && !device.isSelf && !isMobilePlatform(device.platform))
       .map((device) => {
         const presence = getPresenceAvailability(device.deviceId);
@@ -189,15 +248,23 @@ export function useAutomationsData(focused: boolean) {
           online,
         };
       });
-  }, [devicesState.devices, getPresenceAvailability, presenceVersion]);
+    if (!directoryPendingOrFailed || next.length > 0) {
+      cachedTargetsRef.current = next;
+    }
+    return next;
+  }, [
+    devicesState.devices,
+    devicesState.error,
+    devicesState.loading,
+    getPresenceAvailability,
+    presenceVersion,
+  ]);
 
   const targetSignature = useMemo(
     () => targets.map((t) => `${t.deviceId}:${t.online ? '1' : '0'}`).join('|'),
     [targets],
   );
 
-  // Track only list/timing versions here; run-history refreshes subscribe per selected device
-  // inside AutomationsScreen so bursts on other computers never re-render the directory.
   const listEventKey = useSyncExternalStore(
     subscribeScheduleStore,
     () => targets
@@ -209,13 +276,21 @@ export function useAutomationsData(focused: boolean) {
     () => '',
   );
 
-  const [byDevice, setByDevice] = useState<Record<string, DeviceAutomationsState>>({});
-  const [detailByKey, setDetailByKey] = useState<Record<string, AutomationDetailState>>({});
+  const [byDevice, setByDevice] = useState<Record<string, DeviceAutomationsState>>(() =>
+    initialCacheRef.current ? snapshotByDeviceForCache(initialCacheRef.current.byDevice) : {},
+  );
+  const [detailByKey, setDetailByKey] = useState<Record<string, AutomationDetailState>>(() =>
+    initialDetailRunsRef.current ? { ...initialDetailRunsRef.current.details } : {},
+  );
   const [refreshing, setRefreshing] = useState(false);
   const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(() => new Set());
-  const [runsByKey, setRunsByKey] = useState<Record<string, AutomationRunsState>>({});
+  const [runsByKey, setRunsByKey] = useState<Record<string, AutomationRunsState>>(() =>
+    initialDetailRunsRef.current ? { ...initialDetailRunsRef.current.runs } : {},
+  );
 
   const ownerRef = useRef(getMobileAuthOwner());
+  const relayScopeRef = useRef({ relayKey, relayGeneration });
+  relayScopeRef.current = { relayKey, relayGeneration };
   const mountedRef = useRef(true);
   const deviceLoadGenRef = useRef(new Map<string, number>());
   const inFlightDeviceLoadsRef = useRef(new Set<string>());
@@ -265,6 +340,39 @@ export function useAutomationsData(focused: boolean) {
     };
   }, [auth.accountGeneration]);
 
+  useEffect(() => {
+    const owner = ownerRef.current;
+    const { relayKey: currentRelayKey, relayGeneration: currentRelayGen } = relayScopeRef.current;
+    const hydrated = readAutomationsMemoryCache(owner, currentRelayKey, currentRelayGen);
+    if (!hydrated) return;
+    if (cachedTargetsRef.current.length === 0 && hydrated.targets.length > 0) {
+      cachedTargetsRef.current = hydrated.targets;
+    }
+    setByDevice((prev) => {
+      if (Object.keys(prev).length > 0) return prev;
+      const snap = snapshotByDeviceForCache(hydrated.byDevice);
+      return Object.keys(snap).length > 0 ? snap : prev;
+    });
+  }, [cacheVersion]);
+
+  useEffect(() => {
+    const owner = ownerRef.current;
+    const { relayKey: currentRelayKey, relayGeneration: currentRelayGen } = relayScopeRef.current;
+    if ((devicesState.loading || Boolean(devicesState.error)) && targets.length === 0) return;
+    const cachedByDevice = snapshotByDeviceForCache(byDevice);
+    syncAutomationsMemoryCache(owner, currentRelayKey, currentRelayGen, targets, cachedByDevice);
+  }, [byDevice, devicesState.error, devicesState.loading, targets]);
+
+  useEffect(() => {
+    const owner = ownerRef.current;
+    const { relayKey: currentRelayKey, relayGeneration: currentRelayGen } = relayScopeRef.current;
+    if (Object.keys(detailByKey).length === 0 && Object.keys(runsByKey).length === 0) return;
+    writeDetailRunsCache(owner, currentRelayKey, currentRelayGen, {
+      details: detailByKey,
+      runs: runsByKey,
+    });
+  }, [detailByKey, runsByKey]);
+
   const isCurrent = useCallback(
     () => mountedRef.current && isMobileAuthOwnerCurrent(ownerRef.current),
     [],
@@ -294,14 +402,12 @@ export function useAutomationsData(focused: boolean) {
       deviceId: string,
       opts: { silent?: boolean; coalesce?: boolean; showSyncing?: boolean } = {},
     ) => {
-      // Clear any pending debounced reload for this device since we are loading now.
       const pendingTimer = eventDebounceTimersRef.current.get(deviceId);
       if (pendingTimer) {
         clearTimeout(pendingTimer);
         eventDebounceTimersRef.current.delete(deviceId);
       }
 
-      // Deduplicate overlapping background/event reloads per device: queue at most one follow-up.
       if (opts.coalesce && inFlightDeviceLoadsRef.current.has(deviceId)) {
         pendingSilentReloadRef.current.add(deviceId);
         return;
@@ -325,10 +431,14 @@ export function useAutomationsData(focused: boolean) {
       }
 
       try {
-        await openLink(deviceId);
-        if (!isCurrent() || deviceLoadGenRef.current.get(deviceId) !== nextGen) return;
-        const maker = makeTransport(deviceId);
-        const raw = await maker.schedule.list(undefined, { summaryOnly: true });
+        const raw = await withTransientRemoteRetry(async () => {
+          await openLink(deviceId);
+          const maker = makeTransport(deviceId);
+          return maker.schedule.list(undefined, { summaryOnly: true });
+        }, {
+          maxAttempts: 3,
+          shouldRetry: () => isCurrent() && deviceLoadGenRef.current.get(deviceId) === nextGen,
+        });
         if (!isCurrent() || deviceLoadGenRef.current.get(deviceId) !== nextGen) return;
         const schedules = normalizeScheduleList(raw);
         setByDevice((prev) => ({
@@ -342,6 +452,7 @@ export function useAutomationsData(focused: boolean) {
         }));
       } catch (err) {
         if (!isCurrent() || deviceLoadGenRef.current.get(deviceId) !== nextGen) return;
+        fetchedEpochByDeviceRef.current.delete(deviceId);
         setByDevice((prev) => ({
           ...prev,
           [deviceId]: {
@@ -380,9 +491,6 @@ export function useAutomationsData(focused: boolean) {
     [isCurrent, loadDeviceSchedules],
   );
 
-  // Hold our own focused `sessions` topic subscription per online computer so the host
-  // delivers `maker:schedule:event` pushes even when Automations is opened directly without
-  // the Home screen mounted. Diff per device to avoid churning untouched peers on presence flaps.
   useEffect(() => {
     const subs = topicSubscriptionsRef.current;
     if (!focused) {
@@ -419,13 +527,9 @@ export function useAutomationsData(focused: boolean) {
         }),
       );
     }
-    // Intentionally keyed on focused + targetSignature + subscribe/unsubscribe to diff only membership/online changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focused, targetSignature, subscribe, unsubscribe]);
 
-  // Initial & presence/connection-driven fetch across online computers independently.
-  // Clear fetched-epoch markers when leaving the screen so re-entering refreshes fresh data,
-  // while avoiding redundant fan-out reloads on already-loaded peers when another peer flaps online.
   useEffect(() => {
     if (!focused) {
       fetchedEpochByDeviceRef.current.clear();
@@ -461,11 +565,9 @@ export function useAutomationsData(focused: boolean) {
         coalesce: true,
       });
     }
-    // Intentionally keyed on targetSignature + connectionEpoch + focused to avoid re-fetching on every state change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focused, targetSignature, connectionEpoch]);
 
-  // Event-driven single-device list refresh when host emits schedule list mutations (coalesced).
   useEffect(() => {
     if (!focused) return;
     for (const target of targets) {
@@ -496,7 +598,6 @@ export function useAutomationsData(focused: boolean) {
         const loads = onlineTargets.map((t) =>
           loadDeviceSchedules(t.deviceId, { silent: true, showSyncing: true }),
         );
-        // Never hold the pull-to-refresh spinner hostage to a single slow/unreachable computer.
         await Promise.race([
           Promise.allSettled(loads),
           new Promise<void>((resolve) => {
@@ -623,8 +724,6 @@ export function useAutomationsData(focused: boolean) {
     );
   }, []);
 
-  // Project per-device arrays with referential caching so a slow peer resolving or
-  // emitting a timing update never recreates untouched peers' item references.
   const items = useMemo<HostedAutomationItem[]>(() => {
     const cache = deviceItemsCacheRef.current;
     const activeIds = new Set<string>();
@@ -673,7 +772,6 @@ export function useAutomationsData(focused: boolean) {
       if (!activeIds.has(cachedId)) cache.delete(cachedId);
     }
     return out;
-    // listEventKey intentionally included so in-place timing patches re-project.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [byDevice, listEventKey, targets]);
 
@@ -760,7 +858,7 @@ export function useAutomationsData(focused: boolean) {
               runs: prev[key]?.runs ?? [],
               loading: false,
               loadingMore: false,
-              error: formatRemoteError(err),
+              error: humanizeRemoteError(err),
               limit: resolvedLimit,
               hasMore: prev[key]?.hasMore ?? false,
             },
@@ -831,7 +929,7 @@ export function useAutomationsData(focused: boolean) {
   );
 
   const runNow = useCallback(
-    async (item: HostedAutomationItem): Promise<void> => {
+    async (item: HostedAutomationItem): Promise<'unconfirmed' | void> => {
       const { deviceId, schedule } = item;
       const key = item.key;
       setKeyBusy(key, true);
@@ -839,7 +937,17 @@ export function useAutomationsData(focused: boolean) {
         await openLink(deviceId);
         if (!isCurrent()) return;
         const maker = makeTransport(deviceId);
-        await maker.schedule.runNow(schedule.id);
+        try {
+          await maker.schedule.runNow(schedule.id);
+        } catch (error) {
+          if (!isCurrent()) return;
+          if (isTransientRemoteError(error) || /TIMEOUT|TIMED OUT|DEVICE_UNRESPONSIVE|PEER_RESET|NETWORK_ERROR/i.test(formatRemoteError(error))) {
+            void loadDeviceSchedules(deviceId, { silent: true });
+            void loadRuns(deviceId, schedule.id);
+            return 'unconfirmed';
+          }
+          throw error;
+        }
         if (isCurrent()) {
           await Promise.all([
             loadDeviceSchedules(deviceId, { silent: true }),
@@ -897,6 +1005,7 @@ export function useAutomationsData(focused: boolean) {
             if (!(key in prev)) return prev;
             const next = { ...prev };
             delete next[key];
+            deleteDetailRunsCacheKey(key);
             return next;
           });
           await loadDeviceSchedules(item.deviceId, { silent: true });
@@ -908,18 +1017,124 @@ export function useAutomationsData(focused: boolean) {
     [isCurrent, loadDeviceSchedules, makeTransport, openLink, setKeyBusy],
   );
 
+  const resolveScheduleDesktopNotificationSupport = useCallback(
+    async (
+      deviceId: string,
+      payload: RemoteScheduleWriteInput,
+    ): Promise<boolean | undefined> => {
+      const toBuiltinAgent = (kind?: string): 'claude-code' | 'codex' | 'pi' | null => {
+        if (kind === 'claude-code' || kind === 'cc') return 'claude-code';
+        if (kind === 'codex') return 'codex';
+        if (kind === 'pi') return 'pi';
+        return null;
+      };
+      const preferred = toBuiltinAgent(payload.modelAgentKind) ?? toBuiltinAgent(payload.agentKind);
+      const builtins = ['claude-code', 'codex', 'pi'] as const;
+      const candidates = preferred
+        ? [preferred, ...builtins.filter((kind) => kind !== preferred)]
+        : [...builtins];
+      for (const agentKind of candidates) {
+        const cacheKey = buildAgentCapabilitiesCacheKey(deviceId, agentKind);
+        const cached = getCachedAgentCapabilities(cacheKey);
+        if (cached && isAgentCapabilitiesFresh(cacheKey)) {
+          return cached.supportsScheduleDesktopNotification;
+        }
+      }
+      const fatalCodes = new Set([
+        'DEVICE_OFFLINE',
+        'NOT_CONNECTED',
+        'TRANSPORT_CLOSED',
+        'SOCKET_CLOSED',
+        'PEER_RESET',
+        'ACCESS_REVOKED',
+        'REMOTE_DISABLED',
+        'LINK_NOT_OPEN',
+        'PERMISSION_DENIED',
+      ]);
+      const isFatalProbeError = (error: unknown): boolean => {
+        const directCode =
+          error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+            ? error.code
+            : null;
+        if (directCode && fatalCodes.has(directCode)) return true;
+        const message = error instanceof Error ? error.message : String(error ?? '');
+        const bracketed = /^\[([A-Z0-9_]+)\]/.exec(message.trim())?.[1];
+        return Boolean(bracketed && fatalCodes.has(bracketed));
+      };
+      const isNotRegisteredError = (error: unknown): boolean => {
+        const message = error instanceof Error ? error.message : String(error ?? '');
+        return /Agent '[^']+' is not registered/i.test(message);
+      };
+      const totalDeadline = Date.now() + 5_000;
+      const attemptGeneration = getAgentCapabilitiesGeneration(deviceId);
+      for (const agentKind of candidates) {
+        const remainingMs = totalDeadline - Date.now();
+        if (remainingMs <= 0) return undefined;
+        let expired = false;
+        let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+        const deadline = new Promise<undefined>((resolve) => {
+          deadlineTimer = setTimeout(() => {
+            expired = true;
+            resolve(undefined);
+          }, remainingMs);
+        });
+        try {
+          const probe = invoke<unknown>(deviceId, 'maker:get-capabilities', [agentKind], {
+            background: false,
+            requestTimeoutMs: Math.min(4_000, remainingMs),
+            preSend: () => {
+              if (expired || !isCurrent()) throw new Error('Capability probe is no longer needed');
+            },
+          });
+          const raw = await Promise.race([probe, deadline]);
+          if (expired || !isCurrent() || getAgentCapabilitiesGeneration(deviceId) !== attemptGeneration) {
+            return undefined;
+          }
+          const normalized = normalizeMobileAgentCapabilities(raw);
+          if (normalized) {
+            commitAgentCapabilities(deviceId, agentKind, attemptGeneration, normalized, raw);
+            return normalized.supportsScheduleDesktopNotification;
+          }
+          return undefined;
+        } catch (error) {
+          if (!isCurrent()) return undefined;
+          if (isFatalProbeError(error)) throw error;
+          if (isNotRegisteredError(error)) continue;
+          return undefined;
+        } finally {
+          clearTimeout(deadlineTimer);
+        }
+      }
+      return undefined;
+    },
+    [invoke, isCurrent],
+  );
+
   const createAutomation = useCallback(
     async (deviceId: string, payload: RemoteScheduleWriteInput): Promise<void> => {
       await openLink(deviceId);
       if (!isCurrent()) return;
       const maker = makeTransport(deviceId);
-      const created = await maker.schedule.create(payload);
+      const supportsDesktopNotify = payload.notify?.desktop
+        ? await resolveScheduleDesktopNotificationSupport(deviceId, payload)
+        : undefined;
+      if (!isCurrent()) return;
+      const created = await maker.schedule.create(
+        applyScheduleDesktopNotificationCapability(payload, supportsDesktopNotify),
+      );
       if (isCurrent()) {
         cacheFullSchedule(deviceId, created);
         await loadDeviceSchedules(deviceId, { silent: true });
       }
     },
-    [cacheFullSchedule, isCurrent, loadDeviceSchedules, makeTransport, openLink],
+    [
+      cacheFullSchedule,
+      isCurrent,
+      loadDeviceSchedules,
+      makeTransport,
+      openLink,
+      resolveScheduleDesktopNotificationSupport,
+    ],
   );
 
   const updateAutomation = useCallback(
@@ -927,13 +1142,27 @@ export function useAutomationsData(focused: boolean) {
       await openLink(deviceId);
       if (!isCurrent()) return;
       const maker = makeTransport(deviceId);
-      const updated = await maker.schedule.update(scheduleId, payload);
+      const supportsDesktopNotify = payload.notify?.desktop
+        ? await resolveScheduleDesktopNotificationSupport(deviceId, payload)
+        : undefined;
+      if (!isCurrent()) return;
+      const updated = await maker.schedule.update(
+        scheduleId,
+        applyScheduleDesktopNotificationCapability(payload, supportsDesktopNotify),
+      );
       if (isCurrent()) {
         cacheFullSchedule(deviceId, updated);
         await loadDeviceSchedules(deviceId, { silent: true });
       }
     },
-    [cacheFullSchedule, isCurrent, loadDeviceSchedules, makeTransport, openLink],
+    [
+      cacheFullSchedule,
+      isCurrent,
+      loadDeviceSchedules,
+      makeTransport,
+      openLink,
+      resolveScheduleDesktopNotificationSupport,
+    ],
   );
 
   const markRunRead = useCallback(
@@ -947,7 +1176,6 @@ export function useAutomationsData(focused: boolean) {
           await loadRuns(deviceId, scheduleId, { silent: true });
         }
       } catch {
-        // Non-critical read receipt; ignore transient failures.
       }
     },
     [isCurrent, loadRuns, makeTransport, openLink],
@@ -964,7 +1192,6 @@ export function useAutomationsData(focused: boolean) {
           await loadRuns(deviceId, scheduleId, { silent: true });
         }
       } catch {
-        // Non-critical read receipt; ignore transient failures.
       }
     },
     [isCurrent, loadRuns, makeTransport, openLink],

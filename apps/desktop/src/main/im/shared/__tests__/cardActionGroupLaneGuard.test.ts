@@ -1,17 +1,3 @@
-/**
- * cardActionHandler — 飞书群卡片认不出「自己发在哪条话题」时的 fail-closed。
- *
- * 语义: `/ctr` 接管**只跟话题走** —— binding 的 userId 就是话题 lane。飞书卡片
- * 回调不带话题上下文, lane 靠 transport 侧「发卡 messageId → lane」内存表归一;
- * 应用重启 / 换连接后表清空, 老卡再被点时 senderId 回落成点击人的 open_id
- * (**私聊身份**)。这时候照它 attach, 接管会挂到私聊上 —— owner 之后在私聊说的
- * 每句话都被路由进那个项目会话, 而目标话题根本没接上(用户感知:「绑定之后不管
- * 在哪问, 工作目录都是绑定那个项目」)。
- *
- * 所以: 群卡(chatId 为 `oc_` 前缀)+ senderId 不是 lane ⇒ 拒绝建绑定, 卡片
- * 原地收口成「回话题里重发 /ctr」。DM 卡与改投 owner 私聊的卡本就按 open_id
- * 记账, 不受影响。
- */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ChannelIM, IMCardActionEvent, IMMessageEvent } from '@cindy/im';
@@ -25,7 +11,6 @@ const mocks = vi.hoisted(() => ({
   getMaker: vi.fn(),
   createSession: vi.fn(async () => ({ id: 'sess-new', model: 'm', agentKind: 'claude-code' })),
   resolveLenientSessionRoute: vi.fn(),
-  // 桌面偏好缺省时 control:new 按新建任务口径解析默认模型;本 harness 不搭目录,固定返回。
   resolveNewTaskDefaultModelRoute: vi.fn(async () => ({
     model: 'claude-sonnet-4-6',
     providerId: null,
@@ -153,7 +138,6 @@ const turnRunner = {
   prewireAttachedSession: vi.fn(async () => {}),
 } as unknown as ImTurnRunner;
 
-/** 飞书 adapter(非 threadScoped, 话题靠 lane userId 表达)。 */
 const feishuAdapter = {
   channel: 'feishu',
   ui: feishuUi,
@@ -173,8 +157,6 @@ async function press(
   });
   attach(im)();
   if (!handler) throw new Error('card action handler 未注册');
-  // handler 内部把工作丢进账号代次里跑, 直接 await 它拿不到内层收尾 —— 取当前
-  // 代次再等它跑空(与 cardActionTakeoverReplace.test.ts 同款)。
   const generation = captureImAccountGeneration();
   await (handler as (e: IMCardActionEvent) => Promise<void>)(event as IMCardActionEvent);
   if (generation !== null) await waitForImAccountGenerationIdle(generation);
@@ -222,7 +204,6 @@ describe('飞书群卡片 lane 丢失时的 /ctr fail-closed', () => {
 
     await press(im, { ...SESSION_PICK, senderId: 'ou_owner' });
 
-    // 关键断言: 绝不能 attach —— 否则接管落到 owner 私聊身份上。
     expect(mocks.bindingAttach).not.toHaveBeenCalled();
     expect(mocks.bindingAttachWithResult).not.toHaveBeenCalled();
     expect(im.updateInteractiveCard).toHaveBeenCalledWith(
@@ -293,8 +274,6 @@ describe('公共对话(服务器频道)里的接管 / 项目卡片', () => {
   );
 });
 
-// #13839 (integration): an oc_ DM and an unresolved group callback can carry the
-// same operator. Drive actual slash delivery and use the returned card id.
 it('recovers the owner DM picker without letting late cards take over', async () => {
   const im = makeIm();
   const adapter: ImChannelAdapter = { ...feishuAdapter, im, output: { kind: 'rich-card', im } };

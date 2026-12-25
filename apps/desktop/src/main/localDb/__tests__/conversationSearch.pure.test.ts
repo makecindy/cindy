@@ -275,8 +275,6 @@ describe('conversationSearch.pure', () => {
 
   it('hides synthetic UI trigger rows from search previews and keyword matching', async () => {
     const { UI_ACTION_TRIGGER_PREFIX } = await import('../../../shared/interruptedTurn.js');
-    // 隐藏续跑指令(合成 user 行)对用户不可见,搜索 preview/snippet 也不能露出,
-    // 否则用户搜 continue/task 等常见词会看到隐藏英文指令。
     const synthetic = `${UI_ACTION_TRIGGER_PREFIX}Please continue the interrupted task.`;
     expect(visibleMessageTextForConversationSearch('user', synthetic)).toBe('');
     expect(normalizeConversationContentPreview('user', synthetic, 'continue')).toMatchObject({
@@ -305,5 +303,139 @@ describe('conversationSearch.pure', () => {
       plan: 'Update the search index',
       feedback: 'Keep the UI stable',
     })).toBe('Update the search index Keep the UI stable');
+  });
+
+  it('centers snippets on exact phrase and underscore identifier hits instead of earlier sub-tokens', () => {
+    const content = `iOS build step ${'a'.repeat(240)} updated ios_build_manifest now`;
+    expect(normalizeConversationContentPreview('assistant', content, 'ios_build_manifest', 120).snippet)
+      .toContain('ios_build_manifest');
+    expect(normalizeConversationContentPreview('assistant', content, '"ios_build_manifest"', 120).snippet)
+      .toContain('ios_build_manifest');
+    expect(normalizeConversationContentPreview('assistant', 'iOS app build and manifest.json', 'ios_build_manifest', 120))
+      .toMatchObject({ snippet: null, keywordMatchedVisibleText: false });
+
+    const dotted = `Build step ${'b'.repeat(240)} edit Directory.Build.targets now`;
+    expect(normalizeConversationContentPreview('assistant', dotted, 'Directory.Build.targets', 120).snippet)
+      .toContain('Directory.Build.targets');
+
+    expect(normalizeConversationContentPreview('assistant', 'cafe _build', 'cafe\u0301_build', 120))
+      .toMatchObject({ snippet: null, keywordMatchedVisibleText: false });
+    expect(normalizeConversationContentPreview('assistant', 'check cafe\u0301_build now', 'cafe\u0301_build', 120))
+      .toMatchObject({ keywordMatchedVisibleText: true });
+
+    const greek = `${'prefix '.repeat(40)}ΟΣ login error`;
+    expect(normalizeConversationContentPreview('assistant', greek, '"ΟΣ login error"', 80))
+      .toMatchObject({ keywordMatchedVisibleText: true });
+    expect(normalizeConversationContentPreview('assistant', greek, '"ΟΣ login error"', 80).snippet)
+      .toContain('ΟΣ login error');
+
+    expect(normalizeConversationContentPreview('assistant', 'check ALİ profile', 'ali', 80))
+      .toMatchObject({ keywordMatchedVisibleText: true });
+    expect(normalizeConversationContentPreview('assistant', 'check ALİ profile', 'ali', 80).snippet)
+      .toContain('ALİ');
+
+    expect(normalizeConversationContentPreview('assistant', 'check ΟΣΑ prefix', 'ΟΣ', 80))
+      .toMatchObject({ keywordMatchedVisibleText: true });
+    expect(normalizeConversationContentPreview('assistant', 'follow οδος route', 'ΟΔΟΣ', 80))
+      .toMatchObject({ keywordMatchedVisibleText: true });
+    expect(normalizeConversationContentPreview('assistant', 'follow ΟΔΟΣ route', 'οδοσ', 80))
+      .toMatchObject({ keywordMatchedVisibleText: true });
+  });
+
+  it('promotes an existing content-only session when a later hit in that session scores higher', () => {
+    const first = session('s1', 'First', '2026-01-02T00:00:00.000Z');
+    const second = session('s2', 'Second', '2026-01-01T00:00:00.000Z');
+    const results = mergeConversationSearchResults({
+      titleMatches: [],
+      contentHits: [
+        {
+          session: first,
+          hit: {
+            messageId: 'm1',
+            messageClientId: 'c1',
+            role: 'assistant',
+            createdAt: first.updatedAt,
+            snippet: null,
+            preview: 'partial hit',
+            score: 1,
+            ftsRank: 1,
+            vectorRank: null,
+          },
+        },
+        {
+          session: second,
+          hit: {
+            messageId: 'm2',
+            messageClientId: 'c2',
+            role: 'assistant',
+            createdAt: second.updatedAt,
+            snippet: null,
+            preview: 'partial hit',
+            score: 1,
+            ftsRank: 2,
+            vectorRank: null,
+          },
+        },
+        {
+          session: second,
+          hit: {
+            messageId: 'm3',
+            messageClientId: 'c3',
+            role: 'assistant',
+            createdAt: second.updatedAt,
+            snippet: null,
+            preview: 'exact hit',
+            score: 101,
+            ftsRank: 3,
+            vectorRank: null,
+          },
+        },
+      ],
+      limit: 10,
+    });
+    expect(results.map((r) => r.session.id)).toEqual(['s2', 's1']);
+  });
+
+  it('keeps all-tokens tier ahead of partial hits even at the tail of a 150-hit pool', () => {
+    const partialHits = Array.from({ length: 149 }, (_, index) => {
+      const item = session(`partial-${index}`, `Partial ${index}`, '2026-01-01T00:00:00.000Z');
+      return {
+        session: item,
+        hit: {
+          messageId: `mp-${index}`,
+          messageClientId: `cp-${index}`,
+          role: 'assistant' as const,
+          createdAt: item.updatedAt,
+          snippet: null,
+          preview: 'partial hit',
+          score: 0.03,
+          ftsRank: index + 1,
+          vectorRank: 1,
+        },
+      };
+    });
+    const allTokensSession = session('all-tokens', 'All Tokens', '2026-01-01T00:00:00.000Z');
+    const results = mergeConversationSearchResults({
+      titleMatches: [],
+      contentHits: [
+        ...partialHits,
+        {
+          session: allTokensSession,
+          hit: {
+            messageId: 'm-all',
+            messageClientId: 'c-all',
+            role: 'assistant',
+            createdAt: allTokensSession.updatedAt,
+            snippet: null,
+            preview: 'all tokens hit',
+            score: 50.01,
+            ftsRank: 150,
+            vectorRank: null,
+          },
+        },
+      ],
+      limit: 10,
+    });
+    expect(results[0]?.session.id).toBe('all-tokens');
   });
 });

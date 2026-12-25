@@ -28,8 +28,6 @@ async function renderPricing(model: PricingModel, locale: keyof typeof locales =
 afterEach(cleanup);
 
 describe('DisplayPricingDetails', () => {
-  // Unit contract: summary starting_at is invalid, but published item starting_at remains visible.
-  // Previous render cases bypassed parsing; minimum input is the same qualifier on one item and summary.
   it('preserves and renders item starting prices after discarding an invalid summary', async () => {
     const displayPricing = parseModelDisplayPricing({
       items: [{ ...item, priceType: 'starting_at' }],
@@ -82,8 +80,6 @@ describe('DisplayPricingDetails', () => {
   );
 
   describe.each(Object.keys(locales) as Array<keyof typeof locales>)('%s', locale => {
-    // Unit contract: the 13 published labels are localized; supplier text must not be guessed.
-    // Old cases only used custom labels. Render one item for each published label and two raw labels.
     it('localizes published charge labels and preserves custom labels exactly', async () => {
       const copy = locales[locale].newChat.modelSelector.displayPricing;
       const labels = [
@@ -119,8 +115,6 @@ describe('DisplayPricingDetails', () => {
       },
     );
 
-    // Summary contract, unit tier: real quote/table rendering with million quantities and range qualifiers.
-    // Earlier cases had no summary or localized million denominator; minimal input is one output quote.
     it.each(['exact', 'estimated'] as const)('renders summary range, tier, discount and %s in this locale', async priceType => {
       const copy = locales[locale].newChat.modelSelector.displayPricing;
       const { container } = await renderPricing({ currency: 'CNY', costDiscount: 0.2, displayPricing: {
@@ -138,7 +132,6 @@ describe('DisplayPricingDetails', () => {
       expect(screen.getByText(`/ ${copy.million}${separator}${copy.units.character}`)).toBeTruthy();
     });
 
-    // Unit: token spelling must agree with chat prices for both quote surfaces in all five languages.
     it.each([false, true])('uses the chat token wording (summary=%s)', async summary => {
       const quote = { ...item, unit: 'token', quantity: 1000000 };
       await renderPricing({ currency: 'USD', displayPricing: { items: [quote], summary: { output: [quote] } } }, locale, summary);

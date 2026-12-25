@@ -4,7 +4,6 @@ import { isIgnoredSkillPackagePath } from '../packageIgnore';
 describe('skillhub/packageIgnore', () => {
   it('excludes internal rename backups and staging files without hiding ordinary backup fixtures', () => {
     const backup = 'SKILL.md.xdt-rename-94a2109f-0344-4c8e-b61e-372140d20848';
-    // Package paths accept both separators, independently of the host OS.
     for (const file of [backup, `nested/${backup}`, `nested\\${backup.toUpperCase()}`, 'SKILL.md.xdt-tmp', 'docs/example.json.xdt-tmp']) {
       expect(isIgnoredSkillPackagePath(file), file).toBe(true);
     }

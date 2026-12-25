@@ -2,9 +2,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { InstalledGhost } from '../../../shared/ghost.js';
 import { GhostChangeChecksSlot, type ChangeCheckPush } from '../changeChecksSlot.js';
 
-// Production request/result entrypoints: autonomous probes must never leak content or turn
-// unavailable/revoked sources into an idle result (plugin security §3–5). Existing hook tests
-// do not cross provider identities. Unit tier: in-memory plugins and fake deadlines, no accounts.
 function fixture(conversationChanges?: (from: number, to: number) => Promise<boolean>) {
   let owner = 'owner-a';
   const ghosts = ['caller', 'mailbox', 'other'].map(

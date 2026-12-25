@@ -7,7 +7,7 @@ import { modelDisableKey } from '@cindy/model-providers';
 import type { OverrideSettingsCommitOptions } from '../maker-host/override-settings-file.js';
 import { HostSettingsError } from './operations.js';
 import { getHostProviderPresentationStore, inspectProviderPresentations } from '../maker-host/provider-presentation-store.js';
-import { getHostModelPriceStore, readModelPriceOverrideView, inspectModelPriceOverrides, commitHostModelPrices } from '../usage/modelPriceOverrideStore.js';
+import { getHostModelPriceStore, readModelPriceOverrideView, inspectModelPriceOverrides, commitHostModelPrices, ModelPriceTimeOfUseUnsupportedError } from '../usage/modelPriceOverrideStore.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 type Values = Record<string, SettingsEditableValue>;
 type State = HostSettingState<Values>;
@@ -42,7 +42,11 @@ export function inspectModelPreferences(domain: ModelPreferenceDomain): State {
         const quote = readModelPriceOverrideView(item, getActiveCatalog().modelRegistry).effective;
         if (!quote) throw new HostSettingsError('UNREADABLE');
         return { harness: item.agent, providerId: item.providerId, modelId: item.modelId, currency: quote.currency,
-          inputPerMtok: quote.inputPerMtok, outputPerMtok: quote.outputPerMtok, cacheReadPerMtok: quote.cacheReadPerMtok ?? null, cacheCreatePerMtok: quote.cacheCreatePerMtok ?? null };
+          inputPerMtok: quote.inputPerMtok, outputPerMtok: quote.outputPerMtok, cacheReadPerMtok: quote.cacheReadPerMtok ?? null, cacheCreatePerMtok: quote.cacheCreatePerMtok ?? null,
+          ...(quote.timeOfUse ? { timeOfUse: { schedule: quote.timeOfUse.schedule, offPeak: {
+            inputPerMtok: quote.timeOfUse.offPeak.inputPerMtok, outputPerMtok: quote.timeOfUse.offPeak.outputPerMtok,
+            cacheReadPerMtok: quote.timeOfUse.offPeak.cacheReadPerMtok ?? null, cacheCreatePerMtok: quote.timeOfUse.offPeak.cacheCreatePerMtok ?? null,
+          } } } : {}) };
       });
       return ready(domain, state.revision, { entries });
     }
@@ -56,7 +60,6 @@ export function inspectModelPreferences(domain: ModelPreferenceDomain): State {
       const state = getHostModelAccessStore().inspect();
       return state.status !== 'ready' ? state : ready(domain, state.revision, { models: Object.keys(state.value.disabledModels).map(key => parseTarget(key, false)), providers: Object.keys(state.value.disabledProviders) } as Values);
     }
-    // Visibility, engines and favorites are read asynchronously through the app (modelPresentationDomains).
     return { status: 'unavailable', revision: null };
   } catch { return { status: 'unreadable', revision: null }; }
 }
@@ -79,7 +82,13 @@ export async function commitModelPreferences(domain: ModelPreferenceDomain, chan
   }
   if (domain === 'modelPrices') {
     const entries = change.clear.includes('entries') ? [] : additionalSettingsSchemas.modelPrices.parse(change.set).entries;
-    const state = await commitHostModelPrices(entries.map(({ harness, ...entry }) => ({ ...entry, agent: harness })), getActiveCatalog().modelRegistry, options);
+    let state;
+    try {
+      state = await commitHostModelPrices(entries.map(({ harness, ...entry }) => ({ ...entry, agent: harness })), getActiveCatalog().modelRegistry, options);
+    } catch (error) {
+      if (error instanceof ModelPriceTimeOfUseUnsupportedError) throw new HostSettingsError('INVALID_PARAMS');
+      throw error;
+    }
     return ready(domain, state.revision, { entries });
   }
   if (domain === 'modelContext') {

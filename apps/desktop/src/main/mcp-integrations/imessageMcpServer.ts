@@ -5,13 +5,8 @@ import { z } from 'zod';
 import type { LiziMcpSessionContext } from '@cindy/mcps';
 import { readChannelToolScope, type IMessageToolScope } from '../im/shared/channelToolScope';
 
-/** Credentials and webhook administration never enter this tool surface. */
 export function createIMessageMcpServer(deps: { getSessionContext(): LiziMcpSessionContext;
   sendDirectDelivery?(context: LiziMcpSessionContext, targetSessionId: string, text: string): Promise<{ messageId: string }>;
-  /**
-   * A teammate's iMessage channel lane without an inbound turn: the owner typing in Cindy or a
-   * scheduled run there. Scoped to that lane's chat; null for every other turn.
-   */
   laneScope?(context: LiziMcpSessionContext): Promise<IMessageToolScope | null>;
 }): McpServer {
   const server = new McpServer({ name: 'cindy_imessage', version: '1.0.0' });
@@ -24,7 +19,6 @@ export function createIMessageMcpServer(deps: { getSessionContext(): LiziMcpSess
     const scope = inbound ?? await deps.laneScope?.(context).catch(() => null) ?? null;
     if (scope?.channel !== 'imessage') return result({ error: 'NO_ACTIVE_IMESSAGE_SCOPE', hint: 'For owner-requested delivery from a companion main chat, use send_to_private_chat with the explicitly selected iMessage session.' }, true);
     const target = chatId ?? scope.chatId;
-    // Like other IM channels, only an owner DM may address another configured conversation.
     if (target !== scope.chatId && (!scope.requesterIsOwner || scope.chatKind !== 'direct')) {
       return result({ error: 'PERMISSION_DENIED' }, true);
     }
@@ -56,7 +50,7 @@ export function createIMessageMcpServer(deps: { getSessionContext(): LiziMcpSess
       if (scope.chatKind !== 'direct' || !scope.readDirectDelivery) throw new Error();
       return { document: scope.readDirectDelivery(after) };
     }, 'DIRECT_DELIVERY_UNAVAILABLE'));
-  server.tool('send_file', 'Send a local file through the active iMessage connection, up to 64 MiB.',
+  server.tool('send_file', 'Send a local file through the active iMessage connection. BlueBubbles and iMessage determine the maximum size.',
     { path: z.string().min(1), name: z.string().max(255).optional(), chat_id: chat },
     ({ path: file, name, chat_id }) => scoped(chat_id, async (scope, target) => {
       if (!path.isAbsolute(file)) throw new Error('PATH_NOT_ABSOLUTE');
@@ -67,7 +61,6 @@ export function createIMessageMcpServer(deps: { getSessionContext(): LiziMcpSess
         const relative = path.relative(await fs.realpath(workingDir), realFile);
         if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) throw new Error('PERMISSION_DENIED');
       }
-      // A host-resolved lane scope is re-checked after the path checks, right before sending.
       scope.assertCurrent?.();
       return scope.im.sendFile(target, realFile, name);
     }));
@@ -77,7 +70,6 @@ export function createIMessageMcpServer(deps: { getSessionContext(): LiziMcpSess
     ({ message_id, attachment_guid }) => scoped(undefined, async (scope, target) => {
       const workingDir = deps.getSessionContext().workingDir;
       if (!workingDir) throw new Error('WORKING_DIR_REQUIRED');
-      // The output directory must really be inside the task directory, not a link out of it.
       const realWork = await fs.realpath(workingDir);
       const dir = path.join(realWork, 'imessage-attachments');
       await fs.mkdir(dir, { recursive: true });

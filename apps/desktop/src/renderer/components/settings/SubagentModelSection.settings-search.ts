@@ -1,6 +1,5 @@
 import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
 
-/** Search entries owned by SubagentModelSection. */
 export const subagentModelSettings = defineSettings({
   subagentModelsSmartRoutingLabel: {
     id: 'settings.subagentModels.smartRouting.label',

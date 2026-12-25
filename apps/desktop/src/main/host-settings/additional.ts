@@ -8,9 +8,10 @@ import { getCollaborationSettingsStore } from '../maker-host/collaboration-setti
 import { getAgentResourceSettingsStore } from '../maker-host/agent-resource-settings-store.js';
 import { getGitSafetySettingsStore } from '../maker-host/git-safety-settings-store.js';
 import { getMemorySettingsStore } from '../maker-host/memory-settings-store.js';
-import { getClaudeCompactionSettingsStore, getPiCompactionSettingsStore, inspectPiCompactionSettings, sealExplicitPiCompactionChoice } from '../maker-host/compaction-settings-store.js';
+import { getClaudeCompactionSettingsStore, getCodexCompactionSettingsStore, getPiCompactionSettingsStore, inspectPiCompactionSettings, sealExplicitPiCompactionChoice } from '../maker-host/compaction-settings-store.js';
 import { getSilentEncryptedRetrySettingsStore } from '../maker-host/silent-encrypted-retry-store.js';
 import { getLspSettingsStore } from '../maker-host/lsp-mode-store.js';
+import { getActiveAttachedClientData } from '../attachedClientDataCore.js';
 import { getAnalyticsSettingsStore } from '../analytics-settings-store.js';
 import { getLogUploadSettingsStore } from '../log-upload/logUploadSettingsStore.js';
 import { getWindowBehaviorSettingsStore } from '../window-behavior-settings-store.js';
@@ -25,18 +26,16 @@ import { DEFAULT_DISABLED_PLUGIN_IDS } from '../maker-host/plugins/types.js';
 
 type Values = Record<string, SettingsEditableValue>;
 type State = HostSettingState<Values> & { workspaceId?: string; workspaceLabel?: string; choices?: Record<string, Array<{ value: SettingsEditableValue; label: string }>> };
-// Correlated native types are checked by the fixed schema before every commit.
 const stores = {
   collaboration: getCollaborationSettingsStore, agentResource: getAgentResourceSettingsStore,
-  gitSafety: getGitSafetySettingsStore, memory: getMemorySettingsStore,
-  claudeCompaction: getClaudeCompactionSettingsStore, piCompaction: getPiCompactionSettingsStore,
+  gitSafety: getGitSafetySettingsStore, gitSafetyMode: getGitSafetySettingsStore, memory: getMemorySettingsStore,
+  claudeCompaction: getClaudeCompactionSettingsStore, piCompaction: getPiCompactionSettingsStore, codexCompaction: getCodexCompactionSettingsStore,
   silentEncryptedRetry: getSilentEncryptedRetrySettingsStore, browserBackend: getHostBrowserBackendStore,
   telegramPersona: getTelegramPersonaSettingsStore,
   lsp: getLspSettingsStore, privacy: getAnalyticsSettingsStore, diagnostics: getLogUploadSettingsStore,
   linuxWindow: getWindowBehaviorSettingsStore, telegramBehavior: getTelegramBehaviorSettingsStore,
   terminal: getTerminalSettingsStore,
 };
-// Retired domains stay in the wire catalog for existing callers and always read as unavailable.
 const retiredDomains = new Set<AdditionalSettingsDomain>(RETIRED_ADDITIONAL_SETTINGS_DOMAINS);
 const toolDomains = new Set(['builtinTools', 'browserTools', 'computerTools', 'androidTools']);
 function toolReader() { return new SettingsReader({ userDataPath: ownerScopedUserDataPath(), logger: { warn() {} } }); }
@@ -55,10 +54,11 @@ function project(domain: AdditionalSettingsDomain, state: { status: string; revi
   if (state.status !== 'ready') return { status: state.status === 'unreadable' ? 'unreadable' : 'unavailable', revision: null };
   const fields = Object.keys(additionalSettingsSchema(domain).shape);
   const pick = (value: unknown) => Object.fromEntries(fields.map(key => [key, (value as Values)[key]]));
-  const legacyGit = (value: unknown) => domain === 'gitSafety' ? { autoSnapshotEnabled: (value as { mode: string }).mode !== 'off' } : value;
-  const value = additionalSettingsSchema(domain).parse(pick(legacyGit(state.value))) as Values;
-  const defaults = additionalSettingsSchema(domain).parse(pick(legacyGit(state.defaults))) as Values;
-  const customizedKeys = fields.filter(key => state.customizedKeys?.includes(key) || (domain === 'gitSafety' && state.customizedKeys?.includes('mode')));
+  const native = (value: unknown) => domain === 'gitSafety' ? { autoSnapshotEnabled: (value as { mode: string }).mode !== 'off' }
+    : domain === 'codexCompaction' ? { serverEnabled: (value as { serverEnabled: boolean | null }).serverEnabled !== false } : value;
+  const value = additionalSettingsSchema(domain).parse(pick(native(state.value))) as Values;
+  const defaults = additionalSettingsSchema(domain).parse(pick(native(state.defaults))) as Values;
+  const customizedKeys = fields.filter(key => state.customizedKeys?.includes(key) || (domain === 'gitSafety' && state.customizedKeys?.includes('mode')) || (domain === 'gitSafetyMode' && state.customizedKeys?.includes('autoSnapshotEnabled')));
   return { status: 'ready', revision: state.revision!, value, defaults, customizedKeys, isCustomized: customizedKeys.length > 0 };
 }
 export function inspectAdditionalSettings(domain: AdditionalSettingsDomain, workspaceId?: string): State {
@@ -80,7 +80,6 @@ export function inspectAdditionalSettings(domain: AdditionalSettingsDomain, work
     if (toolDomains.has(domain)) return projectTools(domain, toolReader().inspectUserDefaults());
     if (domain === 'linuxWindow' && process.platform !== 'linux') return { status: 'unavailable', revision: null };
     if (domain === 'piCompaction' && inspectPiCompactionSettings(ownerScopedUserDataPath()).status !== 'ready') return { status: 'unavailable', revision: null };
-    // Desktop preferences live in the app window and are only read asynchronously (readAdditionalSettings).
     if (isDesktopPreferenceDomain(domain)) return { status: 'unavailable', revision: null };
     return project(domain, storeFor(domain).inspect());
   } catch { return { status: 'unreadable', revision: null }; }
@@ -95,6 +94,7 @@ export async function readAdditionalSettings(domain: AdditionalSettingsDomain, w
 }
 export async function commitAdditionalSettings(domain: AdditionalSettingsDomain, change: { set: Values; clear: string[] }, options: OverrideSettingsCommitOptions, workspaceId?: string): Promise<State & { status: 'ready'; applicationFailed?: boolean }> {
   options.assertCurrent?.();
+  if (domain === 'privacy' && getActiveAttachedClientData()) throw new HostSettingsError('UNSUPPORTED_CAPABILITY');
   if (retiredDomains.has(domain)) throw new HostSettingsError('UNSUPPORTED_CAPABILITY');
   if (inspectAdditionalSettings(domain, workspaceId).status !== 'ready') throw new HostSettingsError('UNREADABLE');
   if (domain === 'imWorkspaceProviders') {

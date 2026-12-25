@@ -1,19 +1,18 @@
-/**
- * 生产入口：ensureOfficialAgentNetClient；官方 CSR、续签、固定根与账号边界。
- * 依据：V2 独立身份/现有凭据安全规则；已有私有中转测试不覆盖账号 enrollment。
- * 最小失败输入：两个同时初始化、续签更换根、请求期间换账号；tier：unit，只有宿主 IO 边界注入。
- */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { generateKeyPairSync } from 'node:crypto';
 import { enrollmentPayload } from '@cindy/agent-net-protocol';
 import { issueCertificate, publicBytes, verifySignature } from '@cindy/agent-net-relay';
 const state = vi.hoisted(() => ({
   subject: 'membership-a', scope: 'scope-a', base: 'https://agent-net.example.test', pending: false, unreadable: false,
+  secureStorage: true, renamed: [] as Array<{ from: string; to: string }>, invalidated: 0,
   root: null as any, secrets: new Map<string, any>(), writes: [] as any[], requests: 0, bodies: [] as any[],
   beforeIssue: null as null | (() => Promise<void>), relay: null as any,
   deviceId: 'unit-device', retired: [] as string[],
 }));
-vi.mock('node:fs/promises', () => ({ default: { mkdir: vi.fn(async () => undefined) } }));
+vi.mock('node:fs/promises', () => ({ default: {
+  mkdir: vi.fn(async () => undefined),
+  rename: vi.fn(async (from: string, to: string) => { state.renamed.push({ from, to }); state.unreadable = false; }),
+} }));
 vi.mock('node:fs', async (original) => ({ ...await original<any>(), existsSync: () => state.unreadable }));
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => state.scope, isAppSessionBoundaryPending: () => state.pending }));
 vi.mock('../../authManager.js', () => ({ getCurrentUserId: () => state.subject, getActiveAuthRealm: () => 'global', getDeviceId: () => state.deviceId,
@@ -24,6 +23,8 @@ vi.mock('../selfHostedRelayConfig.js', () => ({
   readRelaySecrets: (id: string) => state.secrets.get(id) ?? null,
   writeRelaySecrets: (id: string, value: unknown) => { state.writes.push(value); state.secrets.set(id, value); },
   relayDataPath: (...parts: string[]) => '/unit-only-never-written/' + parts.join('/'),
+  secureStorageAvailable: () => state.secureStorage,
+  invalidateRelayConfigCache: () => { state.invalidated++; },
 }));
 vi.mock('../crossProcessLock.js', () => ({ withCrossProcessLock: async (_path: string, _options: unknown, action: any) => action({ held: true }) }));
 vi.mock('../../maker-host/outbound-fetch.desktop.js', () => ({ outboundFetch: vi.fn(), createOutboundHttpAgent: vi.fn() }));
@@ -36,17 +37,15 @@ vi.mock('../../serverApiClient.desktop.js', () => ({ serverApiFetch: vi.fn(async
     identity: { deviceId: body.deviceId, signingKey: body.signingKey, transportKey: body.transportKey } });
   return { rootPublicKey: publicBytes(state.root), certificate };
 }) }));
-import { currentOfficialAgentNetClient, ensureOfficialAgentNetClient, officialAgentNetSlot, outgoingOfficialAgentNetClient } from '../agentNetOfficial.js';
+import { backupUnreadableOfficialAgentNetIdentity, currentOfficialAgentNetClient, ensureOfficialAgentNetClient, officialAgentNetSlot, outgoingOfficialAgentNetClient } from '../agentNetOfficial.js';
 beforeEach(() => {
   state.subject = 'membership-a'; state.scope = 'scope-a'; state.pending = false; state.unreadable = false;
+  state.secureStorage = true; state.renamed = []; state.invalidated = 0;
   state.base = 'https://agent-net.example.test'; state.root = generateKeyPairSync('ed25519').privateKey;
   state.secrets.clear(); state.writes = []; state.requests = 0; state.bodies = []; state.beforeIssue = null; state.relay = null;
   state.deviceId = 'unit-device'; state.retired = [];
 });
 afterEach(() => vi.useRealTimers());
-// Bug (2026-11-23): after a removal the stored certificate is revoked but unexpired, so enrollment kept returning it and the
-// device never asked again. 「重新加入」 enrolls whatever the expiry, asks for the removal to be lifted and keeps the keys; a
-// temporary failure must not hand back the revoked certificate as if it had worked.
 it('enrolls again on rejoin while the stored certificate is unexpired, and never falls back to it', async () => {
   const first = await ensureOfficialAgentNetClient('Unit device');
   await ensureOfficialAgentNetClient('Unit device');
@@ -67,8 +66,6 @@ it('single-flights account enrollment and keeps the signed identity in the exist
   expect((await ensureOfficialAgentNetClient('Renamed')).identity.signingKey).toBe(first.identity.signingKey);
   expect(state.requests).toBe(1);
 });
-// 2026-11-23：两台电脑共用硬件身份，用户在冲突提示里给这台换了新身份并重启。旧证书属于让出去的
-// 身份，这台要按新身份重新登记，不能卡在 AGENT_NET_IDENTITY_MISMATCH；其它身份不符照旧拒绝。
 it('enrolls again under a replacement identity but still rejects any other identity mismatch', async () => {
   const original = await ensureOfficialAgentNetClient('Unit device');
   state.deviceId = 'other-device';
@@ -85,10 +82,6 @@ it('enrolls again under a replacement identity but still rejects any other ident
   expect((await ensureOfficialAgentNetClient('Unit device')).certificate.deviceId).toBe('second-replacement');
   expect(state.requests).toBe(3);
 });
-// Bug #10092 review: the account-handover close resolves an official-service
-// task's authority while the boundary is pending, possibly after the user
-// selected a self-hosted relay; the old gates captured no member and the
-// Agent-Net share stayed open. Ordinary traffic must still refuse both.
 it('resolves the outgoing official identity for handover close despite a pending boundary or selected relay', async () => {
   const enrolled = await ensureOfficialAgentNetClient('Unit device'), writes = state.writes.length;
   state.pending = true; state.relay = { relayId: 'selected-private' };
@@ -116,8 +109,6 @@ it('does not persist a late certificate after the account changes', async () => 
   expect(state.writes.every((entry) => entry.agentNet === undefined)).toBe(true);
 });
 
-// Offline restart during the final 24h was not covered by successful enrollment
-// or root-pinning tests. Real certificates and vault boundary, no I/O or waits.
 it.each([0, 503])('retains an unexpired identity on enrollment status %s and renews on the next attempt', async status => {
   const first = await ensureOfficialAgentNetClient('Unit device'), saved = state.secrets.get(officialAgentNetSlot());
   saved.agentNet.certificate = issueCertificate(state.root, { networkId: first.certificate.networkId, subject: first.certificate.subject,
@@ -147,7 +138,6 @@ it('does not retain a certificate past expiry or after an authoritative renewal 
   await expect(ensureOfficialAgentNetClient('Unit device')).rejects.toMatchObject({ status: 0 });
 });
 
-// Hold an ordinary enrollment open while Rejoin and the next connection request their credentials.
 it('uses the rejoined certificate for a connection arriving during rejoin', async () => {
   const waiting = Promise.withResolvers<void>();
   const started = Promise.withResolvers<void>();
@@ -167,4 +157,24 @@ it('uses the rejoined certificate for a connection arriving during rejoin', asyn
   expect(previous.certificate.signature).not.toBe(restored.certificate.signature);
   expect(currentOfficialAgentNetClient()?.certificate.signature).toBe(restored.certificate.signature);
   expect(state.requests).toBe(2);
+});
+
+it('backs up an unreadable official identity file by renaming it and never touches readable files or when secure storage is unavailable', async () => {
+  const slot = officialAgentNetSlot();
+  state.unreadable = true;
+  state.secureStorage = false;
+  await expect(backupUnreadableOfficialAgentNetIdentity()).resolves.toBe(false);
+  expect(state.renamed).toEqual([]);
+
+  state.secureStorage = true;
+  state.secrets.set(slot, { credential: 'agent-net-only', seed: 'valid-seed' });
+  await expect(backupUnreadableOfficialAgentNetIdentity()).resolves.toBe(false);
+  expect(state.renamed).toEqual([]);
+
+  state.secrets.clear();
+  await expect(backupUnreadableOfficialAgentNetIdentity()).resolves.toBe(true);
+  expect(state.renamed).toHaveLength(1);
+  expect(state.renamed[0].from).toBe('/unit-only-never-written/secrets/' + slot + '.enc');
+  expect(state.renamed[0].to).toMatch(new RegExp(`^/unit-only-never-written/secrets/${slot}\\.enc\\.unreadable-\\d+-[0-9a-f]{8}\\.bak$`));
+  expect(state.invalidated).toBe(1);
 });

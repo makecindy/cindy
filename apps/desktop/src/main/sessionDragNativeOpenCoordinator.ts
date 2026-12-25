@@ -18,14 +18,6 @@ export interface SessionDragNativeOpenCoordinatorOptions {
 
 const DEFAULT_RESULT_TTL_MS = 5_000;
 
-/**
- * Coordinates the macOS mouse-up fast path with Chromium's later dragend.
- *
- * The native path owns the first outside-window classification. Its result is
- * consumed once by the renderer fallback so the same gesture cannot open two
- * windows. Starting another drag invalidates any result left by the previous
- * gesture from that source window.
- */
 export class SessionDragNativeOpenCoordinator<Owner extends object> {
   private readonly intents = new Map<number, SessionDragNativeOpenIntent<Owner>>();
   private readonly results = new WeakMap<Owner, NativeOpenResult>();

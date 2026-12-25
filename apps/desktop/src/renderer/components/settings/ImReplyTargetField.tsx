@@ -1,14 +1,3 @@
-/**
- * IM 机器人子页里的「收到消息后」: 开新任务(按本页的项目 / 模型开任务)或交给某位伙伴。
- *
- * 交给伙伴只改落点, 凭证留在原处: 个人机器人的主人私聊进伙伴的对话, 群 / 话题各一条隐藏任务;
- * 官方机器人进伙伴那边单独的一条记录。模型、权限与记忆都来自伙伴, 所以页面里那几块开新任务专用的
- * 设置(项目 / 模型、人格、行为)随之收起, 选回开新任务原样回来。旧 preload 没有这组接口时整项不显示。
- *
- * 2026-11-29 主人定稿(原型 r1): 不交给伙伴的方式叫「开新任务」, 不用 Cindy 命名(内置伙伴也叫 Cindy);
- * 伙伴再多也只是一行一个下拉, 列表带头像与自我介绍, 超过 8 位出搜索, 末尾可直接新建伙伴并交给它。
- */
-
 import { Check, ChevronDown, Plus } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -30,15 +19,11 @@ import { imBotSettings } from './ImBotSection.settings-search';
 
 const TASK_VALUE = 'cindy';
 const NEW_VALUE = '__new-buddy';
-/** 伙伴超过这个数时列表顶上出搜索框。 */
 const SEARCH_THRESHOLD = 8;
 
 export interface ImReplyTarget {
-  /** 这台电脑支持「交给伙伴」; 不支持时卡片保持原样。 */
   supported: boolean;
-  /** 当前接手的伙伴; null = 开新任务。 */
   companionBotId: string | null;
-  /** 接手伙伴的资料(已删除或还没读到时为 null)。 */
   companion: BotProfile | null;
   pending: boolean;
   change(companionBotId: string | null): Promise<void>;
@@ -67,7 +52,7 @@ export function useImReplyTarget(channel: PersonalReplyTargetChannel): ImReplyTa
     });
     void api.getPersonalReplyTarget!({ channel })
       .then((state) => { if (!cancelled) setCompanionBotId(state.companionBotId); })
-      .catch(() => { /* 读不到按开新任务显示; 切换时会报真实原因。 */ });
+      .catch(() => { });
     return () => { cancelled = true; off?.(); };
   }, [channel]);
 
@@ -94,7 +79,6 @@ export function useImReplyTarget(channel: PersonalReplyTargetChannel): ImReplyTa
   return { supported, companionBotId, companion, pending, change };
 }
 
-/** 收起态行尾的摘要: 交给伙伴时替代「Agent · 模型」。 */
 export function replyTargetSummary(target: ImReplyTarget, t: (key: string, options?: Record<string, unknown>) => string): string | null {
   if (!target.supported || !target.companionBotId) return null;
   return t('settings.imBot.replyTarget.summary', {
@@ -113,7 +97,6 @@ function matches(bot: BotProfile, query: string): boolean {
 export function ImReplyTargetField({ target, setting, official = false }: {
   target: ImReplyTarget;
   setting: keyof typeof imBotSettings;
-  /** 官方机器人: 交给伙伴后进伙伴那边单独的一条记录, 说明文案不同。 */
   official?: boolean;
 }) {
   const { t } = useTranslation();
@@ -128,7 +111,6 @@ export function ImReplyTargetField({ target, setting, official = false }: {
   const selectable = useMemo(() => bots.filter((bot) => (bot.status ?? 'active') === 'active'), [bots]);
   const searchable = selectable.length > SEARCH_THRESHOLD;
   const visible = useMemo(() => selectable.filter((bot) => matches(bot, query)), [selectable, query]);
-  // 接手的伙伴已暂停或被删除: 仍显示当前值, 让用户看得见并能改回。
   const unavailable = target.companionBotId && !selectable.some((bot) => bot.id === target.companionBotId)
     ? target.companionBotId
     : null;
@@ -137,7 +119,6 @@ export function ImReplyTargetField({ target, setting, official = false }: {
     setOpen(next);
     if (!next) setQuery('');
   }, []);
-  // 打开时 Radix 先把焦点放到选中项; 有搜索框时随后交给搜索框, 直接打字就能筛。
   useEffect(() => {
     if (!open || !searchable) return;
     const frame = requestAnimationFrame(() => searchRef.current?.focus({ preventScroll: true }));
@@ -153,7 +134,6 @@ export function ImReplyTargetField({ target, setting, official = false }: {
     if (next !== target.companionBotId) void target.change(next);
   };
   const onSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    // 方向键交给列表; 其余按键留在搜索框, 不触发列表的首字母跳转。
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Escape') return;
     event.stopPropagation();
     if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
@@ -215,7 +195,6 @@ export function ImReplyTargetField({ target, setting, official = false }: {
                       {t('settings.imBot.replyTarget.group')}
                     </SelectParts.Label>
                     {searchable ? (
-                      // 伙伴多时列表会滚动: 搜索框与「新建伙伴…」钉在上下两端, 一直看得见。
                       <div className="sticky top-0 z-10 bg-[var(--surface-elevated)] px-1 pb-1.5 pt-0.5" data-menu-row="skip">
                         <SearchInput
                           surface="panel"
@@ -252,7 +231,6 @@ export function ImReplyTargetField({ target, setting, official = false }: {
                   </SelectParts.Group>
                   <div className="sticky bottom-0 z-10 bg-[var(--surface-elevated)]">
                     <SelectParts.Separator className="mx-2 my-1 h-px bg-[var(--border-default)]" />
-                    {/* 钉住的行盖在滑动高亮层上面, 自己画高亮(同色)。 */}
                     <SelectParts.Item value={NEW_VALUE} className={cn(ITEM_CLASS, 'text-[var(--cmd-palette-item-meta)] data-[highlighted]:bg-sidebar-item-hover')}>
                       <span className="flex size-7 shrink-0 items-center justify-center"><Plus size={14} aria-hidden="true" /></span>
                       <span className="min-w-0 flex-1 truncate"><SelectParts.ItemText>{t('settings.imBot.replyTarget.newBuddy')}</SelectParts.ItemText></span>
@@ -265,7 +243,6 @@ export function ImReplyTargetField({ target, setting, official = false }: {
         }
       />
       {target.companion ? (
-        // 交给伙伴后模型、权限与记忆都在伙伴设置里改: 紧跟一行直达。
         <SettingsRow
           title={t('settings.imBot.replyTarget.openCompanion', { name })}
           hint={t('settings.imBot.replyTarget.companionSettingsHint')}
@@ -274,7 +251,6 @@ export function ImReplyTargetField({ target, setting, official = false }: {
         />
       ) : null}
       {creating ? (
-        // 现有的建伙伴对话框; 建好后直接交给它。
         <BotRosterView
           restoreFocus={() => triggerRef.current?.focus()}
           onClose={() => setCreating(false)}

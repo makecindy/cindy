@@ -3,32 +3,17 @@ import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 
-/**
- * `resumeOrcaWorkerSessionIfMissing` 的运行期行为（不是源码文本断言）。
- *
- * 背景：worker 冷启（focus / 派活）在 `bootstrapSession` 之后还有多条失败出口 ——
- * 插件 authority 复核（assertCurrent 抛错）、关闭协同 / 归档 / 显式 idle 的取消标记、
- * 会话已不是 active。任何一条失败都必须把刚拉起的 runtime 关掉，否则已归档 worker
- * 会留在运行态（review P1 + Security）。
- *
- * 该函数闭合在 registerMakerIpc 里，依赖 15 个符号；这里沿用仓库既有的
- * 「切源码 + new Function 注入依赖」手法真实执行它，覆盖三条失败出口与成功出口。
- */
 describe('resumeOrcaWorkerSessionIfMissing runtime cleanup', () => {
   const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8');
-  const fnSource = source.slice(
-    source.indexOf('  async function resumeOrcaWorkerSessionIfMissing('),
-    source.indexOf('  // focus 切换是纯 UI 操作,不再同步等待冷启动'),
-  );
+  const fnStart = source.indexOf('  async function resumeOrcaWorkerSessionIfMissing(');
+  const fnEnd = source.indexOf('  const orcaWorkerResumeScheduler = createOrcaWorkerResumeScheduler({', fnStart);
+  if (fnStart < 0 || fnEnd <= fnStart) throw new Error('resumeOrcaWorkerSessionIfMissing not found');
+  const fnSource = source.slice(fnStart, fnEnd);
 
   interface Overrides {
-    /** isCancelled 返回 true 的时机：'pre' | 'post' | null。 */
     cancelledAt?: 'pre' | 'post' | null;
-    /** 冷启动前读到的会话状态。 */
     sessionStatus?: string;
-    /** 冷启动后（post-bootstrap 复核）读到的会话状态；缺省与冷启动前相同。 */
     sessionStatusAfterBoot?: string;
-    /** 任务登记了下一次发送才生效的路线选择。 */
     stagedSelection?: boolean;
   }
 
@@ -40,14 +25,11 @@ describe('resumeOrcaWorkerSessionIfMissing runtime cleanup', () => {
       return { session: { id: opts.id } };
     });
     const markOrcaRoleIfNeeded = vi.fn(async () => undefined);
-    // cancelAt='pre' 表示任何时候都 true；'post' 表示只在 bootstrap 拉起 runtime 之后 true，
-    // 对应「冷启动过程中关闭协同 / 归档 / 显式 idle」。
     let booted = false;
     const isCancelled = vi.fn(() => {
       if (cancelledAt === 'pre') return true;
       return cancelledAt === 'post' && booted;
     });
-    // 预检查读一次、post-bootstrap 复核再读一次：支持“冷启动过程中被归档”。
     let statusReads = 0;
     const readStatus = () => {
       statusReads += 1;
@@ -80,9 +62,6 @@ describe('resumeOrcaWorkerSessionIfMissing runtime cleanup', () => {
       permissionModeOrAsk: (value: unknown) => value,
       directoryGrantsForRuntime: () => ({}),
       ensureRemoteReadyForSessionStart: async () => undefined,
-      // 本 PR 在 worker 唤醒路径补了任务级窗口预算注入（register.ts 的
-      // applySessionContextWindowBudgetToCreateOpts）；切片执行时它作为自由变量
-      // 出现，必须注入，否则 ReferenceError 盖住被测的失败出口语义。
       getActiveCatalog: () => undefined,
       applySessionContextWindowBudgetToCreateOpts: async () => undefined,
       bootstrapSession,
@@ -112,7 +91,6 @@ describe('resumeOrcaWorkerSessionIfMissing runtime cleanup', () => {
   it('closes the freshly booted session and rethrows when authority is revoked mid-boot', async () => {
     const { resume, target, closeSession, bootstrapSession, markOrcaRoleIfNeeded } =
       createRuntime();
-    // assertCurrent 调用序：ensure 前(1)、ensure 后(2)、bootstrap 后(3)。
     const assertCurrent = vi.fn(async () => {
       if (assertCurrent.mock.calls.length === 3) throw new Error('Revoked');
     });
@@ -169,9 +147,6 @@ describe('resumeOrcaWorkerSessionIfMissing runtime cleanup', () => {
     expect(closeSession).not.toHaveBeenCalled();
   });
 
-  // 2026-11-17: Workers at their subscription usage limit had a new source staged. Waking them
-  // (focus pre-warm or a Lead send) must not start the old route; the next send applies the
-  // choice and starts the new one.
   it('does not boot the old route while a route choice is staged', async () => {
     const { resume, target, bootstrapSession } = createRuntime({ stagedSelection: true });
 

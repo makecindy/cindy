@@ -3,9 +3,9 @@ import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
-// guard: Reanimated serializes worklet captures across UI/JS native runtimes.
-// A Node mock cannot reproduce a captured runOnJS wrapper becoming a non-callable
-// RemoteFunction; retain the original cross-runtime regression in required guard.
+import { resolveThemeColors } from '@/theme/tokens';
+import { contrastRatio } from './wallpaperContrast';
+
 it('invokes the composer attach bridge inline inside the worklet', () => {
   const source = readFileSync(
     resolve(process.cwd(), 'src/session/composerPullThrough.tsx'), 'utf8',
@@ -14,8 +14,6 @@ it('invokes the composer attach bridge inline inside the worklet', () => {
   expect(source).not.toMatch(/=\s*runOnJS\(setAttach\)/);
 });
 
-// guard: export spans Swift rendering, a hidden WebView, and the system share
-// extension's deferred file read. These contracts cannot run in the JS unit host.
 it('bounds native export and preserves the hidden document and system share boundaries', () => {
   const native = readFileSync(resolve(process.cwd(), 'modules/xdt-screenshot-monitor/ios/XdtScreenshotMonitorModule.swift'), 'utf8');
   expect(native).toContain('captureWidth * captureHeight <= conversationShareMaxSourcePixels');
@@ -33,13 +31,9 @@ it('bounds native export and preserves the hidden document and system share boun
   const completed = route.indexOf('shareCompleted = true;', share);
   expect(share).toBeGreaterThanOrEqual(0);
   expect(completed).toBeGreaterThan(share);
-  // Selection now closes before opening the sheet. File lifetime still follows
-  // the native promise, independent of that UI state.
   expect(route).toContain('if (!shareCompleted && localUri)');
 });
 
-// guard: native WebView commands and late callbacks cross the React/native host
-// boundary; the runtime models and richContentViews exercise their behavior.
 it('cancels native player loading and rejects callbacks after editor disposal', () => {
   const media = readFileSync(resolve(process.cwd(), 'src/session/mediaPlayerWebView.tsx'), 'utf8');
   const composer = readFileSync(resolve(process.cwd(), 'src/session/ComposerRichInput.tsx'), 'utf8');
@@ -49,10 +43,6 @@ it('cancels native player loading and rejects callbacks after editor disposal', 
   expect(composer).toContain('if (disposedRef.current) return;');
 });
 
-// guard: mobile-development.md native/runtime boundary and engineering-conventions.md section 3.2.
-// Native distribution authority, recording cleanup, and delegate/JS call sites must stay connected.
-// JS unit tests exercise their bridges but cannot execute Swift, Android delegates, or native clipping.
-// Keep existing cross-runtime assertions here; do not substitute these for the unit behavior suites.
 describe('mobile native boundary contracts', () => {
   it('keeps StoreKit 2 authoritative and receipt lookup as a fallback', () => {
     const swift = readFileSync(
@@ -79,7 +69,7 @@ describe('mobile native boundary contracts', () => {
       'utf8',
     );
     const settings = readFileSync(
-      resolve(process.cwd(), 'app/settings.tsx'),
+      resolve(process.cwd(), 'app/settings/about.tsx'),
       'utf8',
     );
 
@@ -89,11 +79,7 @@ describe('mobile native boundary contracts', () => {
     expect(swift).toContain('receiptName == "sandboxReceipt"');
     expect(moduleConfig).toContain('"platforms": ["apple"]');
     expect(moduleConfig).not.toContain('"android"');
-    // The async StoreKit lookup must complete inside the endpoint gate, before
-    // REVIEW_MODE is consumed by any update hook or settings screen.
     expect(endpointGate).toContain('resolveIsTestFlight: isTestFlightBuild');
-    // Startup, settings, and resume must all consume the resolved TestFlight
-    // state before deciding whether the full-package channel is available.
     for (const source of [startupBundleCheck, settings, resumeUpdateCheck]) {
       expect(source).toContain('isTestFlightBuild: IS_TESTFLIGHT_BUILD');
     }
@@ -117,9 +103,6 @@ describe('mobile native boundary contracts', () => {
     expect(source).toContain('unsignedIntegerValue(notification.userInfo?[AVAudioSessionRouteChangeReasonKey])');
   });
 
-  // guard: mobile-development.md native audio boundary — JS tests cannot run AVAudioSession or
-  // CoreAudio capture. Lock in speech-ready session mode, Bluetooth HFP input routing,
-  // and shared session ownership matching.
   it('configures iOS realtime voice capture for speech dynamics and Bluetooth HFP', () => {
     const swift = readFileSync(
       resolve(process.cwd(), 'modules/xdt-mobile-realtime-audio/ios/XdtMobileRealtimeAudioModule.swift'),
@@ -162,13 +145,13 @@ describe('mobile native boundary contracts', () => {
       'utf8',
     );
 
-    // iOS full-duplex VoiceProcessingIO + in-engine 24 kHz player + CarAudio-scoped fallback & interruption resume
     expect(iosModule).toContain('mode: .voiceChat');
     expect(iosModule).toContain('mode: .default');
     expect(iosModule).toContain('isCarAudioRoute');
     expect(iosModule).toContain('.allowBluetoothA2DP');
     expect(iosModule).toContain('ownedSessionMode');
     expect(iosModule).toContain('AVAudioEngineConfigurationChange');
+    expect(iosModule).toMatch(/guard self\.capture\.enqueuePlaybackItemId\([^\n]+\) else \{\s*self\.emitError\("Realtime audio playback failed\.", playbackFailed: true\)\s*self\.stopCaptureLocked\(deactivateImmediately: true\)\s*return false/);
     expect(iosModule).toContain('AVAudioSession.InterruptionType.ended');
     expect(iosModule).toContain('.shouldResume');
     expect(iosModule).toContain('chunkIndexBase');
@@ -188,7 +171,6 @@ describe('mobile native boundary contracts', () => {
     expect(iosModule).toContain('let allowBackground = voiceProcessing && ((options?["allowBackground"] as? Bool) ?? false)');
     expect(iosModule).toContain('guard !((self.isCapturing || self.interruptedVoiceCall) && self.allowBackgroundCapture) else { return }');
 
-    // CarPlay glossary terminology, native on-demand CPInformationTemplate live captions, host metadata, background survival, non-cancelling disconnect, and pop-race guard
     const carPlayStrings = readFileSync(
       resolve(process.cwd(), 'modules/cindy-carplay/ios/en.lproj/Localizable.strings'),
       'utf8',
@@ -197,28 +179,139 @@ describe('mobile native boundary contracts', () => {
       resolve(process.cwd(), 'modules/cindy-carplay/ios/CindyCarPlaySceneDelegate.swift'),
       'utf8',
     );
+    const carPlayBootstrap = readFileSync(
+      resolve(process.cwd(), 'modules/cindy-carplay/ios/CindyCarPlayBootstrap.swift'),
+      'utf8',
+    );
     const carPlayModule = readFileSync(
       resolve(process.cwd(), 'modules/cindy-carplay/ios/CindyCarPlayModule.swift'),
       'utf8',
     );
     expect(carPlayStrings).toContain('"companions" = "Buddies";');
     expect(carPlayStrings).not.toMatch(/=\s*"[^"]*companions?/i);
-    expect(carPlayModule).toContain('AsyncFunction("setTranscript")');
-    expect(carPlayModule).toContain('CarPlayTranscriptPayloadRecord');
+    expect(carPlayModule).not.toContain('setTranscript');
+    expect(carPlayModule).not.toContain('CarPlayTranscriptPayloadRecord');
+    expect(carPlayModule).toContain('AsyncFunction("setRecent")');
+    expect(carPlayModule).toContain('AsyncFunction("speak")');
+    expect(carPlayModule).toContain('CindyCarPlayBootstrap.hasConnectedScene');
+    expect(carPlayModule).toContain('Property("enabled") { Self.isCarPlayEnabled() }');
+    expect(carPlayBootstrap).toContain('connectingSceneSession.role == .carTemplateApplication');
+    expect(carPlayBootstrap).toContain('CindyCarPlaySceneDelegate.self');
+    expect(carPlayBootstrap).toContain('CindyCarPlayUnsupportedSceneDelegate.self');
+    expect(carPlayDelegate).toContain('CindyCarPlayUnsupportedSceneDelegate');
+    expect(carPlayDelegate.match(/CindyCarPlayBootstrap\.markSceneConnected\(\)/g)).toHaveLength(2);
+    expect(carPlayDelegate).toContain('sections: [CPListSection(items: [item])]');
     expect(carPlayDelegate).toContain('Self.liveCallStates.contains(self.state)');
+
+    const usageWidgets = readFileSync(
+      resolve(process.cwd(), 'plugins/usage-widgets/CindyUsageWidgets.swift'),
+      'utf8',
+    );
+    const timelineBlock = usageWidgets.slice(
+      usageWidgets.indexOf('func timeline('),
+      usageWidgets.indexOf('private static func resolveState('),
+    );
+    expect(timelineBlock).toContain('let resolved = Self.resolveState(configuration)');
+    expect(timelineBlock).not.toContain('Self.entry(');
+
+    const watchAudio = readFileSync(
+      resolve(process.cwd(), 'plugins/watch-voice/WatchVoiceAudioEngine.swift'),
+      'utf8',
+    );
+    const removeTapIndex = watchAudio.indexOf('inputNode.removeTap(onBus: 0)');
+    const installTapIndex = watchAudio.indexOf('inputNode.installTap(onBus: 0');
+    expect(removeTapIndex).toBeGreaterThan(-1);
+    expect(installTapIndex).toBeGreaterThan(removeTapIndex);
+    expect(watchAudio).toContain('engine.isRunning,');
+    expect(watchAudio).toContain('engine.attachedNodes.contains(player)');
+    expect(watchAudio).toContain('forName: .AVAudioEngineConfigurationChange');
+
+    const audioCaptureObjC = readFileSync(
+      resolve(process.cwd(), 'modules/xdt-mobile-realtime-audio/ios/XdtAudioCapture.m'),
+      'utf8',
+    );
+    expect(audioCaptureObjC).toContain('AudioCaptureExceptionError(NSException *exception)');
+    expect(audioCaptureObjC).toContain('_player.engine != _engine');
+    expect(audioCaptureObjC).toContain('_cuePlayer.engine != _engine');
+    expect(audioCaptureObjC).toContain('if (!marker) return NO;');
+    expect((audioCaptureObjC.match(/@catch \(NSException \*exception\)/g) ?? []).length).toBeGreaterThanOrEqual(8);
+
+    const holdToTalkSpeech = readFileSync(
+      resolve(process.cwd(), 'modules/cindy-hold-to-talk/ios/HoldToTalkSpeech.swift'),
+      'utf8',
+    );
+    const holdToTalkPodspec = readFileSync(
+      resolve(process.cwd(), 'modules/cindy-hold-to-talk/ios/CindyHoldToTalk.podspec'),
+      'utf8',
+    );
+    const holdToTalkObjCHeader = readFileSync(
+      resolve(process.cwd(), 'modules/cindy-hold-to-talk/ios/CindyHoldToTalkObjCException.h'),
+      'utf8',
+    );
+    const holdToTalkObjCImpl = readFileSync(
+      resolve(process.cwd(), 'modules/cindy-hold-to-talk/ios/CindyHoldToTalkObjCException.m'),
+      'utf8',
+    );
+    expect(holdToTalkPodspec).toContain("s.source_files = '**/*.{h,m,swift}'");
+    expect(holdToTalkPodspec).toContain("'DEFINES_MODULE' => 'YES'");
+    expect(holdToTalkObjCHeader).toContain('+ (BOOL)tryExecute:');
+    expect(holdToTalkObjCImpl).toContain('@catch (NSException *exception)');
+    const holdRemoveTap = holdToTalkSpeech.indexOf('input.removeTap(onBus: 0)');
+    const holdInstallTap = holdToTalkSpeech.indexOf('input.installTap(onBus: 0');
+    expect(holdRemoveTap).toBeGreaterThan(-1);
+    expect(holdInstallTap).toBeGreaterThan(holdRemoveTap);
+    expect(holdToTalkSpeech).toContain('CindyHoldToTalkObjCException.tryExecute');
+
+    const expoUiPatch = readFileSync(
+      resolve(process.cwd(), '../../dependency-patches/@expo__ui@58.0.27.patch'),
+      'utf8',
+    );
+    expect(expoUiPatch).toContain('FormInitialScrollCoordinator');
+    expect(expoUiPatch).toContain('scrollCoordinator.cancel()');
+    expect(expoUiPatch).toContain('!(props?.children ?? []).isEmpty');
+    expect(expoUiPatch).toContain('transaction.animation = nil');
+
+    const expoSharingPatch = readFileSync(
+      resolve(process.cwd(), '../../dependency-patches/expo-sharing@58.0.22.patch'),
+      'utf8',
+    );
+    const workspaceManifest = readFileSync(
+      resolve(process.cwd(), '../../pnpm-workspace.yaml'),
+      'utf8',
+    );
+    expect(workspaceManifest).toContain(
+      'expo-sharing@58.0.22: dependency-patches/expo-sharing@58.0.22.patch',
+    );
+    expect(expoSharingPatch).toContain('resolvePresenterViewController');
+    expect(expoSharingPatch).toContain('UIDevice.current.userInterfaceIdiom == .pad');
+    expect(expoSharingPatch).toContain('viewController.viewIfLoaded?.window != nil');
+    expect(expoSharingPatch).toContain('SceneGeometry.keyWindow()');
+    expect(expoSharingPatch).toContain('sourceBounds.midX');
+    expect(expoSharingPatch).toContain('sourceBounds.maxY');
+
+    const incomingShare = readFileSync(
+      resolve(process.cwd(), 'modules/cindy-incoming-share/ios/CindyIncomingShareModule.swift'),
+      'utf8',
+    );
+    expect(incomingShare).toContain('beginBackgroundTask(withName: "CindyIncomingShareLock")');
+    expect(incomingShare).toContain('endBackgroundTask(');
     expect(carPlayDelegate).not.toContain('AVAudioSession.interruptionNotification');
     expect(carPlayDelegate).toContain('isPoppingToRoot');
     expect(carPlayDelegate).toContain('contentStyleDidChange');
     expect(carPlayDelegate).not.toContain('maybeAutoOpenCaptions');
-    expect(carPlayDelegate).toContain('makeCaptionsBarButton');
+    expect(carPlayDelegate).not.toContain('makeCaptionsBarButton');
+    expect(carPlayDelegate).toContain('makeRecentList');
+    expect(carPlayDelegate).toContain('CPVoiceControlTemplate');
+    expect(carPlayDelegate).toContain('CPListTemplate.maximumItemCount');
     expect(carPlayDelegate).toContain('CPInformationTemplate');
-    expect(carPlayDelegate).toContain('refreshCaptionsIfVisible');
+    expect(carPlayDelegate).not.toContain('refreshCaptionsIfVisible');
+    expect(carPlayDelegate).toContain('reader.stop()');
+    expect(carPlayDelegate).toContain('reader.read(text)');
     expect(carPlayDelegate).toContain('row["hostName"]');
     expect(carPlayDelegate).toContain('row["hostOnline"]');
     const disconnectBlock = carPlayDelegate.slice(carPlayDelegate.indexOf('func disconnect()'));
     expect(disconnectBlock).not.toContain('command?("cancel")');
 
-    // Android full-duplex MODE_IN_COMMUNICATION + AcousticEchoCanceler + AudioTrack player
     expect(androidCapture).toContain('VOICE_COMMUNICATION');
     expect(androidCapture).toContain('AcousticEchoCanceler');
     expect(androidModule).toContain('MODE_IN_COMMUNICATION');
@@ -228,12 +321,9 @@ describe('mobile native boundary contracts', () => {
     expect(androidModule).toContain('AsyncFunction("setCaptureMuted")');
     expect(androidModule).toContain('AsyncFunction("playCue")');
 
-    // Cold-update capability probe gracefully detects older native binaries
     expect(jsBridge).toContain('isMobileVoiceCallAudioSupported');
     expect(jsBridge).toContain('startMobileVoiceCallAudio');
 
-    // Voice call bar waveform must run on the GPU native driver (never JS-driven setNativeProps height)
-    // to prevent iOS background CPU watchdog kills during locked-screen CarPlay calls.
     const voiceCallBar = readFileSync(
       resolve(process.cwd(), 'src/voice-call/MobileVoiceCallBar.tsx'),
       'utf8',
@@ -261,6 +351,38 @@ describe('mobile native boundary contracts', () => {
     }
     expect(newSessionSource).toContain('cancelVoiceForDeviceSwitch();');
     expect(existingSessionSource).toContain('cancelVoiceForAppBackground();');
+  });
+
+  it('releases composer focus that a covering sheet or alert window leaves without a keyboard', () => {
+    const source = readFileSync(
+      resolve(process.cwd(), 'modules/cindy-composer/ios/CindyComposerModule.swift'),
+      'utf8',
+    );
+    const nativeInputSource = readFileSync(
+      resolve(process.cwd(), 'src/session/ComposerNativeInput.ios.tsx'),
+      'utf8',
+    );
+
+    expect(source).toContain('Constant("keyboardRecovery") { true }');
+    expect(source).toContain('Constant("interruptedKeyboardRecovery") { true }');
+    expect(source).toContain('private var softwareKeyboardExpected = false');
+    expect(source).toContain('if frame.height != 0 { softwareKeyboardExpected = false }');
+    expect(source).toContain('UIResponder.keyboardWillHideNotification');
+    expect(source).toContain('UIResponder.keyboardDidHideNotification');
+    expect(source).toContain('pending.append(contentsOf: controller.children)');
+    expect(source).toContain('if let scene = window.windowScene');
+    expect(source).toContain('guard editor.isFirstResponder, coveredByPresentation else { return }');
+    expect(source).toContain('AsyncFunction("focus") { (view: CindyComposerView) in view.focus() }');
+    expect(source).toContain('AsyncFunction("blur") { (view: CindyComposerView) in view.blur() }');
+    expect(source).toContain('guard !releasingForPresentation else { return }');
+    expect(source).toContain('isSoftwareKeyboardFrame');
+    expect(source).toContain('let wasVisible = softwareKeyboardVisible');
+    expect(source).toContain('DispatchQueue.main.async { [weak self] in');
+    expect(source).toContain('recoverKeyboardIfNeeded()');
+    expect(source).toContain('if !editor.isScrollEnabled && editor.contentOffset != .zero');
+    expect(nativeInputSource).toContain('nativeKeyboardRecoveryAvailable');
+    expect(nativeInputSource).toContain('interruptedKeyboardRecovery');
+    expect(nativeInputSource).toContain('useIosKeyboardFocusRecovery');
   });
 
   it('wires first-party Apple, public Google, and the minimal official WeChat bridge', () => {
@@ -360,11 +482,12 @@ describe('mobile native boundary contracts', () => {
     expect(iosSubscriber).toContain('continue userActivity: NSUserActivity');
   });
 
-  // DESIGN §5: the same native ancestor must clip input, palette, and held cards.
   it('keeps all bottom controls under the native reservation clipping ancestor', () => {
     const source = ts.createSourceFile('session.tsx', readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
     const elements = new Map<string, ts.JsxElement>();
+    const statuses: ts.JsxSelfClosingElement[] = [];
     function visit(node: ts.Node) {
+      if (ts.isJsxSelfClosingElement(node) && node.tagName.getText(source) === 'ComposerActivityStatus') statuses.push(node);
       if (ts.isJsxElement(node)) {
         const id = node.openingElement.attributes.properties.find(prop => ts.isJsxAttribute(prop) && prop.name.getText(source) === 'testID') as ts.JsxAttribute | undefined;
         if (id?.initializer && ts.isStringLiteral(id.initializer)) elements.set(id.initializer.text, node);
@@ -377,11 +500,17 @@ describe('mobile native boundary contracts', () => {
     expect(layer.parent).toBe(viewport);
     expect(layer.openingElement.getText(source)).toContain('ref={bottomOverlayRef}');
     expect(viewport.openingElement.getText(source)).toContain('pointerEvents="box-none"');
-    for (const component of ['SessionComposerPalette', 'ComposerActivityStatus', 'SessionComposerInput']) {
-      expect(viewport.getText(source)).toContain('<' + component);
-    }
+    expect(statuses).toHaveLength(1);
+    expect(ts.findAncestor(statuses[0], ts.isVariableDeclaration)?.name.getText(source)).toBe('renderActivity');
+    const bottom = layer.getText(source);
+    expect(bottom).toContain('<SessionComposerPalette');
+    expect(bottom).toContain('{renderActivity(false)}');
+    expect(bottom).toMatch(/<SessionComposerInput\b[^>]*\brenderActivity=\{splitComposer \? renderActivity : undefined\}/);
+    const header = elements.get('session.composerHeader')!;
+    expect(ts.findAncestor(header, ts.isFunctionDeclaration)?.name?.text).toBe('SessionComposerInput');
+    expect(header.getText(source)).toContain('{renderActivity(');
+    expect(header.getText(source)).toContain('<ComposerPrButton');
   });
-  // mobile-development.md: Metro-only manifest routing must not enter native fingerprint config.
   it('connects Metro manifest injection to runtime while keeping dev release routing outside production config', () => {
     const runtime = readFileSync(resolve(process.cwd(), 'src/config/env.ts'), 'utf8');
     const config = readFileSync(resolve(process.cwd(), 'app.config.js'), 'utf8');
@@ -393,21 +522,28 @@ describe('mobile native boundary contracts', () => {
   });
 });
 
-// guard: mobile-development.md Google Play install authority: all JS update entry points must honor it.
 it('keeps content OTA independent while suppressing website APK checks on Google Play installs', () => {
 const layout = readFileSync(resolve(process.cwd(), 'app/_layout.tsx'), 'utf8');
 expect(layout).toContain('const otaReady = useStartupOtaGate(channel);');
-const settings = readFileSync(resolve(process.cwd(), 'app/settings.tsx'), 'utf8');
+const settings = readFileSync(resolve(process.cwd(), 'app/settings/about.tsx'), 'utf8');
 expect(settings).toContain('isGooglePlayInstallation: playManagedUpdates,');
 expect(settings).toContain('checkBundleUpdate: bundleCheckEnabled ? checkBundleUpdate : undefined,');
 expect(settings).toContain('const updateCheckEnabled = bundleCheckEnabled || updatesEnabled;');
 expect(settings).toContain("t('settings.version.googlePlayUpdateManaged')");
 });
 
-// guard: native persistent history hosts must wrap routes and replace route prefetch ownership.
 describe('persistent native history ownership', () => {
-  // guard: mobile-development.md native rendering boundary; a route-local notice cannot
-  // paint above Android's opaque resident message surface regardless of its zIndex.
+  const hostParent = (node: ts.Node, source: ts.SourceFile): ts.Node | undefined => {
+    let parent: ts.Node | undefined = node.parent;
+    while (
+      parent
+      && ts.isJsxElement(parent)
+      && parent.openingElement.tagName.getText(source) === 'RenderDiagnosticBoundary'
+    ) {
+      parent = parent.parent;
+    }
+    return parent;
+  };
   it('hosts transient route notices above the resident message surface', () => {
     const source = ts.createSourceFile('session.tsx', readFileSync(
       resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8',
@@ -419,15 +555,29 @@ describe('persistent native history ownership', () => {
     };
     visit(source);
     expect(notices).toHaveLength(1);
-    const parent = notices[0]!.parent;
-    expect(ts.isJsxElement(parent)).toBe(true);
-    if (!ts.isJsxElement(parent)) return;
+    const parent = hostParent(notices[0]!, source);
+    expect(parent && ts.isJsxElement(parent)).toBe(true);
+    if (!parent || !ts.isJsxElement(parent)) return;
     expect(parent.openingElement.tagName.getText(source)).toBe('MessageHistoryOverlay');
-    // Unlike the sidebar panel, a notice needs the overlay on persistent layouts too.
     expect(parent.openingElement.attributes.properties).toHaveLength(0);
   });
-  // guard: keep the real route wired to the shared list and native clipping layers.
-  // The provider behavior suite cannot exercise Android native stacking.
+  it('mounts plugin shortcut overlays above the resident message surface and composer', () => {
+    const raw = readFileSync(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
+    const source = ts.createSourceFile('session.tsx', raw, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const overlays: ts.JsxExpression[] = [];
+    const visit = (node: ts.Node) => {
+      if (ts.isJsxExpression(node) && node.expression?.getText(source) === 'taskPlugins.overlay') overlays.push(node);
+      ts.forEachChild(node, visit);
+    };
+    visit(source);
+    expect(overlays).toHaveLength(1);
+    const parent = hostParent(overlays[0]!, source);
+    expect(parent && ts.isJsxElement(parent)).toBe(true);
+    if (!parent || !ts.isJsxElement(parent)) return;
+    expect(parent.openingElement.tagName.getText(source)).toBe('MessageHistoryOverlay');
+    expect(parent.openingElement.attributes.properties).toHaveLength(0);
+    expect(overlays[0]!.getStart(source)).toBeGreaterThan(raw.indexOf('testID="session.mainLayer"'));
+  });
   it('keeps the persistent sidebar on the shared list below its native host', () => {
     const home = readFileSync(resolve(process.cwd(), 'src/session/HomeSurface.tsx'), 'utf8');
     expect(home).toContain('{residentList.enabled ? (');
@@ -445,7 +595,6 @@ describe('persistent native history ownership', () => {
     expect(home).not.toContain('useRecentTaskPreload');
     expect(home).not.toContain('router.prefetch');
     const layout = readFileSync(resolve(process.cwd(), 'app/_layout.tsx'), 'utf8');
-    // Source structure is independent of checkout line endings.
     for (const source of [layout.replace(/\r\n/g, '\n'), layout.replace(/\r?\n/g, '\r\n')]) {
       const provider = source.search(/<RecentMessageHistoriesProvider(?:\s|>)/);
       const residentProvider = source.indexOf('<ResidentHomeListProvider>');
@@ -459,5 +608,169 @@ describe('persistent native history ownership', () => {
         source.indexOf('</ResidentHomeListProvider>'),
       );
     }
+  });
+});
+
+describe('android on-device speech pipe lifecycle', () => {
+  it('retains pipe read descriptor across async startListening and closes it on listener or cleanup', () => {
+    const source = readFileSync(
+      resolve(
+        process.cwd(),
+        'modules/cindy-hold-to-talk/android/src/main/java/com/xd/cindy/holdtotalk/CindyHoldToTalkModule.kt',
+      ),
+      'utf8',
+    ).replace(/\r\n/g, '\n');
+    const startIdx = source.indexOf('createdRecognizer.startListening(intent)');
+    const clearIdx = source.indexOf('readFd = null', startIdx);
+    expect(startIdx).toBeGreaterThan(-1);
+    expect(clearIdx).toBeGreaterThan(startIdx);
+    expect(source.slice(startIdx, clearIdx)).not.toContain('readFd?.close()');
+    expect(source).toContain('readFd = pipe[0]');
+    expect(source).toContain('private fun closeReadEnd()');
+    expect(source).toContain('override fun onReadyForSpeech(params: Bundle?) {\n      closeReadEnd()');
+  });
+});
+
+describe('mobile file open-with native boundary contracts', () => {
+  it('declares Android ACTION_VIEW only for content/file schemes and whitelisted MIME types', () => {
+    const manifest = readFileSync(
+      resolve(process.cwd(), 'modules/cindy-incoming-share/android/src/main/AndroidManifest.xml'),
+      'utf8',
+    );
+    const viewFilter = manifest
+      .match(/<intent-filter>[\s\S]*?<\/intent-filter>/g)
+      ?.find((block) => block.includes('android.intent.action.VIEW'));
+    expect(viewFilter).toBeDefined();
+    const filter = viewFilter!;
+    expect(filter).toContain('android.intent.category.DEFAULT');
+    expect(filter).toContain('android.intent.category.BROWSABLE');
+    expect(filter).toContain('android:scheme="content"');
+    expect(filter).toContain('android:scheme="file"');
+    expect(filter).not.toContain('android:scheme="http"');
+    expect(filter).not.toContain('android:scheme="https"');
+    expect(filter).toContain('android:mimeType="application/pdf"');
+    expect(filter).toContain('android:mimeType="text/*"');
+    expect(filter).toContain('android:mimeType="image/*"');
+    expect(filter).toContain('android:mimeType="application/json"');
+    expect(filter).toContain('android:mimeType="application/zip"');
+    expect(filter).toContain(
+      'android:mimeType="application/vnd.openxmlformats-officedocument.wordprocessingml.document"',
+    );
+    expect(filter).not.toContain('android:mimeType="*/*"');
+    expect(filter).not.toContain('android:mimeType="application/octet-stream"');
+    expect(filter).not.toContain('android:mimeType="audio/*"');
+    expect(filter).not.toContain('android:mimeType="video/*"');
+    expect(filter).not.toContain('android:mimeType="application/vnd.android.package-archive"');
+  });
+
+  it('registers the iOS AppDelegate subscriber and gates file:// open handling cleanly', () => {
+    const moduleConfig = JSON.parse(
+      readFileSync(resolve(process.cwd(), 'modules/cindy-incoming-share/expo-module.config.json'), 'utf8'),
+    );
+    expect(moduleConfig.apple?.appDelegateSubscribers).toContain('CindyIncomingShareAppDelegateSubscriber');
+
+    const swift = readFileSync(
+      resolve(process.cwd(), 'modules/cindy-incoming-share/ios/CindyIncomingShareModule.swift'),
+      'utf8',
+    );
+    expect(swift).toContain('Events("onIncomingShareUpdated")');
+    expect(swift).toContain('class CindyIncomingShareAppDelegateSubscriber: ExpoAppDelegateSubscriber');
+    expect(swift).toContain('guard url.isFileURL else { return false }');
+    expect(swift).toContain('url.startAccessingSecurityScopedResource()');
+    expect(swift).toContain('beginBackgroundTask(withName: "CindyIncomingShareOpenFile")');
+    expect(swift).toContain('lifetime.expire(on: app)');
+    expect(swift).toContain('activeCoordinator?.cancel()');
+    expect(swift).toContain('app.endBackgroundTask(activeTaskId)');
+    expect(swift).toContain('CindyIncomingShareUpdateBridge.shared.notifyUpdated()');
+    expect(swift).toContain('IncomingShareOpenFileIntake.importFile(');
+
+    const activity = readFileSync(
+      resolve(
+        process.cwd(),
+        'modules/cindy-incoming-share/android/src/main/java/app/cindy/incomingshare/IncomingShareActivity.kt',
+      ),
+      'utf8',
+    );
+    expect(activity).toContain('IncomingShareIntake.isOwnContentAuthority(');
+    expect(activity).toContain('!fileTarget.isFile');
+  });
+});
+
+describe('iOS Live Activity lock screen banner colors', () => {
+  const widgets = resolve(process.cwd(), 'plugins/usage-widgets');
+  const activity = readFileSync(resolve(widgets, 'CindyAgentActivityWidget.swift'), 'utf8').replace(/\r\n/g, '\n');
+  const palette = readFileSync(resolve(widgets, 'WidgetPalette.swift'), 'utf8');
+  const between = (start: string, end: string) => {
+    const from = activity.indexOf(start);
+    const to = activity.indexOf(end, from);
+    expect(from, start).toBeGreaterThan(-1);
+    expect(to, end).toBeGreaterThan(from);
+    return activity.slice(from, to);
+  };
+
+  it.each(['running', 'attention', 'completed'])('keeps %s text legible on light and unchanged on dark', (status) => {
+    const background = palette.match(/static let background = dynamic\(rgb\(0x([0-9A-F]{6})\), rgb\(0x([0-9A-F]{6})\)\)/);
+    const ink = activity.match(new RegExp(`${status}: bannerInk\\(0x([0-9A-F]{6}), dark: standard\\.${status}\\)`));
+    expect(ink, `${status} banner ink`).not.toBeNull();
+    expect(contrastRatio(`#${ink![1]}`, `#${background![1]}`)).toBeGreaterThanOrEqual(4.5);
+    if (status === 'attention') {
+      expect(`#${ink![1]}`).toBe(resolveThemeColors('light', true).statusAwaiting);
+    }
+
+    expect(activity).toContain(`static let ${status} = Color("agent-island-${status}")`);
+    const { components } = JSON.parse(readFileSync(
+      resolve(widgets, `Assets.xcassets/agent-island-${status}.colorset/Contents.json`), 'utf8',
+    )).colors[0].color;
+    const dark = '#' + [components.red, components.green, components.blue]
+      .map((value) => Math.round(Number(value) * 255).toString(16).padStart(2, '0')).join('');
+    expect(contrastRatio(dark, `#${background![2]}`)).toBeGreaterThanOrEqual(4.5);
+    expect(activity).toContain('UIColor { $0.userInterfaceStyle == .dark ? UIColor(dark) : light }');
+  });
+
+  it('applies banner inks only to lock screen status text and counts', () => {
+    const banner = between('private struct AgentActivityBanner: View', '\n}\n');
+    expect(banner).toContain('.foregroundStyle(state.tint(in: .banner))');
+    expect(banner).toContain('AgentActivityCounts(state: state, size: 18, tints: .banner)');
+    expect(banner).toContain('AgentActivityMascot(state: state, size: 38, showBadge: true)');
+    expect(activity.match(/: \.banner\)|in: \.banner\)/g)).toHaveLength(2);
+    expect(activity).toContain('var tint: Color { tint(in: .standard) }');
+    expect(activity).toContain('var tints = AgentActivityTints.standard');
+    expect(activity).toContain('static let standard = Self(running: AgentActivityPalette.running, attention: AgentActivityPalette.attention, completed: AgentActivityPalette.completed)');
+
+    const island = between('} dynamicIsland: { context in', '.keylineTint(state.tint)');
+    expect(island).toContain('AgentActivityCounts(state: state, size: 20, showLabels: true)');
+    expect(island.match(/AgentActivityCompactCounts\(state: state\)/g)).toHaveLength(2);
+    expect(island).toContain('AgentActivityCompactCounts(state: state, limitedWidth: limited)');
+    expect(island).not.toContain('tints:');
+    expect(between('struct AgentActivityGlance: View', '\n}\n')).not.toContain('.banner');
+  });
+
+  it('marks pending work with a dot on compact and minimal islands and keeps narrow islands readable', () => {
+    const mascot = between('private struct AgentActivityMascot', 'private struct AgentActivityCounts');
+    expect(mascot).toContain('let pending = state.status != "stale" && (state.attentionCount > 0 || state.status == "attention")');
+    expect(mascot).toContain('return pending ? AgentActivityTints.standard.attention : nil');
+    expect(mascot).toContain('return showBadge || showsCompanion ? state.tint : nil');
+    expect(mascot).toContain('.accessibilityLabel(accessibilityText ?? Text(state.detail))');
+
+    const compact = between('private struct AgentActivityCompactCounts', 'private struct AgentActivityAttentionBreakdown');
+    expect(compact).toContain('private let tints = AgentActivityTints.standard');
+    expect(compact).toContain('number(state.noticeCount).foregroundStyle(state.attentionCount > 0 ? tints.attention : tints.completed)');
+    expect(compact).toContain('&& (state.noticeCount > 9 || state.runningCount > 9) {');
+    expect(compact).toContain('.font(.system(size: 12, weight: .semibold, design: .rounded))');
+    expect(compact).toContain('limitedWidth && value > 99 ? Text(verbatim: "99+")');
+    expect(compact).toContain('@Environment(\\.isDynamicIslandLimitedInWidth)');
+    expect(compact).toContain('.accessibilityLabel(agentActivityCountLabel(state))');
+    expect(compact).toContain('activity.pendingCount');
+    expect(compact).toContain('activity.unreadCount');
+
+    const leading = between('} compactLeading: {', '} compactTrailing: {');
+    expect(leading.match(/pendingDot: true/g)).toHaveLength(3);
+    expect(leading).toContain('.padding(.trailing, limited ? 3 : 0)');
+    const minimal = between('} minimal: {', '.keylineTint(state.tint)');
+    expect(minimal).toContain('showBadge: true, pendingDot: true, dotInset: 3,');
+    expect(mascot).toContain('.offset(x: -dotInset, y: -dotInset)');
+    expect(minimal).toContain('agentActivityCountLabel(state)');
+    expect(minimal).not.toContain('.accessibilityLabel(');
+    expect(activity.match(/pendingDot: true/g)).toHaveLength(4);
   });
 });

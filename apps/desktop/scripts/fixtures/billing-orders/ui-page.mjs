@@ -4,8 +4,8 @@ export default {
   name: 'billing-orders',
   entry: './preview.tsx',
   viewport: { width: 1040, height: 700 },
-  real: 'Existing BillingSettingsSection, OrderHistoryCard, BillingRequestDialog, billing money/date formatting and localized strings',
-  notCovered: 'Real payment/provider traffic, main/preload IPC, account loading, subscription actions and native mail application',
+  real: 'Existing BillingSettingsSection, OrderHistoryCard, RefundRequestDialog, BillingRequestDialog, billing money/date formatting and localized strings',
+  notCovered: 'Real payment/provider traffic, main/preload IPC, account loading, subscription actions, native mail application and a server that accepts in-app refund requests',
   cases: {
     default: { about: 'Paid renewal, tax-inclusive top-up and partially refunded upgrade in the existing list' },
     narrow: { about: 'Narrow existing list with long historical product name', viewport: { width: 560, height: 900 } },
@@ -17,6 +17,10 @@ export default {
     'invoice-narrow': { about: 'Long transaction number in a narrow invoice dialog', viewport: { width: 360, height: 900 } },
     'refund-list': { about: 'Refund and invoice buttons are directly visible on each order row' },
     'refund-list-narrow': { about: 'Both order actions stay visible in a narrow list', viewport: { width: 560, height: 900 } },
+    'request-form': { about: 'In-app refund request: reason field before submitting' },
+    'request-form-narrow': { about: 'In-app refund request form at 360px', viewport: { width: 360, height: 900 } },
+    'request-progress': { about: 'Order rows showing submitted, refunding, declined and refunded requests; progress dialog with withdrawal' },
+    'request-progress-narrow': { about: 'Refund request statuses in a narrow list', viewport: { width: 560, height: 900 } },
     'refund-alipay': { about: 'Refund email dialog for an Alipay subscription invoice' },
     'refund-stripe': { about: 'Refund email dialog for a Stripe top-up' },
     'refund-narrow': { about: 'Refund dialog and long transaction ID at 360px', viewport: { width: 360, height: 900 } },
@@ -36,9 +40,34 @@ export default {
       assert.ok(emailBox.x >= 0 && emailBox.x + emailBox.width <= ui.viewport.width, 'Email stays inside the viewport');
       await ui.capture('support-footer');
     }
+    if (ui.case.startsWith('request-form')) {
+      await page.getByRole('button', { name: await ui.t('billing.orders.refund.action'), exact: true }).first().click();
+      const dialog = page.getByRole('alertdialog');
+      const submit = dialog.getByRole('button', { name: await ui.t('billing.orders.refundRequest.submit'), exact: true });
+      assert.equal(await submit.isDisabled(), true, 'Submitting needs a reason');
+      await dialog.getByRole('textbox').fill('I bought the wrong plan and have not used it yet.');
+      assert.equal(await submit.isDisabled(), false);
+      await ui.capture('request-form');
+    }
+    if (ui.case.startsWith('request-progress')) {
+      for (const status of ['SUBMITTED', 'REFUNDING', 'REJECTED']) {
+        assert.equal(await page.getByText(await ui.t(`billing.orders.refundRequest.status.${status}`), { exact: true }).count(), 1);
+      }
+      assert.equal(await page.getByRole('listitem').nth(3).getByRole('button', { name: await ui.t('billing.orders.refund.action'), exact: true }).count(), 0,
+        'A fully refunded order offers no refund entry');
+      await ui.capture('request-rows');
+      await page.getByRole('button', { name: await ui.t('billing.orders.refundRequest.viewAction'), exact: true }).first().click();
+      const dialog = page.getByRole('alertdialog');
+      assert.equal(await dialog.getByRole('button', { name: await ui.t('billing.orders.refundRequest.cancelAction'), exact: true }).count(), 1);
+      assert.equal(await dialog.getByRole('textbox').count(), 0);
+      await ui.capture('request-progress');
+    }
     if (ui.case.startsWith('refund-') && !ui.case.startsWith('refund-list')) {
       const index = ui.case === 'refund-stripe' ? 1 : 0;
       await page.getByRole('button', { name: await ui.t('billing.orders.refund.action'), exact: true }).nth(index).click();
+      await page.getByRole('alertdialog').getByRole('textbox').fill('Wrong plan');
+      await page.getByRole('button', { name: await ui.t('billing.orders.refundRequest.submit'), exact: true }).click();
+      await page.getByRole('button', { name: await ui.t('billing.orders.refund.sendAction'), exact: true }).waitFor();
       const dialog = page.getByRole('alertdialog');
       assert.equal(await dialog.getByRole('button', { name: 'feedback@cindy.app', exact: true }).count(), 1);
       assert.equal(await dialog.getByText(ui.case === 'refund-stripe' ? 'pi_topup_fixture' : '2026110522001400000000123456', { exact: true }).count(), 1);
@@ -69,10 +98,8 @@ export default {
           assert.equal(invoiceBox.y, refundBox.y, 'Order actions stay on the same desktop line');
         }
       }
-      // 用户要求沿用原列表密度：订阅账单不能因商品名、账期而比充值订单更高。
       const heights = await page.getByRole('listitem').evaluateAll((items) =>
         items.map((item) => {
-          // divide-y 给首行之后的订单加1px分隔线，只比较内容与内边距。
           const style = getComputedStyle(item);
           return item.getBoundingClientRect().height
             - parseFloat(style.borderTopWidth) - parseFloat(style.borderBottomWidth);

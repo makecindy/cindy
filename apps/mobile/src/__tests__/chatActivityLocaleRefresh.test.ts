@@ -9,11 +9,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { i18n } from '@/i18n';
 import { mobilePresentationLocalizer } from '@/i18n/presentationLocalizer';
 import { mobileToolRowWording } from '@/i18n/toolWording';
+import { mobileMarkdownTextRunMarker } from '@/session/messageMarkdown';
 import { summarizeToolRowPresentation, summarizeWorkGroupPresentation } from '@/session/messagePresentation';
 
-// Exercise the production hooks with a real languageChanged subscription and
-// stable props. Importing the whole native message tree would mask these local
-// subscriptions behind parent renders and require unrelated native view mocks.
 const source = ts.createSourceFile('MessageRenderer.tsx', readFileSync(resolve(process.cwd(), 'src/session/MessageRenderer.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 function component(name: string): ts.FunctionDeclaration | ts.FunctionExpression {
   let found: ts.FunctionDeclaration | ts.FunctionExpression | undefined;
@@ -85,12 +83,12 @@ describe('message activity wording refreshes with app language', () => {
     const code = component('renderInline').getText(source) + '; return function Harness() {'
       + statements('MarkdownBodyBase', ['renderInlines', 'renderTextRunBlock'])
       + '; return createElement(Block, { render: renderTextRunBlock }); };';
-    const Markdown = compile(code, { ...bindings, Block, i18n, Text, MessageBodyText: Text,
-      // Keep native span imports bound in this DOM-only locale harness.
+    const Markdown = compile(code, { ...bindings, Block, i18n, mobileMarkdownTextRunMarker, Text, MessageBodyText: Text,
       MarkdownSelectableSpan: Text, UITextView: Text,
       styles: {}, layout: { markdownBodyGap: 0 }, selectable: false, hasNestedLists: false, spanFor: () => undefined,
       onOpenSessionLink: undefined, openMarkdownImage: undefined, openMarkdownMedia: undefined,
-      groupExternalLinks: undefined,
+      groupExternalLinks: undefined, publicMediaOnly: false,
+      inlineAttachmentIds: undefined, onOpenInlineAttachment: undefined,
       renderManagedImage: undefined, sessionLinkTitles: {}, streaming: false,
       isMobileMarkdownImageDirectUrl: () => false, clickableInlineStyle: () => undefined,
     });

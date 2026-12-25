@@ -13,9 +13,6 @@ function app() {
     getHostContext: () => ({ 'cindy/view-state': { version: 1, page: 7 } }), request: vi.fn(async (_request: unknown, _schema: unknown) => ({})) };
 }
 afterEach(() => { cleanup(); vi.useRealTimers(); });
-// Review regression / React DOM unit: a suspended transition has rendered B but
-// still shows A. Sequential rerenders cannot detect writes redirected by that
-// uncommitted render. A=7, B=70; edit the visible button before resolving B.
 it.each(['resume', 'discard'] as const)('keeps committed editors isolated while a transition suspends (%s)', async outcome => {
   vi.useFakeTimers();
   const a = app(), b = app();
@@ -75,8 +72,6 @@ it.each(['resume', 'discard'] as const)('keeps committed editors isolated while 
     createViewState(a, initial).dispose(); createViewState(b, initial).dispose();
   }
 });
-// React unit tier: actual hook renders and StrictMode lifecycle; core RPC tests cannot
-// catch first-paint defaults, overwritten pre-connect edits or duplicate effect writes.
 it('first renders restored state under StrictMode without saving it', async () => {
   vi.useFakeTimers(); const host = app(); const renders: number[] = [];
   const hook = renderHook(() => { const result = useViewState(host, initial); renders.push(result[0].page); return result; },
@@ -100,13 +95,11 @@ it.each([[false, false], [true, false], [false, true], [true, true]])('restores 
   await act(() => vi.advanceTimersByTimeAsync(500)); expect(host.request).toHaveBeenCalledTimes(edited ? 1 : 0);
 });
 
-// Review regression: a setter and flush in one React event must submit the new
-// value before effects run. Existing act-separated coverage flushed after effects.
 it('flushes synchronous and functional edits in the same batched event without flushSync', async () => {
   vi.useFakeTimers(); const host = app();
   const hook = renderHook(() => useViewState(host, initial),
     { wrapper: ({ children }) => React.createElement(React.StrictMode, null, children) });
-  await act(() => flushViewState(host)); // The old snapshot is already confirmed.
+  await act(() => flushViewState(host));
   host.request.mockClear();
   const updater = vi.fn((s: typeof initial) => ({ ...s, page: s.page + 1 }));
   await act(async () => {
@@ -123,8 +116,6 @@ it('flushes synchronous and functional edits in the same batched event without f
   expect(host.request).toHaveBeenCalledTimes(1);
 });
 
-// Same connected App retains its page-local draft across a component lifetime;
-// saved-state and in-flight-state variants protect remount and delayed cleanup.
 it.each(['saved', 'in-flight'] as const)('remounts the latest %s draft without cancelling or duplicating saves', async mode => {
   vi.useFakeTimers(); const host = app();
   const first = renderHook(() => useViewState(host, initial));
@@ -137,12 +128,12 @@ it.each(['saved', 'in-flight'] as const)('remounts the latest %s draft without c
   await act(() => vi.advanceTimersByTimeAsync(0));
   if (mode === 'saved') await flushed;
   first.unmount();
-  await act(() => vi.advanceTimersByTimeAsync(0)); // Old cleanup must not drop the App cache.
+  await act(() => vi.advanceTimersByTimeAsync(0));
   const second = renderHook(() => useViewState(host, initial));
   expect(second.result.current[0]).toEqual({ version: 1, page: 8 });
   if (mode === 'in-flight') {
     finish(); await act(() => flushed);
-    await act(() => vi.advanceTimersByTimeAsync(0)); // Late completion cannot dispose the remount.
+    await act(() => vi.advanceTimersByTimeAsync(0));
   }
   await act(() => vi.advanceTimersByTimeAsync(500));
   expect(host.request).toHaveBeenCalledTimes(1);
@@ -154,9 +145,6 @@ it.each(['saved', 'in-flight'] as const)('remounts the latest %s draft without c
   expect(host.request).toHaveBeenCalledTimes(2);
 });
 
-// Tester regression / React unit: two live consumers must derive functional edits
-// from the same snapshot and repaint together. Single-hook/remount tests missed it.
-// Minimum input: A edits draft, B increments page; neither field may disappear.
 it.each(['native', 'legacy', 'unsupported'] as const)('shares live edits and subscriptions across hooks and JS (%s)', async mode => {
   vi.useFakeTimers();
   const host = app();
@@ -197,9 +185,6 @@ it.each(['native', 'legacy', 'unsupported'] as const)('shares live edits and sub
   } finally { view.unmount(); state.dispose(); }
 });
 
-// Tester regression / React DOM unit: changing a mounted hook's App identity
-// must not transplant the old connected draft. Prior tests only covered null->App
-// and different Apps mounted side by side. Inputs: A=7, edited=8, B=70.
 it.each([false, true].flatMap(legacy =>
   (['saved', 'pending', 'via-null', 'noop-null', 'edited-null'] as const).map(route => ({ legacy, route })),
 ))('isolates App transitions ($route, legacy=$legacy)', async ({ legacy, route }) => {
@@ -221,10 +206,10 @@ it.each([false, true].flatMap(legacy =>
     expect(shown()).toBe('7');
     act(() => set(s => ({ ...s, page: 8 })));
     if (route === 'saved') await act(() => flushViewState(a));
-    else expect(a.request).not.toHaveBeenCalled(); // Leave A's debounce unexpired.
+    else expect(a.request).not.toHaveBeenCalled();
     if (route === 'via-null' || route === 'noop-null' || route === 'edited-null') {
       view.rerender(React.createElement(Editor, { host: null }));
-      expect(shown()).toBe('1'); // A's connected value is not an unconnected draft.
+      expect(shown()).toBe('1');
       if (route === 'edited-null') act(() => set(s => ({ ...s, page: 9 })));
       if (route === 'noop-null') act(() => set(s => s));
     }
@@ -232,7 +217,7 @@ it.each([false, true].flatMap(legacy =>
     const expected = route === 'edited-null' ? 9 : 70;
     expect(shown()).toBe(String(expected));
     await act(() => vi.advanceTimersByTimeAsync(0));
-    expect(a.request).toHaveBeenCalledTimes(1); // Cleanup flushes A before its debounce expires.
+    expect(a.request).toHaveBeenCalledTimes(1);
     await act(() => vi.advanceTimersByTimeAsync(1000));
     expect(a.request).toHaveBeenCalledTimes(1);
     expect(a.request.mock.calls[0][0]).toMatchObject({ params: { state: { version: 1, page: 8 } } });
@@ -240,8 +225,6 @@ it.each([false, true].flatMap(legacy =>
     expect(bState.get().page).toBe(expected);
     expect(b.request).toHaveBeenCalledTimes(route === 'edited-null' ? 1 : 0);
     if (route === 'edited-null') expect(b.request.mock.calls[0][0]).toMatchObject({ params: { state: { version: 1, page: 9 } } });
-    // Discarding B's component also must not flush its untouched restored value:
-    // the old edited flag belongs to A, except for a real null-stage edit handed to B.
     view.unmount();
     await act(() => vi.advanceTimersByTimeAsync(0));
     expect(b.request).toHaveBeenCalledTimes(route === 'edited-null' ? 1 : 0);

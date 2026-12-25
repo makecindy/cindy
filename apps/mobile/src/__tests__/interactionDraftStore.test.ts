@@ -108,7 +108,6 @@ describe('interactionDraftStore', () => {
     expect(readPlanReviewDraft('plan-1')).toBeNull();
   });
 
-  // Changing an option's preview within the same requestId must invalidate stale drafts.
   it('changes askQuestionsIdentity when option preview changes', () => {
     const before = askQuestionsIdentity([{
       question: 'Send update?',

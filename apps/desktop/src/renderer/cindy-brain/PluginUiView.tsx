@@ -1,12 +1,11 @@
 import { useEffect, useMemo, useRef } from 'react';
-import { McpAppCard } from '@/components/chat/McpAppCard';
+import { McpAppCard, type ComposerPetSurface } from '@/components/chat/McpAppCard';
 import { getApprovedGhostHostUi, type InstalledGhost } from '../../shared/ghost';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity';
 import { pluginUiSelection } from './pluginUiContext';
 import { getStreamingMarkdownThrottleInterval } from '@/components/chat/streamingMarkdownChunks';
 import type { McpAppResourceSource } from '@cindy/maker-shared/mcp-app-controller';
 
-// Compare the projected envelope/message fields by value without serializing body strings.
 function sameContext(left: unknown, right: unknown, depth = 1): boolean {
   if (Object.is(left, right)) return true;
   if (depth < 0 || !left || !right || typeof left !== 'object' || typeof right !== 'object' ||
@@ -16,9 +15,9 @@ function sameContext(left: unknown, right: unknown, depth = 1): boolean {
     sameContext((left as Record<string, unknown>)[key], (right as Record<string, unknown>)[key], depth - 1));
 }
 
-/** All placements share the standard presenter and its visible-View lifetime. */
-export function PluginUiView({ ghost, viewId, composerPlacement, composerAction, sessionId: requestedSessionId, input, context, onUnavailable, chrome = 'card', sizing = 'content' }: {
+export function PluginUiView({ ghost, viewId, petSurface, composerPlacement, composerAction, sessionId: requestedSessionId, input, context, onUnavailable, chrome = 'card', sizing = 'content' }: {
   ghost: InstalledGhost; viewId: string; sessionId: string | null; context?: Record<string, unknown> | (() => Record<string, unknown>);
+  petSurface?: ComposerPetSurface;
   input?: Record<string, unknown>;
   composerPlacement?: string;
   composerAction?: McpAppResourceSource['composerAction'];
@@ -50,7 +49,6 @@ export function PluginUiView({ ghost, viewId, composerPlacement, composerAction,
         previousContext = next; previousInput = input;
         const message = next?.message as Record<string, unknown> | undefined;
         if (message?.isStreaming === true) {
-          // Match the original streaming cadence, only while a presenter is subscribed.
           timer ??= setTimeout(() => { timer = undefined; changed(); },
             getStreamingMarkdownThrottleInterval(typeof message.content === 'string' ? message.content : ''));
         } else {
@@ -58,7 +56,6 @@ export function PluginUiView({ ghost, viewId, composerPlacement, composerAction,
         }
       };
       listeners.current.add(update);
-      // No document listener is installed by capability declarations alone.
       let lastSelection = sessionId === null ? '' : pluginUiSelection(sessionId);
       const selection = () => {
         const next = sessionId === null ? '' : pluginUiSelection(sessionId);
@@ -68,10 +65,10 @@ export function PluginUiView({ ghost, viewId, composerPlacement, composerAction,
       return () => { clearTimeout(timer); listeners.current.delete(update); document.removeEventListener('selectionchange', selection); };
     },
   }), [sessionId, hasContext]);
-  if (!view) return null;
+  if (!view || (petSurface && host?.composerPet?.view !== viewId)) return null;
   return <McpAppCard key={`${instanceId}:${viewId}:${ghost.approval.state === 'approved' ? ghost.approval.revision : ''}`}
     source={{ instanceId, viewId, ...(composerAction ? { composerAction } : {}) }} composerPlacement={composerPlacement}
-    contextSource={contextSource} onUnavailable={onUnavailable}
+    petSurface={petSurface} contextSource={contextSource} onUnavailable={onUnavailable}
     sessionId={view.scope === 'task' ? sessionId : null} clientId={`${instanceId}:${viewId}`}
     chrome={chrome} sizing={sizing} title={view.title} plugin={{ name: ghost.manifest.name, source: ghost.installationSource ?? { kind: 'unknown' } }} />;
 }

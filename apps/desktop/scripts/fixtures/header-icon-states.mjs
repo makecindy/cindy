@@ -1,8 +1,5 @@
 import assert from 'node:assert/strict';
 
-// UI regression for group/private production headers (DESIGN §4, §14.2/14.6).
-// Existing click tests do not resolve CSS or keyboard/press paint. One ordinary
-// action row is the minimum input; screenshots keep its complete header in view.
 export function readHeaderIconStyle(button) {
   return button.evaluate(element => {
     const style = getComputedStyle(element);
@@ -13,9 +10,6 @@ export function readHeaderIconStyle(button) {
   });
 }
 
-// #14061 Windows feedback: the same production buttons must sit below the
-// window drag bar on Windows and inside it on macOS. DOM-only tests cannot
-// detect geometry; one loaded conversation per entry point suffices (UI tier).
 export function chatActionsInContent(ui) {
   return ui.platform === 'win32' && ui.role !== 'before';
 }
@@ -65,8 +59,6 @@ export async function checkHeaderIconStates(page, ui, { controls, header, widths
       measured[state].push(await readHeaderIconStyle(button));
       await ui.capture(`header-${state}-${index}`, { locator: header });
       if (state === 'pressed') {
-        // Menus open on pointer-down; release outside and close that real menu
-        // before measuring the next action. Click-only actions stay closed.
         await page.mouse.move(0, 0);
         await page.mouse.up();
         await page.keyboard.press('Escape');

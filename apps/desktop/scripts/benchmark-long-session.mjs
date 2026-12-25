@@ -1,8 +1,3 @@
-/** Repeatable production-store probe, with synthetic persistence/IPC.
- * node apps/desktop/scripts/benchmark-long-session.mjs [maintenance-cycles=3720]
- * Uses an isolated Node worker, never a running Cindy profile or model account.
- * Logical hours are accelerated timer time, NOT wall-clock soak or Electron RSS.
- */
 import { fileURLToPath } from 'node:url';
 import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';

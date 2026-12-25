@@ -1,13 +1,3 @@
-/**
- * 受邀者经供应商组分叉真实 Claude Code 任务：
- *   受邀者 G ⇄ 组所在电脑 O(createRemoteAgentHost + groupRelay) ⇄ 组内电脑 M(真 Claude Code + 假 Anthropic 网关)
- * 三端同进程、经 JSON 往返模拟设备互联。
- *
- * Bug：组内电脑上原生分叉失败(如锚点不在会话记录里)时，报错被组内电脑写成「请求失败」、再被组所在电脑
- * 换成「暂时不可用」，受邀者只看到「电脑连不上」，任何一端都查不到原因。groupRelay.test.ts 的分叉用假 Agent，
- * 覆盖不到真实原生分叉与它的失败。最小失败输入：锚点 uuid 不在会话里。tier: e2e(真实 CLI)；
- * 依赖 apps/claude-code-bin，缺失时跳过。
- */
 import fs from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import os from 'node:os';
@@ -55,7 +45,6 @@ describe.skipIf(!available)('a shared user forks a real Claude Code task through
 
   beforeAll(async () => {
     root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-cc-group-fork-')));
-    // Claude Code 读写 ~/.claude：指向临时目录，不碰开发机的真实配置。
     const home = path.join(root, 'home');
     fs.mkdirSync(home, { recursive: true });
     for (const key of ['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA']) vi.stubEnv(key, home);
@@ -76,12 +65,9 @@ describe.skipIf(!available)('a shared user forks a real Claude Code task through
   afterAll(async () => {
     vi.unstubAllEnvs();
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    // 异步等待 CLI 退出并释放 Windows 文件句柄。
     await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   });
 
-  // Direct history lives only on M; the existing relay-only scenario cannot catch
-  // accidentally sending that native ID to O. Both routes use the real CLI (e2e).
   it.each(['relay', 'direct'] as const)('forks native history on M with %s routing and preserves native failures', { timeout: 180_000 }, async route => {
     const deps: AgentDeps = {
       auth: {
@@ -110,7 +96,6 @@ describe.skipIf(!available)('a shared user forks a real Claude Code task through
       runsRoot: path.join(root, 'member'),
       log: { info: () => {}, warn: (msg, data) => { memberWarnings.push({ msg, data }); } },
     });
-    // 组内电脑经设备互联回的错误：与生产 device-link/dispatch.ts 一样，不带远程 Agent 码的报错一律换成「请求失败」。
     const poller = new RemoteAgentPoller(async (args) => {
       try {
         return roundTrip(await member.handle(OWNER_DEVICE, roundTrip(args[0])));
@@ -133,7 +118,6 @@ describe.skipIf(!available)('a shared user forks a real Claude Code task through
       forget: vi.fn(async () => {}),
     } satisfies RemoteAgentGroupRelayDeps;
     const owner = createRemoteAgentHost({
-      // 组所在电脑不必装组内电脑的 Agent。
       isAgentAvailable: () => false,
       startHosted: async () => { throw new Error('the group owner does not run this task'); },
       isControllerAuthorized: () => true,
@@ -180,7 +164,6 @@ describe.skipIf(!available)('a shared user forks a real Claude Code task through
       await turn;
       await client.close('close', 'navigation');
       expect(events.some((event) => event.type === 'error')).toBe(false);
-      // 与控制端落库一致：助手文本行的 agentMeta.uuid 就是分叉锚点。
       const anchor = events.filter((event) => event.type === 'text').map((event) => event.agentMeta?.uuid)
         .find((uuid): uuid is string => typeof uuid === 'string');
       expect(anchor).toBeDefined();
@@ -202,7 +185,6 @@ describe.skipIf(!available)('a shared user forks a real Claude Code task through
       const missing = '00000000-0000-4000-8000-000000000000';
       const failure = await fork(missing, 'guest-child-2').then(() => null, (error: unknown) => error as Error);
       expect(failure?.message).toMatch(/^\[REMOTE_AGENT_FORK_FAILED\]/);
-      // 原因只留在各自电脑的日志里：组内电脑记原生报错，组所在电脑记转发失败。
       expect(memberWarnings).toEqual([expect.objectContaining({
         msg: 'remote agent: native fork failed',
         data: expect.objectContaining({ error: expect.objectContaining({ message: expect.stringContaining(missing) }) }),
@@ -212,7 +194,6 @@ describe.skipIf(!available)('a shared user forks a real Claude Code task through
         data: expect.objectContaining({ error: expect.objectContaining({ code: 'REMOTE_AGENT_FORK_FAILED' }) }),
       })]);
 
-      // 不认识新错误码的旧受邀者(分叉请求不带 acceptsForkFailed)照旧收到「暂时不可用」。
       const legacy = await fork(missing, 'guest-child-3', false).then(() => null, (error: unknown) => error as Error);
       expect(legacy?.message).toMatch(/^\[REMOTE_AGENT_UNAVAILABLE\]/);
     } finally {

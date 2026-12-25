@@ -8,6 +8,8 @@ import {
   MAX_COMPANION_WALLPAPER_ENTRIES,
   WallpaperContext,
   defaultCompanionWallpaperEntry,
+  defaultWallpaperAppearance,
+  type WallpaperAppearance,
   defaultWallpaper,
   isValidCompanionWallpaperKey,
   resolveEffectiveWallpaperChoice,
@@ -45,7 +47,6 @@ function companionSelection(
   if (id === 'none') {
     return { selected: 'none', dynamic: false, custom };
   }
-  // Follow app: drop the entry completely when no imported media remains.
   return custom ? { selected: null, dynamic: false, custom } : null;
 }
 
@@ -61,9 +62,16 @@ async function readChoice(): Promise<WallpaperChoice> {
   if (stored.startsWith('{')) {
     let data;
     try { data = JSON.parse(stored); } catch { return defaultWallpaper; }
-    const { restoreCustomWallpaper } = await import('./customWallpaper');
-    const custom = await restoreCustomWallpaper(data.custom);
-    return selection(data.selected, data.dynamic === true, custom);
+    const custom = data.custom ? await (await import('./customWallpaper')).restoreCustomWallpaper(data.custom) : null;
+    const choice = selection(data.selected, data.dynamic === true, custom);
+    if (data.appearance) {
+      const { visibility, blur } = data.appearance;
+      choice.appearance = {
+        visibility: Number.isInteger(visibility) && visibility >= 0 && visibility <= 100 ? visibility : null,
+        blur: Number.isInteger(blur) && blur >= 0 && blur <= 20 ? blur : 0,
+      };
+    }
+    return choice;
   }
   const dynamic = stored.startsWith(motionPrefix);
   return selection(dynamic ? stored.slice(motionPrefix.length) : stored, dynamic, null);
@@ -93,14 +101,13 @@ async function readCompanions(): Promise<CompanionWallpaperMap> {
   return entries;
 }
 
-function writeChoice({ selected, dynamic, custom }: WallpaperChoice) {
-  if (custom) {
+function writeChoice({ selected, dynamic, custom, appearance }: WallpaperChoice) {
+  if (custom || (appearance && (appearance.visibility !== null || appearance.blur !== 0))) {
     return AsyncStorage.setItem(
       key,
-      JSON.stringify({ selected, dynamic, custom: serializeCustom(custom) }),
+      JSON.stringify({ selected, dynamic, custom: serializeCustom(custom), appearance }),
     );
   }
-  // Keep the original built-in preference format when there's no imported media.
   return selected === 'none'
     ? AsyncStorage.removeItem(key)
     : AsyncStorage.setItem(key, dynamic ? motionPrefix + selected : selected);
@@ -146,7 +153,6 @@ export function WallpaperProvider({ children }: { children: ReactNode }) {
 
   const hydrate = useCallback(() => {
     hydration.current ??= (async () => {
-      // Read the global wallpaper key first so existing startup/unit expectations stay deterministic.
       const savedApp = await readChoice();
       const savedCompanions = await readCompanions();
       currentApp.current = savedApp;
@@ -176,15 +182,14 @@ export function WallpaperProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
-  // Commit the app choice and its file reference together. Retire the old copy only
-  // after the new preference is durable, even when two operations overlap.
   const changeApp = useCallback(
     (update: (previous: WallpaperChoice) => WallpaperChoice | Promise<WallpaperChoice>) => {
       const result = writes.current.then(async () => {
         await hydrate();
         const previous = currentApp.current;
-        const next = await update(previous);
-        if (next === previous) return;
+        const updated = await update(previous);
+        if (updated === previous) return;
+        const next = { ...updated, appearance: updated.appearance ?? previous.appearance };
         try {
           await writeChoice(next);
         } catch (error) {
@@ -211,8 +216,6 @@ export function WallpaperProvider({ children }: { children: ReactNode }) {
     [hydrate],
   );
 
-  // Serialize per-buddy mutations through the same write queue as app wallpaper
-  // so media cleanup never deletes an in-flight or newly committed wallpaper.
   const changeCompanion = useCallback(
     (
       buddyKey: string,
@@ -259,6 +262,13 @@ export function WallpaperProvider({ children }: { children: ReactNode }) {
     [hydrate],
   );
 
+  const setAppearance = useCallback(
+    (change: Partial<WallpaperAppearance>) => changeApp(previous => ({
+      ...previous,
+      appearance: { ...(previous.appearance ?? defaultWallpaperAppearance), ...change },
+    })),
+    [changeApp],
+  );
   const select = useCallback(
     (id: WallpaperId, motion?: boolean) =>
       changeApp((previous) => selection(id, motion ?? previous.dynamic, previous.custom)),
@@ -314,7 +324,6 @@ export function WallpaperProvider({ children }: { children: ReactNode }) {
     (buddyKey: string) =>
       changeCompanion(buddyKey, (previous) => {
         if (!previous.custom) return previous;
-        // Removing custom media while custom is active returns this buddy to follow the app wallpaper.
         const nextId = previous.selected === 'custom' ? null : previous.selected;
         return companionSelection(nextId, previous.dynamic, null);
       }),
@@ -336,12 +345,12 @@ export function WallpaperProvider({ children }: { children: ReactNode }) {
   );
 
   const appValue = useMemo(
-    () => ({ ...appChoice, select, importCustom, removeCustom }),
-    [appChoice, select, importCustom, removeCustom],
+    () => ({ ...appChoice, setAppearance, select, importCustom, removeCustom }),
+    [appChoice, setAppearance, select, importCustom, removeCustom],
   );
   const effectiveValue = useMemo(
-    () => ({ ...effectiveChoice, select, importCustom, removeCustom }),
-    [effectiveChoice, select, importCustom, removeCustom],
+    () => ({ ...effectiveChoice, setAppearance, select, importCustom, removeCustom }),
+    [effectiveChoice, setAppearance, select, importCustom, removeCustom],
   );
   const companionState = useMemo(
     () => ({ appChoice, companions, activeCompanionKey }),

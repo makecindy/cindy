@@ -8,7 +8,7 @@ import zhTW from '../i18n/locales/zh-TW/common.json';
 
 describe('Pi package compatibility copy', () => {
   it.each([
-    ['en', en, 'question cards', 'timer', 'task transcript'],
+    ['en', en, 'question cards', 'timer', 'session transcript'],
     ['zh-CN', zhCN, '选择卡', '定时', '任务消息流'],
     ['zh-TW', zhTW, '選擇卡', '計時', '任務訊息流'],
     ['ja', ja, '選択カード', 'タイマー', 'タスクのメッセージ履歴'],

@@ -1,15 +1,4 @@
 import { canLinkFile } from './codexAuthTestFs.js';
-/**
- * Host vs desktop: the shared system Codex login (release table row 26; user decision
- * 2026-11-13: "和桌面完全一样").
- *
- *   The desktop side is DesktopCodexAuthAdapter as an installed build (isPackaged), whose system
- *   login is ~/.codex/auth.json. The Host side is createCodexLocalCliAuth with that same path
- *   (apps/host/src/agent/codex-system-login.ts, codex-invalidation.ts). Every scenario is built
- *   twice, once per side, each in its own root with a fake HOME. Both sides must leave the same
- *   state, profile link, binding and marker, and neither may change the fake system login
- *   (bytes, inode, modification time). Tokens are synthetic; no CLI or network is used.
- */
 import { configureOwnerContext } from '../../ownerContext.js';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -27,8 +16,6 @@ import {
   isNativeProviderAuthSharedSystemCredential,
 } from '../nativeProviderAuthBinding.js';
 
-// Fake HOMEs, links and file identity checks on real temporary files, for both sides.
-// An explicit bound instead of the 5 s / 10 s defaults, wide enough for the loaded full desktop pool.
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 const h = vi.hoisted(() => ({ userDataDir: '', dataOwnerId: null as string | null, generation: 1 }));
@@ -58,20 +45,17 @@ vi.mock('../../appSessionState.js', async (importOriginal) => {
 
 type HostAuth = {
   getState(opts?: Record<string, unknown>): Promise<AuthState>; getAuthEnv(opts?: Record<string, unknown>): Promise<Record<string, string>>;
-  /** The runtime's own pass, as its startup (warmUp) and token reads run it. */
   systemLogin: { reconcile(): Promise<void> };
 };
 type HostInvalidation = {
   invalidateHostCodexLogin(input: Record<string, unknown>): Promise<string>;
 };
 let createHostAuth: (codexHome: string, systemAuthPath: string, loginActive?: () => boolean) => HostAuth;
-/** The Host's own account service for a profile (provider-config.ts createHostCodexAccounts). */
 let createHostAccounts: (profileDir: string) => { isCodexAccountLoginActive(providerId: string): boolean };
 let createHostAuthWithAccounts: (codexHome: string, systemAuthPath: string, accounts: unknown) => HostAuth & { logout(): Promise<void> };
 let hostInvalidation: HostInvalidation;
 
 beforeAll(async () => {
-  // A non-literal specifier keeps the Host sources out of the desktop typecheck.
   const hostRuntime = '../../../../../host/src/agent/runtime.ts';
   const hostInvalidationModule = '../../../../../host/src/agent/codex-invalidation.ts';
   const runtime = (await import(/* @vite-ignore */ hostRuntime)) as {
@@ -93,7 +77,6 @@ beforeAll(async () => {
     return Object.assign(runtime.createCodexLocalCliAuth(null, undefined, codexHome, accounts, undefined, { systemLogin }), { systemLogin }) as
       HostAuth & { logout(): Promise<void> };
   };
-  // What the Host's Codex runtime builds (codex-runtime.ts), with the fake system login.
   createHostAuth = (codexHome, systemAuthPath, loginActive = () => false) => {
     const systemLogin = createHostCodexSystemLogin({ codexHome, systemAuthPath, loginActive });
     return Object.assign(runtime.createCodexLocalCliAuth(null, undefined, codexHome,
@@ -102,7 +85,6 @@ beforeAll(async () => {
 }, 120_000);
 
 const roots: string[] = [];
-// One owner per scenario (both sides share it): owner-keyed state never leaks between scenarios.
 let scenario = 0;
 let scenarioOwner = 'owner-0';
 type Local = 'missing' | 'hardlink' | 'symlink' | 'file-same-account' | 'file-other-account' | 'directory';
@@ -111,7 +93,6 @@ interface Spec { system?: 'present' | 'missing' | 'no-account'; local: Local; bi
 
 const authJson = (token: string, account: string) => JSON.stringify({ account: { email: 'fixture@example.test' }, tokens: { access_token: token, account_id: account } });
 
-/** One side's copy of a scenario: a fake HOME with ~/.codex/auth.json and a profile codex-home. */
 function fixture(spec: Spec) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'host-codex-system-login-')));
   roots.push(root);
@@ -140,14 +121,12 @@ function fixture(spec: Spec) {
   const systemBytes = spec.system !== 'missing' ? fs.readFileSync(systemAuth, 'utf8') : null;
   return {
     root, home, systemAuth, codexHome, authPath,
-    /** Switch the process-wide fakes (HOME, profile, owner) back to this copy. */
     enter() { vi.spyOn(os, 'homedir').mockReturnValue(home); h.userDataDir = path.join(root, 'user-data'); },
     systemUntouched() {
       if (!systemStat) return !fs.existsSync(systemAuth);
       const now = fs.statSync(systemAuth);
       return fs.readFileSync(systemAuth, 'utf8') === systemBytes && now.ino === systemStat.ino && now.mtimeMs === systemStat.mtimeMs;
     },
-    /** A later login in the system CLI (or the ChatGPT App): an atomic replacement. */
     systemRelogin(token = 'system-token-2') {
       const next = `${systemAuth}.next`;
       fs.writeFileSync(next, authJson(token, 'workspace-a'), { mode: 0o600 });
@@ -165,7 +144,6 @@ const linkKind = (file: string, systemAuth: string) => {
   } catch { return 'missing'; }
 };
 
-/** The comparable outcome of one side, read by that side. */
 function outcome(f: ReturnType<typeof fixture>, state: AuthState) {
   f.enter();
   const marker = readInvalidatedSystemCodexAuthMarker(f.codexHome);
@@ -186,13 +164,9 @@ function outcome(f: ReturnType<typeof fixture>, state: AuthState) {
 
 const desktopRead = async (f: ReturnType<typeof fixture>) => { f.enter(); return outcome(f, await new DesktopCodexAuthAdapter().getState({ credentialMode: 'oauth-bearer' })); };
 const hostRead = async (f: ReturnType<typeof fixture>) => { f.enter(); return outcome(f, await createHostAuth(f.codexHome, f.systemAuth).getState({ credentialMode: 'oauth-bearer' })); };
-// The no-argument entry: what BaseAgent.getAuthState() and an implicit session's startup check
-// actually call. Both sides must diagnose an unreachable shared login the same way here, not only
-// under an explicit oauth-bearer mode (codex-code-review P1 on #11115).
 const desktopReadDefault = async (f: ReturnType<typeof fixture>) => { f.enter(); return outcome(f, await new DesktopCodexAuthAdapter().getState()); };
 const hostReadDefault = async (f: ReturnType<typeof fixture>) => { f.enter(); return outcome(f, await createHostAuth(f.codexHome, f.systemAuth).getState()); };
 
-/** Build the scenario once per side, run each side's own steps, compare after every step. */
 async function both(spec: Spec, steps: Array<{
   name: string;
   desktop?: (f: ReturnType<typeof fixture>) => Promise<unknown>;
@@ -204,7 +178,6 @@ async function both(spec: Spec, steps: Array<{
   const results: Array<{ name: string; desktop: unknown; host: unknown }> = [];
   const localId = (f: ReturnType<typeof fixture>) => { try { return String(fs.lstatSync(f.authPath).ino); } catch { return 'missing'; } };
   const seen = new Map<unknown, string>([[d, localId(d)], [hst, localId(hst)]]);
-  /** Whether this step replaced the profile's auth.json entry (a relink of a healthy link would). */
   const replaced = (f: ReturnType<typeof fixture>) => { const now = localId(f); const before = seen.get(f); seen.set(f, now); return before !== now; };
   const record = async (name: string) => {
     const desktop = { ...await desktopRead(d), localReplaced: replaced(d) };
@@ -230,7 +203,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   h.dataOwnerId = null;
   for (const root of roots.splice(0)) {
-    try { fs.chmodSync(path.join(root, 'user-data', 'codex-home'), 0o700); } catch { /* gone */ }
+    try { fs.chmodSync(path.join(root, 'user-data', 'codex-home'), 0o700); } catch { }
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
@@ -246,8 +219,6 @@ const invalidateBoth = (kind: 'attributed' | 'unattributed') => ({
 const relogin = { name: 'system relogin', shared: (f: ReturnType<typeof fixture>) => f.systemRelogin() };
 
 describe('the Host reconciles with the system Codex login as the installed desktop does', () => {
-  // The eight probe combinations: hard or symbolic link × attributed or unattributed
-  // invalidation, each side invalidating its own copy; then a system re-login recovers.
   for (const link of ['hardlink', 'symlink'] as const) {
     for (const kind of ['attributed', 'unattributed'] as const) {
       it.skipIf(!canLinkFile)(`an inherited ${link}ed login, ${kind} invalidation, then a system re-login`, async () => {
@@ -269,12 +240,6 @@ describe('the Host reconciles with the system Codex login as the installed deskt
     expect(open!.desktop).toMatchObject({ state: { authenticated: false }, link: 'missing' });
   });
 
-  // The default entry, not the oauth-bearer one: an implicit session's startup check calls
-  // getState() with no arguments, and it is where the Host used to answer "no gateway key" for a
-  // user who never had one. The link failure is injected (EPERM from symlink, as
-  // codexAuthInvalidation.test.ts:3316 does) rather than provoked with a read-only home: Windows
-  // ignores a POSIX directory mode for symlink creation and a privileged runner bypasses it, so
-  // chmod would let reconciliation succeed on exactly the workers this contract must hold on.
   it('a signed-in system login that cannot be linked reports the same reason on the default entry', async () => {
     const spec = { local: 'missing', binding: 'none' } as const;
     const d = fixture(spec);
@@ -297,6 +262,171 @@ describe('the Host reconciles with the system Codex login as the installed deskt
     }
   });
 
+  describe.each(['desktop', 'host'] as const)('%s automatic Windows auth linking', (side) => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    afterEach(() => { Object.defineProperty(process, 'platform', platform); });
+
+    function deniedLink(code = 'EPERM', syscall = 'symlink') {
+      const f = fixture({ local: 'missing', binding: 'none' });
+      f.enter();
+      Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+      const symlink = vi.spyOn(fs.promises, 'symlink').mockRejectedValue(
+        Object.assign(new Error('denied'), { code, syscall }),
+      );
+      let adapter = side === 'desktop' ? new DesktopCodexAuthAdapter() : createHostAuth(f.codexHome, f.systemAuth);
+      const nextSession = () => {
+        h.generation++;
+        if (side === 'host') adapter = createHostAuth(f.codexHome, f.systemAuth);
+      };
+      return {
+        f,
+        symlink,
+        read: (opts?: Record<string, unknown>) => adapter.getState(opts),
+        nextSession,
+      };
+    }
+
+    it('backs off repeated symlink denial without losing independent login or extending the retry window', async () => {
+      const { f, symlink, read } = deniedLink();
+      const start = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+      for (const elapsed of [0, 1_000, 9 * 60_000]) {
+        clock.mockReturnValue(start + elapsed);
+        expect(await read()).toMatchObject({ authenticated: false, errorReason: 'codex_shared_auth_link_unavailable' });
+      }
+      expect(symlink).toHaveBeenCalledTimes(1);
+      expect(f.systemUntouched()).toBe(true);
+      expect(fs.existsSync(f.authPath)).toBe(false);
+      expect(isNativeProviderAuthBound('openai')).toBe(false);
+      clock.mockReturnValue(start + 10 * 60_000);
+      await read();
+      expect(symlink).toHaveBeenCalledTimes(2);
+    });
+
+    it('retries after system login changes, session changes or a local login appears and goes away', async () => {
+      const { f, symlink, read, nextSession } = deniedLink();
+      await read();
+      const changed = new Date(fs.statSync(f.systemAuth).mtimeMs + 5_000);
+      f.systemRelogin();
+      fs.utimesSync(f.systemAuth, changed, changed);
+      await read();
+      expect(symlink).toHaveBeenCalledTimes(2);
+      nextSession();
+      await read();
+      expect(symlink).toHaveBeenCalledTimes(3);
+      fs.writeFileSync(f.authPath, authJson('independent', 'workspace-b'), { mode: 0o600 });
+      await read();
+      expect(symlink).toHaveBeenCalledTimes(3);
+      expect(fs.readFileSync(f.authPath, 'utf8')).toBe(authJson('independent', 'workspace-b'));
+      fs.unlinkSync(f.authPath);
+      await read();
+      expect(symlink).toHaveBeenCalledTimes(4);
+    });
+
+    it.each([['EBUSY', 'symlink'], ['EPERM', 'stat']])('does not delay %s from %s', async (code, syscall) => {
+      const { symlink, read } = deniedLink(code, syscall);
+      await read();
+      await read();
+      expect(symlink).toHaveBeenCalledTimes(2);
+    });
+
+    it('bypasses backoff once on explicit retrySharedLink, keeps background reads backed off, and recovers once symlink succeeds', async () => {
+      const { f, symlink, read } = deniedLink();
+      const start = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+
+      expect(await read()).toMatchObject({ authenticated: false, errorReason: 'codex_shared_auth_link_unavailable' });
+      expect(symlink).toHaveBeenCalledTimes(1);
+
+      clock.mockReturnValue(start + 60_000);
+      expect(await read()).toMatchObject({ authenticated: false, errorReason: 'codex_shared_auth_link_unavailable' });
+      expect(symlink).toHaveBeenCalledTimes(1);
+
+      clock.mockReturnValue(start + 120_000);
+      expect(await read({ retrySharedLink: true })).toMatchObject({ authenticated: false, errorReason: 'codex_shared_auth_link_unavailable' });
+      expect(symlink).toHaveBeenCalledTimes(2);
+
+      clock.mockReturnValue(start + 11 * 60_000);
+      expect(await read()).toMatchObject({ authenticated: false, errorReason: 'codex_shared_auth_link_unavailable' });
+      expect(symlink).toHaveBeenCalledTimes(2);
+
+      if (canLinkFile) {
+        symlink.mockRestore();
+        clock.mockReturnValue(start + 11 * 60_000 + 5_000);
+        const recovered = await read({ retrySharedLink: true });
+        expect(recovered).toMatchObject({
+          authenticated: true,
+          authSource: 'oauth',
+          credentialScope: 'system-shared',
+        });
+        expect(fs.lstatSync(f.authPath).isSymbolicLink()).toBe(true);
+        expect(isNativeProviderAuthBound('openai')).toBe(true);
+      } else {
+        symlink.mockImplementationOnce(async (_target, sidecarPath) => {
+          fs.linkSync(f.systemAuth, String(sidecarPath));
+        });
+        clock.mockReturnValue(start + 11 * 60_000 + 5_000);
+        const recovered = await read({ retrySharedLink: true });
+        expect(recovered).toMatchObject({
+          authenticated: true,
+          authSource: 'oauth',
+          credentialScope: 'system-shared',
+        });
+        expect(isNativeProviderAuthBound('openai')).toBe(true);
+      }
+      expect(f.systemUntouched()).toBe(true);
+    });
+
+    it('awaits an inflight background reconcile before running a manual retrySharedLink attempt', async () => {
+      const { f, symlink, read } = deniedLink();
+      const start = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+
+      await read();
+      expect(symlink).toHaveBeenCalledTimes(1);
+
+      let releaseStat!: () => void;
+      const statGate = new Promise<void>((resolve) => { releaseStat = resolve; });
+      const origStat = fs.promises.stat.bind(fs.promises);
+      let gated = false;
+      vi.spyOn(fs.promises, 'stat').mockImplementation(async (target, opts) => {
+        if (!gated && String(target) === f.systemAuth) {
+          gated = true;
+          await statGate;
+        }
+        return origStat(target as never, opts as never);
+      });
+
+      clock.mockReturnValue(start + 60_000);
+      const backgroundRead = read();
+      await Promise.resolve();
+      const manualRetry = read({ retrySharedLink: true });
+      releaseStat();
+      await Promise.all([backgroundRead, manualRetry]);
+
+      expect(symlink).toHaveBeenCalledTimes(2);
+      expect(f.systemUntouched()).toBe(true);
+    });
+
+    it('keeps an existing standalone independent login untouched even when retrySharedLink is set', async () => {
+      const { f, symlink, read } = deniedLink();
+      await read();
+      expect(symlink).toHaveBeenCalledTimes(1);
+      fs.writeFileSync(f.authPath, authJson('independent', 'workspace-b'), { mode: 0o600 });
+      bindNativeProviderAuth('openai', { instanceIsolated: true });
+
+      const state = await read({ retrySharedLink: true });
+      expect(symlink).toHaveBeenCalledTimes(1);
+      expect(state).toMatchObject({
+        authenticated: true,
+        authSource: 'oauth',
+        credentialScope: 'instance-isolated',
+      });
+      expect(fs.readFileSync(f.authPath, 'utf8')).toBe(authJson('independent', 'workspace-b'));
+      expect(f.systemUntouched()).toBe(true);
+    });
+  });
+
   it('a healthy hardlink is migrated without copying the system login', async () => {
     const [open] = await both({ local: 'hardlink', binding: 'shared' });
     expect(open!.desktop).toMatchObject(canLinkFile
@@ -316,9 +446,6 @@ describe('the Host reconciles with the system Codex login as the installed deskt
 
   it('an unproven local file of the same account is relinked, except on Windows where it is kept', async () => {
     const [open] = await both({ local: 'file-same-account', binding: 'none' });
-    // Windows keeps a standalone login file whatever its account (desktop auth-adapters.ts
-    // reconcileWithSystemCodex, step 8; Host codex-system-login.ts step 8). both() has already
-    // asserted that the Host equals the desktop on this platform.
     expect(open!.desktop).toMatchObject({ link: process.platform === 'win32' ? 'file' : 'symlink-to-system' });
   });
 
@@ -360,8 +487,6 @@ describe('the Host reconciles with the system Codex login as the installed deskt
     expect(desktop.link).toBe('missing');
   });
 
-  // Every read above opens a fresh desktop adapter, i.e. a restarted desktop. The desktop also
-  // keeps the suppression in memory within one process; the Host reads the marker each time.
   it.skipIf(!canLinkFile)('within one process, after an invalidation and after the system re-login', async () => {
     const results: unknown[] = [];
     for (const side of ['desktop', 'host'] as const) {
@@ -384,7 +509,6 @@ describe('the Host reconciles with the system Codex login as the installed deskt
   });
 
   it('a spawn environment read reconciles only where getAuthEnv does', async () => {
-    // getAuthEnv first prepares the Codex runtime assets, which this fixture does not provide.
     vi.spyOn(DesktopCodexAuthAdapter.prototype, 'ensureGlobalCodexAssets').mockResolvedValue(undefined);
     for (const mode of ['oauth-bearer', 'gateway-key', 'provider-oauth'] as const) {
       const results: unknown[] = [];
@@ -399,9 +523,6 @@ describe('the Host reconciles with the system Codex login as the installed deskt
     }
   });
 
-  // The claim is pinned to the session that started the pass: a pass started for one owner
-  // never binds for the owner that took over meanwhile; that owner's own next pass (here the
-  // token read's) claims for itself.
   it('an owner change during reconciliation never binds the outgoing owner', async () => {
     const results: unknown[] = [];
     for (const side of ['desktop', 'host'] as const) {
@@ -410,7 +531,7 @@ describe('the Host reconciles with the system Codex login as the installed deskt
       const read = side === 'desktop'
         ? new DesktopCodexAuthAdapter().getState({ credentialMode: 'oauth-bearer' })
         : createHostAuth(f.codexHome, f.systemAuth).getState({ credentialMode: 'oauth-bearer' });
-      h.dataOwnerId = `${outgoing}-incoming`; h.generation = 2; // committed while the pass awaits
+      h.dataOwnerId = `${outgoing}-incoming`; h.generation = 2;
       await read.catch(() => undefined);
       const incomingBound = isNativeProviderAuthBound('openai');
       h.dataOwnerId = outgoing; h.generation = 1;
@@ -420,8 +541,6 @@ describe('the Host reconciles with the system Codex login as the installed deskt
     expect(results[0]).toMatchObject({ outgoingBound: false, systemUntouched: true });
   });
 
-  // The runtime's own single pass (the desktop's warmUp at startup, the Host runtime's) has no
-  // later read to fall back on, so its own guards are what is compared here.
   for (const kind of ['attributed', 'unattributed'] as const) {
     it.skipIf(!canLinkFile)(`a startup pass after an ${kind} invalidation keeps the login suppressed`, async () => {
       const results: unknown[] = [];
@@ -512,8 +631,6 @@ describe('the Host reconciles with the system Codex login as the installed deskt
     expect(open!.desktop).toMatchObject({ link: 'symlink-to-system', binding: { sharedSystem: true } });
   });
 
-  // After the system CLI replaced its file atomically, a hardlinked profile keeps the old file:
-  // only the shared binding still says it came from the system login.
   it('invalidating a hardlink the system login has left behind keeps the shared scope', async () => {
     const results: unknown[] = [];
     for (const side of ['desktop', 'host'] as const) {
@@ -528,8 +645,6 @@ describe('the Host reconciles with the system Codex login as the installed deskt
     expect(results[1]).toEqual(results[0]);
   });
 
-  // Without the spawn's credential generation nothing proves which shared file failed. The
-  // engine reports with a context (recorded as unknown); the subscription bridge without one.
   for (const source of ['the engine, without a credential generation', 'the subscription bridge, without a context'] as const) {
     it.skipIf(!canLinkFile)(`invalidating a shared system login reported by ${source}`, async () => {
       const engine = source.startsWith('the engine');
@@ -555,9 +670,6 @@ describe('the Host reconciles with the system Codex login as the installed deskt
     });
   }
 
-  // The shared file rewritten in place (same inode, new content) after the engine captured its
-  // generation: there is no invalidated fingerprint, so the engine's report is recorded as unknown
-  // and the marker suppresses the current file.
   it.skipIf(!canLinkFile)('invalidating a shared system login rewritten in place since the spawn', async () => {
     const results: unknown[] = [];
     for (const side of ['desktop', 'host'] as const) {
@@ -585,8 +697,6 @@ describe('the Host reconciles with the system Codex login as the installed deskt
     expect(results[0]).toMatchObject({ shape: { scope: 'unknown', recoveryOwner: false, suppresses: 'current' } });
   });
 
-  // codex-home is itself a link to the system ~/.codex: the desktop never removes auth.json then
-  // (disconnectCodexOAuth, codexAuthPathsShareEntry), so the system login file stays byte for byte.
   it('invalidating when codex-home is a link to the system ~/.codex keeps the system login file', async () => {
     const results: unknown[] = [];
     for (const side of ['desktop', 'host'] as const) {
@@ -624,9 +734,6 @@ describe('the Host reconciles with the system Codex login as the installed deskt
     expect(results[0]).toMatchObject({ kept: true, bytes: true, inode: true, mtime: true });
   });
 
-  // relinkSharedCodexAuth's failure results. On POSIX the swap is a single rename that never
-  // removes the target first, so "recovered" and "lost" (myAuth gone after a failed swap) only
-  // occur on Windows; the Host is not released on Windows in M1.
   it('relink failure: the link cannot be created (link-unsupported)', async () => {
     await both({ local: 'missing', binding: 'none', readOnlyHome: true });
   });
@@ -637,7 +744,6 @@ describe('the Host reconciles with the system Codex login as the installed deskt
   });
 });
 
-/** The Host's own explicit disconnect: its Codex adapter's logout with its own account service. */
 async function hostLogout(f: ReturnType<typeof fixture>) {
   f.enter();
   await createHostAuthWithAccounts(f.codexHome, f.systemAuth, createHostAccounts(h.userDataDir)).logout();

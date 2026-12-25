@@ -1,6 +1,13 @@
 import { brotliCompressSync, deflateSync, gzipSync, zstdCompressSync } from 'node:zlib';
 import { afterEach, expect, it, vi } from 'vitest';
-import { captureUsagePricing, clearUsagePricing, createUsagePricingObserver, registerUsagePricing } from '../model-usage-pricing.js';
+import {
+  captureClaudeRequestStartedAt,
+  captureUsagePricing,
+  clearUsagePricing,
+  createUsagePricingObserver,
+  registerClaudeRequestStartedAt,
+  registerUsagePricing,
+} from '../model-usage-pricing.js';
 
 afterEach(() => clearUsagePricing('session'));
 const usage = { inputTokens: 30, outputTokens: 5, cacheReadTokens: 10 };
@@ -43,16 +50,12 @@ it('keeps final usage after oversized or malformed SSE content without retaining
   expect(resolve(usage)).toBe('priority');
 });
 
-// Codex subscription HTTP fallback permits SSE without Content-Type (the proxy
-// already forwards it). The old observer parsed the entire stream as JSON and
-// silently lost the receipt. Exercise the production observer with split bytes.
 it.each(['', '  Text/Event-Stream; charset=utf-8  '])('reads streamed receipts with MIME %j', contentType => {
   const resolve = registerUsagePricing('session');
   const sink = createUsagePricingObserver(contentType, captureUsagePricing('session', 'standard'));
   const wire = '\uFEFF: keepalive\r\n\r\nevent: response.completed\r\ndata: '
     + JSON.stringify({ type: 'response.completed', response }) + '\r\n\r\ndata: [DONE]\r\n\r\n';
   for (const byte of Buffer.from(wire)) sink.onData?.(Buffer.from([byte]));
-  // Settle while the connection is still open, so the next request sees usage.
   expect(resolve(usage)).toBe('standard');
   sink.onEnd?.();
   expect(resolve(usage)).toBeUndefined();
@@ -143,4 +146,24 @@ it.each([
   corruptSink.onEnd?.();
   expect(resolve({ ...usage, threadId: 'thread-corrupt' })).toBeUndefined();
   clearUsagePricing('compressed');
+});
+
+it('retains explicit dispatch requestedAt on observed usage and Claude message ids', () => {
+  const resolve = registerUsagePricing('timed', true);
+  const resolveClaude = registerClaudeRequestStartedAt('timed');
+  const dispatchedAt = Date.parse('2026-12-22T11:59:59+08:00');
+  captureUsagePricing('timed', 'standard', 'thread-1', dispatchedAt)({
+    model: 'deepseek-v4-pro',
+    usage: { prompt_tokens: 30, completion_tokens: 5, prompt_cache_hit_tokens: 10 },
+  });
+  expect(resolve({ ...usage, threadId: 'thread-1' })).toEqual({
+    priceVariant: 'standard',
+    model: 'deepseek-v4-pro',
+    requestedAt: dispatchedAt,
+  });
+
+  captureClaudeRequestStartedAt('timed', 'msg_peak_1', dispatchedAt);
+  expect(resolveClaude('msg_peak_1')).toBe(dispatchedAt);
+  expect(resolveClaude('msg_peak_1')).toBeUndefined();
+  clearUsagePricing('timed');
 });

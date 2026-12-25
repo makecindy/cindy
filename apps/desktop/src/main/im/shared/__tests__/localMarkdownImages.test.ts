@@ -26,7 +26,6 @@ afterEach(async () => {
 });
 
 
-// 这些用例断言中文控制文案：显式切到 zh-CN，结束后复位为 en。
 beforeEach(() => setMainLocale('zh-CN'));
 afterEach(() => setMainLocale('en'));
 
@@ -88,6 +87,54 @@ describe('materializeLocalMarkdownImages', () => {
     });
   });
 
+  it('returns the omitted count apart from the text on request', async () => {
+    const workingDir = await makeTempRoot();
+    const media = path.join(workingDir, 'stored.png');
+    await fs.writeFile(media, PNG_BYTES);
+    const collect = (text: string) => materializeLocalMarkdownImages(
+      { text, workingDir, sessionId: 's', separateUnsentCount: true }, makeDeps(media),
+    );
+    expect(await collect(`![ok](cindy-media://blobs/a.png)\n![gone](${workingDir}/gone.png)`)).toEqual({
+      absPaths: [await fs.realpath(media)], text: 'ok\ngone', unsentImages: 1,
+    });
+    expect(await collect('![ok](cindy-media://blobs/a.png)')).toEqual({
+      absPaths: [await fs.realpath(media)], text: 'ok', unsentImages: 0,
+    });
+  });
+
+  it('counts one omitted file once when two addresses resolve to it', async () => {
+    const workingDir = await makeTempRoot();
+    const media = path.join(workingDir, 'stored.png');
+    await fs.writeFile(media, PNG_BYTES);
+    expect(await materializeLocalMarkdownImages({
+      text: '![a](cindy-media://blobs/a.png)\n![b](xdt-image://task/a.png)', workingDir, sessionId: 's',
+      maxImages: 0, separateUnsentCount: true,
+    }, makeDeps(media))).toEqual({ absPaths: [], text: 'a\nb', unsentImages: 1 });
+  });
+
+  it('identifies collected images that the text also failed to send', async () => {
+    const workingDir = await makeTempRoot();
+    const gone = path.join(workingDir, 'gone.png');
+    const other = path.join(workingDir, 'other.png');
+    expect(await materializeLocalMarkdownImages({
+      text: `![a](cindy-media://blobs/a.png)\n![b](xdt-image://task/a.png)\n![c](${workingDir}/./gone.png)\n![d](${workingDir}/new.png)`,
+      workingDir, sessionId: 's', existingAbsPaths: [other, gone], separateUnsentCount: true,
+    }, makeDeps(gone))).toEqual({ absPaths: [], text: 'a\nb\nc\nd', unsentImages: 2, unsentAbsPaths: [gone] });
+  });
+
+  it('identifies a collected image by its original path when its folder is linked', async () => {
+    const workingDir = await makeTempRoot();
+    const store = path.join(workingDir, 'store');
+    const linked = path.join(workingDir, 'linked');
+    await fs.mkdir(store);
+    await fs.writeFile(path.join(store, 'a.png'), PNG_BYTES);
+    await fs.symlink(store, linked, 'junction');
+    const collected = path.join(linked, 'a.png');
+    expect(await materializeLocalMarkdownImages({
+      text: `![a](${collected})`, workingDir, sessionId: 's', existingAbsPaths: [collected], separateUnsentCount: true,
+    }, makeDeps(collected))).toEqual({ absPaths: [], text: 'a', unsentImages: 1, unsentAbsPaths: [collected] });
+  });
+
   it('rejects non-image bytes in managed storage', async () => {
     const workingDir = await makeTempRoot();
     const media = path.join(workingDir, 'fake.png');
@@ -141,7 +188,6 @@ describe('materializeLocalMarkdownImages', () => {
 
 describe('materializeLocalMarkdownImageRefs', () => {
   it('keeps imported images in place for card channels and captions the rest', async () => {
-    // Feishu / Telegram / Discord cards previously dropped local image paths entirely.
     const materialize = vi.fn(async () => '前文\n![预览](cindy-media://blobs/a.png)\n![失败](/tmp/gone.png)\n后文');
     expect(
       await materializeLocalMarkdownImageRefs(

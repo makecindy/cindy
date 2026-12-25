@@ -85,7 +85,6 @@ describe('shared permission route', () => {
     await expect(test.im.result).resolves.toMatchObject({ behavior: 'deny' });
   });
 
-  // 远程凭证请求的取消经 Session listener 进入；旧覆盖只有整轮结束，缺单请求取消(unit)。
   it('settles Desktop and IM with the same denial when a provider request is cancelled', async () => {
     const test = setup();
     const abort = new AbortController();

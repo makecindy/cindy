@@ -1,10 +1,7 @@
-// Output projection based on zcinta0514's PR #6545 (Apache-2.0).
-// Pi owns execution. Only the complete assistant response supplies call evidence;
-// tool events (including concurrent child/old tools) never authorize text.
 import { SerializedToolCallEcho, reconcileToolCallMarkup, scanToolCallMarkup,
   UNEXECUTED_TOOL_MARKUP_MESSAGE, UNEXECUTED_TOOL_MARKUP_REASON,
   type StructuredToolCall } from '../shared/tool-call-markup.js';
-import type { AgentEvent } from '../../types/events.js';
+import { isTerminalAgentErrorEvent, type AgentEvent } from '../../types/events.js';
 import type { AsyncQueue } from '../shared/async-queue.js';
 
 type Sink = Pick<AsyncQueue<AgentEvent>, 'push'>;
@@ -33,12 +30,10 @@ export class PiToolMarkupProjection {
     this.beginSample(sink);
   }
   beginSample(sink: Sink): void {
-    // A missing message_end cannot justify discarding a previous partial reply.
     this.finish(sink, true);
     this.calls = [];
     this.callsComplete = false;
     this.preserve = false;
-    // Keep confirmed unresolved calls from earlier successful messages in this turn.
   }
   setMessage(content: unknown, preserve: boolean): void {
     this.preserve ||= preserve;
@@ -60,14 +55,11 @@ export class PiToolMarkupProjection {
   finish(sink: Sink, preserve = false): void {
     this.preserve ||= preserve;
     for (const stream of this.streams.values()) {
-      // Reasoning may consider then abandon a call; only output can fail the turn.
       const isOutput = stream.template.type === 'text';
       const result = this.preserve ? { text: stream.buffer.drain(), unexecuted: false }
         : stream.buffer.resolveReport(this.calls, isOutput);
       this.unexecuted ||= isOutput && result.unexecuted;
       const finalData = record(stream.final?.data);
-      // Pi full snapshots replace the streamed bubble; thinking finals also
-      // replace their block, but ordinary delta-only consumers still need tails.
       if (result.text && !(this.preserve && finalData.isFullText === true
         && typeof finalData.text === 'string' && finalData.text.endsWith(result.text))) {
         sink.push({ ...stream.template, data: { ...record(stream.template.data), text: result.text } });
@@ -78,14 +70,14 @@ export class PiToolMarkupProjection {
   }
   queue(sink: Sink): Sink {
     return { push: event => this.push(event, { push: projected => {
-      if (projected.type === 'error' || projected.type === 'done') this.projectedTerminals.add(projected);
+      if (isTerminalAgentErrorEvent(projected) || projected.type === 'done') this.projectedTerminals.add(projected);
       return sink.push(projected);
     } }) };
   }
   attachTerminalQueue(queue: AsyncQueue<AgentEvent>): void {
     const sink = { push: queue.push.bind(queue) };
     queue.push = event => {
-      if ((event.type === 'error' || event.type === 'done') && !this.projectedTerminals.has(event)
+      if ((isTerminalAgentErrorEvent(event) || event.type === 'done') && !this.projectedTerminals.has(event)
         && event.turnScope !== 'background' && !event.agentMeta?.parentUuid) this.finish(sink, true);
       return sink.push(event);
     };
@@ -96,7 +88,7 @@ export class PiToolMarkupProjection {
     if (event.turnScope === 'background' || event.agentMeta?.parentUuid) return sink.push(event);
     const data = record(event.data);
     if (event.type === 'error') {
-      this.finish(sink, true);
+      if (isTerminalAgentErrorEvent(event)) this.finish(sink, true);
       return sink.push(event);
     }
     if (event.type === 'done') {

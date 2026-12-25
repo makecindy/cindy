@@ -1,11 +1,9 @@
-/** Only display tiers explicitly reported by the upstream. Unknown plans remain visible. */
 export function formatClaudeSubscriptionPlanLabel(
   subscriptionType: unknown,
   planTier?: unknown,
   planDisplayName?: unknown,
 ): string | null {
   const displayName = typeof planDisplayName === 'string' ? planDisplayName.trim() : '';
-  // Older CLI text can say just "Max" even when JSON reports the exact multiplier.
   const genericMax = displayName.toLowerCase() === 'max'
     && typeof subscriptionType === 'string' && subscriptionType.trim().toLowerCase() === 'max';
   if (displayName && !genericMax) return displayName;

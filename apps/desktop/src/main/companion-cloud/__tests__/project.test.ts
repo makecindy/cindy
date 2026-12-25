@@ -1,14 +1,5 @@
-/**
- * 测试价值
- * - 生产入口与可观察结果：project.ts 的 readProjectValues（主力电脑上传）与 applyProjectRules /
- *   applyProjectAutomations（接管时写入）。主力电脑上传的规则与自动化到了新电脑，项目里得到同样的
- *   AGENTS.md（记一个版本）、同样的自动化与暂停状态；再到达一次什么都不重写；墓碑删除同一条。
- * - 规则依据：cloud-companions.md §2.1（规则与自动化随行、项目文件留在主力电脑、按 configId 幂等、
- *   带别的电脑检查命令的先暂停、读不出来不墓碑）。
- * - 现有覆盖缺口：新增的两个云端键此前不存在；materialize.test.ts 只覆盖把行交给宿主。
- * - 最小失败输入：一条暂停的自动化、一条带检查命令、一条运行位置指向接手电脑；自动化文件读失败。
- * - tier：unit（内存 fake 的文件与调度器，无 Electron）。
- */
+import { botProjectMemoryReview } from '../../maker-ipc/botProjectMode.js';
+import { MEMORY_REVIEW_HOOK_COMMAND } from '../../maker-ipc/botProjectMemoryReview.js';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -20,6 +11,7 @@ function fakeProject(input: { rules?: string | null; carryover?: string | null; 
   let carryover = input.carryover ?? null;
   const automations = new Map((input.automations ?? []).map(entry => [entry.config.id, structuredClone(entry)]));
   const io = {
+    hasRetiredReviewCheck: vi.fn(async () => true),
     projectDir: vi.fn(async () => (input.isProject === false ? null : '/project')),
     prepareProject: vi.fn(async () => '/project'),
     readRules: vi.fn(async () => rules),
@@ -43,7 +35,6 @@ const daily = { id: 'daily-report', name: 'Daily report', prompt: 'Write it', cr
 const check = { id: 'watch-repo', name: 'Watch', prompt: 'Look', cronExpr: '*/30 * * * *', preRunHook: { command: 'node check.mjs' } };
 const review = { id: 'teammate-memory-review', name: 'Review', prompt: 'Keep', cronExpr: '30 3 * * *' };
 
-/** What the home uploads, as the rows the new computer reads back. */
 async function upload(home: ReturnType<typeof fakeProject>) {
   const values = await readProjectValues('bot_mia', home.io, 'laptop');
   return { values, rules: values.find(v => v.key === 'companion.project-rules.v1')?.value as { content: string } | undefined,
@@ -58,7 +49,6 @@ describe('teammate project setup through the cloud', () => {
     expect(sent.values.map(v => v.key).sort()).toEqual(['companion.automation.v1:daily-report', 'companion.automation.v1:teammate-memory-review',
       'companion.automation.v1:watch-repo', 'companion.project-rules.v1']);
 
-    // The new main computer ("desk") already made its own memory review during the upgrade.
     const here = fakeProject({ rules: '# template\n', automations: [{ config: review, paused: false }] });
     const assertCurrent = vi.fn();
     await applyProjectRules({ botId: 'bot_mia', content: sent.rules!.content, io: here.io, assertCurrent });
@@ -66,7 +56,6 @@ describe('teammate project setup through the cloud', () => {
 
     expect(here.rules()).toBe('# Mia · project rules\n- Be brief\n');
     expect(here.io.snapshot).toHaveBeenCalledOnce();
-    // "Run on desk" from the old home is this computer now; the check saved on the laptop arrives paused.
     expect(Object.fromEntries([...here.automations].map(([id, entry]) => [id, entry]))).toEqual({
       'teammate-memory-review': { config: review, paused: false },
       'daily-report': { config: { ...daily, agentDeviceId: undefined }, paused: true },
@@ -82,6 +71,39 @@ describe('teammate project setup through the cloud', () => {
     expect(here.io.snapshot).not.toHaveBeenCalled();
     expect(here.io.upsertAutomation).not.toHaveBeenCalled();
     expect(here.io.setAutomationPaused).not.toHaveBeenCalled();
+  });
+
+  it('keeps the retired review out on repeated arrivals and preserves same-id customizations', async () => {
+    const here = fakeProject();
+    const config = { ...botProjectMemoryReview({ botId: 'bot_mia', displayName: 'Mia',
+      title: '{{name}} · 整理记忆', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
+      followTeammateModel: true, preRunHook: { command: MEMORY_REVIEW_HOOK_COMMAND, timeoutMs: 10_000 } };
+    const arrive = (definition = config, paused = false) => applyProjectAutomations({
+      botId: 'bot_mia', io: here.io, selfDeviceId: 'desk', assertCurrent: vi.fn(),
+      rows: [{ id: config.id, value: { config: definition, originDeviceId: 'desk', paused } }],
+    });
+    expect(await arrive()).toEqual(new Map([[config.id, 'retired-review']]));
+    await arrive();
+    expect(here.automations.size).toBe(0);
+    expect(here.io.upsertAutomation).not.toHaveBeenCalled();
+
+    here.automations.set(config.id, { config, paused: false });
+    await arrive();
+    expect(here.automations.get(config.id)?.paused).toBe(true);
+
+    const custom = { ...config, prompt: config.prompt.replace('(teammate id bot_mia)', '(teammate id bot_mia) and prioritize release notes') };
+    await arrive(custom);
+    await arrive();
+    expect(here.automations.get(config.id)).toEqual({ config: custom, paused: false });
+
+    await arrive(config, true);
+    expect(here.automations.get(config.id)).toEqual({ config: custom, paused: true });
+    expect((await readProjectValues('bot_mia', here.io, 'desk'))[0]?.customReview).toBe(true);
+
+    here.automations.clear();
+    here.io.hasRetiredReviewCheck.mockResolvedValue(false);
+    await arrive();
+    expect(here.automations.get(config.id)).toEqual({ config, paused: false });
   });
 
   it('removes a deleted automation, keeps ones only this computer has, and skips an invalid definition', async () => {
@@ -106,8 +128,6 @@ describe('teammate project setup through the cloud', () => {
     expect(await readProjectValues('bot_mia', fakeProject({ rules: 'rules', isProject: false }).io, 'laptop')).toEqual([]);
   });
 
-  // PR #9314 review: the upgrade left unfinished V1 work in CARRYOVER.md and pointed the rules at it,
-  // but only the rules travelled: on the next main computer the rules pointed to a missing file.
   it('takes the unfinished V1 work along with the rules', async () => {
     const home = fakeProject({ rules: '# rules\nSee CARRYOVER.md\n', carryover: '# Carried over\n- [ ] Ship the fix\n' });
     const sent = await readProjectValues('bot_mia', home.io, 'laptop');

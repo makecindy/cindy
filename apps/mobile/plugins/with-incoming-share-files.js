@@ -1,12 +1,92 @@
 const fs = require("node:fs");
 const path = require("node:path");
-const { AndroidConfig, withStringsXml, withXcodeProject } = require("@expo/config-plugins");
+const { AndroidConfig, withInfoPlist, withStringsXml, withXcodeProject } = require("@expo/config-plugins");
 const { patchIncomingShareFormats } = require("./with-incoming-share-formats");
 const { patchShareFeedback } = require("./with-incoming-share-feedback");
 
-// expo-sharing 57 copies files to AppGroup/<basename>, overwriting same-name
-// files even within one share. Keep each input in its own directory, retaining
-// the basename for display. Do not modify the installed dependency/template.
+const OPEN_WITH_DOCUMENT_TYPES = [
+  {
+    CFBundleTypeName: "Document",
+    LSHandlerRank: "Alternate",
+    LSItemContentTypes: [
+      "com.adobe.pdf",
+      "public.rtf",
+      "org.idpf.epub-container",
+      "com.microsoft.word.doc",
+      "org.openxmlformats.wordprocessingml.document",
+      "com.microsoft.excel.xls",
+      "org.openxmlformats.spreadsheetml.sheet",
+      "com.microsoft.powerpoint.ppt",
+      "org.openxmlformats.presentationml.presentation",
+      "org.oasis-open.opendocument.text",
+      "org.oasis-open.opendocument.spreadsheet",
+      "org.oasis-open.opendocument.presentation",
+    ],
+  },
+  {
+    CFBundleTypeName: "Text and Code",
+    LSHandlerRank: "Alternate",
+    LSItemContentTypes: [
+      "public.plain-text",
+      "net.daringfireball.markdown",
+      "public.comma-separated-values-text",
+      "public.tab-separated-values-text",
+      "public.json",
+      "public.xml",
+      "public.yaml",
+      "public.html",
+      "public.source-code",
+      "public.script",
+      "public.shell-script",
+      "public.log",
+    ],
+  },
+  {
+    CFBundleTypeName: "Image",
+    LSHandlerRank: "Alternate",
+    LSItemContentTypes: [
+      "public.image",
+    ],
+  },
+  {
+    CFBundleTypeName: "Archive",
+    LSHandlerRank: "Alternate",
+    LSItemContentTypes: [
+      "public.zip-archive",
+      "org.gnu.gnu-zip-archive",
+      "public.tar-archive",
+      "org.7-zip.7-zip-archive",
+      "com.rarlab.rar-archive",
+    ],
+  },
+];
+
+const MANAGED_DOCUMENT_TYPE_NAMES = new Set(
+  OPEN_WITH_DOCUMENT_TYPES.map((entry) => entry.CFBundleTypeName),
+);
+
+function applyOpenWithDocumentTypes(infoPlist) {
+  const existing = Array.isArray(infoPlist.CFBundleDocumentTypes)
+    ? infoPlist.CFBundleDocumentTypes.filter(
+        (entry) => !MANAGED_DOCUMENT_TYPE_NAMES.has(entry?.CFBundleTypeName),
+      )
+    : [];
+  const next = {
+    ...infoPlist,
+    CFBundleDocumentTypes: [
+      ...existing,
+      ...OPEN_WITH_DOCUMENT_TYPES.map((entry) => ({
+        ...entry,
+        LSItemContentTypes: [...entry.LSItemContentTypes],
+      })),
+    ],
+  };
+  if (next.LSSupportsOpeningDocumentsInPlace === undefined) {
+    next.LSSupportsOpeningDocumentsInPlace = true;
+  }
+  return next;
+}
+
 function patchShareExtension(source) {
   const replace = (from, to, count) => {
     if (source.split(from).length - 1 !== count) {
@@ -38,7 +118,7 @@ function patchShareExtension(source) {
   );
   replace(
     "      userDefaults.set(encoded, forKey: SHARE_INTO_DEFAULTS_KEY)\n      userDefaults.synchronize()",
-    '      do {\n        try IncomingShareSlot.write(encoded, group: appGroupId)\n        return true\n      } catch {\n        NSLog("[CindyShare] snapshot write failed (%ld)", (error as NSError).code)\n        return false\n      }',
+    '      do {\n        savedSnapshot = try IncomingShareSlot.write(encoded, group: appGroupId)\n        return true\n      } catch {\n        NSLog("[CindyShare] snapshot write failed (%ld)", (error as NSError).code)\n        return false\n      }',
     1,
   );
   replace(
@@ -81,6 +161,10 @@ function resolveShareScheme(config) {
 }
 
 function withIncomingShareFiles(config) {
+  config = withInfoPlist(config, (mod) => {
+    mod.modResults = applyOpenWithDocumentTypes(mod.modResults);
+    return mod;
+  });
   config = withStringsXml(config, (mod) => {
     mod.modResults = AndroidConfig.Strings.setStringItem(
       [{ $: { name: "cindy_incoming_share_scheme", translatable: "false" }, _: resolveShareScheme(config) }],
@@ -89,7 +173,6 @@ function withIncomingShareFiles(config) {
     return mod;
   });
   return withXcodeProject(config, (mod) => {
-    // Xcode mods run after expo-sharing's dangerous mod writes the fresh template.
     const file = path.join(
       mod.modRequest.platformProjectRoot,
       "expo-sharing-extension",
@@ -103,8 +186,6 @@ function withIncomingShareFiles(config) {
     const displayName = config.name || 'Cindy';
     info.CFBundleDisplayName = displayName;
     const attributes = info.NSExtension.NSExtensionAttributes;
-    // Match exportable representations, including mixed shares and custom data.
-    // No TRUEPREDICATE: unsupported provider-only objects do not advertise Cindy.
     attributes.NSExtensionActivationRule = 'SUBQUERY(extensionItems, $item, SUBQUERY($item.attachments, $attachment, ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.data" OR ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.url" OR ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.text" OR ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "public.directory" OR ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "com.apple.property-list").@count == $item.attachments.@count).@count == extensionItems.@count';
     attributes.NSExtensionJavaScriptPreprocessingFile = 'incoming-share-webpage';
     fs.writeFileSync(infoPath, plist.build(info));
@@ -114,7 +195,6 @@ function withIncomingShareFiles(config) {
     const targets = project.pbxNativeTargetSection();
     const target = Object.keys(targets).find(key => !key.endsWith('_comment') && String(targets[key].name).replaceAll('"', '') === 'expo-sharing-extension');
     if (!target) throw new Error('expo-sharing extension target missing');
-    // Override expo-sharing's default INFOPLIST_KEY_CFBundleDisplayName = "expo-sharing-extension".
     const configLists = project.hash.project.objects.XCConfigurationList;
     const buildConfigs = project.hash.project.objects.XCBuildConfiguration;
     const configList = configLists?.[targets[target].buildConfigurationList];
@@ -126,8 +206,6 @@ function withIncomingShareFiles(config) {
     }
     const resourcePath = 'expo-sharing-extension/' + jsName;
     const added = project.addResourceFile(resourcePath, { target });
-    // Expo-created phases can lack the comments xcode's target lookup needs.
-    // Resolve by ISA instead, including an existing reference on repeated prebuilds.
     const references = project.pbxFileReferenceSection();
     const reference = added?.fileRef ?? Object.keys(references).find(key =>
       !key.endsWith('_comment') && String(references[key].path).replaceAll('"', '') === resourcePath);
@@ -148,3 +226,5 @@ function withIncomingShareFiles(config) {
 module.exports = withIncomingShareFiles;
 module.exports.patchShareExtension = patchShareExtension;
 module.exports.resolveShareScheme = resolveShareScheme;
+module.exports.applyOpenWithDocumentTypes = applyOpenWithDocumentTypes;
+module.exports.OPEN_WITH_DOCUMENT_TYPES = OPEN_WITH_DOCUMENT_TYPES;

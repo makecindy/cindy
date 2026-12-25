@@ -1,7 +1,6 @@
 import { i18n } from '@/i18n';
 import { uploadMobileAttachmentFromFile, discardMobileUploadedAttachment } from '@/session/mobileAttachmentUpload';
 
-/** Uses the existing phone picker/upload path; provider credentials stay on the Host. */
 export async function pickMobileMailAttachment(options: {
   deviceId: string; getAccessToken(): Promise<string | null>; signal: AbortSignal; isActive(): boolean;
   deliver(file: { url: string; name: string }): Promise<boolean>;

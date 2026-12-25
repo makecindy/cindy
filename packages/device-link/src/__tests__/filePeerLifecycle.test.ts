@@ -52,9 +52,6 @@ it("reports transport closure once, leaves other peers alive and ignores stale e
   expect(closed.mock.calls).toEqual([["a", "failed"], ["b"], ["a"]]);
 });
 
-// Oct 30: a brief ICE interruption destroyed a working direct file connection.
-// Unit: exercise the runtime lifecycle with a second peer and a stale timer;
-// existing closure coverage only tested terminal failure, not recovery.
 it("retains a briefly disconnected peer, but bounds an unrecovered interruption", async () => {
   vi.useFakeTimers();
   vi.stubGlobal("RTCPeerConnection", Peer);
@@ -74,8 +71,8 @@ it("retains a briefly disconnected peer, but bounds an unrecovered interruption"
   a.connectionState = "disconnected";
   a.onconnectionstatechange();
   await vi.advanceTimersByTimeAsync(10_000);
-  a.onconnectionstatechange(); // Duplicate events cannot extend recovery indefinitely.
-  a.connectionState = "connecting"; // Restarting checks is not a recovered path yet.
+  a.onconnectionstatechange();
+  a.connectionState = "connecting";
   a.onconnectionstatechange();
   await vi.advanceTimersByTimeAsync(5000);
   expect(closed.mock.calls).toEqual([["a", "disconnect-timeout"]]);

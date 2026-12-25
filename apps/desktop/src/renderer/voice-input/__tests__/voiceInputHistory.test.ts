@@ -77,8 +77,6 @@ describe('voice input history retention', () => {
 
     const current = getVoiceInputHistory();
     expect(current.length).toBeGreaterThan(0);
-    // Recording keeps appending after each compaction, so the steady state sits
-    // between the compact target and the hard budget, never above the budget.
     expect(estimateVoiceInputHistoryContextChars(current)).toBeLessThanOrEqual(VOICE_INPUT_HISTORY_COMPACT_CHARS);
     expect(current[0]?.text).toContain('stored dictation 276');
     expect(current.at(-1)?.text).toContain(`stored dictation ${276 - current.length + 1} `);

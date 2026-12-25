@@ -1,6 +1,12 @@
+import { wallpaperPlaylist } from './wallpaper-playlist-store.js';
+import { isPlaylistBuiltin } from '../shared/wallpaperPlaylist.js';
 import { app } from 'electron';
 import path from 'node:path';
+import { resolveBusinessUserDataDir } from './attachedClientDataCore.js';
+import { isHostClientMode } from './host-client-mode.js';
+import { throwIpcError } from './utils/ipcValidate.js';
 import { readCustomWallpaperUrl, customWallpaperStore, configureAppearanceWallpaperReferences } from './custom-wallpaper-settings.js';
+import { portableAppearanceOptions } from './appearance/portableAppearanceCore.js';
 import { AppearanceService } from './appearance/service.js';
 import { resolveThemeAppearance, readThemeFont } from './appearance/themes.js';
 import { isPluginFontResource } from '../shared/pluginAppearance.js';
@@ -22,7 +28,7 @@ import {
 const log = desktopMakerLogger.child('appearance-settings-store');
 
 function settingsFilePath(): string {
-  return path.join(app.getPath('userData'), 'appearance-settings.json');
+  return path.join(resolveBusinessUserDataDir(app.getPath('userData')), 'appearance-settings.json');
 }
 
 const store = createOverrideSettingsFile<AppearanceSettings>({
@@ -45,22 +51,41 @@ const store = createOverrideSettingsFile<AppearanceSettings>({
   preserveUnreadableFile: true,
   logLoadedValue: false,
   logReadErrorDetails: false,
+  assertWritable: () => { if (isHostClientMode()) throwIpcError('PRECONDITION_FAILED', 'Host owns appearance settings'); },
 });
+
+export function invalidateAppearanceStoresForHost(): void {
+  store.invalidateIfChanged();
+  customWallpaperStore.invalidateIfChanged();
+  wallpaperPlaylist.invalidateIfChanged();
+}
 
 export const appearanceService = new AppearanceService({ store, resolveTheme: resolveThemeAppearance,
   wallpaper: () => ({ url: readCustomWallpaperUrl(), fallbackUrl: customWallpaperStore.read().fallbackUrl }),
-  cleanupMedia: recycleAppearanceWallpapers,
+  playlistSelection: () => {
+    if (isHostClientMode()) wallpaperPlaylist.invalidateIfChanged();
+    const { current } = wallpaperPlaylist.read();
+    if (!current) return undefined;
+    return isPlaylistBuiltin(current) ? { wallpaperId: current } : { wallpaperId: 'custom', customWallpaperUrl: current };
+  },
+  stopPlaylist: async () => {
+    if (wallpaperPlaylist.read().current) {
+      await wallpaperPlaylist.updateAtomic(({ value }) => value.current ? { current: null, trigger: 'manual' } : null);
+    }
+  },
+  cleanupMedia: () => (isHostClientMode() ? Promise.resolve() : recycleAppearanceWallpapers()),
 });
 configureAppearanceWallpaperReferences(() => appearanceService.referencedWallpapers());
-/** Read-only state and change events for the cloud settings page; writes stay on the functions below. */
 export const inspectAppearanceSettings = store.inspect;
 export const onAppearanceSettingsChanged = store.onChanged;
 
 export function readAppearanceSettings(): AppearanceSettings {
+  if (isHostClientMode()) invalidateAppearanceStoresForHost();
   return appearanceService.read();
 }
 
 export function readAppearanceSettingsState(): OverrideSettingsState<AppearanceSettings> {
+  if (isHostClientMode()) invalidateAppearanceStoresForHost();
   return appearanceService.readState();
 }
 
@@ -91,24 +116,11 @@ export const __testing = {
   settingsFilePath,
 };
 
-/** New-computer setup: values the user changed here (docs/product-rules/new-device-setup-migration.md). */
-const portableAppearance = portableOverrideSettings(store, {
-  // Host-owned media reference; a custom wallpaper image is not copied.
-  omitKeys: ['customWallpaperUrl', 'customWallpaperFallbackUrl', 'uiFontResource', 'codeFontResource', 'bodyFontResource', 'terminalFontResource'],
-  optionalKeys: ['wallpaperBlur', 'wallpaperVisibility', 'desktopVisibility'],
-  filter: (values) => {
-    if (values.wallpaperId !== 'custom') return values;
-    const rest = { ...values };
-    delete rest.wallpaperId;
-    return rest;
-  },
-});
+const portableAppearance = portableOverrideSettings(store, portableAppearanceOptions);
 
 export const appearancePortableSettings = {
   ...portableAppearance,
   readCustomized() {
-    // Omit device-local families together with their resource pointers on export.
-    // Keep applyPatch's original local-choice conflict guard unchanged.
     const values = portableAppearance.readCustomized(), current = store.read();
     if (current.uiFontResource && values.uiFamily === current.uiFontResource.family) delete values.uiFamily;
     if (current.codeFontResource && values.codeFamily === current.codeFontResource.family) delete values.codeFamily;

@@ -1,17 +1,6 @@
 import { companionWindowBootRoute } from '../bots/companionChatTarget';
-/**
- * SecondaryWindowBootGate — 「在新窗口打开」副窗的启动路由网关。
- * ---------------------------------------------------------------------------
- * 支持两种进入形态:
- *  1. 冷启动副窗(`?secondaryWindow=1&bootSession=<id>`):立即读取 bootSession，
- *     经 resolveSessionRoute 解析出 canonical route 后 navigate(replace) 过去。
- *  2. 预热 spare 副窗(`?secondaryWindow=1&spare=1`):已提前通过 Auth / LocalDbGate
- *     并挂好 MainLayout 壳，停在本中性网关向 main 上报 renderer-ready 待命；收到
- *     main 的 assign IPC 后立即同步活跃 turn、解析路由并 navigate，并在目标页首帧
- *     提交后上报 presentation-ready 让 main 瞬间 show+focus。
- */
 
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 import {
@@ -24,9 +13,20 @@ import {
   subscribeSecondaryWindowAssignment,
 } from '@/lib/secondaryWindow';
 import { confirmSessionOrigin } from '@/features/device-link/confirmSessionOrigin';
+import {
+  isRemoteDeviceMarkedDisconnected,
+  remoteProjectsStore,
+} from '@/features/device-link/remoteProjectsStore';
+import { resolveLocalDmThreadRoute } from '../bots/botSessionOwners';
+import * as sessionService from '@/lib/sessionService';
 import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import {
+  clearDesktopRemoteOutboxRuntimeState,
+  hydrateDesktopRemoteOutbox,
+} from '@/lib/desktopRemoteOutbox';
 import { makerChatStore } from '@/lib/makerChatStore';
+import { rebaseDraftFromStorage } from '@/state/newMakerDraft';
 import {
   makeNewTaskSecondaryWindowRouteState,
   NEW_TASK_SECONDARY_WINDOW_TARGET,
@@ -37,10 +37,6 @@ import { createLogger } from '@/lib/logger';
 
 const log = createLogger('SecondaryWindowBootGate');
 
-/**
- * 导航离开 BootGate 后仍独立完成首帧提交回报(不随 BootGate unmount 取消):
- * 双 rAF 等待目标视图提交一帧，并用 50ms 定时器兜底避免隐藏窗口节流卡住。
- */
 function notifyPresentationReadyAfterCommit(assignmentId: number): void {
   if (assignmentId <= 0) return;
   const notify = window.electronAPI?.maker?.notifySecondaryWindowPresentationReady;
@@ -62,23 +58,83 @@ function notifyPresentationReadyAfterCommit(assignmentId: number): void {
   }
 }
 
+interface ReloadedAssignmentRecord {
+  assignmentId: number;
+  sessionIds: Set<string>;
+}
+
+function isRemoteDeviceId(deviceId: string | null | undefined): deviceId is string {
+  return typeof deviceId === 'string' && deviceId.length > 0 && deviceId !== 'local';
+}
+
+function resolveDirectLocalBootSessionId(assignment: {
+  sessionId?: string | null;
+  deviceId?: string | null;
+}): string | null {
+  const sessionId = assignment.sessionId;
+  if (!sessionId || isRemoteDeviceId(assignment.deviceId)) return null;
+  if (parseNewTaskSecondaryWindowTarget(sessionId)) return null;
+  if (companionWindowBootRoute(sessionId)) return null;
+  return sessionId;
+}
+
+function extractCcAgentRouteSessionId(route: string): string | null {
+  const match = /^\/cc-agent\/([^/?#]+)(?:[?#]|$)/.exec(route);
+  if (!match?.[1]) return null;
+  let segment = match[1];
+  try {
+    segment = decodeURIComponent(segment);
+  } catch {
+  }
+  if (segment === 'new' || segment === 'boot') return null;
+  return segment;
+}
+
+function reloadAssignedSessionOnce(
+  ref: { current: ReloadedAssignmentRecord | null },
+  assignmentId: number,
+  sessionId: string,
+  opts?: { allowCacheHydrate?: boolean },
+): boolean {
+  if (assignmentId <= 0 || !sessionId) return false;
+  let entry = ref.current;
+  if (!entry || entry.assignmentId !== assignmentId) {
+    entry = { assignmentId, sessionIds: new Set() };
+    ref.current = entry;
+  }
+  if (entry.sessionIds.has(sessionId)) return false;
+  entry.sessionIds.add(sessionId);
+  if (opts) {
+    makerChatStore.reloadMessages?.(sessionId, opts);
+  } else {
+    makerChatStore.reloadMessages?.(sessionId);
+  }
+  return true;
+}
+
 export function SecondaryWindowBootGate() {
   const navigate = useNavigate();
   const [failure, setFailure] = useState<ReturnType<typeof sessionEntryFailure> | null>(null);
   const [retry, setRetry] = useState(0);
+  const reloadedAssignmentRef = useRef<ReloadedAssignmentRecord | null>(null);
   const hotAssignment = useSyncExternalStore(
     subscribeSecondaryWindowAssignment,
     getSecondaryWindowAssignment,
   );
   const waitingForAssignment = isSecondaryWindowWaitingForAssignment();
 
-  // 预热 spare 待命阶段:先挂 assign 监听再报 renderer-ready，确保不会漏接指派。
   useEffect(() => {
     if (!waitingForAssignment) return;
     const makerApi = window.electronAPI?.maker;
     const unsubscribe = makerApi?.onSecondaryWindowAssign?.((assignment) => {
+      makerChatStore.cancelRemoteOptimisticSendsForDataOwnerBoundary?.({ finalizeSessions: false });
+      clearDesktopRemoteOutboxRuntimeState();
+      void hydrateDesktopRemoteOutbox(getDataOwnerGeneration().dataOwnerId);
       applySecondaryWindowAssignment(assignment);
-      // 待命期间跳过了高频 maker:event 广播，唤醒时补齐一次运行中任务状态。
+      const directLocalSessionId = resolveDirectLocalBootSessionId(assignment);
+      if (directLocalSessionId) {
+        reloadAssignedSessionOnce(reloadedAssignmentRef, assignment.assignmentId, directLocalSessionId);
+      }
       makerChatStore.syncActiveTurnsFromMain();
     });
     makerApi?.notifySecondaryWindowRendererReady?.();
@@ -93,13 +149,13 @@ export function SecondaryWindowBootGate() {
     const assignmentId = hotAssignment?.assignmentId ?? 0;
     const bootSessionId = getBootSessionId();
     if (!bootSessionId) {
-      // 异常进入(直接打开 /cc-agent/boot 而无 bootSession)→ 回落默认入口。
       navigate('/cc-agent', { replace: true });
       notifyPresentationReadyAfterCommit(assignmentId);
       return;
     }
     const newTaskDraftHint = parseNewTaskSecondaryWindowTarget(bootSessionId);
     if (newTaskDraftHint) {
+      rebaseDraftFromStorage();
       navigate(NEW_TASK_SECONDARY_WINDOW_TARGET, {
         replace: true,
         state: makeNewTaskSecondaryWindowRouteState(getBootDeviceId(), newTaskDraftHint),
@@ -117,6 +173,15 @@ export function SecondaryWindowBootGate() {
     const companionRoute = companionWindowBootRoute(bootSessionId);
     void (async () => {
       if (companionRoute) return companionRoute;
+      if (!isRemoteDeviceId(bootDeviceId) && messageClientId) {
+        const session = await sessionService.get(bootSessionId);
+        if (!active() || session.status === 'deleted') return '/cc-agent';
+        if (session.source === 'bot') {
+          const route = await resolveLocalDmThreadRoute(bootSessionId, active);
+          if (route) return route;
+        }
+        return resolveSessionRoute(bootSessionId, session);
+      }
       if (!bootDeviceId) return resolveSessionRoute(bootSessionId);
 
       const remoteSession = await confirmSessionOrigin(bootSessionId, bootDeviceId, active);
@@ -124,6 +189,23 @@ export function SecondaryWindowBootGate() {
     })()
       .then((target) => {
         if (!active()) return;
+        if (hotAssignment && !companionRoute) {
+          const isRemoteBoot = isRemoteDeviceId(bootDeviceId);
+          if (!isRemoteBoot || !isRemoteDeviceMarkedDisconnected(bootDeviceId)) {
+            const reloadOpts = isRemoteBoot ? { allowCacheHydrate: true } : undefined;
+            reloadAssignedSessionOnce(reloadedAssignmentRef, assignmentId, bootSessionId, reloadOpts);
+            const routeSessionId = extractCcAgentRouteSessionId(target);
+            if (routeSessionId && routeSessionId !== bootSessionId) {
+              if (!isRemoteBoot) {
+                if (reloadAssignedSessionOnce(reloadedAssignmentRef, assignmentId, routeSessionId)) {
+                  makerChatStore.syncActiveTurnsFromMain();
+                }
+              } else if (remoteProjectsStore.getSessionDeviceId(routeSessionId) === bootDeviceId) {
+                reloadAssignedSessionOnce(reloadedAssignmentRef, assignmentId, routeSessionId, reloadOpts);
+              }
+            }
+          }
+        }
         navigate(target, {
           replace: true,
           ...(!companionRoute && messageClientId
@@ -160,7 +242,5 @@ export function SecondaryWindowBootGate() {
 
   if (failure) return <SessionEntryError reason={failure} onRetry={() => setRetry(value => value + 1)} />;
 
-  // 中性占位:解析完成前(或 spare 待命期)不渲染任何 session 视图,只铺 content-area 底色撑满,
-  // 避免空白帧 / 单栏闪现(规则 12)。
   return <div className="h-full w-full bg-content-area" />;
 }

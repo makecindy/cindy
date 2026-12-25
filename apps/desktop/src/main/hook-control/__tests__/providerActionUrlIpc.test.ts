@@ -1,6 +1,3 @@
-// Unit: the actual remote action handler rejected official Feishu/Lark URLs as X links.
-// Existing provider parser tests never exercised dispatch. A valid Feishu connect URL is
-// the minimal regression; cross-provider URLs and unavailable actions remain rejected.
 import { describe, expect, it, vi } from 'vitest';
 import { providerActionUrlFromIpc } from '../providerActionUrlIpc.js';
 
@@ -25,6 +22,10 @@ describe('remote official provider links', () => {
     ['telegram', 'https://applink.larksuite.com/client/bot/open?appId=cli_f17e000000000001'],
     ['feishu', 'https://accounts.feishu.cn.evil.invalid/authorize'],
     ['feishu', null],
+    ['wecom', 'https://work.weixin.qq.com/'],
+    ['wecom', null],
+    ['dingtalk', 'https://open.dingtalk.com/'],
+    ['dingtalk', null],
   ] as const)('refuses an unavailable or wrong-provider link for %s', (provider, url) => {
     expect(() => providerActionUrlFromIpc({ providerActionUrl: () => url }, provider, 'connect'))
       .toThrow('[INVALID_PARAMS]');

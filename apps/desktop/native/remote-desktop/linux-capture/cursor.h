@@ -2,6 +2,7 @@
  * A pending cursor frame waits for damage without blocking desktop frames. */
 #include "ext-image-capture-source-v1.h"
 #include "ext-image-copy-capture-v1.h"
+#include "encode.h"
 #include <math.h>
 #include <png.h>
 #include <stdint.h>
@@ -27,30 +28,10 @@ struct cursor_capture {
   int visible, failed, constraints, batch, has_image, x, y, hot_x, hot_y,
       pending_hot_x, pending_hot_y;
   char *png;
+  unsigned char *last_pixels;
   double scale;
 };
 static struct cursor_capture cc;
-static char *base64(const unsigned char *bytes, size_t length) {
-  static const char abc[] =
-      "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-  char *out = malloc(4 * ((length + 2) / 3) + 1);
-  if (!out)
-    return NULL;
-  size_t j = 0;
-  for (size_t i = 0; i < length; i += 3) {
-    uint32_t n = (uint32_t)bytes[i] << 16;
-    if (i + 1 < length)
-      n |= (uint32_t)bytes[i + 1] << 8;
-    if (i + 2 < length)
-      n |= bytes[i + 2];
-    out[j++] = abc[n >> 18];
-    out[j++] = abc[(n >> 12) & 63];
-    out[j++] = i + 1 < length ? abc[(n >> 6) & 63] : '=';
-    out[j++] = i + 2 < length ? abc[n & 63] : '=';
-  }
-  out[j] = 0;
-  return out;
-}
 static void cursor_request(void);
 static void cursor_transform(void *d, struct ext_image_copy_capture_frame_v1 *f,
                              uint32_t t) {
@@ -75,18 +56,11 @@ static void cursor_time(void *d, struct ext_image_copy_capture_frame_v1 *f,
   (void)b;
   (void)c;
 }
-static void cursor_ready(void *d, struct ext_image_copy_capture_frame_v1 *f) {
-  (void)d;
-  ext_image_copy_capture_frame_v1_destroy(f);
-  cc.frame = NULL;
-  if (cc.transform != WL_OUTPUT_TRANSFORM_NORMAL) {
-    cc.failed = 1;
+static void cursor_update_image(void) {
+  cc.hot_x = cc.pending_hot_x;
+  cc.hot_y = cc.pending_hot_y;
+  if (cc.last_pixels && !memcmp(cc.last_pixels, cc.pixels, cc.size))
     return;
-  }
-  png_image image = {.version = PNG_IMAGE_VERSION,
-                     .width = cc.allocated_width,
-                     .height = cc.allocated_height,
-                     .format = PNG_FORMAT_RGBA};
   size_t count = (size_t)cc.allocated_width * cc.allocated_height;
   unsigned char *rgba = malloc(count * 4);
   if (!rgba) {
@@ -106,27 +80,23 @@ static void cursor_ready(void *d, struct ext_image_copy_capture_frame_v1 *f) {
           (unsigned char)(a ? fmin(255, (v * 255 + a / 2) / a) : 0);
     }
   }
-  png_alloc_size_t size = 0;
-  if (!png_image_write_to_memory(&image, NULL, &size, 0, rgba, 0, NULL) ||
-      size > 49152)
+  free(cc.png);
+  cc.png = cindy_png_base64(rgba, cc.allocated_width, cc.allocated_height);
+  cc.failed = !cc.png;
+  /* The conversion scratch is now free to hold the original pixel bytes. */
+  free(cc.last_pixels);
+  cc.last_pixels = rgba;
+  memcpy(cc.last_pixels, cc.pixels, cc.size);
+}
+static void cursor_ready(void *d, struct ext_image_copy_capture_frame_v1 *f) {
+  (void)d;
+  ext_image_copy_capture_frame_v1_destroy(f);
+  cc.frame = NULL;
+  if (cc.transform != WL_OUTPUT_TRANSFORM_NORMAL) {
     cc.failed = 1;
-  else {
-    unsigned char *png = malloc(size);
-    if (!png ||
-        !png_image_write_to_memory(&image, png, &size, 0, rgba, 0, NULL))
-      cc.failed = 1;
-    else {
-      free(cc.png);
-      cc.png = base64(png, size);
-      cc.hot_x = cc.pending_hot_x;
-      cc.hot_y = cc.pending_hot_y;
-      if (!cc.png)
-        cc.failed = 1;
-    }
-    free(png);
+    return;
   }
-  free(rgba);
-  png_image_free(&image);
+  cursor_update_image();
   cursor_request();
 }
 static void cursor_failed(void *d, struct ext_image_copy_capture_frame_v1 *f,
@@ -155,6 +125,11 @@ static void cursor_request(void) {
   }
   if (!cc.buffer || cc.allocated_width != cc.width ||
       cc.allocated_height != cc.height) {
+    free(cc.last_pixels);
+    cc.last_pixels = NULL;
+    free(cc.png);
+    cc.png = NULL;
+    cc.has_image = 0;
     if (cc.buffer)
       wl_buffer_destroy(cc.buffer);
     if (cc.pixels)
@@ -349,5 +324,6 @@ static void cursor_destroy(void) {
   if (cc.pixels)
     munmap(cc.pixels, cc.size);
   free(cc.png);
+  free(cc.last_pixels);
   memset(&cc, 0, sizeof(cc));
 }

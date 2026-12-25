@@ -68,8 +68,6 @@ async function isSymlinkedNamespace(
   fileOps: RemoteAgentFileOps,
   directory: string,
 ): Promise<boolean> {
-  // Older hosts do not expose lstat. Treat an unverifiable namespace as a link
-  // and skip it rather than following it outside the discovery root.
   if (!fileOps.lstat) return true;
   try {
     const stat = await fileOps.lstat(directory);
@@ -105,8 +103,6 @@ async function scanSkillDirectories(input: {
     });
   };
 
-  // Direct Skills win over nested Skills with the same leaf name regardless of
-  // directory order: collect them before walking namespaces.
   const namespaces: string[] = [];
   for (const name of names) {
     const skillDir = path.posix.join(input.root, name);
@@ -120,7 +116,6 @@ async function scanSkillDirectories(input: {
     namespaces.push(name);
   }
 
-  // At most one namespace/author level: <root>/<namespace>/<skill>.
   for (const name of namespaces) {
     const skillDir = path.posix.join(input.root, name);
     const nestedNames = (await input.fileOps.listDir(skillDir))
@@ -128,8 +123,6 @@ async function scanSkillDirectories(input: {
         && !/\.bak\.\d+$/.test(nested))
       .sort((a, b) => a.localeCompare(b));
     for (const nestedName of nestedNames) {
-      // Direct Skills win over nested Skills with the same leaf name; keep the
-      // first namespace when names collide.
       if (found.some((skill) => skill.name === nestedName)) continue;
       const nestedFile = await existingSkillFile(
         input.fileOps,

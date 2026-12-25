@@ -1,15 +1,12 @@
 use serde_json::{json, Value};
 
-/// Firmware keeps 20 agent threads (AG00–AG19); Cindy's keymap binds up to 13.
 const MAX_THREADS: usize = 20;
 const TASK_KEY_THREADS: u64 = 13;
-/// `fs.read` returns the whole keymap, including user macros, in one reply.
 const MAX_MESSAGE_BYTES: usize = 131_072;
 
 pub fn matches(vendor: u16, product: u16, page: u16, usage: u16) -> bool {
     (vendor, product, page, usage) == (0x303a, 0x8360, 0xff00, 1)
 }
-/// Public Codex-compatible framing: report 6, message type 2, up to 61 UTF-8 bytes.
 pub fn encode(message: &Value) -> Vec<[u8; 64]> {
     let text = format!("{message}\n");
     text.as_bytes()
@@ -87,8 +84,6 @@ pub fn input(message: &Value) -> Option<Value> {
     if key.is_empty() || key.len() > 32 {
         return None;
     }
-    // Match parseWorkLouderCodexHidAct: omitted/null means press; only exact
-    // numeric strings are accepted (no boolean or arbitrary string coercion).
     let act = match params.get("act") {
         None | Some(Value::Null) => 1,
         Some(Value::String(value)) => match value.as_str() {

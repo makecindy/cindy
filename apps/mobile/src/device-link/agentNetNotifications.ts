@@ -13,7 +13,7 @@ import { AUTH_REGION } from '@/config/env';
 import { Platform } from 'react-native';
 import type { PreparedMobileAgentNetIdentity } from './agentNetIdentity';
 import { getMobileAgentNetPreferences } from './agentNetPreferences';
-import { publishMobileAgentNetPushScope } from './agentNetPushRegistry';
+import { hasMobileAgentNetPushReconciler, publishMobileAgentNetPushScope, requestMobileAgentNetPushRecovery } from './agentNetPushRegistry';
 import { verifyMobileAgentNetCertificate } from './agentNetProtocol';
 
 interface Active {
@@ -27,6 +27,7 @@ interface Active {
   trustSnapshot: string;
   persisted?: { peers: string; preview: boolean; onlyEncrypted: boolean; at: number };
   registered?: string;
+  authFailedCertificateSignature?: string;
 }
 
 function buildTrustSnapshot(
@@ -73,14 +74,20 @@ export async function sendMobileAgentNetNotification(
   const payload = { ...input, title: Array.from(input.title).slice(0, 128).join('') };
   const id = (await identity.signer.random()).slice(0, 24); guard();
   let ciphertext = '';
-  for (const length of [640, 320, 160, 0]) {
-    payload.body = Array.from(input.body ?? '').slice(0, length).join('');
-    try {
-      ciphertext = await identity.signer.command<string>({ op: 'notificationSeal', recipientKey: binding.encryptionKey,
-        text: notificationPayload(c.networkId, api.identity.deviceId, c.deviceId, id, Date.now(), payload) }); break;
-    } catch (error) {
-      if (!(error instanceof Error) || error.message !== 'NOTIFICATION_TOO_LARGE') throw error;
-      if (payload.sender?.avatar) payload.sender = { id: payload.sender.id };
+  const attempts: Array<{ lengths: readonly number[]; keepAvatar: boolean }> = payload.sender?.avatar
+    ? [{ lengths: [640, 240, 140, 80], keepAvatar: true }, { lengths: [640, 320, 160, 0], keepAvatar: false }]
+    : [{ lengths: [640, 320, 160, 0], keepAvatar: false }];
+  outer: for (const attempt of attempts) {
+    if (!attempt.keepAvatar && payload.sender?.avatar) payload.sender = { id: payload.sender.id };
+    for (const length of attempt.lengths) {
+      payload.body = Array.from(input.body ?? '').slice(0, length).join('');
+      try {
+        ciphertext = await identity.signer.command<string>({ op: 'notificationSeal', recipientKey: binding.encryptionKey,
+          text: notificationPayload(c.networkId, api.identity.deviceId, c.deviceId, id, Date.now(), payload) });
+        break outer;
+      } catch (error) {
+        if (!(error instanceof Error) || error.message !== 'NOTIFICATION_TOO_LARGE') throw error;
+      }
     }
   }
   if (!ciphertext) throw new Error('NOTIFICATION_TOO_LARGE');
@@ -107,7 +114,7 @@ export async function refreshMobileAgentNetNotificationPreferences(): Promise<vo
   }
 }
 export function mobileAgentNetNotificationScope(): string | null {
-  try { if (active) { assertCurrent(active); return active.scope; } } catch { /* Old owner/route. */ }
+  try { if (active) { assertCurrent(active); return active.scope; } } catch { }
   return null;
 }
 export function updateMobileAgentNetNotificationTrust(
@@ -116,6 +123,7 @@ export function updateMobileAgentNetNotificationTrust(
   guard();
   if (!agentNetNative?.beginNotificationScope || !agentNetNative.configureNotifications) return;
   const trust = buildTrustSnapshot(identity, devices, expiresAt);
+  let directoryRefresh = false;
   if (!active || active.guard !== guard) {
     clearMobileAgentNetNotifications();
     const owner = getMobileAuthOwner(), api = identity.api;
@@ -128,11 +136,10 @@ export function updateMobileAgentNetNotificationTrust(
     };
     publishMobileAgentNetPushScope();
   } else {
+    directoryRefresh = true;
     active.identity = identity;
     active.devices = devices;
     active.expiresAt = expiresAt;
-    // Only invalidate in-flight trust writes when the verified peer set, keys, or deadline actually changed.
-    // Routine identical directory refreshes must not abort concurrent push registration with AGENT_NET_PUSH_STATE_CHANGED.
     if (active.trustSnapshot !== trust.serialized) {
       active.trustSnapshot = trust.serialized;
       active.revision++;
@@ -140,12 +147,26 @@ export function updateMobileAgentNetNotificationTrust(
   }
   const value = active;
   void (async () => {
-    const { readPushEnabled, shouldDeferAutomaticPushRegistration, noteAutomaticPushRegistrationFailure } = await import('@/notifications/pushNotifications');
+    const {
+      hasConfirmedPushRegistration,
+      isPushRegistrationInFlight,
+      noteAutomaticPushRegistrationFailure,
+      readPushEnabled,
+      shouldDeferAutomaticPushRegistration,
+    } = await import('@/notifications/pushNotifications');
     if (!await readPushEnabled()) return;
     assertCurrent(value);
     await persist(value);
-    // No permission prompt on reconnect. The Settings workflow owns first-time permission.
-    if (registeringFor === value || value.registered || shouldDeferAutomaticPushRegistration()) return;
+    assertCurrent(value);
+    if (shouldDeferAutomaticPushRegistration()) return;
+    if (hasMobileAgentNetPushReconciler()) {
+      if (directoryRefresh && (isPushRegistrationInFlight() || !hasConfirmedPushRegistration())) {
+        requestMobileAgentNetPushRecovery();
+      }
+      return;
+    }
+    if (isPushRegistrationInFlight() || registeringFor === value || value.registered) return;
+    if (value.authFailedCertificateSignature === value.identity.api.certificate.signature) return;
     registeringFor = value;
     try {
       if ((await Notifications.getPermissionsAsync()).status !== 'granted') return;
@@ -156,8 +177,7 @@ export function updateMobileAgentNetNotificationTrust(
         platform: Platform.OS === 'android' ? 'android' : 'ios', region: AUTH_REGION, apnsEnvironment });
       if (body) await mutateMobileAgentNetNotificationRegistration('PUT', body);
     } catch (error) {
-      // An old account's late response must not cool down the replacement owner.
-      try { assertCurrent(value); noteAutomaticPushRegistrationFailure(error); } catch { /* Superseded owner. */ }
+      try { assertCurrent(value); noteAutomaticPushRegistrationFailure(error); } catch { }
       throw error;
     } finally { if (registeringFor === value) registeringFor = null; }
   })().catch(() => undefined);
@@ -179,8 +199,6 @@ async function persist(value: Active): Promise<void> {
     && Date.now() - previous.at < 60 * 60_000) return;
   const key = await value.identity.signer.command<{ secret: string; encryptionKey: string }>({ op: 'notificationKey' });
   guard();
-  // Local trust format 3 requires native per-sender expiry support. An older
-  // binary rejects it instead of trusting an expired peer until the global bound.
   await agentNetNative.configureNotifications(ticket, JSON.stringify({ version: 3,
     networkId: value.identity.api.certificate.networkId, deviceId: value.identity.api.identity.deviceId,
     scope: value.scope, expiresAt, peers, peerExpiresAt, secret: key.secret, preview, onlyEncrypted }));
@@ -208,8 +226,20 @@ export async function mutateMobileAgentNetNotificationRegistration(method: 'PUT'
     apnsEnv: body.apnsEnv ?? null, notificationKey: { ...plain, signature } };
   const fingerprint = JSON.stringify(registration);
   if (value.registered === fingerprint) return;
-  const result = await value.identity.api.request<{ deliveryConfigured: boolean; notificationKeys: boolean }>('PUT', '/push-token', registration, { signal });
+  if (value.authFailedCertificateSignature === value.identity.api.certificate.signature) return;
+  let result: { deliveryConfigured: boolean; notificationKeys: boolean };
+  try {
+    result = await value.identity.api.request<{ deliveryConfigured: boolean; notificationKeys: boolean }>('PUT', '/push-token', registration, { signal });
+  } catch (error) {
+    const status = (error as { status?: unknown } | null)?.status;
+    const code = (error as { code?: unknown } | null)?.code;
+    if (status === 401 && (code === 'PROOF_INVALID' || code === 'CERTIFICATE_INVALID' || code === 'DEVICE_REVOKED' || code === 'DEVICE_UNKNOWN')) {
+      value.authFailedCertificateSignature = value.identity.api.certificate.signature;
+    }
+    throw error;
+  }
   guard();
+  value.authFailedCertificateSignature = undefined;
   if (!result.notificationKeys) throw new Error('AGENT_NET_NOTIFICATION_SERVER_UPDATE_REQUIRED');
   if (!result.deliveryConfigured) throw new Error('NOTIFICATION_PROVIDER_NOT_CONFIGURED');
   value.registered = fingerprint;

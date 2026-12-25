@@ -4,7 +4,6 @@ import { isTrustedAppRendererEvent, isTrustedAppRendererWindow } from './securit
 
 let registered = false;
 
-/** Register before creating chat windows so preload can expose the initial state. */
 export function registerAccessibilitySupportIpc(): void {
   if (registered) return;
   registered = true;

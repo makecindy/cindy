@@ -1,15 +1,3 @@
-/**
- * Qwen Code 来源适配器（换引擎续做）。
- *
- * - 根目录：`$QWEN_RUNTIME_DIR`，否则 `$QWEN_HOME`，缺省 `~/.qwen`；
- * - 历史：`projects/<目录转码>/chats/<会话编号>.jsonl`，归档在 `chats/archive/`；
- *   子 Agent 在 `projects/<…>/subagents/` 下，只计数；
- * - 每行一条记录，带 uuid / parentUuid 与 cwd：从最后一条对话记录沿 parentUuid 走回根，
- *   得到当前分支（/rewind 写的是指回更早位置的记录，被撤回的轮次自然落在死分支上）；
- *   同一 uuid 的多行合并 parts；
- * - 标题取最后一条 custom_title，否则第一句提问。
- */
-
 import path from 'node:path';
 
 import { parseJsonLine, readLines } from '../lineReader.js';
@@ -31,7 +19,6 @@ interface QwenRecord {
 }
 
 const FILE = /^[0-9a-fA-F-]{32,36}\.jsonl$/;
-/** 不在对话主线上的系统记录（遥测、命令记录等），不能当作当前分支的末端。 */
 const ARTIFACT_SUBTYPES = new Set(['ui_telemetry', 'file_history_snapshot', 'custom_title', 'session_model', 'notification', 'slash_command', 'at_command']);
 
 function qwenRoots(homeDir: string): string[] {
@@ -97,7 +84,6 @@ async function load(file: string, opts: { maxBytes?: number; signal?: AbortSigna
   return { records, order, title, cwd, firstAt, lastAt };
 }
 
-/** 当前分支：最后一条对话记录沿 parentUuid 回到根。 */
 function activeBranch(loaded: Loaded): QwenRecord[] {
   let leaf: QwenRecord | undefined;
   for (let i = loaded.order.length - 1; i >= 0; i -= 1) {

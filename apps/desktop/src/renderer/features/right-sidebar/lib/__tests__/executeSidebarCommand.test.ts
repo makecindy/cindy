@@ -12,6 +12,7 @@ vi.mock('../../store', () => ({
   })),
 }));
 vi.mock('../openInSidebarBrowser', () => ({
+  openPluginPreviewInSidebar: vi.fn(async () => 'opened'),
   openUrlInSidebarBrowser: vi.fn(async () => undefined),
 }));
 vi.mock('../openPluginTaskTab', () => ({
@@ -26,6 +27,7 @@ vi.mock('../openInSidebarFileBrowser', () => ({
 vi.mock('../openSubagentsTab', () => ({
   openSubagentsTab: vi.fn(async () => undefined),
 }));
+vi.mock('../openMediaPreview', () => ({ openMediaPreview: vi.fn(async () => true) }));
 vi.mock('../../plugins/orca-workers/actions', () => ({
   ensureOrcaWorkersTab: vi.fn(async () => undefined),
   closeOrcaWorkersTabAfterTeamEnd: vi.fn(async () => undefined),
@@ -44,8 +46,9 @@ import {
   openExternalFileInSidebarFileBrowser,
   openFileInSidebarFileBrowser,
 } from '../openInSidebarFileBrowser';
-import { openUrlInSidebarBrowser } from '../openInSidebarBrowser';
+import { openPluginPreviewInSidebar, openUrlInSidebarBrowser } from '../openInSidebarBrowser';
 import { openSubagentsTab } from '../openSubagentsTab';
+import { openMediaPreview } from '../openMediaPreview';
 
 describe('executeSidebarCommand', () => {
   const getContext = vi.fn();
@@ -55,27 +58,47 @@ describe('executeSidebarCommand', () => {
     Object.defineProperty(window, 'electronAPI', { configurable: true, value: { rightSidebarWindow: { getContext } } });
   });
 
-  // Global resource activation must be executed in the selected renderer. tier: unit.
   it('opens the global named resource in the actual sidebar renderer', async () => {
     await executeSidebarCommand({ type: 'open-plugin-view', instanceId: 'sim', resourceViewId: 'board', resourceInput: { selected: 'one' } });
     expect(openPluginUiView).toHaveBeenCalledWith('sim', 'board', null, { selected: 'one' });
     expect(ensureHydrated).not.toHaveBeenCalled();
   });
 
-  // PR #6939 discussion_r4357929340：分离宿主执行命令不能降级已验证的点击来源。
-  // unit：真实 executor 的输出是传给开页入口的来源协议；原用例未覆盖插件命令。
+  it('hands the selected frame to the detached sidebar without routing it back', async () => {
+    const preview = { kind: 'video' as const, name: 'clip.mp4', src: 'cindy-media://blobs/clip.mp4', time: 2.5 };
+    await executeSidebarCommand({ type: 'open-media-preview', sessionId: 's1', preview });
+    expect(openMediaPreview).toHaveBeenCalledExactlyOnceWith('s1', preview, true);
+  });
+
   it.each([true, false, undefined])('preserves plugin task intent, defaulting old commands to passive: %s', async (userInitiated) => {
     await executeSidebarCommand({ type: 'open-plugin-task', sessionId: 's1', instanceId: 'sim', userInitiated });
     expect(openPluginTaskTab).toHaveBeenCalledWith('s1', 'sim', { userInitiated: userInitiated === true });
   });
+  it('passes the original usage event into task-tab acceptance', async () => {
+    const usageActivation = { eventId: '78b1bb39-21ef-46fd-b525-5c38ab3ea4dc', instanceId: 'sim',
+      kind: 'task-view' as const, source: 'user' as const, revision: 'd11380ed-5774-459d-b93e-b7ab6779c18f',
+      owner: { dataOwnerId: 'owner', ownerGeneration: 1 } };
+    await executeSidebarCommand({ type: 'open-plugin-task', sessionId: 's1', instanceId: 'sim', userInitiated: true, usageActivation });
+    expect(openPluginTaskTab).toHaveBeenCalledExactlyOnceWith('s1', 'sim', { userInitiated: true, usageActivation });
+  });
 
-  // Unit: detached preview delivery must retain the same plugin identity and passive open.
   it('passes plugin preview reuse through the detached command executor', async () => {
     const pluginPreview = { instanceId: 'sim', ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 }, reuseExisting: true as const };
     await executeSidebarCommand({ type: 'open-web-browser', sessionId: 's1', url: 'https://example.com/', pluginPreview });
-    expect(openUrlInSidebarBrowser).toHaveBeenCalledWith('s1', 'https://example.com/', {
-      pluginPreview, userInitiated: false,
-    });
+    expect(openPluginPreviewInSidebar).toHaveBeenCalledWith('s1', 'https://example.com/', pluginPreview, { forwarded: true });
+  });
+
+  it('keeps the detached receiver context live through remote preview delivery', async () => {
+    const pluginPreview = { instanceId: 'sim', ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 }, remoteCard: 'relay' as const };
+    let activeSession = 's1';
+    const deliver = vi.mocked(openPluginPreviewInSidebar);
+    await executeSidebarCommand({ type: 'open-web-browser', sessionId: 's1', url: 'http://127.0.0.1:5555/relay/', pluginPreview },
+      undefined, (sessionId) => sessionId === activeSession);
+    const delivery = deliver.mock.calls[0][3];
+    expect(delivery?.forwarded).toBe(true);
+    expect(delivery?.isCurrent?.()).toBe(true);
+    activeSession = 's2';
+    expect(delivery?.isCurrent?.()).toBe(false);
   });
 
   it('dispatches every command kind to the current renderer host implementation', async () => {
@@ -156,7 +179,6 @@ describe('executeSidebarCommand', () => {
     expect(addOrFocusSingletonTab).toHaveBeenCalledWith('s1', 'review', null);
   });
 
-  // #11546, unit: a forwarded DIFF action must leave the shared guest's saved tabs untouched.
   it('ignores a forwarded Review toggle before task ownership is known', async () => {
     getContext.mockResolvedValue({ available: true, sessionId: 's1', deviceLinkDeviceId: undefined });
     await executeSidebarCommand({ type: 'toggle-review-tab', sessionId: 's1' });

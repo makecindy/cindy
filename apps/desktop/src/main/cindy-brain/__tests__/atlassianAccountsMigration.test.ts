@@ -1,7 +1,3 @@
-/**
- * atlassianAccountsMigration 单测:老 Jira/Confluence 集成(单账号 safe-storage)
- * → xd-atlassian 意识保险库的一次性搬账(规则 14,内存假体零 Electron)。
- */
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -116,7 +112,6 @@ describe('migrateAtlassianAccounts', () => {
       migrated: 0,
       retryPending: true,
     });
-    // rt 已回收,vault 里不残留任何键。
     expect(vault.data.size).toBe(0);
   });
 });

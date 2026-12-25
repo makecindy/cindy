@@ -1,10 +1,3 @@
-/**
- * errandSlot.test.ts — 派活取件守门层单测(纯 DI,无 Electron)。
- * 覆盖:资格审(agent 槽 + errand 详单)、载荷校验、频控(最小间隔 + 单在途)、
- * 异步受理/查询生命周期、wait 同步、结果截断、归属校验话术、TTL 清理、
- * runner 异常折叠、clearGhost。
- */
-
 import { describe, it, expect, vi } from 'vitest';
 
 import {
@@ -284,7 +277,6 @@ describe('异步受理 + 查询生命周期', () => {
       kind: 'query',
       jobId: 'job-1',
     });
-    // other 未声明 errand → 先被资格审拦;换一个声明了的插件查别人的单:
     expect(foreign).toMatchObject({ ok: false });
     const otherGhost = fakeGhost();
     (otherGhost.manifest as { id: string }).id = 'other';
@@ -389,7 +381,6 @@ describe('clearGhost', () => {
         jobId: (a as { jobId: string }).jobId,
       }),
     ).toMatchObject({ ok: false, errorCode: 'JOB_NOT_FOUND' });
-    // 节流状态一并清:立刻可再次提交(不受最小间隔限制)。
     void clock;
     expect(await slot.handleRequest('helper', RUN)).toMatchObject({ ok: true, status: 'running' });
   });

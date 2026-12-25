@@ -2,10 +2,6 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 import { observeHostRecovery } from '@/lib/hostConnectionRecovery';
 
-// Unit: real recovery observer, controllable read completion and fake clocks.
-// Regression: a second disconnect must fence old snapshots; successful event
-// replay must not poll/reload the page or repeat input mutations.
-// Measured with hostDelegation: 20 cases, < 1 s total, 4 ms observer tests.
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 const flush = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
@@ -34,7 +30,7 @@ it('invalidates an old recovery immediately and finishes the newer connection in
   const pending: { current: () => boolean; resolve: () => void }[] = [];
   const h = setup(current => new Promise<void>(resolve => pending.push({ current, resolve })));
   h.state('connected');
-  h.observer.retry(); // A stuck snapshot can be interrupted through the transport.
+  h.observer.retry();
   expect(h.api.retry).toHaveBeenCalledOnce();
   h.state('disconnected');
   expect(pending[0].current()).toBe(false);

@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-/** Unit: real confirmation UI must stage diagnosis without sending, serialize startup
- * notices, preserve the retry action on failure, and never collect after dismissal. */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { MemoryRouter } from 'react-router-dom';
@@ -8,16 +6,14 @@ import i18next from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import zhCN from '../../../i18n/locales/zh-CN/common.json';
 const mocks = vi.hoisted(() => ({
-  auth: { dataOwnerId: '' }, candidates: vi.fn(), send: vi.fn(),
-  get: vi.fn(), prepare: vi.fn(), dismiss: vi.fn(), prefill: vi.fn(), error: vi.fn(),
+  auth: { dataOwnerId: '' }, candidates: vi.fn(), send: vi.fn(), startupSummary: vi.fn(),
+  get: vi.fn(), prepare: vi.fn(), dismiss: vi.fn(), prefill: vi.fn(), error: vi.fn(), info: vi.fn(),
   db: { coverHeld: false, localDbGateStatus: 'ready' },
 }));
 vi.mock('@/contexts/AppShellCoverContext', () => ({ useAppShellCover: () => mocks.db }));
 vi.mock('@/contexts/LoginHandoffContext', () => ({ useLoginHandoff: () => ({ brandStageMounted: false }) }));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => mocks.auth }));
 vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: { sendUiTrigger: mocks.send } }));
-// Draft persistence itself is covered by ErrorLocalization.test.tsx. Keep this
-// modal test on the real prompt builder without loading unrelated composer stores.
 vi.mock('@/lib/composerDraftStore', () => ({
   draftHasContent: vi.fn(), getDraft: vi.fn(), plainTextToTiptapDoc: vi.fn(), saveDraft: vi.fn(),
 }));
@@ -25,8 +21,8 @@ vi.mock('@/state/newMakerDraft', () => ({ resetDraftWorkspaceTargets: vi.fn() })
 vi.mock('@/lib/errorDiagnosisPrompt', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/lib/errorDiagnosisPrompt')>(), prefillErrorDiagnosisDraft: mocks.prefill,
 }));
-vi.mock('@/lib/toast', () => ({ toast: { error: mocks.error } }));
-import { StartupRecoveryDialogs } from '../StartupRecoveryDialogs';
+vi.mock('@/lib/toast', () => ({ toast: { error: mocks.error, info: mocks.info } }));
+import { STARTUP_AUTO_RESUME_NOTICE_MS, StartupRecoveryDialogs } from '../StartupRecoveryDialogs';
 beforeAll(async () => {
   await i18next.use(initReactI18next).init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } }, interpolation: { escapeValue: false } });
 });
@@ -34,14 +30,17 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.auth.dataOwnerId = crypto.randomUUID();
   mocks.candidates.mockResolvedValue([]);
+  mocks.startupSummary.mockResolvedValue({ mode: 'disabled', count: 0 });
   mocks.send.mockResolvedValue(undefined);
   mocks.db.coverHeld = false;
+  mocks.db.localDbGateStatus = 'ready';
   mocks.get.mockResolvedValue({ count: 1, details: 'exit summary' });
   mocks.prepare.mockResolvedValue({ count: 1, details: 'exit summary', logs: 'redacted evidence', logsUnavailable: false });
   mocks.dismiss.mockResolvedValue(undefined);
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
     localDb: { sessions: {
       interruptedResumeCandidates: mocks.candidates,
+      startupAutoResumeSummary: mocks.startupSummary,
       getMany: async () => [{ id: 'unfinished', title: '未完成任务', source: 'desktop', agentKind: 'cc', workingDir: '/example', createdAt: new Date().toISOString() }],
     } },
     getCrashDiagnosis: mocks.get, prepareCrashDiagnosis: mocks.prepare, dismissCrashDiagnosis: mocks.dismiss,
@@ -78,6 +77,31 @@ it('keeps the dialog open for retry when preparation fails', async () => {
   await waitFor(() => expect(mocks.prefill).toHaveBeenCalledTimes(1));
 });
 
+it('explains an externally killed window process while keeping diagnosis and dismissal available', async () => {
+  mocks.get.mockResolvedValue({ count: 1, details: 'exit summary', cause: 'window-process-killed' });
+  render(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
+  await screen.findByText(zhCN.crashDiagnosis.windowProcessKilled.title);
+  expect(screen.getByText(zhCN.crashDiagnosis.windowProcessKilled.description)).toBeTruthy();
+  expect(screen.queryByText(zhCN.crashDiagnosis.title)).toBeNull();
+  expect(screen.queryByText(zhCN.crashDiagnosis.description)).toBeNull();
+  expect(screen.getByRole('button', { name: '暂不处理' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '诊断问题' }));
+  await waitFor(() => expect(mocks.prefill).toHaveBeenCalledTimes(1));
+  expect(mocks.prefill.mock.calls[0][0]).toContain('redacted evidence');
+  expect(mocks.prefill.mock.calls[0][0]).toContain('exit summary');
+  expect(mocks.dismiss).toHaveBeenCalledTimes(1);
+});
+
+it('keeps the generic unexpected exit copy for other exit reasons', async () => {
+  render(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
+  await screen.findByText(zhCN.crashDiagnosis.title);
+  expect(screen.getByText(zhCN.crashDiagnosis.description)).toBeTruthy();
+  expect(screen.queryByText(zhCN.crashDiagnosis.windowProcessKilled.title)).toBeNull();
+  expect(screen.queryByText(zhCN.crashDiagnosis.windowProcessKilled.description)).toBeNull();
+  expect(screen.getByRole('button', { name: '诊断问题' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: '暂不处理' })).toBeTruthy();
+});
+
 it('leaves ordinary startup alone when there is no unexpected exit', async () => {
   mocks.get.mockResolvedValue(null);
   render(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
@@ -108,4 +132,113 @@ it('waits for an unresolved task list before showing diagnosis', async () => {
   expect(screen.queryByRole('alertdialog')).toBeNull();
   await act(async () => finish([]));
   await screen.findByRole('button', { name: '诊断问题' });
+});
+it('waits for the startup resume marker and auto-continues without flashing the manual dialog', async () => {
+  let resolveMarker!: (value: boolean) => void;
+  mocks.candidates.mockResolvedValue([{ sessionId: 'unfinished', interruptedAt: Date.now(), activity: null }]);
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
+    localDb: { sessions: {
+      interruptedResumeCandidates: mocks.candidates,
+      getMany: async () => [{ id: 'unfinished', title: '未完成任务', source: 'desktop', agentKind: 'cc', workingDir: '/example', createdAt: new Date().toISOString() }],
+    } },
+    getCrashDiagnosis: mocks.get, prepareCrashDiagnosis: mocks.prepare, dismissCrashDiagnosis: mocks.dismiss,
+    consumeStartupResumeInterruptedTasks: () => new Promise<boolean>((resolve) => { resolveMarker = resolve; }),
+  } });
+  render(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
+  await waitFor(() => expect(mocks.candidates).toHaveBeenCalled());
+  expect(screen.queryByText('未完成任务')).toBeNull();
+  expect(screen.queryByRole('button', { name: '诊断问题' })).toBeNull();
+  await act(async () => resolveMarker(true));
+  await waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(1));
+  await screen.findByRole('button', { name: '诊断问题' });
+  expect(screen.queryByText('未完成任务')).toBeNull();
+});
+
+it.each([
+  ['resumed', '已自动继续 3 个上次中断的任务'],
+  ['waiting-network', '发现 3 个上次中断的任务，将在网络恢复后自动继续'],
+] as const)('shows a lightweight toast without blocking modal when main auto-resume reports %s', async (mode, expectedToast) => {
+  mocks.get.mockResolvedValue(null);
+  mocks.startupSummary.mockResolvedValue({ mode, count: 3 });
+  render(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
+  await waitFor(() => expect(mocks.info).toHaveBeenCalledWith(expectedToast, { duration: STARTUP_AUTO_RESUME_NOTICE_MS }));
+  await waitFor(() => expect(mocks.candidates).toHaveBeenCalled());
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+});
+
+it('still offers tasks auto-resume left behind in the batch dialog, only on explicit continue', async () => {
+  mocks.startupSummary.mockResolvedValue({ mode: 'resumed', count: 2 });
+  mocks.candidates.mockResolvedValue([{ sessionId: 'unfinished', interruptedAt: Date.now(), activity: null }]);
+  Object.assign(window.electronAPI, { consumeStartupResumeInterruptedTasks: async () => true });
+  render(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
+  await waitFor(() => expect(mocks.info).toHaveBeenCalledWith('已自动继续 2 个上次中断的任务', { duration: STARTUP_AUTO_RESUME_NOTICE_MS }));
+  await screen.findByText('未完成任务');
+  expect(mocks.send).not.toHaveBeenCalled();
+  expect(screen.queryByRole('button', { name: '诊断问题' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', {
+    name: i18next.t('chat.interruptedResumeDialog.continueSelected', { count: 1 }),
+  }));
+  await waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(1));
+  expect(mocks.send.mock.calls[0][0]).toBe('unfinished');
+  await screen.findByRole('button', { name: '诊断问题' });
+});
+
+it('waits until localDbGateStatus is ready before querying startupAutoResumeSummary', async () => {
+  mocks.get.mockResolvedValue(null);
+  mocks.db.localDbGateStatus = 'opening';
+  mocks.startupSummary.mockResolvedValue({ mode: 'resumed', count: 2 });
+  const view = render(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
+  await Promise.resolve();
+  expect(mocks.startupSummary).not.toHaveBeenCalled();
+
+  mocks.db.localDbGateStatus = 'ready';
+  view.rerender(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
+  await waitFor(() => expect(mocks.startupSummary).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(mocks.info).toHaveBeenCalledWith('已自动继续 2 个上次中断的任务', { duration: STARTUP_AUTO_RESUME_NOTICE_MS }));
+});
+
+it.each([false, true])('keeps the filtered recovery list when the database opens again (remaining: %s)', async hasRemaining => {
+  const rows = ['已处理任务', '待处理任务'].map(sessionId => ({
+    sessionId, interruptedAt: Date.now(), activity: null,
+  }));
+  mocks.candidates.mockResolvedValueOnce(rows).mockResolvedValueOnce(hasRemaining ? rows.slice(1) : []).mockResolvedValue(rows);
+  Object.assign(window.electronAPI.localDb.sessions, {
+    getMany: async (ids: string[]) => ids.map(id => ({
+      id, title: id, source: 'desktop', agentKind: 'cc', workingDir: '/example',
+      createdAt: new Date().toISOString(),
+    })),
+  });
+  const newSummary = Promise.withResolvers<{ mode: 'none'; count: number }>();
+  mocks.startupSummary.mockResolvedValueOnce({ mode: 'none', count: 0 }).mockReturnValueOnce(newSummary.promise);
+  const view = render(<MemoryRouter><StartupRecoveryDialogs suspended /></MemoryRouter>);
+  await waitFor(() => expect(mocks.candidates).toHaveBeenCalledOnce());
+  view.rerender(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
+  const expectFilteredDialog = () => {
+    expect(screen.queryByRole('checkbox', { name: '已处理任务' })).toBeNull();
+    expect(screen.queryByRole('checkbox', { name: '待处理任务' }) !== null).toBe(hasRemaining);
+    expect(screen.queryByRole('button', { name: '诊断问题' }) !== null).toBe(!hasRemaining);
+  };
+  await waitFor(expectFilteredDialog);
+
+  mocks.db.localDbGateStatus = 'opening';
+  view.rerender(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
+  mocks.db.localDbGateStatus = 'ready';
+  view.rerender(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
+  expect(mocks.startupSummary).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole('alertdialog')).toBeNull();
+  await act(async () => newSummary.resolve({ mode: 'none', count: 0 }));
+  await waitFor(expectFilteredDialog);
+});
+
+it('explains shared service tasks and preserved history once after the window is ready', async () => {
+  mocks.get.mockResolvedValue(null);
+  Object.assign(window.electronAPI, { firstServiceConnection: true, hostClientMode: true });
+  const view = render(<MemoryRouter><StartupRecoveryDialogs suspended /></MemoryRouter>);
+  expect(mocks.info).not.toHaveBeenCalled();
+  await act(async () => { view.rerender(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>); });
+  await waitFor(() => expect(mocks.info).toHaveBeenCalledWith(zhCN.profileHandover.SERVICE_HISTORY,
+    expect.objectContaining({ title: zhCN.profileHandover.SERVICE_CONNECTED, pauseOnHover: true })));
+  view.rerender(<MemoryRouter><StartupRecoveryDialogs suspended /></MemoryRouter>);
+  await act(async () => { view.rerender(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>); });
+  expect(mocks.info).toHaveBeenCalledTimes(1);
 });

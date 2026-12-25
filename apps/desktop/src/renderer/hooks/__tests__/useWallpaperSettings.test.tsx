@@ -51,8 +51,6 @@ afterEach(() => {
 });
 
 describe('application wallpaper lifecycle', () => {
-  // Detached roots have no ThemeProvider. Reuse their real wallpaper snapshot
-  // subscription: motion=0 must stop video loading and reach child consumers.
   it('follows package motion through the detached window existing subscription', async () => {
     const initial = { ...DEFAULT_APPEARANCE_SETTINGS, wallpaperId: 'cindy-window' as const,
       wallpaperMotion: 'dynamic' as const, motion: 0 };
@@ -80,9 +78,6 @@ describe('application wallpaper lifecycle', () => {
     expect(unsubscribe).toHaveBeenCalledOnce();
   });
 
-  // #8591: A -> B must show B's preview immediately, then its decoded original.
-  // Existing coverage required retaining A instead. Minimal input: two selections
-  // with out-of-order image downloads; unit tier, real provider and canvas.
   it('shows the selected preview immediately, ignoring late downloads of the previous selection', async () => {
     const finishes = new Map<string, (url: string) => void>();
     const ensureImage = vi.fn(
@@ -146,9 +141,6 @@ describe('application wallpaper lifecycle', () => {
     expect(ensureVideo).not.toHaveBeenCalled();
   });
 
-  // #8591: failures used to pin A indefinitely. The asset hook's retry tests
-  // did not check the displayed canvas. Minimal input: ready A, failed B, retry;
-  // unit tier, covering both download and decode failures through the provider.
   it.each(['download', 'decode'])(
     'keeps B preview after %s failure and upgrades after retry',
     async (failure) => {
@@ -469,8 +461,6 @@ describe('application wallpaper lifecycle', () => {
       expect(style.getPropertyValue('--app-wallpaper-figure-position')).toBe('');
     },
   );
-  // Windows without the native backdrop bridge (the detached sidebar) must keep their opaque canvas
-  // when no wallpaper is chosen; the main window opts into the desktop background by default.
   it('enables the desktop background with no wallpaper unless the window opts out', () => {
     vi.stubGlobal('electronAPI', {
       platform: 'darwin',
@@ -484,10 +474,6 @@ describe('application wallpaper lifecycle', () => {
     render(<WallpaperSettingsProvider desktopBackground={false}><Controls /></WallpaperSettingsProvider>);
     expect(document.documentElement.dataset.desktopBackground).toBeUndefined();
   });
-  // #9424, extended 2026-11-10: the sidebar has no separate material on any
-  // platform, so the default 0% desktop background would leave it opaque on macOS
-  // and unblurred on Windows. Keep the original backdrop until the user raises
-  // transparency.
   it.each(['darwin', 'win32'])('keeps the original %s backdrop at 0% desktop transparency', (platform) => {
     vi.stubGlobal('electronAPI', {
       platform,
@@ -609,8 +595,6 @@ describe('application wallpaper lifecycle', () => {
     expect(document.documentElement.dataset.wallpaperActive).toBeUndefined();
   });
 
-  // Full theme contract, unit with the real wallpaper provider: removing the
-  // user's wallpaper override reveals the theme's artwork, never a static none.
   it('restores the active theme wallpaper from the shared owner on reset', async () => {
     const theme = { ...DEFAULT_APPEARANCE_SETTINGS, wallpaperId: 'cindy-studio' as const,
       wallpaperBlur: 6, wallpaperVisibility: 0.8 };
@@ -629,9 +613,6 @@ describe('application wallpaper lifecycle', () => {
     expect(screen.getByTestId('visibility').textContent).toBe('0.8');
   });
 
-  // Per-buddy independent wallpaper lifecycle: entering a customized buddy overrides
-  // the whole window's wallpaper; switching buddies swaps independently; leaving or
-  // entering an uncustomized buddy restores the app's global wallpaper.
   it('switches the whole window wallpaper per buddy and restores the app wallpaper when leaving', async () => {
     let map: CompanionWallpaperMap = {
       'bot-a': { wallpaperId: 'cindy-neon', wallpaperVisibility: 0.72, wallpaperBlur: 6 },
@@ -693,7 +674,6 @@ describe('application wallpaper lifecycle', () => {
     );
     expect(root.style.getPropertyValue('--app-wallpaper-blur')).toBe('2px');
 
-    // Enter Buddy A -> whole window becomes Buddy A's wallpaper + blur + visibility.
     rerender(
       <WallpaperSettingsProvider>
         <Harness routeKey="bot-a" />
@@ -705,7 +685,6 @@ describe('application wallpaper lifecycle', () => {
     expect(root.style.getPropertyValue('--app-wallpaper-blur')).toBe('6px');
     expect(root.style.getPropertyValue('--background-visibility')).toBe('0.72');
 
-    // Switch to Buddy B -> independent wallpaper, default blur cleared.
     rerender(
       <WallpaperSettingsProvider>
         <Harness routeKey="bot-b" />
@@ -716,7 +695,6 @@ describe('application wallpaper lifecycle', () => {
     );
     expect(root.style.getPropertyValue('--app-wallpaper-blur')).toBe('');
 
-    // Enter Buddy explicitly configured to 'none' -> hides app wallpaper while inside.
     rerender(
       <WallpaperSettingsProvider>
         <Harness routeKey="bot-plain" />
@@ -725,7 +703,6 @@ describe('application wallpaper lifecycle', () => {
     expect(root.dataset.wallpaperActive).toBeUndefined();
     expect(root.style.getPropertyValue('--app-wallpaper-image')).toBe('');
 
-    // Enter Buddy without override -> follows App wallpaper.
     rerender(
       <WallpaperSettingsProvider>
         <Harness routeKey="bot-c" />
@@ -736,8 +713,6 @@ describe('application wallpaper lifecycle', () => {
     );
     expect(root.style.getPropertyValue('--app-wallpaper-blur')).toBe('2px');
 
-    // Live preview for another buddy (e.g. opened from a group chat) overrides route wallpaper
-    // and reverts once the preview panel unmounts.
     rerender(
       <WallpaperSettingsProvider>
         <Harness routeKey={null} previewKey="bot-c" />

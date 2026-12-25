@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   buildFileBrowserGridItems,
   buildWorkdirPathLevels,
@@ -11,8 +11,9 @@ import {
   summarizeFileBrowserGrid,
   type FileBrowserRemoteOpEntry,
 } from '../fileBrowserGrid.js';
+import * as fileBrowserGridModule from '../fileBrowserGrid.js';
 
-const NOW = new Date(2026, 6, 4, 18, 0, 0).getTime(); // 2026-07-04 18:00 本地时区
+const NOW = new Date(2026, 6, 4, 18, 0, 0).getTime();
 
 function entry(partial: Partial<FileBrowserRemoteOpEntry> & Pick<FileBrowserRemoteOpEntry, 'relPath' | 'type'>): FileBrowserRemoteOpEntry {
   return {
@@ -27,8 +28,8 @@ describe('normalizeRemoteOpDirEntries', () => {
   it('接受裸数组与 {entries} 包装,丢弃缺关键字段的项', () => {
     const raw = [
       { name: 'src', relPath: 'src', type: 'directory', size: 0, mtimeMs: 1 },
-      { relPath: 'a.txt', type: 'file' }, // 缺 name/size/mtime → 补默认
-      { name: 'bad' }, // 缺 relPath/type → 丢弃
+      { relPath: 'a.txt', type: 'file' },
+      { name: 'bad' },
       'junk',
     ];
     expect(normalizeRemoteOpDirEntries(raw)).toHaveLength(2);
@@ -142,14 +143,8 @@ describe('fileThumbKind', () => {
   });
 
   it('名字里带 `?` / `#` 的真实文件仍归 doc —— 它是预览页的上游分派门(review P1)', () => {
-    // 预览页的分派是 `if (item.thumb === 'doc')` 才进 TextPreviewPage,否则直接 Unsupported。
-    // thumb 由本函数算,而它经 isTextFilePreviewCandidate → remoteFilePreviewKind。
-    // 后者原先按 URL 语义在 `?` / `#` 处截断,于是 macOS / Linux 上合法的
-    // `report#draft.html` 被截成 `report` → unknown → generic → **连文本预览都进不去**,
-    // 下游那些 HTML 渲染态判定根本没机会运行(bot 实捉:判定"实际不会运行")。
     expect(fileThumbKind('report#draft.html')).toBe('doc');
     expect(fileThumbKind('report?v=1.html')).toBe('doc');
-    // 同理不该因为带 `?` 就把二进制误判成可读文本。
     expect(fileThumbKind('data.zip?x=1')).toBe('generic');
   });
 
@@ -159,9 +154,55 @@ describe('fileThumbKind', () => {
       'name',
       Date.now(),
     );
-    // 两个字段一起过关,预览页才会把它交给 TextPreviewPage 而不是 UnsupportedPage。
     expect(item.previewKind).toBe('text');
     expect(item.thumb).toBe('doc');
+  });
+});
+
+describe('filterFileNameMatchesFromIndex', () => {
+  const files = [
+    'docs/cafe\u0301.md',
+    'docs/caf\u00e9.md',
+    'docs/notes/README.md',
+    'src/App.tsx',
+    'src/app.tsx',
+    '\u6f14\u793a/\u4e2d\u6587\u62a5\u544a.pdf',
+    ...Array.from({ length: 60 }, (_, i) => `blob/file-${i}.md`),
+  ];
+
+  it('预计算索引后的过滤与逐路径过滤一致,覆盖 NFC/NFD、空查询与超量命中', () => {
+    expect(typeof fileBrowserGridModule.precomputeFileNameSearchIndex).toBe('function');
+    expect(typeof fileBrowserGridModule.filterFileNameMatchesFromIndex).toBe('function');
+    const index = fileBrowserGridModule.precomputeFileNameSearchIndex(files);
+    for (const query of ['caf\u00e9', 'CAFE\u0301', 'read', 'File', '\u4e2d\u6587\u62a5\u544a', 'blob/file', '', '   ', 'zzz']) {
+      expect(fileBrowserGridModule.filterFileNameMatchesFromIndex(index, query)).toEqual(filterFileNameMatches(files, query));
+    }
+    expect(filterFileNameMatches(files, 'file')).toHaveLength(50);
+    expect(fileBrowserGridModule.filterFileNameMatchesFromIndex(index, 'file', 3)).toEqual(filterFileNameMatches(files, 'file', 3));
+  });
+
+  it('索引内的名称与路径均为 NFC 形式且与原路径一一对应', () => {
+    expect(typeof fileBrowserGridModule.precomputeFileNameSearchIndex).toBe('function');
+    const index = fileBrowserGridModule.precomputeFileNameSearchIndex(files);
+    expect(index.names.every((name) => name === name.normalize('NFC'))).toBe(true);
+    expect(index.paths.every((path) => path === path.normalize('NFC'))).toBe(true);
+    expect(index.names).toContain('caf\u00e9.md');
+    expect(index.metas.map((meta) => meta.relPath)).toEqual(files);
+  });
+
+  it('预计算后重复查询只归一化查询词,不再归一化路径', () => {
+    expect(typeof fileBrowserGridModule.precomputeFileNameSearchIndex).toBe('function');
+    expect(typeof fileBrowserGridModule.filterFileNameMatchesFromIndex).toBe('function');
+    const normalizeSpy = vi.spyOn(String.prototype, 'normalize');
+    try {
+      const index = fileBrowserGridModule.precomputeFileNameSearchIndex([...files, 'docs/résumé.md']);
+      const afterPrecompute = normalizeSpy.mock.calls.length;
+      fileBrowserGridModule.filterFileNameMatchesFromIndex(index, 'résumé');
+      fileBrowserGridModule.filterFileNameMatchesFromIndex(index, 'été');
+      expect(normalizeSpy.mock.calls.length - afterPrecompute).toBe(2);
+    } finally {
+      normalizeSpy.mockRestore();
+    }
   });
 });
 
@@ -183,6 +224,22 @@ describe('filterFileNameMatches', () => {
     ]);
     expect(matches[0].dirRelPath).toBe('apps/mobile/docs');
     expect(filterFileNameMatches(files, 'primitives', 1)).toHaveLength(1);
+  });
+
+  it.each([
+    { form: 'NFD', onDisk: 'cafe\u0301', query: 'CAF\u00c9' },
+    { form: 'NFC', onDisk: 'caf\u00e9', query: 'CAFE\u0301' },
+  ])('跨 Unicode 规范形式匹配 $form 路径，保留原路径和排名', ({ onDisk, query }) => {
+    const prefix = `${onDisk}.txt`;
+    const substring = `my-${onDisk}.txt`;
+    const paths = [`${onDisk}/a`, substring, `docs/${prefix}`];
+
+    expect(filterFileNameMatches(paths, query)).toEqual([
+      { name: prefix, dirRelPath: 'docs', relPath: `docs/${prefix}` },
+      { name: substring, dirRelPath: '', relPath: substring },
+      { name: 'a', dirRelPath: onDisk, relPath: `${onDisk}/a` },
+    ]);
+    expect(filterFileNameMatches(paths, 'cafe')).toEqual([]);
   });
 
   it('路径段命中排在最后;空查询返回空', () => {

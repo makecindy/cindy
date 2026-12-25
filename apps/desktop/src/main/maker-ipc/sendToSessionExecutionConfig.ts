@@ -5,6 +5,8 @@ import { resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-
 import {
   PLUGIN_ENGINE_DEFAULT_MODEL,
   isPluginEngineEffort,
+  isPureHostRoutedPluginEngine,
+  pluginEngineHostProviderIdFromProviderId,
   pluginEngineKeyFromProviderId,
   type PluginEnginePermissionModeId,
   type PluginEngineView,
@@ -17,11 +19,12 @@ import {
   type OrcaWorkerProviderSnapshot,
 } from './orcaWorkerCreationService.js';
 
+import { resolveHostRoutedEngineModel, type PluginEngineHostCatalog } from './pluginEngineHostCatalog.js';
+
 interface ModelCapabilities {
   id: string;
   efforts?: readonly string[];
   defaultEffort?: string | null;
-  /** true = 没有任何来源声明过档位,efforts 只是占位;显式档位交给引擎裁决而不是拒绝(#5535)。 */
   effortsUnknown?: boolean;
   supportsFastMode?: boolean;
   supportsUltrafastMode?: boolean;
@@ -59,9 +62,9 @@ export type SendToSessionExecutionConfigResult =
       errorCode:
         | 'INVALID_ARGS'
         | 'BUDGET_MODEL_REQUIRES_API_MODE'
-        | 'PROVIDER_ROUTE_UNAVAILABLE';
+        | 'PROVIDER_ROUTE_UNAVAILABLE'
+        | 'MODEL_CATALOG_UNCONFIRMED';
       message: string;
-      /** Internal admission reason; a missing model can share INVALID_ARGS with bad tuning. */
       modelMissing?: true;
     };
 
@@ -86,14 +89,12 @@ function normalizeEffort(params: {
     };
   }
   if (validEfforts.includes(effort)) return { ok: true, effort };
-  // 未声明档位(#5535):自定义来源的模型只填了 id/name 时,目录与路由快照都没有档位声明,
-  // 这里的 [] 只是占位而不是「valid: none」。显式档位原样放行交给引擎/供应商裁决;
-  // 明确无档位(reasoning:false / 已声明空表)与已声明列表仍按下面的规则校验。
   if (explicit && model.effortsUnknown === true) return { ok: true, effort };
   if (!explicit) {
     if (effort === 'minimal' && validEfforts.includes('low')) return { ok: true, effort: 'low' };
-    if (effort === 'ultra' && validEfforts.includes('max')) return { ok: true, effort: 'max' };
-    if (effort === 'ultra' && validEfforts.includes('xhigh')) return { ok: true, effort: 'xhigh' };
+    if (effort === 'persistent' && validEfforts.includes('ultra')) return { ok: true, effort: 'ultra' };
+    if ((effort === 'ultra' || effort === 'persistent') && validEfforts.includes('max')) return { ok: true, effort: 'max' };
+    if ((effort === 'ultra' || effort === 'persistent') && validEfforts.includes('xhigh')) return { ok: true, effort: 'xhigh' };
     if (effort === 'max' && validEfforts.includes('xhigh')) return { ok: true, effort: 'xhigh' };
     if (effort === 'xhigh' && validEfforts.includes('max')) return { ok: true, effort: 'max' };
     return {
@@ -175,21 +176,13 @@ function routeProviderFor(params: {
   };
 }
 
-/**
- * 解析普通 session create 的显式执行配置。模型身份来自 Maker 能力目录，来源与
- * effort/Fast 能力来自和 Orca worker 共用的已连接 provider 快照；不猜默认模型、
- * 不静默换模型。跨 Agent/model 时不携带来源会话的 provider，按现有默认路由落点
- * 重新解析；唯一且必须显式写入来源的 provider 会保留其 id 供凭证注入。
- */
 export function resolveSendToSessionExecutionConfig(params: {
   source: SendToSessionExecutionConfig;
   overrides: Omit<SendToSessionExecutionOverrides, 'agentKind'> & { agentKind?: AgentKind };
   availableModels: readonly ModelCapabilities[];
   providerRouting: OrcaWorkerProviderRoutingContext;
   hasCindyAiApiKey: boolean;
-  /** 新任务的 Agent 换了电脑：来源的 provider 不在那台，按目标电脑重新解析；缺模型算没有路由。 */
   locationChanged?: boolean;
-  /** 来源是插件引擎、目标切回内置引擎：强制按新路由解析，不沿用旧来源 providerId。 */
   forceRouteChanged?: boolean;
 }): SendToSessionExecutionConfigResult {
   const { source, overrides } = params;
@@ -307,11 +300,16 @@ export type SendToSessionCreateRouteResult =
   | { ok: true; agentDeviceId: string | null; config: SendToSessionCreateConfig }
   | Extract<SendToSessionExecutionConfigResult, { ok: false }>;
 
-/**
- * 解析普通任务(send_to_session create)选择插件引擎(agent_kind="acp")时的执行配置。
- * 校验引擎是否可用/未停用、模型未被关闭且与目录匹配、显式 effort 在该模型可选档位内、
- * 不允许开启 Fast，并把权限档收窄到目标引擎支持的档位。不静默换模型或降级档位。
- */
+function resolvePluginEngineModel(
+  source: Pick<SendToSessionCreateConfig, 'agentKind' | 'providerId' | 'model'>,
+  providerId: string | undefined,
+  modelOverride: string | undefined,
+) {
+  const samePluginEngine = source.agentKind === 'acp' && source.providerId?.trim() === providerId;
+  const model = modelOverride ?? (samePluginEngine && source.model.trim() ? source.model : PLUGIN_ENGINE_DEFAULT_MODEL);
+  return { samePluginEngine, model };
+}
+
 export function resolveSendToSessionPluginEngineConfig(params: {
   source: {
     agentKind: EngineKind;
@@ -324,6 +322,9 @@ export function resolveSendToSessionPluginEngineConfig(params: {
   engines: readonly PluginEngineView[];
   agentDeviceId: string | null;
   locationChanged: boolean;
+  hostCatalog?: PluginEngineHostCatalog;
+  validateLocalHostRoutes?: boolean;
+  localPluginEngineSettingsOf?: (provider: { key: string }) => { disabledModels?: readonly string[] };
 }): SendToSessionCreateConfigResult {
   const { source, overrides, engines, agentDeviceId, locationChanged } = params;
   if (overrides.fastMode) {
@@ -385,22 +386,31 @@ export function resolveSendToSessionPluginEngineConfig(params: {
     };
   }
 
-  // 只换 provider_device_id 不换引擎时仍继承原模型与（目标支持的）原 effort，
-  // 再按目标位置的目录校验，与内置引擎的「只换位置保留模型」契约一致。
-  const samePluginEngine = source.agentKind === 'acp' && source.providerId?.trim() === providerId;
-  let model: string;
-  if (overrides.model !== undefined) {
-    if (!overrides.model.trim()) {
-      return {
-        ok: false,
-        errorCode: 'INVALID_ARGS',
-        message: 'model must not be empty',
-      };
-    }
-    model = overrides.model;
-  } else {
-    model = samePluginEngine && source.model.trim() ? source.model : PLUGIN_ENGINE_DEFAULT_MODEL;
+  const validateHostRoute = agentDeviceId === null && params.validateLocalHostRoutes;
+  const hostProviderId = validateHostRoute ? pluginEngineHostProviderIdFromProviderId(providerId) : null;
+  if (validateHostRoute && isPureHostRoutedPluginEngine(engine) && !hostProviderId) {
+    return { ok: false, errorCode: 'INVALID_ARGS', message: '请从 list_available_models 选择带宿主供应商的插件引擎 provider_id。' };
   }
+  const { samePluginEngine, model: requestedModel } = resolvePluginEngineModel(source, providerId, overrides.model);
+  const hostModel = requestedModel.trim();
+  if (hostProviderId && (!hostModel || hostModel === PLUGIN_ENGINE_DEFAULT_MODEL)) {
+    return { ok: false, errorCode: 'INVALID_ARGS', message: `${engine.name} 需要指定具体的宿主模型。` };
+  }
+  const routedModel = hostProviderId && params.hostCatalog
+    ? resolveHostRoutedEngineModel(engine, params.hostCatalog, hostProviderId, hostModel)
+    : undefined;
+  if (hostProviderId && !routedModel) {
+    return { ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE', message: '所选宿主模型当前不可用，请从 list_available_models 重新选择。' };
+  }
+
+  if (!hostModel) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_ARGS',
+      message: 'model must not be empty',
+    };
+  }
+  const model = routedModel?.id ?? requestedModel;
 
   if (engine.disabledModels?.some((item) => item.id === model)) {
     return {
@@ -422,9 +432,24 @@ export function resolveSendToSessionPluginEngineConfig(params: {
         + `valid: ${validModels.join(', ') || 'none'}`,
     };
   }
-  const listedModel = engine.models.find((item) => item.id === model);
+  const listedModel = routedModel ?? engine.models.find((item) => item.id === model);
   if (model !== PLUGIN_ENGINE_DEFAULT_MODEL && !listedModel) {
     if (engine.defaultModelAllowed === false) {
+      if (agentDeviceId === null && !engine.models.length && !engine.disabledModels?.length) {
+        const disabledModels = params.localPluginEngineSettingsOf?.({ key })?.disabledModels;
+        if (disabledModels?.includes(model)) {
+          return {
+            ok: false,
+            errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
+            message: `${engine.name} 的这个模型已在「设置 → 模型供应商」中关闭。请重新选择模型。`,
+          };
+        }
+        return {
+          ok: false,
+          errorCode: 'MODEL_CATALOG_UNCONFIRMED',
+          message: '模型列表暂无法确认，已保留所选模型，稍后刷新重试。',
+        };
+      }
       return {
         ok: false,
         errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
@@ -458,11 +483,13 @@ export function resolveSendToSessionPluginEngineConfig(params: {
     }
     effort = overrides.effort;
   } else {
-    const sameModel = samePluginEngine && model === source.model;
+    const sameModel = samePluginEngine && (model === source.model || (routedModel && overrides.model === undefined));
     if (sameModel && isPluginEngineEffort(source.effort) && offered.includes(source.effort)) {
       effort = source.effort;
     } else if (saved && offered.includes(saved)) {
       effort = saved;
+    } else if (routedModel?.defaultEffort) {
+      effort = routedModel.defaultEffort;
     }
   }
 
@@ -490,19 +517,11 @@ export function resolveSendToSessionPluginEngineConfig(params: {
   };
 }
 
-/**
- * send_to_session create 的 Agent 位置与执行配置。不指定位置时继承来源(`inherited`)；
- * 指定的位置与来源不同时，按那台电脑(或本机)的供应商重新解析模型与来源，继承来源的模型 id，
- * 那里没有就返回 PROVIDER_ROUTE_UNAVAILABLE，不换模型。位置和执行配置都没变时原样返回来源配置。
- * 支持内置引擎(claude-code / codex / pi)与插件引擎(acp，本机或远程/分享)。
- */
 export async function resolveSendToSessionCreateRoute(
   params: {
     source: SendToSessionCreateConfig;
-    /** 来源任务的 Agent 所在电脑；null = 本机。SSH 来源也传 null。 */
     sourceAgentDeviceId: string | null;
     sourceIsSsh: boolean;
-    /** undefined = 继承来源；null = 本机；字符串 = 那台电脑或分享。SSH 来源不接受显式位置。 */
     requestedAgentDeviceId?: string | null;
     overrides?: SendToSessionExecutionOverrides;
   },
@@ -510,8 +529,10 @@ export async function resolveSendToSessionCreateRoute(
     isSelfDeviceId: (deviceId: string) => boolean;
     readLocalRouting: (agentKind: AgentKind) => Promise<SendToSessionRoutingSnapshot>;
     readDeviceRouting: (deviceId: string, agentKind: AgentKind) => Promise<SendToSessionRoutingSnapshot>;
-    readLocalPluginEngines?: () => readonly PluginEngineView[];
+    readLocalPluginHostCatalog?: () => Promise<PluginEngineHostCatalog>;
+    readLocalPluginEngines?: (providerId?: string | null) => readonly PluginEngineView[] | Promise<readonly PluginEngineView[]>;
     readDevicePluginEngines?: (deviceId: string) => Promise<readonly PluginEngineView[]>;
+    readLocalPluginEngineSettings?: (provider: { key: string }) => { disabledModels?: readonly string[] };
   },
 ): Promise<SendToSessionCreateRouteResult> {
   const location = resolveRequestedAgentDeviceId({
@@ -530,9 +551,6 @@ export async function resolveSendToSessionCreateRoute(
     };
   }
   const agentDeviceId = location.agentDeviceId;
-  // SSH 来源的 Agent 在 SSH 主机上，显式位置(含 "local" 与本机设备 id)一律不支持。
-  // resolveRequestedAgentDeviceId 先按 Worker 语义接受本机位置，若放行，SSH 来源的位置会被
-  // 当成未变(locationChanged=false)，随后沿用 SSH 来源的模型与供应商在本机建任务。
   if (params.sourceIsSsh && params.requestedAgentDeviceId !== undefined) {
     return {
       ok: false,
@@ -564,7 +582,6 @@ export async function resolveSendToSessionCreateRoute(
         message: '无效的插件引擎运行位置。',
       };
     }
-    // 继承远程插件引擎来源且未修改任何配置时，不额外发网络探测，沿用既有打开路径。
     if (!locationChanged && !hasOverrides && agentDeviceId !== null) {
       return { ok: true, agentDeviceId, config: { ...params.source, fastMode: false } };
     }
@@ -580,7 +597,7 @@ export async function resolveSendToSessionCreateRoute(
           message: 'plugin engines are unavailable in this host',
         };
       }
-      engines = deps.readLocalPluginEngines();
+      engines = await deps.readLocalPluginEngines((overrides.providerId ?? params.source.providerId)?.trim());
     } else {
       if (!deps.readDevicePluginEngines) {
         return {
@@ -602,12 +619,22 @@ export async function resolveSendToSessionCreateRoute(
         };
       }
     }
+    const providerId = (overrides.providerId ?? params.source.providerId)?.trim();
+    const model = resolvePluginEngineModel(params.source, providerId, overrides.model).model.trim();
+    const hostCatalog = agentDeviceId === null && pluginEngineHostProviderIdFromProviderId(providerId)
+      && model && model !== PLUGIN_ENGINE_DEFAULT_MODEL
+      ? await deps.readLocalPluginHostCatalog?.() : undefined;
     const resolved = resolveSendToSessionPluginEngineConfig({
+      hostCatalog,
+      validateLocalHostRoutes: true,
       source: params.source,
       overrides,
       engines,
       agentDeviceId,
       locationChanged,
+      ...(deps.readLocalPluginEngineSettings
+        ? { localPluginEngineSettingsOf: deps.readLocalPluginEngineSettings }
+        : {}),
     });
     return resolved.ok ? { ok: true, agentDeviceId, config: resolved.config } : resolved;
   }
@@ -632,7 +659,6 @@ export async function resolveSendToSessionCreateRoute(
     try {
       routing = await deps.readDeviceRouting(agentDeviceId, agentKind);
     } catch (err) {
-      // 继承来的位置保持原有失败语义(由调用方按 Agent 未就绪处理)；显式换的位置让调用方换下一台。
       if (!locationChanged) throw err;
       return {
         ok: false,

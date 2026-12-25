@@ -24,7 +24,6 @@ const unmountCounts: Record<MobileMessageWebViewKind, number> = {
 };
 let sequence = 0;
 
-/** Register one native WebView while it is mounted and return its idempotent cleanup. */
 export function registerMobileMessageWebView(kind: MobileMessageWebViewKind): () => void {
   const id = `${kind}:${++sequence}`;
   mounted.set(id, kind);
@@ -54,7 +53,6 @@ export function getMobileMessageWebViewMetrics(): MobileMessageWebViewMetrics {
   };
 }
 
-/** Test-only reset; production callers should only read the snapshot. */
 export function resetMobileMessageWebViewMetrics(): void {
   mounted.clear();
   for (const kind of Object.keys(mountCounts) as MobileMessageWebViewKind[]) {

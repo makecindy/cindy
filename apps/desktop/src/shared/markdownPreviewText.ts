@@ -1,49 +1,131 @@
-import type { Nodes } from 'mdast';
+import type { Nodes, Root } from 'mdast';
 import remarkGfm from 'remark-gfm';
 import remarkParse from 'remark-parse';
-import { unified } from 'unified';
+import { unified, type Plugin } from 'unified';
 import { richAnswerText } from '@cindy/maker-shared/rich-answer';
 
+import { countCodePoints } from './codePointSlice';
 import { htmlImgToImageNode } from './htmlImage';
 
-const previewParser = unified().use(remarkParse).use(remarkGfm);
+export interface MarkdownPreviewTextOptions {
+  includeImageAlt?: boolean;
+  imageFallback?: string;
+  maxChars?: number;
+}
 
-/** Extract readable text without HTML output or link destinations. */
+const AUTOLINK_LITERAL_CONSTRUCT_NAMES = new Set([
+  'emailAutolink',
+  'protocolAutolink',
+  'wwwAutolink',
+]);
+
+const BOUNDED_PREVIEW_INITIAL_SOURCE_CHARS = 4_096;
+const BOUNDED_PREVIEW_MAX_SOURCE_CHARS = 32_768;
+
+const disableGfmAutolinkLiterals: Plugin<[], string, Root> = function () {
+  const data = this.data();
+  if (data.micromarkExtensions) {
+    data.micromarkExtensions = data.micromarkExtensions.map((extension) => {
+      if (!extension.text) return extension;
+      const filteredText: NonNullable<typeof extension.text> = {};
+      for (const [codeKey, value] of Object.entries(extension.text)) {
+        if (Array.isArray(value)) {
+          const kept = value.filter(
+            (construct) => !construct?.name || !AUTOLINK_LITERAL_CONSTRUCT_NAMES.has(construct.name),
+          );
+          if (kept.length > 0) filteredText[codeKey] = kept;
+        } else if (!value?.name || !AUTOLINK_LITERAL_CONSTRUCT_NAMES.has(value.name)) {
+          filteredText[codeKey] = value;
+        }
+      }
+      return { ...extension, text: filteredText };
+    });
+  }
+  if (data.fromMarkdownExtensions) {
+    data.fromMarkdownExtensions = data.fromMarkdownExtensions.flatMap((entry) => {
+      if (Array.isArray(entry)) {
+        const kept = entry.filter((extension) => !(extension?.enter && 'literalAutolink' in extension.enter));
+        return kept.length > 0 ? [kept] : [];
+      }
+      return entry?.enter && 'literalAutolink' in entry.enter ? [] : [entry];
+    });
+  }
+};
+
+const previewParser = unified()
+  .use(remarkParse)
+  .use(remarkGfm)
+  .use(disableGfmAutolinkLiterals)
+  .freeze();
+
+function sliceSafeCodeUnitPrefix(text: string, maxCodeUnits: number): string {
+  if (text.length <= maxCodeUnits) return text;
+  let end = maxCodeUnits;
+  if (end > 0) {
+    const code = text.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  }
+  return text.slice(0, end);
+}
+
+function projectBoundedText(
+  source: string,
+  options: MarkdownPreviewTextOptions,
+  transform: (input: string) => string,
+): string {
+  const maxChars = options.maxChars;
+  if (
+    typeof maxChars === 'number'
+    && Number.isFinite(maxChars)
+    && maxChars > 0
+    && source.length > BOUNDED_PREVIEW_MAX_SOURCE_CHARS
+  ) {
+    const initialBudget = Math.min(
+      BOUNDED_PREVIEW_MAX_SOURCE_CHARS,
+      Math.max(BOUNDED_PREVIEW_INITIAL_SOURCE_CHARS, Math.ceil(maxChars * 8)),
+    );
+    const initial = projectMarkdownPreview(
+      transform(sliceSafeCodeUnitPrefix(source, initialBudget)),
+      options,
+    );
+    if (countCodePoints(initial.text) >= maxChars || initialBudget >= BOUNDED_PREVIEW_MAX_SOURCE_CHARS) {
+      return initial.text;
+    }
+    return projectMarkdownPreview(
+      transform(sliceSafeCodeUnitPrefix(source, BOUNDED_PREVIEW_MAX_SOURCE_CHARS)),
+      options,
+    ).text;
+  }
+  return projectMarkdownPreview(transform(source), options).text;
+}
+
 export function markdownPreviewText(
   markdown: string,
-  options: { includeImageAlt?: boolean; imageFallback?: string } = {},
+  options: MarkdownPreviewTextOptions = {},
 ): string {
-  return markdownTextPreview(richAnswerText(markdown), options);
+  return projectBoundedText(markdown, options, richAnswerText);
 }
 
-/** Project already-extracted Markdown; fenced examples are literal code. */
 export function markdownTextPreview(
   markdown: string,
-  options: { includeImageAlt?: boolean; imageFallback?: string } = {},
+  options: MarkdownPreviewTextOptions = {},
 ): string {
-  return projectMarkdownPreview(markdown, options).text;
+  return projectBoundedText(markdown, options, (input) => input);
 }
 
-/** Streaming already-extracted Markdown: recognize an unfinished destination.
- * Synthetic closers never enter the source or final projection, and code nodes
- * remain code. The flag lets a stream skip parsing ordinary URL characters. */
 export function streamingMarkdownPreviewText(markdown: string): { text: string; pendingLink: boolean } {
   return projectMarkdownPreview(markdown, {}, true);
 }
 
 function projectMarkdownPreview(
   markdown: string,
-  options: { includeImageAlt?: boolean; imageFallback?: string },
+  options: MarkdownPreviewTextOptions,
   streaming = false,
 ): { text: string; pendingLink: boolean } {
-  // Marked's link regex can backtrack for minutes on short bracketed code spans.
-  // These previews run on Main after DB replies, so use the existing remark parser.
   const source = markdown;
   let root = previewParser.parse(source);
   let pendingLink = false;
   if (streaming && source.includes('](')) {
-    // Parenthesized/angle destinations and optional quoted titles use the same
-    // parser, rather than a second Markdown grammar in the stream accumulator.
     for (const closing of [')'.repeat(32), '>)', '")', "')"]) {
       const continued = previewParser.parse(source + closing);
       const candidates: Nodes[] = [continued];
@@ -72,7 +154,6 @@ function projectMarkdownPreview(
       parts.push(node);
       continue;
     }
-    // Ignore the unused synthetic closing characters after the recovered link.
     if (pendingLink && (node.position?.start.offset ?? 0) >= source.length) continue;
     switch (node.type) {
       case 'text':

@@ -1,6 +1,7 @@
 import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 import { runMigrationReplay } from '../../localDb/migrationRunner';
 import { buildDbWorkerBundle } from '../../localDb/__tests__/dbWorkerTestUtils';
 import Database from 'better-sqlite3';
@@ -13,6 +14,7 @@ import type { PluginUsageReporting } from '../reporting';
 import { registerPluginUsageIpc } from '../ipc';
 import { withGhostInstallLock } from '../../cindy-brain/ghostInstallLock';
 import type { IpcMain, IpcMainInvokeEvent } from 'electron';
+import type { PluginUsageBucketV2 } from '@cindy/plugin-protocol';
 
 const identity: PluginUsageIdentity = {
   ghostId: 'test-plugin',
@@ -45,7 +47,10 @@ beforeEach(() => {
   db.exec(migration);
   db.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY,title TEXT,status TEXT)');
   client = {
-    tx: async (_name: string, args: unknown) => runPluginUsageTransaction(db, args),
+    tx: async (_name: string, args: unknown, _transfer?: unknown[], preSend?: () => void) => {
+      preSend?.();
+      return runPluginUsageTransaction(db, args);
+    },
     query: async (sql: string, params: unknown[] = []) => db.prepare(sql).all(...params),
     queryOne: async (sql: string, params: unknown[] = []) => db.prepare(sql).get(...params),
   } as DbClient;
@@ -66,8 +71,53 @@ afterEach(async () => {
 });
 const capture = () => service.capture(identity)!;
 
-// 通用调用统计：同一宿主调用的工具派发及投递共享身份，旧工具记录保留类型。
-// 现有 fixture 只覆盖工具派发；最小回归是两次接受同一个真实宿主 ID。
+it('hydrates scores from current-generation tool history and updates only recorded calls', async () => {
+  const minute = 60 * 1000;
+  const day = 24 * 60 * minute;
+  clock = now + 31 * minute;
+  await service.bind(identity);
+  const handle = capture();
+  const ancient = await service.ensure({ ...identity, ghostId: 'ancient' });
+  const obsolete = await service.ensure({ ...identity, ghostId: 'obsolete' });
+  service.accept(handle, 'first', 'run', 'one', now - 7 * minute);
+  service.accept(handle, 'second', 'run', 'two', now + 8 * minute);
+  service.accept(handle, 'next-window', 'run', 'two', now + 23 * minute);
+  service.accept(handle, 'not-a-tool', 'run', 'two', now + 30 * minute, 'execution');
+  service.accept(ancient!, 'ancient', 'run', 'three', now - 100 * day);
+  service.accept(obsolete!, 'obsolete', 'run', 'three', now - minute);
+  await service.history();
+  db.prepare('UPDATE plugin_usage_subjects SET history_generation=1 WHERE id=?').run(obsolete!.subjectId);
+
+  const query = vi.spyOn(client, 'query');
+  service.initializeRosterRanking();
+  expect(service.readRosterRanking(clock)).toBeUndefined();
+  await setImmediate();
+  await service.bind(identity);
+  const decay = (at: number) => 2 ** (-(clock - at) / (14 * day));
+  const initialScore = decay(now - 7 * minute) + 0.5 * decay(now + 8 * minute) + decay(now + 23 * minute);
+  const ranking = service.readRosterRanking(clock)!;
+  expect(ranking.get(identity.ghostId)?.score).toBeCloseTo(initialScore, 12);
+  expect(ranking.get(identity.ghostId)?.lastUsedAt).toBe(now + 23 * minute);
+  expect(ranking.get('ancient')).toEqual({ score: 0, lastUsedAt: now - 100 * day });
+  expect(ranking.has('obsolete')).toBe(false);
+  expect(query).toHaveBeenCalledTimes(1);
+
+  service.accept(handle, 'incremental', 'run', 'three', clock);
+  service.accept(handle, 'incremental', 'run', 'three', clock);
+  service.accept(handle, 'main', 'view', null, clock, 'main-view');
+  await service.bind(identity);
+  expect(service.readRosterRanking(clock)?.get(identity.ghostId)?.score).toBeCloseTo(initialScore + 0.5, 12);
+  expect(query).toHaveBeenCalledTimes(1);
+  await service.clear(handle.subjectId);
+  expect(service.readRosterRanking(clock)?.has(identity.ghostId)).toBe(false);
+  expect(service.readRosterRanking(clock)?.has('ancient')).toBe(true);
+  service.accept(handle, 'stale', 'run', null, clock);
+  await service.bind(identity);
+  expect(service.readRosterRanking(clock)?.has(identity.ghostId)).toBe(false);
+  await service.clear(null);
+  expect(service.readRosterRanking(clock)?.size).toBe(0);
+});
+
 it('records invocation kinds without counting a tool and its child delivery twice', async () => {
   await service.bind(identity);
   const handle = capture();
@@ -81,13 +131,41 @@ it('records invocation kinds without counting a tool and its child delivery twic
   ]);
 });
 
-it('binds once for concurrent first readers and reuses the handle', async () => {
-  const bind = vi.spyOn(service, 'bind');
-  const [first, second] = await Promise.all([service.ensure(identity), service.ensure(identity)]);
-  expect(bind).toHaveBeenCalledTimes(1);
-  expect(first?.subjectId).toBe(second?.subjectId);
-  await service.ensure(identity);
-  expect(bind).toHaveBeenCalledTimes(1);
+it.each([false, true])('binds once for concurrent first readers (checked: %s)', async (checked) => {
+  const tx = vi.spyOn(client, 'tx');
+  const check = checked ? () => {} : undefined;
+  const [first, second] = await Promise.all([service.ensure(identity, check), service.ensure(identity, check)]);
+  expect(tx).toHaveBeenCalledTimes(1);
+  expect(first).not.toBeNull();
+  expect(first).toEqual(second);
+  await service.ensure(identity, check);
+  expect(tx).toHaveBeenCalledTimes(1);
+});
+
+it.each(['bind', 'accept'] as const)('skips %s when its lease expires in the database queue', async (action) => {
+  if (action === 'accept') await service.bind(identity);
+  const queued = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let current = true;
+  const check = () => { if (!current) throw new Error('lease expired'); };
+  const send = vi.fn(client.tx);
+  vi.spyOn(client, 'tx').mockImplementationOnce(async (...args) => {
+    queued.resolve();
+    await release.promise;
+    args[3]?.();
+    return send(...args);
+  });
+  const operation = action === 'bind' ? service.ensure(identity, check) : Promise.resolve(
+    service.accept(capture(), 'stale', 'tool', null, now, 'tool', null, 'unspecified', false, check),
+  );
+  await queued.promise;
+  current = false;
+  release.resolve();
+  await operation;
+  await service.history();
+  expect(send).not.toHaveBeenCalled();
+  expect(db.prepare('SELECT count(*) AS count FROM plugin_usage_events').get()).toEqual({ count: 0 });
+  expect(db.prepare('SELECT count(*) AS count FROM plugin_usage_subjects').get()).toEqual({ count: action === 'bind' ? 0 : 1 });
 });
 
 it('keeps one SQLite subject when a detail request overlaps the committed local upgrade', async () => {
@@ -125,7 +203,7 @@ it('keeps one SQLite subject when a detail request overlaps the committed local 
   expect(db.prepare('SELECT COUNT(*) AS n FROM plugin_usage_subjects').get()).toEqual({ n: 1 });
 });
 
-async function withReporting() {
+async function withReporting(extra: Pick<PluginUsageReporting, 'resolveEncoding'> = {}) {
   await service.close();
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] });
   const target = {
@@ -143,6 +221,7 @@ async function withReporting() {
       duplicate: [],
       rejected: [],
     })),
+    ...extra,
   };
   service = new PluginUsageService({
     client,
@@ -157,6 +236,79 @@ async function withReporting() {
 }
 
 const reportedIdentity = { ...identity, releaseId: 'release' };
+
+it.each(['usage-buckets-v1', 'usage-buckets-v2'] as const)(
+  'uploads a tool that settles at minute five before quitting at minute eleven (%s)', async format => {
+    const reporting = await withReporting({ resolveEncoding: async () => ({ format, failedCount: true }) });
+    vi.setSystemTime(now);
+    const handle = (await service.ensure(reportedIdentity))!;
+    service.accept(handle, 'call', 'private-tool', null, now, 'tool', undefined, 'user', true);
+    await vi.advanceTimersByTimeAsync(300_000);
+    service.settle(handle, 'call', 'succeeded');
+    await vi.advanceTimersByTimeAsync(299_999);
+    expect(reporting.send).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(60_001);
+    await service.close();
+
+    expect(reporting.send).toHaveBeenCalledOnce();
+    expect(reporting.send.mock.calls[0]?.[4]).toBe(format);
+    expect(reporting.send.mock.calls[0]?.[1]).toEqual([{
+      eventId: expect.any(String), releaseId: 'release', bucketStart: new Date(now).toISOString(), count: 1,
+      ...(format === 'usage-buckets-v2' ? { kind: 'tool', source: 'user', failedCount: 0 } : {}),
+    }]);
+  },
+);
+
+it('reports an unresolved tool in the current batch and keeps a late failure local', async () => {
+  const reporting = await withReporting({ resolveEncoding: async () => ({ format: 'usage-buckets-v2', failedCount: true }) });
+  vi.setSystemTime(now);
+  const handle = (await service.ensure(reportedIdentity))!;
+  service.accept(handle, 'first', 'private-tool', null, now, 'tool');
+  await vi.advanceTimersByTimeAsync(300_000);
+  service.accept(handle, 'late', 'private-tool', null, Date.now(), 'tool', undefined, 'unspecified', true);
+  await vi.advanceTimersByTimeAsync(360_000);
+  expect(reporting.send).toHaveBeenCalledOnce();
+  expect(reporting.send.mock.calls[0]?.[1]).toEqual([{
+    eventId: expect.any(String), releaseId: 'release', bucketStart: new Date(now).toISOString(), count: 2,
+    kind: 'tool', source: 'unspecified',
+  }]);
+
+  service.settle(handle, 'late', 'failed');
+  await vi.advanceTimersByTimeAsync(660_000);
+  expect(reporting.send).toHaveBeenCalledOnce();
+  expect(db.prepare('SELECT outcome FROM plugin_usage_events WHERE call_id=?').get('late')).toEqual({ outcome: 'failed' });
+});
+
+it('counts only observed tool terminals in their original time bucket and keeps cancellations unobserved', async () => {
+  const reporting = await withReporting({
+    resolveEncoding: async () => ({ format: 'usage-buckets-v2', failedCount: true }),
+  });
+  await service.bind(reportedIdentity);
+  const handle = service.capture(reportedIdentity)!;
+  for (const [id, outcome] of [
+    ['success', 'succeeded'], ['failure', 'failed'], ['timeout', 'timed-out'], ['cancel', 'cancelled'],
+  ] as const) {
+    service.accept(handle, id, 'private-operation', 'private-session', now - 1, 'tool', undefined, 'user', true);
+    service.settle(handle, id, outcome);
+  }
+  service.settle(handle, 'failure', 'failed');
+  service.accept(handle, 'execution', 'private-operation', 'private-session', now - 1, 'execution');
+  service.accept(handle, 'lost', 'private-operation', 'private-session', now - 1, 'tool', undefined, 'user', true);
+  await service.summary(handle.subjectId);
+  await vi.advanceTimersByTimeAsync(630_001);
+  const project = () => reporting.send.mock.calls.flatMap(([, rows]) => rows as PluginUsageBucketV2[])
+    .map(({ eventId: _, ...row }) => row);
+  const expectedStart = new Date(now - 600_000).toISOString();
+  const uploaded = project();
+  expect(uploaded).toEqual([
+    { releaseId: 'release', bucketStart: expectedStart, kind: 'tool', source: 'user', count: 3, failedCount: 2 },
+    { releaseId: 'release', bucketStart: expectedStart, kind: 'tool', source: 'user', count: 2 },
+    { releaseId: 'release', bucketStart: expectedStart, kind: 'execution', source: 'unspecified', count: 1 },
+  ]);
+  service.settle(handle, 'lost', 'failed');
+  await vi.advanceTimersByTimeAsync(630_001);
+  expect(project()).toEqual(uploaded);
+});
 
 it('coalesces tool and execution facts once without uploading the personal ledger', async () => {
   const reporting = await withReporting();

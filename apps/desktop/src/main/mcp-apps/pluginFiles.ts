@@ -9,7 +9,6 @@ export interface PluginFileAccess {
   read(instance: string, uri: string, request: Request): Promise<Response>;
 }
 
-/** Resources a View may hand to the composer, newest kept. Bounds a page that keeps returning new links. */
 export const MAX_VIEW_RESOURCE_GRANTS = 256;
 export function grantViewResource(grants: Set<string>, uri: string): void {
   grants.delete(uri);
@@ -17,7 +16,6 @@ export function grantViewResource(grants: Set<string>, uri: string): void {
   if (grants.size > MAX_VIEW_RESOURCE_GRANTS) grants.delete(grants.values().next().value!);
 }
 
-/** View-local capabilities. No arbitrary URI lookup endpoint is exposed to a page. */
 export class PluginAppFiles {
   private readonly grants = new Map<string, string>();
   private readonly resourceGrants = new Set<string>();
@@ -29,11 +27,6 @@ export class PluginAppFiles {
     private readonly assertCurrent: () => Promise<void>,
   ) {}
 
-  /**
-   * Sign this card's plugin-owned links. Handoff copies always expire, so an
-   * unavailable handoff link stays as metadata only and the card still opens;
-   * Library and media links keep the strict rejection.
-   */
   async project<T>(value: T): Promise<T> {
     await this.assertCurrent();
     this.lifetime.signal.throwIfAborted();
@@ -50,7 +43,6 @@ export class PluginAppFiles {
         await this.assertCurrent();
         this.lifetime.signal.throwIfAborted();
         if (!info && object.uri.startsWith('handoff:')) {
-          // An echoed link may carry an earlier URL; unavailable means no Host file field at all.
           const meta = object._meta && typeof object._meta === 'object' ? { ...(object._meta as Record<string, unknown>) } : undefined;
           if (!meta || !('cindy/file' in meta)) return object;
           delete meta['cindy/file'];

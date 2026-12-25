@@ -23,22 +23,16 @@ function deps(overrides: Partial<WebHostCallDeps> = {}) {
 }
 
 describe('Host calls from the cloud service browser pages', () => {
-  // Unit: the personal instructions' text travels over DeviceLink only; the web relay neither
-  // declares nor accepts their channel.
   it('never relays the personal instructions through the cloud service', () => {
     expect(SETTINGS_WEB_CHANNELS).not.toContain('cloud:personalization:v1');
     expect(settingsWebCommandSchema.safeParse({ kind: 'channel', channel: 'cloud:personalization:v1', args: [{ op: 'read' }] }).success).toBe(false);
   });
 
-  // Unit: favourites changes count as maintenance work here, provider management in its shared
-  // handler, as over DeviceLink (provider-group/__tests__/ipc.test.ts). Once maintenance has begun a
-  // change is refused with the retryable code the cloud service reads, while reads still answer.
   it('refuses changes from a browser page once maintenance has begun', async () => {
     const gate = connectTestMaintenanceGate();
     onTestFinished(disconnectTestMaintenanceGate);
     const read = { action: 'manage-group', command: { action: 'get', providerId: 'anthropic' } };
     const save = { action: 'manage-group', command: { action: 'save-if-current', providerId: 'anthropic' } };
-    // As the management handler answers once maintenance has begun: a read, but not a change.
     const f = deps({ providerGroup: vi.fn(async (_controller: string, raw: unknown) => {
       if ((raw as typeof read).command.action !== 'get') throw new Error('[CLOUD_MAINTENANCE_RETRY] maintenance is in progress; try again shortly');
       return { managed: raw };
@@ -97,7 +91,6 @@ describe('Host calls from the cloud service browser pages', () => {
     expect(await executeWebHostCall(input({ kind: 'channel', channel: 'provider-group:remote', args: [manage] }), f.deps)).toEqual({ ok: true, channel: { managed: manage } });
     expect(f.deps.providerGroup).toHaveBeenCalledWith(`web:${sessionKey}`, manage);
     expect(f.contexts).toEqual([[`web:${sessionKey}`, 'provider-group:remote']]);
-    // Group scheduling and continuity between the owner's computers never come from a browser.
     for (const raw of [{ action: 'continuity-inspect', id: 'x' }, { action: 'usage-part' }, null, 'manage-group']) {
       expect(await executeWebHostCall(input({ kind: 'channel', channel: 'provider-group:remote', args: [raw] }), f.deps)).toEqual({ ok: false, code: 'INVALID_PARAMS' });
     }

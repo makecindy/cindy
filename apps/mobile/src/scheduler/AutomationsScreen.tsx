@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Alert,
   StyleSheet,
@@ -9,12 +9,14 @@ import { useIsFocused, useRouter } from 'expo-router';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { Timer } from 'lucide-react-native';
+import { displayRunsForMobile, summarizeRun } from '@cindy/maker-shared/schedule-model';
 import { describeScheduleDeletePreview } from '@cindy/maker-shared/schedule-delete';
 import type { RemoteScheduleRun, RemoteScheduleWriteInput } from '@cindy/maker-shared/schedule-types';
 import { useAuth } from '@/auth/AuthContext';
 import { Text } from '@/components/AppText';
-import { formatRemoteError } from '@/device-link/remoteStatus';
+import { formatRemoteError, humanizeRemoteError } from '@/device-link/remoteStatus';
 import { simpleScreenSafeAreaEdges } from '@/platform/chrome/SimpleStackHeader';
+import { startForegroundInterval } from '@/platform/startForegroundInterval';
 import { NewTaskSelectionRow } from '@/session/NewTaskSelectionRow';
 import { SheetModal } from '@/session/SheetModal';
 import { SheetSurface } from '@/session/SheetSurface';
@@ -63,18 +65,23 @@ import { useAutomationsData } from './useAutomationsData';
 
 const NOW_TICK_INTERVAL_MS = 30_000;
 const RUNS_EVENT_DEBOUNCE_MS = 800;
+export const SYNCING_NOTICE_DELAY_MS = 1_500;
 const EMPTY_RUNS: readonly RemoteScheduleRun[] = [];
+const EMPTY_LOADING_DEVICES: ReadonlyArray<{ deviceId: string; deviceName: string }> = [];
 
 function subscribeScheduleStore(listener: () => void): () => void {
   return remoteScheduleEventStore.subscribe(listener);
 }
 
-export default function AutomationsScreen({ initialDeviceId = '' }: { initialDeviceId?: string }) {
+export default function AutomationsScreen({ initialDeviceId = '', initialScheduleId }: {
+  initialDeviceId?: string;
+  initialScheduleId?: string;
+}) {
   const auth = useAuth();
-  return <AutomationsDirectory key={auth.accountGeneration} initialDeviceId={initialDeviceId} />;
+  return <AutomationsDirectory key={auth.accountGeneration} initialDeviceId={initialDeviceId} initialScheduleId={initialScheduleId} />;
 }
 
-function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) {
+function AutomationsDirectory({ initialDeviceId, initialScheduleId }: { initialDeviceId: string; initialScheduleId?: string }) {
   const router = useRouter();
   const guardedPush = useGuardedPush();
   const focused = useIsFocused();
@@ -124,25 +131,19 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
   const lastRunsEventVersionRef = useRef<number | null>(null);
   const runsEventTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Reset progressive list window whenever filters or search query change.
   useEffect(() => {
     setVisibleLimit(LIST_INITIAL_VISIBLE_COUNT);
   }, [deviceFilter, statusFilter, deferredQuery]);
 
-  // Refresh relative timestamps on a calm 30s cadence only while focused.
   useEffect(() => {
     if (!focused) return;
-    setNowMs(Date.now());
-    const timer = setInterval(() => setNowMs(Date.now()), NOW_TICK_INTERVAL_MS);
-    return () => clearInterval(timer);
+    return startForegroundInterval(() => setNowMs(Date.now()), NOW_TICK_INTERVAL_MS);
   }, [focused]);
 
-  // Sync device filter if initialDeviceId changes (e.g., navigating from a deep link).
   useEffect(() => {
     if (initialDeviceId) setDeviceFilter(initialDeviceId);
   }, [initialDeviceId]);
 
-  // Clear stale device filter if the selected device disappears after roster refresh.
   useEffect(() => {
     if (
       deviceFilter &&
@@ -180,6 +181,12 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
     [data.items, selectedKey],
   );
 
+  const editGeneration = useRef(0);
+  const selectedAutomationKey = rawSelectedItem?.key;
+  useLayoutEffect(() => () => {
+    editGeneration.current += 1;
+  }, [focused, selectedAutomationKey]);
+
   const selectedDetailState = rawSelectedItem ? data.detailByKey[rawSelectedItem.key] : undefined;
 
   const selectedItem = useMemo(
@@ -187,8 +194,6 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
     [rawSelectedItem, selectedDetailState?.schedule],
   );
 
-  // Keep the last selected item mounted while iOS native BottomSheet runs its dismiss animation
-  // so `onClosed` (`onDismiss`) fires reliably and hands off to queued sheets cleanly.
   useEffect(() => {
     if (selectedItem) {
       setModalDetailItem(selectedItem);
@@ -197,7 +202,6 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
     }
   }, [selectedItem]);
 
-  // Auto-select first item on wide layouts when selection is empty or deleted.
   useEffect(() => {
     if (!wide) return;
     if (rawSelectedItem) return;
@@ -208,16 +212,12 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
   const selectedScheduleId = rawSelectedItem?.schedule.id ?? null;
   const selectedOnline = Boolean(rawSelectedItem?.online);
 
-  // Subscribe only to the currently selected computer's runsVersion so events on other
-  // computers (or timing patches on the same item) never cancel a pending runs refresh.
   const selectedDeviceRunsVersion = useSyncExternalStore(
     subscribeScheduleStore,
     () => (selectedDeviceId ? remoteScheduleEventStore.getSnapshot(selectedDeviceId).runsVersion : 0),
     () => 0,
   );
 
-  // Hydrate full schedule config (`prompt`, `preRunHook`, `notify`, model routing) on demand
-  // whenever opening a `summaryOnly` item or when cached detail lags behind the list `updatedAt`.
   useEffect(() => {
     if (!rawSelectedItem || !rawSelectedItem.online || !rawSelectedItem.schedule.summaryOnly) return;
     const cached = data.detailByKey[rawSelectedItem.key]?.schedule;
@@ -226,8 +226,6 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rawSelectedItem?.key, rawSelectedItem?.online, rawSelectedItem?.schedule.summaryOnly, rawSelectedItem?.schedule.updatedAt]);
 
-  // Load initial page of run history on demand when selection changes and own the debounce
-  // timer's cancellation lifecycle (cancelling only on selection change, offline, or unmount).
   useEffect(() => {
     if (!selectedDeviceId || !selectedScheduleId || !selectedOnline) {
       lastRunsEventVersionRef.current = null;
@@ -246,8 +244,6 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedDeviceId, selectedScheduleId, selectedOnline]);
 
-  // Coalesce real-time run events strictly for the selected computer without cancelling
-  // pending timers when unrelated devices emit events or `rawSelectedItem` re-projects.
   useEffect(() => {
     if (!selectedDeviceId || !selectedScheduleId || !selectedOnline) return;
     if (lastRunsEventVersionRef.current === selectedDeviceRunsVersion) return;
@@ -266,12 +262,20 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
 
   const canCreate = onlineTargets.length > 0;
 
+  const pendingSchedule = useRef(initialScheduleId);
   const openDetail = useCallback((item: HostedAutomationItem) => {
+    pendingSchedule.current = undefined;
     pendingEditRef.current = null;
     setDetailSnap('half');
     setModalDetailItem(item);
     setSelectedKey(item.key);
   }, []);
+
+  useEffect(() => {
+    if (!pendingSchedule.current || !initialDeviceId || !focused) return;
+    const match = data.items.find(item => item.deviceId === initialDeviceId && item.schedule.id === pendingSchedule.current);
+    if (match) openDetail(match);
+  }, [data.items, focused, initialDeviceId, openDetail]);
 
   const handleDetailClosed = useCallback(() => {
     const queuedEdit = pendingEditRef.current;
@@ -311,15 +315,50 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
     [t, toggleStatus],
   );
 
+  const [unconfirmed, setUnconfirmed] = useState<ReadonlySet<string>>(() => new Set());
+  const submitting = useRef(new Set<string>());
   const handleRunNow = useCallback(
     async (item: HostedAutomationItem) => {
-      try {
-        await runNow(item);
-      } catch (err) {
-        Alert.alert(t('automations.title'), formatRemoteError(err));
+      const { key } = item;
+      if (!item.online || submitting.current.has(key)) return;
+      const submit = async () => {
+        if (submitting.current.has(key)) return;
+        submitting.current.add(key);
+        try {
+          const result = await runNow(item);
+          if (result === 'unconfirmed') {
+            setUnconfirmed(previous => new Set(previous).add(key));
+            Alert.alert(item.schedule.name, t('session.recovery.runUnconfirmed'), [
+              { text: t('automations.actions.cancel'), style: 'cancel' },
+              { text: t('automations.detail.runs'), onPress: () => {
+                openDetail(item);
+                setDetailSnap('full');
+              } },
+            ]);
+          } else {
+            setUnconfirmed(previous => {
+              if (!previous.has(key)) return previous;
+              const next = new Set(previous);
+              next.delete(key);
+              return next;
+            });
+          }
+        } catch (err) {
+          Alert.alert(item.schedule.name, humanizeRemoteError(err));
+        } finally {
+          submitting.current.delete(key);
+        }
+      };
+      if (unconfirmed.has(key)) {
+        Alert.alert(item.schedule.name, t('session.recovery.runAgain'), [
+          { text: t('automations.actions.cancel'), style: 'cancel' },
+          { text: t('automations.actions.runNow'), onPress: () => void submit() },
+        ]);
+        return;
       }
+      await submit();
     },
-    [runNow, t],
+    [openDetail, runNow, t, unconfirmed],
   );
 
   const handleDelete = useCallback(
@@ -385,11 +424,14 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
 
   const handleOpenEdit = useCallback(
     async (target: HostedAutomationItem, closeDetailFirst: boolean) => {
+      const generation = ++editGeneration.current;
       let resolved = target;
       if (target.schedule.summaryOnly) {
         let hydrated = await loadScheduleDetail(target.deviceId, target.schedule.id);
+        if (generation !== editGeneration.current) return;
         if (hydrated && !isHydratedScheduleFresh(target.schedule, hydrated)) {
           hydrated = await loadScheduleDetail(target.deviceId, target.schedule.id, { force: true });
+          if (generation !== editGeneration.current) return;
         }
         if (!hydrated || !isHydratedScheduleFresh(target.schedule, hydrated)) {
           Alert.alert(t('automations.title'), t('automations.detail.loadConfigError'));
@@ -471,6 +513,15 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
   const activeModalDetailState = activeModalItem ? data.detailByKey[activeModalItem.key] : undefined;
   const selectedRunsState = activeModalItem ? data.runsByKey[activeModalItem.key] : undefined;
   const selectedRuns = selectedRunsState?.runs ?? EMPTY_RUNS;
+  const runNotice = useMemo(() => {
+    if (!activeModalItem || !unconfirmed.has(activeModalItem.key)) return;
+    const message = t('session.recovery.runUnconfirmed');
+    if (selectedRunsState?.error || selectedRunsState?.loading) return message;
+    const latest = displayRunsForMobile(selectedRuns)[0];
+    if (!latest) return message;
+    const summary = summarizeRun(latest, Date.now(), automationsPresentationLocalizer);
+    return [message, [t('automations.detail.runs'), summary.subtitle, summary.title].join(' · ')].join('\n');
+  }, [activeModalItem, selectedRuns, selectedRunsState, t, unconfirmed]);
   const handleSelectedOpenSession = useCallback(
     (sessionId: string, runId?: string) => {
       if (!activeModalItem) return;
@@ -514,12 +565,13 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
   );
 
   const handleOpenCreate = useCallback(() => {
+    editGeneration.current += 1;
     setFormState({ mode: 'create' });
   }, []);
 
   const handleOpenConnectComputer = useCallback(() => {
-    router.push('/devices/manage');
-  }, [router]);
+    guardedPush('/devices/manage');
+  }, [guardedPush]);
 
   const handleOpenComputerPicker = useCallback(() => {
     setDevicePickerSnap('half');
@@ -527,6 +579,20 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
   }, []);
 
   const backgroundSyncing = !scopeInitialLoading && scopedLoadingDevices.length > 0;
+  const [showDelayedSyncingNotice, setShowDelayedSyncingNotice] = useState(false);
+
+  useEffect(() => {
+    if (!backgroundSyncing) {
+      setShowDelayedSyncingNotice(false);
+      return;
+    }
+    const timer = setTimeout(() => setShowDelayedSyncingNotice(true), SYNCING_NOTICE_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [backgroundSyncing]);
+
+  const visibleSyncingDevices = showDelayedSyncingNotice
+    ? scopedLoadingDevices
+    : EMPTY_LOADING_DEVICES;
 
   return (
     <SafeAreaView
@@ -542,8 +608,8 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
         query={query}
         searchResetToken={searchResetToken}
         canCreate={canCreate}
-        syncing={backgroundSyncing ? true : undefined}
-        showSearch={data.targets.length > 0}
+        syncing={backgroundSyncing}
+        showSearch={data.targets.length > 0 || scopeInitialLoading}
         onBack={() => goBackGuarded(router)}
         onCreate={handleOpenCreate}
         onQueryChange={setQuery}
@@ -567,7 +633,7 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
           scopeInitialLoading={scopeInitialLoading}
           refreshing={data.refreshing}
           devicesError={data.devicesError}
-          scopedLoadingDevices={scopedLoadingDevices}
+          scopedLoadingDevices={visibleSyncingDevices}
           scopedDeviceErrors={scopedDeviceErrors}
           busyKeys={data.busyKeys}
           runningKeys={data.runningKeys}
@@ -598,6 +664,7 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
                 item={selectedItem}
                 detailLoading={selectedDetailState?.loading ?? false}
                 detailError={selectedDetailState?.error ?? null}
+                runNotice={runNotice}
                 runs={selectedRuns}
                 runsLoading={selectedRunsState?.loading ?? false}
                 runsLoadingMore={selectedRunsState?.loadingMore ?? false}
@@ -635,6 +702,7 @@ function AutomationsDirectory({ initialDeviceId }: { initialDeviceId: string }) 
           item={activeModalItem}
           detailLoading={activeModalDetailState?.loading ?? false}
           detailError={activeModalDetailState?.error ?? null}
+          runNotice={runNotice}
           runs={selectedRuns}
           runsLoading={selectedRunsState?.loading ?? false}
           runsLoadingMore={selectedRunsState?.loadingMore ?? false}

@@ -1,10 +1,18 @@
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import { isOllamaModelName, type LocalModelPullProgress } from '../../shared/localModelRuntime.js';
+import { isOllamaModelName, ollamaModelRefsEqual, type LocalModelPullProgress } from '../../shared/localModelRuntime.js';
+
+export interface PullIdentity {
+  ownerKey: string;
+  attempt: string;
+  partials?: string[];
+}
 
 export interface PausedPullRecord {
+  identity?: PullIdentity;
   name: string;
   completed?: number;
   total?: number;
@@ -29,7 +37,12 @@ function sanitize(value: unknown): PausedPullRecord | null {
         ? Math.min(100, Math.round((completed / total) * 100))
         : undefined;
   const updatedAt = typeof record.updatedAt === 'number' ? record.updatedAt : Date.now();
-  return { name: record.name, completed, total, percent, digests, updatedAt };
+  const identity = record.identity as Partial<PullIdentity> | undefined;
+  if (identity !== undefined && (!identity || typeof identity.ownerKey !== 'string' || typeof identity.attempt !== 'string' ||
+      (identity.partials !== undefined && (!Array.isArray(identity.partials) || identity.partials.some(key => typeof key !== 'string'))))) {
+    throw new Error('Invalid local model checkpoint');
+  }
+  return { ...(identity && { identity: identity as PullIdentity }), name: record.name, completed, total, percent, digests, updatedAt };
 }
 
 function parseRecords(value: unknown): PausedPullRecord[] {
@@ -73,25 +86,30 @@ export function createPausedPullStore(filePath: string) {
     return run;
   };
 
-  const persist = async (items: readonly PausedPullRecord[]): Promise<void> => {
+  const persist = async (items: readonly PausedPullRecord[], check?: () => void): Promise<void> => {
     if (items.length === 0) {
-      try {
-        await unlink(filePath);
-      } catch {
-        /* already gone */
-      }
+      check?.();
+      await unlink(filePath).catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+      });
       return;
     }
     await mkdir(path.dirname(filePath), { recursive: true });
-    const tmp = `${filePath}.tmp`;
-    await writeFile(tmp, `${JSON.stringify({ version: 2, items })}\n`, 'utf8');
-    await rename(tmp, filePath);
+    const tmp = filePath + '.' + randomUUID() + '.tmp';
+    try {
+      await writeFile(tmp, `${JSON.stringify({ version: 2, items })}\n`, 'utf8');
+      check?.();
+      await rename(tmp, filePath);
+    } finally {
+      await rm(tmp, { force: true });
+    }
   };
 
-  const readAll = async (): Promise<PausedPullRecord[]> => {
+  const readAll = async (strict = false): Promise<PausedPullRecord[]> => {
     try {
       return parseRecords(JSON.parse(await readFile(filePath, 'utf8')));
-    } catch {
+    } catch (error) {
+      if (strict && (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       return [];
     }
   };
@@ -103,6 +121,13 @@ export function createPausedPullStore(filePath: string) {
       return [];
     }
   };
+
+  function beforeMutation(items: PausedPullRecord[], check?: () => void) {
+    return () => {
+      check?.();
+      if (JSON.stringify(readAllSync()) !== JSON.stringify(items)) throw new Error('Local model checkpoint changed');
+    };
+  }
 
   return {
     async readAll(): Promise<PausedPullRecord[]> {
@@ -121,9 +146,10 @@ export function createPausedPullStore(filePath: string) {
       if (name) return items.find((item) => item.name === name) ?? null;
       return items[0] ?? null;
     },
-    async write(progress: LocalModelPullProgress, digests: readonly string[]): Promise<void> {
+    async write(progress: LocalModelPullProgress, digests: readonly string[], identity?: PullIdentity, check?: () => void): Promise<void> {
       if (!isOllamaModelName(progress.name)) return;
       const next: PausedPullRecord = {
+        ...(identity && { identity }),
         name: progress.name,
         ...(progress.completed != null ? { completed: progress.completed } : {}),
         ...(progress.total != null ? { total: progress.total } : {}),
@@ -132,16 +158,17 @@ export function createPausedPullStore(filePath: string) {
         updatedAt: Date.now(),
       };
       await serialized(async () => {
-        const items = (await readAll()).filter((item) => item.name !== next.name);
-        items.push(next);
-        await persist(items);
+        const items = await readAll(true);
+        const rest = items.filter(item => !ollamaModelRefsEqual(item.name, next.name));
+        await persist([...rest, next], beforeMutation(items, check));
       });
     },
-    async remove(name: string): Promise<PausedPullRecord | null> {
+    async remove(name: string, check?: () => void): Promise<PausedPullRecord | null> {
       return serialized(async () => {
-        const items = await readAll();
-        const record = items.find((item) => item.name === name) ?? null;
-        await persist(items.filter((item) => item.name !== name));
+        const items = await readAll(true);
+        const record = items.find(item => ollamaModelRefsEqual(item.name, name)) ?? null;
+        check?.();
+        if (record) await persist(items.filter(item => item !== record), beforeMutation(items, check));
         return record;
       });
     },

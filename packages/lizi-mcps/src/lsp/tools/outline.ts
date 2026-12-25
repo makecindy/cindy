@@ -29,8 +29,6 @@ export function registerOutlineTool(registry: LspToolRegistry): void {
       const symbols = (await proc.documentSymbol(uri)) ?? [];
       if (symbols.length === 0) return NO_SYMBOLS;
 
-      // tsserver may return either hierarchical DocumentSymbol[] or flat
-      // SymbolInformation[]; detect via selectionRange presence on first entry.
       if (isDocumentSymbol(symbols[0])) {
         const lines = ['Document symbols:'];
         for (const symbol of symbols as DocumentSymbol[]) {

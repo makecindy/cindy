@@ -4,7 +4,6 @@ import type { CindyMakePersonalBuildState } from '../../../shared/cindyMakeSessi
 import { parseCindyMakeBuildOutput } from '../../../shared/cindyMakeBuildDiagnostic';
 import { cindyMakeBuildStatusKey } from './cindyMakeBuildStatus';
 
-/** Shared build-stage presentation for the session card and Make history. */
 export function CindyMakeBuildProgress({ build }: { build?: CindyMakePersonalBuildState }) {
   const { t } = useTranslation();
   if (!build || build.status === 'ready' || build.status === 'failed') return null;

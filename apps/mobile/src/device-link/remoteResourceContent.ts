@@ -31,7 +31,6 @@ function field(value: unknown): RemoteActionField | null {
   }
   return result;
 }
-/** Invalid or oversized forms lose their whole action, never just some editable fields. */
 export function normalizeRemoteActions(raw: unknown): RemoteActionDescriptor[] {
   if (!Array.isArray(raw) || raw.length > 256 || JSON.stringify(raw).length > 5_000_000) return [];
   return raw.flatMap((value) => {
@@ -75,8 +74,6 @@ export function normalizeRemoteBlocks(raw: unknown): RemoteResourceBlock[] {
   return raw.flatMap((value) => {
     const object = record(value);
     if (!object || !string(object.id, 160) || !object.id || !string(object.primitive, 160) || !object.primitive || !string(object.fallbackMarkdown, 100_000)) return [];
-    // Keep the entire definition (including opaque operation capabilities) or none.
-    // A clipped definition must never be mistaken for an editable complete record.
     if (object.data !== undefined && !boundedData(object.data)) return [];
     const title = object.title === undefined ? undefined : text(object.title);
     if (title === null) return [];

@@ -92,7 +92,7 @@ export function PluginDetailView(p: PluginDetailViewProps) {
   const [toolsOverflow, setToolsOverflow] = useState(false);
   const [hostWidth, setHostWidth] = useState(width);
   useEffect(() => { setToolsExpanded(false); setPermissionsExpanded(false); }, [p.row.key]);
-  const { visible: keyboardVisible } = useMobileKeyboardState();
+  const { visible: keyboardVisible } = useMobileKeyboardState(p.screenFocused);
   const uri = p.row.item.display.avatar?.value;
   const showActions = !p.settingsOpen && model.canUseTasks && !keyboardVisible;
   const note = (value: string, id?: string) => (
@@ -264,7 +264,7 @@ export function PluginDetailView(p: PluginDetailViewProps) {
                     <RNHostView matchContents>
                       <View collapsable={false} style={styles.icon}>
                         {uri &&
-                        /^data:image\/(?:png|jpeg|webp|svg\+xml);base64,/.test(
+                        /^data:image\/(?:png|jpeg|webp|gif|svg\+xml);base64,/.test(
                           uri,
                         ) ? (
                           <Image source={{ uri }} style={styles.icon} />

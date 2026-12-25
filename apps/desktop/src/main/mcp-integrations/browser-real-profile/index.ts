@@ -10,14 +10,18 @@ export {
 } from './types.js';
 export {
   detectDefaultHandlerFromOs,
+  detectDefaultHandlerFromOsAsync,
   listInstalledChromium,
+  listInstalledChromiumAsync,
   parseDefaultHandler,
   resolveSourceBrowser,
   resolveSourceBrowserFromOs,
+  resolveSourceBrowserFromOsAsync,
   userDataDirFor,
 } from './source.js';
 export {
   assertManagedBrowserStopped,
+  managedBrowserNeedsStopFromStatus,
   createBrowserProfileLifecycleQueue,
   managedConfigPatchBeforeStop,
   stopManagedBrowserForProfile,
