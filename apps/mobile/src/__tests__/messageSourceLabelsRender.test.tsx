@@ -46,6 +46,7 @@ vi.mock('expo-modules-core', () => ({
   requireNativeViewManager: () => () => null,
 }));
 vi.mock('@/session/NativeVideoPlayer', () => ({ NativeVideoPlayer: () => null }));
+vi.mock('@/session/NativePreviewModal', () => ({ NativePreviewModal: ({ children }: { children: ReactNode }) => children }));
 vi.mock('@/session/SheetModal', () => ({ SheetModal: () => null }));
 vi.mock('@/session/PiSubagentControlSheet', () => ({ PiSubagentControlSheet: () => null }));
 vi.mock('@/plugins/PluginNativeIntent', () => ({ PluginNativeIntent: () => null }));
@@ -356,7 +357,11 @@ vi.mock("@/hooks/useReduceMotion", () => ({
   useReduceMotionEnabled: () => true,
 }));
 vi.mock("@/platform/chrome", () => ({
-  NativePullDownMenu: ({ children }: any) => children,
+  NativePullDownMenu: ({ children, actions, onAction, testID }: any) => testID === 'preview.moreMenu'
+    ? <div>{children}{actions.map(({ id }: { id: string }) => (
+        <button key={id} data-action={id} onClick={() => onAction(id)} />
+      ))}</div>
+    : children,
   showActionMenu: vi.fn(),
   usesNativePullDownMenu: () => false,
   usesSystemActionMenu: () => a11y.systemMenu,
@@ -437,7 +442,7 @@ import { BotGroupMarkdownText } from '@/session/BotGroupMessageText';
 import { composerDocumentProjectedText, serializeComposerDocument } from "@/session/composerDocument";
 import { buildQueuedMessageForEngine } from "@/session/inputProjection";
 import { buildMessageEditAttachments } from "@/session/messageEdit";
-import { buildMediaPayload } from "@/session/messagePayload";
+import { buildFilePayload, buildMediaPayload } from "@/session/messagePayload";
 import { buildMessageContentLayout } from "@/session/messageContentLayout";
 import { clearAttachmentIntrinsicSizes } from "@/session/attachmentIntrinsicSizeCache";
 import { copyMessageText, writeClipboardText } from "@/session/messageActions";
@@ -1802,6 +1807,22 @@ describe("message body selection actions", () => {
   });
 });
 
+it.each([
+  ['styled quote', '> ' + Array.from({ length: 11 }, (_, i) => '**词' + i + '**').join(' ') + '\n\n尾文', '词0', '词10'],
+  ['short paragraphs', ['> 引用', ...Array.from({ length: 12 }, (_, i) => '段落' + (i + 1))].join('\n\n'), '段落11', '段落12'],
+])('renders the selected endpoints of the Android %s in one selectable text view', (_name, source, start, end) => {
+  const originalPlatform = Platform.OS;
+  Platform.OS = 'android';
+  const h = mount([{ ...msg('compact-quote', source, { turnCompleted: true }), role: 'assistant' }]);
+  try {
+    const spans = h.host.querySelectorAll('[data-testid="message.markdownTextRun"][data-selectable="true"]');
+    expect(Array.from(spans).some(node => node.textContent?.includes(start) && node.textContent.includes(end))).toBe(true);
+  } finally {
+    h.unmount();
+    Platform.OS = originalPlatform;
+  }
+});
+
 describe("table-heavy assistant replies", () => {
   const table = (rows: number) => ["| a | b | c |", "| --- | --- | --- |",
     ...Array.from({ length: rows }, (_, i) => `| ${i === 0 ? '甲春风乙' : `r${i}`} | x | y |`)].join("\n");
@@ -2217,6 +2238,31 @@ it.each([
     }
     expect(mounted.host.querySelector('[data-testid="message.toolRow"]')).not.toBeNull();
     expect(previews()).toHaveLength(1);
+  } finally {
+    mounted.unmount();
+  }
+});
+
+it.each([
+  ['Bash', JSON.stringify({ text: 'saved', cindy_process_media: [{ kind: 'image', url: `cindy-media://blobs/${'a'.repeat(64)}.png` }] })],
+  ['mcp:cindy:media', JSON.stringify({ ok: true, url: `cindy-media://blobs/${'a'.repeat(64)}.png`,
+    xdt_image_urls: [`cindy-media://blobs/${'a'.repeat(64)}.png`] })],
+] as const)('previews the image a %s step produced inside that step', (toolName, result) => {
+  const rows: RemoteMessage[] = [
+    { ...msg(`${toolName}-new-ask`, 'Take a screenshot', null), role: 'user' },
+    { ...msg(`${toolName}-new-step`, { toolName, toolUseId: `${toolName}-new-step`, input: {} }, null), role: 'tool_use', toolUseId: `${toolName}-new-step` },
+    { ...msg(`${toolName}-new-result`, result, null), role: 'tool_result', toolUseId: `${toolName}-new-step` },
+    { ...msg(`${toolName}-new-reply`, 'Done.', { assistantPhase: 'final_answer', turnCompleted: true }), role: 'assistant' },
+  ];
+  const mounted = mount([], { items: buildMobileMessageRenderItems(rows) });
+  try {
+    for (const toggle of mounted.host.querySelectorAll<HTMLElement>('[data-testid="message.workGroupToggle"], [data-testid="message.toolGroupToggle"]')) {
+      act(() => toggle.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    }
+    const row = mounted.host.querySelector('[data-testid="message.toolRow"]')!;
+    const outside = mounted.host.querySelectorAll('[data-testid="message.toolMediaBlock"] [data-testid="message.mediaPreviewButton"]').length;
+    expect(row).not.toBeNull();
+    expect(mounted.host.querySelectorAll('[data-testid="message.mediaPreviewButton"]')).toHaveLength(outside + 1);
   } finally {
     mounted.unmount();
   }
@@ -3109,5 +3155,66 @@ it('offers a return to live history in the detached window and preserves the liv
   } finally {
     h.unmount();
     viewportHarness.contentLength = undefined;
+  }
+});
+
+it.each(['md', 'pdf', 'drawio'])('keeps path actions and fallback for %s without a media resolver', async extension => {
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const name = 'mock-spec.' + extension;
+  const path = '/fixtures/' + name;
+  const read = vi.fn(async () => ({ success: true as const, data: 'fixture text', size: 12, limitMb: 10 }));
+  const find = (id: string) => host.querySelector<HTMLElement>('[data-testid="' + id + '"]');
+  const close = vi.fn();
+  vi.mocked(writeClipboardText).mockResolvedValue(undefined);
+  try {
+    act(() => root.render(<MessagePayloadModal payload={buildFilePayload(name, path)} onClose={close} onReadTextFilePreview={read} />));
+    expect(find('preview.title')?.textContent).toBe(name);
+    expect(find('message.filePayloadBody')).not.toBeNull();
+    expect(find('message.payloadPathActions')).not.toBeNull();
+    expect(host.querySelector('[data-action="open"]')).toBeNull();
+    vi.mocked(writeClipboardText).mockClear();
+    await act(async () => host.querySelector<HTMLElement>('[data-action="copy"]')!.click());
+    expect(writeClipboardText).toHaveBeenCalledExactlyOnceWith(path);
+    await act(async () => find('message.copyFilePathButton')!.click());
+    expect(writeClipboardText).toHaveBeenCalledTimes(2);
+    expect(writeClipboardText).toHaveBeenLastCalledWith(path);
+    expect(find('message.copyFilePathStatus')).not.toBeNull();
+    if (extension === 'md') {
+      await act(async () => find('message.filePreviewLoadButton')!.click());
+      expect(read).toHaveBeenCalledWith(path, expect.objectContaining({ signal: expect.anything() }));
+      expect(find('message.filePreviewText')?.textContent).toBe('fixture text');
+    } else {
+      expect(find('message.fileFallbackStatus.' + extension)).not.toBeNull();
+      expect(read).not.toHaveBeenCalled();
+    }
+    expect(find('message.filePreviewLoadButton')).toBeNull();
+    act(() => find('preview.close')!.click());
+    expect(close).toHaveBeenCalledOnce();
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
+it('only offers payload copy for nonempty content and open for direct preview URLs', async () => {
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const action = (key: string) => host.querySelector<HTMLElement>('[data-action="' + key + '"]');
+  const close = vi.fn();
+  const url = 'https://fixture.invalid/image.png';
+  try {
+    act(() => root.render(<MessagePayloadModal payload={{ kind: 'text', title: 'Empty', body: ' ' }} onClose={close} />));
+    expect(action('copy')).toBeNull();
+    expect(action('open')).toBeNull();
+    act(() => root.render(<MessagePayloadModal payload={buildMediaPayload({ kind: 'image', url, previewable: true }, 'Safe image')} onClose={close} />));
+    expect(action('copy')).not.toBeNull();
+    openExternalUrl.mockClear();
+    act(() => action('open')!.click());
+    expect(openExternalUrl).toHaveBeenCalledExactlyOnceWith(url);
+    act(() => root.render(<MessagePayloadModal payload={buildMediaPayload({ kind: 'image', url: 'xdt-file://open?path=/fixtures/photo.png', previewable: true }, 'Remote file')} onClose={close} />));
+    expect(action('copy')).not.toBeNull();
+    expect(action('open')).toBeNull();
+  } finally {
+    act(() => root.unmount());
   }
 });

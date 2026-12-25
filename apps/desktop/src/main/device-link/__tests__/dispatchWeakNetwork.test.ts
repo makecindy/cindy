@@ -1,3 +1,7 @@
+import { stat } from 'node:fs/promises';
+
+import { createDrizzleProxy } from '../../localDb/client/drizzleProxy.js';
+import { listRecentWorkdirs } from '../../localDb/ipc/recentWorkdirsCore.js';
 import type { CatalogModel, Provider } from '@cindy/model-providers';
 import * as activeCatalog from '../../maker-host/active-catalog.js';
 import * as pluginEngines from '../../maker-ipc/pluginEnginesIpc.js';
@@ -48,6 +52,11 @@ import {
   type DirectRuntime,
   type DirectRuntimeEvents,
 } from '@cindy/device-link';
+
+vi.mock('node:fs/promises', async (original) => {
+  const fs = await original<typeof import('node:fs/promises')>();
+  return { ...fs, stat: vi.fn(fs.stat) };
+});
 
 vi.mock('electron', () => ({
   app: {
@@ -1994,6 +2003,56 @@ describe('[3] outbox 保留时长按 channel 收窄', () => {
 });
 
 describe('[5] orphan 截止时间按 channel 收窄', () => {
+  it('distinguishes recent directory queries from a stalled filesystem probe without logging paths', async () => {
+    const client = mkClient();
+    const channel = 'local-db:recent-workdirs:list';
+    const directories = deferred<unknown[][]>();
+    const sessions = deferred<unknown[][]>();
+    const probe = deferred<Awaited<ReturnType<typeof stat>>>();
+    vi.mocked(stat).mockReturnValueOnce(probe.promise);
+    const send = vi.fn().mockReturnValueOnce(directories.promise).mockReturnValueOnce(sessions.promise);
+    const unexpected = async (): Promise<never> => { throw new Error('Unexpected database operation'); };
+    const db = {
+      drizzle: createDrizzleProxy({ send }), vecAvailable: false,
+      query: unexpected, queryOne: unexpected, exec: unexpected, tx: unexpected, dispose: unexpected,
+    };
+    invokeRegistry.register(channel, () => listRecentWorkdirs(db, []));
+    const handling = __testing.handleInvoke(client as never, 'ctrl-a', 'fedcba98-1234', { channel, args: [] });
+    const path = '/private/project-name';
+    try {
+      await vi.advanceTimersByTimeAsync(125);
+      directories.resolve([[path, 1000]]);
+      await vi.advanceTimersByTimeAsync(250);
+      sessions.resolve([[path, null, 'pi']]);
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(stat).toHaveBeenCalledWith(path);
+      expect(client.sendInvokeResult).not.toHaveBeenCalled();
+      probe.resolve({ isDirectory: () => true } as Awaited<ReturnType<typeof stat>>);
+      await handling;
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(client.sendInvokeResult.mock.calls[0][2]).toEqual({ ok: true, result: [
+        { path, lastUsedAt: new Date(1000).toISOString(), exists: true, knownAgentKinds: ['pi'] },
+      ] });
+      const events = diagnosticLog.info.mock.calls
+        .filter(([message]) => typeof message === 'string' && message.startsWith('device-link diagnostic '))
+        .map(([message]) => JSON.parse(message.slice('device-link diagnostic '.length)))
+        .filter(event => event.stage === 'execution' && event.request === 'fedcba98');
+      expect(JSON.stringify(events)).not.toContain(path);
+      expect(events).toMatchObject([
+        { outcome: 'waiting', activeStage: 'workdirStat', stagesMs: { workdirRows: 125, workdirSessions: 250 } },
+        { outcome: 'settled', activeStage: null, stagesMs: {
+          workdirRows: 125, workdirSessions: 250, workdirStat: 31_000, handler: 31_375,
+        } },
+      ]);
+    } finally {
+      directories.resolve([]);
+      sessions.resolve([]);
+      probe.resolve({ isDirectory: () => false } as Awaited<ReturnType<typeof stat>>);
+      vi.mocked(stat).mockReset();
+      await handling;
+    }
+  });
+
   it('records execution completion only when the handler settles after the orphan deadline', async () => {
     const client = mkClient();
     const busy = vi.fn();
@@ -2226,6 +2285,60 @@ describe('[6] active controller 生命周期与故障半径', () => {
       }
     },
   );
+
+  it('重连后的首个有效订阅只替换本设备记住的旧通配，保留正在查看的任务', async () => {
+    vi.useRealTimers();
+    const relay = new DispatchTestRelay();
+    const target = makeDispatchTestClient(relay, 'target');
+    const phone = makeDispatchTestClient(relay, 'phone');
+    const legacy = makeDispatchTestClient(relay, 'legacy');
+    const unwire = wireInboundDispatch(target);
+    const offRoute = target.onPeerRouteStateChanged(change => {
+      if (change.state === 'offline') handleControllerOffline(change.deviceId, change);
+    });
+    const relaxed = vi.fn(subscriptions.getRemoteArchiveProtection);
+    const offRelaxed = subscriptions.onRemoteArchiveProtectionRelaxed(relaxed);
+    const subscribe = (topics: string[]) => phone.invoke('target', {
+      channel: DL_SUBSCRIBE_CHANNEL, args: [{ topics }],
+    });
+    try {
+      const clients = [target, phone, legacy];
+      for (const client of clients) client.start();
+      await vi.waitFor(() => expect(clients.every(client => client.getStatus() === 'online')).toBe(true));
+      const open = { controllerName: 'controller', protocolVersion: PROTOCOL_VERSION, appVersion: '1' };
+      await phone.openLink('target', open);
+      await legacy.openLink('target', open);
+      relay.offline.add('phone');
+      target.sendInvokeResult('phone', 'offline-probe', { ok: true, result: null });
+      expect(subscriptions.controllerHasTopic('phone', '*')).toBe(false);
+      expect(subscriptions.getControllerTopics('phone')).toEqual(['*']);
+
+      relay.offline.delete('phone');
+      await phone.openLink('target', { ...open, capabilities: [CONTROLLER_CAPABILITY_SESSION_TEXT_SNAPSHOT_V1] });
+      expect(subscriptions.controllerHasTopic('phone', '*')).toBe(false);
+      await subscribe([]);
+      await subscribe(['*', 'session:', 'invalid']);
+      expect(subscriptions.getControllerTopics('phone')).toEqual(['*']);
+      await expect(subscribe(['sessions', 'session:a'])).resolves.toMatchObject({ ok: true });
+      expect(subscriptions.getKnownControllersForTopic('session:b')).toEqual(['legacy']);
+      expect(subscriptions.getRemoteArchiveProtection().remoteUnknown).toBe(true);
+      expect(relaxed).not.toHaveBeenCalled();
+
+      legacy.closeLink('target', 'user');
+      expect(relaxed).toHaveReturnedWith({ viewed: new Set(['a']), remoteUnknown: false });
+      await subscribe(['sessions', 'session:a']);
+      expect(relaxed).toHaveBeenCalledTimes(1);
+      phone.closeLink('target', 'user');
+      expect(subscriptions.getRemoteArchiveProtection()).toEqual({ viewed: new Set(), remoteUnknown: false });
+    } finally {
+      offRelaxed();
+      offRoute();
+      unwire();
+      target.stop();
+      phone.stop();
+      legacy.stop();
+    }
+  });
 
   it('真实双 peer 链路中 A 的 DEVICE_OFFLINE 不清 B，B 的在途请求仍能完成', async () => {
     const lost = vi.spyOn(remoteDesktop, 'signalingLost');
@@ -2744,6 +2857,29 @@ describe('[7] 账号级状态快照不占满卡住对端的可靠窗口', () => 
       unreadSummary: true,
     });
     expect(projectScheduleEvent(sent[1]).runPatch.sessionId).toBe('sess-loop-602');
+  });
+
+  it('keeps the previously staged item when a newer one for the same key exceeds the byte cap', () => {
+    const stage = new LatestStatePushStage(
+      undefined,
+      () => false,
+      async () => {},
+      () => {},
+      () => true,
+      { maxBytes: 100 },
+    );
+    try {
+      stage.enqueue('k', { channel: 'c', payload: 'old', bytes: 40 });
+      stage.enqueue('k', { channel: 'c', payload: 'too-big', bytes: 101 });
+      expect(stage.size).toBe(1);
+      expect(stage.byteSize).toBe(40);
+      expect(stage.peek('k')?.payload).toBe('old');
+      stage.enqueue('k', { channel: 'c', payload: 'new', bytes: 60 });
+      expect(stage.peek('k')?.payload).toBe('new');
+      expect(stage.byteSize).toBe(60);
+    } finally {
+      stage.dispose();
+    }
   });
 
   it('delivers staged schedule events and latest-state snapshots on time during continuous 40ms ACK nudges without starvation', async () => {

@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createTaskArchiveEngine } from '../engine.js';
+import { mergeRemoteArchiveProtection } from '../remoteProtectionCore.js';
+import * as subscriptions from '../../device-link/subscriptions.js';
 import {
   isHandoffTakenOverByMessages,
   safeArchiveSkipReason,
@@ -191,13 +193,17 @@ describe('idle archive lifecycle', () => {
     expect.soft(f.ports.list).not.toHaveBeenCalled();
     expect(f.ports.archive).not.toHaveBeenCalled();
     expect.soft((await f.engine.preview()).lastCheckAt).toBeNull();
+    expect(f.engine.isCheckDue()).toBe(true);
 
     f.protection.remoteUnknown = false;
     await f.engine.check();
     expect(f.rows.get('old')!.status).toBe('archived');
+    expect(f.engine.isCheckDue()).toBe(false);
     f.add('later');
     await f.engine.check();
     expect(f.rows.get('later')!.status).toBe('active');
+    f.advance(1);
+    expect(f.engine.isCheckDue()).toBe(true);
   });
 
   it('keeps the completed batch undoable and resumes a partial scan on the next normal check', async () => {
@@ -483,5 +489,67 @@ describe('idle archive lifecycle', () => {
     expect(isHandoffTakenOverByMessages([{ agentMeta: handoffMeta }, { agentMeta: null }])).toBe(true);
     expect(isHandoffTakenOverByMessages([{ agentMeta: handoffMeta }, { agentMeta: '{invalid' }])).toBe(true);
     expect(isHandoffTakenOverByMessages([{ agentMeta: null }, { agentMeta: null }])).toBe(false);
+  });
+
+  it('allows preview and auto-archive with modern sessions subscription while protecting remote-viewed, host-drafted, and legacy-unknown tasks', async () => {
+    subscriptions.__testing.reset();
+    try {
+      let hostDrafts: string[] = ['draft-remote'];
+      let draftReadError: Error | null = null;
+      const f = fixture();
+      f.ports.protection = () =>
+        mergeRemoteArchiveProtection(
+          { ready: true, viewed: new Set(), drafts: new Set() },
+          {
+            readRemoteSubscriptionProtection: subscriptions.getRemoteArchiveProtection,
+            readHostDraftSessionKeys: () => {
+              if (draftReadError) throw draftReadError;
+              return hostDrafts;
+            },
+          },
+        );
+      f.add('idle-a');
+      f.add('viewed-remote');
+      f.add('draft-remote');
+
+      subscriptions.subscribe('phone', ['sessions'], 'Phone');
+      subscriptions.subscribe('desktop-2', ['sessions', 'session:viewed-remote'], 'Desktop 2');
+      subscriptions.clearController('desktop-2');
+
+      expect(await f.engine.preview()).toEqual({
+        candidateCount: 1,
+        keptCount: 2,
+        lastCheckAt: null,
+      });
+
+      draftReadError = new Error('unreadable');
+      expect(await f.engine.preview()).toEqual({
+        candidateCount: 0,
+        keptCount: 3,
+        lastCheckAt: null,
+      });
+      await f.engine.check();
+      expect(f.ports.archive).not.toHaveBeenCalled();
+      expect(f.engine.isCheckDue()).toBe(true);
+      draftReadError = null;
+
+      subscriptions.subscribe('legacy', [subscriptions.LEGACY_TOPIC], 'Legacy');
+      expect(await f.engine.preview()).toEqual({
+        candidateCount: 0,
+        keptCount: 3,
+        lastCheckAt: null,
+      });
+      subscriptions.forgetKnownController('legacy');
+
+      await f.engine.check();
+      expect(f.rows.get('idle-a')!.status).toBe('archived');
+      expect(f.rows.get('viewed-remote')!.status).toBe('active');
+      expect(f.rows.get('draft-remote')!.status).toBe('active');
+      expect(f.engine.isCheckDue()).toBe(false);
+
+      hostDrafts = [];
+    } finally {
+      subscriptions.__testing.reset();
+    }
   });
 });

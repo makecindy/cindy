@@ -34,6 +34,7 @@ async function importReaper(options: {
   execFileSync?: ExecFileSyncMock;
   spawnSync?: SpawnSyncMock;
   nativeScanner?: (() => Array<{ pid: number; ppid: number; cmdLine: string }> | null) | 'default';
+  nativePinnedKill?: () => unknown;
 }) {
   vi.resetModules();
   setPlatform(options.platform);
@@ -45,6 +46,18 @@ async function importReaper(options: {
     execFileSync: options.execFileSync ?? vi.fn(),
     spawnSync: options.spawnSync ?? vi.fn(),
   }));
+  if (options.nativePinnedKill) {
+    const nativePinnedKill = options.nativePinnedKill;
+    vi.doMock('../utils/win32NativeProbe.js', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('../utils/win32NativeProbe.js')>();
+      return {
+        ...actual,
+        terminateWin32PinnedProcessTreeNative: nativePinnedKill,
+      };
+    });
+  } else {
+    vi.doUnmock('../utils/win32NativeProbe.js');
+  }
   const mod = await import('../claude-orphan-reaper');
   if (options.nativeScanner === 'default') {
     mod.setWindowsNativeClaudeScannerForTest(null);
@@ -59,6 +72,7 @@ describe('reapClaudeOrphansSync', () => {
     vi.restoreAllMocks();
     vi.doUnmock('../logger');
     vi.doUnmock('node:child_process');
+    vi.doUnmock('../utils/win32NativeProbe.js');
     restorePlatform();
     logger.debug.mockReset();
     logger.info.mockReset();
@@ -411,6 +425,7 @@ describe('Windows native koffi scanner', () => {
     vi.restoreAllMocks();
     vi.doUnmock('../logger');
     vi.doUnmock('node:child_process');
+    vi.doUnmock('../utils/win32NativeProbe.js');
     restorePlatform();
     logger.debug.mockReset();
     logger.info.mockReset();
@@ -728,4 +743,266 @@ describe('Windows native koffi scanner', () => {
       expect(execFileSync).not.toHaveBeenCalledWith('powershell.exe', expect.anything(), expect.anything());
     });
   }
+});
+
+describe('killPinnedWindowsProcessTree', () => {
+  const validIdentity = {
+    start: '639000000000000000',
+    executable: 'C:\\Program Files\\nodejs\\node.exe',
+    commandHash: 'a'.repeat(64),
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.doUnmock('../logger');
+    vi.doUnmock('node:child_process');
+    vi.doUnmock('../utils/win32NativeProbe.js');
+    restorePlatform();
+    logger.debug.mockReset();
+    logger.info.mockReset();
+    logger.warn.mockReset();
+  });
+
+  it('uses native pinned termination without invoking PowerShell for definitive outcomes', async () => {
+    const mod = await import('../claude-orphan-reaper');
+    const execPowerShell = vi.fn();
+
+    expect(
+      mod.killPinnedWindowsProcessTree(4321, validIdentity, {
+        nativeKill: () => ({ status: 'terminated' }),
+        execPowerShell: execPowerShell as never,
+      }),
+    ).toEqual({ status: 'terminated', via: 'native' });
+
+    expect(
+      mod.killPinnedWindowsProcessTree(4321, validIdentity, {
+        nativeKill: () => ({ status: 'identity-mismatch' }),
+        execPowerShell: execPowerShell as never,
+      }),
+    ).toEqual({ status: 'identity-mismatch', via: 'native' });
+
+    expect(
+      mod.killPinnedWindowsProcessTree(4321, validIdentity, {
+        nativeKill: () => ({ status: 'not-found' }),
+        execPowerShell: execPowerShell as never,
+      }),
+    ).toEqual({ status: 'not-found', via: 'native' });
+
+    expect(
+      mod.killPinnedWindowsProcessTree(4321, validIdentity, {
+        nativeKill: () => ({ status: 'timeout', reason: 'wait-for-exit-timeout-1000ms' }),
+        execPowerShell: execPowerShell as never,
+      }),
+    ).toEqual({ status: 'timeout', via: 'native', reason: 'wait-for-exit-timeout-1000ms' });
+
+    expect(
+      mod.killPinnedWindowsProcessTree(4321, validIdentity, {
+        nativeKill: () => ({ status: 'failed', reason: 'terminate-process-failed-5' }),
+        execPowerShell: execPowerShell as never,
+      }),
+    ).toEqual({ status: 'failed', via: 'native', reason: 'terminate-process-failed-5' });
+
+    expect(execPowerShell).not.toHaveBeenCalled();
+  });
+
+  it('falls back to PowerShell only on native fallback or throw and separates timeout from identity mismatch', async () => {
+    const mod = await import('../claude-orphan-reaper');
+
+    const okExec = vi.fn(() => Buffer.alloc(0));
+    expect(
+      mod.killPinnedWindowsProcessTree(4321, validIdentity, {
+        nativeKill: () => ({ status: 'fallback', reason: 'open-process-access-denied' }),
+        execPowerShell: okExec as never,
+      }),
+    ).toEqual({ status: 'terminated', via: 'powershell' });
+    expect(okExec).toHaveBeenCalledTimes(1);
+
+    const timeoutExec = vi.fn(() => {
+      throw Object.assign(new Error('ETIMEDOUT'), { code: 'ETIMEDOUT', killed: true, status: null });
+    });
+    const timeoutResult = mod.killPinnedWindowsProcessTree(4321, validIdentity, {
+      nativeKill: () => {
+        throw new Error('koffi crash');
+      },
+      execPowerShell: timeoutExec as never,
+    });
+    expect(timeoutResult.status).toBe('timeout');
+    expect(timeoutResult.via).toBe('powershell');
+
+    const taskkillTimeoutExec = vi.fn(() => {
+      throw Object.assign(new Error('exit 44'), { status: mod.WINDOWS_PINNED_KILL_TIMEOUT_EXIT_CODE });
+    });
+    expect(
+      mod.killPinnedWindowsProcessTree(4321, validIdentity, {
+        nativeKill: () => ({ status: 'fallback', reason: 'native-win32-unavailable' }),
+        execPowerShell: taskkillTimeoutExec as never,
+      }),
+    ).toEqual({ status: 'timeout', via: 'powershell', reason: 'taskkill-wait-timeout' });
+
+    const mismatchExec = vi.fn(() => {
+      throw Object.assign(new Error('exit 42'), {
+        status: mod.WINDOWS_PINNED_KILL_IDENTITY_MISMATCH_EXIT_CODE,
+      });
+    });
+    expect(
+      mod.killPinnedWindowsProcessTree(4321, validIdentity, {
+        nativeKill: () => ({ status: 'fallback', reason: 'native-win32-unavailable' }),
+        execPowerShell: mismatchExec as never,
+      }),
+    ).toEqual({ status: 'identity-mismatch', via: 'powershell' });
+
+    const missingExec = vi.fn(() => {
+      throw Object.assign(new Error('exit 43'), {
+        status: mod.WINDOWS_PINNED_KILL_NOT_FOUND_EXIT_CODE,
+      });
+    });
+    expect(
+      mod.killPinnedWindowsProcessTree(4321, validIdentity, {
+        nativeKill: () => ({ status: 'fallback', reason: 'native-win32-unavailable' }),
+        execPowerShell: missingExec as never,
+      }),
+    ).toEqual({ status: 'not-found', via: 'powershell' });
+
+    const failedExec = vi.fn(() => {
+      throw Object.assign(new Error('exit 45'), {
+        status: mod.WINDOWS_PINNED_KILL_FAILED_EXIT_CODE,
+      });
+    });
+    const failedResult = mod.killPinnedWindowsProcessTree(4321, validIdentity, {
+      nativeKill: () => ({ status: 'fallback', reason: 'native-win32-unavailable' }),
+      execPowerShell: failedExec as never,
+    });
+    expect(failedResult.status).toBe('failed');
+    expect(failedResult.via).toBe('powershell');
+  });
+
+  it('rejects malformed PID or identity without invoking native or PowerShell', async () => {
+    const mod = await import('../claude-orphan-reaper');
+    const nativeKill = vi.fn();
+    const execPowerShell = vi.fn();
+
+    expect(
+      mod.killPinnedWindowsProcessTree(0, validIdentity, {
+        nativeKill: nativeKill as never,
+        execPowerShell: execPowerShell as never,
+      }),
+    ).toEqual({ status: 'failed', via: 'native', reason: 'invalid-process-identity' });
+
+    expect(
+      mod.killPinnedWindowsProcessTree(4321, { ...validIdentity, start: 'not-ticks' }, {
+        nativeKill: nativeKill as never,
+        execPowerShell: execPowerShell as never,
+      }),
+    ).toEqual({ status: 'failed', via: 'native', reason: 'invalid-process-identity' });
+
+    expect(nativeKill).not.toHaveBeenCalled();
+    expect(execPowerShell).not.toHaveBeenCalled();
+  });
+
+  it('killProcessTree logs warn on native fallback degradation and timeout, but stays quiet on native identity mismatch', async () => {
+    const execFileSync = vi
+      .fn()
+      .mockImplementationOnce(() => {
+        throw Object.assign(new Error('ETIMEDOUT'), { code: 'ETIMEDOUT', killed: true, status: null });
+      })
+      .mockImplementationOnce(() => {
+        throw Object.assign(new Error('mismatch'), { status: 42 });
+      });
+    const nativePinnedKill = vi
+      .fn()
+      .mockReturnValueOnce({ status: 'identity-mismatch' })
+      .mockReturnValueOnce({ status: 'fallback', reason: 'open-process-access-denied' })
+      .mockReturnValueOnce({ status: 'fallback', reason: 'open-process-access-denied' });
+    const { killProcessTree } = await importReaper({
+      platform: 'win32',
+      execFileSync,
+      nativePinnedKill,
+    });
+
+    expect(killProcessTree(4321, new Map(), validIdentity)).toBe(false);
+    expect(logger.warn).not.toHaveBeenCalled();
+
+    expect(killProcessTree(4321, new Map(), validIdentity)).toBe(false);
+    expect(logger.warn).toHaveBeenCalledWith(
+      'native pinned windows kill unavailable; falling back to powershell',
+      expect.objectContaining({ pid: 4321, reason: 'open-process-access-denied' }),
+    );
+    expect(logger.warn).toHaveBeenCalledWith(
+      'pinned windows process tree termination failed',
+      expect.objectContaining({ pid: 4321, status: 'timeout', via: 'powershell' }),
+    );
+
+    logger.warn.mockClear();
+    expect(killProcessTree(4321, new Map(), validIdentity)).toBe(false);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(logger.warn).toHaveBeenCalledWith(
+      'native pinned windows kill unavailable; falling back to powershell',
+      expect.objectContaining({ pid: 4321, reason: 'open-process-access-denied' }),
+    );
+  });
+
+  it('redacts Windows user paths before logging fallback warnings or returning PowerShell error reasons', async () => {
+    const execFileSync = vi.fn(() => {
+      throw Object.assign(
+        new Error("Command failed: C:\\Users\\O'Brien (Corp)\\AppData\\Local\\Cindy\\powershell.exe"),
+        { code: 'ENOENT' },
+      );
+    });
+    const nativePinnedKill = vi
+      .fn()
+      .mockImplementationOnce(() => {
+        throw Object.assign(
+          new Error(
+            [
+              "Cannot find module 'koffi'",
+              'Require stack:',
+              "- C:\\Users\\O'Brien\\AppData\\Local\\Cindy\\win32NativeProbe.js",
+              "- \\\\fileserver\\Team Share\\O'Brien (Corp)\\koffi.node",
+            ].join('\n'),
+          ),
+          { code: 'MODULE_NOT_FOUND' },
+        );
+      })
+      .mockReturnValueOnce({
+        status: 'fallback',
+        reason: "load failed at C:\\Users\\Alice Smith <- C:\\Users\\O'Brien (Corp) <- \\\\fileserver\\Team Share",
+      });
+    const { killPinnedWindowsProcessTree } = await importReaper({
+      platform: 'win32',
+      execFileSync,
+      nativePinnedKill,
+    });
+
+    const result = killPinnedWindowsProcessTree(4321, validIdentity);
+    expect(result.status).toBe('failed');
+    if (result.status !== 'failed') return;
+    expect(result.reason).toContain('...\\powershell.exe');
+    expect(result.reason).toContain('ENOENT');
+    expect(result.reason).not.toContain('Brien');
+    expect(result.reason).not.toContain('Corp');
+    expect(result.reason).not.toContain('AppData');
+
+    expect(logger.warn).toHaveBeenCalledWith(
+      'native pinned windows kill unavailable; falling back to powershell',
+      expect.objectContaining({
+        pid: 4321,
+        reason: expect.stringContaining('...\\win32NativeProbe.js'),
+      }),
+    );
+    const loggedReason = String((logger.warn.mock.calls[0]?.[1] as { reason?: string })?.reason ?? '');
+    expect(loggedReason).toContain('MODULE_NOT_FOUND');
+    expect(loggedReason).toContain('...\\koffi.node');
+    expect(loggedReason).not.toContain('Brien');
+    expect(loggedReason).not.toContain('Corp');
+    expect(loggedReason).not.toContain('AppData');
+    expect(loggedReason).not.toContain('fileserver');
+    expect(loggedReason).not.toContain('Team Share');
+
+    logger.warn.mockClear();
+    killPinnedWindowsProcessTree(4321, validIdentity);
+    const secondLoggedReason = String((logger.warn.mock.calls[0]?.[1] as { reason?: string })?.reason ?? '');
+    expect(secondLoggedReason).toBe(
+      'load failed at <redacted-path> <- <redacted-path> <- <redacted-path>',
+    );
+  });
 });
