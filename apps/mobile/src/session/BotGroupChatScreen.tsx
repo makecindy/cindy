@@ -404,6 +404,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   }, [chat.state, threadRootId]);
   const readingVisitScope = `${accountGeneration}:${deviceId}:${groupId}:${threadRootId ?? ''}`;
   const stayAtLatestScopeRef = useRef('');
+  const sendStayAtLatestRef = useRef<{ scope: string; revision: string | undefined } | null>(null);
   const offlineFallbackScopeRef = useRef('');
   if (chat.verified !== false) {
     if (offlineFallbackScopeRef.current === readingVisitScope) offlineFallbackScopeRef.current = '';
@@ -412,8 +413,15 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   }
   const reading = useMemo(() => {
     const win = new BotGroupUnreadWindow();
-    if (stayAtLatestScopeRef.current === readingVisitScope) win.showLatest();
+    if (stayAtLatestScopeRef.current === readingVisitScope
+      || sendStayAtLatestRef.current?.scope === readingVisitScope) win.showLatest();
     return win;
+  }, [readingVisitScope, latestGroup?.historyRevision]);
+  useEffect(() => {
+    const sendStayAtLatest = sendStayAtLatestRef.current;
+    if (sendStayAtLatest && (sendStayAtLatest.scope !== readingVisitScope || sendStayAtLatest.revision !== latestGroup?.historyRevision)) {
+      sendStayAtLatestRef.current = null;
+    }
   }, [readingVisitScope, latestGroup?.historyRevision]);
   const page = useSyncExternalStore(reading.subscribe, reading.getSnapshot);
   const tailFloor = latestGroup?.hasMoreBefore ? latestGroup.pageOldestSequence : (latestGroup ? null : undefined);
@@ -893,11 +901,15 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   useEffect(() => {
     const frame = requestAnimationFrame(acknowledge);
     const subscription = AppState.addEventListener('change', state => {
+      if (state !== 'active') sendStayAtLatestRef.current = null;
       setForeground(state === 'active');
       if (state === 'active') acknowledge();
     });
     return () => { cancelAnimationFrame(frame); subscription.remove(); };
   }, [acknowledge, verifyingThreadEntry]);
+  useEffect(() => {
+    if (!foreground || !focused) sendStayAtLatestRef.current = null;
+  }, [foreground, focused]);
   const cachedRow = group ? null : readRemoteCollectionCache(`${user?.id ?? ''}:${accountGeneration}`, BOT_GROUP_REMOTE_COLLECTION_ID)
     .find((row) => row.host.deviceId === deviceId && row.item.ref.id === groupId) ?? null;
 
@@ -1453,7 +1465,6 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       restoreOffset.current = null;
       setJumpTarget('');
     }
-    if (mainGroupTimeline && chat.server) stayAtLatestScopeRef.current = readingVisitScope;
     if (separate) showLatestWindow();
     else if (candidateStart !== null || beforeVerification) {
       if (beforeVerification) {
@@ -1463,6 +1474,9 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
       }
       stayAtLatestScopeRef.current = readingVisitScope;
       reading.showLatest();
+    } else if (mainGroupTimeline && chat.server) {
+      if (offlineFallbackLatched) stayAtLatestScopeRef.current = readingVisitScope;
+      else sendStayAtLatestRef.current = { scope: readingVisitScope, revision: latestGroup?.historyRevision };
     }
     if (beforeVerification) stickToBottom.current = true;
   };
