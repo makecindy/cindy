@@ -38,6 +38,7 @@ const m = vi.hoisted(() => {
     gatewayKey: null as string | null,
     standaloneKey: null as string | null,
     providerKey: null as string | null,
+    providerUpstream: 'https://relay.example.invalid/v1',
     selectCustomAsr: false,
     customAsr: undefined as VoiceInputCustomAsrConfig | undefined,
     isOverlaySender: false,
@@ -90,7 +91,7 @@ vi.mock('../../maker-host/active-catalog.js', () => ({
       auth: { method: 'apiKey' },
       routing: {
         codex: {
-          upstream: 'https://relay.example.invalid/v1',
+          upstream: m.providerUpstream,
           wireProtocol: 'openai-responses',
           authStrategy: 'api-key-header',
         },
@@ -218,6 +219,7 @@ beforeEach(() => {
   m.standaloneKey = null;
   m.outboundFetch.mockReset();
   m.providerKey = null;
+  m.providerUpstream = 'https://relay.example.invalid/v1';
   m.isOverlaySender = false;
   m.isTrustedTopLevelSender = false;
   m.overlayTarget = null;
@@ -294,6 +296,36 @@ describe('registered main dictation lifecycle (#6656)', () => {
     expect(event.sender.send).toHaveBeenCalledWith('voice-input:event', expect.objectContaining({
       type: 'error', message: expect.stringContaining('gateway'),
     }));
+  });
+
+  it('keeps a reused provider base path that already has its own version prefix', async () => {
+    const event = windowEvent();
+    m.cloud = false;
+    m.selectCustomAsr = true;
+    m.providerUpstream = 'https://open.bigmodel.cn/api/paas/v4';
+    m.providerKey = 'provider-test-key';
+    m.customAsr = {
+      protocol: 'openai-http-batch',
+      websocketUrl: '',
+      model: 'glm-asr-2512',
+      providerId: 'configured-relay',
+    };
+    m.outboundFetch.mockImplementation(async () => Response.json({ text: 'spoken' }));
+
+    await expect(invoke('test-connection', event)).resolves.toMatchObject({ ok: true });
+    expect(m.outboundFetch).toHaveBeenLastCalledWith(
+      'https://open.bigmodel.cn/api/paas/v4/audio/transcriptions',
+      expect.objectContaining({ headers: { Authorization: 'Bearer provider-test-key' } }),
+    );
+
+    m.outboundFetch.mockClear();
+    await expect(start(event)).resolves.toMatchObject({ ok: true });
+    m.listeners.get('voice-input:audio')!(event, { pcm16k: new ArrayBuffer(320) });
+    await invoke('stop', event);
+    expect(m.outboundFetch).toHaveBeenCalledExactlyOnceWith(
+      'https://open.bigmodel.cn/api/paas/v4/audio/transcriptions',
+      expect.objectContaining({ headers: { Authorization: 'Bearer provider-test-key' } }),
+    );
   });
 
   it('uses the gateway credential for built-in HTTP transcription', async () => {

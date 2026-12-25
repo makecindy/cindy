@@ -3043,6 +3043,28 @@ describe('BotGroupChatView', () => {
     expect((screen.getByTestId('bot-group-topic-title-input') as HTMLInputElement).value).toBe('Draft headline');
   });
 
+  it('keeps the committed 80-code-point title through composition, draft restore and send', async () => {
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, chatMode: 'topic', topicPostPermission: 'all' }) });
+    const view = renderView();
+    fireEvent.click(await screen.findByTestId('bot-group-new-topic-button'));
+    const input = screen.getByTestId('bot-group-topic-title-input') as HTMLInputElement;
+    expect(input.hasAttribute('maxlength')).toBe(false);
+    const prefix = '🚀'.repeat(40) + 'a'.repeat(39);
+    fireEvent.change(input, { target: { value: prefix } });
+    fireEvent.compositionStart(input);
+    fireEvent.change(input, { target: { value: prefix + 'zhong' } });
+    expect(input.value).toBe(prefix + 'zhong');
+    fireEvent.compositionEnd(input, { target: { value: prefix + '中文' } });
+    expect(input.value).toBe(prefix + '中');
+    view.unmount();
+    renderView();
+    fireEvent.click(await screen.findByTestId('bot-group-new-topic-button'));
+    expect((screen.getByTestId('bot-group-topic-title-input') as HTMLInputElement).value).toBe(prefix + '中');
+    fireEvent.change(screen.getAllByRole('textbox').at(-1)!, { target: { value: 'body' } });
+    fireEvent.click(screen.getByRole('button', { name: 'bots.send' }));
+    await waitFor(() => expect(mocks.sendBotGroupMessage).toHaveBeenCalledWith(expect.objectContaining({ title: prefix + '中', text: 'body' })));
+  });
+
   it('keeps surrounding text and restores the complete folded draft', async () => {
     const view = renderView();
     const input = await screen.findByRole('textbox') as HTMLTextAreaElement;
@@ -8486,6 +8508,31 @@ describe('sidebar topic reply navigation', () => {
       clientHeight.mockRestore();
       geometry.mockRestore();
     }
+  });
+
+  it('stays at the page limit when an overlapping older read answers after the search ended', async () => {
+    const group = detail({ id: 'topic-search-overlap', serverBacked: true, historyRevision: `focus-overlap-${++revision}` });
+    const root = msg({ id: rootId, content: 'History topic' });
+    const held: Array<() => void> = [];
+    mocks.thread.mockImplementation(async ({ before }: { before?: number }) => {
+      if (before === 400) await new Promise<void>(resolve => { held.push(resolve); });
+      return { ok: true, root, historyRevision: group.historyRevision, replies: [], hasMore: true,
+        pageOldestSequence: before === undefined ? 800 : before - 100 };
+    });
+    const panel = () => <Tooltip.Provider>
+      <ChatThreadPanel group={group} rootId={rootId} focus={{ messageId, nonce: 1 }} embedded onClose={vi.fn()} />
+    </Tooltip.Provider>;
+    const view = render(panel());
+    await waitFor(() => expect(held).toHaveLength(1));
+    view.rerender(panel());
+    await waitFor(() => expect(held).toHaveLength(2));
+    await act(async () => { held[0]!(); });
+    await waitFor(() => expect(mocks.toastInfo).toHaveBeenCalledExactlyOnceWith('bots.groupChat.server.thread.replyNotFound'));
+    const reads = mocks.thread.mock.calls.length;
+    await act(async () => { held[1]!(); });
+    await act(async () => { view.rerender(panel()); });
+    expect(mocks.thread).toHaveBeenCalledTimes(reads);
+    expect(mocks.toastInfo).toHaveBeenCalledOnce();
   });
 
   it('pauses hidden topic reads, retains loaded replies, and catches up once on return', async () => {

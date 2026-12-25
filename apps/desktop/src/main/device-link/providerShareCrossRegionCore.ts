@@ -6,6 +6,8 @@ import path from 'node:path';
 import { PROVIDER_METADATA_TRUST_MS, isProviderAccessDeniedError, type ProviderShareReceived } from '@cindy/device-link';
 
 import type { ProviderShareRegionBudget } from '../../shared/providerShare.js';
+import { getPowerSleepTime } from '../sleepAware.js';
+import { providerListElapsed, providerListTime, type ProviderListTime } from './providerShareListAuthority.js';
 
 export type CrossRegion = 'cn' | 'global';
 
@@ -193,6 +195,8 @@ export interface CrossRegionViewAnchor {
   region: CrossRegion;
   wall: number;
   mono: number;
+  suspendedMs?: number;
+  awakeView?: { id: string; order: number; suspendedMs: number; expired?: true };
 }
 
 export interface CrossRegionListState {
@@ -203,20 +207,34 @@ export interface CrossRegionListState {
   viewAnchor: CrossRegionViewAnchor | null;
 }
 
-export function createCrossRegionViewAnchors(clock: { wall(): number; mono(): number } = { wall: () => Date.now(), mono: () => performance.now() }) {
+export function createCrossRegionViewAnchors(clock?: { wall(): number; mono(): number }) {
   let sequence = 0;
   return {
-    make(region: CrossRegion, wall: number, mono: number): CrossRegionViewAnchor {
+    make(region: CrossRegion, wall: number, mono: number, suspendedMs?: number): CrossRegionViewAnchor {
       const order = ++sequence;
-      return { id: 'cross:' + region + ':' + wall + ':' + mono + ':' + order, order, region, wall, mono };
+      return { id: 'cross:' + region + ':' + wall + ':' + mono + ':' + order, order, region, wall, mono,
+        ...(suspendedMs === undefined ? {} : { suspendedMs }) };
     },
     budget(anchor: CrossRegionViewAnchor): ProviderShareRegionBudget {
-      const generatedAt = clock.wall();
-      const remainingMs = Math.max(0, Math.min(
-        PROVIDER_METADATA_TRUST_MS - Math.max(0, generatedAt - anchor.wall),
-        PROVIDER_METADATA_TRUST_MS - Math.max(0, clock.mono() - anchor.mono),
-      ));
-      return { id: anchor.id, order: anchor.order, remainingMs, generatedAt };
+      const at: ProviderListTime = clock ? { wall: clock.wall(), mono: clock.mono() } : providerListTime(true);
+      if (anchor.suspendedMs === undefined || at.suspendedMs === undefined) {
+        const generatedAt = at.wall;
+        const remainingMs = Math.max(0, Math.min(
+          PROVIDER_METADATA_TRUST_MS - Math.max(0, generatedAt - anchor.wall),
+          PROVIDER_METADATA_TRUST_MS - Math.max(0, at.mono - anchor.mono),
+        ));
+        return { id: anchor.id, order: anchor.order, remainingMs, generatedAt };
+      }
+      const view = anchor.awakeView ??= { id: anchor.id, order: anchor.order, suspendedMs: anchor.suspendedMs };
+      const remainingMs = view.expired ? 0 : Math.max(0, PROVIDER_METADATA_TRUST_MS - providerListElapsed(anchor, at));
+      if (remainingMs === 0) {
+        view.expired = true;
+      } else if (at.suspendedMs > view.suspendedMs && !getPowerSleepTime(at.mono).suspended) {
+        view.order = ++sequence;
+        view.id = anchor.id + ':awake:' + view.order;
+        view.suspendedMs = at.suspendedMs;
+      }
+      return { id: view.id, order: view.order, remainingMs, generatedAt: at.wall };
     },
   };
 }

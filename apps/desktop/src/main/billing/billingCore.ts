@@ -1,5 +1,9 @@
 import {
   BILLING_INVOKE,
+  BILLING_CNY_TAX_ID_PATTERN,
+  BILLING_MAX_INVOICE_COMPANY_ADDRESS_LENGTH,
+  BILLING_MAX_INVOICE_TAX_ID_LENGTH,
+  cleanBillingInvoiceField,
   type BillingCancelTaxInvoiceResult,
   type BillingCreateTaxInvoiceResult,
   type BillingPurchasedGiftCardCode,
@@ -69,7 +73,6 @@ const TAX_INVOICE_CANCEL_ERROR_CODES = [
   'TAX_INVOICE_CHANGED',
 ] as const;
 const TAX_INVOICE_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,191}$/;
-const TAX_ID_PATTERN = /^[0-9A-Z]{15,20}$/;
 const MAX_TAX_INVOICE_TITLE_LENGTH = 200;
 const MAX_TAX_INVOICE_CONTACT_NAME_LENGTH = 100;
 const MAX_TAX_INVOICE_CONTACT_PHONE_LENGTH = 40;
@@ -772,7 +775,7 @@ export function createBillingOperations(deps: BillingCoreDependencies): {
       const payload = requireObject(raw);
       assertOnlyKeys(
         payload,
-        ['sourceType', 'sourceId', 'titleType', 'title', 'taxId', 'deliveryEmail', 'contactName', 'contactPhone'],
+        ['sourceType', 'sourceId', 'titleType', 'title', 'taxId', 'deliveryEmail', 'contactName', 'contactPhone', 'extra'],
         'payload',
       );
       const sourceType = payload.sourceType;
@@ -797,9 +800,16 @@ export function createBillingOperations(deps: BillingCoreDependencies): {
       if (payload.contactPhone !== undefined && payload.contactPhone !== null && typeof payload.contactPhone !== 'string') {
         throwIpcError('INVALID_PARAMS', 'contactPhone is invalid');
       }
+      let companyAddress = '';
+      if (payload.extra !== undefined) {
+        const extra = requireObject(payload.extra);
+        assertOnlyKeys(extra, ['companyAddress'], 'extra');
+        if (typeof extra.companyAddress !== 'string') throwIpcError('INVALID_PARAMS', 'companyAddress is invalid');
+        companyAddress = cleanBillingInvoiceField(extra.companyAddress);
+      }
       const title = payload.title.trim();
       const deliveryEmail = payload.deliveryEmail.trim();
-      const taxId = typeof payload.taxId === 'string' ? payload.taxId.trim().toUpperCase() : null;
+      const taxId = typeof payload.taxId === 'string' ? cleanBillingInvoiceField(payload.taxId) : null;
       const contactName = typeof payload.contactName === 'string' ? payload.contactName.trim() : null;
       const contactPhone = typeof payload.contactPhone === 'string' ? payload.contactPhone.trim() : null;
       if (
@@ -807,7 +817,9 @@ export function createBillingOperations(deps: BillingCoreDependencies): {
         title.length > MAX_TAX_INVOICE_TITLE_LENGTH ||
         deliveryEmail.length > MAX_EMAIL_LENGTH ||
         !SINGLE_EMAIL_PATTERN.test(deliveryEmail) ||
-        (titleType === 'company' && (!taxId || !TAX_ID_PATTERN.test(taxId))) ||
+        (taxId !== null && taxId.length > BILLING_MAX_INVOICE_TAX_ID_LENGTH) ||
+        (payload.extra !== undefined && (titleType !== 'company' || !companyAddress || companyAddress.length > BILLING_MAX_INVOICE_COMPANY_ADDRESS_LENGTH)) ||
+        (titleType === 'company' && !companyAddress && (!taxId || !BILLING_CNY_TAX_ID_PATTERN.test(taxId))) ||
         (contactName !== null && contactName.length > MAX_TAX_INVOICE_CONTACT_NAME_LENGTH) ||
         (contactPhone !== null && contactPhone.length > MAX_TAX_INVOICE_CONTACT_PHONE_LENGTH)
       ) {
@@ -822,7 +834,8 @@ export function createBillingOperations(deps: BillingCoreDependencies): {
             sourceId: payload.sourceId.trim(),
             titleType,
             title,
-            ...(titleType === 'company' && taxId ? { taxId } : {}),
+            ...(titleType === 'company' && taxId ? { taxId: companyAddress ? taxId : taxId.toUpperCase() } : {}),
+            ...(companyAddress ? { extra: { companyAddress } } : {}),
             deliveryEmail,
             ...(contactName ? { contactName } : {}),
             ...(contactPhone ? { contactPhone } : {}),

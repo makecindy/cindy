@@ -39,6 +39,7 @@ import {
 import { broadcast } from '../device-link/index.js';
 import { setRemoteSubscriptionPoolQuotaReader } from '../device-link/dispatch.desktop.js';
 import { readLegacySubscriptionQuota } from './legacyQuota.js';
+import { resolveSubscriptionPoolProvider } from './placement.js';
 import { CodexAccountReadClosedError, isAccountServiceUnreachable, PluginAccountLoginError } from './accountServiceError.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 
@@ -110,7 +111,7 @@ export function registerSubscriptionAccountsIpc(): void {
     if (context?.sharedTask)
       throwIpcError('PERMISSION_DENIED', 'Account management requires the owner');
     if (!context) assertTrustedAppRendererEvent(event);
-    const session = parseSubscriptionSessionAccountQuery(raw);
+    const session = parseSubscriptionSessionAccountQuery(raw, !context);
     if (session) {
       if (isPluginEngineProviderIdShape(session.providerId)) {
         if (context && !isOwnComputerContext(context))
@@ -190,7 +191,13 @@ export function registerSubscriptionAccountsIpc(): void {
     } catch (error) {
       const reason = error instanceof Error ? error.message : '';
       const unreachable = isAccountServiceUnreachable(error) && !(error instanceof CodexAccountReadClosedError);
-      if (reason !== 'login_cancelled')
+      const openaiProvider = resolveSubscriptionPoolProvider(command.providerId)?.kind === 'openai';
+      if (error instanceof PluginAccountLoginError) {
+        log.warn('plugin account login failed',
+          error.stage === 'login'
+            ? { stage: 'login', reason: 'plugin_login_failed' }
+            : { stage: 'confirmation', reason: 'plugin_login_unconfirmed' });
+      } else if (reason !== 'login_cancelled') {
         log.warn('subscription account command failed', {
           action: command.action,
           providerId: command.providerId,
@@ -198,6 +205,7 @@ export function registerSubscriptionAccountsIpc(): void {
             : KNOWN_FAILURE_REASONS.has(reason) ? reason
               : error instanceof Error ? error.name : typeof error,
         });
+      }
       if (reason === 'Account not found') throwIpcError('NOT_FOUND', 'Subscription account not found');
       if (!context && isPluginEngineProviderIdShape(command.providerId)
         && (command.action === 'login' || command.action === 'add' || command.action === 'create')) {
@@ -210,12 +218,12 @@ export function registerSubscriptionAccountsIpc(): void {
           'SUBSCRIPTION_ACCOUNT_UNREACHABLE',
           'The account service could not be reached; the sign-in could not be confirmed',
         );
-      if (!context && command.providerId === 'openai') {
+      if (!context && openaiProvider) {
         if (reason === 'Codex CLI unavailable')
           throwIpcError('SUBSCRIPTION_ACCOUNT_FAILED', 'codex_binary_missing');
         if (codexAccountErrorKeys.has(reason)) throwIpcError('SUBSCRIPTION_ACCOUNT_FAILED', reason);
       }
-      if (!context && command.providerId === 'openai'
+      if (!context && openaiProvider
         && ['login', 'add', 'create', 'connect'].includes(command.action)) {
         if (reason === 'Codex account request failed' || reason === 'not_a_subscription')
           throwIpcError('SUBSCRIPTION_ACCOUNT_FAILED', 'codex_login_unconfirmed');
