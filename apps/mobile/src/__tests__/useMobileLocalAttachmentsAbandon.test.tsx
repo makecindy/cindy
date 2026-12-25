@@ -253,7 +253,6 @@ describe('useMobileLocalAttachments abandonment on scope change', () => {
     expect(afterUpload()).toBe(true);
     const duringPaste = watch();
     await act(async () => { await harness.latest().addPastedImages(['file:///cache/paste.png']); });
-    // 保守：开始说话前就在等的粘贴图在说话期间才落地，也按新增处理，不自动发送。
     expect(duringPaste()).toBe(true);
     act(() => harness.latest().enqueueUploads([imageCandidate('next.png', vi.fn())], { token: 'token' }));
     expect(duringPaste()).toBe(true);

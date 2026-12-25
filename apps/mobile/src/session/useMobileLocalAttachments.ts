@@ -128,7 +128,6 @@ export function useMobileLocalAttachments(
   const [pastePlaceholderCount, setPastePlaceholderCount] = useState(0);
   const [imageSelectionRevision, setImageSelectionRevision] = useState(0);
   const pastePlaceholderBatchesRef = useRef<number[]>([]);
-  // 只增不减：占位后来失败、超时或被拒绝也不会抵消「说话期间新增过」的判断。
   const pastePlaceholdersBegunRef = useRef(0);
   const pastePlaceholderTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pastePlaceholderWaitersRef = useRef<(() => void)[]>([]);
@@ -663,8 +662,6 @@ export function useMobileLocalAttachments(
       ]);
       const initialKeys = currentKeys();
       const initialBegun = pastePlaceholdersBegunRef.current;
-      // 保守判断：说话期间出现任何新附件或新的粘贴占位，都不自动发送。
-      // 开始说话前就在等的粘贴图若在说话期间才落地，也按新增处理，文字退回输入框，可以手动再发。
       return () => (
         [...currentKeys()].some((key) => !initialKeys.has(key))
         || pastePlaceholdersBegunRef.current > initialBegun
