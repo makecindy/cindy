@@ -1347,6 +1347,84 @@ describe('multi-display standby routing', () => {
     await expect(forceStop).resolves.toEqual({ stopped: 0, locked: true });
   });
 
+  it.each([
+    { name: 'global unlocked 503', lockScreen: false, peerDeviceId: undefined, status: 'error' },
+    { name: 'global locked 503', lockScreen: true, peerDeviceId: undefined, status: 'error' },
+    { name: 'targeted unlocked 503', lockScreen: false, peerDeviceId: 'new-peer', status: 'error' },
+    { name: 'targeted locked 503', lockScreen: true, peerDeviceId: 'new-peer', status: 'error' },
+    { name: 'global unlocked new lease', lockScreen: false, peerDeviceId: undefined, status: 'new' },
+    { name: 'global locked new lease', lockScreen: true, peerDeviceId: undefined, status: 'new' },
+    { name: 'targeted unlocked new lease', lockScreen: false, peerDeviceId: 'new-peer', status: 'new' },
+    { name: 'targeted locked new lease', lockScreen: true, peerDeviceId: 'new-peer', status: 'new' },
+  ])('does not stop a daemon lease started after forceStop began when status changes ($name)', async ({
+    lockScreen,
+    peerDeviceId,
+    status,
+  }) => {
+    const h = createStandbyHarness({ platform: 'linux', daemonActive: null });
+    let resolveStatus!: (status: { activeRemoteDesktop: { lease: string; peer: string } }) => void;
+    let rejectStatus!: (error: Error) => void;
+    const statusEntered = new Promise<void>((resolve) => {
+      h.fetchStatus.mockImplementationOnce(() => new Promise((resolveStatusResult, reject) => {
+        resolveStatus = resolveStatusResult;
+        rejectStatus = reject;
+        resolve();
+      }));
+    });
+    const forceStop = h.route('admin', {
+      op: 'forceStop',
+      ...(peerDeviceId ? { peerDeviceId } : {}),
+      ...(lockScreen ? { lockScreen: true } : {}),
+    }, 'relay');
+    await statusEntered;
+
+    const started = await h.route('new-peer', { op: 'start', displayId: '1', control: true }, 'relay') as {
+      lease: string;
+    };
+    if (status === 'error') {
+      rejectStatus(new Error('503'));
+    } else {
+      resolveStatus({ activeRemoteDesktop: { lease: started.lease, peer: 'new-peer' } });
+    }
+
+    await expect(forceStop).resolves.toEqual({
+      stopped: 0,
+      ...(lockScreen ? { locked: true } : {}),
+    });
+    await expect(h.route('new-peer', {
+      op: 'heartbeat', lease: started.lease,
+    }, 'relay')).resolves.toMatchObject({ ok: true });
+  });
+
+  it('does not cancel an in-flight embedded Live Screen from an empty targeted snapshot', async () => {
+    const h = createStandbyHarness({ platform: 'darwin', daemonActive: null });
+    let releaseStatus!: (status: { activeRemoteDesktop: null }) => void;
+    const statusEntered = new Promise<void>((resolve) => {
+      h.fetchStatus.mockImplementationOnce(() => new Promise((resolveStatus) => {
+        releaseStatus = resolveStatus;
+        resolve();
+      }));
+    });
+    const forceStop = h.route('admin', {
+      op: 'forceStop', peerDeviceId: 'phone', lockScreen: true,
+    }, 'relay');
+    await statusEntered;
+
+    const entered = h.embedded.holdNextLiveOpen();
+    const liveStart = h.route('phone', {
+      op: 'start', displayId: 'live-screen', screen: { plugin: 'sim', id: 'UDID-1' },
+    }, 'relay');
+    await entered;
+    releaseStatus({ activeRemoteDesktop: null });
+
+    await expect(forceStop).resolves.toEqual({ stopped: 0, locked: true });
+    h.embedded.releaseLiveOpen();
+    const started = await liveStart as { lease: string };
+    await expect(h.route('phone', {
+      op: 'heartbeat', lease: started.lease,
+    }, 'relay')).resolves.toMatchObject({ controlling: false });
+  });
+
   it('propagates daemon auth/disabled errors on sessions and forceStop instead of falling back as victim peer', async () => {
     const h = createStandbyHarness({ platform: 'darwin' });
     await h.route('viewer-a', { op: 'start', displayId: '1' }, 'relay');
