@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -51,6 +52,14 @@ const unmergedHeadIndexMatches = vi.hoisted(() => vi.fn());
 const releaseSnapshot = vi.hoisted(() => vi.fn(async () => true));
 const discardablePaths = vi.hoisted(() => vi.fn(async (): Promise<string[] | null> => null));
 const savedTreePaths = vi.hoisted(() => vi.fn(async (): Promise<Set<string>> => new Set()));
+const savedTreeEntries = vi.hoisted(() =>
+  vi.fn(async (): Promise<Map<string, { mode: string; type: string; oid: string }>> => new Map()),
+);
+function gitBlobEntry(content: string, mode = '100644'): { mode: string; type: string; oid: string } {
+  const buf = Buffer.from(content, 'utf8');
+  const oid = createHash('sha1').update(`blob ${buf.length}\0`).update(buf).digest('hex');
+  return { mode, type: 'blob', oid };
+}
 vi.mock('../worktree/contentSnapshot', () => ({
   SNAPSHOT_REF_PREFIX: 'refs/cindy/worktree-recovery/',
   WorktreeUnmergedIndexError: class WorktreeUnmergedIndexError extends Error {
@@ -63,7 +72,10 @@ vi.mock('../worktree/contentSnapshot', () => ({
   unmergedDiscardBaselineMatches: unmergedDiscardMatches,
   unmergedDiscardHeadAndIndexMatches: unmergedHeadIndexMatches,
   worktreeStagedContentMatches: vi.fn(async () => true), releaseSnapshotRef: releaseSnapshot,
-  discardableWorktreePaths: discardablePaths, snapshotTreePaths: savedTreePaths,
+  discardableWorktreePaths: discardablePaths,
+  snapshotTreePaths: savedTreePaths,
+  snapshotTreeEntries: savedTreeEntries,
+  filesMatchSnapshotBlobs: vi.fn(async () => false),
 }));
 vi.mock('../worktree/gitExec', () => ({ gitExec: git }));
 
@@ -110,6 +122,9 @@ describe('shared worktree recycling', () => {
     releaseSnapshot.mockReset().mockResolvedValue(true);
     discardablePaths.mockReset().mockResolvedValue(null);
     savedTreePaths.mockReset().mockResolvedValue(new Set());
+    savedTreeEntries.mockReset().mockResolvedValue(
+      new Map([['draft.txt', gitBlobEntry('uncommitted contents')]]),
+    );
     git.mockReset().mockImplementation(async (args: string[]) => {
       if (args.includes('--show-toplevel')) return { stdout: meta.path };
       if (args.includes('--git-common-dir')) return { stdout: path.join(meta.baseRepo, '.git') };
@@ -745,6 +760,7 @@ describe('shared worktree recycling', () => {
     const asarDir = path.join(meta.path, 'node_modules', 'electron', 'dist', 'Electron.app', 'Contents', 'Resources');
     await fs.mkdir(asarDir, { recursive: true });
     await fs.writeFile(path.join(asarDir, 'default_app.asar'), 'physical-asar-bytes');
+    discardablePaths.mockResolvedValueOnce(['node_modules/']);
     const originalGit = git.getMockImplementation()!;
     git.mockImplementation(async (args: string[]) => {
       if (args.includes('remove')) {
@@ -822,8 +838,12 @@ describe('shared worktree recycling', () => {
     await fs.symlink(realSkillDir, path.join(claudeSkillsDir, 'demo'), linkType);
 
     discardablePaths.mockResolvedValueOnce(['unity/Library/']);
-    savedTreePaths.mockResolvedValueOnce(
-      new Set(['draft.txt', '.agents/skills/demo/SKILL.md', '.claude/skills/demo/SKILL.md']),
+    savedTreeEntries.mockResolvedValueOnce(
+      new Map([
+        ['draft.txt', gitBlobEntry('uncommitted contents')],
+        ['.agents/skills/demo/SKILL.md', gitBlobEntry('# skill')],
+        ['.claude/skills/demo/SKILL.md', gitBlobEntry('# skill')],
+      ]),
     );
 
     const originalGit = git.getMockImplementation()!;
@@ -857,7 +877,9 @@ describe('shared worktree recycling', () => {
       return { stdout: '' };
     });
     discardablePaths.mockResolvedValueOnce(['unity/Library/']);
-    savedTreePaths.mockResolvedValueOnce(new Set(['.claude/skills/ext/SKILL.md']));
+    savedTreeEntries.mockResolvedValueOnce(
+      new Map([['.claude/skills/ext/SKILL.md', gitBlobEntry('# external')]]),
+    );
 
     expect(
       await recycleManagedWorktree(meta2, { canRemove: async () => true, isSessionRuntimeAlive: () => false }),

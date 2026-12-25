@@ -219,6 +219,9 @@ function collectRiskLabels(
   const reasons: string[] = [];
   const { candidate } = item;
   if (candidate.unchecked) reasons.push(t('ccAgent.worktreeStorage.notChecked'));
+  if (candidate.failedRecycle) {
+    reasons.push(t('ccAgent.worktreeStorage.reasonResidual'));
+  }
   if (!candidate.managed) {
     reasons.push(t('ccAgent.worktreeStorage.shortUnmanaged'));
   }
@@ -228,7 +231,10 @@ function collectRiskLabels(
   if (candidate.protectedReason === 'keep-sentinel' || candidate.hasKeepSentinel) {
     reasons.push(t('ccAgent.worktreeStorage.shortKeep'));
   }
-  if (candidate.protectedReason === 'check-unavailable') {
+  if (
+    candidate.protectedReason === 'check-unavailable' ||
+    (item.lockReason === 'check-unavailable' && candidate.dirtyFiles === 0 && candidate.unpushedCommits === 0)
+  ) {
     reasons.push(t('ccAgent.worktreeStorage.shortUnavailable'));
   }
   if (candidate.dirtyFiles > 0) {
@@ -282,17 +288,19 @@ function formatShortProtectionReason(
   item: WorktreeStorageInUseItem,
   t: (key: string, options?: Record<string, unknown>) => string,
 ): string {
+  const withResidualPrefix = (label: string): string =>
+    item.candidate.failedRecycle ? `${t('ccAgent.worktreeStorage.reasonResidual')} · ${label}` : label;
   switch (reason) {
     case 'running':
       return t('ccAgent.worktreeStorage.statusRunning');
     case 'dirty':
-      return t('ccAgent.worktreeStorage.shortDirty', { count: item.candidate.dirtyFiles });
+      return withResidualPrefix(t('ccAgent.worktreeStorage.shortDirty', { count: item.candidate.dirtyFiles }));
     case 'unpushed':
-      return t('ccAgent.worktreeStorage.shortUnpushed', { count: item.candidate.unpushedCommits });
+      return withResidualPrefix(t('ccAgent.worktreeStorage.shortUnpushed', { count: item.candidate.unpushedCommits }));
     case 'locked':
-      return t('ccAgent.worktreeStorage.shortLocked');
+      return withResidualPrefix(t('ccAgent.worktreeStorage.shortLocked'));
     case 'keep-sentinel':
-      return t('ccAgent.worktreeStorage.shortKeep');
+      return withResidualPrefix(t('ccAgent.worktreeStorage.shortKeep'));
     case 'unmanaged': {
       const base = t('ccAgent.worktreeStorage.shortUnmanaged');
       if (item.candidate.dirtyFiles > 0) {
@@ -306,7 +314,7 @@ function formatShortProtectionReason(
     case 'unchecked':
       return t('ccAgent.worktreeStorage.notChecked');
     case 'check-unavailable':
-      return t('ccAgent.worktreeStorage.shortUnavailable');
+      return withResidualPrefix(t('ccAgent.worktreeStorage.shortUnavailable'));
   }
 }
 
@@ -1349,8 +1357,9 @@ function WorktreeStoragePopoverBody({
           }
           description={
             pendingPrompt.kind === 'force'
-              ? pendingPrompt.item.candidate.dirtyFiles > 0 ||
-                pendingPrompt.item.candidate.unpushedCommits > 0
+              ? !pendingPrompt.item.candidate.failedRecycle &&
+                (pendingPrompt.item.candidate.dirtyFiles > 0 ||
+                  pendingPrompt.item.candidate.unpushedCommits > 0)
                 ? t('ccAgent.worktreeStorage.forceConfirmSnapshotNote', {
                     reasons: collectRiskLabels(pendingPrompt.item, t).join(' · '),
                   })

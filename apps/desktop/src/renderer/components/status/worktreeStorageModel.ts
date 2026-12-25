@@ -215,24 +215,14 @@ export function computeWorktreeStorageViewModel(params: {
       !candidate.hasKeepSentinel &&
       candidate.protectedReason === undefined,
     );
-    const isFailedRecycleResidual = Boolean(
-      !candidate.unchecked &&
-      !isCurrent &&
-      !matchedSession &&
-      candidate.managed &&
-      candidate.failedRecycle &&
-      candidate.category === 'caution' &&
-      !candidate.hasKeepSentinel &&
-      candidate.protectedReason === undefined,
-    );
-    if (isCleanManagedUnpushed || isFailedRecycleResidual) {
+    if (isCleanManagedUnpushed) {
       reclaimableItems.push({
         candidate,
         shortName,
         sizeBytes,
         approximate,
-        needsUnpushedConfirm: isCleanManagedUnpushed || candidate.unpushedCommits > 0,
-        needsForceClean: isFailedRecycleResidual && (candidate.dirtyFiles > 0 || candidate.unpushedCommits === 0),
+        needsUnpushedConfirm: true,
+        needsForceClean: false,
       });
       continue;
     }

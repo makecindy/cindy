@@ -1957,9 +1957,7 @@ async function cleanupWorktrees(
                 force,
                 error: err instanceof Error ? err.message : String(err),
               });
-              if (!force) {
-                return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0, skippedReason: 'failed' };
-              }
+              return { path: fresh.path, name: fresh.name, ok: false, reclaimedBytes: 0, skippedReason: 'failed' };
             }
           }
 

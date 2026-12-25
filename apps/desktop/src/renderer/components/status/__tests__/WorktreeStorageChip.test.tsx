@@ -1128,7 +1128,7 @@ describe('WorktreeStorageChip', () => {
     });
   });
 
-  it('places archived failed-recycle dirty worktrees in reclaimable tab, avoids duplicate footer size, and surfaces failed cleanup toast', async () => {
+  it('keeps uncovered failed-recycle dirty worktrees out of reclaimable tab, avoids duplicate footer size, and surfaces failed cleanup toast without showing success', async () => {
     const toastErrorSpy = vi.spyOn(toast, 'error').mockImplementation(() => '');
     const toastInfoSpy = vi.spyOn(toast, 'info').mockImplementation(() => '');
     const residual = makeCandidatesResponse({
@@ -1239,43 +1239,45 @@ describe('WorktreeStorageChip', () => {
     vi.useRealTimers();
 
     const trigger = await screen.findByTestId('worktree-storage-trigger');
-    expect(screen.queryByTestId('worktree-storage-seg-current')).toBeNull();
-    expect(screen.getByTestId('worktree-storage-seg-reclaimable').textContent).toBe('可清理 972.8 MB');
+    expect(screen.getByTestId('worktree-storage-seg-current').textContent).toBe('972.8 MB');
+    expect(screen.queryByTestId('worktree-storage-seg-reclaimable')).toBeNull();
 
     fireEvent.click(trigger);
     const popover = await screen.findByTestId('worktree-storage-popover');
     expect(popover.textContent).toContain('主目录在 feat/85-ui-refined-typography-scale');
     expect(popover.textContent).not.toContain('共 1 个 worktree');
-    expect(screen.getByTestId('worktree-storage-tab-reclaimable').textContent).toContain('可清理 (1)');
-    expect(screen.getByTestId('worktree-storage-tab-inuse').textContent).toContain('使用中 (0)');
+    expect(screen.getByTestId('worktree-storage-tab-reclaimable').textContent).toContain('可清理 (0)');
+    expect(screen.getByTestId('worktree-storage-tab-inuse').textContent).toContain('使用中 (1)');
     expect(screen.getByText('回收残留 · 有 13 处未提交改动')).toBeTruthy();
 
-    fireEvent.click(screen.getByTestId('worktree-storage-clean-one-btn'));
+    fireEvent.click(screen.getByTestId('worktree-storage-lock-btn'));
     const dialog = await screen.findByRole('alertdialog');
-    expect(dialog.textContent).toContain('清理残留副本 · dazzling-tesla');
-    fireEvent.click(screen.getByRole('button', { name: '确认清理' }));
+    expect(dialog.textContent).toContain('强制删除 · dazzling-tesla');
+    expect(dialog.textContent).not.toContain('已有恢复备份');
+    fireEvent.click(screen.getByRole('button', { name: '强制删除' }));
     await waitFor(() => {
       expect(toastErrorSpy).toHaveBeenCalledWith('清理 worktree 失败');
     });
+    expect(screen.queryByTestId('worktree-storage-done-banner')).toBeNull();
     expect(toastInfoSpy).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByTestId('worktree-storage-clean-one-btn'));
+    fireEvent.click(screen.getByTestId('worktree-storage-lock-btn'));
     await screen.findByRole('alertdialog');
-    fireEvent.click(screen.getByRole('button', { name: '确认清理' }));
+    fireEvent.click(screen.getByRole('button', { name: '强制删除' }));
     await waitFor(() => {
       expect(toastErrorSpy).toHaveBeenCalledWith('清理失败，目录中的文件正被其他程序占用，关闭后再试');
     });
 
-    fireEvent.click(screen.getByTestId('worktree-storage-clean-one-btn'));
+    fireEvent.click(screen.getByTestId('worktree-storage-lock-btn'));
     await screen.findByRole('alertdialog');
-    fireEvent.click(screen.getByRole('button', { name: '确认清理' }));
+    fireEvent.click(screen.getByRole('button', { name: '强制删除' }));
     await waitFor(() => {
       expect(toastErrorSpy).toHaveBeenCalledWith('该副本正在后台清理中，稍后再试');
     });
 
-    fireEvent.click(screen.getByTestId('worktree-storage-clean-one-btn'));
+    fireEvent.click(screen.getByTestId('worktree-storage-lock-btn'));
     await screen.findByRole('alertdialog');
-    fireEvent.click(screen.getByRole('button', { name: '确认清理' }));
+    fireEvent.click(screen.getByRole('button', { name: '强制删除' }));
     await waitFor(() => {
       expect(cleanIdleMock).toHaveBeenLastCalledWith(
         expect.objectContaining({
@@ -1982,62 +1984,69 @@ describe('WorktreeStorageChip', () => {
     unmount();
   });
 
-  it('routes uncovered failed-recycle residuals without dirtyFiles through destructive force confirmation', async () => {
+  it('keeps uncovered failed-recycle residuals without dirtyFiles out of reclaimable tab and routes force delete without claiming an existing backup', async () => {
+    const toastErrorSpy = vi.spyOn(toast, 'error').mockImplementation(() => '');
     const residualPath = 'D:\\repos\\flash-party-retro\\.cindy-worktrees\\uncovered-residual';
-    candidatesMock.mockResolvedValue(
-      makeCandidatesResponse({
-        totalIdleBytes: Math.round(1.5 * GB),
-        safeReclaimableBytes: 0,
-        items: [
-          {
-            path: residualPath,
-            name: 'cindy/uncovered-residual',
-            branch: 'cindy/uncovered-residual',
-            managed: true,
-            category: 'caution',
-            sizeBytes: Math.round(1.5 * GB),
-            dirtyFiles: 0,
-            unpushedCommits: 0,
-            merged: false,
-            hasKeepSentinel: false,
-            failedRecycle: true,
-            idleDays: 2,
-          },
-        ],
-      }),
-    );
-    cleanIdleMock.mockResolvedValueOnce({
-      removedCount: 1,
-      reclaimedBytes: Math.round(1.5 * GB),
-      results: [{ path: residualPath, name: 'cindy/uncovered-residual', ok: true, reclaimedBytes: Math.round(1.5 * GB) }],
+    const coveredResidualPath = 'D:\\repos\\flash-party-retro\\.cindy-worktrees\\covered-residual';
+    const response = makeCandidatesResponse({
+      totalIdleBytes: Math.round(2.0 * GB),
+      safeReclaimableBytes: Math.round(0.5 * GB),
+      items: [
+        {
+          path: residualPath,
+          name: 'cindy/uncovered-residual',
+          branch: 'cindy/uncovered-residual',
+          managed: true,
+          category: 'caution',
+          sizeBytes: Math.round(1.5 * GB),
+          dirtyFiles: 0,
+          unpushedCommits: 0,
+          merged: false,
+          hasKeepSentinel: false,
+          failedRecycle: true,
+          idleDays: 2,
+        },
+        {
+          path: coveredResidualPath,
+          name: 'cindy/covered-residual',
+          branch: 'cindy/covered-residual',
+          managed: true,
+          category: 'safe',
+          sizeBytes: Math.round(0.5 * GB),
+          dirtyFiles: 0,
+          unpushedCommits: 0,
+          merged: false,
+          hasKeepSentinel: false,
+          failedRecycle: true,
+          idleDays: 2,
+        },
+      ],
     });
+    candidatesMock.mockResolvedValue(response);
+    cleanIdleMock
+      .mockResolvedValueOnce({
+        removedCount: 0,
+        reclaimedBytes: 0,
+        results: [{ path: residualPath, name: 'cindy/uncovered-residual', ok: false, reclaimedBytes: 0, skippedReason: 'failed' }],
+      })
+      .mockResolvedValueOnce({
+        removedCount: 1,
+        reclaimedBytes: Math.round(1.5 * GB),
+        results: [{ path: residualPath, name: 'cindy/uncovered-residual', ok: true, reclaimedBytes: Math.round(1.5 * GB) }],
+      });
 
     const model = computeWorktreeStorageViewModel({
-      response: makeCandidatesResponse({
-        items: [
-          {
-            path: residualPath,
-            name: 'cindy/uncovered-residual',
-            branch: 'cindy/uncovered-residual',
-            managed: true,
-            category: 'caution',
-            sizeBytes: Math.round(1.5 * GB),
-            dirtyFiles: 0,
-            unpushedCommits: 0,
-            merged: false,
-            hasKeepSentinel: false,
-            failedRecycle: true,
-            idleDays: 2,
-          },
-        ],
-      }),
+      response,
       activeSessions: [],
       isWorktreeSession: false,
       currentWorktreePath: null,
       currentSessionId: null,
       runningSessionIds: new Set(),
     });
-    expect(model.reclaimableItems[0]?.needsForceClean).toBe(true);
+    expect(model.reclaimableItems.map((item) => item.candidate.path)).toEqual([coveredResidualPath]);
+    expect(model.reclaimableItems[0]?.needsForceClean).toBe(false);
+    expect(model.inUseItems.map((item) => item.candidate.path)).toEqual([residualPath]);
+    expect(model.inUseItems[0]?.canForceDelete).toBe(true);
 
     await renderCached(
       <WorktreeStorageChip
@@ -2055,15 +2064,31 @@ describe('WorktreeStorageChip', () => {
     });
     vi.useRealTimers();
 
-    fireEvent.click(await screen.findByTestId('worktree-storage-seg-reclaimable'));
+    fireEvent.click(await screen.findByTestId('worktree-storage-trigger'));
     await screen.findByTestId('worktree-storage-popover');
-    fireEvent.click(screen.getByTestId('worktree-storage-clean-one-btn'));
+    fireEvent.click(screen.getByTestId('worktree-storage-tab-inuse'));
+    expect(screen.getByText('回收残留 · 状态暂不可读')).toBeTruthy();
 
-    await screen.findByRole('alertdialog');
-    fireEvent.click(screen.getByRole('button', { name: '确认清理' }));
+    fireEvent.click(screen.getByTestId('worktree-storage-lock-btn'));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(dialog.textContent).toContain('强制删除 · cindy/uncovered-residual');
+    expect(dialog.textContent).toContain('回收残留 · 状态暂不可读');
+    expect(dialog.textContent).toContain('强制删除会直接删掉这个目录，删完无法直接恢复');
+    expect(dialog.textContent).not.toContain('已有恢复备份');
+    expect(dialog.textContent).not.toContain('尽量保留一份恢复备份');
+    fireEvent.click(screen.getByRole('button', { name: '强制删除' }));
 
     await waitFor(() => {
-      expect(cleanIdleMock).toHaveBeenCalledWith(
+      expect(toastErrorSpy).toHaveBeenCalledWith('清理 worktree 失败');
+    });
+    expect(screen.queryByTestId('worktree-storage-done-banner')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('worktree-storage-lock-btn'));
+    await screen.findByRole('alertdialog');
+    fireEvent.click(screen.getByRole('button', { name: '强制删除' }));
+
+    await waitFor(() => {
+      expect(cleanIdleMock).toHaveBeenLastCalledWith(
         expect.objectContaining({
           baseRepo: 'D:\\repos\\flash-party-retro',
           paths: [residualPath],
@@ -2071,5 +2096,6 @@ describe('WorktreeStorageChip', () => {
         }),
       );
     });
+    toastErrorSpy.mockRestore();
   });
 });
