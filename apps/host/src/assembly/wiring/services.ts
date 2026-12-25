@@ -265,7 +265,7 @@ export function createLiveRuntimePorts(source: {
       if (epoch === generation) binding = ready;
     };
   }
-  function capture<T>(read: () => T | null, authorize: Check) {
+  function capture<T>(read: () => T | null, authorize: Check, requireWritable = true) {
     const ready = binding;
     const epoch = generation;
     const lease = source.lease();
@@ -282,8 +282,10 @@ export function createLiveRuntimePorts(source: {
     const check = () => {
       deliver();
       if (source.holdGeneration() !== hold) throwIpcError('PRECONDITION_FAILED', 'Profile writer changed');
-      lease.assertCurrent();
-      source.assertWritable();
+      if (requireWritable) {
+        lease.assertCurrent();
+        source.assertWritable();
+      }
     };
     try { check(); } catch { return null; }
     return { instance, deliver, check, sameHold: () => source.holdGeneration() === hold };
@@ -325,6 +327,18 @@ export function createLiveRuntimePorts(source: {
       },
     };
   }
+  function captureOwnerDecrypt(authorize: Check): Pick<Credentials, 'decrypt'> | null {
+    const c = capture(() => binding?.credentials ?? null, authorize, false);
+    if (!c) return null;
+    return {
+      decrypt(value: string) {
+        c.check();
+        const result = c.instance.decrypt(value);
+        c.check();
+        return result;
+      },
+    };
+  }
   const captureLocalSshAccess: DeviceLink['captureLocalSshAccess'] = (request, scope, authority) => {
     const link = capture(source.device, scope.assertCurrent);
     if (!link?.instance.captureLocalSshAccess) return null;
@@ -343,6 +357,7 @@ export function createLiveRuntimePorts(source: {
       return { link: sshController, current: captured.deliver, sshDeviceControlDisabled, invokeRemoteWorker, onRemoteLinkClosed };
     },
     captureOwnerCredentials,
+    captureOwnerDecrypt,
     captureAccountSnapshot(authorize: Check) {
       const c = capture(() => binding?.accountSnapshot ?? null, authorize);
       return c && (() => { c.deliver(); const snapshot = c.instance(); c.deliver(); return snapshot; });
