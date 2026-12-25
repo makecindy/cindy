@@ -2360,9 +2360,7 @@ export function getMaker(): Maker {
       toolLoopReviewer: reviewToolLoop,
       lifecycleHooks: {
         beforeTurn: async (session, signal, start) => {
-          if (session.agentKind === 'acp' && !session.agentDeviceId && !session.remoteHostId) {
-            await WorktreeManager.ensureBackgroundCheckoutReady(session.id, signal);
-          }
+          await WorktreeManager.ensureLocalTurnCheckoutReady(session, signal);
           await applyProjectDirectoriesForTurn(session, start);
         },
         assertUserInputSupported: (session, message) => {
