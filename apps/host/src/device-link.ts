@@ -107,7 +107,7 @@ import {
 import { assembleCompanionLiveReader, type CompanionLiveMount } from './assembly/companion-live.js';
 import { catalogSendGuard } from './device-link/receivedCatalogDeliveryCore.js';
 import { createSharePeerPushRouter, type SharePeerPushSource } from './device-link/sharePeerPushCore.ts';
-import { createShareGuestOutboundLink } from './device-link/shareGuestOutboundLinkCore.ts';
+import { createShareLinks, type ShareGuestOutboundLinkPorts } from './device-link/shareGuestOutboundLinkCore.ts';
 import { attachReceivedCatalogTransport, type ProviderDirectoryServices } from './assembly/wiring/provider-directory.js';
 import type { CatalogInvoke } from '../../desktop/src/main/device-link/providerShareCommandsCore.js';
 import { providerCatalogLinkOpen, type PeerCatalog } from '../../desktop/src/main/device-link/providerShareGuestCore.js';
@@ -685,6 +685,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   }
   const receivedCatalogStops = new Set<() => void>();
   const shareOutboundStops = new Set<() => void>();
+  const shareExecutorPeers = new Map<string, string>();
   const sharePeerCloseListeners = new Set<(wirePeer: string) => void>();
   const readReceivedCatalogRegionScope = () => `${catalog.authRealm?.() ?? ''}\0${deps.getWsUrl()}`;
   const directory = deps.providerDirectory;
@@ -1152,9 +1153,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     connection: client.connectionFor(peer), connectionEpoch: client.connectionFor(peer).getConnectionEpoch(),
     linkGeneration: client.getPeerLinkGeneration(peer),
   }));
-  async function openBackgroundLink(peer: string, preSend?: () => void): Promise<void> {
+  async function openBackgroundLink(peer: string, preSend?: () => void, shareHostDeviceId?: string): Promise<void> {
     const share = parseProviderSharePeer(peer);
-    if (share && (share.role !== 'host' || !preSend || catalog.receivedShareHost?.(share.shareId) !== share.deviceId))
+    if (share && (share.role !== 'host' || !preSend || catalog.receivedShareHost?.(share.shareId) !== (shareHostDeviceId ?? share.deviceId)))
       throwIpcError('PERMISSION_DENIED', 'Approved provider share required');
     const accepted = await client.openLink(peer, share ? providerCatalogLinkOpen(deps.version) : {
       controllerName: deviceName(),
@@ -1222,7 +1223,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   function noteSharePeerClose(src: string, reason: unknown): void {
     const peer = parseProviderSharePeer(src);
     if (peer?.role !== 'host' || !acceptedLinks.has(src)) return;
-    if (reason === 'transport-timeout' || catalog.receivedShareHost?.(peer.shareId) !== peer.deviceId) return;
+    const shareHost = catalog.receivedShareHost?.(peer.shareId) ?? null;
+    if (reason === 'transport-timeout' || shareHost === null
+      || (shareHost !== peer.deviceId && shareExecutorPeers.get(src) !== shareHost)) return;
+    shareExecutorPeers.delete(src);
     acceptedLinks.forget(src);
     sharePeerCloseEpochs = recordAuthenticatedSharePeerClose(sharePeerCloseEpochs,
       { shareId: peer.shareId, hostDeviceId: peer.deviceId }, typeof reason === 'string' ? reason : 'unknown');
@@ -3774,6 +3778,58 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       client.sendPush(peer, PLUGIN_SYNC_CHANNEL, frame);
     },
   });
+  function shareLinkPorts(): ShareGuestOutboundLinkPorts {
+    return {
+      current,
+      canRegister: () => deps.canRegister(),
+      ownerScopeKey: activeOwnerScopeKey,
+      readRegionScope: readReceivedCatalogRegionScope,
+      profileHoldGeneration: () => deps.profileHoldGeneration?.(),
+      assertWritable: () => { deps.maintenance?.assertAccepting(); refuseWhileHeld(); },
+      receivedShareHost: shareId => catalog.receivedShareHost?.(shareId) ?? null,
+      isLinkReady: wirePeer => client.isLinkReady(wirePeer),
+      needsLinkRecovery: wirePeer => client.needsLinkRecovery(wirePeer),
+      isOutboundExplicitlyClosed: wirePeer => client.isOutboundExplicitlyClosed(wirePeer),
+      connectionIdentity: wirePeer => {
+        const connection = client.connectionFor(wirePeer);
+        return {
+          connection,
+          connectionEpoch: connection.getConnectionEpoch(),
+          peerLinkGeneration: client.getPeerLinkGeneration(wirePeer),
+          closeEpoch: readCloseEpoch(wirePeer),
+        };
+      },
+      captureShareRevocation: (shareId, hostDeviceId, wirePeer) => captureHostShareRevocation({
+        committedSettings: committedSettings(),
+        readDisabledControlDeviceIds: () => settings.readDeviceLinkSettings().disabledControlDeviceIds,
+        remoteControlAccessGeneration: () => access.remoteControlAccessGeneration(),
+        deviceAccessGeneration: deviceId => access.deviceAccessGeneration(deviceId),
+        readCloseEpoch,
+      }, shareId, hostDeviceId, wirePeer),
+      openLink: async (wirePeer, preSend, shareHostDeviceId) => {
+        const executor = parseProviderSharePeer(wirePeer);
+        if (executor && executor.deviceId !== shareHostDeviceId) shareExecutorPeers.set(wirePeer, shareHostDeviceId);
+        await openBackgroundLink(wirePeer, preSend, shareHostDeviceId);
+      },
+      invoke: (wirePeer, args, guards) => trackOutboundInvoke(() => client.invoke(wirePeer, { channel: REMOTE_AGENT_CHANNEL, args },
+        resolveRemoteInvokeTimeoutMs(REMOTE_AGENT_CHANNEL, args, 'desktop'), { ...guards, background: true, noResultCache: true })),
+      onAccessChanged: listener => access.onRemoteControlAccessChanged(listener),
+      onSharePeerClosed: listener => {
+        sharePeerCloseListeners.add(listener);
+        return () => { sharePeerCloseListeners.delete(listener); };
+      },
+      onLinkLost: listener => {
+        const offStatus = client.onStatusChange(status => { if (status !== 'online') listener(null); });
+        const offRoute = client.onPeerRouteStateChanged(change => { if (change.state === 'offline') listener(change.deviceId); });
+        return () => { offStatus(); offRoute(); };
+      },
+      registerStop: listener => {
+        shareOutboundStops.add(listener);
+        return () => { shareOutboundStops.delete(listener); };
+      },
+    };
+  }
+
   const runtime = {
     relay: {
       online: () => client.getStatus() === 'online',
@@ -4079,50 +4135,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     async drainGuardedDeviceReads() {
       await Promise.allSettled(guardedReads.works());
     },
-    createShareGuestOutboundLink: () => createShareGuestOutboundLink({
-      current,
-      canRegister: () => deps.canRegister(),
-      ownerScopeKey: activeOwnerScopeKey,
-      profileHoldGeneration: () => deps.profileHoldGeneration?.(),
-      assertWritable: () => { deps.maintenance?.assertAccepting(); refuseWhileHeld(); },
-      receivedShareHost: shareId => catalog.receivedShareHost?.(shareId) ?? null,
-      isLinkReady: wirePeer => client.isLinkReady(wirePeer),
-      needsLinkRecovery: wirePeer => client.needsLinkRecovery(wirePeer),
-      isOutboundExplicitlyClosed: wirePeer => client.isOutboundExplicitlyClosed(wirePeer),
-      connectionIdentity: wirePeer => {
-        const connection = client.connectionFor(wirePeer);
-        return {
-          connection,
-          connectionEpoch: connection.getConnectionEpoch(),
-          peerLinkGeneration: client.getPeerLinkGeneration(wirePeer),
-          closeEpoch: readCloseEpoch(wirePeer),
-        };
-      },
-      captureShareRevocation: (shareId, hostDeviceId, wirePeer) => captureHostShareRevocation({
-        committedSettings: committedSettings(),
-        readDisabledControlDeviceIds: () => settings.readDeviceLinkSettings().disabledControlDeviceIds,
-        remoteControlAccessGeneration: () => access.remoteControlAccessGeneration(),
-        deviceAccessGeneration: deviceId => access.deviceAccessGeneration(deviceId),
-        readCloseEpoch,
-      }, shareId, hostDeviceId, wirePeer),
-      openLink: (wirePeer, preSend) => openBackgroundLink(wirePeer, preSend),
-      invoke: (wirePeer, args, guards) => trackOutboundInvoke(() => client.invoke(wirePeer, { channel: REMOTE_AGENT_CHANNEL, args },
-        resolveRemoteInvokeTimeoutMs(REMOTE_AGENT_CHANNEL, args, 'desktop'), { ...guards, background: true, noResultCache: true })),
-      onAccessChanged: listener => access.onRemoteControlAccessChanged(listener),
-      onSharePeerClosed: listener => {
-        sharePeerCloseListeners.add(listener);
-        return () => { sharePeerCloseListeners.delete(listener); };
-      },
-      onLinkLost: listener => {
-        const offStatus = client.onStatusChange(status => { if (status !== 'online') listener(null); });
-        const offRoute = client.onPeerRouteStateChanged(change => { if (change.state === 'offline') listener(change.deviceId); });
-        return () => { offStatus(); offRoute(); };
-      },
-      registerStop: listener => {
-        shareOutboundStops.add(listener);
-        return () => { shareOutboundStops.delete(listener); };
-      },
-    }),
+    createShareGuestOutboundLink: () => createShareLinks(shareLinkPorts()).ownerConversation,
+    createShareExecutorLink: () => createShareLinks(shareLinkPorts()).executor,
     invokeRemoteAgent(peer: string, channel: string, args: unknown[], options?: { beforeDispatch?: () => void; noResultCache?: boolean; cancelBeforeWrite?: AbortSignal }) {
       return invokeSameAccountDevice(peer, channel, args, true, options?.beforeDispatch, options?.noResultCache, options?.cancelBeforeWrite);
     },
@@ -4530,6 +4544,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         try { stopShareOutbound(); } catch { }
       }
       shareOutboundStops.clear();
+      shareExecutorPeers.clear();
       sharePeerCloseListeners.clear();
       sameAccountPeerOnlineListeners.clear();
       cancelPluginOauth(); sshAccess?.deactivate(); sshTunnel?.dispose();
