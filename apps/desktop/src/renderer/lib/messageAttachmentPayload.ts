@@ -110,6 +110,8 @@ export function serializeAttachedFiles(
       originalName: file.originalName ?? file.name,
       ...(effectiveUrl ? { url: effectiveUrl } : {}),
       ...(materializedOnTarget ? { remoteMaterializedOnTarget: true } : {}),
+      ...(file.cacheUrlShared && effectiveUrl === file.url ? { cacheUrlShared: true } : {}),
+      ...(file.stagedPathShared && effectivePath === file.path ? { stagedPathShared: true } : {}),
       ...(file.annotated || file.baseAnnotated ? { annotated: true } : {}),
       ...(file.annotated && file.annotationRegions?.length
         ? { annotationRegions: file.annotationRegions }

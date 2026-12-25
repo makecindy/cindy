@@ -11,6 +11,7 @@ export type AppInvoker = (sessionId: string | null, input: Record<string, unknow
 export type McpAppResourceSource = {
   instanceId: string;
   viewId: string;
+  messageActionId?: string;
   composerAction?: { id: string; contributionId: string };
 };
 export { McpAppViewSlots, McpAppWindowLimitError, confirmsMcpAppViewGone, isMcpAppOpenRejectedBeforeAllocation } from './mcpAppViewSlots.js';

@@ -78,6 +78,10 @@ describe('download formatters', () => {
     ).toEqual([43, 99, 100, 100, 0, null, null]);
   });
 
+  it('carries a rounded-up minute into the hour instead of showing 60 minutes', () => {
+    expect([3599, 7170, 7199].map((s) => formatDownloadEta(s, 'en'))).toEqual(['1h', '2h', '2h']);
+  });
+
   it('rounds time left to what a person can use', () => {
     expect([14, 200, 1500, 3900].map((s) => formatDownloadEta(s, 'en'))).toEqual([
       '14s',

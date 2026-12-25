@@ -12,7 +12,7 @@ import { isPluginTaskAgentDeviceId, isPluginTaskPermissionMode, type PluginTaskP
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import { validPluginMessageContext } from '../../shared/pluginMessage.js';
 import { getActiveDataOwnerPushStamp, activeOwnerScopeKey } from '../appSessionState.js';
-import { withParsedPluginMessageAttachments, type PluginMessageItem } from '../cindy-media/pluginMessageAttachments.js';
+import { withParsedPluginMessageAttachments, type PluginMessageItem } from '../cindy-media/pluginMessageAttachmentsCore.js';
 import { checkWorktreeBaseRefArg } from '../worktree/sourceRef.js';
 
 export interface PluginTargetTerminal {
