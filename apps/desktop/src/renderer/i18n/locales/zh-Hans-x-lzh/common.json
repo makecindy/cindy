@@ -15042,6 +15042,13 @@
         "lockTopic": "封此话题",
         "unlockTopic": "启此话题",
         "lockTopicFailed": "封启话题未果。",
+        "topicMoreActions": "更多事宜",
+        "renameTopic": "更易话题名",
+        "renameTopicTitle": "更易话题名",
+        "renameTopicHint": "仅更其题名，原言、答复与旧录皆如故。",
+        "renameTopicPlaceholder": "输入话题名",
+        "renameTopicEmpty": "话题名不可为空。",
+        "renameTopicFailed": "更易话题名未果。",
         "chatModeSwitchedToTopic": "自此始行话题之制",
         "chatModeSwitchedToStandard": "自此复归常言",
         "chatModeSwitchedToTopicBy": "{{name}} 启话题之式 · 嗣后新言以话题陈列",
@@ -15187,7 +15194,9 @@
         "messageDeleteForbidden": "无权删此一言。",
         "slowmodeLimited": "缓发之制已启，须俟冷却毕再发。",
         "topicLocked": "此话题已封，不可复答。",
-        "topicLockForbidden": "唯群主与执事可封启话题。"
+        "topicLockForbidden": "唯群主与执事可封启话题。",
+        "topicRenameForbidden": "唯话题发起者、群主与执事可更易此话题名。",
+        "topicTitleRequired": "话题名不可为空。"
       },
       "organizer": "主事",
       "plan": {

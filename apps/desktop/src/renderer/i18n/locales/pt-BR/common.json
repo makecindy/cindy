@@ -15246,6 +15246,13 @@
         "lockTopic": "Bloquear tópico",
         "unlockTopic": "Desbloquear tópico",
         "lockTopicFailed": "Não foi possível atualizar o bloqueio do tópico.",
+        "topicMoreActions": "Ações do tópico",
+        "renameTopic": "Renomear tópico",
+        "renameTopicTitle": "Renomear tópico",
+        "renameTopicHint": "Atualiza apenas o nome exibido do tópico. Mensagens, respostas e histórico permanecem intactos.",
+        "renameTopicPlaceholder": "Digite o nome do tópico",
+        "renameTopicEmpty": "O nome do tópico não pode ficar vazio.",
+        "renameTopicFailed": "Não foi possível renomear o tópico.",
         "chatModeSwitchedToTopic": "O modo de tópicos começa aqui",
         "chatModeSwitchedToStandard": "O chat padrão recomeça aqui",
         "chatModeSwitchedToTopicBy": "{{name}} ativou o modo de tópicos · novas mensagens aparecem como tópicos",
@@ -15391,7 +15398,9 @@
         "messageDeleteForbidden": "Você não pode excluir esta mensagem.",
         "slowmodeLimited": "O modo lento está ativo. Aguarde o intervalo para enviar novamente.",
         "topicLocked": "Este tópico está bloqueado e não aceita novas respostas.",
-        "topicLockForbidden": "Apenas o proprietário ou administradores podem bloquear ou desbloquear tópicos."
+        "topicLockForbidden": "Apenas o proprietário ou administradores podem bloquear ou desbloquear tópicos.",
+        "topicRenameForbidden": "Apenas o criador do tópico, o dono do grupo ou admins podem renomear este tópico.",
+        "topicTitleRequired": "O nome do tópico não pode ficar vazio."
       },
       "organizer": "Organizador",
       "plan": {

@@ -15042,6 +15042,13 @@
         "lockTopic": "토픽 잠그기",
         "unlockTopic": "토픽 잠금 해제",
         "lockTopicFailed": "토픽 잠금 상태를 변경할 수 없습니다.",
+        "topicMoreActions": "주제 작업",
+        "renameTopic": "주제 이름 변경",
+        "renameTopicTitle": "주제 이름 변경",
+        "renameTopicHint": "표시 이름만 변경됩니다. 원본 메시지, 답글 및 기록은 그대로 유지됩니다.",
+        "renameTopicPlaceholder": "주제 이름 입력",
+        "renameTopicEmpty": "주제 이름은 비워 둘 수 없습니다.",
+        "renameTopicFailed": "주제 이름을 변경하지 못했습니다.",
         "chatModeSwitchedToTopic": "여기서부터 토픽 모드입니다",
         "chatModeSwitchedToStandard": "여기서부터 일반 채팅으로 돌아갑니다",
         "chatModeSwitchedToTopicBy": "{{name}}님이 토픽 모드를 켰습니다 · 새 메시지가 토픽으로 표시됩니다",
@@ -15187,7 +15194,9 @@
         "messageDeleteForbidden": "이 메시지를 삭제할 권한이 없습니다.",
         "slowmodeLimited": "슬로우 모드가 켜져 있습니다. 대기 시간이 지난 뒤 다시 보낼 수 있습니다.",
         "topicLocked": "잠긴 토픽에는 더 이상 답글을 달 수 없습니다.",
-        "topicLockForbidden": "그룹 소유자 또는 관리자만 토픽을 잠그거나 해제할 수 있습니다."
+        "topicLockForbidden": "그룹 소유자 또는 관리자만 토픽을 잠그거나 해제할 수 있습니다.",
+        "topicRenameForbidden": "주제 작성자, 그룹 소유자 또는 관리자만 이 주제의 이름을 변경할 수 있습니다.",
+        "topicTitleRequired": "주제 이름은 비워 둘 수 없습니다."
       },
       "organizer": "담당자",
       "plan": {

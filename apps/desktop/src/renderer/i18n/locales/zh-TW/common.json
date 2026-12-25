@@ -15042,6 +15042,13 @@
         "lockTopic": "鎖定話題",
         "unlockTopic": "解鎖話題",
         "lockTopicFailed": "無法更新話題鎖定狀態。",
+        "topicMoreActions": "更多操作",
+        "renameTopic": "重新命名話題",
+        "renameTopicTitle": "重新命名話題",
+        "renameTopicHint": "僅更新話題顯示名稱，原訊息、回覆與歷史保持完整。",
+        "renameTopicPlaceholder": "輸入話題名稱",
+        "renameTopicEmpty": "話題名稱不能為空。",
+        "renameTopicFailed": "重新命名話題失敗。",
         "chatModeSwitchedToTopic": "從這裡開始使用話題模式",
         "chatModeSwitchedToStandard": "從這裡恢復一般對話",
         "chatModeSwitchedToTopicBy": "{{name}} 開啟了話題模式 · 以下新訊息以話題呈現",
@@ -15187,7 +15194,9 @@
         "messageDeleteForbidden": "無權刪除這則訊息。",
         "slowmodeLimited": "目前已開啟慢速模式，冷卻結束後再傳送。",
         "topicLocked": "此話題已鎖定，無法繼續回覆。",
-        "topicLockForbidden": "只有群主或管理員可以鎖定或解鎖話題。"
+        "topicLockForbidden": "只有群主或管理員可以鎖定或解鎖話題。",
+        "topicRenameForbidden": "只有話題建立者、群主或管理員可以重新命名此話題。",
+        "topicTitleRequired": "話題名稱不能為空。"
       },
       "organizer": "負責人",
       "plan": {
