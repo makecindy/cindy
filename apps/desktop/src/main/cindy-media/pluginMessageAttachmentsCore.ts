@@ -4,9 +4,20 @@ import { sniffMediaMime } from './sniffMediaMime.js';
 import {
   PLUGIN_ATTACHMENT_MAX_BYTES,
   pluginAttachmentBytes,
-  validPluginMessageAttachmentSet,
+  pluginMessageAttachmentSetFailure,
+  type PluginAttachmentRejectionReason,
   type PluginMessageAttachment,
 } from '../../shared/pluginAttachments.js';
+import { createLogger } from '../logger.js';
+
+const log = createLogger('plugin-attachments');
+
+export type PluginAttachmentStage = 'validate' | 'decode' | 'deliver';
+export type PluginAttachmentFailureReason =
+  | PluginAttachmentRejectionReason
+  | `CONTEXT_${PluginAttachmentRejectionReason}`
+  | 'BASE64_ROUNDTRIP'
+  | 'SESSION_UNAVAILABLE';
 
 export interface PluginMessageItem {
   buffer: Buffer;
@@ -16,10 +27,13 @@ export interface PluginMessageItem {
   kind: 'image' | 'media' | 'file';
 }
 export const FILE_MIME = 'application/octet-stream';
-export const invalidAttachment = () => Object.assign(new Error('INVALID_ATTACHMENTS'), { code: 'INVALID_ATTACHMENTS' });
+export const invalidAttachment = (stage: PluginAttachmentStage, reason: PluginAttachmentFailureReason) => {
+  log.warn('plugin attachment rejected', { stage, reason });
+  return Object.assign(new Error('INVALID_ATTACHMENTS'), { code: 'INVALID_ATTACHMENTS' });
+};
 function parseItem(item: PluginMessageAttachment): PluginMessageItem {
   const buffer = Buffer.from(item.base64, 'base64');
-  if (buffer.toString('base64') !== item.base64) throw invalidAttachment();
+  if (buffer.toString('base64') !== item.base64) throw invalidAttachment('decode', 'BASE64_ROUNDTRIP');
   const sniffed = sniffMediaMime(buffer);
   const media = sniffed && supportedMime(sniffed) ? sniffed : null;
   const kind = !media ? 'file' : media.startsWith('image/') ? 'image' : 'media';
@@ -35,7 +49,9 @@ export async function withParsedPluginMessageAttachments<T>(
   use: (items: PluginMessageItem[], contextItems: PluginMessageItem[]) => Promise<T>,
   contextValue?: unknown,
 ): Promise<T> {
-  if (!validPluginMessageAttachmentSet(value, contextValue)) throw invalidAttachment();
+  const failure = pluginMessageAttachmentSetFailure(value, contextValue);
+  if (failure) throw invalidAttachment('validate',
+    failure.list === 'contextAttachments' ? `CONTEXT_${failure.reason}` : failure.reason);
   const attachments = value as PluginMessageAttachment[] | undefined;
   const context = contextValue as PluginMessageAttachment[] | undefined;
   const bytes = pluginAttachmentBytes(attachments, context);

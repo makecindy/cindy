@@ -60,6 +60,7 @@ import {
 import { prewarmVoiceInputAudio } from './audioContextPool';
 import { createVoiceInputAudioProfile } from './audioProfile';
 import { startVoiceInputCaptureSession } from './captureSession';
+import { captureEventDiagnostic } from './captureDiagnostics';
 import { trackPendingVoiceInputRun, type PendingVoiceInputRun } from './pendingVoiceInputRun';
 import { streamRetainedAudioToMain } from './failedAudioReplay';
 import {
@@ -1938,7 +1939,12 @@ export function useVoiceInput(
         if (isActiveStartAttempt(attemptId)) void failActiveRecording(message, { captureFailed: true });
       },
       onStateChange: (event, details) => {
-        log.debug('microphone engine', event, details);
+        const diagnostic = captureEventDiagnostic(event, details);
+        if (diagnostic) {
+          log.warn('microphone capture failed', diagnostic);
+        } else {
+          log.debug('microphone engine', event, details);
+        }
       },
       getFallbackMessage: formatMicrophoneFallbackMessage,
       onFallback: (message) => {
@@ -2033,6 +2039,9 @@ export function useVoiceInput(
           break;
         case 'custom-asr-key-missing':
           readinessError = t('settings.voiceInput.serviceSource.credentialError.customAsrKeyMissing');
+          break;
+        case 'custom-asr-provider-unavailable':
+          readinessError = t('settings.voiceInput.serviceSource.credentialError.customAsrProviderUnavailable');
           break;
         case 'codex-realtime-unsupported':
           readinessError = t('settings.voiceInput.serviceSource.credentialError.codexRealtimeUnsupported');

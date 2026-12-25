@@ -7,7 +7,7 @@ describe('mobile remote session bootstrap', () => {
     const homeSource = readFileSync(resolve(process.cwd(), 'src/session/HomeSurface.tsx'), 'utf8');
     const detailSource = readFileSync(resolve(process.cwd(), 'app/devices/[deviceId].tsx'), 'utf8');
     const listWithPinned =
-      /local-db:sessions:list'[\s\S]{0,280}\{ includePinned: true, fresh: true \}/;
+      /local-db:sessions:list'[\s\S]{0,280}\{ includePinned: true, fresh: true, taskPage: true \}/;
 
     expect(homeSource).toMatch(listWithPinned);
     expect(detailSource).toMatch(listWithPinned);

@@ -14,7 +14,11 @@ export function canRetryLongPathCheckout(meta: WorktreeMeta, failure?: Error): b
     || meta.pendingSessionTransfer || !isManagedWorktreeBranchForName(meta.branch, meta.name)) return false;
   if (!failure) return true;
   return failure instanceof GitExecError && !failure.aborted && !failure.timedOut && !failure.cleanupUnconfirmed
-    && failure.exitCode === 255 && failure.args.slice(-7).join(' ') === 'checkout --no-recurse-submodules HEAD -- . :(exclude).claude :(exclude).sivi'
+    && failure.exitCode === 255
+    && (failure.args.slice(-6).join(' ') === 'read-tree -m -u -v --no-recurse-submodules HEAD'
+      || failure.args.slice(-5).join(' ') === 'checkout --progress --no-recurse-submodules --force HEAD'
+      || failure.args.slice(-8).join(' ') === 'checkout --progress --no-recurse-submodules HEAD -- . :(exclude).claude :(exclude).sivi'
+      || failure.args.slice(-7).join(' ') === 'checkout --no-recurse-submodules HEAD -- . :(exclude).claude :(exclude).sivi')
     && failure.stderr.trimEnd().split(/\r?\n/).every(line => /^error: unable to create file .+: file ?name too long$/i.test(line));
 }
 
