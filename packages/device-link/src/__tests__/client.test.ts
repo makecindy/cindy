@@ -564,7 +564,6 @@ describe('outbound invoke admission', () => {
     try {
       h.client.start(); await vi.advanceTimersByTimeAsync(0); h.current().ack();
       const timings = vi.fn(() => { throw new TypeError('diagnostic unavailable'); });
-      // Saturate ordinary slots with polls. HTTP replies have a separate bulk limit.
       const polls = Array.from({ length: 12 }, (_, n) => h.client.invoke('dev-b', {
         channel: REMOTE_AGENT_CHANNEL, args: [{ op: 'poll', runs: [{ runId: `run-${n}`, cursor: 0 }] }],
       }));
