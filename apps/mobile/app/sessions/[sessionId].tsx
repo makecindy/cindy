@@ -476,6 +476,7 @@ import {
   type HostModelGroupSwitchOffer,
 } from '@/session/hostModelGroups';
 import { MobileModelIconMark } from '@/session/MobileProviderMark';
+import { SharedRemoteModelMark } from '@/session/SharedRemoteModelMark';
 import { getModel, type ProviderView } from '@cindy/model-providers/registry';
 import { shouldBlockLegacyRemoteModelWindowSwitch } from '@cindy/maker-shared/agent-capabilities';
 import { remoteAgentModelMemoryFor } from '@/session/remoteAgentModelMemory';
@@ -9143,12 +9144,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                 remote={Boolean(nextAgentDeviceId)}
                 routed={Boolean(activeSessionModelGroupBinding)}
               />
-            ) : sharedRemoteModelDisplay ? (
-              <MobileModelIconMark
-                icon={sharedRemoteModelDisplay.modelIcon}
-                name={composerDisplaySession?.providerId ?? sharedRemoteModelDisplay.modelName ?? ''}
-                providerId={composerDisplaySession?.providerId ?? undefined}
-                logoKind={sharedRemoteModelDisplay.providerLogoKind}
+            ) : sharedRemoteModelDisplay?.modelName ? (
+              <SharedRemoteModelMark
+                display={sharedRemoteModelDisplay}
+                providerId={composerDisplaySession?.providerId}
                 remote={Boolean(nextAgentDeviceId)}
               />
             ) : null}
