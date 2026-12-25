@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 
@@ -31,6 +32,7 @@ interface ToolBlockDescriptor {
   blockIndex: number;
   kind: 'tool_use' | 'tool_result';
   id: string;
+  resultSignature?: string;
 }
 
 interface ToolBlockLineSummary {
@@ -56,6 +58,7 @@ interface OpenToolCall extends ResolvedToolIdTarget {
 
 interface AssistantCallRecord extends ResolvedToolIdTarget {
   batch: number;
+  resultSignatures?: Set<string>;
 }
 
 interface RecordedUserResultGroup {
@@ -121,6 +124,15 @@ function nonEmptyString(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
+function toolResultSignature(block: JsonObject): string {
+  const content = block.content;
+  const encoded = typeof content === 'string' ? content : JSON.stringify(content ?? null);
+  const hash = createHash('sha256');
+  hash.update(block.is_error === true ? '1\0' : '0\0');
+  hash.update(encoded);
+  return hash.digest('hex');
+}
+
 function parentKeyOf(entry: JsonObject): string | undefined {
   return nonEmptyString(entry.parent_tool_use_id) ?? nonEmptyString(entry.parentUuid);
 }
@@ -173,7 +185,12 @@ function collectLineMetadata(
         extractedBlocks.push({ blockIndex, kind: 'tool_use', id: block.id });
       } else if (isToolResultBlock(block)) {
         usedIds.add(block.tool_use_id);
-        extractedBlocks.push({ blockIndex, kind: 'tool_result', id: block.tool_use_id });
+        extractedBlocks.push({
+          blockIndex,
+          kind: 'tool_result',
+          id: block.tool_use_id,
+          resultSignature: toolResultSignature(block),
+        });
       }
     }
     if (extractedBlocks.length > 0) {
@@ -347,18 +364,40 @@ function planToolIdNormalization(
             resolved = replayed.entries[ordinal];
           } else {
             const stack = openCalls.get(originalId);
-            const matched = stack?.find(
-              (c) => c.assistantUuid === sourceAssistantUuid && c.batch === sourceBatch,
-            );
+            const signature = block.resultSignature;
+            let record: AssistantCallRecord | undefined;
+            if (countInLine === sourceCalls.length) {
+              record = sourceCalls[ordinal];
+            } else if (signature !== undefined) {
+              record = sourceCalls.find((c) => c.resultSignatures?.has(signature));
+            }
+            let matched: OpenToolCall | undefined;
+            if (record) {
+              const targetId = record.finalId;
+              matched = stack?.find(
+                (c) => c.assistantUuid === sourceAssistantUuid
+                  && c.batch === sourceBatch
+                  && c.finalId === targetId,
+              );
+            } else {
+              matched = stack?.find(
+                (c) => c.assistantUuid === sourceAssistantUuid && c.batch === sourceBatch,
+              );
+              if (matched) {
+                const matchedId = matched.finalId;
+                record = sourceCalls.find((c) => c.finalId === matchedId);
+              }
+            }
             if (matched && stack) {
               stack.splice(stack.indexOf(matched), 1);
-              resolved = { finalId: matched.finalId, deduped: matched.deduped };
-            } else if (sourceCalls.length === 1) {
-              resolved = sourceCalls[0];
-            } else if (countInLine === sourceCalls.length) {
-              resolved = sourceCalls[ordinal];
-            } else {
-              resolved = sourceCalls[0];
+            }
+            if (!record) {
+              record = sourceCalls[0];
+            }
+            resolved = { finalId: record.finalId, deduped: record.deduped };
+            if (signature !== undefined) {
+              if (!record.resultSignatures) record.resultSignatures = new Set();
+              record.resultSignatures.add(signature);
             }
             if (replayKey !== undefined) {
               if (!lineRecordedByOriginal) lineRecordedByOriginal = new Map();
