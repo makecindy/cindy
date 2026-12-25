@@ -24,6 +24,7 @@ export interface McpHandlerDeps {
   authorizeMcp?(config: Pick<CustomMcpConfig, 'id' | 'url' | 'transport'>): Promise<void>;
   forgetMcpOAuth?(id: string, next?: CustomMcpConfig): void;
   oauthState?(config: CustomMcpConfig): 'available' | 'connected' | undefined;
+  readInitializeIssue?(id: string): import('../../shared/customMcp.js').CustomMcpInitializeIssue | undefined;
   listDuplicates?(): Promise<McpDuplicateReport>;
   chooseDuplicate?(id: string, choice: McpDuplicateChoice | null): Promise<boolean>;
   listMcpServers(context: { agentKind: MakerAgentKindWire; remoteHostId?: string }): ReturnType<NonNullable<BotProfileRuntimeDeps['listMcpServers']>>;
@@ -95,9 +96,16 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
       : input ? { agentKind: input.agentKind } : undefined;
     if (input?.botSessionId && !runtime) throwIpcError('NOT_FOUND', 'Canonical Bot task not found');
     const servers = await listCustomMcpServers();
-    if (!runtime) return { servers: deps.oauthState ? servers.map(server => ({
-      ...server, oauthState: deps.oauthState?.(server),
-    })) : servers };
+    if (!runtime) return {
+      servers: servers.map((server) => {
+        const initializeIssue = deps.readInitializeIssue?.(server.id);
+        return {
+          ...server,
+          ...(deps.oauthState ? { oauthState: deps.oauthState(server) } : {}),
+          ...(initializeIssue ? { initializeIssue } : {}),
+        };
+      }),
+    };
     const engineKind = runtime.agentKind;
     const agentKind = engineKind === 'acp' ? 'pi' : engineKind;
     const catalog = await deps.listMcpServers({ agentKind, remoteHostId: runtime.remoteHostId });

@@ -854,12 +854,10 @@ it.each(['disabled', 'archived', 'revoked', 'enabled', 'approved'])('uses the re
 });
 
 describe('generic New button from a buddy page', () => {
-  it('shows a visible localized explanation and accessible description while keeping the generic route', async () => {
+  it('explains the generic task only on hover or focus while keeping the generic route', async () => {
     render(<Harness initialPath="/bots/teammate-2" />);
     const newButton = screen.getByRole('button', { name: 'ccAgent.layout.new' });
-    const hint = screen.getByText('ccAgent.layout.newHint');
-    expect(hint.id).toBeTruthy();
-    expect(newButton.getAttribute('aria-describedby')).toBe(hint.id);
+    expect(screen.queryByText('ccAgent.layout.newHint')).toBeNull();
     expect(newButton.getAttribute('aria-description')).toBe('ccAgent.layout.newHint');
 
     fireEvent.keyDown(document.body, { key: 'Tab' });

@@ -84,3 +84,20 @@ it('keeps showing the cached list when a later read fails', async () => {
   expect(screen.getByText('cached-server')).toBeTruthy();
   expect(screen.queryByText('bots.capabilities.mcpLoadFailed')).toBeNull();
 });
+
+it.each(['oauth', 'unauthorized', 'server', 'network'])('shows the %s hint until recovery', async (category) => {
+  let changed!: () => void;
+  const listCustomMcpServers = vi.fn()
+    .mockResolvedValueOnce({ servers: [{ ...server('external'), initializeIssue: { category, detail: 'SECRET' } }] })
+    .mockResolvedValueOnce({ servers: [server('external')] });
+  Object.defineProperty(window, 'electronAPI', { configurable: true, value: { maker: {
+    listCustomMcpServers, onMcpChanged: (callback: () => void) => { changed = callback; return () => {}; },
+  } } });
+  setDataOwnerGeneration('settings', 1);
+  render(<McpServersSection />);
+  await screen.findByText('external');
+  expect(screen.getByText('settings.mcp.initialize.' + category)).toBeTruthy();
+  expect(document.body.textContent).not.toContain('SECRET');
+  act(() => changed());
+  await waitFor(() => expect(screen.queryByText('settings.mcp.initialize.' + category)).toBeNull());
+});

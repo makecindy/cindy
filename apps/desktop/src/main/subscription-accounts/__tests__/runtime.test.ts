@@ -2326,9 +2326,81 @@ describe('read-only subscription usage', () => {
           : { limitId: 'codex', primary: { usedPercent: 30, windowMinutes: 300, resetsAt: now / 1000 + 3600 } });
         h.usage.mockRejectedValue(new Error('endpoint unavailable'));
         const result = (await readSubscriptionUsage(provider)).accounts[0];
-        expect(result).toMatchObject({ usageStatus: 'stale', updatedAt: null });
+        const expectedUpdatedAt = provider === 'anthropic' ? now : null;
+        expect(result).toMatchObject({ usageStatus: 'stale', updatedAt: expectedUpdatedAt });
         expect(result.windows.find(window => window.id === (provider === 'anthropic' ? 'weekly:Sonnet' : 'codex:secondary')))
-          .toMatchObject({ usedPercent: 60, updatedAt: null });
+          .toMatchObject({ usedPercent: 60, updatedAt: expectedUpdatedAt });
+      } finally { lease.release(); }
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('keeps managed Claude accounts available with their original endpoint timestamp after partial SDK events within TTL', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const now = Date.now();
+    const reset5h = Math.floor(now / 1000) + 3600;
+    const reset7d = Math.floor(now / 1000) + 86400;
+    try {
+      h.pools.anthropic = { strategy: 'rotate', accounts: [account('second')] };
+      h.usage.mockResolvedValue({
+        claudeUsage: {
+          source: 'oauth-endpoint',
+          updatedAt: now,
+          fiveHour: { utilization: 20, resetsAt: reset5h },
+          sevenDay: { utilization: 45, resetsAt: reset7d },
+          scoped: [{ modelDisplayName: 'Sonnet', utilization: 60, resetsAt: reset7d }],
+        },
+      });
+      expect((await readSubscriptionUsage('anthropic')).accounts[0]).toMatchObject({
+        accountId: 'second', usageStatus: 'available', updatedAt: now,
+      });
+      const lease = (await acquireSubscriptionAccount('anthropic', undefined, []))!;
+      try {
+        vi.setSystemTime(now + 30_000);
+        observeSubscriptionAccountUsage(lease.account, {
+          status: 'allowed', rateLimitType: 'five_hour', utilization: 0.3, resetsAt: reset5h,
+        });
+        vi.setSystemTime(now + 60_000);
+        const withinTtl = (await readSubscriptionUsage('anthropic')).accounts[0];
+        expect(withinTtl).toMatchObject({
+          accountId: 'second',
+          usageStatus: 'available',
+          updatedAt: now,
+          windows: [
+            { id: 'five_hour', usedPercent: 20, updatedAt: now },
+            { id: 'seven_day', usedPercent: 45, updatedAt: now },
+            { id: 'weekly:Sonnet', usedPercent: 60, updatedAt: now },
+          ],
+        });
+        vi.setSystemTime(now + 180_000);
+        h.usage.mockRejectedValue(new Error('endpoint unavailable'));
+        const expired = (await readSubscriptionUsage('anthropic')).accounts[0];
+        expect(expired).toMatchObject({
+          accountId: 'second',
+          usageStatus: 'stale',
+          updatedAt: now,
+        });
+      } finally { lease.release(); }
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('keeps header-only managed Claude accounts stale with null updatedAt when no oauth-endpoint read succeeded', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const now = Date.now();
+    try {
+      h.pools.anthropic = { strategy: 'rotate', accounts: [account('second')] };
+      h.usage.mockRejectedValue(new Error('endpoint unavailable'));
+      const lease = (await acquireSubscriptionAccount('anthropic', undefined, []))!;
+      try {
+        observeSubscriptionAccountUsage(lease.account, {
+          status: 'allowed', rateLimitType: 'five_hour', utilization: 0.3, resetsAt: now / 1000 + 3600,
+        });
+        const result = (await readSubscriptionUsage('anthropic')).accounts[0];
+        expect(result).toMatchObject({
+          accountId: 'second',
+          usageStatus: 'stale',
+          updatedAt: null,
+          windows: [{ id: 'five_hour', usedPercent: 30, updatedAt: null }],
+        });
       } finally { lease.release(); }
     } finally { vi.useRealTimers(); }
   });

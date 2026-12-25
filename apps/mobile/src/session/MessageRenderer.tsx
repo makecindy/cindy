@@ -569,7 +569,7 @@ import { mobileToolRowWording } from '@/i18n/toolWording';
 import { useMinuteNow } from '@/utils/useMinuteNow';
 import { useStableValue } from '@/utils/useStableValue';
 import { mapContentEqual, sameArrayIdentity } from '@/utils/valueEquality';
-import type { HistoryReadingTail, HistoryWorkLine } from '@cindy/maker-shared/message-window';
+import { isFirstHistoryDetailLoad, type HistoryReadingTail, type HistoryWorkLine } from '@cindy/maker-shared/message-window';
 
 const PiSubagentControlSheet = lazy(async () => ({
   default: (await import('./PiSubagentControlSheet')).PiSubagentControlSheet,
@@ -6968,7 +6968,7 @@ function TeammateProcessContents({ item, actions }: { item: MobileWorkGroupItem;
           <TeammateProcessActivities key={segment.key} id={`${item.key}:${segment.key}`} items={segment.items} actions={childActions}
           streaming={item.isStreaming === true && index === segments.length - 1} last={index === segments.length - 1} />),
       )}
-    {!item.isStreaming && flattened.loaders.some((loader) => loader.loading) && (
+    {!item.isStreaming && flattened.loaders.some(isFirstHistoryDetailLoad) && (
           <CompactActivityIndicator color={colors.textTertiary} size={iconSize.sm} />
         )}
     {flattened.loaders.filter((loader) => loader.failed).map((loader) => (
@@ -7178,7 +7178,7 @@ function WorkGroupCard({
           ]}>
             {overview && !holdLines && <WorkOverviewLine {...overview} />}
             {holdLines && lineRows}
-            {item.deferred?.loading && (
+            {isFirstHistoryDetailLoad(item.deferred) && (
               <CompactActivityIndicator color={colors.textTertiary} size={header.iconSize} />
             )}
             {item.deferred?.failed && (
@@ -7432,7 +7432,7 @@ function SubagentCard({
             style={styles.payloadOpenButton}>
             <Text style={styles.payloadOpenButtonText}>{t('message.payloadPresentation.viewDetails')}</Text>
           </MessageListActionButton> : null}
-          {deferred?.loading ? (
+          {isFirstHistoryDetailLoad(deferred) ? (
             <CompactActivityIndicator color={colors.textTertiary} size={iconSize.md} />
           ) : null}
           {deferred?.failed ? (
