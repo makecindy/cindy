@@ -9017,7 +9017,7 @@ export function ChatInput({
       silentSwitchTarget={canAttemptBaselineRecovery ? silentSwitchTarget : undefined}
       preserveDraftModel={preserveDraftModel}
       {...(taskSourceProvider ? { taskSourceProvider } : {})}
-      reselectEmitsChange={followsMovedCodexAccount || selectedSourceDisconnected || draftModelUnavailable || storedAgentSwitchIntent?.preparation === 'failed'}
+      reselectEmitsChange={followsMovedCodexAccount || selectedSourceDisconnected || draftModelUnavailable || storedAgentSwitchIntent?.preparation === 'failed' || runtimeAgentKind === 'pi'}
       actualRoute={!!sessionId}
       subscriptionTaskId={sessionId ?? undefined}
       taskStarted={taskStarted}
