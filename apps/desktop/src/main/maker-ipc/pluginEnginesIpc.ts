@@ -1,3 +1,4 @@
+import { hostRoutedEngineDescriptors, type PluginEngineHostCatalog } from './pluginEngineHostCatalog.js';
 import { getDeviceLinkInvokeContext, readDeviceLinkModelSelectionOrigin } from '../device-link/invoke-context.js';
 import { hostSessionIdFor } from '../remote-agent/host/sessionIdentity.js';
 import type { IpcMainInvokeEvent } from 'electron';
@@ -420,14 +421,17 @@ export function remotePluginEngineViews(views: readonly PluginEngineView[], incl
   });
 }
 
-export function pluginEngineDescriptors(views: readonly PluginEngineView[] = listPluginEngineViews()): Array<{
+export function pluginEngineDescriptors(
+  views: readonly PluginEngineView[] = listPluginEngineViews(),
+  hostCatalog?: PluginEngineHostCatalog,
+): Array<{
   providerId: string;
   name: string;
   available: boolean;
   message?: string;
-  models: Array<{ id: string; label: string; efforts?: string[] }>;
+  models: Array<{ id: string; label: string; efforts?: string[]; defaultEffort?: string }>;
 }> {
-  return views.filter((view) => !isPureHostRoutedPluginEngine(view)).map((view) => ({
+  const standalone = views.filter((view) => !isPureHostRoutedPluginEngine(view)).map((view) => ({
     providerId: view.providerId,
     name: view.name,
     available: view.availability.state !== 'unavailable'
@@ -444,6 +448,9 @@ export function pluginEngineDescriptors(views: readonly PluginEngineView[] = lis
       })),
     ],
   }));
+  return hostCatalog
+    ? [...standalone, ...hostRoutedEngineDescriptors(views.filter(isPureHostRoutedPluginEngine), hostCatalog)]
+    : standalone;
 }
 
 export interface RegisterPluginEnginesIpcOpts {

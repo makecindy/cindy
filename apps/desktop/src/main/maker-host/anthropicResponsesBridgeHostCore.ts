@@ -391,6 +391,10 @@ function getResponsesBridgeHandler(providerId = 'openai', account?: NativeSubscr
   }
   if (providerId !== 'openai' && providerId !== 'xai') {
     if (!isOpenAiSubscriptionProviderId(providerId)) return null;
+    const poolOnly = getActiveCatalog().providers.some(
+      (provider) => provider.id === providerId && provider.auth?.method === 'oauth' && provider.subscriptionPool === 'openai',
+    );
+    if (poolOnly) return null;
     return createResponsesHandler({ providers: [codexProviderConfig(providerId), xaiProviderConfig()], logger: log, fetchImpl: outboundFetch });
   }
   if (_initialized) return _handler;

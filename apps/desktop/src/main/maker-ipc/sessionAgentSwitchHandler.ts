@@ -160,6 +160,17 @@ function resolveTargetHasCindyHelper(
   return runtimeAnswer !== false;
 }
 
+export const GROUP_RELOCATION_COMMIT_NOTES = Object.freeze({
+  port: 'Only provider-group relocations use groupRelocationCommit; without it the row and boundary keep their separate desktop writes.',
+  atomic: 'The route row and the agent_switch boundary commit together, so a failed boundary write fails the move and leaves the source member in place.',
+  reload: 'The pending handoff cache is reloaded right after the commit attempt, even when it throws, so an earlier empty peek cannot hide the committed handoff.',
+  probe: 'The quota native-resume probe writes the row before the boundary and restores it later, so the atomic path does not use it.',
+  modelChoice: 'Provider group relocation with an atomic boundary does not take a model choice commit',
+  generationReader: 'Provider group relocation with an atomic boundary needs the pending handoff generation reader',
+  history: 'Session history changed during agent relocation',
+  clear: 'The commit checks the history generation before the transaction and inside it, and reloads the handoff cache only while that generation still holds, so a clear during the move keeps its seal and the old summary does not come back.',
+});
+
 export function toDbAgentKind(kind: AgentKind): DbAgentKind {
   return makerToDbAgentKind(kind);
 }
@@ -358,6 +369,7 @@ export interface MakerSessionAgentSwitchHandlerDeps {
       model: string;
       providerId: string | null | undefined;
       sdkSessionId?: string | null;
+      contextTokens?: number;
       effort?: string;
       fastMode?: boolean | 'ultrafast';
       agentDeviceId?: string | null;
@@ -379,6 +391,15 @@ export interface MakerSessionAgentSwitchHandlerDeps {
     content: AgentSwitchBoundaryContent,
     admission?: AgentSwitchWriteAdmission,
   ): Promise<void>;
+  groupRelocationCommit?: {
+    apply(
+      sessionId: string,
+      patch: Parameters<MakerSessionAgentSwitchHandlerDeps['applyAgentSwitchToDb']>[1],
+      content: AgentSwitchBoundaryContent,
+      admission?: AgentSwitchWriteAdmission,
+    ): Promise<string>;
+    reloadPendingHandoff(sessionId: string): void;
+  };
   setPendingHandoff(
     sessionId: string,
     handoff: string,
@@ -535,6 +556,26 @@ export function prepareFailedLocalModelChoiceWithdrawal(
     if (pending.get(sessionId) !== intent) return false;
     return typeof await pending.clearIfRevision?.(sessionId, revision) === 'number';
   };
+}
+
+export async function capturePendingAgentSwitchForClear(
+  pending: Pick<PendingAgentSwitchRegistry, 'restore' | 'get' | 'revision'>,
+  sessionId: string,
+): Promise<{ intent: PendingAgentSwitchIntent; revision: number } | undefined> {
+  await pending.restore?.(sessionId);
+  const intent = pending.get(sessionId);
+  const revision = pending.revision?.(sessionId);
+  return intent && revision !== undefined ? { intent, revision } : undefined;
+}
+
+export async function clearPendingAgentSwitchIfUnchanged(
+  pending: Pick<PendingAgentSwitchRegistry, 'get' | 'clearIfRevision'>,
+  sessionId: string,
+  captured: { intent: PendingAgentSwitchIntent; revision: number } | undefined,
+): Promise<boolean> {
+  if (!captured || pending.get(sessionId) !== captured.intent || !pending.clearIfRevision) return false;
+  const cleared = await pending.clearIfRevision(sessionId, captured.revision);
+  return typeof cleared === 'number' && !pending.get(sessionId);
 }
 
 export function projectPendingAgentSwitchIntent(
@@ -1274,6 +1315,13 @@ export async function performSessionAgentSwitch(
   let groupResolvedToCurrentPosition = false;
   let commitProviderGroupBinding: (() => Promise<void>) | undefined;
   const switchWriteAdmission = params.switchOfferAdmission;
+  const groupRelocationCommit = params.providerGroupRelocation === true ? deps.groupRelocationCommit : undefined;
+  if (groupRelocationCommit && modelChoiceCommit) {
+    throw new Error(GROUP_RELOCATION_COMMIT_NOTES.modelChoice);
+  }
+  if (groupRelocationCommit && !deps.readPendingHandoffGeneration) {
+    throw new Error(GROUP_RELOCATION_COMMIT_NOTES.generationReader);
+  }
   const assertSwitchCurrent = () => {
     params.assertSelectionCurrent?.();
     switchWriteAdmission?.assertCurrent?.();
@@ -1772,7 +1820,8 @@ export async function performSessionAgentSwitch(
     const probeQuotaNativeResume = params.providerGroupSwitchReason === 'quota-rebalance'
       && rebuildingRoute && fromDbKind === toDbKind && !forcedRelocation && !cleanSafetyRebuild
       && !isProviderShareAgentDeviceId(currentAgentDeviceId)
-      && !isProviderShareAgentDeviceId(targetAgentDeviceId);
+      && !isProviderShareAgentDeviceId(targetAgentDeviceId)
+      && !groupRelocationCommit;
     const assertTransferCurrent = () => {
       if (deps.readOwnerGeneration?.() !== ownerGeneration) throw new Error('REMOTE_AGENT_ACCOUNT_CHANGED');
       throwIfAgentSwitchAborted(signal);
@@ -1879,6 +1928,94 @@ export async function performSessionAgentSwitch(
       await params.beforeMutation?.();
     }
     if (rebuildingRoute) assertTransferCurrent();
+    const switchAttributionFor = () => {
+      const committedProviderId =
+        normalizedProviderId === undefined ? row.providerId : normalizedProviderId;
+      const switchActor: SessionRuntimeRouteChangeActor =
+        params.routeChangeAttribution?.by ??
+        (params.providerGroupRelocation
+          ? 'provider-group'
+          : params.scheduledModelSwitch
+            ? 'scheduler'
+            : params.runtimeSource === 'agent'
+              ? 'agent'
+              : params.configStaged
+                ? 'config-sync'
+                : 'user');
+      const switchReason = sanitizeRouteChangeReason(
+        params.routeChangeAttribution?.reason ??
+          (params.providerGroupSwitchReason ??
+            (params.providerGroupRelocation
+              ? 'unavailable'
+              : params.scheduledModelSwitch
+                ? 'scheduled'
+                : params.configStaged
+                  ? 'config-sync'
+                  : 'explicit')),
+      );
+      const switchAttribution = {
+        at: new Date().toISOString(),
+        by: switchActor,
+        reason: switchReason,
+      };
+      return { committedProviderId, switchAttribution };
+    };
+    const boundaryFor = ({ committedProviderId, switchAttribution }: ReturnType<typeof switchAttributionFor>) => {
+      const retry = !relocatedNativeId
+        ? (parked
+          ? parkedDeltaReplay
+          : buildUserReplayHandoff(fullSourceMessages, handoffOptsBase, replayTarget))
+        : undefined;
+      const boundaryContent: AgentSwitchBoundaryContent = {
+        fromAgentKind: fromDbKind,
+        toAgentKind: toDbKind,
+        fromModel: row.model,
+        toModel: model,
+        fromProviderId: row.providerId,
+        toProviderId: committedProviderId,
+        fromSdkSessionId: row.sdkSessionId,
+        ...(fromContextTokens !== null ? { fromContextTokens } : {}),
+        ...(typeof fromNativeResumeSupported === 'boolean' ? { fromNativeResumeSupported } : {}),
+        ...(parked && !relocatedNativeId && handoff.length > 0 ? {
+          parkedReplayWatermark: {
+            sdkSessionId: parked.sdkSessionId,
+            createdAt: parked.watermarkCreatedAt,
+            rowid: parked.watermarkRowid,
+            contextTokens: parked.parkedContextTokens,
+          },
+        } : {}),
+        handoff,
+        ...(retry && typeof replayTarget === 'object' ? { accountReplay: retry } : {}),
+        ...(!relocatedNativeId ? {
+          handoffCoverage: replay.handoffCoverage,
+          handoffChars: replay.handoff.length,
+          handoffTokens: replay.handoffTokens,
+          handoffWorkLedgerCount: replay.workLedgerCount,
+        } : {}),
+        ...(parkedDowngradedToFresh ? { parkedDowngradedToFresh: true } : {}),
+        resumed: !!(relocatedNativeId || parked),
+        ...(relocating && fromDbKind === toDbKind ? { nativeHistory: relocatedNativeId ? 'restored' as const : 'fallback' as const } : {}),
+        ...(relocatedNativeId ? { toSdkSessionId: relocatedNativeId } : {}),
+        consumed: handoff.length === 0,
+        fromAgentDeviceId: currentAgentDeviceId,
+        ...(relocating
+          ? {
+              toAgentDeviceId: targetAgentDeviceId,
+              fromAgentDeviceName: forcedRelocation ? null : deps.describeAgentDevice?.(currentAgentDeviceId) ?? null,
+              toAgentDeviceName: forcedRelocation ? null : deps.describeAgentDevice?.(targetAgentDeviceId) ?? null,
+              ...(params.providerGroupSwitchReason ? { switchReason: params.providerGroupSwitchReason } : {}),
+            }
+          : {}),
+        ...(fromDbKind === 'acp' ? { fromEngineName: deps.describePluginEngine?.(row.providerId) ?? undefined } : {}),
+        ...(pluginTarget ? { toEngineName: pluginTarget.engineName } : {}),
+        ...(stripAfterRefusedUserClientId[0] ? { refusedTurnClientId: stripAfterRefusedUserClientId[0] } : {}),
+        attribution: switchAttribution,
+      };
+      return { retry, boundaryContent };
+    };
+    let preparedAttribution: ReturnType<typeof switchAttributionFor> | undefined;
+    let preparedBoundary: ReturnType<typeof boundaryFor> | undefined;
+    let boundaryClientId: string | null = null;
     assertSwitchCurrent();
     params.onRelocationMutationStart?.();
     const rollbackAccount = await params.localSubscriptionAccount?.prepare?.();
@@ -1910,7 +2047,29 @@ export async function performSessionAgentSwitch(
               ? { agentDeviceId: targetAgentDeviceId }
               : {}),
           };
-      if (switchWriteAdmission) {
+      if (parked && !relocatedNativeId) {
+        const parkedTokens = parked.parkedContextTokens ?? 0;
+        switchPatch.contextTokens = Number.isFinite(parkedTokens) && parkedTokens > 0 ? parkedTokens : 0;
+      }
+      if (groupRelocationCommit) {
+        preparedAttribution = switchAttributionFor();
+        preparedBoundary = boundaryFor(preparedAttribution);
+        const historyUnchanged = () => deps.readPendingHandoffGeneration?.(sessionId) === handoffGeneration;
+        const groupAdmission: AgentSwitchWriteAdmission = {
+          assertCurrent: () => {
+            switchWriteAdmission?.assertCurrent?.();
+            if (!historyUnchanged()) throw new Error(GROUP_RELOCATION_COMMIT_NOTES.history);
+          },
+          assertDeliveryCurrent: switchWriteAdmission?.assertDeliveryCurrent ?? switchWriteAdmission?.assertCurrent ?? (() => {}),
+        };
+        try {
+          boundaryClientId = await groupRelocationCommit.apply(
+            sessionId, switchPatch, preparedBoundary.boundaryContent, groupAdmission,
+          );
+        } finally {
+          if (historyUnchanged()) groupRelocationCommit.reloadPendingHandoff(sessionId);
+        }
+      } else if (switchWriteAdmission) {
         await deps.applyAgentSwitchToDb(sessionId, switchPatch, modelChoiceCommit, switchWriteAdmission);
       } else if (modelChoiceCommit) {
         await deps.applyAgentSwitchToDb(sessionId, switchPatch, modelChoiceCommit);
@@ -1976,35 +2135,7 @@ export async function performSessionAgentSwitch(
       unbindModelGroupSession(sessionId);
     }
 
-    const committedProviderId =
-      normalizedProviderId === undefined ? row.providerId : normalizedProviderId;
-    const switchActor: SessionRuntimeRouteChangeActor =
-      params.routeChangeAttribution?.by ??
-      (params.providerGroupRelocation
-        ? 'provider-group'
-        : params.scheduledModelSwitch
-          ? 'scheduler'
-          : params.runtimeSource === 'agent'
-            ? 'agent'
-            : params.configStaged
-              ? 'config-sync'
-              : 'user');
-    const switchReason = sanitizeRouteChangeReason(
-      params.routeChangeAttribution?.reason ??
-        (params.providerGroupSwitchReason ??
-          (params.providerGroupRelocation
-            ? 'unavailable'
-            : params.scheduledModelSwitch
-              ? 'scheduled'
-              : params.configStaged
-                ? 'config-sync'
-                : 'explicit')),
-    );
-    const switchAttribution = {
-      at: new Date().toISOString(),
-      by: switchActor,
-      reason: switchReason,
-    };
+    const { committedProviderId, switchAttribution } = preparedAttribution ?? switchAttributionFor();
     recordSessionRuntimeRouteChange(
       sessionId,
       {
@@ -2027,68 +2158,20 @@ export async function performSessionAgentSwitch(
       { force: forcedRelocation },
     );
 
-    const retry = !relocatedNativeId
-      ? (parked
-        ? parkedDeltaReplay
-        : buildUserReplayHandoff(fullSourceMessages, handoffOptsBase, replayTarget))
-      : undefined;
-    const boundaryContent: AgentSwitchBoundaryContent = {
-      fromAgentKind: fromDbKind,
-      toAgentKind: toDbKind,
-      fromModel: row.model,
-      toModel: model,
-      fromProviderId: row.providerId,
-      toProviderId: committedProviderId,
-      fromSdkSessionId: row.sdkSessionId,
-      ...(fromContextTokens !== null ? { fromContextTokens } : {}),
-      ...(typeof fromNativeResumeSupported === 'boolean' ? { fromNativeResumeSupported } : {}),
-      ...(parked && !relocatedNativeId && handoff.length > 0 ? {
-        parkedReplayWatermark: {
-          sdkSessionId: parked.sdkSessionId,
-          createdAt: parked.watermarkCreatedAt,
-          rowid: parked.watermarkRowid,
-          contextTokens: parked.parkedContextTokens,
-        },
-      } : {}),
-      handoff,
-      ...(retry && typeof replayTarget === 'object' ? { accountReplay: retry } : {}),
-      ...(!relocatedNativeId ? {
-        handoffCoverage: replay.handoffCoverage,
-        handoffChars: replay.handoff.length,
-        handoffTokens: replay.handoffTokens,
-        handoffWorkLedgerCount: replay.workLedgerCount,
-      } : {}),
-      ...(parkedDowngradedToFresh ? { parkedDowngradedToFresh: true } : {}),
-      resumed: !!(relocatedNativeId || parked),
-      ...(relocating && fromDbKind === toDbKind ? { nativeHistory: relocatedNativeId ? 'restored' as const : 'fallback' as const } : {}),
-      ...(relocatedNativeId ? { toSdkSessionId: relocatedNativeId } : {}),
-      consumed: handoff.length === 0,
-      fromAgentDeviceId: currentAgentDeviceId,
-      ...(relocating
-        ? {
-            toAgentDeviceId: targetAgentDeviceId,
-            fromAgentDeviceName: forcedRelocation ? null : deps.describeAgentDevice?.(currentAgentDeviceId) ?? null,
-            toAgentDeviceName: forcedRelocation ? null : deps.describeAgentDevice?.(targetAgentDeviceId) ?? null,
-            ...(params.providerGroupSwitchReason ? { switchReason: params.providerGroupSwitchReason } : {}),
-          }
-        : {}),
-      ...(fromDbKind === 'acp' ? { fromEngineName: deps.describePluginEngine?.(row.providerId) ?? undefined } : {}),
-      ...(pluginTarget ? { toEngineName: pluginTarget.engineName } : {}),
-      ...(stripAfterRefusedUserClientId[0] ? { refusedTurnClientId: stripAfterRefusedUserClientId[0] } : {}),
-      attribution: switchAttribution,
-    };
+    const { retry, boundaryContent } = preparedBoundary ?? boundaryFor({ committedProviderId, switchAttribution });
     assertSwitchCurrent();
-    let boundaryClientId: string | null = null;
-    try {
-      boundaryClientId = switchWriteAdmission
-        ? await deps.insertBoundaryMessage(sessionId, boundaryContent, undefined, switchWriteAdmission)
-        : await deps.insertBoundaryMessage(sessionId, boundaryContent);
-    } catch (err) {
-      assertSwitchCurrent();
-      deps.log.warn('agent-switch: boundary message insert failed (degraded)', {
-        sessionId,
-        err: err instanceof Error ? err.message : String(err),
-      });
+    if (!groupRelocationCommit) {
+      try {
+        boundaryClientId = switchWriteAdmission
+          ? await deps.insertBoundaryMessage(sessionId, boundaryContent, undefined, switchWriteAdmission)
+          : await deps.insertBoundaryMessage(sessionId, boundaryContent);
+      } catch (err) {
+        assertSwitchCurrent();
+        deps.log.warn('agent-switch: boundary message insert failed (degraded)', {
+          sessionId,
+          err: err instanceof Error ? err.message : String(err),
+        });
+      }
     }
     assertSwitchCurrent();
     if (cleanSafetyRebuild) {
@@ -2553,7 +2636,7 @@ export function applyPendingAgentSwitchIfIdle(
           deps.log.warn('agent-switch: could not save the blocked queued input', { sessionId });
         }
       }
-      if (intent.sameAgentSelection && (requiresReselection || automaticContextUsageUnknown)) {
+      if (automaticContextUsageUnknown || (intent.sameAgentSelection && requiresReselection)) {
         if (!isUserPendingAgentSwitchIntent(intent) && deps.pendingSwitches?.get(sessionId) === intent) {
           const revision = deps.pendingSwitches.revision?.(sessionId);
           if (automaticContextUsageUnknown && deps.pendingSwitches.clearIfRevision && revision !== undefined) {

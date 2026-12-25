@@ -736,9 +736,17 @@ describe('installQuitHandler render-process-gone', () => {
 
   type RenderGoneHandler = (
     event: unknown,
-    webContents: { id: number; isDestroyed(): boolean; getType(): string; reload?: () => void },
+    webContents: {
+      id: number;
+      isDestroyed(): boolean;
+      getType(): string;
+      reload?: () => void;
+      getOSProcessId?: () => number;
+    },
     details: { reason: string; exitCode: number },
   ) => void;
+
+  const expectedElectronVersion = () => process.versions.electron ?? 'unknown';
 
   async function installAndGrabHandler(mainContents?: object) {
     const snapshot = snapshotProcessListeners([
@@ -1057,6 +1065,670 @@ describe('installQuitHandler render-process-gone', () => {
       await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(1));
       expect(contents.reload).toHaveBeenCalledTimes(2);
       expect(mocks.spawn).toHaveBeenCalledOnce();
+    } finally {
+      restore();
+    }
+  });
+
+  it('logs sanitized diagnostics with a main window fatal crash', async () => {
+    const contents = {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      getOSProcessId: () => 4242,
+    };
+    const { handler, fatal, app, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'crashed', exitCode: 5 });
+      await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(1));
+      expect(mocks.logger.error).toHaveBeenCalledWith(
+        `render-process-gone: reason=crashed exitCode=5 role=main webContentsId=1 rendererPid=4242 electron=${expectedElectronVersion()}`,
+      );
+      expect(fatal.mock.calls).toEqual([['render-process-gone:crashed']]);
+    } finally {
+      restore();
+    }
+  });
+
+  it('logs sanitized diagnostics with a secondary window fatal crash', async () => {
+    const { handler, app, restore } = await installAndGrabHandler();
+    try {
+      const registry = await import('../secondaryWindowRegistry');
+      const contents = {
+        id: 501,
+        isDestroyed: () => false,
+        getType: () => 'window',
+        getOSProcessId: () => 5150,
+        getURL: () => 'https://sensitive.invalid/chat?token=secret',
+        getTitle: () => 'Private chat title',
+      };
+      const win = Object.assign(new EventEmitter(), {
+        webContents: contents,
+        isDestroyed: () => false,
+      });
+      registry.registerSecondaryAppWindow(win as unknown as Electron.BrowserWindow, {
+        bootSession: 'synthetic-boot',
+        bootDeviceId: null,
+      });
+      handler(undefined, contents, { reason: 'oom', exitCode: 9 });
+      await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(1));
+      const logged = mocks.logger.error.mock.calls.at(-1)?.[0] as string;
+      expect(logged).toBe(
+        `render-process-gone: reason=oom exitCode=9 role=secondary webContentsId=501 rendererPid=5150 electron=${expectedElectronVersion()}`,
+      );
+      expect(logged).not.toContain('sensitive.invalid');
+      expect(logged).not.toContain('secret');
+      expect(logged).not.toContain('Private chat title');
+    } finally {
+      restore();
+    }
+  });
+
+  it('logs sanitized diagnostics with an unregistered window fatal crash', async () => {
+    const { handler, app, restore } = await installAndGrabHandler();
+    try {
+      const contents = {
+        id: 77,
+        isDestroyed: () => false,
+        getType: () => 'window',
+        getOSProcessId: () => 7777,
+      };
+      handler(undefined, contents, { reason: 'oom', exitCode: 9 });
+      await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(1));
+      expect(mocks.logger.error).toHaveBeenCalledWith(
+        `render-process-gone: reason=oom exitCode=9 role=unregistered webContentsId=77 rendererPid=7777 electron=${expectedElectronVersion()}`,
+      );
+    } finally {
+      restore();
+    }
+  });
+
+  it('logs sanitized diagnostics for isolated webview renderers', async () => {
+    const { handler, app, restore } = await installAndGrabHandler();
+    try {
+      const contents = {
+        id: 42,
+        isDestroyed: () => false,
+        getType: () => 'webview',
+        getOSProcessId: () => 4343,
+        getURL: () => 'https://sensitive.invalid/webview',
+      };
+      handler(undefined, contents, { reason: 'oom', exitCode: 1 });
+      const logged = mocks.logger.warn.mock.calls.at(-1)?.[0] as string;
+      expect(logged).toBe(
+        `webview guest render-process-gone (isolated, no shutdown): reason=oom exitCode=1 role=webview webContentsId=42 rendererPid=4343 electron=${expectedElectronVersion()}`,
+      );
+      expect(logged).not.toContain('sensitive.invalid');
+      expect(mocks.logger.error).not.toHaveBeenCalled();
+      expect(app.exit).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
+
+  it('logs sanitized diagnostics for tracked isolated renderers', async () => {
+    const { handler, app, restore } = await installAndGrabHandler();
+    try {
+      const lifecycle = await import('../lifecycle');
+      const contents = {
+        id: 47,
+        isDestroyed: () => false,
+        getType: () => 'window',
+        getOSProcessId: () => 4747,
+      };
+      lifecycle.trackIsolatedRenderer(contents as unknown as Electron.WebContents, 'Windows quota panel');
+      handler(undefined, contents, { reason: 'oom', exitCode: 1 });
+      expect(mocks.logger.warn).toHaveBeenCalledWith(
+        `Windows quota panel render-process-gone (isolated, no shutdown): reason=oom exitCode=1 role=tracked-isolated webContentsId=47 rendererPid=4747 electron=${expectedElectronVersion()}`,
+      );
+      expect(mocks.logger.error).not.toHaveBeenCalled();
+      expect(app.exit).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
+
+  it('logs sanitized diagnostics for a retired main renderer', async () => {
+    const { openWindow, handler, app, restore } = await installAndGrabHandler();
+    try {
+      const old = {
+        id: 41,
+        isDestroyed: () => false,
+        getType: () => 'window',
+        getOSProcessId: () => 4141,
+      };
+      openWindow(old);
+      openWindow({ ...old, id: 42, getOSProcessId: () => 4242 });
+      handler(undefined, old, { reason: 'crashed', exitCode: 5 });
+      expect(mocks.logger.warn).toHaveBeenCalledWith(
+        `retired main renderer render-process-gone (isolated, no shutdown): reason=crashed exitCode=5 role=retired-main webContentsId=41 rendererPid=4141 electron=${expectedElectronVersion()}`,
+      );
+      expect(mocks.logger.error).not.toHaveBeenCalled();
+      expect(app.exit).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
+
+  it('logs sanitized diagnostics when an external kill reloads the main renderer', async () => {
+    const contents = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      getOSProcessId: () => 1111,
+      reload: vi.fn(),
+    });
+    const { handler, app, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'killed', exitCode: 15 });
+      handler(undefined, contents, { reason: 'killed', exitCode: 15 });
+      contents.emit('did-finish-load');
+      expect(mocks.logger.warn).toHaveBeenCalledWith(
+        `main renderer was killed externally; reloading (1/2) role=main webContentsId=1 rendererPid=1111 electron=${expectedElectronVersion()}`,
+      );
+      expect(mocks.logger.warn).toHaveBeenCalledWith(
+        `main renderer was killed externally; reloading (2/2) role=main webContentsId=1 rendererPid=1111 electron=${expectedElectronVersion()}`,
+      );
+      expect(contents.reload).toHaveBeenCalledTimes(2);
+      expect(mocks.logger.error).not.toHaveBeenCalled();
+      expect(app.exit).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
+
+  it('logs the killed renderer pid before reload swaps in a new process', async () => {
+    let pid = 1111;
+    const contents = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      getOSProcessId: () => pid,
+      reload: vi.fn(() => {
+        pid = 2222;
+      }),
+    });
+    const { handler, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'killed', exitCode: 15 });
+      handler(undefined, contents, { reason: 'killed', exitCode: 15 });
+      expect(mocks.logger.warn).toHaveBeenNthCalledWith(
+        1,
+        `main renderer was killed externally; reloading (1/2) role=main webContentsId=1 rendererPid=1111 electron=${expectedElectronVersion()}`,
+      );
+      expect(mocks.logger.warn).toHaveBeenNthCalledWith(
+        2,
+        `main renderer was killed externally; reloading (2/2) role=main webContentsId=1 rendererPid=2222 electron=${expectedElectronVersion()}`,
+      );
+    } finally {
+      restore();
+    }
+  });
+
+  it('logs diagnostics when repeated reload timeouts shut the main renderer down', async () => {
+    vi.useFakeTimers();
+    const contents = {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      getOSProcessId: () => 4242,
+      reload: vi.fn(),
+    };
+    const { handler, app, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'killed', exitCode: 15 });
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(app.exit).toHaveBeenCalledWith(1);
+      expect(mocks.logger.error).toHaveBeenCalledWith(
+        `main renderer did not recover after external kill — shutting down role=main webContentsId=1 rendererPid=4242 electron=${expectedElectronVersion()}`,
+      );
+    } finally {
+      restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('logs sanitized diagnostics when an external kill closes a secondary window', async () => {
+    const { handler, app, restore } = await installAndGrabHandler();
+    try {
+      const registry = await import('../secondaryWindowRegistry');
+      const contents = {
+        id: 601,
+        isDestroyed: () => false,
+        getType: () => 'window',
+        getOSProcessId: () => 6161,
+        getURL: () => '',
+      };
+      let destroyed = false;
+      const win = Object.assign(new EventEmitter(), {
+        webContents: contents,
+        isDestroyed: () => destroyed,
+        destroy: vi.fn(() => {
+          destroyed = true;
+        }),
+      });
+      registry.registerSecondaryAppWindow(win as unknown as Electron.BrowserWindow, {
+        bootSession: 'synthetic-boot',
+        bootDeviceId: null,
+      });
+      handler(undefined, contents, { reason: 'killed', exitCode: 15 });
+      await vi.waitFor(() => expect(win.destroy).toHaveBeenCalledOnce());
+      expect(mocks.logger.warn).toHaveBeenCalledWith(
+        `secondary window renderer was killed externally; closing the window role=secondary webContentsId=601 rendererPid=6161 electron=${expectedElectronVersion()}`,
+      );
+      expect(mocks.logger.error).not.toHaveBeenCalled();
+      expect(app.exit).not.toHaveBeenCalled();
+      expect(mocks.spawn).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
+
+  it('degrades rendererPid when a destroyed webContents still has readable metadata', async () => {
+    const { handler, app, restore } = await installAndGrabHandler();
+    try {
+      const getOSProcessId = vi.fn(() => 4242);
+      const contents = {
+        id: 42,
+        isDestroyed: () => true,
+        getType: () => 'webview',
+        getOSProcessId,
+      };
+      expect(() => handler(undefined, contents, { reason: 'crashed', exitCode: 5 })).not.toThrow();
+      expect(getOSProcessId).not.toHaveBeenCalled();
+      expect(mocks.logger.warn).toHaveBeenCalledWith(
+        `unidentified render-process-gone (isolated, no shutdown): reason=crashed exitCode=5 role=unidentified webContentsId=42 rendererPid=unavailable electron=${expectedElectronVersion()}`,
+      );
+      expect(mocks.logger.error).not.toHaveBeenCalled();
+      expect(app.exit).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
+
+  it('degrades rendererPid when getOSProcessId is missing', async () => {
+    const { handler, app, restore } = await installAndGrabHandler();
+    try {
+      const contents = { id: 43, isDestroyed: () => false, getType: () => 'webview' };
+      expect(() => handler(undefined, contents, { reason: 'oom', exitCode: 1 })).not.toThrow();
+      expect(mocks.logger.warn).toHaveBeenCalledWith(
+        `webview guest render-process-gone (isolated, no shutdown): reason=oom exitCode=1 role=webview webContentsId=43 rendererPid=unavailable electron=${expectedElectronVersion()}`,
+      );
+      expect(mocks.logger.error).not.toHaveBeenCalled();
+      expect(app.exit).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
+  });
+
+  it.each([0, -5, 1.5, Number.NaN, Number.POSITIVE_INFINITY])(
+    'degrades rendererPid for invalid pid %s',
+    async (pid) => {
+      const { handler, app, restore } = await installAndGrabHandler();
+      try {
+        const contents = {
+          id: 44,
+          isDestroyed: () => false,
+          getType: () => 'webview',
+          getOSProcessId: () => pid,
+        };
+        handler(undefined, contents, { reason: 'oom', exitCode: 1 });
+        expect(mocks.logger.warn).toHaveBeenCalledWith(
+          `webview guest render-process-gone (isolated, no shutdown): reason=oom exitCode=1 role=webview webContentsId=44 rendererPid=unavailable electron=${expectedElectronVersion()}`,
+        );
+        expect(app.exit).not.toHaveBeenCalled();
+      } finally {
+        restore();
+      }
+    },
+  );
+
+  it.each([
+    {
+      accessor: 'id',
+      role: 'main',
+      details: { reason: 'crashed', exitCode: 5 },
+      prefix: 'render-process-gone: reason=crashed exitCode=5',
+      webContentsId: 'unavailable',
+      rendererPid: '4242',
+      exits: true,
+    },
+    {
+      accessor: 'isDestroyed',
+      role: 'unidentified',
+      details: { reason: 'oom', exitCode: 1 },
+      prefix: 'unidentified render-process-gone (isolated, no shutdown): reason=oom exitCode=1',
+      webContentsId: '42',
+      rendererPid: 'unavailable',
+      exits: false,
+    },
+    {
+      accessor: 'getOSProcessId',
+      role: 'webview',
+      details: { reason: 'oom', exitCode: 1 },
+      prefix: 'webview guest render-process-gone (isolated, no shutdown): reason=oom exitCode=1',
+      webContentsId: '42',
+      rendererPid: 'unavailable',
+      exits: false,
+    },
+  ] as const)(
+    'degrades safely when reading $accessor throws',
+    async ({ accessor, role, details, prefix, webContentsId, rendererPid, exits }) => {
+      const contents: {
+        id: number;
+        isDestroyed: () => boolean;
+        getType: () => string;
+        getOSProcessId: () => number;
+      } = {
+        id: 42,
+        isDestroyed: () => false,
+        getType: () => (accessor === 'id' ? 'window' : 'webview'),
+        getOSProcessId: () => 4242,
+      };
+      if (accessor === 'id') {
+        Object.defineProperty(contents, 'id', {
+          get(): number {
+            throw new TypeError('Object has been destroyed');
+          },
+        });
+      } else if (accessor === 'isDestroyed') {
+        contents.isDestroyed = () => {
+          throw new TypeError('Object has been destroyed');
+        };
+      } else {
+        contents.getOSProcessId = () => {
+          throw new TypeError('Object has been destroyed');
+        };
+      }
+      const { handler, app, restore } = await installAndGrabHandler(accessor === 'id' ? contents : undefined);
+      try {
+        expect(() => handler(undefined, contents, details)).not.toThrow();
+        const expected = `${prefix} role=${role} webContentsId=${webContentsId} rendererPid=${rendererPid} electron=${expectedElectronVersion()}`;
+        if (exits) {
+          await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(1));
+          expect(mocks.logger.error).toHaveBeenCalledWith(expected);
+        } else {
+          expect(mocks.logger.warn).toHaveBeenCalledWith(expected);
+          expect(mocks.logger.error).not.toHaveBeenCalled();
+          expect(app.exit).not.toHaveBeenCalled();
+        }
+      } finally {
+        restore();
+      }
+    },
+  );
+
+  it('logs the Electron runtime version when process.versions.electron is present', async () => {
+    const { handler, app, restore } = await installAndGrabHandler();
+    const descriptor = Object.getOwnPropertyDescriptor(process.versions, 'electron');
+    try {
+      Object.defineProperty(process.versions, 'electron', {
+        value: '37.2.1',
+        configurable: true,
+        writable: true,
+      });
+      const contents = {
+        id: 45,
+        isDestroyed: () => false,
+        getType: () => 'webview',
+        getOSProcessId: () => 4545,
+      };
+      handler(undefined, contents, { reason: 'oom', exitCode: 1 });
+      expect(mocks.logger.warn).toHaveBeenCalledWith(
+        'webview guest render-process-gone (isolated, no shutdown): reason=oom exitCode=1 role=webview webContentsId=45 rendererPid=4545 electron=37.2.1',
+      );
+      expect(app.exit).not.toHaveBeenCalled();
+    } finally {
+      restore();
+      if (descriptor) Object.defineProperty(process.versions, 'electron', descriptor);
+      else delete (process.versions as Record<string, string | undefined>).electron;
+    }
+  });
+
+  it('reloads the main renderer after crashes within the budget, logs sanitized diagnostics with crashed pid, and shuts down once budget is exhausted', async () => {
+    vi.useFakeTimers();
+    let pid = 4141;
+    const contents = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      getOSProcessId: () => pid,
+      reload: vi.fn(() => {
+        pid += 1000;
+      }),
+    });
+    const { handler, fatal, app, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'crashed', exitCode: -1073741819 });
+      expect(contents.reload).toHaveBeenCalledTimes(1);
+      expect(app.exit).not.toHaveBeenCalled();
+      expect(fatal).not.toHaveBeenCalled();
+      expect(mocks.spawn).not.toHaveBeenCalled();
+      expect(mocks.logger.error).toHaveBeenCalledWith(
+        `render-process-gone: reason=crashed exitCode=-1073741819 role=main webContentsId=1 rendererPid=4141 electron=${expectedElectronVersion()} — reloading main renderer (1/2)`,
+      );
+
+      contents.emit('did-finish-load');
+      await vi.advanceTimersByTimeAsync(35_000);
+      expect(contents.reload).toHaveBeenCalledTimes(1);
+      expect(app.exit).not.toHaveBeenCalled();
+
+      handler(undefined, contents, { reason: 'crashed', exitCode: -1073741819 });
+      expect(contents.reload).toHaveBeenCalledTimes(2);
+      expect(app.exit).not.toHaveBeenCalled();
+      expect(mocks.logger.error).toHaveBeenCalledWith(
+        `render-process-gone: reason=crashed exitCode=-1073741819 role=main webContentsId=1 rendererPid=5141 electron=${expectedElectronVersion()} — reloading main renderer (2/2)`,
+      );
+      contents.emit('did-finish-load');
+
+      handler(undefined, contents, { reason: 'crashed', exitCode: -1073741819 });
+      await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(1));
+      expect(contents.reload).toHaveBeenCalledTimes(2);
+      expect(fatal.mock.calls).toEqual([['render-process-gone:crashed']]);
+      expect(mocks.spawn).toHaveBeenCalledOnce();
+      expect(mocks.logger.error).toHaveBeenCalledWith(
+        expect.stringContaining('main renderer crash recovery budget exhausted'),
+      );
+    } finally {
+      restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('allows main renderer crash recovery again after the ten-minute budget window expires', async () => {
+    vi.useFakeTimers();
+    const contents = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      reload: vi.fn(),
+    });
+    const { handler, fatal, app, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'crashed', exitCode: 5 });
+      contents.emit('did-finish-load');
+      handler(undefined, contents, { reason: 'crashed', exitCode: 5 });
+      contents.emit('did-finish-load');
+      await vi.advanceTimersByTimeAsync(10 * 60 * 1000 + 1);
+      handler(undefined, contents, { reason: 'crashed', exitCode: 5 });
+      expect(contents.reload).toHaveBeenCalledTimes(3);
+      expect(fatal).not.toHaveBeenCalled();
+      expect(app.exit).not.toHaveBeenCalled();
+      contents.emit('did-finish-load');
+    } finally {
+      restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('retries main renderer crash recovery on main-frame load failure and shuts down after budget exhaustion', async () => {
+    const contents = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      reload: vi.fn(),
+    });
+    const { handler, fatal, app, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'crashed', exitCode: 5 });
+      expect(contents.reload).toHaveBeenCalledTimes(1);
+      contents.emit('did-fail-load', undefined, -3, 'ERR_ABORTED', 'http://localhost', true);
+      contents.emit('did-fail-load', undefined, -2, 'ERR_FAILED', 'http://localhost', false);
+      expect(contents.reload).toHaveBeenCalledTimes(1);
+      contents.emit('did-fail-load', undefined, -2, 'ERR_FAILED', 'http://localhost', true);
+      expect(contents.reload).toHaveBeenCalledTimes(2);
+      expect(app.exit).not.toHaveBeenCalled();
+      contents.emit('did-fail-load', undefined, -2, 'ERR_FAILED', 'http://localhost', true);
+      await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(1));
+      expect(contents.reload).toHaveBeenCalledTimes(2);
+      expect(fatal.mock.calls).toEqual([['render-process-gone:crashed']]);
+      expect(mocks.spawn).toHaveBeenCalledOnce();
+    } finally {
+      restore();
+    }
+  });
+
+  it('retries main renderer crash recovery after reload timeout and shuts down when budget is exhausted', async () => {
+    vi.useFakeTimers();
+    const contents = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      getOSProcessId: () => 4242,
+      reload: vi.fn(),
+    });
+    const { handler, fatal, app, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'crashed', exitCode: 5 });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(contents.reload).toHaveBeenCalledTimes(2);
+      expect(app.exit).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(1));
+      expect(contents.reload).toHaveBeenCalledTimes(2);
+      expect(fatal.mock.calls).toEqual([['render-process-gone:crashed']]);
+      expect(mocks.logger.error).toHaveBeenCalledWith(
+        `main renderer did not recover after crash — shutting down role=main webContentsId=1 rendererPid=4242 electron=${expectedElectronVersion()}`,
+      );
+      expect(mocks.spawn).toHaveBeenCalledOnce();
+    } finally {
+      restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('falls back to shutdown immediately when main renderer crash reload throws', async () => {
+    const throwingContents = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      getOSProcessId: () => 4242,
+      reload: vi.fn(() => {
+        throw new Error('reload failed');
+      }),
+    });
+    const { handler, fatal, app, restore } = await installAndGrabHandler(throwingContents);
+    try {
+      handler(undefined, throwingContents, { reason: 'crashed', exitCode: 5 });
+      await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(1));
+      expect(fatal.mock.calls).toEqual([['render-process-gone:crashed']]);
+      expect(mocks.logger.error).toHaveBeenCalledWith(
+        `failed to reload main renderer after crash role=main webContentsId=1 rendererPid=4242 electron=${expectedElectronVersion()}`,
+        expect.any(Error),
+      );
+    } finally {
+      restore();
+    }
+  });
+
+  it('does not reload a crashed main renderer when the app is already quitting', async () => {
+    const quittingContents = Object.assign(new EventEmitter(), {
+      id: 2,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      reload: vi.fn(),
+    });
+    const { openWindow, handler, fatal, app, restore } = await installAndGrabHandler();
+    try {
+      openWindow(quittingContents, () => true);
+      handler(undefined, quittingContents, { reason: 'crashed', exitCode: 5 });
+      await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(1));
+      expect(quittingContents.reload).not.toHaveBeenCalled();
+      expect(fatal.mock.calls).toEqual([['render-process-gone:crashed']]);
+    } finally {
+      restore();
+    }
+  });
+
+  it('clears a pending external-kill reload timer when crash recovery starts and stops retrying once shutdown begins', async () => {
+    vi.useFakeTimers();
+    const contents = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+      getType: () => 'window',
+      reload: vi.fn(),
+    });
+    const { handler, app, restore } = await installAndGrabHandler(contents);
+    try {
+      handler(undefined, contents, { reason: 'killed', exitCode: 15 });
+      expect(contents.reload).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(25_000);
+      handler(undefined, contents, { reason: 'crashed', exitCode: 5 });
+      expect(contents.reload).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(contents.reload).toHaveBeenCalledTimes(2);
+      expect(app.exit).not.toHaveBeenCalled();
+
+      const beforeQuitCall = (
+        vi.mocked(app.on).mock.calls as unknown as Array<[string, (e: { preventDefault(): void }) => void]>
+      ).find(([event]) => event === 'before-quit');
+      expect(beforeQuitCall).toBeDefined();
+      beforeQuitCall![1]({ preventDefault: vi.fn() });
+      await vi.waitFor(() => expect(app.exit).toHaveBeenCalledWith(0));
+      await vi.advanceTimersByTimeAsync(35_000);
+      expect(contents.reload).toHaveBeenCalledTimes(2);
+      expect(app.exit).toHaveBeenCalledTimes(1);
+    } finally {
+      restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('logs sanitized diagnostics when a crash closes a secondary window without shutting down', async () => {
+    const { handler, app, restore } = await installAndGrabHandler();
+    try {
+      const registry = await import('../secondaryWindowRegistry');
+      const contents = {
+        id: 602,
+        isDestroyed: () => false,
+        getType: () => 'window',
+        getOSProcessId: () => 6262,
+        getURL: () => 'https://sensitive.invalid/chat?token=secret',
+        getTitle: () => 'Private chat title',
+      };
+      let destroyed = false;
+      const win = Object.assign(new EventEmitter(), {
+        webContents: contents,
+        isDestroyed: () => destroyed,
+        destroy: vi.fn(() => {
+          destroyed = true;
+        }),
+      });
+      registry.registerSecondaryAppWindow(win as unknown as Electron.BrowserWindow, {
+        bootSession: 'synthetic-boot',
+        bootDeviceId: null,
+      });
+      handler(undefined, contents, { reason: 'crashed', exitCode: 5 });
+      await vi.waitFor(() => expect(win.destroy).toHaveBeenCalledOnce());
+      const logged = mocks.logger.error.mock.calls.at(-1)?.[0] as string;
+      expect(logged).toBe(
+        `render-process-gone: reason=crashed exitCode=5 role=secondary webContentsId=602 rendererPid=6262 electron=${expectedElectronVersion()} — closing secondary window`,
+      );
+      expect(logged).not.toContain('sensitive.invalid');
+      expect(logged).not.toContain('secret');
+      expect(logged).not.toContain('Private chat title');
+      expect(app.exit).not.toHaveBeenCalled();
     } finally {
       restore();
     }
