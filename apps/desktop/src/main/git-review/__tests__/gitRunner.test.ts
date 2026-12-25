@@ -142,6 +142,36 @@ describe('git-review gitRunner', () => {
     }
   });
 
+  it('settles after exit once held pipes go quiet without losing late output', async () => {
+    vi.useFakeTimers();
+    const defer = globalThis.setImmediate;
+    const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(),
+      stdin: { end: vi.fn() }, kill: vi.fn() });
+    const immediate = vi.spyOn(globalThis, 'setImmediate').mockImplementationOnce(((callback: () => void) => {
+      child.stdout.emit('data', Buffer.from('tail'));
+      return defer(callback);
+    }) as typeof setImmediate);
+    try {
+      vi.mocked(spawn).mockReturnValueOnce(child as never);
+      const result = runGit(['push'], { timeoutMs: 5_000, settleAfterExit: true });
+      const settled = expect(result).resolves.toMatchObject({ exitCode: 0, stdout: 'x'.repeat(4 * 1024 * 1024) + 'tail' });
+      await vi.advanceTimersByTimeAsync(0);
+      child.emit('exit', 0, null);
+      for (let chunk = 0; chunk < 16; chunk++) {
+        await vi.advanceTimersByTimeAsync(50);
+        child.stdout.emit('data', Buffer.alloc(256 * 1024, 'x'));
+      }
+      await vi.advanceTimersByTimeAsync(5_000);
+      await settled;
+      child.stdout.emit('data', Buffer.from('background'));
+      expect(child.kill).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      immediate.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['complete', 'idle', 'absolute'] as const)('observes clone progress until %s', async (outcome) => {
     vi.useFakeTimers();
     try {

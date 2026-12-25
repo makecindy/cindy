@@ -3,6 +3,7 @@ import { commitContextRebuildWithPorts } from '../contextRebuildPersistence.js';
 import { rebroadcastAgentSwitchBoundaryWith } from '../agentSwitchRows.js';
 import { patchMessageAgentMetaWithResultRow, findVisibleToolUseMessageByAliasesRow,
   writeMessageContentRow, rollbackAssistantMessageRow, readVisiblePiUserEntry, writeWindowMessageAgentMeta } from '../messageMutations.js';
+import { cancelPendingAsyncAskUserByRequestId } from '../staleAsyncAskUserReconcile.js';
 import type { MessageAgentMetaPatchResult, VisibleToolUseMessageLink } from '../messageMutations.js';
 export type { MessageAgentMetaPatchResult, VisibleToolUseMessageLink } from '../messageMutations.js';
 import { broadcastSubagentRunsInvalidated } from './subagentRuns.js';
@@ -597,7 +598,7 @@ export function broadcastMessageRow(
   broadcastOwnedPayload('local-db:messages:created', { sessionId, message }, ownerScope, localWindowsOnly);
   if (!localWindowsOnly && (msg.role === 'user' || msg.role === 'assistant')) {
     if (hasTaskChangeListener('message')) publishTaskChange({ kind: 'message', sessionId, message }, ownerStampForBroadcast(ownerScope));
-    scheduleBotRemoteResourceChangedForSession(sessionId, ownerScope?.ownerScopeKey);
+    scheduleBotRemoteResourceChangedForSession(sessionId, ownerScope?.ownerScopeKey, 'message');
   }
   if (
     msg.role === 'user' ||
@@ -1064,6 +1065,23 @@ export async function updateMessageContent(
     invalidateSessionGetFlight(sessionId);
   }
   return finishMessageContentEdit(dbClient, sessionId, clientId, updated, ownerScope, isCurrent, original, undefined, finalSnapshot?.isCurrent);
+}
+
+export async function reconcilePendingAsyncAskUserByRequestId(
+  sessionId: string,
+  requestId: string,
+  acceptedAt = Date.now(),
+): Promise<Message[]> {
+  if (!sessionId || !requestId) return [];
+  const dbClient = getDbClient();
+  invalidateSessionGetFlight(sessionId);
+  let rows: Awaited<ReturnType<typeof cancelPendingAsyncAskUserByRequestId>>;
+  try {
+    rows = await cancelPendingAsyncAskUserByRequestId(dbClient, sessionId, requestId, acceptedAt);
+  } finally {
+    invalidateSessionGetFlight(sessionId);
+  }
+  return rows.map((row) => messageToCamel(row));
 }
 
 export function withAccountMessageEditAdmission<T>(edit: (sessionId: string, clientId: string, content: unknown) => Promise<T>) {

@@ -30,6 +30,7 @@ import {
   ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE,
   ACP_SIGN_IN_REQUIRED_MESSAGE,
   ACP_ACTION_REQUIRED_REASON,
+  isAcpUnreadableMediaRejectionMessage,
 } from '@cindy/maker-shared/error-redaction';
 import { NotSupportedError, type Capabilities, type ManualCompactResult } from '../../types/capabilities.js';
 import type { Effort, PermissionMode, UserContentBlock, UserMessage } from '../../types/common.js';
@@ -65,6 +66,7 @@ import {
   buildStartupContextFootprint,
   deriveContextSessionMode,
 } from '../shared/context-footprint.js';
+import { isShellDesktopInputCommand, SHELL_DESKTOP_INPUT_DENIAL_REASON } from '../shared/desktop-input-shell.js';
 import { isNetworkishErrorMessage } from '../shared/network-error.js';
 import {
   assertReviewMessageContentPaths,
@@ -275,6 +277,7 @@ export interface OpenAcpSessionOptions {
   hostToolsOnly?: { mcpName: string; storageDirectory: string };
   requiredMcpServers?: readonly string[];
   getOrcaRole?: () => unknown;
+  isOrcaWorker?: () => boolean;
   resumeSessionId?: string;
   personalSystemPrompt?: string;
   contextSnapshot?: AcpContextSnapshotSource;
@@ -304,6 +307,7 @@ export interface OpenAcpSessionOptions {
   onContextWatermarkChange?: (nativeSessionId: string, state: AcpContextWatermarkState) => void;
   bindOrcaDiscoveryBriefing?: StartSessionOptions['bindPluginEngineOrcaDiscoveryBriefing'];
   resumedCompanionBriefing?: string;
+  initialRemoteWorkerBriefing?: string;
   readRoleBriefing?: () => { text: string; onSent: () => void } | undefined;
   getPersistentRoleBriefing?: () => string | undefined;
   skillCommandNames?: readonly string[];
@@ -379,7 +383,10 @@ export class AcpAccountError extends Error {
         ? '[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The plugin engine account requires login'
         : 'The plugin engine service is currently overloaded');
     this.name = 'AcpAccountError';
-    this.signals = acpCindyErrorSignals(classified);
+    this.signals = {
+      ...acpCindyErrorSignals(classified),
+      ...(classified.kind === 'usage-limit' && classified.model ? { model: classified.model } : {}),
+    };
   }
 }
 
@@ -442,10 +449,6 @@ function isAcpInputTokenOverflow(message: string): boolean {
   if (match[2] === undefined) return true;
   const input = Number(match[2]);
   return Number.isSafeInteger(input) && input > limit;
-}
-
-function isAcpUnreadableMediaRejection(message: string): boolean {
-  return /^(?:agent executor error: )?(?:generating and executing: )?INVALID_ARGUMENT \(code 400\): Unable to process input: the file or media data is empty, corrupted, or malformed\.?$/i.test(message);
 }
 
 function resumeRpcReason(error: AcpRpcError): string {
@@ -997,6 +1000,7 @@ export class AcpSession {
   private readonly subagents: AcpSubagents;
   private acceptedMcpServers: readonly string[];
   private mountedMcpFingerprints: Map<string, string>;
+  private readonly isOrcaWorker: OpenAcpSessionOptions['isOrcaWorker'];
   private readonly getOrcaRole: OpenAcpSessionOptions['getOrcaRole'];
   private readonly getPersistentRoleBriefing: OpenAcpSessionOptions['getPersistentRoleBriefing'];
   private readonly pendingPrompts: QueuedPrompt[] = [];
@@ -1117,6 +1121,7 @@ export class AcpSession {
     this.resolveMcpServers = init.options.resolveMcpServers;
     this.requiredMcpServers = init.options.requiredMcpServers ?? [];
     this.getOrcaRole = init.options.getOrcaRole;
+    this.isOrcaWorker = init.options.isOrcaWorker;
     this.getPersistentRoleBriefing = init.options.getPersistentRoleBriefing;
     this.configOptions = init.configOptions;
     this.effortOverridden = init.resumeOutcome !== 'new';
@@ -1175,6 +1180,7 @@ export class AcpSession {
       hasOrca: init.acceptedMcpServers.includes('cindy_orca'),
     });
     this.readRoleBriefing = init.options.readRoleBriefing;
+    this.pendingLegacyRoleBriefing = init.options.initialRemoteWorkerBriefing;
     for (const name of init.options.skillCommandNames ?? []) {
       const trimmed = name.trim().replace(/^\/+/, '').toLowerCase();
       if (trimmed) this.commandNames.add(trimmed);
@@ -1714,15 +1720,20 @@ export class AcpSession {
   }
 
   async setVendorOptions(patch: Record<string, unknown>): Promise<void> {
+    const wasRemoteWorker = this.isOrcaWorker?.() && !this.getOrcaRole?.();
     this.onVendorOptionsChange?.(patch);
     if (patch.orcaRole === 'lead' || patch.orcaRole === 'worker') {
       this.readOrcaDiscoveryBriefing?.()?.onSent();
       this.readOrcaDiscoveryBriefing = undefined;
     }
-    if (patch.orcaRole === null) {
+    if (patch.orcaRole === null || (patch.orcaRemoteWorker === false && !this.getOrcaRole?.())) {
       this.readRoleBriefing = undefined;
-      this.pendingLegacyRoleBriefing = undefined;
-      this.lastDeliveredRoleBriefing = undefined;
+      if (patch.orcaRole === null || wasRemoteWorker) {
+        this.pendingLegacyRoleBriefing = wasRemoteWorker
+          ? 'Your Orca Worker assignment has ended. Normal user question tools are available again. This notice carries no user instruction or permission.'
+          : undefined;
+        this.lastDeliveredRoleBriefing = undefined;
+      }
       return;
     }
     const roleBriefing = patch.pluginEngineRoleBriefing;
@@ -1927,6 +1938,7 @@ export class AcpSession {
       type: 'compact_boundary',
       turnScope: 'background',
       data: {
+        boundaryId: `acp-compact:${randomUUID()}`,
         trigger: 'manual',
         ...(tokensBefore !== undefined ? { preTokens: tokensBefore } : {}),
         ...(tokensAfter !== undefined ? { postTokens: tokensAfter } : {}),
@@ -2336,7 +2348,7 @@ export class AcpSession {
       const currentRoleText = this.lastDeliveredRoleBriefing ?? this.getPersistentRoleBriefing?.();
       const restoredRoleText = this.compactionDynamicBriefingPending
         && !deliveredRoleText
-        && this.getOrcaRole?.()
+        && (this.getOrcaRole?.() || this.isOrcaWorker?.())
         && currentRoleText
         && !baseBriefing?.includes(currentRoleText)
         ? currentRoleText
@@ -2684,6 +2696,7 @@ export class AcpSession {
         reason: classified.kind === 'usage-limit' ? 'acp-usage-limit' : 'acp-overloaded',
         signals: {
           ...acpCindyErrorSignals(classified),
+          ...(classified.kind === 'usage-limit' && classified.model ? { model: classified.model } : {}),
           ...(classified.kind === 'usage-limit' && this.providerId ? { providerId: this.providerId } : {}),
         },
       };
@@ -2696,8 +2709,12 @@ export class AcpSession {
           signals: { sdkError: 'invalid_request', usageLimit: false },
         };
       }
-      if (isAcpUnreadableMediaRejection(error.peerMessage)) {
-        return { error: error.message, reason: 'acp-request-failed', signals: { errorStatus: 400, usageLimit: false } };
+      if (isAcpUnreadableMediaRejectionMessage(error.peerMessage)) {
+        return {
+          error: error.message,
+          reason: 'acp-request-failed',
+          signals: { errorStatus: 400, usageLimit: false, unreadableMedia: true },
+        };
       }
       if (isAcpInputTokenOverflow(error.peerMessage)) {
         return { error: error.message, reason: CONTEXT_OVERFLOW_REASON, signals: { usageLimit: false } };
@@ -2810,14 +2827,22 @@ export class AcpSession {
     const before = this.autoCompactBaseline;
     const dropped = reading > 0 && reading < before;
     if (latest === null && before > 0 && this.contextSelectionPending === 0 && !this.closing && !this.ended) {
-      this.emitAutoCompactBoundary(reading === 0 || dropped ? before : undefined, dropped ? reading : undefined);
+      this.emitAutoCompactBoundary(
+        reading === 0 || dropped ? before : undefined,
+        dropped ? reading : undefined,
+        !this.turn && dropped && Number.isSafeInteger(used) ? this.reportedContextWindow : undefined,
+      );
     }
     this.latestCompactedContext = latest === null || latest === 0 ? Math.max(reading, 0)
       : reading > 0 ? Math.min(latest, reading) : latest;
     this.autoCompactBaseline = dropped ? reading : 0;
   }
 
-  private emitAutoCompactBoundary(preTokens: number | undefined, postTokens: number | undefined): void {
+  private emitAutoCompactBoundary(
+    preTokens: number | undefined,
+    postTokens: number | undefined,
+    contextWindow: number | undefined,
+  ): void {
     this.logger?.info('acp: the agent compacted its context; showing an automatic compaction divider', {
       sessionId: this.id,
       preTokens: preTokens ?? null,
@@ -2829,9 +2854,11 @@ export class AcpSession {
       type: 'compact_boundary',
       ...(this.turn ? {} : { turnScope: 'background' as const }),
       data: {
+        boundaryId: `acp-compact:${randomUUID()}`,
         trigger: 'auto',
         ...(preTokens !== undefined ? { preTokens } : {}),
         ...(postTokens !== undefined ? { postTokens } : {}),
+        ...(contextWindow !== undefined ? { contextWindow } : {}),
       },
     });
   }
@@ -3361,6 +3388,11 @@ export class AcpSession {
       }
       return allowOnce ? selected(allowOnce) : rejectMissingAllowOption();
     }
+    const shellCommand = toolCall.kind === 'execute' && !mcpTarget ? asRecord(toolCall.rawInput)?.command : undefined;
+    if (typeof shellCommand === 'string' && isShellDesktopInputCommand(shellCommand)) {
+      this.reportPermissionDenial({ source: 'system', cause: 'shell-desktop-input', logLevel: 'info' });
+      return rejectDecision(formatPermissionDenial('system', SHELL_DESKTOP_INPUT_DENIAL_REASON));
+    }
     if (this.permissionMode === 'bypassPermissions') {
       return allowDecision();
     }
@@ -3665,6 +3697,7 @@ export class AcpSession {
     if (!form) {
       throw new AcpHandlerError(JSONRPC_INVALID_PARAMS, 'Unsupported ACP elicitation form');
     }
+    if (this.isOrcaWorker?.()) return { action: 'decline' };
     const resolver = this.resolver;
     if (!resolver) return { action: 'cancel' };
 

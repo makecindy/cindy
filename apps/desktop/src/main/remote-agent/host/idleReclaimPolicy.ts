@@ -185,7 +185,7 @@ export function memoryDangerThresholds(
   return { enterBytes, exitBytes };
 }
 
-type V8PressureSnapshot = Pick<
+export type V8PressureSnapshot = Pick<
   HostMemorySnapshot,
   'v8HeapUsedBytes' | 'v8HeapLimitBytes' | 'v8CodeCommittedBytes' | 'v8CodeLimitBytes'
 >;
@@ -232,6 +232,15 @@ export function readProcessV8HeapSnapshot(): V8PressureSnapshot | null {
       ? { v8CodeCommittedBytes: readV8CodeSpace().committedBytes, v8CodeLimitBytes: V8_CODE_RANGE_LIMIT_BYTES }
       : {}),
   };
+}
+
+export function readValidProcessV8Pressure(): V8PressureSnapshot | null {
+  try {
+    const sample = readProcessV8HeapSnapshot();
+    return sample && Object.values(sample).every(value => Number.isFinite(value) && value >= 0) ? sample : null;
+  } catch {
+    return null;
+  }
 }
 
 export function evaluateMemoryPressure(

@@ -933,11 +933,16 @@ export class DesktopViewerController {
     });
   }
   retry(): void {
+    if (!this.scope.active || this.state.closing || this.disposed) return;
+    const takeover = this.state.error === 'connectionBusy';
     this.videoRoute.restart();
     this.cancel();
+    this.pendingDisplayId = null;
+    this.retryAt = 0;
+    this.retryDelay = 1000;
     this.unlockAttempted = false;
     this.resuming = false;
-    void this.connect({ takeover: this.state.error === 'connectionBusy' });
+    void this.connect({ takeover });
   }
   private async acquireControl(): Promise<void> {
     if (this.state.closing || this.state.controlPending || !this.session.lease) return;
@@ -2184,7 +2189,7 @@ export class DesktopViewerController {
         break;
       }
       case 'inputOverflow':
-        this.fail(new Error('DESKTOP_INPUT_UNAVAILABLE'), 'input-overflow');
+        this.fail(new Error('DESKTOP_INPUT_OVERFLOW'), 'input-overflow');
         break;
       case 'fileDrop': {
         const point = message.point as { x?: unknown; y?: unknown } | undefined;
