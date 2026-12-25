@@ -6346,6 +6346,145 @@ test('settings service handles voice dictionary CRUD, provider shares, gift card
   assert.ok(httpCalls.some(([m, u]) => m === 'POST' && u.endsWith('/api/auth/account/deletion/confirm')));
 });
 
+test('provider share picker isolates pages, cancels stale loads/links and invalidates on account switch', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#share-pick-race');
+  const app = new Workspace(() => {});
+  app.session = { id: 'owner-1' };
+  app.authEpoch = 1;
+  app.locale = 'zh-CN';
+  app.state.devices = [
+    { id: 'mac-a', title: 'Mac A', offline: false },
+    { id: 'mac-b', title: 'Mac B', offline: false },
+  ];
+  app.available = (id) => id === 'mac-a' || id === 'mac-b';
+
+  const pending = new Map();
+  app.client = {
+    isLinkReady: () => true,
+    openLink: async () => {},
+    invoke(peer, { channel }) {
+      const key = `${peer}:${channel}`;
+      return new Promise((resolve, reject) => {
+        const list = pending.get(key) || [];
+        list.push({ resolve, reject });
+        pending.set(key, list);
+      });
+    },
+  };
+  const nextCall = (peer, channel = 'maker:provider:list') => pending.get(`${peer}:${channel}`).shift();
+  const shareable = (id, name) => ({ id, name, source: 'custom', connected: true, remoteInvocationEnabled: true });
+
+  const picker = app.settings.createProviderSharePicker();
+
+  const pickA1 = picker.load('mac-a');
+  const pickB1 = picker.load('mac-b');
+  nextCall('mac-b').resolve({ ok: true, result: [shareable('p-b', 'Provider B')] });
+  assert.deepEqual(await pickB1, { current: true, providers: [{ id: 'p-b', name: 'Provider B' }], error: '' });
+  nextCall('mac-a').resolve({ ok: true, result: [shareable('p-a', 'Provider A')] });
+  assert.deepEqual(await pickA1, { current: false, providers: [], error: '' });
+
+  const pickA2 = picker.load('mac-a');
+  const pickB2 = picker.load('mac-b');
+  nextCall('mac-a').reject(new Error('Mac A timed out'));
+  assert.deepEqual(await pickA2, { current: false, providers: [], error: '' });
+  nextCall('mac-b').resolve({ ok: true, result: [shareable('p-b2', 'Provider B2')] });
+  assert.deepEqual(await pickB2, { current: true, providers: [{ id: 'p-b2', name: 'Provider B2' }], error: '' });
+
+  const pickA2b = picker.load('mac-a');
+  const pickB2b = picker.load('mac-b');
+  nextCall('mac-b').resolve({ ok: true, result: [shareable('p-b2b', 'Provider B2b')] });
+  assert.deepEqual(await pickB2b, { current: true, providers: [{ id: 'p-b2b', name: 'Provider B2b' }], error: '' });
+  nextCall('mac-a').reject(new Error('Mac A late error'));
+  assert.deepEqual(await pickA2b, { current: false, providers: [], error: '' });
+
+  const staleSideEffects = [];
+  const staleLinkA = picker.createLink('mac-a', 'p-a', {
+    onLink: (link) => staleSideEffects.push(['link', link]),
+    copyLink: async (link) => staleSideEffects.push(['copy', link]),
+    onCopied: () => staleSideEffects.push(['toast']),
+    refresh: async () => staleSideEffects.push(['refresh']),
+  });
+  assert.equal(picker.cancel(), true);
+  assert.equal(picker.cancel(), false);
+  const pickB3 = picker.load('mac-b');
+  nextCall('mac-a', 'provider-group:remote').resolve({ ok: true, result: { result: { link: 'https://cindy.cn/s/stale-a' } } });
+  assert.deepEqual(await staleLinkA, { current: false, link: '', error: '' });
+  assert.deepEqual(staleSideEffects, []);
+  nextCall('mac-b').resolve({ ok: true, result: [shareable('p-b3', 'Provider B3')] });
+  assert.deepEqual(await pickB3, { current: true, providers: [{ id: 'p-b3', name: 'Provider B3' }], error: '' });
+
+  const staleErrLinkA = picker.createLink('mac-a', 'p-a');
+  const pickB3b = picker.load('mac-b');
+  nextCall('mac-a', 'provider-group:remote').reject(new Error('Mac A link failed'));
+  assert.deepEqual(await staleErrLinkA, { current: false, link: '', error: '' });
+  nextCall('mac-b').resolve({ ok: true, result: [shareable('p-b3b', 'Provider B3b')] });
+  assert.deepEqual(await pickB3b, { current: true, providers: [{ id: 'p-b3b', name: 'Provider B3b' }], error: '' });
+
+  const okSideEffects = [];
+  const okLinkB = picker.createLink('mac-b', 'p-b3b', {
+    onLink: (link) => okSideEffects.push(['link', link]),
+    copyLink: async (link) => okSideEffects.push(['copy', link]),
+    onCopied: () => okSideEffects.push(['toast']),
+    refresh: async () => okSideEffects.push(['refresh']),
+  });
+  nextCall('mac-b', 'provider-group:remote').resolve({ ok: true, result: { result: { link: 'https://cindy.cn/s/ok-b' } } });
+  assert.deepEqual(await okLinkB, { current: true, link: 'https://cindy.cn/s/ok-b', error: '' });
+  assert.deepEqual(okSideEffects, [
+    ['link', 'https://cindy.cn/s/ok-b'],
+    ['copy', 'https://cindy.cn/s/ok-b'],
+    ['toast'],
+    ['refresh'],
+  ]);
+
+  const closedClipboard = [];
+  const closedPicker = app.settings.createProviderSharePicker();
+  const closingLink = closedPicker.createLink('mac-a', 'p-a', {
+    onLink: (link) => closedClipboard.push(['link', link]),
+    copyLink: async (link) => closedClipboard.push(['copy', link]),
+    onCopied: () => closedClipboard.push(['toast']),
+    refresh: async () => closedClipboard.push(['refresh']),
+  });
+  assert.equal(closedPicker.dispose(), true);
+  nextCall('mac-a', 'provider-group:remote').resolve({ ok: true, result: { result: { link: 'https://cindy.cn/s/after-close' } } });
+  assert.deepEqual(await closingLink, { current: false, link: '', error: '' });
+  assert.deepEqual(closedClipboard, []);
+
+  const pageA = app.settings.createProviderSharePicker();
+  const pageB = app.settings.createProviderSharePicker();
+  const pageALoad = pageA.load('mac-a');
+  const pageBLoad = pageB.load('mac-b');
+  assert.equal(pageA.dispose(), true);
+  nextCall('mac-a').resolve({ ok: true, result: [shareable('p-a4', 'Provider A4')] });
+  nextCall('mac-b').resolve({ ok: true, result: [shareable('p-b4', 'Provider B4')] });
+  assert.deepEqual(await pageALoad, { current: false, providers: [], error: '' });
+  assert.deepEqual(await pageBLoad, { current: true, providers: [{ id: 'p-b4', name: 'Provider B4' }], error: '' });
+
+  const switchPicker = app.settings.createProviderSharePicker();
+  const switchEffects = [];
+  const switchedLoad = switchPicker.load('mac-a');
+  app.authEpoch = 2;
+  app.session = { id: 'owner-2' };
+  nextCall('mac-a').resolve({ ok: true, result: [shareable('p-old-owner', 'Old Owner')] });
+  assert.deepEqual(await switchedLoad, { current: false, providers: [], error: '' });
+
+  const switchedLink = switchPicker.createLink('mac-b', 'p-b', {
+    onLink: (link) => switchEffects.push(['link', link]),
+    copyLink: async (link) => switchEffects.push(['copy', link]),
+    onCopied: () => switchEffects.push(['toast']),
+    refresh: async () => switchEffects.push(['refresh']),
+  });
+  app.authEpoch = 3;
+  nextCall('mac-b', 'provider-group:remote').resolve({ ok: true, result: { result: { link: 'https://cindy.cn/s/old-epoch' } } });
+  assert.deepEqual(await switchedLink, { current: false, link: '', error: '' });
+  assert.deepEqual(switchEffects, []);
+
+  const errLoad = switchPicker.load('mac-b');
+  nextCall('mac-b').reject(new Error('Mac B offline'));
+  assert.deepEqual(await errLoad, { current: true, providers: [], error: 'Mac B offline' });
+});
+
 test('schedule writes send project or dialogue workspaceKind and omit it when workingDir is unchanged', async t => {
   const peerCalls = [];
   const stored = new Map([
