@@ -1595,7 +1595,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
         now,
       });
       const dbMessages =
-        manifest.agentKind === 'acp' || (manifest.activeSdkSessionId && !leadSessionRow.sdkSessionId)
+        manifest.agentKind === 'acp' || !leadSessionRow.sdkSessionId
           ? appendSharedHandoffMarker(rawLeadDbMessages, {
               agentKind: manifest.agentKind,
               sessionId: newId,
@@ -1657,7 +1657,7 @@ export function createSessionShareImporter(ports: SessionShareImportPorts) {
               });
               const rawWorkerMessages = toDbMessages(plan.messages, plan.manifest.agentKind);
               const workerMessages =
-                plan.manifest.agentKind === 'acp' || (plan.manifest.activeSdkSessionId && !workerSessionRow.sdkSessionId)
+                plan.manifest.agentKind === 'acp' || !workerSessionRow.sdkSessionId
                   ? appendSharedHandoffMarker(rawWorkerMessages, {
                       agentKind: plan.manifest.agentKind,
                       sessionId: plan.newId,

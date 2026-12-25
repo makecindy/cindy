@@ -141,7 +141,7 @@ function fixture() {
     try {
       return read.prepare(`SELECT s.id, m.content, i.id IS NOT NULL AS indexed FROM sessions s
         JOIN messages m ON m.session_id = s.id LEFT JOIN indexed_sessions i ON s.id = i.id
-        WHERE s.id != 'source'`).all();
+        WHERE s.id != 'source' AND m.role != 'context_rebuild'`).all();
     } finally { read.close(); }
   }
   const external = path.join(root, 'external');

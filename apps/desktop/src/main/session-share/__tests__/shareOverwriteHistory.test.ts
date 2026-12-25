@@ -80,6 +80,60 @@ async function share(kind: Kind, turns: Turn[], earlier?: Turn[]) {
   return file;
 }
 
+type MessageOnlyKind = 'cc' | 'codex' | 'pi';
+
+function messageOnlyLines(kind: MessageOnlyKind, turns: Turn[]) {
+  return turns.map(([role, content], index) => JSON.stringify({
+    id: content, clientId: content, role, content: JSON.stringify(content), toolUseId: null,
+    agentMeta: '{}', agentKind: kind, rewindAt: null, createdAt: 100 + index,
+  })).join('\n');
+}
+
+async function messageOnlyShare(kind: MessageOnlyKind, turns: Turn[]) {
+  const zip = new JSZip();
+  zip.file('session.json', JSON.stringify({ model: 'model', createdAt: 1, userSendAt: 1 }));
+  zip.file('messages.jsonl', messageOnlyLines(kind, turns));
+  zip.file('media-map.json', JSON.stringify({ entries: [] }));
+  zip.file('manifest.json', JSON.stringify({
+    formatVersion: 1, minReaderVersion: 1, appVersion: '9.9.9', platform: 'linux',
+    exportedAt: '2026-07-04T00:00:00.000Z', agentKind: kind, title: 'Shared', workspaceKind: 'project',
+    originalWorkingDir: '/original', sdkSessionIds: [], activeSdkSessionId: null,
+    exportFidelity: 'db-only', counts: { messages: turns.length, media: 0 },
+    entries: [], transcripts: [],
+  }));
+  const file = path.join(state.root, `${Math.random()}.xdtshare`);
+  fs.writeFileSync(file, buildPlainFile(await zip.generateAsync({ type: 'nodebuffer' })));
+  return file;
+}
+
+async function messageOnlyWorkerShare(kind: MessageOnlyKind, turns: Turn[]) {
+  const zip = new JSZip();
+  const leadTurns: Turn[] = [['user', 'lead question'], ['assistant', 'lead answer']];
+  zip.file('session.json', JSON.stringify({ model: 'model', createdAt: 1, userSendAt: 1 }));
+  zip.file('messages.jsonl', messageOnlyLines(kind, leadTurns));
+  zip.file('orca/workers/0/session.json', JSON.stringify({ title: 'Worker', createdAt: 1, userSendAt: 1 }));
+  zip.file('orca/workers/0/messages.jsonl', messageOnlyLines(kind, turns));
+  zip.file('media-map.json', JSON.stringify({ entries: [] }));
+  zip.file('manifest.json', JSON.stringify({
+    formatVersion: 2, minReaderVersion: 2, appVersion: '9.9.9', platform: 'linux',
+    exportedAt: '2026-07-04T00:00:00.000Z', agentKind: kind, title: 'Shared', workspaceKind: 'project',
+    originalWorkingDir: '/original', sdkSessionIds: [], activeSdkSessionId: null,
+    exportFidelity: 'db-only', counts: { messages: leadTurns.length, media: 0 },
+    entries: [], transcripts: [],
+    orca: {
+      teamStatus: 'active',
+      workers: [{
+        index: 0, agentKind: kind, title: 'Worker', role: 'developer', label: 'dev-1',
+        status: 'running', focused: true, sdkSessionIds: [], activeSdkSessionId: null,
+        counts: { messages: turns.length }, transcripts: [],
+      }],
+    },
+  }));
+  const file = path.join(state.root, `${Math.random()}.xdtshare`);
+  fs.writeFileSync(file, buildPlainFile(await zip.generateAsync({ type: 'nodebuffer' })));
+  return file;
+}
+
 async function importShare(file: string, overwrite = false) {
   const draft = await inspectShareFile(file);
   if (draft.encrypted) throw Error('unexpected encrypted share');
@@ -237,4 +291,38 @@ it.each(['cc', 'pi'] as const)('restores the earlier %s conversations in the pac
 
   expect(historyOf(await earlierFile(task))).toEqual(text(earlier));
   expect(await nextTurnHistory(kind, task)).toEqual(text(UPDATED));
+});
+
+function contextRebuildOf(task: string) {
+  const rows = raw
+    .prepare('SELECT role, content FROM messages WHERE session_id = ? ORDER BY created_at')
+    .all(task) as Array<{ role: string; content: string }>;
+  expect(rows.filter(row => row.role !== 'context_rebuild').map(row => JSON.parse(row.content)))
+    .toEqual(text(FIRST));
+  const marker = rows.find(row => row.role === 'context_rebuild');
+  expect(marker).toBeDefined();
+  const content = JSON.parse(marker!.content) as { reason?: string; consumed?: boolean; handoff?: string };
+  expect(content).toMatchObject({ reason: 'native-session-recovery', consumed: false });
+  expect(content.handoff).toContain('first question');
+  expect(content.handoff).toContain('first answer');
+}
+
+it.each(['cc', 'codex', 'pi'] as const)(
+  'rebuilds context from package messages when a shared %s task has no native history',
+  async kind => {
+    const task = await importShare(await messageOnlyShare(kind, FIRST));
+
+    expect(resumeId(task)).toBeNull();
+    contextRebuildOf(task);
+  },
+);
+
+it('rebuilds worker context from package messages when a shared worker has no native history', async () => {
+  const task = await importShare(await messageOnlyWorkerShare('codex', FIRST));
+
+  const worker = raw.prepare('SELECT session_id FROM orca_workers').pluck().get() as string;
+  expect(worker).toBeDefined();
+  expect(worker).not.toBe(task);
+  expect(resumeId(worker)).toBeNull();
+  contextRebuildOf(worker);
 });
