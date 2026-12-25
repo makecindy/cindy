@@ -54,7 +54,7 @@ type PersistedTurnTiming = {
 };
 type TurnPersistedPatch =
   | (PersistedTurnTiming & { lastTurnEndedAt: number })
-  | { lastTurnInboxPolicy: TurnInboxPolicy | null };
+  | { lastTurnInboxPolicy: TurnInboxPolicy | null; inboxHandledAt?: string };
 type TurnEndedListener = (sessionId: string, patch: TurnPersistedPatch, context: unknown) => void;
 
 let _onTurnEndedPersisted: TurnEndedListener | null = null;
@@ -222,23 +222,38 @@ function queueSessionTurnStarted(sessionId: string, durable: boolean, assertAdmi
 }
 
 export function recordSessionTurnInboxPolicy(sessionId: string, policy: TurnInboxPolicy | null): Promise<void> {
+  return queueTurnInboxPolicy(sessionId, policy);
+}
+
+export function recordSessionTurnDeliveredElsewhere(sessionId: string, handledAt = Date.now()): Promise<void> {
+  return queueTurnInboxPolicy(sessionId, 'silent', handledAt);
+}
+
+function queueTurnInboxPolicy(sessionId: string, policy: TurnInboxPolicy | null, handledAt?: number): Promise<void> {
   if (_quitFrozen) return Promise.resolve();
   const db = captureMarkerDb();
   const notifyContext = captureTurnEndedPersistedContext();
-  return chainWrite(sessionId, () => writeTurnInboxPolicy(sessionId, policy, db, notifyContext));
+  return chainWrite(sessionId, () => writeTurnInboxPolicy(sessionId, policy, db, notifyContext, handledAt));
 }
 
 async function writeTurnInboxPolicy(
   sessionId: string, policy: TurnInboxPolicy | null, db: ReturnType<typeof captureMarkerDb>, notifyContext: unknown,
+  handledAt?: number,
 ): Promise<void> {
   if (!db) return;
   try {
     const result = await db.update(sessions)
-      .set({ lastTurnInboxPolicy: policy })
-      .where(and(eq(sessions.id, sessionId), sql`${sessions.lastTurnInboxPolicy} IS NOT ${policy}`))
+      .set({ lastTurnInboxPolicy: policy, ...(handledAt === undefined ? {} : { inboxHandledAt: handledAt }) })
+      .where(and(
+        eq(sessions.id, sessionId),
+        handledAt === undefined ? sql`${sessions.lastTurnInboxPolicy} IS NOT ${policy}` : undefined,
+      ))
       .run();
     if (result.changes === 0 || !_onTurnEndedPersisted) return;
-    _onTurnEndedPersisted(sessionId, { lastTurnInboxPolicy: policy }, notifyContext);
+    _onTurnEndedPersisted(sessionId, {
+      lastTurnInboxPolicy: policy,
+      ...(handledAt === undefined ? {} : { inboxHandledAt: new Date(handledAt).toISOString() }),
+    }, notifyContext);
   } catch (err) {
     log.warn('record turn inbox policy failed', {
       sessionId,

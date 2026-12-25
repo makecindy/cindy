@@ -96,9 +96,36 @@ describe('plugin engine model list', () => {
     cache.rememberPluginHarnessModels(KEY, offered);
     cache.rememberPluginHarnessModels(KEY, offered);
     expect(listener).toHaveBeenCalledTimes(1);
-    cache.rememberPluginHarnessModels(KEY, []);
-    expect(listener).toHaveBeenCalledTimes(2);
+  });
+
+  it('clears the cached catalog when a capability report explicitly lists zero models', () => {
+    const listener = vi.fn();
+    const observe = cache.observePluginHarnessCapabilities(KEY);
+    observe({ availableModels: offered });
+    cache.onPluginHarnessModelsChanged(listener);
+    observe({ availableModels: [] });
+    expect(listener).toHaveBeenCalledTimes(1);
     expect(cache.getCachedPluginHarnessModels(KEY)).toEqual([]);
+    cache.resetPluginHarnessModelCacheForTests();
+    expect(cache.getCachedPluginHarnessModels(KEY)).toEqual([]);
+  });
+
+  it('keeps the cached catalog and persisted file when a capability report omits models', () => {
+    const expected = [
+      { id: '["deepseek-official","deepseek-v4-flash"]', displayName: 'deepseek-v4-flash' },
+      { id: 'v4-pro', displayName: 'DeepSeek-V4-Pro', description: 'Stronger agentic coding', group: 'DeepSeek' },
+    ];
+    const observe = cache.observePluginHarnessCapabilities(KEY);
+    observe({ availableModels: offered });
+    const listener = vi.fn();
+    cache.onPluginHarnessModelsChanged(listener);
+    observe({ availableModels: [], availableModelsOmitted: true });
+    expect(listener).not.toHaveBeenCalled();
+    expect(cache.getCachedPluginHarnessModels(KEY)).toEqual(expected);
+    cache.resetPluginHarnessModelCacheForTests();
+    expect(cache.getCachedPluginHarnessModels(KEY)).toEqual(expected);
+    const file = path.join(h.root, 'owners', 'owner-a', 'plugin-engine-models.json');
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).harnesses[KEY]).toEqual(expected);
   });
 
   it('keeps the levels last seen for a model while a report marks them unknown', () => {
@@ -398,5 +425,77 @@ describe('plugin engine model list', () => {
     expect(freshPro.getEffort?.()).toBe('low');
     expect(cache.getCachedPluginHarnessModels(KEY).find((m) => m.id === 'v4-pro')?.defaultEffort).toBe('medium');
     await freshPro.close();
+  });
+
+  it('keeps the cached catalog across a session resume that omits the model options', async () => {
+    const configOptions = [
+      {
+        id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'v4-flash',
+        options: [{ value: 'v4-flash', name: 'V4 Flash' }, { value: 'v4-pro', name: 'V4 Pro' }],
+      },
+    ];
+    const createTransport = (): AcpLineTransport => {
+      const lineListeners = new Set<(line: string) => void>();
+      const closeListeners = new Set<(info: AcpTransportClosed) => void>();
+      const send = (payload: Record<string, unknown>) => {
+        const line = JSON.stringify(payload);
+        for (const listener of [...lineListeners]) listener(line);
+      };
+      return {
+        write(line) {
+          const msg = JSON.parse(line) as { id?: number; method?: string };
+          if (msg.id === undefined || !msg.method) return;
+          queueMicrotask(() => {
+            if (msg.method === 'initialize') {
+              send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } } } });
+              return;
+            }
+            if (msg.method === 'session/new') {
+              send({ jsonrpc: '2.0', id: msg.id, result: { sessionId: 'sess-1', configOptions } });
+              return;
+            }
+            if (msg.method === 'session/resume') {
+              send({ jsonrpc: '2.0', id: msg.id, result: {} });
+            }
+          });
+        },
+        onLine(listener) {
+          lineListeners.add(listener);
+          return () => lineListeners.delete(listener);
+        },
+        onClose(listener) {
+          closeListeners.add(listener);
+          return () => closeListeners.delete(listener);
+        },
+        async close() {
+          for (const listener of [...closeListeners]) listener({ reason: 'closed-by-client' });
+        },
+      };
+    };
+    const engine = new AcpAgent({
+      auth: { getState: async () => ({ authenticated: true }), triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: {},
+      binaryPath: '',
+      logger: { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return this; } },
+      clientInfo: { name: 'cindy', version: 'test' },
+      onSessionCapabilities: (harnessKey, capabilities) => {
+        cache.observePluginHarnessCapabilities(harnessKey)(capabilities);
+      },
+      endpoints: { connect: async () => createTransport() },
+    });
+    const expected = [
+      { id: 'v4-flash', displayName: 'V4 Flash' },
+      { id: 'v4-pro', displayName: 'V4 Pro' },
+    ];
+    const first = await engine.startSession({ workingDir: '/repo', model: 'v4-flash', providerId: `acp-plugin:${KEY}` });
+    expect(cache.getCachedPluginHarnessModels(KEY)).toEqual(expected);
+    await first.close();
+
+    const resumed = await engine.startSession({ workingDir: '/repo', model: 'v4-flash', resumeSessionId: 'sess-old', providerId: `acp-plugin:${KEY}` });
+    expect(resumed.negotiatedCapabilities?.availableModelsOmitted).toBe(true);
+    expect(cache.getCachedPluginHarnessModels(KEY)).toEqual(expected);
+    cache.resetPluginHarnessModelCacheForTests();
+    expect(cache.getCachedPluginHarnessModels(KEY)).toEqual(expected);
+    await resumed.close();
   });
 });

@@ -88,6 +88,11 @@ const noopLogger: Logger = {
   child: () => noopLogger,
 };
 
+const TURN_TIME_BLOCK = {
+  type: 'text',
+  text: expect.stringMatching(/^Current local time at the start of this turn: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/),
+};
+
 function sse(events: Array<{ event: string; data: unknown }>): string {
   return events
     .map(({ event, data }) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
@@ -1260,6 +1265,45 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       }
     } finally { rmSync(workingDir, { recursive: true, force: true }); scriptedResponses.length = 0; }
   });
+  it('keeps local turn time stable across a tool continuation and later turns', { timeout: 30_000 }, async () => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-turn-time-'));
+    const before = seenRequests.length;
+    let handle: AgentSessionHandle | undefined;
+    try {
+      const fixture = path.join(workingDir, 'fixture.txt');
+      writeFileSync(fixture, 'fixture data '.repeat(300));
+      scriptedResponses.push(anthropicToolUseBody('read', { path: fixture }), anthropicStreamBody('read complete'),
+        anthropicStreamBody('second reply'), anthropicStreamBody('third reply'));
+      handle = await new PiAgent(buildDeps()).startSession({
+        sessionId: 'local-turn-time', workingDir, model: 'pi-test-model', permissionMode: 'bypassPermissions',
+      });
+      for (const prompt of ['Read fixture.txt', 'Second turn', 'Third turn']) await sendCompletedTurn(handle, prompt);
+      const bodies = seenRequests.slice(before).map(row => JSON.parse(row.body));
+      expect(bodies).toHaveLength(4);
+      const clock = /Current local time at the start of this turn: \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}/g;
+      const transcript = readFileSync(handle.id, 'utf8');
+      expect(transcript).not.toContain('Current local time at the start of this turn:');
+      const starts = transcript.trim().split('\n').map(line => JSON.parse(line).message)
+        .filter(message => message?.role === 'user').map(message => Math.floor(message.timestamp / 1000));
+      const times = JSON.stringify(bodies[3].messages).match(clock) ?? [];
+      expect(times.map(time => Date.parse(time.slice(-25)) / 1000)).toEqual(starts);
+      const serialize = (message: unknown) =>
+        JSON.stringify(message, (key, value) => key === 'cache_control' ? undefined : value);
+      expect(bodies.map(body => JSON.stringify(body.messages).match(clock)?.length)).toEqual([1, 1, 2, 3]);
+      expect(JSON.stringify(bodies[1].messages)).toContain('"type":"tool_result"');
+      for (const [index, body] of bodies.slice(1).entries()) {
+        const prev = bodies[index];
+        expect(body.system).toEqual(prev.system);
+        expect(body.tools).toEqual(prev.tools);
+        expect(body.messages.slice(0, prev.messages.length).map(serialize)).toEqual(prev.messages.map(serialize));
+      }
+    } finally {
+      await handle?.close();
+      scriptedResponses.length = 0;
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
+
   it('routes and transforms each selected model request across a real tool continuation', { timeout: 30_000 }, async () => {
     const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-request-control-'));
     const fixtureFile = path.join(workingDir, 'fixture.txt');
@@ -1396,7 +1440,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
       expect(retained?.token).toMatch(/^[0-9a-f]{16}$/);
       expect(projected.failure).toBeUndefined();
       expect(projected.request?.messages).toMatchObject([
-        { role: 'user', content: [{ type: 'text', text: '__cindy_retained__:' + retained!.token }] },
+        { role: 'user', content: [{ type: 'text', text: '__cindy_retained__:' + retained!.token }, TURN_TIME_BLOCK] },
       ]);
       expect(Buffer.byteLength(JSON.stringify(projected))).toBeLessThan(1024 * 1024);
       const requests = seenRequests.slice(before);
@@ -1463,7 +1507,7 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
           expect(text).toContain('start_skill_learning');
           expect(text).toContain('release workflow');
         } else {
-          expect(text).toBe(input);
+          expect(message.content).toMatchObject([{ type: 'text', text: input }, TURN_TIME_BLOCK]);
         }
       }
     } finally {
