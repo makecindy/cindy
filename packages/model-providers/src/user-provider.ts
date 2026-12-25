@@ -427,10 +427,12 @@ export function buildUserProvider(
     const resolvedBaseUrl = presetBindings && presetRuntimeSource
       ? bindProviderEndpoint(presetRuntimeSource.baseUrl, presetBindings, rt.baseUrl)
       : rt.baseUrl;
-    const followsPreset =
-      presetRuntime &&
+    const matchesPresetBaseUrl = !!presetRuntime &&
       withoutTrailingSlashes(resolvedBaseUrl) ===
-        withoutTrailingSlashes(presetRuntime.baseUrl) &&
+        withoutTrailingSlashes(presetRuntime.baseUrl);
+    const followsPreset =
+      !!presetRuntime &&
+      matchesPresetBaseUrl &&
       (rt.wireProtocol ?? defaultWireProtocol(agent)) ===
         (presetRuntime.wireProtocol ?? defaultWireProtocol(agent)) &&
       (rt.requestPath ?? "") === (presetRuntime.requestPath ?? "");
@@ -441,7 +443,7 @@ export function buildUserProvider(
       rt.headers,
       rt.headersState,
       strategy,
-      followsPreset ? presetRuntime?.modelsUrl ?? rt.modelsUrl : rt.modelsUrl,
+      matchesPresetBaseUrl ? presetRuntime?.modelsUrl ?? rt.modelsUrl : rt.modelsUrl,
       rt.wireProtocol,
       rt.piCatalogProviderId,
       rt.supportsImageGeneration,

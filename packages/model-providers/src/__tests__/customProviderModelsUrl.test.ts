@@ -52,6 +52,37 @@ describe('custom provider models URL', () => {
     expect(provider.routing.pi?.modelsUrl).toBe('https://openrouter.ai/api/v1/models');
   });
 
+  it('keeps the preset models URL when the base URL matches but the protocol or request path differs', () => {
+    const withOtherProtocol = buildUserProvider({
+      id: 'openrouter',
+      name: 'OpenRouter',
+      runtimes: {
+        pi: {
+          baseUrl: 'https://openrouter.ai/api/v1',
+          wireProtocol: 'openai-responses',
+          catalogPresetId: 'openrouter',
+          models: [{ id: 'deepseek/deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash' }],
+        },
+      },
+    }, { presets: BUNDLED_CATALOG.presets });
+    expect(withOtherProtocol.routing.pi?.modelsUrl).toBe('https://openrouter.ai/api/v1/models');
+
+    const withOtherRequestPath = buildUserProvider({
+      id: 'openrouter',
+      name: 'OpenRouter',
+      runtimes: {
+        pi: {
+          baseUrl: 'https://openrouter.ai/api/v1',
+          wireProtocol: 'openai-chat',
+          requestPath: '/custom',
+          catalogPresetId: 'openrouter',
+          models: [{ id: 'deepseek/deepseek-v4.1-flash', name: 'DeepSeek V4.1 Flash' }],
+        },
+      },
+    }, { presets: BUNDLED_CATALOG.presets });
+    expect(withOtherRequestPath.routing.pi?.modelsUrl).toBe('https://openrouter.ai/api/v1/models');
+  });
+
   it('keeps the current preset models URL while the endpoint still follows the preset', () => {
     const provider = buildUserProvider({
       id: 'openrouter',
