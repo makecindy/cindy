@@ -13492,6 +13492,7 @@
       "noWorkdir": "Tugas ini tidak terhubung ke direktori kerja lokal, penjelajah berkas tidak tersedia",
       "filterPlaceholder": "Filter berkas…",
       "filterIndexing": "Mengindeks berkas proyek…",
+      "skippedPaths": "Beberapa folder tidak dapat dibaca. Hasil pencarian mungkin tidak lengkap.",
       "filterNoMatch": "Tidak ada berkas yang cocok",
       "filterRgUnavailable": "ripgrep tidak terpasang di komputer remote, filter nama berkas tidak tersedia",
       "filterIndexFailed": "Gagal mengindeks berkas",

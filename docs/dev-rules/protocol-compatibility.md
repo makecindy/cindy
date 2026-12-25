@@ -8,6 +8,10 @@
 - **自建中转同步维护（硬性要求）**：任何影响 `packages/device-link-relay` 的改动须在同一次改动完成适配并运行 `pnpm --filter @cindy/device-link-relay run interop`。
 - **绑定飞书对话的自动化**：官方通道发送前复核用户授权、计划定义和当前对话。文字沿用 `im.send_message`；双方都声明 `feishu-cards-v1` 和 `feishu-bound-card-v1` 时才用 `feishu.create_bound_card` 新建卡片。外层请求标识关联本次调用，内层 `bound:<UUID>` 随同一张卡及其提交保存，结果未知时按原标识重放。旧服务端仍可接收文字。运行记录分别显示文字和卡片结果，静默结束记为“静默，未发送”。个人飞书仍由原转发器发送文字、失败原因和附件，定时卡片沿用同一目标，无需另行确认。
 
+## 项目搜索中跳过的路径
+
+文件索引结果和内容搜索结束事件可附带 `skippedPaths: true`，表示有路径无法读取、结果可能不完整。字段省略时维持旧端行为；旧控制端忽略新字段，新控制端连接旧执行端时不显示该提示。远程文件服务包版本同步更新，跨设备汇总保留此字段；不增加通道或中继帧。
+
 ## 远程桌面文件传输
 
 仅在被控端声明 `desktopFiles: true` 且获得完整桌面控制权后使用[文件清单、分块与取消协议](protocol-compatibility/remote-desktop-files.md)。旧端继续原有图文剪贴板流程。

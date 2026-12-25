@@ -13445,6 +13445,7 @@
       "noWorkdir": "當前任務未關聯本地工作目錄，檔案瀏覽器不可用",
       "filterPlaceholder": "篩選檔案…",
       "filterIndexing": "正在索引專案檔案…",
+      "skippedPaths": "部分目錄無法讀取，搜尋結果可能不完整。",
       "filterNoMatch": "未匹配到檔案",
       "filterRgUnavailable": "遠端機器未安裝 ripgrep，檔名篩選不可用",
       "filterIndexFailed": "檔案索引失敗",

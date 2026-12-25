@@ -3286,6 +3286,7 @@ interface ElectronAPI {
       files: string[];
       truncated: boolean;
       elapsedMs: number;
+      skippedPaths?: boolean;
       error?: string;
     }>;
     readFile: (params: {
@@ -3532,6 +3533,7 @@ interface ElectronAPI {
                 truncated: boolean;
                 totalMatches: number;
                 totalFiles: number;
+                skippedPaths?: boolean;
               }
             | { type: 'error'; searchId: string; message: string }
           >;
@@ -3557,6 +3559,7 @@ interface ElectronAPI {
               truncated: boolean;
               totalMatches: number;
               totalFiles: number;
+              skippedPaths?: boolean;
             }
           | { type: 'error'; searchId: string; message: string },
       ) => void,

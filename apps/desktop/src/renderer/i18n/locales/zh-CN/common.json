@@ -13445,6 +13445,7 @@
       "noWorkdir": "当前任务未关联本地工作目录，文件浏览器不可用",
       "filterPlaceholder": "筛选文件…",
       "filterIndexing": "正在索引项目文件…",
+      "skippedPaths": "部分目录无法读取，搜索结果可能不完整。",
       "filterNoMatch": "未匹配到文件",
       "filterRgUnavailable": "远端机器未安装 ripgrep，文件名筛选不可用",
       "filterIndexFailed": "文件索引失败",

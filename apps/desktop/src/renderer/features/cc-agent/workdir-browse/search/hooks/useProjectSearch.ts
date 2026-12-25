@@ -36,6 +36,7 @@ export interface UseProjectSearchReturn {
   results: FileResult[];
   totalMatches: number;
   totalFiles: number;
+  skippedPaths: boolean;
   status: SearchStatus;
   errorMessage: string | null;
   errorCode: string | null;
@@ -54,6 +55,7 @@ export function useProjectSearch(params: UseProjectSearchParams): UseProjectSear
   const [totalMatches, setTotalMatches] = useState(0);
   const [totalFiles, setTotalFiles] = useState(0);
   const [status, setStatus] = useState<SearchStatus>('idle');
+  const [skippedPaths, setSkippedPaths] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
 
@@ -84,6 +86,7 @@ export function useProjectSearch(params: UseProjectSearchParams): UseProjectSear
     setResults([]);
     setTotalMatches(0);
     setTotalFiles(0);
+    setSkippedPaths(false);
     setErrorMessage(null);
     setErrorCode(null);
   }, []);
@@ -124,6 +127,7 @@ export function useProjectSearch(params: UseProjectSearchParams): UseProjectSear
         scheduleFlush();
       } else if (evt.type === 'end') {
         flushNow();
+        setSkippedPaths(evt.skippedPaths === true);
         setStatus(evt.truncated ? 'truncated' : 'done');
         activeSearchRef.current = null;
       } else if (evt.type === 'error') {
@@ -196,6 +200,7 @@ export function useProjectSearch(params: UseProjectSearchParams): UseProjectSear
             flushNow();
             setTotalMatches(collected.totalMatches);
             setTotalFiles(fileOrderRef.current.length);
+            setSkippedPaths(collected.skippedPaths === true);
             setStatus(collected.truncated ? 'truncated' : 'done');
             return;
           }
@@ -260,7 +265,7 @@ export function useProjectSearch(params: UseProjectSearchParams): UseProjectSear
   }, []);
 
   return useMemo(
-    () => ({ results, totalMatches, totalFiles, status, errorMessage, errorCode, clear }),
-    [results, totalMatches, totalFiles, status, errorMessage, errorCode, clear],
+    () => ({ results, totalMatches, totalFiles, skippedPaths, status, errorMessage, errorCode, clear }),
+    [results, totalMatches, totalFiles, skippedPaths, status, errorMessage, errorCode, clear],
   );
 }

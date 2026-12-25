@@ -439,7 +439,7 @@ export function clearCachedExportUpload(
   exportUploadMemory.delete(exportUrlKey(deviceId, workdir, relPath, mtimeMs, videoCompat));
 }
 
-type FileNameIndex = Pick<FileBrowserListAllFilesResult, "files" | "truncated">;
+type FileNameIndex = Pick<FileBrowserListAllFilesResult, "files" | "truncated" | "skippedPaths">;
 const allFilesMemory = new Map<string, {
   cap: number;
   result: FileNameIndex;
@@ -473,9 +473,9 @@ export function loadAllFilesIndex(
   const scan = {
     cap,
     invalidated: false,
-    result: maker.fileBrowser.listAllFiles(workdir, cap).then(({ files, truncated, error }) => {
+    result: maker.fileBrowser.listAllFiles(workdir, cap).then(({ files, truncated, skippedPaths, error }) => {
       if (error) throw new Error(error);
-      const result = { files: files ?? [], truncated: truncated === true };
+      const result = { files: files ?? [], truncated: truncated === true, ...(skippedPaths ? { skippedPaths: true } : {}) };
       if (!scan.invalidated && isCacheScopeCurrent(captured)) {
         setBoundedLru(allFilesMemory, key, { cap, result, expiresAt: Date.now() + ALL_FILES_TTL_MS }, ALL_FILES_MAX_ENTRIES);
       }

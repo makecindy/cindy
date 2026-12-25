@@ -56,6 +56,19 @@ describe('useProjectFileList', () => {
     expect(result.current.files).toEqual(['a.ts', 'src/b.ts']);
   });
 
+  it('keeps incomplete status in the cache and clears it after a successful refresh', async () => {
+    mocks.listAllFiles.mockResolvedValueOnce({ ...listResult(['a.ts']), skippedPaths: true })
+      .mockResolvedValueOnce(listResult(['a.ts', 'locked/b.ts']));
+    const { result, rerender } = renderList({ workdir: '/repo', enabled: true });
+    await waitFor(() => expect(result.current.skippedPaths).toBe(true));
+    rerender({ workdir: '/repo', enabled: false });
+    rerender({ workdir: '/repo', enabled: true });
+    expect(result.current.skippedPaths).toBe(true);
+    act(() => result.current.refresh());
+    await waitFor(() => expect(result.current.files).toContain('locked/b.ts'));
+    expect(result.current.skippedPaths).toBeUndefined();
+  });
+
   it('enabled=false 时不发 IPC,不进入 loading', () => {
     const { result } = renderList({ workdir: '/repo', enabled: false });
     expect(mocks.listAllFiles).not.toHaveBeenCalled();

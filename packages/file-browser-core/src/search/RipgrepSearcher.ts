@@ -258,7 +258,7 @@ export class RipgrepSearcher extends EventEmitter {
       }
       if (code === 2 && stderr.onlySkippedPaths()) {
         this.log.warn('rg skipped unreadable paths', { searchId });
-        this.finalize(searchId, false);
+        this.finalize(searchId, false, true);
         return;
       }
       if (code === 2) {
@@ -301,7 +301,7 @@ export class RipgrepSearcher extends EventEmitter {
     } satisfies SearchEvent);
   }
 
-  private finalize(searchId: string, truncated: boolean): void {
+  private finalize(searchId: string, truncated: boolean, skippedPaths = false): void {
     const state = this.active.get(searchId);
     if (!state || state.ended) return;
     state.ended = true;
@@ -314,6 +314,7 @@ export class RipgrepSearcher extends EventEmitter {
       truncated,
       totalMatches: state.matchCount,
       totalFiles: state.fileCount,
+      ...(skippedPaths ? { skippedPaths: true } : {}),
     } satisfies SearchEvent);
   }
 

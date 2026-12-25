@@ -23,6 +23,7 @@ export interface SearchEnd {
   truncated: boolean;
   totalMatches: number;
   totalFiles: number;
+  skippedPaths?: boolean;
 }
 
 export interface SearchError {

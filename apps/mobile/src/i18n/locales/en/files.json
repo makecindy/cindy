@@ -30,6 +30,7 @@
     "contentSummary": "{{matches}} matches · {{files}} files",
     "contentSummaryTruncated": " · Truncated at limit",
     "indexing": "Building file index…",
+    "skippedPaths": "Some folders could not be read. Search results may be incomplete.",
     "partialNameSearch": "Searching only the first {{n}} files.",
     "noPartialNameMatch": "No matching file names in the first {{n}} files searched.",
     "noNameMatch": "No matching file names.",

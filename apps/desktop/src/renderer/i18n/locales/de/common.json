@@ -13509,6 +13509,7 @@
       "noWorkdir": "Diese Aufgabe hat kein lokales Arbeitsverzeichnis; der Dateibrowser ist nicht verfügbar",
       "filterPlaceholder": "Dateien filtern…",
       "filterIndexing": "Projektdateien werden indiziert…",
+      "skippedPaths": "Einige Ordner konnten nicht gelesen werden. Die Suchergebnisse sind möglicherweise unvollständig.",
       "filterNoMatch": "Keine passenden Dateien",
       "filterRgUnavailable": "ripgrep ist auf dem Remote-Gerät nicht installiert; Filtern nach Dateinamen ist nicht verfügbar",
       "filterIndexFailed": "Dateiindizierung fehlgeschlagen",

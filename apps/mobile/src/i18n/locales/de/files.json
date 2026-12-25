@@ -30,6 +30,7 @@
     "contentSummary": "{{matches}} Treffer · {{files}} Dateien",
     "contentSummaryTruncated": " · Am Limit abgeschnitten",
     "indexing": "Dateiindex wird erstellt…",
+    "skippedPaths": "Einige Ordner konnten nicht gelesen werden. Die Suchergebnisse sind möglicherweise unvollständig.",
     "partialNameSearch": "Nur die ersten {{n}} Dateien wurden durchsucht.",
     "noPartialNameMatch": "Keine passenden Dateinamen in den ersten {{n}} durchsuchten Dateien.",
     "noNameMatch": "Keine passenden Dateinamen.",

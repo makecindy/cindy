@@ -22,6 +22,7 @@ export interface ListAllFilesResult {
   files: string[];
   truncated: boolean;
   elapsedMs: number;
+  skippedPaths?: boolean;
 }
 
 export function listAllFiles(args: ListAllFilesArgs): Promise<ListAllFilesResult> {
@@ -108,7 +109,7 @@ export function listAllFiles(args: ListAllFilesArgs): Promise<ListAllFilesResult
         log.debug('rg exited 1 (no files)', { elapsedMs });
       }
       log.debug('rg done', { workdir: args.workdir, files: files.length, truncated, elapsedMs });
-      resolve({ files, truncated, elapsedMs });
+      resolve({ files, truncated, elapsedMs, ...(skippedPaths ? { skippedPaths: true } : {}) });
     });
   });
 }
@@ -124,6 +125,7 @@ export async function listAllFilesWalk(args: ListAllFilesWalkArgs): Promise<List
   const cap = args.cap ?? LIST_ALL_FILES_CAP;
   const start = Date.now();
   const matcher = await loadIgnoreMatcher(args.workdir, { hideMetaFiles: false });
+  let skippedPaths = false;
   const files: string[] = [];
   let truncated = false;
 
@@ -135,7 +137,9 @@ export async function listAllFilesWalk(args: ListAllFilesWalkArgs): Promise<List
       dir = await fs.opendir(dirPath, {
         bufferSize: Math.min(Math.max(1, cap - files.length + 1), WALK_OPENDIR_BUFFER_SIZE),
       });
-    } catch {
+    } catch (err) {
+      if (!rel) throw err;
+      skippedPaths = true;
       return;
     }
     const subdirs: string[] = [];
@@ -158,7 +162,9 @@ export async function listAllFilesWalk(args: ListAllFilesWalkArgs): Promise<List
           files.push(childRel);
         }
       }
-    } catch {
+    } catch (err) {
+      if (!rel) throw err;
+      skippedPaths = true;
       return;
     } finally {
       await dir.close().catch(() => undefined);
@@ -172,5 +178,5 @@ export async function listAllFilesWalk(args: ListAllFilesWalkArgs): Promise<List
   await walk('');
   const elapsedMs = Date.now() - start;
   log.debug('walk done', { workdir: args.workdir, files: files.length, truncated, elapsedMs });
-  return { files, truncated, elapsedMs };
+  return { files, truncated, elapsedMs, ...(skippedPaths ? { skippedPaths: true } : {}) };
 }

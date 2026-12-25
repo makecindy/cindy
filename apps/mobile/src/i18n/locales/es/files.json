@@ -30,6 +30,7 @@
     "contentSummary": "{{matches}} coincidencias · {{files}} archivos",
     "contentSummaryTruncated": " · Truncado en el límite",
     "indexing": "Construyendo índice de archivos…",
+    "skippedPaths": "No se pudieron leer algunas carpetas. Los resultados pueden estar incompletos.",
     "partialNameSearch": "Solo se ha buscado en los primeros {{n}} archivos.",
     "noPartialNameMatch": "Ningún nombre coincide en los primeros {{n}} archivos examinados.",
     "noNameMatch": "No hay nombres de archivos coincidentes.",

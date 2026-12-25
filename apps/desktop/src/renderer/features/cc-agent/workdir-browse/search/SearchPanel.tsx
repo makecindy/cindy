@@ -15,6 +15,7 @@ export interface SearchPanelProps {
   onCaseSensitiveChange: (next: boolean) => void;
 
   results: FileResult[];
+  skippedPaths?: boolean;
   totalMatches: number;
   totalFiles: number;
   status: SearchStatus;
@@ -30,6 +31,7 @@ export function SearchPanel({
   caseSensitive,
   onCaseSensitiveChange,
   results,
+  skippedPaths,
   totalMatches,
   totalFiles,
   status,
@@ -84,6 +86,7 @@ export function SearchPanel({
         )}
       </div>
 
+      {hasQuery && skippedPaths && <div className="px-6 py-1 text-11 text-sidebar-muted">{t('rightSidebar.fileBrowser.skippedPaths')}</div>}
       <div className={cn('min-h-0 flex-1 p-1')}>
         <SearchResults results={results} onOpenMatch={onOpenMatch} />
       </div>

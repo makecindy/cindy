@@ -30,6 +30,7 @@
     "contentSummary": "{{matches}} 處匹配 · {{files}} 個檔案",
     "contentSummaryTruncated": " · 已達上限截斷",
     "indexing": "正在建立檔案索引…",
+    "skippedPaths": "部分目錄無法讀取，搜尋結果可能不完整。",
     "partialNameSearch": "僅搜尋了前 {{n}} 個檔案。",
     "noPartialNameMatch": "僅搜尋了前 {{n}} 個檔案，其中沒有符合的檔名。",
     "noNameMatch": "沒有匹配的檔名。",

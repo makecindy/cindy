@@ -311,6 +311,7 @@ export type FileBrowserThumbnailResult =
 export interface FileBrowserListAllFilesResult {
   files: string[];
   truncated: boolean;
+  skippedPaths?: boolean;
   elapsedMs: number;
   error?: string;
 }
@@ -339,6 +340,7 @@ export interface FileBrowserSearchMatch {
 export interface FileBrowserSearchCollectResult {
   matches: FileBrowserSearchMatch[];
   truncated: boolean;
+  skippedPaths?: boolean;
   totalMatches: number;
   totalFiles: number;
 }
