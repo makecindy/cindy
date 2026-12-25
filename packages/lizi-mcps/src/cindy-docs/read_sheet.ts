@@ -212,7 +212,12 @@ function normalizeCell(value) {
       for (let r = firstRow; r <= lastRow; r += 1) {
         const row = worksheet.getRow(r);
         const cells = [];
-        for (let c = firstColumn; c <= lastColumn; c += 1) cells.push(normalizeCell(row.getCell(c).value));
+        for (let c = firstColumn; c <= lastColumn; c += 1) {
+          const cell = row.getCell(c);
+          const master = cell.master || cell;
+          const cached = master.type === ExcelJS.ValueType.Formula ? master.result : undefined;
+          cells.push(normalizeCell(cached !== undefined && cached !== null ? cached : cell.value));
+        }
         rows.push(cells);
       }
       parentPort.postMessage({
