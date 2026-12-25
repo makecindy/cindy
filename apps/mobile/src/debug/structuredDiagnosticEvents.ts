@@ -122,16 +122,35 @@ const NATIVE_CRASH_CODE_BY_REASON: Record<NativeCrashReason, string> = {
   signaled: 'NATIVE_SIGNALED',
 };
 
+function formatNativeCrashStage(
+  record: Pick<NativeCrashRecord, 'reason' | 'status'>,
+  anr: string | undefined,
+  resource: string | undefined,
+  processClass: string | undefined,
+): string | undefined {
+  if (anr) return anr;
+  const signal = record.reason === 'signaled'
+    ? record.status === 11 ? 'SIGSEGV' : record.status === 9 ? 'SIGKILL' : undefined
+    : undefined;
+  const processTag = processClass ? `process=${processClass}` : undefined;
+  if (signal && processTag) return `${signal}|${processTag}`;
+  return signal ?? processTag ?? resource;
+}
+
+export function isResolvedNativeTraceEvidence(record: NativeCrashRecord): boolean {
+  const { anr } = safeProcessEvidence(record);
+  const evidence = crashEvidence(record.reason, record.detailTrace, anr, record.status);
+  return evidence.kind !== 'unavailable' &&
+    evidence.kind !== 'native_trace_missing';
+}
+
 export function buildNativeCrashDiagnostic(
   record: NativeCrashRecord,
   now?: number,
 ): StructuredDiagnosticEventInput {
   const scene = safeCrashScene(record.scene);
-  const { origin, work, anr, summaryMs, resource } = safeProcessEvidence(record);
+  const { origin, work, anr, summaryMs, resource, processClass } = safeProcessEvidence(record);
   const evidence = crashEvidence(record.reason, record.detailTrace, anr, record.status);
-  const signal = record.reason === 'signaled'
-    ? record.status === 11 ? 'SIGSEGV' : record.status === 9 ? 'SIGKILL' : undefined
-    : undefined;
   const enhanced = origin || summaryMs || work || anr;
   return {
     route: null,
@@ -150,13 +169,47 @@ export function buildNativeCrashDiagnostic(
       action: scene,
       component: enhanced ? `${origin ?? 'unknown'}|summary=${summaryMs ?? 'u'}` : undefined,
       phase: work,
-      stage: anr ?? signal ?? resource,
+      stage: formatNativeCrashStage(record, anr, resource, processClass),
       errorName: safeCrashClass(record.exceptionClass),
       sizeBucket: record.pssBucket,
       source: record.source,
       fatal: enhanced ? undefined : true,
       handled: scene || enhanced ? undefined : false,
       elapsedMs: !enhanced && now !== undefined ? boundedCount(Math.max(0, now - record.timestampMs)) : undefined,
+    }),
+  };
+}
+
+export function buildNativeCrashTraceBackfillDiagnostic(
+  record: NativeCrashRecord,
+): StructuredDiagnosticEventInput | null {
+  const exitId = safeCrashId(record.id);
+  if (!exitId) return null;
+  const { origin, work, anr, summaryMs, resource, processClass } = safeProcessEvidence(record);
+  const evidence = crashEvidence(record.reason, record.detailTrace, anr, record.status);
+  if (
+    evidence.kind === 'unavailable' ||
+    evidence.kind === 'native_trace_missing'
+  ) {
+    return null;
+  }
+  const enhanced = origin || summaryMs || work || anr;
+  return {
+    route: null,
+    stack: evidence.stack,
+    ts: record.timestampMs,
+    level: 'info',
+    category: 'runtime-error',
+    code: 'NATIVE_EXIT_TRACE',
+    message: 'android process exit trace',
+    meta: compactMeta({
+      reason: record.reason,
+      status: boundedCount(record.status),
+      foreground: record.foreground,
+      code: exitId,
+      kind: evidence.kind,
+      stage: formatNativeCrashStage(record, anr, resource, processClass),
+      component: enhanced ? `${origin ?? 'unknown'}|summary=${summaryMs ?? 'u'}` : undefined,
     }),
   };
 }
