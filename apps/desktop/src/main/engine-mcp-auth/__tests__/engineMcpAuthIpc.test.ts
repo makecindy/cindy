@@ -36,12 +36,14 @@ registerEngineMcpAuthIpc();
 let task = 0;
 
 beforeEach(() => {
+  vi.stubEnv('DISPLAY', ':0');
   h.openExternal.mockClear();
   h.settings = { remoteControlEnabled: true, revokedControllers: [], remoteControlRevocationVersion: 0 };
   noteControllerAccessAllowed(PHONE);
   syncRemoteControlAccessGeneration();
 });
 afterAll(() => {
+  vi.unstubAllEnvs();
   getEngineMcpAuth().dispose();
   fs.rmSync(h.dir, { recursive: true, force: true });
 });
