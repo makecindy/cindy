@@ -2729,7 +2729,7 @@ test('room mention picker groups eligible members, filters at the caret and keep
   const picker = new RoomMentionPicker(profile, 'zh-CN');
   const options = picker.options('');
   assert.deepEqual(options.map(row => [row.id, row.hint, row.divider]), [
-    ['@bots', '仅伙伴', false], ['group', '群伙伴', false], ['mine', '伙伴', false], ['other', '伙伴', false],
+    ['group', '群伙伴', false], ['mine', '伙伴', false], ['@bots', '仅伙伴', false], ['other', '伙伴', false],
     ['@all', '仅真人', true], ['owner', '群主', false], ['admin', '管理员', false], ['visitor', '', false],
   ]);
   assert.equal(picker.options(''), options);

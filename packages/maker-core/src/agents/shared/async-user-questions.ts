@@ -139,6 +139,8 @@ export class AsyncUserQuestions {
 
   snapshot(): Set<string> { return new Set(this.pending.keys()); }
 
+  hasPending(): boolean { return this.pending.size > 0; }
+
   list() {
     return [...this.pending].map(([requestId, entry]) => ({
       request_id: requestId, question: entry.question.question,

@@ -255,6 +255,18 @@ afterEach(() => {
 });
 
 describe('ContextWindowBudgetChip', () => {
+  it.each([190_400, 244_800])('explains the native ceiling only when the task threshold reaches it: %i', async limit => {
+    const codexContext = { contextWindow: 272_000, usableContextWindow: 258_400, autoCompactTokenLimit: limit };
+    Object.assign(window.electronAPI.maker, { getModelContextLimit: vi.fn().mockResolvedValue({ codexContext }) });
+    render(<ContextCapacityRing sessionId={SESSION_ID} contextTokens={27_200} model="gpt" providerId="xd"
+      vendorKey="codex" sdkContextWindow={258_400} />);
+    await screen.findByText('10%');
+    fireEvent.click(document.querySelector('[data-context-window-budget-chip]')!);
+    fireEvent.click(await screen.findByText('ccAgent.contextRingPanel.technical'));
+    expect(screen.getByText(/advanced.codexContextValues/).textContent).toContain(limit.toLocaleString());
+    expect(Boolean(screen.queryByText(/compaction.codexCeiling/))).toBe(limit === 244_800);
+  });
+
   it.each([false, true])('shows the native task percentage for remote=%s', async remote => {
     const native = { contextWindow: 100_000, usableContextWindow: 95_000, autoCompactTokenLimit: 90_000 };
     const getModelContextLimit = vi.fn().mockResolvedValue({ codexContext: remote ? { ...native, contextWindow: 200_000 } : native });

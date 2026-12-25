@@ -133,3 +133,53 @@ describe('ordinary project attachment approval', () => {
     expect(document).toHaveBeenCalledTimes(answer === 'allow' ? 1 : 0);
   });
 });
+
+describe('snapshot browser reads', () => {
+  const rejected = { error: 'This read-only snapshot does not support reading that URL. The request was not sent to the website.' };
+  async function read(args: object, state = 'available') {
+    const invoke = vi.fn(async () => {
+      if (state === 'visit failed') return 'Website returned 404';
+      return 'Page text';
+    });
+    const result = await runProjectQuery({ operation: 'browser_read', arguments_json: JSON.stringify(args) }, {
+      context: { sessionId: 's', agentKind: 'codex', workingDir: '/repo' },
+      query: { requested: false, invoke, snapshot: { commit: 'b'.repeat(40), activate: vi.fn(), read: vi.fn() } },
+      deps: {
+        getMcpToolApprovalPolicy: () => state === 'denied' ? 'prompt' : 'auto-approve',
+        mcpProviders: state === 'missing' ? [] : [{
+          name: 'cindy_browser', capability: { source: 'builtin', title: 'Browser', description: 'Read pages' },
+          isEnabled: () => state !== 'disabled',
+          toClaudeSdkConfig: () => ({ type: 'sdk', name: 'cindy_browser', instance: {} }),
+        }],
+      },
+      resolve: async () => ({ kind: 'permission', behavior: 'deny', message: 'denied' }),
+      memoryEnabled: false,
+      isCurrent: () => state !== 'stopped',
+    });
+    return { result, calls: invoke.mock.calls.length };
+  }
+
+  it.each([
+    'https://example.org/', 'http://docs.github.com/', 'https://docs.github.com/?q=search', 'https://docs.github.com/#section',
+  ])('explains the URL rejection before invoking the browser for %s', async url => {
+    expect(await read({ url })).toEqual({ result: rejected, calls: 0 });
+  });
+
+  it.each(['docs.github.com', 'developer.mozilla.org', 'docs.python.org', 'react.dev', 'nodejs.org', 'git-scm.com'])(
+    'invokes the browser for %s', async host => {
+      expect(await read({ url: 'https://' + host + '/' })).toEqual({ result: 'Page text', calls: 1 });
+    },
+  );
+
+  it.each(['missing', 'disabled', 'stopped'])('preserves unavailability when %s', async state => {
+    expect(await read({ url: 'https://example.org/' }, state)).toEqual({ result: undefined, calls: 0 });
+  });
+
+  it('preserves invalid argument, approval denial and browser error outcomes', async () => {
+    const url = 'https://docs.github.com/';
+    expect(await read({ url: 'https://example.org/', offset: -1 })).toEqual({ result: undefined, calls: 0 });
+    expect(await read({ url: 12 })).toEqual({ result: undefined, calls: 0 });
+    expect(await read({ url }, 'denied')).toEqual({ result: undefined, calls: 0 });
+    expect(await read({ url }, 'visit failed')).toEqual({ result: 'Website returned 404', calls: 1 });
+  });
+});

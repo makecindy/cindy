@@ -328,14 +328,14 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     return lastLocal?.scope === ports.scope() ? lastLocal.views : [];
   }
 
-  function refreshAutoModelGroupRoutes(options: { waitRemote?: boolean; requireLocalCatalog?: boolean; remoteMaxAgeMs?: number } = {}): Promise<void> {
+  function refreshAutoModelGroupRoutes(options: { waitRemote?: boolean; forceRemote?: boolean; requireLocalCatalog?: boolean; remoteMaxAgeMs?: number } = {}): Promise<void> {
     const refresh = !refreshing && !localCatalogInvalidated && currentLocalCatalog(ports.scope())
       && now() - refreshedAt < LOCAL_CATALOG_TTL_MS
       ? Promise.resolve(localRefreshSucceeded)
       : (refreshing ??= refreshLocalCatalog().finally(() => { refreshing = null; }));
     return refresh.then(succeeded => {
       if (!succeeded && options.requireLocalCatalog) throw new Error('MODEL_GROUP_LOCAL_CATALOG_UNAVAILABLE');
-      if (options.waitRemote) return readRemoteCatalogs(true);
+      if (options.waitRemote) return readRemoteCatalogs(true, undefined, options.forceRemote);
       if (succeeded) void readRemoteCatalogs(false, options.remoteMaxAgeMs);
     });
   }
@@ -399,6 +399,7 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     billingUnavailable: id => !!scheduledBillingHold(id),
     config: readModelGroupsConfigForSelected,
     recordDecision: recordModelGroupDecision,
+    reportUnavailableRemoteSources: reasons => { pickLog.info('model group found no usable source', { remoteReasons: reasons }); },
     views: readLocalViews,
     pluginEngines: ports.pluginEngines ? () => ports.pluginEngines!() : undefined,
     refreshPluginEngineModels: ports.refreshPluginEngineModels,
