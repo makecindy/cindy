@@ -278,6 +278,26 @@ describe('BYOK speech catalog settings', () => {
     expect(model.mode).toBeUndefined();
     expect(model).toMatchObject({ name: 'My model', defaultEnabled: false, discoveredMetadata: { mode: 'chat' } });
   });
+
+  it('explicitly marks a manually added model as a System One decision model', async () => {
+    customProviderMocks.readCustomProviderKey.mockResolvedValue(null);
+    const user = userEvent.setup();
+    const initial: CustomProviderConfig = { id: 'decision-connection', name: 'Decision connection', auth: { method: 'none' },
+      runtimes: { codex: { baseUrl: 'http://127.0.0.1:18743/v1', wireProtocol: 'openai-responses', models: [] } } };
+    renderExpandedConnection(<ProviderConnectionDialog initial={initial} onSaved={vi.fn()} onClose={vi.fn()} />);
+    await waitForInitialDialogFocus();
+    await user.type(screen.getByLabelText('settings.providers.connection.manualModel'), 'system-one-local');
+    screen.getByRole('combobox', { name: 'settings.providers.custom.fields.modelType' }).focus();
+    await user.keyboard('{ArrowDown}');
+    await user.click(screen.getByRole('option', { name: 'newChat.modelSelector.category.decision' }));
+    await user.click(screen.getByRole('button', { name: 'settings.providers.custom.fields.addModel' }));
+    await user.click(screen.getByRole('button', { name: 'settings.providers.custom.save' }));
+    await waitFor(() => expect(customProviderMocks.updateCustomProvider).toHaveBeenCalledOnce());
+    const saved = customProviderMocks.updateCustomProvider.mock.calls[0][0] as CustomProviderConfig;
+    expect(saved.runtimes.codex!.models).toEqual([
+      expect.objectContaining({ id: 'system-one-local', mode: 'evaluation', nativeApi: 'typesafe-system-one' }),
+    ]);
+  });
 });
 
 it('retains standalone Images on edit and saves only the selected runtime when toggled off', async () => {
@@ -2394,6 +2414,7 @@ describe('new-connection identification', () => {
         models: [{ id: 'private-image', name: 'Private image', mode: 'image_generation' }],
       } } },
     }} />);
+    expect(screen.queryByText('settings.providers.connection.piOnlyHint')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.advanced.label' }));
     const images = screen.getByLabelText('settings.providers.custom.fields.openaiImages');
     expect((images as HTMLInputElement).checked).toBe(false);
@@ -2651,6 +2672,96 @@ describe('new-connection identification', () => {
     expect(customProviderMocks.createCustomProvider).toHaveBeenCalledOnce();
     expect(customProviderMocks.createCustomProvider.mock.calls[0][0].runtimes.pi.models).toEqual([expect.objectContaining({ id: 'correct-model' })]);
     expect(fetch).toHaveBeenCalledOnce();
+  });
+  it('describes the Pi-only scope on the save button for an unrecognized endpoint', async () => {
+    await openIdentification(preset, 'https://custom.example/v1');
+    const save = screen.getByRole('button', { name: 'settings.providers.connection.saveProvider' });
+    const hint = screen.getByText('settings.providers.connection.piOnlyHint');
+    expect(save.getAttribute('aria-describedby')).toBe(hint.id);
+    expect(hint.id).not.toBe('');
+  });
+  it('shows the Pi scope only after declining a matched preset', async () => {
+    await openIdentification();
+    expect(screen.queryByText('settings.providers.connection.piOnlyHint')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.detection.keepCustom' }));
+    expect(screen.getByText('settings.providers.connection.piOnlyHint')).toBeTruthy();
+  });
+  it('keeps a model added by hand while detection is pending and describes the save button once detection settles without a preset', async () => {
+    vi.useFakeTimers();
+    const detection = Promise.withResolvers<{ candidates: string[]; reason: string; catalog: { ok: true; models: { id: string; name: string }[] } }>();
+    const detectProvider = vi.fn((_request: unknown) => detection.promise);
+    Object.assign(window.electronAPI.maker, {
+      listProviderPresets: vi.fn(async () => ({ presets: [preset] })),
+      fetchProviderModels: vi.fn(async () => ({ ok: true, models: [] })),
+      detectProvider,
+    });
+    render(<ProviderConnectionDialog focusAgent="pi" onDetected={vi.fn()} onClose={vi.fn()} onSaved={vi.fn()} />);
+    await act(async () => {});
+    fireEvent.change(screen.getByPlaceholderText('settings.providers.custom.fields.baseUrlPlaceholder'), { target: { value: 'https://custom.example/v1' } });
+    fireEvent.change(screen.getByPlaceholderText('settings.providers.custom.fields.apiKeyPlaceholder'), { target: { value: 'fake-key' } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+    expect(detectProvider.mock.calls.filter(args => !(args[0] as { cancel?: boolean })?.cancel)).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.connection.manualAdd' }));
+    fireEvent.change(screen.getByLabelText('settings.providers.connection.manualId'), { target: { value: 'hand-model' } });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fields.addModel' }));
+    expect(screen.getByText('hand-model')).toBeTruthy();
+    const save = screen.getByRole('button', { name: 'settings.providers.connection.saveProvider' });
+    expect(screen.queryByText('settings.providers.connection.piOnlyHint')).toBeNull();
+    expect(save.getAttribute('aria-describedby')).toBeNull();
+
+    await act(async () => {
+      detection.resolve({ candidates: [], reason: 'insufficient_evidence', catalog: { ok: true, models: [{ id: 'listed-model', name: 'Listed' }] } });
+    });
+    expect(screen.getByText('hand-model')).toBeTruthy();
+    const hint = screen.getByText('settings.providers.connection.piOnlyHint');
+    expect(hint.id).not.toBe('');
+    expect(save.getAttribute('aria-describedby')).toBe(hint.id);
+    expect(detectProvider.mock.calls.filter(args => !(args[0] as { cancel?: boolean })?.cancel)).toHaveLength(1);
+  });
+  it.each(['pending', 'matched'] as const)('describes direct Pi saving while provider identification is %s', async phase => {
+    const { onDetected, fetchProviderModels } = await openIdentification(preset, 'https://api.deepseek.com', 'fake-key', false);
+    if (phase === 'pending') {
+      fetchProviderModels.mockImplementationOnce(() => new Promise(() => {}));
+      fireEvent.change(screen.getByPlaceholderText('settings.providers.custom.fields.apiKeyPlaceholder'), { target: { value: 'corrected' } });
+      await act(async () => { await vi.advanceTimersByTimeAsync(400); });
+      expect(screen.getByText('settings.providers.detection.pending')).toBeTruthy();
+    } else {
+      expect(screen.getByRole('button', { name: 'settings.providers.detection.configure' })).toBeTruthy();
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.connection.manualAdd' }));
+    fireEvent.change(screen.getByLabelText('settings.providers.connection.manualId'), { target: { value: 'hand-model' } });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fields.addModel' }));
+    const name = screen.getByPlaceholderText('settings.providers.custom.fields.namePlaceholder');
+    const save = screen.getByRole('button', { name: 'settings.providers.connection.saveProvider' });
+    fireEvent.change(name, { target: { value: '  ' } });
+    expect(save.getAttribute('aria-describedby')).toBeNull();
+    fireEvent.change(name, { target: { value: 'My custom' } });
+    const hint = screen.getByText('settings.providers.connection.piOnlyHint');
+    expect(hint.id).not.toBe('');
+    expect(save.getAttribute('aria-describedby')).toBe(hint.id);
+    fireEvent.click(save);
+    await act(async () => {});
+    expect(onDetected).not.toHaveBeenCalled();
+    expect(customProviderMocks.createCustomProvider).toHaveBeenCalledOnce();
+    const config = customProviderMocks.createCustomProvider.mock.calls[0][0];
+    expect(Object.keys(config.runtimes)).toEqual(['pi']);
+    expect(config.runtimes.pi.models).toEqual([expect.objectContaining({ id: 'hand-model' })]);
+  });
+  it('does not label an existing connection or a draft with an independent engine as Pi only', async () => {
+    const pi = { baseUrl: 'https://custom.example/v1', models: [{ id: 'chat', name: 'Chat' }] };
+    const initial = { id: 'saved', name: 'Saved', runtimes: { pi } };
+    const edit = render(<ProviderConnectionDialog initial={initial} onSaved={vi.fn()} onClose={vi.fn()} />);
+    await waitForInitialDialogFocus();
+    expect(screen.queryByText('settings.providers.connection.piOnlyHint')).toBeNull();
+    edit.unmount();
+    render(<ProviderConnectionDialog onDetected={vi.fn()} onSaved={vi.fn()} onClose={vi.fn()} draft={{
+      preset, agent: 'pi', apiKey: '', config: {
+        ...initial, runtimes: { pi, codex: { ...pi, baseUrl: 'https://other.example/v1' } },
+      },
+    }} />);
+    await act(async () => {});
+    expect(screen.queryByText('settings.providers.connection.piOnlyHint')).toBeNull();
   });
   it('uses the HTML add layout and saves only Pi for the shared custom connection', async () => {
     await openIdentification(preset, 'https://api.deepseek.com', 'fake-key', false);
@@ -3230,5 +3341,274 @@ describe('model summary and explicit model selection', () => {
     expect(screen.getByText('settings.providers.custom.fetch.notFetched')).toBeTruthy();
     expect(fetchButton().hasAttribute('disabled')).toBe(false);
     expect(screen.queryByRole('dialog', { name: 'settings.providers.custom.fetch.pickerTitle' })).toBeNull();
+  });
+});
+
+describe('manual model context window', () => {
+  const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+  beforeAll(() => { HTMLElement.prototype.scrollIntoView = vi.fn(); });
+  afterAll(() => { HTMLElement.prototype.scrollIntoView = originalScrollIntoView; });
+
+  it('warns that a manual model window is unverified and keeps it optional on save', async () => {
+    render(<ProviderConnectionDialog focusAgent="pi" onSaved={vi.fn()} onClose={vi.fn()} />);
+    await waitForInitialDialogFocus();
+    fireEvent.change(screen.getByPlaceholderText('settings.providers.custom.fields.namePlaceholder'), {
+      target: { value: 'Custom API' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('settings.providers.custom.fields.baseUrlPlaceholder'), {
+      target: { value: 'https://relay.example.test/v1' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.connection.manualAdd' }));
+    expect(screen.getByText('settings.providers.connection.manualContextWindowUnverifiedHint')).toBeTruthy();
+    expect(screen.getByLabelText('settings.providers.connection.manualContextWindow')).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('settings.providers.connection.manualModel'), {
+      target: { value: 'custom-chat' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fields.addModel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.save' }));
+    await waitFor(() => expect(customProviderMocks.createCustomProvider).toHaveBeenCalledOnce());
+    const saved = customProviderMocks.createCustomProvider.mock.calls[0][0] as CustomProviderConfig;
+    const savedModel = saved.runtimes.pi?.models[0];
+    expect(savedModel).toEqual({ id: 'custom-chat', name: 'custom-chat' });
+    expect('contextWindow' in (savedModel ?? {})).toBe(false);
+
+    const projected = buildUserProvider(saved).models.pi?.[0];
+    expect(projected?.contextWindow).toBe(500_000);
+    expect(projected?.contextWindowVerified).not.toBe(true);
+    expect(projected?.contextWindowExplicit).not.toBe(true);
+  });
+
+  it.each([
+    ['500000', 500_000],
+    ['1M', 1_000_000],
+    ['20万', 200_000],
+  ])('saves explicit manual context window %s as verified and explicit', async (input, expected) => {
+    render(<ProviderConnectionDialog focusAgent="pi" onSaved={vi.fn()} onClose={vi.fn()} />);
+    await waitForInitialDialogFocus();
+    fireEvent.change(screen.getByPlaceholderText('settings.providers.custom.fields.namePlaceholder'), {
+      target: { value: 'Custom API' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('settings.providers.custom.fields.baseUrlPlaceholder'), {
+      target: { value: 'https://relay.example.test/v1' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.connection.manualAdd' }));
+    fireEvent.change(screen.getByLabelText('settings.providers.connection.manualModel'), {
+      target: { value: 'custom-long' },
+    });
+    fireEvent.change(screen.getByLabelText('settings.providers.connection.manualContextWindow'), {
+      target: { value: input },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fields.addModel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.save' }));
+    await waitFor(() => expect(customProviderMocks.createCustomProvider).toHaveBeenCalledOnce());
+    const saved = customProviderMocks.createCustomProvider.mock.calls[0][0] as CustomProviderConfig;
+    expect(saved.runtimes.pi?.models[0]).toMatchObject({
+      id: 'custom-long',
+      name: 'custom-long',
+      contextWindow: expected,
+    });
+    const projected = buildUserProvider(saved).models.pi?.[0];
+    expect(projected).toMatchObject({
+      contextWindow: expected,
+      contextWindowVerified: true,
+      contextWindowExplicit: true,
+    });
+  });
+
+  it('rejects invalid manual context window values without clearing the draft', async () => {
+    render(<ProviderConnectionDialog focusAgent="pi" onSaved={vi.fn()} onClose={vi.fn()} />);
+    await waitForInitialDialogFocus();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.connection.manualAdd' }));
+    const idInput = screen.getByLabelText('settings.providers.connection.manualModel') as HTMLInputElement;
+    const ctxInput = screen.getByLabelText('settings.providers.connection.manualContextWindow') as HTMLInputElement;
+    fireEvent.change(idInput, { target: { value: 'custom-chat' } });
+
+    for (const bad of ['abc', '500', '200M']) {
+      fireEvent.change(ctxInput, { target: { value: bad } });
+      fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fields.addModel' }));
+      expect(ctxInput.getAttribute('aria-invalid')).toBe('true');
+      expect(screen.getByText('settings.providers.models.advanced.contextInvalid')).toBeTruthy();
+      expect(idInput.value).toBe('custom-chat');
+    }
+
+    fireEvent.change(ctxInput, { target: { value: '256K' } });
+    expect(ctxInput.getAttribute('aria-invalid')).not.toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fields.addModel' }));
+    expect(idInput.value).toBe('');
+    expect(ctxInput.value).toBe('');
+  });
+
+  it('hides the unverified warning for a verified catalog model and keeps its existing window when left blank', async () => {
+    const initial: CustomProviderConfig = {
+      id: 'verified-conn',
+      name: 'Verified',
+      auth: { method: 'none' },
+      runtimes: {
+        pi: {
+          baseUrl: 'http://127.0.0.1:1234/v1',
+          models: [{ id: 'verified-model', name: 'Verified', contextWindow: 128_000 }],
+        },
+      },
+    };
+    const projected = buildUserProvider(initial);
+    render(
+      <ProviderConnectionDialog
+        initial={initial}
+        catalogModels={projected.models}
+        focusAgent="pi"
+        onSaved={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    await waitForInitialDialogFocus();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.connection.manualAdd' }));
+    expect(screen.getByText('settings.providers.connection.manualContextWindowUnverifiedHint')).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('settings.providers.connection.manualModel'), {
+      target: { value: 'verified-model' },
+    });
+    expect(screen.queryByText('settings.providers.connection.manualContextWindowUnverifiedHint')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fields.addModel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.save' }));
+    await waitFor(() => expect(customProviderMocks.updateCustomProvider).toHaveBeenCalledOnce());
+    const saved = customProviderMocks.updateCustomProvider.mock.calls[0][0] as CustomProviderConfig;
+    expect(saved.runtimes.pi?.models[0]?.contextWindow).toBe(128_000);
+  });
+
+  it.each([
+    ['evaluation', undefined],
+    ['rerank', undefined],
+    ['image_edit', undefined],
+    ['evaluation', 'chat'],
+    ['rerank', 'chat'],
+    ['image_edit', 'chat'],
+  ] as const)('excludes inherited %s from manual context limits with prior mode %s', async (mode, priorMode) => {
+    const initial: CustomProviderConfig = {
+      id: 'mixed-conn',
+      name: 'Mixed',
+      auth: { method: 'none' },
+      runtimes: {
+        pi: {
+          baseUrl: 'http://127.0.0.1:1234/v1',
+          models: [{ id: 'special', name: 'Special', mode: priorMode, discoveredMetadata: { mode } }],
+        },
+      },
+    };
+    render(<ProviderConnectionDialog initial={initial} focusAgent="pi" onSaved={vi.fn()} onClose={vi.fn()} />);
+    await waitForInitialDialogFocus();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.connection.manualAdd' }));
+    const input = screen.getByLabelText('settings.providers.connection.manualModel');
+    fireEvent.change(input, { target: { value: 'special' } });
+    expect(screen.queryByText('settings.providers.connection.manualContextWindowUnverifiedHint')).toBeNull();
+    expect(screen.queryByLabelText('settings.providers.connection.manualContextWindow')).toBeNull();
+
+    fireEvent.change(input, { target: { value: 'special,custom-chat' } });
+    fireEvent.change(screen.getByLabelText('settings.providers.connection.manualContextWindow'), {
+      target: { value: '128K' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fields.addModel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.save' }));
+    await waitFor(() => expect(customProviderMocks.updateCustomProvider).toHaveBeenCalledOnce());
+    const saved = customProviderMocks.updateCustomProvider.mock.calls[0][0] as CustomProviderConfig;
+    expect(saved.runtimes.pi?.models[0].contextWindow).toBeUndefined();
+    expect(saved.runtimes.pi?.models[1]).toMatchObject({ id: 'custom-chat', contextWindow: 128_000 });
+  });
+
+  it('excludes ID-only non-chat models from automatic context limits in simple add mode', async () => {
+    render(<ProviderConnectionDialog onDetected={vi.fn()} focusAgent="pi" onSaved={vi.fn()} onClose={vi.fn()} />);
+    fireEvent.change(screen.getByPlaceholderText('settings.providers.custom.fields.namePlaceholder'), {
+      target: { value: 'Simple custom' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('settings.providers.custom.fields.baseUrlPlaceholder'), {
+      target: { value: 'https://simple.example.test/v1' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.connection.manualAdd' }));
+    const ids = ['dall-e-3', 'text-embedding-3-small', 'reranker'];
+    const input = screen.getByLabelText('settings.providers.connection.manualId');
+    fireEvent.change(input, { target: { value: ids.join(',') } });
+    expect(screen.queryByText('settings.providers.connection.manualContextWindowUnverifiedHint')).toBeNull();
+    expect(screen.queryByLabelText('settings.providers.connection.manualContextWindow')).toBeNull();
+
+    fireEvent.change(input, { target: { value: [...ids, 'custom-chat'].join(',') } });
+    fireEvent.change(screen.getByLabelText('settings.providers.connection.manualContextWindow'), {
+      target: { value: '1M' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fields.addModel' }));
+    for (const id of ids) expect(screen.getByText(id)).toBeTruthy();
+    expect(screen.queryByText('settings.providers.connection.manualContextWindowUnverified')).toBeNull();
+    expect(screen.queryByRole('button', { name: /editContextWindow/ })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.connection.saveProvider' }));
+    await waitFor(() => expect(customProviderMocks.createCustomProvider).toHaveBeenCalledOnce());
+    const saved = customProviderMocks.createCustomProvider.mock.calls[0][0] as CustomProviderConfig;
+    expect(saved.runtimes.pi?.models).toEqual([
+      ...ids.map((id) => ({ id, name: id })),
+      { id: 'custom-chat', name: 'custom-chat', contextWindow: 1_000_000 },
+    ]);
+  });
+
+  it('hides the unverified warning and context limit input for non-chat model types', async () => {
+    const user = userEvent.setup();
+    render(<ProviderConnectionDialog focusAgent="pi" onSaved={vi.fn()} onClose={vi.fn()} />);
+    await waitForInitialDialogFocus();
+    await user.click(screen.getByRole('button', { name: 'settings.providers.connection.manualAdd' }));
+    expect(screen.getByLabelText('settings.providers.connection.manualContextWindow')).toBeTruthy();
+    screen.getByRole('combobox', { name: 'settings.providers.custom.fields.modelType' }).focus();
+    await user.keyboard('{ArrowDown}');
+    await user.click(screen.getByRole('option', { name: 'newChat.modelSelector.category.tts' }));
+    expect(screen.queryByText('settings.providers.connection.manualContextWindowUnverifiedHint')).toBeNull();
+    expect(screen.queryByLabelText('settings.providers.connection.manualContextWindow')).toBeNull();
+  });
+
+  it('warns on listed unverified models in simple add mode and lets the user fill or prefill context window', async () => {
+    render(
+      <ProviderConnectionDialog
+        onDetected={vi.fn()}
+        focusAgent="pi"
+        onSaved={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    fireEvent.change(screen.getByPlaceholderText('settings.providers.custom.fields.namePlaceholder'), {
+      target: { value: 'Simple custom' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('settings.providers.custom.fields.baseUrlPlaceholder'), {
+      target: { value: 'https://simple.example.test/v1' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.connection.manualAdd' }));
+
+    fireEvent.change(screen.getByLabelText('settings.providers.connection.manualId'), {
+      target: { value: 'manual-unknown' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fields.addModel' }));
+    expect(screen.getByText('manual-unknown')).toBeTruthy();
+    expect(screen.getByText('settings.providers.connection.manualContextWindowUnverified')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.connection.editContextWindow manual-unknown' }));
+    const ctxInput = screen.getByLabelText('settings.providers.connection.manualContextWindow');
+    expect(document.activeElement).toBe(ctxInput);
+    fireEvent.change(ctxInput, { target: { value: '500000' } });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fields.addModel' }));
+    expect(screen.queryByText('settings.providers.connection.manualContextWindowUnverified')).toBeNull();
+
+    fireEvent.change(screen.getByLabelText('settings.providers.connection.manualId'), {
+      target: { value: 'manual-prefilled' },
+    });
+    fireEvent.change(ctxInput, { target: { value: '1M' } });
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fields.addModel' }));
+    expect(screen.getByText('manual-prefilled')).toBeTruthy();
+    expect(screen.queryByText('settings.providers.connection.manualContextWindowUnverified')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'settings.providers.connection.saveProvider' }));
+    await waitFor(() => expect(customProviderMocks.createCustomProvider).toHaveBeenCalledOnce());
+    const saved = customProviderMocks.createCustomProvider.mock.calls[0][0] as CustomProviderConfig;
+    expect(saved.runtimes.pi?.models).toEqual([
+      expect.objectContaining({ id: 'manual-unknown', contextWindow: 500_000 }),
+      expect.objectContaining({ id: 'manual-prefilled', contextWindow: 1_000_000 }),
+    ]);
+    const projected = buildUserProvider(saved).models.pi!;
+    expect(projected.map((m) => [m.id, m.contextWindow, m.contextWindowVerified, m.contextWindowExplicit])).toEqual([
+      ['manual-unknown', 500_000, true, true],
+      ['manual-prefilled', 1_000_000, true, true],
+    ]);
   });
 });

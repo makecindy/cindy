@@ -1,7 +1,6 @@
 import { isWindowSlashCommand } from '@/../shared/windowSlashCommands';
 import '@/styles/chatContentDirection.css';
 import { TaskPetInput } from '@/cindy-brain/ComposerPetSlot';
-import { WinterCap } from '@/components/xmas/WinterDecor';
 import {
   useCallback,
   useEffect,
@@ -346,11 +345,13 @@ import {
   firstAvailableSlashCommandIndex,
   hasAvailableSlashCommand,
   hasUnavailableProjectSkillPreview,
+  invalidateSlashCommandCache,
   isSlashCommandUnavailable,
   isDesktopCommandConfirmed,
   isSlashCommandRosterReady,
   loadAllCommands,
   nextAvailableSlashCommandIndex,
+  peekCachedCommands,
   PI_RUNTIME_SKILL_RETRY_DELAYS_MS,
   pluginSkillSetupName,
   rewriteBuiltInSkillDraftForSend,
@@ -368,6 +369,7 @@ import {
   mergeAtResourceItems,
   peekCachedAtBaseScan,
   rememberAtBaseScan,
+  resourceSearchKeys,
   scanAtResources,
   type AtResourceItem,
 } from '@/lib/atResourceService';
@@ -2903,8 +2905,10 @@ export function ChatInput({
           pluginId: instanceId,
           ...(ghost.iconDataUrl ? { iconDataUrl: ghost.iconDataUrl } : {}),
           sourceLabel: entryKey,
-          _nameLower: `${ghost.manifest.name} ${entryKey}`.toLowerCase(),
-          _relPathLower: `${entryKey} ${instanceId}`.toLowerCase(),
+          ...resourceSearchKeys(
+            `${ghost.manifest.name} ${entryKey}`,
+            `${entryKey} ${instanceId}`,
+          ),
         },
       });
     }
@@ -4223,22 +4227,69 @@ export function ChatInput({
     status: 'loading',
     commands: EMPTY_SLASH_COMMANDS,
   });
-  const [piRuntimeCommandStatus, setPiRuntimeCommandStatus] =
-    useState<PiPackageCommandRuntimeStatus | null>(null);
+  const [piRuntimeCommandState, setPiRuntimeCommandState] = useState<{
+    contextKey: string;
+    status: PiPackageCommandRuntimeStatus | null;
+  }>({ contextKey: '', status: null });
   const [piRuntimeLoadRevision, setPiRuntimeLoadRevision] = useState(0);
+  let activeSlashLoadState = slashCommandLoadState;
+  let activePiRuntimeStatus: PiPackageCommandRuntimeStatus | null =
+    piRuntimeCommandState.contextKey === slashCommandContextKey
+      ? piRuntimeCommandState.status
+      : null;
+  const readWarmCachedSlashCommands = useCallback(
+    () => slashContextReady
+      ? peekCachedCommands(
+          paletteAgentKind,
+          slashWorkingDir,
+          {
+            contextReady: slashContextReady,
+            skipAgentSkills: isRemoteSession,
+            ...(pluginEngineActive ? { skipAgentCommands: true, pluginEngineSkills: true } : {}),
+            sessionId,
+            allowManagedPiPackagePreview: !isRemoteSession,
+          },
+          deviceLinkDeviceId ?? undefined,
+        )
+      : null,
+    [
+      slashContextReady,
+      paletteAgentKind,
+      slashWorkingDir,
+      isRemoteSession,
+      pluginEngineActive,
+      sessionId,
+      deviceLinkDeviceId,
+    ],
+  );
+  const warmCachedSlashCommands =
+    slashCommandLoadState.contextKey !== slashCommandContextKey
+      ? readWarmCachedSlashCommands()
+      : null;
+  if (warmCachedSlashCommands) {
+    activeSlashLoadState = {
+      contextKey: slashCommandContextKey,
+      ...(slashCommandReuseKey !== undefined ? { reuseKey: slashCommandReuseKey } : {}),
+      ownedContextKey: slashCommandContextKey,
+      status: 'ready',
+      commands: warmCachedSlashCommands.commands,
+    };
+    activePiRuntimeStatus = warmCachedSlashCommands.piRuntimeStatus ?? null;
+  }
+  const piRuntimeCommandStatus = activePiRuntimeStatus;
   const reuseSlashCommandRoster = canReuseSlashCommandRoster(
-    slashCommandLoadState,
+    activeSlashLoadState,
     slashCommandReuseKey,
   );
   const slashCommandsReady = slashContextReady && (
-    isSlashCommandRosterReady(slashCommandLoadState, slashCommandContextKey)
+    isSlashCommandRosterReady(activeSlashLoadState, slashCommandContextKey)
     || reuseSlashCommandRoster
   );
   const localClearConfirmed = slashContextReady &&
-    isDesktopCommandConfirmed(slashCommandLoadState, slashCommandContextKey, 'clear');
+    isDesktopCommandConfirmed(activeSlashLoadState, slashCommandContextKey, 'clear');
   const mergedCommands =
-    slashCommandLoadState.contextKey === slashCommandContextKey || reuseSlashCommandRoster
-      ? slashCommandLoadState.commands
+    activeSlashLoadState.contextKey === slashCommandContextKey || reuseSlashCommandRoster
+      ? activeSlashLoadState.commands
       : EMPTY_SLASH_COMMANDS;
   const planModeCommandAvailable = planModeEntry !== undefined;
   const composerSlashCommands = useMemo(
@@ -4258,7 +4309,7 @@ export function ChatInput({
     [],
   );
   const reloadSlashCommands = useCallback(
-    (opts?: { forceReload?: boolean }) => {
+    (opts?: { forceReload?: boolean; preferWarmCache?: boolean }) => {
       const seq = ++slashCommandLoadSeqRef.current;
       setSlashCommandLoadState((current) =>
         beginSlashCommandRosterLoad(current, slashCommandContextKey, slashCommandReuseKey),
@@ -4274,7 +4325,9 @@ export function ChatInput({
           sessionId,
           allowManagedPiPackagePreview: !isRemoteSession,
           onPiRuntimeStatus: (status) => {
-            if (slashCommandLoadSeqRef.current === seq) setPiRuntimeCommandStatus(status);
+            if (slashCommandLoadSeqRef.current === seq) {
+              setPiRuntimeCommandState({ contextKey: slashCommandContextKey, status });
+            }
           },
         },
         deviceLinkDeviceId ?? undefined,
@@ -4315,15 +4368,40 @@ export function ChatInput({
   );
   useEffect(() => {
     piRuntimeRetryRef.current = 0;
-    setPiRuntimeCommandStatus(null);
   }, [slashCommandContextKey]);
   useEffect(() => {
-    reloadSlashCommands();
-  }, [reloadSlashCommands]);
+    const warmCached = slashContextReady ? readWarmCachedSlashCommands() : null;
+    if (warmCached) {
+      slashCommandLoadSeqRef.current += 1;
+      setSlashCommandLoadState((current) =>
+        completeSlashCommandRosterLoad(
+          current,
+          slashCommandContextKey,
+          warmCached.commands,
+          slashCommandReuseKey,
+        ),
+      );
+      const nextPiStatus = warmCached.piRuntimeStatus ?? null;
+      setPiRuntimeCommandState((current) =>
+        current.contextKey === slashCommandContextKey && current.status === nextPiStatus
+          ? current
+          : { contextKey: slashCommandContextKey, status: nextPiStatus },
+      );
+      return;
+    }
+    reloadSlashCommands({ preferWarmCache: true });
+  }, [
+    slashContextReady,
+    slashCommandContextKey,
+    slashCommandReuseKey,
+    reloadSlashCommands,
+    readWarmCachedSlashCommands,
+  ]);
 
   useEffect(() => {
     if (deviceLinkDeviceId) return;
     return window.electronAPI.skillhub?.onLocalStateChanged?.(() => {
+      invalidateSlashCommandCache({ deviceId: null });
       void reloadSlashCommands({ forceReload: true });
     });
   }, [deviceLinkDeviceId, reloadSlashCommands]);
@@ -4331,12 +4409,14 @@ export function ChatInput({
   useEffect(() => {
     if (deviceLinkDeviceId) return;
     return window.electronAPI.maker.onPiPackagesChanged?.(() => {
+      invalidateSlashCommandCache({ deviceId: null });
       reloadSlashCommands({ forceReload: true });
     });
   }, [deviceLinkDeviceId, reloadSlashCommands]);
   useEffect(() => {
     if (deviceLinkDeviceId) return;
     return window.electronAPI.ghosts.onChanged(({ rosterChanged }) => {
+      invalidateSlashCommandCache({ deviceId: null });
       reloadSlashCommands(
         rosterChanged || paletteAgentKind !== 'pi' ? { forceReload: true } : undefined,
       );
@@ -4694,8 +4774,7 @@ export function ChatInput({
         name: bot.name,
         relPath: bot.id,
         ...(bot.description ? { description: bot.description } : {}),
-        _nameLower: bot.name.toLowerCase(),
-        _relPathLower: bot.id.toLowerCase(),
+        ...resourceSearchKeys(bot.name, bot.id),
       }));
       return [...bots, ...scanned];
     },
@@ -6656,16 +6735,48 @@ export function ChatInput({
           : null;
       const targetContextWindow =
         verifiedTargetContextWindow ??
-        (targetProviderId !== undefined
-          ? targetRouteProviderId && targetAgentKind
-            ? resolveProviderModelContextWindow({
-                providers,
-                providerId: targetRouteProviderId,
-                modelId: newModelId,
-                agentKind: targetAgentKind,
-              })
-            : undefined
-          : getModelById(newModelId, remoteDeviceId)?.contextWindow);
+        await (async (): Promise<number | undefined> => {
+          if (targetProviderId === undefined) return getModelById(newModelId, remoteDeviceId)?.contextWindow;
+          if (!targetRouteProviderId || !targetAgentKind) return undefined;
+          if (targetAgentKind === 'pi' || remoteDeviceId || remoteHostId) {
+            return resolveProviderModelContextWindow({
+              providers,
+              providerId: targetRouteProviderId,
+              modelId: newModelId,
+              agentKind: targetAgentKind,
+              ...(remoteDeviceId || remoteHostId ? { effectiveWindow: false } : {}),
+            });
+          }
+          if (typeof window === 'undefined') return undefined;
+          try {
+            const bounds = await window.electronAPI?.maker?.getSessionContextWindowBounds?.(sessionId, {
+              agent: targetAgentKind,
+              providerId: targetRouteProviderId,
+              model: newModelId,
+            });
+            if (!bounds) return undefined;
+            const validBudget =
+              bounds.budget === null ||
+              (typeof bounds.budget === 'number' && Number.isFinite(bounds.budget) && bounds.budget > 0);
+            const validModelLimit =
+              bounds.modelLimit === null ||
+              (typeof bounds.modelLimit === 'number' && Number.isFinite(bounds.modelLimit) && bounds.modelLimit > 0);
+            if (!validBudget || !validModelLimit) return undefined;
+            return resolveProviderModelContextWindow({
+              providers,
+              providerId: targetRouteProviderId,
+              modelId: newModelId,
+              agentKind: targetAgentKind,
+              sessionBudget: bounds.budget,
+              modelLimit: bounds.modelLimit,
+            });
+          } catch (boundsError) {
+            if (typeof log !== 'undefined') {
+              log.warn('model switch context window bounds lookup failed:', boundsError);
+            }
+            return undefined;
+          }
+        })();
       const hasVerifiedTargetWindow =
         typeof targetContextWindow === 'number' &&
         Number.isFinite(targetContextWindow) &&
@@ -8982,9 +9093,7 @@ export function ChatInput({
       {composerHeaderTarget === undefined ? pluginHeader : composerRegionVisible && pluginHeader &&
         composerHeaderTarget && createPortal(pluginHeader, composerHeaderTarget)}
       <div ref={paletteAnchorRef} className="relative w-full">
-        {composerRegionVisible && <TaskPetInput anchor={paletteAnchorRef} editor={editor}>
-          {active => <WinterCap editor={editor} mascot={!active && Boolean(sessionId)} busy={showStopButton} />}
-        </TaskPetInput>}
+        {composerRegionVisible && <TaskPetInput anchor={paletteAnchorRef} editor={editor} />}
         <ComposerCard
           ref={mergedCardRef}
           framed={showFusedWrapper}

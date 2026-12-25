@@ -1,4 +1,5 @@
 import {
+  historyDetailRevision,
   historyViewLimit,
   historyWorkSummaries,
   isHistoryViewUnavailable,
@@ -349,7 +350,7 @@ export function historySnapshotFromPage<T extends HistoryMessageSource>(
   for (const summary of historyWorkSummaries(retained.items)) {
     const detail = previous?.details.get(summary.key);
     if (!detail?.complete || detail.loading || detail.error
-      || detail.revision !== summary.revision) continue;
+      || detail.revision !== historyDetailRevision(summary)) continue;
     details.set(summary.key, detail);
     if (previous?.expanded.has(summary.key)) expanded.add(summary.key);
   }

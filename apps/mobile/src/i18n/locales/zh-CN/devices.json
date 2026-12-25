@@ -1045,6 +1045,13 @@
     "child": {
       "openA11y": "打开自动化生成的任务 {{title}}"
     },
+    "earlierTasks": {
+      "load": "加载更早的任务",
+      "loading": "正在加载更早的任务…",
+      "retry": "加载失败，点此重试",
+      "update": "如需加载更早的任务，请更新电脑端。",
+      "moreOnDevice": "这台电脑上还有更早的任务"
+    },
     "viewAllRuns": "查看全部 {{count}} 次运行"
   },
   "companions": {

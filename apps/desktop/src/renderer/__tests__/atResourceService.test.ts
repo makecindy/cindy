@@ -134,6 +134,26 @@ describe('filterAtResources', () => {
     expect(results).toHaveLength(8);
     expect(results.every((item) => item.type === 'file')).toBe(true);
   });
+
+  it('finds scanned names stored in decomposed form and keeps the path as stored', async () => {
+    const stored = ['résumé.txt', '보고서.txt', 'プロジェクト.txt', '项目说明.txt'].map((name) =>
+      name.normalize('NFD'),
+    );
+    stubApi({
+      workspace: {
+        success: true,
+        truncated: false,
+        items: stored.map((name) => ({ type: 'file', name, relPath: `docs/${name}` })),
+      },
+    });
+    const scanned = await scanAtResources('/repo', 'codex');
+    const find = (query: string) => filterAtResources(scanned.items, query).map((item) => item.relPath);
+
+    for (const [index, query] of ['résumé', '보고서', 'プロジェクト', '项目说明'].entries()) {
+      expect(find(query)).toEqual([`docs/${stored[index]}`]);
+    }
+    expect(find('resume')).toEqual([`docs/${stored[0]}`]);
+  });
 });
 
 describe('createAtResourceFromNativePath', () => {

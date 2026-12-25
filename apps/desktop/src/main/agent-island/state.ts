@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { groupChatIslandId, type AgentIslandGroupChatInput } from './groupChat.js';
 import { isSubagentParentToolUseId } from '@cindy/maker-shared/message-render';
+import { isRealAutomationOrigin } from '@cindy/maker-shared/message-source';
 import {
   isCompactingWorkingStatus,
   publicToolPhase,
@@ -205,6 +206,7 @@ interface AgentIslandSessionState {
   } | null;
   messagePreviewQueue: AgentIslandActivityLine[];
   startedAt: number;
+  autoRun: { runId?: string; startedAt?: number } | null;
   sortActivityAt: number;
   lastActivityAt: number;
   activityGeneration: number;
@@ -565,11 +567,13 @@ export function applyAgentIslandUserPrompt(
   meta: AgentIslandSessionMeta,
   prompt: string,
   now: number,
+  origin?: AgentEvent['turnOrigin'],
 ): boolean {
   const text = normalizeActivityText(prompt);
   if (!text || isSyntheticTriggerText(text)) return false;
   const session = getOrCreateSession(state, meta, now);
   applyMeta(session, meta);
+  if (!session.running || session.backgroundWork) trackAutoRun(session, origin, now);
   markSessionRunning(state, session, now);
   session.phase = 'running';
   session.workingPhase = 'thinking';
@@ -597,6 +601,18 @@ export function createAgentIslandUserPromptRollbackToken(
     sessionId,
     session: session ? cloneSession(session) : null,
   };
+}
+
+export function dismissAgentIslandRollbackInteraction(
+  state: AgentIslandState,
+  token: AgentIslandUserPromptRollbackToken,
+  requestId: string,
+  now: number,
+): void {
+  if (!token.session) return;
+  const sessions = new Map([[token.sessionId, token.session]]);
+  dismissPendingInteraction({ ...state, sessions }, token.session, requestId, now, { requirePending: true });
+  token.session = sessions.get(token.sessionId) ?? null;
 }
 
 export function rollbackAgentIslandUserPrompt(
@@ -727,6 +743,7 @@ export function applyAgentIslandEvent(
     }
     if (isRunning === true) {
       state.turnInboxPolicies.delete(session.sessionId);
+      trackAutoRun(session, event.turnOrigin, now);
       session.backgroundWork = false;
       if (!session.running) { session.workingPhase = 'thinking'; session.workingTools.clear(); }
       if (isCompactingWorkingStatus(status)) session.workingPhase = 'compacting';
@@ -1827,6 +1844,14 @@ export function buildLocalAgentIslandTaskOverview(
     .map(toSnapshot);
 }
 
+export function buildRestoredUnreadTaskOverview(state: AgentIslandState, now: number): AgentIslandSessionSnapshot[] {
+  return Array.from(state.remoteUnreadTerminals.values())
+    .filter((unread) => !state.sessions.has(unread.sessionId) && (unread.phase === 'completed'
+      ? unread.lastActivityAt + AGENT_ISLAND_COMPLETED_RETENTION_MS > now
+      : !isExpiredErrorUnreadTerminal(unread, now)))
+    .map(toRemoteUnreadSnapshot);
+}
+
 function visibleOverviewSessions(
   state: AgentIslandState,
   now: number,
@@ -2120,6 +2145,22 @@ function updateFocusVerificationLifecycle(state: AgentIslandState, now: number):
   state.pendingFocusSessionId = null;
   state.pendingFocusDismissOnAck = false;
   state.pendingFocusUntil = null;
+}
+
+function trackAutoRun(
+  session: AgentIslandSessionState,
+  origin: AgentEvent['turnOrigin'],
+  now: number,
+): void {
+  const newTurn = !session.running || session.backgroundWork === true;
+  if (!isRealAutomationOrigin(origin)) {
+    if (origin || newTurn) session.autoRun = null;
+    return;
+  }
+  const runId = origin?.runId;
+  if (!newTurn && session.autoRun && session.autoRun.runId === runId) return;
+  const joinsVisibleWork = session.running && session.backgroundWork === true && !session.autoRun?.startedAt;
+  session.autoRun = { runId, ...(joinsVisibleWork ? {} : { startedAt: now }) };
 }
 
 function markSessionRunning(
@@ -2963,6 +3004,7 @@ function createSession(meta: AgentIslandSessionMeta, now: number): AgentIslandSe
     messagePreview: null,
     messagePreviewQueue: [],
     startedAt: now,
+    autoRun: null,
     sortActivityAt: now,
     lastActivityAt: now,
     activityGeneration: nextActivityGeneration(),
@@ -3065,6 +3107,7 @@ function toSnapshot(session: AgentIslandSessionState): AgentIslandSessionSnapsho
     attention: isAttentionSession(session),
     activityLines: session.activityLines,
     startedAt: session.startedAt,
+    ...(session.running && session.autoRun?.startedAt ? { autoRunStartedAt: session.autoRun.startedAt } : {}),
     lastActivityAt: session.lastActivityAt,
     ...(session.phase === 'error' && session.errorOccurredAt !== null ? { errorOccurredAt: session.errorOccurredAt } : {}),
   };

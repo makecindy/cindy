@@ -13,6 +13,7 @@ import {
   getImSidebarSessionChannel,
   getRemoteSessionPreviewCollapse,
   inboxAutoRuns,
+  inboxAutoRunStartedAt,
   isAutomationHiddenSidebarSession,
   isImSidebarSession,
   remoteSessionControlsSummary,
@@ -1394,4 +1395,14 @@ it('lists the timed automations bound to a task and drops them while a failure i
   const later = applyAutoRunTimings(info?.autoRuns, new Map([['soon', { nextFireAt: 9_000 }], ['other', { nextFireAt: 1 }]]));
   expect(later).toEqual([{ scheduleId: 'soon', nextFireAt: 9_000 }, { scheduleId: 'unknown' }]);
   expect(applyAutoRunTimings(later, new Map([['soon', { nextFireAt: 7_000 }]]))).toBe(later);
+});
+
+it('reads an automatic run start from live activity, then the disconnected copy, then the run record', () => {
+  const schedule = { running: true, latestRunAt: 100 };
+  expect(inboxAutoRunStartedAt(schedule, { phase: 'running', autoRunStartedAtMs: 300 }, { running: true, autoRunStartedAtMs: 200 })).toBe(300);
+  expect(inboxAutoRunStartedAt(schedule, { phase: 'running' }, { running: true, autoRunStartedAtMs: 200 })).toBeUndefined();
+  expect(inboxAutoRunStartedAt(schedule, null, { running: true, autoRunStartedAtMs: 200 })).toBe(200);
+  expect(inboxAutoRunStartedAt(schedule, { phase: 'completed' })).toBe(100);
+  expect(inboxAutoRunStartedAt({ running: false, runningBeforeOffline: true, latestRunAt: 100 }, undefined)).toBe(100);
+  expect(inboxAutoRunStartedAt({ running: false, latestRunAt: 100 }, undefined)).toBeUndefined();
 });

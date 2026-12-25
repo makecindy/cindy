@@ -4,7 +4,7 @@ import {
   isMakerSessionListRead,
   isRetirableReadChannel,
   bypassInvokeScheduling,
-  isLatestHistoryRead, resolveInvokePriority,
+  isLatestHistoryRead, isRemoteAgentBulkInvoke, resolveInvokePriority,
   isViewPackageBlockRequest,
   invokeIntendedHoldMs,
 } from './invokePolicy.js';
@@ -329,6 +329,23 @@ interface RelayChallengeQueue {
   }>;
 }
 
+export interface InvokeRequestTiming {
+  outcome: 'ok' | 'error' | 'timeout';
+  admissionMs: number;
+  elapsedMs: number;
+  firstWriteWaitMs: number | null;
+  afterFirstWriteMs: number | null;
+  firstWriteToAckMs: number | null;
+  lastWritePath: DeviceLinkPeerPath | null;
+  writes: number | null;
+}
+
+interface ReliableRequestTiming {
+  lastWritePath?: DeviceLinkPeerPath;
+  writes?: number;
+  acknowledgedAt?: number;
+}
+
 export interface DeviceLinkClientOptions {
   directRuntime?: DirectRuntime & { confirmExecutorStopped?(): Promise<void> };
   directRuntimeEnabled?(): boolean;
@@ -552,6 +569,7 @@ class CatalogReadHandoff {
 }
 
 interface PendingRequest {
+  reliableTiming?: ReliableRequestTiming;
   canHandoffCatalogRead?: boolean;
   expireIfOverdue(): boolean;
   noteFirstWrite?: () => void;
@@ -614,6 +632,7 @@ interface PreSerializedWireFrame {
 }
 
 interface PendingReliableMessage {
+  reliableTiming?: ReliableRequestTiming;
   seq: number;
   envelope: Envelope;
   preparedPayload?: PreparedReliablePayload;
@@ -2100,6 +2119,7 @@ export class DeviceLinkClient {
     timeoutMs?: number,
     options?: { canRerouteBeforeWrite?: () => boolean; preSend?: () => void; preSendAsync?: () => Promise<void>; beforeDispatch?: () => void; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main' | 'mobile';
       onRequestWritten?: () => void;
+      onRequestTiming?: (timing: InvokeRequestTiming) => void;
       cancelBeforeWrite?: AbortSignal;
       cancelWhileQueued?: AbortSignal;
       playbackDemand?: () => boolean;
@@ -2193,7 +2213,8 @@ export class DeviceLinkClient {
         const env = await this.request(
           { v: PROTOCOL_VERSION, kind: 'invoke', dst, payload: outboundPayload },
           'invoke-result',
-          timeout, true, { id, admissionMs, source: options?.diagnosticSource ?? 'client', operation: diagnosticOperation(wirePayload) },
+          timeout, true, { id, admissionMs, source: options?.diagnosticSource ?? 'client', operation: diagnosticOperation(wirePayload),
+            onRequestTiming: options?.onRequestTiming },
           id === requestId ? hooks.canRerouteBeforeWrite : undefined,
           {
             onFirstWrite: (retired && retired.length > 0) || options?.onRequestWritten ? () => {
@@ -2349,13 +2370,19 @@ export class DeviceLinkClient {
     };
     return (bypassInvokeScheduling(payload) ? dispatch() : this.invokeScheduler.run(
       dst, priority,
-      slotBudgetMs, dispatch, { channel: payload.channel, latestHistory: isLatestHistoryRead(payload), request: createRequestId(), source: options?.diagnosticSource ?? 'client' },
+      slotBudgetMs, dispatch, {
+        channel: payload.channel,
+        latestHistory: isLatestHistoryRead(payload),
+        remoteAgentBulk: isRemoteAgentBulkInvoke(payload.channel, payload.args),
+        request: createRequestId(),
+        source: options?.diagnosticSource ?? 'client',
+      },
       options?.cancelBeforeWrite ?? options?.cancelWhileQueued ?? signal,
       typeof payload.args?.[0] === 'string' ? payload.args[0] : undefined,
     ))
       .catch(logAdmissionError)
       .finally(() => {
-        this.listingReadCoalescer.onInvokeSettled(dst, payload.channel);
+        this.listingReadCoalescer.onInvokeSettled(dst, payload.channel, payload.args);
         this.maybeFinishSupersededInboundPeerRetirement(dst);
       });
   }
@@ -2712,7 +2739,7 @@ export class DeviceLinkClient {
     expectKind: 'invoke-result' | 'link-accept',
     timeoutMs?: number,
     allowPeerResetRetry = true,
-    diagnostic?: { id: string; admissionMs: number; source: string; operation: string },
+    diagnostic?: { id: string; admissionMs: number; source: string; operation: string; onRequestTiming?: (timing: InvokeRequestTiming) => void },
     canRerouteBeforeWrite?: () => boolean,
     lifecycle?: {
       cancelBeforeWrite?: AbortSignal;
@@ -2736,6 +2763,7 @@ export class DeviceLinkClient {
     const startedAt = Date.now();
     const startedMonotonicAt = this.monotonicNow();
     let firstWriteAt: number | undefined;
+    const reliableTiming: ReliableRequestTiming | undefined = diagnostic?.onRequestTiming ? {} : undefined;
     const sendWaitMs = env.kind === 'invoke' ? Math.min(timeout, REQUEST_SEND_WAIT_MAX_MS) : timeout;
     let deadlineMonotonicAt = startedMonotonicAt + sendWaitMs;
     let deadlineWallAt = startedAt + sendWaitMs;
@@ -2746,22 +2774,34 @@ export class DeviceLinkClient {
 
     const logFinished = (outcome: 'ok' | 'timeout' | 'error', err?: DeviceLinkError, frame?: Envelope,
       transportSnapshot?: Record<string, unknown>): void => {
-      const elapsedMs = Math.max(0, Math.round(this.monotonicNow() - startedMonotonicAt));
+      const finishedAt = this.monotonicNow();
+      const elapsedMs = Math.max(0, Math.round(finishedAt - startedMonotonicAt));
       const wallElapsedMs = Math.max(0, Date.now() - startedAt);
       const replyBytes = frame ? this.receivedDiagnosticBytes.get(frame) : undefined;
+      const firstWriteWaitMs = firstWriteAt === undefined ? null : Math.round(firstWriteAt - startedMonotonicAt);
+      const afterFirstWriteMs = firstWriteAt === undefined ? null : Math.round(finishedAt - firstWriteAt);
+      if (diagnostic?.onRequestTiming) {
+        try {
+          diagnostic.onRequestTiming({ outcome, admissionMs: diagnostic.admissionMs, elapsedMs, firstWriteWaitMs, afterFirstWriteMs,
+            firstWriteToAckMs: firstWriteAt === undefined || reliableTiming?.acknowledgedAt === undefined
+              ? null : Math.round(reliableTiming.acknowledgedAt - firstWriteAt),
+            lastWritePath: reliableTiming?.lastWritePath ?? null, writes: reliableTiming?.writes ?? null });
+        } catch (error) {
+          this.stallDiagnostics.record('request', { outcome: 'timing-observer-failed',
+            reason: error instanceof TypeError ? 'type-error' : error instanceof Error ? 'error' : 'non-error' });
+        }
+      }
       if (outcome === 'timeout' || elapsedMs >= slowRequestMs || (replyBytes ?? 0) >= 256 * 1024) {
         this.stallDiagnostics.record('request', { request: diagnosticRef(id), dst: diagnosticRef(env.dst),
           channel: diagnosticChannel((env.payload as InvokePayload)?.channel ?? env.kind),
           operation: diagnostic?.operation, source: diagnostic?.source, outcome, elapsedMs, wallElapsedMs,
           admissionMs: diagnostic?.admissionMs ?? 0,
-          firstWriteWaitMs: firstWriteAt === undefined ? null : Math.round(firstWriteAt - startedMonotonicAt),
-          afterFirstWriteMs: firstWriteAt === undefined ? null : Math.round(this.monotonicNow() - firstWriteAt),
+          firstWriteWaitMs, afterFirstWriteMs,
           replyBytes: replyBytes ?? null, transport: transportSnapshot ?? (env.dst ? this.transportDiagnostic(env.dst) : undefined),
           admission: env.dst ? this.invokeScheduler.snapshot(env.dst) : undefined });
       }
       const stages = firstWriteAt === undefined ? ' firstWrite=none'
-        : ` firstWriteWaitMs=${Math.round(firstWriteAt - startedMonotonicAt)}`
-          + ` afterFirstWriteMs=${Math.round(this.monotonicNow() - firstWriteAt)}`;
+        : ` firstWriteWaitMs=${firstWriteWaitMs} afterFirstWriteMs=${afterFirstWriteMs}`;
       if (outcome === 'timeout') {
         this.log.warn(`device-link request timeout ${requestDescription} elapsed=${elapsedMs}ms${stages} wallElapsedMs=${wallElapsedMs}`);
         return;
@@ -2849,6 +2889,7 @@ export class DeviceLinkClient {
       };
 
       const pendingRequest: PendingRequest = {
+        reliableTiming,
         expireIfOverdue: () => {
           if (firstWriteAt === undefined && lifecycle?.beforeFirstWrite) {
             try { lifecycle.beforeFirstWrite(); } catch (error) {
@@ -3130,6 +3171,7 @@ export class DeviceLinkClient {
     const skipBytes = this.measureReservedReliableBytes(skipEnvelope, peer.streamId, seq, undefined, prepared);
     peer.pendingBytes += skipBytes - pending.bytes;
     pending.envelope = skipEnvelope;
+    pending.reliableTiming = undefined;
     pending.preparedPayload = prepared;
     pending.bytes = skipBytes;
     pending.sendGuard = undefined;
@@ -3548,16 +3590,26 @@ export class DeviceLinkClient {
       this.pingTimer = null;
     }
     this.pongMisses = 0;
-    this.lastInboundAt = this.monotonicNow();
+    const startedAt = this.monotonicNow();
+    this.lastInboundAt = startedAt;
+    let expectedNextTickAt = startedAt + this.timing.pingIntervalMs;
+    let lastTickWallAt = Date.now();
     this.pingTimer = setInterval(() => {
       if (this.status !== 'online') return;
       const now = this.monotonicNow();
-      if (now - this.lastInboundAt <= this.timing.pingIntervalMs) {
+      const wallNow = Date.now();
+      const intervalMs = this.timing.pingIntervalMs;
+      const driftMs = Math.max(0, now - expectedNextTickAt);
+      const wallDriftMs = Math.max(0, wallNow - lastTickWallAt - intervalMs);
+      expectedNextTickAt = now + intervalMs;
+      lastTickWallAt = wallNow;
+      this.relayHeartbeat?.recordTimerDrift(driftMs, wallDriftMs, intervalMs);
+      if (now - this.lastInboundAt <= intervalMs) {
         this.pongMisses = 0;
       }
       this.pongMisses++;
       const effectiveMissLimit = this.effectivePongMissLimit();
-      const idleBudgetMs = this.timing.pingIntervalMs * (effectiveMissLimit + 1);
+      const idleBudgetMs = intervalMs * (effectiveMissLimit + 1);
       if (this.pongMisses > effectiveMissLimit && now - this.lastInboundAt >= idleBudgetMs) {
         this.log.warn(
           `heartbeat lost, forcing reconnect (misses=${this.pongMisses}, limit=${effectiveMissLimit}, idleForMs=${now - this.lastInboundAt})`,
@@ -5155,6 +5207,7 @@ export class DeviceLinkClient {
       );
     }
     const pending: PendingReliableMessage = {
+      reliableTiming: routedEnv.kind === 'invoke' ? this.pending.get(routedEnv.id!)?.reliableTiming : undefined,
       seq,
       envelope: routedEnv,
       preparedPayload: prepared,
@@ -5549,6 +5602,10 @@ export class DeviceLinkClient {
       pending.firstWireAt ??= pending.firstSentAt;
     }
     pending.totalAttempts = (pending.totalAttempts ?? 0) + 1;
+    if (pending.reliableTiming) {
+      pending.reliableTiming.lastWritePath = path;
+      pending.reliableTiming.writes = pending.totalAttempts;
+    }
     pending.attempts++;
     pending.lastSentAt = Date.now();
     if (pending.attempts === 1 && pending === peer.pending.values().next().value) {
@@ -7279,6 +7336,7 @@ export class DeviceLinkClient {
     let deliverySampleValid = true;
     for (const [seq, pending] of peer.pending) {
       if (seq > ackSeq) break;
+      if (pending.reliableTiming) pending.reliableTiming.acknowledgedAt = acknowledgedAt;
       if (peer.stalledRecovery && pending.sent && !isTransportSkipPayload(pending.envelope.payload)) {
         this.clearStalledPeerRecovery(peer);
       }

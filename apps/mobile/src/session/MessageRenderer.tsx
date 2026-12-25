@@ -1,3 +1,5 @@
+import { PagedTextDocument } from './PagedTextDocument';
+import { localTextPages, type TextPreviewPages } from './textPreviewPages';
 import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
 import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import type { MobilePluginEngine } from './pluginEngines';
@@ -410,7 +412,7 @@ import {
   PendingSendBubble,
   type PendingSendBubbleActions,
 } from '@/session/PendingSendBubble';
-import { buildMobileMessageListExtraData } from '@/session/pendingSendItems';
+import { buildMobileMessageListExtraData, type MobilePendingSendItem } from '@/session/pendingSendItems';
 import { dedupeToolMediaByUrl } from '@cindy/maker-shared/message-render';
 import { tokenizeThinkingText } from '@cindy/maker-shared/thinking-text';
 import {
@@ -573,7 +575,7 @@ import { mobileToolRowWording } from '@/i18n/toolWording';
 import { useMinuteNow } from '@/utils/useMinuteNow';
 import { useStableValue } from '@/utils/useStableValue';
 import { mapContentEqual, sameArrayIdentity } from '@/utils/valueEquality';
-import type { HistoryReadingTail, HistoryWorkLine } from '@cindy/maker-shared/message-window';
+import { isFirstHistoryDetailLoad, type HistoryReadingTail, type HistoryWorkLine } from '@cindy/maker-shared/message-window';
 
 const PiSubagentControlSheet = lazy(async () => ({
   default: (await import('./PiSubagentControlSheet')).PiSubagentControlSheet,
@@ -1036,7 +1038,7 @@ export function MessageRenderer(incomingProps: {
   readingTailRef.current = readingTail;
   const canUseReadingTail = useMemo(() => readingTailCheck(readingTailFresh), [readingTailFresh]);
   const shouldRestoreSavedPosition = shouldRestoreMobileReadingPosition(
-    readingPosition?.read(), canUseReadingTail() ? readingTailRef.current : undefined,
+    readingPosition?.read(), readingTailRef.current, canUseReadingTail(),
   );
   const entryBookmarkRef = useRef<MessageReadingPosition | typeof WAITING_FOR_ENTRY_BOOKMARK | null | undefined>(undefined);
   const focusRunKey = focusedItemKey
@@ -3972,6 +3974,15 @@ export function MessageRenderer(incomingProps: {
     }
   }, [reconcileReopeningAnchor, scheduleHistoryAnchorRestore]);
 
+  const releaseDisclosureForNewTail = useCallback(() => {
+    if (!nearBottomRef.current || disclosureResizePendingRef.current.size === 0) return;
+    const previousTail = previousItemKeysRef.current.at(-1);
+    const nextTail = listDataRef.current.at(-1)?.key;
+    if (!previousTail || !nextTail || previousTail === nextTail) return;
+    disclosureResizePendingRef.current.clear();
+    disclosureViewportRef.current = null;
+  }, []);
+
   const handleContentSize = useCallback((_width: number, height: number) => {
     messageListVisibility.viewportChanged();
     reconcileReopeningAnchor();
@@ -3984,7 +3995,8 @@ export function MessageRenderer(incomingProps: {
     }
     scrollMetricsRef.current = { ...previous, contentHeight: height };
     loadNewerNearEnd();
-    if (disclosureResizePendingRef.current.size > 0) {
+    releaseDisclosureForNewTail();
+    if (disclosureResizePendingRef.current.size > 0 || disclosureFollowSuspendedRef.current) {
       const disclosureMetrics = normalizeMessageScrollMetrics(scrollMetricsRef.current);
       const disclosureContentHeight = disclosureMetrics.contentHeight;
       if (nearBottomRef.current && disclosureContentHeight > 0 && disclosureContentHeight <= previous.viewportHeight) {
@@ -4000,7 +4012,10 @@ export function MessageRenderer(incomingProps: {
       }
       if (!processViewport.inspecting.current && previous.viewportHeight > 0 && inlineEditorCountRef.current === 0
         && !focusedItemKeyRef.current && !readingOlderRef.current) {
-        if (disclosureContentHeight <= previous.viewportHeight && !nearBottomRef.current && disclosureFollowSuspendedRef.current) {
+        const collapsedAtEnd = !expanding
+          && mobileMessageListEndOffset(disclosureMetrics) - disclosureMetrics.offsetY <= MOBILE_FOLLOW_REPIN_END_TOLERANCE;
+        if ((disclosureContentHeight <= previous.viewportHeight || collapsedAtEnd)
+          && !nearBottomRef.current && disclosureFollowSuspendedRef.current && !detachedReadingRef.current) {
           disclosureFollowSuspendedRef.current = false;
           disclosureViewportRef.current = null;
           nearBottomRef.current = true;
@@ -4050,6 +4065,7 @@ export function MessageRenderer(incomingProps: {
     reconcileReopeningAnchor,
     markMobileMvcpSettle,
     noteAndroidNativeMvcpActivity,
+    releaseDisclosureForNewTail,
     clearProgrammaticScroll,
     processViewport.inspecting,
     setIsAwayFromBottom,
@@ -4059,10 +4075,8 @@ export function MessageRenderer(incomingProps: {
     scheduleHistoryAnchorRestore,
   ]);
 
-  const seekReadingBookmark = useCallback((saved: MessageReadingPosition | undefined, tailUsable: boolean) => {
-    if (!saved?.anchor || !shouldRestoreMobileReadingPosition(
-      saved, tailUsable ? readingTailRef.current : undefined,
-    )) return 'ineligible';
+  const seekReadingBookmark = useCallback((saved: MessageReadingPosition | undefined, tailFresh: boolean) => {
+    if (!saved?.anchor || !shouldRestoreMobileReadingPosition(saved, readingTailRef.current, tailFresh)) return 'ineligible';
     const rows = listDataRef.current;
     for (const candidate of [saved.anchor, ...(saved.anchor.fallbacks ?? [])]) {
       const key = candidate.identityKey
@@ -4189,25 +4203,29 @@ export function MessageRenderer(incomingProps: {
     const generation = initialRevealGenerationRef.current + 1;
     initialRevealGenerationRef.current = generation;
     initialRevealAnimationRef.current?.stop();
-    initialRevealProgress.setValue(0);
-    setListRevealed(false);
-    const finish = () => {
-      if (initialRevealGenerationRef.current === generation) setListRevealed(true);
-    };
+    const onlyJustSent = !companion && !focusedItemKeyRef.current
+      && listData.every((item) => item.type === 'pending_send');
+    initialRevealProgress.setValue(onlyJustSent ? 1 : 0);
+    setListRevealed(onlyJustSent);
+    if (!onlyJustSent) {
+      const finish = () => {
+        if (initialRevealGenerationRef.current === generation) setListRevealed(true);
+      };
 
-    const revealAnimation = Animated.timing(initialRevealProgress, {
-      duration: MOBILE_INITIAL_REVEAL_MAX_MS,
-      easing: Easing.step1,
-      toValue: 1,
-      useNativeDriver: true,
-    });
-    initialRevealAnimationRef.current = revealAnimation;
-    revealAnimation.start(() => {
-      if (initialRevealAnimationRef.current === revealAnimation) {
-        initialRevealAnimationRef.current = null;
-      }
-      finish();
-    });
+      const revealAnimation = Animated.timing(initialRevealProgress, {
+        duration: MOBILE_INITIAL_REVEAL_MAX_MS,
+        easing: Easing.step1,
+        toValue: 1,
+        useNativeDriver: true,
+      });
+      initialRevealAnimationRef.current = revealAnimation;
+      revealAnimation.start(() => {
+        if (initialRevealAnimationRef.current === revealAnimation) {
+          initialRevealAnimationRef.current = null;
+        }
+        finish();
+      });
+    }
 
     if (focusedItemKeyRef.current) {
       nearBottomRef.current = false;
@@ -4530,6 +4548,7 @@ export function MessageRenderer(incomingProps: {
 
   const previousWindowDetachedRef = useRef(detachedReading);
   useEffect(() => {
+    releaseDisclosureForNewTail();
     const decision = evaluateMessageWindowUpdate({
       previousKeys: previousItemKeysRef.current,
       nextKeys: itemKeys,
@@ -4564,6 +4583,7 @@ export function MessageRenderer(incomingProps: {
   }, [
     focusedItemKey,
     itemKeys,
+    releaseDisclosureForNewTail,
     runStickToLatestVerify,
     setHasNewMessages,
     setIsAwayFromBottom,
@@ -5031,6 +5051,22 @@ const RenderItemView = memo(function RenderItemView({
     </View>
   );
 });
+
+const PREVIEW_PENDING_SEND_ACTIONS: PendingSendBubbleActions = {
+  selectedClientId: null,
+  onSelect: () => undefined,
+  onRemove: () => undefined,
+  onBeginEdit: () => undefined,
+  onSteer: () => undefined,
+  onMove: () => undefined,
+  onRetryOutbox: () => undefined,
+  onRemoveOutbox: () => undefined,
+};
+
+export function PendingSendMessage({ item, screenWidth }: { item: MobilePendingSendItem; screenWidth: number }) {
+  const previewActions = useMemo(() => ({ pendingSend: PREVIEW_PENDING_SEND_ACTIONS, screenWidth }), [screenWidth]);
+  return <RenderItemView actions={previewActions} item={item} />;
+}
 
 const RenderListItemView = memo(function RenderListItemView({
   item,
@@ -6824,9 +6860,9 @@ function AgentTaskStatusIcon({ status, size = iconSize.md }: { status: AgentTask
   );
 }
 
-function buildAgentTaskMeta(model: AgentTaskCardModel): string[] {
+function buildAgentTaskMeta(model: AgentTaskCardModel, modelLabel: string): string[] {
   const reported = subagentActivityLabelKey(model.reportedActivity);
-  const parts: string[] = [AGENT_TASK_PROVIDER_LABEL[model.provider], reported ? i18n.t(reported) : agentTaskStatusLabel(model.status)];
+  const parts: string[] = [AGENT_TASK_PROVIDER_LABEL[model.provider], reported ? i18n.t(reported) : agentTaskStatusLabel(model.status), modelLabel];
   if (typeof model.totalTokens === 'number') parts.push(`${formatCompactTokens(model.totalTokens)} tokens`);
   if (typeof model.toolUses === 'number') parts.push(i18n.t('message.renderer.toolUseCount', { n: model.toolUses }));
   if (typeof model.durationMs === 'number') parts.push(formatLocalizedDuration(model.durationMs));
@@ -6878,10 +6914,22 @@ function AgentTaskCard({
     [item.toolCall, item.update, tool],
   );
   const requestedTaskCount = piRequestedTaskCount(item, tool);
+  const reportedModel = item.update?.model;
+  const input = tool?.input;
+  const collabReceivers = item.update?.provider === 'codex' && tool?.toolName.startsWith('collab:')
+    && !tool.acp && !tool.mcpToolName && input && typeof input === 'object' && !Array.isArray(input)
+    ? (input as Record<string, unknown>).receiverThreadIds : undefined;
+  const hasMultipleReceivers = (item.update?.receiverThreadIds?.length ?? 0) > 1
+    || (Array.isArray(collabReceivers) && new Set(collabReceivers.filter(
+      (id): id is string => typeof id === 'string' && !!id.trim(),
+    ).map(id => id.trim())).size > 1);
+  const modelName = !requestedTaskCount && !hasMultipleReceivers
+    && typeof reportedModel === 'string' ? reportedModel.trim() : '';
+  const modelLabel = modelName ? `${t('message.systemCard.modelLabel')}: ${modelName}` : t('message.usageCost.unknownModel');
   const title = model.title
     ? `${t('message.renderer.subagent')} · ${model.title}`
     : t('message.renderer.subagentTaskTitle');
-  const subtitle = buildAgentTaskMeta(model).join(' · ');
+  const subtitle = buildAgentTaskMeta(model, modelLabel).join(' · ');
   const layout = useMemo(
     () => buildMessageHierarchyLayout({ screenWidth, summaryCount: 0 }),
     [screenWidth],
@@ -6943,6 +6991,7 @@ function AgentTaskCard({
       ) : null}
       testID="message.agentTaskToggle"
     >
+      <Text selectable style={styles.detailText} testID="message.agentTaskModel">{modelLabel}</Text>
       {hasDetails ? (
         <View style={[styles.stackSmall, { gap: layout.stackSmallGap }]}>
           {requestedTaskCount ? (
@@ -7040,7 +7089,7 @@ function TeammateProcessContents({ item, actions }: { item: MobileWorkGroupItem;
           <TeammateProcessActivities key={segment.key} id={`${item.key}:${segment.key}`} items={segment.items} actions={childActions}
           streaming={item.isStreaming === true && index === segments.length - 1} last={index === segments.length - 1} />),
       )}
-    {!item.isStreaming && flattened.loaders.some((loader) => loader.loading) && (
+    {!item.isStreaming && flattened.loaders.some(isFirstHistoryDetailLoad) && (
           <CompactActivityIndicator color={colors.textTertiary} size={iconSize.sm} />
         )}
     {flattened.loaders.filter((loader) => loader.failed).map((loader) => (
@@ -7250,7 +7299,7 @@ function WorkGroupCard({
           ]}>
             {overview && !holdLines && <WorkOverviewLine {...overview} />}
             {holdLines && lineRows}
-            {item.deferred?.loading && (
+            {isFirstHistoryDetailLoad(item.deferred) && (
               <CompactActivityIndicator color={colors.textTertiary} size={header.iconSize} />
             )}
             {item.deferred?.failed && (
@@ -7504,7 +7553,7 @@ function SubagentCard({
             style={styles.payloadOpenButton}>
             <Text style={styles.payloadOpenButtonText}>{t('message.payloadPresentation.viewDetails')}</Text>
           </MessageListActionButton> : null}
-          {deferred?.loading ? (
+          {isFirstHistoryDetailLoad(deferred) ? (
             <CompactActivityIndicator color={colors.textTertiary} size={iconSize.md} />
           ) : null}
           {deferred?.failed ? (
@@ -7626,6 +7675,15 @@ function FoldablePanel({
       paddingHorizontal: layout.foldHeaderPaddingHorizontal,
       paddingVertical: layout.foldHeaderPaddingVertical,
     };
+  const foldBodyStyle = [
+    styles.foldBody,
+    variant === 'plain'
+      ? styles.foldBodyPlain
+      : {
+        paddingBottom: layout.foldBodyPaddingBottom,
+        paddingHorizontal: layout.foldBodyPaddingHorizontal,
+      },
+  ];
   const chevron = expanded ? (
     <ChevronDown color={colors.textTertiary} size={chevronSize} strokeWidth={iconStroke.regular} />
   ) : (
@@ -7663,29 +7721,13 @@ function FoldablePanel({
         {chevronPosition === 'trailing' ? chevron : null}
         {afterChevron}
       </FoldableHeaderButton>
-      {footer}
+      {variant === 'plain' || !footer ? footer : <View style={foldBodyStyle}>{footer}</View>}
       {expanded ? (
-        <FoldBodyReveal style={[
-          styles.foldBody,
-          variant === 'plain'
-            ? styles.foldBodyPlain
-            : {
-              paddingBottom: layout.foldBodyPaddingBottom,
-              paddingHorizontal: layout.foldBodyPaddingHorizontal,
-            },
-        ]}>
+        <FoldBodyReveal style={foldBodyStyle}>
           {children}
         </FoldBodyReveal>
       ) : collapsedBody ? (
-        <View style={[
-          styles.foldBody,
-          variant === 'plain'
-            ? styles.foldBodyPlain
-            : {
-              paddingBottom: layout.foldBodyPaddingBottom,
-              paddingHorizontal: layout.foldBodyPaddingHorizontal,
-            },
-        ]}>
+        <View style={foldBodyStyle}>
           {collapsedBody}
         </View>
       ) : null}
@@ -10657,7 +10699,7 @@ function DiffPayloadBody({
     [diff, i18nInstance.language],
   );
   const [filePreviewVisible, setFilePreviewVisible] = useState(false);
-  const { canPreview, loadPreview, previewKind, previewState } = useRemoteTextFilePreview(view.filePath, onReadTextFilePreview);
+  const { canPreview, loadPreview, previewKind, previewState, pages } = useRemoteTextFilePreview(view.filePath, onReadTextFilePreview);
   const openFilePreview = useCallback(() => {
     setFilePreviewVisible(true);
     loadPreview();
@@ -10706,7 +10748,9 @@ function DiffPayloadBody({
           >
             {textPreviewStatusText(previewState, canPreview, previewKind)}
           </Text>
-          <ScrollView
+          {pages ? <View style={{ height: layout.filePreviewMaxHeight }}>
+            <PagedTextDocument key={pages.file.uri} name={view.filePath} pages={pages} showSource={loadPreview} onFailure={loadPreview} />
+          </View> : <ScrollView
             style={[styles.payloadDiffFilePreviewScroll, { maxHeight: layout.filePreviewMaxHeight }]}
             contentContainerStyle={[styles.payloadScrollContent, { padding: layout.bodyPadding }]}
           >
@@ -10715,7 +10759,7 @@ function DiffPayloadBody({
                 ? previewState.data
                 : textPreviewStatusText(previewState, canPreview, previewKind)}
             </Text>
-          </ScrollView>
+          </ScrollView>}
         </View>
       ) : null}
       <ScrollView
@@ -10883,7 +10927,7 @@ function FilePayloadBody({
     () => summarizeMessagePayloadBody(payload),
     [i18nInstance.language, payload],
   );
-  const { canPreview, loadPreview, previewKind, previewState } = useRemoteTextFilePreview(sourcePath, onReadTextFilePreview);
+  const { canPreview, loadPreview, previewKind, previewState, pages } = useRemoteTextFilePreview(sourcePath, onReadTextFilePreview);
 
   return (
     <View style={styles.payloadBody} testID="message.filePayloadBody">
@@ -10923,20 +10967,22 @@ function FilePayloadBody({
           ) : null}
         </PayloadPathActions>
       </View>
-      <ScrollView
+      {pages ? <View style={{ height: layout.textScrollMaxHeight }}>
+        <PagedTextDocument key={pages.file.uri} name={sourcePath} pages={pages} showSource={loadPreview} onFailure={loadPreview} />
+      </View> : <ScrollView
         style={[styles.payloadScroll, { maxHeight: layout.textScrollMaxHeight }]}
         contentContainerStyle={[styles.payloadScrollContent, { padding: layout.bodyPadding }]}
       >
         <Text selectable style={[styles.payloadText, styles.payloadMonoText]} testID="message.filePreviewText">
           {previewState.status === 'ready' ? previewState.data : bodyPresentation.bodyText || bodyPresentation.emptyText}
         </Text>
-      </ScrollView>
+      </ScrollView>}
     </View>
   );
 }
 
 type RemoteTextFilePreviewLoadState =
-  | Exclude<TextFilePreviewState, { status: 'unavailable' }>
+  | (Exclude<TextFilePreviewState, { status: 'unavailable' }> & { pages?: TextPreviewPages })
   | { status: 'unavailable'; result: RemoteTextFilePreviewResult }
   | { status: 'unavailable'; message: string; size: number; limitMb?: number };
 
@@ -10976,6 +11022,7 @@ function useRemoteTextFilePreview(
           setPreviewLoadState({
             status: 'ready',
             data: result.data,
+            pages: result[localTextPages],
             size: result.size,
             limitMb: result.limitMb,
           });
@@ -11008,7 +11055,7 @@ function useRemoteTextFilePreview(
     };
   }, [i18nInstance.language, previewLoadState]);
 
-  return { canPreview, loadPreview, previewKind, previewState };
+  return { canPreview, loadPreview, previewKind, previewState, pages: previewLoadState.status === 'ready' ? previewLoadState.pages : undefined };
 }
 
 type PayloadPathCopyState = 'idle' | 'copying' | 'copied' | 'failed';
