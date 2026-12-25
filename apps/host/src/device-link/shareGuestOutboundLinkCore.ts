@@ -104,10 +104,17 @@ export function createShareGuestOutboundLink(ports: ShareGuestOutboundLinkPorts)
   return createShareLinks(ports).ownerConversation;
 }
 
+interface OpeningEntry {
+  readonly shareHostDeviceId: string;
+  readonly waiters: Set<() => void>;
+  work: Promise<void>;
+  failedByGuard: boolean;
+}
+
 export function createShareLinks(ports: ShareGuestOutboundLinkPorts): ShareLinks {
   const connectionIds = new WeakMap<object, number>();
   let nextConnectionId = 0;
-  const opening = new Map<string, Promise<void>>();
+  const opening = new Map<string, OpeningEntry>();
 
   const stampable = (wirePeer: string): boolean => {
     if (typeof wirePeer !== 'string' || !isScopedPeer(wirePeer)) return false;
@@ -135,20 +142,110 @@ export function createShareLinks(ports: ShareGuestOutboundLinkPorts): ShareLinks
     }
   }
 
-  async function ensureLink(wirePeer: string, check: () => void, shareHostDeviceId: string): Promise<void> {
-    if (linkUsable(wirePeer)) return;
-    const shared = opening.get(wirePeer);
-    if (shared) {
-      await shared;
-      check();
-      return;
-    }
-    const work = ports.openLink(wirePeer, check, shareHostDeviceId);
-    opening.set(wirePeer, work);
+  async function awaitOpeningEntry(
+    entry: OpeningEntry,
+    registerWaiter: boolean,
+    waiterCheck: () => void,
+    cancel: AbortSignal,
+    stopMessage: string,
+  ): Promise<void> {
+    if (registerWaiter) entry.waiters.add(waiterCheck);
+    const aborted = Promise.withResolvers<never>();
+    void aborted.promise.catch(() => undefined);
+    const watch = addAbortListener(cancel, () => {
+      aborted.reject(toError(cancel.reason, stopMessage));
+    });
     try {
-      await work;
+      if (cancel.aborted) throw toError(cancel.reason, stopMessage);
+      await Promise.race([entry.work, aborted.promise]);
     } finally {
-      if (opening.get(wirePeer) === work) opening.delete(wirePeer);
+      watch[Symbol.dispose]();
+      if (registerWaiter) entry.waiters.delete(waiterCheck);
+    }
+  }
+
+  async function ensureLink(
+    wirePeer: string,
+    check: () => void,
+    shareHostDeviceId: string,
+    cancel: AbortSignal,
+    stopMessage: string,
+  ): Promise<void> {
+    const waiterCheck = () => {
+      if (cancel.aborted) throw toError(cancel.reason, stopMessage);
+      check();
+    };
+    while (!linkUsable(wirePeer)) {
+      waiterCheck();
+      const existing = opening.get(wirePeer);
+      if (existing) {
+        if (existing.shareHostDeviceId === shareHostDeviceId && !existing.failedByGuard) {
+          try {
+            await awaitOpeningEntry(existing, true, waiterCheck, cancel, stopMessage);
+          } catch (error) {
+            waiterCheck();
+            if (existing.failedByGuard && opening.get(wirePeer) !== existing) continue;
+            throw error;
+          }
+          waiterCheck();
+          return;
+        }
+        try {
+          await awaitOpeningEntry(existing, false, waiterCheck, cancel, stopMessage);
+        } catch {
+          if (cancel.aborted) throw toError(cancel.reason, stopMessage);
+        }
+        if (opening.get(wirePeer) === existing) opening.delete(wirePeer);
+        waiterCheck();
+        continue;
+      }
+
+      const entry: OpeningEntry = {
+        shareHostDeviceId,
+        waiters: new Set([waiterCheck]),
+        work: Promise.resolve(),
+        failedByGuard: false,
+      };
+      const sharedPreSend = () => {
+        let lastError: unknown = null;
+        for (const guardCheck of [...entry.waiters]) {
+          try {
+            guardCheck();
+            return;
+          } catch (error) {
+            entry.waiters.delete(guardCheck);
+            lastError = error;
+          }
+        }
+        entry.failedByGuard = true;
+        if (opening.get(wirePeer) === entry) opening.delete(wirePeer);
+        throw toError(lastError, 'Shared provider peer link open was cancelled');
+      };
+
+      let settled = false;
+      let work: Promise<void>;
+      try {
+        work = ports.openLink(wirePeer, sharedPreSend, shareHostDeviceId);
+      } catch (error) {
+        entry.waiters.delete(waiterCheck);
+        throw error;
+      }
+      entry.work = work;
+      void work.finally(() => {
+        settled = true;
+        if (opening.get(wirePeer) === entry) opening.delete(wirePeer);
+      }).catch(() => undefined);
+      if (!settled && !entry.failedByGuard) opening.set(wirePeer, entry);
+
+      try {
+        await awaitOpeningEntry(entry, true, waiterCheck, cancel, stopMessage);
+      } catch (error) {
+        waiterCheck();
+        if (entry.failedByGuard && opening.get(wirePeer) !== entry) continue;
+        throw error;
+      }
+      waiterCheck();
+      return;
     }
   }
 
@@ -234,18 +331,7 @@ export function createShareLinks(ports: ShareGuestOutboundLinkPorts): ShareLinks
       check();
       if (!linkUsable(wirePeer)) {
         if (!mayOpenLink) throw denied('Shared provider peer link is not open');
-        const openAborted = Promise.withResolvers<never>();
-        const watchOpen = addAbortListener(cancel, () => {
-          openAborted.reject(toError(cancel.reason, 'Shared conversation request was stopped'));
-        });
-        try {
-          if (cancel.aborted) openAborted.reject(toError(cancel.reason, 'Shared conversation request was stopped'));
-          const opened = ensureLink(wirePeer, check, share.hostDeviceId);
-          void opened.catch(() => undefined);
-          await Promise.race([opened, openAborted.promise]);
-        } finally {
-          watchOpen[Symbol.dispose]();
-        }
+        await ensureLink(wirePeer, check, share.hostDeviceId, cancel, 'Shared conversation request was stopped');
       }
       cancel.throwIfAborted();
       check();
@@ -318,18 +404,12 @@ export function createShareLinks(ports: ShareGuestOutboundLinkPorts): ShareLinks
   async function connect(target: ShareLinkTarget, signal: AbortSignal): Promise<string> {
     signal.throwIfAborted();
     const share = resolveShareLinkTarget(target, ports.receivedShareHost);
-    const { check, callAbort, cleanups, release } = guard(share, () => signal.throwIfAborted());
+    const { check, callAbort, release } = guard(share, () => signal.throwIfAborted());
+    const stopped = AbortSignal.any([signal, callAbort.signal]);
     try {
       check();
       if (!linkUsable(share.wirePeer)) {
-        const aborted = Promise.withResolvers<never>();
-        const stopped = AbortSignal.any([signal, callAbort.signal]);
-        const watch = addAbortListener(stopped, () => aborted.reject(toError(stopped.reason, 'Shared computer connection was stopped')));
-        cleanups.push(() => watch[Symbol.dispose]());
-        if (stopped.aborted) aborted.reject(toError(stopped.reason, 'Shared computer connection was stopped'));
-        const opened = ensureLink(share.wirePeer, check, share.hostDeviceId);
-        void opened.catch(() => undefined);
-        await Promise.race([opened, aborted.promise]);
+        await ensureLink(share.wirePeer, check, share.hostDeviceId, stopped, 'Shared computer connection was stopped');
       }
       check();
       const stamp = linkUsable(share.wirePeer) ? connectionStamp(share.wirePeer) : null;

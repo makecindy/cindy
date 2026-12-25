@@ -425,3 +425,257 @@ test('wrong-region shares are refused unwritten and a region scope change invali
   f.state.pending.shift()!.resolve({ ok: true, result: { late: true } });
   await assert.rejects(pending, /region scope changed/i);
 });
+
+test('abandoned cold open/upload/connect on revocation, link-lost, peer-closed, or user cancel does not poison a later valid join', { timeout: 10_000 }, async () => {
+  const cases = ['revocation', 'link-lost', 'peer-closed', 'user-cancel-connect', 'user-cancel-upload'] as const;
+  for (const kind of cases) {
+    let gate = Promise.withResolvers<void>();
+    const f = fixture({
+      openLink: async (peer, preSend) => {
+        f.state.opens.push(peer);
+        preSend();
+        await gate.promise;
+        preSend();
+        f.state.ready = true;
+      },
+    });
+    try {
+      f.state.ready = false;
+      const links = createShareLinks(f.ports);
+      const cancel1 = new AbortController();
+      const firstUpload = [{ op: 'upload', uploadId: randomUUID(), index: 0, data: Buffer.from('first').toString('base64') }];
+      const secondUpload = [{ op: 'upload', uploadId: randomUUID(), index: 0, data: Buffer.from('second').toString('base64') }];
+      const ownerTarget = {
+        role: 'owner' as const,
+        shareId: 'share-1',
+        wirePeer: PEER,
+        access: { shareId: 'share-1', memberId: 'm1', hostDeviceId: 'owner-pc', accessEpoch: 1, assertCurrent() {} },
+      };
+
+      const first = kind === 'user-cancel-connect'
+        ? links.executor.connect(ownerTarget, cancel1.signal)
+        : links.ownerConversation.send(PEER, firstUpload, f.guards({ cancelBeforeWrite: cancel1.signal }));
+      const firstSettled = first.then(
+        value => ({ ok: true as const, value }),
+        error => ({ ok: false as const, error }),
+      );
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(f.state.opens.length, 1, `${kind}: first call starts openLink`);
+
+      if (kind === 'revocation') {
+        f.state.revoked = true;
+        for (const l of [...f.listeners.access]) l({ deviceId: 'owner-pc' });
+      } else if (kind === 'link-lost') {
+        for (const l of [...f.listeners.lost]) l(PEER);
+      } else if (kind === 'peer-closed') {
+        for (const l of [...f.listeners.closed]) l(PEER);
+      } else {
+        cancel1.abort(new Error(`${kind}-aborted`));
+      }
+
+      const firstOutcome = await firstSettled;
+      assert.equal(firstOutcome.ok, false, `${kind}: first call must reject`);
+      assert.equal(f.state.writes.length, 0, `${kind}: abandoned first call writes nothing`);
+
+      if (kind === 'revocation') f.state.revoked = false;
+
+      const second = links.ownerConversation.send(PEER, secondUpload, f.guards());
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(f.state.opens.length, 1, `${kind}: later valid caller joins pending openLink without duplicate open`);
+
+      gate.resolve();
+      const secondReply = await second;
+      assert.equal(secondReply.ok, true, `${kind}: later valid caller must not be poisoned by abandoned first check`);
+      assert.equal(f.state.writes.length, 1, `${kind}: only second valid request is written`);
+      assert.deepEqual(f.state.writes[0], secondUpload);
+    } finally {
+      gate.resolve();
+    }
+  }
+});
+
+test('concurrent openLink join isolates invalidation in both directions without leaking writes', { timeout: 10_000 }, async () => {
+  const gateA = Promise.withResolvers<void>();
+  const fA = fixture({
+    openLink: async (peer, preSend) => {
+      fA.state.opens.push(peer);
+      preSend();
+      await gateA.promise;
+      preSend();
+      fA.state.ready = true;
+    },
+  });
+  try {
+    fA.state.ready = false;
+    const linksA = createShareLinks(fA.ports);
+    let grant1Valid = true;
+    const target1 = {
+      role: 'executor' as const,
+      shareId: 'share-1',
+      wirePeer: PEER,
+      grant: {
+        shareId: 'share-1', sessionId: 's1', memberKey: 'm1', hostDeviceId: 'owner-pc',
+        executorDeviceId: 'owner-pc', executorPeer: PEER, generation: randomUUID(),
+        expiresAt: Date.now() + 60_000, phase: 'granted' as const,
+        assertCurrent() { if (!grant1Valid) throw new Error('[PERMISSION_DENIED] grant1 expired'); },
+      },
+    };
+    const p1 = linksA.executor.connect(target1, new AbortController().signal).then(
+      value => ({ ok: true as const, value }),
+      error => ({ ok: false as const, error }),
+    );
+    await new Promise(resolve => setImmediate(resolve));
+    const p2 = linksA.ownerConversation.send(PEER, upload, fA.guards()).then(
+      value => ({ ok: true as const, value }),
+      error => ({ ok: false as const, error }),
+    );
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(fA.state.opens.length, 1, 'concurrent callers deduplicate to one openLink');
+
+    grant1Valid = false;
+    gateA.resolve();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    assert.equal(r1.ok, false, 'invalidated first caller rejects');
+    assert.equal(r2.ok, true, 'concurrent valid second caller succeeds');
+    assert.equal(fA.state.opens.length, 1);
+    assert.equal(fA.state.writes.length, 1);
+  } finally {
+    gateA.resolve();
+  }
+
+  const gateB = Promise.withResolvers<void>();
+  const fB = fixture({
+    openLink: async (peer, preSend) => {
+      fB.state.opens.push(peer);
+      preSend();
+      await gateB.promise;
+      preSend();
+      fB.state.ready = true;
+    },
+  });
+  try {
+    fB.state.ready = false;
+    const linksB = createShareLinks(fB.ports);
+    const uploadFirst = [{ op: 'upload', uploadId: randomUUID(), index: 0, data: Buffer.from('ok-first').toString('base64') }];
+    const uploadSecond = [{ op: 'upload', uploadId: randomUUID(), index: 0, data: Buffer.from('bad-second').toString('base64') }];
+    const cancel2 = new AbortController();
+    let grant2Valid = true;
+    const target2 = {
+      role: 'executor' as const,
+      shareId: 'share-1',
+      wirePeer: PEER,
+      grant: {
+        shareId: 'share-1', sessionId: 's2', memberKey: 'm2', hostDeviceId: 'owner-pc',
+        executorDeviceId: 'owner-pc', executorPeer: PEER, generation: randomUUID(),
+        expiresAt: Date.now() + 60_000, phase: 'granted' as const,
+        assertCurrent() { if (!grant2Valid) throw new Error('[PERMISSION_DENIED] grant2 expired'); },
+      },
+    };
+    const pFirst = linksB.ownerConversation.send(PEER, uploadFirst, fB.guards()).then(
+      value => ({ ok: true as const, value }),
+      error => ({ ok: false as const, error }),
+    );
+    await new Promise(resolve => setImmediate(resolve));
+    const pSecondCancelled = linksB.ownerConversation.send(PEER, uploadSecond, fB.guards({ cancelBeforeWrite: cancel2.signal })).then(
+      value => ({ ok: true as const, value }),
+      error => ({ ok: false as const, error }),
+    );
+    const pSecondGrant = linksB.executor.connect(target2, new AbortController().signal).then(
+      value => ({ ok: true as const, value }),
+      error => ({ ok: false as const, error }),
+    );
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(fB.state.opens.length, 1);
+
+    cancel2.abort(new Error('second caller cancelled'));
+    grant2Valid = false;
+    gateB.resolve();
+    const [rFirst, rSecondCancelled, rSecondGrant] = await Promise.all([pFirst, pSecondCancelled, pSecondGrant]);
+    assert.equal(rFirst.ok, true, 'valid first caller still succeeds');
+    assert.equal(rSecondCancelled.ok, false, 'cancelled second caller cannot borrow first open');
+    assert.equal(rSecondGrant.ok, false, 'revoked second caller cannot borrow first open');
+    assert.equal(fB.state.opens.length, 1);
+    assert.equal(fB.state.writes.length, 1);
+    assert.deepEqual(fB.state.writes[0], uploadFirst);
+  } finally {
+    gateB.resolve();
+  }
+});
+
+test('cancelling the sole waiter aborts openLink preSend and delayed old cleanup never removes a newer opening entry', { timeout: 10_000 }, async () => {
+  const preWait1 = Promise.withResolvers<void>();
+  const cleanup1 = Promise.withResolvers<void>();
+  const gate2 = Promise.withResolvers<void>();
+  let open1PreSendThrew = false;
+  let callIndex = 0;
+  const f = fixture({
+    openLink: async (peer, preSend) => {
+      const idx = ++callIndex;
+      f.state.opens.push(peer);
+      if (idx === 1) {
+        await preWait1.promise;
+        try {
+          preSend();
+        } catch (error) {
+          open1PreSendThrew = true;
+          await cleanup1.promise;
+          throw error;
+        }
+        f.state.ready = true;
+        return;
+      }
+      preSend();
+      await gate2.promise;
+      preSend();
+      f.state.ready = true;
+    },
+  });
+  try {
+    f.state.ready = false;
+    const cancel1 = new AbortController();
+    const p1 = f.link.send(PEER, upload, f.guards({ cancelBeforeWrite: cancel1.signal })).then(
+      value => ({ ok: true as const, value }),
+      error => ({ ok: false as const, error }),
+    );
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.state.opens.length, 1);
+
+    cancel1.abort(new Error('sole waiter cancelled'));
+    const r1 = await p1;
+    assert.equal(r1.ok, false);
+
+    preWait1.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(open1PreSendThrew, true, 'openLink preSend refuses to proceed when no active waiter remains');
+
+    const upload2 = [{ op: 'upload', uploadId: randomUUID(), index: 0, data: Buffer.from('two').toString('base64') }];
+    const upload3 = [{ op: 'upload', uploadId: randomUUID(), index: 1, data: Buffer.from('three').toString('base64') }];
+    const p2 = f.link.send(PEER, upload2, f.guards()).then(
+      value => ({ ok: true as const, value }),
+      error => ({ ok: false as const, error }),
+    );
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.state.opens.length, 2, 'second caller opens fresh link after orphaned first open failed preSend');
+
+    cleanup1.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => setImmediate(resolve));
+
+    const p3 = f.link.send(PEER, upload3, f.guards()).then(
+      value => ({ ok: true as const, value }),
+      error => ({ ok: false as const, error }),
+    );
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(f.state.opens.length, 2, 'delayed cleanup of old openLink must not delete newer opening registration');
+
+    gate2.resolve();
+    const [r2, r3] = await Promise.all([p2, p3]);
+    assert.equal(r2.ok, true);
+    assert.equal(r3.ok, true);
+    assert.equal(f.state.writes.length, 2);
+  } finally {
+    preWait1.resolve();
+    cleanup1.resolve();
+    gate2.resolve();
+  }
+});
