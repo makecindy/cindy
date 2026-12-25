@@ -1462,6 +1462,7 @@ import {
   setDeepLinkMainWindow,
   openMainWindowSettingsNavigation,
   openMainWindowSession,
+  focusAppWindow,
   focusMainWindow as activateMainWindow,
   takePendingDeepLinkFromRenderer,
 } from './deepLink.js';
@@ -4908,6 +4909,7 @@ authManager.setStableOwnerPostCommitTask(async ({ reason, scopeKey, dataOwnerId 
 
 import started from 'electron-squirrel-startup';
 
+import { sendApplicationMenuCommand } from './applicationMenuDispatch.js';
 import { APPLICATION_MENU_LABELS, type ApplicationMenuLocale } from './applicationMenuLabels.js';
 import { installCindyCliCommand, CLI_COMMAND_NAME } from './installCliCommand.js';
 import { workdirProbeHostClient } from './workdir-probe-host/index.js';
@@ -5023,29 +5025,9 @@ function getInitialApplicationLocale(): ApplicationMenuLocale {
 function dispatchApplicationMenuCommand(
   menuWindow: BrowserWindow,
   command: ApplicationMenuCommand,
-  options: { activateWindow?: boolean } = {},
 ): void {
   const mainWindow = mainWindowRef && !mainWindowRef.isDestroyed() ? mainWindowRef : menuWindow;
-  if (mainWindow.isDestroyed()) return;
-  const activateWindow = options.activateWindow ?? true;
-  if (activateWindow) {
-    cancelPendingWindowHide(mainWindow);
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    mainWindow.focus();
-  }
-
-  const sendCommand = () => {
-    if (!mainWindow.isDestroyed()) {
-      mainWindow.webContents.send('app-menu:command', command);
-    }
-  };
-
-  if (mainWindow.webContents.isLoading()) {
-    mainWindow.webContents.once('did-finish-load', sendCommand);
-  } else {
-    sendCommand();
-  }
+  sendApplicationMenuCommand(mainWindow, command);
 }
 
 function menuAcceleratorFor(id: AppShortcutId): string | undefined {
@@ -5189,10 +5171,7 @@ function installApplicationMenu(
         },
         {
           label: labels.checkForUpdates,
-          click: () =>
-            dispatchApplicationMenuCommand(mainWindow, 'check-for-updates', {
-              activateWindow: false,
-            }),
+          click: () => dispatchApplicationMenuCommand(mainWindow, 'check-for-updates'),
         },
         { type: 'separator' },
         { role: 'services' },
@@ -10772,7 +10751,14 @@ const registerIpcHandlers = () => {
           ? Promise.resolve({ bytes: 0, fileCount: 0 })
           : withActiveChatAttachmentRoot((rootDir) => getFixedDirectoryStats(rootDir)),
     });
-    registerLocalAgentConfirmationIpc(() => mainWindowRef);
+    registerLocalAgentConfirmationIpc(() => mainWindowRef, {
+      focusWindow: focusAppWindow,
+      ensureWindow: () => {
+        if (!startupWindowCreationAllowed || isQuitting) return null;
+        if (!mainWindowRef || mainWindowRef.isDestroyed()) createWindow();
+        return mainWindowRef;
+      },
+    });
     ipcMain.handle('local-agent:connections', (event) => {
       assertTrustedAppRendererEvent(event);
       return localAgentConnections(() => assertTrustedAppRendererEvent(event));

@@ -1306,6 +1306,41 @@ describe('group timeline', () => {
     }
   });
 
+  it('aligns a left-aligned long-press menu with the measured message anchor inside the chat pane', async () => {
+    const messageId = '11111111-1111-4111-8111-111111111111';
+    h.chat.server = true;
+    h.chat.react = vi.fn(async () => {});
+    await render(group({ serverBacked: true, openPlan: null, messages: [
+      message(messageId, 1, { authorBotId: 'mimi', authorName: '咪咪', content: 'Left bubble' }),
+    ] }));
+    const anchor = byId('botGroup.message.press.' + messageId)!.parentElement!.parentElement as any;
+    anchor.measureInWindow = (callback: any) => callback(54, 320, 320, 60);
+    await openTopicMenu(messageId);
+    const placement = byId('botGroup.thread.context.' + messageId)!.parentElement!.parentElement!.style;
+    expect(placement.paddingLeft).toBe(`${54}px`);
+    expect(placement.paddingRight).toBe(`${spacing.lg}px`);
+  });
+
+  it('keeps a tall long-press menu beside its anchor without covering it', async () => {
+    const messageId = '11111111-1111-4111-8111-111111111111';
+    const menuId = 'botGroup.thread.context.' + messageId;
+    h.chat.server = true;
+    h.chat.react = vi.fn(async () => {});
+    await render(group({ serverBacked: true, openPlan: null, messages: [
+      message(messageId, 1, { authorKind: 'user', content: 'Long message', canLock: true, canDelete: true }),
+    ] }), 'ready', undefined, '');
+    const anchor = byId('botGroup.message.press.' + messageId)!.parentElement!.parentElement as any;
+    anchor.measureInWindow = (callback: any) => callback(16, 200, 358, 450);
+    await openTopicMenu(messageId);
+    expect(byId('botGroup.messageMenu.quickReactions')).not.toBeNull();
+    const rows = byId(menuId)!.querySelectorAll('[data-testid*=".action."]').length;
+    expect(rows).toBeGreaterThanOrEqual(3);
+    const top = parseFloat(byId(menuId)!.parentElement!.parentElement!.style.paddingTop);
+    const maxActionHeight = h.scrolls['botGroup.messageMenu.actions'].style.maxHeight;
+    expect(top).toBe(200 + 450 + spacing.sm);
+    expect(top + 56 + maxActionHeight).toBeLessThanOrEqual(844 - Math.max(h.insets.bottom, spacing.xl) - spacing.sm);
+  });
+
   it.each([
     { name: 'group phone rotation', threadRootId: undefined, before: [390, 844], after: [844, 390], anchorY: 700,
       insets: { top: 59, bottom: 34, left: 0, right: 0 }, nextInsets: { top: 0, bottom: 21, left: 59, right: 59 } },

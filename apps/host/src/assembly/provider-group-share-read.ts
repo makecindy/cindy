@@ -6,6 +6,7 @@ import { readAuthEndpoints } from '../auth/endpoints.mjs';
 import type { GuardedDeviceRead } from '../device-link/guarded-read.js';
 import { createHostShareDirectory, type HostShareDirectoryDeps } from '../agent/provider-share-directory.js';
 import { createHostProviderShareGuest, type HostReceivedSharesDeps } from '../agent/provider-share-received.js';
+import type { ScopedShareRuntime } from '../agent/wave4/providerShareAccessCore.js';
 import { createGroupShareRead } from '../agent/wave4/providerGroup/groupShareReadCore.js';
 import type { createHostServerApi } from '../server-api.js';
 
@@ -15,6 +16,12 @@ export interface GroupShareReadLink {
   readDeviceLinkSettings?(): { agentNetOnlyEncrypted?: boolean };
 }
 
+export interface HostGroupShareReadBorrowed {
+  live(): ScopedShareRuntime | null;
+  runtimeKey(): string | null;
+  onRuntimeChanged(listener: () => void): () => void;
+}
+
 export interface HostGroupShareReadSources {
   serverApi: ReturnType<typeof createHostServerApi>;
   account(): { realm?: string | null; authenticated?: boolean };
@@ -22,6 +29,7 @@ export interface HostGroupShareReadSources {
   deviceLink(): GroupShareReadLink | null;
   holdGeneration(): number;
   isProfileHeld(): boolean;
+  borrowed?: HostGroupShareReadBorrowed;
   warn(code: string): void;
 }
 
@@ -36,9 +44,8 @@ export function createHostGroupShareRead(sources: HostGroupShareReadSources) {
     return region ? readAuthEndpoints(region).deviceLinkApiBaseUrl ?? '' : '';
   };
   const authenticated = () => sources.account().authenticated === true && realm() !== null && !!getActiveAppSession().dataOwnerId;
-  const scopeKey = () => {
-    const link = sources.deviceLink();
-    if (!link || !authenticated() || isAppSessionBoundaryPending()) return null;
+  const baseScopeKey = () => {
+    if (!authenticated() || isAppSessionBoundaryPending()) return null;
     return JSON.stringify([activeOwnerScopeKey(), getDataOwnerLifetime(), realm(), endpoint(), sources.deviceId(), sources.holdGeneration()]);
   };
   let links = new WeakMap<GroupShareReadLink, number>();
@@ -48,41 +55,64 @@ export function createHostGroupShareRead(sources: HostGroupShareReadSources) {
     if (id === undefined) links.set(link, id = ++linkIds);
     return id;
   };
+  const borrowedSource = sources.borrowed;
   const read = createGroupShareRead({
     scopeKey: () => {
-      const key = scopeKey();
       const link = sources.deviceLink();
-      return key && link ? key + '#' + linkId(link) : null;
+      if (!link) return null;
+      const key = baseScopeKey();
+      if (!key) return null;
+      if (!borrowedSource) return key + '#' + linkId(link);
+      if (sources.isProfileHeld()) return null;
+      const runtimeKey = borrowedSource.runtimeKey();
+      const runtime = borrowedSource.live();
+      if (!runtimeKey || !runtime || !runtime.current()) return null;
+      return JSON.stringify([runtimeKey, key, linkId(link)]);
     },
-    open() {
-      const link = sources.deviceLink();
-      if (!link) throw new Error('device link unavailable');
-      const deps: HostReceivedSharesDeps = {
-        serverApi: sources.serverApi,
-        endpoint,
-        authorityOwnerKey: () => JSON.stringify([getDataOwnerLifetime(), getActiveAppSession().dataOwnerId, realm(), endpoint(), sources.deviceId()]),
-        ownerScopeKey: activeOwnerScopeKey,
-        ownerLifetime: getDataOwnerLifetime,
-        ownerPushStamp: getActiveDataOwnerPushStamp,
-        shareOwnerKey: () => `${getActiveAppSession().mode}:${getActiveAppSession().dataOwnerId ?? 'none'}`,
-        isAuthenticated: authenticated,
-        isBoundaryPending: isAppSessionBoundaryPending,
-        isProfileHeld: sources.isProfileHeld,
-        authRealm: () => realm() ?? 'global',
-        encryptedSharing: () => link.readDeviceLinkSettings?.().agentNetOnlyEncrypted === true,
-        sharingPolicyGeneration: () => 0,
-      };
-      const guest = createHostProviderShareGuest(deps);
-      const directory = createHostShareDirectory({
-        shares: guest,
-        ownerKey: deps.authorityOwnerKey,
-        isBoundaryPending: isAppSessionBoundaryPending,
-        holdGeneration: sources.holdGeneration,
-        revocation: () => link.settingsRevocation,
-        read: guarded => link.invokeGuardedDeviceRead(guarded),
-      });
-      return { guest, directory };
-    },
+    ...(borrowedSource ? {
+      borrowed: {
+        read() {
+          const runtime = borrowedSource.live();
+          if (!runtime || !runtime.current()) return null;
+          return {
+            guest: runtime.receivedShares,
+            directory: runtime.shareDirectory,
+            current: runtime.current,
+          };
+        },
+        onChanged: borrowedSource.onRuntimeChanged,
+      },
+    } : {
+      open() {
+        const link = sources.deviceLink();
+        if (!link) throw new Error('device link unavailable');
+        const deps: HostReceivedSharesDeps = {
+          serverApi: sources.serverApi,
+          endpoint,
+          authorityOwnerKey: () => JSON.stringify([getDataOwnerLifetime(), getActiveAppSession().dataOwnerId, realm(), endpoint(), sources.deviceId()]),
+          ownerScopeKey: activeOwnerScopeKey,
+          ownerLifetime: getDataOwnerLifetime,
+          ownerPushStamp: getActiveDataOwnerPushStamp,
+          shareOwnerKey: () => `${getActiveAppSession().mode}:${getActiveAppSession().dataOwnerId ?? 'none'}`,
+          isAuthenticated: authenticated,
+          isBoundaryPending: isAppSessionBoundaryPending,
+          isProfileHeld: sources.isProfileHeld,
+          authRealm: () => realm() ?? 'global',
+          encryptedSharing: () => link.readDeviceLinkSettings?.().agentNetOnlyEncrypted === true,
+          sharingPolicyGeneration: () => 0,
+        };
+        const guest = createHostProviderShareGuest(deps);
+        const directory = createHostShareDirectory({
+          shares: guest,
+          ownerKey: deps.authorityOwnerKey,
+          isBoundaryPending: isAppSessionBoundaryPending,
+          holdGeneration: sources.holdGeneration,
+          revocation: () => link.settingsRevocation,
+          read: guarded => link.invokeGuardedDeviceRead(guarded),
+        });
+        return { guest, directory };
+      },
+    }),
     warn: code => sources.warn(code),
   });
   return {

@@ -367,7 +367,7 @@ describe('Host main.ts wiring', () => {
     const access = call(read(path.join(hostSrc, 'main.ts')), 'modelAccess = createHostModelAccess(');
     const publish = access.slice(access.indexOf('publish:status=>'), access.indexOf(',onKeyChanged:'));
     assert.ok(publish.startsWith('publish:status=>{'), 'the publish callback');
-    assert.ok(publish.includes("eventHub.publish({type:'plugin_push',channel:MODEL_ACCESS_STATUS_CHANNEL,payload:status});"));
+    assert.ok(publish.includes("eventHub.publish({type:'plugin_push',channel:MODEL_ACCESS_STATUS_CHANNEL,payload:status,ownerStamp:getActiveDataOwnerPushStamp()});"));
     assert.ok(publish.includes('listProviders.noteCredentialStatus(status);'));
   });
 
@@ -1645,32 +1645,33 @@ describe('Desktop provider writers', () => {
     const main = read(path.join(hostSrc, 'main.ts'));
     assert.match(main, /= createHostGroupStorage\(\(\) => null\);/);
     assert.doesNotMatch(main, /createProviderGroupStore\(|createProviderGroupBindings\(/);
-    const sources = (fs.readdirSync(hostSrc, { recursive: true }) as string[])
-      .filter(file => /\.(ts|mts|cts|mjs|cjs|js)$/.test(file) && !/\.test\.|(^|\/)test-support\/|(^|\/)node_modules\//.test(file))
-      .map(file => ({ file, text: read(path.join(hostSrc, file)) }));
-    const valueImporters = (module: RegExp) => sources.filter(({ file, text }) => {
-      const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
-      let found = false;
+    const files = (fs.readdirSync(hostSrc, { recursive: true }) as string[])
+      .filter(file => /\.(ts|mts|cts|mjs|cjs|js)$/.test(file) && !/\.test\.|(^|\/)test-support\/|(^|\/)node_modules\//.test(file));
+    const sources = files.map(file => {
+      const text = read(path.join(hostSrc, file));
+      const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false);
+      const modules: string[] = [];
       const visit = (n: ts.Node): void => {
-        if (ts.isImportDeclaration(n) && ts.isStringLiteral(n.moduleSpecifier) && module.test(n.moduleSpecifier.text)) {
+        if (ts.isImportDeclaration(n) && ts.isStringLiteral(n.moduleSpecifier)) {
           const clause = n.importClause;
           const bindings = clause?.namedBindings;
           const typeOnly = !!clause && (clause.isTypeOnly || (!clause.name && !!bindings && ts.isNamedImports(bindings)
             && bindings.elements.every(element => element.isTypeOnly)));
-          if (!typeOnly) found = true;
-        } else if (ts.isExportDeclaration(n) && n.moduleSpecifier && ts.isStringLiteral(n.moduleSpecifier)
-          && module.test(n.moduleSpecifier.text) && !n.isTypeOnly) {
-          found = true;
+          if (!typeOnly) modules.push(n.moduleSpecifier.text);
+        } else if (ts.isExportDeclaration(n) && n.moduleSpecifier && ts.isStringLiteral(n.moduleSpecifier) && !n.isTypeOnly) {
+          modules.push(n.moduleSpecifier.text);
         } else if (ts.isCallExpression(n) && (n.expression.kind === ts.SyntaxKind.ImportKeyword
-          || (ts.isIdentifier(n.expression) && n.expression.text === 'require'))
-          && n.arguments.some(arg => ts.isStringLiteralLike(arg) && module.test(arg.text))) {
-          found = true;
+          || (ts.isIdentifier(n.expression) && n.expression.text === 'require'))) {
+          for (const arg of n.arguments) if (ts.isStringLiteralLike(arg)) modules.push(arg.text);
         }
         ts.forEachChild(n, visit);
       };
       visit(sf);
-      return found;
-    }).map(({ file }) => file).sort();
+      return { file, modules };
+    });
+    const valueImporters = (module: RegExp) => sources
+      .filter(({ modules }) => modules.some(name => module.test(name)))
+      .map(({ file }) => file).sort();
     assert.deepEqual(valueImporters(/(^|\/)provider-group-storage(\.[cm]?[jt]s)?$/), ['main.ts'],
       'only main.ts builds the Host group storage');
     assert.deepEqual(valueImporters(/\/provider-group\/(storeCore|bindings|store|bindings\.desktop)(\.[cm]?[jt]s)?$/), ['assembly/provider-group-storage.ts'],

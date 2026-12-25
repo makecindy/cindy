@@ -29806,7 +29806,8 @@
     "saveFailed": "Réglages non enregistrés. Réessayez.",
     "archivedNotice": "Tâches inactives archivées automatiquement : {{count}}",
     "undo": "Annuler",
-    "undoFailed": "Annulation impossible. Restaurez les tâches depuis les archives."
+    "undoFailed": "Annulation impossible. Restaurez les tâches depuis les archives.",
+    "undoPartial": "{{restored}} sur {{total}} tâches restaurées. Consultez les archives pour le reste."
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",
