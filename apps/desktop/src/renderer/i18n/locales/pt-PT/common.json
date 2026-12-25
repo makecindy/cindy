@@ -1740,7 +1740,7 @@
     "INVALID_PARAMS": "Entrada inválida. Verifique e tente novamente.",
     "PRECONDITION_FAILED": "Esta ação está indisponível no estado atual. Tente novamente.",
     "PROVIDER_GROUP_CHANGED": "O grupo de computadores foi alterado noutro local, pelo que esta ação não foi aplicada. Reveja as definições mais recentes e tente novamente.",
-    "MODEL_CONTEXT_USAGE_UNKNOWN": "Modelo não alterado: Cindy não consegue verificar quanto contexto esta tarefa utiliza. Mantenha o modelo atual ou inicie uma nova tarefa.",
+    "MODEL_CONTEXT_USAGE_UNKNOWN": "Modelo não alterado. A Cindy não consegue medir o contexto utilizado e, por isso, não pode confirmar se cabe no modelo de destino. Mantenha o modelo atual ou inicie uma nova tarefa.",
     "MODEL_WINDOW_CURRENT_CONTEXT_UNKNOWN": "Modelo não alterado: Cindy não consegue verificar a janela de contexto do modelo atual. Verifique a definição da janela para um modelo personalizado. Se não puder ser alterada, mantenha o modelo atual ou inicie uma nova tarefa.",
     "MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN": "Modelo não alterado: Cindy não consegue verificar a janela de contexto do modelo de destino. Se for um modelo personalizado, no computador onde a ligação está configurada, aceda a “Definições → Fornecedores”, selecione a ligação, abra “Definições avançadas” do modelo e introduza a janela real em “Limite de contexto”. Depois, selecione novamente o modelo. Se não puder ser alterada, escolha outro modelo ou inicie uma nova tarefa.",
     "MODEL_WINDOW_REMOTE_REBUILD_UNSUPPORTED": "Modelo não alterado: esta tarefa remota não consegue preparar o contexto com segurança para a janela mais pequena. Mantenha o modelo atual ou escolha o modelo de destino numa nova tarefa.",
@@ -2845,7 +2845,18 @@
         "importWriteError": "Não foi possível guardar o tema. Verifique o espaço em disco e as permissões.",
         "importInternalError": "Não foi possível ler ou processar o ficheiro. Tente selecioná-lo novamente.",
         "openDirFailed": "Falha ao abrir a pasta: {{error}}",
-        "refreshed": "Temas locais atualizados"
+        "refreshed": "Temas locais atualizados",
+        "installed": "Temas importados",
+        "installedNote": "Remova os temas um de cada vez. Os outros temas do mesmo pacote continuam disponíveis; os ficheiros do pacote só são eliminados depois de o último tema desse pacote ser removido.",
+        "remove": "Remover {{name}} ({{type}})",
+        "removeConfirm": "Remover {{name}} ({{type}})?",
+        "removeDetail": "Apenas este tema é removido. Os outros temas do mesmo pacote continuam disponíveis; os ficheiros do pacote são eliminados quando não resta nenhum tema desse pacote.",
+        "removeConfirmAction": "Remover tema",
+        "removeSuccess": "{{name}} ({{type}}) removido",
+        "removeFailed": "Não foi possível remover {{name}} ({{type}}). Verifique as permissões da pasta de temas e tente novamente.",
+        "removeNotFound": "{{name}} ({{type}}) já não está instalado. A lista foi atualizada.",
+        "removeBusy": "Está em curso outra alteração de tema. Tente novamente dentro de momentos.",
+        "removeInvalid": "Este tema não pode ser removido daqui."
       },
       "font": {
         "reset": "Repor predefinição",
@@ -6661,6 +6672,27 @@
           "idle": "Nada precisava de organização",
           "skipped": "Nenhum amigo elegível para organização",
           "failed": "Falha ao organizar a memória"
+        },
+        "history": {
+          "title": "Execuções recentes",
+          "empty": "Ainda não há execuções",
+          "period": "Início: {{start}}; fim: {{end}}",
+          "triggers": {
+            "manual": "Manual",
+            "scheduled": "Agendada"
+          },
+          "outcomes": {
+            "idle": "Sem alterações necessárias",
+            "updated": "Atualizado",
+            "error": "Falhou"
+          },
+          "reasons": {
+            "usageLimited": "O limite de utilização do modelo foi atingido. Tente mais tarde ou escolha outro modelo.",
+            "timeout": "A execução demorou demasiado e foi interrompida. Tente mais tarde.",
+            "notReady": "A Cindy ainda não estava pronta. Tente novamente dentro de momentos.",
+            "noModel": "Não havia nenhum modelo disponível. Verifique as definições dos modelos e tente novamente.",
+            "failed": "A organização não foi concluída. Tente mais tarde."
+          }
         }
       }
     },
@@ -8896,6 +8928,11 @@
         "modelLabel": "Modelo",
         "effortLabel": "Esforço de raciocínio",
         "permissionLabel": "Modo de permissões",
+        "worktreeModeLabel": "Modo de worktree Git",
+        "worktreeModeOnDemand": "Worktree a pedido",
+        "worktreeModeOnDemandHint": "Inicia em só de leitura e cria um worktree Git isolado apenas quando forem necessárias edições ou ferramentas locais.",
+        "worktreeModeDirect": "Direto no projeto",
+        "worktreeModeDirectHint": "Ignora o modo só de leitura e o isolamento de worktree; executa tarefas de IM diretamente na pasta do projeto.",
         "providerSlack": "Slack",
         "providerTelegram": "Telegram",
         "providerX": "X",
@@ -15241,6 +15278,13 @@
         "lockTopic": "Bloquear tópico",
         "unlockTopic": "Desbloquear tópico",
         "lockTopicFailed": "Não foi possível atualizar o bloqueio do tópico.",
+        "topicMoreActions": "Ações do tópico",
+        "renameTopic": "Mudar nome do tópico",
+        "renameTopicTitle": "Mudar nome do tópico",
+        "renameTopicHint": "Atualiza apenas o nome apresentado do tópico. Mensagens, respostas e histórico mantêm-se intactos.",
+        "renameTopicPlaceholder": "Introduza o nome do tópico",
+        "renameTopicEmpty": "O nome do tópico não pode ficar vazio.",
+        "renameTopicFailed": "Não foi possível mudar o nome do tópico.",
         "chatModeSwitchedToTopic": "O modo de tópicos começa aqui",
         "chatModeSwitchedToStandard": "A conversa padrão recomeça aqui",
         "chatModeSwitchedToTopicBy": "{{name}} ativou o modo de tópicos · novas mensagens surgem como tópicos",
@@ -15386,7 +15430,9 @@
         "messageDeleteForbidden": "Não tem permissão para eliminar esta mensagem.",
         "slowmodeLimited": "O modo lento está ativo. Aguarda o intervalo antes de enviar novamente.",
         "topicLocked": "Este tópico está bloqueado e não aceita novas respostas.",
-        "topicLockForbidden": "Apenas o proprietário ou administradores podem bloquear ou desbloquear tópicos."
+        "topicLockForbidden": "Apenas o proprietário ou administradores podem bloquear ou desbloquear tópicos.",
+        "topicRenameForbidden": "Apenas o criador do tópico, o proprietário do grupo ou admins podem mudar o nome deste tópico.",
+        "topicTitleRequired": "O nome do tópico não pode ficar vazio."
       },
       "organizer": "Organizador",
       "plan": {
@@ -15758,7 +15804,7 @@
           "manageHintOwner": "Respostas, organizador, divisões do trabalho, arquivo e dissolução",
           "manageHintAdmin": "Respostas, organizador, divisões do trabalho e arquivo",
           "manageCaption": "Só o proprietário e os administradores podem ver esta página.",
-          "hideHint": "Permanece no grupo, mas este fica oculto na sua lista",
+          "hideHint": "Permanece no grupo, mas remova-o da sua lista em todos os dispositivos",
           "leaveRowHint": "Os seus amigos saem consigo",
           "leaveRowHintAlone": "Deixará de receber mensagens e perderá o acesso ao histórico",
           "leaveBlocked": "Transfira a propriedade antes de sair",
@@ -19999,6 +20045,8 @@
       "subtitle_many": "{{count}} mensagens selecionadas"
     },
     "errorBanner": {
+      "currentModelLabel": "Modelo atual: {{model}}",
+      "targetModelLabel": "Modelo de destino: {{model}}",
       "companionModelRequired": "Escolha um modelo disponível para esta conversa ou configure o modelo do amigo em Definições → Fornecedores de modelos → Encaminhamento inteligente no computador principal. Depois, tente enviar novamente a mensagem original.",
       "companionDefaultModelHint": "{{message}} Se acabou de alterar o modelo predefinido dos amigos, pode voltar ao anterior em Fornecedores → Roteamento inteligente. Se a mudança continuar a falhar, abra as definições dos amigos e escolha «Reiniciar amigo» para reconstruir o contexto (o histórico de conversas e as mensagens pendentes são mantidos e a seleção de modelo pendente que falhou é limpa); depois escolha um modelo disponível ou com uma janela de contexto menor e volte a enviar.",
       "companionRequestTooLarge": "Esta conversa com o seu amigo excedeu o limite de tamanho do proxy local. Compacte ou reconstrua a conversa para manter o progresso em texto e a fila pendente.",
@@ -22978,6 +23026,7 @@
         "menuInsertTable": "Inserir tabela",
         "externalChangeBlocked": "O ficheiro foi alterado no disco. A gravação automática foi suspensa; guarde manualmente para substituir.",
         "targetChanged": "O ficheiro aponta agora para outra localização. O rascunho continua no editor. Copie-o antes de voltar a abrir o ficheiro.",
+        "notUtf8": "O ficheiro não está codificado em UTF-8, por isso não foi guardado para evitar danificar o conteúdo. Copie apenas o texto que adicionou e edite o ficheiro num editor compatível com a sua codificação.",
         "tableMenu": {
           "addRowAbove": "Adicionar linha acima",
           "addRowBelow": "Adicionar linha abaixo",

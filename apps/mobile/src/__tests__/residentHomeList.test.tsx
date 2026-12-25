@@ -262,7 +262,7 @@ it('drags both panes together, clamps the bounds and retains width through route
   expect(layout!.sidebarWidth).toBe(360);
   expect(layout!.detail.x).toBe(360);
   expect(state.pan.config.hitSlop.left).toBe(-(start - 24));
-  act(() => handlers.onEnd({ translationX: 1000 }));
+  act(() => handlers.onEnd({ translationX: 1000 }, true));
   act(() => handlers.onFinalize({}, true));
   expect(state.pan.config.hitSlop.left).toBe(-(420 - 24));
   expect(layout!.sidebarWidth).toBe(420);
@@ -284,6 +284,36 @@ it('drags both panes together, clamps the bounds and retains width through route
   expect(state.mounts).toBe(1);
   expect(state.unmounts).toBe(0);
 });
+function setAppState(value: string) {
+  act(() => {
+    state.appState = value;
+    state.appListeners.forEach(listener => listener(value));
+  });
+}
+
+it.each(['inactive', 'background'])('discards a late divider release after the app becomes %s', appState => {
+  state.platform = 'ios';
+  state.segments = ['sessions', '[sessionId]'];
+  const root = createRoot(document.createElement('div')); roots.push(root);
+  act(() => root.render(<Scene detail />));
+  const start = state.divider.accessibilityValue.now;
+  const { handlers } = state.pan;
+  act(() => handlers.onStart());
+  act(() => handlers.onUpdate({ translationX: -60 }));
+  expect(state.divider.accessibilityValue.now).toBe(start - 60);
+  setAppState(appState);
+  expect(state.divider.accessibilityValue.now).toBe(start);
+  setAppState('active');
+  act(() => {
+    handlers.onEnd({ translationX: 100 }, true);
+    handlers.onFinalize({}, true);
+  });
+  expect(state.divider.accessibilityValue.now).toBe(start);
+  act(() => state.pan.handlers.onStart());
+  act(() => state.pan.handlers.onEnd({ translationX: -30 }, true));
+  expect(state.divider.accessibilityValue.now).toBe(start - 30);
+});
+
 it('shares one task-list width between the side column and the floating drawer', () => {
   state.platform = 'ios'; state.segments = ['sessions', '[sessionId]'];
   let layout: ReturnType<typeof useSessionPaneLayout>;
@@ -300,7 +330,7 @@ it('shares one task-list width between the side column and the floating drawer',
   expect(preference!.width).toBeNull();
   const start = layout!.sidebarWidth;
   act(() => state.pan.handlers.onStart());
-  act(() => state.pan.handlers.onEnd({ translationX: 380 - start }));
+  act(() => state.pan.handlers.onEnd({ translationX: 380 - start }, true));
   expect(preference!.width).toBe(380);
   state.width = 744; render();
   act(() => preference!.setWidth(520));
@@ -363,10 +393,6 @@ it('pauses native loops while hidden or backgrounded and resumes the same retain
   state.reduceMotion = false;
   const host = document.createElement('div'), root = createRoot(host); roots.push(root);
   const render = () => act(() => root.render(<Scene detail={false} homeSelect={() => {}} />));
-  const foreground = (value: string) => act(() => {
-    state.appState = value;
-    state.appListeners.forEach(listener => listener(value));
-  });
   render();
   expect(state.loops.size).toBe(2);
   const row = host.querySelector('[data-select]');
@@ -379,9 +405,9 @@ it('pauses native loops while hidden or backgrounded and resumes the same retain
   expect(state.loops.size).toBe(0);
   state.segments = ['devices']; render();
   expect(state.loops.size).toBe(2);
-  foreground('background');
+  setAppState('background');
   expect(state.loops.size).toBe(0);
-  foreground('active');
+  setAppState('active');
   expect(state.loops.size).toBe(2);
   expect(host.querySelector('[data-select]')).toBe(row);
   expect(row?.textContent).toBe('240');

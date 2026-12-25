@@ -1616,7 +1616,14 @@ export function richTableMarkdown(node: RichNode, values: RichValues): string {
   const columns = richTableColumns(node);
   const rows = richTableRows(node, values).filter(isObject);
   if (!columns.length) return richString(node, "label");
-  const cell = (v: RichData | undefined) => richDisplay(v).replace(/\|/g, "\\|").replace(/\n/g, " ");
+  const cell = (v: RichData | undefined) => {
+    const display = richDisplay(v);
+    return display.replace(/\|/g, (pipe, offset: number) => {
+      let slashes = 0;
+      for (let index = offset - 1; index >= 0 && display[index] === "\\"; index--) slashes++;
+      return `${"\\".repeat(slashes + 1)}${pipe}`;
+    }).replace(/\r\n?|\n/g, " ");
+  };
   return [
     richString(node, "label"),
     [`| ${columns.map((c) => cell(c.label)).join(" | ")} |`,
