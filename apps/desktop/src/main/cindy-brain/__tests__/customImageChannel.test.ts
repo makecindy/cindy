@@ -184,7 +184,49 @@ describe('standalone custom OpenAI Images', () => {
     }, modelId, 'image', { guideDriven: true, agent: 'pi' });
     expect(connection?.baseUrl).toBe(`${root}${suffix}`);
     expect(connection?.headers).toEqual({ 'x-team': 'drawing', ...auth });
+    expect(connection?.imageProtocol).toBe(suffix === '' ? 'gemini' : undefined);
   });
+
+  it.each([
+    ['gemini-omni-1.2-flash', '', 'google-generative-ai', undefined, 'gemini', { 'x-goog-api-key': 'fake-key' }],
+    ['google/gemini-omni-1.2-flash', '', 'google-generative-ai', undefined, 'gemini', { 'x-goog-api-key': 'fake-key' }],
+    ['veo-3.0-generate', '', 'google-generative-ai', undefined, 'gemini', { 'x-goog-api-key': 'fake-key' }],
+    ['custom/video', '', 'google-generative-ai', undefined, undefined, { 'x-goog-api-key': 'fake-key' }],
+    ['gemini-omni-1.2-flash', '/openai', 'openai-chat', undefined, undefined, { authorization: 'Bearer fake-key' }],
+    ['gemini-omni-1.2-flash', '/openai', 'openai-chat', 'openai-videos', 'openai-videos', { authorization: 'Bearer fake-key' }],
+  ] as const)(
+    'uses the correct Guide and auth for Google video model %s on /v1beta%s',
+    (modelId, suffix, wireProtocol, videoApi, protocol, auth) => {
+      const root = 'https://generativelanguage.googleapis.com/v1beta';
+      const source = buildUserProvider({
+        id: 'google-gemini-api',
+        name: 'Google Gemini API',
+        auth: { method: 'apiKey' },
+        runtimes: {
+          pi: {
+            baseUrl: `${root}/openai`,
+            wireProtocol: 'openai-chat',
+            ...(videoApi ? { videoApi } : {}),
+            headers: { 'X-Team': 'drawing', Authorization: 'wrong-key' },
+            models: [{
+              id: modelId,
+              name: 'Gemini video',
+              mode: 'video_generation',
+              modalities: { input: ['text', 'image'], output: ['video'] },
+              route: { baseUrl: `${root}${suffix}`, wireProtocol },
+            }],
+          },
+        },
+      });
+      expect(customMediaGuideProtocol(source, modelId, 'pi')).toBe(protocol);
+      const connection = resolveCustomMediaConnection({
+        getProvider: () => source, readApiKey: () => 'fake-key', isOwnerBoundaryPending: () => false,
+      }, modelId, 'video', { guideDriven: true, agent: 'pi' });
+      expect(connection?.baseUrl).toBe(`${root}${suffix}`);
+      expect(connection?.headers).toEqual({ 'x-team': 'drawing', ...auth });
+      expect(connection?.imageProtocol).toBeUndefined();
+    },
+  );
 
   it.each([
     ['runtime', 'google-generative-ai', 'x-goog-api-key'],

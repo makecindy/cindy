@@ -1098,6 +1098,193 @@ describe('Cindy Core media invocation state and security boundary', () => {
     expect(readApiKey.mock.calls.every(([agent]) => agent === 'pi')).toBe(true);
   });
 
+  it.each([
+    ['video.generate', 'pi', 'official'],
+    ['video.image_to_video', 'pi', 'official'],
+    ['video.generate', 'codex', 'custom'],
+  ] as const)(
+    'executes %s for gemini-omni-1.2-flash on Google connection (%s, %s)',
+    async (capability, sourceAgent, guideSource) => {
+      const root = 'https://generativelanguage.googleapis.com/v1beta';
+      const modelId = 'gemini-omni-1.2-flash';
+      const declaration = {
+        id: modelId,
+        name: 'Gemini Omni 1.2 Flash',
+        mode: 'video_generation' as const,
+        modalities: { input: ['text', 'image'], output: ['video'] },
+      };
+      const provider = buildUserProvider({
+        id: 'google-gemini-api',
+        name: 'Google Gemini API',
+        auth: { method: 'apiKey' },
+        runtimes: {
+          pi: {
+            baseUrl: `${root}/openai`,
+            wireProtocol: 'openai-chat',
+            models: [{ ...declaration, route: { baseUrl: root, wireProtocol: 'google-generative-ai' } }],
+          },
+          codex: {
+            baseUrl: `${root}/openai`,
+            wireProtocol: 'openai-chat',
+            models: [declaration],
+          },
+        },
+      });
+      const model = { ...declaration, providerId: provider.id, guideDriven: true, sourceAgents: ['pi', 'codex'] };
+      mocks.models.mockResolvedValue([model]);
+      mocks.providerModel.mockReturnValue(model);
+      const readApiKey = vi.fn((agent: AgentKind) => agent === 'pi' ? 'fake-pi-key' : 'fake-codex-key');
+      mocks.httpConnection.mockImplementation((providerId: string, id: string, _capability, agent: AgentKind) => {
+        const binding = resolveCustomMediaConnection({
+          getProvider: () => providerId === provider.id ? provider : undefined,
+          readApiKey,
+          isOwnerBoundaryPending: () => false,
+        }, id, 'video', { guideDriven: true, agent });
+        return binding && {
+          ...binding,
+          revision: videoConnectionRevision(providerId, id, binding),
+          assertCurrent: () => undefined,
+        };
+      });
+      const videoGuide = {
+        schemaVersion: 1,
+        guideId: 'gemini-omni-video-v1',
+        revision: '2026-12-25.1',
+        operations: [
+          {
+            ...operation({
+              mode: 'async',
+              taskIdPath: ['id'],
+              poll: {
+                method: 'GET',
+                path: '/interactions/{taskId}',
+                statusPath: ['status'],
+                successValues: ['completed'],
+                failureValues: ['failed'],
+                recommendedIntervalMs: 1_000,
+                timeoutMs: 30_000,
+                maxResponseBytes: 256 * 1024 * 1024,
+                media: [{
+                  path: ['steps', '*', 'outputs', '*', 'data'],
+                  encoding: 'base64',
+                  kind: 'video',
+                  mediaType: 'video/mp4',
+                  filters: [
+                    { at: 1, field: 'type', equals: 'model_output' },
+                    { at: 3, field: 'type', equals: 'video' },
+                  ],
+                }],
+              },
+            }, '/interactions'),
+            capability,
+            requires: ['filters', 'localMedia.base64'],
+            request: {
+              method: 'POST',
+              path: '/interactions',
+              bodyModelPath: ['model'],
+              ...(capability === 'video.image_to_video'
+                ? { localMedia: [{ path: ['input', '*', 'data'], encoding: 'base64', mimeTypeField: 'mime_type' }] }
+                : {}),
+              timeoutMs: 30_000,
+              maxRequestBytes: 1_048_576,
+              maxResponseBytes: 1_048_576,
+            },
+          },
+        ],
+      };
+      mocks.resolvedGuide.mockImplementation(async (target: { providerId: string; modelId: string; agent: AgentKind }) => {
+        const protocol = customMediaGuideProtocol(provider, target.modelId, target.agent) ?? 'gateway';
+        if (guideSource === 'official') {
+          mocks.guide(target.modelId, protocol);
+        }
+        return { source: guideSource, protocol, value: videoGuide };
+      });
+      const prepared = await callCindyMedia({
+        action: 'prepare',
+        providerId: provider.id,
+        modelId,
+        capability,
+        sourceAgent,
+      });
+      expect(prepared).toMatchObject({ ok: true, guide_source: guideSource, source_agent: sourceAgent });
+      if (sourceAgent === 'pi') {
+        expect(mocks.guide).toHaveBeenCalledExactlyOnceWith(modelId, 'gemini');
+      }
+      const invocationId = String(prepared.invocation_id);
+      expect(parsePreparedMediaInvocationGuide(mocks.rows.get(invocationId)?.guide)).toMatchObject({
+        ok: true,
+        value: { binding: { executor: 'provider-http', providerId: provider.id, sourceAgent, guideSource } },
+      });
+      const reference = capability === 'video.image_to_video' ? `cindy-media://blobs/${'b'.repeat(64)}.png` : undefined;
+      if (reference) {
+        mocks.readBlob.mockResolvedValue({ buffer: PNG, mimeType: 'image/png' });
+      }
+      mocks.outboundFetch
+        .mockResolvedValueOnce(Response.json({ id: 'inter_123', status: 'in_progress' }))
+        .mockResolvedValueOnce(Response.json({
+          id: 'inter_123',
+          status: 'completed',
+          steps: [
+            { type: 'thought', outputs: [{ type: 'text', text: 'planning' }] },
+            {
+              type: 'model_output',
+              outputs: [
+                { type: 'text', text: 'done' },
+                { type: 'video', mime_type: 'video/mp4', data: MP4.toString('base64') },
+              ],
+            },
+          ],
+        }));
+      const requestBody = capability === 'video.image_to_video'
+        ? {
+            background: true,
+            input: [
+              { type: 'text', text: 'animate ocean wave' },
+              { type: 'image', data: reference },
+            ],
+          }
+        : { background: true, input: [{ type: 'text', text: 'ocean wave' }] };
+      const submitted = await callCindyMedia({ action: 'request', invocationId, body: requestBody });
+      expect(submitted).toMatchObject({ ok: true, status: 'pending', invocation_id: invocationId });
+      const polled = await callCindyMedia({ action: 'poll', invocationId });
+      expect(polled).toMatchObject({ ok: true, status: 'complete', invocation_id: invocationId });
+      expect(mocks.outboundFetch).toHaveBeenCalledTimes(2);
+      const expectedBase = sourceAgent === 'pi' ? root : `${root}/openai`;
+      const [submitUrl, submitInit] = mocks.outboundFetch.mock.calls[0]!;
+      const [pollUrl, pollInit] = mocks.outboundFetch.mock.calls[1]!;
+      expect(submitUrl).toBe(`${expectedBase}/interactions`);
+      expect(pollUrl).toBe(`${expectedBase}/interactions/inter_123`);
+      const submitHeaders = new Headers(submitInit.headers);
+      const pollHeaders = new Headers(pollInit.headers);
+      if (sourceAgent === 'pi') {
+        expect(submitHeaders.get('x-goog-api-key')).toBe('fake-pi-key');
+        expect(submitHeaders.has('authorization')).toBe(false);
+        expect(pollHeaders.get('x-goog-api-key')).toBe('fake-pi-key');
+        expect(pollHeaders.has('authorization')).toBe(false);
+      } else {
+        expect(submitHeaders.get('authorization')).toBe('Bearer fake-codex-key');
+        expect(submitHeaders.has('x-goog-api-key')).toBe(false);
+        expect(pollHeaders.get('authorization')).toBe('Bearer fake-codex-key');
+        expect(pollHeaders.has('x-goog-api-key')).toBe(false);
+      }
+      if (capability === 'video.image_to_video') {
+        expect(JSON.parse(submitInit.body)).toMatchObject({
+          model: modelId,
+          background: true,
+          input: [
+            { type: 'text', text: 'animate ocean wave' },
+            { type: 'image', data: PNG.toString('base64'), mime_type: 'image/png' },
+          ],
+        });
+      }
+      expect(mocks.ingestMedia).toHaveBeenCalledWith(expect.objectContaining({
+        mimeType: 'video/mp4',
+        buffer: MP4,
+      }), expect.anything());
+      expect(readApiKey.mock.calls.every(([agent]) => agent === sourceAgent)).toBe(true);
+    },
+  );
+
   it('uses a native image Guide override through the existing image adapter', async () => {
     const { model, value } = setupGuideDriven();
     const native = { ...model, providerId: 'gemini', guideDriven: false, imageProtocol: 'gemini' };
