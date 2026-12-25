@@ -1,5 +1,9 @@
 type Progress = (start: number, end: number, size: number, prefix: number) => void;
+export type PeerPlaybackStage = 'unwatched' | 'unknown' | 'gap' | 'ended' | 'none' | 'opening' | 'beyond' | 'complete';
 const observers = new Map<string, Progress>();
+const reporting = new Set<string>();
+const seen = new Set<string>();
+const generations = new Map<string, number>();
 
 const RECENT_RATE_MS = 1500;
 const PLAY_THROUGH_MARGIN = 1.15;
@@ -28,6 +32,15 @@ export function watchPeerPlaybackStart(
   let pausedAt: number | undefined;
   let marks: Array<{ at: number; bytes: number }> = [];
   let slowTimer: ReturnType<typeof setInterval> | undefined;
+  const historyIncomplete = seen.has(url) || observers.has(url);
+  const generation = (generations.get(url) ?? 0) + 1;
+  if (reporting.has(url)) {
+    seen.add(url);
+    generations.set(url, generation);
+  }
+  let gap = false;
+  let ended = false;
+  let openingBytes = 0;
   const stopSlowCheck = () => { clearInterval(slowTimer); slowTimer = undefined; };
   const stop = () => {
     stopSlowCheck();
@@ -68,7 +81,10 @@ export function watchPeerPlaybackStart(
       const length = seconds();
       if (!length || contiguous < total / length * 2 || waitMs(rate(elapsed())) > 0) return;
     }
-    if (ready()) stop();
+    if (ready()) {
+      ended = true;
+      stop();
+    }
   }
   function checkSlow() {
     if (!watching() || complete || pausedAt !== undefined || elapsed() < SLOW_CHECK_AFTER_MS) return;
@@ -78,7 +94,11 @@ export function watchPeerPlaybackStart(
     if (slow?.()) stopSlowCheck();
   }
   const update: Progress = (start, end, size, prefix) => {
-    if (start > contiguous) return stop();
+    openingBytes = prefix;
+    if (start > contiguous) {
+      gap = true;
+      return stop();
+    }
     if (end < contiguous) return;
     if (began !== undefined && pausedAt !== undefined) idleBytes += end + 1 - contiguous;
     contiguous = end + 1;
@@ -112,12 +132,31 @@ export function watchPeerPlaybackStart(
       pausedAt = undefined;
     }
   }
+  const stage = (): PeerPlaybackStage => {
+    if (!reporting.has(url)) return 'unwatched';
+    if (historyIncomplete || generations.get(url) !== generation) return 'unknown';
+    if (gap) return 'gap';
+    if (complete) return 'complete';
+    if (ended) return 'ended';
+    if (contiguous === 0) return 'none';
+    return contiguous <= openingBytes ? 'opening' : 'beyond';
+  };
   return {
-    check, stop, sync,
+    check, stop, sync, stage,
     waitingLong: () => watching() && !complete && waitMs(expectedRate(true)) > PREVIEW_WORTH_WAITING_MS,
   };
 }
 
+export function markPeerPlaybackReporting(url: string): () => void {
+  reporting.add(url);
+  return () => {
+    reporting.delete(url);
+    seen.delete(url);
+    generations.delete(url);
+  };
+}
+
 export function reportPeerPlaybackRange(url: string, start: number, end: number, size: number, prefix: number) {
+  if (reporting.has(url)) seen.add(url);
   observers.get(url)?.(start, end, size, prefix);
 }

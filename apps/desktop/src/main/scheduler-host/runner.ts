@@ -6007,7 +6007,7 @@ export function buildScheduledRunPrompt(
       }`
     : '';
   return `${schedule.prompt}${checkOutput}${webhook}${buildScheduledRunContextInstruction(schedule, ctx)}${routineWait}${
-    schedule.silentWhenIdle ? buildSilentRunInstruction(schedule.source === 'bot') : ''
+    schedule.silentWhenIdle ? buildSilentRunInstruction(schedule.source === 'bot', options?.cindyGroupDelivery) : ''
   }${groupDeliveryNote}`;
 }
 
@@ -6054,11 +6054,12 @@ function buildScheduleRefLine(schedule: Pick<Schedule, 'id' | 'name'>): string[]
   return ref ? [`schedule: ${ref}`] : [];
 }
 
-export function buildSilentRunInstruction(teammate = false): string {
+export function buildSilentRunInstruction(teammate = false, cindyGroupDelivery = false): string {
   if (!teammate) {
     return [
       '\n\n---\n[Silent scheduled run]',
       'Successful runs do not notify by default. Chat instructions, progress, tool activity and results remain visible in the task. If this run needs user attention, call cindy_scheduler call_tool({ name: "schedule_notify_current_run", args: {} }).',
+      cindyGroupDelivery ? '' : ` If a check succeeds with nothing to flag, briefly state what you checked and what you found unless the task specifies another output. ${BOT_GROUP_NO_REPLY_SENTINEL} would appear in chat. Do not use it to suppress notifications.`,
     ].join('');
   }
   return [

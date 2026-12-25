@@ -870,3 +870,42 @@ it('keeps one authorized pet across prompt changes, offers a retry on failure an
   expect(screen.queryByText('Local page')).toBeNull();
   expect(page.released).toHaveBeenCalledTimes(2);
 });
+
+it.each(['statusbar', 'statusbar.trailing'] as const)('isolates opted-in remote %s status from actions and local controls', async position => {
+  const ghost: InstalledGhost = { enabled: true, dir: '/fixture',
+    approval: { state: 'approved', revision: 'one' }, manifest: { schemaVersion: 3, id: 'planner', name: 'Planner',
+      kind: 'chip', entry: 'main.js', version: '1', tools: [{ name: 'run', description: 'Run' }], agent: { hostTools: ['history'] }, mcpApps: {
+        ui: { resources: [{ uri: 'ui://view', file: 'view.html' }], tools: {} },
+        host: { contributions: [
+          { id: 'progress', title: 'Ready', position, kind: 'status', remoteSessions: true },
+          { id: 'local', title: 'Local', position, kind: 'status' },
+          { id: 'action', title: 'Run', position, tool: 'run', remoteSessions: true },
+        ] },
+      } } };
+  installed.ghosts = [ghost];
+  const authority = {};
+  host = new NativePluginUiState({ owner: () => 'owner', authority: () => authority, remoteAvailable: () => true,
+    demand: () => {}, send: (_caller, epoch, updates) => receive?.({ epoch, updates }) });
+  const slot = (deviceId: string, disabled = false) => <PluginUiProvider>
+    <PluginUiSlot position={position} sessionId="task-a" deviceId={deviceId} disabled={disabled} />
+  </PluginUiProvider>;
+  const view = render(slot('a'));
+  await waitFor(() => expect(host.consumers('planner')).toEqual([expect.objectContaining({ id: 'progress', deviceId: 'a' })]));
+  expect(screen.getByText('Ready')).toBeTruthy();
+  expect(screen.queryByText('Local')).toBeNull();
+  expect(screen.queryByText('Run')).toBeNull();
+  await act(async () => { host.publish('planner', 'progress', host.consumers('planner')![0], () => ({ title: 'A' })); });
+  expect(screen.getByText('A')).toBeTruthy();
+  view.rerender(slot('b'));
+  expect(screen.queryByText('A')).toBeNull();
+  await waitFor(() => expect(host.consumers('planner')?.[0]?.deviceId).toBe('b'));
+  installed.ghosts = [{ ...ghost, manifest: { ...ghost.manifest, agent: {} } }];
+  view.rerender(slot('b'));
+  await waitFor(() => expect(host.consumers('planner')).toBeUndefined());
+  expect(screen.queryByText('Ready')).toBeNull();
+  installed.ghosts = [ghost];
+  view.rerender(slot('b'));
+  await waitFor(() => expect(host.consumers('planner')?.[0]?.deviceId).toBe('b'));
+  view.rerender(slot('b', true));
+  await waitFor(() => expect(host.consumers('planner')).toBeUndefined());
+});

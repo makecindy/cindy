@@ -17,7 +17,7 @@ import { createHostPluginEngines } from './plugin-engines.ts';
 import { createHostPluginRuntime } from './runtime.ts';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 
-import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.ts';
+import { commitVolatileAppSession, getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.ts';
 import { createGhostKvStore } from '../../../desktop/src/main/cindy-brain/ghostKvStore.ts';
 import {
   cleanupPluginProcessCwd,
@@ -422,13 +422,15 @@ test('Host PLUGIN_ENGINES_INVOKE, admission, Device Link projection, and remote-
   const availabilityPolicy = createAvailabilityPolicy(async () => {});
   const pluginEngines = createHostPluginEngines({
     availabilityPolicy,
-    publish: (channel, payload) => pushed.push({ channel, payload }),
+    publish: (channel, payload, ownerStamp) => pushed.push({ channel, payload, ownerStamp }),
   });
   t.after(() => pluginEngines.dispose());
 
   await pluginEngines.setPrefs({ key: engineKey, name: 'Host DeepSeek', models: { ids: ['demo-mini'], disabled: true } });
   await pluginEngines.setRemoteUse({ key: engineKey, enabled: true });
-  assert.ok(pushed.some(p => p.channel === PLUGIN_ENGINES_PUSH.CHANGED));
+  const enginePushes = pushed.filter(p => p.channel === PLUGIN_ENGINES_PUSH.CHANGED);
+  assert.ok(enginePushes.length > 0);
+  for (const push of enginePushes) assert.deepEqual(push.ownerStamp, getActiveDataOwnerPushStamp());
   assert.ok(pushed.some(p => p.channel === PLUGIN_ENGINES_CHANGED_CHANNEL && JSON.stringify(p.payload) === '{}'));
 
   const localList = pluginEngines.list();

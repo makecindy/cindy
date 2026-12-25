@@ -564,8 +564,8 @@ describe('outbound invoke admission', () => {
     try {
       h.client.start(); await vi.advanceTimersByTimeAsync(0); h.current().ack();
       const timings = vi.fn(() => { throw new TypeError('diagnostic unavailable'); });
-      const replies = Array.from({ length: 12 }, () => h.client.invoke('dev-b', {
-        channel: REMOTE_AGENT_CHANNEL, args: [{ op: 'reply', payload: { json: { type: 'http' } } }],
+      const requests = Array.from({ length: 12 }, () => h.client.invoke('dev-b', {
+        channel: 'maker:remote-resources:invoke', args: [{ actionId: 'test' }],
       }));
       const push = h.client.invoke('dev-b', {
         channel: REMOTE_AGENT_CHANNEL, args: [{ op: 'push', frames: [{ data: 'PRIVATE' }] }],
@@ -576,7 +576,7 @@ describe('outbound invoke admission', () => {
       await vi.advanceTimersByTimeAsync(1500);
       expect(sent()).toHaveLength(12);
       sent().forEach(respond);
-      await Promise.all(replies);
+      await Promise.all(requests);
       await vi.advanceTimersByTimeAsync(580);
       expect(sent()).toHaveLength(13);
       respond(sent()[12]);
@@ -8117,6 +8117,44 @@ describe('DeviceLinkClient', () => {
       ws.push({ v: PROTOCOL_VERSION, kind: 'pong' });
       expect(h.client.getRelayRttMs()).toBe(1_000);
       expect(h.records('heartbeat')).toHaveLength(0);
+    } finally { h.client.stop(); vi.useRealTimers(); }
+  });
+
+  it('records heartbeat timer-drift and wall-clock drift diagnostics while keeping wire ping envelopes unchanged', async () => {
+    vi.useFakeTimers();
+    const h = makeHeartbeatHarness(15_000);
+    let mono = 1_000;
+    vi.spyOn(h.client as unknown as { monotonicNow(): number }, 'monotonicNow').mockImplementation(() => mono);
+    try {
+      h.client.start();
+      await vi.advanceTimersByTimeAsync(0);
+      const ws = h.current();
+      ws.ack();
+
+      mono += 18_500;
+      await vi.advanceTimersByTimeAsync(15_000);
+      const pings = ws.sent.filter((e) => e.kind === 'ping');
+      expect(pings).toEqual([{ v: PROTOCOL_VERSION, kind: 'ping' }]);
+      mono += 2;
+      ws.push({ v: PROTOCOL_VERSION, kind: 'pong' });
+      expect(h.client.getRelayRttMs()).toBe(2);
+
+      const driftRecords = h.records('heartbeat').filter((row) => row.outcome === 'timer-drift');
+      expect(driftRecords).toHaveLength(1);
+      expect(driftRecords[0]).toMatchObject({
+        outcome: 'timer-drift',
+        driftMs: 3_500,
+        intervalMs: 15_000,
+      });
+
+      h.client.stop();
+      expect(h.records('heartbeat-summary')).toMatchObject([{
+        samples: 1,
+        medianMs: 2,
+        maxMs: 2,
+        driftCount: 1,
+        maxDriftMs: 3_500,
+      }]);
     } finally { h.client.stop(); vi.useRealTimers(); }
   });
 
@@ -17169,6 +17207,30 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
     expect(execute).not.toHaveBeenCalled();
   });
 
+  it('keeps catalog reads coalesced after an account read but invalidates them after an account write settles', async () => {
+    const coalescer = new RemoteListingReadCoalescer(() => 0);
+    const flights: Array<{ resolve: (result: InvokeResultPayload) => void }> = [];
+    const read = () => coalescer.run(
+      'scope', 'desktop', { channel: 'maker:list-plugin-engines', args: [] }, 'foreground', 5_000, undefined,
+      (_priority, _budget, execute) => execute(),
+      () => new Promise(resolve => flights.push({ resolve })),
+    )!;
+
+    const first = read();
+    coalescer.onInvokeSettled('desktop', 'maker:subscription-accounts', [{ action: 'read', providerId: 'openai' }]);
+    const shared = read();
+    expect(flights).toHaveLength(1);
+
+    coalescer.onInvokeSettled('desktop', 'maker:subscription-accounts', [{ action: 'switch', providerId: 'openai' }]);
+    const fresh = read();
+    flights[0]!.resolve({ ok: true, result: ['before-switch'] });
+    await expect(first).resolves.toEqual({ ok: true, result: ['before-switch'] });
+    await expect(shared).resolves.toEqual({ ok: true, result: ['before-switch'] });
+    await vi.waitFor(() => expect(flights).toHaveLength(2));
+    flights[1]!.resolve({ ok: true, result: ['after-switch'] });
+    await expect(fresh).resolves.toEqual({ ok: true, result: ['after-switch'] });
+  });
+
   it('keeps a longer listing read queued after the shorter read expires before dispatch', async () => {
     vi.useFakeTimers();
     let release!: () => void;
@@ -17486,6 +17548,69 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
         expect(await engineRead2).toEqual({ ok: true, result: [{ id: 'old-engine' }] });
         expect(await engineReadAfter).toEqual({ ok: true, result: [{ id: 'fresh-engine' }] });
       }
+
+      const beforeSwitchDedup = resourceWireCalls.length;
+      const bgEngine = runResource('maker:list-plugin-engines', []);
+      const fgEngine = coalescer.run(
+        'scope',
+        'desktop',
+        { channel: 'maker:list-plugin-engines', args: [] },
+        'foreground',
+        5_000,
+        undefined,
+        (_p, _b, exec) => exec(),
+        (ctx) => new Promise((resolve) => {
+          resourceWireCalls.push({ channel: ctx.payload.channel, args: ctx.payload.args, resolve });
+        }),
+      )!;
+      expect(resourceWireCalls).toHaveLength(beforeSwitchDedup + 1);
+      resourceWireCalls[beforeSwitchDedup]!.resolve({ ok: true, result: [{ id: 'shared-engine' }] });
+      expect(await bgEngine).toEqual({ ok: true, result: [{ id: 'shared-engine' }] });
+      expect(await fgEngine).toEqual({ ok: true, result: [{ id: 'shared-engine' }] });
+
+      const draftBefore = resourceWireCalls.length;
+      const runFg = (channel: string, args: unknown[], noResultCache?: boolean) =>
+        coalescer.run(
+          'scope',
+          'desktop',
+          { channel, args },
+          'foreground',
+          5_000,
+          noResultCache ? { noResultCache: true } : undefined,
+          (_p, _b, exec) => exec(),
+          (ctx) => new Promise((resolve) => {
+            resourceWireCalls.push({ channel: ctx.payload.channel, args: ctx.payload.args, resolve });
+          }),
+        );
+      const draft1 = runFg('maker:composer-draft:get', ['sess-1'])!;
+      const draft2 = runFg('maker:composer-draft:get', ['sess-1'])!;
+      expect(resourceWireCalls).toHaveLength(draftBefore + 1);
+      coalescer.onInvokeSettled('desktop', 'maker:composer-draft:mutate', [{ sessionKey: 'sess-1' }]);
+      const draftAfterMutate = runFg('maker:composer-draft:get', ['sess-1'])!;
+      expect(resourceWireCalls).toHaveLength(draftBefore + 2);
+      resourceWireCalls[draftBefore]!.resolve({ ok: true, result: { revision: 1 } });
+      resourceWireCalls[draftBefore + 1]!.resolve({ ok: true, result: { revision: 2 } });
+      expect(await draft1).toEqual({ ok: true, result: { revision: 1 } });
+      expect(await draft2).toEqual({ ok: true, result: { revision: 1 } });
+      expect(await draftAfterMutate).toEqual({ ok: true, result: { revision: 2 } });
+
+      const interBefore = resourceWireCalls.length;
+      const i1 = runFg('maker:get-pending-interactions', ['sess-1'])!;
+      const i2 = runFg('maker:get-pending-interactions', ['sess-1'])!;
+      const i3 = runFg('maker:get-pending-interactions', ['sess-1'])!;
+      expect(runFg('maker:get-pending-interactions', ['sess-1'], true)).toBeNull();
+      expect(resourceWireCalls).toHaveLength(interBefore + 1);
+      coalescer.onSourcePush('desktop', 'maker:interaction-request');
+      const iAfterPush = runFg('maker:get-pending-interactions', ['sess-1'])!;
+      expect(resourceWireCalls).toHaveLength(interBefore + 2);
+      resourceWireCalls[interBefore]!.resolve({ ok: true, result: [] });
+      resourceWireCalls[interBefore + 1]!.resolve({ ok: true, result: [{ id: 'req-1' }] });
+      expect(await Promise.all([i1, i2, i3])).toEqual([
+        { ok: true, result: [] },
+        { ok: true, result: [] },
+        { ok: true, result: [] },
+      ]);
+      expect(await iAfterPush).toEqual({ ok: true, result: [{ id: 'req-1' }] });
 
       const skillGate: Array<() => void> = [];
       const skillWireCalls: Array<{ args?: unknown[]; resolve(res: InvokeResultPayload): void }> = [];
