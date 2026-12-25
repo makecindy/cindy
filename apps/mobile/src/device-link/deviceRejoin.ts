@@ -209,6 +209,17 @@ export function mobileAgentNetEnableFailureKey(error: unknown): string {
   return 'relay.agentNet.failed';
 }
 
+export function mobileAgentNetEnableFailureCode(error: unknown): string {
+  const value = error as { code?: unknown; status?: unknown; message?: unknown } | null;
+  const code = typeof value?.code === 'string' ? value.code
+    : error instanceof Error ? error.message : typeof value?.message === 'string' ? value.message : '';
+  if (/^[A-Z][A-Z0-9_]{0,79}$/.test(code)) return code;
+  if (typeof value?.status === 'number' && Number.isInteger(value.status) && value.status >= 100 && value.status <= 599) {
+    return 'HTTP_' + value.status;
+  }
+  return 'FAILED';
+}
+
 export function useMobileDeviceRejoin(issue: DeviceLinkConnectionIssue | null | undefined): {
   visible: boolean;
   busy: boolean;
