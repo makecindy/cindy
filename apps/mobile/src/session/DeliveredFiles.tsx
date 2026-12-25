@@ -13,6 +13,7 @@ import { formatRemoteMediaSize, type ResolveRemoteMediaFn } from './remoteMedia'
 import { nativeFileShare } from './nativeFileShare';
 
 const THUMBNAIL_SIZE = 36;
+type ShareProgress = { phase: 'preparing' | 'presenting' } | { phase: 'progress'; detail: string };
 
 const isImage = (file: PayloadToolFile) => attachmentPreviewKind(file.name || file.title) === 'image';
 
@@ -26,7 +27,7 @@ export function DeliveredFiles({ files, open, resolve, renderThumbnail }: {
   const { colors } = useTheme();
   const focused = useMessageHistoryActive();
   const request = useRef<AbortController | null>(null);
-  const [progress, setProgress] = useState<string | null>(null);
+  const [progress, setProgress] = useState<ShareProgress | null>(null);
   const [failed, setFailed] = useState('');
   const [expanded, setExpanded] = useState(false);
   useEffect(() => () => request.current?.abort(), []);
@@ -34,6 +35,7 @@ export function DeliveredFiles({ files, open, resolve, renderThumbnail }: {
     if (request.current || !resolve) return;
     const controller = new AbortController();
     request.current = controller;
+    setProgress({ phase: 'preparing' });
     setFailed('');
     let current = 0;
     let presenting = false;
@@ -42,11 +44,11 @@ export function DeliveredFiles({ files, open, resolve, renderThumbnail }: {
       await shareDeliveredFiles(selection, resolve, controller.signal, (index, fraction) => {
         if (request.current !== controller || controller.signal.aborted || presenting) return;
         current = index;
-        setProgress((index + 1) + '/' + selection.length +
-          (fraction === undefined ? '' : ' · ' + Math.round(100 * fraction) + '%'));
+        setProgress({ phase: 'progress', detail: (index + 1) + '/' + selection.length +
+          (fraction === undefined ? '' : ' · ' + Math.round(100 * fraction) + '%') });
       }, () => {
         presenting = true;
-        if (!controller.signal.aborted) setProgress('');
+        if (!controller.signal.aborted) setProgress({ phase: 'presenting' });
       });
     } catch {
       if (!controller.signal.aborted) setFailed(selection[current]?.name ?? selection[current]?.title ?? '');
@@ -69,6 +71,9 @@ export function DeliveredFiles({ files, open, resolve, renderThumbnail }: {
   const batch = files.length > 1 && resolve;
   const zip = batch && (!nativeFileShare() || files.length > 20);
   const label = t('files.browser.shareAll') + ' (' + files.length + ')' + (zip ? ' · ZIP' : '');
+  const progressLabel = progress && progress.phase !== 'presenting'
+    ? t('files.browser.exporting') + (progress.phase === 'progress' ? ' ' + progress.detail : '')
+    : '';
   return <View style={[styles.group, { backgroundColor: colors.surfaceElevated, borderColor: colors.border }]}>
     {visible.map((file, index) => {
       const name = file.name || file.title;
@@ -96,8 +101,8 @@ export function DeliveredFiles({ files, open, resolve, renderThumbnail }: {
       <Text style={[styles.name, { color: colors.textPrimary }]}>{t('files.browser.showAll')} ({files.length})</Text>
     </MessageContentOpenButton>}
     {!!failureText && <Text accessibilityLiveRegion="polite" style={[styles.detail, styles.status, { color: colors.errorText }]}>{failureText}</Text>}
-    {progress ? <Text accessibilityLiveRegion="polite" style={[styles.detail, styles.status, { color: colors.textSecondary }]}>
-      {t('files.browser.exporting')} {progress}
+    {progressLabel ? <Text accessibilityLiveRegion="polite" style={[styles.detail, styles.status, { color: colors.textSecondary }]}>
+      {progressLabel}
     </Text> : batch && progress === null ? <MessageContentOpenButton accessibilityLabel={label}
       style={[styles.action, { borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.border }]} onPress={() => void share(files)}>
       <Share color={colors.textPrimary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
