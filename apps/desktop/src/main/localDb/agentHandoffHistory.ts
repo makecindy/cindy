@@ -65,12 +65,16 @@ function sameTextAcrossMergedQuotes(left: string, right: string): boolean {
   return normalize(left) === normalize(right);
 }
 
-function isManuallyMergedQuotePair({ text, images, files, quotesEncoded, ...extra }: Record<string, unknown>): boolean {
+function isManuallyMergedQuotes(
+  { text, images, files, quotesEncoded, ...extra }: Record<string, unknown>,
+  receipt: string,
+): boolean {
   if (typeof text !== 'string' || quotesEncoded !== true || Object.keys(extra).length
     || !Array.isArray(images) || images.length || !Array.isArray(files) || files.length) return false;
   const parts = parseChatQuoteSegments(text);
-  if (parts.length !== 2 || !parts.every(part => part.kind === 'quote')) return false;
-  return parts.every(part => part.quote.text.trim()) && parts.map(part => formatQuoteForSend(part.quote)).join('\n\n') === text;
+  const quotes = parts.flatMap(part => part.kind === 'quote' ? [part.quote] : []);
+  if (quotes.length < 2 || quotes.length !== parts.length || !/^(?:\n\n)+$/.test(receipt)) return false;
+  return quotes.every(quote => quote.text.trim()) && quotes.map(formatQuoteForSend).join('\n\n') === text;
 }
 
 function hasMatchingReplayReceipt(row: { role: string; clientId: string; agentMeta: string | null; content: string }): boolean {
@@ -95,8 +99,8 @@ function hasMatchingReplayReceipt(row: { role: string; clientId: string; agentMe
         && sameTextAcrossMergedQuotes(intent, receipt));
     }
     if (!userAttachmentMarker(envelope)) {
-      if (receipt === '\n\n') {
-        return intent === '' && !isAsyncQuestionReplyClientId(row.clientId) && isManuallyMergedQuotePair(envelope);
+      if (isManuallyMergedQuotes(envelope, receipt)) {
+        return intent === '' && !isAsyncQuestionReplyClientId(row.clientId);
       }
       return receipt === '' && intent === ''
         && [envelope.images, envelope.files, references].every(value => value === undefined || (Array.isArray(value) && value.length === 0))
