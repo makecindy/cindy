@@ -1095,3 +1095,45 @@ it('keeps joined guest tasks listed while one origin list request fails and fall
   expect(pending.sharedTasks.map(task => task.sharedTaskId)).toEqual([secondReceipt.resourceId]);
   expect(pending.pendingGuestPeers).toEqual(new Set([sharedTaskHostPeer(receipt.resourceId, receipt.hostDeviceId)]));
 });
+it('honors an active server Retry-After after leaving and rejoining a shared task', async () => {
+  vi.useFakeTimers();
+  let primary: RoutedDeviceLinkClient | undefined;
+  let stop: (() => void) | undefined;
+  try {
+    const row = { sharedTaskId: receipt.resourceId, sessionId: 'remote-session', hostDeviceId: receipt.hostDeviceId,
+      ownerAccountId: 'remote-owner', title: 'Rejoin 429', revision: 1 };
+    let transportCalls = 0;
+    fake.http.mockImplementation(async (url: string) => {
+      if (url.endsWith('/join')) return admitted();
+      if (url.endsWith('/leave')) return Response.json({ left: true });
+      if (url.endsWith('/sharing/transport')) {
+        transportCalls += 1;
+        return Response.json({ error: { code: 'TOO_MANY_REQUESTS' } }, { status: 429, headers: { 'retry-after': '180' } });
+      }
+      return Response.json({ sharedTasks: [row] });
+    });
+    await joinMobileAgentNetSharedTask(link(), 'Guest', context);
+    const options = { getWsUrl: () => 'wss://unavailable.example.test', getToken: async () => null,
+      createWebSocket: () => { throw new Error('PRIMARY_MUST_NOT_BE_REQUIRED'); },
+      getHello: () => ({ deviceName: 'Phone', platform: 'test', appVersion: '1', remoteControlEnabled: false, busy: false }) };
+    primary = new RoutedDeviceLinkClient(options);
+    stop = bindMobileAgentNetSharing(primary, options, context);
+    await vi.advanceTimersByTimeAsync(10);
+    primary.start();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(transportCalls).toBe(1);
+
+    await requestMobileAgentNetSharedTask('/api/device-link/shared-tasks/' + receipt.resourceId + '/leave', { method: 'POST' }, context, vi.fn());
+    await joinMobileAgentNetSharedTask(link(), 'Guest', context);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(transportCalls).toBe(1);
+
+    await vi.advanceTimersByTimeAsync(170_000);
+    expect(transportCalls).toBe(1);
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(transportCalls).toBe(2);
+  } finally {
+    primary?.stop();
+    stop?.();
+  }
+});
