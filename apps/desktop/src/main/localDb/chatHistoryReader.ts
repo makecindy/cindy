@@ -70,7 +70,8 @@ export async function listWorkdirsForHistory(
   }
   const db = getDbClient().drizzle;
   const orderFn = params.order === 'asc' ? asc : desc;
-  const lastTs = sql<number>`MAX(${sessions.createdAt})`;
+  const sessionActivityTs = sql<number>`COALESCE(${sessions.lastActivityAt}, ${sessions.userSendAt}, ${sessions.updatedAt}, ${sessions.createdAt})`;
+  const lastTs = sql<number>`MAX(${sessionActivityTs})`;
   const firstTs = sql<number>`MIN(${sessions.createdAt})`;
   const cnt = sql<number>`COUNT(*)`;
   const kinds = sql<string>`GROUP_CONCAT(DISTINCT ${sessions.agentKind})`;
