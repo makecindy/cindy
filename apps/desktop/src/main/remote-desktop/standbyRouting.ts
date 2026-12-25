@@ -596,6 +596,11 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
       if (!daemonBefore && service?.isDesktopStandby) {
         daemonBefore = await resolveActiveDaemonSession(service).catch(() => null);
       }
+      if (targetPeer && daemonBefore?.peer !== targetPeer && service?.isDesktopStandby) {
+        const status = await fetchStatusBounded(service);
+        const live = activeLeasesOf(status?.activeRemoteDesktop);
+        daemonBefore = live?.peer === targetPeer ? live : null;
+      }
       const embeddedTargeted = Boolean(
         embeddedBeforePeer && (!targetPeer || embeddedBeforePeer === targetPeer),
       );

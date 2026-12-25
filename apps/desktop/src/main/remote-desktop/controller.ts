@@ -416,6 +416,10 @@ export class RemoteDesktopController {
   private lockAbort: AbortController | null = null;
   private stopping: Promise<void> | null = null;
   private stoppingMode: 'remote-force-stop' | 'other' | null = null;
+  private stoppingReason: DesktopStopReason | null = null;
+  private deferredStopReason: DesktopStopReason | null = null;
+  private deferredStopPeer: string | undefined;
+  private deferredStopPromise: Promise<void> | null = null;
   private startingPeer: string | null = null;
   private clipboardPending = false;
   private syncGeneration = 0;
@@ -917,7 +921,27 @@ export class RemoteDesktopController {
       this.startGeneration++;
       if (localUserStop || !peer || this.startingPeer === peer) this.startingPeer = null;
     }
-    if (this.stopping) return this.stopping;
+    if (this.stopping) {
+      if (this.stoppingReason !== 'remote-force-stop') return this.stopping;
+      this.deferredStopReason = reason;
+      this.deferredStopPeer = peer;
+      if (!this.deferredStopPromise) {
+        const waiting = this.stopping;
+        this.deferredStopPromise = waiting
+          .catch(() => {})
+          .then(() => {
+            const deferredReason = this.deferredStopReason ?? reason;
+            const deferredPeer = this.deferredStopPeer;
+            this.deferredStopReason = null;
+            this.deferredStopPeer = undefined;
+            return this.stop(deferredPeer, false, deferredReason);
+          })
+          .finally(() => {
+            this.deferredStopPromise = null;
+          });
+      }
+      return this.deferredStopPromise;
+    }
     const allActive = [...this.leases.values()];
     const active = allActive[0] ?? null;
     const preserveOnLockFailure = reason === 'remote-force-stop';
@@ -966,6 +990,7 @@ export class RemoteDesktopController {
       this.locking = true;
       let protectedSuccessfully = false;
       this.stoppingMode = preserveOnLockFailure ? 'remote-force-stop' : 'other';
+      this.stoppingReason = reason;
       const cancellation = new AbortController();
       this.lockAbort = cancellation;
       const guardPeer = caller?.peer ?? active.peer;
@@ -1002,11 +1027,12 @@ export class RemoteDesktopController {
           const allowCoveredExit = !this.forceStopCancelledCover;
           this.stopping = null;
           this.stoppingMode = null;
+          this.stoppingReason = null;
           this.lockAbort = null;
           this.locking = false;
           if ((!preserveOnLockFailure || protectedSuccessfully) && allActive.some((item) => this.hasActiveLease(item)))
             await this.stop(active.peer, false, reason);
-          if (preserveOnLockFailure && !protectedSuccessfully) {
+          if (preserveOnLockFailure && !protectedSuccessfully && !this.deferredStopReason) {
             for (const item of allActive) this.clearUserStopped(item.peer, item.lease);
           }
           if (

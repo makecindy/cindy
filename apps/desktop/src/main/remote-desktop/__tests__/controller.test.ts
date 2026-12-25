@@ -4221,6 +4221,47 @@ describe('multi-display concurrent leases', () => {
     expect(h.deps.stopVideo).not.toHaveBeenCalled();
   });
 
+  it('honors a local stop requested while remote forceStop lock is pending', async () => {
+    const h = harness();
+    let rejectLock!: (error: Error) => void;
+    let entered!: () => void;
+    const enteredPromise = new Promise<void>((resolve) => { entered = resolve; });
+    h.deps.lockScreen = vi.fn(async () => {
+      entered();
+      return new Promise<void>((_resolve, reject) => { rejectLock = reject; });
+    });
+    const { lease } = await h.start();
+    const forceStop = h.controller.request('admin-peer', { op: 'forceStop', lockScreen: true });
+    await enteredPromise;
+    h.controller.stopByUser();
+    rejectLock(new Error('DESKTOP_LOCK_UNAVAILABLE'));
+    await expect(forceStop).rejects.toThrow('DESKTOP_LOCK_UNAVAILABLE');
+    expect(h.controller.hasLease(lease)).toBe(false);
+    expect(h.deps.stopInput).toHaveBeenCalled();
+    await expect(
+      h.controller.request('phone', { op: 'start', displayId: '1', resume: true }),
+    ).rejects.toThrow('DESKTOP_STOPPED');
+  });
+
+  it('honors authorization cleanup requested while remote forceStop lock is pending', async () => {
+    const h = harness();
+    let rejectLock!: (error: Error) => void;
+    let entered!: () => void;
+    const enteredPromise = new Promise<void>((resolve) => { entered = resolve; });
+    h.deps.lockScreen = vi.fn(async () => {
+      entered();
+      return new Promise<void>((_resolve, reject) => { rejectLock = reject; });
+    });
+    await h.start();
+    const forceStop = h.controller.request('admin-peer', { op: 'forceStop', lockScreen: true });
+    await enteredPromise;
+    h.revoke();
+    h.controller.tick();
+    rejectLock(new Error('DESKTOP_LOCK_UNAVAILABLE'));
+    await expect(forceStop).rejects.toThrow('DESKTOP_LOCK_UNAVAILABLE');
+    expect(h.controller.activeLeases).toEqual([]);
+  });
+
   it('blocks start during standalone lockScreen, aborts standalone lock on revocation, and cancels in-flight start on forceStop', async () => {
     const h = harness();
     let releaseLock!: () => void;

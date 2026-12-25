@@ -1113,6 +1113,40 @@ describe('multi-display standby routing', () => {
     ).rejects.toThrow('DESKTOP_STOPPED');
   });
 
+  it.each([true, false])(
+    'uses the live daemon peer when the bridge cache points at another peer (lock=%s)',
+    async (lockScreen) => {
+      const h = createStandbyHarness({ platform: 'linux' });
+      const leaseA = (await h.route('viewer-a', { op: 'start', displayId: '1' }, 'relay')) as { lease: string };
+      h.setDaemonActive({ lease: leaseA.lease, peer: 'viewer-a' });
+      h.setDaemonLiveStatus({ lease: 'daemon-b', peer: 'viewer-b' });
+      const ops: unknown[] = [];
+      h.requestDesktop.mockImplementation(async (_peer: string, req: unknown) => {
+        ops.push(req);
+        const payload = req as { op?: string; lockScreen?: boolean };
+        if (payload.op === 'forceStop') {
+          h.setDaemonActive(null);
+          h.setDaemonLiveStatus(null);
+          return payload.lockScreen ? { stopped: 1, locked: true } : { stopped: 1 };
+        }
+        if (payload.op === 'start') {
+          return { lease: 'daemon-b-new', display: { id: '1', name: 'Display 1', width: 1920, height: 1080 }, controlling: false };
+        }
+        return { ok: true };
+      });
+
+      const request = { op: 'forceStop', peerDeviceId: 'viewer-b', ...(lockScreen ? { lockScreen: true } : {}) };
+      await expect(h.route('admin', request, 'relay')).resolves.toMatchObject({ stopped: 1, ...(lockScreen ? { locked: true } : {}) });
+      expect(ops).toContainEqual(request);
+      await expect(
+        h.route('viewer-b', { op: 'start', displayId: '1', resume: true }, 'relay'),
+      ).rejects.toThrow('DESKTOP_STOPPED');
+      await expect(
+        h.route('viewer-a', { op: 'start', displayId: '1', resume: true }, 'relay'),
+      ).resolves.toMatchObject({ lease: 'daemon-b-new' });
+    },
+  );
+
   it('keeps the daemon session when its lock capability is unavailable', async () => {
     const h = createStandbyHarness({ platform: 'linux' });
     const lease = (await h.route('viewer-a', { op: 'start', displayId: '1' }, 'relay')) as {
