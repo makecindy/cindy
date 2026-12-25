@@ -129,4 +129,84 @@ describe('on-demand text preview', () => {
     abort.abort();
     await expect(searchTextPages(pages, 'z', { signal: abort.signal })).rejects.toThrow('SEARCH_ABORTED');
   });
+
+  it('matches searches that cross wrapped row boundaries and maps each hit to the row holding its start', async () => {
+    const line = 'A'.repeat(4095) + 'XY' + 'b'.repeat(4096) + 'XY';
+    const { file } = fixture(line + '\n');
+    const pages = await openTextPages(file);
+    expect(textPageRows(pages.first).map(row => row.text.length)).toEqual([4096, 4096, 3, 0]);
+    expect(await searchTextPages(pages, 'xy')).toEqual({
+      matches: [{ page: 0, row: 0 }, { page: 0, row: 2 }],
+      truncated: false,
+    });
+    expect(await searchTextPages(pages, 'Y')).toEqual({
+      matches: [{ page: 0, row: 1 }, { page: 0, row: 2 }],
+      truncated: false,
+    });
+    expect(await searchTextPages(pages, 'AX')).toEqual({ matches: [{ page: 0, row: 0 }], truncated: false });
+    expect(await searchTextPages(pages, 'xy', { limit: 1 })).toEqual({
+      matches: [{ page: 0, row: 0 }],
+      truncated: true,
+    });
+  });
+
+  it('accounts for the earlier split point when a high surrogate sits on the row boundary', async () => {
+    const line = 'A'.repeat(4095) + '😃XY';
+    const { file } = fixture(line + '\n');
+    const pages = await openTextPages(file);
+    expect(textPageRows(pages.first).map(row => row.text.length)).toEqual([4095, 4, 0]);
+    expect(await searchTextPages(pages, '😃X')).toEqual({ matches: [{ page: 0, row: 1 }], truncated: false });
+    expect(await searchTextPages(pages, 'A😃')).toEqual({ matches: [{ page: 0, row: 0 }], truncated: false });
+  });
+
+  it('keeps casing context on both sides of a soft row boundary', async () => {
+    const rows = [
+      'a'.repeat(4094) + 'ΟΣΑ',
+      'a'.repeat(4095) + 'ΟΣ!',
+      'a'.repeat(4094) + 'ΟΣ', 'Α',
+    ];
+    const pages = await openTextPages(fixture(rows.join('\r\n')).file);
+    expect(await searchTextPages(pages, 'ΟΣΑ')).toEqual({ matches: [{ page: 0, row: 0 }], truncated: false });
+    expect(await searchTextPages(pages, 'ς!')).toEqual({ matches: [{ page: 0, row: 3 }], truncated: false });
+    expect(await searchTextPages(pages, 'οςα')).toEqual({ matches: [], truncated: false });
+  });
+
+  it('preserves literal combining overlays on either side of a soft row boundary', async () => {
+    const pages = await openTextPages(fixture('a'.repeat(4093) + 'Ο\u0334Σ\u0334Α').file);
+    expect(await searchTextPages(pages, 'ο\u0334σ\u0334α')).toEqual({
+      matches: [{ page: 0, row: 0 }], truncated: false,
+    });
+    expect(await searchTextPages(pages, '\u0334α')).toEqual({ matches: [{ page: 0, row: 1 }], truncated: false });
+    expect(await searchTextPages(pages, 'οσα')).toEqual({ matches: [], truncated: false });
+  });
+
+  it.each(['tr', 'az'])('preserves dotted-I context and the next-row hit position in %s', async (locale) => {
+    const original = String.prototype.toLocaleLowerCase;
+    const lower = vi.spyOn(String.prototype, 'toLocaleLowerCase').mockImplementation(function (this: string, locales?: Intl.LocalesArgument) {
+      return original.call(this, locales ?? locale);
+    });
+    try {
+      const pages = await openTextPages(fixture('a'.repeat(4095) + 'I\u0307X').file);
+      expect(await searchTextPages(pages, 'ix')).toEqual({ matches: [{ page: 0, row: 0 }], truncated: false });
+      expect(await searchTextPages(pages, 'x')).toEqual({ matches: [{ page: 0, row: 1 }], truncated: false });
+      expect(await searchTextPages(pages, 'ı\u0307x')).toEqual({ matches: [], truncated: false });
+    } finally {
+      lower.mockRestore();
+    }
+  });
+
+  it('maps the next-row hit after Lithuanian dotted-I expansion', async () => {
+    const original = String.prototype.toLocaleLowerCase;
+    const lower = vi.spyOn(String.prototype, 'toLocaleLowerCase').mockImplementation(function (this: string, locales?: Intl.LocalesArgument) {
+      return original.call(this, locales ?? 'lt');
+    });
+    try {
+      const pages = await openTextPages(fixture('a'.repeat(4095) + 'I\u0301X').file);
+      expect(await searchTextPages(pages, 'i\u0307\u0301x')).toEqual({ matches: [{ page: 0, row: 0 }], truncated: false });
+      expect(await searchTextPages(pages, '\u0301x')).toEqual({ matches: [{ page: 0, row: 1 }], truncated: false });
+      expect(await searchTextPages(pages, 'i\u0301x')).toEqual({ matches: [], truncated: false });
+    } finally {
+      lower.mockRestore();
+    }
+  });
 });

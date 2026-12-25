@@ -113,3 +113,14 @@ test('device invalidation and close retire grants; malformed requests are invali
   await assert.rejects(h.send({ ...INSPECT, id: 'g2' }, CONTROLLER), { code: 'PRECONDITION_FAILED' });
   await assert.rejects(h.send({ action: 'continuity-nope' }), /INVALID_PARAMS/);
 });
+
+test('retireStale drops only grants whose capture no longer holds and keeps them closed', async () => {
+  const h = harness();
+  await h.send(PREPARE);
+  assert.equal(h.executor.retireStale(), 0);
+  assert.deepEqual(await h.send(INSPECT, CONTROLLER), { id: 'g1', remainingMs: 600_000, running: 1 });
+  h.state.route = false;
+  assert.equal(h.executor.retireStale(), 1);
+  h.state.route = true;
+  await assert.rejects(h.send(INSPECT, CONTROLLER), /ACCESS_REVOKED/);
+});

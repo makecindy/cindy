@@ -19,6 +19,13 @@ export interface GhostRosterOptions {
   readBrief?(item: GhostRosterItem): string | undefined;
 }
 
+export interface GhostRosterFormatResult {
+  readonly text: string;
+  readonly fullCount: number;
+  readonly shortCount: number;
+  readonly omittedCount: number;
+}
+
 export interface CindyGhostToolInfo {
   name: string;
   description: string;

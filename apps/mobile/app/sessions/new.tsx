@@ -591,12 +591,11 @@ import {
 } from '@/session/newSessionWorktree';
 import { useMobileBranchSync } from '@/session/useMobileBranchSync';
 import { useMobileCheckout } from '@/session/useMobileCheckout';
+import { useNewSessionWorktreeBranchList, type WorktreeBranchListSnapshot } from '@/session/useNewSessionWorktreeBranchList';
 import {
   captureWorktreeRepoCacheScope,
-  getCachedWorktreeBranches,
   getCachedWorktreeDetectCwd,
   invalidateWorktreeRepoCache,
-  putCachedWorktreeBranches,
   putCachedWorktreeDetectCwd,
 } from '@/session/worktreeRepoCache';
 import { WorktreeBranchSheet } from '@/session/WorktreeBranchSheet';
@@ -647,15 +646,6 @@ function flatModelsForUnsupportedHost(
 ): readonly MobileModelOption[] | undefined {
   if (!providersUnsupported || !deviceId) return undefined;
   return getCachedAgentCapabilities(buildAgentCapabilitiesCacheKey(deviceId, agentKind))?.availableModels;
-}
-
-interface WorktreeBranchListSnapshot {
-  target: { deviceId: string; workingDir: string };
-  branches: string[];
-  remoteDefaultBranch?: string;
-  remoteBranches?: string[];
-  loading: boolean;
-  failed: boolean;
 }
 
 interface WorktreeBranchPreferenceWriteTransaction {
@@ -3956,107 +3946,17 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     worktreeBranchPreferenceSyncKey,
   ]);
 
-  const loadWorktreeBranches = useCallback((force = false) => {
-    if (!selectedDeviceId || worktreeEligibility.status !== 'eligible') return;
-    const target = {
-      deviceId: selectedDeviceId,
-      workingDir: draft.workingDir.trim(),
-    };
-    const currentMatches = worktreeBranchList != null
-      && worktreeBranchList.target.deviceId === target.deviceId
-      && worktreeBranchList.target.workingDir.trim() === target.workingDir;
-    if (
-      !force
-      && currentMatches
-      && !worktreeBranchList.loading
-      && !worktreeBranchList.failed
-    ) return;
-
-    const seq = ++worktreeBranchListSeqRef.current;
-    const cachedBranches = getCachedWorktreeBranches(selectedDeviceId, worktreeEligibility.baseRepo);
-    const preserved = currentMatches && worktreeBranchList.branches.length > 0
-      ? {
-          branches: worktreeBranchList.branches,
-          remoteDefaultBranch: worktreeBranchList.remoteDefaultBranch,
-          remoteBranches: worktreeBranchList.remoteBranches,
-        }
-      : cachedBranches
-        ? {
-            branches: cachedBranches.branches,
-            remoteDefaultBranch: cachedBranches.remoteDefaultBranch,
-            remoteBranches: cachedBranches.remoteBranches,
-          }
-        : null;
-    setWorktreeBranchList({
-      target,
-      branches: preserved?.branches ?? [],
-      remoteDefaultBranch: preserved?.remoteDefaultBranch,
-      remoteBranches: preserved?.remoteBranches,
-      loading: true,
-      failed: false,
-    });
-    const cacheScope = captureWorktreeRepoCacheScope();
-    void withTransientRemoteRetry(async () => {
-      await openLink(selectedDeviceId);
-      return maker.worktree.listBranches(worktreeEligibility.baseRepo);
-    }, { maxAttempts: 2 })
-      .then((result) => {
-        const latestTarget = worktreeBranchTargetRef.current;
-        if (!shouldAcceptWorktreeBranchListResult({
-          requestSeq: seq,
-          latestSeq: worktreeBranchListSeqRef.current,
-          requestTarget: target,
-          latestTarget,
-        })) return;
-        const branches = Array.from(new Set(
-          (result.branches ?? [])
-            .filter((branch): branch is string => typeof branch === 'string')
-            .map((branch) => branch.trim())
-            .filter(Boolean),
-        ));
-        const remoteDefaultBranch =
-          typeof result.remoteDefaultBranch === 'string' && result.remoteDefaultBranch.trim()
-            ? result.remoteDefaultBranch.trim()
-            : undefined;
-        putCachedWorktreeBranches(cacheScope, selectedDeviceId, worktreeEligibility.baseRepo, {
-          branches,
-          remoteDefaultBranch,
-          remoteBranches: result.remoteBranches,
-        });
-        setWorktreeBranchList({
-          target,
-          branches,
-          remoteDefaultBranch,
-          remoteBranches: result.remoteBranches,
-          loading: false,
-          failed: false,
-        });
-      })
-      .catch(() => {
-        const latestTarget = worktreeBranchTargetRef.current;
-        if (!shouldAcceptWorktreeBranchListResult({
-          requestSeq: seq,
-          latestSeq: worktreeBranchListSeqRef.current,
-          requestTarget: target,
-          latestTarget,
-        })) return;
-        setWorktreeBranchList({
-          target,
-          branches: preserved?.branches ?? [],
-          remoteDefaultBranch: preserved?.remoteDefaultBranch,
-          remoteBranches: preserved?.remoteBranches,
-          loading: false,
-          failed: !(preserved && preserved.branches.length > 0),
-        });
-      });
-  }, [
-    draft.workingDir,
+  const loadWorktreeBranches = useNewSessionWorktreeBranchList({
+    selectedDeviceId,
+    workingDir: draft.workingDir,
+    worktreeEligibility,
     maker,
     openLink,
-    selectedDeviceId,
     worktreeBranchList,
-    worktreeEligibility,
-  ]);
+    setWorktreeBranchList,
+    worktreeBranchListSeqRef,
+    worktreeBranchTargetRef,
+  });
   loadWorktreeBranchesRef.current = loadWorktreeBranches;
 
   const openWorktreeBranchPicker = useCallback(() => {
