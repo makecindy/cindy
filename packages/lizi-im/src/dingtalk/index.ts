@@ -1048,11 +1048,10 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
     const accountToken = this.host.accountScope?.capture();
     const confirmClosed = lease?.reserveCredential?.(credentials.appKey);
     const version = this.connectionVersion + (retrying ? 0 : 1);
-    await this.stopConnection(retrying ? "retry" : "replace");
-    if (this.drain.strict || confirmClosed) await this.drain.waitForPrevious();
-    this.drain.assertActive();
-    if (version !== this.connectionVersion || !this.accountCurrent(accountToken)) throw new Error("DINGTALK_CONNECTION_REPLACED");
-    confirmClosed?.();
+    const assertAttemptCurrent = () => {
+      this.drain.assertActive();
+      if (version !== this.connectionVersion || !this.accountCurrent(accountToken)) throw new Error("DINGTALK_CONNECTION_REPLACED");
+    };
     let rejectRevocation: ((reason: unknown) => void) | undefined;
     let didRevoke = false;
     const revoke = () => {
@@ -1062,9 +1061,14 @@ export class DingTalkIM extends BaseIM implements RichChannelIM {
       this.setStatus({ kind: "idle" });
       rejectRevocation?.(lease?.signal.reason);
     };
-    lease?.signal.addEventListener("abort", revoke, { once: true });
-    this.releaseLeaseListener = () => lease?.signal.removeEventListener("abort", revoke);
     try {
+      await this.stopConnection(retrying ? "retry" : "replace");
+      assertAttemptCurrent();
+      lease?.signal.addEventListener("abort", revoke, { once: true });
+      this.releaseLeaseListener = () => lease?.signal.removeEventListener("abort", revoke);
+      if (this.drain.strict || confirmClosed) await this.drain.waitForPrevious();
+      assertAttemptCurrent();
+      confirmClosed?.();
       lease?.assertCurrent();
       const revoked = lease && new Promise<never>((_resolve, reject) => { rejectRevocation = reject; });
       const opening = this.drain.track(this.openConnection(credentials, version, accountToken, lease));
