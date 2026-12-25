@@ -33,6 +33,11 @@ import { createMarketReceiverSource } from './plugin43/marketReceiver.js';
 import { createMarketTicketRuntime } from './plugin43/marketTicket.js';
 import { createPluginOriginSource } from './plugin43/origin.js';
 
+export function marketInstallReply(result: PluginMarketInstallResult) {
+  const { approvedSessionBadges: _, ...ghost } = result.ghost;
+  return { ...result, ghost };
+}
+
 export const MARKET_INSTALL_RUNTIME_CHANNELS = [
   'plugin-market:install',
   'plugin-market:install-local-share',
@@ -444,14 +449,14 @@ export function createMarketInstallRuntimeCore(ports: MarketInstallRuntimePorts)
           if (typeof pluginId !== 'string' || !pluginId) {
             throwIpcError('INVALID_PARAMS', 'Invalid Plugin ID');
           }
-          return install(request, pluginId, selection);
+          return marketInstallReply(await install(request, pluginId, selection));
         }
         case 'plugin-market:install-local-share': {
           const [snapshotId, expected] = args;
           if (typeof snapshotId !== 'string' || !snapshotId) {
             throwIpcError('INVALID_PARAMS', 'Invalid local share snapshot ID');
           }
-          return installLocalShare(request, snapshotId, expected);
+          return marketInstallReply(await installLocalShare(request, snapshotId, expected));
         }
       }
     },

@@ -29,9 +29,9 @@ function unavailable(): never {
   throwIpcError('PRECONDITION_FAILED', 'MCP_APP_VIEW_UNAVAILABLE');
 }
 
-function allowedContribution(ghost: InstalledGhost, id: string) {
-  return getApprovedGhostHostUi(ghost)?.contributions?.some(item =>
-    item.id === id && item.position !== 'message.body' && item.position !== 'tool.body') === true;
+function allowedContribution(ghost: InstalledGhost | undefined, id: string) {
+  return ghost && getApprovedGhostHostUi(ghost)?.contributions?.find(item =>
+    item.id === id && item.position !== 'message.body' && item.position !== 'tool.body');
 }
 
 export function createHostPluginNativeUi(ports: HostPluginNativeUiPorts) {
@@ -54,6 +54,7 @@ export function createHostPluginNativeUi(ports: HostPluginNativeUiPorts) {
   const state = new NativePluginUiState({
     initialRevision: Date.now() * 1000,
     owner: () => (closed ? null : pluginNativeUiOwnerKey(ports.owner())) ?? UNAVAILABLE_OWNER,
+    isSessionBadge: (instance, id) => allowedContribution(ports.ghost(instance), id)?.position === 'session.badge',
     authority,
     demand(instance, consumers) {
       if (!closed) ports.deliver(instance, { type: 'ui-consumers', consumers });

@@ -11067,6 +11067,7 @@
             "tool_body": "도구 결과",
             "sidebar_navigation": "사이드바 탐색",
             "workdir_menu": "작업 디렉터리 메뉴",
+            "session_badge": "작업 배지(화면에 표시된 로컬 작업 ID 수신)",
             "session_menu": "작업 메뉴",
             "settings_section": "설정 페이지",
             "composer_completion": "입력 자동 완성",
@@ -21608,6 +21609,8 @@
       "taskInfoSummaryNone": "없음",
       "taskInfoSummarySeparator": ", ",
       "taskInfo": {
+        "pluginBadges": "플러그인 배지",
+        "badgeMinutes": "{{count}}분",
         "harness": "Harness 아이콘",
         "project": "프로젝트 아이콘",
         "projectPinnedHint": "고정 목록에 항상 표시",

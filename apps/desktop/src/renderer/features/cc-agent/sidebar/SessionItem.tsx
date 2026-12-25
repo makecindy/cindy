@@ -52,6 +52,7 @@ import { isUnknownRunNowOutcome } from '@/features/scheduler/lib/runNowOutcome';
 import { buildSessionDeepLink } from '@/lib/deepLink';
 import { createLogger } from '@/lib/logger';
 import { buildSessionInfoPieces, SessionInfoMeta } from './SessionInfoMeta';
+import { PluginSessionBadge } from '@/cindy-brain/PluginSessionBadge';
 import { useTaskInfoWorktree } from './sessionWorktreeInfo';
 import { useTaskInfoFields } from '../hooks/useTaskInfoFields';
 import { highlightSegments } from '../lib/highlightSegments';
@@ -364,8 +365,9 @@ function SessionRowTooltipSurface({
         ref={rowRef}
         {...rowProps}
         onPointerOver={(event) => {
-          if (!isNestedSessionRowAction(event.target, event.currentTarget) === openRef.current) return;
-          setRowTooltipOpen(!isNestedSessionRowAction(event.target, event.currentTarget));
+          const nextOpen = !(event.target instanceof Element && event.target.closest('[data-session-badge]')) &&
+            !isNestedSessionRowAction(event.target, event.currentTarget);
+          if (nextOpen !== openRef.current) setRowTooltipOpen(nextOpen);
         }}
         onPointerLeave={() => setRowTooltipOpen(false)}
       >
@@ -1220,6 +1222,8 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
               {showInlineProjectName && sourceLabel && <span className="truncate">{sourceLabel}</span>}
             </span>
           ) : null}
+          {!navigationOnly && !showRightStatus && !archivePending && ordinalBadgeLabel == null &&
+            infoPieces.some(piece => piece.key === 'time') && <PluginSessionBadge session={session} className="-ml-1.5" />}
         </span>
       )}
 

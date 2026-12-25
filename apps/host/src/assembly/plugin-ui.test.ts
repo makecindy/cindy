@@ -28,6 +28,9 @@ import { ghostInstallApprovalToken } from '../../../desktop/src/shared/ghost.js'
 import { createGhostPageBridge } from '../../../desktop/src/shared/ghostPageBridge.js';
 import { MCP_APPS_INVOKE } from '../../../desktop/src/shared/mcpApps.js';
 import { MODEL_CONNECTION_HEADER, type ModelPageConnection } from '../../../desktop/src/shared/officialModelPaging.js';
+import { marketInstallReply } from '../agent/wave4/marketInstallRuntimeCore.js';
+import { WAVE4_MARKET_INSTALL_IPC } from '../../../../packages/maker-shared/src/hostIpcEntries/marketInstalls.js';
+import { checkHostIpcValue } from '../../../../packages/maker-shared/src/hostIpcRegistry.js';
 import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createHostWindowKeyBinding, receiveHostWindowKey } from '../agent/wave4/runtimeOwners.js';
@@ -139,13 +142,14 @@ async function createFixture(context: TestContext) {
         views: [{ id: 'body', title: 'Body', resourceUri: 'ui://view', scope: 'task' }],
         contributions: [
           { id: 'status', title: 'Status', position: 'statusbar', kind: 'status' },
+          { id: 'cache', title: 'Cache', position: 'session.badge', kind: 'status' },
           { id: 'header', title: 'Header', position: 'session.header', kind: 'status' },
           { id: 'body', title: 'Body', position: 'message.body', view: 'body' },
         ],
       },
     },
   }, { 'main.js': '', 'panel.html': '<!doctype html><html><body></body></html>', 'ui/view.html': '<p>view</p>' });
-  const installed = await manager.install(await archive('1.0.0'), { namespace: 'local', uiCapabilityApproved: true });
+  const installed = await manager.install(await archive('1.0.0'), { namespace: 'local', uiCapabilityApproved: true, approvedSessionBadges: ['cache'] });
   assert.ok('ghost' in installed && installed.ghost, JSON.stringify(installed));
   const id = installedGhostStoragePart(installed.ghost);
 
@@ -415,12 +419,38 @@ async function createFixture(context: TestContext) {
   }
 
   return {
-    id, manager, runtime, state, delivered, archive, attachPage,
+    id, manager, runtime, state, delivered, archive, attachPage, installedGhost: installed.ghost,
     get bridge() { return bridge!; },
     openWindow, openDesktop, restartHost, settle, until, hostCalls,
     raw: (payload: unknown) => page.send('send', payload),
   };
 }
+
+test('market install replies keep badge grants on the Host for both existing channels', async t => {
+  const { installedGhost } = await createFixture(t);
+  const reply = marketInstallReply({ ghost: installedGhost });
+  for (const entry of WAVE4_MARKET_INSTALL_IPC) {
+    assert.equal(checkHostIpcValue(entry.result, reply), null);
+  }
+  assert.deepEqual(installedGhost.approvedSessionBadges, ['cache']);
+});
+
+test('the Host relays badge deadlines and tones only to the requested session', async t => {
+  const f = await createFixture(t);
+  const a = await f.openWindow('main');
+  const b = await f.openWindow('secondary');
+  const badge = { instanceId: f.id, id: 'cache' };
+  assert.equal((await a.subscribe('1', [{ ...badge, sessionId: 'sess-a' }])).status, 200);
+  assert.equal((await b.subscribe('1', [{ ...badge, sessionId: 'sess-b' }])).status, 200);
+  const target = { sessionId: 'sess-b' };
+  await f.until(() => f.bridge.api.ui.hasConsumers('cache', target), 'badge demand reached the plugin');
+  const state = { tone: 'warning' as const, expiresAt: Date.now() + 240_000 };
+  assert.deepEqual(await f.bridge.api.ui.updateContribution('cache', () => state), { ok: true, observed: false });
+  assert.deepEqual(await f.bridge.api.ui.updateContribution('cache', () => state, target), { ok: true, observed: true });
+  await f.until(() => b.received.length === 1, 'the subscribed session received its deadline');
+  assert.deepEqual(b.received[0]!.updates.map(update => update.state), [state]);
+  assert.equal(a.received.length, 0);
+});
 
 test('a subscribed original window receives only its own control state through the Host page bridge and event stream', async t => {
   const f = await createFixture(t);

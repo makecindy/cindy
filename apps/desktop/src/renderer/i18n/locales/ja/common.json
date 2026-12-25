@@ -11067,6 +11067,7 @@
             "tool_body": "ツールの結果",
             "sidebar_navigation": "サイドバーナビゲーション",
             "workdir_menu": "作業ディレクトリのメニュー",
+            "session_badge": "タスクバッジ（表示中のローカルタスクの ID を受信）",
             "session_menu": "タスクメニュー",
             "settings_section": "設定ページ",
             "composer_completion": "入力補完",
@@ -21608,6 +21609,8 @@
       "taskInfoSummaryNone": "なし",
       "taskInfoSummarySeparator": "、",
       "taskInfo": {
+        "pluginBadges": "プラグインのバッジ",
+        "badgeMinutes": "{{count}}分",
         "harness": "Harness アイコン",
         "project": "プロジェクトアイコン",
         "projectPinnedHint": "ピン留めでは常に表示",

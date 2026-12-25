@@ -213,6 +213,7 @@ await app.callServerTool({ name: 'cindy.ui.draft', arguments: {
 | `tool.body` | 工具详情的可选展示 |
 | `sidebar.navigation` | 全局导航行，收窄侧栏时显示图标 |
 | `session.menu` | 任务列表右键菜单及任务标题的同一操作菜单 |
+| `session.badge` | 置顶卡片、单行和双行列表时间左侧的只读状态徽标 |
 | `settings.section` | Cindy 设置页中的插件配置页面 |
 | `composer.completion` | 输入 `/` 或 `@` 后的文本补全提供者 |
 | `composer.attachment` | 用户新添加附件的处理提供者 |
@@ -255,7 +256,7 @@ await app.callServerTool({ name: 'cindy.ui.draft', arguments: {
 按钮在主窗（含完整任务副窗）和分离侧栏窗口的原标题区内显示，提示带插件来源，沿原页面/工具入口执行。
 系统窗口控件、菜单和快捷键保留原行为；没有任务时，引用任务 view 的按钮不可用。
 
-任务列表的每行内容、内置分组和任意布局面板不开放贡献位：前者处于长列表性能路径，后者由宿主布局树管理。
+任务行只开放宿主绘制的状态徽标。插件不能替换行内容、内置分组或任意布局面板。
 插件可用全局插件交互视图和侧栏入口呈现自己的任务视图及分组，不向宿主列表逐行挂载组件。
 
 `sidebar.section` 必须引用具名 view，默认收起；用户展开且侧栏可见时才加载页面，收起、隐藏或撤权后释放。
@@ -392,3 +393,41 @@ Cindy 设置页展示原生字段，搜索可按插件名、字段及选项定�
 页面负责遵守 reducedMotion 和窗口可见状态，停用时不要依赖最后一条通知。
 
 本接口不提供会话标识、鼠标屏幕坐标、按键、草稿或消息正文。页面无需声明 draft、context 或 composer-state。高频事件在本机窗口内投递，沿用现有页面隔离和工具授权。
+
+## 任务徽标
+
+在 `mcpApps.host.contributions` 中声明
+`{"id":"cache","position":"session.badge","kind":"status","title":"预计缓存剩余时间"}`。
+只支持 `status`，不能绑定工具或页面。徽标入口获准且插件启用后，宿主按需提供侧栏可见区域附近的本机任务 ID。
+旧版安装记录不会自动授权。更新或重新安装时，用户可以确认新增的徽标入口。
+这个位置不提供消息正文。用户可在「任务信息」里关闭「插件徽标」。
+
+在 `main.js` 中保存插件估算的绝对到期时间。估算变化时调用 `updateEstimate`，清除时传入 `null`。
+重新收到需求时复用原来的时间，避免每次滚动都重置倒计时。
+
+```js
+const deadlines = new Map();
+function updateEstimate(sessionId, expiresAt) {
+  if (expiresAt == null) deadlines.delete(sessionId);
+  else deadlines.set(sessionId, expiresAt);
+  return cindy.ui.updateContribution('cache', () => expiresAt == null
+    ? { visible: false }
+    : { visible: true, title: '预计缓存剩余时间', expiresAt }, { sessionId });
+}
+function publishVisible() {
+  for (const [sessionId, expiresAt] of deadlines) {
+    if (cindy.ui.hasConsumers('cache', { sessionId })) void updateEstimate(sessionId, expiresAt);
+  }
+}
+cindy.onHostMessage(message => {
+  if (message.type === 'ui-consumers') publishVisible();
+});
+await cindy.ping();
+publishVisible();
+```
+
+每次更新必须指定 `{ sessionId }`，不支持广播或消息目标。悬停展示插件名和 `title`。
+`expiresAt` 是 Unix 毫秒时间戳。宿主显示剩余整分钟数（向上取整），剩余 5 分钟内提示，1 分钟内警示，到期移除。
+也可传 `value`（单行，最多 12 个 UTF-16 代码单元，如 `"40%"`）代替分钟数，
+用 `tone`（`neutral`、`success`、`warning` 或 `danger`）指定状态色。只传短文本时需主动清除。
+同一行按入口顺序展示首个可见且未过期的徽标。隐藏时间或空间不足时，宿主优先保留原有信息。

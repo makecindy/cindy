@@ -144,6 +144,7 @@ export function parsePluginManagementSnapshot(value: unknown): PluginManagementS
     (data.localShares !== undefined && data.localShares !== true) ||
     (data.installFile !== undefined && typeof data.installFile !== 'boolean') ||
     (data.installSource !== undefined && data.installSource !== true) ||
+    (data.sessionBadgeConsent !== undefined && data.sessionBadgeConsent !== true) ||
     (data.composerPetConsent !== undefined && data.composerPetConsent !== true) ||
     (data.uiCapabilityApproval !== undefined && data.uiCapabilityApproval !== true) ||
     !data.ghosts.every(

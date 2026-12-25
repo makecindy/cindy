@@ -11130,6 +11130,7 @@
             "tool_body": "Werkzeugergebnis",
             "sidebar_navigation": "Seitenleistennavigation",
             "workdir_menu": "Menü des Arbeitsverzeichnisses",
+            "session_badge": "Aufgabenabzeichen (erhält IDs sichtbarer lokaler Aufgaben)",
             "session_menu": "Aufgabenmenü",
             "settings_section": "Einstellungsseite",
             "composer_completion": "Eingabevervollständigung",
@@ -21725,6 +21726,8 @@
       "taskInfoSummaryNone": "Keine",
       "taskInfoSummarySeparator": ", ",
       "taskInfo": {
+        "pluginBadges": "Plugin-Abzeichen",
+        "badgeMinutes": "{{count}} Min.",
         "harness": "Harness-Symbol",
         "project": "Projektsymbol",
         "projectPinnedHint": "In Angeheftet immer sichtbar",

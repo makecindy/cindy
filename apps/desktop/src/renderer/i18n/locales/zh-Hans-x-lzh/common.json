@@ -11033,6 +11033,7 @@
             "tool_body": "工具结果",
             "sidebar_navigation": "侧边导航栏",
             "workdir_menu": "工作目录菜单",
+            "session_badge": "任务徽记（得见本机所示任务之 ID）",
             "session_menu": "任务菜单",
             "settings_section": "设置页面",
             "composer_completion": "输入补全入口",
@@ -21608,6 +21609,8 @@
       "taskInfoSummaryNone": "无",
       "taskInfoSummarySeparator": "、",
       "taskInfo": {
+        "pluginBadges": "法器徽记",
+        "badgeMinutes": "{{count}} 分",
         "harness": "Harness 图标",
         "project": "案徽",
         "projectPinnedHint": "置頂恆顯",

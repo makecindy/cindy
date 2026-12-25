@@ -137,6 +137,7 @@ import {
   approvedByokModelRelayField,
   runtimeDefaultOnField,
   approvedFileOpenerExtensionsField,
+  approvedSessionBadgesField,
   createGhostInstallReceipt,
   effectiveInstallOrigin,
   legacyFirstPartyEligibilityAfterUpdate,
@@ -3511,6 +3512,7 @@ export class GhostManager {
           ...runtimeDefaultOnField(receipt.approvedRuntimeDefaultOn, receipt.manifest),
           ...(receipt.approvedComposerPet ? { approvedComposerPet: receipt.approvedComposerPet } : {}),
           ...approvedFileOpenerExtensionsField(receipt.approvedFileOpenerExtensions, receipt.manifest),
+          ...approvedSessionBadgesField(receipt.approvedSessionBadges, receipt.manifest),
           ...(receipt.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),
           trust: receipt.trust,
           ...(!retired && receipt.manifest.skill?.items.length
@@ -4415,6 +4417,7 @@ export class GhostManager {
       approvedRuntimeDefaultOn?: boolean;
       approvedComposerPet?: string;
       approvedFileOpenerExtensions?: readonly string[];
+      approvedSessionBadges?: readonly string[];
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
       checksCapabilityApproved?: true;
@@ -4452,6 +4455,7 @@ export class GhostManager {
       approvedRuntimeDefaultOn?: boolean;
       approvedComposerPet?: string;
       approvedFileOpenerExtensions?: readonly string[];
+      approvedSessionBadges?: readonly string[];
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
       checksCapabilityApproved?: true;
@@ -4633,6 +4637,7 @@ export class GhostManager {
           deferredDownloadHosts: opts?.deferredDownloadHosts,
           approvedRuntimeDefaultOn: opts?.approvedRuntimeDefaultOn,
           approvedComposerPet: opts?.approvedComposerPet,
+          approvedSessionBadges: opts?.approvedSessionBadges,
           approvedFileOpenerExtensions: opts?.approvedFileOpenerExtensions,
           ...(opts?.observeCapabilityApproved === true && approvedManifest.agent?.observe === true ? {observeCapabilityApproved:true as const} : {}),
           ...(opts?.companionsCapabilityApproved === true && approvedManifest.agent?.companions === true ? { companionsCapabilityApproved: true as const } : {}),
@@ -4754,6 +4759,7 @@ export class GhostManager {
       approvedRuntimeDefaultOn?: boolean;
       approvedComposerPet?: string;
       approvedFileOpenerExtensions?: readonly string[];
+      approvedSessionBadges?: readonly string[];
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
       checksCapabilityApproved?: true;
@@ -4798,6 +4804,7 @@ export class GhostManager {
       approvedRuntimeDefaultOn?: boolean;
       approvedComposerPet?: string;
       approvedFileOpenerExtensions?: readonly string[];
+      approvedSessionBadges?: readonly string[];
       observeCapabilityApproved?: true;
       companionsCapabilityApproved?: true;
       checksCapabilityApproved?: true;
@@ -5115,6 +5122,10 @@ export class GhostManager {
         ],
         approvedComposerPet: opts.approvedComposerPet ?? (archiveId === undefined && approvalResult.state === 'approved'
           ? approvalResult.receipt.approvedComposerPet : undefined),
+        approvedSessionBadges: [
+          ...(opts.approvedSessionBadges ?? []),
+          ...(archiveId === undefined && approvalResult.state === 'approved' ? approvalResult.receipt.approvedSessionBadges ?? [] : []),
+        ],
         approvedFileOpenerExtensions: [
           ...(opts.approvedFileOpenerExtensions ?? []),
           ...(archiveId === undefined && approvalResult.state === 'approved'
@@ -5535,6 +5546,7 @@ export class GhostManager {
         approvedAutoTools: declaredAutoApproveTools(approvedManifest),
         approvedCindyModelActions: current.state === 'approved' ? current.receipt.approvedCindyModelActions : undefined,
         approvedHarnesses: declaredGhostHarnesses(approvedManifest).map((harness) => harness.id),
+        approvedSessionBadges: current.state === 'approved' ? current.receipt.approvedSessionBadges : undefined,
         approvedComposerPet: current.state === 'approved' ? current.receipt.approvedComposerPet : undefined,
         approvedFileOpenerExtensions: approvedManifest.fileOpener?.extensions,
         ...(current.state === 'approved' && current.receipt.observeCapabilityApproved === true &&

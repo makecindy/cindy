@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { TaskComposerPet, TaskPetInput } from '../ComposerPetSlot';
+import { PluginSessionBadge, useSessionBadgeSetting } from '../PluginSessionBadge';
 import { composerPetApproval, type GhostHostUiContribution } from '@cindy/plugin-protocol';
 import { Editor } from '@tiptap/core';
 import Document from '@tiptap/extension-document';
@@ -52,6 +53,8 @@ beforeEach(() => {
   installed.ghosts = [];
   const authority = {};
   host = new NativePluginUiState({ owner: () => 'owner', authority: () => authority, demand: () => {},
+    isSessionBadge: (_instance, id) => installed.ghosts.some(ghost => getApprovedGhostHostUi(ghost)?.contributions
+      ?.some(item => item.id === id && item.position === 'session.badge')),
     send: (_caller, epoch, updates) => receive?.({ epoch, updates }) });
   invoke = vi.fn(async (_session: unknown, input: { op: string; epoch: string; entries: [] }) =>
     input.op === 'native-interest' ? { updates: host.subscribe('renderer:1', input.epoch, input.entries) } : {});
@@ -767,6 +770,62 @@ it('does not subscribe history when the installed plugin only matches another ki
   const context = vi.fn(() => ({}));
   render(<PluginUiProvider><PluginUiBody position="tool.body" sessionId="task-a" tool="actual" context={context}>Original</PluginUiBody></PluginUiProvider>);
   expect(screen.getByText('Original')).toBeTruthy(); expect(invoke).not.toHaveBeenCalled(); expect(context).not.toHaveBeenCalled();
+});
+
+it('shares badge demand, updates inactive local sessions independently and stops when hidden', async () => {
+  setDataOwnerGeneration('badge-owner', 1);
+  installed.ghosts = [{ enabled: true, dir: '/fixture',
+    approval: { state: 'approved', revision: 'one' }, manifest: { schemaVersion: 3, id: 'planner', name: 'Planner',
+      kind: 'chip', entry: 'main.js', version: '1', tools: [], mcpApps: {
+        ui: { resources: [{ uri: 'ui://view', file: 'view.html' }], tools: {} },
+        host: { contributions: [{ id: 'progress', title: 'Cache', position: 'session.badge', kind: 'status' }] },
+      } } }];
+  expect(readPluginUiEntries('session.badge')).toHaveLength(0);
+  installed.ghosts = [{ ...installed.ghosts[0], approvedSessionBadges: ['progress'] }];
+  function Toggle() {
+    const setting = useSessionBadgeSetting();
+    return <button onClick={setting?.toggle}>toggle</button>;
+  }
+  const view = render(<PluginUiProvider>
+    <Toggle />
+    {['a', 'a', 'b'].map((id, index) => <PluginSessionBadge key={index} session={{ id }} className="" />)}
+    <PluginSessionBadge session={{ id: 'remote', deviceLinkDeviceId: 'other' }} className="" />
+  </PluginUiProvider>);
+  await waitFor(() => expect(host.consumers('planner')).toHaveLength(2));
+  expect(invoke).toHaveBeenCalledTimes(1);
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+    const start = Date.now();
+    await act(async () => {
+      host.publish('planner', 'progress', { sessionId: 'a' }, () => ({ value: '40%', title: 'Indexing' }));
+      host.publish('planner', 'progress', { sessionId: 'b' }, () => ({ expiresAt: start + 360_000 }));
+    });
+    expect(screen.getAllByText('40%')).toHaveLength(2);
+    const badge = () => view.container.querySelector('[data-session-badge][aria-label*="Cache"]');
+    expect(badge()?.getAttribute('data-session-badge')).toBe('neutral');
+    await act(async () => vi.advanceTimersByTimeAsync(125_000));
+    expect(badge()?.getAttribute('data-session-badge')).toBe('warning');
+    await act(async () => vi.advanceTimersByTimeAsync(210_000));
+    expect(badge()?.getAttribute('data-session-badge')).toBe('danger');
+    await act(async () => vi.advanceTimersByTimeAsync(25_001));
+    expect(badge()).toBeNull();
+    expect(screen.getAllByText('40%')).toHaveLength(2);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    await act(async () => { fireEvent.click(screen.getByText('toggle')); });
+    expect(host.consumers('planner')).toBeUndefined();
+    expect(screen.queryByText('40%')).toBeNull();
+    await act(async () => { setDataOwnerGeneration('other-owner', 2); });
+    expect(host.consumers('planner')).toHaveLength(2);
+    await act(async () => { setDataOwnerGeneration('badge-owner', 3); });
+    expect(host.consumers('planner')).toBeUndefined();
+    await act(async () => { fireEvent.click(screen.getByText('toggle')); });
+    expect(host.consumers('planner')).toHaveLength(2);
+    expect(screen.queryByText('40%')).toBeNull();
+  } finally {
+    view.unmount();
+    vi.useRealTimers();
+  }
 });
 
 it.each(['statusbar', 'statusbar.trailing'] as const)('shares a visible %s status source and releases it after unmount', async position => {

@@ -11067,6 +11067,7 @@
             "tool_body": "工具結果",
             "sidebar_navigation": "側邊導覽列",
             "workdir_menu": "工作目錄選單",
+            "session_badge": "任務徽章（接收可見的本機任務 ID）",
             "session_menu": "任務選單",
             "settings_section": "設定頁面",
             "composer_completion": "輸入補全入口",
@@ -21608,6 +21609,8 @@
       "taskInfoSummaryNone": "無",
       "taskInfoSummarySeparator": "、",
       "taskInfo": {
+        "pluginBadges": "插件徽章",
+        "badgeMinutes": "{{count}} 分",
         "harness": "Harness 圖示",
         "project": "專案圖示",
         "projectPinnedHint": "置頂始終顯示",
