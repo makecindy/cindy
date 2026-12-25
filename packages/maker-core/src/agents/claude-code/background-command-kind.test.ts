@@ -38,6 +38,8 @@ describe('classifyBackgroundCommand', () => {
     ['node --check server.mjs', 'work'],
     ['node --test server.mjs', 'work'],
     ['node server.mjs --help', 'work'],
+    ['bun run server.ts --help', 'work'],
+    ['bun server.ts --version', 'work'],
     ['node tests/server.test.mjs', 'work'],
     ['node scripts/with-server.mjs npm test', 'work'],
     ['node scripts/build-server.mjs', 'work'],

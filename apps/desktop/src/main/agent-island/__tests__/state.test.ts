@@ -3152,6 +3152,48 @@ describe('Agent Island error read semantics (已读以 App 内真实展示为准
     expect(buildAllSessionActivitySnapshots(state)).toEqual([]);
   });
 
+  it('keeps the same completion token when a leftover card closes', () => {
+    const state = createAgentIslandState();
+    const meta = { sessionId: 'done', title: 'Done' };
+    const card = { kind: 'plugin_setup', requestId: 'setup-1', detail: '连接账号' } as const;
+    applyAgentIslandEvent(state, meta, statusEvent(true, 'Running'), 1_000);
+    applyAgentIslandEvent(state, meta, doneEvent(), 2_000);
+    const shown = getAgentIslandCompletionToken(state, 'done');
+    applyAgentIslandInteractionRequest(state, meta, card, 3_000);
+    applyAgentIslandInteractionDismissed(state, 'done', 'setup-1', 3_001);
+    expect(getAgentIslandCompletionToken(state, 'done')).toBe(shown);
+    expect(acknowledgeAgentIslandSessionRead(state, 'done', 3_100, { expectedCompletionToken: shown })).toBe('cleared');
+  });
+
+  it('still restores the unread result when a status update ends the turn while the card is open', () => {
+    const state = createAgentIslandState();
+    const meta = { sessionId: 'done', title: 'Done' };
+    const card = { kind: 'plugin_setup', requestId: 'setup-1', detail: '连接账号' } as const;
+    applyAgentIslandEvent(state, meta, statusEvent(true, 'Running'), 1_000);
+    applyAgentIslandEvent(state, meta, doneEvent(), 2_000);
+    applyAgentIslandInteractionRequest(state, meta, card, 3_000);
+    applyAgentIslandEvent(state, meta, statusEvent(false, 'Done'), 3_100);
+    applyAgentIslandInteractionDismissed(state, 'done', 'setup-1', 3_200);
+    expect(buildAllSessionActivitySnapshots(state)).toEqual([
+      expect.objectContaining({ sessionId: 'done', phase: 'completed', attention: true }),
+    ]);
+  });
+
+  it('does not leave a retained read task waiting for input after its card closes', () => {
+    const state = createAgentIslandState();
+    const meta = { sessionId: 'kept', title: 'Kept' };
+    const card = { kind: 'plugin_setup', requestId: 'setup-1', detail: '连接账号' } as const;
+    applyAgentIslandEvent(state, meta, statusEvent(true, 'Running'), 1_000);
+    applyAgentIslandEvent(state, meta, doneEvent(), 2_000);
+    acknowledgeAgentIslandSessionRead(state, 'kept', 2_100);
+    setAgentIslandSessionBackgroundWork(state, meta, true, 2_200);
+    applyAgentIslandInteractionRequest(state, meta, card, 3_000);
+    applyAgentIslandInteractionDismissed(state, 'kept', 'setup-1', 3_001);
+    expect(buildAllSessionActivitySnapshots(state)).not.toContainEqual(
+      expect.objectContaining({ sessionId: 'kept', phase: 'needs-interaction' }),
+    );
+  });
+
   it('keeps a task running when a turn starts while its card is still open', () => {
     const state = createAgentIslandState();
     const meta = { sessionId: 'live' };

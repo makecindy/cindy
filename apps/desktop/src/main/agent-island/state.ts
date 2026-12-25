@@ -153,7 +153,7 @@ const DEFAULT_RETRY_STRINGS: AgentIslandRetryStrings = {
 type AgentIslandIdleSnapshot = Pick<
   AgentIslandSessionState,
   | 'phase' | 'unread' | 'completedAt' | 'errorOccurredAt' | 'lastActivityAt' | 'detail' | 'detailSource'
-  | 'completionNotification' | 'manualCompletionToken'
+  | 'completionNotification' | 'manualCompletionToken' | 'activityGeneration'
 >;
 
 interface AgentIslandSessionState {
@@ -1017,12 +1017,16 @@ function dismissPendingInteraction(
     session.queuedRevealDwellMs = null;
   }
   session.unread = preserveErrorUnread;
-  if (session.running && session.idleBeforeInteraction) {
+  if (session.idleBeforeInteraction) {
+    // A card that opened outside a turn leaves the task as it was before: an unread result stays
+    // unread (same completion token), a read one stays read. A later status update clearing
+    // `running` must not hide this snapshot.
     const idle = session.idleBeforeInteraction;
     session.idleBeforeInteraction = undefined;
     session.running = false;
-    if (idle.unread && state.remoteUnreadTerminals.has(session.sessionId)) {
-      Object.assign(session, idle);
+    const stillUnread = idle.unread && state.remoteUnreadTerminals.has(session.sessionId);
+    Object.assign(session, idle, stillUnread ? {} : { unread: false });
+    if (stillUnread) {
       syncRemoteUnreadTerminal(state, session);
       return;
     }
@@ -2209,6 +2213,7 @@ function captureIdleSnapshot(session: AgentIslandSessionState): AgentIslandIdleS
     detailSource: session.detailSource,
     completionNotification: session.completionNotification,
     manualCompletionToken: session.manualCompletionToken,
+    activityGeneration: session.activityGeneration,
   };
 }
 

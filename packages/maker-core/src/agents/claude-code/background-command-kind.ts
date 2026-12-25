@@ -237,7 +237,8 @@ function isLongLivedSegment(rawTokens: string[], depth: number): boolean {
         ? parsed.positionals[2]
         : parsed.subcommand;
     return scriptName !== undefined
-      && (isLongLivedScriptName(scriptName) || (head === 'bun' && isServerScriptFile(scriptName)));
+      && (isLongLivedScriptName(scriptName)
+        || (head === 'bun' && isServerScriptFile(scriptName) && !args.some(isInfoOnlyFlag)));
   }
 
   if (SERVICE_HEADS.has(head)) return true;
@@ -273,12 +274,16 @@ function runsServerScript(head: string, args: readonly string[]): boolean {
     const arg = args[i]!;
     if (!arg.startsWith('-')) {
       const scriptArgs = args.slice(i + 1);
-      return isServerScriptFile(arg) && !scriptArgs.includes('--help') && !scriptArgs.includes('--version');
+      return isServerScriptFile(arg) && !scriptArgs.some(isInfoOnlyFlag);
     }
     if (NON_SERVING_INTERPRETER_OPTIONS.has(arg)) return false;
     if (SCRIPT_INTERPRETER_VALUE_OPTIONS.has(arg)) i += 1;
   }
   return false;
+}
+
+function isInfoOnlyFlag(arg: string): boolean {
+  return arg === '--help' || arg === '--version';
 }
 
 function isServerScriptFile(file: string): boolean {
