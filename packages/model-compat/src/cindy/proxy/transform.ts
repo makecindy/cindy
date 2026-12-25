@@ -700,6 +700,90 @@ function isToolResultBlock(
   );
 }
 
+const UNPARSED_TOOL_INPUT_KEY = '__unparsedToolInput';
+const UNPARSED_TOOL_INPUT_VALIDATION_RE = /InputValidationError:[\s\S]*could not be parsed as JSON/;
+
+function hasUnparsedToolInput(input: unknown): boolean {
+  return isPlainObject(input) && Object.prototype.hasOwnProperty.call(input, UNPARSED_TOOL_INPUT_KEY);
+}
+
+function isUnparsedToolUseBlock(block: unknown): block is Record<string, unknown> & { id: string } {
+  return isToolUseBlock(block) && hasUnparsedToolInput(block.input);
+}
+
+function toolResultBlockText(block: Record<string, unknown>): string {
+  const content = block.content;
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .map((part) => (isPlainObject(part) && part.type === 'text' && typeof part.text === 'string' ? part.text : ''))
+    .filter(Boolean)
+    .join('\n');
+}
+
+function stripUnparsedToolInputFromParsed(body: Record<string, unknown>): Record<string, unknown> | null {
+  const messages = body.messages;
+  if (!Array.isArray(messages)) return null;
+  const unparsedIds = new Set<string>();
+  let changed = false;
+  const keptMessages: unknown[] = [];
+  for (const msg of messages) {
+    if (!isPlainObject(msg) || !Array.isArray(msg.content)) {
+      keptMessages.push(msg);
+      continue;
+    }
+    let keptContent: unknown[];
+    if (msg.role === 'assistant') {
+      keptContent = msg.content.filter((block) => {
+        if (isUnparsedToolUseBlock(block)) {
+          unparsedIds.add(block.id);
+          return false;
+        }
+        if (isToolUseBlock(block)) unparsedIds.delete(block.id);
+        return true;
+      });
+    } else if (msg.role === 'user') {
+      keptContent = msg.content.filter((block) => {
+        if (!isToolResultBlock(block) || !unparsedIds.delete(block.tool_use_id)) return true;
+        return block.is_error !== true || !UNPARSED_TOOL_INPUT_VALIDATION_RE.test(toolResultBlockText(block));
+      });
+    } else {
+      keptMessages.push(msg);
+      continue;
+    }
+    if (keptContent.length === msg.content.length) {
+      keptMessages.push(msg);
+      continue;
+    }
+    changed = true;
+    if (keptContent.length > 0) keptMessages.push({ ...msg, content: keptContent });
+  }
+  if (!changed) return null;
+  return { ...body, messages: keptMessages };
+}
+
+export function stripUnparsedToolInputFromBody(rawBody: Buffer): Buffer | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawBody.toString('utf8'));
+  } catch {
+    return null;
+  }
+  if (!isPlainObject(parsed)) return null;
+  const stripped = stripUnparsedToolInputFromParsed(parsed);
+  if (stripped === null) return null;
+  try {
+    return Buffer.from(JSON.stringify(stripped), 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+export const stripUnparsedToolInput: RequestTransform = (body) => {
+  if (!isPlainObject(body)) return null;
+  return stripUnparsedToolInputFromParsed(body);
+};
+
 function dedupeToolUseIdsInMessages(messages: unknown[]): unknown[] | null {
   const counts = new Map<string, number>();
   for (const msg of messages) {

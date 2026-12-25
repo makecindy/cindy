@@ -11,6 +11,7 @@ import {
   authorizedSessionPathStillBound,
   resolveCanonicalSessionPath,
 } from '../session-path-auth.js';
+import type { ComputerToolErrorCode } from '@cindy/maker-shared/tool-result-compaction';
 import { INLINE_IMAGE_TARGET_BYTES } from '../types.js';
 import type {
   ComputerMcpCallContext,
@@ -177,7 +178,9 @@ export async function readManagedPng(file: string): Promise<string | undefined> 
   }
 }
 
-function textResult(value: unknown, isError?: boolean, png?: string) {
+type ComputerToolPayload = { errorCode?: ComputerToolErrorCode; [key: string]: unknown };
+
+function textResult(value: ComputerToolPayload, isError?: boolean, png?: string) {
   return { value, isError, png };
 }
 
@@ -188,7 +191,7 @@ function toMcpResult({ value, isError, png }: ComputerMcpTextResult) {
         type: 'text' as const,
         text: JSON.stringify(value),
       },
-      ...(png ? [{ type: 'image' as const, mimeType: 'image/png', data: png }] : []),
+      ...(png ? [{ type: 'image' as const, mimeType: png.startsWith('/9j/') ? 'image/jpeg' : 'image/png', data: png }] : []),
     ],
     ...(isError ? { isError: true as const } : {}),
   };
@@ -239,6 +242,7 @@ const ELEMENT_INDEX_ACTION_TOOLS = new Set<ComputerMcpToolName>([
 ]);
 
 const MAX_REPLAY_TURNS = 1_000;
+const MAX_TRACKED_WINDOW_CAPTURES = 256;
 const MAX_REPLAY_DIRECTORY_ENTRIES = 10_000;
 const MAX_REPLAY_ACTION_BYTES = 256 * 1024;
 const MAX_REPLAY_TOTAL_ACTION_BYTES = 2 * 1024 * 1024;
@@ -299,6 +303,17 @@ const BROWSER_KEY_NAMES: Record<string, string> = {
 function driverKeyName(key: string): string {
   if (key === ' ') return 'space';
   return BROWSER_KEY_NAMES[key.trim().toLowerCase()] ?? key;
+}
+
+function recordedClickAction(tool: unknown, args: unknown): { tool: unknown; args: unknown } {
+  if (tool !== 'click' || !args || typeof args !== 'object' || Array.isArray(args) || !('button' in args)) return { tool, args };
+  const { button, ...rest } = args as Record<string, unknown>;
+  if (button === 'left') return { tool, args: rest };
+  if (button === 'right') return { tool: 'right_click', args: rest };
+  if (button === 'none' && rest.pid === undefined && rest.target === undefined && rest.scope === undefined) {
+    return { tool: 'move_cursor', args: rest };
+  }
+  return { tool, args };
 }
 
 function normalizeCompatibilityArgs(
@@ -563,6 +578,7 @@ export function createComputerMcpServer(
     cachedSnapshotTracker ??= new WindowSnapshotTracker();
     return cachedSnapshotTracker;
   };
+  const windowCaptureIds = new Map<string, string>();
   const snapshotTracker: Pick<
     WindowSnapshotTracker,
     | 'record'
@@ -680,6 +696,7 @@ export function createComputerMcpServer(
     const parsedData = parsed.data as Record<string, unknown>;
     const captureError = normalizeWindowCapture(name, parsedData);
     if (captureError) return textResult({ ok: false, errorCode: 'INVALID_ARGS', data: { message: captureError } }, true);
+    dropLatestWindowCaptureId(name, parsedData, sessionId);
     const targetError = computerPointerTargetError(name, parsedData);
     if (targetError) return textResult({ ok: false, errorCode: 'INVALID_ARGS', data: { message: targetError } }, true);
 
@@ -824,7 +841,7 @@ export function createComputerMcpServer(
     }
     try {
       const requestImage = parsedData.screenshot_out_file === undefined && (
-        name === 'get_desktop_state' || (name === 'get_window_state' && parsedData.include_screenshot !== false &&
+        name === 'zoom' || name === 'get_desktop_state' || (name === 'get_window_state' && parsedData.include_screenshot !== false &&
           (parsedData.include_screenshot === true || parsedData.capture_mode === 'vision' || parsedData.capture_mode === 'som'))
       );
 
@@ -916,6 +933,7 @@ export function createComputerMcpServer(
           new Error("Computer Use cancelled during recovery"),
           { outcomeUnknown: !def.readOnly },
         );
+      recordWindowCapture(name, parsedData, data, sessionId);
       const snapshotId = recovery
         ? undefined
         : recordWindowSnapshot(
@@ -958,7 +976,7 @@ export function createComputerMcpServer(
       const errorCode = signal?.aborted
         ? "REQUEST_CANCELLED"
         : typeof (err as { code?: unknown })?.code === "string"
-          ? (err as { code: string }).code
+          ? (err as { code: ComputerToolErrorCode }).code
           : "COMPUTER_DRIVER_ERROR";
       if (currentRead && !currentRead()) {
         return textResult({ ok: false, errorCode: 'STALE_SNAPSHOT', data: { message: 'A newer window read superseded this result.' } }, true);
@@ -1059,7 +1077,7 @@ export function createComputerMcpServer(
               ok: false,
               errorCode:
                 typeof (launchError as { code?: unknown })?.code === "string"
-                  ? (launchError as { code: string }).code
+                  ? (launchError as { code: ComputerToolErrorCode }).code
                   : "COMPUTER_DRIVER_ERROR",
               data: {
                 message:
@@ -1319,6 +1337,28 @@ export function createComputerMcpServer(
     return snapshotId;
   }
 
+  function windowCaptureKey(args: Record<string, unknown>, sessionId: string | undefined): string {
+    return JSON.stringify([sessionId ?? '', args.pid, args.window_id]);
+  }
+
+  function recordWindowCapture(name: string, args: Record<string, unknown>, data: unknown, sessionId: string | undefined): void {
+    const captureId = name === 'get_window_state' && data && typeof data === 'object'
+      ? (data as { capture_id?: unknown }).capture_id : undefined;
+    if (typeof captureId !== 'string' || !captureId) return;
+    const key = windowCaptureKey(args, sessionId);
+    windowCaptureIds.delete(key);
+    windowCaptureIds.set(key, captureId);
+    const oldest = windowCaptureIds.keys().next().value;
+    if (windowCaptureIds.size > MAX_TRACKED_WINDOW_CAPTURES && oldest !== undefined) windowCaptureIds.delete(oldest);
+  }
+
+  function dropLatestWindowCaptureId(name: string, args: Record<string, unknown>, sessionId: string | undefined): void {
+    if ((name === 'click' || name === 'drag') && args.target === undefined && args.capture_id !== undefined
+      && args.capture_id === windowCaptureIds.get(windowCaptureKey(args, sessionId))) {
+      delete args.capture_id;
+    }
+  }
+
   function invalidateWindowSnapshot(
     name: string,
     args: Record<string, unknown>,
@@ -1572,7 +1612,8 @@ export function createComputerMcpServer(
           };
         }
         const action = rawAction as Record<string, unknown>;
-        const tool = action.tool;
+        const recorded = recordedClickAction(action.tool, action.arguments);
+        const tool = recorded.tool;
         if (typeof tool !== 'string' || tool === 'replay_trajectory' || tool === 'run_steps') {
           return {
             error: trajectoryValidationFailedResult(
@@ -1591,7 +1632,7 @@ export function createComputerMcpServer(
           };
         }
         const toolName = tool as ComputerMcpToolName;
-        const rawArgs = action.arguments ?? {};
+        const rawArgs = recorded.args ?? {};
         if (!rawArgs || typeof rawArgs !== 'object' || Array.isArray(rawArgs)) {
           return {
             error: trajectoryValidationFailedResult(
@@ -1832,6 +1873,7 @@ export function createComputerMcpServer(
         );
       }
       const validatedStepArgs = parsedStep.data as Record<string, unknown>;
+      dropLatestWindowCaptureId(step.tool, validatedStepArgs, sessionId);
       const targetError = normalizeWindowCapture(step.tool, validatedStepArgs) ?? computerPointerTargetError(step.tool, validatedStepArgs);
       if (targetError) {
         return textResult(
@@ -1917,7 +1959,7 @@ export function createComputerMcpServer(
     let attempted = 0;
     let succeeded = 0;
     let failed = 0;
-    let firstErrorCode: string | undefined;
+    let firstErrorCode: ComputerToolErrorCode | undefined;
     let outcomeUnknownError = false;
     let windowUnresolved = false;
     let windowStepDelivered = false;
@@ -1952,7 +1994,7 @@ export function createComputerMcpServer(
       });
       const payload = result.value as {
         ok?: boolean;
-        errorCode?: string;
+        errorCode?: ComputerToolErrorCode;
         outcome?: { status?: string };
         recovery?: unknown;
         data?: Record<string, unknown>;
