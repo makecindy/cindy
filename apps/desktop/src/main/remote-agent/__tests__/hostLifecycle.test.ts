@@ -2524,6 +2524,162 @@ describe('hosted MCP session teardown during run close', () => {
       await host.dispose();
     }
   });
+
+  it('answers configured MCP GET stream and OAuth discovery probes locally without crossing device-link', async () => {
+    let tunnel: HostedStartInput['tunnel'] | undefined;
+    let endEvents: (() => void) | undefined;
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (start) => {
+        tunnel = start.tunnel;
+        const live = liveHandle(start);
+        endEvents = live.endEvents;
+        return live.handle;
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot,
+    });
+    try {
+      await host.handle('controller-1', {
+        op: 'open',
+        runId: RUN_1,
+        agentKind: 'codex',
+        payload: {
+          json: {
+            ...openPayload('task-local-mcp-get-short-circuit'),
+            mcpServers: ['cindy_helper'],
+          },
+        },
+      });
+      await waitUntilStarted(host, RUN_1);
+      const auth = { authorization: `Bearer ${tunnel!.token}` };
+
+      const [helperGet, execGet, oauthGet, rootOauthGet, suffixedOauthGet] = await Promise.all([
+        fetch(`${tunnel!.url}/mcp/cindy_helper`, { headers: auth, signal: AbortSignal.timeout(500) }),
+        fetch(`${tunnel!.url}/mcp/cindy_exec`, { headers: auth, signal: AbortSignal.timeout(500) }),
+        fetch(`${tunnel!.url}/mcp/cindy_helper/.well-known/oauth-protected-resource`, { headers: auth, signal: AbortSignal.timeout(500) }),
+        fetch(`${tunnel!.url}/.well-known/oauth-protected-resource`, { headers: auth, signal: AbortSignal.timeout(500) }),
+        fetch(`${tunnel!.url}/.well-known/oauth-protected-resource/t/${encodeURIComponent(tunnel!.token)}/mcp/cindy_helper`, { headers: auth, signal: AbortSignal.timeout(500) }),
+      ]);
+
+      expect(helperGet.status).toBe(405);
+      expect(helperGet.headers.get('allow')).toBe('POST, DELETE');
+      expect(execGet.status).toBe(405);
+      expect(execGet.headers.get('allow')).toBe('POST');
+      expect(oauthGet.status).toBe(404);
+      expect(rootOauthGet.status).toBe(404);
+      expect(suffixedOauthGet.status).toBe(404);
+
+      const polledBeforePost = await host.handle('controller-1', {
+        op: 'poll',
+        runs: [{ runId: RUN_1, cursor: 0 }],
+        waitMs: 50,
+      }) as { runs: Array<{ data?: string; cursor: number }> };
+      const rowsBeforePost = Buffer.from(polledBeforePost.runs[0]?.data ?? '', 'base64')
+        .toString('utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as { t?: string; request?: { method?: string; path?: string } });
+      expect(rowsBeforePost.filter((row) => row.t === 'request')).toEqual([]);
+
+      const unknownGetPromise = fetch(`${tunnel!.url}/mcp/unlisted_server`, { headers: auth });
+      const [unknownReq] = await readRequestsUntil(host, RUN_1, 1, polledBeforePost.runs[0]!.cursor);
+      expect(unknownReq?.request.path).toBe('/mcp/unlisted_server');
+      await host.handle('controller-1', {
+        op: 'reply',
+        runId: RUN_1,
+        requestId: unknownReq!.requestId,
+        payload: {
+          json: {
+            type: 'http',
+            status: 404,
+            headers: [['content-type', 'application/json']],
+            body: Buffer.from(JSON.stringify({ error: { code: 'NOT_FOUND' } })).toString('base64'),
+          },
+        },
+      });
+      const unknownGet = await unknownGetPromise;
+      expect(unknownGet.status).toBe(404);
+    } finally {
+      endEvents?.();
+      await host.dispose();
+    }
+  });
+
+  it('preserves controller 403 enforcement for hostToolsOnly built-in runs on cindy_exec and .well-known GET probes', async () => {
+    let tunnel: HostedStartInput['tunnel'] | undefined;
+    let endEvents: (() => void) | undefined;
+    const host = createRemoteAgentHost({
+      isAgentAvailable: () => true,
+      startHosted: async (start) => {
+        tunnel = start.tunnel;
+        const live = liveHandle(start);
+        endEvents = live.endEvents;
+        return live.handle;
+      },
+      isControllerAuthorized: () => true,
+      captureOwner: () => 'owner',
+      isOwnerCurrent: () => true,
+      runsRoot,
+    });
+    try {
+      await host.handle('controller-1', {
+        op: 'open',
+        runId: RUN_1,
+        agentKind: 'codex',
+        payload: {
+          json: {
+            ...openPayload('task-host-tools-only-get'),
+            mcpServers: ['app_tools'],
+            options: {
+              model: 'default',
+              localApplication: {
+                mcpName: 'app_tools',
+                storageKey: 'a'.repeat(64),
+                hostToolsOnly: true,
+              },
+            },
+          },
+        },
+      });
+      await waitUntilStarted(host, RUN_1);
+      const auth = { authorization: `Bearer ${tunnel!.token}` };
+
+      const appGet = await fetch(`${tunnel!.url}/mcp/app_tools`, { headers: auth, signal: AbortSignal.timeout(500) });
+      expect(appGet.status).toBe(405);
+      expect(appGet.headers.get('allow')).toBe('POST, DELETE');
+
+      const execGetPromise = fetch(`${tunnel!.url}/mcp/cindy_exec`, { headers: auth });
+      const wellKnownPromise = fetch(`${tunnel!.url}/.well-known/oauth-protected-resource`, { headers: auth });
+      const forwarded = await readRequestsUntil(host, RUN_1, 2);
+      expect(forwarded.map((item) => item.request.path).sort()).toEqual([
+        '/.well-known/oauth-protected-resource',
+        '/mcp/cindy_exec',
+      ]);
+      for (const item of forwarded) {
+        await host.handle('controller-1', {
+          op: 'reply',
+          runId: RUN_1,
+          requestId: item.requestId,
+          payload: {
+            json: {
+              type: 'http',
+              status: 403,
+              headers: [['content-type', 'application/json']],
+              body: Buffer.from(JSON.stringify({ error: { code: 'EACCES' } })).toString('base64'),
+            },
+          },
+        });
+      }
+      expect((await execGetPromise).status).toBe(403);
+      expect((await wellKnownPromise).status).toBe(403);
+    } finally {
+      endEvents?.();
+      await host.dispose();
+    }
+  });
 });
 
 describe('run closed while its native session is still starting', () => {

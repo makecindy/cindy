@@ -1,8 +1,12 @@
+import { INDEFINITE_SNOOZE_UNTIL } from '@cindy/maker-shared/live-task-priority';
 import { describe, expect, it, vi } from 'vitest';
 import { createTaskArchiveEngine } from '../engine.js';
+import { mergeRemoteArchiveProtection } from '../remoteProtectionCore.js';
+import * as subscriptions from '../../device-link/subscriptions.js';
 import {
   isHandoffTakenOverByMessages,
   safeArchiveSkipReason,
+  taskArchiveKeepReason,
   type ArchiveCandidateRow,
   type ArchiveProtection,
 } from '../eligibility.js';
@@ -30,6 +34,9 @@ function fixture() {
       updatedAt: DAY,
       lastActivityAt: DAY,
       pinnedAt: null,
+      snoozedUntil: null,
+      snoozedAt: null,
+      userSendAt: null,
       hiddenAt: null,
       source: 'desktop',
       worktreePath: null,
@@ -168,6 +175,79 @@ describe('idle archive lifecycle', () => {
     expect(f.ports.archive.mock.calls.map(([id]) => id)).toEqual(['eligible']);
   });
 
+  it('keeps active indefinite and timed snoozed tasks while archiving expired or message-interrupted snoozes', async () => {
+    const f = fixture();
+    const indefiniteUntil = Date.parse(INDEFINITE_SNOOZE_UNTIL);
+    const now = f.ports.now();
+    const keepOptions = {
+      now,
+      days: f.settings.days,
+      protection: f.protection,
+      busy: false,
+      waiting: false,
+    };
+
+    const indefinite = f.add('snooze-indefinite', {
+      snoozedUntil: indefiniteUntil,
+      snoozedAt: 10 * DAY,
+      userSendAt: 5 * DAY,
+    });
+    const activeTimed = f.add('snooze-active-timed', {
+      snoozedUntil: now + DAY,
+      snoozedAt: 10 * DAY,
+      userSendAt: 10 * DAY,
+    });
+    const activeMissingSnoozedAt = f.add('snooze-active-no-at', {
+      snoozedUntil: now + DAY,
+      snoozedAt: null,
+      userSendAt: 15 * DAY,
+    });
+    const expiredTimed = f.add('snooze-expired', {
+      snoozedUntil: now - 1,
+      snoozedAt: 10 * DAY,
+      userSendAt: 5 * DAY,
+    });
+    const expiredExact = f.add('snooze-expired-exact', {
+      snoozedUntil: now,
+      snoozedAt: 10 * DAY,
+      userSendAt: 5 * DAY,
+    });
+    const interruptedTimed = f.add('snooze-interrupted-timed', {
+      snoozedUntil: now + DAY,
+      snoozedAt: 10 * DAY,
+      userSendAt: 11 * DAY,
+    });
+    const interruptedIndefinite = f.add('snooze-interrupted-indefinite', {
+      snoozedUntil: indefiniteUntil,
+      snoozedAt: 10 * DAY,
+      userSendAt: 11 * DAY,
+    });
+
+    expect(taskArchiveKeepReason(indefinite, keepOptions)).toBe('snoozed');
+    expect(taskArchiveKeepReason(activeTimed, keepOptions)).toBe('snoozed');
+    expect(taskArchiveKeepReason(activeMissingSnoozedAt, keepOptions)).toBe('snoozed');
+    expect(taskArchiveKeepReason(expiredTimed, keepOptions)).toBeNull();
+    expect(taskArchiveKeepReason(expiredExact, keepOptions)).toBeNull();
+    expect(taskArchiveKeepReason(interruptedTimed, keepOptions)).toBeNull();
+    expect(taskArchiveKeepReason(interruptedIndefinite, keepOptions)).toBeNull();
+
+    expect(await f.engine.preview()).toEqual({
+      candidateCount: 4,
+      keptCount: 3,
+      lastCheckAt: null,
+    });
+    await f.engine.check(true);
+    expect(f.ports.archive.mock.calls.map(([id]) => id).sort()).toEqual([
+      'snooze-expired',
+      'snooze-expired-exact',
+      'snooze-interrupted-indefinite',
+      'snooze-interrupted-timed',
+    ]);
+    expect(f.rows.get('snooze-indefinite')?.status).toBe('active');
+    expect(f.rows.get('snooze-active-timed')?.status).toBe('active');
+    expect(f.rows.get('snooze-active-no-at')?.status).toBe('active');
+  });
+
   it('does not archive until all viewing and draft states can be confirmed', async () => {
     const f = fixture();
     f.add('old');
@@ -191,13 +271,17 @@ describe('idle archive lifecycle', () => {
     expect.soft(f.ports.list).not.toHaveBeenCalled();
     expect(f.ports.archive).not.toHaveBeenCalled();
     expect.soft((await f.engine.preview()).lastCheckAt).toBeNull();
+    expect(f.engine.isCheckDue()).toBe(true);
 
     f.protection.remoteUnknown = false;
     await f.engine.check();
     expect(f.rows.get('old')!.status).toBe('archived');
+    expect(f.engine.isCheckDue()).toBe(false);
     f.add('later');
     await f.engine.check();
     expect(f.rows.get('later')!.status).toBe('active');
+    f.advance(1);
+    expect(f.engine.isCheckDue()).toBe(true);
   });
 
   it('keeps the completed batch undoable and resumes a partial scan on the next normal check', async () => {
@@ -483,5 +567,67 @@ describe('idle archive lifecycle', () => {
     expect(isHandoffTakenOverByMessages([{ agentMeta: handoffMeta }, { agentMeta: null }])).toBe(true);
     expect(isHandoffTakenOverByMessages([{ agentMeta: handoffMeta }, { agentMeta: '{invalid' }])).toBe(true);
     expect(isHandoffTakenOverByMessages([{ agentMeta: null }, { agentMeta: null }])).toBe(false);
+  });
+
+  it('allows preview and auto-archive with modern sessions subscription while protecting remote-viewed, host-drafted, and legacy-unknown tasks', async () => {
+    subscriptions.__testing.reset();
+    try {
+      let hostDrafts: string[] = ['draft-remote'];
+      let draftReadError: Error | null = null;
+      const f = fixture();
+      f.ports.protection = () =>
+        mergeRemoteArchiveProtection(
+          { ready: true, viewed: new Set(), drafts: new Set() },
+          {
+            readRemoteSubscriptionProtection: subscriptions.getRemoteArchiveProtection,
+            readHostDraftSessionKeys: () => {
+              if (draftReadError) throw draftReadError;
+              return hostDrafts;
+            },
+          },
+        );
+      f.add('idle-a');
+      f.add('viewed-remote');
+      f.add('draft-remote');
+
+      subscriptions.subscribe('phone', ['sessions'], 'Phone');
+      subscriptions.subscribe('desktop-2', ['sessions', 'session:viewed-remote'], 'Desktop 2');
+      subscriptions.clearController('desktop-2');
+
+      expect(await f.engine.preview()).toEqual({
+        candidateCount: 1,
+        keptCount: 2,
+        lastCheckAt: null,
+      });
+
+      draftReadError = new Error('unreadable');
+      expect(await f.engine.preview()).toEqual({
+        candidateCount: 0,
+        keptCount: 3,
+        lastCheckAt: null,
+      });
+      await f.engine.check();
+      expect(f.ports.archive).not.toHaveBeenCalled();
+      expect(f.engine.isCheckDue()).toBe(true);
+      draftReadError = null;
+
+      subscriptions.subscribe('legacy', [subscriptions.LEGACY_TOPIC], 'Legacy');
+      expect(await f.engine.preview()).toEqual({
+        candidateCount: 0,
+        keptCount: 3,
+        lastCheckAt: null,
+      });
+      subscriptions.forgetKnownController('legacy');
+
+      await f.engine.check();
+      expect(f.rows.get('idle-a')!.status).toBe('archived');
+      expect(f.rows.get('viewed-remote')!.status).toBe('active');
+      expect(f.rows.get('draft-remote')!.status).toBe('active');
+      expect(f.engine.isCheckDue()).toBe(false);
+
+      hostDrafts = [];
+    } finally {
+      subscriptions.__testing.reset();
+    }
   });
 });

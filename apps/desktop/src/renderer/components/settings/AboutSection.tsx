@@ -14,6 +14,7 @@ import { checkForUpdateWithToast } from '@/lib/checkForUpdateWithToast';
 import { Switch } from '@/components/ui/switch';
 import { Select } from '@/components/ui/select';
 import { Button } from '@/components/ui/button';
+import { downloadPercentLabel } from '@/components/ui/download-meter';
 import { Spinner } from '@/components/ui/spinner';
 import {
   buildAutoUpdateWindowOptions,
@@ -374,6 +375,52 @@ function AgentVersionRow({
   );
 }
 
+function EngineRootRow() {
+  const { t } = useTranslation();
+  const [root, setRoot] = useState('');
+  const [busy, setBusy] = useState(true);
+  const api = window.electronAPI.engineRoot;
+  useEffect(() => {
+    let disposed = false;
+    void api.get().then(value => {
+      if (!disposed) setRoot(value);
+    }).catch(() => {
+      if (!disposed) toast.error(t('settings.about.storage.engineRootError'));
+    }).finally(() => { if (!disposed) setBusy(false); });
+    return () => { disposed = true; };
+  }, [api, t]);
+
+  async function change(action: 'choose' | 'reset') {
+    setBusy(true);
+    try {
+      setRoot(await api[action]());
+    } catch {
+      toast.error(t('settings.about.storage.engineRootError'));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <SettingsBlock id={aboutSettings.engineRoot.targetId} className="p-0">
+      <SettingsRow wrap title={t(aboutSettings.engineRoot.titleKey)}
+        hint={<><span className="[overflow-wrap:anywhere]">{root || t('settings.about.storage.projectsRootDefault')}</span>
+          <br />{t(aboutSettings.engineRoot.descriptionKey)}</>}
+        trailing={<div className="flex flex-wrap gap-2">
+          <Button data-settings-search-action="Choose the local download folder for Claude Code and Codex"
+            variant="secondary" size="sm" disabled={busy} onClick={() => void change('choose')}>
+            {t('settings.about.storage.projectsRootChoose')}
+          </Button>
+          {root && <Button data-settings-search-action="Restore the default local engine download folder"
+            variant="secondary" size="sm" disabled={busy} onClick={() => void change('reset')}>
+            {t('settings.about.storage.projectsRootDefault')}
+          </Button>}
+        </div>}
+      />
+    </SettingsBlock>
+  );
+}
+
 export function AboutSection() {
   const { t } = useTranslation();
 
@@ -386,6 +433,7 @@ export function AboutSection() {
         )}
         <AutoUpdateToggleRow showScheduledRelaunch />
         <AnalyticsToggleRow />
+        {!window.electronAPI.hostClientMode && window.electronAPI.engineRoot && <EngineRootRow />}
         <AgentVersionsRows />
         <DebugLogToggleRow />
         <SettingsBlock id={aboutSettings.logsDirLabel.targetId} className="p-0">
@@ -1251,7 +1299,7 @@ function AppVersionRow({
   label: string;
 }) {
   const { t } = useTranslation();
-  const { status, version, progress } = useUpdateStatus();
+  const { status, version, download } = useUpdateStatus();
   const [checking, setChecking] = useState(false);
   const checkingRef = useRef(false);
   const mountedRef = useRef(true);
@@ -1271,9 +1319,13 @@ function AppVersionRow({
   const isChecking = !isDownloading && (checking || status === 'checking');
   const downloadingVersion = status === 'downloading' ? version : undefined;
   const toastTargetVersion = status === 'superseding' ? undefined : version;
+  const downloadPercent =
+    download && typeof download.total === 'number' && download.total > 0
+      ? downloadPercentLabel(download.percent)
+      : null;
   const progressPercent =
-    typeof progress === 'number' && Number.isFinite(progress) && progress > 0 && progress < 100
-      ? Math.round(progress)
+    downloadPercent !== null && downloadPercent > 0 && downloadPercent < 100
+      ? downloadPercent
       : null;
 
   const buttonLabel = isChecking

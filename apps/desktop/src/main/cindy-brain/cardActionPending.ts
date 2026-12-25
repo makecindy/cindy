@@ -84,6 +84,12 @@ export class CardActionPendingTracker {
     this.drop(callId, entry, true);
   }
 
+  cancelGhost(ghostId: string): void {
+    for (const [callId, entry] of [...this.byCall]) {
+      if (entry.ghostId === ghostId) this.drop(callId, entry, true);
+    }
+  }
+
   acknowledge(senderGhostId: string, payload: unknown): boolean {
     if (!payload || typeof payload !== 'object') return false;
     const { clickId, status, note } = payload as { clickId?: unknown; status?: unknown; note?: unknown };

@@ -63,8 +63,86 @@ it.each([true, false])('only exits history after a failed load if the hit is now
   expect(consume).toHaveBeenCalledOnce();
 });
 
+function sectionWith(...rows: HistoryChatMessage[]) {
+  const section = new HistoryViewController<HistoryChatMessage>({
+    page: vi.fn(async () => ({
+      version: 1 as const, items: projectHistoryView(rows, false, true), nextCursor: null, hasMore: false,
+    })),
+    details: vi.fn(), expanded: vi.fn(),
+  });
+  return section.refresh().then(() => section);
+}
+
+const sectionRows: HistoryChatMessage[] = [
+  { id: 'stored-head', clientId: 'head', role: 'user', content: 'question', createdAt: new Date(1).toISOString() },
+  { id: 'stored-anchor', clientId: 'anchor', role: 'assistant', content: 'answer', createdAt: new Date(2).toISOString() },
+];
+
+async function followingSession() {
+  const session = await readingSession();
+  session.location.section = await sectionWith(...sectionRows);
+  return session;
+}
+
+it('joins the latest messages without focusing anything, so the reading position is not taken away', async () => {
+  const { result, location, error } = await followingSession();
+  vi.spyOn(history, 'extendSessionHistoryLocation').mockResolvedValue('connected');
+  const join = vi.spyOn(history, 'joinSessionHistoryTail').mockResolvedValue(true);
+  const order: string[] = [];
+  const focused = result.current.focusedMessageTarget;
+  let outcome: unknown;
+  await act(async () => {
+    outcome = await result.current.loadFollowingMessages({
+      isCurrent: () => true,
+      beforeExit: () => order.push(result.current.readingLocation ? 'captured-in-section' : 'captured-late'),
+    });
+  });
+  expect(outcome).toBe('connected');
+  expect(join.mock.calls[0][1].clientId).toBe('head');
+  expect(order).toEqual(['captured-in-section']);
+  expect(result.current.readingLocation).toBeNull();
+  expect(result.current.focusedMessageTarget).toBe(focused);
+  expect(location.section.isActive()).toBe(false);
+  expect(error).not.toHaveBeenCalled();
+});
+
+it.each(['unjoinable', 'unreadable'])('stays in the section without a toast when following messages are %s', async kind => {
+  const { result, location, error } = await followingSession();
+  const extend = vi.spyOn(history, 'extendSessionHistoryLocation').mockResolvedValue('connected');
+  vi.spyOn(history, 'joinSessionHistoryTail').mockResolvedValue(false);
+  if (kind === 'unreadable') extend.mockRejectedValue(new Error('offline'));
+  const beforeExit = vi.fn();
+  let outcome: unknown;
+  await act(async () => {
+    outcome = await result.current.loadFollowingMessages({ isCurrent: () => true, beforeExit });
+  });
+  expect(outcome).toBe('failed');
+  expect(beforeExit).not.toHaveBeenCalled();
+  expect(result.current.readingLocation).toBe(location);
+  expect(error).not.toHaveBeenCalled();
+});
+
+it('does not cancel a jump that is still loading and yields to a newer one', async () => {
+  const { result, location, locate } = await followingSession();
+  let release!: (value: 'extended') => void;
+  const extend = vi.spyOn(history, 'extendSessionHistoryLocation')
+    .mockImplementation(() => new Promise(resolve => { release = resolve; }));
+  let pending!: Promise<unknown>;
+  locate.mockImplementation(() => new Promise(() => {}));
+  await act(async () => { requestChatTaskFocus(sessionId, 'still-loading', 'history-search'); });
+  await act(async () => {
+    pending = result.current.loadFollowingMessages({ isCurrent: () => true, beforeExit: vi.fn() });
+  });
+  expect(locate.mock.calls.at(-1)?.[5]()).toBe(true);
+  await act(async () => { requestChatTaskFocus(sessionId, 'newer', 'history-search'); });
+  expect(extend.mock.calls[0][2]()).toBe(false);
+  await act(async () => { release('extended'); });
+  expect(await pending).toBe('stale');
+  expect(result.current.readingLocation).toBe(location);
+});
+
 it('invalidates an earlier history lookup or continuation even on the direct path', async () => {
-  const { result, locate, location, consume } = await readingSession();
+  const { result, locate, location, consume } = await followingSession();
   const load = vi.spyOn(makerChatStore, 'loadAroundMessage');
   const extend = vi.spyOn(history, 'extendSessionHistoryLocation').mockResolvedValue('connected');
   await act(async () => {
@@ -74,10 +152,10 @@ it('invalidates an earlier history lookup or continuation even on the direct pat
   expect(locate.mock.calls.at(-1)?.[5]()).toBe(false);
   expect(result.current.focusedMessageTarget?.clientId).toBe(target.clientId);
   expect(result.current.readingLocation).toBeNull();
-  locate.mockResolvedValue({ location: { ...location, section: view() } });
+  locate.mockResolvedValue({ location: { ...location, section: await sectionWith(...sectionRows) } });
   await act(async () => { requestChatTaskFocus(sessionId, 'old', 'history-search'); });
   await act(async () => {
-    const resume = result.current.resumeTimeline({ ...target, clientId: 'anchor', createdAt: new Date(1).toISOString() });
+    const resume = result.current.loadFollowingMessages({ isCurrent: () => true, beforeExit: vi.fn() });
     result.current.jumpToSearchHit(jump, consume);
     await resume;
   });

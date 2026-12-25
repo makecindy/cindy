@@ -33,6 +33,7 @@ import { AutoUpdateToggleRow } from '@/components/settings/AboutSection';
 import { MyDevicesPanel } from '@/components/settings/MyDevicesPanel';
 import { RelayServicePanel, useSelfHostedRelayState } from '@/components/settings/RelayServicePanel';
 import { RemoteDesktopSetting } from '@/components/settings/RemoteDesktopSetting';
+import { RemotePowerControlSetting } from '@/components/settings/RemotePowerControlSetting';
 import { SshAccessSetting } from '@/components/settings/SshAccessSetting';
 import { remoteControlSettings } from '@/components/settings/RemoteControlSection.settings-search';
 import { resolveActiveConnectionIssue } from '@/components/settings/myDevicesModel';
@@ -596,6 +597,7 @@ export function DeviceStatusModal() {
                         selfSettings={
                           <div className="flex flex-col gap-2">
                             <RemoteDesktopSetting />
+                            <RemotePowerControlSetting />
                             <SshAccessSetting
                               selfName={self ? selfDeviceName(self) : undefined}
                               selfDeviceId={self?.deviceId}

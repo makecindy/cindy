@@ -1,6 +1,59 @@
 import SwiftUI
 import WidgetKit
 
+#if os(iOS)
+struct QuotaWindowMarks: View {
+  let windows: WidgetQuotaWindows
+  let width: CGFloat
+  let height: CGFloat
+
+  private var inset: CGFloat { 3 }
+
+  private func markY(_ fraction: Double) -> CGFloat {
+    let wellHeight = height - inset * 2
+    return max(inset + 0.5, min(height - inset - 0.5, height - inset - wellHeight * CGFloat(fraction)))
+  }
+
+  private func mark(_ fraction: Double, leading: Bool, color: Color) -> some View {
+    let tick = (width - inset * 2) * 0.45
+    return Path { path in
+      path.move(to: CGPoint(x: 0, y: 0))
+      path.addLine(to: CGPoint(x: tick, y: 0))
+    }
+    .stroke(color, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+    .frame(width: tick, height: 2)
+    .position(x: leading ? inset + tick / 2 : width - inset - tick / 2, y: markY(fraction))
+  }
+
+  var body: some View {
+    ZStack {
+      mark(windows.shortFill, leading: true, color: WidgetPalette.ink)
+      mark(windows.weekFill, leading: false, color: WidgetPalette.ink2)
+    }
+    .frame(width: width, height: height)
+    .clipShape(RoundedRectangle(cornerRadius: max(0, min(13, width / 2) - inset), style: .circular).inset(by: inset))
+  }
+}
+
+struct QuotaWindowLegend: View {
+  let windows: WidgetQuotaWindows
+  let format: WidgetFormat
+  let size: CGFloat
+
+  var body: some View {
+    VStack(spacing: 0) {
+      Text("\(format.s("durationShort.hours", ["h": "5"])) \(windows.shortPercent)%")
+      Text("\(format.s("durationShort.days", ["d": "7"])) \(windows.weekPercent)%")
+    }
+    .font(.system(size: size, weight: .medium))
+    .monospacedDigit()
+    .foregroundStyle(WidgetPalette.ink2)
+    .lineLimit(1)
+    .minimumScaleFactor(0.7)
+  }
+}
+#endif
+
 struct TubeView: View {
   let source: WidgetSource
   let width: CGFloat
@@ -64,6 +117,11 @@ struct TubeView: View {
       }
       .clipShape(RoundedRectangle(cornerRadius: radius - inset, style: .circular))
       .padding(inset)
+#if os(iOS)
+      if let windows = source.quotaWindows {
+        QuotaWindowMarks(windows: windows, width: width, height: height)
+      }
+#endif
       RoundedRectangle(cornerRadius: radius, style: .circular)
         .strokeBorder(source.emphasized ? WidgetPalette.ink2 : WidgetPalette.ink4, lineWidth: source.emphasized ? 1 : 0.5)
     }
@@ -214,11 +272,24 @@ struct SourceColumn: View {
   }
 
   var body: some View {
+#if os(iOS)
+    let windows = source.quotaWindows
+    let showsLegend = windows != nil && tubeWidth >= 28 && tubeHeight >= 48
+    let legendSpace: CGFloat = showsLegend ? 24 : 0
+#else
+    let legendSpace: CGFloat = 0
+#endif
     VStack(spacing: 0) {
       SourceValue(source: source, size: valueSize, unitSize: unitSize)
         .frame(height: valueSize + 2 + (creditHeader ? unitSize + 3 : 0), alignment: creditHeader ? .top : .bottom)
-      TubeView(source: source, width: tubeWidth, height: tubeHeight - (creditHeader ? unitSize + 3 : 0))
+      TubeView(source: source, width: tubeWidth, height: tubeHeight - (creditHeader ? unitSize + 3 : 0) - legendSpace)
         .padding(.top, stacked ? 6 : 4)
+#if os(iOS)
+      if showsLegend, let windows {
+        QuotaWindowLegend(windows: windows, format: format, size: 9)
+          .padding(.top, 2)
+      }
+#endif
       Group {
         if stacked {
           VStack(spacing: 4) {
@@ -311,10 +382,11 @@ struct QuotaWidgetView: View {
   var path: [String] = []
   var parent: WidgetSource? = nil
   var page = 0
+  var allSubscriptions = false
   @Environment(\.widgetFamily) private var family
 
   private func paged(_ sources: [WidgetSource], capacity: Int) -> WidgetPage {
-    WidgetPage(sources, capacity: capacity, page: parent == nil ? 0 : page)
+    WidgetPage(sources, capacity: capacity, page: parent == nil && !allSubscriptions ? 0 : page)
   }
 
   private func noted(_ column: SourceColumn, _ note: HiddenNote?) -> SourceColumn {
@@ -337,6 +409,40 @@ struct QuotaWidgetView: View {
       .buttonStyle(.plain)
     } else {
       noted(build(false), note)
+    }
+  }
+
+  @ViewBuilder
+  private func pagerButton(_ pages: WidgetPage, _ format: WidgetFormat) -> some View {
+    if let next = pages.next, let label = pages.label {
+      Button(intent: ToggleQuotaGroupIntent(scope: scope, path: path, page: next)) {
+        HStack(spacing: 3) {
+          Text(label).font(.system(size: 11, weight: .medium)).monospacedDigit()
+            .foregroundStyle(WidgetPalette.ink2).lineLimit(1)
+          Image(systemName: "chevron.right").font(.system(size: 9.5, weight: .semibold))
+            .foregroundStyle(WidgetPalette.ink3)
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 20)
+        .background(Capsule().fill(WidgetPalette.tile))
+        .overlay(Capsule().strokeBorder(WidgetPalette.line, lineWidth: 0.5))
+        .contentShape(Capsule())
+      }
+      .buttonStyle(.plain)
+      .fixedSize()
+      .accessibilityLabel(pages.action(format))
+      .accessibilityValue(pages.progress(format))
+    }
+  }
+
+  @ViewBuilder
+  private func topPager(_ pages: WidgetPage, _ format: WidgetFormat) -> some View {
+    if allSubscriptions, pages.next != nil {
+      HStack(spacing: 4) {
+        Spacer(minLength: 0)
+        pagerButton(pages, format)
+      }
+      .frame(height: 20)
     }
   }
 
@@ -399,25 +505,7 @@ struct QuotaWidgetView: View {
       .accessibilityLabel(format.s("pageBack"))
       .accessibilityValue(parent.name + (parent.value.map { " \($0)\(parent.unit ?? "")" } ?? "")
                           + (note.map { ", " + $0.text(format) } ?? ""))
-      if let next = pages.next, let label = pages.label {
-        Button(intent: ToggleQuotaGroupIntent(scope: scope, path: path, page: next)) {
-          HStack(spacing: 3) {
-            Text(label).font(.system(size: 11, weight: .medium)).monospacedDigit()
-              .foregroundStyle(WidgetPalette.ink2).lineLimit(1)
-            Image(systemName: "chevron.right").font(.system(size: 9.5, weight: .semibold))
-              .foregroundStyle(WidgetPalette.ink3)
-          }
-          .padding(.horizontal, 8)
-          .frame(height: 20)
-          .background(Capsule().fill(WidgetPalette.tile))
-          .overlay(Capsule().strokeBorder(WidgetPalette.line, lineWidth: 0.5))
-          .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .fixedSize()
-        .accessibilityLabel(pages.action(format))
-        .accessibilityValue(pages.progress(format))
-      }
+      pagerButton(pages, format)
       Spacer(minLength: 4)
       if let trailing {
         Text(trailing).font(.system(size: 10.5, weight: warn ? .medium : .regular))
@@ -459,8 +547,12 @@ struct QuotaWidgetView: View {
       let pages = paged(sources.prefix(pinnedCount) + (subscriptions.isEmpty ? rest : subscriptions), capacity: QuotaColumns.small)
       let list = pages.rows
       let stale = format.staleLabel(minimumHours: 6)
+      let pager = allSubscriptions && pages.next != nil
       let credit = list.contains { $0.reserve && $0.value != nil && $0.unit != nil }
       VStack(spacing: 0) {
+        if pager {
+          topPager(pages, format).padding(.bottom, 4)
+        }
         if let parent {
           header(parent, pages: pages, format: format, trailing: nil, warn: false, below: stale,
                  adaptive: pages.next != nil || stale != nil).padding(.bottom, 4)
@@ -472,7 +564,7 @@ struct QuotaWidgetView: View {
           ForEach(list) { source in
             column(source, format: format) { expandable in
               SourceColumn(source: source, format: format, tubeWidth: 22,
-                           tubeHeight: (stale == nil && parent == nil ? 62 : stale != nil && parent != nil ? 28 : 44) - noteRoom(list, format: format),
+                           tubeHeight: (stale == nil && parent == nil && !pager ? 62 : stale != nil && (parent != nil || pager) ? 28 : 44) - noteRoom(list, format: format),
                            valueSize: 16, unitSize: 9.5, nameSize: 10, whenSize: 10, stacked: true, coarseWhen: true,
                            creditHeader: credit, expandable: expandable)
             }
@@ -483,9 +575,13 @@ struct QuotaWidgetView: View {
     case .systemLarge:
       let pages = paged(sources, capacity: QuotaColumns.large)
       let list = pages.rows
+      let pager = allSubscriptions && pages.next != nil
       let credit = list.contains { $0.reserve && $0.value != nil && $0.unit != nil }
       VStack(spacing: 0) {
         let stale = format.staleLabel(minimumHours: 6) != nil
+        if pager {
+          topPager(pages, format).padding(.bottom, 2)
+        }
         if let parent {
           header(parent, pages: pages, format: format, trailing: format.updatedLabel(), warn: stale)
         } else {
@@ -497,7 +593,7 @@ struct QuotaWidgetView: View {
         HStack(alignment: .top, spacing: list.count > 6 ? 2 : 4) {
           ForEach(list) { source in
             column(source, format: format) { expandable in
-              SourceColumn(source: source, format: format, tubeWidth: 38, tubeHeight: (parent == nil ? 140 : 130) - noteRoom(list, format: format),
+              SourceColumn(source: source, format: format, tubeWidth: 38, tubeHeight: (parent == nil && !pager ? 140 : 130) - noteRoom(list, format: format),
                            valueSize: 20, unitSize: 12, nameSize: 10.5, whenSize: 10.5, stacked: true,
                            creditHeader: credit, expandable: expandable)
             }
@@ -513,8 +609,12 @@ struct QuotaWidgetView: View {
       let list = pages.rows
       let stacked = list.count > 4 && list.contains { $0.countLabel != nil || $0.expandable }
       let stale = format.staleLabel(minimumHours: 6)
+      let pager = allSubscriptions && pages.next != nil
       let credit = list.contains { $0.reserve && $0.value != nil && $0.unit != nil }
       VStack(spacing: 0) {
+        if pager {
+          topPager(pages, format).padding(.horizontal, 2).padding(.bottom, 4)
+        }
         if let parent {
           header(parent, pages: pages, format: format, trailing: stale, warn: true).padding(.horizontal, 2).padding(.bottom, 4)
         } else if let stale {
@@ -525,7 +625,7 @@ struct QuotaWidgetView: View {
           ForEach(list) { source in
             column(source, format: format) { expandable in
               SourceColumn(source: source, format: format, tubeWidth: 28,
-                           tubeHeight: (stale == nil && parent == nil ? 72 : 54) - (stacked ? 20 : 0) - noteRoom(list, format: format),
+                           tubeHeight: (stale == nil && parent == nil && !pager ? 72 : 54) - (stacked ? 20 : 0) - noteRoom(list, format: format),
                            valueSize: 18, unitSize: 11, stacked: stacked, creditHeader: credit, expandable: expandable)
             }
           }

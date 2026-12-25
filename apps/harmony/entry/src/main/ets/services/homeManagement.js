@@ -28,6 +28,10 @@ const formatRunTime = (value, locale) => {
   }
   return typeof value === 'string' ? value : '';
 };
+const manifestTools = (manifest) =>
+  Array.isArray(manifest?.tools)
+    ? manifest.tools.map((t) => (typeof t === 'string' ? t : String(t?.name || t?.id || ''))).filter(Boolean)
+    : [];
 export const offlinePreviewCount = DEVICE_MANAGEMENT_OFFLINE_PREVIEW_COUNT;
 
 function directoryLanguage(locale = '') {
@@ -79,7 +83,7 @@ class ManagementView {
       fail();
     if (this.host && (isSharedTaskPeer(this.host) || !this.app.available(this.host))) fail();
   }
-  async peer(channel, args = [], guard) {
+  async peer(channel, args = [], guard, timeoutMs) {
     const check = () => {
       this.guard();
       guard?.();
@@ -92,7 +96,7 @@ class ManagementView {
       await this.opening;
     }
     check();
-    const result = await this.app.requestHost(this.client, this.host, channel, args, check);
+    const result = await this.app.requestHost(this.client, this.host, channel, args, check, timeoutMs);
     check();
     return result;
   }
@@ -446,6 +450,27 @@ class ManagementView {
       throw feedbackError('schedule_uncertain');
     }
     const defaults = await this.peer('maker:get-new-maker-defaults', ['codex']);
+    const agentKind = defaults.selectedAgentKind || 'codex';
+    let desktop = true;
+    try {
+      const capabilities = await this.peer('maker:get-capabilities', [agentKind], undefined, 4_000);
+      if (capabilities?.supportsScheduleDesktopNotification === false) desktop = false;
+    } catch (error) {
+      this.guard();
+      if ([
+        'DEVICE_OFFLINE',
+        'NOT_CONNECTED',
+        'TRANSPORT_CLOSED',
+        'SOCKET_CLOSED',
+        'PEER_RESET',
+        'ACCESS_REVOKED',
+        'REMOTE_DISABLED',
+        'LINK_NOT_OPEN',
+        'PERMISSION_DENIED',
+      ].includes(error?.code)) {
+        throw error;
+      }
+    }
     const previous = new Set(this.rows.keys());
     try {
       return await this.peer('maker:schedule:create', [
@@ -456,12 +481,12 @@ class ManagementView {
           timezone,
           kind: 'cron',
           recurring: true,
-          agentKind: defaults.selectedAgentKind || 'codex',
+          agentKind,
           useWorktree: false,
           workspaceKind: workingDir ? 'project' : 'dialogue',
           ...(workingDir ? { workingDir } : {}),
           ...(model ? { model } : {}),
-          notify: { desktop: true },
+          notify: { desktop },
         },
       ]);
     } catch (error) {
@@ -559,9 +584,7 @@ class ManagementView {
       let permissions = Array.isArray(g.manifest?.permissions)
         ? g.manifest.permissions.map((p) => (typeof p === 'string' ? p : String(p?.id || p?.scope || p?.kind || ''))).filter(Boolean)
         : [];
-      const tools = Array.isArray(g.manifest?.tools)
-        ? g.manifest.tools.map((t) => (typeof t === 'string' ? t : String(t?.name || t?.id || ''))).filter(Boolean)
-        : [];
+      const tools = manifestTools(g.manifest);
       let resourceActions = [];
       let resourceDetail = '';
       let hasReadme = false;
@@ -614,7 +637,7 @@ class ManagementView {
       author: String(detail?.author || ''),
       description: String(detail?.description || detail?.summary || ''),
       permissions,
-      tools: [],
+      tools: manifestTools(detail?.manifest),
       hasReadme: !!detail?.readme,
       readmeText: typeof detail?.readme === 'string' ? detail.readme : '',
       actions: [],

@@ -193,6 +193,26 @@ test('Host session activity tracker keeps silent-stop continuation open, suppres
   }
 });
 
+test('Host Worker completion stays quiet and archive clears a Worker with no live activity', () => {
+  const emitted = [];
+  const tracker = createHostSessionActivityTracker({
+    emit: payload => emitted.push(payload),
+    isOrcaWorker: id => id.startsWith('worker-'),
+    minIntervalMs: 0,
+  });
+  try {
+    const sessionId = 'worker-active';
+    tracker.handleEvent({ sessionId, event: { type: 'status', data: { isRunning: true } } });
+    tracker.handleEvent({ sessionId, event: { type: 'done', data: {} } });
+    assert.equal(tracker.getSessionActivitySnapshots().find(item => item.sessionId === sessionId)?.attention, false);
+    const archivedId = 'worker-archived';
+    tracker.handleEvent({ type: 'session_changed', sessionId: archivedId, patch: { status: 'archived' } });
+    assert.deepEqual(emitted.at(-1), { sessionId: archivedId, phase: 'completed', compactDetail: '', attention: false });
+  } finally {
+    tracker.dispose();
+  }
+});
+
 test('Host session activity tracker handles silent-stop pending, turn_stopped, post-TTL archive, hydration, and stream coalescing', async () => {
   const emitted = [];
   let now = 20_000;
@@ -521,6 +541,28 @@ test('Host session activity tracker projects post-turn background work as runnin
     tracker.handleEvent({ type: 'session_background_work', sessionId: 's-bg-defer', active: false, turnStarting: true });
     tracker.handleEvent({ sessionId: 's-bg-defer', event: { type: 'status', data: { isRunning: true } } });
     assert.equal(tracker.getSessionActivity('s-bg-defer')?.phase, 'running');
+  } finally {
+    tracker.dispose();
+  }
+});
+
+test('Host session activity reports when an automatic run started and drops it for user turns', () => {
+  const emitted = [];
+  let now = 90_000;
+  const tracker = createHostSessionActivityTracker({
+    emit: payload => emitted.push(payload), minIntervalMs: 0, streamCoalesceMs: 0, now: () => now,
+  });
+  const run = turnOrigin => tracker.handleEvent({ sessionId: 's-auto', event: { type: 'status', turnOrigin, data: { isRunning: true } } });
+  try {
+    run({ kind: 'scheduler', scheduleId: 'watch', runId: 'run-1' });
+    assert.equal(tracker.getSessionActivity('s-auto')?.autoRunStartedAtMs, 90_000);
+    assert.equal(emitted.at(-1)?.autoRunStartedAtMs, 90_000);
+    tracker.handleEvent({ sessionId: 's-auto', event: { type: 'done', data: {} } });
+    now += 1_000;
+    run({ kind: 'user' });
+    assert.equal(tracker.getSessionActivity('s-auto')?.phase, 'running');
+    assert.equal(tracker.getSessionActivity('s-auto')?.autoRunStartedAtMs, undefined);
+    assert.equal(emitted.at(-1)?.autoRunStartedAtMs, undefined);
   } finally {
     tracker.dispose();
   }

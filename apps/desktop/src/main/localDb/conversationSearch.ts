@@ -3,7 +3,12 @@ import { parseOrcaRemoteLead } from '../../shared/orcaRemoteWorker.js';
 import { matchesPluginSessionSource, parsePluginSessionSource } from '@cindy/maker-shared/mcp-apps';
 import { PLUGIN_SESSION_SOURCE_SQL } from './sessionQueries.js';
 import { normalizeTaskTags } from '@cindy/maker-shared';
-import { conversationSearchStatusScope, matchExplicitConversationSearchText, parseConversationSearchQuery } from '@cindy/maker-shared/conversation-search';
+import {
+  conversationSearchStatusScope,
+  foldConversationSearchCase,
+  matchExplicitConversationSearchText,
+  parseConversationSearchQuery,
+} from '@cindy/maker-shared/conversation-search';
 import { and, desc, eq, gte, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { normalizeProjectOrderPath } from '@cindy/maker-shared/project-order-sync';
 import { directRoomSourceId } from '../companion-cloud/directRoom.js';
@@ -35,10 +40,11 @@ import { projectStoredMessageContent } from './mapper.js';
 import { normalizeDbEngineKind } from '../../shared/agentKindConversion.js';
 import {
   buildExplicitAllTokensMessagesFtsMatch,
+  buildExplicitCloudHistorySegmentedCjkFtsMatch,
   buildExplicitFallbackMessagesFtsMatch,
   buildExplicitMessagesFtsMatch,
   classifyVisibleFtsMatchTier,
-  isSingleUnderscoreIdentifier,
+  isSingleCompoundIdentifier,
   visibleTextMatchesMessagesFtsQuery,
 } from './chatHistorySearch.pure.js';
 import {
@@ -58,6 +64,8 @@ const EXPLICIT_CONTENT_PAGE_LIMIT = 200;
 const EXPLICIT_CONTENT_MAX_PAGES = 5;
 const EXACT_MATCH_SCORE_BOOST = 200;
 const ALL_TOKENS_SCORE_BOOST = 50;
+const CLOUD_HISTORY_PREFIX_END = 'cloud-history;';
+const CLOUD_HISTORY_MULTI_BLOCK_GLOB = '[[]*{*}*,*{*';
 const SEARCH_ROLES = ['user', 'assistant', 'ask_user', 'plan_review'] as const;
 const ACTIVE_STATUSES = ['active'] as const;
 const VISIBLE_STATUSES = ['active', 'archived'] as const;
@@ -130,7 +138,7 @@ export async function searchConversations(
   const skipVector =
     request.semanticMode === 'keyword' ||
     parsedQuery.explicit ||
-    isSingleUnderscoreIdentifier(query);
+    isSingleCompoundIdentifier(query);
   if (filters.sessionIds && filters.sessionIds.length === 0) {
     return {
       query,
@@ -152,7 +160,7 @@ export async function searchConversations(
   for (const row of aliasRows) {
     if (!row.projectKey.startsWith('local:') || !row.projectKey.slice(6).trim() || !row.alias.trim()) continue;
     const path = normalizeProjectOrderPath(row.projectKey.slice(6));
-    if (!aliasesByPath.has(path)) aliasesByPath.set(path, row.alias.trim().toLowerCase());
+    if (!aliasesByPath.has(path)) aliasesByPath.set(path, foldConversationSearchCase(row.alias.trim()));
   }
   const pluginSource = filters.pluginSource;
   const sourceCandidates = Array.isArray(pluginSource) ? candidates.filter(row =>
@@ -222,7 +230,7 @@ export async function searchConversations(
       const taskProjectDir = parseHistoryCompanion(row.companionJson)?.taskProjectDir;
       const projectDir = taskProjectDir ?? row.projectDir ?? row.workingDir;
       if (!parsedQuery.explicit && !match && (taskProjectDir || row.workspaceKind === 'project') && !row.remoteHostId && projectDir
-        && aliasesByPath.get(normalizeProjectOrderPath(projectDir))?.includes(query.toLowerCase())) {
+        && aliasesByPath.get(normalizeProjectOrderPath(projectDir))?.includes(foldConversationSearchCase(query))) {
         match = { score: 0, indices: [] };
       }
       if (!match) return null;
@@ -248,24 +256,54 @@ export async function searchConversations(
     const fallbackMatch = buildExplicitFallbackMessagesFtsMatch(parsedQuery.terms, explicitJoin);
     const compareExplicitHits = (a: { createdAt: number; id: string }, b: { createdAt: number; id: string }) =>
       b.createdAt - a.createdAt || b.id.localeCompare(a.id);
-    const scanExplicitMatches = async (match: string | null, maxPages: number): Promise<boolean> => {
+    type ExplicitMatchRow = {
+      rowid: number;
+      id: string;
+      sessionId: string;
+      clientId: string;
+      role: ConversationSearchContentHit['role'];
+      content: string;
+      agentMeta: string | null;
+      createdAt: number;
+    };
+    const scanExplicitMatches = async (
+      match: string | null,
+      maxPages: number,
+      options?: { cloudHistoryOnly?: boolean },
+    ): Promise<boolean> => {
+      const cloudHistoryOnly = options?.cloudHistoryOnly === true;
       let capped = false;
+      let cursor: { createdAt: number; id: string } | null = null;
       for (let page = 0; page < maxPages; page++) {
-        const rows = await readClient().query<{
-          rowid: number; id: string; sessionId: string; clientId: string;
-          role: ConversationSearchContentHit['role']; content: string; agentMeta: string | null; createdAt: number;
-        }>(`SELECT m.rowid, m.id, m.session_id AS sessionId, m.client_id AS clientId,
+        const cursorClause: string = cloudHistoryOnly && cursor ? 'AND (m.created_at, m.id) < (?, ?)' : '';
+        const roleClause = cloudHistoryOnly
+          ? "AND m.role = 'assistant' AND m.client_id >= ? AND m.client_id < ? AND m.content GLOB ?"
+          : "AND m.role IN ('user', 'assistant', 'ask_user', 'plan_review')";
+        const paginationClause = cloudHistoryOnly ? 'LIMIT ?' : 'LIMIT ? OFFSET ?';
+        const queryParams: unknown[] = [JSON.stringify(allowedSessionIds)];
+        if (cloudHistoryOnly) {
+          queryParams.push(
+            COMPANION_HISTORY_CLIENT_PREFIX,
+            CLOUD_HISTORY_PREFIX_END,
+            CLOUD_HISTORY_MULTI_BLOCK_GLOB,
+          );
+        }
+        if (match) queryParams.push(match);
+        if (cloudHistoryOnly && cursor) queryParams.push(cursor.createdAt, cursor.id);
+        queryParams.push(EXPLICIT_CONTENT_PAGE_LIMIT + 1);
+        if (!cloudHistoryOnly) queryParams.push(page * EXPLICIT_CONTENT_PAGE_LIMIT);
+
+        const rows: ExplicitMatchRow[] = await readClient().query<ExplicitMatchRow>(`SELECT m.rowid, m.id, m.session_id AS sessionId, m.client_id AS clientId,
             m.role, m.content, m.agent_meta AS agentMeta, m.created_at AS createdAt
             FROM messages m JOIN sessions s ON s.id = m.session_id
             WHERE m.session_id IN (SELECT value FROM json_each(?))
               AND m.rewind_at IS NULL AND (s.cleared_at IS NULL OR m.created_at > s.cleared_at)
-              AND m.role IN ('user', 'assistant', 'ask_user', 'plan_review')
+              ${roleClause}
               ${match ? 'AND m.id IN (SELECT message_id FROM messages_fts WHERE messages_fts MATCH ?)' : ''}
-            ORDER BY m.created_at DESC, m.id DESC LIMIT ? OFFSET ?`, [
-              JSON.stringify(allowedSessionIds), ...(match ? [match] : []),
-              EXPLICIT_CONTENT_PAGE_LIMIT + 1, page * EXPLICIT_CONTENT_PAGE_LIMIT,
-            ]);
-        for (const row of rows.slice(0, EXPLICIT_CONTENT_PAGE_LIMIT)) {
+              ${cursorClause}
+            ORDER BY m.created_at DESC, m.id DESC ${paginationClause}`, queryParams);
+        const pageRows: ExplicitMatchRow[] = rows.slice(0, EXPLICIT_CONTENT_PAGE_LIMIT);
+        for (const row of pageRows) {
           if (seenMessageIds.has(row.id)) continue;
           const bucket = hitsBySession.get(row.sessionId);
           if (bucket && bucket.length >= 3 && compareExplicitHits(row, bucket[2]!) >= 0) continue;
@@ -292,6 +330,11 @@ export async function searchConversations(
         }
         if (rows.length <= EXPLICIT_CONTENT_PAGE_LIMIT) break;
         capped = page === maxPages - 1;
+        if (cloudHistoryOnly) {
+          const lastRow = pageRows[pageRows.length - 1];
+          if (!lastRow) break;
+          cursor = { createdAt: lastRow.createdAt, id: lastRow.id };
+        }
       }
       return capped;
     };
@@ -301,6 +344,18 @@ export async function searchConversations(
     let poolCapped = false;
     for (const match of explicitMatches) {
       poolCapped = (await scanExplicitMatches(match, EXPLICIT_CONTENT_MAX_PAGES)) || poolCapped;
+    }
+    if (phraseMatch !== null) {
+      const cloudHistoryCjkMatch = buildExplicitCloudHistorySegmentedCjkFtsMatch(
+        parsedQuery.terms,
+        explicitJoin,
+      );
+      if (cloudHistoryCjkMatch !== null) {
+        poolCapped =
+          (await scanExplicitMatches(cloudHistoryCjkMatch, EXPLICIT_CONTENT_MAX_PAGES, {
+            cloudHistoryOnly: true,
+          })) || poolCapped;
+      }
     }
     const hits = [...hitsBySession.values()]
       .flat()

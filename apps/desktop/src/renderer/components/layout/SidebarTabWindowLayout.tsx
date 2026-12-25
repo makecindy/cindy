@@ -4,6 +4,7 @@ import { PanelRight } from 'lucide-react';
 import { SUBAGENT_PROVIDERS } from '@cindy/maker-shared/subagent-workspace';
 
 import { RightSidebarShell } from '@/features/right-sidebar/RightSidebarShell';
+import { DisableAutoSidebarPreviewProvider } from '@/components/chat/SidebarPreviewAction';
 import { ToastContainer } from '@/components/ui/toast';
 import { useDeviceLinkRemoteProjects } from '@/features/device-link/useDeviceLinkRemoteProjects';
 import { mergeSidebarWindowBack } from '@/features/right-sidebar/lib/mergeSidebarWindowBack';
@@ -134,7 +135,7 @@ export function SidebarTabWindowLayout() {
               SUBAGENT_PROVIDERS.some((provider) => provider === rawPatch.selectedProvider)) {
             pendingSelection.current = next;
           }
-        } else if (targetTab?.kind === 'group-thread') {
+        } else if (targetTab?.kind === 'group-thread' || targetTab?.kind === 'dm-thread') {
           if (typeof rawPatch.focusMessageId === 'string' && rawPatch.focusMessageId) {
             filteredPatch.focusMessageId = rawPatch.focusMessageId;
           }
@@ -415,22 +416,24 @@ export function SidebarTabWindowLayout() {
     <div className="flex h-screen flex-col bg-content-area text-foreground">
       <div className="relative flex flex-1 flex-col overflow-hidden">
         {assignment && !tearingDown && (
-          <RightSidebarShell
-            sessionId={sessionId}
-            workdir={context?.workdir ?? ''}
-            remoteHostId={context?.remoteHostId ?? null}
-            deviceLinkDeviceId={context?.deviceLinkDeviceId}
-            subagentsAvailable={context?.subagentsAvailable}
-            shellVisible={windowVisible}
-            isMac={isMac}
-            unifiedTopbar
-            hostedTabIds={hostedTabIds}
-            onMergeBackTab={mergeBackTab}
-            onTabCreated={handleTabCreated}
-            onActiveTabChange={setActiveTabId}
-            topbarLeading={topbarLeading}
-            topbarTrailing={topbarTrailing}
-          />
+          <DisableAutoSidebarPreviewProvider>
+            <RightSidebarShell
+              sessionId={sessionId}
+              workdir={context?.workdir ?? ''}
+              remoteHostId={context?.remoteHostId ?? null}
+              deviceLinkDeviceId={context?.deviceLinkDeviceId}
+              subagentsAvailable={context?.subagentsAvailable}
+              shellVisible={windowVisible}
+              isMac={isMac}
+              unifiedTopbar
+              hostedTabIds={hostedTabIds}
+              onMergeBackTab={mergeBackTab}
+              onTabCreated={handleTabCreated}
+              onActiveTabChange={setActiveTabId}
+              topbarLeading={topbarLeading}
+              topbarTrailing={topbarTrailing}
+            />
+          </DisableAutoSidebarPreviewProvider>
         )}
         {(!windowVisible || !assignment || tearingDown || presentTabs.length === 0) && (
           <div className="absolute inset-0 z-raised flex items-center justify-center bg-[var(--panel-bg)]">
