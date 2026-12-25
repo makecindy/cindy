@@ -11,6 +11,7 @@ export function useUpdateStatus() {
   const [progress, setProgress] = useState<number | undefined>();
   const [download, setDownload] = useState<DownloadProgress | undefined>();
   const [downloadingVersion, setDownloadingVersion] = useState<string | undefined>();
+  const [hydrated, setHydrated] = useState(false);
 
   useEffect(() => {
     const api = window.electronAPI;
@@ -47,6 +48,7 @@ export function useUpdateStatus() {
             stopCheckingPoll();
           }
           setStatus(nextStatus);
+          setHydrated(true);
           if (snapshot.version) {
             setVersion(snapshot.version);
           } else if (nextStatus === 'idle' || nextStatus === 'checking' || nextStatus === 'error') {
@@ -80,6 +82,7 @@ export function useUpdateStatus() {
           stopCheckingPoll();
         }
         setStatus(payload.status);
+        setHydrated(true);
         if (payload.version) {
           setVersion(payload.version);
         } else if (payload.status === 'idle' || payload.status === 'error') {
@@ -119,5 +122,5 @@ export function useUpdateStatus() {
     };
   }, []);
 
-  return { status, version, errorCode, progress, download, downloadingVersion };
+  return { status, version, errorCode, progress, download, downloadingVersion, hydrated };
 }

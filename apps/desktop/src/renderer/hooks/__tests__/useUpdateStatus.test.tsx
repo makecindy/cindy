@@ -181,4 +181,23 @@ describe('useUpdateStatus', () => {
     expect(result.current.download).toBeUndefined();
     expect(result.current.downloadingVersion).toBeUndefined();
   });
+
+  it('reports hydrated=false until the first snapshot or live status event arrives', async () => {
+    let resolveStatus!: (value: unknown) => void;
+    const getUpdateStatus = vi.fn().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveStatus = resolve;
+        }),
+    );
+    installApi(getUpdateStatus);
+    const { result } = renderHook(() => useUpdateStatus());
+    expect(result.current.hydrated).toBe(false);
+
+    await act(async () => {
+      resolveStatus({ status: 'idle' });
+      await Promise.resolve();
+    });
+    expect(result.current.hydrated).toBe(true);
+  });
 });

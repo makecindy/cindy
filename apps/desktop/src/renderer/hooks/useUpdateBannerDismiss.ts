@@ -84,18 +84,20 @@ export function dismissUpdateBanner(currentStatus: string, currentVersion: strin
     reason: 'user',
     dismissedStatus: currentStatus,
     dismissedVersion: currentVersion,
-    decidedVersion: state.decidedVersion,
+    decidedVersion: updateBannerDecisionVersion(currentVersion),
     pinnedByUser: false,
   };
   emit();
 }
 
 export function clearUpdateBannerReveal() {
+  const clearDownloadingDismiss = state.dismissed && state.dismissedStatus === 'downloading';
   if (
     !state.revealRequested
     && state.revealBoundKey === null
     && !state.pinnedByUser
     && state.decidedVersion === null
+    && !clearDownloadingDismiss
   ) return;
   state = {
     ...state,
@@ -103,6 +105,14 @@ export function clearUpdateBannerReveal() {
     revealBoundKey: null,
     pinnedByUser: false,
     decidedVersion: null,
+    ...(clearDownloadingDismiss
+      ? {
+          dismissed: false,
+          reason: null,
+          dismissedStatus: null,
+          dismissedVersion: null,
+        }
+      : {}),
   };
   emit();
 }
@@ -147,14 +157,17 @@ export function markUpdateBannerAutoShown(currentVersion: string | null) {
 
 export function restoreUpdateBanner(opts?: { pin?: boolean }) {
   if (!state.dismissed) return;
+  const pin = opts?.pin !== false;
   state = {
     ...state,
     dismissed: false,
     reason: null,
     dismissedStatus: null,
     dismissedVersion: null,
-    decidedVersion: state.decidedVersion,
-    pinnedByUser: opts?.pin !== false,
+    decidedVersion: pin
+      ? (state.decidedVersion ?? updateBannerDecisionVersion(state.dismissedVersion))
+      : state.decidedVersion,
+    pinnedByUser: pin,
   };
   emit();
 }
@@ -233,6 +246,7 @@ export function useUpdateBannerDismiss() {
     dismissedVersion: snap.dismissedVersion,
     dismiss: dismissUpdateBanner,
     restore: restoreUpdateBanner,
+    clearReveal: clearUpdateBannerReveal,
     pinnedByUser: snap.pinnedByUser,
     deferBecauseBusy: deferUpdateBannerBecauseBusy,
     markAutoShown: markUpdateBannerAutoShown,

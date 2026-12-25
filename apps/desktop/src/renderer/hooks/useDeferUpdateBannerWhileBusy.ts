@@ -31,6 +31,7 @@ async function probeBusy(): Promise<boolean> {
 export function useDeferUpdateBannerWhileBusy(
   status: string,
   version: string | undefined,
+  hydrated = true,
 ): boolean {
   const dismissApi = useUpdateBannerDismiss();
   const apiRef = useRef(dismissApi);
@@ -43,10 +44,13 @@ export function useDeferUpdateBannerWhileBusy(
     && !dismissApi.isDecidedFor(versionOrNull);
 
   useEffect(() => {
+    if (!hydrated) return;
     if (status === 'idle' || status === 'error') {
       clearUpdateBannerReveal();
-      return;
     }
+  }, [hydrated, status]);
+
+  useEffect(() => {
     if (!isRevealableUpdateStatus(status)) return;
 
     if (getUpdateBannerDismissState().revealRequested) {

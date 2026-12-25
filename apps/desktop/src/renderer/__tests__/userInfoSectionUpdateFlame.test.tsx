@@ -257,4 +257,70 @@ describe('UserInfoSection update flame during downloads', () => {
     expect(getUpdateBannerDismissState().dismissed).toBe(false);
     expect(isUpdateBannerPinnedFor('1.2.4')).toBe(true);
   });
+
+  it('clears the downloading reopen flame after an error so a same-version background retry stays quiet and a manual retry reopens cleanly', async () => {
+    resetUpdateBannerDismissStoreForTests();
+    updateStatus.status = 'downloading';
+    updateStatus.version = '1.2.4';
+    updateStatus.downloadingVersion = '1.2.4';
+    updateStatus.download = {
+      phase: 'downloading',
+      loaded: 42,
+      total: 100,
+      percent: 42,
+      speedBps: 10,
+      etaSeconds: 8,
+    };
+    window.electronAPI.checkForUpdate = vi.fn().mockResolvedValue({ result: 'downloading' });
+    const renderTree = () => (
+      <>
+        <UpdateBanner isCollapsed={false} />
+        <UserInfoSection isCollapsed={false} onOpenUpdateNotice={vi.fn()} />
+      </>
+    );
+    const { rerender } = render(renderTree());
+
+    await act(async () => { await checkForUpdateWithToast((key) => key); });
+    expect(await screen.findByRole('progressbar')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'update.banner.dismissAria' }));
+    expect(screen.getByRole('button', { name: 'sidebar.user.reopenDownloadingBanner' })).toBeTruthy();
+
+    updateStatus.status = 'error';
+    updateStatus.version = undefined as unknown as string;
+    updateStatus.downloadingVersion = undefined;
+    updateStatus.download = undefined;
+    rerender(renderTree());
+    await act(async () => { await Promise.resolve(); });
+
+    updateStatus.status = 'downloading';
+    updateStatus.version = '1.2.4';
+    updateStatus.downloadingVersion = '1.2.4';
+    updateStatus.download = {
+      phase: 'downloading',
+      loaded: 15,
+      total: 100,
+      percent: 15,
+      speedBps: 10,
+      etaSeconds: 9,
+    };
+    rerender(renderTree());
+    await act(async () => { await Promise.resolve(); });
+
+    expect(screen.queryByRole('progressbar')).toBeNull();
+    expect(
+      screen.queryByRole('button', { name: 'sidebar.user.reopenDownloadingBanner' }),
+    ).toBeNull();
+    expect(screen.getByRole('button', { name: 'sidebar.user.viewReleaseNotes' })).toBeTruthy();
+
+    await act(async () => { await checkForUpdateWithToast((key) => key); });
+    expect(await screen.findByRole('progressbar')).toBeTruthy();
+    expect(isUpdateBannerPinnedFor('1.2.4')).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: 'update.banner.dismissAria' }));
+    const flame = screen.getByRole('button', { name: 'sidebar.user.reopenDownloadingBanner' });
+    fireEvent.click(flame);
+    expect(await screen.findByRole('progressbar')).toBeTruthy();
+    expect(isUpdateBannerPinnedFor('1.2.4')).toBe(true);
+  });
 });

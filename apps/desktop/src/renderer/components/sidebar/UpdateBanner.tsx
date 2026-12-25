@@ -44,13 +44,13 @@ export function UpdateBanner({
   onOpenVersionNotice,
   autoOpenPrerequisiteDialogs = true,
 }: UpdateBannerProps) {
-  const { status, version, downloadingVersion, errorCode, download } = useUpdateStatus();
+  const { status, version, downloadingVersion, errorCode, download, hydrated } = useUpdateStatus();
   const { effectiveLocale } = useLocale();
   const { dismissed, dismiss, reason, isPinnedFor } = useUpdateBannerDismiss();
   const isDownloading = status === 'downloading';
   const downloadingTarget = isDownloading ? (downloadingVersion ?? version) : undefined;
   const statusVersion = isDownloading ? downloadingTarget : version;
-  const hideUntilBusyDecision = useDeferUpdateBannerWhileBusy(status, statusVersion);
+  const hideUntilBusyDecision = useDeferUpdateBannerWhileBusy(status, statusVersion, hydrated);
   const [confirming, setConfirming] = useState(false);
   const [activitySummary, setActivitySummary] = useState<RelaunchActivitySummary | null>(null);
   const relaunchProbeRef = useRef(false);
@@ -600,8 +600,13 @@ export function FloatingUpdateBanner({
   enabled: boolean;
   ownsPrerequisiteDialogs?: boolean;
 } & Pick<UpdateBannerProps, 'onOpenVersionNotice'>) {
-  const { status, version, downloadingVersion } = useUpdateStatus();
-  const { revealRequested, dismissed, isPinnedFor } = useUpdateBannerDismiss();
+  const { status, version, downloadingVersion, hydrated } = useUpdateStatus();
+  const { revealRequested, dismissed, isPinnedFor, clearReveal } = useUpdateBannerDismiss();
+  useEffect(() => {
+    if (hydrated !== false && (status === 'idle' || status === 'error')) {
+      clearReveal?.();
+    }
+  }, [hydrated, status, clearReveal]);
   const currentVersion =
     status === 'downloading' ? (downloadingVersion ?? version ?? null) : (version ?? null);
   if (!enabled || (!revealRequested && (!isPinnedFor(currentVersion) || dismissed))) return null;
