@@ -1182,6 +1182,25 @@ describe('ModelSelector provider groups', () => {
     expect(screen.queryByRole('group', { name: /Fable 5/ })).toBeNull();
   });
 
+  it('emits a reselect of the highlighted model only when reselectEmitsChange is enabled', async () => {
+    const onProviderChange = vi.fn();
+    const first = renderSelector({ onProviderChange, reselectEmitsChange: true });
+    await openDropdown();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('option', { name: /Opus 4\.8/ }));
+    });
+    expect(onProviderChange).toHaveBeenCalledWith('anthropic', 'claude-opus-4-8', 'high');
+    first.unmount();
+
+    const ignored = vi.fn();
+    renderSelector({ onProviderChange: ignored });
+    await openDropdown();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('option', { name: /Opus 4\.8/ }));
+    });
+    expect(ignored).not.toHaveBeenCalled();
+  });
+
   it('returns the target provider effort for the same model id', async () => {
     const modelId = 'shared-model';
     const anthropicModel = {

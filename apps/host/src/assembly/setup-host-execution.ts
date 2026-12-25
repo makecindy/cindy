@@ -11,7 +11,7 @@ import { getAppDataDir, getUserDataDir } from '../../../desktop/src/main/userDat
 import { createSetupMigrationService } from '../../../desktop/src/main/setup-migration/service.js';
 import type { SetupSettingsGroup } from '../../../desktop/src/main/setup-migration/settingsGroups.js';
 import {
-  setupGlobalSkills, setupLocalSkillImporter, setupLocalSkillState, setupSkillEnabledSetter, setupSkillLookup, setupTransferClient,
+  setupLocalSkillImporter, setupLocalSkillState, setupSkillEnabledSetter, setupSkillLookup, setupTransferClient,
   type SetupPreviewSkill, type TargetSkillFact,
 } from '../../../desktop/src/main/setup-migration/setupLocalSkillPortsCore.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
@@ -105,8 +105,7 @@ function transferCall(link: SetupLink, peer: string, admission: () => void) {
 }
 
 export function createSetupHostExecution(sources: SetupHostExecutionSources): SetupHostExecutor {
-  const list = async (requireUnique?: string) => setupGlobalSkills(await sources.scanSkills(), requireUnique);
-  const findSkill = setupSkillLookup(list, getSkillInstallLockOwner);
+  const findSkill = setupSkillLookup(sources.scanSkills, getSkillInstallLockOwner);
   const setSkillEnabled = setupSkillEnabledSetter({
     acquire: name => tryAcquireSkillInstallLock(name, 'market-uninstall'),
     setEnabled: sources.setSkillEnabled,
