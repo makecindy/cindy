@@ -6,6 +6,7 @@ sidebar:
 sources:
   - "apps/desktop/src/renderer/features/bots/BotDmThreadHost.tsx"
   - "apps/desktop/src/renderer/components/chat/MessageActionBar.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/EmptyProjectsDialog.tsx"
   - "apps/desktop/src/renderer/features/cc-agent/NewMakerDraftRoute.tsx"
   - "apps/desktop/src/renderer/state/newMakerDraft.ts"
   - "apps/desktop/src/renderer/features/bots/TeammatesSection.tsx"
@@ -162,6 +163,10 @@ verifiedRevision: 1f5c4c3a79f0886b5f9fc1d3f6d1957f62e98368
 
 菜单只列出已启用且获准打开该类型文件的插件。如果所选插件未能打开文件，可以重新右键选择其他方式。其他电脑上的文件和缓存的附件不显示插件选项。
 
+## 在伙伴私聊中开启侧边追问
+
+在桌面端的伙伴一对一主聊里，等第一轮回复完成后，点右栏的 **+** 并选择**新建侧边追问**，也可以选中回复中的一段文字后点**侧边追问**，或输入 `/side`。选中的文字会成为引用，`/side` 后的文字会成为问题草稿。侧边追问沿用已完成的对话上下文，主聊可以继续运行。
+
 ## 回到之前的一轮提问
 
 在桌面端的任务或伙伴私聊中，当已加载至少四轮提问且左侧空间足够时，消息区左边会显示一列刻度。悬停可预览该轮内容，点击可跳到原消息。要对两类对话一起关闭刻度，请在设置中搜索「显示提问导航条」并关闭开关。
@@ -210,3 +215,9 @@ verifiedRevision: 1f5c4c3a79f0886b5f9fc1d3f6d1957f62e98368
 ## 置顶伙伴
 
 在桌面左侧的伙伴列表，右键点击伙伴并选择 **置顶**。本机和另一台电脑上的伙伴都可以置顶，其他同账号设备会在连上伙伴所在的电脑后显示相同的状态。在任意已连接的设备取消置顶，其他设备也会更新。
+
+## 批量移除本机空项目
+
+在侧栏打开任一本机项目的设置，点击「批量移除本机空项目」。列表会标明「无任务」或「仅有归档任务」。筛选隐藏的活动任务仍算在内。
+
+勾选项目，点击「核对所选项目」，按目录核对后点击「移除项目」。这会清除所选项目的别名、图标、置顶和最近目录记录，保留任务和磁盘文件。若有项目未完成，请检查列出的项目是否新增了活动任务，核对设置后再试。

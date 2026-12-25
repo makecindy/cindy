@@ -1,3 +1,4 @@
+import '../loaders/test-home.mjs';
 import { AppShortcutStore, APP_SHORTCUTS_FILE_NAME } from '../../../desktop/src/main/app-shortcuts/AppShortcutStore.js';
 import { BrowserBackendController } from '../../../desktop/src/main/mcp-integrations/browser-backend/controller.js';
 import { createBrowserBackendSettingsStore } from '../../../desktop/src/main/browser-backend-settings-store.js';

@@ -64,6 +64,7 @@ class FakeClient implements HostCrossRegionLinkClient {
   status = 'idle';
   started = 0;
   stopped = 0;
+  onStatusChange?: (cb: (status: string) => void) => () => void;
   private readonly frames = new Set<(frame: Envelope) => void>();
   private readonly streams = new Set<(peer: string, streamId: string) => void>();
   constructor(readonly config: HostCrossRegionClientConfig) {}
@@ -1128,4 +1129,61 @@ test('live core drops superseded old credential after rejected /session response
   assert.equal(left, true);
   const leaveReq = h.requests.find(r => r.path.endsWith('/leave'));
   assert.equal(leaveReq?.credential, SECRET_B);
+});
+
+test('onStateChanged isolates throwing listeners, tracks status/link-close/teardown, and permissionEpoch advances on ABA permission flip', async t => {
+  const statusListeners = new Set<(status: string) => void>();
+  const myClients: FakeClient[] = [];
+  const h = createHarness({
+    createClient: config => {
+      const client = new FakeClient(config);
+      client.onStatusChange = cb => {
+        statusListeners.add(cb);
+        return () => statusListeners.delete(cb);
+      };
+      myClients.push(client);
+      return client;
+    },
+  });
+  t.after(() => h.core.guestCrossRegion.stop());
+  let goodCalls = 0;
+  const offBad = h.core.onStateChanged(() => { throw new Error('listener boom'); });
+  const offGood = h.core.onStateChanged(() => { goodCalls += 1; });
+  h.start();
+  await flushMicrotasks();
+  assert.ok(goodCalls >= 1);
+
+  const hostPeer = providerShareHostPeer('s1', 'host-s1');
+  const ep1 = h.core.capturePeerHandle(hostPeer).permissionEpoch;
+
+  h.queue.push(async () => ({ shares: [makeShare('s1', { providerId: 'openai' })] }));
+  await h.core.refresh('cn');
+  const ep2 = h.core.capturePeerHandle(hostPeer).permissionEpoch;
+  assert.notEqual(ep2, ep1);
+
+  h.queue.push(async () => ({ shares: [makeShare('s1', { providerId: 'anthropic' })] }));
+  await h.core.refresh('cn');
+  const ep3 = h.core.capturePeerHandle(hostPeer).permissionEpoch;
+  assert.notEqual(ep3, ep2);
+  assert.notEqual(ep3, ep1);
+
+  const beforeStatus = goodCalls;
+  for (const cb of [...statusListeners]) cb('connecting');
+  assert.equal(goodCalls, beforeStatus + 1);
+
+  const beforeClose = goodCalls;
+  myClients[0]!.emitFrame({ v: 1, kind: 'link-close', src: hostPeer, payload: { reason: 'revoked' } });
+  assert.equal(goodCalls, beforeClose + 1);
+
+  const beforeTeardown = goodCalls;
+  h.core.guestCrossRegion.stop();
+  assert.ok(goodCalls > beforeTeardown);
+  assert.equal(statusListeners.size, 0);
+
+  offBad();
+  offGood();
+  const afterUnsub = goodCalls;
+  h.start();
+  await flushMicrotasks();
+  assert.equal(goodCalls, afterUnsub);
 });

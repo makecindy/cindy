@@ -3180,6 +3180,46 @@ it('clears model and claude cooldowns from all-empty models[] windows by group l
   expect(h.clearCooling).not.toHaveBeenCalled();
 });
 
+it('clears Antigravity model and claude cooldowns from legacy group-labeled windows without models', async () => {
+  const now = Date.now();
+  const AGY = '_ns__local__cindy-antigravity-acp:agy';
+  const AGY_PROVIDER = `acp-plugin:${AGY}`;
+  h.harnesses = [{ ...h.harnesses[0], key: AGY, ghostId: '_ns__local__cindy-antigravity-acp', harnessId: 'agy', name: 'Antigravity', reportsUsage: true }];
+  await updatePluginEnginePool(AGY, pool => ({
+    ...pool,
+    strategy: 'order',
+    accounts: [
+      ...pool.accounts.filter(account => account.id === 'default').map(account => ({ ...account, paused: true })),
+      ...[A, B].map(id => ({ id, paused: false, limit: 4, weight: 1 })),
+    ],
+  }));
+  h.cooling = { [AGY]: { [A]: { 'model:gemini-4-neon': now + 86_400_000 } } };
+  resetPluginEngineAccountsRuntimeForTests();
+  h.usage.set(A, {
+    updatedAt: now + 1_000,
+    windows: [
+      { label: 'Gemini Models · 5h', remainingPercent: 100, resetsAt: now + 3_600_000, windowMinutes: 300 },
+      { label: 'Gemini Models · weekly', remainingPercent: 85, resetsAt: now + 86_400_000, windowMinutes: 10_080 },
+      { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: now + 2 * 86_400_000, windowMinutes: 10_080 },
+    ],
+  });
+  await readPluginEnginePoolView(AGY_PROVIDER, undefined, true);
+  expect(h.clearCooling).toHaveBeenCalledWith(AGY, A, ['model:gemini-4-neon']);
+
+  h.clearCooling.mockClear();
+  h.cooling = { [AGY]: { [A]: { 'claude:opus': now + 86_400_000 } } };
+  resetPluginEngineAccountsRuntimeForTests();
+  h.usage.set(A, {
+    updatedAt: now + 2_000,
+    windows: [
+      { label: 'Gemini Models · weekly', remainingPercent: 0, resetsAt: now + 2 * 86_400_000, windowMinutes: 10_080 },
+      { label: 'Claude and GPT models · weekly', remainingPercent: 90, resetsAt: now + 86_400_000, windowMinutes: 10_080 },
+    ],
+  });
+  await readPluginEnginePoolView(AGY_PROVIDER, undefined, true);
+  expect(h.clearCooling).toHaveBeenCalledWith(AGY, A, ['claude:opus']);
+});
+
 it.each([
   { engine: 'antigravity:agy', expected: true },
   { engine: ENGINE, expected: undefined },
