@@ -683,6 +683,9 @@ describe('extractCommandOutputPathCandidates', () => {
       'report.txt',
     ]);
     expect(extractCommandOutputPathCandidates('cp source.txt report.txt')).toEqual(['report.txt']);
+    expect(extractCommandOutputPathCandidates(
+      'cp "/media/My Files/a.svg" "green.svg" && cp "/media/My Files/b.svg" red.svg && ls -l green.svg red.svg',
+    )).toEqual(['green.svg', 'red.svg']);
     expect(extractCommandOutputPathCandidates('copy source.txt report.txt')).toEqual([
       'report.txt',
     ]);

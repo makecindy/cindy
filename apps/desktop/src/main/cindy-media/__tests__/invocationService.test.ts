@@ -514,9 +514,9 @@ describe('Cindy Core media invocation state and security boundary', () => {
 
     it('keeps the original for delivery and shows a preview', async () => {
       const result = await generate(SVG);
-      expect(result).toMatchObject({ ok: true, status: 'complete', svg_urls: [original], xdt_image_urls: [preview] });
+      expect(result).toMatchObject({ ok: true, status: 'complete', svg_urls: [original], svg_embeddable: true, xdt_image_urls: [preview] });
       expect(result.hint).toContain('deliver_files');
-      expect(result.hint).toContain('嵌入 svg_urls');
+      expect(result.hint).toContain('改为嵌入 svg_urls');
       expect(mocks.svgPreview).toHaveBeenCalledExactlyOnceWith('/media/original.svg');
       const [svg, png] = mocks.ingestMedia.mock.calls.map(([params]) => params);
       expect(svg).toMatchObject({ mimeType: 'image/svg+xml', vector: true });
@@ -528,19 +528,31 @@ describe('Cindy Core media invocation state and security boundary', () => {
     it.each([
       ['yields nothing', () => mocks.svgPreview.mockResolvedValue(null)],
       ['fails', () => mocks.svgPreview.mockRejectedValue(new Error('no process'))],
-    ])('shows the original itself when rendering a preview %s', async (_label, arrange) => {
+    ])('delivers the original without showing it when rendering a preview %s', async (_label, arrange) => {
       arrange();
-      expect(await generate(SVG)).toMatchObject({ ok: true, svg_urls: [original], xdt_image_urls: [original] });
+      const result = await generate(SVG);
+      expect(result).toMatchObject({ ok: true, svg_urls: [original], svg_embeddable: false });
+      expect(result).not.toHaveProperty('xdt_image_urls');
+      expect(result.hint).toContain('deliver_files');
+      expect(result.hint).toContain('不要在回复中嵌入 svg_urls');
     });
 
-    it('shows the raster the provider returned next to the SVG and renders nothing', async () => {
-      expect(await generate(SVG, PNG)).toMatchObject({ ok: true, svg_urls: [original], xdt_image_urls: [raster] });
-      expect(mocks.svgPreview).not.toHaveBeenCalled();
+    it('shows the raster the provider returned next to the SVG and stores no second picture', async () => {
+      expect(await generate(SVG, PNG)).toMatchObject({ ok: true, svg_urls: [original], svg_embeddable: true, xdt_image_urls: [raster] });
       expect(mocks.ingestMedia).toHaveBeenCalledTimes(2);
     });
 
-    it('keeps every picture when only some of the SVGs came with a raster', async () => {
+    it('does not offer an SVG for display that cannot be rendered, even next to a raster', async () => {
+      mocks.svgPreview.mockResolvedValue(null);
+      const result = await generate(SVG, PNG);
+      expect(result).toMatchObject({ ok: true, svg_urls: [original], svg_embeddable: false, xdt_image_urls: [raster] });
+      expect(result.hint).toContain('不要在回复中嵌入 svg_urls');
+    });
+
+    it('keeps every picture when only some of the SVGs came with a raster or could be rendered', async () => {
       expect(await generate(SVG, SVG, PNG)).toMatchObject({ svg_urls: [original, original], xdt_image_urls: [raster, preview, preview] });
+      mocks.svgPreview.mockResolvedValueOnce(null);
+      expect(await generate(SVG, SVG)).toMatchObject({ svg_urls: [original, original], svg_embeddable: false, xdt_image_urls: [preview] });
     });
 
     it('trusts the declared type only for bytes that are no other media', async () => {

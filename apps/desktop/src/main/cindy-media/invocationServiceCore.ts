@@ -137,7 +137,9 @@ const PREPARED_INVOCATION_TTL_MS = 5 * 60 * 1_000;
 const MAX_INVOCATIONS = 128;
 const MAX_LOCAL_MEDIA_INPUT_BYTES = 50 * 1024 * 1024;
 const MAX_IMAGE_RESULT_BYTES = 32 * 1024 * 1024;
-const SVG_RESULT_HINT = 'svg_urls 是 SVG 原文件，xdt_image_urls 是它的预览图。在最终回复中只嵌入预览图一次，并把原文件交给用户：用 resolve_local_path 取得 SVG 的路径，复制到任务目录并起一个好认的 .svg 文件名，再用 deliver_files 交付。取不到路径，或任务目录在另一台电脑上（SSH 任务）时，改为在最终回复中嵌入 svg_urls 的地址，用户可以从图片另存原文件。';
+const SVG_DELIVERY_HINT = 'svg_urls 是 SVG 原文件，把它交给用户：用 resolve_local_path 取得路径，复制到任务目录并起一个好认的 .svg 文件名，再用 deliver_files 交付。';
+const SVG_EMBEDDABLE_HINT = SVG_DELIVERY_HINT + 'xdt_image_urls 是预览图，在最终回复中只嵌入预览图一次。取不到路径，或任务目录在另一台电脑上（SSH 任务）时，改为嵌入 svg_urls 的地址，用户可以从图片另存原文件。';
+const SVG_NOT_EMBEDDABLE_HINT = SVG_DELIVERY_HINT + '有 SVG 渲染不出预览图，直接显示可能让界面卡住，所以不要在回复中嵌入 svg_urls 的地址。有 xdt_image_urls 时只嵌入它们一次；告诉用户哪些没有预览图，文件可能很复杂，打开会比较慢。取不到路径，或任务目录在另一台电脑上（SSH 任务）时，如实说明原文件已保存，但在这个任务里交付不了。';
 const SVG_REFERENCE_MESSAGE = 'SVG 不能作为参考图，请改用同一次生成返回的预览图';
 const MAX_AUDIO_RESULT_BYTES = 128 * 1024 * 1024;
 const MAX_VIDEO_RESULT_BYTES = 256 * 1024 * 1024;
@@ -1191,14 +1193,11 @@ async function ingestResult(
   }
 }
 
-async function ingestSvgPreview(svgUrl: string, scope: MediaAuthScope, db: DbClient): Promise<string> {
-  try {
-    const preview = await runtime().renderSvgPreview(runtime().blobStore.resolveSafe(svgUrl).absPath);
-    if (preview) return await ingestResult({ buffer: preview, mimeType: 'image/png' }, scope, db);
-  } catch {
-    assertAuthScope(scope);
-  }
-  return svgUrl;
+async function renderSvg(svgUrl: string, scope: MediaAuthScope): Promise<Buffer | null> {
+  const { absPath } = runtime().blobStore.resolveSafe(svgUrl);
+  const preview = await runtime().renderSvgPreview(absPath).catch(() => null);
+  assertAuthScope(scope);
+  return preview;
 }
 
 async function materializeResults(
@@ -1263,12 +1262,16 @@ async function materializeResults(
       await media.dispose?.();
     }
   }
-  if (svgs.length > images.length) {
-    for (const svg of svgs) images.push(await ingestSvgPreview(svg, scope, db));
+  const showPreviews = svgs.length > images.length;
+  let embeddable = true;
+  for (const svg of svgs) {
+    const preview = await renderSvg(svg, scope);
+    if (!preview) embeddable = false;
+    else if (showPreviews) images.push(await ingestResult({ buffer: preview, mimeType: 'image/png' }, scope, db));
   }
   return {
     ...(images.length > 0 ? { xdt_image_urls: images } : {}),
-    ...(svgs.length > 0 ? { svg_urls: svgs } : {}),
+    ...(svgs.length > 0 ? { svg_urls: svgs, svg_embeddable: embeddable } : {}),
     ...(videos.length > 0 ? { xdt_video_urls: videos } : {}),
     ...(audio.length > 0
       ? { xdt_audio_tracks: audio.map((url) => ({ xdt_audio_url: url, kind: 'generated' })) }
@@ -1298,7 +1301,9 @@ function completedInvocationResult(invocation: StoredMediaInvocation): Record<st
     ...(media as Record<string, unknown>),
     ...(invocation.capability === 'image.generate' || invocation.capability === 'image.edit'
       ? {
-          hint: 'svg_urls' in media ? SVG_RESULT_HINT : '请在最终回复中使用返回的 cindy-media:// 地址只嵌入展示一次；若未嵌入，客户端会用工具结果兜底展示。',
+          hint: 'svg_embeddable' in media
+            ? media.svg_embeddable ? SVG_EMBEDDABLE_HINT : SVG_NOT_EMBEDDABLE_HINT
+            : '请在最终回复中使用返回的 cindy-media:// 地址只嵌入展示一次；若未嵌入，客户端会用工具结果兜底展示。',
         }
       : {}),
     ok: true,

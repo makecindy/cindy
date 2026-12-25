@@ -237,6 +237,7 @@ test('Host stores a generated SVG unchanged and shows a rendered picture of it',
   assert.equal(result.ok, true, JSON.stringify(result));
   const [original] = result.svg_urls as string[];
   const [shown] = result.xdt_image_urls as string[];
+  assert.equal(result.svg_embeddable, true);
   assert.ok(fs.readFileSync(hostBlobStore.resolveSafe(original).absPath).equals(f.svg));
   const { format, width } = await getSharp()(hostBlobStore.resolveSafe(shown).absPath).metadata();
   assert.deepEqual({ format, width }, { format: 'png', width: 1024 });
