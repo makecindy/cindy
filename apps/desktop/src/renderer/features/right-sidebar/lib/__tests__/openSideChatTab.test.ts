@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   close: vi.fn(), activate: vi.fn(), cache: vi.fn(), clear: vi.fn(), patch: vi.fn(), info: vi.fn(), error: vi.fn(),
   readBatch: vi.fn(), getDraft: vi.fn(), flushDraft: vi.fn(), draftHasContent: vi.fn(),
   findSession: vi.fn((_id: string) => null as Session | null),
+  botProfiles: [] as Array<{ id: string; status: string; hiddenAt?: number | null }>,
   device: null as string | null, tabs: [] as Array<{ id: string; kind: string; state: unknown }>,
   created: new Set<(payload: any, stamp?: any) => void>(),
   patched: new Set<(payload: any, stamp?: any) => void>(),
@@ -34,6 +35,7 @@ vi.mock('@/lib/makerTransport', () => ({
 vi.mock('@/features/device-link/stickySessionOrigin', () => ({ getStickySessionDeviceId: () => mocks.device }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({ remoteProjectsStore: { pinSessionOrigin: mocks.pin, mergeDeviceSessions: mocks.cache, applyPatch: mocks.patch, getDeviceName: () => 'Host' } }));
 vi.mock('@/lib/sessionsStore', () => ({ sessionsStore: { findById: (id: string) => mocks.findSession(id) } }));
+vi.mock('@/features/bots/botStore', () => ({ getBotProfiles: () => mocks.botProfiles }));
 vi.mock('@/lib/composerDraftStore', () => ({
   saveDraft: mocks.save,
   appendQuoteToDraft: mocks.quote,
@@ -95,6 +97,7 @@ describe('side chat task entry', () => {
     mocks.getDraft.mockReturnValue(undefined);
     mocks.draftHasContent.mockReturnValue(false);
     mocks.findSession.mockReturnValue(null);
+    mocks.botProfiles = [];
     const subscribe = (listeners: Set<any>) => (listener: any) => {
       listeners.add(listener); return () => listeners.delete(listener);
     };
@@ -405,6 +408,56 @@ describe('side chat task entry', () => {
       expect(await openSideChatTab('parent', { quote: 'selection in a topic' })).toBe(false);
       expect(mocks.create).not.toHaveBeenCalled();
     }
+  });
+
+  it.each([
+    ['hidden', { status: 'active', hiddenAt: 123 }],
+    ['paused', { status: 'paused', hiddenAt: null }],
+  ])('still restores and cleans up existing branches for a %s companion main chat', async (_label, profile) => {
+    mocks.botProfiles = [{ id: 'bot', ...profile }];
+    mocks.findSession.mockReturnValue({
+      id: 'parent', source: 'bot', status: 'active', companion: { id: 'bot', role: 'canonical' },
+    } as Session);
+    mocks.tabs = [{ id: 'gone', kind: 'side-chat', state: { sessionId: 'deleted-child' } }];
+    await restoreSideChatTabs('parent');
+    expect(mocks.list).toHaveBeenCalledWith('parent');
+    expect(mocks.close).toHaveBeenCalledWith('parent', 'gone', { skipBeforeClose: true });
+    expect(mocks.add).toHaveBeenCalledExactlyOnceWith('parent', 'side-chat', { sessionId: 'child', deviceId: null }, { activate: false });
+  });
+
+  it.each([
+    ['hidden', { status: 'active', hiddenAt: 123 }],
+    ['paused', { status: 'paused', hiddenAt: null }],
+  ])('keeps watching branches for a %s companion main chat', async (_label, profile) => {
+    mocks.botProfiles = [{ id: 'bot', ...profile }];
+    mocks.findSession.mockReturnValue({
+      id: 'parent', source: 'bot', status: 'active', companion: { id: 'bot', role: 'canonical' },
+    } as Session);
+    mocks.list.mockResolvedValue([]);
+    const stop = watchSideChatTabs('parent');
+    try {
+      await vi.waitFor(() => expect(mocks.list).toHaveBeenCalledWith('parent'));
+      mocks.list.mockResolvedValue([{ id: 'new-child' }]);
+      mocks.created.forEach(fn => fn({ sessionId: 'new-child' }));
+      await vi.waitFor(() => expect(mocks.add).toHaveBeenCalledWith('parent', 'side-chat',
+        { sessionId: 'new-child', deviceId: null }, { activate: false }));
+    } finally { stop(); }
+  });
+
+  it.each([
+    ['hidden', { status: 'active', hiddenAt: 123 }],
+    ['paused', { status: 'paused', hiddenAt: null }],
+  ])('does not create a new branch from a %s companion main chat', async (_label, profile) => {
+    mocks.botProfiles = [{ id: 'bot', ...profile }];
+    mocks.findSession.mockReturnValue({
+      id: 'parent', source: 'bot', status: 'active', companion: { id: 'bot', role: 'canonical' },
+    } as Session);
+    expect(sideChatUnavailableKey({
+      id: 'parent', source: 'bot', status: 'active', companion: { id: 'bot', role: 'canonical' },
+    } as Session)).toBe('chat.sideChat.mainTaskOnly');
+    expect(await openSideChatTab('parent', { quote: 'selected answer' })).toBe(false);
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(mocks.info).toHaveBeenCalledExactlyOnceWith('chat.sideChat.mainTaskOnly');
   });
 
   it('recovers remote branches after restart without stealing the active tab', async () => {
