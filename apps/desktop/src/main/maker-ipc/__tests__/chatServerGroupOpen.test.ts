@@ -148,6 +148,40 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     expect(local.dispose).toHaveBeenCalledTimes(1);
   });
 
+  it('does not reuse a historical detail page plan in the sidebar summary', async () => {
+    const historicalPlanId = '60000000-0000-4000-8000-000000000001';
+    const latestPlanId = '60000000-0000-4000-8000-000000000002';
+    const historicalMessage = { ...message, id: '50000000-0000-4000-8000-000000000002', seq: '2', content: [
+      { type: 'text', text: 'Historical plan' }, { namespace: 'cindy.plan', data: { planId: historicalPlanId } },
+    ] };
+    const latestMessage = { ...message, id: '50000000-0000-4000-8000-000000000003', seq: '3', content: [
+      { type: 'text', text: 'Latest plan' }, { namespace: 'cindy.plan', data: { planId: latestPlanId } },
+    ] };
+    const plan = (id: string, sourceMessageId: string) => ({
+      id, revision: 1, kind: 'work', source_message_id: sourceMessageId, request_text: 'Make a draft',
+      organizer_id: '20000000-0000-4000-8000-000000000001', creator_id: selfId, status: 'waiting', current_step: 0,
+      created_at: '2026-10-03T00:00:00Z', updated_at: '2026-10-03T00:00:01Z', steps: [],
+    });
+    fixture.page = [historicalMessage];
+    fixture.handle.mockImplementation(route => {
+      if (route.endsWith('/snapshot')) return { body: { room: room(rooms[0]), members: [], messages: [latestMessage], cursor: '57' } };
+      if (route.includes('/messages?')) return { body: fixture.page };
+      if (route.endsWith(`/plans?ids=${historicalPlanId}`)) return { body: [plan(historicalPlanId, historicalMessage.id)] };
+      if (route.endsWith(`/plans?ids=${latestPlanId}`)) return { body: [plan(latestPlanId, latestMessage.id)] };
+      return response(route);
+    });
+
+    await timed(() => service.getGroup(rooms[0], { beforeSequence: 2 }));
+    const listed = await timed(() => service.listGroups());
+    const listedPlans = listed.value.ok
+      ? (listed.value.groups[0] as (typeof listed.value.groups)[number] & { plans?: Array<{ id: string }> })?.plans
+      : undefined;
+
+    expect(listedPlans?.map(item => item.id)).toEqual([latestPlanId]);
+    expect(listed.routes).toContain(`/conversations/${rooms[0]}/plans?ids=${latestPlanId}`);
+    expect(listed.routes).not.toContain(`/conversations/${rooms[0]}/plans?ids=${historicalPlanId}`);
+  });
+
   it.each(['owner', 'endpoint'] as const)('cancels display history when changing %s', async (change) => {
     service.dispose();
     fixture.historyDispose.mockClear();
@@ -436,6 +470,7 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
       messageUpdates: [{ id: old.id, content: 'old reply edited' }] });
     expect(restored.routes.filter(route => /\/(snapshot|members|messages)(\?|\/|$)/.test(route))).toEqual([]);
     revoked = true;
+    await vi.advanceTimersByTimeAsync(30_000);
     expect((await timed(() => service.chatServer!.thread(input))).value).toMatchObject({ ok: false, errorCode: 'NOT_MEMBER' });
     expect(disk.size).toBe(0);
   });
@@ -659,7 +694,7 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     expect([firstOpen, firstVisit, revisit, firstList, nextList].every(read => read.value.ok)).toBe(true);
     expect(firstVisit.ms).toBe(300);
     expect(revisit.ms).toBe(200);
-    expect(nextList.ms).toBe(300);
+    expect(nextList.ms).toBe(200);
     expect(revisit.routes).toHaveLength(5);
   });
 
