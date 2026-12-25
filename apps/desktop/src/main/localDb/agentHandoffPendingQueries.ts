@@ -1,5 +1,6 @@
 import { and, desc, eq, gt, gte, isNull, or, sql } from 'drizzle-orm';
 import type { DataOwnerBroadcastScope } from '../device-link/broadcast-tap.js';
+import type { AgentSwitchBoundaryContent } from '../maker-ipc/sessionAgentSwitchHandler.js';
 import { estimateHandoffTokens, handoffPreviewText, type UserReplayHandoff } from '../maker-ipc/agentHandoff.js';
 import { getDbClient } from './client/current.js';
 import { safeStringify } from './mapper.js';
@@ -57,6 +58,30 @@ async function findLatestAgentHandoffBoundary(
     .orderBy(desc(messages.createdAt), desc(messageRowid))
     .limit(1);
   return boundary;
+}
+
+export async function hasFreshPendingHandoff(
+  sessionId: string,
+  agentKind: string,
+  after: number,
+): Promise<boolean> {
+  const boundary = await findLatestAgentHandoffBoundary(sessionId, after);
+  if (!boundary) return false;
+  try {
+    const content = JSON.parse(boundary.content) as (Partial<AgentSwitchBoundaryContent> & {
+      reason?: unknown;
+      handoff?: unknown;
+    }) | null;
+    if (boundary.role === 'context_rebuild') {
+      return content?.reason === 'model-window-switch' && content.consumed === false &&
+        typeof content.handoff === 'string' && content.handoff.length > 0;
+    }
+    if (boundary.role !== 'agent_switch') return false;
+    return content?.resumed === false && content.consumed === false &&
+      content.toAgentKind === agentKind && !!content.fromAgentKind && content.fromAgentKind !== content.toAgentKind;
+  } catch {
+    return false;
+  }
 }
 
 export async function hasPendingMessageRewind(sessionId: string, clearedAt: number | null): Promise<boolean> {

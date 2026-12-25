@@ -175,6 +175,12 @@ const SCHEDULE_V2_CHANNELS = new Set([
   'maker:schedule:list-runs', 'maker:schedule:list-sidebar-index-runs', 'maker:schedule:update',
 ]);
 
+const FEISHU_CHAT_SETTINGS = [
+  'maker:im-chat-settings:list',
+  'maker:im-chat-settings:set',
+  'maker:im-chat-settings:resume-members',
+];
+
 const PRICE_OVERRIDE_V2_CHANNELS = new Set([
   'maker:model-price-override:get',
   'maker:model-price-override:reset',
@@ -187,6 +193,11 @@ const CONTEXT_LIMIT_V2_CHANNELS = new Set([
   'maker:model-context-limit:reset',
   'maker:model-context-limit:set',
 ]);
+
+const SHARED_PREFS_V2_CHANNELS = [
+  'maker:hook-control:shared-prefs-get',
+  'maker:hook-control:shared-prefs-set',
+];
 
 const HOST_STOPPING = 'host_stopping';
 const STARTUP_AUTO_RESUME_SUMMARY = 'local-db:sessions:startup-auto-resume-summary';
@@ -436,7 +447,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     if (!lease?.bindWindow || lease.signal !== signal || (lease.validUntil !== undefined && Date.now() >= lease.validUntil))
       throw createIpcError('PERMISSION_DENIED', 'Original window expired');
   }
-  function openDocument(id: string, callerSignal: AbortSignal, instance: string, owner: HostIpcOwnerView, stream?: ModelPageConnection, original = false) {
+  function openDocument(id: string, callerSignal: AbortSignal, instance: string, owner: HostIpcOwnerView, stream?: ModelPageConnection, original = false, requireBinding = false) {
     callerSignal.throwIfAborted();
     const signal = deps.windows?.documentSignal?.(id) ?? callerSignal;
     signal.throwIfAborted();
@@ -448,6 +459,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         throw createIpcError('PERMISSION_DENIED', 'Original window changed');
     }
     if (old && !old.signal.aborted && old.instance === instance && old.stream === stream && matchesHostIpcOwnerStamp(old.owner, owner)) {
+      if (requireBinding && !old.bindWindow) throw createIpcError('PERMISSION_DENIED', 'Original Host window unavailable');
       return acquireDocument(old);
     }
     if (old) finishDocument(id, 'release', leases);
@@ -469,6 +481,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       : deps.windows?.open(wireId, signal, stream, owner, born, () =>
           generation === connectionGeneration && isSameScope() && !deps.isOwnerBoundaryPending?.() && deps.readOwner().canEnterApp, id));
     const binding = bindWindow(connectionGeneration);
+    if (requireBinding && !binding) throw createIpcError('PERMISSION_DENIED', 'Original Host window unavailable');
     const isCaptureTraffic = Boolean(binding && 'kind' in binding && binding.kind === 'capture-traffic');
     if (rotateCaptureWire && !isCaptureTraffic) {
       throw createIpcError('PERMISSION_DENIED', 'Capture traffic window binding unavailable');
@@ -810,6 +823,18 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       const extended = findHostIpcEntry(`${entry.channel}:v2`)!;
       if (offered.has(extended.channel)) entry = extended;
     }
+    if (args[0] === 'feishu' && FEISHU_CHAT_SETTINGS.includes(entry.channel)) {
+      const supportsVideo = FEISHU_CHAT_SETTINGS.every(channel => {
+        const extended = findHostIpcEntry(`${channel}:v2`);
+        return extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel);
+      });
+      if (supportsVideo) {
+        entry = findHostIpcEntry(`${entry.channel}:v2`)!;
+      } else if (entry.channel === 'maker:im-chat-settings:set' &&
+        args[2] && typeof args[2] === 'object' && 'receiveTopicVideos' in args[2]) {
+        throw unsupported(entry);
+      }
+    }
     if (entry.channel === 'plugin-market:reviews:v3' && !offered.has(entry.channel)) {
       entry = findHostIpcEntry('plugin-market:reviews:v2')!;
     }
@@ -832,6 +857,20 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         const target = args[0];
         if (target && typeof target === 'object' && 'agentDeviceId' in target && target.agentDeviceId != null && target.agentDeviceId !== '') {
           throw unsupported(extended ?? entry);
+        }
+      }
+    }
+    if (SHARED_PREFS_V2_CHANNELS.includes(entry.channel)) {
+      const supportsSharedPrefsV2 = SHARED_PREFS_V2_CHANNELS.every(channel => {
+        const extended = findHostIpcEntry(`${channel}:v2`);
+        return extended && offered.get(extended.channel) === hostIpcFingerprint(extended) && !mismatched.has(extended.channel);
+      });
+      if (supportsSharedPrefsV2) {
+        entry = findHostIpcEntry(`${entry.channel}:v2`)!;
+      } else if (entry.channel === 'maker:hook-control:shared-prefs-set') {
+        const patch = (args[0] as { patch?: unknown } | undefined)?.patch;
+        if (patch && typeof patch === 'object' && 'worktreeMode' in patch && patch.worktreeMode !== undefined) {
+          throw unsupported(findHostIpcEntry(`${entry.channel}:v2`) ?? entry);
         }
       }
     }
@@ -1105,7 +1144,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
             target.contents.isDestroyed() || target.frame.isDestroyed() || target.frame.detached) deny();
       };
       valid();
-      const { ticket: documentTicket, binding } = await openDocument(id, signal, instance, owner, stream);
+      const { ticket: documentTicket, binding } = await openDocument(id, signal, instance, owner, stream, false, deps.windows !== undefined);
       if (binding && 'kind' in binding && binding.kind === 'capture-traffic') return deny();
       const lease = connectedLeases.get(id);
       if (!lease || lease.stream !== stream || lease.ticket !== documentTicket) return deny();

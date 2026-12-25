@@ -1,3 +1,4 @@
+import type { localTextPages, TextPreviewPages } from '@/session/textPreviewPages';
 import type { MobileNavIndexPageOptions } from '../session/mobileNavIndex';
 import type { DeviceLinkContextValue } from './DeviceLinkContext';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
@@ -255,6 +256,7 @@ export interface RemotePathStatResult {
 }
 
 export interface RemoteTextFilePreviewResult {
+  [localTextPages]?: TextPreviewPages;
   success: boolean;
   error?: string;
   reason?: "oversize" | "not_found" | "forbidden" | "read_failed";
@@ -272,6 +274,7 @@ export interface FileBrowserCapsResult {
 }
 
 export interface FileBrowserReadFileData {
+  [localTextPages]?: TextPreviewPages;
   relPath: string;
   content: string;
   size: number;
@@ -1087,10 +1090,17 @@ export function createMobileMakerTransport({
         : undefined;
     const cachePlayback = !!opts?.playback && !opts.skipCache && !isScopedPeer(deviceId) && !isSharedTaskPeer(deviceId);
     const videoCache = cachePlayback ? getFileCache().catch(() => null) : undefined;
+    const resolvePlaybackPreview = () =>
+      opts?.adaptivePlayback && !videoCompat && !isSharedTaskPeer(deviceId)
+        ? opts.adaptivePlayback === 'stalled'
+          ? videoPreviewForStalledStart(deviceId, peerStreamPath(deviceId))
+          : videoPreviewForRoute(deviceId, peerStreamPath(deviceId), peerStreamRtt(deviceId))
+        : undefined;
     const cachedVideo = opts?.adaptivePlayback === 'stalled' ? undefined : videoCache?.then(async cache => {
       if (!cache) return;
       const complete = await cache.lookupVideo(deviceId, cacheUrl);
       if (complete) return complete;
+      if (resolvePlaybackPreview()) return;
       if (peerStreamTransport(deviceId)) return cache.lookupVideoStart(deviceId, cacheUrl);
     }).catch(() => undefined);
     const canPrepareThumbnailMetadata = () => {
@@ -1109,11 +1119,7 @@ export function createMobileMakerTransport({
         ? opts?.playback ? 'video' : opts?.originalImage && !opts.skipCache && !opts.revalidate ? 'image' : undefined
         : undefined;
       const inlineOriginal = mediaStart === 'image' && !isSharedTaskPeer(deviceId) && peerStreamPath(deviceId) === 'relay';
-      const playbackPreview = mediaStart === 'video' && opts?.adaptivePlayback && !videoCompat && !isSharedTaskPeer(deviceId)
-        ? opts.adaptivePlayback === 'stalled'
-          ? videoPreviewForStalledStart(deviceId, peerStreamPath(deviceId))
-          : videoPreviewForRoute(deviceId, peerStreamPath(deviceId), peerStreamRtt(deviceId))
-        : undefined;
+      const playbackPreview = mediaStart === 'video' ? resolvePlaybackPreview() : undefined;
       return call<DeviceFileResult>(DEVICE_LINK_MEDIA_FETCH_CHANNEL, [
         {
           url,
@@ -1716,7 +1722,8 @@ export function createMobileMakerTransport({
       archiveWorker: (leadSessionId, workerId) =>
         call("maker:worker:archive", [{ leadSessionId, workerId }]),
       updateWorker: (input) => call("maker:worker:update", [input]),
-      getCollaborationSettings: () => call("maker:collaboration-settings:get"),
+      getCollaborationSettings: () =>
+        isScopedPeer(deviceId) ? Promise.resolve(null) : call("maker:collaboration-settings:get"),
       getWorkerRoles: () => call(ORCA_WORKER_ROLES_GET),
       applyWorkerRoles: (mutation) => call(ORCA_WORKER_ROLES_APPLY, [mutation]),
       workerPermissionPreference: (request) => call(ORCA_WORKER_PERMISSION_PREFERENCE, request ? [request] : []),

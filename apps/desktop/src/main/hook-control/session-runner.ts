@@ -23,6 +23,7 @@ import { isUnsafeLocalTaskImagePath, localTaskImagePath, rewriteTaskImageReferen
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
 import { MAIN_OWNED_SEND_CONTEXT, UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
 import { dbToMakerEngineKind } from '../../shared/agentKindConversion.js';
+import { normalizeWorkingDirForStorage, workingDirEquals } from '../../shared/workingDir.js';
 
 import type {
   AgentKind,
@@ -921,6 +922,36 @@ async function recordAttachmentWrite(
   return result;
 }
 
+async function readableAttachmentDirs(
+  ports: Pick<HookSessionRunnerPorts, 'attachmentRoot'>,
+  sessionId: string,
+  log: { warn(msg: string): void },
+): Promise<string[]> {
+  try {
+    const attachRoot = ports.attachmentRoot();
+    const attachDir = path.join(attachRoot, sessionId);
+    if (!attachDir.startsWith(attachRoot + path.sep)) throw new Error('INVALID_ATTACHMENT_DIR');
+    await fs.mkdir(attachDir, { recursive: true });
+    if (await fs.realpath(attachDir) !== path.join(await fs.realpath(attachRoot), sessionId)) throw new Error('INVALID_ATTACHMENT_DIR');
+    return [attachDir];
+  } catch (err) {
+    log.warn(
+      `hook attachment dir unavailable to read-only task (sessionId=${sessionId}): ${err instanceof Error ? err.message : String(err)}`,
+    );
+    return [];
+  }
+}
+
+const MANAGED_BLOB_FILE_NAME = /^[0-9a-f]{64}\.[a-z0-9]+$/;
+
+function withManagedImageUrl(block: UserContentBlock): UserContentBlock {
+  if (block.type !== 'image') return block;
+  const fileName = path.basename(block.path);
+  return MANAGED_BLOB_FILE_NAME.test(fileName)
+    ? { ...block, managedUrl: `cindy-media://blobs/${fileName}` }
+    : block;
+}
+
 async function prepareInboundAttachments(
   ports: Pick<HookSessionRunnerPorts, 'attachmentRoot' | 'ingestMedia' | 'isCindyMediaMime' | 'resolveCindyMediaUrl'>,
   sessionId: string,
@@ -1105,7 +1136,11 @@ export function createMakerHookSessionRunner(
       const storedDir = meta?.workDir ?? row?.workingDir ?? null;
       const root = queryRoot(sessionId, row);
       return { workingDir: root ?? storedDir, usable, companionOwned: row?.source === 'bot',
-        ...(root ? { requiresProjectAccess: true } : {}) };
+        ...(root
+          ? { requiresProjectAccess: true }
+          : row && !row.projectDir && !row.worktreePath && row.workspaceKind !== 'dialogue'
+            ? { directWorkspace: true }
+            : {}) };
     },
 
     async run(
@@ -1135,7 +1170,7 @@ export function createMakerHookSessionRunner(
           assertAccount?.();
         }
         const created = await runtime.createSession(options);
-        if (req.projectAccess && (created.workDir !== options.workingDir ||
+        if (req.projectAccess && (!workingDirEquals(created.workDir, options.workingDir) ||
           Boolean(created.imProjectQuery) !== Boolean(options.imProjectQuery))) {
           throw new Error(imText('imBot.text.hook.run.liveSessionDirUnmapped'));
         }
@@ -1185,6 +1220,8 @@ export function createMakerHookSessionRunner(
         'bypassPermissions') as PermissionMode;
 
       let rowProviderId: string | null = null;
+      let persistedWorkingDir: string | null = null;
+      let persistedProjectDir: string | null = null;
       let agentDeviceId = resolved?.agentDeviceId ?? null;
       if (!req.isNew) {
         const [meta, row] = await Promise.all([
@@ -1192,9 +1229,13 @@ export function createMakerHookSessionRunner(
           getSessionRowSnapshot(req.sessionId),
         ]);
         if (req.projectAccess && (!row || !meta || row.status !== 'active' || row.worktreePath ||
-          row.remoteHostId || row.workingDir !== meta.workDir ||
-          (queryRoot(req.sessionId, row) ?? row.workingDir) !== req.projectAccess.root)) {
+          row.remoteHostId || !workingDirEquals(row.workingDir, meta.workDir) ||
+          !workingDirEquals(queryRoot(req.sessionId, row) ?? row.workingDir, req.projectAccess.root))) {
           throw new Error(imText('imBot.text.hook.run.liveSessionDirUnmapped'));
+        }
+        if (row) {
+          persistedWorkingDir = row.workingDir;
+          persistedProjectDir = row.projectDir ?? null;
         }
         if (meta) {
           workingDir = meta.workDir;
@@ -1324,11 +1365,18 @@ export function createMakerHookSessionRunner(
               check();
             }
             if (!req.isNew) {
-              await bindHookWorktree(req.sessionId, workingDir, access.root, prepared.path, check);
+              await bindHookWorktree(
+                req.sessionId,
+                persistedWorkingDir ?? workingDir,
+                persistedProjectDir ?? access.root,
+                prepared.path,
+                check,
+              );
               bound = true;
               check();
-              ports.updateQueuedWorkingDir?.(req.sessionId, prepared.path);
-              runtime.sessionPatched(req.sessionId, { workingDir: prepared.path, worktreePath: prepared.path, sdkSessionId: null });
+              const storedPath = normalizeWorkingDirForStorage(prepared.path) ?? prepared.path;
+              ports.updateQueuedWorkingDir?.(req.sessionId, storedPath);
+              runtime.sessionPatched(req.sessionId, { workingDir: storedPath, worktreePath: storedPath, sdkSessionId: null });
             }
             access.activated(prepared.path);
             workingDir = prepared.path;
@@ -1346,7 +1394,8 @@ export function createMakerHookSessionRunner(
         agentKind: effectiveAgentKind,
         workingDir,
         ...(projectQuery && access ? {
-          readOnlyTools: true as const, imProjectQuery: projectQuery, projectDir: access.root, extraDirs: [access.root],
+          readOnlyTools: true as const, imProjectQuery: projectQuery, projectDir: access.root,
+          extraDirs: [access.root, ...await readableAttachmentDirs(ports, req.sessionId, log)],
         } : {}),
         model: effectiveModel,
         ...(agentDeviceId ? { agentDeviceId } : {}),
@@ -2076,9 +2125,9 @@ export function createMakerHookSessionRunner(
         imageBlocks.length > 0 || fileBlocks.length > 0 || contextImageBlocks.length > 0
           ? [
               { type: 'text' as const, text: promptWithNote },
-              ...imageBlocks,
+              ...(projectQuery ? imageBlocks.map(withManagedImageUrl) : imageBlocks),
               ...fileBlocks,
-              ...contextImageBlocks,
+              ...(projectQuery ? contextImageBlocks.map(withManagedImageUrl) : contextImageBlocks),
             ]
           : promptWithNote;
       const originalContent = replacementHandoff

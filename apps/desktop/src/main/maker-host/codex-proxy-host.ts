@@ -916,6 +916,7 @@ const responsesReasoningContentRecoveryRule = createResponsesReasoningContentRec
 const responsesToolAudioRecoveryRule = createResponsesToolAudioRecoveryRule({
   onRetry: (threadId, model, upstreamBase) => responsesToolAudioStripController.markActive(threadId, model, upstreamBase),
 });
+const responsesCumulativeAudioRecoveryRule = createResponsesCumulativeAudioRecoveryRule();
 const emptyResponsesAssistantRecoveryRule = createEmptyResponsesAssistantMessageRecoveryRule({
   onRetry: (threadId, model, upstreamBase) => emptyResponsesAssistantStripController.markActive(threadId, model, upstreamBase),
 });
@@ -950,6 +951,7 @@ const CODEX_BODY_RECOVERY_RULES = [
   },
   responsesReasoningContentRecoveryRule,
   responsesToolAudioRecoveryRule,
+  responsesCumulativeAudioRecoveryRule,
   emptyResponsesAssistantRecoveryRule,
   duplicateResponsesToolCallRecoveryRule,
   xaiModelInputRecoveryRule,
@@ -3349,9 +3351,12 @@ function codexRouteFailure(status: number, code: string, message: string): Routi
 
 type CodexGuestRefusalStage = 'binding-mismatch' | 'denied' | 'not-offered' | 'check-failed';
 
-function codexGuestRouteRefusal(stage: CodexGuestRefusalStage, sessionId?: string | null, model = ''): RoutingDecision {
+function codexGuestRouteRefusal(
+  stage: CodexGuestRefusalStage,
+  denial: { code: string; message: string } | null,
+  message: string,
+): RoutingDecision {
   const checkFailed = stage === 'check-failed';
-  const denial = checkFailed ? null : guestProviderModelDenial(sessionId, model);
   return {
     localHandler: async ({ res }) => {
       res.writeHead(checkFailed ? 503 : 403, {
@@ -3366,9 +3371,7 @@ function codexGuestRouteRefusal(stage: CodexGuestRefusalStage, sessionId?: strin
         } : {
           type: 'invalid_request_error',
           code: denial?.code ?? 'shared_provider_only',
-          message: denial?.message ?? (model
-            ? 'This request is outside the provider shared with you.'
-            : SHARED_PROVIDER_SCOPE_DENIAL_MESSAGE),
+          message,
         },
       }));
     },
@@ -3389,21 +3392,51 @@ function codexGuestRouteRefusal(stage: CodexGuestRefusalStage, sessionId?: strin
     } catch { return false; }
   };
   return async (body, ctx) => {
-    const refuse = (stage: CodexGuestRefusalStage = 'binding-mismatch', sessionId?: string | null, model = ''): RoutingDecision => {
-      log.warn('shared provider request refused', { reqId: ctx.reqId, stage });
-      return codexGuestRouteRefusal(stage, sessionId, model);
-    };
     const requestModel = isPlainObject(body) && typeof body.model === 'string' ? body.model : '';
     const requestSessionId = sessionIdFromHeaders(ctx.headers);
+    const sessionId = requestSessionId ?? guestSessionId;
     const grantProviderId = poolAuthorizationProvider(guestSessionId, providerId);
+    const binding = sessionId ? captureGuestProviderRoute(sessionId) : null;
+    const path = ctx.url.split('?', 1)[0] ?? '';
+    const customPath = parseCodexCustomProviderPath(ctx.url);
+    let checkedModel = '';
+    const refuse = (stage: CodexGuestRefusalStage = 'binding-mismatch'): RoutingDecision => {
+      const modelRefused = stage === 'denied' || stage === 'not-offered';
+      const confirmed = binding?.isCurrent() && binding.providerId === grantProviderId
+        && (!account?.sharedProviderId || leaseIsCurrent());
+      if (modelRefused && sessionId && !confirmed) stage = 'binding-mismatch';
+      const provider = getActiveCatalog().providers.find(item => item.id === grantProviderId);
+      const logModel = (model: string): string | null => {
+        if (!model) return null;
+        if (model === CODEX_AUTO_REVIEW_MODEL) return model;
+        return !hasLogUnsafeControlCharacter(model) && provider?.models.codex?.some(entry => entry.id === model)
+          ? model : '[redacted]';
+      };
+      log.warn('shared provider request refused', {
+        reqId: ctx.reqId,
+        path: customPath.kind === 'route' ? customPath.upstreamPath.split('?', 1)[0]
+          : /^(?:\/v1|\/backend-api\/codex)?\/responses(?:\/compact)?$/.test(path) ? path : '[redacted]',
+        requestModel: logModel(requestModel),
+        checkedModel: logModel(checkedModel),
+        stage,
+      });
+      if (stage === 'binding-mismatch' || stage === 'check-failed') {
+        return codexGuestRouteRefusal(stage, null, SHARED_PROVIDER_SCOPE_DENIAL_MESSAGE);
+      }
+      const genericMessage = 'This request is outside the provider shared with you.';
+      if (!confirmed) return codexGuestRouteRefusal(stage, null, genericMessage);
+      const denial = guestProviderModelDenial(sessionId, checkedModel);
+      const providerName = provider?.name.trim();
+      const source = providerName ? `"${providerName}"` : 'the shared provider';
+      return codexGuestRouteRefusal(stage, denial,
+        `${denial?.message ?? genericMessage} Model "${requestModel}" is unavailable from ${source}.`);
+    };
     if (guestSessionId && ((requestSessionId && requestSessionId !== guestSessionId)
       || !grantProviderId || guestProviderRouteForSession(guestSessionId)?.providerId !== grantProviderId
       || getSessionProvider(guestSessionId) !== grantProviderId)) return refuse();
     const authInjection = frozenAuthInjection ?? getCodexProxyAuthInjection();
     if (account?.sharedProviderId && (authInjection !== 'oauth-bearer' || !leaseIsCurrent()))
       return refuse();
-    const sessionId = requestSessionId ?? guestSessionId;
-    const customPath = parseCodexCustomProviderPath(ctx.url);
     if (customPath.kind === 'route' && customPath.pathKind === 'images') {
       return customProviderRouteSnapshot(customPath.routeId, frozenRoutes)?.providerId === providerId
         ? undefined : refuse();
@@ -3412,25 +3445,27 @@ function codexGuestRouteRefusal(stage: CodexGuestRefusalStage, sessionId?: strin
     const reviewerModel = requestModel === CODEX_AUTO_REVIEW_MODEL && guardianParentThreadIdFromHeaders(ctx.headers) && sessionId
       ? reviewerModelBySession.get(sessionId)
       : undefined;
-    const check = await checkGuestProviderModel(providerId, reviewerModel ?? requestModel, sessionId);
-    if (check !== 'allowed') return refuse(check, sessionId, reviewerModel ?? requestModel);
+    checkedModel = reviewerModel ?? requestModel;
+    const check = await checkGuestProviderModel(providerId, checkedModel, sessionId);
+    if (check !== 'allowed') return refuse(check);
     if (customPath.kind !== 'not-custom-provider-route') return undefined;
     if (grantProviderId !== providerId) {
-      const path = ctx.url.split('?', 1)[0] ?? '';
       if (sessionId && requestSessionId === sessionId && ctx.method === 'POST'
         && (path.endsWith('/responses') || path.endsWith('/responses/compact'))) return undefined;
       return refuse();
     }
-    if (ctx.url.split('?', 1)[0]?.endsWith('/responses')) {
+    if (path.endsWith('/responses')) {
       const effectiveModel = providerAwareGuardianReviewerModel(body, ctx.headers, authInjection) ?? requestModel;
       if (effectiveModel !== requestModel) {
+        checkedModel = effectiveModel;
         const effectiveCheck = await checkGuestProviderModel(providerId, effectiveModel, sessionId);
-        if (effectiveCheck !== 'allowed') return refuse(effectiveCheck, sessionId, effectiveModel);
+        if (effectiveCheck !== 'allowed') return refuse(effectiveCheck);
       }
+      checkedModel = effectiveModel;
       const offered = effectiveModel === CODEX_AUTO_REVIEW_MODEL
         ? (isOpenAiSubscriptionProviderId(providerId) ? 'allowed' : 'not-offered')
         : await checkGuestProviderOffersModel(providerId, 'codex', effectiveModel, sessionId ?? undefined);
-      if (offered !== 'allowed') return refuse(offered, sessionId, effectiveModel);
+      if (offered !== 'allowed') return refuse(offered);
     }
     if (account?.sharedProviderId) {
       return leaseIsCurrent()
@@ -3849,7 +3884,7 @@ function resolveCodexCustomProviderRoutingDecision(
       && (path === '/images/generations' || path === '/images/edits')) {
       const refusal = () => codexRouteFailure(403, 'remote_model_not_allowed', 'This model is not available for this remote task.');
       if (wasHostedSessionModelAccessRevoked(sessionId)) return refusal();
-      if (explicitProviderId === 'openai' && hasHostedSessionModelAccess(sessionId)) {
+      if (explicitProviderId && hasHostedSessionModelAccess(sessionId) && isOpenAiSubscriptionProviderId(explicitProviderId)) {
         const imageModel = subscriptionImageModelId(explicitProviderId);
         const wireModel = 'gpt-image-2';
         const access = captureHostedSessionModelAccess(sessionId);
@@ -3867,7 +3902,10 @@ function resolveCodexCustomProviderRoutingDecision(
           try {
             getSessionSubscriptionAccount(sessionId);
             const provider = getActiveCatalog().providers.find(candidate => candidate.id === explicitProviderId);
-            return provider?.source === 'builtin' && provider.auth.method === 'oauth'
+            return provider?.auth.method === 'oauth'
+              && (provider.id === 'openai'
+                ? provider.source === 'builtin'
+                : provider.source === 'user' && provider.auth.native === 'codex' && !provider.subscriptionPool)
               && provider.routing.codex?.authStrategy === 'oauth-passthrough'
               && provider.routing.codex.upstream === routing?.upstream && !provider.routing.codex.disabled
               && provider.imageModels?.some(candidate => candidate.id === imageModel && !candidate.disabled) === true
@@ -5102,7 +5140,7 @@ async function createCodexProxyHandle(
     oversizedRequestRecovery: attachmentRecovery,
     requestSizeController,
     debugDumpRequestBody: process.env.XDT_PROXY_DUMP_REQUEST_BODY === '1',
-    recoveryRules: [...CODEX_BODY_RECOVERY_RULES, emptyResponsesAssistantOpaque500RecoveryRule, createResponsesCumulativeAudioRecoveryRule(), createCodexWebSearchDialectRecoveryRule()],
+    recoveryRules: [...CODEX_BODY_RECOVERY_RULES, emptyResponsesAssistantOpaque500RecoveryRule, createCodexWebSearchDialectRecoveryRule()],
     logger: log,
     resolveOutboundProxy: resolveDesktopOutboundProxy,
     retryProvenWebSocketUpgrades: true,

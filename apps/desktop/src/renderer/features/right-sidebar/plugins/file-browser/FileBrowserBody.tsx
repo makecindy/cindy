@@ -42,6 +42,7 @@ import {
   filterFiles,
 } from '@/features/cc-agent/workdir-browse/lib/filterFiles';
 import { basename, dirname, toOsAbsolutePath } from '@/features/cc-agent/workdir-browse/lib/fileMeta';
+import { setFileTabUnsaved } from '@/features/right-sidebar/lib/unsavedFileTabs';
 import { addTab, ensureHydrated } from '@/features/right-sidebar/store';
 import { toWorkdirRel } from '../../../../../shared/workdirPath';
 
@@ -126,7 +127,11 @@ function FileBrowserBodyWithWorkdir({
   const externalFileContent = useFileContent(externalFile?.workdir ?? workdir, externalFile?.relPath ?? null, null, null, visible);
   const fileDragDepthRef = useRef(0);
   const [isDraggingFile, setIsDraggingFile] = useState(false);
-  const fileBodyRef = useRef<FileBodyHandle>(null);
+  const fileBodyRef = useRef<FileBodyHandle | null>(null);
+  const attachFileBody = useCallback((handle: FileBodyHandle | null) => {
+    fileBodyRef.current = handle;
+    queueMicrotask(() => setFileTabUnsaved(ctx.tabId, fileBodyRef.current?.isDirty() ?? false));
+  }, [ctx.tabId]);
   const confirmSwitchAway = useConfirmSwitchAwayIfDirty(fileBodyRef);
   useEffect(() => {
     if (!state.selectedFilePath || externalFile || renderingHtml) return;
@@ -584,7 +589,7 @@ function FileBrowserBodyWithWorkdir({
               sessionId={ctx.sessionId} tabId={ctx.tabId} active={visible}
             /> : <DisableAutoSidebarPreviewProvider>
               <FileBodyView
-                ref={fileBodyRef}
+                ref={attachFileBody}
                 key={externalFile?.absPath ?? 'project-file-browser'}
                 visible={visible}
                 autosaveReady={fileContent.autosaveReady}
@@ -749,7 +754,7 @@ function TreeLoadErrorPlaceholder({
   kind,
   onRetry,
 }: {
-  kind: 'device-too-old' | 'load-failed';
+  kind: 'channel-not-allowed' | 'load-failed';
   onRetry: () => void;
 }) {
   const { t } = useTranslation();
@@ -757,8 +762,8 @@ function TreeLoadErrorPlaceholder({
     <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
       <span className="text-12 text-[var(--text-tertiary)]">
         {t(
-          kind === 'device-too-old'
-            ? 'rightSidebar.fileBrowser.deviceTooOld'
+          kind === 'channel-not-allowed'
+            ? 'rightSidebar.fileBrowser.channelNotAllowed'
             : 'rightSidebar.fileBrowser.loadFailed',
         )}
       </span>

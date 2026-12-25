@@ -471,6 +471,9 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
           ) {
             return bad('FILE_TARGET_CHANGED');
           }
+          if (err instanceof FileServiceRpcError && err.message.startsWith('FILE_NOT_UTF8:')) {
+            return bad(err.message);
+          }
           throw err;
         }
       }
