@@ -828,6 +828,7 @@ export function WatchVoiceBridge({
       if (!ownerCurrent() || !reachable) return;
       const reportStartFailure = (error: WatchVoiceErrorCode, nextReason?: WatchUnavailableReason) => {
         if (nextReason) reason = nextReason;
+        const reportCompanionId = requestedCompanionId ?? selected?.id ?? '';
         void sendEvent({
           type: 'call_state',
           call: {
@@ -835,8 +836,8 @@ export function WatchVoiceBridge({
             ...(startRequestId ? { startRequestId } : {}),
             phase: 'error',
             audioMode,
-            companionId: selected?.id ?? '',
-            companionName: selected?.name ?? 'Cindy',
+            companionId: reportCompanionId,
+            companionName: selected?.id === reportCompanionId ? selected.name : 'Cindy',
             muted: false,
             level: 0,
             playbackGeneration: watchVoiceAudioBridge.getPlaybackGeneration(),
@@ -915,6 +916,11 @@ export function WatchVoiceBridge({
           : selected
             ? bots.find((item) => item.id === selected?.id) ?? null
             : null;
+        if (requestedCompanionId && !targetActor) {
+          failPending('invalid_companion', bots.length > 0 ? 'ready' : 'noCompanions');
+          void refreshRoster();
+          return;
+        }
         if (!targetActor) {
           cindyIds = await api.client.cindyCompanionIds(bots, cindyIds, valid);
           targetActor = selectCarPlayCompanion(bots, saved, cindyIds) ?? bots[0] ?? null;
@@ -1447,11 +1453,9 @@ export function WatchVoiceBridge({
       update?: { selection: WatchVoiceSelection | null },
     ) => {
       if (!ownerCurrent() || !reachable) return;
-      const targetActor =
-        (companionId ? actors.find((a) => a.id === companionId) : null) ??
-        selected ??
-        actors[0] ??
-        null;
+      const targetActor = companionId
+        ? actors.find((a) => a.id === companionId) ?? null
+        : selected ?? actors[0] ?? null;
       if (!targetActor || !targetActor.homeDeviceId || !targetActor.externalId) {
         void sendEvent({
           type: 'voice_settings',
@@ -1461,7 +1465,7 @@ export function WatchVoiceBridge({
             models: [],
             selection: null,
             resolvedDefault: null,
-            error: 'offline',
+            error: companionId && !targetActor ? 'failed' : 'offline',
           },
         });
         return;
