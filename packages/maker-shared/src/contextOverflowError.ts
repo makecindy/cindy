@@ -49,35 +49,34 @@ export function isInputItemLimitRejection(error: string, provider?: string): boo
   const raw = error.trim();
   const prefix = provider ? provider + ' API error (400):' : '';
   const text = prefix && raw.startsWith(prefix) ? 'OpenAI API error (400):' + raw.slice(prefix.length) : raw;
-  const status = /^(?:HTTP\s+|API Error:\s*)?(\d{3})(?=[\s:])[\s:]*/i.exec(text)
-    ?? /^(?:Azure )?OpenAI API error \((400)\):\s*(?:400\s+|(?=\{))/i.exec(text);
+  const status = /^(?:HTTP\s+|API Error:\s*)?(\d{3})(?=[\s:])[\s:]*/.exec(text)
+    ?? /^(?:Azure )?OpenAI API error \((400)\):\s*(?:400\s+|(?=\{))/.exec(text);
   if (status && status[1] !== '400') return false;
   const body = status ? text.slice(status[0].length) : text;
+  const vendorJson = /^[A-Za-z][\w.]*\s*-\s*(\{[\s\S]*\})$/;
   const readMessage = (value: unknown, depth: number): string | null => {
     if (depth > 6 || value == null) return null;
     if (typeof value === 'string') {
       const trimmed = value.trim();
-      const start = trimmed.indexOf('{');
-      const end = trimmed.lastIndexOf('}');
-      if (start >= 0 && end > start) {
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(trimmed.slice(start, end + 1));
-        } catch {
-          return trimmed || null;
-        }
-        const nested = readMessage(parsed, depth + 1);
-        if (nested) return nested;
+      const payload = trimmed.startsWith('{') && trimmed.endsWith('}')
+        ? trimmed
+        : vendorJson.exec(trimmed)?.[1];
+      if (!payload) return trimmed || null;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(payload);
+      } catch {
+        return trimmed || null;
       }
-      return trimmed || null;
+      return readMessage(parsed, depth + 1) ?? (trimmed || null);
     }
     if (typeof value !== 'object' || Array.isArray(value)) return null;
     const record = value as Record<string, unknown>;
-    if (typeof record.user_message === 'string' && record.user_message.trim()) return record.user_message.trim();
-    return (typeof record.error === 'object' ? readMessage(record.error, depth + 1) : null)
-      ?? readMessage(record.message, depth + 1)
-      ?? readMessage(record.detail, depth + 1)
-      ?? (typeof record.error === 'string' ? readMessage(record.error, depth + 1) : null);
+    if (record.error != null) {
+      return typeof record.error === 'object' ? readMessage(record.error, depth + 1) : null;
+    }
+    return readMessage(record.message, depth + 1)
+      ?? readMessage(record.detail, depth + 1);
   };
   let detail: string | null;
   if (body.startsWith('{')) {
