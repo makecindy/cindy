@@ -342,7 +342,9 @@ test('share session starter stays dormant with zero production importers and no 
     /provider-share-session-starter|providerShareSessionStarterCore|createHostShareSessionStarter|createProviderShareSessionStarterCore/.test(
       fs.readFileSync(path.join(root, file), 'utf8')));
   assert.deepEqual(files.sort(), [
+    'agent/wave4/providerGroup/shareOutboundCore.ts',
     'agent/wave4/providerShareSessionStarterCore.ts',
+    'assembly/provider-group-share-outbound.ts',
     'assembly/provider-share-session-starter.ts',
   ].map(file => path.normalize(file)));
   for (const file of files) {
