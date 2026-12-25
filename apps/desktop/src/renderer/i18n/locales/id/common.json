@@ -13814,6 +13814,22 @@
         "disabledWriteGate": "Status saat ini tidak mengizinkan commit atau push.",
         "disabledWriteGateWithReasons": "Commit atau push untuk sementara tidak tersedia: {{reasons}}."
       },
+      "localMerge": {
+        "target": "Gabungkan ke cabang lokal",
+        "preview": "Pratinjau",
+        "confirm": "Konfirmasi fast-forward",
+        "summary": "Commit: {{commits}} · Berkas: {{files}}",
+        "excluded": "Perubahan yang belum di-commit tidak disertakan.",
+        "merged": "Penggabungan lokal selesai. Tidak ada push. Worktree dipertahankan.",
+        "stale": "Status berubah. Pratinjau lagi.",
+        "blocked": "Periksa cabang dan izin, lalu pratinjau lagi.",
+        "dirty": "Bersihkan worktree tujuan lalu pratinjau lagi.",
+        "operation": "Selesaikan operasi Git lalu pratinjau lagi.",
+        "diverged": "Cabang menyimpang tanpa konflik. Lakukan rebase atau gabungkan secara manual.",
+        "conflict": "Selesaikan konflik ini secara manual sebelum mencoba lagi.",
+        "current": "Tidak ada commit baru.",
+        "running": "Tunggu tugas selesai."
+      },
       "push": {
         "submit": "Push",
         "ready_one": "Akan mem-push {{count}} commit lokal.",

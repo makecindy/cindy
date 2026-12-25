@@ -13941,6 +13941,22 @@
         "disabledWriteGate": "L'état actuel ne permet pas de valider ni de pousser.",
         "disabledWriteGateWithReasons": "La validation et le push sont temporairement indisponibles : {{reasons}}."
       },
+      "localMerge": {
+        "target": "Fusionner dans une branche locale",
+        "preview": "Aperçu",
+        "confirm": "Confirmer l’avance rapide",
+        "summary": "Commits : {{commits}} · Fichiers : {{files}}",
+        "excluded": "Les changements non validés sont exclus.",
+        "merged": "Fusion locale terminée. Aucun envoi distant. Arbre de travail conservé.",
+        "stale": "État modifié. Actualisez l’aperçu.",
+        "blocked": "Vérifiez la branche et les droits, puis actualisez l’aperçu.",
+        "dirty": "Nettoyez l’arbre cible avant de relancer l’aperçu.",
+        "operation": "Terminez l’opération Git avant de relancer l’aperçu.",
+        "diverged": "Divergence sans conflit. Effectuez un rebase ou une fusion manuelle.",
+        "conflict": "Résolvez ces conflits manuellement avant de réessayer.",
+        "current": "Aucun nouveau commit.",
+        "running": "Attendez la fin de la tâche."
+      },
       "push": {
         "submit": "Pousser",
         "ready_one": "Pousser {{count}} commit local.",
