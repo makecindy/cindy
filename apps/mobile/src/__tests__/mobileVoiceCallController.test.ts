@@ -1013,7 +1013,7 @@ describe('MobileVoiceCallController', () => {
       await vi.advanceTimersByTimeAsync(60);
       h.getAudioCallbacks()!.onChunk(makePcmChunk(2560));
       h.startAudioImpl.mockRejectedValueOnce(new Error('Failed to configure audio session: private words'));
-      h.getAudioCallbacks()!.onError(configChanged());
+      h.getAudioCallbacks()!.onError(new Error('Realtime audio playback failed.'));
       await vi.advanceTimersByTimeAsync(60);
       expect(droppedMeta()).toEqual({
         action: 'microphone', phase: 'listening', durationMs: expect.any(Number), stage: 'recovery_exhausted',

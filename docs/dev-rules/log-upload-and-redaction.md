@@ -53,13 +53,13 @@
 | `not_resumable` | 系统中断后不允许恢复，或等待恢复超过 15 秒 |
 | `recovery_exhausted` | 自动恢复两次后仍然失败 |
 
-- `reason` 是最后一次采集失败的原因，`source` 是这一轮连续失败里的第一次。两者不同，说明恢复时又遇到了新问题。采集稳定 10 秒后重新计。没有收到过失败时两项都不带，例如启动一直没有返回。
-- 取值固定：`engine_configuration_changed` 音频引擎配置变化、`input_route_lost` 输入设备断开、`system_interruption` 系统中断、`system_resume_failed` 中断后恢复失败、`capture_overflow` 采集积压、`capture_interrupted` 安卓读取中断、`playback_failed` 播放失败（iOS 引擎已停时，播放可能先于配置变化报错，所以不能排除后者）、`audio_session_failed` 音频会话激活失败、`audio_engine_failed` 引擎启动失败、`permission` 权限不足、`watch_unavailable` 手表断开、`other` 未识别。
-- `capturedAudioMs` 是最后一次采集交给通话的音频时长，通话重新打开采集时从零计，原生层自行恢复的不清零。为 0 表示那次采集没有交出声音，也可能是一直静音。
+- `reason` 是最后一次收到的采集失败，`source` 是同一串失败里的第一次；两者只记录收到了什么，不等于根因。恢复后，从首个正常上行的音频块起满 10 秒又收到一块，就重新计；这 10 秒按时钟算，中间静音或短暂中断也算在内。没有收到过失败时两项都不带。`startup_timeout` 带着原因时，那是超时之前的失败，不代表后来卡住的那次启动也是同一原因。
+- 取值固定：`engine_configuration_changed` 音频引擎配置变化、`input_route_lost` 输入设备断开、`system_interruption` 系统中断、`system_resume_failed` 中断后恢复失败、`capture_overflow` 采集积压、`capture_interrupted` 安卓读取中断、`playback_failed` 播放失败（iOS 引擎已停时，播放可能先于配置变化报错，所以不能排除后者）、`audio_session_failed` 音频会话激活失败、`audio_engine_failed` 引擎启动失败、`permission` 预检通过后仍被系统以权限拒绝、`watch_unavailable` 手表断开、`other` 未识别。
+- `capturedAudioMs` 是通话最近一次请求打开采集之后收到的音频时长，静音期间收到的也算。每次请求都从零计，请求后因静音没有真正启动的也会清零；原生层自行恢复的不清零。为 0 表示那次请求之后没有收到声音，也可能是一直静音。
 
 #### 远程桌面为什么退回截图画面
 
-`RTC_MEDIA_FALLBACK` 的 `reason` 只取固定值：`transport` 连接失败或关闭、`candidates` 候选地址交换失败、`answer-timeout` 电脑没有按时应答、`first-frame-timeout` 已连接但没有画面、`setup` 手机端建立连接时出错、`unsupported` 系统网页组件不支持、`capture-pending` 电脑还在等待屏幕采集就绪。`other` 是没有带原因或未识别的值。`transport` 与旧值 `failed` 同类，但保留原错误码，方便和之前的记录对照。电脑主动拒绝（`host`）和切后台不记录。
+`RTC_MEDIA_FALLBACK` 的 `reason` 只取固定值：`transport` 连接失败或关闭、`candidates` 候选地址交换失败、`answer-timeout` 限时内没有完成应答处理（电脑没有应答，或手机收到后没能及时处理完）、`first-frame-timeout` 已连接但没有画面、`setup` 手机端建立连接时出错、`unsupported` 系统网页组件不支持、`capture-pending` 电脑还在等待屏幕采集就绪（只有网页查看器会报；iOS 原生查看器把它作为 `host` 返回，不记录）。`other` 是没有带原因或未识别的值。`transport` 与旧值 `failed` 同类，但保留原错误码，方便和之前的记录对照。电脑主动拒绝（`host`）和切后台不记录。
 
 #### 订阅确认在等什么
 
