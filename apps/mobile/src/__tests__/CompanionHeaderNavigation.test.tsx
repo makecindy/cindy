@@ -55,7 +55,8 @@ vi.mock('@/session/CompanionSheet', () => ({ CompanionSheet: ({ children, visibl
   return visible ? children : null;
 } }));
 vi.mock('@/session/CompanionGlanceSheet', () => ({ CompanionGlanceSheet: (props: unknown) => { h.glance = props; return null; } }));
-vi.mock('expo-router', () => ({ useIsFocused: () => true, useRouter: () => ({ push: h.push }), Stack: {
+vi.mock('expo-router', () => ({ useIsFocused: () => true, useRouter: () => ({ push: h.push }),
+  useNavigation: () => ({ isFocused: () => true, addListener: () => () => undefined }), useFocusEffect: (fn: () => void) => fn(), Stack: {
   Screen: ({ options }: any) => { h.screenOptions.push(options); return typeof options.headerTitle === 'function'
     ? createElement('div', { 'data-testid': 'native-title' }, options.headerTitle()) : null; },
   Toolbar: Object.assign(({ children, placement }: any) => createElement('div', { 'data-toolbar': placement }, children), {
@@ -68,6 +69,7 @@ vi.mock('@/session/useTeammateNavigation', () => ({ useTeammateNavigation: () =>
 vi.mock('@/chat/useCloudCompanion', () => ({ useCloudCompanionHome: () => h.cloud }));
 vi.mock('@/session/CloudHomeSwitchSheet', () => ({ CloudHomeSwitchSheet: (props: unknown) => { h.homeSheet = props; return null; } }));
 import { CompanionHeader } from '@/session/CompanionHeader';
+import { forwardNavigationLock } from '@/utils/navigationLock';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root; let host: HTMLDivElement;
 const resource = { ref: { kind: 'bot', collectionId: 'bots', id: 'bot' }, display: { title: 'Cindy' } } as RemoteResource;
@@ -76,6 +78,7 @@ beforeEach(() => {
   h.desktopTopics = [];
   h.barEdge = 'none'; vi.clearAllMocks(); h.auth.accountGeneration = 1; h.profile = {}; h.glance = {}; h.screenOptions = [];
   h.cloud = { supported: false, actors: [] }; h.homeSheet = {};
+  forwardNavigationLock.reset();
   host = document.createElement('div'); root = createRoot(host);
 });
 afterEach(() => act(() => root.unmount()));
@@ -288,8 +291,24 @@ it('routes glance tasks to their original task on the selected computer', async 
   expect(h.glance).toMatchObject({ visible: true });
   await act(async () => h.glance.onOpenTask('child-1'));
   expect(h.push).toHaveBeenLastCalledWith({ pathname: '/sessions/[sessionId]', params: { sessionId: 'child-1', deviceId: 'pc' } });
+  forwardNavigationLock.reset();
   await act(async () => h.glance.onOpenTask('child-remote', 'other-pc'));
   expect(h.push).toHaveBeenLastCalledWith({ pathname: '/sessions/[sessionId]', params: { sessionId: 'child-remote', deviceId: 'other-pc' } });
+});
+
+it('pushes a glance task once when the row is tapped twice, and again once the transition has ended', async () => {
+  await act(async () => root.render(<CompanionHeader sessionId="s1" resource={resource} deviceId="pc" deviceName="PC" online onBack={vi.fn()} onSearch={() => {}} />));
+  await act(async () => button('companion.glance.open').click());
+  expect(h.glance.visible).toBe(true);
+  const task = { pathname: '/sessions/[sessionId]', params: { sessionId: 'child-1', deviceId: 'pc' } };
+  await act(async () => h.glance.onOpenTask('child-1'));
+  await act(async () => h.glance.onOpenTask('child-1'));
+  expect(h.push).toHaveBeenCalledOnce();
+  expect(h.push).toHaveBeenLastCalledWith(task);
+  forwardNavigationLock.reset();
+  await act(async () => h.glance.onOpenTask('child-1'));
+  expect(h.push).toHaveBeenCalledTimes(2);
+  expect(h.push).toHaveBeenLastCalledWith(task);
 });
 
 

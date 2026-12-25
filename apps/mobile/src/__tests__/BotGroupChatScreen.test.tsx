@@ -15,6 +15,7 @@ import { resolveBotGroupMentions } from '@cindy/maker-shared/botGroupMentions';
 import { useWallpaper, WallpaperContext, wallpaperRaisedFill, wallpaperReadingFill, type WallpaperId } from '@/theme/wallpaper';
 import { ProcessDisclosureViewport } from '@/session/useProcessDisclosureViewport';
 import { hasActiveNativeModal, presentNativeActionMenu } from '@/session/nativeModalPresentation';
+import { SAME_TARGET_WINDOW_MS, forwardNavigationLock } from '@/utils/navigationLock';
 
 const testThemeContext = createContext('light');
 
@@ -91,6 +92,7 @@ const h = vi.hoisted(() => ({
   keyboardAvoidingView: null as any,
   spacer: null as any, menuText: null as any, platform: { OS: 'ios' }, insets: { top: 59, bottom: 34, left: 0, right: 0 },
   headerBlur: [] as number[], headerFade: [] as (number | undefined)[], screenOptions: [] as any[],
+  lockNow: 0, lockStep: 1000, transitionEnd: null as null | (() => void),
 }));
 
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
@@ -273,6 +275,11 @@ vi.mock('react-native', () => {
 });
 vi.mock('expo-router', () => {
   const router = { back: h.back, replace: h.replace, push: h.push };
+  const navigation = { getState: () => h.navigation, isFocused: () => h.focused,
+    addListener: (type: string, callback: () => void) => {
+      if (type === 'transitionEnd') h.transitionEnd = callback;
+      return () => {};
+    } };
   return {
   useIsFocused: () => h.focused,
   Stack: {
@@ -291,10 +298,14 @@ vi.mock('expo-router', () => {
     }),
   },
   useRouter: () => router,
-  useNavigation: () => ({ getState: () => h.navigation }),
+  useNavigation: () => navigation,
   useFocusEffect: (effect: () => void) => useEffect(() => h.focused ? effect() : undefined, [effect, h.focused]),
 }; });
 vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 72 }));
+vi.mock('@/utils/navigationLock', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/utils/navigationLock')>();
+  return { ...actual, forwardNavigationLock: actual.createNavigationLock({ now: () => (h.lockNow += h.lockStep) }) };
+});
 vi.mock('react-native-safe-area-context', () => ({ SafeAreaInsetsContext: createContext(h.insets),
   SafeAreaView: ({ children, testID }: any) => el('main', { 'data-testid': testID }, children), useSafeAreaInsets: () => h.insets }));
 vi.mock('@/session/SessionHeaderNativeControls', () => ({ SessionHeaderNativeBlur: ({ height, fadeInside }: any) => {
@@ -678,6 +689,7 @@ beforeEach(() => {
   h.cloudRows = null;
   h.navigation = { index: 0, routes: [{ params: {} }] }; h.hardwareBack = null; h.sessionEntry = undefined;
   vi.clearAllMocks();
+  h.lockNow = 0; h.lockStep = SAME_TARGET_WINDOW_MS; forwardNavigationLock.reset(); h.transitionEnd = null;
   h.exported = []; h.pngExport.mockResolvedValue('encoded');
   h.uuid = 0; h.inputs = {}; h.teammateQuery = ''; h.teammates = { rows: [], loading: false, failed: false };
   h.appState = 'active'; h.appStateListeners.clear();
@@ -5152,6 +5164,88 @@ describe('mobile group threads', () => {
     expect(h.push).toHaveBeenCalledOnce(); expect(byId('botGroup.cancelReply')).not.toBeNull();
   });
 
+  it('pushes a thread once when its reply entry is tapped twice, and again once the transition has ended', async () => {
+    h.chat.server = true;
+    h.lockStep = 0;
+    await render(threadGroup({ messages: [{ ...rootMessage(), replyCount: 3 }] }), 'ready', undefined, '');
+    const thread = { pathname: '/companions/groups/[groupId]', params: { groupId: 'g1', threadRootId: rootId } };
+    await click(`botGroup.thread.${rootId}`);
+    await click(`botGroup.thread.${rootId}`);
+    expect(h.push).toHaveBeenCalledOnce();
+    expect(h.push).toHaveBeenLastCalledWith(thread);
+    expect(h.transitionEnd).toBeTypeOf('function');
+    act(() => h.transitionEnd!());
+    await click(`botGroup.thread.${rootId}`);
+    expect(h.push).toHaveBeenCalledTimes(2);
+    expect(h.push).toHaveBeenLastCalledWith(thread);
+  });
+
+  it('pushes a shared topic once when its header is tapped twice', async () => {
+    h.chat.server = true;
+    h.lockStep = 0;
+    const share = { messageId: 'source', threadRootId: rootId, status: 'available' as const, authorKind: 'user' as const,
+      authorBotId: 'self', authorName: 'Me', sharedByAuthor: true, content: '**My reply**', attachments: [], createdAt: 1000, edited: true };
+    await render(threadGroup({ messages: [message('posted', 2, { authorKind: 'user', isSelf: true, content: '', threadShare: share })] }), 'ready', undefined, '');
+    await click('botGroup.thread.posted');
+    await click('botGroup.thread.posted');
+    expect(h.push).toHaveBeenCalledOnce();
+    expect(h.push).toHaveBeenLastCalledWith({ pathname: '/companions/groups/[groupId]', params: { groupId: 'g1', threadRootId: rootId, messageId: 'source' } });
+  });
+
+  it.each(['transition window', 'not focused'] as const)('keeps acknowledging and following the group after a thread tap is refused by the %s', async refusal => {
+    h.chat.server = true;
+    h.chat.markRead = vi.fn(async () => {});
+    const data = threadGroup({ messages: [{ ...rootMessage(), replyCount: 2 }] });
+    await render(data, 'ready', undefined, '');
+    await act(async () => (byId(`botGroup.row.${rootId}`) as unknown as HTMLElement & { nativeLayout: (event: unknown) => void })
+      .nativeLayout({ nativeEvent: { layout: { y: 300, height: 200 } } }));
+    await act(async () => {
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+      h.scroll.onContentSizeChange(390, 400);
+    });
+    expect(h.chat.markRead).toHaveBeenLastCalledWith([rootId]);
+    if (refusal === 'transition window') { h.lockStep = 0; forwardNavigationLock.shouldAllow('/tasks'); }
+    else { h.focused = false; await render(data, 'ready', undefined, ''); }
+    await click(`botGroup.thread.${rootId}`);
+    expect(h.push).not.toHaveBeenCalled();
+    if (refusal === 'not focused') { h.focused = true; await render(data, 'ready', undefined, ''); }
+    h.chat.markRead.mockClear(); h.scrollToEnd.mockClear();
+    data.messages.push(message('incoming-2', 2, { authorKind: 'user', isSelf: false, content: 'Later' }));
+    await render(data, 'ready', undefined, '');
+    await act(async () => h.scroll.onContentSizeChange(390, 420));
+    expect(h.chat.markRead).toHaveBeenLastCalledWith([rootId, 'incoming-2']);
+    expect(h.scrollToEnd).toHaveBeenCalled();
+    h.scrollTo.mockClear();
+    h.focused = false; await render(data, 'ready', undefined, '');
+    h.focused = true; await render(data, 'ready', undefined, '');
+    expect(h.scrollTo).not.toHaveBeenCalled();
+  });
+
+  it('still remembers the group position once a thread tap is accepted', async () => {
+    h.chat.server = true;
+    const data = threadGroup({ messages: [{ ...rootMessage(), replyCount: 2 }] });
+    const row = () => byId(`botGroup.row.${rootId}`) as unknown as HTMLElement & { nativeLayout: (event: unknown) => void };
+    const layout = (y: number) => act(async () => row().nativeLayout({ nativeEvent: { layout: { y, height: 200 } } }));
+    await render(data, 'ready', undefined, '');
+    await layout(300);
+    await act(async () => {
+      h.scroll.onLayout({ nativeEvent: { layout: { height: 500 } } });
+      h.scroll.onContentSizeChange(390, 1500);
+      h.scroll.onScroll({ nativeEvent: { contentOffset: { y: 250 }, contentSize: { height: 1500 }, layoutMeasurement: { height: 500 } } });
+    });
+    h.lockStep = 0; forwardNavigationLock.shouldAllow('/tasks');
+    await click(`botGroup.thread.${rootId}`);
+    expect(h.push).not.toHaveBeenCalled();
+    act(() => h.transitionEnd!());
+    await click(`botGroup.thread.${rootId}`);
+    expect(h.push).toHaveBeenCalledOnce();
+    h.scrollTo.mockClear();
+    h.focused = false; await render(data, 'ready', undefined, '');
+    await layout(320);
+    h.focused = true; await render(data, 'ready', undefined, '');
+    expect(h.scrollTo).toHaveBeenLastCalledWith({ y: 270, animated: false });
+  });
+
   it('places the NEW label before a single rule at the first unread thread reply', async () => {
     h.chat.server = true;
     h.chat.threadMeta = { shares: {}, readSeq: '2' };
@@ -8938,6 +9032,37 @@ describe('Topic Mode interactive UI flows', () => {
     }));
     expect(byId('botGroup.composer.titleInput')).toBeNull();
     expect(byId('botGroup.composer.newTopic')).not.toBeNull();
+  });
+
+  it('pushes a topic once when its card is tapped twice, and again once the chat refocuses', async () => {
+    h.chat.server = true;
+    h.lockStep = 0;
+    const data = group({
+      serverBacked: true,
+      chatMode: 'topic',
+      topicPostPermission: 'all',
+      supportsTopicMode: true,
+      members: [
+        { botId: 'u-self', actorId: 'u-self', actorKind: 'human', role: 'member', isSelf: true, name: '我', avatar: '', avatarColor: '', status: 'active' },
+        { botId: 'u-ada', actorId: 'u-ada', actorKind: 'human', role: 'owner', name: 'Ada', avatar: '', avatarColor: '', status: 'active' },
+      ],
+      messages: [
+        message('tm-1', 1, { authorKind: 'user', authorBotId: 'u-ada', authorName: 'Ada', title: 'v1.8 发版清单', content: '请汇总阻塞项' }),
+      ],
+    });
+    await render(data, 'ready', undefined, '');
+    const topic = { pathname: '/companions/groups/[groupId]', params: { groupId: 'g1', threadRootId: 'tm-1' } };
+    await click('botGroup.topicCard.replyBar');
+    await click('botGroup.topicCard.replyBar');
+    expect(h.push).toHaveBeenCalledOnce();
+    expect(h.push).toHaveBeenLastCalledWith(topic);
+    h.focused = false;
+    await render(data, 'ready', undefined, '');
+    h.focused = true;
+    await render(data, 'ready', undefined, '');
+    await click('botGroup.topicCard.replyBar');
+    expect(h.push).toHaveBeenCalledTimes(2);
+    expect(h.push).toHaveBeenLastCalledWith(topic);
   });
 
   it('shows read-only managers-only notice to ordinary members in topic mode', async () => {

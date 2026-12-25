@@ -118,6 +118,7 @@ import { iconStroke, useTheme, useThemedStyles, type ThemeColors } from '@/theme
 import { useUserBubbleAppearance } from '@/theme/userBubblePreference';
 import { fontWeight, iconSize, lineHeight, navigationChrome, radius, spacing, textStyles, typeScale } from '@/theme/tokens';
 import { goBackGuarded } from '@/utils/backGuard';
+import { useGuardedPush } from '@/utils/useGuardedPush';
 import {
   BOT_GROUP_MESSAGE_AVATAR_SIZE,
   BotGroupAvatar,
@@ -276,6 +277,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const router = useRouter();
+  const push = useGuardedPush();
   const navigation = useNavigation();
   const { user, accountGeneration } = useAuth();
   const host = useMemo<RemoteResourceHostTarget>(() => ({ deviceId, deviceName: deviceDisplayName(deviceId, deviceName) }), [deviceId, deviceName]);
@@ -1187,20 +1189,19 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
   const openThread = useCallback((message: BotGroupMessageView) => {
     if (deviceId || threadRootId || !chat.server || message.threadRootId) return;
     if (message.deleted && (group?.chatMode !== 'topic' || (message.replyCount ?? 0) <= 0)) return;
-    rememberGroupPosition(message.id);
     const route = botGroupRoute(host, groupId, sessionEntry);
-    router.push({ ...route, params: { ...route.params, threadRootId: message.id } });
-  }, [deviceId, threadRootId, chat.server, group?.chatMode, rememberGroupPosition, host, groupId, router, sessionEntry]);
+    push({ ...route, params: { ...route.params, threadRootId: message.id } }, () => rememberGroupPosition(message.id));
+  }, [deviceId, threadRootId, chat.server, group?.chatMode, rememberGroupPosition, host, groupId, push, sessionEntry]);
   const groupMessagesRef = useRef(group?.messages);
   groupMessagesRef.current = group?.messages;
   const openTopic = useCallback((rootId: string, target?: string) => {
     if (deviceId || !chat.server) return;
     const root = groupMessagesRef.current?.find(message => message.id === rootId);
     if (root && !target && !threadRootId) { openThread(root); return; }
-    if (!threadRootId) rememberGroupPosition(rootId);
     const route = botGroupRoute(host, groupId, sessionEntry);
-    router.push({ ...route, params: { ...route.params, threadRootId: rootId, ...(target ? { messageId: target } : {}) } });
-  }, [deviceId, chat.server, threadRootId, openThread, rememberGroupPosition, host, groupId, router, sessionEntry]);
+    push({ ...route, params: { ...route.params, threadRootId: rootId, ...(target ? { messageId: target } : {}) } },
+      () => { if (!threadRootId) rememberGroupPosition(rootId); });
+  }, [deviceId, chat.server, threadRootId, openThread, rememberGroupPosition, host, groupId, push, sessionEntry]);
   const revealShare = useCallback((target: string | null) => {
     if (!target) return;
     if (!threadRootId) { locateMessage(target); return; }

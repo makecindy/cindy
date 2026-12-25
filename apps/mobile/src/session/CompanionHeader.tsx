@@ -18,7 +18,7 @@ import { useTeammateNavigation } from './useTeammateNavigation';
 import { CloudHomeSwitchSheet } from './CloudHomeSwitchSheet';
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
 import { deviceDisplayName, knownMobileDeviceName } from '@/device-link/deviceName';
-import { useRouter } from 'expo-router';
+import { useGuardedPush } from '@/utils/useGuardedPush';
 
 const PRESENCE_DOT = 6;
 
@@ -43,7 +43,7 @@ function CompanionHeaderContent({ nativeHeader, sidebarToggle, topicsEnabled = f
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const navigation = useTeammateNavigation();
-  const router = useRouter();
+  const push = useGuardedPush();
   const cloud = useCloudCompanionHome(true);
   const isCloudCompanion = Boolean(
     cloud.supported && cloud.actors.some(actor => actor.kind === 'bot' && actor.externalId === resource.ref.id),
@@ -106,7 +106,7 @@ function CompanionHeaderContent({ nativeHeader, sidebarToggle, topicsEnabled = f
       botId={resource.ref.id} sessions={profileQuery.value?.sessions ?? []} online={online && profileQuery.online && !profileQuery.error} visible={topics} onClose={() => setTopics(false)} />}
     <CompanionGlanceSheet visible={glance} onClose={() => setGlance(false)} name={name} avatar={resource.display.avatar} botId={resource.ref.id}
       deviceId={deviceId} deviceName={displayDeviceName} sessionId={sessionId} online={online} cloudHome={homed}
-      onOpenTask={(taskId, taskDeviceId) => router.push({ pathname: '/sessions/[sessionId]', params: { sessionId: taskId, deviceId: taskDeviceId ?? deviceId } })}
+      onOpenTask={(taskId, taskDeviceId) => push({ pathname: '/sessions/[sessionId]', params: { sessionId: taskId, deviceId: taskDeviceId ?? deviceId } })}
       onOpenCindy={hosted => void navigation.openTeammate(hosted, { replace: true })}
       onSwitchHome={() => setHomeSheet(true)} />
     <CompanionProfileSheet initialPage={initialPage} visible={profile} onClose={() => setProfile(false)} onClosed={() => { const action = pending.current; pending.current = null; action?.(); }}
