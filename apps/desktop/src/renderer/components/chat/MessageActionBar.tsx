@@ -448,7 +448,7 @@ export function MessageActionBar({
   );
 
   const [costText, tokensText] = (() => {
-    if (companionFooter || compact || align !== 'left' || simplifiedBotConversation) return [null, null];
+    if (compact || align !== 'left') return [null, null];
     const effectiveTurnMoney =
       turnMoney ??
       (typeof turnCostUsd === 'number' && turnCostUsd > 0
@@ -860,7 +860,8 @@ export function MessageActionBar({
   );
 
   const items = companionFooter
-    ? [copyBtn, quoteBtn || botReplyBtn, replyBtn, readAloudBtn, editBtn, moreMenu]
+    ? [copyBtn, quoteBtn || botReplyBtn, replyBtn, readAloudBtn, editBtn, moreMenu,
+        (costText || tokensText) ? <span key="usage" className="inline-flex items-center">{costText || tokensText}</span> : null]
     : compact
     ? align === 'left' ? [quoteBtn || botReplyBtn, replyBtn, readAloudBtn, reactionBtn, editBtn, moreMenu] : [moreMenu, editBtn, reactionBtn, readAloudBtn, replyBtn, quoteBtn || botReplyBtn]
     : align === 'left'
@@ -875,7 +876,7 @@ export function MessageActionBar({
           editBtn,
           moreMenu,
           timeText,
-          simplifiedBotConversation ? null : costText || tokensText,
+          costText || tokensText,
         ]
       : [timeText, copyBtn, shareBtn, forkBtn, quoteBtn, replyBtn, readAloudBtn, reactionBtn, editBtn, moreMenu];
 
