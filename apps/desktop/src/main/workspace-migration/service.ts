@@ -128,6 +128,7 @@ async function withJournal<T>(ownerRoot: string, create: boolean, run: (director
   if (active?.ownerRoot === ownerRoot) return run(active.directory);
   const directory = openMaintenanceDirectory(path.join(ownerRoot, 'workspace-migrations'), {
     createTail: create ? Number.POSITIVE_INFINITY : undefined,
+    resolveApprovedRoot: false,
   });
   try {
     return await withMaintenanceAnchor(directory.path, path.join(ownerRoot, 'workspace-migrations'),
