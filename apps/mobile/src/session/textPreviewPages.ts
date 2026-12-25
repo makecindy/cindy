@@ -152,25 +152,168 @@ export async function searchTextPages(
   if (!needle) return { matches: [], truncated: false };
   const limit = options.limit ?? MAX_SEARCH_MATCHES;
   const matches: TextPageMatch[] = [];
+  const matchedRows = new Set<string>();
+  type SearchPart = { text: string; page: number; row: number };
+  let pending: SearchPart[] = [];
+  let pendingContext: SearchPart | undefined;
+  const contractsI = 'I\u0307'.toLocaleLowerCase() === 'i';
+  const addsDot = 'J\u0301'.toLocaleLowerCase() === 'j\u0307\u0301';
+  const pendingCharacters = Math.max(query.length, needle.length) * (contractsI ? 2 : 1) + MAX_ROW_CHARACTERS;
+  const checkSigma = needle.includes('σ') || needle.includes('ς');
+  const triggers = (checkSigma ? 'Σ' : '') + (contractsI ? 'I' : addsDot ? 'IJĮ' : '');
+  let pendingPrefix = ' ';
+  let lookahead: { key: string; marker: string } | undefined;
+
+  const appendMatch = (part: SearchPart) => {
+    const key = `${part.page}:${part.row}`;
+    if (matchedRows.has(key)) return false;
+    if (matches.length >= limit) return true;
+    matchedRows.add(key);
+    matches.push({ page: part.page, row: part.row });
+    return false;
+  };
+
+  const searchParts = (
+    parts: SearchPart[],
+    endParts = parts.length,
+    startParts = 0,
+    prefix = ' ',
+    marker = '',
+  ): boolean => {
+    if (parts.length === 0) return false;
+    const searchText = parts.map(part => part.text);
+    if (startParts > 0) searchText[0] = prefix + searchText[0];
+    if (marker) searchText.push(marker);
+    const lowered = lowerSearchParts(searchText);
+    if (marker) lowered.pop();
+    const joined = lowered.join('');
+    let start = 0;
+    for (let index = 0; index < startParts; index++) start += lowered[index]!.length;
+    for (let index = startParts; index < endParts; index++) {
+      const end = start + lowered[index]!.length;
+      if (end > start) {
+        const hit = joined.indexOf(needle, start);
+        if (hit !== -1 && hit < end && appendMatch(parts[index]!)) return true;
+      }
+      start = end;
+    }
+    return false;
+  };
+
+  const decide = (letter: string, suffix: string): string | undefined => {
+    if (letter === 'Σ') {
+      if (('AΣ' + suffix).toLocaleLowerCase()[1] === 'σ') return 'A';
+      return ('AΣ' + suffix + 'A').toLocaleLowerCase()[1] === 'σ' ? undefined : '';
+    }
+    if (contractsI) {
+      if (('I' + suffix + '。').toLocaleLowerCase()[0] === 'i') return '\u0307';
+      return ('I' + suffix + '\u0307').toLocaleLowerCase()[0] === 'i' ? undefined : '';
+    }
+    if (('I' + suffix).toLocaleLowerCase()[1] === '\u0307') return '\u0301';
+    return ('I' + suffix + '\u0301').toLocaleLowerCase()[1] === '\u0307' ? undefined : '';
+  };
+
+  const advancePrefix = (prefix: string, parts: SearchPart[], endParts: number): string => {
+    if (endParts === 0) return prefix;
+    const text = prefix + parts.slice(0, endParts).map(part => part.text).join('');
+    if (contractsI) {
+      const lastI = text.lastIndexOf('I');
+      if (lastI !== -1 && decide('I', text.slice(lastI + 1)) === undefined) return 'I';
+    }
+    return checkSigma && (text + 'Σ').toLocaleLowerCase().endsWith('ς') ? 'A' : ' ';
+  };
+
+  const followingMarker = async (parts: SearchPart[], start: number, page: number): Promise<string> => {
+    if (!triggers) return '';
+    for (let index = parts.length - 1; index >= start; index--) {
+      const part = parts[index]!;
+      let offset = -1;
+      for (const letter of triggers) offset = Math.max(offset, part.text.lastIndexOf(letter));
+      if (offset < 0) continue;
+      const key = [part.page, part.row, offset].join(':');
+      if (lookahead?.key === key) return lookahead.marker;
+      const letter = part.text[offset]!;
+      const suffix = parts.slice(index).map(item => item.text).join('').slice(offset + 1);
+      let marker = decide(letter, suffix);
+      for (let next = page + 1; next < pages.count && marker === undefined; next++) {
+        if (options.signal?.aborted) throw new Error('SEARCH_ABORTED');
+        const text = await readTextPage(pages.file, next);
+        if (options.signal?.aborted) throw new Error('SEARCH_ABORTED');
+        const newline = text.indexOf('\n');
+        marker = decide(letter, newline === -1 ? text : text.slice(0, newline));
+        if (newline !== -1) break;
+      }
+      lookahead = { key, marker: marker ?? '' };
+      return lookahead.marker;
+    }
+    return '';
+  };
+
+  const finishIncompleteLine = async (parts: SearchPart[], startParts: number, prefix: string, page: number) => {
+    let tailStart = parts.length;
+    let tailCharacters = 0;
+    while (tailStart > 0 && tailCharacters < pendingCharacters) {
+      tailStart -= 1;
+      tailCharacters += parts[tailStart]!.text.length;
+    }
+    if (tailStart > startParts) {
+      const marker = await followingMarker(parts, startParts, page);
+      if (searchParts(parts, tailStart, startParts, prefix, marker)) return true;
+    }
+    if (tailStart > 0) {
+      pendingContext = parts[tailStart - 1];
+      pending = parts.slice(tailStart);
+      pendingPrefix = advancePrefix(prefix, parts, tailStart - 1);
+    } else if (startParts > 0) {
+      pendingContext = parts[0];
+      pending = parts.slice(1);
+      pendingPrefix = prefix;
+    } else {
+      pendingContext = undefined;
+      pending = parts;
+      pendingPrefix = prefix;
+    }
+    return false;
+  };
+
   for (let page = 0; page < pages.count; page++) {
     if (options.signal?.aborted) throw new Error('SEARCH_ABORTED');
     const text = page === 0 ? pages.first : await readTextPage(pages.file, page);
     if (options.signal?.aborted) throw new Error('SEARCH_ABORTED');
     const rows = textPageRows(text);
+    let lineParts: SearchPart[] = [];
+    let lineStartParts = 0;
+    let linePrefix = ' ';
     for (let row = 0; row < rows.length; row++) {
-      const first = row;
-      while (row + 1 < rows.length && rows[row + 1]!.continued) row += 1;
-      const lowered = lowerSearchParts(rows.slice(first, row + 1).map(part => part.text));
-      const joined = lowered.join('');
-      let start = 0;
-      for (let segment = 0; segment < lowered.length; segment++) {
-        const hit = joined.indexOf(needle, start);
-        if (hit === -1) break;
-        if (hit < start + lowered[segment]!.length) {
-          if (matches.length >= limit) return { matches, truncated: true };
-          matches.push({ page, row: first + segment });
-        }
-        start += lowered[segment]!.length;
+      const part = { text: rows[row]!.text, page, row };
+      if (!rows[row]!.continued && lineParts.length > 0) {
+        if (searchParts(lineParts, lineParts.length, lineStartParts, linePrefix)) return { matches, truncated: true };
+        lineParts = [];
+        lineStartParts = 0;
+        linePrefix = ' ';
+        pending = [];
+        pendingContext = undefined;
+        pendingPrefix = ' ';
+      }
+      if (row === 0 && pending.length > 0) {
+        lineParts = [...(pendingContext ? [pendingContext] : []), ...pending];
+        lineStartParts = pendingContext ? 1 : 0;
+        linePrefix = pendingPrefix;
+        pending = [];
+        pendingContext = undefined;
+        pendingPrefix = ' ';
+      }
+      lineParts.push(part);
+    }
+    if (lineParts.length > 0) {
+      const complete = text.endsWith('\n') || page === pages.count - 1;
+      if (complete) {
+        if (searchParts(lineParts, lineParts.length, lineStartParts, linePrefix)) return { matches, truncated: true };
+        pending = [];
+        pendingContext = undefined;
+        pendingPrefix = ' ';
+      } else if (await finishIncompleteLine(lineParts, lineStartParts, linePrefix, page)) {
+        return { matches, truncated: true };
       }
     }
   }
