@@ -2553,36 +2553,39 @@ export class AgentInputCoordinator {
       }
       const queuedItem = state.pendingQueue.find((queued) => queued.clientId === item.clientId);
       if (!hasStoppedQueue() && queuedItem) {
-        const steered = await this.steer(sessionId, queuedItem, {
+        const observed = await this.steerObserved(sessionId, queuedItem, {
           removeFromQueue: true,
           touchUserSend: true,
           fallbackToTurn: false,
           fallback: 'tail',
         });
-        if (steered) {
+        if (observed.accepted) {
           const nextProjection = this.getProjection(sessionId);
           const delivery = nextProjection.pendingQueue.some((queued) => queued.clientId === item.clientId)
             ? 'queued'
             : 'steered';
           return { projection: nextProjection, delivery };
         }
+        if (observed.policyBlocked) {
+          return { projection: this.getProjection(sessionId), delivery: 'queued' };
+        }
       }
       return { projection: this.getProjection(sessionId), delivery: 'queued' };
     }
     if (!hasStoppedQueue()) {
-      const steered = await this.steer(sessionId, item, {
+      const observed = await this.steerObserved(sessionId, item, {
         touchUserSend: true,
         fallbackToTurn: false,
         fallback: 'tail',
       });
-      if (steered) {
+      if (observed.accepted) {
         const projection = this.getProjection(sessionId);
         const delivery = projection.pendingQueue.some((queued) => queued.clientId === item.clientId)
           ? 'queued'
           : 'steered';
         return { projection, delivery };
       }
-      if (!isSameInputBoundary()) {
+      if (observed.policyBlocked || !isSameInputBoundary()) {
         return { projection: this.getProjection(sessionId), delivery: 'queued' };
       }
     }

@@ -52,6 +52,23 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
+describe('follow-up behavior preference confirmation', () => {
+  it('confirms Auto as the stored default when no follow-up preference key exists', async () => {
+    await act(async () => { await receive({ ...request(), requestId: 'auto-get', operation: 'get' }); });
+    expect(state.reply).toHaveBeenCalledWith(expect.objectContaining({
+      requestId: 'auto-get', ok: true, state: expect.objectContaining({ followUpBehavior: 'auto' }),
+    }));
+    state.reply.mockClear();
+    await act(async () => {
+      await receive({ ...request(), requestId: 'auto-set', operation: 'update', patch: { followUpBehavior: 'auto' } });
+    });
+    expect(state.reply).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      requestId: 'auto-set', ok: true, state: expect.objectContaining({ followUpBehavior: 'auto' }),
+    }));
+    expect(localStorage.getItem('chat.followUpBehavior')).toBeNull();
+  });
+});
+
 describe('theme refresh confirmation', () => {
   it('applies an Agent selection through the original setters and confirms browser storage', async () => {
     const input = { ...request(), operation: 'update' as const, patch: { theme: 'dark' as const, themeFamily: 'default' } };

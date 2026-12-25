@@ -609,7 +609,7 @@ export async function persistRemoteDispatchState(
   const existing = persistedMessagesByKey.get(key);
   if (!existing || existing.deviceId !== deviceId || !isRemoteOutboxPersistenceAvailable()) return false;
   const updated: DesktopRemoteOutboxMessageRecord = {
-    ...existing, deliveryMode: 'queue', state, needsDeliveryProof: state === 'confirming',
+    ...existing, state, needsDeliveryProof: state === 'confirming',
     expectedClearBoundaryMs, updatedAt: Date.now(),
   };
   const owner = getDataOwnerGeneration();

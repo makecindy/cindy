@@ -14755,6 +14755,26 @@ describe('AgentInputCoordinator steer transaction', () => {
     expect(result.projection.pendingQueue).toEqual([]);
   });
 
+  it('auto-steer does not fall back to enqueue when message screening blocks the input', async () => {
+    const h = createHarness();
+    h.setScreenUserMessage(async () => ({ action: 'block', ghostId: 'guard', ghostName: 'guard', reason: 'blocked' }));
+    h.setAgentKind('codex');
+    h.setRunning(true);
+    h.setLiveRunning(true);
+    h.setTurnGeneration(12);
+    const sid = 'auto-steer-policy-blocked';
+    const item = makeItem('q-auto-blocked', 'blocked-by-hook');
+
+    const result = await h.coordinator.enqueueAutoSteer(sid, item);
+    await flush();
+
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(result.projection.pendingQueue).toEqual([]);
+    expect(latestProjection(h.projections).pendingQueue).toEqual([]);
+    expect(h.onUserMessageBlocked).toHaveBeenCalledTimes(1);
+  });
+
   it('auto-steer with deferDrain persists the queue snapshot before steering to the provider', async () => {
     const order: string[] = [];
     const h = createHarness({

@@ -12,6 +12,7 @@ import {
   hydrateDesktopRemoteOutbox,
   notifyRemoteOutboxReconnect,
   persistRemoteOutboxMessage,
+  persistRemoteDispatchState,
   recordPendingRemoteCreation,
   registerDesktopRemoteOutboxHandlers,
   removeRemoteOutboxMessage,
@@ -2152,5 +2153,26 @@ describe('desktop remote outbox auto delivery mode', () => {
     });
     await hydrateDesktopRemoteOutbox('owner-1');
     expect(rehydrated).toEqual([{ clientId: 'msg-auto-1', deliveryMode: 'auto' }]);
+  });
+
+  it('keeps the auto delivery mode when dispatch state is persisted before rehydration', async () => {
+    await persistRemoteOutboxMessage({
+      deviceId: 'mac-mini',
+      sessionId: 'sess-auto-dispatch',
+      clientId: 'msg-auto-dispatch',
+      deliveryMode: 'auto',
+      queued: {
+        clientId: 'msg-auto-dispatch',
+        content: 'auto survives dispatch state',
+        createdAt: '2026-12-16T00:00:00.000Z',
+      },
+    });
+    expect(await persistRemoteDispatchState('sess-auto-dispatch', 'msg-auto-dispatch', 'mac-mini', undefined, 'confirming')).toBe(true);
+    const stored = storedRecords.find((record) => record.kind === 'message' && record.sessionId === 'sess-auto-dispatch');
+    expect(stored?.kind === 'message' && stored.deliveryMode).toBe('auto');
+    expect(stored?.kind === 'message' && stored.state).toBe('confirming');
+    expect(await persistRemoteDispatchState('sess-auto-dispatch', 'msg-auto-dispatch', 'mac-mini', undefined, 'queued')).toBe(true);
+    const restored = storedRecords.find((record) => record.kind === 'message' && record.sessionId === 'sess-auto-dispatch');
+    expect(restored?.kind === 'message' && restored.deliveryMode).toBe('auto');
   });
 });
