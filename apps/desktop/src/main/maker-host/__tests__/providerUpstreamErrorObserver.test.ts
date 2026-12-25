@@ -1,8 +1,21 @@
 import { gzipSync } from 'node:zlib';
 
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 
 import type { ResponseObserverCtx } from '@cindy/anthropic-compat-proxy';
+import { buildUserProvider } from '@cindy/model-providers';
+
+const logMock = vi.hoisted(() => ({ warn: vi.fn() }));
+vi.mock('../logger-adapter.js', () => ({
+  createMakerLogger: () => ({
+    trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: logMock.warn, error: vi.fn(),
+    child: () => ({ trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: logMock.warn, error: vi.fn() }),
+  }),
+  desktopMakerLogger: {
+    trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: logMock.warn, error: vi.fn(),
+    child: () => ({ trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: logMock.warn, error: vi.fn() }),
+  },
+}));
 
 import {
   createProviderUpstreamErrorObserver,
@@ -12,11 +25,15 @@ import {
   setProviderUpstreamSuccessObserver,
   type ProviderUpstreamErrorEvent,
 } from '../provider-upstream-error-observer.js';
+import { providerUpstreamDiagnostic, setCustomProviderKeyReader } from '../provider-route.js';
+import { setCustomProviders } from '../active-catalog.js';
 
 afterEach(() => {
   setProviderUpstreamErrorBroadcaster(() => {});
   setProviderUpstreamHealthCapture(() => undefined);
   setProviderUpstreamSuccessObserver(() => undefined);
+  setCustomProviders([]);
+  setCustomProviderKeyReader(() => null);
 });
 
 function ctx(over: Partial<ResponseObserverCtx> = {}): ResponseObserverCtx {
@@ -495,5 +512,120 @@ describe('Zhipu 1113 bridge report', () => {
     expect(events).toHaveLength(1);
     expect(events[0]).toMatchObject({ code, retryable: code === 'RATE_LIMITED' });
     expect(events[0]).not.toHaveProperty('upstreamUrl');
+  });
+});
+
+describe('provider upstream failure diagnostic', () => {
+  function installProvider(key: string | null) {
+    setCustomProviders([buildUserProvider({
+      id: 'zhipu-plan',
+      name: 'Zhipu Plan',
+      runtimes: {
+        'claude-code': {
+          baseUrl: 'https://open.bigmodel.cn/api/anthropic',
+          catalogPresetId: 'zhipu-coding-plan-cn',
+          wireProtocol: 'anthropic-messages',
+          models: [{ id: 'glm-5.4', name: 'GLM-5.4' }],
+        },
+      },
+    })]);
+    setCustomProviderKeyReader(() => key);
+  }
+
+  it.each([
+    {
+      name: 'Zhipu quota error on the Claude Messages route',
+      upstreamBase: 'https://open.bigmodel.cn/api/anthropic',
+      url: '/v1/messages?beta=true',
+      status: 429,
+      body: '{"error":{"code":"1113","message":"private-body-marker"}}',
+      expected: { target: 'zhipu_anthropic', credential: 'saved_key', reason: 'ZHIPU_QUOTA_1113', status: 429 },
+    },
+    {
+      name: 'Zhipu ordinary rate limit on the Coding Chat route',
+      upstreamBase: 'https://open.bigmodel.cn/api/coding/paas/v4',
+      url: '/chat/completions',
+      status: 429,
+      body: '{"error":{"code":"1302","message":"private-body-marker"}}',
+      expected: { target: 'zhipu_coding_chat', credential: 'saved_key', reason: 'RATE_LIMITED', status: 429 },
+    },
+    {
+      name: 'Zhipu rate limit on the Responses route',
+      upstreamBase: 'https://open.bigmodel.cn/api/v1',
+      url: '/responses',
+      status: 429,
+      body: '{"error":{"code":"1302","message":"private-body-marker"}}',
+      expected: { target: 'zhipu_v1', credential: 'saved_key', reason: 'RATE_LIMITED', status: 429 },
+    },
+    {
+      name: 'custom relay authentication failure',
+      upstreamBase: 'https://relay.example/v1',
+      url: '/v1/messages',
+      status: 401,
+      body: '{"error":{"message":"private-body-marker"}}',
+      expected: { target: 'custom', credential: 'saved_key', reason: 'AUTH_INVALID', status: 401 },
+    },
+  ])('logs fixed stage, target, credential source and reason codes for $name', ({ upstreamBase, url, status, body, expected }) => {
+    installProvider('zhipu-private-key');
+    logMock.warn.mockClear();
+    const observer = createProviderUpstreamErrorObserver({
+      agent: 'claude-code',
+      resolveUserProviderId: () => 'zhipu-plan',
+      resolveProviderDiagnostic: providerUpstreamDiagnostic,
+      now: () => 1000,
+    });
+
+    drive(observer, ctx({
+      upstreamBase,
+      url,
+      status,
+      requestHeaders: { 'x-claude-code-session-id': 'private-session-marker' },
+      outboundHeaders: { authorization: 'Bearer zhipu-private-key', 'x-api-key': 'zhipu-private-key' },
+    }), Buffer.from(body));
+
+    expect(logMock.warn).toHaveBeenCalledWith('provider upstream failure', {
+      stage: 'upstream-response',
+      agent: 'claude-code',
+      preset: 'zhipu-coding-plan-cn',
+      target: expected.target,
+      credential: expected.credential,
+      reason: expected.reason,
+      status: expected.status,
+    });
+    const logged = JSON.stringify(logMock.warn.mock.calls);
+    expect(logged).not.toContain('zhipu-private-key');
+    expect(logged).not.toContain('private-body-marker');
+    expect(logged).not.toContain('private-session-marker');
+    expect(logged).not.toContain('/api/anthropic');
+    expect(logged).not.toContain('/v1/messages');
+    expect(logged).not.toContain('relay.example');
+  });
+
+  it('reports a missing saved credential without exposing header values', () => {
+    installProvider(null);
+    logMock.warn.mockClear();
+    const observer = createProviderUpstreamErrorObserver({
+      agent: 'claude-code',
+      resolveUserProviderId: () => 'zhipu-plan',
+      resolveProviderDiagnostic: providerUpstreamDiagnostic,
+      now: () => 1000,
+    });
+
+    drive(observer, ctx({
+      upstreamBase: 'https://open.bigmodel.cn/api/anthropic',
+      status: 429,
+      outboundHeaders: { 'x-api-key': 'cindy-missing-custom-provider-api-key' },
+    }), Buffer.from('{"error":{"code":"1113"}}'));
+
+    expect(logMock.warn).toHaveBeenCalledWith('provider upstream failure', {
+      stage: 'upstream-response',
+      agent: 'claude-code',
+      preset: 'zhipu-coding-plan-cn',
+      target: 'zhipu_anthropic',
+      credential: 'missing',
+      reason: 'ZHIPU_QUOTA_1113',
+      status: 429,
+    });
+    expect(JSON.stringify(logMock.warn.mock.calls)).not.toContain('cindy-missing-custom-provider-api-key');
   });
 });

@@ -105,6 +105,51 @@ export function hasCustomProviderKey(providerId: string, agent: AgentKind): bool
   return Boolean(customProviderKeyReader(storedCustomProviderId(providerId), agent));
 }
 
+const DIAGNOSTIC_PROVIDER_PRESETS = new Set([
+  'zhipu-coding-plan-cn',
+  'zai-coding-plan-global',
+  'zhipu-glm-cn',
+  'zhipu-glm-global',
+]);
+
+export function providerUpstreamDiagnostic(
+  providerId: string,
+  agent: AgentKind,
+): { preset: string; credential: string } {
+  const provider = getActiveCatalog().providers.find((candidate) => candidate.id === providerId);
+  const routing = provider?.routing[agent];
+  const presetId = routing?.catalogPresetId
+    ?? provider?.models[agent]?.find((model) => model.catalogPresetId)?.catalogPresetId;
+  const preset = presetId && DIAGNOSTIC_PROVIDER_PRESETS.has(presetId) ? presetId : 'custom';
+  if (!routing) return { preset, credential: 'unknown' };
+  let credential: string;
+  switch (routing.authStrategy) {
+    case 'api-key-header':
+      credential = hasCustomProviderKey(providerId, agent)
+        ? 'saved_key'
+        : hasHeader(routing.headerOverride, 'authorization') || hasHeader(routing.headerOverride, 'x-api-key')
+          ? 'configured_header'
+          : 'missing';
+      break;
+    case 'gateway-key':
+      credential = 'gateway_key';
+      break;
+    case 'oauth-token':
+    case 'provider-oauth-header':
+      credential = 'oauth';
+      break;
+    case 'oauth-passthrough':
+      credential = 'passthrough';
+      break;
+    case 'none':
+      credential = 'none';
+      break;
+    default:
+      credential = 'unknown';
+  }
+  return { preset, credential };
+}
+
 export function matchesCustomProviderBearer(providerId: string, agent: AgentKind, authorization: string | undefined): boolean {
   if (!authorization || isProviderRouteMutationInProgress(providerId)) return false;
   const key = customProviderKeyReader(storedCustomProviderId(providerId), agent);
