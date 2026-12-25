@@ -4843,6 +4843,8 @@ function registerCindyQuestionTool(pi: any): void {
         throw new Error('Provide one to three distinct questions with optional distinct answer choices.');
       }
       if (ctx.hasUI === false || !ctx.ui) throw new Error('Question UI is unavailable in this runtime.');
+      const permission = await ctx.ui.input(PERMISSION_TITLE, JSON.stringify({ toolName: 'cindy:ask_user_question_preflight' }));
+      if (permission !== PERMISSION_ALLOW) throw new Error(permissionDenialReason(permission));
       const answers: Record<string, string> = {};
       let cancelled = false;
       for (const q of questions) {

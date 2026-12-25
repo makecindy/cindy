@@ -1533,6 +1533,7 @@ import {
 import { registerOrcaWorkerControlHandlers } from './orcaWorkerControlHandlers.js';
 import {
   clearOrcaMcpHydrated,
+  releaseOrcaWorkerRuntime,
   isOrcaMcpHydrated,
   knownNonOrcaSessionIds,
   markOrcaMcpHydratedIfNeeded,
@@ -10642,7 +10643,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     authorizeMcp, forgetMcpOAuth,
     oauthState: config => {
       const oauth = desktopMcpOAuth(config);
-      return oauth ? (oauth.read() ? 'connected' : 'available') : undefined;
+      return oauth?.state();
     },
     readInitializeIssue: (id) => readInitializeIssue(getCurrentDbClientSnapshot(), id),
     listDuplicates: () => listMcpDuplicates(),
@@ -13633,6 +13634,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (maker.getSession(sessionId) || hasPendingRemoteStart(sessionId)) throwIpcError('PRECONDITION_FAILED', 'Worker runtime changed');
     },
     writeRemoteLead: writeOrcaRemoteLead,
+    releaseLiveWorker: (sessionId, assertOwner) => releaseOrcaWorkerRuntime(maker, sessionId, () => assertOwner?.()),
     withSessionLock: withSendToSessionLock,
     now: Date.now,
   });

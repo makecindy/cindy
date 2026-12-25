@@ -110,12 +110,13 @@ import { createHostSessionControl } from './agent/session-control.js';
 import { createHostService } from './service.mjs';
 import { createHostWriteAdmission, createProfileHoldNotifier, holdError } from './agent/profile-hold.js';
 import { hostSessionRowPorts } from './assembly/maker-session-lifecycle.js';
-import { assertHostSshTaskUnsupported, createHostRuntimeSession, throwHostEngineUnavailable, type HostRuntimeSessionCreatePorts } from './agent/create-runtime-session.js';
+import { createHostRuntimeSession, throwHostEngineUnavailable, type HostRuntimeSessionCreatePorts } from './agent/create-runtime-session.js';
 import {
   createHostProfileCoexistenceMonitor, createHostProfileHoldInput, createDesktopScanner, HOST_PROFILE_IN_USE_BY_DESKTOP, HostProfileInUseError,
   type CoexistenceMonitor, type CoexistenceState,
 } from './agent/profile-coexistence.js';
 import { assertHostTaskExecutionSupported, createHostProviderExecutionCheck } from './agent/send-preflight.js';
+import { assertCreateRemoteTargetSupported, REMOTE_EXECUTION_UNSUPPORTED, remoteTargetKindOf, throwRemoteTargetUnavailable } from './agent/remoteTargetCore.js';
 import { createDedicatedScheduleSessionProvisioner } from '../../desktop/src/main/maker-ipc/dedicatedScheduleSession.js';
 import { setTaskResponsibility } from '../../desktop/src/main/maker-ipc/botTaskResponsibility.js';
 import { assertTaskActionCurrent } from '../../desktop/src/main/maker-ipc/taskActionAuthorization.js';
@@ -4903,7 +4904,7 @@ const serverDeps = {
     const confirmedContextWindow = readSwitchOptionsConfirmedContextWindow(options);
     const agentDeviceId = readSwitchOptionsAgentDeviceId(options);
     if (agentDeviceId !== undefined && agentDeviceId !== null) {
-      throwIpcError('UNSUPPORTED_CAPABILITY', 'Host does not yet support remote execution');
+      throwRemoteTargetUnavailable(remoteTargetKindOf({ agentDeviceId }) ?? 'device', REMOTE_EXECUTION_UNSUPPORTED);
     }
     return runtimeSelection.switchAgent({
       sessionId, targetAgentKind, model, providerId, effort, fastMode,
@@ -4954,7 +4955,7 @@ const serverDeps = {
     assertCurrent(): void; beforeInsert(): void; didInsert(): void; expectedWorkspaceKind?: 'project' | 'dialogue';
   }) => {
     guard?.assertCurrent();
-    assertHostSshTaskUnsupported(input);
+    assertCreateRemoteTargetSupported(input);
     if (agentGraph && agentGraph.maker.listAvailableAgents().length === 0 && !agentGraph.hasEngine('acp')
       && sessionStorage && runtime.state === 'ready') throwHostEngineUnavailable(harnessBinaries.isPiSelectionInvalid());
     if (!agentGraph || !sessionStorage) throw new Error('agent runtime is not ready');
@@ -6644,6 +6645,7 @@ function startDeviceLink(): void {
     discord: () => telegram?.discordRemote() ?? null,
     getOrca: () => orca,
     remoteWorker: request => orca && agentGraph ? createHostRemoteWorker({
+      maker: agentGraph.maker,
       input: inputQueue, modelGroups: hostModelGroups.sessionStart, assertProviderExecutionSupported,
       admitLocalRoute: runtimeSelection.admitLocalRoute,
       publish: event => eventHub.publish(event),

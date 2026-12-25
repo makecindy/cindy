@@ -20,6 +20,15 @@
     "unavailable": "无法打开设置助手",
     "manual": "请确认本机有可用终端，且管理员已将同版本的 Cindy 后台服务安装在 /opt/cindy-host。也可以在已核验的安装目录中运行 {{command}}。"
   },
+  "hostClient": {
+    "remoteTarget": {
+      "device": "后台服务模式下暂不支持在其他电脑上运行",
+      "share": "后台服务模式下暂不支持使用共享模型",
+      "shareCrossRegion": "后台服务模式下暂不支持使用跨区共享模型",
+      "ssh": "后台服务模式下暂不支持 SSH 远程项目"
+    },
+    "providerGroup": "后台服务模式下暂不支持使用电脑组"
+  },
   "profileHandover": {
     "SERVICE_CONNECTED": "已连接本机的 Cindy 后台服务",
     "SERVICE_HISTORY": "桌面和远程设备现在使用同一批任务。退出桌面后，后台任务会继续运行。原桌面历史已单独保留，停用开机服务并重新打开 Cindy 即可查看。",
@@ -3516,6 +3525,10 @@
       "storage": {
         "dialogueDirectoryTitle": "对话工作区",
         "dialogueDirectoryDescription": "仅用于新建任务，已有文件保持原位置。",
+        "engineRoot": "Claude Code 和 Codex 下载目录",
+        "engineRootHint": "重启后生效，已有文件留在原处。",
+        "engineRootUnavailable": "无法验证引擎或其目录。请重新连接磁盘，或在「设置 → 关于」更换目录，然后重启应用。",
+        "engineRootError": "无法使用此目录，请选择可写的空目录。",
         "projectsRootTitle": "新项目存放位置",
         "projectsRootInferred": "推荐",
         "projectsRootDefault": "默认",
@@ -11005,6 +11018,11 @@
         "uiHost": "在 Cindy 中提供界面和宿主操作",
         "uiHostAccess": "{{subject}}：{{access}}",
         "hostUi": {
+          "messageAccess": {
+            "read": "点击插件按钮时读取这条 AI 回复。",
+            "append": "点击插件按钮时读取这条 AI 回复，并在原文旁添加内容。",
+            "transform": "点击插件按钮时读取这条 AI 回复，并可临时隐藏、重排或替换原文的显示。"
+          },
           "composerPet": "在输入框上方显示宠物，感知对话区域内的鼠标相对移动、打字状态、光标位置和任务状态，不含消息正文。",
           "viewScope": "提供插件页面（{{scope}}）",
           "view": "显示{{scope}}页面，使用资源「{{name}}」",
@@ -12061,7 +12079,14 @@
         "saveFailed": "未能保存，连接可能已变化。请根据当前列表重新选择。",
         "keepThis": "保留此连接",
         "keepThese": "保留这些连接"
-      }
+      },
+      "oauthNotAuthorized": "未授权",
+      "oauthNeedsRelogin": "需重新登录",
+      "oauthAuthorize": "授权",
+      "oauthRelogin": "重新登录",
+      "oauthDisconnect": "断开",
+      "oauthDisconnected": "已断开 OAuth 授权",
+      "oauthActionFailed": "OAuth 授权失败，请重试。"
     },
     "remotePermission": {
       "label": "权限模式",
@@ -27642,6 +27667,7 @@
     }
   },
   "pluginUi": {
+    "restoreOriginal": "恢复原文",
     "settings": "插件设置",
     "save": "保存",
     "settingsFailed": "未能读取或保存插件设置，请重新打开此页再试。",
@@ -27698,7 +27724,11 @@
     "customMcp": "自定义 MCP",
     "sourceLabel": "来源",
     "signatureLabel": "签名",
-    "fullscreen": "全屏"
+    "fullscreen": "全屏",
+    "unauthorized": "MCP 服务器需要授权（HTTP 401）。请在设置中完成授权。",
+    "httpClientError": "MCP 服务器拒绝了请求，请检查 URL 和设置。",
+    "httpServerError": "MCP 服务器返回服务器错误，请稍后重试。",
+    "networkError": "无法连接 MCP 服务器，请检查网络后重试。"
   },
   "richAnswer": {
     "rejection": {

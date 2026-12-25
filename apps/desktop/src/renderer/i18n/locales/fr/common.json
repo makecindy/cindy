@@ -20,6 +20,15 @@
     "unavailable": "Impossible d’ouvrir l’assistant",
     "manual": "Vérifiez qu’un terminal est disponible et qu’un administrateur a installé la même version du service en arrière-plan de Cindy dans /opt/cindy-host. Vous pouvez aussi exécuter {{command}} dans le dossier d’installation vérifié."
   },
+  "hostClient": {
+    "remoteTarget": {
+      "device": "Pas encore disponible en mode service d’arrière-plan : exécution sur un autre ordinateur",
+      "share": "Pas encore disponible en mode service d’arrière-plan : modèles partagés",
+      "shareCrossRegion": "Pas encore disponible en mode service d’arrière-plan : modèles partagés d’une autre région",
+      "ssh": "Pas encore disponible en mode service d’arrière-plan : projets distants SSH"
+    },
+    "providerGroup": "Pas encore disponible en mode service d’arrière-plan : groupes d’ordinateurs"
+  },
   "profileHandover": {
     "SERVICE_CONNECTED": "Connexion au service Cindy de cet ordinateur établie",
     "SERVICE_HISTORY": "Le bureau et les appareils distants partagent les mêmes tâches. Les tâches de fond continuent après la fermeture de l’application. Votre ancien historique reste à part. Pour le consulter, désactivez le service au démarrage et rouvrez Cindy.",
@@ -3602,6 +3611,10 @@
       "storage": {
         "dialogueDirectoryTitle": "Espace de travail des conversations",
         "dialogueDirectoryDescription": "Pour les nouvelles tâches uniquement. Les fichiers existants restent à leur emplacement.",
+        "engineRoot": "Dossier de téléchargement de Claude Code et Codex",
+        "engineRootHint": "Les modifications prennent effet au redémarrage. Les fichiers existants restent en place.",
+        "engineRootUnavailable": "Impossible de vérifier le moteur ou son dossier. Reconnectez le disque ou changez le dossier dans Paramètres → À propos, puis redémarrez l’application.",
+        "engineRootError": "Dossier indisponible. Choisissez un dossier vide accessible en écriture.",
         "projectsRootTitle": "Emplacement des nouveaux projets",
         "projectsRootInferred": "Suggéré",
         "projectsRootDefault": "Par défaut",
@@ -11174,6 +11187,11 @@
         "uiHost": "Fournir des interfaces et des actions hôte dans Cindy",
         "uiHostAccess": "{{subject}} : {{access}}",
         "hostUi": {
+          "messageAccess": {
+            "read": "Lire cette réponse de l’IA lorsque vous cliquez sur le bouton du plugin.",
+            "append": "Lire cette réponse de l’IA et ajouter du contenu à côté du texte original lorsque vous cliquez sur le bouton du plugin.",
+            "transform": "Lire cette réponse de l’IA et masquer, réorganiser ou remplacer temporairement le contenu affiché lorsque vous cliquez sur le bouton du plugin."
+          },
           "composerPet": "Afficher un animal au-dessus de la zone de saisie. Il reçoit les mouvements relatifs du pointeur dans la discussion, l’activité de saisie, la position du curseur et l’état de la tâche, sans le texte des messages.",
           "viewScope": "Afficher une page du plugin ({{scope}})",
           "view": "Afficher une page {{scope}} avec « {{name}} »",
@@ -12233,7 +12251,14 @@
         "saveFailed": "Enregistrement impossible. Les connexions ont peut-être changé. Choisissez à nouveau dans la liste actuelle.",
         "keepThis": "Conserver cette connexion",
         "keepThese": "Conserver ces connexions"
-      }
+      },
+      "oauthNotAuthorized": "Non autorisé",
+      "oauthNeedsRelogin": "Connexion requise",
+      "oauthAuthorize": "Autoriser",
+      "oauthRelogin": "Se reconnecter",
+      "oauthDisconnect": "Déconnecter",
+      "oauthDisconnected": "Autorisation OAuth supprimée",
+      "oauthActionFailed": "L’autorisation OAuth a échoué. Réessayez."
     },
     "remotePermission": {
       "label": "Mode d'autorisation",
@@ -28108,6 +28133,7 @@
     }
   },
   "pluginUi": {
+    "restoreOriginal": "Rétablir l’original",
     "settings": "Réglages des plugins",
     "save": "Enregistrer",
     "settingsFailed": "Impossible de charger ou d’enregistrer les réglages du plugin. Rouvrez cette page.",
@@ -28164,7 +28190,11 @@
     "customMcp": "MCP personnalisé",
     "sourceLabel": "Source",
     "signatureLabel": "Signature",
-    "fullscreen": "Plein écran"
+    "fullscreen": "Plein écran",
+    "unauthorized": "Le serveur MCP nécessite une autorisation (HTTP 401). Autorisez-le dans les Paramètres.",
+    "httpClientError": "Le serveur MCP a refusé la requête. Vérifiez son URL et ses paramètres.",
+    "httpServerError": "Le serveur MCP a renvoyé une erreur serveur. Réessayez plus tard.",
+    "networkError": "Impossible de joindre le serveur MCP. Vérifiez la connexion et réessayez."
   },
   "richAnswer": {
     "rejection": {

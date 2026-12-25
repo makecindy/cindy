@@ -2329,6 +2329,21 @@ describe('composerDraftSyncBridge', () => {
     },
   );
 
+  it('keeps local annotation dimensions through clipboard echoes without overriding a staged path', () => {
+    const url = `cindy-media://blobs/${'4'.repeat(64)}.png`;
+    const local: AttachedFile = {
+      ...droppedImage, url, path: 'clipboard://paste-1.png',
+      annotationStrokes: [{ kind: 'text', points: [{ x: 0.75, y: 0.95 }], text: 'TestAnnotationText' }],
+      annotationImageSize: { width: 8192, height: 7934 },
+    };
+    const echo = { ...droppedImage, url, path: url };
+    expect(mergeIncomingAttachments([local], [echo])).toEqual([local]);
+    expect(mergeIncomingAttachments([local], [{ ...echo, path: droppedImage.path }])).toEqual([
+      { ...local, path: droppedImage.path },
+    ]);
+    expect(mergeIncomingAttachments([local], [echo], 'other-device')[0]?.path).toBe(url);
+  });
+
   it('keeps the local inline image sendable after the host echoes its path-only draft record', () => {
     const files = mergeIncomingAttachments([inlineImage], [{ ...droppedImage, originalName: 'sample.png' }]);
 

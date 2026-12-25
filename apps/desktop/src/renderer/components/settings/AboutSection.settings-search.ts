@@ -101,6 +101,17 @@ export const aboutSettings = defineSettings({
     descriptionKey: 'settings.about.analyticsDescription',
     aliases: ['token', '模型用量', 'model usage'],
   },
+  engineRoot: {
+    id: 'settings.about.storage.engineRoot',
+    isVisible: ({ hostClientMode }) => !hostClientMode,
+    fallbackTargetId: 'settings-panel-about',
+    tab: 'about',
+    targetId: 'settings-search-settings-about-engineRoot',
+    titleKey: 'settings.about.storage.engineRoot',
+    descriptionKey: 'settings.about.storage.engineRootHint',
+    aliases: ['引擎目录', '引擎下载目录', '下载目录', 'engine directory', 'engine folder', 'download folder', 'Claude Code', 'Codex'],
+    sectionKey: 'settings.tabs.about',
+  },
   debugLogLabel: {
     id: 'settings.about.debugLogLabel',
     fallbackTargetId: 'settings-panel-about',

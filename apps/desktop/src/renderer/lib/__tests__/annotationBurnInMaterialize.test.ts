@@ -175,13 +175,14 @@ describe('materializeAnnotatedAttachmentsForSend', () => {
   it('strips controller-local annotation meta for remote sessions but keeps regions', async () => {
     const [result] =
       (await materializeAnnotatedAttachmentsForSend(
-        [imageFile({ annotationStrokes: strokes })],
+        [imageFile({ annotationStrokes: strokes, annotationImageSize: { width: 8192, height: 7934 } })],
         's1',
         { stripAnnotationMeta: true },
       )) ?? [];
     expect(result.annotated).toBe(true);
     expect(result.annotationSourceUrl).toBeUndefined();
     expect(result.annotationStrokes).toBeUndefined();
+    expect(result.annotationImageSize).toBeUndefined();
     expect(result.annotationRegions).toEqual([{ x0: 0.1, y0: 0.2, x1: 0.3, y1: 0.4 }]);
   });
 
