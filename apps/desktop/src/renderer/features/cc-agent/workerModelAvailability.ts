@@ -52,7 +52,9 @@ export function selectWorkerModels({
       isVisible,
       includeHiddenProviders: true,
       excludeModel: (model, provider) => provider.hidden === true && (
-        provider.id !== selectedSource?.providerId || model.id !== selectedSource.modelId
+        provider.id !== selectedSource?.providerId
+        || model.id !== selectedSource.modelId
+        || (isVisible !== undefined && !isVisible(provider.id, model))
       ),
     });
     const selectableIds = new Set(localModels.map((model) => model.id));

@@ -751,6 +751,8 @@
     "redo": "다시 실행",
     "wrap": "자동 줄 바꿈",
     "lineNumbers": "줄 번호",
+    "copyCurrentPage": "현재 페이지 복사",
+    "copyCurrentPageDone": "현재 페이지 복사됨 ({{page}} / {{count}} 페이지)",
     "rendered": "문서 보기"
   },
   "modelMismatch": {

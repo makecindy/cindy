@@ -2,7 +2,7 @@ import { dispatchRelayCommand, runRelayCommand, createRelayActions, type RelayOp
 import { currentDeviceOperation, withoutDeviceOperation } from '../commands/remoteTaskCommandsCore.js';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
-import { app, ipcMain, type IpcMainInvokeEvent } from 'electron';
+import { app, dialog, ipcMain, type IpcMainInvokeEvent } from 'electron';
 import {
   acceptRelayDeviceCert,
   buildRelayJoinLink,
@@ -1821,6 +1821,52 @@ function deploy(input: { sshHostId: string; address: string; name: string; repla
   return { state: getState() };
 }
 
+function ownedDeployment(relayId: string): RelayDeployment | null {
+  const deployment = findDeployment(readRelayConfig(), relayId);
+  if (!deployment?.complete || !authManager.getCurrentUserId()) return null;
+  const secrets = readRelaySecrets(relayId, { fresh: true });
+  return secrets?.credential.trim() && relayPublicKeyOf(crypto, secrets.seed) === deployment.ownerPublicKey
+    ? deployment : null;
+}
+
+async function exportAgentNetBootstrap(relayId: string): Promise<CommandResult> {
+  const assertOwner = captureOwner();
+  const notReady = requireReady();
+  if (notReady) return { state: getState(), error: notReady };
+  const original = ownedDeployment(relayId);
+  if (!original) return { state: getState(), error: 'NOT_OWNER' };
+  let destination;
+  try {
+    destination = await dialog.showSaveDialog({ defaultPath: 'agent-net-bootstrap.json', filters: [{ name: 'JSON', extensions: ['json'] }] });
+  } catch {
+    return { state: getState(), error: 'BOOTSTRAP_SAVE_FAILED' };
+  }
+  assertOwner();
+  if (destination.canceled || !destination.filePath) return { state: getState() };
+  const deployment = ownedDeployment(relayId);
+  if (!deployment || deployment.ownerPublicKey !== original.ownerPublicKey) return { state: getState(), error: 'NOT_OWNER' };
+  let bootstrap;
+  try {
+    bootstrap = ensureOwnerAgentNetBootstrap(relayId, deployment.name);
+  } catch {
+    return { state: getState(), error: 'NOT_OWNER' };
+  }
+  const { networkId, name, rootPublicKey, ownerCertificate } = bootstrap;
+  const { v, subject, deviceId, signingKey, transportKey, role, issuedAt, expiresAt, serial, signature } = ownerCertificate;
+  if (networkId !== 'private:' + relayId || rootPublicKey !== deployment.ownerPublicKey || ownerCertificate.networkId !== networkId
+    || role !== 'owner' || subject !== authManager.getCurrentUserId() || deviceId !== authManager.getDeviceId()) {
+    return { state: getState(), error: 'NOT_OWNER' };
+  }
+  try {
+    fs.writeFileSync(destination.filePath, JSON.stringify({ networkId, name, rootPublicKey,
+      ownerCertificate: { v, networkId, subject, deviceId, signingKey, transportKey, role, issuedAt, expiresAt, serial, signature },
+    }, null, 2), { mode: 0o600 });
+  } catch {
+    return { state: getState(), error: 'BOOTSTRAP_SAVE_FAILED' };
+  }
+  return { state: getState() };
+}
+
 function upgradeDeployment(relayId: string): CommandResult {
   const deployment = findDeployment(readRelayConfig(), relayId);
   if (!deployment) return { state: getState(), error: 'NO_DEPLOYMENT' };
@@ -2226,6 +2272,7 @@ function relayOperations(): RelayOperations {
     },
     cancelJoin() { cancelJoin(); join = { status: 'idle' }; },
     deploy: command => deploy(command, 'deploy'),
+    exportBootstrap: exportAgentNetBootstrap,
     upgrade: upgradeDeployment, uninstall: uninstallDeployment, forget: forgetDeployment,
     use: useDeployment, rename: renameDeployment, checkServer, status: deploymentStatus,
     dismiss() { if (deployJob && deployJob.status !== 'running') deployJob = null; },

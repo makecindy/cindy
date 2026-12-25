@@ -10,6 +10,7 @@ import type { IMHost, IMMessageEvent, IMStatus, SendFileResult } from '../types.
 import { classifyInboundAttachment, UnsupportedInboundMediaError } from '../inboundKind.js';
 import { isPrivateListener, LocalWebhookReceiver } from '../localWebhook.js';
 import { AUTOMATION_DENIED, BlueBubblesApi, BlueBubblesApiError, blueBubblesOrigin, BLUEBUBBLES_MAX_BYTES, type BlueBubblesAttachment, type BlueBubblesChat, type BlueBubblesMessage } from './api.js';
+import { markdownToBlueBubblesText } from './markdown.js';
 import { isHeicPhoto, localHeicPreview } from './heic.js';
 import { BlueBubblesReceipts, type BlueBubblesStateStorage } from './state.js';
 
@@ -1102,7 +1103,9 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
     }
     return this.send(chatId, text, (api, id) => api.sendText(chatId, text, id), requestId);
   }
-  sendMarkdownText(chatId: string, text: string): Promise<{ messageId: string }> { return this.sendText(chatId, text); }
+  sendMarkdownText(chatId: string, text: string): Promise<{ messageId: string }> {
+    return this.sendText(chatId, markdownToBlueBubblesText(text));
+  }
   async sendFile(chatId: string, absPath: string, displayName?: string): Promise<SendFileResult & { deliveryError?: typeof AUTOMATION_DENIED | 'BLUEBUBBLES_SEND_UNKNOWN' }> {
     const { generation } = this.target(chatId);
     try {
@@ -1133,7 +1136,8 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
     }
   }
   async commitFinal(output: ImFinalOutput): Promise<void> {
-    if (output.text.trim() && output.text.trim() !== 'NO_REPLY') await this.sendText(output.userId, output.text);
+    const text = markdownToBlueBubblesText(output.text);
+    if (text.trim() && text.trim() !== 'NO_REPLY') await this.sendText(output.userId, text);
     for (const file of new Set(output.mediaAbsPaths ?? [])) {
       const result = await this.sendFile(output.userId, file);
       if (!result.ok) throw new Error(result.deliveryError ?? 'BLUEBUBBLES_FILE_SEND_FAILED');

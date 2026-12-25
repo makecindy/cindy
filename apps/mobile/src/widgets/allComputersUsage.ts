@@ -1,4 +1,5 @@
 import type {
+  MobileUsageWidgetProviderBalance as ProviderBalance,
   MobileUsageWidgetSnapshot as Snapshot,
   MobileUsageWidgetSource as Source,
 } from '@cindy/maker-shared/device-link-contract';
@@ -23,6 +24,7 @@ export interface AllComputersUsageView {
   planSections: ComputerPlanSection[];
   tokenCard: { deviceId: string; deviceName: string; snapshot: Snapshot } | null;
   balances: AggregatedBalanceItem[];
+  providerBalances: (ProviderBalance & { deviceId: string; deviceName: string })[];
   outdatedDevices: { id: string; name: string }[];
   waitingDevices: { id: string; name: string }[];
   latestUpdatedAtMs: number | null;
@@ -80,6 +82,7 @@ export function buildAllComputersUsageView(store: UsageWidgetStore | null): AllC
       planSections: [],
       tokenCard: null,
       balances: [],
+      providerBalances: [],
       outdatedDevices: [],
       waitingDevices: [],
       latestUpdatedAtMs: null,
@@ -237,6 +240,8 @@ export function buildAllComputersUsageView(store: UsageWidgetStore | null): AllC
       deviceName: tokenCard.deviceName,
       snapshot: tokenCard.snapshot,
     } : null,
+    providerBalances: snapshotEntries.flatMap(({ deviceId, deviceName, snapshot }) =>
+      (snapshot.providerBalances ?? []).map(row => ({ ...row, deviceId, deviceName }))),
     balances: combinedBalances.map(entry => entry.item),
     outdatedDevices,
     waitingDevices,

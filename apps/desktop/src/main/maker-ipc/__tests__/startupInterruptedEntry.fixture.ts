@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { ScriptTarget, transpileModule } from 'typescript';
 import { getDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { isRemoteExecBackgroundWakeupClientId, isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
+import type { StartupInterruptedActivity } from '../../device-link/taskActivity.js';
 import type { StartupInterruptedAutoResumeRunner, StartupInterruptedAutoResumeSummary } from '../startupInterruptedAutoResume.js';
 
 interface StartupInterruptedEntry {
@@ -9,6 +10,7 @@ interface StartupInterruptedEntry {
   offline(id: string): Promise<boolean>;
   start(): Promise<StartupInterruptedAutoResumeSummary>;
   getRunner(): StartupInterruptedAutoResumeRunner;
+  readActivity(): Promise<StartupInterruptedActivity>;
   noteStartupUserInput(id: string, text: string, clientId?: unknown): void;
 }
 
@@ -25,19 +27,23 @@ export function loadStartupInterruptedEntry(bindings: Record<string, unknown>): 
   const settingsStart = source.indexOf('export function isStartupInterruptedAutoResumeEnabled(');
   const settingsEnd = source.indexOf('export const startupAutoContinuePending', settingsStart);
   if (Math.min(runStart, runEnd, settingsStart, settingsEnd) < 0) throw new Error('Startup runner wiring not found');
+  const activityStart = source.indexOf('export async function readStartupInterruptedActivity(');
+  const activityEnd = source.indexOf('export async function listStartupAutoResumeCoveredSessionIds(', activityStart);
   const workerBinding = 'orcaTeamService' in bindings
     ? 'let startupOrcaWorkerContinuationHolder;\n' + source.slice(workerStart, workerEnd)
     : '';
   const program = transpileModule(
     source.slice(start, end) + workerBinding
       + (source.slice(settingsStart, settingsEnd) + source.slice(runStart, runEnd)).replaceAll('export function ', 'function ')
-      + 'return {online: resumeStartupInterruptedSessionNow, offline: parkInterruptedSessionForNetworkRecovery,'
+      + source.slice(activityStart, activityEnd).replace('export async function ', 'async function ')
+      + 'return {readActivity: readStartupInterruptedActivity, online: resumeStartupInterruptedSessionNow, offline: parkInterruptedSessionForNetworkRecovery,'
       + 'start: runStartupInterruptedAutoResumeForActiveOwner, getRunner: () => activeStartupAutoResumeRunner,'
       + 'noteStartupUserInput};',
     { compilerOptions: { target: ScriptTarget.ES2022 } },
   ).outputText;
   const ports = {
     getDeviceLinkInvokeContext, isRemoteExecBackgroundWakeupClientId, isSyntheticTriggerText,
+    refreshDeviceLinkTaskActivity: () => {},
     ...bindings,
   };
   return new Function(...Object.keys(ports), program)(...Object.values(ports)) as StartupInterruptedEntry;
