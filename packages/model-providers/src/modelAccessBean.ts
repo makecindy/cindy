@@ -66,6 +66,7 @@ export const MODEL_NATIVE_APIS = [
   "openai-audio-transcriptions",
   "openai-realtime",
   "openai-embeddings",
+  "typesafe-system-one",
 ] as const;
 export type ModelNativeApi = (typeof MODEL_NATIVE_APIS)[number];
 export const MODEL_REGISTRY_STATUSES = [

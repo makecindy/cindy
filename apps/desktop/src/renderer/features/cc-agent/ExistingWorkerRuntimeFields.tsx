@@ -176,7 +176,7 @@ export function ExistingWorkerRuntimeFields({ member, editor, blocked, leadDevic
 
   return (
     <>
-      <section data-existing-runtime tabIndex={editor.runtimeDirty ? -1 : undefined} className="grid gap-2 border-t border-[var(--border-default)] pt-3" aria-label={t(`${baseKey}.runtime`)}>
+      <section data-existing-runtime tabIndex={editor.runtimeDirty ? -1 : undefined} className="grid gap-2.5" aria-label={t(`${baseKey}.runtime`)}>
         <h3 className="text-13 font-medium">{t(`${baseKey}.runtime`)}</h3>
         {loaded?.read.pending && <p role="status" className="text-12 text-[var(--text-secondary)]">
           {[t(`${baseKey}.deferred`), pendingModelName].filter(Boolean).join(' · ')}
@@ -266,7 +266,7 @@ export function ExistingWorkerRuntimeFields({ member, editor, blocked, leadDevic
         </>}
         <Feedback value={editor.runtimeFeedback} />
       </section>
-      <section data-existing-permission tabIndex={editor.permissionDirty ? -1 : undefined} className="grid gap-2 border-t border-[var(--border-default)] pt-3" aria-label={t('orca.createWorker.permissionLabel')}>
+      <section data-existing-permission tabIndex={editor.permissionDirty ? -1 : undefined} className="grid gap-2.5 border-t border-[var(--border-default)] pt-4" aria-label={t('orca.createWorker.permissionLabel')}>
         <h3 className="text-13 font-medium">{t('orca.createWorker.permissionLabel')}</h3>
         {permissionEditable && editor.permission ? <>
           <div data-testid="worker-permission-mode" className="grid min-w-0"><PermissionSelector triggerVariant="field" dense ariaContext={t('orca.createWorker.permissionLabel')}

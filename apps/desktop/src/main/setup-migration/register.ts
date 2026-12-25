@@ -119,6 +119,8 @@ const log = createLogger('setup-migration');
 export interface RegisterSetupMigrationOptions {
   hostClient?: boolean;
   scanHostSkills?(): Promise<unknown>;
+  installHostSkill?(name: string, catalogScope: 'market' | 'team' | null): Promise<{ absolutePath: string }>;
+  setHostSkillEnabled?(absolutePath: string, enabled: boolean): Promise<void>;
   setHostPluginEnabled?: ReturnType<typeof import('./apply.js').hostSetupPluginEnable>;
   getMaker(): Maker;
   getManagedSkillRoots(): readonly string[];
@@ -705,7 +707,13 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
       },
       installSkill: async (name, catalogScope, writer) => {
         if (options.hostClient) {
-          throw Object.assign(new Error('Host migration skill installation is unavailable'), { code: 'UNSUPPORTED_CAPABILITY' });
+          if (!options.installHostSkill) {
+            throw Object.assign(new Error('Host migration skill installation is unavailable'), { code: 'UNSUPPORTED_CAPABILITY' });
+          }
+          writer?.assertCurrent();
+          const installed = await options.installHostSkill(name, catalogScope);
+          await writer?.check();
+          return installed;
         }
         const result = await skillInstallService.install(
           { name, ...(catalogScope ? { catalogScope } : {}) },
@@ -725,9 +733,16 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
         broadcastSkillsChanged();
         return { absolutePath: result.absolutePath };
       },
-      setSkillEnabled: options.hostClient ? async () => {
-        throw Object.assign(new Error('Host migration skill activation is unavailable'), { code: 'UNSUPPORTED_CAPABILITY' });
-      } : setSkillEnabled,
+      setSkillEnabled: options.hostClient
+        ? async (absolutePath, enabled, writer) => {
+            if (!options.setHostSkillEnabled) {
+              throw Object.assign(new Error('Host migration skill activation is unavailable'), { code: 'UNSUPPORTED_CAPABILITY' });
+            }
+            writer?.assertCurrent();
+            await options.setHostSkillEnabled(absolutePath, enabled);
+            await writer?.check();
+          }
+        : setSkillEnabled,
       findSkill: setupSkillLookup(globalSkills, (name) => getSkillInstallLockOwner(name)),
       pluginSetupMissing,
     },
@@ -909,6 +924,7 @@ export function registerSetupMigration(options: RegisterSetupMigrationOptions): 
   if (options.hostClient) {
     installSetupWindow({
       capture, owner: ownerKey, service, fence: applyFence, executionRoot: () => ownerScopedUserDataPath(),
+      canScanHostSkills: typeof options.scanHostSkills === 'function',
       executionOwner: () => ownerKey() && getActiveAppSession().dataOwnerId,
       profile: () => resolveAttachedServiceProfile(app.getPath('userData')),
     });

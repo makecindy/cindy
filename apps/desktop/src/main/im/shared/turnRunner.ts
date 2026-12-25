@@ -270,7 +270,17 @@ function resolveTurnFileRoots(
 
 type RecordTopicError = (message: string, category?: { source: string; reason: string }) => void;
 
-interface TurnState {
+interface DeliveredArtifactMarks {
+  markers: Set<string>;
+  absPaths: Set<string>;
+}
+
+interface MediaCollection {
+  mediaAbsPaths: string[];
+  deliveredArtifacts: DeliveredArtifactMarks;
+}
+
+interface TurnState extends MediaCollection {
   recordTopicError?: RecordTopicError;
   turnId: string;
   imInputGeneration?: number;
@@ -291,7 +301,6 @@ interface TurnState {
   sentStructuredPlan: boolean;
   outboundTurnToken: string | null;
   presenter: TurnPresenter;
-  mediaAbsPaths: string[];
   unsentImagesReported: boolean;
   allowedFileRoots: string[];
   done: boolean;
@@ -425,7 +434,7 @@ interface SessionState {
   replyMediaRelease?: () => void;
 }
 
-interface ScheduledTranspond {
+interface ScheduledTranspond extends MediaCollection {
   silentStopSettleUnsub: (() => void) | null;
   header: string | null;
   origin: AgentEvent['turnOrigin'];
@@ -436,7 +445,6 @@ interface ScheduledTranspond {
   activityTicker: ReturnType<typeof setInterval> | null;
   sentStructuredPlan: boolean;
   buffer: string;
-  mediaAbsPaths: string[];
   streamingHandle: StreamingTextHandle | null;
   streamingHandlePromise: Promise<StreamingTextHandle> | null;
 }
@@ -564,6 +572,7 @@ export interface ImTurnRunner {
   prewireAttachedSession(botContextId: string, userId: string, scopeKey?: string): Promise<void>;
   detachFromSession(sessionId: string): void;
   hasActiveWork(): boolean;
+  hasPendingSessionInput?(sessionId: string): boolean;
   disposeAllSessions(): Promise<void>;
   detachIdleCompanionGroup(botContextId: string, chatId: string): void;
   disposeOneSession(sessionId: string): Promise<void>;
@@ -1523,6 +1532,7 @@ export function createTurnRunner(
       streamingOutputInvalidated: false,
       presenter: createTurnPresenter({ mode: 'buffer-replace', channel }),
       mediaAbsPaths: [],
+      deliveredArtifacts: { markers: new Set(), absPaths: new Set() },
       unsentImagesReported: false,
       allowedFileRoots,
       done: false,
@@ -3344,7 +3354,9 @@ export function createTurnRunner(
     if (!handle) return;
     try {
       if (output.kind === 'rich-card') {
-        for (const absPath of turn.mediaAbsPaths) handle.addExtraImageAbsPath?.(absPath);
+        for (const absPath of turn.mediaAbsPaths) {
+          if (!isDeliveredArtifact(turn, absPath)) handle.addExtraImageAbsPath?.(absPath);
+        }
       }
       if (options && (options.process || options.plan)) await handle.finalize(finalView, options);
       else await handle.finalize(finalView);
@@ -3885,29 +3897,78 @@ export function createTurnRunner(
     return Array.from(new Set(urls));
   }
 
-  function handleToolResultFullEvent(state: SessionState, turn: TurnState, event: AgentEvent): void {
-    turn.hadOutput = true;
-    state.hasObservedProgress = true;
-    if (turn.presenter.applyToolResultFull(event)) {
-      ensureActivityTicker(turn);
-      void ensureStreamingHandle(turn).then((h) => replaceTurnStream(h, turn));
-    }
-    if (turn.allowedFileRoots.length === 0) return;
-    const extraAbsPaths = collectToolResultImages(turn.mediaAbsPaths, event);
-    if (extraAbsPaths.length === 0) return;
-    void ensureStreamingHandle(turn);
+  function canonicalArtifactPath(value: string): string {
+    return path.isAbsolute(value) ? path.resolve(value) : value;
   }
 
-  function collectToolResultImages(mediaAbsPaths: string[], event: AgentEvent): string[] {
+  function parseDeliveredArtifactMarkers(toolResultText: string): string[] {
+    if (!toolResultText.includes('deliveredArtifacts')) return [];
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(toolResultText);
+    } catch {
+      return [];
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return [];
+    const record = parsed as { ok?: unknown; deliveredArtifacts?: unknown };
+    if (record.ok !== true) return [];
+    const raw = typeof record.deliveredArtifacts === 'string'
+      ? [record.deliveredArtifacts]
+      : record.deliveredArtifacts;
+    if (!Array.isArray(raw)) return [];
+    return Array.from(new Set(
+      raw
+        .filter((item): item is string => typeof item === 'string')
+        .map(item => item.trim())
+        .filter(item => item.length > 0),
+    ));
+  }
+
+  function resolveDeliveredArtifactPath(marker: string): string | null {
+    if (marker.startsWith('xdt-image://') || marker.startsWith('cindy-media://')) {
+      try {
+        return resolveImageUrl(marker);
+      } catch {
+        return null;
+      }
+    }
+    return path.isAbsolute(marker) ? marker : null;
+  }
+
+  function isDeliveredArtifact(target: MediaCollection, absPath: string, sourceUrl?: string): boolean {
+    const marks = target.deliveredArtifacts;
+    if (sourceUrl && marks.markers.has(sourceUrl)) return true;
+    if (marks.markers.has(absPath)) return true;
+    return marks.absPaths.has(canonicalArtifactPath(absPath));
+  }
+
+  function markDeliveredArtifacts(target: MediaCollection, markers: readonly string[]): void {
+    if (markers.length === 0) return;
+    for (const marker of markers) {
+      target.deliveredArtifacts.markers.add(marker);
+      target.deliveredArtifacts.markers.add(canonicalArtifactPath(marker));
+      const resolved = resolveDeliveredArtifactPath(marker);
+      if (resolved) target.deliveredArtifacts.absPaths.add(canonicalArtifactPath(resolved));
+    }
+    for (let index = target.mediaAbsPaths.length - 1; index >= 0; index -= 1) {
+      if (isDeliveredArtifact(target, target.mediaAbsPaths[index]!)) target.mediaAbsPaths.splice(index, 1);
+    }
+  }
+
+  function collectToolResultImages(target: MediaCollection, event: AgentEvent): string[] {
     const data = event.data as { fullText?: unknown } | null;
     if (!data || typeof data.fullText !== 'string') return [];
+    const markers = parseDeliveredArtifactMarkers(data.fullText);
+    if (markers.length > 0) markDeliveredArtifacts(target, markers);
     const urls = extractRenderableXdtImageUrls(data.fullText);
     const extraAbsPaths: string[] = [];
     for (const url of urls) {
       try {
         const absPath = resolveImageUrl(url);
-        if (!mediaAbsPaths.includes(absPath)) {
-          mediaAbsPaths.push(absPath);
+        if (isDeliveredArtifact(target, absPath, url)) continue;
+        const canonical = canonicalArtifactPath(absPath);
+        if (!target.mediaAbsPaths.some(existing => canonicalArtifactPath(existing) === canonical)) {
+          target.mediaAbsPaths.push(absPath);
           extraAbsPaths.push(absPath);
         }
       } catch (err) {
@@ -3916,6 +3977,19 @@ export function createTurnRunner(
       }
     }
     return extraAbsPaths;
+  }
+
+  function handleToolResultFullEvent(state: SessionState, turn: TurnState, event: AgentEvent): void {
+    turn.hadOutput = true;
+    state.hasObservedProgress = true;
+    if (turn.presenter.applyToolResultFull(event)) {
+      ensureActivityTicker(turn);
+      void ensureStreamingHandle(turn).then((h) => replaceTurnStream(h, turn));
+    }
+    if (turn.allowedFileRoots.length === 0) return;
+    const extraAbsPaths = collectToolResultImages(turn, event);
+    if (extraAbsPaths.length === 0) return;
+    void ensureStreamingHandle(turn);
   }
 
   function usesStructuredPlanPanel(turn: TurnState): boolean {
@@ -4220,6 +4294,7 @@ export function createTurnRunner(
         sentStructuredPlan: false,
         buffer: '',
         mediaAbsPaths: [],
+        deliveredArtifacts: { markers: new Set(), absPaths: new Set() },
         streamingHandle: null,
         streamingHandlePromise: null,
       };
@@ -4242,12 +4317,9 @@ export function createTurnRunner(
           refreshTranspondToolActivity(state, t);
         }
         if (state.makerSession.remoteHostId) return;
-        const paths = collectToolResultImages(t.mediaAbsPaths, event);
+        const paths = collectToolResultImages(t, event);
         if (paths.length && richIm && !t.held) {
-          void ensureTranspondHandle(state, t).then((handle) => {
-            if (sessionStates.get(state.makerSession.id) !== state) return;
-            for (const absPath of paths) handle.addExtraImageAbsPath?.(absPath);
-          }).catch((err) => log.warn('transpond media failed (non-fatal)', err));
+          void ensureTranspondHandle(state, t).catch((err) => log.warn('transpond media failed (non-fatal)', err));
         }
         return;
       }
@@ -4359,6 +4431,7 @@ export function createTurnRunner(
         });
         t.buffer = materialized.text;
         for (const absPath of materialized.absPaths) {
+          if (isDeliveredArtifact(t, absPath)) continue;
           if (!t.mediaAbsPaths.includes(absPath)) t.mediaAbsPaths.push(absPath);
         }
         unsentTextImages = materialized.unsentImages ?? 0;
@@ -4421,7 +4494,9 @@ export function createTurnRunner(
       }
       const handle = await ensureTranspondHandle(state, t);
       if (sessionStates.get(state.makerSession.id) !== state) return;
-      if (t.held) for (const absPath of t.mediaAbsPaths) handle.addExtraImageAbsPath?.(absPath);
+      for (const absPath of t.mediaAbsPaths) {
+        if (!isDeliveredArtifact(t, absPath)) handle.addExtraImageAbsPath?.(absPath);
+      }
       const transpondProcess =
         !errMsg && !aborted && channel === 'feishu' && t.activity.plan.length > 0
           ? buildActivityRecord(t.activity, Date.now())
@@ -5122,7 +5197,7 @@ export function createTurnRunner(
         }
       },
       addExtraImageAbsPath(absPath: string) {
-        if (!turn.mediaAbsPaths.includes(absPath)) turn.mediaAbsPaths.push(absPath);
+        if (!isDeliveredArtifact(turn, absPath) && !turn.mediaAbsPaths.includes(absPath)) turn.mediaAbsPaths.push(absPath);
       },
       close() {
         closed = true;
@@ -5996,6 +6071,7 @@ export function createTurnRunner(
         ...(output.maxReplyImages !== undefined ? { separateUnsentCount: true } : {}),
       });
       for (const absPath of materialized.absPaths) {
+        if (isDeliveredArtifact(turn, absPath)) continue;
         if (!turn.mediaAbsPaths.includes(absPath)) turn.mediaAbsPaths.push(absPath);
       }
       const unsentTextImages = materialized.unsentImages ?? 0;
@@ -6786,6 +6862,21 @@ export function createTurnRunner(
         }
       }
       return false;
+    },
+    hasPendingSessionInput(sessionId) {
+      if (wiringInFlight.has(sessionId) || runtimePreparations.has(sessionId)) return true;
+      for (const turn of preWireTurns) {
+        if (!turn.cancelled && turn.sessionId === sessionId) return true;
+      }
+      const state = sessionStates.get(sessionId);
+      return Boolean(state && (
+        state.queue.length > 0 ||
+        state.sendQueue.length > 0 ||
+        state.scheduledTranspond !== null ||
+        state.pendingTranspondFinals > 0 ||
+        state.dispatchRetryTimer !== null ||
+        state.detachDrainPromise !== null
+      ));
     },
     disposeAllSessions,
     detachIdleCompanionGroup(botContextId, chatId) {

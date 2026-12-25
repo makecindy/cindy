@@ -425,6 +425,37 @@ const editingMember: WorkerTeamExistingMember = {
   worktreeBranch: 'demo-worktree',
 };
 
+const existingIdentity = () => within(screen.getByRole('region', { name: 'orca.teamView.existingEdit.identity' }));
+const expandExistingIdentity = () => fireEvent.click(existingIdentity().getByRole('button', { expanded: false }));
+
+it('puts runtime and permissions first, and opens each member with a collapsed identity summary', () => {
+  const other = { ...editingMember, id: 'other', identity: { workerId: 'other', role: 'design review', label: null } };
+  render(<Planner initiallyEmpty onSubmit={vi.fn()} limits={limitsWithRoom}
+    existingMembers={[editingMember, other]} onSaveExistingMember={vi.fn()} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+  const select = (name: string) => fireEvent.click(within(screen.getByRole('group', { name })).getByRole('button', { name }));
+  select('Demo companion');
+  const identity = screen.getByRole('region', { name: 'orca.teamView.existingEdit.identity' });
+  const runtime = screen.getByRole('region', { name: 'orca.teamView.existingEdit.runtime' });
+  const permission = screen.getByRole('region', { name: 'orca.createWorker.permissionLabel' });
+  expect(runtime.compareDocumentPosition(permission) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(permission.compareDocumentPosition(identity) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(existingIdentity().getByRole('button', { expanded: false }).textContent).toBe('orca.createWorker.templates.developer.name#developer-3');
+  expect(existingIdentity().queryByRole('textbox')).toBeNull();
+  expandExistingIdentity();
+  const collapse = existingIdentity().getByRole('button', { expanded: true });
+  expect(existingIdentity().getByRole('textbox').getAttribute('value')).toBe('developer-3');
+  fireEvent.click(collapse);
+  expect(existingIdentity().queryByRole('textbox')).toBeNull();
+
+  expandExistingIdentity();
+  select('design review');
+  expect(existingIdentity().getByRole('button', { expanded: false }).textContent).toBe('design review');
+  expect(existingIdentity().queryByRole('textbox')).toBeNull();
+  select('Demo companion');
+  expect(existingIdentity().getByRole('button', { expanded: false })).toBeTruthy();
+});
+
 it.each([3, 8])('hides settings while an unsaved edit covers the limit hint (hard limit %i)', async (hardLimit) => {
   const user = userEvent.setup();
   const onOpenLimitSettings = vi.fn();
@@ -434,6 +465,7 @@ it.each([3, 8])('hides settings while an unsaved edit covers the limit hint (har
   const settings = () => screen.queryByRole('button', { name: 'orca.rolePill.settingsCollaboration' });
   expect(settings()).toBeTruthy();
   await user.click(screen.getByRole('button', { name: 'Demo companion' }));
+  expandExistingIdentity();
   fireEvent.change(screen.getByRole('textbox', { name: 'orca.editWorker.labelLabel' }), { target: { value: 'demo-next' } });
   expect(screen.getByRole('status').textContent).toBe('orca.teamView.existingEdit.finishBeforeAdding');
   expect(settings()).toBeNull();
@@ -461,6 +493,7 @@ it('finishes viewing the team and confirms unsaved edits before closing', async 
   const editor = within(screen.getByRole('complementary', { name: 'orca.teamView.memberSettings' }));
   const discard = 'orca.teamView.existingEdit.discard';
   expect(editor.queryByRole('button', { name: discard })).toBeNull();
+  expandExistingIdentity();
   fireEvent.change(editor.getByRole('textbox', { name: 'orca.editWorker.labelLabel' }), { target: { value: 'demo-next' } });
   expect(editor.getByRole('button', { name: discard })).toBeTruthy();
   expect(footer.queryByText('orca.teamView.existingEdit.unsavedMember')).toBeNull();
@@ -490,6 +523,7 @@ it('ignores normalized no-op labels, follows untouched role changes and blocks c
   fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
   fireEvent.click(screen.getByRole('button', { name: 'Demo companion' }));
   const editor = within(screen.getByRole('complementary', { name: 'orca.teamView.memberSettings' }));
+  expandExistingIdentity();
   const label = editor.getByRole<HTMLInputElement>('textbox', { name: 'orca.editWorker.labelLabel' });
   const saveName = 'orca.teamView.existingEdit.saveChanges';
   expect(editor.queryByRole('button', { name: saveName })).toBeNull();
@@ -519,10 +553,18 @@ it('uses the shared footer on a narrow viewport and validates custom role input'
   await user.click(screen.getByRole('button', { name: 'Open planner' }));
   await user.click(screen.getByRole('button', { name: 'Demo companion' }));
   const editor = within(screen.getByRole('complementary', { name: 'orca.teamView.memberSettings' }));
+  expandExistingIdentity();
   const trigger = editor.getByRole('combobox', { name: 'orca.createWorker.roleLabel' });
+  const identity = trigger.closest('[data-existing-identity]')!;
+  const fields = () => [...identity.querySelectorAll('[role="combobox"], input')];
+  const label = editor.getByRole('textbox', { name: 'orca.editWorker.labelLabel' });
+  expect(identity.classList.contains('grid-cols-2')).toBe(false);
+  expect(fields()).toEqual([trigger, label]);
   fireEvent.keyDown(trigger, { key: 'Enter' });
   fireEvent.keyDown(screen.getByRole('option', { name: 'orca.teamView.existingEdit.customRole' }), { key: 'Enter' });
+  expect(fields()).toEqual([trigger, editor.getByRole('textbox', { name: /orca.teamView.existingEdit.roleName/ }), label]);
   expect(editor.getByText('orca.teamView.existingEdit.customRoleRequired')).toBeTruthy();
+  expect(existingIdentity().queryByRole('button', { expanded: true })).toBeNull();
   const saveName = 'orca.teamView.existingEdit.saveChanges';
   expect(editor.queryByRole('button', { name: saveName })).toBeNull();
   const save = screen.getByRole<HTMLButtonElement>('button', { name: saveName });
@@ -544,6 +586,7 @@ it('confirms unsaved identity changes before archiving another member', async ()
   await user.click(screen.getByRole('button', { name: 'Open planner' }));
   const editorCard = within(screen.getByRole('group', { name: 'Demo companion' }));
   await user.click(editorCard.getByRole('button', { name: 'Demo companion' }));
+  expandExistingIdentity();
   const label = screen.getByRole<HTMLInputElement>('textbox', { name: 'orca.editWorker.labelLabel' });
   fireEvent.change(label, { target: { value: 'demo-next' } });
 
@@ -587,6 +630,7 @@ it('keeps a running companion edit and the append draft separate, including a du
   fireEvent.click(within(card).getByRole('button', { name: 'Demo companion' }));
   expect(within(card).getByRole('button', { name: 'Demo companion' }).getAttribute('aria-pressed')).toBe('true');
   expect(screen.getByText(/orca.rolePill.status.running/)).toBeTruthy();
+  expandExistingIdentity();
   expect(screen.getByText('orca.teamView.existingEdit.companionHint')).toBeTruthy();
   const label = screen.getByRole<HTMLInputElement>('textbox', { name: 'orca.editWorker.labelLabel' });
   const save = () => screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.existingEdit.saveChanges' });
@@ -595,8 +639,10 @@ it('keeps a running companion edit and the append draft separate, including a du
   expect(save().disabled).toBe(true);
   expect(append.disabled).toBe(true);
   fireEvent.change(label, { target: { value: 'DEMO-NEXT' } });
+  expect(existingIdentity().queryByRole('button', { expanded: true })).toBeNull();
   fireEvent.click(save());
   expect((await screen.findByRole('alert')).textContent).toBe('DUPLICATE_LABEL');
+  expect(existingIdentity().queryByRole('button', { expanded: true })).toBeNull();
   expect(label.value).toBe('DEMO-NEXT');
   expect(onSave).toHaveBeenLastCalledWith('existing', { label: 'demo-next' }, expect.objectContaining({ baseline: editingMember.identity }));
 
@@ -714,6 +760,7 @@ it.each(['permission conflict', 'write failure'] as const)(
     fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
     fireEvent.click(screen.getByRole('button', { name: 'Demo companion' }));
     const editor = within(screen.getByRole('complementary', { name: 'orca.teamView.memberSettings' }));
+    expandExistingIdentity();
     const label = editor.getByRole<HTMLInputElement>('textbox', { name: 'orca.editWorker.labelLabel' });
     const saveName = 'orca.teamView.existingEdit.saveChanges';
     const permission = within(editor.getByRole('region', { name: 'orca.createWorker.permissionLabel' }));
@@ -828,6 +875,7 @@ it.each(['ask', 'bypassPermissions'] as const)(
 
     fireEvent.click(trigger);
     fireEvent.click(await screen.findByRole('option', { name: 'newChat.permissionSelector.modes.codex.ask.label' }));
+    expandExistingIdentity();
     fireEvent.change(editor.getByRole('textbox', { name: 'orca.editWorker.labelLabel' }), { target: { value: 'demo-next' } });
     fireEvent.click(done);
     const leaveBoth = within(screen.getByRole('alertdialog'));
@@ -854,6 +902,8 @@ it('shows a read-only member with a separately focusable archive action and clea
   expect(screen.getByText('demo-worktree')).toBeTruthy();
   expect(screen.getAllByText('orca.teamView.existingEdit.unsupported')).toHaveLength(1);
   expect(screen.queryByRole('textbox', { name: 'orca.editWorker.labelLabel' })).toBeNull();
+  expect(existingIdentity().queryByRole('button')).toBeNull();
+  expect(existingIdentity().getByText('#developer-3')).toBeTruthy();
   fireEvent.click(archiveButton);
   expect(archive).toHaveBeenCalledWith('existing');
   view.rerender(planner([]));
@@ -1190,7 +1240,7 @@ describe('narrow team planner navigation', () => {
     const scrollTo = vi.fn();
     Object.defineProperties(scrollArea, { scrollTo: { value: scrollTo }, clientHeight: { value: 400 } });
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
-      if (this.tagName === 'INPUT') return new DOMRect(0, 540, 300, 36);
+      if (this.hasAttribute('data-existing-runtime')) return new DOMRect(0, 540, 300, 68);
       if (this.querySelector(':scope > div > button[aria-label="orca.teamView.returnToCanvas"]')) return new DOMRect(0, 500, 300, 24);
       if (this.dataset.teamMemberId === 'existing') return new DOMRect(0, -100, 300, 60);
       return new DOMRect(0, 0, 300, 400);
@@ -1200,6 +1250,7 @@ describe('narrow team planner navigation', () => {
     card.focus();
     await user.keyboard('{Enter}');
     await waitFor(() => expect(scrollTo).toHaveBeenCalledExactlyOnceWith({ top: 484, behavior: 'instant' }));
+    expandExistingIdentity();
     const label = screen.getByRole<HTMLInputElement>('textbox', { name: 'orca.editWorker.labelLabel' });
     fireEvent.change(label, { target: { value: 'review-layout' } });
     fireEvent.click(screen.getByRole('button', { name: 'orca.teamView.returnToCanvas' }));

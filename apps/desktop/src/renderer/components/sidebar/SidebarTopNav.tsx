@@ -3,7 +3,6 @@ import {
   Fragment,
   useCallback,
   useEffect,
-  useId,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
@@ -509,7 +508,6 @@ export function SidebarTopNav({
   const showPinned = section !== 'scrollable' && section !== 'rail';
   const showScrollable = section !== 'pinned' && section !== 'rail';
   const newTaskShortcut = useAppShortcutDisplay('new-maker');
-  const newTaskHintId = useId();
   const newTaskHint = t('ccAgent.layout.newHint');
 
   useEffect(() => {
@@ -666,7 +664,6 @@ export function SidebarTopNav({
               onContextMenu={newTaskMenu.onContextMenu}
               onKeyDown={newTaskMenu.onKeyDown}
               aria-haspopup="menu"
-              aria-describedby={newTaskHintId}
               aria-description={newTaskHint}
               className={cn('group', ROW_CLASS, newTaskMenu.menuOpen && 'bg-sidebar-item-hover')}
               {...themeDecorRowProps(false)}
@@ -688,12 +685,6 @@ export function SidebarTopNav({
               ) : null}
             </button>
           </Tip>
-          <p
-            id={newTaskHintId}
-            className="px-3 text-12 leading-[1.35] text-[var(--text-secondary)]"
-          >
-            {newTaskHint}
-          </p>
           {newTaskMenu.contextMenu}
         </>
       )}

@@ -580,11 +580,11 @@ export function WorkerTeamView({
       setEditorScrollRequest(null);
       const scrollArea = teamScrollRef.current;
       const heading = editorHeadingRef.current;
-      const task = progressRef.current?.querySelector(existing ? 'input, dl' : 'textarea');
+      const firstSettings = progressRef.current?.querySelector(existing ? '[data-existing-runtime]' : 'textarea');
       if (window.innerWidth >= 720 || !scrollArea || !heading) return;
       const viewport = scrollArea.getBoundingClientRect();
       const headingBounds = heading.getBoundingClientRect();
-      const editorBottom = task?.getBoundingClientRect().bottom ?? headingBounds.bottom;
+      const editorBottom = firstSettings?.getBoundingClientRect().bottom ?? headingBounds.bottom;
       if (headingBounds.top >= viewport.top && editorBottom <= viewport.top + scrollArea.clientHeight) return;
       scrollArea.scrollTo({
         top: scrollArea.scrollTop + headingBounds.top - viewport.top - 16,
@@ -1544,7 +1544,7 @@ export function WorkerTeamView({
                     !progress && 'worker-team-settings flex flex-col')}>
                   {progress ? progress.details(onOpenLimitSettings) : <>
                     {existing ? (
-                      <ExistingWorkerEditor member={existing} name={existingName} fields={editFields} onChange={(field, fields) => {
+                      <ExistingWorkerEditor key={existing.id} member={existing} name={existingName} fields={editFields} identityDirty={identityDirty} onChange={(field, fields) => {
                         if (!baseline) return;
                         setIdentityFields({
                           memberId: existing.id,

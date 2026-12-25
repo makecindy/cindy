@@ -90,6 +90,57 @@ describe('createComputerMcpServer', () => {
     } finally { await h.cleanup(); }
   });
 
+  it('accepts the latest capture_id of the same window on coordinate input and refuses any other', async () => {
+    let captures = 0;
+    const deps: ComputerMcpDeps = { getStatus: vi.fn(), callTool: vi.fn(async (name) => name === 'get_window_state'
+      ? { capture_id: `window-capture-${++captures}`, screenshot_file_path: 'window.png', elements: [{ element_index: 0, role: 'AXButton' }] }
+      : { effect: 'confirmed' }) };
+    const h = await makeHarness(deps, { sessionId: 'window-capture' });
+    const call = async (name: string, args: Record<string, unknown>) =>
+      textPayload(await h.client.callTool({ name: 'call_tool', arguments: { name, args: { pid: 42, ...args } } }));
+    const clicks = () => vi.mocked(deps.callTool).mock.calls.filter(([name]) => name === 'click').map(([, args]) => args);
+    try {
+      await call('get_window_state', { window_id: 7, include_screenshot: true });
+      expect(await call('click', { window_id: 7, x: 1, y: 2, capture_id: 'window-capture-1' })).toMatchObject({ ok: true });
+      expect(await call('run_steps', { window_id: 7, steps: [{ tool: 'click', args: { x: 3, y: 4, capture_id: 'window-capture-1' } }] }))
+        .toMatchObject({ ok: true });
+      expect(clicks()).toEqual([expect.objectContaining({ x: 1, y: 2 }), expect.objectContaining({ x: 3, y: 4 })]);
+      expect(clicks().some((args) => 'capture_id' in args)).toBe(false);
+      await call('get_window_state', { window_id: 7, include_screenshot: true });
+      for (const args of [{ window_id: 7, capture_id: 'window-capture-1' }, { window_id: 8, capture_id: 'window-capture-2' }]) {
+        expect(await call('click', { ...args, x: 1, y: 2 })).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+      }
+      expect(clicks()).toHaveLength(2);
+    } finally { await h.cleanup(); }
+  });
+
+  it('returns a zoomed JPEG inline with its own media type', async () => {
+    const deps: ComputerMcpDeps = { getStatus: vi.fn(), callTool: async (_name, _args, context) => {
+      context?.onManagedScreenshot?.('/9j/crop');
+      return { width: 40, height: 20, format: 'jpeg', mime_type: 'image/jpeg' };
+    } };
+    const h = await makeHarness(deps, { sessionId: 'zoom-image' });
+    try {
+      const result = await h.client.callTool({ name: 'call_tool', arguments: {
+        name: 'zoom', args: { pid: 42, window_id: 7, x1: 0, y1: 0, x2: 4, y2: 2 },
+      } });
+      expect(textPayload(result)).toMatchObject({ ok: true, data: { width: 40, height: 20 } });
+      expect(result.content).toContainEqual({ type: 'image', mimeType: 'image/jpeg', data: '/9j/crop' });
+    } finally { await h.cleanup(); }
+  });
+
+  it('tells the agent to leave a system permission prompt to the person', async () => {
+    const deps: ComputerMcpDeps = { getStatus: vi.fn(), callTool: async () => {
+      throw Object.assign(new Error('That window is a system security or consent prompt.'), { code: 'SYSTEM_DIALOG_REQUIRES_PERSON' });
+    } };
+    const h = await makeHarness(deps, { sessionId: 'system-dialog' });
+    try {
+      expect(textPayload(await h.client.callTool({ name: 'call_tool', arguments: {
+        name: 'drag', args: { pid: 42, window_id: 7, from_x: 1, from_y: 1, to_x: 2, to_y: 2 },
+      } }))).toMatchObject({ ok: false, errorCode: 'SYSTEM_DIALOG_REQUIRES_PERSON', data: { hint: expect.stringContaining('only the person may answer') } });
+    } finally { await h.cleanup(); }
+  });
+
   it.each([
     { pid: 42 }, { window_id: 7 }, { element_token: 's00000001:3' },
     { snapshot_id: 'ws-old' }, { from_zoom: true }, { action: 'press' },
@@ -672,7 +723,7 @@ describe('createComputerMcpServer', () => {
       y1: 20,
       x2: 110,
       y2: 120,
-    }, { sessionId: 'zoom-task', signal: expect.any(AbortSignal) });
+    }, { onManagedScreenshot: expect.any(Function), sessionId: 'zoom-task', signal: expect.any(AbortSignal) });
     await h.cleanup();
   });
 
@@ -1639,6 +1690,32 @@ describe('createComputerMcpServer', () => {
     await fs.rm(root, { recursive: true, force: true });
   });
 
+  it('replays clicks a newer driver recorded with an explicit button', async () => {
+    const deps: ComputerMcpDeps = { getStatus: vi.fn(), callTool: vi.fn(async () => ({ ok: true })) };
+    const root = await makeWorkingDir();
+    const point = { pid: 123, window_id: 7, x: 10, y: 20 };
+    await writeTrajectory(root, [
+      { tool: 'click', arguments: { ...point, button: 'left' } },
+      { tool: 'click', arguments: { ...point, button: 'right' } },
+      { tool: 'click', arguments: { x: 1, y: 2, button: 'none' } },
+    ]);
+    await writeTrajectory(root, [{ tool: 'click', arguments: { ...point, button: 'middle' } }], 'middle');
+    const h = await makeHarness(deps, { getSessionContext: () => ({ agentKind: 'claude-code', workingDir: root }) });
+    const replay = async (dir: string) => textPayload(await h.client.callTool({
+      name: 'call_tool', arguments: { name: 'replay_trajectory', args: { dir, delay_ms: 0 } },
+    }));
+    try {
+      expect(await replay('rec')).toMatchObject({ ok: true, data: { attempted: 3, failed: 0 } });
+      expect(vi.mocked(deps.callTool).mock.calls.map(([name, args]) => [name, args])).toEqual([
+        ['click', point], ['right_click', point], ['move_cursor', { x: 1, y: 2 }],
+      ]);
+      expect(await replay('middle')).toMatchObject({ ok: false, errorCode: 'TRAJECTORY_VALIDATION_FAILED' });
+    } finally {
+      await h.cleanup();
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
   it(
     'replays inside a workingDir reached through a symbolic link',
     async () => {
@@ -2533,8 +2610,10 @@ describe('window utilities, schema alignment, and guarded run_steps', () => {
     }
   });
 
-  it('rewrites the driver batching advice into run_steps steps Cindy accepts', async () => {
-    const nudge = 'Send known next actions in one run_steps call with observe:{} (no separate read): it runs them in order, stops at the first failure and returns what changed. Ready: run_steps({pid:7,window_id:9,steps:[{click:{role,name}},{type_text:{text}}],observe:{}})';
+  it.each([
+    'Send known next actions in one run_steps call with observe:{} (no separate read): it runs them in order, stops at the first failure and returns what changed. Ready: run_steps({pid:7,window_id:9,steps:[{click:{role,name}},{type_text:{text}}],observe:{}})',
+    'Batch known actions with run_steps and observe:{} for a final diff. run_steps({pid:7,window_id:9,steps:[{click:{role,name}},{type_text:{text}}],observe:{}})',
+  ])('rewrites the driver batching advice into run_steps steps Cindy accepts: %.24s', async (nudge) => {
     const callTool = vi.fn(async (name: string) => name === 'get_window_state'
       ? { snapshot_id: 'nudge-view', tree_markdown: '- [0] AXTextField' }
       : { effect: 'unverifiable', hint: `Read what changed before sending it again. ${nudge}` });
@@ -2551,7 +2630,7 @@ describe('window utilities, schema alignment, and guarded run_steps', () => {
         name: 'call_tool',
         arguments: { name: 'run_steps', args: { pid: 7, window_id: 9, steps: [{ tool: 'press_key', args: { key: 'a' } }, { tool: 'press_key', args: { key: 'b' } }] } },
       }));
-      expect(JSON.stringify(batch)).not.toContain('run_steps call');
+      expect(JSON.stringify(batch)).not.toContain('{click:{role,name}}');
     } finally {
       await h.cleanup();
     }
