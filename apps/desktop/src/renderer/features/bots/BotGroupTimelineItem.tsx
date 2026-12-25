@@ -28,6 +28,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { ChevronDown, CircleAlert, CornerDownRight, Lock, RefreshCcw } from 'lucide-react';
 import { BotGroupCapabilityNotice } from './BotGroupCapabilityNotice';
+import { BotGroupViewSessionContext } from './botGroupViewSessionContext';
 import { BotGroupMessageEditBox } from './BotGroupMessageEditBox';
 import { BotGroupThreadPreview, BotGroupThreadShareQuote, BotGroupTopicCardFooter, botGroupThreadShareLabel } from './BotGroupThreadViews';
 import type { BotGroupInlineEditProps } from './useBotGroupMessageEdit';
@@ -541,6 +542,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
   const mask = useGroupMask();
   const { t } = useTranslation();
   const navigation = useContext(UNSAFE_NavigationContext);
+  const viewSession = useContext(BotGroupViewSessionContext);
   const cloud = useCompanionCloud();
   const profiles = useBotProfiles();
   const { message, authorName, members, mentionLabels, locale, shareScope, sharing, onRichSend } = props;
@@ -728,6 +730,10 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
         onSelect: () => {
           const ref = message.process;
           if (!ref) return;
+          if (viewSession) {
+            viewSession(ref.sessionId, processOrigin?.deviceId ?? 'local', ref.clientId ?? undefined);
+            return;
+          }
           if (processOrigin.deviceId) remoteProjectsStore.pinSessionOrigin(processOrigin.deviceId, ref.sessionId);
           void resolveSessionRoute(ref.sessionId, undefined, processOrigin.deviceId ? { remote: true } : undefined).then((route) => {
             const jumpState = ref.clientId
