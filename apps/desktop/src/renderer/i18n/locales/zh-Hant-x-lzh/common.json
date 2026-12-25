@@ -18226,11 +18226,14 @@
         "action": "覽付費之法"
       },
       "groupQuota": {
-        "short": "餘 {{amount}}",
+        "dailyExhausted": "今日已盡",
+        "dailyUsed": "今日已用 / 日限",
+        "dailyShared": "同組諸模型共此日額",
+        "dailyShort": "今餘 {{amount}}",
+        "short": "月餘 {{amount}}",
         "exhausted": "本月已盡",
         "details": "模型組配額詳情",
         "remainingAmount": "尚餘 {{amount}}",
-        "remainingPercent": "本月尚餘 {{percent}}",
         "usedTotal": "本月所用 / 總額",
         "models": "組中模型",
         "reset": "重置之時：{{at}}",
@@ -29290,7 +29293,8 @@
     "saveFailed": "規制未存，請重行之。",
     "archivedNotice": "已自動封存 {{count}} 件閒置差事",
     "undo": "復原",
-    "undoFailed": "未能復原，請於已封存差事中恢復。"
+    "undoFailed": "未能復原，請於已封存差事中恢復。",
+    "undoPartial": "僅復原 {{restored}} / {{total}} 件差事，餘者請於已封存差事中查看。"
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",

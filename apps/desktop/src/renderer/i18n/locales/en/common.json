@@ -18316,11 +18316,14 @@
         "action": "View Billing Options"
       },
       "groupQuota": {
-        "short": "{{amount}} left",
+        "dailyExhausted": "Daily limit reached",
+        "dailyUsed": "Used today / Daily limit",
+        "dailyShared": "Models in this group share the daily quota",
+        "dailyShort": "Today · {{amount}} left",
+        "short": "Month · {{amount}} left",
         "exhausted": "This month’s quota used up",
         "details": "Group quota details",
         "remainingAmount": "{{amount}} remaining",
-        "remainingPercent": "{{percent}} remaining",
         "usedTotal": "Used this month / total",
         "models": "Models in this group",
         "reset": "Resets {{at}}",
@@ -29465,7 +29468,8 @@
     "saveFailed": "Settings were not saved. Try again.",
     "archivedNotice": "Automatically archived idle sessions: {{count}}",
     "undo": "Undo",
-    "undoFailed": "Could not undo. Restore the sessions from Archived."
+    "undoFailed": "Could not undo. Restore the sessions from Archived.",
+    "undoPartial": "Restored {{restored}} of {{total}} sessions. Check Archived for the rest."
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",

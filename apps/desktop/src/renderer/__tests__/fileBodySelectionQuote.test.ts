@@ -241,6 +241,39 @@ it.each([
   expect(screen.getByRole('alert').textContent).toContain(`ccAgent.workdirBrowse.fileBody.${reason}`);
 });
 
+it.each([
+  { result: 'succeeds', receipt: { ok: true, size: 8, mtimeMs: 2, resolvedPath: 'a.txt' } },
+  { result: 'fails', receipt: { ok: false, message: 'disk full' } },
+])('leaves the next file alone when the save of the previous one $result late', async ({ receipt }) => {
+  const pending = Promise.withResolvers<unknown>();
+  preloadMocks.writeFile.mockReset().mockReturnValueOnce(pending.promise)
+    .mockResolvedValue({ ok: true, size: 8, mtimeMs: 3 });
+  const ref = createRef<import('@/features/cc-agent/workdir-browse/FileBodyView').FileBodyHandle>();
+  const onSaved = vi.fn();
+  const props = (relPath: string, text: string) => ({
+    workdir, relPath, ref, onSaved,
+    content: { kind: 'text' as const, relPath, content: text, size: 1, mtimeMs: 1, truncated: false, resolvedPath: relPath },
+  });
+  const { container, rerender } = render(createElement(FileBodyView, props('a.txt', 'A')));
+  const editorOf = () => EditorView.findFromDOM(container.querySelector<HTMLElement>('.cm-editor')!)!;
+  act(() => { editorOf().dispatch({ changes: { from: 1, insert: ' edited' } }); });
+  let saved!: Promise<boolean>;
+  act(() => { saved = ref.current!.save(); });
+  rerender(createElement(FileBodyView, props('b.txt', 'B')));
+  act(() => { editorOf().dispatch({ changes: { from: 1, insert: ' draft' } }); });
+  await act(async () => { pending.resolve(receipt); });
+  expect(await saved).toBe(false);
+  expect(onSaved).not.toHaveBeenCalled();
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(editorOf().state.doc.toString()).toBe('B draft');
+  expect(ref.current!.isDirty()).toBe(true);
+  await act(async () => { expect(await ref.current!.save()).toBe(true); });
+  expect(preloadMocks.writeFile).toHaveBeenLastCalledWith(expect.objectContaining({
+    relPath: 'b.txt', content: 'B draft', expectedResolvedPath: 'b.txt',
+  }));
+  expect(ref.current!.isDirty()).toBe(false);
+});
+
 it.each(['ssh', 'device'])('preserves the dirty editor when %s retargets to a large file', async (transport) => {
   const remoteHostId = transport === 'ssh' ? 'test-host' : null;
   const deviceId = transport === 'device' ? 'test-device' : null;

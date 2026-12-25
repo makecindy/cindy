@@ -1134,6 +1134,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
     answerConfirmation: (requestId: string, confirmed: boolean): Promise<boolean> =>
       ipcRenderer.invoke('local-agent:confirmation:answer', requestId, confirmed),
+    notifyConfirmationReady: (ready: boolean): void => {
+      ipcRenderer.send('local-agent:confirmation:ready', ready);
+    },
     developerConnection: (): Promise<import('../shared/localAgent').LocalAgentDeveloperConnection | null> => ipcRenderer.invoke('local-agent:developer-connection'),
     connections: (): Promise<import('../shared/localAgent').LocalAgentConnection[]> => ipcRenderer.invoke('local-agent:connections'),
     setCreateVisibleSessions: (connectionId: string, enabled: boolean): Promise<boolean> => ipcRenderer.invoke('local-agent:set-create-visible-sessions', connectionId, enabled),

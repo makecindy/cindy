@@ -18226,11 +18226,14 @@
         "action": "查看付費方式"
       },
       "groupQuota": {
-        "short": "餘 {{amount}}",
+        "dailyExhausted": "今日已用盡",
+        "dailyUsed": "今日已用 / 每日上限",
+        "dailyShared": "同組模型共用今日配額",
+        "dailyShort": "今日餘 {{amount}}",
+        "short": "本月餘 {{amount}}",
         "exhausted": "本月已用完",
         "details": "模型群組配額詳情",
         "remainingAmount": "剩餘 {{amount}}",
-        "remainingPercent": "本月剩餘 {{percent}}",
         "usedTotal": "本月已用 / 總額",
         "models": "群組內模型",
         "reset": "重設時間：{{at}}",
@@ -29285,7 +29288,8 @@
     "saveFailed": "設定未儲存，請重新操作。",
     "archivedNotice": "已自動歸檔 {{count}} 個閒置任務",
     "undo": "復原",
-    "undoFailed": "無法復原，請在已歸檔任務中恢復。"
+    "undoFailed": "無法復原，請在已歸檔任務中恢復。",
+    "undoPartial": "已恢復 {{restored}} / {{total}} 個任務，其餘請在已歸檔任務中查看。"
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",

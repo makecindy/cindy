@@ -235,6 +235,7 @@
     "statusCompleted": "完了",
     "statusFailed": "失敗",
     "statusStopped": "停止",
+    "statusBackgroundTaskFailed": "バックグラウンドタスクが失敗しました",
     "toolUseCount": "ツール呼び出し {{n}} 回",
     "subagentTaskTitle": "サブエージェントタスク",
     "subagentRequestedCount_one": "依頼 {{count}} 件",

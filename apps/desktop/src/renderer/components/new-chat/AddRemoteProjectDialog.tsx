@@ -3,10 +3,11 @@ import { Button } from '@/components/ui/button';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import * as Dialog from '@radix-ui/react-dialog';
-import { X, Folder, FolderSymlink, ChevronLeft, RotateCw } from 'lucide-react';
+import { X, Folder, FolderSymlink, ChevronLeft, RotateCw, RefreshCw } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
 import type { MakerVendor } from '@/lib/ccAgent.types';
+import { ErrorNotice } from '@/components/ui/error-notice';
 import { Spinner } from '@/components/ui/spinner';
 import { SegmentedControl } from '@/components/ui/segmented-control';
 import { toast } from '@/lib/toast';
@@ -63,7 +64,13 @@ interface Props {
   fixedDeviceId?: string;
   existingOnly?: boolean;
   initialMode?: 'existing' | 'browse';
-  existingDeviceProjects?: { deviceId: string; rows: readonly ExistingRemoteProject[]; loading: boolean };
+  existingDeviceProjects?: {
+    deviceId: string;
+    rows: readonly ExistingRemoteProject[];
+    loading: boolean;
+    failed: boolean;
+    onRetry: () => void;
+  };
   title?: string;
   confirmText?: string;
   errorText?: string;
@@ -133,6 +140,8 @@ export function AddRemoteProjectDialog({
   const [mode, setMode] = useState<'existing' | 'browse'>(initialMode);
   const [deviceExisting, setDeviceExisting] = useState<ExistingRemoteProject[]>([]);
   const [existingLoading, setExistingLoading] = useState(false);
+  const [existingFailedKey, setExistingFailedKey] = useState<string | null>(null);
+  const [existingReloadNonce, setExistingReloadNonce] = useState(0);
   const [{ value: path, typed: pathWasTyped }, setPath] = useState({ value: '', typed: false });
   const selectPath = useCallback((value: string) => setPath({ value, typed: false }), []);
   const [authorizedRoot, setAuthorizedRoot] = useState<string | null>(null);
@@ -289,17 +298,23 @@ export function AddRemoteProjectDialog({
     if (!open || !selectedTarget || selectedTarget.kind !== 'device' || hasProvided) {
       setDeviceExisting([]);
       setExistingLoading(false);
+      setExistingFailedKey(null);
       return;
     }
     let cancelled = false;
+    const targetKey = selectedTarget.key;
     setExistingLoading(true);
+    setExistingFailedKey(null);
     setDeviceExisting([]);
     void (async () => {
       try {
         const projects = await loadDeviceLinkExistingProjects(selectedTarget.deviceId);
         if (!cancelled) setDeviceExisting(projects);
       } catch {
-        if (!cancelled) setDeviceExisting([]);
+        if (!cancelled) {
+          setDeviceExisting([]);
+          setExistingFailedKey(targetKey);
+        }
       } finally {
         if (!cancelled) setExistingLoading(false);
       }
@@ -307,7 +322,23 @@ export function AddRemoteProjectDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, selectedTarget?.key, hasProvided]);
+  }, [open, selectedTarget?.key, hasProvided, existingReloadNonce]);
+
+  const failedDevice =
+    open && selectedTarget?.kind === 'device' && (provided?.failed ?? existingFailedKey === selectedTarget.key)
+      ? selectedTarget
+      : null;
+
+  const retryExistingProjects = useCallback(() => {
+    if (provided) {
+      provided.onRetry();
+      return;
+    }
+    if (existingLoading || !open || !selectedTarget || selectedTarget.kind !== 'device') return;
+    setExistingLoading(true);
+    setExistingFailedKey(null);
+    setExistingReloadNonce((n) => n + 1);
+  }, [provided, existingLoading, open, selectedTarget]);
 
   useEffect(() => {
     if (!open || mode !== 'browse' || !adapter || adapter.selectProject) return;
@@ -575,6 +606,41 @@ export function AddRemoteProjectDialog({
                     {(provided?.loading ?? existingLoading) ? (
                       <div className="text-12 py-8 text-center" style={{ color: 'var(--text-tertiary)' }}>
                         {t('newChat.addRemoteProject.existingLoading')}
+                      </div>
+                    ) : failedDevice ? (
+                      <div className="p-3">
+                        <ErrorNotice
+                          role="alert"
+                          message={t('newChat.folderPicker.remoteProjectsLoadFailed', {
+                            device: failedDevice.deviceName,
+                          })}
+                          actions={
+                            <>
+                              <Button
+                                size="sm"
+                                compact
+                                type="button"
+                                disabled={busy || existingLoading}
+                                onClick={retryExistingProjects}
+                              >
+                                <RefreshCw size={12} />
+                                {t('newChat.folderPicker.retryRemoteProjects')}
+                              </Button>
+                              {!choosingRoot && (
+                                <Button
+                                  size="sm"
+                                  compact
+                                  tone="quiet"
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => setMode('browse')}
+                                >
+                                  {t('newChat.addRemoteProject.tabBrowse')}
+                                </Button>
+                              )}
+                            </>
+                          }
+                        />
                       </div>
                     ) : existingProjects.length === 0 ? (
                       <div className="flex flex-col items-center gap-2 py-8">

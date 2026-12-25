@@ -3,6 +3,7 @@ import path from 'node:path';
 import { revokeOpenAiAccounts } from './openAiPause.js';
 import { parse as parseToml } from 'smol-toml';
 import { hasSamePoolReplacement } from './sessionAccountReplacement.js';
+import { subscriptionUsageFingerprint } from './usageFingerprint.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { clearCodexModelSnapshot, readSavedCodexModelAccount, restoreCodexModelSnapshot, saveCodexModelSnapshot } from './codexModelSnapshot.js';
 import { codexAccountDisplayKey } from '../maker-host/codex-auth-identity.js';
@@ -165,6 +166,7 @@ const log = desktopMakerLogger.child('subscription-accounts');
 
 const LONG_LIVED_TOKEN_LIFETIME_MS = 365 * 86_400_000;
 const ACCOUNT_SNAPSHOT_TTL_MS = 30_000;
+const ACCOUNT_SNAPSHOT_SWR_MAX_AGE_MS = 10 * 60_000;
 const ACCOUNT_SNAPSHOT_FAILURE_TTL_MS = 3_000;
 const CODEX_RETRY_CREDENTIAL_LOG_INTERVAL_MS = 60_000;
 type CodexSelectionQuota = 'read' | 'recent' | 'known';
@@ -447,8 +449,7 @@ function currentRuntime(): OwnerRuntime {
 }
 const keyOf = (provider: SubscriptionProvider, id: string) => `${provider}:${id}`;
 function usageFingerprint(provider: SubscriptionProvider, info: AccountSnapshot): string | undefined {
-  return provider === 'openai' ? info.accountKey : info.auth.identity
-    ? createHash('sha256').update(`claude-usage:${info.auth.identity}`).digest('hex').slice(0, 16) : undefined;
+  return subscriptionUsageFingerprint(provider, { accountKey: info.accountKey, identity: info.auth.identity });
 }
 
 function isCurrentRuntime(state: OwnerRuntime): boolean {
@@ -1404,18 +1405,32 @@ async function snapshot(
   forceUsage = false,
   quota: CodexSelectionQuota = 'read',
   passiveUsage = false,
+  staleWhileRevalidate = false,
+  notifyUsageChange = false,
 ): Promise<AccountSnapshot> {
   assertOwner(state);
   const key = keyOf(provider, id);
   const cached = state.cache.get(key);
+  const now = Date.now();
   const passiveOpenAiUsageFresh = passiveUsage && provider === 'openai' && cached?.auth.authenticated === true
     && !cached.unavailable && !cached.quotaPending && cached.usageAt !== undefined
-    && Date.now() - cached.usageAt < SUBSCRIPTION_USAGE_TTL_MS;
+    && now - cached.usageAt < SUBSCRIPTION_USAGE_TTL_MS;
   const ttl = cached?.unavailable ? cached.retryDelayMs ?? ACCOUNT_SNAPSHOT_FAILURE_TTL_MS
     : passiveOpenAiUsageFresh ? SUBSCRIPTION_USAGE_TTL_MS : ACCOUNT_SNAPSHOT_TTL_MS;
-  if (!force && cached && Date.now() - cached.at < ttl
-    && (!cached.quotaPending || selectionMayUseSnapshot(cached, quota, Date.now()))
+  if (!force && cached && now - cached.at < ttl
+    && (!cached.quotaPending || selectionMayUseSnapshot(cached, quota, now))
     && (id !== 'default' || defaultAccountBound(provider))) return cached;
+  if (!force && !forceUsage && staleWhileRevalidate && cached && !cached.unavailable
+    && (!cached.quotaPending
+      || selectionMayUseSnapshot(cached, quota, now)
+      || (cached.usageAt !== undefined && now - cached.usageAt < ACCOUNT_SNAPSHOT_SWR_MAX_AGE_MS))
+    && (id !== 'default' || defaultAccountBound(provider))
+    && now - cached.at < ACCOUNT_SNAPSHOT_SWR_MAX_AGE_MS) {
+    if (!state.flights.has(key)) {
+      void snapshot(state, provider, id, false, false, quota, passiveUsage, false, true).catch(() => undefined);
+    }
+    return cached;
+  }
   const readCurrent = async (reading: Promise<AccountSnapshot>): Promise<AccountSnapshot> => {
     const result = await reading;
     if (provider === 'anthropic' && id === 'default')
@@ -1777,7 +1792,9 @@ async function snapshot(
     if (provider === 'anthropic') publishClaudeCatalogChange(state);
     else if (!availabilityChanged) publishCodexCatalogChange(state);
     if (availabilityChanged) changed(provider);
-    else if (coolingCleared) changed(provider, undefined, 'usage');
+    else if (coolingCleared || (notifyUsageChange && observedUsage && !isDeepStrictEqual(previousUsage, result.usage))) {
+      changed(provider, undefined, 'usage');
+    }
     noteSignInEvidence(state, provider, previous, result);
     return result;
   })();
@@ -3285,8 +3302,11 @@ export function readSubscriptionPool(
   previewDefault = false,
   taskId?: string,
   nativeSessionId?: string,
+  options?: { staleWhileRevalidate?: boolean; forceRefresh?: boolean },
 ): Promise<SubscriptionPoolView> {
-  return readSubscriptionPoolView(providerId, previewDefault, taskId, false, nativeSessionId);
+  const forceUsage = options?.forceRefresh === true;
+  const staleWhileRevalidate = options?.staleWhileRevalidate === true && !forceUsage;
+  return readSubscriptionPoolView(providerId, previewDefault, taskId, forceUsage, nativeSessionId, staleWhileRevalidate);
 }
 
 async function readSubscriptionPoolView(
@@ -3295,6 +3315,7 @@ async function readSubscriptionPoolView(
   taskId?: string,
   forceUsage = false,
   nativeSessionId?: string,
+  staleWhileRevalidate = false,
 ): Promise<SubscriptionPoolView> {
   const state = currentRuntime();
   const ref = resolveSubscriptionPoolProvider(providerId);
@@ -3325,7 +3346,7 @@ async function readSubscriptionPoolView(
               const errorReason = provider === 'openai' ? codexAccountErrorReason(error) : undefined;
               return { auth: { authenticated: false }, codexErrorReason: errorReason, unavailable: true, at: Date.now() };
             })
-        : await snapshot(state, provider, account.id, forceUsage, forceUsage);
+        : await snapshot(state, provider, account.id, forceUsage, forceUsage, 'read', staleWhileRevalidate, staleWhileRevalidate);
       const usage = providerGroupMemberUsageState(
         info.usage ?? {},
         undefined,
@@ -4456,6 +4477,7 @@ export async function runSubscriptionAccountCommand(
   command: SubscriptionAccountCommand,
   assertCanMerge?: () => void,
   reviewedDefault?: import('../../shared/subscriptionAccounts.js').LinkedLogin,
+  options?: { staleWhileRevalidate?: boolean },
 ): Promise<SubscriptionPoolView> {
   if (command.action === 'accept-sign-in') throw new Error('Account not found');
   const state = currentRuntime();
@@ -4464,7 +4486,17 @@ export async function runSubscriptionAccountCommand(
   if (!ref) throw new Error('Unknown subscription provider');
   const provider = ref.kind;
   const owned = ref.providerId;
-  if (command.action === 'read') return readSubscriptionPool(owned, false, command.taskId);
+  if (command.action === 'read') {
+    const forceRefresh = command.forceRefresh === true;
+    const swr = options?.staleWhileRevalidate === true && !forceRefresh;
+    return readSubscriptionPool(
+      owned,
+      false,
+      command.taskId,
+      undefined,
+      forceRefresh || swr ? { forceRefresh, staleWhileRevalidate: swr } : undefined,
+    );
+  }
   if (command.action === 'preview') return readSubscriptionPool(provider, true);
   if (command.action === 'reorder') {
     const members = () => [
