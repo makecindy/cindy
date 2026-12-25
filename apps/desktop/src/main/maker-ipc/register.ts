@@ -20504,10 +20504,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 ? `Could not create the worktree from base_ref "${checked.value}": ${prepared.message}`
                 : prepared.message);
             }
-            if (prepared.staleBaseReason) {
-              throw new PluginTaskError('WORKTREE_UNAVAILABLE',
-                `Could not refresh the worktree base${checked.value ? ` "${checked.value}"` : ''}: ${prepared.staleBaseReason}`);
-            }
             worktreePath = prepared.meta.path;
             if (checked.value !== undefined) staleBaseReason = prepared.staleBaseReason;
             guard();
