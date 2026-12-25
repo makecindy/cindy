@@ -142,6 +142,11 @@ export const OWNERSHIP_RULES = [
     channel: /^ghosts:defer-ui-prompt$/,
   },
   {
+    owner: 'B', kind: 'event',
+    reason: '本机连接确认宿主在渲染进程挂载就绪的窗口本地信号，仅解除当前窗口等待中的弹窗投递，不写业务状态',
+    channel: /^local-agent:confirmation:ready$/,
+  },
+  {
     owner: 'B',
     reason: '窗口外壳、窗口布局与多窗口',
     channel: /^(window[-:]|window$|win:|titlebar|fullscreen|toggle-fullscreen|get-fullscreen-state|get-window-maximized-state|find-in-page|page-zoom|theme:|app-menu:|app-locale:|startup-gate|maker:secondary-window:|maker:open-session-in-new-window|maker:session-drag-preview|maker:sidebar-tab-drag-preview|maker:sidebar-tab-window|sidebar-tab-window|maker:rsb-window|rsb-window|resource-usage-window|agent-island|menubar)/,

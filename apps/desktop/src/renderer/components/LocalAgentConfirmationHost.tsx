@@ -30,7 +30,9 @@ export function LocalAgentConfirmationHost() {
         }
       })();
     });
+    api.notifyConfirmationReady?.(true);
     return () => {
+      api.notifyConfirmationReady?.(false);
       offRequest(); offDismiss();
       for (const [id, controller] of pending) {
         controller.abort();

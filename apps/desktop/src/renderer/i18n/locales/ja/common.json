@@ -12922,10 +12922,10 @@
       "sessionValueLabel": "このタスクの価値 {{cost}}",
       "planCreditsLine": "{{plan}} · 残り {{credits}} credits",
       "planLine": "プラン {{plan}}",
-      "creditsLine": "残り {{credits}} credits",
-      "balanceAvailable": "残高あり",
-      "balanceDepleted": "残高なし",
-      "balanceUnlimited": "残高無制限",
+      "creditsLine": "追加クレジット残高 {{credits}}",
+      "balanceAvailable": "追加クレジットあり",
+      "balanceDepleted": "利用可能な追加クレジットなし",
+      "balanceUnlimited": "追加クレジット無制限",
       "resetCreditsAvailableLine": "利用可能なリセット: {{count}}回",
       "resetCreditEarliestExpiryLine": "最も早い有効期限: {{at}}",
       "windowLine": "{{label}} 残り {{remaining}} (使用済み {{used}})",
@@ -18214,11 +18214,14 @@
         "action": "支払い方法を見る"
       },
       "groupQuota": {
-        "short": "残り {{amount}}",
+        "dailyExhausted": "本日の上限に到達",
+        "dailyUsed": "本日の使用量 / 1日の上限",
+        "dailyShared": "グループ内のモデルで1日の利用枠を共有します",
+        "dailyShort": "本日残り {{amount}}",
+        "short": "今月残り {{amount}}",
         "exhausted": "今月のクォータを使い切りました",
         "details": "グループのクォータの詳細",
         "remainingAmount": "残り {{amount}}",
-        "remainingPercent": "今月は残り {{percent}}",
         "usedTotal": "今月の使用分 / 総額",
         "models": "グループ内のモデル",
         "reset": "リセット：{{at}}",
@@ -29278,7 +29281,8 @@
     "saveFailed": "設定を保存できませんでした。もう一度操作してください。",
     "archivedNotice": "未使用のタスクを自動アーカイブしました：{{count}}",
     "undo": "取り消す",
-    "undoFailed": "取り消せませんでした。アーカイブ済みのタスクから復元してください。"
+    "undoFailed": "取り消せませんでした。アーカイブ済みのタスクから復元してください。",
+    "undoPartial": "{{total}}件中{{restored}}件のタスクを復元しました。残りはアーカイブ済みのタスクで確認してください。"
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",

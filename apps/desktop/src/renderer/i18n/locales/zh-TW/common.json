@@ -12922,10 +12922,10 @@
       "sessionValueLabel": "本任務價值 {{cost}}",
       "planCreditsLine": "{{plan}} · 剩餘 {{credits}} credits",
       "planLine": "方案 {{plan}}",
-      "creditsLine": "剩餘 {{credits}} credits",
-      "balanceAvailable": "餘額可用",
-      "balanceDepleted": "餘額已耗盡",
-      "balanceUnlimited": "餘額不限",
+      "creditsLine": "額外 credits 剩餘 {{credits}}",
+      "balanceAvailable": "有可用的額外 credits",
+      "balanceDepleted": "沒有可用的額外 credits",
+      "balanceUnlimited": "額外 credits 無上限",
       "resetCreditsAvailableLine": "可用重置：{{count}} 次",
       "resetCreditEarliestExpiryLine": "最早過期：{{at}}",
       "windowLine": "{{label}} 剩餘 {{remaining}}（已用 {{used}}）",
@@ -18214,11 +18214,14 @@
         "action": "查看付費方式"
       },
       "groupQuota": {
-        "short": "餘 {{amount}}",
+        "dailyExhausted": "今日已用盡",
+        "dailyUsed": "今日已用 / 每日上限",
+        "dailyShared": "同組模型共用今日配額",
+        "dailyShort": "今日餘 {{amount}}",
+        "short": "本月餘 {{amount}}",
         "exhausted": "本月已用完",
         "details": "模型群組配額詳情",
         "remainingAmount": "剩餘 {{amount}}",
-        "remainingPercent": "本月剩餘 {{percent}}",
         "usedTotal": "本月已用 / 總額",
         "models": "群組內模型",
         "reset": "重設時間：{{at}}",
@@ -29273,7 +29276,8 @@
     "saveFailed": "設定未儲存，請重新操作。",
     "archivedNotice": "已自動歸檔 {{count}} 個閒置任務",
     "undo": "復原",
-    "undoFailed": "無法復原，請在已歸檔任務中恢復。"
+    "undoFailed": "無法復原，請在已歸檔任務中恢復。",
+    "undoPartial": "已恢復 {{restored}} / {{total}} 個任務，其餘請在已歸檔任務中查看。"
   },
   "downloadProgress": {
     "bytes": "{{done}} / {{total}}",
