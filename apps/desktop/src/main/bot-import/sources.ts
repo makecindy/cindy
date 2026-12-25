@@ -11,6 +11,7 @@ import { discoverImportSkills } from './skills.js';
 import { indexAutomationDependencies, normalizeAutomation } from './sourceAutomations.js';
 import { memoryFileContent } from './memoryFiles.js';
 import { CompanionImportError, object, string, type ImportItem, type ImportSnapshot, type ImportSource } from './types.js';
+import { expandHome, isHomePath } from './homePathCore.js';
 import { discoverGrokBotSources, inspectGrokBotSource } from './grokBot.js';
 import { isLooseBase64Chars, parseBase64DataUrl } from '@cindy/maker-shared';
 import type { CompanionImportBotPlatform } from '@cindy/maker-shared/companion-import';
@@ -25,9 +26,6 @@ async function directories(folder: string): Promise<string[]> {
   try { return (await fs.readdir(folder, { withFileTypes: true })).filter(item => item.isDirectory()).map(item => item.name).sort(); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []; throw error; }
 }
-
-const isHomePath = (value: string) => value === '~' || value.startsWith('~/') || (process.platform === 'win32' && value.startsWith('~\\'));
-const expandHome = (home: string, value: string) => value === '~' ? home : path.join(home, value.slice(2));
 
 function sourcePath(home: string, value: string, relativeTo: string): string {
   return isHomePath(value) ? expandHome(home, value) : path.resolve(relativeTo, value);

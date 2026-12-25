@@ -5,6 +5,7 @@ import { captureImportReads, fingerprint, inside, MAX_FILE_BYTES, MAX_SNAPSHOT_B
 import { CompanionImportError, object, string, type ImportItem, type ImportSource } from './types.js';
 import { orderedSkillDirectories } from './skillDirectories.js';
 import { readImportSkillInterpreters, readImportSkillManifest } from './skillFileStreams.js';
+import { expandHome, isHomePath } from './homePathCore.js';
 
 interface SkillRoot { directory: string; links: 'any' | string[]; bundled?: boolean }
 const ignored = new Set(['.git', '.github', '.hub', '.archive', '_archive', '.venv', 'venv', 'node_modules', 'site-packages', '__pycache__', '.tox', '.nox', '.pytest_cache', '.mypy_cache', '.ruff_cache']);
@@ -13,8 +14,7 @@ const disabledSkills = (config: Record<string, unknown>) => new Set([...strings(
 
 function sourcePath(value: string, base: string, home: string, env: NodeJS.ProcessEnv) {
   const expanded = value.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g, (match, a, b) => env[a ?? b] ?? match);
-  const homeRelative = expanded === '~' || expanded.startsWith('~/') || (process.platform === 'win32' && expanded.startsWith('~\\'));
-  return path.resolve(base, homeRelative ? (expanded === '~' ? home : path.join(home, expanded.slice(2))) : expanded);
+  return path.resolve(base, isHomePath(expanded) ? expandHome(home, expanded) : expanded);
 }
 
 async function readJson(file: string, budget: ImportReadBudget): Promise<Record<string, unknown>> {
