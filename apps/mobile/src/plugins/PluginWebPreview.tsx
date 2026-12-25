@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { Platform, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { AppState, Platform, Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { WebView } from 'react-native-webview';
 import { SafeAreaProvider, useSafeAreaInsets, type EdgeInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
@@ -108,6 +108,24 @@ export function PluginWebPreview({ intent, deviceId, read, onClose, cover, minim
   const close = button(X, closeLabel, onClose);
   const chrome = { backgroundColor: colors.surfaceElevated, borderColor: colors.borderTranslucent };
   const leavePlayer = () => setShell(undefined);
+  const retry = useRef(snapshot.retry);
+  retry.current = snapshot.retry;
+  const reclaimed = useRef(false);
+  const reloadReclaimed = useCallback(() => {
+    if (!reclaimed.current || AppState.currentState !== 'active') return;
+    reclaimed.current = false;
+    retry.current();
+  }, []);
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', reloadReclaimed);
+    return () => subscription.remove();
+  }, [reloadReclaimed]);
+  useEffect(() => { if (!minimized) reloadReclaimed(); }, [minimized, reloadReclaimed]);
+  const reclaim = () => {
+    if (!minimized) return leavePlayer();
+    reclaimed.current = true;
+    reloadReclaimed();
+  };
   const Host = canMinimize ? NativeMcpAppHost : null;
   const Slot = canMinimize ? NativeMcpAppSlot : null;
   const playing = !failed && !!player;
@@ -118,8 +136,8 @@ export function PluginWebPreview({ intent, deviceId, read, onClose, cover, minim
     onHttpError={({ nativeEvent }) => {
       if (entry && (nativeEvent.url === entry || nativeEvent.url === new URL('/_m/index.html', entry).href)) leavePlayer();
     }}
-    onError={leavePlayer} onContentProcessDidTerminate={minimized ? snapshot.retry : leavePlayer}
-    onRenderProcessGone={minimized ? snapshot.retry : leavePlayer}
+    onError={leavePlayer} onContentProcessDidTerminate={reclaim}
+    onRenderProcessGone={reclaim}
     onMessage={({ nativeEvent: { data } }) => {
       if (data === 'preview:ready') { snapshot.onReady(); setReady(true); }
       if (data === 'preview:close') onClose();

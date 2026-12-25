@@ -51,8 +51,20 @@ vi.mock('@/session/HtmlFileReader', () => ({
 vi.mock('@/session/HtmlPreviewLoading', () => ({ HtmlPreviewLoading: () => null }));
 vi.mock('@/session/NativePreviewModal', () => ({ NativePreviewModal: ({ children, visible = true }: { children: ReactNode; visible?: boolean }) =>
   visible ? <section>{children}</section> : null }));
+const appState = vi.hoisted(() => ({
+  currentState: 'active',
+  listeners: new Set<(state: string) => void>(),
+  set(state: string) { this.currentState = state; this.listeners.forEach(listener => listener(state)); },
+}));
 vi.mock('react-native', () => ({
   Platform: { OS: 'ios' },
+  AppState: {
+    get currentState() { return appState.currentState; },
+    addEventListener: (_: string, listener: (state: string) => void) => {
+      appState.listeners.add(listener);
+      return { remove: () => appState.listeners.delete(listener) };
+    },
+  },
   useWindowDimensions: () => ({ width: 390, height: 844 }),
   View: ({ children, onTouchStart }: { children: ReactNode; onTouchStart?(): void }) =>
     <div onTouchStart={onTouchStart}>{children}</div>,
@@ -77,6 +89,7 @@ afterEach(() => {
   cleanup();
   served.enabled = false;
   surface.available = true;
+  appState.currentState = 'active';
   vi.unstubAllGlobals();
   vi.useRealTimers();
   vi.clearAllMocks();
@@ -175,6 +188,21 @@ it('reloads a minimized game whose page the system reclaimed', async () => {
   fireEvent.click(screen.getByText('crash'));
   expect(retry).toHaveBeenCalledOnce();
   expect(screen.getByTestId('player')).toBeTruthy();
+});
+
+it('waits for the app to be active before reloading a game reclaimed in the background', async () => {
+  serveShell();
+  const { show } = minimizable();
+  fireEvent.click(await screen.findByText('ready'));
+  show(true);
+  act(() => appState.set('background'));
+  fireEvent.click(screen.getByText('crash'));
+  expect(retry).not.toHaveBeenCalled();
+  act(() => appState.set('active'));
+  expect(retry).toHaveBeenCalledOnce();
+  act(() => appState.set('background'));
+  act(() => appState.set('active'));
+  expect(retry).toHaveBeenCalledOnce();
 });
 
 it('does not offer minimizing when the phone cannot keep the page alive', async () => {

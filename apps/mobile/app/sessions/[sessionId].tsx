@@ -15285,6 +15285,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             </RenderDiagnosticBoundary>
           ) : null}
 
+          {taskPlugins.minimized ? (
+            <MinimizedPlayBar {...taskPlugins.minimized}
+              style={{ marginHorizontal: composerTouchLayout.composerPaddingHorizontal }} />
+          ) : null}
           {shareSelectionActive ? null : sessionOperationLayout.composerSlot === 'pending-interaction' ? (
             companionInlineInteraction ? null : (
             <RenderDiagnosticBoundary key="pending-interaction" name="session-interaction">
@@ -15788,10 +15792,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     <X color={colors.textSecondary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
                   </RouteActionButton>
                 </View>
-              ) : null}
-              {taskPlugins.minimized ? (
-                <MinimizedPlayBar {...taskPlugins.minimized}
-                  style={{ marginHorizontal: composerTouchLayout.composerPaddingHorizontal }} />
               ) : null}
               <TaskArchiveUndoSlot active={liveScreensFocused} />
               <SessionResourceCards state={sessionResourceCards} />
