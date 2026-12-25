@@ -225,8 +225,8 @@ it('mixes group chats into the list by latest activity', async () => {
 it.each([
   [false, false, 'idle'],
   [true, false, 'unread'],
-  [true, true, 'awaiting'],
-] as const)('keeps group status with a failed assistant task (unread: %s, waiting: %s)', async (unread, waiting, expected) => {
+  [true, true, 'unread'],
+] as const)('keeps group status independent of failed or waiting assistant tasks (unread: %s, waiting: %s)', async (unread, waiting, expected) => {
   const group = { key: 'host:g1', host: item.host, item: { ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'g1' }, revision: '1',
     links: [{ rel: 'assistant-session', target: { kind: 'session' as const, sessionId: 'assistant' } }],
     display: { title: 'Launch', teammateActivity: waiting ? { phase: 'needs-interaction' } : undefined } } };

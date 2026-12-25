@@ -287,7 +287,7 @@ export function getCollapsibleCollabWaitKey(
 ): string | null {
   const descriptor = describeToolUse(toolName, toolInput);
   if (descriptor.kind !== 'collab' || descriptor.action !== 'wait') return null;
-  if (toolResult && isToolResultFailureLike(descriptor, toolResult, toolResultIsError)) return null;
+  if (isToolResultFailureLike(descriptor, toolResult ?? '', toolResultIsError)) return null;
   if (descriptor.targets?.length) {
     const normalized = Array.from(
       new Set(descriptor.targets.map((target) => target.trim().toLowerCase()).filter(Boolean)),
