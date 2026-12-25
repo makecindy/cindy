@@ -24,7 +24,7 @@ import { isLiveBlackCatAvatar } from './botAvatarIdentity';
 import type { CompanionCatState } from './companionCatState';
 import { BotGenerationLabel } from './BotGenerationLabel';
 import { botRosterLabel } from '../../../shared/botCreation';
-import { Fragment, memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type ReactElement, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type ReactElement, type KeyboardEvent, type MouseEvent, type PointerEvent } from 'react';
 import {
   BotIconStripActiveTasks,
   BotNestedExpandToggle,
@@ -1000,7 +1000,8 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
     return (
       <BotNestedExpandToggle
         expanded={expanded}
-        count={summary.sidebarTasks.length}
+        count={summary.awaitingCount}
+        hasNestedTasks
         onToggle={() => toggleNestedExpand(rowKey, expanded)}
       />
     );
@@ -1479,11 +1480,9 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
     const ordinaryUnreadCount = ordinaryWatchedGroupUnread ? Math.max(1, botGroupUnreadCount(entry.group)) : 0;
 
     const taskHints: string[] = [];
-    const activeTaskCount = nestedSummary?.sidebarTasks.length ?? 0;
-    if (nestedSummary && nestedSummary.workingCount > 0) {
-      taskHints.push(t('bots.workspace.summaryInProgress', { count: nestedSummary.workingCount }));
-    } else if (activeTaskCount > 0) {
-      taskHints.push(t('bots.workspace.nestedCount', { count: activeTaskCount }));
+    const awaitingCount = nestedSummary?.awaitingCount ?? 0;
+    if (awaitingCount > 0) {
+      taskHints.push(t('bots.workspace.needsResponse', { count: awaitingCount }));
     }
     const label = [
       name,
@@ -1931,7 +1930,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                 };
                 const cindyDirect = local ? botOpenRoute(local) : { to: currentCindy.route };
                 return (
-                  <Fragment key="cindy-devices">
+                  <div key="cindy-devices" className="min-w-0">
                     <CindyDeviceRow current={currentCindy} options={cindyOptions}
                       status={cindyRowStatus}
                       catState={cindyCatState}
@@ -1985,7 +1984,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                       selected,
                       'state' in cindyDirect ? cindyDirect.state : undefined,
                     )}
-                  </Fragment>
+                  </div>
                 );
               }
               const bot = entry.bot;
@@ -2019,7 +2018,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                 };
                 const remoteHasNested = Boolean(remoteNestedSummary && remoteNestedSummary.sidebarTasks.length > 0);
                 return (
-                  <Fragment key={remoteKey}>
+                  <div key={remoteKey} className="min-w-0">
                     <div className={cn('group relative flex w-full min-w-0 items-center rounded-lg transition-colors', remoteRowActive ? SIDEBAR_LIST_ROW_ACTIVE_CLASS : 'text-[var(--sidebar-nav-text)] hover:bg-sidebar-item-hover')}>
                       <button type="button" aria-current={remoteRowActive ? 'page' : undefined}
                         {...companionDragProps(chatRoute(entry), bot.name)}
@@ -2097,7 +2096,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                       chatRoute(entry),
                       selected,
                     )}
-                  </Fragment>
+                  </div>
                 );
               }
               const selected = !deviceId && bot.id === botId;
@@ -2129,7 +2128,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
               const localDirect = botOpenRoute(bot);
               const localHasNested = Boolean(localNestedSummary && localNestedSummary.sidebarTasks.length > 0);
               return (
-                <Fragment key={bot.id}>
+                <div key={bot.id} className="min-w-0">
                 <div
                   className={cn(
                     'group relative flex w-full min-w-0 items-center rounded-lg transition-colors',
@@ -2242,7 +2241,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                   selected,
                   localDirect.state,
                 )}
-              </Fragment>
+              </div>
               );
             })}
             {!collapsed && visibleChats.length > CHAT_PREVIEW_LIMIT ? (

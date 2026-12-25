@@ -437,7 +437,7 @@ describe('createComputerMcpServer', () => {
       window_id: 7,
       capture_mode: 'vision',
       session: 'agent-session-1',
-    }, { signal: expect.any(AbortSignal), sessionId: 'agent-session-1' });
+    }, { onManagedScreenshot: expect.any(Function), signal: expect.any(AbortSignal), sessionId: 'agent-session-1' });
     await h.cleanup();
   });
 
@@ -461,7 +461,7 @@ describe('createComputerMcpServer', () => {
       pid: 123,
       window_id: 7,
       capture_mode: 'vision',
-    }, { signal: expect.any(AbortSignal) });
+    }, { onManagedScreenshot: expect.any(Function), signal: expect.any(AbortSignal) });
     await h.cleanup();
   });
 
@@ -2349,6 +2349,61 @@ describe('window utilities, schema alignment, and guarded run_steps', () => {
       expect(result.data?.hint).toContain('role-only selector');
       expect(result.data?.hint).not.toContain('identifier');
     } finally { await h.cleanup(); }
+  });
+
+  it('returns the final calculator display and PNG through call_tool after four background clicks', async () => {
+    const file = 'display.png';
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    const keys = ['7', '+', '8', '='];
+    const target = { pid: 42, window_id: 7 };
+    const presses: string[] = [];
+    let reads = 0;
+    const h = await makeHarness({
+      getStatus: vi.fn(),
+      callTool: async (name, args, context) => {
+        expect(args).toMatchObject(target);
+        if (name === 'click') {
+          expect(args.delivery_mode).toBe('background');
+          presses.push(keys[Number(String(args.element_token).split(':')[1])]!);
+          return { effect: 'confirmed' };
+        }
+        expect(name).toBe('get_window_state');
+        const snapshot_id = 'calc' + ++reads;
+        if (args.include_screenshot) context?.onManagedScreenshot?.(png);
+        return {
+          snapshot_id,
+          elements: keys.map((label, element_index) => ({
+            label, element_index, role: 'AXButton', element_token: snapshot_id + ':' + element_index,
+          })),
+          display: presses[3] === '=' && presses[1] === '+' ? Number(presses[0]) + Number(presses[2]) : 0,
+          ...(args.include_screenshot ? { screenshot_file_path: file, capture_id: snapshot_id } : {}),
+        };
+      },
+    }, { sessionId: 'calculator' });
+    const call = (name: string, args: Record<string, unknown>) =>
+      h.client.callTool({ name: 'call_tool', arguments: { name, args: { ...target, ...args } } });
+    try {
+      const observe = { include_screenshot: true };
+      for (const batch of [false, true]) {
+        presses.length = 0;
+        const initial = textPayload(await call('get_window_state', { include_screenshot: false })) as { data: { snapshot_id: string } };
+        const steps = keys.map((_, i) => ({ tool: 'click', args: {
+          element_token: initial.data.snapshot_id + ':' + i, delivery_mode: 'background',
+        } }));
+        const before = reads;
+        const result = await (async () => {
+          if (batch) return call('run_steps', { steps, observe });
+          for (const step of steps.slice(0, 3)) expect(textPayload(await call(step.tool, step.args))).toMatchObject({ ok: true });
+          return call('click', { ...steps[3]!.args, observe });
+        })();
+        expect(presses).toEqual(keys);
+        expect(reads - before).toBe(1);
+        expect(textPayload(result)).toMatchObject({ ok: true, observation: { ok: true, data: { display: 15, capture_id: 'calc' + reads } } });
+        expect(result.content).toContainEqual({ type: 'image', mimeType: 'image/png', data: png });
+      }
+    } finally {
+      await h.cleanup();
+    }
   });
 
   it('runs bounded window-scoped run_steps through Cindy guards with one final observation', async () => {

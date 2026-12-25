@@ -97,7 +97,6 @@ import {
   type WorkerSavedModelRoute,
 } from '@/state/workerCreationPrefs';
 import { findModelGroupRoute, isExpandedModelGroupId, isModelGroupTaskEffort } from '../../../shared/modelGroups';
-import { isSubscriptionDirectModel } from '../../../shared/subscriptionModels';
 import type { Effort } from '@/lib/userPreferences.types';
 import { extractIpcError } from '@/utils/ipcError';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
@@ -158,6 +157,7 @@ import { clearWorkerTeamDraftMemory, newTaskWorkerTeamDraftScope, readWorkerTeam
 import { parkWorkerTeamDraft, workerTeamDraftSignature } from './workerTeamFavoriteDraft';
 import {
   buildWorkerRequest,
+  unsupportedSshWorkerModel,
   workerCreationIssue,
   clearRemovedWorkerRole,
   createWorkerDraft,
@@ -1031,7 +1031,7 @@ function CreateWorkerPopoverForm({
       providersLoading,
       providersError,
       providersUnsupported: deviceId ? remoteProviders.unsupported : false,
-      selectedSource: !deviceId && !leadDeviceId && !sshRemote && providerSource
+      selectedSource: !deviceId && !workerHostDeviceId && !sshRemote && providerSource
         ? { providerId: providerSource, modelId: model }
         : undefined,
       excludeSubscriptionDirect: sshRemote === true,
@@ -1044,7 +1044,6 @@ function CreateWorkerPopoverForm({
     activeCaps,
     agent,
     deviceId,
-    leadDeviceId,
     model,
     providerSource,
     providers,
@@ -1053,6 +1052,7 @@ function CreateWorkerPopoverForm({
     remoteProviders.unsupported,
     sshRemote,
     visibilityVersion,
+    workerHostDeviceId,
   ]);
   const currentModel = activeModels.find((m) => m.id === model);
   const modelCatalogLoading = executionDeviceUnavailable || activeCapabilitiesState.loading || providersLoading;
@@ -1594,8 +1594,6 @@ function CreateWorkerPopoverForm({
         return;
       }
       patchDraft({ model: modelId });
-      const available = activeModels.find((m) => m.id === modelId);
-      if (!available) return;
       const effortSourceId =
         narrowed ?? effectiveSourceIdForModel(routableProviders, null, modelId, agent);
       const effortSourceProvider = effortSourceId
@@ -1604,7 +1602,10 @@ function CreateWorkerPopoverForm({
       const sourceEntry = effortSourceProvider
         ? getModel(effortSourceProvider, modelId, agent)
         : undefined;
+      const available = activeModels.find((m) => m.id === modelId);
+      if (!available && !sourceEntry?.efforts) return;
       const effortMeta = sourceEntry?.efforts ? sourceEntry : available;
+      if (!effortMeta) return;
       const validEfforts: readonly string[] = effortMeta.efforts;
       const remembered =
         reconciledEffort ??
@@ -2207,7 +2208,8 @@ function CreateWorkerPopoverForm({
       : projectEnabled && project.explicitSelection && project.failed ? t('orca.workerProject.loadFailed')
         : projectEnabled && !project.dialogueSelected && project.context?.selected.exists === false ? t('orca.workerProject.missingDirectory')
           : savedModelUnavailable ? t(followsRemoteDefault ? 'settings.collaboration.remoteWorkerModelUnavailable' : 'orca.createWorker.savedModelUnavailable')
-            : undefined;
+            : creationIssue === 'model' && !modelCatalogLoading && !pluginEngineLoading && !customModelGroupLoading
+              ? t('orca.teamView.favorites.fix.model') : undefined;
     reportTeamMember(preparedMemberId, {
       missingCompanionGoal: creationIssue === 'companionGoal',
       warning,
@@ -2581,11 +2583,9 @@ function CreateWorkerPopoverForm({
     if (sshRemote === true && (
       values.executionDeviceId !== null
       || values.selectedBotKey !== null
-      || values.pluginEngine !== null
-      || values.modelGroup !== null
+      || unsupportedSshWorkerModel(values)
       || values.project.worktreeChecked
       || values.project.target !== undefined
-      || isSubscriptionDirectModel(values.model)
     )) return null;
     const prepared = memberPreparations.get(id)?.prepared;
     return prepared && Object.keys(prepared.values).every((key) => key === 'initialTask'
@@ -2634,6 +2634,10 @@ function CreateWorkerPopoverForm({
       ? pickerPluginEngines.engines.find(({ providerId, deviceId }) => providerId === leadModel.providerId
         && (deviceId ?? null) === (leadAgentDeviceId ?? null))?.name
       : undefined,
+    providerId: leadModel?.providerId,
+    modelId: leadModel?.model,
+    agentDeviceId: leadAgentDeviceId,
+    modelGroup: leadModel?.modelGroup,
     modelLabel: teamLeadModelLabel,
     computer: {
       name: teamLeadName || leadComputerLabel,

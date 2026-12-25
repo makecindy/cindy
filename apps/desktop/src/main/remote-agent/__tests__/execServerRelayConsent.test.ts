@@ -34,7 +34,7 @@ vi.mock('node:child_process', async (importOriginal) => ({
 import { AppServerClient, AppServerRequestTimeoutError } from '../../../../../../packages/maker-core/src/agents/codex/app-server/client';
 import { createConsoleLogger } from '../../../../../../packages/maker-core/src/interfaces/logger';
 import { RemoteAgentRunClient } from '../controller/runClient';
-import { RemoteAgentPoller } from '../controller/poller';
+import { RemoteAgentPoller, type RemoteAgentInvoke } from '../controller/poller';
 import { parseRemoteAgentRequest } from '@cindy/device-link';
 import { TunnelLinkActivity } from '../host/linkActivity';
 import { ExecServerRelay, execServerActions, mapExecServerParams } from '../controller/execServerRelay';
@@ -453,6 +453,92 @@ describe('exec-server relay with confirmation on this computer', () => {
 });
 
 describe('exec-server relay summary (#5764)', () => {
+  function timedRelay(invoke: RemoteAgentInvoke) {
+    const warn = vi.fn();
+    const client = new RemoteAgentRunClient('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', new RemoteAgentPoller(invoke), {
+      onEvent() {}, onState() {}, onWs() {}, onClosed() {},
+      onRequest: async () => ({ type: 'callback' }),
+    }, () => 'unused');
+    const relay = new ExecServerRelay({
+      codexPath: 'codex', cwd: root, workspace: new ExecutorWorkspace({ workingDir: root }),
+      authorize: () => ({ ok: true }), log: { warn },
+      push: (frames, timing) => client.push(frames, timing),
+    });
+    return { relay, client, warn };
+  }
+
+  it.each([0, 2])('leaves ambiguous request stages unknown with %i samples', async samples => {
+    vi.useFakeTimers();
+    let reportLate: (() => void) | undefined;
+    const { relay, client, warn } = timedRelay(async (_, options) => {
+      const report = () => options?.onRequestTiming?.({ outcome: 'ok', admissionMs: 100, elapsedMs: 900,
+        firstWriteWaitMs: 0, afterFirstWriteMs: 900, firstWriteToAckMs: 200, lastWritePath: 'relay', writes: 1 });
+      for (let i = 0; i < samples; i++) report();
+      reportLate = report;
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      return {};
+    });
+    try {
+      relay.handle({ t: 'ws', connId: 'private', kind: 'open', path: '/invalid' });
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(warn).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      const stages = expect.objectContaining({ attempts: 1, maxInvokeMs: 2000, requestSamples: samples,
+        requestOutcome: 'unknown', requestMs: null, admissionMs: null, afterFirstWriteMs: null,
+        firstWriteToAckMs: null, lastWritePath: 'unknown', writes: null });
+      expect(warn).toHaveBeenCalledWith('remote agent: exec-server push slow', stages);
+      reportLate?.();
+      relay.close();
+      expect(warn).toHaveBeenLastCalledWith('remote agent: exec-server relay summary', stages);
+    } finally {
+      relay.close();
+      client.abandon('done');
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the first slow batch separate from the longest batch and its slowest attempt', async () => {
+    vi.useFakeTimers();
+    const sequences: number[] = [];
+    const { relay, client, warn } = timedRelay(async (args, options) => {
+      const request = parseRemoteAgentRequest(args[0]);
+      if (request.op !== 'push') throw new Error('unexpected operation');
+      sequences.push(request.seq);
+      if (sequences.length === 1) throw Object.assign(new Error('busy'), { code: 'BACKPRESSURE' });
+      const timeout = sequences.length === 3;
+      const elapsedMs = timeout ? 3000 : request.seq === 1 ? 1580 : 400;
+      await new Promise(resolve => setTimeout(resolve, elapsedMs));
+      options?.onRequestTiming?.({ outcome: timeout ? 'timeout' : 'ok', admissionMs: 0, elapsedMs,
+        firstWriteWaitMs: 0, afterFirstWriteMs: elapsedMs, firstWriteToAckMs: timeout ? null : elapsedMs,
+        lastWritePath: 'relay', writes: 1 });
+      if (timeout) throw Object.assign(new Error('private-error'), { code: 'INVOKE_TIMEOUT' });
+      return {};
+    });
+    try {
+      relay.handle({ t: 'ws', connId: 'private-1', kind: 'open', path: '/invalid' });
+      await vi.advanceTimersByTimeAsync(100);
+      relay.handle({ t: 'ws', connId: 'private-2', kind: 'open', path: '/invalid' });
+      await vi.advanceTimersByTimeAsync(1980);
+      expect(warn).toHaveBeenCalledWith('remote agent: exec-server push slow', expect.objectContaining({
+        pushMs: 2080, frames: 1, queuedFrames: 1, attempts: 2, gateWaitMs: 500, retryWaitMs: 0,
+        maxInvokeMs: 1580, requestOutcome: 'ok', afterFirstWriteMs: 1580, firstWriteToAckMs: 1580,
+      }));
+      await vi.advanceTimersByTimeAsync(3900);
+      relay.close();
+      expect(sequences).toEqual([1, 1, 2, 2]);
+      expect(warn).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenLastCalledWith('remote agent: exec-server relay summary', expect.objectContaining({
+        pushMaxMs: 3900, pushes: 2, slowPushes: 2, queuedFrames: 0, attempts: 2, gateWaitMs: 0, retryWaitMs: 500,
+        maxInvokeMs: 3000, requestMs: 3000, requestOutcome: 'timeout', afterFirstWriteMs: 3000, firstWriteToAckMs: null,
+      }));
+      expect(JSON.stringify(warn.mock.calls)).not.toContain('private-');
+    } finally {
+      relay.close();
+      client.abandon('done');
+      vi.useRealTimers();
+    }
+  });
+
   function relayWith(opts: { allow: boolean; pushMs: number }) {
     let clock = 0;
     const warn = vi.fn();

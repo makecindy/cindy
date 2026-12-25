@@ -107,6 +107,7 @@ import {
   markCodexPlanTurnFailed,
 } from '@cindy/maker-shared/message-render';
 import {
+  mergeAgentTaskUpdate,
   normalizeAgentTaskTerminalStatus,
   normalizeSubagentLastToolSummary,
   normalizeSubagentRecentActivities,
@@ -539,6 +540,7 @@ function parseReconnectHandoff(reason: unknown, value: unknown): ReconnectHandof
 }
 
 export interface ChatMessage {
+  persistedAgentKind?: Message['agentKind'];
   acp?: AcpToolPresentation;
   unsentInputReceivedAt?: number;
   cacheReceipt?: HistoryCacheReceipt;
@@ -566,8 +568,10 @@ export interface ChatMessage {
   toolInput?: unknown;
   payloadCompacted?: true;
   agentTaskStatus?: AgentTaskTerminalStatus;
+  backgroundBashResult?: AgentMeta['backgroundBashResult'];
   observedThinking?: string | null;
   piToolResultUnconfirmed?: true;
+  toolResultIsError?: boolean;
   planUpdatedAtMs?: number;
   terminalPlanSnapshot?: boolean;
   terminalPlanAtMs?: number;
@@ -2426,6 +2430,7 @@ export interface SessionChatState {
   hostErrorTailRecoveryId?: string;
   errorInstanceId?: string;
   errorPersistId: string | null;
+  liveErrorPersistedRow: ChatMessage | null;
   disposedErrorPersistId: string | null;
   credentialSwitchWait: { clientId?: string; blockedBySessionIds: string[] } | null;
   usageLimitWait: { resumeAt: number } | null;
@@ -2517,6 +2522,7 @@ export type SessionChatLightState = Pick<
   | 'errorCanContinue'
   | 'errorInstanceId'
   | 'errorPersistId'
+  | 'liveErrorPersistedRow'
   | 'disposedErrorPersistId'
   | 'credentialSwitchWait'
   | 'usageLimitWait'
@@ -2645,6 +2651,7 @@ function createInitialState(): SessionChatState {
     activeTurnRetryText: null,
     errorRetryText: null,
     errorPersistId: null,
+    liveErrorPersistedRow: null,
     disposedErrorPersistId: null,
     credentialSwitchWait: null,
     usageLimitWait: null,
@@ -2738,6 +2745,7 @@ export const EMPTY_SESSION_STATE: SessionChatState = Object.freeze({
   activeTurnRetryText: null,
   errorRetryText: null,
   errorPersistId: null,
+  liveErrorPersistedRow: null,
   disposedErrorPersistId: null,
   credentialSwitchWait: null,
   usageLimitWait: null,
@@ -2939,6 +2947,7 @@ function didLightStateFieldsChange(prev: SessionChatState, next: SessionChatStat
     prev.errorCanContinue !== next.errorCanContinue ||
     prev.errorInstanceId !== next.errorInstanceId ||
     prev.errorPersistId !== next.errorPersistId ||
+    prev.liveErrorPersistedRow !== next.liveErrorPersistedRow ||
     prev.disposedErrorPersistId !== next.disposedErrorPersistId ||
     prev.credentialSwitchWait !== next.credentialSwitchWait ||
     prev.usageLimitWait !== next.usageLimitWait ||
@@ -3500,6 +3509,7 @@ function _purgeSession(
   cancelBackgroundTaskReconcile(sessionId);
   backgroundTaskStaleRetrySessions.delete(sessionId);
   lastPrewarmRequest.delete(sessionId);
+  if (lastPrewarmedSessionId === sessionId) lastPrewarmedSessionId = null;
   releaseRemoteHistoryView(sessionId);
   invalidateMessageHistoryWindow(sessionId);
   invalidateInputProjectionRequests(sessionId);
@@ -4362,6 +4372,36 @@ function applyErrorPersistedDirtySignal(sessionId: string, persistId?: string, i
   }));
 }
 
+function loadActivePiPersistedErrorRow(sessionId: string, persistId: string): void {
+  const state = sessions.get(sessionId);
+  if (!state || !_activeViewSessions.has(sessionId) || state.agentKind !== 'pi'
+    || state.remoteHostId || getStickySessionDeviceId(sessionId) || !state.error) return;
+  if (state.errorPersistId !== persistId) {
+    const pending = _deferredTurnErrorPersist.get(sessionId);
+    if (pending && !state.errorPersistId) {
+      void pending.promise.then(id => {
+        if (id === persistId) loadActivePiPersistedErrorRow(sessionId, persistId);
+      });
+    }
+    return;
+  }
+  if (state.liveErrorPersistedRow?.clientId === persistId) return;
+  const owner = getDataOwnerGeneration();
+  const incarnation = sessionIncarnations.get(sessionId);
+  const epoch = _liveErrorEpoch.get(sessionId) ?? 0;
+  void messageService.aroundClientId(sessionId, persistId, { radius: 0 }).then(rows => {
+    const current = sessions.get(sessionId);
+    if (!isDataOwnerGenerationCurrent(owner) || sessionIncarnations.get(sessionId) !== incarnation
+      || (_liveErrorEpoch.get(sessionId) ?? 0) !== epoch || !_activeViewSessions.has(sessionId)
+      || current?.agentKind !== 'pi' || current.remoteHostId || getStickySessionDeviceId(sessionId)
+      || !current.error || current.errorPersistId !== persistId) return;
+    const row = rows.find(item => item.sessionId === sessionId && item.clientId === persistId && item.role === 'error');
+    const mapped = row ? mapServerMessages([row])[0] : undefined;
+    if (!mapped || mapped.role !== 'error') return;
+    setState(sessionId, s => ({ ...s, liveErrorPersistedRow: mapped }));
+  }).catch((err: unknown) => log.warn('read active persisted error row failed:', err));
+}
+
 function leaveView(sessionId: string): void {
   const count = _activeViewSessions.get(sessionId);
   if (!count) return;
@@ -4699,6 +4739,11 @@ function setState(
     _liveErrorEpoch.set(sessionId, (_liveErrorEpoch.get(sessionId) ?? 0) + 1);
   }
   let disposedTailOnHistoryLoad: string | null = null;
+  if ((prev.error !== next.error || prev.errorPersistId !== next.errorPersistId
+    || prev.errorInstanceId !== next.errorInstanceId)
+    && next.liveErrorPersistedRow) {
+    next = { ...next, liveErrorPersistedRow: null };
+  }
   if (_disposedLiveErrorIntents.size > 0) {
     invalidateDisposedLiveErrorIntentOnTransition(sessionId, prev, next);
     if (!prev.historyLoaded && next.historyLoaded && !next.error) {
@@ -5379,14 +5424,16 @@ function applyInputProjection(
     const sameProjectedError = sameAcpQuotaReceipt || (projection.error === s.error
       && projectionErrorReason === s.errorReason
       && (!tracksHostErrorReceipt || !projection.errorInstanceId || sameErrorInstance));
-    const usageLimitRecovery = !projection.error
-      ? null
-      : sameProjectedError
+    const usageLimitRecovery = projection.error
+      ? sameProjectedError
         ? s.usageLimitRecovery
         : extractUsageLimitRecoveryHint({
             message: projection.error,
             ...(projectionErrorReason ? { reason: projectionErrorReason } : {}),
-          });
+          })
+      : recoverableError
+        ? s.usageLimitRecovery
+        : null;
     const projectionToolLoop = parseToolLoopErrorDetails(projection.toolLoop) ?? null;
     const projectionOutputLimit = parseOutputLimitDetails(projection.outputLimit) ?? null;
     return {
@@ -5938,12 +5985,20 @@ function upsertToolResultMessage(
   persistId: string,
   content: string,
   toolUseId: string | undefined,
+  toolResultIsError?: boolean,
 ): SessionChatState {
   const idx = state.messages.findIndex((m) => m.clientId === persistId && m.role === 'tool_result');
   if (idx >= 0) {
-    if (state.messages[idx].content === content) return state;
+    const existing = state.messages[idx];
+    const nextStatus = toolResultIsError !== undefined ? toolResultIsError : existing.toolResultIsError;
+    const statusChanged = toolResultIsError !== undefined && existing.toolResultIsError !== toolResultIsError;
+    if (existing.content === content && !statusChanged) return state;
     const next = state.messages.slice();
-    next[idx] = { ...next[idx], content };
+    next[idx] = {
+      ...existing,
+      content,
+      ...(nextStatus !== undefined ? { toolResultIsError: nextStatus } : {}),
+    };
     return { ...state, messages: next };
   }
   return {
@@ -5955,6 +6010,7 @@ function upsertToolResultMessage(
         role: 'tool_result',
         content,
         toolUseId,
+        ...(toolResultIsError !== undefined ? { toolResultIsError } : {}),
         isStreaming: false,
         createdAt: new Date().toISOString(),
       },
@@ -6075,35 +6131,6 @@ function normalizeAgentTaskUpdate(
     ...(workflowProgress ? { workflowProgress } : {}),
     ...(typeof raw.createdAt === 'string' && raw.createdAt ? { createdAt: raw.createdAt } : {}),
     ...(typeof raw.updatedAt === 'string' && raw.updatedAt ? { updatedAt: raw.updatedAt } : {}),
-  };
-}
-
-function mergeAgentTaskUpdate(
-  prev: AgentTaskUpdate | undefined,
-  next: AgentTaskUpdate,
-): AgentTaskUpdate {
-  if (!prev) return next;
-  const hasNewToolActivity = next.lastToolName !== undefined || next.recentActivities !== undefined;
-  const lastToolSummary = next.lastToolSummary !== undefined
-    ? next.lastToolSummary
-    : hasNewToolActivity
-      ? undefined
-      : prev.lastToolSummary;
-  return {
-    ...prev,
-    ...next,
-    usage: next.usage ?? prev.usage,
-    title: next.title ?? prev.title,
-    description: next.description ?? prev.description,
-    summary: next.summary ?? prev.summary,
-    outputFile: next.outputFile ?? prev.outputFile,
-    lastToolName: next.lastToolName ?? prev.lastToolName,
-    lastToolSummary,
-    recentActivities: next.recentActivities ?? prev.recentActivities,
-    workflowProgress: next.workflowProgress ?? prev.workflowProgress,
-    createdAt: prev.createdAt ?? next.createdAt,
-    model: next.model === null ? null : (next.model ?? prev.model),
-    updatedAt: next.updatedAt ?? prev.updatedAt,
   };
 }
 
@@ -6872,17 +6899,22 @@ export function handleStreamEvent(
         event.persistId,
         typeof event.resolvedContent === 'string' ? event.resolvedContent : '',
         primaryToolUseId,
+        typeof event.toolResultIsError === 'boolean' ? event.toolResultIsError : undefined,
       );
     }
 
     case 'tool_result_full': {
       if (!event.persistId) return state;
-      const { toolUseId } = event.data as { toolUseId?: unknown };
+      const data = event.data as { toolUseId?: unknown; isError?: unknown };
+      const toolResultIsError = typeof event.toolResultIsError === 'boolean'
+        ? event.toolResultIsError
+        : typeof data.isError === 'boolean' ? data.isError : undefined;
       return upsertToolResultMessage(
         state,
         event.persistId,
         typeof event.resolvedContent === 'string' ? event.resolvedContent : '',
-        typeof toolUseId === 'string' ? toolUseId : undefined,
+        typeof data.toolUseId === 'string' ? data.toolUseId : undefined,
+        toolResultIsError,
       );
     }
 
@@ -7892,6 +7924,7 @@ function applyBackgroundStatus(
 function handleStatusUpdate(
   state: SessionChatState,
   update: CCAgentStatusUpdate,
+  opts?: { forceTurnStart?: boolean },
 ): SessionChatState {
   if (isTurnContinuationBoundaryEvent(update) && update.isRunning === false) {
     return state;
@@ -7926,7 +7959,7 @@ function handleStatusUpdate(
   }
 
   const isTurnComplete = !update.isRunning && update.status === 'Done';
-  const isTurnStart = update.isRunning && !state.agentStatus.isRunning;
+  const isTurnStart = update.isRunning && (!state.agentStatus.isRunning || opts?.forceTurnStart === true);
 
   const tu = isTurnStart
     ? 0
@@ -7998,7 +8031,7 @@ function handleStatusUpdate(
     outputLimit: isTurnStart ? null : state.outputLimit,
     errorRetryText: isTurnStart || (isTurnComplete && !state.error) ? null : state.errorRetryText,
     errorPersistId: isTurnStart ? null : state.errorPersistId,
-    recoverableError: isTurnComplete ? null : state.recoverableError,
+    recoverableError: isTurnStart || isTurnComplete ? null : state.recoverableError,
     isStreaming: update.isRunning
       ? true
       : !update.isRunning && state.isStreaming
@@ -8029,6 +8062,7 @@ type MakerEventPayload = {
   };
   persistId?: string;
   resolvedContent?: string;
+  toolResultIsError?: boolean;
 } | null;
 
 type LiveIngressContext = {
@@ -8285,6 +8319,7 @@ function dispatchStreamEventPayload(
   persistId?: string,
   resolvedContent?: string,
   deferNotification = false,
+  toolResultIsError?: boolean,
 ): void {
   if (!event) return;
   const streamEvent = {
@@ -8301,6 +8336,7 @@ function dispatchStreamEventPayload(
     ...(event.hostTurn !== undefined ? { hostTurn: event.hostTurn } : {}),
     persistId,
     resolvedContent,
+    ...(toolResultIsError !== undefined ? { toolResultIsError } : {}),
   } as CCAgentStreamEvent;
   supersedeInputProjectionOnTerminalEvent(sessionId, streamEvent);
   const beforeError = event.type === 'error' ? sessions.get(sessionId) : undefined;
@@ -8838,6 +8874,9 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     if (isRetiredVisionNotice(event) || isBackgroundErrorNotice(event)) return;
     const persistId = payload.persistId;
     const resolvedContent = payload.resolvedContent;
+    const toolResultIsError = typeof payload.toolResultIsError === 'boolean'
+      ? payload.toolResultIsError
+      : undefined;
 
     if (isTextDeltaEvent(event)) {
       enqueueTextDeltaPayload(sessionId, event, persistId, ingress);
@@ -8894,7 +8933,15 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         sessionId,
         (s) => {
           if (isOlderHostTurn(s.lastHostTurn, event.hostTurn)) return s;
-          const next = recordHostTurn(handleStatusUpdate(s, update), event.hostTurn);
+          const advancedHostTurn = Boolean(
+            event.hostTurn && s.lastHostTurn
+              && event.hostTurn.runtime === s.lastHostTurn.runtime
+              && event.hostTurn.seq > s.lastHostTurn.seq,
+          );
+          const next = recordHostTurn(
+            handleStatusUpdate(s, update, { forceTurnStart: advancedHostTurn }),
+            event.hostTurn,
+          );
           if (isTurnContinuationBoundaryEvent(event) || update.skipTurnReset || update.isRunning) return next;
           return event.turnOrigin
             ? { ...next, lastStopWasIm: event.turnOrigin.surface === 'im' }
@@ -9106,7 +9153,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
       }
     }
 
-    dispatchStreamEventPayload(sessionId, event, persistId, resolvedContent, deferNotification);
+    dispatchStreamEventPayload(sessionId, event, persistId, resolvedContent, deferNotification, toolResultIsError);
     if (
       _isBackgroundOnlySession(sessionId) &&
       (event.type === 'tool_use' ||
@@ -10325,6 +10372,11 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         p.sessionId,
         typeof p.persistId === 'string' ? p.persistId : undefined, p.errorInstanceId,
       );
+      if (typeof p.persistId === 'string' && p.persistId
+        && (!hostErrorReceiptRequired(p.sessionId) || (p.errorInstanceId
+          && p.errorInstanceId === sessions.get(p.sessionId)?.errorInstanceId))) {
+        loadActivePiPersistedErrorRow(p.sessionId, p.persistId);
+      }
     },
     'local-db-session-error-persisted',
   );
@@ -10796,6 +10848,7 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
     errorCanContinue: state.errorCanContinue,
     errorInstanceId: state.errorInstanceId,
     errorPersistId: state.errorPersistId,
+    liveErrorPersistedRow: state.liveErrorPersistedRow,
     disposedErrorPersistId: state.disposedErrorPersistId,
     credentialSwitchWait: state.credentialSwitchWait,
     usageLimitWait: state.usageLimitWait,
@@ -10869,6 +10922,7 @@ function lightStateEqualsExceptAgentStatus(
     a.errorCanContinue === b.errorCanContinue &&
     a.errorInstanceId === b.errorInstanceId &&
     a.errorPersistId === b.errorPersistId &&
+    a.liveErrorPersistedRow === b.liveErrorPersistedRow &&
     a.disposedErrorPersistId === b.disposedErrorPersistId &&
     a.credentialSwitchWait === b.credentialSwitchWait &&
     a.usageLimitWait === b.usageLimitWait &&
@@ -12514,6 +12568,11 @@ async function dispatchRemoteOptimisticSend(
       if (refusal === 'maintenanceRetry' && !record.needsDeliveryProof
           && record.composerResolvedOptimistically && record.onRemoteOptimisticFailure) return { kind: 'failed', error };
       if (refusal && !record.needsDeliveryProof) {
+        await persistRemoteDispatchState(
+          sessionId, record.queued.clientId, record.deviceId, record.expectedClearBoundaryMs, 'queued',
+        );
+        if (!isRemoteOptimisticSendRegistered(sessionId, record)) return { kind: 'cancelled' };
+        if (record.accepted) return { kind: 'accepted' };
         showRemoteQueueDelivery(sessionId, record, { state: 'failed', refusal });
         if (!getOrCreateState(sessionId).agentStatus.isRunning) clearSessionStarting(sessionId);
         return { kind: 'deferred' };
@@ -15201,6 +15260,7 @@ export function buildCreateOptsForCurrentSession(
 
 const PREWARM_REQUEST_INTERVAL_MS = 30_000;
 const lastPrewarmRequest = new Map<string, { at: number; settings: string }>();
+let lastPrewarmedSessionId: string | null = null;
 
 function prewarmSettingsKey(createOpts: AgentInputCreateOpts): string {
   return JSON.stringify([
@@ -15243,7 +15303,15 @@ function prewarmSession(
   const settings = prewarmSettingsKey(createOpts);
   const now = Date.now();
   const last = lastPrewarmRequest.get(sessionId);
-  if (last && last.settings === settings && now - last.at < PREWARM_REQUEST_INTERVAL_MS) return;
+  if (
+    last &&
+    lastPrewarmedSessionId === sessionId &&
+    last.settings === settings &&
+    now - last.at < PREWARM_REQUEST_INTERVAL_MS
+  ) {
+    return;
+  }
+  lastPrewarmedSessionId = sessionId;
   lastPrewarmRequest.set(sessionId, { at: now, settings });
   void prewarmSessionFor(sessionId, createOpts).catch(() => undefined);
 }
@@ -20049,8 +20117,7 @@ function historyToolName(m: Message): string | undefined {
 
 export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
   const createdAtById = new Map(serverMsgs.map((m) => [m.clientId, m.createdAt]));
-  const serverIdByClientId = new Map(serverMsgs.map((m) => [m.clientId, m.id]));
-  const rowidById = new Map(serverMsgs.map((m) => [m.clientId, m.rowid]));
+  const rowByClientId = new Map(serverMsgs.map((m) => [m.clientId, m]));
   const receiptById = new Map(serverMsgs.map((m) => [m.clientId, m.cacheReceipt]));
   const remoteContentTruncatedById = new Map(
     serverMsgs.map((m) => [m.clientId, m.agentMeta?.remoteContentTruncated === true]),
@@ -20128,6 +20195,8 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         acp,
         ...replyToFields,
         ...(agentTaskStatus ? { agentTaskStatus } : {}),
+        ...(toolName === 'Bash' && agentTaskStatus && m.agentMeta?.backgroundBashResult
+          ? { backgroundBashResult: m.agentMeta.backgroundBashResult } : {}),
         ...(typeof m.agentMeta?.observedThinking === 'string'
           ? { observedThinking: m.agentMeta.observedThinking } : {}),
         ...(m.agentMeta?.piToolResultUnconfirmed === true ? { piToolResultUnconfirmed: true as const } : {}),
@@ -20668,6 +20737,9 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
       ...(m.role === 'tool_result' && typeof m.toolUseId === 'string' && m.toolUseId.length > 0
         ? { toolUseId: m.toolUseId }
         : {}),
+      ...(m.role === 'tool_result' && typeof m.agentMeta?.toolResultIsError === 'boolean'
+        ? { toolResultIsError: m.agentMeta.toolResultIsError }
+        : {}),
       ...(persistedTurnCompleted !== undefined ? { turnCompleted: persistedTurnCompleted } : {}),
       ...(m.role === 'assistant' && turnUsageDetails ? { turnUsageDetails } : {}),
       ...persistedUserTurnCostPatch,
@@ -20711,8 +20783,9 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
   return mapped.map((cm): ChatMessage => {
     const ts = createdAtById.get(cm.clientId);
     const iso = mapServerCreatedAt(cm, ts);
-    const serverId = serverIdByClientId.get(cm.clientId);
-    const rowid = rowidById.get(cm.clientId);
+    const row = rowByClientId.get(cm.clientId);
+    const serverId = row?.id;
+    const rowid = row?.rowid;
     const cacheReceipt = receiptById.get(cm.clientId);
     const remoteContentTruncated = remoteContentTruncatedById.get(cm.clientId) === true;
     const remoteRowsTrimmed = remoteRowsTrimmedById.get(cm.clientId) === true;
@@ -20726,6 +20799,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
       !remoteRowsTrimmed &&
       !legacyUserTurnCost &&
       !serverId &&
+      !row?.agentKind &&
       !hiddenBefore &&
       !hiddenAfter
     ) {
@@ -20739,6 +20813,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
       ...(iso ? { createdAt: iso } : {}),
       ...(typeof serverId === 'string' && serverId.length > 0 ? { id: serverId } : {}),
       ...(rowid !== undefined ? { rowid } : {}),
+      ...(row?.agentKind ? { persistedAgentKind: row.agentKind } : {}),
       ...(cacheReceipt !== undefined ? { cacheReceipt } : {}),
       ...(remoteContentTruncated ? { remoteContentTruncated: true } : {}),
       ...(remoteRowsTrimmed ? { remoteRowsTrimmed: true } : {}),
