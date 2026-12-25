@@ -211,6 +211,7 @@ import { GoalIndicator } from '@/components/new-chat/GoalIndicator';
 import { PinnedPlanPanel } from '@/components/new-chat/PinnedPlanPanel';
 import { sessionsStore } from '@/lib/sessionsStore';
 import { useClaudeSessionOwnerRecovery } from './hooks/useClaudeSessionOwnerRecovery';
+import { useSessionDwellPrewarm } from './hooks/useSessionDwellPrewarm';
 import { useStopOrcaCollab } from './hooks/useStopOrcaCollab';
 import { useWorkerProjection, useWorkerProjectionOwner } from './hooks/workerProjectionStore';
 import type { CreateWorkerForm } from './CreateWorkerPopover';
@@ -5120,6 +5121,18 @@ function CCAgentSessionContent({
   const deferredCreationSendRef = useRef<DeferredCreationSend | null>(null);
   const deferredCreationSendDispatchingRef = useRef(false);
   const typedWhileAwaitingCreationRef = useRef(false);
+
+  useSessionDwellPrewarm({
+    sessionId: confirmedSessionId,
+    session,
+    remoteDeviceId,
+    viewVisible,
+    paneFocused,
+    readOnly,
+    cindyMakeInputLocked,
+    worktreePreparing,
+    awaitingCreation,
+  });
 
   const handleComposerTyping = useCallback(() => {
     if (readOnly || cindyMakeInputLocked || worktreePreparing) return;

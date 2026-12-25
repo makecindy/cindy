@@ -3497,6 +3497,7 @@ function _purgeSession(
   cancelBackgroundTaskReconcile(sessionId);
   backgroundTaskStaleRetrySessions.delete(sessionId);
   lastPrewarmRequest.delete(sessionId);
+  if (lastPrewarmedSessionId === sessionId) lastPrewarmedSessionId = null;
   releaseRemoteHistoryView(sessionId);
   invalidateMessageHistoryWindow(sessionId);
   invalidateInputProjectionRequests(sessionId);
@@ -15233,6 +15234,7 @@ export function buildCreateOptsForCurrentSession(
 
 const PREWARM_REQUEST_INTERVAL_MS = 30_000;
 const lastPrewarmRequest = new Map<string, { at: number; settings: string }>();
+let lastPrewarmedSessionId: string | null = null;
 
 function prewarmSettingsKey(createOpts: AgentInputCreateOpts): string {
   return JSON.stringify([
@@ -15275,7 +15277,15 @@ function prewarmSession(
   const settings = prewarmSettingsKey(createOpts);
   const now = Date.now();
   const last = lastPrewarmRequest.get(sessionId);
-  if (last && last.settings === settings && now - last.at < PREWARM_REQUEST_INTERVAL_MS) return;
+  if (
+    last &&
+    lastPrewarmedSessionId === sessionId &&
+    last.settings === settings &&
+    now - last.at < PREWARM_REQUEST_INTERVAL_MS
+  ) {
+    return;
+  }
+  lastPrewarmedSessionId = sessionId;
   lastPrewarmRequest.set(sessionId, { at: now, settings });
   void prewarmSessionFor(sessionId, createOpts).catch(() => undefined);
 }
