@@ -27,7 +27,7 @@ import { execServerActions, execServerCommand } from '../controller/execServerRe
 import { collectProjectInstructionFiles } from '../controller/projectFiles';
 import { approvalActionsFor, createRemoteAgentHandle, innerShellScript, parseStartedInfo } from '../controller/proxyHandle';
 import type { RemoteAgentRunClient } from '../controller/runClient';
-import { credentialConfirmation, takeGroupSwitchState } from '../controller/startRemote';
+import { approvalConfirmation, catastrophicDeleteConfirmation, credentialConfirmation, takeGroupSwitchState } from '../controller/startRemote';
 import { EventLog, LineSplitter } from '../eventLog';
 import { ExecutorGate } from '../executor/gate';
 import { RemoteExecutor, type ExecutorConfirmation } from '../executor/executor';
@@ -61,6 +61,19 @@ it('roundtrips the project memory locator without requiring it from older sender
   expect(decodeStartOptions({ model: 'm', makerMemoryProjectDir: 7 }).makerMemoryProjectDir).toBeUndefined();
 });
 
+it('only enables strict native resume for an explicit request with an original session', () => {
+  const base = { model: 'm', workingDir: '/repo', resumeSessionId: 'native-1' };
+  const vendorOptions = { _cindyRequireNativeResume: true, unrelated: 'private' };
+  const encoded = encodeStartOptions({ ...base, vendorOptions }, 'pi');
+  expect(decodeStartOptions(JSON.parse(JSON.stringify(encoded)))).toEqual({
+    model: 'm', resumeSessionId: 'native-1', requireNativeResume: true,
+  });
+  expect(encodeStartOptions(base, 'codex')).not.toHaveProperty('requireNativeResume');
+  expect(encodeStartOptions({ ...base, resumeSessionId: undefined, vendorOptions }, 'codex')).not.toHaveProperty('requireNativeResume');
+  expect(decodeStartOptions({ model: 'm', requireNativeResume: true })).not.toHaveProperty('requireNativeResume');
+  expect(decodeStartOptions({ ...base, requireNativeResume: 'true' })).not.toHaveProperty('requireNativeResume');
+});
+
 it('roundtrips the task context budget and drops an invalid or missing one', () => {
   const base = { model: 'm', workingDir: '/project' };
   const encoded = encodeStartOptions({ ...base, contextWindowBudget: 1_000_000 });
@@ -80,6 +93,10 @@ it('settles a hosted task budget against this computer\'s route', () => {
   expect(hostedContextWindowBudget({ model: 'm', contextWindowBudget: 1_000_000 }, 'claude-code', 'sub', resolve))
     .toEqual({ contextWindowBudget: 800_000 });
   expect(resolve).toHaveBeenCalledWith('claude-code', 'sub', 'm', 1_000_000);
+  resolve.mockClear();
+  expect(hostedContextWindowBudget({ model: 'm', contextWindowBudget: 1_000_000 }, 'claude-code', 'sub', resolve, { guest: true }))
+    .toEqual({ contextWindowBudget: 800_000 });
+  expect(resolve).toHaveBeenCalledWith('claude-code', 'sub', 'm', 1_000_000, { guest: true });
   expect(hostedContextWindowBudget({ model: 'm', contextWindowBudget: 1_000_000 }, 'codex', null, () => null)).toEqual({});
   resolve.mockClear();
   expect(hostedContextWindowBudget({ model: 'm' }, 'pi', 'sub', resolve)).toEqual({});
@@ -103,6 +120,15 @@ beforeEach(() => {
 
 afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+it('round-trips a validated optional reserve in hosted start options', () => {
+  const wire = encodeStartOptions({ workingDir: '/repo', model: 'claude-opus', subscriptionReservePercent: 10 });
+  expect(decodeStartOptions(wire).subscriptionReservePercent).toBe(10);
+  for (const invalid of [0, '10', 5.5, 100]) {
+    expect(decodeStartOptions({ ...wire, subscriptionReservePercent: invalid }).subscriptionReservePercent).toBeUndefined();
+  }
+  expect(decodeStartOptions({ model: 'claude-opus' }).subscriptionReservePercent).toBeUndefined();
 });
 
 describe('event log', () => {
@@ -649,6 +675,17 @@ describe('confirmations raised on this computer', () => {
     expect(credentialConfirmation({ kind: 'exec', command: 'cat .env', cwd: root }, 'x')).toMatchObject({
       toolName: 'Bash',
       input: { command: 'cat .env', cwd: root },
+    });
+    expect(catastrophicDeleteConfirmation({ kind: 'exec', command: 'rm -rf ~', cwd: root }, 'dangerous')).toEqual({
+      toolName: 'Bash',
+      input: { command: 'rm -rf ~', cwd: root },
+      description: 'dangerous',
+      metadata: { permissionScope: 'once', hostOwnedConfirmation: 'catastrophic_delete' },
+    });
+    expect(approvalConfirmation({ kind: 'exec', command: 'echo ok', cwd: root })).toEqual({
+      toolName: 'Bash',
+      input: { command: 'echo ok', cwd: root },
+      metadata: { permissionScope: 'once' },
     });
   });
 

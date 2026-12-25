@@ -27,7 +27,12 @@ vi.mock('../logger', () => ({
 vi.mock('../log-upload/collectRuntime', () => ({ collectLogsFromDisk: vi.fn() }));
 vi.mock('../security/trustedAppRenderer', () => ({ assertTrustedAppRendererEvent: vi.fn() }));
 
-import { RunMarkerStore, scanCrashDumps, type RunMarker } from '../startup-diagnostics';
+import {
+  formatAbnormalExitDiagnosis,
+  RunMarkerStore,
+  scanCrashDumps,
+  type RunMarker,
+} from '../startup-diagnostics';
 
 let tmpDir: string;
 
@@ -129,6 +134,51 @@ describe('RunMarkerStore state machine', () => {
     await inflight;
     expect(readMarker(43).state).toBe('shutdown-begin');
     expect(readMarker(43).shutdownReason).toBe('before-quit');
+  });
+
+  it('queues a heartbeat that arrives while an async marker write is in flight', async () => {
+    let t = new Date('2026-07-07T12:00:00.000Z');
+    let releaseSync!: () => void;
+    let resolveSyncEntered!: () => void;
+    let syncEntered = false;
+    const syncStarted = new Promise<void>((resolve) => {
+      resolveSyncEntered = resolve;
+    });
+    const syncReleased = new Promise<void>((resolve) => {
+      releaseSync = resolve;
+    });
+    const store = makeStore({ pid: 47, now: () => t, platform: 'win32' });
+    store.begin();
+
+    const originalOpen = fs.promises.open;
+    try {
+      vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+        const file = await originalOpen(...args);
+        const originalSync = file.sync.bind(file);
+        file.sync = async () => {
+          if (!syncEntered) {
+            syncEntered = true;
+            resolveSyncEntered();
+          }
+          await syncReleased;
+          return originalSync();
+        };
+        return file;
+      });
+
+      t = new Date('2026-07-07T12:00:30.000Z');
+      const first = store.heartbeatAsync();
+      await syncStarted;
+
+      t = new Date('2026-07-07T12:01:00.000Z');
+      await store.heartbeatAsync();
+      releaseSync();
+      await first;
+
+      expect(readMarker(47).heartbeatAt).toBe('2026-07-07T12:01:00.000Z');
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it('markShutdownBegin records first reason only; markDisposed + markExited finalize', () => {
@@ -376,6 +426,108 @@ describe('RunMarkerStore state machine', () => {
       }
     },
   );
+
+  it.each(['EPERM', 'EBUSY', 'EACCES'] as const)(
+    'persist() retries transient Windows rename %s so the exit record is not lost',
+    (code) => {
+      const warnings: string[] = [];
+      const sleepCalls: number[] = [];
+      const store = makeStore({
+        pid: 48,
+        platform: 'win32',
+        sleepSync: (ms) => sleepCalls.push(ms),
+        warn: (msg) => warnings.push(msg),
+      });
+      store.begin();
+      const origRename = fs.renameSync;
+      let failedOnce = false;
+      try {
+        vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+          if (!failedOnce) {
+            failedOnce = true;
+            throw Object.assign(new Error(`busy marker ${tmpDir}`), { code, path: tmpDir });
+          }
+          return origRename(from, to);
+        });
+
+        store.markExited(0);
+
+        expect(readMarker(48)).toMatchObject({ state: 'exited', exitCode: 0 });
+        expect(fs.readdirSync(tmpDir)).toEqual(['run-48.json']);
+        expect(sleepCalls).toEqual([20]);
+        expect(warnings).toEqual([]);
+        expect(makeStore({ pid: 148 }).analyzePreviousRuns()).toEqual([
+          expect.objectContaining({ kind: 'clean' }),
+        ]);
+      } finally {
+        vi.restoreAllMocks();
+      }
+    },
+  );
+
+  it('persist() bounds Windows rename retries and keeps the previous marker when the lock persists', () => {
+    const warnings: string[] = [];
+    const sleeps: number[] = [];
+    const store = makeStore({
+      pid: 50,
+      platform: 'win32',
+      sleepSync: (ms) => sleeps.push(ms),
+      warn: (msg) => warnings.push(msg),
+    });
+    store.begin();
+    const before = readMarker(50);
+    try {
+      vi.spyOn(fs, 'renameSync').mockImplementation(() => {
+        throw Object.assign(new Error(`locked marker ${tmpDir}`), { code: 'EBUSY', path: tmpDir });
+      });
+
+      store.markExited(0);
+
+      expect(readMarker(50)).toEqual(before);
+      expect(fs.readdirSync(tmpDir)).toEqual(['run-50.json']);
+      expect(sleeps).toEqual([20, 50, 100]);
+      expect(warnings).toEqual(['failed to persist run marker (code=EBUSY; will not repeat)']);
+      expect(warnings[0]).not.toContain(tmpDir);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('heartbeatAsync() retries a transient Windows rename failure before dropping the heartbeat', async () => {
+    let t = new Date('2026-07-07T12:00:00.000Z');
+    const warnings: string[] = [];
+    const store = makeStore({
+      pid: 49,
+      now: () => t,
+      platform: 'win32',
+      sleepSync: () => {},
+      warn: (msg) => warnings.push(msg),
+    });
+    store.begin();
+    const origRename = fs.renameSync;
+    let failedOnce = false;
+    let renameCalls = 0;
+    try {
+      vi.spyOn(fs, 'renameSync').mockImplementation((from, to) => {
+        renameCalls += 1;
+        if (!failedOnce) {
+          failedOnce = true;
+          throw Object.assign(new Error(`busy marker ${tmpDir}`), { code: 'EBUSY', path: tmpDir });
+        }
+        return origRename(from, to);
+      });
+
+      t = new Date('2026-07-07T12:00:30.000Z');
+      await store.heartbeatAsync();
+
+      expect(readMarker(49).heartbeatAt).toBe('2026-07-07T12:00:30.000Z');
+      expect(renameCalls).toBe(2);
+      expect(warnings).toEqual([]);
+      expect(fs.readdirSync(tmpDir)).toEqual(['run-49.json']);
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
 });
 
 describe('analyzePreviousRuns classification', () => {
@@ -938,6 +1090,132 @@ describe('startup crash dump diagnostics', () => {
         vi.clearAllTimers();
         vi.useRealTimers();
         getPath.mockReset();
+        vi.restoreAllMocks();
+      }
+    },
+  );
+});
+
+describe('abnormal exit diagnosis guidance (issue #14800)', () => {
+  const sampleMarker: RunMarker = {
+    pid: 20240,
+    version: '1.2.3',
+    startedAt: '2026-12-02T10:00:00.000Z',
+    heartbeatAt: '2026-12-02T10:05:00.000Z',
+    heartbeatIntervalMs: 30_000,
+    state: 'running',
+  };
+
+  it('win32 includes crash dumps, WER (AppHang), Event 2004 lookup, time alignment, and unknown-cause fallback', () => {
+    const line = formatAbnormalExitDiagnosis(sampleMarker, 'win32');
+
+    expect(line).toContain('[exit-diagnosis] previous run exited abnormally with NO exit record:');
+    expect(line).toContain('pid=20240 v=1.2.3');
+    expect(line).toContain('startedAt=2026-12-02T10:00:00.000Z');
+    expect(line).toContain('lastHeartbeatAt=2026-12-02T10:05:00.000Z');
+    expect(line).toContain('alive at least 300s, heartbeat interval 30s');
+    expect(line).toContain('crash dumps listed below');
+    expect(line).toContain('Windows WER (AppHang)');
+    expect(line).toContain('Event Viewer -> Windows Logs -> System');
+    expect(line).toContain('Microsoft-Windows-Resource-Exhaustion-Detector');
+    expect(line).toContain('Event 2004');
+    expect(line).toContain('commit/virtual memory exhaustion');
+    expect(line).toContain('align timestamps against lastHeartbeatAt');
+    expect(line).toContain('rather than the restart time');
+    expect(line).toContain('exit cause remains unknown');
+  });
+
+  it.each(['darwin', 'linux'] as const)(
+    '%s omits Windows-only WER/Event 2004 pointers while keeping crash dumps, time alignment, and unknown-cause fallback',
+    (platform) => {
+      const line = formatAbnormalExitDiagnosis(sampleMarker, platform);
+
+      expect(line).toContain('[exit-diagnosis] previous run exited abnormally with NO exit record:');
+      expect(line).toContain('pid=20240 v=1.2.3');
+      expect(line).toContain('alive at least 300s, heartbeat interval 30s');
+      expect(line).toContain('crash dumps listed below');
+      expect(line).toContain('OS crash/system logs');
+      expect(line).toContain('lastHeartbeatAt');
+      expect(line).toContain('rather than the restart time');
+      expect(line).toContain('exit cause remains unknown');
+      expect(line).not.toContain('Windows WER');
+      expect(line).not.toContain('AppHang');
+      expect(line).not.toContain('Event Viewer');
+      expect(line).not.toContain('Event 2004');
+      expect(line).not.toContain('Microsoft-Windows-Resource-Exhaustion-Detector');
+    },
+  );
+
+  it('handles unknown alive duration and zero heartbeat interval cleanly', () => {
+    const line = formatAbnormalExitDiagnosis(
+      {
+        ...sampleMarker,
+        startedAt: 'invalid-date',
+        heartbeatIntervalMs: 0,
+      },
+      'win32',
+    );
+
+    expect(line).toContain('(alive duration unknown)');
+    expect(line).not.toContain('heartbeat interval');
+    expect(line).toContain('Event 2004');
+  });
+
+  it.each(['win32', 'darwin'] as const)(
+    'initStartupDiagnostics logs platform-appropriate abnormal exit guidance on %s',
+    async (platform) => {
+      const markerDir = path.join(tmpDir, 'diagnostics', 'run-markers');
+      fs.mkdirSync(markerDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(markerDir, 'run-999998.json'),
+        JSON.stringify({
+          pid: 999998,
+          version: '1.2.3',
+          startedAt: '2026-12-02T10:00:00.000Z',
+          heartbeatAt: '2026-12-02T10:05:00.000Z',
+          heartbeatIntervalMs: 30_000,
+          state: 'running',
+        }),
+      );
+
+      const getPath = vi.mocked(app.getPath);
+      getPath.mockImplementation((name) =>
+        name === 'userData' ? tmpDir : path.join(tmpDir, 'crashDumps'),
+      );
+      error.mockClear();
+      const exitListeners = new Set(process.listeners('exit'));
+      const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+      Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+      vi.useFakeTimers();
+      try {
+        // reset-modules: 独立模拟不同平台启动入口以重建幂等的诊断单例。
+        vi.resetModules();
+        const { initStartupDiagnostics } = await import('../startup-diagnostics');
+        initStartupDiagnostics();
+
+        const abnormalLine = error.mock.calls
+          .map((call) => String(call[0]))
+          .find((line) => line.includes('NO exit record'));
+        expect(abnormalLine).toBeDefined();
+        if (platform === 'win32') {
+          expect(abnormalLine).toContain('Windows WER (AppHang)');
+          expect(abnormalLine).toContain('Event 2004');
+          expect(abnormalLine).toContain('Microsoft-Windows-Resource-Exhaustion-Detector');
+        } else {
+          expect(abnormalLine).toContain('OS crash/system logs');
+          expect(abnormalLine).not.toContain('Windows WER');
+          expect(abnormalLine).not.toContain('Event 2004');
+        }
+      } finally {
+        if (originalPlatform) {
+          Object.defineProperty(process, 'platform', originalPlatform);
+        }
+        for (const listener of process.listeners('exit')) {
+          if (!exitListeners.has(listener)) process.off('exit', listener);
+        }
+        vi.clearAllTimers();
+        vi.useRealTimers();
+        getPath.mockImplementation(() => os.tmpdir());
         vi.restoreAllMocks();
       }
     },

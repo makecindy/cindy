@@ -5,6 +5,7 @@ import {
   answeredAsyncQuestionRequestId,
   asyncQuestionNeedsSupplement,
   asyncQuestionReplyDisplayText,
+  codexImportUserContentForDisplay,
   formatAsyncQuestionReplyDisplay,
   formatAsyncQuestionSupplement,
   placeAnsweredAsyncQuestionsAtReplies,
@@ -26,6 +27,9 @@ import {
   buildPermissionDecision,
   buildPermissionDecisionSummary,
   buildPermissionReviewPresentation,
+  hasPluginInstallAlwaysAllowForge,
+  isPluginInstallAlwaysAllowForge,
+  PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE,
   buildPlanReviewDecision,
   buildPlanReviewDecisionSummary,
   buildPlanReviewEvidencePresentation,
@@ -33,6 +37,7 @@ import {
   buildRemotePluginSetupPresentation,
   canStartInteractionResolve,
   encodeMultiSelectAnswer,
+  encodeSingleSelectAnswer,
   extractPlanOutline,
   describePermissionAction,
   formatPermissionInput,
@@ -230,6 +235,24 @@ describe('interaction shared model', () => {
       .toEqual({ displayText: '> Which layout looks right?', hasAuthoredAnswer: false, isNativeFormat: true });
     expect(parseAsyncQuestionReplyWireText(formatAsyncQuestionSupplement([plain], {}, { late: true, hasAttachments: true })))
       .toEqual({ displayText: '> Which layout looks right?', hasAuthoredAnswer: false, isNativeFormat: false });
+  });
+
+  it('projects only native reply envelopes in Codex import history and retains authored JSON and attachments', () => {
+    const questions = ['Format?', 'Delimiter?'].map((question, i) => ({
+      id: JSON.stringify(['request_user_input_async', 'item', i]), question,
+    }));
+    const answers = { [questions[0].id]: 'CSV', [questions[1].id]: '[";", ","]' };
+    const wire = formatAsyncQuestionSupplement(questions, answers, { late: true });
+    const imageOnly = { text: formatAsyncQuestionSupplement(questions, {}, { hasAttachments: true }), images: ['image'] };
+    for (const id of ['import:imp-codex-session:3', 'codex-import:thread:3']) {
+      expect(codexImportUserContentForDisplay(id, wire)).toEqual({ text: '> Format?\n\nCSV\n\n> Delimiter?\n\n[";", ","]' });
+      expect(codexImportUserContentForDisplay(id, imageOnly)).toEqual({ text: '> Format?\n\n> Delimiter?', images: imageOnly.images });
+      for (const text of ['{"text":"literal"}', '["one", "two"]', wire.replace('"question":', '"other":'), '```\n' + wire + '\n```']) {
+        expect(codexImportUserContentForDisplay(id, text)).toEqual({ text });
+      }
+    }
+    expect(codexImportUserContentForDisplay('import:imp-claude-session:3', wire)).toBe(wire);
+    expect(codexImportUserContentForDisplay('ordinary', wire)).toBe(wire);
   });
 
   it('never supplements an accepted native answer', async () => {
@@ -646,6 +669,59 @@ describe('interaction shared model', () => {
     expect(buildAskUserQuestionDecision({ '用哪个库?': answer })).toEqual({
       kind: 'ask_user_question',
       answers: { '用哪个库?': answer },
+    });
+  });
+
+  it.each([
+    ['蓝色', '浅一点', '["蓝色","浅一点"]'],
+    ['蓝色', '', '蓝色'],
+    ['', '  浅一点  ', '  浅一点  '],
+    ['', '', ''],
+  ])('encodes the single-select option and supplement (%j, %j)', (label, supplement, expected) => {
+    expect(encodeSingleSelectAnswer(label, supplement)).toBe(expected);
+  });
+
+  it('restores the first item as the single selected option and the second as the supplement', () => {
+    const question = { question: '选什么颜色？', options: [{ label: '蓝色' }, { label: '绿色' }] };
+    expect(selectionFromAnswer(question, '["蓝色","绿色"]', { allowSingleSelectSupplement: true })).toEqual({
+      selectedLabels: new Set(['蓝色']),
+      customInput: '绿色',
+      showCustomInput: true,
+    });
+  });
+
+  it('keeps a matching single-select pair as literal text by default', () => {
+    const question = { question: '选什么颜色？', options: [{ label: '蓝色' }] };
+    const answer = '["蓝色","浅一点"]';
+    expect(selectionFromAnswer(question, answer)).toEqual({
+      selectedLabels: new Set(),
+      customInput: answer,
+      showCustomInput: true,
+    });
+  });
+
+  it.each([
+    '[先试浅色]',
+    '["红色","蓝色"]',
+    '["蓝色"]',
+    '["蓝色","浅一点","谢谢"]',
+    '["其他","浅一点"]',
+  ])('keeps an unmatched single-select answer as literal text (%j)', (answer) => {
+    const question = { question: '选什么颜色？', options: [{ label: '蓝色' }, { label: '其他' }] };
+    expect(selectionFromAnswer(question, answer, { allowSingleSelectSupplement: true })).toEqual({
+      selectedLabels: new Set(),
+      customInput: answer,
+      showCustomInput: true,
+    });
+  });
+
+  it('prioritizes an exact option label over the single-select supplement format', () => {
+    const label = '["蓝色","浅一点"]';
+    const question = { question: '选什么颜色？', options: [{ label: '蓝色' }, { label }] };
+    expect(selectionFromAnswer(question, label, { allowSingleSelectSupplement: true })).toEqual({
+      selectedLabels: new Set([label]),
+      customInput: '',
+      showCustomInput: false,
     });
   });
 
@@ -1277,14 +1353,14 @@ describe('interaction shared model', () => {
         answers: { q1: 'A' },
         answeredBy: { kind: 'owner', displayName: 'Spoof' },
       },
-      { sharedTaskAuthor: { memberId: 'mem-1', displayName: 'Fico' }, isSharedTaskActive: true },
+      { sharedTaskAuthor: { memberId: 'mem-1', displayName: 'Fico' } },
     );
     expect(stamped.answeredBy).toEqual({ kind: 'shared_member', memberId: 'mem-1', displayName: 'Fico' });
     expect(stamped.dismissed).toBeUndefined();
 
     const emptyClose = normalizeAndStampAskUserDecision(
       { kind: 'ask_user_question', answers: {} },
-      { isSharedTaskActive: true },
+      { isVerifiedOwner: true },
     );
     expect(emptyClose.dismissed).toBe(true);
     expect(emptyClose.answeredBy).toBeUndefined();
@@ -1378,5 +1454,102 @@ describe('interaction shared model', () => {
       messageClientId: 'ask',
       questions: [{ question: markdown }],
     })).toEqual(target);
+  });
+
+  it('matches only exact Forge plugin install always-allow suggestions and excludes them from session suggestions', () => {
+    expect(hasPluginInstallAlwaysAllowForge([PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE])).toBe(true);
+    expect(isPluginInstallAlwaysAllowForge([PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE])).toBe(true);
+    expect(sessionScopedPermissionSuggestions([PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE])).toEqual([]);
+    expect(isPluginInstallAlwaysAllowForge([{ ...PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE, extra: true }])).toBe(false);
+    expect(isPluginInstallAlwaysAllowForge([{ ...PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE, destination: 'session' }])).toBe(false);
+    expect(isPluginInstallAlwaysAllowForge([PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE, PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE])).toBe(false);
+    expect(hasPluginInstallAlwaysAllowForge([{ type: 'pluginInstallAlwaysAllowForge', destination: 'session' }])).toBe(false);
+  });
+
+  it('includes remote device name in ghost_call permission summary and title while keeping local calls unchanged', () => {
+    const remoteAction = describePermissionAction('mcp:cindy:ghost_call', {
+      ghost_id: 'feishu',
+      device: 'dev-work',
+      tool: 'read_messages',
+      args: { limit: 5 },
+    });
+    expect(remoteAction).toMatchObject({ kind: 'plugin', subject: 'feishu', device: 'dev-work' });
+
+    const localAction = describePermissionAction('mcp:cindy:ghost_call', {
+      ghost_id: 'feishu',
+      device: 'local',
+      tool: 'read_messages',
+    });
+    expect(localAction.device).toBeUndefined();
+
+    expect(permissionTitle(
+      { toolName: 'mcp:cindy:ghost_call', input: { ghost_id: 'feishu', device: 'dev-work', tool: 'read_messages' } },
+      { resolveDeviceName: (id) => (id === 'dev-work' ? '公司电脑' : undefined) },
+    )).toBe('允许在「公司电脑」上使用插件「feishu」？');
+
+    expect(permissionTitle(
+      { toolName: 'mcp:cindy:ghost_call', input: { ghost_id: 'feishu', device: 'dev-unknown', tool: 'read_messages' } },
+    )).toBe('允许在「dev-unknown」上使用插件「feishu」？');
+
+    const codexRemote = describePermissionAction('cindy', {
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      toolParams: { device: 'dev-work', ghost_id: 'feishu', tool: 'read_messages', args: { limit: 5 } },
+    });
+    expect(codexRemote).toEqual({
+      kind: 'plugin',
+      subject: 'feishu',
+      device: 'dev-work',
+      preview: 'read_messages {"limit":5}',
+    });
+    expect(permissionTitle(
+      {
+        toolName: 'mcp:cindy',
+        input: {
+          serverName: 'cindy',
+          toolName: 'ghost_call',
+          toolParams: { device: 'dev-work', ghost_id: 'feishu', tool: 'read_messages' },
+        },
+      },
+      { resolveDeviceName: (id) => (id === 'dev-work' ? '公司电脑' : undefined) },
+    )).toBe('允许在「公司电脑」上使用插件「feishu」？');
+
+    expect(describePermissionAction('mcp__other__run', {
+      serverName: 'cindy',
+      toolName: 'ghost_call',
+      toolParams: { device: 'dev-work', ghost_id: 'feishu', tool: 'read_messages' },
+    })).toMatchObject({ kind: 'mcp', subject: 'other' });
+  });
+
+  it('unwraps strict Codex Cindy call_tool envelopes for plugin and MCP permission summaries', () => {
+    const wrappedGhost = describePermissionAction('mcp:cindy', {
+      serverName: 'cindy',
+      toolName: 'call_tool',
+      toolParams: {
+        name: 'ghost_call',
+        args: { ghost_id: 'feishu', device: 'dev-work', tool: 'read_messages', args: { limit: 5 } },
+      },
+    });
+    expect(wrappedGhost).toEqual({ kind: 'plugin', subject: 'feishu', device: 'dev-work', preview: 'read_messages {"limit":5}' });
+    expect(permissionTitle({ toolName: 'mcp:cindy', input: { serverName: 'cindy', toolName: 'call_tool', toolParams: { name: 'ghost_call', args: { ghost_id: 'feishu', device: 'dev-work' } } } })).toContain('dev-work');
+
+    expect(describePermissionAction('mcp:cindy', {
+      serverName: 'cindy', toolName: 'call_tool', toolParams: { name: 'ghost_market_install', args: { slug: 'demo' } },
+    })).toEqual({ kind: 'mcp', subject: 'cindy', preview: 'ghost_market_install {"slug":"demo"}' });
+    expect(describePermissionAction('mcp:cindy:call_tool', { name: 'deliver_files', args: { path: '/tmp/a' } })).toMatchObject({ kind: 'mcp', subject: 'cindy' });
+    expect(describePermissionAction('mcp__cindy__call_tool', { name: 'media', args: {} })).toEqual({ kind: 'mcp', subject: 'cindy', preview: 'media' });
+  });
+
+  it('does not unwrap malformed Cindy call_tool envelopes', () => {
+    for (const input of [
+      { name: 'ghost_call', args: {}, extra: true },
+      { name: ' ghost_call', args: {} },
+      { name: 'call_tool', args: {} },
+      { name: 'list_tools', args: {} },
+      { name: 'ghost_start_demo', args: {} },
+      { name: 'deliver_files', args: [] },
+    ]) {
+      expect(describePermissionAction('mcp:cindy:call_tool', input)).toEqual({ kind: 'mcp', subject: 'cindy', preview: `call_tool ${JSON.stringify(input)}` });
+    }
   });
 });

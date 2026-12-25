@@ -1,5 +1,15 @@
 export const MANAGED_WORKTREE_DIR_NAME = '.cindy-worktrees';
 
+export const WORKTREE_RESERVATION_CONFLICT_REASON = 'worktree-reservation-conflict';
+export const WORKTREE_RESERVATION_CONFLICT_MESSAGE =
+  'The reserved directory contains files. All were kept. Only if this workspace is still awaiting checkout, check hidden items, leave .git in place and move confirmed extras out before retrying.';
+
+export class ReservationConflictError extends Error {
+  constructor() {
+    super(WORKTREE_RESERVATION_CONFLICT_MESSAGE);
+  }
+}
+
 export const LEGACY_MANAGED_WORKTREE_DIR_NAME = '.xdt-worktrees';
 
 export const MANAGED_WORKTREE_DIR_NAMES = [
@@ -68,11 +78,16 @@ function stripTrailingSeparators(value: string, allowBackslash: boolean): string
   return end === value.length ? value : value.slice(0, end);
 }
 
-function resolveWorktreeBase(
+interface ResolvedWorktreeContainer {
+  readonly base: string;
+  readonly rootEnd: number;
+}
+
+function resolveWorktreeContainer(
   value: string,
   containers: readonly (readonly string[])[],
   comparison: 'exact' | 'windows-insensitive',
-): string | null {
+): ResolvedWorktreeContainer | null {
   const allowBackslash = usesBackslashSeparator(value);
   const ignoreCase = comparison === 'windows-insensitive'
     && (allowBackslash || value.startsWith('//'));
@@ -92,22 +107,58 @@ function resolveWorktreeBase(
 
       const markerStart = segments[i].start;
       if (markerStart === 0) continue;
-      const base = stripTrailingSeparators(value.slice(0, markerStart), allowBackslash);
-      if (base === '') return value.slice(0, 1);
-      if (isDriveRoot(base)) return `${base}${value[markerStart - 1]}`;
-      return base;
+      let base = stripTrailingSeparators(value.slice(0, markerStart), allowBackslash);
+      if (base === '') base = value.slice(0, 1);
+      else if (isDriveRoot(base)) base = `${base}${value[markerStart - 1]}`;
+      const nameSegment = segments[i + container.length];
+      return { base, rootEnd: nameSegment.start + nameSegment.text.length };
     }
   }
   return null;
 }
 
-export function managedWorktreeBaseRepo(value: string): string | null {
-  return resolveWorktreeBase(value, MANAGED_WORKTREE_CONTAINERS, 'exact');
+function resolveWorktreeBase(
+  value: string,
+  containers: readonly (readonly string[])[],
+  comparison: 'exact' | 'windows-insensitive',
+): string | null {
+  return resolveWorktreeContainer(value, containers, comparison)?.base ?? null;
 }
 
-export function groupingWorktreeBaseRepo(value: string): string | null {
-  return resolveWorktreeBase(value, GROUPING_WORKTREE_CONTAINERS, 'windows-insensitive');
+function resolveWorktreeRoot(
+  value: string,
+  containers: readonly (readonly string[])[],
+  comparison: 'exact' | 'windows-insensitive',
+): string | null {
+  const resolved = resolveWorktreeContainer(value, containers, comparison);
+  return resolved ? value.slice(0, resolved.rootEnd) : null;
 }
+
+const REMEMBERED_PATH_LIMIT = 1024;
+
+export function rememberByPath<T extends string | null>(resolve: (path: string) => T): (path: string) => T {
+  const known = new Map<string, T>();
+  return (path) => {
+    const remembered = known.get(path);
+    if (remembered !== undefined) return remembered;
+    const resolved = resolve(path);
+    if (known.size >= REMEMBERED_PATH_LIMIT) known.clear();
+    known.set(path, resolved);
+    return resolved;
+  };
+}
+
+export const managedWorktreeBaseRepo = rememberByPath(
+  (path) => resolveWorktreeBase(path, MANAGED_WORKTREE_CONTAINERS, 'exact'),
+);
+
+export const groupingWorktreeBaseRepo = rememberByPath(
+  (path) => resolveWorktreeBase(path, GROUPING_WORKTREE_CONTAINERS, 'windows-insensitive'),
+);
+
+export const groupingWorktreeRoot = rememberByPath(
+  (path) => resolveWorktreeRoot(path, GROUPING_WORKTREE_CONTAINERS, 'windows-insensitive'),
+);
 
 export function collapseWorktreeDirForGrouping(value: string): string {
   return groupingWorktreeBaseRepo(value) ?? value;
@@ -137,4 +188,26 @@ export function sessionTaskProjectIconDirectory(session: Parameters<typeof sessi
   if (session.workspaceKind === 'dialogue' && !session.taskProjectDir && !session.companion?.taskProjectDir) return null;
   const directory = sessionTaskProjectDirectory(session)?.trim();
   return directory ? collapseWorktreeDirForGrouping(directory) : null;
+}
+
+export type WorktreeMode = 'main' | 'on-demand' | 'immediate';
+
+export function remoteWorktreeProjectKey(deviceId: string, path?: string | null): string | null {
+  if (!deviceId.trim() || !path?.trim()) return null;
+  const normalized = path.trim().replace(/\\/g, '/');
+  let end = normalized.length;
+  while (end > 0 && normalized.charCodeAt(end - 1) === 47) end -= 1;
+  const root = normalized.slice(0, end) || normalized;
+  const canonical = /^[A-Za-z]:/.test(root) ? root.toLowerCase() : root;
+  return `remote-worktree:${encodeURIComponent(deviceId)}/${encodeURIComponent(canonical)}`;
+}
+
+export function worktreeModeForPreference(enabled: boolean, mode?: unknown): WorktreeMode {
+  return !enabled ? 'main' : mode === 'on-demand' ? 'on-demand' : 'immediate';
+}
+
+export function onDemandWorktreeRequest(onDemand: boolean, agentKind: unknown, agentDeviceId?: unknown) {
+  const kind = agentKind === 'cc' ? 'claude-code' : agentKind;
+  if (!onDemand || agentDeviceId || (kind !== 'claude-code' && kind !== 'codex' && kind !== 'pi')) return {};
+  return { onDemand: true as const, agentKind: kind };
 }

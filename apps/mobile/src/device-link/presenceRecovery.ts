@@ -63,8 +63,23 @@ export function getOrCreatePresenceTrackedRequest<T>(
   options: {
     retainSuccessful?: boolean;
     refreshSettled?: boolean;
+    rejectBeforeReuse?: () => unknown;
   } = {},
 ): PresenceTrackedRequest<T> {
+  const precheckError = options.rejectBeforeReuse?.();
+  if (precheckError !== undefined && precheckError !== null) {
+    const request = Promise.reject(precheckError) as Promise<T>;
+    void request.catch(() => undefined);
+    return {
+      capturedPresenceEpoch: capturePresenceAvailabilityEpoch(epochs, deviceId),
+      capturedResponseEvidenceEpoch: capturePresenceAvailabilityEpoch(
+        responseEvidenceEpochs,
+        deviceId,
+      ),
+      request,
+      pending: false,
+    };
+  }
   const existing = inFlight.get(deviceId);
   if (existing && (!options.refreshSettled || existing.pending)) return existing;
   if (existing) inFlight.delete(deviceId);
@@ -320,6 +335,18 @@ export function updatePresenceAvailability(
     available,
     recovered: available && (wasAvailable === false || recoveredAcrossConnection),
   };
+}
+
+export function keepPendingOpenOnInitialPresence(input: {
+  previousAvailable: boolean | undefined;
+  available: boolean;
+  recovered: boolean;
+  wasDisabledVerdict: boolean;
+  wasRetained: boolean;
+  pending?: boolean;
+}): boolean {
+  return input.pending === true && input.previousAvailable === undefined && input.available
+    && !input.recovered && !input.wasDisabledVerdict && !input.wasRetained;
 }
 
 export function shouldAdvanceDeviceAvailabilityEpoch(input: {

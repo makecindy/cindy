@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import { writeFileSync, realpathSync } from 'node:fs';
 import os from 'node:os';
@@ -222,6 +223,52 @@ describe('RsbWebviewBackend — bundled recipe sessions', () => {
     } finally { await backend.dispose(); }
   });
 
+  it('reclaims active recipe sessions and debugger listeners when closing a tab', async () => {
+    const wc = fakeWc();
+    const listeners = new Set<unknown>();
+    Object.assign(wc, {
+      removeListener: vi.fn(),
+      debugger: {
+        isAttached: () => true,
+        sendCommand: vi.fn(async () => ({ root: { nodeId: 1 } })),
+        on: (_event: string, listener: unknown) => { listeners.add(listener); },
+        removeListener: (_event: string, listener: unknown) => { listeners.delete(listener); },
+      },
+    });
+    const hostWc = { id: 99, isDestroyed: () => false } as unknown as WebContents;
+    dispatchTabOpSpy.mockResolvedValue({ reqId: 'close-1', ok: true, tabId: 't-close' });
+    const backend = new RsbWebviewBackend({
+      registry: fakeRegistry([{ sessionId: 'owner', tabId: 't-close', webContentsId: 1 }], new Map([['t-close', wc]])),
+      getActiveSessionId: () => 'owner',
+      bridge: { getHostWebContents: () => hostWc, logger: logger() },
+      logger: logger(),
+    });
+    try {
+      const begin = await backend.call({
+        action: 'recipeCommand',
+        targetId: 't-close',
+        recipeCommand: { method: 'Cindy.begin' },
+      });
+      expect(begin.ok).toBe(true);
+      const sessionId = (begin.data as { sessionId: string }).sessionId;
+      const beforeCloseListeners = listeners.size;
+      expect(beforeCloseListeners).toBeGreaterThan(0);
+
+      const closed = await backend.call({ action: 'close', targetId: 't-close' });
+      expect(closed.ok).toBe(true);
+      expect(listeners.size).toBeLessThan(beforeCloseListeners);
+
+      const afterClose = await backend.call({
+        action: 'recipeCommand',
+        targetId: 't-close',
+        recipeCommand: { method: 'DOM.getDocument', sessionId },
+      });
+      expect(afterClose.ok).toBe(false);
+    } finally {
+      await backend.dispose();
+    }
+  });
+
   it('carries the agent cdp action through to the owning guest and releases the session', async () => {
     const wc = fakeWc();
     const sent: Array<[string, Record<string, unknown> | undefined]> = [];
@@ -262,6 +309,49 @@ describe('RsbWebviewBackend — bundled recipe sessions', () => {
       expect((await run()).isError).toBeFalsy();
       expect(listeners.size).toBe(afterFirst);
     } finally { await client.close(); await server.close(); await backend.dispose(); }
+  });
+
+  it('rejects recipeCommand mouse events instead of silently dropping when viewport is zero-sized', async () => {
+    const wc = fakeWc();
+    const sent: string[] = [];
+    let viewport = { clientWidth: 0, clientHeight: 0 };
+    const send = vi.fn(async (method: string) => {
+      sent.push(method);
+      if (method === 'Page.getLayoutMetrics') {
+        return { cssVisualViewport: viewport };
+      }
+      return {};
+    });
+    Object.assign(wc, {
+      removeListener: vi.fn(),
+      debugger: { isAttached: () => true, sendCommand: send, on: vi.fn(), removeListener: vi.fn() },
+    });
+    const backend = new RsbWebviewBackend({
+      registry: fakeRegistry([{ sessionId: 'owner', tabId: 't', webContentsId: 1 }], new Map([['t', wc]])),
+      getActiveSessionId: () => 'owner',
+      bridge: { getHostWebContents: () => null, logger: logger() }, logger: logger(),
+    });
+    try {
+      const begin = await backend.call({ action: 'recipeCommand', targetId: 't', recipeCommand: { method: 'Cindy.begin' } });
+      const sessionId = (begin.data as { sessionId: string }).sessionId;
+      const blocked = await backend.call({
+        action: 'recipeCommand',
+        targetId: 't',
+        recipeCommand: { method: 'Input.dispatchMouseEvent', sessionId, params: { type: 'mousePressed', x: 50, y: 50 } },
+      });
+      expect(blocked.ok).toBe(false);
+      expect(blocked.message).toMatch(/viewport has zero size \(0x0\)/);
+      expect(sent).not.toContain('Input.dispatchMouseEvent');
+
+      viewport = { clientWidth: 1280, clientHeight: 720 };
+      const allowed = await backend.call({
+        action: 'recipeCommand',
+        targetId: 't',
+        recipeCommand: { method: 'Input.dispatchMouseEvent', sessionId, params: { type: 'mousePressed', x: 50, y: 50 } },
+      });
+      expect(allowed.ok).toBe(true);
+      expect(sent).toContain('Input.dispatchMouseEvent');
+    } finally { await backend.dispose(); }
   });
 });
 
@@ -1214,20 +1304,14 @@ describe('RsbWebviewBackend — direct WebContents actions', () => {
   });
 
   it('screenshot and pdf abort immediately on webContents destroyed or backend dispose and unpin the tab', async () => {
-    const listeners = new Map<string, Array<() => void>>();
+    const events = new EventEmitter();
     const wc = fakeWc();
     wc.capturePageMock.mockImplementation(() => new Promise(() => {}));
     wc.printToPDFMock.mockImplementation(() => new Promise(() => {}));
     Object.assign(wc, {
-      once: (event: string, fn: () => void) => {
-        const list = listeners.get(event) ?? [];
-        list.push(fn);
-        listeners.set(event, list);
-      },
-      removeListener: (event: string, fn: () => void) => {
-        const list = listeners.get(event);
-        if (list) listeners.set(event, list.filter((f) => f !== fn));
-      },
+      on: events.on.bind(events),
+      once: events.once.bind(events),
+      removeListener: events.removeListener.bind(events),
     });
     const registry = fakeRegistry(
       [{ sessionId: 's1', tabId: 't1', webContentsId: 101 }],
@@ -1244,10 +1328,12 @@ describe('RsbWebviewBackend — direct WebContents actions', () => {
 
     const screenshotPending = backend.call({ action: 'screenshot', targetId: 't1' } as never);
     await vi.waitFor(() => expect(registry.isPinned('t1')).toBe(true));
-    for (const fn of listeners.get('destroyed') ?? []) fn();
+    expect(events.emit('destroyed')).toBe(true);
     const screenshotRes = await screenshotPending;
     expect(screenshotRes.ok).toBe(false);
     expect(screenshotRes.message).toContain('destroyed');
+    expect(events.listenerCount('destroyed')).toBe(0);
+    expect(events.listenerCount('render-process-gone')).toBe(0);
     expect(registry.isPinned('t1')).toBe(false);
 
     const pdfPending = backend.call({ action: 'pdf', targetId: 't1' } as never);
@@ -2557,6 +2643,46 @@ describe('RsbWebviewBackend — uploads and page dialogs', () => {
       expect(result.ok).toBe(true);
       expect(result.data).toMatchObject({
         kind: 'type',
+        downloads: [{ state: 'completed' }],
+      });
+      await env.backend.dispose();
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('captures downloads triggered by evaluated page scripts', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-browser-evaluate-download-'));
+    try {
+      const env = buildPageEnv({ uploadRoot: root });
+      const automation = (env.backend as unknown as {
+        automation: {
+          evaluate: (
+            tabId: string,
+            wc: WebContents,
+            request: Record<string, unknown>,
+          ) => Promise<unknown>;
+        };
+      }).automation;
+      vi.spyOn(automation, 'evaluate').mockImplementation(async () => {
+        env.downloadURL('https://example.test/evaluate-download');
+        return { started: true };
+      });
+
+      const result = await env.backend.call({
+        action: 'act',
+        targetId: 't1',
+        request: {
+          kind: 'evaluate',
+          targetId: 't1',
+          fn: 'startDownload()',
+        },
+      } as never);
+
+      expect(result.ok).toBe(true);
+      expect(result.data).toMatchObject({
+        kind: 'evaluate',
+        result: { started: true },
         downloads: [{ state: 'completed' }],
       });
       await env.backend.dispose();

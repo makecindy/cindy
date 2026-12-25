@@ -1,3 +1,4 @@
+import { mergeProviderMemory } from '../maker-ipc/providerCredentialCommandsCore.js';
 import {
   sanitizeLocalCustomModelGroupSelection,
   sanitizeModelGroupSelection,
@@ -62,6 +63,7 @@ export interface NewMakerDraftSnapshot {
   fastModeByModel: Record<string, boolean | 'ultrafast'>;
   effortByModel: Record<string, string>;
   worktreeEnabled?: boolean;
+  worktreeMode?: import('@cindy/maker-shared/worktree-paths').WorktreeMode;
 }
 
 let cache: NewMakerDraftSnapshot | null = null;
@@ -143,6 +145,7 @@ export function syncNewMakerDraftCache(
     fastModeByModel: p.fastModeByModel!,
     effortByModel: p.effortByModel!,
     worktreeEnabled: p.worktreeEnabled === true,
+    ...(p.worktreeEnabled && p.worktreeMode === 'on-demand' ? { worktreeMode: 'on-demand' as const } : {}),
   }, ownerScope, typeof p.appDefaultModelRequestId === 'string' && p.appDefaultModelRequestId.length <= 64
     ? p.appDefaultModelRequestId : undefined);
   return true;
@@ -166,39 +169,10 @@ export function getWorkerPermissionOverrideMirror(owner: DataOwnerPushStamp): Or
 }
 
 export function setProviderModelMemoryCache(snapshot: ProviderModelMemorySnapshot): void {
-  providerMemoryCache = applyPinnedThinkingIntents(snapshot);
+  providerMemoryCache = mergeProviderMemory(snapshot, pinnedThinkingIntents);
 }
 
 const pinnedThinkingIntents = new Map<string, Map<string, boolean>>();
-
-function applyPinnedThinkingIntents(
-  snapshot: ProviderModelMemorySnapshot,
-): ProviderModelMemorySnapshot {
-  if (pinnedThinkingIntents.size === 0) return snapshot;
-  let next: ProviderModelMemorySnapshot | null = null;
-  for (const [key, pinned] of pinnedThinkingIntents) {
-    const incoming = snapshot[key]?.thinkingByModel ?? {};
-    let merged: Record<string, boolean> | null = null;
-    for (const [model, value] of pinned) {
-      if (incoming[model] === value) {
-        pinned.delete(model);
-        continue;
-      }
-      merged ??= { ...incoming };
-      merged[model] = value;
-    }
-    if (pinned.size === 0) pinnedThinkingIntents.delete(key);
-    if (merged) {
-      next ??= { ...snapshot };
-      next[key] = {
-        effortByModel: snapshot[key]?.effortByModel ?? {},
-        fastByModel: snapshot[key]?.fastByModel ?? {},
-        thinkingByModel: merged,
-      };
-    }
-  }
-  return next ?? snapshot;
-}
 
 export function setThinkingEnabledInMemory(
   agentKind: 'claude-code' | 'codex' | 'pi',
@@ -308,6 +282,7 @@ export interface RemoteNewMakerDefaults {
   fastModeByModel?: Record<string, boolean | 'ultrafast'>;
   providerModelMemory?: ProviderModelMemorySnapshot;
   worktreeEnabled?: boolean;
+  worktreeMode?: import('@cindy/maker-shared/worktree-paths').WorktreeMode;
   selectedAgentKind?: 'claude-code' | 'codex' | 'pi';
   selectedAgentDevice?: RemoteSelectedAgentDevice;
   selectedModelGroup?: { type: 'route'; id: string } | null;
@@ -397,6 +372,7 @@ export function getRemoteNewMakerDefaults(
     ...(selectedAgentDevice ? { selectedAgentDevice } : {}),
     ...(providerModelMemory ? { providerModelMemory } : {}),
     ...(cache ? { worktreeEnabled: cache.worktreeEnabled === true } : {}),
+    ...(cache?.worktreeMode ? { worktreeMode: cache.worktreeMode } : {}),
     ...(cache ? { selectedModelGroup: selectedModelGroup ?? null } : {}),
     ...(cache ? { selectedPluginEngine: selectedPluginEngine ?? null } : {}),
     ...(typeof modelChosenByUser === 'boolean' ? { modelChosenByUser } : {}),
@@ -407,9 +383,13 @@ export function getRemoteNewMakerDefaults(
     return fallbackVendorPermission ? { ...base, permissionMode: fallbackVendorPermission } : base;
   }
   const model = prefs.model;
+  const memory = providerMemoryCache ?? cache.providerModelMemory;
+  const rememberedEffort =
+    memory?.[`${agentKind}:*`]?.effortByModel?.[model] ??
+    (prefs.providerId ? memory?.[`${agentKind}:${prefs.providerId}`]?.effortByModel?.[model] : undefined);
   return {
     model,
-    effort: prefs.effort ?? cache.effortByModel[model],
+    effort: rememberedEffort ?? prefs.effort ?? cache.effortByModel[model],
     fastMode: (cache.fastModeByModel[model] ?? false),
     permissionMode: resolveRemoteVendorPermissionMode(vendor, prefs.permissionMode) ?? fallbackVendorPermission,
     providerId: prefs.providerId ?? null,
@@ -442,6 +422,9 @@ export function getSelectedAppDefaultRoute(ownerScope: string): CompanionModelRo
   if (plugin && typeof plugin.providerId === 'string' && pluginEngineKeyFromProviderId(plugin.providerId)
     && typeof plugin.modelId === 'string' && plugin.modelId.trim()) {
     const deviceId = typeof plugin.deviceId === 'string' && plugin.deviceId.trim() ? plugin.deviceId.trim() : undefined;
+    const modelGroup = cache.selectedModelGroup?.type === 'route' && !cache.selectedModelGroup.deviceId
+      ? cache.selectedModelGroup.id
+      : undefined;
     return {
       harness: 'acp',
       providerId: plugin.providerId,
@@ -449,6 +432,7 @@ export function getSelectedAppDefaultRoute(ownerScope: string): CompanionModelRo
       effort: isPluginEngineEffort(plugin.effort) ? plugin.effort : '',
       fastMode: false,
       ...(deviceId ? { agentDeviceId: deviceId } : {}),
+      ...(modelGroup ? { modelGroup } : {}),
     };
   }
   return cache.selectedRoute;

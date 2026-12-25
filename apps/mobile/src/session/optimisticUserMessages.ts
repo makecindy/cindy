@@ -2,7 +2,8 @@ import type { QueuedRemoteMessage, RemoteMessage } from './types';
 import { historyViewLeaves, isHistoryViewUnavailable, type HistoryViewSnapshot } from '@cindy/maker-shared/message-window';
 import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
 import { findOutboxHistoryInsertionIndex, findOutboxTimelineInsertionIndex, matchesOutboxHostPredecessor, readOutboxTimelineOrder, type DurableHistoryAnchor, type DurableOutboxRecord } from './durableOutbox';
-import { remoteMessageCompletesTurn } from './messageNormalize';
+import { readMessageStreaming, remoteMessageCompletesTurn } from './messageNormalize';
+import { isHostMessageRow } from './messagePaging';
 import { pendingSendBubbleText } from './pendingSendItems';
 
 function authoritativeHistoryMessages(
@@ -16,8 +17,37 @@ function authoritativeHistoryMessages(
 export function confirmedHistoryUserClientIds(
   snapshot: HistoryViewSnapshot<RemoteMessage>, rawMessages: readonly RemoteMessage[],
 ): ReadonlySet<string> {
-  return new Set(authoritativeHistoryMessages(snapshot, rawMessages)
-    .filter((message) => message.role === 'user').map((message) => message.clientId));
+  return userClientIds(authoritativeHistoryMessages(snapshot, rawMessages));
+}
+
+function userClientIds(messages: readonly RemoteMessage[]): ReadonlySet<string> {
+  return new Set(messages.filter((message) => message.role === 'user').map((message) => message.clientId));
+}
+
+function hasCompletedReplyAfterHistoryInput(
+  input: RemoteMessage,
+  history: readonly RemoteMessage[],
+  live: readonly RemoteMessage[],
+): boolean {
+  const anchor = readOutboxTimelineOrder(input);
+  if (!isHostMessageRow(input) || !anchor || anchor === 'live') return false;
+  const historyIds = new Set(history.map(row => row.clientId));
+  for (const message of live) {
+    if (message.sessionId !== input.sessionId || historyIds.has(message.clientId)) continue;
+    if (message.role !== 'user' && message.role !== 'assistant') continue;
+    const order = readOutboxTimelineOrder(message);
+    if (!order || order === 'live') {
+      if (message.role === 'user') return false;
+      continue;
+    }
+    const delta = order.ms - anchor.ms || (order.rowid !== undefined && anchor.rowid !== undefined
+      ? order.rowid - anchor.rowid : 0);
+    if (delta < 0) continue;
+    if (message.role === 'user') return false;
+    if (delta > 0 && isHostMessageRow(message) && !readMessageStreaming(message)
+      && remoteMessageCompletesTurn(message)) return true;
+  }
+  return false;
 }
 
 export function repliedHistoryUserClientIds(
@@ -25,9 +55,10 @@ export function repliedHistoryUserClientIds(
   rawMessages: readonly RemoteMessage[],
   confirmedOutbox?: { sessionId: string; clientIds: ReadonlySet<string> },
 ): ReadonlySet<string> {
-  const confirmed = confirmedHistoryUserClientIds(snapshot, rawMessages);
+  const history = authoritativeHistoryMessages(snapshot, rawMessages);
+  const confirmed = userClientIds(history);
   const replied = new Set<string>();
-  for (const source of [authoritativeHistoryMessages(snapshot, rawMessages), rawMessages]) {
+  for (const source of [history, rawMessages]) {
     source.forEach((message, index) => {
       if (message.role === 'user' && confirmed.has(message.clientId) && index < source.length - 1) {
         replied.add(message.clientId);
@@ -35,6 +66,12 @@ export function repliedHistoryUserClientIds(
     });
   }
   if (!confirmedOutbox?.clientIds.size) return replied;
+  const tail = history.at(-1);
+  if (tail?.role === 'user' && tail.sessionId === confirmedOutbox.sessionId
+    && confirmedOutbox.clientIds.has(tail.clientId) && !replied.has(tail.clientId)
+    && hasCompletedReplyAfterHistoryInput(tail, history, rawMessages)) {
+    replied.add(tail.clientId);
+  }
   let confirmedInput: string | undefined;
   for (const message of rawMessages) {
     if (message.sessionId !== confirmedOutbox.sessionId) continue;

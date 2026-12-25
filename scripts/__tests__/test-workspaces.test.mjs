@@ -26,6 +26,7 @@ import {
 	testGateLockIdentity,
 } from "../test-gate-lock.mjs";
 import {
+	applyVitestWorkerCapArgs,
 	buildPnpmArgs,
 	checkIncludeCoverage,
 	checkTestFiles,
@@ -73,7 +74,6 @@ import {
 	resolvePnpmInvocation,
 	usablePnpmExecPath,
 } from "../shared/pnpm-invocation.mjs";
-import { findSymlinkPlatformSkips } from "../shared/symlink-test-guard.mjs";
 import {
 	assertMigrationReplayRan,
 	databaseEntrypoints,
@@ -89,6 +89,8 @@ import {
 	detectCiChanges,
 	docsOnlyCiChanges,
 	fullCiChanges,
+	hostMatrix,
+	hostTargetedMatrix,
 } from "../ci-changes.mjs";
 
 test("Host CI selects shared runtime and infrastructure but skips unrelated changes", () => {
@@ -105,12 +107,25 @@ test("Host CI selects shared runtime and infrastructure but skips unrelated chan
 	assert.equal(needsHostTests([]), false);
 });
 
+test("GitHub READMEs do not expand the CI scope of other changes", () => {
+	const readme = ".github/codeql/README.md";
+	assert.deepEqual(classifyCiChanges([readme, ".github/workflows/codeql.yml"]), docsOnlyCiChanges());
+	for (const file of ["apps/host/src/main.ts", "apps/host/native/CindyBoot.swift", ".github/workflows/ci.yml"]) {
+		assert.deepEqual(classifyCiChanges([readme, file]), classifyCiChanges([file]), file);
+	}
+});
+
 test("CI classifies docs, mobile, desktop, packages, cross-app references, and root infra accurately", () => {
 	for (const file of [
 		"CONTRIBUTING.md", "CONTRIBUTING.en.md", "docs/dev-rules/repo-map.md",
 		"apps/docs/package.json", "apps/docs/src/content/docs/en/start/install.md",
 		".github/workflows/dependency-download-check.yml",
+		".github/assets/star-history/README.md",
 	]) assert.deepEqual(classifyCiChanges([file]), docsOnlyCiChanges(), file);
+
+	for (const file of ["docs/host/channel-coverage.md", "docs/host/channel-debt-baseline.json", "docs/host/debt-shards/im/event/key.json"]) {
+		assert.equal(classifyCiChanges([file]).host, true, file);
+	}
 
 	const mobileUi = classifyCiChanges(["apps/mobile/app/settings.tsx"]);
 	assert.equal(mobileUi.client, true);
@@ -139,6 +154,9 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 		assert.equal(mobileCross.desktop_renderer_typecheck, true, file);
 		assert.equal(mobileCross.host, false, file);
 	}
+
+	const agentNetSession = classifyCiChanges(["packages/agent-net/src/session/sessionLinks.ts"]);
+	assert.equal(agentNetSession.device_link_smoke, true);
 
 	const mobileDeviceLink = classifyCiChanges(["apps/mobile/src/device-link/rehydrate.ts"]);
 	assert.equal(mobileDeviceLink.desktop_unit_mode, "full");
@@ -319,13 +337,179 @@ test("CI classifies docs, mobile, desktop, packages, cross-app references, and r
 	assert.equal(piMulti.desktop_unit_mode, "full");
 
 	for (const file of [
-		".github/workflows/ci.yml", "pnpm-lock.yaml", "scripts/ci-changes.mjs", "unknown-top-level-dir/file.ts",
+		".github/workflows/ci.yml", "pnpm-lock.yaml", "patches/a.patch", "tools/pi/latest.json",
+		"apps/codex-package-bin/package.json", "unknown-top-level-dir/file.ts",
 	]) assert.deepEqual(classifyCiChanges([file]), fullCiChanges(), file);
+	assert.deepEqual(classifyCiChanges(["scripts/test-workspaces.mjs"]), {
+		...fullCiChanges(),
+		host_matrix: hostMatrix({ macos: false }),
+		host_targeted_matrix: hostTargetedMatrix({ macos: false }),
+	});
 
 	assert.deepEqual(
 		classifyCiChanges(["apps/mobile/app/settings.tsx"], { workspaces: manifest.workspaces, packageJsonByCwd: {} }),
 		fullCiChanges(),
 	);
+});
+
+test("Pure Host regression test changes select targeted Host mode and fall back to full on unsafe edits", () => {
+	const single = classifyCiChanges(["apps/host/src/agent/m10/gitReviewWriteSource.test.ts"]);
+	assert.equal(single.host, true);
+	assert.equal(single.host_mode, "targeted");
+	assert.equal(single.host_files_json, JSON.stringify(["apps/host/src/agent/m10/gitReviewWriteSource.test.ts"]));
+	assert.deepEqual(JSON.parse(single.host_targeted_matrix).os, ["ubuntu-latest", "windows-latest"]);
+	assert.equal(single.desktop_unit_mode, "none");
+
+	const macTest = classifyCiChanges(["apps/host/src/darwin-local-filesystem.test.ts"]);
+	assert.equal(macTest.host_mode, "targeted");
+	assert.deepEqual(JSON.parse(macTest.host_targeted_matrix).os, ["ubuntu-latest", "windows-latest", "macos-latest"]);
+
+	const storageLock = classifyCiChanges(["apps/host/src/plugins/plugin-storage-lock.test.ts"]);
+	assert.equal(storageLock.host_mode, "targeted");
+	assert.equal(storageLock.verify_guards, true);
+	assert.equal(storageLock.guard_workspaces, "apps/desktop");
+
+	const deletedTest = classifyCiChanges(["apps/host/src/agent/m10/gitReviewWriteSource.test.ts"], {
+		deletedOrRenamedFiles: ["apps/host/src/agent/m10/gitReviewWriteSource.test.ts"],
+	});
+	assert.equal(deletedTest.host_mode, "full");
+	assert.equal(deletedTest.host_files_json, "[]");
+
+	const mixed = classifyCiChanges([
+		"apps/host/src/agent/m10/gitReviewWriteSource.test.ts",
+		"apps/host/src/agent/m10/gitReviewWriteSource.ts",
+	]);
+	assert.equal(mixed.host_mode, "full");
+	assert.equal(mixed.host_files_json, "[]");
+
+	const testSupport = classifyCiChanges(["apps/host/src/test-support/helper.test.ts"]);
+	assert.equal(testSupport.host_mode, "full");
+
+	const hostE2e = classifyCiChanges(["apps/host/scripts/scheduler-runtime.e2e.mjs"]);
+	assert.equal(hostE2e.host_mode, "full");
+
+	const manyTests = Array.from({ length: 26 }, (_, i) => `apps/host/src/agent/t${i}.test.ts`);
+	assert.equal(classifyCiChanges(manyTests).host_mode, "full");
+});
+
+test("Host skips independent client tooling but keeps shared inputs in mixed PRs", () => {
+	const fixture = "apps/desktop/scripts/fixtures/agent-message/ui-page.mjs";
+	const ui = classifyCiChanges([fixture, "apps/desktop/scripts/ui-page/registry.mjs", "apps/desktop/src/renderer/lib/imageRef.ts"]);
+	assert.equal(ui.host, false);
+	assert.equal(ui.desktop_unit_mode, "full");
+	assert.equal(ui.runner_full, true);
+	assert.equal(ui.windows_runner_checks, true);
+
+	for (const file of ["apps/harmony/entry/src/main/ets/pages/Index.ets", "scripts/__tests__/check-dco.test.mjs"]) {
+		assert.deepEqual(classifyCiChanges([file]), {
+			...fullCiChanges(),
+			host: false,
+			host_mode: "none",
+			host_files_json: "[]",
+			host_matrix: hostMatrix({ macos: false }),
+			host_targeted_matrix: hostTargetedMatrix({ macos: false }),
+		});
+	}
+	const shared = [
+		"apps/desktop/scripts/mcp-apps-mock.mjs", "apps/desktop/scripts/mcp-apps-raw-fixture.mjs",
+		"apps/host/src/main.ts", "packages/maker-shared/src/index.ts", "docs/host/channel-coverage.md",
+	];
+	for (const file of shared) {
+		assert.equal(classifyCiChanges([file, fixture, "scripts/__tests__/check-dco.test.mjs"]).host, true, file);
+	}
+	assert.deepEqual(classifyCiChanges([fixture, "pnpm-lock.yaml"]), fullCiChanges());
+	assert.deepEqual(classifyCiChanges([fixture, "unknown/new.ts"]), fullCiChanges());
+});
+
+test("Pull requests run macOS Host shards only for macOS-specific or dependency changes", () => {
+	const usesMacos = (...files) => {
+		const changes = classifyCiChanges(files);
+		assert.equal(changes.host, true, files.join());
+		return JSON.parse(changes.host_matrix).include.some((leg) => leg.os === "macos-latest");
+	};
+	for (const file of [
+		"apps/host/native/CindyBoot.swift", "apps/host/app.cindy.host.plist",
+		"apps/host/src/macos-system-proxy.ts", "apps/host/src/darwin-local-filesystem.ts",
+		"apps/desktop/native/sqlite-vec/darwin-arm64/vec0.dylib",
+		"apps/desktop/native/posix-process-group/src/lib.rs",
+	]) {
+		assert.equal(usesMacos(file), true, file);
+		assert.equal(usesMacos("apps/host/src/main.ts", file), true, file);
+	}
+	for (const file of [
+		"apps/host/src/main.ts", "apps/desktop/src/main/index.ts", "packages/maker-core/src/index.ts",
+		"apps/desktop/native/windows-process-job/src/lib.rs", "scripts/host-channel-coverage.mjs",
+	]) assert.equal(usesMacos(file), false, file);
+	assert.equal(usesMacos("apps/host/src/main.ts", "apps/desktop/scripts/benchmark-macos-live-capture.mjs"), false);
+	assert.equal(JSON.parse(fullCiChanges().host_matrix).include.some((leg) => leg.os === "macos-latest"), true);
+});
+
+test("CI selection changes keep runner tests and guards without scheduling unrelated app suites", () => {
+	const selector = "scripts/ci-changes.mjs";
+	const tests = [
+		"scripts/__tests__/test-workspaces.test.mjs",
+		"scripts/__tests__/dev-docs-contract.test.mjs",
+		"scripts/__tests__/hardcoded-color-audit.test.mjs",
+		"scripts/__tests__/host-regressions.test.mjs",
+		"scripts/__tests__/test-file-content-guards.test.mjs",
+	];
+	const runner = readRootScripts()["test:runner"].split(/\s+/);
+	for (const file of tests) assert.ok(runner.includes(file), file);
+	const expected = {
+		...docsOnlyCiChanges(), client: true, runner_full: true, windows_runner_checks: true, verify_guards: true,
+	};
+	for (const files of [[selector], [selector, ...tests], [".github/workflows/cancel-closed-pr-ci.yml", tests[2]], ...tests.map(file => [file])]) {
+		assert.deepEqual(classifyCiChanges(files), expected, files.join());
+	}
+	for (const file of ["apps/mobile/app/settings.tsx", "apps/host/native/CindyBoot.swift", "apps/desktop/src/main/index.ts", "packages/maker-core/src/index.ts"]) {
+		const mixed = { ...classifyCiChanges([file]), client: true, runner_full: true, windows_runner_checks: true, verify_guards: true, guard_workspaces: "" };
+		assert.deepEqual(classifyCiChanges([selector, file]), mixed, file);
+		assert.deepEqual(classifyCiChanges([file, tests[0]]), mixed, file);
+	}
+	for (const file of [".github/workflows/ci.yml", "pnpm-lock.yaml", "unknown/ci.mjs"]) {
+		assert.deepEqual(classifyCiChanges([selector, file]), fullCiChanges(), file);
+	}
+	assert.deepEqual(classifyCiChanges([selector], { deletedOrRenamedFiles: [selector] }), fullCiChanges());
+});
+
+test("CI ignores main commits merged after the PR event base and keeps the event base when the merge commit is unusable", async () => {
+	const [eventBase, mergedMain, prHead, head] = ["a", "b", "c", "d"].map((char) => char.repeat(40));
+	const detect = async (commitResponse) => {
+		const urls = [];
+		const { changes } = await detectCiChanges({
+			eventName: "pull_request",
+			event: { pull_request: { base: { sha: eventBase }, head: { sha: prHead } } },
+			head,
+			repository: "makecindy/cindy",
+			token: "tok",
+			fetchImpl: async (url) => {
+				urls.push(url.replace("https://api.github.com/repos/makecindy/cindy/", ""));
+				if (url.includes("/git/commits/")) return commitResponse();
+				const files = [{ status: "modified", filename: "apps/mobile/app/settings.tsx" }];
+				if (url.includes(eventBase)) files.push({ status: "modified", filename: "pnpm-lock.yaml" });
+				return { ok: true, json: async () => ({ status: "ahead", files }) };
+			},
+		});
+		return { changes, urls };
+	};
+	const commit = (...parents) => () => ({ ok: true, json: async () => ({ parents: parents.map((sha) => ({ sha })) }) });
+
+	const merged = await detect(commit(mergedMain, prHead));
+	assert.deepEqual(merged.urls, [`git/commits/${head}`, `compare/${mergedMain}...${head}`]);
+	assert.equal(merged.changes.host, false);
+	assert.equal(merged.changes.desktop_unit_mode, "none");
+	assert.equal(merged.changes.mobile_unit, true);
+
+	for (const unusable of [
+		commit(mergedMain),
+		commit(mergedMain, "e".repeat(40)),
+		() => ({ ok: false, status: 404 }),
+		() => { throw new Error("network"); },
+	]) {
+		const fallback = await detect(unusable);
+		assert.equal(fallback.urls.at(-1), `compare/${eventBase}...${head}`);
+		assert.deepEqual(fallback.changes, fullCiChanges());
+	}
 });
 
 test("CI compares the event's checked-out candidate, including rename/delete fallbacks, and falls back to full CI", async () => {
@@ -711,6 +895,7 @@ test("help groups copyable desktop, binary, and Mobile workflows", async () => {
 	]) {
 		assert.match(output, new RegExp(command.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
 	}
+	assert.ok(lines.some((line) => line.trim() === "pnpm benchmark:desktop-workers -- --workers=1,2,4,8"));
 	assert.match(output, /pnpm test:guard/);
 });
 
@@ -1173,98 +1358,6 @@ test("maker-core real-Git worktree matrix is an explicit tier outside default un
 		"packages/maker-core/src/memory/scope-resolver.test.ts",
 	]);
 	assert.deepEqual(selectFilesForTier(makerCore, tier, files), files.slice(0, 1));
-});
-
-test("default desktop unit keeps real Git subprocess coverage to one smoke", () => {
-	const files = discoverTestFiles(readAllFiles(ROOT))
-		.filter((file) =>
-			file.startsWith("apps/desktop/src/main/") &&
-			file.endsWith(".test.ts") &&
-			!file.endsWith(".git-integration.test.ts"),
-		)
-		.filter((file) => /\b(?:runGit|gitExec)\(/.test(
-			fs.readFileSync(path.join(ROOT, file), "utf8"),
-		));
-
-	assert.deepEqual(files, [
-		"apps/desktop/src/main/git-review/__tests__/gitReviewSmoke.test.ts",
-		"apps/desktop/src/main/git-review/__tests__/gitRunner.test.ts",
-		"apps/desktop/src/main/worktree/__tests__/gitExec.test.ts",
-	]);
-});
-
-test("tests never bind a fixed numeric port", () => {
-	const violations = [];
-	for (const file of discoverTestFiles(readAllFiles(ROOT))) {
-		const source = fs.readFileSync(path.join(ROOT, file), "utf8");
-		const directPort = /\.listen\s*\(\s*(\d+)/g;
-		const objectPort = /\.listen\s*\(\s*\{[\s\S]{0,300}?\bport\s*:\s*(\d+)/g;
-		for (const pattern of [directPort, objectPort]) {
-			for (const match of source.matchAll(pattern)) {
-				if (Number(match[1]) !== 0) violations.push(`${file}:${match[1]}`);
-			}
-		}
-	}
-	assert.deepEqual(violations, []);
-});
-
-test("symlink platform-skip guard detects hard skips without flagging capability probes", () => {
-	assert.deepEqual(
-		findSymlinkPlatformSkips(`
-			it.skipIf(process.platform === "win32")("rejects escape", async () => {
-				await fs.symlink(outside, link);
-			});
-		`),
-		[{ line: 2 }],
-	);
-	assert.deepEqual(
-		findSymlinkPlatformSkips(`
-			it.skipIf(!canCreateSymlink)("rejects escape", async () => {
-				await fs.symlink(outside, link);
-			});
-			it.skipIf(process.platform === "win32")("sends SIGTERM", async () => {
-				await stopProcess();
-			});
-		`),
-		[],
-	);
-	assert.deepEqual(
-		findSymlinkPlatformSkips(`
-			it("rejects escape", async () => {
-				if (process.platform === "win32") return;
-				await fs.symlink(outside, link);
-			});
-		`),
-		[{ line: 3 }],
-	);
-});
-
-test("symlink platform-skip guard requires a concrete POSIX-only exception", () => {
-	const skippedTest = `
-		// symlink-platform-skip: Windows cannot represent non-UTF-8 link target bytes.
-		it.skipIf(process.platform === "win32")("hashes raw link bytes", async () => {
-			await fs.symlink(Buffer.from([0xff]), link);
-		});
-	`;
-	assert.deepEqual(findSymlinkPlatformSkips(skippedTest), []);
-	assert.deepEqual(
-		findSymlinkPlatformSkips(skippedTest.replace(
-			"Windows cannot represent non-UTF-8 link target bytes.",
-			"POSIX only",
-		)),
-		[{ line: 3 }],
-	);
-});
-
-test("symlink tests never skip solely because the host is Windows", () => {
-	const violations = [];
-	for (const file of discoverTestFiles(readAllFiles(ROOT))) {
-		const source = fs.readFileSync(path.join(ROOT, file), "utf8");
-		for (const violation of findSymlinkPlatformSkips(source)) {
-			violations.push(`${file}:${violation.line}`);
-		}
-	}
-	assert.deepEqual(violations, []);
 });
 
 test("desktop guard selects source-contract tests only", () => {
@@ -2225,6 +2318,62 @@ test("classifyFailure distinguishes no tests and collect failures conservatively
 		}),
 		"TEST_ASSERTION_FAILED",
 	);
+});
+
+test("classifyFailure distinguishes a Vitest timeout from a failed assertion mentioning a timeout", () => {
+	const classify = (output) => classifyFailure({ stage: "test", exitCode: 1, output });
+	const failed = " FAIL  src/timeout.test.ts > waits for the expected response";
+	const timeout = "Error: Test timed out in 50ms.";
+	assert.equal(classify([failed, timeout].join("\n")), "TEST_TIMEOUT");
+	assert.equal(
+		classify([failed, "\x1b[31m\x1b[1mError\x1b[22m: Test timed out in 50ms."].join("\r\n")),
+		"TEST_TIMEOUT",
+	);
+	assert.equal(
+		classify(" FAIL  src/message.test.ts > displays Test timed out in 50ms.\nError: missing message"),
+		"TEST_ASSERTION_FAILED",
+	);
+	assert.equal(classify("AssertionError: Test timed out in 50ms."), "TEST_ASSERTION_FAILED");
+	assert.equal(classify([timeout, "AssertionError: mismatch"].join("\n")), "TEST_ASSERTION_FAILED");
+	assert.equal(classify([timeout, "Error: expected a result"].join("\n")), "TEST_ASSERTION_FAILED");
+	assert.equal(classify([timeout, "Failed Suites 1"].join("\n")), "TEST_COLLECT_FAILED");
+});
+
+test("classifyFailure gives precedence to Vitest timeouts only when all reported errors are timeouts", () => {
+	const classify = (...lines) => classifyFailure({
+		stage: "test",
+		exitCode: 1,
+		output: [" FAIL  src/wait.test.ts > waits", "Error: Test timed out in 50ms.", ...lines].join("\n"),
+	});
+	const failed = " FAIL  src/result.test.ts > checks the result";
+	assert.equal(classify(failed, "Error: Test timed out in 100ms."), "TEST_TIMEOUT");
+	assert.equal(classify(failed, "Error: Snapshot `result 1` mismatched"), "TEST_ASSERTION_FAILED");
+	assert.equal(
+		classify(failed, "Error: Matcher did not succeed in time.", "Caused by: AssertionError: expected 1 to be 2"),
+		"TEST_ASSERTION_FAILED",
+	);
+	assert.equal(classify(failed, "TypeError: invalid argument"), "TEST_ASSERTION_FAILED");
+	assert.equal(classify(failed, "HistoryViewDeltaMiss: missing summary"), "TEST_ASSERTION_FAILED");
+	assert.equal(classify(failed, "Unknown Error: broken"), "TEST_ASSERTION_FAILED");
+	assert.equal(classify(failed), "TEST_ASSERTION_FAILED");
+	assert.equal(classify("⎯⎯⎯⎯ Unhandled Rejection ⎯⎯⎯⎯", "Unknown Error: broken"), "TEST_ASSERTION_FAILED");
+	assert.equal(
+		classify(failed, " FAIL  src/result.test.ts > checks another result", "Error: Test timed out in 50ms."),
+		"TEST_TIMEOUT",
+	);
+	assert.equal(classify("Caused by: AssertionError: mismatch"), "TEST_ASSERTION_FAILED");
+});
+
+test("classifyFailure keeps the original failure when truncation may hide a non-timeout error", () => {
+	const output = createBoundedOutputBuffer(128);
+	output.append(".".repeat(32));
+	output.append("\n FAIL  src/result.test.ts > compares values\nAssertionError: mismatch\n");
+	output.append(".".repeat(96));
+	output.append("\n FAIL  src/wait.test.ts > waits\nError: Test timed out in 50ms.");
+	const captured = output.toString();
+	assert.doesNotMatch(captured, /AssertionError/);
+	assert.match(captured, /FAIL .*waits\nError: Test timed out/);
+	assert.equal(classifyFailure({ stage: "test", exitCode: 1, output: captured }), "TEST_ASSERTION_FAILED");
 });
 
 test("runCommand resolves spawn errors as failed command results", async () => {
@@ -3390,7 +3539,7 @@ test("createWorkspaceRunReporter and runPlannedTests surface retried flakes on p
 test("real Vitest retry run surfaces flaky test via VitestFlakyReporter and preserves Desktop FileTimingReporter", async () => {
 	const req = createRequire(import.meta.url);
 	const vitestEntry = req.resolve("vitest/vitest.mjs");
-	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-vitest-flaky-e2e-"));
+	const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cindy-vitest-flaky-e2e-")));
 	try {
 		const sampleDir = path.join(tmpDir, "packages", "sample");
 		const reporterDir = path.join(tmpDir, "scripts", "shared");
@@ -3488,4 +3637,202 @@ test("real Vitest retry run surfaces flaky test via VitestFlakyReporter and pres
 	} finally {
 		fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 	}
+});
+
+test("applyVitestWorkerCapArgs scales exclusive default workers and caps parallel workspaces without widening pinned low caps", () => {
+	assert.deepEqual(
+		applyVitestWorkerCapArgs(["run", "--pool=forks", "--maxWorkers=8"], {
+			workerCap: 14,
+			execution: "exclusive",
+		}),
+		["run", "--pool=forks", "--maxWorkers=14"],
+	);
+	assert.deepEqual(
+		applyVitestWorkerCapArgs(["run", "--maxWorkers", "8"], {
+			workerCap: 14,
+			execution: "exclusive",
+		}),
+		["run", "--maxWorkers", "14"],
+	);
+	assert.deepEqual(
+		applyVitestWorkerCapArgs(["run", "--pool=forks", "--maxWorkers=8"], {
+			workerCap: 3,
+			execution: "normal",
+		}),
+		["run", "--pool=forks", "--maxWorkers=3"],
+	);
+	assert.deepEqual(
+		applyVitestWorkerCapArgs(["run", "--pool=threads", "--maxWorkers=4"], {
+			workerCap: 14,
+			execution: "exclusive",
+		}),
+		["run", "--pool=threads", "--maxWorkers=4"],
+	);
+	assert.deepEqual(
+		applyVitestWorkerCapArgs(["run", "--pool=threads", "--maxWorkers=1"], {
+			workerCap: 14,
+			execution: "normal",
+		}),
+		["run", "--pool=threads", "--maxWorkers=1"],
+	);
+	assert.deepEqual(
+		applyVitestWorkerCapArgs(["run", "--maxWorkers=4"], {
+			workerCap: 2,
+			execution: "exclusive",
+		}),
+		["run", "--maxWorkers=2"],
+	);
+	assert.deepEqual(
+		applyVitestWorkerCapArgs(["run", "--maxWorkers=8"], {
+			workerCap: undefined,
+			execution: "exclusive",
+		}),
+		["run", "--maxWorkers=8"],
+	);
+});
+
+test("local Vitest uses a shared budget config only for workspaces without a config", async () => {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-workspace-budget-"));
+	try {
+		const cwd = "packages/sample";
+		const config = path.join(root, "scripts/shared/vitest-work-budget.mjs");
+		fs.mkdirSync(path.dirname(config), { recursive: true });
+		fs.writeFileSync(config, "");
+		fs.mkdirSync(path.join(root, cwd), { recursive: true });
+		const run = async (env = {}, args = ["run"]) => {
+			const command = { type: "packageBin", bin: "vitest", args };
+			const workspace = { name: "sample", status: "required", cwd, tiers: { unit: { status: "required", command } } };
+			const [result] = await runPlannedTests({
+				root, manifest: { workspaces: [workspace] }, workspaceCwds: [cwd], env,
+				allFiles: [cwd + "/src/sample.test.ts"], tier: "unit",
+				runCommandImpl: async () => ({ exitCode: 0, output: "ok" }),
+			});
+			return result.args;
+		};
+		assert.deepEqual((await run()).slice(-2), ["--config", config]);
+		assert.ok(!(await run({ CI: "true" })).includes(config));
+		assert.ok(!(await run({}, ["run", "--config=custom.ts"])).includes(config));
+		fs.writeFileSync(path.join(root, cwd, "vite.config.mts"), "");
+		assert.ok(!(await run()).includes(config));
+	} finally {
+		fs.rmSync(root, { recursive: true, force: true });
+	}
+});
+
+test("runPlannedTests coordinates local Vitest worker budgets across concurrent and exclusive workspaces", async () => {
+	const makeWorkspace = (name, cwd, args, execution) => ({
+		name,
+		cwd,
+		status: "required",
+		tiers: {
+			unit: {
+				status: "required",
+				...(execution ? { execution } : {}),
+				command: { type: "packageBin", bin: "vitest", args },
+			},
+		},
+	});
+	const fakeManifest = {
+		workspaces: [
+			makeWorkspace("a", "packages/a", ["run", "--pool=threads", "--maxWorkers=8"]),
+			makeWorkspace("b", "packages/b", ["run", "--pool=threads"]),
+			makeWorkspace("c", "packages/c", ["run", "--pool=threads", "--maxWorkers=1"]),
+			makeWorkspace("d", "packages/d", ["run", "--pool=threads", "--maxWorkers=4"]),
+			makeWorkspace("desktop", "apps/desktop", ["run", "--pool=forks", "--maxWorkers=8"], "exclusive"),
+			makeWorkspace("mobile", "apps/mobile", ["run", "--pool=threads", "--maxWorkers=4"], "exclusive"),
+		],
+	};
+	const workspaceCwds = fakeManifest.workspaces.map((w) => w.cwd);
+	const allFiles = workspaceCwds.map((cwd) => `${cwd}/src/sample.test.ts`);
+
+	const highMemCalls = new Map();
+	await runPlannedTests({
+		root: "F:/repo",
+		manifest: fakeManifest,
+		workspaceCwds,
+		allFiles,
+		tier: "unit",
+		workspaceConcurrency: 4,
+		availableParallelism: 20,
+		totalMemBytes: 64 * 1024 ** 3,
+		env: { PATH: "/bin" },
+		runCommandImpl: async (command, args, options) => {
+			highMemCalls.set(normalizeRelPath(path.relative("F:/repo", options.cwd)), {
+				command,
+				args,
+				env: options.env,
+			});
+			return { exitCode: 0, output: "ok" };
+		},
+	});
+	assert.equal(highMemCalls.get("packages/a").env.CINDY_VITEST_MAX_WORKERS, "3");
+	assert.ok(highMemCalls.get("packages/a").args.includes("--maxWorkers=3"));
+	assert.equal(highMemCalls.get("packages/b").env.CINDY_VITEST_MAX_WORKERS, "3");
+	assert.equal(highMemCalls.get("packages/c").env.CINDY_VITEST_MAX_WORKERS, "3");
+	assert.ok(highMemCalls.get("packages/c").args.includes("--maxWorkers=1"));
+	assert.equal(highMemCalls.get("packages/d").env.CINDY_VITEST_MAX_WORKERS, "3");
+	assert.ok(highMemCalls.get("packages/d").args.includes("--maxWorkers=3"));
+	assert.equal(highMemCalls.get("apps/desktop").env.CINDY_VITEST_MAX_WORKERS, "14");
+	assert.ok(highMemCalls.get("apps/desktop").args.includes("--maxWorkers=14"));
+	assert.equal(highMemCalls.get("apps/mobile").env.CINDY_VITEST_MAX_WORKERS, "14");
+	assert.ok(highMemCalls.get("apps/mobile").args.includes("--maxWorkers=4"));
+
+	const overrideCalls = new Map();
+	await runPlannedTests({
+		root: "F:/repo",
+		manifest: fakeManifest,
+		workspaceCwds,
+		allFiles,
+		tier: "unit",
+		workspaceConcurrency: 4,
+		availableParallelism: 20,
+		totalMemBytes: 64 * 1024 ** 3,
+		env: { PATH: "/bin", CINDY_VITEST_MAX_WORKERS: "6" },
+		runCommandImpl: async (_command, args, options) => {
+			overrideCalls.set(normalizeRelPath(path.relative("F:/repo", options.cwd)), {
+				args,
+				env: options.env,
+			});
+			return { exitCode: 0, output: "ok" };
+		},
+	});
+	assert.equal(overrideCalls.get("packages/a").env.CINDY_VITEST_MAX_WORKERS, "1");
+	assert.ok(overrideCalls.get("packages/a").args.includes("--maxWorkers=1"));
+	assert.equal(overrideCalls.get("apps/desktop").env.CINDY_VITEST_MAX_WORKERS, "6");
+	assert.ok(overrideCalls.get("apps/desktop").args.includes("--maxWorkers=6"));
+
+	const ciCalls = new Map();
+	await runPlannedTests({
+		root: "F:/repo",
+		manifest: fakeManifest,
+		workspaceCwds,
+		allFiles,
+		tier: "unit",
+		workspaceConcurrency: 4,
+		availableParallelism: 20,
+		totalMemBytes: 64 * 1024 ** 3,
+		env: { PATH: "/bin", CI: "true" },
+		runCommandImpl: async (_command, args, options) => {
+			ciCalls.set(normalizeRelPath(path.relative("F:/repo", options.cwd)), {
+				args,
+				env: options.env,
+			});
+			return { exitCode: 0, output: "ok" };
+		},
+	});
+	assert.equal(ciCalls.get("apps/desktop").env.CINDY_VITEST_MAX_WORKERS, undefined);
+	assert.ok(ciCalls.get("apps/desktop").args.includes("--maxWorkers=8"));
+	assert.equal(ciCalls.get("packages/a").env.CINDY_VITEST_MAX_WORKERS, undefined);
+	assert.ok(ciCalls.get("packages/a").args.includes("--maxWorkers=8"));
+});
+
+test("createChildTestEnv propagates coordinated CINDY_VITEST_MAX_WORKERS case-insensitively", () => {
+	assert.deepEqual(
+		createChildTestEnv(
+			undefined,
+			{ PATH: "/bin", cindy_vitest_max_workers: "2" },
+			{ vitestMaxWorkers: 14 },
+		),
+		{ PATH: "/bin", CINDY_VITEST_MAX_WORKERS: "14" },
+	);
 });

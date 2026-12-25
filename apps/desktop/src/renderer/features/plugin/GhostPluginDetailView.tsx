@@ -13,6 +13,7 @@ import {
   AlertTriangle,
   ArrowUp,
   ChevronDown,
+  ChevronRight,
   Copy,
   Download,
   MessageCircle,
@@ -30,7 +31,7 @@ import { PluginReadmeSection, usePluginReadme } from './PluginReadmeSection';
 import { PluginDetailDisclosure, PluginRecentUpdates, usePluginTextLines } from './PluginRecentUpdates';
 import { PluginPublisherDescription } from './PluginPublisherBadge';
 import { PluginDetailEnableControl, PluginDetailHero, type PluginDetailHeroProps } from './PluginDetailHero';
-import { isOrganizationAdoptedPlugin, pluginPresentationOrigin } from './lib/pluginMarketPresentation';
+import { isOrganizationAdoptedPlugin, pluginIdentitySourceOfOrigin, pluginPresentationOrigin } from './lib/pluginMarketPresentation';
 import type { PluginMarketItem, PluginMarketUpdate } from '../../../shared/pluginMarket';
 import { PluginDetailReviewNavigation } from './PluginReviewPage';
 import { GhostLibrarySection } from './GhostLibrarySection';
@@ -79,9 +80,12 @@ import {
 } from '@/features/right-sidebar/pluginPlacement';
 import { useTabGroupAssignments } from '@/features/right-sidebar/tabGroups';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
+import { useOptionalAuthUser } from '@/contexts/AuthContext';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import { ghostPluginSummary } from './lib/ghostPluginDetailModel';
-import { ghostPrimaryAction } from './lib/ghostPluginViewModel';
+import { ghostPluginIconSource, ghostPrimaryAction } from './lib/ghostPluginViewModel';
+import { useProjectedInstalledPluginIcon } from './lib/usePluginMarketIcon';
+import { PluginIdentityUseRow } from './PluginIdentityUseRow';
 import { PluginLimitedList, PluginPermissionList, usePluginPermissionFacts, usePluginDetailPermissionFacts, type PluginPermissionFact } from './PluginPermissionList';
 import {
   PluginDetailPermissionRow, PluginDetailRecord, PluginDetailRecordRow, PluginDetailSection,
@@ -99,13 +103,17 @@ interface GhostPluginDetailViewProps {
   remote?: boolean;
   remoteFileUpdate?: boolean;
   ghost: InstalledGhost | null;
+  onSettingsRevealed?: () => void;
   sharePluginId?: string;
+  authorReviewPluginId?: string;
   detail: GhostPluginDetail;
   marketItem?: PluginMarketItem | null;
   installationPending?: boolean;
   panelStatus: string | null;
   enabledOverride?: boolean;
   onBack: () => void;
+  onManagePublication?: () => void;
+  onShowDetails?: () => void;
   onReviewChanged?: () => void;
   backLabel?: string;
   relatedCatalog?: PluginRelatedCatalog;
@@ -144,11 +152,15 @@ export function GhostPluginDetailView({
   remoteFileUpdate = false,
   remoteConfiguration,
   ghost,
+  onSettingsRevealed,
   sharePluginId,
+  authorReviewPluginId,
   detail,
   panelStatus,
   enabledOverride,
   onBack,
+  onManagePublication,
+  onShowDetails,
   onReviewChanged,
   backLabel,
   relatedCatalog,
@@ -177,14 +189,24 @@ export function GhostPluginDetailView({
   onIconLoadError,
 }: GhostPluginDetailViewProps) {
   const { t, i18n } = useTranslation();
+  const settingsSection = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const section = settingsSection.current;
+    if (!onSettingsRevealed || !section) return;
+    section.scrollIntoView({ block: 'start' });
+    section.focus({ preventScroll: true });
+    onSettingsRevealed();
+  }, [onSettingsRevealed]);
   const uiLanguage = i18n.resolvedLanguage ?? i18n.language;
   const presentationOrigin = marketItem ? pluginPresentationOrigin(marketItem) : detail.origin;
   const organizationAdopted = marketItem ? isOrganizationAdoptedPlugin(marketItem) : detail.organizationAdopted === true;
   const publisherKind = marketItem?.sourceType === 'server' && marketItem.scope === 'public'
     ? marketItem.publisherKind : detail.publisherKind;
-  const installationLabel = detail.installationLabelKey
+  const byokManagedLabel = detail.byokManagedBy ? t('newChat.pluginEngines.byokEnterpriseManaged') : undefined;
+  const byokProviderNames = detail.byokManagedBy?.join(' · ');
+  const installationLabel = byokManagedLabel ?? (detail.installationLabelKey
     ? t(`settings.ghosts.detail.${detail.installationLabelKey}`, { name: detail.installationNamespace })
-    : undefined;
+    : undefined);
   const updateProgress = usePluginInstallProgress(remote ? null : marketItem?.pluginId);
   const updateFailed = updateProgress?.download.phase === 'failed';
   const updateLabel =
@@ -199,11 +221,12 @@ export function GhostPluginDetailView({
   const [taskApprovalPending, setTaskApprovalPending] = useState(false);
   const [browserActivation, setBrowserActivation] = useState<{ id: string; state: 'pending' | 'done' | 'failed' } | null>(null);
   const needsReapproval = detail.approvalState !== 'approved';
+  const restartRequired = !remote && detail.restartRequired === true;
   const enabled = (enabledOverride ?? detail.enabled) && !needsReapproval;
   const primaryAction = ghostPrimaryAction(detail);
   const authorizationExpired = !remote && enabled && detail.oauthAuthorizationExpired;
   const primaryEnabled =
-    enabled &&
+    enabled && !restartRequired &&
     (primaryAction === 'panel' ||
       (primaryAction === 'command' && detail.canUse));
   const hasGithubConnection =
@@ -224,13 +247,15 @@ export function GhostPluginDetailView({
     detail.hasTaskPreferences ||
     remoteUseEngines.length > 0;
   const summary = ghostPluginSummary(detail.description, detail.ghostId);
-  const localUpdateAvailable = (!remote || remoteFileUpdate) && ghost?.publishingSource?.kind !== 'public-market';
+  const localUpdateAvailable = !detail.byokManagedBy && (!remote || remoteFileUpdate) && ghost?.publishingSource?.kind !== 'public-market';
   const hasAdditionalActions = localUpdateAvailable || onExport !== undefined;
   const { readme } = usePluginReadme(
     ghost ? `${detail.id}@${ghost.manifest.version}@${uiLanguage}` : null,
     ghost?.manifest.readme && !remote ? () => window.electronAPI.ghosts.readme(detail.id, uiLanguage) : null,
   );
-  const permissionFacts = usePluginDetailPermissionFacts(detail.permissions.filter(item => item.kind !== 'tool'), ghost?.manifest);
+  const membershipKind = useOptionalAuthUser()?.membershipKind;
+  const identitySource = pluginIdentitySourceOfOrigin(presentationOrigin, ghost && !remote ? { ghost, membershipKind } : undefined);
+  const permissionFacts = usePluginDetailPermissionFacts(detail.permissions.filter(item => item.kind !== 'tool'), ghost?.manifest, identitySource);
   const toolUiDeclared = Boolean(ghost && pluginHasToolUi(ghost.manifest));
   const accountReuseDeclared = ghost?.manifest.network?.secrets?.some(
     secret => !secret.source || secret.source === 'user' || secret.source === 'oauth',
@@ -251,6 +276,11 @@ export function GhostPluginDetailView({
   const localShareAvailable = !remote && ghost?.publishingSource?.kind === 'local' &&
     ghost.approval.state === 'approved' && ghost.namespaceState === 'confirmed' && (ghost.namespace === null || ghost.namespace === 'local') &&
     !ghost.builtin;
+  const detailIcon = useProjectedInstalledPluginIcon({
+    iconDataUrl: detail.iconDataUrl,
+    localIconDataUrl: ghostPluginIconSource(ghost?.iconDataUrl),
+    marketItem,
+  });
 
   if (shareManageEngine) {
     return (
@@ -275,7 +305,8 @@ export function GhostPluginDetailView({
 
   return (
     <PluginDetailReviewNavigation identity={`installed:${detail.id}`}
-      pluginId={!remote && marketItem?.sourceType === 'server' ? marketItem.pluginId : undefined}
+      marketItem={marketItem} onShowDetails={onShowDetails}
+      pluginId={remote ? undefined : marketItem?.sourceType === 'server' ? marketItem.pluginId : authorReviewPluginId}
       name={detail.name} installedVersion={detail.version} onChanged={onReviewChanged}>
     {({ openReviews, showShortcut, leaveDetail, renderDetails }) => (
     <PluginInstalledDetailFrame
@@ -290,7 +321,7 @@ export function GhostPluginDetailView({
           {openReviews ? <span hidden={!showShortcut} className={showShortcut ? undefined : 'hidden'}>
             <Button variant="secondary" size="sm" onClick={openReviews}>{t('settings.ghosts.reviews.view')}</Button>
           </span> : null}
-          {sharePluginId ? <PluginShareButton pluginId={sharePluginId} /> : localShareAvailable && ghost ? <PluginShareButton ghost={ghost} /> : null}
+          {sharePluginId ? <PluginShareButton pluginId={sharePluginId} allowReview={!remote} onReviewChanged={onReviewChanged} /> : localShareAvailable && ghost ? <PluginShareButton ghost={ghost} /> : null}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <Tip text={t('settings.ghosts.detail.moreActions')}>
@@ -308,7 +339,7 @@ export function GhostPluginDetailView({
               {localUpdateAvailable ? (
                 <DropdownMenuItem
                   onSelect={onUpdateFromFile}
-                  disabled={updateBusy}
+                  disabled={updateBusy || restartRequired}
                 >
                   {t('settings.ghosts.detail.updateFromFile')}
                 </DropdownMenuItem>
@@ -325,7 +356,7 @@ export function GhostPluginDetailView({
               {hasAdditionalActions ? (
                 <DropdownMenuSeparator />
               ) : null}
-              <DropdownMenuItem
+              {!detail.byokManagedBy && <DropdownMenuItem
                 onSelect={onUninstall}
                 disabled={updateBusy}
                 variant="danger"
@@ -333,13 +364,14 @@ export function GhostPluginDetailView({
               >
                 <Trash2 size={15} aria-hidden="true" />
                 {t('settings.ghosts.uninstall')}
-              </DropdownMenuItem>
+              </DropdownMenuItem>}
             </DropdownMenuContent>
           </DropdownMenu>
         </>}
     >
         <PluginDetailHeader
           renderDetails={renderDetails}
+          onReviews={openReviews}
           id={detail.id}
           name={detail.name}
           description={summary}
@@ -347,7 +379,7 @@ export function GhostPluginDetailView({
           fallbackFacts={{
             permissionCount: permissionFacts.length,
             toolCount: detail.tools.length,
-            source: presentationOrigin ? t(`settings.ghosts.page.origin.${presentationOrigin}`) : undefined,
+            source: byokManagedLabel ?? (presentationOrigin ? t(`settings.ghosts.page.origin.${presentationOrigin}`) : undefined),
           }}
           author={detail.author}
           version={detail.version}
@@ -355,11 +387,27 @@ export function GhostPluginDetailView({
           origin={presentationOrigin}
           publisherKind={publisherKind}
           organizationAdopted={organizationAdopted}
+          byokManaged={Boolean(detail.byokManagedBy)}
           installationPending={installationPending}
           versionLabel={updateVersion ? 'installed' : 'current'}
-          iconDataUrl={detail.iconDataUrl}
-          onIconLoadError={onIconLoadError}
-          sourceNotice={marketItem && marketItem.sourceType !== 'server' ? (
+          iconDataUrl={detailIcon.iconDataUrl}
+          placeholderIconDataUrl={detailIcon.placeholderIconDataUrl}
+          iconAbsent={detailIcon.iconAbsent}
+          onIconLoad={detailIcon.onIconLoad}
+          onIconLoadError={
+            detailIcon.onIconLoadError
+              ? () => detailIcon.onIconLoadError?.(onIconLoadError)
+              : onIconLoadError
+          }
+          sourceNotice={byokProviderNames ? (
+            <p className="mt-3 text-12 leading-[1.667] text-[var(--text-tertiary)]">
+              <span>{t('newChat.pluginEngines.byokManagedInstallation')}</span> · <span>{t('newChat.pluginEngines.byokManaged', { name: byokProviderNames })}</span>
+            </p>
+          ) : !remote && !detail.byokManagedBy && detail.byokBindingRequired ? (
+            <p className="mt-3 text-13 leading-[1.54] text-[var(--text-secondary)]">
+              {t('newChat.pluginEngines.byokBindingRequired')}
+            </p>
+          ) : !detail.byokManagedBy && marketItem && marketItem.sourceType !== 'server' ? (
             <p className="mt-3 text-12 leading-[1.667] text-[var(--text-tertiary)]">
               {t('settings.ghosts.installConsent.customMarketSourceNotice')}
             </p>
@@ -378,7 +426,7 @@ export function GhostPluginDetailView({
                 </Button>
               ) : (
                 <>
-                  {updateProgress && (!updateFailed || updateVersion) ? (
+                  {!restartRequired && updateProgress && (!updateFailed || updateVersion) ? (
                     <PluginInstallRing
                       label={updateLabel}
                       progress={updateProgress}
@@ -394,11 +442,11 @@ export function GhostPluginDetailView({
                       loading={updateBusy}
                       type="button"
                       onClick={onUpdate}
-                      disabled={updateBusy}
+                      disabled={updateBusy || restartRequired}
                       aria-label={updateLabel}
                       aria-busy={updateBusy || undefined}
                     >
-                      {updateFailed ? (
+                      {updateFailed && !restartRequired ? (
                         t('commonUi.retry')
                       ) : (
                         <>
@@ -429,7 +477,12 @@ export function GhostPluginDetailView({
                   )}
                 </Button>
               ) : null}
-              {!publicationBlocked && onContribute ? (
+              {onManagePublication ? (
+                <Button variant="secondary" size="lg" onClick={onManagePublication}>
+                  {t('settings.ghosts.contribution.publishing')}
+                  <ChevronRight size={14} aria-hidden="true" className="text-[var(--text-secondary)]" />
+                </Button>
+              ) : !publicationBlocked && onContribute ? (
                 <Button
                   variant="secondary"
                   size="lg"
@@ -444,8 +497,13 @@ export function GhostPluginDetailView({
             </>
           }
           enableControl={<PluginDetailEnableControl name={detail.name} enabled={enabled}
-            disabled={toggleDisabled || needsReapproval} onToggle={onToggle} />}
+            disabled={toggleDisabled || needsReapproval || restartRequired} onToggle={onToggle} />}
           notices={<>
+          {restartRequired ? (
+            <p role="status" className="mt-3 text-13 text-[var(--warning-fg)]">
+              {t('settings.ghosts.errors.restartRequired')}
+            </p>
+          ) : null}
           {needsReapproval ? (
             <div className={cn('mt-5 rounded-xl px-4 py-3.5', DETAIL_SURFACE_CLASS)} role="status">
               <p className="text-13 font-medium text-[var(--text-primary)]">
@@ -537,21 +595,23 @@ export function GhostPluginDetailView({
               ) : null}
               {detail.hasSettingsUi ? (
                 ghost ? (
-                  <GhostSettingsWebview
-                    reloadKey={githubConnectionVersion}
-                    account={
-                      hasGithubConnection ? (
-                        <GithubAccountCard
-                          pluginSettings
-                          includeEvents={ghost.manifest.id === 'cindy-github' && ghost.namespace === null}
-                          onConnected={() => setGithubConnectionVersion((version) => version + 1)}
-                        />
-                      ) : undefined
-                    }
-                    ghost={ghost}
-                    title={t('settings.ghosts.detail.settingsTitle', { name: detail.name })}
-                    appearance="plugin"
-                  />
+                  <div ref={settingsSection} tabIndex={-1}>
+                    <GhostSettingsWebview
+                      reloadKey={githubConnectionVersion}
+                      account={
+                        hasGithubConnection ? (
+                          <GithubAccountCard
+                            pluginSettings
+                            includeEvents={ghost.manifest.id === 'cindy-github' && ghost.namespace === null}
+                            onConnected={() => setGithubConnectionVersion((version) => version + 1)}
+                          />
+                        ) : undefined
+                      }
+                      ghost={ghost}
+                      title={t('settings.ghosts.detail.settingsTitle', { name: detail.name })}
+                      appearance="plugin"
+                    />
+                  </div>
                 ) : (
                   <div
                     className={cn(
@@ -686,13 +746,14 @@ export function GhostPluginDetailView({
 
         <PluginDetailRecord key={`record:${detail.id}`}>
           <PluginPermissionSummary items={permissionFacts} />
-          {!remote && libraryDeclared ? <GhostLibrarySection ghostId={detail.id} /> : null}
+          {!remote ? <PluginIdentityUseRow manifest={ghost?.manifest} origin={presentationOrigin} /> : null}
+          {!remote && libraryDeclared ? <GhostLibrarySection ghostId={detail.id} enabled={enabled} /> : null}
           <DetailsSection
             detail={remote ? { ...detail, installDir: null } : detail}
             marketItem={marketItem}
             panelStatus={panelStatus}
             installationLabel={installationLabel}
-            publisherDescription={<PluginPublisherDescription origin={presentationOrigin} kind={publisherKind} organizationAdopted={organizationAdopted} />}
+            publisherDescription={!detail.byokManagedBy && <PluginPublisherDescription origin={presentationOrigin} kind={publisherKind} organizationAdopted={organizationAdopted} />}
           />
         </PluginDetailRecord>
         {!remote && !needsReapproval && !ghost?.retirement ? (

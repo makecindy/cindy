@@ -1,7 +1,8 @@
 import { usePreviewFocusReturn } from './PreviewChrome';
 import { AttachmentCollectionPreview, useOpeningCollection } from './AttachmentCollection';
+import { ActivePreviewCollection } from './AttachmentCollectionContext';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { FocusScope } from '@radix-ui/react-focus-scope';
 import { Copy, FolderOpen } from 'lucide-react';
@@ -15,22 +16,66 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { isLightboxCovered, useLightboxLayerPresence } from '@/lib/lightboxLayer';
 import { registerMedia } from '@/lib/mediaPlaybackBus';
+import { useSidebarTargetSessionId } from '@/features/cc-agent/embeddedSessionNavigation';
+import { getMediaPreviewOpenPreference } from '@/hooks/useMediaPreviewOpenPreference';
+import { useChatSessionFile } from './ChatSessionFileContext';
 import { useVideoContextMenu } from './useVideoContextMenu';
+import {
+  canOpenMediaInSidebar,
+  MediaSidebarAction,
+  mediaSidebarFallbackKey,
+  openMediaInSidebar,
+} from './MediaSidebarAction';
+import { useAutoOpenInSidebar, useAutoSidebarPreviewDisabled } from './SidebarPreviewAction';
 import { PREVIEW_PANEL_CLASS, PREVIEW_PANEL_STYLE, PreviewHeader, PreviewFooter, PreviewScrim } from './PreviewChrome';
 import { previewSourceName } from '@cindy/maker-shared/attachment-preview';
 import { Z_INDEX_LAYERS } from '@/styles/generated/token-mappings';
+import {
+  isRemoteMediaUrl,
+  nextRemoteMediaManualRetryToken,
+  toRemoteMediaManualRetryUrl,
+} from '../../../shared/remoteMediaUrl';
 
 interface VideoLightboxProps {
   trackPresence?: boolean;
   src: string;
   filename?: string;
+  sessionId?: string;
   kind?: 'video' | 'audio';
   initialTime?: number;
+  forceModal?: boolean;
   onClose: (time?: number) => void;
 }
 
 export function VideoLightbox(props: VideoLightboxProps) {
+  const { t } = useTranslation();
+  const collection = useContext(ActivePreviewCollection);
+  const disabled = useAutoSidebarPreviewDisabled();
+  const file = useChatSessionFile();
+  const target = useSidebarTargetSessionId(file.disableFileSidebar ? undefined : props.sessionId ?? file.sessionId);
+  const kind = props.kind ?? 'video';
+  const suppressModal = useAutoOpenInSidebar({
+    enabled:
+      !props.forceModal &&
+      !disabled &&
+      !collection &&
+      getMediaPreviewOpenPreference() === 'sidebar' &&
+      Boolean(target) &&
+      canOpenMediaInSidebar({ kind, src: props.src }),
+    open: (isCurrent) =>
+      openMediaInSidebar({
+        target: target!,
+        kind,
+        src: props.src,
+        filename: props.filename,
+        time: props.initialTime && props.initialTime > 0 ? props.initialTime : undefined,
+        isCurrent,
+        fallbackName: t(mediaSidebarFallbackKey(kind)),
+      }),
+    onOpened: () => props.onClose(props.initialTime),
+  });
   const items = useOpeningCollection(props.src);
+  if (suppressModal) return null;
   return items ? (
     <AttachmentCollectionPreview
       items={items}
@@ -57,6 +102,7 @@ function releaseMediaElement(el: HTMLMediaElement | null): void {
 function VideoLightboxContent({
   src,
   filename,
+  sessionId,
   kind = 'video',
   initialTime = 0, onClose, trackPresence }: VideoLightboxProps) {
   const restorePreviewFocus = usePreviewFocusReturn();
@@ -64,6 +110,11 @@ function VideoLightboxContent({
   const Media = kind === 'audio' ? 'audio' : 'video';
   const [isVisible, setIsVisible] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [manualRetry, setManualRetry] = useState<{ src: string; token: string } | null>(null);
+  const mediaSrc =
+    manualRetry?.src === src && isRemoteMediaUrl(src)
+      ? toRemoteMediaManualRetryUrl(src, manualRetry.token)
+      : src;
   const isClosingRef = useRef(false);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -84,12 +135,12 @@ function VideoLightboxContent({
     const el = videoRef.current;
     if (!el || isClosingRef.current) return;
     const unregister = registerMedia(el);
-    el.setAttribute('src', src);
+    el.setAttribute('src', mediaSrc);
     return () => {
       unregister();
       releaseMediaElement(el);
     };
-  }, [kind, src]);
+  }, [kind, mediaSrc]);
 
   useEffect(() => {
     const raf = requestAnimationFrame(() => setIsVisible(true));
@@ -201,6 +252,16 @@ function VideoLightboxContent({
       />
         <PreviewHeader
           name={filename ?? previewSourceName(src, t('attachmentPreview.video'))}
+          actions={
+            <MediaSidebarAction
+              kind={kind}
+              src={src}
+              filename={filename}
+              sessionId={sessionId}
+              mediaRef={videoRef}
+              onOpened={handleClose}
+            />
+          }
           onClose={handleClose}
           onMenuClose={() => {
             lastMenuCloseAt.current = performance.now();
@@ -271,7 +332,11 @@ function VideoLightboxContent({
               className="rounded-full border border-[var(--border-default)] px-4 py-2 text-sm"
               onClick={() => {
                 setFailed(false);
-                videoRef.current?.load();
+                if (isRemoteMediaUrl(src)) {
+                  setManualRetry({ src, token: nextRemoteMediaManualRetryToken() });
+                } else {
+                  videoRef.current?.load();
+                }
               }}
             >
               {t('attachmentPreview.retry')}

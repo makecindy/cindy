@@ -66,6 +66,30 @@ async function previousProcess(update: Record<string, unknown> = {}) {
 }
 
 describe('offline workspace relocation', () => {
+  it.each(['request', 'cancel', 'delete'])('rejects a retired %s while another migration still holds the lock', async kind => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const holder = withWorkspaceMoveDeletion(owner, bot, current, async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    try {
+      await entered.promise;
+      let valid = true;
+      const check = () => { if (!valid) throw new Error('original grant retired'); };
+      const remove = vi.fn(async () => {});
+      const waiting = kind === 'cancel' ? cancelWorkspaceMove(owner, bot, check)
+        : kind === 'delete' ? withWorkspaceMoveDeletion(owner, bot, check, remove)
+        : requestWorkspaceMove(owner, bot, target, check);
+      valid = false;
+      await expect(waiting).rejects.toThrow('original grant retired');
+      expect(remove).not.toHaveBeenCalled();
+      expect((await workspaceMoveStatus(owner, bot)).phase).toBe('none');
+    } finally {
+      release.resolve();
+      await holder;
+    }
+  });
   it('publishes a managed receipt only after pairing and checks it under the writer lock before every recovery mutation', async () => {
     await expect(requestWorkspaceMove(owner, bot, target, current, undefined, async () => {
       throw new Error('lost coverage');
@@ -86,7 +110,6 @@ describe('offline workspace relocation', () => {
     saved.value.pid = 2147483000;
     saved.value.processToken = saved.value.processToken.replace(/:[^:]+$/, ':previous-process');
     await fs.writeFile(saved.file, JSON.stringify(saved.value));
-    await expect(recoverWorkspaceMovesAtStartup(owner, true)).rejects.toThrow('MIGRATION_REQUIRES_MAINTENANCE_PROOF');
     await expect(recoverWorkspaceMovesAtStartup(owner, true, undefined, async () => {
       throw new Error('stale proof');
     })).rejects.toThrow('stale proof');
@@ -100,8 +123,72 @@ describe('offline workspace relocation', () => {
     expect(await fs.readFile(path.join(target, 'script.js'), 'utf8')).toBe('original-script');
     const done = await receipt();
     await fs.writeFile(done.file, JSON.stringify({ ...done.value, backupRemaining: true }));
-    await expect(recoverWorkspaceMovesAtStartup(owner, true)).rejects.toThrow('MIGRATION_REQUIRES_MAINTENANCE_PROOF');
+    await expect(recoverWorkspaceMovesAtStartup(owner, true, undefined, async () => {
+      throw new Error('stale proof');
+    })).rejects.toThrow('stale proof');
     expect((await receipt()).value.backupRemaining).toBe(true);
+  });
+
+  it('holds a managed receipt without exit proof and runs it once the Host verifies a handover proven by the old tree exit', async () => {
+    await requestWorkspaceMove(owner, bot, target, current, undefined, async () => {});
+    const hold = vi.fn(async () => 'hold' as const);
+    const verified = vi.fn(async () => {});
+    await recoverWorkspaceMovesAtStartup(owner, true, undefined, hold);
+    await recoverWorkspaceMovesAtStartup(owner, true);
+    expect((await workspaceMoveStatus(owner, bot)).phase).toBe('pending');
+    const saved = await receipt();
+    const livePeer = { ...saved.value, pid: process.ppid, processToken: saved.value.processToken.replace(/:[^:]+$/, ':live-peer') };
+    await fs.writeFile(saved.file, JSON.stringify(livePeer));
+    await expect(recoverWorkspaceMovesAtStartup(owner, true)).rejects.toThrow('MIGRATION_REQUIRES_MAINTENANCE_PROOF');
+    await recoverWorkspaceMovesAtStartup(owner, true, undefined, verified);
+    expect((await receipt()).value).toEqual(livePeer);
+    await recoverWorkspaceMovesAtStartup(owner, false, undefined, hold);
+    expect((await receipt()).value).toEqual(livePeer);
+    await expect(fs.stat(target)).rejects.toMatchObject({ code: 'ENOENT' });
+    const exited = { ...livePeer, pid: 2147483000 };
+    await fs.writeFile(saved.file, JSON.stringify(exited));
+    await recoverWorkspaceMovesAtStartup(owner, true, undefined, hold);
+    await recoverWorkspaceMovesAtStartup(owner, true);
+    expect((await receipt()).value).toEqual(exited);
+    expect(await workspaceMoveStatus(owner, bot)).toMatchObject({
+      phase: 'pending',
+      startupWarning: 'MIGRATION_WAITING_FOR_EXCLUSIVE_STARTUP',
+      workspaceAvailable: true,
+    });
+    await expect(fs.stat(target)).rejects.toMatchObject({ code: 'ENOENT' });
+    await recoverWorkspaceMovesAtStartup(owner, true, undefined, verified);
+    expect((await workspaceMoveStatus(owner, bot)).phase).toBe('completed');
+    expect(await fs.readFile(path.join(target, 'script.js'), 'utf8')).toBe('original-script');
+    await fs.writeFile(path.join(target, 'after-move.txt'), 'kept');
+    await recoverWorkspaceMovesAtStartup(owner, true, undefined, hold);
+    await recoverWorkspaceMovesAtStartup(owner, true);
+    expect((await receipt()).value.phase).toBe('completed');
+    expect(await fs.readFile(path.join(target, 'after-move.txt'), 'utf8')).toBe('kept');
+  });
+
+  it('keeps an interrupted managed move and its backup untouched until a verified handover arrives, then recovers it like an ordinary receipt', async () => {
+    await requestWorkspaceMove(owner, bot, target, current, undefined, async () => {});
+    const saved = await receipt();
+    const interrupted = {
+      ...saved.value,
+      pid: 2147483000,
+      processToken: saved.value.processToken.replace(/:[^:]+$/, ':crashed-successor'),
+      phase: 'copying',
+    };
+    await fs.writeFile(saved.file, JSON.stringify(interrupted));
+    await recoverWorkspaceMovesAtStartup(owner, true);
+    expect((await receipt()).value).toEqual(interrupted);
+    expect(await fs.readFile(path.join(source, 'script.js'), 'utf8')).toBe('original-script');
+    await recoverWorkspaceMovesAtStartup(owner, true, undefined, async () => {});
+    expect((await workspaceMoveStatus(owner, bot)).phase).toBe('completed');
+    expect(await fs.readFile(path.join(target, 'script.js'), 'utf8')).toBe('original-script');
+    const done = await receipt();
+    const retained = { ...done.value, backupRemaining: true };
+    await fs.writeFile(done.file, JSON.stringify(retained));
+    await recoverWorkspaceMovesAtStartup(owner, true, undefined, async () => 'hold' as const);
+    expect((await receipt()).value).toEqual(retained);
+    await recoverWorkspaceMovesAtStartup(owner, true, undefined, async () => {});
+    expect((await receipt()).value.backupRemaining).toBe(false);
   });
 
   it('cancels only a provably deleted, untouched orphan and remains cancelled on restart', async () => {
@@ -252,6 +339,12 @@ describe('offline workspace relocation', () => {
     expect(await fs.realpath(source)).toBe(await fs.realpath(target));
   });
 
+  async function sameReceipt(candidate: string, journal: string) {
+    if (path.basename(candidate) !== path.basename(journal)) return false;
+    const [actual, expected] = await Promise.all([candidate, journal].map(file => fs.stat(path.dirname(file), { bigint: true })));
+    return actual.dev === expected.dev && actual.ino === expected.ino;
+  }
+
   it.each(['other', 'default'] as const)('restores the last committed location when committing %s fails', async (destination) => {
     await moveTo(target);
     const nextTarget = destination === 'default' ? source : path.join(path.dirname(target), 'second-move');
@@ -260,7 +353,7 @@ describe('offline workspace relocation', () => {
     const journal = await receipt();
     const rename = fs.rename.bind(fs);
     vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
-      if (String(to) === journal.file) {
+      if (await sameReceipt(String(to), journal.file)) {
         const value = JSON.parse(await fs.readFile(from, 'utf8'));
         if (value.phase === 'completed') throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
       }
@@ -328,7 +421,7 @@ describe('offline workspace relocation', () => {
     const { file } = await receipt();
     const rename = fs.rename.bind(fs);
     vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
-      if (String(to) === file) throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
+      if (await sameReceipt(String(to), file)) throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
       return rename(from, to);
     });
     await expect(recoverWorkspaceMovesAtStartup(owner, true)).resolves.toBeUndefined();
@@ -366,7 +459,7 @@ describe('offline workspace relocation', () => {
       const { file } = await receipt();
       const rename = fs.rename.bind(fs);
       vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
-        if (String(to) === file) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+        if (await sameReceipt(String(to), file)) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
         return rename(from, to);
       });
       await expect(recoverWorkspaceMovesAtStartup(owner, true)).resolves.toBeUndefined();
@@ -394,7 +487,7 @@ describe('offline workspace relocation', () => {
     const { file } = await receipt();
     const rename = fs.rename.bind(fs);
     vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
-      if (String(to) === file && JSON.parse(await fs.readFile(from, 'utf8')).phase === 'completed')
+      if (await sameReceipt(String(to), file) && JSON.parse(await fs.readFile(from, 'utf8')).phase === 'completed')
         throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' });
       return rename(from, to);
     });

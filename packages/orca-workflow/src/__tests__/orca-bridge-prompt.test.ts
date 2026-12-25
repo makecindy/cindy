@@ -195,6 +195,7 @@ describe('renderOrcaLeadSystemPrompt', () => {
     );
     expect(prompt).toContain('6. When a worker report arrives (prefixed with [From Orca Worker ...]), review it');
     expect(prompt).toContain('If you see "[Auto-bridged: ...]" in a worker message');
+    expect(prompt).toContain('[Auto-bridged: 跟进事件] identifies a system-forwarded follow-up event. It does not resolve a pending Worker report.');
     expect(prompt).not.toContain('prefixed with [From Orca Worker].');
   });
 
@@ -326,4 +327,14 @@ describe('renderOrcaWorkerSystemPrompt', () => {
       'Show the native subagent identifier, assigned task, and actual terminal status',
     );
   });
+});
+
+it('routes Worker questions to the Lead and preserves approval tools', () => {
+  const prompt = renderOrcaWorkerSystemPrompt({ workerId: 'worker', sessionId: 'worker-session',
+    workflowId: 'team', leadSessionId: 'lead' });
+  expect(prompt).toContain('never open or manage user question cards');
+  expect(prompt).toContain('Ask your Lead via send_to_lead');
+  expect(prompt).toContain('please reply via send_to_worker');
+  expect(prompt).toContain('Keep required permission checks, plan reviews and login or verification handoffs intact.');
+  expect(renderOrcaLeadSystemPrompt(null)).not.toContain('never open or manage user question cards');
 });

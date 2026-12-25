@@ -1,4 +1,23 @@
-import { ScheduleQueueInterruptedError } from '@cindy/maker-scheduler';
+import { DeviceLinkError } from '@cindy/device-link';
+import { EventEmitter } from 'node:events';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { drizzle } from 'drizzle-orm/better-sqlite3';
+import { createBetterSqliteDatabase } from '../../localDb/betterSqliteFactory';
+import { loadSqliteVec } from '../../localDb/__tests__/sqliteVecTestUtils';
+import { runMigrationReplay } from '../../localDb/migrationRunner';
+import { createDbClientForHandle } from '../../localDb/client/createDbClientForHandle';
+import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current';
+import * as schema from '../../localDb/schema';
+import { restoreRotatedBotCanonicalSessions } from '../../localDb/ipc/botCanonicalRotationCore';
+import { DrizzleScheduleStorage } from '../storage';
+import * as scheduleGrants from '../feishuDeliveryStore';
+import { createScheduleReplyOriginFiles } from '../replyOriginFilesCore';
+import { Scheduler, ScheduleQueueInterruptedError } from '@cindy/maker-scheduler';
+import { scheduleFailureMessageKey } from '@cindy/maker-shared/schedule-model';
+import type { PluginEngineView } from '../../../shared/pluginEngines';
+import { admitPluginEngineSwitchTarget } from '../../maker-ipc/pluginEngineSessionAdmission';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 
 vi.mock('electron', () => ({ app: { getPath: () => '/tmp/cindy-scheduler-test' } }));
@@ -13,24 +32,28 @@ vi.mock('original-fs', async () => {
 });
 
 import { AcceptedCallbackDispatchCancelled } from '../../maker-ipc/acceptedCallbackRunner.js';
+import { acceptSessionRuntimeMutation, clearSessionRuntimeControlState } from '../../maker-ipc/sessionRuntimeControl.js';
 import { INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS } from '../../maker-ipc/interruptedTurnAutoResume.js';
 
 import { Session as RealSession } from '@cindy/maker-core';
 import type { AgentEvent, Maker, Session, SessionSendResult } from '@cindy/maker-core';
 import { SCHEDULER_RUN_ID_VENDOR_OPTION } from '@cindy/maker-scheduler';
-import type { FireContext, Logger, Notifier, Schedule, ScheduleRun, Scheduler } from '@cindy/maker-scheduler';
+import type { FireContext, Logger, Notifier, Schedule, ScheduleRun } from '@cindy/maker-scheduler';
 import type { ProviderView } from '@cindy/model-providers';
 import { withQuietRunArchive } from '../quietRunArchive.js';
 import {
+  applyScheduledModelSelection,
+  createScheduledModelScope,
   resolveScheduledModelSelection,
+  type ScheduledModelSelection,
+  ScheduledModelSelectionApplyError,
   ScheduledModelSelectionBusyError,
 } from '../../maker-ipc/scheduledModelSelection';
-import { createScheduledSessionBootstrap } from '../../maker-ipc/scheduledSessionBootstrap';
+import { createScheduledSessionBootstrap, ScheduledOwnerChangedError } from '../../maker-ipc/scheduledSessionBootstrap';
 import {
   setCodexAppliedCustomProviderRoutes,
   type CodexCustomProviderRoute,
 } from '../../maker-host/codex-custom-provider-route.js';
-
 const mocks = vi.hoisted(() => ({
   createMessage: vi.fn(),
   getSessionRowSnapshot: vi.fn(),
@@ -76,6 +99,8 @@ vi.mock('../../localDb/ipc/messages.js', () => ({
 
 vi.mock('../../localDb/ipc/sessions.js', () => ({
   getSessionRowSnapshot: mocks.getSessionRowSnapshot,
+  getSessionRowSnapshotStrict: mocks.getSessionRowSnapshot,
+  restoreArchivedSessionForSend: vi.fn(),
   getSessionFsSnapshot: mocks.getSessionFsSnapshot,
   touchUserSendInDb: vi.fn().mockResolvedValue(undefined),
 }));
@@ -93,6 +118,16 @@ vi.mock('../../maker-ipc/register.js', () => ({
 
 vi.mock('../workdir-resolver', () => ({
   resolveWorkingDir: mocks.resolveWorkingDir,
+}));
+
+vi.mock('../../device-link/deviceName.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../device-link/deviceName.js')>()),
+  deviceName: () => 'Mac Studio',
+}));
+
+vi.mock('../../device-link/settings-store.desktop.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../device-link/settings-store.desktop.js')>()),
+  readLastKnownDeviceNames: () => ({ ['a0a1a2a3'.repeat(8)]: 'Mac mini' }),
 }));
 
 vi.mock('../../task-migration/moveFence', () => ({
@@ -115,12 +150,15 @@ import {
   type SchedulerQueueDeps,
 } from '../runner.desktop';
 import { isHeadlessGhostSetupTurn } from '../../mcp-integrations/ghostSetupInteractionSurface';
+import { installSleepAware } from '../../sleepAware.js';
 import { withScheduleLock } from '../scheduleLock';
+import { ScheduleReplyOrigins, withScheduleReplyOrigin } from '../replyOrigin';
+import { scheduledReplyRequest, scheduleReplyOrigins } from '../replyOrigin.desktop';
 import { AgentInputCoordinator } from '../../maker-ipc/agent-input-coordinator.desktop.js';
 import { GitSnapshotCoordinator } from '../../git-snapshot/gitSnapshotCoordinator.js';
 import { SnapshotOperationDeadlineError } from '../../utils/operationBudget.js';
 import { createSchedulerQueueBridge, prepareQueuedPromptSnapshot, type SchedulerQueuedPromptObserver } from '../../maker-ipc/schedulerQueueBridge.js';
-import { createInputEnqueueHarness, createUsageLimitedTurnErrorHarness } from '../../maker-ipc/__tests__/inputEnqueueHarness.js';
+import { createSchedulerDispatchRecoveryHarness, createInputEnqueueHarness, createUsageLimitedTurnErrorHarness } from '../../maker-ipc/__tests__/inputEnqueueHarness.js';
 import { createQueuedAcceptedCallbacks } from '../../maker-ipc/queuedAcceptedCallbacks.js';
 import { runSchedulerQueuedPreparation, type SchedulerQueuedPreparation } from '../../maker-ipc/schedulerQueuedPreparation.js';
 import { createInterruptedTurnAutoResumeHooks } from '../../maker-ipc/interruptedTurnAutoResumeHooks.js';
@@ -404,6 +442,7 @@ function createQueueHarness(opts: {
     },
     async acceptRaw(permissions = { permissionMode: 'ask', planMode: false }) {
       const request = enqueueCalls.at(-1);
+      request?.onQueuedPermissions?.(permissions);
       try { await request?.onPreparing?.(); }
       catch (error) { request?.onPreparationFailed?.(error); return; }
       await enqueueCalls.at(-1)?.onAccepted(permissions);
@@ -433,12 +472,17 @@ function createRunnerHarness(
     metaModel?: string;
     checkModelRoute?: MakerScheduleRunnerDeps['checkModelRoute'];
     acquirePendingAgentSwitch?: MakerScheduleRunnerDeps['acquirePendingAgentSwitch'];
+    applyQueuedModelSelection?: MakerScheduleRunnerDeps['applyQueuedModelSelection'];
     prepareModelPreferences?: MakerScheduleRunnerDeps['prepareModelPreferences'];
     resolveModelSelection?: MakerScheduleRunnerDeps['resolveModelSelection'];
     bootstrapSession?: MakerScheduleRunnerDeps['bootstrapSession'];
+    replyRequest?: MakerScheduleRunnerDeps['replyRequest'];
     applyPiModelSelectionUnderLock?: MakerScheduleRunnerDeps['applyPiModelSelectionUnderLock'];
     admitPluginEngine?: MakerScheduleRunnerDeps['admitPluginEngine'];
+    resolvePluginSkillProjection?: MakerScheduleRunnerDeps['resolvePluginSkillProjection'];
+    hookEnv?: MakerScheduleRunnerDeps['hookEnv'];
     modelGroupStart?: MakerScheduleRunnerDeps['modelGroupStart'];
+    resolveBoundModelGroup?: MakerScheduleRunnerDeps['resolveBoundModelGroup'];
   } = {},
 ) {
   const logger = createLogger();
@@ -475,8 +519,10 @@ function createRunnerHarness(
     logger,
     schedulerQueue,
     bootstrapSession: opts.bootstrapSession,
+    replyRequest: opts.replyRequest,
     checkModelRoute: opts.checkModelRoute,
     acquirePendingAgentSwitch: opts.acquirePendingAgentSwitch,
+    applyQueuedModelSelection: opts.applyQueuedModelSelection,
     prepareModelPreferences: opts.prepareModelPreferences,
     applyPiModelSelectionUnderLock: opts.applyPiModelSelectionUnderLock ?? (async (_id, model, providerId) => {
       await liveSession.setModel(model, { providerId });
@@ -485,7 +531,10 @@ function createRunnerHarness(
     }),
     resolveModelSelection: opts.resolveModelSelection,
     admitPluginEngine: opts.admitPluginEngine,
+    resolvePluginSkillProjection: opts.resolvePluginSkillProjection,
+    hookEnv: opts.hookEnv,
     modelGroupStart: opts.modelGroupStart,
+    resolveBoundModelGroup: opts.resolveBoundModelGroup,
   });
   return {
     runner,
@@ -509,6 +558,7 @@ function latestNotifiedRun(notifier: Notifier & { notify: ReturnType<typeof vi.f
 }
 
 beforeEach(() => {
+  clearSessionRuntimeControlState(SESSION_ID);
   setCodexAppliedCustomProviderRoutes([]);
   vi.clearAllMocks();
   mocks.isSessionInTurn.mockReturnValue(false);
@@ -525,6 +575,75 @@ beforeEach(() => {
 });
 
 describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
+  it.each([true, false])('runs a restored schedule once after a client ID collision (channel input: %s)', async channel => {
+    const root = mkdtempSync(join(tmpdir(), 'canonical-schedule-'));
+    const sqlite = createBetterSqliteDatabase(':memory:');
+    const db = drizzle(sqlite, { schema });
+    const client = createDbClientForHandle({ db: sqlite, drizzle: db });
+    const origins = new ScheduleReplyOrigins(() => createScheduleReplyOriginFiles(root, () => {}));
+    const read = vi.spyOn(scheduleReplyOrigins, 'read').mockImplementation(origins.read.bind(origins));
+    const grants = vi.spyOn(scheduleGrants, 'retargetScheduleGrants').mockResolvedValue(0);
+    const storage = new DrizzleScheduleStorage(() => db, vi.fn(), undefined, undefined, origins);
+    const session = createSessionHarness(async () => ({ accepted: true }));
+    const queue = createQueueHarness({ busy: false });
+    const { runner } = createRunnerHarness(session.session, queue.deps, { replyRequest: scheduledReplyRequest });
+    const scheduler = new Scheduler({ storage, runner });
+    const schedule = heartbeatSchedule({ targetSessionId: 'rotated', silentWhenIdle: false });
+    try {
+      loadSqliteVec(sqlite);
+      runMigrationReplay(sqlite, { drizzleDir: join(__dirname, '../../../..', 'drizzle') });
+      setCurrentDbClient(client, 'test-owner');
+      sqlite.exec(`
+        INSERT INTO sessions (id, source, status, created_at, updated_at)
+        VALUES ('bound-session', 'bot', 'archived', 1, 2), ('rotated', 'bot', 'active', 2, 3);
+        INSERT INTO bot_profiles (id, display_name, canonical_session_id, created_at, updated_at)
+        VALUES ('companion', 'Companion', 'rotated', 1, 2);
+        INSERT INTO bot_profile_versions (id, bot_id, version, created_at)
+        VALUES ('companion-v1', 'companion', 1, 1);
+        INSERT INTO bot_session_links (id, bot_id, session_id, role, created_at, archived_at)
+        VALUES ('history', 'companion', 'bound-session', 'history', 1, 2), ('active', 'companion', 'rotated', 'canonical', 2, NULL);
+        INSERT INTO bot_lifecycle_events (id, bot_id, session_id, event_type, payload_json, created_at)
+        VALUES ('rotation', 'companion', 'rotated', 'canonical-rotated', '{"previousCanonicalSessionId":"bound-session"}', 2);
+        INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at)
+        VALUES ('original', 'shared', 'bound-session', 'user', 'original', '{"imSource":{"im":"telegram"}}', 1),
+               ('input', 'shared', 'rotated', 'user', 'new', '{"imSource":{"im":"feishu"}}', 3);
+      `);
+      await withScheduleReplyOrigin({
+        targetSessionId: 'rotated', request: channel ? { sessionId: 'rotated', clientId: 'shared' } : undefined,
+      }, () => storage.insert(schedule));
+      await expect(restoreRotatedBotCanonicalSessions({
+        client, getScheduleReplyOrigins: () => origins, onScheduleChanged: vi.fn(), assertCurrent() {}, closeSession: async () => {},
+        ensureQueueRestored: async () => true, hasPendingInput: () => false,
+      })).resolves.toHaveLength(1);
+      expect(await storage.get(schedule.id)).toMatchObject({ id: schedule.id, targetSessionId: SESSION_ID });
+      const run = scheduler.runNow(schedule.id);
+      await Promise.race([vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1)), run]);
+      expect(enqueueLast(queue)).toMatchObject({
+        sessionId: SESSION_ID,
+        origin: { scheduleId: schedule.id },
+      });
+      expect(enqueueLast(queue).origin.replyRequest).toEqual(
+        channel ? { sessionId: SESSION_ID, clientId: 'restored:rotated:input:shared' } : undefined,
+      );
+      await queue.accept();
+      await vi.waitFor(() => expect(session.listenerCount()).toBe(1));
+      session.emit({ type: 'done', turnOrigin: enqueueLast(queue).origin, data: { text: 'received' }, source: 'claude-code' });
+      await run;
+      expect(queue.enqueueCalls).toHaveLength(1);
+      expect(sqlite.prepare('SELECT schedule_id, status FROM schedule_runs').all()).toEqual([
+        { schedule_id: schedule.id, status: 'success' },
+      ]);
+    } finally {
+      await scheduler.stop();
+      read.mockRestore();
+      grants.mockRestore();
+      clearCurrentDbClient(client);
+      await client.dispose();
+      sqlite.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it.each([{ busy: false, grouped: false }, { busy: true, grouped: false },
     { busy: false, grouped: true }, { busy: true, grouped: true }])(
     'inherits an ACP companion model without a temporary override (busy=$busy, grouped=$grouped)', async ({ busy, grouped }) => {
@@ -635,7 +754,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     const groupId = '20000000-0000-4000-8000-000000000100';
     const beginCindy = vi.spyOn(cindy, 'beginScheduledCindyGroupDelivery').mockResolvedValue({
       targetRoute: { groupId, sender: 'assistant', threadRootId: null, botId: null, implicit: false },
-      finish: finishCindy, advancePersistentBinding: vi.fn(),
+      finish: finishCindy, advanceHostScheduleUpdate: vi.fn(),
     });
     try {
       const h = createSessionHarness(async () => ({ accepted: true }));
@@ -649,6 +768,9 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       h.emit({ type: 'text', data: { text: result, isFinal: true, isFullText: true }, source: 'claude-code' });
       h.emit({ type: 'done', data: { status: 'success' }, source: 'claude-code' });
       expect((await fire).resultText).toBe(stop ? undefined : result);
+      const prompt = enqueueLast(queue).text;
+      expect(prompt.includes('Reply with exactly NO_REPLY')).toBe(group);
+      expect(prompt.includes('NO_REPLY would appear in chat')).toBe(!group);
       expect(finishFeishu).toHaveBeenCalledExactlyOnceWith(stop ? '' : result, stop);
       if (group) expect(finishCindy).toHaveBeenCalledExactlyOnceWith(stop ? '' : result, stop);
       else expect(beginCindy).not.toHaveBeenCalled();
@@ -680,6 +802,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     const persisted = vi.fn();
     const takeOver = vi.fn(() => ({ sessionTotal: 1, attempt: 1, maxAttempts: 3 }));
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: async (_sid, _message, _opts, sendOpts) => {
         await preparations.get('snapshot-run-input')?.onPreparing();
         sendOpts.persistUserMessage?.onPersisting?.();
@@ -801,6 +924,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     let attempts = 0;
     let scheduledItem: AgentInputQueuedMessage;
     const coordinator: AgentInputCoordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: async (id, _text, _opts, sendOpts) => {
         const clientId = sendOpts.persistUserMessage!.clientId;
         try {
@@ -946,6 +1070,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     let input!: ReturnType<typeof createInputEnqueueHarness>;
     let completion: Promise<{ runId: string }> | undefined;
     const coordinator = new AgentInputCoordinator({
+      closeSessionForRebuild: async () => {},
       sendToAgent: async (_sid, _message, createOpts, sendOpts) => {
         await input.preparations.get(sendOpts.persistUserMessage!.clientId)?.onPreparing?.();
         planState.enabled = createOpts.planMode === true;
@@ -1043,6 +1168,44 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       release();
       await ordinary;
       await resumed.catch(() => {});
+    }
+  });
+
+  it.each([true, false])('checks standalone ownership before admitting a detached continuation: %s', async active => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    const queue = createQueueHarness({ busy: false });
+    const ctx = { ...createFireContext(), resumeSessionId: SESSION_ID };
+    const schedule = heartbeatSchedule({ targetSessionId: undefined });
+    const isActiveStandaloneRun = vi.fn(() => active);
+    let record: string | null = null;
+    const origins = new ScheduleReplyOrigins(() => ({
+      assertCurrent() {}, async read() { return record; }, async write(_, next) { record = next; },
+    }));
+    await withScheduleReplyOrigin({ targetSessionId: 'old', request: { sessionId: 'old', clientId: 'input' } }, async () => {
+      await (await origins.prepare(schedule.id, 'old'))();
+    });
+    await (await origins.prepare(schedule.id, undefined, true))();
+    const read = vi.spyOn(scheduleReplyOrigins, 'read').mockImplementation(origins.read.bind(origins));
+    const { runner } = createRunnerHarness(h.session, queue.deps, { replyRequest: scheduledReplyRequest });
+    runner.attachScheduler({ isActiveStandaloneRun, isRunSilenced: () => false } as unknown as Scheduler);
+    const fire = runner.fireManualContinuation(schedule, ctx, queue.deps.enqueuePrompt);
+    const outcome = fire.catch(error => error);
+    try {
+      if (active) {
+        await Promise.race([vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1)), fire]);
+        expect(enqueueLast(queue).origin.replyRequest).toBeUndefined();
+        await queue.accept();
+        h.emit({ type: 'done', data: {}, source: 'claude-code' });
+        await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+      } else {
+        await expect(fire).rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
+        expect(queue.enqueueCalls).toHaveLength(0);
+      }
+      expect(isActiveStandaloneRun).toHaveBeenCalledWith(schedule.id, ctx.runId, SESSION_ID);
+    } finally {
+      read.mockRestore();
+      ctx.abortController.abort();
+      await outcome;
     }
   });
 
@@ -1147,6 +1310,8 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
   it.each([
     { effort: 'high' as const },
     { fastMode: false },
+    { fastMode: true },
+    { fastMode: 'ultrafast' as const },
   ])('refreshes inherited queued axes after settling the owner route: %j', async (override) => {
     const h = createSessionHarness(async () => ({ accepted: true }));
     h.setModel.mockImplementation(async (model: string) => { Object.assign(h.session, { model }); });
@@ -1158,7 +1323,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       metaFastMode: false,
       availableModels: [{ id: 'owner-new-model', efforts: ['low', 'high'], defaultEffort: 'low' }],
       prepareModelPreferences: vi.fn(async (_id: string, hasOverride: boolean) => {
-        expect(hasOverride).toBe(true);
+        expect(hasOverride).toBe(override.fastMode !== false);
         opts.metaModel = 'owner-new-model';
         opts.metaFastMode = true;
         Object.assign(h.session, { model: 'owner-new-model' });
@@ -1175,7 +1340,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     h.emit({ type: 'done', data: {}, source: 'pi' });
     await expect(outcome).resolves.toMatchObject({ sessionId: SESSION_ID });
     expect(h.setModel).toHaveBeenLastCalledWith('owner-new-model', { providerId: 'owner-new-source' });
-    expect(mocks.setSessionFastMode).toHaveBeenLastCalledWith(SESSION_ID, override.fastMode ?? true);
+    expect(mocks.setSessionFastMode).toHaveBeenLastCalledWith(SESSION_ID, override.fastMode === 'ultrafast' ? 'ultrafast' : true);
     if (override.effort) expect(h.setEffort).toHaveBeenLastCalledWith(override.effort);
     expect(opts.prepareModelPreferences).toHaveBeenCalledOnce();
   });
@@ -1258,9 +1423,15 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       metaModel: 'plugin-model', prepareModelPreferences, admitPluginEngine,
     });
     const ctx = createFireContext();
+    if (busy) ctx.sleepCatchUpPlannedAt = ctx.firedAt - 90_000;
     const outcome = runner.fire(heartbeatSchedule(), ctx).then(result => ({ result }), error => ({ error }));
     await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
     expect(queue.enqueueCalls[0]).toMatchObject({ sessionId: SESSION_ID, persistedContent: 'PR #971 heartbeat prompt' });
+    if (busy) {
+      expect(queue.enqueueCalls[0].text).toContain('started 90 seconds late.');
+    } else {
+      expect(queue.enqueueCalls[0].text).not.toContain('Catch-up after computer sleep');
+    }
     await queue.accept();
     await vi.waitFor(() => expect(h.listenerCount()).toBe(1));
     h.emit({ type: 'done', data: {} });
@@ -1273,6 +1444,131 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(admitPluginEngine).toHaveBeenLastCalledWith(expect.objectContaining({
       providerId: 'acp-plugin:test:engine', model: 'plugin-model',
     }));
+  });
+
+  it('keeps the bound model through a missing local catalog and only queues the next scheduled run once', async () => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    const model = 'model-a';
+    const engine: PluginEngineView = {
+      key: 'test:engine', providerId: 'acp-plugin:test:engine', ghostId: 'test', harnessId: 'engine',
+      name: 'Test engine', availability: { state: 'available' }, permissionModes: [], defaultPermissionMode: 'ask',
+      defaultModelAllowed: false, models: [{ id: model, displayName: 'A' }],
+      disabledModels: [{ id: 'model-b', displayName: 'B' }],
+    };
+    Object.assign(h.session, { agentKind: 'acp', model });
+    mocks.getSessionRowSnapshot.mockResolvedValue({
+      status: 'active', agentKind: 'acp', userSendAt: null, providerId: engine.providerId,
+    });
+    mocks.getSessionProvider.mockReturnValue(engine.providerId);
+    const queue = createQueueHarness({ busy: false });
+    let view = engine;
+    const { runner, notifier } = createRunnerHarness(h.session, queue.deps, {
+      metaModel: model,
+      admitPluginEngine: route => admitPluginEngineSwitchTarget(route, [view], undefined,
+        route.boundSession ? () => ({ disabledModels: ['model-b'] }) : undefined),
+    });
+    const schedule = heartbeatSchedule();
+    const fire = (runId: string) => runner.fire(schedule, { ...createFireContext(), runId });
+    const complete = async (runId: string) => {
+      const pending = fire(runId);
+      await vi.waitFor(() => expect(queue.enqueueCalls.at(-1)?.origin.runId).toBe(runId));
+      await queue.acceptRaw();
+      h.emit({ type: 'done', data: {}, turnOrigin: enqueueLast(queue).origin });
+      await expect(pending).resolves.toMatchObject({ sessionId: SESSION_ID });
+    };
+
+    await complete('before');
+    view = { ...engine, models: [], disabledModels: undefined };
+    await expect(fire('missing')).rejects.toMatchObject({ code: 'MODEL_CATALOG_UNCONFIRMED' });
+    expect(queue.enqueueCalls).toHaveLength(1);
+    const failed = latestNotifiedRun(notifier);
+    expect(failed).toMatchObject({ id: 'missing', sessionId: SESSION_ID, status: 'failed' });
+    expect(scheduleFailureMessageKey({ ...failed, runId: failed.id })).toBe('modelCatalogUnconfirmed');
+    expect(failed.errorMsg).not.toMatch(/没有开放|重新选择/);
+    expect(failed.errorMsg).not.toContain('重新选择模型');
+    view = engine;
+    await complete('after');
+    expect(queue.enqueueCalls.map(call => call.origin.runId)).toEqual(['before', 'after']);
+    expect(h.session.setModel).not.toHaveBeenCalled();
+    expect(h.session.model).toBe(model);
+  });
+
+  it.each([
+    { recovered: false, liveModel: '', expected: 'plugin-model' },
+    { recovered: true, liveModel: '  ', expected: 'plugin-model' },
+    { recovered: false, liveModel: 'other', expected: 'other' },
+    { recovered: true, liveModel: 'default', expected: 'default' },
+  ])('rechecks the linked engine with $expected during cold start (recovered=$recovered)', async ({ recovered, liveModel, expected }) => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(h.session, { agentKind: 'acp', model: 'plugin-model' });
+    const providerId = 'acp-plugin:test:engine';
+    mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', agentKind: 'acp', userSendAt: null, providerId });
+    const queue = createQueueHarness({ busy: true });
+    const admitPluginEngine = vi.fn(({ model }: { model: string }) => ({ model, effort: '' }));
+    const { runner } = createRunnerHarness(h.session, queue.deps, { metaModel: 'plugin-model', admitPluginEngine });
+    const fire = runner.fire(heartbeatSchedule(), createFireContext());
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    Object.assign(h.session, { model: liveModel });
+    const [item] = queue.enqueueCalls;
+    await item.onPreparing?.();
+    await item.onAccepted({ permissionMode: 'ask', planMode: false, recovered });
+    await vi.waitFor(() => expect(h.listenerCount()).toBe(1));
+    h.emit({ type: 'done', data: {} });
+    await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+    expect(admitPluginEngine).toHaveBeenLastCalledWith(expect.objectContaining({ providerId, model: expected }));
+    expect(h.session.setModel).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { start: '', stored: 'stored', expected: 'stored' },
+    { start: 'saved', stored: '', expected: 'saved' },
+    { start: 'saved', stored: 'new-choice', expected: 'new-choice' },
+  ])('preserves the linked model when metadata goes blank (stored=$stored)', async ({ start, stored, expected }) => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(h.session, { agentKind: 'acp', model: start });
+    const providerId = 'acp-plugin:test:engine';
+    const snapshot = { status: 'active', agentKind: 'acp', userSendAt: null, providerId };
+    mocks.getSessionRowSnapshot.mockResolvedValue({ ...snapshot, model: start || stored });
+    const queue = createQueueHarness({ busy: true });
+    const admitPluginEngine = vi.fn(({ model }: { model: string }) => ({ model, effort: '' }));
+    const opts = { metaModel: start, prepareModelPreferences: vi.fn(async () => undefined), admitPluginEngine };
+    const { runner } = createRunnerHarness(h.session, queue.deps, opts);
+    const fire = runner.fire(heartbeatSchedule(), createFireContext());
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    opts.metaModel = '';
+    Object.assign(h.session, { model: '' });
+    mocks.getSessionRowSnapshot.mockResolvedValue({ ...snapshot, model: stored });
+    await queue.accept();
+    await vi.waitFor(() => expect(h.listenerCount()).toBe(1));
+    h.emit({ type: 'done', data: {} });
+    await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+    expect(admitPluginEngine.mock.calls.map(([route]) => route.model)).toEqual([start || stored, expected]);
+  });
+
+  it.each(['provider', 'device'] as const)('does not use the previous model or default on a recovered empty %s switch', async drift => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(h.session, { agentKind: 'acp', model: 'saved' });
+    const providerId = 'acp-plugin:test:engine';
+    mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', agentKind: 'acp', userSendAt: null, providerId });
+    const queue = createQueueHarness({ busy: true });
+    const admitPluginEngine = vi.fn(({ model }: { model: string }) => ({ model, effort: '' }));
+    const { runner } = createRunnerHarness(h.session, queue.deps, { metaModel: 'saved', admitPluginEngine });
+    const ctx = createFireContext();
+    const outcome = runner.fire(heartbeatSchedule(), ctx).catch((error: unknown) => error);
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    const [item] = queue.enqueueCalls;
+    await item.onPreparing?.();
+    Object.assign(h.session, { model: '', agentDeviceId: drift === 'device' ? 'new-device' : null });
+    if (drift === 'provider') mocks.getSessionProvider.mockReturnValue('acp-plugin:other:engine');
+    try {
+      await item.onAccepted({ permissionMode: 'ask', planMode: false, recovered: true });
+    } catch (error) {
+      if (!(error instanceof AcceptedCallbackDispatchCancelled)) throw error;
+    }
+    h.emit({ type: 'done', data: {} });
+    expect(String(await outcome)).toContain('Scheduled model route changed');
+    expect(admitPluginEngine).toHaveBeenCalledOnce();
+    expect(ctx.onTurnActive).not.toHaveBeenCalled();
   });
 
   it.each(['before queueing', 'while queued'] as const)('fails a linked plugin-engine run whose engine was turned off %s', async (when) => {
@@ -1523,6 +1819,32 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     Object.assign(h.session, { agentDeviceId: 'other-mac' });
     await queue2.accept();
     expect(String(await drifted)).toContain('Scheduled model route changed');
+
+    Object.assign(h.session, { agentDeviceId: 'studio' });
+    const queue3 = createQueueHarness({ busy: true });
+    const { runner: runner3 } = createRunnerHarness(h.session, queue3.deps, {
+      admitPluginEngine,
+      modelGroupStart: {
+        prepare: vi.fn(async () => null),
+        canRoute: vi.fn(async () => true),
+        exists: vi.fn(async () => true),
+        isBound: vi.fn(() => true),
+      },
+    });
+    const smartSwitched = runner3.fire(
+      heartbeatSchedule({ model: undefined, modelAgentKind: undefined, modelGroup: 'src:acp-route' }),
+      createFireContext(),
+    );
+    await vi.waitFor(() => expect(queue3.enqueueCalls).toHaveLength(1));
+    Object.assign(h.session, { agentDeviceId: 'other-mac' });
+    await queue3.accept();
+    await vi.waitFor(() => expect(h.listenerCount()).toBe(1));
+    h.emit({ type: 'done', data: {} });
+    expect(await smartSwitched).toMatchObject({ sessionId: SESSION_ID });
+    expect(admitPluginEngine).toHaveBeenLastCalledWith(expect.objectContaining({
+      providerId: 'acp-plugin:agy:agy',
+      agentDeviceId: 'other-mac',
+    }));
   });
 
   it('dispatches a bound switch onto a remote plugin engine with its agentDeviceId intact', async () => {
@@ -1586,6 +1908,189 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(await fire).toMatchObject({ sessionId: SESSION_ID });
     expect(admitPluginEngine).toHaveBeenNthCalledWith(1, expect.objectContaining({ agentDeviceId: 'studio' }));
     expect(admitPluginEngine).toHaveBeenNthCalledWith(2, expect.objectContaining({ agentDeviceId: 'studio' }));
+  });
+
+  it('uses the active fallback route for an inherited heartbeat after automatic model fallback', async () => {
+    mocks.getSessionRowSnapshot.mockResolvedValue({
+      status: 'active',
+      userSendAt: null,
+      providerId: 'xd',
+      agentKind: 'codex',
+      agentDeviceId: null,
+      remoteHostId: null,
+    });
+    mocks.getSessionProvider.mockReturnValue('xd');
+    const harness = createSessionHarness(async () => ({ accepted: true }));
+    const requiresModelSwitchRebuild = vi.fn(async (model: string) => model === 'auto');
+    Object.assign(harness.session as unknown as Record<string, unknown>, {
+      agentKind: 'codex',
+      model: 'deepseek/deepseek-v4-pro',
+      requiresModelSwitchRebuild,
+    });
+    acceptSessionRuntimeMutation({
+      sessionId: SESSION_ID,
+      source: 'fallback',
+      deferred: false,
+      profile: {
+        agentKind: 'codex',
+        model: 'deepseek/deepseek-v4-pro',
+        providerId: 'xd',
+        agentDeviceId: null,
+        effort: 'high',
+        fastMode: false,
+      },
+    });
+    const queue = createQueueHarness({ busy: true });
+    const { runner } = createRunnerHarness(harness.session, queue.deps, {
+      metaModel: 'auto',
+      metaEffort: 'max',
+      prepareModelPreferences: vi.fn(async () => undefined),
+    });
+    const fire = runner.fire(
+      heartbeatSchedule({ agentKind: 'codex', model: undefined, modelAgentKind: undefined, providerId: undefined }),
+      createFireContext(),
+    );
+
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    await queue.accept();
+    await vi.waitFor(() => expect(harness.listenerCount()).toBe(1));
+    harness.emit({ type: 'done', data: {} });
+
+    await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+    expect(requiresModelSwitchRebuild).toHaveBeenCalledWith('deepseek/deepseek-v4-pro', { providerId: 'xd' });
+  });
+
+  it('does not backfill effort when a fallback override activates before heartbeat refresh', async () => {
+    mocks.getSessionRowSnapshot.mockResolvedValue({
+      status: 'active',
+      userSendAt: null,
+      providerId: 'xd',
+      agentKind: 'codex',
+      agentDeviceId: null,
+      remoteHostId: null,
+    });
+    mocks.getSessionProvider.mockReturnValue('xd');
+    const harness = createSessionHarness(async () => ({ accepted: true }));
+    const requiresModelSwitchRebuild = vi.fn(async () => false);
+    const setEffort = vi.fn(async () => undefined);
+    Object.assign(harness.session as unknown as Record<string, unknown>, {
+      agentKind: 'codex',
+      model: 'deepseek/deepseek-v4-pro',
+      requiresModelSwitchRebuild,
+      setEffort,
+    });
+    const prepareModelPreferences = vi.fn(async () => undefined);
+    prepareModelPreferences.mockImplementationOnce(async () => {
+      acceptSessionRuntimeMutation({
+        sessionId: SESSION_ID,
+        source: 'fallback',
+        deferred: false,
+        profile: {
+          agentKind: 'codex',
+          model: 'deepseek/deepseek-v4-pro',
+          providerId: 'xd',
+          agentDeviceId: null,
+          effort: 'low',
+          fastMode: false,
+        },
+      });
+    });
+    const queue = createQueueHarness({ busy: false });
+    const { runner } = createRunnerHarness(harness.session, queue.deps, {
+      metaModel: 'auto',
+      metaEffort: 'max',
+      prepareModelPreferences,
+    });
+    const fire = runner.fire(
+      heartbeatSchedule({
+        agentKind: 'codex',
+        effort: 'high',
+        model: undefined,
+        modelAgentKind: undefined,
+        providerId: undefined,
+      }),
+      createFireContext(),
+    );
+
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    await queue.accept();
+    await vi.waitFor(() => expect(harness.listenerCount()).toBe(1));
+    harness.emit({ type: 'done', data: {} });
+
+    await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+    expect(prepareModelPreferences).toHaveBeenNthCalledWith(1, SESSION_ID, true);
+    expect(requiresModelSwitchRebuild).toHaveBeenCalledWith('deepseek/deepseek-v4-pro', { providerId: 'xd' });
+    expect(setEffort).toHaveBeenCalledWith('high');
+    expect(mocks.backfillSessionMeta.mock.calls[0]?.[2]).toMatchObject({ effort: undefined, model: undefined });
+    for (const call of mocks.backfillSessionMeta.mock.calls) {
+      expect(call[2]?.effort).toBeUndefined();
+    }
+  });
+
+  it('backfills effort when a fallback override clears before heartbeat refresh', async () => {
+    mocks.getSessionRowSnapshot.mockResolvedValue({
+      status: 'active',
+      userSendAt: null,
+      providerId: 'xd',
+      agentKind: 'codex',
+      agentDeviceId: null,
+      remoteHostId: null,
+    });
+    mocks.getSessionProvider.mockReturnValue('xd');
+    const harness = createSessionHarness(async () => ({ accepted: true }));
+    const requiresModelSwitchRebuild = vi.fn(async () => false);
+    const setEffort = vi.fn(async () => undefined);
+    Object.assign(harness.session as unknown as Record<string, unknown>, {
+      agentKind: 'codex',
+      model: 'auto',
+      requiresModelSwitchRebuild,
+      setEffort,
+    });
+    acceptSessionRuntimeMutation({
+      sessionId: SESSION_ID,
+      source: 'fallback',
+      deferred: false,
+      profile: {
+        agentKind: 'codex',
+        model: 'deepseek/deepseek-v4-pro',
+        providerId: 'xd',
+        agentDeviceId: null,
+        effort: 'low',
+        fastMode: false,
+      },
+    });
+    const prepareModelPreferences = vi.fn(async () => undefined);
+    prepareModelPreferences.mockImplementationOnce(async () => {
+      clearSessionRuntimeControlState(SESSION_ID);
+    });
+    const queue = createQueueHarness({ busy: false });
+    const { runner } = createRunnerHarness(harness.session, queue.deps, {
+      metaModel: 'auto',
+      metaEffort: 'max',
+      prepareModelPreferences,
+    });
+    const fire = runner.fire(
+      heartbeatSchedule({
+        agentKind: 'codex',
+        effort: 'high',
+        model: undefined,
+        modelAgentKind: undefined,
+        providerId: undefined,
+      }),
+      createFireContext(),
+    );
+
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    await queue.accept();
+    await vi.waitFor(() => expect(harness.listenerCount()).toBe(1));
+    harness.emit({ type: 'done', data: {} });
+
+    await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+    expect(prepareModelPreferences).toHaveBeenNthCalledWith(1, SESSION_ID, true);
+    expect(requiresModelSwitchRebuild).toHaveBeenCalledWith('auto', { providerId: 'xd' });
+    expect(setEffort).toHaveBeenCalledWith('high');
+    expect(mocks.backfillSessionMeta.mock.calls[0]?.[2]).toMatchObject({ effort: 'high', model: undefined });
+    expect(mocks.backfillSessionMeta.mock.calls.at(-1)?.[2]).toMatchObject({ effort: 'high', model: undefined });
   });
 
   it('runs a bound follow-up on a scheduler-created plugin-engine task and refuses persistentSession', async () => {
@@ -1985,6 +2490,127 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(latestNotifiedRun(notifier).status).toBe('success');
   });
 
+  describe('bound task whose provider group picks another computer', () => {
+    const automation: ScheduledModelSelection = { agentKind: 'claude-code', agentDeviceId: 'mac-mini',
+      model: 'automation-model', providerId: 'anthropic', effort: 'high', fastMode: false };
+    const boundSchedule = () => heartbeatSchedule({ modelAgentKind: 'claude-code', modelAgentDeviceId: 'mac-mini',
+      model: automation.model, providerId: 'anthropic', effort: 'high', fastMode: false });
+
+    it.each([
+      { actual: {}, actualDevice: 'Mac Studio (this computer)' },
+      { actual: { agentDeviceId: 'share:b0b1b2b3-0000-4000-8000-000000000001' }, actualDevice: 'a shared computer (share:b0b1b2b3)' },
+      { actual: { agentDeviceId: 'f0'.repeat(32) }, actualDevice: 'another computer (f0f0f0f0)' },
+    ])('names the required and actual computer when the task moves while queued: $actualDevice', async ({ actual, actualDevice }) => {
+      const required = 'a0a1a2a3'.repeat(8);
+      const h = createSessionHarness(async () => ({ accepted: true }));
+      Object.assign(h.session, { model: automation.model, agentDeviceId: required });
+      mocks.getSessionProvider.mockReturnValue('anthropic');
+      const queue = createQueueHarness({ busy: false });
+      const { runner, logger } = createRunnerHarness(h.session, queue.deps, {
+        acquirePendingAgentSwitch: async () => ({ release: vi.fn(), selection: { ...automation, agentDeviceId: required } }),
+      });
+      const result = runner.fire(boundSchedule(), createFireContext()).catch((error: unknown) => error);
+      await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+      Object.assign(h.session, { agentDeviceId: null, ...actual });
+      await queue.accept();
+      expect(String(await result)).toContain(
+        `Scheduled model route changed before queued dispatch (device): required Mac mini (a0a1a2a3), actual ${actualDevice}`,
+      );
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('different computer'), {
+        scheduleId: 'schedule-hb', runId: 'run-q1', sessionId: SESSION_ID,
+        requiredDevice: 'Mac mini (a0a1a2a3)', actualDevice,
+      });
+    });
+
+    it('keeps running after a user message restored the task onto a different group member', async () => {
+      const owner: ScheduledModelSelection = { ...automation, model: 'owner-model' };
+      let row: ScheduledModelSelection = { ...automation, agentDeviceId: 'previous-member' };
+      let baseline: string | null = JSON.stringify({ ...owner, scopeId: 'earlier-run' });
+      const h = createSessionHarness(async () => ({ accepted: true }));
+      const place = (next: ScheduledModelSelection) => {
+        row = next;
+        Object.assign(h.session, { model: next.model, agentDeviceId: next.agentDeviceId ?? null });
+      };
+      const apply = (selection: ScheduledModelSelection) => applyScheduledModelSelection(selection, {
+        getTarget: async () => ({ ...row, status: 'active' }),
+        isBusy: () => false,
+        resolveSelection: async value => value,
+        switchHarness: async value => {
+          place({ ...value, agentDeviceId: null });
+          return { engineReady: true };
+        },
+        applyModel: async value => {
+          row = { ...row, model: value.model, providerId: value.providerId };
+          Object.assign(h.session, { model: value.model });
+        },
+      });
+      const scope = createScheduledModelScope({
+        read: async () => ({ profile: row, baseline }),
+        write: async (_id, next, _revision, _expected, restored) => {
+          if (!next) row = restored ?? row;
+          baseline = next ? JSON.stringify(next) : null;
+        },
+        isBusy: () => false,
+        createId: () => 'this-run',
+        apply: async (_id, profile) => apply(profile),
+      });
+      mocks.getSessionRowSnapshot.mockImplementation(async () => ({ status: 'active', ...row, agentKind: 'cc' }));
+      mocks.getSessionProvider.mockImplementation(() => row.providerId);
+
+      await scope.restoreBeforeSend(SESSION_ID);
+      expect(h.session).toMatchObject({ model: 'owner-model', agentDeviceId: null });
+
+      const queue = createQueueHarness({ busy: false });
+      const { runner, notifier } = createRunnerHarness(h.session, queue.deps, {
+        acquirePendingAgentSwitch: async (_id, _signal, selection) => {
+          await scope.begin(SESSION_ID);
+          return { release: vi.fn(), selection: await apply(selection!) };
+        },
+      });
+      const result = runner.fire(boundSchedule(), createFireContext()).catch((error: unknown) => error);
+      await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+      await queue.accept();
+      h.emit({ type: 'done', data: {}, source: 'claude-code' });
+      expect(await result).toMatchObject({ sessionId: SESSION_ID });
+      expect(latestNotifiedRun(notifier).status).toBe('success');
+    });
+
+    it.each([
+      { pinned: false, saved: 'mac-mini' },
+      { pinned: true, saved: null },
+    ])('follows the member that started instead of the saved computer unless pinned to the primary host: %j', async ({ pinned, saved }) => {
+      const h = createSessionHarness(async () => ({ accepted: true }));
+      const requested = { ...automation, agentDeviceId: saved };
+      let row: ScheduledModelSelection = requested;
+      mocks.getSessionRowSnapshot.mockImplementation(async () => ({ status: 'active', ...row, agentKind: 'cc' }));
+      mocks.getSessionProvider.mockImplementation(() => row.providerId);
+      const queue = createQueueHarness({ busy: false });
+      const { runner, maker, notifier } = createRunnerHarness(h.session, queue.deps, {
+        acquirePendingAgentSwitch: async () => ({ release: vi.fn(), selection: requested }),
+        bootstrapSession: createScheduledSessionBootstrap(async options => {
+          expect(options.agentDeviceId ?? null).toBe(saved);
+          row = { ...row, agentDeviceId: 'next-member', providerId: 'member-source' };
+          options.agentDeviceId = 'next-member';
+          options.providerId = 'member-source';
+          Object.assign(h.session, { model: automation.model, agentDeviceId: 'next-member' });
+          return { session: h.session };
+        }),
+      });
+      vi.mocked(maker.isSessionAlive).mockReturnValue(false);
+      const result = runner.fire({ ...boundSchedule(), modelAgentDeviceId: saved ?? '',
+        ...(pinned ? { primaryHostKey: 'plugin:rule' } : {}) }, createFireContext()).catch((error: unknown) => error);
+      await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+      await queue.accept();
+      if (pinned) {
+        expect(String(await result)).toContain('(device): required Mac Studio (this computer), actual another computer (next-member)');
+        return;
+      }
+      h.emit({ type: 'done', data: {}, source: 'claude-code' });
+      expect(await result).toMatchObject({ sessionId: SESSION_ID });
+      expect(latestNotifiedRun(notifier).status).toBe('success');
+    });
+  });
+
   it.each(['same route', 'changed saved provider', 'changed replacement model', 'SSH replacement'] as const)(
     'dispatches the queued Codex turn after a relink only on its selected route: %s', async (scenario) => {
       const selection = { agentKind: 'codex' as const, model: 'selected-model',
@@ -2233,6 +2859,8 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       expect(req.text).toContain('firedAtUtc: 2023-11-14T22:13:20.100Z');
       expect(req.text).toContain('firedAtInScheduleTimezone: 2023-11-15T06:13:20[Asia/Hong_Kong]');
       expect(req.text).toContain('[Silent scheduled run]');
+      expect(req.text.includes('briefly state what you checked and what you found')).toBe(source === 'user');
+      expect(req.text.includes('NO_REPLY would appear in chat')).toBe(source === 'user');
       expect(req.inheritTargetPlanMode).toBe(true);
       expect(req.persistedContent).toContain('PR #971 heartbeat prompt');
       expect(req.persistedContent).toBe(
@@ -2488,6 +3116,66 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(harness.vendorOptions[SCHEDULER_RUN_ID_VENDOR_OPTION]).toBeUndefined();
   });
 
+  it.each(['next turn', 'replacement session'] as const)(
+    'finishes a fast scheduled fallback on the %s when the failed turn emits no paired done',
+    async scenario => {
+      vi.useFakeTimers();
+      try {
+        let pending = true;
+        const original = createSessionHarness(async () => ({ accepted: true }));
+        Object.assign(original.session, { agentKind: 'pi', model: 'retired-model' });
+        const queue = createQueueHarness({ busy: true, autoResumePending: () => pending });
+        const { runner, notifier, replaceLiveSession } = createRunnerHarness(original.session, queue.deps, {
+          metaModel: original.session.model,
+        });
+        const fire = runner.fire(heartbeatSchedule({ agentKind: 'pi' }), createFireContext());
+        await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+        await queue.accept();
+        original.emit({
+          type: 'error',
+          data: { message: '410 Gone', isTerminal: true },
+          source: 'pi',
+          sessionTurnGeneration: 1,
+        });
+        await vi.advanceTimersByTimeAsync(120);
+        const resumed = scenario === 'next turn' ? original : createSessionHarness(async () => ({ accepted: true }));
+        Object.assign(resumed.session, { agentKind: 'pi', model: 'fallback-model' });
+        if (resumed !== original) replaceLiveSession(resumed.session);
+        pending = false;
+        const sessionTurnGeneration = resumed === original ? 2 : 1;
+        resumed.emit({ type: 'text', source: 'pi', sessionTurnGeneration, data: { text: 'recovered', isFinal: true } });
+        resumed.emit({ type: 'done', source: 'pi', sessionTurnGeneration, data: { status: 'success' } });
+
+        expect(resumed.listenerCount()).toBe(0);
+        await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID, resultText: 'recovered' });
+        expect(latestNotifiedRun(notifier).status).toBe('success');
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it.each([1, undefined])('discards the paired done of generation %s even after dispatch resumes', async generation => {
+    let pending = true;
+    const harness = createSessionHarness(async () => ({ accepted: true }));
+    const queue = createQueueHarness({ busy: true, autoResumePending: () => pending });
+    const { runner } = createRunnerHarness(harness.session, queue.deps);
+    const fire = runner.fire(heartbeatSchedule(), createFireContext());
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    await queue.accept();
+    harness.emit({
+      type: 'error',
+      data: { message: 'capacity', isTerminal: true },
+      sessionTurnGeneration: 1,
+    });
+    await Promise.resolve();
+    pending = false;
+    harness.emit({ type: 'done', data: { result: 'interrupted' }, sessionTurnGeneration: generation });
+    expect(harness.listenerCount()).toBe(1);
+    harness.emit({ type: 'done', data: { result: 'resumed' }, sessionTurnGeneration: 2 });
+    await expect(fire).resolves.toMatchObject({ resultText: 'resumed' });
+  });
+
   it('waits for the replacement session when shared reconnect recovery claims the scheduled run', async () => {
     let recoveryPending = true;
     const original = createSessionHarness(async () => ({ accepted: true }));
@@ -2547,7 +3235,11 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       schedulerFailureDetail: (message: string) => message,
       schedulerAutoResumeFailureListeners: new Map([['run', [{ quotaWait: { start: () => queue.startQuotaWait() } }]]]),
       schedulerAutoResumeRunKey: () => 'run',
-      inputCoordinator: { scheduledQuotaOrigin: () => undefined, getProviderGroupSwitchHoldId: () => null },
+      inputCoordinator: {
+        scheduledQuotaOrigin: () => undefined,
+        getProviderGroupSwitchHoldId: () => null,
+        isDirectAcpLeadUsageLimitRecovery: () => false,
+      },
       providerGroupService: { onTurnError },
       interruptedTurnAutoResumeGuard: guard,
       usageLimitAutoResume: { onTurnError: waitForReset },
@@ -2652,7 +3344,11 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
         [SCHEDULER_TURN_ORIGIN.runId, [{ quotaWait: { start: waitB } }]],
       ]),
       schedulerAutoResumeRunKey: (_id: string, runId: string) => runId,
-      inputCoordinator: { scheduledQuotaOrigin: () => undefined, getProviderGroupSwitchHoldId: () => null },
+      inputCoordinator: {
+        scheduledQuotaOrigin: () => undefined,
+        getProviderGroupSwitchHoldId: () => null,
+        isDirectAcpLeadUsageLimitRecovery: () => false,
+      },
       providerGroupService: { onTurnError },
       interruptedTurnAutoResumeGuard: new InterruptedTurnAutoResumeGuard({ isEnabled: () => true, log: { debug: vi.fn(), warn: vi.fn() } }),
       usageLimitAutoResume: { onTurnError: waitForReset },
@@ -2825,6 +3521,91 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('accepts a recovered cross-engine route when a bound scheduled modelGroup switches engines before dispatch', async () => {
+    const acpSession = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(acpSession.session, {
+      agentKind: 'acp',
+      model: 'claude-sonnet-5-5',
+      agentDeviceId: 'mac-mini',
+    });
+    const claudeReplacement = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(claudeReplacement.session, {
+      agentKind: 'claude-code',
+      model: 'claude-sonnet-5-5',
+      agentDeviceId: null,
+    });
+    const queue = createQueueHarness({ busy: false });
+    const prepareModelPreferences = vi.fn(async () => {});
+    const resolvedSelection = {
+      agentKind: 'acp' as const,
+      agentDeviceId: 'mac-mini',
+      model: 'claude-sonnet-5-5',
+      providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+      modelGroupId: 'src:sonnet',
+      effort: null,
+      fastMode: false as const,
+    };
+    mocks.getSessionRowSnapshot.mockResolvedValue({
+      status: 'active',
+      source: 'desktop',
+      agentKind: 'acp',
+      providerId: resolvedSelection.providerId,
+      model: resolvedSelection.model,
+      agentDeviceId: 'mac-mini',
+      permissionMode: 'ask',
+      planModeEnabled: false,
+    });
+    mocks.getSessionProvider.mockReturnValue(resolvedSelection.providerId);
+    const { runner, notifier, replaceLiveSession } = createRunnerHarness(acpSession.session, queue.deps, {
+      metaModel: 'claude-sonnet-5-5',
+      admitPluginEngine: vi.fn(async () => ({ model: 'claude-sonnet-5-5', effort: '' })),
+      prepareModelPreferences,
+      resolveBoundModelGroup: vi.fn(async () => ({
+        kind: 'route' as const,
+        route: {
+          agentKind: 'acp' as const,
+          model: 'claude-sonnet-5-5',
+          providerId: resolvedSelection.providerId,
+          agentDeviceId: 'mac-mini',
+        },
+      })),
+      acquirePendingAgentSwitch: vi.fn(async (_id, _signal, selection) => ({
+        release: vi.fn(),
+        selection: selection ?? resolvedSelection,
+      })),
+    });
+
+    const firePromise = runner.fire(
+      heartbeatSchedule({ modelGroup: 'src:sonnet' }),
+      createFireContext(),
+    );
+    await vi.waitFor(() => expect(queue.enqueueCalls.length).toBe(1));
+
+    await queue.enqueueCalls[0].onPreparing?.();
+    expect(prepareModelPreferences).toHaveBeenCalledWith(SESSION_ID, true, 'src:sonnet');
+
+    replaceLiveSession(claudeReplacement.session);
+    mocks.getSessionProvider.mockReturnValue('anthropic');
+    await queue.enqueueCalls[0].onAccepted({
+      permissionMode: 'ask',
+      planMode: false,
+      recovered: true,
+    });
+
+    claudeReplacement.emit({
+      type: 'text',
+      data: { text: 'switched to anthropic', isFinal: true },
+      source: 'claude-code',
+    });
+    claudeReplacement.emit({ type: 'done', data: {}, source: 'claude-code' });
+
+    await expect(firePromise).resolves.toMatchObject({
+      sessionId: SESSION_ID,
+      resultText: 'switched to anthropic',
+    });
+    expect(latestNotifiedRun(notifier).status).toBe('success');
   });
 
   it('still fails when the Session closes without an auto-resume claim', async () => {
@@ -3094,6 +3875,127 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(harness.listenerCount()).toBe(0);
   });
 
+  it.each([['Desktop', 'schedule'], ['Host', 'schedule'], ['Desktop', 'session'], ['Host', 'session']] as const)(
+    '%s prepares the selected Pi provider and model after queued Codex preparation (%s group)', async (entry, binding) => {
+    const codex = createSessionHarness(async () => ({ accepted: true }));
+    const pi = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(codex.session, { agentKind: 'codex', model: 'first' });
+    Object.assign(pi.session, { agentKind: 'pi', model: 'second' });
+    const queue = createQueueHarness({ busy: true });
+    const checkModelRoute = vi.fn<NonNullable<MakerScheduleRunnerDeps['checkModelRoute']>>(async () => ({ kind: 'pass' }));
+    const opts = {
+      metaModel: 'first', checkModelRoute, prepareModelPreferences: entry === 'Desktop' ? vi.fn(async () => {}) : undefined,
+      modelGroupStart: { prepare: async () => null, canRoute: async () => true, exists: async () => true },
+    };
+    const { runner, replaceLiveSession } = createRunnerHarness(codex.session, queue.deps, opts);
+    mocks.getSessionProvider.mockReturnValue('primary-provider');
+    const fire = runner.fire(heartbeatSchedule(binding === 'schedule'
+      ? { modelGroup: 'daily', modelAgentKind: 'codex', model: 'saved-default' }
+      : { model: undefined, modelAgentKind: undefined, providerId: undefined, effort: undefined, fastMode: false }), createFireContext());
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    const request = queue.enqueueCalls[0]!;
+    expect(request.explicitModelRoute).toBe(false);
+    await request.onPreparing?.();
+    replaceLiveSession(pi.session);
+    opts.metaModel = 'second';
+    mocks.getSessionProvider.mockReturnValue('backup-provider');
+    await request.onPreparing?.('model-switched');
+    await request.onAccepted({ permissionMode: 'ask', planMode: false });
+    if (opts.prepareModelPreferences) expect(opts.prepareModelPreferences).toHaveBeenCalledTimes(2);
+    expect(checkModelRoute).toHaveBeenCalledWith('pi', 'second', 'backup-provider');
+    pi.emit({ type: 'done', data: {}, source: 'pi' });
+    await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+  });
+
+  it.each(['accepted', 'rejected'] as const)('settles the recovered scheduler queue head when Pi is %s', async outcome => {
+    const wiring = createSchedulerDispatchRecoveryHarness();
+    const pi = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(pi.session, { agentKind: 'pi', model: 'backup' });
+    const queue = createQueueHarness({ busy: true, autoResumePending: () => wiring.isSchedulerAutoResumePending(SESSION_ID, 'run-q1') });
+    const { runner, notifier } = createRunnerHarness(pi.session, queue.deps, { metaModel: 'backup' });
+    const fire = runner.fire(heartbeatSchedule({ agentKind: 'pi', model: 'backup' }), createFireContext());
+    void fire.catch(() => {});
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    const req = queue.enqueueCalls[0]!;
+    const item: AgentInputQueuedMessage = {
+      clientId: 'client-1', text: 'work', persistedContent: 'work', model: 'backup', effort: '',
+      permissionMode: 'ask', workingDir: '/repo', origin: SCHEDULER_TURN_ORIGIN,
+      chatMessage: { clientId: 'client-1', role: 'user', content: 'work', createdAt: new Date().toISOString() },
+      createOpts: { agentKind: 'pi', model: 'backup', workingDir: '/repo' },
+    };
+    wiring.beginSchedulerAutoResume(SESSION_ID, 'run-q1', 2);
+    wiring.onSchedulerQueueHeadRetryClaim(SESSION_ID, item.clientId, 'run-q1', 2);
+    if (outcome === 'rejected') {
+      req.onPersistedFailure?.('Backup model refused startup', false);
+      await expect(fire).rejects.toThrow('Backup model refused startup');
+      expect(pi.listenerCount()).toBe(0);
+      return;
+    }
+    await queue.accept();
+    await wiring.onDispatchedUserTurn(SESSION_ID, item, Date.now(), 1);
+    await wiring.onDispatchedUserTurn(SESSION_ID, { ...item, clientId: 'other' }, Date.now(), 2);
+    expect(wiring.isSchedulerAutoResumePending(SESSION_ID, 'run-q1')).toBe(true);
+    await wiring.onDispatchedUserTurn(SESSION_ID, item, Date.now(), 2);
+    expect(wiring.isSchedulerAutoResumePending(SESSION_ID, 'run-q1')).toBe(false);
+    pi.emit({ type: 'done', source: 'pi', data: { status: 'success' } });
+    await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+    expect(latestNotifiedRun(notifier)).toMatchObject({ status: 'success' });
+  });
+
+  it.each(['queue-head', 'active-turn'] as const)('settles fast done before %s retry send returns', async kind => {
+    const wiring = createSchedulerDispatchRecoveryHarness();
+    const queue = createQueueHarness({ busy: true });
+    queue.deps.isAutoResumePending = wiring.isSchedulerAutoResumePending;
+    const retryTurn = { sessionInstanceId: 'backup-pi', turnGeneration: 4 };
+    const clientId = kind === 'queue-head' ? 'client-1' : 'continuation-1';
+    const send = async (): Promise<{ accepted: true }> => {
+      wiring.bindSchedulerRetryDispatch(SESSION_ID, 'run-q1', 2, clientId, kind === 'active-turn', retryTurn);
+      pi.emit({ type: 'done', source: 'pi', data: {}, sessionInstanceId: 'prior', sessionTurnGeneration: 4 });
+      pi.emit({ type: 'done', source: 'pi', data: {}, sessionInstanceId: 'backup-pi', sessionTurnGeneration: 3 });
+      expect(pi.listenerCount()).toBe(1);
+      pi.emit({ type: 'error', source: 'pi', data: { message: 'previous attempt', isTerminal: true },
+        sessionInstanceId: 'backup-pi', sessionTurnGeneration: 3 });
+      pi.emit({ type: 'done', source: 'pi', data: {}, sessionInstanceId: 'backup-pi', sessionTurnGeneration: 4 });
+      expect(pi.listenerCount()).toBe(0);
+      return { accepted: true } as const;
+    };
+    const pi = createSessionHarness(send);
+    Object.assign(pi.session, { instanceId: 'backup-pi', agentKind: 'pi' });
+    const { runner, notifier } = createRunnerHarness(pi.session, queue.deps);
+    const fire = runner.fire(heartbeatSchedule(), createFireContext());
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    wiring.beginSchedulerAutoResume(SESSION_ID, 'run-q1', 2);
+    if (kind === 'queue-head') wiring.onSchedulerQueueHeadRetryClaim(SESSION_ID, clientId, 'run-q1', 2);
+    await queue.accept();
+    await send();
+    await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+    expect(latestNotifiedRun(notifier)).toMatchObject({ status: 'success' });
+  });
+
+  it('reports a terminal error from the dispatched retry before send returns', async () => {
+    const wiring = createSchedulerDispatchRecoveryHarness();
+    const queue = createQueueHarness({ busy: true });
+    queue.deps.isAutoResumePending = wiring.isSchedulerAutoResumePending;
+    const pi = createSessionHarness(async () => ({ accepted: true }));
+    const { runner } = createRunnerHarness(pi.session, queue.deps);
+    const fire = runner.fire(heartbeatSchedule(), createFireContext());
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    await queue.accept();
+    wiring.beginSchedulerAutoResume(SESSION_ID, 'run-q1', 2);
+    const turn = { sessionInstanceId: 'pi', turnGeneration: 4 };
+    wiring.onSchedulerQueueHeadRetryClaim(SESSION_ID, 'original', 'run-q1', 2);
+    expect(wiring.bindSchedulerRetryDispatch(SESSION_ID, 'run-q1', 1, 'original', false, turn)).toBeUndefined();
+    expect(wiring.bindSchedulerRetryDispatch(SESSION_ID, 'run-q1', 2, 'other', false, turn)).toBeUndefined();
+    const undo = wiring.bindSchedulerRetryDispatch(SESSION_ID, 'run-q1', 2, 'original', false, turn);
+    expect(wiring.isSchedulerAutoResumePending(SESSION_ID, 'run-q1', turn)).toBe(false);
+    undo?.();
+    expect(wiring.isSchedulerAutoResumePending(SESSION_ID, 'run-q1', turn)).toBe(true);
+    wiring.bindSchedulerRetryDispatch(SESSION_ID, 'run-q1', 2, 'original', false, turn);
+    pi.emit({ type: 'error', source: 'pi', data: { message: 'backup failed', isTerminal: true },
+      sessionInstanceId: 'pi', sessionTurnGeneration: 4 });
+    await expect(fire).rejects.toThrow('backup failed');
+  });
+
   it('prepares a queued Pi that went cold using its persisted route before acceptance', async () => {
     const h = createSessionHarness(async () => ({ accepted: true }));
     (h.session as { agentKind: string }).agentKind = 'pi';
@@ -3112,13 +4014,78 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       agentKind: 'pi', model: 'new-model', providerId: 'byom-b',
     }), createFireContext());
     await vi.waitFor(() => expect(queue.enqueueCalls.length).toBe(1));
+    expect(queue.enqueueCalls[0]?.explicitModelRoute).toBe(true);
     vi.mocked(maker.getSession).mockReturnValueOnce(undefined);
     await queue.accept();
     expect(transaction).toHaveBeenCalledWith(SESSION_ID, 'new-model', 'byom-b',
       { model: 'old-model', providerId: 'byom-a' },
-      { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: true });
+      { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: true, scheduledQueuePreparation: true,
+        routeChangeAttribution: { by: 'scheduler', reason: 'scheduled' } });
     h.emit({ type: 'done', data: {}, source: 'pi' });
     await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+  });
+
+  it.each([
+    ['switch-failed', 'model switch failed'],
+    ['superseded', 'the selection was superseded'],
+    ['context-window-confirmation', 'the context window change requires confirmation'],
+  ] as const)('keeps the queued Pi preparation diagnostic for %s and rejects dispatch', async (reason, message) => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(h.session, { agentKind: 'pi', model: 'old-model' });
+    mocks.getSessionProvider.mockReturnValue('byom-a');
+    const queue = createQueueHarness({ busy: true });
+    const model = 'alias.gsk_' + 'X'.repeat(52);
+    const providerId = 'alias.xai-' + 'X'.repeat(80);
+    const transaction = vi.fn(async () => {
+      if (reason === 'switch-failed') throw new Error('Upstream abort: https://example.invalid/?token=fixture-secret');
+      throw new ScheduledModelSelectionApplyError({ model, providerId }, reason);
+    });
+    const { runner, logger } = createRunnerHarness(h.session, queue.deps, {
+      metaModel: 'old-model', applyPiModelSelectionUnderLock: transaction,
+    });
+    const fire = runner.fire(heartbeatSchedule({ agentKind: 'pi', model, providerId }), createFireContext())
+      .catch((error: unknown) => error);
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    await queue.accept();
+    const diagnostic = `Scheduled model selection could not be applied (model: [redacted], source: [redacted]; reason: ${message})`;
+    const error = await fire;
+    expect(error).toBeInstanceOf(ScheduledModelSelectionApplyError);
+    expect(error).toHaveProperty('message', diagnostic);
+    expect(error).not.toHaveProperty('cause');
+    expect(transaction).toHaveBeenCalledOnce();
+    expect(h.send).not.toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledWith(`[runner] ${diagnostic}`, { scheduleId: 'schedule-hb', runId: 'run-q1' });
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('fixture-secret');
+  });
+
+  it.each([
+    ['Pi', 'profile hold', new (class extends ScheduledFireDeferredError {})('profile held')],
+    ['Pi', 'owner scope changed', new ScheduledOwnerChangedError()],
+    ['Pi', 'queue cancelled', new AcceptedCallbackDispatchCancelled('queue cancelled')],
+    ['Pi', 'abort', new DOMException('aborted', 'AbortError')],
+    ['Codex', 'profile hold', new ScheduledFireDeferredError('profile held')],
+    ['Codex', 'owner scope changed', new ScheduledOwnerChangedError()],
+    ['Codex', 'abort', new DOMException('aborted', 'AbortError')],
+  ] as const)('preserves %s queued routing control error for %s', async (engine, _reason, controlError) => {
+    const agentKind = engine === 'Pi' ? 'pi' : 'codex';
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(h.session, { agentKind, model: 'old-model' });
+    h.setModel.mockRejectedValue(controlError);
+    mocks.getSessionProvider.mockReturnValue('openai');
+    const queue = createQueueHarness({ busy: true });
+    const transaction = vi.fn(async () => { throw controlError; });
+    const { runner, logger } = createRunnerHarness(h.session, queue.deps, {
+      metaModel: 'old-model', applyPiModelSelectionUnderLock: transaction,
+    });
+    const outcome = runner.fire(heartbeatSchedule({
+      agentKind, model: 'new-model', providerId: 'openai',
+    }), createFireContext()).catch((error: unknown) => error);
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    await queue.accept();
+    expect(await outcome).toBe(controlError);
+    expect(agentKind === 'pi' ? transaction : h.setModel).toHaveBeenCalledOnce();
+    expect(h.send).not.toHaveBeenCalled();
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('Scheduled model selection could not be applied');
   });
 
   it('cancels queued acceptance when the final route check requests deferral', async () => {
@@ -3267,7 +4234,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     await queue.accept();
 
     await expect(firePromise).rejects.toThrow(
-      'set_model rejected',
+      'Scheduled model selection could not be applied (model: gpt-5.6-sol, source: byom-a; reason: model switch failed)',
     );
     expect(harness.session.abort).not.toHaveBeenCalled();
     expect(harness.send).not.toHaveBeenCalled();
@@ -3312,6 +4279,110 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(harness.setModel).not.toHaveBeenCalled();
     expect(harness.setEffort).not.toHaveBeenCalled();
     expect(mocks.setSessionProvider).not.toHaveBeenCalled();
+  });
+
+  it.each(['low', null] as const)('keeps the preferred settings intact when resuming a cold Codex fallback with effort %s', async effort => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    const queue = createQueueHarness({ busy: false });
+    Object.assign(h.session, { agentKind: 'codex', model: 'runtime-model' });
+    mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', agentKind: 'codex', providerId: 'xd' });
+    mocks.getSessionProvider.mockReturnValue('xd');
+    const { runner, maker } = createRunnerHarness(h.session, queue.deps, {
+      metaModel: 'saved-model', metaEffort: 'xhigh', metaFastMode: true,
+      availableModels: [{ id: 'runtime-model', efforts: ['low', 'medium'] }],
+    });
+    vi.mocked(maker.isSessionAlive).mockReturnValue(false);
+    acceptSessionRuntimeMutation({
+      sessionId: SESSION_ID, source: 'fallback', deferred: false,
+      profile: { agentKind: 'codex', providerId: 'xd', model: 'runtime-model', effort, fastMode: false },
+    });
+    try {
+      const fire = runner.fire(heartbeatSchedule({ agentKind: 'codex' }), createFireContext());
+      await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+      await queue.accept();
+      await vi.waitFor(() => expect(h.listenerCount()).toBe(1));
+      h.emit({ type: 'done', data: {}, source: 'codex', turnOrigin: enqueueLast(queue).origin });
+      await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID });
+      expect(maker.createSession).toHaveBeenCalledWith(expect.objectContaining({
+        model: 'runtime-model', providerId: 'xd', effort: effort ?? undefined, fastMode: false,
+      }));
+      expect(h.setEffort).not.toHaveBeenCalled();
+      expect(mocks.backfillSessionMeta).toHaveBeenCalled();
+      for (const [, , patch] of mocks.backfillSessionMeta.mock.calls) {
+        expect(patch.model).toBeUndefined();
+        expect(patch.effort).toBeUndefined();
+        expect(patch.fastMode).toBeUndefined();
+      }
+    } finally {
+      clearSessionRuntimeControlState(SESSION_ID);
+    }
+  });
+
+  it.each([true, false])('follows the active Codex fallback across heartbeats without restoring the saved model (busy=%s)', async busy => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    const queue = createQueueHarness({ busy });
+    const requiresModelSwitchRebuild = vi.fn(async (model: string) => model !== 'runtime-model');
+    Object.assign(h.session, { agentKind: 'codex', model: 'runtime-model', requiresModelSwitchRebuild });
+    mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', agentKind: 'codex', providerId: 'xd' });
+    mocks.getSessionProvider.mockReturnValue('xd');
+    const checkModelRoute = vi.fn<NonNullable<MakerScheduleRunnerDeps['checkModelRoute']>>(async () => ({ kind: 'pass' }));
+    const { runner, maker } = createRunnerHarness(h.session, queue.deps, {
+      metaModel: 'saved-model', checkModelRoute, prepareModelPreferences: vi.fn(async () => undefined),
+    });
+    acceptSessionRuntimeMutation({
+      sessionId: SESSION_ID, source: 'fallback', deferred: false,
+      profile: { agentKind: 'codex', providerId: 'xd', model: 'runtime-model', effort: null, fastMode: false },
+    });
+    try {
+      for (const [index, runId] of ['first', 'second'].entries()) {
+        const fire = runner.fire(heartbeatSchedule({ agentKind: 'codex' }), { ...createFireContext(), runId });
+        const outcome = fire.catch((error: unknown) => error);
+        await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(index + 1));
+        await queue.accept();
+        await vi.waitFor(() => expect(h.listenerCount()).toBe(1));
+        h.emit({ type: 'done', data: {}, source: 'codex', turnOrigin: enqueueLast(queue).origin });
+        await expect(outcome).resolves.toMatchObject({ sessionId: SESSION_ID });
+      }
+      expect(requiresModelSwitchRebuild).toHaveBeenCalledWith('runtime-model', { providerId: 'xd' });
+      expect(checkModelRoute).not.toHaveBeenCalledWith('codex', 'saved-model', 'xd');
+      expect(h.setModel).not.toHaveBeenCalled();
+      expect(maker.closeSession).not.toHaveBeenCalled();
+      expect(await maker.getSessionMeta(SESSION_ID)).toMatchObject({ model: 'saved-model' });
+    } finally {
+      clearSessionRuntimeControlState(SESSION_ID);
+    }
+  });
+
+  it.each([
+    { model: 'scheduled-model', providerId: 'xd', agentDeviceId: null, expected: 'scheduled-model' },
+    { model: undefined, providerId: 'other', agentDeviceId: null, expected: 'saved-model' },
+    { model: undefined, providerId: 'xd', agentDeviceId: 'other-device', expected: 'saved-model' },
+  ])('keeps the queued route fence for a nonmatching fallback or explicit model %o', async scenario => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    const queue = createQueueHarness({ busy: true });
+    const requiresModelSwitchRebuild = vi.fn(async () => true);
+    Object.assign(h.session, { agentKind: 'codex', model: 'runtime-model', requiresModelSwitchRebuild });
+    mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', agentKind: 'codex', providerId: 'xd' });
+    mocks.getSessionProvider.mockReturnValue('xd');
+    const { runner } = createRunnerHarness(h.session, queue.deps, { metaModel: 'saved-model' });
+    acceptSessionRuntimeMutation({
+      sessionId: SESSION_ID, source: 'fallback', deferred: false,
+      profile: {
+        agentKind: 'codex', providerId: scenario.providerId, agentDeviceId: scenario.agentDeviceId,
+        model: 'runtime-model', effort: null, fastMode: false,
+      },
+    });
+    try {
+      const fire = runner.fire(heartbeatSchedule({ agentKind: 'codex', model: scenario.model }), createFireContext());
+      const rejected = expect(fire).rejects.toThrow('queued heartbeat model switch requires rebuilding');
+      await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+      await queue.accept();
+      await rejected;
+      expect(requiresModelSwitchRebuild).toHaveBeenCalledWith(scenario.expected, { providerId: 'xd' });
+      expect(h.setModel).not.toHaveBeenCalled();
+    } finally {
+      clearSessionRuntimeControlState(SESSION_ID);
+    }
   });
 
   it('排队 Codex 需要重建 context Host 时在 vendor dispatch 前 fail-closed', async () => {
@@ -3692,29 +4763,37 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     expect(moved.setModel).not.toHaveBeenCalled();
   });
 
-  it('一次性排队派发:本轮的模型应用失败就不发出去(不按会话当前模型跑)', async () => {
+  it.each(['gpt-6.2-astra', 'meta/llama-4-405b'])('一次性排队派发:本轮的模型应用失败就不发出去 (%s)', async (model) => {
     const h = createSessionHarness(async () => ({ accepted: true }));
     Object.assign(h.session, { agentKind: 'codex', model: 'gpt-5.4' });
-    h.setModel.mockRejectedValue(new Error('model unavailable'));
+    h.setModel.mockRejectedValue(new Error('Upstream abort: https://example.invalid/?token=fixture-secret'));
+    mocks.getSessionProvider.mockReturnValue('openai');
     const queue = createQueueHarness({ busy: true });
-    const { runner } = createRunnerHarness(h.session, queue.deps, {
+    const { runner, logger } = createRunnerHarness(h.session, queue.deps, {
       acquirePendingAgentSwitch: async () => {
         throw new ScheduledModelSelectionBusyError('Scheduled model selection waits for the current turn');
       },
-      availableModels: [{ id: 'gpt-6.2-astra', efforts: ['high'], defaultEffort: null }],
+      availableModels: [{ id: model, efforts: ['high'], defaultEffort: null }],
     });
     const firePromise = runner.fire(
       heartbeatSchedule({
         recurring: false,
         agentKind: 'codex',
         modelAgentKind: 'codex',
-        model: 'gpt-6.2-astra',
+        model,
+        providerId: 'openai',
       }),
       createFireContext(),
     );
     await vi.waitFor(() => expect(queue.enqueueCalls.length).toBe(1));
     await queue.accept();
-    await expect(firePromise).rejects.toThrow(/model selection could not be applied/i);
+    const diagnostic = `Scheduled model selection could not be applied (model: ${model}, source: openai; reason: model switch failed)`;
+    await expect(firePromise).rejects.toThrow(diagnostic);
+    expect(h.send).not.toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledWith(`[runner] ${diagnostic}`, {
+      scheduleId: 'schedule-hb', runId: 'run-q1',
+    });
+    expect(JSON.stringify(logger.warn.mock.calls)).not.toContain('fixture-secret');
   });
 
   it('一次性触发:租约被拒后会话空闲下来时重新取租约,按本轮解析出的路由直发', async () => {
@@ -3859,6 +4938,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       const discarded = new Map<string, SchedulerQueuedPromptObserver>();
       const accepted = createQueuedAcceptedCallbacks();
       const coordinator = new AgentInputCoordinator({
+        closeSessionForRebuild: async () => {},
         sendToAgent: async (id, _text, _opts, sendOpts) => {
           const clientId = sendOpts.persistUserMessage!.clientId;
           try {
@@ -4219,8 +5299,11 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     const { runner, notifier } = createRunnerHarness(harness.session, queue.deps);
     const archiveIfUntouched = vi.fn(async () => {});
     const deleteUnusedIfUntouched = vi.fn(async () => {});
+    if (!fresh) {
+      mocks.getSessionRowSnapshot.mockResolvedValueOnce({ status: 'archived' })
+        .mockResolvedValueOnce({ status: 'archived', archivedAt: 500 });
+    }
     const wrapped = withQuietRunArchive(runner, {
-      targetStatus: async () => 'archived',
       isRunSilenced: () => false,
       archiveIfUntouched,
       deleteUnusedIfUntouched,
@@ -4244,7 +5327,7 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       expect(archiveIfUntouched).not.toHaveBeenCalled();
     } else {
       expect(deleteUnusedIfUntouched).not.toHaveBeenCalled();
-      expect(archiveIfUntouched).toHaveBeenCalledExactlyOnceWith(SESSION_ID, ctx.firedAt, null, ctx.runId);
+      expect(archiveIfUntouched).toHaveBeenCalledExactlyOnceWith(SESSION_ID, ctx.firedAt, 500, ctx.runId);
     }
     expect(harness.listenerCount()).toBe(0);
     expect(notifier.notify).not.toHaveBeenCalled();
@@ -4747,6 +5830,88 @@ describe('MakerScheduleRunner queued dispatch: slot accounting and wait cap', ()
       await expect(firePromise).resolves.toMatchObject({ sessionId: SESSION_ID });
       expect(queue.removeCalls).toEqual([]);
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    {
+      signal: '未安装休眠观测',
+      platform: undefined,
+      suspend: false,
+      level: 'info',
+      message: '[runner] absorbed unobserved gap into queued dispatch wait',
+      cause: 'unobserved',
+    },
+    {
+      signal: 'Windows 未观测电源事件',
+      platform: 'win32',
+      suspend: false,
+      level: 'info',
+      message: '[runner] absorbed unobserved gap into queued dispatch wait',
+      cause: 'unobserved',
+    },
+    {
+      signal: 'macOS 间隔内收到休眠与唤醒',
+      platform: 'darwin',
+      suspend: true,
+      level: 'info',
+      message: '[runner] absorbed system-suspend gap into queued dispatch wait',
+      cause: 'system-suspend',
+    },
+    {
+      signal: 'macOS 间隔内没有休眠事件',
+      platform: 'darwin',
+      suspend: false,
+      level: 'warn',
+      message: '[runner] absorbed event-loop stall gap into queued dispatch wait',
+      cause: 'event-loop-stall',
+    },
+  ] as const)('$signal 的排队轮询大间隔只记为 $cause,等待额度照常扣除', async ({ platform, suspend, level, message, cause }) => {
+    vi.useFakeTimers();
+    const powerEvents = new EventEmitter();
+    const disposeSleepAware = platform === undefined ? () => {} : installSleepAware({
+      platform,
+      now: Date.now,
+      getSystemIdleTime: () => Infinity,
+      log: vi.fn(),
+      subscribe(event, listener) {
+        powerEvents.on(event, listener);
+        return () => { powerEvents.off(event, listener); };
+      },
+      startSampling: () => () => {},
+    });
+    try {
+      const harness = createSessionHarness(async () => ({ accepted: true }));
+      const queue = createQueueHarness({ busy: true });
+      const { runner, logger } = createRunnerHarness(harness.session, queue.deps);
+
+      const firePromise = runner.fire(heartbeatSchedule(), createFireContext());
+      await vi.waitFor(() => expect(queue.enqueueCalls.length).toBe(1));
+
+      await vi.advanceTimersByTimeAsync(QUEUED_DISPATCH_TRACK_POLL_MS);
+      if (suspend) powerEvents.emit('suspend');
+      vi.setSystemTime(Date.now() + 49 * 60_000);
+      if (suspend) powerEvents.emit('resume');
+      await vi.advanceTimersByTimeAsync(QUEUED_DISPATCH_TRACK_POLL_MS);
+
+      const gapLogs = (['info', 'warn'] as const).flatMap(logLevel =>
+        logger[logLevel].mock.calls
+          .filter(([text]) => /absorbed .* gap into queued dispatch wait/.test(String(text)))
+          .map(([text, meta]) => ({ level: logLevel, message: text, meta })));
+      expect(gapLogs).toEqual([{
+        level,
+        message,
+        meta: expect.objectContaining({ cause, suspendGapMs: 49 * 60_000 }),
+      }]);
+      expect(queue.removeCalls).toEqual([]);
+
+      await queue.accept();
+      harness.emit({ type: 'done', data: {}, source: 'claude-code' });
+      await expect(firePromise).resolves.toMatchObject({ sessionId: SESSION_ID });
+      expect(queue.removeCalls).toEqual([]);
+    } finally {
+      disposeSleepAware();
       vi.useRealTimers();
     }
   });
@@ -5434,4 +6599,847 @@ describe('queued heartbeat for a Bot Session task (persisted Auto)', () => {
   function runtimeMode(runtime: RealSession) {
     return runtime.stablePermissionModeState?.mode ?? null;
   }
+});
+
+describe('queued one-shot explicit cross-harness and cross-device model selection', () => {
+  it.each(['unchanged', 'target-replaced', 'target-replaced-during-read', 'target-permission-changed',
+    'permission-changed-during-switch', 'mapped', 'cold', 'cold-replaced'] as const)(
+    'dispatches the first queued ACP prompt only to the authorized target after a Pi plan turn: %s', async change => {
+      let running = false;
+      let armed = true;
+      let settle!: () => void;
+      const terminal = new Promise<void>(resolve => { settle = resolve; });
+      let finish!: () => void;
+      const closed = new Promise<void>(resolve => { finish = resolve; });
+      const pi = new RealSession({
+        id: SESSION_ID, agentKind: 'pi', workDir: '.', permissionMode: 'auto', turnStallMs: 0,
+        logger: { ...createLogger(), child() { return this; } } as never,
+        capabilities: { planMode: { supported: true } } as never,
+        handle: {
+          model: 'pi-model', setInteractionResolver() {}, getPlanMode: () => armed,
+          getExecutionPlanMode: () => true, isTurnRunning: () => running,
+          send: async () => { armed = false; running = true; },
+          async *events() {
+            yield { source: 'pi', type: 'plan_mode_changed', data: { enabled: false } };
+            await terminal;
+            running = false;
+            yield { source: 'pi', type: 'done', data: { status: 'completed' } };
+            await closed;
+          },
+          close: async () => finish(),
+        } as never,
+      });
+      let sent!: () => void;
+      const dispatch = new Promise<void>(resolve => { sent = resolve; });
+      const acp = createSessionHarness(async () => ({ accepted: true }));
+      Object.assign(acp.session, { agentKind: 'acp', model: 'e2e-fast', stablePermissionModeState: { mode: 'auto', generation: 0 } });
+      const saved = { permissionMode: 'auto', planModeEnabled: true };
+      pi.onEvent(event => {
+        if (event.type === 'plan_mode_changed') saved.planModeEnabled = pi.getPlanMode()!;
+      });
+      await pi.send('plan only', { planMode: true });
+      await vi.waitFor(() => expect(saved.planModeEnabled).toBe(false));
+      mocks.getSessionFsSnapshot.mockResolvedValue(saved);
+      mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', agentKind: 'pi', model: pi.model, ...saved });
+      const preparations = new Map<string, SchedulerQueuedPreparation>();
+      const watchers = new Map<string, SchedulerQueuedPromptObserver>();
+      const accepted = createQueuedAcceptedCallbacks();
+      const coordinator = new AgentInputCoordinator({
+        closeSessionForRebuild: async () => {},
+        sendToAgent: async (id, text, _opts, sendOpts) => {
+          const clientId = sendOpts.persistUserMessage!.clientId;
+          await runSchedulerQueuedPreparation(clientId, preparations, () => watchers.delete(clientId));
+          if (change === 'cold' || change === 'cold-replaced') {
+            harness.replaceLiveSession(acp.session);
+            const current = change === 'cold' ? acp.session : { ...acp.session } as Session;
+            if (current !== acp.session) harness.replaceLiveSession(current);
+            vi.mocked(harness.maker.getSession).mockReturnValue(current);
+          }
+          if (change === 'target-replaced') harness.replaceLiveSession({ ...acp.session } as Session);
+          if (change === 'target-permission-changed') {
+            saved.permissionMode = 'bypassPermissions';
+            Object.assign(acp.session, { stablePermissionModeState: { mode: saved.permissionMode, generation: 1 } });
+          }
+          await sendOpts.persistUserMessage!.onPersisted?.();
+          const content = typeof text === 'string' ? text : text.content;
+          if (typeof content !== 'string') throw new Error('Expected a text-only schedule');
+          await harness.maker.getSession(id)!.send(content, { origin: sendOpts.origin });
+          const result = { kind: 'session-dispatch', source: 'test', dispatched: true } as const;
+          await accepted.settle(id, sendOpts, result);
+          return result;
+        },
+        onAcceptedQueuedMessage: async (id, item) => { await accepted.run(id, item); },
+        onDispatchedUserTurn: () => sent(),
+        steerToAgent: async () => {}, abortSession: async () => {}, isTurnRunning: () => pi.isTurnRunning(),
+        hasPendingInteraction: () => false, getAgentKind: () => 'pi',
+        getSdkSessionId: async () => 'sdk-1', emitProjection: () => {},
+      });
+      const bridge = createSchedulerQueueBridge({
+        coordinator, isSessionBusy: () => pi.isTurnRunning(), getSessionMeta: async () => ({ id: SESSION_ID }),
+        getSessionRowSnapshot: mocks.getSessionRowSnapshot, createId: () => 'pi-to-acp', preparations,
+        discardWatchers: watchers, discardAcceptedCallback: accepted.discard,
+        enqueue: async req => {
+          const permissions = { permissionMode: 'auto' as const, planMode: req.inheritTargetPlanMode && saved.planModeEnabled };
+          req.onQueuedPermissions?.(permissions);
+          accepted.register(req.clientId, () => req.onAccepted(permissions), req.onAcceptedRollback);
+          coordinator.enqueue(req.targetSessionId, {
+            clientId: req.clientId, text: req.message, persistedContent: req.persistedContent, origin: req.origin,
+            model: pi.model, effort: '', permissionMode: 'auto', workingDir: '.',
+            createOpts: { agentKind: 'pi', model: pi.model, workingDir: '.', ...permissions,
+              userPrompt: '', makerMemoryEnabled: true, displayReasoning: 'summarized' },
+            chatMessage: { clientId: req.clientId, role: 'user', content: req.persistedContent, createdAt: new Date().toISOString() },
+          });
+        },
+      });
+      const apply = vi.fn<NonNullable<MakerScheduleRunnerDeps['applyQueuedModelSelection']>>(async (_id, selection) => {
+        if (change === 'cold' || change === 'cold-replaced') vi.mocked(harness.maker.getSession).mockReturnValue(undefined);
+        else harness.replaceLiveSession(acp.session);
+        if (change === 'permission-changed-during-switch' || change === 'mapped') {
+          saved.permissionMode = change === 'mapped' ? 'ask' : 'bypassPermissions';
+          Object.assign(acp.session, { stablePermissionModeState: { mode: saved.permissionMode, generation: 1 } });
+        }
+        if (change === 'target-replaced-during-read') {
+          mocks.getSessionFsSnapshot.mockImplementationOnce(async () => {
+            harness.replaceLiveSession({ ...acp.session } as Session);
+            return saved;
+          });
+        }
+        mocks.getSessionProvider.mockReturnValue(selection.providerId);
+        mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', ...selection, ...saved });
+        return selection;
+      });
+      const harness = createRunnerHarness(pi, bridge, {
+        acquirePendingAgentSwitch: async () => { throw new ScheduledModelSelectionBusyError('busy'); },
+        applyQueuedModelSelection: apply,
+        admitPluginEngine: async () => ({ model: 'e2e-fast', effort: '', permissionMode: change === 'mapped' ? 'ask' : 'auto' }),
+      });
+      const ctx = createFireContext();
+      const fire = harness.runner.fire(heartbeatSchedule({ recurring: false, agentKind: 'acp', modelAgentKind: 'acp',
+        model: 'e2e-fast', providerId: 'plugin-engine:e2e-ready' }), ctx);
+      try {
+        await vi.waitFor(() => expect(bridge.hasQueuedPrompt(SESSION_ID, 'schedule-hb')).toBe(true));
+        expect(apply).not.toHaveBeenCalled();
+        settle();
+        await vi.waitFor(() => expect(pi.getObservedCurrentTurnTerminal().kind).toBe('done'));
+        expect(pi.stablePlanModeState?.enabled).toBe(true);
+        expect(pi.getPlanMode()).toBe(false);
+        coordinator.onTurnEvent(SESSION_ID, 'done');
+        const result = await Promise.race([fire, dispatch]);
+        expect(apply).toHaveBeenCalledTimes(1);
+        if (change !== 'unchanged' && change !== 'mapped' && change !== 'cold') {
+          expect(result).toMatchObject({ deferred: true, deferReason: 'routine-dispatch-invalidated' });
+          expect(acp.send).not.toHaveBeenCalled();
+          return;
+        }
+        expect(result).toBeUndefined();
+        acp.emit({ type: 'text', data: { text: 'acp-ok', isFinal: true } });
+        acp.emit({ type: 'done', data: {} });
+        coordinator.onTurnEvent(SESSION_ID, 'done');
+        await expect(fire).resolves.toMatchObject({ sessionId: SESSION_ID, resultText: 'acp-ok' });
+        await vi.waitFor(() => expect(bridge.hasQueuedPrompt(SESSION_ID, 'schedule-hb')).toBe(false));
+        expect(acp.send).toHaveBeenCalledTimes(1);
+        expect(acp.send).toHaveBeenCalledWith(expect.stringContaining('heartbeat prompt'), { origin: SCHEDULER_TURN_ORIGIN });
+      } finally {
+        ctx.abortController.abort();
+        coordinator.clearSession(SESSION_ID);
+        settle();
+        finish();
+        await pi.close();
+        await fire.catch(() => {});
+      }
+    },
+  );
+
+  it.each(['running', 'unconfirmed', 'unknown-execution', 'unknown-selection', 'switching', 'rearmed', 'plan-drift',
+    'permission-drift', 'missing-row', 'replaced', 'missing-queue-snapshot'] as const)(
+    'does not switch Pi to ACP without stable matching authorization: %s', async change => {
+      const { session } = createSessionHarness(async () => ({ accepted: true }));
+      const mode = change === 'permission-drift' ? 'bypassPermissions' : 'ask';
+      const plan = change === 'plan-drift';
+      Object.assign(session, {
+        agentKind: 'pi', model: 'pi-model',
+        getPlanMode: () => change === 'unknown-selection' ? null : plan || change === 'rearmed',
+        isTurnRunning: () => change === 'running',
+        hasCompletedPiPlanTurn: change !== 'unconfirmed',
+        stablePlanModeState: change === 'unknown-execution' ? null : { enabled: true, generation: 1 },
+        stablePermissionModeState: change === 'switching' ? null : { mode, generation: 1 },
+      });
+      mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', agentKind: 'pi', model: session.model });
+      const queue = createQueueHarness({ busy: true });
+      const apply = vi.fn();
+      const harness = createRunnerHarness(session, queue.deps, {
+        acquirePendingAgentSwitch: async () => { throw new ScheduledModelSelectionBusyError('busy'); },
+        applyQueuedModelSelection: apply,
+      });
+      const fire = harness.runner.fire(heartbeatSchedule({ recurring: false, agentKind: 'acp', modelAgentKind: 'acp',
+        model: 'e2e-fast', providerId: 'plugin-engine:e2e-ready' }), createFireContext());
+      await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+      if (change === 'replaced') harness.replaceLiveSession({ ...session } as Session);
+      mocks.getSessionFsSnapshot.mockResolvedValue(change === 'missing-row' ? null : { permissionMode: mode, planModeEnabled: plan });
+      if (change === 'missing-queue-snapshot') {
+        const request = enqueueLast(queue);
+        await request.onPreparing!().catch(request.onPreparationFailed);
+      } else {
+        await queue.accept();
+      }
+      await expect(fire).resolves.toMatchObject({ deferred: true, deferReason: 'routine-dispatch-invalidated' });
+      expect(apply).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['quiet', 'visible', 'other error', 'already deferred', 'already skipped'] as const)(
+    'settles a queued deferred ACP admission failure once: %s', async scenario => {
+      vi.useFakeTimers();
+      const source = createSessionHarness(async () => ({ accepted: true }));
+      const target = createSessionHarness(async () => ({ accepted: true }));
+      const providerId = 'plugin-engine:antigravity';
+      const agentDeviceId = 'remote-test-device';
+      const model = 'gemini-4-neon';
+      const permissions = { permissionMode: 'ask' as const, planMode: false };
+      const saved = { permissionMode: 'ask', planModeEnabled: false };
+      Object.assign(source.session, { agentKind: 'codex', model: 'gpt-5.4',
+        stablePermissionModeState: { mode: 'ask', generation: 0 },
+        stablePlanModeState: { enabled: false, generation: 0 } });
+      Object.assign(target.session, { agentKind: 'acp', model, agentDeviceId,
+        stablePermissionModeState: { mode: 'ask', generation: 0 } });
+      mocks.getSessionFsSnapshot.mockResolvedValue(saved);
+      mocks.getSessionRowSnapshot.mockResolvedValue({
+        status: 'active', agentKind: 'codex', providerId: 'openai', model: source.session.model, userSendAt: null,
+      });
+      mocks.executePreRunHook.mockResolvedValue({ status: 'passed', decision: 'run', exitCode: 0, recheckPending: true,
+        timedOut: false, durationMs: 1, stdout: 'CINDY_PRECHECK_OK', stderr: '',
+        stdoutTruncated: false, stderrTruncated: false, aborted: false });
+      const preparations = new Map<string, SchedulerQueuedPreparation>();
+      const watchers = new Map<string, SchedulerQueuedPromptObserver>();
+      const admission = Promise.withResolvers<never>();
+      const admitPluginEngine = vi.fn(() => admission.promise);
+      const sent = vi.fn();
+      const finishPreparation = vi.fn();
+      let busy = true;
+      const coordinator = new AgentInputCoordinator({
+        closeSessionForRebuild: async () => {},
+        sendToAgent: async (_id, _text, _opts, sendOpts) => {
+          const clientId = sendOpts.persistUserMessage!.clientId;
+          try {
+            await runSchedulerQueuedPreparation(clientId, preparations, () => watchers.delete(clientId));
+          } finally {
+            finishPreparation();
+          }
+          sent();
+          return { kind: 'session-dispatch', source: 'test', dispatched: true };
+        },
+        steerToAgent: async () => {}, abortSession: async () => {},
+        isTurnRunning: () => busy, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
+        getSdkSessionId: async () => 'sdk-1', emitProjection: () => {},
+      });
+      const bridge = createSchedulerQueueBridge({
+        coordinator, isSessionBusy: () => busy, getSessionMeta: async () => ({ id: SESSION_ID }),
+        getSessionRowSnapshot: mocks.getSessionRowSnapshot, createId: () => 'deferred-acp',
+        preparations, discardWatchers: watchers,
+        enqueue: async req => {
+          req.onQueuedPermissions?.(permissions);
+          coordinator.enqueue(req.targetSessionId, {
+            clientId: req.clientId, text: req.message, persistedContent: req.persistedContent, origin: req.origin,
+            model: source.session.model, effort: '', permissionMode: 'ask', workingDir: '.',
+            createOpts: { agentKind: 'codex', model: source.session.model, workingDir: '.', ...permissions,
+              userPrompt: '', makerMemoryEnabled: true, displayReasoning: 'summarized' },
+            chatMessage: { clientId: req.clientId, role: 'user', content: req.persistedContent, createdAt: new Date().toISOString() },
+          });
+        },
+      });
+      const apply = vi.fn<NonNullable<MakerScheduleRunnerDeps['applyQueuedModelSelection']>>(async (_id, selection) => {
+        harness.replaceLiveSession(target.session);
+        mocks.getSessionProvider.mockReturnValue(providerId);
+        mocks.getSessionRowSnapshot.mockResolvedValue({ status: 'active', ...selection, ...saved, agentDeviceId });
+        return { ...selection, agentDeviceId };
+      });
+      const harness = createRunnerHarness(source.session, bridge, {
+        acquirePendingAgentSwitch: async () => { throw new ScheduledModelSelectionBusyError('busy'); },
+        applyQueuedModelSelection: apply,
+        admitPluginEngine,
+        hookEnv: () => ({}),
+      });
+      const quietSettlement = vi.fn();
+      const tryQuietRecheckDispatchFailure = vi.fn(async () => {
+        if (scenario === 'visible' || quietSettlement.mock.calls.length > 0) return false;
+        quietSettlement();
+        return true;
+      });
+      const ctx = { ...createFireContext(), tryQuietRecheckDispatchFailure, deferToCaller: false };
+      const fire = harness.runner.fire(heartbeatSchedule({
+        recurring: false, agentKind: 'acp', modelAgentKind: 'acp',
+        model, providerId, preRunHook: { command: 'node check.mjs' },
+      }), ctx);
+      const settled = fire.then(value => ({ value }), error => ({ error }));
+      const late = scenario === 'already deferred' || scenario === 'already skipped';
+      const error = scenario === 'other error'
+        ? new Error('plugin engine disabled')
+        : new DeviceLinkError('BACKPRESSURE', 'request expired before socket write within 10000ms');
+      try {
+        await vi.waitFor(() => expect(bridge.hasQueuedPrompt(SESSION_ID, 'schedule-hb')).toBe(true));
+        expect(apply).not.toHaveBeenCalled();
+        busy = false;
+        coordinator.onTurnEvent(SESSION_ID, 'done');
+        await vi.advanceTimersByTimeAsync(0);
+        expect(apply).toHaveBeenCalledOnce();
+        expect(admitPluginEngine).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentDeviceId }));
+        let priorSettlement: Awaited<typeof settled> | undefined;
+        if (late) {
+          ctx.deferToCaller = scenario === 'already deferred';
+          await vi.advanceTimersByTimeAsync(QUEUED_DISPATCH_MAX_WAIT_MS + QUEUED_DISPATCH_TRACK_POLL_MS);
+          priorSettlement = await settled;
+          expect(priorSettlement).toMatchObject({ value: scenario === 'already deferred'
+            ? { deferred: true, deferReason: 'queue-wait-timeout' }
+            : { skipped: true, resultText: expect.stringContaining('[QUEUE_WAIT_TIMEOUT]') } });
+          expect(harness.notifier.notify).not.toHaveBeenCalled();
+          expect(finishPreparation).not.toHaveBeenCalled();
+        }
+        admission.reject(error);
+        await vi.advanceTimersByTimeAsync(0);
+        if (late) {
+          expect(await settled).toEqual(priorSettlement);
+        } else {
+          await expect(fire).rejects.toThrow(`schedule route unavailable: ${error.message}`);
+        }
+        expect(finishPreparation).toHaveBeenCalledOnce();
+        expect(sent).not.toHaveBeenCalled();
+        expect(harness.notifier.notify).toHaveBeenCalledTimes(scenario === 'visible' || scenario === 'other error' ? 1 : 0);
+        expect(tryQuietRecheckDispatchFailure).toHaveBeenCalledTimes(scenario === 'quiet' || scenario === 'visible' ? 1 : 0);
+        expect(quietSettlement).toHaveBeenCalledTimes(scenario === 'quiet' ? 1 : 0);
+      } finally {
+        ctx.abortController.abort();
+        coordinator.clearSession(SESSION_ID);
+        await settled;
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('一次性跨引擎显式选择:目标 ACP 会话忙时排队并在出队准备期切到 Codex 执行', async () => {
+    const acpSession = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(acpSession.session, { agentKind: 'acp', model: 'gemini-4-neon' });
+    const codexSession = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(codexSession.session, { agentKind: 'codex', model: 'gpt-6.3-astra' });
+    mocks.getSessionRowSnapshot.mockResolvedValue({
+      status: 'active',
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      providerId: 'plugin-engine:antigravity',
+      userSendAt: null,
+    });
+    const queue = createQueueHarness({ busy: true });
+    let replaceLive!: (next: Session) => void;
+    const applyQueuedModelSelection = vi.fn(async (_sessionId, selection) => {
+      replaceLive(codexSession.session);
+      mocks.getSessionProvider.mockReturnValue(selection.providerId);
+      mocks.getSessionRowSnapshot.mockResolvedValue({
+        status: 'active',
+        agentKind: 'codex',
+        model: selection.model,
+        providerId: selection.providerId,
+        userSendAt: null,
+      });
+      return selection;
+    });
+    const harness = createRunnerHarness(acpSession.session, queue.deps, {
+      acquirePendingAgentSwitch: async () => {
+        throw new ScheduledModelSelectionBusyError('Scheduled model selection waits for the current turn');
+      },
+      applyQueuedModelSelection,
+      availableModels: [{ id: 'gpt-6.3-astra', efforts: ['high', 'max'], defaultEffort: 'high' }],
+    });
+    replaceLive = harness.replaceLiveSession;
+
+    const firePromise = harness.runner.fire(
+      heartbeatSchedule({
+        recurring: false,
+        agentKind: 'codex',
+        modelAgentKind: 'codex',
+        model: 'gpt-6.3-astra',
+        providerId: 'openai-0b90b56c',
+        effort: 'max',
+      }),
+      createFireContext(),
+    );
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    expect(applyQueuedModelSelection).not.toHaveBeenCalled();
+
+    await queue.accept();
+    expect(applyQueuedModelSelection).toHaveBeenCalledTimes(1);
+    expect(applyQueuedModelSelection).toHaveBeenCalledWith(
+      SESSION_ID,
+      expect.objectContaining({
+        agentKind: 'codex',
+        model: 'gpt-6.3-astra',
+        providerId: 'openai-0b90b56c',
+        effort: 'max',
+      }),
+      expect.any(AbortSignal),
+      expect.any(Function),
+    );
+    expect(codexSession.setEffort).toHaveBeenCalledWith('max');
+
+    codexSession.emit({ type: 'text', data: { text: 'delivered', isFinal: true }, source: 'codex' });
+    codexSession.emit({ type: 'done', data: {}, source: 'codex' });
+    await expect(firePromise).resolves.toMatchObject({
+      sessionId: SESSION_ID,
+      resultText: 'delivered',
+    });
+    expect(harness.notifier.notify).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ status: 'failed' }),
+    );
+  });
+
+  it('一次性跨引擎显式选择:内置切 ACP 且跨引擎规范化 planMode 时放行,用户中途改权限仍拦截', async () => {
+    const codexSession = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(codexSession.session, {
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      stablePermissionModeState: { mode: 'ask', generation: 0 },
+      stablePlanModeState: { enabled: true, generation: 0 },
+    });
+    const acpSession = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(acpSession.session, {
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      stablePermissionModeState: { mode: 'ask', generation: 0 },
+      stablePlanModeState: { enabled: false, generation: 0 },
+    });
+    mocks.getSessionRowSnapshot.mockResolvedValue({
+      status: 'active',
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      userSendAt: null,
+    });
+    mocks.getSessionFsSnapshot.mockResolvedValue({ permissionMode: 'ask', planModeEnabled: true });
+    const queue = createQueueHarness({ busy: true });
+    let replaceLive!: (next: Session) => void;
+    const admitPluginEngine = vi.fn(async () => ({ model: 'gemini-4-neon', effort: '' }));
+    const applyQueuedModelSelection = vi.fn(async (_sessionId, selection) => {
+      replaceLive(acpSession.session);
+      mocks.getSessionProvider.mockReturnValue(selection.providerId);
+      mocks.getSessionFsSnapshot.mockResolvedValue({ permissionMode: 'ask', planModeEnabled: false });
+      mocks.getSessionRowSnapshot.mockResolvedValue({
+        status: 'active',
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        providerId: selection.providerId,
+        userSendAt: null,
+      });
+      return { ...selection, model: 'gemini-4-neon', fastMode: false };
+    });
+    const harness = createRunnerHarness(codexSession.session, queue.deps, {
+      acquirePendingAgentSwitch: async () => {
+        throw new ScheduledModelSelectionBusyError('Scheduled model selection waits for the current turn');
+      },
+      applyQueuedModelSelection,
+      admitPluginEngine,
+    });
+    replaceLive = harness.replaceLiveSession;
+
+    const firePromise = harness.runner.fire(
+      heartbeatSchedule({
+        recurring: false,
+        agentKind: 'acp',
+        modelAgentKind: 'acp',
+        model: 'gemini-4-neon',
+        providerId: 'plugin-engine:antigravity',
+      }),
+      createFireContext(),
+    );
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+
+    await queue.accept({ permissionMode: 'ask', planMode: true });
+    expect(applyQueuedModelSelection).toHaveBeenCalledTimes(1);
+    expect(admitPluginEngine).toHaveBeenCalled();
+
+    acpSession.emit({ type: 'text', data: { text: 'acp-ok', isFinal: true } });
+    acpSession.emit({ type: 'done', data: {} });
+    await expect(firePromise).resolves.toMatchObject({
+      sessionId: SESSION_ID,
+      resultText: 'acp-ok',
+    });
+
+    const userDriftCodex = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(userDriftCodex.session, {
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      stablePermissionModeState: { mode: 'bypassPermissions', generation: 1 },
+      stablePlanModeState: { enabled: false, generation: 0 },
+    });
+    const userDriftAcp = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(userDriftAcp.session, {
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      stablePermissionModeState: { mode: 'bypassPermissions', generation: 1 },
+      stablePlanModeState: { enabled: false, generation: 0 },
+    });
+    mocks.getSessionRowSnapshot.mockResolvedValue({
+      status: 'active',
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      userSendAt: null,
+    });
+    mocks.getSessionFsSnapshot.mockResolvedValue({ permissionMode: 'bypassPermissions', planModeEnabled: false });
+    const driftQueue = createQueueHarness({ busy: true });
+    let replaceDriftLive!: (next: Session) => void;
+    const driftHarness = createRunnerHarness(userDriftCodex.session, driftQueue.deps, {
+      acquirePendingAgentSwitch: async () => {
+        throw new ScheduledModelSelectionBusyError('Scheduled model selection waits for the current turn');
+      },
+      applyQueuedModelSelection: vi.fn(async (_sessionId, selection) => {
+        replaceDriftLive(userDriftAcp.session);
+        mocks.getSessionProvider.mockReturnValue(selection.providerId);
+        mocks.getSessionRowSnapshot.mockResolvedValue({
+          status: 'active',
+          agentKind: 'acp',
+          model: 'gemini-4-neon',
+          providerId: selection.providerId,
+          userSendAt: null,
+        });
+        return { ...selection, model: 'gemini-4-neon', fastMode: false };
+      }),
+      admitPluginEngine,
+    });
+    replaceDriftLive = driftHarness.replaceLiveSession;
+
+    const driftPromise = driftHarness.runner.fire(
+      heartbeatSchedule({
+        recurring: false,
+        agentKind: 'acp',
+        modelAgentKind: 'acp',
+        model: 'gemini-4-neon',
+        providerId: 'plugin-engine:antigravity',
+      }),
+      createFireContext(),
+    );
+    await vi.waitFor(() => expect(driftQueue.enqueueCalls).toHaveLength(1));
+    await driftQueue.accept({ permissionMode: 'ask', planMode: false });
+    await expect(driftPromise).resolves.toMatchObject({
+      sessionId: SESSION_ID,
+      deferred: true,
+      deferReason: 'routine-dispatch-invalidated',
+    });
+  });
+
+  it('一次性跨设备显式选择:本地会话忙时排队并在出队准备期切到远程设备执行', async () => {
+    const localSession = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(localSession.session, { agentKind: 'codex', model: 'gpt-5.4', agentDeviceId: null });
+    const remoteSession = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(remoteSession.session, { agentKind: 'codex', model: 'gpt-6.3-astra', agentDeviceId: 'dev-remote' });
+    mocks.getSessionRowSnapshot.mockResolvedValue({
+      status: 'active',
+      agentKind: 'codex',
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      agentDeviceId: null,
+      userSendAt: null,
+    });
+    const queue = createQueueHarness({ busy: true });
+    let replaceLive!: (next: Session) => void;
+    const applyQueuedModelSelection = vi.fn(async (_sessionId, selection) => {
+      replaceLive(remoteSession.session);
+      mocks.getSessionProvider.mockReturnValue(selection.providerId);
+      mocks.getSessionRowSnapshot.mockResolvedValue({
+        status: 'active',
+        agentKind: 'codex',
+        model: selection.model,
+        providerId: selection.providerId,
+        agentDeviceId: 'dev-remote',
+        userSendAt: null,
+      });
+      return { ...selection, agentDeviceId: 'dev-remote' };
+    });
+    const harness = createRunnerHarness(localSession.session, queue.deps, {
+      acquirePendingAgentSwitch: async () => {
+        throw new ScheduledModelSelectionBusyError('Scheduled model selection waits for the current turn');
+      },
+      applyQueuedModelSelection,
+    });
+    replaceLive = harness.replaceLiveSession;
+
+    const firePromise = harness.runner.fire(
+      heartbeatSchedule({
+        recurring: false,
+        agentKind: 'codex',
+        modelAgentKind: 'codex',
+        modelAgentDeviceId: 'dev-remote',
+        model: 'gpt-6.3-astra',
+        providerId: 'openai',
+      }),
+      createFireContext(),
+    );
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+
+    await queue.accept();
+    remoteSession.emit({ type: 'text', data: { text: 'remote-ok', isFinal: true }, source: 'codex' });
+    remoteSession.emit({ type: 'done', data: {}, source: 'codex' });
+    await expect(firePromise).resolves.toMatchObject({
+      sessionId: SESSION_ID,
+      resultText: 'remote-ok',
+    });
+  });
+
+  it('一次性跨引擎排队期间过期或归档:不触发引擎切换', async () => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(h.session, { agentKind: 'acp', model: 'gemini-4-neon' });
+    mocks.getSessionRowSnapshot.mockResolvedValue({
+      status: 'active',
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      providerId: 'plugin-engine:antigravity',
+      userSendAt: null,
+    });
+    const queue = createQueueHarness({ busy: true });
+    const applyQueuedModelSelection = vi.fn();
+    let allowDispatch = true;
+    const harness = createRunnerHarness(h.session, queue.deps, {
+      acquirePendingAgentSwitch: async () => {
+        throw new ScheduledModelSelectionBusyError('Scheduled model selection waits for the current turn');
+      },
+      applyQueuedModelSelection,
+    });
+
+    const firePromise = harness.runner.fire(
+      heartbeatSchedule({
+        recurring: false,
+        agentKind: 'codex',
+        modelAgentKind: 'codex',
+        model: 'gpt-6.3-astra',
+        providerId: 'openai',
+      }),
+      { ...createFireContext(), canDispatch: () => allowDispatch },
+    );
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    allowDispatch = false;
+    await queue.accept();
+    await expect(firePromise).resolves.toMatchObject({
+      sessionId: SESSION_ID,
+      deferred: true,
+      deferReason: 'routine-dispatch-invalidated',
+    });
+    expect(applyQueuedModelSelection).not.toHaveBeenCalled();
+  });
+
+  it('一次性跨引擎显式选择:出队切换失败时通知失败且不重复通知', async () => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(h.session, { agentKind: 'acp', model: 'gemini-4-neon' });
+    mocks.getSessionRowSnapshot.mockResolvedValue({
+      status: 'active',
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      providerId: 'plugin-engine:antigravity',
+      userSendAt: null,
+    });
+    const queue = createQueueHarness({ busy: true });
+    const applyQueuedModelSelection = vi.fn(async () => {
+      throw new Error('MODEL_SELECTION_UNAVAILABLE: gpt-6.3-astra unavailable');
+    });
+    const harness = createRunnerHarness(h.session, queue.deps, {
+      acquirePendingAgentSwitch: async () => {
+        throw new ScheduledModelSelectionBusyError('Scheduled model selection waits for the current turn');
+      },
+      applyQueuedModelSelection,
+    });
+
+    const firePromise = harness.runner.fire(
+      heartbeatSchedule({
+        recurring: false,
+        agentKind: 'codex',
+        modelAgentKind: 'codex',
+        model: 'gpt-6.3-astra',
+        providerId: 'openai',
+      }),
+      createFireContext(),
+    );
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    const acceptance = queue.accept();
+    await expect(firePromise).rejects.toThrow(/MODEL_SELECTION_UNAVAILABLE/);
+    await acceptance;
+    expect(harness.notifier.notify).toHaveBeenCalledTimes(1);
+    expect(latestNotifiedRun(harness.notifier)).toMatchObject({
+      status: 'failed',
+      errorMsg: expect.stringContaining('MODEL_SELECTION_UNAVAILABLE'),
+    });
+  });
+
+  it('一次性跨引擎显式选择:SSH 远程目标不支持切 Harness 时不排队直接失败并通知', async () => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(h.session, { agentKind: 'claude-code', model: 'claude-opus-4-6', remoteHostId: 'ssh-1' });
+    mocks.getSessionRowSnapshot.mockResolvedValue({
+      status: 'active',
+      agentKind: 'cc',
+      model: 'claude-opus-4-6',
+      providerId: 'anthropic',
+      remoteHostId: 'ssh-1',
+      userSendAt: null,
+    });
+    const queue = createQueueHarness({ busy: true });
+    const applyQueuedModelSelection = vi.fn();
+    const harness = createRunnerHarness(h.session, queue.deps, {
+      acquirePendingAgentSwitch: async () => {
+        throw new ScheduledModelSelectionBusyError('Scheduled model selection waits for the current turn');
+      },
+      applyQueuedModelSelection,
+    });
+
+    await expect(
+      harness.runner.fire(
+        heartbeatSchedule({
+          recurring: false,
+          agentKind: 'codex',
+          modelAgentKind: 'codex',
+          model: 'gpt-6.3-astra',
+          providerId: 'openai',
+        }),
+        createFireContext(),
+      ),
+    ).rejects.toThrow(/SSH_HARNESS_SWITCH_UNSUPPORTED|current Harness/);
+    expect(queue.enqueueCalls).toHaveLength(0);
+    expect(applyQueuedModelSelection).not.toHaveBeenCalled();
+    expect(harness.notifier.notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('循环跨引擎显式选择:即使配置了 applyQueuedModelSelection,会话忙时仍延后不进队列', async () => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(h.session, { agentKind: 'acp', model: 'gemini-4-neon' });
+    mocks.getSessionRowSnapshot.mockResolvedValue({
+      status: 'active',
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      providerId: 'plugin-engine:antigravity',
+      userSendAt: null,
+    });
+    const queue = createQueueHarness({ busy: true });
+    const applyQueuedModelSelection = vi.fn();
+    const harness = createRunnerHarness(h.session, queue.deps, {
+      acquirePendingAgentSwitch: async () => {
+        throw new ScheduledModelSelectionBusyError('Scheduled model selection waits for the current turn');
+      },
+      applyQueuedModelSelection,
+    });
+
+    const result = await harness.runner.fire(
+      heartbeatSchedule({
+        recurring: true,
+        agentKind: 'codex',
+        modelAgentKind: 'codex',
+        model: 'gpt-6.3-astra',
+        providerId: 'openai',
+      }),
+      createFireContext(),
+    );
+    expect(result).toMatchObject({
+      sessionId: SESSION_ID,
+      deferred: true,
+      deferReason: 'session-running',
+    });
+    expect(queue.enqueueCalls).toHaveLength(0);
+    expect(applyQueuedModelSelection).not.toHaveBeenCalled();
+  });
+
+  it('一次性跨引擎显式选择:二次抢锁撞忙竞态也通过队列出队切换成功派发', async () => {
+    const acpSession = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(acpSession.session, { agentKind: 'acp', model: 'gemini-4-neon' });
+    const codexSession = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(codexSession.session, { agentKind: 'codex', model: 'gpt-6.3-astra' });
+    mocks.getSessionRowSnapshot.mockResolvedValue({
+      status: 'active',
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      providerId: 'plugin-engine:antigravity',
+      userSendAt: null,
+    });
+    const queue = createQueueHarness({ busy: false });
+    let replaceLive!: (next: Session) => void;
+    const applyQueuedModelSelection = vi.fn(async (_sessionId, selection) => {
+      replaceLive(codexSession.session);
+      mocks.getSessionProvider.mockReturnValue(selection.providerId);
+      mocks.getSessionRowSnapshot.mockResolvedValue({
+        status: 'active',
+        agentKind: 'codex',
+        model: selection.model,
+        providerId: selection.providerId,
+        userSendAt: null,
+      });
+      return selection;
+    });
+    const acquirePendingAgentSwitch = vi.fn(async () => {
+      throw new ScheduledModelSelectionBusyError('Scheduled model selection waits for the current turn');
+    });
+    const harness = createRunnerHarness(acpSession.session, queue.deps, {
+      acquirePendingAgentSwitch,
+      applyQueuedModelSelection,
+      availableModels: [{ id: 'gpt-6.3-astra', efforts: ['max'], defaultEffort: 'max' }],
+    });
+    replaceLive = harness.replaceLiveSession;
+
+    const firePromise = harness.runner.fire(
+      heartbeatSchedule({
+        recurring: false,
+        agentKind: 'codex',
+        modelAgentKind: 'codex',
+        model: 'gpt-6.3-astra',
+        providerId: 'openai-0b90b56c',
+        effort: 'max',
+      }),
+      createFireContext(),
+    );
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    expect(acquirePendingAgentSwitch).toHaveBeenCalledTimes(2);
+
+    await queue.accept();
+    codexSession.emit({ type: 'text', data: { text: 'race-recovered', isFinal: true }, source: 'codex' });
+    codexSession.emit({ type: 'done', data: {}, source: 'codex' });
+    await expect(firePromise).resolves.toMatchObject({
+      sessionId: SESSION_ID,
+      resultText: 'race-recovered',
+    });
+  });
+
+  it('一次性跨引擎显式选择:排队期间目标会话被归档时不触发引擎切换', async () => {
+    const h = createSessionHarness(async () => ({ accepted: true }));
+    Object.assign(h.session, { agentKind: 'acp', model: 'gemini-4-neon' });
+    mocks.getSessionRowSnapshot.mockResolvedValue({
+      status: 'active',
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      providerId: 'plugin-engine:antigravity',
+      userSendAt: null,
+    });
+    const queue = createQueueHarness({ busy: true });
+    const applyQueuedModelSelection = vi.fn();
+    const harness = createRunnerHarness(h.session, queue.deps, {
+      acquirePendingAgentSwitch: async () => {
+        throw new ScheduledModelSelectionBusyError('Scheduled model selection waits for the current turn');
+      },
+      applyQueuedModelSelection,
+    });
+
+    const firePromise = harness.runner.fire(
+      heartbeatSchedule({
+        recurring: false,
+        agentKind: 'codex',
+        modelAgentKind: 'codex',
+        model: 'gpt-6.3-astra',
+        providerId: 'openai',
+      }),
+      createFireContext(),
+    );
+    await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+    mocks.getSessionRowSnapshot.mockResolvedValue({
+      status: 'archived',
+      agentKind: 'acp',
+      model: 'gemini-4-neon',
+      providerId: 'plugin-engine:antigravity',
+      userSendAt: null,
+    });
+    const acceptance = queue.accept();
+    await expect(firePromise).rejects.toThrow(/saved session unavailable/);
+    await acceptance;
+    expect(applyQueuedModelSelection).not.toHaveBeenCalled();
+  });
 });

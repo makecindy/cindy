@@ -27,6 +27,7 @@ interface Active {
   trustSnapshot: string;
   persisted?: { peers: string; preview: boolean; onlyEncrypted: boolean; at: number };
   registered?: string;
+  authFailedCertificateSignature?: string;
 }
 
 function buildTrustSnapshot(
@@ -73,14 +74,20 @@ export async function sendMobileAgentNetNotification(
   const payload = { ...input, title: Array.from(input.title).slice(0, 128).join('') };
   const id = (await identity.signer.random()).slice(0, 24); guard();
   let ciphertext = '';
-  for (const length of [640, 320, 160, 0]) {
-    payload.body = Array.from(input.body ?? '').slice(0, length).join('');
-    try {
-      ciphertext = await identity.signer.command<string>({ op: 'notificationSeal', recipientKey: binding.encryptionKey,
-        text: notificationPayload(c.networkId, api.identity.deviceId, c.deviceId, id, Date.now(), payload) }); break;
-    } catch (error) {
-      if (!(error instanceof Error) || error.message !== 'NOTIFICATION_TOO_LARGE') throw error;
-      if (payload.sender?.avatar) payload.sender = { id: payload.sender.id };
+  const attempts: Array<{ lengths: readonly number[]; keepAvatar: boolean }> = payload.sender?.avatar
+    ? [{ lengths: [640, 240, 140, 80], keepAvatar: true }, { lengths: [640, 320, 160, 0], keepAvatar: false }]
+    : [{ lengths: [640, 320, 160, 0], keepAvatar: false }];
+  outer: for (const attempt of attempts) {
+    if (!attempt.keepAvatar && payload.sender?.avatar) payload.sender = { id: payload.sender.id };
+    for (const length of attempt.lengths) {
+      payload.body = Array.from(input.body ?? '').slice(0, length).join('');
+      try {
+        ciphertext = await identity.signer.command<string>({ op: 'notificationSeal', recipientKey: binding.encryptionKey,
+          text: notificationPayload(c.networkId, api.identity.deviceId, c.deviceId, id, Date.now(), payload) });
+        break outer;
+      } catch (error) {
+        if (!(error instanceof Error) || error.message !== 'NOTIFICATION_TOO_LARGE') throw error;
+      }
     }
   }
   if (!ciphertext) throw new Error('NOTIFICATION_TOO_LARGE');
@@ -159,6 +166,7 @@ export function updateMobileAgentNetNotificationTrust(
       return;
     }
     if (isPushRegistrationInFlight() || registeringFor === value || value.registered) return;
+    if (value.authFailedCertificateSignature === value.identity.api.certificate.signature) return;
     registeringFor = value;
     try {
       if ((await Notifications.getPermissionsAsync()).status !== 'granted') return;
@@ -218,8 +226,20 @@ export async function mutateMobileAgentNetNotificationRegistration(method: 'PUT'
     apnsEnv: body.apnsEnv ?? null, notificationKey: { ...plain, signature } };
   const fingerprint = JSON.stringify(registration);
   if (value.registered === fingerprint) return;
-  const result = await value.identity.api.request<{ deliveryConfigured: boolean; notificationKeys: boolean }>('PUT', '/push-token', registration, { signal });
+  if (value.authFailedCertificateSignature === value.identity.api.certificate.signature) return;
+  let result: { deliveryConfigured: boolean; notificationKeys: boolean };
+  try {
+    result = await value.identity.api.request<{ deliveryConfigured: boolean; notificationKeys: boolean }>('PUT', '/push-token', registration, { signal });
+  } catch (error) {
+    const status = (error as { status?: unknown } | null)?.status;
+    const code = (error as { code?: unknown } | null)?.code;
+    if (status === 401 && (code === 'PROOF_INVALID' || code === 'CERTIFICATE_INVALID' || code === 'DEVICE_REVOKED' || code === 'DEVICE_UNKNOWN')) {
+      value.authFailedCertificateSignature = value.identity.api.certificate.signature;
+    }
+    throw error;
+  }
   guard();
+  value.authFailedCertificateSignature = undefined;
   if (!result.notificationKeys) throw new Error('AGENT_NET_NOTIFICATION_SERVER_UPDATE_REQUIRED');
   if (!result.deliveryConfigured) throw new Error('NOTIFICATION_PROVIDER_NOT_CONFIGURED');
   value.registered = fingerprint;

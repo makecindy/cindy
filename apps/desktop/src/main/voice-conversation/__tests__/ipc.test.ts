@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { createServer } from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -13,6 +14,7 @@ const h = vi.hoisted(() => ({
   emit: vi.fn(),
   append: vi.fn(),
   queryOne: vi.fn(),
+  warn: vi.fn(),
   boundary: false,
   gatewayBaseUrl: 'https://gateway.test/v1',
   catalog: undefined as Catalog | undefined,
@@ -22,7 +24,10 @@ const h = vi.hoisted(() => ({
   oauthRequestToken: vi.fn<() => Promise<string | null>>(),
   readKey: vi.fn<() => string | null>(),
 }));
-vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ queryOne: h.queryOne }) }));
+vi.mock('../../localDb/client/current.js', () => {
+  const snapshot = { client: { queryOne: h.queryOne } };
+  return { getDbClient: () => snapshot.client, getCurrentDbClientSnapshot: () => snapshot };
+});
 vi.mock('electron', () => ({
   ipcMain: {
     handle: (name: string, fn: Handler) => h.handlers.set(name, fn),
@@ -89,24 +94,35 @@ vi.mock('../../localDb/ipc/bots.js', () => ({
 vi.mock('../../utility-model/oneShotCandidates.js', () => ({
   isProviderModelRouteDisabled: () => false,
 }));
-vi.mock('../semanticExit.js', () => ({ classifyVoiceExit: vi.fn(async () => false) }));
+vi.mock('../../logger.js', () => ({
+  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: h.warn, error: vi.fn() }),
+}));
+vi.mock('../semanticExit.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../semanticExit.js')>(),
+  classifyVoiceExit: vi.fn(async () => false),
+}));
 
-vi.mock('../dialogue.js', () => ({ CompanionCallDialogue: class {
-  async start() {}
-  async end() {}
-  async submit() { return true; }
-  async promote() { return true; }
-  nativeContext() { return 'Cindy'; }
-  beginNativeTurn() {}
-  nativeTurn() { return true; }
-  async nativeHandoff() { return true; }
-  nativeInterrupt() {}
-} }));
+vi.mock('../dialogue.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../dialogue.js')>(),
+  CompanionCallDialogue: vi.fn().mockImplementation(() => ({
+    async start() {},
+    async end() {},
+    async submit() { return true; },
+    async promote() { return true; },
+    nativeContext() { return 'Cindy'; },
+    beginNativeTurn() {},
+    nativeTurn() { return true; },
+    async nativeHandoff() { return true; },
+    nativeInterrupt() {},
+  })),
+}));
 
 import { createGenericOAuthService } from '../../maker-host/generic-oauth.js';
 import { normalizeVoiceInputSettings } from '../../../shared/voiceInputData.js';
 import { runAssistantReplyHook, type AssistantReplyHookDeps } from '../../cindy-brain/assistantReplyHook.js';
 import { VoiceConversationService } from '../service.js';
+import { CompanionCallDialogue } from '../dialogue.js';
+import { hasVoiceConversationLease } from '../lease.js';
 import {
   configureDesktopRemoteVoiceTransport,
   getRemoteVoiceCallBridge,
@@ -121,7 +137,7 @@ import {
 import { voiceCallCoordinator } from '../callCoordinator.js';
 import { outboundFetch } from '../../maker-host/outbound-fetch.desktop.js';
 import { clearModelVisibilityMirror, setModelVisibilityMirror } from '../../maker-host/model-visibility-mirror.js';
-const sender = (id = 1) => ({ sender: { id, once: vi.fn(), on: vi.fn() } });
+const sender = (id = 1) => ({ sender: Object.assign(new EventEmitter(), { id }) });
 const call = (name: string, ...args: unknown[]) =>
   h.handlers.get(`voice-conversation:${name}`)!(sender(), ...args);
 beforeEach(() => {
@@ -129,6 +145,8 @@ beforeEach(() => {
   h.listeners.clear();
   h.trusted.mockReset();
   h.append.mockReset();
+  h.warn.mockReset();
+  h.queryOne.mockReset();
   h.boundary = false;
   h.gatewayBaseUrl = 'https://gateway.test/v1';
   h.catalog = undefined;
@@ -172,6 +190,48 @@ const startInput = () => ({
   voice: 'alloy',
 });
 const start = () => call('start', startInput());
+
+it('only reports a valid local realtime-only binding as incompatible with speech at startup', async () => {
+  const actual = await vi.importActual<typeof import('../dialogue.js')>('../dialogue.js');
+  const binding = {
+    role: 'canonical', source: 'bot', hiddenAt: null, archivedAt: null, botStatus: 'active',
+    agentKind: 'acp', providerId: 'plugin-engine:test', model: 'chosen',
+  };
+  for (const [row, code] of [
+    [binding, 'VOICE_MODEL_UNAVAILABLE'],
+    [{ ...binding, remoteHostId: 'other' }, 'PRECONDITION_FAILED'],
+    [{ ...binding, providerId: ' ' }, 'PRECONDITION_FAILED'],
+    [{ ...binding, role: 'task' }, 'PRECONDITION_FAILED'],
+    [{ ...binding, agentDeviceId: 'other' }, 'PRECONDITION_FAILED'],
+    [{ ...binding, agentKind: 'codex', model: '' }, 'PRECONDITION_FAILED'],
+    [null, 'PRECONDITION_FAILED'],
+  ] as const) {
+    vi.mocked(CompanionCallDialogue).mockImplementationOnce(input => new actual.CompanionCallDialogue(input));
+    h.queryOne.mockResolvedValueOnce(row);
+    await expect(start()).rejects.toThrow(`[${code}]`);
+    expect(hasVoiceConversationLease()).toBe(false);
+  }
+  vi.mocked(CompanionCallDialogue).mockImplementationOnce(input => new actual.CompanionCallDialogue(input));
+  h.queryOne.mockRejectedValueOnce(new Error('call_model_unavailable'));
+  await expect(start()).rejects.toThrow('[PRECONDITION_FAILED]');
+  await expect(start()).resolves.toMatchObject({ callId: 'call' });
+});
+
+it('reports a speech turn refused by a realtime-only companion with the model-unavailable code', async () => {
+  const actual = await vi.importActual<typeof import('../dialogue.js')>('../dialogue.js');
+  const submit = vi.fn(async () => {
+    throw new actual.CompanionSpeechUnsupportedError();
+  });
+  vi.mocked(CompanionCallDialogue).mockImplementationOnce(() => ({
+    async start() {},
+    async end() {},
+    submit,
+  }) as never);
+  await expect(start()).resolves.toMatchObject({ callId: 'call' });
+  await expect(call('submit-turn', 'call', 'u1', '你好', false)).rejects.toThrow('[VOICE_MODEL_UNAVAILABLE]');
+  expect(submit).toHaveBeenCalledWith('u1', '你好', false, true);
+  expect(hasVoiceConversationLease()).toBe(true);
+});
 
 it('opens a usage-only rich reply but excludes failed sampling attempts', async () => {
   await call('set-preference', 'bot', { modelId: 'voice-test', voice: 'alloy' });
@@ -443,6 +503,8 @@ it('keeps untrusted upstream errors generic rather than forwarding their text or
   await expect(call('speak', { callId: 'call', requestId: 'one', text: 'hello' })).rejects.toThrow(
     '[PRECONDITION_FAILED] Voice conversation is unavailable.',
   );
+  expect(h.warn).toHaveBeenCalledWith('IPC operation failed', { operation: 'speak', reason: 'request' });
+  expect(JSON.stringify(h.warn.mock.calls)).not.toContain('private upstream detail');
 });
 
 it('maps gateway 429 quota refusals on realtime start and preview to VOICE_QUOTA_EXCEEDED without leaking body text', async () => {
@@ -495,6 +557,13 @@ it('maps gateway 429 quota refusals on realtime start and preview to VOICE_QUOTA
     await expect(
       call('preview', { ...realtimeSelection, previewId: 'quota-ipc-preview', text: 'Hi' }),
     ).rejects.toThrow('[VOICE_QUOTA_EXCEEDED] Voice conversation quota exhausted.');
+    const task = { ...realtimeSelection, botId: undefined, sessionId: 'ordinary-task', callId: 'shared-model-ipc-call' };
+    const row = { source: 'desktop', status: 'active', hiddenAt: null, remoteHostId: null, orcaRole: null };
+    h.queryOne.mockResolvedValueOnce({ ...row, agentDeviceId: 'share:received-model' });
+    await expect(call('start', task)).rejects.toThrow('[VOICE_QUOTA_EXCEEDED]');
+    h.queryOne.mockResolvedValueOnce({ ...row, agentDeviceId: 'other-device' });
+    await expect(call('start', task)).rejects.toThrow('[PRECONDITION_FAILED]');
+    expect(h.warn).toHaveBeenCalledWith('IPC operation failed', { operation: 'start', reason: 'invalid_session' });
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
@@ -718,10 +787,8 @@ it('validates preview boundaries before synthesis and cleans up when its sender 
   const event = sender(3);
   await h.handlers.get('voice-conversation:preview')!(event, input);
   expect(h.append).not.toHaveBeenCalled();
-  const destroyed = event.sender.once.mock.calls.find(([name]) => name === 'destroyed')?.[1] as
-    (() => void) | undefined;
-  expect(destroyed).toBeTypeOf('function');
-  destroyed!();
+  expect(event.sender.emit('destroyed')).toBe(true);
+  expect(event.sender.listenerCount('destroyed')).toBe(0);
   await expect(
     h.handlers.get('voice-conversation:read-preview')!(event, 'preview'),
   ).rejects.toThrow();
@@ -735,10 +802,7 @@ it('reports a held voice lease distinctly and releases it when the owner window 
   await expect(h.handlers.get('voice-conversation:start')!(sender(2), startInput())).rejects.toThrow(
     '[VOICE_CONVERSATION_BUSY]',
   );
-  const reloaded = event.sender.on.mock.calls.find(([name]) => name === 'did-navigate')?.[1] as
-    | (() => void)
-    | undefined;
-  reloaded!();
+  expect(event.sender.emit('did-navigate')).toBe(true);
   await vi.waitFor(async () => {
     await expect(h.handlers.get('voice-conversation:start')!(sender(2), startInput())).resolves.toEqual({
       callId: 'call',

@@ -6,15 +6,14 @@
     "loading": "Chargement…",
     "conflict": "La visibilité du groupe a changé. Réessayez."
   },
-  "assistant": {
-    "actingFor": "{{name}} · pour {{person}}"
-  },
   "progress": {
     "stop": "Arrêter",
     "stopMine": "Arrêter les miennes",
     "stopAll": "Tout arrêter",
     "stopAllHint": "Inclut les demandes des autres participants",
-    "step": "Étape {{step}}/{{total}}"
+    "step": "Étape {{step}}/{{total}}",
+    "replyTo": "Réponse à {{person}}",
+    "replyingTo": "Répond à {{person}}"
   },
   "newMessagesBoundary": "NOUVEAU",
   "title": "Conversations de groupe",
@@ -75,7 +74,10 @@
     "avatarHint": "Ouvre le menu du membre. Appuyez longuement pour le mentionner.",
     "allBots": "Tous les amis",
     "groupBuddyTag": "Ami du groupe",
-    "allBotsHint": "Amis uniquement"
+    "allBotsHint": "Amis uniquement",
+    "myBuddyTag": "Mon ami",
+    "inThreadHint": "Ce fil",
+    "recentHint": "Récent"
   },
   "composer": {
     "label": "Message de la conversation de groupe",
@@ -102,7 +104,11 @@
     "removeTitle": "Retirer le titre",
     "managersOnlyTopicNotice": "Seuls le propriétaire du groupe et les administrateurs peuvent créer un sujet. Ouvrez un sujet existant pour répondre.",
     "newTopic": "Nouveau sujet",
-    "closeNewTopic": "Fermer la zone de saisie"
+    "closeNewTopic": "Fermer la zone de saisie",
+    "slowmodeActive": "Mode lent : 1 message toutes les {{duration}}",
+    "slowmodeTopicActive": "Mode lent : 1 nouveau sujet toutes les {{duration}}",
+    "slowmodeCooldown": "Mode lent · attendez {{duration}} pour envoyer",
+    "slowmodeTopicCooldown": "Mode lent · attendez {{duration}} pour créer un sujet"
   },
   "timeline": {
     "newMessages_one": "{{count}} nouveau message",
@@ -385,6 +391,8 @@
       "saving": "Enregistrement…",
       "saveFailed": "Impossible d’enregistrer les notifications. Réessayez."
     },
+    "botReplyInThread": "Réponses des bots dans les fils",
+    "botReplyInThreadHint": "Cindy du groupe et les amis répondent dans le fil du message initial. Les fils existants restent inchangés.",
     "topicModeSection": "Mode sujets",
     "topicMode": "Mode sujets",
     "topicModeHint": "Organise le fil principal par sujets. Les réponses restent dans chaque sujet et ne peuvent pas être partagées dans le fil principal.",
@@ -394,7 +402,18 @@
     "topicPostPermission": "Qui peut créer des sujets",
     "topicPostPermissionAll": "Tous les membres",
     "topicPostPermissionManagers": "Propriétaire du groupe et administrateurs uniquement",
-    "replyModeTopicAllNote": "En mode sujets, la réponse automatique s’applique uniquement aux nouveaux sujets du fil principal. Dans un sujet, une @mention ou une citation reste nécessaire."
+    "replyModeTopicAllNote": "En mode sujets, la réponse automatique s’applique uniquement aux nouveaux sujets du fil principal. Dans un sujet, une @mention ou une citation reste nécessaire.",
+    "slowmodeSection": "Mode lent",
+    "slowmodeOff": "Désactivé",
+    "slowmodeSeconds": "{{count}} s",
+    "slowmodeMinutes": "{{count}} min",
+    "slowmodeHours": "{{count}} h",
+    "messageSlowmode": "Intervalle des messages",
+    "messageSlowmodeHint": "Délai minimal entre deux messages pour les membres. Le propriétaire, les admins et les amis sont exemptés.",
+    "topicPostSlowmode": "Intervalle des nouveaux sujets",
+    "topicPostSlowmodeHint": "Délai minimal pour les nouveaux sujets et réponses. Le propriétaire, les admins et les amis sont exemptés.",
+    "topicReplySlowmode": "Intervalle des réponses aux sujets",
+    "topicReplySlowmodeHint": "Délai minimal entre deux réponses dans un sujet. Le propriétaire, les admins et les amis sont exemptés."
   },
   "errors": {
     "memberLimit": "Une conversation de groupe nécessite de 2 à 6 amis",
@@ -428,7 +447,15 @@
     "topicPostForbidden": "Seuls le propriétaire du groupe et les administrateurs peuvent créer un sujet.",
     "threadShareForbidden": "Le partage d’une réponse vers le fil principal n’est pas disponible en mode sujets.",
     "topicRootDeleted": "Ce sujet a été supprimé et n’accepte plus de réponses.",
-    "messageDeleteForbidden": "Vous n’avez pas l’autorisation de supprimer ce message."
+    "messageDeleteForbidden": "Vous n’avez pas l’autorisation de supprimer ce message.",
+    "slowmodeLimited": "Le mode lent est actif. Attendez la fin du délai avant de renvoyer.",
+    "topicLocked": "Ce sujet est verrouillé et n’accepte plus de réponses.",
+    "topicLockForbidden": "Seuls le propriétaire ou les admins peuvent verrouiller ou déverrouiller un sujet.",
+    "botInviteForbidden": "Vous n’avez pas l’autorisation d’ajouter des amis à ce groupe.",
+    "externalInviteForbidden": "Les membres externes ne peuvent pas inviter de nouveaux membres.",
+    "orgPolicyLocked": "Ce paramètre est verrouillé par la politique de votre organisation.",
+    "publicAddressConflict": "Désactivez le lien public du groupe avant de passer en accès réservé à l'organisation.",
+    "joinRequestAlreadyDecided": "Cette demande d'adhésion a déjà été traitée par un autre administrateur."
   },
   "followUp": {
     "next": "Plan · Étape suivante",
@@ -443,7 +470,7 @@
     "attachmentFailed": "Impossible d'ouvrir la pièce jointe. Réessayez.",
     "attachmentPreviewLoading": "Chargement de la pièce jointe…",
     "attachmentPreviewFailed": "Impossible de prévisualiser cette pièce jointe. Réessayez.",
-    "attachmentPreviewTooLarge": "Ce fichier dépasse 10 Mo et ne peut pas être prévisualisé ici.",
+    "attachmentPreviewNoSpace": "L’espace libre sur cet appareil est insuffisant pour afficher un aperçu de la pièce jointe.",
     "attachmentPreviewBinary": "Cette pièce jointe n'est pas du texte lisible et ne peut pas être prévisualisée ici.",
     "attachmentPreviewTruncated": "Aperçu limité à 10 000 lignes et 100 000 caractères.",
     "attachmentPreviewEmpty": "Ce fichier est vide.",
@@ -455,7 +482,7 @@
   },
   "lifecycle": {
     "dissolve": "Dissoudre le groupe",
-    "dissolveNote": "Cette action est irréversible. La messagerie s'arrêtera pour tout le monde, le travail en cours s'arrêtera et les invitations expireront. Les membres conservent l'accès à l'historique qu'ils peuvent déjà lire.",
+    "dissolveNote": "Cette action est irréversible. Les messages et travaux en cours seront arrêtés pour tout le monde, les invitations expireront et le groupe sera retiré de votre liste. L’historique reste accessible via les groupes masqués ou la recherche.",
     "hide": "Retirer de ma liste",
     "hideNote": "Retire cette conversation de votre liste sur tous vos appareils. Cela ne modifie pas l'appartenance au groupe, ne supprime pas l'historique, n'arrête pas le travail en cours et n'affecte pas les autres membres.",
     "leave": "Quitter le groupe",
@@ -463,7 +490,9 @@
     "unavailable": "Le serveur ou l'ordinateur actuel ne prend pas encore en charge cette action.",
     "dissolved": "Ce groupe a été dissous. Vous pouvez toujours lire l'historique disponible.",
     "failed": "Impossible d'effectuer cette action. Réessayez.",
-    "lastOwner": "Transférez la propriété ou dissolvez ce groupe avant de le quitter."
+    "lastOwner": "Transférez la propriété ou dissolvez ce groupe avant de le quitter.",
+    "leaveAndDissolve": "Quitter et dissoudre le groupe",
+    "leaveAndDissolveNote": "Aucun autre membre ne reste dans ce groupe. Quitter le dissoudra et le retirera de votre liste. L’historique reste accessible via les groupes masqués ou la recherche."
   },
   "thread": {
     "openFailed": "Impossible d'ouvrir ce fil. Réessayez.",
@@ -560,11 +589,20 @@
     "deleteMessageBody": "Ce message sera définitivement supprimé pour tous les membres du groupe.",
     "deleteTopicTitle": "Supprimer ce sujet ?",
     "deleteTopicMessage": "Le sujet d’origine sera définitivement supprimé. Les réponses existantes resteront en lecture seule.",
-    "deleteMessageConfirm": "Supprimer"
+    "deleteMessageConfirm": "Supprimer",
+    "lockTopic": "Verrouiller le sujet",
+    "unlockTopic": "Déverrouiller le sujet",
+    "lockTopicFailed": "Impossible de mettre à jour le verrouillage du sujet.",
+    "chatModeSwitchedToTopic": "Le mode sujet commence ici",
+    "chatModeSwitchedToStandard": "La discussion standard reprend ici",
+    "chatModeSwitchedToTopicBy": "{{name}} a activé le mode sujet · les nouveaux messages apparaissent comme sujets",
+    "chatModeSwitchedToStandardBy": "{{name}} est revenu à la discussion standard",
+    "openOriginalSession": "Voir la conversation d'origine"
   },
   "mask": {
     "toolAccess": "Accès aux outils",
     "catchup": {
+      "mentionedYou": "Vous ont mentionné",
       "title": "Mentions me concernant",
       "me": "Moi",
       "markAll": "Tout marquer comme lu",
@@ -656,6 +694,9 @@
     "edit": "Modifier",
     "add": "Ajouter",
     "aboutEmpty": "Ajoutez un sujet et une description pour que les nouveaux membres comprennent l’objectif de ce groupe.",
+    "info": "Informations du groupe",
+    "infoEmpty": "Vous pouvez modifier le nom, le sujet et la description du groupe.",
+    "infoTopicHint": "Affiché en premier dans la section Informations du groupe",
     "me": "Vous dans ce groupe",
     "myProfile": "Mon profil dans ce groupe",
     "maskHint": "Votre ami répond lorsque quelqu’un vous @mentionne",
@@ -715,6 +756,11 @@
     "accessChatHint": "Répond uniquement à partir des messages du groupe. Aucun accès à votre mémoire ni à vos informations privées, et aucun outil.",
     "accessToolsTitle": "Outils et informations",
     "accessToolsHint": "Peut utiliser les outils existants de {{name}} et vos informations privées. Les résultats sont visibles par tous. Les règles d’approbation restent applicables ; révoquer l’accès n’annule pas les actions déjà effectuées.",
+    "ownedMemberAccessChatHint": "Lorsque d’autres membres posent une question, répond uniquement à partir des messages du groupe. Aucun accès à votre mémoire ni à vos informations privées, et aucun outil.",
+    "ownedMemberAccessToolsHint": "Lorsque d’autres membres posent une question, peut utiliser les outils existants de {{name}} et vos informations privées. Les résultats sont visibles par tous. Les règles d’approbation restent applicables ; révoquer l’accès n’annule pas les actions déjà effectuées.",
+    "memberAccessNoneHint": "Seul son propriétaire peut lui demander de répondre ici.",
+    "memberAccessChatHint": "Lorsque d’autres membres posent une question, répond uniquement à partir des messages du groupe. Aucun accès à la mémoire ni aux informations privées de son propriétaire, et aucun outil.",
+    "memberAccessToolsHint": "Lorsque d’autres membres posent une question, peut utiliser ses outils existants et les informations privées de son propriétaire. Les résultats sont visibles par tous. Les règles d’approbation existantes continuent de s’appliquer.",
     "capabilitiesRow": "Outils et accès de {{name}}",
     "capabilityScope": "Il s’agit des outils et accès propres à {{name}}, et non de paramètres spécifiques à ce groupe.",
     "accessMenu": "Autorisations ici",
@@ -746,7 +792,44 @@
     "saveFailed": "Impossible d’enregistrer. Réessayez.",
     "authorizeTitle": "Autoriser ce groupe à utiliser les outils et les informations de {{name}} ?",
     "toolsHint": "Les membres pourront utiliser les outils existants et les informations privées de cet ami. Les résultats sont visibles par tous. Les règles d’approbation existantes continuent de s’appliquer. La révocation arrête les requêtes en cours, mais ne peut pas annuler les actions terminées.",
-    "yourTeammate": "Votre ami"
+    "yourTeammate": "Votre ami",
+    "leaveAndDissolveHint": "Aucun autre membre ; dissout et retire de votre liste",
+    "transferLeaveTitle": "Transférer la propriété et quitter",
+    "transferLeaveDescription": "Choisissez un nouveau responsable du groupe avant de quitter. Vos amis quitteront aussi ce groupe.",
+    "transferLeaveLabel": "Nouveau responsable",
+    "transferLeaveConfirm": "Transférer et quitter",
+    "transferLeaveRowHint": "Choisir un remplaçant et quitter en une étape",
+    "hideQuiet": "Masquer uniquement de ma liste",
+    "inviteBotsLocked": "Seuls le propriétaire et les administrateurs peuvent ajouter des amis.",
+    "inviteBotsLockedExternal": "Les membres externes ne peuvent pas ajouter d’amis à ce groupe.",
+    "joinControlSection": "Accès à l'adhésion et aux invitations",
+    "joinRequestsTitle": "Demandes d'adhésion",
+    "joinRequestsHint": "Examiner les demandes d'adhésion en attente.",
+    "joinRequestsEmpty": "Aucune demande d'adhésion en attente.",
+    "joinRequestApprove": "Approuver",
+    "joinRequestReject": "Refuser",
+    "joinRequestRejectAndBan": "Refuser et bloquer",
+    "joinScope": "Qui peut rejoindre",
+    "joinScopeAny": "Tout le monde",
+    "joinScopeOrgOnly": "Membres de l'organisation uniquement",
+    "orgPolicyLockedHint": "Contrôlé par la politique de votre organisation.",
+    "joinScopeOrgOnlyConfirmTitle": "Limiter les nouvelles adhésions à l'organisation ?",
+    "joinScopeOrgOnlyExistingExternal": "Il y a actuellement {{count}} membres externes dans ce groupe. Seules les nouvelles adhésions externes seront bloquées ; les membres existants ne seront pas retirés.",
+    "joinScopeOrgOnlyDisablePublicAddress": "Le lien public du groupe sera désactivé lors du passage en accès réservé à l'organisation.",
+    "joinVerification": "Validation d'adhésion",
+    "joinVerificationOpen": "Adhésion directe",
+    "joinVerificationExternalApproval": "Approbation pour les externes",
+    "joinVerificationApprovalRequired": "Approbation pour tous",
+    "joinVerificationClosed": "En pause (liens désactivés)",
+    "joinVerificationOpenHint": "Les personnes autorisées disposant dun lien valide rejoignent directement.",
+    "joinVerificationExternalApprovalHint": "Les membres de l'organisation rejoignent directement ; les externes nécessitent une approbation.",
+    "joinVerificationApprovalRequiredHint": "Toute adhésion par lien nécessite l'approbation du responsable ou des administrateurs.",
+    "joinVerificationClosedHint": "Les liens d'invitation et publics sont en pause jusqu'à réouverture.",
+    "memberInvitePermission": "Qui peut inviter des membres",
+    "botInvitePermission": "Qui peut ajouter des amis",
+    "invitePermissionManagers": "Responsable et admins",
+    "invitePermissionOrgMembers": "Membres de l'organisation",
+    "invitePermissionAllMembers": "Tous les membres"
   },
   "invitation": {
     "join": "Rejoindre le groupe",
@@ -774,7 +857,11 @@
       "forbidden": "Contactez l'invitant pour confirmer votre autorisation de rejoindre.",
       "auth": "Connectez-vous, puis rechargez cette invitation.",
       "network": "Vérifiez votre connexion et réessayez. Cette invitation sera conservée.",
-      "uncertain": "Votre adhésion n’est pas confirmée. Réessayer vérifie la même demande d’adhésion."
+      "uncertain": "Votre adhésion n’est pas confirmée. Réessayer vérifie la même demande d’adhésion.",
+      "org_required": "Ce groupe est réservé aux membres de l'organisation. Passez au compte d'organisation correspondant et réessayez.",
+      "banned": "Vous ne pouvez pas rejoindre ce groupe.",
+      "join_disabled": "L'adhésion via les liens d'invitation est actuellement suspendue pour ce groupe.",
+      "approval_required": "L'approbation d'un responsable ou d'un administrateur du groupe est requise pour rejoindre."
     },
     "joining": "Connexion au groupe…",
     "close": "Fermer",
@@ -785,9 +872,21 @@
       "forbidden": "Ce compte ne peut pas rejoindre",
       "auth": "Connectez-vous d'abord",
       "network": "Impossible de charger l'invitation",
-      "uncertain": "Résultat de l'adhésion non confirmé"
+      "uncertain": "Résultat de l'adhésion non confirmé",
+      "org_required": "Compte d'organisation requis",
+      "banned": "Impossible de rejoindre",
+      "join_disabled": "Adhésion en pause",
+      "approval_required": "Approbation requise"
     },
-    "externalFormatError": "Rouvrez le lien complet du message d'origine."
+    "externalFormatError": "Rouvrez le lien complet du message d'origine.",
+    "requestJoin": "Demander à rejoindre",
+    "withdrawRequest": "Retirer la demande",
+    "submitting": "Envoi de la demande…",
+    "withdrawing": "Retrait de la demande…",
+    "pendingHint": "En attente de validation par un responsable ou administrateur du groupe.",
+    "approvalRequiredHint": "Votre demande sera examinée par un responsable ou administrateur avant l'adhésion.",
+    "noteLabel": "Note de demande (facultatif)",
+    "notePlaceholder": "Ajoutez un court message aux administrateurs (facultatif)"
   },
   "memberCount_many": "{{count}} membres",
   "waitingForOwner": "En attente de confirmation",
@@ -808,7 +907,10 @@
     "loadReactorsFailed": "Impossible de charger les membres ayant réagi",
     "unknownMember": "Membre",
     "you": "Vous",
-    "formerMember": "Ancien membre"
+    "formerMember": "Ancien membre",
+    "remaining_many": "et {{count}} autres personnes",
+    "remaining_one": "et {{count}} autre personne",
+    "remaining_other": "et {{count}} autres personnes"
   },
   "failureHint": {
     "title": "Réponses échouées",
@@ -819,6 +921,8 @@
   "topicCard": {
     "replyTopic": "Répondre au sujet",
     "expand": "Déplier",
-    "collapse": "Replier"
+    "collapse": "Replier",
+    "lockedBadge": "Verrouillé",
+    "viewTopic": "Voir le sujet"
   }
 }

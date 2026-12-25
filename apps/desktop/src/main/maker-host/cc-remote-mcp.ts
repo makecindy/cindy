@@ -12,7 +12,7 @@ import {
 } from '../mcp-integrations/codexHttpBridge.desktop.js';
 import { getRemoteMcpBridgeToken } from '../mcp-integrations/remoteMcpBridgeToken.js';
 import { isFrozenBuiltinPluginAllowed } from '../mcp-integrations/codexBuiltinToolPolicy.js';
-import { getSessionOrcaRole, getWorkerLink } from '../localDb/orcaTeamStore.js';
+import { getRemoteOrcaSession, getSessionOrcaRole, getWorkerLink } from '../localDb/orcaTeamStore.js';
 
 export async function synthesizeCcRemoteVendorOptions(
   sessionId: string,
@@ -33,7 +33,10 @@ export async function synthesizeCcRemoteVendorOptions(
           orcaWorkerSessionId: sessionId,
         };
       }
+      return { orcaRole: 'worker' };
     }
+    const lead = (await getRemoteOrcaSession(sessionId))?.orcaRemoteLead;
+    if (lead && lead.releasedAt == null) return { orcaRemoteWorker: true, orcaRemoteLead: lead };
   } catch {
   }
   return {};
@@ -152,7 +155,12 @@ export async function buildCcRemoteHttpMcpServers(
     );
     return {
       servers,
-      cleanup: () => started.bridge.unregisterSessionCtx(args.sessionId, ctx),
+      cleanup: () => {
+        started.bridge.unregisterSessionCtx(args.sessionId, ctx);
+        if (args.sessionInstanceId && typeof started.bridge.closeSessionInstance === 'function') {
+          started.bridge.closeSessionInstance(args.sessionInstanceId);
+        }
+      },
       fingerprint: computeRemoteMcpFingerprint({
         token: bridgeToken,
         bridgeInstanceId: started.bridge.instanceId,

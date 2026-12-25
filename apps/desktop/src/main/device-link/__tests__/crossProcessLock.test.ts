@@ -1169,6 +1169,61 @@ describe('接管陈旧锁', () => {
     ).resolves.toEqual({ status: 'unavailable' });
   });
 
+  it('handles missing WMIC.exe ENOENT gracefully and skips repeated WMIC spawns', async () => {
+    const originalPlatform = process.platform;
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    try {
+      const invokedFiles: string[] = [];
+      const runner = vi.fn(async (file: string) => {
+        invokedFiles.push(file);
+        if (file.toLowerCase().endsWith('wmic.exe')) {
+          throw Object.assign(new Error('spawn WMIC.exe ENOENT'), { code: 'ENOENT' });
+        }
+        throw new Error('powershell timed out');
+      });
+
+      await expect(__testing.probeProcessIdentity(123, runner)).resolves.toEqual({
+        status: 'unavailable',
+      });
+      await expect(__testing.probeProcessIdentity(456, runner)).resolves.toEqual({
+        status: 'unavailable',
+      });
+
+      const wmicCalls = invokedFiles.filter((file) => file.toLowerCase().endsWith('wmic.exe'));
+      const powershellCalls = invokedFiles.filter((file) => file.toLowerCase().endsWith('powershell.exe'));
+      expect(powershellCalls).toHaveLength(2);
+      expect(wmicCalls).toHaveLength(1);
+
+      const selfIdentity = await __testing.readProcessIdentity(process.pid, runner);
+      expect(selfIdentity?.startedAtMs).toEqual(expect.any(Number));
+      expect(selfIdentity?.key).toMatch(/^start-ms:\d+$/);
+      expect(invokedFiles.filter((file) => file.toLowerCase().endsWith('wmic.exe'))).toHaveLength(1);
+    } finally {
+      Object.defineProperty(process, 'platform', { value: originalPlatform, configurable: true });
+    }
+  });
+
+  it('parses Windows PowerShell ticks and uses Process.GetProcessById with Get-CimInstance fallback', async () => {
+    const expectedMs = Date.UTC(2026, 5, 1, 12, 0, 0);
+    const ticks = Math.round((expectedMs + 62_135_596_800_000) * 10_000);
+    const seenArgs: string[][] = [];
+    const probe = await __testing.readWindowsIdentityWithPowershell(
+      4242,
+      async (_file, args) => {
+        seenArgs.push(args);
+        return { stdout: `${ticks}\r\n` };
+      },
+    );
+
+    expect(probe).toEqual({
+      status: 'found',
+      identity: { key: `start-ms:${expectedMs}`, startedAtMs: expectedMs },
+    });
+    const script = seenArgs[0]?.at(-1) ?? '';
+    expect(script).toContain('[System.Diagnostics.Process]::GetProcessById(4242)');
+    expect(script).toContain('Get-CimInstance Win32_Process -Filter "ProcessId = 4242"');
+  });
+
   it('retries transient empty-directory removal without recursive deletion', async () => {
     const gateDir = path.join(dir, 'lock.reclaim.d');
     await fsp.mkdir(gateDir);
@@ -1605,6 +1660,117 @@ describe('beforeAttempt admission guard during reclaim gate acquisition', () => 
     } finally {
       openSpy2.mockRestore();
       linkSpy2.mockRestore();
+    }
+  });
+});
+
+describe('security boundary lock failure diagnostics', () => {
+  async function writeHeldStrictLock(lock: string, options: { stale: boolean }): Promise<string> {
+    const identity = await __testing.getProcessIdentity(process.pid);
+    if (!identity) throw new Error('current process identity unavailable in test');
+    __testing.setProcessIdentityProbeOverride(async () => ({ status: 'found', identity }));
+    await fsp.writeFile(
+      lock,
+      JSON.stringify({
+        pid: process.pid,
+        startedAt: 1,
+        nonce: '00000000-0000-4000-8000-000000000002',
+        processStartIdentity: identity.key,
+        state: 'held',
+      }),
+      'utf8',
+    );
+    if (options.stale) {
+      const old = new Date(Date.now() - 60_000);
+      await fsp.utimes(lock, old, old);
+    }
+    return identity.key;
+  }
+
+  it('reports owner-active-stale-heartbeat when the live owner stopped refreshing its lock', async () => {
+    const lock = path.join(dir, 'strict-stale-owner');
+    await writeHeldStrictLock(lock, { stale: true });
+    const onFailure = vi.fn();
+    const status = await withCrossProcessLock(
+      lock,
+      { label: 'diag-stale-owner', waitMs: 80, onFailure },
+      async (s) => s,
+    );
+    expect(status).toEqual({ held: false, reason: 'busy' });
+    expect(onFailure).toHaveBeenCalledExactlyOnceWith({
+      reason: 'busy',
+      code: 'owner-active-stale-heartbeat',
+    });
+  });
+
+  it('reports lock-fresh while a live owner keeps refreshing its lock', async () => {
+    const lock = path.join(dir, 'strict-fresh-owner');
+    await writeHeldStrictLock(lock, { stale: false });
+    const onFailure = vi.fn();
+    const status = await withCrossProcessLock(
+      lock,
+      { label: 'diag-fresh-owner', waitMs: 80, onFailure },
+      async (s) => s,
+    );
+    expect(status).toEqual({ held: false, reason: 'busy' });
+    expect(onFailure).toHaveBeenCalledExactlyOnceWith({ reason: 'busy', code: 'lock-fresh' });
+  });
+
+  it('reports owner-liveness-unverified when process identity probing is unavailable', async () => {
+    const lock = path.join(dir, 'strict-unverified-owner');
+    await writeHeldStrictLock(lock, { stale: true });
+    __testing.setProcessIdentityProbeOverride(async () => ({ status: 'unavailable' }));
+    const onFailure = vi.fn();
+    const status = await withCrossProcessLock(
+      lock,
+      { label: 'diag-unverified-owner', waitMs: 80, onFailure },
+      async (s) => s,
+    );
+    expect(status).toEqual({ held: false, reason: 'busy' });
+    expect(onFailure).toHaveBeenCalledExactlyOnceWith({
+      reason: 'busy',
+      code: 'owner-liveness-unverified',
+    });
+  });
+
+  it('reports lock-record-invalid for a malformed lock record', async () => {
+    const lock = path.join(dir, 'strict-malformed');
+    await fsp.writeFile(lock, '{not-json', 'utf8');
+    const old = new Date(Date.now() - 60_000);
+    await fsp.utimes(lock, old, old);
+    const onFailure = vi.fn();
+    const status = await withCrossProcessLock(
+      lock,
+      { label: 'diag-malformed', waitMs: 80, onFailure },
+      async (s) => s,
+    );
+    expect(status).toEqual({ held: false, reason: 'busy' });
+    expect(onFailure).toHaveBeenCalledExactlyOnceWith({ reason: 'busy', code: 'lock-record-invalid' });
+  });
+
+  it('reports publication-failed when lock publication fails without contention', async () => {
+    const lock = path.join(dir, 'strict-read-only');
+    const originalOpen = fsp.open;
+    const openSpy = vi.spyOn(fsp, 'open').mockImplementation((async (...args: Parameters<typeof fsp.open>) => {
+      if (typeof args[0] === 'string' && args[0].includes('.candidate-')) {
+        throw Object.assign(new Error('read-only file system'), { code: 'EROFS' });
+      }
+      return originalOpen(...args);
+    }) as typeof fsp.open);
+    try {
+      const onFailure = vi.fn();
+      const status = await withCrossProcessLock(
+        lock,
+        { label: 'diag-read-only', waitMs: 80, onFailure },
+        async (s) => s,
+      );
+      expect(status).toEqual({ held: false, reason: 'unavailable' });
+      expect(onFailure).toHaveBeenCalledExactlyOnceWith({
+        reason: 'unavailable',
+        code: 'publication-failed',
+      });
+    } finally {
+      openSpy.mockRestore();
     }
   });
 });

@@ -1,4 +1,24 @@
 {
+  "recap": {
+    "title": "Resumen del año",
+    "poster": "Póster",
+    "share": "Compartir vídeo",
+    "templates": "Plantillas",
+    "done": "Listo",
+    "saved": "Guardado en Fotos",
+    "connect": "Conecta un ordenador para sincronizar el historial",
+    "partial": "Sincronización parcial",
+    "retry": "Reintentar",
+    "failed": "Revisa los permisos o prueba sin música.",
+    "hint": "Desliza arriba para ver plantillas y a los lados para cambiar de capítulo. Mantén pulsado para pausar.",
+    "single": "Equipo seleccionado",
+    "invite": "Tu resumen de {{year}}",
+    "daysTogether": "{{days}} días con Cindy",
+    "oneDay": "Un día con Cindy",
+    "save": "Guardar vídeo",
+    "empty": "Sin uso",
+    "watch": "Resumen de {{year}}"
+  },
   "widgetGuideAction": "Añadir widget",
   "widgetGuideIntro": "Los widgets son tarjetas en la pantalla de inicio. Puedes ver tu cuota restante y los tokens usados hoy sin abrir Cindy.",
   "widgetGuideExample": "Un widget de Cindy junto a los iconos de las apps en la pantalla de inicio.",
@@ -11,11 +31,18 @@
   "widgetGuideDismiss": "Entendido",
   "usageOther": "Otros",
   "usageTitle": "Resumen de uso",
+  "usageAutomatic": "Automático",
+  "usageAutomaticAway": "No se puede conectar con {{name}} por ahora",
   "usageAllComputers": "Todas las computadoras",
   "usageAllWaitingNotice": "Esperando datos: {{names}}",
   "usageAllOutdatedNotice": "Actualiza Cindy en: {{names}}",
   "usageOnlyDevice": "Solo {{name}}",
   "usagePlans": "Cuotas disponibles",
+  "usageSummary": "Resumen",
+  "usageAllSubscriptions": "Todas las suscripciones",
+  "usagePageNext": "Página siguiente",
+  "usagePageFirst": "Volver a la primera página",
+  "usagePageProgress": "Página {{page}} de {{count}}",
   "usageBudget": "Presupuesto restante del período",
   "usageWaiting": "Las cuotas y el uso de hoy aparecerán cuando tu computadora se conecte",
   "usageUpdateDesktop": "Actualiza Cindy en tu computadora para ver el uso",
@@ -30,6 +57,7 @@
     "title": "Gestión de dispositivos",
     "openDevice": "Ver detalles de {{name}}",
     "details": "Detalles del dispositivo",
+    "savedDetails": "Datos guardados",
     "retry": "Reintentar",
     "unknown": "No disponible",
     "notFound": "Este dispositivo ya no está en tu cuenta.",
@@ -137,10 +165,31 @@
       "recheckA11y": "Volver a buscar actualizaciones",
       "checkFailed": "No se pudieron comprobar actualizaciones.",
       "listBadgeA11y": "Actualizar Cindy en {{name}} a {{version}}",
+      "noAvailableNow": "No hay actualizaciones instalables en el canal actual",
+      "verifiedAt": "Comprobado el {{time}}",
+      "checkAgain": "Buscar actualizaciones",
+      "unsupported": "Este equipo no admite la comprobación remota de actualizaciones.",
+      "legacyChannel": "Este equipo no pudo verificar la última versión en su canal actual.",
+      "downloadedTitle": "Versión {{version}} descargada",
+      "computerOffline": "El equipo está sin conexión. Vuelve a comprobar cuando se reconecte.",
+      "restartUnverified": "No se pudo verificar la versión tras el reinicio. Vuelve a comprobar cuando el equipo se reconecte.",
+      "installUnverified": "Cindy no pudo confirmar la instalación. Revisa en el equipo remoto si hay una solicitud del sistema o una instalación manual pendiente.",
+      "idleInstall": "Instalar actualizaciones cuando esté inactivo",
+      "windowStart": "Hora de inicio",
+      "anyTime": "En cualquier momento inactivo",
+      "windowDuration": "Duración",
+      "windowHours_one": "{{count}} hora",
+      "windowHours_many": "{{count}} horas",
+      "windowHours_other": "{{count}} horas",
+      "desktopTimeZone": "Zona horaria del equipo: {{zone}}",
+      "savingPolicy": "Guardando y comprobando en el equipo…",
+      "policyUnverified": "No se pudo confirmar la configuración guardada. Revisa el equipo e inténtalo de nuevo.",
       "confirm": {
         "title": "¿Actualizar Cindy en «{{name}}»?",
         "description": "Cindy se actualizará de {{from}} a {{to}} y se reiniciará en ese dispositivo. La conexión remota se interrumpirá brevemente.",
         "busyWarning": "Hay tareas o procesos en segundo plano en ejecución en ese dispositivo. Las tareas de conversación que cumplan los requisitos continuarán automáticamente tras reiniciar, mientras que los comandos en segundo plano y las generaciones en curso se detendrán.",
+        "interruptionHint": "El reinicio puede interrumpir el trabajo. Los comandos en segundo plano y las generaciones en curso pueden detenerse.",
+        "localPermissionHint": "Si el sistema solicita permiso, alguien debe confirmarlo en el equipo remoto.",
         "linuxPermissionHint": "Las instalaciones administradas de Linux pueden pedir una contraseña del sistema en el equipo remoto.",
         "windowsPermissionHint": "Las instalaciones en una carpeta protegida pueden pedir permisos del sistema en el equipo remoto.",
         "action": "Actualizar ahora"
@@ -165,8 +214,36 @@
         "proxyUpdateRequired": "Actualiza Cindy en un equipo en línea de la misma LAN para usar Wake-on-LAN.",
         "rateLimited": "Demasiadas solicitudes de activación. Espera un momento e inténtalo de nuevo.",
         "noLanProxy": "No hay ningún equipo con Cindy en línea en la misma LAN capaz de activar este dispositivo.",
-        "failed": "No se pudo activar “{{name}}”."
-      }
+        "failed": "No se pudo activar “{{name}}”.",
+        "sent": "Paquete Wake-on-LAN enviado a “{{name}}”. Esperando a que vuelva a estar en línea…",
+        "timeout": "Se agotó el tiempo de espera para que “{{name}}” volviera a estar en línea. Puede estar apagado, tener Wake-on-LAN desactivado o {{appName}} no iniciarse automáticamente.",
+        "powerDisabled": "Los controles de energía remotos están desactivados en “{{name}}”.",
+        "powerUpdateRequired": "Actualiza {{appName}} en “{{name}}” para usar la suspensión, el reinicio y el apagado remotos.",
+        "sleepSent": "Comando de suspensión enviado a “{{name}}”.",
+        "sleepFailed": "No se pudo suspender “{{name}}”.",
+        "restartSent": "Orden de reinicio enviada a “{{name}}”.",
+        "restartFailed": "No se pudo reiniciar “{{name}}”.",
+        "shutdownSent": "Orden de apagado enviada a “{{name}}”.",
+        "shutdownFailed": "No se pudo apagar “{{name}}”."
+      },
+      "powerSectionTitle": "Energía y bloqueo",
+      "sleepButton": "Suspender",
+      "sleepConfirmTitle": "¿Suspender “{{name}}”?",
+      "sleepConfirmDescription": "“{{name}}” entrará en suspensión y se pausarán las conexiones remotas activas. Las tareas en ejecución podrían interrumpirse.",
+      "sleepConfirmAction": "Suspender",
+      "restartButton": "Reiniciar",
+      "restartConfirmTitle": "¿Reiniciar “{{name}}”?",
+      "restartConfirmDescription": "“{{name}}” se reiniciará de inmediato. Se interrumpirán las conexiones remotas y tareas en curso.",
+      "restartConfirmAction": "Reiniciar",
+      "shutdownButton": "Apagar",
+      "shutdownConfirmTitle": "¿Apagar “{{name}}”?",
+      "shutdownConfirmDescription": "“{{name}}” se apagará de inmediato y podría perderse el trabajo no guardado. Tras un apagado completo (S5), Wake-on-LAN podría no activarlo salvo que esté habilitado en el firmware.",
+      "shutdownConfirmAction": "Apagar",
+      "powerDisabledHint": "La suspensión, el reinicio y el apagado están desactivados. Actívalos en los ajustes de «Este dispositivo» en ese equipo.",
+      "powerUpdateHint": "Actualiza {{appName}} en este dispositivo para usar la suspensión, el reinicio y el apagado.",
+      "sleepShort": "Suspender",
+      "restartShort": "Reiniciar",
+      "shutdownShort": "Apagar"
     },
     "iconEditor": {
       "title": "Editar icono del dispositivo",
@@ -222,6 +299,41 @@
         "handheld": "Consola portátil"
       },
       "defaultDetectedHint": "Predeterminado · {{label}} detectado"
+    },
+    "agentNetUpgrade": {
+      "enableTitle": "Activar Agent-Net en este ordenador",
+      "enableDescription": "«{{name}}» aún usa el antiguo Device Link. Activa Agent-Net para conexiones cifradas más rápidas.",
+      "enableManualDescription": "«{{name}}» aún usa el antiguo Device Link. Ve a Configuración → Conexión remota en ese ordenador para activar Agent-Net.",
+      "updateTitle": "Actualiza Cindy para usar Agent-Net",
+      "updateDescription": "«{{name}}» tiene una versión antigua con Device Link. Actualiza Cindy en ese ordenador para activar Agent-Net.",
+      "openSettings": "Abrir ajustes de Agent-Net en el ordenador",
+      "openSettingsShort": "Abrir",
+      "opening": "Abriendo…",
+      "openedOnComputer": "Se abrieron los ajustes de «Conexión remota» en «{{name}}».",
+      "openFailed": "No se pudieron abrir los ajustes. Ve a Configuración → Conexión remota en ese ordenador.",
+      "dismiss": "Descartar"
+    },
+    "control": {
+      "beingControlledShort": "En control",
+      "controlledCount": "{{count}} activas",
+      "controlledByPeer": "Controlado por “{{name}}”",
+      "viewedByPeer": "Visto por “{{name}}”",
+      "controlledByMultiple": "Conectado desde {{count}} dispositivos",
+      "disconnectAll": "Desconectar",
+      "disconnectAndLockConfirmAction": "Desconectar y bloquear",
+      "disconnected": "Escritorio remoto desconectado en “{{name}}”.",
+      "disconnectedAndLocked": "Escritorio remoto desconectado y “{{name}}” bloqueado.",
+      "disconnectFailed": "No se pudo desconectar el escritorio remoto en “{{name}}”.",
+      "upgradeRequired": "Actualiza {{appName}} en “{{name}}” para gestionar las conexiones remotas.",
+      "lockButton": "Bloquear pantalla",
+      "locked": "Pantalla de “{{name}}” bloqueada.",
+      "lockUnsupported": "“{{name}}” aún no admite el bloqueo remoto. Actualiza {{appName}} en ese dispositivo.",
+      "lockFailed": "No se pudo bloquear la pantalla de “{{name}}”.",
+      "disconnectShort": "Desconectar",
+      "disconnectActionSheetTitle": "¿Desconectar el control remoto en {{name}}?",
+      "disconnectActionSheetDescription": "La conexión de escritorio remoto activa finalizará de inmediato. También puedes bloquear la pantalla al mismo tiempo.",
+      "disconnectOnlyAction": "Solo desconectar",
+      "lockShort": "Bloquear"
     }
   },
   "common": {
@@ -281,9 +393,15 @@
         "never": "Nunca en línea",
         "unknown": "Última conexión desconocida",
         "justNow": "En línea hace un momento",
-        "minutesAgo": "En línea hace {{count}} minutos",
-        "hoursAgo": "En línea hace {{count}} horas",
-        "daysAgo": "En línea hace {{count}} días",
+        "minutesAgo_one": "En línea hace {{count}} minuto",
+        "minutesAgo_other": "En línea hace {{count}} minutos",
+        "minutesAgo_many": "En línea hace {{count}} minutos",
+        "hoursAgo_one": "En línea hace {{count}} hora",
+        "hoursAgo_other": "En línea hace {{count}} horas",
+        "hoursAgo_many": "En línea hace {{count}} horas",
+        "daysAgo_one": "En línea hace {{count}} día",
+        "daysAgo_other": "En línea hace {{count}} días",
+        "daysAgo_many": "En línea hace {{count}} días",
         "onDate": "Última conexión: {{date}}"
       }
     },
@@ -694,7 +812,9 @@
         "pendingSync": "Pendiente de sincronizar",
         "pendingArchiveSync": "Se archivará cuando el ordenador vuelva a estar en línea",
         "offlineCompleteRejectedDirty": "«{{title}}» volvió a Pendientes: hay cambios sin confirmar en el worktree que requieren confirmación antes de archivar.",
-        "offlineCompleteRejectedNewActivity": "«{{title}}» volvió a Pendientes: hubo nueva actividad en su ordenador mientras estaba sin conexión.",
+        "offlineCompleteRejectedNewActivity": "«{{title}}» sigue abierta porque hay actividad nueva.",
+        "offlineNewActivityCount": "{{count}} tareas siguen abiertas porque hay actividad nueva.",
+        "offlineChangesSkipped": "No se sincronizaron los cambios de {{count}} tareas. Revisa la bandeja de entrada.",
         "offlineCompleteRejectedRunning": "«{{title}}» volvió a Pendientes: la tarea está en ejecución.",
         "offlineCompleteRejectedAttached": "«{{title}}» volvió a Pendientes: la tarea está conectada o compartida y no se archivó automáticamente.",
         "offlineCompleteRejectedPreflight": "«{{title}}» volvió a Pendientes: no se pudo verificar el estado del worktree antes de archivar."
@@ -725,7 +845,9 @@
         "automations": "Tareas automatizadas",
         "taskCreated": "Tareas creadas por otras tareas",
         "teammates": "Tareas de amigos",
-        "im": "Tareas de IM"
+        "im": "Tareas de IM",
+        "taskSuggestions": "Sugerencias de tareas",
+        "inboxClearedHint": "Aviso de bandeja de entrada vacía"
       },
       "taskInfoSection": {
         "identity": "Identificadores de la tarea",
@@ -798,6 +920,7 @@
     },
     "viewAllConversations": "Ver las {{count}} tareas",
     "viewAllRuns": "Ver las {{count}} ejecuciones",
+    "viewAllRunsEntry": "Ver todas las ejecuciones",
     "preview": {
       "needAttention": "{{count}} necesitan atención",
       "waiting": "{{count}} esperando",
@@ -935,6 +1058,13 @@
     "child": {
       "openA11y": "Abrir tarea de automatización {{title}}"
     },
+    "earlierTasks": {
+      "load": "Cargar tareas anteriores",
+      "loading": "Cargando tareas anteriores…",
+      "retry": "No se pudieron cargar las tareas. Toca para volver a intentarlo",
+      "update": "Si necesitas cargar tareas anteriores, actualiza Cindy en el ordenador.",
+      "moreOnDevice": "Hay tareas anteriores en este ordenador"
+    },
     "viewAllRuns": "Ver las {{count}} ejecuciones"
   },
   "companions": {
@@ -1054,7 +1184,11 @@
     "mrCount_other": "{{count}} MRs",
     "prMrCount_other": "{{count}} PRs",
     "mrCount_many": "{{count}} MRs",
-    "prMrCount_many": "{{count}} PRs"
+    "prMrCount_many": "{{count}} PRs",
+    "pin": "Fijar arriba",
+    "unpin": "Desfijar",
+    "pinned": "Fijado",
+    "pinFailed": "No se pudo cambiar la fijación del amigo."
   },
   "companionProfile": {
     "avatar": "Avatar",
@@ -1092,6 +1226,7 @@
     "artifacts": "Artefactos",
     "direct": "Mensajes de amigos",
     "settings": "Modelos y permisos",
+    "confirmToggleOff": "Desactivar",
     "search": "Buscar mensajes",
     "models": "Cadena de modelos",
     "permissions": "Permisos de operación",
@@ -1140,7 +1275,10 @@
       "discord": "Discord"
     },
     "voice": "Llamada de voz",
-    "wallpaper": "Fondo de pantalla"
+    "wallpaper": "Fondo de pantalla",
+    "keepLocalProject": "Conservar la carpeta del proyecto local y las automatizaciones",
+    "deleteDescriptionPurge": "Elimina a {{name}}, desconecta los chats grupales y canales IM externos, y limpia su carpeta local, automatizaciones, historial y worktrees. Esta acción no se puede deshacer.",
+    "deleteDescriptionKeepProject": "Elimina a {{name}} y desconecta los chats grupales y canales IM externos, pero conserva la carpeta local, los archivos y las automatizaciones como proyecto normal."
   },
   "companionImport": {
     "title": "Importar un amigo",
@@ -1279,7 +1417,12 @@
     "switchConflict": "La computadora principal de {{name}} ya cambió, así que no se trasladó",
     "homeOutdated": "La computadora principal “{{device}}” ejecuta una versión antigua de Cindy. Actualízala o cambia la computadora principal allí.",
     "homeUnreachable": "No se puede acceder a “{{device}}”. Debe estar en línea con “Permitir que dispositivos con la misma cuenta controlen esta máquina” activado",
-    "sendUnreachable": "Tu mensaje no ha llegado a la computadora principal “{{device}}”; puede que esté desconectado. Puedes continuar en otra computadora."
+    "sendUnreachable": "Tu mensaje no ha llegado a la computadora principal “{{device}}”; puede que esté desconectado. Puedes continuar en otra computadora.",
+    "deleteAction": "Eliminar amigo",
+    "deleteTitle": "¿Eliminar a «{{name}}»?",
+    "deleteConfirm": "Eliminar amigo",
+    "deleteDescriptionPurge": "Elimina a {{name}} de inmediato y desconecta los chats grupales y canales IM externos. Cuando el equipo original vuelva a conectarse, limpiará en segundo plano la carpeta local, las automatizaciones, el historial y los worktrees.",
+    "deleteDescriptionKeepProject": "Elimina a {{name}} de inmediato y desconecta los chats grupales y canales IM externos. Cuando el equipo original vuelva a conectarse, conservará en segundo plano la carpeta local, los archivos y las automatizaciones como proyecto normal."
   },
   "sessionImport": {
     "search": "Buscar tareas o carpetas",

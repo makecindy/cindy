@@ -1,4 +1,5 @@
 import type { BotProfile } from './botStore';
+import { groupIdFromBotGroupSidebarSessionId } from './botGroupSidebarSession';
 import type { RemoteBot } from './remoteBotRoster';
 
 export function canonicalBotSession<T extends { role?: unknown }>(bot: { sessions: readonly T[] }): T | undefined {
@@ -19,28 +20,73 @@ export interface BotSessionEntryTarget {
   route: string;
   consumesAlert: boolean;
   gateConsumesAlert?: boolean;
+  dmThread?: boolean;
 }
 
 export function botRouteForOwnedSession(
   profiles: readonly BotProfile[],
   sessionId: string,
 ): BotSessionEntryTarget | null {
+  const groupId = groupIdFromBotGroupSidebarSessionId(sessionId);
+  if (groupId) return { route: `/bots/groups/${encodeURIComponent(groupId)}`, consumesAlert: false };
   const bot = findBotProfileForSession(profiles, sessionId);
   if (!bot) return null;
   const botRoute = `/bots/${encodeURIComponent(bot.id)}`;
   const canonicalSessionId = canonicalBotSession(bot)?.id;
+  const topic = bot.sessions.find(session => session.id === sessionId && session.role === 'thread'
+    && session.status === 'active' && !session.threadLinkArchived);
+  if (canonicalSessionId && topic?.threadRoot?.rootClientId && topic.threadRoot.rootSessionId === canonicalSessionId) {
+    const query = new URLSearchParams({ thread: sessionId });
+    return { route: `${botRoute}/session/${encodeURIComponent(canonicalSessionId)}?${query}`, consumesAlert: false, dmThread: true };
+  }
   if (canonicalSessionId === sessionId) return { route: `${botRoute}/session/${encodeURIComponent(sessionId)}`, consumesAlert: false };
   return { route: `/cc-agent/${encodeURIComponent(sessionId)}`, consumesAlert: false };
 }
 
-export function remoteBotRouteForSession(
-  remoteBots: readonly Pick<RemoteBot, 'id' | 'deviceId' | 'sessionId'>[],
+type RemoteBotSessionCandidate = Pick<RemoteBot, 'id' | 'deviceId' | 'sessionId'>
+  & Partial<Pick<RemoteBot, 'online' | 'connectionKnown' | 'lastReplyAt' | 'activityAt'>>;
+
+function isBetterSessionCandidate(
+  candidate: RemoteBotSessionCandidate,
+  existing: RemoteBotSessionCandidate,
+): boolean {
+  const candidateOnline = candidate.online === true;
+  const existingOnline = existing.online === true;
+  if (candidateOnline !== existingOnline) return candidateOnline;
+  const candidateKnown = candidate.connectionKnown !== false;
+  const existingKnown = existing.connectionKnown !== false;
+  if (candidateKnown !== existingKnown) return candidateKnown;
+  const candidateFresh = Math.max(candidate.lastReplyAt ?? 0, candidate.activityAt ?? 0);
+  const existingFresh = Math.max(existing.lastReplyAt ?? 0, existing.activityAt ?? 0);
+  return candidateFresh > existingFresh;
+}
+
+export function pickRemoteBotForSession<T extends RemoteBotSessionCandidate>(
+  remoteBots: readonly T[],
   sessionId: string,
+  preferredDeviceId?: string | null,
+): T | undefined {
+  let best: T | undefined;
+  for (const candidate of remoteBots) {
+    if (candidate.sessionId !== sessionId) continue;
+    if (preferredDeviceId && candidate.deviceId === preferredDeviceId) return candidate;
+    if (!best || isBetterSessionCandidate(candidate, best)) best = candidate;
+  }
+  return best;
+}
+
+export const CANONICAL_COMPANION_ROUTE_PARAM = 'companionChat';
+
+export function remoteBotRouteForSession(
+  remoteBots: readonly RemoteBotSessionCandidate[],
+  sessionId: string,
+  canonicalEntry = false,
 ): BotSessionEntryTarget | null {
-  const bot = remoteBots.find((candidate) => candidate.sessionId === sessionId);
+  const bot = pickRemoteBotForSession(remoteBots, sessionId);
   if (!bot) return null;
+  const query = canonicalEntry ? `?${CANONICAL_COMPANION_ROUTE_PARAM}=1` : '';
   return {
-    route: `/bots/remote/${encodeURIComponent(bot.deviceId)}/${encodeURIComponent(bot.id)}/session/${encodeURIComponent(sessionId)}`,
+    route: `/bots/remote/${encodeURIComponent(bot.deviceId)}/${encodeURIComponent(bot.id)}/session/${encodeURIComponent(sessionId)}${query}`,
     consumesAlert: false,
   };
 }
@@ -69,6 +115,15 @@ export async function resolveBotRouteForSessionEntry(
   if (findBotProfileForSession(current, sessionId)) return botRouteForOwnedSession(current, sessionId);
   const profiles = await deps.loadProfiles(true).catch(() => []);
   return botRouteForOwnedSession(profiles, sessionId);
+}
+
+export async function resolveLocalDmThreadRoute(sessionId: string, active: () => boolean): Promise<string | null> {
+  const { getBotProfiles, ensureBotProfilesLoaded } = await import('./botStore');
+  if (!active()) return null;
+  const entry = await resolveBotRouteForSessionEntry(sessionId, {
+    readProfiles: getBotProfiles, loadProfiles: ensureBotProfilesLoaded,
+  });
+  return active() && entry?.dmThread ? entry.route : null;
 }
 
 export interface SessionEntryNavigatorDeps {

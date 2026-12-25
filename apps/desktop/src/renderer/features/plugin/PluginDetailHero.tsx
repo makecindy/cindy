@@ -24,7 +24,7 @@ export interface PluginDetailHeroProps {
   id: string;
   name: string;
   author?: string | null;
-  status?: string | null;
+  status?: ReactNode;
   version?: string | null;
   versionLabel?: VersionLabel;
   marketItem?: PluginMarketItem | null;
@@ -32,9 +32,12 @@ export interface PluginDetailHeroProps {
   origin?: PluginPresentationOrigin;
   publisherKind?: PluginMarketItem['publisherKind'];
   organizationAdopted?: boolean;
+  byokManaged?: boolean;
   installationPending?: boolean;
   iconContainerRef?: Ref<HTMLSpanElement>;
   iconDataUrl?: string;
+  placeholderIconDataUrl?: string;
+  iconAbsent?: boolean;
   officialCatalog?: boolean;
   onIconLoad?: () => void;
   onIconLoadError?: () => void;
@@ -57,9 +60,12 @@ export function PluginDetailHero({
   origin,
   publisherKind,
   organizationAdopted,
+  byokManaged,
   installationPending,
   iconContainerRef,
   iconDataUrl,
+  placeholderIconDataUrl,
+  iconAbsent,
   officialCatalog,
   onIconLoad,
   onIconLoadError,
@@ -167,6 +173,8 @@ export function PluginDetailHero({
         <div className="plugin-detail-identity-icon">
           <GhostPluginIcon iconId={id} iconName={name} size="detail"
             iconContainerRef={iconContainerRef} iconDataUrl={iconDataUrl}
+            placeholderIconDataUrl={placeholderIconDataUrl}
+            iconAbsent={iconAbsent}
             officialCatalog={officialCatalog}
             onIconLoad={onIconLoad}
             onIconLoadError={onIconLoadError} />
@@ -179,7 +187,7 @@ export function PluginDetailHero({
               {identityLabel ? (
                 <span className="min-w-0 text-15 leading-[1.467] text-[var(--text-secondary)] [overflow-wrap:anywhere]">{identityLabel}</span>
               ) : null}
-              <PluginPublisherBadge origin={origin} kind={publisherKind} organizationAdopted={organizationAdopted} />
+              <PluginPublisherBadge origin={origin} kind={publisherKind} organizationAdopted={organizationAdopted} byokManaged={byokManaged} />
             </div>
           </div>
           <div className="plugin-detail-identity-controls" style={WINDOW_NO_DRAG_STYLE}>

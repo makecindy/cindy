@@ -1,22 +1,28 @@
 import type { ByokCache } from './byokCache.js';
-import { BYOK_PROVIDERS_PATHS, BYOK_CREDENTIALS_PATH, isByokImageMode, type ByokProvider, type Provider } from '@cindy/model-providers';
+import { setByokMediaRefresh } from './byokMedia.js';
+import { BYOK_MEDIA_PASSTHROUGH_CAPABILITY, BYOK_PLUGIN_ENGINES_CAPABILITY, BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY, BYOK_PROVIDERS_PATHS, BYOK_CREDENTIALS_PATH, isByokImageMode, type ByokProvider, type Provider } from '@cindy/model-providers';
 import {
+  hasEligibleByokPluginBinding,
   normalizeByokInferenceBase,
   setByokCredentialReader,
   setByokRelayAuthorityReader,
   setReadyByokOrganizationReader,
   setByokEndpointReader,
   setByokManagedProviderReader,
+  setByokPluginDirectoryReader,
+  resetByokPluginInstallStates,
+  setByokPluginInstallChanged,
 } from './byokCredentials.js';
 import { isDeepStrictEqual } from 'node:util';
 import { setManagedProviders } from '../maker-host/active-catalog.js';
 import { beginProviderRouteMutation } from '../maker-host/provider-route.js';
 import { serverApiFetch } from '../serverApiClient.desktop.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
-import { createByokSync, type ByokConnection } from './byokSync.js';
+import { createByokSync, type ByokConnection, type ByokDirectoryProvider } from './byokSync.js';
 import { buildByokProvider, byokProviderPresentation } from './byokProvider.js';
 import { buildByokPricing, setByokPricing } from './byokPricing.js';
 import { cindyAutoModelIdsChanged } from './modelsSyncRefresh.js';
+import { reconcilePluginHarnesses } from '../cindy-brain/pluginHarnesses.js';
 import { createLogger } from '../logger.js';
 
 const log = createLogger('byokRuntime');
@@ -99,6 +105,8 @@ export function createByokRuntime(
   cache?: ByokCache,
   onCodexRoutesChanged?: () => void,
   onCindyAutoModelsChanged?: () => void,
+  onDirectoryAccepted?: () => void,
+  onBindingProjectionChanged?: () => void,
 ) {
   let installed: readonly ByokConnection[] = [];
   const relayAuthorities = new Map<string, object>();
@@ -122,11 +130,24 @@ export function createByokRuntime(
   };
   let installedDirectory: readonly ByokProvider[] = [];
   let installedOrganization: string | null = null;
+  let liveDirectory = false;
+  let authoritativeDirectory = false;
+  let pausedPluginProviderIds: ReadonlySet<string> = new Set();
+  setByokPluginDirectoryReader(() => ({ organizationId: installedOrganization, live: liveDirectory, authoritative: authoritativeDirectory,
+    providers: installedDirectory, pausedPluginProviderIds }));
   setReadyByokOrganizationReader(providerId =>
     installed.some(entry => entry.provider.id === providerId) ? installedOrganization : null);
   setByokCredentialReader((providerId, agent) => {
     const connection = installed.find((entry) => entry.provider.id === providerId);
     if (!connection) return null;
+    if (agent === 'byok-plugin') {
+      return liveDirectory && !pausedPluginProviderIds.has(providerId) && hasEligibleByokPluginBinding(connection.provider)
+        && connection.provider.models.some(model => model.pluginEngine?.wireProtocol === 'anthropic-messages')
+        ? connection.credential.apiKey : null;
+    }
+    if (agent === 'media') {
+      return !connection.provider.upstreamAccess && connection.provider.mediaModels?.length ? connection.credential.apiKey : null;
+    }
     if (agent === 'image') {
       return connection.provider.models.some((model) => isByokImageMode(model.mode))
         ? connection.credential.apiKey
@@ -145,15 +166,15 @@ export function createByokRuntime(
     installedDirectory.some((provider) => provider.id === providerId),
   );
   const project = (
-    entries: readonly ByokProvider[],
+    entries: readonly ByokDirectoryProvider[],
     ready: readonly ByokConnection[],
   ): Provider[] =>
     entries.map((provider) => {
       const connection = ready.find((entry) => entry.provider.id === provider.id);
       return connection
-        ? buildByokProvider(connection)
+        ? buildByokProvider(connection, pausedPluginProviderIds.has(provider.id))
         : {
-            ...byokProviderPresentation(provider),
+            ...byokProviderPresentation(provider, pausedPluginProviderIds.has(provider.id)),
             source: 'organization',
             auth: { method: 'managed' },
             access: { kind: 'managed' },
@@ -162,6 +183,21 @@ export function createByokRuntime(
             models: {},
           };
     });
+  const notifyBindingProjectionChanged = () => {
+    try { onBindingProjectionChanged?.(); }
+    catch { log.warn('BYOK Plugin detail refresh failed'); }
+  };
+  setByokPluginInstallChanged(identityChanged => {
+    if (!liveDirectory || !installedDirectory.some(p => p.pluginEngine)) return;
+    try {
+      setManagedProviders(project(installedDirectory, installed));
+    } finally {
+      if (identityChanged) {
+        reconcilePluginHarnesses();
+        notifyBindingProjectionChanged();
+      }
+    }
+  });
   const codexHostState = (entries: readonly ByokProvider[], ready: readonly ByokConnection[]) =>
     dispatchState(entries, ready).flatMap((provider) => {
       const responseModels = provider.chatModels
@@ -177,8 +213,10 @@ export function createByokRuntime(
         },
       ];
     });
-  return createByokSync({
+  const sync = createByokSync({
+    capabilities: [BYOK_PLUGIN_ENGINES_CAPABILITY, BYOK_UPSTREAM_GUIDE_COPY_CAPABILITY, BYOK_MEDIA_PASSTHROUGH_CAPABILITY],
     cache,
+    onDirectoryAccepted,
     fetch: async (path, options) => {
       const logLabel = (BYOK_PROVIDERS_PATHS as readonly string[]).includes(path)
         ? '/api/model-access/byok/providers'
@@ -197,10 +235,23 @@ export function createByokRuntime(
       log.debug('byok.sync.request_succeeded', 'path=' + logLabel, 'elapsedMs=' + (Date.now() - startedAt));
       return response;
     },
-    replace: (owner, connections, directory = connections.map((entry) => entry.provider)) => {
+    replace: (owner, connections, directory = connections.map((entry) => entry.provider), live = false, authoritative = live, paused = new Set<string>()) => {
+      const bindings = (providers: readonly ByokProvider[], pausedIds: ReadonlySet<string>) => providers.filter(p => p.pluginEngine || p.invalidPluginEngine)
+        .map(p => [p.id, p.pluginEngine, p.invalidPluginEngine, !pausedIds.has(p.id) && hasEligibleByokPluginBinding(p), p.models.filter(m => m.pluginEngine).map(m => m.id)]);
+      const previousBindings = bindings(installedDirectory, pausedPluginProviderIds);
+      const nextBindings = bindings(directory, paused);
+      const bindingStateChanged = authoritativeDirectory !== authoritative
+        || ((previousBindings.length > 0 || nextBindings.length > 0)
+          && (liveDirectory !== live || installedOrganization !== (owner?.organizationId ?? null)
+            || !isDeepStrictEqual(previousBindings, nextBindings)));
+      if (!live || installedOrganization !== (owner?.organizationId ?? null)) resetByokPluginInstallStates();
+      else if (bindingStateChanged) resetByokPluginInstallStates(directory);
       installedOrganization = owner?.organizationId ?? null;
+      liveDirectory = live;
+      authoritativeDirectory = authoritative;
+      pausedPluginProviderIds = paused;
       if (
-        isDeepStrictEqual(installed, connections) &&
+        !bindingStateChanged && isDeepStrictEqual(installed, connections) &&
         isDeepStrictEqual(installedDirectory, directory)
       )
         return;
@@ -228,8 +279,10 @@ export function createByokRuntime(
       try {
         replaceInstalled(structuredClone(connections));
         installedDirectory = structuredClone(directory);
+        if (bindingStateChanged && directory.some(p => p.invalidPluginEngine)) log.warn('BYOK plugin binding rejected');
         setByokPricing(nextPricing);
         setManagedProviders(nextProviders);
+        if (bindingStateChanged) reconcilePluginHarnesses();
         for (const [index, gate] of gates.entries()) {
           const id = changedIds[index]!;
           if (!isDeepStrictEqual(
@@ -264,6 +317,7 @@ export function createByokRuntime(
           }
         }
       }
+      if (bindingStateChanged) notifyBindingProjectionChanged();
       try {
         onPricingChanged?.();
       } catch {
@@ -278,4 +332,6 @@ export function createByokRuntime(
       }
     },
   });
+  setByokMediaRefresh(() => sync.sync());
+  return sync;
 }

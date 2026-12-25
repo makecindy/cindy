@@ -57,6 +57,7 @@ import {
   isAppShortcutComboBindable,
   isAppShortcutId,
   isAppShortcutModifierCode,
+  isAppShortcutOverrideYieldedToVoice,
   isCompanionShortcutId,
   isGlobalAppShortcutComboUsable,
   matchesAppShortcutSearch,
@@ -65,6 +66,7 @@ import {
   type AppShortcutGroup,
   type AppShortcutId,
   type AppShortcutModifiers,
+  type AppShortcutOverrides,
   type ShortcutKeyToken,
   type YieldedAppShortcutReason,
 } from '../../../shared/appShortcuts';
@@ -75,13 +77,18 @@ import {
   getAppShortcutLinuxX11,
   getAppShortcutOverrides,
   getAppShortcutPlatform,
+  getVoiceShortcutCombos,
+  getWaylandGlobalShortcutsStatus,
   subscribeAppShortcuts,
 } from '@/lib/appShortcutStore';
+import {
+  EMPTY_WAYLAND_GLOBAL_SHORTCUTS_STATUS,
+  type WaylandGlobalShortcutsStatus,
+} from '../../../shared/waylandGlobalShortcuts';
 import { dispatchDesktopShortcutCommand } from '@/lib/desktopShortcutCommands';
 import { takeShortcutRecordingRequest } from '@/lib/shortcutRecordingRequest';
 import { getVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
 import { useComposerSendShortcutPreference } from '@/hooks/useComposerSendShortcutPreference';
-import { voiceInputShortcutToAppShortcutCombo } from '@/voice-input/appShortcutConflict';
 import { tokenizeVoiceInputShortcut } from '@/voice-input/shortcut';
 import { useTerminalPreferCtrlShortcuts } from '@/lib/terminalShortcutPriority';
 import { useVimModeEnabled } from '@/lib/vimModePreference';
@@ -90,7 +97,7 @@ import { useXboxGamepad } from '@/hooks/useXboxGamepad';
 import { createLogger } from '@/lib/logger';
 import { extractIpcError } from '@/utils/ipcError';
 import { WorkLouderCodexEntry, WorkLouderCodexSettings } from './WorkLouderCodexSettings';
-import { AwayGuardShortcutNotes } from './AwayGuardShortcutRow';
+import { AwayGuardShortcutDescription } from './AwayGuardShortcutRow';
 import {
   isWorkLouderModel,
   VISIBLE_WORKLOUDER_MODELS,
@@ -160,6 +167,11 @@ function shouldShowHardwareOutside(
   return state?.devicePresent === true || state?.settings.deviceEnabled === true;
 }
 
+function getConfiguredCombos(id: AppShortcutId, overrides: AppShortcutOverrides): AppShortcutCombo[] {
+  const saved = overrides[id];
+  return isAppShortcutOverrideYieldedToVoice(id, saved, getVoiceShortcutCombos()) ? [saved] : getAppShortcutCombos(id);
+}
+
 export function KeyboardShortcutsSection({
   scrollRef,
   onSelectTab,
@@ -174,11 +186,21 @@ export function KeyboardShortcutsSection({
     JSON.stringify({
       overrides: getAppShortcutOverrides(),
       globalFailures: getAppShortcutGlobalFailures(),
+      voiceCombosForYield: getVoiceShortcutCombos(),
+      waylandGlobalShortcuts:
+        typeof getWaylandGlobalShortcutsStatus === 'function'
+          ? getWaylandGlobalShortcutsStatus()
+          : EMPTY_WAYLAND_GLOBAL_SHORTCUTS_STATUS,
     }),
   );
-  const { overrides, globalFailures } = useMemo(() => JSON.parse(snapshotJson), [snapshotJson]) as {
+  const { overrides, globalFailures, voiceCombosForYield, waylandGlobalShortcuts } = useMemo(
+    () => JSON.parse(snapshotJson),
+    [snapshotJson],
+  ) as {
     overrides: Partial<Record<AppShortcutId, AppShortcutCombo | null>>;
     globalFailures: AppShortcutId[];
+    voiceCombosForYield: AppShortcutCombo[];
+    waylandGlobalShortcuts: WaylandGlobalShortcutsStatus;
   };
 
   const [terminalPreferCtrl, setTerminalPreferCtrl] = useTerminalPreferCtrlShortcuts();
@@ -288,11 +310,11 @@ export function KeyboardShortcutsSection({
     (requestId: number, err: unknown, id?: AppShortcutId) => {
       if (requestId !== mutationRequestIdRef.current) return;
       const ipcError = extractIpcError(err);
-      const message = t(
-        ipcError?.code === 'INVALID_PARAMS'
+      const message = ipcError?.code === 'APP_SHORTCUT_UNAVAILABLE'
+        ? `${ipcError.message.replace(`[${ipcError.code}] `, '')} · ${t('settings.shortcuts.errors.globalOccupied')}`
+        : t(ipcError?.code === 'INVALID_PARAMS'
           ? 'settings.shortcuts.errors.notBindable'
-          : 'settings.shortcuts.errors.saveFailed',
-      );
+          : 'settings.shortcuts.errors.saveFailed');
       if (id) setError({ id, message });
       else setGlobalError(message);
     },
@@ -400,10 +422,6 @@ export function KeyboardShortcutsSection({
     if (sendShortcutPreference === 'smart') return [enterGroup, modEnterGroup];
     return [enterGroup];
   })();
-  const voiceCombosForYield = useMemo<AppShortcutCombo[]>(() => {
-    const combo = voiceShortcut && voiceInputShortcutToAppShortcutCombo(voiceShortcut);
-    return combo ? [combo] : [];
-  }, [voiceShortcut]);
   const cheatsheetFirst = getAppShortcutCombos('shortcut-cheatsheet')[0];
 
   const validateCombo = useCallback(
@@ -432,9 +450,7 @@ export function KeyboardShortcutsSection({
       if (selfDef.scope === 'global' && !isGlobalAppShortcutComboUsable(combo, platform)) {
         return { kind: 'error', message: t('settings.shortcuts.errors.globalUnusable') };
       }
-      const voice = getVoiceInputSettings().shortcut;
-      const voiceCombo = voice && voiceInputShortcutToAppShortcutCombo(voice);
-      if (voiceCombo && appShortcutCombosEqual(voiceCombo, combo)) {
+      if (getVoiceShortcutCombos().some((voice) => appShortcutCombosEqual(voice, combo))) {
         return { kind: 'error', message: t('settings.shortcuts.errors.voiceConflict') };
       }
       const conflictId = findInteractiveAppShortcutConflict(
@@ -498,7 +514,7 @@ export function KeyboardShortcutsSection({
         !e.altKey &&
         !e.shiftKey
       ) {
-        if (getAppShortcutCombos(targetId).length > 0) handleClearOne(targetId);
+        if (getConfiguredCombos(targetId, getAppShortcutOverrides()).length > 0) handleClearOne(targetId);
         stop();
         return;
       }
@@ -583,7 +599,7 @@ export function KeyboardShortcutsSection({
 
   const matchesDefFilter = useCallback(
     (def: AppShortcutDefinition): boolean => {
-      const combos = getAppShortcutCombos(def.id);
+      const combos = getConfiguredCombos(def.id, overrides);
       if (filterMode === 'customized' && !(def.id in overrides)) return false;
       if (filterMode === 'unset' && combos.length > 0) return false;
       if (searchTerms.length === 0) return true;
@@ -614,6 +630,24 @@ export function KeyboardShortcutsSection({
   const showQuickSwitchRow = quickSwitchSlots.length > 0;
   const quickSwitchOpen = quickSwitchExpanded || (isFiltering && matchedQuickSwitchDefs.length > 0);
 
+  const showWaylandScreenshotRow = useMemo(() => {
+    if (!waylandGlobalShortcuts.isWayland || platformDefs.some((def) => def.id === 'region-screenshot')) {
+      return false;
+    }
+    if (filterMode !== 'all') return false;
+    if (searchTerms.length === 0) return true;
+    const screenshotDef = getAppShortcutDefinition('region-screenshot');
+    const haystack = [
+      itemLabel(screenshotDef),
+      t('settings.shortcuts.waylandScreenshotUnavailable'),
+      t('settings.shortcuts.waylandUnsupportedBadge'),
+      screenshotDef.id,
+    ]
+      .join(' ')
+      .toLowerCase();
+    return searchTerms.every((term) => haystack.includes(term));
+  }, [filterMode, itemLabel, platformDefs, searchTerms, t, waylandGlobalShortcuts.isWayland]);
+
   const groupedSections = useMemo(() => {
     const byGroup = new Map<DisplayGroupId, AppShortcutDefinition[]>();
     for (const group of DISPLAY_GROUPS) byGroup.set(group, []);
@@ -624,10 +658,11 @@ export function KeyboardShortcutsSection({
     return DISPLAY_GROUPS.map((group) => {
       const defs = byGroup.get(group) ?? [];
       const hasQuickSwitch = group === 'navigation' && showQuickSwitchRow;
+      const hasWaylandScreenshot = group === 'navigation' && showWaylandScreenshotRow;
       const toEntry = (def: AppShortcutDefinition): ShortcutRowEntry => ({
         def,
         yieldedReason:
-          !(def.id in overrides) && getAppShortcutCombos(def.id).length === 0
+          getAppShortcutCombos(def.id).length === 0
             ? findYieldedAppShortcutReason(def.id, overrides, platform, voiceCombosForYield, linuxX11, window.electronAPI?.osRelease)
             : null,
       });
@@ -637,7 +672,8 @@ export function KeyboardShortcutsSection({
           primaryEntries: defs.map(toEntry),
           collapsedUnsetEntries: [] as ShortcutRowEntry[],
           hasQuickSwitch,
-          count: defs.length + (hasQuickSwitch ? 1 : 0),
+          hasWaylandScreenshot,
+          count: defs.length + (hasQuickSwitch ? 1 : 0) + (hasWaylandScreenshot ? 1 : 0),
         };
       }
       const primaryEntries: ShortcutRowEntry[] = [];
@@ -658,7 +694,8 @@ export function KeyboardShortcutsSection({
         primaryEntries,
         collapsedUnsetEntries,
         hasQuickSwitch,
-        count: defs.length + (hasQuickSwitch ? 1 : 0),
+        hasWaylandScreenshot,
+        count: defs.length + (hasQuickSwitch ? 1 : 0) + (hasWaylandScreenshot ? 1 : 0),
       };
     }).filter((section) => section.count > 0);
   }, [
@@ -672,6 +709,7 @@ export function KeyboardShortcutsSection({
     platformDefs,
     recordingId,
     showQuickSwitchRow,
+    showWaylandScreenshotRow,
     voiceCombosForYield,
   ]);
 
@@ -727,7 +765,7 @@ export function KeyboardShortcutsSection({
         : appShortcutSettings[def.id];
     const isRecording = recordingId === def.id;
     const customized = def.id in overrides;
-    const combos = getAppShortcutCombos(def.id);
+    const combos = getConfiguredCombos(def.id, overrides);
     const hasBinding = combos.length > 0;
     const isCompanion = isCompanionShortcutId(def.id);
     const unavailable = isCompanionShortcutId(def.id) && !availableCompanions.has(def.id);
@@ -742,12 +780,12 @@ export function KeyboardShortcutsSection({
     const rowError =
       error?.id === def.id
         ? error.message
-        : hasBinding && globalFailures.includes(def.id)
+        : hasBinding && !yieldedReason && globalFailures.includes(def.id)
           ? t('settings.shortcuts.errors.globalOccupied')
           : null;
     const yieldedMessage = yieldedReason
       ? yieldedReason.kind === 'voice'
-        ? t('settings.shortcuts.yielded.voice')
+        ? t(customized ? 'settings.shortcuts.yielded.savedVoice' : 'settings.shortcuts.yielded.voice')
         : t('settings.shortcuts.yielded.shortcut', {
             name: itemLabel(getAppShortcutDefinition(yieldedReason.ownerId)),
           })
@@ -800,15 +838,21 @@ export function KeyboardShortcutsSection({
                 </span>
               )}
             </div>
-            {showHint && (
-              <p className="truncate text-12 leading-[1.4] text-[var(--text-secondary)]">
-                {descriptionText}
-              </p>
+            {showHint &&
+              (def.id === 'away-guard' ? (
+                <AwayGuardShortcutDescription
+                  description={descriptionText}
+                  yieldedMessage={yieldedMessage}
+                  showStatus={!isRecording && !conflict && !rowError}
+                />
+              ) : (
+                <p className="truncate text-12 leading-[1.4] text-[var(--text-secondary)]">
+                  {descriptionText}
+                </p>
+              ))}
+            {def.id !== 'away-guard' && yieldedMessage && !isRecording && !conflict && !rowError && (
+              <p id={`shortcut-${def.id}-yielded`} className="text-11 leading-[1.4] text-[var(--text-tertiary)]">{yieldedMessage}</p>
             )}
-            {yieldedMessage && !isRecording && !conflict && !rowError && (
-              <p className="text-11 leading-[1.4] text-[var(--text-tertiary)]">{yieldedMessage}</p>
-            )}
-            {def.id === 'away-guard' && !isRecording && <AwayGuardShortcutNotes />}
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
@@ -924,6 +968,7 @@ export function KeyboardShortcutsSection({
                     type="button"
                     onClick={() => startRecording(def.id)}
                     aria-label={t('settings.shortcuts.editAria', { name: labelText })}
+                    aria-describedby={def.id !== 'away-guard' && yieldedMessage && !rowError && !conflict ? `shortcut-${def.id}-yielded` : undefined}
                     className={cn(
                       'group/keycap inline-flex items-center justify-end rounded-lg transition-colors duration-[var(--motion-fast)]',
                       'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
@@ -933,7 +978,7 @@ export function KeyboardShortcutsSection({
                     )}
                   >
                     {hasBinding ? (
-                      <ShortcutCombo combos={combos} platform={platform} />
+                      <ShortcutCombo combos={combos} platform={platform} tone={yieldedReason ? 'muted' : 'default'} />
                     ) : (
                       t('settings.shortcuts.clickToSet')
                     )}
@@ -1387,6 +1432,35 @@ export function KeyboardShortcutsSection({
             >
               <SettingsCard className="flex flex-col">
                 {section.primaryEntries.map(renderShortcutRow)}
+                {section.hasWaylandScreenshot && (() => {
+                  const screenshotDef = getAppShortcutDefinition('region-screenshot');
+                  return (
+                    <div
+                      id={appShortcutSettings['region-screenshot']?.targetId}
+                      key="region-screenshot-wayland"
+                      className={cn('flex flex-col px-4 py-3', SETTINGS_PAGE_DIVIDER)}
+                    >
+                      <div className="flex items-center gap-3">
+                        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <p className="truncate text-13 font-medium text-[var(--text-primary)]">
+                              {itemLabel(screenshotDef)}
+                            </p>
+                            <span className="shrink-0 rounded-[4px] bg-[var(--surface-chip)] px-1.5 py-px text-11 font-normal text-[var(--text-secondary)]">
+                              {t('settings.shortcuts.badges.global')}
+                            </span>
+                          </div>
+                          <p className="text-12 leading-[1.4] text-[var(--text-secondary)]">
+                            {t('settings.shortcuts.waylandScreenshotUnavailable')}
+                          </p>
+                        </div>
+                        <span className="inline-flex min-w-[76px] shrink-0 items-center justify-center rounded-[4px] border border-[var(--settings-theme-card-border)] bg-[var(--surface-chip)] px-2.5 py-1 text-12 font-medium text-[var(--text-tertiary)]">
+                          {t('settings.shortcuts.waylandUnsupportedBadge')}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })()}
                 {section.hasQuickSwitch && renderQuickSwitchRangeBlock()}
                 {unsetExpanded && section.collapsedUnsetEntries.map(renderShortcutRow)}
                 {!isFiltering && section.collapsedUnsetEntries.length > 0 && (

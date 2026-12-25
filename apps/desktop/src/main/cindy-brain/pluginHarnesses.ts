@@ -10,6 +10,7 @@ import {
   type GhostHarnessAccountLoginResult,
   type GhostHarnessAccountMethod,
   type GhostHarnessAccountStatus,
+  type GhostHarnessAvailability,
   type GhostHarnessHostModelRouting,
   type GhostHarnessMode,
   type GhostHarnessModel,
@@ -18,7 +19,8 @@ import {
 } from '@cindy/plugin-protocol';
 import { AcpConnectionClosedError, AgentStartupStoppedError } from '@cindy/maker-core';
 
-import { approvedGhostHarnesses, type InstalledGhost } from '../../shared/ghost.js';
+import { approvedGhostHarnesses, isByokAcpBridgeManifest, type InstalledGhost } from '../../shared/ghost.js';
+import { byokAcpBridgeHasExtraPermissions } from '../../shared/ghostInstallConsent.js';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { OTHER_PLUGIN, PLUGIN_SOURCE_RE } from '../product-token-usage/dimensions.js';
 import {
@@ -43,11 +45,12 @@ export interface PluginHarnessHostModelProxyConfig {
   profileDir?: string;
   contextWindow?: number;
   maxOutputTokens?: number;
-  byokRelay?: { revoke(): void; current(): boolean };
+  byokRelay?: { revoke(): void; current(): boolean; bindingRemoved?(): boolean; administratorAuthorized?(): boolean };
 }
 
 export interface PluginHarnessSpawnOptions {
   accountDir?: string;
+  workingDir?: string;
   remoteWorkspace?: boolean;
   guestWorkspace?: boolean;
   hostToolsOnly?: boolean;
@@ -65,6 +68,7 @@ export interface PluginHarness {
   hostModelRoutingDeclared?: true;
   standaloneProvider?: true;
   byokModelRelay?: true;
+  boundByokModels?: Record<string, string[]>;
   key: string;
   ghostId: string;
   harnessId: string;
@@ -96,6 +100,7 @@ export interface PluginHarnessRegistry {
 export interface PluginHarnessRegistryDeps {
   listGhosts(): InstalledGhost[];
   canRelayByokModels?(ghostId: string): boolean;
+  boundByokModels?(ghostId: string): Record<string, string[]> | undefined;
   isAvailable(ghostId: string): boolean;
   readAvailability(ghostId: string): unknown;
   uiLocale(): string;
@@ -110,6 +115,10 @@ export interface PluginHarnessRegistryDeps {
   ): Promise<unknown>;
   accountRoot?(ghostId: string, harnessId: string): string | null;
   ownerScopeKey?(): string;
+  usagePersistence?: {
+    read(cacheKey: string): Promise<{ value: GhostHarnessUsage; savedAt: number } | null>;
+    write(cacheKey: string, value: GhostHarnessUsage | null, isCurrent: () => boolean): Promise<void>;
+  };
   now?(): number;
   usageTiming?: Partial<AdaptiveQuotaRefreshTiming>;
   log?: { warn(message: string, meta?: Record<string, unknown>): void };
@@ -117,7 +126,10 @@ export interface PluginHarnessRegistryDeps {
 
 export interface PluginHarnessUsageReadOptions {
   reportWorkerFailure?: boolean;
+  onWorkerFailure?(): void;
   force?: boolean;
+  staleWhileRevalidate?: boolean;
+  treatAsActive?: boolean;
   onTimeout?(): void;
   onPreview?(usage: GhostHarnessUsage): void;
   onProbeResult?(usage: GhostHarnessUsage | null, startedAtMs: number): void;
@@ -133,6 +145,20 @@ export interface ReconcilablePluginHarnessRegistry extends PluginHarnessRegistry
   readPublished(key: string): PluginHarness | undefined;
   reconcile(ghosts?: InstalledGhost[]): void;
   invalidate(): void;
+}
+
+function publishedHarnessAccounts(ghost: InstalledGhost, status?: GhostHarnessAvailability) {
+  return ghost.manifest.node?.protocol === 'json-rpc-stdio' ? status?.accounts : undefined;
+}
+
+function publishesNativeRoute(ghost: InstalledGhost, status?: GhostHarnessAvailability): boolean {
+  return Boolean(status?.models?.length || publishedHarnessAccounts(ghost, status)
+    || status?.hostModelRouting?.providers?.some(provider => provider !== 'byok')
+    || status?.hostModelRouting?.protocols.some(protocol => protocol !== 'anthropic-messages'));
+}
+
+export function hasPublishedNativePluginRoute(ghost: InstalledGhost, statuses: readonly GhostHarnessAvailability[]): boolean {
+  return approvedGhostHarnesses(ghost).some(harness => publishesNativeRoute(ghost, statuses.find(status => status.id === harness.id)));
 }
 
 function projectHarnesses(deps: PluginHarnessRegistryDeps, ghosts: InstalledGhost[]): PluginHarness[] {
@@ -159,10 +185,18 @@ function projectHarnesses(deps: PluginHarnessRegistryDeps, ghosts: InstalledGhos
         ghostId, error: error instanceof Error ? error.message : String(error),
       });
     }
-    const canRelayByok = ghost.approvedByokModelRelay?.length
+    const boundByokModels = deps.boundByokModels?.(ghostId);
+    const canRelayByok = (boundByokModels !== undefined || ghost.approvedByokModelRelay?.length)
       && deps.canRelayByokModels?.(ghostId);
+    const bridge = isByokAcpBridgeManifest(ghost.manifest);
+    if (bridge && boundByokModels !== undefined && byokAcpBridgeHasExtraPermissions(ghost.manifest)) continue;
     for (const harness of harnesses) {
       const status = published.find((item) => item.id === harness.id);
+      const accounts = publishedHarnessAccounts(ghost, status);
+      if (bridge && !publishesNativeRoute(ghost, status) && !ghost.approvedByokModelRelay?.includes(harness.id)
+        && !Object.values(boundByokModels ?? {}).some(models => models.length > 0)) continue;
+      const approvedRelay = ghost.approvedByokModelRelay?.includes(harness.id) === true;
+      const effectiveBindings = bridge || approvedRelay ? boundByokModels : undefined;
       const text = ghostHarnessText(harness, locale);
       const available = status?.available === true;
       const activeHostModelRouting = available ? (status.hostModelRouting ?? harness.hostModelRouting) : undefined;
@@ -187,13 +221,15 @@ function projectHarnesses(deps: PluginHarnessRegistryDeps, ghosts: InstalledGhos
           : { state: 'unknown' },
         ...(ghost.iconDataUrl ? { iconDataUrl: ghost.iconDataUrl } : {}),
         ...(status?.reportsUsage && ghost.manifest.node?.protocol === 'json-rpc-stdio' ? { reportsUsage: true } : {}),
-        ...(status?.accounts && ghost.manifest.node?.protocol === 'json-rpc-stdio'
-          ? { accounts: { methods: status.accounts.methods.map((method) => ({ ...method })) } }
+        ...(accounts
+          ? { accounts: { methods: accounts.methods.map((method) => ({ ...method })) } }
           : {}),
         ...(status?.remoteWorkspace ? { remoteWorkspace: true } : {}),
         ...(status?.remoteWorkspace && status?.guestWorkspace ? { guestWorkspace: true } : {}),
         ...(status?.remoteWorkspace && status?.hostToolsOnly ? { hostToolsOnly: true } : {}),
-        ...(activeHostModelRouting?.protocols.includes('anthropic-messages') && canRelayByok && harness.byokModelRelay && ghost.approvedByokModelRelay?.includes(harness.id)
+        ...(effectiveBindings !== undefined ? { boundByokModels: harness.byokModelRelay ? effectiveBindings : {} } : {}),
+        ...(activeHostModelRouting?.protocols.includes('anthropic-messages') && canRelayByok && harness.byokModelRelay
+          && (effectiveBindings !== undefined ? Object.values(effectiveBindings).some(models => models.length) : approvedRelay)
           ? { byokModelRelay: true as const } : {}),
         ...(activeHostModelRouting ? {
           hostModelRouting: {
@@ -232,6 +268,7 @@ type UsageFlightOutcome =
 
 function usageFromFlight(outcome: UsageFlightOutcome, startedAtMs: number, options?: PluginHarnessUsageReadOptions): GhostHarnessUsage | null {
   if (outcome.kind === 'worker-failure') {
+    options?.onWorkerFailure?.();
     if (outcome.timedOut) options?.onTimeout?.();
     if (options?.reportWorkerFailure) throw new Error('Plugin usage worker unavailable');
     return outcome.fallbackValue;
@@ -345,11 +382,14 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
       const nextByKey = new Map(next.map((item) => [item.key, item]));
       for (const prev of previous) {
         const after = nextByKey.get(prev.key);
+        const availabilityLost = after
+          && prev.availability.state !== after.availability.state
+          && !(prev.availability.state === 'unknown' && after.availability.state === 'available');
         if (
           !after
           || after.reportsUsage !== prev.reportsUsage
-          || after.availability.state !== prev.availability.state
-          || after.availability.version !== prev.availability.version
+          || availabilityLost
+          || (prev.availability.version !== undefined && after.availability.version !== prev.availability.version)
         ) {
           evictUsageByEngineKey(prev.key);
         }
@@ -427,8 +467,13 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
       const currentGen = usageGenerations.get(cacheKey) ?? 0;
       const isCurrent = () => (deps.ownerScopeKey?.() ?? '') === scope
         && (usageGenerations.get(cacheKey) ?? 0) === currentGen && !!find();
+      const swr = options?.staleWhileRevalidate === true && options?.force !== true;
+      let entry = usageCache.get(cacheKey);
       const existingFlight = usageInFlight.get(cacheKey);
       if (existingFlight && existingFlight.generation === currentGen) {
+        if (swr && entry?.hasValue && !entry.workerFailure) {
+          return entry.value;
+        }
         if (options?.onPreview) void existingFlight.preview.then(value => {
           if (isCurrent()) options.onPreview?.(value);
         });
@@ -437,7 +482,22 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
         return usageFromFlight(outcome, existingFlight.startedAtMs, options);
       }
 
-      const entry = usageCache.get(cacheKey);
+      if (!entry && deps.usagePersistence) {
+        const persisted = await deps.usagePersistence.read(cacheKey).catch(() => null);
+        if (!isCurrent()) return null;
+        entry = usageCache.get(cacheKey);
+        if (!entry && persisted) {
+          const parsed = parseGhostHarnessUsage(persisted.value);
+          if (parsed) {
+            const hydrated = getOrCreateUsageEntry(cacheKey);
+            hydrated.hasValue = true;
+            hydrated.value = parsed;
+            hydrated.lastRefreshAt = persisted.savedAt;
+            hydrated.lastAttemptAt = persisted.savedAt;
+            entry = hydrated;
+          }
+        }
+      }
       const now = nowFn();
       const shouldRefresh = options?.force === true
         ? entry?.workerFailure === 'timeout' || shouldAllowManualQuotaRefresh({ now, lastAttemptAt: entry?.lastAttemptAt ?? 0, cooldownMs: manualCooldownMs })
@@ -448,8 +508,10 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
             resetsAtMs: harnessUsageResetTimesMs(entry?.value),
             backoffUntil: entry?.backoffUntil,
             timing,
+            treatAsActive: options?.treatAsActive,
           });
       if (!shouldRefresh && entry) {
+        if (entry.workerFailure) options?.onWorkerFailure?.();
         if (entry.workerFailure === 'timeout') options?.onTimeout?.();
         if (entry.workerFailure && options?.reportWorkerFailure) {
           throw new Error('Plugin usage worker unavailable');
@@ -457,6 +519,8 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
         return entry.value;
       }
 
+      const staleValue = swr && entry?.hasValue && !entry.workerFailure ? entry.value : undefined;
+      const canReturnStale = swr && entry?.hasValue === true && !entry.workerFailure;
       const target = getOrCreateUsageEntry(cacheKey);
       const attemptSeq = target.activitySeq;
       const startGen = usageGenerations.get(cacheKey) ?? 0;
@@ -511,30 +575,40 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
         target.refreshedActivitySeq = Math.max(target.refreshedActivitySeq, attemptSeq);
         target.backoffMs = 0;
         target.backoffUntil = 0;
+        if (deps.usagePersistence) {
+          void deps.usagePersistence.write(cacheKey, parsed, isCurrent);
+        }
         return { kind: 'value', value: parsed, probeResult: parsed };
       })();
       const flightRecord: UsageFlightRecord = { startedAtMs: now, generation: startGen, promise: flight, preview: firstReading.promise };
       usageInFlight.set(cacheKey, flightRecord);
-      try {
-        const outcome = await flight;
-        if ((deps.ownerScopeKey?.() ?? '') !== scope || (usageGenerations.get(cacheKey) ?? 0) !== startGen || !find()) {
-          return null;
+      const settleFlight = (async () => {
+        try {
+          const outcome = await flight;
+          if ((deps.ownerScopeKey?.() ?? '') !== scope || (usageGenerations.get(cacheKey) ?? 0) !== startGen || !find()) {
+            return null;
+          }
+          return usageFromFlight(outcome, now, options);
+        } catch (err) {
+          if (err instanceof Error && err.message === 'Plugin usage worker unavailable') throw err;
+          const failedAt = nowFn();
+          if ((deps.ownerScopeKey?.() ?? '') === scope && (usageGenerations.get(cacheKey) ?? 0) === startGen) {
+            target.lastAttemptAt = failedAt;
+            target.workerFailure = true;
+            target.backoffMs = nextExponentialBackoffMs(target.backoffMs, timing);
+            target.backoffUntil = failedAt + target.backoffMs;
+            if (target.backoffMs === 0) target.lastRefreshAt = failedAt;
+          }
+          throw err;
+        } finally {
+          if (usageInFlight.get(cacheKey) === flightRecord) usageInFlight.delete(cacheKey);
         }
-        return usageFromFlight(outcome, now, options);
-      } catch (err) {
-        if (err instanceof Error && err.message === 'Plugin usage worker unavailable') throw err;
-        const failedAt = nowFn();
-        if ((deps.ownerScopeKey?.() ?? '') === scope && (usageGenerations.get(cacheKey) ?? 0) === startGen) {
-          target.lastAttemptAt = failedAt;
-          target.workerFailure = true;
-          target.backoffMs = nextExponentialBackoffMs(target.backoffMs, timing);
-          target.backoffUntil = failedAt + target.backoffMs;
-          if (target.backoffMs === 0) target.lastRefreshAt = failedAt;
-        }
-        throw err;
-      } finally {
-        if (usageInFlight.get(cacheKey) === flightRecord) usageInFlight.delete(cacheKey);
+      })();
+      if (canReturnStale) {
+        void settleFlight.catch(() => undefined);
+        return staleValue ?? null;
       }
+      return settleFlight;
     },
     async readAccountStatus(key, accountDir) {
       const call = deps.callAccount;
@@ -602,6 +676,7 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
             || !current.hostModelRouting?.protocols.includes('anthropic-messages') || !byokRelay.current())) {
             throw new AcpConnectionClosedError({
               reason: 'closed-by-client', hostStopReason: 'byok-model-relay-revoked',
+              ...(byokRelay.bindingRemoved?.() ? { byokBindingRemoved: true } as const : {}),
             });
           }
           if (!current.hostModelRouting?.protocols.includes(protocol)) {
@@ -617,6 +692,8 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
         ...(options?.guestWorkspace ? { guestWorkspace: true } : {}),
         ...(options?.hostToolsOnly ? { hostToolsOnly: true } : {}),
         ...(options?.accountDir !== undefined ? { accountDir: options.accountDir } : {}),
+        ...(!options?.remoteWorkspace && !options?.guestWorkspace && !options?.hostToolsOnly && options?.workingDir
+          ? { workingDir: options.workingDir } : {}),
         ...(options?.hostModelProxy ? { hostModelProxy: options.hostModelProxy } : {}),
       };
       return Object.keys(spawnOptions).length
@@ -650,6 +727,7 @@ let registryDeps: PluginHarnessRegistryDeps = UNCONFIGURED;
 const registry = createPluginHarnessRegistry({
   listGhosts: () => registryDeps.listGhosts(),
   canRelayByokModels: (ghostId) => registryDeps.canRelayByokModels?.(ghostId) === true,
+  boundByokModels: (ghostId) => registryDeps.boundByokModels?.(ghostId),
   isAvailable: (ghostId) => registryDeps.isAvailable(ghostId),
   readAvailability: (ghostId) => registryDeps.readAvailability(ghostId),
   uiLocale: () => registryDeps.uiLocale(),
@@ -689,6 +767,28 @@ export function recordPluginHarnessActivity(key: string, accountDir?: string): v
 
 export interface PluginEngineTurnProbe {
   isTurnRunning?(): boolean;
+}
+
+const revokedByokStops = new Map<string, Set<{ stop: Promise<void>; exited: Promise<void> }>>();
+
+export function trackRevokedByokEngineStop(ghostId: string, stop: Promise<void>, exited = stop): void {
+  const pending = revokedByokStops.get(ghostId) ?? new Set();
+  revokedByokStops.set(ghostId, pending);
+  const entry = { stop, exited };
+  pending.add(entry);
+  void exited.finally(() => {
+    pending.delete(entry);
+    if (!pending.size && revokedByokStops.get(ghostId) === pending) revokedByokStops.delete(ghostId);
+  }).catch(() => {});
+}
+
+export async function waitForRevokedByokEngineStops(ghostId: string): Promise<void> {
+  const pending = revokedByokStops.get(ghostId);
+  if (pending) await Promise.all([...pending].map(entry => entry.stop));
+}
+
+export function waitForRevokedByokEngineExits(ghostId: string): Promise<void> {
+  return Promise.all([...(revokedByokStops.get(ghostId) ?? [])].map(entry => entry.exited)).then(() => {});
 }
 
 const liveEngineSessions = new Map<string, Set<PluginEngineTurnProbe>>();
@@ -749,6 +849,22 @@ export function countRunningPluginEngineTurns(ghostId: string): number {
 
 export function hasRunningPluginEngineTurn(ghostId: string): boolean {
   return countRunningPluginEngineTurns(ghostId) > 0;
+}
+
+export function countAllRunningPluginEngineTurns(): number {
+  let count = 0;
+  for (const ghostId of liveEngineSessions.keys()) {
+    count += countRunningPluginEngineTurns(ghostId);
+  }
+  return count;
+}
+
+export function countPendingRevokedByokEngineStops(): number {
+  let count = 0;
+  for (const entries of revokedByokStops.values()) {
+    count += entries.size;
+  }
+  return count;
 }
 
 export function resetPluginEngineSessionsForTests(): void {

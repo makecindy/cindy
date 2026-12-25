@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  COMPUTER_TOOL_ERROR_CODES,
   extractToolResultDiagnostics,
   formatToolResultCompactionBytes,
   parseToolResultCompactionMarker,
@@ -45,6 +46,18 @@ describe('tool result compaction marker', () => {
 
 
 describe('tool result diagnostics', () => {
+  it('keeps every declared computer error code in the self-contained sanitizer', () => {
+    for (const errorCode of COMPUTER_TOOL_ERROR_CODES) {
+      expect(extractToolResultDiagnostics({ ok: false, errorCode })?.errorCode).toBe(errorCode);
+    }
+  });
+
+  it('sanitizes diagnostics without module-level references (it is serialized with toString())', async () => {
+    const { sanitizeToolResultDiagnostics } = await import('../toolResultCompaction.js');
+    const standalone = new Function(`return (${sanitizeToolResultDiagnostics.toString()})`)() as typeof sanitizeToolResultDiagnostics;
+    expect(standalone({ errorCode: 'STALE_SNAPSHOT' })?.errorCode).toBe('STALE_SNAPSHOT');
+  });
+
   it('preserves an automation closure receipt through archive compaction', () => {
     const previousFailure = { errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED', firedAt: 100, laterRunSucceeded: true };
     const diagnostics = extractToolResultDiagnostics({ content: [{ type: 'text', text: JSON.stringify({
@@ -94,6 +107,7 @@ describe('tool result diagnostics', () => {
     'no_focused_text_input', 'window_not_key', 'delivery_failed', 'target_occluded', 'px_frame_mismatch', 'screen_locked',
     'app_unresponsive', 'SCREEN_SHARING_REQUIRES_FOREGROUND_HID', 'SECURE_FIELD_CHECK_UNAVAILABLE',
     'COMPUTER_DRIVER_UPDATING', 'POSTCONDITION_UNVERIFIABLE',
+    'ambiguous_window_target', 'bring_to_front_exact_window_unverified', 'zoom_context_missing', 'SYSTEM_DIALOG_REQUIRES_PERSON',
   ])(
     'retains the audited tool failure without retaining its private message: %s', errorCode => {
       const diagnostics = extractToolResultDiagnostics({
@@ -125,6 +139,23 @@ describe('tool result diagnostics', () => {
     ] })).toBeUndefined();
   });
 
+  it('only retains allowed rejection codes before a complete Claude schema reminder', () => {
+    const prefix = '{"ok":false,"errorCode":"tool_invocation_failed","data":{"message":"PRIVATE"}}';
+    const tail = "\n\nThis tool's input schema was not in your prompt when you called it. The input schema is: "
+      + '{"type":"object","properties":{"PRIVATE":{}}}'
+      + '\nIf your input does not match this schema, correct it and call the tool again. If it matches, the error above has another cause. If the corrected call fails the same way, call ToolSearch with query "select:mcp__cindy_computer__call_tool" to load the tool, then call it again.';
+    const wrap = (text: string) => '<tool_use_error>' + text + '</tool_use_error>';
+    const expected = { ok: false, isError: true, errorCode: 'tool_invocation_failed' };
+    expect(extractToolResultDiagnostics(JSON.stringify(wrap(prefix + tail)))).toEqual(expected);
+    expect(extractToolResultDiagnostics(wrap(prefix.replace('tool_invocation_failed', 'PRIVATE') + tail)))
+      .toEqual({ ok: false, isError: true });
+    expect(extractToolResultDiagnostics(prefix + tail)).toBeUndefined();
+    for (const invalid of [prefix + tail + 'extra', prefix + tail.slice(0, -1), prefix + tail.replace('{"type"', '{!'),
+      prefix.replace('false', 'true') + tail, prefix.replace('PRIVATE', 'x'.repeat(1024 * 1024)) + tail]) {
+      expect(extractToolResultDiagnostics(wrap(invalid))).toEqual({ isError: true });
+    }
+  });
+
   it('handles encoded errors without inventing a code from free text', () => {
     expect(extractToolResultDiagnostics(JSON.stringify('<tool_use_error>{"ok":false,"code":"STALE_SNAPSHOT"}</tool_use_error>')))
       .toEqual({ ok: false, isError: true, errorCode: 'STALE_SNAPSHOT' });
@@ -133,5 +164,67 @@ describe('tool result diagnostics', () => {
     expect(extractToolResultDiagnostics({ status: 'unknown' })).toEqual({ verificationStatus: 'unknown' });
     expect(extractToolResultDiagnostics('{"ok":true')).toBeUndefined();
     expect(extractToolResultDiagnostics(JSON.stringify({ ok: true, data: 'x'.repeat(1024 * 1024) }))).toBeUndefined();
+  });
+
+  const batchFailure = (step: Record<string, unknown>, root: Record<string, unknown> = {}) => JSON.stringify({
+    ok: false, action: 'batch', completed: 1, total: 3, failedStep: 1, hint: 'PRIVATE hint',
+    steps: [{ ok: true, action: 'act', data: { error: 'STALE_REF', note: 'PRIVATE' } }, step], ...root,
+  });
+
+  it.each([
+    ['STALE_REF', {}],
+    ['WAIT_TIMEOUT', { errorCode: 'BROWSER_RUNTIME_ACTION_FAILED' }],
+  ])('keeps the failed browser batch step code and %s reason through archive compaction', (reason, root) => {
+    const text = batchFailure({ ok: false, action: 'act', errorCode: 'BROWSER_RUNTIME_ACTION_FAILED',
+      message: `${reason}: PRIVATE page text`, data: { error: reason, execution: 'executed' } }, root);
+    const diagnostics = extractToolResultDiagnostics({ isError: true, content: [{ type: 'text', text }] });
+    expect(diagnostics).toEqual({ ok: false, isError: true, errorCode: 'BROWSER_RUNTIME_ACTION_FAILED',
+      browserError: reason, failedStep: 1, completed: 1, total: 3 });
+    const marker = { type: 'tool_result_compacted', version: 1, originalBytes: 100, compactedAt: 1, diagnostics };
+    expect(parseToolResultCompactionMarker(JSON.stringify(marker))?.diagnostics).toEqual(diagnostics);
+  });
+
+  it('keeps whitelisted failed batch diagnostics when an earlier step returned a screenshot', () => {
+    const text = batchFailure({ ok: false, action: 'act', errorCode: 'BROWSER_RUNTIME_ACTION_FAILED', data: { error: 'WAIT_TIMEOUT' } });
+    const screenshot = { type: 'image', mimeType: 'image/png', data: 'PRIVATE_IMAGE' };
+    expect(extractToolResultDiagnostics({ isError: true, content: [{ type: 'text', text }, screenshot] }))
+      .toEqual({ ok: false, isError: true, errorCode: 'BROWSER_RUNTIME_ACTION_FAILED', browserError: 'WAIT_TIMEOUT', failedStep: 1, completed: 1, total: 3 });
+  });
+
+  it('does not unwrap multi-block computer results or scan additional text blocks', () => {
+    const computer = JSON.stringify({ ok: false, tool: 'click', errorCode: 'STALE_SNAPSHOT' });
+    const content = [{ type: 'text', text: computer }, { type: 'image', mimeType: 'image/png', data: 'PRIVATE_IMAGE' }];
+    expect(extractToolResultDiagnostics({ isError: true, content })).toEqual({ isError: true });
+    const text = batchFailure({ ok: false, data: { error: 'STALE_REF' } });
+    expect(extractToolResultDiagnostics({ isError: true, content: [...content, { type: 'text', text }] }))
+      .toEqual({ isError: true });
+  });
+
+  it('keeps a browser act or read failure reason only from its own structured field', () => {
+    expect(extractToolResultDiagnostics({ ok: false, action: 'act', errorCode: 'BROWSER_RUNTIME_ACTION_FAILED',
+      message: 'PRIVATE', data: { error: 'EVAL_BLOCKED_BY_PAGE' } }))
+      .toEqual({ ok: false, errorCode: 'BROWSER_RUNTIME_ACTION_FAILED', browserError: 'EVAL_BLOCKED_BY_PAGE' });
+    expect(extractToolResultDiagnostics({ ok: false, action: 'read', pages: [
+      { ok: false, requested: 'https://private.test/', errorCode: 'BROWSER_RUNTIME_ACTION_FAILED', error: 'ADDRESS_UNVERIFIED', reason: 'PRIVATE' },
+    ] })).toEqual({ ok: false, errorCode: 'BROWSER_RUNTIME_ACTION_FAILED', browserError: 'ADDRESS_UNVERIFIED' });
+    expect(extractToolResultDiagnostics({ ok: false, action: 'read', errorCode: 'BROWSER_RUNTIME_ACTION_FAILED',
+      data: { error: 'ADDRESS_UNVERIFIED', reason: 'PRIVATE' }, pages: [{ ok: false }] }))
+      .toEqual({ ok: false, errorCode: 'BROWSER_RUNTIME_ACTION_FAILED', browserError: 'ADDRESS_UNVERIFIED' });
+  });
+
+  it.each([
+    ['an unlisted reason', batchFailure({ ok: false, errorCode: 'BROWSER_RUNTIME_ACTION_FAILED', data: { error: 'PRIVATE_SECRET' } }),
+      { ok: false, errorCode: 'BROWSER_RUNTIME_ACTION_FAILED', failedStep: 1, completed: 1, total: 3 }],
+    ['a reason that only appears in text', batchFailure({ ok: false, message: 'STALE_REF WAIT_TIMEOUT', data: { note: 'STALE_REF' } }),
+      { ok: false, failedStep: 1, completed: 1, total: 3 }],
+    ['an out-of-range failed step', batchFailure({ ok: false, data: { error: 'STALE_REF' } }, { failedStep: 7 }), { ok: false }],
+    ['a fractional failed step', batchFailure({ ok: false, data: { error: 'STALE_REF' } }, { failedStep: 0.5 }), { ok: false }],
+    ['a successful batch', batchFailure({ ok: true, data: { error: 'STALE_REF' } }, { ok: true, failedStep: 1 }), { ok: true }],
+    ['a batch refused before any step ran', JSON.stringify({ ok: false, action: 'batch', errorCode: 'BROWSER_RUNTIME_INVALID_REQUEST',
+      message: 'steps[1] STALE_REF' }), { ok: false, errorCode: 'BROWSER_RUNTIME_INVALID_REQUEST' }],
+    ['a non-browser failure carrying the same words', JSON.stringify({ ok: false, tool: 'click', errorCode: 'STALE_SNAPSHOT',
+      data: { error: 'STALE_REF' } }), { ok: false, errorCode: 'STALE_SNAPSHOT' }],
+  ])('extracts no browser reason from %s', (_name, text, expected) => {
+    expect(extractToolResultDiagnostics(text)).toEqual(expected);
   });
 });

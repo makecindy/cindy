@@ -1,4 +1,5 @@
 import { AppState } from 'react-native';
+import { getLocales } from 'expo-localization';
 
 import type { RetainedFailedVoiceAudio } from '@cindy/voice-input-core';
 
@@ -9,6 +10,16 @@ import {
   createMobileCindyVoiceCredential,
   MobileCindyVoiceRunContext,
 } from '@/session/mobileCindyVoiceSession';
+import {
+  createMobileOnDeviceAsrProvider,
+  warmOnDeviceSpeechAssets,
+} from '@/session/mobileOnDeviceAsrProvider';
+import {
+  hydrateMobileSpokenLocale,
+  recordObservedSpokenText,
+  resolveMobileOnDeviceSpeechLocale,
+} from '@/session/mobileSpokenLocaleStore';
+import { hydrateMobileVoiceInteractionSounds } from '@/session/mobileVoiceInteractionSoundStore';
 import {
   createMobileVoiceControllerSession,
   replayMobileVoiceAudio,
@@ -84,6 +95,14 @@ export async function startAskCardDictation(input: {
     input.signal?.removeEventListener('abort', forwardAbort);
   }
 
+  void hydrateMobileVoiceInteractionSounds().catch(() => undefined);
+  await hydrateMobileSpokenLocale();
+  const deviceLanguageTag = getLocales()[0]?.languageTag;
+  const onDeviceSpeechLocale = resolveMobileOnDeviceSpeechLocale({
+    appLanguage: i18n.language,
+    deviceLanguageTag,
+  });
+  warmOnDeviceSpeechAssets(onDeviceSpeechLocale);
   const credential = createMobileCindyVoiceCredential(input.deviceId);
   const voiceContext = new MobileCindyVoiceRunContext(
     input.getAccessToken,
@@ -98,7 +117,14 @@ export async function startAskCardDictation(input: {
     credential,
     audioGate,
     requestedAt,
-    connectionProvider: (providerId) => voiceContext.createAsrConnection(providerId),
+    onDeviceAsr: createMobileOnDeviceAsrProvider({
+      locale: onDeviceSpeechLocale,
+      sampleRate: credential.asr.pcmSampleRate ?? 16_000,
+    }),
+    onCloudTranscriptObserved: (text) => {
+      recordObservedSpokenText(text, { appLanguage: i18n.language, deviceLanguageTag });
+    },
+    connectionProvider: (providerId, signal) => voiceContext.createAsrConnection(providerId, signal),
     refinerTargetProvider: (providerId, options) => voiceContext.createRefinerTarget(providerId, options),
     warmRefiner: (request) => voiceContext.warmRefiner(request),
     refineRequestBudget: () => voiceContext.refineRequestBudget(),
@@ -157,7 +183,7 @@ export async function replayAskCardDictation(input: {
     signal: input.signal,
     credential,
     requestedAt: Date.now(),
-    connectionProvider: (providerId) => voiceContext.createAsrConnection(providerId),
+    connectionProvider: (providerId, signal) => voiceContext.createAsrConnection(providerId, signal),
     refinerTargetProvider: (providerId, options) => voiceContext.createRefinerTarget(providerId, options),
     warmRefiner: (request) => voiceContext.warmRefiner(request),
     refineRequestBudget: () => voiceContext.refineRequestBudget(),

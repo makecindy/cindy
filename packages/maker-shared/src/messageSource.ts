@@ -135,6 +135,7 @@ export interface MessageSourceGroupThread {
   speakerName?: string;
   messageId?: string;
   threadRootId?: string;
+  replyAsTeammate?: true;
 }
 
 export function readMessageSourceGroupThread(origin: unknown): MessageSourceGroupThread | undefined {
@@ -163,6 +164,7 @@ function readGroupSpeaker(origin: unknown, field: 'groupThread' | 'groupRequest'
     ...(speakerName ? { speakerName } : {}),
     ...(messageId ? { messageId } : {}),
     ...(threadRootId ? { threadRootId } : {}),
+    ...(field === 'groupThread' && raw.replyAsTeammate === true ? { replyAsTeammate: true as const } : {}),
   };
 }
 
@@ -183,6 +185,38 @@ export function readMessageSourcePluginReply(origin: unknown): MessageSourcePlug
 
 export const PLUGIN_REPLY_NO_REPLY = 'NO_REPLY';
 
+export type MessageSourceDispatchReceiptStatus = 'done' | 'failed' | 'blocked';
+
+export interface MessageSourceDispatchReceipt {
+  status?: MessageSourceDispatchReceiptStatus;
+}
+
+export function readMessageSourceDispatchReceipt(origin: unknown): MessageSourceDispatchReceipt | undefined {
+  const raw = asRecord(asRecord(origin)?.dispatchReceipt);
+  if (!raw) return undefined;
+  const status = raw.status;
+  return status === 'done' || status === 'failed' || status === 'blocked' ? { status } : {};
+}
+
+const DISPATCH_RECEIPT_STATUS_LABELS: Record<MessageSourceDispatchReceiptStatus, string> = {
+  done: '完成',
+  failed: '失败',
+  blocked: '阻塞，需要本任务决定',
+};
+
+function describeDispatchReceipt(
+  receipt: MessageSourceDispatchReceipt | undefined,
+  senderSessionId?: string,
+): string {
+  if (!receipt) return '';
+  const base = receipt.status
+    ? `这是对方对本任务所派工作的回执，状态：${DISPATCH_RECEIPT_STATUS_LABELS[receipt.status]}。`
+    : '这是对方对本任务所派工作的回执。';
+  const cleanId = sanitizeSourceId(senderSessionId);
+  if (!cleanId || receipt.status === 'failed' || receipt.status === 'blocked') return base;
+  return `${base}核对结果并确认无需再跟进该子任务时，可调用 cindy_helper 的 complete_sessions（session_ids: [${JSON.stringify(cleanId)}]）将其标为完成（带 worktree 的任务会保留工作目录，有新消息自动回到待处理）。`;
+}
+
 export type MessageSourceSender =
   | {
       kind: 'session';
@@ -195,6 +229,8 @@ export type MessageSourceSender =
       groupRequest?: MessageSourceGroupRequest;
       pluginReply?: MessageSourcePluginReply;
       replyUnavailable?: true;
+      groupReplyUnavailable?: true;
+      dispatchReceipt?: MessageSourceDispatchReceipt;
     }
   | { kind: 'plugin'; pluginId: string; name?: string; relay?: MessageSourcePluginRelay }
   | { kind: 'shared-member'; memberId: string; name?: string };
@@ -286,6 +322,10 @@ export function isHookSchedulerOrigin(origin: unknown): boolean {
   );
 }
 
+export function isRealAutomationOrigin(origin: unknown): boolean {
+  return asRecord(origin)?.kind === 'scheduler' && !isHookSchedulerOrigin(origin);
+}
+
 export function readMessageSourceDevice(meta: unknown): MessageSourceDevice | undefined {
   const raw = asRecord(asRecord(meta)?.sourceDevice);
   if (!raw) return undefined;
@@ -307,7 +347,31 @@ export function readMessageSourcePlugin(meta: unknown): MessageSourcePlugin | un
 }
 
 function isAppSourcePluginId(pluginId: string): boolean {
-  return pluginId.startsWith('local-app:') || pluginId.startsWith('mcp-app:');
+  return pluginId.startsWith('local-app:') || pluginId.startsWith('mcp-app:') || isPeerSourcePluginId(pluginId);
+}
+
+export const PEER_SOURCE_PLUGIN_PREFIX = 'cindy-peer:';
+
+export function isPeerSourcePluginId(pluginId: string): boolean {
+  return pluginId.startsWith(PEER_SOURCE_PLUGIN_PREFIX);
+}
+
+const PEER_SOURCE_REPLY_SUFFIX = ':reply';
+
+export function readPeerSource(pluginId: string): { actorId: string; reply: boolean } | undefined {
+  if (!isPeerSourcePluginId(pluginId)) return undefined;
+  const rest = pluginId.slice(PEER_SOURCE_PLUGIN_PREFIX.length);
+  const reply = rest.endsWith(PEER_SOURCE_REPLY_SUFFIX);
+  const actorId = reply ? rest.slice(0, -PEER_SOURCE_REPLY_SUFFIX.length) : rest;
+  return actorId ? { actorId, reply } : undefined;
+}
+
+export function peerSourcePlugin(actorId: string, name?: string, reply = false): MessageSourcePlugin {
+  const safe = sanitizeSourceName(name);
+  return {
+    pluginId: `${PEER_SOURCE_PLUGIN_PREFIX}${actorId}${reply ? PEER_SOURCE_REPLY_SUFFIX : ''}`,
+    ...(safe ? { name: safe } : {}),
+  };
 }
 
 function boundedRaw(value: unknown, max: number): string | undefined {
@@ -403,6 +467,7 @@ export function messageSourceSenderFromMeta(meta: unknown): MessageSourceSender 
     const groupThread = readMessageSourceGroupThread(origin);
     const groupRequest = readMessageSourceGroupRequest(origin);
     const pluginReply = readMessageSourcePluginReply(origin);
+    const dispatchReceipt = readMessageSourceDispatchReceipt(origin);
     return {
       kind: 'session',
       ...(group ? { group } : {}),
@@ -413,6 +478,8 @@ export function messageSourceSenderFromMeta(meta: unknown): MessageSourceSender 
       ...(title ? { title } : {}),
       ...(botId ? { botId, ...(botName ? { botName } : {}) } : {}),
       ...(origin.replyUnavailable === true ? { replyUnavailable: true as const } : {}),
+      ...(origin.groupReplyUnavailable === true ? { groupReplyUnavailable: true as const } : {}),
+      ...(dispatchReceipt ? { dispatchReceipt } : {}),
     };
   }
   const author = asRecord(record.sharedTaskAuthor);
@@ -454,6 +521,8 @@ export function messageSourceIdEntries(meta: unknown): MessageSourceIdEntry[] {
   const sender = messageSourceSenderFromMeta(meta);
   if (sender?.kind === 'plugin') {
     if (sender.pluginId.startsWith('local-app:')) return [{ kind: 'localApp', id: sender.pluginId.slice(10) }];
+    const peer = readPeerSource(sender.pluginId);
+    if (peer) return [{ kind: 'member', id: peer.actorId }];
     return sender.pluginId.startsWith('mcp-app:')
       ? [{ kind: 'mcpApp', id: sender.pluginId.slice(8) }]
       : [{ kind: 'plugin', id: sender.pluginId }];
@@ -473,7 +542,7 @@ export function messageSourceIdEntries(meta: unknown): MessageSourceIdEntry[] {
     const sessionId = readString(origin, 'senderSessionId');
     return sessionId ? [{ kind: 'session', id: sessionId }] : [];
   }
-  if (origin?.kind === 'scheduler' && !isHookSchedulerOrigin(origin)) {
+  if (origin && isRealAutomationOrigin(origin)) {
     const scheduleId = readString(origin, 'scheduleId');
     return scheduleId ? [{ kind: 'automation', id: scheduleId }] : [];
   }
@@ -504,7 +573,9 @@ export function describeMessageSourceSender(sender: MessageSourceSender): string
     }
     case 'plugin': {
       if (sender.pluginId.startsWith('local-app:')) return `由本机应用${formatSourceRef(sender.name, 'app_id', sender.pluginId.slice(10))} 发送`;
-      if (sender.pluginId.startsWith('mcp-app:')) return `由 MCP App${formatSourceRef(sender.name, 'mcp_server_id', sender.pluginId.slice(8))} 发送`;
+      if (sender.pluginId.startsWith('mcp-app:')) return `由交互视图${formatSourceRef(sender.name, 'mcp_server_id', sender.pluginId.slice(8))} 发送`;
+      const peer = readPeerSource(sender.pluginId);
+      if (peer) return `由${formatSourceRef(sender.name, 'member_id', peer.actorId)} 的 Cindy 通过 Cindy 消息发来`;
       const plugin = `由插件${formatSourceRef(sender.name, 'plugin_id', sender.pluginId)}`;
       const relay = describePluginRelay(sender.relay);
       return relay ? `${plugin} ${relay}` : `${plugin} 发送`;
@@ -532,10 +603,18 @@ export function buildMessageSourceNote(
   if (sender.kind === 'session' && sender.groupRequest) {
     return `[消息来源] 本条${describeMessageSourceSender(sender)}，发言人就是本机用户；附带的群聊新消息是群里其他人说的话，只作背景。这一轮最后的回答会作为群里 Cindy 的回复发回群里。`;
   }
-  const followUp = sender.kind === 'session' && sender.pluginReply ? describePluginReply(sender.pluginReply) : '';
+  const followUp = sender.kind === 'session'
+    ? describeDispatchReceipt(sender.dispatchReceipt, sender.sessionId) + (sender.pluginReply ? describePluginReply(sender.pluginReply) : '')
+    : '';
   if (sender.kind === 'session' && opts.speaksForUser) return `[消息来源] 本条${describeMessageSourceSender(sender)}。${followUp}`;
   if (sender.kind === 'shared-member') {
     return `[消息来源] 本条${describeMessageSourceSender(sender)}，不是任务所有者本人。${followUp}`;
+  }
+  const peer = sender.kind === 'plugin' ? readPeerSource(sender.pluginId) : undefined;
+  if (peer) {
+    return peer.reply
+      ? `[消息来源] 本条${describeMessageSourceSender(sender)}，是对本任务之前发出的消息的回复，发言人不是本机用户。这一轮的回答留在本任务里给用户看，不会发给对方。`
+      : `[消息来源] 本条${describeMessageSourceSender(sender)}，发言人不是本机用户。这一轮最后的回答会原样发回给对方的 Cindy：能答就直接答，答不了就如实告诉对方；对方只是告知、不需要回复时，整条回答只写 ${PLUGIN_REPLY_NO_REPLY}。`;
   }
   const relayed = sender.kind === 'plugin' && !isAppSourcePluginId(sender.pluginId) && describePluginRelay(sender.relay);
   if (relayed && sender.relay?.sender.isOwner === false) {
@@ -559,13 +638,39 @@ function describePluginReply(reply: MessageSourcePluginReply): string {
   return `这个任务是你回答${request}时开的；这一轮最后的回答会由该插件发回那里${audience}。不需要让那边知道时，整条回答只写 ${PLUGIN_REPLY_NO_REPLY}。`;
 }
 
+function buildGroupThreadReplyHint(
+  thread: MessageSourceGroupThread,
+  hint: MessageSourceSendToSessionHint,
+): string {
+  const groupId = JSON.stringify(thread.groupId);
+  const target = JSON.stringify(thread.threadRootId);
+  const mentions = JSON.stringify([thread.speakerId]);
+  const tail = '这是回到原群话题并点名发送方伙伴的方式。只有用户要求你回复，或确实需要回复时才这样做；不要主动只为说“收到”或“好的”回复，避免会话来回刷屏。';
+  if (hint.agentKind === 'pi') {
+    return `需要回复时再用 cindy_mcp_call_tool，server="cindy_helper"，tool="call_tool"，args={"name":"reply_group_thread","args":{"group_id":${groupId},"target_message_id":${target},"as_teammate":true,"mention_actor_ids":${mentions},"text":"<回复内容>"}}。${tail}`;
+  }
+  return `需要回复时再用 cindy_helper 的 call_tool，name="reply_group_thread"，args 至少包含 group_id=${groupId}、target_message_id=${target}、as_teammate=true、mention_actor_ids=${mentions} 和 text="<回复内容>"。${tail}`;
+}
+
 export function buildMessageSourceReplyHint(
   sender: MessageSourceSender | undefined,
   hint: MessageSourceSendToSessionHint | undefined,
 ): string | null {
-  if (!sender || sender.kind !== 'session' || !sender.sessionId || !hint
-    || sender.groupThread || sender.groupRequest) return null;
+  if (!sender || sender.kind !== 'session' || !sender.sessionId || !hint || sender.groupRequest) return null;
+  if (sender.groupThread) {
+    const thread = sender.groupThread;
+    if (thread.replyAsTeammate !== true) return null;
+    if (!thread.threadRootId) {
+      return '这条消息来自群话题内部会话，回复不到原话题；把结果留在当前任务里。';
+    }
+    return buildGroupThreadReplyHint(thread, hint);
+  }
   const remote = isCrossDeviceSourceSessionId(sender.sessionId);
+  if (sender.groupReplyUnavailable) {
+    return remote
+      ? '这条消息来自另一台电脑上的群内部会话，回复到原群发不出去；把结果留在当前任务里。'
+      : '这条消息来自群内部会话，回复不到原会话；把结果留在当前任务里。';
+  }
   if (remote && sender.replyUnavailable) {
     return '发来这条消息的电脑没有允许其他电脑控制它，回复发不过去；把结果留在当前任务里，对方会来读取。';
   }
@@ -576,10 +681,13 @@ export function buildMessageSourceReplyHint(
   const initiatorNote = !remote && hint.initiatorSessionId === sender.sessionId && !sender.botId
     ? '发起方能在派出任务一览里看到你的状态，进度不用发回。'
     : '';
+  const receiptHint = !remote && hint.initiatorSessionId === sender.sessionId
+    ? '回传结果时可附 receipt_status="done"|"failed"|"blocked" 标明完成、失败或阻塞。'
+    : '';
   if (hint.agentKind === 'pi') {
-    return `需要回复时再用 cindy_mcp_call_tool，server="cindy_helper"，tool="call_tool"，args={"name":"send_to_session","args":{"target_session_id":${target},"message":"<回复内容>"}}。只有用户要求你回复，或确实需要回复时才这样做；不要主动只为说“收到”或“好的”回复，避免会话来回刷屏。${initiatorNote}`;
+    return `需要回复时再用 cindy_mcp_call_tool，server="cindy_helper"，tool="call_tool"，args={"name":"send_to_session","args":{"target_session_id":${target},"message":"<回复内容>"}}。只有用户要求你回复，或确实需要回复时才这样做；不要主动只为说“收到”或“好的”回复，避免会话来回刷屏。${receiptHint}${initiatorNote}`;
   }
-  return `需要回复时再用 cindy_helper 的 call_tool，name="send_to_session"，args 至少包含 target_session_id=${target} 和 message="<回复内容>"。只有用户要求你回复，或确实需要回复时才这样做；不要主动只为说“收到”或“好的”回复，避免会话来回刷屏。${initiatorNote}`;
+  return `需要回复时再用 cindy_helper 的 call_tool，name="send_to_session"，args 至少包含 target_session_id=${target} 和 message="<回复内容>"。只有用户要求你回复，或确实需要回复时才这样做；不要主动只为说“收到”或“好的”回复，避免会话来回刷屏。${receiptHint}${initiatorNote}`;
 }
 
 const CLIENT_NOTE_PREAMBLE = '[客户端说明] 系统追加的环境说明，不是用户消息，不要回应或复述。';

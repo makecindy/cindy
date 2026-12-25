@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { createTwoFilesPatch } from 'diff';
+import { isClaudeSubagentToolName } from '@cindy/maker-shared/agent-task';
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import {
   extractProviderSafetyRefusalCategory,
   isProviderSafetyRefusalError,
@@ -11,14 +13,14 @@ import {
   collectNativeToolMedia,
   type NativeToolMedia,
 } from '@cindy/maker-shared/tool-process-media';
-import type { AgentEvent } from '../../types/events.js';
+import type { AgentEvent, UsageSnapshot } from '../../types/events.js';
 import type { TakeMcpToolResult } from '../base-agent.js';
 import {
   clipMcpToolResultText,
   isPortableAcpToolMedia,
   parseAcpMcpToolName,
+  resolveHostMcpReceipt,
   shouldAttachHostMcpProcessMedia,
-  shouldUseHostMcpReceipt,
 } from './mcp-tool-result.js';
 import {
   asNonEmptyString,
@@ -34,6 +36,7 @@ import {
 
 const MAX_TOOL_OUTPUT_CHARS = 200_000;
 const MAX_RECENT_PERMISSION_REJECTIONS = 256;
+const MAX_RECENT_SETTLED_TOOL_CALLS = 1024;
 
 interface ToolState extends AcpToolCallFields {
   settled: boolean;
@@ -53,7 +56,7 @@ export interface AcpUpdateTranslatorOptions {
 }
 
 export type AcpTurnOutcome =
-  | { stopReason: AcpStopReason; denialSummary?: string }
+  | { stopReason: AcpStopReason; denialSummary?: string; contextSnapshot?: Pick<UsageSnapshot, 'contextTokens' | 'contextWindow'> }
   | { error: string; reason?: string; signals?: Record<string, unknown> };
 
 function clip(text: string): string {
@@ -163,17 +166,29 @@ function toCindyPlanStatus(status: string): 'pending' | 'in_progress' | 'complet
   }
 }
 
+const ANTIGRAVITY_SERVICE_NOTICE = [
+  '⚠ This service has been disabled in this account for violation of Terms of Service.',
+  'Please submit an appeal to continue using this product.',
+  'Submit Appeal: https://antigravity.google.com/appeal',
+].join('\n');
+
+function normalizeServiceNotice(text: string): string {
+  return text.trim().replace(/^⚠\uFE0F/, '⚠').replaceAll('\r\n', '\n');
+}
+
 export class AcpUpdateTranslator {
   private segmentText = '';
   private segmentMessageId: string | undefined;
   private idleFlushedText = '';
   private lastText = '';
   private flushedAnswerSegments = 0;
+  private checkingServiceNotice = false;
   private thinking: ThinkingBlock | null = null;
   private thinkingSeq = 0;
   private planTurnId: string | undefined;
   private readonly tools = new Map<string, ToolState>();
   private readonly recentPermissionRejections = new Set<string>();
+  private readonly recentSettledToolCalls = new Set<string>();
   private plan: AcpPlanEntry[] | null = null;
   private readonly now: () => number;
 
@@ -181,8 +196,17 @@ export class AcpUpdateTranslator {
     this.now = options.now ?? Date.now;
   }
 
-  beginPrompt(): void {
+  beginPrompt(providerId?: string | null): void {
     this.flushedAnswerSegments = 0;
+    this.checkingServiceNotice = isAntigravityProviderId(providerId);
+  }
+
+  takeServiceUnavailableNotice(): boolean {
+    if (!this.checkingServiceNotice || normalizeServiceNotice(this.segmentText) !== ANTIGRAVITY_SERVICE_NOTICE) return false;
+    this.checkingServiceNotice = false;
+    this.segmentText = '';
+    this.segmentMessageId = undefined;
+    return true;
   }
 
   verificationWarning(): boolean {
@@ -228,7 +252,11 @@ export class AcpUpdateTranslator {
         if (messageId && this.segmentMessageId && messageId !== this.segmentMessageId) this.flushText(events);
         if (messageId) this.segmentMessageId = messageId;
         this.segmentText += block.text;
-        events.push({ type: 'text', data: { text: block.text, isFinal: false } });
+        if (this.checkingServiceNotice && this.segmentText.length <= 256 &&
+          ANTIGRAVITY_SERVICE_NOTICE.startsWith(normalizeServiceNotice(this.segmentText))) return events;
+        const text = this.checkingServiceNotice ? this.segmentText : block.text;
+        this.checkingServiceNotice = false;
+        events.push({ type: 'text', data: { text, isFinal: false } });
         return events;
       }
       case 'agent_thought_chunk': {
@@ -305,6 +333,7 @@ export class AcpUpdateTranslator {
     if (!tool || tool.settled) return [];
     tool.settled = true;
     tool.status = 'failed';
+    releaseOutput(tool);
     this.recentPermissionRejections.add(toolCallId);
     if (this.recentPermissionRejections.size > MAX_RECENT_PERMISSION_REJECTIONS) {
       this.recentPermissionRejections.delete(this.recentPermissionRejections.values().next().value!);
@@ -333,6 +362,7 @@ export class AcpUpdateTranslator {
   }
 
   flushPendingText(): AgentEvent[] {
+    if (this.checkingServiceNotice) return [];
     const events: AgentEvent[] = [];
     this.idleFlushedText += this.emitTextSegment(events);
     return events;
@@ -344,6 +374,7 @@ export class AcpUpdateTranslator {
     timing?: AcpTurnTiming,
   ): AgentEvent[] {
     const events = this.flushPending();
+    this.checkingServiceNotice = false;
     const planOwner = this.planTurnId ? { acpPlanTurnId: this.planTurnId } : {};
     this.planTurnId = undefined;
     this.plan = null;
@@ -354,6 +385,7 @@ export class AcpUpdateTranslator {
       if (!tool.settled && carryOpen) continue;
       if (!tool.settled) this.settleTool(tool, events, interrupted ? 'interrupted' : 'done');
       this.tools.delete(toolCallId);
+      this.rememberSettledToolCall(toolCallId);
     }
     const result = this.lastText;
     this.lastText = '';
@@ -392,6 +424,7 @@ export class AcpUpdateTranslator {
       });
       return events;
     }
+    const autoReviewBlocked = Boolean(outcome.denialSummary);
     const denialSummary = result ? undefined : outcome.denialSummary;
     if (denialSummary) {
       events.push({ type: 'text', data: { text: denialSummary, isFinal: true, isFullText: true } });
@@ -403,8 +436,10 @@ export class AcpUpdateTranslator {
         status: outcome.stopReason === 'cancelled' ? 'cancelled' : 'completed',
         result: denialSummary ?? (outcome.stopReason === 'cancelled' ? '' : result),
         stopReason: outcome.stopReason,
+        ...(autoReviewBlocked ? { is_error: true, reason: 'MCP_APPROVAL_AUTO_BLOCKED' } : {}),
         ...receipt,
         ...timing,
+        ...(outcome.contextSnapshot && { contextSnapshot: outcome.contextSnapshot }),
         ...planOwner,
       },
     });
@@ -417,17 +452,28 @@ export class AcpUpdateTranslator {
     return count;
   }
 
+  openTools(): AcpToolCallFields[] {
+    const open: AcpToolCallFields[] = [];
+    for (const tool of this.tools.values()) if (!tool.settled) open.push(tool);
+    return open;
+  }
+
   settleOpenTools(result: 'done' | 'interrupted'): AgentEvent[] {
     const events: AgentEvent[] = [];
     for (const tool of this.tools.values()) {
       if (!tool.settled) this.settleTool(tool, events, result);
+      this.rememberSettledToolCall(tool.toolCallId);
     }
     this.tools.clear();
     return events;
   }
 
   private upsertTool(fields: AcpToolCallFields, events: AgentEvent[]): ToolState {
+    if (!this.tools.has(fields.toolCallId) && this.recentSettledToolCalls.has(fields.toolCallId)) {
+      return { ...fields, settled: true };
+    }
     this.flushText(events);
+    this.checkingServiceNotice = false;
     this.closeThinking(events);
     let tool = this.tools.get(fields.toolCallId);
     if (!tool) {
@@ -446,9 +492,9 @@ export class AcpUpdateTranslator {
       if (fields.name !== undefined) tool.name = fields.name;
       if (fields.kind !== undefined) tool.kind = fields.kind;
       if (fields.status !== undefined) tool.status = fields.status;
-      if (fields.content !== undefined) tool.content = fields.content;
+      if (fields.content !== undefined) tool.content = tool.settled ? diffTargetsOnly(fields.content) : fields.content;
       if (fields.locations !== undefined) tool.locations = fields.locations;
-      if (fields.rawOutput !== undefined) tool.rawOutput = fields.rawOutput;
+      if (!tool.settled && fields.rawOutput !== undefined) tool.rawOutput = fields.rawOutput;
       const inputChanged = fields.rawInput !== undefined && !isDeepStrictEqual(fields.rawInput, tool.rawInput);
       if (!tool.settled && (inputChanged || metadataChanged || (namingChanged && (wasMountedMcp || this.mountedMcpTool(tool))))) {
         if (inputChanged) tool.rawInput = fields.rawInput;
@@ -459,6 +505,13 @@ export class AcpUpdateTranslator {
       this.settleTool(tool, events, tool.status === 'failed' ? 'failed' : 'done');
     }
     return tool;
+  }
+
+  private rememberSettledToolCall(toolCallId: string): void {
+    this.recentSettledToolCalls.add(toolCallId);
+    if (this.recentSettledToolCalls.size > MAX_RECENT_SETTLED_TOOL_CALLS) {
+      this.recentSettledToolCalls.delete(this.recentSettledToolCalls.values().next().value!);
+    }
   }
 
   private mountedMcpTool(tool: ToolState): ReturnType<typeof parseAcpMcpToolName> {
@@ -478,6 +531,9 @@ export class AcpUpdateTranslator {
       : tool.rawInput === undefined ? {} : { value: tool.rawInput };
     const mcp = this.mountedMcpTool(tool);
     const toolName = acpToolDisplayName(tool);
+    const acpKind = tool.kind ?? (
+      !mcp && tool.locations === undefined && isClaudeSubagentToolName(toolName) ? 'other' : undefined
+    );
     events.push({
       type: 'tool_use',
       data: {
@@ -488,7 +544,7 @@ export class AcpUpdateTranslator {
         }),
         toolUseId: tool.toolCallId,
         ...(mcp ? { mcpToolName: `mcp:${mcp.serverName}:${mcp.toolName}` } : {}),
-        ...(tool.kind ? { acpKind: tool.kind } : {}),
+        ...(acpKind ? { acpKind } : {}),
         ...(tool.locations !== undefined ? { acpLocations: tool.locations } : {}),
         ...(inputPatch ? { acpInputPatch: true } : {}),
       },
@@ -511,10 +567,9 @@ export class AcpUpdateTranslator {
           requireExactInput: result !== 'done' || rendered.length > 0,
         });
         if (receipt) {
-          if (shouldUseHostMcpReceipt(rendered, receipt, result)) {
-            rendered = clip(receipt.fullText);
-            if (receipt.isError) isError = true;
-          }
+          const { useText, recoveredFailure } = resolveHostMcpReceipt(rendered, receipt, result);
+          if (recoveredFailure) isError = true;
+          if (useText) rendered = clip(receipt.fullText);
           if (shouldAttachHostMcpProcessMedia(processMedia.length, receipt, result)) {
             processMedia = receipt.processMedia!;
           }
@@ -532,9 +587,14 @@ export class AcpUpdateTranslator {
       },
     });
     events.push({ type: 'tool_result', data: { summary: isError ? 'failed' : 'done', toolUseIds: [tool.toolCallId] } });
+    releaseOutput(tool);
   }
 
   private flushText(events: AgentEvent[]): void {
+    if (this.checkingServiceNotice && this.segmentText) {
+      events.push({ type: 'text', data: { text: this.segmentText, isFinal: false } });
+      this.checkingServiceNotice = false;
+    }
     const replyText = this.idleFlushedText + this.emitTextSegment(events);
     this.idleFlushedText = '';
     this.segmentMessageId = undefined;
@@ -560,4 +620,17 @@ export class AcpUpdateTranslator {
       data: { stage: 'final', blockId: block.blockId, text: block.text, durationMs: Math.max(0, this.now() - block.startedAt) },
     });
   }
+}
+
+function diffTargetsOnly(content: unknown[]): unknown[] | undefined {
+  const diffs = content.flatMap((entry) => {
+    const item = asRecord(entry);
+    return item.type === 'diff' ? [{ type: 'diff', path: item.path, oldText: item.oldText === null ? null : '' }] : [];
+  });
+  return diffs.length ? diffs : undefined;
+}
+
+function releaseOutput(tool: { content?: unknown[]; rawOutput?: unknown }): void {
+  if (tool.content) tool.content = diffTargetsOnly(tool.content);
+  delete tool.rawOutput;
 }

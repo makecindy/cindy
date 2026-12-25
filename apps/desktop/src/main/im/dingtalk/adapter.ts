@@ -2,7 +2,7 @@ import { receivedWindowImages } from '../shared/receivedImageHistory';
 import fs from 'node:fs';
 import { Buffer } from 'node:buffer';
 import { createHash, randomUUID } from 'node:crypto';
-import type { DingTalkIM, RichChannelIM } from '@cindy/im';
+import type { DingTalkIM } from '@cindy/im';
 import { decodeDingTalkLaneUserId } from '@cindy/im';
 
 import { captureImContext } from '../../../shared/imMessageSource';
@@ -10,8 +10,7 @@ import type { ImChannelAdapter, ImOrchestratorConfig } from '../shared/types';
 import { DINGTALK_PERSONAL_GROUP_WINDOW } from '../shared/channelGroupWindow';
 import { createLogger } from '../../logger';
 import { imChannelNoteSourceFromEvent } from '../shared/channelNote';
-import { ownerScopedImUserDataPath } from '../ownerScopedStorage';
-import { handleDingTalkTextInteraction } from './interaction';
+import { ownerScopedUserDataPath as ownerScopedImUserDataPath } from '../../appSessionState.js';
 import { createDingTalkTurnPermissionPolicy } from './permissionPolicy';
 import { ui } from './uiText';
 
@@ -58,9 +57,9 @@ export function buildDingTalkAdapter(
   );
   return {
     channel: 'dingtalk',
-    im: dingtalkIm as RichChannelIM,
+    im: dingtalkIm,
     output: {
-      kind: 'chunked-text',
+      kind: 'rich-card',
       im: dingtalkIm,
       commitFinal: async (output) => {
         await dingtalkIm.commitFinal(output);
@@ -106,16 +105,50 @@ export function buildDingTalkAdapter(
       const owner = dingtalkIm.getOwnerUserId();
       return owner && userId === owner ? { kind: 'owner-dm' } : { kind: 'guest-dm', userId };
     },
-    handleTextInteraction: (userId, request, options) =>
-      handleDingTalkTextInteraction(dingtalkIm, userId, request, options),
     turnPermissionPolicyFor: (event) => {
       if (!event.speaker) return undefined;
-      if (isCompanion() && event.speaker.isOwner) return undefined;
+      if (event.speaker.isOwner === true) return undefined;
       return createDingTalkTurnPermissionPolicy(event.messageId, event.speaker.isOwner);
     },
-    turnPolicyOptionalForMode: (mode, policy) =>
-      mode === 'bypassPermissions' && policy.autoReviewContext?.requesterAuthority === 'owner',
     channelNoteSourceFor: (event) => imChannelNoteSourceFromEvent(event, { omitSender: true }),
+    channelToolScopeFor: (event) => {
+      const lane = decodeDingTalkLaneUserId(event.senderId);
+      const chatId = event.chatId?.trim() || lane?.conversationId?.trim() || event.senderId?.trim() || '';
+      if (!chatId) return undefined;
+      const owner = dingtalkIm.getOwnerUserId?.() || '';
+      const requesterIsOwner = Boolean(owner) && (
+        lane
+          ? event.speaker?.isOwner === true && event.speaker.id === owner
+          : event.speaker
+            ? event.speaker.isOwner === true && event.speaker.id === owner
+            : event.senderId === owner
+      );
+      const companion = isCompanion();
+      const initialStatus = dingtalkIm.getStatus?.();
+      const initialAppId = initialStatus?.kind === 'connected' ? initialStatus.appId : null;
+      return {
+        channel: 'dingtalk',
+        botId: event.contextId,
+        laneUserId: event.senderId,
+        chatId,
+        chatKind: lane ? 'group' : 'direct',
+        requesterIsOwner,
+        companion,
+        assertCurrent: () => {
+          event.assertCurrent?.();
+          if (isCompanion() !== companion) throw new Error('DINGTALK_SCOPE_COMPANION_CHANGED');
+          if (typeof dingtalkIm.getStatus === 'function') {
+            const liveStatus = dingtalkIm.getStatus();
+            if (liveStatus.kind !== 'connected' || initialAppId === null || liveStatus.appId !== initialAppId) {
+              throw new Error('DINGTALK_CONNECTION_CHANGED');
+            }
+          }
+          if (requesterIsOwner && dingtalkIm.getOwnerUserId?.() !== owner) {
+            throw new Error('DINGTALK_OWNER_CHANGED');
+          }
+        },
+      };
+    },
     prepareAgentTurnText: async (event) => {
       if (!event.speaker) return null;
       const speaker = sanitizeSpeaker(event.speaker.name);

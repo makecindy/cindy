@@ -94,6 +94,7 @@ async function fixture(t: TestContext, settingsAuthority?: 'host' | 'desktop', s
       terminator: { endsKeySessions: true,
         terminateFingerprints: async () => effect('terminateFingerprints', { supported: true, terminated: 0, unmapped: 0 })(),
         terminateAll: async () => effect('terminateAll', { supported: true, terminated: 0, unmapped: 0 })() },
+      connectTunnel: async () => { effects.push('connectTunnel'); throw new Error('No sshd in this test'); },
     },
   });
   const server = createHostServer({ instanceId: 'fixture', token: 'fake-token',
@@ -262,4 +263,22 @@ test('without the option the Host keeps writing its own settings through /remote
       assert.deepEqual(f.settings().disabledControlDeviceIds, ['desk', 'share:s1']);
     });
   }
+});
+
+test('the linked share binding exposes presence and scoped options without credentials', { timeout: 10_000 }, async t => {
+  const f = await fixture(t, 'host');
+  const binding = f.host.linkedShareBinding();
+  assert.ok(binding);
+  assert.equal(f.host.linkedShareBinding(), binding);
+  assert.ok(Object.isFrozen(binding));
+  const options = binding.scopedOptions();
+  assert.equal('getWsUrl' in options, false);
+  assert.equal('getToken' in options, false);
+  assert.equal(typeof options.getHello, 'function');
+  assert.equal(typeof options.createWebSocket, 'function');
+  assert.notEqual(binding.scopedOptions(), options);
+  const off = binding.onPresenceChanged(() => undefined);
+  assert.equal(typeof off, 'function');
+  off();
+  assert.deepEqual(f.effects.filter(name => name !== 'detectCloudGuest'), []);
 });

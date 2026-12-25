@@ -53,6 +53,17 @@ describe('plugin delivery contract', () => {
     organizationId: null, defaultInstall: false,
     currentRelease: { id: 'release-1', version: '1.0.0', sha256: 'a'.repeat(64), sizeBytes: 42,
       publishedAt: '2026-07-19T00:00:00.000Z', icon: null } };
+  it('reads an optional whenToUse from the catalog without changing the schema version', () => {
+    const page = (plugin: Record<string, unknown>) => ({ schemaVersion: 2, plugins: [plugin], nextCursor: null, counts: null });
+    expect(parsePluginCatalogPage(page(candidate)).plugins[0]).not.toHaveProperty('whenToUse');
+    const whenToUse = '读'.repeat(300);
+    expect(parsePluginCatalogPage(page({ ...candidate, whenToUse: ` \u202e${whenToUse}\u200f \n` })).plugins[0])
+      .toMatchObject({ whenToUse });
+    for (const invalid of ['', '  \n', '\u202e\u200f', '读'.repeat(301), null, 42]) {
+      expect(parsePluginCatalogPage(page({ ...candidate, whenToUse: invalid })).plugins[0]).not.toHaveProperty('whenToUse');
+    }
+  });
+
   it('keeps the organization-adopted mark only when it is true on a public plugin', () => {
     const page = (plugin: Record<string, unknown>) => ({ schemaVersion: 2, plugins: [plugin], nextCursor: null });
     expect(parseListPluginsResponse(page(candidate)).plugins[0]).not.toHaveProperty('organizationAdopted');
@@ -406,7 +417,7 @@ describe('plugin delivery contract', () => {
     expect(response.plugin.currentRelease.manifest.slots).toEqual(['tool', 'vendor-runtime']);
   });
 
-  it('allows oidc-token only in organization Plugin details', () => {
+  it('allows oidc-token in organization and public Plugin details, never personal', () => {
     const plugin = {
       id: pluginId,
       ghostId: oidcManifest.id,
@@ -430,14 +441,32 @@ describe('plugin delivery contract', () => {
         plugin: { ...plugin, scope: 'organization', organizationId: 'org-1' },
       }).plugin.scope,
     ).toBe('organization');
-    for (const scope of ['public', 'personal'] as const) {
-      expect(() =>
+    const publicDetail = parseGetPluginResponse({
+      schemaVersion: PLUGIN_API_SCHEMA_VERSION,
+      plugin: { ...plugin, scope: 'public', organizationId: null },
+    }).plugin;
+    expect(publicDetail.scope).toBe('public');
+    expect(publicDetail).not.toHaveProperty('organizationAdopted');
+    expect(
+      parseGetPluginResponse({
+        schemaVersion: PLUGIN_API_SCHEMA_VERSION,
+        plugin: { ...plugin, scope: 'public', organizationId: null, organizationAdopted: true },
+      }).plugin,
+    ).toMatchObject({ scope: 'public', organizationAdopted: true });
+    for (const organizationAdopted of [false, 1, 'true', null]) {
+      expect(
         parseGetPluginResponse({
           schemaVersion: PLUGIN_API_SCHEMA_VERSION,
-          plugin: { ...plugin, scope, organizationId: null },
-        }),
-      ).toThrow(/currentRelease\.manifest.*oidc-token.*organization scope/);
+          plugin: { ...plugin, scope: 'public', organizationId: null, organizationAdopted },
+        }).plugin,
+      ).not.toHaveProperty('organizationAdopted');
     }
+    expect(() =>
+      parseGetPluginResponse({
+        schemaVersion: PLUGIN_API_SCHEMA_VERSION,
+        plugin: { ...plugin, scope: 'personal', organizationId: null },
+      }),
+    ).toThrow(/currentRelease\.manifest.*oidc-token.*personal scope/);
   });
 
   it('keeps availability separate from default installation', () => {

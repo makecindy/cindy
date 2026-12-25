@@ -1,5 +1,5 @@
 import { isSharedTaskPeer, type HostTaskActivityCompanion } from '@cindy/device-link';
-import { isTeammateOwnInboxTask, taskInboxSection, taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
+import { isTeammateOwnInboxTask, parseTurnInboxPolicy, taskInboxSection, taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import {
   isSessionProjectNotificationsMuted,
   type ProjectAliasesByDevice,
@@ -22,8 +22,7 @@ import type { HomeTaskFilterMetadata } from '@/session/homeTaskFilterMetadata';
 import type { HomeViewPreferences } from '@/session/homeViewPreferenceStore';
 import {
   normalizeTaskTeammateSelection,
-  taskTeammateId,
-  taskTeammateKey,
+  taskCreatorTeammateKey,
 } from '@/session/teammateTaskSource';
 import type { RemoteSession } from '@/session/types';
 import { isSharedHomeSession } from '@/session/sharedHomeGroup';
@@ -135,12 +134,9 @@ export function createMobileLiveActivityScopeMatcher(
   const nowMs = options?.nowMs ?? Date.now();
   const cloudIds = options?.cloudTeammateIds ?? EMPTY_ID_SET;
   const cindyIds = options?.cindyTeammateIds ?? EMPTY_ID_SET;
-  const normalizedTeammateFilter = scope
-    ? normalizeTaskTeammateSelection(scope.filters.teammateFilter, cloudIds, cindyIds)
-    : undefined;
   const matchesContent = scope && createHomeTaskContentPredicate({
     ...toHomeContentFilters(scope.filters),
-    teammates: normalizedTeammateFilter === 'none' ? 'all' : normalizedTeammateFilter,
+    teammates: normalizeTaskTeammateSelection(scope.filters.teammateFilter, cloudIds, cindyIds),
   }, nowMs);
   return (session: RemoteSession, visibleWorkerIds = options?.visibleWorkerIds): boolean => {
     const deviceId = session.deviceLinkDeviceId;
@@ -163,25 +159,32 @@ export function createMobileLiveActivityScopeMatcher(
       lastActivityAt: getSessionListActivityAt(session) ?? session.createdAt,
       liveActivity: options?.readActivity?.(session) ?? null,
       pendingInteractionCount: options?.pendingInteractionCount?.(session) ?? 0,
-    }, () => {
-      const id = taskTeammateId(session);
-      return id ? taskTeammateKey(id, deviceId, cloudIds, cindyIds) : undefined;
-    });
+    }, () => options?.homeMetadata?.teammateKey?.(session) ?? taskCreatorTeammateKey(session, cloudIds, cindyIds),
+    () => options?.homeMetadata?.isGroupAssistant?.(session) === true);
   };
 }
 
-export function projectAgentActivity(
+export interface TaskBadgeCounts {
+  waitingCount: number;
+  unreadCount: number;
+  runningCount: number;
+  badgeCount: number;
+}
+
+interface FilteredActivityCandidate {
+  session: RemoteSession;
+  status: AgentActivityState['status'];
+}
+
+function collectFilteredActivityCandidates(
   sessions: readonly RemoteSession[],
   read: (session: RemoteSession) => RemoteSessionLiveActivity | null,
-  labels: Record<AgentActivityState['status'], string>,
-  url: (session: RemoteSession) => string,
-  staleDetail: string,
   options?: ProjectAgentActivityOptions,
-): { row: RemoteSession; state: AgentActivityState } | null {
+): FilteredActivityCandidate[] {
   const nowMs = options?.nowMs ?? Date.now();
   const scope = options?.scope;
   const matchesScope = createMobileLiveActivityScopeMatcher(scope, { ...options, nowMs, readActivity: read });
-  const candidates = sessions.flatMap(session => {
+  return sessions.flatMap(session => {
     if (!matchesScope(session)) return [];
 
     const activity = read(session);
@@ -192,8 +195,9 @@ export function projectAgentActivity(
     const projectMuted = Boolean(
       options?.projectAliases && isSessionProjectNotificationsMuted(session, options.projectAliases),
     );
-    const silentCompletion = activity?.turnInboxPolicy === 'silent'
-      || (projectMuted && activity?.turnInboxPolicy !== 'notify');
+    const turnInboxPolicy = activity?.turnInboxPolicy ?? parseTurnInboxPolicy(session.lastTurnInboxPolicy) ?? undefined;
+    const silentCompletion = turnInboxPolicy === 'silent'
+      || (projectMuted && turnInboxPolicy !== 'notify');
     const isUnread = activity?.phase === 'completed' && activity.attention === true && !silentCompletion;
 
     if (scope?.taskListMode === 'inbox' && !session.pinnedAt) {
@@ -202,10 +206,11 @@ export function projectAgentActivity(
         running,
         unread: isUnread,
         teammate: isTeammateOwnInboxTask(session),
-        turnInboxPolicy: activity?.turnInboxPolicy,
+        turnInboxPolicy,
         projectMuted,
+        autoRuns: options?.homeMetadata?.autoRuns?.(session),
       }, nowMs);
-      if (section !== 'inbox' && section !== 'working') return [];
+      if (section !== 'inbox' && (section !== 'working' || !running)) return [];
       if (section === 'inbox' && options?.inboxCompletePreviewIds?.has(session.id)) return [];
     }
 
@@ -218,6 +223,41 @@ export function projectAgentActivity(
 
     return [{ session, status }];
   });
+}
+
+export function projectTaskBadgeCounts(
+  sessions: readonly RemoteSession[],
+  read: (session: RemoteSession) => RemoteSessionLiveActivity | null,
+  options?: Omit<ProjectAgentActivityOptions, 'ongoingOnly'>,
+): TaskBadgeCounts {
+  const candidates = collectFilteredActivityCandidates(sessions, read, options);
+  let waitingCount = 0;
+  let unreadCount = 0;
+  let runningCount = 0;
+  for (const candidate of candidates) {
+    if (candidate.status === 'completed' && candidate.session.orcaRemoteLead != null
+        && !options?.visibleWorkerIds?.has(candidate.session.id)) continue;
+    if (candidate.status === 'attention') waitingCount += 1;
+    else if (candidate.status === 'error' || candidate.status === 'completed') unreadCount += 1;
+    else if (candidate.status === 'running') runningCount += 1;
+  }
+  return {
+    waitingCount,
+    unreadCount,
+    runningCount,
+    badgeCount: waitingCount + unreadCount,
+  };
+}
+
+export function projectAgentActivity(
+  sessions: readonly RemoteSession[],
+  read: (session: RemoteSession) => RemoteSessionLiveActivity | null,
+  labels: Record<AgentActivityState['status'], string>,
+  url: (session: RemoteSession) => string,
+  staleDetail: string,
+  options?: ProjectAgentActivityOptions,
+): { row: RemoteSession; state: AgentActivityState } | null {
+  const candidates = collectFilteredActivityCandidates(sessions, read, options);
   const rank: Record<AgentActivityState['status'], number> = {
     attention: 0,
     error: 1,

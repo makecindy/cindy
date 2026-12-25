@@ -14,6 +14,7 @@ import { chatGroupFailure } from '../../../desktop/src/main/maker-ipc/chatServer
 import { chatId, type ChatMe, type ChatRequest, type Snapshot, type createChatGroupProjection } from '../../../desktop/src/main/maker-ipc/chatServerGroupCore.js';
 import { createGroupProjectFolders } from '../../../desktop/src/main/maker-ipc/groupProjectFolder.js';
 import {
+  assistantKeyRoomId,
   createGroupAssistantSessionIdsLookup,
   findAssistantSessionRoomId,
 } from '../../../desktop/src/main/maker-ipc/groupAssistantSessionIdsCore.js';
@@ -55,6 +56,7 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
   assistant: string | null;
   projection: Projection;
   controllerRequest: ChatRequest;
+  assertController?(): void;
   outboxReceipt(): BotGroupOutboxSendAuthority['acknowledge'] | undefined;
   rethrowOutboxError(error: unknown): void;
   snapshot(roomId: string): Promise<Snapshot>;
@@ -84,6 +86,7 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
     retirePlanning: (room, sourceId) => send.retirePlanning(room, sourceId),
   });
   const send = createChatGroupSend({
+    preloadJournalRooms: false,
     endpoint, current, self: () => selfId, api: controllerRequest, changed, localBot,
     isCompanion: projection.isCompanion, memberName: projection.memberName, publicMemberName: projection.publicMemberName,
     resolveGroup: async id => chatId.parse(id), resumeSend: async (id, direct) => {
@@ -126,12 +129,15 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
   const control = createChatExecutionPlans({
     ...bindings, request: controllerRequest, recentSnapshot: controllerSnapshot,
     groupRoom: controllerRoom, get actors() { return ports.directory.actors; },
-  }, executor.core.cancelLocalRun);
+    replacePlanIntent(room) { ports.assertController?.(); return send.replacePlanIntent(room); },
+  }, (id, epoch) => { ports.assertController?.(); return executor.core.cancelLocalRun(id, epoch); });
   const action = (fn: () => Promise<{ ok: true }>) => fn().catch(error => chatGroupFailure(error instanceof z.ZodError ? new Error('INVALID_PARAMS') : error));
-  const createAssistantSessionIdsLookup = (getRevision?: () => number): ((roomId: string) => string[]) => {
-    if (!current()) return () => [];
+  const createAssistantSessionIdsLookup = (getRevision?: () => number) => {
+    if (!current()) return Object.assign((): string[] => [], { trackedRoomIds: (): string[] => [] });
     let cardsLoaded = false;
     let cachedCards: ReturnType<typeof local.taskCardStore> | undefined;
+    let cachedAssistantSessions: ReturnType<ReturnType<typeof local.assistantSessionStore>['read']> | undefined;
+    let cachedCardEntries: ReturnType<ReturnType<typeof local.taskCardStore>['read']> | undefined;
     const taskCards = () => {
       if (!cardsLoaded) {
         cardsLoaded = true;
@@ -139,24 +145,69 @@ export function createHostGroupExecutionEntry(scope: HostGroupExecutionScope, po
       }
       return cachedCards;
     };
+    const readAssistantSessions = () => (cachedAssistantSessions ??= local.assistantSessionStore().read());
+    const readTaskCards = () => (cachedCardEntries ??= taskCards()?.read() ?? {});
     const lookup = createGroupAssistantSessionIdsLookup({
       assistantActorId: assistant,
       selfDeviceId: deviceId,
       isLocalBot: (botId) => Boolean(localBot(botId)),
-      readAssistantSessions: () => local.assistantSessionStore().read(),
-      readTaskCards: () => taskCards()?.read() ?? {},
+      readAssistantSessions,
+      readTaskCards,
       readPendingCards: () => taskCards()?.readPendingCards() ?? {},
       readPrivateOpeners: () => taskCards()?.readPrivateOpeners() ?? {},
       getRevision,
     });
-    return (roomId: string) => (current() ? lookup(roomId) : []);
+    return Object.assign((roomId: string) => current() ? lookup(roomId) : [], {
+      trackedRoomIds: () => [
+        ...Object.keys(readAssistantSessions()).map(assistantKeyRoomId),
+        ...Object.values(readTaskCards()).map(card => card.roomId),
+      ],
+    });
   };
+  async function cleanupDetachedRoom(roomId: string, canCleanup = current) {
+    if (!canCleanup()) return;
+    await executor.core.abortRoomRuns(roomId).catch(() => undefined);
+    if (!canCleanup()) return;
+    local.workspaces().remove?.(roomId);
+    local.taskCardStore().removeRoom?.(roomId);
+    const removedAssistantSessions = local.assistantSessionStore().remove?.(roomId) ?? [];
+    const archivedLaneSessions = await local.archiveGroupLanes?.(roomId).catch(() => []) ?? [];
+    if (!canCleanup()) return;
+    const sessionsToClose = [...new Set([...removedAssistantSessions, ...archivedLaneSessions])];
+    if (sessionsToClose.length) void runtime.closeLanes?.(sessionsToClose).catch(() => {});
+    changed(roomId);
+  }
+  async function collectLocalCloudRoomIds(sessionRoomIds: readonly string[]) {
+    const tracked = new Set<string>([...executor.core.activeRooms(), ...local.workspaces().listRooms(), ...sessionRoomIds]);
+    for (const id of await local.listActiveCloudLaneRoomIds().catch(() => [])) tracked.add(id);
+    return [...tracked].filter(id => chatId.safeParse(id).success);
+  }
+  async function reconcileRooms(
+    candidates: readonly string[],
+    joinedRoomIds: ReadonlySet<string>,
+    dissolvedRoomIds: ReadonlySet<string>,
+    isHidden: (roomId: string) => boolean,
+    rosterCurrent: () => boolean,
+  ) {
+    const canCleanup = () => current() && rosterCurrent();
+    for (const roomId of candidates) {
+      if (!canCleanup()) return;
+      if (dissolvedRoomIds.has(roomId) || (!joinedRoomIds.has(roomId) && !isHidden(roomId))) {
+        await cleanupDetachedRoom(roomId, canCleanup);
+      }
+    }
+  }
   return {
     current, refreshOwnership: executor.refreshOwnership,
+    cleanupDetachedRoom,
+    checkRoomLeases: executor.core.checkRoomLeases,
+    collectLocalCloudRoomIds, reconcileRooms,
+    threadMentions: { namesNobody: send.namesNobody, withReplyRecipient: send.withReplyRecipient,
+      resolveMentions: send.resolveMentions, namedBroadcastMentions: send.namedBroadcastMentions },
     sendMessage: send.sendMessage, editMessage: edits.editMessage, cancelMessageEdits: edits.cancelMessage,
     continueRound: (id: string) => action(() => control.continueRound(id)),
     stopRound: (id: string, scope?: unknown) => action(async () => {
-      await edits.beforeStop(id, scope);
+      await edits.beforeStop(id, scope, ports.assertController);
       return control.stopRound(id, scope);
     }),
     actPlan: (input: unknown, name: string) => action(() => control.actPlan(input, name)),

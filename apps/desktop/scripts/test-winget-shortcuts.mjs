@@ -62,13 +62,14 @@ try {
   await assert.rejects(fs.access(path.join(root, 'user-deleted.lnk')), { code: 'ENOENT' });
   console.log('PASS: old-uninstaller deletion, byte-preserving restore, missing parent, user-deleted and unrelated links.');
 
+  const system32Exe = (name) => path.win32.join(process.env.SystemRoot || 'C:\\Windows', 'System32', name);
   const denied = path.join(root, 'denied');
   await fs.mkdir(denied);
   await fs.writeFile(path.join(root, 'blocked-parent'), 'not a directory');
-  const identity = execFileSync('whoami.exe', ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8', windowsHide: true });
+  const identity = execFileSync(system32Exe('whoami.exe'), ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8', windowsHide: true });
   const sid = identity.match(/S-1-[0-9-]+/)?.[0];
   assert.ok(sid, 'current Windows SID');
-  execFileSync('icacls.exe', [denied, '/deny', `*${sid}:(WD)`], { windowsHide: true });
+  execFileSync(system32Exe('icacls.exe'), [denied, '/deny', `*${sid}:(WD)`], { windowsHide: true });
   try {
     for (const parent of ['blocked-parent', 'denied']) {
       const failureExe = path.join(root, `${parent}.exe`);
@@ -105,7 +106,7 @@ try {
       await assert.rejects(fs.access(path.join(root, 'unexpected-success')), { code: 'ENOENT' });
     }
   } finally {
-    execFileSync('icacls.exe', [denied, '/remove:d', `*${sid}`], { windowsHide: true });
+    execFileSync(system32Exe('icacls.exe'), [denied, '/remove:d', `*${sid}`], { windowsHide: true });
   }
   console.log('PASS: parent creation and link copy failures exit 1 without reaching the success path.');
 

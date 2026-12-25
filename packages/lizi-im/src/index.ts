@@ -32,6 +32,7 @@ export type { ParsedCindyBotAuthor } from './sharedBotAttribution.js';
 export { BaseIM } from './BaseIM.js';
 export { createIM } from './createIM.js';
 export type { IM } from './createIM.js';
+export { reactToMessageAutomatically } from './channelIM.js';
 export type {
   ChannelIM,
   TextChannelIM,
@@ -69,6 +70,7 @@ export { FeishuIM, createFeishuIM } from './feishu/index.js';
 export { startFeishuTurnCarrier } from './feishu/streamingText.js';
 export type { FeishuStreamingDeps, FeishuTurnCarrier } from './feishu/streamingText.js';
 export type { FeishuIMOptions } from './feishu/index.js';
+export type { FeishuHttpInstance, FeishuRequestGuard } from './feishu/restHttp.js';
 export {
   requestAppRegistration as requestFeishuAppRegistration,
   pollAppRegistration as pollFeishuAppRegistration,
@@ -147,6 +149,7 @@ export { TELEGRAM_PROGRESS_FRAME_MAX_CHARS } from './telegram/progressFrame.js';
 export {
   startTelegramProgressCarrier,
   startTelegramTurnCarrier,
+  TelegramProgressBehindError,
 } from './telegram/streamingText.js';
 export type {
   TelegramProgressCarrier,
@@ -161,6 +164,7 @@ export type { TelegramCardLayoutInput } from './telegram/components.js';
 export {
   callWithTelegramRateLimitRetry,
   isTelegramBadRequest,
+  isTelegramRateLimited,
   editTelegramHtmlWithFallback,
   sendTelegramHtmlWithFallback,
 } from './telegram/outboundPolicy.js';
@@ -172,7 +176,7 @@ export type {
   TelegramMessageLifecycle,
   TelegramMessageLifecyclePhase,
 } from './telegram/messageLifecycle.js';
-export { WecomIM, createWecomIM } from './wecom/index.js';
+export { WecomIM, createWecomIM, createDefaultWecomWSClient } from './wecom/index.js';
 export type { WecomConfigState, WecomIMOptions } from './wecom/index.js';
 export {
   requestWecomAppRegistration,
@@ -215,7 +219,7 @@ export {
   decodeMessageId as decodeTelegramMessageId,
 } from './telegram/codec.js';
 
-export { DingTalkIM, createDingTalkIM } from './dingtalk/index.js';
+export { DingTalkIM, createDingTalkIM, createDefaultDingTalkStreamClient } from './dingtalk/index.js';
 export type {
   DingTalkIMOptions,
   DingTalkPublicState,
@@ -225,6 +229,8 @@ export {
   decodeLaneUserId as decodeDingTalkLaneUserId,
   encodeLaneUserId as encodeDingTalkLaneUserId,
 } from './dingtalk/codec.js';
+export { DEFAULT_DINGTALK_CARD_TEMPLATES } from './dingtalk/cards.js';
+export type { DingTalkCardTemplates } from './dingtalk/cards.js';
 
 export type {
   IdentityKey,

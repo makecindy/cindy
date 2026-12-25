@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
+import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { setMainLocale } from '../../../i18n.desktop';
 import { bindImRuntimeFixture } from '../../__tests__/bindImRuntimeFixture';
 import {
@@ -20,8 +21,17 @@ import {
   requiresAcpTransientRuntimeRebuild,
 } from '../overloadAutoRetry';
 import { createChannelModelGroupOverloadFallback } from '../../../maker-ipc/channelModelGroupFallback';
+import { ProviderGroupCoolingError } from '../../../provider-group/failurePolicy';
 
 describe('overloadAutoRetry decision matrix', () => {
+  it('stops retries and account changes for plugin action-required even if its prose describes quota or overload', () => {
+    const failure = { reason: 'acp-action-required', message: 'HTTP 529 overloaded_error. [SUBSCRIPTION_ACCOUNT_LIMITED] Contact support.' };
+    expect(isChannelOverloadError(failure)).toBe(false);
+    expect(isChannelFallbackCandidateError(failure)).toBe(false);
+    expect(isPreDispatchAccountSwitchError(failure)).toBe(false);
+    expect(isPreDispatchFallbackCandidateError(failure)).toBe(false);
+  });
+
   let unbind: (() => void) | null = null;
 
   afterEach(() => {
@@ -190,6 +200,54 @@ describe('overloadAutoRetry decision matrix', () => {
         random: () => 0.5,
       }),
     ).toMatchObject({ action: 'retry-same-source', attempt: 4, maxAttempts: 4 });
+  });
+
+  describe('inline media budget failures', () => {
+    const message = 'ACP session/prompt failed (-32603): resolving message[503] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824';
+    const fields = { reason: 'acp-request-failed', sdkError: 'invalid_request', usageLimit: false };
+    const recovery = {
+      sameSourceAttempt: 0, hasOutput: false, hadInTurnOverloadRetry: false, canSwitchAccount: true, botFallback: true,
+    };
+
+    it.each([
+      ['terminal event', { ...fields, message }],
+      ['Error', Object.assign(new Error(message), fields)],
+      ['unclassified Error', new Error(message)],
+      ['legacy error field', { error: message }],
+      ['plain text', message],
+    ] as const)('stops before account or source recovery for %s', (_label, errorData) => {
+      expect(extractChannelTurnErrorSignals(errorData)).toMatchObject({ message, sdkError: 'invalid_request', usageLimit: false });
+      expect(isChannelFallbackCandidateError(errorData)).toBe(false);
+      expect(isPreDispatchAccountSwitchError(errorData)).toBe(false);
+      for (const modelGroupAutoSwitch of [false, true]) {
+        expect(decideChannelFallbackRecovery({ ...recovery, errorData, modelGroupAutoSwitch })).toEqual({ action: 'stop' });
+      }
+    });
+
+    it.each([
+      [{ reason: 'acp-usage-limit', usageLimit: true, message }, 'usage-limit'],
+      [{ usageLimit: true, message }, 'usage-limit'],
+      [{ reason: 'acp-auth-required', message }, 'auth'],
+      [{ reason: 'acp-overloaded', errorStatus: 529, message }, 'overload'],
+      [{ usageLimit: false, message: 'account budget exceeded' }, 'usage-limit'],
+      [{ message: `${message}; quota exhausted` }, 'usage-limit'],
+      [{ message: `${message}; account budget exhausted` }, 'usage-limit'],
+    ] as const)('preserves independent recovery signals for %j', (errorData, cause) => {
+      expect(decideChannelFallbackRecovery({
+        ...recovery, errorData, modelGroupAutoSwitch: true, hadInTurnOverloadRetry: true, canSwitchAccount: false,
+      })).toMatchObject({ action: 'switch-model-group', cause });
+    });
+
+    it('keeps a network failure recoverable and an ordinary invalid request terminal', () => {
+      const unreachable = { reason: 'acp-request-failed', message: 'Network error: upstream unreachable (ECONNREFUSED)' };
+      const transient = { reason: 'acp-request-failed', message: 'Network error: upstream connection reset (ECONNRESET)' };
+      const invalid = { ...fields, message: 'invalid argument' };
+      expect(decideChannelFallbackRecovery({ ...recovery, errorData: unreachable, modelGroupAutoSwitch: true }))
+        .toMatchObject({ action: 'switch-model-group', accountUnavailable: true, cause: 'unavailable' });
+      expect(decideChannelFallbackRecovery({ ...recovery, errorData: transient, modelGroupAutoSwitch: true }))
+        .toMatchObject({ action: 'retry-same-source' });
+      expect(isChannelFallbackCandidateError(invalid)).toBe(false);
+    });
   });
 
   it('shows same-source retries, pending switches and confirmed destinations', () => {
@@ -372,7 +430,7 @@ describe('createChannelModelGroupOverloadFallback', () => {
       forceContinuation: false,
     });
 
-    for (const reason of ['turn_no_event_timeout', 'upstream_response_idle_timeout', 'acp-agent-exited', 'remote_agent_lost']) {
+    for (const reason of ['turn_no_event_timeout', 'upstream_response_idle_timeout', 'acp-agent-exited', 'remote_agent_lost', 'remote_agent_restarted']) {
       const decision = decideChannelFallbackRecovery({
         errorData: { reason, message: 'stalled after accept' },
         sameSourceAttempt: 0,
@@ -385,6 +443,21 @@ describe('createChannelModelGroupOverloadFallback', () => {
       if (decision.action !== 'stop') {
         expect(decision.forceContinuation).toBe(true);
       }
+    }
+
+    for (const [reason, modelGroupAutoSwitch] of [
+      [REMOTE_RUN_MANUAL_RECOVERY_REASON, true],
+      [REMOTE_RUN_ENDED_REASON, true],
+      ['remote_agent_restarted', false],
+    ] as const) {
+      expect(decideChannelFallbackRecovery({
+        errorData: { reason, message: '[REMOTE_AGENT_UNAVAILABLE] The remote run has ended.' },
+        sameSourceAttempt: 0,
+        hasOutput: true,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch,
+      })).toEqual({ action: 'stop' });
     }
 
     const unconfirmedErr = Object.assign(new Error('Pi prompt acceptance timed out'), {
@@ -444,6 +517,25 @@ describe('createChannelModelGroupOverloadFallback', () => {
       'auth',
       'bot-msg-anchor-1',
     );
+  });
+
+  it('keeps an ACP inline media budget failure on the current companion and account', () => {
+    const message = 'ACP session/prompt failed (-32603): agent executor error: generating and executing: resolving message[204] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824';
+    const failure = { message, reason: 'acp-request-failed', sdkError: 'invalid_request', usageLimit: false };
+    for (const errorData of [failure, Object.assign(new Error(message), failure), message]) {
+      expect(decideChannelFallbackRecovery({
+        errorData,
+        errorReason: failure.reason,
+        sameSourceAttempt: 0,
+        hasOutput: false,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        botFallback: true,
+        modelGroupAutoSwitch: false,
+      })).toEqual({ action: 'stop' });
+      expect(extractChannelTurnErrorSignals(errorData).usageLimit).not.toBe(true);
+    }
+    expect(extractChannelTurnErrorSignals(failure)).toMatchObject({ message, sdkError: 'invalid_request' });
   });
 
   it('switches sibling pool account on non-overload usage limit when Smart Routing auto-switch is off', () => {
@@ -536,7 +628,24 @@ describe('createChannelModelGroupOverloadFallback', () => {
     })).toEqual({ action: 'stop' });
   });
 
-  it('requires an available replacement account to recover a confirmed Codex request budget failure', () => {
+  it('stops a session login mismatch even with account and model failover available', () => {
+    const errorData = { reason: 'claude-session-login-mismatch', sdkError: 'invalid_request', isTerminal: true };
+    expect(decideChannelFallbackRecovery({
+      errorData, sameSourceAttempt: 0, hasOutput: false, hadInTurnOverloadRetry: false,
+      canSwitchAccount: true, modelGroupAutoSwitch: true,
+    })).toEqual({ action: 'stop' });
+  });
+
+  it('stops gateway budget exhaustion even with model and account failover enabled', () => {
+    const errorData = { errorStatus: 429, sdkError: 'rate_limit', message: '{"error":{"type":"budget_exceeded","code":"429"}}' };
+    expect(isPreDispatchAccountSwitchError(errorData)).toBe(false);
+    expect(decideChannelFallbackRecovery({
+      errorData, sameSourceAttempt: 0, hasOutput: false, hadInTurnOverloadRetry: false,
+      canSwitchAccount: true, modelGroupAutoSwitch: true, botFallback: true,
+    })).toEqual({ action: 'stop' });
+  });
+
+  it('requires an available replacement account to recover a legacy request budget signal', () => {
     const errorData = { reason: 'request_budget_exceeded', message: 'This request exceeds the available budget.' };
     const input = { errorData, sameSourceAttempt: 0, hasOutput: false, hadInTurnOverloadRetry: false, canSwitchAccount: true };
     expect(isPreDispatchAccountSwitchError(errorData)).toBe(true);
@@ -652,6 +761,8 @@ describe('createChannelModelGroupOverloadFallback', () => {
     ['subscription limited', new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset\nresetAtMs=1900000000000'), true, true],
     ['subscription login required', new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] requires login'), true, true],
     ['remote provider group exhausted', new Error('[REMOTE_AGENT_GROUP_USAGE_LIMIT] group exhausted'), true, false],
+    ['remote provider group cooling', new ProviderGroupCoolingError({ model: 'claude-fable-5-2', resetAtMs: 1_900_000_000_000 }), true, false],
+    ['remote provider group cooling with usageLimit flag', Object.assign(new ProviderGroupCoolingError({ model: 'claude-fable-5-2', resetAtMs: 1_900_000_000_000 }), { usageLimit: true }), true, false],
     ['plain unknown internal error', new Error('sqlite busy /private/path'), false, false],
     ['IPC PRECONDITION_FAILED', Object.assign(new Error('请先选择已开启的伙伴模型'), { code: 'PRECONDITION_FAILED' }), false, false],
     ['SESSION_CLOSED', Object.assign(new Error('session closed during prepare'), { code: 'SESSION_CLOSED' }), false, false],
@@ -661,6 +772,45 @@ describe('createChannelModelGroupOverloadFallback', () => {
   ] as const)('pre-dispatch predicates classify %s -> fallback=%s accountSwitch=%s', (_label, err, expectedFallback, expectedAccountSwitch) => {
     expect(isPreDispatchFallbackCandidateError(err)).toBe(expectedFallback);
     expect(isPreDispatchAccountSwitchError(err)).toBe(expectedAccountSwitch);
+  });
+
+  it('recovers cold IM startup via Smart Routing or bot fallback when a provider group is cooling', () => {
+    const cooling = new ProviderGroupCoolingError({ model: 'claude-fable-5-2', resetAtMs: 1_900_000_000_000 });
+    expect(decideChannelFallbackRecovery({
+      errorData: cooling,
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: true,
+      fromStartupFailure: true,
+    })).toMatchObject({
+      action: 'switch-model-group',
+      delayMs: 0,
+      accountUnavailable: false,
+      locationUnavailable: false,
+      providerGroupExhausted: false,
+      cause: 'unavailable',
+    });
+
+    expect(decideChannelFallbackRecovery({
+      errorData: cooling,
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: false,
+      botFallback: true,
+      fromStartupFailure: true,
+    })).toMatchObject({
+      action: 'switch-model-group',
+      delayMs: 0,
+      accountUnavailable: false,
+      locationUnavailable: false,
+      providerGroupExhausted: false,
+      cause: 'unavailable',
+      allowBotFallback: true,
+    });
   });
 
   it('recovers Antigravity transient 404 and 400 with continuation-only bounded retries and blocks non-Antigravity or fresh first beats', () => {
@@ -868,6 +1018,185 @@ describe('createChannelModelGroupOverloadFallback', () => {
       })).toEqual({ action: 'stop' });
     } finally {
       unbindDisabled();
+    }
+  });
+
+  it.each([undefined, 'invalid_request', 'invalid_request_error'])('switches to a different model immediately on provider safety refusal with SDK tag %s when Smart Routing auto-switch is enabled', (sdkError) => {
+    const refusal = {
+      reason: 'provider-safety-refusal',
+      sdkError,
+      message: 'This content was flagged for possible cybersecurity risk.',
+    };
+    expect(isPreDispatchFallbackCandidateError(refusal)).toBe(false);
+    expect(decideChannelFallbackRecovery({
+      errorData: refusal,
+      sameSourceAttempt: 0,
+      hasOutput: true,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: true,
+      modelGroupAutoSwitch: false,
+      botFallback: true,
+    })).toEqual({ action: 'stop' });
+
+    expect(decideChannelFallbackRecovery({
+      errorData: refusal,
+      sameSourceAttempt: 0,
+      hasOutput: true,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: true,
+      modelGroupAutoSwitch: true,
+      botFallback: true,
+    })).toMatchObject({
+      action: 'switch-model-group',
+      delayMs: 0,
+      allowBotFallback: false,
+      excludeCurrentModel: true,
+      fallbackReason: 'provider_safety_refusal',
+      forceContinuation: false,
+    });
+  });
+
+  it.each([false, true])('rebuilds Antigravity after a stale model catalog up to twice without switching sources (model group: %s)', (modelGroupAutoSwitch) => {
+    const agyProvider = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const staleCatalog = {
+      reason: 'acp-request-failed',
+      message: 'ACP session/prompt failed (-32603): agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M535: model not found',
+      providerId: agyProvider,
+    };
+
+    expect(extractChannelTurnErrorSignals(staleCatalog).errorStatus).toBeUndefined();
+    expect(requiresAcpTransientRuntimeRebuild(staleCatalog)).toBe(true);
+    expect(requiresAcpTransientRuntimeRebuild({ ...staleCatalog, providerId: 'acp-plugin:grok-acp:grok' })).toBe(false);
+
+    const baseInput = {
+      errorData: staleCatalog,
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch,
+      botFallback: true,
+      random: () => 0.5,
+    };
+
+    const unbind = bindImRuntimeFixture({ interruptedTurnsResume: () => true });
+    try {
+      expect(isAcpTransientRetryableChannelError(staleCatalog)).toBe(true);
+      expect(decideChannelFallbackRecovery({
+        ...baseInput,
+        hasRecoverableSessionContext: true,
+      })).toMatchObject({ action: 'retry-same-source', attempt: 1, maxAttempts: 2, forceContinuation: true });
+      expect(decideChannelFallbackRecovery({
+        ...baseInput,
+        hasOutput: true,
+      })).toMatchObject({ action: 'retry-same-source', attempt: 1, maxAttempts: 2, forceContinuation: true });
+      expect(decideChannelFallbackRecovery({
+        ...baseInput,
+        hasRecoverableSessionContext: false,
+      })).toMatchObject({ action: 'retry-same-source', attempt: 1, maxAttempts: 2, forceContinuation: false, firstBeatCatalog: true });
+      expect(decideChannelFallbackRecovery({
+        ...baseInput,
+        sameSourceAttempt: 1,
+        hasRecoverableSessionContext: false,
+      })).toMatchObject({ action: 'retry-same-source', attempt: 2, maxAttempts: 2, forceContinuation: false, firstBeatCatalog: true });
+      expect(decideChannelFallbackRecovery({
+        ...baseInput,
+        hasRecoverableSessionContext: true,
+      })).not.toHaveProperty('firstBeatCatalog');
+      expect(decideChannelFallbackRecovery({
+        ...baseInput,
+        sameSourceAttempt: 1,
+        hasRecoverableSessionContext: true,
+        maxSameSourceAttempts: 4,
+      })).toMatchObject({ action: 'retry-same-source', attempt: 2, maxAttempts: 2, forceContinuation: true });
+      expect(decideChannelFallbackRecovery({
+        ...baseInput,
+        sameSourceAttempt: 2,
+        hasRecoverableSessionContext: true,
+        maxSameSourceAttempts: 4,
+      })).toEqual({ action: 'stop' });
+      expect(decideChannelFallbackRecovery({
+        ...baseInput,
+        sameSourceAttempt: 2,
+        hasRecoverableSessionContext: false,
+        maxSameSourceAttempts: 4,
+      })).toEqual({ action: 'stop' });
+    } finally {
+      unbind();
+    }
+  });
+
+  it('rebuilds Antigravity after an executor missing-tool-step error up to twice and falls over in model groups after exhaustion', () => {
+    const agyProvider = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const executorStepError = {
+      reason: 'acp-request-failed',
+      message: 'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED',
+      providerId: agyProvider,
+    };
+
+    expect(extractChannelTurnErrorSignals(executorStepError).errorStatus).toBeUndefined();
+    expect(requiresAcpTransientRuntimeRebuild(executorStepError)).toBe(true);
+    expect(requiresAcpTransientRuntimeRebuild({ ...executorStepError, providerId: 'acp-plugin:grok-acp:grok' })).toBe(false);
+
+    const unbind = bindImRuntimeFixture({ interruptedTurnsResume: () => true });
+    try {
+      expect(isAcpTransientRetryableChannelError(executorStepError)).toBe(true);
+      expect(decideChannelFallbackRecovery({
+        errorData: executorStepError,
+        sameSourceAttempt: 0,
+        hasOutput: false,
+        hasRecoverableSessionContext: true,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: false,
+        botFallback: false,
+        random: () => 0.5,
+      })).toMatchObject({ action: 'retry-same-source', attempt: 1, maxAttempts: 2, forceContinuation: true });
+      expect(decideChannelFallbackRecovery({
+        errorData: executorStepError,
+        sameSourceAttempt: 1,
+        hasOutput: false,
+        hasRecoverableSessionContext: true,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: false,
+        botFallback: false,
+        random: () => 0.5,
+      })).toMatchObject({ action: 'retry-same-source', attempt: 2, maxAttempts: 2, forceContinuation: true });
+      expect(decideChannelFallbackRecovery({
+        errorData: executorStepError,
+        sameSourceAttempt: 2,
+        hasOutput: false,
+        hasRecoverableSessionContext: true,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: false,
+        botFallback: false,
+        random: () => 0.5,
+      })).toEqual({ action: 'stop' });
+      expect(decideChannelFallbackRecovery({
+        errorData: executorStepError,
+        sameSourceAttempt: 0,
+        hasOutput: false,
+        hasRecoverableSessionContext: false,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: false,
+        botFallback: false,
+        random: () => 0.5,
+      })).toEqual({ action: 'stop' });
+      expect(decideChannelFallbackRecovery({
+        errorData: executorStepError,
+        sameSourceAttempt: 2,
+        hasOutput: true,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: true,
+        botFallback: false,
+        random: () => 0.5,
+      })).toMatchObject({ action: 'switch-model-group', forceContinuation: true, cause: 'failed' });
+    } finally {
+      unbind();
     }
   });
 

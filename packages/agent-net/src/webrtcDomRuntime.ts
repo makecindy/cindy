@@ -5,6 +5,7 @@ import {
   DEFAULT_CLOUDFLARE_STUN_SERVERS,
   stripTcpHostCandidatesFromSdp,
   type AgentNetIceServer,
+  type AgentNetRtcIceTransportPolicy,
   type AgentNetRtcRoute,
   type AgentNetRtcRuntime,
   type AgentNetRtcSession,
@@ -12,9 +13,57 @@ import {
 } from './webrtcOverlay.js';
 
 const DEFAULT_GATHER_TIMEOUT_MS = 3_000;
-const DISCONNECT_GRACE_MS = 2_500;
+const RELAY_ONLY_GATHER_TIMEOUT_MS = 6_000;
+const GATHER_SETTLE_FAST_MS = 200;
+const GATHER_SETTLE_SIBLING_MS = 400;
+const DISCONNECT_GRACE_MS = 5_000;
 const MAX_BUFFERED_BYTES = 256 * 1024;
 const LOW_WATER_BUFFERED_BYTES = 64 * 1024;
+
+type CandidateType = 'host' | 'srflx' | 'prflx' | 'relay';
+
+const CANDIDATE_TYPE_RE = /\btyp\s+(host|srflx|prflx|relay)\b/i;
+
+function parseCandidateEvent(event: Event): {
+  endOfCandidates: boolean;
+  type: CandidateType | null;
+  isTlsRelay: boolean;
+} {
+  const iceEvent = event as RTCPeerConnectionIceEvent & { url?: unknown };
+  const candidate = iceEvent.candidate as (RTCIceCandidate & { relayProtocol?: unknown }) | null | undefined;
+  if (!candidate || candidate.candidate === '') {
+    return { endOfCandidates: true, type: null, isTlsRelay: false };
+  }
+  const rawType = typeof candidate.type === 'string' ? candidate.type.toLowerCase() : '';
+  let type: CandidateType | null =
+    rawType === 'host' || rawType === 'srflx' || rawType === 'prflx' || rawType === 'relay'
+      ? rawType
+      : null;
+  if (!type && typeof candidate.candidate === 'string') {
+    const match = CANDIDATE_TYPE_RE.exec(candidate.candidate);
+    if (match) {
+      type = match[1]!.toLowerCase() as CandidateType;
+    }
+  }
+  const relayProtocol = typeof candidate.relayProtocol === 'string' ? candidate.relayProtocol.toLowerCase() : '';
+  const url = typeof iceEvent.url === 'string' ? iceEvent.url.toLowerCase() : '';
+  const isTlsRelay = type === 'relay' && (relayProtocol === 'tls' || url.startsWith('turns:'));
+  return { endOfCandidates: false, type, isTlsRelay };
+}
+
+function scanSdpCandidates(sdp: string): { hasSrflx: boolean; hasRelay: boolean } {
+  let hasSrflx = false;
+  let hasRelay = false;
+  if (!sdp.includes('a=candidate:')) return { hasSrflx, hasRelay };
+  for (const line of sdp.split(/\r?\n/)) {
+    if (!line.startsWith('a=candidate:')) continue;
+    const match = CANDIDATE_TYPE_RE.exec(line);
+    const kind = match?.[1]?.toLowerCase();
+    if (kind === 'srflx') hasSrflx = true;
+    else if (kind === 'relay') hasRelay = true;
+  }
+  return { hasSrflx, hasRelay };
+}
 
 export interface DomAgentNetRtcRuntimeOptions {
   observe?: (pc: RTCPeerConnection) => () => void;
@@ -53,8 +102,8 @@ async function detectSelectedRoute(pc: RTCPeerConnection): Promise<AgentNetRtcRo
 }
 
 export function createDomAgentNetRtcRuntime(options: DomAgentNetRtcRuntimeOptions = {}): AgentNetRtcRuntime {
-  const gatherTimeoutMs = options.gatherTimeoutMs ?? DEFAULT_GATHER_TIMEOUT_MS;
   return {
+    supportsIceTransportPolicy: true,
     ...(options.loadIceServers ? { loadIceServers: options.loadIceServers } : {}),
     create(_id: string, events: AgentNetRtcSessionEvents): AgentNetRtcSession {
       let pc: RTCPeerConnection | undefined;
@@ -63,12 +112,16 @@ export function createDomAgentNetRtcRuntime(options: DomAgentNetRtcRuntimeOption
       let closed = false;
       let congested = false;
       let lastRoute: AgentNetRtcRoute = 'direct';
+      let forcedTurnRoute = false;
       let detachIceListener: (() => void) | undefined;
       let disconnectTimer: ReturnType<typeof setTimeout> | undefined;
+      let cancelGather: (() => void) | undefined;
 
       const close = (reason = 'channel-closed') => {
         if (closed) return;
         closed = true;
+        cancelGather?.();
+        cancelGather = undefined;
         if (disconnectTimer) {
           clearTimeout(disconnectTimer);
           disconnectTimer = undefined;
@@ -97,17 +150,19 @@ export function createDomAgentNetRtcRuntime(options: DomAgentNetRtcRuntimeOption
         dc = channel;
         dc.binaryType = 'arraybuffer';
         dc.bufferedAmountLowThreshold = LOW_WATER_BUFFERED_BYTES;
-        dc.onopen = () => {
-          if (closed) return;
+        let opened = false;
+        const onOpen = () => {
+          if (closed || opened || dc !== channel) return;
+          opened = true;
           const peer = pc;
-          if (!peer) {
-            events.open({ route: 'direct' });
-            return;
-          }
+          events.open({ route: lastRoute });
+          if (!peer || forcedTurnRoute) return;
           void detectSelectedRoute(peer).then((route) => {
-            if (closed || dc !== channel) return;
-            lastRoute = route;
-            events.open({ route });
+            if (closed || pc !== peer || dc !== channel) return;
+            if (route !== lastRoute) {
+              lastRoute = route;
+              events.routeChanged?.(route);
+            }
             const iceTransport = (peer as { sctp?: { transport?: { iceTransport?: EventTarget } } })
               .sctp?.transport?.iceTransport;
             if (iceTransport && typeof iceTransport.addEventListener === 'function') {
@@ -124,6 +179,7 @@ export function createDomAgentNetRtcRuntime(options: DomAgentNetRtcRuntimeOption
             }
           });
         };
+        dc.onopen = onOpen;
         dc.onbufferedamountlow = () => {
           if (closed || !congested) return;
           congested = false;
@@ -141,18 +197,25 @@ export function createDomAgentNetRtcRuntime(options: DomAgentNetRtcRuntimeOption
             events.datagram(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
           }
         };
+        if (dc.readyState === 'open') onOpen();
       };
 
-      const ensurePeer = (iceServers: readonly AgentNetIceServer[]): RTCPeerConnection => {
+      const ensurePeer = (
+        iceServers: readonly AgentNetIceServer[],
+        iceTransportPolicy: AgentNetRtcIceTransportPolicy = 'all',
+      ): RTCPeerConnection => {
         if (closed) throw new Error('RTC_SESSION_CLOSED');
         if (pc) return pc;
         const servers = iceServers.length > 0 ? iceServers : DEFAULT_CLOUDFLARE_STUN_SERVERS;
+        forcedTurnRoute = iceTransportPolicy === 'relay';
+        lastRoute = forcedTurnRoute ? 'turn' : 'direct';
         const created = new RTCPeerConnection({
           iceServers: servers.map((s) => ({
             urls: [...s.urls],
             ...(s.username !== undefined ? { username: s.username } : {}),
             ...(s.credential !== undefined ? { credential: s.credential } : {}),
           })),
+          ...(iceTransportPolicy === 'relay' ? { iceTransportPolicy: 'relay' } : {}),
         });
         pc = created;
         closePeer = options.observe?.(created) ?? (() => created.close());
@@ -186,42 +249,168 @@ export function createDomAgentNetRtcRuntime(options: DomAgentNetRtcRuntimeOption
         return created;
       };
 
-      const gather = async (peer: RTCPeerConnection, description: RTCSessionDescriptionInit): Promise<string> => {
-        await peer.setLocalDescription(description);
-        if (peer.iceGatheringState !== 'complete' && !closed) {
-          await new Promise<void>((resolve) => {
-            const timer = setTimeout(done, gatherTimeoutMs);
-            function done() {
-              clearTimeout(timer);
-              peer.removeEventListener('icegatheringstatechange', changed);
-              resolve();
+      const gather = async (
+        peer: RTCPeerConnection,
+        description: RTCSessionDescriptionInit,
+        iceServers: readonly AgentNetIceServer[],
+        iceTransportPolicy: AgentNetRtcIceTransportPolicy,
+      ): Promise<string> => {
+        const servers = iceServers.length > 0 ? iceServers : DEFAULT_CLOUDFLARE_STUN_SERVERS;
+        const relayOnly = iceTransportPolicy === 'relay';
+        const maxWaitMs =
+          options.gatherTimeoutMs ?? (relayOnly ? RELAY_ONLY_GATHER_TIMEOUT_MS : DEFAULT_GATHER_TIMEOUT_MS);
+        const hasTurnServer = servers.some((s) =>
+          s.urls.some((u) => {
+            const lower = u.toLowerCase();
+            return lower.startsWith('turn:') || lower.startsWith('turns:');
+          }),
+        );
+        const hasTlsTurnServer = servers.some((s) =>
+          s.urls.some((u) => u.toLowerCase().startsWith('turns:')),
+        );
+
+        let seenSrflx = false;
+        let seenRelay = false;
+        let seenTlsRelay = false;
+        let seenEndOfCandidates = false;
+        let waiting = false;
+        let settled = false;
+        let resolveWait: (() => void) | undefined;
+        let maxTimer: ReturnType<typeof setTimeout> | undefined;
+        let settleTimer: ReturnType<typeof setTimeout> | undefined;
+        let settleDeadline: number | null = null;
+
+        const clearTimers = () => {
+          if (maxTimer !== undefined) {
+            clearTimeout(maxTimer);
+            maxTimer = undefined;
+          }
+          if (settleTimer !== undefined) {
+            clearTimeout(settleTimer);
+            settleTimer = undefined;
+          }
+          settleDeadline = null;
+        };
+
+        const cleanupListeners = () => {
+          clearTimers();
+          peer.removeEventListener('icegatheringstatechange', onStateChange);
+          peer.removeEventListener('icecandidate', onCandidate);
+          if (cancelGather === done) cancelGather = undefined;
+        };
+
+        function done() {
+          if (settled) return;
+          settled = true;
+          cleanupListeners();
+          resolveWait?.();
+        }
+
+        const scheduleSettle = (delayMs: number) => {
+          if (!waiting || settled) return;
+          const target = performance.now() + delayMs;
+          if (settleDeadline !== null && target >= settleDeadline) return;
+          if (settleTimer !== undefined) clearTimeout(settleTimer);
+          settleDeadline = target;
+          settleTimer = setTimeout(done, delayMs);
+        };
+
+        const evaluateSettle = () => {
+          if (!waiting || settled) return;
+          if (peer.iceGatheringState === 'complete' || seenEndOfCandidates || closed) {
+            done();
+            return;
+          }
+          if (relayOnly) {
+            if (seenRelay && (seenTlsRelay || !hasTlsTurnServer)) {
+              scheduleSettle(GATHER_SETTLE_FAST_MS);
             }
-            function changed() {
-              if (peer.iceGatheringState === 'complete' || closed) done();
+            return;
+          }
+          if (!hasTurnServer) {
+            if (seenSrflx) scheduleSettle(GATHER_SETTLE_FAST_MS);
+            return;
+          }
+          if (hasTlsTurnServer && !seenTlsRelay) {
+            return;
+          }
+          if (seenRelay) {
+            if (seenSrflx) {
+              scheduleSettle(GATHER_SETTLE_FAST_MS);
+            } else {
+              scheduleSettle(GATHER_SETTLE_SIBLING_MS);
             }
-            peer.addEventListener('icegatheringstatechange', changed);
-            changed();
-          });
+          }
+        };
+
+        function onStateChange() {
+          if (peer.iceGatheringState === 'complete' || closed) {
+            if (waiting) done();
+          }
+        }
+
+        function onCandidate(event: Event) {
+          const parsed = parseCandidateEvent(event);
+          if (parsed.endOfCandidates) {
+            seenEndOfCandidates = true;
+            if (waiting) done();
+            return;
+          }
+          if (parsed.type === 'srflx') seenSrflx = true;
+          else if (parsed.type === 'relay') {
+            seenRelay = true;
+            if (parsed.isTlsRelay) seenTlsRelay = true;
+          }
+          evaluateSettle();
+        }
+
+        peer.addEventListener('icegatheringstatechange', onStateChange);
+        peer.addEventListener('icecandidate', onCandidate);
+        try {
+          await peer.setLocalDescription(description);
+          if (closed) throw new Error('RTC_SESSION_CLOSED');
+          const initialSdp = peer.localDescription?.sdp ?? '';
+          if (initialSdp) {
+            const scanned = scanSdpCandidates(initialSdp);
+            if (scanned.hasSrflx) seenSrflx = true;
+            if (scanned.hasRelay) seenRelay = true;
+          }
+          if (peer.iceGatheringState !== 'complete' && !seenEndOfCandidates && !closed) {
+            await new Promise<void>((resolve) => {
+              resolveWait = resolve;
+              waiting = true;
+              cancelGather = done;
+              maxTimer = setTimeout(done, maxWaitMs);
+              evaluateSettle();
+            });
+          }
+        } finally {
+          cleanupListeners();
         }
         if (closed || !peer.localDescription?.sdp) throw new Error('RTC_SESSION_CLOSED');
+        if (relayOnly && !seenRelay && !scanSdpCandidates(peer.localDescription.sdp).hasRelay) {
+          throw new Error('RTC_RELAY_CANDIDATE_MISSING');
+        }
         return peer.localDescription.sdp;
       };
 
       return {
-        async offer(iceServers) {
-          const peer = ensurePeer(iceServers);
+        async offer(iceServers, offerOptions) {
+          const policy: AgentNetRtcIceTransportPolicy =
+            offerOptions?.iceTransportPolicy === 'relay' ? 'relay' : 'all';
+          const peer = ensurePeer(iceServers, policy);
           bindChannel(
             peer.createDataChannel(AGENT_NET_WEBRTC_CHANNEL_LABEL, {
               ordered: false,
               maxRetransmits: 0,
             }),
           );
-          return stripTcpHostCandidatesFromSdp(await gather(peer, await peer.createOffer()));
+          return stripTcpHostCandidatesFromSdp(await gather(peer, await peer.createOffer(), iceServers, policy));
         },
         async accept(sdp, iceServers) {
-          const peer = ensurePeer(iceServers);
+          const peer = ensurePeer(iceServers, 'all');
           await peer.setRemoteDescription({ type: 'offer', sdp: stripTcpHostCandidatesFromSdp(sdp) });
-          return stripTcpHostCandidatesFromSdp(await gather(peer, await peer.createAnswer()));
+          return stripTcpHostCandidatesFromSdp(await gather(peer, await peer.createAnswer(), iceServers, 'all'));
         },
         async answer(sdp) {
           if (closed || !pc) throw new Error('RTC_SESSION_CLOSED');

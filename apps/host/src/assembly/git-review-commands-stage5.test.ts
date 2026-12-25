@@ -4,8 +4,11 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import test, { type TestContext } from 'node:test';
+import test, { after, type TestContext } from 'node:test';
 import Database from 'better-sqlite3';
+import type { GitReviewSshPool } from '../agent/git-review-ssh.js';
+import { sharedTaskGuestPeer, GIT_REVIEW_REMOTE_OP_CHANNEL } from '@cindy/device-link';
+import { runDeviceLinkInvokeContext, type DeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { getTableColumns } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
@@ -45,7 +48,48 @@ function stored(root: string) {
   );
 }
 
+const escapeGitConfigValue = (value: string) => value.replaceAll('\\', '\\\\').replaceAll('"', '\\"');
+const gitSeedTemplates = new Map<boolean, { root: string; bare: string; oid: string }>();
+after(() => {
+  for (const seed of gitSeedTemplates.values()) {
+    fs.rmSync(seed.root, { recursive: true, force: true });
+  }
+  gitSeedTemplates.clear();
+});
+
+async function ensureGitSeedTemplate(reflog: boolean) {
+  const existing = gitSeedTemplates.get(reflog);
+  if (existing) return existing;
+  const seedRoot = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'git-review-writer-seed-')));
+  const seedRepo = path.join(seedRoot, 'repo');
+  const seedBare = path.join(seedRoot, 'remote.git');
+  git(seedRoot, 'init', '-q', '-b', 'main', seedRepo);
+  git(seedRoot, 'init', '--bare', '-q', '-b', 'main', seedBare);
+  if (!reflog) git(seedRepo, 'config', 'core.logAllRefUpdates', 'false');
+  git(seedRepo, 'config', 'core.autocrlf', 'false');
+  git(seedRepo, 'config', 'user.email', 'fixture@example.invalid');
+  git(seedRepo, 'config', 'user.name', 'fixture');
+  git(seedRepo, 'config', 'commit.gpgsign', 'false');
+  await fs.promises.writeFile(path.join(seedRepo, 'guide.md'), '# Guide\none\ntwo\n');
+  await fs.promises.writeFile(
+    path.join(seedRepo, 'logo.png'),
+    Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+      'base64',
+    ),
+  );
+  git(seedRepo, 'add', '.');
+  git(seedRepo, 'commit', '-qm', 'seed');
+  git(seedRepo, 'remote', 'add', 'origin', seedBare);
+  git(seedRepo, 'push', '-qu', 'origin', 'main');
+  const oid = git(seedRepo, 'rev-parse', 'HEAD');
+  const created = { root: seedRoot, bare: seedBare, oid };
+  gitSeedTemplates.set(reflog, created);
+  return created;
+}
+
 async function fixture(t: TestContext, reflog = true) {
+  const seed = await ensureGitSeedTemplate(reflog);
   const root = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'git-review-writer-')));
   let connection: Database.Database | undefined;
   let currentDb: ReturnType<typeof createDbClientForHandle> | undefined;
@@ -54,32 +98,19 @@ async function fixture(t: TestContext, reflog = true) {
     if (connection?.open) connection.close();
     fs.rmSync(root, { recursive: true, force: true });
   });
+  fs.cpSync(seed.root, root, { recursive: true });
   const repo = path.join(root, 'repo'),
     bare = path.join(root, 'remote.git'),
     profile = path.join(root, 'profile');
   fs.mkdirSync(profile);
   configureUserDataDir(profile);
-  git(root, 'init', '-q', '-b', 'main', repo);
-  git(root, 'init', '--bare', '-q', '-b', 'main', bare);
-  if (!reflog) git(repo, 'config', 'core.logAllRefUpdates', 'false');
-  git(repo, 'config', 'core.autocrlf', 'false');
-  git(repo, 'config', 'user.email', 'fixture@example.invalid');
-  git(repo, 'config', 'user.name', 'fixture');
-  git(repo, 'config', 'commit.gpgsign', 'false');
-  const file = path.join(repo, 'guide.md');
-  await fs.promises.writeFile(file, '# Guide\none\ntwo\n');
-  await fs.promises.writeFile(
-    path.join(repo, 'logo.png'),
-    Buffer.from(
-      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
-      'base64',
-    ),
+  const configPath = path.join(repo, '.git', 'config');
+  fs.writeFileSync(
+    configPath,
+    fs.readFileSync(configPath, 'utf8').replaceAll(escapeGitConfigValue(seed.bare), escapeGitConfigValue(bare)),
   );
-  git(repo, 'add', '.');
-  git(repo, 'commit', '-qm', 'seed');
-  git(repo, 'remote', 'add', 'origin', bare);
-  git(repo, 'push', '-qu', 'origin', 'main');
-  const oid = git(repo, 'rev-parse', 'HEAD');
+  const file = path.join(repo, 'guide.md');
+  const oid = seed.oid;
   const sqlite = path.join(profile, 'session.sqlite');
   const init = new Database(sqlite);
   connection = init;
@@ -91,10 +122,12 @@ async function fixture(t: TestContext, reflog = true) {
       ')',
   );
   const insert = init.prepare(
-    'INSERT INTO sessions(id,status,workspace_kind,working_dir,project_dir,remote_host_id) VALUES(?,?,?,?,?,?)',
+    'INSERT INTO sessions(id,status,workspace_kind,working_dir,project_dir,remote_host_id,source) VALUES(?,?,?,?,?,?,?)',
   );
-  insert.run('task', 'idle', 'project', repo, repo, null);
-  insert.run('ssh', 'idle', 'project', '/srv/ssh', '/srv/ssh', 'ssh-fixture');
+  insert.run('task', 'idle', 'project', repo, repo, null, 'desktop');
+  insert.run('ssh', 'idle', 'project', '/srv/ssh', '/srv/ssh', 'ssh-fixture', 'desktop');
+  init.exec('CREATE TABLE bot_profiles (id TEXT PRIMARY KEY, status TEXT, hidden_at INTEGER)');
+  init.exec('CREATE TABLE bot_session_links (session_id TEXT, bot_id TEXT)');
   init.exec('CREATE TABLE messages (session_id TEXT, role TEXT, rewind_at INTEGER, client_id TEXT)');
   init.exec("INSERT INTO messages VALUES ('task', 'user', NULL, 'anchor')");
   init.close();
@@ -257,6 +290,25 @@ test('local index, file, HEAD and bare remote change only on authorized dispatch
     targets: [{ ...targets[0]!, path: 'pending.txt' }],
   });
   assert.equal(fs.existsSync(untracked), false);
+});
+
+test('a commit returns while a hook background process still holds the git pipes', async (t) => {
+  const f = await fixture(t);
+  const release = path.join(f.repo, '.git', 'hook-release');
+  const finished = path.join(f.repo, '.git', 'hook-finished');
+  fs.writeFileSync(path.join(f.repo, '.git', 'hooks', 'post-commit'), `#!/bin/sh
+(i=0; while [ ! -f .git/hook-release ] && [ $i -lt 80 ]; do sleep 0.1; i=$((i+1)); done
+echo background; touch .git/hook-finished) &
+`, { mode: 0o755 });
+  fs.writeFileSync(path.join(f.repo, 'guide.md'), '# Guide\nbackground\n');
+  git(f.repo, 'add', 'guide.md');
+  await f.writes.write('git-review:commit', { sessionId: 'task', message: 'background hook' });
+  const returnedFirst = !fs.existsSync(finished);
+  fs.writeFileSync(release, '');
+  // real-wait: the hook's background shell touches hook-finished only after the release file appears; poll that real file.
+  while (!fs.existsSync(finished)) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(returnedFirst, true);
+  assert.equal(git(f.repo, 'log', '-1', '--format=%s'), 'background hook');
 });
 
 test('file, batch and hunk writes share the same target semantics as the desktop panel', async (t) => {
@@ -512,6 +564,47 @@ test(
   },
 );
 
+function deviceReviewFixture(getForSession: () => Promise<null> = async () => null, getSshPool?: () => GitReviewSshPool) {
+  const peer = 'fixture-device';
+  const guest = sharedTaskGuestPeer('share', 'member', 'guest-device');
+  const state = { owner: 'owner', connection: {}, epoch: '1', enabled: true, paired: true,
+    deviceGeneration: 0, remoteGeneration: 0, shareCurrent: true, fileRead: true };
+  const read = assembleDeviceGitReviewReads({
+    getWorktree: () => ({ getForSession }), getSshPool,
+    isOwnerBoundaryPending: () => false,
+    isOwnerCurrent: stamp => stamp.dataOwnerId === state.owner && stamp.ownerGeneration === 1,
+  }, {
+    dispatch: {
+      captureInboundController(id) {
+        const link = state.connection;
+        return () => (id === peer || id === guest) && state.connection === link;
+      },
+      remoteInvokeEpoch: () => state.epoch,
+    },
+    access: {
+      isControllerAccessAllowed: () => true,
+      deviceAccessGeneration: () => state.deviceGeneration,
+      remoteControlAccessGeneration: () => state.remoteGeneration,
+    },
+    controllerAllowed: id => id === peer && state.paired,
+    readDeviceLinkSettings: () => ({ remoteControlEnabled: state.enabled }),
+  });
+  const sharedTask = {
+    author: { sharedTaskId: 'share', sessionId: 'task', memberId: 'member', accountId: 'guest-account', displayName: 'Guest' },
+    isCurrent: () => state.shareCurrent,
+    authorize: (operation: string) => operation === 'file.read' && state.fileRead,
+  };
+  const origin: DeviceLinkInvokeContext = { channel: GIT_REVIEW_REMOTE_OP_CHANNEL, controllerDeviceId: peer };
+  const guestOrigin = { ...origin, controllerDeviceId: guest, sharedTask };
+  const checks: Array<() => boolean> = [];
+  const ctx = { owner: { dataOwnerId: 'owner', ownerGeneration: 1 }, controllerDeviceId: peer, caller: 'local' as const,
+    signal: new AbortController().signal, registerReplyCheck: (check: () => boolean) => checks.push(check) };
+  function invoke(op: string, payload: object, caller: DeviceLinkInvokeContext = origin) {
+    return runDeviceLinkInvokeContext(caller, () => read({ op, payload }, { ...ctx, controllerDeviceId: caller.controllerDeviceId }));
+  }
+  return { read, ctx, state, origin, guestOrigin, checks, invoke };
+}
+
 test('authorized device reads all ten operations without changing tracked repository or session data', async (t) => {
   const f = await fixture(t);
   await fs.promises.appendFile(f.file, 'markdown change\n');
@@ -551,26 +644,7 @@ test('authorized device reads all ten operations without changing tracked reposi
     );
   }
   await fs.promises.writeFile(path.join(history, 'index.json'), JSON.stringify({ version: 3, entries }));
-  let authorized = 'task';
-  const read = assembleDeviceGitReviewReads(
-    {
-      getWorktree: () => ({ getForSession: async () => null }),
-      isOwnerBoundaryPending: () => false,
-      isOwnerCurrent: (stamp) => stamp.dataOwnerId === 'owner' && stamp.ownerGeneration === 1,
-    },
-    (id, ctx) => () => {
-      if (ctx.controllerDeviceId !== 'fixture-device' || authorized !== id)
-        throw new Error('[PRECONDITION_FAILED] device denied');
-    },
-  );
-  let deliveryChecks: Array<() => boolean> = [];
-  const ctx = {
-    registerReplyCheck(check: () => boolean) { deliveryChecks.push(check); },
-    owner: { dataOwnerId: 'owner', ownerGeneration: 1 },
-    caller: 'local' as const,
-    controllerDeviceId: 'fixture-device',
-    signal: new AbortController().signal,
-  };
+  const device = deviceReviewFixture();
   const preview = (name: string) =>
     ({ source: 'unstaged', id: name, path: name, oldPath: null, index: {} }) as FileDiff;
   const cases: Record<string, object> = {
@@ -593,7 +667,7 @@ test('authorized device reads all ten operations without changing tracked reposi
     if (process.platform !== 'win32') for (const { name, mode } of modes) fs.chmodSync(name, mode & ~0o222);
     const before = [stored(f.repo), stored(f.profile), stored(f.bare)];
     for (const [op, payload] of Object.entries(cases)) {
-      const result = await read({ op, payload: { sessionId: 'task', ...payload } }, ctx);
+      const result = await device.invoke(op, { sessionId: 'task', ...payload });
       assert.ok(result.ok, JSON.stringify({ op, result }));
       if (op === 'turn-list' || op === 'turn-get') {
         assert.ok('result' in result && Array.isArray(result.result));
@@ -607,20 +681,122 @@ test('authorized device reads all ten operations without changing tracked reposi
   } finally {
     if (process.platform !== 'win32') for (const { name, mode } of modes) fs.chmodSync(name, mode);
   }
-  assert.equal((await read({ op: 'push', payload: {} }, ctx)).ok, false);
-  deliveryChecks = [];
-  const queued = await read({ op: 'file-diff', payload: { sessionId: 'task', path: 'guide.md', source: 'unstaged' } }, ctx);
+  assert.equal((await device.invoke('push', {})).ok, false);
+  device.checks.length = 0;
+  const queued = await device.invoke('file-diff', { sessionId: 'task', path: 'guide.md', source: 'unstaged' });
   assert.ok(queued.ok);
-  assert.ok(deliveryChecks.every(check => check()));
-  authorized = 'revoked';
-  assert.equal(deliveryChecks.every(check => check()), false, 'queued diff is no longer deliverable');
-  authorized = 'ssh';
-  await assert.rejects(read({ op: 'summary', payload: { sessionId: 'task' } }, ctx), /device denied/);
-  const ssh = await read({ op: 'summary', payload: { sessionId: 'ssh' } }, ctx).catch(() => ({ ok: false }));
-  assert.equal(ssh.ok, false);
+  assert.ok(device.checks.length && device.checks.every(check => check()));
+  device.state.deviceGeneration++;
+  assert.equal(device.checks.every(check => check()), false);
+  for (const op of ['summary', 'turn-list', 'turn-get']) {
+    await assert.rejects(device.invoke(op, { sessionId: 'ssh' }), { code: 'SSH_UNAVAILABLE' });
+  }
   if (process.env.CINDY_TEST_SLOW_FS === '1') {
     const witness = (globalThis as Record<symbol, { first: number[] }>)[Symbol.for('cindy.testSlowFs')];
     assert.ok(witness?.first.some((delay) => delay > 0));
     console.log('observed slow filesystem delays', witness.first.length);
+  }
+});
+
+test('shared task Git reads require the original guest, session, file.read and a working tree diff', async t => {
+  const f = await fixture(t);
+  const d = deviceReviewFixture();
+  const task = { sessionId: 'task' };
+  await fs.promises.appendFile(f.file, 'guest-visible change');
+  for (const source of ['staged', 'unstaged']) {
+    assert.ok((await d.invoke('file-diff', { ...task, source, path: 'guide.md' }, d.guestOrigin)).ok);
+  }
+  assert.ok((await d.invoke('get', task, d.guestOrigin)).ok);
+  for (const op of ['summary', 'commits', 'commit-diff', 'branch-diff', 'image-preview', 'markdown-preview',
+    'turn-list', 'turn-get', 'stage-file']) {
+    await assert.rejects(d.invoke(op, task, d.guestOrigin), /PERMISSION_DENIED/, op);
+  }
+  for (const source of ['commit', 'branch', undefined])
+    await assert.rejects(d.invoke('file-diff', { ...task, path: 'guide.md', source }, d.guestOrigin), /PERMISSION_DENIED/);
+  await assert.rejects(d.invoke('get', { sessionId: 'ssh' }, d.guestOrigin), /PERMISSION_DENIED/);
+  await assert.rejects(d.invoke('get', task, { ...d.guestOrigin, sharedTask: undefined }), /PERMISSION_DENIED/);
+  await assert.rejects(d.invoke('get', task, { ...d.origin, channel: 'other' }), /PERMISSION_DENIED/);
+  await assert.rejects(d.read({ op: 'get', payload: task }, d.ctx), /PERMISSION_DENIED/);
+  d.state.fileRead = false;
+  for (const op of ['get', 'file-diff'])
+    await assert.rejects(d.invoke(op, { ...task, path: 'guide.md', source: 'staged' }, d.guestOrigin), /PERMISSION_DENIED/);
+  d.state.fileRead = true;
+  d.state.shareCurrent = false;
+  await assert.rejects(d.invoke('get', task, d.guestOrigin), /PERMISSION_DENIED/);
+});
+
+test('hidden Git review sessions match missing sessions and queued results respect later hiding', async t => {
+  const f = await fixture(t);
+  const d = deviceReviewFixture();
+  const database = new Database(path.join(f.profile, 'session.sqlite'), { fileMustExist: true });
+  try {
+    const request = () => d.invoke('summary', { sessionId: 'task' });
+    const missing = { code: 'NOT_FOUND', message: '[NOT_FOUND] Session does not exist' };
+    await assert.rejects(d.invoke('summary', { sessionId: 'missing' }), missing);
+    assert.ok((await request()).ok);
+    assert.ok(d.checks.every(check => check()));
+    database.prepare('UPDATE sessions SET hidden_at = 123 WHERE id = ?').run('task');
+    assert.equal(d.checks.every(check => check()), false);
+    await assert.rejects(request(), missing);
+    database.exec("UPDATE sessions SET hidden_at = NULL, source = 'bot' WHERE id = 'task'");
+    await assert.rejects(request(), missing);
+    database.exec("INSERT INTO bot_session_links VALUES ('task','bot'); INSERT INTO bot_profiles VALUES ('bot','active',NULL)");
+    assert.ok((await request()).ok);
+    database.exec("UPDATE bot_profiles SET status = 'archived'");
+    await assert.rejects(request(), missing);
+  } finally {
+    database.close();
+  }
+});
+
+test('in-flight Git diff drops its payload when the original device or owner loses access', async t => {
+  const f = await fixture(t);
+  await fs.promises.appendFile(f.file, ' private draft');
+  for (const change of ['owner', 'revoke', 'new-link', 'disconnect', 'disabled', 're-enabled', 'shared-permission'] as const) {
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const d = deviceReviewFixture(async () => { entered.resolve(); await resume.promise; return null; });
+    const result = d.invoke('file-diff', { sessionId: 'task', path: 'guide.md', source: 'unstaged' },
+      change === 'shared-permission' ? d.guestOrigin : d.origin);
+    await entered.promise;
+    switch (change) {
+      case 'owner': d.state.owner = 'other'; break;
+      case 'revoke': d.state.deviceGeneration++; break;
+      case 'new-link': d.state.connection = {}; break;
+      case 'disconnect': d.state.epoch = '2'; break;
+      case 'disabled': d.state.enabled = false; break;
+      case 're-enabled': d.state.remoteGeneration++; break;
+      case 'shared-permission': d.state.fileRead = false; break;
+    }
+    resume.resolve();
+    await assert.rejects(result, change === 'owner' ? /OWNER_CHANGED/ : /PERMISSION_DENIED/, change);
+    assert.equal(d.checks.every(check => check()), false, change);
+  }
+});
+
+test('device reads refuse the execution row when a local session becomes SSH before dispatch', async t => {
+  const f = await fixture(t);
+  const database = new Database(path.join(f.profile, 'session.sqlite'), { fileMustExist: true });
+  try {
+    const calls: string[] = [];
+    const host = { getStatus: () => 'ready', exec: async () => ({ stdout: '', stderr: '', exitCode: 0, signal: null }) };
+    const d = deviceReviewFixture(undefined, () => {
+      calls.push('getSshPool');
+      return {
+        get() { calls.push('get'); return host; },
+        captureAdmission() { calls.push('captureAdmission'); return () => {}; },
+        async connectForCatalog() { calls.push('connectForCatalog'); return host; },
+      };
+    });
+    const ctx = { ...d.ctx, registerReplyCheck(check: () => boolean) {
+      assert.ok(check());
+      assert.equal(database.prepare('UPDATE sessions SET remote_host_id = ? WHERE id = ? AND remote_host_id IS NULL')
+        .run('ssh-fixture', 'task').changes, 1);
+    } };
+    const result = runDeviceLinkInvokeContext(d.origin, () => d.read({ op: 'summary', payload: { sessionId: 'task' } }, ctx));
+    await assert.rejects(result, { code: 'SSH_UNAVAILABLE' });
+    assert.deepEqual(calls, [], 'a device read must never reach the SSH pool');
+  } finally {
+    database.close();
   }
 });

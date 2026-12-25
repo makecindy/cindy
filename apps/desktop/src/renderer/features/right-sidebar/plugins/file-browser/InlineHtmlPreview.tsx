@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useBrowserWebview } from '../../hooks/useBrowserWebview';
+import { useBrowserWebviewSlotSync } from '../../hooks/useBrowserWebviewSlotSync';
 import { useBrowserWebviewSwipe } from '../../hooks/useBrowserWebviewSwipe';
 import { SwipeNavigationIndicator } from '@/components/layout/SwipeNavigationIndicator';
 import { browserWebviewPool } from '../../lib/browserWebviewPool';
@@ -27,6 +28,7 @@ export function InlineHtmlPreview({ workdir, relPath, deviceId, remoteHostId, se
   const reloadGuest = useRef<(() => void) | null>(null);
   const editedWhileHidden = useRef(false);
   const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
+  const [httpFailed, setHttpFailed] = useState(false);
   const { t } = useTranslation();
   const origin = useMemo(() => deviceId === undefined && !remoteHostId ? null :
     resolveSessionFileOrigin(deviceId ?? undefined, remoteHostId), [deviceId, remoteHostId]);
@@ -42,9 +44,9 @@ export function InlineHtmlPreview({ workdir, relPath, deviceId, remoteHostId, se
     goBack: browser.goBack,
     goForward: browser.goForward,
   });
+  useBrowserWebviewSlotSync(tabId, wrapper, host, active);
   useLayoutEffect(() => {
-    if (!host.current || !wrapper) return;
-    host.current.appendChild(wrapper);
+    if (!wrapper) return;
     return () => {
       if (browserWebviewPool.peek(tabId)?.wrapper === wrapper) browserWebviewPool.release(tabId);
     };
@@ -110,9 +112,11 @@ export function InlineHtmlPreview({ workdir, relPath, deviceId, remoteHostId, se
   }, [webview, sessionId, tabId, active]);
   useEffect(() => {
     setStatus('loading');
+    setHttpFailed(false);
     if (!webview || !origin) return;
     const requestId = crypto.randomUUID();
     let disposed = false;
+    let previewOrigin: string | undefined;
     const guest = webview;
     guest.setAttribute('title', relPath);
     let canReload = false;
@@ -142,12 +146,19 @@ export function InlineHtmlPreview({ workdir, relPath, deviceId, remoteHostId, se
       const failure = event as Electron.DidFailLoadEvent;
       if (failure.isMainFrame && failure.errorCode !== -3) finishLoad('failed');
     };
+    const navigated = (event: Event) => {
+      const navigation = event as Electron.DidFrameNavigateEvent;
+      if (disposed || !previewOrigin || !navigation.isMainFrame) return;
+      setHttpFailed(navigation.httpResponseCode >= 400 && new URL(navigation.url).origin === previewOrigin);
+    };
     guest.addEventListener('did-finish-load', ready);
     guest.addEventListener('did-fail-load', failed);
+    guest.addEventListener('did-frame-navigate', navigated);
     void (async () => {
       const url = origin.kind === 'local' ? localUrl :
         (await window.electronAPI.fileBrowser.previewHtml({ origin, absPath, workdir, requestId })).url;
       if (disposed) return;
+      if (origin.kind !== 'local') previewOrigin = new URL(url).origin;
       guest.setAttribute('src', url);
     })().catch(() => { if (!disposed) setStatus('failed'); });
     return () => {
@@ -156,14 +167,16 @@ export function InlineHtmlPreview({ workdir, relPath, deviceId, remoteHostId, se
       reloadGuest.current = null;
       guest.removeEventListener('did-finish-load', ready);
       guest.removeEventListener('did-fail-load', failed);
+      guest.removeEventListener('did-frame-navigate', navigated);
       if (origin.kind !== 'local') void window.electronAPI.fileBrowser.cancelHtmlPreview(requestId).catch(() => {});
     };
   }, [absPath, localUrl, origin, relPath, sessionId, tabId, webview, workdir]);
+  const shown = httpFailed ? 'failed' : status;
   return <div className="relative min-h-0 flex-1" data-swipe-nav-ignore="">
     <div ref={host} className="absolute inset-0" />
     <SwipeNavigationIndicator state={swipeIndicator} scope="local" />
-    {!browser.crash && status !== 'ready' && <div role="status" className="absolute inset-0 grid place-items-center bg-content-area p-3 text-sm text-muted-foreground">
-      {t(status === 'failed' ? 'ccAgent.common.openFailed' : 'ccAgent.workdirBrowse.treeLoading')}
+    {!browser.crash && shown !== 'ready' && <div role="status" className="absolute inset-0 z-raised grid place-items-center bg-content-area p-3 text-sm text-muted-foreground">
+      {t(shown === 'failed' ? 'ccAgent.common.openFailed' : 'ccAgent.workdirBrowse.treeLoading')}
     </div>}
     {(browser.crash || browser.resourceAlert) && (
       <Suspense fallback={null}>

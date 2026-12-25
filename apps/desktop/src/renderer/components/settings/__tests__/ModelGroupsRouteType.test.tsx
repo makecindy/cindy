@@ -122,6 +122,7 @@ vi.mock('@/features/model-groups/modelGroupsClient', async () => {
 });
 
 import { refreshModelGroups, saveModelGroups } from '@/features/model-groups/modelGroupsClient';
+import { ReservePercentRow } from '../ModelGroupRowControls';
 import { ModelGroupsSection } from '../ModelGroupsSection';
 
 beforeEach(() => {
@@ -168,6 +169,89 @@ function openSourceRoute(id: string) {
   expect(row).toBeTruthy();
   fireEvent.click(row!);
 }
+
+describe('Model route source switches', () => {
+  const local = { agentKind: 'codex', providerId: 'openai', model: 'gpt-5' } as const;
+
+  it.each(['weighted', 'rotate'] as const)('explains %s alignment on focus and saves a toggle once', async (strategy) => {
+    h.config = { routes: [{ id: 'r-1', name: 'Route', strategy, candidates: [local] }] };
+    render(<ModelGroupsSection />);
+    openUserRoute('r-1');
+    const detail = within(await screen.findByTestId('model-group-route-detail'));
+    const source = detail.getByRole('switch', { name: 'modelGroups.settings.useSource' });
+    fireEvent.keyDown(document, { key: 'Tab' });
+    await act(async () => source.focus());
+    expect(screen.getByRole('tooltip').textContent).toBe('modelGroups.settings.sourceOffAlignmentHint');
+    expect(h.saveCalls).toBe(0);
+    await act(async () => { fireEvent.click(source); });
+    expect(h.saveCalls).toBe(1);
+    expect(h.config.routes[0].candidates).toEqual([{ ...local, off: true }]);
+    expect(source.getAttribute('aria-checked')).toBe('false');
+    expect(document.activeElement).toBe(source);
+
+    const autoSwitch = detail.getByRole('switch', { name: 'modelGroups.settings.autoSwitch.title' });
+    await act(async () => { autoSwitch.focus(); fireEvent.click(autoSwitch); });
+    await act(async () => source.focus());
+    expect(screen.getByRole('tooltip').textContent).toBe('modelGroups.settings.sourceOffAlignmentManualHint');
+  });
+
+  it('omits alignment guidance for the order strategy', async () => {
+    h.config = { routes: [{ id: 'r-1', name: 'Route', strategy: 'order', candidates: [local] }] };
+    render(<ModelGroupsSection />);
+    openUserRoute('r-1');
+    const detail = within(await screen.findByTestId('model-group-route-detail'));
+    const source = detail.getByRole('switch', { name: 'modelGroups.settings.useSource' });
+    fireEvent.keyDown(document, { key: 'Tab' });
+    await act(async () => source.focus());
+    expect(screen.queryByRole('tooltip')).toBeNull();
+  });
+
+  it.each([
+    ['weighted', 'other-computer'],
+    ['rotate', 'share:team'],
+  ] as const)('explains that disabling a source on %s route at %s waits for alignment', async (strategy, agentDeviceId) => {
+    const candidate = { ...local, agentDeviceId };
+    h.config = { routes: [{ id: 'r-1', name: 'Route', strategy, candidates: [candidate] }] };
+    render(<ModelGroupsSection />);
+    openUserRoute('r-1');
+    const detail = within(await screen.findByTestId('model-group-route-detail'));
+    const source = detail.getByRole('switch', { name: 'modelGroups.settings.useSource' });
+    fireEvent.keyDown(document, { key: 'Tab' });
+    await act(async () => source.focus());
+    expect(screen.getByRole('tooltip').textContent).toBe('modelGroups.settings.sourceOffAlignmentHint');
+    expect(h.saveCalls).toBe(0);
+    await act(async () => { fireEvent.click(source); });
+    expect(h.saveCalls).toBe(1);
+    expect(h.config.routes[0].candidates).toEqual([{ ...candidate, off: true }]);
+    expect(source.getAttribute('aria-checked')).toBe('false');
+    await act(async () => { source.blur(); source.focus(); });
+    expect(screen.getByRole('tooltip').textContent).toBe('modelGroups.settings.sourceOffAlignmentHint');
+  });
+
+  it.each([undefined, 'other-computer', 'share:team'])('shows alignment guidance when disabling a merged row with member location %s', async (agentDeviceId) => {
+    const parent = { id: 'combined', name: 'Combined', model: local.model };
+    const peer = { ...local, providerId: 'other', ...(agentDeviceId ? { agentDeviceId } : {}) };
+    const merged = { ...local, merged: { id: parent.id, model: local.model } };
+    h.config = {
+      routes: [
+        { id: 'r-1', name: 'Route', strategy: 'rotate', candidates: [merged] },
+        { id: 'child', name: local.model, parent, strategy: 'order', candidates: [local, peer] },
+      ],
+      sourceRoutes: [{ id: parent.id, name: parent.name, strategy: 'order', sources: [local, peer] }],
+    };
+    render(<ModelGroupsSection />);
+    openUserRoute('r-1');
+    const detail = within(await screen.findByTestId('model-group-route-detail'));
+    const source = detail.getByRole('switch', { name: 'modelGroups.settings.useSource' });
+    fireEvent.keyDown(document, { key: 'Tab' });
+    await act(async () => source.focus());
+    expect(screen.getByRole('tooltip').textContent).toBe('modelGroups.settings.sourceOffAlignmentHint');
+    await act(async () => { fireEvent.click(source); });
+    expect(h.saveCalls).toBe(1);
+    expect(h.config.routes[0].candidates).toEqual([{ ...merged, off: true }]);
+    expect(h.config.routes[1].candidates).toEqual([local, peer]);
+  });
+});
 
 describe('ModelGroupsSection route type selector', () => {
   it.each(['model', 'provider'] as const)('keeps the editor visible when a %s conversion publishes before save returns', async (from) => {
@@ -658,5 +742,420 @@ describe('ModelGroupsSection route type selector', () => {
 
     fireEvent.keyDown(input, { key: 'Enter' });
     await waitFor(() => expect(h.config.routes[0]?.name).toBe('资深专家'));
+  });
+
+  it('lets users configure minimum quota reserve via presets or custom percent and preserves it across type conversion', async () => {
+    h.config = { routes: [] };
+    render(<ModelGroupsSection />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'modelGroups.settings.newRoute' }));
+    const detail = await screen.findByTestId('model-group-route-detail');
+    const presetsGroup = within(detail).getByRole('group', { name: 'modelGroups.settings.reservePercent.presetsAria' });
+    const presetButtons = within(presetsGroup).getAllByRole('button');
+    expect(presetButtons.map((button) => button.getAttribute('data-reserve-preset'))).toEqual(['0', '10', '20', '30', '50']);
+    expect(presetButtons[0]?.getAttribute('aria-pressed')).toBe('true');
+
+    fireEvent.click(presetButtons[1]!);
+    await waitFor(() => expect(h.config.routes[0]?.reservePercent).toBe(10));
+
+    const reserveInput = within(detail).getByRole('textbox', { name: 'modelGroups.settings.reservePercent.title' }) as HTMLInputElement;
+    expect(reserveInput.value).toBe('10');
+
+    fireEvent.focus(reserveInput);
+    fireEvent.change(reserveInput, { target: { value: '37' } });
+    fireEvent.keyDown(reserveInput, { key: 'Enter' });
+    await waitFor(() => expect(h.config.routes[0]?.reservePercent).toBe(37));
+    expect(detail.querySelector('[data-reserve-custom-badge]')).toBeTruthy();
+    expect(presetButtons.every((button) => button.getAttribute('aria-pressed') === 'false')).toBe(true);
+
+    fireEvent.click(within(detail).getByRole('radio', { name: /modelGroups\.settings\.routeTypeProvider/ }));
+    const sourceDetail = await screen.findByTestId('model-groups-source-route');
+    await waitFor(() => {
+      expect(h.config.sourceRoutes?.[0]?.reservePercent).toBe(37);
+    });
+    expect((within(sourceDetail).getByRole('textbox', { name: 'modelGroups.settings.reservePercent.title' }) as HTMLInputElement).value).toBe('37');
+
+    fireEvent.click(within(sourceDetail).getByRole('button', { name: 'modelGroups.settings.back' }));
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'modelGroups.title' })).toBeTruthy());
+    expect(document.querySelector('[data-source-route]')?.textContent).toContain('modelGroups.settings.reservePercent.summary');
+  });
+
+  it('validates out-of-range reserve input, clamps on blur, supports steppers, and cancels on Escape', async () => {
+    h.config = { routes: [] };
+    render(<ModelGroupsSection />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'modelGroups.settings.newRoute' }));
+    const detail = await screen.findByTestId('model-group-route-detail');
+    const reserveInput = within(detail).getByRole('textbox', { name: 'modelGroups.settings.reservePercent.title' }) as HTMLInputElement;
+    const decButton = within(detail).getByRole('button', { name: 'modelGroups.settings.reservePercent.decrease' }) as HTMLButtonElement;
+    const incButton = within(detail).getByRole('button', { name: 'modelGroups.settings.reservePercent.increase' }) as HTMLButtonElement;
+
+    expect(decButton.disabled).toBe(true);
+    fireEvent.click(incButton);
+    await waitFor(() => expect(h.config.routes[0]?.reservePercent).toBe(1));
+    expect(decButton.disabled).toBe(false);
+
+    fireEvent.focus(reserveInput);
+    fireEvent.change(reserveInput, { target: { value: '100' } });
+    expect(reserveInput.getAttribute('aria-invalid')).toBe('true');
+    expect(within(detail).getByRole('alert').textContent).toBe('modelGroups.settings.reservePercent.rangeError');
+    expect(incButton.disabled).toBe(true);
+    expect(decButton.disabled).toBe(false);
+    expect(h.config.routes[0]?.reservePercent).toBe(1);
+
+    fireEvent.blur(reserveInput);
+    await waitFor(() => expect(h.config.routes[0]?.reservePercent).toBe(99));
+    expect(reserveInput.value).toBe('99');
+    expect(incButton.disabled).toBe(true);
+
+    fireEvent.focus(reserveInput);
+    fireEvent.change(reserveInput, { target: { value: '42' } });
+    fireEvent.keyDown(reserveInput, { key: 'Escape' });
+    expect(reserveInput.value).toBe('99');
+    expect(h.config.routes[0]?.reservePercent).toBe(99);
+
+    fireEvent.focus(reserveInput);
+    fireEvent.change(reserveInput, { target: { value: '' } });
+    fireEvent.blur(reserveInput);
+    await waitFor(() => expect(h.config.routes[0]?.reservePercent).toBeUndefined());
+    expect(reserveInput.value).toBe('0');
+  });
+
+  it('handles async saves, rapid steppers, blur-before-click, save failure rollback, and slider cancel', async () => {
+    const resolvers: Array<(saved: boolean) => void> = [];
+    const onChange = vi.fn((_next: number | undefined) => new Promise<boolean>((resolve) => {
+      resolvers.push(resolve);
+    }));
+    const view = render(<ReservePercentRow value={10} onChange={onChange} />);
+    const input = screen.getByRole('textbox', { name: 'modelGroups.settings.reservePercent.title' }) as HTMLInputElement;
+    const decButton = screen.getByRole('button', { name: 'modelGroups.settings.reservePercent.decrease' }) as HTMLButtonElement;
+    const incButton = screen.getByRole('button', { name: 'modelGroups.settings.reservePercent.increase' }) as HTMLButtonElement;
+    const slider = screen.getByRole('slider', { name: 'modelGroups.settings.reservePercent.sliderAria' });
+    const preset20 = document.querySelector('[data-reserve-preset="20"]') as HTMLButtonElement;
+
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: '40' } });
+    const incMouseDown = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    expect(incButton.dispatchEvent(incMouseDown)).toBe(false);
+    fireEvent.click(incButton);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenLastCalledWith(41);
+    expect(input.value).toBe('41');
+    expect(slider.getAttribute('aria-valuenow')).toBe('41');
+
+    fireEvent.click(incButton);
+    expect(onChange).toHaveBeenCalledTimes(2);
+    expect(onChange).toHaveBeenLastCalledWith(42);
+    expect(input.value).toBe('42');
+    expect(slider.getAttribute('aria-valuenow')).toBe('42');
+
+    await act(async () => {
+      resolvers[0]?.(true);
+      await Promise.resolve();
+    });
+    expect(slider.getAttribute('aria-valuenow')).toBe('42');
+
+    await act(async () => {
+      resolvers[1]?.(false);
+      await Promise.resolve();
+    });
+    expect(input.value).toBe('10');
+    expect(slider.getAttribute('aria-valuenow')).toBe('10');
+
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: '37' } });
+    const presetMouseDown = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    expect(preset20.dispatchEvent(presetMouseDown)).toBe(false);
+    fireEvent.click(preset20);
+    expect(onChange).toHaveBeenCalledTimes(3);
+    expect(onChange).toHaveBeenLastCalledWith(20);
+    await act(async () => {
+      resolvers[2]?.(true);
+      await Promise.resolve();
+    });
+    view.rerender(<ReservePercentRow value={20} onChange={onChange} />);
+
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: '100' } });
+    expect(incButton.disabled).toBe(true);
+    expect(decButton.disabled).toBe(false);
+    fireEvent.click(decButton);
+    expect(onChange).toHaveBeenLastCalledWith(98);
+    await act(async () => {
+      resolvers[3]?.(false);
+      await Promise.resolve();
+    });
+    expect(input.value).toBe('20');
+
+    const sliderRoot = slider.closest('.cindy-slider') as HTMLElement;
+    sliderRoot.getBoundingClientRect = () => ({
+      left: 0, top: 0, width: 100, height: 36, right: 100, bottom: 36, x: 0, y: 0, toJSON: () => ({}),
+    } as DOMRect);
+    sliderRoot.hasPointerCapture = () => true;
+    sliderRoot.releasePointerCapture = () => undefined;
+    sliderRoot.setPointerCapture = () => undefined;
+    slider.hasPointerCapture = () => true;
+    slider.releasePointerCapture = () => undefined;
+    slider.setPointerCapture = () => undefined;
+    fireEvent.pointerDown(slider, { button: 0, isPrimary: true, pointerId: 1, clientX: 20 });
+    fireEvent.pointerMove(slider, { pointerId: 1, clientX: 60 });
+    expect(Number(slider.getAttribute('aria-valuenow'))).toBeGreaterThan(40);
+    view.rerender(<ReservePercentRow value={25} onChange={onChange} />);
+    fireEvent.pointerCancel(slider, { pointerId: 1 });
+    expect(input.value).toBe('25');
+    expect(slider.getAttribute('aria-valuenow')).toBe('25');
+  });
+
+  it('preserves a newer edited draft when an earlier slow save resolves or fails', async () => {
+    const resolvers: Array<(saved: boolean) => void> = [];
+    const onChange = vi.fn((_next: number | undefined) => new Promise<boolean>((resolve) => {
+      resolvers.push(resolve);
+    }));
+    const view = render(<ReservePercentRow value={10} onChange={onChange} />);
+    const input = screen.getByRole('textbox', { name: 'modelGroups.settings.reservePercent.title' }) as HTMLInputElement;
+
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: '20' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenLastCalledWith(20);
+
+    fireEvent.change(input, { target: { value: '37' } });
+    view.rerender(<ReservePercentRow value={20} onChange={onChange} />);
+    await act(async () => {
+      resolvers[0]?.(true);
+      await Promise.resolve();
+    });
+    expect(input.value).toBe('37');
+
+    fireEvent.blur(input);
+    expect(onChange).toHaveBeenCalledTimes(2);
+    expect(onChange).toHaveBeenLastCalledWith(37);
+
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: '55' } });
+    await act(async () => {
+      resolvers[1]?.(false);
+      await Promise.resolve();
+    });
+    expect(input.value).toBe('55');
+  });
+
+  it('preserves active slider drag and sequence-gates rapid ABA saves until the latest write completes', async () => {
+    const resolvers: Array<(saved: boolean) => void> = [];
+    const onChange = vi.fn((_next: number | undefined) => new Promise<boolean>((resolve) => {
+      resolvers.push(resolve);
+    }));
+    const view = render(<ReservePercentRow value={10} onChange={onChange} />);
+    const input = screen.getByRole('textbox', { name: 'modelGroups.settings.reservePercent.title' }) as HTMLInputElement;
+    const incButton = screen.getByRole('button', { name: 'modelGroups.settings.reservePercent.increase' }) as HTMLButtonElement;
+    const slider = screen.getByRole('slider', { name: 'modelGroups.settings.reservePercent.sliderAria' });
+    const preset20 = document.querySelector('[data-reserve-preset="20"]') as HTMLButtonElement;
+    const preset30 = document.querySelector('[data-reserve-preset="30"]') as HTMLButtonElement;
+
+    fireEvent.click(preset20);
+    fireEvent.click(preset30);
+    fireEvent.click(preset20);
+    expect(onChange.mock.calls.map((call) => call[0])).toEqual([20, 30, 20]);
+
+    view.rerender(<ReservePercentRow value={20} onChange={onChange} />);
+    await act(async () => {
+      resolvers[0]?.(true);
+      await Promise.resolve();
+    });
+    view.rerender(<ReservePercentRow value={30} onChange={onChange} />);
+    await act(async () => {
+      resolvers[1]?.(true);
+      await Promise.resolve();
+    });
+    expect(input.value).toBe('20');
+    expect(slider.getAttribute('aria-valuenow')).toBe('20');
+
+    fireEvent.click(incButton);
+    expect(onChange).toHaveBeenLastCalledWith(21);
+    view.rerender(<ReservePercentRow value={20} onChange={onChange} />);
+    await act(async () => {
+      resolvers[2]?.(true);
+      await Promise.resolve();
+    });
+    expect(input.value).toBe('21');
+
+    const sliderRoot = slider.closest('.cindy-slider') as HTMLElement;
+    sliderRoot.getBoundingClientRect = () => ({
+      left: 0, top: 0, width: 100, height: 36, right: 100, bottom: 36, x: 0, y: 0, toJSON: () => ({}),
+    } as DOMRect);
+    sliderRoot.hasPointerCapture = () => true;
+    sliderRoot.releasePointerCapture = () => undefined;
+    sliderRoot.setPointerCapture = () => undefined;
+    slider.hasPointerCapture = () => true;
+    slider.releasePointerCapture = () => undefined;
+    slider.setPointerCapture = () => undefined;
+
+    fireEvent.pointerDown(slider, { button: 0, isPrimary: true, pointerId: 2, clientX: 21 });
+    fireEvent.pointerMove(slider, { pointerId: 2, clientX: 37 });
+    const dragged = slider.getAttribute('aria-valuenow');
+    expect(Number(dragged)).toBeGreaterThan(30);
+
+    view.rerender(<ReservePercentRow value={21} onChange={onChange} />);
+    await act(async () => {
+      resolvers[3]?.(true);
+      await Promise.resolve();
+    });
+    expect(slider.getAttribute('aria-valuenow')).toBe(dragged);
+    expect(input.value).toBe(dragged);
+
+    fireEvent.pointerUp(slider, { pointerId: 2, clientX: 37 });
+    expect(onChange).toHaveBeenLastCalledWith(Number(dragged));
+  });
+
+  it('rolls back cleanly and stays synced after keyboard slider edits when save fails', async () => {
+    const resolvers: Array<(saved: boolean) => void> = [];
+    const onChange = vi.fn((_next: number | undefined) => new Promise<boolean>((resolve) => {
+      resolvers.push(resolve);
+    }));
+    const view = render(<ReservePercentRow value={10} onChange={onChange} />);
+    const input = screen.getByRole('textbox', { name: 'modelGroups.settings.reservePercent.title' }) as HTMLInputElement;
+    const slider = screen.getByRole('slider', { name: 'modelGroups.settings.reservePercent.sliderAria' });
+
+    fireEvent.keyDown(slider, { key: 'ArrowRight' });
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenLastCalledWith(11);
+    expect(input.value).toBe('11');
+    expect(slider.getAttribute('aria-valuenow')).toBe('11');
+
+    await act(async () => {
+      resolvers[0]?.(false);
+      await Promise.resolve();
+    });
+    expect(input.value).toBe('10');
+    expect(slider.getAttribute('aria-valuenow')).toBe('10');
+
+    view.rerender(<ReservePercentRow value={25} onChange={onChange} />);
+    expect(input.value).toBe('25');
+    expect(slider.getAttribute('aria-valuenow')).toBe('25');
+  });
+
+  it('preserves slider thumb drag when starting from a DOM-focused numeric input', () => {
+    const onChange = vi.fn();
+    render(<ReservePercentRow value={10} onChange={onChange} />);
+    const input = screen.getByRole('textbox', { name: 'modelGroups.settings.reservePercent.title' }) as HTMLInputElement;
+    const slider = screen.getByRole('slider', { name: 'modelGroups.settings.reservePercent.sliderAria' });
+    const sliderRoot = slider.closest('.cindy-slider') as HTMLElement;
+    sliderRoot.getBoundingClientRect = () => ({
+      left: 0, top: 0, width: 100, height: 36, right: 100, bottom: 36, x: 0, y: 0, toJSON: () => ({}),
+    } as DOMRect);
+    sliderRoot.hasPointerCapture = () => true;
+    sliderRoot.releasePointerCapture = () => undefined;
+    sliderRoot.setPointerCapture = () => undefined;
+    slider.hasPointerCapture = () => true;
+    slider.releasePointerCapture = () => undefined;
+    slider.setPointerCapture = () => undefined;
+
+    act(() => {
+      input.focus();
+    });
+    expect(document.activeElement).toBe(input);
+    fireEvent.change(input, { target: { value: '20' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenLastCalledWith(20);
+    expect(document.activeElement).toBe(input);
+
+    fireEvent.pointerDown(slider, { button: 0, isPrimary: true, pointerId: 3, clientX: 20 });
+    expect(document.activeElement).toBe(slider);
+    fireEvent.pointerMove(slider, { pointerId: 3, clientX: 50 });
+    const firstDragged = Number(slider.getAttribute('aria-valuenow'));
+    expect(firstDragged).toBeGreaterThan(40);
+    expect(input.value).toBe(String(firstDragged));
+    fireEvent.pointerUp(slider, { pointerId: 3, clientX: 50 });
+    expect(onChange).toHaveBeenCalledTimes(2);
+    expect(onChange).toHaveBeenLastCalledWith(firstDragged);
+
+    act(() => {
+      input.focus();
+    });
+    fireEvent.change(input, { target: { value: '37' } });
+    fireEvent.pointerDown(slider, { button: 0, isPrimary: true, pointerId: 4, clientX: 37 });
+    expect(document.activeElement).toBe(slider);
+    expect(onChange).toHaveBeenCalledTimes(2);
+    fireEvent.pointerMove(slider, { pointerId: 4, clientX: 65 });
+    const secondDragged = Number(slider.getAttribute('aria-valuenow'));
+    expect(secondDragged).toBeGreaterThan(55);
+    expect(input.value).toBe(String(secondDragged));
+    fireEvent.pointerUp(slider, { pointerId: 4, clientX: 65 });
+    expect(onChange).toHaveBeenCalledTimes(3);
+    expect(onChange).toHaveBeenLastCalledWith(secondDragged);
+
+    act(() => {
+      input.focus();
+    });
+    fireEvent.change(input, { target: { value: '42' } });
+    fireEvent.pointerDown(slider, { button: 0, isPrimary: true, pointerId: 5, clientX: 42 });
+    expect(document.activeElement).toBe(slider);
+    expect(slider.getAttribute('aria-valuenow')).toBe('42');
+    fireEvent.pointerUp(slider, { pointerId: 5, clientX: 42 });
+    expect(onChange).toHaveBeenCalledTimes(4);
+    expect(onChange).toHaveBeenLastCalledWith(42);
+
+    act(() => {
+      input.focus();
+    });
+    fireEvent.change(input, { target: { value: '37' } });
+    fireEvent.pointerDown(slider, { button: 0, isPrimary: true, pointerId: 6, clientX: 37 });
+    expect(document.activeElement).toBe(slider);
+    fireEvent.pointerMove(slider, { pointerId: 6, clientX: 50 });
+    expect(Number(slider.getAttribute('aria-valuenow'))).toBeGreaterThan(40);
+    fireEvent.pointerMove(slider, { pointerId: 6, clientX: 37 });
+    const returned = Number(slider.getAttribute('aria-valuenow'));
+    expect(returned).toBe(37);
+    fireEvent.pointerUp(slider, { pointerId: 6, clientX: 37 });
+    expect(onChange).toHaveBeenCalledTimes(5);
+    expect(onChange).toHaveBeenLastCalledWith(37);
+    expect(input.value).toBe('37');
+  });
+
+  it('resets unsaved reserve input state when switching directly between routes with the same reservePercent', async () => {
+    h.config = {
+      routes: [
+        { id: 'route-a', name: 'Route A', strategy: 'order', candidates: [] },
+        { id: 'route-b', name: 'Route B', strategy: 'order', candidates: [] },
+      ],
+    };
+    const view = render(<ModelGroupsSection focusRoute={{ routeId: 'route-a', at: 1 }} />);
+    const detailA = await screen.findByTestId('model-group-route-detail');
+    const inputA = within(detailA).getByRole('textbox', { name: 'modelGroups.settings.reservePercent.title' }) as HTMLInputElement;
+    fireEvent.focus(inputA);
+    fireEvent.change(inputA, { target: { value: '100' } });
+    expect(within(detailA).getByRole('alert')).toBeTruthy();
+
+    view.rerender(<ModelGroupsSection focusRoute={{ routeId: 'route-b', at: 2 }} />);
+    const detailB = await screen.findByTestId('model-group-route-detail');
+    const inputB = within(detailB).getByRole('textbox', { name: 'modelGroups.settings.reservePercent.title' }) as HTMLInputElement;
+    expect(inputB.value).toBe('0');
+    expect(within(detailB).queryByRole('alert')).toBeNull();
+  });
+
+  it('saves autoReservePercent when setting custom or preset reserve on an auto provider route', async () => {
+    h.config = {
+      routes: [],
+      sourceRoutes: [
+        { id: 'auto:anthropic', name: 'Anthropic', strategy: 'expiring', auto: true, sources: [{ providerId: 'anthropic' }] },
+      ],
+    };
+    render(<ModelGroupsSection />);
+
+    openSourceRoute('auto:anthropic');
+    const autoDetail = await screen.findByTestId('model-groups-source-route');
+    const preset20 = autoDetail.querySelector('[data-reserve-preset="20"]') as HTMLButtonElement;
+    fireEvent.click(preset20);
+    await waitFor(() => expect(h.config.autoReservePercent).toEqual({ 'auto:anthropic': 20 }));
+
+    const reserveInput = within(autoDetail).getByRole('textbox', { name: 'modelGroups.settings.reservePercent.title' });
+    fireEvent.focus(reserveInput);
+    fireEvent.keyDown(reserveInput, { key: 'ArrowUp' });
+    await waitFor(() => expect(h.config.autoReservePercent).toEqual({ 'auto:anthropic': 21 }));
+
+    const slider = within(autoDetail).getByRole('slider', { name: 'modelGroups.settings.reservePercent.sliderAria' });
+    expect(slider.getAttribute('aria-valuenow')).toBe('21');
   });
 });

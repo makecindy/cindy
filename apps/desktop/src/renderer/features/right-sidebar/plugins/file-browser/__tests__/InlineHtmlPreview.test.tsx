@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
+import { browserWebviewPool } from '../../../lib/browserWebviewPool';
 import { InlineHtmlPreview } from '../InlineHtmlPreview';
 
 const chat = vi.hoisted(() => ({ getSnapshot: vi.fn(), subscribe: vi.fn(() => () => {}) }));
 const closeTab = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 vi.mock('@/lib/makerChatStore', () => ({ makerChatStore: chat }));
 vi.mock('@/features/right-sidebar/store', () => ({ closeTab }));
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
+afterEach(() => { cleanup(); browserWebviewPool.releaseAll(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 const tab = { sessionId: 'session', tabId: 'files', active: true };
 
 it.each([
@@ -22,7 +23,7 @@ it.each([
   });
   const preview = { ...tab, workdir, relPath: 'out/index.html' };
   const view = render(<InlineHtmlPreview {...preview} />);
-  expect(view.container.querySelector('webview')).toBeNull();
+  expect(document.querySelector('webview')).toBeNull();
   expect(previewHtml).not.toHaveBeenCalled();
   const ssh = platform === 'win32';
   const source = ssh ? { remoteHostId: 'ssh-source' } : { deviceId: 'source' };
@@ -30,7 +31,7 @@ it.each([
   await waitFor(() => expect(previewHtml).toHaveBeenCalledWith(expect.objectContaining({
     origin: { kind: ssh ? 'ssh' : 'device', ...source }, absPath: expected, workdir,
   })));
-  expect(view.container.querySelector('webview')?.getAttribute('src')).toBe('http://localhost/preview/index.html');
+  expect(document.querySelector('webview')?.getAttribute('src')).toBe('http://localhost/preview/index.html');
 });
 
 it('reloads the edited local page and closes only its focused file tab', async () => {
@@ -46,7 +47,7 @@ it('reloads the edited local page and closes only its focused file tab', async (
     return () => {};
   } });
   const view = render(<InlineHtmlPreview {...tab} workdir="/docs" relPath="index.html" deviceId={null} />);
-  const guest = view.container.querySelector<HTMLElement>('webview')!;
+  const guest = document.querySelector<HTMLElement>('webview')!;
   const reload = vi.fn();
   Object.assign(guest, { reload });
   fireEvent(guest, new Event('dom-ready'));
@@ -76,7 +77,7 @@ it('defers edits to a hidden local preview and leaves an unchanged page alone', 
   vi.stubGlobal('electronAPI', { onRsbBrowserCommand: () => () => {} });
   const preview = { ...tab, workdir: '/notes', relPath: 'draft.html', deviceId: null };
   const view = render(<InlineHtmlPreview {...preview} />);
-  const guest = view.container.querySelector('webview')!;
+  const guest = document.querySelector('webview')!;
   const reload = vi.fn();
   Object.assign(guest, { reload });
   fireEvent(guest, new Event('did-finish-load'));
@@ -97,7 +98,7 @@ it('defers edits to a hidden local preview and leaves an unchanged page alone', 
   edit('draft.html');
   expect(reload).not.toHaveBeenCalled();
   view.rerender(<InlineHtmlPreview {...preview} />);
-  expect(view.container.querySelector('webview')).toBe(guest);
+  expect(document.querySelector('webview')).toBe(guest);
   expect(reload).toHaveBeenCalledTimes(1);
 });
 
@@ -105,7 +106,7 @@ it('sends reload and available history navigation only to the focused preview', 
   const onCommand = vi.fn<typeof window.electronAPI.onRsbBrowserCommand>(() => () => {});
   vi.stubGlobal('electronAPI', { onRsbBrowserCommand: onCommand });
   const view = render(<InlineHtmlPreview {...tab} workdir="/docs" relPath="index.html" deviceId={null} />);
-  const guest = view.container.querySelector<HTMLElement>('webview')!;
+  const guest = document.querySelector<HTMLElement>('webview')!;
   const history = {
     reload: vi.fn(), canGoBack: vi.fn(() => true), goBack: vi.fn(),
     canGoForward: vi.fn(() => false), goForward: vi.fn(),
@@ -134,7 +135,7 @@ it('mutes the same page while hidden and restores its previous audio state', () 
   vi.stubGlobal('electronAPI', { onRsbBrowserCommand: () => () => {}, onWindowHiddenChange: visibility });
   const preview = { ...tab, workdir: '/docs', relPath: 'index.html', deviceId: null };
   const view = render(<InlineHtmlPreview {...preview} />);
-  const guest = view.container.querySelector<HTMLElement>('webview')!;
+  const guest = document.querySelector<HTMLElement>('webview')!;
   let muted = false;
   Object.assign(guest, { isAudioMuted: () => muted, setAudioMuted: (value: boolean) => { muted = value; } });
   fireEvent(guest, new Event('dom-ready'));
@@ -151,13 +152,13 @@ it('mutes the same page while hidden and restores its previous audio state', () 
   act(() => windowHidden(true));
   act(() => windowHidden(false));
   expect(muted).toBe(true);
-  expect(view.container.querySelector('webview')).toBe(guest);
+  expect(document.querySelector('webview')).toBe(guest);
 });
 
 it('reopens the selected HTML after its renderer is terminated', async () => {
   vi.stubGlobal('electronAPI', { onRsbBrowserCommand: () => () => {} });
   const view = render(<InlineHtmlPreview {...tab} workdir="/docs" relPath="index.html" deviceId={null} />);
-  const guest = view.container.querySelector<HTMLElement>('webview')!;
+  const guest = document.querySelector<HTMLElement>('webview')!;
   const loadURL = vi.fn();
   Object.assign(guest, { loadURL });
   await waitFor(() => expect(guest.getAttribute('src')).toContain('index.html'));
@@ -177,7 +178,7 @@ it('handles throwing guest reload safely during deferred and direct reloads', ()
   chat.getSnapshot.mockReturnValue({ agentStatus: { isRunning: false }, messages: [] });
   vi.stubGlobal('electronAPI', { platform: 'darwin', onRsbBrowserCommand: () => () => {} });
   const view = render(<InlineHtmlPreview {...tab} workdir="/docs" relPath="index.html" deviceId={null} />);
-  const guest = view.container.querySelector<HTMLElement>('webview')!;
+  const guest = document.querySelector<HTMLElement>('webview')!;
   const reload = vi.fn(() => {
     throw new Error('Invalid guestInstanceId: 9');
   });
@@ -199,4 +200,85 @@ it('handles throwing guest reload safely during deferred and direct reloads', ()
   expect(() => fireEvent(guest, new Event('did-finish-load'))).not.toThrow();
   expect(() => triggerEdit('edit-after-ready')).not.toThrow();
   expect(reload).toHaveBeenCalledTimes(2);
+});
+
+const previewBase = 'http://127.0.0.1:1234';
+
+function stubPreview(previewHtml = vi.fn().mockResolvedValue({ url: `${previewBase}/token/` })) {
+  vi.stubGlobal('electronAPI', {
+    fileBrowser: { previewHtml, cancelHtmlPreview: vi.fn().mockResolvedValue({ ok: true }) },
+    onRsbBrowserCommand: () => () => {},
+  });
+  return previewHtml;
+}
+const remoteProps = { ...tab, workdir: '/docs', relPath: 'index.html', deviceId: 'source' };
+async function mountPreview() {
+  const view = render(<InlineHtmlPreview {...remoteProps} />);
+  const guest = document.querySelector('webview')!;
+  await waitFor(() => expect(guest.getAttribute('src')).toBeTruthy());
+  return { view, guest };
+}
+function navigate(guest: Element, httpResponseCode: number | undefined,
+  url = `${previewBase}/index.html`, isMainFrame = true) {
+  act(() => {
+    fireEvent(guest, Object.assign(new Event('did-frame-navigate'), { url, httpResponseCode, isMainFrame }));
+  });
+}
+function finishLoad(guest: Element) {
+  act(() => { fireEvent(guest, new Event('did-finish-load')); });
+}
+const statusText = (view: ReturnType<typeof render>) => view.queryByRole('status')?.textContent ?? null;
+
+it.each([400, 404, 502])('keeps the failure notice for a preview %s after finish-load', async (code) => {
+  stubPreview();
+  const { view, guest } = await mountPreview();
+  navigate(guest, code);
+  finishLoad(guest);
+  expect(statusText(view)).toContain('openFailed');
+});
+
+it('clears the failure notice after a later successful main-frame navigation', async () => {
+  stubPreview();
+  const { view, guest } = await mountPreview();
+  expect(statusText(view)).toContain('treeLoading');
+  navigate(guest, 200);
+  finishLoad(guest);
+  expect(statusText(view)).toBeNull();
+  navigate(guest, 502);
+  finishLoad(guest);
+  expect(statusText(view)).toContain('openFailed');
+  navigate(guest, 200);
+  finishLoad(guest);
+  expect(statusText(view)).toBeNull();
+});
+
+it.each([
+  ['blank successful page', 200, `${previewBase}/index.html`, true],
+  ['failed subframe', 404, `${previewBase}/frame.html`, false],
+  ['error page from another site', 404, 'https://example.invalid/missing', true],
+  ['non-HTTP navigation', -1, 'file:///docs/index.html', true],
+  ['navigation without a status', undefined, `${previewBase}/index.html`, true],
+])('does not cover a %s', async (_name, code, url, isMainFrame) => {
+  stubPreview();
+  const { view, guest } = await mountPreview();
+  finishLoad(guest);
+  navigate(guest, code, url, isMainFrame);
+  expect(statusText(view)).toBeNull();
+});
+
+it('does not carry a failure to a new address in the reused guest', async () => {
+  const previewHtml = stubPreview();
+  const { view, guest } = await mountPreview();
+  navigate(guest, 404);
+  let resolve!: (value: { url: string }) => void;
+  previewHtml.mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
+  view.rerender(<InlineHtmlPreview {...remoteProps} relPath="other.html" />);
+  expect(document.querySelector('webview')).toBe(guest);
+  expect(statusText(view)).toContain('treeLoading');
+  navigate(guest, 502);
+  expect(statusText(view)).toContain('treeLoading');
+  await act(async () => { resolve({ url: 'http://127.0.0.1:5678/token/' }); });
+  navigate(guest, 502);
+  finishLoad(guest);
+  expect(statusText(view)).toBeNull();
 });

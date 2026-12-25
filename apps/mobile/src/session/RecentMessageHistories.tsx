@@ -1,6 +1,7 @@
 import type { ViewInstance } from 'react-native';
-import { createContext, useCallback, useContext, useId, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import { AppState, StyleSheet, View } from 'react-native';
+import { createContext, memo, useCallback, useContext, useId, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { AppState, Platform, StyleSheet, View } from 'react-native';
+import { Image as ExpoImage } from 'expo-image';
 import { useGlobalSearchParams, useSegments } from 'expo-router';
 import { NavigationContext, NavigationRouteContext, useIsFocused } from 'expo-router/react-navigation';
 import { PaneViewportProvider, usePaneViewport } from '@/platform/AdaptiveWindowContext';
@@ -8,10 +9,15 @@ import { useTheme } from '@/theme';
 import { useWallpaper } from '@/theme/wallpaper';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { getRecentTasks, recentTaskKey, subscribeRecentTasks } from './recentTasks';
+import { releaseDetachedRemoteHistoryViews, subscribeHistoryEvictions } from './remoteHistoryViews';
 import { HomePresentationFocus } from './HomePresentationFocus';
 import { NativeHistoryHost, NativeHistorySlot, needsResidentHistoryUpgrade } from './NativeResidentHistory';
 import { useResidentHomeListContextBridge } from './ResidentHomeList';
-import { RemoteSessionStoreSubscriptionGate } from './remoteSessionStore';
+import { createHistoryPressureMonitor } from './historyMemoryPressure';
+import { observeAndroidHistoryPressure } from './androidHistoryPressure';
+import { runMemoryPressureReleasers } from './memoryPressureRegistry';
+import { remoteSessionStore, RemoteSessionStoreSubscriptionGate } from './remoteSessionStore';
+import { clearWebViewRuntimeCache } from './webviewRuntimeAssets';
 
 import { MessageHistoryActive, MessageHistoryPositioning } from './messageHistoryActivity';
 export { useMessageHistoryActive, useMessageHistoryPositioning } from './messageHistoryActivity';
@@ -44,6 +50,81 @@ function sameHistoryEntry(previous: Entry | undefined, next: Entry): boolean {
     && previous.route === next.route;
 }
 
+export const ANDROID_MAX_RESIDENT_HISTORIES = 2;
+export const IOS_MAX_RESIDENT_HISTORIES = 3;
+
+const ResidentHistoryItem = memo(function ResidentHistoryItem({
+  entryKey,
+  entry,
+  active,
+  covered,
+  foreground,
+  namespace,
+  showWallpaper,
+  surfaceColor,
+}: {
+  entryKey: string;
+  entry: Entry;
+  active: boolean;
+  covered: boolean;
+  foreground: boolean;
+  namespace: string;
+  showWallpaper: boolean;
+  surfaceColor: string;
+}) {
+  const content = <NavigationContext.Provider value={entry.navigation}>
+    <NavigationRouteContext.Provider value={entry.route}>
+      <HomePresentationFocus active={active}>
+        <RemoteSessionStoreSubscriptionGate enabled={active && foreground}>
+          <MessageHistoryPositioning.Provider value={active && entry.ready && foreground}>
+            <MessageHistoryActive.Provider value={active && entry.ready}>{entry.children}</MessageHistoryActive.Provider>
+          </MessageHistoryPositioning.Provider>
+        </RemoteSessionStoreSubscriptionGate>
+      </HomePresentationFocus>
+    </NavigationRouteContext.Provider>
+  </NavigationContext.Provider>;
+  if (NativeHistoryHost) return <NativeHistoryHost surfaceId={namespace + entryKey}
+    pointerEvents="none" style={{ position: 'absolute', width: entry.frame.width, height: entry.frame.height }}>
+    {content}
+  </NativeHistoryHost>;
+  const top = Math.min(entry.frame.height, Math.max(0, entry.topInset));
+  const bottom = Math.min(entry.frame.height - top, Math.max(0, entry.bottomInset));
+  return <View collapsable={false} pointerEvents={active && entry.interactive ? 'auto' : 'none'}
+    accessibilityElementsHidden={!active} importantForAccessibility={active ? 'auto' : 'no-hide-descendants'}
+    style={[styles.clip, { left: entry.frame.left, top: entry.frame.top + top,
+      width: entry.frame.width, height: entry.frame.height - top - bottom,
+      backgroundColor: showWallpaper && active ? 'transparent' : surfaceColor, opacity: active || covered ? 1 : 0 }]}>
+    <View collapsable={false} style={{ position: 'absolute', top: -top, width: entry.frame.width, height: entry.frame.height }}>
+      {content}
+    </View>
+  </View>;
+});
+
+function clearExpoImageMemoryCache(): void {
+  try {
+    const clear = ExpoImage?.clearMemoryCache;
+    if (typeof clear !== 'function') return;
+    void Promise.resolve(clear.call(ExpoImage)).catch((error: unknown) => {
+      mobileDebugLog('warn', 'recovery', 'image memory cache clear failed', {
+        code: 'EXPO_IMAGE_CLEAR_MEMORY_CACHE_FAILED',
+        reason: error instanceof Error ? error.name : 'unknown',
+      });
+    });
+  } catch (error) {
+    mobileDebugLog('warn', 'recovery', 'image memory cache clear failed', {
+      code: 'EXPO_IMAGE_CLEAR_MEMORY_CACHE_FAILED',
+      reason: error instanceof Error ? error.name : 'unknown',
+    });
+  }
+}
+
+export function releaseAndroidIdleMemoryCaches(): void {
+  if (Platform.OS !== 'android') return;
+  clearExpoImageMemoryCache();
+  clearWebViewRuntimeCache();
+  runMemoryPressureReleasers();
+}
+
 export function RecentMessageHistoriesProvider({ children }: { children: ReactNode }) {
   const { colors } = useTheme();
   const { selected, appearance } = useWallpaper();
@@ -52,8 +133,33 @@ export function RecentMessageHistoriesProvider({ children }: { children: ReactNo
   const namespace = useId();
   const [foreground, setForeground] = useState(AppState.currentState === 'active');
   useEffect(() => {
-    const subscription = AppState.addEventListener('change', state => setForeground(state === 'active'));
-    return () => subscription.remove();
+    const release = () => {
+      releaseDetachedRemoteHistoryViews();
+      releaseAndroidIdleMemoryCaches();
+      return remoteSessionStore.releaseIdleMessageCaches();
+    };
+    const monitor = createHistoryPressureMonitor(release);
+    const unsubscribeTasks = subscribeRecentTasks(() => {
+      const task = getRecentTasks().at(-1);
+      if (task) monitor.taskOpened(recentTaskKey(task.params));
+    });
+    const pressure = observeAndroidHistoryPressure(monitor.trim);
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const sync = (state: string | null | undefined) => {
+      pressure?.sync(state);
+      setForeground(state === 'active');
+      if (state !== 'active') {
+        clearInterval(timer);
+        timer = undefined;
+      } else if (timer === undefined) {
+        monitor.resume();
+        timer = setInterval(monitor.sample, 30_000);
+      }
+    };
+    const subscription = AppState.addEventListener('change', sync);
+    const warning = AppState.addEventListener('memoryWarning', release);
+    sync(AppState.currentState);
+    return () => { clearInterval(timer); unsubscribeTasks(); subscription.remove(); warning.remove(); pressure?.remove(); };
   }, []);
   const [overlays, setOverlays] = useState<Map<string, ReactNode>>(() => new Map());
   const setOverlay = useCallback((owner: string, content: ReactNode) => {
@@ -70,8 +176,28 @@ export function RecentMessageHistoriesProvider({ children }: { children: ReactNo
   const coveredTaskKey = sheetParams.sideChat === '1' && sheetParams.sideChatParentId
     ? recentTaskKey({ deviceId: sheetParams.deviceId, sessionId: sheetParams.sideChatParentId }) : null;
   const onTaskRoute = segments[0] === 'sessions' && segments[1] === '[sessionId]';
-  const allowed = useMemo(() => new Set(tasks.map(task => recentTaskKey(task.params))), [tasks]);
+  const hasNativeHistoryHost = Boolean(NativeHistoryHost);
+  const allowed = useMemo(() => {
+    const allKeys = tasks.map(task => recentTaskKey(task.params));
+    const maxResident = hasNativeHistoryHost || Platform.OS !== 'android'
+      ? IOS_MAX_RESIDENT_HISTORIES
+      : ANDROID_MAX_RESIDENT_HISTORIES;
+    const retained = new Set(allKeys.slice(-maxResident));
+    if (coveredTaskKey && allKeys.includes(coveredTaskKey)) retained.add(coveredTaskKey);
+    return retained;
+  }, [tasks, hasNativeHistoryHost, coveredTaskKey]);
+  useLayoutEffect(() => subscribeHistoryEvictions(key => {
+    if (key === coveredTaskKey) return;
+    setEntries(previous => {
+      const cached = previous.get(key);
+      if (!cached || cached.focused) return previous;
+      const next = new Map(previous);
+      next.delete(key);
+      return next;
+    });
+  }), [coveredTaskKey]);
   const publish = useCallback((entry: Entry) => {
+    if (!allowed.has(entry.key)) return;
     setEntries(previous => {
       const cached = previous.get(entry.key);
       if (sameHistoryEntry(cached, entry)) return previous;
@@ -86,7 +212,7 @@ export function RecentMessageHistoriesProvider({ children }: { children: ReactNo
         : entry);
       return next;
     });
-  }, []);
+  }, [allowed]);
   const release = useCallback((owner: string) => {
     setEntries(previous => {
       const next = new Map(previous);
@@ -107,43 +233,28 @@ export function RecentMessageHistoriesProvider({ children }: { children: ReactNo
   return <Context.Provider value={context}>
     <View ref={host} collapsable={false} style={styles.container}>
       {children}
-      {[...entries].filter(([key]) => allowed.has(key)).map(([key, entry]) => {
-        const active = onTaskRoute && entry.focused;
-        const content = <NavigationContext.Provider value={entry.navigation}>
-          <NavigationRouteContext.Provider value={entry.route}>
-            <HomePresentationFocus active={active}>
-              <RemoteSessionStoreSubscriptionGate enabled={active && foreground}>
-                <MessageHistoryPositioning.Provider value={active && entry.ready && foreground}>
-                  <MessageHistoryActive.Provider value={active && entry.ready}>{entry.children}</MessageHistoryActive.Provider>
-                </MessageHistoryPositioning.Provider>
-              </RemoteSessionStoreSubscriptionGate>
-            </HomePresentationFocus>
-          </NavigationRouteContext.Provider>
-        </NavigationContext.Provider>;
-        if (NativeHistoryHost) return <NativeHistoryHost key={key} surfaceId={namespace + key}
-          pointerEvents="none" style={{ position: 'absolute', width: entry.frame.width, height: entry.frame.height }}>
-          {content}
-        </NativeHistoryHost>;
-        const top = Math.min(entry.frame.height, Math.max(0, entry.topInset));
-        const bottom = Math.min(entry.frame.height - top, Math.max(0, entry.bottomInset));
-        return <View key={key} collapsable={false} pointerEvents={active && entry.interactive ? 'auto' : 'none'}
-          accessibilityElementsHidden={!active} importantForAccessibility={active ? 'auto' : 'no-hide-descendants'}
-          style={[styles.clip, { left: entry.frame.left, top: entry.frame.top + top,
-            width: entry.frame.width, height: entry.frame.height - top - bottom,
-            backgroundColor: showWallpaper && active ? 'transparent' : colors.surface, opacity: active || key === coveredTaskKey ? 1 : 0 }]}>
-          <View collapsable={false} style={{ position: 'absolute', top: -top, width: entry.frame.width, height: entry.frame.height }}>
-            {content}
-          </View>
-        </View>;
-      })}
+      {[...entries].filter(([key]) => allowed.has(key)).map(([key, entry]) => (
+        <ResidentHistoryItem
+          key={key}
+          entryKey={key}
+          entry={entry}
+          active={onTaskRoute && entry.focused}
+          covered={key === coveredTaskKey}
+          foreground={foreground}
+          namespace={namespace}
+          showWallpaper={showWallpaper}
+          surfaceColor={colors.surface}
+        />
+      ))}
       {onTaskRoute ? [...overlays].map(([owner, content]) => <View key={owner}
         pointerEvents="box-none" style={styles.overlay}>{content}</View>) : null}
     </View>
   </Context.Provider>;
 }
 
-export function RecentMessageHistories({ activeKey, children, topInset = 0, bottomInset = 0, interactive = true, ready = true }: {
+export function RecentMessageHistories({ activeKey, children, topInset = 0, bottomInset = 0, interactive = true, ready = true, syncPaneWidth = false }: {
   activeKey: string; children: ReactNode; topInset?: number; bottomInset?: number; interactive?: boolean; ready?: boolean;
+  syncPaneWidth?: boolean;
 }) {
   const context = useContext(Context);
   if (!context) throw new Error('RecentMessageHistoriesProvider is missing');
@@ -154,18 +265,18 @@ export function RecentMessageHistories({ activeKey, children, topInset = 0, bott
   const route = useContext(NavigationRouteContext);
   const viewport = usePaneViewport();
   const anchor = useRef<ViewInstance>(null);
-  const [frame, setFrame] = useState<Frame | null>(null);
+  const [frame, setFrame] = useState<(Frame & { paneWidth: number }) | null>(null);
   const revision = useRef(0);
   const measure = useCallback(() => {
     const version = ++revision.current;
     anchor.current?.measureInWindow((x, y, width, height) => {
       host.current?.measureInWindow((hostX, hostY) => {
         if (version !== revision.current || width <= 0 || height <= 0) return;
-        const next = { left: x - hostX, top: y - hostY, width, height };
-        setFrame(previous => previous && Object.keys(next).every(k => previous[k as keyof Frame] === next[k as keyof Frame]) ? previous : next);
+        const next = { left: x - hostX, top: y - hostY, width, height, paneWidth: viewport.width };
+        setFrame(previous => previous && Object.keys(next).every(k => previous[k as keyof typeof next] === next[k as keyof typeof next]) ? previous : next);
       });
     });
-  }, [host]);
+  }, [host, viewport.width]);
   useLayoutEffect(() => { measure(); return () => { ++revision.current; }; }, [measure, focused, viewport.width, viewport.height]);
   useLayoutEffect(() => {
     const task = getRecentTasks().find(task => recentTaskKey(task.params) === activeKey);
@@ -188,9 +299,10 @@ export function RecentMessageHistories({ activeKey, children, topInset = 0, bott
   );
   useLayoutEffect(() => {
     if (!frame || needsResidentHistoryUpgrade) return;
+    if (Platform.OS === 'android' && syncPaneWidth && focused && ready && interactive && frame.paneWidth !== viewport.width) return;
     publish({ key: activeKey, owner, frame, focused, ready, topInset, bottomInset, interactive, navigation, route,
       children: wrappedChildren });
-  }, [publish, activeKey, owner, frame, focused, ready, topInset, bottomInset, interactive, navigation, route, wrappedChildren]);
+  }, [publish, activeKey, owner, frame, focused, ready, topInset, bottomInset, interactive, navigation, route, wrappedChildren, syncPaneWidth, viewport.width]);
   if (needsResidentHistoryUpgrade) return <View style={styles.container}>
     <MessageHistoryPositioning.Provider value={focused && context.foreground}>
       <MessageHistoryActive.Provider value={focused}>{children}</MessageHistoryActive.Provider>

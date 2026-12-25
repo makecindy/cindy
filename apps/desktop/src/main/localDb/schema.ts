@@ -100,6 +100,8 @@ const SESSION_SOURCES = [
   'wechat',
   'dingtalk',
   'wecom',
+  'wecom-hook',
+  'dingtalk-hook',
   'imessage',
   'scheduler',
   'learn',
@@ -128,7 +130,7 @@ export const sessions = sqliteTable(
     scheduledModelBaseline: text('scheduled_model_baseline'),
     pendingModelChoice: text('pending_model_choice'),
     effort: text('effort', {
-      enum: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+      enum: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
     })
       .notNull()
       .default('high'),
@@ -200,6 +202,7 @@ export const sessions = sqliteTable(
     activeTurnStartedAt: integer('active_turn_started_at'),
     activeTurnPid: integer('active_turn_pid'),
     lastTurnEndedAt: integer('last_turn_ended_at'),
+    lastTurnInboxPolicy: text('last_turn_inbox_policy', { enum: ['silent', 'notify'] }),
     listPreview: text('list_preview'),
     listPreviewRole: text('list_preview_role'),
     listMessageCount: integer('list_message_count'),
@@ -707,10 +710,21 @@ export const messages = sqliteTable(
     uniqSessionClient: uniqueIndex('uniq_messages_session_client').on(t.sessionId, t.clientId),
     idxSessionCreated: index('idx_messages_session_created').on(t.sessionId, t.createdAt),
     idxCreatedAtId: index('idx_messages_created_at').on(t.createdAt, t.id),
-    idxRewindAt: index('idx_messages_rewind_at').on(t.rewindAt),
+    idxRewindAt: index('idx_messages_rewind_at')
+      .on(t.rewindAt)
+      .where(sql`${t.rewindAt} IS NOT NULL`),
     idxActiveErrorTail: index('idx_messages_active_error_tail')
       .on(t.sessionId, t.createdAt)
       .where(sql`${t.role} = 'error' AND ${t.rewindAt} IS NULL`),
+    idxSessionBoundary: index('idx_messages_session_boundary')
+      .on(t.sessionId, t.createdAt)
+      .where(sql`${t.role} IN ('context_rebuild', 'agent_switch')`),
+    idxSessionVisible: index('idx_messages_session_visible')
+      .on(t.sessionId, t.createdAt)
+      .where(sql`${t.role} IN ('user', 'assistant') AND ${t.rewindAt} IS NULL`),
+    idxSessionAuthority: index('idx_messages_session_authority')
+      .on(t.sessionId, t.createdAt)
+      .where(sql`${t.role} IN ('user', 'ask_user', 'plan_review') AND ${t.rewindAt} IS NULL`),
   }),
 );
 
@@ -1144,7 +1158,7 @@ export const schedules = sqliteTable(
     providerId: text('provider_id'),
     agentDeviceId: text('agent_device_id'),
     effort: text('effort', {
-      enum: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+      enum: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'],
     }),
     modelGroup: text('model_group'),
     fastMode: speedSetting('fast_mode').notNull().default(false),
@@ -1695,6 +1709,32 @@ export const mediaInvocations = sqliteTable(
     byOwnerState: index('media_invocations_owner_state_idx').on(t.owner, t.state),
   }),
 );
+
+export const videoSettlements = sqliteTable('video_settlements', {
+  ref: text('ref').primaryKey(),
+  owner: text('owner').notNull(),
+  taskId: text('task_id').notNull(),
+  gatewayOrigin: text('gateway_origin').notNull(),
+  pollPath: text('poll_path').notNull(),
+  model: text('model').notNull(),
+  providerName: text('provider_name'),
+  sessionId: text('session_id'),
+  userClientId: text('user_client_id'),
+  scheduleId: text('schedule_id'),
+  createdAt: integer('created_at').notNull(),
+  observedAt: integer('observed_at').notNull(),
+  attempt: integer('attempt').notNull(),
+  nextCheckAt: integer('next_check_at'),
+  currency: text('currency', { enum: ['CNY', 'USD'] }).notNull(),
+  state: text('state', { enum: ['pending', 'complete'] }).notNull(),
+  chargedAmount: text('charged_amount'),
+  settlementId: text('settlement_id'),
+  outcome: text('outcome'),
+}, t => ({
+  byTask: uniqueIndex('video_settlements_owner_task_idx').on(t.owner, t.gatewayOrigin, t.pollPath),
+  byDue: index('video_settlements_owner_due_idx').on(t.owner, t.state, t.nextCheckAt),
+  byTurn: index('video_settlements_owner_turn_idx').on(t.owner, t.sessionId, t.userClientId),
+}));
 
 export const ghostCards = sqliteTable(
   'ghost_cards',

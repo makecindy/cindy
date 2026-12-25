@@ -6,13 +6,51 @@ import { act, createContext, createElement, useEffect, useImperativeHandle, useR
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { setStructuredDiagnosticSink } from '@/debug/structuredDiagnosticEvents';
 const state = vi.hoisted(() => ({ focused: true, onTask: true, width: 390, height: 844, native: false, upgrade: false,
+  measurements: null as Array<() => void> | null,
   sheetParams: {} as Record<string, string> }));
 const paper = vi.hoisted(() => ({ selected: 'none', appearance: { visibility: 100 } }));
 vi.mock('@/theme/wallpaper', async importOriginal => ({
   ...await importOriginal<typeof import('@/theme/wallpaper')>(), useWallpaper: () => paper,
 }));
-const appLifecycle = vi.hoisted(() => ({ currentState: 'active', listeners: new Set<(state: string) => void>() }));
+const appLifecycle = vi.hoisted(() => ({ currentState: 'active', listeners: new Set<(state: string) => void>(), warnings: new Set<() => void>() }));
+const trim = vi.hoisted(() => ({
+  platform: 'android',
+  available: false,
+  listener: undefined as ((event: { id: number }) => void) | undefined,
+  consumeTrim: vi.fn((_id: number) => true),
+  remove: vi.fn(),
+  release: vi.fn(() => ({ messageCacheMiBTotal: 1, evictedCount: 1 })),
+  clearImageMemoryCache: vi.fn(async () => true),
+  clearImageDiskCache: vi.fn(async () => true),
+  clearWebViewRuntimeCache: vi.fn(),
+}));
+vi.mock('expo-image', () => ({
+  Image: {
+    clearMemoryCache: trim.clearImageMemoryCache,
+    clearDiskCache: trim.clearImageDiskCache,
+  },
+}));
+const mermaidHtmlLoad = vi.hoisted(() => ({ count: 0 }));
+vi.mock('@/session/mermaidWebViewHtml', async (importOriginal) => {
+  mermaidHtmlLoad.count += 1;
+  return importOriginal<typeof import('@/session/mermaidWebViewHtml')>();
+});
+vi.mock('@/session/webviewRuntimeAssets', () => ({
+  clearWebViewRuntimeCache: trim.clearWebViewRuntimeCache,
+  getCachedMermaidRuntime: () => null,
+}));
+vi.mock('expo-modules-core', () => ({
+  requireOptionalNativeModule: (name: string) => name === 'CindyHistoryPressure' && trim.available ? {
+    addListener: (event: string, listener: typeof trim.listener) => {
+      expect(event).toBe('onHistoryTrim');
+      trim.listener = listener;
+      return { remove: trim.remove };
+    },
+    consumeTrim: trim.consumeTrim,
+  } : null,
+}));
 const companionQueries = vi.hoisted(() => ({ pending: [] as Array<() => void>, push: vi.fn(), invoke: vi.fn() }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ accountGeneration: 1 }) }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ connectionEpoch: 1, invoke: companionQueries.invoke }) }));
@@ -59,6 +97,8 @@ vi.mock('@/session/SessionPaneDivider', () => ({ useSessionPaneDivider: () => ({
   PaneEdgeInsetProvider: ({ children }: any) => children, usePaneEdgeInset: () => 0 }));
 vi.mock('@/platform/gestureHandler', () => ({ GestureDetector: ({ children }: any) => children }));
 vi.mock('@/session/remoteSessionStore', () => ({
+  remoteSessionStore: { releaseIdleMessageCaches: trim.release },
+  countRemoteSessionStoreSubscribers: () => 5,
   RemoteSessionStoreSubscriptionGate: ({ children, enabled }: { children: ReactNode; enabled: boolean }) =>
     <div data-store-gate={String(enabled)}>{children}</div>,
 }));
@@ -75,26 +115,37 @@ vi.mock('react-native', () => ({
   AppState: {
     get currentState() { return appLifecycle.currentState; },
     addEventListener: (_event: string, listener: (state: string) => void) => {
+      if (_event === 'memoryWarning') {
+        const notify = () => listener('');
+        appLifecycle.warnings.add(notify);
+        return { remove: () => appLifecycle.warnings.delete(notify) };
+      }
       appLifecycle.listeners.add(listener);
       return { remove: () => appLifecycle.listeners.delete(listener) };
     },
   },
-  Platform: { OS: 'android', select: (values: Record<string, unknown>) => values.android ?? values.default },
+  Platform: { get OS() { return trim.platform; }, select: (values: Record<string, unknown>) => values.android ?? values.default },
   StyleSheet: { create: (styles: unknown) => styles },
   View: ({ children, pointerEvents, accessibilityElementsHidden, ref, style, onLayout }: {
     children: ReactNode; pointerEvents?: string; accessibilityElementsHidden?: boolean; ref: Ref<unknown>; style?: unknown; onLayout?: () => void;
   }) => {
     useImperativeHandle(ref, () => ({
-      measureInWindow: (fn: (...args: number[]) => void) => fn(0, 0, state.width, state.height),
+      measureInWindow: (fn: (...args: number[]) => void) => {
+        const { width, height } = state;
+        if (state.measurements) state.measurements.push(() => fn(0, 0, width, height));
+        else fn(0, 0, width, height);
+      },
       measureLayout: (_host: unknown, fn: (...args: number[]) => void) => fn(0, 0, state.width, state.height),
     }), []);
     useEffect(() => { onLayout?.(); }, [onLayout]);
     return <div data-input={pointerEvents} aria-hidden={accessibilityElementsHidden} data-layout={JSON.stringify(style)}>{children}</div>;
   },
 }));
-import { RecentMessageHistories, RecentMessageHistoriesProvider, MessageHistoryOverlay, useMessageHistoryActive, useMessageHistoryPositioning } from '@/session/RecentMessageHistories';
+import { RecentMessageHistories, RecentMessageHistoriesProvider, MessageHistoryOverlay, releaseAndroidIdleMemoryCaches, useMessageHistoryActive, useMessageHistoryPositioning } from '@/session/RecentMessageHistories';
+import { registerMemoryPressureReleaser } from '@/session/memoryPressureRegistry';
 import { ResidentHomeList, ResidentHomeListProvider, useResidentHomeList } from '@/session/ResidentHomeList';
-import { recentTaskKey, rememberRecentTask } from '@/session/recentTasks';
+import { clearRemoteHistoryViews, findRemoteHistoryView, getRemoteHistoryView, mountRemoteHistoryView } from '@/session/remoteHistoryViews';
+import { getRecentTasks, recentTaskKey, rememberRecentTask } from '@/session/recentTasks';
 import { useCompanionThreads } from '@/session/CompanionThreads';
 import { MessageRenderer } from '@/session/MessageRenderer';
 import { SessionMessageHistory } from '@/session/SessionMessageHistory';
@@ -147,12 +198,12 @@ describe('resident five-task message lists outside route lifetimes', () => {
       </ResidentHomeList> : <button data-inline-task-list="true">Inline tasks</button>}
     </div>;
   }
-  async function show(id: string | null, text = id ?? '', ready = true) {
+  async function show(id: string | null, text = id ?? '', ready = true, syncPaneWidth = false) {
     state.onTask = id !== null;
     await act(async () => {
       if (id) remember(id);
       root.render(<RecentMessageHistoriesProvider>{id ?
-        <RecentMessageHistories key={id} activeKey={key(id)} ready={ready} topInset={ready ? 90 : 0} bottomInset={ready ? 80 : 0}>
+        <RecentMessageHistories key={id} activeKey={key(id)} ready={ready} syncPaneWidth={syncPaneWidth} topInset={ready ? 90 : 0} bottomInset={ready ? 80 : 0}>
           <History id={id} text={text} />
         </RecentMessageHistories> : <p>Home</p>}
       </RecentMessageHistoriesProvider>);
@@ -162,14 +213,222 @@ describe('resident five-task message lists outside route lifetimes', () => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     setMobileAuthOwner(null); setMobileAuthOwner('one'); state.focused = true; state.onTask = true;
     state.width = 390; state.height = 844;
+    state.measurements = null;
     state.native = false; state.upgrade = false; paper.selected = 'none'; paper.appearance.visibility = 100;
     appLifecycle.currentState = 'active';
+    trim.platform = 'android'; trim.available = false; trim.listener = undefined;
+    trim.consumeTrim.mockReset(); trim.release.mockClear(); trim.remove.mockClear();
+    trim.clearImageMemoryCache.mockClear(); trim.clearImageDiskCache.mockClear();
+    trim.clearWebViewRuntimeCache.mockClear();
     state.sheetParams = {};
     mounts.clear(); unmounts.length = 0;
     companionQueries.pending = []; companionQueries.invoke.mockReset();
     container = document.createElement('div'); root = createRoot(container);
   });
-  afterEach(async () => { await act(async () => root.unmount()); });
+  afterEach(async () => { await act(async () => root.unmount()); clearRemoteHistoryViews(); });
+
+  function mountHistory(id: string, text: string) {
+    const reader = { readHistoryView: vi.fn(), readWorkDetails: vi.fn(), setHistoryExpanded: vi.fn(async () => undefined) };
+    const entry = getRemoteHistoryView('pc', id, reader);
+    const release = mountRemoteHistoryView(entry, reader, false);
+    entry.view.applyPrefetchedSnapshot({
+      ...entry.view.getSnapshot(), ready: true,
+      items: [{ type: 'messages', key: id, messages: [{ id, clientId: id, sessionId: id, role: 'assistant',
+        content: text, toolUseId: null, agentMeta: null, createdAt: '2026-09-08T00:00:00Z' }] }],
+    });
+    return release;
+  }
+
+  it('unmounts the detached native tree when its controller exceeds the history budget without losing the route', async () => {
+    state.native = true;
+    await show('a');
+    const release = mountHistory('a', 'x'.repeat(17 * 1024 * 1024));
+    await show('b');
+    await act(async () => release());
+    expect(findRemoteHistoryView('pc', 'a')).toBeUndefined();
+    expect(unmounts).toEqual(['a']);
+    expect(getRecentTasks().map(task => task.params.sessionId)).toEqual(['a', 'b']);
+    await show('a', 'fresh');
+    expect(mounts.get('a')).toBe(2);
+    expect(container.querySelector('[data-task="a"]')?.textContent).toBe('fresh:0');
+  });
+
+  it.each(['ios', 'android'])('keeps memory warnings working without the trim listener on %s', async platform => {
+    trim.platform = platform;
+    trim.available = platform === 'ios';
+    state.native = true;
+    const idleReleaser = vi.fn();
+    const unregister = registerMemoryPressureReleaser('test-platform-scope', idleReleaser);
+    let releaseActive: (() => void) | undefined;
+    try {
+      await show('a');
+      const release = mountHistory('a', 'old');
+      await show('b');
+      releaseActive = mountHistory('b', 'current');
+      await act(async () => release());
+      expect(findRemoteHistoryView('pc', 'a')).toBeDefined();
+      expect(unmounts).toEqual([]);
+      expect(trim.listener).toBeUndefined();
+      await act(async () => appLifecycle.warnings.forEach(listener => listener()));
+      expect(unmounts).toEqual(['a']);
+      expect(findRemoteHistoryView('pc', 'a')).toBeUndefined();
+      expect(findRemoteHistoryView('pc', 'b')).toBeDefined();
+      expect(mounts.get('b')).toBe(1);
+      expect(trim.clearImageDiskCache).not.toHaveBeenCalled();
+      if (platform === 'android') {
+        expect(trim.clearImageMemoryCache).toHaveBeenCalledTimes(1);
+        expect(trim.clearWebViewRuntimeCache).toHaveBeenCalledTimes(1);
+        expect(idleReleaser).toHaveBeenCalledTimes(1);
+      } else {
+        expect(trim.clearImageMemoryCache).not.toHaveBeenCalled();
+        expect(trim.clearWebViewRuntimeCache).not.toHaveBeenCalled();
+        expect(idleReleaser).not.toHaveBeenCalled();
+      }
+    } finally {
+      unregister();
+      releaseActive?.();
+    }
+  });
+  async function changeState(next: string) {
+    await act(async () => {
+      appLifecycle.currentState = next;
+      appLifecycle.listeners.forEach(listener => listener(next));
+    });
+  }
+
+  it('only trims detached histories on confirmed background pressure and ignores late events after removal', async () => {
+    trim.available = true;
+    await show('a');
+    const leave = mountHistory('a', 'old');
+    await show('b');
+    const active = mountHistory('b', 'current');
+    await act(async () => leave());
+    const notify = trim.listener!;
+    await changeState('background');
+    expect(trim.release).not.toHaveBeenCalled();
+    expect(findRemoteHistoryView('pc', 'a')).toBeDefined();
+    trim.consumeTrim.mockReturnValueOnce(false);
+    await act(async () => notify({ id: 1 }));
+    expect(trim.release).not.toHaveBeenCalled();
+    await act(async () => { notify({ id: 2 }); notify({ id: 3 }); });
+    expect(trim.release).toHaveBeenCalledTimes(1);
+    expect(trim.clearImageMemoryCache).toHaveBeenCalledTimes(1);
+    expect(trim.clearImageDiskCache).not.toHaveBeenCalled();
+    expect(trim.clearWebViewRuntimeCache).toHaveBeenCalledTimes(1);
+    expect(findRemoteHistoryView('pc', 'a')).toBeUndefined();
+    expect(findRemoteHistoryView('pc', 'b')).toBeDefined();
+    expect(unmounts).toEqual(['a']);
+    await act(async () => root.render(null));
+    expect(trim.remove).toHaveBeenCalledTimes(1);
+    notify({ id: 4 });
+    expect(trim.consumeTrim).toHaveBeenCalledTimes(3);
+    active();
+  });
+
+  it('reports heap signals with the lists and windows held before any release', async () => {
+    const sink = vi.fn();
+    let usedBytes = 100 * 1024 * 1024;
+    const reported = () => sink.mock.calls.map(([event]) => ({ code: event.code, meta: event.meta }));
+    vi.stubGlobal('HermesInternal', { getInstrumentedStats: () => ({
+      js_allocatedBytes: usedBytes, js_heapSize: usedBytes + 200 * 1024 * 1024, js_externalBytes: 30 * 1024 * 1024,
+    }) });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'performance'] });
+    setStructuredDiagnosticSink(sink);
+    try {
+      state.native = true;
+      await show('a');
+      const leave = mountHistory('a', 'old');
+      await show('b');
+      const active = mountHistory('b', 'current');
+      await act(async () => leave());
+      usedBytes = 900 * 1024 * 1024;
+      await act(async () => vi.advanceTimersByTime(300_000));
+      expect(reported()).toEqual([{ code: 'MOBILE_HEAP_GROWTH', meta: {
+        appState: 'active', heapGrowthMiBTotal: 800, heapMiBTotal: 900, foregroundElapsedMs: 300_000,
+        openedTaskCount: 1, heapSizeMiBTotal: 1_100, externalMiBTotal: 30,
+        historyConsumerCount: 1, detachedCount: 1, historyMessageCount: 2, storeSubscriberCount: 5,
+      } }]);
+      sink.mockClear();
+      usedBytes = 1_600 * 1024 * 1024;
+      await act(async () => vi.advanceTimersByTime(30_000));
+      expect(reported()).toEqual([{ code: 'MOBILE_HEAP_HIGH', meta: expect.objectContaining({
+        heapMiBTotal: 1_600, heapSizeMiBTotal: 1_800, historyConsumerCount: 1, detachedCount: 1, historyMessageCount: 2,
+      }) }]);
+      expect(findRemoteHistoryView('pc', 'a')).toBeUndefined();
+      active();
+    } finally {
+      setStructuredDiagnosticSink(null);
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('runs registered memory pressure releasers and isolates failures without skipping session cache cleanup', async () => {
+    const idleReleaser = vi.fn();
+    const unregisterBroken = registerMemoryPressureReleaser('test-broken', () => {
+      throw new Error('boom');
+    });
+    const unregisterIdle = registerMemoryPressureReleaser('test-idle', idleReleaser);
+    try {
+      await show('a');
+      await act(async () => appLifecycle.warnings.forEach(listener => listener()));
+      expect(idleReleaser).toHaveBeenCalledTimes(1);
+      expect(trim.clearImageMemoryCache).toHaveBeenCalledTimes(1);
+      expect(trim.clearImageDiskCache).not.toHaveBeenCalled();
+      expect(trim.clearWebViewRuntimeCache).toHaveBeenCalledTimes(1);
+      expect(trim.release).toHaveBeenCalledTimes(1);
+    } finally {
+      unregisterBroken();
+      unregisterIdle();
+    }
+  });
+
+  it('clears Mermaid HTML runtime cache only on Android without eagerly loading mermaidWebViewHtml on cleanup', async () => {
+    trim.platform = 'android';
+    releaseAndroidIdleMemoryCaches();
+    expect(mermaidHtmlLoad.count).toBe(0);
+
+    const { buildMermaidWebViewHtml, clearMermaidWebViewHtmlCache } = await import('@/session/mermaidWebViewHtml');
+    expect(mermaidHtmlLoad.count).toBe(1);
+    const runtimeJs = 'window.mermaid={version:"android-only-probe"};';
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    try {
+      clearMermaidWebViewHtmlCache();
+      const firstHtml = buildMermaidWebViewHtml('graph TD\nA --> B', { mermaidJs: runtimeJs });
+      expect(stringifySpy.mock.calls.filter(([value]) => value === runtimeJs)).toHaveLength(1);
+
+      trim.platform = 'ios';
+      releaseAndroidIdleMemoryCaches();
+      expect(buildMermaidWebViewHtml('graph TD\nA --> B', { mermaidJs: runtimeJs })).toBe(firstHtml);
+      expect(stringifySpy.mock.calls.filter(([value]) => value === runtimeJs)).toHaveLength(1);
+
+      trim.platform = 'android';
+      releaseAndroidIdleMemoryCaches();
+      const rebuiltHtml = buildMermaidWebViewHtml('graph TD\nA --> B', { mermaidJs: runtimeJs });
+      expect(rebuiltHtml).toBe(firstHtml);
+      expect(stringifySpy.mock.calls.filter(([value]) => value === runtimeJs)).toHaveLength(2);
+    } finally {
+      clearMermaidWebViewHtmlCache();
+      stringifySpy.mockRestore();
+    }
+  });
+
+  it('waits for background state when native pressure arrives first and drops stale events on resume', async () => {
+    trim.available = true;
+    await show('a');
+    trim.listener!({ id: 1 });
+    expect(trim.release).not.toHaveBeenCalled();
+    await changeState('active');
+    await changeState('background');
+    expect(trim.consumeTrim).not.toHaveBeenCalled();
+    await changeState('active');
+    trim.listener!({ id: 2 });
+    expect(trim.release).not.toHaveBeenCalled();
+    await changeState('background');
+    expect(trim.consumeTrim).toHaveBeenCalledExactlyOnceWith(2);
+    expect(trim.release).toHaveBeenCalledTimes(1);
+  });
+
   it('exposes the task wallpaper through the active Android history only while visible', async () => {
     const clip = (id: string) => {
       const owner = container.querySelector(`[data-task="${id}"]`)!.closest<HTMLElement>('[aria-hidden]')!;
@@ -265,6 +524,23 @@ describe('resident five-task message lists outside route lifetimes', () => {
     await show('a');
     expect(container.querySelector<HTMLButtonElement>('[data-task="a"]')!.dataset.positioning).toBe('false');
   });
+  it('publishes the new sidebar state and its measured Android frame together', async () => {
+    state.width = 820;
+    await show('a', 'wide', true, true);
+    const original = container.querySelector<HTMLButtonElement>('button')!;
+    await act(async () => original.click());
+    const measurements: Array<() => void> = [];
+    state.measurements = measurements;
+    state.width = 540;
+    await show('a', 'narrow', true, true);
+    expect(original.textContent).toBe('wide:420');
+    expect(original.closest('[data-layout*="820"]')).not.toBeNull();
+    state.measurements = null;
+    await act(async () => { measurements.forEach(measure => measure()); });
+    expect(container.querySelector('button')).toBe(original);
+    expect(original.textContent).toBe('narrow:420');
+    expect(original.closest('[data-layout*="540"]')).not.toBeNull();
+  });
   it('resizes the same list on rotation without changing its state', async () => {
     await show('a');
     const original = container.querySelector<HTMLButtonElement>('button')!;
@@ -348,11 +624,35 @@ describe('resident five-task message lists outside route lifetimes', () => {
     expect(original.textContent).toBe('fresh:420');
     expect(mounts.get('a')).toBe(1);
   });
-  it('evicts only the least recently used task when opening a sixth', async () => {
-    for (const id of ['a','b','c','d','e','a','f']) await show(id);
+  it('caps native-host resident lists at three and evicts the least recently used task while preserving a side-chat covered parent', async () => {
+    state.native = true;
+    for (const id of ['a', 'b', 'c', 'a', 'd']) await show(id);
     expect(unmounts).toEqual(['b']);
-    expect(container.querySelectorAll('button')).toHaveLength(5);
-    await show('b'); expect(mounts.get('b')).toBe(2);
+    expect(container.querySelectorAll('button')).toHaveLength(3);
+    expect(container.querySelector('[data-task="a"]')).not.toBeNull();
+    expect(container.querySelector('[data-task="c"]')).not.toBeNull();
+    expect(container.querySelector('[data-task="d"]')).not.toBeNull();
+    await show('b');
+    expect(mounts.get('b')).toBe(2);
+    expect(unmounts).toEqual(['b', 'c']);
+    state.sheetParams = { sideChat: '1', sideChatParentId: 'a', deviceId: 'pc' };
+    await show('e');
+    expect(container.querySelector('[data-task="a"]')).not.toBeNull();
+    expect(container.querySelector('[data-task="d"]')).not.toBeNull();
+    expect(container.querySelector('[data-task="b"]')).not.toBeNull();
+    expect(container.querySelector('[data-task="e"]')).not.toBeNull();
+  });
+  it('caps Android JS fallback resident lists at two while preserving a side-chat covered parent', async () => {
+    for (const id of ['a','b','c','d']) await show(id);
+    expect(unmounts).toEqual(['a', 'b']);
+    expect(container.querySelectorAll('button')).toHaveLength(2);
+    expect(container.querySelector('[data-task="c"]')).not.toBeNull();
+    expect(container.querySelector('[data-task="d"]')).not.toBeNull();
+    state.sheetParams = { sideChat: '1', sideChatParentId: 'c', deviceId: 'pc' };
+    await show('e');
+    expect(container.querySelector('[data-task="c"]')).not.toBeNull();
+    expect(container.querySelector('[data-task="d"]')).not.toBeNull();
+    expect(container.querySelector('[data-task="e"]')).not.toBeNull();
   });
   it('pauses hidden lists and disables their input/accessibility without removing them', async () => {
     await show('a'); await show(null);

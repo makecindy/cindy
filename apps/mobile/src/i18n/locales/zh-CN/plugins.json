@@ -293,6 +293,7 @@
       "networkSecretGhCliDetail": "主机按需读取本机 gh 登录令牌，并且只注入 GitHub API 请求；插件代码无法读取或保存令牌。若 gh 不可用，可在插件设置中配置备用 Personal Access Token。",
       "networkSecretOrganizationIdentity": "将使用你的 Cindy 企业身份作为凭证「{{name}}」",
       "networkSecretOrganizationIdentityDetail": "Cindy 会按需签发短时身份断言，仅由主机发送给明确列出的服务域名；插件代码无法读取或保存令牌。",
+      "networkSecretPublicIdentity": "使用 Cindy 身份：向插件后端提供此插件专属的固定 ID（不含邮箱、手机号等联系方式）",
       "networkSecretOauth": "将引导你在 {{host}} 完成 OAuth 授权（{{name}}）",
       "networkSecretOauthDetail": "授权流程与全部令牌由主机代管，插件代码无法读取；客户端凭证由你在本插件详情页自填。下方为其申请的权限范围（scopes）原文，请确认后再放行。",
       "networkConnections": "可连接你添加的 {{label}} 地址",

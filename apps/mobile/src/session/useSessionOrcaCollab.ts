@@ -2,7 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert } from 'react-native';
 import type { ProviderView } from '@cindy/model-providers/registry';
 import type { AgentKind } from '@cindy/model-providers/types';
-import { isOrcaWorkerPrefsWindowUnavailable, parseOrcaWorkerPermissionPreference, type OrcaExecutionDeviceView, type OrcaWorkerPermissionPreference } from '@cindy/device-link';
+import {
+  isOrcaWorkerPrefsWindowUnavailable,
+  isScopedPeer,
+  parseOrcaWorkerPermissionPreference,
+  type OrcaExecutionDeviceView,
+  type OrcaWorkerPermissionPreference,
+} from '@cindy/device-link';
+import { classifySyncErrorCode } from '@/debug/syncErrorCode';
 import type { MobileModelOption } from '@/session/agentCapabilities';
 import {
   archiveOrcaWorker,
@@ -15,6 +22,7 @@ import {
   idleOrcaWorker,
   isOrcaAmbiguousTimeout,
   isOrcaDispatchOutcomeUnconfirmed,
+  isOrcaSettingsDeterministicallyDenied,
   isOrcaUnsupportedError,
   parseOrcaExecutionDevices,
   narrowOrcaWorkerProvider,
@@ -45,7 +53,8 @@ import {
   readOrcaTeamLeadSessionId,
   type OrcaCollaborationSettings,
 } from '@cindy/maker-shared/orca-team';
-import { subscribeRemoteOrcaWorkerChanged, useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { subscribeRemoteOrcaWorkerChanged } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { canSubmitOrcaWorkerForm } from '@/session/ContextSheetCollabView';
 import {
   BUILTIN_ORCA_ROLE_ENTRIES,
@@ -59,6 +68,12 @@ import {
   type OrcaWorkerRoleEntry,
 } from '@/session/orcaWorkerRoles';
 import { normalizeMobileAgentCapabilities } from '@/session/agentCapabilities';
+import {
+  buildAgentCapabilitiesCacheKey,
+  getCachedAgentCapabilities,
+  subscribeAgentCapabilities,
+} from '@/session/agentCapabilitiesCache';
+import { loadMobileAgentCapabilities } from '@/session/loadMobileAgentCapabilities';
 import {
   defaultOrcaWorkerCreationPrefs,
   hasLoadedOrcaWorkerCreationPrefs,
@@ -117,6 +132,18 @@ export interface OrcaWorkerEditDraft {
 const ALL_AGENTS: readonly OrcaWorkerAgentKind[] = ['claude-code', 'codex', 'pi'];
 const EMPTY_MODEL_OPTIONS: readonly MobileModelOption[] = [];
 
+function seedOrcaModelsByAgent(
+  deviceId: string,
+): Partial<Record<OrcaWorkerAgentKind, readonly MobileModelOption[]>> {
+  if (!deviceId) return {};
+  const seeded: Partial<Record<OrcaWorkerAgentKind, readonly MobileModelOption[]>> = {};
+  for (const agent of ALL_AGENTS) {
+    const cached = getCachedAgentCapabilities(buildAgentCapabilitiesCacheKey(deviceId, agent));
+    if (cached) seeded[agent] = cached.availableModels;
+  }
+  return seeded;
+}
+
 export interface OrcaTeamSnapshot {
   workers: OrcaTeamWorker[];
   settings: OrcaCollaborationSettings | null;
@@ -164,6 +191,81 @@ export function beginOptimisticWorkerArchive(
   };
 }
 
+const ORCA_SETTINGS_DENIAL_COOLDOWN_MS = 5 * 60_000;
+
+interface OrcaSettingsReadScope {
+  maker: MobileMakerTransport;
+  deviceId: string | null | undefined;
+  connectionEpoch: number | undefined;
+}
+
+function sameOrcaSettingsScope(a: OrcaSettingsReadScope, b: OrcaSettingsReadScope): boolean {
+  return a.maker === b.maker && a.deviceId === b.deviceId && a.connectionEpoch === b.connectionEpoch;
+}
+
+function useOrcaSettingsReadGate(params: OrcaSettingsReadScope & { source: 'team' | 'worker-form' }) {
+  const { maker, deviceId, connectionEpoch, source } = params;
+  const scopeRef = useRef<OrcaSettingsReadScope>({ maker, deviceId, connectionEpoch });
+  const deniedRef = useRef<(OrcaSettingsReadScope & { until: number }) | null>(null);
+  const lastWarnTagRef = useRef<string | null>(null);
+  const readSeqRef = useRef(0);
+  const settledSeqRef = useRef(0);
+  const barrierSeqRef = useRef(0);
+  const currentScope: OrcaSettingsReadScope = { maker, deviceId, connectionEpoch };
+  if (!sameOrcaSettingsScope(scopeRef.current, currentScope)) {
+    scopeRef.current = currentScope;
+    deniedRef.current = null;
+    lastWarnTagRef.current = null;
+    settledSeqRef.current = readSeqRef.current;
+    barrierSeqRef.current = readSeqRef.current;
+  }
+
+  const read = useCallback((options: { force: boolean }): Promise<unknown> => {
+    const attempt = scopeRef.current;
+    if (isScopedPeer(attempt.deviceId)) return Promise.resolve(null);
+    const deniedState = deniedRef.current;
+    if (!options.force && deniedState && sameOrcaSettingsScope(deniedState, attempt)) {
+      if (Date.now() < deniedState.until) return Promise.resolve(null);
+      deniedRef.current = null;
+    }
+    const ticket = ++readSeqRef.current;
+    return Promise.resolve()
+      .then(() => attempt.maker.orca.getCollaborationSettings?.())
+      .then((value) => {
+        if (!sameOrcaSettingsScope(scopeRef.current, attempt) || ticket <= barrierSeqRef.current) return null;
+        if (ticket > settledSeqRef.current) {
+          settledSeqRef.current = ticket;
+          deniedRef.current = null;
+          lastWarnTagRef.current = null;
+        }
+        return value;
+      })
+      .catch((error) => {
+        if (sameOrcaSettingsScope(scopeRef.current, attempt)) {
+          const denied = isOrcaSettingsDeterministicallyDenied(error);
+          const code = classifySyncErrorCode(error);
+          const warnTag = `${denied ? 'denied' : 'transient'}:${code}`;
+          if (denied && ticket > settledSeqRef.current) {
+            settledSeqRef.current = ticket;
+            barrierSeqRef.current = ticket;
+            deniedRef.current = { ...attempt, until: Date.now() + ORCA_SETTINGS_DENIAL_COOLDOWN_MS };
+          }
+          if (lastWarnTagRef.current !== warnTag) {
+            lastWarnTagRef.current = warnTag;
+            console.warn('[orca-collab] collaboration settings read failed', {
+              source,
+              code,
+              denied,
+            });
+          }
+        }
+        return null;
+      });
+  }, [source]);
+
+  return { scopeRef, read };
+}
+
 export function useOrcaTeam(params: {
   maker: MobileMakerTransport;
   deviceId: string | null;
@@ -183,18 +285,26 @@ export function useOrcaTeam(params: {
   snapshotRef.current = snapshot;
   const teamKeyRef = useRef(`${deviceId ?? ''}\n${leadSessionId ?? ''}`);
   teamKeyRef.current = `${deviceId ?? ''}\n${leadSessionId ?? ''}`;
+  const settingsGate = useOrcaSettingsReadGate({
+    source: 'team',
+    maker,
+    deviceId,
+    connectionEpoch,
+  });
 
-  const refresh = useCallback(async () => {
+  const loadTeam = useCallback(async (forceSettings: boolean) => {
     const generation = ++generationRef.current;
-    if (!leadSessionId) {
+    const attemptMaker = settingsGate.scopeRef.current.maker;
+    const attemptDeviceId = settingsGate.scopeRef.current.deviceId;
+    if (!leadSessionId || isScopedPeer(attemptDeviceId)) {
       setSnapshot(EMPTY_TEAM);
       return;
     }
     setSnapshot((current) => ({ ...current, loading: true }));
     try {
       const [workers, settings] = await Promise.all([
-        makerRef.current.orca.listWorkers(leadSessionId),
-        includeSettings ? makerRef.current.orca.getCollaborationSettings().catch(() => null) : null,
+        attemptMaker.orca.listWorkers(leadSessionId),
+        includeSettings ? settingsGate.read({ force: forceSettings }) : null,
       ]);
       if (generation !== generationRef.current) return;
       setSnapshot((current) => ({
@@ -211,27 +321,29 @@ export function useOrcaTeam(params: {
         error: describeOrcaError(error, 'session.collab.errors.loadFailed'),
       }));
     }
-  }, [includeSettings, leadSessionId]);
+  }, [includeSettings, leadSessionId, settingsGate.read, settingsGate.scopeRef]);
+
+  const refresh = useCallback(() => loadTeam(true), [loadTeam]);
 
   useEffect(() => {
     setSnapshot(EMPTY_TEAM);
-    void refresh();
+    void loadTeam(false);
     return () => { generationRef.current += 1; };
-  }, [deviceId, refresh]);
+  }, [deviceId, loadTeam]);
 
   const seenEpochRef = useRef(connectionEpoch);
   useEffect(() => {
     if (seenEpochRef.current === connectionEpoch) return;
     seenEpochRef.current = connectionEpoch;
-    void refresh();
-  }, [connectionEpoch, refresh]);
+    void loadTeam(false);
+  }, [connectionEpoch, loadTeam]);
 
   useEffect(() => {
-    if (!deviceId || !leadSessionId) return undefined;
+    if (!deviceId || !leadSessionId || isScopedPeer(deviceId)) return undefined;
     return subscribeRemoteOrcaWorkerChanged((pushDeviceId, pushLeadSessionId) => {
-      if (pushDeviceId === deviceId && pushLeadSessionId === leadSessionId) void refresh();
+      if (pushDeviceId === deviceId && pushLeadSessionId === leadSessionId) void loadTeam(false);
     });
-  }, [deviceId, leadSessionId, refresh]);
+  }, [deviceId, leadSessionId, loadTeam]);
 
   const dropWorker = useCallback((worker: OrcaTeamWorker) => {
     const teamKey = teamKeyRef.current;
@@ -373,6 +485,9 @@ export function useOrcaWorkerForm(params: {
     ? params.executionMakerForDevice(form.executionDeviceId)
     : maker, [form.executionDeviceId, maker, params.executionMakerForDevice]);
   const [executionDevices, setExecutionDevices] = useState<OrcaExecutionDeviceView[]>([]);
+  const [remoteWorkerModel, setRemoteWorkerModel] = useState<OrcaCollaborationSettings['remoteWorkerModel']>();
+  const beforeRemoteModel = useRef<Pick<OrcaWorkerFormValue,
+    'agent' | 'model' | 'modelGroup' | 'modelSelectionExplicit' | 'agentDeviceId'> | undefined>(undefined);
   const workerAgentLocationSelectable = params.agentLocationSelectable === true
     && (!form.executionDeviceId || executionDevices.some(device => device.deviceId === form.executionDeviceId && device.supportsAgentDevice === true));
   agentLocationSelectableRef.current = workerAgentLocationSelectable;
@@ -406,7 +521,14 @@ export function useOrcaWorkerForm(params: {
   }, [memoryHome]);
   const [agents, setAgents] = useState<readonly OrcaWorkerAgentKind[]>(ALL_AGENTS);
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
-  const [modelsByAgent, setModelsByAgent] = useState<Partial<Record<OrcaWorkerAgentKind, readonly MobileModelOption[]>>>({});
+  const executionDeviceId = form.executionDeviceId && params.executionMakerForDevice
+    ? form.executionDeviceId
+    : (taskHostDeviceId ?? '');
+  const executionDeviceIdRef = useRef(executionDeviceId);
+  executionDeviceIdRef.current = executionDeviceId;
+  const [modelsByAgent, setModelsByAgent] = useState<Partial<Record<OrcaWorkerAgentKind, readonly MobileModelOption[]>>>(
+    () => seedOrcaModelsByAgent(executionDeviceId),
+  );
   const makerRef = useRef(executionMaker);
   makerRef.current = executionMaker;
   const formRef = useRef(form);
@@ -477,24 +599,44 @@ export function useOrcaWorkerForm(params: {
   const leadMakerRef = useRef(maker);
   useEffect(() => {
     if (leadMakerRef.current !== maker || !params.executionDevicesEnabled) {
+      const local = leadMakerRef.current === maker ? beforeRemoteModel.current : undefined;
+      beforeRemoteModel.current = undefined;
+      setRemoteWorkerModel(undefined);
       leadMakerRef.current = maker;
       setExecutionDevices([]);
       setExecutionDevicesError(null);
       setForm((current) => current.executionDeviceId
-        ? { ...current, executionDeviceId: undefined, remoteDirMode: undefined, remoteDir: undefined, model: null, modelSelectionExplicit: false }
+        ? { ...current, executionDeviceId: undefined, remoteDirMode: undefined, remoteDir: undefined,
+          model: null, modelSelectionExplicit: false, ...local }
         : current);
     }
   }, [maker, params.executionDevicesEnabled]);
+  const executionSettingsGate = useOrcaSettingsReadGate({
+    source: 'worker-form',
+    maker,
+    deviceId: taskHostDeviceId,
+    connectionEpoch,
+  });
+  const wasExecutionFormActiveRef = useRef(false);
   useEffect(() => {
-    if (!active || !params.executionDevicesEnabled) {
+    const opening = active && !wasExecutionFormActiveRef.current;
+    wasExecutionFormActiveRef.current = active;
+    if (!active || !params.executionDevicesEnabled || isScopedPeer(taskHostDeviceId)) {
       setExecutionDevicesLoading(false);
       return undefined;
     }
     let cancelled = false;
     setExecutionDevicesLoading(true);
     setExecutionDevicesError(null);
-    void maker.orca.listExecutionDevices()
-      .then((value) => { if (!cancelled) setExecutionDevices(parseOrcaExecutionDevices(value)); })
+    void Promise.all([
+      maker.orca.listExecutionDevices(),
+      executionSettingsGate.read({ force: opening }),
+    ])
+      .then(([value, settings]) => {
+        if (cancelled) return;
+        setRemoteWorkerModel(parseOrcaCollaborationSettings(settings).remoteWorkerModel);
+        setExecutionDevices(parseOrcaExecutionDevices(value));
+      })
       .catch((error) => {
         if (cancelled) return;
         setExecutionDevices([]);
@@ -504,7 +646,7 @@ export function useOrcaWorkerForm(params: {
       })
       .finally(() => { if (!cancelled) setExecutionDevicesLoading(false); });
     return () => { cancelled = true; };
-  }, [active, connectionEpoch, maker, params.executionDevicesEnabled]);
+  }, [active, connectionEpoch, executionSettingsGate.read, maker, params.executionDevicesEnabled, taskHostDeviceId]);
 
   useEffect(() => {
     formEpochRef.current += 1;
@@ -532,20 +674,40 @@ export function useOrcaWorkerForm(params: {
   const converge = useCallback((agent: OrcaWorkerAgentKind) => {
     const generation = ++convergeGenRef.current;
     const source = makerRef.current;
-    source.getCapabilities(agent)
-      .then((raw) => {
-        const capabilities = normalizeMobileAgentCapabilities(raw);
-        if (capabilities && makerRef.current === source) {
-          setModelsByAgent((current) => ({ ...current, [agent]: capabilities.availableModels }));
-        }
-        if (generation !== convergeGenRef.current || makerRef.current !== source) return;
-        setForm((current) => (current.agent === agent && !current.modelSelectionExplicit
-          && !orcaWorkerAgentElsewhere(current, leadAgentDeviceIdRef.current)
-          ? { ...current, model: convergeOrcaWorkerModel(current.model, capabilities) }
-          : current));
-      })
+    const targetDeviceId = executionDeviceIdRef.current;
+    const applyCapabilities = (capabilities: ReturnType<typeof normalizeMobileAgentCapabilities>) => {
+      if (capabilities && makerRef.current === source) {
+        setModelsByAgent((current) => ({ ...current, [agent]: capabilities.availableModels }));
+      }
+      if (generation !== convergeGenRef.current || makerRef.current !== source) return;
+      setForm((current) => (current.agent === agent && !current.modelSelectionExplicit
+        && !orcaWorkerAgentElsewhere(current, leadAgentDeviceIdRef.current)
+        ? { ...current, model: convergeOrcaWorkerModel(current.model, capabilities) }
+        : current));
+    };
+    loadMobileAgentCapabilities({
+      deviceId: targetDeviceId,
+      agentKind: agent,
+      getCapabilities: () => source.getCapabilities(agent),
+    })
+      .then((capabilities) => applyCapabilities(capabilities))
       .catch(() => undefined);
   }, []);
+
+  useEffect(() => {
+    if (!active || !executionDeviceId) return;
+    const unsubs = ALL_AGENTS.map((agent) =>
+      subscribeAgentCapabilities(executionDeviceId, agent, (next) => {
+        if (!next || executionDeviceIdRef.current !== executionDeviceId) return;
+        setModelsByAgent((current) =>
+          current[agent] === next.availableModels ? current : { ...current, [agent]: next.availableModels },
+        );
+      }),
+    );
+    return () => {
+      for (const off of unsubs) off();
+    };
+  }, [active, executionDeviceId]);
 
   const leadHasWorkRef = useRef(params.leadHasWork !== false);
   leadHasWorkRef.current = params.leadHasWork !== false;
@@ -839,8 +1001,8 @@ export function useOrcaWorkerForm(params: {
     convergeGenRef.current += 1;
     agentsRef.current = ALL_AGENTS;
     setAgents(ALL_AGENTS);
-    setModelsByAgent({});
-  }, [executionMaker]);
+    setModelsByAgent(seedOrcaModelsByAgent(executionDeviceId));
+  }, [executionDeviceId, executionMaker]);
 
   useEffect(() => {
     if (!active) return undefined;
@@ -884,6 +1046,7 @@ export function useOrcaWorkerForm(params: {
   }, [active, connectionEpoch, converge, currentPrefs, executionMaker]);
 
   const restore = useCallback((value: OrcaWorkerFormValue) => {
+    beforeRemoteModel.current = undefined;
     formEpochRef.current += 1;
     agentChosenRef.current = true;
     convergeGenRef.current += 1;
@@ -895,6 +1058,7 @@ export function useOrcaWorkerForm(params: {
   }, [loadRoles]);
 
   const reset = useCallback(() => {
+    beforeRemoteModel.current = undefined;
     const epoch = ++formEpochRef.current;
     touchedRef.current = false;
     setPermissionChosen(false);
@@ -960,7 +1124,7 @@ export function useOrcaWorkerForm(params: {
     const submitted = {
       ...choice,
       agent: fallbackBuiltInAgent,
-      keepBuiltInPrefs: choice.agent === 'acp' || isCustomModelGroup,
+      keepBuiltInPrefs: choice.agent === 'acp' || isCustomModelGroup || !!choice.model?.fromRemoteDefault,
       model: choice.agent === 'acp' || isCustomModelGroup || agentDeviceId !== null || choice.executionDeviceId
         ? null
         : choice.model,
@@ -1013,27 +1177,37 @@ export function useOrcaWorkerForm(params: {
     touchedRef.current = true;
     if ('executionDeviceId' in next && next.executionDeviceId !== formRef.current.executionDeviceId) {
       convergeGenRef.current += 1;
+      const preset = next.executionDeviceId ? remoteWorkerModel : undefined;
+      if (!formRef.current.executionDeviceId) {
+        const { agent, model, modelGroup, modelSelectionExplicit, agentDeviceId } = formRef.current;
+        beforeRemoteModel.current = preset ? { agent, model, modelGroup, modelSelectionExplicit, agentDeviceId } : undefined;
+      }
+      const local = next.executionDeviceId ? undefined : beforeRemoteModel.current;
+      if (!next.executionDeviceId) beforeRemoteModel.current = undefined;
       setForm((current) => ({
         ...current,
         ...next,
-        agent: next.executionDeviceId && current.agent === 'acp'
-          ? (agentsRef.current[0] ?? 'claude-code')
-          : current.agent,
-        model: null,
+        agent: preset?.agent ?? (current.model?.fromRemoteDefault ? currentPrefs().lastAgent
+          : next.executionDeviceId && current.agent === 'acp' ? (agentsRef.current[0] ?? 'claude-code') : current.agent),
+        model: preset ? {
+          id: preset.model, effort: preset.effort ?? null, fast: false,
+          providerId: preset.providerId ?? null, fromRemoteDefault: true,
+        } : null,
         modelGroup: undefined,
-        modelSelectionExplicit: false,
+        modelSelectionExplicit: !!preset,
         remoteDirMode: 'dialogue',
         remoteDir: '',
         agentDeviceId: next.executionDeviceId
           ? executionDevices.some(device => device.deviceId === next.executionDeviceId && device.supportsAgentDevice === true) ? null : undefined
           : params.agentLocationSelectable ? leadAgentDeviceIdRef.current : undefined,
+        ...local,
       }));
     } else {
       setForm((current) => ({ ...current, ...next,
         ...('agentDeviceId' in next && !agentLocationSelectableRef.current ? { agentDeviceId: undefined } : {}),
       }));
     }
-  }, [executionDevices, params.agentLocationSelectable]);
+  }, [currentPrefs, executionDevices, params.agentLocationSelectable, remoteWorkerModel]);
 
   const changePermission = useCallback((mode: OrcaWorkerPermissionMode) => {
     touchedRef.current = true;
@@ -1290,7 +1464,7 @@ export function useOrcaWorkerForm(params: {
     pluginEnginesAllowed && (active || modelPickerOpen),
     params.screenFocused !== false,
   );
-  const { invoke } = useDeviceLink();
+  const { invoke } = useDeviceLinkActions();
   const remoteAllowed = pluginEnginesAllowed && workerAgentLocationSelectable;
   const selectedDeviceId = form.agent === 'acp' ? form.agentDeviceId : null;
   const remotePluginEngines = useControlledRemotePluginEngines({
@@ -1398,7 +1572,8 @@ export function useOrcaWorkerForm(params: {
     agents,
     pickerAgents,
     valid: !restoringPermission && canSubmitOrcaWorkerForm(submission)
-      && (form.agent !== 'acp' || (pluginEnginesAllowed && !!form.model?.providerId && !activeCustomModelGroupId))
+      && (form.agent !== 'acp' || ((pluginEnginesAllowed || (form.executionDeviceId && form.model?.fromRemoteDefault))
+        && !!form.model?.providerId && !activeCustomModelGroupId))
       && (!form.modelGroup || (modelGroupsAllowed && (
         !!form.model
         || !hostGroupsPayload

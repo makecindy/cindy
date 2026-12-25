@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef } from 'react';
-import { McpAppCard } from '@/components/chat/McpAppCard';
+import { McpAppCard, type ComposerPetSurface } from '@/components/chat/McpAppCard';
 import { getApprovedGhostHostUi, type InstalledGhost } from '../../shared/ghost';
 import { installedGhostStoragePart } from '../../shared/pluginIdentity';
 import { pluginUiSelection } from './pluginUiContext';
@@ -15,11 +15,13 @@ function sameContext(left: unknown, right: unknown, depth = 1): boolean {
     sameContext((left as Record<string, unknown>)[key], (right as Record<string, unknown>)[key], depth - 1));
 }
 
-export function PluginUiView({ ghost, viewId, composerPlacement, composerAction, sessionId: requestedSessionId, input, context, onUnavailable, chrome = 'card', sizing = 'content' }: {
+export function PluginUiView({ ghost, viewId, petSurface, composerPlacement, composerAction, messageActionId, sessionId: requestedSessionId, input, context, onUnavailable, chrome = 'card', sizing = 'content' }: {
   ghost: InstalledGhost; viewId: string; sessionId: string | null; context?: Record<string, unknown> | (() => Record<string, unknown>);
+  petSurface?: ComposerPetSurface;
   input?: Record<string, unknown>;
   composerPlacement?: string;
   composerAction?: McpAppResourceSource['composerAction'];
+  messageActionId?: string;
   onUnavailable?(): void;
   chrome?: 'card' | 'panel'; sizing?: 'content' | 'fill' | 'sidebar-section';
 }) {
@@ -31,7 +33,7 @@ export function PluginUiView({ ghost, viewId, composerPlacement, composerAction,
   const inputRef = useRef(input); inputRef.current = input;
   const listeners = useRef(new Set<() => void>());
   useEffect(() => { for (const changed of listeners.current) changed(); }, [context, input]);
-  const hasContext = host?.capabilities?.includes('context') === true;
+  const hasContext = !messageActionId && host?.capabilities?.includes('context') === true;
   const contextSource = useMemo(() => ({
     read: () => ({
       input: inputRef.current ?? {},
@@ -64,10 +66,11 @@ export function PluginUiView({ ghost, viewId, composerPlacement, composerAction,
       return () => { clearTimeout(timer); listeners.current.delete(update); document.removeEventListener('selectionchange', selection); };
     },
   }), [sessionId, hasContext]);
-  if (!view) return null;
+  if (!view || (petSurface && host?.composerPet?.view !== viewId)) return null;
   return <McpAppCard key={`${instanceId}:${viewId}:${ghost.approval.state === 'approved' ? ghost.approval.revision : ''}`}
-    source={{ instanceId, viewId, ...(composerAction ? { composerAction } : {}) }} composerPlacement={composerPlacement}
-    contextSource={contextSource} onUnavailable={onUnavailable}
+    source={{ instanceId, viewId, ...(composerAction ? { composerAction } : {}), ...(messageActionId ? { messageActionId } : {}) }}
+    composerPlacement={composerPlacement}
+    petSurface={petSurface} contextSource={contextSource} onUnavailable={onUnavailable}
     sessionId={view.scope === 'task' ? sessionId : null} clientId={`${instanceId}:${viewId}`}
     chrome={chrome} sizing={sizing} title={view.title} plugin={{ name: ghost.manifest.name, source: ghost.installationSource ?? { kind: 'unknown' } }} />;
 }

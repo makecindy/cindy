@@ -1,23 +1,33 @@
 import { useCallback, useSyncExternalStore } from 'react';
 
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
-import { isAnnotationBurnInError, materializeAnnotatedAttachmentsForSend } from '@/lib/annotationBurnIn';
+import { isAnnotationBurnInError } from '@/lib/annotationBurnIn';
 import { cleanupStagedChatAttachmentFiles } from '@/lib/chatAttachmentStageCleanup';
 import { setBotGroupOutboxAttachmentUrls } from '@/lib/composerDraftStore';
 import type { AttachedFile } from '@/lib/fileTypes';
-import { isExplicitBotGroupOutboxSubmission } from '../../../shared/botGroupOutboxStorage';
+import {
+  BOT_GROUP_OUTBOX_SEND_FAILED, isBotGroupOutboxSendPending, isExplicitBotGroupOutboxSubmission, requiresBotGroupOutboxManualRetry,
+} from '../../../shared/botGroupOutboxStorage';
 import type { BotGroupOutboxStoredEntry, BotGroupOutboxCommandRequest, BotGroupOutboxCommandResult, BotGroupOutboxExecution } from '../../../shared/botGroupOutboxStorage';
 import type {
   BotGroupAttachment,
   BotGroupErrorCode,
   BotGroupMessageView,
   BotGroupQuoteView,
+  BotGroupSelectionQuote,
   BotGroupSendInput,
   BotGroupSendResult,
+  BotGroupSlowmodeScope,
 } from '../../../shared/botGroupChat';
-import { toBotGroupAttachmentInputs } from './botGroupAttachments';
+import {
+  BotGroupAttachmentPrepareError,
+  isVirtualClipboardPath,
+  prepareBotGroupAttachmentsForSend,
+  toBotGroupAttachmentInputs,
+} from './botGroupAttachments';
 import type { BotGroupTrackedMention } from './botGroupMentions';
 import { botGroupErrorKey } from './botGroupPresentation';
+import { recordBotGroupSlowmodeLimit, recordBotGroupSlowmodeSent } from './botGroupSlowmode';
 import { botGroupApi, getBotGroupListSnapshot, subscribeBotGroups } from './botGroupStore';
 import {
   isNonRetryableChatAuthErrorCode,
@@ -36,8 +46,10 @@ export interface BotGroupOutboxDraft {
   draft: string;
   tracked: readonly BotGroupTrackedMention[];
   quote?: BotGroupQuoteView | null;
+  selectionQuotes?: readonly BotGroupSelectionQuote[];
   files: readonly AttachedFile[];
   attachmentScope: string;
+  slowmodeScope?: BotGroupSlowmodeScope;
   enqueueOperationId?: string;
   editSource?: { groupId: string; clientId: string; revision: number };
 }
@@ -82,7 +94,7 @@ interface GroupOutbox {
 
 const CLAIMED_LIMIT = 64;
 const CONTENT_REFUSALS: ReadonlySet<BotGroupErrorCode> = new Set([
-  'TOPIC_POST_FORBIDDEN', 'QUOTE_UNAVAILABLE',
+  'TOPIC_POST_FORBIDDEN', 'SLOWMODE_LIMITED', 'TOPIC_LOCKED', 'TOPIC_LOCK_FORBIDDEN', 'QUOTE_UNAVAILABLE',
   'MENTION_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN',
   'INVALID_PARAMS',
   'INVALID_ATTACHMENT',
@@ -106,7 +118,9 @@ const preparing = new Map<string, { revision: number | undefined; promise: Promi
 
 function protectHeldMedia(): void {
   const urls: string[] = [];
-  const add = (file: { url?: string | null; annotationSourceUrl?: string }) => {
+  const files: AttachedFile[] = [];
+  const add = (file: AttachedFile) => {
+    files.push(file);
     if (file.url) urls.push(file.url);
     if (file.annotationSourceUrl) urls.push(file.annotationSourceUrl);
   };
@@ -116,7 +130,7 @@ function protectHeldMedia(): void {
       entry.prepared?.forEach(add);
     }
   }
-  setBotGroupOutboxAttachmentUrls(urls);
+  setBotGroupOutboxAttachmentUrls(urls, files);
 }
 
 function emit(): void {
@@ -158,7 +172,8 @@ const pauseAuthControls = (epochs: ReadonlyMap<OutboxAuthControl, number>): bool
 const resumeAuthControls = () => { for (const control of authControls) control.resume(); };
 
 const waitingForSend = (entry: BotGroupOutboxEntry) =>
-  entry.status !== 'sent' && (!hostOwnsOutbox || entry.status === 'sending') && !entry.editHold && !entry.legacyNeedsExplicitSubmit;
+  isBotGroupOutboxSendPending(entry) && (!hostOwnsOutbox || entry.status === 'sending')
+  && !entry.editHold && !entry.legacyNeedsExplicitSubmit;
 
 function applyCoordinatorResult(result: BotGroupOutboxCommandResult, full = false): void {
   if (retiredInstances.has(result.instanceId)) return;
@@ -196,9 +211,9 @@ async function coordinate(request: BotGroupOutboxCommandRequest): Promise<BotGro
   return result;
 }
 
-async function refreshCoordinator(): Promise<void> {
+async function refreshCoordinator(force = false): Promise<void> {
   await coordinate({ action: 'snapshot', owner: getDataOwnerGeneration(),
-    ...(coordinatorInstance ? { known: { instanceId: coordinatorInstance, revision: coordinatorRevision } } : {}) });
+    ...(!force && coordinatorInstance ? { known: { instanceId: coordinatorInstance, revision: coordinatorRevision } } : {}) });
 }
 
 function persist(entry: BotGroupOutboxEntry): Promise<unknown> {
@@ -446,7 +461,7 @@ function displayAttachments(files: readonly AttachedFile[]): BotGroupAttachment[
     mimeType: file.mimeType,
     size: file.size ?? 0,
     url: file.url ?? null,
-    path: file.path || null,
+    path: file.path && !isVirtualClipboardPath(file.path) ? file.path : null,
     ...(file.annotated ? { annotated: true } : {}),
   }));
 }
@@ -464,7 +479,10 @@ export async function enqueueBotGroupSend(draft: BotGroupOutboxDraft): Promise<v
     createdAt: Date.now(),
     after: group.latestSequence,
   };
-  group.entries = [...group.entries.filter((existing) => existing.input.clientId !== clientId), entry];
+  const previous = group.entries.find(existing => existing.input.clientId === clientId);
+  group.entries = previous && coordinator()
+    ? group.entries.map(row => row === previous ? entry : row)
+    : [...group.entries.filter(row => row !== previous), entry];
   preparing.delete(entryKey(groupId, clientId));
   emit();
   if (coordinator()) {
@@ -477,9 +495,11 @@ export async function enqueueBotGroupSend(draft: BotGroupOutboxDraft): Promise<v
       if (result.accepted !== true) throw new Error('OUTBOX_ENQUEUE_NOT_ACCEPTED');
     } catch (error) {
       if (isDataOwnerGenerationCurrent(owner)) {
-        group.entries = group.entries.filter(row => row !== entry);
+        group.entries = previous
+          ? group.entries.map(row => (row === entry ? previous : row))
+          : group.entries.filter(row => row !== entry);
         emit();
-        void refreshCoordinator().catch(() => undefined);
+        void refreshCoordinator(true).catch(() => undefined);
       }
       throw error;
     } finally { enqueuing.delete(key); }
@@ -502,9 +522,8 @@ function prepare(groupId: string, clientId: string): Promise<readonly AttachedFi
   if (existing && existing.revision === entry.entryRevision) return existing.promise;
   const requestGeneration = generation;
   const requestOwner = getDataOwnerGeneration();
-  const pending = materializeAnnotatedAttachmentsForSend(entry.files, entry.attachmentScope, { burnFailure: 'abort' })
-    .then((files) => {
-      const prepared = files ?? [];
+  const pending = prepareBotGroupAttachmentsForSend(entry.files, entry.attachmentScope)
+    .then((prepared) => {
       const current = groups.get(groupId)?.entries.find(row => row.input.clientId === clientId);
       if (requestGeneration === generation && isDataOwnerGenerationCurrent(requestOwner)
         && current?.entryRevision === entry.entryRevision && !current?.editHold) {
@@ -524,14 +543,14 @@ export function retryBotGroupSend(groupId: string, clientId: string): void {
   if (entry.legacyNeedsExplicitSubmit) {
     void enqueueBotGroupSend({
       input: { ...entry.input }, signature: entry.signature, draft: entry.draft, tracked: [...entry.tracked],
-      quote: entry.quote, files: [...entry.files], attachmentScope: entry.attachmentScope,
+      quote: entry.quote, selectionQuotes: entry.selectionQuotes, files: [...entry.files], attachmentScope: entry.attachmentScope,
       enqueueOperationId: entry.enqueueOperationId ?? entry.input.clientId,
     }).catch(() => undefined);
     return;
   }
   if (coordinator()) {
     preparing.delete(entryKey(groupId, clientId));
-    if ((hostOwnsOutbox || entry.retryAt !== undefined) && entry.entryRevision !== undefined) {
+    if ((hostOwnsOutbox || entry.retryAt !== undefined || requiresBotGroupOutboxManualRetry(entry)) && entry.entryRevision !== undefined) {
       void coordinate({ action: 'retry', owner: getDataOwnerGeneration(), groupId, clientId, entryRevision: entry.entryRevision })
         .then(() => { schedule(groupId, clientId); wakeCoordinator(); }).catch(() => undefined);
       return;
@@ -661,13 +680,19 @@ async function submitCoordinated(group: GroupOutbox, entry: BotGroupOutboxEntry,
     if (!owned()) return false;
     const current = group.entries.find(row => row.input.clientId === clientId);
     if (current?.entryRevision !== execution.entryRevision || current.editHold) return false;
+    const mainScope = entry.slowmodeScope ?? (getBotGroupListSnapshot().groups.find(item => item.id === groupId)?.chatMode === 'topic' ? 'topic_post' : 'message');
     if (result.ok) {
-      confirmSent(group, entry, result.messageId);
+      recordBotGroupSlowmodeSent(groupId, mainScope);
+      if (!hostOwnsOutbox || current.status !== 'failed') confirmSent(group, entry, result.messageId);
       resumeAuthControls();
-    } else if (result.retryAt !== undefined && !isRecoverableOnAuthStateChange(result.errorCode)) {
+    } else if (result.retryAt !== undefined && result.errorCode !== 'SLOWMODE_LIMITED' && !isRecoverableOnAuthStateChange(result.errorCode)) {
       resumeAuthControls();
       await refreshCoordinator();
     } else {
+      if (result.errorCode === 'SLOWMODE_LIMITED') {
+        const retryAt = result.retryAt ?? (result.retryAfterMs ? Date.now() + result.retryAfterMs : Date.now() + 5_000);
+        recordBotGroupSlowmodeLimit(groupId, result.slowmodeScope ?? mainScope, retryAt);
+      }
       if (isRecoverableOnAuthStateChange(result.errorCode)) {
         if (pauseAuthControls(sendAuthEpochs)) retryAfterAuthRecovery = true;
       } else if (!CONTENT_REFUSALS.has(result.errorCode) && !['NOT_FOUND', 'PERMISSION_DENIED'].includes(result.errorCode)) {
@@ -675,14 +700,22 @@ async function submitCoordinated(group: GroupOutbox, entry: BotGroupOutboxEntry,
       }
       update(groupId, clientId, { status: 'failed', baseline: undefined,
         retryable: !CONTENT_REFUSALS.has(result.errorCode) && !['NOT_FOUND', 'PERMISSION_DENIED'].includes(result.errorCode),
-        errorKey: botGroupErrorKey(result.errorCode, 'bots.groupChat.composer.sendFailed'),
+        errorKey: botGroupErrorKey(result.errorCode, BOT_GROUP_OUTBOX_SEND_FAILED),
         ...(result.errorCode === 'QUOTE_UNAVAILABLE' ? { quote: null } : {}) });
     }
   } catch (error) {
     if (execution && stage === 'materialize' && isDataOwnerGenerationCurrent(owner)) {
-      await coordinate({ action: 'fail', owner, execution,
-        errorKey: isAnnotationBurnInError(error) ? 'chat.media.annotateBurnFailedNotSent' : 'bots.groupChat.composer.sendFailed',
-        retryable: true }).catch(() => undefined);
+      await coordinate({
+        action: 'fail',
+        owner,
+        execution,
+        errorKey: isAnnotationBurnInError(error)
+          ? 'chat.media.annotateBurnFailedNotSent'
+          : error instanceof BotGroupAttachmentPrepareError
+            ? 'bots.groupChat.composer.attachmentsFailed'
+            : 'bots.groupChat.composer.sendFailed',
+        retryable: error instanceof BotGroupAttachmentPrepareError ? error.retryable : true,
+      }).catch(() => undefined);
     }
   } finally {
     if (isDataOwnerGenerationCurrent(owner)) void refreshCoordinator().catch(() => undefined);
@@ -719,9 +752,15 @@ async function submitOwned(
       if (!result.ok && !durable()) releaseStaged(files);
       return;
     }
+    const mainScope = entry.slowmodeScope ?? (getBotGroupListSnapshot().groups.find(item => item.id === groupId)?.chatMode === 'topic' ? 'topic_post' : 'message');
     if (result.ok) {
+      recordBotGroupSlowmodeSent(groupId, mainScope);
       confirmSent(group, entry, result.messageId);
       return;
+    }
+    if (result.errorCode === 'SLOWMODE_LIMITED') {
+      const retryAt = result.retryAt ?? (result.retryAfterMs ? Date.now() + result.retryAfterMs : Date.now() + 5_000);
+      recordBotGroupSlowmodeLimit(groupId, result.slowmodeScope ?? mainScope, retryAt);
     }
     if (result.errorCode === 'QUOTE_UNAVAILABLE') update(groupId, clientId, { quote: null });
     retryable = !CONTENT_REFUSALS.has(result.errorCode) && !['NOT_FOUND', 'PERMISSION_DENIED'].includes(result.errorCode);
@@ -734,7 +773,12 @@ async function submitOwned(
       if (!durable()) releaseStaged(files);
       return;
     }
-    if (isAnnotationBurnInError(error)) errorKey = 'chat.media.annotateBurnFailedNotSent';
+    if (isAnnotationBurnInError(error)) {
+      errorKey = 'chat.media.annotateBurnFailedNotSent';
+    } else if (error instanceof BotGroupAttachmentPrepareError) {
+      errorKey = 'bots.groupChat.composer.attachmentsFailed';
+      retryable = error.retryable;
+    }
   }
   const failed = update(groupId, clientId, { status: 'failed', errorKey, retryable, baseline: undefined });
   if (!failed) return;
@@ -972,6 +1016,27 @@ function subscribe(listener: () => void): () => void {
 export function getBotGroupOutbox(groupId: string): readonly BotGroupOutboxEntry[] {
   ensureOwner();
   return groups.get(groupId)?.entries ?? EMPTY;
+}
+
+export function getBotGroupOutboxBlockedIds(groupId: string): ReadonlySet<string> {
+  const blocked = new Set<string>();
+  const entries = getBotGroupOutbox(groupId);
+  const head = entries.find(waitingForSend);
+  if (!coordinator() || !head || head.input.conversationKind !== undefined || head.status !== 'failed' || head.retryable !== false
+    || head.retryAt !== undefined || !head.errorKey || head.queueOrdinal === undefined) return blocked;
+  const ordinals = new Set<number>();
+  for (const entry of entries) {
+    if (entry.input.conversationKind !== undefined) continue;
+    if (entry.coordinated && (!Number.isSafeInteger(entry.entryRevision) || entry.entryRevision! <= 0)) return new Set();
+    const ordinal = entry.queueOrdinal;
+    if (ordinal === undefined) continue;
+    if (!Number.isSafeInteger(ordinal) || ordinal <= 0 || ordinals.has(ordinal)) return new Set();
+    ordinals.add(ordinal);
+    if (ordinal > head.queueOrdinal && entry.status === 'sending' && entry.retryAt === undefined && waitingForSend(entry)) {
+      blocked.add(entry.input.clientId);
+    }
+  }
+  return blocked;
 }
 
 export function getBotGroupOutboxClaims(groupId: string): readonly string[] {

@@ -2,9 +2,10 @@ import { messageContentToPreview } from './messageNormalize.js';
 import { stripTrailingPathSeparators } from './pathText.js';
 import { presentationDate, presentationText, type PresentationLocalizer } from './presentationLocalization.js';
 import { isSyntheticTriggerText } from './syntheticTrigger.js';
-import { getSessionListActivityAt, hasPendingSessionInterruption, type SessionErrorAttentionDeadline, type SessionInterruptionState } from './sessionActivity.js';
+import { getSessionListActivityAt, hasPendingSessionInterruption, type SessionActivitySource, type SessionErrorAttentionDeadline, type SessionInterruptionState } from './sessionActivity.js';
 import type { RemoteSchedule, RemoteScheduleRun } from './scheduleTypes.js';
-import { toMillis, isUnreadScheduleRun, isUnreadFailedScheduleRun, activeScheduleFailures, classifyScheduleFailure, compareFailedScheduleRuns, scheduleRunMissingPlugin, readPrCheckDiagnosis, type FailedScheduleRunSnapshot } from './scheduleModel.js';
+import { toMillis, isUnreadScheduleRun, isUnreadFailedScheduleRun, activeScheduleFailures, classifyScheduleFailure, compareFailedScheduleRuns, scheduleRunMissingPlugin, readPrecheckContext, readPrCheckDiagnosis, type FailedScheduleRunSnapshot } from './scheduleModel.js';
+import { isTimedAutoRun, parseAutoRunStartedAt } from './liveTaskPriority.js';
 import { sessionCollaborationLabel, sessionWorktreeLabel } from './sessionIdentity.js';
 import { isDefaultDraftSessionTitle } from './sessionTitle.js';
 import { getSessionListCollapseView } from './sessionListCollapse.js';
@@ -106,12 +107,14 @@ export interface RemoteSessionLiveActivity {
   errorAttention?: SessionErrorAttentionDeadline;
   completionToken?: string;
   turnInboxPolicy?: 'silent' | 'notify';
+  autoRunStartedAtMs?: number;
   workingPhase?: string;
   sessionId: string;
   phase: RemoteSessionLiveActivityPhase;
   compactDetail: string;
   interactionKind?: string;
   attention?: boolean;
+  source?: SessionActivitySource;
 }
 
 export function resolvePluginPageListActivity<T extends Pick<RemoteSessionLiveActivity, 'phase' | 'attention'> | null | undefined>(
@@ -119,13 +122,13 @@ export function resolvePluginPageListActivity<T extends Pick<RemoteSessionLiveAc
   live: T,
 ): T | RemoteSessionLiveActivity {
   const phase = session.pluginPageActivityPhase;
-  if (session.source !== 'plugin-page' || !phase || phase === 'idle' ||
-      (live?.phase === 'error' && live.attention === true)) return live;
+  if (session.source !== 'plugin-page' || !phase || phase === 'idle') return live;
   return {
     sessionId: session.id,
     phase,
     compactDetail: session.preview ?? '',
-    attention: phase !== 'error' && live?.attention === true,
+    attention: live?.attention === true && (phase === 'completed' || live.phase === phase),
+    source: 'plugin-page',
   };
 }
 
@@ -167,6 +170,11 @@ export interface RemoteAutomationGroupChild {
   unreadCount: number;
 }
 
+export interface RemoteScheduleAutoRun {
+  scheduleId: string;
+  nextFireAt?: number;
+}
+
 export interface RemoteSessionScheduleInfo {
   scheduleId: string;
   scheduleName: string;
@@ -174,12 +182,15 @@ export interface RemoteSessionScheduleInfo {
   nextFireAt?: number;
   allSchedulesStopped?: boolean;
   hasActiveFollowUp?: boolean;
+  autoRuns?: readonly RemoteScheduleAutoRun[];
   unreadRunIds: string[];
   unreadFailedRunIds?: readonly string[];
+  failedScheduleIds?: readonly string[];
   hasUnreadFailedRun?: boolean;
   latestFailedRun?: FailedScheduleRunSnapshot;
   unreadCount: number;
   running: boolean;
+  runningBeforeOffline?: boolean;
   latestRunAt: number;
 }
 
@@ -635,8 +646,13 @@ export function buildSessionScheduleIndex(
 ): Map<string, RemoteSessionScheduleInfo> {
   const schedulesById = new Map(schedules.map((schedule) => [schedule.id, schedule]));
   const scheduleIdsBySession = new Map<string, Set<string>>();
+  const failedScheduleIdsBySession = new Map<string, Set<string>>();
   const index = new Map<string, RemoteSessionScheduleInfo>();
   const activeFailures = activeScheduleFailures([...runsBySchedule.values()].flat());
+  const failedAnyScheduleIds = new Set<string>();
+  for (const [scheduleId, runs] of runsBySchedule) {
+    if (runs.some((run) => activeFailures.has(run.id))) failedAnyScheduleIds.add(scheduleId);
+  }
   const recordScheduleBinding = (sessionId: string, scheduleId: string) => {
     const scheduleIds = scheduleIdsBySession.get(sessionId) ?? new Set<string>();
     scheduleIds.add(scheduleId);
@@ -675,12 +691,21 @@ export function buildSessionScheduleIndex(
       if (isUnreadScheduleRun(run) && (run.status === 'success' || isUnreadFailure)) {
         unreadRunIds.push(run.id);
       }
+      if (activeFailures.has(run.id)) {
+        const failedIds = failedScheduleIdsBySession.get(run.sessionId) ?? new Set<string>();
+        failedIds.add(run.scheduleId);
+        failedScheduleIdsBySession.set(run.sessionId, failedIds);
+      }
       const candidate = activeFailures.has(run.id) ? {
         runId: run.id, firedAt, finishedAt: toMillis(run.finishedAt) || undefined, scheduleId: run.scheduleId,
         ...(schedule?.status ? { scheduleStatus: schedule.status } : {}),
         ...(schedule?.status === 'active' ? nextFireAtField(schedule) : {}),
         failureKind: classifyScheduleFailure(run),
-        ...(run.status === 'failed' && run.preRunHookResult?.decision === 'block' ? { preRunBlocked: true as const } : {}),
+        ...(run.status === 'failed' && (run.preRunBlocked === true || run.preRunHookResult?.decision === 'block') ? {
+          preRunBlocked: true as const,
+          scheduleName: schedule?.name,
+          precheckContext: readPrecheckContext(run.precheckContext ?? run.preRunHookResult?.precheckContext),
+        } : {}),
         errorMsg: run.status === 'failed' ? run.errorMsg : undefined,
         prCheckDiagnosis: run.status === 'failed' ? readPrCheckDiagnosis(run.prCheckDiagnosis ?? run.preRunHookResult?.prCheckDiagnosis) : undefined,
         missingPlugin: run.status === 'failed' ? scheduleRunMissingPlugin(run) : undefined,
@@ -711,11 +736,20 @@ export function buildSessionScheduleIndex(
       const status = schedulesById.get(scheduleId)?.status;
       return status === 'paused' || status === 'expired';
     });
-    const hasActiveFollowUp = Array.from(scheduleIds).some((scheduleId) => {
+    const followUps = Array.from(scheduleIds).flatMap((scheduleId) => {
       const schedule = schedulesById.get(scheduleId);
-      return schedule?.status === 'active' && schedule.targetSessionId === sessionId;
+      return schedule?.status === 'active' && schedule.targetSessionId === sessionId ? [schedule] : [];
     });
-    index.set(sessionId, { ...info, allSchedulesStopped, hasActiveFollowUp });
+    const autoRuns = followUps.filter((schedule) => isTimedAutoRun(schedule) && !failedAnyScheduleIds.has(schedule.id))
+      .map((schedule) => ({ scheduleId: schedule.id, ...nextFireAtField(schedule) }));
+    const failedIds = failedScheduleIdsBySession.get(sessionId);
+    index.set(sessionId, {
+      ...info,
+      allSchedulesStopped,
+      hasActiveFollowUp: followUps.length > 0,
+      ...(autoRuns.length ? { autoRuns } : {}),
+      ...(failedIds?.size ? { failedScheduleIds: [...failedIds].sort() } : {}),
+    });
   }
   return index;
 }
@@ -723,6 +757,33 @@ export function buildSessionScheduleIndex(
 function nextFireAtField(schedule: RemoteSchedule | undefined): { nextFireAt?: number } {
   const nextFireAt = schedule ? toMillis(schedule.nextFireAt) : 0;
   return nextFireAt > 0 ? { nextFireAt } : {};
+}
+
+export function inboxAutoRuns(
+  info: Pick<RemoteSessionScheduleInfo, 'autoRuns' | 'latestFailedRun' | 'hasUnreadFailedRun'> | null | undefined,
+): readonly RemoteScheduleAutoRun[] | undefined {
+  return info?.latestFailedRun || info?.hasUnreadFailedRun ? undefined : info?.autoRuns;
+}
+
+export function inboxAutoRunStartedAt(
+  info: Pick<RemoteSessionScheduleInfo, 'running' | 'runningBeforeOffline' | 'latestRunAt'> | null | undefined,
+  live: Pick<RemoteSessionLiveActivity, 'phase' | 'autoRunStartedAtMs'> | null | undefined,
+  offline?: { running?: boolean; autoRunStartedAtMs?: number },
+): number | undefined {
+  if (live?.phase === 'running') return live.autoRunStartedAtMs;
+  if (offline?.running) return offline.autoRunStartedAtMs;
+  return info?.running || info?.runningBeforeOffline ? parseAutoRunStartedAt(info.latestRunAt) : undefined;
+}
+
+export function applyAutoRunTimings(
+  autoRuns: readonly RemoteScheduleAutoRun[] | undefined,
+  timings: ReadonlyMap<string, { nextFireAt?: number }>,
+): readonly RemoteScheduleAutoRun[] | undefined {
+  const next = autoRuns?.map((run) => {
+    const nextFireAt = timings.get(run.scheduleId)?.nextFireAt ?? 0;
+    return nextFireAt > (run.nextFireAt ?? 0) ? { ...run, nextFireAt } : run;
+  });
+  return next?.some((run, index) => run !== autoRuns![index]) ? next : autoRuns;
 }
 
 export function buildSessionMessagePreviewIndex(
@@ -922,6 +983,8 @@ export const IM_SESSION_SOURCES: ReadonlySet<string> = new Set([
   'wechat',
   'dingtalk',
   'wecom',
+  'wecom-hook',
+  'dingtalk-hook',
   'imessage',
 ]);
 
@@ -932,7 +995,10 @@ export function getImSidebarSessionChannel(
     return session.imChannel.trim();
   }
   if (typeof session.source === 'string' && IM_SESSION_SOURCES.has(session.source)) {
-    return session.source === 'discord-hook' ? 'discord' : session.source;
+    if (session.source === 'discord-hook') return 'discord';
+    if (session.source === 'wecom-hook') return 'wecom';
+    if (session.source === 'dingtalk-hook') return 'dingtalk';
+    return session.source;
   }
   if (session.source === 'bot' && session.companion?.role === 'channel') {
     const channel = session.companion.channel;

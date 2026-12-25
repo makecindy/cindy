@@ -1,3 +1,4 @@
+import { validByokDownloadHosts } from '../../shared/byokBridgeDownloadHosts.js';
 import { validMarketRouteChange, type MarketRouteChange } from '../plugin-market/ledger.js';
 import { acquireApprovalLockSync, withApprovalLock } from './ghostApprovalLock.js';
 import crypto from 'node:crypto';
@@ -9,7 +10,7 @@ import {
   readBoundedFileNoFollowSyncWithStat,
   type BoundedFileRead,
 } from '../utils/readBoundedFile.js';
-import { isValidPluginNamespace, isValidPluginResourceId } from '@cindy/plugin-protocol';
+import { composerPetApproval, getPluginHostUi, isValidPluginNamespace, isValidPluginResourceId, messageActionApproval } from '@cindy/plugin-protocol';
 import { validSimulatorMigration } from '../../shared/simulatorIdentityMigration.js';
 
 import {
@@ -209,7 +210,10 @@ export interface GhostInstallReceipt {
   approvedCindyModelActions?: GhostCindyModelsAction[];
   approvedHarnesses?: string[];
   approvedByokModelRelay?: string[];
+  declaredDownloadHosts?: string[];
   approvedRuntimeDefaultOn?: boolean;
+  approvedComposerPet?: string;
+  approvedMessageActions?: string;
   approvedFileOpenerExtensions?: string[];
   checksCapabilityApproved?: true;
   schemaVersion: typeof RECEIPT_SCHEMA_VERSION;
@@ -1305,6 +1309,14 @@ export function runtimeDefaultOnField(raw: unknown, manifest: GhostManifest): { 
   return manifest.subscribe?.defaultOn === true && raw === true ? { approvedRuntimeDefaultOn: true } : {};
 }
 
+function approvedMessageActionsField(raw: unknown, manifest: GhostManifest) {
+  return typeof raw === 'string' && raw === messageActionApproval(getPluginHostUi(manifest)) ? { approvedMessageActions: raw } : {};
+}
+
+function approvedComposerPetField(raw: unknown, manifest: GhostManifest) {
+  return typeof raw === 'string' && raw === composerPetApproval(getPluginHostUi(manifest)) ? { approvedComposerPet: raw } : {};
+}
+
 export function approvedFileOpenerExtensionsField(raw: unknown, manifest: GhostManifest): {
   approvedFileOpenerExtensions?: string[];
 } {
@@ -1313,10 +1325,24 @@ export function approvedFileOpenerExtensionsField(raw: unknown, manifest: GhostM
   return approved?.length ? { approvedFileOpenerExtensions: approved } : {};
 }
 
+function networkManifestWithoutDeferredHosts(manifest: GhostManifest, deferred?: readonly string[]): GhostManifest {
+  if (!deferred?.length) return manifest;
+  if (!validByokDownloadHosts(deferred) || deferred.some(host => !manifest.network?.hosts.includes(host))
+      || manifest.network?.secrets?.length || manifest.network?.connections?.length) {
+    throw new Error('Invalid deferred download hosts');
+  }
+  const { network, ...rest } = manifest;
+  const hosts = network!.hosts.filter(host => !deferred.includes(host));
+  return hosts.length ? { ...rest, network: { ...network, hosts } } : rest;
+}
+
 export function createGhostInstallReceipt(input: {
   approvedHarnesses?: readonly string[];
   approvedByokModelRelay?: readonly string[];
+  deferredDownloadHosts?: readonly string[];
   approvedRuntimeDefaultOn?: boolean;
+  approvedComposerPet?: string;
+  approvedMessageActions?: string;
   approvedFileOpenerExtensions?: readonly string[];
   approvedCindyModelActions?: readonly string[];
   simulatorPreviousRelId?: string;
@@ -1355,7 +1381,8 @@ export function createGhostInstallReceipt(input: {
       ? { namespace: input.namespace ?? null }
       : {}),
     revision: input.revision ?? crypto.randomUUID(),
-    manifest: input.manifest,
+    manifest: networkManifestWithoutDeferredHosts(input.manifest, input.deferredDownloadHosts),
+    ...(input.deferredDownloadHosts?.length ? { declaredDownloadHosts: [...input.manifest.network!.hosts] } : {}),
     localeResources: input.localeResources,
     enabled: input.enabled,
     trust: input.trust,
@@ -1373,6 +1400,8 @@ export function createGhostInstallReceipt(input: {
     ...approvedHarnessesField(input.approvedHarnesses, input.manifest),
     ...approvedByokModelRelayField(input.approvedByokModelRelay, input.manifest),
     ...runtimeDefaultOnField(input.approvedRuntimeDefaultOn, input.manifest),
+    ...approvedComposerPetField(input.approvedComposerPet, input.manifest),
+    ...approvedMessageActionsField(input.approvedMessageActions, input.manifest),
     ...approvedFileOpenerExtensionsField(input.approvedFileOpenerExtensions, input.manifest),
     ...(input.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),
     ...(input.packageSha256 ? { packageSha256: input.packageSha256 } : {}),
@@ -1528,6 +1557,18 @@ function validateReceipt(
     }
     namespace = value.namespace === null ? null : value.namespace;
   }
+  const declaredDownloadHosts = value.declaredDownloadHosts;
+  if (declaredDownloadHosts !== undefined) {
+    const network = manifestResult.manifest.network;
+    if (!Array.isArray(declaredDownloadHosts)
+      || !declaredDownloadHosts.every((host): host is string => typeof host === 'string')
+      || !validByokDownloadHosts(declaredDownloadHosts)
+      || !declaredDownloadHosts.some(host => !network?.hosts.includes(host))
+      || network?.hosts.some(host => !declaredDownloadHosts.includes(host))
+      || network?.secrets?.length || network?.connections?.length) {
+      return { ok: false, reason: 'Invalid deferred download hosts' };
+    }
+  }
   if (value.legacyFirstPartyEligible !== undefined &&
       typeof value.legacyFirstPartyEligible !== 'boolean') {
     return { ok: false, reason: 'receipt legacyFirstPartyEligible 不合法' };
@@ -1583,7 +1624,10 @@ function validateReceipt(
       ...approvedCindyModelActionsField(value.approvedCindyModelActions, manifestResult.manifest),
       ...approvedHarnessesField(value.approvedHarnesses, manifestResult.manifest),
       ...approvedByokModelRelayField(value.approvedByokModelRelay, manifestResult.manifest),
+      ...(declaredDownloadHosts ? { declaredDownloadHosts } : {}),
       ...runtimeDefaultOnField(value.approvedRuntimeDefaultOn, manifestResult.manifest),
+      ...approvedComposerPetField(value.approvedComposerPet, manifestResult.manifest),
+      ...approvedMessageActionsField(value.approvedMessageActions, manifestResult.manifest),
       ...approvedFileOpenerExtensionsField(value.approvedFileOpenerExtensions, manifestResult.manifest),
       ...(value.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),
       ...(typeof value.packageSha256 === 'string' ? { packageSha256: value.packageSha256 } : {}),

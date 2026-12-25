@@ -1,14 +1,20 @@
 import { memberContextMenuHandlers } from './BotGroupMemberContextMenu';
-import { BotGroupProcess } from './BotGroupProcess';
-import { Bot, FileText } from 'lucide-react';
+import { BotGroupProcess, resolveOpenableBotGroupProcessOrigin } from './BotGroupProcess';
+import { ArrowUpRight, Bot, FileText } from 'lucide-react';
+import { UNSAFE_NavigationContext } from 'react-router-dom';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { resolveSessionRoute } from '@/lib/orcaSessionIdentity';
+import { useBotProfiles } from './botStore';
+import { useCompanionCloud } from './companionCloudStore';
 import { canMentionBotGroupMember, groupShareSpeaker } from '@cindy/maker-shared/botGroupPresentation';
 import { InlineReferenceChip } from '@/components/chat/InlineReferenceChip';
 import { ToolPayloadLightbox } from '@/components/chat/ToolPayloadLightbox';
 import { countPasteLines, isLongPasteText } from '@/components/new-chat/longPasteText';
-import type { BotGroupAuthorKind, BotGroupExecutionFailureView } from '@cindy/maker-shared/botGroupChat';
+import type { BotGroupAuthorKind, BotGroupChatMode, BotGroupExecutionFailureView } from '@cindy/maker-shared/botGroupChat';
 import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
 import {
   memo,
+  useContext,
   useMemo,
   useEffect,
   useState,
@@ -20,7 +26,7 @@ import {
   type Ref,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ChevronDown, CircleAlert, CornerDownRight, RefreshCcw } from 'lucide-react';
+import { ChevronDown, CircleAlert, CornerDownRight, Lock, RefreshCcw } from 'lucide-react';
 import { BotGroupCapabilityNotice } from './BotGroupCapabilityNotice';
 import { BotGroupMessageEditBox } from './BotGroupMessageEditBox';
 import { BotGroupThreadPreview, BotGroupThreadShareQuote, BotGroupTopicCardFooter, botGroupThreadShareLabel } from './BotGroupThreadViews';
@@ -30,11 +36,10 @@ import { discardFailedBotGroupSend, editBotGroupSend, retryBotGroupSend, type Bo
 import { getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 import { formatBotTimelineClock, formatBotTimelineDate, formatBotTimelineInlineTime } from '@cindy/maker-shared/botTimeline';
-import { MarkdownRenderer } from '@/components/chat/MarkdownRenderer';
+import { MarkdownRenderer, type MarkdownInlineAttachmentInfo } from '@/components/chat/MarkdownRenderer';
 import { ChatBubble, CHAT_BUBBLE_COLUMN_CLASS } from '@/components/chat/ChatBubble';
 import { SessionQuickSendProvider } from '@/components/chat/SessionQuickSendContext';
 import { ShareMessageCheckbox } from '@/components/chat/ShareMessageCheckbox';
-import { CHAT_MESSAGE_LOCATE_TRANSITION_CLASS, CHAT_MESSAGE_LOCATE_HIGHLIGHT_CLASS } from '@/components/chat/chatChrome';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
@@ -58,13 +63,25 @@ import type {
   BotGroupQuoteDisplay,
   BotGroupQuoteView,
 } from '../../../shared/botGroupChat';
-import { isBotGroupCapabilityNoticeCode, isBotGroupRuntimeFailureCode } from '../../../shared/botGroupChat';
+import {
+  isBotGroupCapabilityNoticeCode,
+  isBotGroupRuntimeFailureCode,
+  parseBotGroupSelectionQuotes,
+  stripBotGroupAttachmentLinks,
+} from '../../../shared/botGroupChat';
 import { GroupMaskMessageAvatar } from './GroupMaskControls';
-import { useGroupMask, maskIdentity } from './groupMaskPresentation';
+import { CHAT_MESSAGE_ACTIVE_THREAD_CLASS, CHAT_MESSAGE_LOCATE_TRANSITION_CLASS } from '@/components/chat/chatChrome';
+import { useGroupMask, maskIdentity, useReadVisibleMention } from './groupMaskPresentation';
 import { BotAvatar } from './BotAvatar';
 import { BotGroupExternalBadge } from './BotGroupExternalBadge';
 import { BotGroupMentionCard, botGroupMentionMember } from './BotGroupMentionCard';
-import { splitBotGroupMentionSegments } from './botGroupMentions';
+import {
+  BOT_GROUP_BOT_BROADCAST_LABELS,
+  BOT_GROUP_HUMAN_BROADCAST_LABELS,
+  botGroupMentionTone,
+  matchesBotGroupMentionLabel,
+  splitBotGroupMentionSegments,
+} from './botGroupMentions';
 import { BOT_GROUP_JOIN_SUMMARY_NAMES, botGroupNoticeKey } from './botGroupPresentation';
 import {
   BotGroupHandoffFiles,
@@ -73,68 +90,13 @@ import {
   BotGroupPlanEndDivider,
   type BotGroupPlanCardAction,
 } from './BotGroupPlan';
-import { BotGroupMessageAttachments } from './BotGroupMessageAttachments';
-import { BotGroupQuoteBlock } from './BotGroupQuote';
+import { BotGroupMessageAttachments, useBotGroupInlineAttachments } from './BotGroupMessageAttachments';
+import { BotGroupQuoteBlock, BotGroupSelectionQuoteBlock } from './BotGroupQuote';
 import { BotGroupInlineFailureNote, BotGroupRuntimeFailureNotice } from './BotGroupRuntimeFailureNotice';
 import { BotGroupMessageTasks, BotGroupTaskCard } from './BotGroupTaskCard';
 import type { BotGroupTimelineMessage } from './BotGroupTimelineModel';
 import { type ChatReactionReads, useChatReactions } from './useChatReactions';
 import { ChatMessageHoverActions, ChatMessageReactions } from './ChatServerControls';
-
-const MENTION_HIGHLIGHT = 'bot-group-mention';
-const mentionRanges = new Map<object, Range[]>();
-let highlightSyncQueued = false;
-let highlightStyleInstalled = false;
-
-type HighlightRegistry = { set: (name: string, value: unknown) => void; delete: (name: string) => void };
-function highlightApi(): { registry: HighlightRegistry; Highlight: new (...ranges: Range[]) => unknown } | null {
-  const registry = (globalThis as { CSS?: { highlights?: HighlightRegistry } }).CSS?.highlights;
-  const Highlight = (globalThis as { Highlight?: new (...ranges: Range[]) => unknown }).Highlight;
-  return registry && typeof Highlight === 'function' ? { registry, Highlight } : null;
-}
-
-function installHighlightStyle(): void {
-  if (highlightStyleInstalled || typeof document === 'undefined') return;
-  highlightStyleInstalled = true;
-  const [existing, ...stale] = document.head.querySelectorAll<HTMLStyleElement>('style[data-bot-group-mention]');
-  stale.forEach((copy) => copy.remove());
-  const style = existing ?? document.createElement('style');
-  style.dataset.botGroupMention = '';
-  style.textContent = `::highlight(${MENTION_HIGHLIGHT}) { color: var(--msg-link); background-color: transparent; }`;
-  if (!style.isConnected) document.head.append(style);
-}
-
-function syncMentionHighlight(): void {
-  if (highlightSyncQueued) return;
-  highlightSyncQueued = true;
-  queueMicrotask(() => {
-    highlightSyncQueued = false;
-    const api = highlightApi();
-    if (!api) return;
-    const ranges = [...mentionRanges.values()].flat();
-    if (ranges.length === 0) api.registry.delete(MENTION_HIGHLIGHT);
-    else api.registry.set(MENTION_HIGHLIGHT, new api.Highlight(...ranges));
-  });
-}
-
-function collectMentionRanges(root: HTMLElement, labels: readonly string[]): Range[] {
-  const ranges: Range[] = [];
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-  for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) {
-    if (!node.data.includes('@') || node.parentElement?.closest('pre, code')) continue;
-    let offset = 0;
-    for (const segment of splitBotGroupMentionSegments(node.data, labels)) {
-      if (segment.mention) {
-        const range = document.createRange();
-        range.setStart(node, offset);
-        range.setEnd(node, offset + segment.text.length);
-        ranges.push(range);
-      }
-      offset += segment.text.length;
-    }
-  }
-  return ranges;
-}
 
 const MENTION_CARD_OPEN_MS = 250;
 const NO_MENTIONS: BotGroupMention = { all: false, botIds: [] };
@@ -172,49 +134,51 @@ function ReadTailRow() {
   return <div aria-hidden {...{ [SHARE_EXCLUDE_ATTR]: '' }} className="h-5 shrink-0" />;
 }
 
-function BotGroupMessageText({ content, mentionLabels, members, mentions, serverBacked, authorKind, messageKey, onRichSend, sharing, readTail = false, readableLinks = false }: {
+function BotGroupMessageText({ authorName, content: source, mentionLabels, members, mentions, serverBacked, authorKind, messageKey, sidebarSessionId, onRichSend, sharing, self, selfActorId, readTail = false, readableLinks = false, resolveInlineAttachment, onOpenInlineAttachment }: {
   messageKey?: string;
+  sidebarSessionId?: string;
   readableLinks?: boolean;
   onRichSend?: (text: string) => Promise<boolean>;
   readTail?: boolean;
   sharing: boolean;
-  authorKind?: BotGroupAuthorKind; content: string; mentionLabels: readonly string[]; members: readonly BotGroupMemberView[];
+  self: boolean;
+  selfActorId?: string;
+  authorKind?: BotGroupAuthorKind; authorName: string; content: string; mentionLabels: readonly string[]; members: readonly BotGroupMemberView[];
   mentions: BotGroupMention;
   serverBacked: boolean;
+  resolveInlineAttachment?: (attachmentId: string) => MarkdownInlineAttachmentInfo | null;
+  onOpenInlineAttachment?: (attachmentId: string, trigger: HTMLElement) => void;
 }) {
   const { t } = useTranslation();
   const [textPreview, setTextPreview] = useState(false);
+  const { quotes, body: content } = useMemo(() => authorKind === 'user'
+    ? parseBotGroupSelectionQuotes(source) : { quotes: [], body: source }, [authorKind, source]);
   const folded = !sharing && authorKind !== 'bot' && isLongPasteText(content);
   const sender = useMemo(() => onRichSend ? { send: onRichSend } : null, [onRichSend]);
   const ref = useRef<HTMLDivElement>(null);
-  const rangesRef = useRef<Range[]>([]);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingRef = useRef<Range | null>(null);
+  const pendingRef = useRef<HTMLElement | null>(null);
   const [card, setCard] = useState<{ member: BotGroupMemberView; anchor: { left: number; top: number; width: number; height: number } } | null>(null);
-  const labelsKey = mentionLabels.join('\u0000');
-  useLayoutEffect(() => {
-    const root = ref.current;
-    if (!root || !content.includes('@')) { rangesRef.current = []; return; }
-    const api = highlightApi();
-    if (api) installHighlightStyle();
-    const owner = {};
-    const refresh = () => {
-      rangesRef.current = collectMentionRanges(root, mentionLabels);
-      if (!api) return;
-      mentionRanges.set(owner, rangesRef.current);
-      syncMentionHighlight();
-    };
-    refresh();
-    const observer = typeof MutationObserver === 'undefined' ? null : new MutationObserver(refresh);
-    observer?.observe(root, { childList: true, subtree: true, characterData: true });
-    return () => {
-      observer?.disconnect();
-      rangesRef.current = [];
-      if (!api) return;
-      mentionRanges.delete(owner);
-      syncMentionHighlight();
-    };
-  }, [content, labelsKey, folded]);
+  const hasMentions = !folded && content.includes('@');
+  const groupMentionSegments = useMemo(() => {
+    if (!hasMentions) return undefined;
+    const [allLabel = '', allBotsLabel = ''] = mentionLabels;
+    const allLabels = [allLabel, ...BOT_GROUP_HUMAN_BROADCAST_LABELS];
+    const allBotsLabels = [allBotsLabel, ...BOT_GROUP_BOT_BROADCAST_LABELS];
+    const labels = mentions.all ? [...mentionLabels, ...allLabels] : mentionLabels;
+    const selfMember = self ? undefined : members.find(member => member.isSelf === true)
+      ?? members.find(member => selfActorId !== undefined && (member.actorId === selfActorId || member.botId === selfActorId));
+    return (text: string) => splitBotGroupMentionSegments(text, labels).map(segment => {
+      if (!segment.mention) return segment;
+      const member = mentions.allBots && matchesBotGroupMentionLabel(segment.text, allBotsLabels)
+        ? undefined : botGroupMentionMember(segment.text, members, mentions, allLabel, serverBacked);
+      return {
+        ...segment,
+        memberId: member?.botId,
+        tone: botGroupMentionTone(segment.text, mentions, allLabels, allBotsLabels, member?.botId, selfMember?.botId),
+      };
+    });
+  }, [hasMentions, mentionLabels, members, mentions, self, selfActorId, serverBacked]);
   useEffect(() => () => { if (timerRef.current) clearTimeout(timerRef.current); }, []);
   const [tailRow, setTailRow] = useState(false);
   useLayoutEffect(() => {
@@ -236,29 +200,32 @@ function BotGroupMessageText({ content, mentionLabels, members, mentions, server
   const scheduleClose = () => { pendingRef.current = null; schedule(() => setCard(null), MENTION_CARD_CLOSE_MS); };
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const root = ref.current;
-    if (!root || rangesRef.current.length === 0) return;
-    const { clientX: x, clientY: y } = event;
-    const hit = rangesRef.current.find((range) => typeof range.getClientRects === 'function' && [...range.getClientRects()].some((box) =>
-      x >= box.left && x <= box.right && y >= box.top && y <= box.bottom));
-    const member = hit ? botGroupMentionMember(hit.toString(), members, mentions, mentionLabels[0] ?? '', serverBacked) : undefined;
-    root.style.cursor = member ? 'pointer' : '';
-    if (!hit || !member) { if (pendingRef.current || card) scheduleClose(); return; }
+    if (!root || !(event.target instanceof Element) || !root.contains(event.target)) return;
+    const hit = event.target.closest<HTMLElement>('[data-bot-group-mention-member]');
+    if (!hit) { if (pendingRef.current || card) scheduleClose(); return; }
     if (pendingRef.current === hit) return;
+    const member = members.find(candidate => candidate.botId === hit.dataset.botGroupMentionMember);
+    if (!member) return;
     pendingRef.current = hit;
     schedule(() => {
+      if (!root.contains(hit)) return;
       const box = hit.getBoundingClientRect();
       const origin = root.getBoundingClientRect();
       setCard({ member, anchor: { left: box.left - origin.left, top: box.top - origin.top, width: box.width, height: box.height } });
     }, card ? 0 : MENTION_CARD_OPEN_MS);
   };
   return (
-    <div ref={ref} className="relative min-w-0 break-words" onPointerMove={onPointerMove}
-      onPointerLeave={() => { if (ref.current) ref.current.style.cursor = ''; scheduleClose(); }}>
-      <SessionQuickSendProvider value={authorKind === 'bot' ? sender : null}>
+    <div ref={ref} className="relative min-w-0 break-words [&_[data-bot-group-mention-member]]:cursor-pointer" onPointerMove={onPointerMove}
+      onPointerLeave={() => { if (pendingRef.current || card) scheduleClose(); }}>
+      {quotes.map((quote, index) => <BotGroupSelectionQuoteBlock key={index} quote={quote} sharing={sharing} />)}
+      {content ? <SessionQuickSendProvider value={authorKind === 'bot' ? sender : null}>
+        <div data-selection-quote-body={folded ? undefined : ''} data-selection-quote-author={folded || !authorName ? undefined : authorName}>
         {folded ? <InlineReferenceChip icon={<FileText aria-hidden />} label={t('newChat.pastedText.chipLabel', { lines: countPasteLines(content) })}
-          onClick={() => setTextPreview(true)} /> : <MarkdownRenderer workingDir="" content={content} allowPrivilegedLinks={false} readableBareLinks={readableLinks}
-          preserveGroupMessageLines={authorKind === 'user'} renderRichAnswers={authorKind === 'bot'} streamFadeKey={messageKey} />}
-      </SessionQuickSendProvider>
+          onClick={() => setTextPreview(true)} /> : <MarkdownRenderer workingDir="" content={content} currentSessionId={sidebarSessionId} allowPrivilegedLinks={false} readableBareLinks={readableLinks}
+          resolveInlineAttachment={resolveInlineAttachment} onOpenInlineAttachment={onOpenInlineAttachment}
+          groupMentionSegments={groupMentionSegments} preserveGroupMessageLines={authorKind === 'user'} renderRichAnswers={authorKind === 'bot'} streamFadeKey={messageKey} />}
+        </div>
+      </SessionQuickSendProvider> : null}
       {textPreview && <ToolPayloadLightbox payload={{ kind: 'text', title: t('newChat.pastedText.previewTitle'), text: content }}
         onClose={() => setTextPreview(false)} />}
       {readTail && tailRow ? <ReadTailRow /> : null}
@@ -268,9 +235,9 @@ function BotGroupMessageText({ content, mentionLabels, members, mentions, server
   );
 }
 
-export function BotGroupNameTag({ children, title }: { children: ReactNode; title?: string }) {
+export function BotGroupNameTag({ children, title, 'data-testid': testId }: { children: ReactNode; title?: string; 'data-testid'?: string }) {
   return (
-    <Badge title={title} className="max-w-[12rem] truncate">
+    <Badge title={title} data-testid={testId} className="max-w-[12rem] truncate">
       {children}
     </Badge>
   );
@@ -324,12 +291,17 @@ export interface BotGroupTimelineItemProps {
   stepNumber?: number;
   members: readonly BotGroupMemberView[];
   mentionLabels: readonly string[];
+  selfActorId?: string;
   locale: string;
   shareScope: string;
+  sidebarSessionId?: string;
   sharing: boolean;
+  ownBubble?: boolean;
   showActions?: boolean;
   reactionGroupId?: string;
   attachmentGroupId?: string;
+  mentionReadGroupId?: string;
+  mentionReadThreadRootId?: string;
   readersEnabled?: boolean;
   readReceiptMessageId?: string;
   readReceiptRead?: boolean;
@@ -345,7 +317,7 @@ export interface BotGroupTimelineItemProps {
   footer?: ReactNode;
   runtimeFailures?: readonly BotGroupExecutionFailureView[];
   onChanged: (messageId: string) => void;
-  highlighted?: boolean;
+  threadActive?: boolean;
   focusable?: boolean;
   entering?: boolean;
   canContinue?: boolean;
@@ -359,7 +331,7 @@ export interface BotGroupTimelineItemProps {
   planDoneAt?: ReadonlyMap<number, number>;
   onPlanAction?: (action: 'start' | 'dismiss', planId: string) => void;
   readOnly?: boolean;
-  onRichSend?: (text: string) => Promise<boolean>;
+  onRichSend?: (text: string, message: BotGroupTimelineMessage) => Promise<boolean>;
   onEditStep?: (planId: string, step: BotGroupPlanStepView, action: 'reassign' | 'remove' | 'skip', botId?: string) => void;
   onPlanAutoContinue?: (planId: string, on: boolean) => void;
   joinedNames?: readonly string[];
@@ -427,26 +399,28 @@ function TopicCardBody({ children }: { children: ReactNode }) {
   );
 }
 
-function Row({ message, highlighted, focusable, entering, block, children, firstRow = true, thread = false, topicCard = false }: {
+function Row({ message, threadActive = false, focusable, entering, block, children, firstRow = true, thread = false, topicCard = false }: {
   firstRow?: boolean;
   thread?: boolean;
   topicCard?: boolean;
-  message: BotGroupTimelineMessage; highlighted?: boolean; focusable?: boolean; entering?: boolean;
+  message: BotGroupTimelineMessage; threadActive?: boolean; focusable?: boolean; entering?: boolean;
   block: 'author' | 'continued' | 'system';
   children: ReactNode;
 }) {
   return (
     <div
       data-bot-group-message-id={message.id}
+      data-thread-active={threadActive ? 'true' : undefined}
       tabIndex={focusable ? -1 : undefined}
       className={cn(
-        'rounded-lg outline-none', firstRow && 'first:mt-0',
+        'relative isolate rounded-xl outline-none', firstRow && 'first:mt-0',
         CHAT_MESSAGE_LOCATE_TRANSITION_CLASS,
         topicCard ? 'mt-5' : block === 'continued' ? (thread ? 'mt-1' : 'mt-0.5') : block === 'author' ? (thread ? 'mt-4' : 'mt-3.5') : 'mt-3',
         entering && 'animate-fade-in motion-reduce:animate-none',
-        highlighted && CHAT_MESSAGE_LOCATE_HIGHLIGHT_CLASS,
+        !topicCard && threadActive && CHAT_MESSAGE_ACTIVE_THREAD_CLASS,
       )}
     >
+      <div data-group-locate-highlight {...{ [SHARE_EXCLUDE_ATTR]: '' }} hidden aria-hidden className="chat-message-locate-overlay pointer-events-none absolute -inset-x-2 -z-10 rounded-xl" />
       {children}
     </div>
   );
@@ -500,6 +474,56 @@ function BotGroupMemberJoinedNotice({ names }: { names: readonly string[] }) {
   );
 }
 
+const NARROW_BUBBLE_LAYOUT_MAX_PX = 480;
+const NARROW_SIDE_TOOLBAR_GAP_PX = 6;
+const NARROW_CORNER_INSET_PX = 8;
+const NARROW_FALLBACK_TOOLBAR_WIDTH_PX = 108;
+
+function measureToolbarSingleRowWidth(toolbar: HTMLElement): number {
+  const buttons = [...toolbar.querySelectorAll<HTMLElement>('button')]
+    .filter((button) => getComputedStyle(button).display !== 'none');
+  if (!buttons.length) return toolbar.offsetWidth || NARROW_FALLBACK_TOOLBAR_WIDTH_PX;
+  let width = 6;
+  buttons.forEach((button, index) => {
+    width += button.offsetWidth || 24;
+    if (index > 0) width += 2;
+  });
+  return Math.max(width, toolbar.scrollWidth);
+}
+
+function syncNarrowToolbarPlacement(article: HTMLElement) {
+  const layout = article.classList.contains('chat-bubble-layout')
+    ? article
+    : article.querySelector<HTMLElement>('.chat-bubble-layout');
+  const toolbar = article.querySelector<HTMLElement>('.chat-bubble-toolbar');
+  if (!layout || !toolbar) return;
+  const layoutRect = layout.getBoundingClientRect();
+  if (layoutRect.width > NARROW_BUBBLE_LAYOUT_MAX_PX) {
+    delete layout.dataset.narrowToolbar;
+    return;
+  }
+  const bubble = article.querySelector<HTMLElement>('[data-testid="bot-group-bubble"], [data-testid="bot-group-self-bubble"], figure');
+  const toolbarWidth = measureToolbarSingleRowWidth(toolbar);
+  if (bubble) {
+    const bubbleRect = bubble.getBoundingClientRect();
+    const isSelf = article.classList.contains('chat-bubble-layout');
+    const room = isSelf
+      ? bubbleRect.left - layoutRect.left
+      : layoutRect.right - bubbleRect.right;
+    if (room >= toolbarWidth + NARROW_SIDE_TOOLBAR_GAP_PX) {
+      layout.dataset.narrowToolbar = 'side';
+      return;
+    }
+    if (!layout.querySelector(':scope > .chat-bubble-author')) {
+      layout.dataset.narrowToolbar = bubbleRect.width >= toolbarWidth + NARROW_CORNER_INSET_PX
+        ? 'corner'
+        : 'corner-row';
+      return;
+    }
+  }
+  layout.dataset.narrowToolbar = layout.querySelector(':scope > .chat-bubble-author') ? 'author' : 'corner';
+}
+
 export function botGroupTaskOwned(authorBotId: string | null, members: readonly BotGroupMemberView[]): boolean {
   const author = authorBotId ? members.find((member) => member.botId === authorBotId) : undefined;
   return author !== undefined && author.isOwned !== false;
@@ -516,14 +540,41 @@ export function hasBotGroupReadMark(message: BotGroupTimelineMessage): boolean {
 function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
   const mask = useGroupMask();
   const { t } = useTranslation();
-  const { message, authorName, members, mentionLabels, locale, shareScope, sharing } = props;
+  const navigation = useContext(UNSAFE_NavigationContext);
+  const cloud = useCompanionCloud();
+  const profiles = useBotProfiles();
+  const { message, authorName, members, mentionLabels, locale, shareScope, sharing, onRichSend } = props;
+  const sendRich = useMemo(
+    () => (!props.readOnly && !sharing && onRichSend ? (text: string) => onRichSend(text, message) : undefined),
+    [message, onRichSend, props.readOnly, sharing],
+  );
+  const attachmentGroupId = props.attachmentGroupId ?? props.reactionGroupId;
+  const retryAttachment = useMemo(
+    () => attachmentGroupId
+      ? (attachment: BotGroupAttachment) => {
+          void window.electronAPI?.maker?.chatServer?.manage?.({
+            groupId: attachmentGroupId,
+            action: { type: 'retryAttachment', mediaId: attachment.id, name: attachment.name },
+          });
+        }
+      : undefined,
+    [attachmentGroupId],
+  );
+  const inlineAttachmentItems = message.threadShare ? message.threadShare.attachments : (message.attachments ?? []);
+  const inlineAttachments = useBotGroupInlineAttachments({
+    attachments: inlineAttachmentItems,
+    onRetryAttachment: retryAttachment,
+  });
+  const mentionTarget = useRef<HTMLDivElement>(null);
+  useReadVisibleMention(message.kind === 'message' && !message.pending && !message.deleted ? props.mentionReadGroupId : undefined,
+    props.mentionReadThreadRootId, message.id, mentionTarget);
   const controls = useChatReactions(props.reactionGroupId, message, props.onChanged, props.reactionReads);
   const attribution = message.maskAttribution ? { self: maskIdentity(message.maskAttribution.self), companion: maskIdentity(message.maskAttribution.companion) }
     : mask?.attributions[message.id];
   const thread = props.presentation === 'thread';
   const topicCard = props.topicMode === true && !thread && message.kind === 'message' && !message.threadShare;
   const continued = topicCard ? false : props.continued && !attribution;
-  const rowProps = { message, firstRow: props.firstRow, thread, topicCard, highlighted: props.highlighted, focusable: props.focusable, entering: props.entering };
+  const rowProps = { message, firstRow: props.firstRow, thread, topicCard, threadActive: props.threadActive, focusable: props.focusable, entering: props.entering };
 
   if (message.kind === 'round-end') {
     return (
@@ -569,6 +620,16 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
         </Row>
       );
     }
+    if (message.chatModeChange) {
+      return (
+        <Row {...rowProps} block="system">
+          <BotGroupChatModeDivider
+            chatMode={message.chatModeChange.chatMode}
+            actorName={message.chatModeChange.actorName}
+          />
+        </Row>
+      );
+    }
     if (message.noticeCode === 'member-joined' && props.joinedNames && props.joinedNames.length >= 2) {
       return (
         <Row {...rowProps} block="system">
@@ -590,6 +651,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
   const hasText = message.content.trim().length > 0;
   const hasAttachments = (message.attachments?.length ?? 0) > 0;
   const self = message.authorKind === 'user' && message.isSelf !== false;
+  const ownBubble = self && props.ownBubble !== false;
   const hasReadMark = hasBotGroupReadMark(message);
   const readReceiptMessageId = props.readReceiptMessageId ?? (hasReadMark ? message.id : undefined);
   const readReceiptRead = props.readReceiptMessageId !== undefined ? props.readReceiptRead : (hasReadMark ? message.readByOthers : undefined);
@@ -605,24 +667,30 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
       align={!thread && !topicCard && self && (message.threadShare || (!hasText && !hasAttachments)) ? 'right' : 'left'}
     />
   ) : null;
-  const attachmentGroupId = props.attachmentGroupId ?? props.reactionGroupId;
-  const retryAttachment = attachmentGroupId
-    ? (attachment: BotGroupAttachment) => {
-        void window.electronAPI?.maker?.chatServer?.manage?.({
-          groupId: attachmentGroupId,
-          action: { type: 'retryAttachment', mediaId: attachment.id, name: attachment.name },
-        });
-      }
-    : undefined;
   const share = message.threadShare;
+  const inlineEdit = !thread && !topicCard && self && !share ? props.edit : undefined;
+  const isPlanCard = message.kind === 'plan';
+  const hasTaskEntries = !share && ((message.liveTasks?.length ?? 0) > 0 || Boolean(message.liveTask) || (message.process?.startedTasks?.length ?? 0) > 0);
+  const threadInBubble = !thread && !topicCard && !isPlanCard && (
+    self
+      ? !share && !inlineEdit && (hasText || hasAttachments || hasTaskEntries)
+      : true
+  );
   const threadPreview = !topicCard && !message.pending && props.onOpenThread && (message.replyCount ?? 0) > 0 ? (
-    <BotGroupThreadPreview message={message} members={members}
-      onOpen={() => props.onOpenThread!(message.id)} />
+    <BotGroupThreadPreview
+      message={message}
+      members={members}
+      active={props.threadActive}
+      variant={threadInBubble ? 'in-bubble' : 'default'}
+      tone={self ? 'user' : 'assistant'}
+      onOpen={() => props.onOpenThread!(message.id)}
+    />
   ) : null;
   const inlineFailure = !message.pending && !message.deleted && props.runtimeFailures?.length ? (
     <BotGroupInlineFailureNote members={members} failures={props.runtimeFailures} align={self && !thread && !topicCard ? 'end' : 'start'} />
   ) : null;
-  const threadOrFailureRow = threadPreview && inlineFailure ? (
+  const outerThreadPreview = threadInBubble ? null : threadPreview;
+  const threadOrFailureRow = outerThreadPreview && inlineFailure ? (
     <div
       data-testid="bot-group-thread-failure-row"
       className={cn(
@@ -630,18 +698,58 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
         self && !thread ? 'w-full justify-between' : 'justify-start',
       )}
     >
-      {threadPreview}
+      {outerThreadPreview}
       {inlineFailure}
     </div>
-  ) : (threadPreview ?? inlineFailure);
+  ) : (outerThreadPreview ?? inlineFailure);
   const shareBody = share ? <>
     <p className="flex select-none items-center gap-1 text-12 text-[var(--text-tertiary)]">
       <CornerDownRight size={12} aria-hidden />{sending ? t('bots.groupChat.timeline.sending') : botGroupThreadShareLabel(share, t)}</p>
-    <BotGroupThreadShareQuote corner={self && !thread ? reactions : undefined} share={share} members={members} inset={!self && !thread} richScope={props.reactionGroupId ?? shareScope}
+    <BotGroupThreadShareQuote corner={self && !thread ? reactions : undefined} share={share} members={members} inset={!self && !thread} richScope={props.reactionGroupId ?? shareScope} sidebarSessionId={props.sidebarSessionId}
+      resolveInlineAttachment={inlineAttachments.resolveInlineAttachment}
+      onOpenInlineAttachment={inlineAttachments.openInlineAttachment}
       attachments={<BotGroupMessageAttachments attachments={share.attachments} align="start" onRetryAttachment={retryAttachment} />}
       onOpenThread={!message.pending && props.onOpenThread ? () => props.onOpenThread!(share.threadRootId, share.messageId) : undefined} />
   </> : null;
   const showEdited = Boolean(message.edited && !message.deleted && !message.outbox && !message.pending && !share);
+  const processAuthorMember = message.authorBotId ? members.find(member => member.botId === message.authorBotId) : undefined;
+  const processOrigin = message.process
+    && message.process.groupId === props.reactionGroupId
+    && !message.pending
+    && !message.deleted
+    && !share
+    ? resolveOpenableBotGroupProcessOrigin(message.process, processAuthorMember, cloud, profiles)
+    : null;
+  const openOriginalSessionAction = processOrigin && navigation?.navigator && message.process
+    ? {
+        key: 'open-original-session',
+        label: t('bots.groupChat.timeline.openOriginalSession'),
+        icon: <ArrowUpRight size={14} strokeWidth={2} className="shrink-0 text-[var(--text-secondary)]" />,
+        onSelect: () => {
+          const ref = message.process;
+          if (!ref) return;
+          if (processOrigin.deviceId) remoteProjectsStore.pinSessionOrigin(processOrigin.deviceId, ref.sessionId);
+          void resolveSessionRoute(ref.sessionId, undefined, processOrigin.deviceId ? { remote: true } : undefined).then((route) => {
+            const jumpState = ref.clientId
+              ? {
+                  searchJump: {
+                    kind: 'conversation-search' as const,
+                    sessionId: ref.sessionId,
+                    messageId: ref.clientId,
+                    messageIdKind: 'clientId' as const,
+                    messageClientId: ref.clientId,
+                  },
+                }
+              : undefined;
+            navigation.navigator.push(route, jumpState);
+          });
+        },
+      }
+    : undefined;
+  const mergedMenuActions = [
+    ...(openOriginalSessionAction ? [openOriginalSessionAction] : []),
+    ...(props.menuActions ?? []),
+  ];
   const actions = message.kind === 'message' && props.showActions !== false ? (
     <div className={cn('contents', message.pending && 'invisible')} inert={message.pending || undefined} aria-hidden={message.pending || undefined}>
       <ChatMessageHoverActions
@@ -656,9 +764,9 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
         onEdit={!topicCard && props.onEdit ? () => props.onEdit!(message.id) : undefined}
         onReply={props.onOpenThread ? () => props.onOpenThread!(message.id) : undefined}
         controls={controls}
-        copyText={share ? share.status === 'available' ? share.content : '' : undefined}
+        copyText={stripBotGroupAttachmentLinks(share ? (share.status === 'available' ? share.content : '') : message.content)}
         replyCountShown={Boolean(threadPreview || topicCard)}
-        menuActions={props.menuActions}
+        menuActions={mergedMenuActions.length ? mergedMenuActions : undefined}
       />
     </div>
   ) : null;
@@ -699,23 +807,40 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
     </span>
   );
 
-  const taskEntries = !share && ((message.liveTasks?.length ?? 0) > 0 || message.liveTask || (message.process?.startedTasks?.length ?? 0) > 0) ? (
+  const taskEntries = hasTaskEntries ? (
     <BotGroupMessageTasks
       liveTasks={message.liveTasks?.length ? message.liveTasks : message.liveTask ? [message.liveTask] : undefined}
       process={message.process}
       groupId={props.reactionGroupId}
+      inset={!thread}
     />
   ) : null;
 
   if (message.kind === 'message' && self && !thread && !topicCard) {
-    const inlineEdit = !share ? props.edit : undefined;
+    const selfContentBody = (
+      <>
+        {quote}
+        {message.title ? <p className="text-15 font-semibold leading-[1.4] text-[var(--text-primary)] [overflow-wrap:anywhere]">{message.title}</p> : null}
+        {hasText ? <BotGroupMessageText self={self} selfActorId={props.selfActorId} authorKind={message.authorKind} authorName={message.authorName} content={message.content} mentionLabels={mentionLabels} members={members} mentions={message.mentions ?? NO_MENTIONS} serverBacked={Boolean(props.reactionGroupId)} sharing={sharing} sidebarSessionId={props.sidebarSessionId} readTail={hasReadMark && !hasAttachments && !showEdited} resolveInlineAttachment={inlineAttachments.resolveInlineAttachment} onOpenInlineAttachment={inlineAttachments.openInlineAttachment} /> : null}
+        <BotGroupMessageAttachments attachments={message.attachments ?? []} align="start" onRetryAttachment={retryAttachment} />
+        {taskEntries}
+        {showEdited ? (
+          <div className={cn('flex items-center justify-end', hasReadMark && '-mt-1 h-6 pr-4')}>
+            <span data-testid="bot-group-edited-mark" className="select-none text-11 leading-none text-[var(--text-tertiary)]">
+              {t('bots.groupChat.server.edit.edited')}
+            </span>
+          </div>
+        ) : hasReadMark && hasAttachments ? <ReadTailRow /> : null}
+        {readMark}
+      </>
+    );
     return (
       <Row {...rowProps} block={continued ? 'continued' : 'author'}>
         {props.inlineDate && timed ? (
           <div className={cn('mb-1 flex justify-end', attribution && 'pr-10')}>
             <time
               dateTime={dateTime}
-              data-testid="bot-group-self-inline-time"
+              data-group-locate-part="" data-testid="bot-group-self-inline-time"
               className="select-none whitespace-nowrap text-11 leading-[1.455] tabular-nums text-[var(--text-tertiary)]"
             >
               {headerTime}
@@ -728,7 +853,9 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
           {...(sharing ? { [SHARE_STRIP_CLASS_ATTR]: attribution ? 'ml-10 pr-10' : 'ml-10' } : {})}
           data-testid={message.outbox ? "bot-group-outbox" : undefined}
           data-status={message.outbox?.status}
-          aria-busy={sending && message.outbox?.status !== 'failed' ? true : undefined}
+          aria-busy={sending && !message.outboxBlocked && message.outbox?.status !== 'failed' ? true : undefined}
+          onPointerEnter={actions ? (event) => syncNarrowToolbarPlacement(event.currentTarget) : undefined}
+          onFocusCapture={actions ? (event) => syncNarrowToolbarPlacement(event.currentTarget) : undefined}
           className={cn('group/message chat-bubble-layout relative flex min-w-0 items-start justify-end gap-2.5 rounded-lg py-0.5', sharing && 'ml-10', attribution && 'pr-10')}
         >
           {sharing && shareable ? <ShareMessageCheckbox clientId={message.id} /> : null}
@@ -739,51 +866,49 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
               : share
                 ? 'chat-bubble-column max-w-[min(560px,calc(100%-var(--chat-bubble-gutter,120px)))]'
                 : CHAT_BUBBLE_COLUMN_CLASS,
-            sending && message.outbox?.status !== 'failed' && 'opacity-60',
+            sending && !message.outboxBlocked && message.outbox?.status !== 'failed' && 'opacity-60',
           )}>
             {exportHeader}
-            <div data-reaction-anchor="" className={cn("relative flex min-w-0 max-w-full flex-col items-end gap-1.5", (threadPreview || inlineEdit) && "self-stretch")}>
-              {share ? <div className="relative flex w-full min-w-0 max-w-full flex-col items-end gap-1.5">{quote}{shareBody}{actions}</div> : null}
+            <div data-reaction-anchor="" className={cn("chat-bubble-stack relative flex min-w-0 max-w-full flex-col items-end gap-1.5", (outerThreadPreview || inlineEdit) && "self-stretch", message.outbox && 'transition-opacity', message.outboxBlocked && 'opacity-60')}>
+              {share ? <div data-group-locate-part="" className="chat-bubble-anchor relative flex w-full min-w-0 max-w-full flex-col items-end gap-1.5">{quote}{shareBody}{actions}</div> : null}
               {inlineEdit ? (
                 <div className="flex w-full min-w-0 max-w-full flex-col">
                   <BotGroupMessageEditBox
                     edit={inlineEdit}
                     quote={quote}
+                    ownBubble={ownBubble}
                     attachments={hasAttachments ? <BotGroupMessageAttachments attachments={message.attachments ?? []} align="start" onRetryAttachment={retryAttachment} /> : undefined}
                   />
                 </div>
               ) : null}
               {!share && !inlineEdit && (hasText || hasAttachments || taskEntries) ? (
-                <div className={cn("flex min-w-0 max-w-full flex-col", threadPreview ? "w-full" : "w-fit")}>
-                  <div className="relative min-w-0 max-w-full">
-                    <ChatBubble speaker="user"
-                      data-testid="bot-group-self-bubble"
-                      className="flex flex-col gap-2"
-                    >
-                      {quote}
-                      {message.title ? <p className="text-15 font-semibold leading-[1.4] text-[var(--text-primary)] [overflow-wrap:anywhere]">{message.title}</p> : null}
-                      {hasText ? <BotGroupMessageText authorKind={message.authorKind} content={message.content} mentionLabels={mentionLabels} members={members} mentions={message.mentions ?? NO_MENTIONS} serverBacked={Boolean(props.reactionGroupId)} sharing={sharing} readTail={hasReadMark && !hasAttachments && !showEdited} /> : null}
-                      <BotGroupMessageAttachments attachments={message.attachments ?? []} align="start" onRetryAttachment={retryAttachment} />
-                      {taskEntries}
-                      {showEdited ? (
-                        <div className={cn('flex items-center justify-end', hasReadMark && '-mt-1 h-6 pr-4')}>
-                          <span data-testid="bot-group-edited-mark" className="select-none text-11 leading-none text-[var(--text-tertiary)]">
-                            {t('bots.groupChat.server.edit.edited')}
-                          </span>
-                        </div>
-                      ) : hasReadMark && hasAttachments ? <ReadTailRow /> : null}
-                      {readMark}
-                    </ChatBubble>
+                <div className={cn("flex min-w-0 max-w-full flex-col", outerThreadPreview ? "w-full" : "w-fit")}>
+                  <div className="chat-bubble-anchor relative min-w-0 max-w-full">
+                    <div className="relative min-w-0 max-w-full">
+                      <ChatBubble ref={mentionTarget} data-group-locate-part="" speaker="user" own={ownBubble}
+                        data-testid="bot-group-self-bubble"
+                        className={cn('flex flex-col', threadInBubble && threadPreview ? 'gap-0' : 'gap-2')}
+                      >
+                        {threadInBubble && threadPreview ? (
+                          <>
+                            <div className="bot-group-bubble-body relative flex flex-col gap-2">
+                              {selfContentBody}
+                            </div>
+                            {threadPreview}
+                          </>
+                        ) : selfContentBody}
+                      </ChatBubble>
+                      {reactions}
+                    </div>
                     {actions}
                   </div>
                 </div>
               ) : null}
-              {!share && !inlineEdit && !hasText && !hasAttachments && !taskEntries ? <div className="relative">{quote}{actions}</div> : null}
-              {!share && !inlineEdit && reactions}
+              {!share && !inlineEdit && !hasText && !hasAttachments && !taskEntries ? <div className="chat-bubble-anchor relative"><div className="relative">{quote}{reactions}</div>{actions}</div> : null}
             </div>
             {threadOrFailureRow}
             {props.footer}
-            {message.outbox ? <BotGroupOutboxStatus entry={message.outbox} readOnly={props.readOnly} /> : null}
+            {message.outbox ? <BotGroupOutboxStatus entry={message.outbox} blocked={message.outboxBlocked} readOnly={props.readOnly} /> : null}
             {sending && !message.outbox && !share ? <span className="sr-only">{t('bots.groupChat.timeline.sending')}</span> : null}
           </div>
           {sharing && shareable ? (
@@ -805,6 +930,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
           ) : null}
           {attribution ? <div {...{ [SHARE_EXCLUDE_ATTR]: '' }} className="absolute right-0 top-0 w-8"><GroupMaskMessageAvatar messageId={message.id} attribution={attribution} /></div> : null}
         </article>
+        {inlineAttachments.previewNode}
       </Row>
     );
   }
@@ -841,7 +967,6 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
       </Row>
     );
   }
-  const isPlanCard = message.kind === 'plan';
   const authorMemberId = isPlanCard ? props.plan?.organizerBotId : message.authorBotId;
   const authorMember = authorMemberId ? members.find(member => member.botId === authorMemberId) : undefined;
   const canMentionAuthor = !sharing && Boolean(props.onMentionMember) && canMentionBotGroupMember(authorMember, {
@@ -892,7 +1017,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
           data-testid={mentionAuthor ? 'bot-group-author-name-mention' : undefined}
           aria-label={authorActionLabel}
           aria-haspopup={menu ? 'menu' : undefined}
-          title={thread ? resolvedAuthorName : undefined}
+          title={resolvedAuthorName}
           onMouseDown={keepComposerFocus}
           onClick={mentionAuthor ?? menu?.openAtTrigger}
           onContextMenu={menu?.onContextMenu}
@@ -903,12 +1028,13 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
         </button>
       ) : (
         <span
-          title={thread ? resolvedAuthorName : undefined}
+          title={resolvedAuthorName}
           className="min-w-0 truncate text-13 font-medium leading-5 text-[var(--text-primary)]"
         >
           {resolvedAuthorName}
         </span>
       )}
+      {topicCard && self ? <BotGroupNameTag data-testid="bot-group-topic-self-tag">{t('bots.groupChat.mask.catchup.me')}</BotGroupNameTag> : null}
       {props.external ? <BotGroupExternalBadge /> : null}
       {props.department ? <BotGroupNameTag title={props.departmentPath ?? props.department}>{props.department}</BotGroupNameTag> : null}
       {isPlanCard ? <BotGroupOrganizerTag /> : null}
@@ -924,6 +1050,15 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
           {t('bots.groupChat.server.edit.edited')}
         </span>
       ) : null}
+      {message.locked && !message.deleted ? (
+        <span
+          data-testid="bot-group-topic-locked-badge"
+          className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--surface-chip)] px-1.5 py-0.5 text-11 leading-none text-[var(--text-secondary)]"
+        >
+          <Lock size={10} strokeWidth={2.2} aria-hidden />
+          <span>{t('bots.groupChat.topicCard.lockedBadge')}</span>
+        </span>
+      ) : null}
       {(thread || topicCard) && self ? readMark : null}
     </>
   );
@@ -936,23 +1071,31 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
           {...(sharing ? { [SHARE_STRIP_CLASS_ATTR]: 'ml-8' } : {})}
           data-testid={message.outbox ? 'bot-group-outbox' : undefined}
           data-status={message.outbox?.status}
-          aria-busy={sending && message.outbox?.status !== 'failed' ? true : undefined}
+          aria-busy={sending && !message.outboxBlocked && message.outbox?.status !== 'failed' ? true : undefined}
           className={cn('group/message relative flex min-w-0 items-start gap-2.5 rounded-lg py-0.5', sharing && 'ml-8')}
         >
           {sharing && shareable ? <ShareMessageCheckbox clientId={message.id} /> : null}
-          <div className="flex w-7 shrink-0 justify-end pt-0.5">
+          <div data-group-locate-part="" className="flex w-7 shrink-0 justify-end pt-0.5">
             {authorAvatarNode}
           </div>
-          <div className={cn('flex min-w-0 flex-1 flex-col items-start gap-1.5', sending && message.outbox?.status !== 'failed' && 'opacity-60 transition-opacity')}>
-            <span {...(exportHeader ? { [SHARE_EXCLUDE_ATTR]: '' } : {})} className="flex min-w-0 max-w-full select-none items-center gap-1.5">
+          <div className={cn('flex min-w-0 flex-1 flex-col items-start gap-1.5', sending && message.outbox?.status !== 'failed' && 'transition-opacity', sending && !message.outboxBlocked && message.outbox?.status !== 'failed' && 'opacity-60')}>
+            <span data-group-locate-part="" {...(exportHeader ? { [SHARE_EXCLUDE_ATTR]: '' } : {})} className={cn('flex min-w-0 max-w-full select-none items-center gap-1.5', message.outbox && 'transition-opacity', message.outboxBlocked && 'opacity-60')}>
               {authorHeaderContent}
             </span>
             {exportHeader}
-            <div data-reaction-anchor="" className="relative w-full min-w-0">
+            <div data-reaction-anchor="" className={cn('relative w-full min-w-0', message.outbox && 'transition-opacity', message.outboxBlocked && 'opacity-60')}>
               {actions}
               <div
                 data-testid="bot-group-topic-card"
-                className="w-full min-w-0 overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)]"
+                data-group-locate-part=""
+                ref={mentionTarget}
+                data-thread-active={props.threadActive ? 'true' : undefined}
+                className={cn(
+                  'w-full min-w-0 overflow-hidden rounded-xl border transition-[background-color,border-color,box-shadow] duration-[var(--motion-fast)] ease-[var(--motion-ease-out)] motion-reduce:transition-none',
+                  props.threadActive
+                    ? 'border-[color-mix(in_srgb,var(--focus-ring)_52%,var(--border-default))] bg-[color-mix(in_srgb,var(--surface-elevated)_93%,var(--focus-ring))] ring-1 ring-[color-mix(in_srgb,var(--focus-ring)_18%,transparent)]'
+                    : 'border-[var(--border-default)] bg-[var(--surface-elevated)]',
+                )}
               >
                 <div className="flex min-w-0 flex-col gap-2 px-4 pt-3.5 pb-3.5 sm:px-5 sm:pt-4 sm:pb-4">
                   {message.process && message.process.groupId === props.reactionGroupId ? (
@@ -972,16 +1115,21 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                       {hasText ? (
                         <div className="min-w-0">
                           <BotGroupMessageText
+                            self={self} selfActorId={props.selfActorId}
                             sharing={sharing}
+                            sidebarSessionId={props.sidebarSessionId}
                             authorKind={message.authorKind}
+                            authorName={message.authorName}
                             readableLinks={!self}
                             messageKey={`group:${props.reactionGroupId ?? shareScope}:${message.id}`}
-                            onRichSend={!props.readOnly && !sharing ? props.onRichSend : undefined}
+                            onRichSend={sendRich}
                             content={message.content}
                             mentionLabels={mentionLabels}
                             members={members}
                             mentions={message.mentions ?? NO_MENTIONS}
                             serverBacked={Boolean(props.reactionGroupId)}
+                            resolveInlineAttachment={inlineAttachments.resolveInlineAttachment}
+                            onOpenInlineAttachment={inlineAttachments.openInlineAttachment}
                           />
                         </div>
                       ) : null}
@@ -1004,16 +1152,18 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                   <BotGroupTopicCardFooter
                     message={message}
                     members={members}
+                    active={props.threadActive}
                     onOpen={() => props.onOpenThread!(message.id)}
                   />
                 ) : null}
               </div>
             </div>
             {props.footer}
-            {message.outbox ? <BotGroupOutboxStatus entry={message.outbox} readOnly={props.readOnly} align="start" /> : null}
+            {message.outbox ? <BotGroupOutboxStatus entry={message.outbox} blocked={message.outboxBlocked} readOnly={props.readOnly} align="start" /> : null}
             {sending && !message.outbox ? <span className="sr-only">{t('bots.groupChat.timeline.sending')}</span> : null}
           </div>
         </article>
+        {inlineAttachments.previewNode}
       </Row>
     );
   }
@@ -1027,11 +1177,13 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
         data-reaction-anchor={thread ? '' : undefined}
         data-testid={thread && message.outbox ? 'bot-group-outbox' : undefined}
         data-status={thread ? message.outbox?.status : undefined}
-        aria-busy={thread && sending && message.outbox?.status !== 'failed' ? true : undefined}
+        aria-busy={thread && sending && !message.outboxBlocked && message.outbox?.status !== 'failed' ? true : undefined}
+        onPointerEnter={!thread && actions ? (event) => syncNarrowToolbarPlacement(event.currentTarget) : undefined}
+        onFocusCapture={!thread && actions ? (event) => syncNarrowToolbarPlacement(event.currentTarget) : undefined}
         className={cn('group/message relative flex min-w-0 items-start gap-2.5 rounded-lg py-0.5', sharing && 'ml-8')}
       >
         {sharing && shareable ? <ShareMessageCheckbox clientId={message.id} /> : null}
-        <div className="flex w-7 shrink-0 justify-end">
+        <div data-group-locate-part={continued ? undefined : ""} className="flex w-7 shrink-0 justify-end">
           {continued ? (
             <>
               <time
@@ -1051,12 +1203,12 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
             authorAvatarNode
           )}
         </div>
-        <div className={cn('chat-bubble-layout flex min-w-0 flex-1 flex-col items-start gap-1', thread && sending && message.outbox?.status !== 'failed' && 'opacity-60 transition-opacity')}>
-          {!continued && <span {...(exportHeader ? { [SHARE_EXCLUDE_ATTR]: '' } : {})} className={cn('flex min-w-0 max-w-full select-none gap-1.5', thread ? 'chat-thread-author items-center' : 'items-baseline')}>
+        <div className={cn('chat-bubble-layout relative flex min-w-0 flex-1 flex-col items-start gap-1', thread && sending && message.outbox?.status !== 'failed' && 'opacity-60 transition-opacity')}>
+          {!continued && <span data-group-locate-part="" {...(exportHeader ? { [SHARE_EXCLUDE_ATTR]: '' } : {})} className={cn('flex min-w-0 max-w-full select-none gap-1.5', thread ? 'chat-thread-author items-center' : 'chat-bubble-author items-baseline')}>
             {authorHeaderContent}
           </span>}
           {exportHeader}
-          <div className={cn('relative flex min-w-0 flex-col',
+          <div className={cn('chat-bubble-stack relative flex min-w-0 flex-col',
             thread ? 'w-full' : CHAT_BUBBLE_COLUMN_CLASS,
             !thread && message.authorKind === 'bot' && hasRichAnswer(share?.content ?? message.content) && 'w-full')}>
             {message.process && message.process.groupId === props.reactionGroupId ? <BotGroupProcess process={message.process}
@@ -1068,7 +1220,16 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                 attachments={hasAttachments ? <BotGroupMessageAttachments attachments={message.attachments ?? []} align="start" onRetryAttachment={retryAttachment} /> : undefined}
               />
             ) : (
-              <ChatBubble bare={thread} data-reaction-anchor={thread ? undefined : ''} data-thread-bare={thread ? '' : undefined} data-testid={self ? 'bot-group-self-bubble' : 'bot-group-bubble'} className="flex flex-col gap-2">
+              <div
+                data-reaction-anchor={thread ? undefined : ''}
+                className={cn(
+                  'chat-bubble-anchor relative min-w-0 max-w-full',
+                  thread || isPlanCard || Boolean(share) || (message.authorKind === 'bot' && hasRichAnswer(share?.content ?? message.content))
+                    ? 'w-full'
+                    : 'w-fit',
+                )}
+              >
+                <ChatBubble ref={mentionTarget} data-group-locate-part="" bare={thread} data-thread-bare={thread ? '' : undefined} data-testid={self ? 'bot-group-self-bubble' : 'bot-group-bubble'} className="flex flex-col gap-2">
                 {isPlanCard ? (
                   <div>
                     <BotGroupPlanCard
@@ -1076,6 +1237,7 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                       members={members}
                       actionable={props.planActionable ?? false}
                       reassignable={props.planReassignable ?? false}
+                      inset={!thread}
                       pending={props.planPending ?? null}
                       runningSince={props.planRunningSince ?? null}
                       doneAt={props.planDoneAt}
@@ -1094,13 +1256,14 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                     {!share && message.title ? <p className="text-15 font-semibold leading-[1.4] text-[var(--text-primary)] [overflow-wrap:anywhere]">{message.title}</p> : null}
                     {!share && hasText ? (
                       <div className="min-w-0">
-                        <BotGroupMessageText sharing={sharing} authorKind={message.authorKind} readableLinks={!self} messageKey={`group:${props.reactionGroupId ?? shareScope}:${message.id}`}
-                          onRichSend={!props.readOnly && !sharing ? props.onRichSend : undefined} content={message.content} mentionLabels={mentionLabels} members={members} mentions={message.mentions ?? NO_MENTIONS} serverBacked={Boolean(props.reactionGroupId)} />
+                        <BotGroupMessageText self={self} selfActorId={props.selfActorId} sharing={sharing} sidebarSessionId={props.sidebarSessionId} authorKind={message.authorKind} authorName={message.authorName} readableLinks={!self} messageKey={`group:${props.reactionGroupId ?? shareScope}:${message.id}`}
+                          onRichSend={sendRich} content={message.content} mentionLabels={mentionLabels} members={members} mentions={message.mentions ?? NO_MENTIONS} serverBacked={Boolean(props.reactionGroupId)}
+                          resolveInlineAttachment={inlineAttachments.resolveInlineAttachment} onOpenInlineAttachment={inlineAttachments.openInlineAttachment} />
                       </div>
                     ) : null}
                     {!share && message.task ? (
                       <BotGroupTaskCard task={message.task} owned={botGroupTaskOwned(message.authorBotId, members)}
-                        botId={message.authorBotId} />
+                        botId={message.authorBotId} inset={!thread} />
                     ) : null}
                     {!share && <BotGroupMessageAttachments attachments={message.attachments ?? []} align="start" onRetryAttachment={retryAttachment} />}
                     <BotGroupHandoffFiles files={message.files ?? []} workDir={props.plan?.workDir ?? null} />
@@ -1112,26 +1275,54 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
                     ) : null}
                   </>
                 )}
-                {!thread ? actions : null}
                 {!thread ? reactions : null}
-              </ChatBubble>
+                {threadInBubble && threadPreview}
+                </ChatBubble>
+                {!thread ? actions : null}
+              </div>
             )}
             {thread && !inlineThreadEdit ? reactions : null}
           </div>
           {threadOrFailureRow}
           {props.footer}
-          {thread && message.outbox ? <BotGroupOutboxStatus entry={message.outbox} readOnly={props.readOnly} align="start" /> : null}
+          {thread && message.outbox ? <BotGroupOutboxStatus entry={message.outbox} blocked={message.outboxBlocked} readOnly={props.readOnly} align="start" /> : null}
           {thread && sending && !message.outbox && !share ? <span className="sr-only">{t('bots.groupChat.timeline.sending')}</span> : null}
           {thread && !inlineThreadEdit ? actions : null}
         </div>
       </article>
+      {inlineAttachments.previewNode}
     </Row>
   );
 }
 
 export const BotGroupTimelineItem = memo(BotGroupTimelineItemImpl);
 
-function BotGroupOutboxStatus({ entry, readOnly, align = 'end' }: { entry: BotGroupOutboxEntry; readOnly?: boolean; align?: 'start' | 'end' }) {
+export function BotGroupChatModeDivider({
+  chatMode,
+  actorName,
+}: {
+  chatMode: BotGroupChatMode;
+  actorName?: string | null;
+}) {
+  const { t } = useTranslation();
+  const label = actorName
+    ? t(chatMode === 'topic' ? 'bots.groupChat.timeline.chatModeSwitchedToTopicBy' : 'bots.groupChat.timeline.chatModeSwitchedToStandardBy', { name: actorName })
+    : t(chatMode === 'topic' ? 'bots.groupChat.timeline.chatModeSwitchedToTopic' : 'bots.groupChat.timeline.chatModeSwitchedToStandard');
+  return (
+    <div
+      role="separator"
+      data-testid="bot-group-chat-mode-divider"
+      data-chat-mode={chatMode}
+      className="my-3 flex select-none items-center gap-3 text-12 leading-[1.5] text-[var(--text-tertiary)]"
+    >
+      <span aria-hidden className="h-px flex-1 bg-[var(--border-default)]" />
+      <span className="shrink-0 px-1 text-center">{label}</span>
+      <span aria-hidden className="h-px flex-1 bg-[var(--border-default)]" />
+    </div>
+  );
+}
+
+function BotGroupOutboxStatus({ entry, blocked, readOnly, align = 'end' }: { entry: BotGroupOutboxEntry; blocked?: boolean; readOnly?: boolean; align?: 'start' | 'end' }) {
   const { t } = useTranslation();
   const confirmation = useOptionalConfirmDialog();
   const sending = entry.status === 'sending';
@@ -1148,8 +1339,10 @@ function BotGroupOutboxStatus({ entry, readOnly, align = 'end' }: { entry: BotGr
   return (
     <>
       {sending && slow ? (
-        <p role="status" className="sr-only">
-          {t('bots.groupChat.outbox.sending')}
+        <p role="status" className={blocked
+          ? cn('select-none text-12 leading-[1.33] text-[var(--text-secondary-mid)]', align === 'end' && 'text-right') : 'sr-only'}>
+          <span className={blocked ? 'sr-only' : undefined}>{t('bots.groupChat.outbox.sending')}</span>
+          {blocked ? <span>{t('bots.groupChat.outbox.waitingForFailed')}</span> : null}
         </p>
       ) : null}
       {entry.status === 'failed' ? (

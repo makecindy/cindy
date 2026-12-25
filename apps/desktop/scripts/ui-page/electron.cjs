@@ -14,7 +14,7 @@ app.setPath('userData', profile);
 app.setPath('sessionData', profile);
 app.setName('Cindy UI Check');
 app.commandLine.appendSwitch('force-device-scale-factor', '2');
-const origin = 'http://cindy-ui.test';
+const origin = 'https://cindy-ui.test';
 const types = {
   '.html': 'text/html',
   '.js': 'text/javascript',
@@ -49,8 +49,9 @@ if (Number.isSafeInteger(ownerPid) && ownerPid > 0) {
     if (ownerGone()) app.exit(0);
   }, 1000);
 }
-app.whenReady().then(() => {
-  const ownSession = session.fromPartition('ui-check');
+let nextPartition = 0;
+function createSession() {
+  const ownSession = session.fromPartition(`ui-check-${++nextPartition}`);
   const allowsFullscreen = (wc, permission, requestingUrl) => {
     if (permission !== 'fullscreen' || !wc) return false;
     try {
@@ -72,7 +73,7 @@ app.whenReady().then(() => {
       cancel: !['about:', 'data:', 'blob:'].includes(url.protocol) && url.origin !== origin,
     });
   });
-  ownSession.protocol.handle('http', async (request) => {
+  ownSession.protocol.handle('https', async (request) => {
     const url = new URL(request.url);
     const pathname = decodeURIComponent(url.pathname);
     const [base, relative] = pathname.startsWith('/__evidence/')
@@ -93,7 +94,12 @@ app.whenReady().then(() => {
       return new Response(null, { status: 404 });
     }
   });
+  return ownSession;
+}
+
+app.whenReady().then(() => {
   const createWindow = (size) => {
+    const ownSession = createSession();
     const win = new BrowserWindow({
       width: size.width,
       height: size.height,
@@ -124,7 +130,11 @@ app.whenReady().then(() => {
     void win.loadURL('about:blank');
     return win;
   };
-  app.on('ui-check:create-window', createWindow);
+  app.on('ui-check:replace-window', (size) => {
+    const previous = BrowserWindow.getAllWindows();
+    createWindow(size);
+    for (const win of previous) if (!win.isDestroyed()) win.destroy();
+  });
   createWindow({
     width: Number(process.env.CINDY_UI_WIDTH),
     height: Number(process.env.CINDY_UI_HEIGHT),

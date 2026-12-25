@@ -18,6 +18,10 @@ export class ShortcutHoldPhaseController {
     this.holdDelayMs = options.holdDelayMs ?? DEFAULT_HOLD_DELAY_MS;
   }
 
+  isPressed(): boolean {
+    return this.down;
+  }
+
   setPressed(pressed: boolean, targetDown = pressed): void {
     if (pressed) {
       if (this.canceledUntilRelease || this.down) return;
@@ -73,8 +77,9 @@ export class ShortcutHoldPhaseController {
   }
 
   private clearHoldTimer(): void {
-    if (!this.holdTimer) return;
-    clearTimeout(this.holdTimer);
-    this.holdTimer = null;
+    if (this.holdTimer) {
+      clearTimeout(this.holdTimer);
+      this.holdTimer = null;
+    }
   }
 }

@@ -32,6 +32,7 @@ import {
   Filter,
   Folder,
   Folders,
+  GitBranch,
   GitPullRequest,
   Globe,
   Info,
@@ -95,10 +96,11 @@ import type {
 } from '../hooks/useSidebarFilter';
 import {
   BUILTIN_HARNESS_KEYS,
+  canHideEmptyProjects,
   DEFAULT_TASK_INFO_FIELDS,
   DIALOGUE_FILTER_KEY,
   projectFilterIncludes,
-  sidebarContentFilterCount,
+  sidebarNarrowFilterCount,
 } from '../hooks/helpers/sidebarFilterCore';
 import { useTaskInfoFields, type TaskInfoField } from '../hooks/useTaskInfoFields';
 import { ModeFolderListIcon } from '@/components/sidebar/TaskListModeToggle';
@@ -555,6 +557,7 @@ export function SidebarFilterPopover({
     hideAutomations,
     hideIm = false,
     hideTaskCreated,
+    hideEmptyProjects = false,
     setStatus,
     toggleProject,
     setProjectsAll,
@@ -572,6 +575,7 @@ export function SidebarFilterPopover({
     setHideAutomations,
     setHideIm,
     setHideTaskCreated,
+    setHideEmptyProjects,
     setProjectOrder: setViewerProjectOrder,
   } = filter;
 
@@ -589,9 +593,14 @@ export function SidebarFilterPopover({
         }]
       : []),
     {
-      key: 'project', Icon: Folder, checked: groupBy === 'project',
-      onToggle: () => setGroupBy(groupBy === 'project' ? 'flat' : 'project'),
+      key: 'project', Icon: Folder, checked: groupBy !== 'flat',
+      onToggle: () => setGroupBy(groupBy !== 'flat' ? 'flat' : 'project'),
       hintKey: undefined,
+    },
+    {
+      key: 'worktree', Icon: GitBranch, checked: groupBy === 'worktree',
+      onToggle: () => setGroupBy(groupBy === 'worktree' ? 'project' : 'worktree'),
+      hintKey: 'ccAgent.sidebar.filterGroupByHint.worktree',
     },
     {
       key: 'dialogue', Icon: MessageSquare, checked: groupDialogue, onToggle: () => setGroupDialogue(!groupDialogue),
@@ -637,7 +646,7 @@ export function SidebarFilterPopover({
   const setProjectOrder = (next: FilterProjectOrder) => {
     if (
       projectOrderScope.kind === 'viewer' ||
-      groupBy !== 'project' ||
+      groupBy === 'flat' ||
       projectOrderWriteLedger(projectOrderScope, hostSnapshotForWrite) === 'viewer'
     ) {
       setViewerProjectOrder(next);
@@ -668,14 +677,9 @@ export function SidebarFilterPopover({
           });
         return;
       }
-      const current =
-        controllerManualOrderForDevice(
-          projectOrderScope.deviceId,
-          remoteHostProjectOrders.orders.get(projectOrderScope.deviceId),
-        ) ?? hostKeys;
       void remoteHostProjectOrders
         .apply(projectOrderScope.deviceId, {
-          manualProjectOrder: current,
+          initialManualProjectOrder: hostKeys,
           projectOrder: 'custom',
         })
         .then((result) => {
@@ -691,11 +695,6 @@ export function SidebarFilterPopover({
       return;
     }
     void remoteHostProjectOrders.apply(projectOrderScope.deviceId, {
-      manualProjectOrder:
-        controllerManualOrderForDevice(
-          projectOrderScope.deviceId,
-          remoteHostProjectOrders.orders.get(projectOrderScope.deviceId),
-        ) ?? [],
       projectOrder: 'activity',
     });
   };
@@ -735,6 +734,16 @@ export function SidebarFilterPopover({
       key: 'taskCreated', Icon: CornerDownRight, checked: hideTaskCreated,
       onToggle: () => setHideTaskCreated(!hideTaskCreated),
     },
+    {
+      key: 'teammates', Icon: Users, checked: creators === 'none',
+      onToggle: () => (creators === 'none' ? setCreatorsAll() : setCreatorsNone()),
+    },
+    ...(canHideEmptyProjects(filter, taskListMode) && setHideEmptyProjects
+      ? [{
+          key: 'emptyProjects', Icon: Folder, checked: hideEmptyProjects,
+          onToggle: () => setHideEmptyProjects(!hideEmptyProjects),
+        }]
+      : []),
   ];
   const activeHides = hideChoices.filter((choice) => choice.checked);
   const hideValue =
@@ -742,8 +751,7 @@ export function SidebarFilterPopover({
       .map((choice) => t(`ccAgent.sidebar.hideOptions.${choice.key}`))
       .join(t('ccAgent.sidebar.taskInfoSummarySeparator')) || t('ccAgent.sidebar.filterSummaryNone');
 
-  const activeFilterCount = sidebarContentFilterCount(filter);
-  const narrowFilterCount = activeFilterCount - activeHides.length;
+  const narrowFilterCount = sidebarNarrowFilterCount(filter);
   const filterSummary =
     narrowFilterCount > 0
       ? t('ccAgent.sidebar.filterSummaryActive', { count: narrowFilterCount })
@@ -815,7 +823,7 @@ export function SidebarFilterPopover({
             <button
               type="button"
               aria-label={ariaLabel}
-              aria-pressed={inboxMode ? activeFilterCount > 0 : isFilterActive}
+              aria-pressed={inboxMode ? narrowFilterCount + activeHides.length > 0 : isFilterActive}
               className={cn(
                 'relative flex h-7 w-7 items-center justify-center rounded-lg',
                 'text-[var(--sidebar-list-muted)]',
@@ -892,7 +900,7 @@ export function SidebarFilterPopover({
                       tip={option.tipKey ? t(option.tipKey) : undefined}
                     />
                   ))}
-                  {groupBy === 'project' && (
+                  {groupBy !== 'flat' && (
                     <>
                       <DropdownMenuSeparator />
                       <DropdownMenuLabel>{t('ccAgent.sidebar.filterProjectOrderHeading')}</DropdownMenuLabel>
@@ -934,38 +942,6 @@ export function SidebarFilterPopover({
                 Icon={Filter}
                 contentClassName="w-[280px]"
               >
-                <CheckMenuItem
-                  label={t('ccAgent.sidebar.showTeammateTasks')}
-                  checked={creators !== 'none'}
-                  onToggle={() => (creators === 'none' ? setCreatorsAll() : setCreatorsNone())}
-                  Icon={Users}
-                />
-                <SectionCollapse collapsed={creators === 'none'}>
-                  <MenuSubRow label={t('ccAgent.sidebar.filterCreatorsHeading')} value={creatorValue} Icon={Users}>
-                    <SelectMenuItem label={t('ccAgent.sidebar.filterCreatorsAny')} selected={creators === 'all'}
-                      onSelect={setCreatorsAll} Icon={Users} />
-                    {creatorOptions.length > 0 && <DropdownMenuSeparator />}
-                    <div className="max-h-[256px] overflow-y-auto">
-                      {creatorOptions.map(bot => {
-                        const key = taskCreatorFilterKey(bot);
-                        return (
-                          <DropdownMenuItem key={key} className={cn(MENU_ITEM_CLASS, bot.deviceName && 'h-auto min-h-8 items-start')}
-                            role="menuitemcheckbox" aria-label={[bot.name, bot.deviceName].filter(Boolean).join(' ')} aria-checked={Array.isArray(creators) && creators.includes(key)}
-                            onSelect={event => { event.preventDefault(); toggleCreator(key); }}>
-                            <BotAvatar bot={bot} size="xs" />
-                            <span className="min-w-0 flex-1">
-                              <span className="block truncate" title={bot.name}>{bot.name}</span>
-                              {bot.deviceName && <span className="block truncate text-xs text-[var(--cmd-palette-item-meta)]" title={bot.deviceName}>{bot.deviceName}</span>}
-                            </span>
-                            {Array.isArray(creators) && creators.includes(key) &&
-                              <Check size={15} className={cn('shrink-0 text-[var(--msg-assistant-text)]', bot.deviceName && 'mt-0.5')} />}
-                          </DropdownMenuItem>
-                        );
-                      })}
-                    </div>
-                  </MenuSubRow>
-                </SectionCollapse>
-                <DropdownMenuSeparator />
                 {setPluginSources && (pluginSourceOptions.length > 0 || pluginSources !== 'all') && (
                   <MenuSubRow label={t('mcpApps.sessionSource')} Icon={Filter}
                     value={Array.isArray(pluginSources) ? pluginSources.map(item => item.name).join(' · ')
@@ -1074,6 +1050,30 @@ export function SidebarFilterPopover({
                           </DropdownMenuItem>
                           <HideProjectMenuItem project={project} compact />
                         </div>
+                      );
+                    })}
+                  </div>
+                </MenuSubRow>
+
+                <MenuSubRow label={t('ccAgent.sidebar.filterCreatorsHeading')} value={creatorValue} Icon={Users}>
+                  <SelectMenuItem label={t('ccAgent.sidebar.filterCreatorsAny')} selected={creators === 'all'}
+                    onSelect={setCreatorsAll} Icon={Users} />
+                  {creatorOptions.length > 0 && <DropdownMenuSeparator />}
+                  <div className="max-h-[256px] overflow-y-auto">
+                    {creatorOptions.map(bot => {
+                      const key = taskCreatorFilterKey(bot);
+                      return (
+                        <DropdownMenuItem key={key} className={cn(MENU_ITEM_CLASS, bot.deviceName && 'h-auto min-h-8 items-start')}
+                          role="menuitemcheckbox" aria-label={[bot.name, bot.deviceName].filter(Boolean).join(' ')} aria-checked={Array.isArray(creators) && creators.includes(key)}
+                          onSelect={event => { event.preventDefault(); toggleCreator(key); }}>
+                          <BotAvatar bot={bot} size="xs" />
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate" title={bot.name}>{bot.name}</span>
+                            {bot.deviceName && <span className="block truncate text-xs text-[var(--cmd-palette-item-meta)]" title={bot.deviceName}>{bot.deviceName}</span>}
+                          </span>
+                          {Array.isArray(creators) && creators.includes(key) &&
+                            <Check size={15} className={cn('shrink-0 text-[var(--msg-assistant-text)]', bot.deviceName && 'mt-0.5')} />}
+                        </DropdownMenuItem>
                       );
                     })}
                   </div>

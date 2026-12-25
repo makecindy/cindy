@@ -295,12 +295,50 @@ test('a create waits for the registry lock another process holds under the same 
   assert.equal((await f.read('get-for-session', request.sessionId)).generation, receipt.meta.generation);
 });
 
+function addLocalLongPathRecovery(profile: string, sessionId: string) {
+  const registry = path.join(profile, 'worktrees.json');
+  const stored = JSON.parse(fs.readFileSync(registry, 'utf8'));
+  const meta = stored.worktrees[sessionId];
+  meta.longPathRecovery = { generation: meta.generation, head: 'a'.repeat(40) };
+  fs.writeFileSync(registry, JSON.stringify(stored));
+}
+
+test('Host keeps local long path recovery out of replayed receipts and registry reads', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  const request = creation(f.repo);
+  const created = await f.read('create', request);
+  assert.equal(created.ok, true, f.explain(created));
+  const visible = await f.read('get-for-session', request.sessionId);
+  const listed = await f.read('list-all');
+  addLocalLongPathRecovery(f.profile, request.sessionId);
+  assert.deepEqual(await f.read('get-for-session', request.sessionId), visible);
+  assert.deepEqual(await f.read('list-all'), listed);
+  assert.deepEqual(await f.read('create', request), created);
+});
+
 test('Host creates one receipt and discards an unclaimed checkout by the original recovery key', { timeout: 30_000 }, async t => {
   const f = await fixture(t);
   const entry = findHostIpcEntry('worktree:create')!;
   const request = creation(f.repo);
-  const created = await f.proxy.invoke(entry, [request]) as { ok: true; meta: { path: string; generation: string } };
+  const hook = path.join(f.repo, '.git', 'hooks', 'post-checkout');
+  const trace = path.join(f.root, 'ordinary-checkout.trace');
+  fs.writeFileSync(hook, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  const create = async (params: typeof request) => {
+    const previousTrace = process.env.GIT_TRACE;
+    process.env.GIT_TRACE = trace;
+    try {
+      return await f.proxy.invoke(entry, [params]);
+    } finally {
+      if (previousTrace === undefined) delete process.env.GIT_TRACE;
+      else process.env.GIT_TRACE = previousTrace;
+    }
+  };
+  const created = await create(request) as { ok: true; meta: { path: string; generation: string } };
   assert.equal(created.ok, true, f.explain(created));
+  const commands = fs.readFileSync(trace, 'utf8');
+  assert.match(commands, /built-in: git checkout /);
+  assert.match(commands, /run_command: .*post-checkout/);
+  assert.doesNotMatch(commands, /--list-cmds=builtins|built-in: git hook run/);
   assert.equal(created.meta.path, path.join(f.repo, '.cindy-worktrees', request.name));
   assert.ok(fs.existsSync(path.join(created.meta.path, '.git')));
   assert.deepEqual(await f.proxy.invoke(entry, [request]), created);
@@ -934,6 +972,7 @@ test('an unchanged replay of a kept receipt reads as unknown to released clients
   broken.fail({ strayFile: true });
   const first = await f.read('create', request);
   broken.fix();
+  addLocalLongPathRecovery(f.profile, request.sessionId);
   const second = await f.read('create', request);
   const receipt = await f.read('get-for-session', request.sessionId);
   for (const wire of [first, second]) assertReservationKept(wire, request, receipt, f.explain);

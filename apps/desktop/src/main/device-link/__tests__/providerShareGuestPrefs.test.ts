@@ -7,16 +7,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createIpcError } from '../../../shared/ipc-errors.js';
 import { setProviderShareCredentialConsentFromIpc } from '../providerShareGuestPrefsIpc.js';
 import * as crossProcessLock from '../crossProcessLock.js';
+import * as modelContextLimitStore from '../../maker-host/model-context-limit-store.js';
 
-vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() }) }));
+const warnings = vi.hoisted(() => vi.fn());
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ warn: warnings, error: vi.fn(), info: vi.fn(), debug: vi.fn() }) }));
 
 import {
   configureProviderShareGuestPrefs,
+  dropProviderShareGuestPrefsReadCache,
   flushProviderShareGuestPrefs,
   forgetProviderShareGuestPrefs,
   invalidateProviderShareGuestPrefsCache,
   isProviderShareCredentialConsentSkipped,
-  pruneProviderShareGuestPrefs,
+  retryProviderShareGuestPrefsRemovals,
   resetProviderShareGuestPrefsForTests,
   setProviderShareCredentialConsent,
 } from '../providerShareGuestPrefs';
@@ -57,6 +60,54 @@ afterEach(async () => {
 });
 
 describe('provider share guest prefs', () => {
+  it('lets a caller guard stop trust and removal writes before anything reaches disk', async () => {
+    await setProviderShareCredentialConsent('kept', 'global', true);
+    let checks = 0;
+    await setProviderShareCredentialConsent('probe', 'cn', true, () => { checks++; });
+    await forgetProviderShareGuestPrefs('probe');
+    expect(checks).toBeGreaterThan(2);
+    const checksBeforeRename = checks;
+    const before = fs.readFileSync(file(), 'utf8');
+    for (let failAt = 1; failAt <= checksBeforeRename; failAt++) {
+      let seen = 0;
+      const guard = () => { if (++seen === failAt) throw createIpcError('PRECONDITION_FAILED', 'held'); };
+      await expect(setProviderShareCredentialConsent('blocked', 'cn', true, guard)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(fs.readFileSync(file(), 'utf8')).toBe(before);
+      expect(isProviderShareCredentialConsentSkipped('blocked')).toBe(false);
+      seen = 0;
+      await expect(forgetProviderShareGuestPrefs('kept', guard)).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(fs.readFileSync(file(), 'utf8')).toBe(before);
+    }
+    await forgetProviderShareGuestPrefs('kept', () => {});
+    expect(stored().shares).toEqual({});
+  });
+
+  it('does not report a committed write as failed when the guard trips after the file was replaced', async () => {
+    let held = false;
+    const rename = fsp.rename.bind(fsp);
+    vi.spyOn(fsp, 'rename').mockImplementationOnce(async (...args) => { await rename(...args); held = true; });
+    const guard = () => { if (held) throw createIpcError('PRECONDITION_FAILED', 'held'); };
+    await setProviderShareCredentialConsent('late', 'cn', true, guard);
+    expect(stored().shares).toEqual({ late: { region: 'cn', skipCredentialConsent: true } });
+    expect(isProviderShareCredentialConsentSkipped('late')).toBe(true);
+    held = false;
+    vi.spyOn(fsp, 'rename').mockImplementationOnce(async (...args) => { await rename(...args); held = true; });
+    await forgetProviderShareGuestPrefs('late', guard);
+    expect(stored().shares).toEqual({});
+  });
+
+  it('re-reads the file without failing a save that is still pending', async () => {
+    await setProviderShareCredentialConsent('kept', 'global', true);
+    const pending = setProviderShareCredentialConsent('later', 'cn', true);
+    dropProviderShareGuestPrefsReadCache();
+    expect(isProviderShareCredentialConsentSkipped('kept')).toBe(true);
+    await pending;
+    expect(stored().shares).toEqual({
+      kept: { region: 'global', skipCredentialConsent: true },
+      later: { region: 'cn', skipCredentialConsent: true },
+    });
+  });
+
   it.each(['mkdir', 'writeFile', 'rename'] as const)('does not publish or retry a failed trust update when %s fails', async (operation) => {
     await setProviderShareCredentialConsent('kept', 'global', true);
     vi.spyOn(fsp, operation).mockRejectedValueOnce(new Error('disk unavailable'));
@@ -117,8 +168,8 @@ describe('provider share guest prefs', () => {
 
     const saving = setProviderShareCredentialConsent('share-3', 'global', true);
     const forgetting = forgetProviderShareGuestPrefs('share-3');
-    const pruning = pruneProviderShareGuestPrefs(new Set(['share-1']), ['global']);
-    await Promise.all([saving, forgetting, pruning]);
+    const retry = retryProviderShareGuestPrefsRemovals();
+    await Promise.all([saving, forgetting, retry]);
     await flushProviderShareGuestPrefs();
     expect(stored().shares).toEqual({
       'share-1': { region: 'global', skipCredentialConsent: true },
@@ -146,28 +197,24 @@ describe('provider share guest prefs', () => {
     expect(stored()).toEqual({ version: 1, shares: {} });
   });
 
-  it('forgets a share on leave and prunes only shares missing from a confirmed region', async () => {
+  it('forgets only the explicitly removed share and keeps independent trust on disk', async () => {
     await setProviderShareCredentialConsent('same-region', 'global', true);
     await setProviderShareCredentialConsent('cross-region', 'cn', true);
     await setProviderShareCredentialConsent('kept', 'global', true);
 
-    await pruneProviderShareGuestPrefs(new Set(['kept']), ['global']);
-    expect(isProviderShareCredentialConsentSkipped('same-region')).toBe(false);
-    expect(isProviderShareCredentialConsentSkipped('cross-region')).toBe(true);
-    expect(isProviderShareCredentialConsentSkipped('kept')).toBe(true);
-
-    await pruneProviderShareGuestPrefs(new Set(), []);
-    expect(isProviderShareCredentialConsentSkipped('cross-region')).toBe(true);
-    expect(isProviderShareCredentialConsentSkipped('kept')).toBe(true);
-
     await forgetProviderShareGuestPrefs('cross-region');
     expect(isProviderShareCredentialConsentSkipped('cross-region')).toBe(false);
-
     await flushProviderShareGuestPrefs();
-    expect(stored().shares).toEqual({ kept: { region: 'global', skipCredentialConsent: true } });
+    await retryProviderShareGuestPrefsRemovals();
+
+    expect(stored().shares).toEqual({
+      'same-region': { region: 'global', skipCredentialConsent: true },
+      kept: { region: 'global', skipCredentialConsent: true },
+    });
     restart();
     expect(isProviderShareCredentialConsentSkipped('kept')).toBe(true);
-    expect(isProviderShareCredentialConsentSkipped('same-region')).toBe(false);
+    expect(isProviderShareCredentialConsentSkipped('same-region')).toBe(true);
+    expect(isProviderShareCredentialConsentSkipped('cross-region')).toBe(false);
   });
 
   it('ignores foreign or unreadable records and keeps working in memory without a file', async () => {
@@ -203,6 +250,32 @@ describe('provider share guest prefs', () => {
 
     invalidateProviderShareGuestPrefsCache();
     expect(isProviderShareCredentialConsentSkipped('share-1')).toBe(false);
+  });
+
+  it('silently treats a missing or unavailable prefs path as untrusted', () => {
+    warnings.mockClear();
+    configureProviderShareGuestPrefs({ resolvePath: null });
+    expect(isProviderShareCredentialConsentSkipped('share-1', 'diagnostic')).toBe(false);
+    expect(isProviderShareCredentialConsentSkipped('share-1', 'quiet')).toBe(false);
+
+    configureProviderShareGuestPrefs({ resolvePath: () => { throw new Error('path unavailable'); } });
+    expect(isProviderShareCredentialConsentSkipped('share-1', 'diagnostic')).toBe(false);
+    expect(isProviderShareCredentialConsentSkipped('share-1', 'quiet')).toBe(false);
+    expect(warnings).not.toHaveBeenCalled();
+  });
+
+  it('silences unreadable prefs without letting a diagnostic read populate the authorization cache', async () => {
+    await setProviderShareCredentialConsent('share-1', 'global', true);
+    invalidateProviderShareGuestPrefsCache();
+    warnings.mockClear();
+    vi.spyOn(fs, 'readFileSync').mockImplementationOnce(() => { throw new Error('read unavailable'); });
+    expect(isProviderShareCredentialConsentSkipped('share-1', 'diagnostic')).toBe(false);
+    expect(isProviderShareCredentialConsentSkipped('share-1', 'quiet')).toBe(true);
+
+    invalidateProviderShareGuestPrefsCache();
+    vi.spyOn(fs, 'readFileSync').mockImplementationOnce(() => { throw new Error('read unavailable'); });
+    expect(isProviderShareCredentialConsentSkipped('share-1', 'quiet')).toBe(false);
+    expect(warnings).not.toHaveBeenCalled();
   });
 
   it('rejects queued writes after ownership changes without publishing trust', async () => {
@@ -269,7 +342,7 @@ describe('provider share guest prefs', () => {
     expect(fs.readdirSync(path.dirname(file()))).toEqual(['provider-share-guest-prefs.json']);
   });
 
-  it.each(['set', 'forget', 'prune'] as const)('reads the current file under the lock before %s instead of restoring stale trust', async (operation) => {
+  it.each(['set', 'forget', 'retry'] as const)('reads the current file under the lock before %s instead of restoring stale trust', async (operation) => {
     await setProviderShareCredentialConsent('share-1', 'global', true);
     await setProviderShareCredentialConsent('share-2', 'global', true);
     const next = await anotherInstance();
@@ -278,7 +351,13 @@ describe('provider share guest prefs', () => {
 
     if (operation === 'set') await setProviderShareCredentialConsent('share-3', 'global', true);
     else if (operation === 'forget') await forgetProviderShareGuestPrefs('share-2');
-    else await pruneProviderShareGuestPrefs(new Set(['share-1']), ['global']);
+    else {
+      vi.spyOn(fsp, 'rename').mockRejectedValueOnce(new Error('disk unavailable'));
+      await expect(forgetProviderShareGuestPrefs('share-2')).rejects.toThrow('disk unavailable');
+      await flushProviderShareGuestPrefs();
+      invalidateProviderShareGuestPrefsCache();
+      await retryProviderShareGuestPrefsRemovals();
+    }
     expect(Object.keys(stored().shares)).toEqual(operation === 'set' ? ['share-2', 'share-3'] : []);
     expect(isProviderShareCredentialConsentSkipped('share-1')).toBe(false);
   });
@@ -329,7 +408,7 @@ describe('provider share guest prefs', () => {
     expect(isProviderShareCredentialConsentSkipped('third')).toBe(true);
   });
 
-  it.each(['leave', 'prune', 'prune-other'] as const)('does not revive removed trust when %s runs during an in-flight save', async (cleanup) => {
+  it.each(['leave', 'leave-other'] as const)('does not revive removed trust when %s runs during an in-flight save', async (cleanup) => {
     await setProviderShareCredentialConsent('already-trusted', 'global', true);
     let release!: () => void;
     let entered!: () => void;
@@ -345,12 +424,8 @@ describe('provider share guest prefs', () => {
     try {
       await started;
       expect(isProviderShareCredentialConsentSkipped('pending')).toBe(false);
-      if (cleanup === 'leave') {
-        forgetProviderShareGuestPrefs('pending');
-        forgetProviderShareGuestPrefs('already-trusted');
-      } else {
-        pruneProviderShareGuestPrefs(new Set(cleanup === 'prune-other' ? ['pending'] : []), ['global']);
-      }
+      if (cleanup === 'leave') void forgetProviderShareGuestPrefs('pending');
+      void forgetProviderShareGuestPrefs('already-trusted');
       expect(isProviderShareCredentialConsentSkipped('already-trusted')).toBe(false);
       expect(isProviderShareCredentialConsentSkipped('pending')).toBe(false);
     } finally {
@@ -358,11 +433,11 @@ describe('provider share guest prefs', () => {
       await save;
       await flushProviderShareGuestPrefs();
     }
-    expect(stored().shares).toEqual(cleanup === 'prune-other'
+    expect(stored().shares).toEqual(cleanup === 'leave-other'
       ? { pending: { region: 'global', skipCredentialConsent: true } }
       : {});
     restart();
-    expect(isProviderShareCredentialConsentSkipped('pending')).toBe(cleanup === 'prune-other');
+    expect(isProviderShareCredentialConsentSkipped('pending')).toBe(cleanup === 'leave-other');
     expect(isProviderShareCredentialConsentSkipped('already-trusted')).toBe(false);
   });
 
@@ -383,13 +458,14 @@ describe('provider share guest prefs', () => {
     expect(isProviderShareCredentialConsentSkipped('only-a')).toBe(false);
   });
 
-  it.each(['leave', 'prune'] as const)('keeps revoked trust disabled when %s cleanup cannot be saved', async (cleanup) => {
+  it.each(['leave', 'retry'] as const)('keeps revoked trust disabled when %s cleanup cannot be saved', async (cleanup) => {
     await setProviderShareCredentialConsent('removed', 'global', true);
     vi.spyOn(fsp, 'rename').mockRejectedValueOnce(new Error('disk unavailable'));
-    if (cleanup === 'leave') {
-      await expect(forgetProviderShareGuestPrefs('removed')).rejects.toThrow('disk unavailable');
-    } else {
-      await pruneProviderShareGuestPrefs(new Set(), ['global']);
+    await expect(forgetProviderShareGuestPrefs('removed')).rejects.toThrow('disk unavailable');
+    if (cleanup === 'retry') {
+      await flushProviderShareGuestPrefs();
+      vi.spyOn(fsp, 'rename').mockRejectedValueOnce(new Error('disk unavailable'));
+      await retryProviderShareGuestPrefsRemovals();
     }
     expect(isProviderShareCredentialConsentSkipped('removed')).toBe(false);
 
@@ -413,6 +489,19 @@ describe('provider share guest prefs', () => {
     expect(isProviderShareCredentialConsentSkipped('trusted')).toBe(true);
     restart();
     expect(isProviderShareCredentialConsentSkipped('trusted')).toBe(true);
+  });
+
+  it('does not clear shared-model preferences when the guard refuses forget', async () => {
+    const clearSpy = vi.spyOn(modelContextLimitStore, 'clearRemoteModelContextPrefs').mockImplementation(() => {});
+    await expect(
+      forgetProviderShareGuestPrefs('guarded-share', () => {
+        throw new Error('profile held');
+      }),
+    ).rejects.toThrow('profile held');
+    expect(clearSpy).not.toHaveBeenCalled();
+
+    await forgetProviderShareGuestPrefs('guarded-share', () => {});
+    expect(clearSpy).toHaveBeenCalledWith('share:guarded-share');
   });
 });
 

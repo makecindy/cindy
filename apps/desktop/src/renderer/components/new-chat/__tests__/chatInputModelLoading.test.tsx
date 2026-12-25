@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { useState, type ComponentProps, type ReactNode } from 'react';
+import { useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react';
 import type { Editor } from '@tiptap/react';
 import { type InstalledGhost } from '../../../../shared/ghost';
+import { __resetGhostRecentUsageStoreForTest } from '@/cindy-brain/useGhostRecentUsage';
 import { PluginUiProvider } from '@/cindy-brain/PluginUiContributions';
 import { pluginUiInterestKey, type PluginUiInterest } from '../../../../shared/pluginUi';
 import type { ComposerSuggestionEntry } from '@/lib/composerSuggestion';
@@ -14,6 +15,7 @@ import { COMPOSER_DRAFT_CHANGED_CHANNEL, COMPOSER_DRAFT_NEW_SESSION_KEY, sharedT
 import { sshNativeCodexProvider, sshModel } from '@/features/cc-agent/__tests__/sshModelFixtures';
 import { useSshCodexDraftSelection } from '@/features/cc-agent/useSshCodexDraftSelection';
 import type { AgentCapabilities } from '@/hooks/useAgentCapabilities';
+import { useAttachments } from '@/hooks/useAttachments';
 import { ChatInput } from '../ChatInput';
 import { SessionSubscriptionAccountProvider } from '../SessionSubscriptionAccount';
 import * as providerMemory from '@/state/providerModelMemory';
@@ -22,10 +24,13 @@ import { getEffortChangeCoordinator } from '../effortChangeQueue';
 import {
   appendBrowserCommentToDraft, clearDraft, clearDraftAndNotify, flushComposerDraftPersistence, getDraft as getComposerDraft,
   plainTextToTiptapDoc, resetComposerDraftSyncForTest, saveDraft as saveComposerDraft, setComposerDraftOwner,
+  trackPendingDraftAttachment,
 } from '@/lib/composerDraftStore';
+import { captureNewTaskDraftSubmission } from '@/features/cc-agent/newTaskDraftSubmission';
 import { NEW_MAKER_DRAFT_KEY, remoteNewMakerDraftKey } from '@/features/cc-agent/newMakerDraftKeys';
 import { stripDraftProjectMentions } from '@/features/cc-agent/lib/draftProjectMentions';
 import { peekComposerSubmitRequest, requestComposerSubmit, takeComposerSubmitRequest } from '@/lib/composerActionsBus';
+import { hasPendingAgentSwitchOperation } from '@/lib/agentSwitchCoordinator';
 import { buildCreateOptsForCurrentSession, makerChatStore } from '@/lib/makerChatStore';
 import { getToastSnapshot, toast } from '@/lib/toast';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -45,16 +50,23 @@ import {
 } from '@/lib/promptRecommendationStore';
 
 type ModelSelectorProps = ComponentProps<typeof import('../ModelSelector').ModelSelector>;
+type DesktopCommandListener = Parameters<typeof window.electronAPI.maker.onDesktopCommandTriggered>[0];
 
 const h = vi.hoisted(() => ({ t: (key: string, _options?: Record<string, unknown>) => key, confirm: vi.fn(), editor: null as Editor | null, listening: false, voiceDraftText: '', stop: vi.fn().mockResolvedValue(undefined),
   cancel: vi.fn().mockResolvedValue(undefined),
   setModel: vi.fn(), selectModel: undefined as ModelSelectorProps['onModelChange'] | undefined, selectEffort: undefined as string | null | undefined, selectEffortChange: undefined as ModelSelectorProps['onEffortChange'] | undefined, selectPermissionMode: undefined as undefined | ((mode: string) => Promise<void> | void), remoteProviders: [] as ProviderView[],
   setThinkingEnabled: vi.fn(), selectThinking: undefined as undefined | ((enabled: boolean) => void | boolean | Promise<void | boolean>), thinkingValue: undefined as boolean | undefined,
+  selectProvider: undefined as ModelSelectorProps['onProviderChange'],
+  selectFast: undefined as ModelSelectorProps['onFastModeChange'],
   switchSessionAgent: vi.fn(),
   localProviders: [] as ProviderView[],
   deviceProviders: [] as ProviderView[],
   deviceCapabilities: null as AgentCapabilities | null,
   renderRealModelSelector: false,
+  renderRealGoalDialog: false,
+  desktopCommands: new Set<DesktopCommandListener>(),
+  setGoal: vi.fn(),
+  setPlanMode: vi.fn<(sessionId: string, enabled: boolean) => Promise<void>>(),
   remoteStatus: 'ready' as 'ready' | 'loading' | 'error',
   sshCatalogHosts: [] as (string | null)[],
   sshCodex: undefined as undefined | { status: string; refresh: () => void },
@@ -62,6 +74,8 @@ const h = vi.hoisted(() => ({ t: (key: string, _options?: Record<string, unknown
   processing: null as 'submitting' | 'refining' | null,
   ghosts: [] as InstalledGhost[],
   showPluginChoices: false,
+  hostClientMode: false,
+  atEntries: [] as ComposerSuggestionEntry[],
   providerCall: vi.fn(async (..._args: unknown[]): Promise<unknown> => ({ updates: [] })),
   subscriptionAccounts: undefined as undefined | { sessionAccount: ReturnType<typeof vi.fn>; onChanged: () => () => void },
 }));
@@ -69,11 +83,15 @@ vi.mock('@/cindy-brain/useInstalledGhosts', () => ({ useInstalledGhosts: () => h
 const roster = vi.hoisted(() => ({
   commands: null as null | readonly unknown[],
   onLoad: null as null | ((...args: unknown[]) => void),
+  loader: null as null | ((...args: unknown[]) => Promise<unknown[]>),
+  paletteCommands: [] as UnifiedCommand[],
+  paletteHistory: [] as string[][],
 }));
 vi.mock('@/lib/slashCommands', async (original) => {
   const actual = await original<typeof import('@/lib/slashCommands')>();
   return { ...actual, loadAllCommands: (...args: Parameters<typeof actual.loadAllCommands>) => {
     roster.onLoad?.(...args);
+    if (roster.loader) return roster.loader(...args) as ReturnType<typeof actual.loadAllCommands>;
     return roster.commands ? Promise.resolve([...roster.commands] as Awaited<ReturnType<typeof actual.loadAllCommands>>) : actual.loadAllCommands(...args);
   } };
 });
@@ -111,9 +129,11 @@ vi.mock('../ModelSelector', async (original) => {
     const { modelId, onModelChange, onEffortChange, disabled, effort, sshCodex, onThinkingChange, thinkingEnabled } = props;
     h.sshCodex = sshCodex;
     h.selectModel = onModelChange;
+    h.selectProvider = props.onProviderChange;
     h.selectEffort = effort;
     h.selectEffortChange = onEffortChange;
     h.selectThinking = onThinkingChange;
+    h.selectFast = props.onFastModeChange;
     h.thinkingValue = thinkingEnabled;
     return <button data-testid="model-selector" disabled={disabled}>{modelId}</button>;
   } };
@@ -147,20 +167,40 @@ vi.mock('../PermissionSelector', () => ({
     );
   },
 }));
-vi.mock('../NewGoalDialog', () => ({ NewGoalDialog: () => null }));
+vi.mock('../NewGoalDialog', async (original) => {
+  const actual = await original<typeof import('../NewGoalDialog')>();
+  return {
+    NewGoalDialog: (props: ComponentProps<typeof actual.NewGoalDialog>) =>
+      h.renderRealGoalDialog ? <actual.NewGoalDialog {...props} /> : null,
+  };
+});
+vi.mock('@/voice-input/useFieldVoiceInput', () => ({
+  useFieldVoiceInput: ({ value }: { value: string }) => ({
+    displayText: value, isBusy: false,
+    buttonProps: { samplesRef: { current: [] }, state: 'idle', onStart: noOp, onStop: noOp },
+    noticeProps: { error: null },
+  }),
+}));
 vi.mock('../FolderPickerPopover', () => ({ FolderPickerPopover: () => null, addRecentFolder: vi.fn() }));
-vi.mock('../AtMentionPanel', () => ({ AtMentionPanel: ({ entries, onSelect }: { entries: ComposerSuggestionEntry[]; onSelect(entry: ComposerSuggestionEntry): void }) => h.showPluginChoices
-  ? <>{entries.filter(entry => entry.kind === 'action' && entry.action.id.startsWith('plugin-completion:')).map(entry =>
-    <button key={entry.kind === 'action' ? entry.action.id : ''} onClick={() => onSelect(entry)}>Reference</button>)}</> : null }));
-vi.mock('../SlashCommandPalette', () => ({ SlashCommandPalette: ({ additionalCommands, onSelect }: { additionalCommands?: UnifiedCommand[]; onSelect(command: UnifiedCommand): void }) => h.showPluginChoices
-  ? <>{additionalCommands?.map(command => <button key={command.name} onClick={() => onSelect(command)}>Reference</button>)}</> : null }));
+vi.mock('../AtMentionPanel', () => ({ AtMentionPanel: ({ entries, onSelect }: { entries: ComposerSuggestionEntry[]; onSelect(entry: ComposerSuggestionEntry): void }) => {
+  h.atEntries = entries;
+  return h.showPluginChoices
+    ? <>{entries.filter(entry => entry.kind === 'action' && entry.action.id.startsWith('plugin-completion:')).map(entry =>
+      <button key={entry.kind === 'action' ? entry.action.id : ''} onClick={() => onSelect(entry)}>Reference</button>)}</> : null;
+} }));
+vi.mock('../SlashCommandPalette', () => ({ SlashCommandPalette: ({ commands = [], additionalCommands, onSelect }: { commands?: UnifiedCommand[]; additionalCommands?: UnifiedCommand[]; onSelect(command: UnifiedCommand): void }) => {
+  roster.paletteCommands = commands;
+  roster.paletteHistory.push(commands.map((command) => command.name));
+  return h.showPluginChoices
+    ? <>{additionalCommands?.map(command => <button key={command.name} onClick={() => onSelect(command)}>Reference</button>)}</> : null;
+} }));
 vi.mock('@/voice-input/VoiceInputPointerHintLayer', () => ({ VoiceInputPointerHintLayer: ({ children }: { children: import('react').ReactNode }) => <>{children}</> }));
 vi.mock('@/voice-input/VoiceInputStatusNotice', () => ({ VoiceInputStatusNotice: () => null }));
 vi.mock('@/voice-input/useVoiceInput', () => ({ useVoiceInput: (editor: Editor | null) => {
   h.editor = editor;
   return { state: h.processing ?? (h.listening ? 'listening' : 'idle'), isListening: h.listening, isBusy: h.listening || h.processing !== null, draftText: h.voiceDraftText, start: vi.fn(), stop: h.stop, cancel: h.cancel };
 } }));
-vi.mock('@/hooks/useProviders', () => ({ useProviders: () => ({ providers: h.localProviders, loading: false }) }));
+vi.mock('@/hooks/useProviders', () => ({ useProviders: () => ({ providers: h.localProviders, providerOrder: [], loading: false }) }));
 vi.mock('@/hooks/useDeviceProviders', () => ({
   useDeviceProviders: () => ({ providers: h.deviceProviders, loading: false, unsupported: false }),
   prefetchDeviceProviders: vi.fn(),
@@ -185,6 +225,12 @@ vi.mock('@/state/newMakerDraft', async (original) => {
 const noOp = () => {};
 const api: typeof window.electronAPI = new Proxy({} as typeof window.electronAPI, { get: (_obj, key) => {
   if (key === 'setModel') return h.setModel;
+  if (key === 'setGoal') return h.setGoal;
+  if (key === 'setPlanMode') return h.setPlanMode;
+  if (key === 'onDesktopCommandTriggered') return (listener: DesktopCommandListener) => {
+    h.desktopCommands.add(listener);
+    return () => { h.desktopCommands.delete(listener); };
+  };
   if (key === 'setThinkingEnabled') return h.setThinkingEnabled;
   if (key === 'switchSessionAgent') return h.switchSessionAgent;
   if (key === 'subscriptionAccounts' && h.subscriptionAccounts) return h.subscriptionAccounts;
@@ -193,6 +239,7 @@ const api: typeof window.electronAPI = new Proxy({} as typeof window.electronAPI
   if (key === 'getDataSnapshot') return () => { throw new Error('test bridge unavailable'); };
   if (key === 'setGlobalShortcut') return () => Promise.resolve({ ok: true });
   if (key === 'platform') return h.platform;
+  if (key === 'hostClientMode') return h.hostClientMode;
   if (key === 'then') return undefined;
   if (String(key).startsWith('on')) return () => noOp;
   return new Proxy(() => Promise.resolve(undefined), { get: (_fn, nested) => Reflect.get(api, nested) });
@@ -205,13 +252,139 @@ const attachments: ComponentProps<typeof ChatInput>['attachmentState'] = {
   removeFile: noOp, updateFile: noOp, discardFiles: noOp, clearFiles: noOp, restoreFiles: (files) => [...files],
 };
 beforeEach(() => { h.platform = 'darwin'; h.listening = false; h.voiceDraftText = ''; h.processing = null; h.stop.mockClear(); h.cancel.mockClear(); h.selectEffort = undefined; h.selectEffortChange = undefined; h.selectPermissionMode = undefined; window.electronAPI = api; vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }); });
-afterEach(() => { cleanup(); clearDraft('queue-shortcut'); clearPromptRecommendationSession('queue-shortcut'); h.remoteProviders = []; h.localProviders = []; h.remoteStatus = 'ready'; h.sshCatalogHosts = []; h.sshCodex = undefined; h.setModel.mockReset(); h.confirm.mockReset(); h.ghosts = []; h.showPluginChoices = false; h.providerCall.mockReset(); h.subscriptionAccounts = undefined; h.t = (key) => key; vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); __resetGhostRecentUsageStoreForTest(); clearDraft('queue-shortcut'); clearPromptRecommendationSession('queue-shortcut'); h.remoteProviders = []; h.localProviders = []; h.remoteStatus = 'ready'; h.sshCatalogHosts = []; h.sshCodex = undefined; h.setModel.mockReset(); h.confirm.mockReset(); h.ghosts = []; h.showPluginChoices = false; h.atEntries = []; h.providerCall.mockReset(); h.subscriptionAccounts = undefined; h.t = (key) => key; vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 const props = {
   sessionId: 'loading-test', initialWorkingDir: '/workspace', runtimeAgentKind: 'codex' as const,
   vendorKey: 'codex' as const, deviceLinkDeviceId: 'test-host', attachmentState: attachments,
   hideRuntimeControls: true, showFolderPicker: false, disableAutofocus: true,
 };
+
+describe('goal dialog task ownership', () => {
+  const firstTask = 'goal-dialog-task-a';
+  const secondTask = 'goal-dialog-task-b';
+  const goalProps = { ...props, deviceLinkDeviceId: null, hideRuntimeControls: false, onSend: vi.fn() };
+
+  const requestGoal = (sessionId: string) => act(() => {
+    for (const listener of h.desktopCommands) {
+      listener({ command: 'goal', goalAction: 'open-dialog', sessionId });
+    }
+  });
+
+  beforeEach(() => { h.renderRealGoalDialog = true; });
+  afterEach(() => {
+    h.renderRealGoalDialog = false;
+    h.setGoal.mockReset();
+    h.desktopCommands.clear();
+    clearDraft(firstTask);
+    clearDraft(secondTask);
+  });
+
+  it('closes an unsubmitted dialog rather than reusing its objective in another task', async () => {
+    const view = render(<ChatInput {...goalProps} sessionId={firstTask} />);
+    requestGoal(firstTask);
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: 'Objective for task A' } });
+    view.rerender(<ChatInput {...goalProps} sessionId={secondTask} />);
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(h.setGoal).not.toHaveBeenCalled();
+    requestGoal(secondTask);
+    expect((within(await screen.findByRole('alertdialog')).getByRole('textbox') as HTMLTextAreaElement).value).toBe('');
+  });
+
+  it('does not clear task B draft when the normal goal reply for task A arrives late', async () => {
+    let complete!: () => void;
+    const pending = new Promise<void>(resolve => { complete = resolve; });
+    h.setGoal.mockReturnValueOnce(pending);
+    const view = render(<ChatInput {...goalProps} sessionId={firstTask} />);
+    await waitFor(() => expect(h.editor).not.toBeNull());
+    requestGoal(firstTask);
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: 'Objective for task A' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'goal.newGoalDialog.start' }));
+    expect(h.setGoal).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: firstTask, objective: 'Objective for task A' }));
+    view.rerender(<ChatInput {...goalProps} sessionId={secondTask} />);
+    act(() => { h.editor!.commands.setContent('Unsubmitted draft belonging to task B'); });
+    await act(async () => { complete(); await pending; });
+    expect(h.editor!.getText()).toBe('Unsubmitted draft belonging to task B');
+    expect(h.setGoal).toHaveBeenCalledOnce();
+  });
+
+  it('preserves a new dialog and draft after leaving and returning to the earlier task', async () => {
+    let complete!: () => void;
+    const pending = new Promise<void>(resolve => { complete = resolve; });
+    h.setGoal.mockReturnValueOnce(pending);
+    const view = render(<ChatInput {...goalProps} sessionId={firstTask} />);
+    await waitFor(() => expect(h.editor).not.toBeNull());
+    requestGoal(firstTask);
+    const previous = await screen.findByRole('alertdialog');
+    fireEvent.change(within(previous).getByRole('textbox'), { target: { value: 'Earlier goal' } });
+    fireEvent.click(within(previous).getByRole('button', { name: 'goal.newGoalDialog.start' }));
+    view.rerender(<ChatInput {...goalProps} sessionId={secondTask} />);
+    view.rerender(<ChatInput {...goalProps} sessionId={firstTask} />);
+    act(() => { h.editor!.commands.setContent('New draft after returning'); });
+    requestGoal(firstTask);
+    const current = within(await screen.findByRole('alertdialog')).getByRole('textbox') as HTMLTextAreaElement;
+    fireEvent.change(current, { target: { value: 'New goal after returning' } });
+    await act(async () => { complete(); await pending; });
+    expect(screen.queryByRole('alertdialog')).not.toBeNull();
+    expect(current.value).toBe('New goal after returning');
+    expect(h.editor!.getText()).toBe('New draft after returning');
+    expect(h.setGoal).toHaveBeenCalledOnce();
+  });
+
+  it('still consumes the source draft when the same task goal succeeds', async () => {
+    h.setGoal.mockResolvedValueOnce(undefined);
+    render(<ChatInput {...goalProps} sessionId={firstTask} />);
+    await waitFor(() => expect(h.editor).not.toBeNull());
+    act(() => { h.editor!.commands.setContent('Persist until the goal succeeds'); });
+    requestGoal(firstTask);
+    const dialog = await screen.findByRole('alertdialog');
+    fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: 'Objective for task A' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'goal.newGoalDialog.start' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(h.editor!.getText()).toBe('');
+    expect(h.setGoal).toHaveBeenCalledOnce();
+  });
+});
+
+it('opens the IM takeover recovery picker without exposing a composer or sending a message', async () => {
+  const onSend = vi.fn();
+  const closed = vi.fn();
+  const sessionId = 'takeover-model-recovery';
+  h.localProviders = [sshNativeCodexProvider([sshModel('gpt-6-astra')])];
+  h.renderRealModelSelector = true;
+  try {
+    const view = render(<ChatInput {...props} sessionId={sessionId} initialModel="gpt-6-astra"
+      initialProviderId="openai" deviceLinkDeviceId={null} hideRuntimeControls={false}
+      modelPickerOnly modelPickerRequest={1} onModelPickerIdleClose={closed} onSend={onSend} />);
+    const trigger = view.container.querySelector<HTMLButtonElement>('button[aria-haspopup="listbox"]')!;
+    await waitFor(() => expect(trigger?.getAttribute('aria-expanded')).toBe('true'));
+    expect(view.container.querySelector('[data-chat-input-root], [contenteditable="true"]')).toBeNull();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(closed).toHaveBeenCalledTimes(1));
+    expect(onSend).not.toHaveBeenCalled();
+  } finally {
+    cleanup();
+    h.renderRealModelSelector = false;
+  }
+});
+
+it('notifies recovery after a model-only picker applies a replacement model', async () => {
+  const onModelPickerSelectionApplied = vi.fn();
+  const sessionId = 'takeover-model-recovery-selection';
+  h.localProviders = [sshNativeCodexProvider([sshModel('old-model'), sshModel('safe-model')])];
+  h.setModel.mockResolvedValue({ deferred: false, superseded: false });
+  render(<ChatInput {...props} sessionId={sessionId} initialModel="old-model"
+    initialProviderId="openai" deviceLinkDeviceId={null} hideRuntimeControls={false}
+    modelPickerOnly modelPickerRequest={1} onModelPickerSelectionApplied={onModelPickerSelectionApplied}
+    onSend={vi.fn()} />);
+  await waitFor(() => expect(h.selectModel).toBeTypeOf('function'));
+  await act(async () => {
+    expect(await h.selectModel!('safe-model')).not.toBe(false);
+  });
+  expect(onModelPickerSelectionApplied).toHaveBeenCalledOnce();
+});
 
 it.each(['reopen', 'browser comment', 'confirmed edit', 'rejected edit', 'remote push'] as const)(
   'keeps the staged copy out of the mounted editor and ordinary saves: %s', async action => {
@@ -253,7 +426,8 @@ it.each(['reopen', 'browser comment', 'confirmed edit', 'rejected edit', 'remote
       }
       await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
       if (action === 'confirmed edit' || action === 'rejected edit') {
-        expect(mutate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ op: 'setText', text: 'C', baseRevision: 5 }));
+        expect(mutate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ op: 'setText', text: 'C', baseRevision: 5 }),
+          { dataOwnerId: owner, ownerGeneration: getDataOwnerGeneration().generation });
       } else {
         expect(mutate).not.toHaveBeenCalled();
       }
@@ -295,7 +469,8 @@ it.each(['before compositionend', 'after compositionend'] as const)(
       await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
       if (timing === 'before compositionend') act(() => { dom.dispatchEvent(new Event('compositionend', { bubbles: true })); });
       await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
-      expect(mutate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ op: 'setText', text: '你好', baseRevision: 5 }));
+      expect(mutate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ op: 'setText', text: '你好', baseRevision: 5 }),
+        { dataOwnerId: owner, ownerGeneration: getDataOwnerGeneration().generation });
       const staged = localStorage.getItem(storageKey);
       expect(staged && JSON.parse(staged).text).toEqual(plainTextToTiptapDoc('你好'));
     } finally {
@@ -348,6 +523,27 @@ function trackStagingWrites(storageKey: string, writes: string[]) {
     return setItem.call(this, name, value);
   });
 }
+
+it('opens an empty new task when its editor unmounted before the first send was handed off', () => {
+  const key = remoteNewMakerDraftKey('draft-handoff');
+  const input = <ChatInput {...props} sessionId={undefined} draftKey={key} deviceLinkDeviceId="draft-handoff" onSend={vi.fn()} />;
+  const view = render(input);
+  act(() => { h.editor!.commands.setContent('First message'); });
+  const submission = captureNewTaskDraftSubmission(key, () => true, () => clearDraftAndNotify(key, { reason: 'sent' }));
+  try {
+    expect(submission.draft?.text).toEqual(h.editor!.getJSON());
+    view.unmount();
+    expect(getComposerDraft(key)).not.toBe(submission.draft);
+    expect(getComposerDraft(key)?.text).toEqual(submission.draft?.text);
+    submission.clearIfUnchanged();
+    render(input);
+    expect(h.editor!.isEmpty).toBe(true);
+  } finally {
+    submission.dispose();
+    cleanup();
+    clearDraft(key);
+  }
+});
 
 it('keeps the unconfirmed staging of the composing draft when its own input unmounts', async () => {
   const key = 'staging-ime-unmount-self';
@@ -699,7 +895,8 @@ it.each(['local', 'remote'] as const)('keeps another unconfirmed draft when an u
     await act(async () => { await vi.advanceTimersByTimeAsync(10); });
     if (source === 'local') {
       await act(async () => { clearDraft(key); await vi.advanceTimersByTimeAsync(0); });
-      expect(mutate).toHaveBeenCalledWith(expect.objectContaining({ op: 'clear' }));
+      expect(mutate).toHaveBeenCalledWith(expect.objectContaining({ op: 'clear' }),
+        { dataOwnerId: owner, ownerGeneration: getDataOwnerGeneration().generation });
     } else {
       act(() => changed?.({ sessionKey: key, op: 'clear', revision: 6, updatedAt: 200, sourceDeviceId: 'other-device' }));
     }
@@ -1288,6 +1485,56 @@ it('confirms a thinking preference only after the real session write succeeds', 
   await act(async () => { setProviderModelThinking('pi', 'mimo-thinking-test', 'mimo-v2.6-pro', true); });
 });
 
+it.each(['web', 'desktop'])('uses the appropriate model preference writer for an existing %s session', async platform => {
+  if (platform === 'web') vi.stubGlobal('__CINDY_HOST_WEB__', true);
+  const nativeWrite = platform === 'web' ? vi.fn().mockRejectedValue(new Error('native-only')) : vi.fn().mockResolvedValue(undefined);
+  window.electronAPI = new Proxy(api, { get: (target, key) => key === 'setSessionModelPref' ? nativeWrite : Reflect.get(target, key) });
+  const model = 'fixture-fast-preference-' + platform;
+  h.localProviders = [sshNativeCodexProvider([sshModel(model)])];
+  const onFastModeChange = vi.fn();
+  const error = vi.spyOn(toast, 'error');
+  try {
+    render(<ChatInput {...props} sessionId={model} deviceLinkDeviceId={null} hideRuntimeControls={false}
+      initialModel={model} initialProviderId="openai" onFastModeChange={onFastModeChange} onSend={vi.fn()} />);
+    await act(async () => { expect(await h.selectFast!(true)).toBe(true); });
+    expect(onFastModeChange).toHaveBeenCalledExactlyOnceWith(true, undefined);
+    if (platform === 'web') {
+      expect(nativeWrite).not.toHaveBeenCalled();
+      expect(providerMemory.getProviderModelFast('codex', 'openai', model)).toBe(true);
+    } else {
+      expect(nativeWrite).toHaveBeenCalledExactlyOnceWith({ sessionId: model, agent: 'codex', providerId: 'openai', model, fast: true });
+    }
+    expect(error).not.toHaveBeenCalled();
+  } finally {
+    providerMemory.clearProviderModelFast('codex', 'openai', model);
+  }
+});
+
+it('keeps a fast mode reply from another account out of the current browser preferences', async () => {
+  vi.stubGlobal('__CINDY_HOST_WEB__', true);
+  const previousOwner = getDataOwnerGeneration();
+  const model = 'fixture-fast-preference-account-switch';
+  h.localProviders = [sshNativeCodexProvider([sshModel(model)])];
+  let finishChange!: () => void;
+  const onFastModeChange = vi.fn(() => new Promise<void>(resolve => { finishChange = resolve; }));
+  setDataOwnerGeneration('account-a', 12);
+  try {
+    render(<ChatInput {...props} sessionId={model} deviceLinkDeviceId={null} hideRuntimeControls={false}
+      initialModel={model} initialProviderId="openai" onFastModeChange={onFastModeChange} onSend={vi.fn()} />);
+    let result: Promise<void | boolean> | undefined;
+    act(() => { result = Promise.resolve(h.selectFast!(true)); });
+    expect(onFastModeChange).toHaveBeenCalledExactlyOnceWith(true, undefined);
+    setDataOwnerGeneration('account-b', 13);
+    const before = JSON.stringify({ ...localStorage });
+    await act(async () => { finishChange(); expect(await result).toBe(true); });
+    expect(JSON.stringify({ ...localStorage })).toBe(before);
+    expect(providerMemory.getProviderModelFast('codex', 'openai', model)).toBeUndefined();
+  } finally {
+    providerMemory.clearProviderModelFast('codex', 'openai', model);
+    setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
+  }
+});
+
 it('shows the chosen host model while an existing task is waiting to switch to a plugin engine', async () => {
   const sessionId = 'pending-host-model';
   const key = 'grok-plugin:grok';
@@ -1321,6 +1568,40 @@ it('shows the chosen host model while an existing task is waiting to switch to a
     });
     const button = screen.getByRole('button', { name: 'Next message: Grok · Grok 4.7' });
     expect(button.textContent).toContain('Grok 4.7');
+  } finally {
+    cleanup();
+    h.renderRealModelSelector = false;
+    makerChatStore.clearAgentSwitchIntent(sessionId);
+  }
+});
+
+it('restores the current and next local models from separate records when the composer mounts', async () => {
+  const sessionId = 'local-manual-choice-after-reload';
+  const sourceA = { ...sshNativeCodexProvider([sshModel('gpt-5.4', { name: 'GPT-5.4' })]), id: 'source-a', name: 'Simulated A' };
+  const sourceB = { ...sshNativeCodexProvider([sshModel('gpt-5.5', { name: 'GPT-5.5' })]), id: 'source-b', name: 'Simulated B' };
+  const current = { agentKind: 'codex' as const, model: 'gpt-5.4', providerId: sourceA.id, effort: null, fastMode: false };
+  const pending = Promise.withResolvers<Awaited<ReturnType<typeof api.maker.getSessionAgentSwitchIntent>>>();
+  const getSessionAgentSwitchIntent = vi.fn(() => pending.promise);
+  const maker = new Proxy(api.maker, { get: (target, key) => key === 'getSessionAgentSwitchIntent'
+    ? getSessionAgentSwitchIntent : Reflect.get(target, key) });
+  window.electronAPI = new Proxy(api, { get: (target, key) => key === 'maker' ? maker : Reflect.get(target, key) });
+  h.localProviders = [sourceA, sourceB];
+  h.renderRealModelSelector = true;
+  h.t = (key, options) => {
+    if (key === 'newChat.modelSelector.trigger.currentAndNext') return `Current: ${options?.current} · Next message: ${options?.next}`;
+    if (key === 'newChat.modelSelector.trigger.aria' || key === 'newChat.modelSelector.trigger.ariaWithEffort') {
+      return `Choose model. Current: ${options?.model}`;
+    }
+    return key;
+  };
+  try {
+    render(<ChatInput {...props} sessionId={sessionId} deviceLinkDeviceId={null} hideRuntimeControls={false}
+      initialModel={current.model} initialProviderId={current.providerId} runtimeEffective={current} onSend={vi.fn()} />);
+    await screen.findByText(/GPT-5.4/i);
+    expect(getSessionAgentSwitchIntent).toHaveBeenCalledExactlyOnceWith(sessionId);
+    await act(async () => pending.resolve({ targetAgentKind: 'codex', providerId: sourceB.id, model: 'gpt-5.5' }));
+    const trigger = await screen.findByRole('button', { name: /Current: .*GPT-5.4.*Simulated A.*Next message: .*GPT-5.5.*Simulated B/i });
+    expect(trigger.textContent).toContain('GPT-5.5');
   } finally {
     cleanup();
     h.renderRealModelSelector = false;
@@ -2330,6 +2611,859 @@ function companionProps() {
   return { ...props, deviceLinkDeviceId: null, initialModel: 'fixture-chat', initialProviderId: 'openai' };
 }
 
+it.each([
+  { scenario: 'new text and image in place', switchTask: false, newText: 'Send only this new draft' },
+  { scenario: 'new text and image after switching', switchTask: true, newText: 'Send only this new draft' },
+  { scenario: 'new image only after switching', switchTask: true, newText: '' },
+  { scenario: 'new image still loading', switchTask: false, newText: '', pendingImage: true },
+  { scenario: 'no new draft', switchTask: false, newText: null },
+])('keeps the correct next send after a refused /clear ($scenario)', async ({ scenario, switchTask, newText, pendingImage }) => {
+  const source = `clear-recheck-source-${scenario}`;
+  const next = `clear-recheck-next-${scenario}`;
+  const command = '/CLEAR ignored argument';
+  const image = {
+    id: 'old-image', name: 'screenshot.png', path: 'clipboard://old-image',
+    mimeType: 'image/png', ext: '.png', size: 1, category: 'image' as const, base64: 'AA==',
+  };
+  const replacement = { ...image, id: 'new-image', path: 'clipboard://new-image', base64: 'AQ==' };
+  const onSend = vi.fn<NonNullable<ComponentProps<typeof ChatInput>['onSend']>>().mockResolvedValue(true);
+  const inputProps = { ...companionProps(), onSend };
+
+  function Composer({ task }: { task: string }) {
+    const attachmentState = useAttachments(task, task);
+    return <ChatInput {...inputProps} sessionId={task} draftKey={task} attachmentState={attachmentState} />;
+  }
+
+  roster.commands = [{ kind: 'desktop', name: 'clear' }];
+  saveComposerDraft(source, { text: plainTextToTiptapDoc(command), attachments: [image] });
+  const view = render(<Composer task={source} />);
+  await act(async () => {});
+  const persistEffort = Promise.withResolvers<void>();
+  const pending = getEffortChangeCoordinator().enqueue(source, () => persistEffort.promise);
+  const send = () => fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.send' }));
+  let pendingAttachment: ReturnType<typeof trackPendingDraftAttachment> | undefined;
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    h.editor!.view.setProps({ handleScrollToSelection: () => true });
+    expect(h.editor!.getText()).toBe(command);
+    await act(async () => { send(); });
+    expect(getComposerDraft(source)).toBeUndefined();
+    expect(onSend).not.toHaveBeenCalled();
+
+    if (pendingImage) {
+      pendingAttachment = trackPendingDraftAttachment(source);
+    } else if (newText !== null) {
+      await act(async () => {
+        h.editor!.commands.setContent(newText);
+        saveComposerDraft(source, { text: newText ? plainTextToTiptapDoc(newText) : null, attachments: [replacement] });
+      });
+    }
+    if (switchTask) {
+      view.rerender(<Composer task={next} />);
+      await act(async () => { h.editor!.commands.setContent('Other task draft'); });
+    }
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(onSend).not.toHaveBeenCalled();
+    if (pendingAttachment) {
+      await act(async () => {
+        const draft = getComposerDraft(source);
+        saveComposerDraft(source, { text: draft?.text ?? null, attachments: [...(draft?.attachments ?? []), replacement] });
+        pendingAttachment?.release();
+      });
+    }
+    if (switchTask) {
+      expect(h.editor!.getText()).toBe('Other task draft');
+      view.rerender(<Composer task={source} />);
+    }
+
+    await act(async () => { persistEffort.resolve(); await pending; });
+    await act(async () => { send(); });
+    expect(onSend).toHaveBeenCalledOnce();
+    expect.soft(onSend.mock.calls[0][0]).toBe(newText ?? command);
+    expect.soft(onSend.mock.calls[0][4]?.map(({ id }) => id)).toEqual([newText === null ? image.id : replacement.id]);
+  } finally {
+    pendingAttachment?.release();
+    await act(async () => { persistEffort.resolve(); await pending; });
+    view.unmount();
+    vi.useRealTimers();
+    roster.commands = null;
+    clearDraft(source);
+    clearDraft(next);
+  }
+});
+
+it('restores a local /clear and its attachment when effort preflight rejects before React commits clearFiles', async () => {
+  const source = 'clear-dirty-effort-source';
+  const command = '/clear with image';
+  const image = {
+    id: 'sent-image', name: 'screenshot.png', path: 'clipboard://sent-image',
+    mimeType: 'image/png', ext: '.png', size: 1, category: 'image' as const, base64: 'AA==',
+  };
+  const onSend = vi.fn<NonNullable<ComponentProps<typeof ChatInput>['onSend']>>().mockResolvedValue(true);
+  const inputProps = { ...companionProps(), onSend };
+
+  const clearFilesSpy = vi.fn();
+  const restoreFilesSpy = vi.fn();
+  let deferredClear: (() => void) | undefined;
+  const flushClear = () => {
+    const run = deferredClear;
+    deferredClear = undefined;
+    run?.();
+  };
+  function Composer() {
+    const [files, setFiles] = useState<ComponentProps<typeof ChatInput>['attachmentState']['attachments']>([image]);
+    const attachmentState: ComponentProps<typeof ChatInput>['attachmentState'] = {
+      ...attachments,
+      attachments: files,
+      hasAttachments: files.length > 0,
+      clearFiles: () => {
+        clearFilesSpy(files.map(({ id }) => id));
+        deferredClear = () => setFiles([]);
+      },
+      restoreFiles: (next) => {
+        restoreFilesSpy(next.map(({ id }) => id));
+        flushClear();
+        setFiles([...next]);
+        return [...next];
+      },
+    };
+    return <ChatInput {...inputProps} sessionId={source} draftKey={source} attachmentState={attachmentState} />;
+  }
+
+  roster.commands = [{ kind: 'desktop', name: 'clear' }];
+  h.listening = true;
+  const stopVoice = Promise.withResolvers<void>();
+  h.stop.mockImplementationOnce(() => stopVoice.promise);
+  saveComposerDraft(source, { text: plainTextToTiptapDoc(command), attachments: [image] });
+  const coordinator = getEffortChangeCoordinator();
+  coordinator.publishRuntimeEffort(source, 'high', async () => {
+    throw new Error('effort failed');
+  });
+  await coordinator.awaitRuntimeSettled(source);
+  expect(coordinator.isRuntimeDirty(source)).toBe(true);
+
+  const view = render(<Composer />);
+  await act(async () => {});
+  try {
+    h.editor!.view.setProps({ handleScrollToSelection: () => true });
+    expect(h.editor!.getText()).toBe(command);
+    await act(async () => {
+      fireEvent.keyDown(view.container.querySelector('[contenteditable]') as HTMLElement, { key: 'Enter', code: 'Enter' });
+      stopVoice.resolve();
+      for (let i = 0; i < 20; i += 1) await Promise.resolve();
+    });
+    await act(async () => {
+      flushClear();
+    });
+    expect(h.stop).toHaveBeenCalledOnce();
+    expect(onSend).not.toHaveBeenCalled();
+    expect(clearFilesSpy).toHaveBeenCalledOnce();
+    expect(clearFilesSpy.mock.calls[0]).toEqual([[image.id]]);
+    expect(restoreFilesSpy).toHaveBeenCalledOnce();
+    expect(restoreFilesSpy.mock.calls[0]).toEqual([[image.id]]);
+    expect(h.editor!.getText({ blockSeparator: '\n' }).split('\n').filter(Boolean)).toEqual([command]);
+    expect(getComposerDraft(source)?.attachments.map(({ id }) => id)).toEqual([image.id]);
+  } finally {
+    coordinator.suppressRuntimeEffort(source);
+    view.unmount();
+    roster.commands = null;
+    clearDraft(source);
+  }
+});
+
+it.each([
+  { scenario: 'runtime skills pending', stage: 'effort', status: 'pending', switchTask: false },
+  { scenario: 'command roster still loading', stage: 'effort', status: null, switchTask: false },
+  { scenario: 'runtime skills pending after switching', stage: 'effort', status: 'pending', switchTask: true },
+  { scenario: 'dispatch failed before resolving', stage: 'unresolved', status: 'loaded', switchTask: false },
+  { scenario: 'resolved as a skill', stage: 'send', status: 'pending', switchTask: false },
+  { scenario: 'resolved as a skill after the palette settled', stage: 'send', status: 'loaded', switchTask: false },
+  { scenario: 'resolved as a skill after switching', stage: 'send', status: 'pending', switchTask: true },
+])('keeps a refused skill prompt named clear and the newer draft ($scenario)', async ({ scenario, stage, status, switchTask }) => {
+  const source = `clear-skill-source-${scenario}`;
+  const next = `clear-skill-next-${scenario}`;
+  const command = '/clear summarize the skill input';
+  const image = {
+    id: 'skill-image', name: 'skill.png', path: 'clipboard://skill-image',
+    mimeType: 'image/png', ext: '.png', size: 1, category: 'image' as const, base64: 'AA==',
+  };
+  const replacement = { ...image, id: 'new-image', path: 'clipboard://new-image', base64: 'AQ==' };
+  const reply = Promise.withResolvers<boolean>();
+  const onSend = vi.fn<NonNullable<ComponentProps<typeof ChatInput>['onSend']>>(
+    (_text, _model, _effort, _permission, _files, _mentions, options) => {
+      if (stage === 'send') options?.onLocalClearResolved?.(false);
+      return reply.promise;
+    },
+  );
+  const inputProps = { ...companionProps(), runtimeAgentKind: 'pi' as const, onSend };
+  function Composer({ task }: { task: string }) {
+    const attachmentState = useAttachments(task, task);
+    return <ChatInput {...inputProps} sessionId={task} draftKey={task} attachmentState={attachmentState} />;
+  }
+  if (status) {
+    roster.commands = [{ kind: 'desktop', name: 'clear' }];
+    roster.onLoad = (_agentKind, _workingDir, options) => {
+      (options as { onPiRuntimeStatus?: (value: string) => void }).onPiRuntimeStatus?.(status);
+    };
+  }
+  saveComposerDraft(source, { text: plainTextToTiptapDoc(command), attachments: [image] });
+  const view = render(<Composer task={source} />);
+  await act(async () => {});
+  const persistEffort = Promise.withResolvers<void>();
+  const pending = stage === 'effort'
+    ? getEffortChangeCoordinator().enqueue(source, () => persistEffort.promise)
+    : undefined;
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    h.editor!.view.setProps({ handleScrollToSelection: () => true });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.send' })); });
+    expect(getComposerDraft(source)).toBeUndefined();
+    await act(async () => {
+      h.editor!.commands.setContent('Newer draft');
+      saveComposerDraft(source, { text: plainTextToTiptapDoc('Newer draft'), attachments: [replacement] });
+    });
+    if (switchTask) {
+      view.rerender(<Composer task={next} />);
+      await act(async () => { h.editor!.commands.setContent('Other task draft'); });
+    }
+    await act(async () => {
+      reply.resolve(false);
+      await vi.advanceTimersByTimeAsync(5_000);
+    });
+    expect(onSend).toHaveBeenCalledTimes(stage === 'effort' ? 0 : 1);
+    if (switchTask) {
+      expect(h.editor!.getText()).toBe('Other task draft');
+      view.rerender(<Composer task={source} />);
+      await act(async () => {});
+    }
+    const lines = h.editor!.getText({ blockSeparator: '\n' }).split('\n').filter(Boolean);
+    expect.soft(lines).toEqual(stage === 'send' ? [command, 'Newer draft'] : ['Newer draft', command]);
+    expect(getComposerDraft(source)?.attachments.map(({ id }) => id)).toEqual([image.id, replacement.id]);
+
+    await act(async () => { persistEffort.resolve(); await pending; });
+    onSend.mockClear();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.send' })); });
+    expect(onSend).toHaveBeenCalledOnce();
+    const [resent, , , , files] = onSend.mock.calls[0];
+    expect.soft(resent.startsWith('/')).toBe(stage === 'send');
+    expect(resent).toContain(command);
+    expect(resent).toContain('Newer draft');
+    expect(files?.map(({ id }) => id)).toEqual([image.id, replacement.id]);
+  } finally {
+    await act(async () => { reply.resolve(false); persistEffort.resolve(); await pending; });
+    view.unmount();
+    vi.useRealTimers();
+    roster.commands = null;
+    roster.onLoad = null;
+    clearDraft(source);
+    clearDraft(next);
+  }
+});
+
+it.each([
+  { skills: 'unreadable', switchTask: false, keeps: true },
+  { skills: 'unreadable', switchTask: true, keeps: true },
+  { skills: 'refreshing', switchTask: false, keeps: true },
+  { skills: 'unreadable after a refresh', switchTask: false, keeps: true },
+  { skills: 'read again', switchTask: false, keeps: false },
+])('keeps a refused /clear while project skills could still own it (skills $skills, switch=$switchTask)', async ({ skills, switchTask, keeps }) => {
+  const source = `clear-roster-source-${skills}`;
+  const next = `clear-roster-next-${skills}`;
+  const command = '/clear summarize the skill input';
+  const image = {
+    id: 'skill-image', name: 'skill.png', path: 'clipboard://skill-image',
+    mimeType: 'image/png', ext: '.png', size: 1, category: 'image' as const, base64: 'AA==',
+  };
+  const replacement = { ...image, id: 'new-image', path: 'clipboard://new-image', base64: 'AQ==' };
+  const refresh = new Set<() => void>();
+  const listAgentSkills = vi.fn(async (): Promise<{ success: boolean; skills?: UnifiedCommand[] }> => (
+    skills === 'unreadable' || skills === 'read again' ? { success: false } : {
+      success: true, skills: [],
+    }
+  ));
+  const maker = new Proxy(api.maker, { get: (target, name) => {
+    if (name === 'listDesktopCommands') return async () => ({ success: true, commands: [{ kind: 'desktop', name: 'clear' }] });
+    if (name === 'listAgentCommands') return async () => ({ success: true, commands: [] });
+    if (name === 'listAgentSkills') return listAgentSkills;
+    if (name === 'onPiPackagesChanged') return (listener: () => void) => {
+      refresh.add(listener);
+      return () => refresh.delete(listener);
+    };
+    return Reflect.get(target, name);
+  } });
+  window.electronAPI = new Proxy(api, { get: (target, name) => name === 'maker' ? maker : Reflect.get(target, name) });
+  const onSend = vi.fn<NonNullable<ComponentProps<typeof ChatInput>['onSend']>>().mockResolvedValue(false);
+  const inputProps = { ...companionProps(), onSend };
+  function Composer({ task }: { task: string }) {
+    const attachmentState = useAttachments(task, task);
+    return <ChatInput {...inputProps} sessionId={task} draftKey={task} attachmentState={attachmentState} />;
+  }
+  saveComposerDraft(source, { text: plainTextToTiptapDoc(command), attachments: [image] });
+  const view = render(<Composer task={source} />);
+  await waitFor(() => expect(listAgentSkills).toHaveBeenCalled());
+  await act(async () => {});
+  if (skills === 'refreshing' || skills === 'unreadable after a refresh' || skills === 'read again') {
+    const reads = listAgentSkills.mock.calls.length;
+    if (skills === 'refreshing') listAgentSkills.mockReturnValue(new Promise(() => {}));
+    else listAgentSkills.mockResolvedValue(skills === 'read again' ? { success: true, skills: [] } : { success: false });
+    await act(async () => { for (const listener of refresh) listener(); });
+    expect(listAgentSkills.mock.calls.length).toBeGreaterThan(reads);
+  }
+  const persistEffort = Promise.withResolvers<void>();
+  const pending = getEffortChangeCoordinator().enqueue(source, () => persistEffort.promise);
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    h.editor!.view.setProps({ handleScrollToSelection: () => true });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.send' })); });
+    expect(getComposerDraft(source)).toBeUndefined();
+    await act(async () => {
+      h.editor!.commands.setContent('Newer draft');
+      saveComposerDraft(source, { text: plainTextToTiptapDoc('Newer draft'), attachments: [replacement] });
+    });
+    if (switchTask) {
+      view.rerender(<Composer task={next} />);
+      await act(async () => { h.editor!.commands.setContent('Other task draft'); });
+    }
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    if (switchTask) {
+      expect(h.editor!.getText()).toBe('Other task draft');
+      view.rerender(<Composer task={source} />);
+      await act(async () => {});
+    }
+    expect(onSend).not.toHaveBeenCalled();
+    const lines = h.editor!.getText({ blockSeparator: '\n' }).split('\n').filter(Boolean);
+    expect.soft(lines).toEqual(keeps ? ['Newer draft', command] : ['Newer draft']);
+    expect(getComposerDraft(source)?.attachments.map(({ id }) => id))
+      .toEqual(keeps ? [image.id, replacement.id] : [replacement.id]);
+  } finally {
+    await act(async () => { persistEffort.resolve(); await pending; });
+    view.unmount();
+    vi.useRealTimers();
+    clearDraft(source);
+    clearDraft(next);
+  }
+});
+
+it.each([
+  { message: 'Plain message', switchTask: false, newer: true },
+  { message: 'Plain message', switchTask: true, newer: true },
+  { message: 'Plain message', switchTask: false, newer: false },
+  { message: '/clear skill input', switchTask: false, newer: true },
+  { message: '/clear skill input', switchTask: true, newer: true },
+])('removes a restored send once after its working directory is accepted ($message, switch=$switchTask, newer=$newer)', async ({ message, switchTask, newer }) => {
+  const source = 'deferred-directory-source';
+  const next = 'deferred-directory-next';
+  const image = {
+    id: 'sent-image', name: 'sent.png', path: 'clipboard://sent-image',
+    mimeType: 'image/png', ext: '.png', size: 1, category: 'image' as const, base64: 'AA==',
+  };
+  const replacement = { ...image, id: 'new-image', path: 'clipboard://new-image', base64: 'AQ==' };
+  let accept: (() => void) | undefined;
+  const reply = Promise.withResolvers<boolean>();
+  const onSend = vi.fn<NonNullable<ComponentProps<typeof ChatInput>['onSend']>>(
+    (_text, _model, _effort, _permission, _files, _mentions, options) => {
+      if (message.startsWith('/clear')) options?.onLocalClearResolved?.(false);
+      accept = options?.onDeferredAccepted;
+      return reply.promise;
+    },
+  );
+  const inputProps = { ...companionProps(), onSend };
+  function Composer({ task }: { task: string }) {
+    const attachmentState = useAttachments(task, task);
+    return <ChatInput {...inputProps} sessionId={task} draftKey={task} attachmentState={attachmentState} />;
+  }
+  const lines = () => h.editor!.getText({ blockSeparator: '\n' }).split('\n').filter(Boolean);
+  const attachmentIds = () => (getComposerDraft(source)?.attachments ?? []).map(({ id }) => id);
+  saveComposerDraft(source, { text: plainTextToTiptapDoc(message), attachments: [image] });
+  const view = render(<Composer task={source} />);
+  try {
+    h.editor!.view.setProps({ handleScrollToSelection: () => true });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.send' })); });
+    await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+    if (newer) {
+      await act(async () => {
+        h.editor!.commands.setContent('Newer draft');
+        saveComposerDraft(source, { text: plainTextToTiptapDoc('Newer draft'), attachments: [replacement] });
+      });
+    }
+    await act(async () => { reply.resolve(false); });
+    expect(lines()).toEqual(newer ? [message, 'Newer draft'] : [message]);
+    expect(attachmentIds()).toEqual(newer ? [image.id, replacement.id] : [image.id]);
+
+    if (switchTask) {
+      view.rerender(<Composer task={next} />);
+      await act(async () => { h.editor!.commands.setContent('Other task draft'); });
+    }
+    await act(async () => { accept!(); });
+    if (switchTask) {
+      expect(h.editor!.getText()).toBe('Other task draft');
+      view.rerender(<Composer task={source} />);
+      await act(async () => {});
+    }
+    expect(lines()).toEqual(newer ? ['Newer draft'] : []);
+    expect(attachmentIds()).toEqual(newer ? [replacement.id] : []);
+
+    await act(async () => { h.editor!.commands.setContent(plainTextToTiptapDoc(message)); });
+    await act(async () => { accept!(); });
+    expect(lines()).toEqual([message]);
+    expect(onSend).toHaveBeenCalledOnce();
+  } finally {
+    await act(async () => { reply.resolve(false); });
+    view.unmount();
+    clearDraft(source);
+    clearDraft(next);
+  }
+});
+
+it('keeps text entered immediately after a plain send in the next draft', async () => {
+  const onSend = vi.fn().mockResolvedValue(true);
+  render(<ChatInput {...companionProps()} sessionId="queue-shortcut" onSend={onSend} />);
+  await act(async () => { h.editor!.commands.setContent('<p>First message</p>'); });
+  const send = screen.getByRole('button', { name: 'newChat.sendButton.send' });
+  await act(async () => {
+    fireEvent.click(send);
+    h.editor!.commands.insertContent('Next draft');
+  });
+  await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+  expect(onSend.mock.calls[0][0]).toBe('First message');
+  expect(h.editor!.getText()).toBe('Next draft');
+});
+
+it.each([
+  { scenario: 'text and image after switching', text: 'New draft after clear', image: true, switchTask: true, accepted: true },
+  { scenario: 'attachment only after switching', text: '', image: true, switchTask: true, accepted: true },
+  { scenario: 'retyped command in the same task', text: '/clear', image: false, switchTask: false, accepted: true },
+  { scenario: 'no new draft', text: '', image: false, switchTask: false, accepted: true },
+  { scenario: 'unaccepted after switching', text: 'New draft after clear', image: true, switchTask: true, accepted: false },
+  { scenario: 'unaccepted with retyped command', text: '/clear', image: false, switchTask: false, accepted: false },
+])('preserves draft ownership on a delayed /clear result ($scenario)', async ({ text, image, switchTask, accepted }) => {
+  const source = 'clear-origin-task';
+  const next = 'clear-next-task';
+  const reply = Promise.withResolvers<boolean>();
+  const onSend = vi.fn<NonNullable<ComponentProps<typeof ChatInput>['onSend']>>(
+    async (_text, _model, _effort, _permission, _files, _mentions, options) => {
+      options?.onLocalClearResolved?.(true);
+      const sent = await reply.promise;
+      if (sent) options?.onDeferredAccepted?.();
+      return sent;
+    },
+  );
+  const inputProps = { ...companionProps(), onSend };
+  const view = render(<ChatInput {...inputProps} sessionId={source} draftKey={source} />);
+  try {
+    h.editor!.view.setProps({ handleScrollToSelection: () => true });
+    await act(async () => { h.editor!.commands.setContent('<p>/clear</p>'); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.send' })); });
+    await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+    expect(onSend.mock.calls[0][0]).toBe('/clear');
+    expect(h.editor!.getText()).toBe('');
+    expect(getComposerDraft(source)).toBeUndefined();
+
+    await act(async () => { h.editor!.commands.setContent(text); });
+    if (text) await waitFor(() => expect(getComposerDraft(source)?.text).toEqual(plainTextToTiptapDoc(text)));
+    const replacementImage = {
+      id: 'replacement', name: 'replacement.png', path: 'clipboard://replacement', mimeType: 'image/png',
+      ext: '.png', size: 1, category: 'image' as const,
+    };
+    if (image) {
+      act(() => {
+        saveComposerDraft(source, {
+          text: text ? plainTextToTiptapDoc(text) : null,
+          attachments: [replacementImage],
+        });
+      });
+    }
+
+    if (switchTask) {
+      view.rerender(<ChatInput {...inputProps} sessionId={next} draftKey={next} />);
+      await act(async () => { h.editor!.commands.setContent('<p>Another task draft</p>'); });
+      await waitFor(() => expect(getComposerDraft(next)?.text).toEqual(plainTextToTiptapDoc('Another task draft')));
+    }
+    await act(async () => { reply.resolve(accepted); });
+
+    if (switchTask) {
+      expect(getComposerDraft(next)?.text).toEqual(plainTextToTiptapDoc('Another task draft'));
+      view.rerender(<ChatInput {...inputProps} sessionId={source} draftKey={source} />);
+    }
+    if (image) expect(getComposerDraft(source)?.attachments).toEqual([replacementImage]);
+    if (text) expect(getComposerDraft(source)?.text).toEqual(plainTextToTiptapDoc(text));
+    await waitFor(() => expect(h.editor!.getText({ blockSeparator: '|' })).toBe(text));
+    expect(onSend).toHaveBeenCalledOnce();
+  } finally {
+    await act(async () => { reply.resolve(false); });
+    view.unmount();
+    clearDraft(source);
+    clearDraft(next);
+  }
+});
+
+describe('a refused local /clear racing the delayed draft save', () => {
+  const source = 'clear-delayed-save-source';
+  const command = '/clear old';
+  const sentImage = {
+    id: 'sent-image', name: 'sent.png', path: 'clipboard://sent-image',
+    mimeType: 'image/png', ext: '.png', size: 1, category: 'image' as const, base64: 'AA==',
+  };
+  const newImage = { ...sentImage, id: 'new-image', path: 'clipboard://new-image', base64: 'AQ==' };
+  const lines = () => h.editor!.getText({ blockSeparator: '\n' }).split('\n').filter(Boolean);
+  const attachmentIds = () => (getComposerDraft(source)?.attachments ?? []).map(({ id }) => id);
+
+  async function start() {
+    const reply = Promise.withResolvers<boolean>();
+    const onSend = vi.fn<NonNullable<ComponentProps<typeof ChatInput>['onSend']>>(
+      (_text, _model, _effort, _permission, _files, _mentions, options) => {
+        options?.onLocalClearResolved?.(true);
+        return reply.promise;
+      },
+    );
+    const inputProps = { ...companionProps(), onSend };
+    function Composer() {
+      const attachmentState = useAttachments(source, source);
+      return <ChatInput {...inputProps} sessionId={source} draftKey={source} attachmentState={attachmentState} />;
+    }
+    const open = async () => {
+      const view = render(<Composer />);
+      await act(async () => {});
+      h.editor!.view.setProps({ handleScrollToSelection: () => true });
+      return view;
+    };
+    const send = () => act(async () => { fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.send' })); });
+    saveComposerDraft(source, { text: plainTextToTiptapDoc(command), attachments: [sentImage] });
+    const view = await open();
+    await send();
+    await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+    expect(onSend.mock.calls[0][0]).toBe(command);
+    expect(onSend.mock.calls[0][4]?.map(({ id }) => id)).toEqual([sentImage.id]);
+    expect(lines()).toEqual([]);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    await act(async () => { h.editor!.commands.setContent('Temporary'); await vi.advanceTimersByTimeAsync(120); });
+    expect(getComposerDraft(source)?.text).toEqual(plainTextToTiptapDoc('Temporary'));
+    return { reply, onSend, open, send, view };
+  }
+
+  afterEach(() => {
+    cleanup();
+    clearDraft(source);
+    vi.useRealTimers();
+  });
+
+  it.each([
+    { scenario: 'just deleted', newer: '', wait: 0, image: false, close: false, text: [command], files: ['sent-image'] },
+    { scenario: 'deleted just before the save', newer: '', wait: 119, image: false, close: false, text: [command], files: ['sent-image'] },
+    { scenario: 'deleted and saved', newer: '', wait: 120, image: false, close: false, text: [command], files: ['sent-image'] },
+    { scenario: 'replaced just now', newer: 'Newer draft', wait: 0, image: false, close: false, text: ['Newer draft'], files: [] },
+    { scenario: 'replaced just before the save', newer: 'Newer draft', wait: 119, image: false, close: false, text: ['Newer draft'], files: [] },
+    { scenario: 'text deleted but a new image kept', newer: '', wait: 0, image: true, close: false, text: [], files: ['new-image'] },
+    { scenario: 'deleted and closed', newer: '', wait: 0, image: false, close: true, text: [command], files: ['sent-image'] },
+    { scenario: 'replaced and closed', newer: 'Newer draft', wait: 0, image: false, close: true, text: ['Newer draft'], files: [] },
+  ])('restores the text and image only when no newer draft is left ($scenario)', async ({ newer, wait, image, close, text, files }) => {
+    const f = await start();
+    if (image) await act(async () => { saveComposerDraft(source, { text: plainTextToTiptapDoc('Temporary'), attachments: [newImage] }); });
+    await act(async () => { h.editor!.commands.setContent(newer, { emitUpdate: true }); await vi.advanceTimersByTimeAsync(wait); });
+    if (wait < 120) expect(getComposerDraft(source)?.text).toEqual(plainTextToTiptapDoc('Temporary'));
+    if (close) f.view.unmount();
+    await act(async () => { f.reply.resolve(false); });
+    if (close) await f.open();
+    expect(lines()).toEqual(text);
+    await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+    expect(lines()).toEqual(text);
+    expect(attachmentIds()).toEqual(files);
+
+    f.onSend.mockClear();
+    f.onSend.mockResolvedValue(true);
+    await f.send();
+    expect(f.onSend).toHaveBeenCalledOnce();
+    expect(f.onSend.mock.calls[0][0].trim()).toBe(text.join('\n'));
+    expect((f.onSend.mock.calls[0][4] ?? []).map(({ id }) => id)).toEqual(files);
+  });
+
+  it.each([
+    { scenario: 'deleted', newer: '' },
+    { scenario: 'replaced', newer: 'Newer draft' },
+  ])('leaves the same task of the next account alone ($scenario)', async ({ newer }) => {
+    const previousOwner = getDataOwnerGeneration();
+    const nextOwner = 'clear-delayed-save-next-owner';
+    const f = await start();
+    try {
+      await act(async () => {
+        h.editor!.commands.setContent(newer, { emitUpdate: true });
+        setDataOwnerGeneration(nextOwner);
+        setComposerDraftOwner(nextOwner);
+        saveComposerDraft(source, { text: plainTextToTiptapDoc('Next account draft'), attachments: [newImage] });
+      });
+      await act(async () => { f.reply.resolve(false); });
+      await act(async () => { await vi.runOnlyPendingTimersAsync(); });
+      expect(getComposerDraft(source)?.text).toEqual(plainTextToTiptapDoc('Next account draft'));
+      expect(attachmentIds()).toEqual([newImage.id]);
+      f.view.unmount();
+      await f.open();
+      expect(lines()).toEqual(['Next account draft']);
+      expect(attachmentIds()).toEqual([newImage.id]);
+    } finally {
+      cleanup();
+      clearDraft(source);
+      setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
+      setComposerDraftOwner(previousOwner.dataOwnerId);
+    }
+  });
+});
+
+describe('a refused local /clear after its composer was rebuilt', () => {
+  const source = 'clear-rebuilt-source';
+  const other = 'clear-rebuilt-other';
+  const command = '/clear old';
+  const sentImage = {
+    id: 'rebuilt-sent-image', name: 'sent.png', path: 'clipboard://rebuilt-sent-image',
+    mimeType: 'image/png', ext: '.png', size: 1, category: 'image' as const, base64: 'AA==',
+  };
+  const newImage = { ...sentImage, id: 'rebuilt-new-image', path: 'clipboard://rebuilt-new-image', base64: 'AQ==' };
+  const linesOf = (editor: Editor) => editor.getText({ blockSeparator: '\n' }).split('\n').filter(Boolean);
+  const attachmentIds = (task = source) => (getComposerDraft(task)?.attachments ?? []).map(({ id }) => id);
+  const storedText = (task = source) => getComposerDraft(task)?.text ?? null;
+  const wait = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const write = (editor: Editor, text: string) => act(async () => { editor.commands.setContent(text, { emitUpdate: true }); });
+
+  async function start(keepOriginalOn?: string, owner: 'desktop' | 'skill' | 'unresolved' = 'desktop') {
+    const reply = Promise.withResolvers<boolean>();
+    const onSend = vi.fn<NonNullable<ComponentProps<typeof ChatInput>['onSend']>>(
+      (_text, _model, _effort, _permission, _files, _mentions, options) => {
+        if (owner !== 'unresolved') options?.onLocalClearResolved?.(owner === 'desktop');
+        return reply.promise;
+      },
+    );
+    const inputProps = { ...companionProps(), onSend, ...(owner === 'desktop' ? {} : { runtimeAgentKind: 'pi' as const }) };
+    function Composer({ task }: { task: string }) {
+      const attachmentState = useAttachments(task, task);
+      return <ChatInput {...inputProps} sessionId={task} draftKey={task} attachmentState={attachmentState} />;
+    }
+    const open = async (task = source) => {
+      const previous = h.editor;
+      const view = render(<Composer task={task} />);
+      await act(async () => {});
+      const editor = h.editor!;
+      expect(editor).not.toBe(previous);
+      editor.view.setProps({ handleScrollToSelection: () => true });
+      return { editor, view };
+    };
+    saveComposerDraft(source, { text: plainTextToTiptapDoc(command), attachments: [sentImage] });
+    const original = await open();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.send' })); });
+    await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+    expect(onSend.mock.calls[0][0]).toBe(command);
+    expect(onSend.mock.calls[0][4]?.map(({ id }) => id)).toEqual([sentImage.id]);
+    expect(storedText()).toBeNull();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    if (keepOriginalOn) await act(async () => { original.view.rerender(<Composer task={keepOriginalOn} />); });
+    else {
+      original.view.unmount();
+      await wait(1);
+      expect(original.editor.isDestroyed).toBe(true);
+    }
+    const refuse = () => act(async () => {
+      if (owner === 'unresolved') reply.reject(new Error('Skill preparation failed'));
+      else reply.resolve(false);
+    });
+    return { onSend, open, original, refuse };
+  }
+
+  afterEach(() => {
+    cleanup();
+    clearDraft(source);
+    clearDraft(other);
+    vi.useRealTimers();
+  });
+
+  it.each([
+    { scenario: 'just deleted', newer: '', waited: 0, image: false, text: [command], files: [sentImage.id] },
+    { scenario: 'deleted just before the save', newer: '', waited: 119, image: false, text: [command], files: [sentImage.id] },
+    { scenario: 'deleted and saved', newer: '', waited: 120, image: false, text: [command], files: [sentImage.id] },
+    { scenario: 'replaced just now', newer: 'Newer draft', waited: 0, image: false, text: ['Newer draft'], files: [] },
+    { scenario: 'replaced just before the save', newer: 'Newer draft', waited: 119, image: false, text: ['Newer draft'], files: [] },
+    { scenario: 'text deleted but a new image kept', newer: '', waited: 0, image: true, text: [], files: [newImage.id] },
+  ])('restores the text and image only when no newer draft is left ($scenario)', async ({ newer, waited, image, text, files }) => {
+    const f = await start();
+    const { editor } = await f.open();
+    await write(editor, 'Temporary');
+    await wait(120);
+    if (image) await act(async () => { saveComposerDraft(source, { text: plainTextToTiptapDoc('Temporary'), attachments: [newImage] }); });
+    await write(editor, newer);
+    await wait(waited);
+    if (waited < 120) expect(storedText()).toEqual(plainTextToTiptapDoc('Temporary'));
+    await f.refuse();
+    expect(linesOf(editor)).toEqual(text);
+    await wait(240);
+    expect(linesOf(editor)).toEqual(text);
+    expect(attachmentIds()).toEqual(files);
+
+    f.onSend.mockClear();
+    f.onSend.mockResolvedValue(true);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.send' })); });
+    expect(f.onSend).toHaveBeenCalledOnce();
+    expect(f.onSend.mock.calls[0][0].trim()).toBe(text.join('\n'));
+    expect((f.onSend.mock.calls[0][4] ?? []).map(({ id }) => id)).toEqual(files);
+  });
+
+  it.each([
+    { owner: 'unresolved', waited: 0, prior: '', expected: `First words\n\n${command}` },
+    { owner: 'unresolved', waited: 119, prior: '', expected: `First words\n\n${command}` },
+    { owner: 'unresolved', waited: 119, prior: 'Temporary', expected: `First words\n\n${command}` },
+    { owner: 'desktop', waited: 119, prior: '', expected: 'First words' },
+    { owner: 'skill', waited: 120, prior: '', expected: `${command}\n\nFirst words` },
+  ] as const)('keeps the rebuilt draft in the right order on refusal (owner=$owner waited=$waited prior=$prior)', async ({ owner, waited, prior, expected }) => {
+    const f = await start(undefined, owner);
+    const { editor } = await f.open();
+    expect(editor.isEditable).toBe(true);
+    if (prior) {
+      await write(editor, prior);
+      await wait(120);
+    }
+    await write(editor, 'First words');
+    await wait(waited);
+    expect(storedText()).toEqual(waited === 120 ? plainTextToTiptapDoc('First words') : prior ? plainTextToTiptapDoc(prior) : null);
+    await f.refuse();
+    const files = owner === 'desktop' ? [] : [sentImage.id];
+    const checkDraft = () => {
+      expect(editor.getText({ blockSeparator: '\n' })).toBe(expected);
+      expect(storedText()).toEqual(plainTextToTiptapDoc(expected));
+      expect(attachmentIds()).toEqual(files);
+    };
+    checkDraft();
+    await wait(240);
+    checkDraft();
+
+    f.onSend.mockResolvedValue(true);
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'newChat.sendButton.send' })); });
+    expect(f.onSend).toHaveBeenCalledTimes(2);
+    expect(f.onSend.mock.calls[1][0]).toBe(expected);
+    expect((f.onSend.mock.calls[1][4] ?? []).map(({ id }) => id)).toEqual(files);
+  });
+
+  it('keeps the first words typed into the rebuilt composer before they are saved', async () => {
+    const f = await start();
+    const { editor } = await f.open();
+    await write(editor, 'First words');
+    expect(storedText()).toBeNull();
+    await f.refuse();
+    await wait(240);
+    expect(linesOf(editor)).toEqual(['First words']);
+    expect(storedText()).toEqual(plainTextToTiptapDoc('First words'));
+    expect(attachmentIds()).toEqual([]);
+  });
+
+  it.each([
+    { edited: 0, waited: 0 }, { edited: 0, waited: 119 },
+    { edited: 1, waited: 0 }, { edited: 1, waited: 119 },
+  ])('restores beside another empty composer (edited=$edited waited=$waited)', async ({ edited, waited }) => {
+    const f = await start();
+    const editors = [(await f.open()).editor, (await f.open()).editor];
+    await write(editors[edited], 'Temporary');
+    await wait(120);
+    await write(editors[edited], '');
+    await wait(waited);
+    await f.refuse();
+    await wait(240);
+    expect(linesOf(editors[edited])).toEqual([command]);
+    expect(storedText()?.content?.[0]).toEqual(plainTextToTiptapDoc(command).content![0]);
+    expect(attachmentIds()).toEqual([sentImage.id]);
+  });
+
+  it.each([
+    { deleted: 0, saved: true }, { deleted: 1, saved: true },
+    { deleted: 0, saved: false }, { deleted: 1, saved: false },
+  ])('keeps the draft of another composer (deleted=$deleted saved=$saved)', async ({ deleted, saved }) => {
+    const f = await start();
+    const editors = [(await f.open()).editor, (await f.open()).editor];
+    const kept = editors[1 - deleted];
+    await write(editors[deleted], 'Temporary');
+    await wait(120);
+    await write(kept, 'Other draft');
+    if (saved) await wait(120);
+    await write(editors[deleted], '');
+    await f.refuse();
+    expect(linesOf(kept)).toEqual(['Other draft']);
+    await wait(240);
+    expect(linesOf(kept)).toEqual(['Other draft']);
+    expect(linesOf(editors[deleted])).toEqual([]);
+    expect(attachmentIds()).toEqual([]);
+  });
+
+  it.each([0, 1])('keeps unsaved first words in either open composer (edited=%s)', async (edited) => {
+    const f = await start();
+    const editors = [(await f.open()).editor, (await f.open()).editor];
+    await write(editors[edited], 'First words');
+    await f.refuse();
+    await wait(240);
+    expect(linesOf(editors[edited])).toEqual(['First words']);
+    expect(storedText()).toEqual(plainTextToTiptapDoc('First words'));
+    expect(attachmentIds()).toEqual([]);
+  });
+
+  it('leaves another task alone while its original composer shows that task', async () => {
+    saveComposerDraft(other, { text: plainTextToTiptapDoc('Other task'), attachments: [newImage] });
+    const f = await start(other);
+    const { editor } = await f.open();
+    await write(editor, 'Temporary');
+    await wait(120);
+    await write(f.original.editor, 'Other task edited');
+    await write(editor, '');
+    await f.refuse();
+    expect(storedText(other)).toEqual(plainTextToTiptapDoc('Other task'));
+    expect(linesOf(editor)).toEqual([command]);
+    expect(attachmentIds()).toEqual([sentImage.id]);
+    await wait(240);
+    expect(linesOf(f.original.editor)).toEqual(['Other task edited']);
+    expect(storedText(other)).toEqual(plainTextToTiptapDoc('Other task edited'));
+    expect(attachmentIds(other)).toEqual([newImage.id]);
+  });
+
+  it.each([
+    { newer: '', returned: false }, { newer: 'Newer draft', returned: false },
+    { newer: '', returned: true }, { newer: 'Newer draft', returned: true },
+  ])('ignores a result from before an account switch (newer=$newer returned=$returned)', async ({ newer, returned }) => {
+    const previousOwner = getDataOwnerGeneration();
+    const nextOwner = 'clear-rebuilt-next-owner';
+    const f = await start();
+    const { editor, view } = await f.open();
+    await write(editor, 'Temporary');
+    await wait(120);
+    await write(editor, newer);
+    try {
+      await act(async () => {
+        setDataOwnerGeneration(nextOwner);
+        setComposerDraftOwner(nextOwner);
+        saveComposerDraft(source, { text: plainTextToTiptapDoc('Next account draft'), attachments: [newImage] });
+      });
+      if (returned) {
+        await act(async () => {
+          setDataOwnerGeneration(previousOwner.dataOwnerId);
+          setComposerDraftOwner(previousOwner.dataOwnerId);
+        });
+      }
+      await f.refuse();
+      await wait(240);
+      if (returned) {
+        expect(linesOf(editor)).toEqual(newer ? [newer] : []);
+        expect(attachmentIds()).toEqual([]);
+        await act(async () => {
+          setDataOwnerGeneration(nextOwner);
+          setComposerDraftOwner(nextOwner);
+        });
+      }
+      view.unmount();
+      expect(storedText()).toEqual(plainTextToTiptapDoc('Next account draft'));
+      expect(attachmentIds()).toEqual([newImage.id]);
+      const reopened = await f.open();
+      expect(linesOf(reopened.editor)).toEqual(['Next account draft']);
+    } finally {
+      cleanup();
+      clearDraft(source);
+      setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
+      setComposerDraftOwner(previousOwner.dataOwnerId);
+      clearDraft(source);
+    }
+  });
+});
+
 it.each(['click', 'Tab', 'Enter'] as const)('keeps a recommendation alongside the call action and accepts it with %s', async (accept) => {
   const onSend = vi.fn().mockResolvedValue(true);
   const onStartVoiceConversation = vi.fn();
@@ -2852,6 +3986,52 @@ it('loads plugin-engine skills for a remote plugin engine session even before it
   }
 });
 
+it('forces palette reads on open when discovery reuse is not bounded locally, while local Pi keeps reusing the roster', async () => {
+  const calls: Array<{ opts?: Record<string, unknown>; deviceId?: string }> = [];
+  roster.commands = [];
+  roster.onLoad = (...args: unknown[]) => {
+    calls.push({
+      opts: args[2] as Record<string, unknown> | undefined,
+      deviceId: args[3] as string | undefined,
+    });
+  };
+  const typeSlash = async () => {
+    await act(async () => {
+      h.editor!.commands.setContent('<p>/</p>');
+      h.editor!.commands.setTextSelection(2);
+    });
+    await waitFor(() => expect(calls.length).toBeGreaterThan(0));
+  };
+  try {
+    render(<ChatInput {...props} sessionId="device-link-palette" onSend={vi.fn().mockResolvedValue(true)} />);
+    await waitFor(() => expect(calls.length).toBeGreaterThan(0));
+    expect(calls.every(({ opts }) => opts?.forceReload !== true)).toBe(true);
+    calls.length = 0;
+    await typeSlash();
+    expect(calls.some(({ opts }) => opts?.forceReload === true)).toBe(true);
+    expect(calls.every(({ deviceId }) => deviceId === 'test-host')).toBe(true);
+
+    cleanup();
+    calls.length = 0;
+    render(<ChatInput {...props} sessionId="local-codex-palette" runtimeAgentKind="codex" deviceLinkDeviceId={null} onSend={vi.fn().mockResolvedValue(true)} />);
+    await waitFor(() => expect(calls.length).toBeGreaterThan(0));
+    calls.length = 0;
+    await typeSlash();
+    expect(calls.some(({ opts }) => opts?.forceReload === true)).toBe(true);
+
+    cleanup();
+    calls.length = 0;
+    render(<ChatInput {...props} sessionId="local-pi-palette" runtimeAgentKind="pi" deviceLinkDeviceId={null} onSend={vi.fn().mockResolvedValue(true)} />);
+    await waitFor(() => expect(calls.length).toBeGreaterThan(0));
+    calls.length = 0;
+    await typeSlash();
+    expect(calls.every(({ opts }) => opts?.forceReload !== true)).toBe(true);
+  } finally {
+    roster.onLoad = null;
+    roster.commands = null;
+  }
+});
+
 it('routes Cmd+Enter through steer when idle with a paused or held queue while keeping Enter queued', async () => {
   localStorage.clear();
   _resetComposerFollowUpPreferenceForTests();
@@ -2930,6 +4110,13 @@ it('routes Cmd+Enter through steer when idle with a paused or held queue while k
   expect(modeOf(onSendEmpty)).toBe('queue');
 });
 
+function flushAllToasts() {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  toast.dismissAll();
+  vi.advanceTimersByTime(400);
+  vi.useRealTimers();
+}
+
 describe('permission mode shortcut feedback', () => {
   const permissionCaps: AgentCapabilities = {
     availableModels: [],
@@ -2941,13 +4128,6 @@ describe('permission mode shortcut feedback', () => {
       { id: 'bypassPermissions', displayName: 'Full access' },
     ],
   };
-
-  function flushAllToasts() {
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    toast.dismissAll();
-    vi.advanceTimersByTime(400);
-    vi.useRealTimers();
-  }
 
   function setupPermissionFeedbackHarness() {
     flushAllToasts();
@@ -3183,5 +4363,447 @@ describe('permission mode shortcut feedback', () => {
       flushAllToasts();
       h.deviceCapabilities = null;
     }
+  });
+});
+
+function mockSwitchTransport(invoke: (device: string, channel: string) => Promise<unknown>) {
+  const link = new Proxy(api.deviceLink, {
+    get: (target, key) => key === 'invoke' ? invoke : Reflect.get(target, key),
+  });
+  window.electronAPI = new Proxy(api, {
+    get: (target, key) => key === 'deviceLink' ? link : Reflect.get(target, key),
+  });
+}
+
+it.each(['current', 'legacy', 'baseline', 'current-source', 'legacy-source'])(
+  'does not send an unconfirmed model while switching via %s',
+  async (mode) => {
+    const reply = Promise.withResolvers<unknown>();
+    const started = vi.fn();
+    mockSwitchTransport(async (_, channel) => {
+      if (channel === 'maker:set-model' || channel === 'maker:switch-session-agent') {
+        started(channel);
+        return reply.promise;
+      }
+      return null;
+    });
+    h.remoteProviders = [sshNativeCodexProvider([sshModel('old'), sshModel('next')])];
+    h.deviceCapabilities = {
+      supportsSessionAgentSwitch: !mode.startsWith('legacy'), supportsSessionAgentSwitchCas: true,
+    } as AgentCapabilities;
+    const onSend = vi.fn().mockResolvedValue(true);
+    const id = 'immediate-send-' + mode;
+    let change: Promise<unknown> | undefined;
+    try {
+      render(<ChatInput {...props} sessionId={id} sessionOrcaRole={null} initialModel="old"
+        initialProviderId="openai" initialEffort="low" hideRuntimeControls={false} onSend={onSend} />);
+      await waitFor(() => expect(h.editor).not.toBeNull());
+      await act(async () => { h.editor!.commands.setContent('<p>send</p>'); });
+      if (mode !== 'baseline') {
+        act(() => {
+          change = Promise.resolve(mode.endsWith('-source')
+            ? h.selectProvider!('openai', 'next', 'low', false) : h.selectModel!('next'));
+        });
+        await waitFor(() => expect(started).toHaveBeenCalledWith(
+          mode.startsWith('legacy') ? 'maker:set-model' : 'maker:switch-session-agent',
+        ));
+      }
+      const send = screen.getByRole('button', { name: 'newChat.sendButton.send' });
+      await act(async () => { fireEvent.click(send); });
+      expect(onSend.mock.calls.map(call => call[1])).toEqual(mode === 'baseline' ? ['old'] : []);
+    } finally {
+      h.deviceCapabilities = null;
+      await act(async () => {
+        reply.resolve({ switched: false, deferred: false, sameEngineSuperseded: true, superseded: true });
+        await change;
+      });
+    }
+    expect(hasPendingAgentSwitchOperation(id)).toBe(false);
+  },
+);
+
+it.each(['equal', 'clear', 'cancel', 'other-session', 'unrelated', 'fresh'])(
+  'respects newer intent pushes during session restoration (%s)',
+  async (event) => {
+    const sessionId = 'restore-intent-' + event;
+    const intent = { targetAgentKind: 'codex', model: 'current', providerId: 'openai' };
+    const read = Promise.withResolvers<unknown>();
+    const pending = vi.fn(() => read.promise);
+    mockSwitchTransport(async (_, channel) => channel === 'maker:get-session-agent-switch-intent' ? pending() : null);
+    if (event === 'equal') makerChatStore.mirrorSessionFields(sessionId, { agentSwitchIntent: intent });
+    render(<ChatInput {...props} sessionId={sessionId} sessionOrcaRole={null} initialModel="old" initialProviderId="openai" onSend={vi.fn()} />);
+    await waitFor(() => expect(pending).toHaveBeenCalled());
+    await act(async () => {
+      if (event === 'equal') makerChatStore.mirrorSessionFields(sessionId, { agentSwitchIntent: intent });
+      if (event === 'clear') makerChatStore.mirrorSessionFields(sessionId, { agentSwitchIntent: null });
+      if (event === 'cancel') makerChatStore.mirrorSessionFields(sessionId, { agentSwitchIntentCanceled: true });
+      if (event === 'unrelated') makerChatStore.mirrorSessionFields(sessionId, { fastMode: false });
+      if (event === 'other-session') makerChatStore.mirrorSessionFields('other', { agentSwitchIntentCanceled: true });
+      read.resolve({ ...intent, model: 'remote' });
+      await read.promise;
+    });
+    const expected = event === 'equal' ? 'current' : event === 'cancel' || event === 'clear' ? null : 'remote';
+    expect(makerChatStore.getAgentSwitchIntent(sessionId)?.model ?? null).toBe(expected);
+  },
+);
+
+it('filters unusable plugins from composer list and sorts by last used then latest updated or added', async () => {
+  let recentListener: ((payload: { ids: string[] }) => void) | undefined;
+  const makeGhost = (id: string, name: string, extra?: Partial<InstalledGhost['manifest']>, enabled = true): InstalledGhost => ({
+    enabled,
+    dir: `/ghosts/${id}`,
+    approval: { state: 'approved', revision: 'rev-1' },
+    manifest: {
+      schemaVersion: 3,
+      id,
+      name,
+      kind: 'chip',
+      version: '1.0.0',
+      entry: 'main.js',
+      ...extra,
+    },
+  });
+  h.ghosts = [
+    makeGhost('alpha', 'Alpha', { command: 'alpha' }),
+    makeGhost('antigravity', 'Antigravity'),
+    makeGhost('beta', 'Beta', { command: 'beta' }),
+    makeGhost('capcut', 'CapCut', { skill: { items: [{ name: 'capcut', description: 'Edit', dir: 'skills/capcut' }] } }),
+    makeGhost('disabled-cmd', 'Disabled', { command: 'disabled' }, false),
+    makeGhost('workdir-off', 'WorkdirOff', { command: 'workdir-off' }),
+    makeGhost('gamma', 'Gamma', { command: 'gamma' }),
+    makeGhost('delta', 'Delta', { command: 'delta' }),
+  ];
+  const ghostsOverride = new Proxy(api.ghosts, {
+    get(target, key) {
+      if (key === 'workdirPrefs') return () => Promise.resolve({ workdirKey: '/workspace', disabled: ['workdir-off'] });
+      if (key === 'recentUsageSync') return () => ({ ids: ['gamma'] });
+      if (key === 'onRecentUsageChanged') {
+        return (cb: (payload: { ids: string[] }) => void) => {
+          recentListener = cb;
+          return () => { recentListener = undefined; };
+        };
+      }
+      if (key === 'recommendationsSync') {
+        return () => ({
+          ownerId: 'owner-a',
+          recentIds: ['gamma'],
+          newlyInstalledId: null,
+          sources: [
+            { ghostId: 'beta', name: 'Beta', enabled: true, updatedAt: 1000 },
+            { ghostId: 'delta', name: 'Delta', enabled: true, updatedAt: 5000 },
+          ],
+        });
+      }
+      return Reflect.get(target, key);
+    },
+  });
+  window.electronAPI = new Proxy(api, {
+    get(target, key) {
+      if (key === 'ghosts') return ghostsOverride;
+      return Reflect.get(target, key);
+    },
+  });
+  const pluginIds = () =>
+    h.atEntries
+      .filter((entry): entry is Extract<ComposerSuggestionEntry, { kind: 'resource' }> =>
+        entry.kind === 'resource' && entry.item.type === 'plugin-command')
+      .map((entry) => entry.item.pluginId);
+
+  render(<ChatInput {...props} sessionId="plugin-order-filter" deviceLinkDeviceId={null} onSend={vi.fn()} />);
+  await act(async () => {
+    h.editor!.commands.setContent('<p>@</p>');
+    h.editor!.commands.setTextSelection(2);
+  });
+  await waitFor(() => expect(pluginIds()).toEqual(['gamma', 'delta', 'beta', 'alpha']));
+  expect(h.atEntries.some((entry) => entry.kind === 'resource' && entry.disabled)).toBe(false);
+
+  await act(async () => {
+    recentListener?.({ ids: ['alpha', 'gamma'] });
+  });
+  expect(pluginIds()).toEqual(['alpha', 'gamma', 'delta', 'beta']);
+});
+
+describe('plan mode composer entries', () => {
+  const offline = () => new Error("Error invoking remote method 'maker:set-plan-mode': Error: [REMOTE_AGENT_OFFLINE] [DEVICE_OFFLINE]");
+  const unhandled: unknown[] = [];
+  const recordUnhandled = (reason: unknown) => { unhandled.push(reason); };
+  const settleRejections = () => act(() => new Promise<void>(resolve => { setImmediate(resolve); }));
+  const errorToasts = () => getToastSnapshot().filter(item => item.variant === 'error' && !item.exiting).map(item => item.message);
+
+  function StoreBackedComposer({ sessionId }: { sessionId: string }) {
+    const planModeEnabled = useSyncExternalStore(
+      listener => makerChatStore.subscribeLight(sessionId, listener),
+      () => makerChatStore.getLightSnapshot(sessionId).planModeEnabled,
+    );
+    return (
+      <ChatInput {...props} sessionId={sessionId} deviceLinkDeviceId={null} onSend={vi.fn()}
+        planModeEnabled={planModeEnabled}
+        onPlanModeChange={async (enabled) => { await makerChatStore.setPlanMode(sessionId, enabled); }} />
+    );
+  }
+
+  async function togglePlanFromSuggestions() {
+    await act(async () => {
+      h.editor!.commands.setContent('<p>@</p>');
+      h.editor!.commands.setTextSelection(2);
+    });
+    const plan = await waitFor(() => {
+      const entry = h.atEntries.find(item => item.kind === 'action' && item.action.id === 'plan-mode');
+      expect(entry).toBeDefined();
+      return entry as Extract<ComposerSuggestionEntry, { kind: 'action' }>;
+    });
+    act(() => { plan.action.run(); });
+  }
+
+  beforeEach(() => {
+    flushAllToasts();
+    unhandled.length = 0;
+    process.on('unhandledRejection', recordUnhandled);
+    h.deviceCapabilities = { availableModels: [], hasFastMode: false, effortLevels: [], permissionModes: [], planMode: { supported: true } };
+  });
+  afterEach(() => {
+    process.off('unhandledRejection', recordUnhandled);
+    h.deviceCapabilities = null;
+    h.setPlanMode.mockReset();
+    flushAllToasts();
+  });
+
+  it('rolls the toggle back without an unhandled rejection when the agent device is offline', async () => {
+    h.setPlanMode.mockRejectedValueOnce(offline());
+    render(<StoreBackedComposer sessionId="plan-toggle-offline" />);
+    await togglePlanFromSuggestions();
+    await settleRejections();
+    expect(h.setPlanMode).toHaveBeenCalledExactlyOnceWith('plan-toggle-offline', true);
+    expect(makerChatStore.getLightSnapshot('plan-toggle-offline').planModeEnabled).toBe(false);
+    expect(screen.queryByRole('button', { name: 'planMode.exit' })).toBeNull();
+    expect(errorToasts()).toEqual(['chat.remoteError.REMOTE_AGENT_OFFLINE']);
+    expect(unhandled).toEqual([]);
+  });
+
+  it('keeps plan mode on without an unhandled rejection when exiting from the indicator fails offline', async () => {
+    h.setPlanMode.mockResolvedValueOnce(undefined).mockRejectedValueOnce(offline());
+    render(<StoreBackedComposer sessionId="plan-exit-offline" />);
+    await togglePlanFromSuggestions();
+    fireEvent.click(await screen.findByRole('button', { name: 'planMode.exit' }));
+    await settleRejections();
+    expect(h.setPlanMode.mock.calls).toEqual([['plan-exit-offline', true], ['plan-exit-offline', false]]);
+    expect(makerChatStore.getLightSnapshot('plan-exit-offline').planModeEnabled).toBe(true);
+    expect(screen.getByRole('button', { name: 'planMode.exit' })).toBeTruthy();
+    expect(errorToasts()).toEqual(['chat.remoteError.REMOTE_AGENT_OFFLINE']);
+    expect(unhandled).toEqual([]);
+  });
+
+  it('shows the neutral failure message when a local plan mode change fails', async () => {
+    h.setPlanMode.mockRejectedValueOnce(new Error("Error invoking remote method 'maker:set-plan-mode': Error: pi setPlanMode(/plan) rejected: busy"));
+    render(<StoreBackedComposer sessionId="plan-toggle-local" />);
+    await togglePlanFromSuggestions();
+    await settleRejections();
+    expect(h.setPlanMode).toHaveBeenCalledExactlyOnceWith('plan-toggle-local', true);
+    expect(makerChatStore.getLightSnapshot('plan-toggle-local').planModeEnabled).toBe(false);
+    expect(errorToasts()).toEqual(['ipcError.INTERNAL']);
+    expect(unhandled).toEqual([]);
+  });
+
+  it('commits opening and exiting once each when the agent accepts', async () => {
+    h.setPlanMode.mockResolvedValue(undefined);
+    render(<StoreBackedComposer sessionId="plan-online" />);
+    await togglePlanFromSuggestions();
+    fireEvent.click(await screen.findByRole('button', { name: 'planMode.exit' }));
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'planMode.exit' })).toBeNull());
+    expect(h.setPlanMode.mock.calls).toEqual([['plan-online', true], ['plan-online', false]]);
+    expect(makerChatStore.getLightSnapshot('plan-online').planModeEnabled).toBe(false);
+    expect(errorToasts()).toEqual([]);
+    expect(unhandled).toEqual([]);
+  });
+
+  it('passes synchronous draft toggles straight through', async () => {
+    function DraftComposer() {
+      const [enabled, setEnabled] = useState(false);
+      return <ChatInput {...props} sessionId="plan-draft" deviceLinkDeviceId={null} onSend={vi.fn()}
+        planModeEnabled={enabled} onPlanModeChange={setEnabled} />;
+    }
+    render(<DraftComposer />);
+    await togglePlanFromSuggestions();
+    fireEvent.click(await screen.findByRole('button', { name: 'planMode.exit' }));
+    expect(screen.queryByRole('button', { name: 'planMode.exit' })).toBeNull();
+    expect(h.setPlanMode).not.toHaveBeenCalled();
+    expect(errorToasts()).toEqual([]);
+    expect(unhandled).toEqual([]);
+  });
+});
+
+describe('ChatInput real component slash command switch reuse and isolation', () => {
+  const makeSkill = (name: string): Extract<UnifiedCommand, { kind: 'agent-skill' }> => ({
+    kind: 'agent-skill',
+    name,
+    description: `${name} desc`,
+    source: 'skill',
+    scope: 'project',
+    enabled: true,
+  });
+
+  const openSlashPalette = async () => {
+    await act(async () => {
+      h.editor!.commands.setContent('<p>/</p>');
+      h.editor!.commands.setTextSelection(2);
+    });
+  };
+
+  afterEach(() => {
+    roster.loader = null;
+    roster.onLoad = null;
+    roster.commands = null;
+    roster.paletteCommands = [];
+    roster.paletteHistory = [];
+    setDataOwnerGeneration(null);
+    h.hostClientMode = false;
+  });
+
+  it('reuses roster without clearing on same-dir same-engine switch, updates when active session differs, and clears on cross-dir, cross-engine, owner switch, or hostClientMode', async () => {
+    setDataOwnerGeneration('owner-alpha', 1);
+    const pending: Array<{ sessionId?: string; resolve: (cmds: UnifiedCommand[]) => void }> = [];
+    roster.loader = (...args: unknown[]) => new Promise((resolve) => {
+      const opts = args[2] as { sessionId?: string } | undefined;
+      pending.push({ sessionId: opts?.sessionId, resolve });
+    });
+
+    const base = {
+      ...props,
+      deviceLinkDeviceId: null,
+      initialWorkingDir: '/project-a',
+      runtimeAgentKind: 'claude-code' as const,
+      vendorKey: 'cc' as const,
+      onSend: vi.fn().mockResolvedValue(true),
+    };
+
+    const view = render(<ChatInput {...base} sessionId="same-dir-s1" />);
+    await waitFor(() => expect(pending.length).toBeGreaterThanOrEqual(1));
+    await act(async () => {
+      pending.splice(0).forEach((p) => p.resolve([makeSkill('project-a-deploy')]));
+    });
+    await openSlashPalette();
+    await waitFor(() => expect(roster.paletteCommands.map((c) => c.name)).toContain('project-a-deploy'));
+
+    roster.paletteHistory = [];
+    view.rerender(<ChatInput {...base} sessionId="same-dir-s2" />);
+    await openSlashPalette();
+    expect(roster.paletteCommands.map((c) => c.name)).toContain('project-a-deploy');
+    expect(roster.paletteHistory.every((snapshot) => snapshot.includes('project-a-deploy'))).toBe(true);
+    await waitFor(() => expect(pending.length).toBeGreaterThanOrEqual(1));
+    await act(async () => {
+      pending.splice(0).forEach((p) => p.resolve([makeSkill('active-frozen-only')]));
+    });
+    await waitFor(() => expect(roster.paletteCommands.map((c) => c.name)).toEqual(['active-frozen-only']));
+
+    roster.paletteCommands = [];
+    view.rerender(<ChatInput {...base} sessionId="cross-dir-s3" initialWorkingDir="/project-b" />);
+    await openSlashPalette();
+    expect(roster.paletteCommands).toEqual([]);
+    await waitFor(() => expect(pending.length).toBeGreaterThanOrEqual(1));
+    await act(async () => {
+      pending.splice(0).forEach((p) => p.resolve([makeSkill('project-b-lint')]));
+    });
+    await waitFor(() => expect(roster.paletteCommands.map((c) => c.name)).toEqual(['project-b-lint']));
+
+    roster.paletteCommands = [];
+    view.rerender(<ChatInput {...base} sessionId="cross-engine-s4" initialWorkingDir="/project-b" runtimeAgentKind="codex" vendorKey="codex" />);
+    await openSlashPalette();
+    expect(roster.paletteCommands).toEqual([]);
+    await waitFor(() => expect(pending.length).toBeGreaterThanOrEqual(1));
+    await act(async () => {
+      pending.splice(0).forEach((p) => p.resolve([makeSkill('codex-skill')]));
+    });
+    await waitFor(() => expect(roster.paletteCommands.map((c) => c.name)).toEqual(['codex-skill']));
+
+    roster.paletteCommands = [];
+    await act(async () => {
+      setDataOwnerGeneration('owner-beta', 2);
+    });
+    await openSlashPalette();
+    expect(roster.paletteCommands).toEqual([]);
+    await waitFor(() => expect(pending.length).toBeGreaterThanOrEqual(1));
+    await act(async () => {
+      pending.splice(0).forEach((p) => p.resolve([makeSkill('owner-beta-skill')]));
+    });
+    await waitFor(() => expect(roster.paletteCommands.map((c) => c.name)).toEqual(['owner-beta-skill']));
+
+    roster.paletteCommands = [];
+    h.hostClientMode = true;
+    view.rerender(<ChatInput {...base} sessionId="host-client-s5" initialWorkingDir="/project-b" runtimeAgentKind="codex" vendorKey="codex" />);
+    await openSlashPalette();
+    expect(roster.paletteCommands).toEqual([]);
+    await waitFor(() => expect(pending.length).toBeGreaterThanOrEqual(1));
+    await act(async () => {
+      pending.splice(0).forEach((p) => p.resolve([makeSkill('host-fresh-skill')]));
+    });
+    await waitFor(() => expect(roster.paletteCommands.map((c) => c.name)).toEqual(['host-fresh-skill']));
+  });
+
+  it('continues Pi runtime retries when pending refreshes reuse the same command list', async () => {
+    vi.useFakeTimers();
+    setDataOwnerGeneration('owner-pi-retry', 1);
+    const pendingSkill: UnifiedCommand = {
+      ...makeSkill('pi-runtime-skill'),
+      scope: 'repo',
+      runtimeStatus: 'discovered',
+    };
+    const readySkill: UnifiedCommand = {
+      ...pendingSkill,
+      runtimeStatus: 'loaded',
+    };
+    const calls: Array<{
+      opts: { onPiRuntimeStatus?: (status: 'pending' | 'loaded' | 'failed') => void };
+      resolve: (commands: UnifiedCommand[]) => void;
+    }> = [];
+    roster.loader = (...args: unknown[]) => new Promise((resolve) => {
+      calls.push({
+        opts: args[2] as typeof calls[number]['opts'],
+        resolve: resolve as (commands: UnifiedCommand[]) => void,
+      });
+    });
+    const flush = async () => {
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    };
+    const settle = async (index: number, status: 'pending' | 'loaded', commands: UnifiedCommand[]) => {
+      await act(async () => {
+        calls[index]!.opts.onPiRuntimeStatus?.(status);
+        calls[index]!.resolve(commands);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    };
+
+    render(<ChatInput {...props} sessionId="pi-retry" deviceLinkDeviceId={null}
+      runtimeAgentKind="pi" vendorKey="pi" onSend={vi.fn().mockResolvedValue(true)} />);
+    expect(calls).toHaveLength(1);
+    await settle(0, 'pending', [pendingSkill]);
+    await act(async () => {
+      h.editor!.commands.setContent('<p>/</p>');
+      h.editor!.commands.setTextSelection(2);
+    });
+    await flush();
+    expect(calls).toHaveLength(2);
+
+    await settle(1, 'pending', [pendingSkill]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(249); });
+    expect(calls).toHaveLength(2);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(calls).toHaveLength(3);
+
+    await settle(2, 'pending', [pendingSkill]);
+    await act(async () => { await vi.advanceTimersByTimeAsync(499); });
+    expect(calls).toHaveLength(3);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(calls).toHaveLength(4);
+
+    await settle(3, 'loaded', [readySkill]);
+    const finalCommand = roster.paletteCommands[0];
+    expect(finalCommand?.kind).toBe('agent-skill');
+    expect(finalCommand?.kind === 'agent-skill' ? finalCommand.runtimeStatus : undefined).toBe('loaded');
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(calls).toHaveLength(4);
   });
 });

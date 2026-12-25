@@ -12,6 +12,7 @@ describe('group runtime failure diagnostics', () => {
     ['overloaded_error', 'UPSTREAM_OVERLOADED'],
     ['the private queue is overloaded', 'RUNTIME_ERROR'],
     ['[PI_IMAGE_INPUT_UNSUPPORTED] private model details', 'IMAGE_INPUT_UNSUPPORTED'],
+    ['[MODEL_IMAGE_INPUT_UNSUPPORTED] private model details', 'IMAGE_INPUT_UNSUPPORTED'],
     ['[MODEL_NOT_FOUND] private route', 'MODEL_UNAVAILABLE'],
     ['[INVALID_TOKEN] private token', 'AUTH_REQUIRED'],
     ['[RATE_LIMIT_EXCEEDED] private response', 'RATE_LIMITED'],
@@ -31,6 +32,7 @@ describe('group runtime failure diagnostics', () => {
 
   it.each([
     [{ message: '[PI_IMAGE_INPUT_UNSUPPORTED] private model details' }, 'IMAGE_INPUT_UNSUPPORTED'],
+    [{ message: '[MODEL_IMAGE_INPUT_UNSUPPORTED] private model details' }, 'IMAGE_INPUT_UNSUPPORTED'],
     [{ code: 'INVALID_TOKEN', message: 'private response' }, 'AUTH_REQUIRED'],
     [{ reason: 'rate_limit_error', message: 'private response' }, 'RATE_LIMITED'],
     [{ code: 'ECONNRESET', message: 'private endpoint' }, 'NETWORK_ERROR'],
@@ -113,6 +115,19 @@ describe('group runtime failure diagnostics', () => {
     }));
     expect(await settleUndispatchedBotGroupTurn(service, 'lane', 'stopped-input', 'cancelled', 'private details')).toBe(false);
     expect(service.settleLaneTurn).toHaveBeenCalledTimes(1);
+  });
+
+  it('recognizes the workdir marker after the send failure flattened the error', async () => {
+    const service = { settleLaneTurn: vi.fn(async (_terminal: unknown) => true) };
+    await settleUndispatchedBotGroupTurn(
+      service, 'lane', 'cold-input', 'failed',
+      'LAZY_CREATE_FAILED: [BOT_GROUP_WORKDIR_UNAVAILABLE] 分工的工作目录不可用',
+    );
+    expect(service.settleLaneTurn).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ workdirUnavailable: true }),
+    );
+    await settleUndispatchedBotGroupTurn(service, 'lane', 'other-input', 'failed', 'LAZY_CREATE_FAILED: rehydrate failed');
+    expect(service.settleLaneTurn).toHaveBeenLastCalledWith(expect.objectContaining({ workdirUnavailable: false }));
   });
 
   it('uses the same Pi prompt timeout signal for an undispatched input and redacts local diagnostics', async () => {

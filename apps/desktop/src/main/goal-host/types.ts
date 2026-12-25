@@ -71,6 +71,7 @@ export interface GoalStatusPayload {
   usageResetAt: number | null;
   startedAt: number;
   lastReason: string | null;
+  waitingSince?: number | null;
 }
 
 export interface GoalStatusUpdate {
@@ -111,6 +112,7 @@ export interface GoalStorageLike {
   get(sessionId: string): Promise<GoalState | null>;
   upsert(state: GoalState): Promise<void>;
   update(sessionId: string, patch: Partial<GoalState>): Promise<GoalState | null>;
+  updateIf?(expected: GoalState, patch: Partial<GoalState>): Promise<GoalState | null>;
   clear(sessionId: string): Promise<void>;
   listActive(): Promise<GoalState[]>;
   listUsageLimited(): Promise<GoalState[]>;
@@ -161,6 +163,7 @@ export interface GoalControllerDeps {
   logger: { info(msg: string, meta?: unknown): void; warn(msg: string, meta?: unknown): void; error(msg: string, meta?: unknown): void };
   now?: () => number;
   continuationDebounceMs?: number;
+  waitingRecheckMs?: number;
   persistUserMessage?: (
     sessionId: string,
     content: string,

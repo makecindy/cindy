@@ -2,14 +2,18 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type MouseEventHan
 import { useTranslation } from 'react-i18next';
 import { useInRouterContext, useLocation, useNavigate, type Location, type NavigateFunction } from 'react-router-dom';
 import { cn } from '@/lib/utils';
+import type { PluginMarketItem } from '../../../shared/pluginMarket';
+import { usePluginRatingStatistics } from './lib/usePluginReviews';
 import { PluginReviewsSection } from './PluginReviewsSection';
 
 type ReviewNavigationProps = {
   identity: string;
+  marketItem?: PluginMarketItem | null;
   pluginId?: string;
   name: string;
   installedVersion?: string;
   onChanged?: () => void;
+  onShowDetails?: () => void;
   children: (navigation: {
     openReviews?: MouseEventHandler<HTMLButtonElement>;
     showShortcut?: boolean;
@@ -33,8 +37,12 @@ export function PluginDetailReviewNavigation(props: ReviewNavigationProps) {
     : props.children({});
 }
 
-function RoutedReviewNavigation({ pluginId, name, installedVersion, onChanged, children }: ReviewNavigationProps & { pluginId: string }) {
+function RoutedReviewNavigation({ pluginId, marketItem, name, installedVersion, onChanged, onShowDetails, children }: ReviewNavigationProps & { pluginId: string }) {
   const { t } = useTranslation();
+  const ratingCount = usePluginRatingStatistics(marketItem)?.count;
+  const reviewLabel = ratingCount
+    ? t('settings.ghosts.reviews.tabWithCount', { count: ratingCount })
+    : t('settings.ghosts.reviews.tab');
   const location = useLocation();
   const navigate = useNavigate();
   const id = useId();
@@ -46,7 +54,7 @@ function RoutedReviewNavigation({ pluginId, name, installedVersion, onChanged, c
   const [pastTabs, setPastTabs] = useState(false);
   const route = location.state?.pluginReview;
   const currentUrl = { pathname: location.pathname, search: location.search, hash: location.hash };
-  const showingReviews = route?.pluginId === pluginId;
+  const showingReviews = Boolean(onShowDetails) || route?.pluginId === pluginId;
 
   useEffect(() => {
     const node = tabs.current;
@@ -98,6 +106,12 @@ function RoutedReviewNavigation({ pluginId, name, installedVersion, onChanged, c
   }
   function showDetails() {
     if (!showingReviews) return;
+    if (onShowDetails || route?.direct) {
+      if (onShowDetails) onShowDetails();
+      else clearPluginReviewLocation(location, navigate);
+      detailTab.current?.focus({ preventScroll: true });
+      return;
+    }
     focusDetailTab.current = true;
     void navigate(-1);
   }
@@ -127,7 +141,7 @@ function RoutedReviewNavigation({ pluginId, name, installedVersion, onChanged, c
             selected ? 'border-[var(--text-primary)] font-medium text-[var(--text-primary)]'
               : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]')}
           onClick={reviews ? openReviews : showDetails}>
-          {t(reviews ? 'settings.ghosts.reviews.tab' : 'settings.ghosts.market.details')}
+          {reviews ? reviewLabel : t('settings.ghosts.market.details')}
         </button>;
       })}
     </div>

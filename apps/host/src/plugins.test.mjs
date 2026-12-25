@@ -1,3 +1,4 @@
+import { createNodeMcpAppInvoker } from '../../desktop/src/main/mcp-apps/operations.ts';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -12,7 +13,13 @@ import { createServer } from 'node:http';
 import { WebSocketServer } from 'ws';
 import { createPluginControlPipe } from '../../desktop/src/main/cindy-brain/nodeRuntimePipe.ts';
 import { createGhostExecutionPipe } from '../../desktop/src/main/cindy-brain/executionPipe.ts';
+import { createCardDelivery } from './agent/wave4/plugin43/cardDelivery.ts';
+import { createPluginTaskOrigins } from './plugins/pluginTaskOriginCore.ts';
+import { createContributionSessionGatewayPorts } from './agent/wave4/plugin43/contributionSessionGatewayCore.ts';
+import { liveSessionContribution } from './assembly/wave4-contribution-live.ts';
+import { createHostPluginPipeCore, createHostPluginSessionStateReader } from './plugins/pluginPipeCore.ts';
 import { GhostNetworkSlot } from '../../desktop/src/main/cindy-brain/networkSlot.ts';
+import { ConnectionTokenProvider, connectionTokenRequestFor } from '../../desktop/src/main/cindy-brain/connectionTokenProvider.ts';
 import { GhostOauthAccountManager } from '../../desktop/src/main/cindy-brain/ghostOauthAccounts.ts';
 import { GhostSavedCredentialManager } from '../../desktop/src/main/cindy-brain/ghostSavedCredentials.ts';
 import { GhostConnectionManager } from '../../desktop/src/main/cindy-brain/ghostConnections.ts';
@@ -34,6 +41,8 @@ import { heldCredentialError, holdCredentialFetch } from './agent/held-credentia
 import { createLiziMcpProviders } from '@cindy/mcps';
 import { buildGhostHostCapabilities } from '@cindy/plugin-protocol';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../desktop/src/main/localDb/client/current.ts';
+import { extractIpcError } from '../../desktop/src/shared/ipcError.ts';
+import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.ts';
 
 import { dataOwnerStorageKey } from '../../desktop/src/main/dataOwnerPath.ts';
 import { listInstalledPlugins } from './plugins.mjs';
@@ -73,20 +82,34 @@ test('closing the actual task Session ends its managed child process', async t =
   } finally { terminal.disposeScoped(); await exited; }
 });
 
+const routineEventsStub = () => ({
+  start() {}, close() {}, stateChanged() {}, isSubscribed: () => false,
+  handle: async () => ({ ok: false, message: 'Routine events are not part of this fixture' }),
+});
+
 const credentialAssembly = await Promise.all(['authorization', 'runtime'].map(async name => {
   const output = await build({ entryPoints: [fileURLToPath(new URL(`./plugins/${name}.ts`, import.meta.url))],
     bundle: false, write: false, platform: 'node', format: 'cjs', target: 'node22', logLevel: 'silent' });
   return new Function('require', 'module', 'exports', output.outputFiles[0].text);
 }));
 
+const agentRequestsStub = () => ({ invalidatePlugin() {}, userActionIssued() {}, busy: () => false, close() {} });
+
 test('headless plugin capabilities distinguish scheduler support from PR trigger support', async () => {
   const ghost = { enabled: true, manifest: { id: 'test-scheduler', agent: { hostTools: ['scheduler'] } } };
   let send;
   const noop = () => {};
   const imports = new Proxy({
-    buildGhostHostCapabilities, createGhostExecutionPipe, installedGhostStoragePart,
+    createHostPluginAgentRequests: agentRequestsStub,
+    buildGhostHostCapabilities, createCardDelivery, createGhostExecutionPipe, installedGhostStoragePart,
+    createHostPluginAuthorization: () => ({ i18n: { t: key => key } }),
+    createHostPluginPipeCore, createHostPluginSessionStateReader,
+    createHostPluginPipeQueries: () => undefined,
+    PluginRetirement: class { admit() { return null; } },
+    createPluginTaskOrigins,
     activeOwnerScopeKey: () => 'owner:1', isAppSessionBoundaryPending: () => false,
     createLogger: () => ({ warn: noop, info: noop }), hostRuntimeLayout: () => ({ packaged: false }),
+    createHostPluginRoutineEvents: routineEventsStub,
     createHeadlessPluginSandbox: options => {
       send = options.send;
       return { adapter: {}, deliver: noop };
@@ -127,12 +150,15 @@ test('Host assembly injects an existing saved credential and rejects its revoked
   const requests = [];
   const noop = () => {};
   const imports = new Proxy({
+    createHostPluginAgentRequests: agentRequestsStub,
     GhostSavedCredentialManager, GhostConnectionManager, GhostNetworkSlot, GhostOauthAccountManager,
     withGhostOauthMutationLock: async (_owner, _id, _path, run) => run(),
     installedGhostMutationTargetToken, installedGhostStoragePart,
+    createPluginTaskOrigins,
     activeOwnerScopeKey: () => 'owner:1', isAppSessionBoundaryPending: () => false,
     createLogger: () => ({ warn: noop, info: noop }), hostRuntimeLayout: () => ({ packaged: false }),
     createHostPluginSecrets: () => secret, createHostPluginIdentity: () => ({}),
+    createHostPluginRoutineEvents: routineEventsStub,
     createHeadlessPluginSandbox: () => ({ adapter: {}, deliver: noop }),
     hostBlobStore: {}, hostOutbound: { outboundFetch: async (_url, init) => {
       requests.push(init); return Response.json({ accepted: true });
@@ -169,6 +195,43 @@ test('Host assembly injects an existing saved credential and rejects its revoked
   } finally { await api.network.disposeAll(); }
 });
 
+test('Host assembly exchanges public and debug identity tokens through the plugin identity endpoint and keeps the organization endpoint', async () => {
+  const noop = () => {};
+  const posts = [];
+  const imports = new Proxy({
+    ConnectionTokenProvider, connectionTokenRequestFor,
+    createLogger: () => ({ warn: noop, info: noop }),
+  }, { get: (target, name) => name in target ? target[name] : /^[A-Z]/.test(String(name)) ? class {} : () => ({}) });
+  const module = { exports: {} };
+  credentialAssembly[0](name => name === 'node:module' ? { createRequire: () => ({ resolve: () => '/fixture/sqlite' }) }
+    : name.startsWith('node:') ? createRequire(import.meta.url)(name) : imports, module, module.exports);
+  const secret = { readGhostSecret: () => null, readGhostSecretStrict: () => null, storeGhostSecret: () => true,
+    removeGhostSecret: noop, readGhostSecretTail: () => null, revision: () => 'r', listGhostAccountReferenceKeys: () => [] };
+  const authorization = module.exports.createHostPluginAuthorization({ owner: 'owner', root: (...parts) => parts.join('/'),
+    current: () => true, assertCurrent: noop, getGhost: () => null, list: () => [], secret, kv: {}, identity: {},
+    account: { hasLogin: () => true, endpoint: () => 'https://auth.invalid', openExternal: noop,
+      post: async (service, route, body, allowedErrorCodes) => {
+        posts.push({ service, route, body, allowedErrorCodes });
+        return { token: 'synthetic-token', expiresIn: route.includes('plugin-identity') ? 600 : 1800, audience: body.audience };
+      } },
+    publish: noop, signal: new AbortController().signal });
+  const tokens = authorization.connectionTokens;
+  await tokens.getToken({ membershipId: 'member', audience: 'org:plugin-a' });
+  await tokens.getToken({ membershipId: 'member', audience: 'cindy:public:plugin-a', kind: 'public',
+    hostname: 'api.example.com', releaseId: 'release-1' });
+  await tokens.getToken({ membershipId: 'member', audience: 'cindy:dev:plugin-a', kind: 'debug', hostname: 'api.example.com' });
+  assert.deepEqual(posts.map(({ route, body }) => ({ route, body })), [
+    { route: '/api/auth/connections/token', body: { audience: 'org:plugin-a' } },
+    { route: '/api/auth/plugin-identity/token', body: { audience: 'cindy:public:plugin-a', host: 'api.example.com', releaseId: 'release-1' } },
+    { route: '/api/auth/plugin-identity/token', body: { audience: 'cindy:dev:plugin-a', host: 'api.example.com' } },
+  ]);
+  assert.deepEqual(posts[0].allowedErrorCodes, []);
+  assert.ok(posts[1].allowedErrorCodes.includes('ORG_NOT_ADOPTED'));
+  await tokens.getToken({ membershipId: 'member', audience: 'cindy:public:plugin-a', kind: 'public',
+    hostname: 'other.example.com', releaseId: 'release-1' });
+  assert.equal(posts.length, 4, 'a different host must not reuse the cached token');
+});
+
 test('while a desktop uses the profile, plugin OAuth renews and writes nothing', async () => {
   const records = new Map([
     ['target:account-accounts', JSON.stringify({ accounts: [{ id: 'acc1', status: 'connected' }], defaultAccountId: 'acc1' })],
@@ -190,12 +253,15 @@ test('while a desktop uses the profile, plugin OAuth renews and writes nothing',
   const requests = [];
   const noop = () => {};
   const imports = new Proxy({
+    createHostPluginAgentRequests: agentRequestsStub,
     GhostSavedCredentialManager, GhostConnectionManager, GhostNetworkSlot, GhostOauthAccountManager, heldCredentialError, holdCredentialFetch,
     withGhostOauthMutationLock: async (_owner, _id, _path, run) => run(),
     installedGhostMutationTargetToken, installedGhostStoragePart,
+    createPluginTaskOrigins,
     activeOwnerScopeKey: () => 'owner:1', isAppSessionBoundaryPending: () => false,
     createLogger: () => ({ warn: noop, info: noop }), hostRuntimeLayout: () => ({ packaged: false }),
     createHostPluginSecrets: () => secret, createHostPluginIdentity: () => ({}),
+    createHostPluginRoutineEvents: routineEventsStub,
     createHeadlessPluginSandbox: () => ({ adapter: {}, deliver: noop }),
     hostBlobStore: {}, hostOutbound: { outboundFetch: async (url, init) => {
       requests.push(String(url));
@@ -241,11 +307,22 @@ test('while a desktop uses the profile, plugin OAuth renews and writes nothing',
 test('page tools accept a null task without changing task-bound context', async t => {
   let runPageTool;
   let held = false;
+  let answerStep;
   let completeTool = async () => ({ ok: true, result: { content: [{ type: 'text', text: 'delivered' }] } });
-  const contexts = [], restored = [];
+  const contexts = [], restored = [], grantDeps = [];
+  const pages = { input: null, bound: [], opened: [] };
   const session = { id: 'task', instanceId: 'instance', agentKind: 'codex', workDir: '/workspace' };
   const boundaries = {
     createMcpAppsRuntime: () => ({ setMcpAppsHost() {} }),
+    createNodeMcpAppInvoker,
+    readDeviceLinkModelSelectionOrigin: () => 'owner',
+    createHostPluginPageViews: input => {
+      pages.input = input;
+      return {
+        resolve() { throw new Error('MCP_APP_SOURCE_UNAVAILABLE'); },
+        bind: async id => { pages.opened.push(id); throw new Error('PAGE_BINDER_REACHED'); },
+      };
+    },
     getCurrentDbClientSnapshot: () => undefined,
     createCustomMcpStore: () => ({}), createCustomMcpRegistry: () => ({}),
     createAppServerProxyFactory: () => () => undefined,
@@ -253,23 +330,33 @@ test('page tools accept a null task without changing task-bound context', async 
     dataOwnerStorageKey: value => value,
     createMcpAppRevisionKeyStore: () => ({ get: () => 'revision' }),
     createMcpAppsService: () => ({ host: {}, assertSession: async () => {}, authorizeCall: async () => ({}) }),
-    createAnswerPluginCall: () => ({ call: async () => ({}) }),
+    createAnswerPluginCall: ports => ({ call: () => answerStep(ports) }),
+    extractIpcError, throwIpcError,
     createLogger: () => ({ debug() {}, info() {}, warn() {}, error() {} }),
     createPluginAppPublisher: () => () => undefined,
     createGhostAttachmentResolver: () => () => undefined,
     createImageCacheStore: () => ({}), hostChatAttachments: {},
-    createGhostGateway: () => ({ setPageControlGhostProvider() {}, getCindyGhostsMcpDeps(context) {
+    createGhostGateway: () => ({ setPageControlGhostProvider() {}, getCindyGhostsMcpDeps(context, hostDeps) {
+      grantDeps.push(hostDeps);
       contexts.push(context);
       return { callGhostTool: (...args) => completeTool(...args) };
     } }),
     pluginAppResult: value => value,
+    createContributionSessionGatewayPorts, liveSessionContribution,
+    createHostEnterpriseMediaGate: () => async () => ({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' }),
+    createCindyGhostsMcpServer: () => ({}),
+    permissionModeOrAsk: mode => mode,
+    resolveGhostFsSessionSnapshot: (getSession, id, instance) => {
+      const live = getSession(id);
+      return live && live.instanceId === instance ? { permissionMode: 'bypassPermissions', planModeEnabled: false, isCurrent: () => true } : null;
+    },
   };
   const built = await build({ entryPoints: [fileURLToPath(new URL('./plugins/gateway.ts', import.meta.url))],
     bundle: false, write: false, platform: 'node', format: 'cjs', target: 'node22' });
   const localRequire = createRequire(import.meta.url), gatewayModule = { exports: {} };
   new Function('require', 'module', 'exports', built.outputFiles[0].text)(
     name => name.startsWith('node:') ? localRequire(name) : boundaries, gatewayModule, gatewayModule.exports);
-  gatewayModule.exports.createHostPluginGateway({
+  const gateway = gatewayModule.exports.createHostPluginGateway({
     runtime: {
       current: () => true,
       assertCurrent() {},
@@ -277,10 +364,16 @@ test('page tools accept a null task without changing task-bound context', async 
         if (held) throw Object.assign(new Error('profile held'), { code: 'PRECONDITION_FAILED' });
       },
       authorization: { i18n: {} },
+      root: (...parts) => ['/profile', ...parts].join('/'), getGhost: () => null,
+      bindPluginPageViews: resolve => { pages.bound.push(resolve); return () => {}; },
     },
     profileDir: '/unused', ownerId: 'owner', version: 'test', credentials: {}, cards: {},
     restoreSession: async id => { assert.equal(id, session.id); restored.push(id); return session; },
   });
+  assert.equal(pages.input.ledgerPath, '/profile/plugin-market/ledger.v1.json');
+  assert.equal(pages.bound.length, 1);
+  await assert.rejects(gateway.invoke('local', session.id, { op: 'open-session' }), { message: 'PAGE_BINDER_REACHED' });
+  assert.deepEqual(pages.opened, [session.id]);
   for (const sessionId of [null, session.id]) {
     const result = await runPageTool({ sessionId, instance: 'plugin', tool: 'read', assertCurrent: async () => {} },
       {}, new AbortController().signal);
@@ -294,6 +387,14 @@ test('page tools accept a null task without changing task-bound context', async 
     {}, new AbortController().signal), { code: 'PRECONDITION_FAILED' });
   assert.deepEqual(restored, [session.id], 'held page tools must stop before task restore');
   assert.equal(contexts.length, 2);
+  held = false;
+  const pageResult = await runPageTool({ sessionId: 'page-task', pluginSession: true, instance: 'plugin', tool: 'read',
+    assertCurrent: async () => {} }, {}, new AbortController().signal);
+  assert.deepEqual(pageResult, { content: [{ type: 'text', text: 'delivered' }] });
+  assert.deepEqual(restored, [session.id], 'plugin pages call tools without restoring an agent task');
+  assert.deepEqual(contexts.at(-1), { sessionId: 'page-task', agentKind: '', workingDir: '' });
+  contexts.pop();
+  held = true;
 
   await t.test('page tools preserve an uncertain outcome when a hold interrupts dispatch', async () => {
     held = false;
@@ -306,6 +407,55 @@ test('page tools accept a null task without changing task-bound context', async 
       {}, new AbortController().signal);
     assert.equal(result.isError, true);
     assert.deepEqual(JSON.parse(result.content[0].text), interrupted);
+  });
+
+  await t.test('answer tool failures preserve a retired profile lease without forwarding plugin errors', async () => {
+    let generation = 0;
+    const guard = () => {
+      if (generation !== 0) throwIpcError('PRECONDITION_FAILED', 'Plugin profile changed');
+    };
+    answerStep = async () => { throw new Error('fixture private plugin error'); };
+    await assert.rejects(gateway.answerPluginCall('device:test', session.id, {}, guard), {
+      code: 'PRECONDITION_FAILED', message: '[PRECONDITION_FAILED] ANSWER_CALL_FAILED',
+    });
+    answerStep = async ports => {
+      await Promise.resolve();
+      generation += 2;
+      await ports.assertSession(session.id);
+      assert.fail('the stale guard must abort the call');
+    };
+    await assert.rejects(gateway.answerPluginCall('device:test', session.id, {}, guard), {
+      code: 'PRECONDITION_FAILED', message: '[PRECONDITION_FAILED] Plugin profile changed',
+    });
+  });
+
+  await t.test('the Host gateway grants a task its contribution account check only through the live executor', async () => {
+    const checks = [];
+    let executor = null;
+    const options = {
+      runtime: { current: () => true, assertCurrent() {}, assertPluginAvailable() {}, authorization: { i18n: {} },
+        root: () => '/unused', getGhost: () => null, bindPluginPageViews: () => () => {} },
+      profileDir: '/unused', ownerId: 'owner', version: 'test', credentials: {}, cards: {},
+      restoreSession: async () => session,
+      getSession: id => (id === session.id ? session : undefined),
+      contribution: () => executor,
+    };
+    const contributing = gatewayModule.exports.createHostPluginGateway(options);
+    contributing.provider.toClaudeSdkConfig({ sessionId: session.id, sessionInstanceId: session.instanceId });
+    const hostDeps = grantDeps.at(-1);
+    assert.equal(hostDeps.getLiveSessionGrantState(session.id, session.instanceId).contributionAccountAllowed, undefined,
+      'without a live executor the task has no contribution account check and stays refused');
+    executor = {
+      accountAllowed(id, instance) {
+        checks.push([id, instance]);
+        return async accepted => accepted === true;
+      },
+    };
+    const granted = hostDeps.getLiveSessionGrantState(session.id, session.instanceId);
+    assert.equal(await granted.contributionAccountAllowed(true), true);
+    assert.equal(await granted.contributionAccountAllowed(false), false);
+    assert.deepEqual(checks, [[session.id, session.instanceId]]);
+    assert.equal(hostDeps.getLiveSessionGrantState(session.id, 'other-instance'), null);
   });
 });
 
@@ -385,16 +535,18 @@ test('plugin environment inheritance reaches real workers and their children onl
   await build({ entryPoints: [fileURLToPath(new URL('./plugins/node-worker.ts', import.meta.url))],
     outfile: workerEntry, bundle: true, platform: 'node', format: 'cjs', target: 'node22' });
   const rawEntry = path.join(dir, 'raw.cjs');
-  fs.writeFileSync(rawEntry, 'process.stdout.write(JSON.stringify({ value: process.env.CINDY_PLUGIN_ENV_PROBE ?? null, id: process.env.CINDY_GHOST_ID }));');
+  fs.writeFileSync(rawEntry, 'process.stdout.write(JSON.stringify({ value: process.env.CINDY_PLUGIN_ENV_PROBE ?? null, id: process.env.CINDY_GHOST_ID, cwd: process.cwd() }));');
   fs.writeFileSync(path.join(dir, 'worker.cjs'), String.raw`
     require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
       const request = JSON.parse(line);
       const child = require('node:child_process').spawnSync(process.execPath, [require('node:path').join(__dirname, 'raw.cjs')], { encoding: 'utf8' });
       process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: {
-        value: process.env.CINDY_PLUGIN_ENV_PROBE ?? null, child: JSON.parse(child.stdout)
+        value: process.env.CINDY_PLUGIN_ENV_PROBE ?? null, cwd: process.cwd(), child: JSON.parse(child.stdout)
       } }) + '\n');
     });
   `);
+  const realTmp = fs.realpathSync(os.tmpdir());
+  const realPluginDir = fs.realpathSync(dir);
   for (const inheritEnv of [false, true]) {
     const ghost = { dir, enabled: true, approval: { state: 'approved', revision: 'env-probe' },
       manifest: { id: 'env-probe', node: { entry: 'worker.cjs', protocol: 'json-rpc-stdio', inheritEnv } } };
@@ -403,7 +555,12 @@ test('plugin environment inheritance reaches real workers and their children onl
       const expected = inheritEnv ? 'synthetic-inherited-value' : null;
       const result = await broker.handleRequest('env-probe', { type: 'node-request', method: 'probe' });
       assert.equal(result.ok, true, JSON.stringify(result));
-      assert.deepEqual(result.result, { value: expected, child: { value: expected, id: 'env-probe' } });
+      const workerCwd = fs.realpathSync(result.result.cwd);
+      assert.notEqual(workerCwd, realTmp, 'plugin worker must not inherit shared os.tmpdir()');
+      assert.notEqual(workerCwd, realPluginDir, 'plugin worker must not lock plugin install dir');
+      assert.deepEqual(fs.readdirSync(workerCwd), [], 'plugin worker isolated cwd must stay empty');
+      assert.deepEqual({ value: result.result.value, child: { value: result.result.child.value, id: result.result.child.id } },
+        { value: expected, child: { value: expected, id: 'env-probe' } });
       const child = createNodePluginProcessFactory(workerEntry)(rawEntry, dir, 'env-probe', [], inheritEnv);
       let output = '';
       child.stdout.on('data', data => { output += data; });
@@ -411,9 +568,41 @@ test('plugin environment inheritance reaches real workers and their children onl
         new Promise((resolve, reject) => { child.on('exit', resolve); child.on('error', reject); }),
         new Promise(resolve => child.stdout.once('end', resolve)),
       ]);
-      assert.deepEqual(JSON.parse(output), { value: expected, id: 'env-probe' });
+      const parsedChild = JSON.parse(output);
+      const childCwd = fs.realpathSync(parsedChild.cwd);
+      assert.notEqual(childCwd, realTmp, 'plugin child must not inherit shared os.tmpdir()');
+      assert.notEqual(childCwd, realPluginDir, 'plugin child must not lock plugin install dir');
+      assert.deepEqual({ value: parsedChild.value, id: parsedChild.id }, { value: expected, id: 'env-probe' });
     } finally { await broker.stopAndWait('env-probe'); broker.destroyAll(); }
   }
+});
+
+test('plugin engines resolve pkill to the macOS guard while plugin helpers keep the inherited PATH', { skip: process.platform !== 'darwin' }, async t => {
+  const dir = tempProfile(t);
+  const previous = process.env.PATH;
+  process.env.PATH = '/usr/bin:/bin';
+  t.after(() => { process.env.PATH = previous; });
+  const entry = path.join(dir, 'engine.cjs');
+  fs.writeFileSync(entry, String.raw`
+    const probe = require('node:child_process').spawnSync('/bin/bash',
+      ['-c', 'command -v pkill'], { encoding: 'utf8' });
+    process.stdout.write(JSON.stringify({ path: process.env.PATH, pkill: probe.stdout.trim() }));
+  `);
+  const start = createNodePluginProcessFactory(entry);
+  const run = async overrideEnv => {
+    const child = start(entry, dir, 'engine-probe', [], false, undefined, undefined, overrideEnv);
+    let output = '';
+    child.stdout.on('data', data => { output += data; });
+    await Promise.all([
+      new Promise((resolve, reject) => { child.on('exit', resolve); child.on('error', reject); }),
+      new Promise(resolve => child.stdout.once('end', resolve)),
+    ]);
+    return JSON.parse(output);
+  };
+
+  assert.match((await run({})).pkill, /\/cindy-pkill-guard-[^/]+\/bin\/pkill$/);
+  assert.equal((await run(undefined)).path, '/usr/bin:/bin');
+  assert.equal(process.env.PATH, '/usr/bin:/bin');
 });
 
 test('runs and reaps real plugin workers through the common broker', async t => {
@@ -528,11 +717,16 @@ test('runs and reaps real plugin workers through the common broker', async t => 
   const ready = new Promise(resolve => { readyResolve = resolve; });
   const echo = new Promise(resolve => { echoResolve = resolve; });
   const terminalExits = new Map();
+  const waitForTerminalExit = pid => {
+    const pty = [...terminalExits.keys()].find(item => item.pid === pid);
+    assert.ok(pty);
+    return terminalExits.get(pty);
+  };
   const terminals = new HostTerminalService({ spawn: (...args) => {
     const pty = defaultPtySpawn(...args);
     let text = '';
     pty.onData(chunk => { text += chunk; if (text.includes('managed-ready')) readyResolve(); if (text.includes('"filtered":true')) echoResolve(); });
-    terminalExits.set(pty.pid, new Promise(resolve => pty.onExit(resolve)));
+    terminalExits.set(pty, new Promise(resolve => pty.onExit(resolve)));
     return pty;
   } });
   const owner = () => ({ dataOwnerId: 'fixture-owner', ownerGeneration: 1 });
@@ -649,13 +843,13 @@ test('runs and reaps real plugin workers through the common broker', async t => 
     assert.match(resumed.chunks.map(chunk => chunk.data).join(''), /"filtered":true/);
     assert.equal((await terminalCall('terminal_list')).jobs[0].id, terminal.job.id);
     await terminalCall('terminal_stop', { id: terminal.job.id });
-    await terminalExits.get(terminal.job.pid);
+    await waitForTerminalExit(terminal.job.pid);
     assert.equal((await terminalCall('terminal_list')).jobs[0].status, 'exited');
     await terminalCall('terminal_forget', { id: terminal.job.id });
     assert.deepEqual((await terminalCall('terminal_list')).jobs, []);
     const background = await terminalCall('terminal_start', { program: { command: process.execPath, args: [path.join(dir, 'terminal.cjs')] } });
     await broker.stopAndWait('test-node');
-    await terminalExits.get(background.job.pid);
+    await waitForTerminalExit(background.job.pid);
     assert.equal(terminals.manager.has(background.job.id), false);
     assert.throws(() => process.kill(first.result.pid, 0), { code: 'ESRCH' });
     ghost.enabled = false;

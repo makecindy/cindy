@@ -52,6 +52,49 @@ describe('chat execution core', () => {
     });
   });
 
+  it('preserves newlines, prioritizes newest messages under total budget, and adds truncation hints with message IDs', () => {
+    const messages = [
+      { id: 'msg-1', author: '甲', text: 'old line 1\nold line 2' },
+      { id: 'msg-2', author: '乙', text: 'middle\nblock\n12345' },
+      { id: 'msg-3', author: '丙', text: 'latest\r\nstack\r\nframe' },
+    ];
+    const hint = (messageId: string) => `\n…[truncated:${messageId}]`;
+    const full = buildChatExecutionContext(messages, {
+      maxMessages: 10,
+      maxChars: 100,
+      maxTotalChars: 200,
+      preserveNewlines: true,
+      truncationHint: hint,
+    });
+    expect(full).toEqual({
+      lines: ['甲：old line 1\nold line 2', '乙：middle\nblock\n12345', '丙：latest\nstack\nframe'],
+      included: messages,
+      omitted: false,
+    });
+
+    const budgeted = buildChatExecutionContext(messages, {
+      maxMessages: 10,
+      maxChars: 20,
+      maxTotalChars: 24,
+      preserveNewlines: true,
+      truncationHint: hint,
+    });
+    expect(budgeted).toEqual({
+      lines: [
+        '乙：middle\n…[truncated:msg-2]',
+        '丙：latest\nstack\nframe',
+      ],
+      included: [messages[1], messages[2]],
+      omitted: true,
+    });
+
+    const surrogateBoundary = buildChatExecutionContext(
+      [{ id: 'msg-emoji', author: '丁', text: '甲𠮷🪁乙' }],
+      { maxMessages: 5, maxChars: 4, maxTotalChars: 10, preserveNewlines: true, truncationHint: hint },
+    );
+    expect(surrogateBoundary.lines).toEqual(['丁：甲𠮷\n…[truncated:msg-emoji]']);
+  });
+
   it('uses the execution epoch in stable operation IDs', () => {
     expect(chatExecutionOperationId({ id: 'execution-1', epoch: 4 }, 'complete'))
       .toBe('chat:execution-1:4:complete');
@@ -144,6 +187,34 @@ describe('group task card refresh', () => {
         outbox: [expect.objectContaining({ kind: 'reply', text: 'Updated draft' })] });
     }
     expect(journal.readPendingCards()).toEqual({});
+  });
+
+  it('authorizes return for a resumed ordinary task without auto-posting its answers', async () => {
+    let stored: Record<string, ChatLiveTaskCardRecord> = {};
+    const journal = taskCardJournal();
+    const cards = createGroupTaskCards({
+      current: () => true, store: () => ({ ...journal, read: () => ({ ...stored }), save: value => { stored = value; } }),
+      deviceId: () => 'desktop', post: async () => ({ id: 'posted' }), edit: async () => ({ revision: 2 }),
+      competingMentionLabels: async () => [], refusal: () => ({ final: false, gone: false }),
+      inputSender: async () => 'child', storedReply: async () => null,
+      labels: () => ({ task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
+      changed() {},
+    });
+    const target = { roomId: 'room', botId: 'bot', requesterId: 'user' };
+    const reply = { ...target, taskId: 'child', deviceId: 'desktop', title: 'Fix', requesterName: 'User', botName: 'Buddy',
+      state: 'running' as const, threadRootId: null, executionId: 'resume-turn', epoch: 1 };
+    expect(cards.hasTaskReturnAuthorization('child')).toBe(false);
+    cards.trackPending('child', 'resumer', 'desktop', target, reply, { allowsTaskReturn: false });
+    expect(cards.hasTaskReturnAuthorization('child')).toBe(true);
+    expect(cards.taskReturnTarget('child', 'resumer')).toEqual(target);
+    await cards.attach({ ...target, messageId: 'resumed', revision: 1, threadRootId: null, openerTaskId: 'resumer',
+      execution: { executionId: 'resume-turn', epoch: 1 },
+      tasks: [{ taskId: 'child', deviceId: 'desktop', title: 'Fix', requesterName: 'User', botName: 'Buddy', state: 'running' }] });
+    expect(cards.taskReturnTarget('child', 'resumer')).toMatchObject(target);
+    expect(stored['resumed:child']).toMatchObject({ allowsTaskReturn: false, returnAuthorized: true });
+    expect(cards.hasTaskReturnAuthorization('child')).toBe(true);
+    await cards.noteTurn({ sessionId: 'resumer', activeInputClientId: 'return', outcome: 'done', resultText: 'Answer text' }, false);
+    expect(stored['resumed:child']?.outbox ?? []).toEqual([]);
   });
 
   it.each([null, 'desktop', 'another-device'])('keeps the return relationship scoped to its creating device (%s)', async deviceId => {
@@ -338,6 +409,65 @@ describe('group task card refresh', () => {
     expect(post.mock.calls[0]).toEqual(post.mock.calls[1]);
     expect(post.mock.calls[1]?.[2]).toMatchObject({ mentions: ['requester-1'], content: [{ type: 'text', text: expected }] });
     expect(stored.card.outbox).toEqual([]);
+  });
+
+  it.each([
+    'main', 'topic', 'deleted', 'other-bot', 'failed', 'callback', 'refused', 'queued', 'retry', 'callback-refused',
+  ] as const)('binds a background result to its original sender only once (%s)', async mode => {
+    const task = { taskId: 'child', deviceId: 'desktop', title: 'Report', state: 'running' as const, requesterName: 'Same', botName: 'Bot' };
+    let stored: Record<string, ChatLiveTaskCardRecord> = { card: {
+      ...task, roomId: 'room', botId: 'bot', openerTaskId: 'opener', embedded: true, allowsTaskReturn: true,
+      threadRootId: 'stale', requesterId: 'human', revision: 1, createdAt: Date.now(),
+    } };
+    const posts: { mentions: string[]; threadRootId?: string; content: unknown[] }[] = [];
+    const post = vi.fn(async (_room: string, _bot: string, body: typeof posts[number]) => {
+      posts.push(body);
+      return { id: 'posted' };
+    });
+    const retry = new Error('lost receipt');
+    if (mode === 'retry' || mode === 'queued') post.mockRejectedValueOnce(retry);
+    if (mode === 'refused' || mode === 'queued' || mode === 'callback-refused') post.mockRejectedValueOnce(new Error('permanent refusal'));
+    const journal = taskCardJournal();
+    const cards = createGroupTaskCards({
+      current: () => true, store: () => ({ ...journal, read: () => ({ ...stored }), save(value) { stored = value; } }),
+      deviceId: () => 'desktop', post, competingMentionLabels: async () => [], edit: async () => ({ revision: 2 }),
+      refusal: error => ({ final: error !== retry, gone: false }), readTask: async () => task, storedReply: async () => null,
+      inputSender: async (id, input) => input === 'manual' || (mode === 'callback' && id === 'child') ? null : id === 'child' ? 'opener' : 'child',
+      readMessage: async () => ({ authorId: mode === 'other-bot' ? 'peer' : 'bot', deleted: mode === 'deleted',
+        threadRootId: mode === 'topic' ? 'actual' : null, content: [cards.cardBlock(task)] }),
+      labels: () => ({ task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
+      changed() {},
+    });
+    const turn = { sessionId: 'child', activeInputClientId: 'delegated', outcome: mode === 'failed' ? 'error' as const : 'done' as const,
+      resultMessageClientId: 'reply', resultText: mode === 'failed' ? 'private error' : 'Report ready' };
+    if (mode !== 'callback-refused') {
+      await cards.noteTurn(turn, false);
+      await cards.sync(true);
+      await cards.noteTurn(turn, false);
+      await cards.noteTurn({ ...turn, activeInputClientId: 'manual' }, false);
+    }
+    await cards.noteTurn({ ...turn, sessionId: 'opener', activeInputClientId: 'callback' }, false);
+    if (mode === 'callback-refused') await vi.waitFor(() => expect(stored.card.outbox).toEqual([]));
+    await cards.noteTurn({ ...turn, sessionId: 'opener', activeInputClientId: 'another-callback' }, false);
+    if (mode === 'retry' || mode === 'queued') {
+      expect(stored.card.outbox?.[0]?.attempts).toBe(1);
+      stored.card.outbox![0]!.retryAt = Date.now();
+    }
+    await cards.sync(true);
+    await vi.waitFor(() => expect(stored.card?.outbox ?? []).toHaveLength(0));
+    if (mode === 'retry' || mode === 'queued') expect(post.mock.calls[1]).toEqual(post.mock.calls[0]);
+    if (mode === 'deleted' || mode === 'other-bot') {
+      expect(post).not.toHaveBeenCalled();
+      return;
+    }
+    const named = posts.filter(body => body.mentions.length);
+    if (['callback', 'refused', 'queued', 'callback-refused'].includes(mode)) expect(named[0]?.threadRootId).toBeUndefined();
+    else expect(named[0]?.threadRootId).toBe(mode === 'topic' ? 'actual' : 'card');
+    expect(named).toEqual([expect.objectContaining({
+      mentions: ['human'],
+      content: [{ type: 'text', text: mode === 'failed' ? 'Failed' : 'Report ready' }],
+    })]);
+    expect(JSON.stringify(posts)).not.toContain('private error');
   });
 
   it('batches embedded multi-task updates into one PATCH preserving text and media, and routes threads only for single-task replies', async () => {

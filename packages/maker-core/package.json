@@ -8,9 +8,12 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
+    "./windows-process-job": "./src/agents/shared/windows-process-job.ts",
     "./at-resources": "./src/agents/shared/palette-scanner.ts",
+    "./project-root-identity": "./src/agents/shared/project-root-identity.ts",
     "./events": "./src/types/events.ts",
     "./background-command-kind": "./src/agents/claude-code/background-command-kind.ts",
+    "./macos-pkill-guard": "./src/agents/shared/macos-pkill-guard.ts",
     "./image-compressor": "./src/agents/shared/image-compressor.ts",
     "./tool-lifecycle": "./src/agents/shared/tool-lifecycle.ts",
     "./customization-scanner": "./src/agents/shared/customization-worker-api.ts",
@@ -18,6 +21,7 @@
     "./pi-subagent-runs": "./src/agents/pi/pi-subagent-runs.ts",
     "./skill-scan-limits": "./src/agents/shared/skill-scan-limits.ts",
     "./handover-gate": "./src/handover-gate.ts",
+    "./handover-error": "./src/handover-error.ts",
     "./runtime-owner-lock": {
       "types": "./src/runtime-owner-lock.d.ts",
       "import": "./src/runtime-owner-lock.js",
@@ -56,7 +60,8 @@
     "@cindy/maker-shared": "workspace:*",
     "@cindy/model-providers": "workspace:*",
     "diff": "^8.0.4",
-    "gray-matter": "^4.0.3"
+    "gray-matter": "^4.0.3",
+    "zod": "4.6.7"
   },
   "peerDependencies": {
     "better-sqlite3": "*",

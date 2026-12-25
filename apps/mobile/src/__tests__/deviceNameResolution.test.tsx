@@ -2,7 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { i18n } from '@/i18n';
+import { ensureLocaleResources, i18n } from '@/i18n';
 import { SUPPORTED_LOCALES } from '@/i18n/locale';
 import { sharedTaskHostPeer, type DeviceView } from '@cindy/device-link';
 import { deviceDisplayName, knownMobileDeviceName, mergeDeviceNameSources } from '@/device-link/deviceName';
@@ -94,6 +94,7 @@ describe('mobile device name resolution and cache hygiene', () => {
       expect(knownMobileDeviceName('mac-1', label)).toBeUndefined();
     }
     for (const locale of SUPPORTED_LOCALES) {
+      ensureLocaleResources(locale);
       const resource = i18n.getResource(locale, 'common', 'devices.cloudCompanion.unknownDevice');
       expect(typeof resource).toBe('string');
       expect(knownMobileDeviceName('mac-1', resource)).toBeUndefined();
@@ -256,6 +257,16 @@ describe('mobile device name resolution and cache hygiene', () => {
       }));
     });
     expect(readDeviceList).not.toHaveBeenCalled();
+  });
+
+  it('reads each translation once however many computer names a list resolves', () => {
+    const devices = Array.from({ length: 30 }, (_, index) => ({ deviceId: `mac-${index}`, name: `Mac ${index}` }));
+    deviceDisplayName('mac-1', 'Mac 1', devices);
+    const read = vi.spyOn(i18n, 'getResource');
+    try {
+      for (const { deviceId, name } of devices) expect(deviceDisplayName(deviceId, name, devices)).toBe(name);
+      expect(read).not.toHaveBeenCalled();
+    } finally { read.mockRestore(); }
   });
 
   it('prevents unknown-device placeholders from poisoning recentTasks or remoteSessionStore', () => {

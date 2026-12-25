@@ -4,7 +4,7 @@ import { describeToolUse, parseToolName } from './toolUseDescriptor.js';
 import { isAgentPlanToolName, isDeliveryProseText, isSteerUserRow } from './messageRender.js';
 import { isAgentTaskToolName } from './agentTask.js';
 import { extractPayloadToolResultMedia, extractPayloadToolResultFiles, extractPayloadToolCardIds } from './payloadSummary.js';
-import { isOrcaCommunicationTool, messageContentToPreview, parseMessageToolUse } from './messageNormalize.js';
+import { isOrcaCommunicationTool, messageContentToPreview, parseMessageToolUse, readExplicitToolResultIsError } from './messageNormalize.js';
 import { GENERATE_IMAGE_TOOL_NAME, generatedImageStepImages } from './toolProcessMedia.js';
 import type { HistoryMessageSource, HistoryPluginCall, HistoryViewItem, HistoryWorkSummary } from './historyView.js';
 
@@ -47,11 +47,40 @@ function historyRowsHash(
   return hash >>> 0;
 }
 
-export function isHistoryDetailTool(name: string): boolean {
-  return !!name && !isAgentTaskToolName(name) && !isAgentPlanToolName(name)
-    && !isOrcaCommunicationTool(name)
-    && !['AskUserQuestion', 'ExitPlanMode', 'Workflow', 'Edit', 'Write', 'MultiEdit', 'edit', 'write'].includes(name)
-    && !/(?:^|:|__)(?:create_worker|create_workers|send_to_worker|ghost_call)$/.test(name);
+const PROTECTED_ORCA_CALL_TOOLS: ReadonlySet<string> = new Set([
+  'create_worker',
+  'create_workers',
+  'send_to_worker',
+]);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+function isProtectedOrcaCallTool(
+  toolName: string,
+  input: unknown,
+): input is { name: string; args?: Record<string, unknown> } {
+  const parsed = parseToolName(toolName);
+  if (parsed.kind !== 'mcp' || parsed.server !== 'cindy_orca' || parsed.tool !== 'call_tool') return false;
+  if (!isPlainObject(input)) return false;
+  if (!Object.keys(input).every((key) => key === 'name' || key === 'args')) return false;
+  if (typeof input.name !== 'string' || !PROTECTED_ORCA_CALL_TOOLS.has(input.name)) return false;
+  return input.args === undefined || isPlainObject(input.args);
+}
+
+export function resolveHistoryToolName(toolName: string, input?: unknown): string {
+  return isProtectedOrcaCallTool(toolName, input) ? `mcp:cindy_orca:${input.name}` : toolName;
+}
+
+export function isHistoryDetailTool(name: string, input?: unknown): boolean {
+  const resolved = resolveHistoryToolName(name, input);
+  return !!resolved && !isAgentTaskToolName(resolved) && !isAgentPlanToolName(resolved)
+    && !isOrcaCommunicationTool(resolved)
+    && !['AskUserQuestion', 'ExitPlanMode', 'Workflow', 'Edit', 'Write', 'MultiEdit', 'edit', 'write'].includes(resolved)
+    && !/(?:^|:|__)(?:create_worker|create_workers|send_to_worker|ghost_call)$/.test(resolved);
 }
 
 export function hasVisibleHistoryResult(content: unknown): boolean {
@@ -164,6 +193,7 @@ export function projectHistoryView<T extends HistoryMessageSource>(
   rows: readonly T[],
   streaming: boolean,
   lazyDetails = false,
+  detachedSubagentRows?: ReadonlySet<string>,
 ): HistoryViewItem<T>[] {
   const rowFactsFor = withGeneratedImageFacts(rows);
   if (lazyDetails) {
@@ -184,7 +214,8 @@ export function projectHistoryView<T extends HistoryMessageSource>(
     const visible = rows.filter((row) => {
       const parent = scopes.get(row.id);
       const toolId = row.role === 'tool_use' ? parseMessageToolUse(row).toolUseId : row.toolUseId;
-      if (!parent || (toolId && visibleTools.has(toolId))) return true;
+      if ((!parent && !detachedSubagentRows?.has(row.id)) || (toolId && visibleTools.has(toolId))) return true;
+      if (!parent) return false;
       const bucket = children.get(parent) ?? [];
       bucket.push(row);
       children.set(parent, bucket);
@@ -194,7 +225,10 @@ export function projectHistoryView<T extends HistoryMessageSource>(
     const withArtifacts = (row: T): T => row.historyArtifacts?.length ? { ...row, historyArtifacts:
       row.historyArtifacts.filter((file) => {
         const result = file.toolUseId && results.get(file.toolUseId);
-        return !result || !messageContentToPreview(result.content).includes('<tool_use_error>');
+        const failed = result
+          ? readExplicitToolResultIsError(result.agentMeta) ?? messageContentToPreview(result.content).includes('<tool_use_error>')
+          : false;
+        return !failed;
       }).map((file) => ({ ...file, ready: !file.toolUseId || results.has(file.toolUseId) })) } : row;
     const projected = projectHistorySourceView(visible.map(withArtifacts), streaming, false, readFacts);
     const attach = (items: HistoryViewItem<T>[]): HistoryViewItem<T>[] => items.map((item) => {
@@ -232,13 +266,14 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
   readFacts: (row: HistoryMessageSource) => RowFacts,
 ): HistoryViewItem<T>[] {
   const names = new Map<string, string>();
+  const inputs = new Map<string, unknown>();
   const visibleResults = new Set<string>();
   const settledTools = new Set<string>();
   const nestedCalls = new Set<string>();
   for (const row of rows) {
     if (row.role === 'tool_use') {
       const tool = parseMessageToolUse(row);
-      if (tool.toolUseId) names.set(tool.toolUseId, tool.toolName);
+      if (tool.toolUseId) { names.set(tool.toolUseId, tool.toolName); inputs.set(tool.toolUseId, tool.input); }
       if (!preserveMixedSegments && tool.toolUseId && readFacts(row).fileDelivery) visibleResults.add(tool.toolUseId);
       if (tool.toolUseId && (row.agentMeta as { mcpApp?: unknown } | null)?.mcpApp) visibleResults.add(tool.toolUseId);
       if (tool.toolUseId && (row.agentMeta as { parentUuid?: unknown } | null)?.parentUuid) nestedCalls.add(tool.toolUseId);
@@ -254,13 +289,14 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
     const tool = row.role === 'tool_use' ? parseMessageToolUse(row) : null;
     const toolId = tool?.toolUseId ?? row.toolUseId;
     const toolName = tool?.toolName ?? (toolId ? names.get(toolId) : undefined);
+    const toolInput = tool ? tool.input : (toolId ? inputs.get(toolId) : undefined);
     const nested = (typeof meta?.parentUuid === 'string' && !!meta.parentUuid) || !!(toolId && nestedCalls.has(toolId));
     const thought = row.content as { text?: string; durationMs?: number; isRedacted?: boolean } | null;
     const visibleThinking = row.role === 'thinking' && (typeof row.content === 'string' ? !!row.content
       : !!thought?.text || !!thought?.durationMs || thought?.isRedacted === true);
     const activity = !nested && (visibleThinking || (
       (row.role === 'tool_use' || row.role === 'tool_result')
-      && (isHistoryDetailTool(toolName ?? '') || (!preserveMixedSegments && (
+      && (isHistoryDetailTool(toolName ?? '', toolInput) || (!preserveMixedSegments && (
         ['Edit', 'Write', 'MultiEdit', 'edit', 'write'].includes(toolName ?? '')
         || (!!toolId && settledTools.has(toolId) && /(?:^|:|__)ghost_call$/.test(toolName ?? ''))
       )))
@@ -319,7 +355,12 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
     return timestamp(item);
   };
   const rowHashCache = new Map<HistoryMessageSource, RowHashPair>();
-  const group = (run: SourceItem<T>[], active: boolean, boundary: number | null): GroupItem<T> => {
+  const group = (
+    run: SourceItem<T>[],
+    active: boolean,
+    boundary: number | null,
+    runningToolIndexes: readonly number[] = [],
+  ): GroupItem<T> => {
     const first = run[0].row;
     const last = run[run.length - 1].row;
     const anchor = run.find((item) => item.activity && item.row.role !== 'tool_result')?.row ?? first;
@@ -329,6 +370,7 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
       : firstMs;
     const endedAtMs = run.reduce((end, item) => Math.max(end, rowEndMs(item.row)), 0);
     const hash = historyRowsHash(run.map((item) => item.row), rowHashCache);
+    const hasRunningTools = runningToolIndexes.length > 0;
     const pluginCalls = run.flatMap<HistoryPluginCall>(({ row }, index) => {
       if (row.role !== 'tool_use' || (row.agentMeta as { parentUuid?: unknown } | null)?.parentUuid) return [];
       const tool = parseMessageToolUse(row);
@@ -357,7 +399,8 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
       messageCount: run.length,
       toolCount: run.filter((item) => item.row.role === 'tool_use').length,
       isStreaming: active,
-      revision: `${last.id}:${run.length}:${hash}`,
+      ...(hasRunningTools ? { hasRunningTools: true } : {}),
+      revision: `${last.id}:${run.length}:${hash}${hasRunningTools ? `:running:${runningToolIndexes.join(',')}` : ''}`,
     } };
   };
   const nest = (result: GroupItem<T>, children: HistoryViewItem<T>[]): GroupItem<T> => {
@@ -367,15 +410,30 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
   const toViewItem = (item: Item): HistoryViewItem<T> => item.type === 'group'
     ? { type: 'work', key: item.summary.key, summary: item.summary, ...(item.children ? { children: item.children } : {}) }
     : { type: 'messages', key: item.row.clientId || item.row.id, messages: [item.row] };
-  const activityGroup = (run: SourceItem<T>[], active: boolean, boundary: number | null): GroupItem<T> => {
-    const result = group(run, active, boundary);
+  const activityGroup = (
+    run: SourceItem<T>[],
+    active: boolean,
+    boundary: number | null,
+    activeTurn = false,
+  ): GroupItem<T> => {
+    const runningToolIndexes = activeTurn && !active
+      ? run.flatMap(({ row }, index) => {
+          if (row.role !== 'tool_use') return [];
+          const tool = parseMessageToolUse(row);
+          const settled = tool.toolUseId
+            ? settledTools.has(tool.toolUseId)
+            : run[index + 1]?.row.role === 'tool_result';
+          return settled ? [] : [index];
+        })
+      : [];
+    const result = group(run, active, boundary, runningToolIndexes);
     const calls = new Set(run.filter((item) => item.row.role === 'tool_use').map((item) => parseMessageToolUse(item.row).toolUseId));
     const isUnpairedResult = (item: SourceItem<T>) => item.row.role === 'tool_result' && !calls.has(item.row.toolUseId ?? undefined);
     if (run.some(isUnpairedResult)) {
       const children: HistoryViewItem<T>[] = [];
       let segment: SourceItem<T>[] = [];
       const flush = () => {
-        if (segment.length) children.push(toViewItem(activityGroup(segment, active, boundary)));
+        if (segment.length) children.push(toViewItem(activityGroup(segment, active, boundary, activeTurn)));
         segment = [];
       };
       for (const item of run) {
@@ -389,6 +447,14 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
       const indexes = run.flatMap((item, index) => item.row.role === 'thinking' || item.row.role === 'tool_use' ? [index] : []);
       const tail = run.slice(indexes[Math.max(0, indexes.length - 5)] ?? 0);
       result.summary.preview = { ...group(tail, true, boundary).summary, key: `preview-${result.summary.key}` };
+    } else if (runningToolIndexes.length > 0) {
+      const keptRunning = runningToolIndexes.slice(-5);
+      const startIndex = keptRunning[0] ?? 0;
+      const tail = run.slice(startIndex);
+      result.summary.preview = {
+        ...group(tail, false, boundary, keptRunning.map((index) => index - startIndex)).summary,
+        key: `running-preview-${result.summary.key}`,
+      };
     }
     return result;
   };
@@ -408,7 +474,7 @@ function projectHistorySourceView<T extends HistoryMessageSource>(
     endTimestamp,
     boundaryTimestamp,
     userBoundaryEnd: (item, previous) => timestamp(item) ?? previous,
-    createGroup: (run, _next, active, boundary) => activityGroup(run, active, boundary),
+    createGroup: (run, _next, active, boundary, activeTurn) => activityGroup(run, active, boundary, activeTurn === true),
     createCompletedGroup: (run, _next, boundary) => {
       if (!run.some((item) => !item.activity)) return activityGroup(run, false, boundary);
       const result = group(run, false, boundary);

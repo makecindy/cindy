@@ -1,4 +1,4 @@
-import { reconcileNewSessionCatalogDraft, reconcileNewSessionSubmitDraft, revalidateNewSessionDraftAfterAuth, restoreNewSessionFastPreference } from '@/session/newSessionRuntimeReconciliation';
+import { reconcileNewSessionCatalogDraft, reconcileNewSessionSubmitDraft, revalidateNewSessionDraftAfterAuth, restoreNewSessionEffortPreference, restoreNewSessionFastPreference } from '@/session/newSessionRuntimeReconciliation';
 import { buildComposerPaletteCacheKey } from '@/session/composerPaletteCache';
 import { newSessionDraft } from './fixtures/newSession';
 import { modelNeedsReselection } from '../session/modelReselection';
@@ -611,6 +611,34 @@ describe('pickAgentDefaultRuntime', () => {
     expect(runtime).toEqual({ agentKind: 'codex', model: 'gpt-5.4', effort: 'high', providerId: 'prov-gpt-5.4' });
   });
 
+  it('prefers the remembered model effort over the host draft effort', () => {
+    const runtime = pickAgentDefaultRuntime({ providers: ([modelRow('gpt-5.4', ['low', 'medium', 'high'], 'medium')]).map((row: ProviderModelRow) => row.provider),
+      agentKind: 'codex',
+      hostRuntime: hostRuntime('codex', 'gpt-5.4', { effort: 'medium' }),
+      modelRows: [modelRow('gpt-5.4', ['low', 'medium', 'high'], 'medium')],
+      currentEffort: 'medium',
+      catalogReady: true,
+      getRememberedEffort: (_agent, _provider, model) => model === 'gpt-5.4' ? 'high' : undefined,
+    });
+    expect(runtime).toEqual({ agentKind: 'codex', model: 'gpt-5.4', effort: 'high', providerId: 'prov-gpt-5.4' });
+  });
+
+  it('rejects a remembered effort unsupported by the flat model in the recent-default branch', () => {
+    const flat = (id: string, efforts: string[], defaultEffort: string): MobileModelOption => ({
+      id, label: id, efforts, effortDisplayNames: {}, defaultEffort, supportsFastMode: false,
+    } as MobileModelOption);
+    const runtime = pickAgentDefaultRuntime({ providers: [],
+      agentKind: 'claude-code',
+      hostRuntime: hostRuntime('claude-code', 'a', { effort: 'medium' }),
+      modelRows: [],
+      currentEffort: 'medium',
+      catalogReady: false,
+      flatModels: [flat('a', ['low', 'medium'], 'medium')],
+      getRememberedEffort: () => 'high',
+    });
+    expect(runtime).toEqual({ agentKind: 'claude-code', model: 'a', effort: 'medium', providerId: null });
+  });
+
   it('reconciles the recent effort down to the model default when unsupported', () => {
     const runtime = pickAgentDefaultRuntime({ providers: ([modelRow('gpt-5.4', ['low', 'medium'], 'low')]).map((row: ProviderModelRow) => row.provider),
       agentKind: 'codex',
@@ -1008,6 +1036,35 @@ describe('resolveNewSessionAutoDefault', () => {
         providerId: 'prov-gpt-5.4',
       },
     });
+  });
+
+  it('prefers the remembered model effort over the host default effort', () => {
+    const result = resolveNewSessionAutoDefault({ providers: ([modelRow('gpt-5.4', ['low', 'medium', 'high'], 'medium')]).map((row: ProviderModelRow) => row.provider),
+      ...baseInput,
+      rowsAgentKind: 'codex',
+      hostRuntime: hostRuntime('codex', 'gpt-5.4', { effort: 'medium' }),
+      modelRows: [modelRow('gpt-5.4', ['low', 'medium', 'high'], 'medium')],
+      getRememberedEffort: (_agent, _provider, model) => model === 'gpt-5.4' ? 'high' : undefined,
+    });
+    expect(result?.patch).toMatchObject({ model: 'gpt-5.4', effort: 'high' });
+  });
+
+  it('validates the remembered effort against flat capability models instead of accepting it', () => {
+    const flat: MobileModelOption = {
+      id: 'gpt-5.4', label: 'GPT', efforts: ['low', 'medium'], effortDisplayNames: {},
+      defaultEffort: 'medium', supportsFastMode: false,
+    };
+    const result = resolveNewSessionAutoDefault({
+      providers: [],
+      ...baseInput,
+      rowsAgentKind: 'codex',
+      hostRuntime: hostRuntime('codex', 'gpt-5.4', { effort: 'medium' }),
+      modelRows: [],
+      catalogReady: false,
+      availableModels: [flat],
+      getRememberedEffort: (_agent, _provider, model) => model === 'gpt-5.4' ? 'high' : undefined,
+    });
+    expect(result?.patch).toMatchObject({ model: 'gpt-5.4', effort: 'medium' });
   });
 
   it('intent ①a: a host default is the only default — task history no longer steers it', () => {
@@ -1986,6 +2043,30 @@ describe('new session model', () => {
     expect(pickInitialNewSessionWorkspace('', options)).toBe('/repo/app');
   });
 
+  it('lists projects when a task row carries missing or numeric times', () => {
+    const recent = Date.parse('2026-01-01T00:05:00.000Z');
+    const rows = [
+      remoteSession('no-times', {
+        workingDir: '/repo/no-times', createdAt: undefined, updatedAt: undefined,
+      } as unknown as Partial<RemoteSession>),
+      remoteSession('no-times-worktree', {
+        projectDir: '/repo/no-times', createdAt: undefined, updatedAt: undefined,
+      } as unknown as Partial<RemoteSession>),
+      remoteSession('numeric', {
+        workingDir: '/repo/numeric', userSendAt: recent, createdAt: undefined, updatedAt: undefined,
+      } as unknown as Partial<RemoteSession>),
+      remoteSession('older', { workingDir: '/repo/older', userSendAt: '2026-01-01T00:01:00.000Z' }),
+      remoteSession('newer', { workingDir: '/repo/newer', userSendAt: '2026-01-01T00:09:00.000Z' }),
+    ];
+
+    expect(buildNewSessionProjectOptions({ sessions: rows }).map(({ workingDir, lastActivityAt }) => [workingDir, lastActivityAt])).toEqual([
+      ['/repo/newer', '2026-01-01T00:09:00.000Z'],
+      ['/repo/numeric', '2026-01-01T00:05:00.000Z'],
+      ['/repo/older', '2026-01-01T00:01:00.000Z'],
+      ['/repo/no-times', ''],
+    ]);
+  });
+
   it('deduplicates registered projects against session projects by project directory (#13362)', () => {
     const options = buildNewSessionProjectOptions({
       sessions: [remoteSession('app', {
@@ -2080,7 +2161,7 @@ describe('new session model', () => {
     const hookBlock = source.slice(hookStart, optionsStart);
     expect(hookBlock).toContain('deviceAvailable,');
     expect(hookBlock).toContain('deviceConnectionEpoch,');
-    expect(source).toContain('getConnectionEpoch?.(selectedDeviceId) ?? connectionEpoch');
+    expect(source).toContain('useDeviceLinkNewSessionState(selectedDeviceId)');
 
     const optionsBlock = source.slice(optionsStart, source.indexOf('\n  );', optionsStart));
     expect(optionsBlock).toContain('registered: registeredProjects.rows,');
@@ -2496,7 +2577,7 @@ describe('new session worktree wiring (source locks)', () => {
 
   it('keeps delete available when back-to-edit cleanup fails', () => {
     const sessionSource = readTextLf(resolve(process.cwd(), 'app/sessions/[sessionId].tsx'), 'utf8');
-    const actionsStart = sessionSource.indexOf('const deleteAction = <ErrorNoticeAction');
+    const actionsStart = sessionSource.indexOf('const deleteAction = <MessageDeleteMenu');
     const editStart = sessionSource.indexOf('if (isReturningOutboxCreationToEdit(failedCreationRecord))', actionsStart);
     expect(editStart).toBeGreaterThan(actionsStart);
     expect(sessionSource.slice(actionsStart, editStart)).toContain('removeOutboxItem(failedCreationRecord.item.clientId)');
@@ -2767,6 +2848,68 @@ describe('fast memory restore wiring (source locks)', () => {
   });
 });
 
+describe('effort memory restore', () => {
+  it('applies remembered effort after hydration only for an untouched supported model', () => {
+    const rows = flattenProviderSections(buildMobileModelSections({
+      agentKind: 'codex', providers: [{
+        id: 'openai', name: 'OpenAI', connected: true, agents: ['codex'],
+        source: 'builtin', auth: { method: 'oauth' },
+        routing: { codex: { upstream: 'https://example.test', authStrategy: 'oauth-passthrough' } },
+        models: { codex: [{ id: 'gpt', name: 'GPT', contextWindow: 1000,
+          efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' }] },
+      }],
+    }).sections);
+    let draft = newSessionDraft({ agentKind: 'codex', model: 'gpt', providerId: 'openai', effort: 'medium' });
+    let remembered: string | undefined = 'high';
+    let touched = false;
+    const restore = () => restoreNewSessionEffortPreference({
+      selectedDeviceId: 'host', draft, activeSourceId: 'openai', modelRows: rows,
+      draftMemory: { getEffort: () => remembered }, userTouched: touched,
+      setDraft: update => { draft = typeof update === 'function' ? update(draft) : update; },
+    });
+    restore();
+    expect(draft.effort).toBe('high');
+    remembered = undefined;
+    draft = { ...draft, effort: 'medium' };
+    touched = true;
+    restore();
+    expect(draft.effort).toBe('medium');
+    touched = false;
+    remembered = 'low';
+    restore();
+    expect(draft.effort).toBe('low');
+  });
+
+  it('validates remembered effort against flat capability models when catalog rows are unavailable', () => {
+    const availableModels = [{
+      id: 'gpt', label: 'GPT', efforts: ['low', 'medium'], effortDisplayNames: {},
+      defaultEffort: 'medium', supportsFastMode: false,
+    }] as MobileModelOption[];
+    let draft = newSessionDraft({ agentKind: 'codex', model: 'gpt', providerId: 'openai', effort: 'medium' });
+    let remembered: string | undefined = 'high';
+    const restore = () => restoreNewSessionEffortPreference({
+      selectedDeviceId: 'host', draft, activeSourceId: 'openai', modelRows: [], availableModels,
+      draftMemory: { getEffort: () => remembered }, userTouched: false,
+      setDraft: update => { draft = typeof update === 'function' ? update(draft) : update; },
+    });
+    restore();
+    expect(draft.effort).toBe('medium');
+    remembered = 'low';
+    restore();
+    expect(draft.effort).toBe('low');
+  });
+
+  it('defers effort restoration when neither catalog rows nor flat capability models are known', () => {
+    let draft = newSessionDraft({ agentKind: 'codex', model: 'gpt', providerId: 'openai', effort: 'medium' });
+    restoreNewSessionEffortPreference({
+      selectedDeviceId: 'host', draft, activeSourceId: 'openai', modelRows: [], availableModels: [],
+      draftMemory: { getEffort: () => 'high' }, userTouched: false,
+      setDraft: update => { draft = typeof update === 'function' ? update(draft) : update; },
+    });
+    expect(draft.effort).toBe('medium');
+  });
+});
+
 describe('compensatePrecreatedWorktree —— 设备切换补偿分阶段(独立 review P1-3)', () => {
   const ack = { discarded: true as const };
   const base = {
@@ -2917,6 +3060,29 @@ describe('new.tsx worktree 探测 effect 的离线起始态(#4046,源码契约)'
     ]) {
       expect(deps, `effect deps 应包含 ${dep}`).toContain(dep);
     }
+  });
+
+  it('keeps firstMessage typing subscriptions isolated outside NewRemoteSessionScreen render boundary', () => {
+    const screenStart = source.indexOf('export default function NewRemoteSessionScreen()');
+    const paletteStart = source.indexOf('function NewSessionComposerPalette(');
+    const inputStart = source.indexOf('function NewSessionComposerInput(');
+    const goalStart = source.indexOf('function NewSessionGoalSheetForm(');
+    expect(screenStart).toBeGreaterThan(-1);
+    expect(paletteStart).toBeGreaterThan(screenStart);
+    expect(inputStart).toBeGreaterThan(paletteStart);
+    expect(goalStart).toBeGreaterThan(inputStart);
+    const screenBody = source.slice(screenStart, paletteStart);
+    const paletteBody = source.slice(paletteStart, inputStart);
+    const inputBody = source.slice(inputStart, goalStart);
+    expect(screenBody).not.toContain('useSyncExternalStore(firstMessageStore.subscribe');
+    expect(screenBody).not.toContain('useMobileVoiceRecordingTimer(');
+    expect(screenBody).toContain('<NewSessionComposerPalette');
+    expect(screenBody).toContain('<NewSessionComposerInput');
+    expect(screenBody).toContain('<NewSessionGoalSheetForm');
+    expect(screenBody).toContain('effectiveDraft = { ...effectiveDraft, firstMessage: firstMessageRef.current };');
+    expect(paletteBody).toContain('useSyncExternalStore(store.subscribe, store.getText)');
+    expect(source.slice(goalStart)).toContain('useSyncExternalStore(store.subscribe, store.getText)');
+    expect(inputBody).toContain('useSyncExternalStore(\n    store.subscribe,\n    store.getSnapshot,');
   });
 });
 
@@ -3267,5 +3433,64 @@ describe('xAI Grok fallback-only default selection on mobile', () => {
       model: 'grok-4.7',
       effort: 'high',
     });
+  });
+
+  it('preserves explicit and cross-harness new-session model selections across transient catalog refreshes', () => {
+    const auto = 'auto/group-1';
+    const provider = (id: string, source: 'organization' | 'builtin', models: string[]) => ({
+      id,
+      name: id,
+      source,
+      connected: true,
+      agents: ['pi', 'claude-code'],
+      auth: { method: 'apiKey' },
+      routing: { pi: {}, 'claude-code': {} },
+      models: {
+        pi: models.map((m) => ({ id: m, name: m, efforts: ['medium', 'high'], defaultEffort: 'medium', contextWindow: 100_000 })),
+        'claude-code': [],
+      },
+    }) as unknown as ProviderModelRow['provider'];
+    const poolNew = provider('pool-new', 'organization', [auto]);
+    const poolOld = provider('pool-old', 'organization', []);
+    const piRows: ProviderModelRow[] = [{
+      provider: poolNew,
+      model: { id: auto, displayName: auto, efforts: ['medium', 'high'], defaultEffort: 'medium', contextWindow: 100_000 },
+    }];
+    const fresh: DeviceProvidersPayload = { providers: [poolNew, poolOld] };
+    const explicitAutoDraft = newSessionDraft({
+      agentKind: 'pi',
+      model: auto,
+      providerId: 'pool-old',
+      effort: 'high',
+      fastMode: true,
+    });
+
+    expect(
+      reconcileNewSessionCatalogDraft(explicitAutoDraft, [], fresh, {
+        rowsAgentKind: 'claude-code',
+        explicitModel: auto,
+      }),
+    ).toBe(explicitAutoDraft);
+
+    expect(
+      reconcileNewSessionCatalogDraft(explicitAutoDraft, piRows, fresh, {
+        rowsAgentKind: 'pi',
+        explicitModel: auto,
+      }),
+    ).toBe(explicitAutoDraft);
+
+    expect(
+      reconcileNewSessionCatalogDraft(explicitAutoDraft, [], fresh, {
+        rowsAgentKind: 'pi',
+        catalogLoading: true,
+      }),
+    ).toBe(explicitAutoDraft);
+
+    expect(
+      reconcileNewSessionCatalogDraft(explicitAutoDraft, piRows, fresh, {
+        rowsAgentKind: 'pi',
+        explicitModel: null,
+      }),
+    ).toMatchObject({ model: auto, providerId: 'pool-new' });
   });
 });

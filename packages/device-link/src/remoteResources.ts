@@ -1,4 +1,5 @@
 export const REMOTE_RESOURCE_PROTOCOL_VERSION = 1;
+export const COMPANION_DELETE_KEEP_PROJECT_PRIMITIVE = 'companion-delete-keep-project';
 
 export const REMOTE_RESOURCE_MANIFEST_CHANNEL = 'maker:remote-resources:manifest';
 export const REMOTE_RESOURCE_LIST_CHANNEL = 'maker:remote-resources:list';
@@ -55,11 +56,13 @@ export interface RemoteResourceDisplay {
   subtitle?: RemoteText;
   preview?: RemoteText;
   generation?: { phase: string; startedAt: number | null };
-  teammateActivity?: { phase: string };
+  teammateActivity?: { phase: string; hasPendingChoice?: boolean };
   timestamp?: number;
   lastReplyAt?: number;
   lastReadAt?: number;
   inboxSnooze?: { snoozedUntil: string | null; snoozedAt: string | null; userSendAt: string | null };
+  pinned?: boolean;
+  pinnedAt?: number;
   avatar?: RemoteResourceAvatar;
   status?: RemoteResourceStatus;
   badges?: RemoteResourceBadge[];
@@ -191,6 +194,7 @@ export interface RemoteResourceChangedPayload {
   collectionId: string;
   resourceRefs?: RemoteResourceRef[];
   revision?: string;
+  activity?: { kind: 'message'; sessionId: string } | { kind: 'read-position' };
 }
 
 const MAX_ID_CHARS = 160;
@@ -311,10 +315,16 @@ export function parseRemoteResourceChangedPayload(
     ? undefined
     : boundedText(record.revision, MAX_CURSOR_CHARS);
   if (record.revision !== undefined && revision === null) return null;
+  const hint = recordOf(record.activity);
+  const sessionId = boundedText(hint?.sessionId, MAX_ID_CHARS);
+  const activity: RemoteResourceChangedPayload['activity'] = hint?.kind === 'message' && sessionId?.trim()
+    ? { kind: 'message', sessionId }
+    : hint?.kind === 'read-position' ? { kind: 'read-position' } : undefined;
   return {
     collectionId,
     ...(resourceRefs ? { resourceRefs } : {}),
     ...(revision ? { revision } : {}),
+    ...(activity ? { activity } : {}),
   };
 }
 

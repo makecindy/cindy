@@ -72,6 +72,7 @@ import { WorkflowProgressTree } from './WorkflowProgressTree';
 import { requestChatTaskFocus } from './chatTaskFocusIntent';
 import { BashCommandDetail } from './BashCommandDetail';
 import { resolveSelectedTaskItem } from './selectedTask';
+import { findUnconfirmedCommands } from './unconfirmedCommands';
 
 const LIST_OUTPUT_POLL_LOCAL_MS = 3_000;
 const LIST_OUTPUT_POLL_REMOTE_MS = 10_000;
@@ -297,6 +298,7 @@ function parseTime(value: string | undefined): number | undefined {
 
 function BashTaskRow({
   item,
+  unconfirmed = false,
   sessionId,
   messages,
   remote,
@@ -305,6 +307,7 @@ function BashTaskRow({
   onOpen,
 }: {
   item: SessionTaskItem;
+  unconfirmed?: boolean;
   sessionId: string | null;
   messages: readonly ChatMessage[];
   remote: boolean;
@@ -337,7 +340,7 @@ function BashTaskRow({
       metaParts.push(t('chat.backgroundCommands.outputAgo', { time: formatTaskElapsed(ageMs, t) }));
     }
   } else {
-    metaParts.push(t(`chat.agentTask.status.${item.status}`));
+    metaParts.push(unconfirmed ? t('rightSidebar.backgroundTasks.unconfirmed') : t(`chat.agentTask.status.${item.status}`));
     const exitCode = parseBackgroundCommandExitCode(update?.summary);
     if (exitCode !== undefined) metaParts.push(t('rightSidebar.backgroundTasks.exitCode', { code: exitCode }));
     const endedAtMs = parseTime(update?.updatedAt);
@@ -345,7 +348,7 @@ function BashTaskRow({
       metaParts.push(formatTaskElapsed(endedAtMs - startedAtMs, t));
     }
   }
-  const StatusIcon = statusIcon(item.status);
+  const StatusIcon = unconfirmed ? CircleDashed : statusIcon(item.status);
   const KindIcon = service ? Server : SquareTerminal;
 
   return (
@@ -542,8 +545,8 @@ export function BackgroundTasksBody({
   const inputs = useSessionTaskInputs(sessionId, !visible);
 
   useEffect(() => {
-    if (!sessionId) return;
-    const dispose = visible ? makerChatStore.enterView(sessionId) : undefined;
+    if (!sessionId || !visible) return;
+    const dispose = makerChatStore.enterView(sessionId);
     makerChatStore.ensureInitialMessages(sessionId);
     return dispose;
   }, [sessionId, visible]);
@@ -562,7 +565,7 @@ export function BackgroundTasksBody({
       }`
     : 'local';
   useEffect(() => {
-    if (!sessionId) return;
+    if (!sessionId || !visible) return;
     let disposed = false;
     const staleRunningCandidates = isRemoteSessionSticky(sessionId)
       ? undefined
@@ -588,7 +591,7 @@ export function BackgroundTasksBody({
     return () => {
       disposed = true;
     };
-  }, [sessionId, taskUpdatesEmpty, deviceConnectivity]);
+  }, [sessionId, taskUpdatesEmpty, deviceConnectivity, visible]);
 
   const { running, completed } = useMemo(
     () =>
@@ -610,7 +613,7 @@ export function BackgroundTasksBody({
     setFileStatusByTaskId(new Map());
   }, [sessionId, deviceConnectivity]);
   useEffect(() => {
-    if (!sessionId) return;
+    if (!sessionId || !visible) return;
     const pending: string[] = [];
     const consider = (it: SessionTaskItem) => {
       if (it.kind !== 'workflow' || !it.taskId) return;
@@ -624,16 +627,25 @@ export function BackgroundTasksBody({
     if (pending.length === 0) return;
     let disposed = false;
     let inFlightIndex = -1;
+    let inFlightCompleted = false;
     void (async () => {
       for (let i = 0; i < pending.length; i++) {
         if (disposed) return;
         inFlightIndex = i;
+        inFlightCompleted = false;
         const taskId = pending[i];
         let mapped: ReturnType<typeof fileStatusToTaskStatus> = null;
         try {
           const progress = await getWorkflowProgressFor(sessionId, taskId);
           mapped = fileStatusToTaskStatus(progress?.status);
+          inFlightCompleted = true;
         } catch {
+          fileStatusRequestedRef.current.delete(taskId);
+          continue;
+        }
+        if (disposed) {
+          fileStatusRequestedRef.current.delete(taskId);
+          return;
         }
         if (mapped) {
           const status = mapped;
@@ -648,11 +660,12 @@ export function BackgroundTasksBody({
     })();
     return () => {
       disposed = true;
-      for (let i = inFlightIndex + 1; i < pending.length; i++) {
+      const startIndex = inFlightIndex >= 0 && !inFlightCompleted ? inFlightIndex : inFlightIndex + 1;
+      for (let i = startIndex; i < pending.length; i++) {
         fileStatusRequestedRef.current.delete(pending[i]);
       }
     };
-  }, [sessionId, completed, running, deviceConnectivity]);
+  }, [sessionId, completed, running, deviceConnectivity, visible]);
   const { runningResolved, completedResolved } = useMemo(() => {
     if (fileStatusByTaskId.size === 0) {
       return { runningResolved: running, completedResolved: completed };
@@ -675,6 +688,17 @@ export function BackgroundTasksBody({
       completedResolved: moved.length > 0 ? [...moved, ...completedPatched] : completedPatched,
     };
   }, [running, completed, fileStatusByTaskId]);
+
+  const unconfirmedCommands = useMemo(
+    () => findUnconfirmedCommands(completedResolved, inputs.messages, inputs.taskUpdates),
+    [completedResolved, inputs.messages, inputs.taskUpdates],
+  );
+  const settledItems = useMemo(
+    () => unconfirmedCommands.size === 0
+      ? completedResolved
+      : completedResolved.filter((item) => !unconfirmedCommands.has(item)),
+    [completedResolved, unconfirmedCommands],
+  );
 
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [syntheticFocusItem, setSyntheticFocusItem] = useState<SessionTaskItem | null>(null);
@@ -745,6 +769,7 @@ export function BackgroundTasksBody({
       <BashCommandDetail
         key={selectedItem.key}
         item={selectedItem}
+        unconfirmed={unconfirmedCommands.has(selectedItem)}
         sessionId={sessionId}
         messages={inputs.messages}
         remote={remote}
@@ -805,10 +830,28 @@ export function BackgroundTasksBody({
           ))}
         </>
       )}
-      {completedResolved.length > 0 && (
+      {unconfirmedCommands.size > 0 && (
+        <>
+          <SectionHeader label={t('rightSidebar.backgroundTasks.unconfirmed')} />
+          {[...unconfirmedCommands].map((item) => (
+            <BashTaskRow
+              key={item.key}
+              item={item}
+              unconfirmed
+              sessionId={sessionId}
+              messages={inputs.messages}
+              remote={remote}
+              snapshot={undefined}
+              now={listNow}
+              onOpen={handleOpenWorkflow}
+            />
+          ))}
+        </>
+      )}
+      {settledItems.length > 0 && (
         <>
           <SectionHeader label={t('rightSidebar.backgroundTasks.completed')} />
-          {completedResolved.map((item) => (
+          {settledItems.map((item) => (
             item.kind === 'bash' ? (
               <BashTaskRow
                 key={item.key}

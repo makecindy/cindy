@@ -1,16 +1,10 @@
-import fs from 'node:fs';
-import fsp from 'node:fs/promises';
-import path from 'node:path';
-
 import { app } from 'electron';
 
 import { createPeerRestartClientObserver } from './peerRestartNotice.js';
 import {
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
-  PROVIDER_METADATA_TRUST_MS,
   DeviceLinkClient,
   DeviceLinkError,
-  isProviderAccessDeniedError,
   normalizeAgentNetReportedName,
   PROVIDER_SHARE_RELAY_CAPABILITY,
   parseProviderSharePeer,
@@ -34,6 +28,21 @@ import { desktopDirectRuntime } from './directLink.js';
 import { type ProviderMetadataReadOptions, invokeProviderMetadataContinuity } from './providerMetadataContinuity.js';
 import { fetchIdentityCard, rethrowProviderShareError, sha256Hex } from './providerShareApi.js';
 import type { ProviderShareRegionBudget } from '../../shared/providerShare.js';
+import {
+  applyCrossRegionListFailure,
+  applyCrossRegionListSuccess,
+  createCrossRegionMarkerStore,
+  createCrossRegionViewAnchors,
+  crossRegionMarkerPath,
+  hasUnconfirmedCrossRegionList,
+  isAuthoritativeCrossRegionListDenial,
+  loadedCrossRegions,
+  membershipConfirmedCrossRegions,
+  nodeCrossRegionMarkerFs,
+  parseCrossRegionMarkerRecords,
+  unavailableCrossRegionShareIds,
+  type CrossRegionViewAnchor,
+} from './providerShareCrossRegionCore.js';
 
 const log = createLogger('provider-share:cross-region');
 
@@ -43,6 +52,8 @@ const API_PREFIX = '/api/device-link/provider-shares/x';
 const WS_PATH = '/api/device-link/ws';
 const CREDENTIAL_REFRESH_MARGIN_MS = 60 * 60_000;
 const SESSION_REFRESH_MS = 12 * 60 * 60_000;
+const SESSION_RETRY_MIN_MS = 60_000;
+const DIRECTORY_REFRESH_MARGIN_MS = 5 * 60_000;
 const EMPTY_DISCOVERY_MIN_MS = 30 * 60_000;
 const EMPTY_DISCOVERY_JITTER_MS = 30 * 60_000;
 const FAILURE_BACKOFF_BASE_MS = 60_000;
@@ -53,7 +64,6 @@ const RATE_LIMIT_BACKOFF_MAX_MS = 60 * 60_000;
 const RATE_LIMIT_JITTER_MIN_MS = 60_000;
 const RATE_LIMIT_JITTER_MAX_MS = 5 * 60_000;
 const ONLINE_WAIT_MS = 8_000;
-const MARKER_FILE = 'provider-share-regions.json';
 const GROUP_RECOVERY_INTERVAL_MS = 30_000;
 
 export interface CrossRegionPeerRestartEvent {
@@ -72,6 +82,9 @@ interface RegionState {
   apiBase: string;
   credential: string | null;
   expiresAt: number;
+  directoryReadSupported: boolean;
+  sessionRenewAt: { wall: number; mono: number };
+  readingDirectory: boolean;
   shares: ProviderShareReceived[];
   client: DeviceLinkClient | null;
   refreshing: Promise<void> | null;
@@ -82,7 +95,7 @@ interface RegionState {
   lastFailureWasNetwork: boolean;
   loaded: boolean;
   listConfirmed: boolean;
-  viewAnchor: ViewAnchor | null;
+  viewAnchor: CrossRegionViewAnchor | null;
   requestRevision: number;
 }
 
@@ -106,18 +119,9 @@ interface Runtime {
   nextGroupRecoveryAt: number;
 }
 
-interface ViewAnchor {
-  id: string;
-  order: number;
-  region: Region;
-  wall: number;
-  mono: number;
-}
-
 let runtime: Runtime | null = null;
 let userDataDir: string | null = null;
-let markerWrites: Promise<void> = Promise.resolve();
-let viewAnchorSequence = 0;
+const viewAnchors = createCrossRegionViewAnchors();
 const rateLimitCooldowns = new Map<string, RateLimitCooldown>();
 
 function randomJitterMs(spanMs: number): number {
@@ -201,19 +205,6 @@ function computeFailureBackoffMs(
   return baseMs + randomJitterMs(Math.round(baseMs * FAILURE_BACKOFF_JITTER_RATIO));
 }
 
-function makeViewAnchor(region: Region, wall: number, mono: number): ViewAnchor {
-  const order = ++viewAnchorSequence;
-  return { id: 'cross:' + region + ':' + wall + ':' + mono + ':' + order, order, region, wall, mono };
-}
-
-function viewAnchorBudget(anchor: ViewAnchor): ProviderShareRegionBudget {
-  const generatedAt = Date.now();
-  const remainingMs = Math.max(0, Math.min(
-    PROVIDER_METADATA_TRUST_MS - Math.max(0, generatedAt - anchor.wall),
-    PROVIDER_METADATA_TRUST_MS - Math.max(0, performance.now() - anchor.mono),
-  ));
-  return { id: anchor.id, order: anchor.order, remainingMs, generatedAt };
-}
 let sharePermissionSequence = 0;
 const sharePermissionEpochs = new WeakMap<ProviderShareReceived, number>();
 let hostOnlineSequence = 0;
@@ -264,67 +255,19 @@ function current(rt: Runtime): boolean {
   return runtime === rt && !rt.stopped && getAuthState().isAuthenticated && accountKey() === rt.account;
 }
 
-function isAuthoritativeShareListDenial(error: unknown): boolean {
-  const row = error && typeof error === 'object'
-    ? error as { code?: unknown; message?: unknown; status?: unknown; statusCode?: unknown } : {};
-  if (row.code === 'PROVIDER_SHARE_CROSS_REGION_DISABLED'
-    || (typeof row.message === 'string' && row.message.startsWith('[PROVIDER_SHARE_CROSS_REGION_DISABLED]'))) {
-    return false;
-  }
-  const status = row.statusCode ?? row.status;
-  return isProviderAccessDeniedError(error) || status === 401 || status === 403;
-}
+const markers = createCrossRegionMarkerStore({
+  file: () => crossRegionMarkerPath(userDataDir),
+  fs: nodeCrossRegionMarkerFs,
+  preserve: false,
+});
+const writeMarker = markers.write;
 
-function markerPath(): string | null {
-  return userDataDir ? path.join(userDataDir, 'remote-agent', MARKER_FILE) : null;
-}
-
-function readMarkers(field: 'accounts' | 'emptyAccounts' = 'accounts', file = markerPath()): Record<string, Region[]> {
+function readMarkers(field: 'accounts' | 'emptyAccounts' = 'accounts', file = crossRegionMarkerPath(userDataDir)): Record<string, Region[]> {
   if (!file) return {};
   try {
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as { version?: unknown; accounts?: unknown; emptyAccounts?: unknown };
-    const records = parsed[field];
-    if (parsed.version !== 1 || !records || typeof records !== 'object') return {};
-    const out: Record<string, Region[]> = {};
-    for (const [key, value] of Object.entries(records as Record<string, unknown>)) {
-      if (!/^[a-f0-9]{64}$/.test(key) || !Array.isArray(value)) continue;
-      out[key] = value.filter((item): item is Region => item === 'cn' || item === 'global');
-    }
-    return out;
+    return parseCrossRegionMarkerRecords(nodeCrossRegionMarkerFs.readText(file), field);
   } catch {
     return {};
-  }
-}
-
-function writeMarker(account: string, region: Region, present: boolean, confirmedEmpty = false, isCurrent = () => true): Promise<void> {
-  const file = markerPath();
-  if (!file) return Promise.resolve();
-  const write = markerWrites.then(() => writeMarkerFile(file, account, region, present, confirmedEmpty, isCurrent));
-  markerWrites = write.catch(() => undefined);
-  return write;
-}
-
-async function writeMarkerFile(file: string, account: string, region: Region, present: boolean, confirmedEmpty: boolean, isCurrent: () => boolean): Promise<void> {
-  if (!isCurrent()) return;
-  const markers = readMarkers('accounts', file);
-  const emptyAccounts = readMarkers('emptyAccounts', file);
-  const emptyRegions = new Set(emptyAccounts[account] ?? []);
-  if (confirmedEmpty && !present) emptyRegions.add(region);
-  else emptyRegions.delete(region);
-  if (emptyRegions.size > 0) emptyAccounts[account] = [...emptyRegions];
-  else delete emptyAccounts[account];
-  const regions = new Set(markers[account] ?? []);
-  if (present) regions.add(region);
-  else regions.delete(region);
-  if (regions.size > 0) markers[account] = [...regions];
-  else delete markers[account];
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  await fsp.mkdir(path.dirname(file), { recursive: true });
-  try {
-    await fsp.writeFile(tmp, JSON.stringify({ version: 1, accounts: markers, emptyAccounts }), { encoding: 'utf8', mode: 0o600 });
-    if (isCurrent()) await fsp.rename(tmp, file);
-  } finally {
-    await fsp.rm(tmp, { force: true }).catch(() => undefined);
   }
 }
 
@@ -502,7 +445,9 @@ function createClient(rt: Runtime, state: RegionState): DeviceLinkClient {
     authorizationScheme: 'ProviderShareGuest',
     getToken: async () => {
       if (!current(rt)) return null;
-      if (!state.credential || Date.now() > state.expiresAt - CREDENTIAL_REFRESH_MARGIN_MS) await refreshRegion(rt, state.region);
+      if (!state.credential || Date.now() > state.expiresAt - CREDENTIAL_REFRESH_MARGIN_MS) {
+        await refreshRegion(rt, state.region, { renewCredential: true });
+      }
       return state.credential;
     },
     getHello: () => ({
@@ -557,8 +502,12 @@ function scheduleRefresh(rt: Runtime, state: RegionState): void {
   if (state.timer) clearTimeout(state.timer);
   state.timer = null;
   if (!current(rt)) return;
+  const sessionDelay = Math.max(sessionRefreshDelay(state),
+    state.sessionRenewAt.mono - SESSION_REFRESH_MS + SESSION_RETRY_MIN_MS - performance.now());
   const baseDelay = state.shares.length > 0
-    ? SESSION_REFRESH_MS
+    ? state.directoryReadSupported && state.viewAnchor
+      ? Math.min(sessionDelay, Math.max(60_000, viewAnchors.budget(state.viewAnchor).remainingMs - DIRECTORY_REFRESH_MARGIN_MS))
+      : sessionDelay
     : EMPTY_DISCOVERY_MIN_MS + randomJitterMs(EMPTY_DISCOVERY_JITTER_MS);
   const cooldown = getActiveRateLimitCooldown(rt.account, state.region);
   const delay = cooldown ? Math.max(baseDelay, cooldown.remainingMs) : baseDelay;
@@ -566,15 +515,20 @@ function scheduleRefresh(rt: Runtime, state: RegionState): void {
   (state.timer as { unref?: () => void }).unref?.();
 }
 
-function initialRegionState(region: Region, loaded = false): RegionState {
-  return { region, apiBase: '', credential: null, expiresAt: 0, shares: [], client: null, refreshing: null, refreshingRevision: 0, timer: null, failures: 0, rateLimitFailures: 0, lastFailureWasNetwork: false, loaded, viewAnchor: null, requestRevision: 0,
-    listConfirmed: false };
+function sessionRefreshDelay(state: RegionState): number {
+  const renewIn = Math.min(state.sessionRenewAt.wall - Date.now(), state.sessionRenewAt.mono - performance.now());
+  return Math.max(0, state.credential ? Math.min(renewIn, state.expiresAt - CREDENTIAL_REFRESH_MARGIN_MS - Date.now()) : renewIn);
 }
 
-function refreshRegion(rt: Runtime, region: Region, options?: { force?: boolean }): Promise<void> {
+function initialRegionState(region: Region, loaded = false): RegionState {
+  return { region, apiBase: '', credential: null, expiresAt: 0, shares: [], client: null, refreshing: null, refreshingRevision: 0, timer: null, failures: 0, rateLimitFailures: 0, lastFailureWasNetwork: false, loaded, viewAnchor: null, requestRevision: 0,
+    listConfirmed: false, directoryReadSupported: false, sessionRenewAt: { wall: 0, mono: 0 }, readingDirectory: false };
+}
+
+function refreshRegion(rt: Runtime, region: Region, options?: { force?: boolean; renewCredential?: boolean }): Promise<void> {
   let state = rt.regions.get(region);
   if (state?.refreshing) {
-    return state.refreshingRevision === state.requestRevision ? state.refreshing
+    return state.refreshingRevision === state.requestRevision && !(options?.renewCredential && state.readingDirectory) ? state.refreshing
       : state.refreshing.then(() => current(rt) ? refreshRegion(rt, region, options) : undefined);
   }
   if (!state) {
@@ -595,6 +549,9 @@ function refreshRegion(rt: Runtime, region: Region, options?: { force?: boolean 
   target.timer = null;
   const revision = target.requestRevision;
   target.refreshingRevision = revision;
+  const directoryCredential = !options?.renewCredential && target.directoryReadSupported && sessionRefreshDelay(target) > 0
+    ? target.credential : null;
+  target.readingDirectory = directoryCredential !== null;
   const isCurrent = () => current(rt) && target.requestRevision === revision;
   const run = (async () => {
     const requestedWall = Date.now();
@@ -602,12 +559,12 @@ function refreshRegion(rt: Runtime, region: Region, options?: { force?: boolean 
     try {
       const deviceId = getDeviceId();
       if (!deviceId) return;
-      const base = await peerApiBase(region);
+      const base = directoryCredential ? target.apiBase : await peerApiBase(region);
       if (!isCurrent()) return;
-      const identityCard = await fetchIdentityCard('share-session', sha256Hex(deviceId));
+      const identityCard = directoryCredential ? null : await fetchIdentityCard('share-session', sha256Hex(deviceId));
       if (!isCurrent()) return;
       const requestedHostOnlineSequence = hostOnlineSequence;
-      const value = await peerRequest(base, '/session', {
+      const value = directoryCredential ? await peerRequest(base, '/directory', {}, directoryCredential) : await peerRequest(base, '/session', {
         identityCard,
         deviceId,
         deviceName: normalizeAgentNetReportedName(deviceName(), 'Cindy'),
@@ -615,8 +572,10 @@ function refreshRegion(rt: Runtime, region: Region, options?: { force?: boolean 
       });
       if (!isCurrent()) return;
       const shares = providerShareParsers.receivedList(value);
-      const credential = value.credential === null || value.credential === undefined ? null : providerShareParsers.secret(value.credential);
-      const expiresAt = credential ? Date.parse(providerShareParsers.timestamp(value.expiresAt)) : 0;
+      const credential = directoryCredential ? (shares.length > 0 ? directoryCredential : null)
+        : value.credential === null || value.credential === undefined ? null : providerShareParsers.secret(value.credential);
+      const expiresAt = directoryCredential ? (credential ? target.expiresAt : 0)
+        : credential ? Date.parse(providerShareParsers.timestamp(value.expiresAt)) : 0;
       state = target;
       state.failures = 0;
       state.rateLimitFailures = 0;
@@ -624,11 +583,13 @@ function refreshRegion(rt: Runtime, region: Region, options?: { force?: boolean 
       state.apiBase = base;
       state.credential = credential;
       state.expiresAt = expiresAt;
+      if (!directoryCredential) {
+        state.directoryReadSupported = value.directoryReadSupported === true;
+        state.sessionRenewAt = { wall: requestedWall + SESSION_REFRESH_MS, mono: requestedMono + SESSION_REFRESH_MS };
+      }
       const previousShares = state.shares;
-      state.shares = preserveNewerHostOnline(previousShares, shares, requestedHostOnlineSequence);
-      state.listConfirmed = true;
+      applyCrossRegionListSuccess(state, preserveNewerHostOnline(previousShares, shares, requestedHostOnlineSequence));
       noteSharePermissions(previousShares, state.shares);
-      state.loaded = true;
       if (shares.length === 0 || !credential) {
         state.client?.stop();
         state.client = null;
@@ -636,7 +597,7 @@ function refreshRegion(rt: Runtime, region: Region, options?: { force?: boolean 
       await writeMarker(rt.account, region, shares.length > 0 && !!credential, shares.length === 0, isCurrent).catch((error) =>
         log.warn('cross-region marker write failed', { error: String(error) }));
       if (!isCurrent()) return;
-      state.viewAnchor = makeViewAnchor(region, requestedWall, requestedMono);
+      state.viewAnchor = viewAnchors.make(region, requestedWall, requestedMono);
       if (shares.length > 0 && credential && !state.client) {
         state.client = createClient(rt, state);
       }
@@ -651,8 +612,8 @@ function refreshRegion(rt: Runtime, region: Region, options?: { force?: boolean 
         recordRateLimitCooldown(rt.account, region, delayMs, nextRateLimitFailures);
       }
       if (isCurrent()) {
-        const wasConfirmed = target.listConfirmed;
-        target.listConfirmed = false;
+        const authoritativeDenial = isAuthoritativeCrossRegionListDenial(error);
+        const { wasConfirmed } = applyCrossRegionListFailure(target, authoritativeDenial);
         const activeCooldown = getActiveRateLimitCooldown(rt.account, region);
         const effectiveDelayMs = activeCooldown ? Math.max(delayMs, activeCooldown.remainingMs) : delayMs;
         log.warn('cross-region session refresh failed', {
@@ -661,9 +622,7 @@ function refreshRegion(rt: Runtime, region: Region, options?: { force?: boolean 
           retryInMs: effectiveDelayMs,
           error: error instanceof Error ? error.message : String(error),
         });
-        if (isAuthoritativeShareListDenial(error)) {
-          target.shares = [];
-          target.loaded = true;
+        if (authoritativeDenial) {
           target.client?.stop();
           target.client = null;
           target.credential = null;
@@ -778,12 +737,12 @@ export function isCrossRegionReceivedComplete(): boolean {
 
 export function getConfirmedCrossRegionReceivedRegions(): Region[] {
   const rt = runtime;
-  return rt && current(rt) ? [...rt.regions.values()].filter((state) => state.loaded).map((state) => state.region) : [];
+  return rt && current(rt) ? loadedCrossRegions(rt.regions.values()) : [];
 }
 
 export function getMembershipConfirmedCrossRegionReceivedRegions(): Region[] {
   const rt = runtime;
-  return rt && current(rt) ? [...rt.regions.values()].filter(state => state.loaded && state.listConfirmed).map(state => state.region) : [];
+  return rt && current(rt) ? membershipConfirmedCrossRegions(rt.regions.values()) : [];
 }
 
 export function isCrossRegionShareListUnavailable(shareId: string): boolean {
@@ -792,13 +751,13 @@ export function isCrossRegionShareListUnavailable(shareId: string): boolean {
 
 export function hasUnconfirmedCrossRegionReceivedList(): boolean {
   const rt = runtime;
-  return !!rt && current(rt) && [...rt.regions.values()].some(state => !state.listConfirmed);
+  return !!rt && current(rt) && hasUnconfirmedCrossRegionList(rt.regions.values());
 }
 
 export function getUnavailableCrossRegionShareIds(): string[] {
   const rt = runtime;
   if (!rt || !current(rt)) return [];
-  return [...rt.regions.values()].flatMap(state => state.listConfirmed ? [] : state.shares.map(share => share.shareId));
+  return unavailableCrossRegionShareIds(rt.regions.values());
 }
 
 export function getConfirmedCrossRegionRegionBudgets(): Partial<Record<Region, ProviderShareRegionBudget>> {
@@ -806,7 +765,7 @@ export function getConfirmedCrossRegionRegionBudgets(): Partial<Record<Region, P
   if (!rt || !current(rt)) return {};
   const budgets: Partial<Record<Region, ProviderShareRegionBudget>> = {};
   for (const state of rt.regions.values()) {
-    if (state.loaded && state.viewAnchor) budgets[state.region] = viewAnchorBudget(state.viewAnchor);
+    if (state.loaded && state.viewAnchor) budgets[state.region] = viewAnchors.budget(state.viewAnchor);
   }
   return budgets;
 }
@@ -832,6 +791,12 @@ export function isCrossRegionShare(shareId: string): boolean {
 export function isCrossRegionProviderShareTarget(peerKey: string): boolean {
   const peer = parseProviderSharePeer(peerKey);
   return peer?.role === 'host' && isCrossRegionShare(peer.shareId);
+}
+
+export function canCancelCrossRegionInvokeBeforeWrite(peerKey: string): boolean {
+  const peer = parseProviderSharePeer(peerKey);
+  const client = peer?.role === 'host' ? stateForShare(peer.shareId)?.client : null;
+  return !!client?.isLinkReady(peerKey) && !client.needsLinkRecovery(peerKey);
 }
 
 export async function renewCrossRegionProviderShareLink(peerKey: string): Promise<void> {
@@ -884,7 +849,7 @@ function crossRegionClientStopped(client: DeviceLinkClient | null): boolean {
 }
 
 export async function crossRegionInvoke(peerKey: string, channel: string, args: unknown[], timeoutMs?: number,
-  options?: ProviderMetadataReadOptions & { preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; liveProviderMetadata?: true }): Promise<InvokeResultPayload> {
+  options?: ProviderMetadataReadOptions & { preSend?: () => void; beforeDispatch?: () => void; onRequestWritten?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; liveProviderMetadata?: true }): Promise<InvokeResultPayload> {
   const rt = runtime;
   const peer = parseProviderSharePeer(peerKey);
   const state = peer ? stateForShare(peer.shareId) : null;
@@ -907,7 +872,7 @@ export async function crossRegionInvoke(peerKey: string, channel: string, args: 
 }
 
 async function crossRegionInvokeLive(peerKey: string, channel: string, args: unknown[], timeoutMs?: number,
-  options?: { preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal }): Promise<InvokeResultPayload> {
+  options?: { preSend?: () => void; beforeDispatch?: () => void; onRequestWritten?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal }): Promise<InvokeResultPayload> {
   const rt = runtime;
   const peer = parseProviderSharePeer(peerKey);
   const state = peer ? stateForShare(peer.shareId) : null;

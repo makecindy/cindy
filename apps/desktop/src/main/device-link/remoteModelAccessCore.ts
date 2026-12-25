@@ -1,14 +1,25 @@
 import fs from 'node:fs';
 import { isProviderRouteSuspended } from '../maker-host/model-route-availability.js';
 import { remoteAccessProviderId } from '../maker-host/mergedProviderPool.js';
-import { isProviderShareMemberBudget, type ProviderShareMemberBudget } from '../../shared/providerShareBudget.js';
+import {
+  hasActiveMemberBudgetRestriction,
+  isProviderShareMemberBudget,
+  isProviderShareMemberTokenLimit,
+  type ProviderShareMemberBudget,
+  type ProviderShareMemberTokenLimit,
+} from '../../shared/providerShareBudget.js';
 import { createLogger } from '../logger.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { isRemoteModelSelection, type RemoteModelSelection } from '../../shared/remoteModelAccess.js';
 
 interface ProviderRule {
-  models?: string[]; members: Record<string, string[]>; budgets?: Record<string, ProviderShareMemberBudget | null> | null;
+  models?: string[];
+  members: Record<string, string[]>;
+  budgets?: Record<string, ProviderShareMemberBudget | null> | null;
+  tokenLimits?: Record<string, ProviderShareMemberTokenLimit | null> | null;
+  ownerTokenLimit?: ProviderShareMemberTokenLimit | null;
+  ownerTokenLimitUnreadable?: true;
   unreadable?: true;
 }
 interface Settings { providers: Record<string, ProviderRule> | null }
@@ -28,11 +39,19 @@ export function createRemoteModelAccessStore(options: { filePath(): string; scop
       const providers = (raw as Settings | null)?.providers;
       if (!object(providers)) return { providers: null };
       return { providers: Object.fromEntries(Object.entries(providers).map(([id, rule]) => {
-        if (!object(rule) || !object(rule.members)) return [id, { models: [], members: {}, unreadable: true }];
+        if (!object(rule) || !object(rule.members)) return [id, { models: [], members: {}, unreadable: true, ownerTokenLimitUnreadable: true }];
+        const ownerTokenLimit = rule.ownerTokenLimit;
+        const validOwnerLimit = ownerTokenLimit === null || isProviderShareMemberTokenLimit(ownerTokenLimit);
+        const ownerTokenLimitUnreadable = rule.unreadable === true || rule.ownerTokenLimitUnreadable === true
+          || (Object.hasOwn(rule, 'ownerTokenLimit') && !validOwnerLimit);
         return [id, {
           ...('models' in rule ? { models: selection(rule.models) } : {}),
           ...(object(rule.budgets) ? { budgets: Object.fromEntries(Object.entries(rule.budgets).map(([member, budget]) =>
             [member, isProviderShareMemberBudget(budget) ? budget : null])) } : ('budgets' in rule ? { budgets: null } : {})),
+          ...(validOwnerLimit ? { ownerTokenLimit } : {}),
+          ...(ownerTokenLimitUnreadable ? { ownerTokenLimitUnreadable: true } : {}),
+          ...(object(rule.tokenLimits) ? { tokenLimits: Object.fromEntries(Object.entries(rule.tokenLimits).map(([member, limit]) =>
+            [member, isProviderShareMemberTokenLimit(limit) ? limit : null])) } : ('tokenLimits' in rule ? { tokenLimits: null } : {})),
           members: object(rule.members)
             ? Object.fromEntries(Object.entries(rule.members).map(([member, ids]) => [member, selection(ids)])) : {},
           ...(rule.unreadable === true ? { unreadable: true } : {}),
@@ -43,7 +62,27 @@ export function createRemoteModelAccessStore(options: { filePath(): string; scop
     maxBytes: 4 * 1024 * 1024, preserveUnreadableFile: true,
     logLoadedValue: false, logReadErrorDetails: false,
   });
-  function read(providerId: string, memberId?: string): { models: RemoteModelSelection; providerModels: RemoteModelSelection; memberBudget: ProviderShareMemberBudget | null } {
+  function notifyListeners() {
+    for (const listener of listeners) {
+      try { listener(); }
+      catch (error) { log.warn('remote model access listener failed', { error: String(error) }); }
+    }
+  }
+  function isRuleEmpty(rule: ProviderRule): boolean {
+    return rule.models === undefined
+      && Object.keys(rule.members).length === 0
+      && !Object.keys(rule.budgets ?? {}).length
+      && !Object.keys(rule.tokenLimits ?? {}).length
+      && rule.ownerTokenLimit === undefined && !rule.ownerTokenLimitUnreadable;
+  }
+  function read(providerId: string, memberId?: string): {
+    models: RemoteModelSelection;
+    providerModels: RemoteModelSelection;
+    memberBudget: ProviderShareMemberBudget | null;
+    memberTokenLimit: ProviderShareMemberTokenLimit | null;
+    ownerTokenLimit: ProviderShareMemberTokenLimit | null;
+    ownerTokenLimitUnreadable?: true;
+  } {
     store.invalidateIfChanged();
     const providers = store.read().providers;
     if (providers === null) throwIpcError('PRECONDITION_FAILED', 'Remote model permissions could not be read');
@@ -56,14 +95,23 @@ export function createRemoteModelAccessStore(options: { filePath(): string; scop
     const hasBudget = !!memberId && !!rule?.budgets && Object.hasOwn(rule.budgets, memberId);
     const memberBudget = hasBudget ? rule!.budgets![memberId!] : null;
     if (hasBudget && memberBudget === null) throwIpcError('PRECONDITION_FAILED', 'Member budget settings could not be read');
-    return { models, providerModels, memberBudget };
+    if (memberId && rule?.tokenLimits === null) throwIpcError('PRECONDITION_FAILED', 'Member token limit settings could not be read');
+    const hasTokenLimit = !!memberId && !!rule?.tokenLimits && Object.hasOwn(rule.tokenLimits, memberId);
+    const memberTokenLimit = hasTokenLimit ? rule!.tokenLimits![memberId!] : null;
+    const ownerTokenLimit = rule?.ownerTokenLimit && isProviderShareMemberTokenLimit(rule.ownerTokenLimit) ? rule.ownerTokenLimit : null;
+    if (hasTokenLimit && memberTokenLimit === null) throwIpcError('PRECONDITION_FAILED', 'Member token limit settings could not be read');
+    return {
+      models, providerModels, memberBudget, memberTokenLimit, ownerTokenLimit,
+      ...(rule?.ownerTokenLimitUnreadable ? { ownerTokenLimitUnreadable: true } : {}),
+    };
   }
   return {
     read,
     budgetProviderIds(): string[] {
       store.invalidateIfChanged();
       const providers = store.read().providers;
-      return providers ? Object.entries(providers).filter(([, rule]) => Object.keys(rule.budgets ?? {}).length > 0).map(([id]) => id) : [];
+      return providers ? Object.entries(providers).filter(([, rule]) =>
+        Object.keys(rule.budgets ?? {}).length > 0 || Object.keys(rule.tokenLimits ?? {}).length > 0).map(([id]) => id) : [];
     },
     allows(providerId: string, model: string, memberId?: string): boolean {
       try {
@@ -75,10 +123,10 @@ export function createRemoteModelAccessStore(options: { filePath(): string; scop
     allowsDelegatedExecution(providerId: string, model: string, memberId: string): boolean {
       try {
         if (isProviderRouteSuspended(providerId)) return false;
-        const { models, providerModels, memberBudget } = read(providerId, memberId);
+        const { models, providerModels, memberBudget, memberTokenLimit } = read(providerId, memberId);
         return Boolean(model) && (providerModels === null || providerModels.includes(model))
           && (models === null || models.includes(model))
-          && !(memberBudget?.enabled && memberBudget.rules.length > 0);
+          && !hasActiveMemberBudgetRestriction({ memberBudget, memberTokenLimit });
       } catch { return false; }
     },
     async set(providerId: string, models: RemoteModelSelection, memberId: string | undefined, assertCurrent: () => void,
@@ -106,16 +154,77 @@ export function createRemoteModelAccessStore(options: { filePath(): string; scop
             if (memberBudget === null) delete rule.budgets[memberId];
             else Object.defineProperty(rule.budgets, memberId, { value: structuredClone(memberBudget), enumerable: true, configurable: true, writable: true });
           }
-          if (rule.models === undefined && Object.keys(rule.members).length === 0 && !Object.keys(rule.budgets ?? {}).length) delete providers[providerId];
+          if (isRuleEmpty(rule)) delete providers[providerId];
           else Object.defineProperty(providers, providerId, { value: rule, enumerable: true, configurable: true, writable: true });
           return { providers };
         });
         assertAfterWrite();
         const updated = read(providerId, memberId);
-        for (const listener of listeners) {
-          try { listener(); }
-          catch (error) { log.warn('remote model access listener failed', { error: String(error) }); }
-        }
+        notifyListeners();
+        return updated;
+      });
+    },
+    async setTokenLimit(
+      providerId: string,
+      memberId: string,
+      memberTokenLimit: ProviderShareMemberTokenLimit | null,
+      assertCurrent: () => void,
+      assertAfterWrite: () => void = assertCurrent,
+    ) {
+      if (!memberId || (memberTokenLimit !== null && !isProviderShareMemberTokenLimit(memberTokenLimit))) {
+        throwIpcError('INVALID_PARAMS', 'Invalid member token limit settings');
+      }
+      assertCurrent();
+      return (options.withMutation ?? ((_id, work) => work()))(providerId, async () => {
+        await store.updateAtomic(({ value }) => {
+          assertCurrent();
+          if (value.providers === null) throwIpcError('PRECONDITION_FAILED', 'Remote model permissions could not be read');
+          const providers = { ...value.providers };
+          const previous = Object.hasOwn(providers, providerId) ? providers[providerId] : undefined;
+          const { unreadable: _unreadable, ...kept } = previous ?? { members: {} };
+          if (previous?.tokenLimits === null) throwIpcError('PRECONDITION_FAILED', 'Member token limit settings could not be read');
+          const rule: ProviderRule = { ...kept, members: { ...previous?.members }, tokenLimits: { ...previous?.tokenLimits } };
+          if (memberTokenLimit === null) delete rule.tokenLimits![memberId];
+          else Object.defineProperty(rule.tokenLimits!, memberId, { value: structuredClone(memberTokenLimit), enumerable: true, configurable: true, writable: true });
+          if (Object.keys(rule.tokenLimits!).length === 0) delete rule.tokenLimits;
+          if (isRuleEmpty(rule)) delete providers[providerId];
+          else Object.defineProperty(providers, providerId, { value: rule, enumerable: true, configurable: true, writable: true });
+          return { providers };
+        });
+        assertAfterWrite();
+        const updated = read(providerId, memberId);
+        notifyListeners();
+        return updated;
+      });
+    },
+    async setOwnerTokenLimit(
+      providerId: string,
+      ownerTokenLimit: ProviderShareMemberTokenLimit | null,
+      assertCurrent: () => void,
+      assertAfterWrite: () => void = assertCurrent,
+    ) {
+      if (ownerTokenLimit !== null && !isProviderShareMemberTokenLimit(ownerTokenLimit)) {
+        throwIpcError('INVALID_PARAMS', 'Invalid owner token limit settings');
+      }
+      assertCurrent();
+      return (options.withMutation ?? ((_id, work) => work()))(providerId, async () => {
+        await store.updateAtomic(({ value }) => {
+          assertCurrent();
+          if (value.providers === null) throwIpcError('PRECONDITION_FAILED', 'Remote model permissions could not be read');
+          const providers = { ...value.providers };
+          const previous = Object.hasOwn(providers, providerId) ? providers[providerId] : undefined;
+          const { unreadable: _unreadable, ...kept } = previous ?? { members: {} };
+          const rule: ProviderRule = { ...kept, members: { ...previous?.members } };
+          delete rule.ownerTokenLimitUnreadable;
+          if (ownerTokenLimit === null) delete rule.ownerTokenLimit;
+          else rule.ownerTokenLimit = structuredClone(ownerTokenLimit);
+          if (isRuleEmpty(rule)) delete providers[providerId];
+          else Object.defineProperty(providers, providerId, { value: rule, enumerable: true, configurable: true, writable: true });
+          return { providers };
+        });
+        assertAfterWrite();
+        const updated = read(providerId);
+        notifyListeners();
         return updated;
       });
     },

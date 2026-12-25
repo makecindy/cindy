@@ -1,4 +1,11 @@
+import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
 import { acpHostProviderIdFromProviderId } from '@cindy/maker-core';
+import { activeOwnerScopeKey } from '../appSessionState.js';
+import { beginRouteObservation, observeRouteEvent } from '../model-groups/routeQuality.js';
+import { peekModelGroupSessionBinding } from '../model-groups/sessionBindings.js';
+import { modelGroupCandidateAccountId } from '../../shared/modelGroups.js';
+import { peekSessionSubscriptionPoolAccountId } from '../subscription-accounts/session.js';
+import { readSessionBoundSubscriptionAccount } from '../subscription-accounts/taskAccount.js';
 import { beginCompanyTurn } from '../usage/companyTokenFacts.js';
 import { NATIVE_HISTORY_CHECKPOINT } from '../remote-agent/nativeHistoryTransfer.js';
 import { NATIVE_SUBSCRIPTION_ACCOUNT } from '@cindy/maker-core';
@@ -12,7 +19,7 @@ import {
 import { sessionHostProjectKey } from '../projectNotificationMuteStore.js';
 import { captureTurnUsageContext, type TurnUsageContext } from './turnUsageContext.js';
 import { isUserProviderSession } from '../maker-host/provider-route.js';
-import { contextSnapshotForStatus, isContextCompactionSnapshot } from './sessionContextSnapshot.js';
+import { contextSnapshotForEvent } from './sessionContextSnapshot.js';
 import type { BotCompactRuntimeRefreshCoordinator } from './botCompactRuntimeRefresh.js';
 import type { AgentEvent, SendOrigin, Session } from '@cindy/maker-core';
 
@@ -120,7 +127,7 @@ export interface PrepareSessionEventDeps extends InteractionDismissedDeps {
   readonly agentInputCoordinatorHolder: Pick<
     AgentInputCoordinator,
     'onTurnEvent' | 'noteSuppressedTerminalError' | 'getActiveInputClientId' | 'getActiveInputClientIds' | 'getAcceptedInputProvenance' | 'isActiveTaskCoordination'
-  > & Partial<Pick<AgentInputCoordinator, 'isActiveInputOwnerAuthored' | 'reclaimDiscardedSteers'>> | null;
+  > & Partial<Pick<AgentInputCoordinator, 'isActiveInputOwnerAuthored' | 'reclaimDiscardedSteers' | 'noteDirectAcpLeadToolEvent'>> | null;
   readonly handleSilentStopTurnEnd: (
     session: Session,
     doneAt: number,
@@ -132,7 +139,7 @@ export interface PrepareSessionEventDeps extends InteractionDismissedDeps {
     event: AgentEvent,
   ) => boolean;
   readonly isGatewayProxyTokenRecoveryErrorEvent: (sessionId: string, event: AgentEvent) => boolean;
-  readonly wireNoteMemory?: { reset(sessionId: string): void };
+  readonly wireNoteMemory?: { compact(sessionId: string): void };
   readonly turnNotificationRegistry?: Pick<
     TurnNotificationRegistry,
     'isSilenced' | 'hasQuietArchivePending' | 'bindTurnGeneration'
@@ -147,7 +154,7 @@ export function prepareSessionEvent(
 ) {
   if (event.hostProjection) return;
   if (event.type === 'turn_diff') return;
-  if (event.type === 'compact_boundary') deps.wireNoteMemory?.reset(session.id);
+  if (event.type === 'compact_boundary') deps.wireNoteMemory?.compact(session.id);
   if (
     event.turnScope === 'background' &&
     Object.prototype.hasOwnProperty.call(event, 'backgroundTurnStartedAt') &&
@@ -175,12 +182,13 @@ export function prepareSessionEvent(
   if (typeof event.turnAttemptToken === 'number') {
     deps.interruptedTurnAutoResumeGuard.noteAttemptEvent(session.id, event.turnAttemptToken);
   }
-  const pluginTargetInputIds = event.turnScope !== 'background'
-    ? (deps.agentInputCoordinatorHolder?.getActiveInputClientIds?.(session.id, event.sessionTurnGeneration) ?? [])
-      .filter(id => id.startsWith('plugin-target:')) : [];
-  const botTaskResultInputIds = event.type === 'done' && event.turnScope !== 'background'
-    ? (deps.agentInputCoordinatorHolder?.getActiveInputClientIds?.(session.id, event.sessionTurnGeneration) ?? [])
-      .filter(id => taskResultClientIdForInput(id) !== null) : [];
+  const terminalInputIds = event.turnScope !== 'background'
+    && (event.type === 'done' || (event.type === 'error' && isTerminalTurnErrorEvent(event)))
+    ? deps.agentInputCoordinatorHolder?.getActiveInputClientIds?.(session.id, event.sessionTurnGeneration)
+    : undefined;
+  const pluginTargetInputIds = terminalInputIds?.filter(id => id.startsWith('plugin-target:')) ?? [];
+  const botTaskResultInputIds = event.type === 'done'
+    ? terminalInputIds?.filter(id => taskResultClientIdForInput(id) !== null) ?? [] : [];
   const activeInputId = event.turnScope === 'background' ? null
     : deps.agentInputCoordinatorHolder?.getActiveInputClientId(session.id, event.sessionTurnGeneration);
   const provenance = deps.agentInputCoordinatorHolder?.getAcceptedInputProvenance(session.id);
@@ -251,15 +259,20 @@ export function prepareSessionEvent(
     }
     return;
   }
-  let pendingContextSnapshot: { contextTokens: number; contextWindow: number } | null = null;
+  const pendingContextSnapshot = event.type === 'done' && session.agentKind === 'acp' && admitUsage?.() === false
+    ? null : contextSnapshotForEvent(session, event);
   let pendingCodexAccountUsageSnapshot: unknown | null = null;
   let shouldMarkTurnStatusIdleAfterBroadcast = false;
   let shouldMarkTurnTerminalIdleAfterBroadcast = false;
   let completedTurnWallClockMs: number | undefined;
   let finalCapacityBooking = false;
-  const capacityGeneration = !session.remoteHostId && !session.agentDeviceId && event.turnScope !== 'background'
+  const routeObservationGeneration = !session.remoteHostId && event.turnScope !== 'background'
     && (event.sessionInstanceId === undefined || event.sessionInstanceId === session.instanceId)
     ? event.sessionTurnGeneration : undefined;
+  const capacityGeneration = !session.agentDeviceId ? routeObservationGeneration : undefined;
+  if (routeObservationGeneration !== undefined && !event.runtimeRecovery) {
+    observeRouteEvent(session, event, isFinalNonErrorDoneForSilence);
+  }
   const isContinuationBoundary = isTurnContinuationBoundaryEvent(event);
   if (isContinuationBoundary && (event.type === 'done' || event.type === 'status')) {
     deps.log.debug('turn continuation boundary event skipped from turn-finalize', {
@@ -295,7 +308,6 @@ export function prepareSessionEvent(
       contextSnapshotAuthoritative?: boolean;
       manualCompact?: boolean;
     };
-    const isCompactionSnapshot = isContextCompactionSnapshot(session, event, data);
     const isManualCompact = event.source === 'codex' && data.manualCompact === true;
     if (!isManualCompact && isForegroundRunningStatus(data, event)) {
       noteForegroundTurnStarted(deps, session, event, { noteTurnStarted, noteSubagentObservationTurnStarted });
@@ -345,24 +357,42 @@ export function prepareSessionEvent(
         if (!session.remoteHostId && !session.agentDeviceId) beginCompanyTurn(context, context.providerId, event.source);
         deps.turnUsageContextBySession.set(session.id, context);
       }
-      if (capacityGeneration !== undefined && capacityGeneration === session.getTurnGeneration() && admitUsage?.() !== false) {
+      if (routeObservationGeneration !== undefined && routeObservationGeneration === session.getTurnGeneration() && admitUsage?.() !== false) {
         const providerId = getSessionProvider(session.id);
-        markLocalCapacityTurnInFlight(
-          session.id,
-          providerId,
-          session.model,
-          session.agentKind,
-          session.agentKind === 'claude-code' && (deps.turnUsageContextBySession.get(session.id)?.isUserProviderRoute
-            ?? isUserProviderSession(session.id, providerId)),
-          capacityGeneration,
-        );
+        if (providerId && session.model) {
+          const binding = session.agentDeviceId ? null : peekModelGroupSessionBinding(session.id);
+          const bindingAccountId = binding && binding.pickedKey.split('\u0000')[1] === providerId
+            ? modelGroupCandidateAccountId(binding.pickedKey)
+            : undefined;
+          const accountId = session.agentDeviceId
+            ? undefined
+            : peekSessionSubscriptionPoolAccountId(session.id)
+              ?? readSessionBoundSubscriptionAccount(session.id, providerId)
+              ?? bindingAccountId;
+          beginRouteObservation(session, routeObservationGeneration, activeOwnerScopeKey(), {
+            agentKind: session.agentKind === 'claude-code' ? 'cc' : session.agentKind,
+            providerId,
+            model: session.model,
+            ...(session.agentDeviceId ? { agentDeviceId: session.agentDeviceId } : {}),
+            ...(accountId ? { accountId } : {}),
+          });
+        }
+        if (capacityGeneration !== undefined) {
+          markLocalCapacityTurnInFlight(
+            session.id,
+            providerId,
+            session.model,
+            session.agentKind,
+            session.agentKind === 'claude-code' && (deps.turnUsageContextBySession.get(session.id)?.isUserProviderRoute
+              ?? isUserProviderSession(session.id, providerId)),
+            capacityGeneration,
+          );
+        }
       }
     } else if (endsForegroundTurnByStatus(data, isContinuationBoundary, event)) {
       shouldMarkTurnStatusIdleAfterBroadcast = true;
       settleLocalCapacityTurn(session.id, capacityGeneration);
     }
-    const contextSnapshot = contextSnapshotForStatus(isCompactionSnapshot, data);
-    if (contextSnapshot) pendingContextSnapshot = contextSnapshot;
   }
   if (event.type === 'done') {
     settleAutoResumeAttemptOnDone(deps, session, event, isContinuationBoundary);
@@ -437,8 +467,10 @@ export function prepareSessionEvent(
       });
     isPlannedUpgradeClose =
       errData?.reason === 'remote_daemon_closed' && isCcMgrUpgradeInFlight(session.id);
-    isRemoteAuthRetry = deps.isRemoteAuthRetryErrorEvent(session, event);
-    isGatewayProxyTokenRecovery = deps.isGatewayProxyTokenRecoveryErrorEvent(session.id, event);
+    if (errData?.reason !== ACP_ACTION_REQUIRED_REASON) {
+      isRemoteAuthRetry = deps.isRemoteAuthRetryErrorEvent(session, event);
+      isGatewayProxyTokenRecovery = deps.isGatewayProxyTokenRecoveryErrorEvent(session.id, event);
+    }
     if (isPlannedUpgradeClose) {
       deps.agentInputCoordinatorHolder?.noteSuppressedTerminalError(session.id, {
         generation: event.sessionTurnGeneration,
@@ -461,6 +493,7 @@ export function prepareSessionEvent(
   const eventAgentMeta = (attributedEvent as { agentMeta?: AgentMeta | null }).agentMeta ?? null;
   if (eventAgentMeta && event.turnScope !== 'background') noteAgentMeta(session.id, eventAgentMeta);
 
+  deps.agentInputCoordinatorHolder?.noteDirectAcpLeadToolEvent?.(session.id, event);
   noteAutoResumeProgress(deps, session, event);
   return {
     event,

@@ -6,15 +6,14 @@
     "loading": "载入中…",
     "conflict": "群聊显隐有变，请重试。"
   },
-  "assistant": {
-    "actingFor": "{{name}} · 代 {{person}}"
-  },
   "progress": {
     "stop": "止",
     "stopMine": "止我所发",
     "stopAll": "尽止",
     "stopAllHint": "兼及他人所发",
-    "step": "第 {{step}}/{{total}} 步"
+    "step": "第 {{step}}/{{total}} 步",
+    "replyTo": "答 {{person}}",
+    "replyingTo": "方答 {{person}}"
   },
   "newMessagesBoundary": "NEW",
   "title": "群议",
@@ -73,7 +72,10 @@
     "avatarHint": "轻按见选单，长按则点名。",
     "allBots": "诸同伴",
     "groupBuddyTag": "群中同伴",
-    "allBotsHint": "仅同伴"
+    "allBotsHint": "仅同伴",
+    "myBuddyTag": "吾之同伴",
+    "inThreadHint": "此话题",
+    "recentHint": "近来相关"
   },
   "composer": {
     "label": "群议之讯",
@@ -100,7 +102,11 @@
     "removeTitle": "去题名",
     "managersOnlyTopicNotice": "今唯群主与管事可开新题，君可入旧题共议。",
     "newTopic": "新启一题",
-    "closeNewTopic": "敛此撰框"
+    "closeNewTopic": "敛此撰框",
+    "slowmodeActive": "缓言之制：每 {{duration}} 许发一言",
+    "slowmodeTopicActive": "缓言之制：每 {{duration}} 许立一新题",
+    "slowmodeCooldown": "缓言之制 · 尚候 {{duration}} 可发",
+    "slowmodeTopicCooldown": "缓言之制 · 尚候 {{duration}} 可立新题"
   },
   "timeline": {
     "newMessages_one": "新讯 {{count}} 则",
@@ -378,6 +384,8 @@
       "saving": "方存…",
       "saveFailed": "告知之设未能存，请再试。"
     },
+    "botReplyInThread": "机器人于话题中答",
+    "botReplyInThreadHint": "启之，群中 Cindy 与同伴皆于原言下作答。已有话题如故。",
     "topicModeSection": "话题之制",
     "topicMode": "话题之制",
     "topicModeHint": "既启，群首以新题陈列，诸议各归其题，不复同步至群首。",
@@ -387,7 +395,18 @@
     "topicPostPermission": "孰可开新题",
     "topicPostPermissionAll": "诸成员皆可",
     "topicPostPermissionManagers": "唯群主与管事",
-    "replyModeTopicAllNote": "话题之制下，自答唯行于群首新题；题内对答须 @ 或引述该同伴。"
+    "replyModeTopicAllNote": "话题之制下，自答唯行于群首新题；题内对答须 @ 或引述该同伴。",
+    "slowmodeSection": "缓言之制",
+    "slowmodeOff": "关闭",
+    "slowmodeSeconds": "{{count}} 秒",
+    "slowmodeMinutes": "{{count}} 分",
+    "slowmodeHours": "{{count}} 时",
+    "messageSlowmode": "发言间隔",
+    "messageSlowmodeHint": "限常员连发之最小间隔；群主、执事与同伴不在此限。",
+    "topicPostSlowmode": "立新题间隔",
+    "topicPostSlowmodeHint": "限常员立新题及题内答复之最小间隔；群主、执事与同伴不在此限。",
+    "topicReplySlowmode": "题内答复间隔",
+    "topicReplySlowmodeHint": "限常员题内连答之最小间隔；群主、执事与同伴不在此限。"
   },
   "errors": {
     "memberLimit": "一群议须同伴 2–6 位",
@@ -421,7 +440,15 @@
     "topicPostForbidden": "今唯群主与管事可开新题。",
     "threadShareForbidden": "话题之制下不可同步回复至群首。",
     "topicRootDeleted": "原题已删，不可续议。",
-    "messageDeleteForbidden": "君无权删此言。"
+    "messageDeleteForbidden": "君无权删此言。",
+    "slowmodeLimited": "今行缓言之制，候期满乃可复发。",
+    "topicLocked": "此题已封，不可复答。",
+    "topicLockForbidden": "唯群主与执事可封启话题。",
+    "botInviteForbidden": "无权纳同伴入群。",
+    "externalInviteForbidden": "外宾不得向此群邀新成员。",
+    "orgPolicyLocked": "此项为组织章程所定，不可擅改。",
+    "publicAddressConflict": "改限本组织前，须先撤公开群链。",
+    "joinRequestAlreadyDecided": "此入群之请已由他员处置。"
   },
   "followUp": {
     "next": "分职 · 次步",
@@ -436,7 +463,7 @@
     "attachmentFailed": "附件打开未成，请再试。",
     "attachmentPreviewLoading": "方读附件…",
     "attachmentPreviewFailed": "此附件不能先览，请再试。",
-    "attachmentPreviewTooLarge": "附件逾 10 MB，手机上不能先览。",
+    "attachmentPreviewNoSpace": "存储不足，附件未能先览。",
     "attachmentPreviewBinary": "此附件非可读之文字，不能先览。",
     "attachmentPreviewTruncated": "先览至多示 10,000 行、100,000 字。",
     "attachmentPreviewEmpty": "此卷空无一字。",
@@ -448,7 +475,7 @@
   },
   "lifecycle": {
     "dissolve": "解散群议",
-    "dissolveNote": "解散之后不可复原。众成员皆不能遣讯，方行之事将止，邀请亦失效。成员仍可观其原有权访问之旧讯。",
+    "dissolveNote": "解散之后不可复原。众人皆不得再发讯，方兴之事俱止，邀约尽废，此群亦自君录中移出。若欲阅旧录，可于已隐群聊或寻索中觅之。",
     "hide": "自吾录中移除",
     "hideNote": "自君诸器之录中移除此群议。不改成员关系，不删旧讯，不止方行之事，亦不涉他成员。",
     "leave": "退出群议",
@@ -456,7 +483,9 @@
     "unavailable": "今之服务器或机尚不支持此举。",
     "dissolved": "群议已散，仍可观有权访问之旧讯。",
     "failed": "所为未竟，请再试。",
-    "lastOwner": "请先让渡群主或解散群议，然后退出。"
+    "lastOwner": "请先让渡群主或解散群议，然后退出。",
+    "leaveAndDissolve": "退出并解散群议",
+    "leaveAndDissolveNote": "群中别无他人，退出即解散此群议并自君录移出。若欲阅旧录，可于已隐群聊或寻索中觅之。"
   },
   "thread": {
     "openFailed": "话题不能打开，请再试。",
@@ -550,11 +579,20 @@
     "deleteMessageBody": "既删不可复，群中诸人皆不复见。",
     "deleteTopicTitle": "欲删此题乎？",
     "deleteTopicMessage": "原题既删不可复，旧议唯留只读。",
-    "deleteMessageConfirm": "删除"
+    "deleteMessageConfirm": "删除",
+    "lockTopic": "封此话题",
+    "unlockTopic": "启此话题",
+    "lockTopicFailed": "封启话题未果。",
+    "chatModeSwitchedToTopic": "自此始用话题之式",
+    "chatModeSwitchedToStandard": "自此复归常谈",
+    "chatModeSwitchedToTopicBy": "{{name}} 启话题之式 · 嗣后新言以话题陈列",
+    "chatModeSwitchedToStandardBy": "{{name}} 复归常谈",
+    "openOriginalSession": "览原叙"
   },
   "mask": {
     "toolAccess": "工具之权柄",
     "catchup": {
+      "mentionedYou": "提及君",
       "title": "@ 吾之讯",
       "me": "吾",
       "markAll": "尽标已读",
@@ -646,6 +684,9 @@
     "edit": "修",
     "add": "增",
     "aboutEmpty": "立群之主题与简介，新人甫入，便知此间所议何事。",
+    "info": "群之资料",
+    "infoEmpty": "可修群名、主题与简介。",
+    "infoTopicHint": "显于群之资料首行",
     "me": "吾在此群",
     "myProfile": "吾于此群之资料",
     "maskHint": "有人 @ 君时，由君之同伴代覆",
@@ -705,6 +746,11 @@
     "accessChatHint": "唯据群中之讯作答，不读君之记忆与私人数据，亦不调用工具。",
     "accessToolsTitle": "可用工具与数据",
     "accessToolsHint": "可用 {{name}} 既有之工具与君之私人数据，结果全群可见。原有操作审批照常；撤回之后，已成之操作不可撤销。",
+    "ownedMemberAccessChatHint": "他员发问时，仅据群中之讯作答，不读君之记忆与私人数据，亦不调用工具。",
+    "ownedMemberAccessToolsHint": "他员发问时，可用 {{name}} 已有之工具与君之私人数据，结果全群可见。原有操作审批照常；撤回之后，已成之操作不可撤销。",
+    "memberAccessNoneHint": "群中唯所属成员能令其回应。",
+    "memberAccessChatHint": "他员发问时，仅据群中之讯作答，不读所属成员之记忆与私人数据，亦不调用工具。",
+    "memberAccessToolsHint": "他员发问时，可用其已有之工具与所属成员之私人数据，结果全群可见。原有操作审批照常。",
     "capabilitiesRow": "{{name}} 之工具与授权",
     "capabilityScope": "此乃 {{name}} 自有之工具与授权，非仅限此群之设置。",
     "accessMenu": "于此群之权柄",
@@ -736,7 +782,44 @@
     "saveFailed": "未能存之，请再试。",
     "authorizeTitle": "授此群使用 {{name}} 之工具与数据乎？",
     "toolsHint": "此群成员可用同伴现有之工具与私人数据，结果全群可见。原有操作核准仍有效；撤回将止方行之请求，已行之操作不可撤销。",
-    "yourTeammate": "君之同伴"
+    "yourTeammate": "君之同伴",
+    "leaveAndDissolveHint": "群中别无他人，退出即解散并自录移出",
+    "transferLeaveTitle": "让渡群主并退出",
+    "transferLeaveDescription": "择一新群主执掌群议，定夺后即完成让渡并退出，君之同伴亦随之离席。",
+    "transferLeaveLabel": "将群主让渡予",
+    "transferLeaveConfirm": "让渡并退出",
+    "transferLeaveRowHint": "择新群主一步让渡并退出",
+    "hideQuiet": "仅自吾录隐去",
+    "inviteBotsLocked": "唯群主与司理可纳同伴。",
+    "inviteBotsLockedExternal": "外客不得纳同伴入此群。",
+    "joinControlSection": "入群与邀约之权",
+    "joinRequestsTitle": "入群呈请",
+    "joinRequestsHint": "查验并批复待决之入群呈请。",
+    "joinRequestsEmpty": "尚无待决之入群呈请。",
+    "joinRequestApprove": "准入",
+    "joinRequestReject": "谢绝",
+    "joinRequestRejectAndBan": "绝且禁入",
+    "joinScope": "可入之界",
+    "joinScopeAny": "众人皆可入",
+    "joinScopeOrgOnly": "唯本组织成员",
+    "orgPolicyLockedHint": "为组织章程所定，仅可查阅。",
+    "joinScopeOrgOnlyConfirmTitle": "改限唯本组织成员可入乎？",
+    "joinScopeOrgOnlyExistingExternal": "群内现有外宾 {{count}} 人。改后仅止新外宾入群，旧员不予移出。",
+    "joinScopeOrgOnlyDisablePublicAddress": "改限本组织后，本群公开之链亦将同步撤止。",
+    "joinVerification": "入群之法",
+    "joinVerificationOpen": "直入",
+    "joinVerificationExternalApproval": "外宾须核准",
+    "joinVerificationApprovalRequired": "众人皆须核准",
+    "joinVerificationClosed": "暂停凭链入群",
+    "joinVerificationOpenHint": "合乎界限且持有效链者，可径直入群。",
+    "joinVerificationExternalApprovalHint": "本组织诸君直入，外宾须经群主或管理员准行。",
+    "joinVerificationApprovalRequiredHint": "凡凭邀链或公开链入群者，皆须群主或管理员准行。",
+    "joinVerificationClosedHint": "暂止凭链入群，复启后未逾之链仍效。",
+    "memberInvitePermission": "孰可邀人",
+    "botInvitePermission": "纳同伴之权",
+    "invitePermissionManagers": "唯群主与管理员",
+    "invitePermissionOrgMembers": "唯本组织成员",
+    "invitePermissionAllMembers": "诸成员"
   },
   "invitation": {
     "join": "入群议",
@@ -764,7 +847,11 @@
       "forbidden": "请联系邀者，确认加入之权柄。",
       "auth": "登录之后，请重读此邀请。",
       "network": "请察网络后再试。今之邀请仍保留。",
-      "uncertain": "尚未确认是否加入成功。再试将续确认此番加入。"
+      "uncertain": "尚未确认是否加入成功。再试将续确认此番加入。",
+      "org_required": "此群唯本组织诸君可入，请易以本组织账号再试。",
+      "banned": "阁下未能入此群。",
+      "join_disabled": "此群今已暂停凭链入群，请询群管理员。",
+      "approval_required": "此群须经群主或管理员核准方可入内。"
     },
     "joining": "方入…",
     "close": "阖",
@@ -775,9 +862,21 @@
       "forbidden": "此名籍不能加入",
       "auth": "请先登门",
       "network": "邀请暂不能读取",
-      "uncertain": "加入之果尚未确认"
+      "uncertain": "加入之果尚未确认",
+      "org_required": "须易本组织账号",
+      "banned": "未能入群",
+      "join_disabled": "已暂停入群",
+      "approval_required": "须核准入群"
     },
-    "externalFormatError": "请自原讯重新打开完整链接。"
+    "externalFormatError": "请自原讯重新打开完整链接。",
+    "requestJoin": "呈请入群",
+    "withdrawRequest": "撤回呈请",
+    "submitting": "正呈入群之请…",
+    "withdrawing": "正撤回呈请…",
+    "pendingHint": "正候群主或管理员批复。",
+    "approvalRequiredHint": "呈请之后，须待群主或管理员准行方得入群。",
+    "noteLabel": "呈请附言（可选）",
+    "notePlaceholder": "略陈事由，以便管理员核验（可选）"
   },
   "waitingForOwner": "待确认",
   "externalBadge": "外部",
@@ -797,7 +896,9 @@
     "loadReactorsFailed": "暂不可见应者",
     "unknownMember": "群中人",
     "you": "君",
-    "formerMember": "已去"
+    "formerMember": "已去",
+    "remaining_one": "另有 {{count}} 人",
+    "remaining_other": "另有 {{count}} 人"
   },
   "failureHint": {
     "title": "复语未遂",
@@ -808,6 +909,8 @@
   "topicCard": {
     "replyTopic": "续议此题",
     "expand": "展阅",
-    "collapse": "收卷"
+    "collapse": "收卷",
+    "lockedBadge": "已封",
+    "viewTopic": "观此话题"
   }
 }

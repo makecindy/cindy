@@ -1,3 +1,10 @@
+import {
+  isModelSelectableForNewRoute,
+  modelProtocolComparison,
+  type AgentKind,
+  type CatalogModel,
+  type ProviderView,
+} from '@cindy/model-providers';
 import { GHOST_HARNESS_MODEL_PROTOCOLS, type GhostHarnessModelProtocol } from '@cindy/plugin-protocol';
 
 export const PLUGIN_ENGINE_AGENT_KIND = 'acp' as const;
@@ -26,6 +33,14 @@ export type PluginEngineEffort = (typeof PLUGIN_ENGINE_EFFORTS)[number];
 
 export function isPluginEngineEffort(value: unknown): value is PluginEngineEffort {
   return typeof value === 'string' && (PLUGIN_ENGINE_EFFORTS as readonly string[]).includes(value);
+}
+
+const BYOK_MESSAGES_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+
+export function byokMessagesEffortOptions(model: { efforts: readonly string[]; defaultEffort?: string | null }) {
+  const efforts = BYOK_MESSAGES_EFFORTS.filter(effort => model.efforts.includes(effort));
+  const defaultEffort = efforts.find(effort => effort === model.defaultEffort) ?? null;
+  return { efforts, defaultEffort };
 }
 
 export interface PluginEngineReportedModelDetails {
@@ -101,6 +116,7 @@ export interface PluginEngineView {
   accounts?: { methods: Array<{ id: string; label: string; kind: 'browser' | 'secret'; secretLabel?: string }> };
   accountProviderOf?: string;
   byokModelRelay?: true;
+  boundByokModels?: Record<string, string[]>;
   hostModelRouting?: {
     protocols: GhostHarnessModelProtocol[];
     providers?: string[];
@@ -177,6 +193,7 @@ export function parseOfferedPluginEngines(raw: unknown): PluginEngineView[] {
       ...(hostModelRouting ? { hostModelRouting } : {}),
       ...(view.hostModelRoutingDeclared === true ? { hostModelRoutingDeclared: true as const } : {}),
     };
+    if (view.boundByokModels !== undefined) return [];
     if (!hostModelRouting) delete offered.hostModelRouting;
     if (view.hostModelRoutingDeclared !== true) delete offered.hostModelRoutingDeclared;
     if (view.standaloneProvider !== true) delete offered.standaloneProvider;
@@ -239,6 +256,13 @@ export function pluginEngineHostProviderIdFromProviderId(providerId: string | nu
   return harness.includes('~') ? null : hostProvider;
 }
 
+export function listedPluginEngine<T extends { engine: Pick<PluginEngineView, 'models' | 'providerId'>; modelId: string }>(
+  active: T | null,
+): T | null {
+  if (!active || active.engine.models.length > 0 || pluginEngineHostProviderIdFromProviderId(active.engine.providerId)) return active;
+  return { ...active, modelId: PLUGIN_ENGINE_DEFAULT_MODEL };
+}
+
 export function isPluginEngineKind(kind: unknown): kind is typeof PLUGIN_ENGINE_AGENT_KIND {
   return kind === PLUGIN_ENGINE_AGENT_KIND;
 }
@@ -269,6 +293,19 @@ function hasXaiHostProviderId(id: string): boolean {
   return id === 'xai' || id.startsWith('xai-') || id.startsWith('xai~');
 }
 
+export function stripXaiSubscriptionModelPrefix(modelId: string, providerId: string): string {
+  const trimmed = modelId.trim();
+  if (trimmed.startsWith('xai/')) return trimmed.slice('xai/'.length);
+  if (trimmed.startsWith('x-ai/')) return trimmed.slice('x-ai/'.length);
+  if (trimmed.startsWith(`${providerId}/`)) return trimmed.slice(providerId.length + 1);
+  return trimmed;
+}
+
+export function xaiSubscriptionModelAliases(modelId: string, providerId: string): string[] {
+  const id = stripXaiSubscriptionModelPrefix(modelId, providerId);
+  return [modelId, id, `xai/${id}`, `x-ai/${id}`, `${providerId}/${id}`];
+}
+
 export function matchesHostModelProviderAllowlist(
   providers: readonly string[] | undefined,
   providerId: string,
@@ -280,35 +317,49 @@ export function matchesHostModelProviderAllowlist(
 }
 
 export function supportsPluginEngineHostProvider(
-  engine: Pick<PluginEngineView, 'hostModelRouting' | 'byokModelRelay'>,
+  engine: Pick<PluginEngineView, 'hostModelRouting' | 'byokModelRelay' | 'boundByokModels'>,
   hostProviderId: string,
   isXaiSubscription: (id: string) => boolean = hasXaiHostProviderId,
 ): boolean {
   const routing = engine.hostModelRouting;
+  if (engine.boundByokModels !== undefined && !engine.boundByokModels[hostProviderId]?.length) return false;
   if (hostProviderId.startsWith('byok-')) {
     return engine.byokModelRelay === true && routing?.protocols.includes('anthropic-messages') === true
       && matchesHostModelProviderAllowlist(routing.providers, hostProviderId, { enterpriseByok: true });
   }
+  if (isXaiSubscription(hostProviderId) && !routing?.protocols.includes('openai-responses')) return false;
   return !!routing?.protocols.length && (!routing.providers?.includes(BYOK_HOST_PROVIDER_CATEGORY)
     || matchesHostModelProviderAllowlist(routing.providers, hostProviderId, { xai: () => isXaiSubscription(hostProviderId) }));
 }
 
+export function supportsPluginEngineHostModel(
+  engine: Pick<PluginEngineView, 'hostModelRouting' | 'byokModelRelay' | 'boundByokModels'>,
+  providerId: string,
+  modelId: string,
+  isXaiSubscription?: (id: string) => boolean,
+): boolean {
+  return supportsPluginEngineHostProvider(engine, providerId, isXaiSubscription)
+    && (engine.boundByokModels === undefined || engine.boundByokModels[providerId]?.includes(modelId) === true);
+}
+
 export function isPureHostRoutedPluginEngine(
-  engine: Pick<PluginEngineView, 'hostModelRouting' | 'hostModelRoutingDeclared' | 'accounts' | 'standaloneProvider'> & {
+  engine: Pick<PluginEngineView, 'hostModelRouting' | 'hostModelRoutingDeclared' | 'accounts' | 'standaloneProvider' | 'boundByokModels'> & {
     models: readonly unknown[];
     disabledModels?: readonly unknown[];
   },
 ): boolean {
+  if (engine.boundByokModels !== undefined) return true;
   if (engine.accounts || engine.standaloneProvider) return false;
   if (engine.models.length > 0 || (engine.disabledModels?.length ?? 0) > 0) return false;
   return Boolean(engine.hostModelRouting?.protocols.length || engine.hostModelRoutingDeclared);
 }
 
 export function isByokRelayOnlyPluginEngine(
-  engine: Pick<PluginEngineView, 'hostModelRouting' | 'models' | 'byokModelRelay' | 'hostModelRoutingDeclared' | 'accounts' | 'standaloneProvider' | 'disabledModels'>,
+  engine: Pick<PluginEngineView, 'hostModelRouting' | 'models' | 'byokModelRelay' | 'hostModelRoutingDeclared' | 'accounts' | 'standaloneProvider' | 'disabledModels' | 'boundByokModels'>,
 ): boolean {
   const protocols = engine.hostModelRouting?.protocols;
-  return engine.byokModelRelay === true && isPureHostRoutedPluginEngine(engine)
+  return engine.boundByokModels !== undefined || engine.byokModelRelay === true && isPureHostRoutedPluginEngine(engine)
+    && !engine.hostModelRouting?.providers?.some(provider => provider !== BYOK_HOST_PROVIDER_CATEGORY)
     && Boolean(protocols?.length && protocols.every(protocol => protocol === 'anthropic-messages'));
 }
 
@@ -331,17 +382,18 @@ function outboundApiProtocols(api: string | null | undefined): readonly string[]
 
 export type HostRoutedPluginEngineCandidate = Pick<
   PluginEngineView,
-  'key' | 'availability' | 'suspended' | 'hidden' | 'accountProviderOf' | 'hostModelRouting' | 'byokModelRelay'
+  'key' | 'availability' | 'suspended' | 'hidden' | 'accountProviderOf' | 'hostModelRouting' | 'byokModelRelay' | 'boundByokModels'
 > & { deviceId?: string | null };
 
 export function matchingHostRoutedPluginHarnesses<T extends HostRoutedPluginEngineCandidate>(
   engines: readonly T[],
   entry: {
     providerId: string;
-    capabilities: Partial<Record<string, { outboundApi?: string | null; nativeApi?: string | null }>>;
+    modelId?: string;
+    capabilities: Partial<Record<string, { outboundApi?: string | null; nativeApi?: string | null; wireModelId?: string | null }>>;
   },
   deviceId?: string | null,
-  provider?: { source?: string; auth?: { native?: string | null } } | null,
+  provider?: { source?: string; auth?: { native?: string | null }; byokPluginBindingInvalid?: true; byokPluginModels?: readonly { id: string; byokPluginEngine?: { wireProtocol: string } }[] } | null,
 ): T[] {
   if (deviceId != null) return [];
   const isByok = entry.providerId.startsWith('byok-');
@@ -352,24 +404,43 @@ export function matchingHostRoutedPluginHarnesses<T extends HostRoutedPluginEngi
       entryProtocols.add(protocol);
     }
   }
-  if (entryProtocols.size === 0) return [];
+  if (!isByok && entryProtocols.size === 0) return [];
   const isXaiSubscription = () => isHostModelXaiSubscription(entry.providerId, provider);
   return engines.filter((engine) => {
     if (engine.deviceId) return false;
     if (engine.accountProviderOf || engine.key.includes('~')) return false;
     if (!isPluginEngineSelectable(engine) || engine.hidden === true) return false;
-    if (isByok) return entry.capabilities['claude-code']?.outboundApi === 'anthropic-messages'
-      && supportsPluginEngineHostProvider(engine, entry.providerId);
+    if (isByok) {
+      if (engine.boundByokModels !== undefined) {
+        if (provider?.byokPluginBindingInvalid) return false;
+        const modelId = entry.modelId ?? '';
+        return provider?.byokPluginModels?.some(model => model.id === modelId && model.byokPluginEngine?.wireProtocol === 'anthropic-messages') === true
+          && supportsPluginEngineHostModel(engine, entry.providerId, modelId);
+      }
+      return entry.capabilities['claude-code']?.outboundApi === 'anthropic-messages'
+        && supportsPluginEngineHostModel(engine, entry.providerId, entry.capabilities['claude-code']?.wireModelId ?? entry.modelId ?? '');
+    }
+    if (engine.boundByokModels !== undefined) return false;
     const routing = engine.hostModelRouting;
     if (!routing || !matchesHostModelProviderAllowlist(routing.providers, entry.providerId, { xai: isXaiSubscription })) return false;
-    return routing.protocols.some((protocol) => entryProtocols.has(protocol));
+    return routing.protocols.some((protocol) => entryProtocols.has(protocol)
+      && (!isXaiSubscription() || protocol === 'openai-responses'));
   });
+}
+
+function matchesHostRoutedOutboundApi(
+  supported: readonly string[],
+  providerId: string | undefined,
+  api: string | null | undefined,
+): boolean {
+  if (providerId && isHostModelXaiSubscription(providerId) && api !== 'openai-responses') return false;
+  return outboundApiProtocols(api).some(protocol => supported.includes(protocol));
 }
 
 function pickHostRoutedPluginHarnessCapability<
   TCap extends { outboundApi?: string | null; wireModelId?: string | null },
 >(
-  engine: Pick<PluginEngineView, 'hostModelRouting' | 'byokModelRelay'>,
+  engine: Pick<PluginEngineView, 'hostModelRouting' | 'byokModelRelay' | 'boundByokModels'>,
   entry: {
     providerId?: string;
     capabilities: Partial<Record<string, TCap>>;
@@ -381,9 +452,8 @@ function pickHostRoutedPluginHarnessCapability<
   }
   const supported = engine.hostModelRouting?.protocols;
   if (!supported?.length) return undefined;
-  const supportedSet = new Set<string>(supported);
   const matches = (cap: TCap | undefined): boolean =>
-    Boolean(cap && outboundApiProtocols(cap.outboundApi).some((protocol) => supportedSet.has(protocol)));
+    Boolean(cap && matchesHostRoutedOutboundApi(supported, entry.providerId, cap.outboundApi));
   if (preferredAgent) {
     const preferred = entry.capabilities[preferredAgent];
     if (matches(preferred)) return preferred;
@@ -399,7 +469,7 @@ function pickHostRoutedPluginHarnessCapability<
 }
 
 export function resolveHostRoutedPluginHarnessModelId(
-  engine: Pick<PluginEngineView, 'hostModelRouting' | 'byokModelRelay'>,
+  engine: Pick<PluginEngineView, 'hostModelRouting' | 'byokModelRelay' | 'boundByokModels'>,
   entry: {
     providerId?: string;
     modelId: string;
@@ -408,8 +478,12 @@ export function resolveHostRoutedPluginHarnessModelId(
   preferredAgent?: string | null,
   fallbackModelId?: string | null,
 ): string {
+  if (entry.providerId?.startsWith("byok-") && engine.boundByokModels !== undefined) return entry.modelId;
   const matched = pickHostRoutedPluginHarnessCapability(engine, entry, preferredAgent);
   if (matched) {
+    if (entry.providerId && isHostModelXaiSubscription(entry.providerId)) {
+      return matched.wireModelId ?? entry.modelId;
+    }
     if (preferredAgent && matched === entry.capabilities[preferredAgent]) {
       return matched.wireModelId ?? fallbackModelId ?? entry.modelId;
     }
@@ -419,7 +493,7 @@ export function resolveHostRoutedPluginHarnessModelId(
 }
 
 export function resolveHostRoutedPluginHarnessModelIds(
-  engine: Pick<PluginEngineView, 'hostModelRouting' | 'byokModelRelay'>,
+  engine: Pick<PluginEngineView, 'hostModelRouting' | 'byokModelRelay' | 'boundByokModels'>,
   entry: {
     providerId?: string;
     modelId: string;
@@ -460,7 +534,7 @@ export function resolveHostRoutedPluginHarnessModelIds(
 }
 
 export function resolveHostRoutedPluginHarnessEfforts(
-  engine: Pick<PluginEngineView, 'hostModelRouting' | 'byokModelRelay'>,
+  engine: Pick<PluginEngineView, 'hostModelRouting' | 'byokModelRelay' | 'boundByokModels'>,
   entry: {
     providerId?: string;
     capabilities: Partial<
@@ -479,10 +553,9 @@ export function resolveHostRoutedPluginHarnessEfforts(
 ): { efforts: PluginEngineEffort[]; defaultEffort: PluginEngineEffort | '' } {
   const supported = engine.hostModelRouting?.protocols;
   if (!supported?.length) return { efforts: [], defaultEffort: '' };
-  const supportedSet = new Set<string>(supported);
   const effortSet = new Set<PluginEngineEffort>();
   for (const cap of Object.values(entry.capabilities)) {
-    if (!cap || !outboundApiProtocols(cap.outboundApi).some((protocol) => supportedSet.has(protocol))) continue;
+    if (!cap || !matchesHostRoutedOutboundApi(supported, entry.providerId, cap.outboundApi)) continue;
     for (const effort of cap.efforts ?? []) {
       if (isPluginEngineEffort(effort)) effortSet.add(effort);
     }
@@ -494,4 +567,181 @@ export function resolveHostRoutedPluginHarnessEfforts(
     ? declaredDefault
     : '';
   return { efforts, defaultEffort };
+}
+
+const HOST_ROUTED_PLUGIN_AGENT_ORDER: readonly AgentKind[] = ['codex', 'pi', 'claude-code'];
+
+function stripHostRoutedModelPrefix(modelId: string, hostProviderId: string, isXai: boolean): string {
+  const trimmed = modelId.trim();
+  if (isXai) {
+    if (trimmed.startsWith('xai/')) return trimmed.slice('xai/'.length);
+    if (trimmed.startsWith('x-ai/')) return trimmed.slice('x-ai/'.length);
+    if (trimmed.startsWith(`${hostProviderId}/`)) return trimmed.slice(hostProviderId.length + 1);
+    return trimmed;
+  }
+  if (trimmed.startsWith(`${hostProviderId}/`)) return trimmed.slice(hostProviderId.length + 1);
+  if (hostProviderId.startsWith('custom:')) {
+    const storedId = hostProviderId.slice('custom:'.length);
+    if (storedId && trimmed.startsWith(`${storedId}/`)) return trimmed.slice(storedId.length + 1);
+  }
+  return trimmed;
+}
+
+function defaultHostRoutedAgentProtocol(agent: AgentKind): GhostHarnessModelProtocol | null {
+  if (agent === 'codex') return 'openai-responses';
+  if (agent === 'claude-code') return 'anthropic-messages';
+  return null;
+}
+
+export interface ResolvedHostRoutedPluginProviderModel {
+  agent: AgentKind;
+  agents: AgentKind[];
+  model: CatalogModel | undefined;
+  wireModelId: string;
+  efforts: PluginEngineEffort[];
+}
+
+export function resolveHostRoutedPluginProviderModel(
+  engine: Pick<PluginEngineView, 'hostModelRouting' | 'byokModelRelay' | 'boundByokModels'>,
+  view: ProviderView,
+  modelId: string,
+): ResolvedHostRoutedPluginProviderModel | null {
+  const trimmedModel = modelId.trim();
+  if (!trimmedModel || trimmedModel === PLUGIN_ENGINE_DEFAULT_MODEL) return null;
+  if (!view.connected || view.suspended || view.removed || view.subscriptionPoolAlias) return null;
+
+  const isByok = view.id.startsWith('byok-');
+  if (isByok) {
+    if (view.source !== 'organization' || view.access?.kind !== 'managed') return null;
+    if (engine.boundByokModels !== undefined) {
+      if (view.byokPluginBindingInvalid) return null;
+      const byokModel = view.byokPluginModels?.find(
+        (item) => item.id === trimmedModel && item.byokPluginEngine?.wireProtocol === 'anthropic-messages',
+      );
+      if (!byokModel || !isModelSelectableForNewRoute(byokModel) || !supportsPluginEngineHostModel(engine, view.id, trimmedModel)) return null;
+      const model = view.models['claude-code']?.find((item) => item.id === trimmedModel);
+      return {
+        agent: 'claude-code',
+        agents: ['claude-code'],
+        model,
+        wireModelId: trimmedModel,
+        efforts: byokMessagesEffortOptions(byokModel).efforts.filter(isPluginEngineEffort),
+      };
+    }
+    if (!supportsPluginEngineHostModel(engine, view.id, trimmedModel)) return null;
+    const routing = view.routing?.['claude-code'];
+    if (routing?.disabled || routing?.wireProtocol !== 'anthropic-messages') return null;
+    const model = view.models['claude-code']?.find((item) => item.id === trimmedModel);
+    if (!model || !isModelSelectableForNewRoute(model)) return null;
+    return {
+      agent: 'claude-code',
+      agents: ['claude-code'],
+      model,
+      wireModelId: trimmedModel,
+      efforts: (model?.efforts ?? []).filter(isPluginEngineEffort),
+    };
+  }
+
+  if (engine.boundByokModels !== undefined) return null;
+  if (!isSupportedHostModelProxyProvider(view.id, view)) return null;
+  const isXai = isHostModelXaiSubscription(view.id, view);
+  if (!supportsPluginEngineHostModel(engine, view.id, trimmedModel, () => isXai)) return null;
+  if (!matchesHostModelProviderAllowlist(engine.hostModelRouting?.providers, view.id, { xai: () => isXai })) return null;
+  const supported = new Set<string>(engine.hostModelRouting?.protocols ?? []);
+  if (supported.size === 0) return null;
+
+  const stripped = stripHostRoutedModelPrefix(trimmedModel, view.id, isXai);
+  if (isXai) {
+    if (!supported.has('openai-responses')) return null;
+    const matches: { agent: AgentKind; model: CatalogModel }[] = [];
+    let anyListedOnView = false;
+    for (const agent of HOST_ROUTED_PLUGIN_AGENT_ORDER) {
+      const listed = view.models[agent] ?? [];
+      if (listed.length > 0) anyListedOnView = true;
+      if (view.routing?.[agent]?.disabled) continue;
+      const entry = listed.find(
+        (item) => item.id === trimmedModel || stripHostRoutedModelPrefix(item.id, view.id, true) === stripped,
+      );
+      if (!entry || !isModelSelectableForNewRoute(entry, { userProvider: view.source === 'user' })) continue;
+      matches.push({ agent, model: entry });
+    }
+    if (matches.length > 0) {
+      const effortSet = new Set<PluginEngineEffort>();
+      for (const match of matches) {
+        for (const effort of match.model.efforts ?? []) {
+          if (isPluginEngineEffort(effort)) effortSet.add(effort);
+        }
+      }
+      return {
+        agent: matches[0].agent,
+        agents: matches.map((match) => match.agent),
+        model: matches[0].model,
+        wireModelId: stripped,
+        efforts: PLUGIN_ENGINE_EFFORTS.filter((effort) => effortSet.has(effort)),
+      };
+    }
+    if (anyListedOnView) return null;
+    return {
+      agent: 'codex',
+      agents: ['codex'],
+      model: undefined,
+      wireModelId: stripped,
+      efforts: [],
+    };
+  }
+
+  const matches: { agent: AgentKind; model: CatalogModel }[] = [];
+  let anyListedOnView = false;
+  let listedAnywhere = false;
+  for (const agent of HOST_ROUTED_PLUGIN_AGENT_ORDER) {
+    const listed = view.models[agent] ?? [];
+    if (listed.length > 0) anyListedOnView = true;
+    const entry = listed.find(
+      (item) => item.id === trimmedModel || stripHostRoutedModelPrefix(item.id, view.id, false) === stripped,
+    );
+    if (!entry) continue;
+    listedAnywhere = true;
+    if (view.routing?.[agent]?.disabled) continue;
+    if (!isModelSelectableForNewRoute(entry, { userProvider: view.source === 'user' })) continue;
+    const outbound = modelProtocolComparison(view, { [agent]: entry }).forAgent(agent)?.outbound
+      ?? view.routing?.[agent]?.wireProtocol
+      ?? defaultHostRoutedAgentProtocol(agent);
+    if (!outbound || !outboundApiProtocols(outbound).some((protocol) => supported.has(protocol))) continue;
+    matches.push({ agent, model: entry });
+  }
+  if (matches.length > 0) {
+    const effortSet = new Set<PluginEngineEffort>();
+    for (const match of matches) {
+      for (const effort of match.model.efforts ?? []) {
+        if (isPluginEngineEffort(effort)) effortSet.add(effort);
+      }
+    }
+    return {
+      agent: matches[0].agent,
+      agents: matches.map((match) => match.agent),
+      model: matches[0].model,
+      wireModelId: stripped,
+      efforts: PLUGIN_ENGINE_EFFORTS.filter((effort) => effortSet.has(effort)),
+    };
+  }
+  if (!anyListedOnView && !listedAnywhere) {
+    const fallbackAgents: AgentKind[] = [];
+    for (const agent of HOST_ROUTED_PLUGIN_AGENT_ORDER) {
+      const route = view.routing?.[agent];
+      if (!route || route.disabled) continue;
+      const outbound = route.wireProtocol ?? defaultHostRoutedAgentProtocol(agent);
+      if (!outbound || !outboundApiProtocols(outbound).some((protocol) => supported.has(protocol))) continue;
+      fallbackAgents.push(agent);
+    }
+    if (fallbackAgents.length > 0) {
+      return {
+        agent: fallbackAgents[0],
+        agents: fallbackAgents,
+        model: undefined,
+        wireModelId: stripped,
+        efforts: [],
+      };
+    }
+  }
+  return null;
 }

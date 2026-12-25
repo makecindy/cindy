@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
+import { createLogger } from '@/lib/logger';
 import * as sessionService from '@/lib/sessionService';
 import { makerChatStore } from '@/lib/makerChatStore';
 import { discardDraft as discardComposerDraft } from '@/lib/composerDraftStore';
@@ -18,6 +19,7 @@ import {
 } from '../lib/schedulerTransport';
 
 const RUNS_PER_DELETE_PREVIEW_LIMIT = 10000;
+const log = createLogger('DeleteScheduleWithSessions');
 
 export type ScheduleGeneratedSessionDisposition = 'keep' | 'archive' | 'delete';
 
@@ -96,13 +98,17 @@ export function useDeleteScheduleWithSessions(options: UseDeleteScheduleWithSess
       const failed = new Set(failedSessionIds);
       const affectedSessionIds =
         disposition === 'keep' ? [] : sessionIds.filter((sessionId) => !failed.has(sessionId));
-      await onDeleted?.({
-        target,
-        disposition,
-        sessionIds,
-        affectedSessionIds,
-        failedSessionIds,
-      });
+      try {
+        await onDeleted?.({
+          target,
+          disposition,
+          sessionIds,
+          affectedSessionIds,
+          failedSessionIds,
+        });
+      } catch (error) {
+        log.error('[delete schedule] onDeleted failed', error);
+      }
       setTarget(null);
       if (failedSessionIds.length > 0) {
         toast.error(

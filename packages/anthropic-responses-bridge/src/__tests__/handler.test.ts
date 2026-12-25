@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { createServer, request as httpRequest, type IncomingMessage, type Server } from 'node:http';
 import fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -116,6 +117,22 @@ describe('createResponsesHandler', () => {
         { type: 'input_image', image_url: 'data:image/png;base64,AA==' },
       ] },
     ]);
+  });
+
+  it('never sends a saved Codex persistent preference as a Claude bridge reasoning effort', async () => {
+    const efforts: string[] = [];
+    const handler = createResponsesHandler({
+      providers: [providerConfig({
+        upstreamBase: 'https://chatgpt.com/backend-api/codex',
+        supportedReasoningEfforts: () => ['high', 'xhigh', 'max', 'ultra', 'persistent'],
+      })],
+      fetchImpl: async (_url, init) => {
+        efforts.push(JSON.parse(String(init?.body)).reasoning.effort);
+        return new Response(sse(OK_SSE), { headers: { 'content-type': 'text/event-stream' } });
+      },
+    });
+    await invoke(handler, { model: 'chatgpt/gpt-6.3-astra', messages: [] }, { prefs: { reasoningEffort: 'persistent' } });
+    expect(efforts).toEqual(['max']);
   });
 
   it.each(['max', 'ultra'])('honors declared %s capability without changing legacy providers', async (effort) => {
@@ -606,6 +623,30 @@ describe('createResponsesHandler', () => {
     expect(result.text).not.toContain('message_stop');
   });
 
+  it.each([
+    [false, '\n', '', false], [false, '\n', '\n', false], [false, '\n', '\r', false],
+    [undefined, '\r\n', '\r\n', false], [false, '\n', '\n\n', true],
+    [false, '\n', '\r\r', true], [false, '\n', '\n\r', true],
+    [undefined, '\r\n', '\r\n\r', true], [false, '\n', '\r\r\n', true],
+    [undefined, '\r\n', '\r\n\r\n', true], [false, '\r', '\r\r', true],
+  ] as const)('requires a true SSE blank line before returning a buffered message (%j, %j, %j)', async (stream, eol, ending, complete) => {
+    const prefix = OK_SSE.slice(0, -1).map(event => `data: ${event}${eol}${eol}`).join('');
+    const terminal = `data: ${OK_SSE.at(-1)}`;
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(rawStream(prefix + terminal + ending), {
+      headers: { 'content-type': 'text/event-stream' },
+    })));
+    const result = await invoke(createResponsesHandler({ providers: [providerConfig()] }), {
+      model: 'chatgpt/gpt-5.5', messages: [], stream,
+    });
+    if (complete) {
+      expect(result.status).toBe(200);
+      expect(JSON.parse(result.text)).toMatchObject({ content: [{ type: 'text', text: 'hi' }], stop_reason: 'end_turn' });
+    } else {
+      expect(result.status).toBe(502);
+      expect(result.text).toContain('stream_truncated');
+    }
+  });
+
   it('translates multiline tool arguments without joining adjacent events', async () => {
     const events = [
       JSON.parse(OK_SSE[0]),
@@ -864,5 +905,94 @@ describe('properties from fix history', () => {
         }
       },
     ), { seed: 0x5e06, numRuns: 80 });
+  });
+
+  it('detaches the response close listener after streaming, non-2xx, and network failures', async () => {
+    class InspectableResponse extends EventEmitter {
+      status = 0;
+      chunks: string[] = [];
+      ended = false;
+      writeHead(status: number): this { this.status = status; return this; }
+      write(chunk: string): boolean { this.chunks.push(chunk); return true; }
+      end(chunk?: string): this { if (chunk) this.chunks.push(String(chunk)); this.ended = true; return this; }
+    }
+
+    const okBody = sse(OK_SSE);
+    const failingBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type: 'response.created', response: { id: 'r_err', model: 'gpt-5.5' } })}\n\n`));
+        controller.error(new Error('mid-stream reset'));
+      },
+    });
+    const scenarios: Array<{ fetchImpl: typeof fetch; expectedStatus: number; body?: ReadableStream<Uint8Array> }> = [
+      {
+        fetchImpl: vi.fn(async () => new Response(okBody, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        })) as typeof fetch,
+        expectedStatus: 200,
+        body: okBody,
+      },
+      {
+        fetchImpl: vi.fn(async () => new Response(failingBody, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        })) as typeof fetch,
+        expectedStatus: 200,
+        body: failingBody,
+      },
+      {
+        fetchImpl: vi.fn(async () => new Response('rate limited', { status: 429 })) as typeof fetch,
+        expectedStatus: 429,
+      },
+      {
+        fetchImpl: vi.fn(async () => { throw new Error('socket hang up'); }) as typeof fetch,
+        expectedStatus: 502,
+      },
+    ];
+
+    for (const scenario of scenarios) {
+      const handler = createResponsesHandler({
+        providers: [providerConfig()],
+        fetchImpl: scenario.fetchImpl,
+      });
+      const res = new InspectableResponse();
+      await handler.handle({
+        parsedBody: { model: 'chatgpt/gpt-5.5', messages: [], stream: true },
+        ctx: { method: 'POST', url: '/v1/messages', headers: {} },
+        res: res as never,
+      });
+      expect(res.status).toBe(scenario.expectedStatus);
+      expect(res.listenerCount('close')).toBe(0);
+      if (scenario.body) {
+        expect(scenario.body.locked).toBe(false);
+      }
+    }
+  });
+
+  it('assembles a large single-line SSE event split across many small chunks without newlines', async () => {
+    const bigText = 'z'.repeat(64 * 1024);
+    const wire = [
+      `data: ${JSON.stringify({ type: 'response.created', response: { id: 'r_big', model: 'gpt-5.5' } })}\n\n`,
+      `data: ${JSON.stringify({ type: 'response.output_item.added', output_index: 0, item: { type: 'message' } })}\n\n`,
+      `data: ${JSON.stringify({ type: 'response.output_text.delta', output_index: 0, delta: bigText })}\r\n\r\n`,
+      `data: ${JSON.stringify({ type: 'response.output_item.done', output_index: 0, item: { type: 'message' } })}\n\n`,
+      `data: ${JSON.stringify({ type: 'response.completed', response: { status: 'completed', usage: { input_tokens: 1, output_tokens: 1 } } })}\n\n`,
+    ].join('');
+    const bytes = new TextEncoder().encode(wire);
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let off = 0; off < bytes.length; off += 512) {
+          controller.enqueue(bytes.subarray(off, Math.min(off + 512, bytes.length)));
+        }
+        controller.close();
+      },
+    }), { status: 200, headers: { 'content-type': 'text/event-stream' } })));
+
+    const handler = createResponsesHandler({ providers: [providerConfig()] });
+    const result = await invoke(handler, { model: 'chatgpt/gpt-5.5', messages: [], stream: true });
+    expect(result.status).toBe(200);
+    expect(result.text).toContain(bigText);
+    expect(result.text).toContain('event: message_stop');
   });
 });

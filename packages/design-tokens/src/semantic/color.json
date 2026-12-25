@@ -627,6 +627,46 @@
           "$value": "{reference.defaults.remote-agent-net-accent.dark}"
         }
       },
+      "companion-black-cat-body": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.companion-black-cat-body.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.companion-black-cat-body.dark}"
+        }
+      },
+      "companion-black-cat-collar": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.companion-black-cat-collar.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.companion-black-cat-collar.dark}"
+        }
+      },
+      "companion-black-cat-eyes": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.companion-black-cat-eyes.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.companion-black-cat-eyes.dark}"
+        }
+      },
+      "companion-black-cat-outline": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.companion-black-cat-outline.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.companion-black-cat-outline.dark}"
+        }
+      },
       "usage-model-1": {
         "light": {
           "$type": "color",
@@ -1821,6 +1861,36 @@
         "dark": {
           "$type": "color",
           "$value": "{reference.defaults.bot-unread-fg.dark}"
+        }
+      },
+      "bot-group-mention-self-bg": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.bot-group-mention-self-bg.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.bot-group-mention-self-bg.dark}"
+        }
+      },
+      "bot-group-mention-self-fg": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.bot-group-mention-self-fg.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.bot-group-mention-self-fg.dark}"
+        }
+      },
+      "bot-group-mention-all-fg": {
+        "light": {
+          "$type": "color",
+          "$value": "{reference.defaults.bot-group-mention-all-fg.light}"
+        },
+        "dark": {
+          "$type": "color",
+          "$value": "{reference.defaults.bot-group-mention-all-fg.dark}"
         }
       },
       "chat-input-chip-border": {

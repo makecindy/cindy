@@ -3,6 +3,8 @@ import { parse, type DefaultTreeAdapterTypes } from 'parse5';
 import { applyMailInlineEdits, hasMailExternalImages, mailInlineDocument, mailInlineRuns, mailTextParagraphs, safeMailDocument } from '../mailTextEdit';
 import {
   ghostCardSessionLinkId,
+  parseGhostCardSessionLink,
+  PLUGIN_CARD_REMOTE_SESSION_LINKS_PRIMITIVE,
   parseGhostCardForm,
   parseGhostCardFormValues,
   readGhostCardForm,
@@ -221,6 +223,41 @@ describe("declarative card forms", () => {
     expect(await pendingGhostCardFormDelivery("task")).toBe(true);
     expect(pendingGhostCardFormDelivery("task")).toBeUndefined();
   });
+  it('waits for a retired delivery without counting its failure against later callers', async () => {
+    let retired = false;
+    let finish!: (ok: boolean) => void;
+    trackGhostCardFormDelivery('retired', 'old', new Promise(resolve => { finish = resolve; }), () => retired);
+    const earlier = pendingGhostCardFormDelivery('retired')!;
+    retired = true;
+    const later = pendingGhostCardFormDelivery('retired')!;
+    let settled = false;
+    void later.then(() => { settled = true; });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    finish(false);
+    expect(await earlier).toBe(false);
+    expect(await later).toBe(true);
+    expect(pendingGhostCardFormDelivery('retired')).toBeUndefined();
+  });
+  it('keeps counting failures of live deliveries beside retired ones', async () => {
+    trackGhostCardFormDelivery('mixed', 'old', Promise.resolve(false), () => true);
+    trackGhostCardFormDelivery('mixed', 'live', Promise.resolve(false), () => false);
+    expect(await pendingGhostCardFormDelivery('mixed', 'live')).toBe(true);
+    expect(pendingGhostCardFormDelivery('mixed', 'live')).toBeUndefined();
+    expect(await pendingGhostCardFormDelivery('mixed')).toBe(false);
+    expect(await pendingGhostCardFormDelivery('mixed')).toBe(false);
+  });
+  it('fails an earlier caller on a queued delivery that retires while it waits', async () => {
+    let retired = false;
+    let finish!: (ok: boolean) => void;
+    const first = new Promise<boolean>(resolve => { finish = resolve; });
+    trackGhostCardFormDelivery('queued', 'card', first, () => retired);
+    const earlier = pendingGhostCardFormDelivery('queued')!;
+    trackGhostCardFormDelivery('queued', 'card', first.then(() => false), () => retired);
+    retired = true;
+    finish(true);
+    expect(await earlier).toBe(false);
+  });
   it("round-trips text, quotes, newlines and markup as inert data", () => {
     const fields = [
       {
@@ -268,11 +305,37 @@ describe("declarative card forms", () => {
   });
 });
 
-it('accepts only bounded navigation-only task IDs for card links', () => {
+it('accepts only bounded navigation-only task IDs and optional device IDs for card links', () => {
   expect(ghostCardSessionLinkId('cindy://session/task_42-x')).toBe('task_42-x');
-  for (const value of ['', 'cindy://settings', 'cindy://session/', 'cindy://session/a?device=x',
-    'cindy://session/a#x', 'cindy://session/a/b', 'cindy://session/%2e%2e', 'cindy://session/a\n',
-    'cindy://session/' + 'a'.repeat(129), 'https://example.test']) {
+  expect(parseGhostCardSessionLink('cindy://session/task_42-x')).toEqual({ sessionId: 'task_42-x' });
+  expect(ghostCardSessionLinkId('cindy://session/task_42-x?device=studio_1-a')).toBe('task_42-x');
+  expect(parseGhostCardSessionLink('cindy://session/task_42-x?device=studio_1-a')).toEqual({
+    sessionId: 'task_42-x',
+    deviceId: 'studio_1-a',
+  });
+  expect(PLUGIN_CARD_REMOTE_SESSION_LINKS_PRIMITIVE).toBe('plugin-card-remote-session-links');
+  for (const value of [
+    '',
+    'cindy://settings',
+    'cindy://session/',
+    'cindy://session/a?device=',
+    'cindy://session/a?device=local',
+    'cindy://session/a?device=x&device=y',
+    'cindy://session/a?device=x&run=1',
+    'cindy://session/a?run=1',
+    'cindy://session/a?message=m1',
+    'cindy://session/a?device=x#y',
+    'cindy://session/a?device=a/b',
+    'cindy://session/a?device=%2e%2e',
+    'cindy://session/a?device=' + 'a'.repeat(129),
+    'cindy://session/a#x',
+    'cindy://session/a/b',
+    'cindy://session/%2e%2e',
+    'cindy://session/a\n',
+    'cindy://session/' + 'a'.repeat(129),
+    'https://example.test',
+  ]) {
     expect(ghostCardSessionLinkId(value)).toBeNull();
+    expect(parseGhostCardSessionLink(value)).toBeNull();
   }
 });

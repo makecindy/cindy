@@ -3,6 +3,9 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import { validateGhostManifest, type InstalledGhost } from '../../../shared/ghost.js';
+import { createIpcError } from '../../../shared/ipc-errors.js';
+import { isByokRelayOnlyPluginEngine, supportsPluginEngineHostProvider } from '../../../shared/pluginEngines.js';
+import { subscriptionAccountErrorKey } from '../../../renderer/components/settings/subscriptionAccountErrors.js';
 import type { NodeWorkerProcess } from '../nodeRuntimeBroker.js';
 import {
   configurePluginHarnessRegistry,
@@ -14,6 +17,7 @@ import {
   resetPluginHarnessRefreshForTests,
   type PluginHarnessRegistryDeps,
 } from '../pluginHarnesses.js';
+import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
 
 const harness = {
   id: 'dsh', name: 'DeepSeek Harness', description: 'Local agent', protocol: 'acp', entry: 'engine.js',
@@ -309,16 +313,18 @@ describe('plugin harness registry', () => {
     const key = 'dsh-plugin:dsh';
 
     expect(await registry.readUsage(key)).toEqual(good);
+    const onWorkerFailure = vi.fn();
     now += 30 * 60_000;
-    expect(await registry.readUsage(key)).toEqual(good);
+    expect(await registry.readUsage(key, undefined, { onWorkerFailure })).toEqual(good);
     expect(read).toHaveBeenCalledTimes(2);
 
     now += 4 * 60_000;
     await expect(registry.readUsage(key, undefined, { reportWorkerFailure: true }))
       .rejects.toThrow('Plugin usage worker unavailable');
-    expect(await registry.readUsage(key)).toEqual(good);
+    expect(await registry.readUsage(key, undefined, { onWorkerFailure })).toEqual(good);
     expect(read).toHaveBeenCalledTimes(2);
 
+    expect(onWorkerFailure).toHaveBeenCalledTimes(2);
     now += 60_000;
     expect(await registry.readUsage(key)).toEqual(good);
     expect(read).toHaveBeenCalledTimes(3);
@@ -406,13 +412,15 @@ describe('plugin harness registry', () => {
     const key = 'dsh-plugin:dsh';
 
     const preLoginRead = registry.readUsage(key);
+    const forcedRead = registry.readUsage(key, undefined, { force: true });
+    expect(read).toHaveBeenCalledTimes(1);
     await registry.loginAccount(key, undefined, 'api-key', 'sk-new-account');
 
     expect(await registry.readUsage(key)).toEqual(newUsage);
     expect(read).toHaveBeenCalledTimes(2);
 
     releaseOld(oldUsage);
-    expect(await preLoginRead).toBeNull();
+    expect(await Promise.all([preLoginRead, forcedRead])).toEqual([null, null]);
     expect(await registry.readUsage(key)).toEqual(newUsage);
     expect(read).toHaveBeenCalledTimes(2);
   });
@@ -456,6 +464,51 @@ describe('plugin harness registry', () => {
     }
     reply = { state: 'signed-out', verification: { url: page } };
     expect(await read()).toEqual({ state: 'signed-out' });
+  });
+
+  it('keeps a host login timeout through the account bridge and maps it to the timeout notice', async () => {
+    const broker = { handleRequest: vi.fn() };
+    const buildRegistryDeps = createGhostProductionCallbacks<{
+      registryDeps: PluginHarnessRegistryDeps;
+    }>({
+      callbacks: { registryDeps: ['configurePluginHarnessRegistry'] },
+    });
+    const { registryDeps } = buildRegistryDeps({
+      availableGhosts: () => [],
+      readByokModelRelayOrganization: () => null,
+      readBoundByokModels: () => undefined,
+      isGhostAvailableForActiveSession: () => false,
+      publishedHarnessesStore: () => ({ read: () => ({}) }),
+      currentGhostAppContext: () => ({ context: { uiLocale: 'en' } }),
+      captureDataOwnerBroadcastScope: () => 'owner-a:1',
+      isDataOwnerBroadcastScopeCurrent: (scope: string) => scope === 'owner-a:1',
+      isAppSessionBoundaryPending: () => false,
+      sendToGhostLogic: () => false,
+      PLUGIN_USAGE_TIMEOUT: Symbol('timeout'),
+      PLUGIN_USAGE_WORKER_FAILURE: Symbol('failure'),
+      getGhostNodeRuntimeBroker: () => broker,
+      pluginEngineAccountRoot: () => null,
+      createPluginHarnessUsagePersistence: () => undefined,
+      log: { warn: vi.fn() },
+    });
+    const r = setup([ghost()], {
+      harnesses: [{ id: 'dsh', available: true, accounts: { methods: [{ id: 'web', label: 'Web', kind: 'browser' }] } }],
+    }, 'en', { callAccount: registryDeps.callAccount });
+    const errorKey = (result: Awaited<ReturnType<typeof r.registry.loginAccount>>) =>
+      subscriptionAccountErrorKey(createIpcError('SUBSCRIPTION_ACCOUNT_FAILED', result.ok ? 'unexpected' : result.error));
+
+    broker.handleRequest.mockResolvedValueOnce({ ok: false, errorCode: 'TIMEOUT', message: 'private broker detail' });
+    const hostTimeout = await r.registry.loginAccount('dsh-plugin:dsh', undefined, 'web');
+    expect(hostTimeout).toEqual({ ok: false, error: 'timeout' });
+    expect(errorKey(hostTimeout)).toBe('subscriptionAccounts.pluginLoginTimeout');
+
+    broker.handleRequest.mockResolvedValueOnce({ ok: true, result: { ok: false, error: 'timeout', message: 'private plugin detail' } });
+    const pluginTimeout = await r.registry.loginAccount('dsh-plugin:dsh', undefined, 'web');
+    expect(pluginTimeout).toMatchObject({ ok: false, error: 'timeout' });
+    expect(errorKey(pluginTimeout)).toBe('subscriptionAccounts.pluginLoginTimeout');
+
+    broker.handleRequest.mockResolvedValueOnce({ ok: false, errorCode: 'PROCESS_EXITED', message: 'private broker detail' });
+    expect(await r.registry.loginAccount('dsh-plugin:dsh', undefined, 'web')).toEqual({ ok: false, error: 'failed' });
   });
 
   it('lists only enabled, approved, declared, receipt-approved engines with a known protocol', () => {
@@ -695,6 +748,25 @@ describe('plugin harness registry', () => {
     });
   });
 
+  it.each(['static', 'runtime', 'bound', 'approved relay'] as const)(
+    'keeps approved ordinary host routing without silently approving BYOK (%s)', scenario => {
+    const hostModelRouting = { protocols: ['anthropic-messages'], providers: ['xd', 'byok'] };
+    const approved = scenario === 'approved relay';
+    const installed = ghost(approved ? { approvedByokModelRelay: ['dsh'] } : {}, [{
+      ...harness, byokModelRelay: { protocol: 'anthropic-messages' },
+      ...(scenario === 'runtime' ? {} : { hostModelRouting }),
+    }]);
+    const r = setup([installed], { harnesses: [{ id: 'dsh', available: true,
+      ...(scenario === 'runtime' ? { hostModelRouting } : {}) }] },
+      'en', { canRelayByokModels: () => true, boundByokModels: () => scenario === 'bound' ? { 'byok-a': ['sonnet'] } : undefined });
+    const [engine] = r.registry.list();
+    expect(engine).toMatchObject({ availability: { state: 'available' }, hostModelRouting });
+    expect(engine).not.toHaveProperty('boundByokModels');
+    expect(isByokRelayOnlyPluginEngine({ ...engine!, models: [] })).toBe(false);
+    expect(supportsPluginEngineHostProvider(engine!, 'xd')).toBe(true);
+    expect(supportsPluginEngineHostProvider(engine!, 'byok-a')).toBe(approved);
+  });
+
   it('uses static Messages for BYOK unless a runtime route replaces it', async () => {
     const staticRouting = { protocols: ['anthropic-messages'], providers: ['byok'] };
     const installed = ghost({ approvedByokModelRelay: ['dsh'] }, [{
@@ -721,4 +793,121 @@ describe('plugin harness registry', () => {
     });
     expect(r.deps.spawn).toHaveBeenCalledOnce();
   });
+
+  it('forwards workingDir only for local harness spawns and strips it on isolated workspaces', async () => {
+    const r = setup([ghost()], {
+      harnesses: [{ id: 'dsh', available: true, remoteWorkspace: true, guestWorkspace: true, hostToolsOnly: true }],
+    });
+    const key = 'dsh-plugin:dsh';
+
+    await expect(r.registry.spawn(key, { workingDir: '/local/project' })).resolves.toBe(r.process);
+    expect(r.deps.spawn).toHaveBeenLastCalledWith('dsh-plugin', 'dsh', { workingDir: '/local/project' });
+
+    await expect(r.registry.spawn(key, { remoteWorkspace: true, workingDir: '/local/project' })).resolves.toBe(r.process);
+    expect(r.deps.spawn).toHaveBeenLastCalledWith('dsh-plugin', 'dsh', { remoteWorkspace: true });
+
+    await expect(
+      r.registry.spawn(key, { remoteWorkspace: true, guestWorkspace: true, workingDir: '/local/project' }),
+    ).resolves.toBe(r.process);
+    expect(r.deps.spawn).toHaveBeenLastCalledWith('dsh-plugin', 'dsh', { remoteWorkspace: true, guestWorkspace: true });
+
+    await expect(
+      r.registry.spawn(key, { remoteWorkspace: true, hostToolsOnly: true, workingDir: '/local/project' }),
+    ).resolves.toBe(r.process);
+    expect(r.deps.spawn).toHaveBeenLastCalledWith('dsh-plugin', 'dsh', { remoteWorkspace: true, hostToolsOnly: true });
+  });
+});
+
+it('keeps an active task on the three-minute quota tier without bypassing sharing or failure backoff', async () => {
+  const start = 1_000_000;
+  let now = start;
+  let failing = false;
+  const probes: number[] = [];
+  const { registry } = setup([ghost()], { harnesses: [{ id: 'dsh', available: true, reportsUsage: true }] }, 'en', {
+    now: () => now,
+    readUsage: async () => {
+      probes.push((now - start) / 60_000);
+      return failing ? PLUGIN_USAGE_WORKER_FAILURE : { updatedAt: now, windows: [{ label: '5h', remainingPercent: 50 }] };
+    },
+  });
+  const poll = async (from: number, to: number) => {
+    for (let minute = from; minute <= to; minute++) {
+      now = start + minute * 60_000;
+      await Promise.all([1, 2].map(() => registry.readUsage('dsh-plugin:dsh', undefined, { treatAsActive: true })));
+    }
+  };
+  await poll(0, 8);
+  expect(probes).toEqual([0, 3, 6]);
+  failing = true;
+  await poll(9, 24);
+  expect(probes).toEqual([0, 3, 6, 9, 14, 24]);
+  failing = false;
+  await poll(25, 44);
+  expect(probes).toEqual([0, 3, 6, 9, 14, 24, 44]);
+  now += 29 * 60_000;
+  await registry.readUsage('dsh-plugin:dsh');
+  expect(probes).toHaveLength(7);
+});
+
+it('serves stale plugin usage immediately via SWR with dedup, explicit force bypass, and owner isolation', async () => {
+  const start = 1_770_000_000_000;
+  let now = start;
+  let owner = 'owner-1';
+  let probeCount = 0;
+  const deferred: Array<PromiseWithResolvers<unknown>> = [];
+  const { registry } = setup(
+    [ghost()],
+    { harnesses: [{ id: 'dsh', available: true, reportsUsage: true }] },
+    'en',
+    {
+      ownerScopeKey: () => owner,
+      now: () => now,
+      readUsage: async () => {
+        probeCount += 1;
+        const gate = Promise.withResolvers<unknown>();
+        deferred.push(gate);
+        return gate.promise;
+      },
+    },
+  );
+
+  const cold = registry.readUsage('dsh-plugin:dsh', undefined, { staleWhileRevalidate: true });
+  expect(probeCount).toBe(1);
+  deferred[0]!.resolve({ updatedAt: now, windows: [{ label: '5h', remainingPercent: 80 }] });
+  await expect(cold).resolves.toMatchObject({ windows: [{ label: '5h', remainingPercent: 80 }] });
+
+  now += 60_000;
+  await expect(registry.readUsage('dsh-plugin:dsh', undefined, { staleWhileRevalidate: true })).resolves.toMatchObject({
+    windows: [{ label: '5h', remainingPercent: 80 }],
+  });
+  expect(probeCount).toBe(1);
+
+  now += 35 * 60_000;
+  const [swrA, swrB] = await Promise.all([
+    registry.readUsage('dsh-plugin:dsh', undefined, { staleWhileRevalidate: true }),
+    registry.readUsage('dsh-plugin:dsh', undefined, { staleWhileRevalidate: true }),
+  ]);
+  expect(swrA).toMatchObject({ windows: [{ label: '5h', remainingPercent: 80 }] });
+  expect(swrB).toMatchObject({ windows: [{ label: '5h', remainingPercent: 80 }] });
+  expect(probeCount).toBe(2);
+
+  deferred[1]!.resolve({ updatedAt: now, windows: [{ label: '5h', remainingPercent: 60 }] });
+  await Promise.resolve();
+  await Promise.resolve();
+  await expect(registry.readUsage('dsh-plugin:dsh', undefined, { staleWhileRevalidate: true })).resolves.toMatchObject({
+    windows: [{ label: '5h', remainingPercent: 60 }],
+  });
+  expect(probeCount).toBe(2);
+
+  now += 2 * 60_000;
+  const forced = registry.readUsage('dsh-plugin:dsh', undefined, { force: true });
+  expect(probeCount).toBe(3);
+  deferred[2]!.resolve({ updatedAt: now, windows: [{ label: '5h', remainingPercent: 50 }] });
+  await expect(forced).resolves.toMatchObject({ windows: [{ label: '5h', remainingPercent: 50 }] });
+
+  owner = 'owner-2';
+  const afterSwitch = registry.readUsage('dsh-plugin:dsh', undefined, { staleWhileRevalidate: true });
+  expect(probeCount).toBe(4);
+  deferred[3]!.resolve({ updatedAt: now, windows: [{ label: '5h', remainingPercent: 99 }] });
+  await expect(afterSwitch).resolves.toMatchObject({ windows: [{ label: '5h', remainingPercent: 99 }] });
 });

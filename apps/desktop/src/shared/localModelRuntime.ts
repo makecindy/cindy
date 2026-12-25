@@ -246,15 +246,27 @@ export function pullDownloadProgress(progress: LocalModelPullProgress): Download
   };
 }
 
-export type OllamaPullErrorKind = 'not-gguf' | 'not-found' | 'unauthorized' | 'refused' | 'generic';
+export type OllamaPullErrorKind =
+  | 'not-gguf'
+  | 'not-found'
+  | 'unauthorized'
+  | 'refused'
+  | 'permission-denied'
+  | 'disk-full'
+  | 'generic';
 
 const OLLAMA_PULL_ERROR_KINDS = new Set<OllamaPullErrorKind>([
   'not-gguf',
   'not-found',
   'unauthorized',
   'refused',
+  'permission-denied',
+  'disk-full',
   'generic',
 ]);
+
+const UPSTREAM_PULL_FAILURE =
+  /(?:^|\s)(?:get|post|head|put|patch|delete)\s+["']?https?:\/\/|\b(?:read|dial|write) tcp\b/;
 
 function pullErrorText(value: unknown): string {
   if (typeof value === 'string') return value;
@@ -273,11 +285,21 @@ export function isHfMlxPullName(name: string): boolean {
 }
 
 export function classifyOllamaPullError(value: unknown, pullName?: string): OllamaPullErrorKind {
-  if (typeof value === 'string' && OLLAMA_PULL_ERROR_KINDS.has(value as OllamaPullErrorKind)) {
-    return value as OllamaPullErrorKind;
-  }
   const text = pullErrorText(value).toLowerCase();
+  const kind = text.match(/ollama \/api\/pull failed \(\d+\): ([a-z-]+)$/)?.[1] ?? text;
+  if (OLLAMA_PULL_ERROR_KINDS.has(kind as OllamaPullErrorKind)) return kind as OllamaPullErrorKind;
   if (text.includes('no such host') || /\benotfound\b/.test(text)) return 'generic';
+  if (/permission denied|\beacces\b|\beperm\b|operation not permitted|access is denied|being used by another process/.test(text)) {
+    return 'permission-denied';
+  }
+  if (
+    /no space left on device|\benospc\b|\bedquot\b|disk full|disk is full|not enough space on the disk|disk quota exceeded/.test(
+      text,
+    )
+  ) {
+    return 'disk-full';
+  }
+  if (text.includes('manifest unknown')) return 'not-found';
   if (pullName && isHfMlxPullName(pullName)) return 'not-gguf';
   if (text.includes('not gguf') || text.includes('not compatible with llama.cpp')) {
     return 'not-gguf';
@@ -294,9 +316,14 @@ export function classifyOllamaPullError(value: unknown, pullName?: string): Olla
     return 'not-found';
   }
   if (
-    text.includes('not reachable') ||
-    text.includes('econnrefused') ||
-    text.includes('connection refused')
+    !UPSTREAM_PULL_FAILURE.test(text) &&
+    (text.includes('not reachable') ||
+      text.includes('econnrefused') ||
+      text.includes('econnreset') ||
+      text.includes('connection refused') ||
+      text.includes('connection reset') ||
+      text.includes('socket hang up') ||
+      text.includes('ollama pull interrupted'))
   ) {
     return 'refused';
   }

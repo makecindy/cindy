@@ -20,6 +20,11 @@ import type {
   SubagentTranscriptEntry,
   SubagentTranscriptPageResponse,
 } from '@cindy/maker-shared/subagent-workspace';
+import {
+  readWindowsProcessCommandLine,
+  readWindowsProcessStartTimeSec,
+  readWindowsRecoveryProcessInventory,
+} from './windows-process-probe.js';
 
 const RUN_DIR_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const MAX_STATUS_BYTES = 2 * 1024 * 1024;
@@ -134,6 +139,7 @@ export interface PiSubagentUsageSegmentStatus {
   cacheRead: number;
   cacheWrite: number;
   cost: number;
+  requestedAt?: number;
 }
 
 export interface PiSubagentTaskStatus {
@@ -453,7 +459,7 @@ export async function clearStalePiSubagentLaunchFence(agentHome: string): Promis
         malformed = true;
       }
       if (artifact.kind === 'staging') {
-        if (fence ? launchFenceOwnerAlive(fence) : isProcessAlive(artifact.writerPid) !== false) return;
+        if (fence ? await launchFenceOwnerAliveAsync(fence) : isProcessAlive(artifact.writerPid) !== false) return;
         await removeLaunchFenceFile(file);
         return;
       }
@@ -461,18 +467,18 @@ export async function clearStalePiSubagentLaunchFence(agentHome: string): Promis
         await removeLaunchFenceFile(file);
         return;
       }
-      if (fence && launchFenceOwnerAlive(fence)) return;
+      if (fence && await launchFenceOwnerAliveAsync(fence)) return;
       await removeLaunchFenceFile(file);
     });
   }));
 }
 
-function launchFenceOwnerAlive(fence: PiSubagentLaunchFence): boolean {
+async function launchFenceOwnerAliveAsync(fence: PiSubagentLaunchFence): Promise<boolean> {
   if (isProcessAlive(fence.hostPid) === false) return false;
   if (fence.hostStartTimeSec === undefined) return true;
   const startTimeSec = fence.hostPid === process.pid
     ? ownProcessStartTimeSec()
-    : probeProcessStartTimeSec(fence.hostPid, Date.now());
+    : await readProcessStartTimeSecAsync(fence.hostPid);
   if (startTimeSec === null) return true;
   return Math.abs(startTimeSec - fence.hostStartTimeSec) <= OWNER_START_TIME_TOLERANCE_SEC;
 }
@@ -516,6 +522,10 @@ function parseUsageSegments(raw: unknown): PiSubagentUsageSegmentStatus[] | unde
     const cacheWrite = finiteNonNegative(seg.cacheWrite) ? seg.cacheWrite : 0;
     const cost = finiteNonNegative(seg.cost) ? seg.cost : 0;
     const model = typeof seg.model === 'string' && seg.model.trim() ? seg.model.trim() : undefined;
+    const requestedAt =
+      typeof seg.requestedAt === 'number' && Number.isFinite(seg.requestedAt) && seg.requestedAt > 0
+        ? seg.requestedAt
+        : undefined;
     segments.push({
       id: seg.id.trim(),
       ...(model ? { model } : {}),
@@ -524,6 +534,7 @@ function parseUsageSegments(raw: unknown): PiSubagentUsageSegmentStatus[] | unde
       cacheRead,
       cacheWrite,
       cost,
+      ...(requestedAt !== undefined ? { requestedAt } : {}),
     });
   }
   return segments;
@@ -682,6 +693,10 @@ function readProcessCommandLine(pid: number): CommandLineProbe {
     const fromProc = readLinuxCmdline(pid);
     if (fromProc) return fromProc;
   }
+  if (process.platform === 'win32') {
+    const fromWin32 = readWindowsProcessCommandLine(pid);
+    if (fromWin32 !== undefined) return fromWin32;
+  }
   try {
     const probe = process.platform === 'win32'
       ? spawnSync(
@@ -711,6 +726,10 @@ async function readProcessCommandLineAsync(pid: number): Promise<CommandLineProb
   if (process.platform === 'linux') {
     const fromProc = readLinuxCmdline(pid);
     if (fromProc) return fromProc;
+  }
+  if (process.platform === 'win32') {
+    const fromWin32 = readWindowsProcessCommandLine(pid);
+    if (fromWin32 !== undefined) return fromWin32;
   }
   try {
     const { stdout } = process.platform === 'win32'
@@ -787,11 +806,10 @@ export async function killVerifiedPiSubagentRunner(status: PiSubagentRunStatus):
   if (presence === 'unverifiable') return false;
   const pid = status.runnerPid!;
   if (process.platform === 'win32') {
-    spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
+    await execFileAsync('taskkill', ['/PID', String(pid), '/T', '/F'], {
       windowsHide: true,
-      stdio: 'ignore',
       timeout: 5_000,
-    });
+    }).catch(() => undefined);
     try { process.kill(pid, 'SIGKILL'); } catch { }
   } else {
     try { process.kill(pid, 'SIGTERM'); } catch { }
@@ -911,6 +929,8 @@ function parseElapsedSeconds(text: string): number | null {
 function probeProcessStartTimeSec(pid: number, now: number): number | null {
   try {
     if (process.platform === 'win32') {
+      const fromWin32 = readWindowsProcessStartTimeSec(pid);
+      if (fromWin32 !== undefined) return fromWin32;
       const probe = spawnSync(
         'powershell.exe',
         [
@@ -941,6 +961,10 @@ type ProcessStartTimeMemo = Map<number, number | null>;
 const pendingProcessStartTimes = new Map<number, Promise<number | null>>();
 
 function readProcessStartTimeSecAsync(pid: number): Promise<number | null> {
+  if (process.platform === 'win32') {
+    const fromWin32 = readWindowsProcessStartTimeSec(pid);
+    if (fromWin32 !== undefined) return Promise.resolve(fromWin32);
+  }
   const pending = pendingProcessStartTimes.get(pid);
   if (pending) return pending;
   const probe = (async (): Promise<number | null> => {
@@ -1525,13 +1549,16 @@ async function writeAtomicRunFile(
   file: string,
   contents: string | Buffer,
   beforePublish?: () => Promise<void>,
+  assertCurrent?: () => void,
 ): Promise<void> {
   const temp = `${file}.tmp-${process.pid}-${randomUUID()}`;
+  assertCurrent?.();
   await fs.writeFile(temp, contents, { mode: 0o600 });
   try {
     await syncRunPath(temp, 'r+');
     for (let attempt = 0; ; attempt += 1) {
       await beforePublish?.();
+      assertCurrent?.();
       try {
         await fs.rename(temp, file);
         break;
@@ -1674,6 +1701,7 @@ export async function syncPiSubagentPermissions(
   root: string,
   snapshot: unknown,
   runtimeOwnerId?: string,
+  assertCurrent?: () => void,
 ): Promise<number> {
   const runs = (await listPiSubagentRuns(root)).filter((run) =>
     !isPiSubagentTerminal(run.state)
@@ -1681,7 +1709,7 @@ export async function syncPiSubagentPermissions(
   let updated = 0;
   for (const run of runs) {
     try {
-      await writeAtomicJson(path.join(root, run.runId, 'permission.json'), snapshot);
+      await writeAtomicRunFile(path.join(root, run.runId, 'permission.json'), JSON.stringify(snapshot) + '\n', undefined, assertCurrent);
       updated += 1;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
@@ -1918,7 +1946,7 @@ async function acquirePiSubagentResumeClaim(
       if (code !== 'EEXIST') throw error;
     }
     const holder = await readSettledClaim();
-    if (holder && isOwnerInstanceAlive({
+    if (holder && await isOwnerInstanceAliveAsync({
       pid: holder.hostPid,
       ...(holder.hostStartTimeSec !== undefined ? { startTimeSec: holder.hostStartTimeSec } : {}),
     })) {
@@ -2897,6 +2925,8 @@ async function readRecoveryProcessInventory(deadline: number): Promise<string[] 
     const remaining = Math.floor(deadline - Date.now());
     if (remaining <= 0) return null;
     if (process.platform === 'win32') {
+      const fromWin32 = readWindowsRecoveryProcessInventory(deadline);
+      if (fromWin32 !== undefined) return fromWin32;
       const script = [
         "$ErrorActionPreference = 'Stop'",
         "Add-Type -TypeDefinition @'",

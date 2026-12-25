@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 export interface ToolLifecycleEvent {
   engine: 'claude-code' | 'codex' | 'pi';
@@ -79,6 +79,30 @@ export const TOOL_LIFECYCLE_PREVIEW_CHARS = 4_000;
 export const TOOL_LIFECYCLE_PAYLOAD_LIMIT = 1_048_576;
 export const TOOL_LIFECYCLE_FRAME_LIMIT = 8_388_608;
 export const MODEL_REQUEST_PAYLOAD_LIMIT = 4_194_304;
+export const MODEL_REQUEST_USAGE = Symbol('cindy.model-request-usage');
+export const MODEL_REQUEST_SOURCE = Symbol('cindy.model-request-source');
+export const MODEL_SUBAGENT_USAGE = Symbol('cindy.model-subagent-usage');
+export const CLAUDE_SUBAGENT_PROMPT_ESTIMATE = Symbol('cindy.claude-subagent-prompt-estimate');
+export interface ClaudeSubagentPromptEstimate {
+  requestCoverageConfirmed?: true;
+  inputTokens: number;
+  cacheReadTokens: number;
+  cacheCreateTokens: number;
+  cacheCreate1hTokens: number;
+}
+export interface SubagentUsageOrigin {
+  childId: string;
+  includedInTurnTotal?: boolean;
+}
+export type ModelRequestSource =
+  | { agent: 'codex'; threadId: string; turnId: string }
+  | { agent: 'claude-code'; messageId: string };
+
+export function createModelRequestIdentity() {
+  return { requestId: randomUUID(), requestStartedAt: Date.now() };
+}
+
+export type ModelRequestIdentity = ReturnType<typeof createModelRequestIdentity>;
 
 export interface ToolLifecycleRetained {
   token: string;

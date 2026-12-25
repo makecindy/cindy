@@ -17,12 +17,19 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/lib/sessionService', () => ({ get: mocks.getSession }));
 vi.mock('@/lib/sidebarWindow', () => ({ isSidebarWindow: () => true }));
-vi.mock('@/hooks/useCCSessions', () => ({
-  useCCSessions: () => ({ sessions: mocks.sessions, isLoading: false }),
+vi.mock('@/lib/sessionsStore', () => ({
+  sessionsStore: {
+    getByFilter: () => mocks.sessions,
+    ensureByFilter: async () => undefined,
+    subscribe: () => () => undefined,
+  },
 }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
-  useRemoteProjectSessions: () => [],
   getSessionDeviceId: () => undefined,
+  remoteProjectsStore: {
+    getVisibleMergedRemoteSessions: () => [],
+    subscribe: () => () => undefined,
+  },
 }));
 vi.mock('@/features/device-link/stickySessionOrigin', () => ({
   getStickySessionDeviceId: () => undefined,
@@ -271,8 +278,9 @@ describe('OrcaWorkersTabBody', () => {
       panelProp<(revision: number) => void>('onFocusWorkerSessionIdConsumed')(1);
     });
 
-    await waitFor(() => expect(setDetached).toHaveBeenCalledOnce());
-    expect(setDetached).toHaveBeenCalledWith(false, {
+    await waitFor(() => expect(setDetached).toHaveBeenCalledTimes(2));
+    expect(setDetached).toHaveBeenNthCalledWith(1, false, undefined, 'prepare');
+    expect(setDetached).toHaveBeenNthCalledWith(2, false, {
       snapshots: [
         {
           sessionId: 'lead-1',
@@ -329,14 +337,16 @@ describe('OrcaWorkersTabBody', () => {
       activeTabId: 'orca-tab',
       persistable: false,
     });
-    setDetached.mockRejectedValueOnce(new Error('merge failed'));
+    setDetached.mockImplementationOnce(async () => ({ detached: true, lastOpen: true, open: true }))
+      .mockRejectedValueOnce(new Error('merge failed'));
     render(<OrcaWorkersTabBody ctx={ctx} state={{}} active />);
 
     act(() => {
       panelProp<(sessionId: string) => void>('onViewWorkerInMainWindow')('worker-s1');
       panelProp<(revision: number) => void>('onFocusWorkerSessionIdConsumed')(1);
     });
-    await waitFor(() => expect(setDetached).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(setDetached).toHaveBeenCalledTimes(3));
+    expect(setDetached).toHaveBeenNthCalledWith(3, false, undefined, 'cancel');
     await waitFor(() =>
       expect(orcaTabState()).toMatchObject({
         focusWorkerSessionId: null,
@@ -347,7 +357,7 @@ describe('OrcaWorkersTabBody', () => {
     act(() => {
       panelProp<(sessionId: string) => void>('onViewWorkerInMainWindow')('worker-s1');
     });
-    await waitFor(() => expect(setDetached).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(setDetached).toHaveBeenCalledTimes(5));
     expect(orcaTabState()).toMatchObject({
       focusWorkerSessionId: 'worker-s1',
       focusWorkerHintRevision: 2,

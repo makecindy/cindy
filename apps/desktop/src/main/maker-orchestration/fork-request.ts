@@ -1,5 +1,6 @@
+import { bindHistoryDirectory } from './sessionBranchCreationCore.js';
 import { randomUUID } from 'node:crypto';
-import { promises as fs } from 'node:fs';
+import { closeSync, constants, fstatSync, fsyncSync, lstatSync, openSync, renameSync, unlinkSync, writeFileSync, type BigIntStats } from 'node:fs';
 import path from 'node:path';
 import { DeviceLinkError } from '@cindy/device-link';
 import {
@@ -10,6 +11,7 @@ import { getDbClient } from '../localDb/client/current';
 import { isDbTransportOutcomeUnknown } from '../localDb/client/DbTransport';
 import { readForkRequestSession } from './forkRequestResult.js';
 import { activeDataOwnerId, ownerGeneration, isOwnerBoundaryPending, ownerScopedPath } from '../ownerContext';
+import { getUserDataDir } from '../userDataPath.js';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context';
 import { assertTaskActionCurrent, taskActionCallerKey } from '../maker-ipc/taskActionAuthorization';
 import { throwIpcError } from '../utils/ipcValidate';
@@ -59,11 +61,16 @@ export async function runForkRequest(request: ForkRequest): Promise<ForkReceipt<
   const caller = getDeviceLinkInvokeContext()?.controllerDeviceId ?? taskActionCallerKey() ?? 'renderer';
   const { key, fingerprint } = forkRequestIdentity(owner, caller, request);
   const file = ownerScopedPath('fork-requests', `${key}.json`);
-  const assertCurrent = async () => {
-    await assertTaskActionCurrent();
+  const ownerRoot = path.dirname(path.dirname(file));
+  let checkRoot = () => {};
+  let checkDirectory: (() => void) | undefined;
+  const checkWriter = () => {
+    checkRoot();
+    checkDirectory?.();
     if (activeDataOwnerId() !== owner || ownerGeneration() !== generation || isOwnerBoundaryPending()
       || getDbClient() !== client) throwIpcError('PERMISSION_DENIED', 'The task owner changed');
   };
+  const assertCurrent = async () => { await assertTaskActionCurrent(); checkWriter(); };
   const running = inFlight.get(key);
   if (running) {
     if (running.fingerprint !== fingerprint) throwIpcError('INVALID_PARAMS', 'Fork request does not match its original source, message or target');
@@ -76,7 +83,15 @@ export async function runForkRequest(request: ForkRequest): Promise<ForkReceipt<
     if (record.phase === 'complete') throwIpcError('NOT_FOUND', 'Fork result is unavailable');
     return { state: record.phase === 'failed' ? 'failed' : inFlight.has(key) ? 'pending' : 'unknown' };
   };
-  const existing = await read();
+  if (request.action === 'status' && !lstatSync(ownerRoot, { bigint: true, throwIfNoEntry: false })) {
+    await assertCurrent();
+    return { state: 'not-sent' };
+  }
+  checkRoot = bindHistoryDirectory(getUserDataDir(), ownerRoot, checkWriter);
+  if (lstatSync(path.dirname(file), { bigint: true, throwIfNoEntry: false }))
+    checkDirectory = bindHistoryDirectory(ownerRoot, path.dirname(file), checkRoot);
+  checkWriter();
+  const existing = checkDirectory ? await read() : null;
   await assertCurrent();
   if (request.action === 'status') return existing ? result(existing) : { state: 'not-sent' };
   if (existing && existing.phase !== 'failed') return result(existing);
@@ -84,22 +99,55 @@ export async function runForkRequest(request: ForkRequest): Promise<ForkReceipt<
   const operation = (async (): Promise<ForkReceipt<Session>> => {
     let record: ForkRequestRecord = existing ?? { version: 1, fingerprint, childId: randomUUID(), phase: 'preparing' };
     let remoteNativeWriteDispatched = false;
-    const write = async () => {
-      await assertCurrent();
-      const temporary = `${file}.${randomUUID()}.tmp`;
+    const discardRecord = (destination: string, written: BigIntStats) => {
       try {
-        const handle = await fs.open(temporary, 'wx', 0o600);
-        try { await handle.writeFile(JSON.stringify(record)); await handle.sync(); } finally { await handle.close(); }
+        checkRoot();
+        checkDirectory?.();
+        const entry = lstatSync(destination, { bigint: true, throwIfNoEntry: false });
+        if (entry?.isFile() && written.ino && entry.dev === written.dev && entry.ino === written.ino
+          && entry.ctimeNs === written.ctimeNs && entry.nlink === 1n) unlinkSync(destination);
+      } catch {}
+    };
+    const createRecord = (destination: string) => {
+      checkWriter();
+      const fd = openSync(destination, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0), 0o600);
+      let written: BigIntStats | undefined;
+      let closing = false;
+      try {
+        checkWriter();
+        writeFileSync(fd, JSON.stringify(record));
+        fsyncSync(fd);
+        written = fstatSync(fd, { bigint: true });
+        closing = true;
+        closeSync(fd);
+        return written;
+      } catch (error) {
+        if (!closing) {
+          try { written = fstatSync(fd, { bigint: true }); } catch {}
+          try { closeSync(fd); } catch {}
+        }
+        if (written) discardRecord(destination, written);
+        throw error;
+      }
+    };
+    const write = async () => {
+      const temporary = file + '.' + randomUUID() + '.tmp';
+      await assertCurrent();
+      const written = createRecord(temporary);
+      try {
         await assertCurrent();
-        await fs.rename(temporary, file);
-      } finally { await fs.unlink(temporary).catch(() => undefined); }
+        checkWriter();
+        renameSync(temporary, file);
+      } finally {
+        discardRecord(temporary, written);
+      }
     };
     if (!existing) {
-      await fs.mkdir(path.dirname(file), { recursive: true });
+      checkRoot();
+      checkDirectory ??= bindHistoryDirectory(ownerRoot, path.dirname(file), checkRoot);
       await assertCurrent();
       try {
-        const handle = await fs.open(file, 'wx', 0o600);
-        try { await handle.writeFile(JSON.stringify(record)); await handle.sync(); } finally { await handle.close(); }
+        createRecord(file);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
         const winner = await read();
@@ -118,7 +166,7 @@ export async function runForkRequest(request: ForkRequest): Promise<ForkReceipt<
             await assertCurrent();
             return admitted;
           } } : {}),
-        assertCurrent,
+        assertCurrent, beforeEffect: checkWriter,
         onPrepared: async snapshot => {
           if (record.snapshot && record.snapshot !== forkDigest(snapshot)) {
             throwIpcError('PRECONDITION_FAILED', 'Source history changed; choose the fork point again');

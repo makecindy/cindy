@@ -8,7 +8,7 @@ import {
   type EndpointManifestDialogLocale,
 } from '../endpointManifestDialogCopy';
 
-const LOCALES: EndpointManifestDialogLocale[] = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', "es", "fr", "de", "pt-PT", "pt-BR"];
+const LOCALES = Object.keys(ENDPOINT_MANIFEST_DIALOG_COPY) as EndpointManifestDialogLocale[];
 
 function stripAllowedLatin(text: string): string {
   return text.replace(/\{\{\w+\}\}/g, ' ').replace(/Cindy|Proxy/g, ' ');
@@ -40,6 +40,22 @@ describe('端点清单弹框文案', () => {
         const leftover = stripAllowedLatin(value);
         expect(/[A-Za-z]{3,}/.test(leftover), `${locale}.${key} 夹带英文:${value}`).toBe(false);
       }
+    }
+  });
+
+  it('恢复正式版与离线启动同时可选时，默认操作仍为重试，取消仍为退出', () => {
+    for (const locale of LOCALES) {
+      const content = buildEndpointManifestDialogContent({
+        locale,
+        kind: 'network',
+        reason: 'fetch-failed',
+        offlineSavedAt: '2026/7/29 06:22',
+        recoveryAvailable: true,
+      });
+      expect(content.choices).toEqual(['retry', 'copy-diagnostics', 'offline', 'recover-stable', 'exit']);
+      expect(content.buttons[3]).toBe(ENDPOINT_MANIFEST_DIALOG_COPY[locale].recoverStableButton);
+      expect(content.choices[content.defaultId]).toBe('retry');
+      expect(content.choices[content.cancelId]).toBe('exit');
     }
   });
 

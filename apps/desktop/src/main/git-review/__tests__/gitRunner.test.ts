@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { WINDOWS_CLONE_CANCELLED } from '../windowsCloneJob';
 import { GitRunError, runGit, runGitBuffer, withGitExecutionBackend, withGitReviewDispatchCheck } from '../gitRunner';
 
 vi.mock('node:child_process', () => ({
@@ -141,6 +142,36 @@ describe('git-review gitRunner', () => {
     }
   });
 
+  it('settles after exit once held pipes go quiet without losing late output', async () => {
+    vi.useFakeTimers();
+    const defer = globalThis.setImmediate;
+    const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(),
+      stdin: { end: vi.fn() }, kill: vi.fn() });
+    const immediate = vi.spyOn(globalThis, 'setImmediate').mockImplementationOnce(((callback: () => void) => {
+      child.stdout.emit('data', Buffer.from('tail'));
+      return defer(callback);
+    }) as typeof setImmediate);
+    try {
+      vi.mocked(spawn).mockReturnValueOnce(child as never);
+      const result = runGit(['push'], { timeoutMs: 5_000, settleAfterExit: true });
+      const settled = expect(result).resolves.toMatchObject({ exitCode: 0, stdout: 'x'.repeat(4 * 1024 * 1024) + 'tail' });
+      await vi.advanceTimersByTimeAsync(0);
+      child.emit('exit', 0, null);
+      for (let chunk = 0; chunk < 16; chunk++) {
+        await vi.advanceTimersByTimeAsync(50);
+        child.stdout.emit('data', Buffer.alloc(256 * 1024, 'x'));
+      }
+      await vi.advanceTimersByTimeAsync(5_000);
+      await settled;
+      child.stdout.emit('data', Buffer.from('background'));
+      expect(child.kill).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      immediate.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['complete', 'idle', 'absolute'] as const)('observes clone progress until %s', async (outcome) => {
     vi.useFakeTimers();
     try {
@@ -177,6 +208,58 @@ describe('git-review gitRunner', () => {
     }
   });
 
+  it.each(['acknowledged', 'unresponsive'] as const)('preserves a Windows clone timeout when the job is %s', async (outcome) => {
+    vi.useFakeTimers();
+    vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }));
+    try {
+      const child = Object.assign(new EventEmitter(), {
+        stdout: new EventEmitter(), stderr: new EventEmitter(), stdin: { end: vi.fn() }, kill: vi.fn(),
+      });
+      vi.mocked(spawn).mockReturnValueOnce(child as never);
+      const result = runGit(['clone', '--progress'], { killProcessGroup: true, cloneIdleTimeoutMs: 300_000, timeoutMs: 3_600_000 });
+      const expected = expect(result).rejects.toMatchObject({
+        timeoutMs: 300_000, cloneStalled: true, cloneCleanupUnconfirmed: outcome === 'unresponsive',
+      });
+      await vi.advanceTimersByTimeAsync(300_000);
+      expect(child.stdin.end).toHaveBeenCalledOnce();
+      expect(child.kill).not.toHaveBeenCalled();
+      if (outcome === 'acknowledged') {
+        child.stdout.emit('data', Buffer.from([WINDOWS_CLONE_CANCELLED]));
+        child.emit('close', WINDOWS_CLONE_CANCELLED);
+      } else await vi.advanceTimersByTimeAsync(5000);
+      await expected;
+      expect(child.kill).toHaveBeenCalledTimes(outcome === 'unresponsive' ? 1 : 0);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    [137, [], true], [1, [], true], [0, [], true], [1, [0], true],
+    [1, [1, 1], true], [137, [137], true], [1, [1], false],
+  ] as const)('checks the Windows supervisor exit %s against receipt %j', async (code, receipt, unconfirmed) => {
+    vi.stubGlobal('process', Object.create(process, { platform: { value: 'win32' } }));
+    try {
+      const child = Object.assign(new EventEmitter(), {
+        stdout: new EventEmitter(), stderr: new EventEmitter(), stdin: { end: vi.fn() }, kill: vi.fn(),
+      });
+      vi.mocked(spawn).mockImplementationOnce(() => {
+        queueMicrotask(() => {
+          for (const byte of receipt) child.stdout.emit('data', Buffer.from([byte]));
+          child.emit('close', code);
+        });
+        return child as never;
+      });
+      const result = runGit(['clone'], { killProcessGroup: true, cloneIdleTimeoutMs: 300_000 });
+      await expect(result).rejects.toMatchObject({
+        exitCode: code, cloneCleanupUnconfirmed: unconfirmed || undefined,
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('rejects both local spawn paths when the request retires during argument preparation', async () => {
     let retired = false;
     const check = vi.fn((_cwd, args: readonly string[]) => {
@@ -204,5 +287,64 @@ describe('git-review gitRunner', () => {
     expect(backend.run).toHaveBeenCalledWith(['status'], { cwd: '/remote/repo' });
     expect(backend.runBuffer).toHaveBeenCalledOnce();
     expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it('emits structured clone progress and retains non-progress diagnostic stderr on failure', async () => {
+    const child = Object.assign(new EventEmitter(), {
+      stdout: new EventEmitter(),
+      stderr: new EventEmitter(),
+      stdin: { end: vi.fn() },
+      kill: vi.fn(),
+    });
+    vi.mocked(spawn).mockReturnValueOnce(child as never);
+    const updates: unknown[] = [];
+    const pending = runGit(['clone', '--progress', 'https://example.com/repo.git', '/tmp/dest'], {
+      timeoutMs: 60_000,
+      cloneIdleTimeoutMs: 10_000,
+      onCloneProgress: (progress) => updates.push(progress),
+    });
+    setImmediate(() => {
+      child.stderr.emit('data', Buffer.from('Cloning into \'/tmp/dest\'...\n'));
+      child.stderr.emit('data', Buffer.from('Receiving objects:  45% (450/1000), 12.50 MiB | 2.10 MiB/s\r'));
+      child.stderr.emit('data', Buffer.from('fatal: Authentication failed for \'https://example.com/repo.git\'\n'));
+      child.emit('close', 128);
+    });
+    await expect(pending).rejects.toMatchObject({
+      name: 'GitRunError',
+      exitCode: 128,
+      stderr: expect.stringContaining('Authentication failed'),
+    });
+    expect(updates).toContainEqual(
+      expect.objectContaining({
+        phase: 'receiving',
+        percent: 45,
+        done: 450,
+        total: 1000,
+        bytesText: '12.50 MiB',
+        rateText: '2.10 MiB/s',
+      }),
+    );
+  });
+
+  it('marks GitRunError as aborted when cancelled via AbortSignal', async () => {
+    const child = Object.assign(new EventEmitter(), {
+      stdout: new EventEmitter(),
+      stderr: new EventEmitter(),
+      stdin: { end: vi.fn() },
+      kill: vi.fn(),
+    });
+    vi.mocked(spawn).mockReturnValueOnce(child as never);
+    const controller = new AbortController();
+    const pending = runGit(['clone', '--progress', 'https://example.com/repo.git', '/tmp/dest'], {
+      timeoutMs: 60_000,
+      cloneIdleTimeoutMs: 10_000,
+      signal: controller.signal,
+    });
+    setImmediate(() => controller.abort());
+    await expect(pending).rejects.toMatchObject({
+      name: 'GitRunError',
+      aborted: true,
+    });
+    expect(child.kill).toHaveBeenCalledTimes(1);
   });
 });

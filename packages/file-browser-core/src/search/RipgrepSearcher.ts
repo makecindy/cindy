@@ -8,18 +8,89 @@ import {
   SUPPORTED_TEXT_EXTS,
   KNOWN_TEXT_FILENAMES,
 } from '../textFileExts.js';
+import { createRipgrepStderrTracker } from '../ripgrepStderr.js';
 import type { SearchEvent, SearchMatch, SearchQuery } from './types.js';
 
-const TEXT_FILE_GLOB_ARGS: string[] = (() => {
+const BRACE_UNSAFE_GLOB_CHARS = /[{},\\/*?[\]!]/u;
+const MAX_BRACE_GLOB_ARG_LENGTH = 4096;
+
+function appendBraceGlobs(
+  args: string[],
+  items: readonly string[],
+  prefix: string,
+  maxLength = MAX_BRACE_GLOB_ARG_LENGTH,
+): void {
+  if (items.length === 0) return;
+  if (items.length === 1) {
+    args.push('--iglob', `${prefix}${items[0]}`);
+    return;
+  }
+  const wrapperLength = prefix.length + 2;
+  let chunk: string[] = [];
+  let chunkLength = wrapperLength;
+  const flush = () => {
+    if (chunk.length === 0) return;
+    args.push('--iglob', chunk.length === 1 ? `${prefix}${chunk[0]}` : `${prefix}{${chunk.join(',')}}`);
+    chunk = [];
+    chunkLength = wrapperLength;
+  };
+  for (const item of items) {
+    const addedLength = item.length + (chunk.length > 0 ? 1 : 0);
+    if (chunk.length > 0 && chunkLength + addedLength > maxLength) {
+      flush();
+    }
+    chunk.push(item);
+    chunkLength += item.length + (chunk.length > 1 ? 1 : 0);
+  }
+  flush();
+}
+
+export function buildTextFileGlobArgs(
+  exts: Iterable<string>,
+  filenames: Iterable<string>,
+  maxArgLength = MAX_BRACE_GLOB_ARG_LENGTH,
+): string[] {
   const args: string[] = [];
-  for (const ext of SUPPORTED_TEXT_EXTS) {
+  const seenExts = new Set<string>();
+  const braceExtSuffixes: string[] = [];
+  const fallbackExts: string[] = [];
+  for (const ext of exts) {
+    if (!ext || seenExts.has(ext)) continue;
+    seenExts.add(ext);
+    if (ext.startsWith('.') && ext.length > 1 && !BRACE_UNSAFE_GLOB_CHARS.test(ext.slice(1))) {
+      braceExtSuffixes.push(ext.slice(1));
+    } else {
+      fallbackExts.push(ext);
+    }
+  }
+  appendBraceGlobs(args, braceExtSuffixes, '*.', maxArgLength);
+  for (const ext of fallbackExts) {
     args.push('--iglob', `*${ext}`);
   }
-  for (const name of KNOWN_TEXT_FILENAMES) {
+
+  const seenNames = new Set<string>();
+  const braceNames: string[] = [];
+  const fallbackNames: string[] = [];
+  for (const name of filenames) {
+    if (!name || seenNames.has(name)) continue;
+    seenNames.add(name);
+    if (!BRACE_UNSAFE_GLOB_CHARS.test(name)) {
+      braceNames.push(name);
+    } else {
+      fallbackNames.push(name);
+    }
+  }
+  appendBraceGlobs(args, braceNames, '', maxArgLength);
+  for (const name of fallbackNames) {
     args.push('--iglob', name);
   }
   return args;
-})();
+}
+
+export const TEXT_FILE_GLOB_ARGS: readonly string[] = buildTextFileGlobArgs(
+  SUPPORTED_TEXT_EXTS,
+  KNOWN_TEXT_FILENAMES,
+);
 
 interface RgJsonBegin {
   type: 'begin';
@@ -87,13 +158,14 @@ export class RipgrepSearcher extends EventEmitter {
     const args = [
       '--json',
       '-F',
-      '--max-count=200',
+      `--max-count=${query.maxMatches}`,
       '--hidden',
       ...TEXT_FILE_GLOB_ARGS,
     ];
     if (!query.caseSensitive) args.push('-i');
     if (this.projectRootOnly) args.push('--no-config', '--no-follow');
-    args.push('--', query.query, this.projectRootOnly ? '.' : query.workdir);
+    const target = this.projectRootOnly ? '.' : query.workdir;
+    args.push('--', query.query, target);
 
     this.log.debug('rg spawn', { searchId, ...(!this.projectRootOnly && { query: query.query }), caseSensitive: query.caseSensitive });
 
@@ -158,20 +230,18 @@ export class RipgrepSearcher extends EventEmitter {
       }
     });
 
-    child.stderr.on('data', (chunk: Buffer) => {
-      const text = chunk.toString('utf8').trim();
+    const stderr = createRipgrepStderrTracker(target);
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk: string) => {
+      stderr.push(chunk);
+      const text = chunk.trim();
       if (text) this.log.warn('rg stderr', { searchId, text });
     });
 
     child.on('error', (err) => {
       if (state.ended) return;
       this.log.error('rg child error', { searchId, error: String(err) });
-      this.emit('event', {
-        type: 'error',
-        searchId,
-        message: String(err),
-      } satisfies SearchEvent);
-      this.finalize(searchId, false);
+      this.emitError(searchId, String(err));
     });
 
     child.on('close', (code, signal) => {
@@ -179,6 +249,11 @@ export class RipgrepSearcher extends EventEmitter {
       if (signal !== null) {
         this.log.warn('rg killed by signal', { searchId, signal });
         this.emitError(searchId, `ripgrep killed by signal ${signal}`);
+        return;
+      }
+      if (code === 2 && stderr.onlySkippedPaths()) {
+        this.log.warn('rg skipped unreadable paths', { searchId });
+        this.finalize(searchId, false);
         return;
       }
       if (code === 2) {

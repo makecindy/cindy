@@ -40,6 +40,8 @@ export class SharedTaskHost {
   private readonly creating: SharedTaskCreationState['pending'];
   private readonly created: SharedTaskCreationState['identities'];
   private readonly entries = new Map<string, HostedSharedTask>();
+  private readonly failedBoundaryWrites = new WeakSet<Promise<string[]>>();
+  private readonly boundaryRevoked = new WeakSet<HostedSharedTask>();
   private readonly closed = new Set<string>();
   private readonly managementClosures = new Map<string, number>();
   private readonly chains = new Map<string, Promise<unknown>>();
@@ -109,7 +111,7 @@ export class SharedTaskHost {
         if (entry.identity[key] !== snapshot[key]) throw new Error('SharedTask scope changed');
       }
     }
-    await this.options.journal.recordAuthority(snapshot);
+    await this.trackWrite(this.options.journal.recordAuthority(snapshot));
     this.assertSessionOpen(snapshot.sessionId, generation);
     if (this.closed.has(snapshot.sharedTaskId)) return;
     const latest = (await this.options.journal.latest()).find((item) => item.sharedTaskId === snapshot.sharedTaskId);
@@ -218,6 +220,14 @@ export class SharedTaskHost {
     return false;
   }
 
+  private readonly pendingWrites = new Set<Promise<unknown>>();
+  private trackWrite<T>(write: Promise<T>): Promise<T> {
+    this.pendingWrites.add(write);
+    const done = () => this.pendingWrites.delete(write);
+    void write.then(done, done);
+    return write;
+  }
+
   async restore(allowNetwork = true): Promise<void> {
     this.assertCurrent();
     const journal = await this.options.journal.latest();
@@ -253,7 +263,7 @@ export class SharedTaskHost {
         this.markClosed(item.sharedTaskId, item.sessionId);
         this.entries.get(item.sharedTaskId)?.access.close();
         this.options.revoke(item.sharedTaskId);
-        await this.options.journal.close(item.snapshot);
+        await this.trackWrite(this.options.journal.close(item.snapshot));
         this.assertCurrent();
       }
     }
@@ -269,7 +279,7 @@ export class SharedTaskHost {
         this.assertCurrent();
         if (!session || session.status !== 'active' || !CINDY_MAKE_ENABLED && isCindyMakeSource(session.source)) {
           this.revokeLocally(item.sharedTaskId, item.sessionId);
-          await this.options.journal.close(item);
+          await this.trackWrite(this.options.journal.close(item));
           this.assertCurrent();
         }
         if (this.closed.has(item.sharedTaskId)) {
@@ -365,15 +375,77 @@ export class SharedTaskHost {
       }
     });
   }
+  private async resolveOwnedIdentity(sharedTaskId: string): Promise<SharedTaskIdentity | null> {
+    const created = this.created.get(sharedTaskId);
+    if (created && created.ownerAccountId === this.options.ownerAccountId && created.hostDeviceId === this.options.hostDeviceId) {
+      return created;
+    }
+    const journal = await this.options.journal.latest();
+    this.assertCurrent();
+    const recorded = journal.find((item) => item.sharedTaskId === sharedTaskId);
+    if (recorded?.snapshot
+      && recorded.snapshot.ownerAccountId === this.options.ownerAccountId
+      && recorded.snapshot.hostDeviceId === this.options.hostDeviceId) {
+      return recorded.snapshot;
+    }
+    const listed = (await this.options.api.list()).find((item) =>
+      item.sharedTaskId === sharedTaskId
+      && item.ownerAccountId === this.options.ownerAccountId
+      && item.hostDeviceId === this.options.hostDeviceId);
+    this.assertCurrent();
+    if (listed) {
+      return {
+        sharedTaskId: listed.sharedTaskId,
+        sessionId: listed.sessionId,
+        ownerAccountId: listed.ownerAccountId,
+        hostDeviceId: listed.hostDeviceId,
+      };
+    }
+    if (recorded && !recorded.snapshot) {
+      return {
+        sharedTaskId: recorded.sharedTaskId,
+        sessionId: recorded.sessionId,
+        ownerAccountId: this.options.ownerAccountId,
+        hostDeviceId: this.options.hostDeviceId,
+      };
+    }
+    return null;
+  }
+  private trackCloseWrite(sharedTaskId: string, write: Promise<void>): void {
+    this.closeWrites.set(sharedTaskId, write);
+    void write.then(() => {
+      if (this.closeWrites.get(sharedTaskId) === write) this.closeWrites.delete(sharedTaskId);
+    }, () => {});
+  }
+
+  private async closeUnaccepted(sharedTaskId: string): Promise<void> {
+    const identity = await this.resolveOwnedIdentity(sharedTaskId);
+    this.assertCurrent();
+    if (!identity) throw new Error('SharedTask is not hosted here');
+    this.markClosed(sharedTaskId, identity.sessionId);
+    const entry = this.entries.get(sharedTaskId);
+    if (entry) {
+      entry.access.close();
+      if (entry.detail) entry.detail = Object.freeze({ ...entry.detail, status: 'closed' });
+    }
+    const persisted = this.options.journal.close(identity);
+    this.trackCloseWrite(sharedTaskId, persisted);
+    this.options.revoke(sharedTaskId);
+    this.options.changed(sharedTaskId);
+    await persisted;
+    this.assertCurrent();
+    await this.options.api.close(sharedTaskId);
+    this.settled.add(sharedTaskId);
+  }
   close(sharedTaskId: string): Promise<void> {
     this.assertCurrent();
     const entry = this.entries.get(sharedTaskId);
-    if (!entry) throw new Error('SharedTask is not hosted here');
+    if (!entry) return this.closeUnaccepted(sharedTaskId);
     this.markClosed(sharedTaskId, entry.identity.sessionId);
     entry.access.close();
     if (entry.detail) entry.detail = Object.freeze({ ...entry.detail, status: 'closed' });
     const persisted = this.options.journal.close(entry.identity);
-    this.closeWrites.set(sharedTaskId, persisted);
+    this.trackCloseWrite(sharedTaskId, persisted);
     const closing = persisted.then(async () => {
       this.assertCurrent();
       await this.options.api.close(sharedTaskId);
@@ -425,16 +497,33 @@ export class SharedTaskHost {
   }
 
   closeLocallyForBoundary(sessionId?: string): Promise<string[]> {
+    if (this.surrendered) return Promise.reject(new Error('SharedTask host surrendered'));
     if (sessionId) {
       this.closedSessions.add(sessionId);
       this.sessionGenerations.set(sessionId, (this.sessionGenerations.get(sessionId) ?? 0) + 1);
     }
     else this.boundaryClosed = true;
-    let closing = this.persistBoundaryClosure(sessionId);
+    let closing = this.trackWrite(this.persistBoundaryClosure(sessionId));
     if (sessionId) {
       const previous = this.taskClosures.get(sessionId);
-      if (previous) closing = Promise.all([previous, closing]).then((lists) => [...new Set(lists.flat())]);
+      const requested = closing;
+      if (previous && !this.failedBoundaryWrites.has(previous)) {
+        closing = Promise.allSettled([previous, requested]).then(([prior, current]) => {
+          if (prior.status === 'rejected' && !this.failedBoundaryWrites.has(previous)) throw prior.reason;
+          if (current.status === 'rejected') throw current.reason;
+          return [...new Set([...(prior.status === 'fulfilled' ? prior.value : []), ...current.value])];
+        });
+      }
       this.taskClosures.set(sessionId, closing);
+      const trackedClosing = closing;
+      void trackedClosing.then(() => {
+        if (this.taskClosures.get(sessionId) === trackedClosing) this.taskClosures.delete(sessionId);
+      }, async () => {
+        if (previous && !this.failedBoundaryWrites.has(previous)) {
+          try { await previous; } catch { return; }
+        }
+        this.failedBoundaryWrites.add(trackedClosing);
+      });
     }
     return closing;
   }
@@ -447,7 +536,10 @@ export class SharedTaskHost {
       this.markClosed(id, entry.identity.sessionId);
       entry.access.close();
       if (entry.detail) entry.detail = Object.freeze({ ...entry.detail, status: 'closed' });
-      this.options.revoke(id);
+      if (!this.boundaryRevoked.has(entry)) {
+        this.options.revoke(id);
+        this.boundaryRevoked.add(entry);
+      }
       this.options.changed(id);
     }
     await Promise.allSettled([...this.creating].filter(([, sid]) => !sessionId || sid === sessionId).map(([pending]) => pending));
@@ -465,20 +557,29 @@ export class SharedTaskHost {
     }
     for (const [id, identity] of identities) {
       const write = this.options.journal.close(identity);
-      this.closeWrites.set(id, write);
+      this.trackCloseWrite(id, write);
       await write;
     }
     return [...identities.keys()];
   }
 
-  async dispose(): Promise<void> {
+  private surrendered = false;
+  async drainForHandoff(): Promise<void> {
+    if (!this.disposed) throw new Error('SharedTask host is still accepting work');
+    await this.dispose(true);
+  }
+
+  async dispose(retiring = false): Promise<void> {
     this.disposed = true;
+    if (retiring) this.surrendered = true;
     for (const [sharedTaskId, entry] of this.entries) {
       entry.access.close();
       this.options.revoke(sharedTaskId);
     }
     this.entries.clear();
-    const writes = await Promise.allSettled(this.closeWrites.values());
+    const persistence = Promise.allSettled([...this.pendingWrites, ...this.closeWrites.values()]);
+    if (retiring) await Promise.allSettled([...this.creating.keys(), ...this.chains.values(), ...this.taskClosures.values()]);
+    const writes = await persistence;
     for (const write of writes) if (write.status === 'rejected') throw write.reason;
   }
 }

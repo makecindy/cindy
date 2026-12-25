@@ -1,14 +1,18 @@
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Navigate, useLocation, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import { SessionEntryError, sessionEntryFailure } from '@/features/cc-agent/SessionEntryError';
+import { RemoteQueueStatus } from '@/components/chat/PendingQueueBubble';
+import { makerChatStore } from '@/lib/makerChatStore';
 import { Spinner } from '@/components/ui/spinner';
+import { useTabGroupHost } from '@/features/right-sidebar/tabGroupHost';
 import { CCAgentSessionView } from '@/features/cc-agent/CCAgentSessionView';
 import { companionCopyIsReadOnly } from '../../../shared/companionCloud';
 import { useCompanionCloud } from './companionCloudStore';
-import { withoutShadowedBots } from './companionCloudPresentation';
+import { cloudCompanionAt, localCompanionNeedsRecovery, withoutShadowedBots } from './companionCloudPresentation';
+import { remoteProjectsStore, useStickyRemoteSessionDeviceId } from '@/features/device-link/remoteProjectsStore';
 import { useCompanionArrivalNotice } from './useCompanionArrivalNotice';
 import { CompanionShadowBanner } from './CompanionShadowBanner';
 import type { ComposerBotMention } from '@/lib/fileTypes';
@@ -104,6 +108,22 @@ export function BotSessionView() {
   return <BotSessionGateView key={JSON.stringify([owner.dataOwnerId, owner.generation, botId, sessionId])} />;
 }
 
+function UnconfirmedOutboxMessages({ sessionId, deviceId }: { sessionId: string; deviceId: string }) {
+  const pending = useSyncExternalStore(
+    useCallback(notify => makerChatStore.subscribe(sessionId, notify), [sessionId]),
+    () => makerChatStore.getSnapshot(sessionId).pendingQueue,
+  );
+  return pending.map(entry => entry.remoteDelivery?.state === 'unconfirmed'
+    && remoteProjectsStore.hasUnverifiedOutboxOrigin(sessionId, deviceId, entry.clientId) ? (
+    <div key={entry.clientId} className="mt-3 border-t border-[var(--border-default)] pt-3 text-13 text-[var(--text-secondary)]">
+      <p className="mb-1 line-clamp-3 select-text text-left whitespace-pre-wrap break-all">{entry.text}</p>
+      <RemoteQueueStatus entry={entry} readOnly={false} hideRetryDelivery onDiscardDelivery={(clientId, delivery) => {
+        makerChatStore.discardRemotePendingMessage(sessionId, clientId, delivery, deviceId);
+      }} />
+    </div>
+  ) : null);
+}
+
 function BotSessionGateView() {
   const readOwner = useRef(getDataOwnerGeneration());
   const { t } = useTranslation();
@@ -121,12 +141,32 @@ function BotSessionGateView() {
   });
   const cloud = useCompanionCloud();
   const shadowed = !!botId && companionCopyIsReadOnly(cloud, botId);
+  const canonicalHomeHere = gate.kind === 'ready' && gate.isCanonical && !shadowed
+    && !!cloudCompanionAt(cloud, cloud.selfDeviceId ?? undefined, botId)
+    && !localCompanionNeedsRecovery(cloud, botId);
+  const verifiedLocalHome = canonicalHomeHere && gate.verified;
+  const setCompanionVerificationPending = useTabGroupHost()?.setCompanionVerificationPending;
+  const verifying = !shadowed && (gate.kind === 'loading' || (gate.kind === 'ready' && !gate.verified));
+  useLayoutEffect(() => {
+    if (!verifying || !setCompanionVerificationPending) return;
+    setCompanionVerificationPending(true);
+    return () => setCompanionVerificationPending(false);
+  }, [setCompanionVerificationPending, verifying]);
+  const remoteOrigin = useStickyRemoteSessionDeviceId(canonicalHomeHere ? sessionId : undefined);
+  const outboxConflict = useSyncExternalStore(remoteProjectsStore.subscribe, () =>
+    canonicalHomeHere && sessionId && botId ? remoteProjectsStore.getCompanionOutboxConflict(sessionId, botId) : undefined);
+  const oldRemoteOrigin = outboxConflict ?? remoteOrigin;
+  useLayoutEffect(() => {
+    if (verifiedLocalHome && sessionId && botId) {
+      remoteProjectsStore.claimLocalCompanionSessionOrigin(sessionId, { companionId: botId, owner: readOwner.current });
+    }
+  }, [verifiedLocalHome, sessionId, botId, remoteOrigin, outboxConflict]);
   const homeActor = shadowed && cloud.enabled
     ? cloud.actors.find(actor => actor.externalId === botId && actor.homeDeviceId && actor.homeDeviceId !== cloud.selfDeviceId)
     : undefined;
   const readyMentions = gate.kind === 'ready' ? gate.mentions : null;
   const mentions = useMemo(() => (readyMentions ? withoutShadowedBots(readyMentions, cloud) : []), [readyMentions, cloud]);
-  const ownedSessionId = gate.kind === 'ready' ? sessionId ?? null : null;
+  const ownedSessionId = gate.kind === 'ready' && !oldRemoteOrigin ? sessionId ?? null : null;
   useBotPluginFocusedSession(ownedSessionId);
   const liveProfile = useBotProfiles().find((profile) => profile.id === botId);
   const liveName = homeActor?.name || liveProfile?.name;
@@ -241,7 +281,7 @@ function BotSessionGateView() {
   if (gate.kind === 'ordinary' && sessionId) {
     return <Navigate to={`${standardSessionRoute(sessionId)}${location.search ?? ''}`} state={location.state} replace />;
   }
-  if (gate.kind === 'loading') {
+  if (gate.kind === 'loading' || (oldRemoteOrigin && !verifiedLocalHome)) {
     return (
       <main className="flex h-full items-center justify-center bg-[var(--surface)]">
         <Spinner
@@ -253,18 +293,26 @@ function BotSessionGateView() {
       </main>
     );
   }
+  if (oldRemoteOrigin) {
+    return <SessionEntryError reason="failed" onRetry={() => setReloadVersion((value) => value + 1)}>
+      {verifiedLocalHome && sessionId && <UnconfirmedOutboxMessages sessionId={sessionId} deviceId={oldRemoteOrigin} />}
+    </SessionEntryError>;
+  }
   if (gate.kind !== 'ready' || !sessionId) {
     return <SessionEntryError reason={gate.kind === 'error' ? gate.reason : 'missing'}
       onRetry={() => setReloadVersion((value) => value + 1)} />;
   }
+  const threadId = new URLSearchParams(location.search).get('thread');
+  const threadJump = threadId && location.state?.searchJump?.sessionId === threadId;
   const readOnly = !gate.verified || (shadowed && gate.isCanonical);
   return (
     <main className="relative flex h-full min-w-0 overflow-hidden bg-[var(--surface)]">
-      <BotDmThreadHost enabled={gate.isCanonical && !readOnly} bot={identity ?? gate.identity}
+      <BotDmThreadHost key={JSON.stringify([botId, sessionId])} enabled={gate.isCanonical && !readOnly} bot={identity ?? gate.identity}
         rootSessionId={sessionId} mentions={mentions}>
         {shadowed && gate.isCanonical && botId ? <CompanionShadowBanner botId={botId} name={(identity ?? gate.identity).name} /> : null}
         <div className="min-h-0 flex-1">
           <CCAgentSessionView
+            searchJumpProp={threadJump ? null : undefined}
             shortcutFocusKey={!readOnly && gate.isCanonical && location.state?.companionShortcut === true
               ? location.key : undefined}
             botMentions={mentions}

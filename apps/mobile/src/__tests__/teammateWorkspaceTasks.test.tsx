@@ -2,9 +2,11 @@
 import { act, createElement as el } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { i18n } from '@/i18n';
 import type { HostedRemoteCollectionItem } from '@/device-link/remoteResources';
 import type { MobileHomePresentation } from '@cindy/maker-shared/mobile-home';
 import type { RemoteSession } from '@/session/types';
+import type { MobileHomeTeammateTasksGrouping, MobileTeammateTasksSummary } from '@/session/teammateWorkspaceTasks';
 
 const paper = vi.hoisted(() => ({ selected: 'none' as 'none' | 'custom', visibility: 100 }));
 vi.mock('@/theme/wallpaper', async importOriginal => ({
@@ -33,10 +35,6 @@ vi.mock('lucide-react-native', () => ({
 vi.mock('@/session/SessionRightSpinner', () => ({
   SessionRightSpinner: ({ testID }: any) => el('span', { 'data-testid': testID }),
 }));
-vi.mock('react-i18next', () => ({
-  initReactI18next: { type: '3rdParty', init: () => {} },
-  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'zh-CN' } }),
-}));
 vi.mock('@/components/AppText', () => ({
   Text: ({ children, testID }: any) => el('span', { 'data-testid': testID }, children),
 }));
@@ -62,8 +60,11 @@ vi.mock('@/session/sessionList', () => ({
 
 const {
   classifyMobileTeammateTasks,
+  groupAssistantSessionKeysOf,
   groupHomeTeammateTasks,
   omitClaimedTeammateTasks,
+  sameTeammateTaskGroupingMaps,
+  useStableTeammateTaskGrouping,
 } = await import('@/session/teammateWorkspaceTasks');
 const { mergeTeammateTaskStatus } = await import('@cindy/maker-shared/teammate-status');
 const { HomeTeammateNestedTasks, HomeTeammatesStripActiveTasks } = await import(
@@ -105,8 +106,10 @@ function makeTeammateRow(botId: string, deviceId = 'mac-1', mainSessionId = 'mai
 
 let root: Root;
 let container: HTMLDivElement;
+let originalLanguage: string;
 
 beforeEach(() => {
+  originalLanguage = i18n.language;
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   paper.selected = 'none';
   container = document.createElement('div');
@@ -115,6 +118,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await act(async () => root.unmount());
+  await i18n.changeLanguage(originalLanguage);
 });
 
 describe('teammateWorkspaceTasks (mobile Inbox parity)', () => {
@@ -151,10 +155,10 @@ describe('teammateWorkspaceTasks (mobile Inbox parity)', () => {
     expect(summary).toBeDefined();
     expect(summary.sidebarTasks.map((t) => t.session.id)).toEqual([
       't-err',
-      't-unread',
-      't-read',
       't-pinned',
       't-run',
+      't-unread',
+      't-read',
     ]);
     expect(summary.archived).toHaveLength(0);
     expect(mergeTeammateTaskStatus('idle', summary)).toBe('error');
@@ -337,6 +341,75 @@ describe('teammateWorkspaceTasks (mobile Inbox parity)', () => {
 });
 
 describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
+  it.each(['list', 'icons'] as const)('expands all 22 tasks and returns to three in %s mode', async mode => {
+    const sessions = Array.from({ length: 22 }, (_, index) =>
+      makeSession({ id: `task-${index}`, title: `Task ${index}` }),
+    );
+    const summary = classifyMobileTeammateTasks(sessions, {
+      runningSessionIds: new Set<string>(), getLiveActivity: () => null,
+    }, Date.now());
+    const onOpenTask = vi.fn();
+    await act(async () => root.render(mode === 'list'
+      ? el(HomeTeammateNestedTasks, {
+          teammateKey: 'cindy', summary, expanded: true, lastPartner: true, onOpenTask,
+        })
+      : el(HomeTeammatesStripActiveTasks, {
+          entries: summary.sidebarTasks.map(item => ({
+            teammateKey: 'cindy', teammateName: 'Cindy', deviceId: 'mac-1',
+            avatar: undefined, online: true, item,
+          })),
+          expanded: true, onToggleExpand: vi.fn(), onOpenTask,
+        })));
+    const rowPrefix = mode === 'list' ? 'home.teammateTask.' : 'home.teammatesStripTask.';
+    const moreId = mode === 'list' ? 'home.teammateTasksMore.cindy' : 'home.teammatesStripTasksMore';
+    const rows = () => Array.from(container.querySelectorAll<HTMLButtonElement>(`[data-testid^="${rowPrefix}"]`));
+    const more = container.querySelector<HTMLButtonElement>(`[data-testid="${moreId}"]`)!;
+    expect(rows()).toHaveLength(3);
+    const previewLabel = more.textContent;
+    await act(async () => more.click());
+    expect(rows().map(row => row.dataset.testid)).toEqual(
+      summary.sidebarTasks.map(item => `${rowPrefix}${item.session.id}`),
+    );
+    expect(previewLabel).toBe(`${i18n.t('devices.glance.showMore')} (19)`);
+    expect(more.textContent).toBe(i18n.t('devices.glance.showLess'));
+    await act(async () => rows()[21]!.click());
+    expect(onOpenTask).toHaveBeenCalledWith(summary.sidebarTasks[21]!.session);
+    await act(async () => more.click());
+    expect(rows()).toHaveLength(3);
+    expect(more.textContent).toBe(`${i18n.t('devices.glance.showMore')} (19)`);
+  });
+
+  it.each([
+    ['zh-CN', 0, 0, null],
+    ['zh-CN', 1, 0, '1 个任务'],
+    ['zh-CN', 2, 1, '2 个任务 · 进行中 1'],
+    ['zh-CN', 2, 2, '进行中 2'],
+    ['en', 1, 0, '1 session'],
+    ['en', 2, 0, '2 sessions'],
+  ] as const)('labels the summary in %s for %i tasks with %i running', async (locale, total, running, label) => {
+    await i18n.changeLanguage(locale);
+    const sessions = Array.from({ length: total }, (_, index) =>
+      makeSession({ id: `task-${index}`, title: `Task ${index}` }),
+    );
+    const summary = classifyMobileTeammateTasks(sessions, {
+      runningSessionIds: new Set(sessions.slice(0, running).map(session => session.id)),
+      getLiveActivity: () => null,
+    }, Date.parse('2026-12-06T10:00:00Z'));
+    const entries = summary.sidebarTasks.map(item => ({
+      teammateKey: 'cindy', teammateName: 'Cindy', deviceId: 'mac-1', avatar: undefined, online: true, item,
+    }));
+    await act(async () => root.render(el(HomeTeammatesStripActiveTasks, {
+      entries, expanded: false, onToggleExpand: vi.fn(), onOpenTask: vi.fn(),
+    })));
+    const toggle = container.querySelector('[data-testid="home.teammatesStripTasksToggle"]');
+    if (label === null) {
+      expect(container.childElementCount).toBe(0);
+    } else {
+      expect(toggle?.textContent).toBe(label);
+      expect(toggle?.getAttribute('aria-label')).toBe(label);
+    }
+  });
+
   it('renders List Mode nested active tasks without a home-chat row and opens the task directly on tap', async () => {
     const tRun = makeSession({ id: 't-run', title: 'Run unit tests' });
     const tSettled = makeSession({ id: 't-settled', title: 'Old done task', status: 'archived' });
@@ -420,9 +493,10 @@ describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
     const { lightColors } = await import('@/theme/tokens');
     expect(container.querySelector('[data-testid="home.teammatesStripTasks"]')!.getAttribute('data-fill'))
       .toBe(wallpaperReadingFill(lightColors.surface, 'light', { visibility: 100, blur: 0 }));
-    expect(container.querySelector('[data-testid="home.teammatesStripTasksSectionToggle.inbox"]')!.getAttribute('data-height')).toBe('26');
+    expect(container.querySelector('[data-testid="home.teammatesStripTasksSectionToggle.inbox"]')).toBeNull();
     const toggle = container.querySelector<HTMLButtonElement>('[data-testid="home.teammatesStripTasksToggle"]');
     expect(toggle!.dataset.height).toBe('32');
+    expect(toggle!.textContent).toBe(i18n.t('devices.sessionImport.groupTasks', { count: 1 }));
     await act(async () => toggle!.click());
     expect(onToggle).toHaveBeenCalledTimes(1);
 
@@ -509,8 +583,9 @@ describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
       createdBySession: { kind: 'session', sessionId: 'main-bot-1', botId: 'bot-1' },
     });
 
+    const allSessions = [groupMain, groupChild, groupSnoozed, groupHandled, partnerGroupTask, partnerSnoozed, partnerPinned];
     const classifyAt = (nowMs: number) => groupHomeTeammateTasks({
-      sessions: [groupMain, groupChild, groupSnoozed, groupHandled, partnerGroupTask, partnerSnoozed, partnerPinned],
+      sessions: allSessions,
       teammates: [teammateRow],
       groups: [groupRow],
       cloudIds: new Set(),
@@ -582,6 +657,9 @@ describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
     expect(mutedGrouped.byGroupId.get('group-1')?.sidebarTasks.map((t) => t.session.id)).toEqual(['group-cindy-main']);
     expect(mutedGrouped.claimedSessionKeys.has('mac-1:group-cindy-silent')).toBe(true);
     expect(mutedGrouped.claimedSessionKeys.has('mac-1:group-cindy-pinned')).toBe(false);
+    expect(groupAssistantSessionKeysOf({
+      sessions: allSessions, teammates: [teammateRow], groups: [groupRow], cloudIds: new Set(), cindyIds: new Set(),
+    })).toEqual(grouped.groupAssistantSessionKeys);
     expect(grouped.groupAssistantSessionKeys.has('mac-1:group-cindy-main')).toBe(true);
     expect(grouped.groupAssistantSessionKeys.has('mac-1:group-cindy-child')).toBe(true);
     expect(grouped.groupAssistantSessionKeys.has('mac-1:group-cindy-snoozed')).toBe(true);
@@ -655,11 +733,136 @@ describe('HomeTeammateNestedTasks & HomeTeammatesStripActiveTasks', () => {
         }),
       );
     });
-    const inboxSection = container.querySelector('[data-testid="home.teammateTasksSection.mac-1:bot-1.inbox"]');
-    const workingSection = container.querySelector('[data-testid="home.teammateTasksSection.mac-1:bot-1.working"]');
-    expect(inboxSection).not.toBeNull();
-    expect(workingSection).not.toBeNull();
-    expect(inboxSection?.querySelectorAll('[data-testid^="home.teammateTask."]')).toHaveLength(4);
-    expect(workingSection?.querySelector('[data-testid="home.teammateTask.m-working-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="home.teammateTasksSection.mac-1:bot-1.inbox"]')).toBeNull();
+    expect(container.querySelector('[data-testid="home.teammateTasksSection.mac-1:bot-1.working"]')).toBeNull();
+    const rows = [...container.querySelectorAll('[data-testid^="home.teammateTask."]')];
+    expect(rows).toHaveLength(3);
+    expect(rows[0]?.getAttribute('data-testid')).toBe('home.teammateTask.m-working-1');
+  });
+});
+
+describe('sameTeammateTaskGroupingMaps & useStableTeammateTaskGrouping', () => {
+  const now = Date.parse('2026-12-20T10:00:00Z');
+  const groupRow: HostedRemoteCollectionItem = {
+    key: 'mac-1:group-1',
+    host: { deviceId: 'mac-1', deviceName: 'Mac' },
+    item: {
+      ref: { collectionId: 'bot-groups', kind: 'bot-group', id: 'group-1' },
+      display: { title: 'Dev Group' },
+      links: [],
+      revision: '1',
+    },
+  };
+  const owner = { id: 'bot-1', name: 'Mimi' };
+  const running = makeSession({ id: 't-run', title: 'Run tests', taskTeammate: owner, workingDir: '/repo/bot-1', projectDir: '/repo/bot-1' });
+  const unread = makeSession({ id: 't-unread', title: 'Fresh summary', taskTeammate: owner, workingDir: '/repo/bot-1', projectDir: '/repo/bot-1',
+    lastTurnEndedAt: 1765012000000 });
+  const groupTask = makeSession({ id: 'group-cindy-main', title: 'Group Cindy Main', workingDir: '/work/dev/app', projectDir: '/work/dev/app',
+    taskTeammate: undefined, userSendAt: '2026-12-06T09:50:00Z',
+    createdBySession: { kind: 'session', sessionId: 'main', groupId: 'group-1' } });
+  const group = (options: { sessions?: RemoteSession[]; running?: string[] } = {}) => groupHomeTeammateTasks({
+    sessions: options.sessions ?? [running, unread, groupTask],
+    teammates: [makeTeammateRow('bot-1')],
+    groups: [groupRow],
+    cloudIds: new Set(),
+    cindyIds: new Set(),
+    signals: {
+      runningSessionIds: new Set(options.running ?? ['t-run']),
+      getLiveActivity: sessionId => sessionId === 't-unread' ? ({ sessionId, phase: 'completed', attention: true } as any) : null,
+    },
+    nowMs: now,
+  });
+  const botKey = JSON.stringify(['mac-1', 'bot-1']);
+
+  it('treats a regrouping of identical input as equal for every map while real changes stay unequal', () => {
+    const base = group();
+    const regrouped = group();
+    expect(regrouped.byTeammateKey).not.toBe(base.byTeammateKey);
+    expect(regrouped.byGroupId).not.toBe(base.byGroupId);
+    expect(sameTeammateTaskGroupingMaps(base.byTeammateKey, regrouped.byTeammateKey)).toBe(true);
+    expect(sameTeammateTaskGroupingMaps(base.byGroupId, regrouped.byGroupId)).toBe(true);
+    expect(base.byTeammateKey.get(botKey)?.unreadDoneCount).toBe(1);
+    expect(base.byTeammateKey.get(botKey)?.working).toHaveLength(1);
+
+    const archived = group({ sessions: [{ ...running, status: 'archived' }, unread, groupTask] });
+    expect(sameTeammateTaskGroupingMaps(base.byTeammateKey, archived.byTeammateKey)).toBe(false);
+    const moved = group({ running: [] });
+    expect(sameTeammateTaskGroupingMaps(base.byTeammateKey, moved.byTeammateKey)).toBe(false);
+    const reidentified = group({ sessions: [{ ...running }, unread, groupTask] });
+    expect(sameTeammateTaskGroupingMaps(base.byTeammateKey, reidentified.byTeammateKey)).toBe(false);
+    const pinnedGroupTask = group({ sessions: [running, unread, { ...groupTask, pinnedAt: '2026-12-06T09:00:00Z' }] });
+    expect(sameTeammateTaskGroupingMaps(base.byTeammateKey, pinnedGroupTask.byTeammateKey)).toBe(true);
+    expect(sameTeammateTaskGroupingMaps(base.byGroupId, pinnedGroupTask.byGroupId)).toBe(false);
+  });
+
+  it('reports any changed summary or task field, and never calls an unknown shape equal', () => {
+    const base = group();
+    const summary = base.byTeammateKey.get(botKey)!;
+    const withSummary = (next: unknown) => new Map(base.byTeammateKey).set(botKey, next as MobileTeammateTasksSummary);
+    const unequal = (next: unknown) => expect(sameTeammateTaskGroupingMaps(base.byTeammateKey, withSummary(next))).toBe(false);
+    const copy = (value: MobileTeammateTasksSummary): MobileTeammateTasksSummary => ({
+      ...value,
+      ...Object.fromEntries((['allTasks', 'sidebarTasks', 'inbox', 'working', 'snoozed', 'archived'] as const)
+        .map(key => [key, value[key].map(item => ({ ...item }))])),
+      unreadDoneKeys: [...value.unreadDoneKeys],
+    });
+    expect(sameTeammateTaskGroupingMaps(base.byTeammateKey, withSummary(copy(summary)))).toBe(true);
+
+    for (const key of ['inboxCount', 'workingCount', 'snoozedCount', 'archivedCount', 'awaitingCount', 'errorCount', 'unreadDoneCount'] as const) {
+      unequal({ ...summary, [key]: summary[key] + 1 });
+    }
+    unequal({ ...summary, unreadDoneKeys: [] });
+    unequal({ ...summary, unreadDoneKeys: ['other'] });
+    for (const key of ['allTasks', 'sidebarTasks', 'inbox', 'working', 'snoozed', 'archived'] as const) {
+      unequal({ ...summary, [key]: summary[key].length ? [] : [summary.allTasks[0]] });
+    }
+    unequal({ ...summary, allTasks: [...summary.allTasks].reverse() });
+
+    const item = summary.allTasks[0];
+    const itemChanges = {
+      session: makeSession({ id: item.session.id, title: item.session.title ?? '' }),
+      status: 'snoozed', bucket: 'snoozed', inboxSection: 'snoozed',
+      unreadDone: !item.unreadDone, isRunning: !item.isRunning, isSidebarTask: !item.isSidebarTask, activityAtMs: item.activityAtMs + 1,
+    };
+    for (const [field, value] of Object.entries(itemChanges)) {
+      unequal({ ...summary, allTasks: [{ ...item, [field]: value }, summary.allTasks[1]] });
+    }
+
+    unequal({ ...summary, extra: 1 });
+    const { archivedCount, ...withoutField } = summary;
+    unequal(withoutField);
+    expect(archivedCount).toBe(0);
+    unequal(null);
+    unequal(7);
+    const corrupt = { ...summary, allTasks: [null, 7] };
+    expect(sameTeammateTaskGroupingMaps(withSummary(corrupt), withSummary({ ...corrupt, allTasks: [null, 7] }))).toBe(false);
+    expect(sameTeammateTaskGroupingMaps(withSummary(null), withSummary(null))).toBe(false);
+    expect(sameTeammateTaskGroupingMaps(base.byTeammateKey, new Map([...base.byTeammateKey, ['other', summary]]))).toBe(false);
+    expect(sameTeammateTaskGroupingMaps(base.byTeammateKey, new Map())).toBe(false);
+    const primitiveMap = () => new Map([['k', 1]]) as unknown as Map<string, MobileTeammateTasksSummary>;
+    expect(sameTeammateTaskGroupingMaps(primitiveMap(), primitiveMap())).toBe(false);
+    expect(sameTeammateTaskGroupingMaps(undefined, new Map())).toBe(false);
+    expect(sameTeammateTaskGroupingMaps(new Map(), undefined)).toBe(false);
+    expect(sameTeammateTaskGroupingMaps(undefined, undefined)).toBe(true);
+  });
+
+  it('keeps the previous maps while the content is unchanged, swaps only the changed map, and always passes the latest sets through', async () => {
+    const results: MobileHomeTeammateTasksGrouping[] = [];
+    const Probe = ({ grouping }: { grouping: MobileHomeTeammateTasksGrouping }) => {
+      results.push(useStableTeammateTaskGrouping(grouping));
+      return null;
+    };
+    const show = (grouping: MobileHomeTeammateTasksGrouping) => act(async () => root.render(el(Probe, { grouping })));
+    await show(group());
+    await show(group());
+    expect(results).toHaveLength(2);
+    expect(results[1].byTeammateKey).toBe(results[0].byTeammateKey);
+    expect(results[1].byGroupId).toBe(results[0].byGroupId);
+    await show(group({ running: [] }));
+    expect(results[2].byTeammateKey).not.toBe(results[1].byTeammateKey);
+    expect(results[2].byGroupId).toBe(results[1].byGroupId);
+    await show({ ...group({ running: [] }), groupAssistantSessionKeys: new Set(['mac-1:group-cindy-main', 'mac-1:late-joiner']) });
+    expect(results[3].byTeammateKey).toBe(results[2].byTeammateKey);
+    expect(results[3].groupAssistantSessionKeys.has('mac-1:late-joiner')).toBe(true);
   });
 });

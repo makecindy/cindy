@@ -8,7 +8,7 @@ import type { XdtHelperHistoryDeps } from "./_history_types.js";
 import { resolveHistoryScope } from "./_history_scope.js";
 import { errorPayload, okPayload } from "./_payload.js";
 
-export type HistoryQueryTool = "list_sessions" | "search_chat_history" | "list_teammates";
+export type HistoryQueryTool = "list_sessions" | "list_tasks" | "search_chat_history" | "list_teammates";
 export interface HistoryDevice {
   deviceId: string;
   deviceName: string;
@@ -18,6 +18,7 @@ export interface HistoryDevice {
 }
 export interface HistoryRemoteDeps {
   captureAccess(): () => void;
+  getLocalDeviceId?(): string | null;
   listDevices(): Promise<HistoryDevice[]>;
   query(
     deviceId: string,
@@ -61,6 +62,27 @@ export function qualifyHistoryPayload(
   if (Array.isArray(value.relationships)) return { ...value, relationships: value.relationships.map((link: Record<string, unknown>) => ({
     ...link, sessionId: qualify(String(link.sessionId)),
   })) };
+  if (Array.isArray(value.tasks)) {
+    const qualifyTask = (task: Record<string, unknown>) => {
+      const qualifiedId = qualify(String(task.id));
+      return {
+        ...task,
+        id: qualifiedId,
+        ...(sessionUrl ? { sessionUrl: sessionUrl(qualifiedId) } : {}),
+      };
+    };
+    return {
+      ...value,
+      tasks: value.tasks.map((task: Record<string, unknown>) => qualifyTask(task)),
+      ...(Array.isArray(value.recentInView)
+        ? {
+            recentInView: value.recentInView.map((task: Record<string, unknown>) =>
+              qualifyTask(task),
+            ),
+          }
+        : {}),
+    };
+  }
   if (Array.isArray(value.sessions)) {
     return {
       ...value,
@@ -115,7 +137,9 @@ export function registerHistoryDevicesTool(
     name: "list_history_devices",
     category: "history",
     description:
-      "Discover computers for history queries. Returns exact device IDs, names, availability and reasons for unavailable devices. Does not enable remote access or read offline caches. Ownership-scoped callers cannot expand their history access.",
+      deps.history.remote
+        ? "Discover computers for history queries. Returns exact device IDs, names, availability and reasons for unavailable devices. Does not enable remote access or read offline caches. Ownership-scoped callers cannot expand their history access."
+        : "Discover computers for history queries. This host does not support cross-device history discovery as an initiator yet; calls return REMOTE_UNSUPPORTED, and reconnecting or updating other computers does not help. Ownership-scoped callers cannot expand their history access.",
     inputShape: {},
     handler: async () => {
       const assertCurrent = deps.history.remote?.captureAccess();
@@ -134,7 +158,7 @@ export function registerHistoryDevicesTool(
       if (!deps.history.remote)
         return errorPayload(
           "REMOTE_UNSUPPORTED",
-          "当前宿主不支持跨设备历史发现。",
+          "当前宿主尚不支持作为发起端跨设备发现历史设备（其它电脑在线也一样）；重连或升级其它电脑均无效。",
         );
       try {
         const devices = await deps.history.remote.listDevices();
@@ -155,6 +179,10 @@ export async function queryHistoryDevices(
   deps: HistoryDeviceToolDeps,
   tool: HistoryQueryTool,
   args: Record<string, unknown> & { device: string },
+  options?: {
+    prepareRemoteArgs?: (args: Record<string, unknown>) => Record<string, unknown>;
+    projectGroup?: (group: Record<string, unknown>) => Record<string, unknown>;
+  },
 ): Promise<XdtHelperToolResult> {
   const assertCurrent = deps.history.remote?.captureAccess() ?? (() => {});
   const scope = await resolveHistoryScope(
@@ -170,7 +198,7 @@ export async function queryHistoryDevices(
       "当前伙伴只能查询自己的本机历史。",
     );
   if (!deps.history.remote)
-    return errorPayload("REMOTE_UNSUPPORTED", "当前宿主不支持跨设备历史查询。");
+    return errorPayload("REMOTE_UNSUPPORTED", "当前宿主尚不支持作为发起端跨设备查询历史（其它电脑在线也一样）；重连或升级其它电脑均无效。");
   if (args.device === "all" && args.cursor)
     return errorPayload(
       "INVALID_ARGS",
@@ -246,13 +274,14 @@ export async function queryHistoryDevices(
                   await deps.history.remote!.query(
                     device.deviceId,
                     tool,
-                    queryArgs,
+                    options?.prepareRemoteArgs?.(queryArgs) ?? queryArgs,
                   ),
                   device.deviceId,
                   deps.history.sessionUrl,
                 );
             assertCurrent();
-            return { ...result, ...device };
+            const group = { ...result, ...device };
+            return options?.projectGroup?.(group) ?? group;
           } catch {
             return { ...device, ok: false, errorCode: "REMOTE_UNAVAILABLE" };
           }

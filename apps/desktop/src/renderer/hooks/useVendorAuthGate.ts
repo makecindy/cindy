@@ -7,7 +7,7 @@ import { useCallback, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
-import { providerSharePickerState, readProviderMetadataContinuity } from '@cindy/device-link';
+import { isSharedTaskPeer, providerSharePickerState, readProviderMetadataContinuity } from '@cindy/device-link';
 import { isTransientRemoteError } from '@cindy/maker-shared/device-link-contract';
 import {
   connectedProvidersForAgent,
@@ -21,6 +21,9 @@ import {
   isDeviceProvidersUnsupportedError,
   parseDeviceProvidersPayload,
 } from '@/hooks/useDeviceProviders';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { getCachedDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { getReceivedProviderShare } from '@/features/provider-share/providerShareStore';
 import type { AgentKind } from '@/lib/ccAgent.types';
@@ -43,6 +46,17 @@ const SHARE_UNAVAILABLE_ERROR_CODES = new Set([
   'DEVICE_LINK_NOT_CONNECTED',
   'DEVICE_LINK_DEVICE_UNRESPONSIVE',
 ]);
+
+const LOCAL_SHARE_DIRECTORY_FAILURES = new Set([
+  'provider sharing is not ready',
+  'shared provider service is unavailable',
+  'shared providers are not loaded yet',
+]);
+
+function isLocalShareDirectoryFailure(err: unknown): boolean {
+  const error = extractIpcError(err);
+  return error?.code === 'DEVICE_LINK_NOT_CONNECTED' && LOCAL_SHARE_DIRECTORY_FAILURES.has(error.message);
+}
 
 function definitiveShareErrorKey(err: unknown): string | null {
   const code = extractIpcError(err)?.code;
@@ -190,11 +204,28 @@ interface GateResult {
   proceed: boolean;
 }
 
+interface VendorAuthGateOptions {
+  purpose?: GatePurpose;
+  deviceId?: string;
+  existingSessionRoute?: boolean;
+  checkRestoredModel?: boolean;
+  remoteHostId?: string | null;
+  allowRemoteRestartWait?: boolean;
+}
+
 interface UseVendorAuthGateReturn {
   checkAndConfirm: (
     vendor: AgentKind,
-    options?: { purpose?: GatePurpose; deviceId?: string; existingSessionRoute?: boolean; remoteHostId?: string | null },
+    options?: VendorAuthGateOptions,
   ) => Promise<GateResult>;
+}
+
+function canCheckRestoredModel(id: string) {
+  if (id === 'local' || !/^[A-Za-z0-9_-]{1,128}$/.test(id) || revokedDevicesStore.has(id)) return false;
+  const directory = getCachedDeviceLinkDeviceList();
+  if (!directory?.authoritative) return false;
+  const old = directory.devices.find(device => device.deviceId === id);
+  return !old || (!old.isSelf && !old.online && old.controlEnabled && old.remoteControlEnabled);
 }
 
 export function useVendorAuthGate(): UseVendorAuthGateReturn {
@@ -209,7 +240,7 @@ export function useVendorAuthGate(): UseVendorAuthGateReturn {
   const checkAndConfirm = useCallback(
     async (
       vendor: AgentKind,
-      options?: { purpose?: GatePurpose; deviceId?: string; existingSessionRoute?: boolean; remoteHostId?: string | null },
+      options?: VendorAuthGateOptions,
     ): Promise<GateResult> => {
       if (options?.purpose === 'voice-input') {
         const cached = window.electronAPI.voiceInput.getReadinessCached();
@@ -230,7 +261,19 @@ export function useVendorAuthGate(): UseVendorAuthGateReturn {
         return { proceed: false };
       }
 
-      const deviceId = options?.deviceId;
+      let deviceId = options?.deviceId;
+      if (deviceId && options?.checkRestoredModel && options.existingSessionRoute && !options.remoteHostId &&
+          window.electronAPI?.deviceLink?.cloudComputerRestoredModel && canCheckRestoredModel(deviceId)) {
+        const owner = getDataOwnerGeneration();
+        const receipt = await window.electronAPI.deviceLink.cloudComputerRestoredModel(deviceId).catch(() => null);
+        if (!isDataOwnerGenerationCurrent(owner)) return { proceed: false };
+        const target = receipt?.deviceId;
+        const peer = target && getCachedDeviceLinkDeviceList()?.devices.find(d => d.deviceId === target);
+        if (peer && peer.online && !peer.isSelf && peer.controlEnabled && peer.remoteControlEnabled &&
+            !revokedDevicesStore.has(peer.deviceId) && canCheckRestoredModel(deviceId)) {
+          deviceId = peer.deviceId;
+        }
+      }
       if (deviceId) {
         const catalogRoute = parseModelCatalogKey(deviceId);
         const sourceDeviceId = catalogRoute?.agentDeviceId ?? deviceId;
@@ -319,7 +362,10 @@ export function useVendorAuthGate(): UseVendorAuthGateReturn {
           ? firstRejectedErrorKey([providersRes, statusRes], definitiveShareErrorKey)
           : null;
         const shareUnavailableKey = selectedShare
-          ? firstRejectedErrorKey([providersRes, statusRes], shareUnavailableErrorKey) ??
+          ? firstRejectedErrorKey([providersRes, statusRes], error =>
+              !catalogRoute && localShareState !== 'paused' && isLocalShareDirectoryFailure(error)
+                ? null
+                : shareUnavailableErrorKey(error)) ??
             (statusStale || providersStale || (shareLocallyOffline && !hostProvenOnline)
               ? 'chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE'
               : null)
@@ -339,6 +385,15 @@ export function useVendorAuthGate(): UseVendorAuthGateReturn {
               initialProvidersRes.status === 'fulfilled' &&
               sourceReadyFromProviderList(initialProvidersRes.value, providerAgent, { includeSuspended }) === true))
         ) {
+          return { proceed: true };
+        }
+
+        if (options?.allowRemoteRestartWait && vendor === 'codex' && !catalogRoute &&
+          !selectedShare && !isSharedTaskPeer(deviceId) &&
+          providersRes.status === 'rejected' &&
+          extractIpcError(providersRes.reason)?.code === 'DEVICE_LINK_DEVICE_OFFLINE' &&
+          (statusErrorCode === 'DEVICE_LINK_DEVICE_OFFLINE' ||
+            (status?.binaryReady === true && status.authReady === true && !statusStale))) {
           return { proceed: true };
         }
 

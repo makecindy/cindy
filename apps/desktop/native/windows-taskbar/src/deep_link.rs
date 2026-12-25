@@ -165,14 +165,18 @@ fn pipe_owner_sid(pipe: HANDLE) -> io::Result<String> {
     }
     sid
 }
-fn pipe_name(scope: &str) -> io::Result<Vec<u16>> {
-    if scope.len() != 64 || !scope.bytes().all(|c| c.is_ascii_hexdigit()) {
-        return Err(io::Error::other("invalid lock scope"));
-    }
+fn current_session_id() -> io::Result<u32> {
     let mut session = 0;
     if unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) } == 0 {
         return Err(io::Error::last_os_error());
     }
+    Ok(session)
+}
+fn pipe_name(scope: &str) -> io::Result<Vec<u16>> {
+    if scope.len() != 64 || !scope.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return Err(io::Error::other("invalid lock scope"));
+    }
+    let session = current_session_id()?;
     Ok(wide(&format!(
         r"\\.\pipe\cindy-deep-link-v1-{}-{session}-{scope}",
         user_sid(unsafe { GetCurrentProcess() })?
@@ -329,6 +333,11 @@ impl Drop for DeepLinkServer {
 #[napi]
 pub fn is_process_elevated() -> napi::Result<bool> {
     elevated(unsafe { GetCurrentProcess() }).map_err(failure)
+}
+
+#[napi]
+pub fn is_service_session() -> napi::Result<bool> {
+    current_session_id().map(|session| session == 0).map_err(failure)
 }
 
 #[napi]

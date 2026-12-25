@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
+import type { SearchEvent } from '../search/types.js';
 
 function finishFakeChild(
   child: ChildProcessWithoutNullStreams,
@@ -49,7 +50,7 @@ vi.mock('node:child_process', () => ({
   spawn: (...args: Parameters<SpawnHandler>) => spawnHandler(...args),
 }));
 
-function createFakeChild(exitCode: number, stdoutLines: string[] = []): ChildProcessWithoutNullStreams {
+function createFakeChild(exitCode: number, stdoutLines: string[] = [], delimiter = '\n', stderrText = ''): ChildProcessWithoutNullStreams {
   const child = new EventEmitter() as ChildProcessWithoutNullStreams;
   const stdout = new PassThrough();
   (child as any).stdout = stdout;
@@ -60,9 +61,10 @@ function createFakeChild(exitCode: number, stdoutLines: string[] = []): ChildPro
   let ended = false;
   process.nextTick(() => {
     if (ended) return;
+    for (const chunk of stderrText.match(/[^]{1,50}/g) ?? []) child.stderr.emit('data', chunk);
     for (const line of stdoutLines) {
       if (ended) break;
-      stdout.write(line + '\n');
+      stdout.write(line + delimiter);
     }
     if (!ended) {
       ended = true;
@@ -84,6 +86,21 @@ function createFakeChild(exitCode: number, stdoutLines: string[] = []): ChildPro
   return child;
 }
 
+const FATAL_STDERR = [
+  ['a regex error', 'rg: regex parse error:\n    (?:()\n    ^\nerror: unclosed group\n'],
+  ['a bad argument', 'rg: unrecognized flag --bogus\n'],
+  ['a disk error next to a deleted file', 'rg: ./gone: No such file or directory (os error 2)\nrg: ./disk: Input/output error (os error 1117)\n'],
+  ['an endless line', 'x'.repeat(70_000)],
+  ['no reason at all', ''],
+] as const;
+
+const SKIPPED_STDERR = [
+  "rg: ./src/.ignore: line 1: error parsing glob '{a': unclosed alternate group",
+  "./src/.ignore: line 2: error parsing glob '{b': unclosed alternate group",
+  `rg: ./locked: 拒绝访问。 (os error ${process.platform === 'win32' ? 5 : 13})\r`,
+  `rg: ./busy: unavailable (os error ${process.platform === 'win32' ? 32 : 2})`,
+].join('\n');
+
 describe('listAllFiles error handling', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -98,8 +115,26 @@ describe('listAllFiles error handling', () => {
     ).rejects.toThrow(/ripgrep exited with code 2/);
   });
 
+  it.each(FATAL_STDERR)('still rejects code 2 with files listed when rg reports %s', async (_reason, stderrText) => {
+    spawnHandler = () => createFakeChild(2, ['a.ts'], '\0', stderrText);
+
+    const { listAllFiles } = await import('../listAllFiles.js');
+    await expect(
+      listAllFiles({ rgPath: '/fake/rg', workdir: '/tmp/work' }),
+    ).rejects.toThrow(/ripgrep exited with code 2/);
+  });
+
+  it('keeps the listed files when rg only skipped paths, but rejects when it listed none', async () => {
+    const { listAllFiles } = await import('../listAllFiles.js');
+    spawnHandler = () => createFakeChild(2, ['a.ts'], '\0', SKIPPED_STDERR);
+    expect(await listAllFiles({ rgPath: '/fake/rg', workdir: '/tmp/work' })).toMatchObject({ files: ['a.ts'], truncated: false });
+
+    spawnHandler = () => createFakeChild(2, [], '\0', SKIPPED_STDERR);
+    await expect(listAllFiles({ rgPath: '/fake/rg', workdir: '/tmp/work' })).rejects.toThrow(/ripgrep exited with code 2/);
+  });
+
   it('resolves when rg exits with code 0', async () => {
-    spawnHandler = () => createFakeChild(0, ['file1.ts', 'file2.js']);
+    spawnHandler = () => createFakeChild(0, ['file1.ts', 'file2.js'], '\0');
 
     const { listAllFiles } = await import('../listAllFiles.js');
     const result = await listAllFiles({ rgPath: '/fake/rg', workdir: '/tmp/work' });
@@ -107,8 +142,26 @@ describe('listAllFiles error handling', () => {
     expect(result.files).toEqual(['file1.ts', 'file2.js']);
   });
 
+  it('preserves newlines and split UTF-8 characters in NUL-delimited file names', async () => {
+    const child = createSigtermIgnoringChild();
+    spawnHandler = (_, args) => {
+      expect(args).toContain('--null');
+      return child;
+    };
+
+    const { listAllFiles } = await import('../listAllFiles.js');
+    const result = listAllFiles({ rgPath: '/fake/rg', workdir: '/tmp/work', cap: 2 });
+    const data = Buffer.from('./中\n文.ts\0./next.ts\0');
+    const stdout = child.stdout as PassThrough;
+    stdout.write(data.subarray(0, 3));
+    stdout.write(data.subarray(3));
+    finishFakeChild(child, 0);
+
+    await expect(result).resolves.toMatchObject({ files: ['中\n文.ts', 'next.ts'], truncated: false });
+  });
+
   it('does not kill rg or truncate when the file count exactly reaches cap', async () => {
-    const child = createFakeChild(0, ['file1.ts', 'file2.ts']);
+    const child = createFakeChild(0, ['file1.ts', 'file2.ts'], '\0');
     spawnHandler = () => child;
 
     const { listAllFiles } = await import('../listAllFiles.js');
@@ -119,7 +172,7 @@ describe('listAllFiles error handling', () => {
   });
 
   it('resolves when truncated (rg killed by us, exit code non-zero is OK)', async () => {
-    spawnHandler = () => createFakeChild(1, ['a.ts', 'b.ts']);
+    spawnHandler = () => createFakeChild(1, ['a.ts', 'b.ts'], '\0');
 
     const { listAllFiles } = await import('../listAllFiles.js');
     const result = await listAllFiles({ rgPath: '/fake/rg', workdir: '/tmp/work', cap: 1 });
@@ -134,9 +187,9 @@ describe('listAllFiles error handling', () => {
 
     const { listAllFiles } = await import('../listAllFiles.js');
     const resultPromise = listAllFiles({ rgPath: '/fake/rg', workdir: '/tmp/work', cap: 1 });
-    (child.stdout as PassThrough).write('a.ts\n');
+    (child.stdout as PassThrough).write('a.ts\0');
     expect(child.kill).not.toHaveBeenCalled();
-    (child.stdout as PassThrough).write('b.ts\n');
+    (child.stdout as PassThrough).write('b.ts\0');
     expect(child.kill).toHaveBeenCalledWith('SIGTERM');
 
     await vi.advanceTimersByTimeAsync(200);
@@ -184,7 +237,16 @@ describe('RipgrepSearcher fatal exit handling', () => {
     });
   }
 
-  it('matches supported file extensions case-insensitively even for case-sensitive searches', async () => {
+  function expandBraceGlob(pattern: string): string[] {
+    const open = pattern.indexOf('{');
+    const close = pattern.lastIndexOf('}');
+    if (open < 0 || close <= open) return [pattern];
+    const prefix = pattern.slice(0, open);
+    const suffix = pattern.slice(close + 1);
+    return pattern.slice(open + 1, close).split(',').map((item) => `${prefix}${item}${suffix}`);
+  }
+
+  it('matches supported file extensions case-insensitively with compact brace globs even for case-sensitive searches', async () => {
     let args: readonly string[] = [];
     spawnHandler = (_command, actualArgs) => {
       args = actualArgs ?? [];
@@ -195,9 +257,82 @@ describe('RipgrepSearcher fatal exit handling', () => {
     const id = searcher.start({ query: 'needle', workdir: '/tmp/work', caseSensitive: true, maxMatches: 100 });
     await waitForSearch(searcher, id);
     const globs = args.filter((_arg, index) => index > 0 && args[index - 1] === '--iglob');
-    expect(globs).toEqual(expect.arrayContaining(['*.txt', '*.md', '*.props', '*.axaml', '*.csproj.user', '*.razor', '*.graphqls', '*.thrift']));
-    expect(args).not.toContain('*.nupkg');
+    expect(globs).toHaveLength(2);
+    expect(globs[0]).toMatch(/^\*\.\{[^}]+\}$/);
+    expect(globs[1]).toMatch(/^\{[^}]+\}$/);
+    const expanded = globs.flatMap(expandBraceGlob);
+    expect(expanded).toEqual(expect.arrayContaining([
+      '*.txt',
+      '*.md',
+      '*.mmd',
+      '*.mermaid',
+      '*.props',
+      '*.axaml',
+      '*.csproj.user',
+      '*.razor',
+      '*.graphqls',
+      '*.thrift',
+      '*.gitignore',
+      '*.env.local',
+      'dockerfile',
+      'makefile',
+    ]));
+    expect(expanded).not.toContain('*.nupkg');
     expect(args).not.toContain('-i');
+    expect(args).toContain('--max-count=100');
+  });
+
+  it('handles empty lists, singletons, special glob characters, and chunk limits in buildTextFileGlobArgs', async () => {
+    const { buildTextFileGlobArgs } = await import('../search/RipgrepSearcher.js');
+
+    expect(buildTextFileGlobArgs([], [])).toEqual([]);
+    expect(buildTextFileGlobArgs(['.ts'], ['dockerfile'])).toEqual([
+      '--iglob', '*.ts',
+      '--iglob', 'dockerfile',
+    ]);
+    expect(buildTextFileGlobArgs(['.ts', '.js', '.ts', '.a,b', 'rawext'], ['dockerfile', 'makefile', 'weird{name}'])).toEqual([
+      '--iglob', '*.{ts,js}',
+      '--iglob', '*.a,b',
+      '--iglob', '*rawext',
+      '--iglob', '{dockerfile,makefile}',
+      '--iglob', 'weird{name}',
+    ]);
+
+    const chunked = buildTextFileGlobArgs(['.alpha', '.bravo', '.charlie', '.delta'], [], 18);
+    const globs = chunked.filter((_arg, index) => index > 0 && chunked[index - 1] === '--iglob');
+    expect(globs.length).toBeGreaterThan(1);
+    expect(globs.every((glob) => glob.length <= 18)).toBe(true);
+    expect(globs.flatMap(expandBraceGlob)).toEqual(['*.alpha', '*.bravo', '*.charlie', '*.delta']);
+  });
+
+  it('finishes a failed spawn before notifying listeners and ignores its close during a retry', async () => {
+    const child = createSigtermIgnoringChild();
+    spawnHandler = () => child;
+    const RipgrepSearcher = await importSearcher();
+    const searcher = new RipgrepSearcher({ rgPath: 'rg', logger: makeLogger() });
+    const query = { query: 'needle', workdir: process.cwd(), caseSensitive: false, maxMatches: 100 };
+    const events: SearchEvent[] = [];
+    searcher.on('event', (event: SearchEvent) => {
+      events.push(event);
+      if (event.type === 'error') searcher.cancel(event.searchId);
+    });
+
+    const failedId = searcher.start(query);
+    child.emit('error', new Error('spawn rg EACCES'));
+    expect(child.stdout.listenerCount('data')).toBe(0);
+    expect(child.kill).toHaveBeenCalledOnce();
+
+    spawnHandler = () => createFakeChild(0, [
+      JSON.stringify({ type: 'match', data: { path: { text: 'a.txt' }, lines: { text: 'needle' }, line_number: 1, submatches: [] } }),
+    ]);
+    const retryId = searcher.start(query);
+    finishFakeChild(child, -1);
+    await waitForSearch(searcher, retryId);
+    expect(events).toEqual([
+      { type: 'error', searchId: failedId, message: 'Error: spawn rg EACCES' },
+      expect.objectContaining({ type: 'match', searchId: retryId }),
+      expect.objectContaining({ type: 'end', searchId: retryId, totalMatches: 1, truncated: false }),
+    ]);
   });
 
   it('emits type:error when rg exits with code 2', async () => {
@@ -223,6 +358,98 @@ describe('RipgrepSearcher fatal exit handling', () => {
       (e: any) => e.type === 'end' && e.searchId === searchId,
     );
     expect(endEvents.length).toBe(0);
+  });
+
+  it.each([...FATAL_STDERR.map(([reason, text]) => [reason, text, 'error']), ['only skipped paths', SKIPPED_STDERR, 'end']])('finishes a code 2 search with matches when rg reports %s', async (_reason, stderrText, last) => {
+    spawnHandler = () =>
+      createFakeChild(2, [
+        JSON.stringify({ type: 'match', data: { path: { text: 'a.ts' }, lines: { text: 'needle' }, line_number: 1, submatches: [] } }),
+      ], '\n', stderrText);
+
+    const RipgrepSearcher = await importSearcher();
+    const searcher = new RipgrepSearcher({ rgPath: '/fake/rg', logger: makeLogger() });
+    const types: string[] = [];
+    searcher.on('event', (ev) => types.push(ev.type));
+
+    const searchId = searcher.start({ query: 'needle', workdir: '/tmp/work', caseSensitive: false, maxMatches: 100 });
+    await waitForSearch(searcher, searchId);
+    expect(types).toEqual(['match', last]);
+  });
+
+  describe('when rg exits with code 2 without a match', () => {
+    const denied = process.platform === 'win32' ? 'Access is denied. (os error 5)' : 'Permission denied (os error 13)';
+    const workdir = '/tmp/work (a+b)[1]';
+    type Case = [name: string, stderr: string, options: { workdir?: string; projectRootOnly?: boolean }];
+
+    async function searchWithStderr(stderr: string, options: Case[2]) {
+      const child = createSigtermIgnoringChild();
+      spawnHandler = () => child;
+      const RipgrepSearcher = await importSearcher();
+      const searcher = new RipgrepSearcher({
+        rgPath: '/fake/rg', logger: makeLogger(), projectRootOnly: options.projectRootOnly,
+      });
+      const events: unknown[] = [];
+      searcher.on('event', (event) => events.push(event));
+      searcher.start({ query: 'absent', workdir: options.workdir ?? workdir, caseSensitive: false, maxMatches: 100 });
+      const drained = new Promise((resolve) => child.stderr.once('end', resolve));
+      (child.stderr as PassThrough).end(stderr);
+      await drained;
+      finishFakeChild(child, 2);
+      return events;
+    }
+
+    it.each<Case>([
+      ['rg 14+', `rg: ${workdir}/data: ${denied}\n`, {}],
+      ['rg 13', `${workdir}/data: ${denied}\n`, {}],
+      ['a workdir with a trailing slash', `rg: ${workdir}/data: ${denied}\n`, { workdir: `${workdir}/` }],
+      ['rg 14+ searching .', `rg: ./data: ${denied}\n`, { projectRootOnly: true }],
+      ['rg 13 searching .', `./data: ${denied}\n`, { projectRootOnly: true }],
+    ])('ends with no results when only paths inside the target were skipped (%s)', async (_name, stderr, options) => {
+      expect(await searchWithStderr(stderr, options)).toEqual([
+        expect.objectContaining({ type: 'end', totalMatches: 0, truncated: false }),
+      ]);
+    });
+
+    it.each<Case>([
+      ['rg 14+', `rg: ${workdir}: ${denied}\n`, {}],
+      ['rg 13', `${workdir}: ${denied}\n`, {}],
+      ['a trailing slash', `rg: ${workdir}/: ${denied}\n`, { workdir: `${workdir}/` }],
+      ['rg 14+ searching .', `rg: .: ${denied}\n`, { projectRootOnly: true }],
+      ['rg 13 searching .', `.: ${denied}\n`, { projectRootOnly: true }],
+      ['another error besides a skipped path', `rg: ${workdir}/data: ${denied}\nrg: unexpected failure\n`, {}],
+      ...(process.platform === 'win32' ? [
+        ['Windows separators', `rg: C:\\work: ${denied}\r\n`, { workdir: 'C:/work/' }],
+        ['Windows .\\', `rg: .\\: ${denied}\r\n`, { projectRootOnly: true }],
+      ] satisfies Case[] : []),
+    ])('still fails when the target itself was unreadable or the cause is unknown (%s)', async (_name, stderr, options) => {
+      expect(await searchWithStderr(stderr, options)).toEqual([
+        expect.objectContaining({ type: 'error', message: expect.stringMatching(/fatal error/) }),
+      ]);
+    });
+  });
+
+  it('emits only type:error and no type:end when the rg process fails with a spawn error', async () => {
+    const child = createSigtermIgnoringChild();
+    spawnHandler = () => child;
+
+    const RipgrepSearcher = await importSearcher();
+    const logger = makeLogger();
+    const searcher = new RipgrepSearcher({ rgPath: '/fake/rg', logger });
+
+    const events: any[] = [];
+    searcher.on('event', (ev) => events.push(ev));
+
+    const searchId = searcher.start({ query: 'needle', workdir: '/tmp/work', caseSensitive: false, maxMatches: 100 });
+    const spawnError = Object.assign(new Error('spawn /fake/rg EACCES'), { code: 'EACCES' });
+    child.emit('error', spawnError);
+
+    expect(events.map((e) => e.type)).toEqual(['error']);
+    expect(events[0]).toMatchObject({ searchId, message: expect.stringContaining('EACCES') });
+    expect(logger.error).toHaveBeenCalledWith('rg child error', { searchId, error: expect.stringContaining('EACCES') });
+
+    finishFakeChild(child, -2);
+    await Promise.resolve();
+    expect(events.map((e) => e.type)).toEqual(['error']);
   });
 
   it('emits type:end when rg exits with code 1 (no matches)', async () => {

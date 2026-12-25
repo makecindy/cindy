@@ -751,7 +751,7 @@ export class ScheduleWebhookRemote {
       }
       for (const [scheduleId, view] of this.views) {
         if (generation !== this.generation) return;
-        if (wantedSnapshot.has(scheduleId)) continue;
+        if (wantedSnapshot.has(scheduleId) || !this.identities.has(scheduleId)) continue;
         await this.request('DELETE', `/endpoints/${view.id}`, undefined, generation);
         if (generation !== this.generation) return;
         this.views.delete(scheduleId);
@@ -1046,11 +1046,12 @@ export class ScheduleWebhookRemote {
       const covered = this.coveredGithubPrs();
       const heads = await this.deps.githubPrHeads?.(covered) ?? {};
       if (!isCurrent()) return;
-      const unknown = covered.filter(url => !heads[url] && delivery.events.some(event => ['check_run', 'check_suite', 'status', 'workflow_run'].includes(event.event) && event.number === undefined
+      const ciEvents = new Set(['check_run', 'check_suite', 'status', 'workflow_run']);
+      const unknown = covered.filter(url => !heads[url] && delivery.events.some(event => ciEvents.has(event.event) && event.number === undefined
         && event.repository?.toLowerCase() === url.split('/').slice(3, 5).join('/').toLowerCase()));
       const eventUrls = [...new Set([...matchingGithubPrs(covered, delivery.events, heads), ...unknown])];
       const eventNotify = matchingGithubPrs(covered,
-        delivery.events.filter(event => !['check_run', 'check_suite', 'status'].includes(event.event)), heads);
+        delivery.events.filter(event => !ciEvents.has(event.event)), heads);
       const elapsedSinceOverflow = this.lastGithubOverflowAt > 0
         ? Date.now() - this.lastGithubOverflowAt
         : Number.POSITIVE_INFINITY;

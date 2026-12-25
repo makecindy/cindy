@@ -1,8 +1,14 @@
 import {
   CONTROLLER_COALESCIBLE_LISTING_CHANNELS,
+  isSubscriptionAccountsRead,
   normalizeRemoteListingArgsKey,
   type InvokePriority,
 } from './invokePolicy.js';
+import {
+  COMPOSER_DRAFT_CHANGED_CHANNEL,
+  COMPOSER_DRAFT_GET_CHANNEL,
+  COMPOSER_DRAFT_MUTATE_CHANNEL,
+} from './composerDraft.js';
 import {
   DeviceLinkError,
   DeviceLinkUnsentInvokeError,
@@ -11,17 +17,34 @@ import {
   type InvokeResultPayload,
 } from './protocol.js';
 import { CATALOG_SOURCE_PUSH_CHANNELS } from './metadataContinuity.js';
-import { REMOTE_RESOURCE_CHANGED_CHANNEL } from './remoteResources.js';
+import { REMOTE_RESOURCE_CHANGED_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL } from './remoteResources.js';
 import {
   CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
   PLUGIN_ENGINES_CHANGED_CHANNEL,
 } from './topics.js';
 
 const MAX_FLIGHT_SLOTS = 256;
+const MAX_QUEUED_WAITERS = 128;
+const SUBSCRIPTION_ACCOUNTS_CHANNEL = 'maker:subscription-accounts';
+const SUBSCRIPTION_ACCOUNTS_CHANGED_CHANNEL = 'subscription-accounts:changed';
+const PENDING_INTERACTIONS_CHANNEL = 'maker:get-pending-interactions';
+const INTERACTION_INVALIDATION_PUSH_CHANNELS: ReadonlySet<string> = new Set([
+  'maker:interaction-request',
+  'maker:interaction-dismissed',
+]);
+const INTERACTION_INVALIDATION_INVOKE_CHANNELS: ReadonlySet<string> = new Set([
+  'maker:resolve-interaction',
+  'maker:send',
+  'maker:abort-session',
+  'maker:input:enqueue',
+  'maker:input:steer',
+  'maker:input:stop',
+]);
 const CATALOG_INVALIDATION_PUSH_CHANNELS: ReadonlySet<string> = new Set([
   ...CATALOG_SOURCE_PUSH_CHANNELS,
   PLUGIN_ENGINES_CHANGED_CHANNEL,
   CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
+  SUBSCRIPTION_ACCOUNTS_CHANGED_CHANNEL,
 ]);
 const CATALOG_LISTING_CHANNELS: ReadonlySet<string> = new Set([
   'maker:provider:list',
@@ -31,10 +54,18 @@ const CATALOG_LISTING_CHANNELS: ReadonlySet<string> = new Set([
   'maker:list-plugin-engines',
   'maker:list-agent-commands',
   'maker:list-agent-skills',
+  SUBSCRIPTION_ACCOUNTS_CHANNEL,
+]);
+const DRAFT_LISTING_CHANNELS: ReadonlySet<string> = new Set([
+  COMPOSER_DRAFT_GET_CHANNEL,
+]);
+const INTERACTION_LISTING_CHANNELS: ReadonlySet<string> = new Set([
+  PENDING_INTERACTIONS_CHANNEL,
 ]);
 const RESOURCE_LISTING_CHANNELS: ReadonlySet<string> = new Set([
   'ghosts:composer-list',
   'maker:remote-resources:manifest',
+  REMOTE_RESOURCE_LIST_CHANNEL,
   'maker:list-agent-commands',
   'maker:list-agent-skills',
 ]);
@@ -45,7 +76,7 @@ function admissionBudgetMs(budgetMs: number): number {
 
 interface ListingWaiter {
   settled: boolean;
-  enqueuedAt: number;
+  admissionDeadlineAt: number;
   timeoutMs: number;
   callDeadlineAt: number;
   activeDeadlineAt: number;
@@ -79,7 +110,7 @@ interface ListingFlight {
   waiters: ListingWaiter[];
   scheduleAndExecute: (
     flightPriority: InvokePriority,
-    slotBudgetMs: number,
+    slotBudgetMs: () => number,
     execute: () => Promise<InvokeResultPayload>,
   ) => Promise<InvokeResultPayload>;
   runWire: (ctx: ListingCoalesceExecutionContext) => Promise<InvokeResultPayload>;
@@ -137,7 +168,8 @@ function ensureFreshListingPayload(payload: InvokePayload, requireFresh: boolean
     }
     return { ...payload, args: rawArgs };
   }
-  if (payload.channel === 'maker:list-agent-skills') {
+  if (payload.channel === 'maker:list-agent-skills'
+    || payload.channel === 'maker:list-agent-commands') {
     const rawArgs = payload.args ? [...payload.args] : [];
     if (rawArgs.length < 1) return payload;
     const opts = rawArgs[1];
@@ -174,6 +206,8 @@ export class RemoteListingReadCoalescer {
   private readonly slots = new Map<string, ListingSlot>();
   private readonly peerCatalogEpochs = new Map<string, number>();
   private readonly peerResourceEpochs = new Map<string, number>();
+  private readonly peerDraftEpochs = new Map<string, number>();
+  private readonly peerInteractionEpochs = new Map<string, number>();
 
   constructor(private readonly now: () => number = () => globalThis.performance?.now?.() ?? Date.now()) {}
 
@@ -184,11 +218,7 @@ export class RemoteListingReadCoalescer {
     priority: InvokePriority,
     effectiveTimeoutMs: number,
     options: ListingCoalesceCallerOptions | undefined,
-    scheduleAndExecute: (
-      flightPriority: InvokePriority,
-      slotBudgetMs: number,
-      execute: () => Promise<InvokeResultPayload>,
-    ) => Promise<InvokeResultPayload>,
+    scheduleAndExecute: ListingFlight['scheduleAndExecute'],
     runWire: (ctx: ListingCoalesceExecutionContext) => Promise<InvokeResultPayload>,
   ): Promise<InvokeResultPayload> | null {
     if (options?.noResultCache || options?.onRequestWritten || priority === 'interactive' || isScopedPeer(dst)) return null;
@@ -204,21 +234,40 @@ export class RemoteListingReadCoalescer {
     const resourceEpoch = RESOURCE_LISTING_CHANNELS.has(payload.channel)
       ? (this.peerResourceEpochs.get(dst) ?? 0)
       : 0;
-    const epochKey = resourceEpoch ? `${catalogEpoch}:${resourceEpoch}` : `${catalogEpoch}`;
+    const draftEpoch = DRAFT_LISTING_CHANNELS.has(payload.channel)
+      ? (this.peerDraftEpochs.get(dst) ?? 0)
+      : 0;
+    const interactionEpoch = INTERACTION_LISTING_CHANNELS.has(payload.channel)
+      ? (this.peerInteractionEpochs.get(dst) ?? 0)
+      : 0;
+    const epochKey = draftEpoch
+      ? `d:${draftEpoch}`
+      : interactionEpoch
+        ? `i:${interactionEpoch}`
+        : resourceEpoch
+          ? `${catalogEpoch}:${resourceEpoch}`
+          : `${catalogEpoch}`;
     const baseKey = `${scopeKey}\u0000${dst}\u0000${rerouteMode}\u0000${epochKey}\u0000${normalized.key}`;
     const fgKey = `${baseKey}\u0000foreground`;
     const bgKey = `${baseKey}\u0000background`;
 
+    const bgDispatchedSlot =
+      priority !== 'background' && !normalized.fresh
+        ? (() => {
+            const candidate = this.slots.get(bgKey);
+            return candidate && !candidate.active.settled && candidate.active.dispatched && !candidate.followUp
+              ? candidate
+              : undefined;
+          })()
+        : undefined;
     const existingSlot =
       priority === 'background'
         ? (this.slots.get(fgKey) ?? this.slots.get(bgKey))
-        : this.slots.get(fgKey);
+        : (this.slots.get(fgKey) ?? bgDispatchedSlot);
 
     if (existingSlot && !existingSlot.active.settled) {
       if (!existingSlot.active.dispatched) {
-        if (this.now() + admissionBudgetMs(effectiveTimeoutMs) > existingSlot.active.admissionDeadlineAt) {
-          return null;
-        }
+        if (existingSlot.active.waiters.length >= MAX_QUEUED_WAITERS) return null;
         if (normalized.fresh) existingSlot.active.requireFresh = true;
         return this.attachWaiter(existingSlot, existingSlot.active, effectiveTimeoutMs, options, false);
       }
@@ -262,12 +311,33 @@ export class RemoteListingReadCoalescer {
     return waiterPromise;
   }
 
+  onInvokeSettled(dst: string, channel: string, args?: readonly unknown[]): void {
+    if (channel === REMOTE_RESOURCE_INVOKE_CHANNEL) {
+      this.bumpPeerEpoch(dst, this.peerResourceEpochs, RESOURCE_LISTING_CHANNELS);
+    }
+    if (channel === COMPOSER_DRAFT_MUTATE_CHANNEL) {
+      this.bumpPeerEpoch(dst, this.peerDraftEpochs, DRAFT_LISTING_CHANNELS);
+    }
+    if (INTERACTION_INVALIDATION_INVOKE_CHANNELS.has(channel)) {
+      this.bumpPeerEpoch(dst, this.peerInteractionEpochs, INTERACTION_LISTING_CHANNELS);
+    }
+    if (channel === SUBSCRIPTION_ACCOUNTS_CHANNEL && !isSubscriptionAccountsRead(args)) {
+      this.bumpPeerEpoch(dst, this.peerCatalogEpochs, CATALOG_LISTING_CHANNELS);
+    }
+  }
+
   onSourcePush(dst: string, pushChannel: string): void {
     if (CATALOG_INVALIDATION_PUSH_CHANNELS.has(pushChannel)) {
       this.bumpPeerEpoch(dst, this.peerCatalogEpochs, CATALOG_LISTING_CHANNELS);
     }
     if (pushChannel === REMOTE_RESOURCE_CHANGED_CHANNEL) {
       this.bumpPeerEpoch(dst, this.peerResourceEpochs, RESOURCE_LISTING_CHANNELS);
+    }
+    if (pushChannel === COMPOSER_DRAFT_CHANGED_CHANNEL) {
+      this.bumpPeerEpoch(dst, this.peerDraftEpochs, DRAFT_LISTING_CHANNELS);
+    }
+    if (INTERACTION_INVALIDATION_PUSH_CHANNELS.has(pushChannel)) {
+      this.bumpPeerEpoch(dst, this.peerInteractionEpochs, INTERACTION_LISTING_CHANNELS);
     }
   }
 
@@ -292,6 +362,8 @@ export class RemoteListingReadCoalescer {
   cancelPeer(dst: string, error: DeviceLinkError): void {
     let hasRemainingCatalogSlot = false;
     let hasRemainingResourceSlot = false;
+    let hasRemainingDraftSlot = false;
+    let hasRemainingInteractionSlot = false;
     for (const [key, slot] of this.slots) {
       if (slot.dst !== dst) continue;
       if (slot.followUp) {
@@ -302,12 +374,17 @@ export class RemoteListingReadCoalescer {
         this.rejectFlightWaiters(slot.active, error);
         this.slots.delete(key);
       } else {
-        if (CATALOG_LISTING_CHANNELS.has(slot.active.basePayload.channel)) hasRemainingCatalogSlot = true;
-        if (RESOURCE_LISTING_CHANNELS.has(slot.active.basePayload.channel)) hasRemainingResourceSlot = true;
+        const channel = slot.active.basePayload.channel;
+        if (CATALOG_LISTING_CHANNELS.has(channel)) hasRemainingCatalogSlot = true;
+        if (RESOURCE_LISTING_CHANNELS.has(channel)) hasRemainingResourceSlot = true;
+        if (DRAFT_LISTING_CHANNELS.has(channel)) hasRemainingDraftSlot = true;
+        if (INTERACTION_LISTING_CHANNELS.has(channel)) hasRemainingInteractionSlot = true;
       }
     }
     if (!hasRemainingCatalogSlot) this.peerCatalogEpochs.delete(dst);
     if (!hasRemainingResourceSlot) this.peerResourceEpochs.delete(dst);
+    if (!hasRemainingDraftSlot) this.peerDraftEpochs.delete(dst);
+    if (!hasRemainingInteractionSlot) this.peerInteractionEpochs.delete(dst);
   }
 
   clear(error: DeviceLinkError): void {
@@ -318,6 +395,8 @@ export class RemoteListingReadCoalescer {
     this.slots.clear();
     this.peerCatalogEpochs.clear();
     this.peerResourceEpochs.clear();
+    this.peerDraftEpochs.clear();
+    this.peerInteractionEpochs.clear();
   }
 
   private createFlight(
@@ -363,16 +442,15 @@ export class RemoteListingReadCoalescer {
     const admissionBudgets = live.map((w) => admissionBudgetMs(this.waiterRemainingBudgetMs(w, now)));
     const slotBudgetMs = Math.max(...admissionBudgets);
     flight.admissionDeadlineAt = now + slotBudgetMs;
-    if (live.length > 1) {
-      live.forEach((waiter, idx) => {
-        const budget = admissionBudgets[idx]!;
-        if (budget < slotBudgetMs) {
-          this.armWaiterTimer(slot, flight, waiter, budget, waiter.everDispatched);
-        }
-      });
-    }
+    live.forEach((waiter, idx) => {
+      const budget = admissionBudgets[idx]!;
+      waiter.admissionDeadlineAt = now + budget;
+      if (budget < slotBudgetMs) {
+        this.armWaiterTimer(slot, flight, waiter, budget, waiter.everDispatched);
+      }
+    });
 
-    void flight.scheduleAndExecute(flight.priority, slotBudgetMs, async () => {
+    void flight.scheduleAndExecute(flight.priority, () => flight.admissionDeadlineAt - now, async () => {
       const dispatchNow = this.now();
       flight.dispatched = true;
       const active = this.validateAndPrepareDispatchedWaiters(flight, dispatchNow);
@@ -528,7 +606,7 @@ export class RemoteListingReadCoalescer {
       const callDeadlineAt = enqueuedAt + timeoutMs;
       const waiter: ListingWaiter = {
         settled: false,
-        enqueuedAt,
+        admissionDeadlineAt: enqueuedAt + admissionBudgetMs(timeoutMs),
         timeoutMs,
         callDeadlineAt,
         activeDeadlineAt: callDeadlineAt,
@@ -547,13 +625,12 @@ export class RemoteListingReadCoalescer {
         this.syncDispatchedWaiterTimers(slot, flight, enqueuedAt);
       } else if (isFollowUp) {
         this.armWaiterTimer(slot, flight, waiter, Math.max(1, Math.round(timeoutMs)), false);
-      } else if (flight.waiters.filter((w) => !w.settled).length > 1) {
-        const live = flight.waiters.filter((w) => !w.settled);
-        const maxAdmission = Math.max(...live.map((w) => admissionBudgetMs(w.callDeadlineAt - enqueuedAt)));
-        for (const w of live) {
-          const remaining = admissionBudgetMs(w.callDeadlineAt - enqueuedAt);
-          if (remaining < maxAdmission && !w.timer) {
-            this.armWaiterTimer(slot, flight, w, remaining, w.everDispatched);
+      } else if (flight.waiters.length > 1) {
+        flight.admissionDeadlineAt = Math.max(flight.admissionDeadlineAt, waiter.admissionDeadlineAt);
+        for (const w of flight.waiters) {
+          if (w.settled || w.timer) continue;
+          if (w.admissionDeadlineAt < flight.admissionDeadlineAt) {
+            this.armWaiterTimer(slot, flight, w, w.admissionDeadlineAt - enqueuedAt, w.everDispatched);
           }
         }
       }
@@ -607,7 +684,7 @@ export class RemoteListingReadCoalescer {
     for (const waiter of flight.waiters) {
       if (waiter.settled) continue;
       const budgetMs = this.waiterRemainingBudgetMs(waiter, dispatchNow);
-      if (budgetMs <= 0) {
+      if (budgetMs <= 0 || dispatchNow >= waiter.admissionDeadlineAt) {
         this.clearWaiterTimer(waiter);
         waiter.settled = true;
         const err = waiter.everDispatched

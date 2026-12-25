@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, renderHook, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { onTestFinished, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type FileTreeEvent = { workdir: string; relPath: string; type?: string };
 type Deferred<T> = {
@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => {
   return {
     eventCallbacks,
     fileBrowserApiFor: vi.fn(),
-    isDeviceTooOldError: vi.fn(() => false),
+    isChannelNotAllowedError: vi.fn(() => false),
     listDir: vi.fn(),
     readFile: vi.fn(),
     loadExpandedSet: vi.fn(
@@ -42,7 +42,7 @@ const mocks = vi.hoisted(() => {
 vi.mock('@/lib/fileBrowserTransport', () => ({
   deviceSupportsRevealIgnoredDirs: mocks.deviceSupportsRevealIgnoredDirs,
   fileBrowserApiFor: mocks.fileBrowserApiFor,
-  isDeviceTooOldError: mocks.isDeviceTooOldError,
+  isChannelNotAllowedError: mocks.isChannelNotAllowedError,
   onFileTreeEventFor: mocks.onFileTreeEventFor,
   startWatchFor: mocks.startWatchFor,
   stopWatchFor: mocks.stopWatchFor,
@@ -61,7 +61,8 @@ vi.mock('../../lib/expandedStore', () => ({
   saveExpandedSet: mocks.saveExpandedSet,
 }));
 
-import { useFileTree, type DirEntry } from '../useFileTree';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
+import { fileTreeEventPaths, hasFileTreeWatcher, useFileTree, type DirEntry } from '../useFileTree';
 import { useFileContent } from '../useFileContent';
 
 function deferred<T>(): Deferred<T> {
@@ -78,6 +79,72 @@ describe('useFileTree refresh scheduling', () => {
     mocks.eventCallbacks.length = 0;
     mocks.fileBrowserApiFor.mockReturnValue({ listDir: mocks.listDir, readFile: mocks.readFile });
     mocks.loadExpandedSet.mockImplementation(() => new Set<string>());
+  });
+
+  it('retries a failed first watch after access returns without needing a remount', async () => {
+    vi.useFakeTimers();
+    const workdir = '/watch-after-timeout';
+    const deviceId = 'timeout-peer';
+    mocks.listDir.mockResolvedValue([]);
+    mocks.startWatchFor.mockRejectedValueOnce(new Error('[DEVICE_LINK_TIMEOUT] timeout'));
+    revokedDevicesStore.markRevoked(deviceId);
+    const view = renderHook(() => useFileTree({ workdir, deviceId }));
+    onTestFinished(() => {
+      view.unmount();
+      revokedDevicesStore.clearAll();
+      vi.useRealTimers();
+    });
+    await act(async () => {
+      revokedDevicesStore.clearRevoked(deviceId);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(hasFileTreeWatcher(workdir, null, deviceId)).toBe(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
+    expect(mocks.startWatchFor).toHaveBeenCalledTimes(2);
+    expect(hasFileTreeWatcher(workdir, null, deviceId)).toBe(true);
+  });
+
+  it('keeps the watch pending through a failed restoration and fences an older ACK', async () => {
+    vi.useFakeTimers();
+    const workdir = '/watch-recovery';
+    const deviceId = 'peer';
+    const ready = () => hasFileTreeWatcher(workdir, null, deviceId);
+    const tick = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    const old = deferred<undefined>();
+    mocks.listDir.mockResolvedValue([]);
+    mocks.startWatchFor.mockRejectedValueOnce(new Error('[DEVICE_LINK_TIMEOUT] timeout'))
+      .mockReturnValueOnce(old.promise).mockResolvedValue(undefined);
+    revokedDevicesStore.markRevoked(deviceId);
+    const view = renderHook(() => useFileTree({ workdir, deviceId }));
+    onTestFinished(() => {
+      view.unmount();
+      revokedDevicesStore.clearAll();
+      vi.useRealTimers();
+    });
+    await tick(0);
+    expect(mocks.startWatchFor).not.toHaveBeenCalled();
+    expect(mocks.listDir).not.toHaveBeenCalled();
+    act(() => revokedDevicesStore.clearRevoked(deviceId));
+    await tick(0);
+    expect(mocks.startWatchFor).toHaveBeenCalledTimes(1);
+    expect(ready()).toBe(false);
+    await tick(20_000);
+    expect(mocks.startWatchFor).toHaveBeenCalledTimes(2);
+    act(() => revokedDevicesStore.markRevoked(deviceId));
+    old.resolve(undefined);
+    await tick(0);
+    expect(ready()).toBe(false);
+    act(() => revokedDevicesStore.clearRevoked(deviceId));
+    await tick(0);
+    expect(ready()).toBe(true);
+    expect(mocks.startWatchFor).toHaveBeenCalledTimes(3);
+    mocks.listDir.mockClear();
+    act(() => mocks.eventCallbacks.forEach(cb => cb({ workdir, relPath: 'changed.txt' })));
+    await tick(1000);
+    expect(mocks.listDir).toHaveBeenCalledTimes(1);
+    view.unmount();
+    await tick(60_000);
+    expect(mocks.startWatchFor).toHaveBeenCalledTimes(3);
   });
 
   it('collapses the shared tree while retaining only directories used by open panes', async () => {
@@ -184,6 +251,84 @@ describe('useFileTree refresh scheduling', () => {
     view.rerender({ file: 'other.txt', visible: true });
     await waitFor(() => expect(view.result.current.content).toMatchObject({ relPath: 'other.txt', content: 'new' }));
     view.unmount();
+  });
+
+  it.each(['rejected', 'pending', 'confirmed after reads'])('rechecks cached previews when watch startup is %s', async (startup) => {
+    const workdir = '/watch-start-' + startup;
+    const pending = deferred<undefined>();
+    if (startup === 'rejected') mocks.startWatchFor.mockRejectedValueOnce(new Error('ENOSPC'));
+    else mocks.startWatchFor.mockReturnValueOnce(pending.promise);
+    let version = 'old';
+    mocks.listDir.mockResolvedValue([]);
+    mocks.readFile.mockImplementation(async ({ relPath }) => ({ ok: true,
+      data: { relPath, content: version, size: 3, mtimeMs: 1, truncated: false } }));
+    const tree = renderHook(() => useFileTree({ workdir }));
+    const view = renderHook(({ file, visible }) => useFileContent(workdir, file, null, null, visible),
+      { initialProps: { file: 'other.txt', visible: true } });
+    await waitFor(() => expect(view.result.current.content).toMatchObject({ content: 'old' }));
+    view.rerender({ file: 'open.txt', visible: true });
+    await waitFor(() => expect(view.result.current.content).toMatchObject({ relPath: 'open.txt', content: 'old' }));
+    expect(hasFileTreeWatcher(workdir, null, null)).toBe(false);
+    if (startup === 'confirmed after reads') {
+      version = 'new';
+      await act(async () => { pending.resolve(undefined); });
+      expect(hasFileTreeWatcher(workdir, null, null)).toBe(true);
+    }
+    view.rerender({ file: 'open.txt', visible: false });
+    version = 'new';
+    await act(async () => {
+      if (startup === 'pending') pending.resolve(undefined);
+      await tree.result.current.refresh();
+    });
+    expect(mocks.readFile).toHaveBeenCalledTimes(2);
+    view.rerender({ file: 'open.txt', visible: true });
+    expect(view.result.current.autosaveReady).toBe(false);
+    expect(view.result.current.content).toMatchObject({ relPath: 'open.txt', content: 'old' });
+    await waitFor(() => expect(view.result.current.content).toMatchObject({ content: 'new' }));
+    expect(view.result.current.autosaveReady).toBe(true);
+    view.rerender({ file: 'other.txt', visible: true });
+    await waitFor(() => expect(view.result.current.content).toMatchObject({ relPath: 'other.txt', content: 'new' }));
+    expect(mocks.readFile).toHaveBeenCalledTimes(4);
+    expect(mocks.startWatchFor).toHaveBeenCalledTimes(1);
+    view.unmount();
+    tree.unmount();
+  });
+
+  it.each(['rejected', 'ready'])('reuses text across visible file switches only with a confirmed watch (%s)', async (startup) => {
+    const workdir = '/visible-switch-' + startup;
+    if (startup === 'rejected') mocks.startWatchFor.mockRejectedValueOnce(new Error('ENOSPC'));
+    mocks.listDir.mockResolvedValue([]);
+    let version = 'old';
+    mocks.readFile.mockImplementation(async ({ relPath }) => ({ ok: true,
+      data: { relPath, content: version, size: 3, mtimeMs: 1, truncated: false } }));
+    const view = renderHook(({ file }) => {
+      useFileTree({ workdir });
+      return useFileContent(workdir, file);
+    }, { initialProps: { file: 'a.txt' } });
+    await waitFor(() => expect(view.result.current.content).toMatchObject({ relPath: 'a.txt', content: 'old' }));
+    await act(async () => { view.rerender({ file: 'b.txt' }); });
+    expect(view.result.current.content).toMatchObject({ relPath: 'b.txt', content: 'old' });
+    if (startup === 'rejected') version = 'new';
+    await act(async () => { view.rerender({ file: 'a.txt' }); });
+    expect(view.result.current.content).toMatchObject({ relPath: 'a.txt', content: version });
+    expect(mocks.readFile).toHaveBeenCalledTimes(startup === 'rejected' ? 3 : 2);
+    view.unmount();
+  });
+
+  it('ignores a late watch acknowledgement after a failed remount and isolates other devices', async () => {
+    const workdir = '/watch-remount';
+    const previous = deferred<undefined>();
+    mocks.startWatchFor.mockReturnValueOnce(previous.promise).mockRejectedValueOnce(new Error('ENOSPC'));
+    mocks.listDir.mockResolvedValue([]);
+    const first = renderHook(() => useFileTree({ workdir }));
+    first.unmount();
+    const current = renderHook(() => useFileTree({ workdir }));
+    const other = renderHook(() => useFileTree({ workdir, deviceId: 'other' }));
+    await act(async () => { previous.resolve(undefined); });
+    expect(hasFileTreeWatcher(workdir, null, null)).toBe(false);
+    expect(hasFileTreeWatcher(workdir, null, 'other')).toBe(true);
+    current.unmount();
+    other.unmount();
   });
 
   it.each(['parent event', 'missing path'])('drops stale directory listings after a %s', async (signal) => {
@@ -381,6 +526,34 @@ describe('useFileTree refresh scheduling', () => {
     await waitFor(() => expect(view.result.current.loadingPaths.size).toBe(0));
     expect(mocks.listDir).toHaveBeenCalledTimes(3);
 
+    view.unmount();
+  });
+
+  it('joins repeated file events to aliases without revisiting ordinary entries in an unchanged listing', async () => {
+    const workdir = '/repeated-alias-projection';
+    const readOrdinaryType = vi.fn(() => 'file' as const);
+    const plain: DirEntry = {
+      name: 'ordinary.md', relPath: 'ordinary.md', size: 1, mtimeMs: 1, symlinkTarget: 'first',
+      get type() { return readOrdinaryType(); },
+    };
+    const alias: DirEntry = {
+      name: 'alias', relPath: 'alias', type: 'directory', size: 0, mtimeMs: 1, symlinkTarget: 'first',
+    };
+    mocks.listDir.mockResolvedValue([plain, alias]);
+    const view = renderHook(() => useFileTree({ workdir }));
+    await waitFor(() => expect(view.result.current.initialLoading).toBe(false));
+
+    const resolve = (event: string) => [...fileTreeEventPaths(workdir, event, null, null)];
+    expect(resolve('first/note.md')).toEqual(['first/note.md', 'alias/note.md']);
+    readOrdinaryType.mockClear();
+    expect(resolve('first/second.md')).toEqual(['first/second.md', 'alias/second.md']);
+    expect(resolve('unrelated/note.md')).toEqual(['unrelated/note.md']);
+    expect(readOrdinaryType).not.toHaveBeenCalled();
+
+    mocks.listDir.mockResolvedValue([plain, { ...alias, symlinkTarget: 'second' }]);
+    await act(() => view.result.current.refresh());
+    expect(resolve('first/note.md')).toEqual(['first/note.md']);
+    expect(resolve('second/note.md')).toEqual(['second/note.md', 'alias/note.md']);
     view.unmount();
   });
 
@@ -1665,5 +1838,292 @@ describe('useFileTree device 的 showIgnoredDirs 能力探测', () => {
     view.rerender();
     await waitFor(() => expect(view.result.current.showIgnoredDirsSupported).toBe(true));
     view.unmount();
+  });
+});
+
+describe('useFileTree restore batching', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.eventCallbacks.length = 0;
+    mocks.fileBrowserApiFor.mockReturnValue({ listDir: mocks.listDir, readFile: mocks.readFile });
+    mocks.loadExpandedSet.mockImplementation(() => new Set<string>());
+  });
+
+  it('batches 200 restored directories into frame-paced renders instead of emitting per directory', async () => {
+    vi.useFakeTimers();
+    try {
+      const dirs: DirEntry[] = Array.from({ length: 200 }, (_, i) => ({
+        name: `dir-${i}`,
+        relPath: `dir-${i}`,
+        type: 'directory',
+        size: 0,
+        mtimeMs: 1,
+      }));
+      mocks.loadExpandedSet.mockReturnValue(new Set(dirs.map((d) => d.relPath)));
+      mocks.listDir.mockImplementation(
+        ({ relPath }: { relPath: string }) =>
+          new Promise<readonly DirEntry[]>((resolve) => {
+            setTimeout(() => {
+              resolve(
+                relPath === ''
+                  ? dirs
+                  : [
+                      {
+                        name: 'index.ts',
+                        relPath: `${relPath}/index.ts`,
+                        type: 'file',
+                        size: 100,
+                        mtimeMs: 1,
+                      },
+                    ],
+              );
+            }, 2);
+          }),
+      );
+
+      let renders = 0;
+      const view = renderHook(() => {
+        renders += 1;
+        return useFileTree({ workdir: '/restore-batch-200' });
+      });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(200);
+      });
+
+      expect(view.result.current.initialLoading).toBe(false);
+      expect(view.result.current.entries.size).toBe(201);
+      expect(view.result.current.loadingPaths.size).toBe(0);
+      expect(view.result.current.entries.get('dir-199')?.[0]?.relPath).toBe('dir-199/index.ts');
+      expect(renders).toBeLessThanOrEqual(20);
+      view.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('commits root immediately, coalesces non-root completions per frame, and flushes before interactive actions', async () => {
+    vi.useFakeTimers();
+    try {
+      const rootEntries: DirEntry[] = [
+        { name: 'a', relPath: 'a', type: 'directory', size: 0, mtimeMs: 1 },
+        { name: 'b', relPath: 'b', type: 'directory', size: 0, mtimeMs: 1 },
+        { name: 'c', relPath: 'c', type: 'directory', size: 0, mtimeMs: 1 },
+      ];
+      mocks.loadExpandedSet.mockReturnValue(new Set(['a', 'b', 'c']));
+      const pending = new Map<string, Deferred<readonly DirEntry[]>>();
+      mocks.listDir.mockImplementation(({ relPath }: { relPath: string }) => {
+        const req = deferred<readonly DirEntry[]>();
+        pending.set(relPath, req);
+        return req.promise;
+      });
+
+      let renders = 0;
+      const view = renderHook(() => {
+        renders += 1;
+        return useFileTree({ workdir: '/restore-batch-root-first' });
+      });
+
+      await act(async () => {
+        pending.get('')!.resolve(rootEntries);
+        await Promise.resolve();
+      });
+      expect(view.result.current.entries.get('')).toEqual(rootEntries);
+      expect(view.result.current.loadingPaths.has('')).toBe(false);
+
+      const rendersAfterRoot = renders;
+      await act(async () => {
+        pending.get('a')!.resolve([{ name: 'a.ts', relPath: 'a/a.ts', type: 'file', size: 1, mtimeMs: 1 }]);
+        pending.get('b')!.resolve([{ name: 'b.ts', relPath: 'b/b.ts', type: 'file', size: 1, mtimeMs: 1 }]);
+        await Promise.resolve();
+      });
+      expect(renders).toBe(rendersAfterRoot);
+
+      act(() => {
+        view.result.current.toggleFolder('a');
+      });
+      expect(view.result.current.entries.get('a')?.[0]?.name).toBe('a.ts');
+      expect(view.result.current.entries.get('b')?.[0]?.name).toBe('b.ts');
+      expect(view.result.current.loadingPaths.has('a')).toBe(false);
+      expect(view.result.current.loadingPaths.has('b')).toBe(false);
+
+      await act(async () => {
+        pending.get('c')!.resolve([{ name: 'c.ts', relPath: 'c/c.ts', type: 'file', size: 1, mtimeMs: 1 }]);
+        await Promise.resolve();
+      });
+      expect(view.result.current.initialLoading).toBe(false);
+      expect(view.result.current.entries.get('c')?.[0]?.name).toBe('c.ts');
+      expect(view.result.current.loadingPaths.size).toBe(0);
+      view.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('handles non-root ENOENT errors during batched restore and cancels pending flush on unmount', async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.loadExpandedSet.mockReturnValue(new Set(['gone', 'slow']));
+      const slowReq = deferred<readonly DirEntry[]>();
+      mocks.listDir.mockImplementation(({ relPath }: { relPath: string }) => {
+        if (relPath === '') {
+          return Promise.resolve([{ name: 'slow', relPath: 'slow', type: 'directory', size: 0, mtimeMs: 1 }]);
+        }
+        if (relPath === 'gone') {
+          return Promise.reject(Object.assign(new Error('not found'), { code: 'ENOENT' }));
+        }
+        return slowReq.promise;
+      });
+
+      const view = renderHook(() => useFileTree({ workdir: '/restore-batch-enoent' }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20);
+      });
+      expect(view.result.current.entries.has('gone')).toBe(false);
+      expect(view.result.current.loadingPaths.has('gone')).toBe(false);
+      expect(view.result.current.loadError).toBeNull();
+
+      view.unmount();
+      await act(async () => {
+        slowReq.resolve([]);
+        await vi.advanceTimersByTimeAsync(50);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('drops queued restore batch entries when root removes a seeded directory before flush', async () => {
+    vi.useFakeTimers();
+    try {
+      const staleDir: DirEntry = { name: 'stale', relPath: 'stale', type: 'directory', size: 0, mtimeMs: 1 };
+      const keepDir: DirEntry = { name: 'keep', relPath: 'keep', type: 'directory', size: 0, mtimeMs: 1 };
+      const staleFile: DirEntry = { name: 'old.ts', relPath: 'stale/old.ts', type: 'file', size: 5, mtimeMs: 1 };
+      const pendingRevealRoot = deferred<readonly DirEntry[]>();
+      const pendingRevealStale = deferred<readonly DirEntry[]>();
+
+      mocks.listDir.mockImplementation((args: { relPath?: string; showIgnoredDirs?: boolean }) => {
+        if (!args.showIgnoredDirs) {
+          if ((args.relPath ?? '') === '') return Promise.resolve([staleDir, keepDir]);
+          if (args.relPath === 'stale') return Promise.resolve([staleFile]);
+          return Promise.resolve([]);
+        }
+        if ((args.relPath ?? '') === '') return pendingRevealRoot.promise;
+        if (args.relPath === 'stale') return pendingRevealStale.promise;
+        return Promise.resolve([]);
+      });
+
+      const view = renderHook(
+        ({ reveal }: { reveal: boolean }) =>
+          useFileTree({ workdir: '/restore-batch-drop-removed', showIgnoredDirs: reveal }),
+        { initialProps: { reveal: false } },
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30);
+      });
+      expect(view.result.current.initialLoading).toBe(false);
+
+      await act(async () => {
+        view.result.current.toggleFolder('stale');
+        await Promise.resolve();
+      });
+      expect(view.result.current.entries.get('stale')).toEqual([staleFile]);
+
+      await act(async () => {
+        view.rerender({ reveal: true });
+        await Promise.resolve();
+      });
+
+      await act(async () => {
+        pendingRevealStale.resolve([
+          { name: 'fresh-before-delete.ts', relPath: 'stale/fresh-before-delete.ts', type: 'file', size: 9, mtimeMs: 2 },
+        ]);
+        await Promise.resolve();
+      });
+
+      await act(async () => {
+        pendingRevealRoot.resolve([keepDir]);
+        await Promise.resolve();
+      });
+
+      expect(view.result.current.entries.has('stale')).toBe(false);
+      expect(view.result.current.expanded.has('stale')).toBe(false);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(50);
+      });
+      expect(view.result.current.entries.has('stale')).toBe(false);
+      view.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('discards queued restore batch entries and reloads when root retargets a symlink directory', async () => {
+    vi.useFakeTimers();
+    try {
+      const aliasV1: DirEntry = {
+        name: 'alias',
+        relPath: 'alias',
+        type: 'directory',
+        size: 0,
+        mtimeMs: 1,
+        symlinkTarget: 'v1',
+      };
+      const aliasV2: DirEntry = { ...aliasV1, symlinkTarget: 'v2', mtimeMs: 2 };
+      const v1File: DirEntry = { name: 'v1.ts', relPath: 'alias/v1.ts', type: 'file', size: 1, mtimeMs: 1 };
+      const v2File: DirEntry = { name: 'v2.ts', relPath: 'alias/v2.ts', type: 'file', size: 2, mtimeMs: 2 };
+      const pendingRevealRoot = deferred<readonly DirEntry[]>();
+      const pendingFirstRevealAlias = deferred<readonly DirEntry[]>();
+      let revealAliasCalls = 0;
+
+      mocks.listDir.mockImplementation((args: { relPath?: string; showIgnoredDirs?: boolean }) => {
+        if (!args.showIgnoredDirs) {
+          return Promise.resolve((args.relPath ?? '') === '' ? [aliasV1] : [v1File]);
+        }
+        if ((args.relPath ?? '') === '') return pendingRevealRoot.promise;
+        revealAliasCalls += 1;
+        return revealAliasCalls === 1 ? pendingFirstRevealAlias.promise : Promise.resolve([v2File]);
+      });
+
+      const view = renderHook(
+        ({ reveal }: { reveal: boolean }) =>
+          useFileTree({ workdir: '/restore-batch-retarget', showIgnoredDirs: reveal }),
+        { initialProps: { reveal: false } },
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30);
+      });
+      await act(async () => {
+        view.result.current.toggleFolder('alias');
+        await Promise.resolve();
+      });
+      expect(view.result.current.entries.get('alias')).toEqual([v1File]);
+
+      await act(async () => {
+        view.rerender({ reveal: true });
+        await Promise.resolve();
+      });
+
+      await act(async () => {
+        pendingFirstRevealAlias.resolve([
+          { name: 'stale-v1.ts', relPath: 'alias/stale-v1.ts', type: 'file', size: 3, mtimeMs: 2 },
+        ]);
+        await Promise.resolve();
+      });
+
+      await act(async () => {
+        pendingRevealRoot.resolve([aliasV2]);
+        await vi.advanceTimersByTimeAsync(50);
+      });
+
+      expect(revealAliasCalls).toBe(2);
+      expect(view.result.current.entries.get('alias')).toEqual([v2File]);
+      view.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

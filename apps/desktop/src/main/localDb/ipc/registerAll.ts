@@ -1,6 +1,7 @@
 import { refineCreatedTaskTitle } from '../../maker-ipc/createdTaskTitles.js';
 import { isDeviceLinkInvoke } from '../../device-link/invoke-context.js';
 import { listPluginSessionStatuses } from '../../maker-ipc/pluginObserveTasks.js';
+import { completeSessionsOnDesktop } from '../completeSessions.desktop.js';
 import { isTaskBusyForArchive } from '../../task-management/service.js';
 import { reconcileDeletedTaskViewState } from '../../mcp-apps/viewStateStore.js';
 import { registerCompanionImport } from '../../bot-import/registration.js';
@@ -39,7 +40,12 @@ import { registerBotRemoteResourceProvider } from './botRemoteResourceProvider';
 import { createLogger } from '../../logger';
 import { recordDesktopDevLocalDbStartupResult } from '../../devStartupStatus';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../../../shared/dataOwnerPush.js';
-import { createOwnerEnsureCoordinator } from './ownerEnsureCoordinator';
+import { parseGuestAdoptionRequest } from '../../../shared/guestAdoption.js';
+import {
+  createOwnerEnsureCoordinator,
+  type OwnerEnsureBlock,
+  type OwnerEnsureRequest,
+} from './ownerEnsureCoordinator';
 import { replyToEnsureReady, type EnsureReadyReply } from '../ensureReadyReply.js';
 import { reconcileSessionMediaRefsForDeletedSessions } from '../../cindy-media/sessionCleanup';
 import { reconcileGeneratedImageRecovery } from '../../cindy-media/generatedImageRecovery';
@@ -85,12 +91,17 @@ function startMediaRefCompensationReconcile(
 }
 
 export interface RegisterLocalDbIpcOpts {
+  reopenVideoSettlementForSession?: (sessionId: string) => Promise<void>;
   isSessionTurnPendingCompletion?: (sessionId: string) => boolean;
   readHistoryLiveMessages?: (sessionId: string) => import('../../../renderer/lib/ccAgent.types').Message[];
   resolveContextWindow?: RegisterSessionIpcOpts['resolveContextWindow'];
   isOwnerCurrent?: (userId: string, recovery?: DataOwnerPushStamp) => boolean;
   discardStaleOwner?: (userId: string) => void | Promise<void>;
-  beforeEnsureReady?: (userId: string, recovery?: DataOwnerPushStamp) => void | Promise<void>;
+  beforeEnsureReady?: (
+    userId: string,
+    recovery?: DataOwnerPushStamp,
+    request?: OwnerEnsureRequest,
+  ) => void | OwnerEnsureBlock | Promise<void | OwnerEnsureBlock>;
   requestWorktreeRecycle?: SessionWorktreeRecycle;
   lookupSessionWorktreeBinding?: (sessionId: string) => string | null;
   localPluginWorktrees?: RegisterSessionIpcOpts['localPluginWorktrees'];
@@ -180,19 +191,28 @@ export function registerLocalDbIpc(opts: RegisterLocalDbIpcOpts = {}): void {
       await opts.discardStaleOwner?.(userId);
     },
   });
-  ipcMain.handle('local-db:ensure-ready', (_e, userId: unknown, recovery: unknown) =>
+  ipcMain.handle('local-db:ensure-ready', (_e, userId: unknown, recovery: unknown, guestAdoption: unknown) =>
     replyToEnsureReady(userId, {
       run: (id) => {
-        if (recovery !== undefined && (!isDataOwnerPushStamp(recovery) || recovery.dataOwnerId !== id)) {
+        if (recovery != null && (!isDataOwnerPushStamp(recovery) || recovery.dataOwnerId !== id)) {
           return Promise.resolve({ ready: false, error: { code: 'DB_INIT_FAILED', message: 'invalid database recovery request' } });
         }
-        return runEnsureReady(id, recovery) as Promise<EnsureReadyReply>;
+        const request = guestAdoption == null ? undefined : parseGuestAdoptionRequest(guestAdoption);
+        if (request === null) {
+          return Promise.resolve({ ready: false, error: { code: 'DB_INIT_FAILED', message: 'invalid guest adoption decision' } });
+        }
+        return runEnsureReady(
+          id,
+          recovery ?? undefined,
+          request ? { guestAdoption: request } : undefined,
+        ) as Promise<EnsureReadyReply>;
       },
       record: recordDesktopDevLocalDbStartupResult as (result: EnsureReadyReply) => void,
       log,
     }));
 
   registerSessionIpc(getCurrentDbClientUserId, {
+    completeInbox: id => completeSessionsOnDesktop([id], isTaskBusyForArchive),
     isBusyForArchive: isTaskBusyForArchive,
     isBusyForProjectArchive: isTaskBusyForArchive,
     readSessionStatuses: ids => listPluginSessionStatuses(ids, isDeviceLinkInvoke() ? 'device-link' : 'local'),
@@ -201,7 +221,7 @@ export function registerLocalDbIpc(opts: RegisterLocalDbIpcOpts = {}): void {
     applyContextWindowBudget: opts.applyContextWindowBudget,
     localPluginWorktrees: opts.localPluginWorktrees,
   });
-  registerMessageIpc(opts.isSessionTurnPendingCompletion, opts.readHistoryLiveMessages);
+  registerMessageIpc(opts.isSessionTurnPendingCompletion, opts.readHistoryLiveMessages, undefined, opts.reopenVideoSettlementForSession);
   registerRemoteHistoryIpc();
   registerHistoryQueryIpc();
   registerBotIpc((id, subject, initialTitle) => { void refineCreatedTaskTitle(id, subject, { initialTitle }); });

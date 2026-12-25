@@ -61,6 +61,7 @@ vi.mock('../../../../main/device-link/providerShareApi.js', () => ({
 }));
 vi.mock('../../../../main/authManager.js', () => ({
   getDeviceId: () => 'isolated-host',
+  getActiveAuthRealm: () => 'global',
   getAuthState: () => ({ user: { name: 'Shared Owner', avatar: null } }),
 }));
 vi.mock('../../../../main/logger.js', () => ({
@@ -280,7 +281,7 @@ it('round-trips permissions, private projection and live revocation through the 
   });
   await expect(
     command({ action: 'get-visibility', providerId: 'anthropic' }),
-  ).resolves.toMatchObject({ quota: false, usage: false });
+  ).resolves.toMatchObject({ quota: true, usage: false });
   await save(true, true);
   expect(request).toBe(0);
   expect(state.historyReads).toBe(0);

@@ -69,6 +69,16 @@ export function getSessionListActivityAt<Value>(session: {
   return session.lastActivityAt ?? session.userSendAt ?? session.updatedAt;
 }
 
+export function getSessionInboxActivityAt<Value>(session: {
+  lastActivityAt?: Value | null;
+  userSendAt?: Value | null;
+  createdAt?: Value | null;
+  updatedAt: Value;
+}): Value {
+  if (session.lastActivityAt === undefined) return getSessionListActivityAt(session);
+  return session.lastActivityAt ?? session.userSendAt ?? session.createdAt ?? session.updatedAt;
+}
+
 export function getSessionArchivedActivityAt<Value>(session: {
   archivedAt?: Value | null;
   lastActivityAt?: Value | null;
@@ -121,6 +131,9 @@ export interface SessionActivitySnapshot {
   sessionId: string;
   phase: SessionActivityPhase;
   currentTurnActive?: boolean;
+  turnInboxPolicy?: 'silent' | 'notify';
+  autoRunStartedAtMs?: number;
+  inflightSilenced?: boolean;
   workingPhase?: WorkingPhase;
   recordStatus?: SessionRecordStatus;
   startedAtMs: number | null;
@@ -198,9 +211,10 @@ const WORKFLOW_RULES: readonly {
 ];
 
 function workflowSuffix(title: string): string | null {
-  const parts = title.split('·');
-  const suffix = (parts.at(-1) ?? '').trim();
-  return parts.length > 1 && suffix ? suffix : null;
+  const separatorIndex = title.lastIndexOf('·');
+  if (separatorIndex < 0) return null;
+  const suffix = title.slice(separatorIndex + 1).trim();
+  return suffix || null;
 }
 
 function openWorkflowKey(label: string): string {

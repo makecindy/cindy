@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Agent as UndiciAgent, Dispatcher, ProxyAgent } from 'undici';
+import { createOutboundTransport } from '../outbound-fetch.js';
 
 import { Socks5HttpsAgent, TunnelingHttpsAgent } from '@cindy/anthropic-compat-proxy';
 
@@ -627,6 +628,29 @@ describe('outboundFetch', () => {
     expect(headers.get('authorization')).toBe('Bearer k');
   });
 
+  it('keeps half-duplex stream bodies streaming through the proxy path when redirects are not followed', async () => {
+    resolverState.resolve.mockResolvedValue('http://127.0.0.1:7890');
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array([1, 2, 3]));
+        controller.close();
+      },
+    });
+    await outboundFetch('https://files.example.com/upload', {
+      method: 'POST',
+      body: stream,
+      duplex: 'half',
+      redirect: 'error',
+    } as RequestInit);
+    const [, init] = undiciState.fetch.mock.calls[0] as unknown as [
+      string,
+      { body: unknown; duplex?: string },
+    ];
+    expect(Buffer.isBuffer(init.body)).toBe(false);
+    expect(init.body).toBeInstanceOf(ReadableStream);
+    expect(init.duplex).toBe('half');
+  });
+
   it('follows redirects itself, re-resolving the proxy for every hop', async () => {
     resolverState.resolve.mockImplementation(async (target: string) =>
       new URL(target).origin === 'https://oauth.example.com' ? 'http://127.0.0.1:7890' : null,
@@ -812,6 +836,109 @@ describe('outboundFetch', () => {
 });
 
 describe('outboundUndiciFetch', () => {
+  it.each(['direct', 'admitted'])('forwards %s dispatch callbacks with their original receiver', async mode => {
+    const events: string[] = [];
+    const transport = createOutboundTransport(() => null, loggerState);
+    const send = mode === 'direct' ? transport.outboundUndiciFetch
+      : transport.admittedOutboundUndiciFetch(() => { events.push('admit'); });
+    const controller = {} as Dispatcher.DispatchController;
+    const base = new (class extends Dispatcher {
+      override dispatch(_opts: Dispatcher.DispatchOptions, handler: Dispatcher.DispatchHandler) {
+        handler.onRequestStart?.(controller, null);
+        handler.onRequestSent?.();
+        handler.onResponseStart?.(controller, 200, {});
+        handler.onResponseEnd?.(controller, {});
+        return true;
+      }
+    })();
+    const receiver = new (class {
+      #events = events;
+      onRequestStart() { this.#events.push('starting'); }
+      onRequestSent() { this.#events.push('sent'); }
+      onResponseStart() { this.#events.push('response'); }
+      onResponseEnd() { this.#events.push('end'); }
+    })();
+    try {
+      await send('https://synthetic.invalid/test', { dispatcher: base, redirect: 'manual' }, event => events.push(event));
+      const [, init] = undiciState.fetch.mock.calls[0] as unknown as [unknown, { dispatcher: Dispatcher }];
+      expect(init.dispatcher.dispatch({ path: '/test', method: 'POST' }, receiver)).toBe(true);
+      expect(events).toEqual([
+        ...(mode === 'admitted' ? ['admit', 'admit'] : []),
+        'dispatch', 'started', 'starting', 'sent', 'response', 'end',
+      ]);
+    } finally {
+      transport.resetOutboundFetchStateForTest();
+    }
+  });
+
+  it('does not observe dispatch if admission expires before sending', async () => {
+    const transport = createOutboundTransport(() => null, loggerState);
+    let current = true;
+    const observed = vi.fn();
+    const send = transport.admittedOutboundUndiciFetch(() => {
+      if (!current) throw new Error('scope changed');
+    });
+    const base = new (class extends Dispatcher {
+      override dispatch(): never { throw new Error('unexpected send'); }
+    })();
+    try {
+      await send('https://synthetic.invalid/test', { dispatcher: base, redirect: 'manual' }, observed);
+      const [, init] = undiciState.fetch.mock.calls[0] as unknown as [unknown, { dispatcher: Dispatcher }];
+      current = false;
+      expect(() => init.dispatcher.dispatch({ path: '/test', method: 'POST' }, {})).toThrow('scope changed');
+      expect(observed).not.toHaveBeenCalled();
+    } finally {
+      transport.resetOutboundFetchStateForTest();
+    }
+  });
+
+  it.each(['direct', 'admitted'])('observes a %s connector failure before a POST starts', async mode => {
+    const transport = createOutboundTransport(() => null, loggerState);
+    const admit = vi.fn();
+    const send = mode === 'direct' ? transport.outboundUndiciFetch : transport.admittedOutboundUndiciFetch(admit);
+    const observed: string[] = [];
+    const agent = new UndiciAgent({ connect(_opts, finish) {
+      queueMicrotask(() => finish(Object.assign(new Error('connect failed'), { code: 'ECONNRESET' }), null));
+    } });
+    undiciState.fetch.mockImplementation(async (...args: unknown[]) => (await undiciState.actualFetch!(...args)) as never);
+    try {
+      await expect(send('https://synthetic.invalid/example', { dispatcher: agent, method: 'POST', body: '{}' },
+        event => observed.push(event))).rejects.toMatchObject({ cause: { code: 'ECONNRESET' } });
+      expect(observed).toEqual(['dispatch']);
+      if (mode === 'admitted') expect(admit).toHaveBeenCalledTimes(2);
+    } finally {
+      await agent.destroy();
+      transport.resetOutboundFetchStateForTest();
+    }
+  });
+
+  it.each(['direct', 'admitted'])('observes each %s request start including redirected posts', async mode => {
+    const transport = createOutboundTransport(() => null, loggerState);
+    const admit = vi.fn();
+    const send = mode === 'direct' ? transport.outboundUndiciFetch : transport.admittedOutboundUndiciFetch(admit);
+    const observed: string[] = [];
+    const requests: string[] = [];
+    const server = createServer((req, res) => {
+      requests.push(req.method + ' ' + req.url);
+      if (req.url === '/first') res.writeHead(307, { location: '/second' });
+      res.end('received');
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    undiciState.fetch.mockImplementation(async (...args: unknown[]) => (await undiciState.actualFetch!(...args)) as never);
+    try {
+      const url = 'http://127.0.0.1:' + (server.address() as AddressInfo).port + '/first';
+      const response = await send(url, { method: 'POST', body: '{}' }, event => observed.push(event));
+      expect(await response.text()).toBe('received');
+      expect(requests).toEqual(['POST /first', 'POST /second']);
+      expect(observed).toEqual(['dispatch', 'started', 'dispatch', 'started']);
+      if (mode === 'admitted') expect(admit).toHaveBeenCalledTimes(4);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      transport.resetOutboundFetchStateForTest();
+    }
+  });
+
   it('honors the caller abort signal while resolving the proxy', async () => {
     const controller = new AbortController();
     resolverState.resolve.mockImplementation(() => new Promise(() => {}));

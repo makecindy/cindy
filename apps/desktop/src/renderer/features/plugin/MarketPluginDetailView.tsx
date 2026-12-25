@@ -7,6 +7,7 @@ import { PluginRecentUpdates } from './PluginRecentUpdates';
 import { PluginMoreDetails, type PluginRelatedCatalog } from './PluginMoreDetails';
 import { PluginDetailFactsSection, PluginDetailHeader, pluginPackageSizeFacts, PluginPermissionCount, ToolsSection } from './GhostPluginDetailView';
 import { PluginDetailArticle, PluginDetailPermissionRow, PluginDetailRecord, usePluginDetailLayout } from './PluginDetailRecord';
+import { PluginIdentityUseRow } from './PluginIdentityUseRow';
 import { PluginPermissionList, usePluginDetailPermissionFacts, type PluginPermissionFact } from './PluginPermissionList';
 import { memo, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ShieldCheck } from 'lucide-react';
@@ -17,7 +18,7 @@ import type { PluginMarketDetail, PluginMarketItem } from '../../../shared/plugi
 import { cn } from '@/lib/utils';
 import { PluginPublisherDescription } from './PluginPublisherBadge';
 import { usePluginMarketIcon } from './lib/usePluginMarketIcon';
-import { isOrganizationAdoptedPlugin, pluginPresentationAuthor, pluginPresentationOrigin, publicPublisherFilter } from './lib/pluginMarketPresentation';
+import { isOrganizationAdoptedPlugin, pluginIdentitySourceOfOrigin, pluginPresentationAuthor, pluginPresentationOrigin, publicPublisherFilter } from './lib/pluginMarketPresentation';
 import { PluginDetailTopBar, usePluginDetailScrolled } from './PluginDetailTopBar';
 import { PluginDetailReviewNavigation } from './PluginReviewPage';
 import { PLUGIN_MANAGEMENT_FRAME_CLASS } from './PluginManagementLayout';
@@ -31,11 +32,12 @@ interface MarketPluginDetailViewProps {
   onRetry?: () => void;
   onReviewChanged?: () => void;
   installedVersion?: string;
-  installedControls?: { enable: ReactNode; use?: ReactNode };
+  installedControls?: { enable: ReactNode; use?: ReactNode; restartRequired?: true };
   busy: boolean;
   showInstallProgress?: boolean;
   remote?: boolean;
   onBack: () => void;
+  onManagePublication?: () => void;
   backLabel?: string;
   relatedCatalog?: PluginRelatedCatalog;
   onOpenRelated?: (item: PluginMarketItem) => void;
@@ -54,6 +56,7 @@ export function MarketPluginDetailView({
   showInstallProgress = false,
   remote = false,
   onBack,
+  onManagePublication,
   backLabel,
   relatedCatalog,
   onOpenRelated,
@@ -66,7 +69,7 @@ export function MarketPluginDetailView({
   const readme = 'readme' in detail ? detail.readme : undefined;
   const updates = 'updates' in detail ? detail.updates : undefined;
   const permissionItems = useMemo(() => manifest ? ghostPermissionItems(manifest) : [], [manifest]);
-  const permissions = usePluginDetailPermissionFacts(permissionItems, manifest);
+  const permissions = usePluginDetailPermissionFacts(permissionItems, manifest, pluginIdentitySourceOfOrigin(pluginPresentationOrigin(detail)));
   const layout = usePluginDetailLayout({
     id: `market:${detail.pluginId}`,
     ready: Boolean(manifest),
@@ -93,7 +96,7 @@ export function MarketPluginDetailView({
   const presentationOrigin = pluginPresentationOrigin(detail);
   const installProgress = usePluginInstallProgress(showInstallProgress ? detail.pluginId : null);
   const installFailed = installProgress?.download.phase === 'failed';
-  const installRing = installProgress && (!installFailed || onInstall) ? installProgress : null;
+  const installRing = !installedControls?.restartRequired && installProgress && (!installFailed || onInstall) ? installProgress : null;
   const actionKey =
     detail.installState === 'update-available'
       ? 'settings.ghosts.market.update'
@@ -102,7 +105,8 @@ export function MarketPluginDetailView({
         : detail.installState === 'conflict'
           ? 'settings.ghosts.market.replace'
           : 'settings.ghosts.market.install';
-  const installAction = installedControls && detail.installState === 'installed' ? undefined : onInstall;
+  const installAction = installedControls?.restartRequired || (installedControls && detail.installState === 'installed')
+    ? undefined : onInstall;
   const actionDisabled = busy || refreshing || Boolean(error) || !manifest || detail.installState === 'installed';
   const replacementDescriptionId = useId();
   const replacementDescription =
@@ -116,7 +120,7 @@ export function MarketPluginDetailView({
 
   return (
     <PluginDetailReviewNavigation identity={`market:${detail.pluginId}`} pluginId={!remote && detail.sourceType === 'server' ? detail.pluginId : undefined}
-      name={detail.name} installedVersion={installedVersion} onChanged={onReviewChanged}>
+      marketItem={detail} name={detail.name} installedVersion={installedVersion} onChanged={onReviewChanged}>
     {({ openReviews, leaveDetail, renderDetails }) => (
     <main
       ref={root}
@@ -135,7 +139,12 @@ export function MarketPluginDetailView({
         scrolled={scrolled}
         actions={
           detail.sourceType === 'server' && detail.scope === 'public' ? (
-            <PluginShareButton pluginId={detail.pluginId} />
+            <>
+              {onManagePublication ? <Button variant="secondary" size="sm" onClick={onManagePublication}>
+                {t('settings.ghosts.contribution.publishing')}
+              </Button> : null}
+              <PluginShareButton pluginId={detail.pluginId} allowReview={!remote && Boolean(installedVersion)} onReviewChanged={onReviewChanged} />
+            </>
           ) : undefined
         }
       />
@@ -161,6 +170,7 @@ export function MarketPluginDetailView({
           organizationAdopted={isOrganizationAdoptedPlugin(detail)}
           iconContainerRef={marketIcon.containerRef}
           iconDataUrl={marketIcon.iconDataUrl}
+          placeholderIconDataUrl={marketIcon.placeholderIconDataUrl}
           officialCatalog={officialCatalog}
           onIconLoad={marketIcon.onIconLoad}
           onIconLoadError={() => marketIcon.onIconLoadError(onIconLoadError)}
@@ -205,6 +215,11 @@ export function MarketPluginDetailView({
               </>
           ) : null}
           notices={<>
+          {installedControls?.restartRequired ? (
+            <p role="status" className="mt-3 text-13 text-[var(--warning-fg)]">
+              {t('settings.ghosts.errors.restartRequired')}
+            </p>
+          ) : null}
           {replacementDescription ? (
             <p id={replacementDescriptionId} className="mt-3 text-13 leading-5 text-[var(--text-secondary)]">
               {replacementDescription}
@@ -218,7 +233,7 @@ export function MarketPluginDetailView({
             <Button size="sm" onClick={onRetry}>{t('settings.ghosts.remote.retry')}</Button>
           } />
         ) : null}
-        <MarketPluginDetailBody detail={detail} error={manifest ? null : error} showLoading={showLoading} permissions={permissions} />
+        <MarketPluginDetailBody detail={detail} error={manifest ? null : error} showLoading={showLoading} permissions={permissions} remote={remote} />
         {manifest && detail.sourceType === 'server' && detail.installState === 'not-installed' ? (
           <PluginMoreDetails detailId={detail.pluginId} catalog={relatedCatalog}
             onSelect={onOpenRelated && (item => { layout.rememberForward(item.pluginId); onOpenRelated(item); })} />
@@ -232,11 +247,12 @@ export function MarketPluginDetailView({
   );
 }
 
-const MarketPluginDetailBody = memo(function MarketPluginDetailBody({ detail, error, showLoading, permissions }: {
+const MarketPluginDetailBody = memo(function MarketPluginDetailBody({ detail, error, showLoading, permissions, remote }: {
   detail: PluginMarketItem | PluginMarketDetail;
   error?: string | null;
   showLoading: boolean;
   permissions: readonly PluginPermissionFact[];
+  remote: boolean;
 }) {
   const { t } = useTranslation();
   const manifest = !error && 'manifest' in detail ? detail.manifest : undefined;
@@ -277,6 +293,7 @@ const MarketPluginDetailBody = memo(function MarketPluginDetailBody({ detail, er
         </div>
         </>}
       </PluginDetailPermissionRow>
+      {!remote ? <PluginIdentityUseRow manifest={manifest} origin={pluginPresentationOrigin(detail)} /> : null}
       <PluginDetailFactsSection facts={[
         { key: 'version', label: t('settings.ghosts.detail.infoVersion'), value: `v${detail.version}` },
         ...pluginPackageSizeFacts(t, detail),

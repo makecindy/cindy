@@ -1,3 +1,4 @@
+import type { AttachmentUpload } from './attachmentUpload.js';
 import type { CardCaller } from '../im/feishu/taskCards.js';
 import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
 import { UPSTREAM_SERVER_ERROR_REASON } from '@cindy/maker-shared/error-redaction';
@@ -60,6 +61,7 @@ import {
 } from '@cindy/im';
 import type { AgentEvent, SendOrigin } from '@cindy/maker-core';
 import type { ChannelTurnSource } from '../maker-ipc/channelTurnSignal.js';
+import { isSessionRunningError } from '../maker-ipc/compactDispatchReceiptCore.js';
 import type { AutoReviewQuotedMessage } from '@cindy/maker-shared/auto-review-intent';
 
 import type { WorktreeProvisioningProgress } from '../../shared/worktreeProvisioning.js';
@@ -80,6 +82,8 @@ import type { TurnProgressMeta } from '../im/shared/turnPresenter.js';
 import { imText } from '../im/shared/imText.js';
 import { groupHistoryAccessForExternalKey } from './groupHistoryScope.js';
 import { isPathWithin } from './paths.js';
+import { registerImActivityProbe } from '../worktree/imActivity.js';
+import { isHookGitProject, type HookProjectAccess } from './projectAccess.js';
 import { createAckReactions, type AckReactionTask } from './ackReactions.js';
 import { createMsgOpResultRouter, isTelegramTurnOpId } from './telegramMsgOp.js';
 import { createOfficialFeishuTurnCarrier } from './feishuTurnCarrier.js';
@@ -97,12 +101,13 @@ import {
 import { createTelegramNoticePublisher } from './telegramNoticeOps';
 import type { QuestionControls } from '../maker-ipc/interactionRouter';
 import type { QuestionRequest } from '../im/shared/questionCard';
+import { inboxLocationAllowed, type HookInboxLocation } from './inboxBinding.js';
 import type { HookConnectionConfig } from './store.js';
 import type { HookBindingStore } from './bindings.js';
 import { terminalDeliveryExpired } from './requestLedger.js';
 import { composeXPrompt } from './xPrompt.js';
 import type { HookRequestLedger, HookTerminalRecord } from './requestLedger.js';
-import { createBackgroundResults } from './backgroundResults.js';
+import { createBackgroundResults, type ResolveOfficialFeishuBackgroundTarget } from './backgroundResults.js';
 import { createXMediaRelay } from './xMediaRelay.js';
 
 export interface HookSessionRunner {
@@ -111,12 +116,14 @@ export interface HookSessionRunner {
     workingDir: string | null;
     usable: boolean;
     companionOwned?: boolean;
+    requiresProjectAccess?: boolean;
   } | null>;
   run(req: HookRunRequest): Promise<HookRunOutcome>;
   watchContinuation?(req: HookContinuationWatchRequest): () => void;
 }
 
 export interface HookContinuationWatchRequest {
+  uploadAttachment?: AttachmentUpload;
   sessionId: string;
   workingDir: string;
   source?: TaskSource;
@@ -130,6 +137,9 @@ export interface HookContinuationWatchRequest {
 }
 
 export interface HookRunRequest {
+  telegramDownload?: { requestId: string; read: NonNullable<AttachmentUpload['download']> };
+  uploadAttachment?: AttachmentUpload;
+  feishuPlacementRequestId?: string;
   sendQuestionReply?: (text: string, key: string) => Promise<void>;
   feishuCardCaller?: CardCaller;
   companionBotId?: string;
@@ -142,6 +152,9 @@ export interface HookRunRequest {
   laneKind?: 'dm' | 'group';
   isNew: boolean;
   createOnly?: boolean;
+  projectAccess?: HookProjectAccess;
+  requiresProjectAccess?: boolean;
+  worktreeContinuation?: { inputId: string; handoff: string };
   replacementOfSessionId?: string;
   replacementPrompt?: string;
   workingDir: string;
@@ -154,6 +167,7 @@ export interface HookRunRequest {
   title: string | null;
   prompt: string;
   attachments?: TaskAttachment[];
+  attachmentPreparationKey?: object;
   contextImages?: Array<{
     absPath: string;
     originalName: string;
@@ -190,15 +204,16 @@ export interface HookRunOutcome {
   attachments?: TaskAttachment[];
   xMediaIds?: string[];
   process?: StreamingProcessRecord;
+  requestWorktree?: { inputId: string; handoff: string };
 }
 
 export type PrepareWorktreeResult =
   | { ok: true; sessionId: string; path: string; cleanup: () => Promise<void> }
   | { ok: false; message: string };
 
-const COMPANION_PROVIDERS = new Set(['slack', 'telegram', 'feishu', 'discord', 'x']);
+const COMPANION_PROVIDERS = new Set(['slack', 'telegram', 'feishu', 'discord', 'x', 'wecom', 'dingtalk']);
 const COMPANION_TOPIC_CHANNEL: Record<string, string> = {
-  x: 'X', slack: 'Slack', telegram: 'Telegram', feishu: '飞书', discord: 'Discord',
+  x: 'X', slack: 'Slack', telegram: 'Telegram', feishu: '飞书', discord: 'Discord', wecom: '企业微信', dingtalk: '钉钉',
 };
 
 export interface HookDispatcherDeps {
@@ -220,6 +235,7 @@ export interface HookDispatcherDeps {
       onProgress?: (progress: WorktreeProvisioningProgress) => void;
     },
   ) => Promise<PrepareWorktreeResult>;
+  onDemandWorktree?: boolean;
   prepareWorktreeTimeoutMs?: number;
   prepareWorktreeAckWaitMs?: number;
   buildContextPrefix?: (payload: TaskDispatchPayload) => Promise<{
@@ -250,6 +266,7 @@ export interface HookDispatcherDeps {
   resolveInteraction?: (interactionId: string, buttonId: string) => boolean;
   subscribeUiContinuation?: (listener: (sessionId: string, clientId: string) => void) => () => void;
   subscribeChannelTurn?: (listener: (sessionId: string, workingDir: string, phase: 'starting' | 'undispatched', source?: ChannelTurnSource) => void) => () => void;
+  resolveFeishuBackgroundTarget?: ResolveOfficialFeishuBackgroundTarget;
   subscribeUiSessionIntervention?: (listener: (sessionId: string) => void) => () => void;
   subscribeUiTurnDispatching?: (
     listener: (sessionId: string, clientId: string) => void,
@@ -265,7 +282,7 @@ export interface HookDispatcherDeps {
 }
 
 export interface HookDispatcher {
-  hasBoundFeishuTask?(connectionId: string, sessionId: string): boolean;
+  hasBoundFeishuTask?(connectionId: string, sessionId: string, location?: HookInboxLocation): boolean;
   boundFeishuConversation?(connectionId: string, sessionId: string, dir: string, link?: { botId: string; routeKey: string | null }): { key: string; generation: number } | undefined;
   handleDispatch(
     connectionId: string,
@@ -278,6 +295,7 @@ export interface HookDispatcher {
     connectionId: string,
     send: (m: HookMessage) => boolean,
     features?: readonly string[],
+    upload?: AttachmentUpload,
   ): void;
   onDisconnected(connectionId: string): void;
   onMessageOpResult(payload: MessageOpResultPayload): void;
@@ -298,6 +316,20 @@ export interface HookDispatcher {
 }
 
 export const HOOK_ROUTE_UNAVAILABLE_PREFIX = 'hook session route unavailable:';
+
+export const HOOK_SESSION_BUSY_BEFORE_DISPATCH = 'session-busy-before-dispatch';
+
+export const MAX_SESSION_BUSY_DEFERRALS = 30;
+
+export function sessionBusyBeforeDispatchOutcome(durationMs: number): HookRunOutcome {
+  return {
+    status: 'error',
+    finalText: '',
+    errorMessage: imText('imBot.text.hook.run.sessionBusyUndelivered'),
+    errorReason: HOOK_SESSION_BUSY_BEFORE_DISPATCH,
+    durationMs,
+  };
+}
 
 const HOOK_LOGGABLE_ERROR_REASONS: ReadonlyMap<string, string> = new Map([
   ['orca_worker_archived_mid_turn', 'orca_worker_archived_mid_turn'],
@@ -395,6 +427,7 @@ export function normalizeTaskSource(source: TaskSource): TaskSource {
 
   return {
     im: source.im,
+    ...(source.im === 'feishu' && source.feishuGroup ? { feishuGroup: { ...source.feishuGroup } } : {}),
     ...(source.xContext ? { xContext: {
       requesterId: source.xContext.requesterId.slice(0, SOURCE_THREAD_AUTHOR_MAX),
       ...(source.xContext.requesterName !== undefined ? { requesterName: source.xContext.requesterName.slice(0, SOURCE_THREAD_AUTHOR_MAX) } : {}),
@@ -448,6 +481,7 @@ interface PendingTask {
     baseDir: string;
     handle: PendingWorktreeHandle;
   };
+  sessionBusyDeferrals?: number;
 }
 
 interface PendingTurnEnd {
@@ -457,7 +491,7 @@ interface PendingTurnEnd {
 }
 
 function deriveLaneKind(externalKey: string): 'dm' | 'group' {
-  return /^(?:(?:telegram|feishu):(?:group|topic)|discord:ch):/.test(externalKey) ? 'group' : 'dm';
+  return /^(?:(?:telegram|feishu):(?:group|topic)|discord:ch|wecom:grp|dingtalk:grp):/.test(externalKey) ? 'group' : 'dm';
 }
 
 interface PendingReopen {
@@ -509,8 +543,8 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     log,
   } = deps;
 
-  const DEFAULT_PREPARE_WORKTREE_TIMEOUT_MS = 120_000;
-  const DEFAULT_PREPARE_WORKTREE_MAX_TIMEOUT_MS = 600_000;
+  const DEFAULT_PREPARE_WORKTREE_TIMEOUT_MS = 300_000;
+  const DEFAULT_PREPARE_WORKTREE_MAX_TIMEOUT_MS = 900_000;
   const DEFAULT_PREPARE_WORKTREE_ACK_WAIT_MS = 3_000;
   const WORKTREE_PROGRESS_THROTTLE_MS = 4_000;
   const worktreeChains = new Map<string, Promise<void>>();
@@ -810,6 +844,14 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       }
     }
   }
+  const uploads = new Map<string, AttachmentUpload>();
+  const liveUpload = (connectionId: string): AttachmentUpload | undefined => uploads.has(connectionId)
+    ? Object.defineProperty(async (...args: Parameters<AttachmentUpload>) => {
+      const current = uploads.get(connectionId);
+      if (!current) throw new Error('UPLOAD_FAILED');
+      return current(...args);
+    }, 'maxBytes', { get: () => uploads.get(connectionId)?.maxBytes }) as AttachmentUpload
+    : undefined;
   const sendFns = new Map<string, (m: HookMessage) => boolean>();
   const xMediaRelay = createXMediaRelay();
   const recoveryDeliveries = new Map<string, (delivered: boolean) => void>();
@@ -972,7 +1014,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         if (channel === 'feishu' && meta?.plan) {
           target.update(meta.textWithoutPlan, { plan: meta.plan });
         } else {
-          target.update(text);
+          target.update(text, meta ? { plan: meta.plan } : undefined);
         }
       },
       finish() {
@@ -1123,6 +1165,10 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       dropContinuation(sessionId, { silent: false, remember: true });
     }) ?? null;
   let accountActive = accountInitiallyActive ?? true;
+  const watchActivity = () => registerImActivityProbe(id =>
+    running.has(id) || queues.has(id) || sessionAdmissionChains.has(id) || awaitingPersist.has(id)
+      || [...pendingGroupAdmissions.values()].some(({task}) => task.run.sessionId === id));
+  let releaseActivity = accountActive ? watchActivity() : undefined;
   let accountGeneration = 0;
   const executing = new Set<Promise<void>>();
   let accountDeactivation: Promise<void> | null = null;
@@ -1191,7 +1237,14 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
 
   function durableTurnEnd(turnEnd: TurnEndPayload, provider?: string): TurnEndPayload {
     if (provider === 'x') return turnEnd;
-    const { attachments: _attachments, ...withoutAttachments } = turnEnd;
+    const { attachments, ...withoutAttachments } = turnEnd;
+    if (turnEnd.status === 'ok' && attachments?.some(a => a.telegramUploadId || a.attachmentUploadId)) {
+      const warning = imText('imBot.outboundAttachmentsIncomplete', {
+        count: String(attachments.length),
+        names: attachments.map(a => a.name || imText('imBot.unnamedAttachment')).join(', '),
+      });
+      return { ...withoutAttachments, finalText: [turnEnd.finalText, warning].filter(Boolean).join('\n\n') };
+    }
     return withoutAttachments;
   }
 
@@ -1260,7 +1313,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       return;
     }
     const send = sendOverride ?? sendFns.get(pending.connectionId);
-    if (!send || !send(pending.message)) return;
+    if (!send || !send(compatibleEnd(pending.connectionId, pending.message))) return;
     pending.attempts += 1;
     const delay = Math.min(
       TURN_DELIVERY_ACK_TIMEOUT_MS * 2 ** Math.min(3, Math.max(0, pending.attempts - 1)),
@@ -1295,6 +1348,15 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     if (pendingDeliveryTurnEnds.get(key) === pending) sendPendingDelivery(key, pending);
   }
 
+  function compatibleEnd(connectionId: string, message: HookTurnEndMessage): HookTurnEndMessage {
+    const { attachments } = message.payload;
+    if (uploads.has(connectionId) || !attachments?.some(a => a.telegramUploadId || a.attachmentUploadId)) return message;
+    const inline = attachments.filter(a => !a.telegramUploadId && !a.attachmentUploadId);
+    const missing = attachments.filter(a => a.telegramUploadId || a.attachmentUploadId);
+    const fallback = durableTurnEnd({ ...message.payload, attachments: missing });
+    return makeTurnEnd(inline.length ? { ...fallback, attachments: inline } : fallback);
+  }
+
   function sendOrBuffer(
     connectionId: string,
     message: HookTurnEndMessage,
@@ -1310,7 +1372,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       return;
     }
     const send = sendFns.get(connectionId);
-    if (send && send(message)) {
+    if (send && send(compatibleEnd(connectionId, message))) {
       if (durable) {
         if (!markTerminalSent(terminal.connectionId, terminal.requestId)) {
           persistTerminal({ ...terminal, delivery: 'sent' }, completedAt);
@@ -1371,6 +1433,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
   }
 
   const backgroundResults = createBackgroundResults({
+    upload: id => liveUpload(id),
     bindings, runner,
     generation: () => accountGeneration,
     log,
@@ -1379,6 +1442,11 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     allowed: (connectionId, dir) => accountActive && dirStillAllowed(connectionId, dir),
     sender: (connectionId) => accountActive && serverFeatures.get(connectionId)?.includes(HOOK_FEATURE_SESSION_RESULT)
       ? sendFns.get(connectionId) : undefined,
+    resolveFeishuTarget: deps.resolveFeishuBackgroundTarget
+      ? (connectionId, externalKey, sessionId, workingDir) => accountActive
+        ? deps.resolveFeishuBackgroundTarget!(connectionId, externalKey, sessionId, workingDir)
+        : Promise.resolve(null)
+      : undefined,
   });
   const unsubscribeBackgroundResults = deps.subscribeChannelTurn?.((sessionId, dir, phase, source) => {
     if (phase === 'starting') backgroundResults.start(sessionId, dir, source);
@@ -1481,6 +1549,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     const cancelWatch = watch({
       sessionId,
       workingDir: entry.workingDir,
+      uploadAttachment: liveUpload(entry.connectionId),
       ...(entry.source ? { source: entry.source } : {}),
       laneKind: deriveLaneKind(entry.externalKey),
       isDirAuthorized: (dir) => dirStillAllowed(entry.connectionId, dir, sessionId),
@@ -1732,6 +1801,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     let runnerThrew = false;
     let sessionPersisted = !task.run.isNew;
     let cancelledBeforeRun = false;
+    let providerAccepted = false;
     if (task.pendingWorktree) {
       const { baseDir, handle } = task.pendingWorktree;
       handle.rebindSignal(runningEntry.cancelAbort.signal);
@@ -1807,9 +1877,18 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     } else {
       sessionPersisted = true;
       try {
+        const projectAccess = await accessFor(task.run, task.accountGeneration, runningEntry.cancelAbort.signal, onProgress);
+        const feishuGroup = task.run.source?.feishuGroup;
+        const read = task.run.source?.im === 'telegram' ? uploads.get(task.connectionId)?.download : undefined;
         outcome = await runner.run({
           ...task.run,
+          ...(read ? { telegramDownload: { requestId: task.requestId, read } } : {}),
+          ...(projectAccess ? { projectAccess } : {}),
+          ...(feishuGroup?.replyInThread === true
+            ? { feishuPlacementRequestId: task.requestId } : {}),
+          ...(task.run.attachments?.length ? { attachmentPreparationKey: task } : {}),
           ...xVideoRelayOption(task, runningEntry),
+          uploadAttachment: liveUpload(task.connectionId),
           isCancelRequested: () => cancelRequested.has(requestKey),
           cancelSignal: runningEntry.cancelAbort.signal,
           onTurnTerminal: () => { runningEntry.observing = false; },
@@ -1848,25 +1927,24 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
           ...(notices ? { onQuestion: notices.open } : {}),
           onInteraction,
           onInteractionCancel,
-          ...(task.commitContextCursor
-            ? {
-                onProviderAccepted: async () => {
-                  if (pendingGroupAdmission?.cancelled) return;
-                  if (pendingGroupAdmission) pendingGroupAdmission.accepted = true;
-                  await commitTaskContextCursor(task);
-                },
-              }
-            : {}),
+          onProviderAccepted: async () => {
+            providerAccepted = true;
+            if (!task.commitContextCursor || pendingGroupAdmission?.cancelled) return;
+            if (pendingGroupAdmission) pendingGroupAdmission.accepted = true;
+            await commitTaskContextCursor(task);
+          },
           isDirAuthorized: (dir) => dirStillAllowed(task.connectionId, dir, task.run.sessionId),
         });
       } catch (err) {
         runnerThrew = true;
-        outcome = {
-          status: 'error',
-          finalText: '',
-          errorMessage: err instanceof Error ? err.message : String(err),
-          durationMs: 0,
-        };
+        outcome = isSessionRunningError(err)
+          ? sessionBusyBeforeDispatchOutcome(0)
+          : {
+              status: 'error',
+              finalText: '',
+              errorMessage: err instanceof Error ? err.message : String(err),
+              durationMs: 0,
+            };
       }
     }
     runningByRequest.delete(requestKey);
@@ -1876,6 +1954,22 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       cancelRequested.delete(requestKey);
       running.delete(sessionId);
       return;
+    }
+    if (
+      outcome.errorReason === HOOK_SESSION_BUSY_BEFORE_DISPATCH &&
+      !providerAccepted &&
+      !task.run.isNew &&
+      !cancelRequested.has(requestKey) &&
+      (task.sessionBusyDeferrals ?? 0) < MAX_SESSION_BUSY_DEFERRALS
+    ) {
+      turnCarrier?.close();
+      waitForIdleSession(task);
+      return;
+    }
+    if (outcome.errorReason === HOOK_SESSION_BUSY_BEFORE_DISPATCH) {
+      log.warn(
+        `hook task ${task.requestId} gave up waiting for session ${sessionId}: still busy after ${task.sessionBusyDeferrals ?? 0} attempts`,
+      );
     }
     const wasCancelled = cancelRequested.delete(requestKey);
     let closedByArchiveOrDelete = false;
@@ -2036,8 +2130,13 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       } else {
         awaitingPersist.delete(sessionId);
       }
-      running.add(sessionId);
-      startExecution(next);
+      if (runner.isBusy(sessionId)) {
+        queues.set(sessionId, [next, ...(queues.get(sessionId) ?? [])]);
+        scheduleDrainPoll(sessionId);
+      } else {
+        running.add(sessionId);
+        startExecution(next);
+      }
     } else {
       if (
         task.run.isNew &&
@@ -2048,6 +2147,76 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       }
       awaitingPersist.delete(sessionId);
     }
+  }
+
+  async function accessFor(
+    run: HookRunRequest, generation: number, signal?: AbortSignal, onProgress?: HookRunRequest['onProgress'],
+  ): Promise<HookProjectAccess | undefined> {
+    if (!deps.onDemandWorktree || !prepareWorktree || run.companionBotId || run.workspaceKind === 'dialogue') return;
+    const { connectionId, externalKey } = run.origin;
+    const root = run.workingDir;
+    const configured = () => Object.values(getConnection(connectionId)?.workspaces ?? {})
+      .some(candidate => worktreeChainKey(candidate) === worktreeChainKey(root));
+    if (!configured() || !await isHookGitProject(root)) {
+      if (run.requiresProjectAccess) throw new Error(imText('imBot.text.hook.dispatch.dirUnmapped'));
+      return;
+    }
+    const assertCurrent = () => {
+      if (signal?.aborted || !isCurrentGeneration(generation) || !configured()
+        || !dirStillAllowed(connectionId, root, run.sessionId)
+        || bindings.get(connectionId, externalKey) !== run.sessionId) {
+        throw new Error(imText('imBot.text.hook.dispatch.dirUnmapped'));
+      }
+    };
+    assertCurrent();
+    return {
+      root, assertCurrent,
+      async scratch() {
+        assertCurrent();
+        if (!dialogue) throw new Error(imText('imBot.text.hook.dispatch.dirUnmapped'));
+        const directory = await dialogue.allocateDir(run.sessionId);
+        assertCurrent();
+        return directory;
+      },
+      async prepare() {
+        assertCurrent();
+        onProgress?.(formatWorktreeProgressNotice());
+        let last = Date.now();
+        const prepared = await prepareWorktreeSerial(root, {
+          sessionId: run.sessionId, signal,
+          onProgress: progress => {
+            if (signal?.aborted || !isCurrentGeneration(generation) || Date.now() - last < WORKTREE_PROGRESS_THROTTLE_MS) return;
+            last = Date.now();
+            onProgress?.(formatWorktreeProgressNotice(progress));
+          },
+        });
+        if (!prepared.ok) {
+          assertCurrent();
+          log.warn(`hook on-demand worktree preparation failed (${run.sessionId}): ${prepared.message}`);
+          throw new Error(imText('imBot.text.hook.dispatch.worktreeRetry'));
+        }
+        try {
+          assertCurrent();
+          if (prepared.sessionId !== run.sessionId || !isPathWithin(root, prepared.path)
+            || worktreeChainKey(prepared.path) === worktreeChainKey(root)) {
+            throw new Error(imText('imBot.text.hook.dispatch.dirUnmapped'));
+          }
+          return prepared;
+        } catch (error) {
+          await prepared.cleanup().catch(() => undefined);
+          throw error;
+        }
+      },
+      activated(directory) {
+        run.workingDir = directory;
+        delete run.requiresProjectAccess;
+        if (awaitingPersist.has(run.sessionId)) awaitingPersist.set(run.sessionId, directory);
+        for (const queued of queues.get(run.sessionId) ?? []) {
+          queued.run.workingDir = directory;
+          delete queued.run.requiresProjectAccess;
+        }
+      },
+    };
   }
 
   function dirStillAllowed(connectionId: string, dir: string, sessionId?: string): boolean {
@@ -2064,10 +2233,23 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
   }
 
   function startExecution(task: PendingTask): void {
-    ackReactions.onStarted(ackTaskOf(task), sendFns.get(task.connectionId) ?? OFFLINE_SEND);
+    if (!task.sessionBusyDeferrals) {
+      ackReactions.onStarted(ackTaskOf(task), sendFns.get(task.connectionId) ?? OFFLINE_SEND);
+    }
     const promise = execute(task);
     executing.add(promise);
     void promise.finally(() => executing.delete(promise));
+  }
+
+  function waitForIdleSession(task: PendingTask): void {
+    const sessionId = task.run.sessionId;
+    task.sessionBusyDeferrals = (task.sessionBusyDeferrals ?? 0) + 1;
+    running.delete(sessionId);
+    queues.set(sessionId, [task, ...(queues.get(sessionId) ?? [])]);
+    scheduleDrainPoll(sessionId);
+    log.info(
+      `hook task ${task.requestId} waits for busy session ${sessionId} (attempt ${task.sessionBusyDeferrals}/${MAX_SESSION_BUSY_DEFERRALS})`,
+    );
   }
 
   async function commitTaskContextCursor(
@@ -2239,6 +2421,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
             isNew: false,
             laneKind,
             workingDir: info.workingDir as string,
+            ...(info.requiresProjectAccess ? { requiresProjectAccess: true } : {}),
             ...workspaceAliasFor(info.workingDir as string),
             agentKind,
             model,
@@ -2388,6 +2571,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
             isNew: false,
             laneKind,
             workingDir,
+            ...(info?.requiresProjectAccess ? { requiresProjectAccess: true } : {}),
             ...workspaceAliasFor(workingDir),
             agentKind,
             model,
@@ -2432,7 +2616,10 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     }
     let cleanupWorktree: (() => Promise<void>) | undefined;
     let pendingWorktree: PendingTask['pendingWorktree'];
-    if (prepareWorktree && !isChat && dir !== undefined) {
+    const deferCheckout = Boolean(deps.onDemandWorktree && prepareWorktree && dir && !isChat && await isHookGitProject(dir));
+    if (!isCurrentGeneration(generation)) return { reject: 'disabled' };
+    if (signal?.aborted) return { cancelled: true };
+    if (prepareWorktree && !isChat && dir !== undefined && !deferCheckout) {
       const ackWaitMs = deps.prepareWorktreeAckWaitMs ?? DEFAULT_PREPARE_WORKTREE_ACK_WAIT_MS;
       const canDefer = allowDeferredWorktree && ackWaitMs > 0 && Number.isFinite(ackWaitMs);
       if (canDefer) {
@@ -2522,7 +2709,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     const titleText = payload.source?.userText?.trim() || legacyText;
     const context = payload.source?.teamName ||
       (payload.source?.im === 'telegram' || payload.source?.im === 'x' || payload.source?.im === 'feishu' ||
-        payload.source?.im === 'discord'
+        payload.source?.im === 'discord' || payload.source?.im === 'wecom' || payload.source?.im === 'dingtalk'
         ? payload.source.channelName : null);
     const title = buildHookSessionTitle(channel, titleText, context);
     return {
@@ -2533,6 +2720,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         ...(replacementPrompt !== null ? { replacementPrompt } : {}),
         laneKind,
         workingDir: runDir,
+        ...(deferCheckout ? { requiresProjectAccess: true } : {}),
         agentKind,
         model,
         effort,
@@ -2884,9 +3072,23 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     drainPolls.set(sessionId, timer);
   }
 
+  const inboxConnections = new Map<string, HookConnectionConfig | null>();
   return {
-    hasBoundFeishuTask(connectionId, sessionId) {
-      return !!bindings.findBySession?.(sessionId).some(row => row.connectionId === connectionId);
+    hasBoundFeishuTask(connectionId, sessionId, location) {
+      if (!location) return !!bindings.findBySession?.(sessionId).some(row => row.connectionId === connectionId);
+      const { workingDir } = location;
+      if (!accountActive || !workingDir || !path.isAbsolute(workingDir) ||
+        !bindings.findBySession?.(sessionId, false, true).some(row => row.connectionId === connectionId)) return false;
+      if (!inboxConnections.has(connectionId)) {
+        if (!inboxConnections.size) queueMicrotask(() => inboxConnections.clear());
+        inboxConnections.set(connectionId, getConnection(connectionId));
+      }
+      const config = inboxConnections.get(connectionId);
+      if (!config?.enabled || config.companionBotId) return false;
+      const roots = Object.entries(config.workspaces)
+        .filter(([name]) => !config.retiredWorkspaceNames?.includes(name)).map(([, root]) => root);
+      return inboxLocationAllowed(location, roots,
+        dialogue ? (dialogue.rootDirs?.() ?? [dialogue.rootDir()]) : []);
     },
     boundFeishuConversation(connectionId, sessionId, dir, link) {
       if (!accountActive) return;
@@ -2907,10 +3109,14 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       if (accountDeactivation !== null) {
         const requestedGeneration = accountGeneration;
         void accountDeactivation.then(() => {
-          if (requestedGeneration === accountGeneration) accountActive = true;
+          if (requestedGeneration === accountGeneration) {
+            releaseActivity ??= watchActivity();
+            accountActive = true;
+          }
         });
         return;
       }
+      releaseActivity ??= watchActivity();
       accountActive = true;
     },
     async deactivateAccount() {
@@ -2946,6 +3152,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       }
       ackReactions.onAccountTeardown((cid) => sendFns.get(cid));
       queues.clear();
+      uploads.clear();
       sendFns.clear();
       pendingTurnEnds.clear();
       for (const key of [...pendingDeliveryTurnEnds.keys()]) clearPendingDelivery(key);
@@ -2995,6 +3202,8 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         latestPromptBySession.clear();
         keyChains.clear();
         sessionAdmissionChains.clear();
+        releaseActivity?.();
+        releaseActivity = undefined;
       })();
       accountDeactivation = drain.finally(() => {
         accountDeactivation = null;
@@ -3095,6 +3304,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
             if (resolved.run.isNew) {
               const outcome = await runner.run({
                 ...resolved.run,
+                projectAccess: await accessFor(resolved.run, admittedGeneration),
                 createOnly: true,
                 ...(source ? { source } : {}),
               });
@@ -3235,6 +3445,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       log.info(`hook cancel for unknown/finished requestId ${requestId}, ignored`);
     },
     onDisconnected(connectionId) {
+      uploads.delete(connectionId);
       sendFns.delete(connectionId);
       xMediaRelay.failConnection(connectionId);
       for (const entry of runningByRequest.values()) {
@@ -3282,6 +3493,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
         entry.relayAbort?.abort();
         entry.cancelAbort?.abort();
       }
+      uploads.clear();
       sendFns.clear();
       pendingTurnEnds.clear();
       for (const key of [...pendingDeliveryTurnEnds.keys()]) clearPendingDelivery(key);
@@ -3297,8 +3509,10 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     settleAckReactions() {
       ackReactions.onAccountTeardown((cid) => sendFns.get(cid));
     },
-    onConnected(connectionId, send, features) {
+    onConnected(connectionId, send, features, upload) {
       if (!accountActive) return;
+      if (upload) uploads.set(connectionId, upload);
+      else uploads.delete(connectionId);
       serverFeatures.set(connectionId, features ? [...features] : []);
       sendFns.set(connectionId, send);
       if (telegramCommandMenus && features?.includes(HOOK_FEATURE_TELEGRAM_COMMANDS)) {
@@ -3312,6 +3526,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       }
       ackReactions.onReconnected(connectionId, send);
       const deliveryAck = supportsDeliveryAck(connectionId);
+      const flushedRequestIds = new Set<string>();
       for (const [key, pending] of [...pendingDeliveryTurnEnds]) {
         if (pending.connectionId !== connectionId) continue;
         if (!terminalDeliveryExpired(pending.completedAt, Date.now())) continue;
@@ -3330,12 +3545,12 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
           clearTimeout(pending.timer);
           pending.timer = null;
         }
-        if (send(pending.message)) {
-          clearPendingDelivery(key);
-        }
+        if (!send(compatibleEnd(connectionId, pending.message))) return;
+        clearPendingDelivery(key);
+        flushedRequestIds.add(pending.message.payload.requestId);
+        markTerminalSent(connectionId, pending.message.payload.requestId);
       }
       const buf = pendingTurnEnds.get(connectionId);
-      const flushedRequestIds = new Set<string>();
       if (buf?.length) {
         while (buf.length > 0) {
           const pending = buf[0];
@@ -3350,7 +3565,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
           if (deliveryAck) {
             trackPendingDelivery(connectionId, pending.message, pending.completedAt);
           } else {
-            if (!send(pending.message)) return;
+            if (!send(compatibleEnd(connectionId, pending.message))) return;
             if (!markTerminalSent(connectionId, pending.terminal.requestId)) {
               persistTerminalRecord({
                 ...pending.terminal,

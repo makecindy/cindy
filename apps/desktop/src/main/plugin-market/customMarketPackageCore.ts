@@ -5,6 +5,7 @@ import type { PluginMarketInstallationRecord } from './ledger.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { getSystemErrorMap } from 'node:util';
 
 import type { GhostManager } from '../cindy-brain/GhostManager.js';
 
@@ -28,6 +29,7 @@ import { isIpcError } from '../../shared/ipc-errors.js';
 import { redactAbsolutePaths } from './sources/git.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import {
+  BoundedFileReadUncertainError,
   GHOST_MANIFEST_MAX_BYTES,
   readBoundedFileNoFollow,
 } from '../utils/readBoundedFile.js';
@@ -36,7 +38,16 @@ interface CustomMarketPacking {
   tempRoot(): string;
   inspect: GhostManager['inspect'];
   rejectReserved(id: string): void;
-  warn(message: string, data: { detail: string }): void;
+  warn(message: string, data: { code: string }): void;
+}
+
+function packageReadFailureCode(error: unknown): string | null {
+  if (error instanceof SyntaxError) return 'INVALID_JSON';
+  if (!(error instanceof Error)) return 'UNKNOWN';
+  const { code, errno, name } = error as NodeJS.ErrnoException;
+  if (code === 'ENOENT' || name === 'AbortError') return null;
+  if (error instanceof BoundedFileReadUncertainError) return 'FILE_READ_UNCERTAIN';
+  return typeof errno === 'number' ? getSystemErrorMap().get(errno)?.[0] ?? 'UNKNOWN' : 'UNKNOWN';
 }
 
 function sanitizeInstallDetail(message: string): string {
@@ -66,7 +77,9 @@ export async function packReviewedMarketDirectory(input: {
   let realPluginDir: string;
   try {
     realPluginDir = await fs.promises.realpath(input.pluginDir);
-  } catch {
+  } catch (error) {
+    const code = packageReadFailureCode(error);
+    if (code) ports.warn('custom market plugin directory unreadable', { code });
     throwIpcError('GHOST_FILE_INVALID', 'The Plugin directory is unreadable');
   }
   if (realPluginDir !== input.pluginDir) {
@@ -79,13 +92,12 @@ export async function packReviewedMarketDirectory(input: {
       GHOST_MANIFEST_MAX_BYTES,
       { containWithin: realPluginDir },
     );
-    if (bytes === null) throw new Error('not a bounded regular file');
+    if (bytes === null) throw new BoundedFileReadUncertainError();
     raw = JSON.parse(bytes.toString('utf8'));
   } catch (error) {
     if (isIpcError(error)) throw error;
-    ports.warn('custom market plugin manifest unreadable', {
-      detail: sanitizeInstallDetail(error instanceof Error ? error.message : String(error)),
-    });
+    const code = packageReadFailureCode(error);
+    if (code) ports.warn('custom market plugin manifest unreadable', { code });
     throwIpcError('GHOST_FILE_INVALID', 'The Plugin manifest is missing or unreadable');
   }
   const reservedNamespace = authorDeclaredNamespaceReason(raw);

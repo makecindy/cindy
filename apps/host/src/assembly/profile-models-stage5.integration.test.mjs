@@ -7,7 +7,7 @@ import { COMPANION_LIVE_VERSION } from '@cindy/device-link';
 import { answerLocalAgentConfirmation, createLocalAgentSettingsCore } from '../../../desktop/src/main/local-agent/settingsCore.ts';
 import { WindowConfirmationBridge } from '../../../desktop/src/main/windowConfirmationBridge.ts';
 import { createLocalAgentServer } from '../../../desktop/src/main/local-agent/server.ts';
-import { createCompanionCloudCommandCore, mergeCompanionHere } from '../../../desktop/src/main/companion-cloud/commandCore.ts';
+import { createCompanionCloudCommandCore } from '../../../desktop/src/main/companion-cloud/commandCore.ts';
 import { createProviderModelRefreshCore } from '../../../desktop/src/main/maker-ipc/providerModelRefreshCore.ts';
 import { createProviderGroupCommandDispatch } from '../../../desktop/src/main/provider-group/commandDispatchCore.ts';
 import { createHostCompanionLiveReader, createHostLocalAgentConnectionsReader } from './profile-models-stage5.ts';
@@ -64,8 +64,6 @@ test('local grants persist visibility and bind revocation to the requesting wind
 test('shared provider-group, model and companion commands validate, dispatch and redact', async () => {
   const calls = [];
   const cloud = {
-    mergeCindy: async (...ids) => (calls.push(ids), { ok: true }),
-    mergeCindyHere: async (...ids) => (calls.push(ids), { ok: true }),
     setCloudSync: async (...args) => (calls.push(args), { ok: true }),
   };
   const models = createProviderModelRefreshCore({
@@ -81,10 +79,8 @@ test('shared provider-group, model and companion commands validate, dispatch and
   await models.autoRefresh('providers-open');
   assert.deepEqual(await models.rediscover('custom'), { ok: false, failure: { code: 'UNKNOWN' } });
   assert.deepEqual(await models.rediscover('anthropic'), { ok: true });
-  await companion.mergeCindy('a', ['a', 'b', 'b']);
-  await mergeCompanionHere({ control: () => cloud }, 'a', ['c', 'a']);
   await companion.setSync('a', false, { clearCloud: true });
-  assert.deepEqual(calls, ['xd', 'providers-open', 'anthropic', ['a', ['b']], ['a', ['c']], ['a', false, { clearCloud: true }]]);
+  assert.deepEqual(calls, ['xd', 'providers-open', 'anthropic', ['a', false, { clearCloud: true }]]);
 });
 
 test('Host companion history requires current admission through delivery', async () => {
@@ -120,4 +116,32 @@ test('Host rejects completed companion history when admission expires before del
     invalid: assert.fail,
   }, { run: operation => operation(() => assert.ok(current, 'lease expired before delivery')) });
   await assert.rejects(read({ version: COMPANION_LIVE_VERSION, kind: 'history', companionId: 'a' }), /lease expired before delivery/);
+});
+
+test('discovery generation fences confirmation, reread and queued visibility before local grants change', async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'local-generation-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const file = path.join(directory, 'grants.json');
+  const before = JSON.stringify({ version: 2, grants: [{
+    id: 'grant', name: 'Notes', client: { id: 'app', name: 'Notes' }, hash: '0'.repeat(64), scope: 'original',
+  }] });
+  await fs.writeFile(file, before);
+  const endpoint = createLocalAgentServer({ directory, version: 'test', scope: () => 'original', warn() {},
+    approve: () => assert.fail(), models: () => assert.fail(), open: () => assert.fail() });
+  const server = await endpoint;
+  t.after(() => server.close());
+  const discovery = await fs.readFile(server.discoveryFile);
+  const replace = () => fs.writeFile(server.discoveryFile, JSON.stringify({ ...server.rpc, instance: 'changed' }));
+  const settings = createLocalAgentSettingsCore({
+    current: () => endpoint, startupFailure: () => undefined, owner: () => 'original', boundaryPending: () => false,
+    operation: run => run(), t: key => key, async confirm() { await replace(); return true; },
+  });
+  assert.equal((await settings.localAgentConnections()).length, 1);
+  assert.equal(await settings.revokeLocalAgentConnections('grant'), false);
+  await assert.rejects(settings.localAgentConnections(), /PRECONDITION_FAILED/);
+  assert.equal(await settings.setLocalAgentCreateVisibleSessions('grant', true), false);
+  assert.equal(await fs.readFile(file, 'utf8'), before);
+  await fs.writeFile(server.discoveryFile, discovery);
+  assert.equal(await settings.setLocalAgentCreateVisibleSessions('grant', true), true);
+  assert.equal((await settings.localAgentConnections())[0].createVisibleSessions, true);
 });

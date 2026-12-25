@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { promises as fs, type Stats, type Dirent } from 'node:fs';
+import { promises as fs, type BigIntStats, type Stats, type Dirent } from 'node:fs';
 import path from 'node:path';
 
 import { scopedLogger } from './logging.js';
@@ -10,6 +10,7 @@ const log = scopedLogger('file-browser/scanner');
 const entryNameCollator = new Intl.Collator(undefined, { numeric: true });
 
 const DIRECTORY_SCAN_BATCH_SIZE = 64;
+const OPENDIR_MAX_BUFFER_SIZE = 256;
 
 function isSameOrInside(parent: string, child: string): boolean {
   const relative = path.relative(parent, child);
@@ -82,10 +83,14 @@ function assertInsideWorkdir(workdir: string, relPath: string): string {
   return cleaned;
 }
 
-async function assertRealPathInsideWorkdir(
+async function resolveRealPathInsideWorkdir(
   workdir: string,
   absPath: string,
-): Promise<string> {
+): Promise<{ realRoot: string; realTarget: string }> {
+  if (absPath === workdir) {
+    const realRoot = await fs.realpath(workdir);
+    return { realRoot, realTarget: realRoot };
+  }
   const [wdReal, targetReal] = await Promise.all([
     fs.realpath(workdir),
     fs.realpath(absPath),
@@ -93,7 +98,14 @@ async function assertRealPathInsideWorkdir(
   if (targetReal !== wdReal && !targetReal.startsWith(wdReal + path.sep)) {
     throw new Error(`path escapes workdir via symlink: ${path.relative(workdir, absPath)}`);
   }
-  return targetReal;
+  return { realRoot: wdReal, realTarget: targetReal };
+}
+
+async function assertRealPathInsideWorkdir(
+  workdir: string,
+  absPath: string,
+): Promise<string> {
+  return (await resolveRealPathInsideWorkdir(workdir, absPath)).realTarget;
 }
 
 async function assertRealParentInsideWorkdir(
@@ -223,6 +235,24 @@ async function hasDocDescendant(
   return hasDocDescendantInner(realRoot, abs, relPath, matcher, { v: false }, ancestors);
 }
 
+async function readDirentsWithLimit(abs: string, maxEntries: number): Promise<Dirent[]> {
+  const bufferSize = Math.min(maxEntries + 1, OPENDIR_MAX_BUFFER_SIZE);
+  const dir = await fs.opendir(abs, { bufferSize });
+  const dirents: Dirent[] = [];
+  try {
+    for (;;) {
+      const entry = await dir.read();
+      if (entry === null) return dirents;
+      if (dirents.length >= maxEntries) {
+        throw new Error('DIRECTORY_TOO_LARGE');
+      }
+      dirents.push(entry);
+    }
+  } finally {
+    await dir.close().catch(() => undefined);
+  }
+}
+
 export async function listDir(
   workdir: string,
   relPath: string,
@@ -233,8 +263,10 @@ export async function listDir(
     throw new Error('Invalid directory entry limit');
   }
   const sub = assertInsideWorkdir(workdir, relPath);
-  const abs = await assertRealPathInsideWorkdir(workdir, sub === '' ? workdir : path.join(workdir, sub));
-  const realRoot = await fs.realpath(workdir);
+  const { realRoot, realTarget: abs } = await resolveRealPathInsideWorkdir(
+    workdir,
+    sub === '' ? workdir : path.join(workdir, sub),
+  );
   if (matcher && (isGitMetadata(realRoot, abs) || sub.split('/').some(segment => segment.toLowerCase() === '.git'))) {
     throw new Error('Directory presentation cannot enter .git metadata');
   }
@@ -248,12 +280,11 @@ export async function listDir(
     }
     return folders;
   })();
-  const dirents = opts.docMode
-    ? await readDocDirents(abs)
-    : await fs.readdir(abs, { withFileTypes: true });
-  if (opts.maxEntries !== undefined && dirents.length > opts.maxEntries) {
-    throw new Error('DIRECTORY_TOO_LARGE');
-  }
+  const dirents = opts.maxEntries !== undefined
+    ? await readDirentsWithLimit(abs, opts.maxEntries)
+    : opts.docMode
+      ? await readDocDirents(abs)
+      : await fs.readdir(abs, { withFileTypes: true });
   const docAncestors = opts.docMode ? new Set(await loadAncestors()) : undefined;
 
   const candidates: (DirEntry | null)[] = [];
@@ -264,6 +295,7 @@ export async function listDir(
         let isDir = d.isDirectory() || d.isSymbolicLink();
         if (matcher?.ignores(childRel, isDir)) return null;
         if (matcher && !isDir && d.name.endsWith(XDT_TMP_SUFFIX)) return null;
+        if (opts.docMode && !isDir && d.isFile() && !isDocModeFile(d.name)) return null;
         let childAbs = path.join(abs, d.name);
         let symlinkTarget: string | undefined;
         let st: Stats;
@@ -324,7 +356,7 @@ export async function readFile(
   const sub = assertInsideWorkdir(workdir, relPath);
   if (sub === '') throw new Error('cannot read workdir root as file');
   const abs = path.join(workdir, sub);
-  const realAbs = await assertRealPathInsideWorkdir(workdir, abs);
+  const { realRoot, realTarget: realAbs } = await resolveRealPathInsideWorkdir(workdir, abs);
   const st = await fs.stat(realAbs);
   if (st.isDirectory()) throw new Error(`is a directory: ${relPath}`);
 
@@ -348,7 +380,7 @@ export async function readFile(
     }
     return {
       relPath: sub,
-      resolvedPath: path.relative(await fs.realpath(workdir), realAbs).split(path.sep).join('/'),
+      resolvedPath: path.relative(realRoot, realAbs).split(path.sep).join('/'),
       content: content.toString('utf8'),
       size: st.size,
       mtimeMs: st.mtimeMs,
@@ -413,9 +445,9 @@ export async function writeFile(
   const sub = assertInsideWorkdir(workdir, relPath);
   if (sub === '') throw new Error('cannot write workdir root');
   const abs = path.join(workdir, sub);
-  const realAbs = await assertRealPathInsideWorkdir(workdir, abs);
+  const { realRoot, realTarget: realAbs } = await resolveRealPathInsideWorkdir(workdir, abs);
 
-  const resolvedPath = path.relative(await fs.realpath(workdir), realAbs).split(path.sep).join('/');
+  const resolvedPath = path.relative(realRoot, realAbs).split(path.sep).join('/');
   const assertTarget = async () => {
     if (expectedResolvedPath !== undefined && (expectedResolvedPath !== resolvedPath
         || await assertRealPathInsideWorkdir(workdir, abs) !== realAbs)) {
@@ -446,7 +478,7 @@ export async function writeFile(
     await probeHandle.close();
   }
 
-  await publishFileBytes(realAbs, buf, assertTarget);
+  await publishFileBytes(realAbs, buf, st, assertTarget);
   const after = await fs.stat(realAbs);
   return { size: after.size, mtimeMs: after.mtimeMs, resolvedPath };
 }
@@ -467,8 +499,12 @@ export async function writeFileBytes(workdir: string, relPath: string, bytes: Ui
   await assertCurrent();
   await fs.mkdir(path.dirname(abs), { recursive: true });
   await assertRealParentInsideWorkdir(workdir, abs);
+  const replaced = await fs.lstat(abs, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+    return undefined;
+  });
   await assertCurrent();
-  await publishFileBytes(abs, bytes, async () => {
+  await publishFileBytes(abs, bytes, replaced, async () => {
     await assertRealParentInsideWorkdir(workdir, abs);
     try {
       const stat = await fs.lstat(abs);
@@ -478,11 +514,26 @@ export async function writeFileBytes(workdir: string, relPath: string, bytes: Ui
   });
 }
 
-async function publishFileBytes(realAbs: string, buf: Uint8Array, beforePublish?: () => Promise<void>): Promise<void> {
+async function publishFileBytes(realAbs: string, buf: Uint8Array, replaced: Stats | BigIntStats | undefined,
+  beforePublish?: () => Promise<void>): Promise<void> {
+  const original = process.platform !== 'win32' && replaced?.isFile()
+    ? { mode: Number(replaced.mode) & 0o777, uid: Number(replaced.uid), gid: Number(replaced.gid) } : undefined;
+  const groupAndOthers = original ? (original.mode >> 3) & original.mode & 0o007 : 0;
+  const safeMode = original && ((original.mode & 0o700) | (groupAndOthers << 3) | groupAndOthers);
   const tmp = `${realAbs}.${randomBytes(6).toString('hex')}${XDT_TMP_SUFFIX}`;
-  const handle = await fs.open(tmp, 'wx');
+  const handle = await fs.open(tmp, 'wx', safeMode);
   try {
     try {
+      if (original && safeMode !== undefined) {
+        let staged = await handle.stat({ bigint: true });
+        if (Number(staged.uid) !== original.uid || Number(staged.gid) !== original.gid) {
+          await handle.chown(original.uid, original.gid)
+            .catch(() => handle.chown(Number(staged.uid), original.gid))
+            .catch(() => {});
+          staged = await handle.stat({ bigint: true });
+        }
+        await handle.chmod(Number(staged.gid) === original.gid ? original.mode : safeMode).catch(() => {});
+      }
       await handle.writeFile(buf);
       await handle.sync();
     } finally {

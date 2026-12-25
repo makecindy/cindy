@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import type Database from 'better-sqlite3';
 import { and, asc, desc, eq, exists, inArray, lt, ne, notInArray, or, sql } from 'drizzle-orm';
-import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
+import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 
 import { getDbClient } from '../localDb/client/current';
 import * as schema from '../localDb/schema';
@@ -131,26 +132,64 @@ export async function pinBlob(hash: string, db: LedgerDb = defaultDb()): Promise
     .run();
 }
 
-export async function addRef(params: AddRefParams, db: LedgerDb = defaultDb()): Promise<string> {
+function buildRefRow(params: AddRefParams) {
   if (params.refKind === 'message' && !params.originSessionId) {
     throw new Error('cindy-media: message ref requires originSessionId');
   }
-  const id = params.id ?? randomUUID();
-  await db
-    .insert(mediaRefs)
-    .values({
-      id,
-      hash: params.hash,
-      refKind: params.refKind,
-      refId: params.refId,
-      originSessionId: params.originSessionId ?? null,
-      originKind: params.originKind ?? null,
-      originId: params.originId ?? null,
-      label: params.label ?? null,
-      createdAt: Date.now(),
-    })
-    .run();
-  return id;
+  return {
+    id: params.id ?? randomUUID(),
+    hash: params.hash,
+    refKind: params.refKind,
+    refId: params.refId,
+    originSessionId: params.originSessionId ?? null,
+    originKind: params.originKind ?? null,
+    originId: params.originId ?? null,
+    label: params.label ?? null,
+    createdAt: Date.now(),
+  };
+}
+
+export async function addRef(params: AddRefParams, db: LedgerDb = defaultDb()): Promise<string> {
+  const row = buildRefRow(params);
+  await db.insert(mediaRefs).values(row).run();
+  return row.id;
+}
+
+export function commitSessionAttachmentBlobSync(
+  params: { hash: string; ext: string; sessionId: string; originKind: MediaOriginKind },
+  handle: Database.Database,
+): boolean {
+  const db = drizzle(handle, { schema });
+  const key = and(eq(mediaBlobs.hash, params.hash), eq(mediaBlobs.ext, params.ext));
+  if (!db.select({ hash: mediaBlobs.hash }).from(mediaBlobs).where(key).get()) return false;
+  db.update(mediaBlobs).set({ isCache: false }).where(and(key, eq(mediaBlobs.isCache, true))).run();
+  if (
+    !db
+      .select({ one: sql`1` })
+      .from(mediaRefs)
+      .where(
+        and(
+          eq(mediaRefs.hash, params.hash),
+          eq(mediaRefs.refKind, 'session-attachment'),
+          eq(mediaRefs.refId, params.sessionId),
+        ),
+      )
+      .limit(1)
+      .get()
+  ) {
+    db.insert(mediaRefs)
+      .values(
+        buildRefRow({
+          hash: params.hash,
+          refKind: 'session-attachment',
+          refId: params.sessionId,
+          originSessionId: params.sessionId,
+          originKind: params.originKind,
+        }),
+      )
+      .run();
+  }
+  return true;
 }
 
 export async function removeRefById(id: string, db: LedgerDb = defaultDb()): Promise<number> {

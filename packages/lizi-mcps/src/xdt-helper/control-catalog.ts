@@ -30,6 +30,7 @@ const helper = (key: string, domain: string, title: string, summary: string, too
   ({ key, domain, title, summary, tools, aliases, notes, server: 'cindy_helper' });
 const nativeSearchPhrases: Record<string, readonly string[] | undefined> = {
   'native.send_to_session': [
+    '创建普通任务', '新建普通任务', '创建任务', '新建任务', 'create a task', 'create task',
     '给共享任务发消息', '向共享任务发送消息', '发给别人共享的任务', 'message a shared task', 'send to shared task',
     '发消息给另一个任务会话', '发消息给另一个任务', '发消息给另一个会话',
     '给另一个任务发消息', '给已有任务发消息', '向另一个任务发送消息', '向另一个会话发送消息',
@@ -38,18 +39,26 @@ const nativeSearchPhrases: Record<string, readonly string[] | undefined> = {
     '给伙伴发消息', 'send to session', 'message another task', 'send a message to another task', 'send a message to another session',
     'steer another task', 'steer a task',
   ],
+  'native.list_tasks': [
+    '我有哪些待处理问题', '待处理任务', '待处理列表', '看下待处理', '看下收件箱', '收件箱里有什么', '有哪些未读任务',
+    '哪些任务卡住了', '哪些任务出错了', '正在跑哪些任务', '伙伴有哪些待处理',
+    'task inbox', 'pending tasks', 'needs attention', 'unread tasks', 'list tasks',
+  ],
   'native.list_dispatched_tasks': [
     '派出的任务', '派出去的任务', '我派出的任务', '派出任务一览', '新建的任务怎么样了', '派出去的任务怎么样了',
     'dispatched tasks', 'tasks I created', 'delegated tasks status',
   ],
 };
 export const CONTROL_CATALOG: readonly Control[] = [
+  helper('models.available', 'models', '可用模型和常用情况', '按型号或来源查合并路由、混合组、直连、额度与重置时间。用 query 搜索，或传 overview=true 查看默认配置和近期用量。', ['list_available_models'], ['常用模型', '模型目录', '可用模型', '剩余额度', '重置时间', 'available models', 'model usage']),
   helper('models.provider-sharing', 'models', '供应商分享成员', '查询自己分享的成员、暂停恢复与成员模型范围；默认本机，可指定同账号已授权电脑。', ['list_provider_share_members', 'set_provider_share_member_status', 'get_provider_share_model_access', 'set_provider_share_model_access'], ['供应商分享成员', '供应商组', '分享', '成员', '暂停分享', 'provider', 'sharing']),
   helper('models.subscription-usage', 'models', '订阅用量', '只读查询执行电脑上各 Claude/Codex 账号的套餐、额度窗口与更新时间；插件需声明用量读取权限。', ['get_subscription_usage'], ['usage', 'quota', '用量', '额度', '配额', '订阅', '账号', 'Claude', 'Codex']),
   helper('models.session-quota', 'models', '任务额度', '只读查询任务实际执行来源的额度窗口和余额。支持已授权的同账号电脑与供应商分享。', ['get_session_quota'], ['session quota', '任务额度', '会话额度', '远程额度', '分享额度']),
   helper('application.settings-navigation', 'application', '设置跳转与连接入口', '生成绑定目标电脑的设置链接；桌面、手机和远程查看均保留归属。需要用户去设置时展示此入口，账号授权优先用连接卡片。', ['get_settings_link'], ['设置', '跳转', '卡片', '打开设置', 'settings', 'navigation', 'link', '连接']),
   setting('tasks.auto-archive', 'tasks', '存储空间与自动归档', '当前账号在本机的闲置任务自动归档开关、保留天数、可归档与保留的任务数量。', 'task-management', ['自动归档', '闲置任务', '存储空间', 'auto archive', 'idle tasks', 'retention']),
+  helper('devices.host-devices', 'devices', '同账号电脑发现', '只读列出当前账号下的 Cindy 电脑（本机 local 及同账号其他电脑的精确 deviceId、在线与远控可用状态），供各跨电脑宿主工具选择 device。插件需声明 discovery 组。', ['host_devices'], ['同账号电脑', '设备发现', '设备列表', 'host devices', 'cross device', 'discovery']),
   helper('devices.remote-consent', 'devices', '远程控制授权请求', '请求同账号在线电脑弹出本机确认窗口，由用户开启持续有效的远程控制设置。', ['request_remote_control'], ['远程控制', '授权', '弹窗', 'remote control', 'consent'], '使用 list_machines 的精确设备 ID；只有目标电脑返回 enabled 才能继续原操作。拒绝、超时或旧版无响应不代表同意。'),
+  helper('devices.ai-virtual-display', 'devices', 'AI 独立虚拟屏', '创建、查询、销毁独立 AI 虚拟屏（macOS CoreGraphics 扩展屏 / Linux Hyprland 无头输出或 Xvfb），并将浏览器或指定窗口迁入画布而不抢占主屏焦点。默认本机，可传 device 操作同账号在线电脑。', ['get_ai_virtual_display', 'start_ai_virtual_display', 'stop_ai_virtual_display', 'move_window_to_ai_virtual_display'], ['虚拟屏', '虚拟显示器', 'AI 虚拟屏', '无头显示', '工作画布', '不抢焦点', 'virtual display', 'headless', 'xvfb', 'canvas'], '仅同账号任务可用，不对共享任务访客开放；Windows 当前明确返回不支持。传 device 时取 list_machines 的精确设备 ID，旧版宿主返回 UNSUPPORTED_BY_HOST。'),
   helper('devices.wol', 'devices', '局域网远程唤醒 (WOL)', '通过同一局域网内在线的同账号 Cindy 电脑作为代理，向同账号离线电脑发送 WOL 魔术包以远程唤醒。', ['wake_machine'], ['唤醒', '远程唤醒', '局域网唤醒', '开机', 'wol', 'wake', 'wake on lan', 'wake machine'], '使用 list_machines 的精确设备 ID；仅限同账号电脑，共享任务访客不可用。若代理端返回 WOL_PROXY_UPDATE_REQUIRED，请先升级局域网内在线代理电脑的 Cindy。'),
   setting('application.preferences', 'application', '语言、主题与通知', '发送快捷键、链接打开方式、动效、消息导航和首页偏好。', 'preferences', ['language', 'theme', 'notification', '语言', '主题', '通知', '快捷键', '动效', '链接'], false),
   setting('appearance.wallpaper', 'appearance', '字体与内置壁纸', '字体、字号、窗口缩放、内置壁纸及效果；自定义图片导入另查 appearance.assets。', 'appearance', ['wallpaper', 'font', '壁纸', '背景', '字体', '字号', '缩放']),
@@ -67,15 +76,18 @@ export const CONTROL_CATALOG: readonly Control[] = [
   setting('models.teammate-default', 'models', '伙伴默认模型', '没有单独设置模型的伙伴使用的默认模型（全局）；单个伙伴见 teammates.profile。', 'teammate-default-model', ['伙伴默认模型', '伙伴的模型', 'buddy default model', 'teammate default model']),
   helper('models.provider-state', 'models', '供应商用量与供应组状态', '原样读取已记录用量、截断范围、组成员状态与已知额度；筛选和汇总由调用方处理。device 可指定同账号已授权电脑，缺省为本机；插件需声明 usage 组。', ['get_provider_usage_history', 'get_provider_group'], ['供应组', '用量', '额度', '成员用量', 'usage', 'quota', 'provider group']),
   helper('models.default', 'models', '默认模型', '普通任务的新任务默认选择；伙伴调用时依其原默认模型语义。', ['get_app_default_model', 'set_app_default_model'], ['default model', '默认模型'], '单个伙伴覆盖请查 teammates.profile；不要把新任务默认和伙伴默认混为同一设置。'),
-  helper('teammates.profile', 'teammates', '当前伙伴资料与模型', '修改当前调用任务绑定的伙伴资料和模型链。', ['get_teammate_state', 'update_teammate_profile', 'configure_teammate_voice', 'configure_teammate_imessage_group'], ['teammate', 'companion', 'bot', '伙伴', '人设', '伙伴模型', '语音', '音色', 'iMessage', '消息平台', '接管群'], '仅绑定该伙伴的任务可用；不是任意 botId 管理接口。所有跟随默认的伙伴共用的默认模型见 models.teammate-default。使用 expectedVersion；运行中切模遵循原安全边界。'),
-  helper('teammates.capabilities', 'teammates', '伙伴能力与技能', '查询并选择当前伙伴的 Skill、MCP、工具和特性。', ['find_teammate_capabilities', 'set_teammate_capability', 'list_teammate_skills', 'restore_teammate_standard_skills', 'remove_teammate_personal_skill', 'read_teammate_skill', 'save_teammate_skill'], ['伙伴能力', '伙伴技能', 'capability']),
-  helper('teammates.management', 'teammates', '伙伴创建与管理入口', '发现伙伴与主力电脑；本机工作区可再次迁移或搬回默认位置；创建及管理能力依当前身份。', ['create_teammate', 'list_agents', 'get_teammate_home', 'move_teammate_home', 'teammate_workspace_migration'], ['创建伙伴', '主力电脑', '伙伴设置', '迁移', '工作区', '磁盘']),
+  helper('teammates.profile', 'teammates', '伙伴资料、模型、音色与壁纸', '读取和修改任意伙伴（manage_teammate_profile / manage_teammate_voice）或当前伙伴（get_teammate_state / update_teammate_profile / configure_teammate_voice）的名称、简介、人设、关于我、头像、模型链、记忆开关、本机保密输入代填、音色与伙伴壁纸。', ['manage_teammate_profile', 'manage_teammate_voice', 'get_teammate_state', 'update_teammate_profile', 'configure_teammate_voice'], ['teammate', 'companion', 'bot', '伙伴', '人设', '伙伴模型', '修改伙伴', '伙伴资料', '头像', '伙伴壁纸', '语音', '音色', '保密输入'], '普通本机任务与伙伴任务均可通过 manage_teammate_profile / manage_teammate_voice 传 teammate_id 管理任意本机伙伴；所有跟随默认的伙伴共用的默认模型见 models.teammate-default。使用 expected_version / revision，写操作逐次确认。'),
+  helper('teammates.capabilities', 'teammates', '伙伴能力、技能与关联项目', '查询并修改任意伙伴（manage_teammate_capabilities）或当前伙伴的 Skill、MCP、工具集、记忆开关、个人技能（含启停/编辑/删除/修复标准技能）与关联项目。', ['manage_teammate_capabilities', 'find_teammate_capabilities', 'set_teammate_capability', 'list_teammate_skills', 'restore_teammate_standard_skills', 'remove_teammate_personal_skill', 'read_teammate_skill', 'save_teammate_skill', 'list_teammate_projects', 'set_teammate_project'], ['伙伴能力', '伙伴技能', '启停技能', '关联项目', 'capability', 'teammate skill', 'teammate project']),
+  helper('teammates.memory', 'teammates', '伙伴长期记忆管理', '列出、搜索、读取、编辑与删除指定伙伴的长期记忆条目（manage_teammate_memory）。', ['manage_teammate_memory'], ['伙伴记忆', '长期记忆', '查看记忆', '编辑记忆', '删除记忆', 'buddy memory', 'teammate memory'], '编辑和删除须携带从 read 读取的 expected_updated_at，且逐次确认。开关伙伴记忆见 teammates.profile / teammates.capabilities。'),
+  helper('teammates.channels', 'teammates', '伙伴消息平台渠道管理', '查看与管理指定伙伴的飞书、企微、钉钉、Telegram、Discord、iMessage、微信与 X 渠道绑定、群触发模式、Discord 频道访问、会话通道重置、认领已有个人机器人与解绑连接。', ['manage_teammate_channels', 'configure_teammate_imessage_group'], ['伙伴渠道', '消息平台', '飞书', '企微', '钉钉', 'Telegram', 'Discord', '微信', 'X', 'iMessage', '接管群', '群触发', '解绑渠道', 'channel'], '不读取也不接受明文 Token/AppSecret 或扫码凭证；所有写与解绑操作逐次确认。'),
+  helper('teammates.management', 'teammates', '伙伴创建、删除、生命周期与主力电脑', '发现伙伴（list_agents）、创建（create_teammate）、删除（delete_teammate，支持本机与云端离线伙伴）、暂停/恢复/重启/重试邀请/云同步开关/项目仓库（control_teammate）、主力电脑切换（get_teammate_home / move_teammate_home）与本机工作区迁移（teammate_workspace_migration）。', ['create_teammate', 'delete_teammate', 'control_teammate', 'list_agents', 'get_teammate_home', 'move_teammate_home', 'teammate_workspace_migration'], ['创建伙伴', '删除伙伴', '暂停伙伴', '恢复伙伴', '重启伙伴', '云同步', '主力电脑', '伙伴设置', '迁移', '工作区', '磁盘', 'delete buddy', 'delete teammate', 'pause buddy', 'restart buddy', 'cloud sync'], '删除伙伴固定逐次确认，须核对 confirm_name 且禁止删除当前调用任务自身绑定的伙伴；keep_local_project=true 可将工作区保留为普通本地项目。'),
   { key: 'automations.schedule', domain: 'automations', title: '自动化设置与运行', summary: '时间、时区、模型、脚本、位置、暂停与恢复。', aliases: ['automation', 'schedule', 'cron', '自动化', '定时', '时间'], server: 'cindy_scheduler', tools: ['schedule_list', 'schedule_get', 'schedule_update', 'schedule_create', 'schedule_pause', 'schedule_resume', 'schedule_run_now', 'schedule_list_models'], notes: 'intervalMs 非空时优先于 cronExpr；改时间需同时核对时区和 nextFireAt。保存不会立即运行；run_now 是独立动作。' },
   helper('projects.management', 'projects', '项目管理', '查询、创建、修改和删除项目；可跨电脑按名称自动分配目录、从 GitHub/GitLab 链接克隆，设置名称、图标、项目目录和消息免打扰（跨电脑要求目标支持），并查询自动图标与来源。', ['list_projects', 'create_project', 'rename_project', 'get_project_icon', 'get_project_info', 'update_project_info', 'remove_project'], ['project', '项目', '工作目录']),
   helper('tasks.shared-progress', 'groups-and-sharing', '查看共享任务进度', '使用已加入的共享任务链接，读取同事任务的最新运行状态和对话记录。', ['get_shared_task_progress'], ['共享任务', '同事共享', '复制任务链接', '分析任务', '监控进度', '跟进进度', 'shared task', 'monitor progress']),
-  helper('tasks.history', 'tasks', '历史对话与任务记录检索', '按关键词、话题、时间或伙伴查找和读取 Cindy 历史对话、老会话与聊天记录（附任务链接 sessionUrl）；支持本机与同账号跨电脑，并可查离线伙伴云端私聊。', ['search_chat_history', 'list_sessions', 'get_chat_history'], ['老对话', '历史对话', '历史会话', '历史记录', '历史消息', '聊天记录', '对话记录', '历史任务', '以前聊过', '之前聊过', '查对话', '找对话', '搜对话', '查历史', '搜历史', '历史', 'chat history', 'old conversation', 'past conversation', 'session history', 'search history'], '查普通任务、老对话或伙伴私聊记录默认优先用此项；单任务最新回复与待答问题摘要见 native.get_task_digest；仅当用户明确指多人群聊时才用 groups.messages。'),
+  helper('tasks.inbox', 'tasks', '任务收件箱与实时待处理视图', '按收件箱视图（待处理 inbox、需关注 needs_attention、进行中 working、稍后处理 snoozed、全部 all）查询任务实时状态与汇总计数，可按伙伴 teammate_id 筛选并跨电脑查询（device="all"）；配套支持在桌面窗口打开任务与收件箱「完成」。', ['list_tasks', 'complete_sessions', 'open_session'], ['待处理', '收件箱', '待办', '未读', '需关注', '进行中', '任务列表', '卡住', '报错', '打开任务', '切换任务', '完成任务', '标记完成', 'inbox', 'pending', 'unread', 'needs attention', 'working', 'open task', 'open session', 'complete task'], '用户问「我有哪些待处理问题 / 收件箱有什么 / 哪些任务在等我」时优先调 list_tasks(view="inbox") 或 list_tasks(view="needs_attention")；按伙伴查看传 teammate_id。open_session 仅在具备桌面窗口的宿主可用。'),
+  helper('tasks.history', 'tasks', '历史对话与任务记录检索', '按关键词、话题、时间或伙伴查找和读取 Cindy 历史对话、老会话与聊天记录（附任务链接 sessionUrl）；支持本机与同账号跨电脑，并可查离线伙伴云端私聊。', ['search_chat_history', 'list_sessions', 'get_chat_history'], ['老对话', '历史对话', '历史会话', '历史记录', '历史消息', '聊天记录', '对话记录', '历史任务', '以前聊过', '之前聊过', '查对话', '找对话', '搜对话', '查历史', '搜历史', '历史', 'chat history', 'old conversation', 'past conversation', 'session history', 'search history'], '查普通任务、老对话或伙伴私聊记录默认优先用此项；查当前收件箱待处理/实时状态优先用 tasks.inbox（list_tasks）；单任务最新回复与待答问题摘要见 native.get_task_digest；仅当用户明确指多人群聊时才用 groups.messages。'),
   helper('tasks.runtime', 'tasks', '任务运行设置', '当前/指定任务（含同账号另一台电脑与协同 Worker）的 Harness、模型、智能路由与退出、权限、上下文窗口档位、运行状态及暂停、恢复、重试、压缩。', ['get_session_runtime', 'set_session_runtime', 'get_session_context_window', 'set_session_context_window', 'get_current_session_id', 'control_session'], ['task', 'session', '任务', '上下文窗口', '调整窗口', '窗口', '1M', '退出智能路由', '自动换来源', 'context window', '权限', 'harness', '暂停', '恢复', '重试', '压缩', 'pause', 'resume', 'retry', 'compact']),
-  helper('tasks.organization', 'tasks', '归档、置顶与稍后处理', '批量归档与取消归档、置顶与取消置顶、稍后处理与取回任务；均可逆、不删数据。默认本机，也可操作同账号另一台电脑上的任务。', ['archive_sessions', 'unarchive_sessions', 'pin_sessions', 'unpin_sessions', 'snooze_sessions'], ['归档', '取消归档', '恢复归档', '置顶', '取消置顶', '稍后处理', '取回', '任务', '会话', 'archive', 'unarchive', 'restore', 'pin', 'unpin', 'snooze', 'task', 'session'], '每批最多 50 个，一次只接受一台电脑的任务；跨电脑传 deviceId::sessionId（来自 list_sessions）。远程按顺序写入，结果不明时先查询状态，不自动重发。闲置任务的自动归档设置见 tasks.auto-archive。'),
+  helper('tasks.organization', 'tasks', '归档、置顶与稍后处理', '批量归档与取消归档、置顶与取消置顶、稍后处理与取回任务。默认本机，也可操作同账号另一台电脑上的任务。收件箱「完成」与桌面主窗口打开任务见 tasks.inbox。', ['archive_sessions', 'unarchive_sessions', 'pin_sessions', 'unpin_sessions', 'snooze_sessions'], ['归档', '取消归档', '恢复归档', '置顶', '取消置顶', '稍后处理', '取回', '任务', '会话', 'archive', 'unarchive', 'restore', 'pin', 'unpin', 'snooze', 'task', 'session'], '每批最多 50 个，一次只接受一台电脑的任务；跨电脑传 deviceId::sessionId（来自 list_tasks / list_sessions）。远程按顺序写入，结果不明时先查询状态，不自动重发。闲置任务的自动归档设置见 tasks.auto-archive。'),
   helper('tasks.turn-notification', 'tasks', '当前轮次静默与恢复提醒', '把当前任务正在执行的这一轮设为静默（跳过完成通知、未读绿点、列表顶置与收件箱待处理），或在静默轮次内主动恢复提醒；失败或需要用户交互时自动提醒。', ['silence_current_turn', 'notify_current_turn'], ['静默', '免打扰', '不通知', '恢复提醒', '通知', '当前轮', 'silence', 'silent', 'notify', 'mute', 'quiet', 'turn']),
   helper('tasks.lifecycle', 'tasks', '删除、分叉与回退', '删除明确任务，从指定消息分叉或恢复检查点，沿用宿主历史与运行清理。', ['delete_session', 'fork_session', 'rewind_session'], ['删除任务', '分叉', '回退', '检查点', 'delete task', 'fork', 'rewind'], '删除与回退风险固定为逐次确认；跨电脑使用 deviceId::sessionId，结果不明时先查询，不能自动重发。'),
   { key: 'devices.ssh', domain: 'devices', title: 'SSH 连接与设备名字', summary: 'SSH 主机的查询、创建、改名、修改和移除。', aliases: ['ssh', '主机', '设备名字', '设备名', '改名'], server: 'cindy_ssh', tools: ['ssh_list_hosts', 'ssh_add_host', 'ssh_update_host', 'ssh_remove_host', 'ssh_reload_config'], notes: '显示名与连接 alias 区分；改名不修改远端机器 hostname。' },
@@ -83,7 +95,7 @@ export const CONTROL_CATALOG: readonly Control[] = [
   helper('tools.mcp', 'tools-and-extensions', '连接 MCP', '使用宿主的 MCP 配置表单。', ['request_mcp_setup'], ['mcp', '外部工具']),
   helper('tools.skills', 'tools-and-extensions', 'Skill 管理', '按当前宿主提供的 Skill 能力发现。', ['search_skills', 'start_skill_learning', 'publish_skill'], ['skill', '技能']),
   helper('runtimes.pi', 'runtimes-and-storage', 'Pi 托管运行环境', '读取版本、检查和安装托管 Pi；复用现有内核管理器。', ['get_pi_runtime', 'update_pi_runtime'], ['pi', '升级 pi', '更新 pi', '运行环境'], '更新不是改 JSON；正在运行的进程与后续任务使用版本分别报告。'),
-  helper('groups.messages', 'groups-and-sharing', '群聊消息与话题', GROUP_MESSAGE_GUIDE, ['list_groups', 'get_group', 'search_group_messages', 'read_group_messages', 'list_group_threads', 'send_group_message', 'reply_group_thread', 'set_group_reaction'], ['以伙伴身份发群消息', 'as_teammate', '群消息', '群聊', '查群', '搜群', '群历史', '群聊记录', '回复群', '引用回复', '群话题', '生成话题', '回复话题', '点表情', '移除表情', 'emoji', 'reaction', 'thread', 'group message', 'group chat', 'group search'], '仅当用户明确提到群聊/群消息或当前就在群内对话时使用；查个人历史任务、老对话或伙伴私聊记录请用 history 类（tasks.history）。'),
+  helper('groups.messages', 'groups-and-sharing', '群聊消息与话题', GROUP_MESSAGE_GUIDE, ['list_groups', 'get_group', 'search_group_messages', 'read_group_messages', 'list_group_threads', 'send_group_message', 'reply_group_thread', 'set_group_reaction'], ['以伙伴身份发群消息', 'as_teammate', '群消息', '群聊', '查群', '搜群', '群历史', '群聊记录', '回复群', '引用回复', '群话题', '生成话题', '回复话题', '点表情', '移除表情', 'emoji', 'reaction', 'thread', 'group message', 'group chat', 'group search', '群里发问', '等群回复', '跟进回复', 'follow_replies'], '仅当用户明确提到群聊/群消息或当前就在群内对话时使用；查个人历史任务、老对话或伙伴私聊记录请用 history 类（tasks.history）。'),
   helper('application.update', 'application', 'Cindy 应用更新', '更新 Cindy 用 install_app_update，由宿主确认后通过内置更新器安装；check_app_update 仅检查版本。', ['check_app_update', 'install_app_update'], ['cindy 更新', 'cindy 升级', '更新 cindy', '升级 cindy', 'update cindy', 'upgrade cindy', 'app update'], '没有可安装更新或不支持安装时说明返回原因，不自行下载替换当前宿主。工具不可用时，在运行 Cindy 的电脑上使用设置中的“检查更新”。'),
   helper('host.diagnostics', 'application', '宿主运行态与主日志诊断', '只读查看本机或同账号在线电脑的插件运行态（含启用/批准、引擎进程数、harnessSpawnBlocked 启动闸与活跃主日志路径）及脱敏后的主日志尾部（仅 main-*.log，不含会话原文与凭证）。', ['get_plugin_runtime_status', 'read_host_logs'], ['diagnostics', 'logs', 'host logs', 'main log', 'plugin status', '日志', '主日志', '插件状态', '运行态', '排障', '诊断', '卡死']),
   ...[
@@ -160,6 +172,7 @@ export type ControlQuery = { key?: string; category?: string; toolQuery?: string
 interface ToolInfo { name: string; description: string; inputSchema?: unknown; }
 interface Deps {
   registry: XdtHelperToolRegistry;
+  taskOptions?: () => Promise<Record<string, unknown>>;
   allowedNames(): Promise<ReadonlySet<string>>;
   readRuntime?: RuntimeCapabilityReader;
   scopeKey(): string;
@@ -223,7 +236,8 @@ export function createControlReader(deps: Deps) {
       if (control.delegate) return { ok: true, control: { key: control.key, title: control.title, kind: 'delegate', summary: control.summary, availability: 'delegated', next: control.delegate } };
       const scoped = query.operation ? { ...control, tools: [query.operation] } : control;
       const found = await toolsFor(scoped, !!query.operation, allowed);
-      const operations = found.tools.map(tool => ({ name: tool.name, description: query.operation ? tool.description : tool.description.slice(0, 180),
+      const options = found.tools.some(tool => tool.name === 'send_to_session') ? await deps.taskOptions?.() : {};
+      const operations = found.tools.map(tool => ({ name: tool.name, ...(tool.name === 'send_to_session' ? options : {}), description: query.operation ? tool.description : tool.description.slice(0, 180),
         call: { server: control.server, tool: 'call_tool', args: { name: tool.name, ...(control.section ? { args: { section: control.section } } : {}) } },
         ...(query.operation ? { inputSchema: tool.inputSchema, schemaComplete: !!tool.inputSchema }
           : { describe: { server: 'cindy_helper', tool: 'call_tool', args: { name: 'get_capabilities', args: { scope: 'control', key: control.key, operation: tool.name } } } }),
@@ -267,6 +281,7 @@ export function createControlReader(deps: Deps) {
     }
     const page = matching.slice(offset, offset + 5);
     const items = await Promise.all(page.map(async item => ({ key: item.key, title: item.title, summary: item.summary,
+      ...(item.key === 'native.send_to_session' ? await deps.taskOptions?.() : {}),
       availability: item.delegate ? 'delegated' : (await toolsFor(item, false, allowed)).reason,
       next: next(item.key),
     })));

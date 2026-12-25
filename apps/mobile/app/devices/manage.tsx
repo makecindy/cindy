@@ -1,14 +1,17 @@
 import { ErrorNotice } from '@/components/ErrorNotice';
 import { useIsFocused, useRouter } from 'expo-router';
-import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, AppState, Linking, Pressable, StyleSheet, View } from 'react-native';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ActivityIndicator, Linking, Pressable, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { Cloud } from 'lucide-react-native';
 import { useAuth } from '@/auth/AuthContext';
-import { cloudComputerEntry } from '@cindy/maker-shared/device-list';
-import { APP_SCHEME, getActiveMobileSessionRealm, getMobileEndpointForRealm } from '@/config/env';
-import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
+import {
+  buildCloudComputerUrl,
+  cloudComputerActions,
+  prefetchCloudComputerEntry,
+  useCloudComputerEntry,
+} from '@/device-link/cloudComputerEntry';
 import { Text } from '@/components/AppText';
 import { MainWindowActionButton, MainWindowEmptyState } from '@/components/MobilePrimitives';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
@@ -17,8 +20,10 @@ import { deviceDisplayName } from '@/device-link/deviceName';
 import type { DeviceView } from '@cindy/device-link';
 import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
 import { useDeviceManagement } from '@/device-link/useDeviceManagement';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
+import { useDeviceLinkTargetsAvailability } from '@/device-link/deviceLinkStateStore';
 import { useDeviceConnectionReadings } from '@/device-link/useDeviceConnectionReadings';
+import { clearMobileWolTimeout } from '@/device-link/wolStore';
 import { DeviceManagementList } from '@/device-link/DeviceManagementList';
 import { DeviceManagementDialogs } from '@/device-link/DeviceManagementDialogs';
 import { PeerUpdateConfirmModal } from '@/device-link/PeerUpdateConfirmModal';
@@ -63,39 +68,12 @@ function peerUpdateErrorMessage(
 function CloudComputerAction() {
   const { user, apiFetch } = useAuth();
   const focused = useIsFocused();
+  const entry = useCloudComputerEntry({ user, apiFetch, active: focused });
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const realm = getActiveMobileSessionRealm();
-  const member = user?.membershipKind === 'org' ? user.id : undefined;
-  const org = user?.orgId;
-  const [foreground, setForeground] = useState(AppState.currentState !== 'background');
-  useEffect(() => {
-    const subscription = AppState.addEventListener('change', (state) => setForeground(state === 'active'));
-    return () => subscription.remove();
-  }, []);
-  const [entry, setEntry] = useState<ReturnType<typeof cloudComputerEntry>>(null);
-  useEffect(() => {
-    setEntry(null);
-    if (!focused || !foreground || !member || !org) return;
-    const owner = getMobileAuthOwner();
-    const controller = new AbortController();
-    const check = () => {
-      if (controller.signal.aborted || !isMobileAuthOwnerCurrent(owner) || getActiveMobileSessionRealm() !== realm) throw new Error('OWNER_CHANGED');
-    };
-    void (async () => {
-      const baseUrl = getMobileEndpointForRealm(realm, 'modelAccessApiBaseUrl');
-      if (!baseUrl) return;
-      const value = await apiFetch<unknown>('/api/model-access/personal/cloud-computer/entry', {
-        baseUrl, timeoutMs: 5000, signal: controller.signal, redirect: 'error', cache: 'no-store', assertCurrent: check,
-      });
-      check();
-      setEntry(cloudComputerEntry(value, member, org));
-    })().catch(() => {});
-    return () => controller.abort();
-  }, [apiFetch, focused, foreground, member, org, realm]);
-  if (!focused || !foreground || !entry) return null;
-  const actions = 'canAdd' in entry && entry.canAdd ? [entry.action, 'addCloud' as const] : [entry.action];
+  if (!entry) return null;
+  const actions = cloudComputerActions(entry);
   return (
     <View style={styles.cloudBar}>
       {actions.map((action) => (
@@ -104,10 +82,7 @@ function CloudComputerAction() {
           accessibilityRole="button"
           key={action}
           onPress={() => {
-            const url = new URL(entry.url);
-            url.searchParams.set('app', APP_SCHEME);
-            if (action === 'addCloud') url.searchParams.set('add', '1');
-            void Linking.openURL(url.href).catch(() => setEntry(null));
+            void Linking.openURL(buildCloudComputerUrl(entry, action)).catch(() => {});
           }}
           style={({ pressed }) => [styles.cloudButton, pressed && mobileInteractionStyles.pressed]}
           testID={action === entry.action ? 'deviceManagement.cloudComputer' : 'deviceManagement.addCloudComputer'}
@@ -123,10 +98,10 @@ function CloudComputerAction() {
 }
 
 function DeviceManagementContent() {
-  const { apiFetch } = useAuth();
+  const { user, apiFetch } = useAuth();
   const focused = useIsFocused();
   const manager = useDeviceManagement(apiFetch, focused, 'management');
-  const { getDeviceConnections } = useDeviceLink();
+  const { getDeviceConnections, getPresenceAvailability } = useDeviceLinkActions();
   const revoked = useRevokedDevices();
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -140,17 +115,69 @@ function DeviceManagementContent() {
   );
   const connections = useDeviceConnectionReadings(focused, onlineIds, getDeviceConnections);
   const monitoring = useMultiDeviceLiveMonitoring(rows, focused, manager.loaded);
+  const waitingWakeIds = useStableValue(
+    rows
+      .filter((row) => {
+        const phase = monitoring.wolTargets.get(row.device.deviceId)?.phase;
+        return !row.device.online && (phase === 'waking' || phase === 'waiting');
+      })
+      .map((row) => row.device.deviceId),
+    (previous, next) => previous.length === next.length && previous.every((id, index) => id === next[index]),
+  );
+  const wakeTargetsAvailability = useDeviceLinkTargetsAvailability(waitingWakeIds);
 
   const [updateTarget, setUpdateTarget] = useState<PeerUpdateConfirmTarget | null>(null);
   const [updateSubmitting, setUpdateSubmitting] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [backgroundNotice, setBackgroundNotice] = useState<string | null>(null);
+  const mountedRef = useRef(true);
+  const presenceWakeRefreshRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const refresh = useCallback(async () => {
+    setBackgroundNotice(null);
+    clearMobileWolTimeout();
+    void prefetchCloudComputerEntry(apiFetch, user);
     const freshDevices = await manager.refresh();
     const freshRows = freshDevices ? toDeviceListItems(freshDevices, Date.now(), revoked) : undefined;
     await monitoring.refreshLive(freshRows);
-  }, [manager, monitoring, revoked]);
+  }, [apiFetch, manager, monitoring, revoked, user]);
+
+  useEffect(() => {
+    if (!focused || waitingWakeIds.length === 0) {
+      presenceWakeRefreshRef.current = null;
+      return;
+    }
+    const onlineReady = waitingWakeIds.filter((id) => getPresenceAvailability?.(id) === true);
+    if (onlineReady.length === 0) return;
+    const key = `${wakeTargetsAvailability.availabilityKey}:${onlineReady.join(',')}`;
+    if (presenceWakeRefreshRef.current === key) return;
+    presenceWakeRefreshRef.current = key;
+    void refresh();
+  }, [
+    focused,
+    getPresenceAvailability,
+    refresh,
+    waitingWakeIds,
+    wakeTargetsAvailability.availabilityKey,
+  ]);
+
+  const wolTimeoutNotice = useMemo(() => {
+    for (const row of rows) {
+      if (!row.device.online && monitoring.wolTargets.get(row.device.deviceId)?.timedOut) {
+        const name = deviceDisplayName(row.device.deviceId, row.device.name, manager.devices);
+        return t('devices.management.wol.feedback.timeout', { name });
+      }
+    }
+    return null;
+  }, [manager.devices, monitoring.wolTargets, rows, t]);
+  const activeNotice = backgroundNotice ?? wolTimeoutNotice;
 
   const onRequestPeerUpdate = useCallback((target: PeerUpdateConfirmTarget) => {
     setUpdateError(null);
@@ -162,6 +189,7 @@ function DeviceManagementContent() {
     setBackgroundNotice(null);
     const name = deviceDisplayName(device.deviceId, device.name, manager.devices);
     const result = await monitoring.wakeOfflineDevice(device.deviceId, proxyDeviceIds);
+    if (!mountedRef.current) return;
     if (result.ok) {
       if (result.alreadyOnline) {
         setBackgroundNotice(t('devices.management.wol.feedback.alreadyOnline', { name }));
@@ -240,11 +268,11 @@ function DeviceManagementContent() {
           />
         </ErrorNotice>
       ) : null}
-      {backgroundNotice ? (
+      {activeNotice ? (
         <ErrorNotice
           accessibilityRole="alert"
           style={styles.errorBlock}
-          message={backgroundNotice}
+          message={activeNotice}
         />
       ) : null}
       {initialLoading ? (
@@ -262,6 +290,7 @@ function DeviceManagementContent() {
         connections={connections}
         busy={manager.loading || manager.renameSaving || manager.deleteSaving}
         liveStatuses={monitoring.statuses}
+        remoteDesktopSessions={monitoring.remoteDesktopSessions}
         peerUpdates={monitoring.updates}
         onRequestPeerUpdate={onRequestPeerUpdate}
         peerUpdateSubmittingDeviceId={updateSubmitting ? updateTarget?.deviceId ?? null : null}

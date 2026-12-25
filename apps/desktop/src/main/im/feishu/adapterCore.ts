@@ -21,6 +21,7 @@ import {
   HISTORY_FILE_MAX,
 } from './groupContext';
 import { createFeishuGroupTurnPermissionPolicy } from './permissionPolicy';
+import { readImChatSettings } from '../shared/chatSettingsStore.js';
 import { imChatPermissionMode } from '../shared/chatOverrides';
 import type { FeishuText } from './uiTextCore';
 import { REACTION_PROCESSING } from './uiTextCore';
@@ -211,15 +212,14 @@ export function buildFeishuAdapterCore(
 
     turnPermissionPolicyFor: (event) => {
       if (!event.speaker) return undefined;
-      if (isCompanion()) {
-        return event.speaker.isOwner
-          ? undefined
-          : createFeishuGroupTurnPermissionPolicy(event.messageId, false, 'destructive');
-      }
-      return createFeishuGroupTurnPermissionPolicy(event.messageId, event.speaker.isOwner);
+      if (event.speaker.isOwner === true) return undefined;
+      return createFeishuGroupTurnPermissionPolicy(
+        event.messageId,
+        event.speaker.isOwner,
+        isCompanion() ? 'destructive' : 'mutating',
+      );
     },
-    turnPolicyOptionalForMode: (mode, policy) => mode === 'bypassPermissions'
-      && (isCompanion() || policy.autoReviewContext?.requesterAuthority === 'owner'),
+    turnPolicyOptionalForMode: (mode) => mode === 'bypassPermissions' && isCompanion(),
     channelNoteSourceFor: async (event) => {
       const lane = decodeFeishuLaneUserId(event.senderId);
       const toolsHint = ports.channelToolsHint?.(feishuIm.getService());
@@ -241,37 +241,77 @@ export function buildFeishuAdapterCore(
     resolveReplyInput: (sessionId, input) => resolveFeishuReplyInput(feishuIm, sessionId, input, typeof options.companionBotId === 'function' ? options.companionBotId() ?? undefined : options.companionBotId),
     connectedChatForLane: (botId, routeKey) => botId === (typeof options.companionBotId === 'function' ? options.companionBotId() : options.companionBotId) && feishuIm.getStatus().kind === 'connected'
       ? feishuLaneFromRoute(feishuIm.getBotAppId() ?? '', routeKey, feishuIm.getOwnerOpenId() ?? undefined) : undefined,
-    channelToolScopeFor: (event): FeishuToolScope => {
+    channelToolScopeFor: (event): FeishuToolScope | undefined => {
       const lane = decodeFeishuLaneUserId(event.senderId);
-      const requesterIsOwner = lane
-        ? event.speaker?.isOwner === true
-        : event.speaker
-          ? event.speaker.isOwner
-          : event.senderId === feishuIm.getOwnerOpenId();
+      const chatId = (lane ? lane.chatId : event.chatId)?.trim() || '';
+      if (!chatId) return undefined;
+      const owner = feishuIm.getOwnerOpenId?.() || '';
+      const requesterIsOwner = Boolean(owner) && (
+        lane
+          ? event.speaker?.isOwner === true && event.speaker.id === owner
+          : event.speaker
+            ? event.speaker.isOwner === true && event.speaker.id === owner
+            : event.senderId === owner
+      );
+      const companion = isCompanion();
+      const initialAppId = feishuIm.getBotAppId?.() ?? null;
+      const initialBinding = feishuIm.cardBindingGeneration?.();
+      const initialStatus = feishuIm.getStatus?.();
+      const initialStatusAppId = initialStatus?.kind === 'connected' ? initialStatus.appId : null;
       return {
         channel: 'feishu',
         im: feishuIm,
         respondent: lane ? event.speaker?.id : imQuestionRespondent(event),
         botId: event.contextId,
         laneUserId: event.scopeKey?.startsWith('feishu-topic:') ? event.scopeKey : event.senderId,
-        chatId: lane ? lane.chatId : event.chatId,
+        chatId,
         threadId: lane ? lane.threadId : event.replyThread?.threadId ?? '',
         chatKind: lane ? 'group' : 'direct',
         requesterIsOwner,
         triggerMessageId: event.messageId,
         ...(event.replyThread?.parentMessageId ? { parentMessageId: event.replyThread.parentMessageId } : {}),
-        companion: isCompanion(),
+        companion,
+        assertCurrent: () => {
+          event.assertCurrent?.();
+          if (isCompanion() !== companion) throw new Error('FEISHU_SCOPE_COMPANION_CHANGED');
+          if (typeof feishuIm.getStatus === 'function') {
+            const liveStatus = feishuIm.getStatus();
+            if (liveStatus.kind !== 'connected' || initialStatusAppId === null || liveStatus.appId !== initialStatusAppId) {
+              throw new Error('FEISHU_CONNECTION_CHANGED');
+            }
+          }
+          if (typeof feishuIm.getBotAppId === 'function' && feishuIm.getBotAppId() !== initialAppId) {
+            throw new Error('FEISHU_BOT_CHANGED');
+          }
+          if (typeof feishuIm.cardBindingGeneration === 'function' && feishuIm.cardBindingGeneration() !== initialBinding) {
+            throw new Error('FEISHU_BINDING_CHANGED');
+          }
+          if (requesterIsOwner && feishuIm.getOwnerOpenId?.() !== owner) {
+            throw new Error('FEISHU_OWNER_CHANGED');
+          }
+        },
       };
     },
     prepareAgentTurnText: async (event) => {
       const lane = decodeFeishuLaneUserId(event.senderId);
       let replyPrefix = '';
-      let safeReply = event.replyContext;
+      const parentId = event.feishuTopicParentId;
+      const canReadVideo = () => !isCompanion() && feishuIm.getBotAppId() === event.contextId &&
+        readImChatSettings('feishu', event.contextId, event.chatId)?.receiveTopicVideos === true;
+      let videoReply = null;
+      if (parentId && lane?.threadId && lane.chatId === event.chatId && !event.groupContextLane &&
+          event.invoked && !event.replyContext && !event.protectedContent && canReadVideo()) {
+        event.assertCurrent?.();
+        videoReply = await feishuIm.resolveTopicVideo(parentId, lane.chatId, lane.threadId);
+        event.assertCurrent?.();
+        if (!canReadVideo()) videoReply = null;
+      }
+      let safeReply = event.replyContext ?? videoReply?.replyContext;
       const contextAttachments: IMAttachment[] = [];
-      if (event.replyContext) {
+      if (safeReply) {
         const reply = {
-          ...event.replyContext,
-          text: boundFeishuReplyText(event.replyContext.text),
+          ...safeReply,
+          text: boundFeishuReplyText(safeReply.text),
         };
         safeReply = reply;
         {
@@ -291,7 +331,7 @@ export function buildFeishuAdapterCore(
             unavailableChars += size;
           };
           for (const note of safeReply.unavailableAttachments ?? []) addUnavailable(note);
-          for (const ref of event.feishuReplyAttachments ?? []) {
+          for (const ref of videoReply?.attachments ?? event.feishuReplyAttachments ?? []) {
             const overLimit = ref.kind === 'image' ? images++ >= HISTORY_IMAGE_MAX : files++ >= HISTORY_FILE_MAX;
             if (!ref.messageId || overLimit) {
               omitted++;
@@ -300,6 +340,15 @@ export function buildFeishuAdapterCore(
             const label = ref.kind === 'image' ? '引用图片' : `引用文件 ${ref.fileName.slice(0, 80)}`;
             try {
               const downloaded = await feishuIm.downloadMessageAttachments(ref.messageId, [ref]);
+              if (videoReply) {
+                event.assertCurrent?.();
+                if (!canReadVideo()) break;
+                const video = downloaded.attachments.find((att) => att.mimeType?.startsWith('video/'));
+                if (video) contextAttachments.push(video);
+                else addUnavailable(downloaded.unsupported.some((item) => item.type === 'oversize')
+                  ? '引用视频超过 30 MB' : '引用视频不可用或没有下载权限');
+                continue;
+              }
               contextAttachments.push(...downloaded.attachments);
               for (const entry of downloaded.unsupported) addUnavailable(`${label}：${entry.label}`);
               if (!downloaded.attachments.length && !downloaded.unsupported.length) {

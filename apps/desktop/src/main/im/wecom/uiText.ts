@@ -1,6 +1,6 @@
 import type { IMUnsupportedEntry } from '@cindy/im';
 
-import { imText } from '../shared/imText.desktop';
+import { imText } from '../shared/imText.js';
 import type { ImUiTextPack } from '../shared/types';
 
 const K = 'imBot.text.wecom';

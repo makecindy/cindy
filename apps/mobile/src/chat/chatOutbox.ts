@@ -1,22 +1,74 @@
-import type { BotGroupMessageView, BotGroupQuoteView } from '@cindy/maker-shared/botGroupChat';
-import type { DurableOutboxRecord, DurableOutboxStore } from '@/session/durableOutbox';
-import { buildOutboxItem } from '@/session/sessionOutbox';
+import { resolveBotGroupSlowmodeScope, type BotGroupChatMode, type BotGroupMessageView, type BotGroupQuoteView, type BotGroupSlowmodeScope } from '@cindy/maker-shared/botGroupChat';
+import {
+  persistDurableUploadResult,
+  type DurableOutboxRecord,
+  type DurableOutboxStore,
+  type DurableUpload,
+  type DurableUploadPendingTransfer,
+} from '@/session/durableOutbox';
+import { finishDurableUploadTransfer } from '@/session/durableOutboxUpload';
+import { durableOutboxUploadUri, removeOutboxFiles } from '@/session/durableOutboxFiles';
+import { cancelAdoptedInFlightUploads, claimAdoptedInFlightUpload, outboxUploadAdoptionKey } from '@/session/inFlightUploadAdoption';
+import { buildOutboxItem, outboxItemAttachments, type MobileOutboxItem } from '@/session/sessionOutbox';
+import type { RemoteSerializedAttachment } from '@/session/types';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
+import type { ChatServerUploadOptions } from './chatServerUpload';
 import { chatAccessLost, chatRateLimitDeadline, chatRejection, chatRetryWaitMs, chatThreadMetadata, isCompleteChatMessage, type ChatMember, type ChatMessage, type ChatSendInput, type createChatServerClient } from './chatServerClient';
+import { recordMobileBotGroupSlowmodeLimit, recordMobileBotGroupSlowmodeSent } from '@/session/botGroupSlowmode';
 import { cacheChatMessages, chatMessageCacheAuthority, peekChatMessages, type CachedChatPage } from './chatMessageCache';
 
 const MAX_CONCURRENT_SEND_ROOMS = 4;
+const MAX_CONCURRENT_CHAT_UPLOADS = 3;
 const RETRY_BACKOFF_MS = [500, 1_000, 2_000, 5_000];
 const ACCOUNT_COOLDOWN = Symbol('CHAT_ACCOUNT_COOLDOWN');
 
-export async function enqueueChatMessage(store: DurableOutboxStore, accountId: string, roomId: string,
-  input: ChatSendInput, after: number, quote?: BotGroupQuoteView, afterServerSequence?: string): Promise<void> {
+const pendingProjections = new WeakMap<MobileOutboxItem, Promise<void>>();
+
+export function pendingChatProjection(row: DurableOutboxRecord) {
+  return pendingProjections.get(row.item);
+}
+
+export async function enqueueChatMessage(
+  store: DurableOutboxStore,
+  accountId: string,
+  roomId: string,
+  input: ChatSendInput,
+  after: number,
+  quote?: BotGroupQuoteView,
+  afterServerSequence?: string,
+  retained?: { uploads: DurableUpload[]; item: MobileOutboxItem; beforePublish?: (record: DurableOutboxRecord) => void },
+  slowmodeScope?: BotGroupSlowmodeScope,
+): Promise<DurableOutboxRecord> {
   if (!accountId || store.getAccountId() !== accountId) throw new Error('OUTBOX_OWNER_CHANGED');
-  await store.add({ version: 1, accountId, deviceId: '', createdAt: Date.now(), state: 'queued', uploads: [],
-    enqueueStarted: false, chat: { roomId, input, after, afterServerSequence,
-      ...(input.alsoSendToMain && input.threadRootId ? { shareToMain: { state: 'pending' as const } } : {}), ...(quote ? { quote } : {}) },
-    item: buildOutboxItem({ clientId: input.clientId, sessionId: roomId, text: input.text,
-      permissionModeAtSend: 'default', readyAttachments: [...(input.attachments ?? [])], claimedUploads: [] }) });
+  const record: DurableOutboxRecord = {
+    version: 1,
+    accountId,
+    deviceId: '',
+    createdAt: Date.now(),
+    state: 'queued',
+    uploads: retained?.uploads ?? [],
+    enqueueStarted: false,
+    chat: {
+      roomId,
+      input,
+      after,
+      afterServerSequence,
+      ...(slowmodeScope ? { slowmodeScope } : {}),
+      ...(input.alsoSendToMain && input.threadRootId ? { shareToMain: { state: 'pending' as const } } : {}),
+      ...(quote ? { quote } : {}),
+    },
+    item: retained?.item ?? buildOutboxItem({
+      clientId: input.clientId,
+      sessionId: roomId,
+      text: input.text,
+      permissionModeAtSend: 'default',
+      readyAttachments: [...(input.attachments ?? [])],
+      claimedUploads: [],
+    }),
+  };
+  const beforePublish = retained?.beforePublish;
+  await store.add(record, beforePublish ? () => beforePublish(record) : undefined);
+  return record;
 }
 
 export async function enqueueChatShare(store: DurableOutboxStore, accountId: string, roomId: string, message: BotGroupMessageView) {
@@ -35,20 +87,75 @@ export async function enqueueChatShare(store: DurableOutboxStore, accountId: str
 }
 
 export function pendingChatMessage(record: DurableOutboxRecord): BotGroupMessageView {
+  const attachments: BotGroupMessageView['attachments'] = [];
+  const uploads = Array.isArray(record.uploads) ? record.uploads : [];
+  const slots = Array.isArray(record.item?.attachmentSlots) ? record.item.attachmentSlots : [];
+  if (uploads.length > 0 && slots.length > 0) {
+    const uploadBySlot = new Map(uploads.map((upload) => [upload.slot, upload]));
+    for (let slot = 0; slot < slots.length; slot += 1) {
+      const ready = slots[slot];
+      if (ready) {
+        attachments.push({
+          id: ready.id,
+          name: ready.name,
+          size: ready.size ?? 0,
+          mimeType: ready.mimeType ?? 'application/octet-stream',
+          category: ready.category,
+          url: null,
+          path: null,
+        });
+        continue;
+      }
+      const upload = uploadBySlot.get(slot);
+      if (!upload) continue;
+      let previewUrl: string | null = null;
+      if (upload.kind === 'image') {
+        try {
+          previewUrl = durableOutboxUploadUri(record, upload);
+        } catch {
+          previewUrl = null;
+        }
+      }
+      attachments.push({
+        id: `pending:${record.item.clientId}:${slot}`,
+        name: upload.name,
+        size: upload.size,
+        mimeType: upload.mimeType ?? (upload.kind === 'image' ? 'image/jpeg' : 'application/octet-stream'),
+        category: upload.kind === 'image' ? 'image' : 'file',
+        url: previewUrl,
+        path: previewUrl,
+      });
+    }
+  } else {
+    for (const attachment of record.chat!.input.attachments ?? []) {
+      attachments.push({
+        id: attachment.id,
+        name: attachment.name,
+        size: attachment.size ?? 0,
+        mimeType: attachment.mimeType ?? 'application/octet-stream',
+        category: attachment.category,
+        url: null,
+        path: null,
+      });
+    }
+  }
   return { id: `local:${record.item.clientId}`, sequence: record.chat!.after, kind: 'message',
     authorKind: 'user', authorBotId: null, authorName: '', isSelf: true,
     ...(record.chat!.input.title ? { title: record.chat!.input.title } : {}),
     content: record.chat!.input.text, mentions: record.chat!.input.mentions,
     quote: record.chat!.quote, threadRootId: record.chat!.input.threadRootId,
-    noticeCode: null, planId: null, files: [], attachments: (record.chat!.input.attachments ?? []).map(attachment => ({
-      id: attachment.id, name: attachment.name, size: attachment.size ?? 0, mimeType: attachment.mimeType ?? 'application/octet-stream', category: attachment.category, url: null, path: null,
-    })), createdAt: record.createdAt };
+    noticeCode: null, planId: null, files: [], attachments, createdAt: record.createdAt };
 }
 
 export async function settleChatOutbox(store: DurableOutboxStore, roomId: string, messageIds: ReadonlySet<string>, sharedReplyIds: ReadonlySet<string> = new Set()) {
   for (const row of store.getSnapshot()) {
     if (row.chat?.roomId === roomId && row.chat.messageId && messageIds.has(row.chat.messageId)
-      && (!row.chat.shareToMain || row.chat.shareToMain.state === 'sent' && sharedReplyIds.has(row.chat.messageId))) await store.remove(row);
+      && (!row.chat.shareToMain || row.chat.shareToMain.state === 'sent' && sharedReplyIds.has(row.chat.messageId))) {
+      await store.remove(row);
+      if (row.uploads.length > 0) {
+        void removeOutboxFiles(row).catch(() => undefined);
+      }
+    }
   }
 }
 
@@ -59,6 +166,7 @@ export async function suspendChatOutbox(store: DurableOutboxStore, roomId: strin
     while (row && !row.suspended) {
       try {
         await store.update(row, { state: 'failed', suspended: true, error: 'CONVERSATION_NOT_FOUND' });
+        cancelAdoptedInFlightUploads(row);
         break;
       } catch (error) {
         if (!(error instanceof Error) || error.message !== 'OUTBOX_STALE_WRITE') throw error;
@@ -123,6 +231,15 @@ function postedMessageFromReceipt(
   };
 }
 
+function slowmodeScopeFor(row: DurableOutboxRecord, fallbackChatMode?: BotGroupChatMode | null): BotGroupSlowmodeScope {
+  const stored = row.chat?.slowmodeScope;
+  if (stored === 'topic_post' || stored === 'message') return stored;
+  return resolveBotGroupSlowmodeScope({
+    chatMode: fallbackChatMode ?? (row.chat?.input.title ? 'topic' : null),
+    threadRootId: row.chat?.input.threadRootId,
+  });
+}
+
 function diagnosticErrorCode(error: unknown): string {
   if (error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string') {
     return (error as { code: string }).code;
@@ -141,7 +258,16 @@ function refusedOperation(error: unknown): string | undefined {
 
 export function createChatOutboxDelivery(deps: {
   store: DurableOutboxStore; client: ReturnType<typeof createChatServerClient>;
-  signal?: AbortSignal; current(): boolean; canRun(): boolean; accessLost(roomId: string): Promise<void>;
+  signal?: AbortSignal; current(): boolean;
+  canRun(row?: DurableOutboxRecord): boolean;
+  accessLost(roomId: string): Promise<void>;
+  upload?: (
+    roomId: string,
+    upload: DurableUpload,
+    fileUri: string,
+    signal?: AbortSignal,
+    options?: ChatServerUploadOptions,
+  ) => Promise<RemoteSerializedAttachment>;
   onPosted?: (roomId: string, message: ChatMessage) => void;
   rateLimitRemainingMs?: () => number;
   respectBackoff?: boolean;
@@ -175,7 +301,22 @@ export function createChatOutboxDelivery(deps: {
       ? lost ? 'CONVERSATION_NOT_FOUND' : 'THREAD_SHARE_FAILED'
       : error instanceof Error ? error.message : 'CHAT_SEND_FAILED';
     const refused = (status !== undefined && status >= 400 && status < 500 && ![401, 408, 429].includes(status))
-      || ['MENTION_UNAVAILABLE', 'QUOTE_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN', 'TOPIC_POST_FORBIDDEN', 'THREAD_SHARE_FORBIDDEN', 'TOPIC_ROOT_DELETED'].includes(message);
+      || ['MENTION_UNAVAILABLE', 'QUOTE_UNAVAILABLE', 'ALL_BOTS_MENTION_DISABLED', 'ALL_HUMANS_MENTION_FORBIDDEN', 'TOPIC_POST_FORBIDDEN', 'THREAD_SHARE_FORBIDDEN', 'TOPIC_ROOT_DELETED', 'SLOWMODE_LIMITED', 'TOPIC_LOCKED', 'TOPIC_LOCK_FORBIDDEN', 'ATTACHMENT_TOO_LARGE', 'ATTACHMENT_UNAVAILABLE'].includes(message);
+    if (message === 'SLOWMODE_LIMITED') {
+      const details = (error as { details?: Record<string, unknown> })?.details;
+      const scope = details?.scope === 'topic_post' || details?.scope === 'message'
+        ? details.scope
+        : slowmodeScopeFor(row, peekChatMessages(room, row.chat?.input.threadRootId)?.page.snapshot.room.chat_mode);
+      const rawRetryAt = (error as { retryAt?: number })?.retryAt;
+      const detailsRetryAt = typeof details?.retryAt === 'number'
+        ? details.retryAt
+        : typeof details?.retryAt === 'string' && Number.isFinite(Date.parse(details.retryAt))
+          ? Date.parse(details.retryAt)
+          : undefined;
+      const retryAfterMs = typeof details?.retryAfterMs === 'number' && details.retryAfterMs > 0 ? details.retryAfterMs : undefined;
+      const retryAt = detailsRetryAt ?? rawRetryAt ?? (retryAfterMs ? Date.now() + retryAfterMs : Date.now() + 5_000);
+      recordMobileBotGroupSlowmodeLimit(room, scope, retryAt);
+    }
     let retryWaitMs: number | undefined;
     const attempt = (roomRetry.get(room)?.attempts ?? 0) + 1;
     if (refused && stage !== 'confirm') {
@@ -231,15 +372,16 @@ export function createChatOutboxDelivery(deps: {
 
   const drainSendRoom = async (room: string, failures: Set<string>, progressedItems: Set<object>): Promise<void> => {
     for (;;) {
-      if (!deps.canRun() || !deps.current()) return;
+      if (!deps.current()) return;
       if (roomWaitMs(room) > 0) return;
       const nextRow = store.getSnapshot().find(row => row.chat?.roomId === room && sendCandidate(row, progressedItems));
       if (!nextRow || nextRow.suspended || nextRow.state === 'failed' || !current(nextRow)) return;
+      if (!deps.canRun(nextRow)) return;
       let row = nextRow;
       const authority = chatMessageCacheAuthority(room, row.chat!.input.threadRootId);
       const previouslyStarted = row.enqueueStarted === true;
       const guard = () => {
-        if (!current(row) || !deps.canRun() || !authority.current()) throw new Error('OUTBOX_OWNER_CHANGED');
+        if (!current(row) || !deps.canRun(row) || !authority.current()) throw new Error('OUTBOX_OWNER_CHANGED');
         if (revoking.has(room) || client.personalList.hidden(room)) throw Object.assign(new Error('CONVERSATION_NOT_FOUND'), { status: 404 });
       };
       const beforePost = () => { guard(); beforeRequest(); };
@@ -273,6 +415,121 @@ export function createChatOutboxDelivery(deps: {
             continue;
           }
           continue;
+        }
+        if (row.uploads.length > 0 && !row.chat!.body) {
+          const pendingUploads = row.uploads.filter((upload) => !row.item.attachmentSlots[upload.slot]);
+          if (pendingUploads.length > 0) {
+            if (!deps.upload) throw new Error('ATTACHMENT_UNAVAILABLE');
+            stage = 'uploads';
+            let nextIndex = 0;
+            let firstFailure: unknown = null;
+            let updatingRow = false;
+            let writeChain: Promise<void> = Promise.resolve();
+            const enqueueWrite = (op: () => Promise<void>): Promise<void> => {
+              const next = writeChain.then(op, op);
+              writeChain = next.catch(() => undefined);
+              return next;
+            };
+            const isUploadCurrent = () => deps.current() && deps.canRun() && authority.current()
+              && (updatingRow || current(row)) && !revoking.has(room) && !client.personalList.hidden(room);
+            const uploadWorker = async (): Promise<void> => {
+              while (true) {
+                if (firstFailure !== null || !isUploadCurrent()) return;
+                const index = nextIndex++;
+                if (index >= pendingUploads.length) return;
+                const upload = pendingUploads[index]!;
+                const onPendingTransfer = async (transfer: DurableUploadPendingTransfer | null) => {
+                  await enqueueWrite(async () => {
+                    if (!current(row) || !authority.current() || revoking.has(room) || client.personalList.hidden(room)) {
+                      throw new Error('OUTBOX_OWNER_CHANGED');
+                    }
+                    updatingRow = true;
+                    try {
+                      row = await store.update(row, {
+                        uploads: row.uploads.map((entry) =>
+                          entry.slot === upload.slot
+                            ? { ...entry, ...(transfer ? { pendingTransfer: transfer } : { pendingTransfer: undefined }) }
+                            : entry,
+                        ),
+                      });
+                    } finally {
+                      updatingRow = false;
+                    }
+                  });
+                };
+                let attachment: RemoteSerializedAttachment | undefined;
+                try {
+                  const adopted = claimAdoptedInFlightUpload(outboxUploadAdoptionKey(row, upload.slot));
+                  if (adopted) {
+                    const onAbort = () => adopted.abort();
+                    if (deps.signal?.aborted) adopted.abort();
+                    else deps.signal?.addEventListener('abort', onAbort, { once: true });
+                    try {
+                      attachment = await adopted.promise;
+                    } catch (error) {
+                      if (!isUploadCurrent() || deps.signal?.aborted) throw error;
+                    } finally {
+                      deps.signal?.removeEventListener('abort', onAbort);
+                    }
+                  }
+                  if (!attachment) {
+                    attachment = await deps.upload!(
+                      room,
+                      upload,
+                      durableOutboxUploadUri(row, upload),
+                      deps.signal,
+                      {
+                        ...(upload.pendingTransfer?.kind === 'chat' && upload.pendingTransfer.mediaId && upload.pendingTransfer.roomId
+                          ? {
+                              pendingTransfer: {
+                                transferId: upload.pendingTransfer.transferId,
+                                kind: 'chat' as const,
+                                mediaId: upload.pendingTransfer.mediaId,
+                                roomId: upload.pendingTransfer.roomId,
+                                mimeType: upload.pendingTransfer.mimeType,
+                              },
+                            }
+                          : {}),
+                        onPendingTransfer: (transfer) => onPendingTransfer(transfer),
+                      },
+                    );
+                  }
+                } catch (error) {
+                  if (firstFailure === null) firstFailure = error;
+                  return;
+                }
+                const uploaded = attachment;
+                await enqueueWrite(async () => {
+                  if (!current(row)) {
+                    if (firstFailure === null) firstFailure = new Error('OUTBOX_OWNER_CHANGED');
+                    return;
+                  }
+                  updatingRow = true;
+                  try {
+                    row = await persistDurableUploadResult(row, upload.slot, uploaded, patch => store.update(row, {
+                      ...patch,
+                      chat: {
+                        ...row.chat!,
+                        input: {
+                          ...row.chat!.input,
+                          attachments: outboxItemAttachments(patch.item),
+                        },
+                      },
+                    }), finishDurableUploadTransfer);
+                  } catch (error) {
+                    if (firstFailure === null) firstFailure = error;
+                  } finally {
+                    updatingRow = false;
+                  }
+                });
+              }
+            };
+            const workerCount = Math.min(MAX_CONCURRENT_CHAT_UPLOADS, pendingUploads.length);
+            await Promise.all(Array.from({ length: workerCount }, () => uploadWorker()));
+            await writeChain;
+            if (firstFailure !== null) throw firstFailure;
+            guard();
+          }
         }
         stage = 'prep';
         const prepStart = Date.now();
@@ -317,10 +574,27 @@ export function createChatOutboxDelivery(deps: {
         if (canDirectConfirm) settlingReceipts.add(receipt.id);
         let directConfirm = false;
         try {
-          if (posted && deps.current()) deps.onPosted?.(room, posted);
-          row = await store.update(row, { state: 'confirming', chat: { ...row.chat!, messageId: receipt.id } });
-          if (row.chat!.shareToMain?.state === 'pending') progressedItems.add(row.item);
-          guard();
+          if (posted && deps.current()) {
+            const entryMode = posted.entry_mode ?? posted.entryMode;
+            const sentScope = entryMode === 'topic' || entryMode === 'standard'
+              ? resolveBotGroupSlowmodeScope({ chatMode: entryMode, threadRootId: posted.threadRootId ?? threadRootId })
+              : slowmodeScopeFor(row, previous?.page.snapshot.room.chat_mode);
+            recordMobileBotGroupSlowmodeSent(room, sentScope, Date.parse(posted.createdAt) || Date.now());
+          }
+          const item = row.item;
+          let finishProjection = () => {};
+          if (posted && deps.onPosted) {
+            pendingProjections.set(item, new Promise<void>(resolve => { finishProjection = resolve; }));
+          }
+          try {
+            row = await store.update(row, { state: 'confirming', chat: { ...row.chat!, messageId: receipt.id } });
+            if (row.chat!.shareToMain?.state === 'pending') progressedItems.add(row.item);
+            guard();
+            if (posted) deps.onPosted?.(room, posted);
+          } finally {
+            pendingProjections.delete(item);
+            finishProjection();
+          }
           if (canDirectConfirm && posted) {
             const latest = peekChatMessages(room, threadRootId);
             const merged = latest ? mergePostedMessage(latest.page.messages, posted, threadRootId) : null;
@@ -433,10 +707,11 @@ export function createChatOutboxDelivery(deps: {
   const pump = () => {
     const work = batch;
     if (!work) return;
-    if (deps.current() && deps.canRun()) {
+    if (deps.current()) {
       const seen = new Set<string>();
       for (const row of store.getSnapshot()) {
         if (!sendCandidate(row, work.progressed)) continue;
+        if (!deps.canRun(row)) continue;
         const room = row.chat!.roomId;
         if (seen.has(room)) continue;
         seen.add(room);

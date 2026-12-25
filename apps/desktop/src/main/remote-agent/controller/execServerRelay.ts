@@ -17,6 +17,9 @@ import { readExistingTextSync } from '../executor/files';
 import type { ExecutorAction, ExecutorGateDecision } from '../executor/gate';
 import { resolveExecutorShell } from '../executor/shell';
 import { ExecutorPathError, type ExecutorAgentProjection, type ExecutorWorkspace } from '../executor/workspace';
+import type { CatastrophicDeleteShell } from '@cindy/maker-core';
+import { applyMacOsPkillGuardEnv } from '@cindy/maker-core/macos-pkill-guard';
+import { PushTiming } from './pushTiming';
 import { applyManagedSkillOverlay, managedSkillOverlayRequest, type ManagedSkillOverlay, type ManagedSkillOverlayRequest } from './managedSkillOverlay';
 
 export const EXEC_SERVER_WS_PATH = '/ws/exec-server';
@@ -31,7 +34,7 @@ export interface ExecServerRelayDeps {
   workspace: ExecutorWorkspace;
   authorize(action: ExecutorAction): ExecutorGateDecision;
   confirm?(action: ExecutorAction, signal: AbortSignal, onPrompt?: () => void): Promise<boolean>;
-  push(frames: RemoteAgentPushFrame[]): Promise<void>;
+  push(frames: RemoteAgentPushFrame[], timing: PushTiming): Promise<void>;
   env?: NodeJS.ProcessEnv;
   log?: { warn(message: string, meta?: Record<string, unknown>): void };
   now?: () => number;
@@ -50,15 +53,25 @@ export interface ExecServerRelayStats {
 
 const READ_STALL_MS = 15_000;
 const MAX_TRACKED_READS = 128;
+const MAX_TRACKED_METADATA_PER_METHOD = 8;
 interface PendingRead {
+  method: string;
   phase: 'awaiting-admission' | 'awaiting-child-reply' | 'preparing-reply' | 'awaiting-push';
   timer: ReturnType<typeof setTimeout>;
+}
+
+interface BatchMetadataReassembly {
+  total: number;
+  validIndices: number[];
+  errors: Map<number, { code: number; message: string }>;
 }
 
 interface Connection {
   abort: AbortController;
   walkApproval?: RemoteAgentWalkApproval;
   reads: Map<string | number, PendingRead>;
+  readsByMethod: Map<string, number>;
+  lastReadStallLogAt: Map<string, number>;
   child: ChildProcessWithoutNullStreams;
   buffer: string;
   closed: boolean;
@@ -67,15 +80,61 @@ interface Connection {
   processes: Set<string>;
   starting: Map<string, string>;
   overlays: Map<string, ManagedSkillOverlayRequest>;
+  batchReassembly: Map<string, BatchMetadataReassembly>;
+}
+
+function quoteArgvPart(part: string): string {
+  if (part.length === 0) return "''";
+  if (!/[\s'"$`;&|()<>]/.test(part)) return part;
+  return `'${part.replace(/'/g, `'\\''`)}'`;
+}
+
+function joinExecServerArgv(parts: readonly string[]): string {
+  return parts.map(quoteArgvPart).join(' ');
+}
+
+function execServerInvocation(argv: unknown): { command: string; shell?: CatastrophicDeleteShell } | null {
+  if (!Array.isArray(argv) || argv.length === 0 || !argv.every((part) => typeof part === 'string')) return null;
+  const parts = argv as string[];
+  if (parts.length >= 3 && /^-l?c$/.test(parts[parts.length - 2]) && /(^|[\\/])(ba|z|da|k)?sh(\.exe)?$/i.test(parts[0])) {
+    return { command: parts[parts.length - 1], shell: 'posix' };
+  }
+  if (parts.length >= 3 && /(^|[\\/])cmd(\.exe)?$/i.test(parts[0])) {
+    for (let i = 1; i < parts.length; i += 1) {
+      const part = parts[i];
+      if (!part.startsWith('/')) break;
+      if (/^\/\/?[ckr]$/i.test(part)) {
+        if (i + 1 < parts.length) {
+          const rest = parts.slice(i + 1);
+          return { command: rest.length === 1 ? rest[0] : joinExecServerArgv(rest), shell: 'cmd' };
+        }
+        break;
+      }
+    }
+  }
+  if (parts.length >= 3 && /(^|[\\/])(powershell|pwsh)(\.exe)?$/i.test(parts[0])) {
+    for (let i = 1; i < parts.length; i += 1) {
+      const part = parts[i];
+      if (/^-(?:c|command)$/i.test(part)) {
+        if (i + 1 < parts.length) {
+          const rest = parts.slice(i + 1);
+          return { command: rest.length === 1 ? rest[0] : joinExecServerArgv(rest), shell: 'powershell' };
+        }
+        break;
+      }
+      if (/^-(?:f|file|encodedcommand|enc|e)$/i.test(part)) break;
+      if (/^-(?:executionpolicy|ep|windowstyle|w|inputformat|if|outputformat|of|workingdirectory|wd|configurationname|custompipename|settingsfile)$/i.test(part)) {
+        i += 1;
+        continue;
+      }
+      if (!part.startsWith('-')) break;
+    }
+  }
+  return { command: joinExecServerArgv(parts) };
 }
 
 export function execServerCommand(argv: unknown): string | null {
-  if (!Array.isArray(argv) || argv.length === 0 || !argv.every((part) => typeof part === 'string')) return null;
-  const parts = argv as string[];
-  if (parts.length >= 3 && /^-l?c$/.test(parts[parts.length - 2]) && /(^|\/)(ba|z|da|k)?sh$/.test(parts[0])) {
-    return parts[parts.length - 1];
-  }
-  return parts.join(' ');
+  return execServerInvocation(argv)?.command ?? null;
 }
 
 function fromFileUrl(value: unknown, base: string): string | null {
@@ -92,23 +151,58 @@ function fromFileUrl(value: unknown, base: string): string | null {
 
 const READ_METHODS = new Set(['fs/readFile', 'fs/open', 'fs/readDirectory', 'fs/readDir', 'fs/listDirectory']);
 const TREE_READ_METHODS = new Set(['fs/walk']);
-const METADATA_METHODS = new Set(['fs/getMetadata', 'fs/exists', 'fs/stat', 'fs/canonicalize']);
+const METADATA_METHODS = new Set(['fs/getMetadata', 'fs/getMetadataBatch', 'fs/exists', 'fs/stat', 'fs/canonicalize']);
+const TRACKED_READ_METHODS = new Set([
+  'fs/readFile',
+  'fs/getMetadata',
+  'fs/getMetadataBatch',
+  'fs/canonicalize',
+  'fs/walk',
+  'fs/readDirectory',
+  'fs/readDir',
+  'fs/listDirectory',
+]);
 
 export function execServerActions(method: string, params: unknown, cwd: string): ExecutorAction[] {
   const record = params && typeof params === 'object' ? params as Record<string, unknown> : {};
   if (method === 'process/start') {
-    const command = execServerCommand(record.argv);
+    const invocation = execServerInvocation(record.argv);
     const processCwd = fromFileUrl(record.cwd, cwd) ?? cwd;
-    return command ? [{ kind: 'exec', command, cwd: processCwd }] : [{ kind: 'exec', command: '<unknown>', cwd: processCwd }];
+    if (!invocation) return [{ kind: 'exec', command: '<unknown>', cwd: processCwd }];
+    const defaultShell: CatastrophicDeleteShell = resolveExecutorShell().dialect === 'cmd' ? 'cmd' : 'posix';
+    return [{
+      kind: 'exec',
+      command: invocation.command,
+      cwd: processCwd,
+      ...(invocation.shell && invocation.shell !== defaultShell ? { shell: invocation.shell } : {}),
+    }];
   }
   if (!method.startsWith('fs/') || METADATA_METHODS.has(method)) return [];
-  const paths = ['path', 'sourcePath', 'destinationPath', 'source', 'destination', 'from', 'to', 'target']
-    .map((key) => fromFileUrl(record[key], cwd))
+  const rawPaths = [
+    ...['path', 'sourcePath', 'destinationPath', 'source', 'destination', 'from', 'to', 'target'].map((key) => record[key]),
+    ...(Array.isArray(record.paths) ? record.paths : []),
+  ];
+  const paths = rawPaths
+    .map((value) => fromFileUrl(value, cwd))
     .filter((value): value is string => !!value);
   if (TREE_READ_METHODS.has(method)) return paths.map((target) => ({ kind: 'read', path: target, scope: 'tree' }));
   const readOnlyOpen = method !== 'fs/open' || record.mode === undefined || record.mode === 'read';
   const kind = READ_METHODS.has(method) && readOnlyOpen ? 'read' : 'write';
   return paths.map((target) => ({ kind, path: target }) as ExecutorAction);
+}
+
+function mapExecServerPathItem(item: string, workspace: ExecutorWorkspace): string {
+  if (item.startsWith('file://')) {
+    let foreign: string;
+    try {
+      const url = new URL(item);
+      foreign = decodeURIComponent(url.pathname).replace(/^\/([A-Za-z]:)/, '$1');
+    } catch {
+      throw new ExecutorPathError('invalid file URI');
+    }
+    return pathToFileURL(workspace.resolve(foreign)).href;
+  }
+  return workspace.resolve(item);
 }
 
 export function mapExecServerParams(value: unknown, workspace: ExecutorWorkspace, method?: string, mapFileData = true): unknown {
@@ -117,11 +211,10 @@ export function mapExecServerParams(value: unknown, workspace: ExecutorWorkspace
   for (const key of ['cwd', 'path', 'sourcePath', 'destinationPath', 'source', 'destination', 'from', 'to', 'target']) {
     const item = result[key];
     if (typeof item !== 'string') continue;
-    if (item.startsWith('file://')) {
-      const url = new URL(item);
-      const foreign = decodeURIComponent(url.pathname).replace(/^\/([A-Za-z]:)/, '$1');
-      result[key] = pathToFileURL(workspace.resolve(foreign)).href;
-    } else result[key] = workspace.resolve(item);
+    result[key] = mapExecServerPathItem(item, workspace);
+  }
+  if (Array.isArray(result.paths)) {
+    result.paths = result.paths.map((item) => (typeof item === 'string' ? mapExecServerPathItem(item, workspace) : item));
   }
   if (Array.isArray(result.argv)) result.argv = result.argv.map((part, index) => {
     if (typeof part !== 'string') return part;
@@ -130,6 +223,60 @@ export function mapExecServerParams(value: unknown, workspace: ExecutorWorkspace
   if (typeof result.command === 'string') result.command = workspace.mapCommand(result.command, resolveExecutorShell().dialect);
   if (result.sandbox !== undefined) result.sandbox = mapExecServerSandbox(result.sandbox, workspace);
   return mapFileData ? mapExecServerFileData(result, workspace, method) : result;
+}
+
+function splitBatchMetadataParams(
+  value: unknown,
+  workspace: ExecutorWorkspace,
+): { params: Record<string, unknown>; reassembly?: BatchMetadataReassembly; immediateResults?: Array<{ Err: { code: number; message: string } }> } | null {
+  const record = asJsonRecord(value);
+  if (!record || !Array.isArray(record.paths)) return null;
+  const mappedPaths: unknown[] = [];
+  const validIndices: number[] = [];
+  const errors = new Map<number, { code: number; message: string }>();
+  for (let index = 0; index < record.paths.length; index += 1) {
+    const item = record.paths[index];
+    if (typeof item !== 'string') {
+      mappedPaths.push(item);
+      validIndices.push(index);
+      continue;
+    }
+    try {
+      mappedPaths.push(mapExecServerPathItem(item, workspace));
+      validIndices.push(index);
+    } catch (error) {
+      if (!(error instanceof ExecutorPathError)) throw error;
+      errors.set(index, { code: -32602, message: workspace.mapTextForAgent(error.message) });
+    }
+  }
+  if (errors.size === 0) return null;
+  if (mappedPaths.length === 0) {
+    return {
+      params: record,
+      immediateResults: Array.from({ length: record.paths.length }, (_, index) => ({ Err: errors.get(index)! })),
+    };
+  }
+  const rest: Record<string, unknown> = { ...record, paths: undefined };
+  const mappedRest = mapExecServerParams(rest, workspace, 'fs/getMetadataBatch', false) as Record<string, unknown>;
+  mappedRest.paths = mappedPaths;
+  return {
+    params: mappedRest,
+    reassembly: { total: record.paths.length, validIndices, errors },
+  };
+}
+
+function reassembleBatchMetadataReply(reply: JsonRecord, reassembly: BatchMetadataReassembly): JsonRecord {
+  if (reply.error !== undefined) return reply;
+  const result = asJsonRecord(reply.result);
+  if (!result || !Array.isArray(result.results) || result.results.length !== reassembly.validIndices.length) return reply;
+  const merged: unknown[] = Array.from({ length: reassembly.total }, (_, index) => {
+    const err = reassembly.errors.get(index);
+    return err ? { Err: err } : undefined;
+  });
+  for (let index = 0; index < reassembly.validIndices.length; index += 1) {
+    merged[reassembly.validIndices[index]] = result.results[index];
+  }
+  return { ...reply, result: { ...result, results: merged } };
 }
 
 type JsonRecord = Record<string, unknown>;
@@ -319,6 +466,7 @@ export class ExecServerRelay {
   private outbox: RemoteAgentPushFrame[] = [];
   private readonly readCompletions = new WeakMap<RemoteAgentPushFrame, () => void>();
   private flushing: Promise<void> | null = null;
+  private maxPushTiming?: ReturnType<PushTiming['snapshot']>;
   private closed = false;
   private readonly counts = { requests: 0, rejected: 0, pushes: 0, pushTotalMs: 0, pushMaxMs: 0, slowPushes: 0 };
 
@@ -373,7 +521,9 @@ export class ExecServerRelay {
     this.closed = true;
     for (const connId of [...this.connections.keys()]) this.dropConnection(connId, false);
     const stats = this.stats();
-    if (stats.slowPushes > 0 || stats.rejected > 0) this.deps.log?.warn('remote agent: exec-server relay summary', { ...stats });
+    if (stats.slowPushes > 0 || stats.rejected > 0) this.deps.log?.warn('remote agent: exec-server relay summary', {
+      ...stats, ...this.maxPushTiming,
+    });
   }
 
   private open(connId: string, wsPath: string): void {
@@ -381,11 +531,13 @@ export class ExecServerRelay {
       this.send({ connId, kind: 'close' });
       return;
     }
+    const env = { ...(this.deps.env ?? process.env) };
+    applyMacOsPkillGuardEnv(env, { mode: 'login-shell' });
     let child: ChildProcessWithoutNullStreams;
     try {
       child = spawn(this.deps.codexPath, ['exec-server', '--listen', 'stdio://'], {
         cwd: this.deps.cwd,
-        env: this.deps.env ?? process.env,
+        env,
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
       });
@@ -394,7 +546,19 @@ export class ExecServerRelay {
       this.send({ connId, kind: 'close' });
       return;
     }
-    const connection: Connection = { abort: new AbortController(), child, buffer: '', closed: false, processes: new Set(), starting: new Map(), overlays: new Map(), reads: new Map() };
+    const connection: Connection = {
+      abort: new AbortController(),
+      child,
+      buffer: '',
+      closed: false,
+      processes: new Set(),
+      starting: new Map(),
+      overlays: new Map(),
+      batchReassembly: new Map(),
+      reads: new Map(),
+      readsByMethod: new Map(),
+      lastReadStallLogAt: new Map(),
+    };
     this.connections.set(connId, connection);
     const now = this.deps.now ?? Date.now;
     const openedAt = now();
@@ -458,21 +622,35 @@ export class ExecServerRelay {
     let read: PendingRead | undefined;
     if (message && typeof message.method === 'string' && message.id !== undefined) {
       this.counts.requests += 1;
+      const key = JSON.stringify(message.id);
       const overlay = managedSkillOverlayRequest(message.method, message.params, this.deps.managedSkillOverlays?.() ?? []);
-      if (overlay) connection.overlays.set(JSON.stringify(message.id), overlay);
+      if (overlay) connection.overlays.set(key, overlay);
       try {
-        message.params = mapExecServerParams(message.params, this.deps.workspace, message.method, false);
+        const splitBatch = message.method === 'fs/getMetadataBatch'
+          ? splitBatchMetadataParams(message.params, this.deps.workspace)
+          : null;
+        if (splitBatch?.immediateResults) {
+          connection.overlays.delete(key);
+          this.sendMessage(connId, JSON.stringify({ id: message.id, result: { results: splitBatch.immediateResults } }));
+          return;
+        }
+        if (splitBatch?.reassembly) {
+          connection.batchReassembly.set(key, splitBatch.reassembly);
+          message.params = splitBatch.params;
+        } else {
+          message.params = mapExecServerParams(message.params, this.deps.workspace, message.method, false);
+        }
       } catch (error) {
         if (!(error instanceof ExecutorPathError)) throw error;
         this.rejectInvalidPath(connId, message.id, error.message);
         return;
       }
-      if (message.method === 'fs/readFile') read = this.trackRead(connection, message.id);
+      if (TRACKED_READ_METHODS.has(message.method)) read = this.trackRead(connection, message.id, message.method);
       data = JSON.stringify(message);
       actions = execServerActions(message.method, message.params, this.deps.cwd);
       if (message.method === 'process/start') {
         const processId = (message.params as { processId?: unknown } | undefined)?.processId;
-        if (typeof processId === 'string') connection.starting.set(JSON.stringify(message.id), processId);
+        if (typeof processId === 'string') connection.starting.set(key, processId);
       }
     }
     const id = message?.id;
@@ -501,20 +679,40 @@ export class ExecServerRelay {
     connection.child.stdin.write(line());
   }
 
-  private trackRead(connection: Connection, id: unknown): PendingRead | undefined {
+  private trackRead(connection: Connection, id: unknown, method: string): PendingRead | undefined {
     const log = this.deps.log;
     if (!log || (typeof id !== 'number' && typeof id !== 'string') || connection.reads.has(id)
       || connection.reads.size >= MAX_TRACKED_READS) return;
+    if (METADATA_METHODS.has(method) && (connection.readsByMethod.get(method) ?? 0) >= MAX_TRACKED_METADATA_PER_METHOD) return;
     const now = this.deps.now ?? Date.now;
     const started = now();
     const timer = setTimeout(() => {
-      log.warn('remote agent: exec-server fs/readFile pending', { phase: read.phase, elapsedMs: now() - started });
-      connection.reads.delete(id);
+      const at = now();
+      if (read.method === 'fs/readFile') {
+        log.warn('remote agent: exec-server fs/readFile pending', { phase: read.phase, elapsedMs: at - started });
+      } else {
+        const lastLogged = connection.lastReadStallLogAt.get(read.method);
+        if (lastLogged === undefined || at - lastLogged >= READ_STALL_MS) {
+          connection.lastReadStallLogAt.set(read.method, at);
+          log.warn('remote agent: exec-server fs/read pending', { method: read.method, phase: read.phase, elapsedMs: at - started });
+        }
+      }
+      if (connection.reads.get(id) === read) {
+        connection.reads.delete(id);
+        this.releaseReadMethod(connection, read.method);
+      }
     }, READ_STALL_MS);
     timer.unref();
-    const read: PendingRead = { phase: 'awaiting-admission', timer };
+    const read: PendingRead = { method, phase: 'awaiting-admission', timer };
     connection.reads.set(id, read);
+    connection.readsByMethod.set(method, (connection.readsByMethod.get(method) ?? 0) + 1);
     return read;
+  }
+
+  private releaseReadMethod(connection: Connection, method: string): void {
+    const remaining = (connection.readsByMethod.get(method) ?? 1) - 1;
+    if (remaining <= 0) connection.readsByMethod.delete(method);
+    else connection.readsByMethod.set(method, remaining);
   }
 
   private enqueue(connection: Connection, task: () => Promise<void>): void {
@@ -589,8 +787,10 @@ export class ExecServerRelay {
   private reject(connId: string, id: unknown, decision: ExecutorGateDecision): void {
     this.counts.rejected += 1;
     const connection = this.connections.get(connId);
-    connection?.starting.delete(JSON.stringify(id));
-    connection?.overlays.delete(JSON.stringify(id));
+    const key = JSON.stringify(id);
+    connection?.starting.delete(key);
+    connection?.overlays.delete(key);
+    connection?.batchReassembly.delete(key);
     this.sendMessage(connId, JSON.stringify({
       id,
       error: { code: -32001, message: this.deps.workspace.mapTextForAgent(decision.reason ?? 'Not allowed in this workspace.') },
@@ -604,13 +804,19 @@ export class ExecServerRelay {
     read.phase = 'awaiting-push';
     return () => {
       clearTimeout(read.timer);
-      if (connection.reads.get(id) === read) connection.reads.delete(id);
+      if (connection.reads.get(id) === read) {
+        connection.reads.delete(id);
+        this.releaseReadMethod(connection, read.method);
+      }
     };
   }
 
   private rejectInvalidPath(connId: string, id: unknown, message: string): void {
     this.counts.rejected += 1;
-    this.connections.get(connId)?.overlays.delete(JSON.stringify(id));
+    const connection = this.connections.get(connId);
+    const key = JSON.stringify(id);
+    connection?.overlays.delete(key);
+    connection?.batchReassembly.delete(key);
     this.sendMessage(connId, JSON.stringify({ id, error: { code: -32602, message: this.deps.workspace.mapTextForAgent(message) } }));
   }
 
@@ -661,10 +867,17 @@ export class ExecServerRelay {
     }
     const projected = await mapExecServerResult(value, this.deps.workspace);
     const key = reply && reply.method === undefined && reply.id !== undefined ? JSON.stringify(reply.id) : undefined;
+    let outbound = projected;
+    const reassembly = key === undefined ? undefined : connection.batchReassembly.get(key);
+    if (reassembly && key) {
+      connection.batchReassembly.delete(key);
+      const projectedRecord = asJsonRecord(outbound);
+      if (projectedRecord) outbound = reassembleBatchMetadataReply(projectedRecord, reassembly);
+    }
     const overlay = key === undefined ? undefined : connection.overlays.get(key);
-    if (!overlay || !key) return JSON.stringify(projected);
+    if (!overlay || !key) return JSON.stringify(outbound);
     connection.overlays.delete(key);
-    return JSON.stringify(await applyManagedSkillOverlay(overlay, projected as Record<string, unknown>));
+    return JSON.stringify(await applyManagedSkillOverlay(overlay, outbound as Record<string, unknown>));
   }
 
   private dropConnection(connId: string, notifyRemote: boolean): void {
@@ -673,6 +886,10 @@ export class ExecServerRelay {
     const hadWork = this.hasWork();
     for (const read of connection.reads.values()) clearTimeout(read.timer);
     connection.reads.clear();
+    connection.readsByMethod.clear();
+    connection.lastReadStallLogAt.clear();
+    connection.overlays.clear();
+    connection.batchReassembly.clear();
     connection.closed = true;
     connection.abort.abort();
     this.connections.delete(connId);
@@ -722,17 +939,23 @@ export class ExecServerRelay {
         size += length;
       }
       const now = this.deps.now ?? Date.now;
+      const timing = new PushTiming();
       const startedAt = now();
       try {
-        await this.deps.push(batch);
+        await this.deps.push(batch, timing);
         for (const frame of batch) this.readCompletions.get(frame)?.();
         const elapsed = now() - startedAt;
         this.counts.pushes += 1;
         this.counts.pushTotalMs += elapsed;
-        this.counts.pushMaxMs = Math.max(this.counts.pushMaxMs, elapsed);
+        if (elapsed > this.counts.pushMaxMs) {
+          this.counts.pushMaxMs = elapsed;
+          if (elapsed >= SLOW_PUSH_MS) this.maxPushTiming = timing.snapshot(this.outbox.length);
+        }
         if (elapsed >= SLOW_PUSH_MS) {
           this.counts.slowPushes += 1;
-          if (this.counts.slowPushes === 1) this.deps.log?.warn('remote agent: exec-server push slow', { pushMs: elapsed, frames: batch.length });
+          if (this.counts.slowPushes === 1) this.deps.log?.warn('remote agent: exec-server push slow', {
+            pushMs: elapsed, frames: batch.length, ...this.maxPushTiming,
+          });
         }
       } catch (error) {
         this.deps.log?.warn('remote agent: exec-server frames could not be delivered; closing connections', { error: String(error) });

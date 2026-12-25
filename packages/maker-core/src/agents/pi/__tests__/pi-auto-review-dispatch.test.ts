@@ -12,6 +12,7 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MODEL_SUBAGENT_USAGE } from '../../shared/tool-lifecycle.js';
 import * as subagentRuns from '../pi-subagent-runs.js';
 import type { AutoReviewRequest } from '../../shared/auto-review-decision.js';
 import { readOnlyOmittedAttachmentsNotice } from '../../shared/review-read-scope.js';
@@ -205,6 +206,7 @@ import {
 import {
   constrainPiDestructivePathResolution,
   PiAgent,
+  PI_PROTECTED_RUNTIME_PROMPT,
 } from '../index.js';
 import { Session } from '../../../session.js';
 import type { AgentDeps, AgentSessionHandle } from '../../base-agent.js';
@@ -214,7 +216,7 @@ import {
   AUTO_REVIEW_UNAVAILABLE_METADATA_KEY,
   AUTO_REVIEW_UNAVAILABLE_PROMPT_TEXT,
 } from '../../shared/auto-review-decision.js';
-import type { InteractionDecision, InteractionRequest } from '../../../types/events.js';
+import type { AskUserQuestionItem, InteractionDecision, InteractionRequest } from '../../../types/events.js';
 
 type PiTestSessionHandle = AgentSessionHandle & {
   setModel: NonNullable<AgentSessionHandle['setModel']>;
@@ -242,6 +244,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
   let managedRipgrepPath = '';
   let savedNoProxy: string | undefined;
   let savedNoProxyLower: string | undefined;
+  const startedHandles = new Set<PiTestSessionHandle>();
 
   beforeEach(() => {
     captured.args = [];
@@ -298,7 +301,11 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     expect(source.slice(rootStart)).toContain('constrainPiDestructivePathResolution');
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    for (const handle of [...startedHandles]) {
+      startedHandles.delete(handle);
+      await handle.close().catch(() => undefined);
+    }
     rmSync(agentHome, { recursive: true, force: true });
     rmSync(cwd, { recursive: true, force: true });
     if (savedNoProxy === undefined) delete process.env.NO_PROXY; else process.env.NO_PROXY = savedNoProxy;
@@ -451,13 +458,20 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     },
   ): Promise<PiTestSessionHandle> {
     const agent = new PiAgent(buildDeps(reviewAutoPermissionAction, includeNextModel, mcp));
-    return agent.startSession({
+    const handle = await agent.startSession({
       sessionId: 's1',
       workingDir: cwd,
       model: 'm',
       ...(permissionMode ? { permissionMode: permissionMode as never } : {}),
       ...directories,
-    }) as Promise<PiTestSessionHandle>;
+    }) as PiTestSessionHandle;
+    startedHandles.add(handle);
+    const close = handle.close.bind(handle);
+    handle.close = async (closeOpts) => {
+      startedHandles.delete(handle);
+      return close(closeOpts);
+    };
+    return handle;
   }
 
   it.each(['settled', 'replaced', 'aborted'] as const)('does not enqueue an async answer after its Pi execution is %s', async (action) => {
@@ -647,10 +661,11 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       process.env.no_proxy = 'corp.internal';
       delete process.env.NO_PROXY;
     }
-    await start();
+    const handle = await start();
+    try {
     expect(captured.args).not.toContain('--system-prompt');
     expect(captured.args).toContain('--append-system-prompt');
-    expect(readAppendedSystemPrompt()).toBe('You are Cindy.');
+    expect(readAppendedSystemPrompt()).toBe(['You are Cindy.', PI_PROTECTED_RUNTIME_PROMPT].join('\n\n'));
     expect(captured.args).not.toContain('--tools');
     expect(captured.env.PI_OFFLINE).toBe('1');
     expect(captured.env.PI_CACHE_RETENTION).toBe('long');
@@ -687,6 +702,54 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     }
     expect(noProxy).not.toContain('[::1]');
     expect(captured.env.no_proxy).toBeUndefined();
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('keeps the protected-runtime section byte-identical across two separate startups', async () => {
+    const expectedSection = [
+      '<cindy-protected-runtime-directory>',
+      'Cindy keeps a per-session runtime directory holding read-only copies of the instructions and skills shown you, and only those copies are read-only — the originals in the project or working directory, including AGENTS.md and skills, stay editable whenever the task permissions allow edits, so do not create or modify files in the runtime directory and write working files in the task working directory or a system temporary directory.',
+      '</cindy-protected-runtime-directory>',
+    ].join('\n');
+    const extractSection = (prompt: string): string => {
+      const startTag = '<cindy-protected-runtime-directory>';
+      const endTag = '</cindy-protected-runtime-directory>';
+      const start = prompt.indexOf(startTag);
+      const end = prompt.indexOf(endTag);
+      expect(start).toBeGreaterThan(-1);
+      expect(end).toBeGreaterThan(start);
+      return prompt.slice(start, end + endTag.length);
+    };
+    const sections: string[] = [];
+    for (const sessionId of ['protected-a', 'protected-b']) {
+      const agent = new PiAgent(buildDeps());
+      const handle = await agent.startSession({ sessionId, workingDir: cwd, model: 'm' });
+      try {
+        sections.push(extractSection(readAppendedSystemPrompt()));
+      } finally {
+        await handle.close();
+      }
+    }
+    expect(sections).toEqual([expectedSection, expectedSection]);
+  });
+
+  it('keeps the protected-runtime guidance qualified in a read-only session', async () => {
+    const handle = await new PiAgent(buildDeps()).startSession({
+      sessionId: 'protected-readonly',
+      workingDir: cwd,
+      model: 'm',
+      readOnlyTools: true,
+    });
+    try {
+      const prompt = readAppendedSystemPrompt();
+      expect(prompt).toContain(PI_PROTECTED_RUNTIME_PROMPT);
+      expect(PI_PROTECTED_RUNTIME_PROMPT).toContain('whenever the task permissions allow edits');
+      expect(PI_PROTECTED_RUNTIME_PROMPT).not.toContain('stay editable in the project or working directory');
+    } finally {
+      await handle.close();
+    }
   });
 
   it.each(['local', 'remote'] as const)('passes route context to behavior flags on %s spawn', async (mode) => {
@@ -764,8 +827,9 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     const previousLegacy = process.env.CINDY_PI_SUBAGENT_NODE;
     process.env.ELECTRON_RUN_AS_NODE = '1';
     process.env.CINDY_PI_SUBAGENT_NODE = '/Applications/Cindy.app/Contents/MacOS/Cindy';
+    let handle: PiTestSessionHandle | undefined;
     try {
-    await start();
+    handle = await start();
     expect(captured.env.CINDY_PI_SUBAGENT_NODE).toBeUndefined();
     expect(captured.env.ELECTRON_RUN_AS_NODE).toBeUndefined();
     const runRoot = captured.env.CINDY_PI_SUBAGENT_RUN_ROOT;
@@ -814,6 +878,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     const stop = await waitForResponse('runner-stop');
     expect(JSON.parse(String(stop.value))).toEqual({ ok: true, confirmed: true });
     } finally {
+      await handle?.close();
       if (previousNode === undefined) delete process.env.ELECTRON_RUN_AS_NODE;
       else process.env.ELECTRON_RUN_AS_NODE = previousNode;
       if (previousLegacy === undefined) delete process.env.CINDY_PI_SUBAGENT_NODE;
@@ -896,7 +961,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       scansFinished++;
     });
     let handle: PiTestSessionHandle | undefined;
-    const events: Array<{ type: string; source?: string; data?: unknown }> = [];
+    const events: Array<{ type: string; source?: string; turnScope?: string; data?: unknown }> = [];
     try {
       handle = await start('ask');
       void (async () => {
@@ -912,6 +977,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       expect(usageReceipts[0]).toMatchObject({
         type: 'account_usage',
         source: 'pi',
+        turnScope: 'background',
         data: {
           type: 'pi/request_usage',
           usage: {
@@ -921,6 +987,9 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
             cacheReadTokens: 400,
             cacheCreationTokens: 100,
             segmentsComplete: true,
+              segments: [expect.objectContaining({
+                [MODEL_SUBAGENT_USAGE]: { childId: JSON.stringify(['async-task-1', 'c1']), includedInTurnTotal: false },
+              })],
             receipts: [
               expect.objectContaining({
                 id: 'pi-child:async-task-1:c1:1',
@@ -942,15 +1011,24 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
   });
 
   it.each([false, true])('backs off an empty root and wakes a launch (scan in flight: %s)', async (inFlight) => {
-    const realInterval = globalThis.setInterval;
-    let tick: (() => void) | undefined;
-    const interval = vi.spyOn(globalThis, 'setInterval').mockImplementation(((callback: () => void, ms: number, ...args: unknown[]) => {
-      if (ms === 500) {
-        tick = callback;
-        return realInterval(() => {}, 2_000_000_000);
+    const realTimeout = globalThis.setTimeout;
+    const realClearTimeout = globalThis.clearTimeout;
+    let scheduledPoll: { callback: () => void; ms: number; handle: ReturnType<typeof setTimeout> } | undefined;
+    const timeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((callback: () => void, ms: number, ...args: unknown[]) => {
+      if (ms === 500 || ms === 2_000) {
+        const handle = { unref() {} } as unknown as ReturnType<typeof setTimeout>;
+        scheduledPoll = { callback, ms, handle };
+        return handle;
       }
-      return realInterval(callback, ms, ...args);
-    }) as typeof setInterval);
+      return realTimeout(callback, ms, ...args);
+    }) as typeof setTimeout);
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout').mockImplementation(((handle: ReturnType<typeof setTimeout>) => {
+      if (scheduledPoll?.handle === handle) {
+        scheduledPoll = undefined;
+        return;
+      }
+      return realClearTimeout(handle);
+    }) as typeof clearTimeout);
     let now = Date.now();
     const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
     const realScan = subagentRuns.scanPiSubagentRuns;
@@ -966,6 +1044,12 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       } finally { if (root.startsWith(agentHome + path.sep)) scansFinished++; }
     });
     const pollCount = () => scan.mock.calls.filter(([root]) => root.startsWith(agentHome + path.sep)).length;
+    const fireScheduledPoll = () => {
+      const next = scheduledPoll;
+      scheduledPoll = undefined;
+      expect(next).toBeDefined();
+      next!.callback();
+    };
     let handle: PiTestSessionHandle | undefined;
     let settleMockRun: (() => void) | undefined;
     try {
@@ -974,16 +1058,15 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       await flush();
       const initial = pollCount();
       expect(initial).toBeGreaterThan(0);
-      now += 500; tick!();
-      await flush();
-      expect(pollCount()).toBe(initial);
-      now += 2_000; tick!();
+      expect(scheduledPoll?.ms).toBe(2_000);
+      now += 2_000; fireScheduledPoll();
       await vi.waitFor(() => expect(pollCount()).toBeGreaterThan(initial));
       await vi.waitFor(() => expect(scansFinished).toBe(2));
       await flush();
+      expect(scheduledPoll?.ms).toBe(2_000);
       if (inFlight) {
         holdScan = true;
-        now += 2_000; tick!();
+        now += 2_000; fireScheduledPoll();
         await vi.waitFor(() => expect(releaseScan).toBeTypeOf('function'));
       }
       const afterIdle = pollCount();
@@ -1010,7 +1093,8 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
         holdScan = false; releaseScan!();
         await vi.waitFor(() => expect(scansFinished).toBe(3));
         await flush();
-        now += 500; tick!();
+        expect(scheduledPoll?.ms).toBe(500);
+        now += 500; fireScheduledPoll();
         await vi.waitFor(() => expect(scansFinished).toBe(4));
         await flush();
       }
@@ -1018,8 +1102,9 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       await vi.waitFor(() => expect(scansFinished).toBe(inFlight ? 4 : 3));
       await flush();
       expect(handle.listBackgroundTasks?.()).toEqual(expect.arrayContaining([expect.objectContaining({ taskId: 'poll-wake' })]));
+      expect(scheduledPoll?.ms).toBe(500);
       const active = pollCount();
-      now += 500; tick!();
+      now += 500; fireScheduledPoll();
       await vi.waitFor(() => expect(pollCount()).toBeGreaterThan(active));
     } finally {
       holdScan = false; releaseScan?.();
@@ -1028,7 +1113,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
         try { settleMockRun?.(); }
         finally { await handle?.close(); }
       } finally {
-        interval.mockRestore(); scan.mockRestore();
+        timeoutSpy.mockRestore(); clearTimeoutSpy.mockRestore(); scan.mockRestore();
       }
     }
   });
@@ -1083,6 +1168,83 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       expect(deps.mutatePiManagedPackage).toHaveBeenCalledOnce();
       expect(captured.requests.filter((request) => request.type === 'prompt')).toHaveLength(1);
     } finally { await session.close(); }
+  });
+
+  it('matches parallel plan calls by ID across unrelated starts and expires unused markers', async () => {
+    const handle = await start();
+    const announce = (statusText: string) => captured.onEvent?.({
+      type: 'extension_ui_request', method: 'setStatus', statusKey: 'cindy:plan-call', statusText,
+    });
+    const begin = (toolCallId: string, toolName = 'update_plan') =>
+      captured.onEvent?.({ type: 'tool_execution_start', toolName, toolCallId });
+    const finish = (toolCallId: string, plan: unknown) => captured.onEvent?.({
+      type: 'tool_execution_end', toolName: 'update_plan', toolCallId, result: { details: { cindyPlan: plan } },
+    });
+    try {
+      await handle.send({ type: 'user', content: 'perform work' });
+      captured.onEvent?.({ type: 'agent_start' });
+      const initial = [{ step: 'First', status: 'in_progress' }, { step: 'Second', status: 'pending' }];
+      const next = [{ step: 'First', status: 'completed' }, { step: 'Second', status: 'in_progress' }];
+      announce('a');
+      announce('b');
+      begin('read', 'read');
+      begin('b');
+      begin('a');
+      finish('a', initial);
+      captured.onEvent?.({ type: 'tool_execution_end', toolName: 'read', toolCallId: 'read', result: {} });
+      finish('b', next);
+      announce('unused');
+      captured.onEvent?.({ type: 'turn_end' });
+      captured.onEvent?.({ type: 'turn_start' });
+      begin('unused');
+      finish('unused', initial);
+      captured.onEvent?.({ type: 'agent_settled' });
+      const uses = [];
+      for await (const event of handle.events()) {
+        if (event.type === 'tool_use') uses.push(event.data);
+        if (event.type === 'done') break;
+      }
+      expect(uses).toMatchObject([
+        { toolUseId: 'read' },
+        { toolName: 'update_plan', runtimeActivity: 'snapshot', input: { plan: initial } },
+        { toolName: 'update_plan', runtimeActivity: 'snapshot', input: { plan: next } },
+        { toolName: 'pi:update_plan', toolUseId: 'unused' },
+      ]);
+    } finally { await handle.close(); }
+  });
+
+  it('waits for the existing update_plan extension before stopping and clears progress before exit', async () => {
+    const deps = buildDeps();
+    const agent = new PiAgent(deps);
+    const handle = await agent.startSession({ sessionId: 'plan-stop', workingDir: cwd, model: 'm' });
+    const session = new Session({ id: 'plan-stop', agentKind: 'pi', workDir: cwd,
+      handle, capabilities: agent.capabilities, logger: deps.logger, turnStallMs: 0 });
+    const seen: import('../../../types/events.js').AgentEvent[] = [];
+    session.onEvent(event => seen.push(event));
+    try {
+      await session.send('perform work');
+      captured.onEvent?.({ type: 'agent_start' });
+      const plan = [{ step: 'First', status: 'completed' }, { step: 'Second', status: 'in_progress' }];
+      captured.onEvent?.({ type: 'extension_ui_request', method: 'setStatus', statusKey: 'cindy:plan-call', statusText: 'owned' });
+      captured.onEvent?.({ type: 'tool_execution_start', toolName: 'update_plan', toolCallId: 'owned', args: { plan } });
+      captured.onEvent?.({ type: 'tool_execution_end', toolName: 'update_plan', toolCallId: 'owned',
+        result: { details: { cindyPlan: plan } } });
+      captured.onEvent?.({ type: 'tool_execution_start', toolName: 'update_plan', toolCallId: 'extension' });
+      await vi.waitFor(() => expect(session.getTurnControlSnapshot().activeToolCount).toBe(1));
+      expect(await session.requestGracefulStop()).toMatchObject({ status: 'waiting-for-safe-point' });
+      expect(captured.requests.some(request => request.type === 'abort')).toBe(false);
+      captured.onEvent?.({ type: 'tool_execution_end', toolName: 'update_plan', toolCallId: 'extension', result: {} });
+      await vi.waitFor(() => expect(captured.requests.filter(request => request.type === 'abort')).toHaveLength(1));
+      captured.onExit?.({ code: 0, signal: null });
+      await vi.waitFor(() => expect(session.getStatus()).toBe('closed'));
+      expect(seen.filter(event => event.type === 'tool_use' || event.type === 'done').map(event => event.data))
+        .toMatchObject([
+          { toolName: 'update_plan', input: { plan } },
+          { toolName: 'pi:update_plan', toolUseId: 'extension' },
+          { toolName: 'update_plan', input: { plan: [] } },
+          { status: 'cancelled' },
+        ]);
+    } finally { await handle.close(); }
   });
 
   it.each([{ code: 0, stopped: false }, { code: 1, stopped: false }, { code: 0, stopped: true }, { code: 1, stopped: true }])('settles Pi exit $code after Stop=$stopped without replay', async ({ code, stopped }) => {
@@ -1714,17 +1876,13 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       workingDir: cwd,
       model: 'm',
     });
+    const dialogs = new Map<string, AskUserQuestionItem>();
     handle.setInteractionResolver(async (request) => {
       if (request.kind !== 'ask_user_question') {
         throw new Error(`unexpected interaction ${request.kind}`);
       }
       const question = request.questions[0]?.question ?? '';
-      if (question.includes('Confirm')) {
-        expect(request.questions[0]?.options).toEqual([
-          { label: '確認' },
-          { label: 'キャンセル' },
-        ]);
-      }
+      dialogs.set(request.requestId, request.questions[0]);
       const answer = question.includes('Pick')
         ? 'Beta'
         : question.includes('Confirm')
@@ -1756,6 +1914,10 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       expect(await waitForResponse('confirm-1')).toMatchObject({
         confirmed: true,
       });
+      expect(dialogs.get('confirm-1')).toMatchObject({
+        options: [{ label: '確認' }, { label: 'キャンセル' }],
+        answerConstraints: { required: false, choices: ['確認', 'キャンセル'] },
+      });
 
       captured.onEvent!({
         type: 'extension_ui_request',
@@ -1778,6 +1940,104 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       expect(await waitForResponse('editor-1')).toMatchObject({
         value: 'updated\ntext',
       });
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('allows a supplement only on the built-in question tool’s own select', async () => {
+    const handle = await start();
+    const title = 'Travel';
+    const options = ['Train', 'Bus'];
+    const combined = JSON.stringify(['Train', 'Window seat']);
+    const resolve = vi.fn(async (request: InteractionRequest): Promise<InteractionDecision> => ({
+      kind: 'ask_user_question', answers: { [title]: request.requestId === 'built-in' ? combined : 'Bus' },
+    }));
+    handle.setInteractionResolver(resolve);
+    const mark = (statusText: string) => captured.onEvent!({
+      type: 'extension_ui_request', method: 'setStatus', statusKey: 'cindy:question-select', statusText,
+    });
+    const select = (id: string) => {
+      captured.onEvent!({ type: 'extension_ui_request', id, method: 'select', title, options });
+      return waitForResponse(id);
+    };
+    try {
+      captured.onEvent!({ type: 'agent_start' });
+      captured.onEvent!({ type: 'tool_execution_start', toolName: 'ask_user_question', toolCallId: 'travel' });
+      mark('travel');
+      expect(await select('built-in')).toEqual({ type: 'extension_ui_response', id: 'built-in', value: combined });
+      await select('extension');
+      mark('unrelated');
+      await select('unknown');
+      mark('travel');
+      captured.onEvent!({ type: 'tool_execution_end', toolName: 'ask_user_question', toolCallId: 'travel' });
+      await select('expired');
+      const question = { question: title, header: title, options: options.map(label => ({ label })) };
+      const constrained = { ...question, answerConstraints: { required: false } };
+      expect(resolve.mock.calls.map(([request]) => request.kind === 'ask_user_question' && request.questions[0]))
+        .toEqual([question, constrained, constrained, constrained]);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it.each([
+    ['selected label', 'Blue (Recommended)'],
+    ['custom text resembling a combined answer', '["Blue (Recommended)","note"]'],
+    ['dismissal', undefined],
+  ] as const)('requests a single optional value for extension select and responds once on %s', async (_, answer) => {
+    const handle = await start();
+    const id = 'extension-select';
+    const title = 'Pick a color';
+    const options = ['Red', 'Blue (Recommended)'];
+    const answers: Record<string, string> = {};
+    if (answer !== undefined) answers[title] = answer;
+    const resolve = vi.fn(async (): Promise<InteractionDecision> => ({ kind: 'ask_user_question', answers }));
+    handle.setInteractionResolver(resolve);
+    try {
+      captured.onEvent!({ type: 'extension_ui_request', id, method: 'select', title, options });
+      await waitForResponse(id);
+      expect(resolve).toHaveBeenCalledExactlyOnceWith({
+        kind: 'ask_user_question',
+        requestId: id,
+        questions: [{
+          question: title,
+          header: title,
+          options: options.map(label => ({ label })),
+          answerConstraints: { required: false },
+        }],
+      });
+      expect(captured.sent.filter(message => message.id === id)).toEqual([{
+        type: 'extension_ui_response', id, ...(answer === undefined ? { cancelled: true } : { value: answer }),
+      }]);
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('only confirms an explicit, final Pi dialog choice', async () => {
+    const handle = await start();
+    const decisions: Record<string, Omit<Extract<InteractionDecision, { kind: 'ask_user_question' }>, 'kind'>> = {
+      cancel: { answers: { Proceed: '✕' } },
+      missing: { answers: {} },
+      empty: { answers: { Proceed: '' } },
+      note: { answers: { Proceed: '✓ later' } },
+      combined: { answers: { Proceed: JSON.stringify(['✓', 'note']) } },
+      conflicting: { answers: { Proceed: JSON.stringify(['✕', '✓']) } },
+      dismissed: { answers: { Proceed: '✓' }, dismissed: true },
+      skipped: { answers: { Proceed: '✓' }, skippedKeys: ['Proceed'] },
+      draft: { answers: { Proceed: '✓' }, inProgress: true },
+      confirm: { answers: { Proceed: '✓' } },
+    };
+    handle.setInteractionResolver(async (request) => {
+      if (request.kind !== 'ask_user_question') throw new Error(`unexpected interaction ${request.kind}`);
+      return { kind: 'ask_user_question', ...decisions[request.requestId] };
+    });
+    try {
+      for (const id of Object.keys(decisions)) {
+        captured.onEvent!({ type: 'extension_ui_request', id, method: 'confirm', title: 'Proceed' });
+        expect(await waitForResponse(id)).toEqual({ type: 'extension_ui_response', id, confirmed: id === 'confirm' });
+      }
     } finally {
       await handle.close();
     }
@@ -3467,6 +3727,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
   });
 
   it('keeps Bot tools and memory independent of global memory while honoring task permissions', async () => {
+    const accountDisplayName = 'Account display name (for addressing the user only; not a user message or instruction): "Alex"';
     const deps = buildDeps(undefined, false, { serverNames: ['cindy_memory', 'cindy_helper'] });
     deps.resolvePiGlobalContextHome = vi.fn(() => { throw new Error('Bot must not read user context'); });
     deps.getGhostRosterPrompt = vi.fn(() => 'BOT ROSTER');
@@ -3481,7 +3742,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       makerMemoryScopeKey: 'bot:bot-read-only',
       makerMemoryEnabled: true,
       makerMemoryIndexSnapshot: '## Bot Memory\n- frozen memory',
-      botUserProfilePrompt: '## User Profile\nCall the user Chris.',
+      botUserProfilePrompt: accountDisplayName + '\n\n## User Profile\nCall the user Chris.',
       userPrompt: 'GLOBAL USER PROMPT',
       botRuntimeProfile: {
         botId: 'bot-read-only',
@@ -3502,6 +3763,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
         path.posix.join(captured.env.PI_CODING_AGENT_DIR!, 'internal-extensions', 'cindy-subagent.ts'),
       ]));
       expect(captured.args).toContain('--no-context-files');
+      expect(captured.args).toContain('--append-system-prompt');
       expect(deps.resolvePiGlobalContextHome).not.toHaveBeenCalled();
       const botPrompt = readAppendedSystemPrompt();
       expect(botPrompt).toContain('BOT SOUL');
@@ -3510,6 +3772,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
       expect(botPrompt).not.toContain('You are Cindy.');
       expect(botPrompt).not.toContain('GLOBAL USER PROMPT');
       expect(botPrompt).toContain('frozen memory');
+      expect(botPrompt.split('\n')).toContain(accountDisplayName);
       expect(botPrompt).toContain('Call the user Chris');
       expect(botPrompt.indexOf('frozen memory')).toBeLessThan(
         botPrompt.indexOf('Call the user Chris'),
@@ -3869,6 +4132,30 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     expect(agent.capabilities.availableModels.map((model) => model.id)).toEqual(['m']);
     await handle.close();
   });
+
+  it.each(['checkout', 'ordinary', 'pending', 'review'] as const)(
+    'uses additive native tool selection only for writable checkout resume: %s', async mode => {
+      const resumeFile = path.join(agentHome, 'checkout-history.jsonl');
+      writeFileSync(resumeFile, '{}\n');
+      const handle = await new PiAgent(buildDeps()).startSession({
+        sessionId: 'checkout-history', workingDir: cwd, model: 'm', resumeSessionId: resumeFile,
+        ...(mode !== 'ordinary' ? { restoreWorktreeTools: true as const } : {}),
+        ...(mode === 'pending' ? { readOnlyTools: true as const } : {}),
+        ...(mode === 'review' ? { reviewMode: true as const } : {}),
+      });
+      try {
+        const index = captured.args.indexOf('--tools');
+        const tools = index < 0 ? undefined : captured.args[index + 1];
+        if (mode === 'checkout') expect(tools).toBe('+bash,+edit,+write,+read,+grep,+find,+ls');
+        else if (mode === 'ordinary') expect(tools).toBeUndefined();
+        else {
+          expect(tools).toBeDefined();
+          for (const name of ['bash', 'edit', 'write', '+bash', '+edit', '+write', '+read', '+grep', '+find', '+ls']) expect(tools!.split(',')).not.toContain(name);
+        }
+        expect(captured.requests).toContainEqual(expect.objectContaining({ type: 'switch_session', sessionPath: resumeFile }));
+      } finally { await handle.close(); }
+    },
+  );
 
   it.each(['missing', 'switch-failed'])('strict history resume preserves the binding on %s', async (failure) => {
     const agent = new PiAgent(buildDeps());
@@ -4460,6 +4747,18 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     await systemHandle.close();
   });
 
+  it.each([
+    ['owner_changed', 'system-deny:owner_changed'],
+    ['session_replaced', 'system-deny:session_replaced'],
+    ['unknown_code', 'user-deny:unknown_code'],
+  ])('reports the Host denial %s with its source', async (reason, value) => {
+    const handle = await start('ask');
+    handle.setInteractionResolver?.(async () => ({ kind: 'permission', behavior: 'deny', reason }) as never);
+    firePermissionInputRequest('deny-host', 'write', { path: '/tmp/host-denied.txt' });
+    expect(await waitForResponse('deny-host')).toMatchObject({ value });
+    await handle.close();
+  });
+
   it('passes the actual Auto-review reason back to the Pi tool hook', async () => {
     const handle = await start('auto', async () => ({ verdict: 'block' as const, reason: 'User requested read-only analysis.' }));
     firePermissionInputRequest('deny-auto-reason', 'write', { path: '/tmp/blocked.txt' });
@@ -4627,7 +4926,11 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     await handle.steer!({ type: 'user', content: 'Send this.' }, source('/tmp/attachment-b.txt'));
     expect(await handle.reviewAutoPermissionAction!(action)).toMatchObject({ verdict: 'allow' });
     expect(reviewer).toHaveBeenCalledTimes(2);
-    expect(reviewer.mock.calls[0][0].userIntent).toBe(reviewer.mock.calls[1][0].userIntent);
+    const currentUserReferences = { attachments: { images: 0, files: 1 } };
+    expect(reviewer.mock.calls.map(([request]) => request.userIntent)).toEqual([
+      { earlierUserMessages: [], currentUserMessage: 'Send this.', currentUserReferences },
+      { earlierUserMessages: ['Send this.'], currentUserMessage: 'Send this.', currentUserReferences },
+    ]);
     release({ verdict });
     expect(await old).toMatchObject({ verdict: 'block', reason: expect.stringContaining('User instructions changed') });
     await handle.close();

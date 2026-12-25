@@ -1,5 +1,6 @@
 import { REMOTE_DESKTOP_DEFAULT_IDLE_MINUTES } from '@cindy/device-link';
 import type {
+  ClipboardSyncIntent,
   DesktopVideoIceConfig,
   RemoteDesktopConnectionRoute,
   RemoteDesktopRequest,
@@ -29,6 +30,10 @@ export const REMOTE_VIEWER = {
   RESOLUTION: 'remote-desktop-viewer:resolution',
   CHANNEL_REQUEST: 'remote-desktop-viewer:channel-request',
   CHANNEL_REPLY: 'remote-desktop-viewer:channel-reply',
+  ACTIVE_TARGETS: 'remote-desktop-viewer:active-targets',
+  ACTIVE_TARGETS_CHANGED: 'remote-desktop-viewer:active-targets-changed',
+  SYSTEM_KEY: 'remote-desktop-viewer:system-key',
+  SHORTCUT_PERMISSION: 'remote-desktop-viewer:shortcut-permission',
 } as const;
 
 export const LIVE_SCREEN_EMBED = {
@@ -71,6 +76,7 @@ export interface LiveScreenEmbedBridge {
 export interface RemoteViewerTarget {
   deviceId: string;
   name: string;
+  displayId?: string;
   handoff?: string;
   screen?: RemoteViewerScreen;
 }
@@ -97,6 +103,15 @@ export interface RemoteViewerState {
   active: boolean;
   generation: number;
   resume?: boolean;
+  siblingDisplays?: string[];
+  ownedDisplays?: string[];
+  hasSiblingWindows?: boolean;
+  windowRole?: 'primary' | 'child';
+  dropTarget?: boolean;
+  activateDisplayId?: string;
+  activateDisplaySeq?: number;
+  audioOwner?: boolean;
+  preferences?: RemoteViewerPreferences;
 }
 export type RemoteViewerReply = { ok: true; result: unknown } | { ok: false; code: string };
 export interface RemoteViewerPreferences {
@@ -107,25 +122,61 @@ export interface RemoteViewerPreferences {
   lockOnExit: boolean;
   idleTimeoutMinutes: number;
   connectionRoute: RemoteDesktopConnectionRoute;
+  localIme: boolean;
+  smartKeyMapping: boolean;
+  captureSystemShortcuts: boolean;
 }
 export const DEFAULT_VIEWER_PREFERENCES: RemoteViewerPreferences = {
   audio: true,
   privacyScreen: true,
   hostMute: false,
-  clipboardSync: false,
-  lockOnExit: true,
+  clipboardSync: true,
+  lockOnExit: false,
   idleTimeoutMinutes: REMOTE_DESKTOP_DEFAULT_IDLE_MINUTES,
   connectionRoute: 'auto',
+  localIme: false,
+  smartKeyMapping: true,
+  captureSystemShortcuts: true,
 };
+const DESKTOP_PLATFORMS = new Set(['darwin', 'win32', 'linux']);
+export function isCrossPlatformKeyMapping(
+  viewerPlatform: string | undefined,
+  hostPlatform: string | undefined,
+): boolean {
+  return (
+    typeof viewerPlatform === 'string' &&
+    typeof hostPlatform === 'string' &&
+    DESKTOP_PLATFORMS.has(viewerPlatform) &&
+    DESKTOP_PLATFORMS.has(hostPlatform) &&
+    (viewerPlatform === 'darwin') !== (hostPlatform === 'darwin')
+  );
+}
+export type RemoteViewerShortcutCaptureStatus = 'idle' | 'active' | 'permission' | 'unavailable';
+export type RemoteViewerSystemKeyEvent =
+  | {
+      kind: 'key';
+      code: string;
+      down: boolean;
+      ctrl: boolean;
+      alt: boolean;
+      shift: boolean;
+      meta: boolean;
+      repeat?: boolean;
+    }
+  | { kind: 'escape' }
+  | { kind: 'status'; status: RemoteViewerShortcutCaptureStatus };
 export interface RemoteViewerSafety {
   privacyActive: boolean;
   notice: string | null;
   clipboardNoticeVersion?: number;
   clipboardProgress: number | null;
+  fileProgress?: number;
+  filePaused?: number;
+  filePausedDirect?: true;
 }
 export type RememberedViewerResolution =
   | { kind: 'mode'; modeId: string; width: number; height: number }
-  | { kind: 'fit'; width: number; height: number };
+  | { kind: 'fit' | 'fixed'; width: number; height: number };
 
 export function parseRememberedViewerResolution(value: unknown): RememberedViewerResolution | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
@@ -142,8 +193,8 @@ export function parseRememberedViewerResolution(value: unknown): RememberedViewe
     v.modeId.length <= 256
   )
     return { kind: 'mode', modeId: v.modeId, width, height };
-  return v.kind === 'fit' && width <= 2560 && height <= 2560
-    ? { kind: 'fit', width, height }
+  return (v.kind === 'fit' || v.kind === 'fixed') && width <= 2560 && height <= 2560
+    ? { kind: v.kind, width, height }
     : null;
 }
 
@@ -180,6 +231,10 @@ export interface RemoteDesktopViewerApi {
   ): Promise<unknown>;
   ice(generation: number, mediaAttempt: string, direct?: boolean): Promise<DesktopVideoIceConfig>;
   linkDirect?(generation: number): Promise<boolean>;
+  files?(generation: number, action: 'copy' | 'paste' | 'download' | 'cancel' | 'resume' | {
+    files: File[];
+    point: { x: number; y: number };
+  }): Promise<boolean | 'cancelled' | 'paused' | 'downloaded'>;
   clipboard(generation: number, action: 'copy' | 'paste'): Promise<void>;
   close(generation: number): Promise<void>;
   fullscreen(): Promise<void>;
@@ -190,13 +245,15 @@ export interface RemoteDesktopViewerApi {
   onLocale(listener: (locale: string) => void): () => void;
   onCloseRequested(listener: (generation: number) => void): () => void;
   onHidden?(listener: (hidden: boolean) => void): () => void;
+  onSystemKey?(listener: (event: RemoteViewerSystemKeyEvent) => void): () => void;
+  openShortcutPermission?(): Promise<boolean>;
   inputFocus(generation: number, focused: boolean): Promise<void>;
   preferences?(
     generation: number,
     patch?: Partial<RemoteViewerPreferences>,
   ): Promise<RemoteViewerPreferences>;
   safety?(generation: number, retry?: boolean): Promise<RemoteViewerSafety>;
-  clipboardSync?(generation: number): Promise<RemoteViewerSafety>;
+  clipboardSync?(generation: number, intent?: ClipboardSyncIntent): Promise<RemoteViewerSafety>;
   onChannelRequest?(listener: (request: RemoteViewerChannelRequest) => void): () => void;
   channelReply?(generation: number, id: string, outcome: RemoteViewerChannelOutcome): Promise<void>;
   resolution?(
@@ -209,4 +266,15 @@ export interface RemoteDesktopViewerApi {
     action: 'settings' | 'enable' | 'disable' | 'unlock' | 'biometric',
     enabled?: boolean,
   ): Promise<RemoteViewerCredentialState>;
+  openDisplay?(
+    generation: number,
+    displayId: string,
+    position?: { screenX: number; screenY: number },
+  ): Promise<void>;
+  mergeDisplay?(generation: number, displayId: string): Promise<void>;
+  mergeAllDisplays?(generation: number): Promise<void>;
+  dragDisplayHover?(
+    generation: number,
+    position: { screenX: number; screenY: number } | null,
+  ): Promise<boolean>;
 }

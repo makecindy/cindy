@@ -5,7 +5,7 @@ import { SystemNavigationBack, useSystemNavigationBack } from '@/platform/chrome
 import * as Clipboard from 'expo-clipboard';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { ModalContentArea } from '@/platform/ModalContentArea';
-import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import { Stack, useFocusEffect, useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
 import { fsWatchTopic } from '@cindy/device-link';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -46,9 +46,13 @@ import { navigationTitleMaxWidth } from '@/platform/chrome/navigationTitleWidth'
 import { ScreenBackButton } from '@/components/MobilePrimitives';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { simpleScreenSafeAreaEdges, usesNativeStackHeader } from '@/platform/chrome/SimpleStackHeader';
+import { FileBrowserGridList } from '@/session/FileBrowserGridList';
 import { FileBrowserSegmentedControl } from '@/session/FileBrowserSegmentedControl';
 import { useGuardedPush } from '@/utils/useGuardedPush';
 import { ConnectionBanner, useShowConnectionBanner } from '@/components/ConnectionBanner';
+import { resolveVisibleConnectionError } from '@/components/connectionBannerVisibility';
+import { AgentNetRefusalBanner } from '@/device-link/AgentNetRefusalBanner';
+import { FileBrowserEmptyState } from '@/components/FileBrowserEmptyState';
 import { QuietSyncIndicator } from '@/components/QuietSyncIndicator';
 import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
 import { goBackGuarded } from '@/utils/backGuard';
@@ -80,7 +84,6 @@ import {
   buildFileBrowserGridItems,
   buildWorkdirPathLevels,
   fileThumbKind,
-  filterFileNameMatches,
   normalizeRemoteOpDirEntries,
   parentRelPath,
   summarizeFileBrowserGrid,
@@ -96,9 +99,9 @@ import {
 } from '@/session/fileBrowserPrefs';
 import {
   buildFileBrowserGalleryImages,
-  createFileBrowserMediaResolver,
   remoteFileMediaUrl,
 } from '@/session/fileBrowserGallery';
+import { useFileBrowserMedia } from '@/session/useFileBrowserMedia';
 import { useFileThumbnail } from '@/session/fileThumbnails';
 import {
   ImageLightbox,
@@ -114,12 +117,17 @@ import { remoteSessionStore, useRemoteSessions } from '@/session/remoteSessionSt
 import { CindyMakeSessionGate } from '@/session/CindyMakeSessionGate';
 import { lacksInlinePreview } from '@/session/pdfSystemOpen';
 import { CINDY_MAKE_ENABLED, isCindyMakeSource } from '@cindy/maker-shared/cindy-make-feature';
+import {
+  filterFileNameMatchesFromIndex,
+  precomputeFileNameSearchIndex,
+} from '@cindy/maker-shared/file-browser-grid';
 import type { RemoteSession } from '@/session/types';
 import { fontWeight, lineHeight, monoFont, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { docThumbSnippetType, iconSize, iconStroke, radius, spacing, typeScale } from '@/theme/tokens';
 
 const GRID_COLUMNS = 3;
 const NOTICE_DISMISS_MS = 2500;
+const REVALIDATE_MIN_INTERVAL_MS = 10_000;
 const SEARCH_FILES_CAP = 20000;
 
 export default function RemoteFileBrowserScreen() {
@@ -132,6 +140,7 @@ export default function RemoteFileBrowserScreen() {
 }
 
 function RemoteFileBrowserContent() {
+  const screenFocused = useIsFocused();
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t, i18n: i18nInstance } = useTranslation();
@@ -163,6 +172,7 @@ function RemoteFileBrowserContent() {
   );
   const [session, setSession] = useState<RemoteSession | null>(knownSession);
   const workdir = session?.workingDir ?? '';
+  const directoryConfirmationKey = JSON.stringify([auth.accountGeneration, maker.fileBrowser.cacheScope, deviceId, workdir, relPath]);
 
   const [items, setItems] = useState<FileBrowserGridItem[]>([]);
   const [loading, setLoading] = useState(false);
@@ -170,7 +180,6 @@ function RemoteFileBrowserContent() {
   const [error, setError] = useState<string | null>(null);
   const unresponsiveDevices = useUnresponsiveDevices();
   const deviceUnresponsive = !!deviceId && unresponsiveDevices.has(deviceId);
-  const showConnectionBanner = useShowConnectionBanner(status, error, connectionIssue, deviceUnresponsive);
   const showCachedHistoryNotice = localNetworkStatus !== 'unavailable'
     && shouldShowCachedHistoryNotice(status, getPresenceAvailability(deviceId));
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
@@ -205,8 +214,19 @@ function RemoteFileBrowserContent() {
     : null;
   const searchReady = Boolean(deviceId && workdir) && status === 'online' && localNetworkStatus !== 'unavailable'
     && !showCachedHistoryNotice && !deviceUnresponsive;
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [searchRetry, setSearchRetry] = useState(0);
+  const visibleDirectoryError = resolveVisibleConnectionError(error, deviceUnresponsive);
+  const visibleSearchError = searchOpen && searchReady
+    ? resolveVisibleConnectionError(searchError, deviceUnresponsive)
+    : null;
+  const bannerError = visibleDirectoryError ?? visibleSearchError;
+  const showConnectionBanner = useShowConnectionBanner(status, bannerError, connectionIssue, deviceUnresponsive);
 
   const loadSeqRef = useRef(0);
+  const lastLoadStartedAtRef = useRef(0);
+  const hasLoadedRef = useRef(false);
+  const confirmedListingKeyRef = useRef<string | null>(null);
   const rawEntriesRef = useRef<ReturnType<typeof normalizeRemoteOpDirEntries>>([]);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sortModeRef = useRef(sortMode);
@@ -276,9 +296,10 @@ function RemoteFileBrowserContent() {
   const loadDirectory = useCallback(async (opts?: { refreshing?: boolean }) => {
     if (!deviceId || !workdir) return;
     const seq = ++loadSeqRef.current;
-    const hasCached = rawEntriesRef.current.length > 0;
+    lastLoadStartedAtRef.current = Date.now();
+    const loadedBefore = hasLoadedRef.current || rawEntriesRef.current.length > 0;
     if (opts?.refreshing) setRefreshing(true);
-    else if (!hasCached) setLoading(true);
+    else if (!loadedBefore) setLoading(true);
     setError(null);
     try {
       const raw = await withTransientRemoteRetry(async () => {
@@ -286,19 +307,24 @@ function RemoteFileBrowserContent() {
         return maker.fileBrowser.listDir(workdir, relPath);
       });
       if (seq !== loadSeqRef.current) return;
+      hasLoadedRef.current = true;
+      confirmedListingKeyRef.current = directoryConfirmationKey;
       rawEntriesRef.current = normalizeRemoteOpDirEntries(raw);
       storeCachedListing(maker.fileBrowser.cacheScope, workdir, relPath, rawEntriesRef.current);
       setItems(buildFileBrowserGridItems(rawEntriesRef.current, sortModeRef.current, Date.now()));
       setLastSyncedAt(Date.now());
     } catch (err) {
-      if (seq === loadSeqRef.current) setError(formatRemoteError(err));
+      if (seq === loadSeqRef.current) {
+        confirmedListingKeyRef.current = null;
+        setError(formatRemoteError(err));
+      }
     } finally {
       if (seq === loadSeqRef.current) {
         setLoading(false);
         setRefreshing(false);
       }
     }
-  }, [deviceId, maker, openLink, relPath, workdir]);
+  }, [deviceId, directoryConfirmationKey, maker, openLink, relPath, workdir]);
 
   useEffect(() => {
     sortModeRef.current = sortMode;
@@ -315,6 +341,7 @@ function RemoteFileBrowserContent() {
 
   useEffect(() => {
     if (!workdir) return undefined;
+    hasLoadedRef.current = false;
     let cancelled = false;
     const memoryCached = getCachedListingSync(maker.fileBrowser.cacheScope, workdir, relPath);
     if (memoryCached) {
@@ -370,35 +397,41 @@ function RemoteFileBrowserContent() {
     });
   }, [auth]);
 
-  const resolveFileMedia = useMemo(
-    () => createFileBrowserMediaResolver({ fetchRemoteMedia: maker.fetchRemoteMedia, presignGet }),
-    [maker, presignGet],
-  );
+  const deleteOssObject = useCallback((ossKey: string) => {
+    void auth.apiFetch('/api/device-link/media', {
+      baseUrl: deviceLinkMediaApiBaseUrl(ossKey), method: 'DELETE', body: { key: ossKey },
+    }).catch(() => undefined);
+  }, [auth]);
+
+  const resolveFileMedia = useFileBrowserMedia({
+    fetchRemoteMedia: maker.fetchRemoteMedia,
+    presignGet,
+    deleteOssObject,
+    openLink: () => openLink(deviceId),
+  }, maker.fileBrowser.cacheScope);
 
   const galleryImages = useMemo(
     () => buildFileBrowserGalleryImages(items, absolutePathOf),
     [absolutePathOf, items],
   );
 
-  const openImageLightbox = useCallback((item: FileBrowserGridItem) => {
+  const openImageLightbox = useCallback((item: FileBrowserGridItem, gallery = galleryImages) => {
     const url = remoteFileMediaUrl(absolutePathOf(item.relPath), item.mtimeMs);
-    const images = galleryImages.some((image) => image.url === url)
-      ? galleryImages
+    const images = gallery.some((image) => image.url === url)
+      ? gallery
       : buildFileBrowserGalleryImages([item], absolutePathOf);
     if (images.length === 0) return;
     setLightbox({ images, initialUrl: url });
   }, [absolutePathOf, galleryImages]);
 
   const shareLightboxImage = useCallback(async (
-    _media: unknown,
+    media: MobileMessageGalleryImage['payload']['media'],
     displayUri: string,
     mimeType?: string,
   ) => {
     try {
       const mime = mimeType ?? imageMimeFromUrl(displayUri) ?? 'image/jpeg';
-      const localUri = displayUri.startsWith('file://')
-        ? displayUri
-        : await downloadRemoteMediaShareTemp(displayUri, mime);
+      const localUri = await downloadRemoteMediaShareTemp(displayUri, mime, media.title);
       if (!localUri) throw new Error('failed to obtain local image file');
       const sharing = await import('expo-sharing');
       await sharing.shareAsync(localUri, { mimeType: mime });
@@ -428,12 +461,15 @@ function RemoteFileBrowserContent() {
     void (async () => {
       let mtimeMs = Date.now();
       let sizeBytes = 0;
+      let gallery: MobileMessageGalleryImage[] | undefined;
       try {
         const raw = await withTransientRemoteRetry(async () => {
           await openLink(deviceId);
           return maker.fileBrowser.listDir(workdir, parentRelPath(match.relPath) ?? '');
         });
-        const entry = normalizeRemoteOpDirEntries(raw).find((item) => item.relPath === match.relPath);
+        const entries = normalizeRemoteOpDirEntries(raw);
+        gallery = buildFileBrowserGalleryImages(buildFileBrowserGridItems(entries, sortMode, Date.now()), absolutePathOf);
+        const entry = entries.find((item) => item.relPath === match.relPath);
         if (entry) {
           mtimeMs = entry.mtimeMs;
           sizeBytes = entry.size;
@@ -449,9 +485,9 @@ function RemoteFileBrowserContent() {
         metaLabel: '',
         sizeBytes,
         mtimeMs,
-      });
+      }, gallery);
     })();
-  }, [deviceId, maker, openImageLightbox, openLink, openPreview, workdir]);
+  }, [absolutePathOf, deviceId, maker, openImageLightbox, openLink, openPreview, sortMode, workdir]);
 
   const copyItemPath = useCallback(async (item: FileBrowserGridItem) => {
     await Clipboard.setStringAsync(absolutePathOf(item.relPath));
@@ -523,7 +559,7 @@ function RemoteFileBrowserContent() {
               url: remoteFileMediaUrl(absolutePathOf(item.relPath), item.mtimeMs),
               previewable: false,
             },
-            { signal: run.abort.signal },
+            { signal: run.abort.signal, latest: true },
           );
           url = resolved.url;
           mime = resolved.mimeType;
@@ -534,11 +570,8 @@ function RemoteFileBrowserContent() {
               deviceId,
               openLink,
               presignGet,
-              deleteOssObject: (key) => {
-                void auth.apiFetch('/api/device-link/media', {
-                  baseUrl: deviceLinkMediaApiBaseUrl(key), method: 'DELETE', body: { key },
-                }).catch(() => undefined);
-              },
+              deleteOssObject,
+              latest: true,
               isCancelled: () => unmountedRef.current || run.cancelled,
             },
             workdir,
@@ -562,7 +595,7 @@ function RemoteFileBrowserContent() {
         }
       }
     })();
-  }, [absolutePathOf, auth, deviceId, maker, openLink, presignGet, resolveFileMedia, showNotice, stopExportRun, t, workdir]);
+  }, [absolutePathOf, deleteOssObject, deviceId, maker, openLink, presignGet, resolveFileMedia, showNotice, stopExportRun, t, workdir]);
 
   const lightboxActions = useMemo((): readonly ImageLightboxAction[] => [
     {
@@ -589,7 +622,7 @@ function RemoteFileBrowserContent() {
           name: image.title,
           relPath: rel,
           kind: 'file',
-          thumb: 'image',
+          thumb: fileThumbKind(image.title),
           metaLabel: '',
           sizeBytes: 0,
           mtimeMs: 0,
@@ -600,9 +633,15 @@ function RemoteFileBrowserContent() {
 
   const lightboxAnnotation = useMemo((): ImageLightboxAnnotationConfig => ({
     submitLabel: t('files.browser.sendToSession'),
-    onSubmit: (_image, displayUri, strokes, context) => {
+    onSubmit: async (image, displayUri, strokes, context) => {
+      const mime = context.mimeType ?? imageMimeFromUrl(displayUri) ?? 'image/jpeg';
+      const copy = await downloadRemoteMediaShareTemp(displayUri, mime, image.title);
+      if (!copy) {
+        showNotice(t('files.browser.downloadFailed'));
+        throw new Error('ANNOTATION_SOURCE_UNAVAILABLE');
+      }
       queueComposerAnnotationSubmission(sessionId, {
-        displayUri,
+        displayUri: copy,
         strokes,
         mimeType: context.mimeType,
         ...(context.naturalWidth && context.naturalHeight
@@ -619,7 +658,7 @@ function RemoteFileBrowserContent() {
         },
       });
     },
-  }), [deviceId, router, sessionId, t]);
+  }), [deviceId, router, sessionId, showNotice, t]);
 
   const copyCurrentDirPath = useCallback(() => {
     setTitleMenuOpen(false);
@@ -663,6 +702,7 @@ function RemoteFileBrowserContent() {
     let cancelled = false;
     const silent = hasFileIndexRef.current;
     if (!silent) setNameSearchFailed(false);
+    setSearchError(null);
     void withTransientRemoteRetry(async () => {
       if (cancelled) return null;
       await openLink(deviceId);
@@ -672,19 +712,24 @@ function RemoteFileBrowserContent() {
     }).catch((err) => {
       if (cancelled || silent) return;
       setNameSearchFailed(true);
-      setError(formatRemoteError(err));
+      setSearchError(formatRemoteError(err));
     });
     return () => { cancelled = true; };
-  }, [connectionEpoch, deviceId, lastSyncedAt, maker, openLink, searchMode, searchOpen, searchReady, workdir]));
+  }, [connectionEpoch, deviceId, lastSyncedAt, maker, openLink, searchMode, searchOpen, searchReady, searchRetry, workdir]));
 
+  const nameSearchIndex = useMemo(
+    () => (fileIndex ? precomputeFileNameSearchIndex(fileIndex.files) : null),
+    [fileIndex],
+  );
   const searchMatches = useMemo(
-    () => (searchOpen && searchMode === 'name' && fileIndex ? filterFileNameMatches(fileIndex.files, query) : []),
-    [fileIndex, query, searchMode, searchOpen],
+    () => (searchOpen && searchMode === 'name' && nameSearchIndex ? filterFileNameMatchesFromIndex(nameSearchIndex, query) : []),
+    [nameSearchIndex, query, searchMode, searchOpen],
   );
 
   useFocusEffect(useCallback(() => {
     if (!searchOpen || searchMode !== 'content' || !searchReady || searchQuery.length < 2) return;
     let cancelled = false;
+    setSearchError(null);
     setContentSearch((previous) => previous?.key === contentKey && previous.result ? previous : null);
     const timer = setTimeout(() => {
       void withTransientRemoteRetry(async () => {
@@ -698,14 +743,14 @@ function RemoteFileBrowserContent() {
         .catch((err) => {
           if (cancelled) return;
           setContentSearch((previous) => previous?.key === contentKey && previous.result ? previous : { key: contentKey, result: null });
-          setError(formatRemoteError(err));
+          setSearchError(formatRemoteError(err));
         });
     }, 450);
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [connectionEpoch, contentKey, deviceId, maker, openLink, searchMode, searchOpen, searchQuery, searchReady, workdir]));
+  }, [connectionEpoch, contentKey, deviceId, maker, openLink, searchMode, searchOpen, searchQuery, searchReady, searchRetry, workdir]));
 
   const watchReloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   useFocusEffect(
@@ -714,6 +759,12 @@ function RemoteFileBrowserContent() {
       const owner = `files-watch:${sessionId}:${relPath}`;
       const topics = [fsWatchTopic(workdir), `session:${sessionId}`];
       void subscribe(owner, deviceId, topics).catch(() => undefined);
+      if (
+        (hasLoadedRef.current || rawEntriesRef.current.length > 0)
+        && Date.now() - lastLoadStartedAtRef.current > REVALIDATE_MIN_INTERVAL_MS
+      ) {
+        void loadDirectory();
+      }
       const off = onFileBrowserWatchEvent((event) => {
         if (event.workdir !== workdir) return;
         if (watchReloadTimerRef.current) clearTimeout(watchReloadTimerRef.current);
@@ -734,22 +785,27 @@ function RemoteFileBrowserContent() {
     [relPath, workdir],
   );
   const title = pathLevels.find((level) => level.current)?.label ?? t('files.browser.titleFallback');
-  const summary = summarizeFileBrowserGrid(items);
+  const emptyListingConfirmed = hasLoadedRef.current
+    && confirmedListingKeyRef.current === directoryConfirmationKey
+    && error === null && !loading;
+  const directoryEmptyState = loading || emptyListingConfirmed
+    ? <FileBrowserEmptyState loading={loading} hintStyle={styles.searchHint} />
+    : undefined;
+  const summary = items.length > 0 || emptyListingConfirmed ? summarizeFileBrowserGrid(items) : null;
   const isRoot = relPath === '';
   const noWorkdir = !!session && !workdir;
   const gridColumns = Math.min(6, Math.max(GRID_COLUMNS, Math.floor(screenWidth / 130)));
-  const cellWidth = Math.floor((screenWidth - spacing.lg * 2 - spacing.md * (gridColumns - 1)) / gridColumns);
 
   const renderGridItem = useCallback(({ item }: { item: FileBrowserGridItem }) => (
     <GridCell
+      screenFocused={screenFocused}
       item={item}
       maker={maker}
       onContext={setContextItem}
       onOpen={openItem}
-      width={cellWidth}
       workdir={workdir}
     />
-  ), [cellWidth, maker, openItem, workdir]);
+  ), [maker, openItem, workdir, screenFocused]);
 
   const syncing = localNetworkStatus !== 'unavailable' && !showConnectionBanner && !showCachedHistoryNotice && (loading || status === 'connecting');
   const { width: windowWidth } = useWindowDimensions();
@@ -813,9 +869,16 @@ function RemoteFileBrowserContent() {
             setSearchOpen(false);
             setQuery('');
             setContentSearch(null);
+            setSearchError(null);
           }}
-          onChangeMode={setSearchMode}
-          onChangeQuery={setQuery}
+          onChangeMode={(mode) => {
+            if (mode !== searchMode) setSearchError(null);
+            setSearchMode(mode);
+          }}
+          onChangeQuery={(value) => {
+            if (searchMode === 'content' && value.trim() !== searchQuery) setSearchError(null);
+            setQuery(value);
+          }}
           query={query}
           workdirLabel={pathLevels[pathLevels.length - 1]?.label ?? ''}
         />
@@ -860,15 +923,23 @@ function RemoteFileBrowserContent() {
           cachedOnly={showCachedHistoryNotice}
           density="compact"
           deviceUnresponsive={deviceUnresponsive}
-          error={error}
+          error={bannerError}
           issue={connectionIssue}
           lastSyncedAt={lastSyncedAt}
           loading={loading}
-          onSync={() => void loadDirectory()}
+          onSync={() => {
+            if (!visibleDirectoryError && visibleSearchError) setSearchRetry((attempt) => attempt + 1);
+            else void loadDirectory();
+          }}
           status={status}
           variant="inline"
         />
       ) : null}
+      <AgentNetRefusalBanner
+        density="compact"
+        suppressed={showConnectionBanner || showCachedHistoryNotice}
+        variant="inline"
+      />
 
       {searchOpen && searchMode === 'content' ? (
         <FlatList
@@ -929,23 +1000,23 @@ function RemoteFileBrowserContent() {
           {t('files.browser.noWorkdir')}
         </Text>
       ) : viewMode === 'grid' ? (
-        <FlatList
-          columnWrapperStyle={styles.gridRow}
-          contentContainerStyle={styles.gridContent}
-          data={items}
-          key={`grid-${gridColumns}`}
-          keyExtractor={(item) => item.key}
-          ListEmptyComponent={(!loading ? <Text style={styles.searchHint}>{t('files.browser.folderEmpty')}</Text> : null) ?? undefined}
-          numColumns={gridColumns}
-          refreshControl={
-            <RefreshControl
-              onRefresh={() => void loadDirectory({ refreshing: true })}
-              refreshing={refreshing}
-              tintColor={colors.textTertiary}
-            />
-          }
-          renderItem={renderGridItem}
-        />
+        <View style={styles.gridFrame}>
+          <FileBrowserGridList
+            contentContainerStyle={styles.gridContent}
+            data={items}
+            directoryKey={JSON.stringify([deviceId, sessionId, workdir, relPath])}
+            ListEmptyComponent={directoryEmptyState}
+            numColumns={gridColumns}
+            refreshControl={
+              <RefreshControl
+                onRefresh={() => void loadDirectory({ refreshing: true })}
+                refreshing={refreshing}
+                tintColor={colors.textTertiary}
+              />
+            }
+            renderItem={renderGridItem}
+          />
+        </View>
       ) : (
         <FlatList
           contentContainerStyle={styles.listContent}
@@ -953,7 +1024,7 @@ function RemoteFileBrowserContent() {
           ItemSeparatorComponent={ListSeparator}
           key="list"
           keyExtractor={(item) => item.key}
-          ListEmptyComponent={(!loading ? <Text style={styles.searchHint}>{t('files.browser.folderEmpty')}</Text> : null) ?? undefined}
+          ListEmptyComponent={directoryEmptyState}
           refreshControl={
             <RefreshControl
               onRefresh={() => void loadDirectory({ refreshing: true })}
@@ -973,7 +1044,7 @@ function RemoteFileBrowserContent() {
 
       {!searchOpen || exporting ? (
         <View style={styles.footer}>
-          {!searchOpen ? (
+          {!searchOpen && summary !== null ? (
             <Text style={styles.footerStrong} testID="files.summary">{summary}</Text>
           ) : null}
           {exporting ? (
@@ -1036,17 +1107,17 @@ function RemoteFileBrowserContent() {
 
 const GridCell = memo(function GridCell({
   item,
+  screenFocused,
   maker,
   onContext,
   onOpen,
-  width,
   workdir,
 }: {
   item: FileBrowserGridItem;
+  screenFocused: boolean;
   maker: Pick<MobileMakerTransport, 'fileBrowser'>;
   onContext(item: FileBrowserGridItem): void;
   onOpen(item: FileBrowserGridItem): void;
-  width: number;
   workdir: string;
 }) {
   const styles = useThemedStyles(makeStyles);
@@ -1056,11 +1127,11 @@ const GridCell = memo(function GridCell({
       accessibilityLabel={t(item.kind === 'dir' ? 'files.browser.a11yOpenFolder' : 'files.browser.a11yPreviewFile', { name: item.name })}
       onLongPress={() => onContext(item)}
       onPress={() => onOpen(item)}
-      style={({ pressed }) => [styles.gridCell, { width }, pressed && styles.pressed]}
+      style={({ pressed }) => [styles.gridCell, pressed && styles.pressed]}
       testID={`files.cell.${sanitizeTestId(item.name)}`}
     >
       <View style={styles.thumbZone}>
-        <FileThumb item={item} maker={maker} workdir={workdir} />
+        <FileThumb screenFocused={screenFocused} item={item} maker={maker} workdir={workdir} />
       </View>
       <Text numberOfLines={2} style={styles.cellName}>{item.name}</Text>
       <Text numberOfLines={1} style={styles.cellMeta}>{item.metaLabel}</Text>
@@ -1070,16 +1141,18 @@ const GridCell = memo(function GridCell({
 
 function FileThumb({
   item,
+  screenFocused,
   maker,
   workdir,
 }: {
   item: FileBrowserGridItem;
+  screenFocused: boolean;
   maker: Pick<MobileMakerTransport, 'fileBrowser'>;
   workdir: string;
 }) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
-  const thumbUri = useFileThumbnail(maker, workdir, item.relPath, item.mtimeMs, item.thumb === 'image');
+  const thumbUri = useFileThumbnail(maker, workdir, item.relPath, item.mtimeMs, screenFocused && item.thumb === 'image');
 
   if (item.thumb === 'folder') {
     return <Folder color={colors.borderStrong} fill={colors.surfaceChip} size={iconSize.glyph} strokeWidth={iconStroke.thin} absoluteStrokeWidth />;
@@ -1088,7 +1161,7 @@ function FileThumb({
     return <Image resizeMode="cover" source={{ uri: thumbUri }} style={styles.imageThumb} />;
   }
   if (item.thumb === 'doc') {
-    return <RealDocThumb item={item} maker={maker} workdir={workdir} />;
+    return <RealDocThumb screenFocused={screenFocused} item={item} maker={maker} workdir={workdir} />;
   }
   if (item.thumb === 'image') {
     return <FileTypeTile name={item.name} />;
@@ -1098,15 +1171,17 @@ function FileThumb({
 
 function RealDocThumb({
   item,
+  screenFocused,
   maker,
   workdir,
 }: {
   item: FileBrowserGridItem;
+  screenFocused: boolean;
   maker: Pick<MobileMakerTransport, 'fileBrowser'>;
   workdir: string;
 }) {
   const styles = useThemedStyles(makeStyles);
-  const snippet = useDocSnippet(maker, workdir, item.relPath, item.mtimeMs, item.sizeBytes, true);
+  const snippet = useDocSnippet(maker, workdir, item.relPath, item.mtimeMs, item.sizeBytes, screenFocused);
   if (!snippet) {
     return <FileTypeTile name={item.name} />;
   }
@@ -1581,9 +1656,9 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     lineHeight: lineHeight.caption,
   },
   list: { flex: 1 },
-  gridContent: { paddingBottom: spacing.xl, paddingHorizontal: spacing.lg },
-  gridRow: { gap: spacing.md, marginBottom: spacing.lg },
-  gridCell: { alignItems: 'center', gap: spacing.sm },
+  gridFrame: { flex: 1, marginHorizontal: spacing.lg - spacing.md / 2 },
+  gridContent: { paddingBottom: spacing.xl },
+  gridCell: { alignItems: 'center', gap: spacing.sm, marginHorizontal: spacing.md / 2, marginBottom: spacing.lg },
   thumbZone: { alignItems: 'center', height: 112, justifyContent: 'center', width: '100%' },
   docThumb: {
     backgroundColor: colors.surfaceElevated,

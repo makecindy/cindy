@@ -8,18 +8,42 @@ public final class CindyBackgroundWorkModule: Module {
   public func definition() -> ModuleDefinition {
     Name("CindyBackgroundWork")
 
-    AsyncFunction("begin") { () -> [String: Int] in
-      self.lastId += 1
-      let id = self.lastId
-      var task = UIBackgroundTaskIdentifier.invalid
-      task = UIApplication.shared.beginBackgroundTask(withName: "cindy.notification-action") { [weak self] in
-        self?.tasks.removeValue(forKey: id)
-        UIApplication.shared.endBackgroundTask(task)
+    Events("onUploadProgress", "onUploadComplete", "onTaskExpiring")
+
+    OnCreate {
+      CindyBackgroundUploadManager.shared.setObservers(
+        onProgress: { [weak self] transferId, totalBytesSent, totalBytesExpectedToSend in
+          self?.sendEvent("onUploadProgress", [
+            "transferId": transferId,
+            "totalBytesSent": Double(totalBytesSent),
+            "totalBytesExpectedToSend": Double(totalBytesExpectedToSend),
+          ])
+        },
+        onComplete: { [weak self] result in
+          self?.sendEvent("onUploadComplete", result.toDictionary())
+        }
+      )
+      CindyBackgroundUploadManager.shared.ensureSessionAttached()
+    }
+
+    OnDestroy {
+      CindyBackgroundUploadManager.shared.setObservers(onProgress: nil, onComplete: nil)
+      if Thread.isMainThread {
+        self.endAllTasks()
+      } else {
+        DispatchQueue.main.async {
+          self.endAllTasks()
+        }
       }
-      guard task != .invalid else { return ["id": 0, "remainingMs": 0] }
-      self.tasks[id] = task
-      let remaining = UIApplication.shared.backgroundTimeRemaining
-      return ["id": id, "remainingMs": remaining > 3_600 ? -1 : Int(max(0, remaining) * 1_000)]
+    }
+
+    AsyncFunction("begin") { () -> [String: Int] in
+      return self.beginTask(named: "cindy.notification-action", emitExpiringEvent: false)
+    }.runOnQueue(.main)
+
+    AsyncFunction("beginExpiring") { (name: String?) -> [String: Int] in
+      let taskName = (name?.isEmpty == false) ? name! : "cindy.background-work"
+      return self.beginTask(named: taskName, emitExpiringEvent: true)
     }.runOnQueue(.main)
 
     AsyncFunction("end") { (id: Int) in
@@ -80,10 +104,115 @@ public final class CindyBackgroundWorkModule: Module {
         "hasKeyWindow": hasKeyWindow,
       ]
     }.runOnQueue(.main)
+
+    AsyncFunction("startUpload") { (options: [String: Any], promise: Promise) in
+      guard let transferId = options["transferId"] as? String,
+            let url = options["url"] as? String,
+            let fileUri = options["fileUri"] as? String else {
+        promise.reject("INVALID_UPLOAD_ARGS", "Missing transferId, url, or fileUri")
+        return
+      }
+      let method = (options["method"] as? String) ?? "PUT"
+      let rawHeaders = (options["headers"] as? [String: Any]) ?? [:]
+      var headers: [String: String] = [:]
+      for (key, value) in rawHeaders {
+        if let text = value as? String {
+          headers[key] = text
+        }
+      }
+      let disableRedirects = (options["disableRedirects"] as? Bool) ?? false
+      let spec = CindyBackgroundUploadRequest(
+        transferId: transferId,
+        url: url,
+        fileUri: fileUri,
+        method: method,
+        headers: headers,
+        disableRedirects: disableRedirects
+      )
+      CindyBackgroundUploadManager.shared.startUpload(spec) { outcome in
+        switch outcome {
+        case .success(let result):
+          promise.resolve(result.toDictionary())
+        case .failure(let error):
+          promise.reject("UPLOAD_START_FAILED", error.localizedDescription)
+        }
+      }
+    }
+
+    AsyncFunction("getUploadResult") { (transferId: String, promise: Promise) in
+      CindyBackgroundUploadManager.shared.getUploadResult(transferId: transferId) { payload in
+        promise.resolve(payload)
+      }
+    }
+
+    AsyncFunction("attachUpload") { (transferId: String, promise: Promise) in
+      CindyBackgroundUploadManager.shared.attachUpload(transferId: transferId) { result in
+        promise.resolve(result?.toDictionary())
+      }
+    }
+
+    AsyncFunction("cancelUpload") { (transferId: String, promise: Promise) in
+      CindyBackgroundUploadManager.shared.cancelUpload(transferId: transferId) {
+        promise.resolve(nil)
+      }
+    }
+
+    AsyncFunction("acknowledgeUpload") { (transferId: String, promise: Promise) in
+      CindyBackgroundUploadManager.shared.acknowledgeUpload(transferId: transferId) {
+        promise.resolve(nil)
+      }
+    }
+
+    AsyncFunction("listActiveUploadIds") { (promise: Promise) in
+      CindyBackgroundUploadManager.shared.listActiveUploadIds { ids in
+        promise.resolve(ids)
+      }
+    }
+
+    AsyncFunction("finishBackgroundEvents") { () in
+      CindyBackgroundUploadManager.shared.finishBackgroundEvents()
+    }
+  }
+
+  private func beginTask(named name: String, emitExpiringEvent: Bool) -> [String: Int] {
+    lastId += 1
+    let id = lastId
+    var task = UIBackgroundTaskIdentifier.invalid
+    task = UIApplication.shared.beginBackgroundTask(withName: name) { [weak self] in
+      guard let self else {
+        if task != .invalid {
+          UIApplication.shared.endBackgroundTask(task)
+        }
+        return
+      }
+      if emitExpiringEvent {
+        self.handleTaskExpiring(id: id)
+      } else {
+        self.end(id)
+      }
+    }
+    guard task != .invalid else { return ["id": 0, "remainingMs": 0] }
+    tasks[id] = task
+    let remaining = UIApplication.shared.backgroundTimeRemaining
+    return ["id": id, "remainingMs": remaining > 3_600 ? -1 : Int(max(0, remaining) * 1_000)]
+  }
+
+  private func handleTaskExpiring(id: Int) {
+    guard tasks[id] != nil else { return }
+    sendEvent("onTaskExpiring", ["id": id])
+    end(id)
   }
 
   private func end(_ id: Int) {
     guard let task = tasks.removeValue(forKey: id) else { return }
     UIApplication.shared.endBackgroundTask(task)
+  }
+
+  private func endAllTasks() {
+    let activeTasks = Array(tasks.values)
+    tasks.removeAll()
+    for task in activeTasks {
+      UIApplication.shared.endBackgroundTask(task)
+    }
   }
 }

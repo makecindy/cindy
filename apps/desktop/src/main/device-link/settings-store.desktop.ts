@@ -1,10 +1,18 @@
 import { withAvailabilityPolicyMutation } from './providerShareAvailabilityPolicy.js';
 
 import { app } from 'electron';
-import { createDeviceLinkSettingsStore } from "./settings-store.js";
+import { resolveAttachedServiceProfile } from '../attachedClientDataCore.js';
+import { createDesktopDeviceLinkSettingsStore, getRemoteControlAccountForSession, observeDesktopControlSettings } from "./settings-store.js";
 export type * from "./settings-store.js";
-export const { inspectDeviceLinkSettings, readDeviceLinkSettings, onDeviceLinkSettingChanged, updateDeviceLinkSetting, writeDeviceLinkSetting, readLastKnownDeviceNames, writeLastKnownDeviceNames, setDeviceControlEnabled, setPeerPathPreference, rememberLastKnownDeviceName, forgetLastKnownDeviceName, normalizeCachedDeviceName, isPlaceholderDeviceName, __testing } = createDeviceLinkSettingsStore({
-getUserDataDir: () => app.getPath('userData'),
+const desktopSettings = createDesktopDeviceLinkSettingsStore({
+getUserDataDir: () => resolveAttachedServiceProfile(app.getPath('userData')),
 withAvailabilityPolicyMutation: (providerId, work) => withAvailabilityPolicyMutation(providerId, work),
 preserveUnreadable: false,
+getRemoteControlAccount: () => getRemoteControlAccountForSession(),
 });
+
+export const { activateRemoteControlAccount, inspectDeviceLinkSettings, readDeviceLinkSettings, onDeviceLinkSettingChanged, updateDeviceLinkSetting, writeDeviceLinkSetting, readLastKnownDeviceNames, writeLastKnownDeviceNames, setDeviceControlEnabled, setPeerPathPreference, rememberLastKnownDeviceName, forgetLastKnownDeviceName, normalizeCachedDeviceName, isPlaceholderDeviceName, __testing } = desktopSettings;
+
+export function observeDesktopDeviceControl(profile: string) {
+  return observeDesktopControlSettings(desktopSettings, profile);
+}

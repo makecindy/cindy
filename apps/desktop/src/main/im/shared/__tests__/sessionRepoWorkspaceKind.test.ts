@@ -269,6 +269,7 @@ describe('workspaceKind 在复活 / upsert 冲突时的归属', () => {
       undefined,
       'telegram',
       route,
+      { newTask: true },
     );
 
     laneDir = PROJECT_DIR;
@@ -319,6 +320,7 @@ describe('workspaceKind 在复活 / upsert 冲突时的归属', () => {
     const followsProject = await laneRepo.prepareNewSession('bot1', 'g/oc_1');
     expect(followsProject).toMatchObject({ model: 'claude-opus-5-5', effort: 'xhigh', permissionMode: 'bypassPermissions' });
     expect(followsProject.defaultRouteFingerprint).toBe('fp-project');
+    expect(resolveProject).toHaveBeenCalledWith(undefined, { newTask: true });
     expect(permissionModeFor).toHaveBeenLastCalledWith('g/oc_1', 'bypassPermissions', 'bot1');
 
     fixedRoute = { agentKind: 'codex', model: 'gpt-6.2-sol', providerId: null, agentDeviceId: null, effort: 'low' };
@@ -341,6 +343,27 @@ describe('workspaceKind 在复活 / upsert 冲突时的归属', () => {
     expect(await kindOf(created.id)).toBe('project');
     expect(await kindOf(again.id)).toBe('dialogue');
     expect(again.workingDir).toBe(MANAGED_DIR);
+  });
+});
+
+describe('清空上下文时丢弃列表计数缓存', () => {
+  it('三条清空路径都让下一次列表读取按清空触发器删除后的真实条数重新计数', async () => {
+    const { clearContext, resetSessionToDefaults } = await import('../sessionRepo');
+    const created = await repo().createSession('bot1', 'u1');
+    const seed = () => db.update(sessions).set({ listPreview: 'old', listMessageCount: 4 }).where(eq(sessions.id, created.id));
+    const cached = async () => (await db.select().from(sessions).where(eq(sessions.id, created.id)))[0]!;
+
+    await seed();
+    await clearContext(created.id);
+    expect(await cached()).toMatchObject({ listPreview: null, listMessageCount: null });
+
+    await seed();
+    await switchSessionWorkingDir(created.id, PROJECT_DIR, 'project');
+    expect(await cached()).toMatchObject({ listPreview: null, listMessageCount: null });
+
+    await seed();
+    await resetSessionToDefaults(created.id, {} as ImOrchestratorConfig, undefined, 'telegram');
+    expect(await cached()).toMatchObject({ listPreview: null, listMessageCount: null });
   });
 });
 

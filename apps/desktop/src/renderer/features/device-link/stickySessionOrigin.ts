@@ -2,6 +2,10 @@ import { getSessionDeviceId } from './remoteProjectsStore';
 
 const lastKnown = new Map<string, string>();
 
+export function clearStickySessionOrigin(sessionId: string): void {
+  lastKnown.delete(sessionId);
+}
+
 export function getStickySessionDeviceId(sessionId: string | null | undefined): string | undefined {
   if (!sessionId) return undefined;
   const fresh = getSessionDeviceId(sessionId);

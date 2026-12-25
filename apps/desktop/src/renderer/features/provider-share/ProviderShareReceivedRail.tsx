@@ -36,6 +36,7 @@ import { useReceivedShareNoteOwner } from './receivedShareNotes';
 import { useProviderShareSource } from './providerShareSource';
 import { ShareAvatar } from './ShareAvatar';
 import { SharedProviderGroupStatus } from './SharedProviderGroupStatus';
+import { ProviderShareModelSettingsDialog } from './ProviderShareModelSettingsDialog';
 
 type ReceivedStatus = 'active' | 'paused' | 'offline' | 'needs-update';
 
@@ -138,7 +139,7 @@ export function ProviderShareReceivedRailGroup({
   );
 }
 
-function useCredentialConsent(shareId: string) {
+function useCredentialConsent(shareId: string, leaving: boolean) {
   const { t } = useTranslation();
   const [skip, setSkip] = useState<boolean | null>(null);
   const [saving, setSaving] = useState(false);
@@ -148,6 +149,7 @@ function useCredentialConsent(shareId: string) {
   const command: Window['electronAPI']['providerShare']['command'] = (value) =>
     (source.current?.command ?? window.electronAPI.providerShare.command)(value);
   useEffect(() => {
+    if (leaving) return;
     savingRef.current = false;
     setSkip(null);
     setSaving(false);
@@ -173,7 +175,7 @@ function useCredentialConsent(shareId: string) {
       window.removeEventListener('focus', onFocusOrVisible);
       document.removeEventListener('visibilitychange', onFocusOrVisible);
     };
-  }, [shareId]);
+  }, [shareId, leaving]);
   const update = (next: boolean) => {
     const currentRevision = ++revision.current;
     savingRef.current = true;
@@ -226,7 +228,8 @@ export function ProviderShareReceivedDetail({ share, taskUsage }: { share: Provi
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
   const [leaving, setLeaving] = useState(false);
-  const credentialConsent = useCredentialConsent(share.shareId);
+  const [configuringModel, setConfiguringModel] = useState<{ id: string; name: string } | null>(null);
+  const credentialConsent = useCredentialConsent(share.shareId, leaving);
   const source = useProviderShareSource();
   const status = receivedStatus(share);
   const isPluginEngine = pluginEngineKeyFromProviderId(share.providerId) !== null;
@@ -234,7 +237,7 @@ export function ProviderShareReceivedDetail({ share, taskUsage }: { share: Provi
   const catalog = useDeviceProviders(!isPluginEngine && status === 'active' ? catalogDeviceId : undefined);
   const pluginCatalogue = useRemotePluginEngines(
     isPluginEngine && status === 'active' ? catalogDeviceId : undefined,
-    true,
+    'once',
   );
   const provider = isPluginEngine
     ? null
@@ -314,7 +317,7 @@ export function ProviderShareReceivedDetail({ share, taskUsage }: { share: Provi
   else if (catalog.loading) body = t('providerShare.received.modelsLoading');
   else if (models.length === 0) body = t('providerShare.received.modelsEmpty');
 
-  const taskHeader = useProviderTaskHeader(taskUsage, { provider: provider ?? undefined, providerName: share.providerLabel, pluginModels: isPluginEngine ? models : undefined });
+  const taskHeader = useProviderTaskHeader(taskUsage, { providerName: share.providerLabel });
   return (
     <div ref={taskHeader.rootRef} data-testid="provider-share-received-detail" className="flex min-h-0 flex-1 flex-col overflow-y-auto">
       <ProviderAccountHeader
@@ -396,7 +399,7 @@ export function ProviderShareReceivedDetail({ share, taskUsage }: { share: Provi
         <div className="ml-auto flex shrink-0 items-center">
           <Switch
             checked={credentialConsent.skip === true}
-            disabled={!(source?.allows?.('set-credential-consent') ?? !source?.readOnly) || credentialConsent.skip === null || credentialConsent.saving}
+            disabled={leaving || !(source?.allows?.('set-credential-consent') ?? !source?.readOnly) || credentialConsent.skip === null || credentialConsent.saving}
             aria-label={t('providerShare.received.credentialConsent.ariaLabel', {
               name: share.owner.displayName,
               provider: share.providerLabel,
@@ -417,6 +420,10 @@ export function ProviderShareReceivedDetail({ share, taskUsage }: { share: Provi
           title={t('providerShare.received.modelsTitle')}
           models={models}
           note={body}
+          onConfigure={!isPluginEngine && !source?.readOnly && provider
+            ? (model) => setConfiguringModel(model)
+            : undefined}
+          configureLabel={t('providerShare.received.modelSettings.configureAction')}
           onRefresh={status === 'active'
             ? (isPluginEngine
                 ? () => pluginCatalogue.refresh()
@@ -437,6 +444,19 @@ export function ProviderShareReceivedDetail({ share, taskUsage }: { share: Provi
           testId="provider-share-received-models"
         />
       </div>
+      {provider && configuringModel && (
+        <ProviderShareModelSettingsDialog
+          open={true}
+          onOpenChange={(next) => {
+            if (!next) setConfiguringModel(null);
+          }}
+          provider={provider}
+          providerLabel={share.providerLabel}
+          agentDeviceId={catalogDeviceId}
+          modelId={configuringModel.id}
+          modelName={configuringModel.name}
+        />
+      )}
     </div>
   );
 }

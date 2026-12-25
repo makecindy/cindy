@@ -1,4 +1,9 @@
-import type { ProviderShareMemberBudget } from './providerShareBudget.js';
+import type {
+  ProviderShareMemberBudget,
+  ProviderShareMemberTokenLimit,
+  ProviderShareMemberTokenLimitStatus,
+  ProviderShareMemberTokenLimitView,
+} from './providerShareBudget.js';
 import type { RemoteAgentLimits, RemoteAgentLimitsView } from './remoteAgentLimits';
 import type { RemoteModelAccessView, RemoteModelSelection } from './remoteModelAccess';
 
@@ -8,6 +13,7 @@ import type {
   ProviderShareReceived,
   ProviderShareRequestItem,
   ProviderShareRequestState,
+  ProviderShareUnusedLink,
 } from '@cindy/device-link';
 import type { DataOwnerPushStamp } from './dataOwnerPush';
 import type { ProviderShareInsights, ProviderShareQuotaAccountResult, ProviderShareVisibility } from './providerShareInsights';
@@ -87,6 +93,7 @@ export interface ProviderShareReshareView {
 
 export interface ProviderShareMemberView extends ProviderShareMember {
   note?: string | null;
+  tokenLimit?: ProviderShareMemberTokenLimitStatus | null;
   lastUsedAt: number | null;
   runningTasks: number;
   models: ProviderShareModelUsageView[];
@@ -100,6 +107,7 @@ export interface ProviderShareOwnedView {
   createdAt: string;
   members: ProviderShareMemberView[];
   requests: ProviderShareRequestItem[];
+  links?: ProviderShareUnusedLink[];
 }
 
 export interface ProviderPartyUsageView {
@@ -166,6 +174,10 @@ export type ProviderShareCommand =
   | { action: 'set-fast-policy'; providerId: string; allowFast: boolean }
   | { action: 'get-model-access'; providerId: string; memberId?: string }
   | { action: 'set-model-access'; providerId: string; memberId?: string; models: RemoteModelSelection; memberBudget?: ProviderShareMemberBudget | null }
+  | { action: 'get-member-token-limit'; providerId: string; memberId: string }
+  | { action: 'set-member-token-limit'; providerId: string; memberId: string; tokenLimit: ProviderShareMemberTokenLimit | null }
+  | { action: 'get-owner-token-limit'; providerId: string }
+  | { action: 'set-owner-token-limit'; providerId: string; tokenLimit: ProviderShareMemberTokenLimit | null }
   | { action: 'get-visibility'; providerId: string }
   | { action: 'set-visibility'; providerId: string; visibility: Partial<ProviderShareVisibility> }
   | { action: 'quota-account'; providerId: string }
@@ -178,6 +190,7 @@ export type ProviderShareCommand =
   | { action: 'own-usage'; providerId: string; range: ProviderShareUsageRange }
   | { action: 'usage-history'; providerId: string }
   | { action: 'create-link'; providerId: string }
+  | { action: 'revoke-link'; linkId: string }
   | { action: 'approve' | 'reject'; requestId: string }
   | { action: 'set-member'; memberId: string; status: 'pause' | 'resume' | 'remove' }
   | { action: 'set-member-note'; memberId: string; note: string }
@@ -202,6 +215,10 @@ export interface ProviderShareCommandResult {
   'set-fast-policy': { supported: boolean; allowFast: boolean };
   'get-model-access': RemoteModelAccessView;
   'set-model-access': RemoteModelAccessView;
+  'get-member-token-limit': ProviderShareMemberTokenLimitView;
+  'set-member-token-limit': ProviderShareMemberTokenLimitView;
+  'get-owner-token-limit': ProviderShareMemberTokenLimitView;
+  'set-owner-token-limit': ProviderShareMemberTokenLimitView;
   'get-visibility': ProviderShareVisibility;
   'set-visibility': ProviderShareVisibility;
   'quota-account': ProviderShareQuotaAccountResult;
@@ -214,6 +231,7 @@ export interface ProviderShareCommandResult {
   'own-usage': ProviderOwnUsageView;
   'usage-history': ProviderUsageHistoryView;
   'create-link': ProviderShareLinkCreated;
+  'revoke-link': { ok: true };
   approve: { ok: true };
   reject: { ok: true };
   'set-member': { ok: true };
@@ -240,4 +258,12 @@ export function isProviderShareAgentDeviceId(value: string | null | undefined): 
 export function providerShareIdOfAgentDeviceId(value: string | null | undefined): string | null {
   if (typeof value !== 'string' || !value.startsWith(PROVIDER_SHARE_AGENT_DEVICE_PREFIX)) return null;
   return value.slice(PROVIDER_SHARE_AGENT_DEVICE_PREFIX.length) || null;
+}
+
+export const PROVIDER_SHARE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,121}$/;
+
+export function isRemoteAgentDeviceSource(value: string | null | undefined): boolean {
+  if (!value || value.trim() !== value) return false;
+  if (!isProviderShareAgentDeviceId(value)) return true;
+  return PROVIDER_SHARE_ID_PATTERN.test(providerShareIdOfAgentDeviceId(value) ?? '');
 }

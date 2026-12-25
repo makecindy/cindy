@@ -21,7 +21,7 @@ import { authorizePluginHostToolCall, clearHostToolProviders, createHostToolRunt
 import { createTaskToolCallAuthorizer } from '../../maker-ipc/taskToolCallAuthorizer.js';
 import { captureTaskActionSyncGuard, captureTaskActionDeliveryGuard, hasTaskActionAuthorization, bindTaskActionInput, taskActionInputGuard } from '../../maker-ipc/taskActionAuthorization.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
-import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
+import { createGhostProductionCallbacks, hostAgentRequests, hostCardDelivery } from './ghostProductionCallbacksFixture.js';
 import { findGhostTargetForInstanceIdIn } from '../ghostAvailability.js';
 import { createGhostPageBridge } from '../../../shared/ghostPageBridge.js';
 import type { HostToolCaller, HostToolRuntime, SchedulerMcpDeps, SshHostSnapshotLike } from '@cindy/mcps';
@@ -325,6 +325,57 @@ it.each(['get_provider_usage_history', 'get_provider_group'])('requires usage in
   expect(call).toHaveBeenCalledOnce();
 });
 
+it('requires discovery permission for host_devices without a session and suppresses revoked replies', async () => {
+  const f = fixture();
+  let revoke = false;
+  const listDevices = vi.fn(async () => {
+    if (revoke) f.ghost.enabled = false;
+    return {
+      devices: [
+        { deviceId: 'local', deviceName: 'Local', local: true, online: true, available: true },
+        { deviceId: 'studio-1', deviceName: 'Studio', local: false, online: true, available: true },
+      ],
+      crossDeviceAvailable: true,
+    };
+  });
+  const ports: PluginHostToolPorts = { ...f.ports, createRuntime: (_server, caller) => {
+    const server = createXdtHelperMcpServer(
+      { hostServices: { list: () => ({ scope: 'local', services: [] }), listDevices }, authorizeCall: authorizePluginHostToolCall },
+      { agentKind: 'codex', workingDir: '', hostCaller: caller },
+    );
+    return { ...server.hostTools, close: () => server.close() };
+  } };
+  const request = (args: Record<string, unknown> = {}) => handlePluginHostToolRequest('dashboard', {
+    type: 'host-tool-request', server: 'cindy_helper', tool: 'host_devices', args,
+  }, () => true, ports);
+
+  f.ghost.manifest.agent!.hostTools = ['usage'];
+  expect(code(await request())).toBe('PERMISSION_DENIED');
+  f.ghost.manifest.agent!.hostTools = ['history'];
+  expect(code(await request())).toBe('PERMISSION_DENIED');
+  expect(listDevices).not.toHaveBeenCalled();
+
+  f.ghost.manifest.agent!.hostTools = ['discovery'];
+  expect(code(await request({ extra: true }))).toBe('INVALID_ARGS');
+  expect(listDevices).not.toHaveBeenCalled();
+
+  const allowed = await request();
+  expect(allowed.isError).not.toBe(true);
+  expect(JSON.parse(allowed.content[0].type === 'text' ? allowed.content[0].text : '{}')).toMatchObject({
+    ok: true,
+    crossDeviceAvailable: true,
+    devices: [
+      { deviceId: 'local', local: true, online: true, available: true },
+      { deviceId: 'studio-1', local: false, online: true, available: true },
+    ],
+  });
+
+  revoke = true;
+  const late = await request();
+  expect(code(late)).toBe('PERMISSION_DENIED');
+  expect(JSON.stringify(late)).not.toContain('studio-1');
+});
+
 describe('installed group approval', () => {
   it.each([
     { server: 'cindy_helper', tool: 'list_sessions', group: 'history', args: { limit: 10 } },
@@ -449,6 +500,7 @@ describe('plugin Host tool entry', () => {
     const handles: Array<SandboxHandle & { gone(): void }> = [];
     const noop = () => {};
     const retire = vi.fn(async () => {});
+    const cancelMediaPreferences = vi.fn();
     const gate = { admit: () => null, retire };
     const deps = { GhostRuntime, pluginRetirement: gate,
       electronSandboxAdapter: { create() {
@@ -472,6 +524,8 @@ describe('plugin Host tool entry', () => {
       options: { publish: noop, onPluginStopped: disposePluginHostTools, chromium: { available: true } },
       dispatcher: { onRuntimeState: noop },
       isCurrent: () => true, profileHoldMessage: () => null, desktopPause: null, closed: false, publish: noop,
+      cardDelivery: hostCardDelivery(), agentRequests: hostAgentRequests(), pipeQueries: { cancelMediaPreferences },
+      routineEvents: { stateChanged: noop },
     }).runtime;
     const ghost = fixture().ghost;
     try {
@@ -479,9 +533,11 @@ describe('plugin Host tool entry', () => {
       expect((await old.call('status')).content[0]).toMatchObject({ text: '1' });
       await runtime.spawn(ghost);
       expect((await old.call('status')).content[0]).toMatchObject({ text: '2' });
+      expect(cancelMediaPreferences).not.toHaveBeenCalled();
       if (action === 'stop') runtime.stop('dashboard');
       if (action === 'crash') handles.at(-1)!.gone();
       if (action === 'update') await runtime.spawn({ ...ghost, manifest: { ...ghost.manifest, version: '2.0.0' }, approval: { state: 'approved', revision: 'r2' } });
+      if (environment === 'host') expect(cancelMediaPreferences).toHaveBeenCalledWith('dashboard');
       expect(retire).not.toHaveBeenCalled();
       await expect(old.call('status')).rejects.toThrow('CONNECTION_CLOSED');
       if (action !== 'update') await runtime.spawn(ghost);

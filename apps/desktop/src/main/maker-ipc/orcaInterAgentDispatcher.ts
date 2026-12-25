@@ -2,7 +2,7 @@ import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import type { PlanOrcaRosterNote } from './orcaTeamRosterNote.js';
 import type { DirectInputRecoveryReceipt } from './agent-input-coordinator.js';
 import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
-import { createQueuedAcceptedCallbacks } from './queuedAcceptedCallbacks.js';
+import { createQueuedAcceptedCallbacks, type QueuedAcceptedCallbackContext } from './queuedAcceptedCallbacks.js';
 import {
   formatAgentMessage,
   formatOrcaCommunicationMessage,
@@ -13,7 +13,7 @@ import {
   type OrcaReportOutcome,
 } from '@cindy/orca-workflow';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT } from '@cindy/maker-core';
-import { restoreAutoReviewUserIntent, type AutoReviewHistory } from './autoReviewUserIntent.js';
+import { restoreDelegatedAutoReviewIntent, type AutoReviewHistory } from './autoReviewUserIntent.js';
 import type { AgentKind, EngineKind, SessionSendOptions, SessionSendResult, UserMessage } from '@cindy/maker-core';
 
 import type {
@@ -74,6 +74,8 @@ export interface DispatchOrcaInterAgentMessageParams {
   senderMessageClientId?: string;
   queueNoticeIfCurrent?: () => boolean;
   autoBridge?: true;
+  followUpEvent?: { agentText: string };
+  verifyQueueNotice?: () => Promise<boolean>;
   hostContinuation?: (item: AgentInputQueuedMessage) => boolean;
   delivery?: 'queue' | 'steer';
   silent?: boolean;
@@ -135,10 +137,12 @@ export type OrcaInterAgentSendToSessionInternalResult =
         | 'UNSUPPORTED_CAPABILITY'
         | 'BUDGET_MODEL_REQUIRES_API_MODE'
         | 'PROVIDER_ROUTE_UNAVAILABLE'
+        | 'MODEL_CATALOG_UNCONFIRMED'
         | 'LEAD_NOT_SUPPORTED'
         | 'WORKTREE_UNAVAILABLE'
         | 'DELIVERY_UNKNOWN'
         | 'PERMISSION_DENIED'
+        | 'REQUEST_CANCELLED'
         | 'INTERNAL';
       message: string;
     };
@@ -192,6 +196,8 @@ export interface OrcaInterAgentDispatcherDeps<TSessionMeta> {
   hasSavedModelChoice?: (sessionId: string) => Promise<boolean>;
   applyPendingAgentSwitch?: (sessionId: string) => Promise<void>;
   hasPendingAgentSwitch?: (sessionId: string) => boolean;
+  hasLiveModelGroupRoute?: (sessionId: string) => Promise<boolean>;
+  prepareLiveModelGroupRoute?: (sessionId: string, hasImages: boolean) => Promise<unknown>;
   peekPendingHandoff?: (sessionId: string) => Promise<string | null>;
   consumePendingHandoff?: (sessionId: string) => void;
   steerControlInput?: (
@@ -199,6 +205,7 @@ export interface OrcaInterAgentDispatcherDeps<TSessionMeta> {
     item: AgentInputQueuedMessage,
     expectedTurn: { session: object; turnGeneration: number },
   ) => Promise<ControlSteerOutcome>;
+  shouldDeferRemoteAutoBridge?: (route: OrcaInterAgentSessionRowSnapshot) => boolean;
   shouldQueueNewTurn: (sessionId: string, orcaReport?: boolean) => boolean;
   hasSendToSessionLock: (sessionId: string) => boolean;
   withSendToSessionLock?: <T>(sessionId: string, task: () => Promise<T>) => Promise<T>;
@@ -213,7 +220,7 @@ export interface OrcaInterAgentDispatcherDeps<TSessionMeta> {
     meta: TSessionMeta,
     inheritTargetPlanMode?: boolean,
   ) => Promise<AgentInputCreateOpts>;
-  enqueueQueuedMessage: (sessionId: string, item: AgentInputQueuedMessage, onQueueOwned?: () => void, isNoticeCurrent?: () => boolean) => void | Promise<void>;
+  enqueueQueuedMessage: (sessionId: string, item: AgentInputQueuedMessage, onQueueOwned?: () => void, isNoticeCurrent?: () => boolean, verifyNotice?: () => Promise<boolean>) => void | Promise<void>;
   reserveNextQueuedMessage: (
     sessionId: string,
     item: AgentInputQueuedMessage,
@@ -256,7 +263,7 @@ export interface OrcaInterAgentDispatcher {
   ) => Promise<DispatchOrcaInterAgentMessageResult>;
   registerQueuedOrcaInterAgentAcceptedCallback: (
     clientId: string,
-    accepted: () => void | Promise<void>,
+    accepted: (context?: QueuedAcceptedCallbackContext) => void | Promise<void>,
     rollback?: (reason?: 'cancelled-before-dispatch') => void | Promise<void>,
     commit?: () => void | Promise<void>,
   ) => void;
@@ -342,17 +349,19 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
       (workerRolePromise ??= resolveOrcaWorkerRole(deps, params));
     const reportSummary = normalizeOrcaReportSummary(params.reportSummary);
     const reportOutcome = normalizeOrcaReportOutcome(params.reportOutcome);
-    const buildAgentMessageText = async (): Promise<string> => params.hostContinuation
-      ? params.rawContent
-      : formatOrcaAgentText({
-          source: params.source,
-          rawContent: params.rawContent,
-          reportId: clientId,
-          workerId: params.workerId,
-          workerRole: await resolveRole(),
-          summary: reportSummary,
-          outcome: reportOutcome,
-        });
+    const buildAgentMessageText = async (): Promise<string> => params.followUpEvent
+      ? params.followUpEvent.agentText
+      : params.hostContinuation
+        ? params.rawContent
+        : formatOrcaAgentText({
+            source: params.source,
+            rawContent: params.rawContent,
+            reportId: clientId,
+            workerId: params.workerId,
+            workerRole: await resolveRole(),
+            summary: reportSummary,
+            outcome: reportOutcome,
+          });
     const persistedContent = params.hostContinuation
       ? params.rawContent
       : formatOrcaCommunicationMessage(params.source, params.rawContent);
@@ -473,7 +482,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         : null,
     };
     const resolveSenderLabel = async (): Promise<string> =>
-      (await resolveRole()) ?? params.senderLabel;
+      params.followUpEvent ? params.senderLabel : (await resolveRole()) ?? params.senderLabel;
     const resolveOrigin = async (): Promise<NonNullable<AgentInputQueuedMessage['origin']>> => {
       const [senderLabel, senderSessionId] = await Promise.all([
         resolveSenderLabel(),
@@ -489,6 +498,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         ...(senderSessionId ? { senderSessionId } : {}),
         ...(senderMessageClientId ? { senderMessageClientId } : {}),
         ...(params.autoBridge ? { autoBridge: true } : {}),
+        ...(params.followUpEvent ? { followUpEvent: true } : {}),
         ...(params.source === 'worker' && reportSummary ? { reportSummary } : {}),
         ...(params.source === 'worker' && reportOutcome ? { reportOutcome } : {}),
       };
@@ -505,11 +515,15 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         agentMessageText: await buildAgentMessageText(),
         persistedContent,
         origin: await resolveOrigin(),
-        createOpts,
+        createOpts: params.autoBridge === true && dbRow.agentDeviceId
+          ? { ...createOpts, agentDeviceId: dbRow.agentDeviceId } : createOpts,
         ...(imageFiles.length ? { files: imageFiles } : {}),
         ...(params.silent === true ? { silent: true } : {}),
       });
-      if (params.source === 'worker' && params.workerId) {
+      if (params.followUpEvent) {
+        queued.durableDelivery = true;
+        queued.toolsDisabled = true;
+      } else if (params.source === 'worker' && params.workerId) {
         queued.orcaReportDelivery = { workerId: params.workerId };
         queued.durableDelivery = true;
       }
@@ -523,6 +537,8 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         if (params.hostContinuation) {
           if (!params.hostContinuation(queued)) throw new Error('Startup continuation was superseded');
           onQueueOwned();
+        } else if (params.verifyQueueNotice) {
+          await deps.enqueueQueuedMessage(params.targetSessionId, queued, onQueueOwned, params.queueNoticeIfCurrent, params.verifyQueueNotice);
         } else if (params.queueNoticeIfCurrent) {
           await deps.enqueueQueuedMessage(params.targetSessionId, queued, onQueueOwned, params.queueNoticeIfCurrent);
         } else {
@@ -552,6 +568,8 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
     if (params.hostContinuation) return enqueueQueuedMessage('orca startup continuation queued');
     if (params.queueNoticeIfCurrent) return enqueueQueuedMessage('orca blocked input notice queued');
 
+    const deferAutoBridge = () => params.autoBridge === true && deps.shouldDeferRemoteAutoBridge?.(dbRow) === true;
+    if (deferAutoBridge()) return enqueueQueuedMessage('orca automatic report queued until wake');
     const liveTurn = deps.getLiveSession(params.targetSessionId);
     if (params.delivery === 'steer' && liveTurn?.isTurnRunning?.() === true) {
       if (params.silent === true) {
@@ -641,6 +659,8 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
       const sendToInternal = async (): Promise<DispatchOrcaInterAgentMessageResult> => {
         const message = await buildAgentMessageText();
         const origin = await resolveOrigin();
+        const userMessage = deps.useHostSendTransaction ? await agentMessageTextWithImages() : undefined;
+        if (deferAutoBridge()) return enqueueQueuedMessage('orca automatic report queued until wake');
         deliveryAttempt.started = true;
         const result = await deps.sendToSessionInternal({
           autoReviewUserText: { kind: 'delegated-continuation' },
@@ -652,7 +672,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
           onAcceptedRollback: params.onAcceptedRollback,
           onAcceptedCommit: params.onAcceptedCommit,
           origin,
-          ...(deps.useHostSendTransaction ? { userMessage: await agentMessageTextWithImages() } : {}),
+          ...(userMessage !== undefined ? { userMessage } : {}),
         });
         if (result.ok) {
           if (result.wakeKind === 'queued') {
@@ -700,7 +720,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         });
       };
       const dispatchLive = async (): Promise<DispatchOrcaInterAgentMessageResult | null> => {
-        if (params.source === 'worker' && deps.shouldQueueNewTurn(params.targetSessionId, true)) {
+        if (deferAutoBridge() || (params.source === 'worker' && deps.shouldQueueNewTurn(params.targetSessionId, true))) {
           return enqueueQueuedMessage('orca report queued after input boundary changed');
         }
         if ((params.source === 'lead' && deps.hasPendingSameAgentSelection?.(params.targetSessionId))
@@ -717,6 +737,21 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         }
         if (deps.hasPendingAgentSwitch?.(params.targetSessionId)) {
           throw new Error('Agent switch is still pending; retry the send after recovery');
+        }
+        const beforeRouting = deps.getLiveSession(params.targetSessionId);
+        if (beforeRouting?.isTurnRunning?.()) {
+          return enqueueQueuedMessage('orca input queued before model group routing');
+        }
+        if (beforeRouting && params.reportClientId) {
+          if ((deps.prepareLiveModelGroupRoute && !deps.hasLiveModelGroupRoute)
+            || await deps.hasLiveModelGroupRoute?.(params.targetSessionId)) {
+            return enqueueQueuedMessage('orca report queued before model group routing');
+          }
+        } else if (beforeRouting && deps.prepareLiveModelGroupRoute) {
+          await deps.prepareLiveModelGroupRoute(params.targetSessionId, imageFiles.length > 0);
+          if (deps.hasPendingAgentSwitch?.(params.targetSessionId)) {
+            return enqueueQueuedMessage('orca input queued for model group switch');
+          }
         }
         await deps.prepareUnhealthySession?.(params.targetSessionId);
         const targetAgentKind = deps.getLiveSession(params.targetSessionId)?.agentKind;
@@ -749,7 +784,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
           context: params.meta.context,
           origin,
           shouldDefer: params.source === 'worker'
-            ? () => deps.shouldQueueNewTurn(params.targetSessionId, true) : undefined,
+            ? () => deferAutoBridge() || deps.shouldQueueNewTurn(params.targetSessionId, true) : undefined,
           onSendAttempt: () => { deliveryAttempt.started = true; },
           onAccepted: () => runAccepted(true),
         });
@@ -1015,7 +1050,7 @@ async function sendPersistedUserMessageToSession<TSessionMeta>(
   const { session, dbContent, agentMessage, clientId = deps.createId(), source, context, origin, onAccepted } = params;
   let turnChangeSetStarted = false;
   let rejected = false;
-  const humanIntent = restoreAutoReviewUserIntent(await deps.readAutoReviewHistory?.(session.id) ?? []);
+  const humanIntent = restoreDelegatedAutoReviewIntent(await deps.readAutoReviewHistory?.(session.id) ?? []);
   const pendingHandoff = await deps.peekPendingHandoff?.(session.id);
   const handoffMessage = pendingHandoff
     ? prependHandoffToUserMessage(agentMessage, pendingHandoff) as UserMessage

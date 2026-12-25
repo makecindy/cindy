@@ -89,6 +89,30 @@ describe('capabilities data source', () => {
     } finally { await server.close(); }
   });
 
+  it('explains the develop-on-one-computer, test-on-another workflow in each related capability', async () => {
+    const server = createXdtHelperMcpServer({}, sessionCtx);
+    try {
+      for (const key of ['remote-and-mobile', 'self-management', 'computer-use']) {
+        const payload = parsePayload(await server.hostTools.call('get_capabilities', { key }));
+        const { detail } = payload.capability as { detail: string };
+        expect(detail, key).toContain('远程桌面适合人工看屏、登录和直接交互');
+        expect(detail, key).toContain('send_to_session 指定 device');
+        expect(detail, key).toContain('检出、构建、测试和桌面自动操作');
+        expect(detail, key).toContain('Windows 上自动操作默认关闭，无需额外系统权限');
+        expect(detail, key).toContain('开启后只对新开或重启的会话生效（Claude Code 的 MCP 列表在会话启动时固定）');
+        expect(detail, key).toContain('改走远程桌面或请用户在目标机协助');
+        expect(detail, key).toContain('不继承源端路径');
+        expect(detail, key).toContain('结果和文件留在目标机');
+        expect(detail, key).toContain('控制端可在对话中查看返回的远端文件/图片');
+        expect(detail, key).toContain('目标机可访问的 Git 仓库检出或外部方式同步');
+        expect(detail, key).toContain('不能把本机文件随消息带到另一台电脑');
+        expect(detail, key).toContain('list_machines 只能说明电脑是否在线可达');
+        expect(detail, key).toContain('不能确认远程桌面或自动操作是否就绪');
+        expect(detail, key).toContain('到目标机任务里用本地能力/设置入口检查');
+      }
+    } finally { await server.close(); }
+  });
+
   it('points Feishu data requests at the public plugin first and the internal plugin as its fallback', async () => {
     const server = createXdtHelperMcpServer({}, sessionCtx);
     try {
@@ -100,6 +124,11 @@ describe('capabilities data source', () => {
       expect(feishu.detail).toContain('以 ghost_list 里已安装并启用的为准');
       expect(feishu.detail).not.toContain('ghost_info({ghost_id:"xd-feishu"})');
       expect((await read('plugins')).detail).toContain('feishu(飞书数据;未安装时为企业档 xd-feishu)');
+      const slack = await read('slack-integration');
+      expect(slack.oneLiner).toContain('slack 插件');
+      expect(slack.detail).toContain('connect_account({kind:"plugin", id:"slack"})');
+      expect(slack.detail).toContain('cindy_slack');
+      expect((await read('plugins')).detail).toContain('slack(Slack 工作区读写)');
     } finally { await server.close(); }
   });
 

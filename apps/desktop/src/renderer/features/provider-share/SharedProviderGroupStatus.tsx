@@ -11,7 +11,24 @@ import {
 
 import { Button } from '@/components/ui/button';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, isDataOwnerIdCurrent } from '@/contexts/dataOwnerGeneration';
-import { invokeModelCatalog } from '@/lib/invokeModelCatalog';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
+import {
+  canProbeModelCatalogTransport,
+  invalidateModelCatalogTransportProbe,
+  invokeModelCatalog,
+  isModelCatalogAccessRevokedError,
+  isModelCatalogNotConnectedError,
+  isModelCatalogOfflineError,
+  isModelCatalogTargetDisconnected,
+  isModelCatalogTargetRevoked,
+  MODEL_CATALOG_TARGET_ACCESS_REVOKED,
+  MODEL_CATALOG_TARGET_OFFLINE,
+  modelCatalogTransportDeviceId,
+  modelCatalogTransportErrorMessage,
+  probeModelCatalogTransportReady,
+  requiresPrimaryDeviceLink,
+} from '@/lib/invokeModelCatalog';
 
 const REFRESH_MS = 15_000;
 const COPY = 'providerShare.received.groupStatus';
@@ -31,48 +48,167 @@ export function SharedProviderGroupStatus({
   useEffect(() => {
     let cancelled = false;
     let pending = false;
+    let queuedReload = false;
+    let queuedTransportRecovery = false;
+    let needsTransportRecovery = false;
+    let requestRevision = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const owner = getDataOwnerGeneration();
+    const transportDeviceId = modelCatalogTransportDeviceId(deviceId);
+    const primaryTransport = requiresPrimaryDeviceLink(deviceId);
     const current = () => !cancelled && isDataOwnerIdCurrent(owner);
+    const handleRevoked = () => {
+      requestRevision += 1;
+      needsTransportRecovery = true;
+      queuedReload = false;
+      queuedTransportRecovery = false;
+      clearTimeout(timer);
+      if (current()) {
+        setSnapshot((previous) => ({ ...previous, states: null }));
+        setFailed(true);
+        setLoading(false);
+      }
+    };
+    const requestReload = (transportRecoveryOnly = false) => {
+      if (!current() || !isVisible()) return;
+      if (pending) {
+        if (transportRecoveryOnly) queuedTransportRecovery = true;
+        else queuedReload = true;
+        return;
+      }
+      void reload();
+    };
     const reload = async () => {
       if (!current() || pending || !isVisible()) return;
       clearTimeout(timer);
+      queuedReload = false;
+      queuedTransportRecovery = false;
+      const rev = ++requestRevision;
       const generation = getDataOwnerGeneration();
-      const canApply = () => current() && isDataOwnerGenerationCurrent(generation);
+      const canApply = () => current() && isDataOwnerGenerationCurrent(generation) && rev === requestRevision;
       pending = true;
       setLoading(true);
       try {
-        const raw = await invokeModelCatalog(window.electronAPI.deviceLink, deviceId, 'maker:provider:list', [
+        const dl = window.electronAPI?.deviceLink;
+        if (!dl) throw new Error('device-link IPC not available');
+        if (isModelCatalogTargetRevoked(deviceId)) {
+          needsTransportRecovery = true;
+          throw new Error(MODEL_CATALOG_TARGET_ACCESS_REVOKED);
+        }
+        if (isModelCatalogTargetDisconnected(deviceId)) {
+          needsTransportRecovery = true;
+          throw new Error(MODEL_CATALOG_TARGET_OFFLINE);
+        }
+        if (canProbeModelCatalogTransport(dl, deviceId)) {
+          const status = await probeModelCatalogTransportReady(dl, deviceId);
+          if (!canApply()) return;
+          if (status !== 'ready') {
+            needsTransportRecovery = true;
+            throw new Error(modelCatalogTransportErrorMessage(status));
+          }
+        }
+        const raw = await invokeModelCatalog(dl, deviceId, 'maker:provider:list', [
           { [PROVIDER_SHARE_GROUP_STATUS_REQUEST]: true },
         ]) as { providers?: Array<{ id?: string }> };
         if (!canApply()) return;
         const provider = Array.isArray(raw?.providers) ? raw.providers.find((entry) => entry?.id === providerId) : null;
         if (!provider) throw new Error('Shared provider missing');
         const states = readProviderShareGroupStatus(provider);
+        needsTransportRecovery = false;
         setSnapshot({ size: readProviderShareGroupSize(provider),
           states: readProviderMetadataContinuity(raw)?.stale ? states?.map(() => 'unknown') ?? null : states });
         setFailed(false);
-      } catch {
+      } catch (error) {
+        if (
+          isModelCatalogNotConnectedError(error)
+          || isModelCatalogOfflineError(error)
+          || isModelCatalogAccessRevokedError(error)
+        ) {
+          needsTransportRecovery = true;
+        }
         if (!canApply()) return;
         setSnapshot((previous) => ({ ...previous, states: null }));
         setFailed(true);
       } finally {
         pending = false;
         if (current()) {
-          setLoading(false);
-          if (!compact && isVisible()) timer = setTimeout(() => void reload(), REFRESH_MS);
+          if (isVisible() && (queuedReload || (queuedTransportRecovery && needsTransportRecovery))) {
+            void reload();
+          } else {
+            setLoading(false);
+            if (!compact && isVisible() && (!primaryTransport || !needsTransportRecovery)) {
+              timer = setTimeout(() => void reload(), REFRESH_MS);
+            }
+          }
         }
       }
     };
     const onVisibility = () => {
       clearTimeout(timer);
-      if (isVisible()) void reload();
+      if (isVisible()) requestReload(false);
     };
+    const dl = window.electronAPI?.deviceLink;
+    const offStatus = primaryTransport
+      ? dl?.onStatusChanged?.(({ status, directDataDeviceIds }) => {
+          if (status === 'online' || directDataDeviceIds?.includes(transportDeviceId)) {
+            if (needsTransportRecovery || pending) requestReload(true);
+          }
+        })
+      : undefined;
+    const offReopened = primaryTransport
+      ? dl?.onPeerLinkReopened?.((event) => {
+          if (event.deviceId === transportDeviceId) {
+            invalidateModelCatalogTransportProbe(event.deviceId);
+            if (needsTransportRecovery || pending) requestReload(true);
+          }
+        })
+      : undefined;
+    const offControl = primaryTransport
+      ? dl?.onControlTargetChanged?.((event) => {
+          if (event.deviceId === transportDeviceId && event.enabled && (needsTransportRecovery || pending)) {
+            requestReload(true);
+          }
+        })
+      : undefined;
+    const offAccessRevoked = primaryTransport
+      ? dl?.onAccessRevoked?.((event) => {
+          if (event.deviceId !== transportDeviceId) return;
+          handleRevoked();
+        })
+      : undefined;
+    let wasDisconnected = isModelCatalogTargetDisconnected(deviceId);
+    const offDisconnected = primaryTransport
+      ? remoteProjectsStore.subscribe(() => {
+          const disconnected = isModelCatalogTargetDisconnected(deviceId);
+          if (disconnected === wasDisconnected) return;
+          wasDisconnected = disconnected;
+          if (!disconnected && (needsTransportRecovery || pending)) requestReload(true);
+        })
+      : undefined;
+    let wasRevoked = isModelCatalogTargetRevoked(deviceId);
+    const offRevoked = primaryTransport
+      ? revokedDevicesStore.subscribe(() => {
+          const revoked = isModelCatalogTargetRevoked(deviceId);
+          if (revoked === wasRevoked) return;
+          wasRevoked = revoked;
+          if (revoked) {
+            handleRevoked();
+            return;
+          }
+          if (needsTransportRecovery || pending) requestReload(true);
+        })
+      : undefined;
     void reload();
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      offStatus?.();
+      offReopened?.();
+      offControl?.();
+      offAccessRevoked?.();
+      offDisconnected?.();
+      offRevoked?.();
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, [deviceId, providerId, refresh, compact]);

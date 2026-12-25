@@ -81,6 +81,17 @@ describe('dingtalk session identity', () => {
   });
 });
 
+describe('dingtalk rich output', () => {
+  it('renders interactions as cards on the DingTalk client instead of text replies', () => {
+    const im = {} as DingTalkIM;
+    const adapter = buildDingTalkAdapter(im, CONFIG);
+    expect(adapter.output.kind).toBe('rich-card');
+    expect(adapter.output.im).toBe(im);
+    expect(adapter.im).toBe(im);
+    expect(adapter.handleTextInteraction).toBeUndefined();
+  });
+});
+
 describe('dingtalk turn permission boundary', () => {
   const adapter = buildDingTalkAdapter({} as DingTalkIM, CONFIG);
   const baseEvent = {
@@ -149,13 +160,61 @@ describe('dingtalk teammate-owned connection', () => {
     const personalGuestPolicy = personal.turnPermissionPolicyFor?.(guestEvent);
     expect(adapter.turnPermissionPolicyFor?.(ownerEvent)).toBeUndefined();
     expect(companionGuestPolicy).toBeDefined();
-    expect(personalOwnerPolicy).toBeDefined();
+    expect(personalOwnerPolicy).toBeUndefined();
     expect(personalGuestPolicy).toBeDefined();
     expect(adapter.turnPermissionPolicyFor?.({ messageId: 'dm' } as IMMessageEvent)).toBeUndefined();
-    expect(personal.turnPolicyOptionalForMode?.('bypassPermissions', personalOwnerPolicy!)).toBe(true);
-    expect(personal.turnPolicyOptionalForMode?.('auto', personalOwnerPolicy!)).toBe(false);
-    expect(personal.turnPolicyOptionalForMode?.('bypassPermissions', personalGuestPolicy!)).toBe(false);
-    expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', companionGuestPolicy!)).toBe(false);
+    expect(personal.turnPolicyOptionalForMode?.('bypassPermissions', personalGuestPolicy!) ?? false).toBe(false);
+    expect(adapter.turnPolicyOptionalForMode?.('bypassPermissions', companionGuestPolicy!) ?? false).toBe(false);
+  });
+
+  it('scopes channelToolScopeFor to verified owner identity and invalidates on connection or owner changes', () => {
+    let owner = 'owner-1';
+    let status: { kind: 'connected'; appId: string } | { kind: 'idle' } = { kind: 'connected', appId: 'ding-app' };
+    let companion: string | null = null;
+    let eventCurrent = true;
+    const adapter = buildDingTalkAdapter(
+      { getOwnerUserId: () => owner, getStatus: () => status } as unknown as DingTalkIM,
+      CONFIG,
+      { companionBotId: () => companion },
+    );
+    const dmOwner = adapter.channelToolScopeFor?.({
+      channelName: 'dingtalk', senderId: 'owner-1', chatId: 'conv-dm', contextId: 'ding-app', messageId: 'm1',
+      text: 'hi', attachments: [], unsupported: [],
+      assertCurrent: () => { if (!eventCurrent) throw new Error('STALE'); },
+    });
+    expect(dmOwner).toEqual({
+      channel: 'dingtalk', botId: 'ding-app', laneUserId: 'owner-1', chatId: 'conv-dm', chatKind: 'direct',
+      requesterIsOwner: true, companion: false, assertCurrent: expect.any(Function),
+    });
+    expect(adapter.channelToolScopeFor?.({
+      channelName: 'dingtalk', senderId: 'stranger', chatId: 'conv-guest', contextId: 'ding-app', messageId: 'm2',
+      text: 'hi', attachments: [], unsupported: [],
+    })).toMatchObject({ chatKind: 'direct', requesterIsOwner: false });
+    expect(adapter.channelToolScopeFor?.({
+      channelName: 'dingtalk', senderId: 'g/conv-1', chatId: 'conv-1', contextId: 'ding-app', messageId: 'm3',
+      text: 'hi', attachments: [], unsupported: [],
+    })).toMatchObject({ chatKind: 'group', requesterIsOwner: false });
+    expect(adapter.channelToolScopeFor?.({
+      channelName: 'dingtalk', senderId: 'g/conv-1', chatId: 'conv-1', contextId: 'ding-app', messageId: 'm4',
+      text: 'hi', attachments: [], unsupported: [], speaker: { id: 'owner-1', name: 'Owner', isOwner: true },
+    })).toMatchObject({ chatKind: 'group', requesterIsOwner: true });
+    expect(adapter.channelToolScopeFor?.({
+      channelName: 'dingtalk', senderId: '   ', chatId: '   ', contextId: 'ding-app', messageId: 'm5',
+      text: 'hi', attachments: [], unsupported: [],
+    })).toBeUndefined();
+
+    expect(() => dmOwner?.assertCurrent?.()).not.toThrow();
+    owner = 'owner-2';
+    expect(() => dmOwner?.assertCurrent?.()).toThrow('DINGTALK_OWNER_CHANGED');
+    owner = 'owner-1';
+    status = { kind: 'idle' };
+    expect(() => dmOwner?.assertCurrent?.()).toThrow('DINGTALK_CONNECTION_CHANGED');
+    status = { kind: 'connected', appId: 'ding-app' };
+    companion = 'bot-mia';
+    expect(() => dmOwner?.assertCurrent?.()).toThrow('DINGTALK_SCOPE_COMPANION_CHANGED');
+    companion = null;
+    eventCurrent = false;
+    expect(() => dmOwner?.assertCurrent?.()).toThrow('STALE');
   });
 });
 
@@ -217,11 +276,14 @@ describe('dingtalk group window', () => {
       commitFinal: vi.fn(async () => undefined),
     } as unknown as DingTalkIM;
     const adapter = buildDingTalkAdapter(im, CONFIG);
-    if (adapter.output.kind !== 'chunked-text') throw new Error('expected chunked-text output');
+    if (adapter.output.kind !== 'rich-card' || !adapter.output.commitFinal) throw new Error('expected rich-card output');
 
     await adapter.prepareAgentTurnText?.(groupEvent('m-1', '服务器又挂了', '李四', false));
-    await adapter.output.commitFinal({ userId: 'g/conv-1', text: '我先看下日志', terminal: 'done' });
-    await adapter.output.commitFinal({ userId: 'g/conv-1', text: '运行出错', terminal: 'error' });
+    await adapter.output.commitFinal({
+      userId: 'g/conv-1', text: '我先看下日志', terminal: 'done', inputMessageId: 'm-1', progressMessageId: 'cindy_ai_1',
+    });
+    await adapter.output.commitFinal({ userId: 'g/conv-1', text: '运行出错', terminal: 'error', inputMessageId: 'm-1' });
+    expect(im.commitFinal).toHaveBeenNthCalledWith(1, expect.objectContaining({ progressMessageId: 'cindy_ai_1' }));
 
     expect(
       sqlite.prepare('SELECT provider, chat_name, author, is_bot FROM hook_group_messages ORDER BY id').all(),

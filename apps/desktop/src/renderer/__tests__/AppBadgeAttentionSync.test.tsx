@@ -1,19 +1,20 @@
 // @vitest-environment jsdom
-import { cleanup, render, renderHook } from '@testing-library/react';
+import { act, cleanup, render, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentIslandCompanionChatRead, AgentIslandCompanionChatsInput } from '../../shared/agentIsland';
 import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush';
 
 const state = vi.hoisted(() => ({
-  sessions: ['a', 'b', 'c'].map((id) => ({ id, status: 'active' })) as { id: string; status: string; source?: string }[],
-  history: null as { id: string; status: string; source?: string }[] | null,
-  remoteSessions: [] as { id: string; status: string; source?: string; deviceLinkDeviceId?: string }[],
+  sessions: ['a', 'b', 'c'].map((id) => ({ id, status: 'active' })) as Record<string, unknown>[],
+  history: null as Record<string, unknown>[] | null,
+  remoteSessions: [] as Record<string, unknown>[],
   attention: new Map<string, string>([
     ['a', 'done'],
     ['b', 'done'],
     ['c', 'done'],
   ]),
   empty: new Map(),
+  localActivities: new Map<string, unknown>(),
   running: new Map<string, { isRunning: boolean }>(),
   starting: new Set<string>(),
   background: new Set<string>(),
@@ -45,10 +46,16 @@ vi.mock('@/features/bots/botReadState', () => ({
   getBotLastReadAtMap: () => ({}),
   markBotRead: botState.markRead,
 }));
-vi.mock('@/features/bots/useRemoteBots', () => ({ useRemoteBotSync: () => {}, useRemoteBots: () => botState.remote, markRemoteBotRead: botState.markRemoteRead }));
+vi.mock('@/features/bots/useRemoteBots', () => ({
+  useRemoteBotSync: () => {},
+  useRemoteBots: () => botState.remote,
+  useRemoteCindyIds: () => new Set<string>(),
+  markRemoteBotRead: botState.markRemoteRead,
+}));
 vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => ({}) }));
 vi.mock('@/contexts/dataOwnerGeneration', () => ({
   getDataOwnerGeneration: () => state.owner,
+  subscribeDataOwnerGeneration: () => () => {},
   isDataOwnerPushCurrent: (stamp: { dataOwnerId: string; ownerGeneration: number }) =>
     stamp.dataOwnerId === state.owner.dataOwnerId && stamp.ownerGeneration === state.owner.generation,
   isDataOwnerGenerationCurrent: (owner: typeof state.owner) =>
@@ -79,35 +86,69 @@ vi.mock('@/features/device-link/remoteProjectsStore', () => ({
     getVisibleMergedRemoteSessions: () => state.remoteSessions,
     getSessionDeviceId: () => undefined,
   },
+  useRemoteFailedScheduleRows: () => new Set<string>(),
 }));
 vi.mock('@/features/cc-agent/hooks/useAutomationScheduleSessionIndex', () => ({
   usePublishedAutomationScheduleSessionIndex: () => state.empty,
+  useLocalFailedScheduleSessionIds: () => new Set<string>(),
 }));
 vi.mock('@/features/device-link/remoteSessionActivityStore', () => ({
   getRemoteSessionActivity: () => undefined,
   getRemoteSessionActivityRevision: () => 0,
   subscribeRemoteSessionActivity: () => () => {},
+  remoteActionableActivityKey: (sessionId: string, deviceId: string) => `${deviceId}:${sessionId}`,
+  useActionableRemoteSessionActivities: () => new Map(),
 }));
+const emptySet = vi.hoisted(() => new Set<string>());
 vi.mock('@/lib/makerChatStore', () => ({
-  makerChatStore: { subscribeAll: () => () => {}, getRunningSnapshot: () => state.running },
+  makerChatStore: {
+    subscribeAll: () => () => {},
+    getRunningSnapshot: () => state.running,
+    subscribePendingIssueConfirmSessionIds: () => () => {},
+    getPendingIssueConfirmSessionIds: () => emptySet,
+  },
 }));
 vi.mock('@/lib/sessionAttentionStore', () => ({
   useSessionAttentionKinds: () => state.attention,
   getSessionAttentionKinds: () => state.attention,
   subscribeSessionAttention: () => () => undefined,
 }));
-vi.mock('@/state/agentIslandActivity', () => ({ useAgentIslandActivityMap: () => state.empty }));
-vi.mock('@/lib/orcaSessionIdentity', () => ({ isOrcaWorkerSession: () => false }));
+vi.mock('@/state/agentIslandActivity', () => ({
+  useAgentIslandActivityMap: () => state.localActivities,
+  useActionableAgentIslandActivities: () => state.localActivities,
+}));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { resolvedLanguage: 'en' } }),
 }));
 
 import { AppBadgeAttentionSync } from '../components/layout/AppBadgeAttentionSync';
+import {
+  persistCreators,
+  persistHideIm,
+  persistHideTaskCreated,
+  persistLastActivity,
+} from '../features/cc-agent/hooks/helpers/sidebarFilterCore';
 import { useSessionDisplayRunningState } from '../features/cc-agent/hooks/useSessionDisplayRunningState';
+import { useTaskListMode } from '../hooks/useTaskListMode';
 import { useNavigationAttention } from '../lib/navigationAttentionStore';
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
+  const modeHook = renderHook(useTaskListMode);
+  act(() => {
+    modeHook.result.current.setMode('tasks');
+  });
+  modeHook.unmount();
+  persistHideTaskCreated(false, 'tasks');
+  persistHideTaskCreated(false, 'inbox');
+  persistHideIm(false, 'tasks');
+  persistHideIm(false, 'inbox');
+  persistCreators('all', state.owner.dataOwnerId, 'tasks');
+  persistCreators('all', state.owner.dataOwnerId, 'inbox');
+  persistLastActivity('all', 'tasks');
+  persistLastActivity('all', 'inbox');
+  vi.useRealTimers();
   botState.bots = []; botState.unread = {}; botState.groups = []; botState.unreadGroups = new Set(); botState.remote = [];
   vi.unstubAllGlobals();
   state.publish.mockClear();
@@ -118,6 +159,7 @@ afterEach(() => {
   state.sessions = ['a', 'b', 'c'].map((id) => ({ id, status: 'active' }));
   state.history = null;
   state.remoteSessions = [];
+  state.localActivities = new Map();
   state.running = new Map();
   state.starting = new Set();
   state.background = new Set();
@@ -252,6 +294,45 @@ describe('app badge projection lifecycle', () => {
     expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 3 }));
   });
 
+  it.each(['done', 'awaiting', 'error'] as const)('ignores %s from hosted Workers before and after release', (kind) => {
+    vi.stubGlobal('electronAPI', { platform: 'win32', notificationSetAppAttentionCount: state.publish });
+    const lead = {
+      leadDeviceId: 'other',
+      leadDeviceName: 'Other',
+      leadSessionId: 'lead',
+      leadTitle: 'Team',
+      workerLabel: 'Worker',
+    };
+    state.sessions = [
+      { id: 'ordinary', status: 'active' },
+      { id: 'hosted', status: 'active', orcaRole: null, orcaRemoteLead: lead },
+      { id: 'released', status: 'active', orcaRole: null, orcaRemoteLead: { ...lead, releasedAt: 1 } },
+    ];
+    state.attention = new Map();
+    const view = render(<AppBadgeAttentionSync />);
+    const navigation = renderHook(useNavigationAttention);
+    expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({
+      count: 0, sessionIds: ['ordinary', 'hosted', 'released'],
+    }));
+
+    state.publish.mockClear();
+    const workerAttention = new Map([['hosted', kind], ['released', kind]]);
+    state.attention = workerAttention;
+    view.rerender(<AppBadgeAttentionSync />);
+    expect(navigation.result.current.tasks).toBe(0);
+    expect(state.publish).not.toHaveBeenCalled();
+
+    state.attention = new Map(workerAttention).set('ordinary', kind);
+    view.rerender(<AppBadgeAttentionSync />);
+    expect(navigation.result.current.tasks).toBe(1);
+    expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 1, windowsHasNewAttention: true }));
+
+    state.attention = workerAttention;
+    view.rerender(<AppBadgeAttentionSync />);
+    expect(navigation.result.current.tasks).toBe(0);
+    expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 0, windowsHasNewAttention: false }));
+  });
+
   it('tracks starting, background and worker activity through their transitions', () => {
     vi.stubGlobal('electronAPI', { notificationSetAppAttentionCount: state.publish });
     const view = render(<AppBadgeAttentionSync />);
@@ -318,6 +399,77 @@ describe('app badge projection lifecycle', () => {
     render(<AppBadgeAttentionSync />);
     expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 2 }));
     expect(state.publish).toHaveBeenCalledTimes(3);
+  });
+
+  it('resends a badge update that failed when the window regains focus, without repeating a delivered one', async () => {
+    vi.stubGlobal('electronAPI', { platform: 'win32', notificationSetAppAttentionCount: state.publish });
+    const view = render(<AppBadgeAttentionSync />);
+    state.publish.mockClear();
+    state.publish.mockRejectedValueOnce(new Error('synthetic failure'));
+    state.attention = new Map();
+    view.rerender(<AppBadgeAttentionSync />);
+    await act(async () => {});
+    expect(state.publish).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ count: 0 }));
+
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    await act(async () => {});
+    expect(state.publish).toHaveBeenCalledTimes(2);
+    expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 0, windowsHasNewAttention: false }));
+
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    expect(state.publish).toHaveBeenCalledTimes(2);
+  });
+
+  it('resends a failed badge update even when an unchanged total was recalculated meanwhile', async () => {
+    vi.stubGlobal('electronAPI', { platform: 'win32', notificationSetAppAttentionCount: state.publish });
+    const view = render(<AppBadgeAttentionSync />);
+    state.publish.mockClear();
+    let fail!: (error: Error) => void;
+    state.publish.mockReturnValueOnce(new Promise((_resolve, reject) => { fail = reject; }));
+    state.attention = new Map();
+    view.rerender(<AppBadgeAttentionSync />);
+    state.attention = new Map();
+    view.rerender(<AppBadgeAttentionSync />);
+    expect(state.publish).toHaveBeenCalledTimes(1);
+    await act(async () => { fail(new Error('synthetic failure')); });
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    expect(state.publish.mock.calls.map(([snapshot]) => snapshot.count)).toEqual([0, 0]);
+  });
+
+  it('does not resend a failed badge update once a newer one was delivered', async () => {
+    vi.stubGlobal('electronAPI', { platform: 'win32', notificationSetAppAttentionCount: state.publish });
+    const view = render(<AppBadgeAttentionSync />);
+    state.publish.mockClear();
+    let fail!: (error: Error) => void;
+    state.publish.mockReturnValueOnce(new Promise((_resolve, reject) => { fail = reject; }));
+    state.attention = new Map([['a', 'done']]);
+    view.rerender(<AppBadgeAttentionSync />);
+    state.attention = new Map();
+    view.rerender(<AppBadgeAttentionSync />);
+    await act(async () => { fail(new Error('synthetic failure')); });
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    expect(state.publish.mock.calls.map(([snapshot]) => snapshot.count)).toEqual([1, 0]);
+  });
+
+  it('retries the current total after overlapping failures return to the same count', async () => {
+    vi.stubGlobal('electronAPI', { platform: 'win32', notificationSetAppAttentionCount: state.publish });
+    const view = render(<AppBadgeAttentionSync />);
+    state.publish.mockClear();
+    const rejects: ((error: Error) => void)[] = [];
+    const fail = () => new Promise<void>((_resolve, reject) => { rejects.push(reject); });
+    state.publish.mockImplementationOnce(fail).mockImplementationOnce(fail);
+    state.attention = new Map([['a', 'done']]);
+    view.rerender(<AppBadgeAttentionSync />);
+    state.attention = new Map();
+    view.rerender(<AppBadgeAttentionSync />);
+    expect(rejects).toHaveLength(2);
+    await act(async () => { for (const reject of rejects) reject(new Error('synthetic failure')); });
+    state.attention = new Map([['a', 'done']]);
+    view.rerender(<AppBadgeAttentionSync />);
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    await act(async () => {});
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    expect(state.publish.mock.calls.map(([snapshot]) => snapshot.count)).toEqual([1, 0, 1]);
   });
 
   it('waits for the initial task inventory instead of overwriting the badge while loading', () => {
@@ -492,4 +644,277 @@ it.each(['win32', 'linux'] as const)('requests a %s taskbar flash for a new unre
     count: 5,
     windowsHasNewAttention: true,
   }));
+});
+
+it('excludes hidden task-created done sessions in inbox mode while preserving awaiting/error and mode isolation', () => {
+  vi.stubGlobal('electronAPI', { platform: 'darwin', notificationSetAppAttentionCount: state.publish });
+  const childOrigin = { kind: 'session', sessionId: 'parent-1', title: 'Parent' };
+  state.sessions = [
+    { id: 'ordinary', status: 'active', workingDir: '/repo', projectDir: '/repo', workspaceKind: 'project' },
+    { id: 'pr-6896', status: 'active', workingDir: '/repo', projectDir: '/repo', workspaceKind: 'project', createdBySession: childOrigin },
+    { id: 'pr-7029', status: 'active', workingDir: '/repo', projectDir: '/repo', workspaceKind: 'project', createdBySession: childOrigin },
+    { id: 'child-awaiting', status: 'active', workingDir: '/repo', projectDir: '/repo', workspaceKind: 'project', createdBySession: childOrigin },
+    { id: 'child-error', status: 'active', workingDir: '/repo', projectDir: '/repo', workspaceKind: 'project', createdBySession: childOrigin },
+  ];
+  state.attention = new Map([
+    ['ordinary', 'done'],
+    ['pr-6896', 'done'],
+    ['pr-7029', 'done'],
+    ['child-awaiting', 'awaiting'],
+    ['child-error', 'error'],
+  ]);
+
+  const modeHook = renderHook(useTaskListMode);
+  act(() => {
+    modeHook.result.current.setMode('inbox');
+    persistHideTaskCreated(true, 'inbox');
+  });
+
+  render(<AppBadgeAttentionSync />);
+  const navigation = renderHook(useNavigationAttention);
+
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({
+    count: 3,
+    sessionIds: ['ordinary', 'pr-6896', 'pr-7029', 'child-awaiting', 'child-error'],
+  }));
+  expect(navigation.result.current).toEqual({ tasks: 3, teammates: 0 });
+
+  act(() => {
+    modeHook.result.current.setMode('tasks');
+  });
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 5 }));
+  expect(navigation.result.current).toEqual({ tasks: 5, teammates: 0 });
+
+  act(() => {
+    modeHook.result.current.setMode('inbox');
+  });
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 3 }));
+
+  act(() => {
+    persistHideTaskCreated(false, 'inbox');
+  });
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 5 }));
+  expect(navigation.result.current).toEqual({ tasks: 5, teammates: 0 });
+});
+
+it('excludes hidden IM, narrowed creator, and snoozed inbox tasks from the badge while keeping default teammate and pinned sessions', () => {
+  vi.stubGlobal('electronAPI', { platform: 'darwin', notificationSetAppAttentionCount: state.publish });
+  state.sessions = [
+    { id: 'ordinary', status: 'active', workingDir: '/repo', projectDir: '/repo', workspaceKind: 'project' },
+    { id: 'im-task', status: 'active', source: 'feishu', workingDir: '/repo', projectDir: '/repo', workspaceKind: 'project' },
+    { id: 'im-pinned', status: 'active', source: 'feishu', pinnedAt: '2026-12-09T09:00:00.000Z', workingDir: '/repo', projectDir: '/repo', workspaceKind: 'project' },
+    {
+      id: 'teammate-task',
+      status: 'active',
+      workingDir: '/repo',
+      projectDir: '/repo',
+      workspaceKind: 'project',
+      createdBySession: { kind: 'session', sessionId: 'bot-chat', botId: 'bot-1', title: 'Cindy' },
+    },
+    {
+      id: 'snoozed-task',
+      status: 'active',
+      workingDir: '/repo',
+      projectDir: '/repo',
+      workspaceKind: 'project',
+      snoozedUntil: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+    },
+  ];
+  state.attention = new Map([
+    ['ordinary', 'done'],
+    ['im-task', 'done'],
+    ['im-pinned', 'done'],
+    ['teammate-task', 'done'],
+    ['snoozed-task', 'done'],
+  ]);
+
+  const modeHook = renderHook(useTaskListMode);
+  act(() => {
+    modeHook.result.current.setMode('inbox');
+    persistHideIm(true, 'inbox');
+  });
+
+  render(<AppBadgeAttentionSync />);
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 3 }));
+
+  act(() => {
+    persistHideIm(false, 'inbox');
+  });
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 4 }));
+
+  act(() => {
+    persistCreators(['other-bot'], state.owner.dataOwnerId, 'inbox');
+  });
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 1 }));
+
+  act(() => {
+    persistCreators('all', state.owner.dataOwnerId, 'inbox');
+  });
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 4 }));
+
+  act(() => {
+    modeHook.result.current.setMode('tasks');
+  });
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 5 }));
+});
+
+it('updates task-list badges when teammate tasks are hidden and restores unread counts without flashing', () => {
+  vi.stubGlobal('electronAPI', { platform: 'linux', notificationSetAppAttentionCount: state.publish });
+  state.sessions = [{
+    id: 'teammate-task',
+    status: 'active',
+    workingDir: '/repo',
+    projectDir: '/repo',
+    workspaceKind: 'project',
+    createdBySession: { kind: 'session', sessionId: 'bot-chat', botId: 'bot-1', title: 'Cindy' },
+  }];
+  state.attention = new Map([['teammate-task', 'done']]);
+
+  const modeHook = renderHook(useTaskListMode);
+  render(<AppBadgeAttentionSync />);
+  const navigation = renderHook(useNavigationAttention);
+  const expectCounts = (count: number) => {
+    expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count }));
+    expect(navigation.result.current.tasks).toBe(count);
+  };
+  expectCounts(1);
+
+  act(() => persistCreators('none', state.owner.dataOwnerId, 'tasks'));
+  expectCounts(0);
+
+  act(() => modeHook.result.current.setMode('inbox'));
+  expectCounts(1);
+
+  act(() => modeHook.result.current.setMode('tasks'));
+  expectCounts(0);
+
+  act(() => persistCreators('all', state.owner.dataOwnerId, 'tasks'));
+  expectCounts(1);
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ windowsHasNewAttention: false }));
+});
+
+it.each(['win32', 'linux'] as const)(
+  'avoids replaying %s taskbar flash when unhiding old unread tasks, but flashes when a hidden task escalates to error',
+  (platform) => {
+    vi.stubGlobal('electronAPI', { platform, notificationSetAppAttentionCount: state.publish });
+    const childOrigin = { kind: 'session', sessionId: 'parent-1', title: 'Parent' };
+    state.sessions = [
+      { id: 'ordinary', status: 'active', workingDir: '/repo', projectDir: '/repo', workspaceKind: 'project' },
+      { id: 'child-1', status: 'active', workingDir: '/repo', projectDir: '/repo', workspaceKind: 'project', createdBySession: childOrigin },
+      { id: 'child-2', status: 'active', workingDir: '/repo', projectDir: '/repo', workspaceKind: 'project', createdBySession: childOrigin },
+    ];
+    state.attention = new Map([
+      ['ordinary', 'done'],
+      ['child-1', 'done'],
+      ['child-2', 'done'],
+    ]);
+
+    const modeHook = renderHook(useTaskListMode);
+    act(() => {
+      modeHook.result.current.setMode('inbox');
+      persistHideTaskCreated(true, 'inbox');
+    });
+
+    const view = render(<AppBadgeAttentionSync />);
+    expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 1 }));
+
+    state.publish.mockClear();
+    state.attention = new Map([
+      ['ordinary', 'done'],
+      ['child-1', 'error'],
+      ['child-2', 'done'],
+    ]);
+    view.rerender(<AppBadgeAttentionSync />);
+    expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({
+      count: 2,
+      windowsHasNewAttention: true,
+    }));
+
+    state.publish.mockClear();
+    act(() => {
+      persistHideTaskCreated(false, 'inbox');
+    });
+    expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({
+      count: 3,
+      windowsHasNewAttention: false,
+    }));
+  },
+);
+
+it('refreshes lastActivity cutoff on session updates without keeping expired unread tasks in the badge', () => {
+  vi.useFakeTimers();
+  const start = Date.parse('2026-12-09T10:00:00.000Z');
+  vi.setSystemTime(start);
+  vi.stubGlobal('electronAPI', { platform: 'darwin', notificationSetAppAttentionCount: state.publish });
+  state.sessions = [
+    {
+      id: 'aging',
+      status: 'active',
+      workingDir: '/repo',
+      projectDir: '/repo',
+      workspaceKind: 'project',
+      updatedAt: new Date(start - 23 * 60 * 60 * 1000).toISOString(),
+    },
+    {
+      id: 'fresh',
+      status: 'active',
+      workingDir: '/repo',
+      projectDir: '/repo',
+      workspaceKind: 'project',
+      updatedAt: new Date(start - 10 * 60 * 1000).toISOString(),
+    },
+  ];
+  state.attention = new Map([
+    ['aging', 'done'],
+    ['fresh', 'done'],
+  ]);
+
+  act(() => {
+    persistLastActivity('1d', 'tasks');
+  });
+
+  const view = render(<AppBadgeAttentionSync />);
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 2 }));
+
+  vi.setSystemTime(start + 2 * 60 * 60 * 1000);
+  state.sessions = [
+    state.sessions[0],
+    { ...state.sessions[1], updatedAt: new Date(start + 2 * 60 * 60 * 1000).toISOString() },
+  ];
+  view.rerender(<AppBadgeAttentionSync />);
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 1 }));
+});
+
+it('evaluates inbox snooze deadlines against current time when sessions arrive after mount', () => {
+  vi.useFakeTimers();
+  const mountAt = Date.parse('2026-12-09T10:00:00.000Z');
+  const snoozeDeadline = mountAt + 10_000;
+  vi.setSystemTime(mountAt);
+  vi.stubGlobal('electronAPI', { platform: 'darwin', notificationSetAppAttentionCount: state.publish });
+  state.sessions = [];
+  state.attention = new Map([['snoozed', 'done']]);
+
+  const modeHook = renderHook(useTaskListMode);
+  act(() => {
+    modeHook.result.current.setMode('inbox');
+  });
+
+  const view = render(<AppBadgeAttentionSync />);
+  const navigation = renderHook(useNavigationAttention);
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 0 }));
+
+  vi.setSystemTime(snoozeDeadline + 5_000);
+  state.sessions = [
+    {
+      id: 'snoozed',
+      status: 'active',
+      workingDir: '/repo',
+      projectDir: '/repo',
+      workspaceKind: 'project',
+      snoozedUntil: new Date(snoozeDeadline).toISOString(),
+    },
+  ];
+  view.rerender(<AppBadgeAttentionSync />);
+  expect(state.publish).toHaveBeenLastCalledWith(expect.objectContaining({ count: 1 }));
+  expect(navigation.result.current).toEqual({ tasks: 1, teammates: 0 });
 });

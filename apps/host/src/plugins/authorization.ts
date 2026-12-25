@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { GhostOauthAccountManager } from '../../../desktop/src/main/cindy-brain/ghostOauthAccounts.js';
 import { GhostConnectionManager } from '../../../desktop/src/main/cindy-brain/ghostConnections.js';
+import { createGhostReuseAccount } from '../../../desktop/src/main/cindy-brain/ghostReuseAccountCore.js';
 import { GhostSavedCredentialManager } from '../../../desktop/src/main/cindy-brain/ghostSavedCredentials.js';
 import { GhostSetupChangeBus } from '../../../desktop/src/main/cindy-brain/ghostSetupChangeBus.js';
 import { GhostSetupCoordinator } from '../../../desktop/src/main/cindy-brain/ghostSetupCoordinator.js';
@@ -22,15 +23,16 @@ import type { GhostKvStore } from '../../../desktop/src/main/cindy-brain/ghostKv
 import type { createHostPluginSecrets } from './secrets.js';
 import type { createHostPluginIdentity } from './identity.js';
 import { getRemoteOauthContext } from '../../../desktop/src/main/plugin-oauth/context.js';
-import { ConnectionTokenProvider, type IssuedConnectionToken } from '../../../desktop/src/main/cindy-brain/connectionTokenProvider.js';
+import { ConnectionTokenProvider, connectionTokenRequestFor, type IssuedConnectionToken } from '../../../desktop/src/main/cindy-brain/connectionTokenProvider.js';
 import { createMainI18n } from '../../../desktop/src/main/i18n.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { hostOutbound } from '../outbound.mjs';
+import { projectGhostRoster } from './roster-changed.js';
 import { heldCredentialError, holdCredentialFetch } from '../agent/held-credentials.js';
 
 export interface PluginAccountPorts {
   hasLogin(): boolean;
-  post(service: 'oauthBrokerApiBaseUrl' | 'authApiBaseUrl', path: string, body: Record<string, unknown>): Promise<unknown>;
+  post(service: 'oauthBrokerApiBaseUrl' | 'authApiBaseUrl', path: string, body: Record<string, unknown>, allowedErrorCodes?: readonly string[]): Promise<unknown>;
   endpoint(service: 'oauthBrokerApiBaseUrl'): string;
   openExternal(url: string): Promise<void>;
 }
@@ -58,17 +60,23 @@ export function createHostPluginAuthorization(options: {
   const changes = new GhostSetupChangeBus(log);
   const changed = (id: string, source: 'oauth' | 'secret' | 'connection', ref?: string) => {
     assertCurrent(); changes.emit(id, { source, ref });
-    options.publish('ghosts:changed', { ghosts: options.list() });
+    options.publish('ghosts:changed', { ghosts: projectGhostRoster(options.list()) });
   };
   const target = (id: string) => {
     const ghost = getGhost(id);
     return ghost ? installedGhostMutationTargetToken(ghost, owner) : null;
   };
+  let inFlightOps = 0;
+  async function trackOp<T>(work: () => Promise<T>): Promise<T> {
+    inFlightOps += 1;
+    try { return await work(); }
+    finally { inFlightOps -= 1; }
+  }
   function withMutationLock<T>(id: string, task: () => Promise<T> | T): Promise<T> {
     assertCurrent();
-    return withGhostOauthMutationLock(owner, id, root('ghost-install-state', '.oauth-locks', `${id}.lock`), () => {
+    return trackOp(() => withGhostOauthMutationLock(owner, id, root('ghost-install-state', '.oauth-locks', `${id}.lock`), () => {
       assertCurrent(); return task();
-    });
+    }));
   }
   const approvedSource = (id: string, ghost: InstalledGhost | null) => ghost?.enabled && ghost.approval?.state === 'approved'
     ? { instanceKey: id, name: ghost.manifest.name, manifest: ghost.manifest } : null;
@@ -122,7 +130,7 @@ export function createHostPluginAuthorization(options: {
       fetchImpl: refused as unknown as typeof fetch,
       openExternal: refused,
       resolveBrokerPublicUrl: brokerPublicUrl,
-      isTokenBrokerAuthorized: id => roster.readFacts(() => identity.brokerAuthorizedReadOnly(id, lookup)),
+      isTokenBrokerAuthorized: (id, brokerSlug) => roster.readFacts(() => identity.brokerAuthorizedReadOnly(id, lookup, brokerSlug)),
       logger: log,
     });
     return {
@@ -136,9 +144,10 @@ export function createHostPluginAuthorization(options: {
     revision: secret.revision,
     readTail: secret.readGhostSecretTail,
   } });
-  const connectionTokens = new ConnectionTokenProvider({ issue: async audience => {
+  const connectionTokens = new ConnectionTokenProvider({ issue: async (audience, context) => {
     assertCurrent();
-    const result = await account.post('authApiBaseUrl', '/api/auth/connections/token', { audience });
+    const request = connectionTokenRequestFor(audience, context);
+    const result = await account.post('authApiBaseUrl', request.path, request.body, request.allowedErrorCodes);
     assertCurrent(); return result as IssuedConnectionToken;
   } });
   const stores = { secretSaved: secret.ghostSecretSaved, oauth, connections, kv: options.kv };
@@ -173,7 +182,7 @@ export function createHostPluginAuthorization(options: {
       return ghost ? { id: installedGhostStoragePart(ghost), name: ghost.manifest.name,
         ...(ghost.iconDataUrl ? { iconDataUrl: ghost.iconDataUrl } : {}) } : null;
     },
-    executeAction: async args => {
+    executeAction: async args => trackOp(async () => {
       assertCurrent(); args.assertCurrent?.();
       const ghost = getGhost(args.ghostId);
       if (!ghost) return { ok: false, errorCode: 'TARGET_UNAVAILABLE' };
@@ -188,14 +197,14 @@ export function createHostPluginAuthorization(options: {
       });
       remote?.finish(result.ok);
       return result.ok ? { ok: true } : { ok: false, errorCode: mapGhostOauthConnectError(result.error) };
-    },
-    executeInlineAction: async args => {
+    }),
+    executeInlineAction: async args => trackOp(async () => {
       assertCurrent();
       return executeGhostSetupInlineSubmission({ translate: i18n.t, getAssessment: assess,
         getManifest: id => getGhost(id)?.manifest ?? null,
         storeSecret: (...secretArgs) => (held() ? false : secret.storeGhostSecret(...secretArgs)),
         emitChange: (id, key) => changed(id, 'secret', key), logger: log }, args);
-    },
+    }),
     timeoutMessage: () => i18n.t('newChat.pluginSetup.timeout'),
     cancelledMessage: () => i18n.t('newChat.pluginSetup.cancelled'), logger: log,
   });
@@ -210,6 +219,54 @@ export function createHostPluginAuthorization(options: {
   }
   return {
     oauth, oauthReadOnly, connections, connectionTokens, changes, target, assess, bridge, coordinator, withMutationLock, i18n,
+    reuseCredential(id: string, payload: unknown, write: () => void, deliver: () => void) {
+      return trackOp(async () => {
+        let committed = false;
+        function check() {
+          assertCurrent();
+          options.signal.throwIfAborted();
+          if (committed) return deliver();
+          write();
+          if (held()) throw new Error('PLUGIN_PROFILE_HELD');
+        }
+        check();
+        const ghost = getGhost(id);
+        if (!ghost || installedGhostStoragePart(ghost) !== id) throw new Error('PLUGIN_INSTANCE_CHANGED');
+        const reuse = createGhostReuseAccount({
+          find: getGhost, requireAvailable: check, withLock: withMutationLock,
+          saved: {
+            async reuse(...args) {
+              const result = await savedCredentialManager().reuse(...args);
+              committed = result.ok;
+              return result;
+            },
+            disconnect(...args) {
+              check();
+              const result = savedCredentialManager().disconnect(...args);
+              committed = result.ok;
+              return result;
+            },
+          },
+          oauth: {
+            async reuseAccount(...args) {
+              const result = await oauth.reuseAccount(...args);
+              committed = result.ok;
+              return result;
+            },
+            listAccounts: oauth.listAccounts.bind(oauth),
+            disconnectAccount(...args) {
+              check();
+              committed = oauth.disconnectAccount(...args);
+              return committed;
+            },
+          },
+          notify(instance, change) { deliver(); changed(instance, change.source, change.ref); },
+        });
+        const result = await reuse(id, payload, check);
+        deliver();
+        return result;
+      });
+    },
     reuseViews(roster: Parameters<typeof oauthReadOnly>[0], ids: string[]) {
       const source = (id: string) => approvedSource(id, roster.lookup(id));
       const sources = () => ids.flatMap(id => source(id) ?? []);
@@ -252,6 +309,7 @@ export function createHostPluginAuthorization(options: {
     cancelPending() {
       bridge.cleanupAll('session_closed'); cancelActiveGhostOauthFlow(); connectionTokens.clearAll();
     },
+    activeCount: () => inFlightOps + oauth.activeCount(),
     async close() {
       this.cancelPending();
       await coordinator.waitForActionsIdle();

@@ -9,6 +9,7 @@ import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { LedgerDb } from '../ledger';
+import { createBlobStore } from '../blobStore';
 
 let tmpUserData = '';
 
@@ -275,6 +276,40 @@ describe('reconcile(对账:只报不删)', () => {
 });
 
 describe('cleanupTmpFiles(.tmp 残留)', () => {
+  function staleFile() {
+    const dir = path.join(tmpUserData, 'cindy-media', 'blobs', 'ab');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, '.tmp-old');
+    fs.writeFileSync(file, 'stale', { flag: 'wx' });
+    fs.utimesSync(file, 1, 1);
+    return file;
+  }
+
+  it.each([false, true])('does not count a file lost after the age check (pinned=%s)', async pinnedMaintenance => {
+    const store = createBlobStore({ getUserDataDir: () => tmpUserData, pinnedMaintenance });
+    const file = staleFile();
+    const stat = fsp.stat.bind(fsp);
+    const probe = vi.spyOn(fsp, 'stat').mockImplementationOnce(async (...args: Parameters<typeof fsp.stat>) => {
+      const observed = await stat(...args);
+      if (args[0] === file) fs.unlinkSync(file);
+      return observed;
+    });
+    try {
+      expect(await store.cleanupTmpFiles(recycler.TMP_FILE_MAX_AGE_MS)).toEqual({ removed: 0, skipped: 1, freedBytes: 0 });
+      expect(fs.existsSync(file)).toBe(false);
+    } finally { probe.mockRestore(); }
+  });
+
+  it.each([false, true])('counts only the last link after a refused cleanup (pinned=%s)', async pinnedMaintenance => {
+    const store = createBlobStore({ getUserDataDir: () => tmpUserData, pinnedMaintenance });
+    const file = staleFile();
+    fs.linkSync(file, path.join(path.dirname(file), '.tmp-other'));
+    const refuse = () => { throw new Error('Protection changed'); };
+    expect(await store.cleanupTmpFiles(recycler.TMP_FILE_MAX_AGE_MS, 'blobs', refuse))
+      .toEqual({ removed: 0, skipped: 2, freedBytes: 0 });
+    expect(await store.cleanupTmpFiles(recycler.TMP_FILE_MAX_AGE_MS)).toEqual({ removed: 2, skipped: 0, freedBytes: 5 });
+  });
+
   it('只删超龄的 .tmp-*,新的留给在途写入', async () => {
     const seeded = await seedBlob('tmp-host');
     const dir = path.dirname(blobPath(seeded.hash, seeded.ext));
@@ -285,8 +320,8 @@ describe('cleanupTmpFiles(.tmp 残留)', () => {
     const past = new Date(Date.now() - 48 * 60 * 60 * 1000);
     fs.utimesSync(oldTmp, past, past);
 
-    const removed = await blobStore.cleanupTmpFiles(recycler.TMP_FILE_MAX_AGE_MS);
-    expect(removed).toBe(1);
+    const result = await blobStore.cleanupTmpFiles(recycler.TMP_FILE_MAX_AGE_MS);
+    expect(result).toEqual({ removed: 1, skipped: 0, freedBytes: 1 });
     expect(fs.existsSync(oldTmp)).toBe(false);
     expect(fs.existsSync(newTmp)).toBe(true);
   });
@@ -315,6 +350,27 @@ it('scopes automatic remote-file cleanup to its own unpinned cache, rechecking n
 });
 
 describe('shared outbox blob protection', () => {
+  it('keeps a blob referenced by another owner draft until its tombstone is committed', async () => {
+    const { createComposerDraftStore } = await import('../../maker-host/composerDraftsCore.js');
+    const { withOutboxMediaLock, assertOutboxMediaAvailable } = await import('../outboxProtection.js');
+    const { ownerScopedPath } = await import('../../dataOwnerPath.js');
+    const blob = await seedBlob('shared-draft', { ageMs: OLD });
+    const { url } = await blobStore.writeBlob({ buffer: Buffer.from('shared-draft'), mimeType: 'image/png' });
+    const store = createComposerDraftStore({ resolveProfileRoot: () => tmpUserData, resolveOwnerScope: () => 'other',
+      resolveFilePath: () => ownerScopedPath(tmpUserData, 'other', 'composer-drafts.json'),
+      withMediaLock: withOutboxMediaLock, assertMediaAvailable: assertOutboxMediaAvailable });
+    const attachment = { id: 'photo', name: 'photo.png', category: 'image', mimeType: 'image/png', ext: '.png', size: 12, mediaUrl: url };
+    const add = () => store.mutate({ op: 'addAttachment', sessionKey: 'task', attachment }, { caller: 'local' });
+    const clean = () => recycler.deleteZeroRefBlobs({ hashes: [blob.hash], live: new Set() }, db);
+    await add();
+    expect((await clean()).deleted).toBe(0);
+    expect(fs.readFileSync(blobPath(blob.hash, blob.ext))).toEqual(Buffer.from('shared-draft'));
+    await store.clearForLifecycle('task', 'sent');
+    expect((await clean()).deleted).toBe(1);
+    await expect(add()).rejects.toThrow('attachment is unavailable');
+    expect((await store.listSnapshot()).drafts).toEqual([]);
+  });
+
   it.each(['zero-ref', 'cache'] as const)('%s retains the other account’s committed bytes until removal succeeds', async mode => {
     const { createDesktopRemoteOutboxStore } = await import('../../maker-host/remoteOutboxStoreCore.js');
     const { withOutboxMediaLock, assertOutboxMediaAvailable } = await import('../outboxProtection.js');

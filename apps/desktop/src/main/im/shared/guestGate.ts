@@ -1,12 +1,15 @@
+import { createHash } from 'node:crypto';
 import type { IMMessageEvent } from '@cindy/im';
 
 import {
   IM_CHAT_LEGACY_MEMBER_CHANNELS,
   IM_CHAT_MEMBER_BREAKER_LIMIT,
+  IM_CHAT_MEMBER_UNLIMITED,
   type ImChatSettingsChannel,
 } from '../../../shared/imChatSettings.js';
 import { createLogger } from '../../logger.js';
 import { imChatIdOfLane } from './chatLanes.js';
+import { readPersonalChannelChoice } from './personalChannelStore.js';
 import { imChatSource, locallyUsedImChats, type ImChatEntry } from './chatSources.js';
 import {
   imChatMembersAllowed,
@@ -52,6 +55,17 @@ export function ensureImChatMembersSeeded(channel: ImChatSettingsChannel, botId:
   return run;
 }
 
+export function imCompanionChatSettingsBotId(channel: ImChatSettingsChannel, botId: string): string {
+  if (!botId) return botId;
+  const companionId = readPersonalChannelChoice(channel).companionBotId;
+  if (!companionId) return botId;
+  return 'companion.' + createHash('sha256').update(JSON.stringify([botId, companionId])).digest('hex');
+}
+
+export function imChatMemberSettingsBotId(channel: ImChatSettingsChannel, botId: string): string {
+  return channel === 'telegram' || channel === 'dingtalk' ? botId : imCompanionChatSettingsBotId(channel, botId);
+}
+
 export interface PersonalGuestGate {
   admit(event: IMMessageEvent, notify: (text: string) => Promise<void>): Promise<boolean>;
   ownerSpoke(event: IMMessageEvent): void;
@@ -60,18 +74,21 @@ export interface PersonalGuestGate {
 export function createPersonalGuestGate(channel: ImChatSettingsChannel, pausedNotice: () => string): PersonalGuestGate {
   return {
     async admit(event, notify) {
-      const botId = event.contextId;
+      const botId = imChatMemberSettingsBotId(channel, event.contextId);
       const chatId = imChatIdOfLane(channel, event.senderId);
       if (!chatId || !botId) return false;
       void ensureImChatMembersSeeded(channel, botId);
       if (!imChatMembersAllowed(channel, botId, chatId)) return false;
-      if (readImChatSettings(channel, botId, chatId)?.membersPaused) return false;
+      const settings = readImChatSettings(channel, botId, chatId);
+      if (settings?.membersPaused) return false;
+      const limit = settings?.memberLimit ?? IM_CHAT_MEMBER_BREAKER_LIMIT;
+      if (limit === IM_CHAT_MEMBER_UNLIMITED) return true;
       const key = streakKey(channel, botId, chatId);
       const prior = streaks.get(key) ?? 0;
-      if (prior >= IM_CHAT_MEMBER_BREAKER_LIMIT) return false;
+      if (prior >= limit) return false;
       const count = prior + 1;
       streaks.set(key, count);
-      if (count >= IM_CHAT_MEMBER_BREAKER_LIMIT) {
+      if (count >= limit) {
         try {
           writeImChatSettings(channel, botId, chatId, { membersPaused: true }, null);
           streaks.delete(key);
@@ -85,7 +102,7 @@ export function createPersonalGuestGate(channel: ImChatSettingsChannel, pausedNo
       return true;
     },
     ownerSpoke(event) {
-      const botId = event.contextId;
+      const botId = imChatMemberSettingsBotId(channel, event.contextId);
       const chatId = imChatIdOfLane(channel, event.senderId);
       if (!chatId || !botId) return;
       void ensureImChatMembersSeeded(channel, botId);

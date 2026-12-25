@@ -1,6 +1,7 @@
 import type {
   ModelGroupAppliedException,
   ModelGroupAgentKind,
+  ModelGroupResolvedRoute,
   ModelGroupResolveResult,
   ModelGroupRouteNote,
   ModelGroupTraceEntry,
@@ -26,13 +27,18 @@ function formatReset(ms: number, locale: string): string {
 }
 
 export function modelGroupWhyText(
-  entry: Pick<ModelGroupTraceEntry, 'why' | 'quota' | 'limitedUntilMs'> & { sourceName?: string },
+  entry: Pick<ModelGroupTraceEntry, 'why' | 'quota' | 'limitedUntilMs' | 'reservePercent'> & { sourceName?: string },
   t: ModelGroupTranslate,
   locale: string,
   picked?: Pick<ModelGroupTraceEntry, 'why' | 'quota'> | null,
 ): string {
   const left = entry.quota ? Math.max(0, Math.round(100 - entry.quota.usedPercent)) : null;
   const reset = entry.quota?.resetAtMs ? formatReset(entry.quota.resetAtMs, locale) : null;
+  if (entry.why === 'belowReserve') {
+    return typeof entry.reservePercent === 'number' && entry.reservePercent > 0
+      ? t('modelGroups.why.belowReservePercent', { percent: entry.reservePercent })
+      : t('modelGroups.why.belowReserve');
+  }
   if (entry.why === 'expiring') {
     return left !== null && reset
       ? t('modelGroups.why.expiringQuota', { left, reset })
@@ -83,9 +89,10 @@ export function modelGroupSourceLabel(
   locationName: ModelGroupLocationName,
   t: ModelGroupTranslate,
 ): string {
-  return entry.agentDeviceId
-    ? t('newChat.modelSelector.unified.railRemoteProvider', { provider: entry.sourceName, device: locationName(entry.agentDeviceId) })
-    : entry.sourceName;
+  if (!entry.agentDeviceId) return entry.sourceName;
+  const device = locationName(entry.agentDeviceId);
+  if (device.startsWith(`${entry.sourceName} · `)) return device;
+  return t('newChat.modelSelector.unified.railRemoteProvider', { provider: entry.sourceName, device });
 }
 
 export function modelGroupSwitchOfferModelLabel(
@@ -114,6 +121,7 @@ export function buildModelGroupRouteNote(
   t: ModelGroupTranslate,
   locale: string,
   locationName: ModelGroupLocationName,
+  harnessName?: (route: Pick<ModelGroupResolvedRoute, 'agentKind' | 'providerId'>) => string | undefined,
 ): ModelGroupRouteNoteBody | null {
   if (!result || result.outcome === 'missing') return null;
   if (result.outcome !== 'routed') {
@@ -125,7 +133,7 @@ export function buildModelGroupRouteNote(
     modelName: [
       result.modelName,
       modelGroupSourceLabel({ sourceName: result.sourceName, agentDeviceId: result.route.agentDeviceId }, locationName, t),
-      modelGroupHarnessLabel(result.route.agentKind),
+      harnessName?.(result.route) ?? modelGroupHarnessLabel(result.route.agentKind),
     ].filter(Boolean).join(' · '),
     ...(result.route.effort ? { effort: result.route.effort } : {}),
     reason: [

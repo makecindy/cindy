@@ -25,6 +25,18 @@ export function isHistoryViewUnavailable(error: unknown): boolean {
   return /CHANNEL_NOT_ALLOWED|UNSUPPORTED_CAPABILITY|not registered|No handler/i.test(String(error));
 }
 
+export const HISTORY_VIEW_LIMIT_MESSAGES = {
+  'scan-budget': 'History view scan budget exceeded',
+  'split-context': 'History page would split tool context',
+} as const;
+export type HistoryViewLimit = keyof typeof HISTORY_VIEW_LIMIT_MESSAGES;
+
+export function historyViewLimit(error: unknown): HistoryViewLimit | undefined {
+  const message = String(error);
+  return (Object.keys(HISTORY_VIEW_LIMIT_MESSAGES) as HistoryViewLimit[])
+    .find((limit) => message.includes(HISTORY_VIEW_LIMIT_MESSAGES[limit]));
+}
+
 export interface HistoryFileArtifact {
   path: string;
   source: 'tool' | 'command';
@@ -78,9 +90,15 @@ export interface HistoryWorkSummary extends HistoryWorkReference {
   startedAtMs: number;
   endedAtMs: number;
   isStreaming: boolean;
+  hasRunningTools?: boolean;
   messageCount: number;
   toolCount: number;
   revision: string;
+  contentRevision?: string;
+}
+
+export function historyDetailRevision(summary: Pick<HistoryWorkSummary, 'revision' | 'contentRevision'>): string {
+  return summary.contentRevision ?? summary.revision;
 }
 
 export interface DeferredHistoryWork {
@@ -90,6 +108,7 @@ export interface DeferredHistoryWork {
   timelineBoundaries?: readonly Pick<HistoryWorkSummary, 'lastMessageId' | 'endedAtMs' | 'isStreaming'>[];
   setVisible?(expanded: boolean, preview: boolean): () => void;
   livePreview?: boolean;
+  hasRunningTools?: boolean;
   previewComplete?: boolean;
   lines?: readonly HistoryWorkLine[];
   awaitingDetails?: boolean;
@@ -98,6 +117,10 @@ export interface DeferredHistoryWork {
   failed: boolean;
   toggle(): void;
   retry(): void;
+}
+
+export function isFirstHistoryDetailLoad(deferred: Pick<DeferredHistoryWork, 'loading' | 'awaitingDetails'> | undefined): boolean {
+  return deferred?.loading === true && deferred.awaitingDetails === true;
 }
 
 export type HistoryViewItem<TMessage extends HistoryMessageSource> =

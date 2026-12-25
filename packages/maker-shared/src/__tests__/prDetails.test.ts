@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { PrStatusResult } from '../sessionPrRefs';
+import {
+  parsePrRefsChangedPayload,
+  parsePushedPrStatusResult,
+  prStatusContentDigest,
+  type PrStatusResult,
+} from '../sessionPrRefs';
 import {
   PR_DETAIL_MAX_ROWS,
   PrDetailsCache,
@@ -10,6 +15,7 @@ import {
   prCheckElapsedMs,
   prChecksInFlight,
   prCommentSummary,
+  prDetailCheckCounts,
   prDetailKinds,
   prDetailRequestArgs,
   prDetailsSignature,
@@ -69,13 +75,69 @@ describe('normalizePrChecks', () => {
       ['run-shard-4', 'failed'], ['run-shard-2', 'passed'], ['run-shard-3', 'skipped'],
     ]);
   });
+  it('排除被新一轮 PR 工作流替代的已取消任务，即使任务运行名称变化', () => {
+    const check = (databaseId: number, name: string, runNumber: number, conclusion: string,
+      suiteConclusion: string | null, workflowId = 100, event = 'pull_request') => ({
+      ...run(name, 'COMPLETED', conclusion, { databaseId }),
+      checkSuite: {
+        databaseId: runNumber,
+        conclusion: suiteConclusion,
+        app: { slug: 'github-actions' },
+        workflowRun: { event, runNumber, workflow: { databaseId: workflowId, name: 'CI' } },
+      },
+    });
+    const checks = normalizePrChecks(ref, [
+      check(1, "matrix.suite == 'shell' && 'Shell checks'", 10, 'CANCELLED', 'CANCELLED'),
+      check(2, 'Deploy', 10, 'CANCELLED', 'CANCELLED'),
+      check(3, 'Unit tests', 11, 'SUCCESS', null),
+      check(4, 'Latest cancelled job', 11, 'CANCELLED', null),
+      check(5, 'Other workflow', 12, 'CANCELLED', 'CANCELLED', 101),
+      check(6, 'Push job', 9, 'CANCELLED', 'CANCELLED', 100, 'push'),
+      check(7, 'Completed failure', 10, 'FAILURE', 'CANCELLED'),
+      check(8, 'Independently cancelled job', 8, 'CANCELLED', 'FAILURE'),
+    ]);
+    expect(checks.map(({ id }) => id)).toEqual([
+      'run-Completed failure-7', 'run-Independently cancelled job-8', 'run-Latest cancelled job-4',
+      'run-Other workflow-5', 'run-Push job-6', 'run-Unit tests-3',
+    ]);
+  });
+
+  it('keeps both checks from #23134 without inferring a timeout or a dependency from elapsed time or name', () => {
+    const url = 'https://github.com/acme/app/actions/runs/50810711148/job/';
+    const host = 'Host regressions (windows-latest, 3/8)';
+    const checks = normalizePrChecks(ref, [
+      run(host, 'COMPLETED', 'CANCELLED', {
+        startedAt: '2026-12-21T13:32:55Z', completedAt: '2026-12-21T13:53:01Z', detailsUrl: url + '156808813160',
+      }),
+      run('verify', 'COMPLETED', 'FAILURE', { detailsUrl: url + '156860243667' }),
+    ]);
+    expect(checks.map(({ name, state, url }) => [name, state, url])).toEqual([
+      ['CI / ' + host, 'cancelled', url + '156808813160'],
+      ['CI / verify', 'failed', url + '156860243667'],
+    ]);
+  });
+
+  it('keeps an explicit timeout on the latest attempt and a same-name failure in another workflow', () => {
+    const attempt = (id: number, workflow: number, conclusion: string) =>
+      run('verify', 'COMPLETED', conclusion, {
+        databaseId: id,
+        checkSuite: { databaseId: id, app: { slug: 'github-actions' }, workflowRun: { workflow: { databaseId: workflow } } },
+      });
+    const checks = normalizePrChecks(ref, [
+      attempt(1, 10, 'CANCELLED'), attempt(2, 10, 'TIMED_OUT'), attempt(3, 11, 'FAILURE'),
+    ]);
+    expect(checks.map(({ id, state }) => [id, state])).toEqual([
+      ['run-verify-2', 'timedOut'], ['run-verify-3', 'failed'],
+    ]);
+  });
+
   it.each([
     ['COMPLETED', 'SUCCESS', 'passed'],
     ['COMPLETED', 'NEUTRAL', 'skipped'],
     ['COMPLETED', 'SKIPPED', 'skipped'],
     ['COMPLETED', 'FAILURE', 'failed'],
-    ['COMPLETED', 'CANCELLED', 'failed'],
-    ['COMPLETED', 'TIMED_OUT', 'failed'],
+    ['COMPLETED', 'CANCELLED', 'cancelled'],
+    ['COMPLETED', 'TIMED_OUT', 'timedOut'],
     ['COMPLETED', 'ACTION_REQUIRED', 'failed'],
     ['COMPLETED', 'STARTUP_FAILURE', 'failed'],
     ['COMPLETED', 'STALE', 'failed'],
@@ -83,7 +145,7 @@ describe('normalizePrChecks', () => {
     ['QUEUED', null, 'queued'],
     ['WAITING', null, 'queued'],
     ['PENDING', null, 'queued'],
-  ])('%s / %s 归为 %s，与卡片计数同一口径', (status, conclusion, state) => {
+  ])('%s / %s 归为 %s', (status, conclusion, state) => {
     expect(normalizePrChecks(ref, [run('check', status, conclusion)])[0]!.state).toBe(state);
   });
 
@@ -213,6 +275,31 @@ describe('readPrDetailRows', () => {
 });
 
 describe('readPrDetails', () => {
+  it('only discounts superseded runs, never missing or malformed rows', async () => {
+    const attempt = (databaseId: number, conclusion: string) => run('verify', 'COMPLETED', conclusion, {
+      databaseId,
+      checkSuite: { databaseId, app: { slug: 'github-actions' }, workflowRun: { workflow: { databaseId: 7 } } },
+    });
+    const attempts = [attempt(1, 'CANCELLED'), attempt(2, 'SUCCESS')];
+    const read = (items: unknown[]) => readPrDetails(ref, ['checks'], async () => ({ ok: true, items, has_more: false }));
+    const details = await read(attempts);
+    const summary = { total: 3, failed: 2, passed: 1, skipped: 0, pending: 0 };
+    expect(prDetailCheckCounts(details, summary)).toMatchObject({ total: 3, failed: 2 });
+    expect(prDetailCheckCounts(await read([...attempts, null]), summary)).toMatchObject({ total: 3, failed: 2 });
+    expect(prDetailCheckCounts(details, { ...summary, total: 2, failed: 1 })).toEqual({ total: 1, failed: 0 });
+    expect(prDetailCheckCounts(details, { ...summary, total: 1, failed: 0 })).toEqual({ total: 1, failed: 0 });
+  });
+
+  it('counts only failed, cancelled and timed out rows when complete', async () => {
+    const items = ['FAILURE', 'CANCELLED', 'TIMED_OUT', 'SUCCESS', 'SKIPPED'].map(state =>
+      run(state, 'COMPLETED', state));
+    items.push(run('lint', 'IN_PROGRESS', null), run('build', 'QUEUED', null));
+    const details = await readPrDetails(ref, ['checks'], async () => ({ ok: true, items, has_more: false }));
+    expect(prDetailCheckCounts(details, null)).toEqual({ total: 7, failed: 3 });
+    expect(prDetailCheckCounts(details, { total: 7, passed: 7, failed: 0, pending: 0, skipped: 0 }))
+      .toEqual({ total: 7, failed: 3 });
+  });
+
   it('每类一次读取，某类失败只让该类未知；只有第一页带 refresh', async () => {
     const calls: Array<Record<string, unknown>> = [];
     const details = await readPrDetails(
@@ -334,6 +421,33 @@ describe('prCheckElapsedMs / prChecksInFlight', () => {
 });
 
 describe('PrDetailsCache through repeated panel opens', () => {
+  it('refreshes expired outcomes for a rerun with unchanged totals and isolates a new head', async () => {
+    vi.useFakeTimers();
+    try {
+      const cache = new PrDetailsCache();
+      const status = ok({ checks: { total: 1, failed: 1, passed: 0, skipped: 0, pending: 0 } });
+      let conclusion = 'CANCELLED';
+      const read = () => cache.read('device', ref, status, async args => ({
+        ok: true, head_sha: 'head-1', has_more: false,
+        items: args.kind === 'checks' ? [run('verify', 'COMPLETED', conclusion)] : [],
+      }));
+      expect((await read()).checks?.[0]?.state).toBe('cancelled');
+      conclusion = 'TIMED_OUT';
+      vi.advanceTimersByTime(60_000);
+      expect((await read()).checks?.[0]?.state).toBe('timedOut');
+      conclusion = 'SUCCESS';
+      vi.advanceTimersByTime(60_000);
+      expect(prDetailCheckCounts(await read(), status.checks)).toEqual({ total: 1, failed: 0 });
+      const next = await cache.read('device', ref, { ...status, headSha: 'head-2' }, async () => ({
+        ok: true, head_sha: 'head-1', items: [run('verify', 'COMPLETED', 'FAILURE')],
+      }));
+      expect(next.checks).toBeNull();
+      expect(status.checks?.failed).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('旧宿主给出多于汇总的检查时保留汇总，避免旧运行混入', async () => {
     const cache = new PrDetailsCache();
     const status = ok({ checks: { total: 1, failed: 0, pending: 0, passed: 1, skipped: 0 } });
@@ -369,4 +483,139 @@ describe('PrDetailsCache through repeated panel opens', () => {
       }
     },
   );
+});
+
+describe('parsePushedPrStatusResult, prStatusContentDigest and parsePrRefsChangedPayload', () => {
+  it('parses valid GitHub and GitLab status payloads and strips unknown fields', () => {
+    const github = parsePushedPrStatusResult({
+      ok: true,
+      owner: 'makecindy',
+      repo: 'cindy',
+      prNumber: 136,
+      status: 'merged',
+      title: 'Fix sync',
+      htmlUrl: 'https://github.com/makecindy/cindy/pull/136',
+      branch: 'fix/pr-sync',
+      unresolvedCount: 0,
+      commentCount: 2,
+      checks: { total: 4, failed: 0, passed: 4, pending: 0, skipped: 0 },
+      mergeState: 'CLEAN',
+      conflicts: false,
+      reviewDecision: 'APPROVED',
+      headSha: 'abc123',
+      baseBranch: 'main',
+      observedAt: 1700000000000,
+      revision: 'rev-1',
+      metadata: { secret: 'ignored' },
+    });
+    expect(github).toEqual({
+      ok: true,
+      owner: 'makecindy',
+      repo: 'cindy',
+      prNumber: 136,
+      status: 'merged',
+      title: 'Fix sync',
+      htmlUrl: 'https://github.com/makecindy/cindy/pull/136',
+      branch: 'fix/pr-sync',
+      unresolvedCount: 0,
+      commentCount: 2,
+      checks: { total: 4, failed: 0, passed: 4, pending: 0, skipped: 0 },
+      mergeState: 'CLEAN',
+      conflicts: false,
+      reviewDecision: 'APPROVED',
+      headSha: 'abc123',
+      baseBranch: 'main',
+      observedAt: 1700000000000,
+      revision: 'rev-1',
+    });
+
+    const gitlab = parsePushedPrStatusResult({
+      ok: true,
+      provider: 'gitlab',
+      host: 'GitLab.Example.com',
+      owner: 'group/sub',
+      repo: 'app',
+      prNumber: 9,
+      status: 'open',
+      title: 'MR',
+      htmlUrl: 'https://gitlab.example.com/group/sub/app/-/merge_requests/9',
+      branch: 'feat',
+      unresolvedCount: null,
+    });
+    expect(gitlab).toMatchObject({ provider: 'gitlab', host: 'gitlab.example.com', status: 'open' });
+
+    expect(parsePushedPrStatusResult({
+      ok: false,
+      owner: 'makecindy',
+      repo: 'cindy',
+      prNumber: 136,
+      reason: 'not-found',
+    })).toEqual({
+      ok: false,
+      owner: 'makecindy',
+      repo: 'cindy',
+      prNumber: 136,
+      reason: 'not-found',
+    });
+  });
+
+  it('rejects malformed or host-mismatched status payloads and invalid refs payloads', () => {
+    expect(parsePushedPrStatusResult(null)).toBeNull();
+    expect(parsePushedPrStatusResult({ ok: false, owner: 'o', repo: 'r', prNumber: 1, reason: 'fetch-failed' })).toBeNull();
+    expect(parsePushedPrStatusResult({
+      ok: true, provider: 'gitlab', owner: 'o', repo: 'r', prNumber: 1,
+      status: 'open', title: '', htmlUrl: '', branch: '', unresolvedCount: 0,
+    })).toBeNull();
+    expect(parsePushedPrStatusResult({
+      ok: true, provider: 'github', host: 'evil.example.com', owner: 'o', repo: 'r', prNumber: 1,
+      status: 'open', title: '', htmlUrl: '', branch: '', unresolvedCount: 0,
+    })).toBeNull();
+    expect(parsePushedPrStatusResult({
+      ok: true, owner: 'o', repo: 'r', prNumber: 0,
+      status: 'open', title: '', htmlUrl: '', branch: '', unresolvedCount: 0,
+    })).toBeNull();
+    expect(parsePushedPrStatusResult({
+      ok: true, owner: 'o', repo: 'r', prNumber: 1,
+      status: 'unknown', title: '', htmlUrl: '', branch: '', unresolvedCount: 0,
+    })).toBeNull();
+
+    expect(parsePrRefsChangedPayload({ sessionId: 'sess-1' })).toEqual({ sessionId: 'sess-1' });
+    expect(parsePrRefsChangedPayload({ sessionId: '' })).toBeNull();
+    expect(parsePrRefsChangedPayload(null)).toBeNull();
+  });
+
+  it('computes content digest independent of observedAt, revision, metadata and property order', () => {
+    const a: PrStatusResult = {
+      ok: true,
+      owner: 'Acme',
+      repo: 'App',
+      prNumber: 7,
+      status: 'open',
+      title: 'Fix',
+      htmlUrl: 'https://github.com/acme/app/pull/7',
+      branch: 'fix/x',
+      unresolvedCount: 1,
+      checks: { total: 2, passed: 1, failed: 0, pending: 1, skipped: 0 },
+      observedAt: 1000,
+      revision: 'r1',
+      metadata: { extra: 1 },
+    };
+    const b: PrStatusResult = {
+      branch: 'fix/x',
+      htmlUrl: 'https://github.com/acme/app/pull/7',
+      title: 'Fix',
+      status: 'open',
+      prNumber: 7,
+      repo: 'app',
+      owner: 'acme',
+      ok: true,
+      unresolvedCount: 1,
+      checks: { skipped: 0, pending: 1, failed: 0, passed: 1, total: 2 },
+      observedAt: 9999,
+      revision: 'r2',
+    };
+    expect(prStatusContentDigest(a)).toBe(prStatusContentDigest(b));
+    expect(prStatusContentDigest({ ...a, status: 'merged' })).not.toBe(prStatusContentDigest(a));
+    expect(prStatusContentDigest({ ...a, unresolvedCount: 0 })).not.toBe(prStatusContentDigest(a));
+  });
 });

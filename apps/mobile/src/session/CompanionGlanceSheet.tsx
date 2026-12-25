@@ -1,12 +1,15 @@
+import { isTaskListSession } from '@cindy/maker-shared/session-identity';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Pressable, ScrollView, StyleSheet, Linking, View } from 'react-native';
-import { Check, ChevronDown, ChevronUp, Monitor, ScanSearch, X } from 'lucide-react-native';
+import { Check, ChevronDown, ChevronRight, ChevronUp, Monitor, ScanSearch, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import type { BotDelegationListResult } from '@cindy/maker-shared/botDelegation';
 import { BOT_GROUP_REMOTE_COLLECTION_ID } from '@cindy/maker-shared/botGroupChat';
 import { prNumberLabel, prStatusKey, sessionPrUrl } from '@cindy/maker-shared';
 import { isAccessRevokedRemoteError } from '@cindy/maker-shared/device-link-contract';
+import { taskInboxWakeAt } from '@cindy/maker-shared/live-task-priority';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
+import { inboxAutoRuns } from '@cindy/maker-shared/session-list';
 import { teammateFolderName, teammateFolderOfProjectPath } from '@cindy/maker-shared/teammate-project';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import type { RemoteResource } from '@cindy/device-link';
@@ -21,6 +24,10 @@ import { NativePullDownMenu } from '@/platform/chrome/NativePullDownMenu';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { CompanionSheet } from './CompanionSheet';
 import { companionGlanceOutputs } from './companionProfileData';
+import {
+  useCompanionGlanceSectionCollapsed,
+  type CompanionGlanceSectionId,
+} from './companionGlanceSectionPrefs';
 import { useRemoteCompanionQuery } from './useRemoteCompanionQuery';
 
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
@@ -100,6 +107,43 @@ function Section({ label, children, action }: { label: string; children: ReactNo
     <View style={styles.sectionHeading}><Text style={styles.sectionLabel}>{label}</Text>{action}</View>
     <View style={styles.card}>{children}</View>
   </View>;
+}
+
+function CollapsibleSection({
+  sectionId,
+  label,
+  count,
+  children,
+}: {
+  sectionId: CompanionGlanceSectionId;
+  label: string;
+  count: number;
+  children: ReactNode;
+}) {
+  const { t } = useTranslation();
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
+  const { collapsed, toggle } = useCompanionGlanceSectionCollapsed(sectionId);
+  const Chevron = collapsed ? ChevronRight : ChevronDown;
+  return (
+    <View style={collapsed ? styles.sectionCollapsed : styles.section} testID={`companion.glance.section.${sectionId}`}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: !collapsed }}
+        accessibilityLabel={t(collapsed ? 'devices.list.a11y.expand' : 'devices.list.a11y.collapse', { title: label })}
+        onPress={toggle}
+        style={({ pressed }) => [styles.collapsibleHeading, pressed && styles.collapsibleHeadingPressed]}
+        testID={`companion.glance.section.${sectionId}.toggle`}
+      >
+        <View style={styles.collapsibleHeadingLeft}>
+          <Text style={styles.collapsibleSectionLabel} numberOfLines={1}>{label}</Text>
+          <Chevron size={iconSize.sm} strokeWidth={iconStroke.medium} color={colors.textTertiary} />
+        </View>
+        <Text style={styles.sectionCount} numberOfLines={1}>{count}</Text>
+      </Pressable>
+      {collapsed ? null : <View style={styles.card}>{children}</View>}
+    </View>
+  );
 }
 
 function joinRows(rows: ReactNode[], inset: boolean, styles: ReturnType<typeof makeStyles>): ReactNode[] {
@@ -195,7 +239,7 @@ function Outputs({ botId, deviceId, sessionId, online, onOpenTask, prs }: {
       onPress={() => onOpenTask(output.file.childSessionId)} testID="companion.glance.output" />);
   if (outputs.length > OUTPUT_PREVIEW) rows.push(<FoldRow key="more" inset label={showAll ? t('devices.glance.showLess') : t('devices.glance.showMore')}
     open={showAll} onPress={() => setShowAll(value => !value)} testID="companion.glance.output.more" />);
-  return <Section label={t('devices.glance.outputs')}>{joinRows(rows, true, styles)}</Section>;
+  return <CollapsibleSection sectionId="outputs" label={t('devices.glance.outputs')} count={outputs.length}>{joinRows(rows, true, styles)}</CollapsibleSection>;
 }
 
 function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }: {
@@ -236,7 +280,7 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
     const expectedFolder = teammateFolderName(botId);
     const { isExplicitPartnerSession } = createMobileTeammateKeyResolver({ teammates: roster, cloudIds, cindyIds });
     const eligible = sessions.filter(task =>
-      task.orcaRole !== 'worker' && task.id !== sessionId &&
+      isTaskListSession(task) && task.id !== sessionId &&
       (task.status === 'active' || task.status === 'archived'),
     );
     const { claimedByGroup } = collectMobileGroupAssistantSessions(eligible, groups, isExplicitPartnerSession);
@@ -272,15 +316,27 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
     return id === deviceId ? online :
       remoteResourceConnectionState(status, getPresenceAvailability(id)) !== false;
   }, [deviceId, online, status, getPresenceAvailability, presenceVersion]);
+  const [allActive, setAllActive] = useState(false);
   const [allSnoozed, setAllSnoozed] = useState(false);
   const [allArchived, setAllArchived] = useState(false);
   const statusVersion = useSyncExternalStore(
     remoteSessionStore.subscribeHomeStatus,
     () => (remoteSessionStore as { getHomeStatusVersion?: () => number }).getHomeStatusVersion?.() ?? 0,
   );
+  const getAutoRuns = useCallback((task: RemoteSession) =>
+    inboxAutoRuns(schedules.get(task.deviceLinkDeviceId ?? '')?.get(task.id)), [schedules]);
+  const [wakeRevision, setWakeRevision] = useState(0);
+  useEffect(() => {
+    const now = Date.now();
+    const next = Math.min(...tasks.map(task => taskInboxWakeAt(task, getAutoRuns(task), now)));
+    if (!Number.isFinite(next)) return;
+    const timer = setTimeout(() => setWakeRevision(revision => revision + 1), Math.min(2_147_483_647, Math.max(1, next - now)));
+    return () => clearTimeout(timer);
+  }, [tasks, getAutoRuns, wakeRevision]);
   const taskSummary = useMemo(
     () => {
       void statusVersion;
+      void wakeRevision;
       const runningIds = new Set<string>();
       const hasActiveFollowUp = (id: string, host?: string | null) => !!host && schedules.get(host)?.get(id)?.hasActiveFollowUp === true;
       const orcaLeadFollowingKeys = collectMobileOrcaLeadFollowingKeys([...cached, ...tasks], hasActiveFollowUp);
@@ -304,12 +360,14 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
             (storeWithRunning.getPendingInteractions?.(id)?.length ?? 0) > 0,
           isDeviceOnline,
           isFollowing: (task) => hasActiveFollowUp(task.id, task.deviceLinkDeviceId),
+          getAutoRuns,
+          getScheduleInfo: (task) => schedules.get(task.deviceLinkDeviceId ?? '')?.get(task.id),
           inboxContext: { projectAliases, orcaLeadFollowingKeys },
         },
         Date.now(),
       );
     },
-    [tasks, cached, statusVersion, schedules, projectAliases, isDeviceOnline],
+    [tasks, cached, statusVersion, schedules, getAutoRuns, wakeRevision, projectAliases, isDeviceOnline],
   );
   const [results, setResults] = useState<Record<string, HomeSessionPrInfo | null>>({});
   const receive = useCallback((id: string, value: HomeSessionPrInfo | null) =>
@@ -328,8 +386,8 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
       onOpen={() => onOpenTask(item.session.id, item.session.deviceLinkDeviceId)}
     />
   );
-  const inboxRows = taskSummary.inbox.map(renderTaskRow);
-  const workingRows = taskSummary.working.map(renderTaskRow);
+  const activeVisible = allActive ? taskSummary.sidebarTasks : taskSummary.sidebarTasks.slice(0, TASK_PREVIEW);
+  const activeRows = activeVisible.map(renderTaskRow);
   const snoozedVisible = allSnoozed ? taskSummary.snoozed : taskSummary.snoozed.slice(0, TASK_PREVIEW);
   const snoozedRows = snoozedVisible.map(renderTaskRow);
   const archivedVisible = allArchived ? taskSummary.archived : taskSummary.archived.slice(0, TASK_PREVIEW);
@@ -338,18 +396,22 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
     {[...hosts].map(([id, name]) => <TaskReader key={id} deviceId={id} deviceName={name} receive={receiveTasks} />)}
     {[...scheduleHosts].filter(isDeviceOnline).map(id => <TaskScheduleReader key={id} deviceId={id} receive={receiveSchedules} />)}
     {tasks.map(task => <PrReader key={taskKey(task)} task={task} receive={receive} />)}
-    {inboxRows.length ? (
-      <Section label={t('devices.list.menu.inbox.inbox')}>
-        {joinRows(inboxRows, true, styles)}
-      </Section>
-    ) : null}
-    {workingRows.length ? (
-      <Section label={t('devices.list.menu.inbox.working')}>
-        {joinRows(workingRows, true, styles)}
-      </Section>
+    {activeRows.length ? (
+      <CollapsibleSection sectionId="active" label={t('devices.glance.recentTasks')} count={taskSummary.sidebarTasks.length}>
+        {joinRows(activeRows, true, styles)}
+        {taskSummary.sidebarTasks.length > TASK_PREVIEW ? (
+          <FoldRow
+            inset
+            label={t(allActive ? 'devices.glance.showLess' : 'devices.glance.showMore')}
+            open={allActive}
+            onPress={() => setAllActive(value => !value)}
+            testID="companion.glance.active.more"
+          />
+        ) : null}
+      </CollapsibleSection>
     ) : null}
     {snoozedRows.length ? (
-      <Section label={t('devices.list.menu.inbox.snoozed')}>
+      <CollapsibleSection sectionId="snoozed" label={t('devices.list.menu.inbox.snoozed')} count={taskSummary.snoozed.length}>
         {joinRows(snoozedRows, true, styles)}
         {taskSummary.snoozed.length > TASK_PREVIEW ? (
           <FoldRow
@@ -360,10 +422,10 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
             testID="companion.glance.snoozed.more"
           />
         ) : null}
-      </Section>
+      </CollapsibleSection>
     ) : null}
     {archivedRows.length ? (
-      <Section label={t('devices.list.menu.inbox.archived')}>
+      <CollapsibleSection sectionId="archived" label={t('devices.list.menu.status.archived')} count={taskSummary.archived.length}>
         {joinRows(archivedRows, true, styles)}
         {taskSummary.archived.length > TASK_PREVIEW ? (
           <FoldRow
@@ -374,7 +436,7 @@ function Activity({ botId, deviceId, deviceName, sessionId, online, onOpenTask }
             testID="companion.glance.tasks.more"
           />
         ) : null}
-      </Section>
+      </CollapsibleSection>
     ) : null}
     <Outputs botId={botId} deviceId={deviceId} sessionId={sessionId} online={online} onOpenTask={id => onOpenTask(id, deviceId)} prs={prs} />
   </>;
@@ -485,6 +547,31 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   header: { flexDirection: 'row', alignItems: 'center', gap: ROW_GAP, paddingTop: spacing.sm, paddingBottom: spacing.lg, paddingHorizontal: spacing.xs },
   headerName: { flex: 1, color: colors.textPrimary, fontSize: typeScale.title, lineHeight: lineHeight.title, fontWeight: fontWeight.semibold },
   section: { marginBottom: spacing.lg },
+  sectionCollapsed: { marginBottom: spacing.sm },
+  collapsibleHeading: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+    borderRadius: radius.pill,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.sm,
+  },
+  collapsibleHeadingPressed: { backgroundColor: colors.surfaceChip },
+  collapsibleHeadingLeft: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+  collapsibleSectionLabel: {
+    color: colors.textTertiary,
+    fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
+    fontWeight: fontWeight.semibold,
+  },
+  sectionCount: {
+    color: colors.textTertiary,
+    fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
+    fontWeight: fontWeight.regular,
+    fontVariant: ['tabular-nums'],
+  },
   sectionLabel: {
     color: colors.textTertiary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.semibold,
     paddingHorizontal: spacing.lg, paddingBottom: spacing.sm - 1,

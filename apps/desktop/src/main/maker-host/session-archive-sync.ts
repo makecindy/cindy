@@ -10,10 +10,37 @@ export interface ArchiveSessionRow {
 
 const SELECT = `SELECT id, sdk_session_id AS sdkSessionId, remote_host_id AS remoteHostId, status
   FROM sessions WHERE agent_kind = 'codex' AND sdk_session_id IS NOT NULL
+  AND (agent_device_id IS NULL OR TRIM(agent_device_id) = '')
   AND status IN ('active', 'archived')`;
 
 const NATIVE_RECHECK_MS = 60 * 60_000;
 const TICK_MS = 60_000;
+
+function nativeFailureReason(error: unknown) {
+  if (!(error instanceof Error)) return 'unknown';
+  if (error.name === 'AppServerRequestTimeoutError') return 'timeout';
+  switch (error.message) {
+    case 'Codex archive storage is unavailable': return 'storageUnavailable';
+    case 'Codex history storage is unavailable': return 'invalidStoragePath';
+    case 'Invalid Codex thread id': return 'invalidThreadId';
+    case 'Codex archive history is unavailable': return 'invalidThreadOrPath';
+    case 'Codex archive history storage is unavailable': return 'unknownBucket';
+    case 'Codex thread is busy; archive sync deferred': return 'busy';
+    case 'Codex archive state did not converge': return 'notConverged';
+  }
+  if (!('method' in error) || !('detail' in error) || typeof error.detail !== 'string') return 'unknown';
+  const missing = /^no (?:archived )?rollout found for thread id [\w-]+$/i.test(error.detail);
+  switch (error.method) {
+    case 'thread/read': return missing ? 'readRolloutNotFound' : 'readFailed';
+    case 'thread/archive':
+    case 'thread/unarchive': return missing ? 'mutationRolloutNotFound' : 'mutationFailed';
+    case 'thread/loaded/list': return 'discoveryFailed';
+    default: return 'unknown';
+  }
+}
+
+type FailureReason = ReturnType<typeof nativeFailureReason> | 'prepare' | 'reconcile' | 'release';
+type FailureCounts = Partial<Record<FailureReason, number>>;
 
 export async function prepareArchiveSessions(
   rows: ArchiveSessionRow[],
@@ -35,7 +62,7 @@ export function createSessionArchiveSync(deps: {
   canUseRemote(hostId: string): boolean;
   sync(input: { threadId: string; archived: boolean; remoteHostId?: string; assertCurrent(): void }): Promise<void>;
   release(): Promise<void>;
-  warn(failures: number): void;
+  warn(failures: number, reasons: FailureCounts): void;
 }) {
   const applied = new Map<string, string>();
   const deferred = new Map<string, { signature: string; attempts: number; retryAt: number }>();
@@ -65,6 +92,7 @@ export function createSessionArchiveSync(deps: {
     for (const key of applied.keys()) if (!groups.has(key)) applied.delete(key);
     for (const key of deferred.keys()) if (!groups.has(key)) deferred.delete(key);
     let failures = 0;
+    const reasons: FailureCounts = {};
     const defer = (key: string, signature: string) => {
       const previous = deferred.get(key);
       const attempts = previous?.signature === signature ? previous.attempts + 1 : 1;
@@ -85,6 +113,7 @@ export function createSessionArchiveSync(deps: {
         applied.delete(key);
         continue;
       }
+      let syncing = false;
       try {
         await withSessionRouteLocks(group.map(row => row.id), async () => {
           const current = await scope.client.query<ArchiveSessionRow>(
@@ -93,9 +122,16 @@ export function createSessionArchiveSync(deps: {
           );
           assertCurrent();
           const currentSignature = JSON.stringify(current.map(row => [row.id, row.status]).sort());
-          if (currentSignature !== signature) return;
+          if (currentSignature !== signature) {
+            if (current.length === 0) {
+              applied.delete(key);
+              deferred.delete(key);
+            }
+            return;
+          }
           if (!await deps.prepare(current)) { defer(key, signature); return; }
           assertCurrent();
+          syncing = true;
           await deps.sync({
             threadId: first.sdkSessionId,
             archived: current.every(row => row.status === 'archived'),
@@ -106,14 +142,16 @@ export function createSessionArchiveSync(deps: {
           applied.set(key, signature);
           deferred.delete(key);
         });
-      } catch {
+      } catch (error) {
         assertCurrent();
         defer(key, signature);
+        const reason = syncing ? nativeFailureReason(error) : 'prepare';
+        reasons[reason] = (reasons[reason] ?? 0) + 1;
         failures++;
       }
     }
     if (recheckNative) nativeCheckedAt = startedAt;
-    if (failures) deps.warn(failures);
+    if (failures) deps.warn(failures, reasons);
   }
 
   function request(): Promise<void> {
@@ -124,9 +162,9 @@ export function createSessionArchiveSync(deps: {
     running = (async () => {
       do {
         pending = false;
-        try { await reconcile(); } catch { if (!stopped) deps.warn(1); }
+        try { await reconcile(); } catch { if (!stopped) deps.warn(1, { reconcile: 1 }); }
       } while (pending && !stopped);
-      try { await deps.release(); } catch { if (!stopped) deps.warn(1); }
+      try { await deps.release(); } catch { if (!stopped) deps.warn(1, { release: 1 }); }
     })().finally(() => {
       running = undefined;
       if (!stopped) {

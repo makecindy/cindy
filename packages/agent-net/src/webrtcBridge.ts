@@ -3,6 +3,7 @@ import {
   AGENT_NET_WEBRTC_MAX_SDP_BYTES,
   validateAgentNetIceServers,
   type AgentNetIceServer,
+  type AgentNetRtcIceTransportPolicy,
   type AgentNetRtcRoute,
   type AgentNetRtcRuntime,
   type AgentNetRtcSession,
@@ -10,7 +11,7 @@ import {
 } from './webrtcOverlay.js';
 
 export type AgentNetRtcBridgeCommand = { id: string; connection: string } & (
-  | { action: 'offer'; iceServers: AgentNetIceServer[] }
+  | { action: 'offer'; iceServers: AgentNetIceServer[]; iceTransportPolicy?: AgentNetRtcIceTransportPolicy }
   | { action: 'accept'; sdp: string; iceServers: AgentNetIceServer[] }
   | { action: 'answer'; sdp: string }
   | { action: 'send'; frame: Uint8Array }
@@ -49,6 +50,7 @@ export function createAgentNetRtcBridge(options: { maxPeers?: number } = {}) {
     writable: boolean;
     ipcCongested: boolean;
     inflightBytes: number;
+    earlyDatagrams: Uint8Array[];
   }>();
   const pending = new Map<
     string,
@@ -75,7 +77,7 @@ export function createAgentNetRtcBridge(options: { maxPeers?: number } = {}) {
   const invoke = (
     connection: string,
     payload:
-      | { action: 'offer'; iceServers: AgentNetIceServer[] }
+      | { action: 'offer'; iceServers: AgentNetIceServer[]; iceTransportPolicy?: AgentNetRtcIceTransportPolicy }
       | { action: 'accept'; sdp: string; iceServers: AgentNetIceServer[] }
       | { action: 'answer'; sdp: string },
   ) =>
@@ -100,14 +102,27 @@ export function createAgentNetRtcBridge(options: { maxPeers?: number } = {}) {
     });
 
   const runtime: AgentNetRtcRuntime = {
+    supportsIceTransportPolicy: true,
     create(connection, events): AgentNetRtcSession {
       if (!transport || sessions.has(connection) || sessions.size >= maxPeers) {
         throw new Error('RTC_RUNTIME_UNAVAILABLE');
       }
-      const entry = { events, open: false, writable: true, ipcCongested: false, inflightBytes: 0 };
+      const entry: {
+        events: AgentNetRtcSessionEvents;
+        open: boolean;
+        writable: boolean;
+        ipcCongested: boolean;
+        inflightBytes: number;
+        earlyDatagrams: Uint8Array[];
+      } = { events, open: false, writable: true, ipcCongested: false, inflightBytes: 0, earlyDatagrams: [] };
       sessions.set(connection, entry);
       return {
-        offer: (iceServers) => invoke(connection, { action: 'offer', iceServers: [...iceServers] }),
+        offer: (iceServers, offerOptions) =>
+          invoke(connection, {
+            action: 'offer',
+            iceServers: [...iceServers],
+            ...(offerOptions?.iceTransportPolicy === 'relay' ? { iceTransportPolicy: 'relay' } : {}),
+          }),
         accept: (sdp, iceServers) => invoke(connection, { action: 'accept', sdp, iceServers: [...iceServers] }),
         answer: async (sdp) => { await invoke(connection, { action: 'answer', sdp }); },
         send(frame) {
@@ -173,6 +188,13 @@ export function createAgentNetRtcBridge(options: { maxPeers?: number } = {}) {
           entry.inflightBytes = 0;
           const route: AgentNetRtcRoute = e.route === 'turn' ? 'turn' : 'direct';
           entry.events.open({ route });
+          if (entry.earlyDatagrams.length > 0 && sessions.get(e.connection) === entry) {
+            const buffered = entry.earlyDatagrams.splice(0);
+            for (const frame of buffered) {
+              if (sessions.get(e.connection) !== entry || !entry.open) break;
+              entry.events.datagram(frame);
+            }
+          }
         }
       } else if (e.type === 'route') {
         if (entry.open) {
@@ -196,7 +218,12 @@ export function createAgentNetRtcBridge(options: { maxPeers?: number } = {}) {
         close(e.connection, false, typeof e.reason === 'string' ? e.reason : 'channel-closed');
       } else if (e.type === 'datagram') {
         const frame = toUint8Array(e.frame);
-        if (!entry.open || !frame || frame.byteLength < 1 || frame.byteLength > AGENT_NET_WEBRTC_MAX_DATAGRAM_BYTES) {
+        if (!frame || frame.byteLength < 1 || frame.byteLength > AGENT_NET_WEBRTC_MAX_DATAGRAM_BYTES) {
+          return;
+        }
+        if (!entry.open) {
+          if (entry.earlyDatagrams.length >= 16) entry.earlyDatagrams.shift();
+          entry.earlyDatagrams.push(frame);
           return;
         }
         entry.events.datagram(frame);
@@ -280,7 +307,10 @@ export function createAgentNetRtcHost(
         let value: string | undefined;
         if (c.action === 'offer') {
           const iceServers = validateAgentNetIceServers(c.iceServers);
-          value = await session.offer(iceServers);
+          value =
+            c.iceTransportPolicy === 'relay'
+              ? await session.offer(iceServers, { iceTransportPolicy: 'relay' })
+              : await session.offer(iceServers);
         } else if (c.action === 'accept') {
           if (typeof c.sdp !== 'string' || !c.sdp || c.sdp.length > AGENT_NET_WEBRTC_MAX_SDP_BYTES) {
             throw new Error('RTC_INVALID_SDP');

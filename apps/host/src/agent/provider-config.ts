@@ -16,10 +16,10 @@ import { createProviderService } from '../../../desktop/src/main/maker-host/prov
 import { hasCustomProviderCredential } from '../../../desktop/src/main/maker-host/provider-connection-state.js';
 import { withoutProviderHeaderCredentials } from '../../../desktop/src/main/maker-host/provider-public-view.js';
 import { loadCatalogWithSource, storedCustomProviderId, type CatalogSourceConfig } from '@cindy/model-providers';
-import { createGenericOAuthService, type GenericOAuthStorage } from '../../../desktop/src/main/maker-host/generic-oauth.js';
-import { createGrokOAuthService } from '../../../desktop/src/main/maker-host/grok-oauth-login.js';
-import { holdGrokLoginWrites } from './xai-held-login.js';
-import { holdClaudeStatusProbe, holdCredentialFetch, holdRecipeSecrets } from './held-credentials.js';
+import type { GuardedOAuthStorage } from '../../../desktop/src/main/maker-host/generic-oauth.js';
+import { createHeldGenericOAuth } from './held-generic-oauth.js';
+import { createHeldGrokLogins } from './xai-held-login.js';
+import { holdClaudeStatusProbe, holdRecipeSecrets } from './held-credentials.js';
 import { hostOutbound, resolveHostOutboundProxy } from '../outbound.mjs';
 import { createClaudeNativeCli } from '../../../desktop/src/main/maker-host/claude-native-cli.js';
 import { readClaudeCliLoginStatusBySpawn } from '@cindy/maker-core/claude-cli-login-status';
@@ -35,8 +35,10 @@ import { readProviderConnectionIcons, readProviderPresentation } from '../../../
 import { readProviderRunLocation } from '../../../desktop/src/main/maker-host/provider-run-location-store.js';
 import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.js';
 import { readModelContextLimits } from '../../../desktop/src/main/maker-host/model-context-limit-store.js';
-import { hasClaudeNativeLogin, hasClaudeNativeLoginReadOnly } from '../../../desktop/src/main/maker-host/claude-native-auth.js';
-import { isNativeProviderAuthBound } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
+import { hasClaudeNativeLogin, hasClaudeNativeLoginReadOnly, hasClaudeNativeLoginUnbound } from '../../../desktop/src/main/maker-host/claude-native-auth.js';
+import { peekClaudeCliLoginStatus } from '../../../desktop/src/main/maker-host/claude-native-cli-status.js';
+import { claimDetectedNativeProviderAuth, isNativeProviderAuthBound, isNativeProviderAuthRevoked } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
+import { MAKER_PUSH } from '../../../desktop/src/main/maker-ipc/channels.js';
 import { readCodexLocalAuthState } from '../../../desktop/src/main/maker-host/codex-local-auth-state.js';
 import type { ProviderSecretStore } from '../../../desktop/src/main/secrets/providerSecretStore.js';
 import { createCodexAccountAuth } from '../../../desktop/src/main/maker-host/codex-account-auth.js';
@@ -109,25 +111,26 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     try { return options.credentials.decrypt(encrypted); }
     catch { throw new Error('Provider credential cannot be decrypted'); }
   };
-  const oauthStorage: GenericOAuthStorage = {
+  const oauthStorage: GuardedOAuthStorage = {
     read: id => { check(); try { return readStrict(providerOAuthStorageKey(id)); } catch { return null; } },
     readStrict: id => readStrict(providerOAuthStorageKey(id)),
-    write: (id, value) => { options.credentials.write(key(providerOAuthStorageKey(id)), value); return true; },
-    remove: id => { options.credentials.remove(key(providerOAuthStorageKey(id))); return true; },
+    write: (id, value, guard) => { options.credentials.write(key(providerOAuthStorageKey(id)), value, guard); return true; },
+    remove: (id, guard) => { options.credentials.remove(key(providerOAuthStorageKey(id)), guard); return true; },
   };
   const builtinStore: Pick<ProviderSecretStore, 'get' | 'set' | 'remove'> = {
     get: id => { check(); return options.credentials.read(key(providerSecretStorageKey(id))); },
     set: (id, value) => { options.credentials.write(key(providerSecretStorageKey(id)), value); return true; },
     remove: id => { options.credentials.remove(key(providerSecretStorageKey(id))); return { success: true }; },
   };
-  const oauth = createGenericOAuthService({ fetchImpl: holdCredentialFetch(hostOutbound.outboundFetch,
-    () => options.isProfileHeld?.() === true, 'this provider sign-in is not renewed') });
-  oauth.configureGenericOAuth({ storage: oauthStorage, openExternal: options.openExternal });
-  const grok = holdGrokLoginWrites(createGrokOAuthService({ outboundFetch: hostOutbound.outboundFetch, openExternal: options.openExternal,
-    genericOAuthSecretIo: oauthStorage, getProviderSecretStore: () => builtinStore }), {
-    isProfileHeld: () => options.isProfileHeld?.() === true,
-    readStoredLogin: id => (id === 'xai' ? builtinStore.get('xai') : oauthStorage.read(id)),
-  });
+  const heldLogins = { isProfileHeld: () => options.isProfileHeld?.() === true, holdGeneration: () => options.profileHoldGeneration?.() ?? 0,
+    outboundFetch: hostOutbound.outboundFetch, openExternal: options.openExternal };
+  const oauth = createHeldGenericOAuth({ ...heldLogins, storage: oauthStorage });
+  const grok = createHeldGrokLogins({ ...heldLogins, storage: {
+    read: id => (id === 'xai' ? builtinStore.get(id) : oauthStorage.read(id)),
+    readStrict: id => (id === 'xai' ? builtinStore.get(id) : oauthStorage.readStrict(id)),
+    write: (id, value, guard) => (id === 'xai' ? builtinStore.set(id, value) : oauthStorage.write(id, value, guard)),
+    remove: (id, guard) => (id === 'xai' ? builtinStore.remove(id).success : oauthStorage.remove(id, guard)),
+  } });
   const claudeNative = createClaudeNativeCli({
     binaryPath: () => { check(); return options.getClaudeBinary?.() ?? null; },
     resolveOutboundProxy: resolveHostOutboundProxy,
@@ -236,6 +239,19 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
     const value = readStrict(customProviderHeaderStorageKey(storedCustomProviderId(id), agent));
     return value === null ? null : parseCustomProviderHeaders(value);
   };
+  const readClaudeConnection = async (readOnly: () => boolean): Promise<boolean> => {
+    if (readOnly()) return hasClaudeNativeLoginReadOnly();
+    if (!isNativeProviderAuthBound('anthropic') && isNativeProviderAuthRevoked('anthropic')) return false;
+    await claudeNative.readClaudeCliLoginStatus({ maxAgeMs: 30_000, staleWhileRevalidate: peekClaudeCliLoginStatus() !== null })
+      .catch((error: unknown) => { log.warn('Claude sign-in status refresh failed', { error: String(error) }); });
+    check();
+    if (readOnly()) return hasClaudeNativeLoginReadOnly();
+    if (claimDetectedNativeProviderAuth('anthropic', hasClaudeNativeLoginUnbound)) {
+      log.info('Claude sign-in on this computer auto-bound to current owner');
+      if (isCurrent()) options.publish?.(MAKER_PUSH.PROVIDER_CHANGED, { providerId: 'anthropic' });
+    }
+    return hasClaudeNativeLogin();
+  };
   const api = {
     list, readKey, readHeaders, oauth, grok, builtinStore, mutationSecrets, customProviderHeaders: headers,
     hasBuiltinApiKey(id: ProviderSecretId) {
@@ -293,8 +309,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
         },
       });
       check();
-      setActiveCatalog(result.catalog, { authorityCatalog: result.authorityCatalog,
-        capabilityEvidence: result.capabilityEvidence, unverifiedXdMediaKinds: result.unverifiedXdMediaKinds });
+      setActiveCatalog(result.catalog, result);
       await list();
     },
     async publicViews(gatewayConnected = false, viewOptions: { readOnly?: boolean; onByokUnavailable?: () => void } = {}) {
@@ -323,7 +338,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
         getModelContextLimits: readModelContextLimits,
         connection: {
           xd: () => gatewayConnected,
-          anthropic: () => safeRead('anthropic', () => (readOnly() ? hasClaudeNativeLoginReadOnly() : hasClaudeNativeLogin()), false),
+          anthropic: () => safeReadAsync('anthropic', () => readClaudeConnection(readOnly), false),
           openai: () => safeReadAsync('openai', async () => {
             const state = await readCodexLocalAuthState(path.join(options.profileDir, 'codex-home'));
             const bound = isNativeProviderAuthBound('openai', { repair: !readOnly() });
