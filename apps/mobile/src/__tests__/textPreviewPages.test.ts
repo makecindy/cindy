@@ -129,4 +129,29 @@ describe('on-demand text preview', () => {
     abort.abort();
     await expect(searchTextPages(pages, 'z', { signal: abort.signal })).rejects.toThrow('SEARCH_ABORTED');
   });
+
+  it('finds matches across display row boundaries without crossing logical lines', async () => {
+    const content = 'a'.repeat(4095) + 'XY' + 'b'.repeat(4094) + 'XY' + '\nX\nY';
+    const { file } = fixture(content);
+    const pages = await openTextPages(file);
+    expect(await searchTextPages(pages, 'xy')).toEqual({
+      matches: [{ page: 0, row: 0 }, { page: 0, row: 1 }], truncated: false,
+    });
+    expect(await searchTextPages(pages, 'xy', { limit: 1 })).toEqual({
+      matches: [{ page: 0, row: 0 }], truncated: true,
+    });
+    const separate = await openTextPages(fixture('X\nY').file);
+    expect(await searchTextPages(separate, 'XY')).toEqual({ matches: [], truncated: false });
+  });
+
+  it('maps a match around a surrogate-pair boundary to its starting row', async () => {
+    const pages = await openTextPages(fixture('a'.repeat(4094) + 'X😃Y').file);
+    expect(await searchTextPages(pages, 'X😃Y')).toEqual({
+      matches: [{ page: 0, row: 0 }], truncated: false,
+    });
+    expect(await searchTextPages(pages, '😃Y')).toEqual({
+      matches: [{ page: 0, row: 1 }], truncated: false,
+    });
+  });
+
 });
