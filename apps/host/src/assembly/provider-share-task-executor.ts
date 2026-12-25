@@ -1,17 +1,15 @@
 import { remoteAgentLinkError } from '../../../desktop/src/main/remote-agent/controller/runClient.js';
 import type { HostShareDirectoryAccess } from '../agent/wave4/providerShareAccessCore.js';
 import type { HostShareExecutorLink, ShareLinkTarget } from '../agent/wave4/providerShareExecutorLinkContract.js';
-import {
-  createProviderShareTaskExecutorCore, type ShareTaskRegionLink,
-} from '../agent/wave4/providerShareTaskExecutorCore.js';
+import { createProviderShareTaskExecutorCore } from '../agent/wave4/providerShareTaskExecutorCore.js';
 
 export const HOST_PROVIDER_SHARE_TASK_EXECUTOR_NOTES = {
   dormant: '分享任务执行器（来宾向属主申请执行电脑并完成交接），暂无生产导入者，不注册通道，不放开任何拒绝点。',
   port: '对齐 D4 交接核心的 reachable / handoff / release；handoff 末尾的 task 参数带 agentKind 与 model，由 D4 在准入时锁定。',
   authorization: '另提供只读的 authorization(sessionId, memberKey)，返回带 assertCurrent 的执行电脑凭据；出站据此连接执行电脑。',
-  links: '建链、申请、撤回与能力查询都经发送口契约的带凭据目标。同区优先；跨区只留端口，未接时 reachable 返回 false。',
+  links: '建链、连接戳、申请、撤回、能力查询与断链通知均按分享所在区选择同一套 HostShareExecutorLink；跨区端口缺失时拒绝，不回退同区。',
   renewal: '到 renewAt 带原执行电脑续租；失败在到期前退避重试，到期按 expired 结束。停止、撤权、换号、hold、dispose 时取消计时器。',
-  release: '撤回名额时重新取当前授权；分享已不在、换号或 hold 时不写出，靠属主租约到期收回。撤回有超时。',
+  release: '撤回名额时重新取当前授权；分享已不在、换号、切区或 hold 时不写出，靠属主租约到期收回。撤回有超时。',
 } as const;
 
 export interface HostShareTaskExecutorDeps {
@@ -19,7 +17,7 @@ export interface HostShareTaskExecutorDeps {
   shareDirectory(): Pick<HostShareDirectoryAccess, 'captureShareGuestAccess'> | null;
   link(): HostShareExecutorLink | null;
   sameRegion(shareId: string): boolean;
-  crossRegion?(): ShareTaskRegionLink | null;
+  crossRegion?(): HostShareExecutorLink | null;
   restarting?(ownerPeer: string): boolean;
   wanted?(sessionId: string, memberKey: string): boolean;
   readonly changes?: readonly ((listener: () => void) => () => void)[];
@@ -28,6 +26,8 @@ export interface HostShareTaskExecutorDeps {
   monotonic?(): number;
   readonly log?: { warn(message: string, meta?: Record<string, unknown>): void };
 }
+
+type LinkRegion = 'same' | 'cross';
 
 function unavailable(): never {
   throw Object.assign(new Error('[REMOTE_AGENT_UNAVAILABLE] shared provider access is unavailable on this computer'), {
@@ -40,12 +40,69 @@ function assertTarget(target: ShareLinkTarget) {
   else target.grant.assertCurrent();
 }
 
+function createPeerClosedHub() {
+  const listeners = new Set<() => void>();
+  const latest = new Map<LinkRegion, HostShareExecutorLink>();
+  const watched = new Map<LinkRegion, { link: HostShareExecutorLink; off: () => void }>();
+  const notify = () => {
+    for (const listener of [...listeners]) {
+      try { listener(); } catch { }
+    }
+  };
+  const detach = (region: LinkRegion) => {
+    const entry = watched.get(region);
+    if (!entry) return;
+    watched.delete(region);
+    try { entry.off(); } catch { }
+  };
+  const bind = (region: LinkRegion, link: HostShareExecutorLink) => {
+    if (watched.get(region)?.link === link) return;
+    detach(region);
+    const off = link.onPeerClosed(() => notify());
+    watched.set(region, { link, off });
+  };
+  const watch = (region: LinkRegion, link: HostShareExecutorLink | null) => {
+    if (!link) {
+      latest.delete(region);
+      detach(region);
+      return;
+    }
+    latest.set(region, link);
+    if (listeners.size > 0) bind(region, link);
+  };
+  const subscribe = (listener: () => void) => {
+    listeners.add(listener);
+    for (const [region, link] of latest) bind(region, link);
+    return () => {
+      listeners.delete(listener);
+      if (listeners.size === 0) {
+        detach('same');
+        detach('cross');
+        latest.clear();
+      }
+    };
+  };
+  return { watch, subscribe };
+}
+
 export function createHostShareTaskExecutor(deps: HostShareTaskExecutorDeps) {
-  const live = () => (deps.writable() ? deps.link() : null) ?? unavailable();
+  const peerClosed = createPeerClosedHub();
+  const linkForRegion = (same: boolean): HostShareExecutorLink | null => {
+    if (!deps.writable()) return null;
+    const link = same ? deps.link() : deps.crossRegion?.() ?? null;
+    if (link) peerClosed.watch(same ? 'same' : 'cross', link);
+    return link;
+  };
+  const selectLink = (shareId: string): { same: boolean; link: HostShareExecutorLink } => {
+    if (!deps.writable()) unavailable();
+    const same = deps.sameRegion(shareId);
+    const link = linkForRegion(same) ?? unavailable();
+    return { same, link };
+  };
   const invoke = async (target: ShareLinkTarget, args: unknown[], signal: AbortSignal): Promise<unknown> => {
-    const link = live();
+    const { same, link } = selectLink(target.shareId);
     const assert = () => {
-      if (!deps.writable() || deps.link() !== link) unavailable();
+      if (!deps.writable() || deps.sameRegion(target.shareId) !== same || linkForRegion(same) !== link) unavailable();
       assertTarget(target);
     };
     assert();
@@ -63,9 +120,8 @@ export function createHostShareTaskExecutor(deps: HostShareTaskExecutorDeps) {
   };
   return createProviderShareTaskExecutorCore({
     capture(shareId) {
-      if (!deps.writable()) unavailable();
+      const { same, link } = selectLink(shareId);
       const access = deps.shareDirectory()?.captureShareGuestAccess(shareId) ?? unavailable();
-      const link = deps.link() ?? unavailable();
       return {
         shareId: access.shareId,
         memberId: access.memberId,
@@ -73,23 +129,38 @@ export function createHostShareTaskExecutor(deps: HostShareTaskExecutorDeps) {
         accessEpoch: access.accessEpoch,
         assertCurrent() {
           access.assertCurrent();
-          if (!deps.writable() || deps.link() !== link) unavailable();
+          if (!deps.writable() || deps.sameRegion(shareId) !== same || linkForRegion(same) !== link) unavailable();
         },
       };
     },
-    connectionStamp: peer => deps.link()?.connectionStamp(peer) ?? null,
+    connectionStamp: peer => linkForRegion(true)?.connectionStamp(peer) ?? null,
     sameRegion: shareId => deps.sameRegion(shareId),
     connect: (target, signal) => {
-      const link = live();
+      if (!deps.writable() || !deps.sameRegion(target.shareId)) unavailable();
+      const link = linkForRegion(true) ?? unavailable();
       assertTarget(target);
       return link.connect(target, signal);
     },
     allocate: (target, request, signal) => invoke(target, [request], signal),
     release: async (target, request, signal) => { await invoke(target, [request], signal); },
     caps: (target, signal) => invoke(target, [{ op: 'caps' }], signal),
-    crossRegion: () => (deps.writable() ? deps.crossRegion?.() : null) ?? null,
+    crossRegion() {
+      const link = linkForRegion(false);
+      if (!link) return null;
+      return {
+        connectionStamp: peer => (deps.writable() && linkForRegion(false) === link ? link.connectionStamp(peer) : null),
+        connect: (target, signal) => {
+          if (!deps.writable() || deps.sameRegion(target.shareId) || linkForRegion(false) !== link) unavailable();
+          assertTarget(target);
+          return link.connect(target, signal);
+        },
+      };
+    },
     onInvalidated(listener) {
-      const offs = (deps.changes ?? []).map(subscribe => subscribe(listener));
+      const offs = [
+        ...(deps.changes ?? []).map(subscribe => subscribe(listener)),
+        peerClosed.subscribe(listener),
+      ];
       return () => {
         for (const off of offs) {
           try { off(); } catch { }

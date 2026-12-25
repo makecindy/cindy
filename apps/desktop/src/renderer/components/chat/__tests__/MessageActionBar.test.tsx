@@ -927,6 +927,42 @@ describe('MessageActionBar', () => {
       expect(screen.queryByText('chat.messageActionBar.turnTokens')).toBeNull();
     });
   });
+
+  describe('ultra-narrow compact menu folding', () => {
+    it('moves hidden secondary compact actions into the more menu only when display is none', async () => {
+      const onQuote = vi.fn();
+      const onReply = vi.fn();
+      const { container } = render(
+        <MessageActionBar
+          pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES}
+          copyText="message body"
+          align="left"
+          compact
+          simplifiedBotConversation
+          quoteAction={{ onClick: onQuote, label: 'Quote reply' }}
+          replyAction={{ onClick: onReply, label: 'Start topic' }}
+        />,
+      );
+
+      const secondary = container.querySelectorAll<HTMLElement>('[data-chat-toolbar-secondary]');
+      expect(secondary.length).toBe(2);
+
+      const moreTrigger = screen.getByRole('button', { name: 'chat.messageActionBar.moreActions' });
+      fireEvent.pointerDown(moreTrigger, { button: 0, ctrlKey: false });
+      fireEvent.click(moreTrigger);
+      expect(screen.queryByRole('menuitem', { name: 'Quote reply' })).toBeNull();
+      expect(screen.queryByRole('menuitem', { name: 'Start topic' })).toBeNull();
+      fireEvent.keyDown(document.activeElement ?? moreTrigger, { key: 'Escape' });
+
+      secondary.forEach((button) => { button.style.display = 'none'; });
+      fireEvent.pointerDown(moreTrigger, { button: 0, ctrlKey: false });
+      fireEvent.click(moreTrigger);
+      const quoteItem = await screen.findByRole('menuitem', { name: 'Quote reply' });
+      expect(screen.getByRole('menuitem', { name: 'Start topic' })).toBeTruthy();
+      fireEvent.click(quoteItem);
+      expect(onQuote).toHaveBeenCalledTimes(1);
+    });
+  });
 });
 
 it.each(['left', 'right'] as const)('opens a companion topic directly on the %s while keeping quote separate', align => {

@@ -67,6 +67,7 @@ export interface HostSessionActivitySummary {
   attention: boolean;
   completionToken?: string;
   lastActivityAtMs?: number;
+  autoRunStartedAtMs?: number;
   currentActionSummary?: string;
 }
 
@@ -552,6 +553,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
         phase: snapshot.phase,
         attention: snapshot.attention,
         ...(snapshot.completionToken ? { completionToken: snapshot.completionToken } : {}),
+        ...(snapshot.autoRunStartedAt !== undefined ? { autoRunStartedAtMs: snapshot.autoRunStartedAt } : {}),
         currentActionSummary: safeSessionActionSummary(snapshot),
         ...(snapshot.phase === 'error' && snapshot.attention && snapshot.errorOccurredAt !== undefined
           ? { lastActivityAtMs: snapshot.errorOccurredAt } : {}),
