@@ -781,6 +781,7 @@ import { reapCodexToolTreesSync } from './codex-tool-tree-reaper';
 import { startAgentProcessPriorityWatcher } from './agent-process-priority';
 import { registerProcessMonitorIpc } from './process-monitor/ipc.js';
 import { readMainHeapSamplingFlag, startMainHeapSampling } from './process-monitor/heap-sampling.js';
+import { readMainRegexpDiagnosticsFlag, startMainRegexpDiagnostics } from './process-monitor/regexp-diagnostics.js';
 import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { createEventLoopDelayCounters, startMemoryLog } from './process-monitor/memory-log.js';
 import { disposeWindowsProcessScanWorkers } from './process-monitor/windowsProcessScanWorkerClient.js';
@@ -878,6 +879,7 @@ import {
 } from './remote-desktop';
 import { registerAiVirtualDisplayIpc } from './ai-virtual-display';
 import { registerLocalNetworkIpc } from './local-network/index.js';
+import { resolveAwayGuardCover } from './awayGuardImage';
 import { isAwayCoverUp, registerAwayGuardIpc, startAwayGuard } from './remote-desktop/awayGuardService';
 import { DisplayDemand } from './remote-desktop/displayDemand';
 import {
@@ -1473,6 +1475,7 @@ import {
   writeLinuxCloseBehavior,
   writeAwayGuard,
   writeAwayGuardAppearance,
+  writeAwayGuardCustomImage,
   writeAwayGuardDelay,
   writeSwallowActivationClick,
   writeWindowsCloseBehavior,
@@ -4710,11 +4713,13 @@ registerAwayGuardIpc({
       enabled: settings.awayGuard,
       delaySeconds: settings.awayGuardDelaySeconds,
       appearance: settings.awayGuardAppearance,
+      customImage: settings.awayGuardCustomImage,
     };
   },
   writeEnabled: writeAwayGuard,
   writeDelay: writeAwayGuardDelay,
   writeAppearance: writeAwayGuardAppearance,
+  writeCustomImage: writeAwayGuardCustomImage,
 });
 
 registerProcessMonitorIpc({
@@ -7100,7 +7105,7 @@ const registerIpcHandlers = () => {
       needsDisplay: () => displayDemand.needed(),
       enabled: () => readWindowBehaviorSettings().awayGuard,
       delaySeconds: () => readWindowBehaviorSettings().awayGuardDelaySeconds,
-      appearance: () => readWindowBehaviorSettings().awayGuardAppearance,
+      cover: () => resolveAwayGuardCover(readWindowBehaviorSettings()),
       screenLocked: isDesktopScreenLocked,
       seedScreenLocked: seedDesktopScreenLocked,
       msSinceOwnerInput: () => msSinceForeignDesktopInput(),
@@ -12428,6 +12433,14 @@ async function initializeReadyDesktop(): Promise<void> {
       log: createLogger('heap-sampling'),
     });
     onQuit('main-heap-sampling', stopHeapSampling, 'sync');
+  }
+  if (readMainRegexpDiagnosticsFlag(getLogDir())) {
+    const stopRegexpDiagnostics = startMainRegexpDiagnostics({
+      intervalMs: 30 * 60_000,
+      log: createLogger('regexp-diagnostics'),
+      countBridgeMcpSessions: countLiveBridgeMcpSessions,
+    });
+    onQuit('main-regexp-diagnostics', stopRegexpDiagnostics, 'sync');
   }
 }
 

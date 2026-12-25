@@ -14,7 +14,7 @@ import type { PluginUsageSource } from '@cindy/plugin-protocol';
 import {
   observePluginEngineContextWindow,
   observePluginEngineModelDetails,
-  observePluginHarnessModels,
+  observePluginHarnessCapabilities,
   rememberPluginHarnessResumeSupport,
 } from './pluginEngineModelCache.js';
 import { createPluginEngineContextWatermarkStore } from './pluginEngineBriefingState.js';
@@ -274,7 +274,7 @@ function withPluginEngineTurnTracking(agent: AcpAgent): AcpAgent {
           const ref = parsePluginEngineProviderId(options.providerId);
           if (!ref) return target.startSession(options);
           const observeModels = !ref.hostProviderId && !options[NATIVE_SUBSCRIPTION_ACCOUNT]
-            ? observePluginHarnessModels(ref.engineKey)
+            ? observePluginHarnessCapabilities(ref.engineKey)
             : undefined;
           let handle: AgentSessionHandle | null = null;
           let opening = true;
@@ -297,8 +297,8 @@ function withPluginEngineTurnTracking(agent: AcpAgent): AcpAgent {
           }
           const sessionHandle = handle;
           if (observeModels) {
-            if (handle.negotiatedCapabilities) observeModels(handle.negotiatedCapabilities.availableModels);
-            handle.onCapabilitiesChange?.(capabilities => observeModels(capabilities.availableModels));
+            if (handle.negotiatedCapabilities) observeModels(handle.negotiatedCapabilities);
+            handle.onCapabilitiesChange?.(observeModels);
           }
           return new Proxy(handle, {
             get(session, sessionProperty) {

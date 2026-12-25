@@ -3950,9 +3950,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     },
   });
   const sendVoiceBubble = voiceSendBubble.send;
-  const handleHoldToTalkAction = useCallback<SessionVoiceActionHandler>((action, openForEdit) => {
+  const handleHoldToTalkAction = useCallback<SessionVoiceActionHandler>((action, openForEdit, trace) => {
+    trace?.mark('edit');
     const snapshot = holdToTalkDraftSnapshotRef.current;
-    if (!snapshot) return;
+    if (!snapshot) {
+      trace?.mark('refocusSkipped');
+      return;
+    }
     const merged = resolveVoiceDraftAtFinish(
       snapshot,
       draftRef.current,
@@ -3971,7 +3975,11 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         const isCurrent = () => holdToTalkDraftSnapshotRef.current === snapshot
           && outboxSessionAliveRef.current === sessionId && navigation.isFocused();
         if (isCurrent()) openForEdit?.(isCurrent);
-        requestAnimationFrame(() => { if (isCurrent()) composerInputRef.current?.focus(); });
+        requestAnimationFrame(() => {
+          const input = isCurrent() ? composerInputRef.current : null;
+          trace?.mark(input ? 'refocusRequested' : 'refocusSkipped');
+          input?.focus();
+        });
       }
       return;
     }
@@ -4003,7 +4011,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     if (input && isCurrent()) openForEdit?.(isCurrent);
     requestAnimationFrame(() => {
       if (input && isCurrent()) {
-        input.applyDocumentAndFocusSelection(composerDocumentRef.current, result.insertedRange.end, { showKeyboardIf: isCurrent });
+        trace?.mark('refocusRequested');
+        input.applyDocumentAndFocusSelection(composerDocumentRef.current, result.insertedRange.end, {
+          showKeyboardIf: isCurrent,
+          voiceKeyboardRound: trace?.round,
+        });
+      } else {
+        trace?.mark('refocusSkipped');
       }
     });
   }, [applyTypedComposerChange, deviceId, getPendingUploadCount, navigation, sendVoiceBubble, sessionId, voiceDictationMarks, voiceDictationScope]);
@@ -16482,6 +16496,7 @@ function SessionComposerPalette({
 type SessionVoiceActionHandler = (
   action: Parameters<ComposerHoldToTalkOptions['onAction']>[0],
   openForEdit: ReturnType<typeof useComposerPillOpen>['openForEdit'],
+  trace?: Parameters<ComposerHoldToTalkOptions['onAction']>[1],
 ) => void;
 
 interface SessionComposerControlState {
@@ -16700,7 +16715,7 @@ function SessionComposerInput({
       composerPillOpen.finishOpening();
       onHoldToTalkStart();
     },
-    onAction: action => onHoldToTalkAction(action, composerOpenForEdit),
+    onAction: (action, trace) => onHoldToTalkAction(action, composerOpenForEdit, trace),
     onHoldActiveChange: onHoldToTalkActiveChange,
     onShortPress: composerCollapsedPress ?? focusComposer,
     hybridDriver: holdToTalkHybridDriver,
