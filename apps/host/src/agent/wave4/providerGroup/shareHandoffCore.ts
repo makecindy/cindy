@@ -49,7 +49,7 @@ export interface ProviderGroupShareGrant {
   readonly executorDeviceId: string;
   readonly phase: string;
   readonly expiresAt: number;
-  readonly nativeSessionId?: string | null;
+  readonly historyChecked?: true;
   assertCurrent(): void;
 }
 

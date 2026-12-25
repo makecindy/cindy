@@ -18,7 +18,7 @@ export interface ShareExecutorGrant {
   readonly generation: string;
   readonly expiresAt: number;
   readonly phase: ShareExecutorGrantPhase;
-  readonly nativeSessionId?: string | null;
+  readonly historyChecked?: true;
   assertCurrent(): void;
 }
 

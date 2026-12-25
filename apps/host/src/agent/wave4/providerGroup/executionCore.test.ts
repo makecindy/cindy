@@ -2352,8 +2352,25 @@ test('with the proven route a new task runs on the shared computer, keeps that l
   assert.equal(sys.executor.authorization(f.id, SHARE_X.key), null);
   const back = await f.run({ ...f.turn, row: await f.row(), phase: 'continue' });
   const grant = sys.executor.authorization(f.id, SHARE_X.key);
-  assert.deepEqual([back.error, back.routes, ledger.located, ledger.allocations.map(a => a.preferredExecutorDeviceId ?? null), grant?.executorDeviceId, grant?.nativeSessionId],
-    [null, [`${SHARE_X.key}@share:${PEER_SHARE}`], [f.id], [null, 'exec-1'], 'exec-1', 'native-1']);
+  assert.deepEqual([back.error, back.routes, ledger.located, ledger.allocations.map(a => a.preferredExecutorDeviceId ?? null), grant?.executorDeviceId, grant?.historyChecked],
+    [null, [`${SHARE_X.key}@share:${PEER_SHARE}`], [f.id], [null, 'exec-1'], 'exec-1', true]);
+});
+
+test('with the proven route a cleared conversation, and one the shared computer has to start over, keep the lease: the new native id is accepted before the send and on the next turn', async t => {
+  const f = await historied(t);
+  const store = (sdkSessionId: string | null) => nativeRow(f.id, sdkSessionId);
+  const turn = async (starting: () => void) => {
+    let sent = false;
+    await f.core.execute({ ...f.turn, row: await f.row(), phase: 'continue' }, async (_route, send) => { starting(); send(); sent = true; return accepted('sent'); });
+    return sent;
+  };
+  assert.equal(await turn(() => {}), true);
+  const generation = f.grant()?.generation;
+  store(null);
+  assert.equal(await turn(() => { store('native-2'); }), true);
+  assert.equal(await turn(() => { store(null); store('native-3'); }), true);
+  assert.equal(await turn(() => {}), true);
+  assert.deepEqual([f.grant()?.generation === generation, f.ledger.located.length, f.ledger.allocations.length, f.ledger.releases.length], [true, 1, 1, 0]);
 });
 
 test('with the proven route a task whose history the owner cannot place, or hands to another computer, is refused and nothing is dispatched or left allocated', async t => {

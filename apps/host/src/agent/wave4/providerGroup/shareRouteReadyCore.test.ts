@@ -25,7 +25,7 @@ function fixture() {
   };
   const ready = createProviderGroupShareRouteReady(ports);
   const grant = (over: Partial<ProviderGroupShareGrant> = {}) => {
-    state.grant = { shareId: 'a', sessionId: 's1', memberKey: TARGET.memberKey, executorDeviceId: 'exec-1', phase: 'granted', expiresAt: 1, nativeSessionId: null, ...over };
+    state.grant = { shareId: 'a', sessionId: 's1', memberKey: TARGET.memberKey, executorDeviceId: 'exec-1', phase: 'granted', expiresAt: 1, historyChecked: true, ...over };
   };
   return { state, ports, ready, grant, before: () => ready(TARGET, 's1', null), after: (device = 'exec-1') => ready(TARGET, 's1', device) };
 }
@@ -109,11 +109,9 @@ test('anything that changes while the proof is being read makes it false', () =>
 test('after the grant the authorization must be this one, still current, on the computer the owner gave, and must account for the history', () => {
   const cases: [string, Partial<ProviderGroupShareGrant> | null, ShareRouteSession | null, boolean][] = [
     ['a new session', {}, null, true],
-    ['a new session whose id appeared under this grant', {}, history, true],
-    ['the history the owner located', { nativeSessionId: 'native-1' }, history, true],
-    ['another history', { nativeSessionId: 'native-0' }, history, false],
-    ['history nobody declared', { nativeSessionId: undefined }, history, false],
-    ['a new session nobody declared', { nativeSessionId: undefined }, null, true],
+    ['history checked at the handoff, or an id that appeared under this grant', {}, history, true],
+    ['history nobody declared', { historyChecked: undefined }, history, false],
+    ['a new session nobody declared', { historyChecked: undefined }, null, true],
     ['an id that appeared before the route was written', {}, { ...history, agentDeviceId: null }, false],
     ['no authorization', null, null, false],
     ['a pending one', { phase: 'pending' }, null, false],

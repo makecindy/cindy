@@ -236,7 +236,7 @@ test('in both regions a task with history asks only the owner where it is, over 
     assert.deepEqual(asked.map(w => [w.peer, w.region]), [[f.peers.peerOf(OWNER_DEVICE, shareId), region]]);
     assert.deepEqual([f.peers.ledger.allocations.map(a => a.preferredExecutorDeviceId), f.peers.wire.wrongRegion, refused], [['exec-2'], [], ['pending']]);
     const grant = f.sys.executor.authorization('s1', admission.target.memberKey)!;
-    assert.deepEqual([grant.executorDeviceId, grant.nativeSessionId], ['exec-2', 'native-1']);
+    assert.deepEqual([grant.executorDeviceId, grant.historyChecked], ['exec-2', true]);
     await assert.rejects(link.send({ role: 'executor', shareId, wirePeer: grant.executorPeer, grant }, [{ op: 'direct-locate', sessionId: 's1' }], options), /PERMISSION_DENIED/, 'granted');
     assert.equal(f.peers.writes('direct-locate').length, 1);
   }

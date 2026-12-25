@@ -107,7 +107,7 @@ interface Lease {
   readonly region: Region;
   readonly agentKind: RemoteAgentKind;
   readonly model: string;
-  readonly nativeSessionId?: string | null;
+  readonly historyChecked?: true;
   readonly hostDeviceId: string;
   readonly ownerPeer: string;
   readonly executorDeviceId: string;
@@ -178,7 +178,7 @@ function locateFailure(error: unknown): unknown {
 }
 
 function holdsHistory(lease: Lease, nativeSessionId: string | null | undefined): boolean {
-  return !nativeSessionId || lease.nativeSessionId === null || lease.nativeSessionId === nativeSessionId;
+  return !nativeSessionId || lease.historyChecked === true;
 }
 
 function defaultTimer(delayMs: number, fire: () => void): () => void {
@@ -365,7 +365,7 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
     generation: allocation.generation,
     expiresAt: allocation.wallDeadline,
     phase,
-    ...(lease.nativeSessionId === undefined ? {} : { nativeSessionId: lease.nativeSessionId }),
+    ...(lease.historyChecked ? { historyChecked: true as const } : {}),
     assertCurrent,
   });
 
@@ -546,10 +546,16 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
     const requestedAt = monotonic();
     const wallAt = now();
     let row: Record<string, unknown> | null;
+    let refused = false;
+    const beforeWrite = () => {
+      refused = true;
+      current();
+      refused = false;
+    };
     try {
-      row = record(await ports.allocate(owner, request, signal, reuse ? undefined : current));
+      row = record(await ports.allocate(owner, request, signal, beforeWrite));
     } catch (error) {
-      if (reuse) await endLease(reuse, 'replaced', false);
+      if (reuse && !refused) await endLease(reuse, 'replaced', false);
       throw error;
     }
     const generation = generationOf(row);
@@ -563,7 +569,7 @@ export function createProviderShareTaskExecutorCore(ports: ShareTaskExecutorPort
       if (!link) throw linkChanged('executor');
       const base = {
         key, sessionId, memberKey: target.memberKey, shareId, region, agentKind: task.agentKind, model: task.model,
-        ...(task.nativeSessionId === undefined ? {} : { nativeSessionId: task.nativeSessionId }),
+        ...(task.nativeSessionId === undefined ? {} : { historyChecked: true as const }),
         hostDeviceId: access.hostDeviceId, ownerPeer, executorDeviceId: allocation.executorDeviceId, executorPeer: peer,
       };
       const marker = { done: false };

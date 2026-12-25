@@ -914,14 +914,14 @@ test('有原生会话又没有租约时先问属主历史在哪台，再指定�
   await run(executor);
   assert.deepEqual(located, [{ peer: OWNER, request: { op: 'direct-locate', sessionId: 's1' }, before: 0 }]);
   assert.deepEqual(state.allocations, [{ op: 'allocate', sessionId: 's1', agentKind: 'claude-code', model: 'model-a', preferredExecutorDeviceId: 'exec-1' }]);
-  assert.equal(executor.authorization('s1', TARGET.memberKey)?.nativeSessionId, NATIVE);
+  assert.equal(executor.authorization('s1', TARGET.memberKey)?.historyChecked, true);
   for (const [task, declared] of [[{ ...TASK, nativeSessionId: null }, true], [TASK, false]] as const) {
     const fresh = historian(t);
     fresh.state.replies.push(granted('exec-7', GEN(1)));
     await run(fresh.executor, task);
     assert.deepEqual([fresh.located, fresh.state.allocations[0]?.preferredExecutorDeviceId], [[], undefined]);
     const grant = fresh.executor.authorization('s1', TARGET.memberKey)!;
-    assert.deepEqual([grant.executorDeviceId, 'nativeSessionId' in grant, grant.nativeSessionId], ['exec-7', declared, declared ? null : undefined]);
+    assert.deepEqual([grant.executorDeviceId, grant.historyChecked === true], ['exec-7', declared]);
   }
 });
 
@@ -1019,12 +1019,32 @@ test('申请真正写出前再核一次会话：等待写出期间变了就不�
   assert.deepEqual([written, h.executor.authorization('s1', TARGET.memberKey)], [[], null]);
 });
 
-test('租约能不能证明历史：交接时没有历史或就是这个原生会话才沿用，别的或没声明过的重新问属主', async t => {
+test('沿用租约重新申请时，写出前会话变了就不写，原来的租约不动，等调用方撤回', async t => {
+  let ok = true, waiting = false;
+  const written: string[] = [];
+  const h = harness(t, {
+    async allocate(_target, request, _signal, beforeWrite) {
+      if (waiting) { ok = false; await nextTurn(); }
+      beforeWrite!();
+      written.push(request.sessionId);
+      return granted('exec-1', GEN(written.length));
+    },
+  });
+  const task = { ...TASK, nativeSessionId: null };
+  await run(h.executor, task);
+  waiting = true;
+  await assert.rejects(run(h.executor, task, () => { if (!ok) throw new Error('stale share session'); }), /stale share session/);
+  assert.deepEqual([written.length, h.executor.authorization('s1', TARGET.memberKey)?.generation, h.state.releases.length], [1, GEN(1), 0]);
+  await h.executor.release('s1', TARGET);
+  assert.deepEqual([h.executor.authorization('s1', TARGET.memberKey), h.state.releases.length], [null, 1]);
+});
+
+test('租约能不能证明历史：交接时核实过的，之后清空、换了原生会话都在这台上，照样沿用；没声明过的重新问属主', async t => {
   const cases: [string, object, object, number, (string | undefined)[], number][] = [
     ['在这份租约下新开的会话', { ...TASK, nativeSessionId: null }, HISTORY, 0, [undefined, 'exec-1'], 0],
     ['同一个原生会话', HISTORY, HISTORY, 1, ['exec-1', 'exec-1'], 0],
     ['清空后没有历史', HISTORY, { ...TASK, nativeSessionId: null }, 1, ['exec-1', 'exec-1'], 0],
-    ['换了原生会话', HISTORY, { ...TASK, nativeSessionId: 'native-2' }, 2, ['exec-1', 'exec-1'], 1],
+    ['在这份租约下换了原生会话', HISTORY, { ...TASK, nativeSessionId: 'native-2' }, 1, ['exec-1', 'exec-1'], 0],
     ['交接时没有声明', TASK, HISTORY, 1, [undefined, 'exec-1'], 1],
     ['换了模型', HISTORY, { ...HISTORY, model: 'model-b' }, 2, ['exec-1', 'exec-1'], 1],
   ];
@@ -1034,15 +1054,15 @@ test('租约能不能证明历史：交接时没有历史或就是这个原生�
     await run(executor, first);
     await run(executor, second);
     assert.deepEqual([located.length, state.allocations.map(a => a.preferredExecutorDeviceId), state.releases.length], [locates, preferred, releases], name);
-    assert.equal(executor.authorization('s1', TARGET.memberKey)?.nativeSessionId, (second as { nativeSessionId?: string }).nativeSessionId, name);
+    assert.equal(executor.authorization('s1', TARGET.memberKey)?.historyChecked, true, name);
   }
 });
 
-test('续租后授权仍带着交接时核实过的原生会话', async t => {
+test('续租后授权仍带着交接时核实过历史的标记', async t => {
   const { state, executor, advance, located } = historian(t);
   state.replies.push(granted('exec-1', GEN(1)), granted('exec-1', GEN(2)));
   await run(executor);
   await advance(20 * 60_000);
   const grant = executor.authorization('s1', TARGET.memberKey);
-  assert.deepEqual([grant?.generation, grant?.nativeSessionId, located.length], [GEN(2), NATIVE, 1]);
+  assert.deepEqual([grant?.generation, grant?.historyChecked, located.length], [GEN(2), true, 1]);
 });
