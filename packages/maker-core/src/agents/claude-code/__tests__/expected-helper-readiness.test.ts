@@ -66,6 +66,7 @@ describe('Claude Code expected Cindy helper readiness', () => {
   it.each([
     { label: 'failed', init: [{ name: 'cindy_helper', status: 'failed' }], state: 'failed' },
     { label: 'missing', init: [{ name: 'cindy_other', status: 'connected' }], state: 'not-mounted' },
+    { label: 'missing with empty server list', init: [], state: 'not-mounted' },
   ])('surfaces a $label helper at startup', async ({ init, state }) => {
     const workingDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cc-helper-readiness-'));
     tempDirs.push(workingDir);

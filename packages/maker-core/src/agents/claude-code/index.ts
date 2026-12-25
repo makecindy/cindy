@@ -1796,8 +1796,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         if (status === 'disabled') return { helperState: 'disabled' };
         return { helperState: 'failed' };
       }
-      if (entries.length > 0) return { helperState: 'not-mounted' };
-      return {};
+      return { helperState: 'not-mounted' };
     };
     const refreshSdkMcpProvenance = async (currentQ: Query): Promise<void> => {
       const fallbackNames = new Set(hostMcpServerNames);
