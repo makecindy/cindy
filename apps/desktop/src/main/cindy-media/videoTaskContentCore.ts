@@ -90,6 +90,7 @@ export async function fetchVideoTaskContentWith(
       if (response.status >= 300 && response.status < 400) throw new MediaDownloadError('MEDIA_DOWNLOAD_UNAVAILABLE', '原视频任务的内容接口发生重定向，已停止读取');
       if (!response.ok) throw new MediaDownloadError(response.status >= 500 || [408, 425, 429].includes(response.status) ? 'MEDIA_DOWNLOAD_FAILED' : 'MEDIA_DOWNLOAD_UNAVAILABLE', `原视频任务的内容接口返回 HTTP ${response.status}，生成结果已保留`);
       if (!response.body) throw new MediaDownloadError('MEDIA_RESULT_INVALID', '视频内容为空');
+      clearTimeout(timeout);
       tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-media-video-task-'));
       const maxBytes = (await availableDownloadBytes(tempDir)) / 2n;
       let writtenBytes = 0n;
