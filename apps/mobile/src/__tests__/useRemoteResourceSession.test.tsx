@@ -75,6 +75,24 @@ function screenReadGate(contentRecoveryKey: string | null, contentSyncedKey: str
     return gate;
   `)(contentRecoveryKey, contentSyncedKey);
 }
+function screenStopDisabled(ready: boolean): boolean {
+  const names = ['remoteRealtimeControlsUnavailable', 'canUseRemoteSessionControls', 'composerStopDisabled'];
+  const expressions = new Map<string, string>();
+  const visit = (node: ts.Node) => {
+    if (ts.isVariableDeclaration(node) && node.initializer && names.includes(node.name.getText(screen))) {
+      expressions.set(node.name.getText(screen), node.initializer.getText(screen));
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(screen);
+  if (expressions.size !== names.length) throw new Error('Missing production stop control gate');
+  return new Function('companionEntry', `
+    const status = 'online', targetAvailableForDispatch = true, isDeviceUnresponsive = false, outboxRecoverySyncHeld = false;
+    const canUseComposer = true, sessionSettingsLocked = false, composerLayout = { stop: { disabled: false } };
+    ${names.map(name => `const ${name} = ${expressions.get(name)};`).join('\n')}
+    return composerStopDisabled;
+  `)({ ready });
+}
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let result: ReturnType<typeof useRemoteResourceSession>;
 let root: Root | undefined;
@@ -503,30 +521,238 @@ it('does not save or clear a follow-up when cancellation starts during message r
   expect(scope.sendInFlightRef.current).toBe(false);
 });
 
-it('closes controls immediately on a resource push, keeps the title, and coalesces revalidation', async () => {
-  vi.useFakeTimers();
-  try {
-    h.get.mockResolvedValue({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: { title: 'Teammate' } });
-    await render();
+describe('resource pushes while the verified conversation stays connected', () => {
+  const profile = (sessionId = 'task-1', title = 'Teammate') => ({
+    links: [{ rel: 'conversation', target: { kind: 'session', sessionId } }], display: { title, lastReadAt: 100 },
+  });
+  const deferred = () => {
+    let resolve!: (value: unknown) => void;
+    let reject!: (error: Error) => void;
+    const promise = new Promise((done, fail) => { resolve = done; reject = fail; });
+    return { promise, resolve, reject };
+  };
+  const push = (payload: object = { collectionId: 'teammates' }) => {
+    const calls = h.link.onRemoteResourceChanged.mock.calls as unknown as Array<[(device: string, payload: object) => void]>;
+    calls.at(-1)![0]('mac', payload);
+  };
+  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const open = async (store?: DeviceLinkStateStore) => {
+    h.get.mockResolvedValue(profile());
+    await render(true, store);
     expect(result.ready).toBe(true);
-    const changed = (h.link.onRemoteResourceChanged.mock.calls as unknown as Array<[(device: string, payload: object) => void]>)[0][0];
-    let finish!: (resource: unknown) => void;
-    h.get.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
-    act(() => {
-      changed('mac', { collectionId: 'teammates' });
-      changed('mac', { collectionId: 'teammates' });
-    });
-    expect(result.ready).toBe(false);
-    expect(container.textContent).toBe('Teammate');
-    expect(h.get).toHaveBeenCalledTimes(1);
-    await act(async () => vi.advanceTimersByTime(300));
-    expect(h.get).toHaveBeenCalledTimes(2);
-    expect(result.ready).toBe(false);
-    await act(async () => finish({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: { title: 'Teammate' } }));
-    expect(result.ready).toBe(true);
-  } finally { vi.useRealTimers(); }
-});
+    h.markRead.mockClear();
+  };
+  beforeEach(() => { vi.useFakeTimers(); h.reportRead.mockResolvedValue({ effects: [] }); });
 
+  it('keeps controls available through a coalesced recheck and reports reads only once it settles', async () => {
+    await open();
+    const read = deferred();
+    h.get.mockReturnValueOnce(read.promise);
+    const beforePush = result.markReadThrough;
+    act(() => { push(); push(); });
+    expect(result.ready).toBe(true);
+    expect(h.get).toHaveBeenCalledTimes(1);
+    await advance(300);
+    expect(h.get).toHaveBeenCalledTimes(2);
+    expect(result.ready).toBe(true);
+    expect(screenStopDisabled(result.ready)).toBe(false);
+    beforePush(300);
+    result.markReadThrough(300);
+    expect(h.markRead).not.toHaveBeenCalled();
+    await act(async () => read.resolve(profile('task-1', 'Renamed')));
+    expect(result.ready).toBe(true);
+    expect(container.textContent).toBe('Renamed');
+    result.markReadThrough(300);
+    expect(h.markRead).toHaveBeenCalledExactlyOnceWith('owner', 'mac', 'bot-1', 300);
+    await advance(5000);
+    expect(h.get).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores pushes for other companions', async () => {
+    await open();
+    act(() => push({ collectionId: 'teammates', resourceRefs: [{ collectionId: 'teammates', kind: 'bot', id: 'bot-2' }] }));
+    result.markReadThrough(300);
+    expect(h.markRead).toHaveBeenCalledOnce();
+    await advance(1000);
+    expect(h.get).toHaveBeenCalledTimes(1);
+  });
+
+  it('applies each serialized recheck while pushes keep arriving, so a moved conversation is still noticed', async () => {
+    await open();
+    let target = 'task-1';
+    h.get.mockImplementation(() => new Promise(resolve => { setTimeout(() => resolve(profile(target)), 500); }));
+    h.link.invoke.mockResolvedValue({ id: 'task-2', source: 'bot' });
+    for (let index = 0; index < 20; index += 1) {
+      act(() => push());
+      await advance(100);
+      expect(result.ready).toBe(true);
+      result.markReadThrough(300);
+    }
+    expect(h.markRead).not.toHaveBeenCalled();
+    target = 'task-2';
+    for (let index = 0; index < 12; index += 1) {
+      act(() => push());
+      await advance(100);
+    }
+    expect(h.router.setParams).toHaveBeenCalledWith({ sessionId: 'task-2' });
+    expect(result.ready).toBe(false);
+    expect(h.markRead).not.toHaveBeenCalled();
+  });
+
+  it('becomes ready on entry even when a push lands during the first read, then settles with the follow-up', async () => {
+    const first = deferred();
+    h.get.mockReturnValueOnce(first.promise).mockResolvedValue(profile());
+    await render(true);
+    act(() => push());
+    expect(result.ready).toBe(false);
+    await act(async () => first.resolve(profile()));
+    expect(result.ready).toBe(true);
+    result.markReadThrough(300);
+    expect(h.markRead).not.toHaveBeenCalled();
+    await advance(300);
+    expect(h.get).toHaveBeenCalledTimes(2);
+    result.markReadThrough(300);
+    expect(h.markRead).toHaveBeenCalledOnce();
+  });
+
+  it('withdraws controls when the recheck fails and restores them after recovery', async () => {
+    await open();
+    h.get.mockRejectedValue(new Error('NOT_CONNECTED'));
+    act(() => push());
+    await advance(8050);
+    expect(result.ready).toBe(false);
+    expect(screenStopDisabled(result.ready)).toBe(true);
+    expect(result.error).toContain('NOT_CONNECTED');
+    h.get.mockResolvedValue(profile());
+    await advance(60_000);
+    expect(result.ready).toBe(true);
+    expect(result.error).toBeNull();
+  });
+
+  it.each(['NOT_FOUND', 'ACCESS_REVOKED', 'PERMISSION_DENIED'])('withdraws controls and leaves when the recheck reports %s', async code => {
+    await open();
+    h.get.mockRejectedValue(Object.assign(new Error(code), { code }));
+    act(() => push());
+    await advance(300);
+    expect(result.ready).toBe(false);
+    expect(h.forget).toHaveBeenCalledWith('owner', 'bot-1');
+    expect(h.router.replace).toHaveBeenCalledOnce();
+  });
+
+  it('withdraws controls before following a changed conversation target', async () => {
+    await open();
+    const session = deferred();
+    h.get.mockResolvedValue(profile('task-2'));
+    h.link.invoke.mockReturnValue(session.promise);
+    act(() => push());
+    await advance(300);
+    expect(result.ready).toBe(false);
+    expect(h.router.setParams).not.toHaveBeenCalled();
+    await act(async () => session.resolve({ id: 'task-2', source: 'bot' }));
+    expect(h.router.setParams).toHaveBeenCalledWith({ sessionId: 'task-2' });
+    expect(h.markRead).not.toHaveBeenCalled();
+  });
+
+  it('withdraws controls when the companion returns to preparation', async () => {
+    await open();
+    h.get.mockResolvedValue({ ...profile(), blocks: [{ id: 'invitation', primitive: 'status', data: { stage: 'skills' } }] });
+    act(() => push());
+    await advance(300);
+    expect(result.ready).toBe(false);
+    expect(h.router.replace).toHaveBeenCalledOnce();
+  });
+
+  it('withdraws controls when the computer disconnects mid-recheck and ignores the late answer', async () => {
+    const store = createDeviceLinkStateStore(peerSnapshot('online', 'online', 7));
+    await open(store);
+    const read = deferred();
+    h.get.mockReturnValueOnce(read.promise);
+    act(() => push());
+    await advance(300);
+    expect(result.ready).toBe(true);
+    await act(async () => store.publish(peerSnapshot('online', 'online', 7, false)));
+    expect(result.ready).toBe(false);
+    await act(async () => read.resolve(profile()));
+    expect(result.ready).toBe(false);
+    const reconnect = deferred();
+    h.get.mockReturnValueOnce(reconnect.promise);
+    await act(async () => store.publish(peerSnapshot('online', 'online', 8)));
+    expect(result.ready).toBe(false);
+    await act(async () => reconnect.resolve(profile()));
+    expect(result.ready).toBe(true);
+  });
+
+  it('does not carry the retained check to another conversation', async () => {
+    await open();
+    const late = deferred();
+    h.get.mockReturnValueOnce(late.promise).mockReturnValue(new Promise(() => {}));
+    act(() => push());
+    await advance(300);
+    h.resourceId = 'bot-2'; h.sessionId = 'task-2';
+    await render(true);
+    expect(result.ready).toBe(false);
+    await act(async () => late.resolve(profile()));
+    expect(result.ready).toBe(false);
+  });
+
+  it('still requires a fresh check after returning from the background mid-recheck', async () => {
+    const { resetAppForegroundStateForTests } = await import('@/platform/appForegroundState');
+    const appState = (state: 'active' | 'background') => act(async () => {
+      h.appState = state;
+      for (const listener of [...h.appStateListeners]) listener(state);
+    });
+    try {
+      await open();
+      const late = deferred();
+      h.get.mockReturnValueOnce(late.promise);
+      act(() => push());
+      await advance(300);
+      await appState('background');
+      expect(result.ready).toBe(false);
+      const fresh = deferred();
+      h.get.mockReturnValueOnce(fresh.promise);
+      await appState('active');
+      await act(async () => late.resolve(profile()));
+      expect(result.ready).toBe(false);
+      await act(async () => fresh.resolve(profile()));
+      expect(result.ready).toBe(true);
+    } finally {
+      h.appState = 'active';
+      h.appStateListeners.clear();
+      resetAppForegroundStateForTests();
+    }
+  });
+
+  it('keeps a companion topic usable during a recheck and closes it once the topic is gone', async () => {
+    h.sessionId = 'topic-1'; h.resourceThreadRootSessionId = 'task-1'; h.resourceThreadRootClientId = 'root-1';
+    const topic = (status: string) => ({ dmThreadsSupported: true, sessions: [{ id: 'topic-1', role: 'thread', status,
+      threadRoot: { rootSessionId: 'task-1', rootClientId: 'root-1' } }] });
+    h.link.invoke.mockResolvedValue(topic('active'));
+    await open();
+    const read = deferred();
+    h.link.invoke.mockReturnValueOnce(read.promise);
+    act(() => push());
+    await advance(300);
+    expect(result.ready).toBe(true);
+    expect(result.canCompose).toBe(true);
+    await act(async () => read.resolve(topic('archived')));
+    expect(result.ready).toBe(false);
+    expect(result.canCompose).toBe(false);
+  });
+
+  it('never opens controls for a historical transcript', async () => {
+    h.resourceHistorySessionId = 'task-1';
+    h.get.mockResolvedValue(profile('current-chat'));
+    h.link.invoke.mockResolvedValue({ sessions: [{ id: 'task-1', role: 'history', status: 'archived' }] });
+    await render(true);
+    act(() => push());
+    expect(result.ready).toBe(false);
+    await advance(300);
+    expect(result.ready).toBe(false);
+    expect(result.canCompose).toBe(false);
+    expect(h.markRead).not.toHaveBeenCalled();
+  });
+});
 
 it.each(['failed', 'identity'])('keeps %s invitation history visible without enabling writes', async stage => {
   h.openSearch = '1';

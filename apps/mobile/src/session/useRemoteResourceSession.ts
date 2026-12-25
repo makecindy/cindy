@@ -49,6 +49,7 @@ export function useRemoteResourceSession(
   const current = useRef(binding); current.current = binding;
   const required = !!(collectionId && resourceId && resourceKind && deviceId);
   const [verified, setVerified] = useState<string | null>(null);
+  const [recheckPending, setRecheckPending] = useState(false);
   const [failure, setFailure] = useState<{ binding: string; message: string; waitForDeleteReceipt: boolean } | null>(null);
   const [attempt, setAttempt] = useState(0);
   const retry = useCallback(() => setAttempt(value => value + 1), []);
@@ -73,7 +74,7 @@ export function useRemoteResourceSession(
   const canCompose = !transcriptEntry && (!threadEntry || verified === binding) && (!required || (!!resource && cachedTarget?.kind === 'session' && (threadEntry || cachedTarget.sessionId === sessionId)
     && (!stage || stage === 'ready') && (!failure || failure.binding !== binding || isAutoRecoveringRemoteError(failure.message))));
   const ready = !transcriptEntry && (!threadEntry || (required && verified === binding)) && (!required || (focused && getEffectiveAppState() === 'active' && online && verified === binding && metadataVerified));
-  const readable = useMemo(() => ({ binding, resource, allowed: ready && canMarkRead }), [binding, resource, ready, canMarkRead]);
+  const readable = useMemo(() => ({ binding, resource, allowed: ready && !recheckPending && canMarkRead }), [binding, resource, ready, recheckPending, canMarkRead]);
   const currentReadable = useRef(readable);
   currentReadable.current = readable;
   const reportedRead = useRef({ binding, at: 0 });
@@ -97,6 +98,7 @@ export function useRemoteResourceSession(
     setVerified(null);
     let disposed = false;
     let generation = 0;
+    let changeNotices = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const recovery = createRemoteReadRecovery(() => { void coordinator.request({ reason: 'retry' }); },
       () => !disposed && current.current === binding && getEffectiveAppState() === 'active');
@@ -107,7 +109,13 @@ export function useRemoteResourceSession(
     const load = async (run: RemoteSyncRun) => {
       if (getEffectiveAppState() !== 'active') return;
       const expected = ++generation;
+      const coveredNotices = changeNotices;
       const valid = () => !run.isStale() && !disposed && current.current === binding && generation === expected && getEffectiveAppState() === 'active';
+      const confirm = () => {
+        setVerified(binding);
+        setRecheckPending(changeNotices !== coveredNotices);
+        recovery.succeeded();
+      };
       try {
         const resource = await retryRemoteSyncRead(run, async () => {
           await openLink(deviceId);
@@ -127,8 +135,7 @@ export function useRemoteResourceSession(
           }
           setDisplay({ identity, resource });
           setFailure(null);
-          setVerified(binding);
-          recovery.succeeded();
+          confirm();
           return;
         }
         if (transcriptEntry) {
@@ -142,8 +149,7 @@ export function useRemoteResourceSession(
           }
           setDisplay({ identity, resource });
           setFailure(null);
-          setVerified(binding);
-          recovery.succeeded();
+          confirm();
           return;
         }
         setDisplay({ identity, resource });
@@ -177,8 +183,12 @@ export function useRemoteResourceSession(
           router.setParams({ sessionId: session.id });
           return;
         }
-        setVerified(invitationPending ? null : binding);
-        recovery.succeeded();
+        if (invitationPending) {
+          setVerified(null);
+          recovery.succeeded();
+          return;
+        }
+        confirm();
       } catch (error) {
         if (!valid()) return;
         setVerified(null);
@@ -206,10 +216,11 @@ export function useRemoteResourceSession(
     coordinator.setContext(binding);
     const refresh = () => { void coordinator.request({ reason: 'changed' }); };
     const offPush = onRemoteResourceChanged((source, payload) => {
-      if (source !== deviceId || payload.collectionId !== collectionId || timer) return;
+      if (source !== deviceId || payload.collectionId !== collectionId) return;
       if (payload.resourceRefs?.length && !payload.resourceRefs.some((ref) => ref.id === resourceId && ref.kind === resourceKind)) return;
-      generation += 1;
-      setVerified(null);
+      changeNotices += 1;
+      setRecheckPending(true);
+      if (timer) return;
       timer = setTimeout(() => { timer = undefined; refresh(); }, 300);
     });
     const offTopic = startFocusedTopicSubscription({ deviceId, owner: `resource-session:${sessionId}`, topic: 'sessions', subscribe, unsubscribe });
