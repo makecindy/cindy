@@ -39225,6 +39225,62 @@ describe('CodexAgent compaction storm escalation', () => {
     await handle.close();
   });
 
+  it('压缩后仅输出增量帧不冒用旧输入水位触发熔断', async () => {
+    const agent = new CodexAgent(createDeps());
+    const host = installStormHost(agent);
+    const handle = await agent.startSession({
+      sessionId: 'session-compaction-output-only-delta',
+      model: 'gpt-5.4',
+      workingDir: '/repo',
+    });
+    const seen = collectEvents(handle);
+    await handle.send({ type: 'user', content: 'go' });
+    const handlers = host.getThreadHandlers();
+    if (!handlers) throw new Error('expected thread handlers');
+    handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-1' } } as never);
+
+    const pushFrame = (
+      totalInput: number,
+      totalOutput: number,
+      lastInput: number,
+      lastOutput: number,
+    ): void => {
+      handlers.tokenUsageUpdated?.({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        tokenUsage: {
+          total: {
+            totalTokens: totalInput + totalOutput,
+            inputTokens: totalInput,
+            cachedInputTokens: 0,
+            outputTokens: totalOutput,
+          },
+          last: { inputTokens: lastInput, cachedInputTokens: 0, outputTokens: lastOutput },
+          modelContextWindow: 258_400,
+        },
+      } as never);
+    };
+
+    pushFrame(286_000, 1_000, 286_000, 1_000);
+    const rounds: ReadonlyArray<readonly [number, number, number, number]> = [
+      [286_000, 286_000, 30_000, 1_200],
+      [316_000, 30_000, 10_000, 1_400],
+      [326_000, 10_000, 5_000, 1_600],
+    ];
+    for (const [i, [preTotal, staleLastInput, postInput, output]] of rounds.entries()) {
+      pushCompactionBoundary(handlers, 'turn-1', i);
+      pushFrame(preTotal, output, staleLastInput, 200);
+      pushFrame(preTotal + postInput, output, postInput, 0);
+    }
+
+    await flushEvents();
+    expect(findStormError(seen)).toBeUndefined();
+    expect(
+      host.request.mock.calls.some(([method]) => method === Method.TurnInterrupt),
+    ).toBe(false);
+    await handle.close();
+  });
+
   it('零标记超过上限后放弃该次判断，同样大小的新请求仍可触发熔断', async () => {
     const agent = new CodexAgent(createDeps());
     const host = installStormHost(agent);

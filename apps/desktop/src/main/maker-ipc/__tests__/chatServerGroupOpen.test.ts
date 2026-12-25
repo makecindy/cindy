@@ -436,6 +436,7 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
       messageUpdates: [{ id: old.id, content: 'old reply edited' }] });
     expect(restored.routes.filter(route => /\/(snapshot|members|messages)(\?|\/|$)/.test(route))).toEqual([]);
     revoked = true;
+    await vi.advanceTimersByTimeAsync(30_000);
     expect((await timed(() => service.chatServer!.thread(input))).value).toMatchObject({ ok: false, errorCode: 'NOT_MEMBER' });
     expect(disk.size).toBe(0);
   });

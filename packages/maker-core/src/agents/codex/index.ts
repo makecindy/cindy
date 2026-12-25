@@ -12692,7 +12692,9 @@ assertRouteCurrent();
           usageTracker.setContextTokensAfterCompact(last.totalTokens);
         }
         const reconciled = reconcileCodexUsageBreakdown(previousTotal, cumulativeTotal, last);
+        let lastUsageBoundaryAccepted = false;
         if (reconciled.segments.length > 0 && reconciled.nextCursor) {
+          lastUsageBoundaryAccepted = reconciled.segments.some((seg) => !seg.requestBoundaryUnknown);
           const turnOrigin = turnOriginByTurnId.get(params.turnId);
           const turnServiceTier = turnOrigin?.serviceTier;
           acceptedUsageTotalByThread.set(params.threadId, {
@@ -12763,6 +12765,7 @@ assertRouteCurrent();
           });
           if (totalInput > 0) return;
         }
+        if (totalInput > 0 && !lastUsageBoundaryAccepted) return;
         const stormDecision = compactionStormTracker.noteUsage(totalInput, Date.now(), {
           reportedContextWindow: reportedWindow,
           outputTokens: last.outputTokens ?? 0,

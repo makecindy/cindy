@@ -441,10 +441,13 @@ export class AgentNetWebRtcOverlay {
   }
 
   private rememberRetry(peer: PeerRtcState): void {
-    const { deviceId, failures, slowerFailures, runtimeFailures, negotiationFailures, directPreferred, retryAt } = peer;
+    const { deviceId, failures, slowerFailures, runtimeFailures, negotiationFailures, directPreferred } = peer;
     this.detachedRetries.delete(deviceId);
-    if (this.options.role !== 'initiator' || retryAt === null || retryAt <= this.now()) return;
+    if (this.options.role !== 'initiator') return;
     if (!failures && !slowerFailures && !runtimeFailures) return;
+    const retryAt = peer.retryAt
+      ?? (peer.attempt && failures ? this.now() + this.computeFailureRetryDelayMs(failures, '') : null);
+    if (retryAt === null || retryAt <= this.now()) return;
     if (this.detachedRetries.size >= 128) {
       const oldest = this.detachedRetries.keys().next().value;
       if (oldest !== undefined) this.detachedRetries.delete(oldest);
@@ -1354,7 +1357,9 @@ export class AgentNetWebRtcOverlay {
 
   private computeFailureRetryDelayMs(failures: number, reason: string): number {
     let effectiveFailures = Math.max(1, failures);
-    if (reason === 'negotiation-timeout' && failures >= 2) {
+    if (reason === 'peer-closed' && failures >= 2) {
+      effectiveFailures = failures + 2;
+    } else if (reason === 'negotiation-timeout' && failures >= 2) {
       const nat = this.options.natProfile?.();
       if (
         nat &&
