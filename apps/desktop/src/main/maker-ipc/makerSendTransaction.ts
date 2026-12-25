@@ -2652,10 +2652,11 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                     : trustedUserText;
                 if (!recovery && !alreadyPersistedUserMessage) persistUserMessage.onPersisting?.();
                 if (!persistUserMessage.botTaskCoordination) {
+                  const previewOrigin = persistUserMessage.origin ?? so.origin;
                   deps.previewUserPrompt?.(sess, persistUserMessage.content, {
                     source: 'maker_send:onPersisting',
                     clientId: persistUserMessage.clientId,
-                    ...(so.origin ? { origin: so.origin } : {}),
+                    ...(previewOrigin?.kind === 'scheduler' ? { origin: previewOrigin as NonNullable<MakerSendOptions['origin']> } : {}),
                   });
                   userPromptPreviewSessionId = sessionId;
                   userPromptPreviewClientId = persistUserMessage.clientId;

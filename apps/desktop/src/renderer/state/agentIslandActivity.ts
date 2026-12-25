@@ -60,6 +60,10 @@ function applyList(list: AgentIslandSessionActivity[]): void {
   const runStarts = new Map<string, number>();
   const nextRunningActivity = new Map<string, number>();
   const restarted = new Set<string>();
+  const listed = new Set(list.map((incoming) => incoming.sessionId));
+  for (const sessionId of lastAutoRunStarts.keys()) {
+    if (!listed.has(sessionId)) lastAutoRunStarts.delete(sessionId);
+  }
   let changed = list.length !== activityMap.size;
   for (const incoming of list) {
     if (incoming.turnInboxPolicy) policies.set(incoming.sessionId, incoming.turnInboxPolicy);

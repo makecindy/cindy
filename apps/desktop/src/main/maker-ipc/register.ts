@@ -16488,7 +16488,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                   notifyAgentIslandUserPrompt(
                     { id: provisionedSessionId, agentKind: inherited.agentKind, workDir: targetMeta.workDir },
                     persistedContent ?? message,
-                    { source: 'send_to_session:silent-create:provisioning', clientId },
+                    {
+                      source: 'send_to_session:silent-create:provisioning',
+                      clientId,
+                      ...(queuedOrigin?.kind === 'scheduler' ? { origin: queuedOrigin } : {}),
+                    },
                   );
                 }
                 if (params.silent === true) {
@@ -16547,7 +16551,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 notifyAgentIslandUserPrompt(
                   { id: provisionedSessionId, agentKind: inherited.agentKind, workDir: targetMeta.workDir },
                   persistedContent ?? message,
-                  { source: 'send_to_session:silent-create:fast-path', clientId },
+                  {
+                    source: 'send_to_session:silent-create:fast-path',
+                    clientId,
+                    ...(queuedOrigin?.kind === 'scheduler' ? { origin: queuedOrigin } : {}),
+                  },
                 );
               }
               if (params.silent === true) {
@@ -16795,6 +16803,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 notifyAgentIslandUserPrompt(session, persistedContent ?? message, {
                   source: 'send_to_session:silent-create:onAccepted',
                   clientId,
+                  ...(queuedOrigin?.kind === 'scheduler' ? { origin: queuedOrigin } : {}),
                 });
               }
               if (params.silent === true) {
@@ -17183,6 +17192,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         notifyAgentIslandUserPrompt(previewSessionMeta, persistedContent ?? message, {
           source: 'send_to_session:persist:onPersisting',
           clientId,
+          ...(queuedOrigin?.kind === 'scheduler' ? { origin: queuedOrigin } : {}),
         });
         userPromptPreviewStarted = true;
         await persistUserTurnMessage(targetSessionId, {
