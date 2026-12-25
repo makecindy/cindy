@@ -25,6 +25,7 @@ import {
   type DiagnosticEvent,
 } from "./diagnosticEvents";
 import {
+  type LaunchJsCrashRecord,
   type NativeCrashRecord,
   clearStoredCrashDiagnostics,
   readStoredCrashDiagnostics,
@@ -173,8 +174,26 @@ function projectNativeCrash(crash: NativeCrashRecord): DiagnosticEvent | null {
     work: crash.work,
     anr: crash.anr,
     resource: crash.resource,
+    processClass: crash.processClass,
     summaryMs: crash.summaryMs,
   }], crash.timestampMs);
+}
+
+function launchJsCrashFields(crash: LaunchJsCrashRecord): Record<string, number | string> {
+  return {
+    kind: crash.kind,
+    name: crash.name,
+    stage: crash.stage === "runtime" ? "runtime" : "launch",
+    ...(crash.component ? { component: crash.component } : {}),
+    ...(crash.reason ? { reason: crash.reason } : {}),
+    ...(crash.source ? { source: crash.source } : {}),
+    ...(crash.line1 !== undefined ? { line1: crash.line1 } : {}),
+    ...(crash.column1 !== undefined ? { column1: crash.column1 } : {}),
+    ...(crash.line2 !== undefined ? { line2: crash.line2 } : {}),
+    ...(crash.column2 !== undefined ? { column2: crash.column2 } : {}),
+    ...(crash.line3 !== undefined ? { line3: crash.line3 } : {}),
+    ...(crash.column3 !== undefined ? { column3: crash.column3 } : {}),
+  };
 }
 
 async function storedCrashDiagnosticEvents(): Promise<DiagnosticEvent[]> {
@@ -186,23 +205,7 @@ async function storedCrashDiagnosticEvents(): Promise<DiagnosticEvent[]> {
       if (event) projected.push(event);
     }
     for (const crash of stored.launchJsCrashes) {
-      const event = projectDiagnostic(
-        [
-          "js error",
-          {
-            kind: crash.kind,
-            name: crash.name,
-            stage: "launch",
-            ...(crash.line1 !== undefined ? { line1: crash.line1 } : {}),
-            ...(crash.column1 !== undefined ? { column1: crash.column1 } : {}),
-            ...(crash.line2 !== undefined ? { line2: crash.line2 } : {}),
-            ...(crash.column2 !== undefined ? { column2: crash.column2 } : {}),
-            ...(crash.line3 !== undefined ? { line3: crash.line3 } : {}),
-            ...(crash.column3 !== undefined ? { column3: crash.column3 } : {}),
-          },
-        ],
-        crash.timestampMs,
-      );
+      const event = projectDiagnostic(["js error", launchJsCrashFields(crash)], crash.timestampMs);
       if (event) projected.push(event);
     }
     return projected;
@@ -404,20 +407,7 @@ export async function exportDiagnostics(): Promise<void> {
         const line = serializeMobileDebugRecord(
           "error",
           "lifecycle",
-          [
-            "js error",
-            {
-              kind: crash.kind,
-              name: crash.name,
-              stage: "launch",
-              ...(crash.line1 !== undefined ? { line1: crash.line1 } : {}),
-              ...(crash.column1 !== undefined ? { column1: crash.column1 } : {}),
-              ...(crash.line2 !== undefined ? { line2: crash.line2 } : {}),
-              ...(crash.column2 !== undefined ? { column2: crash.column2 } : {}),
-              ...(crash.line3 !== undefined ? { line3: crash.line3 } : {}),
-              ...(crash.column3 !== undefined ? { column3: crash.column3 } : {}),
-            },
-          ],
+          ["js error", launchJsCrashFields(crash)],
           crash.timestampMs,
         );
         file.writeSync(line, { append: true });

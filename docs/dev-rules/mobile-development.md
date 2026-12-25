@@ -10,4 +10,5 @@
   - 交给手势和动画的回调：传给 `runOnJS`／`scheduleOnRN` 的函数，以及 worklet 捕获的对象里的函数，由原生侧强引用；它的作用域里若又有这个手势，就成了两边都回收不了的环。这类回调用 `useStableCallback`（`apps/mobile/src/hooks/useStableCallback.ts`），worklet 只捕获用到的数值，不捕获带函数的对象。
   - 大组件里的 `useCallback`／`useMemo`：同一次渲染的闭包共用一个作用域，两组依赖在不同渲染里刷新时会互相留住上一次渲染。只在事件里调用的改用 `useStableCallback`（渲染期间调用会拿到上一次提交的版本）；渲染期间要调用的在模块顶层创建，把用到的值传进去。
   - 是否泄漏以 `hermesc -O` 优化包的堆快照为准，开发包会多报；回归测试用 `apps/mobile/src/__tests__/fixtures/collectGarbage.ts`。
-- **首页列表的后台更新要合并**：电脑推送、同步结果和自动化进度经 `remoteSessionStore.updateInBackground`／`updateWithHomeList` 进列表，200 毫秒内合成一次重算；归档、置顶、改名等用户操作直接写 store，会立即刷新并带上已攒下的更新。首页每次重算都会重建整份列表，新增后台来源时不要逐条触发。
+- **远程文件的手机副本**：打开预览、全屏原图先用手机里的副本并在后台核对版本；分享、下载先向电脑核对版本，未变就用副本，变了才重新下载。电脑暂时连不上时，分享改用最近一次的副本；共享任务每次复验权限，连不上即失败。直连服务端的群聊附件每次打开先经服务端授权，再用 `chat-files` 副本，退群、换账号或登出时与群聊图片一起清除。音频播放保持流式地址，内嵌播放器读不了 `file://`。
+- **首页列表的后台更新要合并**：电脑推送、同步结果和自动化进度经 `remoteSessionStore.updateInBackground`／`updateWithHomeList` 进列表，200 毫秒内合成一次重算，切回 App 后的 4 秒内放宽到 800 毫秒；归档、置顶、改名等用户操作直接写 store，会立即刷新并带上已攒下的更新。首页每次重算都会重建整份列表，新增后台来源时不要逐条触发。首页被任务页盖住时，分组、筛选和排序用 `useVisibleMemo`（`apps/mobile/src/utils/useVisibleMemo.ts`）保留上次结果，回到首页的那次渲染再算。

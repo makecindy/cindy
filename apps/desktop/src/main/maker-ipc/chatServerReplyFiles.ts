@@ -28,8 +28,9 @@ import {
 import { BOT_GROUP_ATTACHMENTS_MAX } from '../../shared/botGroupChat.js';
 import type { ChatUploadAttachment } from './chatServerMedia.js';
 import { hasLocalChatReplyImages } from './chatServerReplyImagesCore.js';
+import { disableGfmAutolinkLiterals } from '../../shared/markdownPreviewText.js';
 
-const parser = unified().use(remarkParse).use(remarkGfm);
+const parser = unified().use(remarkParse).use(remarkGfm).use(disableGfmAutolinkLiterals);
 const MAX_BYTES = 100 * 1024 * 1024;
 const LINE_LOCATOR = /(?::\d+(?::\d+|-\d+)?|#L\d+(?:-L\d+)?)$/;
 const CODE_REFERENCE_EXT = new Set([

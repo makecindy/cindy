@@ -7,7 +7,10 @@ import { syntheticTriggerKind } from '@cindy/maker-shared/synthetic-trigger';
 import {
   isHookSchedulerOrigin,
   readMessageSourceDevice,
+  readMessageSourceGroupRequest,
+  readMessageSourceGroupThread,
   readMessageSourcePlugin,
+  sanitizeSourceMessageClientId,
   sanitizeSourceName,
   type MessageSourceDevice,
 } from '@cindy/maker-shared/message-source';
@@ -61,6 +64,12 @@ export interface MobilePendingSendSource {
 export type MobilePendingSendActions = QueueRowPresentation['actions'];
 export type MobilePendingSendHoldAction = NonNullable<QueueRowPresentation['holdAction']>;
 
+export interface MobilePendingTaskLetter {
+  senderSessionId?: string;
+  senderTitle: string | null;
+  senderMessageClientId?: string;
+}
+
 export interface MobilePendingSendItem {
   type: 'pending_send';
   key: string;
@@ -90,6 +99,7 @@ export interface MobilePendingSendItem {
   actions: MobilePendingSendActions | null;
   hint: string | null;
   source?: MobilePendingSendSource | null;
+  taskLetter?: MobilePendingTaskLetter;
   sourceDevice?: MessageSourceDevice;
   sharedAuthorName?: string;
   waitingFor?: MobilePendingSendWaitingFor;
@@ -353,6 +363,26 @@ function idTextField(item: unknown): { idText?: string } {
   return idText ? { idText } : {};
 }
 
+export function pendingTaskLetterOrigin(
+  item: Partial<Pick<QueuedRemoteMessage, 'origin'>> & { sourcePlugin?: unknown },
+): MobilePendingTaskLetter | undefined {
+  const origin = readRecord(item.origin);
+  if (origin?.kind !== 'session') return undefined;
+  if (readMessageSourceGroupRequest(origin) || readMessageSourceGroupThread(origin)) return undefined;
+  if (readMessageSourcePlugin(item)) return undefined;
+  if (origin.pluginReply) return undefined;
+  const senderSessionId = readNonEmptyString(origin.senderSessionId);
+  const senderBotName = readNonEmptyString(origin.senderBotId)
+    ? readNonEmptyString(origin.senderBotName) ?? readNonEmptyString(origin.senderBotId)
+    : undefined;
+  const senderMessageClientId = sanitizeSourceMessageClientId(origin.senderMessageClientId);
+  return {
+    ...(senderSessionId ? { senderSessionId } : {}),
+    senderTitle: senderBotName ?? readNonEmptyString(origin.senderSessionTitle) ?? null,
+    ...(senderMessageClientId ? { senderMessageClientId } : {}),
+  };
+}
+
 export function pendingSendSource(
   item: Partial<Pick<QueuedRemoteMessage, 'origin' | 'persistedContent'>> & { sourcePlugin?: unknown },
 ): MobilePendingSendSource | null {
@@ -501,6 +531,7 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
     const agentText = pendingSendAgentText(item);
     const synthetic = pendingSendSyntheticKind(item, agentText) !== null;
     const replyQuote = item.persistedContent ? queuedMessageReplyQuote({ persistedContent: item.persistedContent }) : undefined;
+    const taskLetter = pendingTaskLetterOrigin(item);
     const resolvedPhase = acceptedIds.has(item.clientId) && !input.steeringClientIds.has(item.clientId) && (phase === 'sending' || phase === 'settling') ? 'accepted' : phase;
     const carryAnchor = !unsent && outboxMatch !== undefined
       && (resolvedPhase === 'accepted' || resolvedPhase === 'settling' || Boolean(outboxMatch.historyAnchor));
@@ -534,6 +565,7 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
       actions: presentation?.actions ?? null,
       hint: presentation?.hint ?? null,
       source: pendingSendSource(item),
+      ...(taskLetter ? { taskLetter } : {}),
       ...(readMessageSourceDevice(item) ? { sourceDevice: readMessageSourceDevice(item) } : {}),
       ...(sharedAuthorName ? { sharedAuthorName } : {}),
       ...(replyQuote ? { replyQuote } : {}),

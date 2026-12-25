@@ -11,6 +11,7 @@ import {
 } from "@/chat/chatServerMediaCache";
 import type { ChatServerMedia, ResolveChatServerMedia } from "@/chat/chatServerClient";
 import { RemoteAttachmentGallery, type GalleryAttachment } from "./RemoteAttachmentPreview";
+import { startMessageMediaOpen, type MessageImageOpen } from "./messageImageOpen";
 import { presentNativeInformationalAlert } from "./nativeInformationalAlert";
 import { Text } from "@/components/AppText";
 import { spacing, textStyles, useTheme } from "@/theme";
@@ -38,7 +39,7 @@ import {
   buildAttachmentPayload,
   isPayloadDirectPreviewableUrl,
 } from "./messagePayload";
-import type { ResolveRemoteMediaFn } from "./remoteMedia";
+import { isDesktopLocalMediaUrl, type ResolveRemoteMediaFn } from "./remoteMedia";
 
 export function botGroupAttachmentForDisplay(
   attachment: BotGroupAttachment,
@@ -211,6 +212,9 @@ export function BotGroupMessageAttachments({
                 kind: kind === 'image' || kind === 'audio' || kind === 'video' ? kind : 'file',
                 url, previewable: false, ...(videoCompat ? { videoCompat } : {}),
               }, { front: true, signal, ...(forceRefresh ? { forceRefresh } : {}) }),
+              resolveForShare: kind === 'audio' && isDesktopLocalMediaUrl(url)
+                ? signal => onResolveRemoteMedia({ kind: 'file', url, previewable: false }, { front: true, signal })
+                : undefined,
             }];
           })}
           onClose={() => setDeviceFile(null)}
@@ -302,6 +306,11 @@ function PendingAttachment({
 
 const CHAT_SERVER_THUMBNAIL_CACHE_SUFFIX = "~thumbnail";
 
+function cacheDocumentPreview(name: string): boolean {
+  const kind = attachmentPreviewKind(name);
+  return !["file", "audio", "video", "image"].includes(kind);
+}
+
 async function cachedServerImage(baseKey: string): Promise<{ uri: string; thumbnail: boolean } | null> {
   const ExpoImage = await import("expo-image").then((m) => m.Image).catch(() => null);
   if (!ExpoImage) return null;
@@ -355,6 +364,15 @@ function drainPreviews() {
       () => finishPreview(job),
     );
   }
+}
+
+function serverPreviewTarget(attachment: BotGroupAttachment): { id: string; imageOpen?: MessageImageOpen } {
+  return {
+    id: attachment.id,
+    ...(attachment.category === "image" || attachmentPreviewKind(attachment.name, attachment.mimeType) === "image"
+      ? { imageOpen: startMessageMediaOpen("image") }
+      : {}),
+  };
 }
 
 function ServerAttachments({
@@ -573,7 +591,7 @@ function ServerAttachments({
           ),
     ),
   );
-  const [filePreview, setFilePreview] = useState<string | null>(null);
+  const [filePreview, setFilePreview] = useState<{ id: string; imageOpen?: MessageImageOpen } | null>(null);
   const readyAttachments = runs.flatMap((run) =>
     run.kind === "ready" ? run.attachments : [],
   );
@@ -583,7 +601,7 @@ function ServerAttachments({
     lastHandledOpenNonce.current = openRequest.nonce;
     const ready = readyAttachments.find((item) => item.id === openRequest.id);
     if (ready) {
-      setFilePreview(ready.id);
+      setFilePreview(serverPreviewTarget(ready));
       return;
     }
     const pending = runs.find(
@@ -599,7 +617,7 @@ function ServerAttachments({
   }, [openRequest, readyAttachments, runs, t]);
   const open = (id: string) => {
     const attachment = readyAttachments.find((item) => item.id === id);
-    if (attachment) setFilePreview(id);
+    if (attachment) setFilePreview(serverPreviewTarget(attachment));
   };
   const resolveFile = async (id: string, signal: AbortSignal) => {
     const value = await resolve(id, signal);
@@ -608,6 +626,18 @@ function ServerAttachments({
     if (value.id !== id || url.protocol !== "https:" || url.username || url.password)
       throw new Error("ATTACHMENT_PREVIEW_URL_INVALID");
     return { ...value, url: url.href };
+  };
+  const localFile = async (id: string, value: ChatServerMedia & { url: string }, signal: AbortSignal) => {
+    const source = canUseCache && roomId && mediaOwner
+      ? chatServerMediaDiskCacheKey(mediaOwner, roomId, id, historyRevision)
+      : undefined;
+    if (!source || !roomId || !mediaOwner) return value;
+    const copy = await import("@/chat/chatServerFileCache")
+      .then(({ readChatServerFile }) => readChatServerFile(source, value,
+        () => chatServerMediaDiskCacheKey(mediaOwner, roomId, id, historyRevision) === source, signal))
+      .catch(() => null);
+    if (signal.aborted) throw new Error("ABORTED");
+    return copy ?? value;
   };
   return (
     <>
@@ -682,16 +712,17 @@ function ServerAttachments({
       )}
       {filePreview ? (
         <RemoteAttachmentGallery
-          key={filePreview}
-          selectedId={filePreview}
+          key={filePreview.id}
+          selectedId={filePreview.id}
+          imageOpen={filePreview.imageOpen}
           onClose={() => setFilePreview(null)}
           items={readyAttachments.map((item): GalleryAttachment => ({
             id: item.id, name: item.name, mimeType: item.mimeType,
             mediaKind: item.category === 'image' ? 'image' : undefined,
-            resolveForShare: attachmentPreviewKind(item.name) === "file"
-              ? (signal) => resolveFile(item.id, signal)
+            resolveForShare: ["file", "audio"].includes(attachmentPreviewKind(item.name))
+              ? async (signal) => localFile(item.id, await resolveFile(item.id, signal), signal)
               : undefined,
-            resolve: async (signal) => {
+            resolve: async (signal, forceRefresh) => {
               const startEpoch =
                 canUseCache && roomId ? chatServerMediaRoomEpoch(roomId) : 0;
               const value = await resolveFile(item.id, signal);
@@ -733,7 +764,9 @@ function ServerAttachments({
                   }));
                 }
               }
-              return { url: value.url, mimeType: value.mimeType, size: value.size };
+              return !forceRefresh && (value.category === "image" || cacheDocumentPreview(item.name))
+                ? localFile(item.id, value, signal)
+                : { url: value.url, mimeType: value.mimeType, size: value.size };
             },
           }))}
         />
