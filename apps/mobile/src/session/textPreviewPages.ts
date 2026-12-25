@@ -139,8 +139,6 @@ export async function searchTextPages(
     if (options.signal?.aborted) throw new Error('SEARCH_ABORTED');
     const rows = textPageRows(text);
     for (let row = 0; row < rows.length; row++) {
-      // Search the remainder of the logical line, but count only matches that
-      // start in this display row. This retains one result per display row.
       let remainder = rows[row]!.text;
       for (let next = row + 1; next < rows.length && rows[next]!.continued; next++) {
         remainder += rows[next]!.text;
