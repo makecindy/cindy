@@ -1688,7 +1688,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       if (error instanceof ReadOnlyEngineUnsupportedError || error instanceof ChatOnlyEngineUnsupportedError) {
         await postCapabilityNotice(run, error instanceof ReadOnlyEngineUnsupportedError
           ? 'READ_ONLY_ENGINE_UNSUPPORTED' : 'CHAT_ONLY_ENGINE_UNSUPPORTED', error.threadRootId);
-        if (!run.plan) {
+        if (!run.plan && !run.execution.mask_owner_id) {
           await settleExecution(run, { sessionId: '', activeInputClientId: run.clientId, outcome: 'done', resultText: 'NO_REPLY' }, true);
           return;
         }
@@ -1969,11 +1969,15 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     if (!run) return fallback?.(terminal) ?? false;
     if (!terminal.activeInputClientId && !run.accepted) return false;
     if (terminal.outcome === 'error' && terminal.capabilityNotice) {
-      await postCapabilityNotice(run, terminal.capabilityNotice, run.noticeThreadRootId);
-      if (!run.plan) {
-        await settleExecution(run, { sessionId: run.sessionId, activeInputClientId: run.clientId, outcome: 'done', resultText: 'NO_REPLY' }, true);
+      const notice = postCapabilityNotice(run, terminal.capabilityNotice, run.noticeThreadRootId);
+      if (!run.plan && !run.execution.mask_owner_id) {
+        const settlement = settleExecution(run, { sessionId: run.sessionId, activeInputClientId: run.clientId, outcome: 'done', resultText: 'NO_REPLY' }, true);
+        await Promise.all([notice, settlement]);
         return true;
       }
+      const settlement = settleExecution(run, terminal, terminal.undispatched);
+      await Promise.all([notice, settlement]);
+      return true;
     }
     await settleExecution(run, terminal, terminal.undispatched);
     return true;
