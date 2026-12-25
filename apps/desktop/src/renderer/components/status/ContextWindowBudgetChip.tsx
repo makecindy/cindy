@@ -27,7 +27,7 @@ import {
   normalizeContextWindowBudget,
   resolveContextWindowBudgetTiers,
 } from '../../../shared/sessionContextWindowBudget';
-import { resolveRouteContextWindowBounds } from '../../../shared/sessionContextWindow';
+import { resolveRouteContextWindowBounds, resolveShareClientDefaultWindow } from '../../../shared/sessionContextWindow';
 import {
   normalizeSessionContextWindowBounds,
   type SessionContextWindowBounds,
@@ -248,7 +248,7 @@ export function ContextWindowBudgetChip({
     options,
     selectedTokens,
   } = useMemo(() => resolveContextWindowBudgetTiers({
-    defaultWindow: clientRemoteLimit ?? defaultWindow,
+    defaultWindow: resolveShareClientDefaultWindow(clientRemoteLimit, defaultWindow, maxWindow),
     maxWindow,
     modelLimit,
     effectiveWindowsReported,
