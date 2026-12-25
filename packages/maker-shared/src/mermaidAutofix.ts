@@ -79,7 +79,7 @@ function replaceArrowsOutsideLabels(line: string): string {
   return result + line.slice(start).replace(UNICODE_ARROW_RE, '-->');
 }
 
-function flowchartStartOffset(lines: string[]): number {
+function flowchartStartOffset(lines: string[]): { offset: number; directiveHeader: boolean } {
   let start = 0;
   if (lines[0]?.trim() === '---') {
     const close = lines.findIndex((l, i) => i > 0 && l.trim() === '---');
@@ -87,6 +87,7 @@ function flowchartStartOffset(lines: string[]): number {
   }
   const declaration = /^(flowchart|graph)\b/;
   const offsetAt = (line: number) => lines.slice(0, line).reduce((offset, value) => offset + value.length + 1, 0);
+  let directiveHeader = false;
   for (let i = start; i < lines.length; i++) {
     let t = lines[i].trimStart();
     let commented = false;
@@ -98,14 +99,20 @@ function flowchartStartOffset(lines: string[]): number {
       while (end < 0 && i + 1 < lines.length) {
         t = lines[++i];
         end = t.indexOf('}%%');
+        directiveHeader = true;
       }
-      if (end < 0) return -1;
+      if (end < 0) return { offset: -1, directiveHeader: false };
       t = t.slice(end + 3).trimStart();
     }
     if (commented || !t || t.startsWith('%%') || t.startsWith('//')) continue;
-    return declaration.test(t) ? offsetAt(i) + lines[i].length - t.length : -1;
+    if (!declaration.test(t)) return { offset: -1, directiveHeader: false };
+    const inlineDirective = lines[i].trimStart().startsWith('%%');
+    return {
+      offset: offsetAt(i) + lines[i].length - t.length,
+      directiveHeader: directiveHeader || inlineDirective,
+    };
   }
-  return -1;
+  return { offset: -1, directiveHeader: false };
 }
 
 function quoteEdgeLabels(segment: string): string {
@@ -273,10 +280,9 @@ export function repairMermaidSource(source: string): string {
   if (source.length > MAX_REPAIR_SOURCE_LENGTH) return source;
   const lines = source.split('\n');
   if (lines.some((l) => l.length > MAX_REPAIR_LINE_LENGTH)) return source;
-  const chartStart = flowchartStartOffset(lines);
+  const { offset: chartStart, directiveHeader } = flowchartStartOffset(lines);
   if (chartStart === -1) return repairLines(source, false);
-  const leadingComment = /^\s*\/\//m.test(source);
-  if (chartStart === 0) return repairFlowchart(source, leadingComment);
+  if (chartStart === 0) return repairFlowchart(source);
   const header = source.slice(0, chartStart);
-  return repairLines(header, false) + repairFlowchart(source.slice(chartStart), leadingComment);
+  return repairLines(header, false) + repairFlowchart(source.slice(chartStart), directiveHeader || /^\s*\/\//m.test(header));
 }

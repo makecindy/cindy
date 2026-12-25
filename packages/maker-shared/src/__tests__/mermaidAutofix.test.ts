@@ -271,6 +271,12 @@ describe('repairMermaidSource', () => {
     );
   });
 
+  it('没有前置注释时多行配置后的跨行边标签和边标识保持原文', () => {
+    const prefix = '%%{init: {\n  "flowchart": { "curve": "linear" }\n}}%%\nflowchart TD\n';
+    const body = 'A -->|first\n→ second| B\nA e→1@--> B';
+    expect(repairMermaidSource(prefix + body)).toBe(prefix + body);
+  });
+
   it('同行图声明之前的配置和后续跨行标签都保留原文', () => {
     const body = 'flowchart TD; A -->|first\n→ second| B';
     const one = "%%{init: {'theme':'dark'}}%% ";
@@ -287,6 +293,45 @@ describe('repairMermaidSource', () => {
   ])('不把正文行注释当成前置注释 (%s)', (prefix) => {
     const body = 'A -->|first\n→ second| B\nA e→1@--> B';
     expect(repairMermaidSource(prefix + '// gap\n' + body)).toBe(prefix + '%% gap\n' + body);
+  });
+
+  it('正文行注释不触发保留式修复，仍补齐 subgraph 头空格', () => {
+    expect(repairMermaidSource('flowchart TD\n// layer\nsubgraph L3["Layer 3"]\nA --> B\nend')).toBe(
+      'flowchart TD\n%% layer\nsubgraph L3 ["Layer 3"]\nA --> B\nend',
+    );
+  });
+
+  it.each([
+    ['flowchart LR\n// step\nC1 -->|注册 + 入队| H1', 'flowchart LR\n%% step\nC1 -->|"注册 + 入队"| H1'],
+    ['flowchart TD\n// step\nA -->|GET: /api/v1| B', 'flowchart TD\n%% step\nA -->|"GET: /api/v1"| B'],
+    ['flowchart TD\n// step\nA -->|下单 → 支付| B\nB → C', 'flowchart TD\n%% step\nA -->|"下单 → 支付"| B\nB --> C'],
+  ])('正文行注释不阻止管道边标签加引号 (%j)', (source, expected) => {
+    expect(repairMermaidSource(source)).toBe(expected);
+  });
+
+  it('引号内行首 // 不算注释，不触发保留式修复', () => {
+    expect(
+      repairMermaidSource('flowchart TD\nA["line 1\n// not a comment"] --> B\nsubgraph L3["Layer 3"]\nC -->|注册 + 入队| D\nend'),
+    ).toBe(
+      'flowchart TD\nA["line 1\n// not a comment"] --> B\nsubgraph L3 ["Layer 3"]\nC -->|"注册 + 入队"| D\nend',
+    );
+  });
+
+  it.each([
+    [
+      '---\ntitle: demo\n---\nflowchart TD\n// step\nC1 -->|注册 + 入队| H1',
+      '---\ntitle: demo\n---\nflowchart TD\n%% step\nC1 -->|"注册 + 入队"| H1',
+    ],
+    [
+      '%% comment\nflowchart TD\n// step\nC1 -->|注册 + 入队| H1',
+      '%% comment\nflowchart TD\n%% step\nC1 -->|"注册 + 入队"| H1',
+    ],
+    [
+      '%%{init: {"theme":"dark"}}%%\nflowchart TD\n// step\nC1 -->|注册 + 入队| H1',
+      '%%{init: {"theme":"dark"}}%%\nflowchart TD\n%% step\nC1 -->|"注册 + 入队"| H1',
+    ],
+  ])('前置信息不是 // 注释时正文行注释仍按普通流程图修复 (%j)', (source, expected) => {
+    expect(repairMermaidSource(source)).toBe(expected);
   });
 
   it('前置 // 注释不让时序图正文套用流程图规则', () => {
