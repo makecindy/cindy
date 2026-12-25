@@ -147,6 +147,8 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
   const known = new Map<string, MixedSubscriptionFacts>();
   const pausedReads = new Set<string>();
   const cleared = new Map<string, number>();
+  let clearedAll = 0;
+  const clears = (id: string) => clearedAll + (cleared.get(id) ?? 0);
   const hidden = new Map<string, ProviderGroupCooling[]>();
   const removals = new Map<string, ProviderGroupCooling[]>();
   const saves = new Map<string, { id: string; scope: string; until: number; cleared: number; epoch: number }>();
@@ -242,7 +244,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
         do {
           again = false;
           const at = store.epoch();
-          const fresh = (entry: { id: string; cleared: number }) => (cleared.get(entry.id) ?? 0) === entry.cleared;
+          const fresh = (entry: { id: string; cleared: number }) => clears(entry.id) === entry.cleared;
           const batch = [...saves.values()].filter(entry => entry.epoch === at && fresh(entry));
           saves.clear();
           const removing = new Map(removals);
@@ -280,7 +282,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
     const store = ports.coolingStore;
     if (!store) return;
     const key = JSON.stringify([id, scope]);
-    const entry = { id, scope, until, cleared: cleared.get(id) ?? 0, epoch: store.epoch() };
+    const entry = { id, scope, until, cleared: clears(id), epoch: store.epoch() };
     const previous = saves.get(key);
     saves.set(key, previous && previous.cleared === entry.cleared && previous.epoch === entry.epoch
       ? { ...entry, until: Math.max(previous.until, until) } : entry);
@@ -346,6 +348,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
   function clearCooling(provider: SubscriptionProvider, accountId: string | null) {
     if (provider !== 'openai' || closed || activeOwnerScopeKey() !== owner) return;
     syncEpoch();
+    if (accountId === null) clearedAll++;
     const at = now();
     const persisted = persistedCooling();
     const ids = accountId !== null ? [accountId]
@@ -594,7 +597,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
     const api = apiKeyPoolMember(selected);
     const revision = api ? ports.apiKeys.revision(api.connectionId) : undefined;
     const token = Symbol(selected);
-    const generation = cleared.get(selected) ?? 0;
+    const generation = clears(selected);
     const active = running.get(selected) ?? new Set<symbol>();
     let released = false;
     const disconnected = (pool: SubscriptionPoolConfig | null) => !pool
@@ -679,7 +682,7 @@ export function createMixedAccountAllocator(ports: MixedAccountPorts) {
         if (decision.action !== 'switch') return false;
         if (api) return decision.cause === 'auth' || decision.cause === 'usage-limit' || decision.cause === 'overload';
         if (!decision.cool) return true;
-        if (ports.coolingStore && (cleared.get(selected) ?? 0) !== generation) return true;
+        if (ports.coolingStore && clears(selected) !== generation) return true;
         syncEpoch();
         const at = now();
         const usageLimit = decision.cause === 'usage-limit';

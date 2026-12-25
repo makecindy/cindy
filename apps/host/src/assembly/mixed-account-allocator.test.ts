@@ -339,6 +339,45 @@ test('the first thing seen after a hold can be a clear, and it still removes the
   assert.equal(await f.pick(allocator), s1);
 });
 
+test('a reset of every profile also covers a cooldown queued while the desktop held the profile', async t => {
+  const f = await fixture(t, [{}, {}]);
+  const [s1, s2] = f.rows as [string, string];
+  f.auth.set(s1, 'alice');
+  f.auth.set(s2, 'bob');
+  const { source, allocator } = f.make(true);
+  const lease = await allocator.acquire('openai', MODEL, [`task:${randomUUID()}`], false, { includeApiKeys: true, remote: false,
+    ownComputer: false, agent: 'codex', resuming: false, exclude: new Set() }, ok);
+  assert.equal(lease?.accountId, s1);
+  f.state.held = true;
+  f.state.hold++;
+  assert.equal(lease!.observeFailure(quota(), MODEL, 'start'), true);
+  lease!.release();
+  await f.drain();
+  assert.equal(desk()[s1], undefined);
+  f.state.held = false;
+  source.invalidate('openai', null, 'quota-reset');
+  await f.drain();
+  assert.equal(desk()[s1], undefined);
+  assert.equal(await f.pick(allocator), s1);
+});
+
+test('a request sent before every profile had its quota reset cannot cool its account when it fails late', async t => {
+  const f = await fixture(t, [{}, {}]);
+  const [s1, s2] = f.rows as [string, string];
+  f.auth.set(s1, 'alice');
+  f.auth.set(s2, 'bob');
+  const { source, allocator } = f.make(true);
+  const before = await f.reserve(allocator);
+  assert.equal(before?.accountId, s1);
+  source.invalidate('openai', null, 'quota-reset');
+  assert.equal(before!.failure(quota()), true);
+  before!.release();
+  await f.drain();
+  assert.equal(allocator.memoryCooling('openai', s1), undefined);
+  assert.equal(desk()[s1], undefined);
+  assert.equal(await f.pick(allocator), s1);
+});
+
 test('a cooldown the Host records lands in the desktop cooling file with the same scopes, survives a Host restart, and a desktop cooldown holds the Host back too', async t => {
   const f = await fixture(t, [{}, {}, {}]);
   const [s1, s2, s3] = f.rows as [string, string, string];
