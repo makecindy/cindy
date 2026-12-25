@@ -606,7 +606,7 @@ export function createInputQueue(deps) {
         return orcaTerminal ? autoResume.autoResumeBookkeeping.stashOrcaSuppressedTerminal(id, orcaTerminal) : false;
       },
       assertCurrent, isCurrent,
-      prepareUnhealthySession: async (id, _retry, freshInputClientId, userInitiatedRecovery) => {
+      prepareUnhealthySession: async (id, _retry, freshInputClientId, userInitiatedRecovery, acpMediaRecovery) => {
         assertCurrent();
         const refresh = companionResourceRefreshes.get(id);
         if (refresh) {
@@ -615,7 +615,7 @@ export function createInputQueue(deps) {
           assertCurrent();
           if (refreshed && companionResourceRefreshes.get(id) === refresh) companionResourceRefreshes.delete(id);
         }
-        const rebuilt = await rollover?.prepareUnhealthySession(id, freshInputClientId, userInitiatedRecovery);
+        const rebuilt = await rollover?.prepareUnhealthySession(id, freshInputClientId, userInitiatedRecovery, undefined, acpMediaRecovery);
         assertCurrent();
         return rebuilt;
       },
@@ -654,6 +654,12 @@ export function createInputQueue(deps) {
     });
     const mayStartQueuedDispatch = id => !closing && !ownerStopping && !profileHold
       && !states.get(id)?.removalHolds && !deps.isLearnRevisionIsolated?.(id) && deps.mayStartCompanionDispatch?.(id) !== false;
+    const assertQueuedDispatchAllowed = id => {
+      assertCurrent();
+      refuseWhileHeld();
+      if (closing || ownerStopping) throwIpcError('PRECONDITION_FAILED', 'The service is stopping');
+      if (!mayStartQueuedDispatch(id)) throw new Error('The service is not accepting new input');
+    };
     const remoteStartupRecovery = deps.supportsScheduledDeviceAgent === true
       ? {
           isEligible: async (id, signal) => {
@@ -696,6 +702,7 @@ export function createInputQueue(deps) {
           resultText: '', failureCode: 'RUNTIME_ERROR', undispatched: true });
       },
       mayStartQueuedDispatch,
+      assertQueuedDispatchAllowed,
       noteAborting: (id, aborting) => { stateFor(id).aborting = aborting; },
       publish,
       publishAuthStateChanged: payload => {

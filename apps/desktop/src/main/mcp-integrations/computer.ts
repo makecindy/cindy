@@ -2963,7 +2963,10 @@ async function callCuaMcpToolWithTypeTextChunks(
       return windowsInputRefusal('SECURE_FIELD_CHECK_UNAVAILABLE');
     }
     const windowId = args.window_id === undefined
-      ? await resolveWindowsInputWindow(entry, args.pid, signal).catch(() => undefined)
+      ? await resolveWindowsInputWindow(entry, args.pid, signal).catch((error) => {
+          if (isMissingListWindowsToolError(error)) throw error;
+          return undefined;
+        })
       : args.window_id;
     signal?.throwIfAborted();
     if (windowId === 'ambiguous') {
@@ -4573,6 +4576,7 @@ async function callComputerDriverToolImpl(
       if (getComputerTool(name)?.readOnly !== true) {
         cleanupManagedWindowScreenshot();
         await cleanup.catch(() => undefined);
+        if (err instanceof ComputerContractError) throw err;
         if (isDriverDisconnectedBeforeSend(err)) {
           throw new ComputerDriverError('The driver connection had already closed, so this action was not sent. A new driver connection starts with the next call: take fresh state for this window, then retry the action.', 'STALE_SNAPSHOT');
         }

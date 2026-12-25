@@ -2688,7 +2688,7 @@ describe('goal status recovery', () => {
     const reconnect = await subscribe('host', read);
     await reconnect();
     expect(mobileDebugLog).toHaveBeenCalledWith('info', 'device-link', 'recovery phase',
-      expect.objectContaining({ phase: 'goal', outcome: 'failed', errorCode: 'SYNC_CHANNEL_NOT_ALLOWED' }));
+      expect.objectContaining({ phase: 'goal', outcome: 'failed', errorCode: 'SYNC_ENCRYPTION_REQUIRED' }));
     await expect(maker.goal.getStatus(sessionId)).rejects.toThrow('Encrypted transport required');
     expect(read).toHaveBeenCalledTimes(2);
   });

@@ -1600,6 +1600,7 @@ function CCAgentSessionContent({
     requestFocusMessage,
     readingLocation,
     resumeTimeline,
+    loadFollowingMessages,
     exitReadingLocation,
     locateNavRailTarget,
     jumpToSearchHit,
@@ -7277,6 +7278,7 @@ function CCAgentSessionContent({
       : undefined,
     readingLocation: readingLocation?.sessionId === sessionId ? readingLocation : null,
     onResumeTimeline: resumeTimeline,
+    onLoadFollowingMessages: loadFollowingMessages,
     onExitReadingLocation: exitReadingLocation,
     onLocateNavTarget: locateNavRailTarget,
     liveSessionId: confirmedSessionId,
@@ -7715,6 +7717,12 @@ function CCAgentSessionContent({
                 />
               ) : <ComposerCenterGroup>{composerCenter}</ComposerCenterGroup>}
             </div>
+
+            {viewVisible && activeReconnect?.providerGuidance && (
+              <div role="status" className="text-12 text-muted-foreground" style={{ width: inputWidth }}>
+                {activeReconnect.providerGuidance}
+              </div>
+            )}
 
             {viewVisible && session && !readOnlyProp && (
               <TaskMoveBanner session={session} style={{ width: inputWidth }} />
@@ -8268,7 +8276,7 @@ function CCAgentSessionContent({
                     </div>
                   )}
 
-                  <div className={cn('flex min-w-0 max-w-full items-center gap-3', showTrailingPluginStatusbar && 'ml-auto')}>
+                  <div className={cn('flex max-w-full items-center gap-3', showTrailingPluginStatusbar && 'ml-auto')}>
                     {showTrailingPluginStatusbar && <PluginUiSlot key={sessionId} position="statusbar.trailing" {...statusTarget} />}
                     {session?.usedProjectContext && (
                       <Tip text={t('ccAgent.layout.projectContextLoaded')} side="top">
