@@ -1,8 +1,6 @@
-import { promises as fs } from 'node:fs';
+import { createReadStream, promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-
-import { readLines } from '../session-import/lineReader.js';
 
 const PROJECT_KEY_MAX_LENGTH = 200;
 const SYNTHETIC_BLOCK_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-0{10}\d{2}$/i;
@@ -194,6 +192,26 @@ function isTopLevelAssistant(entry: ClaudeTranscriptEntry): boolean {
   return entry.type === 'assistant' && !entry.toolParentUuid;
 }
 
+async function* readTranscriptLines(filePath: string): AsyncGenerator<string> {
+  const stream = createReadStream(filePath, { encoding: 'utf-8' });
+  let pending = '';
+  try {
+    for await (const chunk of stream) {
+      let start = 0;
+      for (let end = chunk.indexOf('\n'); end !== -1; end = chunk.indexOf('\n', start)) {
+        const line = pending + chunk.slice(start, end);
+        pending = '';
+        start = end + 1;
+        yield line.endsWith('\r') ? line.slice(0, -1) : line;
+      }
+      pending += chunk.slice(start);
+    }
+    if (pending) yield pending.endsWith('\r') ? pending.slice(0, -1) : pending;
+  } finally {
+    stream.destroy();
+  }
+}
+
 export async function loadClaudeTranscriptAnchorIndex(
   options: LoadClaudeTranscriptAnchorIndexOptions,
 ): Promise<ClaudeTranscriptAnchorIndex | null> {
@@ -215,7 +233,7 @@ export async function loadClaudeTranscriptAnchorIndex(
   const byUuid = new Map<string, ClaudeTranscriptEntry>();
   const assistantByUuid = new Map<string, ClaudeTranscriptEntry>();
   const assistantByRequestId = new Map<string, ClaudeTranscriptEntry>();
-  for await (const line of readLines(filePath)) {
+  for await (const line of readTranscriptLines(filePath)) {
     const entry = parseTranscriptEntry(line);
     if (!entry) continue;
     byUuid.set(entry.uuid, entry);

@@ -1,4 +1,5 @@
 import { createReadStream, createWriteStream, promises as fsp } from 'node:fs';
+import readline from 'node:readline';
 import { createZstdDecompress } from 'node:zlib';
 import { Readable } from 'node:stream';
 
@@ -43,32 +44,19 @@ function openText(file: string, opts: LineReadOptions): { stream: Readable; clos
   };
 }
 
-async function* splitLines(stream: Readable): AsyncGenerator<string> {
-  let pending = '';
-  for await (const chunk of stream as AsyncIterable<string>) {
-    let start = 0;
-    for (let end = chunk.indexOf('\n'); end !== -1; end = chunk.indexOf('\n', start)) {
-      const line = pending + chunk.slice(start, end);
-      pending = '';
-      start = end + 1;
-      yield line.endsWith('\r') ? line.slice(0, -1) : line;
-    }
-    pending += chunk.slice(start);
-  }
-  if (pending) yield pending.endsWith('\r') ? pending.slice(0, -1) : pending;
-}
-
 export async function* readLines(file: string, opts: LineReadOptions = {}): AsyncGenerator<string> {
   const { stream, close } = openText(file, opts);
+  const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
   let seen = 0;
   try {
-    for await (const line of splitLines(stream)) {
+    for await (const line of rl) {
       if (opts.signal?.aborted) return;
       seen += Buffer.byteLength(line) + 1;
       yield line;
       if (opts.maxBytes !== undefined && isZstdPath(file) && seen >= opts.maxBytes) return;
     }
   } finally {
+    rl.close();
     close();
   }
 }

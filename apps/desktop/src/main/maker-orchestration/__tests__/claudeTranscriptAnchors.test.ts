@@ -11,6 +11,22 @@ import {
   __resetClaudeTranscriptPathCacheForTesting,
 } from '../claudeTranscriptAnchors';
 
+vi.mock('node:readline', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:readline')>();
+  const createInterface = (options: Parameters<typeof actual.createInterface>[0]) => {
+    const inner = actual.createInterface(options);
+    return {
+      close: () => inner.close(),
+      async *[Symbol.asyncIterator]() {
+        for await (const line of inner) {
+          for (const part of String(line).split(/[\u2028\u2029]/)) yield part;
+        }
+      },
+    };
+  };
+  return { ...actual, createInterface, default: { ...actual, createInterface } };
+});
+
 const roots: string[] = [];
 
 afterEach(async () => {

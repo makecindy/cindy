@@ -3,9 +3,27 @@ import os from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { forkSession } from "@anthropic-ai/claude-agent-sdk";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { claudeProfileSessionStore } from "../profile-session-store.js";
 import { sanitizeClaudeProjectKey } from "../claude-projects-fs.js";
+
+vi.mock("node:readline", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:readline")>();
+  const createInterface = (
+    options: Parameters<typeof actual.createInterface>[0],
+  ) => {
+    const inner = actual.createInterface(options);
+    return {
+      close: () => inner.close(),
+      async *[Symbol.asyncIterator]() {
+        for await (const line of inner) {
+          for (const part of String(line).split(/[\u2028\u2029]/)) yield part;
+        }
+      },
+    };
+  };
+  return { ...actual, createInterface, default: { ...actual, createInterface } };
+});
 
 const roots: string[] = [];
 afterEach(async () => {
