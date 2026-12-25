@@ -22560,14 +22560,18 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
     } finally { explicitModel.mockRestore(); vi.useRealTimers(); }
   });
 
-  it('resends the first Pi child task input to the backup after a gateway 429', async () => {
+  it.each([
+    ['pi', 'pi'],
+    ['codex', 'codex'],
+    ['cc', 'claude-code'],
+  ] as const)('resends the first %s child task input to the backup after a gateway 429', async (modelGroupAgent, engineKind) => {
     const { h, guard, fail } = availabilityHarness();
-    const sid = 'pi-billing';
+    const sid = `${modelGroupAgent}-billing`;
     const item = availabilityInput();
     const candidates: ModelGroupCandidate[] = [
-      { agentKind: 'pi', providerId: 'gateway-primary', model: 'chatgpt/gpt-6.1-sol' },
-      { agentKind: 'pi', providerId: 'gateway-backup', model: 'chatgpt/gpt-6.1-sol' },
-      { agentKind: 'pi', providerId: 'gateway-reserve', model: 'chatgpt/gpt-6.1-sol' },
+      { agentKind: modelGroupAgent, providerId: 'gateway-primary', model: 'chatgpt/gpt-6.1-sol' },
+      { agentKind: modelGroupAgent, providerId: 'gateway-backup', model: 'chatgpt/gpt-6.1-sol' },
+      { agentKind: modelGroupAgent, providerId: 'gateway-reserve', model: 'chatgpt/gpt-6.1-sol' },
     ];
     const [current, backup] = candidates as [ModelGroupCandidate, ModelGroupCandidate, ModelGroupCandidate];
     const groupInputs = new WeakMap<object, 'enabled' | 'disabled'>();
@@ -22590,7 +22594,7 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
     const runtimeFallback = vi.fn(createSessionRuntimeFallback<Session>({
       maker: { getSession: () => undefined, closeSession: vi.fn() },
       readSessionRuntimeProfiles: async () => ({
-        effective: { agentKind: 'pi', model: current.model, providerId: current.providerId, effort: null, fastMode: false },
+        effective: { agentKind: engineKind, model: current.model, providerId: current.providerId, effort: null, fastMode: false },
         control: { pending: null, generation: 0, visitedRoutes: [], fallbackHop: 0 },
       }),
       canApplyAutomaticRuntimeSelection: () => true, readSessionRuntimeFallbackSettings: () => ({ enabled: true }),
@@ -22608,7 +22612,7 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
         setPendingHandoff: vi.fn(), withCloseSuppressed: (_id, fn) => fn(), log: mocks.logger,
         bootstrapSwitchedSession: async () => {
           liveSend = row.providerId === backup.providerId ? backupSend : reserveSend;
-          h.setAgentKind(row.agentKind === 'pi' ? 'pi' : 'codex');
+          h.setAgentKind(row.agentKind === 'cc' ? 'claude-code' : row.agentKind === 'codex' ? 'codex' : 'pi');
         },
       },
       readModelGroupFallbackCandidate: async (id, _profile, _visited, recovery) => {
@@ -22644,7 +22648,7 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
     const handleError = vi.fn(hooks.onResumableTurnError);
     h.isResumableTurnErrorCandidate.mockImplementation(hooks.canRecoverTurn);
     h.onResumableTurnError.mockImplementation(handleError);
-    h.setAgentKind('pi');
+    h.setAgentKind(engineKind);
     const send = h.sendToAgent.getMockImplementation()!;
     h.sendToAgent.mockImplementation(async (...args) => {
       if (!liveSend) throw new Error('Engine was closed and has not been bootstrapped');
@@ -22720,7 +22724,15 @@ describe('AgentInputCoordinator 中断自动续跑', () => {
       expect(result.ok, result.message).toBe(true);
       expect(result.modelGroup).toBe('group');
       await flush();
-      await fail(sid, { errorMessage: `HTTP 429: {"error":{"code":"insufficient_quota","resetAtMs":${Date.now() + 60 * 60_000}}}` });
+      const resetAt = Date.now() + 60 * 60_000;
+      const errorMessage = `HTTP 429: {"error":{"code":"insufficient_quota","resetAtMs":${resetAt}}}`;
+      if (engineKind === 'pi') {
+        await fail(sid, { errorMessage });
+      } else {
+        h.setRunning(false);
+        h.coordinator.onTurnEvent(sid, 'error', errorMessage, { errorStatus: 429 });
+        await flush();
+      }
       await vi.advanceTimersByTimeAsync(3_000);
       await flush();
       expect(primarySend).toHaveBeenCalledOnce();

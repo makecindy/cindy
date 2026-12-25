@@ -6749,7 +6749,7 @@ describe('native account assignment on the executing computer', () => {
     }
   }, 30_000);
 
-  it.each(['HTTP 429: ', ''])('keeps the matching Pi subscription model limited with gateway prefix %j', async (prefix) => {
+  it.each(['HTTP 429: ', 'cindy API error (429): ', ''])('keeps the matching Pi subscription model limited with gateway prefix %j', async (prefix) => {
     vi.useFakeTimers();
     const now = Date.now();
     const resetAt = now + 60 * 60_000;

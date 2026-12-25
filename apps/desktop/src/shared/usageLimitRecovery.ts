@@ -133,9 +133,12 @@ export function readProviderInsufficientQuotaResetAt(
   errorStatus: number | undefined,
   nowMs: number,
 ): number | null {
-  const prefixedBody = /^\s*(?:HTTP\s+)?429:\s*(\{[\s\S]*\})\s*$/i.exec(message ?? '')?.[1];
-  const body = prefixedBody ?? (errorStatus === 429 ? message : undefined);
-  if (!body) return null;
+  const text = message ?? '';
+  const firstBrace = text.indexOf('{');
+  const lastBrace = text.lastIndexOf('}');
+  if (firstBrace < 0 || lastBrace <= firstBrace) return null;
+  if (errorStatus !== 429 && !/\b429\b/.test(text.slice(0, firstBrace))) return null;
+  const body = text.slice(firstBrace, lastBrace + 1);
   let response: unknown;
   try {
     response = JSON.parse(body);

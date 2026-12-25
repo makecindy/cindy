@@ -2622,7 +2622,8 @@ describe('idle forwarded request authorization', () => {
       maker: { getSession: () => undefined, getSessionMeta: async (id: string) => ({ ...(id === 'parent' ? parent : child), workDir: '/repo' }) },
       activeModelGroupBinding: async () => ({ selection, pickedKey: 'first', at: 1,
         ...(choice ? { taskEffort: true, taskEffortLevel: choice === 'legacy' ? undefined : choice } : {}) }),
-      modelGroupSessionStart: start, pinRoutedLocalSource, openSession, broadcastSessionCreated: vi.fn(),
+      modelGroupSessionStart: start, isModelGroupAutoSwitchEnabledForSelection: async () => false,
+      pinRoutedLocalSource, openSession, broadcastSessionCreated: vi.fn(),
       randomUUID: () => 'child', worktreeManager: {}, resolveHandoffBaseRepo: async () => ({ baseRepo: '/repo' }),
       handoffProvisioningHolder: worktree ? { beginProvisioning: async () => ({ state: 'provisioning' }), isBlocked: () => false } : null,
       awaitAgentInputQueueSnapshotPersistence: async () => {},
@@ -2728,6 +2729,7 @@ describe('idle forwarded request authorization', () => {
       }),
       worktreeManager: {}, resolveFreshSourceBranch: vi.fn(), prepareHandoffWorktree,
       modelGroupSessionStart: { prepare, attach: vi.fn(), dispatched: vi.fn() },
+      isModelGroupAutoSwitchEnabledForSelection: async () => false,
       pinRoutedLocalSource,
       markModelGroupSessionTaskEffort,
       openSession: async (_input: unknown, create: (row: object, guard: () => Promise<void>) => Promise<unknown>) =>
