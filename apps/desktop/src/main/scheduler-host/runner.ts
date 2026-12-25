@@ -4577,12 +4577,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
         const suspended = this.runtime.didSystemSuspendSince?.(prevPollAt);
         const cause = suspended === false ? 'event-loop-stall' : suspended === true ? 'system-suspend' : 'unobserved';
         const gapMeta = {
-          scheduleId: schedule.id,
-          runId: ctx.runId,
-          sessionId,
-          clientId,
-          suspendGapMs: suspendGap,
-          cause,
+          stage: 'queued-dispatch-wait',
+          reason: cause,
         };
         if (cause === 'event-loop-stall') {
           this.deps.logger.warn?.('[runner] absorbed event-loop stall gap into queued dispatch wait', gapMeta);

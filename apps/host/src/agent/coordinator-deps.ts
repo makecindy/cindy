@@ -1,6 +1,7 @@
 import type { AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { resolveAgentSessionReadHint, type AgentSessionReadHint } from '@cindy/maker-shared/agent-input-projection';
 import { queuedSendClientIds, retainQueuedBatchCallbacks } from '../../../desktop/src/main/maker-ipc/queuedTurnBatch.js';
+import { AcceptedCallbackDispatchCancelled } from '../../../desktop/src/main/maker-ipc/acceptedCallbackRunner.js';
 import type { HostOrca } from './orca.js';
 import type { AgentInputCoordinator, AgentInputCoordinatorDeps } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { discardPeerInboxQueuedInput } from '../../../desktop/src/main/peer-inbox/peerInboxTurn.js';
@@ -17,6 +18,7 @@ import {
   settleTaskActionInput,
   TaskActionAuthorizationError,
 } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
+import { getPendingSessionRuntimeMutation } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.ts';
 import { createRestoredLocalTaskActionDeliveryGuard } from '../../../desktop/src/main/maker-ipc/taskActionHost.ts';
 import { snapshotLoadedDbClient } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
 import { publishUiSessionIntervention } from '../../../desktop/src/main/maker-ipc/uiContinuationSignal.ts';
@@ -37,6 +39,7 @@ type LiveSession = {
   hasAcceptedMcpServer?(name: string): boolean | undefined;
   capabilities?: { sameTurnSteer?: { supported: boolean } };
   isTurnRunning?(): boolean;
+  isAwaitingBackgroundTasks?(): boolean;
   getTurnGeneration?(): number | null;
   getObservedCurrentTurnTerminal?(): ReturnType<NonNullable<Deps['getObservedCurrentTurnTerminal']>>;
 };
@@ -58,6 +61,11 @@ export interface HostPluginTaskLifecycleHooks {
     outcome: 'completed' | 'failed' | 'cancelled' | 'interrupted',
     outputMessageId: string | undefined,
   ): void;
+  onTargetAccepted?(
+    sessionId: string,
+    item: AgentInputQueuedMessage,
+    execution: { instanceId: string; generation: number },
+  ): Promise<void>;
 }
 
 export interface HostCoordinatorQueueDeps {
@@ -254,6 +262,8 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     isLiveTurnRunning: id => executor.isSettling(id) ? undefined : deps.getMaker()?.getSession(id)?.isTurnRunning?.(),
     isLiveSessionPresent: id => !!deps.getMaker()?.getSession(id),
     supportsSameTurnSteer: id => deps.getMaker()?.getSession(id)?.capabilities?.sameTurnSteer?.supported ?? null,
+    isAwaitingBackgroundTasks: id => getPendingSessionRuntimeMutation(id) === null
+      && deps.getMaker()?.getSession(id)?.isAwaitingBackgroundTasks?.() === true,
     getTurnGeneration: id => deps.getMaker()?.getSession(id)?.getTurnGeneration?.() ?? null,
     getTurnSessionIdentity: id => (deps.getMaker()?.getSession(id) as object | undefined) ?? null,
     closeSessionForRebuild: async id => { await executor.closeRuntime(id); },
@@ -347,6 +357,16 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       ctx.schedulePreparations.delete(item.clientId);
       ctx.scheduleDiscardWatchers.delete(item.clientId);
       const liveSession = deps.getMaker()?.getSession?.(id);
+      if (item.clientId.startsWith('plugin-target:')) {
+        const hooks = ctx.pluginTaskLifecycle?.();
+        const generation = liveSession?.getTurnGeneration?.();
+        const execution = liveSession?.instanceId && typeof generation === 'number'
+          ? { instanceId: liveSession.instanceId, generation } : null;
+        const accepted = hooks?.onTargetAccepted && execution ? hooks.onTargetAccepted(id, item, execution) : Promise.reject();
+        await accepted.catch(() => {
+          throw new AcceptedCallbackDispatchCancelled('Plugin target delivery is no longer authorized');
+        });
+      }
       const projectMembership = ctx.turnNotificationRegistry ? await deps.readSession(id).catch(() => null) : null;
       const userActionsUnchanged = restoredFromSnapshot ? undefined : ctx.takeQuietHandoff(id, item);
       const trustedHandoff = userActionsUnchanged?.() === true;

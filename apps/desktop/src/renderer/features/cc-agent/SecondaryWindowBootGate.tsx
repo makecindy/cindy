@@ -13,6 +13,7 @@ import {
   subscribeSecondaryWindowAssignment,
 } from '@/lib/secondaryWindow';
 import { confirmSessionOrigin } from '@/features/device-link/confirmSessionOrigin';
+import { retryDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
 import {
   isRemoteDeviceMarkedDisconnected,
   remoteProjectsStore,
@@ -131,6 +132,7 @@ export function SecondaryWindowBootGate() {
       clearDesktopRemoteOutboxRuntimeState();
       void hydrateDesktopRemoteOutbox(getDataOwnerGeneration().dataOwnerId);
       applySecondaryWindowAssignment(assignment);
+      retryDeviceLinkDeviceList();
       const directLocalSessionId = resolveDirectLocalBootSessionId(assignment);
       if (directLocalSessionId) {
         reloadAssignedSessionOnce(reloadedAssignmentRef, assignment.assignmentId, directLocalSessionId);

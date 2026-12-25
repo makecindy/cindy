@@ -4722,3 +4722,33 @@ it.each([false, true])('preserves a renewal Retry-After after 4410 across list r
     vi.useRealTimers();
   }
 });
+it('keeps a joined guest task listed while its origin list request fails and falls back to the pending peer after restart', async () => {
+  const receipt = { v: 2 as const, kind: 'shared-task' as const, resourceId: 'rejected-origin-task', invitation: randomBytes(32).toString('base64url'),
+    networkId: 'private:remote', rootPublicKey: state.api.rootPublicKey, hostDeviceId: 'remote-host', region: 'global' as const };
+  const guestRow = { sharedTaskId: receipt.resourceId, sessionId: 'remote-session', hostDeviceId: receipt.hostDeviceId,
+    ownerAccountId: 'remote-owner', title: 'Rejected origin', revision: 1 };
+  let fail = false;
+  state.http.mockImplementation(async (url: string) => {
+    if (url.endsWith('/join')) return Response.json({ sharedTaskId: receipt.resourceId, memberId: 'guest-member', status: 'joined', created: true });
+    if (isFriendSharingOrigin(url) && url.endsWith('/shared-tasks')) {
+      if (fail) throw new Error('AGENT_NET_SHARING_SERVICES_UNAVAILABLE');
+      return Response.json({ sharedTasks: [guestRow] });
+    }
+    return Response.json({ sharedTasks: [] });
+  });
+  await joinAgentNetSharedTask(buildAgentNetSharingInvitation(receipt, FRIEND_SHARING_ORIGIN), 'Guest');
+  const list = () => listAgentNetSharedTasks(vi.fn()) as Promise<{ sharedTasks: unknown[]; unavailableSharedTaskIds: string[]; authorityIncomplete?: true; pendingGuestPeers?: Set<string> }>;
+  await expect(list()).resolves.toMatchObject({ sharedTasks: [guestRow] });
+  fail = true;
+  const retained = await list();
+  expect(retained.authorityIncomplete).toBe(true);
+  expect(retained.sharedTasks).toEqual([guestRow]);
+  expect(retained.unavailableSharedTaskIds).toContain(receipt.resourceId);
+  expect(retained.pendingGuestPeers).toBeUndefined();
+  expect(agentNetSharingRoute('shared-task', receipt.resourceId)?.retired).toBe(false);
+  stopAgentNetSharing();
+  const pending = await list();
+  expect(pending.authorityIncomplete).toBe(true);
+  expect(pending.sharedTasks).toEqual([]);
+  expect(pending.pendingGuestPeers).toEqual(new Set([sharedTaskHostPeer(receipt.resourceId, receipt.hostDeviceId)]));
+});
