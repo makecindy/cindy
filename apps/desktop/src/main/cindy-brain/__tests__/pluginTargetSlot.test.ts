@@ -5,6 +5,7 @@ import type { Session, AgentEvent } from '@cindy/maker-core';
 import type { DbClient } from '../../localDb/client/DbClient.js';
 import { pluginTaskRequests } from '../../localDb/schema.js';
 import { createPluginTargetStore } from '../../maker-ipc/pluginTargetStore.js';
+import { PluginTaskError } from '../../maker-ipc/pluginTaskError.js';
 import { captureProductTurnFailureOwner, createDeferredProductTurnFailureGate, createProductTurnFailureFinalizer } from '../../maker-ipc/productTurnFailureOwner.js';
 
 vi.mock('../../appSessionState.js', () => ({
@@ -471,6 +472,58 @@ describe('plugin target queries and delivery', () => {
     });
     expect(f.send).not.toHaveBeenCalled();
     expect(receipts.size).toBe(0);
+  });
+  it.each([
+    'Could not refresh the worktree base "origin/topic": not-on-remote',
+    'Could not refresh the worktree base "origin/topic": fetch-failed',
+  ])('returns the specific worktree failure reason through the target pipe: %s', async message => {
+    const f = fixture();
+    f.create.mockRejectedValueOnce(new PluginTaskError('WORKTREE_UNAVAILABLE', message));
+    const { send } = loadPipe({
+      ghostIdForLogicWebContents: () => 'plugin',
+      requireGhostAvailableForActiveSession: () => {},
+      getActiveDataOwnerPushStamp: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }),
+      findGhostForInstanceId: () => ({ manifest: { agent: { targets: true } } }),
+      handlePluginTaskRequest: async () => ({ ok: true }),
+      pluginTaskHandler: null,
+      requestPluginTaskApproval: async () => true,
+      pluginTargetAuthorizationRevision: f.approvalRevision,
+      pluginTargetSlot: f.slot,
+    });
+    const result = await send({ sender: { id: 1, isDestroyed: () => false } }, {
+      ...f.request, type: 'targets-request', target: { kind: 'project', id: 'chosen' },
+      useWorktree: true, baseRef: 'origin/topic',
+    });
+    expect(result).toEqual({
+      ok: false, error: { code: 'WORKTREE_UNAVAILABLE', message, retryable: false },
+    });
+    expect(f.create).toHaveBeenCalledOnce();
+    expect(f.send).not.toHaveBeenCalled();
+  });
+  it('does not expose messages for unrecognized target failure codes', async () => {
+    const f = fixture();
+    f.slot.adapter!.prepareInvocation = () => {
+      throw Object.assign(new Error('internal diagnostic detail'), { code: 'INTERNAL_FAILURE' });
+    };
+    const { send } = loadPipe({
+      ghostIdForLogicWebContents: () => 'plugin',
+      requireGhostAvailableForActiveSession: () => {},
+      getActiveDataOwnerPushStamp: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }),
+      findGhostForInstanceId: () => ({ manifest: { agent: { targets: true } } }),
+      handlePluginTaskRequest: async () => ({ ok: true }),
+      pluginTaskHandler: null,
+      requestPluginTaskApproval: async () => true,
+      pluginTargetAuthorizationRevision: f.approvalRevision,
+      pluginTargetSlot: f.slot,
+    });
+    const result = await send({ sender: { id: 1, isDestroyed: () => false } }, {
+      ...f.request, type: 'targets-request', invocationId: 'invalid-parent',
+    });
+    expect(result).toEqual({
+      ok: false, error: { code: 'HOST_NOT_READY', message: 'HOST_NOT_READY', retryable: false },
+    });
+    expect(f.create).not.toHaveBeenCalled();
+    expect(f.send).not.toHaveBeenCalled();
   });
   it('rejects unavailable delegation at the public pipe before any capability prompt', async () => {
     const f = fixture();
