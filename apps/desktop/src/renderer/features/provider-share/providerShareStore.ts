@@ -52,6 +52,7 @@ function providerShareApi(): ProviderShareApi | null {
 export interface ReceivedSnapshot {
   received: readonly ProviderShareReceived[];
   retryCatalogShareIds?: ReadonlySet<string>;
+  unreachable?: readonly ProviderShareReceived[];
   loaded: boolean;
 }
 
@@ -243,7 +244,8 @@ function expireRegionRetention(): void {
   const previous = receivedSnapshot.received;
   const next = previous.filter(share => !expired.has(retentionRegionOf(share)));
   if (next.length !== previous.length) {
-    setReceived(next, { clearEmpty: true, retryCatalogShareIds: receivedSnapshot.retryCatalogShareIds });
+    setReceived(next, { clearEmpty: true, retryCatalogShareIds: receivedSnapshot.retryCatalogShareIds,
+      unreachable: receivedSnapshot.unreachable });
   }
   armRegionRetentionTimer();
 }
@@ -348,6 +350,7 @@ function setReceived(
     ownerGeneration?: number;
     loaded?: boolean;
     retryCatalogShareIds?: ReadonlySet<string>;
+    unreachable?: readonly ProviderShareReceived[];
   },
 ): void {
   const previousSnapshot = receivedSnapshot;
@@ -366,11 +369,13 @@ function setReceived(
   const filtered = sameReceivedShares(previous, live) ? previous : live;
   const loaded = options?.loaded ?? true;
   const retryCatalogShareIds = options?.retryCatalogShareIds?.size ? options.retryCatalogShareIds : undefined;
+  const unreachable = options?.unreachable?.length ? options.unreachable : undefined;
   receivedOwnerId = options?.ownerId !== undefined ? options.ownerId : getDataOwnerGeneration().dataOwnerId;
   receivedOwnerGeneration = options?.ownerGeneration ?? getDataOwnerGeneration().generation;
   const unchanged = filtered === previous
     && loaded === previousSnapshot.loaded
     && sameShareIdSet(retryCatalogShareIds, previousSnapshot.retryCatalogShareIds)
+    && sameReceivedShares(unreachable ?? [], previousSnapshot.unreachable ?? [])
     && receivedOwnerId === previousOwnerId
     && receivedOwnerGeneration === previousOwnerGeneration;
   if (!unchanged) {
@@ -378,6 +383,7 @@ function setReceived(
       received: filtered,
       loaded,
       ...(retryCatalogShareIds ? { retryCatalogShareIds } : {}),
+      ...(unreachable ? { unreachable } : {}),
     };
     expiredReadSource = null;
     expiredReadSnapshot = null;
@@ -400,7 +406,7 @@ function clearReceivedIfOwnerChanged(ownerId: string | null = getDataOwnerGenera
   if (receivedOwnerId === ownerId) return;
   if (receivedOwnerId !== null) retiredReceivedOwnerKeys.add(receivedOwnerId + ':' + receivedOwnerGeneration);
   const previous = receivedSnapshot.received;
-  const changed = receivedSnapshot.loaded || previous.length > 0;
+  const changed = receivedSnapshot.loaded || previous.length > 0 || !!receivedSnapshot.unreachable;
   receivedOwnerId = ownerId;
   receivedOwnerGeneration = getDataOwnerGeneration().generation;
   receivedSnapshot = EMPTY_OWNER_SNAPSHOT;
@@ -458,6 +464,7 @@ function readReceivedSnapshot(value: unknown): ProviderShareReceivedSnapshot | n
       ? { receivedChangeSequence: row.receivedChangeSequence } : {}),
     received: row.received,
     ...(Array.isArray(row.unavailableShareIds) ? { unavailableShareIds: row.unavailableShareIds.filter((id): id is string => typeof id === 'string') } : {}),
+    ...(Array.isArray(row.unreachableShareIds) ? { unreachableShareIds: row.unreachableShareIds.filter((id): id is string => typeof id === 'string') } : {}),
     ...(typeof row.active === 'boolean' ? { active: row.active } : {}),
     ...(regionBudget ? { regionBudget } : {}),
     ...(shareBudgetRegions ? { shareBudgetRegions } : {}),
@@ -496,6 +503,9 @@ function applyReceivedSnapshot(snapshot: ProviderShareReceivedSnapshot, requestS
       else retryCatalogShareIds.delete(id);
     }
   }
+  const unreachableIds = new Set(snapshot.unreachableShareIds);
+  const unreachable = snapshot.received.filter(share =>
+    share.status === 'active' && unavailable.has(share.shareId) && unreachableIds.has(share.shareId));
   const shareBudgetRegions = snapshot.shareBudgetRegions;
   const incomingRegionOf = (share: ProviderShareReceived): ShareRegion =>
     readShareBudgetRegionOverride(share.shareId, shareBudgetRegions) ?? share.owner.region;
@@ -521,7 +531,7 @@ function applyReceivedSnapshot(snapshot: ProviderShareReceivedSnapshot, requestS
   const next = [...incoming, ...retained];
   setReceived(next, { clearEmpty: true, skipCatalogs: ownerChanged, ownerId,
     ownerGeneration: snapshot.ownerStamp.ownerGeneration, loaded,
-    receivedChangeSequence: snapshot.receivedChangeSequence, retryCatalogShareIds,
+    receivedChangeSequence: snapshot.receivedChangeSequence, retryCatalogShareIds, unreachable,
     ...(refreshCatalogs ? { refreshShareIds: new Set(incoming.map(share => share.shareId)) } : {}) });
   armRegionRetentionTimer();
 }
@@ -532,7 +542,8 @@ function applyReceivedSnapshotBudget(snapshot: ProviderShareReceivedSnapshot, re
   const next = previous.filter(share => retentionLive(retentionRegionOf(share, snapshot.shareBudgetRegions)));
   if (next.length !== previous.length) {
     setReceived(next, { clearEmpty: true,
-      ownerId: snapshot.ownerStamp.dataOwnerId, loaded: receivedSnapshot.loaded });
+      ownerId: snapshot.ownerStamp.dataOwnerId, loaded: receivedSnapshot.loaded,
+      unreachable: receivedSnapshot.unreachable });
   } else {
     armRegionRetentionTimer();
   }
@@ -731,7 +742,8 @@ function subscribeReceived(listener: () => void): () => void {
 
 function getReceivedSnapshot(): ReceivedSnapshot {
   const owner = getDataOwnerGeneration().dataOwnerId;
-  if (receivedOwnerId !== owner && (receivedOwnerId !== null || receivedSnapshot.loaded || receivedSnapshot.received.length > 0)) return EMPTY_OWNER_SNAPSHOT;
+  if (receivedOwnerId !== owner && (receivedOwnerId !== null || receivedSnapshot.loaded || receivedSnapshot.received.length > 0
+    || receivedSnapshot.unreachable)) return EMPTY_OWNER_SNAPSHOT;
   const live = receivedSnapshot.received.filter(share => retentionLive(retentionRegionOf(share)));
   if (live.length === receivedSnapshot.received.length) return receivedSnapshot;
   const liveKey = live.map(share => share.shareId + '@' + retentionRegionOf(share)).join('|');

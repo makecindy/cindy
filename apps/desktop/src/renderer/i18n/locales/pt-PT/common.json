@@ -948,6 +948,10 @@
     "picker": {
       "unavailable": "Partilha indisponível",
       "offline": "{{name}} · Offline de momento",
+      "unreachable": "{{name}} · Sem ligação de momento",
+      "unreachableNote": "Sem ligação a estas partilhas de momento: {{names}}. Voltam automaticamente. Verifique as definições de rede ou proxy.",
+      "unreachableNoteSingle": "Sem ligação à partilha de {{name}} de momento. Volta automaticamente. Verifique as definições de rede ou proxy.",
+      "unreachableNoteMany": "Sem ligação às partilhas de {{names}} e mais {{count}} de momento. Voltam automaticamente. Verifique as definições de rede ou proxy.",
       "hostOutdated": "A versão da Cindy no computador do proprietário é demasiado antiga para listar estes modelos. Peça-lhe para atualizar a Cindy e tente novamente.",
       "numbered": "{{name}} ({{index}})"
     },

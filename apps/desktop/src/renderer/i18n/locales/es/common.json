@@ -948,6 +948,10 @@
     "picker": {
       "unavailable": "Recurso compartido no disponible",
       "offline": "{{name}} · Sin conexión por ahora",
+      "unreachable": "{{name}} · No se puede conectar por ahora",
+      "unreachableNote": "No se puede conectar por ahora con estos recursos compartidos: {{names}}. Volverán automáticamente. Revisa la configuración de red o del proxy.",
+      "unreachableNoteSingle": "No se puede conectar por ahora con el recurso compartido de {{name}}. Volverá automáticamente. Revisa la configuración de red o del proxy.",
+      "unreachableNoteMany": "No se puede conectar por ahora con los recursos compartidos de {{names}} y {{count}} más. Volverán automáticamente. Revisa la configuración de red o del proxy.",
       "hostOutdated": "La versión de Cindy en la computadora del propietario es demasiado antigua para enumerar estos modelos. Pídele que actualice Cindy y vuelve a intentarlo.",
       "numbered": "{{name}} ({{index}})"
     },

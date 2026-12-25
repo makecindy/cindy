@@ -9022,6 +9022,7 @@ export function ChatInput({
       actualRoute={!!sessionId}
       subscriptionTaskId={sessionId ?? undefined}
       taskStarted={taskStarted}
+      showUnreachableShares={unifiedPanelActive && !deviceLinkDeviceId && !remoteHostId}
       onProviderChange={modelPickerOnly
         ? (providerId, modelId, effort, fast) => handleModelPickerProviderChange(providerId, modelId, effort, fast)
         : (providerId, modelId, effort, fast) => handleProviderChange(providerId, modelId, effort, undefined, fast)

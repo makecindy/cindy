@@ -11,7 +11,8 @@ import type { ComposerSuggestionEntry } from '@/lib/composerSuggestion';
 import type { UnifiedCommand } from '@/lib/slashCommands';
 import { BUNDLED_CATALOG, buildUserProvider, type ProviderView } from '@cindy/model-providers';
 import { getProviderModelThinking, setProviderModelThinking } from '@/state/providerModelMemory';
-import { COMPOSER_DRAFT_CHANGED_CHANNEL, COMPOSER_DRAFT_NEW_SESSION_KEY, sharedTaskHostPeer } from '@cindy/device-link';
+import { COMPOSER_DRAFT_CHANGED_CHANNEL, COMPOSER_DRAFT_NEW_SESSION_KEY, sharedTaskHostPeer, type ProviderShareReceived } from '@cindy/device-link';
+import { resetProviderShareStoreForTests } from '@/features/provider-share/providerShareStore';
 import { sshNativeCodexProvider, sshModel } from '@/features/cc-agent/__tests__/sshModelFixtures';
 import { useSshCodexDraftSelection } from '@/features/cc-agent/useSshCodexDraftSelection';
 import type { AgentCapabilities } from '@/hooks/useAgentCapabilities';
@@ -367,6 +368,44 @@ it('opens the IM takeover recovery picker without exposing a composer or sending
   } finally {
     cleanup();
     h.renderRealModelSelector = false;
+  }
+});
+
+it('explains a share behind a directory outage in the task picker even when no other source is left', async () => {
+  const ownerStamp = { dataOwnerId: 'share-guest', ownerGeneration: 1 };
+  const lost: ProviderShareReceived = { shareId: 'lost', memberId: 'member', providerId: 'anthropic', providerLabel: 'Anthropic',
+    hostDeviceId: 'host', deviceName: 'Host', status: 'active', hostOnline: true, hostCapable: true,
+    owner: { displayName: 'Magi', avatarUrl: null, region: 'global' } };
+  const snapshot = { ownerStamp, confirmedRegions: [], received: [lost], unavailableShareIds: ['lost'], unreachableShareIds: ['lost'], active: true };
+  const previousOwner = getDataOwnerGeneration(), previousApi = window.electronAPI;
+  const providerShare = new Proxy({}, { get: (_target, name) => name === 'command' ? async () => snapshot : () => () => {} });
+  window.electronAPI = new Proxy(previousApi, {
+    get: (target, name) => name === 'providerShare' ? providerShare : Reflect.get(target, name),
+  });
+  setDataOwnerGeneration(ownerStamp.dataOwnerId, ownerStamp.ownerGeneration);
+  resetProviderShareStoreForTests();
+  h.localProviders = [sshNativeCodexProvider([sshModel('gpt-6-astra')])];
+  h.renderRealModelSelector = true;
+  const open = (extra: Partial<ComponentProps<typeof ChatInput>>) => render(<ChatInput {...props} sessionId="share-outage"
+    initialModel="gpt-6-astra" initialProviderId="openai" hideRuntimeControls={false} modelPickerOnly modelPickerRequest={1}
+    onSend={vi.fn()} {...extra} />);
+  try {
+    open({ deviceLinkDeviceId: null });
+    const note = await screen.findByText('providerShare.picker.unreachableNoteSingle');
+    expect(note.getAttribute('role')).toBe('status');
+    expect(note.closest('[role="listbox"], [role="option"], button')).toBeNull();
+    expect(screen.queryByRole('option', { name: /Magi|Anthropic/ })).toBeNull();
+    cleanup();
+
+    open({ deviceLinkDeviceId: 'other-computer' });
+    await waitFor(() => expect(document.querySelector('[role="listbox"]')).not.toBeNull());
+    expect(screen.queryByText('providerShare.picker.unreachableNoteSingle')).toBeNull();
+  } finally {
+    cleanup();
+    h.renderRealModelSelector = false;
+    window.electronAPI = previousApi;
+    setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
+    resetProviderShareStoreForTests();
   }
 });
 

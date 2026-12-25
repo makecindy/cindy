@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fsp from 'node:fs/promises';
@@ -10,7 +10,7 @@ import { agentNetSharingSubject, delegationPayload, type Delegation } from '@cin
 import { AgentNetClient } from '@cindy/agent-net-relay/client';
 import { buildAgentNetSharingInvitation, parseAgentNetSharingInvitation } from '@cindy/agent-net';
 import { RoutedDeviceLinkClient, providerShareGuestPeer, providerShareHostPeer, sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
-import { PROVIDER_METADATA_TRUST_MS, PROVIDER_SHARE_AUTHORITY_GRACE_MS, type ProviderShareOwned } from '@cindy/device-link';
+import { PROVIDER_METADATA_TRUST_MS, PROVIDER_SHARE_AUTHORITY_GRACE_MS, type ProviderShareListing, type ProviderShareOwned, type ProviderShareReceived } from '@cindy/device-link';
 const state = vi.hoisted(() => ({ key: 'owner-a', pending: false, api: null as any,
   relay: null as any, config: null as any, allowLegacy: false, privateSharing: false,
   files: new Map<string, string>(), writes: [] as string[], http: vi.fn(), card: vi.fn(), agentNetEnabled: true, onlyEncrypted: false,
@@ -86,7 +86,8 @@ import { forgetSharedTaskList, sharedTaskApi } from '../sharedTaskApi.js';
 import { executeSharedTaskAccountCommand } from '../sharedTaskAccountCore.js';
 import { openScopedAgentNetAppSocket } from '../agentNetRuntime.js';
 import { exportProviderShareRoster } from '../providerShareRosterExport.js';
-import { onProviderShareAuthorityObservation } from '../providerShareListContinuity.js';
+import { onProviderShareAuthorityObservation, publishProviderShareAuthorityObservation } from '../providerShareListContinuity.js';
+import { createProviderShareGuestCore } from '../providerShareGuestCore.js';
 import { installSleepAware, type SleepAwareDeps } from '../../sleepAware.js';
 import { findReceivedShareForExecution, getReceivedShares, getReceivedSharesSnapshot, receivedShareRemoved, refreshReceivedShares, refreshReceivedSharesAfterCurrent, resolveRemoteAgentTarget, resolveRemoteAgentTargetWhenReady, startProviderShareGuest, stopProviderShareGuest } from '../providerShareGuest.js';
 import { createRemoteAgentHost } from '../../remote-agent/host/runHost.js';
@@ -1213,6 +1214,253 @@ it.each([403, 'paused', 'removed'])('applies %s immediately after a transport fa
     stopProviderShareGuest();
     vi.unstubAllGlobals();
   }
+});
+
+describe('received shares behind a temporary directory outage', () => {
+  const row = (shareId: string, status = 'active') => ({ shareId, memberId: 'member-' + shareId, providerId: 'openai',
+    providerLabel: 'OpenAI', hostDeviceId: 'host-' + shareId, deviceName: 'Host', status, hostOnline: true, hostCapable: true,
+    owner: { displayName: 'Host', avatarUrl: null, region: 'global' } });
+  const offline = () => new TypeError('offline');
+  const unreachable = () => getReceivedSharesSnapshot().unreachableShareIds;
+  const expectBlocked = (shareId: string) => {
+    expect(getReceivedShares().map(share => share.shareId)).not.toContain(shareId);
+    expect(findReceivedShareForExecution(shareId)).toBeNull();
+    expect(() => resolveRemoteAgentTarget('share:' + shareId)).toThrow();
+  };
+  const listed = (...shares: ReturnType<typeof row>[]) => state.card.mockImplementation(async (path: string) =>
+    path.endsWith('/received') ? { shares } : unitIdentityCard());
+  const refuses = (error: unknown) => state.card.mockImplementation(async (path: string) => {
+    if (path.endsWith('/received')) throw error;
+    return unitIdentityCard();
+  });
+  const outage = async () => {
+    refuses(offline());
+    await refreshReceivedShares('offline');
+    await vi.advanceTimersByTimeAsync(PROVIDER_SHARE_AUTHORITY_GRACE_MS);
+  };
+  const changed = vi.fn();
+
+  beforeEach(async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    state.allowLegacy = true;
+    state.agentNetEnabled = false;
+    state.agentNetActive = false;
+    listed(row('a'), row('paused', 'paused'));
+    changed.mockReset();
+    startProviderShareGuest({ changed, settled: vi.fn() });
+    await refreshReceivedShares('initial');
+    expect(unreachable()).toBeUndefined();
+  });
+  afterEach(() => stopProviderShareGuest());
+
+  it('names an active share once the grace runs out and clears it on recovery without letting it run meanwhile', async () => {
+    refuses(offline());
+    await refreshReceivedShares('offline');
+    expect(getReceivedShares().map(share => share.shareId)).toContain('a');
+    expect(unreachable()).toBeUndefined();
+
+    changed.mockClear();
+    await vi.advanceTimersByTimeAsync(PROVIDER_SHARE_AUTHORITY_GRACE_MS);
+    expect(unreachable()).toEqual(['a']);
+    expect(changed).toHaveBeenCalledWith([], true);
+    expectBlocked('a');
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    expect(unreachable()).toEqual(['a']);
+    expectBlocked('a');
+
+    listed(row('a'));
+    await refreshReceivedShares('recovered');
+    expect(unreachable()).toBeUndefined();
+    expect(resolveRemoteAgentTarget('share:a')).toBe(providerShareHostPeer('a', 'host-a'));
+  });
+
+  it.each([401, 403])('drops the share as soon as the directory answers %s and stays silent when the outage returns', async status => {
+    await outage();
+    expect(unreachable()).toEqual(['a']);
+    changed.mockReset();
+    const seen: unknown[] = [];
+    changed.mockImplementation(() => { seen.push(unreachable()); });
+    refuses({ status });
+    await refreshReceivedShares('denied');
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every(ids => ids === undefined)).toBe(true);
+    expectBlocked('a');
+
+    refuses(offline());
+    await refreshReceivedShares('offline-again');
+    await vi.advanceTimersByTimeAsync(PROVIDER_SHARE_AUTHORITY_GRACE_MS);
+    expect(unreachable()).toBeUndefined();
+    expectBlocked('a');
+  });
+
+  it.each([401, 403])('never names a share the directory refused with %s', async status => {
+    refuses({ status });
+    await refreshReceivedShares('denied');
+    expect(unreachable()).toBeUndefined();
+    expectBlocked('a');
+  });
+
+  it.each([401, 403])('stays silent when an outage follows an earlier %s refusal', async status => {
+    refuses({ status });
+    await refreshReceivedShares('denied-first');
+    expect(unreachable()).toBeUndefined();
+    expectBlocked('a');
+
+    refuses(offline());
+    await refreshReceivedShares('offline-after-denied');
+    await vi.advanceTimersByTimeAsync(PROVIDER_SHARE_AUTHORITY_GRACE_MS);
+    expect(unreachable()).toBeUndefined();
+    expectBlocked('a');
+  });
+
+  it.each([{ outcome: 'removed', shares: [] }, { outcome: 'paused', shares: [row('a', 'paused')] }])(
+    'forgets a share that was $outcome during the outage and never runs it', async ({ shares }) => {
+      await outage();
+      expect(unreachable()).toEqual(['a']);
+      expectBlocked('a');
+      listed(...shares);
+      await refreshReceivedShares('recovered');
+      expect(unreachable()).toBeUndefined();
+      expect(() => resolveRemoteAgentTarget('share:a')).toThrow();
+    });
+
+  it('does not carry the share over to another account', async () => {
+    await outage();
+    expect(unreachable()).toEqual(['a']);
+    state.key = 'owner-b';
+    expect(getReceivedSharesSnapshot()).toMatchObject({ active: false, received: [] });
+    expect(unreachable()).toBeUndefined();
+    stopProviderShareGuest();
+    startProviderShareGuest({ changed, settled: vi.fn() });
+    await refreshReceivedShares('other-account');
+    expect(unreachable()).toBeUndefined();
+    expectBlocked('a');
+  });
+
+  it('keeps a healthy source usable and applies a refusal before the slower source answers', async () => {
+    const http = (reply: () => Promise<Response>) => state.http.mockImplementation(async (url: string) =>
+      String(url).endsWith('/sharing-origins') ? Response.json({ origins: [] })
+        : String(url).endsWith('/received') ? reply() : Response.json({ shares: [] }));
+    state.agentNetEnabled = true;
+    state.agentNetActive = true;
+    http(async () => Response.json({ shares: [row('native')] }));
+    await refreshReceivedShares('two-sources');
+    expect(getReceivedShares().map(share => share.shareId).sort()).toEqual(['a', 'native', 'paused']);
+    await outage();
+    await refreshReceivedShares('offline');
+    expect(unreachable()).toEqual(['a']);
+    expect(getReceivedShares().map(share => share.shareId)).toEqual(['native']);
+    expectBlocked('a');
+
+    const slow = Promise.withResolvers<void>();
+    http(async () => { await slow.promise; return Response.json({ shares: [row('native')] }); });
+    refuses({ status: 403 });
+    let finished = false;
+    const refreshing = refreshReceivedShares('denied').then(() => { finished = true; });
+    try {
+      await vi.waitFor(() => expect(unreachable()).toBeUndefined());
+      expect(finished).toBe(false);
+    } finally { slow.resolve(); await refreshing; }
+    expect(unreachable()).toBeUndefined();
+    expect(getReceivedShares().map(share => share.shareId)).toEqual(['native']);
+  });
+
+  const makeGuestCore = (readList: () => Promise<ProviderShareListing<ProviderShareReceived>>) => createProviderShareGuestCore({
+    isAuthenticated: () => true,
+    authRealm: () => 'global',
+    isBoundaryPending: () => false,
+    ownerScopeKey: () => 'owner-guest-core',
+    ownerLifetime: () => 1,
+    ownerPushStamp: () => ({ dataOwnerId: 'owner-guest-core', ownerGeneration: 1 }),
+    shareOwnerKey: () => 'owner-guest-core',
+    hiddenByEncryptedOnly: () => false,
+    listReceived: () => readList(),
+    onAuthorityObservation: onProviderShareAuthorityObservation,
+    crossRegion: {
+      received: () => [],
+      isShareListUnavailable: () => false,
+      hasUnconfirmedReceivedList: () => false,
+      membershipConfirmedRegions: () => [],
+      unavailableShareIds: () => [],
+      confirmedRegionBudgets: () => ({}),
+      confirmedRegions: () => [],
+      isReceivedComplete: () => true,
+      isReceivedReady: () => true,
+      ensureReceivedForFavorites: () => {},
+      retryReceivedForShare: () => undefined,
+      restoreReceivedForRemoteGroup: async () => {},
+      waitForReceived: async () => true,
+      start: () => {},
+      stop: () => {},
+    },
+    prefs: { isCredentialConsentSkipped: () => false, retryRemovals: () => {} },
+    invalidateMetadata: () => {},
+    resetStandbyBackoff: () => {},
+    hasGuestRoute: () => false,
+  });
+
+  it('keeps previously confirmed unreachable shares visible when a whole-list read fails later', async () => {
+    const shareA = row('a') as ProviderShareReceived;
+    let impl: () => Promise<ProviderShareListing<ProviderShareReceived>> = async () =>
+      Object.assign([shareA], {
+        unavailableShareIds: ['a'],
+        unreachableShareIds: ['a'],
+        authorityIncomplete: true as const,
+        authoritySource: () => 'src-a',
+      });
+    const core = makeGuestCore(() => impl());
+    core.startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+    try {
+      await core.refreshReceivedShares('initial-unreachable');
+      expect(core.getReceivedSharesSnapshot().unreachableShareIds).toEqual(['a']);
+
+      impl = async () => { throw new TypeError('whole-list-offline'); };
+      await core.refreshReceivedShares('whole-list-failure');
+      expect(core.getReceivedSharesSnapshot().unreachableShareIds).toEqual(['a']);
+      expect(core.getReceivedShares()).toEqual([]);
+    } finally {
+      core.stopProviderShareGuest();
+    }
+  });
+
+  it('does not resurface a recovered share when a later whole-list read fails', async () => {
+    const shareA = row('a') as ProviderShareReceived;
+    let impl: () => Promise<ProviderShareListing<ProviderShareReceived>> = async () =>
+      Object.assign([shareA], {
+        unavailableShareIds: ['a'],
+        unreachableShareIds: ['a'],
+        authorityIncomplete: true as const,
+        authoritySource: () => 'src-a',
+      });
+    const core = makeGuestCore(() => impl());
+    core.startProviderShareGuest({ changed: vi.fn(), settled: vi.fn() });
+    try {
+      await core.refreshReceivedShares('initial-unreachable');
+      expect(core.getReceivedSharesSnapshot().unreachableShareIds).toEqual(['a']);
+
+      impl = async () => {
+        publishProviderShareAuthorityObservation({
+          received: true,
+          shareIds: new Set(),
+          incomplete: false,
+          isCurrent: () => true,
+          receivedList: {
+            sourceKey: 'src-a',
+            previousShareIds: new Set(['a']),
+            shares: [shareA],
+            confirmedAt: { wall: Date.now(), mono: performance.now() },
+          },
+        });
+        expect(core.getReceivedSharesSnapshot().unreachableShareIds).toBeUndefined();
+        throw new Error('AGENT_NET_OWNER_CHANGED');
+      };
+      await core.refreshReceivedShares('recover-then-whole-list-failure');
+      expect(core.getReceivedSharesSnapshot().unreachableShareIds).toBeUndefined();
+      expect(core.getReceivedShares()).toEqual([]);
+    } finally {
+      core.stopProviderShareGuest();
+    }
+  });
 });
 
 it.each([401, 403])('retains an HTTP408 snapshot only to its deadline and obeys later%s', async status => {

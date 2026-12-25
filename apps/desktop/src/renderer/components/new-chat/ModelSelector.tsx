@@ -191,6 +191,7 @@ import { providerGroupDeviceCount, type ProviderGroupConfig } from '../../../sha
 import { useLocalProviderGroups } from '@/features/provider-group/useLocalProviderGroups';
 import { isProviderAccessDeniedError, isScopedPeer, providerSharePickerState, readProviderShareGroupSize } from '@cindy/device-link';
 import { SharedProviderGroupStatus } from '@/features/provider-share/SharedProviderGroupStatus';
+import { ProviderShareUnreachableNote } from '@/features/provider-share/ProviderShareUnreachableNote';
 import { useProviderShareReceived } from '@/features/provider-share/providerShareStore';
 import { providerShareAgentDeviceId } from '@/features/provider-share/providerShareFormat';
 import { modelPriceDiscountLabelValues, modelPriceDetailRows } from '@/lib/modelPriceFormat';
@@ -799,6 +800,7 @@ export interface ModelSelectorBaseProps {
   actualRoute?: boolean;
   subscriptionTaskId?: string;
   taskStarted?: boolean;
+  showUnreachableShares?: boolean;
   fastMode?: boolean | 'ultrafast';
   onFastModeChange?: (enabled: boolean | 'ultrafast') => void | boolean | Promise<void | boolean>;
   thinkingEnabled?: boolean;
@@ -895,6 +897,7 @@ export interface ModelSelectorContentBaseProps {
   actualRoute?: boolean;
   subscriptionTaskId?: string;
   taskStarted?: boolean;
+  showUnreachableShares?: boolean;
   overlayContentClassName?: string;
   currentProviderId?: string | null;
   onProviderChange?: (
@@ -1075,6 +1078,7 @@ function ModelSelectorContentView({
   actualRoute = false,
   subscriptionTaskId,
   taskStarted = false,
+  showUnreachableShares = false,
   overlayContentClassName,
   currentProviderId: currentProviderIdProp,
   onProviderChange,
@@ -3422,6 +3426,7 @@ function ModelSelectorContentView({
           <UnifiedModelPanel
             quotaOpen={pickerOpen && !deviceId && !providersOverride && !sshCatalogProviders && !remoteAgent?.catalogHostDeviceId}
             onQueryChange={setQuery}
+            {...(showUnreachableShares ? { shareNotice: <ProviderShareUnreachableNote /> } : {})}
             {...(browsedShareOffline && !query.trim() ? { emptyCatalogNotice: <></> } : {})}
             {...(!deviceId && !providersOverride && localProviders.loading && !localProviders.error && providers.length === 0
               ? {
@@ -4351,6 +4356,7 @@ export function ModelSelector({
   actualRoute = false,
   subscriptionTaskId,
   taskStarted = false,
+  showUnreachableShares = false,
   onProviderChange,
   onNavigateToProviders,
   agentSwitch,
@@ -6399,6 +6405,7 @@ export function ModelSelector({
       actualRoute={actualRoute}
       subscriptionTaskId={subscriptionTaskId}
       taskStarted={taskStarted}
+      showUnreachableShares={showUnreachableShares}
       currentProviderId={currentProviderId}
       onProviderChange={onProviderChange}
       onNavigateToProviders={onNavigateToProviders}

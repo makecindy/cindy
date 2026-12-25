@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
+import { act, cleanup, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ProviderShareReceived } from '@cindy/device-link';
@@ -7,19 +7,31 @@ import { PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL } from '@cindy/device-link';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { useDevicesPluginEngines } from '@/hooks/usePluginEngines';
 
-import { resetProviderShareStoreForTests } from '../providerShareStore';
+import type { ProviderShareReceivedSnapshot } from '../../../../shared/providerShare';
+import { ProviderShareUnreachableNote } from '../ProviderShareUnreachableNote';
+import { resetProviderShareStoreForTests, useProviderShareReceived } from '../providerShareStore';
 import { useProviderShareAgentDevices } from '../useProviderShareAgentDevices';
 
+const localeState = vi.hoisted(() => ({ language: 'en' }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, options?: { name?: string; index?: number }) =>
+    i18n: localeState,
+    t: (key: string, options?: { name?: string; names?: string; total?: number; count?: number; index?: number }) =>
       key === 'providerShare.received.fromOwner'
         ? `from ${options?.name}`
         : key === 'providerShare.picker.numbered'
           ? `${options?.name} (${options?.index})`
           : key === 'providerShare.picker.offline'
             ? `${options?.name} · offline`
-            : key,
+            : key === 'providerShare.picker.unreachable'
+              ? `${options?.name} · unreachable`
+              : key === 'providerShare.picker.unreachableNoteSingle'
+                ? `single:${options?.name}`
+                : key === 'providerShare.picker.unreachableNoteMany'
+                  ? `many:${options?.names}|total=${options?.total}|count=${options?.count}`
+                  : key === 'providerShare.picker.unreachableNote'
+                    ? `list:${options?.names}`
+                    : key,
   }),
 }));
 
@@ -123,6 +135,131 @@ beforeEach(() => {
 });
 
 afterEach(() => cleanup());
+
+describe('shares behind a temporary directory outage', () => {
+  const lost = share({ shareId: 'lost' });
+  const healthy = share({ shareId: 'healthy', owner: { displayName: 'Ada', avatarUrl: null, region: 'global' } });
+  const snapshotOf = (partial: Partial<ProviderShareReceivedSnapshot>): ProviderShareReceivedSnapshot => ({
+    ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 }, confirmedRegions: [], received: [lost, healthy], active: true, ...partial,
+  });
+  let snapshot: ProviderShareReceivedSnapshot;
+  const publish = async (partial: Partial<ProviderShareReceivedSnapshot>) => {
+    snapshot = snapshotOf(partial);
+    await act(async () => { push?.([]); await Promise.resolve(); await Promise.resolve(); });
+  };
+  const open = async () => {
+    snapshot = snapshotOf({ confirmedRegions: ['global'] });
+    vi.mocked(window.electronAPI.providerShare.command).mockImplementation(async () => snapshot as never);
+    const view = renderHook(() => ({ store: useProviderShareReceived(), agents: useProviderShareAgentDevices(['share:lost']) }));
+    await waitFor(() => expect(view.result.current.agents.devices.map((device) => device.name)).toEqual(['from Magi', 'from Ada']));
+    return view.result;
+  };
+  const outage = { unavailableShareIds: ['lost'], unreachableShareIds: ['lost'] };
+  const ids = (list: readonly ProviderShareReceived[] | undefined) => list?.map((item) => item.shareId);
+
+  it('keeps the share out of the received list and only renames the current selection', async () => {
+    const result = await open();
+    await publish(outage);
+    await publish(outage);
+    expect(ids(result.current.store.received)).toEqual(['healthy']);
+    expect(ids(result.current.store.unreachable)).toEqual(['lost']);
+    expect(result.current.agents.isReceived('share:lost')).toBe(false);
+    expect(result.current.agents.isKnown('share:lost')).toBe(false);
+    expect(result.current.agents.nameFor('share:lost')).toBe('from Magi · unreachable');
+    expect(result.current.agents.devices).toEqual([
+      { deviceId: 'share:healthy', name: 'from Ada' }, { deviceId: 'share:lost', name: 'from Magi · unreachable' },
+    ]);
+
+    await publish({ confirmedRegions: ['global'] });
+    expect(result.current.store.unreachable).toBeUndefined();
+    expect(result.current.agents.nameFor('share:lost')).toBe('from Magi');
+  });
+
+  it.each([
+    { label: 'refused', next: { unavailableShareIds: ['lost'] } },
+    { label: 'revoked', next: { received: [healthy], confirmedRegions: ['global' as const] } },
+    { label: 'paused', next: { received: [{ ...lost, status: 'paused' as const }, healthy], ...outage } },
+    { label: 'usable again', next: { unreachableShareIds: ['lost'] } },
+    { label: 'signed out', next: { ...outage, received: [], active: false } },
+  ])('forgets a share that is $label', async ({ next }) => {
+    const result = await open();
+    await publish(outage);
+    expect(ids(result.current.store.unreachable)).toEqual(['lost']);
+    await publish(next);
+    expect(result.current.store.unreachable).toBeUndefined();
+  });
+
+  it('does not carry the share over to another account', async () => {
+    const result = await open();
+    await publish(outage);
+    act(() => { setDataOwnerGeneration('other-owner', 2); });
+    await publish(outage);
+    expect(result.current.store).toMatchObject({ received: [] });
+    expect(result.current.store.unreachable).toBeUndefined();
+    expect(result.current.agents.nameFor('share:lost')).not.toBe('from Magi · unreachable');
+  });
+
+  it('keeps the explanation after the received list outlives its retention', async () => {
+    const result = await open();
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
+    try {
+      await publish({ ...outage, regionBudget: { global: { id: 'outage', order: 1, remainingMs: 1_000, generatedAt: Date.now() } } });
+      expect(ids(result.current.store.received)).toEqual(['healthy']);
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_001); });
+      expect(result.current.store.received).toEqual([]);
+      expect(ids(result.current.store.unreachable)).toEqual(['lost']);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('ignores local unreachable shares when controlling another computer', async () => {
+    snapshot = snapshotOf({ confirmedRegions: ['global'] });
+    vi.mocked(window.electronAPI.providerShare.command).mockImplementation(async () => snapshot as never);
+    const view = renderHook(() => ({
+      store: useProviderShareReceived(),
+      controlled: useProviderShareAgentDevices(['share:lost'], 'remote-computer'),
+    }));
+    await waitFor(() => expect(view.result.current.store.received).toHaveLength(2));
+    await publish(outage);
+    expect(ids(view.result.current.store.unreachable)).toEqual(['lost']);
+    expect(view.result.current.controlled.nameFor('share:lost')).toBe('providerShare.picker.unavailable');
+    expect(view.result.current.controlled.devices).not.toContainEqual({
+      deviceId: 'share:lost',
+      name: 'from Magi · unreachable',
+    });
+  });
+
+  it('formats single, multi, and over-three unreachable notices naturally without +N in ListFormat', async () => {
+    const names = ['Alex', 'Sam', 'Magi', 'Lin', 'Noah'];
+    const five = names.map((displayName, index) => share({
+      shareId: `lost-${index}`,
+      owner: { displayName, avatarUrl: null, region: 'global' },
+    }));
+    const setOutage = async (items: ProviderShareReceived[]) => {
+      const shareIds = items.map((item) => item.shareId);
+      await publish({ received: items, unavailableShareIds: shareIds, unreachableShareIds: shareIds });
+    };
+    const result = await open();
+    try {
+      localeState.language = 'en';
+      await setOutage(five.slice(0, 1));
+      const view = render(<ProviderShareUnreachableNote />);
+      expect(screen.getByRole('status').textContent).toBe('single:Alex');
+
+      await setOutage(five.slice(0, 2));
+      expect(screen.getByRole('status').textContent).toBe('list:Alex and Sam');
+
+      await setOutage(five);
+      expect(screen.getByRole('status').textContent).toBe('many:Alex, Sam, Magi|total=5|count=2');
+
+      localeState.language = 'zh-CN';
+      view.rerender(<ProviderShareUnreachableNote />);
+      expect(screen.getByRole('status').textContent).toBe('many:Alex、Sam、Magi|total=5|count=2');
+      for (const item of five) expect(ids(result.current.store.received)).not.toContain(item.shareId);
+    } finally {
+      localeState.language = 'en';
+    }
+  });
+});
 
 describe('useProviderShareAgentDevices', () => {
   it('refreshes an authorized subscription share on catalog invalidation and ignores custom API shares and unrelated peers', async () => {

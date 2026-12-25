@@ -948,6 +948,10 @@
     "picker": {
       "unavailable": "Partage indisponible",
       "offline": "{{name}} · Hors ligne pour le moment",
+      "unreachable": "{{name}} · Connexion impossible pour le moment",
+      "unreachableNote": "Connexion impossible à ces partages pour le moment : {{names}}. Ils reviendront automatiquement. Vérifiez vos paramètres réseau ou proxy.",
+      "unreachableNoteSingle": "Connexion impossible au partage de {{name}} pour le moment. Il reviendra automatiquement. Vérifiez vos paramètres réseau ou proxy.",
+      "unreachableNoteMany": "Connexion impossible aux partages de {{names}} et {{count}} de plus pour le moment. Ils reviendront automatiquement. Vérifiez vos paramètres réseau ou proxy.",
       "hostOutdated": "La version de Cindy sur l'ordinateur du propriétaire est trop ancienne pour lister ces modèles. Demandez-lui de mettre à jour Cindy, puis réessayez.",
       "numbered": "{{name}} ({{index}})"
     },

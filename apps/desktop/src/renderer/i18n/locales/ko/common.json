@@ -934,6 +934,10 @@
     "picker": {
       "unavailable": "사용할 수 없는 공유",
       "offline": "{{name}} · 일시적으로 오프라인",
+      "unreachable": "{{name}} · 일시적으로 연결할 수 없음",
+      "unreachableNote": "다음 공유에 일시적으로 연결할 수 없습니다: {{names}}. 연결되면 자동으로 다시 나타납니다. 네트워크나 프록시 설정을 확인하세요.",
+      "unreachableNoteSingle": "{{name}}님의 공유에 일시적으로 연결할 수 없습니다. 연결되면 자동으로 다시 나타납니다. 네트워크나 프록시 설정을 확인하세요.",
+      "unreachableNoteMany": "{{names}} 외 {{count}}명의 공유에 일시적으로 연결할 수 없습니다. 연결되면 자동으로 다시 나타납니다. 네트워크나 프록시 설정을 확인하세요.",
       "hostOutdated": "공유한 사람의 컴퓨터에 있는 Cindy 버전이 오래되어 이 모델을 불러올 수 없습니다. 상대방에게 Cindy를 업데이트해 달라고 한 뒤 다시 시도하세요.",
       "numbered": "{{name}} ({{index}})"
     },

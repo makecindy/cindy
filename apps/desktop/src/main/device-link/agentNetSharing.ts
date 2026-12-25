@@ -1900,6 +1900,10 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
   const throttleOwner = directoryThrottleMembershipOf(state.key);
   const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 12_000);
   const values: PromiseSettledResult<unknown>[] = new Array(sources.length); let cursor = 0;
+  const unreachableShareIds = (sourceKeys: readonly string[]) => new Set(sourceKeys.flatMap(key =>
+    received && state.unavailableProviderOrigins.has(key) && state.providerListHealth.get(key)?.confirmed
+      ? ((state.lists.get(key) ?? []) as ProviderShareReceived[]).map(share => share.shareId)
+      : []));
   const completeSource = (i: number, input: PromiseSettledResult<unknown>) => {
     assertListScope();
     const source = sources[i] as (typeof sources)[number] & ProviderListRead;
@@ -2021,7 +2025,7 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
       try { assertListScope(); } catch { return false; }
       return state.providerListHealth.get(source.key) === health;
     };
-    publishProviderShareAuthorityObservation({ received, shareIds: ids,
+    publishProviderShareAuthorityObservation({ received, shareIds: ids, unreachableShareIds: unreachableShareIds([source.key]),
       unavailableSources: remaining ? new Set() : new Set([source.key]),
       incomplete: result.status === 'rejected' || !remaining, isCurrent,
       ...(received && result.status === 'rejected' && remaining ? {
@@ -2135,7 +2139,9 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
   const confirmedSources = new Set(activeSources.filter(source => usable.has(source.key) && !failedSources.has(source.key)).map(source => source.key));
   const hasUnavailableSources = failedSources.size > 0 || unavailableSources.size > 0;
   const authorityIncomplete = discoveryPending || hasUnavailableSources;
-  const publishUnavailable = (shareIds: ReadonlySet<string>) => publishProviderShareAuthorityObservation({ received, shareIds,
+  const unreachable = unreachableShareIds(activeSources.map(source => source.key));
+  const publishUnavailable = (shareIds: ReadonlySet<string>, unreachableShareIds?: ReadonlySet<string>) => publishProviderShareAuthorityObservation({
+    received, shareIds, unreachableShareIds,
     incomplete: authorityIncomplete, unavailableSources,
     isCurrent: authorityCurrent });
   const refused = new Set<string>();
@@ -2143,7 +2149,7 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
     for (const item of state.lists.get(source.key) ?? []) refused.add((item as { shareId: string }).shareId);
     if (source.route) for (const route of known) if (listIdentityKey(route) === listIdentityKey(source.route)) refused.add(route.resourceId);
   }
-  publishUnavailable(refused);
+  publishUnavailable(refused, unreachable);
   if (activeEntries.every(({ i }) => values[i].status === 'rejected') && !activeSources.some(s => state.lists.has(s.key))) {
     throw new ProviderShareListUnavailableError([...refused], authorityCurrent, 'AGENT_NET_SHARING_SERVICES_UNAVAILABLE');
   }
@@ -2172,6 +2178,7 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
   }
   assertListScope();
   return { shares: [...rows.values()], unavailableShareIds: [...unavailable], shareBudgets,
+    ...(unreachable.size ? { unreachableShareIds: [...unreachable] } : {}),
     authorityCurrent,
     authoritySource: (shareId: string) => rowSources.get(shareId),
     authorityConfirmed: (sourceKey: string) => confirmedSources.has(sourceKey),
