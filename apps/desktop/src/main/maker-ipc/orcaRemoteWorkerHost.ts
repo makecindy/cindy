@@ -319,6 +319,7 @@ export interface OrcaRemoteWorkerHostDeps {
   deviceDisplayName?(deviceId: string): string | null | undefined;
   closeRuntime?(sessionId: string, origin: 'orca-archive', providerRun?: string, check?: () => void): Promise<void>;
   captureOwner?(): () => void;
+  releaseLiveWorker?(sessionId: string, assertOwner?: () => void): Promise<void>;
   writeRemoteLead(sessionId: string, lead: OrcaRemoteLead, expected?: { origin: string; deviceId: string | null }): Promise<void>;
   withSessionLock<T>(sessionId: string, task: () => Promise<T>): Promise<T>;
   onMutationStarted?(): void;
@@ -479,6 +480,8 @@ export function createOrcaRemoteWorkerHost(deps: OrcaRemoteWorkerHostDeps) {
           await deps.writeRemoteLead(sessionId, { ...lead, releasedAt: deps.now() });
           assertOwner?.();
         }
+        await deps.releaseLiveWorker?.(sessionId, assertOwner);
+        assertOwner?.();
         return { released: true };
       });
     },

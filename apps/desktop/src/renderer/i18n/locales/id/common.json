@@ -20,6 +20,15 @@
     "unavailable": "Asisten tidak dapat dibuka",
     "manual": "Pastikan terminal tersedia dan administrator telah memasang layanan latar belakang Cindy versi yang sama di /opt/cindy-host. Anda juga bisa menjalankan {{command}} dari folder instalasi yang terverifikasi."
   },
+  "hostClient": {
+    "remoteTarget": {
+      "device": "Belum tersedia dalam mode layanan latar belakang: menjalankan di komputer lain",
+      "share": "Belum tersedia dalam mode layanan latar belakang: model bersama",
+      "shareCrossRegion": "Belum tersedia dalam mode layanan latar belakang: model bersama dari wilayah lain",
+      "ssh": "Belum tersedia dalam mode layanan latar belakang: proyek jarak jauh SSH"
+    },
+    "providerGroup": "Belum tersedia dalam mode layanan latar belakang: grup komputer"
+  },
   "profileHandover": {
     "SERVICE_CONNECTED": "Terhubung ke layanan Cindy di komputer ini",
     "SERVICE_HISTORY": "Desktop dan perangkat jarak jauh kini berbagi tugas yang sama. Tugas latar belakang terus berjalan saat aplikasi desktop ditutup. Riwayat lama disimpan terpisah. Untuk melihatnya, nonaktifkan layanan saat boot dan buka kembali Cindy.",
@@ -223,7 +232,9 @@
     "connectMessage": "Izinkan “{{app}}” memakai Cindy?",
     "connectDetail": "Aplikasi ini bisa melihat daftar model dan penyedia, membuat eksekusi sendiri, dan menyediakan alat. Eksekusi native bisa membaca dan menulis berkas serta menjalankan perintah dengan izin pengguna sistemmu; direktori kerja tidak membatasi akses. Kredensial penyedia tetap di Cindy. Cabut koneksi satu per satu di Pengaturan → Koneksi jarak jauh → Koneksi aplikasi lokal.",
     "cancel": "Batal",
-    "allow": "Izinkan koneksi",
+    "allowAlways": "Selalu Izinkan",
+    "allowOnce": "Izinkan Sekali",
+    "deny": "Tolak",
     "revokeMessage": "Cabut semua koneksi aplikasi lokal?",
     "revokeDetail": "Semua koneksi aplikasi lokal akan berhenti dan tugas yang sedang berjalan lewat koneksi itu ikut berhenti. Aplikasi bisa meminta koneksi baru saat dibutuhkan.",
     "clientIdentity": "ID yang dilaporkan aplikasi: {{id}}\nVersi: {{version}}\nNama dan ID diberikan oleh aplikasi peminta; Cindy belum memverifikasi penerbitnya.",
@@ -1434,6 +1445,7 @@
     "disconnectRevokeHint": "Setelah dicabut, perangkat itu tidak bisa lagi menyambung ke komputer ini sampai dipulihkan di “Pengaturan → Koneksi jarak jauh”.",
     "back": "Kembali",
     "connect": "Sambungkan",
+    "reconnect": "Sambungkan lagi",
     "connecting": "Menyambungkan…",
     "disconnected": "Terputus",
     "compatibility": "Mode kompatibilitas · frame rate lebih rendah",
@@ -3551,6 +3563,10 @@
       "storage": {
         "dialogueDirectoryTitle": "Ruang kerja obrolan",
         "dialogueDirectoryDescription": "Hanya untuk tugas baru, berkas yang sudah ada tetap di lokasinya.",
+        "engineRoot": "Folder unduhan Claude Code dan Codex",
+        "engineRootHint": "Perubahan berlaku setelah mulai ulang. File yang ada tetap di tempatnya.",
+        "engineRootUnavailable": "Mesin atau foldernya tidak dapat diverifikasi. Sambungkan kembali drive atau ubah folder di Pengaturan → Tentang, lalu mulai ulang aplikasi.",
+        "engineRootError": "Folder ini tidak dapat digunakan. Pilih folder kosong yang dapat ditulisi.",
         "projectsRootTitle": "Lokasi penyimpanan proyek baru",
         "projectsRootInferred": "Disarankan",
         "projectsRootDefault": "Default",
@@ -11052,6 +11068,11 @@
         "uiHost": "Menyediakan antarmuka dan aksi Host di Cindy",
         "uiHostAccess": "{{subject}}: {{access}}",
         "hostUi": {
+          "messageAccess": {
+            "read": "Membaca balasan AI ini saat Anda mengeklik tombol plugin.",
+            "append": "Membaca balasan AI ini dan menambahkan konten di samping teks asli saat Anda mengeklik tombol plugin.",
+            "transform": "Membaca balasan AI ini dan menyembunyikan, menyusun ulang, atau mengganti tampilan teks untuk sementara saat Anda mengeklik tombol plugin."
+          },
           "composerPet": "Tampilkan hewan di atas kotak input. Hewan menerima gerakan relatif penunjuk dalam obrolan, aktivitas mengetik, posisi kursor, dan status tugas tanpa teks pesan.",
           "viewScope": "Tampilkan halaman Plugin ({{scope}})",
           "view": "Tampilkan halaman {{scope}} memakai sumber daya “{{name}}”",
@@ -12108,7 +12129,14 @@
         "saveFailed": "Tidak dapat menyimpan, koneksi mungkin sudah berubah. Pilih ulang berdasarkan daftar saat ini.",
         "keepThis": "Pertahankan koneksi ini",
         "keepThese": "Pertahankan semua koneksi ini"
-      }
+      },
+      "oauthNotAuthorized": "Belum diotorisasi",
+      "oauthNeedsRelogin": "Perlu masuk lagi",
+      "oauthAuthorize": "Otorisasi",
+      "oauthRelogin": "Masuk lagi",
+      "oauthDisconnect": "Putuskan",
+      "oauthDisconnected": "Otorisasi OAuth dihapus",
+      "oauthActionFailed": "Otorisasi OAuth gagal. Coba lagi."
     },
     "remotePermission": {
       "label": "Mode izin",
@@ -13780,6 +13808,22 @@
         "label": "Commit atau push",
         "disabledWriteGate": "Status saat ini tidak mengizinkan commit atau push.",
         "disabledWriteGateWithReasons": "Commit atau push untuk sementara tidak tersedia: {{reasons}}."
+      },
+      "localMerge": {
+        "target": "Gabungkan ke cabang lokal",
+        "preview": "Pratinjau",
+        "confirm": "Konfirmasi fast-forward",
+        "summary": "Commit: {{commits}} · Berkas: {{files}}",
+        "excluded": "Perubahan yang belum di-commit tidak disertakan.",
+        "merged": "Penggabungan lokal selesai. Tidak ada push. Worktree dipertahankan.",
+        "stale": "Status berubah. Pratinjau lagi.",
+        "blocked": "Periksa cabang dan izin, lalu pratinjau lagi.",
+        "dirty": "Bersihkan worktree tujuan lalu pratinjau lagi.",
+        "operation": "Selesaikan operasi Git lalu pratinjau lagi.",
+        "diverged": "Cabang menyimpang tanpa konflik. Lakukan rebase atau gabungkan secara manual.",
+        "conflict": "Selesaikan konflik ini secara manual sebelum mencoba lagi.",
+        "current": "Tidak ada commit baru.",
+        "running": "Tunggu tugas selesai."
       },
       "push": {
         "submit": "Push",
@@ -17419,7 +17463,10 @@
           "dirUnmapped": "Direktori tugas ini tidak lagi termasuk proyek mana pun, jadi pesan ini tidak dijalankan. Tambahkan direktorinya sebagai proyek di sidebar, lalu kirim sekali lagi.",
           "worktreeRetry": "Gagal menyiapkan ruang kerja terisolasi. Proyek tidak berubah. Kirim ulang permintaan untuk mencoba lagi.",
           "preparingWorktree": "Menyiapkan worktree…",
-          "preparingWorktreeProgress": "Menyiapkan worktree ({{percent}}%)…"
+          "preparingWorktreeProgress": "Menyiapkan worktree ({{percent}}%)…",
+          "companionModelUnavailable": "Model {{name}} sedang tidak tersedia, jadi pesan ini tidak diproses. Di {{appName}}, buka Pengaturan → Penyedia model → Grup model, pilih model lain, lalu kirim pesan sekali lagi.",
+          "companionNoModel": "{{name}} belum punya model yang bisa dipakai, jadi pesan ini tidak diproses. Di {{appName}}, buka Pengaturan → Penyedia model → Grup model, pilih sebuah model, lalu kirim pesan sekali lagi.",
+          "companionUnavailable": "Rekan yang ditugaskan membalas sedang tidak tersedia, jadi pesan ini tidak diproses. Di {{appName}}, buka Pengaturan → Bot IM, pilih ulang di “Siapa yang membalas”, lalu kirim pesan sekali lagi."
         }
       },
       "wecom": {
@@ -22461,6 +22508,9 @@
           "reviewRequired": "Perlu ditinjau"
         },
         "checksTotal": "Total {{count}}",
+        "cancelled": "Dibatalkan",
+        "timedOut": "Waktu habis",
+        "notPassed": "Tidak lulus",
         "failed": "Gagal",
         "passed": "Lulus",
         "pending": "Sedang berjalan",
@@ -24825,6 +24875,7 @@
       "visibilityPublicTitle": "Publik",
       "visibilityPublicDesc": "Terlihat oleh semua pengguna · Default",
       "versionLabel": "Nomor versi",
+      "numericVersionHint": "Versi di SKILL.md berupa angka, sehingga nol di akhir dapat hilang. Periksa dan perbaiki versi sebelum menerbitkan; gunakan tanda kutip di SKILL.md untuk mempertahankannya.",
       "versionFormatHint": "Format: x.y.z (mis. 1.0.1)",
       "categoryLabel": "Tag",
       "categoryPlaceholder": "Pilih tag (opsional)",
@@ -27752,6 +27803,7 @@
     }
   },
   "pluginUi": {
+    "restoreOriginal": "Pulihkan teks asli",
     "settings": "Pengaturan Plugin",
     "save": "Simpan",
     "settingsFailed": "Pengaturan Plugin tidak bisa dibaca atau disimpan. Buka lagi halaman ini lalu coba lagi.",
@@ -27808,7 +27860,11 @@
     "customMcp": "MCP kustom",
     "sourceLabel": "Sumber",
     "signatureLabel": "Tanda tangan",
-    "fullscreen": "Layar penuh"
+    "fullscreen": "Layar penuh",
+    "unauthorized": "Server MCP memerlukan otorisasi (HTTP 401). Otorisasi di Pengaturan.",
+    "httpClientError": "Server MCP menolak permintaan. Periksa URL dan pengaturannya.",
+    "httpServerError": "Server MCP mengembalikan kesalahan server. Coba lagi nanti.",
+    "networkError": "Tidak dapat menjangkau server MCP. Periksa koneksi lalu coba lagi."
   },
   "richAnswer": {
     "rejection": {
