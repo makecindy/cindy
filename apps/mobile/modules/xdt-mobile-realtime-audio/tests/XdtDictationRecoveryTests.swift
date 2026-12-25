@@ -127,6 +127,97 @@ final class XdtDictationRecoveryTests: XCTestCase {
       ),
       .recoverDictation(reason: XdtDictationRecoveryState.routeConfigChangedReason)
     )
+  }
+
+  func testVoiceCallStartupEngineConfigurationChangeRecoversBeforeFailing() {
+    var state = XdtDictationRecoveryState(maxConfigRecoveryAttempts: 2)
+    let reason = XdtDictationRecoveryState.routeConfigChangedReason
+
+    let startupAction = state.handleEngineConfigurationChange(
+      isCapturing: true,
+      ownedVoiceProcessing: true,
+      matchesCurrentEngine: true,
+      engineIsRunning: false
+    )
+    XCTAssertEqual(startupAction, .recoverVoiceCall(reason: reason))
+    XCTAssertEqual(
+      state.beginVoiceCallRecovery(
+        isCapturing: true,
+        ownedVoiceProcessing: true,
+        reason: reason
+      ),
+      .proceed
+    )
+    XCTAssertEqual(state.configRecoveryAttempts, 1)
+    state.advanceBaseForNextEngine(resetFirstChunkBudget: false)
+
+    let secondAction = state.handleEngineConfigurationChange(
+      isCapturing: true,
+      ownedVoiceProcessing: true,
+      matchesCurrentEngine: true,
+      engineIsRunning: false
+    )
+    XCTAssertEqual(secondAction, .recoverVoiceCall(reason: reason))
+    XCTAssertEqual(
+      state.beginVoiceCallRecovery(
+        isCapturing: true,
+        ownedVoiceProcessing: true,
+        reason: reason
+      ),
+      .proceed
+    )
+    XCTAssertEqual(state.configRecoveryAttempts, 2)
+    state.advanceBaseForNextEngine(resetFirstChunkBudget: false)
+
+    let thirdAction = state.handleEngineConfigurationChange(
+      isCapturing: true,
+      ownedVoiceProcessing: true,
+      matchesCurrentEngine: true,
+      engineIsRunning: false
+    )
+    XCTAssertEqual(thirdAction, .recoverVoiceCall(reason: reason))
+    XCTAssertEqual(
+      state.beginVoiceCallRecovery(
+        isCapturing: true,
+        ownedVoiceProcessing: true,
+        reason: reason
+      ),
+      .fail(reason: reason)
+    )
+    XCTAssertEqual(state.configRecoveryAttempts, 2)
+
+    state.reset()
+    XCTAssertEqual(
+      state.beginVoiceCallRecovery(
+        isCapturing: true,
+        ownedVoiceProcessing: true,
+        reason: reason
+      ),
+      .proceed
+    )
+    XCTAssertEqual(state.configRecoveryAttempts, 1)
+    XCTAssertEqual(
+      state.beginVoiceCallRecovery(
+        isCapturing: true,
+        ownedVoiceProcessing: false,
+        reason: reason
+      ),
+      .ignore
+    )
+    XCTAssertEqual(
+      state.beginVoiceCallRecovery(
+        isCapturing: false,
+        ownedVoiceProcessing: true,
+        reason: reason
+      ),
+      .ignore
+    )
+  }
+
+  func testVoiceCallEngineConfigurationChangeAfterAudioFailsWithoutRecovery() {
+    var state = XdtDictationRecoveryState(maxConfigRecoveryAttempts: 2)
+    _ = state.recordDeliveredChunk(effectiveIndex: state.chunkIndexBase)
+
     XCTAssertEqual(
       state.handleEngineConfigurationChange(
         isCapturing: true,

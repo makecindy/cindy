@@ -785,6 +785,52 @@ public class XdtMobileRealtimeAudioModule: Module {
     }
   }
 
+  private func recoverVoiceCallCaptureLocked(reason: String) {
+    switch recoveryState.beginVoiceCallRecovery(
+      isCapturing: isCapturing,
+      ownedVoiceProcessing: ownedVoiceProcessing,
+      reason: reason
+    ) {
+    case .ignore:
+      return
+    case .fail(let failReason):
+      emitError(failReason)
+      stopCaptureLocked(deactivateImmediately: true)
+      return
+    case .proceed:
+      break
+    }
+    let muted = capture.captureMuted
+    drainTimer?.cancel()
+    drainTimer = nil
+    capture.stop()
+    collectChunksLocked(emit: true)
+    recoveryState.advanceBaseForNextEngine(resetFirstChunkBudget: false)
+    let session = AVAudioSession.sharedInstance()
+    do {
+      try activateAudioSessionLocked(
+        session,
+        voiceProcessing: true,
+        allowCarRouteFallback: allowBackgroundCapture,
+        forceReactivate: true
+      )
+      _ = try capture.start(
+        withSampleRate: targetSampleRate,
+        voiceProcessing: true,
+        playbackSampleRate: voicePlaybackSampleRate,
+        allowCarRouteFallback: isCarAudioRoute(session)
+      )
+      capture.captureMuted = muted
+      engineStartedAt = Date().timeIntervalSince1970 * 1000
+      isCapturing = true
+      installEngineConfigurationObserver()
+      startDrainTimerLocked()
+    } catch {
+      emitError(reason)
+      stopCaptureLocked(deactivateImmediately: true)
+    }
+  }
+
   private func handleEngineConfigurationChange(for engine: AVAudioEngine) {
     sessionStateQueue.async { [weak self, weak engine] in
       guard let self, let engine else { return }
@@ -805,6 +851,8 @@ public class XdtMobileRealtimeAudioModule: Module {
           forceReactivate: false,
           countAgainstConfigLimit: true
         )
+      case .recoverVoiceCall(let reason):
+        self.recoverVoiceCallCaptureLocked(reason: reason)
       }
     }
   }
