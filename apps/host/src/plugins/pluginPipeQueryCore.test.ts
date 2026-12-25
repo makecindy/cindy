@@ -68,6 +68,8 @@ import { configureMigrationRuntime } from '../../../desktop/src/main/localDb/mig
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { configureSqliteVecExtPath, loadSqliteVec } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
 import { createPluginTargetStore } from '../../../desktop/src/main/maker-ipc/pluginTargetStore.js';
+import { SUPPORTED_AUTO_REVIEW_PROJECTION_VERSION } from '../../../desktop/src/main/cindy-brain/pluginTargetReview.js';
+import { AUTO_REVIEW_PROJECTION_VERSION } from '../../../desktop/src/main/localDb/autoReviewProjection.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import {
   ghostInstallApprovalToken, type GhostPipeCompanionsChanged, type GhostResourceUsageResult, type InstalledGhost,
@@ -86,9 +88,17 @@ import {
 } from './pluginPipeQueryCore.js';
 import { createHeadlessPluginSandbox } from './chromium-sandbox.js';
 import { createHostPluginRuntime } from './runtime.js';
-import { createHostReviewContextResolver, HOST_PLUGIN_DELEGATION_UNAVAILABLE } from '../agent/review-context.js';
+import { createHostReviewContextResolver, HOST_PLUGIN_DELEGATION_UNAVAILABLE, provideHostPluginTargetReview } from '../agent/review-context.js';
+import type { HostPluginTargetReview } from './pluginTargetDeliveryCore.js';
+import { HOST_PLUGIN_INVOCATION_UNSUPPORTED_MESSAGE } from './pluginInvocationGateCore.js';
+import { bindPluginInvocations, createHostPluginInvocationAssembly, hostPluginMarketBaseUrl } from '../assembly/plugin-invocations.js';
+import { resolveHostRegion } from '../profile-path.mjs';
+import type { HostTaskWriteAdmissionDeps } from '../agent/provisional-session-commit.js';
 import type { HostPluginPipeInteractions } from './pluginPipeQueryAssembly.js';
+import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import { createHostPluginWindowPrompts } from '../agent/wave4/pluginConfirmationsCore.js';
+import type { HostPluginCapabilityAnswer } from './pluginCapabilityConsentCore.js';
+import type { GhostInstallConsentFacts } from '../../../desktop/src/shared/ghostInstallConsent.js';
 import { interactionRef } from '../../../desktop/src/main/maker-ipc/companionLiveLocalCore.js';
 import { createHostPluginHostRequests } from './pluginHostRequestCore.js';
 import { attachHostPluginSyncLink } from './pluginDeviceSyncAssembly.js';
@@ -222,6 +232,7 @@ async function createQueryRuntimeFixture(
         targets?: true;
         observe?: true;
         companions?: true;
+        delegation?: true;
       };
     }>;
     onStatement?: (sql: string) => void;
@@ -233,6 +244,10 @@ async function createQueryRuntimeFixture(
     pipeInteractions?: HostPluginPipeInteractions;
     confirmWindow?: boolean;
     createSandbox?: Parameters<typeof createHostPluginRuntime>[0]['createSandbox'];
+    delegation?: true | 'unapproved';
+    approve?: { tasks?: true; targets?: true; observe?: true; companions?: true; delegation?: true };
+    capabilityPrompt?: CapabilityPrompt;
+    extraPlugins?: Array<{ id: string; manifest: Record<string, unknown> }>;
   } = {},
 ) {
   const cleanup = lifoCleanup(t);
@@ -260,7 +275,7 @@ async function createQueryRuntimeFixture(
   });
   cleanup.after(() => manager.disposeNotificationIndex());
 
-  const pluginDefs = opts.plugins ?? [{
+  const pluginDefs: NonNullable<typeof opts.plugins> = opts.plugins ?? [{
     id: 'query-full',
     manifest: {
       schemaVersion: 3,
@@ -280,9 +295,11 @@ async function createQueryRuntimeFixture(
         companions: true,
         hiddenTasks: true,
         hostTools: ['history'],
+        ...(opts.delegation ? { delegation: true } : {}),
       },
     },
-  }];
+    ...(opts.approve ? { approve: opts.approve } : {}),
+  }, ...(opts.extraPlugins ?? [])];
 
   const installed = new Map<string, InstalledGhost>();
   for (const def of pluginDefs) {
@@ -295,13 +312,14 @@ async function createQueryRuntimeFixture(
     const archive = await writeTestCindyPackage(path.join(profile, `${def.id}.cindy`), def.manifest, {
       'main.js': `globalThis.__pluginId = ${JSON.stringify(def.id)};`,
     });
-    const approve = def.approve ?? { tasks: true, targets: true, observe: true, companions: true };
+    const approve = def.approve ?? { tasks: true, targets: true, observe: true, companions: true, ...(opts.delegation === true ? { delegation: true as const } : {}) };
     const installResult = await manager.install(archive, {
       namespace: 'local',
       ...(approve.tasks ? { taskCapabilityApproved: true as const } : {}),
       ...(approve.targets ? { targetCapabilityApproved: true as const } : {}),
       ...(approve.observe ? { observeCapabilityApproved: true as const } : {}),
       ...(approve.companions ? { companionsCapabilityApproved: true as const } : {}),
+      ...(approve.delegation ? { delegationCapabilityApproved: true as const } : {}),
     });
     assert.ok('ghost' in installResult && installResult.ghost, JSON.stringify(installResult));
     installed.set(def.id, installResult.ghost);
@@ -310,16 +328,19 @@ async function createQueryRuntimeFixture(
   const sandbox = installSandboxSubstitute(t);
   const runningSessions = opts.runningSessions ?? new Set<string>();
   const revealed: Array<{ id: string; time: string; status: string }> = [];
-  const broker = opts.confirmWindow ? createHostConfirmations({ current: () => true, onRegistered() {} }) : null;
+  const broker = opts.confirmWindow || opts.capabilityPrompt ? createHostConfirmations({ current: () => true, onRegistered() {} }) : null;
   if (broker) cleanup.after(() => broker.close());
   const lease = { profile, assertCurrent() {} };
-  const pluginWindowPrompts = broker ? createHostPluginWindowPrompts({
+  const windowPrompts = broker ? createHostPluginWindowPrompts({
     confirmations: broker, lease: () => lease as never, readOwnerStamp: getActiveDataOwnerPushStamp,
     admission: {
       readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: () => false,
       assertWritable() { opts.assertWritable?.(); }, profileHoldGeneration: () => 0,
     },
   }) : undefined;
+  const pluginWindowPrompts = windowPrompts && opts.capabilityPrompt
+    ? { ...windowPrompts, canRequestTaskCapability: () => true, requestTaskCapability: opts.capabilityPrompt }
+    : windowPrompts;
   const runtime = await createHostPluginRuntime({
     profileDir: profile,
     ownerId,
@@ -1194,6 +1215,11 @@ test('targets-request serves capabilities, list, resolve, get and enforces permi
   }) as { ok: boolean; error: { code: string } };
   assert.equal(unsupportedSend.ok, false);
   assert.equal(unsupportedSend.error.code, 'HOST_NOT_READY');
+  const unboundProject = await fullPage.send('send', {
+    type: 'targets-request', kind: 'send', requestKey: 'k2', target: { kind: 'project', id: projectDir }, text: 'hi',
+    route: { agentKind: 'cc', model: 'claude-sonnet-4-6', providerId: 'xd', effort: 'medium', fastMode: false },
+  }) as { ok: boolean; error: { code: string } };
+  assert.equal(unboundProject.error.code, 'HOST_NOT_READY');
 
   await assert.rejects(
     fullPage.send('send', {
@@ -1205,14 +1231,29 @@ test('targets-request serves capabilities, list, resolve, get and enforces permi
   assertSlowFsObserved(t);
 });
 
-async function boundTargetQueue(t: TestContext) {
+type TaskTitle = (sessionId: string, text: string, agentKind: unknown) => void;
+type CapabilityPrompt = (id: string, facts: GhostInstallConsentFacts, isCurrent: () => boolean) => Promise<HostPluginCapabilityAnswer>;
+
+async function boundTargetQueue(t: TestContext, extra: {
+  taskTitle?: TaskTitle; delegation?: true | 'unapproved'; companions?: string[];
+  approve?: { tasks?: true; targets?: true; observe?: true; companions?: true }; capabilityPrompt?: CapabilityPrompt;
+  extraPlugins?: Array<{ id: string; manifest: Record<string, unknown> }>;
+} = {}) {
   const maker = createFakeMaker();
   const { catalog, views } = localTaskCatalog();
   const previous = getActiveCatalog();
   setActiveCatalog(catalog);
   t.after(() => setActiveCatalog(previous));
   const state = { writable: true, generation: 1, onInsert: undefined as (() => void) | undefined };
+  let held: { profileHoldGeneration(): number; isHeldForDesktop(): boolean } | undefined;
+  const taskWriteAdmission: HostTaskWriteAdmissionDeps = {
+    readOwnerStamp: () => ({ dataOwnerId: LOCAL_DATA_OWNER_ID, ownerGeneration: state.generation }),
+    isOwnerBoundaryPending: () => false,
+    profileHoldGeneration: () => held?.profileHoldGeneration() ?? 0,
+    assertWritable() { if (held?.isHeldForDesktop() || !state.writable) throw new Error('held'); },
+  };
   const f = await createQueryRuntimeFixture(t, {
+    ...(extra.extraPlugins ? { extraPlugins: extra.extraPlugins } : {}),
     maker,
     onStatement(sql) {
       if (!state.onInsert || !/^insert into "plugin_task_requests"/i.test(sql)) return;
@@ -1222,6 +1263,9 @@ async function boundTargetQueue(t: TestContext) {
     },
     assertWritable() { if (!state.writable) throw new Error('revoked'); },
     modelRouteSources: () => ({ localAgents: () => ['claude-code'], localViews: async () => views }),
+    ...(extra.delegation ? { delegation: extra.delegation } : {}),
+    ...(extra.approve ? { approve: extra.approve } : {}),
+    ...(extra.capabilityPrompt ? { capabilityPrompt: extra.capabilityPrompt } : {}),
   });
   const getOwner = getCurrentDbClientSnapshot;
   const storage = new OwnerSessionStorage({ db: () => f.dbClient });
@@ -1237,22 +1281,20 @@ async function boundTargetQueue(t: TestContext) {
     getOwner,
     hub,
     statDirectory: (dir: string) => fs.stat(dir),
-    readSession: createHostSessionReader(() => false),
+    readSession: createHostSessionReader(botId => extra.companions?.includes(botId) === true),
     persistMessage: createHostMessageStore({ getOwner, publish: hub.publish }),
     sent() {},
   });
+  held = { profileHoldGeneration: () => queue.profileHoldGeneration(), isHeldForDesktop: () => queue.isHeldForDesktop() };
   setSessionOpeningModelAdmission(async body => body);
   const admission = await exclusiveTaskProfile(f.profile);
   f.cleanup.after(admission.release);
   f.cleanup.after(() => queue.dispose());
+  const title = extra.taskTitle;
   bindPluginTaskCreation({
     profileDir: f.profile, admission, inputQueue: queue,
-    taskWriteAdmission: {
-      readOwnerStamp: () => ({ dataOwnerId: f.ownerId, ownerGeneration: state.generation }),
-      isOwnerBoundaryPending: () => false,
-      profileHoldGeneration: () => queue.profileHoldGeneration(),
-      assertWritable() { if (queue.isHeldForDesktop() || !state.writable) throw new Error('held'); },
-    },
+    ...(title ? { agentGraph: { maker } as never, hostAutoTitle: { schedulePluginTaskTitle: title } as never } : {}),
+    taskWriteAdmission,
   }, { current: () => true, plugins: () => f.runtime, sessionCreated() {} });
   const page = f.pages.get('query-full')!;
   const route = { agentKind: 'cc', model: 'claude-sonnet-4-6', providerId: 'xd', effort: 'medium', fastMode: false };
@@ -1262,7 +1304,7 @@ async function boundTargetQueue(t: TestContext) {
   assert.equal(created.ok, true, JSON.stringify(created));
   type Reply = { ok: boolean; data: Record<string, unknown> & { result?: Record<string, unknown> }; error?: { code: string } };
   return {
-    ...f, maker, queue, state, taskId: created.data.taskId,
+    ...f, maker, queue, state, route, taskWriteAdmission, taskId: created.data.taskId,
     call: (body: object) => page.send('send', { type: 'targets-request', ...body }) as Promise<Reply>,
     receipts: () => f.db.prepare("SELECT count(*) AS n FROM plugin_task_requests WHERE operation = 'target'").get() as { n: number },
   };
@@ -1275,12 +1317,13 @@ test('targets-request queues and steers into a local task once, withdraws on can
     f.call({ kind: 'send', requestKey, target, text, ...extra });
   const get = async (requestKey: string) => (await f.call({ kind: 'get', requestKey })).data;
 
-  for (const extra of [
-    { target: { kind: 'project', id: f.profile } }, { invocationId: 'invocation-1' }, { delegation: { task: 'scope' } },
-    { route: { agentKind: 'cc', providerId: 'xd', model: 'm', effort: 'low', fastMode: false } }, { autoTitle: false },
-  ]) {
+  for (const [extra, code] of [
+    [{ target: { kind: 'project', id: f.profile } }, 'UNSUPPORTED_CAPABILITY'],
+    [{ invocationId: 'invocation-1' }, 'UNSUPPORTED_CAPABILITY'], [{ delegation: { task: 'scope' } }, 'UNSUPPORTED_CAPABILITY'],
+    [{ route: f.route }, 'INVALID_PARAMS'], [{ permissionMode: 'ask' }, 'INVALID_PARAMS'], [{ autoTitle: true }, 'INVALID_PARAMS'],
+  ] as const) {
     const refused = await send('refused', 'Nope', extra);
-    assert.equal(refused.error?.code, 'UNSUPPORTED_CAPABILITY', JSON.stringify(extra));
+    assert.equal(refused.error?.code, code, JSON.stringify(extra));
   }
   f.db.prepare(`INSERT INTO sessions (id, agent_kind, title, source, status, created_at, updated_at)
     VALUES ('sess-plugin-page', 'cc', 'Plugin page', 'plugin-page', 'active', 1000, 1000)`).run();
@@ -1308,7 +1351,7 @@ test('targets-request queues and steers into a local task once, withdraws on can
   assert.deepEqual(first, { ok: true, data: { taskId: f.taskId, accepted: true, delivery: 'queue' } });
   await waitUntil(() => f.maker.getSession(f.taskId)?.sent.length === 1, 'first note must start a turn');
   const live = f.maker.getSession(f.taskId)!;
-  const review = createHostReviewContextResolver({ acceptedInput: id => f.queue.acceptedInputProvenance(id) });
+  const review = createHostReviewContextResolver({ acceptedInput: id => f.queue.acceptedInputProvenance(id), pluginTargetReview: null });
   const reviewRequest = {
     sessionId: f.taskId, agentKind: 'claude-code', model: 'm', userIntent: 'x', workspaceRoots: [f.profile], platform: process.platform,
     action: { kind: 'exec', command: 'ls', cwd: f.profile },
@@ -1411,6 +1454,822 @@ test('targets-request settles a steered note whose turn ends before the steer fi
   const late = (await f.call({ kind: 'get', requestKey: 'late' })).data;
   assert.deepEqual(late.result, JSON.parse(terminal('first')!));
   assert.deepEqual(late.result, { instanceId: live.instanceId, generation: 1, outcome: 'completed' });
+});
+
+test('targets-request delegates a scoped note to a bot only once Host review is attached and reviews it with that scope', async t => {
+  const f = await boundTargetQueue(t, { delegation: true, companions: ['bot-d'] });
+  const pluginId = installedGhostStoragePart(f.installed.get('query-full')!);
+  const botSession = 'sess-bot-delegate';
+  f.db.prepare(`INSERT INTO sessions (id, agent_kind, title, working_dir, workspace_kind, source, status, permission_mode,
+    provider_id, model, effort, created_at, updated_at)
+    VALUES (?, 'cc', 'Delegate', ?, 'project', 'bot', 'active', 'auto', 'xd', 'claude-sonnet-4-6', 'medium', 1000, 1000)`).run(botSession, f.profile);
+  f.db.prepare(`INSERT INTO bot_profiles (id, display_name, description, status, created_at, updated_at)
+    VALUES ('bot-d', 'Delegate', 'Helper', 'active', 1000, 1000)`).run();
+  f.db.prepare(`INSERT INTO bot_session_links (id, bot_id, session_id, role, created_at)
+    VALUES ('bsl-d', 'bot-d', ?, 'canonical', 1000)`).run(botSession);
+  const target = { kind: 'bot', id: 'bot-d' };
+  const scope = 'Write the requested report and return its file.';
+  const send = (requestKey: string, extra: object = {}) =>
+    f.call({ kind: 'send', requestKey, target, text: 'Write the report', delegation: { task: scope }, ...extra });
+  const execution = async () => ((await f.call({ kind: 'capabilities' })).data.delegation as { execution: boolean }).execution;
+
+  assert.equal(await execution(), false);
+  assert.equal((await send('early')).error?.code, 'UNSUPPORTED_CAPABILITY');
+  assert.deepEqual(f.receipts(), { n: 0 });
+
+  const review = createHostReviewContextResolver({ acceptedInput: id => f.queue.acceptedInputProvenance(id) });
+  assert.equal(await execution(), true);
+  for (const [extra, code] of [
+    [{ target: { kind: 'task', id: f.taskId } }, 'INVALID_PARAMS'], [{ delivery: 'steer' }, 'INVALID_PARAMS'],
+    [{ delegation: { task: scope, role: 'lead' } }, 'INVALID_PARAMS'], [{ delegation: { task: ' ' } }, 'INVALID_PARAMS'],
+    [{ invocationId: 'invocation-1' }, 'UNSUPPORTED_CAPABILITY'],
+  ] as const) assert.equal((await send('refused', extra)).error?.code, code, JSON.stringify(extra));
+  assert.deepEqual(f.receipts(), { n: 0 });
+
+  writePluginTaskConfig(pluginId, { permissionMode: 'auto' });
+  const sent = await send('delegate');
+  assert.equal(sent.ok, true, JSON.stringify(sent));
+  const executionId = String(sent.data.executionId);
+  assert.match(executionId, /^plugin-target:/);
+  assert.deepEqual({ ...sent.data, executionId: undefined },
+    { taskId: botSession, accepted: true, delivery: 'queue', executionId: undefined, requestKey: 'delegate', target });
+  await waitUntil(() => f.maker.getSession(botSession)?.sent.length === 1, 'the delegated note must start the bot turn');
+  await f.queue.drainHistory(botSession);
+  const row = f.db.prepare('SELECT agent_meta AS meta FROM messages WHERE session_id = ? AND client_id = ?')
+    .get(botSession, executionId) as { meta: string };
+  const meta = JSON.parse(row.meta);
+  assert.deepEqual([meta.autoReviewUserText, meta.sourcePlugin?.pluginId, meta.delivery],
+    [{ kind: 'delegated-continuation' }, pluginId, 'turn']);
+  assert.deepEqual(await send('delegate'), sent);
+  assert.equal((await send('delegate', { text: 'Edited' })).error?.code, 'REQUEST_KEY_CONFLICT');
+
+  const projection = await f.dbClient.tx('authorization.readProjection', { sessionId: botSession, leadId: botSession }) as { sessionIntent: unknown };
+  const request = {
+    sessionId: botSession, agentKind: 'claude-code', model: 'm', userIntent: projection.sessionIntent,
+    workspaceRoots: [f.profile], platform: process.platform, action: { kind: 'exec', command: 'make report', cwd: f.profile },
+  } as never;
+  assert.equal(SUPPORTED_AUTO_REVIEW_PROJECTION_VERSION, AUTO_REVIEW_PROJECTION_VERSION);
+  const reviewed = await review(request) as unknown as {
+    authorizationError?: string; delegatedTask?: { authorizationRevision: string } & Record<string, unknown> };
+  assert.equal((f.db.prepare('SELECT version FROM auto_review_projections WHERE session_id = ? AND lead_id = ?')
+    .get(botSession, botSession) as { version: number }).version, AUTO_REVIEW_PROJECTION_VERSION);
+  assert.equal(reviewed.authorizationError, undefined);
+  const { authorizationRevision, ...delegatedTask } = reviewed.delegatedTask!;
+  assert.deepEqual(delegatedTask, { source: 'approved-plugin', pluginId, role: 'coordinator', task: scope, workingDir: f.profile });
+  assert.match(authorizationRevision, /^[0-9a-f]{64}$/);
+
+  await f.runtime.close();
+  await assert.rejects(review(request), { message: HOST_PLUGIN_DELEGATION_UNAVAILABLE });
+  const later = createHostReviewContextResolver({ acceptedInput: id => f.queue.acceptedInputProvenance(id) });
+  await assert.rejects(later(request), { message: HOST_PLUGIN_DELEGATION_UNAVAILABLE });
+});
+
+test('targets-request refuses a delegated note from a plugin whose delegation was never approved', async t => {
+  const f = await boundTargetQueue(t, { delegation: 'unapproved', companions: ['bot-d'] });
+  createHostReviewContextResolver({ acceptedInput: id => f.queue.acceptedInputProvenance(id) });
+  const sent = await f.call({ kind: 'send', requestKey: 'unapproved', target: { kind: 'bot', id: 'bot-d' },
+    text: 'Write the report', delegation: { task: 'Write the requested report.' } });
+  assert.equal(sent.error?.code, 'PERMISSION_DENIED', JSON.stringify(sent));
+  assert.deepEqual(f.receipts(), { n: 0 });
+});
+
+function capabilityPrompts() {
+  const asked: Array<{ key: string; isCurrent(): boolean; answer(value: HostPluginCapabilityAnswer): void }> = [];
+  const prompt: CapabilityPrompt = (_id, facts, isCurrent) => new Promise<HostPluginCapabilityAnswer>(answer => {
+    asked.push({ key: facts.kind === 'update' ? facts.added.map(item => item.key).join(',') : facts.kind, isCurrent, answer });
+  });
+  return {
+    asked,
+    prompt,
+    keys: () => asked.map(item => item.key),
+    async next(count: number) {
+      await waitUntil(() => asked.length >= count, `capability prompt ${count} must open`);
+      return asked[count - 1]!;
+    },
+  };
+}
+
+function capabilityApprovals(f: { manager: { list(): InstalledGhost[] } }) {
+  const ghost = f.manager.list().find(item => item.manifest.id === 'query-full')!;
+  return [ghost.taskCapabilityApproved === true, ghost.targetCapabilityApproved === true, ghost.delegationCapabilityApproved === true];
+}
+
+function addDelegateBot(f: { db: Database.Database; profile: string }) {
+  const botSession = 'sess-bot-delegate';
+  f.db.prepare(`INSERT INTO sessions (id, agent_kind, title, working_dir, workspace_kind, source, status, permission_mode,
+    provider_id, model, effort, created_at, updated_at)
+    VALUES (?, 'cc', 'Delegate', ?, 'project', 'bot', 'active', 'auto', 'xd', 'claude-sonnet-4-6', 'medium', 1000, 1000)`).run(botSession, f.profile);
+  f.db.prepare(`INSERT INTO bot_profiles (id, display_name, description, status, created_at, updated_at)
+    VALUES ('bot-d', 'Delegate', 'Helper', 'active', 1000, 1000)`).run();
+  f.db.prepare(`INSERT INTO bot_session_links (id, bot_id, session_id, role, created_at)
+    VALUES ('bsl-d', 'bot-d', ?, 'canonical', 1000)`).run(botSession);
+  return { botSession, target: { kind: 'bot', id: 'bot-d' } };
+}
+
+const DELEGATED_NOTE = { text: 'Write the report', delegation: { task: 'Write the requested report.' } };
+
+test('targets-request asks targets then delegation on the first delegated note, delivers it once and asks nothing after', async t => {
+  const prompts = capabilityPrompts();
+  const f = await boundTargetQueue(t, {
+    delegation: 'unapproved', companions: ['bot-d'], approve: { tasks: true, observe: true, companions: true }, capabilityPrompt: prompts.prompt,
+  });
+  const { botSession, target } = addDelegateBot(f);
+  const send = (requestKey: string) => f.call({ kind: 'send', requestKey, target, ...DELEGATED_NOTE });
+  const started = () => f.maker.getSession(botSession)?.sent.length ?? 0;
+
+  assert.equal((await send('unsupported')).error?.code, 'PERMISSION_DENIED');
+  assert.deepEqual([prompts.keys(), f.receipts()], [[], { n: 0 }]);
+  createHostReviewContextResolver({ acceptedInput: id => f.queue.acceptedInputProvenance(id) });
+
+  const first = send('first');
+  const targets = await prompts.next(1);
+  assert.equal(targets.key, 'agent:targets');
+  targets.answer('granted');
+  const delegation = await prompts.next(2);
+  assert.equal(delegation.key, 'agent:delegation');
+  assert.deepEqual([f.receipts(), started(), capabilityApprovals(f)], [{ n: 0 }, 0, [true, true, false]]);
+  delegation.answer('granted');
+  const sent = await first;
+  assert.equal(sent.ok, true, JSON.stringify(sent));
+  assert.deepEqual([sent.data.taskId, sent.data.accepted, sent.data.delivery, sent.data.requestKey], [botSession, true, 'queue', 'first']);
+  assert.deepEqual([f.receipts(), capabilityApprovals(f)], [{ n: 1 }, [true, true, true]]);
+  await waitUntil(() => started() === 1, 'the first delegated note must start the bot turn');
+  const meta = JSON.parse((f.db.prepare('SELECT agent_meta AS meta FROM messages WHERE session_id = ? AND client_id = ?')
+    .get(botSession, String(sent.data.executionId)) as { meta: string }).meta);
+  assert.deepEqual(meta.autoReviewUserText, { kind: 'delegated-continuation' });
+
+  const again = await send('second');
+  assert.equal(again.ok, true, JSON.stringify(again));
+  assert.deepEqual([prompts.asked.length, f.receipts()], [2, { n: 2 }]);
+});
+
+test('targets-request delivers nothing and keeps no receipt when a first delegation is withdrawn, loses write access or changes owner on the way', async t => {
+  const prompts = capabilityPrompts();
+  const f = await boundTargetQueue(t, {
+    delegation: 'unapproved', companions: ['bot-d'], approve: { tasks: true, observe: true, companions: true }, capabilityPrompt: prompts.prompt,
+  });
+  const { botSession, target } = addDelegateBot(f);
+  createHostReviewContextResolver({ acceptedInput: id => f.queue.acceptedInputProvenance(id) });
+  type Asked = Awaited<ReturnType<typeof prompts.next>>;
+  const refused = async (requestKey: string, steps: Array<(asked: Asked) => void>, pageGone?: RegExp) => {
+    const sending = f.call({ kind: 'send', requestKey, target, ...DELEGATED_NOTE });
+    for (const step of steps) step(await prompts.next(prompts.asked.length + 1));
+    if (pageGone) await assert.rejects(sending, pageGone);
+    else {
+      const result = await sending;
+      assert.equal(result.error?.code, 'PERMISSION_DENIED', `${requestKey}: ${JSON.stringify(result)}`);
+    }
+    assert.deepEqual([f.receipts(), f.maker.getSession(botSession)?.sent.length ?? 0], [{ n: 0 }, 0], requestKey);
+  };
+
+  await refused('withdrawn', [asked => asked.answer('withdrawn')]);
+  assert.deepEqual([prompts.keys(), capabilityApprovals(f)], [['agent:targets'], [true, false, false]]);
+
+  await refused('write-lost-at-targets', [asked => {
+    f.state.writable = false;
+    assert.equal(asked.isCurrent(), false);
+    asked.answer('granted');
+  }]);
+  f.state.writable = true;
+  assert.deepEqual(capabilityApprovals(f), [true, false, false]);
+
+  await refused('write-lost-at-delegation', [asked => asked.answer('granted'), asked => {
+    assert.equal(asked.key, 'agent:delegation');
+    f.state.writable = false;
+    asked.answer('granted');
+  }]);
+  f.state.writable = true;
+  assert.deepEqual(capabilityApprovals(f), [true, true, false]);
+
+  await refused('owner-switched-at-delegation', [asked => {
+    assert.equal(asked.key, 'agent:delegation');
+    commitVolatileAppSession('cloud', 'next-owner');
+    assert.equal(asked.isCurrent(), false);
+    asked.answer('granted');
+  }], /PLUGIN_PAGE_UNAVAILABLE/);
+  commitVolatileAppSession('local', null, true);
+  assert.deepEqual(capabilityApprovals(f), [true, true, false]);
+  assert.deepEqual(prompts.keys(), ['agent:targets', 'agent:targets', 'agent:targets', 'agent:delegation', 'agent:delegation']);
+});
+
+type InvocationReply = { ok: boolean; data?: Record<string, unknown>; error?: { code: string; message: string } };
+
+const PLUGIN_INVOCATION_IDS: readonly unknown[] = [
+  'invocation-1', 'plugin-target:forged', 'call-from-another-plugin', '', 'x'.repeat(200), 42, { id: 'invocation-1' }, null,
+];
+
+function pluginInvocationLedger(f: { db: Database.Database }) {
+  return f.db.prepare(`SELECT
+    (SELECT count(*) FROM plugin_task_requests) AS receipts,
+    (SELECT count(*) FROM plugin_usage_events) AS usageEvents,
+    (SELECT count(*) FROM plugin_usage_subjects) AS usageSubjects`).get() as { receipts: number; usageEvents: number; usageSubjects: number };
+}
+
+test('without the invocation carrier, targets.send and tasks.send refuse every invocationId without a receipt, delivery or usage, and the same requestKey still runs once without it', async t => {
+  const f = await boundTargetQueue(t);
+  const page = f.pages.get('query-full')!;
+  const tasks = (body: object) => page.send('send', { type: 'tasks-request', ...body }) as Promise<InvocationReply>;
+  const viewed = await tasks({ kind: 'get', taskId: f.taskId });
+  assert.equal(viewed.ok, true, JSON.stringify(viewed));
+  const expectedRevision = (viewed.data as { revision: number }).revision;
+  const target = { kind: 'task', id: f.taskId };
+  const note = (requestKey: string, extra: object = {}) => f.call({ kind: 'send', requestKey, target, text: 'Invoked note', ...extra });
+  const run = (requestKey: string, extra: object = {}) =>
+    tasks({ kind: 'send', taskId: f.taskId, expectedRevision, requestKey, text: 'Invoked run', ...extra });
+  const turns = () => f.maker.getSession(f.taskId)?.sent.length ?? 0;
+  const refuseAll = async () => {
+    for (const invocationId of PLUGIN_INVOCATION_IDS) {
+      const label = JSON.stringify(invocationId);
+      const refusedNote = await note('replay', { invocationId });
+      assert.deepEqual([refusedNote.ok, refusedNote.error?.code, refusedNote.data], [false, 'UNSUPPORTED_CAPABILITY', undefined], label);
+      const delegated = await note('replay', { invocationId, delegation: { task: 'scope' } });
+      assert.deepEqual([delegated.ok, delegated.error?.code], [false, 'UNSUPPORTED_CAPABILITY'], label);
+      const refusedRun = await run('replay-run', { invocationId });
+      const wellFormed = typeof invocationId === 'string' && invocationId.trim() !== '' && invocationId.length <= 128;
+      assert.deepEqual([refusedRun.ok, refusedRun.error?.code, refusedRun.error?.message, refusedRun.data], wellFormed
+        ? [false, 'UNSUPPORTED_CAPABILITY', HOST_PLUGIN_INVOCATION_UNSUPPORTED_MESSAGE, undefined]
+        : [false, 'INVALID_REQUEST', 'Invalid task request', undefined], label);
+    }
+  };
+  const before = pluginInvocationLedger(f);
+
+  await refuseAll();
+  assert.deepEqual([pluginInvocationLedger(f), turns()], [before, 0]);
+
+  const first = await note('replay');
+  assert.deepEqual(first, { ok: true, data: { taskId: f.taskId, accepted: true, delivery: 'queue' } });
+  await waitUntil(() => turns() === 1, 'the plain note must start one turn');
+  const firstRun = await run('replay-run');
+  assert.equal(firstRun.ok, true, JSON.stringify(firstRun));
+  const runId = (firstRun.data as { runId: string }).runId;
+  const accepted = pluginInvocationLedger(f);
+  assert.deepEqual(accepted, { ...before, receipts: before.receipts + 2 });
+
+  await refuseAll();
+  const now = Date.now;
+  Date.now = () => now() + 11 * 60_000;
+  try {
+    assert.equal((await note('replay', { invocationId: 'invocation-1' })).error?.code, 'UNSUPPORTED_CAPABILITY');
+    assert.equal((await run('replay-run', { invocationId: 'invocation-1' })).error?.code, 'UNSUPPORTED_CAPABILITY');
+  } finally {
+    Date.now = now;
+  }
+  assert.deepEqual(await note('replay'), first);
+  const replayed = await run('replay-run');
+  assert.equal((replayed.data as { runId: string } | undefined)?.runId, runId, JSON.stringify(replayed));
+  assert.deepEqual(pluginInvocationLedger(f), accepted);
+
+  commitVolatileAppSession('cloud', 'next-owner');
+  try {
+    await assert.rejects(note('other-owner', { invocationId: 'invocation-1' }), /PLUGIN_PAGE_UNAVAILABLE/);
+    await assert.rejects(run('other-owner-run', { invocationId: 'invocation-1' }), /PLUGIN_PAGE_UNAVAILABLE/);
+  } finally {
+    commitVolatileAppSession('local', null, true);
+  }
+  assert.deepEqual(pluginInvocationLedger(f), accepted);
+});
+
+test('without the invocation carrier, an invocationId is refused before any capability prompt, so a delegated note the Host can never run grants no approval', async t => {
+  const prompts = capabilityPrompts();
+  const f = await boundTargetQueue(t, {
+    delegation: 'unapproved', companions: ['bot-d'], approve: { tasks: true, observe: true, companions: true }, capabilityPrompt: prompts.prompt,
+  });
+  const { botSession, target } = addDelegateBot(f);
+  createHostReviewContextResolver({ acceptedInput: id => f.queue.acceptedInputProvenance(id) });
+  const delegated = (requestKey: string, extra: object = {}) => f.call({ kind: 'send', requestKey, target, ...DELEGATED_NOTE, ...extra });
+  const plain = (requestKey: string, extra: object = {}) =>
+    f.call({ kind: 'send', requestKey, target: { kind: 'task', id: f.taskId }, text: 'Plain note', ...extra });
+  const before = pluginInvocationLedger(f);
+
+  for (const invocationId of ['invocation-1', 42]) {
+    assert.equal((await delegated('delegated', { invocationId })).error?.code, 'PERMISSION_DENIED');
+    assert.equal((await plain('plain', { invocationId })).error?.code, 'PERMISSION_DENIED');
+  }
+  assert.deepEqual([prompts.keys(), capabilityApprovals(f), pluginInvocationLedger(f)], [[], [true, false, false], before]);
+
+  const granted = plain('granted');
+  const asked = await prompts.next(1);
+  assert.equal(asked.key, 'agent:targets');
+  asked.answer('granted');
+  assert.equal((await granted).ok, true);
+  assert.deepEqual(capabilityApprovals(f), [true, true, false]);
+
+  for (const invocationId of ['invocation-1', 42]) {
+    assert.equal((await delegated('delegated', { invocationId })).error?.code, 'UNSUPPORTED_CAPABILITY');
+  }
+  assert.deepEqual([prompts.keys(), capabilityApprovals(f)], [['agent:targets'], [true, true, false]]);
+  assert.deepEqual(pluginInvocationLedger(f), { ...before, receipts: before.receipts + 1 });
+  assert.equal(f.maker.getSession(botSession)?.sent.length ?? 0, 0);
+});
+
+test('without the invocation carrier, tasks.send and targets.send with an invocationId ask nothing and write nothing for an unapproved plugin or a task it does not own', async t => {
+  const prompts = capabilityPrompts();
+  const shell = { schemaVersion: 3, minCindyVersion: '0.1.61', kind: 'chip', version: '1.0.0', entry: 'main.js', launch: 'resident' };
+  const f = await createQueryRuntimeFixture(t, {
+    capabilityPrompt: prompts.prompt,
+    plugins: [
+      { id: 'invocation-a', manifest: { ...shell, id: 'invocation-a', name: 'Invocation A', agent: { tasks: true, targets: true } } },
+      { id: 'invocation-b', manifest: { ...shell, id: 'invocation-b', name: 'Invocation B', agent: { tasks: true, targets: true } }, approve: {} },
+    ],
+  });
+  const pluginA = installedGhostStoragePart(f.installed.get('invocation-a')!);
+  const pluginB = installedGhostStoragePart(f.installed.get('invocation-b')!);
+  f.db.prepare(`INSERT INTO sessions (id, agent_kind, title, model, effort, fast_mode, permission_mode, plan_mode_enabled, provider_id, source, status, created_at, updated_at)
+    VALUES ('ptask-a', 'cc', 'Owned by A', 'claude-sonnet-4-6', '', 0, 'ask', 0, 'anthropic', 'plugin', 'active', 1000, 1000),
+      ('ptask-b', 'cc', 'Owned by B', 'claude-sonnet-4-6', '', 0, 'ask', 0, 'anthropic', 'plugin', 'active', 1000, 1000)`).run();
+  f.db.prepare(`INSERT INTO plugin_task_requests (id, plugin_id, operation, target_id, request_key, fingerprint, payload, revision, created_at)
+    VALUES ('ptask-a', ?, 'create', 'ptask-a', 'rk-a', 'fp-a', '{}', 0, 1000), ('ptask-b', ?, 'create', 'ptask-b', 'rk-b', 'fp-b', '{}', 0, 1000)`)
+    .run(pluginA, pluginB);
+  const send = (plugin: string, type: 'tasks-request' | 'targets-request', body: object) =>
+    f.pages.get(plugin)!.send('send', { type, ...body }) as Promise<InvocationReply>;
+  const run = (taskId: string) => ({ kind: 'send', taskId, expectedRevision: 0, requestKey: 'invoked', text: 'Invoked' });
+  const note = (taskId: string) => ({ kind: 'send', requestKey: 'invoked', target: { kind: 'task', id: taskId }, text: 'Invoked' });
+  const before = pluginInvocationLedger(f);
+
+  for (const invocationId of ['ptask-a', 'invocation-1', 'call-from-invocation-b']) {
+    for (const taskId of ['ptask-a', 'ptask-b', 'ptask-missing']) {
+      const label = `${invocationId} -> ${taskId}`;
+      assert.deepEqual((await send('invocation-a', 'tasks-request', { ...run(taskId), invocationId })).error,
+        { code: 'UNSUPPORTED_CAPABILITY', message: HOST_PLUGIN_INVOCATION_UNSUPPORTED_MESSAGE, retryable: false }, label);
+      assert.equal((await send('invocation-a', 'targets-request', { ...note(taskId), invocationId })).error?.code, 'UNSUPPORTED_CAPABILITY', label);
+      assert.equal((await send('invocation-b', 'tasks-request', { ...run(taskId), invocationId })).error?.code, 'PERMISSION_DENIED', label);
+      assert.equal((await send('invocation-b', 'targets-request', { ...note(taskId), invocationId })).error?.code, 'PERMISSION_DENIED', label);
+    }
+  }
+  assert.deepEqual([prompts.keys(), pluginInvocationLedger(f)], [[], before]);
+
+  const unapproved = send('invocation-b', 'tasks-request', run('ptask-b'));
+  (await prompts.next(1)).answer('declined');
+  assert.equal((await unapproved).error?.code, 'PERMISSION_DENIED');
+  assert.deepEqual([prompts.keys().length, pluginInvocationLedger(f)], [1, before]);
+});
+
+const INVOCATION_PEER = {
+  id: 'invocation-peer',
+  manifest: {
+    schemaVersion: 3, minCindyVersion: '0.1.61', id: 'invocation-peer', name: 'Invocation Peer', kind: 'chip', version: '1.0.0',
+    entry: 'main.js', launch: 'resident', tools: [{ name: 'echo', description: 'echo', parameters: { type: 'object' } }],
+    agent: { tasks: true, targets: true },
+  },
+};
+
+async function invocationCarrierQueue(t: TestContext) {
+  const clock = { offset: 0 };
+  const f = await boundTargetQueue(t, { extraPlugins: [INVOCATION_PEER] });
+  const pluginId = installedGhostStoragePart(f.installed.get('query-full')!);
+  const peerId = installedGhostStoragePart(f.installed.get('invocation-peer')!);
+  let page = f.pages.get('query-full')!;
+  const tasks = (body: object) => page.send('send', { type: 'tasks-request', ...body }) as Promise<InvocationReply>;
+  const viewed = await tasks({ kind: 'get', taskId: f.taskId });
+  assert.equal(viewed.ok, true, JSON.stringify(viewed));
+  const expectedRevision = (viewed.data as { revision: number }).revision;
+  const usage = () => f.db.prepare('SELECT call_id AS callId, tool_name AS tool, entry_kind AS kind FROM plugin_usage_events ORDER BY call_id')
+    .all() as Array<{ callId: string; tool: string; kind: string }>;
+  const usedBy = (callId: string) => usage().some(row => row.callId === callId);
+  let labels = 0;
+  const startTool = async (ghostId: string, from = page) => {
+    const label = `invocation-parent-${++labels}`;
+    const delivered = Promise.withResolvers<string>();
+    f.sandbox.received.set(label, call => delivered.resolve(call));
+    const result = f.runtime.dispatcher.callGhostTool({ ghostId, tool: 'echo', args: { label } });
+    const callId = await Promise.race([delivered.promise, result.then(value => assert.fail(JSON.stringify(value)))]);
+    return { callId, finish: async () => { await from.send('send', { type: 'tool-result', callId, ok: true, result: 'done' }); await result; } };
+  };
+  const toolCall = async (ghostId: string, from = page) => {
+    const call = await startTool(ghostId, from);
+    await waitUntil(() => usedBy(call.callId), `tool call ${call.callId} must be accepted and metered`);
+    return call;
+  };
+  const note = (requestKey: string, extra: object = {}) => page.send('send', {
+    type: 'targets-request', kind: 'send', requestKey, target: { kind: 'task', id: f.taskId }, text: 'Invoked note', ...extra,
+  }) as Promise<InvocationReply>;
+  const run = (requestKey: string, extra: object = {}) =>
+    tasks({ kind: 'send', taskId: f.taskId, expectedRevision, requestKey, text: 'Invoked run', ...extra });
+
+  const unboundTool = await startTool(pluginId);
+  const unbound = {
+    context: (await tasks({ kind: 'capabilities' })).data?.invocationContext,
+    note: (await note('startup-note', { invocationId: unboundTool.callId })).error?.code,
+    run: (await run('startup-run', { invocationId: unboundTool.callId })).error?.code,
+  };
+  await unboundTool.finish();
+  const endpoints = await fs.mkdtemp(path.join(f.profile, 'endpoints-'));
+  await fs.writeFile(path.join(endpoints, 'endpoint.global.json'),
+    JSON.stringify({ authApiBaseUrl: 'https://auth.invalid', pluginApiBaseUrl: 'https://plugins.invalid' }));
+  const previousEndpoints = process.env.CINDY_HOST_ENDPOINT_DIR;
+  process.env.CINDY_HOST_ENDPOINT_DIR = endpoints;
+  f.cleanup.after(() => {
+    if (previousEndpoints === undefined) delete process.env.CINDY_HOST_ENDPOINT_DIR;
+    else process.env.CINDY_HOST_ENDPOINT_DIR = previousEndpoints;
+  });
+  const bind = () => bindPluginInvocations({ taskWriteAdmission: f.taskWriteAdmission, account: { realm: 'global' } },
+    { plugins: () => f.runtime, now: () => Date.now() + clock.offset });
+  const invocations = bind();
+  assert.ok(invocations);
+  const startup = { ...unbound, toolMetered: usedBy(unboundTool.callId), rebound: bind() };
+  return {
+    ...f, clock, pluginId, peerId, expectedRevision, usage, usedBy, toolCall, invocations, startup, bind,
+    unboundToolId: unboundTool.callId,
+    page: () => page,
+    usePage(next: SubstitutePage) { page = next; },
+    note,
+    run,
+    tasks,
+  };
+}
+
+async function refusedInvocation(f: Awaited<ReturnType<typeof invocationCarrierQueue>>, invocationId: string, label: string) {
+  const before = pluginInvocationLedger(f);
+  const note = await f.note(`refused-note-${label}`, { invocationId });
+  const run = await f.run(`refused-run-${label}`, { invocationId });
+  assert.deepEqual([note.ok, note.error?.code, note.data, run.ok, run.error?.code, run.data],
+    [false, 'INVALID_INVOCATION', undefined, false, 'INVALID_INVOCATION', undefined], `${label}: ${JSON.stringify([note, run])}`);
+  assert.deepEqual(pluginInvocationLedger(f), before, label);
+}
+
+test('the review resolver serves the registered target review only while it stays registered, and an explicit one overrides it', async () => {
+  const attached: string[] = [];
+  const loaded: string[] = [];
+  const reviewOf = (label: string): HostPluginTargetReview => ({
+    attach() {
+      attached.push(label);
+      return async sessionId => { loaded.push(`${label}:${sessionId}`); return null; };
+    },
+  });
+  const request = {
+    sessionId: 'task-1', agentKind: 'claude-code', model: 'm', userIntent: 'x', workspaceRoots: [], platform: process.platform,
+    action: { kind: 'exec', command: 'ls', cwd: '/' },
+  } as never;
+  const resolver = (extra: { pluginTargetReview?: HostPluginTargetReview | null } = {}) => createHostReviewContextResolver({
+    acceptedInput: () => ({ clientId: 'plugin-target:one' }), targetDelegated: async () => true, ...extra,
+  });
+  const releaseOld = provideHostPluginTargetReview(reviewOf('old'));
+  const releaseNew = provideHostPluginTargetReview(reviewOf('new'));
+  const current = resolver();
+  const refused = resolver({ pluginTargetReview: null });
+  const explicit = resolver({ pluginTargetReview: reviewOf('explicit') });
+  releaseOld();
+  await current(request);
+  await explicit(request);
+  await assert.rejects(refused(request), { message: HOST_PLUGIN_DELEGATION_UNAVAILABLE });
+  assert.deepEqual([attached, loaded], [['new', 'explicit'], ['new:task-1', 'explicit:task-1']]);
+  releaseNew();
+  await assert.rejects(current(request), { message: HOST_PLUGIN_DELEGATION_UNAVAILABLE });
+  await assert.rejects(resolver()(request), { message: HOST_PLUGIN_DELEGATION_UNAVAILABLE });
+  await explicit(request);
+  assert.deepEqual([attached, loaded], [['new', 'explicit'], ['new:task-1', 'explicit:task-1', 'explicit:task-1']]);
+});
+
+test('the invocation binder takes the plugin service root by the plugin market rule and reads nothing it cannot trust', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-invocation-endpoints-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const previous = process.env.CINDY_HOST_ENDPOINT_DIR;
+  t.after(() => {
+    if (previous === undefined) delete process.env.CINDY_HOST_ENDPOINT_DIR;
+    else process.env.CINDY_HOST_ENDPOINT_DIR = previous;
+  });
+  process.env.CINDY_HOST_ENDPOINT_DIR = dir;
+  assert.equal(hostPluginMarketBaseUrl({ realm: 'cn' }), '');
+  await fs.writeFile(path.join(dir, 'endpoint.json'),
+    JSON.stringify({ authApiBaseUrl: 'https://auth.cn.invalid', pluginApiBaseUrl: 'https://plugins.cn.invalid/' }));
+  await fs.writeFile(path.join(dir, 'endpoint.global.json'),
+    JSON.stringify({ authApiBaseUrl: 'https://auth.invalid', pluginApiBaseUrl: 'https://plugins.invalid' }));
+  const fallback = resolveHostRegion() === 'cn' ? 'https://plugins.cn.invalid' : 'https://plugins.invalid';
+  assert.deepEqual([{ realm: 'cn' }, { realm: 'global' }, { realm: null }, { realm: 'eu' }].map(account => hostPluginMarketBaseUrl(account)),
+    ['https://plugins.cn.invalid', 'https://plugins.invalid', fallback, fallback]);
+  await fs.writeFile(path.join(dir, 'endpoint.global.json'),
+    JSON.stringify({ authApiBaseUrl: 'https://auth.invalid', pluginApiBaseUrl: 'http://plugins.invalid' }));
+  assert.equal(hostPluginMarketBaseUrl({ realm: 'global' }), '');
+  await fs.writeFile(path.join(dir, 'endpoint.global.json'), '{');
+  assert.equal(hostPluginMarketBaseUrl({ realm: 'global' }), '');
+  assert.equal(bindPluginInvocations({ taskWriteAdmission: {} as HostTaskWriteAdmissionDeps, account: { realm: 'global' } },
+    { plugins: () => null }), null);
+});
+
+test('through the production invocation assembly, tasks.send and targets.send ride one accepted parent call once and meter only unparented sends', async t => {
+  const f = await invocationCarrierQueue(t);
+  assert.deepEqual(f.startup,
+    { context: false, note: 'UNSUPPORTED_CAPABILITY', run: 'UNSUPPORTED_CAPABILITY', toolMetered: false, rebound: null });
+  assert.deepEqual(f.usage(), []);
+  await refusedInvocation(f, f.unboundToolId, 'before-binding');
+  const capabilities = await f.tasks({ kind: 'capabilities' });
+  assert.equal(capabilities.data?.invocationContext, true, JSON.stringify(capabilities));
+  const parent = await f.toolCall(f.pluginId);
+  const before = pluginInvocationLedger(f);
+
+  const notes = await Promise.all([f.note('parented', { invocationId: parent.callId }), f.note('parented', { invocationId: parent.callId })]);
+  assert.deepEqual(notes[0], { ok: true, data: { taskId: f.taskId, accepted: true, delivery: 'queue' } });
+  assert.deepEqual(notes[1], notes[0]);
+  const runs = await Promise.all([f.run('parented-run', { invocationId: parent.callId }), f.run('parented-run', { invocationId: parent.callId })]);
+  assert.equal(runs[0].ok, true, JSON.stringify(runs));
+  assert.deepEqual(runs[1], runs[0]);
+  assert.deepEqual(pluginInvocationLedger(f), { ...before, receipts: before.receipts + 2 });
+  assert.deepEqual(await f.note('parented', { invocationId: parent.callId }), notes[0]);
+  assert.deepEqual(await f.run('parented-run', { invocationId: parent.callId }), runs[0]);
+  assert.equal((await f.note('parented')).error?.code, 'REQUEST_KEY_CONFLICT');
+  assert.equal((await f.run('parented-run')).error?.code, 'IDEMPOTENCY_CONFLICT');
+  await parent.finish();
+  const outcome = () => f.db.prepare('SELECT outcome FROM plugin_usage_events WHERE call_id = ?').pluck().get(parent.callId);
+  await waitUntil(() => outcome() === 'succeeded', 'the parent tool call must settle its own usage');
+  assert.deepEqual(f.usage(), [{ callId: parent.callId, tool: 'echo', kind: 'tool' }]);
+  assert.deepEqual(pluginInvocationLedger(f), { ...before, receipts: before.receipts + 2 });
+
+  const plain = await Promise.all([f.note('plain'), f.note('plain')]);
+  assert.equal(plain[0].ok, true, JSON.stringify(plain));
+  assert.deepEqual(plain[1], plain[0]);
+  const plainRun = await f.run('plain-run');
+  assert.equal(plainRun.ok, true, JSON.stringify(plainRun));
+  const runId = (plainRun.data as { runId: string }).runId;
+  await waitUntil(() => f.usage().length === 3, 'each unparented send must meter one execution');
+  const executions = f.usage().filter(row => row.kind === 'execution');
+  assert.deepEqual(executions.map(row => row.tool).sort(), ['targets.send', 'tasks.send']);
+  assert.ok(executions.some(row => row.callId === runId), JSON.stringify(executions));
+  assert.deepEqual(await f.run('plain-run'), plainRun);
+  assert.equal(f.usage().length, 3);
+
+  const peer = await f.toolCall(f.peerId, f.pages.get('invocation-peer')!);
+  await refusedInvocation(f, 'never-issued', 'unknown');
+  await refusedInvocation(f, peer.callId, 'other-plugin');
+  await peer.finish();
+  await refusedInvocation(f, peer.callId, 'other-plugin-settled');
+
+  const shaped = pluginInvocationLedger(f);
+  for (const invocationId of PLUGIN_INVOCATION_IDS) {
+    const label = JSON.stringify(invocationId);
+    const named = typeof invocationId === 'string' && invocationId.trim() !== '';
+    const note = await f.note('shaped', { invocationId });
+    const run = await f.run('shaped-run', { invocationId });
+    assert.deepEqual([note.ok, run.ok, run.error?.code],
+      [false, false, named && invocationId.length <= 128 ? 'INVALID_INVOCATION' : 'INVALID_REQUEST'], label);
+    assert.equal(note.error?.code, named ? 'INVALID_INVOCATION' : 'INVALID_PARAMS', `${label}: ${JSON.stringify(note)}`);
+  }
+  assert.deepEqual(pluginInvocationLedger(f), shaped);
+
+  const ghost = f.installed.get('query-full')!;
+  const decoy = {
+    current: () => false, getGhost: () => null, isAvailableForSession: () => false, identity: f.runtime.identity, ownerId: f.ownerId,
+  };
+  let served: typeof decoy | typeof f.runtime = decoy;
+  const other = createHostPluginInvocationAssembly({
+    plugins: () => served, writeAdmission: f.taskWriteAdmission, pluginBaseUrl: () => 'https://plugins.invalid',
+  });
+  assert.equal(other.prepareInvocation(f.pluginId, 'decoy-plain'), 'decoy-plain');
+  served = f.runtime;
+  assert.equal(f.runtime.current(), true);
+  assert.ok(f.invocations!.prepareTool(ghost, 'served-tool', 'echo'));
+  assert.throws(() => other.prepareTool(ghost, 'decoy-tool', 'echo'), /INVALID_INVOCATION/);
+  assert.throws(() => other.prepareInvocation(f.pluginId, 'decoy-run', parent.callId), /INVALID_INVOCATION/);
+  await other.close();
+  assert.deepEqual(pluginInvocationLedger(f), shaped);
+
+  commitVolatileAppSession('cloud', 'next-owner');
+  try {
+    await assert.rejects(f.note('other-owner', { invocationId: parent.callId }), /PLUGIN_PAGE_UNAVAILABLE/);
+    await assert.rejects(f.run('other-owner-run', { invocationId: parent.callId }), /PLUGIN_PAGE_UNAVAILABLE/);
+  } finally {
+    commitVolatileAppSession('local', null, true);
+  }
+  assert.equal(f.runtime.current(), false);
+  assert.throws(() => f.invocations!.prepareTool(ghost, 'stale-runtime-tool', 'echo'), /INVALID_INVOCATION/);
+  assert.throws(() => f.invocations!.prepareInvocation(f.pluginId, 'stale-runtime-run', parent.callId), /INVALID_INVOCATION/);
+  assert.deepEqual(pluginInvocationLedger(f), shaped);
+});
+
+test('through the production invocation assembly, parent calls drop on owner change, expiry, write handover, plugin disable, runtime reload and runtime close, keeping no receipt or usage', async t => {
+  const f = await invocationCarrierQueue(t);
+  const fresh = async (label: string) => {
+    const parent = await f.toolCall(f.pluginId);
+    const accepted = await f.note(`fresh-${label}`, { invocationId: parent.callId });
+    assert.equal(accepted.ok, true, `${label}: ${JSON.stringify(accepted)}`);
+    return parent;
+  };
+
+  const owned = await fresh('owner');
+  f.state.generation++;
+  await refusedInvocation(f, owned.callId, 'owner-generation');
+  await owned.finish();
+
+  const expiring = await fresh('expiry');
+  f.clock.offset += 540_000;
+  assert.equal((await f.note('inside-lifetime', { invocationId: expiring.callId })).ok, true);
+  f.clock.offset += 61_000;
+  await refusedInvocation(f, expiring.callId, 'expired');
+  await expiring.finish();
+
+  const handed = await fresh('handover');
+  f.state.writable = false;
+  const before = pluginInvocationLedger(f);
+  const usage = f.usage().length;
+  const lost = [await f.note('write-lost', { invocationId: handed.callId }), await f.run('write-lost-run', { invocationId: handed.callId })];
+  assert.deepEqual(lost.map(reply => reply.ok), [false, false], JSON.stringify(lost));
+  assert.deepEqual([pluginInvocationLedger(f), f.usage().length], [before, usage]);
+  f.state.writable = true;
+  assert.equal((await f.note('write-back', { invocationId: handed.callId })).ok, true);
+  await f.queue.stop(f.taskId, { keepQueue: true, pauseQueue: true });
+  await waitUntil(() => f.maker.getSession(f.taskId)?.running !== true, 'the running turn must stop before the hold');
+  f.queue.holdForDesktop(HOLD_MESSAGE);
+  assert.equal(await f.queue.releaseDesktopHold(), true);
+  await refusedInvocation(f, handed.callId, 'hold-generation');
+  await handed.finish();
+
+  const outcomeOf = (callId: string) => String(f.db.prepare('SELECT outcome FROM plugin_usage_events WHERE call_id = ?').pluck().get(callId));
+  const stopped = await fresh('runtime');
+  assert.equal(outcomeOf(handed.callId), 'unknown', 'a settlement after the write handover must not reach the old usage binding');
+  const restarted = f.sandbox.waitForPage(f.sandbox.pages.length + 1);
+  f.page().disappear();
+  assert.deepEqual(await f.runtime.reload(f.pluginId), { state: 'running' });
+  f.usePage(await restarted);
+  await waitUntil(() => ['failed', 'cancelled'].includes(outcomeOf(stopped.callId)),
+    'a call cut by the stop must settle its usage before the ledger is cleared');
+  await refusedInvocation(f, stopped.callId, 'runtime-stopped');
+
+  const disabled = await fresh('disable');
+  await disabled.finish();
+  assert.equal((await f.note('settled-parent', { invocationId: disabled.callId })).ok, true);
+  const reenabled = f.sandbox.waitForPage(f.sandbox.pages.length + 1);
+  await f.runtime.setEnabled(f.pluginId, false);
+  await f.runtime.setEnabled(f.pluginId, true);
+  f.usePage(await reenabled);
+  await refusedInvocation(f, disabled.callId, 'disabled-and-reenabled');
+  const next = await fresh('after-reenable');
+
+  const metered = [f.usage().length, pluginInvocationLedger(f)] as const;
+  const closing = f.runtime.close();
+  const carrier = f.invocations!;
+  assert.throws(() => carrier.prepareInvocation(f.pluginId, 'closing-run', next.callId), /INVALID_INVOCATION/);
+  await closing;
+  assert.throws(() => carrier.prepareInvocation(f.pluginId, 'closed-run', next.callId), /INVALID_INVOCATION/);
+  assert.throws(() => carrier.prepareTool(f.installed.get('query-full')!, 'closed-tool', 'echo'), /INVALID_INVOCATION/);
+  assert.equal(carrier.prepareInvocation(f.pluginId, 'closed-plain'), 'closed-plain');
+  carrier.acceptInvocation(f.pluginId, 'closed-plain');
+  assert.equal(f.bind(), null);
+  assert.deepEqual([f.usage().length, pluginInvocationLedger(f)], metered);
+});
+
+test('targets-request asks tasks, targets and delegation in that order for a first delegated note and stops at a refusal', async t => {
+  const prompts = capabilityPrompts();
+  const f = await createQueryRuntimeFixture(t, { delegation: 'unapproved', approve: {}, capabilityPrompt: prompts.prompt });
+  const page = f.pages.get('query-full')!;
+  const call = (body: object) => page.send('send', { type: 'targets-request', ...body }) as Promise<{ ok: boolean; error?: { code: string } }>;
+  const receipts = () => f.db.prepare("SELECT count(*) AS n FROM plugin_task_requests WHERE operation = 'target'").get();
+  const delegate = (requestKey: string) => call({ kind: 'send', requestKey, target: { kind: 'bot', id: 'bot-d' }, ...DELEGATED_NOTE });
+
+  assert.equal((await delegate('unsupported')).error?.code, 'PERMISSION_DENIED');
+  assert.deepEqual(prompts.keys(), []);
+  createHostReviewContextResolver({ acceptedInput: () => null });
+
+  const sending = delegate('first');
+  for (const [index, key] of ['agent:tasks', 'agent:targets'].entries()) {
+    const asked = await prompts.next(index + 1);
+    assert.equal(asked.key, key);
+    asked.answer('granted');
+  }
+  const delegation = await prompts.next(3);
+  assert.equal(delegation.key, 'agent:delegation');
+  delegation.answer('declined');
+  assert.equal((await sending).error?.code, 'PERMISSION_DENIED');
+  assert.deepEqual([capabilityApprovals(f), receipts()], [[true, true, false], { n: 0 }]);
+
+  assert.equal((await delegate('again')).error?.code, 'PERMISSION_DENIED');
+  assert.equal(prompts.asked.length, 3);
+  const listed = await call({ kind: 'list', targetKind: 'bot' });
+  assert.equal(listed.ok, true, JSON.stringify(listed));
+  assert.deepEqual([prompts.asked.length, receipts()], [3, { n: 0 }]);
+});
+
+test('targets-request asks only tasks and targets for a plain target request and never for delegation it cannot run', async t => {
+  const prompts = capabilityPrompts();
+  const f = await createQueryRuntimeFixture(t, { delegation: 'unapproved', approve: {}, capabilityPrompt: prompts.prompt });
+  const page = f.pages.get('query-full')!;
+  const call = (body: object) => page.send('send', { type: 'targets-request', ...body }) as Promise<{ ok: boolean; data?: { delegation?: { execution: boolean } }; error?: { code: string } }>;
+  const receipts = () => f.db.prepare("SELECT count(*) AS n FROM plugin_task_requests WHERE operation = 'target'").get();
+  const delegate = (requestKey: string) => call({ kind: 'send', requestKey, target: { kind: 'bot', id: 'bot-d' }, ...DELEGATED_NOTE });
+
+  const listing = call({ kind: 'list', targetKind: 'bot' });
+  const tasks = await prompts.next(1);
+  assert.equal(tasks.key, 'agent:tasks');
+  tasks.answer('granted');
+  const targets = await prompts.next(2);
+  assert.equal(targets.key, 'agent:targets');
+  targets.answer('granted');
+  assert.equal((await listing).ok, true);
+  assert.equal((await call({ kind: 'capabilities' })).data?.delegation?.execution, false);
+  assert.equal((await delegate('unsupported')).error?.code, 'UNSUPPORTED_CAPABILITY');
+  assert.deepEqual([prompts.keys(), capabilityApprovals(f), receipts()], [['agent:tasks', 'agent:targets'], [true, true, false], { n: 0 }]);
+
+  createHostReviewContextResolver({ acceptedInput: () => null });
+  assert.equal((await call({ kind: 'capabilities' })).data?.delegation?.execution, true);
+  assert.equal((await call({ kind: 'list', targetKind: 'bot' })).ok, true);
+  assert.equal(prompts.asked.length, 2);
+  const sending = delegate('withdrawn');
+  const delegation = await prompts.next(3);
+  assert.equal(delegation.key, 'agent:delegation');
+  delegation.answer('withdrawn');
+  assert.equal((await sending).error?.code, 'PERMISSION_DENIED');
+  assert.deepEqual([capabilityApprovals(f), receipts()], [[true, true, false], { n: 0 }]);
+});
+
+test('targets-request opens a project task on its route and permission, delivers the first note once and refuses what Host cannot run', async t => {
+  const titles: Array<[string, string, unknown]> = [];
+  const f = await boundTargetQueue(t, { taskTitle(...args) { titles.push(args); } });
+  const pluginId = installedGhostStoragePart(f.installed.get('query-full')!);
+  const projectDir = path.join(f.profile, 'repo-target');
+  await fs.mkdir(projectDir, { recursive: true });
+  f.db.prepare('INSERT INTO recent_workdirs (path, last_used_at) VALUES (?, ?)').run(projectDir, 8000);
+  const send = (requestKey: string, text: string, extra: object = {}) => f.call({
+    kind: 'send', requestKey, target: { kind: 'project', id: projectDir }, text, route: f.route, ...extra,
+  });
+  const pluginSessions = () => (f.db.prepare("SELECT count(*) AS n FROM sessions WHERE source = 'plugin'").get() as { n: number }).n;
+  const opened = pluginSessions();
+  const row = (id: string) => ({ ...f.db.prepare(`SELECT source, title, working_dir AS workingDir, workspace_kind AS workspace,
+    permission_mode AS mode, agent_kind AS agent, provider_id AS provider, model FROM sessions WHERE id = ?`).get(id) as Record<string, unknown> });
+
+  for (const [extra, code] of [
+    [{ route: undefined }, 'UNSUPPORTED_CAPABILITY'],
+    [{ route: { ...f.route, modelGroup: 'fast' } }, 'UNSUPPORTED_CAPABILITY'],
+    [{ route: { ...f.route, agentDeviceId: 'device-1' } }, 'UNSUPPORTED_CAPABILITY'],
+    [{ route: { ...f.route, agentKind: 'acp', providerId: 'acp-plugin:x' } }, 'UNSUPPORTED_CAPABILITY'],
+    [{ delivery: 'steer' }, 'INVALID_PARAMS'],
+    [{ autoTitle: true, title: 'Both' }, 'INVALID_PARAMS'],
+    [{ permissionMode: 'auto' }, 'PERMISSION_DENIED'],
+    [{ target: { kind: 'project', id: path.join(f.profile, 'unlisted') } }, 'TARGET_UNAVAILABLE'],
+  ] as const) {
+    assert.equal((await send('refused', 'Nope', extra)).error?.code, code, JSON.stringify(extra));
+  }
+  assert.deepEqual([f.receipts(), pluginSessions()], [{ n: 0 }, opened]);
+
+  for (const [index, cut] of [
+    () => { f.state.writable = false; }, () => { f.state.generation++; }, () => { f.queue.holdForDesktop(HOLD_MESSAGE); },
+  ].entries()) {
+    f.state.onInsert = () => { f.state.onInsert = cut; };
+    const lost = await send(`lost-${index}`, 'Never delivered');
+    assert.equal(lost.ok, false, JSON.stringify(lost));
+    assert.equal(f.state.onInsert, undefined);
+    f.state.writable = true;
+    if (f.queue.isHeldForDesktop()) assert.equal(await f.queue.releaseDesktopHold(), true);
+    assert.equal((await send(`lost-${index}`, 'Never delivered')).error?.code, 'DELIVERY_UNCERTAIN');
+  }
+  assert.equal(f.maker.sessions.size, 0);
+
+  writePluginTaskConfig(pluginId, { permissionMode: 'auto' });
+  const first = await send('first', 'Start in the repo', { title: 'Repo run', permissionMode: 'auto' });
+  assert.equal(first.ok, true, JSON.stringify(first));
+  const taskId = String(first.data.taskId);
+  assert.deepEqual(first.data, { taskId, accepted: true, delivery: 'queue' });
+  assert.notEqual(taskId, f.taskId);
+  assert.deepEqual(row(taskId), {
+    source: 'plugin', title: 'Repo run', workingDir: projectDir, workspace: 'project',
+    mode: 'auto', agent: 'cc', provider: 'xd', model: 'claude-sonnet-4-6',
+  });
+  assert.deepEqual(f.db.prepare("SELECT count(*) AS n FROM plugin_task_requests WHERE operation = 'create' AND request_key = ?")
+    .get(`target-project:${taskId}`), { n: 1 });
+  await waitUntil(() => f.maker.getSession(taskId)?.sent.length === 1, 'the first note must start the project task');
+  const live = f.maker.getSession(taskId)!;
+  assert.equal(live.workDir, projectDir);
+  assert.match(JSON.stringify(live.sent), /Start in the repo/);
+  assert.deepEqual(await send('first', 'Start in the repo', { title: 'Repo run', permissionMode: 'auto' }), first);
+  assert.equal((await send('first', 'Edited', { title: 'Repo run', permissionMode: 'auto' })).error?.code, 'REQUEST_KEY_CONFLICT');
+  await waitUntil(() => (f.db.prepare('SELECT last_used_at AS at FROM recent_workdirs WHERE path = ?').get(projectDir) as { at: number }).at > 8000,
+    'the project moves up in recent folders');
+  live.emit({ type: 'done', data: { status: 'completed' } });
+  await waitUntil(async () => (await f.call({ kind: 'get', requestKey: 'first' })).data.settled === true, 'the project note settles with its turn');
+  assert.deepEqual(titles, []);
+
+  const named = await send('named', 'Name this from the note', { autoTitle: true });
+  assert.equal(named.ok, true, JSON.stringify(named));
+  const namedId = String(named.data.taskId);
+  assert.deepEqual([row(namedId).title, row(namedId).mode], [DEFAULT_DRAFT_SESSION_TITLE, 'auto']);
+  await waitUntil(() => titles.length === 1, 'an automatic title must be scheduled');
+  assert.deepEqual(titles, [[namedId, 'Name this from the note', 'claude-code']]);
+  await waitUntil(() => f.maker.getSession(namedId)?.sent.length === 1, 'the named note must reach its task');
+
+  const create = f.maker.createSession;
+  const receiptTask = (requestKey: string) => (f.db.prepare(`SELECT json_extract(payload, '$.taskId') AS id
+    FROM plugin_task_requests WHERE operation = 'target' AND request_key = ?`).get(requestKey) as { id: string } | undefined)?.id;
+  let beforeStart: { requestKey: string; change(id: string): void } | undefined;
+  f.maker.createSession = async (opts: Parameters<typeof create>[0]) => {
+    const pending = beforeStart;
+    if (pending && receiptTask(pending.requestKey) === opts.id) {
+      beforeStart = undefined;
+      pending.change(opts.id);
+    }
+    return create(opts);
+  };
+  for (const [requestKey, change] of [
+    ['lowered', () => { writePluginTaskConfig(pluginId, { permissionMode: 'ask' }); }],
+    ['archived', (id: string) => { f.db.prepare("UPDATE sessions SET status = 'archived' WHERE id = ?").run(id); }],
+  ] as const) {
+    writePluginTaskConfig(pluginId, { permissionMode: 'auto' });
+    beforeStart = { requestKey, change };
+    const stopped = await send(requestKey, 'Never dispatched', { permissionMode: 'auto' });
+    assert.equal(stopped.ok, true, JSON.stringify(stopped));
+    const stoppedId = String(stopped.data.taskId);
+    await waitUntil(async () => beforeStart === undefined && Boolean((await f.queue.getProjection(stoppedId)).error),
+      `${requestKey} must stop before the agent`);
+    assert.equal(f.maker.getSession(stoppedId)?.sent.length ?? 0, 0);
+  }
+  assert.equal(JSON.stringify([...f.maker.sessions.values()].map(item => item.sent)).includes('Never'), false);
+  assertSlowFsObserved(t);
 });
 
 test('tasks-request serves own tasks, runs, messages, and single-writer setHidden with isolation and write-authority fences', async t => {

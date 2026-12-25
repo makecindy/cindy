@@ -7,6 +7,10 @@ import {
   type PluginTargetTerminal,
 } from '../../../desktop/src/main/cindy-brain/pluginTargetSlot.js';
 import { isSameSessionExecution, type SessionExecutionIdentity } from '../../../desktop/src/main/maker-ipc/sessionExecutionOwnership.js';
+import { createPluginTargetReviewLoader } from '../../../desktop/src/main/cindy-brain/pluginTargetReview.js';
+import type { PluginReviewSnapshot } from '../../../desktop/src/main/maker-ipc/pluginTaskReviewContext.js';
+import type { CurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import type { GhostErrandPermissionMode } from '../../../desktop/src/shared/ghost.js';
 import type { AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.js';
 import type {
   PluginTargetCandidate,
@@ -14,7 +18,10 @@ import type {
   PluginTargetRef,
   PluginTargetRequest,
 } from '../../../desktop/src/shared/pluginTargets.js';
+import type { PluginTaskRoute as PluginTargetRoute } from '../../../desktop/src/shared/pluginTasks.js';
 import type { PluginTaskQueue } from '../agent/pluginTaskQueueCore.js';
+import type { HostPluginTargetProjects } from './pluginTargetProjectCore.js';
+import type { HostPluginInvocationPorts } from './pluginInvocationLedgerCore.js';
 import { hostBlobStore, hostMediaIngest } from '../media-store.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 
@@ -39,6 +46,19 @@ export interface HostPluginTargetDeliveryPorts {
   pluginName(pluginId: string): string | undefined;
   queue(): PluginTaskQueue | null;
   admit(): () => void;
+  projects?: HostPluginTargetProjects;
+  delegation?: HostPluginTargetDelegationPorts;
+  invocations?: HostPluginInvocationPorts;
+}
+
+export interface HostPluginTargetDelegationPorts {
+  revision(pluginId: string): string | null;
+  permissionCeiling(pluginId: string): GhostErrandPermissionMode | undefined;
+  owner(): CurrentDbClientSnapshot | null;
+}
+
+export interface HostPluginTargetReview {
+  attach(): (sessionId: string) => Promise<PluginReviewSnapshot | null>;
 }
 
 export interface HostPluginTargetDelivery {
@@ -52,6 +72,8 @@ export interface HostPluginTargetDelivery {
   ): void;
   flush(): Promise<unknown> | undefined;
   reset(): void;
+  review: HostPluginTargetReview;
+  delegationExecution(): boolean;
 }
 
 const RECENT_TERMINALS = 64;
@@ -67,7 +89,9 @@ export function createHostPluginTargetDelivery(ports: HostPluginTargetDeliveryPo
   const settling = new Set<Promise<unknown>>();
   let epoch = 0;
   let settledReadFailing = false;
+  let reviewAttached = false;
   const current = () => scope.getStore() ?? fail('HOST_NOT_READY');
+  const projects = () => ports.projects ?? fail('UNSUPPORTED_CAPABILITY');
   const executionKey = (taskId: string, execution: SessionExecutionIdentity) =>
     JSON.stringify([taskId, execution.instanceId, execution.generation]);
   const saveTerminal = (clientId: string, taskId: string, terminal: PluginTargetTerminal) => {
@@ -87,15 +111,28 @@ export function createHostPluginTargetDelivery(ports: HostPluginTargetDeliveryPo
     else running.set(clientId, { taskId, execution });
   };
   const slot = new PluginTargetSlot();
+  const invocations = ports.invocations;
   slot.adapter = {
+    ...(invocations ? {
+      prepareInvocation(pluginId: string, id: string, parentId?: string, operation?: string, sessionId?: string) {
+        current().guard();
+        return invocations.prepareInvocation(pluginId, id, parentId, operation, sessionId);
+      },
+      acceptInvocation: (pluginId: string, id: string) => invocations.acceptInvocation(pluginId, id),
+    } : {}),
     store: () => ports.store(current().guard),
     approvalRevision: pluginId => ports.approvalRevision(pluginId),
+    delegationRevision: pluginId => ports.delegation?.revision(pluginId) ?? null,
+    delegationReviewAvailable: () => reviewAttached && ports.delegation !== undefined,
     candidates: kind => ports.candidates(kind, current().guard),
     targetForSession: sessionId => ports.targetForSession(sessionId, current().guard),
     session: (kind, id) => ports.session(kind, id, current().guard),
-    assertCreatePermission: () => fail('UNSUPPORTED_CAPABILITY'),
-    assertProjectDispatch: async () => fail('UNSUPPORTED_CAPABILITY'),
-    create: async () => fail('UNSUPPORTED_CAPABILITY'),
+    assertCreatePermission: (pluginId, permissionMode) =>
+      projects().assertCreatePermission(pluginId, permissionMode, current().guard),
+    assertProjectDispatch: (pluginId, taskId) => projects().assertDispatch(pluginId, taskId, current().guard),
+    create: (pluginId, project, taskId, title, route, guard, autoTitle, permissionMode) =>
+      projects().create({ pluginId, project, taskId, title, route, autoTitle, permissionMode }, guard),
+    scheduleAutoTitle: (pluginId, taskId, text) => ports.projects?.scheduleAutoTitle(pluginId, taskId, text),
     async send(pluginId, taskId, clientId, text, guard, validateTarget, delivery, images = [], options) {
       guard();
       const queue = current().queue ?? fail('HOST_NOT_READY');
@@ -108,11 +145,14 @@ export function createHostPluginTargetDelivery(ports: HostPluginTargetDeliveryPo
         guard();
       };
       await validate();
+      const delegated = (await ports.store(guard).getById(clientId))?.delegation !== undefined;
+      guard();
       const generation = epoch;
       let started = false;
       return deliverAttachments(images, guard, files => queue.enqueueTarget(
         taskId, clientId, text, sourcePlugin, delivery, validate, {
           ...(options?.context ? { context: options.context } : {}),
+          ...(delegated ? { delegated: true as const } : {}),
           files,
           assertPending: guard,
           onSteerAccepted(execution) {
@@ -149,9 +189,14 @@ export function createHostPluginTargetDelivery(ports: HostPluginTargetDeliveryPo
     },
   };
 
-  const unsupportedSend = (request: PluginTargetRequest): boolean => request.kind === 'send'
-    && (request.target?.kind === 'project' || request.route !== undefined || request.autoTitle !== undefined
-      || request.permissionMode !== undefined || request.invocationId !== undefined || request.delegation !== undefined);
+  const unsupportedSend = (request: PluginTargetRequest): boolean => {
+    if (request.kind !== 'send') return false;
+    if ((request.invocationId !== undefined && !invocations) || (request.delegation !== undefined && !ports.delegation)) return true;
+    if (request.target?.kind !== 'project') return false;
+    const route = request.route as Partial<PluginTargetRoute> | undefined;
+    return !ports.projects || route === undefined || (typeof route === 'object' && route !== null
+      && (route.modelGroup !== undefined || route.agentDeviceId !== undefined || route.agentKind === 'acp'));
+  };
 
   return {
     async handle(pluginId, payload, assertAuthorized, canWrite) {
@@ -201,6 +246,29 @@ export function createHostPluginTargetDelivery(ports: HostPluginTargetDeliveryPo
       epoch += 1;
       running.clear();
       ended.clear();
+    },
+    delegationExecution: () => slot.supportsDelegationExecution(),
+    review: {
+      attach() {
+        reviewAttached = true;
+        return async sessionId => {
+          const delegation = ports.delegation;
+          const queue = ports.queue();
+          if (!delegation || !queue) throw new Error('Delegated task review is unavailable');
+          const generation = epoch;
+          const guard = () => {
+            if (generation !== epoch) fail('PERMISSION_DENIED');
+          };
+          return createPluginTargetReviewLoader({
+            owner: () => delegation.owner(),
+            activeInput: id => queue.targetReviewInput(id),
+            drain: () => queue.drainHistory(sessionId),
+            assertDelivery: (taskId, clientId) => scope.run({ guard, queue }, () => slot.assertQueuedDelivery(taskId, clientId)),
+            approvalRevision: pluginId => delegation.revision(pluginId),
+            permissionCeiling: pluginId => delegation.permissionCeiling(pluginId),
+          })(sessionId);
+        };
+      },
     },
   };
 }

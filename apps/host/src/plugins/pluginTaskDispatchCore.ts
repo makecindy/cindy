@@ -15,6 +15,7 @@ import type { HostPluginTaskLifecycleHooks } from '../agent/coordinator-deps.js'
 import type { PluginTaskQueue } from '../agent/pluginTaskQueueCore.js';
 import type { InstalledGhost } from '../../../desktop/src/shared/ghost.js';
 import { pluginTaskDefaultsOf } from './pluginTaskDefaultRouteCore.js';
+import type { HostPluginInvocationPorts } from './pluginInvocationLedgerCore.js';
 
 const deliverAttachments = createPluginMessageAttachmentsDeliverer({
   blobStore: hostBlobStore,
@@ -112,10 +113,11 @@ export function createPluginTaskDispatch() {
     modelRouteSources: RuntimePluginHostPorts['modelRouteSources'];
     getGhost(id: string): InstalledGhost | null;
     scheduleAutoTitle?(taskId: string, text: string, assertCurrent: () => void): void;
+    invocations?: HostPluginInvocationPorts;
   }) {
-    const { request, pluginId, client, queue } = input;
+    const { request, pluginId, client, queue, invocations } = input;
     if (request.lane !== undefined || (request.kind === 'send' && (request.relay !== undefined
-      || request.followUps !== undefined || request.invocationId !== undefined))) unavailable();
+      || request.followUps !== undefined || (request.invocationId !== undefined && !invocations)))) unavailable();
     input.check();
     const read = () => readPluginTaskConfig(pluginId, { allowMigrate: false });
     const config = read();
@@ -149,6 +151,17 @@ export function createPluginTaskDispatch() {
       },
       readPermissionMode: () => clampPluginTaskPermissionMode(defaults()?.permissionMode),
       readModelPreference: () => defaults() ?? {},
+      ...(invocations ? {
+        prepareInvocation(id: string, operationId: string, parentId?: string, operation?: string, sessionId?: string) {
+          check();
+          if (id !== pluginId) unavailable();
+          try { return invocations.prepareInvocation(id, operationId, parentId, operation, sessionId); }
+          catch { throw new PluginTaskError('INVALID_INVOCATION', 'Host invocation is unavailable'); }
+        },
+        acceptInvocation(id: string, invocationId: string) {
+          if (id === pluginId) invocations.acceptInvocation(id, invocationId);
+        },
+      } : {}),
       ...(input.scheduleAutoTitle ? {
         scheduleAutoTitle(id: string, taskId: string, text: string) {
           check();

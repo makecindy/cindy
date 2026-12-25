@@ -55,6 +55,7 @@ import { PluginTaskError } from '../../../desktop/src/main/maker-ipc/pluginTaskE
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { HostPluginCapabilityConsent } from './pluginCapabilityConsentCore.js';
 import type { HostPluginHostRequests } from './pluginHostRequestCore.js';
+import { HOST_PLUGIN_INVOCATION_UNSUPPORTED_MESSAGE, hostPluginInvocationRefusal } from './pluginInvocationGateCore.js';
 
 export const HOST_PLUGIN_TASK_OPERATIONS = [
   'capabilities',
@@ -106,6 +107,7 @@ export interface HostPluginPipeTargetsPorts {
   session(kind: 'task' | 'bot', id: string, assertAuthorized: () => void): Promise<string>;
   deliverySettled?(taskId: string, clientId: string, assertAuthorized: () => void): Promise<boolean>;
   deliver?(pluginId: string, request: PluginTargetRequest, assertAuthorized: () => void, canWrite: () => boolean): Promise<unknown>;
+  delegationExecution?(): boolean;
 }
 
 export interface HostPluginPipeTasksPorts {
@@ -167,6 +169,7 @@ export interface HostPluginPipeTasksPorts {
 
 export interface HostPluginPipeQueryPorts {
   getGhost(id: string): InstalledGhost | null;
+  invocationsCarried?(): boolean;
   availableGhosts(): readonly InstalledGhost[];
   readOrgImLane: typeof readRegisteredOrgImLane;
   sendToPlugin(id: string, payload: GhostPipeCompanionsChanged): boolean;
@@ -482,8 +485,15 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     if (ports.getGhost(id)?.manifest.agent?.targets !== true) {
       return structuredFailure('PERMISSION_DENIED');
     }
+    const invocationRefusal = hostPluginInvocationRefusal(payload, () => (
+      !disposed && !ctx.isBoundaryPending() && ctx.isLive() && ctx.isDbOwnerCurrent() && targetRevisionOf(id) !== null
+    ), ports.invocationsCarried?.() === true);
+    if (invocationRefusal) return structuredFailure(invocationRefusal);
     const delegating = request?.kind === 'send' && request.delegation !== undefined;
-    if (!delegating && !await consented(id, ctx, ['tasks', 'targets'])) return structuredFailure('PERMISSION_DENIED');
+    const delegationUnsupported = delegating && ports.targets.delegationExecution?.() !== true;
+    if (!delegationUnsupported && !await consented(id, ctx, delegating ? ['tasks', 'targets', 'delegation'] : ['tasks', 'targets'])) {
+      return structuredFailure('PERMISSION_DENIED');
+    }
     const revision = targetRevisionOf(id);
     if (!revision) return structuredFailure('PERMISSION_DENIED');
     const assertAuthorized = () => {
@@ -491,7 +501,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
         throw codedError('PERMISSION_DENIED');
       }
     };
-    if (delegating) {
+    if (delegationUnsupported) {
       try { assertAuthorized(); } catch { return structuredFailure('PERMISSION_DENIED'); }
       return structuredFailure('UNSUPPORTED_CAPABILITY');
     }
@@ -503,7 +513,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
           remoteRoutes: false,
           delegation: {
             version: 1,
-            execution: false,
+            execution: ports.targets.delegationExecution?.() === true,
             targetKinds: ['bot'],
             delivery: ['queue'],
             receiptQuery: true,
@@ -603,6 +613,13 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
     if (!validPluginTaskRequest(payload)) {
       return structuredFailure('INVALID_REQUEST', 'Invalid task request');
     }
+    const invocationRefusal = hostPluginInvocationRefusal(payload, () => (
+      !disposed && !ctx.isBoundaryPending() && ctx.isLive() && ctx.isDbOwnerCurrent() && taskRevisionOf(id) !== null
+    ), ports.invocationsCarried?.() === true);
+    if (invocationRefusal === 'PERMISSION_DENIED') {
+      return structuredFailure(invocationRefusal, 'Plugin task capability is unavailable');
+    }
+    if (invocationRefusal) return structuredFailure(invocationRefusal, HOST_PLUGIN_INVOCATION_UNSUPPORTED_MESSAGE);
     if (!await consented(id, ctx, ['tasks'])) {
       return structuredFailure('PERMISSION_DENIED', 'Plugin task capability is unavailable');
     }
@@ -665,7 +682,7 @@ export function createHostPluginPipeQueryCore(ports: HostPluginPipeQueryPorts): 
           remoteRoutes: false,
           pluginDefaultModel: false,
           sourceCallContext: false,
-          invocationContext: false,
+          invocationContext: ports.invocationsCarried?.() === true,
           messageContext: false,
           messageRelay: false,
           autoTitle: canCreate && canDispatch && Boolean(ports.tasks.canAutoTitle?.()),
