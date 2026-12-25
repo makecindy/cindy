@@ -149,7 +149,10 @@ export function createProviderGroupRelocateSource(options: ProviderGroupRelocate
       try {
         for (let pending = waiting(); pending.length; pending = waiting()) {
           for (const entry of pending) watched.add(entry);
-          if (await Promise.race([Promise.all(pending.map(entry => entry.settled)).then(() => false), expired])) break;
+          if (await Promise.race([Promise.all(pending.map(entry => entry.settled)).then(() => false), expired])) {
+            for (const entry of waiting()) watched.add(entry);
+            break;
+          }
         }
       } finally {
         timers.clear(timer);

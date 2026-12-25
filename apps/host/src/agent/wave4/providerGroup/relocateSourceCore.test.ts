@@ -275,3 +275,25 @@ test('a relocation that settles while the route is being written still stops tha
   work.gate.resolve();
   await source.drained();
 });
+
+test('drained reaching its bound still aborts and fails when a second relocation arrives during the wait and the first settles on the same tick', async () => {
+  const clock = manualTimers();
+  const source = createProviderGroupRelocateSource({ lifetime: () => null, timers: clock.timers });
+  const first = stuck();
+  const second = stuck();
+  const moving1 = source.bind(first.switchSession)('s1', ROUTE, () => {});
+  await tick();
+  const draining = source.drained();
+  const moving2 = source.bind(second.switchSession)('s2', ROUTE, () => {});
+  await tick();
+  clock.fire(PROVIDER_GROUP_RELOCATE_SETTLE_MS);
+  first.gate.resolve();
+  await assert.rejects(draining, new RegExp(PROVIDER_GROUP_RELOCATE_SOURCE_NOTES.unsettled));
+  await assert.rejects(moving2, new RegExp(PROVIDER_GROUP_RELOCATE_SOURCE_NOTES.unsettled));
+  assert.equal(second.calls[0].signal.aborted, true);
+  assert.equal(source.settling('s2'), true);
+  await moving1.catch(() => {});
+  second.gate.resolve();
+  await tick();
+  assert.equal(source.settling('s2'), false);
+});

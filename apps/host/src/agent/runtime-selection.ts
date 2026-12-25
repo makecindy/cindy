@@ -1450,7 +1450,13 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       const run = () => performSessionAgentSwitch(agentSwitchDeps, { ...params, assertSelectionCurrent: guard.admit });
       return typeof params.sessionId === 'string' && params.sessionId ? withSendToSessionLock(params.sessionId, run) : run();
     },
-    providerGroupSessionSwitch: providerGroupSessionSwitch(params => performSessionAgentSwitch(agentSwitchDeps, params)),
+    providerGroupSessionSwitch: providerGroupSessionSwitch(params => performSessionAgentSwitch({
+      ...agentSwitchDeps,
+      assertModelRouteUsable: async (agent, model, providerId, sessionId, targetAgentDeviceId, remoteHostId) => {
+        if (targetAgentDeviceId) return undefined;
+        return agentSwitchDeps.assertModelRouteUsable?.(agent, model, providerId, sessionId, targetAgentDeviceId, remoteHostId);
+      },
+    }, params)),
     async prepareBoundScheduleForSend(sessionId: string, options: {
       signal?: AbortSignal; modelOverride: boolean; assertCurrent(): void;
     }) {

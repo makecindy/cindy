@@ -1,6 +1,19 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
+import { eq } from 'drizzle-orm';
+import { createDbClientForHandle } from '../../../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
+import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../../../desktop/src/main/localDb/client/current.ts';
+import { messages, sessions } from '../../../../../desktop/src/main/localDb/schema.ts';
+import { openOwnerDatabase } from '../../../../../desktop/src/main/localDb/startupCore.ts';
+import { configureAppDataDir } from '../../../../../desktop/src/main/userDataPath.ts';
 import { manualTimers } from '../../../test-support/providerGroupManualTimers.ts';
+import { configureHostOwner } from '../../claude-auth.mjs';
+import { createHostAgentHandoffPending } from '../../handoff-pending.ts';
+import { hostRuntimeLayout } from '../../../runtime-layout.mjs';
+import { createHostRuntimeSelection } from '../../runtime-selection.ts';
 import type { ProviderGroupRelocation } from './rebalanceMoveCore.ts';
 import { createProviderGroupRelocateSource, type ProviderGroupSessionSwitch, type ProviderGroupSessionSwitchControl } from './relocateSourceCore.ts';
 import { createProviderGroupSessionSwitchSupply, PROVIDER_GROUP_SESSION_SWITCH_SUPPLY_NOTES } from './sessionSwitchSupplyCore.ts';
@@ -192,4 +205,120 @@ test('composed with relocateSourceCore, runtime swap aborts in-flight relocation
   await drained;
   assert.equal(source.settling('s1'), false);
   assert.equal(calls, 1);
+});
+
+test('runtime-selection providerGroupSessionSwitch skips local provider admission for remote member devices while still enforcing it locally', async t => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-host-relocate-switch-'));
+  const profile = path.join(root, 'profile');
+  mkdirSync(profile, { recursive: true });
+  configureHostOwner({ userDataDir: profile, ownerId: 'owner-relocate-switch' });
+  configureAppDataDir(path.join(root, 'app-data'));
+  const layout = hostRuntimeLayout();
+  const opened = await openOwnerDatabase({
+    userDataDir: profile,
+    ownerId: 'owner-relocate-switch',
+    isPackaged: false,
+    drizzleDir: layout.drizzleDir,
+    sqliteVecExtPath: layout.sqliteVecPath,
+  });
+  const database = createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle, dispose: async () => { opened.db.close(); } });
+  setCurrentDbClient(database, 'owner-relocate-switch');
+  t.after(async () => {
+    clearCurrentDbClient();
+    await database.dispose();
+    configureHostOwner({ userDataDir: profile, ownerId: null });
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const now = Date.now();
+  await database.drizzle.insert(sessions).values({
+    id: 'sess-remote-switch',
+    title: 'Relocation test',
+    agentKind: 'cc',
+    model: 'big',
+    providerId: 'local-only',
+    agentDeviceId: null,
+    sdkSessionId: 'sdk-old',
+    workingDir: root,
+    createdAt: now,
+    updatedAt: now,
+  });
+  await database.drizzle.insert(messages).values({
+    id: 'msg-1',
+    clientId: 'client-msg-1',
+    sessionId: 'sess-remote-switch',
+    role: 'user',
+    content: JSON.stringify([{ type: 'text', text: 'hello' }]),
+    createdAt: now,
+  });
+
+  const quiet = { debug() {}, info() {}, warn() {}, error() {} };
+  const maker = {
+    getSession: () => null,
+    getSessionMeta: () => null,
+    closeSession: async () => {},
+    listActiveSessions: () => [],
+  } as unknown as Parameters<typeof createHostRuntimeSelection>[0]['getMaker'] extends () => infer R ? R : never;
+  const relocatedCalls: string[] = [];
+  const pendingHandoff = createHostAgentHandoffPending({ getOwner: getCurrentDbClientSnapshot, publish: () => {}, log: quiet });
+  const selection = createHostRuntimeSelection({
+    nativeHistoryRelocation: () => async input => {
+      relocatedCalls.push(`${input.sessionId}:${input.fromDevice ?? 'local'}->${input.toDevice ?? 'local'}`);
+      return null;
+    },
+    userDataDir: profile,
+    readProviderGroupBinding: () => null,
+    readProviderGroup: () => null,
+    getMaker: () => maker,
+    getMakerIfReady: () => maker,
+    publish: () => {},
+    createDbMessage: async () => {},
+    pendingHandoff,
+    listProviderViews: async () => [{
+      id: 'local-only',
+      connected: true,
+      agents: ['claude-code'],
+      source: 'user',
+      routing: { 'claude-code': {} },
+      models: { 'claude-code': [{ id: 'big', efforts: ['high'], defaultEffort: 'high', supportsFastMode: false }] },
+    }] as never,
+    resolveConfiguredContextWindow: () => 200_000,
+    readStoredSessionContextWindowBudget: async () => null,
+    contextWindowBudgetChangesEffectiveWindow: () => false,
+    codexProxyAuthInjectionState: () => null,
+    inputQueue: {
+      contextRecoveryRollover: () => null,
+      accountSelectionReplay: () => undefined,
+      sessionDbAgentKind: () => 'cc',
+      isTurnRunning: () => false,
+      isHeldForDesktop: () => false,
+      profileRouteStartupSignal: () => new AbortController().signal,
+      wakeSession() {},
+      refreshQueuedRoute() {},
+      cancelUsageLimitWait() {},
+    } as unknown as Parameters<typeof createHostRuntimeSelection>[0]['inputQueue'],
+    log: quiet as never,
+  });
+
+  await selection.providerGroupSessionSwitch(
+    'sess-remote-switch',
+    { agentKind: 'claude-code', model: 'big', providerId: 'remote-only-mini', agentDeviceId: 'mini' },
+    { signal: new AbortController().signal, assertCurrent: () => {} },
+  );
+  const [afterRemote] = await database.drizzle.select().from(sessions).where(eq(sessions.id, 'sess-remote-switch'));
+  assert.equal(afterRemote?.providerId, 'remote-only-mini');
+  assert.equal(afterRemote?.agentDeviceId, 'mini');
+  assert.deepEqual(relocatedCalls, ['sess-remote-switch:local->mini']);
+
+  await assert.rejects(
+    selection.providerGroupSessionSwitch(
+      'sess-remote-switch',
+      { agentKind: 'claude-code', model: 'big', providerId: 'missing-local-prov', agentDeviceId: null },
+      { signal: new AbortController().signal, assertCurrent: () => {} },
+    ),
+    /INVALID_PARAMS/,
+  );
+  const [afterLocalReject] = await database.drizzle.select().from(sessions).where(eq(sessions.id, 'sess-remote-switch'));
+  assert.equal(afterLocalReject?.providerId, 'remote-only-mini');
+  assert.equal(afterLocalReject?.agentDeviceId, 'mini');
 });
