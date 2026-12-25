@@ -50,10 +50,11 @@ const TEST_PI_BINARY = path.join(
 
 function startFakeUpstream(
   handler: (reqIndex: number, body: string, res: ServerResponse) => void,
-): Promise<{ url: string; bodies: string[]; rawBodies: Buffer[]; headers: Array<Record<string, string>>; paths: string[]; close: () => Promise<void> }> {
+): Promise<{ url: string; bodies: string[]; rawBodies: Buffer[]; headers: Array<Record<string, string>>; rawHeaders: string[][]; paths: string[]; close: () => Promise<void> }> {
   const bodies: string[] = [];
   const rawBodies: Buffer[] = [];
   const headers: Array<Record<string, string>> = [];
+  const rawHeaders: string[][] = [];
   const paths: string[] = [];
   const server: Server = createServer((req: IncomingMessage, res: ServerResponse) => {
     const chunks: Buffer[] = [];
@@ -67,6 +68,7 @@ function startFakeUpstream(
       const flat: Record<string, string> = {};
       for (const [k, v] of Object.entries(req.headers)) flat[k.toLowerCase()] = Array.isArray(v) ? v.join(', ') : String(v ?? '');
       headers.push(flat);
+      rawHeaders.push([...req.rawHeaders]);
       paths.push(req.url ?? '');
       handler(idx, body, res);
     });
@@ -76,6 +78,7 @@ function startFakeUpstream(
     bodies,
     rawBodies,
     headers,
+    rawHeaders,
     paths,
     close: () => new Promise<void>((r) => server.close(() => r())),
   }));
@@ -2591,6 +2594,107 @@ describe('anthropic-compat-proxy routingTransform', () => {
     await anthropic.text();
     expect(gateway.headers.at(-1)?.authorization).toBe('Bearer oauth-token');
     expect(gateway.headers.at(-1)?.['anthropic-beta']).toBe('oauth-2025-04-20');
+  });
+
+  it('replaces inbound headers case-insensitively on headerOverride without emitting duplicate wire headers while preserving post-merge headerDelete', async () => {
+    const gateway = await startFakeUpstream((_i, _b, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    upstreamClose = gateway.close;
+
+    proxy = await createAnthropicCompatProxy({
+      upstream: gateway.url,
+      transformRequest: [],
+      routingTransform: () => ({
+        headerOverride: {
+          Originator: 'codex_cli_rs',
+          'User-Agent': 'codex_cli_rs/0.118.0',
+          'Anthropic-Beta': 'must-still-delete',
+          Host: 'spoofed.invalid',
+          'Content-Length': '999999',
+          'Transfer-Encoding': 'chunked',
+          Connection: 'keep-alive',
+          'Keep-Alive': 'timeout=5',
+        },
+        headerDelete: ['anthropic-beta'],
+      }),
+    });
+
+    const response = await fetch(`${proxy.url}/v1/responses`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        originator: 'cindy',
+        'user-agent': 'cindy/0.1.200',
+        'anthropic-beta': 'oauth-2025-04-20',
+      },
+      body: JSON.stringify({ model: 'gpt-5.4', input: [] }),
+    });
+    expect(response.status).toBe(200);
+    await response.text();
+
+    const raw = gateway.rawHeaders.at(-1) ?? [];
+    const wireEntries = (target: string): string[] => {
+      const matched: string[] = [];
+      for (let i = 0; i < raw.length; i += 2) {
+        if (raw[i]!.toLowerCase() === target) matched.push(`${raw[i]}:${raw[i + 1]}`);
+      }
+      return matched;
+    };
+
+    expect(wireEntries('originator')).toEqual(['Originator:codex_cli_rs']);
+    expect(wireEntries('user-agent')).toEqual(['User-Agent:codex_cli_rs/0.118.0']);
+    expect(wireEntries('anthropic-beta')).toEqual([]);
+    expect(wireEntries('transfer-encoding')).toEqual([]);
+    expect(wireEntries('keep-alive')).toEqual([]);
+    expect(wireEntries('host')).toHaveLength(1);
+    expect(gateway.headers.at(-1)?.host).not.toBe('spoofed.invalid');
+    expect(wireEntries('content-length')).toHaveLength(1);
+    expect(gateway.headers.at(-1)?.['content-length']).toBe(String(gateway.rawBodies.at(-1)!.length));
+  });
+
+  it('keeps requestGuard accept-encoding=identity even when headerOverride or headerDelete targets Accept-Encoding', async () => {
+    const gateway = await startFakeUpstream((_i, _b, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    upstreamClose = gateway.close;
+
+    proxy = await createAnthropicCompatProxy({
+      upstream: gateway.url,
+      transformRequest: [],
+      requestGuard: () => ({
+        transformBody: (body) => body,
+        response: () => new Transform({ transform(chunk, _enc, cb) { cb(null, chunk); } }),
+      }),
+      routingTransform: () => ({
+        headerOverride: {
+          'Accept-Encoding': 'gzip, br',
+          Originator: 'codex_cli_rs',
+        },
+        headerDelete: ['Accept-Encoding'],
+      }),
+    });
+
+    const response = await fetch(`${proxy.url}/v1/responses`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'accept-encoding': 'gzip' },
+      body: JSON.stringify({ model: 'gpt-5.4', input: [] }),
+    });
+    expect(response.status).toBe(200);
+    await response.text();
+
+    const raw = gateway.rawHeaders.at(-1) ?? [];
+    const wireEntries = (target: string): string[] => {
+      const matched: string[] = [];
+      for (let i = 0; i < raw.length; i += 2) {
+        if (raw[i]!.toLowerCase() === target) matched.push(`${raw[i]}:${raw[i + 1]}`);
+      }
+      return matched;
+    };
+    expect(wireEntries('accept-encoding')).toEqual(['accept-encoding:identity']);
+    expect(wireEntries('originator')).toEqual(['Originator:codex_cli_rs']);
   });
 
   it('routes by the ORIGINAL body even when a transform rewrites model', async () => {
