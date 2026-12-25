@@ -4,9 +4,9 @@ import {
 } from '../provider-group-owner.js';
 import { createHostProviderGroupSessionSwitch, type HostProviderGroupSessionSwitchSources } from '../provider-group-session-switch.js';
 import { registerHostOwnerLifecycle } from './owner-lifecycle.js';
-import type { ProfileModelsServices } from './profile-models.js';
+import type { ProfileModelsServices } from '../wiring/profile-models.js';
 import { registerHostProviderGroupOwner } from './provider-group.js';
-import type { SharedWiringServices } from './services.js';
+import type { SharedWiringServices } from '../wiring/services.js';
 
 export const HOST_PROVIDER_GROUP_HOST_NOTES = {
   role: 'Host 分组切换的域装配入口：分组存储与执行枢纽、续接 hold 钩子、会话切换供给、账号端口、属主构建和属主生命周期都在这里组合。main.ts 只建一次，把输入队列、Codex 运行时、设备链接与运行时选择要的口原样转交，在 Host 服务就绪后调一次 wire；传进来的只有 main.ts 持有的可变运行时句柄。',

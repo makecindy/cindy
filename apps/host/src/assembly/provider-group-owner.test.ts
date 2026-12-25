@@ -24,10 +24,10 @@ import {
 } from './provider-group-owner.ts';
 import { createHostProviderGroupContinuityHoldHooks } from './provider-group-continuity-ports.ts';
 import { createHostProviderGroupSessionSwitch } from './provider-group-session-switch.ts';
-import { closeHostOwners, retireHostOwners } from './wiring/owner-lifecycle.ts';
-import { registerHostProviderGroupOwner, wireProviderGroupFamily } from './wiring/provider-group.ts';
+import { closeHostOwners, retireHostOwners } from './provider-group/owner-lifecycle.ts';
+import { registerHostProviderGroupOwner, wireProviderGroupFamily } from './provider-group/provider-group.ts';
 import { OPEN_EXECUTION_GATE } from '../test-support/providerGroupExecutionGate.js';
-import { createHostProviderGroupHost, hostProviderGroupOwnerSources, type HostProviderGroupHostServices } from './wiring/provider-group-host.ts';
+import { createHostProviderGroupHost, hostProviderGroupOwnerSources, type HostProviderGroupHostServices } from './provider-group/provider-group-host.ts';
 
 function owner(calls: string[]) {
   const command = { command: async () => null };

@@ -216,7 +216,7 @@ test('stays dormant: nothing in production loads the adapter, the cores have no 
   const users = (pattern: RegExp) => sources.filter(file => pattern.test(fs.readFileSync(file, 'utf8'))).map(rel).sort();
   assert.deepEqual(users(/provider-group-continuity-ports\.js/), [
     'assembly/provider-group-owner.ts',
-    'assembly/wiring/provider-group-host.ts',
+    'assembly/provider-group/provider-group-host.ts',
   ]);
   assert.deepEqual(users(/provider-group-continuity-inbound\.js/), ['assembly/provider-group-continuity-ports.ts']);
   assert.deepEqual(users(/continuityPortsCore\.js/), ['assembly/provider-group-continuity-ports.ts']);

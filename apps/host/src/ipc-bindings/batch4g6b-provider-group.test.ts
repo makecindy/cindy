@@ -21,7 +21,7 @@ test('provider-group:command stays out of the production Host registry: 读写�
       && file !== path.join('assembly', 'provider-share-guest-local.ts') && file !== path.join('assembly', 'provider-share-guest-cross-region.ts')
       && file !== path.join('agent', 'wave4', 'providerShareAccessCore.ts')
       && file !== path.join('assembly', 'provider-share-command.ts') && file !== path.join('assembly', 'provider-group-share-read.ts')
-      && file !== path.join('assembly', 'wiring', 'provider-group-host.ts') && file !== path.join('assembly', 'provider-group-owner.ts'));
+      && file !== path.join('assembly', 'provider-group', 'provider-group-host.ts') && file !== path.join('assembly', 'provider-group-owner.ts'));
   const guestCatalog = path.join('agent', 'wave4', 'providerGuestCatalog.ts');
   const liveAssembly = path.join('assembly', 'provider-share-guest-cross-region-live.ts');
   const jointAssembly = path.join('assembly', 'provider-share-guest-joint.ts');
@@ -49,13 +49,13 @@ test('provider-group:command stays out of the production Host registry: 读写�
     path.join('assembly', 'provider-group-execution.ts'),
     path.join('assembly', 'provider-group-owner.ts'),
     path.join('assembly', 'provider-group-session-switch.ts'),
-    path.join('assembly', 'wiring', 'owner-lifecycle.ts'),
-    path.join('assembly', 'wiring', 'provider-group-host.ts'),
-    path.join('assembly', 'wiring', 'provider-group.ts'),
+    path.join('assembly', 'provider-group', 'owner-lifecycle.ts'),
+    path.join('assembly', 'provider-group', 'provider-group-host.ts'),
+    path.join('assembly', 'provider-group', 'provider-group.ts'),
   ]);
   const ownerImporters = fs.readdirSync(hostSrc, { recursive: true }).map(String)
     .filter(file => /\.(m?[jt]s)$/.test(file) && !/\.test\.m?[jt]s$/.test(file) && !file.startsWith('test-support') && !dormantOwner.has(file))
-    .filter(file => /(provider-group-owner|provider-group-execution|provider-group-account-facts|provider-group-session-switch|wiring\/provider-group-host|wiring\/provider-group|wiring\/owner-lifecycle|executionGateCore)(\.[jt]s)?['"]|wireHostProviderGroupOwner|createHostProviderGroupStore|createHostProviderGroupExecution|createHostProviderGroupHost|wireProviderGroupFamily/.test(fs.readFileSync(path.join(hostSrc, file), 'utf8')));
+    .filter(file => /(provider-group-owner|provider-group-execution|provider-group-account-facts|provider-group-session-switch|provider-group-host|provider-group\/provider-group|owner-lifecycle|executionGateCore)(\.[jt]s)?['"]|wireHostProviderGroupOwner|createHostProviderGroupStore|createHostProviderGroupExecution|createHostProviderGroupHost|wireProviderGroupFamily|registerHostProviderGroupOwner|registerHostOwnerLifecycle|retireHostOwners|closeHostOwners/.test(fs.readFileSync(path.join(hostSrc, file), 'utf8')));
   assert.deepEqual(ownerImporters, [], '分组属主与执行休眠装配在切换包前不得被任何生产模块引用');
 });
 
