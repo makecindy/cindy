@@ -67,7 +67,7 @@ function catalog(withImage: boolean) {
 }
 
 type GatewayMode = 'ok' | 'fail' | 'drop' | 'held';
-type GatewayReply = 'ok' | 'fail' | 'drop' | 'garbled';
+type GatewayReply = 'ok' | 'svg' | 'fail' | 'drop' | 'garbled';
 
 async function fixture(t: TestContext, options: { withImage?: boolean } = {}) {
   const cleanup = lifoCleanup(t);
@@ -112,6 +112,7 @@ async function fixture(t: TestContext, options: { withImage?: boolean } = {}) {
   cleanup.after(async () => { clearCurrentDbClient(client); await raw.dispose(); });
 
   const png = await getSharp()({ create: { width: 8, height: 8, channels: 3, background: '#3366ff' } }).png().toBuffer();
+  const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><rect width="8" height="8" fill="#36f"/></svg>');
   const state = { mode: 'ok' as GatewayMode, reply: 'ok' as GatewayReply, posts: 0, modelReads: 0, held: gate(), received: gate(), unauthorized: 0 };
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://fixture');
@@ -150,7 +151,7 @@ async function fixture(t: TestContext, options: { withImage?: boolean } = {}) {
           return res.end('{"image": ');
         }
         const billing = Buffer.from(JSON.stringify({ cost: 0.25, model: imageModel })).toString('base64url');
-        json(200, { image: png.toString('base64') }, { 'X-Nova-AIGateway-Billing': billing });
+        json(200, { image: (state.reply === 'svg' ? svg : png).toString('base64') }, { 'X-Nova-AIGateway-Billing': billing });
       });
       return;
     }
@@ -201,7 +202,7 @@ async function fixture(t: TestContext, options: { withImage?: boolean } = {}) {
       DELETE FROM fixture_ledger_audit;`);
     return () => opened.db.prepare('SELECT * FROM fixture_ledger_audit').all() as Array<{ was: string | null; now: string; bytes: number | null }>;
   };
-  return { state, holds, hold, release, rejected, call, media, prepare, blobs, spend, client, opened, profileDir, ledger, audit, pauseWrite, writes };
+  return { svg, state, holds, hold, release, rejected, call, media, prepare, blobs, spend, client, opened, profileDir, ledger, audit, pauseWrite, writes };
 }
 
 test('Host image generation runs list, prepare and request through the account gateway and stores the image once', async t => {
@@ -226,6 +227,22 @@ test('Host image generation runs list, prepare and request through the account g
   assert.equal(polled.errorCode, 'POLL_NOT_SUPPORTED', JSON.stringify(polled));
   assert.equal(f.state.posts, 1, 'retries and polls never submit a second paid request');
   assert.equal(f.spend().length, 1);
+});
+
+test('Host stores a generated SVG unchanged and shows a rendered picture of it', async t => {
+  const f = await fixture(t);
+  const invocationId = await f.prepare();
+  f.state.reply = 'svg';
+  const result = await f.call({ action: 'request', invocationId, body: { prompt: 'a blue square' } });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  const [original] = result.svg_urls as string[];
+  const [shown] = result.xdt_image_urls as string[];
+  assert.ok(fs.readFileSync(hostBlobStore.resolveSafe(original).absPath).equals(f.svg));
+  const { format, width } = await getSharp()(hostBlobStore.resolveSafe(shown).absPath).metadata();
+  assert.deepEqual({ format, width }, { format: 'png', width: 1024 });
+  const again = await f.call({ action: 'request', invocationId, body: { prompt: 'a blue square' } });
+  assert.deepEqual([again.svg_urls, again.xdt_image_urls], [result.svg_urls, result.xdt_image_urls]);
+  assert.equal(f.state.posts, 1);
 });
 
 test('a paid Host image refreshes today\'s spend once for its account, and a failed one does not', async t => {

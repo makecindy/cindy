@@ -59,6 +59,7 @@ import {
 import { happyWanTokenPlanRoute, validateCustomVideoBody, videoRelayResultHosts } from './customVideoProtocol.js';
 import type * as videoTaskContent from './videoTaskContent.js';
 import { sniffMediaMime, additionalMp3BytesNeeded } from './sniffMediaMime.js';
+import { isSvg, SVG_MIME } from './svgDocument.js';
 import { generateSharedImage } from './sharedImageClient.js';
 import { invokeSharedImageSource, resolveSharedImageSource } from './sharedImageCatalog.js';
 import {
@@ -101,6 +102,7 @@ export interface MediaInvocationRuntime {
   imageCache: { resolveSafe: ResolveImageCacheRef };
   videoCache: { resolveSafe: ResolveImageCacheRef } | null;
   ingestMedia: ReturnType<typeof createMediaIngest>['ingestMedia'];
+  renderSvgPreview(absPath: string): Promise<Buffer | null>;
   downloadMediaResult(input: Parameters<typeof downloadMediaResultWith>[1]): ReturnType<typeof downloadMediaResultWith>;
   videoTaskContent: Pick<typeof videoTaskContent, 'fetchVideoTaskContent' | 'isVideoTaskContentRef' | 'videoTaskContentUrl'> | null;
   prepareGatewayMediaBilling(input: GatewayMediaBillingInput): Promise<GatewayMediaBillingRecorder>;
@@ -135,6 +137,8 @@ const PREPARED_INVOCATION_TTL_MS = 5 * 60 * 1_000;
 const MAX_INVOCATIONS = 128;
 const MAX_LOCAL_MEDIA_INPUT_BYTES = 50 * 1024 * 1024;
 const MAX_IMAGE_RESULT_BYTES = 32 * 1024 * 1024;
+const SVG_RESULT_HINT = 'svg_urls 是 SVG 原文件，xdt_image_urls 是它的预览图。在最终回复中只嵌入预览图一次，并把原文件交给用户：用 resolve_local_path 取得 SVG 的路径，复制到任务目录并起一个好认的 .svg 文件名，再用 deliver_files 交付。取不到路径，或任务目录在另一台电脑上（SSH 任务）时，改为在最终回复中嵌入 svg_urls 的地址，用户可以从图片另存原文件。';
+const SVG_REFERENCE_MESSAGE = 'SVG 不能作为参考图，请改用同一次生成返回的预览图';
 const MAX_AUDIO_RESULT_BYTES = 128 * 1024 * 1024;
 const MAX_VIDEO_RESULT_BYTES = 256 * 1024 * 1024;
 const MAX_MEDIA_RESULTS = 16;
@@ -859,6 +863,7 @@ async function readLocalMediaRef(
   } else {
     return null;
   }
+  if (mimeType === SVG_MIME) throw new MediaInvocationError('MEDIA_INPUT_INVALID', SVG_REFERENCE_MESSAGE);
   state.localInputs += 1;
   state.localBytes += buffer.byteLength;
   if (
@@ -980,6 +985,7 @@ async function localImagePath(
       '第三方 Provider 参考图必须是 Cindy 本地媒体引用',
     );
   }
+  if (resolved.mimeType === SVG_MIME) throw new MediaInvocationError('MEDIA_INPUT_INVALID', SVG_REFERENCE_MESSAGE);
   const stat = await fs.stat(resolved.absPath);
   state.localInputs += 1;
   state.localBytes += stat.size;
@@ -1101,7 +1107,11 @@ async function mediaBytes(
           const read = await file.read(probe, 0, probe.length, 0);
           probe = probe.subarray(0, read.bytesRead);
         }
-        const mimeType = sniffMediaMime(probe, extractor.mediaType ?? downloaded.headerMime ?? '');
+        const declaredMime = extractor.mediaType ?? downloaded.headerMime ?? '';
+        if (extractor.kind === 'image' && isSvg(probe, declaredMime)) {
+          return { filePath: downloaded.filePath, mimeType: SVG_MIME, dispose: downloaded.dispose };
+        }
+        const mimeType = sniffMediaMime(probe, declaredMime);
         if (!mimeType) throw new MediaInvocationError('MEDIA_RESULT_INVALID', '无法从上游字节识别媒体类型');
         assertResultMime(extractor.kind, mimeType);
         return { filePath: downloaded.filePath, mimeType, dispose: downloaded.dispose };
@@ -1152,10 +1162,43 @@ async function mediaBytes(
     throw new MediaInvocationError('MEDIA_RESULT_INVALID', '上游返回空媒体或媒体超过大小限制');
   }
   const declaredMime = extractor.mediaType ?? headerMime ?? '';
+  if (extractor.kind === 'image' && isSvg(buffer, declaredMime)) return { buffer, mimeType: SVG_MIME };
   const mimeType = sniffMediaMime(buffer, declaredMime);
   if (!mimeType) throw new MediaInvocationError('MEDIA_RESULT_INVALID', '无法从上游字节识别媒体类型');
   assertResultMime(extractor.kind, mimeType);
   return { buffer, mimeType };
+}
+
+async function ingestResult(
+  source: BlobSource & { mimeType: string; vector?: true },
+  scope: MediaAuthScope,
+  db: DbClient,
+): Promise<string> {
+  for (let attempt = 0; ; attempt += 1) {
+    assertAuthScope(scope);
+    try {
+      const stored = await runtime().ingestMedia(
+        { ...source, refs: [], assertStillValid: () => assertAuthScope(scope) },
+        db.drizzle,
+      );
+      assertAuthScope(scope);
+      return stored.url;
+    } catch (error) {
+      assertAuthScope(scope);
+      if (attempt >= 2) throw error;
+      await delay(250 * 2 ** attempt, undefined, { signal: scope.downloadContext?.signal });
+    }
+  }
+}
+
+async function ingestSvgPreview(svgUrl: string, scope: MediaAuthScope, db: DbClient): Promise<string> {
+  try {
+    const preview = await runtime().renderSvgPreview(runtime().blobStore.resolveSafe(svgUrl).absPath);
+    if (preview) return await ingestResult({ buffer: preview, mimeType: 'image/png' }, scope, db);
+  } catch {
+    assertAuthScope(scope);
+  }
+  return svgUrl;
 }
 
 async function materializeResults(
@@ -1189,6 +1232,7 @@ async function materializeResults(
     throw new MediaInvocationError('MEDIA_RESULT_MISSING', '上游成功响应中没有找到媒体结果');
   }
   const images: string[] = [];
+  const svgs: string[] = [];
   const videos: string[] = [];
   const audio: string[] = [];
   for (const item of found) {
@@ -1206,36 +1250,25 @@ async function materializeResults(
     }
     try {
       assertAuthScope(scope);
-      let stored: Awaited<ReturnType<MediaInvocationRuntime['ingestMedia']>>;
-      for (let attempt = 0; ; attempt += 1) {
-        assertAuthScope(scope);
-        try {
-          stored = await runtime().ingestMedia(
-            {
-              ...(media.filePath !== undefined ? { filePath: media.filePath } : { buffer: media.buffer }),
-              mimeType: media.mimeType,
-              refs: [],
-              assertStillValid: () => assertAuthScope(scope),
-            },
-            db.drizzle,
-          );
-          break;
-        } catch (error) {
-          assertAuthScope(scope);
-          if (attempt >= 2) throw error;
-          await delay(250 * 2 ** attempt, undefined, { signal: scope.downloadContext?.signal });
-        }
-      }
-      assertAuthScope(scope);
-      if (item.extractor.kind === 'image') images.push(stored.url);
-      else if (item.extractor.kind === 'video') videos.push(stored.url);
-      else audio.push(stored.url);
+      const url = await ingestResult({
+        ...(media.filePath !== undefined ? { filePath: media.filePath } : { buffer: media.buffer }),
+        mimeType: media.mimeType,
+        ...(media.mimeType === SVG_MIME ? { vector: true } : {}),
+      }, scope, db);
+      if (media.mimeType === SVG_MIME) svgs.push(url);
+      else if (item.extractor.kind === 'image') images.push(url);
+      else if (item.extractor.kind === 'video') videos.push(url);
+      else audio.push(url);
     } finally {
       await media.dispose?.();
     }
   }
+  if (svgs.length > images.length) {
+    for (const svg of svgs) images.push(await ingestSvgPreview(svg, scope, db));
+  }
   return {
     ...(images.length > 0 ? { xdt_image_urls: images } : {}),
+    ...(svgs.length > 0 ? { svg_urls: svgs } : {}),
     ...(videos.length > 0 ? { xdt_video_urls: videos } : {}),
     ...(audio.length > 0
       ? { xdt_audio_tracks: audio.map((url) => ({ xdt_audio_url: url, kind: 'generated' })) }
@@ -1265,7 +1298,7 @@ function completedInvocationResult(invocation: StoredMediaInvocation): Record<st
     ...(media as Record<string, unknown>),
     ...(invocation.capability === 'image.generate' || invocation.capability === 'image.edit'
       ? {
-          hint: '请在最终回复中使用返回的 cindy-media:// 地址只嵌入展示一次；若未嵌入，客户端会用工具结果兜底展示。',
+          hint: 'svg_urls' in media ? SVG_RESULT_HINT : '请在最终回复中使用返回的 cindy-media:// 地址只嵌入展示一次；若未嵌入，客户端会用工具结果兜底展示。',
         }
       : {}),
     ok: true,
