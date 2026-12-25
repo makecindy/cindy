@@ -397,6 +397,30 @@ describe('RipgrepSearcher fatal exit handling', () => {
     });
   });
 
+  it('emits only type:error and no type:end when the rg process fails with a spawn error', async () => {
+    const child = createSigtermIgnoringChild();
+    spawnHandler = () => child;
+
+    const RipgrepSearcher = await importSearcher();
+    const logger = makeLogger();
+    const searcher = new RipgrepSearcher({ rgPath: '/fake/rg', logger });
+
+    const events: any[] = [];
+    searcher.on('event', (ev) => events.push(ev));
+
+    const searchId = searcher.start({ query: 'needle', workdir: '/tmp/work', caseSensitive: false, maxMatches: 100 });
+    const spawnError = Object.assign(new Error('spawn /fake/rg EACCES'), { code: 'EACCES' });
+    child.emit('error', spawnError);
+
+    expect(events.map((e) => e.type)).toEqual(['error']);
+    expect(events[0]).toMatchObject({ searchId, message: expect.stringContaining('EACCES') });
+    expect(logger.error).toHaveBeenCalledWith('rg child error', { searchId, error: expect.stringContaining('EACCES') });
+
+    finishFakeChild(child, -2);
+    await Promise.resolve();
+    expect(events.map((e) => e.type)).toEqual(['error']);
+  });
+
   it('emits type:end when rg exits with code 1 (no matches)', async () => {
     spawnHandler = () => createFakeChild(1);
 
